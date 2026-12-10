@@ -590,19 +590,39 @@ static TypeID classStoredUnderName(Walker& walker, const BodyValue& read, TypeID
     return types.withPrimitives(types.builtinClass(BuiltinClassID((stored->value & 0xffff) - 1)), Primitive::UndefinedOrNull);
 }
 
+static TypeID expectedTypedArray(TypeArena& types, uint32_t made)
+{
+    TypeID typedArray = types.builtinClass(BuiltinClassID((made & 0xffff) - 1));
+    if (typedArray == types.builtinClass(BuiltinClasses::Uint8Array))
+        typedArray = types.unionOf(types.builtinClass(BuiltinClasses::Buffer), typedArray);
+    return types.withPrimitives(typedArray, Primitive::UndefinedOrNull);
+}
+
+static TypeID typedArrayOfListUnderName(Walker& walker, const BodyValue& read)
+{
+    const LinkTables& held = walker.facts().held();
+    ModuleID module = walker.program().at(walker.currentFunction()).module;
+    if (held.typedArraysInListsUnderNames.isEmpty() || !module)
+        return { };
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID list = index.stripCasts(read.objectOperand());
+    if (!list || index.isParameter(list) || index.opcodeOf(list) != Opcode::PropGet || index.value(list).isFreeName() || liesInThread(index.value(list).key()))
+        return { };
+    auto stored = held.typedArraysInListsUnderNames.find(LinkTables::moduleAndName(module, index.value(list).key()));
+    return stored == held.typedArraysInListsUnderNames.end() ? TypeID() : expectedTypedArray(walker.types(), stored->value);
+}
+
 static TypeID typedArrayByNameForGuesses(Walker& walker, const BodyValue& read)
 {
     const LinkTables& held = walker.facts().held();
+    if (read.opcode() == Opcode::ElemGet)
+        return typedArrayOfListUnderName(walker, read);
     if (held.typedArraysHeldUnderNames.isEmpty() || read.opcode() != Opcode::PropGet || read.isFreeName() || liesInThread(read.key()) || !walker.currentBodyIndex().hasLoops())
         return { };
     auto stored = held.typedArraysHeldUnderNames.find(read.key().bits());
     if (stored == held.typedArraysHeldUnderNames.end())
         return { };
-    TypeArena& types = walker.types();
-    TypeID typedArray = types.builtinClass(BuiltinClassID((stored->value & 0xffff) - 1));
-    if (typedArray == types.builtinClass(BuiltinClasses::Uint8Array))
-        typedArray = types.unionOf(types.builtinClass(BuiltinClasses::Buffer), typedArray);
-    return types.withPrimitives(typedArray, Primitive::UndefinedOrNull);
+    return expectedTypedArray(walker.types(), stored->value);
 }
 
 static DetailedExpectation classesStoredInsteadOfInferred(Walker& walker, const BodyValue& read, TypeID receiver, DetailedExpectation inferred)

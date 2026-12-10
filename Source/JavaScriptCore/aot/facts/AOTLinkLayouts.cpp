@@ -4657,6 +4657,7 @@ private:
     }
     Vector<uint32_t> m_classesThatMakersLayInFields;
     void noteTypedArraysStoredUnderNames();
+    void noteTypedArraysPutIntoListsUnderNames();
     HashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_typedArraysStoredUnderNames;
     HashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_typedArraysStoredInVariables;
     LayoutID knownClassFilledAt(FunctionID, const ThinSummary&, uint32_t node);
@@ -5118,6 +5119,44 @@ void WriterOfLinkLayouts::noteTypedArraysStoredUnderNames()
                 noteWhatMakerLays(m_typedArraysStoredInVariables.add(to.first, 0).iterator->value, builtinClass.index() + 1);
         }
     }
+}
+
+void WriterOfLinkLayouts::noteTypedArraysPutIntoListsUnderNames()
+{
+    Vector<uint32_t> functionsMakingTypedArrays = findIndicesInParallel(m_flow.loopsOfReading(), static_cast<unsigned>(m_program.functions.size()), [&](unsigned index) {
+        return m_flow.reached.get(index) && m_program.at(FunctionID(index)).module && std::ranges::any_of(m_flow.summaries.at(FunctionID(index)).calls, [&](const SummaryCall& call) {
+            BuiltinClassID builtinClass = call.isConstruction && call.callee == SummaryCall::Callee::Builtin && call.builtin ? classMadeByHeritage(m_program.builtins(), call.builtin) : BuiltinClassID();
+            return builtinClass && isTypedArrayAmongMadeClasses(builtinClass.index() + 1);
+        });
+    });
+    PropertyKeyID push = m_program.keyOf(BuiltinNames::push);
+    for (uint32_t index : functionsMakingTypedArrays) {
+        FunctionID id(index);
+        const ThinSummary& summary = m_flow.summaries.at(id);
+        auto nameRead = [&](uint32_t node) -> PropertyKeyID {
+            if (node == noSummaryNode || summary.nodes[node].kind != SummaryNode::Kind::ResultOfAccess)
+                return { };
+            const SummaryAccess& read = summary.accesses[summary.nodes[node].first];
+            return read.kind == SummaryAccess::Kind::Read && !read.isToContents() && read.key && !liesInThread(read.key) ? read.key : PropertyKeyID();
+        };
+        auto note = [&](uint32_t list, uint32_t element) {
+            PropertyKeyID name = nameRead(list);
+            if (uint32_t made = name ? whatIsMadeInSightAt(id, summary, element, AsksForElements::No) : 0)
+                noteWhatMakerLays(m_tables.typedArraysInListsUnderNames.add(LinkTables::moduleAndName(m_program.at(id).module, name), 0).iterator->value, made);
+        };
+        for (const SummaryAccess& access : summary.accesses) {
+            if (access.kind == SummaryAccess::Kind::Store && !access.key)
+                note(access.subject, access.value);
+        }
+        for (const SummaryCall& call : summary.calls) {
+            bool isPush = call.callee == SummaryCall::Callee::Name ? call.key == push : call.callee == SummaryCall::Callee::Value && nameRead(call.subject) == push;
+            if (isPush && !call.isConstruction && !call.passesList && call.numberOfArguments)
+                note(call.receiver, summary.arguments[call.firstArgument]);
+        }
+    }
+    m_tables.typedArraysInListsUnderNames.removeIf([&](const auto& stored) {
+        return !isTypedArrayAmongMadeClasses(stored.value);
+    });
 }
 
 uint32_t WriterOfLinkLayouts::numbersOfConstant(const SummaryNode& node) const
@@ -10529,6 +10568,7 @@ void WriterOfLinkLayouts::lookAtSummaries()
     if (m_flow.reading() == WhatUnseenCodeDoes::OnlyReadsAndCalls) {
         m_classesThatMakersLayInFields.fill(0, m_tables.fields.size());
         noteTypedArraysStoredUnderNames();
+        noteTypedArraysPutIntoListsUnderNames();
     }
     m_fieldFactsFromEdges.whatMakersLayInFields.fill(0, m_classesThatMakersLayInFields.size());
     if (m_flow.reading() == WhatUnseenCodeDoes::Anything) {
