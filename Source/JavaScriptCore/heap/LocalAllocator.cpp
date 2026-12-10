@@ -39,6 +39,7 @@
 #include "ResourceExhaustion.h"
 #include "StructureAlignedMemoryAllocator.h"
 #include "SuperSampler.h"
+#include "ThreadLocks.h"
 
 namespace JSC {
 
@@ -326,6 +327,10 @@ void* LocalAllocator::tryAllocateIn(MarkedBlock::Handle* block, size_t cellSize)
 void LocalAllocator::doTestCollectionsIfNeeded(JSC::Heap& heap, GCDeferralContext* deferralContext)
 {
     if (!Options::slowPathAllocsBetweenGCs()) [[likely]]
+        return;
+
+    // A synchronous collection would let go of them.
+    if (threadsEnabled() && ThreadLocks::holdsAny())
         return;
 
     static unsigned allocationCount = 0;
