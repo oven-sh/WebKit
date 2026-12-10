@@ -259,7 +259,7 @@ private:
     BitVector m_recordsThatLiveWhilePrototypesLive;
     Vector<AllocationSiteRecord*> m_listOfRecordsThatLiveWhilePrototypesLive;
     Vector<AllocationSiteRecord*> m_recordsGivenStructuresSinceCollection;
-    SharedStateLock m_lock;
+    SharedStateLock& m_lock { tablesLockOf(m_state) };
 };
 
 struct ObjectModel {

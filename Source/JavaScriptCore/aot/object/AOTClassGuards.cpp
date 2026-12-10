@@ -417,7 +417,7 @@ static bool bitOfClassGuardSaysThatItHolds(const LayoutData& classLayout, ClassS
     return !!(*bit.byte & bit.mask) != classLayout.classData().bitsAreClearWhileGuardsHold(side);
 }
 
-SharedStateLock& ClassTable::tablesLockOf(State& state)
+SharedStateLock& tablesLockOf(State& state)
 {
     return state.instance.vm->rootVM().aotState().tablesLock;
 }
@@ -545,6 +545,7 @@ static void storeAssignedMember(State& state, const AssignedMemberData& member, 
 
 void endClassGuard(State& state, const LayoutData& classLayout, ClassSide side)
 {
+    TablesLocker tablesLocker { state };
     ClassTable& classes = state.objects->classes;
     if (classes.m_endedGuards.get(classes.indexOfGuard(classLayout, side)))
         return;
@@ -875,7 +876,7 @@ JSValue ClassTable::findAssignedMember(const AssignedMemberData& member) const
         if (Object* compiled = holder ? compiledObjectOrNull(holder) : nullptr) {
             // `F.prototype = Object.assign(new Base, ..)`: the member may lie above it.
             unsigned attributes = 0;
-            if (!compiled->mayBePrototype() || m_state.ofCurrentThread().objects->layouts.field(vm, compiled->layout(), uid) || compiled->getDirectFromNativeCode(vm, uid, &attributes))
+            if (!compiled->mayBePrototype() || m_state.objects->layouts.field(vm, compiled->layout(), uid) || compiled->getDirectFromNativeCode(vm, uid, &attributes))
                 return jsUndefined();
         } else if (holder) {
             unsigned attributes = 0;
@@ -1584,6 +1585,12 @@ void ClassTable::disarmMemberGuards(const LayoutData& classLayout)
     endClassGuard(m_state, classLayout, ClassSide::Static);
 }
 
+bool ClassTable::isBeingDefined(const LayoutData& layout, ClassSide side, UniquedStringImpl* uid) const
+{
+    const Caches::MemberBeingDefined& member = caches().memberBeingDefined;
+    return member.classLayout && member.classLayout->index == layout.index && member.side == side && member.uid == uid;
+}
+
 void ClassTable::didChangeMember(const LayoutData& layout, ClassSide side, UniquedStringImpl* uid)
 {
     TablesLocker tablesLocker { m_state };
@@ -1592,7 +1599,7 @@ void ClassTable::didChangeMember(const LayoutData& layout, ClassSide side, Uniqu
         return;
     if (side == ClassSide::Prototype || uid == runningVM(m_state).propertyNames->prototype.impl())
         forgetWhatCreatedFieldsHide();
-    if (m_memberBeingDefined.classLayout && m_memberBeingDefined.classLayout->index == layout.index && m_memberBeingDefined.side == side && m_memberBeingDefined.uid == uid)
+    if (isBeingDefined(layout, side, uid))
         return;
     if (!layout.classData().guardsHoldWhileClear && !isDefinedByClass(layout) && !classPrototypeIfExists(layout))
         return;
@@ -1600,7 +1607,7 @@ void ClassTable::didChangeMember(const LayoutData& layout, ClassSide side, Uniqu
     if (side == ClassSide::Static && (uid == names.name.impl() || uid == names.length.impl()) && !hasStaticMethodNamed(layout, uid))
         return;
     std::optional<uint32_t> key = identifiersOf(m_state.instance).numberOf(uid);
-    if (side == ClassSide::Static && key && m_state.ofCurrentThread().objects->layouts.staticField(layout, *key) && !m_state.ofCurrentThread().objects->layouts.staticMethod(layout, *key))
+    if (side == ClassSide::Static && key && m_state.objects->layouts.staticField(layout, *key) && !m_state.objects->layouts.staticMethod(layout, *key))
         return;
     if (side == ClassSide::Prototype && key && !m_lateMembers.isEmpty() && tryArmLateMember(runningVM(m_state), layout, uid, *key)) [[unlikely]]
         return;
@@ -1925,7 +1932,7 @@ void ClassTable::noteReplacedMember(VM& vm, const LayoutData& layout, ClassSide 
         return;
     if (side != ClassSide::Prototype || vm.aotState().instances.size() != 1 || isCompiledObject(holder) || uid->isSymbol() || parseIndex(PropertyName(uid)) || isImplicitMemberOfClassHolder(vm, side, uid) || !m_lateMembers.isEmpty())
         return;
-    if ((!hasNoGuardLeft(layout, side) && !m_sidesWhereNamesEnded.get(indexOfGuard(layout, side))) || m_memberBeingDefined.classLayout || m_classDefinedFromRecord)
+    if ((!hasNoGuardLeft(layout, side) && !m_sidesWhereNamesEnded.get(indexOfGuard(layout, side))) || caches().memberBeingDefined.classLayout || caches().classDefinedFromRecord)
         return;
     std::optional<uint32_t> key = identifiersOf(m_state.instance).numberOf(uid);
     if (!key || hasComputedMemberNames(layout) || (layout.classData().isChangedInSightAlone(side) && !memberMayBeOverwritten(layout, side, *key)))
@@ -1954,9 +1961,9 @@ void ClassTable::holdMemberToProof(VM& vm, const LayoutData& layout, ClassSide s
     if (!layout.classData().isChangedInSightAlone(side) || vm.aotState().nativeTestChangesObjectsUnseen)
         return;
     TablesLocker tablesLocker { m_state };
-    if (m_classDefinedFromRecord && m_classDefinedFromRecord->index == layout.index)
+    if (caches().classDefinedFromRecord && caches().classDefinedFromRecord->index == layout.index)
         return;
-    if (m_memberBeingDefined.classLayout && m_memberBeingDefined.classLayout->index == layout.index && m_memberBeingDefined.side == side && m_memberBeingDefined.uid == uid)
+    if (isBeingDefined(layout, side, uid))
         return;
     if ((uid->isSymbol() && static_cast<SymbolImpl*>(uid)->isPrivate()) || parseIndex(PropertyName(uid)) || isImplicitMemberOfClassHolder(vm, side, uid) || isCompiledObject(holder))
         return;
@@ -2049,7 +2056,7 @@ void ClassTable::holdLinkToProof(VM& vm, const LayoutData& layout, ClassSide sid
     if (!layout.classData().isChangedInSightAlone(side) || vm.aotState().nativeTestChangesObjectsUnseen)
         return;
     TablesLocker tablesLocker { m_state };
-    if ((m_classDefinedFromRecord && m_classDefinedFromRecord->index == layout.index) || isCompiledObject(holder))
+    if ((caches().classDefinedFromRecord && caches().classDefinedFromRecord->index == layout.index) || isCompiledObject(holder))
         return;
     JSGlobalObject* realm = m_state.instance.globalObject;
     JSObject* aboveEveryClass = side == ClassSide::Prototype ? static_cast<JSObject*>(realm->objectPrototype()) : static_cast<JSObject*>(realm->functionPrototype());
@@ -2129,7 +2136,7 @@ bool ClassTable::seesAccesses(VM& vm, UniquedStringImpl* uid, unsigned attribute
 bool ClassTable::holdsMemberOfRecordUnder(VM& vm, const LayoutData& layout, ClassSide side, JSObject* holder, UniquedStringImpl* uid) const
 {
     TablesLocker tablesLocker { m_state };
-    if (m_memberBeingDefined.classLayout && m_memberBeingDefined.classLayout->index == layout.index && m_memberBeingDefined.side == side && m_memberBeingDefined.uid == uid)
+    if (isBeingDefined(layout, side, uid))
         return true;
     std::optional<uint32_t> key = identifiersOf(m_state.instance).numberOf(uid);
     if (!key || compiledObjectOrNull(holder))
@@ -2292,7 +2299,7 @@ void ClassTable::didShadowMember(const LayoutData& instanceLayout, UniquedString
 
 void ClassTable::didShadowMemberSlowCase(const LayoutData& instanceLayout, const FieldData& field)
 {
-    UniquedStringImpl* name = m_state.ofCurrentThread().objects->layouts.nameOf(runningVM(m_state), field);
+    UniquedStringImpl* name = m_state.objects->layouts.nameOf(runningVM(m_state), field);
     // Most calls that come again and again have nothing to note, and need not keep other threads out.
     if (threadsEnabled() && !endGuardsOfShadowedMember(instanceLayout, name)) [[unlikely]]
         return;
@@ -2542,13 +2549,13 @@ void ClassTable::defineClassOfCreatedObjects(VM& vm, const LayoutData& classLayo
         return;
     ASSERT(isClassOfCreatedObjects(classLayout) && !classPrototypeIfExists(classLayout));
     registerClassPrototype(classLayout, parent);
-    m_state.ofCurrentThread().objects->structures.forgetStructuresOf(classLayout);
+    m_state.objects->structures.forgetStructuresOf(classLayout);
     if (!classLayout.shape || guardHasEnded(classLayout, ClassSide::Prototype) || !m_state.chainDependents)
         return;
     std::span<const NamedClassGuardData> guards = guardsOfNamesInClassRecord(m_tables, classLayout, ClassSide::Prototype);
     if (guards.empty())
         return;
-    Structure* structure = m_state.ofCurrentThread().objects->structures.objectStructure(vm, classLayout.shape);
+    Structure* structure = m_state.objects->structures.objectStructure(vm, classLayout.shape);
     JSGlobalObject* realm = m_state.instance.globalObject;
     HashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> bitsThatDoNotBegin;
     uint32_t nameAsked = 0;
