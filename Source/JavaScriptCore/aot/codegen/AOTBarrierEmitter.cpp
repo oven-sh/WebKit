@@ -248,9 +248,13 @@ void BarrierEmitter::fenceAfterLateStores()
 // One fence here orders them all, and cells that stay with their thread pay nothing.
 void BarrierEmitter::fenceBeforePublication(const ValueContext& shared)
 {
+    // A compiled callee has fences of its own.
+    if (shared.opcode() == Opcode::CallDirect || shared.opcode() == Opcode::CallTable || m_generator.effectsOf(shared).mayBeRunAgainUnseen())
+        return;
     bool mayRetainCell = false;
     shared->forEachOperand([&](ValueID operand, uint32_t operandIndex) {
-        mayRetainCell |= shared->operandUses(operandIndex).contains(OperandUse::Retains) && typeOf(operand).hasCells();
+        OperandUses uses = shared->operandUses(operandIndex);
+        mayRetainCell |= (uses.contains(OperandUse::Retains) || uses.contains(OperandUse::RetainsContents)) && typeOf(operand).hasCells();
     });
     if (mayRetainCell)
         m_out.fence();
