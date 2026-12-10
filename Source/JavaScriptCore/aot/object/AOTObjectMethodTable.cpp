@@ -403,9 +403,15 @@ void Object::tryFinishBirth()
         keyOrders.rememberOrderOfFinishedBirth(layout(), word);
 }
 
+static bool deletionStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
+{
+    // Caches read the slots of a prototype in place.
+    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldDeferredClosureCapturesObject) || object.mayBePrototype());
+}
+
 void Object::deleteField(VM& vm, const FieldData& field)
 {
-    ASSERT(!isOpenToRunningThreads(vm) || !isInSlot(field));
+    ASSERT(!deletionStopsOtherThreads(vm, *this, field));
     if (!admitsMutation(vm, *this, field, ObjectMutation::DeleteField))
         return;
     RELEASE_ASSERT(field.canLeaveSlot());
@@ -1581,7 +1587,7 @@ bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Property
             return true;
         if (current.attributes & PropertyAttribute::DontDelete)
             return false;
-        if (object->isOpenToRunningThreads(vm) && object->isInSlot(*field)) [[unlikely]] {
+        if (deletionStopsOtherThreads(vm, *object, *field)) [[unlikely]] {
             RELEASE_AND_RETURN(scope, object->startOverWithOtherThreadsStopped(vm, *field, scopedLambda<bool()>([&] {
                 return deleteProperty(cell, globalObject, name, slot);
             })));

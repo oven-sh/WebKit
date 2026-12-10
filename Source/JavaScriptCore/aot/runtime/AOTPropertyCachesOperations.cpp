@@ -1687,11 +1687,18 @@ static void putToSharedObject(Instance* instance, JSValue base, UniquedStringImp
     if (base.isObject() && (!filed || base.asCell()->type() == SlimClosureType))
         return putAndCache(access, base.asCell(), value, mode);
 
+    const Slot::Kind kind = filed ? filed->kind : Slot::Kind::Empty;
+    if (kind == Slot::Kind::ExtraPropertyAddition) {
+        using enum Object::ExtraPropertyStoreFlag;
+        auto stored = compiledObjectOrNull(base)->tryStoreExtraProperty(vm, uid, value, { IsKnownNotToBeField, IsDefinition, NamesExtraPropertiesStructure });
+        if (stored.kind != Object::ExtraPropertyStore::NotHandled)
+            return;
+    }
     PutPropertySlot slot(base, mode != PutMode::Sloppy, PutPropertySlot::PutById);
     if (mode == PutMode::Define && base.isObject())
         defineDataProperty(instance, asObject(base), access.ident, value, slot);
     else if (Object* object = compiledObjectOrNull(base)) {
-        bool chainLetsStoresPass = filed->kind == Slot::Kind::FieldCreation;
+        bool chainLetsStoresPass = kind == Slot::Kind::FieldCreation;
         Object::putWithKnownField(object, globalObject, access.ident, value, slot, object->fieldNamed(object->state(), access.ident), chainLetsStoresPass);
         Object::ensureStructureForExtraPropertiesIfNeeded(vm, object);
     } else

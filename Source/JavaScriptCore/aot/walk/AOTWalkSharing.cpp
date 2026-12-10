@@ -15,6 +15,7 @@
 #include "AOTLinkTables.h"
 #include "AOTOpcodeSets.h"
 #include "AOTPlan.h"
+#include "AOTSharedFields.h"
 #include "AOTSweep.h"
 #include <algorithm>
 #include <ranges>
@@ -259,9 +260,15 @@ static bool hasSafeFormForSharedAccess(const Draft& draft)
         Opcode::FindKeyInMap, Opcode::FindStringRangeInMap, Opcode::GetValueAtPlaceInMap, Opcode::TryPutValueAtPlaceInMap, Opcode::CollectionColumns,
         Opcode::GetMapValueByTag, Opcode::HasKeyByTag, Opcode::GetMapValueByStringTag, Opcode::HasStringKeyByTag,
         Opcode::GetKeyedPropertyAddress, Opcode::GetKeyedProperty, Opcode::PutKeyedProperty, Opcode::GetGlobalPropertyAddress, Opcode::GetGlobalProperty, Opcode::PutGlobalBinding,
-        Opcode::GetPropertyOfHeir, Opcode::PutPropertyOfHeir, Opcode::TryCopyFields,
+        Opcode::GetPropertyOfHeir, Opcode::PutPropertyOfHeir, Opcode::TryCopyFields, Opcode::EnumeratorGetByVal, Opcode::ElemGetByKeyParts,
     };
     return !partsOfAccesses.contains(draft.opcode);
+}
+
+static bool accessesSlotThatIsDeletedUnderLock(Walker& walker, const Draft& draft)
+{
+    static constexpr OpcodeSet accessesOfSlots { Opcode::GetSlot, Opcode::GetSlotOrUndefined, Opcode::GetSlotGetter, Opcode::GetSlotSetter, Opcode::PutSlot, Opcode::PutSlotOrAdd };
+    return accessesOfSlots.contains(draft.opcode) && isSharedAndDeletedInSight(walker.program(), walker.facts(), walker.plan(), membersOf(walker.types(), draft.receivers()), draft.key());
 }
 
 // Stands around the walk of an input operation, or around what is built for the head of a loop.
@@ -546,7 +553,7 @@ void SharedAccessScope::didBuild(Walker& walker, const Draft& draft, const Effec
         // Another thread may have seen the store, so it cannot be taken back for the iteration to run again.
         if (scope->m_hasStored)
             walker.state().forbidRestart();
-        if (hasSafeFormForSharedAccess(draft) && (walker.m_openLoops.isEmpty() || !walker.isBuildingInPreheader()))
+        if (hasSafeFormForSharedAccess(draft) && !accessesSlotThatIsDeletedUnderLock(walker, draft) && (walker.m_openLoops.isEmpty() || !walker.isBuildingInPreheader()))
             return;
     } else {
         if (effects.mayRunOtherCode() || draft.opcode == Opcode::CallDirect)

@@ -24,6 +24,7 @@
 #include "AOTProgramVerifier.h"
 #include "AOTRowsOfLayouts.h"
 #include "AOTScalarizedResults.h"
+#include "AOTSharedFields.h"
 #include "AOTSlotRepresentation.h"
 #include "AOTSort.h"
 #include "AOTTailCallPlan.h"
@@ -1204,7 +1205,7 @@ static void markSlotsFilledAtBirthInPlan(Program& program, const Facts& facts, c
                 bool isOfBirth = held.field({ id, field }).isOfBirth || (isFilledByParents && declared.flags.contains(FieldFlags::IsInherited) && held.fields[declaration].isOfBirth)
                     || (waitsForInitializer && declared.key && declared.form.isEmpty() && linked.fieldsFilledByEveryInitializer.names(program, id, declared.key));
                 bool gainsNamesBySpread = (held.recordsThatSpreadsFill.get(index) || (program.layouts[index].kind == LayoutKind::Record && held.layout(id).isFilledUnderComputedKeys)) && held.layout(id).possibleChanges.contains(LayoutChange::GainsProperty);
-                if (!isOfBirth || gainsNamesBySpread || !slotMayBeOfBirthInPlan(slots.layouts[index], field) || standsInRowOfClasses.quickGet(declaredLayoutOf(program, id).index()))
+                if (!isOfBirth || gainsNamesBySpread || isSharedAndDeletedInSight(program, facts, { id, field }) || !slotMayBeOfBirthInPlan(slots.layouts[index], field) || standsInRowOfClasses.quickGet(declaredLayoutOf(program, id).index()))
                     say(declaration, isLeftOutBySomeLayout);
                 else if (!isReadWithoutLook || !linked.field({ id, field }).isFilled)
                     say(declaration, isLookedAtInSomeLayout);
