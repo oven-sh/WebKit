@@ -133,6 +133,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 #if ENABLE(WEBASSEMBLY)
 #include "JSWebAssemblyHelpers.h"
 #include "JSWebAssemblyInstance.h"
+#include "JSWebAssemblyModule.h"
 #include "JSWebAssemblyStruct.h"
 #include "WasmCallee.h"
 #include "WasmCalleeGroup.h"
@@ -2267,6 +2268,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionCreateDOMJITGetterBaseJSObject);
 static JSC_DECLARE_HOST_FUNCTION(functionCreateWasmStreamingParser);
 static JSC_DECLARE_HOST_FUNCTION(functionCreateWasmStreamingCompilerForCompile);
 static JSC_DECLARE_HOST_FUNCTION(functionCreateWasmStreamingCompilerForInstantiate);
+static JSC_DECLARE_HOST_FUNCTION(functionWasmModuleTierUpsInFlight);
 #endif
 #if ENABLE(WEBASSEMBLY_DEBUGGER)
 static JSC_DECLARE_HOST_FUNCTION(functionCreateWasmStreamingCompilerForInstantiateWithURL);
@@ -3835,6 +3837,25 @@ JSC_DEFINE_HOST_FUNCTION(functionCreateWasmStreamingCompilerForCompile, (JSGloba
     compiler->streamingCompiler().finalize(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
     return JSValue::encode(compiler->promise());
+}
+
+// [bbq, omg, osrEntry]: Wasm::Module::tierUpsInFlight().
+JSC_DEFINE_HOST_FUNCTION(functionWasmModuleTierUpsInFlight, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto* module = dynamicDowncast<JSWebAssemblyModule>(callFrame->argument(0));
+    if (!module)
+        return JSValue::encode(jsUndefined());
+    auto inFlight = module->module().tierUpsInFlight();
+    JSArray* result = constructEmptyArray(globalObject, nullptr);
+    RETURN_IF_EXCEPTION(scope, { });
+    for (unsigned count : { inFlight.bbq, inFlight.omg, inFlight.osrEntry }) {
+        result->push(globalObject, jsNumber(count));
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    return JSValue::encode(result);
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionCreateWasmStreamingCompilerForInstantiate, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -6434,6 +6455,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "createWasmStreamingParser"_s, functionCreateWasmStreamingParser, 0);
     addFunction(vm, allowIfNotFuzz, "createWasmStreamingCompilerForCompile"_s, functionCreateWasmStreamingCompilerForCompile, 0);
     addFunction(vm, allowIfNotFuzz, "createWasmStreamingCompilerForInstantiate"_s, functionCreateWasmStreamingCompilerForInstantiate, 0);
+    addFunction(vm, allowIfNotFuzz, "wasmModuleTierUpsInFlight"_s, functionWasmModuleTierUpsInFlight, 1);
 #endif
 #if ENABLE(WEBASSEMBLY_DEBUGGER)
     addFunction(vm, allowIfNotFuzz, "hasDebuggerContinued"_s, functionHasDebuggerContinued, 0);

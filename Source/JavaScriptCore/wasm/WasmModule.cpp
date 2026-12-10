@@ -197,6 +197,42 @@ Ref<Wasm::InstanceAnchor> Module::registerAnchor(JSWebAssemblyInstance* instance
     return anchor;
 }
 
+auto Module::tierUpsInFlight() -> TierUpsInFlight
+{
+    TierUpsInFlight result;
+    for (uint8_t modeIndex = 0; modeIndex < numberOfMemoryModes; ++modeIndex) {
+        auto mode = static_cast<MemoryMode>(modeIndex);
+        for (auto& callee : m_ipintCallees.get()) {
+            auto& tierUpCounter = callee->tierUpCounter();
+            Locker locker { tierUpCounter.m_lock };
+            result.bbq += tierUpCounter.compilationStatus(mode) == IPIntTierUpCounter::CompilationStatus::Compiling;
+        }
+#if ENABLE(WEBASSEMBLY_BBQJIT)
+        RefPtr<CalleeGroup> calleeGroup;
+        {
+            Locker locker { m_lock };
+            calleeGroup = m_calleeGroups[modeIndex];
+        }
+        if (!calleeGroup)
+            continue;
+        for (unsigned index = 0; index < m_ipintCallees->size(); ++index) {
+            RefPtr<BBQCallee> bbqCallee;
+            {
+                Locker locker { calleeGroup->m_lock };
+                bbqCallee = calleeGroup->bbqCallee(locker, FunctionCodeIndex(index));
+            }
+            if (!bbqCallee)
+                continue;
+            auto& tierUpCounter = bbqCallee->tierUpCounter();
+            Locker locker { tierUpCounter.getLock() };
+            result.omg += tierUpCounter.compilationStatusForOMG(mode) == TierUpCount::CompilationStatus::StartCompilation;
+            result.osrEntry += tierUpCounter.compilationStatusForOMGForOSREntry(mode) == TierUpCount::CompilationStatus::StartCompilation;
+        }
+#endif
+    }
+    return result;
+}
+
 std::unique_ptr<MergedProfile> Module::createMergedProfile(const IPIntCallee& callee)
 {
     auto result = makeUnique<MergedProfile>(callee);
