@@ -10630,6 +10630,29 @@ static ALWAYS_INLINE bool askGuardOfNameReadOffConstructorFunction(Walker& walke
 
 static constexpr uint32_t mostOperationsOfForwardedCallInArms = 6;
 
+static bool mayReadForwarderOffClosureInLoop(Walker& walker, const BodyValue& read, Reference function)
+{
+    if (!walker.isInLoop() || !walker.has(Mechanism::Guesses) || !walker.opensGuesses() || !function.isValue() || walker.facts().layoutsByNames().isNameOfSomeLayout(read.key()))
+        return false;
+    TypeArena& types = walker.types();
+    TypeID proven = walker.typeOf(function);
+    if (types.isSubset(proven, TypeTable::function) || !types.overlap(proven, TypeTable::function))
+        return false;
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID holding = index.stripCasts(read.objectOperand());
+    if (!holding || index.isParameter(holding))
+        return false;
+    BodyValue source = index.value(holding);
+    bool isFieldOfLayout = source.opcode() == Opcode::PropGet && !source.isFreeName() && walker.facts().layoutsByNames().isNameOfSomeLayout(source.key());
+    if (!isFieldOfLayout && source.opcode() != Opcode::ElemGet)
+        return false;
+    ValueID call = index.onlyUsingValue(read.id());
+    if (!call || index.opcodeOf(call) != Opcode::Call)
+        return false;
+    auto forwarded = index.value(call).as<Opcode::Call>();
+    return forwarded.calleeOperand() == read.id() && forwarded.thisValueOperand() == read.objectOperand();
+}
+
 static bool checkClosureOfForwardedCall(Walker& walker, const BodyValue& read)
 {
     if (read.isFreeName() || (read.key() != walker.program().keyOf(BuiltinNames::call) && read.key() != walker.program().keyOf(BuiltinNames::apply)))
@@ -10638,7 +10661,7 @@ static bool checkClosureOfForwardedCall(Walker& walker, const BodyValue& read)
         return false;
     Reference function = walker.referenceOf(read.objectOperand());
     TypeID proven = function && function.isRecord() ? walker.typeOf(function) : TypeID();
-    if (!proven || !functionOfForwardedCall(walker, read, proven) || !typeOfFunctionReadOffFunctionPrototype(walker, read.key()))
+    if (!proven || (!functionOfForwardedCall(walker, read, proven) && !mayReadForwarderOffClosureInLoop(walker, read, function)) || !typeOfFunctionReadOffFunctionPrototype(walker, read.key()))
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
     BodyBlock block = index.block(index.blockOf(read.id()));
