@@ -884,8 +884,7 @@ static Vector<ClassCreationPlan> classCreationOfPlan(const Program& program, con
         }
 
         bool basesAreEvaluatedOnce = classesBelowClassesEvaluatedOnce.quickGet(index);
-        // A lazy holder is rebuilt in place by whichever read first needs its members, which other threads could not run beside.
-        plan.createsMembersLazily = !program.usesThreads && facts.isEvaluatedAtMostOnce(id) && recordCreatesSide[static_cast<unsigned>(ClassSide::Prototype)];
+        plan.createsMembersLazily = facts.isEvaluatedAtMostOnce(id) && recordCreatesSide[static_cast<unsigned>(ClassSide::Prototype)];
         plan.createsPrototypeBeforeClassObject = plan.createsMembersLazily && basesAreEvaluatedOnce && classesWhoseRowEndsWithoutHeritage.quickGet(index);
         plan.createsClassObjectOnMutation = plan.createsMembersLazily && basesAreEvaluatedOnce && recordCreatesSide[static_cast<unsigned>(ClassSide::Static)];
         plan.guardsHoldWhileClear = classesWhoseGuardsHoldWhileClear.quickGet(index);

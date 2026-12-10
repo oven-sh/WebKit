@@ -27,7 +27,7 @@ struct SharingTables;
 
 // What other threads can do to an object, a field or a variable.
 enum class Sharing : uint8_t {
-    // No two threads use it.
+    // No two threads use it at once. The result of a thread can go on to be used by the main thread.
     Confined,
     // Several threads may read it at once, and the program does not write to it while they can. Code that assumes one thread
     // is right for it, as long as a read stores nothing in it, and a header whose lock bits are set is not misread.
@@ -42,10 +42,13 @@ enum class SharedKind : uint8_t {
     AsyncGenerator,
     Array,
     Collection,
+    Object, // Of any kind.
 };
+constexpr size_t numberOfSharedKinds = static_cast<size_t>(SharedKind::Object) + 1;
 
 // Everything is Confined in a program that starts no thread. Whatever the analysis knows nothing of is Shared.
 // Strings are not followed: in a program with threads any string may be in use by several.
+// Nor are the bytes of buffers: any of them may change under a thread, as those of a SharedArrayBuffer do.
 class SharingFacts {
 public:
     SharingFacts();
@@ -70,12 +73,14 @@ public:
     // its callers together. Where it is inlined, what is said of the operation that it is inlined for holds too.
     bool standsForBuiltin(FunctionID function) const { return m_tables && lookUpStandsForBuiltin(function); }
 
+    // Confined only if no other thread can get any closure of the function, be it just to call it.
+    Sharing ofClosures(FunctionID function) const { return m_tables ? lookUpClosures(function) : Sharing::Confined; }
     Sharing ofVariable(VariableID variable) const { return m_tables ? lookUpVariable(variable) : Sharing::Confined; }
     // In every object or environment of the layout, and of the layouts that extend it.
     Sharing ofField(FieldReference field) const { return m_tables ? lookUpField(field) : Sharing::Confined; }
     Sharing ofLayout(LayoutID layout) const { return m_tables ? lookUpLayout(layout) : Sharing::Confined; }
 
-    // The most that holds for any object of the kind, for what an image has one of.
+    // Shared if any object of the kind is, and otherwise Confined. For what an image has one of.
     Sharing ofKind(SharedKind kind) const { return m_tables ? lookUpKind(kind) : Sharing::Confined; }
 
     // Whether a buffer can be detached or resized while another thread uses it.
@@ -92,6 +97,7 @@ private:
     Sharing lookUpOperation(FunctionID, const BodyIndex&, ValueID) const;
     Sharing lookUpFunction(FunctionID) const;
     Sharing lookUpCall(FunctionID) const;
+    Sharing lookUpClosures(FunctionID) const;
     bool lookUpStandsForBuiltin(FunctionID) const;
     bool lookUpMayChangeStorageOfSharedViews() const;
     Sharing lookUpVariable(VariableID) const;

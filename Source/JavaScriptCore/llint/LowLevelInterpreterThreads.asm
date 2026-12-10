@@ -927,6 +927,7 @@ threadsOp(op_enumerator_put_by_val, OpEnumeratorPutByVal, macro (size, get, disp
 end)
 
 # Like the thunks of LowLevelInterpreterAOT.asm.
+beginSigningLinkRegister
 global _llint_threads_array_push_thunk
 _llint_threads_array_push_thunk:
     bineq CalleeFrameAtEntry + ArgumentCountIncludingThis + LowWordOffset[sp], 2, .threadsPushHostFunction
@@ -949,14 +950,16 @@ _llint_threads_array_push_thunk:
     storei t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t7]
     unlockCell(t3)
     orq t5, t1
+    btqz t2, .threadsPushedCell
     move t1, r0
-    functionPrologue()
-    btqnz t2, .threadsPushIsDone
+    ret
+
+.threadsPushedCell:
+    preserveCallerPCAndCFR()
     move t3, a0
     move t1, a1
     cCall2(_llint_write_barrier_of_current_thread)
-.threadsPushIsDone:
-    functionEpilogue()
+    restoreCallerPCAndCFR()
     ret
 
 .threadsPushIsFull:
@@ -978,6 +981,25 @@ _llint_threads_bound_function_call_thunk:
 
 .threadsBoundHostFunction:
     jumpToHostFunction()
+
+global _llint_threads_typed_array_length_thunk
+_llint_threads_typed_array_length_thunk:
+    loadq CalleeFrameAtEntry + ThisArgumentOffset[sp], t3
+    move constexpr JSValue::NotCellMask, t1
+    btqnz t3, t1, .threadsLengthHostFunction
+    loadb JSCell::m_type[t3], t1
+    subi FirstTypedArrayType, t1
+    biaeq t1, constexpr NumberOfTypedArrayTypesExcludingDataView, .threadsLengthHostFunction
+    btbnz JSArrayBufferView::m_mode[t3], (constexpr isResizableOrGrowableSharedMode), .threadsLengthHostFunction
+    loadq JSArrayBufferView::m_length[t3], t1
+    bqa t1, 0x7fffffff, .threadsLengthHostFunction
+    move constexpr JSValue::NumberTag, r0
+    orq t1, r0
+    ret
+
+.threadsLengthHostFunction:
+    jumpToHostFunction()
+endSigningLinkRegister
 
 entry(llint_threads, macro ()
     macro useHandler(origin, opcodeName)

@@ -7,6 +7,7 @@
 #include "ThreadAPI.h"
 
 #include "AOTObject.h"
+#include "AOTPropertyWalk.h"
 #include "ErrorInstanceInlines.h"
 #include "ErrorPrototype.h"
 #include "GetterSetter.h"
@@ -373,6 +374,9 @@ public:
     {
         auto scope = DECLARE_THROW_SCOPE(m_vm);
 #if ENABLE(AOT)
+        // Compiled code stores to a static field without the lock for as long as it lies in a variable.
+        if (intent == Intent::Write && m_object->type() == CompiledClosureType)
+            AOT::PropertyWalk::materializeLazyProperties(m_vm, m_object);
         if (AOT::Object* compiled = m_index ? nullptr : AOT::compiledObjectOrNull(m_object)) {
             m_field = compiled->writableFieldInSlot(m_name);
             if (m_field)

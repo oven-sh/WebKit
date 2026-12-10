@@ -27,13 +27,39 @@ Every cell has a lock in its header, taken with `CellLocker`.
 - It is let go while its holder runs JavaScript, and taken again afterwards. Code already has to assume that a call to
   JavaScript changes anything, so a whole built-in function can be put under one locker.
 - Its holder does not stop for a collection, so waiting for it is not a point at which one can happen.
-- Readers that contend stop writing to the header. They announce themselves in their own VM, and a writer waits for them.
+- Readers that contend stop writing to the header. They announce themselves in a slot of their own, and a writer waits for them.
 
 Reads of named properties and of elements take no lock. They load the value and then check that the header has not changed and
 is not locked. Replaced storage stays valid until the next collection, which cannot happen in between.
 
 Things that are done once (installing a function's code, initializing a lazy property, firing a watchpoint) are done under the group's
 `EngineLocker`, which follows the same rules. It is never held while JavaScript runs.
+
+## Locks
+
+A lock is two bits of a byte: in a cell, the indexing byte. The *held* bit is set by a compare-and-swap. The *shared* bit says
+that readers may be using their slots, and stays set while the cell is unlocked, so a comparison of headers has to mask it.
+`cellLock()`, `ConcurrentJSLock`, `SharedStateLock` and the `EngineLock`s are the same mechanism. A waiter spins, then sleeps in
+a queue, and is handed the lock if it has been first for a few milliseconds.
+
+The program decides which objects are locked together, so there can be no order of locks. Instead the waiters look for a cycle
+and break it. One that wants to read a cell, or wants a lock of the engine, *borrows*: it goes ahead, and the holder stays where
+it is until that is over. One that wants to change a cell *backs off*: it lets go of all its locks and takes them again. For code
+that holds the lock of a cell X this means:
+
+1. While it takes a shared lock, a lock of the engine, or the lock of a cell that can be reached only by this thread or only
+   through X, nobody changes X. Others may read X, so it has to be readable then.
+2. While it takes `CellLocker` on any other cell, X may change. So lock the target before the sources, or lock both before reading
+   either.
+3. The same goes for a `CellLocker` of X inside a `SharedCellLocker` of X.
+4. While the holder of a lock of the engine takes any further lock, another thread may use what the first one guards, as a
+   watchpoint could. Of two `EngineLock`s in a cycle the earlier one is lent, and a `SharedStateLock` before either.
+5. A call to JavaScript, a `BlockingScope`, stopping the other threads and a synchronous collection let go of everything.
+6. The waiters do not see a plain `WTF::Lock`. Under one, take none of these locks and allocate no cell.
+
+Machine code (`CellLockAssembler.h`) tries the lock once, if neither bit is set, and otherwise calls C++. It checks the structure
+and loads the butterfly after it has the lock, makes no call and takes no second lock while it holds it, and runs the write barrier
+after it has let go.
 
 ## Named properties
 
@@ -164,6 +190,17 @@ declarations are checked and made under the global object's lock, as one step.
 
 An error's `stack` is made by the first thread that uses it. If that runs JavaScript (`Error.prepareStackTrace`), other threads that
 use `stack`, `line`, `column` or `sourceURL` wait for it as they do for a module that is being evaluated.
+
+## The interpreter
+
+`LowLevelInterpreterThreads.asm` replaces the handlers that use an object's storage or that write to the shared
+`UnlinkedCodeBlock`. Since no JIT takes over, it also installs those handlers of `LowLevelInterpreterAOT.asm` that need no compiled
+code. The prologue swaps in the thread's own `CodeBlock`.
+
+Its property caches have no watchpoints, so no thread has to clear another's. An entry names the structure of every object from
+the base to the holder, and they are compared at each use. That relies on an object never getting an earlier structure back.
+Behind the cache of each site is a table of the thread (`LLInt::PropertyCacheOfThread`), so that a site which sees many
+structures takes no lock either.
 
 ## Stopping threads
 

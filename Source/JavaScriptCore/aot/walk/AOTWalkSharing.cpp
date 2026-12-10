@@ -374,7 +374,9 @@ bool SharedAccessScope::walk(const BodyValue& value)
     Walker& walker = m_walker;
     SharingOfWalk& sharing = walker.m_sharing;
     m_value = &value;
-    if (m_outer && m_outer->m_site == m_site && m_outer->m_numberOfFrames == m_numberOfFrames)
+    // An operation is walked once more behind the tests that it has built for itself, and what those have shown holds for it.
+    bool standsInOwnArm = m_outer && m_outer->m_site == m_site && m_outer->m_numberOfFrames == m_numberOfFrames;
+    if (standsInOwnArm)
         m_outer->m_wasWalkedInArms = true;
     else if (m_outer && m_outer->m_numberOfFrames < m_numberOfFrames)
         m_outer->m_hasEnteredCallee = true;
@@ -384,7 +386,8 @@ bool SharedAccessScope::walk(const BodyValue& value)
     if (m_isShared) {
         LocationMasks interference = interferenceAtSharedAccess(walker, value);
         sharing.heaps = interference.heaps();
-        forget(interference);
+        if (!standsInOwnArm)
+            forget(interference);
     }
     if (isTakenAsShared)
         sharing.heaps.add(heapsOfSharedObjects);
