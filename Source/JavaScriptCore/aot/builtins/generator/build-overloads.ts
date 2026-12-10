@@ -430,6 +430,7 @@ function flagsOf(context: OverloadContext): OverloadFlag[] {
     OnlyPropagatesErrors: signature.onlyPropagatesErrors ?? false,
     ResultIsDeclaredOnly: signature.resultIsDeclaredOnly ?? false,
     ResultIsHeld: signature.resultIsHeld ?? false,
+    NeedsThreads: signature.needsThreads ?? false,
   };
   return overloadFlags.filter(flag => isSet[flag]);
 }
