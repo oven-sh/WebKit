@@ -7,7 +7,6 @@
 #include "AOTModuleGraph.h"
 #include "AOTInliningAcrossFiles.h"
 #include "AOTModules.h"
-#include "JSNativeStdFunction.h"
 
 #if ENABLE(AOT)
 
@@ -33,6 +32,7 @@
 #include "JSCInlines.h"
 #include "JSMicrotask.h"
 #include "JSModuleLoader.h"
+#include "JSNativeStdFunction.h"
 #include "MicrotaskQueueInlines.h"
 #include "ModuleGraphLoadingState.h"
 #include "ModuleLoadingContext.h"
