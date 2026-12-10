@@ -12,9 +12,12 @@
 #include "AOTInstance.h"
 #include "AOTOperationArguments.h"
 #include "AOTOperationScope.h"
+#include "JSArrayIteratorInlines.h"
 #include "JSCInlines.h"
 #include "JSMapInlines.h"
+#include "JSMapIterator.h"
 #include "JSSetInlines.h"
+#include "JSSetIterator.h"
 #include "JSWeakMapInlines.h"
 #include "JSWeakSet.h"
 #include "WeakMapImplInlines.h"
@@ -53,6 +56,22 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTFindInSharedWeakCollection, Encode
     SharedCellLocker locker { map };
     JSValue value = map->get(key.asCell());
     return !value.isUndefined() || map->has(key.asCell()) ? JSValue::encode(value) : encodedJSValue();
+}
+
+// Threads that step one iterator of the engine get each value once. The mark of a closed iterator stands for the end.
+JSC_DEFINE_JIT_OPERATION(operationAOTStepSharedIterator, EncodedJSValue, (Instance* instance, EncodedJSValue encodedIterator))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTStepSharedIterator);
+    JSCell* iterator = JSValue::decode(encodedIterator).asCell();
+    JSValue value;
+    bool hasValue;
+    if (iterator->type() == JSMapIteratorType)
+        hasValue = uncheckedDowncast<JSMapIterator>(iterator)->next(globalObject, value);
+    else if (iterator->type() == JSSetIteratorType)
+        hasValue = uncheckedDowncast<JSSetIterator>(iterator)->next(globalObject, value);
+    else
+        hasValue = cellArgument<JSArrayIterator>(iterator, Entry::operationAOTStepSharedIterator)->nextOfArrayLike(globalObject, value);
+    OPERATION_RETURN(scope, JSValue::encode(hasValue ? value : JSValue(vm.orderedHashTableSentinel())));
 }
 
 template<typename Functor>

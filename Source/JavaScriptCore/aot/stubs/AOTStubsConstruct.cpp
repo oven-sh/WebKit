@@ -194,6 +194,8 @@ static void loadRememberedPrototypeProperty(StubAssembler& jit, GPRReg function,
     Jump isStructureNotRemembered = jit.branch32(CCallHelpers::NotEqual, Address(place, OBJECT_OFFSETOF(PlaceOfPrototypeProperty, structureID)), structureID);
     isFirstOfSet.link(&jit);
     jit.load32(Address(place, OBJECT_OFFSETOF(PlaceOfPrototypeProperty, offset)), offset);
+    if (jit.options().usesThreads)
+        jit.loadFence();
     jit.loadProperty(function, offset, prototype);
     isNotRemembered.append(jit.branchIfNotCell(prototype));
     isNotRemembered.append(jit.branchIfNotObject(prototype));

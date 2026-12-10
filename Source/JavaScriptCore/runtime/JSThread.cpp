@@ -152,6 +152,7 @@ void JSThread::callFunction(VM& vm)
     JSGlobalObject* globalObject = realm();
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
+    vm.didSynchronizeWithOtherThreads();
     JSValue function = m_functionAndArguments->get(0);
     MarkedArgumentBuffer arguments;
     for (unsigned i = 1; i < m_functionAndArguments->length(); ++i)
@@ -186,6 +187,7 @@ void JSThread::didFinish(Ending ending)
 
 JSValue JSThread::thrownValue(JSGlobalObject* globalObject)
 {
+    globalObject->vm().didSynchronizeWithOtherThreads();
     switch (m_ending) {
     case Ending::Completed:
         return m_didThrow ? m_result.get() : JSValue();

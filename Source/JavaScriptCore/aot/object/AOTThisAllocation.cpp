@@ -17,6 +17,7 @@
 #include "AOTObjectModel.h"
 #include "AOTPropertyCachesAnswers.h"
 #include "AOTRuntimeReporter.h"
+#include "AOTSharedTables.h"
 #include "AOTState.h"
 #include "AOTThisAllocationInlines.h"
 #include "FunctionRareData.h"
@@ -80,7 +81,7 @@ const LayoutData* ClassTable::constructorFunctionWithPrototype(VM& vm, JSObject*
     if (!held && prototype->type() == FinalObjectType) {
         JSValue constructor = prototype->getDirect(vm, vm.propertyNames->constructor);
         auto* function = constructor && constructor.isObject() ? dynamicDowncast<Closure>(asObject(constructor)) : nullptr;
-        if (!function || Instance::owning(function) != &m_state.instance || function->prototypeProperty(vm) != JSValue(prototype))
+        if (!function || Instance::owning(function) != &caches().instance || function->prototypeProperty(vm) != JSValue(prototype))
             return nullptr;
         held = classConstructedBy(functionOfOwnClosure(*function));
         side = ClassSide::Prototype;
@@ -185,8 +186,10 @@ Object* ClassTable::createWithoutFields(VM& vm, Structure* structure, const Layo
     validateMutation(vm, *object, ObjectMutation::ConstructDirectly);
     CompiledStructure* compiled = uncheckedDowncast<CompiledStructure>(structure);
     if (!compiled->wordsOfObjectWithoutFields()) {
+        TablesLocker tablesLocker { m_state };
         if (!wordsOfObjectWithoutFields(layout))
             keepWordsOfObjectWithoutFields(layout, *object);
+        publicationFence();
         compiled->setWordsOfObjectWithoutFields(wordsOfObjectWithoutFields(layout));
     }
     return object;
@@ -206,14 +209,23 @@ static bool isRememberedFor(FunctionRareData& rareData, Structure* remembered, J
     return closureNumberOf(constructor) == rememberedConstructor && constructor->structure()->realm() == remembered->realm();
 }
 
+Structure* rememberedStructureOfThisWithThreads(JSCell* constructor, JSCell* newTarget)
+{
+    SharedCellLocker threadLocker { newTarget };
+    return rememberedStructureOfThisWithoutLock(constructor, newTarget);
+}
+
 JSObject* ClassTable::createThis(JSGlobalObject* globalObject, JSObject* constructor, JSObject* newTarget)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSFunction* target = dynamicDowncast<JSFunction>(newTarget);
     FunctionRareData* rareData = target ? target->rareData() : nullptr;
+    SharedCellLocker readLocker { target };
     Structure* remembered = rareData ? rareData->compiledAllocationStructure() : nullptr;
-    if (remembered && isRememberedFor(*rareData, remembered, constructor, newTarget)) {
+    bool isRemembered = remembered && isRememberedFor(*rareData, remembered, constructor, newTarget);
+    readLocker.unlockEarly();
+    if (isRemembered) {
         if (const LayoutData* layout = compiledLayoutOrNull(remembered))
             return createWithoutFields(vm, remembered, *layout);
         return constructEmptyObject(vm, remembered);
@@ -258,6 +270,9 @@ JSObject* ClassTable::createThis(JSGlobalObject* globalObject, JSObject* constru
             if (constructor == newTarget)
                 return object;
         }
+        CellLocker threadLocker { target };
+        if (threadsEnabled() && ownPrototypeProperty(vm, target) != JSValue(prototype)) [[unlikely]]
+            return object;
         target->ensureRareData(vm)->setCompiledAllocation(vm, structure, number);
     } else if (resolved->wasReadWithoutSideEffects && function && constructor == newTarget)
         rememberThisBesideCallee(vm, newTarget, object->structure());
@@ -305,6 +320,7 @@ void ClassTable::rememberThisBesideCallee(VM& vm, JSObject* callee, Structure* s
 {
     if (!flattenOnce(vm, callee))
         return;
+    SharedCellLocker threadLocker { callee };
     Structure* structure = callee->structure();
     unsigned attributes = 0;
     PropertyOffset offset = structure->isDictionary() ? invalidOffset : structure->get(vm, vm.propertyNames->prototype, attributes);
@@ -328,9 +344,10 @@ JSObject* ClassTable::prototypeForInstancesOf(VM& vm, JSObject* compiledCallee)
 
 void ClassTable::rememberPlaceOfPrototypeProperty(VM& vm, Closure* function, JSObject* prototype)
 {
-    Structure* structure = function->structure();
     if (!flattenOnce(vm, function))
         return;
+    SharedCellLocker threadLocker { function };
+    Structure* structure = function->structure();
     unsigned attributes = 0;
     PropertyOffset offset = structure->get(vm, vm.propertyNames->prototype, attributes);
     if (!isValidOffset(offset)) {
@@ -357,6 +374,7 @@ void ClassTable::rememberPlaceOfPrototypeProperty(Structure* structure, Property
 
 JSObject* ClassTable::prototypeOfClassObject(VM& vm, Closure* classObject)
 {
+    SharedCellLocker threadLocker { classObject };
     Structure* structure = classObject->structure();
     unsigned attributes = 0;
     PropertyOffset offset = structure->isDictionary() ? invalidOffset : structure->get(vm, vm.propertyNames->prototype, attributes);
@@ -555,12 +573,13 @@ JSObject* ClassTable::instanceWithPrototype(VM& vm, Object* allocated, JSObject*
     JSObject* instance = hasShapeOfRequestedClass ? static_cast<JSObject*>(createClassInstance(vm, *requested, prototype)) : createOrdinaryInstance(m_state.instance.globalObject, allocatedLayout.numberOfFields, prototype);
     if (listsNoField)
         return instance;
-    allocated->forEachFieldInKeyOrder(m_state, [&](uint16_t index) {
+    State& state = m_state.ofCurrentThread();
+    allocated->forEachFieldInKeyOrder(state, [&](uint16_t index) {
         const FieldData& field = allocatedLayout.fields()[index];
         if (hasShapeOfRequestedClass && ancestry == Ancestry::SameOrBelow)
-            copyFieldToInstance(vm, m_state, *allocated, field, *uncheckedDowncast<Object>(instance));
+            copyFieldToInstance(vm, state, *allocated, field, *uncheckedDowncast<Object>(instance));
         else
-            defineFieldOnInstance(vm, m_state, *allocated, field, *instance);
+            defineFieldOnInstance(vm, state, *allocated, field, *instance);
     });
     return instance;
 }

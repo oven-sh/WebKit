@@ -27,6 +27,10 @@ public:
     static uint32_t beginStretch(Walker&);
     static void didPass(Walker&, ValueID input, uint32_t stretch);
 
+    // Takes out of an access to a shared list what has been found out about its storage, or gives the constant that stands for it.
+    static Reference simplifyAccessToElements(Walker&, Draft&);
+    // For a list that the walk has made to keep state in.
+    static Reference buildAccessToPrivateList(Walker&, Draft&&);
     static void willBuild(Walker&, Draft&, const Effects&);
     static void willBuild(Walker&, TerminatorDraft&, const Effects&);
     static void didBuild(Walker&, const Draft&, const Effects&, ValueID);
@@ -42,6 +46,8 @@ public:
 bool isSharedOperation(const Walker&, ValueID input);
 bool isSharedOperation(const Walker&, FunctionID, const BodyIndex&, ValueID input);
 bool isSharedValue(const Walker&, ValueID input);
+// Whether another thread may change the list, collection or iterator under the operation that is being walked.
+bool accessesSharedContentsOf(Walker&, Reference);
 bool isSharedVariable(const Walker&, VariableID);
 bool isSharedField(const Walker&, FieldReference);
 bool callAccessesSharedState(const Walker&, FunctionID callee);

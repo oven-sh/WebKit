@@ -352,6 +352,7 @@ aot/runtime/AOTBuiltinModules.cpp
 aot/runtime/AOTCallOperations.cpp
 aot/runtime/AOTCaseConversions.cpp
 aot/runtime/AOTChainDependents.cpp
+aot/runtime/AOTChainReliance.cpp
 aot/runtime/AOTClassOperations.cpp
 aot/runtime/AOTCompactTable.cpp
 aot/runtime/AOTCompiledFrameIterator.cpp

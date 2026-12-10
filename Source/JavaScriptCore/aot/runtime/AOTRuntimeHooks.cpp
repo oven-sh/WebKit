@@ -86,6 +86,7 @@ bool rejectsNativeConstructorProperty(JSGlobalObject* realm, PropertyName name)
 static JSValue findFixedValueAbove(VM& vm, JSObject* function, PropertyName name)
 {
     for (JSObject* above = function->getPrototypeDirect().getObject(); above; above = above->getPrototypeDirect().getObject()) {
+        SharedCellLocker threadLocker { above };
         Structure* structure = above->structure();
         TypeInfo typeInfo = structure->typeInfo();
         if (structure->isCompiledStructure() || typeInfo.overridesGetOwnPropertySlot() || typeInfo.overridesGetPrototype() || structure->hasNonReifiedStaticProperties())

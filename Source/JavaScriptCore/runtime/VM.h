@@ -1099,10 +1099,21 @@ public:
         Add,
         Remove,
         Change,
+        Replace, // Only the value of a plain data property.
         Prototype,
     };
     JS_EXPORT_PRIVATE void invalidateStructureChainIntegrity(StructureChainIntegrityEvent, JSObject* changed, UniquedStringImpl* uid = nullptr);
     void invalidateStructureChainIntegrity(StructureChainIntegrityEvent, JSObject* changed, std::span<UniquedStringImpl* const> uids);
+    // After anything by which the program can tell that what another thread did came first: a lock, an atomic, a join.
+    // False if what they have posted has to wait for a poll.
+    ALWAYS_INLINE bool didSynchronizeWithOtherThreads()
+    {
+#if ENABLE(AOT)
+        if (threadsEnabled() && aotState().hasPostedChainChanges.load()) [[unlikely]]
+            return aotState().tryTakePostedChainChanges();
+#endif
+        return true;
+    }
 
 #if ENABLE(REGEXP_TRACING)
     using RTTraceList = ListHashSet<RegExp*>;

@@ -3378,6 +3378,8 @@ Reference CallInWalkBuiltins::buildComparisonByContents(std::span<const Referenc
 
 Reference CallInWalkBuiltins::buildSearchInModuleArray(std::span<const Reference> arguments, AnswerOfSearch answer, Origin origin)
 {
+    if (m_walker.accessesShared(AbstractHeap::Elements))
+        return { };
     Reference list = m_receiver->value;
     if (!m_walker.isInRepeatedCode() || m_call.opcode() != Opcode::Call || !list || !list.isValue() || !m_types.isSubset(m_walker.typeOf(list), m_types.builtinClass(BuiltinClasses::Array)))
         return { };
@@ -3418,6 +3420,8 @@ Reference CallInWalkBuiltins::buildSearchInModuleArray(std::span<const Reference
 
 Reference CallInWalkBuiltins::buildLookupByTag(Reference key)
 {
+    if (m_walker.accessesShared(AbstractHeap::CollectionStorage))
+        return { };
     Reference collection = m_receiver->value;
     if (!m_walker.isInLoop() || m_walker.code().at(m_walker.currentBlock()).frequency != BlockFrequency::Normal || !key || !key.isValue() || !collection || !collection.isValue() || m_walker.isInvariantInInnermostLoop(key))
         return { };
