@@ -1116,6 +1116,14 @@ SUPPRESS_ASAN inline void JSGlobalObject::initStaticGlobals(VM& vm)
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#if USE(BUN_JSC_ADDITIONS)
+static JSC_DECLARE_CUSTOM_GETTER(asyncContextOfCurrentThread);
+JSC_DEFINE_CUSTOM_GETTER(asyncContextOfCurrentThread, (JSGlobalObject* globalObject, EncodedJSValue, PropertyName))
+{
+    return JSValue::encode(globalObject->asyncContextData());
+}
+#endif
+
 void JSGlobalObject::init(VM& vm)
 {
     ASSERT(vm.traps().isDeferringTermination());
@@ -2298,9 +2306,11 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     m_internalFieldTupleStructure.set(vm, this, InternalFieldTuple::createStructure(vm, this));
 
     InternalFieldTuple* asyncContext = InternalFieldTuple::create(vm, internalFieldTupleStructure(), jsUndefined(), jsUndefined());
-    putDirectWithoutTransition(
-        vm, vm.propertyNames->builtinNames().asyncContextPrivateName(),
-        asyncContext, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
+    constexpr unsigned asyncContextAttributes = PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly;
+    if (threadsEnabled()) [[unlikely]]
+        putDirectCustomAccessor(vm, vm.propertyNames->builtinNames().asyncContextPrivateName(), CustomGetterSetter::create(vm, asyncContextOfCurrentThread, nullptr), asyncContextAttributes | PropertyAttribute::CustomValue);
+    else
+        putDirectWithoutTransition(vm, vm.propertyNames->builtinNames().asyncContextPrivateName(), asyncContext, asyncContextAttributes);
     m_asyncContextData.set(vm, this, asyncContext);
 #endif
 
