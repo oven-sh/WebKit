@@ -73,6 +73,9 @@ private:
 
     void findFrameAddresses();
     void findJoinsOfInnerPointers();
+    void findNumbersInAddresses();
+    bool noteNumberInAddress(const Operation*);
+    bool readsNumberInAddress(const Operation* user) const;
     void findWatchedValues();
     void define(const Operation*, const Block*, Position);
     void noteRead(const Operation*, const Block*, Position);
@@ -142,6 +145,7 @@ private:
     BitSpan m_isDisplaced;
     BitSpan m_isFrameAddress;
     BitSpan m_joinsInnerPointers;
+    BitSpan m_isNumberInAddress;
     ArenaVector<uint32_t> m_liveRangeIn;
     ArenaVector<uint32_t> m_firstLiveRangeIn;
 
@@ -169,6 +173,7 @@ CollectorRulesChecker::CollectorRulesChecker(Procedure& proc)
     m_isDisplaced = BitSpan::create(m_arena, numberOfOperations);
     m_isFrameAddress = BitSpan::create(m_arena, numberOfOperations);
     m_joinsInnerPointers = BitSpan::create(m_arena, numberOfOperations);
+    m_isNumberInAddress = BitSpan::create(m_arena, numberOfOperations);
     m_liveRangeIn.fill(m_arena, proc.numberOfBlocks(), none);
     m_firstLiveRangeIn.fill(m_arena, proc.numberOfBlocks(), none);
 }
@@ -314,6 +319,62 @@ void CollectorRulesChecker::findJoinsOfInnerPointers()
     } while (markedPhiAlreadyPassed);
 }
 
+static bool readsBaseOfInstance(const Operation* base)
+{
+    if (base->opcode() != Load || base->type() != Int64 || !base->has(OperationFlag::NamesPermanentCell))
+        return false;
+    const Operation* instance = base->lastChild();
+    if (instance->opcode() == Add)
+        instance = instance->child(0);
+    return instance->hasNoPosition() || instance->opcode() == ArgumentReg;
+}
+
+static const Operation* numberInAddressOfCell(const Operation* address)
+{
+    const Operation* number = numberInAddress(address);
+    if (!number || number->opcode() != ZExt32)
+        return nullptr;
+    return readsBaseOfInstance(address->child(address->child(0) == number)) ? number : nullptr;
+}
+
+bool CollectorRulesChecker::noteNumberInAddress(const Operation* number)
+{
+    if (number->hasNoPosition() || needsPointerBeside(number) || m_isNumberInAddress.get(number->index()))
+        return false;
+    m_isNumberInAddress.set(number->index());
+    return true;
+}
+
+bool CollectorRulesChecker::readsNumberInAddress(const Operation* user) const
+{
+    if (user->opcode() == ZExt32)
+        return m_isNumberInAddress.get(user->index());
+    return numberInAddressOfCell(user);
+}
+
+void CollectorRulesChecker::findNumbersInAddresses()
+{
+    for (const Block* block : m_order.blocksInOrder()) {
+        for (const Operation* operation : block->operations()) {
+            const Operation* number = numberInAddressOfCell(operation);
+            if (number && noteNumberInAddress(number))
+                noteNumberInAddress(number->child(0));
+        }
+    }
+
+    bool notedChildAlreadyPassed;
+    do {
+        notedChildAlreadyPassed = false;
+        for (const Block* block : m_order.blocksInOrder()) {
+            for (const Operation* upsilon : block->upsilons()) {
+                const Operation* phi = upsilon->phi();
+                if (phi && !m_liveness.isDropped(upsilon) && m_isNumberInAddress.get(phi->index()))
+                    notedChildAlreadyPassed |= noteNumberInAddress(upsilon->child(0)) && upsilon->child(0)->opcode() == Phi;
+            }
+        }
+    } while (notedChildAlreadyPassed);
+}
+
 static bool holdsBitsOfItsChildren(const Operation* value)
 {
     switch (value->opcode()) {
@@ -356,7 +417,7 @@ void CollectorRulesChecker::findWatchedValues()
         Position positionOfEdges = m_order.earlyPositionOf(block, block->size() - 1);
         for (const Operation* upsilon : block->upsilons()) {
             const Operation* phi = upsilon->phi();
-            if (phi && !m_liveness.isDropped(upsilon) && !m_liveness.isDropped(phi))
+            if (phi && !m_liveness.isDropped(upsilon) && !m_liveness.isDropped(phi) && (upsilon->child(0)->hasNoPosition() || !m_isNumberInAddress.get(upsilon->child(0)->index()) || m_isNumberInAddress.get(phi->index())))
                 noteRead(upsilon->child(0), block, positionOfEdges);
         }
     }
@@ -371,7 +432,7 @@ void CollectorRulesChecker::define(const Operation* value, const Block* block, P
                 m_isDisplaced.set(index);
         }
     }
-    if (!needsPointerBeside(value) && !holdsCompressedPointer(value) && !m_isFrameAddress.get(index) && !m_joinsInnerPointers.get(index) && !keeperOf(value))
+    if (!needsPointerBeside(value) && !holdsCompressedPointer(value) && !m_isFrameAddress.get(index) && !m_joinsInnerPointers.get(index) && !m_isNumberInAddress.get(index) && !keeperOf(value))
         return;
     m_watchedOf[index] = m_watched.size();
     m_watched.append(m_arena, WatchedValue { value, block, definition });
@@ -399,6 +460,8 @@ static bool comparesNarrowReferenceWithConstant(const Operation* user, unsigned 
 void CollectorRulesChecker::noteReadsOf(const Operation* operation, const Block* block, Position position)
 {
     forEachLeaf(m_liveness, operation, [&](const Operation* user, unsigned childIndex, const Operation* leaf) {
+        if (!leaf->hasNoPosition() && m_isNumberInAddress.get(leaf->index()) && !readsNumberInAddress(user))
+            return;
         if (!comparesNarrowReferenceWithConstant(user, childIndex, leaf))
             noteRead(leaf, block, position);
     });
@@ -591,6 +654,8 @@ bool CollectorRulesChecker::checkAcross(const Operation* value, const Safepoint&
         return fail(FailureKind::FrameAddressAcrossSuspension, value);
     if (isSuspension && m_joinsInnerPointers.get(value->index()))
         return fail(FailureKind::InnerPointerWithoutOwner, value);
+    if (m_isNumberInAddress.get(value->index()))
+        return fail(FailureKind::NarrowReferenceWithoutPointer, value);
 
     if (!needsPointerBeside(value) && holdsCompressedPointer(value)) {
         bool everyPointerIsHeld = true;
@@ -661,6 +726,7 @@ bool CollectorRulesChecker::run()
 {
     findFrameAddresses();
     findJoinsOfInnerPointers();
+    findNumbersInAddresses();
     findWatchedValues();
     for (uint32_t watched = m_watched.size(); watched--;)
         findLiveRangesOf(watched);

@@ -793,6 +793,8 @@ bool CollectorOfKeyOrders::collectThisKeysBelow(const LinkTables& link, const Th
     Vector<EventOnThis, 32> events;
     for (const EventOnThis& event : eventsOnThis(link, summaries, function)) {
         FunctionID method = event.nameCalled ? link.findWrittenMethod(m_program, layoutOfThis, event.nameCalled) : event.method;
+        if (!method && event.nameCalled)
+            method = link.findMethodAssignedToPrototype(m_program, layoutOfThis, event.nameCalled);
         if (method || !event.nameCalled)
             events.append({ event.site, event.key, method, { } });
     }
@@ -867,6 +869,7 @@ void CollectorOfKeyOrders::addOrdersOfConstructorFunctions(const LinkTables& lin
     };
     Vector<StoreOnThis, 32> stores;
     Vector<FieldIndex, 32> firstPath;
+    Vector<FieldIndex, 32> pathThroughMethods;
     for (uint32_t index = firstLayout; index < endOfLayouts; ++index) {
         LayoutID id(index);
         FunctionID constructor = m_program.layouts[index].constructor;
@@ -906,6 +909,7 @@ void CollectorOfKeyOrders::addOrdersOfConstructorFunctions(const LinkTables& lin
 
         Vector<PropertyKeyID, 32> keys;
         Vector<FunctionID, 8> entered;
+        pathThroughMethods.shrink(0);
         if (collectThisKeys(link, summaries, id, constructor, keys, entered) && m_numbersOfCandidates[index] < maxKeyOrdersPerLayout) {
             size_t firstFieldOfMethods = m_fields.size();
             m_isListed.clearAll();
@@ -916,6 +920,7 @@ void CollectorOfKeyOrders::addOrdersOfConstructorFunctions(const LinkTables& lin
                 if (!m_isListed.set(*field))
                     m_fields.append(*field);
             }
+            pathThroughMethods.append(m_fields.span().subspan(firstFieldOfMethods));
             finishCandidate(id, firstFieldOfMethods);
         }
 
@@ -933,23 +938,28 @@ void CollectorOfKeyOrders::addOrdersOfConstructorFunctions(const LinkTables& lin
             if (!firstPath.contains(*field))
                 firstPath.append(*field);
         }
-        link.forEachRunOfMakers(id, [&](std::span<const PropertyKeyID> run) {
-            if (m_numbersOfCandidates[index] >= maxKeyOrdersPerLayout)
-                return;
-            size_t firstFieldOfRun = m_fields.size();
-            m_isListed.clearAll();
-            for (FieldIndex field : firstPath) {
-                m_isListed.set(field);
-                m_fields.append(field);
-            }
-            for (PropertyKeyID key : run) {
-                std::optional<FieldIndex> field = m_slots.findField(m_program, id, key);
-                if (!field || !isListedInOrders(planned, *field) || m_isListed.set(*field))
-                    break;
-                m_fields.append(*field);
-            }
-            finishCandidate(id, firstFieldOfRun, firstPath.size());
-        });
+        auto addRunsOfMakersBehind = [&](std::span<const FieldIndex> path) {
+            link.forEachRunOfMakers(id, [&](std::span<const PropertyKeyID> run) {
+                if (m_numbersOfCandidates[index] >= maxKeyOrdersPerLayout)
+                    return;
+                size_t firstFieldOfRun = m_fields.size();
+                m_isListed.clearAll();
+                for (FieldIndex field : path) {
+                    m_isListed.set(field);
+                    m_fields.append(field);
+                }
+                for (PropertyKeyID key : run) {
+                    std::optional<FieldIndex> field = m_slots.findField(m_program, id, key);
+                    if (!field || !isListedInOrders(planned, *field) || m_isListed.set(*field))
+                        break;
+                    m_fields.append(*field);
+                }
+                finishCandidate(id, firstFieldOfRun, path.size());
+            });
+        };
+        addRunsOfMakersBehind(firstPath.span());
+        if (!pathThroughMethods.isEmpty() && !std::ranges::equal(pathThroughMethods, firstPath))
+            addRunsOfMakersBehind(pathThroughMethods.span());
     }
 }
 

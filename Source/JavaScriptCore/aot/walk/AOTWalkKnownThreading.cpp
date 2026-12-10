@@ -1144,7 +1144,7 @@ ALWAYS_INLINE bool KnownThreading::walkApartBySidesOfQuestionAskedBefore()
     if (m_index.hasOneUse(operand) && m_index.hasOneUse(asked))
         return false;
     BlockID first = nearestBlockAboveThatBranchesOnTruthOf(m_index, asked, block);
-    if (!first)
+    if (!first || walker.onlyTargetWhereAllComeToOnePlace(m_index.terminator(first)))
         return false;
     BlockID sides[2] = { m_index.terminator(first).targets()[1].block(), m_index.terminator(first).targets()[0].block() };
     if (sides[0] == sides[1])

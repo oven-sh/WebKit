@@ -266,8 +266,11 @@ static std::optional<uint32_t> truncatedSumsEnd(Walker& walker, const BodyValue&
         operation.forEachOperand([&](ValueID operand, uint32_t) {
             mentions += sums.contains(operand);
         });
-        if (!mentions)
+        if (!mentions) {
+            if (!mayBeInStretchOfArms(index, operation))
+                return std::nullopt;
             continue;
+        }
         mentionsLeft -= mentions;
         if (binarySumsInNumberPaths.contains(operation.opcode()) || opcodesThatStateTypes.contains(operation.opcode())) {
             bool takesLaterElement = false;

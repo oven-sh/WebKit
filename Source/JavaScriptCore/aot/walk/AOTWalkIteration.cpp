@@ -4368,6 +4368,10 @@ static bool isEntryPairOnlyDestructured(const BodyIndex& index, ValueID open)
     ValueID pattern = pair ? onlyTakerBehindCasts(index, pair) : ValueID();
     if (!pattern || index.opcodeOf(pattern) != Opcode::IteratorOpen || !isOpenThatMayGoByIndex(index.value(pattern)))
         return false;
+    if (LoopID loop = index.loopOf(block.id()); loop && !index.isInLoop(index.blockOf(pattern), loop))
+        return false;
+    if (index.stripCasts(index.value(pattern).as<Opcode::IteratorOpen>().iterableOperand()) != pair)
+        return false;
     return index.value(pattern).as<Opcode::IteratorOpen>().elementCount() == 2 && stepsOfPatternStandInRow(index, index.value(pattern));
 }
 
@@ -4631,6 +4635,8 @@ bool callDelegate(Walker& walker, const BodyValue& call)
     auto opened = index.value(open).as<Opcode::IteratorOpen>();
     Reference callee = walker.referenceOf(written.calleeOperand());
     if (opened.iteratorKind() != IteratorKind::Sync || !opened.isDelegating() || index.blockOf(open) != index.blockOf(call.id()) || !callee || !callee.isValue() || !engineAnswersForGenerators(walker))
+        return false;
+    if (open.index() != call.id().index() + 1)
         return false;
     if (open.index() - index.block(index.blockOf(open)).firstValue().index() >= walker.endOfStretchBeingWalked())
         return false;

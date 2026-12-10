@@ -12,7 +12,9 @@
 #include "AOTControlEmitter.h"
 #include "AOTConversionEmitter.h"
 #include "AOTElementAccessEmitter.h"
+#include "AOTTypedArrayKinds.h"
 #include "AOTVectorOutput.h"
+#include <wtf/CheckedArithmetic.h>
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -401,9 +403,15 @@ bool LaneFinder::canCoexistWithVectors(ValueID value) const
     static constexpr OpcodeSet truncations { Opcode::ToInt32, Opcode::BitAnd, Opcode::BitOr, Opcode::BitXor, Opcode::BitNot, Opcode::LShift, Opcode::RShift, Opcode::URShift };
     const Operation& operation = at(value);
     bool readsNumber = false;
+    bool readsOnlyRawValues = true;
     operation.forEachChild([&](ValueID operand) {
-        readsNumber |= representationOf(operand) == Representation::Double || representationOf(operand) == Representation::OptionalDouble;
+        Representation read = representationOf(operand);
+        readsOnlyRawValues &= read == Representation::Int32 || read == Representation::Int64 || read == Representation::Double || read == Representation::OptionalDouble || read == Representation::Boolean;
+        readsNumber |= read == Representation::Double || read == Representation::OptionalDouble;
     });
+    bool accessesView = operation.opcode == Opcode::GetTypedArrayElement || operation.opcode == Opcode::PutTypedArrayElement;
+    if (isARM64() && (accessesView ? !hasInlineElementAccess(operation.typedArrayType()) : !readsOnlyRawValues))
+        return false;
     if (operation.opcode == Opcode::GetTypedArrayElement)
         return operation.isInsideView();
     if (operation.opcode == Opcode::PutTypedArrayElement) {
@@ -516,7 +524,7 @@ std::optional<CodeGenerator::BytesOfWord> CodeGenerator::findBytesOfWord(ValueID
 
 LValue CodeGenerator::numberForLane(ValueID id)
 {
-    Operand number = holdsAnyNaN(id) ? getWithAnyNaN(id) : get(id);
+    Operand number = holdsAnyNaN(id) && !m_followsMarkers ? getWithAnyNaN(id) : get(id);
     return number.as<Number>().value();
 }
 
@@ -800,8 +808,9 @@ void CodeGenerator::layOutLanes(const CountedLoop& loop, LanePlan& plan)
     m_headOfTurnsLaidOut = head;
     m_turnLaidOut = turn;
     m_valuesLeftOutOfTurnsLaidOut.append(loop.poll);
-    if (m_followsNumbersOutOfBytes && !m_followsMarkers) {
+    if (m_followsNumbersOutOfBytes)
         m_blocksBegun.quickSet(head.index());
+    if (m_followsNumbersOutOfBytes && !m_followsMarkers) {
         for (const LanePair& pair : plan.pairs) {
             if (pair.source != LaneSource::Parameter)
                 continue;
@@ -1506,7 +1515,7 @@ std::optional<CodeGenerator::WideLoop> WideLoopFinder::find()
     }
     for (auto& [relation, step] : m_found.relationsHeldBeforeLoop) {
         std::optional<int64_t> stepOfPosition = stepOf(at(relation).leftOperand());
-        if (!stepOfPosition || *stepOfPosition < 0)
+        if (!stepOfPosition || *stepOfPosition < 0 || (CheckedInt64(m_loop.mostTurns) * *stepOfPosition + m_generator.typeOf(at(relation).leftOperand()).integers.maximum).hasOverflowed())
             return std::nullopt;
         step = *stepOfPosition;
     }

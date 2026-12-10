@@ -858,9 +858,12 @@ JSValue ClassTable::findAssignedMember(const AssignedMemberData& member) const
         JSObject* holder = prototypeHolderIfMade(vm, m_state, *current);
         if (current->evaluation() == EvaluationState::SeenTwice || (below && below->getPrototypeDirect() != (holder ? JSValue(holder) : JSValue())))
             return jsUndefined();
-        if (holder) {
-            if (isCompiledObject(holder))
+        if (Object* compiled = holder ? compiledObjectOrNull(holder) : nullptr) {
+            // `F.prototype = Object.assign(new Base, ..)`: the member may lie above it.
+            unsigned attributes = 0;
+            if (!compiled->mayBePrototype() || m_state.objects->layouts.field(vm, compiled->layout(), uid) || compiled->getDirectFromNativeCode(vm, uid, &attributes))
                 return jsUndefined();
+        } else if (holder) {
             unsigned attributes = 0;
             if (JSValue value = holder->getDirect(vm, uid, attributes))
                 return !holdsAssignedMember(m_state, value, attributes, member) ? jsUndefined() : FunctionID(member.getter) ? JSValue(uncheckedDowncast<GetterSetter>(value.asCell())->getter()) : value;
@@ -1196,6 +1199,49 @@ static bool isParentAsDeclared(VM& vm, State& state, const LayoutData& classLayo
     namesThatDiffer.someHasNoNumber |= checked->someHasNoNumber;
     namesThatDiffer.someSeesAccesses |= checked->someSeesAccesses;
     return true;
+}
+
+static bool overridesGuardedMemberOfBase(VM& vm, State& state, const LayoutData& classLayout, JSObject* prototype)
+{
+    const ClassTable& classes = state.objects->classes;
+    NamesThatDifferOnClassHolders namesThatDiffer;
+    stateOfClassHolder(vm, state, classLayout, ClassSide::Prototype, prototype, namesThatDiffer);
+    return std::ranges::any_of(namesThatDiffer.numbersOfPlainValues, [&](uint32_t name) {
+        if (guardsOfNameInClassRecord(state.tables, classLayout, ClassSide::Prototype, name).empty())
+            return false;
+        const LayoutData* base = classes.assumedBaseOf(classLayout);
+        while (base && !declaresMember(*base, ClassSide::Prototype, name))
+            base = classes.assumedBaseOf(*base);
+        return !!base;
+    });
+}
+
+void ClassTable::defineLinkedSubclasses(VM& vm, const LayoutData& classLayout)
+{
+    static constexpr uint32_t unconditionalSubclassWalks = 64;
+    if (++m_numberOfSubclassWalks > unconditionalSubclassWalks && !isPowerOfTwo(m_numberOfSubclassWalks))
+        return;
+    const LayoutData* topmost = &classLayout;
+    while (const LayoutData* above = assumedBaseOf(*topmost))
+        topmost = above;
+    Vector<uint32_t, 32> classesToAsk;
+    classesToAsk.append(subclassesInClassRecord(m_tables, *topmost));
+    while (!classesToAsk.isEmpty()) {
+        const LayoutData* current = classWithIndex(classesToAsk.takeLast());
+        RELEASE_ASSERT(current);
+        if (hasNoGuardLeft(*current, ClassSide::Prototype))
+            continue;
+        const LayoutData* base = assumedBaseOf(*current);
+        JSObject* parent = base ? classPrototypeIfExists(*base) : nullptr;
+        if (parent && !isDefinedByClass(*current) && !isClassOfCreatedObjects(*current) && !classPrototypeIfExists(*current)) {
+            auto* function = dynamicDowncast<Closure>(m_state.objects->closures.closureIfCreated(FunctionID(current->classData().classConstructor)));
+            JSValue prototype = function ? function->getDirect(vm, vm.propertyNames->prototype) : JSValue();
+            bool isLinked = prototype && prototype.isObject() && asObject(prototype)->getPrototypeDirect() == JSValue(parent);
+            if (isLinked && !overridesGuardedMemberOfBase(vm, m_state, *current, asObject(prototype)))
+                defineClassOfConstructorFunction(vm, *current);
+        }
+        classesToAsk.append(subclassesInClassRecord(m_tables, *current));
+    }
 }
 
 static bool holdsClassObjectUnderConstructor(VM& vm, State& state, const LayoutData& classLayout, JSObject* prototype)

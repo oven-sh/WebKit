@@ -24,6 +24,7 @@ struct SweepInputs {
     TypeArena& types;
     bool shouldMisfoldBranch { false };
     bool shouldDropEdge { false };
+    bool keepsOverwrittenSlotStores { false };
 };
 
 struct ReadOfSweptValue {

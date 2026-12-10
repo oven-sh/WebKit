@@ -306,6 +306,11 @@ ValueID OperatorEmitter::zeroComparedWithRemainder(BlockID block, ValueID remain
         zero = operationAt(zero).valueOperand();
     if (!isBigInt(zero) || bigIntValues().mayBeInFrame(zero))
         return { };
+    if (m_code.hasSuspensions()) {
+        std::span<const ValueID> values = m_code.valuesOf(block);
+        if (std::any_of(std::ranges::find(values, remainder), values.end(), [&](ValueID value) { return operationAt(value).traits().maySuspend(); }))
+            return { };
+    }
     const Edge& taken = m_code.at(terminator.taken());
     const Edge& notTaken = m_code.at(terminator.notTaken());
     const Block& other = m_code.at(notTaken.to);
@@ -357,6 +362,8 @@ std::span<const ValueID> OperatorEmitter::valuesWithZerosAhead(BlockID block, st
         while (place < values.size() && values[place] != zero)
             ++place;
         if (place == values.size() || std::ranges::any_of(operationAt(zero).operands(), [&](ValueID operand) { return std::ranges::contains(values.subspan(index, place - index), operand); }))
+            continue;
+        if (!std::ranges::all_of(values.subspan(index + 1, place - index - 1), [&](ValueID passed) { return operationAt(passed).traits().isUnobservable(); }))
             continue;
         storage.shrink(0);
         storage.append(values);

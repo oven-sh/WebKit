@@ -152,6 +152,12 @@ std::unique_ptr<const Stubs> Stubs::tryCreateFromImage()
 {
 #if ENABLE(AOT) && FFI_STUBS_SUPPORTED
     const AOT::Image* image = AOT::Image::current();
+    if (!image) {
+        AOT::Image::forEachPublishedImage([&](const AOT::Image& published) {
+            image = &published;
+            return published.ffiCode().empty() ? IterationStatus::Continue : IterationStatus::Done;
+        });
+    }
     if (!image)
         return nullptr;
     std::span<const uint8_t> code = image->ffiCode();

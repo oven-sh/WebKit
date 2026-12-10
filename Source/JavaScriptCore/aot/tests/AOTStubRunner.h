@@ -230,7 +230,7 @@ struct LandedCall {
 struct StubEnvironment {
     static StubEnvironment& of(Instance* instance) { return *reinterpret_cast<StubEnvironment*>(reinterpret_cast<uint8_t*>(instance) - OBJECT_OFFSETOF(StubEnvironment, instance)); }
 
-    static constexpr size_t bytesBelowInstance = WTF::roundUpToMultipleOf<InstanceLayout::granuleBelowInstance>(static_cast<size_t>(std::max({ static_cast<ptrdiff_t>(sizeof(InstancePrefix)), -InstanceLayout::offsetOfKeyedValuePlaces, -InstanceLayout::offsetOfMissesOfPlaces, -Instance::offsetOfBoxedCalls() })));
+    static constexpr size_t bytesBelowInstance = WTF::roundUpToMultipleOf<InstanceLayout::granuleBelowInstance>(static_cast<size_t>(std::max({ static_cast<ptrdiff_t>(sizeof(InstancePrefix)), -InstanceLayout::offsetOfKeyedValuePlaces, -InstanceLayout::offsetOfMissesOfPlaces, -InstanceLayout::offsetOfPrototypeChainFilters, -Instance::offsetOfBoxedCalls() })));
 
     std::array<uint8_t, bytesBelowInstance - sizeof(InstancePrefix)> tablesAndUnusedBelowPrefix;
     InstancePrefix prefix;
@@ -712,6 +712,7 @@ inline StubRunner::StubRunner(const StubOptions& options, std::span<const StubKe
     instance.numbers.keyMultiplierOfTables = CompactTable::keyMultiplier;
     instance.propertyCaches.absenceFilters = m_environment->absenceFilters.data();
     instance.propertyCaches.missesOfPairs = m_environment->missesOfPairs.data();
+    instance.propertyCaches.prototypeChainFilters = instance.prototypeChainFilters().data();
     instance.propertyCaches.namesOfTexts = m_environment->namesOfTexts.data();
     instance.propertyCaches.accessTable.publish(*std::bit_cast<AccessTable*>(roundUpToMultipleOf<AccessTable::alignment>(std::bit_cast<uintptr_t>(m_environment->roomForAccessTable.data()))));
     setBarrierThreshold(instance, blackThreshold);

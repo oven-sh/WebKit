@@ -47,6 +47,16 @@ static ChainWalk walkAboveGlobalObject(JSGlobalObject* globalObject, UniquedStri
     return walkChain({ globalObject, globalObject->structure(), globalObject, mode }, uid);
 }
 
+static bool hasProxyInPrototypeChain(JSGlobalObject* globalObject)
+{
+    JSObject* objectPrototype = globalObject->objectPrototype();
+    for (JSValue prototype = globalObject->getPrototypeDirect(); prototype.isObject() && prototype != objectPrototype; prototype = asObject(prototype)->getPrototypeDirect()) {
+        if (asObject(prototype)->type() == ProxyObjectType)
+            return true;
+    }
+    return false;
+}
+
 static ALWAYS_INLINE void putGlobalName(JSGlobalObject* globalObject, const Identifier& identifier, JSValue value, PutPropertySlot& slot)
 {
     VM& vm = globalObject->vm();
@@ -134,6 +144,29 @@ ChainWalk walkChainThroughGlobalProxy(JSGlobalObject* globalObject, const Slot& 
     return walk;
 }
 
+static bool findGlobalName(JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    bool isOwn = globalObject->methodTable()->getOwnPropertySlot(globalObject, globalObject, name, slot);
+    RETURN_IF_EXCEPTION(scope, false);
+    if (isOwn)
+        return true;
+    if (hasProxyInPrototypeChain(globalObject)) [[unlikely]] {
+        globalObject->hasProperty(globalObject, name);
+        RETURN_IF_EXCEPTION(scope, false);
+        bool exists = globalObject->hasProperty(globalObject, name);
+        RETURN_IF_EXCEPTION(scope, false);
+        if (!exists)
+            return false;
+        RELEASE_AND_RETURN(scope, globalObject->getPropertySlot(globalObject, name, slot));
+    }
+    JSValue prototype = globalObject->getPrototypeDirect();
+    if (!prototype.isObject())
+        return false;
+    RELEASE_AND_RETURN(scope, asObject(prototype)->getPropertySlot(globalObject, name, slot));
+}
+
 static JSValue getFreeName(Instance* instance, uint32_t key, bool isForTypeOf)
 {
     JSGlobalObject* globalObject = instance->globalObject;
@@ -150,7 +183,7 @@ static JSValue getFreeName(Instance* instance, uint32_t key, bool isForTypeOf)
     }
 
     PropertySlot slot(globalObject, PropertySlot::InternalMethodType::Get);
-    bool found = globalObject->getPropertySlot(globalObject, identifier, slot);
+    bool found = findGlobalName(globalObject, identifier, slot);
     RETURN_IF_EXCEPTION(scope, { });
     if (!found) {
         if (!isForTypeOf) {
@@ -178,7 +211,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetFreeNameForTypeOf, EncodedJSValue, (Inst
 static ALWAYS_INLINE void setFreeName(Instance* instance, uint32_t key, JSValue value, bool isStrict)
 {
     JSGlobalObject* globalObject = instance->globalObject;
-    PutPropertySlot slot(globalObject, isStrict);
+    PutPropertySlot slot(globalObject, isStrict, isStrict ? PutPropertySlot::UnknownContext : PutPropertySlot::SloppyGlobalName);
     putGlobalName(globalObject, identifierAt(instance, key), value, slot);
 }
 
@@ -383,7 +416,7 @@ static ALWAYS_INLINE JSValue getGlobalBinding(Instance* instance, uint32_t numbe
     }
 
     PropertySlot slot(receiver, PropertySlot::InternalMethodType::Get);
-    bool found = globalObject->getPropertySlot(globalObject, identifier, slot);
+    bool found = seesScriptBindings ? findGlobalName(globalObject, identifier, slot) : globalObject->getPropertySlot(globalObject, identifier, slot);
     RETURN_IF_EXCEPTION(scope, { });
     if (!found) {
         if (access.bindings.answersUndefinedWhereAbsent(number)) {
@@ -442,7 +475,7 @@ static ALWAYS_INLINE void setGlobalBinding(Instance* instance, uint32_t number, 
     ASSERT(access.bindings.seesScriptBindings(number));
     if (!access.globalObject->globalLexicalEnvironment()->symbolTable()->contains(access.uid()) && tryReplaceAndFileLocation(access, value))
         return;
-    PutPropertySlot slot(access.globalObject, isStrict);
+    PutPropertySlot slot(access.globalObject, isStrict, isStrict ? PutPropertySlot::UnknownContext : PutPropertySlot::SloppyGlobalName);
     putGlobalName(access.globalObject, access.name, value, slot);
 }
 

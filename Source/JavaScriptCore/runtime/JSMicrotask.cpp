@@ -397,7 +397,10 @@ static ALWAYS_INLINE void settleDriverWithIteratorResult(JSGlobalObject* globalO
     if (realm->promiseThenWatchpointSet().isStillValid()) [[likely]] {
 #if ENABLE(AOT)
         if (vm.hasCompiledCode()) {
-            if (AOT::tryFinishCurrentStep(target, value, done))
+            bool hasLaterRequests = false;
+            if constexpr (std::is_same_v<Producer, JSAsyncGenerator>)
+                hasLaterRequests = !producer->isQueueEmpty();
+            if (!hasLaterRequests && AOT::tryFinishCurrentStep(target, value, done))
                 return;
             if (AOT::acceptsBareSteps(target)) {
                 realm->queueMicrotask(vm, InternalMicrotask::AsyncGeneratorDriverResume, static_cast<uint8_t>(JSPromise::Status::Fulfilled), jsBoolean(done), value, target BUN_ASYNC_CONTEXT);
@@ -535,12 +538,11 @@ static void runPromiseAllResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, 
         values->putDirectIndex(globalObject, index, resolution);
         RETURN_IF_EXCEPTION(scope, void());
 
-        uint64_t count = globalContext->remainingElementsCount() - 1;
+        uint32_t count = globalContext->remainingElementsCount() - 1;
         globalContext->setRemainingElementsCount(count);
         if (!count) {
-            auto* promise = uncheckedDowncast<JSPromise>(globalContext->promise());
             scope.release();
-            promise->resolve(globalObject, vm, values);
+            resolvePromiseCombinator(globalObject, globalContext);
         }
         break;
     }
@@ -584,12 +586,11 @@ static void runPromiseAllSettledResolveJob(JSGlobalObject*, VM& vm, InternalMicr
     values->putDirectIndex(globalObject, index, resultObject);
     RETURN_IF_EXCEPTION(scope, void());
 
-    uint64_t count = globalContext->remainingElementsCount() - 1;
+    uint32_t count = globalContext->remainingElementsCount() - 1;
     globalContext->setRemainingElementsCount(count);
     if (!count) {
-        auto* promise = uncheckedDowncast<JSPromise>(globalContext->promise());
         scope.release();
-        promise->resolve(globalObject, vm, values);
+        resolvePromiseCombinator(globalObject, globalContext);
     }
 }
 
@@ -620,7 +621,7 @@ static void runPromiseAnyResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, 
         errors->putDirectIndex(globalObject, index, resolution);
         RETURN_IF_EXCEPTION(scope, void());
 
-        uint64_t count = globalContext->remainingElementsCount() - 1;
+        uint32_t count = globalContext->remainingElementsCount() - 1;
         globalContext->setRemainingElementsCount(count);
         if (!count) {
             auto* promise = uncheckedDowncast<JSPromise>(globalContext->promise());
@@ -754,6 +755,9 @@ static void asyncGeneratorBodyCall(JSGlobalObject* globalObject, JSAsyncGenerato
         generator = AOT::didReturnFromAsyncGeneratorBody(compiledEntry, generator, value, error, isTerminated);
         if (!generator)
             return;
+        // Code of this task runs further out, so a body that is called from here may not leave its work to the job loop.
+        if (compiledEntry.instance)
+            microtaskCallCache = &vm.syncResumeCallCache();
     }
 #endif
     if (isTerminated) [[unlikely]]
@@ -1911,9 +1915,9 @@ static void runDynamicImportDeferDependencySettled(JSGlobalObject* globalObject,
         capabilityPromise->reject(vm, argument1);
         return;
     }
-    uint64_t count = joinContext->remainingElementsCount();
+    uint32_t count = joinContext->remainingElementsCount();
     ASSERT(count > 0);
-    uint64_t remaining = count - 1;
+    uint32_t remaining = count - 1;
     joinContext->setRemainingElementsCount(remaining);
     if (remaining)
         return;
