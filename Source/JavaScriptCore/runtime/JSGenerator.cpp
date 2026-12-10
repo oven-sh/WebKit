@@ -138,7 +138,7 @@ JSValue resumeGeneratorWithThreads(JSGlobalObject* globalObject, JSGenerator* ge
             JSValue result = call(globalObject, claim.body(), getCallDataInline(claim.body()), generator->thisValue(), ArgList { arguments.data(), arguments.size() });
             bool done = scope.exception() || generator->state() == executing;
             if (done) {
-                publicationFence();
+                std::atomic_thread_fence(std::memory_order_release);
                 generator->setState(completed);
             }
             RETURN_IF_EXCEPTION(scope, { });

@@ -217,10 +217,6 @@ public:
         return false;
     }
 
-    // A queued request settles one of two ways, distinguished by the settlement target's type:
-    //   - a real .next()/.throw()/.return() carries its result JSPromise; or
-    //   - a for-await driver carries its own generator/async-function driver (never a
-    //     JSPromise), resumed directly via an AsyncGeneratorDriverResume microtask.
     // With useJSThreads, the thread that puts a request into the empty queue of an idle generator resumes it, and no other
     // does until it is idle again. state() cannot tell: the body stores it before it has saved its frame.
     // The caller holds the cell's lock from this call until it has enqueued.
@@ -232,15 +228,12 @@ public:
     }
 
     // False if there is a request to serve.
-    bool tryBecomeIdle(int32_t state)
-    {
-        CellLocker threadLocker { this };
-        if (!isQueueEmpty())
-            return false;
-        setState(state);
-        return true;
-    }
+    bool tryBecomeIdle(int32_t state);
 
+    // A queued request settles one of two ways, distinguished by the settlement target's type:
+    //   - a real .next()/.throw()/.return() carries its result JSPromise; or
+    //   - a for-await driver carries its own generator/async-function driver (never a
+    //     JSPromise), resumed directly via an AsyncGeneratorDriverResume microtask.
     void enqueue(VM&, JSValue value, int32_t resumeMode, JSObject* settlementTarget);
     JSObject* dequeue(VM&);
 
@@ -251,6 +244,11 @@ public:
 private:
     JSAsyncGenerator(VM&, Structure*);
     void finishCreation(VM&);
+
+    JSObject* dequeueImpl(VM&);
+    JSC_THREADS_CALL JSObject* dequeueUnderLock(VM&);
+    bool tryBecomeIdleImpl(int32_t state);
+    JSC_THREADS_CALL bool tryBecomeIdleUnderLock(int32_t state);
 };
 
 JSValue asyncGeneratorNext(JSGlobalObject*, JSAsyncGenerator*, JSValue argument, MicrotaskCallCache*);

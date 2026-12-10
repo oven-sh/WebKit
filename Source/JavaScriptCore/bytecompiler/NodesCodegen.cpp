@@ -321,7 +321,7 @@ RefPtr<RegisterID> ResolveNode::emitBytecode(BytecodeGenerator& generator, Regis
     else {
 #if ENABLE(AOT)
         // Nothing reads a temporary after its check has thrown.
-        RefPtr<RegisterID> uncheckedResult = Options::runsCompiledImage() && finalDest->isTemporary() ? finalDest : generator.newTemporary();
+        RefPtr<RegisterID> uncheckedResult = bytecodeStaysInInterpreter() && finalDest->isTemporary() ? finalDest : generator.newTemporary();
 #else
         RefPtr<RegisterID> uncheckedResult = generator.newTemporary();
 #endif

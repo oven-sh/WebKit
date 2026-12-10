@@ -124,7 +124,7 @@ bool JSObject::tryOverwriteElement(VM& vm, unsigned index, JSValue value)
 {
     SharedCellLocker locker { this };
     IndexingType mode = indexingMode();
-    if (!hasIndexedProperties(mode) || isCopyOnWrite(mode))
+    if (!hasIndexedProperties(mode) || isCopyOnWrite(mode) || ThreadLocks::isBorrowedForReading(ThreadLocks::wordOf(this)))
         return false;
     Butterfly* butterfly = this->butterfly();
     if (index >= butterfly->publicLength())

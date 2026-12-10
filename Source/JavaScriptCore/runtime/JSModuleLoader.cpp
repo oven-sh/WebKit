@@ -314,6 +314,7 @@ static String printableModuleKey(JSGlobalObject* globalObject, JSValue key)
 
 JSArray* JSModuleLoader::dependencyKeysIfEvaluated(JSGlobalObject* globalObject, const String& key)
 {
+    ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -356,6 +357,9 @@ JSArray* JSModuleLoader::dependencyKeysIfEvaluated(JSGlobalObject* globalObject,
 
 void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier& key, ScriptFetchParameters::Type type, SourceCode&& sourceCode)
 {
+    ModuleLocker moduleLocker;
+    if (threadsEnabled() && loadsModulesDirectly(globalObject->vm())) [[unlikely]]
+        return provideFetchDirectly(globalObject, this, key, type, JSSourceCode::create(globalObject->vm(), WTF::move(sourceCode)));
     ModuleRegistryEntry* entry = ensureRegistered(globalObject, key, type);
     if (entry->status() == ModuleRegistryEntry::Status::New)
         entry->provideFetch(globalObject, WTF::move(sourceCode)); // can throw
@@ -363,6 +367,9 @@ void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier
 
 void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier& key, ScriptFetchParameters::Type type, JSValue moduleData)
 {
+    ModuleLocker moduleLocker;
+    if (threadsEnabled() && loadsModulesDirectly(globalObject->vm())) [[unlikely]]
+        return provideFetchDirectly(globalObject, this, key, type, moduleData);
     ModuleRegistryEntry* entry = ensureRegistered(globalObject, key, type);
     if (entry->status() == ModuleRegistryEntry::Status::New)
         entry->provideFetch(globalObject, moduleData); // can throw
@@ -400,6 +407,7 @@ void JSModuleLoader::fetchSynchronously(JSGlobalObject* globalObject, JSPromise*
 
 JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Identifier& specifier, RefPtr<ScriptFetchParameters> parameters, RefPtr<ScriptFetcher> scriptFetcher, OptionSet<ModuleLoadFlag> flags, int64_t referrerAsyncOrder, const String& referrer, AbstractModuleRecord* providedRecord)
 {
+    ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -470,6 +478,7 @@ JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Identi
 
 JSPromise* JSModuleLoader::linkAndEvaluateModule(JSGlobalObject* globalObject, const Identifier& moduleKey, RefPtr<ScriptFetchParameters> parameters, RefPtr<ScriptFetcher> scriptFetcher)
 {
+    ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -535,8 +544,17 @@ JSPromise* JSModuleLoader::requestImportModule(JSGlobalObject* globalObject, con
 
 JSPromise* JSModuleLoader::requestImportModuleForKey(JSGlobalObject* globalObject, const Identifier& resolvedKey, const Identifier& referrer, RefPtr<ScriptFetchParameters> parameters, RefPtr<ScriptFetcher> scriptFetcher, bool deferred, int64_t referrerAsyncOrder, AbstractModuleRecord* providedRecord, JSPromise* resultPromise)
 {
+    ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (threadsEnabled() && loadsModulesDirectly(vm)) [[unlikely]] {
+        if (!resultPromise)
+            resultPromise = JSPromise::create(vm, globalObject->promiseStructure());
+        resultPromise->markAsHandled();
+        importModuleDirectly(globalObject, this, resultPromise, resolvedKey, moduleReferrer(referrer), WTF::move(parameters), WTF::move(scriptFetcher), deferred, referrerAsyncOrder);
+        return resultPromise;
+    }
 
     OptionSet<ModuleLoadFlag> flags { ModuleLoadFlag::Evaluate, ModuleLoadFlag::Dynamic };
     if (deferred)
@@ -548,6 +566,8 @@ JSPromise* JSModuleLoader::requestImportModuleForKey(JSGlobalObject* globalObjec
     if (!resultPromise)
         resultPromise = JSPromise::create(vm, globalObject->promiseStructure());
     resultPromise->markAsHandled();
+    if (threadsEnabled() && vm.isThreadVM()) [[unlikely]]
+        promise = settleOnCurrentThread(globalObject, promise);
     promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ImportModuleNamespace, resultPromise, jsUndefined());
 
     return resultPromise;
@@ -618,6 +638,7 @@ std::expected<RefPtr<ScriptFetchParameters>, JSPromise*> JSModuleLoader::fetchPa
 
 JSPromise* JSModuleLoader::importModule(JSGlobalObject* globalObject, JSString* moduleName, JSValue parameters, const SourceOrigin& referrer, bool deferred)
 {
+    ModuleLocker moduleLocker;
     dataLogLnIf(Options::dumpModuleLoadingState(), "Loader [import] ", printableModuleKey(globalObject, moduleName));
 
     VM& vm = globalObject->vm();
@@ -642,6 +663,7 @@ JSPromise* JSModuleLoader::importModule(JSGlobalObject* globalObject, JSString* 
 
 Identifier JSModuleLoader::resolve(JSGlobalObject* globalObject, JSValue name, JSValue referrer, RefPtr<ScriptFetcher> scriptFetcher, bool useImportMap)
 {
+    ModuleLocker moduleLocker;
     dataLogLnIf(Options::dumpModuleLoadingState(), "Loader [resolve] ", printableModuleKey(globalObject, name));
 
     if (globalObject->globalObjectMethodTable()->moduleLoaderResolve)
@@ -651,6 +673,7 @@ Identifier JSModuleLoader::resolve(JSGlobalObject* globalObject, JSValue name, J
 
 Identifier JSModuleLoader::resolve(JSGlobalObject* globalObject, const Identifier& name, const Identifier& referrer, RefPtr<ScriptFetcher> scriptFetcher, bool useImportMap)
 {
+    ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -663,8 +686,14 @@ Identifier JSModuleLoader::resolve(JSGlobalObject* globalObject, const Identifie
     RELEASE_AND_RETURN(scope, resolve(globalObject, nameValue, referrerValue, WTF::move(scriptFetcher), useImportMap));
 }
 
+bool JSModuleLoader::isAllowedType(JSGlobalObject* globalObject, ScriptFetchParameters::Type type)
+{
+    return moduleTypeIsAllowed(globalObject, type);
+}
+
 JSPromise* JSModuleLoader::fetch(JSGlobalObject* globalObject, JSValue key, const String& referrer, RefPtr<ScriptFetchParameters> parameters, RefPtr<ScriptFetcher> scriptFetcher)
 {
+    ModuleLocker moduleLocker;
     dataLogLnIf(Options::dumpModuleLoadingState(), "Loader [fetch] ", printableModuleKey(globalObject, key));
 
     VM& vm = globalObject->vm();
@@ -691,6 +720,7 @@ JSPromise* JSModuleLoader::fetch(JSGlobalObject* globalObject, JSValue key, cons
 
 JSObject* JSModuleLoader::createImportMetaProperties(JSGlobalObject* globalObject, JSValue key, JSModuleRecord* moduleRecord, RefPtr<ScriptFetcher> scriptFetcher)
 {
+    ModuleLocker moduleLocker;
     if (globalObject->globalObjectMethodTable()->moduleLoaderCreateImportMetaProperties)
         return globalObject->globalObjectMethodTable()->moduleLoaderCreateImportMetaProperties(globalObject, this, key, moduleRecord, WTF::move(scriptFetcher));
     return constructEmptyObject(globalObject->vm(), globalObject->nullPrototypeObjectStructure());
@@ -747,6 +777,7 @@ AbstractModuleRecord* JSModuleLoader::getImportedModule(AbstractModuleRecord* re
 
 JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, const ModuleReferrer& referrer, const ModuleRequest& moduleRequest, JSCell* payload, RefPtr<ScriptFetcher> scriptFetcher, bool useImportMap, JSPromise* deferredPromise)
 {
+    ModuleLocker moduleLocker;
     // HostLoadImportedModule(referrer, moduleRequest, loadState, payload)
     // https://html.spec.whatwg.org/multipage/webappapis.html#hostloadimportedmodule
 
@@ -977,8 +1008,9 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
 #endif
                         // Making the record of a CommonJS module runs the module. A synchronous load that the module starts may come back to this entry and settle it.
                         if (modulePromise->status() == JSPromise::Status::Pending) {
-                            mapEntry->fetchComplete(globalObject, uncheckedDowncast<AbstractModuleRecord>(makePromise->result()));
-                            modulePromise->fulfillPromise(vm, makePromise->result());
+                            auto* made = mapEntry->recordOfOtherThreadOr(uncheckedDowncast<AbstractModuleRecord>(makePromise->result()));
+                            mapEntry->fetchComplete(globalObject, made);
+                            modulePromise->fulfillPromise(vm, made);
                         } else
                             mapEntry->replaceRecord(globalObject, uncheckedDowncast<AbstractModuleRecord>(makePromise->result()));
                     } else if (makePromise->status() == JSPromise::Status::Rejected && modulePromise->status() == JSPromise::Status::Pending)
@@ -1087,6 +1119,7 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
 
 JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const ModuleReferrer& referrer, const ModuleRequest& moduleRequest, JSCell* payload, RefPtr<ScriptFetcher> scriptFetcher, OptionSet<ModuleLoadFlag> flags)
 {
+    ModuleLocker moduleLocker;
     ASSERT(isModuleLoaderHostDefinedPayload(payload));
     ASSERT(!flags.contains(ModuleLoadFlag::Dynamic));
 
@@ -1219,9 +1252,10 @@ void JSModuleLoader::innerModuleLoading(JSGlobalObject* globalObject, ModuleGrap
                     if (vm.hasCompiledCode())
                         needsErrorReaction = !module->loadedModules().contains(ModuleMapKey { request.m_specifier.impl(), request.type() });
 #endif
-                    ASSERT(vm.hasCompiledCode() || module->loadedModules().size() <= loadedModulesCountBefore + 1);
-                    ASSERT(needsErrorReaction != module->loadedModules().contains(ModuleMapKey { request.m_specifier.impl(), request.type() }));
-                    if (needsErrorReaction)
+                    ASSERT(vm.hasCompiledCode() || threadsEnabled() || module->loadedModules().size() <= loadedModulesCountBefore + 1);
+                    ASSERT(threadsEnabled() || needsErrorReaction != module->loadedModules().contains(ModuleMapKey { request.m_specifier.impl(), request.type() }));
+                    // With threads it can be another thread that has loaded a request.
+                    if (threadsEnabled() ? promise->status() != JSPromise::Status::Fulfilled : needsErrorReaction)
                         promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleGraphLoadingError, nullptr, state);
                     // 2.d.iv. If state.[[IsLoading]] is false, return UNUSED.
                     if (!state->isLoading())
@@ -1267,6 +1301,7 @@ void JSModuleLoader::innerModuleLoading(JSGlobalObject* globalObject, ModuleGrap
 
 void JSModuleLoader::finishLoadingImportedModule(JSGlobalObject* globalObject, const ModuleReferrer& referrer, const ModuleRequest& moduleRequest, JSCell* payload, ModuleCompletion result, RefPtr<ScriptFetcher> scriptFetcher)
 {
+    ModuleLocker moduleLocker;
     // FinishLoadingImportedModule(referrer, moduleRequest, payload, result)
     // https://tc39.es/ecma262/#sec-FinishLoadingImportedModule
 
@@ -1310,6 +1345,9 @@ void JSModuleLoader::finishLoadingImportedModule(JSGlobalObject* globalObject, c
         if (auto iter = loadedModules.find(ModuleMapKey { moduleRequest.m_specifier.impl(), moduleRequest.type() }); iter != loadedModules.end()) {
             // 1.a.i. Assert: record.[[Module]] and result.[[Value]] are the same Module Record.
 #if USE(BUN_JSC_ADDITIONS)
+            // Another thread has resolved the request too. What remains to be loaded is what the referrer will be linked to.
+            if (threadsEnabled() && !referrer.isRealm() && payload->inherits<ModuleGraphLoadingState>()) [[unlikely]]
+                *resultRecord = iter->value.m_module.get();
             // ModuleRegistryEntry::replaceRecord(): a CommonJS module may have a second record.
             ASSERT(iter->value.m_module.get() == *resultRecord || iter->value.m_module->moduleKey() == (*resultRecord)->moduleKey());
 #else
@@ -1436,6 +1474,7 @@ void JSModuleLoader::continueDynamicImport(JSGlobalObject* globalObject, ModuleL
 
 JSPromise* JSModuleLoader::loadRequestedModules(JSGlobalObject* globalObject, AbstractModuleRecord* module, RefPtr<ScriptFetcher> scriptFetcher, ModuleGraphLoadingState* parentState)
 {
+    ModuleLocker moduleLocker;
     // LoadRequestedModules([hostDefined])
     // https://tc39.es/ecma262/#sec-LoadRequestedModules
 
@@ -1469,6 +1508,7 @@ JSPromise* JSModuleLoader::loadRequestedModules(JSGlobalObject* globalObject, Ab
 
 ModuleRegistryEntry* JSModuleLoader::ensureRegistered(JSGlobalObject* globalObject, const Identifier& key, ScriptFetchParameters::Type type)
 {
+    ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
 
     ModuleMapKey moduleMapKey { key.impl(), type };
@@ -1487,6 +1527,7 @@ ModuleRegistryEntry* JSModuleLoader::ensureRegistered(JSGlobalObject* globalObje
 
 ModuleRegistryEntry* JSModuleLoader::getRegisteredMayBeNull(const Identifier& key, ScriptFetchParameters::Type type)
 {
+    ModuleLocker moduleLocker;
     if (auto iter = m_moduleMap.find({ key.impl(), type }); iter != m_moduleMap.end())
         return iter->value.get();
     return nullptr;
@@ -1575,6 +1616,7 @@ void JSModuleLoader::forgetPrelinkedRecordsWithKey(UniquedStringImpl* keyOrNullF
 
 int64_t JSModuleLoader::asyncEvaluationOrderForKey(const Identifier& key)
 {
+    ModuleLocker moduleLocker;
     if (key.isNull() || key.isEmpty())
         return -1;
     auto* entry = getRegisteredMayBeNull(key, ScriptFetchParameters::Type::JavaScript);
@@ -1604,6 +1646,7 @@ void JSModuleLoader::removeFailedFetchEntry(ModuleRegistryEntry* entry)
 #if ENABLE(AOT)
 void JSModuleLoader::removeEntriesForRecord(AbstractModuleRecord* record)
 {
+    ModuleLocker moduleLocker;
     ModuleMapKey moduleMapKey { record->moduleKey().impl(), ScriptFetchParameters::Type::JavaScript };
     auto entry = m_moduleMap.find(moduleMapKey);
     bool hasEntry = entry != m_moduleMap.end() && entry->value->record() == record;
@@ -1623,6 +1666,7 @@ void JSModuleLoader::removeEntriesForRecord(AbstractModuleRecord* record)
 
 void JSModuleLoader::addResolutionFailure(VM& vm, const ResolutionMapKey& key, JSValue error)
 {
+    ModuleLocker moduleLocker;
     Locker locker { cellLock() };
     if (m_resolutionFailures.size() >= JSModuleLoaderInternal::maximumResolutionFailures)
         m_resolutionFailures.remove(m_resolutionFailures.begin());
@@ -1684,6 +1728,8 @@ void JSModuleLoader::drainSynchronousModuleQueue(JSGlobalObject* globalObject)
     // never shrink mid-loop. Clear afterwards so the next caller starts fresh.
     size_t i = 0;
     while (i < tasks.size()) {
+        if (threadsEnabled()) [[unlikely]]
+            letOtherThreadsUseModules(vm);
         auto t = tasks[i++];
 #if ENABLE(AOT)
         // A graph counts as loaded only after every CommonJS module it imports has finished evaluating, or a load has re-entered that module. Compiled code may settle such a module's entry before the module runs, so the runtime defers the step that links the graph until then.
@@ -1712,6 +1758,7 @@ void JSModuleLoader::drainSynchronousModuleQueue(JSGlobalObject* globalObject)
 
 JSPromise* JSModuleLoader::loadModuleSync(JSGlobalObject* globalObject, const Identifier& moduleName, RefPtr<ScriptFetchParameters>&& parameters, RefPtr<ScriptFetcher>&& scriptFetcher)
 {
+    ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1776,11 +1823,17 @@ extern "C" __attribute__((weak)) EncodedJSValue Bun__analyzeTranspiledModule(JSG
 
 JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identifier& moduleKey, JSValue moduleData)
 {
+    ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 #if USE(BUN_JSC_ADDITIONS)
     // Making the record of a CommonJS module runs the module.
-    SetForScope modulesBeingMade(m_modulesBeingMade, m_modulesBeingMade + 1);
+    // The calls of different threads do not nest.
+    bool counts = !threadsEnabled() || !loadsModulesDirectly(vm);
+    m_modulesBeingMade += counts;
+    auto didMakeModule = makeScopeExit([&] {
+        m_modulesBeingMade -= counts;
+    });
 #endif
 
     if (auto* record = dynamicDowncast<AbstractModuleRecord>(moduleData)) {
