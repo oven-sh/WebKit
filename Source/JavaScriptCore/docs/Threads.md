@@ -140,6 +140,15 @@ finds one that another is destroying, and it drops those that have no other refe
 A bounded number of short atoms and symbols become immortal: their references are not counted, and the atoms are found without a
 lock, so threads that use the same names write to no common memory.
 
+## Collections
+
+The lock of a `Map`, `Set`, `WeakMap` or `WeakSet` guards its table, and the obsolete tables that iterators still point to. An
+iterator is locked before its collection. Each step of an iteration shares the lock and writes nothing to the table, so another
+thread's changes look like those of the loop's body. `get()` and `has()` of an ordinary `Map` or `Set` take no lock.
+
+A `WeakRef` has room for the job of one thread, the one that made it. Any other thread keeps the targets it has read in a set of its
+own until its job ends. A `FinalizationRegistry` calls back on the thread that made it, and on the main thread once that has ended.
+
 ## Promises and generators
 
 A promise changes under its lock. Whoever settles it, or adds a reaction when it is settled, puts the jobs into its own
