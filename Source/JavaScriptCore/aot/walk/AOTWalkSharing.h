@@ -43,7 +43,8 @@ public:
     static std::shared_ptr<SharingLedger> ledgerForNextWalk(Walker&, WalkMode&);
 };
 
-// Stands around reads that only ask whether a binding has had its first store. No thread can take that back.
+// Stands around reads that only ask whether a binding, or a field that is held filled, has had its first store. No thread
+// can take that back.
 class TestOfFirstStore {
     WTF_MAKE_NONCOPYABLE(TestOfFirstStore);
 public:
