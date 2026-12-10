@@ -90,6 +90,7 @@ aot/codegen/AOTRepresentationEmitter.cpp
 aot/codegen/AOTRuntimeCallEmitter.cpp
 aot/codegen/AOTSavedFrameEmitter.cpp
 aot/codegen/AOTShapeTestEmitter.cpp
+aot/codegen/AOTSharedElementEmitter.cpp
 aot/codegen/AOTSlotAccessEmitter.cpp
 aot/codegen/AOTSlotEmitter.cpp
 aot/codegen/AOTStackCheckEmitter.cpp
@@ -419,6 +420,7 @@ aot/stubs/AOTStubBodyConvention.cpp
 aot/stubs/AOTStubCalls.cpp
 aot/stubs/AOTStubCatalog.cpp
 aot/stubs/AOTStubEntrypoints.cpp
+aot/stubs/AOTStubsSharedArrays.cpp
 aot/support/AOTCurrentWork.cpp
 aot/support/AOTDiagnostics.cpp
 aot/support/AOTPhaseTimes.cpp
