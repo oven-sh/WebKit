@@ -34,6 +34,7 @@
 #include "SlotVisitorInlines.h"
 #include <algorithm>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/ThreadSpecific.h>
 
 namespace JSC { namespace FFI {
 
@@ -82,6 +83,16 @@ FFIContext::~FFIContext()
 void FFIContext::setThreadsafeDispatch(ThreadsafeDispatchFunction fn)
 {
     s_threadsafeDispatch = fn;
+}
+
+StringArena& FFIContext::arenaOfCurrentThread()
+{
+    static LazyNeverDestroyed<ThreadSpecific<StringArena>> arenas;
+    static std::once_flag onceKey;
+    std::call_once(onceKey, [] {
+        arenas.construct();
+    });
+    return *arenas.get();
 }
 
 void FFIContext::addLiveCallback(VM& vm, JSGlobalObject& owner, JSFFICallback* callback)

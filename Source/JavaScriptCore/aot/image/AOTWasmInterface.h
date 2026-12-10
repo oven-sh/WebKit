@@ -39,6 +39,7 @@ struct ModuleInformation;
 #define FOR_EACH_WASM_IMAGE_CODE_OPERATION(macro) \
     macro(operationWasmToJSException) \
     macro(operationWasmUnwind) \
+    macro(operationWasmPoll) \
     macro(operationWasmThrow) \
     macro(operationWasmRethrow) \
     macro(operationWasmRetrieveAndClearExceptionIfCatchable) \
@@ -130,9 +131,10 @@ enum class ImageStub : uint32_t {
     ThrowStackOverflow,
     CatchRunway,
     FaultWithoutFrame,
+    Poll,
 };
-static constexpr uint32_t numberOfImageStubs = 4;
-static_assert(static_cast<uint32_t>(ImageStub::FaultWithoutFrame) + 1 == numberOfImageStubs);
+static constexpr uint32_t numberOfImageStubs = 5;
+static_assert(static_cast<uint32_t>(ImageStub::Poll) + 1 == numberOfImageStubs);
 
 enum class ImageEntry : uint16_t {
     Primary,
@@ -283,6 +285,7 @@ struct CodeForImage {
     AOT::RelocationRecorder& recorder;
     ImageCodeFlavor flavor;
 
+    bool usesThreads { false };
     bool dependsOnFlavor { false };
     ImageCodeFailure failure { ImageCodeFailure::None };
     const B3::Policy* policy { nullptr };

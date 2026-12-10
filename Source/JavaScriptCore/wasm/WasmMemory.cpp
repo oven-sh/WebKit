@@ -359,7 +359,7 @@ std::expected<PageCount, GrowFailReason> Memory::grow(VM& vm, PageCount delta)
     if (newPageCount.bytes() > allocatableBytes)
         return makeUnexpected(GrowFailReason::OutOfMemory);
 
-    auto success = [&] () {
+    auto didGrow = [&] {
         // Update cache for instance
         {
             Locker locker { m_handle->lock() };
@@ -370,11 +370,17 @@ std::expected<PageCount, GrowFailReason> Memory::grow(VM& vm, PageCount delta)
             }
         }
         m_growSuccessCallback(GrowSuccessTag, oldPageCount, newPageCount);
+    };
+    auto success = [&](const auto& change) {
+        ArrayBuffer::whileNoThreadAccessesData(vm, [&] {
+            change();
+            didGrow();
+        });
         return oldPageCount;
     };
 
     if (delta.pageCount() == 0)
-        return success();
+        return success([] { });
 
     dataLogLnIf(verbose, "Memory::grow(", delta, ") to ", newPageCount, " from ", *this);
     RELEASE_ASSERT(newPageCount > PageCount::fromBytes(size()));
@@ -402,11 +408,11 @@ std::expected<PageCount, GrowFailReason> Memory::grow(VM& vm, PageCount delta)
             return makeUnexpected(GrowFailReason::OutOfMemory);
         }
 
-        memcpySpan(unsafeMakeSpan(static_cast<uint8_t*>(newMemory), desiredSize), m_handle->mutableSpan());
-        m_handle->replaceAllocatedMemory(newMemory, desiredSize);
-
-        ASSERT(basePointer() == newMemory);
-        return success();
+        return success([&] {
+            memcpySpan(unsafeMakeSpan(static_cast<uint8_t*>(newMemory), desiredSize), m_handle->mutableSpan());
+            m_handle->replaceAllocatedMemory(newMemory, desiredSize);
+            ASSERT(basePointer() == newMemory);
+        });
     }
     case MemoryMode::Signaling: {
         size_t extraBytes = desiredSize - size();
@@ -429,8 +435,9 @@ std::expected<PageCount, GrowFailReason> Memory::grow(VM& vm, PageCount delta)
             BufferMemoryManager::singleton().freePhysicalBytes(extraBytes);
             return makeUnexpected(GrowFailReason::OutOfMemory);
         }
-        m_handle->updateSize(desiredSize);
-        return success();
+        return success([&] {
+            m_handle->updateSize(desiredSize);
+        });
     }
     }
 

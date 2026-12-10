@@ -44,11 +44,10 @@ SimpleTypedArrayController::~SimpleTypedArrayController() = default;
 JSArrayBuffer* SimpleTypedArrayController::toJS(JSGlobalObject* lexicalGlobalObject, JSGlobalObject* globalObject, ArrayBuffer& native)
 {
     UNUSED_PARAM(lexicalGlobalObject);
-    if (JSArrayBuffer* buffer = native.m_wrapper.get())
-        return buffer;
-
-    // The JSArrayBuffer::create function will register the wrapper in finishCreation.
-    return JSArrayBuffer::create(globalObject->vm(), globalObject->arrayBufferStructure(native.sharingMode()), &native);
+    return native.ensureWrapper([&] {
+        // The JSArrayBuffer::create function will register the wrapper in finishCreation.
+        return JSArrayBuffer::create(globalObject->vm(), globalObject->arrayBufferStructure(native.sharingMode()), &native);
+    });
 }
 
 void SimpleTypedArrayController::registerWrapper(JSGlobalObject*, ArrayBuffer& native, JSArrayBuffer& wrapper)

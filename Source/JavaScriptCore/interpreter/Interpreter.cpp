@@ -58,6 +58,7 @@
 #include "FrameTracers.h"
 #include "GlobalObjectMethodTable.h"
 #include "InlineCallFrame.h"
+#include "WasmThreads.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "InternalFieldTuple.h"
 #endif
@@ -2029,7 +2030,7 @@ ALWAYS_INLINE JSValue Interpreter::executeCallImpl(VM& vm, JSObject* function, c
     }
 
 #if ENABLE(WEBASSEMBLY)
-    if (callData.native.isWasm)
+    if (callData.native.isWasm && !Wasm::belongsToAnotherThread(vm, function))
         return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(function)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
 #endif
 

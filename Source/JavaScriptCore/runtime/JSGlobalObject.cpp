@@ -3666,6 +3666,8 @@ template<typename SpeciesWatchpoint>
 void JSGlobalObject::tryInstallSpeciesWatchpoint(JSObject* prototype, JSObject* constructor, std::unique_ptr<ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSet>>& constructorWatchpoint, std::unique_ptr<SpeciesWatchpoint>& speciesWatchpoint, InlineWatchpointSet& speciesWatchpointSet, HasSpeciesProperty hasSpeciesProperty, GetterSetter* speciesGetterSetter)
 {
     EngineLocker watchpointsLocker { EngineLock::Watchpoints };
+    if (threadsEnabled() && speciesWatchpointSet.state() != ClearWatchpoint) [[unlikely]]
+        return;
     RELEASE_ASSERT(!constructorWatchpoint);
     RELEASE_ASSERT(!speciesWatchpoint);
 
@@ -4220,9 +4222,18 @@ FFI::FFIContext& JSGlobalObject::ffiContext()
 {
     if (!m_ffiContext) [[unlikely]] {
         ASSERT(!isCompilationThread());
-        auto context = makeUnique<FFI::FFIContext>(vm(), *this);
-        WTF::storeStoreFence();
-        m_ffiContext = WTF::move(context);
+        auto create = [&] {
+            if (m_ffiContext)
+                return;
+            auto context = makeUnique<FFI::FFIContext>(owningVM(), *this);
+            WTF::storeStoreFence();
+            m_ffiContext = WTF::move(context);
+        };
+        // It observes the heap of the thread that made this object.
+        if (threadsEnabled())
+            vm().group()->runWithOtherThreadsStopped(vm(), create);
+        else
+            create();
     }
     return *m_ffiContext;
 }

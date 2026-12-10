@@ -384,7 +384,9 @@ inline JSArrayBufferView* validateTypedArray(JSGlobalObject*, JSValue);
 inline ArrayBuffer* JSArrayBufferView::existingBufferInButterfly()
 {
     ASSERT(isWastefulTypedArray(m_mode));
-    return butterfly()->indexingHeader()->arrayBuffer();
+    // Every butterfly that the view has from the change of the mode on has the buffer.
+    subscriptionFence();
+    return butterflyWithoutLock()->indexingHeader()->arrayBuffer();
 }
 
 } // namespace JSC

@@ -26,6 +26,7 @@
 #pragma once
 
 #include "WasmOperations.h"
+#include "WasmThreads.h"
 
 #if ENABLE(WEBASSEMBLY)
 
@@ -837,6 +838,12 @@ inline void* throwWasmToJSException(CallFrame* callFrame, Wasm::ExceptionType ty
 
         if (type == ExceptionType::Termination) {
             RELEASE_ASSERT_NOT_REACHED();
+            break;
+        }
+
+        if (type == ExceptionType::FunctionOfAnotherThread) {
+            // Like any other trap: the site that throws it is not one at which a handler can take over.
+            uncheckedDowncast<ErrorInstance>(throwBelongsToAnotherThread(globalObject, throwScope)->value())->setCatchableFromWasm(false);
             break;
         }
 

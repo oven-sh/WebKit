@@ -33,6 +33,7 @@
 #include "JSTypedArrays.h"
 #include "TypedArrayController.h"
 #include "TypedArrays.h"
+#include "VMGroup.h"
 #include <wtf/FastMalloc.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -261,8 +262,15 @@ JSArrayBuffer* JSArrayBufferView::possiblySharedJSBuffer(JSGlobalObject* globalO
 void JSArrayBufferView::didMoveStorage()
 {
 #if ENABLE(AOT)
-    if (VM& vm = this->vm(); vm.hasCompiledCode())
-        AOT::RuntimeHooks::didMoveStorageOf(vm, this);
+    VM& vm = this->vm();
+    if (!vm.hasCompiledCode())
+        return;
+    if (threadsEnabled()) [[unlikely]] {
+        for (VM* each : vm.group()->vms())
+            AOT::RuntimeHooks::didMoveStorageOf(*each, this);
+        return;
+    }
+    AOT::RuntimeHooks::didMoveStorageOf(vm, this);
 #endif
 }
 
@@ -282,6 +290,9 @@ void JSArrayBufferView::detachFromArrayBuffer()
 
 ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
 {
+    CellLocker threadLocker { this };
+    if (threadsEnabled() && hasArrayBuffer()) [[unlikely]]
+        return existingBufferInButterfly();
     ASSERT(!hasArrayBuffer());
 
     // We play this game because we want this to be callable even from places that
@@ -308,6 +319,11 @@ ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
 
     switch (m_mode) {
     case FastTypedArray: {
+        if (threadsEnabled()) [[unlikely]] {
+            buffer = ArrayBuffer::createAroundVectorInHeap(vm, span());
+            bytesAlreadyReported = buffer->byteLength();
+            break;
+        }
         buffer = ArrayBuffer::tryCreate(span());
         if (!buffer)
             return nullptr;
@@ -341,7 +357,8 @@ ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
         m_mode = WastefulTypedArray; // There is no possibility that FastTypedArray or OversizeTypedArray becomes resizable ones since resizable ones do not start with FastTypedArray or OversizeTypedArray.
     }
     vm.writeBarrier(this);
-    didMoveStorage();
+    if (!threadsEnabled())
+        didMoveStorage();
     heap->addReference(this, buffer.get(), bytesAlreadyReported);
 
     return existingBufferInButterfly();

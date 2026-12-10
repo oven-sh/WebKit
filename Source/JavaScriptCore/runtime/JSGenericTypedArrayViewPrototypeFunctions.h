@@ -698,7 +698,7 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncJoin(VM& vm, JSGlobalObject*
 
 #if !USE(BUN_JSC_ADDITIONS)
         if constexpr (std::is_integral_v<typename ViewClass::ElementType>) {
-            if (!thisObject->isShared())
+            if (!thisObject->isShared() && !threadsEnabled())
                 RELEASE_AND_RETURN(scope, JSValue::encode(joinIntegerTypedArray(globalObject, elements, length, separator)));
         }
 #endif
@@ -1862,6 +1862,7 @@ inline EncodedJSValue genericTypedArrayViewPrivateFuncFromFast(VM& vm, JSGlobalO
         if (!array->isIteratorProtocolFastAndNonObservable())
             return JSValue::encode(jsUndefined());
 
+        SharedCellLocker threadLocker { array };
         IndexingType indexingType = array->indexingType() & IndexingShapeMask;
         if (indexingType != Int32Shape && indexingType != DoubleShape)
             return JSValue::encode(jsUndefined());

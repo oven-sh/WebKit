@@ -3490,6 +3490,7 @@ void BBQJIT::emitEntryTierUpCheck()
 
     loadPinnedLocals();
 
+    emitPoll();
     emitEntryTierUpCheck();
 
     return m_topLevel;
@@ -3662,6 +3663,35 @@ StackMap BBQJIT::makeStackMap(const ControlData& data, std::span<const TypedExpr
     return stackMap;
 }
 
+bool BBQJIT::usesThreads() const
+{
+    return m_codeForImage ? m_codeForImage->usesThreads : threadsEnabled();
+}
+
+void BBQJIT::emitPoll()
+{
+    if (!usesThreads())
+        return;
+    Jump hasTrap = m_jit.branchPtr(CCallHelpers::Below, GPRInfo::callFrameRegister, Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfTrapAwareSoftStackLimit()));
+    addLatePath(origin(), [hasTrap, resume = m_jit.label()](BBQJIT& generator, CCallHelpers& jit) {
+        hasTrap.link(&jit);
+        if (generator.m_codeForImage)
+            generator.emitNearCallInImage(imageSymbolOf(ImageStub::Poll));
+        else
+            jit.nearCallThunk(CodeLocationLabel<JITThunkPtrTag>(Thunks::singleton().stub(pollThunkGenerator).code()));
+        jit.jump().linkTo(resume, &jit);
+    });
+}
+
+void BBQJIT::emitCheckThreadOfCallee(GPRReg importableFunction)
+{
+    if (!usesThreads())
+        return;
+    m_jit.loadPtr(Address(importableFunction, WasmToWasmImportableFunction::offsetOfTargetInstance()), wasmScratchGPR);
+    m_jit.loadPtr(Address(wasmScratchGPR, JSWebAssemblyInstance::offsetOfVM()), wasmScratchGPR);
+    recordJumpToThrowException(ExceptionType::FunctionOfAnotherThread, m_jit.branchPtr(CCallHelpers::NotEqual, wasmScratchGPR, Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfVM())));
+}
+
 void BBQJIT::emitLoopTierUpCheckAndOSREntryData(const ControlData& data, std::span<const TypedExpression> enclosingStack, unsigned loopIndex)
 {
     if (m_codeForImage) {
@@ -3730,6 +3760,7 @@ void BBQJIT::emitLoopTierUpCheckAndOSREntryData(const ControlData& data, std::sp
     // makeStackMap iterates argumentLocations separately, so trim args off enclosingStack here.
     ASSERT(enclosingStack.size() >= args.size());
     auto enclosingWithoutArgs = enclosingStack.first(enclosingStack.size() - args.size());
+    emitPoll();
     emitLoopTierUpCheckAndOSREntryData(result, enclosingWithoutArgs, loopIndex);
     return { };
 }
@@ -4697,6 +4728,7 @@ void BBQJIT::emitTailCall(FunctionSpaceIndex functionIndexSpace, const RTT& sign
 
 void BBQJIT::emitIndirectCall(const char* opcode, unsigned callProfileIndex, const Value& callee, GPRReg importableFunction, const RTT& signature, ArgumentList& arguments, ResultList& results)
 {
+    emitCheckThreadOfCallee(importableFunction);
     ASSERT(importableFunction == GPRInfo::nonPreservedNonArgumentGPR1);
     ASSERT(!RegisterSet::argumentGPRs().contains(importableFunction, IgnoreVectors));
     ASSERT(!RegisterSet::argumentGPRs().contains(wasmScratchGPR, IgnoreVectors));
@@ -4775,6 +4807,7 @@ void BBQJIT::emitIndirectCall(const char* opcode, unsigned callProfileIndex, con
 
 void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRReg importableFunction, const RTT& signature, ArgumentList& arguments)
 {
+    emitCheckThreadOfCallee(importableFunction);
     ASSERT(!RegisterSet::argumentGPRs().contains(importableFunction, IgnoreVectors));
     ASSERT(!RegisterSet::argumentGPRs().contains(wasmScratchGPR, IgnoreVectors));
 

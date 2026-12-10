@@ -47,6 +47,7 @@ void JSArrayBuffer::finishCreation(VM& vm, JSGlobalObject* globalObject, size_t 
     Base::finishCreation(vm);
     // This probably causes GCs in the various VMs to overcount the impact of the array buffer.
     vm.heap.addReference(this, impl(), bytesAlreadyReported);
+    SharedStateLocker locker { impl()->threadLock() };
     vm.m_typedArrayController->registerWrapper(globalObject, *impl(), *this);
 }
 

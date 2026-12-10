@@ -444,6 +444,7 @@ bool JSGenericTypedArrayView<Adaptor>::setFromArrayLike(JSGlobalObject* globalOb
 
     if constexpr (TypedArrayStorageType != TypeBigInt64 && TypedArrayStorageType != TypeBigUint64) {
         if (JSArray* array = dynamicDowncast<JSArray>(object); array && isJSArray(array)) [[likely]] {
+            SharedCellLocker threadLocker { array };
             if (safeLength == length && (safeLength + objectOffset) <= array->length() && array->isIteratorProtocolFastAndNonObservable()) {
                 IndexingType indexingType = array->indexingType() & IndexingShapeMask;
                 if (indexingType == Int32Shape) {
@@ -938,7 +939,7 @@ template<typename Adaptor> inline auto JSGenericTypedArrayView<Adaptor>::sort() 
 
     auto array = originalSpan.data();
     Vector<ElementType, 16> forShared;
-    if (isShared()) {
+    if (isShared() || threadsEnabled()) {
         if (!forShared.tryGrow(length)) [[unlikely]]
             return SortResult::OutOfMemory;
         WTF::copyElements(forShared.mutableSpan(), spanConstCast<const typename Adaptor::Type>(originalSpan.first(length)));
@@ -960,7 +961,7 @@ template<typename Adaptor> inline auto JSGenericTypedArrayView<Adaptor>::sort() 
         break;
     }
 
-    if (isShared())
+    if (isShared() || threadsEnabled())
         WTF::copyElements(originalSpan, forShared.span().first(length));
 
     return SortResult::Success;
@@ -1250,7 +1251,7 @@ inline bool JSGenericTypedArrayView<Adaptor>::radixSortWithCounters(std::span<El
     auto source = elements;
 
     Vector<ElementType, 0> snapshot;
-    if (isShared()) {
+    if (isShared() || threadsEnabled()) {
         if (!snapshot.tryGrow(length)) [[unlikely]]
             return false;
         WTF::copyElements(snapshot.mutableSpan(), spanConstCast<const ElementType>(elements));

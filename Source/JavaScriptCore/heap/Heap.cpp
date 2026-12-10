@@ -529,6 +529,7 @@ void Heap::shutDown()
 // Run all pending finalizers now because we won't get another chance.
 void Heap::lastChanceToFinalize()
 {
+    m_arrayBuffersWithDataInHeap.clear();
     m_arrayBuffers.lastChanceToFinalize();
     m_objectSpace.lastChanceToFinalize();
     releaseDelayedReleasedObjects();
@@ -771,6 +772,25 @@ bool Heap::unprotect(JSValue k)
 void Heap::addGCAwareJITStubRoutine(GCAwareJITStubRoutine* routine)
 {
     m_jitStubRoutines->add(routine);
+}
+
+void Heap::addArrayBufferWithDataInHeap(Ref<ArrayBuffer>&& buffer)
+{
+    m_arrayBuffersWithDataInHeap.append(WTF::move(buffer));
+}
+
+static bool dataOfArrayBufferIsReachable(ArrayBuffer& buffer, auto& marks)
+{
+    if (buffer.isDetached())
+        return false;
+    // One reference is that of m_arrayBuffersWithDataInHeap.
+    if (!buffer.hasOneRef())
+        return true;
+    for (size_t i = 0; i < buffer.numberOfIncomingReferences(); ++i) {
+        if (marks.isMarked(buffer.incomingReferenceAt(i)))
+            return true;
+    }
+    return false;
 }
 
 void Heap::addReference(JSCell* cell, ArrayBuffer* buffer, size_t bytesAlreadyReported)
@@ -2713,6 +2733,11 @@ void Heap::reconcileWeakGCHashTables()
 
 void Heap::sweepArrayBuffers()
 {
+    m_arrayBuffersWithDataInHeap.removeAllMatching([&](auto& buffer) {
+        return !dataOfArrayBufferIsReachable(buffer.get(), *this);
+    }, firstArrayBufferWithDataToMark());
+    m_numberOfOldArrayBuffersWithDataInHeap = m_arrayBuffersWithDataInHeap.size();
+
     m_arrayBuffers.sweep(vm(), collectionScope().value_or(CollectionScope::Full));
 }
 
@@ -3605,6 +3630,13 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
             if (m_weakMapSpace) {
                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::WeakMapSpace);
                 add(*m_weakMapSpace);
+            }
+            if (!m_arrayBuffersWithDataInHeap.isEmpty()) {
+                SetRootMarkReasonScope rootScope(visitor, RootMarkReason::Output);
+                for (auto& buffer : m_arrayBuffersWithDataInHeap.subspan(firstArrayBufferWithDataToMark())) {
+                    if (dataOfArrayBufferIsReachable(buffer.get(), visitor))
+                        visitor.markAuxiliary(buffer->data());
+                }
             }
         })),
         ConstraintVolatility::GreyedByMarking,

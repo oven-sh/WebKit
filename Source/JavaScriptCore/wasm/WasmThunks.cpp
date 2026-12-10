@@ -241,6 +241,62 @@ MacroAssemblerCodeRef<JITThunkPtrTag> callPolymorphicCalleeGenerator(const Abstr
 }
 #endif
 
+void emitPollSlowPath(CCallHelpers& jit)
+{
+    RegisterSet registers = RegisterSet::allRegisters();
+    registers.exclude(RegisterSet::stackRegisters());
+    registers.exclude(RegisterSet::reservedHardwareRegisters());
+#if CPU(ARM64)
+    registers.exclude(RegisterSet::macroClobberedGPRs());
+#endif
+    constexpr int32_t slotSize = sizeof(v128_t);
+    auto forEachSlot = [&](const auto& function) {
+        int32_t offset = 0;
+        registers.forEach([&](Reg reg) {
+            function(reg, CCallHelpers::Address(CCallHelpers::stackPointerRegister, offset));
+            offset += slotSize;
+        });
+    };
+
+    jit.emitFunctionPrologue();
+    jit.subPtr(CCallHelpers::TrustedImm32(registers.numberOfSetRegisters() * slotSize), CCallHelpers::stackPointerRegister);
+    forEachSlot([&](Reg reg, CCallHelpers::Address slot) {
+        if (reg.isGPR())
+            jit.storePtr(reg.gpr(), slot);
+        else
+            jit.storeVector(reg.fpr(), slot);
+    });
+
+    jit.move(GPRInfo::wasmContextInstancePointer, GPRInfo::argumentGPR0);
+    jit.loadPtr(CCallHelpers::Address(GPRInfo::callFrameRegister, CallFrame::callerFrameOffset()), GPRInfo::argumentGPR1);
+    jit.loadPtr(CCallHelpers::Address(GPRInfo::callFrameRegister, CallFrame::returnPCOffset()), GPRInfo::argumentGPR2);
+    callOperation(jit, operationWasmPoll);
+    auto isTerminated = jit.branchTest32(CCallHelpers::NonZero, GPRInfo::returnValueGPR);
+
+    forEachSlot([&](Reg reg, CCallHelpers::Address slot) {
+        if (reg.isGPR())
+            jit.loadPtr(slot, reg.gpr());
+        else
+            jit.loadVector(slot, reg.fpr());
+    });
+    jit.emitFunctionEpilogue();
+    jit.ret();
+
+    isTerminated.link(&jit);
+    jit.loadPtr(CCallHelpers::Address(GPRInfo::callFrameRegister, CallFrame::callerFrameOffset()), GPRInfo::callFrameRegister);
+    jit.move(CCallHelpers::TrustedImm32(static_cast<uint32_t>(ExceptionType::Termination)), GPRInfo::argumentGPR1);
+    emitThrowExceptionFromWasm(jit);
+}
+
+MacroAssemblerCodeRef<JITThunkPtrTag> pollThunkGenerator(const AbstractLocker&)
+{
+    CCallHelpers jit;
+    JIT_COMMENT(jit, "pollThunkGenerator");
+    emitPollSlowPath(jit);
+    LinkBuffer linkBuffer(jit, GLOBAL_THUNK_ID, LinkBuffer::Profile::WasmThunk);
+    return FINALIZE_WASM_CODE(linkBuffer, JITThunkPtrTag, "poll"_s, "Poll from Wasm");
+}
+
 void emitCatchInWasm(CCallHelpers& jit)
 {
     jit.loadPtr(CCallHelpers::addressFor(CallFrameSlot::callee), GPRInfo::regT0);

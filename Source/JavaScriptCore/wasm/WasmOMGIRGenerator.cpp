@@ -974,6 +974,9 @@ private:
     static constexpr GPRReg passedGlobalGPR = CodeForImage::passedGlobalGPR;
     void emitCallInImage(CCallHelpers&, uint32_t symbol, ImageEntry = ImageEntry::Primary);
     void emitCallToThrowStub(CCallHelpers&);
+    bool usesThreads() const { return m_context.codeForImage ? m_context.codeForImage->usesThreads : threadsEnabled(); }
+    void emitPoll();
+    void emitCheckThreadOfCallee(Value* calleeInstance);
 
     void emitExceptionCheck(CCallHelpers&, Origin, ExceptionType);
 
@@ -1233,6 +1236,7 @@ private:
     // Facts proven before a loop do not hold in its body.
     unsigned m_firstIndexInLoop { 0 };
     Value* m_framePointer { nullptr };
+    BasicBlock* m_lastBlockWithPoll { nullptr };
     bool m_makesCalls { false };
     unsigned m_callCount { 0 };
     Variable* m_passedGlobal { nullptr };
@@ -2047,6 +2051,45 @@ void OMGIRGenerator::finishFrameSetup(CCallHelpers& jit, B3::Air::GenerationCont
     });
 }
 
+// In loops and before calls, so a leaf without a loop has none.
+void OMGIRGenerator::emitPoll()
+{
+    if (!usesThreads() || std::exchange(m_lastBlockWithPoll, m_currentBlock) == m_currentBlock)
+        return;
+    PatchpointValue* poll = m_currentBlock->appendNew<PatchpointValue>(m_proc, B3::Void, origin());
+    poll->effects = Effects::forCheck();
+    poll->effects.readsPinned = true;
+    if (isARM64())
+        poll->clobber(RegisterSet::macroClobberedGPRs());
+    poll->setGenerator([this](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
+        AllowMacroScratchRegisterUsageIf allowScratch(jit, isARM64());
+        auto hasTrap = jit.branchPtr(CCallHelpers::Below, GPRInfo::callFrameRegister, CCallHelpers::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfTrapAwareSoftStackLimit()));
+        params.addLatePath([this, hasTrap, resume = jit.label()](CCallHelpers& jit) {
+            hasTrap.link(&jit);
+            if (m_context.codeForImage)
+                emitCallInImage(jit, imageSymbolOf(ImageStub::Poll));
+            else
+                jit.nearCallThunk(CodeLocationLabel<JITThunkPtrTag>(Thunks::singleton().stub(pollThunkGenerator).code()));
+            jit.jump().linkTo(resume, &jit);
+        });
+    });
+}
+
+void OMGIRGenerator::emitCheckThreadOfCallee(Value* calleeInstance)
+{
+    if (!usesThreads())
+        return;
+    auto vmOf = [&](Value* instance) {
+        return m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), instance, safeCast<int32_t>(JSWebAssemblyInstance::offsetOfVM()));
+    };
+    Value* vmOfCaller = vmOf(instanceValue());
+    Value* vmOfCallee = vmOf(calleeInstance);
+    CheckValue* check = m_currentBlock->appendNew<CheckValue>(m_proc, Check, origin(), m_currentBlock->appendNew<Value>(m_proc, NotEqual, origin(), vmOfCaller, vmOfCallee));
+    check->setGenerator([this, origin = this->origin()](CCallHelpers& jit, const B3::StackmapGenerationParams&) {
+        emitExceptionCheck(jit, origin, ExceptionType::FunctionOfAnotherThread);
+    });
+}
+
 void OMGIRGenerator::emitExceptionCheck(CCallHelpers& jit, Origin, ExceptionType type)
 {
     jit.move(CCallHelpers::TrustedImm32(static_cast<uint32_t>(type)), GPRInfo::argumentGPR1);
@@ -2632,6 +2675,7 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
 {
     WASM_DECLINE_FOR_IMAGE_IF(callType == CallType::TailCall);
     ASSERT(!!importRecord == !!m_context.codeForImage);
+    emitCheckThreadOfCallee(calleeInstance);
     const bool isTailCallRootCaller = callType == CallType::TailCall && !m_inlineParent;
 
     m_makesCalls = true;
@@ -5727,6 +5771,7 @@ auto OMGIRGenerator::addLoop(BlockSignature&& signature, std::span<TypedExpressi
     }
 
     m_currentBlock = body;
+    emitPoll();
 
     return { };
 }
@@ -7396,6 +7441,7 @@ auto OMGIRGenerator::emitDirectCall(unsigned callProfileIndex, FunctionSpaceInde
     B3::Type returnType = toB3ResultType(&signature);
     Value* jumpDestination = nullptr;
 
+    emitPoll();
     m_makesCalls = true;
     ++m_callCount;
     if (callType == CallType::TailCall)
@@ -7623,6 +7669,7 @@ auto OMGIRGenerator::tryInliningPolymorphicCalls(unsigned callProfileIndex, Valu
 
 auto OMGIRGenerator::addCallIndirect(unsigned callProfileIndex, unsigned tableIndex, const RTT& signature, ArgumentList& args, ResultList& results, CallType callType) -> PartialResult
 {
+    emitPoll();
     UNUSED_PARAM(callProfileIndex);
     Value* calleeIndex = get(args.takeLast());
     const bool isTailCallRootCaller = callType == CallType::TailCall && !m_inlineParent;
@@ -7816,6 +7863,7 @@ auto OMGIRGenerator::addCallIndirect(unsigned callProfileIndex, unsigned tableIn
 
 auto OMGIRGenerator::addCallRef(unsigned callProfileIndex, const RTT& signature, ArgumentList& args, ResultList& results, CallType callType) -> PartialResult
 {
+    emitPoll();
     WASM_DECLINE_FOR_IMAGE_IF(true);
     UNUSED_PARAM(callProfileIndex);
     TypedExpression calleeArg = args.takeLast();
