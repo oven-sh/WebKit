@@ -17,6 +17,7 @@
 #include "JSWeakMap.h"
 #include "JSWeakSet.h"
 #include "RegExpObject.h"
+#include "VMGroup.h"
 #include <wtf/NeverDestroyed.h>
 
 namespace JSC {
@@ -138,6 +139,9 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (otherThreadsMayTakeForPristineArray(vm, this))
+        RELEASE_AND_RETURN(scope, vm.group()->runWithOtherThreadsStopped(vm, [&] { restrictToCurrentThread(globalObject); }));
+
     // Before the lock, because it can run JavaScript.
     if (auto* error = dynamicDowncast<ErrorInstance>(this); error && !isRestrictedToThread(this)) {
         error->materializeErrorInfoIfNeeded(vm);
@@ -165,7 +169,8 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
     putDirect(vm, ThreadRestriction::ownerName(), jsNumber(JSThread::currentID(vm)), PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
 
     Structure* oldStructure = structure();
-    TypeInfo typeInfo(type() == ArrayType ? DerivedArrayType : type(), oldStructure->typeInfo().flags() | ThreadRestriction::structureFlags);
+    // Compiled code tells classes apart by the type of the cell, and never asks twice.
+    TypeInfo typeInfo(type() == ArrayType && !vm.hasCompiledCode() ? DerivedArrayType : type(), oldStructure->typeInfo().flags() | ThreadRestriction::structureFlags);
     DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
     setStructure(vm, Structure::restrictToThreadTransition(vm, oldStructure, subclass, typeInfo, &deferred));
     if (mayBePrototype())
