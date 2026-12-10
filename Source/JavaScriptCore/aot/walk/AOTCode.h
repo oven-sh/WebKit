@@ -613,10 +613,14 @@ struct Operation : Instruction {
     Opcode opcode { Opcode::Undefined };
     TypeID type;
     ValueID previous;
-    uint32_t blockIndex : 32 - EffectTraits::numberOfBits = noBlock;
+    uint32_t blockIndex : 31 - EffectTraits::numberOfBits = noBlock;
+    uint32_t sharedBit : 1 = false;
     uint32_t traitBits : EffectTraits::numberOfBits = 0;
 
-    static constexpr uint32_t noBlock = (1u << (32 - EffectTraits::numberOfBits)) - 1;
+    // Another thread may change what it reads, or use what it writes, at any moment.
+    bool isShared() const { return sharedBit; }
+
+    static constexpr uint32_t noBlock = (1u << (31 - EffectTraits::numberOfBits)) - 1;
 
     BlockID block() const { return blockIndex == noBlock ? BlockID() : BlockID(blockIndex); }
     EffectTraits traits() const { return EffectTraits::fromBits(traitBits); }
@@ -843,6 +847,7 @@ public:
     uint8_t flags { 0 };
     bool isTailCall { false };
     bool isPartOfConstruction { false };
+    bool isShared { false };
 
 protected:
     DraftWords() = default;

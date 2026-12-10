@@ -129,8 +129,10 @@ void JSLock::didAcquireLock()
 
     m_vm->setLastStackTop(thread);
 
-    if (threadsEnabled()) [[unlikely]]
+    if (threadsEnabled()) [[unlikely]] {
         m_entryVM = VMGroup::exchangeCurrentVM(m_vm);
+        m_vm->didMoveToCurrentThread();
+    }
 
     if (m_vm->group() ? m_vm->group()->isRunning(*m_vm) && m_vm->heap.hasAccess() : m_vm->heap.hasAccess())
         m_shouldReleaseHeapAccess = false;

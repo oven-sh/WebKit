@@ -1696,7 +1696,12 @@ std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const
     times.didFinish("referrers, tables"_s);
     if (hasFailed())
         return nullptr;
-    return makeUnique<Facts>(program, WTF::move(parts));
+    auto facts = makeUnique<Facts>(program, WTF::move(parts));
+    if (program.usesThreads) {
+        facts->setSharing(analyzeSharing(*facts, build));
+        steps.didFinish("sharing"_s);
+    }
+    return facts;
 }
 
 AssignedMember findAssignedMember(const Program& program, const Facts& facts, LayoutID classLayout, PropertyKeyID key)

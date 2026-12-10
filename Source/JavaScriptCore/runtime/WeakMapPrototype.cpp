@@ -140,10 +140,17 @@ JSC_DEFINE_HOST_FUNCTION(protoFuncWeakMapGetOrInsert, (JSGlobalObject* globalObj
 
     auto hash = jsWeakMapHash(keyCell);
 
+    // Threads that find their keys do not take turns.
+    if (threadsEnabled()) [[unlikely]] {
+        if (JSValue existing = map->get(keyCell); !existing.isUndefined())
+            return JSValue::encode(existing);
+    }
+
     JSValue value;
 
     {
         AssertNoGC assertNoGC;
+        CellLocker threadLocker { map };
 
         auto [index, exists] = map->findBucketIndex(keyCell, hash);
         if (exists)
@@ -181,6 +188,7 @@ JSC_DEFINE_HOST_FUNCTION(protoFuncWeakMapGetOrInsertComputed, (JSGlobalObject* g
     auto hash = jsWeakMapHash(keyCell);
     {
         AssertNoGC assertNoGC;
+        SharedCellLocker threadLocker { map };
         auto [index, exists] = map->findBucketIndex(keyCell, hash);
         if (exists)
             return JSValue::encode(map->getBucket(keyCell, hash, index));
