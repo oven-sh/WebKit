@@ -831,15 +831,13 @@ void enqueueAsyncGeneratorDriver(JSGlobalObject* globalObject, JSAsyncGenerator*
     resumeValue = resumeValueOrUndefined(resumeValue);
 
     // Mirror AsyncGeneratorEnqueue's completed-state fast path: settle { undefined, true } without enqueuing.
-    CellLocker threadLocker { iterator };
-    int32_t state = iterator->stateForRequest();
+    int32_t state = iterator->state();
     if (state == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Completed)) {
         settleDriverWithIteratorResult(globalObject, vm, iterator, jsUndefined(), /* done */ true, driver);
         return;
     }
 
     iterator->enqueue(vm, resumeValue, static_cast<int32_t>(JSGenerator::ResumeMode::NormalMode), driver);
-    threadLocker.unlockEarly();
 
     // https://tc39.es/ecma262/#sec-asyncgeneratorenqueue step 6: a non-busy generator resumes immediately.
     if (state == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Init) || JSAsyncGenerator::isSuspendedYieldState(state))
