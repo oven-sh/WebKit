@@ -359,6 +359,7 @@ struct Instance : InstanceHeader {
     }
     JS_EXPORT_PRIVATE static Instance* owning(const JSCell*);
     static Instance* create(JSGlobalObject* realm);
+    static Instance* createView(VM&, Instance& home);
     JS_EXPORT_PRIVATE static void destroy(Instance*);
     JS_EXPORT_PRIVATE static void destroyDeadInstances(VM&);
     JS_EXPORT_PRIVATE static void destroyAll(VM&);
