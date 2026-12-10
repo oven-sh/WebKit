@@ -376,14 +376,17 @@ void ThreadScheduler::terminateThreads()
 
 bool ThreadScheduler::waitUntilNoThreadRuns()
 {
-    Ref waiter = ThreadWaiter::createSync(m_group.rootVM());
+    VM& vm = m_group.rootVM();
+    if (vm.hasPendingTermination() || vm.executionForbidden())
+        return false;
+    Ref waiter = ThreadWaiter::createSync(vm);
     {
         Locker locker { m_lock };
         if (!m_numberOfRunningThreads)
             return true;
         m_waitersForAllThreads.append(waiter.copyRef());
     }
-    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(m_group.rootVM());
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     waiter->sleep();
     return !scope.exception();
 }

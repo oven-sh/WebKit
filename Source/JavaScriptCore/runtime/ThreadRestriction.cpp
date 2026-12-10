@@ -26,7 +26,7 @@ namespace JSC {
 namespace ThreadRestriction {
 
 static constexpr unsigned structureFlags = OverridesGetOwnPropertySlot | InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero | ProhibitsPropertyCaching
-    | OverridesPut | OverridesGetPrototype | OverridesGetOwnPropertyNames | OverridesIsExtensible;
+    | OverridesPut | OverridesGetPrototype | OverridesGetOwnPropertyNames | OverridesGetOwnSpecialPropertyNames | OverridesIsExtensible;
 
 // The property that has the ID of the thread.
 static PropertyName ownerName()
@@ -99,6 +99,7 @@ static ClassInfo createSubclass(const ClassInfo* base)
     methods.deleteProperty = checked<&MethodTable::deleteProperty>;
     methods.deletePropertyByIndex = checked<&MethodTable::deletePropertyByIndex>;
     methods.getOwnPropertyNames = checked<&MethodTable::getOwnPropertyNames>;
+    methods.getOwnSpecialPropertyNames = checked<&MethodTable::getOwnSpecialPropertyNames>;
     methods.defineOwnProperty = checked<&MethodTable::defineOwnProperty>;
     methods.preventExtensions = checked<&MethodTable::preventExtensions>;
     methods.isExtensible = checked<&MethodTable::isExtensible>;
@@ -164,6 +165,9 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
         return;
     }
 
+    if (hasFrozenElementsInPlace())
+        moveFrozenElementsToSparseMap(vm);
+
     // Not functions, typed arrays or promises: calls, elements and `await` do not go through the method table.
     const ClassInfo* subclass = ThreadRestriction::findSubclass<JSFinalObject, JSArray, JSMap, JSSet, JSWeakMap, JSWeakSet, DateInstance, RegExpObject, ErrorInstance, JSArrayBuffer, JSDataView>(classInfo());
     if (!subclass || structure()->mayHaveImmutableProperties()) {
@@ -172,8 +176,6 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
     }
 
     // Elements in a vector are read by the indexing type alone. With the new flags, later ones go into the sparse map too.
-    if (structure()->hasFrozenElementsInPlace())
-        moveFrozenElementsToSparseMap(vm);
     enterDictionaryIndexingMode(vm);
     putDirect(vm, ThreadRestriction::ownerName(), jsNumber(JSThread::currentID(vm)), PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
 
