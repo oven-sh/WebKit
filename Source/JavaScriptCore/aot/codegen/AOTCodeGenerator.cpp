@@ -2498,7 +2498,7 @@ void CodeGenerator::findLoopCarriedTables()
     for (BlockID id : m_order) {
         for (ValueID step : code().valuesOf(id)) {
             const Operation& operation = code().at(step);
-            if (!stepsOverTables.contains(operation.opcode) || !usesLoopForms(id))
+            if (!stepsOverTables.contains(operation.opcode) || operation.isShared() || !usesLoopForms(id))
                 continue;
             const ValueID table = operation.tableOperand();
             const Operation& carried = code().at(table);

@@ -19,6 +19,7 @@
 #include "AOTInliningAcrossFiles.h"
 #include "AOTRepresentationRules.h"
 #include "AOTRuntimeCallEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStubBodyConvention.h"
 #include "AOTStubCatalog.h"
 #include "AOTStubRegisters.h"
@@ -310,6 +311,8 @@ void CallEmitter::defineResultsOfCall(const ValueContext& value, std::span<const
 
 Boxed CallEmitter::callByConvention(const OperationContext& context, const ConventionCall& call, const CallOptions& options)
 {
+    if (context.isShared()) [[unlikely]]
+        SharedElementEmitter(generator()).checkCall(context, call.stub);
     RELEASE_ASSERT(!options.pureFunction);
     const ArgumentLocation boxedResult { ArgumentLocation::Kind::GPR, GPRInfo::returnValueGPR, 0, Representation::JSValue };
     AnswersOfCalledStub answers;
@@ -354,7 +357,7 @@ Boxed CallEmitter::callValue(const OperationContext& context, const ValueCall& c
     } else if (call.lentArguments) {
         RELEASE_ASSERT(values.size() <= numberOfArgumentGPRs && !(call.lentArguments >> values.size()));
         conventionCall.stub = callValueLending(static_cast<unsigned>(values.size()), call.lentArguments, positionOf(context));
-    } else if (call.methodOfBuiltinClass && comesBack && servesCallsByName(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size()))) {
+    } else if (call.methodOfBuiltinClass && comesBack && !context.isShared() && servesCallsByName(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size()))) {
         conventionCall.stub = call.receiverIsProvenOfBuiltinClass ? callMethodOfProvenBuiltinClassByValue(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size())) : callMethodOfBuiltinClassByValue(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size()));
     } else {
         chooseStubThatCallsValue(conventionCall, countOperand, call.calleeIsCell);

@@ -171,6 +171,17 @@ end where JavaScript could run: at a callback, an accessor, or the conversion of
 `for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
 Threads that share an array iterator get each index once.
 
+## Arrays and collections in compiled code
+
+An operation that the sharing analysis does not call shared has the code that it has without threads, and takes no lock. A shared one
+stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
+`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store or push under it. Everything else is left to an operation or
+to the native function, which lock. The build fails if a shared operation loads storage itself, or calls a stub or an operation for which
+`needsUnsharedOperand()` is true. The entry of a built-in function has no caller to ask, so it is the safe one if any array or collection is shared.
+
+Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an accessor, a `constructor`, another
+prototype or a restriction while the other threads are stopped. A restricted array keeps its cell type there, and any thread can read its `length`.
+
 ## Code
 
 A function's bytecode is generated once, by the first thread that calls it, under the lock of its `UnlinkedFunctionExecutable`.
