@@ -2065,6 +2065,9 @@ bool VM::disableTypeProfiler()
 NEVER_INLINE bool VM::enableControlFlowProfiler()
 {
     JSC_REMOVABLE_DEFINITION(Profilers, &VM::enableControlFlowProfiler);
+    if (isThreadVM())
+        return rootVM().enableControlFlowProfiler();
+    EngineLocker locker { EngineLock::Code };
     auto enableControlFlowProfiler = [this] () {
         this->m_controlFlowProfiler = makeUnique<ControlFlowProfiler>();
     };
@@ -2074,6 +2077,9 @@ NEVER_INLINE bool VM::enableControlFlowProfiler()
 
 bool VM::disableControlFlowProfiler()
 {
+    // The code that points into it cannot be deleted.
+    if (threadsEnabled())
+        return false;
     auto disableControlFlowProfiler = [this] () {
         heap.completeAllJITPlans();
         this->m_controlFlowProfiler.reset(nullptr);

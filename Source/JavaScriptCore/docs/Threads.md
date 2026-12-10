@@ -180,7 +180,7 @@ that allocate are slowed down more and more, and a synchronous collection gives 
 ## Collection
 
 The collector thread conducts every phase. The root's heap decides when, from what all heaps have allocated, and answers for all
-of them when asked for a size. The stacks are scanned once, against the blocks of all heaps. A new VM joins a collection that is
+of them when asked for a size. Each heap scans its thread's stack, against the blocks of all heaps. A new VM joins a collection that is
 under way as if all its cells had been allocated since that began.
 
 Destructors and weak finalizers run on the thread of the cell's heap, while the others run. The exceptions run in the last pause,
