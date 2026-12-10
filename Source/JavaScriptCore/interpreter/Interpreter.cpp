@@ -58,7 +58,6 @@
 #include "FrameTracers.h"
 #include "GlobalObjectMethodTable.h"
 #include "InlineCallFrame.h"
-#include "WasmThreads.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "InternalFieldTuple.h"
 #endif
@@ -113,6 +112,7 @@
 #include "JSWebAssemblyInstance.h"
 #include "WasmCodeInImage.h"
 #include "WasmContext.h"
+#include "WasmThreads.h"
 #include "WebAssemblyFunction.h"
 #endif
 

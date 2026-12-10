@@ -26,7 +26,6 @@
 #pragma once
 
 #include "WasmOperations.h"
-#include "WasmThreads.h"
 
 #if ENABLE(WEBASSEMBLY)
 
@@ -40,6 +39,7 @@
 #include "WaiterListManager.h"
 #include "WasmIPIntGenerator.h"
 #include "WasmModuleInformation.h"
+#include "WasmThreads.h"
 #include "WasmTypeDefinition.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN

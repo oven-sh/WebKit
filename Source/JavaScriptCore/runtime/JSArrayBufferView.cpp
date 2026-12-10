@@ -108,7 +108,7 @@ JSArrayBufferView::ConstructionContext::ConstructionContext(VM& vm, Structure* s
     m_mode = OversizeTypedArray;
 }
 
-JSArrayBufferView::ConstructionContext::ConstructionContext(VM& vm, Structure* structure, RefPtr<ArrayBuffer>&& arrayBuffer, size_t byteOffset, std::optional<size_t> length)
+JSArrayBufferView::ConstructionContext::ConstructionContext(VM& vm, Structure* structure, ArrayBuffer* arrayBuffer, size_t byteOffset, std::optional<size_t> length)
     : m_structure(structure)
     , m_length(length.value_or(0))
     , m_byteOffset(byteOffset)
@@ -133,11 +133,11 @@ JSArrayBufferView::ConstructionContext::ConstructionContext(VM& vm, Structure* s
 
     m_vector = VectorType(static_cast<uint8_t*>(arrayBuffer->data()) + byteOffset);
     IndexingHeader indexingHeader;
-    indexingHeader.setArrayBuffer(arrayBuffer.get());
+    indexingHeader.setArrayBuffer(arrayBuffer);
     m_butterfly = Butterfly::create(vm, nullptr, 0, 0, true, indexingHeader, 0);
 }
 
-JSArrayBufferView::ConstructionContext::ConstructionContext(Structure* structure, RefPtr<ArrayBuffer>&& arrayBuffer, size_t byteOffset, std::optional<size_t> length, DataViewTag)
+JSArrayBufferView::ConstructionContext::ConstructionContext(Structure* structure, ArrayBuffer* arrayBuffer, size_t byteOffset, std::optional<size_t> length, DataViewTag)
     : m_structure(structure)
     , m_length(length.value_or(0))
     , m_byteOffset(byteOffset)

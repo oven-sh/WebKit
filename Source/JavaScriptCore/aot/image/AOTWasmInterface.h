@@ -39,7 +39,6 @@ struct ModuleInformation;
 #define FOR_EACH_WASM_IMAGE_CODE_OPERATION(macro) \
     macro(operationWasmToJSException) \
     macro(operationWasmUnwind) \
-    macro(operationWasmPoll) \
     macro(operationWasmThrow) \
     macro(operationWasmRethrow) \
     macro(operationWasmRetrieveAndClearExceptionIfCatchable) \
@@ -86,7 +85,8 @@ struct ModuleInformation;
     macro(operationConvertToBigInt) \
     macro(operationConvertToFuncref) \
     macro(operationConvertToAnyref) \
-    macro(operationIterateResults)
+    macro(operationIterateResults) \
+    macro(operationWasmPoll)
 
 enum class ImageCodeOperation : uint32_t {
 #define DECLARE_OPERATION(operation) operation,

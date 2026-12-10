@@ -61,6 +61,20 @@ JSArrayBuffer* JSArrayBuffer::create(
     return result;
 }
 
+JSArrayBuffer* JSArrayBuffer::ensureWrapperWithThreads(JSGlobalObject* globalObject, ArrayBuffer& buffer)
+{
+    {
+        SharedStateReadLocker locker { buffer.threadLock() };
+        if (JSArrayBuffer* wrapper = buffer.m_wrapper.get())
+            return wrapper;
+    }
+    Structure* structure = globalObject->arrayBufferStructure(buffer.sharingMode());
+    SharedStateLocker locker { buffer.threadLock() };
+    if (JSArrayBuffer* wrapper = buffer.m_wrapper.get())
+        return wrapper;
+    return create(globalObject->vm(), structure, &buffer);
+}
+
 Structure* JSArrayBuffer::createStructure(
     VM& vm, JSGlobalObject* globalObject, JSValue prototype)
 {

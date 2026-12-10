@@ -326,22 +326,11 @@ public:
     // When a resizable buffer is associated with a non-shared Wasm memory, this function is called by the memory's growthSuccessCallback.
     void refreshAfterWasmMemoryGrow();
 
+    bool dataIsInHeap() const { return m_dataIsInHeap; }
+
     // Accesses to the data take no lock. So transferTo(), detach() and resize() stop the other threads, and whatever else
     // changes where the data is or how long it is does so with this. One of them may have detached the buffer by then.
     static void whileNoThreadAccessesData(VM&, const ScopedLambda<void()>&);
-
-    template<typename Create>
-    JSArrayBuffer* ensureWrapper(NOESCAPE const Create& create)
-    {
-        {
-            SharedStateReadLocker locker { threadLock() };
-            if (JSArrayBuffer* wrapper = m_wrapper.get())
-                return wrapper;
-        }
-        SharedStateLocker locker { threadLock() };
-        JSArrayBuffer* wrapper = threadsEnabled() ? m_wrapper.get() : nullptr;
-        return wrapper ? wrapper : create();
-    }
 
     JS_EXPORT_PRIVATE bool transferTo(VM&, ArrayBufferContents&);
     JS_EXPORT_PRIVATE bool shareWith(ArrayBufferContents&);

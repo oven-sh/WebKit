@@ -46,7 +46,6 @@ void GCIncomingRefCountedSet<T>::lastChanceToFinalize()
 template<typename T>
 bool GCIncomingRefCountedSet<T>::addReference(JSCell* cell, T* object)
 {
-    SharedStateLocker locker { object->threadLock() };
     if (!object->addIncomingReference(cell)) {
         ASSERT(object->isDeferred());
         ASSERT(object->numberOfIncomingReferences());

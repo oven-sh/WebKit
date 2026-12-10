@@ -32,7 +32,6 @@
 #include "AOTModuleMicrotasks.h"
 #include "AOTModuleRecord.h"
 #include "AOTReactionChain.h"
-#include "WasmThreads.h"
 #endif
 #include "AggregateError.h"
 #include "BuiltinNames.h"
@@ -81,6 +80,7 @@ extern "C" __attribute__((weak)) void Bun__reportUnhandledError(JSC::JSGlobalObj
 #endif
 #if ENABLE(WEBASSEMBLY)
 #include "JSWebAssemblyStreamingContext.h"
+#include "WasmThreads.h"
 #include "WebAssemblyCompileOptions.h"
 #endif
 #include <wtf/NoTailCalls.h>

@@ -537,24 +537,29 @@ bool ArrayBuffer::shareWith(ArrayBufferContents& result)
     return true;
 }
 
-static ALWAYS_INLINE bool otherThreadsMayAccessData(VM& vm)
-{
-    return threadsEnabled() && vm.group()->hasThreads() && !vm.heap.isShuttingDown() && !vm.group()->currentThreadHasStoppedOthers();
-}
-
 void ArrayBuffer::whileNoThreadAccessesData(VM& vm, const ScopedLambda<void()>& function)
 {
-    if (otherThreadsMayAccessData(vm)) [[unlikely]]
-        return vm.group()->runWithOtherThreadsStopped(vm, function);
-    function();
+    if (!threadsEnabled() || vm.heap.isShuttingDown()) [[likely]]
+        return function();
+    VMGroup& group = *vm.group();
+    if (!group.hasThreads()) {
+        vm.heap.flushReferencesToArrayBuffers();
+        return function();
+    }
+    group.runWithOtherThreadsStopped(vm, [&] {
+        for (VM* each : group.vms())
+            each->heap.flushReferencesToArrayBuffers();
+        function();
+    });
 }
 
 template<typename Function>
 ALWAYS_INLINE auto ArrayBuffer::changeData(VM& vm, NOESCAPE const Function& function)
 {
     // Without a wrapper or a view it is out of the reach of JavaScript.
-    if (!otherThreadsMayAccessData(vm) || !isDeferred()) [[likely]]
+    if (!threadsEnabled() || !isDeferred()) [[likely]]
         return function();
+    Ref protectedThis { *this };
     std::optional<decltype(function())> result;
     whileNoThreadAccessesData(vm, [&] {
         result.emplace(function());
@@ -645,7 +650,8 @@ std::expected<int64_t, GrowFailReason> ArrayBuffer::resize(VM& vm, size_t newByt
         return resizeImpl(vm, newByteLength);
     };
     auto result = changeData(vm, attempt);
-    if (otherThreadsMayAccessData(vm) && !result && result.error() == GrowFailReason::OutOfMemory) [[unlikely]] {
+    // tryAllocate() does not collect while the other threads are stopped.
+    if (!result && result.error() == GrowFailReason::OutOfMemory && threadsEnabled()) [[unlikely]] {
         vm.heap.collectSync(CollectionScope::Full);
         return changeData(vm, attempt);
     }
