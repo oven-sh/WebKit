@@ -1140,6 +1140,7 @@ struct LinkTables : LinkedFirstStores {
     MemberFound findMember(const Program&, LayoutID, ClassSide, PropertyKeyID) const;
     MemberFound findMethodStoredFirst(const Program&, LayoutID, PropertyKeyID) const;
     FunctionID findWrittenMethod(const Program&, LayoutID, PropertyKeyID) const;
+    FunctionID findMethodAssignedToPrototype(const Program&, LayoutID, PropertyKeyID) const;
     bool findFunctionsLaidAbove(const Program&, LayoutID, PropertyKeyID, Vector<FunctionID, 4>&) const;
     bool findPrimitivesStoredInSuperclasses(const Program&, LayoutID, PropertyKeyID, Vector<TypeID, 4>&, bool* mayStopStores = nullptr) const;
     bool mayBeLaidOnPrototypeUnderUnknownKey(const Program&, LayoutID constructorFunction, PropertyKeyID) const;

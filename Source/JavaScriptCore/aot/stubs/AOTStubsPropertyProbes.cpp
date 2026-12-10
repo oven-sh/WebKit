@@ -1186,7 +1186,7 @@ void generatePutValueThatSlotRefuses(StubAssembler& jit)
     jit.load32(orderWord, scratch);
     cannot.append(jit.branch32(CCallHelpers::NotEqual, memberOfExit(OBJECT_OFFSETOF(FieldExit, orderWordBefore)), scratch));
     cannot.append(branchIfBarrierIsNeeded(jit, object, scratch));
-    cannot.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(frameCellState)));
+    cannot.append(branchIfOwnerIsInFrame(jit, scratch));
     cannot.append(jit.branchTest8(CCallHelpers::Zero, memberOfExit(OBJECT_OFFSETOF(FieldExit, widthOfSlot))));
     cannot.append(jit.branchIfOther(value, scratch));
     jit.load32(memberOfExit(OBJECT_OFFSETOF(FieldExit, offsetOfSlot)), offsetOfSlot);
@@ -1304,7 +1304,7 @@ void repeatFieldExitFoundBySlotAndReturn(StubAssembler& jit, const FieldExitBySl
     jit.load32(orderWord, scratch);
     cannot.append(jit.branch32(CCallHelpers::NotEqual, memberOfExit(OBJECT_OFFSETOF(FieldExit, orderWordBefore)), scratch));
     cannot.append(branchIfBarrierIsNeeded(jit, object, scratch));
-    cannot.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(frameCellState)));
+    cannot.append(branchIfOwnerIsInFrame(jit, scratch));
     cannot.append(jit.branchIfOther(r.value, scratch));
     jit.load32(memberOfExit(OBJECT_OFFSETOF(FieldExit, extraPropertiesBefore)), scratch);
     cannot.append(jit.branchTest32(CCallHelpers::Zero, scratch));
@@ -2012,7 +2012,7 @@ static void loadValueOfHolderBySlot(StubAssembler& jit, const CachedSlot& slot, 
 void loadOwnValueBySlot(StubAssembler& jit, const CachedSlot& slot, GPRReg receiver, GPRReg storage, GPRReg wordIndex, GPRReg result)
 {
     RELEASE_ASSERT(slot.form() == SlotForm::Slot && Slot::payloadOf(slot.kind()) == SlotPayload::Holder);
-    RELEASE_ASSERT(noOverlap(receiver, storage, wordIndex) && noOverlap(slot.header(), storage));
+    RELEASE_ASSERT(noOverlap(receiver, wordIndex) && noOverlap(storage, wordIndex) && noOverlap(slot.header(), storage));
     jit.move(receiver, storage);
     loadValueOfHolderBySlot(jit, slot, storage, wordIndex, result);
 }

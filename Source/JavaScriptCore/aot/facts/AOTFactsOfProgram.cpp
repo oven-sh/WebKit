@@ -667,6 +667,7 @@ static constexpr OperandUses usesThatOnlyWriteOnOperandInProgramFacts {
 };
 static constexpr uint8_t writeIsNamedByRowInProgramFacts = 1;
 static constexpr uint8_t writeOnlyDeletesInProgramFacts = 2;
+static constexpr uint8_t writeIsFollowedByLinkInProgramFacts = 4;
 
 struct BuiltinsHeldByVariablesInProgramFacts {
     Vector<BuiltinID> held;
@@ -776,6 +777,8 @@ private:
     void lookAtLoad(const BodyValue&);
     void noteObjectOfModule(RuntimeModuleID, const BodyValue& load);
     void accessMember(const BodyValue&, BuiltinID holder);
+    bool mayReadItsReceiver(ValueID function) const;
+    bool laysMethodThatMayReadItsHolder(const BodyValue& store, BuiltinID holder, BuiltinID member) const;
     PropertyKeyID provenSymbolOf(ValueID) const;
     PropertyKeyID symbolKeyOfAccess(const BodyValue&) const;
     bool followPartOfClass(const BodyValue&, BuiltinID holder, BuiltinID member);
@@ -802,6 +805,7 @@ private:
     bool rowOnlyInspects(BuiltinID callee, BuiltinCallMode, BuiltinOperand, BuiltinID receiver, OperandUses usesBeside = { }) const;
     bool rowsOnlyBindAsReceiver(BuiltinID callee, BuiltinOperand) const;
     bool linkFollowsWritesOn(ValueID written, ValueID site) const;
+    uint8_t detailOfNamedWrite(BuiltinID holder, ValueID written, ValueID site) const;
     bool linkHoldsAsTheObject(ValueID) const;
     bool storesGlobalObjectOnItself(const BodyValue&) const;
     bool rowsOnlyConstructReceiver(BuiltinID callee, BuiltinID receiver) const;
@@ -1165,6 +1169,24 @@ ALWAYS_INLINE PropertyKeyID BodyLookOfProgramFacts::symbolKeyOfAccess(const Body
     return computedAccessesInProgramFacts.contains(value.opcode()) ? provenSymbolOf(value.operand(1)) : PropertyKeyID();
 }
 
+bool BodyLookOfProgramFacts::mayReadItsReceiver(ValueID function) const
+{
+    ValueID written = m_index.stripCasts(function);
+    if (m_index.isParameter(written))
+        return true;
+    if (m_index.opcodeOf(written) == Opcode::NewClosure)
+        return m_program.at(m_index.value(written).as<Opcode::NewClosure>().function()).hasAny({ FunctionFlags::HasThis });
+    return !primitiveConstants.contains(m_index.opcodeOf(written));
+}
+
+bool BodyLookOfProgramFacts::laysMethodThatMayReadItsHolder(const BodyValue& store, BuiltinID holder, BuiltinID member) const
+{
+    if (store.opcode() != Opcode::PropSet || m_builtins.at(m_builtins.rootOf(m_builtins.canonicalID(holder))).scope != BuiltinScope::Module)
+        return false;
+    BuiltinKind kind = m_builtins.at(m_builtins.canonicalID(member)).kind;
+    return (kind == BuiltinKind::Function || kind == BuiltinKind::Method) && mayReadItsReceiver(store.as<Opcode::PropSet>().valueOperand());
+}
+
 void BodyLookOfProgramFacts::accessMember(const BodyValue& value, BuiltinID holder)
 {
     Opcode opcode = value.opcode();
@@ -1200,7 +1222,7 @@ void BodyLookOfProgramFacts::accessMember(const BodyValue& value, BuiltinID hold
         note(Finding::Kind::LightFormIsAskedForMore, 0, holder.index(), witnessAt(value));
     }
     if (use == BuiltinUse::Written)
-        noteWrite(holder, key, value, opcode == Opcode::PropDelete ? writeOnlyDeletesInProgramFacts : 0);
+        noteWrite(holder, key, value, detailOfNamedWrite(holder, value.operand(0), value.id()) | (opcode == Opcode::PropDelete ? writeOnlyDeletesInProgramFacts : 0));
     m_readsOffNodeVm |= use == BuiltinUse::Read && m_builtins.canonicalID(holder) == m_builtins.canonicalID(Builtins::NodeVm);
     BuiltinID member = memberFoundOn(holder, key);
     bool mayRunAccessorAbove = use == BuiltinUse::Written || (use == BuiltinUse::Read && (!member || (m_builtins.at(m_builtins.canonicalID(member)).kind == BuiltinKind::Accessor && m_builtins.canonicalID(m_builtins.at(member).holder) != m_builtins.canonicalID(holder))));
@@ -1215,6 +1237,8 @@ void BodyLookOfProgramFacts::accessMember(const BodyValue& value, BuiltinID hold
         return;
     }
     noteUse(member, use, value);
+    if (laysMethodThatMayReadItsHolder(value, holder, member))
+        noteUse(holder, BuiltinUse::Escaped, value);
     if (!isRead)
         return;
     if (!standsForObjectInProgramFacts(m_builtins, m_builtins.canonicalID(member)) && !m_rows.haveLightForms.quickGet(m_builtins.canonicalID(member).index()) && !m_builtins.nameOfSymbol(m_builtins.canonicalID(member))) {
@@ -1278,6 +1302,12 @@ bool BodyLookOfProgramFacts::rowTakesEveryCallOn(const BuiltinOverload& overload
 bool BodyLookOfProgramFacts::linkFollowsWritesOn(ValueID written, ValueID site) const
 {
     return linkHoldsAsTheObject(written) && (std::ranges::contains(m_summary.calls, site, &SummaryCall::site) || std::ranges::contains(m_summary.accesses, site, &SummaryAccess::site) || std::ranges::contains(m_summary.changes, site, &SummaryChange::site));
+}
+
+uint8_t BodyLookOfProgramFacts::detailOfNamedWrite(BuiltinID holder, ValueID written, ValueID site) const
+{
+    bool isObject = m_builtins.canonicalID(holder) == m_builtins.canonicalID(Builtins::Object);
+    return isObject && linkFollowsWritesOn(written, site) ? writeIsFollowedByLinkInProgramFacts : 0;
 }
 
 bool BodyLookOfProgramFacts::storesGlobalObjectOnItself(const BodyValue& store) const
@@ -1661,7 +1691,7 @@ void BodyLookOfProgramFacts::noteWritesOfRow(const BodyValue& call, BuiltinID ro
                 for (size_t argument = action.value.operand->argumentIndex(); argument < std::min(end, arguments.size()); ++argument)
                     listsEveryKey &= listKeysOfLiteral(arguments[argument], keys);
                 for (PropertyKeyID listed : keys)
-                    noteWrite(target, listed, call);
+                    noteWrite(target, listed, call, detailOfNamedWrite(target, passedAs(action.object), call.id()));
                 if (listsEveryKey)
                     continue;
             }
@@ -1674,7 +1704,7 @@ void BodyLookOfProgramFacts::noteWritesOfRow(const BodyValue& call, BuiltinID ro
                 key = *spelled;
             } else if (passedKey)
                 key = provenSymbolOf(passedKey);
-            note(Finding::Kind::WriteOnBuiltin, static_cast<uint8_t>((key ? writeIsNamedByRowInProgramFacts : 0) | (action.kind == BuiltinPropertyActionKind::DeletesByKey ? writeOnlyDeletesInProgramFacts : 0)), target.index(), key ? key.index() : Wire::none, witnessAt(call));
+            note(Finding::Kind::WriteOnBuiltin, static_cast<uint8_t>((key ? writeIsNamedByRowInProgramFacts : 0) | (action.kind == BuiltinPropertyActionKind::DeletesByKey ? writeOnlyDeletesInProgramFacts : 0) | (key ? detailOfNamedWrite(target, passedAs(action.object), call.id()) : 0)), target.index(), key ? key.index() : Wire::none, witnessAt(call));
         }
     }
 }
@@ -4049,6 +4079,11 @@ Vector<FeatureUseRecord> FeaturesOfProgramFacts::run(std::span<const BuiltinUseR
     return WTF::move(m_records);
 }
 
+static uint64_t numberOfNameInProgramFacts(BuiltinID canonicalHolder, PropertyKeyID key)
+{
+    return static_cast<uint64_t>(canonicalHolder.index()) << 32 | key.bits();
+}
+
 class WritesOnBuiltinsInProgramFacts {
     WTF_MAKE_NONCOPYABLE(WritesOnBuiltinsInProgramFacts);
 public:
@@ -4068,7 +4103,7 @@ public:
         bool isReached = !isLocked && (m_builtins.at(canonicalHolder).flags.contains(BuiltinFlag::IsGlobalObject)
             ? m_lookups.builtinsAtUnseen.get(canonicalHolder.index()) || m_lookups.lostBuiltins.get(canonicalHolder.index())
             : isReachedThroughUnseen(canonicalHolder) && (!isPrototypeWithTrackedNames(m_builtins, canonicalHolder) || isStoredUnderThroughUnseen(key)));
-        return isReached || reasonNoLockHolds() != ReasonBuiltinStaysOpen::None || reasonToLeaveOpenUnder(canonicalHolder, key, false, m_isLost) != ReasonBuiltinStaysOpen::None;
+        return isReached || m_namesAddedInSight.contains(numberOfNameInProgramFacts(canonicalHolder, key)) || reasonNoLockHolds() != ReasonBuiltinStaysOpen::None || reasonToLeaveOpenUnder(canonicalHolder, key, false, m_isLost) != ReasonBuiltinStaysOpen::None;
     }
     bool canLockAbsentName(BuiltinID canonicalHolder, PropertyKeyID) const;
 
@@ -4092,6 +4127,7 @@ private:
     BitVector m_isCarriedOutByProgram;
     BitVector m_isCarriedOutBesideProduct;
     BitVector m_isWrittenUnderAnyName;
+    HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesAddedInSight;
     BitVector m_namesReadByProgram;
     BitVector m_isLost;
     BitVector m_isLostOutOfPlaceThatHolds;
@@ -4276,7 +4312,7 @@ void WritesOnBuiltinsInProgramFacts::take(const FindingOfProgramFacts& finding)
             m_locksAreLaid &= !runsCodeThatNoLockIsLaidBeside(m_builtins.canonicalID(BuiltinID(finding.subject)), true);
         break;
     case Kind::WriteOnBuiltin: {
-        BuiltinID holder = m_builtins.canonicalID(BuiltinID(finding.subject));
+        BuiltinID holder = objectAnsweredByBindingInProgramFacts(m_builtins, m_builtins.canonicalID(BuiltinID(finding.subject)));
         if (finding.key == Wire::none && isFileOfProductInTestRun(m_source, FunctionID(finding.witness.function))) {
             for (BuiltinID member : m_builtins.membersOf(holder))
                 noteWritten(member);
@@ -4284,6 +4320,8 @@ void WritesOnBuiltinsInProgramFacts::take(const FindingOfProgramFacts& finding)
             m_isWrittenUnderAnyName.quickSet(holder.index());
         else if (BuiltinID member = findOwnMember(m_source, holder, PropertyKeyID(finding.key)))
             noteWritten(member);
+        else if (!(finding.detail & writeIsFollowedByLinkInProgramFacts) && holder != m_builtins.canonicalID(Builtins::GlobalThis))
+            m_namesAddedInSight.add(numberOfNameInProgramFacts(holder, PropertyKeyID(finding.key)));
         break;
     }
     case Kind::NameReadOffUnknownValue:
@@ -8233,11 +8271,6 @@ BuiltinsInReach::NameOnHolder BuiltinsInReach::nameTakenForUnlaid(BuiltinID cano
             return taken;
     }
     return NameOnHolder { canonicalHolder, key };
-}
-
-static uint64_t numberOfNameInProgramFacts(BuiltinID canonicalHolder, PropertyKeyID key)
-{
-    return static_cast<uint64_t>(canonicalHolder.index()) << 32 | key.bits();
 }
 
 Vector<BuiltinsInReach::NameOnHolder> BuiltinsInReach::forgetAbsentNamesThatNeedLock()

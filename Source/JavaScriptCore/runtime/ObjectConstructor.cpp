@@ -1406,6 +1406,9 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorIsSealed, (JSGlobalObject* globalObjec
     // Quick check for final objects and arrays.
     if ((is<JSFinalObject>(*object) || isJSArray(object)) && !object->structure()->hasImmutableProperties())
         return JSValue::encode(jsBoolean(object->isSealed(vm)));
+    // It has only elements and a length, and all of them are frozen.
+    if (object->hasFrozenElementsInPlace())
+        return JSValue::encode(jsBoolean(true));
 #if ENABLE(AOT)
     if (object->structure()->isCompiledStructure()) {
         auto answer = AOT::PropertyWalk::testIntegrity(object, AOT::PropertyWalk::Integrity::Sealed);
@@ -1431,6 +1434,9 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorIsFrozen, (JSGlobalObject* globalObjec
     // Quick check for final objects and arrays.
     if ((is<JSFinalObject>(*object) || isJSArray(object)) && !object->structure()->hasImmutableProperties())
         return JSValue::encode(jsBoolean(object->isFrozen(vm)));
+    // It has only elements and a length, and all of them are frozen.
+    if (object->hasFrozenElementsInPlace())
+        return JSValue::encode(jsBoolean(true));
 #if ENABLE(AOT)
     if (object->structure()->isCompiledStructure()) {
         auto answer = AOT::PropertyWalk::testIntegrity(object, AOT::PropertyWalk::Integrity::Frozen);

@@ -2907,6 +2907,7 @@ private:
     bool m_runsCopyFromDisk { false };
     bool m_hostRunsCopiesFromDisk { false };
     BitVector m_filesToLoadAgain;
+    BitVector m_filesCapturedAfterLoadingAgain;
     BitVector m_uncompiledNamespacesAskedFor;
     BitVector m_uncompiledNamespacesNotShownYet;
     BitVector m_modulesThatRanWithImporters;

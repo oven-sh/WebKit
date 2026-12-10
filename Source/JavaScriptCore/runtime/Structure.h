@@ -508,12 +508,6 @@ public:
 
     IndexingType indexingType() const { return m_blob.indexingModeIncludingHistory() & AllWritableArrayTypes; }
     IndexingType indexingMode() const  { return m_blob.indexingModeIncludingHistory() & AllArrayTypes; }
-    Dependency fencedIndexingMode(IndexingType& indexingType)
-    {
-        Dependency dependency = m_blob.fencedIndexingModeIncludingHistory(indexingType);
-        indexingType &= AllArrayTypes;
-        return dependency;
-    }
     IndexingType indexingModeIncludingHistory() const { return m_blob.indexingModeIncludingHistory(); }
         
     inline bool mayInterceptIndexedAccesses() const;
@@ -611,6 +605,7 @@ public:
     inline bool transitivelyTransitionedFrom(Structure* structureToFind); // Defined below
 
     inline PropertyOffset maxOffset() const; // Defined below
+    ALWAYS_INLINE PropertyOffset maxOffsetAfter(Dependency&) const; // Defined below
 
     inline void setMaxOffset(VM&, PropertyOffset); // Defined below
 
@@ -1315,6 +1310,14 @@ inline PropertyOffset Structure::maxOffset() const
     if (maxOffset == useRareDataFlag)
         return rareData()->m_maxOffset;
     return maxOffset;
+}
+
+ALWAYS_INLINE PropertyOffset Structure::maxOffsetAfter(Dependency& dependency) const
+{
+    uint16_t maxOffset = dependency.consumeLoadAndFence(&m_maxOffset);
+    if (maxOffset == useRareDataFlag) [[unlikely]]
+        return dependency.consumeLoadAndFence(&dependency.consume(this)->rareData()->m_maxOffset);
+    return maxOffset == shortInvalidOffset ? invalidOffset : maxOffset;
 }
 
 inline void Structure::setMaxOffset(VM& vm, PropertyOffset offset)

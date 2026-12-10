@@ -1110,18 +1110,24 @@ bool wouldPerformFastPut(VM& vm, JSObject* target)
     return isCompiledObject(target) ? testIntegrity(target, Integrity::NonExtensible) == Presence::Absent : target->isStructureExtensible();
 }
 
-static bool readPropertiesInOrderOfCreation(JSGlobalObject* realm, JSObject* source, Vector<UniquedStringImpl*, 8>& names, MarkedArgumentBuffer& values)
+enum class PropertiesThatMayBecomeEnumerable : bool { Skip, ListWithoutValues };
+
+static bool readPropertiesInOrderOfCreation(JSGlobalObject* realm, JSObject* source, Vector<UniquedStringImpl*, 8>& names, MarkedArgumentBuffer& values, PropertiesThatMayBecomeEnumerable mayBecomeEnumerable)
 {
     VM& vm = realm->vm();
     if (isCompiledObject(source)) {
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         Result result = forEachOwnPropertyAsCreatedAfterPreparing(realm, source, [&](const OwnProperty& own) {
-            if (own.attributes & PropertyAttribute::DontEnum)
-                return IterationStatus::Continue;
+            JSValue value = own.value;
+            if (own.attributes & PropertyAttribute::DontEnum) {
+                if (mayBecomeEnumerable == PropertiesThatMayBecomeEnumerable::Skip || own.attributes & PropertyAttribute::DontDelete)
+                    return IterationStatus::Continue;
+                value = { };
+            }
             if (own.name == vm.propertyNames->underscoreProto.impl() || parseIndex(*own.name))
                 return IterationStatus::Done;
             names.append(own.name);
-            values.appendWithCrashOnOverflow(own.value);
+            values.appendWithCrashOnOverflow(value);
             return IterationStatus::Continue;
         }, Elements::Skip);
         return !scope.exception() && result == Result::Completed;
@@ -1130,8 +1136,15 @@ static bool readPropertiesInOrderOfCreation(JSGlobalObject* realm, JSObject* sou
     if (source->hasNonReifiedStaticProperties() || !structure->canPerformFastPropertyEnumerationCommon() || source->canHaveExistingOwnIndexedGetterSetterProperties())
         return false;
     structure->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
-        if (entry.attributes() & PropertyAttribute::DontEnum || PropertyName(entry.key()).isPrivateName())
+        if (PropertyName(entry.key()).isPrivateName())
             return true;
+        if (entry.attributes() & PropertyAttribute::DontEnum) {
+            if (mayBecomeEnumerable == PropertiesThatMayBecomeEnumerable::Skip || entry.attributes() & PropertyAttribute::DontDelete)
+                return true;
+            names.append(entry.key());
+            values.appendWithCrashOnOverflow(JSValue());
+            return true;
+        }
         names.append(entry.key());
         values.appendWithCrashOnOverflow(source->getDirect(entry.offset()));
         return true;
@@ -1147,7 +1160,7 @@ static bool tryAssignInOrderOfCreation(VM& vm, Object& target, JSObject* source,
     Vector<UniquedStringImpl*, 8> names;
     MarkedArgumentBuffer values;
     EnsureStillAliveScope sourceScope(source);
-    if (!readPropertiesInOrderOfCreation(target.structure()->realm(), source, names, values) || !wouldPerformFastPut(vm, &target))
+    if (!readPropertiesInOrderOfCreation(target.structure()->realm(), source, names, values, PropertiesThatMayBecomeEnumerable::Skip) || !wouldPerformFastPut(vm, &target))
         return false;
     JSObject* holder = isCompiledObject(source) ? objectHoldingIndexedProperties(source) : source;
     bool hasElements = holder && holder->canHaveExistingOwnIndexedProperties();
@@ -1267,7 +1280,7 @@ bool tryAssignThroughCaches(JSGlobalObject* globalObject, JSObject* target, JSOb
         return false;
     Vector<UniquedStringImpl*, 8> names;
     MarkedArgumentBuffer values;
-    bool hasRead = readPropertiesInOrderOfCreation(globalObject, source, names, values);
+    bool hasRead = readPropertiesInOrderOfCreation(globalObject, source, names, values, PropertiesThatMayBecomeEnumerable::ListWithoutValues);
     RETURN_IF_EXCEPTION(scope, true);
     if (!hasRead)
         return false;
@@ -1284,7 +1297,7 @@ bool tryAssignThroughCaches(JSGlobalObject* globalObject, JSObject* target, JSOb
             if (name->isSymbol() != takesSymbols || PropertyName(name).isPrivateName())
                 continue;
             JSValue value = values.at(index);
-            if (!mayHaveRunCode && tryStoreBySlot(*instance, target, name, value))
+            if (!mayHaveRunCode && (!value || tryStoreBySlot(*instance, target, name, value)))
                 continue;
             if (mayHaveRunCode) {
                 PropertySlot slot(source, PropertySlot::InternalMethodType::GetOwnProperty);

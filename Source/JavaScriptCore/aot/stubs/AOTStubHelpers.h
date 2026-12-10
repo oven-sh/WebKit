@@ -178,6 +178,7 @@ void loadTextOfIndexForTrap(StubAssembler&, GPRReg base, GPRReg key, GPRReg stor
 void loadKeptTextOfIndex(StubAssembler&, GPRReg key, GPRReg storage, GPRReg index, GPRReg text, JumpList& hasNoText);
 
 Jump branchIfBarrierIsNeeded(StubAssembler&, GPRReg owner, GPRReg scratch);
+Jump branchIfOwnerIsInFrame(StubAssembler&, GPRReg scratch);
 void returnAfterAddingExtraProperty(StubAssembler&, GPRReg object, std::optional<GPRReg> extraProperties, GPRReg scratch);
 Label returnAfterStoring(StubAssembler&, GPRReg owner, GPRReg value);
 

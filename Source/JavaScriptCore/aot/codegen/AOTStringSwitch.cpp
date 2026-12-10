@@ -626,7 +626,7 @@ std::optional<CodeGenerator::LiteralChain> CodeGenerator::findLiteralChain(Block
             if (value == test)
                 return true;
             chain.names.append({ behind, value });
-            return opcodesThatNameTheirOperand.contains(opcodeOf(value));
+            return opcodesThatNameTheirOperand.contains(opcodeOf(value)) && !passThroughChecks.contains(opcodeOf(value));
         });
         if (!onlyCompares) {
             chain.names.shrink(numberOfNames);

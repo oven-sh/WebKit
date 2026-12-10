@@ -196,7 +196,7 @@ static void finishAtEndOfRun(CompiledUnwindResult& result, Instance* instance, C
 
     if (result.runEnd.adapterFrame) {
         copyStubSavedRegisters(record, bufferSlots, result.runEnd.adapterFrame, AdapterFrame::savedRegisters);
-        if (leftFrame)
+        if (leftFrame && std::bit_cast<uintptr_t>(instance->coroutines.resumableFrame) < std::bit_cast<uintptr_t>(result.runEnd.adapterFrame))
             instance->coroutines.resumableFrame = nullptr;
     }
 

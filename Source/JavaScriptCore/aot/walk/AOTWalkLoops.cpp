@@ -751,7 +751,7 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
 #define FOR_EACH_FIELD_OF_FRAME_THAT_HANGS_ON_NO_STATE(macro) \
     macro(isRecursive) macro(keepsFields) macro(summaryListsEscapes) macro(functionWithUnenteredBlocks) macro(blocksNeverEntered) \
     macro(blockOfLoopDepth) macro(loopDepth) macro(valueHandedBack) macro(hasLookedForValueHandedBack) macro(handlerBlocks) macro(numberOfHandlersThatRead) macro(parametersHandedRoundUnchangedByLoop) \
-    macro(outermostLoopsLookedThrough) macro(bodyEdges) macro(accessesUnderProvenKeys) macro(usesInLoops) macro(loopsWithBlocksTouched) macro(arithmeticInLoops) macro(operatorsFoundBehindValuesForGuesses) macro(numbersOfLongListsOfNamesOfRoots) macro(endsOfUsesOfTexts)
+    macro(outermostLoopsLookedThrough) macro(bodyEdges) macro(accessesUnderProvenKeys) macro(usesInLoops) macro(loopsWithBlocksTouched) macro(arithmeticInLoops) macro(operatorsFoundBehindValuesForGuesses) macro(numbersOfLongListsOfNamesOfRoots) macro(endsOfUsesOfTexts) macro(stretchOfArmsAskedLast)
 
 #define FOR_EACH_FIELD_OF_FRAME_WRITTEN_OUTSIDE_LOOPS_AND_HANDLERS_ALONE(macro) \
     macro(environmentsMade)
@@ -806,7 +806,7 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
     macro(m_numberOfFormsHeardAsArms) macro(m_operationsThatRanOtherCodeOfRow) macro(m_guardsOfStoresAskedOfRow) macro(m_previewOutOfRow) macro(m_listsAreStruckInRow) macro(m_isInt32VersionRejected) macro(m_hasInt32Version) macro(m_otherCodeStaysInTypedBuildOfRow) macro(m_otherCodeIsKeptOutOfFirstCopyInVainOfRow) macro(m_otherCodeStayedInVainOfRow) macro(m_readsAskSitesThoughCallStaysOfRow) macro(m_sumsAreNotAskedInRow) macro(m_keysAreReadOffLookInRow) macro(m_keyWasTakenForCounterAskedInFront) macro(m_walksCopyThatAsksCountersAlone) macro(m_hoistsConditionalArrays) macro(m_headOfTypedBuildOverListsTestedInFront) \
     macro(m_frameOfTypedBuildOverListsTestedInFront) macro(m_listsMadeHereOfTypedBuildOverListsTestedInFront) macro(m_distinctAllocations) macro(m_inheritedSummaryHeader) macro(m_inheritedSummaryFrame) macro(m_inheritedEntryTypes) macro(m_inheritedParameterTypes) \
     macro(m_inheritedWideningRungs) macro(m_inheritedRarelyWidenedParameters) macro(m_inheritedOverreadWidenedParameters) macro(m_firstOtherCodeRanInCopyOfRow) macro(m_summaryHasUninlinedCall) macro(m_turnsOfRowAskLengthsOfViewsFromInFrontForWrittenPlaces) macro(m_turnsOfRowTakeApartListsFromInFront) macro(m_rowHasNameGuess) macro(m_versionIterationsCheckStaticFields) macro(m_handlersRunOtherCode) macro(m_rowSaysTurnsAreQuietOutsideArms) macro(m_effectsOutsideArmsOfRow) \
-    macro(m_testsSeenOfRow) macro(m_missingTestFinder) macro(m_isVersioningDryRun) macro(m_unswitchCandidates) macro(m_otherClassBelowMixin) macro(m_unswitchCollectors) macro(m_operatorsMadeInFrontOfLoops) macro(m_hoistedRows) macro(m_fieldArrayReads) macro(m_ordinalOfCopyOfLoop) macro(m_loopRestartingOuterIteration) macro(m_walksCopyWithoutSomeIterationGuesses) macro(m_walksCopyWithoutQuestionsOfEveryTurn) macro(m_ignoresNameGuesses) macro(m_keepsNameGuesses) macro(m_ignoredNameGuessesInVain) macro(m_walksCopyForAnotherKindOfStorage) macro(m_walksLoopOverBoxedNumbers) macro(m_walksNumericListCopy) macro(m_loopOfOtherKind) macro(m_frontsSharedWithTypedBuilds) macro(m_restartablePreviewHeader) \
+    macro(m_testsSeenOfRow) macro(m_missingTestFinder) macro(m_isVersioningDryRun) macro(m_unswitchCandidates) macro(m_otherClassBelowMixin) macro(m_unswitchCollectors) macro(m_operatorsMadeInFrontOfLoops) macro(m_hoistedRows) macro(m_fieldArrayReads) macro(m_ordinalOfCopyOfLoop) macro(m_loopRestartingOuterIteration) macro(m_loopBuiltInFirstCopyAlone) macro(m_walksCopyWithoutSomeIterationGuesses) macro(m_walksCopyWithoutQuestionsOfEveryTurn) macro(m_ignoresNameGuesses) macro(m_keepsNameGuesses) macro(m_ignoredNameGuessesInVain) macro(m_walksCopyForAnotherKindOfStorage) macro(m_walksLoopOverBoxedNumbers) macro(m_walksNumericListCopy) macro(m_loopOfOtherKind) macro(m_frontsSharedWithTypedBuilds) macro(m_restartablePreviewHeader) \
     macro(m_numberOfStretchesBehindBytesOfMembers) macro(m_numbersOfFramesOfFunctions) macro(m_resultOfReadBeingTyped) macro(m_resultOfReadIsRemembered) macro(m_contentsBeingTyped) macro(m_handlerMadeOverCopies) \
     macro(m_numberOfFramesBelowHandlerMade) macro(m_isBuildingInPlace) macro(m_answerThatStateGave) macro(m_rowOfCopyFoundUnderKey) macro(m_hasHoistedFields) macro(m_readArm) macro(m_inBoundsPath) macro(m_blockCheckedForArithmetic) macro(m_loopCheckedForStores) macro(m_numberOfLoopsAroundEdgeBeingLed) macro(m_readWhoseGuessIsOpen) macro(m_guardedReadArray) macro(m_isInArrayArms) macro(m_frameOfFusedChain) macro(m_fusesNoChain) macro(m_exitsChainAtGenericLoop) macro(m_storageOfFusedChain) macro(m_fusedChainCopiesFields) macro(m_fusesUncopiedMethod) macro(m_currentMethodChain) macro(m_weighsWhatIsWritten) macro(m_makesLetterOfStep)
 
@@ -847,7 +847,7 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
     macro(m_typedBuildEndedListsTestedInFront) macro(m_effectsOfLoopKeptLast) macro(m_guardsOfStoresAskedInLoopKeptLast) macro(m_typedBuildAsksGuardsThatItWasBoughtFor) macro(m_inheritedEscapingUses) macro(m_inheritedScopeStores) macro(m_everyTurnOfTypedBuildLeaves) macro(m_readWasKeptFromItsSiteBecauseCallStays) \
     macro(m_turnOfTypedBuildLeavesWithoutTest) macro(m_innerLoopExitsOnLikelyPath) macro(m_typedBuildTestsNothing) macro(m_typedVersionChecksFieldBound) macro(m_skipsFieldBoundsInVersion) macro(m_skipsFieldBounds) macro(m_loopsWithoutFieldBounds) macro(m_typedBuildIsLeftAtOtherCodeOnUsualWay) macro(m_sumOfTypedBuildComesRoundUnproven) macro(m_unguardedSumLoops) macro(m_rowsWhoseKeysAreReadOffLook) macro(m_loopsIgnoringNameGuesses) macro(m_loopsKeepingNameGuesses) macro(m_effectsSeededForNextRow) macro(m_loopsWhoseTextsStayOutOfBuilders) macro(m_walkOfLoopBeganTexts) \
     macro(m_frontOfLoopLeftOpen) macro(m_leavesFrontOfLoopOpenBehindWalk) macro(m_genericVersionWouldSpeculate) macro(m_reportOfTypedBuildMadeLast) macro(m_walkOfLoopWasKept) \
-    macro(m_headOfLoopKeptLast) macro(m_frameOfLoopKeptLast) macro(m_rejectedUnswitchLoops) macro(m_readerLoopSummaries) macro(m_innerLoopHasEffects) macro(m_unswitchFallbackStart) macro(m_isUnswitchedVersionQuiet) macro(m_hasUnswitchFailed) macro(m_typedBuildAskedNoListThatItWasBoughtFor)
+    macro(m_headOfLoopKeptLast) macro(m_frameOfLoopKeptLast) macro(m_rejectedUnswitchLoops) macro(m_readerLoopSummaries) macro(m_innerLoopHasEffects) macro(m_otherCopyOfInnerLoopHasEffects) macro(m_unswitchFallbackStart) macro(m_isUnswitchedVersionQuiet) macro(m_hasUnswitchFailed) macro(m_typedBuildAskedNoListThatItWasBoughtFor)
 
 #define FOR_EACH_FIELD_OF_WALKER_THAT_ONLY_REPORTS(macro) \
     macro(m_loopVisitCount) macro(m_undoneLoopVisitCount) macro(m_abortedLoopVisitCount) macro(m_predictedLoopEffectsCount) macro(m_refutedLoopEffectsCount) macro(m_failedLoopVersioningCount) macro(m_numberOfValuesWalked) macro(m_functionOfFailure) \
@@ -3563,12 +3563,24 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
         m_frontsSharedWithTypedBuilds.append(FrontSharedWithTypedBuild { frameIndex, inputHead, front.builtInFront });
         standBesidePlainWalk();
         m_reportOfTypedBuildMadeLast = std::nullopt;
-        bool isBuilt = makeBuilds(learned, trialVisit.entered, trialVisit.numberOfEdgesThatCameRound, [&] {
+        auto standInFrontAgain = [&] {
             undoTypedBuild();
             standBesidePlainWalk();
             m_reportOfTypedBuildMadeLast = std::nullopt;
-        });
+        };
+        auto fitsPlainWalk = [&](const Effects& ofTypedTurns) {
+            return trialVisit.assumed.mayRunOtherCode()
+                ? !ofTypedTurns.maySuspend || trialVisit.assumed.maySuspend
+                : !ofTypedTurns.mayRunOtherCode() && ofTypedTurns.writes.without(heapsNotHeldAgainstRowsOfLoops).isSubsetOf(trialVisit.assumed.writes);
+        };
+        bool isBuilt = makeBuilds(learned, trialVisit.entered, trialVisit.numberOfEdgesThatCameRound, standInFrontAgain);
         std::optional<ReportOfTypedBuild> report = std::exchange(m_reportOfTypedBuildMadeLast, std::nullopt);
+        if (isBuilt && report && !m_hasFailed && !m_numberOfTryWhoseWalkIsCutShort && !fitsPlainWalk(report->effects) && fitsPlainWalk(report->effectsOfFirstCopy)) {
+            standInFrontAgain();
+            SetForScope builtInFirstCopyAlone(m_loopBuiltInFirstCopyAlone, std::pair { static_cast<uint32_t>(frameIndex), inputHead });
+            isBuilt = makeBuilds(learned, trialVisit.entered, trialVisit.numberOfEdgesThatCameRound, standInFrontAgain);
+            report = std::exchange(m_reportOfTypedBuildMadeLast, std::nullopt);
+        }
         hasTypedVersion = !!report;
         m_buildsTestsBesidePlainWalk = false;
         m_headsOfClosedLoops.add(front.head.index());
@@ -3579,9 +3591,7 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
             isBuilt = false;
         if (isBuilt && !m_hasFailed) {
             const Effects& ofTypedTurns = report->effects;
-            isBuilt = trialVisit.assumed.mayRunOtherCode()
-                ? !ofTypedTurns.maySuspend || trialVisit.assumed.maySuspend
-                : !ofTypedTurns.mayRunOtherCode() && ofTypedTurns.writes.without(heapsNotHeldAgainstRowsOfLoops).isSubsetOf(trialVisit.assumed.writes);
+            isBuilt = fitsPlainWalk(ofTypedTurns);
             typedTurnsWriteMore = !isBuilt && !trialVisit.assumed.mayRunOtherCode() && !ofTypedTurns.mayRunOtherCode();
         }
         if (!isBuilt) {
@@ -3819,35 +3829,46 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
         std::shared_ptr<const BuildsBought> bought = learnedOutside ? learnedOutside->bought : nullptr;
         if (bought && bought->entered.size() == enteringKept.size()) {
             LoopSummary summaryBefore = m_loopSummaries[place];
-            m_loopSummaries[place] = *learnedOutside;
-            m_loopSummaries[place].bought = nullptr;
-            m_loopSummaries[place].summaryAtLastVisit = nullptr;
-            m_loopSummaries[place].types = bought->typesOfParameters;
-            m_rowSaysTurnsAreQuietOutsideArms = bought->isQuietOutsideArms;
-            m_effectsOutsideArmsOfRow = bought->effectsOfQuietDrafts;
-            m_testsSeenOfRow = bought->tests;
-            m_firstOtherCodeRanInCopyOfRow = bought->firstOtherCodeRanInCopy;
-            m_summaryHasUninlinedCall = bought->hasUninlinedCall;
-            m_turnsOfRowAskLengthsOfViewsFromInFrontForWrittenPlaces = bought->asksLengthsOfViewsFromInFrontForWrittenPlaces;
-            m_rowHasNameGuess = bought->hasNameGuess;
-            m_turnsOfRowTakeApartListsFromInFront = bought->takesApartListsFromInFront;
-            m_versionIterationsCheckStaticFields = bought->looksAtStaticField;
-            m_handlersRunOtherCode = bought->handlersRunOtherCode;
-            m_operationsThatRanOtherCodeOfRow = bought->operationsThatRanOtherCode;
-            m_guardsOfStoresAskedOfRow = bought->guardsOfStoresAsked;
-            auto ownerOfLearned = makeUniqueWithoutFastMallocCheck<LoopPreview>();
-            LoopPreview& learned = *ownerOfLearned;
-            learned.effects = bought->effects;
-            learned.typesOfParameters = bought->typesOfParameters;
-            learned.typesOfValues = bought->typesOfValues;
-            learned.firstValue = bought->firstValue;
-            learned.hasLetMentionsLeave = true;
-            learned.slots = m_loopSummaries[place].storesIntoScopes.slots;
+            auto buildRestartingOuterIteration = [&] {
+                m_loopSummaries[place] = *learnedOutside;
+                m_loopSummaries[place].bought = nullptr;
+                m_loopSummaries[place].summaryAtLastVisit = nullptr;
+                m_loopSummaries[place].types = bought->typesOfParameters;
+                m_rowSaysTurnsAreQuietOutsideArms = bought->isQuietOutsideArms;
+                m_effectsOutsideArmsOfRow = bought->effectsOfQuietDrafts;
+                m_testsSeenOfRow = bought->tests;
+                m_firstOtherCodeRanInCopyOfRow = bought->firstOtherCodeRanInCopy;
+                m_summaryHasUninlinedCall = bought->hasUninlinedCall;
+                m_turnsOfRowAskLengthsOfViewsFromInFrontForWrittenPlaces = bought->asksLengthsOfViewsFromInFrontForWrittenPlaces;
+                m_rowHasNameGuess = bought->hasNameGuess;
+                m_turnsOfRowTakeApartListsFromInFront = bought->takesApartListsFromInFront;
+                m_versionIterationsCheckStaticFields = bought->looksAtStaticField;
+                m_handlersRunOtherCode = bought->handlersRunOtherCode;
+                m_operationsThatRanOtherCodeOfRow = bought->operationsThatRanOtherCode;
+                m_guardsOfStoresAskedOfRow = bought->guardsOfStoresAsked;
+                auto ownerOfLearned = makeUniqueWithoutFastMallocCheck<LoopPreview>();
+                LoopPreview& learned = *ownerOfLearned;
+                learned.effects = bought->effects;
+                learned.typesOfParameters = bought->typesOfParameters;
+                learned.typesOfValues = bought->typesOfValues;
+                learned.firstValue = bought->firstValue;
+                learned.hasLetMentionsLeave = true;
+                learned.slots = m_loopSummaries[place].storesIntoScopes.slots;
+                return makeBuilds(learned, bought->entered, bought->numberOfEdgesThatCameRound, undoPlainWalk);
+            };
             bool isBuilt;
             {
                 SetForScope restartsOuterIteration(m_loopRestartingOuterIteration, std::pair { static_cast<uint32_t>(frameIndex), inputHead });
-                m_innerLoopHasEffects = false;
-                isBuilt = makeBuilds(learned, bought->entered, bought->numberOfEdgesThatCameRound, undoPlainWalk) && !m_innerLoopHasEffects;
+                SetForScope innerLoopHasEffects(m_innerLoopHasEffects, false);
+                SetForScope otherCopyHasEffects(m_otherCopyOfInnerLoopHasEffects, false);
+                isBuilt = buildRestartingOuterIteration() && !m_innerLoopHasEffects;
+                if (isBuilt && m_otherCopyOfInnerLoopHasEffects && !m_hasFailed && !m_numberOfTryWhoseWalkIsCutShort) {
+                    undoPlainWalk();
+                    m_otherCopyOfInnerLoopHasEffects = false;
+                    SetForScope builtInFirstCopyAlone(m_loopBuiltInFirstCopyAlone, std::pair { static_cast<uint32_t>(frameIndex), inputHead });
+                    isBuilt = buildRestartingOuterIteration() && !m_innerLoopHasEffects;
+                }
+                isBuilt &= !m_otherCopyOfInnerLoopHasEffects;
             }
             if (m_numberOfTryWhoseWalkIsCutShort)
                 return true;

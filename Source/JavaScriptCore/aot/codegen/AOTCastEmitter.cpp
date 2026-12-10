@@ -454,6 +454,8 @@ ValueID CastEmitter::sumAfterNumberTest(const ValueContext& test)
         const Edge& fails = m_code.at(end.notTaken());
         if (!passes.arguments().empty() || !fails.arguments().empty() || m_code.at(fails.to).frequency != BlockFrequency::Rare || generator().singlePredecessorOf(passes.to) != from || generator().leavesTurnLaidOut(passes.to))
             return { };
+        if (isAfterOtherTest && fails.to != m_code.at(m_code.at(test.block()).terminator.notTaken()).to)
+            return { };
         ValueID next;
         for (ValueID id : m_code.valuesOf(passes.to)) {
             if (m_code.at(id).opcode != Opcode::Narrowed) {
@@ -475,7 +477,7 @@ ValueID CastEmitter::sumAfterNumberTest(const ValueContext& test)
             return takesNumber && isBoxedSum ? next : ValueID();
         }
         bool testsOtherOperand = operation.opcode == Opcode::TypeTest && operation.testedType() == TypeTable::number && m_code.useCountOf(number) == 1;
-        if (isAfterOtherTest || !testsOtherOperand)
+        if (isAfterOtherTest || !testsOtherOperand || m_code.valuesOf(passes.to).back() != next)
             return { };
         from = passes.to;
         condition = next;
