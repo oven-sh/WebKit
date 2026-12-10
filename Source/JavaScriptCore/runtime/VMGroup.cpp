@@ -237,6 +237,7 @@ void VMGroup::willRun(VMGroupMember& member)
             ParkingLot::compareAndPark(&member.m_state, state | isParked);
     }
     member.m_isRunning = true;
+    member.m_threadState = nullptr;
     member.m_hasRunSinceLastCollection = true;
     member.m_vm.heap.setHasAccessInGroup(true);
 }
@@ -249,7 +250,6 @@ void VMGroup::whileStopped(VM& vm, uint8_t stopped, const ScopedLambda<void()>& 
         didStop(member, stopped);
         function();
         willRun(member);
-        member.m_threadState = nullptr;
     });
 }
 
@@ -591,6 +591,7 @@ void VMGroup::actAsEachVM(const ScopedLambda<void(VM&)>& function)
         function(*self);
         return;
     }
+    DeferGCForAWhile deferOwnGC(self ? *self : m_rootVM);
     for (VMGroupMember* member : m_members) {
         VM& vm = member->m_vm;
         SetForScope actAsVM { s_currentVM, &vm };

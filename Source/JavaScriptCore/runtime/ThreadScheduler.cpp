@@ -52,12 +52,22 @@ auto ThreadWaiter::sleep(MonotonicTime deadline) -> Result
     auto isInterrupted = [&] {
         return m_vm.traps().needHandling(VMTraps::NeedWatchdogCheck) || (mayTerminate && m_vm.hasPendingTermination());
     };
+    auto shouldWake = [&] {
+        return m_isWoken.load() || isInterrupted() || member.isTerminated.load();
+    };
     for (;;) {
-        {
-            BlockingScope blocking;
+        bool shouldSweep = false;
+        BlockingScope::run(WhileBlocked::ChangeAnything, [&] {
             Locker locker { member.parkingLock };
             member.parkingCondition.waitUntil(member.parkingLock, deadline, [&] {
-                return m_isWoken.load() || isInterrupted() || member.isTerminated.load();
+                return shouldWake() || member.hasGarbage();
+            });
+            MonotonicTime timeToSweep = MonotonicTime::now() + VMGroupMember::sleepBeforeSweeping;
+            shouldSweep = !member.parkingCondition.waitUntil(member.parkingLock, std::min(deadline, timeToSweep), shouldWake) && timeToSweep < deadline;
+        });
+        if (shouldSweep) {
+            member.group().sweepWhileIdle(m_vm, [&] {
+                return shouldWake() || MonotonicTime::now() >= deadline;
             });
         }
         if (m_isWoken.load())
@@ -120,7 +130,6 @@ struct ThreadScheduler::Runner {
     RefPtr<Thread> nativeThread;
     VM* vm { nullptr };
     JSThread* job { nullptr };
-    bool shouldSweep { false };
     Condition hasWork;
 };
 
@@ -190,24 +199,30 @@ void ThreadScheduler::run(Runner& runner)
         runner.vm = &vm;
     }
 
+    auto hasWork = [&] {
+        assertIsHeld(m_lock);
+        return runner.job || m_teardown != Teardown::None;
+    };
     for (;;) {
         m_group.forgetStack(vm);
         bool hasJob;
         {
             Locker locker { m_lock };
-            while (!runner.job && !runner.shouldSweep && m_teardown == Teardown::None)
+            while (!hasWork() && !vm.groupMember()->hasGarbage())
                 runner.hasWork.wait(m_lock);
+            runner.hasWork.waitFor(m_lock, VMGroupMember::sleepBeforeSweeping, hasWork);
             if (m_teardown != Teardown::None)
                 break;
-            runner.shouldSweep = false;
             hasJob = runner.job;
         }
         JSLockHolder apiLocker(vm);
         if (hasJob)
             runJob(runner, vm, runner.job);
-        else if (!vm.heap.objectSpace().isMarking()) {
-            DeferGCForAWhile deferGC(vm);
-            vm.heap.sweepSynchronously();
+        else {
+            m_group.sweepWhileIdle(vm, [&] {
+                Locker locker { m_lock };
+                return hasWork();
+            });
         }
     }
 
@@ -307,10 +322,8 @@ void ThreadScheduler::didLeaveGarbage()
 {
     Locker locker { m_lock };
     for (auto& runner : m_runners) {
-        if (runner->job)
-            continue;
-        runner->shouldSweep = true;
-        runner->hasWork.notifyOne();
+        if (!runner->job && runner->vm && runner->vm->groupMember()->hasGarbage())
+            runner->hasWork.notifyOne();
     }
 }
 

@@ -1477,6 +1477,7 @@ void Heap::addToRememberedSet(const JSCell* constCell)
     // heap's collections and that no other thread writes to it.
     ASSERT(isCollectedWith(cell->heap()));
     ASSERT(!Options::useConcurrentJIT() || !isCompilationThread());
+    ASSERT_WITH_MESSAGE(!threadsEnabled() || m_worldIsStopped || m_isShuttingDown || currentThreadAcquiredAccess() || vm().group()->currentThreadHasStoppedOthers(), "A write barrier with another thread's VM");
     m_barriersExecuted++;
     if (m_mutatorShouldBeFenced) {
         WTF::loadLoadFence();
@@ -3922,7 +3923,7 @@ void Heap::performIncrement(size_t bytes)
     if (!m_objectSpace.isMarking())
         return;
 
-    if (isDeferred() || (threadsEnabled() && (vm().isThreadVM() || ThreadLocks::holdsAny())))
+    if (isDeferred() || threadsEnabled())
         return;
 
     m_incrementBalance += bytes * Options::gcIncrementScale();
