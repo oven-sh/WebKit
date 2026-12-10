@@ -290,6 +290,7 @@ public:
         , m_outerHeaps(std::exchange(walker.m_sharing.heaps, { }))
         , m_site(site)
         , m_numberOfFrames(walker.m_frames.size())
+        , m_firstRecord(walker.code().numberOfValues())
         , m_restraint(walker.m_sharing.ledger->restraints.get(site))
     {
     }
@@ -317,7 +318,7 @@ public:
     bool touch(const Effects&, AbstractHeapSet);
 
 private:
-    void finish(uint32_t firstRecord);
+    void finish();
     void forget(const LocationMasks&);
     bool isOwnAccess(const Draft&, const LocationMasks&);
     void noteSharedHolder(const Draft&, const Effects&);
@@ -329,6 +330,7 @@ private:
     SharingSite m_site;
     size_t m_numberOfFrames;
     LocationMasks m_touched;
+    uint32_t m_firstRecord;
     SharingRestraint m_restraint;
     bool m_isShared { false };
     bool m_hasStored { false };
@@ -398,6 +400,7 @@ bool SharedAccessScope::walk(const BodyValue& value)
     if (standsInOwnArm) {
         m_outer->m_wasWalkedInArms = true;
         m_hasTestedShape = m_outer->m_hasTestedShape;
+        m_firstRecord = m_outer->m_firstRecord;
     } else if (m_outer && m_outer->m_numberOfFrames < m_numberOfFrames)
         m_outer->m_hasEnteredCallee = true;
 
@@ -424,7 +427,6 @@ bool SharedAccessScope::walk(const BodyValue& value)
         });
     }
 
-    uint32_t firstRecord = walker.code().numberOfValues();
     bool hasWalkedArms = false;
     {
         std::optional<SetForScope<bool>> withoutGuesses;
@@ -436,11 +438,11 @@ bool SharedAccessScope::walk(const BodyValue& value)
             hasWalkedArms = walker.walkThroughChainForOneThread(value);
     }
     if (!walker.isUnreachable() && !walker.hasFailed() && walker.m_frames.size() == m_numberOfFrames)
-        finish(firstRecord);
+        finish();
     return hasWalkedArms;
 }
 
-void SharedAccessScope::finish(uint32_t firstRecord)
+void SharedAccessScope::finish()
 {
     Walker& walker = m_walker;
     const BodyValue& value = *m_value;
@@ -453,7 +455,7 @@ void SharedAccessScope::finish(uint32_t firstRecord)
         m_touched.merge(interference.writes);
 
         Reference answer = cellOfSharedAccess(walker, walker.referenceOf(value.id()));
-        if (answer && answer.isValue() && answer.id().index() < firstRecord && !walker.code().isConstant(answer.id()) && !m_hasEnteredCallee && !interference.writes.without(heapsOfSharedViews(walker)).isEmpty())
+        if (answer && answer.isValue() && answer.id().index() < m_firstRecord && !walker.code().isConstant(answer.id()) && !m_hasEnteredCallee && !interference.writes.without(heapsOfSharedViews(walker)).isEmpty())
             note(walker, { .kind = Entry::Kind::Fault, .opcode = value.opcode(), .site = m_site, .restraint = m_restraint });
     }
     if (!m_touched.isEmpty()) {
