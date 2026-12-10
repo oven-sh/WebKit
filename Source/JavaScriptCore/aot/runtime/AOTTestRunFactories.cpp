@@ -2938,6 +2938,7 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
         if (work.isEmpty()) {
             hasCalledOrdinaryFactories = true;
             reached.clearAll();
+            calledAfterMocksBelow.clearAll();
             work.append({ root, ModuleID() });
         }
         auto [module, importer, depth] = isBreadthFirst ? work.takeFirst() : work.takeLast();
@@ -2998,6 +2999,7 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
                 }
                 if (*hasRun) {
                     reached.clearAll();
+                    calledAfterMocksBelow.clearAll();
                     work.clear();
                     work.append({ root, ModuleID() });
                     continue;
