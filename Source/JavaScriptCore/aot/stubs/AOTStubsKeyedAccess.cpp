@@ -961,6 +961,7 @@ static void loadWordsOfRope(StubAssembler& jit, const KeyedProbeRegisters& regis
     auto copyPiece = [&] {
         jit.loadPtr(Address(source, JSString::offsetOfValue()), source);
         isNotCopied.append(jit.branchIfRopeStringImpl(source));
+        isNotCopied.append(jit.branchTest32(CCallHelpers::Zero, Address(source, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
         jit.load32(Address(source, StringImpl::lengthMemoryOffset()), length);
         jit.loadPtr(Address(source, StringImpl::dataOffset()), source);
         JumpList isCopied;
