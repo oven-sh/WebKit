@@ -2213,6 +2213,7 @@ NEVER_INLINE JSValue Interpreter::executeEval(EvalExecutable* eval, JSValue this
                     }
                 }
             }
+            CellLocker threadLocker { variableObject };
             if (variableObject->structure()->isUncacheableDictionary())
                 variableObject->flattenDictionaryObject(vm);
         }
@@ -2227,6 +2228,7 @@ NEVER_INLINE JSValue Interpreter::executeEval(EvalExecutable* eval, JSValue this
         }
 
         auto functionDecls = codeBlock->functionDecls();
+        CellLocker threadLocker { variableObject };
         BatchedTransitionOptimizer optimizer(vm, variableObject);
         if (variableObject->next() && !eval->isInStrictContext())
             variableObject->realm()->varInjectionWatchpointSet().fireAll(vm, "Executed eval, fired VarInjection watchpoint");
