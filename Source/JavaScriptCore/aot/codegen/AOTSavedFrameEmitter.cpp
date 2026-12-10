@@ -2902,7 +2902,7 @@ void SavedFrameEmitter::generateStepGenerator(const ValueContext& value)
     Boxed sentValue = in<Boxed>(value->valueOperand());
     LValue mode = m_out.constInt64(static_cast<int64_t>(value->resumeMode()));
     CallOptions options;
-    if (value->check() == GeneratorStepCheck::None && value->resumeMode() == ResumeMode::Next && hasOneInstance() && this->generator().usesLoopForms(value.block())) {
+    if (value->check() == GeneratorStepCheck::None && value->resumeMode() == ResumeMode::Next && hasOneInstance() && !inputs().stubCatalog.options().sharesGenerators && this->generator().usesLoopForms(value.block())) {
         build().statistics().count(StatisticID::GeneratorStepsInLine);
         options.emitterOfStubCall = emitStepOfGeneratorInLine;
     }

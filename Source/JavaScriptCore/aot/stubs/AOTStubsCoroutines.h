@@ -142,6 +142,31 @@ enum class RegistersSavedInFrame : uint8_t { AreRestored, AreStored };
 void emitMoveRegistersSavedInFrame(StubAssembler&, GPRReg word, unsigned shift, RegistersSavedInFrame);
 void emitSiteContinuationNote(StubAssembler&);
 
+// A stretch of a stub under the lock of a cell. It emits nothing unless threads can share such cells.
+class LockedStretch {
+    WTF_MAKE_NONCOPYABLE(LockedStretch);
+public:
+    LockedStretch(StubAssembler&, bool isShared, GPRReg cell, GPRReg scratch, GPRReg otherScratch, JumpList& slowCases);
+    // Goes on only for a promise that takes an inline reaction, and leaves its packed word in registers.word.
+    LockedStretch(StubAssembler&, const AwaitRegisters&, JumpList& takesNoInlineReaction, JumpList& slowCases);
+    ~LockedStretch() { ASSERT(m_failures.empty()); }
+
+    // These unlock on their way to the slow cases.
+    JumpList& failures() { return m_isShared ? m_failures : m_slowCases; }
+    void unlock();
+    void emitFailures();
+    void end();
+
+private:
+    StubAssembler& m_jit;
+    const bool m_isShared;
+    const GPRReg m_cell;
+    const GPRReg m_scratch;
+    JumpList& m_slowCases;
+    JumpList m_failures;
+};
+
+void emitLoadAsyncContextData(StubAssembler&, GPRReg tuple);
 void emitBranchUnlessHolds(StubAssembler&, const AwaitCondition&, const AwaitRegisters&, JumpList& doesNotHold);
 inline constexpr int32_t maxBytesOfAwaitingFrames = 128 * KB;
 void emitBranchUnlessFrameMayContinue(StubAssembler&, const AwaitRegisters&, JumpList& mustSuspend);

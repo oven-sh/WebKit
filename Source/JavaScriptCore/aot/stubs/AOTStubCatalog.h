@@ -45,6 +45,9 @@ struct StubOptions {
     bool checksWalk { false };
     bool methodsOfBuiltinsMayBeReplaced { false };
     bool usesThreads { false };
+    bool sharesPromises { false };
+    bool sharesAsyncGenerators { false };
+    bool sharesGenerators { false };
     bool callsNumberOrStringByValue { true };
     bool callsArrayByValue { true };
     WTF::BitSet<numberOfBuiltinBoxedStubs> boxedCallsOutOfReach { };

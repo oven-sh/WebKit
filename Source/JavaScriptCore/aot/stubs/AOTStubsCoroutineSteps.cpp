@@ -117,7 +117,8 @@ void generateStepAsyncGenerator(StubAssembler& jit)
         hasDriver.link(&jit);
     }
 
-    stepsInEngine.append(jit.branchIfNotType(iterator, JSAsyncGeneratorType));
+    // The driver is queued before its frame is saved, so it is only for a generator that no other thread can go on with.
+    stepsInEngine.append(jit.options().sharesAsyncGenerators ? jit.jump() : jit.branchIfNotType(iterator, JSAsyncGeneratorType));
     Jump isSent = jit.branchIfNotEmpty(value);
     jit.move(TrustedImm64(JSValue::ValueUndefined), value);
     isSent.link(&jit);
