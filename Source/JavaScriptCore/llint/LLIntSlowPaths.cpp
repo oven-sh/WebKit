@@ -607,7 +607,8 @@ UGPRPair SYSV_ABI llint_check_stack_and_vm_traps(CallFrame* callFrame, const JSI
 #endif
     }
 
-    if (vm.traps().handleTrapsIfNeeded()) {
+    // The collector looks at the frames of a stopped thread, and this one is not set up. op_enter polls next.
+    if (vm.traps().handleTrapsIfNeeded(VMTraps::AsyncEvents & ~VMTraps::NeedSafepoint)) {
         if (vm.hasPendingTerminationException()) {
             throwScope.release();
             callFrame->convertToZombieFrame(vm, codeBlock);
