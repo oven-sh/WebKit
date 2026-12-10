@@ -114,6 +114,19 @@ caller has awaited it, so what comes after it is set under the lock of its `Save
 that resumes it, and keeps nothing that it has loaded from the `Instance`. A step of a generator that can be shared claims it, and a
 step of such an async generator is answered with a promise. The other steps are what they are without threads.
 
+## Modules
+
+There is one registry, and a module is evaluated by the first thread that needs it (`ModuleThreads.h`). `ModuleLocker` guards the
+registry and the statuses. It is let go while JavaScript runs, so a `ModuleClaim` says who is evaluating a module, and other threads
+sleep until the claim ends. A thread does not wait, and sees the module as a cyclic import does, if
+
+- it was started while the module or one of its imports was running, or by an async function that the module awaits, or
+- the module's thread is waiting for it, through other claims and `join()`.
+
+The loader's chains of promises advance with the event loop of the root VM, which may be in `join()`. So other threads fetch and
+parse by themselves and share only the records: the first record that is made for a key wins. `import()` settles on the thread that
+called it. The importers of a module with a top-level await run on the thread where that await ends, unless another needs them sooner.
+
 ## Buffers
 
 Elements of typed arrays are read and written without a lock, as those of a `SharedArrayBuffer` are. So the bytes of any
