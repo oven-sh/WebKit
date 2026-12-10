@@ -6376,14 +6376,16 @@ void CallInLinkCalls::tellKeysBecomeTextsAmong(const Values& objects)
 
 void CallInLinkCalls::tellWhatReadFinds(const RowCall& call, const BuiltinPropertyAction& action)
 {
+    // Atomics reads own data properties. What it only compares or computes with does not come out.
+    bool isOfAtomics = call.row->flags.contains(BuiltinOverloadFlag::NeedsThreads);
     const BuiltinParameter* read = m_builtins.parameterFor(*call.row, action.object);
-    bool readsThroughPrototypes = !read || read->protocols.contains(Protocol::PrototypeChain);
+    bool readsThroughPrototypes = !isOfAtomics && (!read || read->protocols.contains(Protocol::PrototypeChain));
     Values objects = valuesAt(call, action.object);
     bool findsSomething = readsThroughPrototypes;
     forEachType(objects, [&](const LinkType& type, const Source*) {
         findsSomething |= type.hasUnknownObjects || type.holdsLostBuiltins;
     });
-    if (!findsSomething) {
+    if (!findsSomething || (isOfAtomics && action.value.kind == BuiltinPlaceKind::NativeMemory)) {
         if (action.key.kind == BuiltinKeyKind::Operand && !keyWrittenAs(call, *action.key.operand))
             tellKeysBecomeTextsAmong(objects);
         return;
