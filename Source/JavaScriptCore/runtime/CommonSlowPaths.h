@@ -75,6 +75,7 @@ inline JSValue opEnumeratorGetByVal(JSGlobalObject* globalObject, JSValue baseVa
     }
     case JSPropertyNameEnumerator::OwnStructureMode: {
         if (baseValue.isCell()) [[likely]] {
+            SharedCellLocker threadLocker { objectToLock(baseValue) };
             if (baseValue.asCell()->structureID() == enumerator->cachedStructureIDForNamesAndOffsets()) {
                 // We'll only match the structure ID if the base is an object.
                 ASSERT(index < enumerator->endStructurePropertyIndex());

@@ -73,7 +73,7 @@ ALWAYS_INLINE std::optional<JSValue> tryLoadElement(const JSObject* object, unsi
     if (!header.isCurrent())
         return std::nullopt;
 
-    // A hole can be from the middle of another thread's operation, and so can a number that memmove() has half written.
+    // A hole can be from the middle of another thread's operation.
     if (header.shape() == DoubleShape) {
         double number = std::bit_cast<double>(bits);
         if (number != number)

@@ -53,6 +53,14 @@ public:
     JSPromiseCombinatorsGlobalContext* globalContext() const LIFETIME_BOUND { return m_globalContext.get(); }
     uint64_t index() const { return m_index; }
 
+    // [[AlreadyCalled]] is the element functions' letting go of this context. Of the threads that call them at once, one gets true.
+    bool tryClaim()
+    {
+        if (!threadsEnabled()) [[likely]]
+            return true;
+        return !WTF::atomicExchange(&m_isClaimed, true);
+    }
+
 private:
     JSPromiseCombinatorsContext(VM& vm, Structure* structure, JSPromiseCombinatorsGlobalContext* globalContext, uint64_t index)
         : Base(vm, structure)
@@ -63,6 +71,7 @@ private:
 
     WriteBarrier<JSPromiseCombinatorsGlobalContext> m_globalContext;
     uint64_t m_index { };
+    bool m_isClaimed { false };
 };
 
 STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(JSPromiseCombinatorsContext);

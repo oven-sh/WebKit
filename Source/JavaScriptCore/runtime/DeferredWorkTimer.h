@@ -57,9 +57,10 @@ public:
         WTF_MAKE_TZONE_ALLOCATED(Ticket);
         WTF_MAKE_NONCOPYABLE(Ticket);
     public:
-        inline static Ref<Ticket> create(WorkType, JSObject* scriptExecutionOwner, Vector<JSCell*>&& dependencies);
+        inline static Ref<Ticket> create(DeferredWorkTimer&, WorkType, JSObject* scriptExecutionOwner, Vector<JSCell*>&& dependencies);
 
         WorkType type() const { return m_type; }
+        DeferredWorkTimer& timer() const { return m_timer; }
         NODELETE inline VM& vm();
         JSObject* target();
         JS_EXPORT_PRIVATE bool isTargetObject();
@@ -72,8 +73,9 @@ public:
         bool isCancelled() const { return m_isCancelled; }
 
     private:
-        inline Ticket(WorkType, JSObject* scriptExecutionOwner, Vector<JSCell*>&& dependencies);
+        inline Ticket(DeferredWorkTimer&, WorkType, JSObject* scriptExecutionOwner, Vector<JSCell*>&& dependencies);
 
+        DeferredWorkTimer& m_timer;
         WorkType m_type;
         FixedVector<JSCell*> m_dependencies;
         JSObject* m_scriptExecutionOwner { nullptr };

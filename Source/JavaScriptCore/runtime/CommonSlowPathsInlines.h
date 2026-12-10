@@ -288,6 +288,7 @@ inline void opEnumeratorPutByVal(JSGlobalObject* globalObject, JSValue baseValue
     }
     case JSPropertyNameEnumerator::OwnStructureMode: {
         if (baseValue.isCell()) [[likely]] {
+            CellLocker threadLocker { objectToLock(baseValue) };
             auto* baseCell = baseValue.asCell();
             auto* structure = baseCell->structure();
             // Whoever gives a property of a prototype another value tells those who have looked it up from below, and a store by offset tells nobody.
