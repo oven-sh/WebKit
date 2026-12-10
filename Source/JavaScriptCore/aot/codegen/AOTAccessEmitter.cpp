@@ -1645,7 +1645,7 @@ void AccessEmitter::returnWhatMethodOfBuiltinClassGives(const ValueContext& read
         const Operation& operation = operationAt(id);
         return operation.opcode == Opcode::Box ? operation.operand(0) : id;
     };
-    if (call.opcode != Opcode::Call || !call.methodOfReceiverAsMade() || call.calleeOperand() != read.id() || !call.thisValueOperand() || inFrontOfBox(call.thisValueOperand()) != inFrontOfBox(read->objectOperand()))
+    if (call.opcode != Opcode::Call || call.isShared() || !call.methodOfReceiverAsMade() || call.calleeOperand() != read.id() || !call.thisValueOperand() || inFrontOfBox(call.thisValueOperand()) != inFrontOfBox(read->objectOperand()))
         return;
     ValueID pattern = findPatternLeftToCall(read);
     if (call.methodIsNamedByKeyAlone() && !pattern)
@@ -1984,7 +1984,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES std::optional<Boxed> AccessEmitter::lookWhetherRe
         const Operation& operation = operationAt(id);
         return operation.opcode == Opcode::Box ? operation.operand(0) : id;
     };
-    if (call.opcode != Opcode::Call || !call.methodOfReceiverAsMade())
+    if (call.opcode != Opcode::Call || call.isShared() || !call.methodOfReceiverAsMade())
         return std::nullopt;
     if (call.methodIsNamedByKeyAlone() && (liesInThread(key) || isNameOfWrittenMethod(key)))
         return std::nullopt;
