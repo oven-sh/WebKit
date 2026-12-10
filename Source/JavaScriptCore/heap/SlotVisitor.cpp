@@ -43,6 +43,7 @@
 #include "SlotVisitorInlines.h"
 #include "StopIfNecessaryTimer.h"
 #include "VM.h"
+#include "VMGroup.h"
 #include <wtf/ListDump.h>
 #include <wtf/Lock.h>
 #include <wtf/Scope.h>
@@ -334,8 +335,26 @@ void SlotVisitor::noteLiveAuxiliaryCell(HeapCell* cell)
     m_nonCellVisitCount += cellSize;
 }
 
+NEVER_INLINE void SlotVisitor::willMarkInAnotherHeap()
+{
+    if (!threadsEnabled())
+        return flushBytesMarked();
+    if (!m_bytesMarkedInHeap)
+        return;
+    unsigned index = m_bytesMarkedHeap->vm().groupMember()->index();
+    while (index >= m_bytesMarkedInHeapsOfGroup.size())
+        m_bytesMarkedInHeapsOfGroup.append({ nullptr, 0 });
+    m_bytesMarkedInHeapsOfGroup[index].first = m_bytesMarkedHeap;
+    m_bytesMarkedInHeapsOfGroup[index].second += m_bytesMarkedInHeap;
+    m_flushedBytesMarked += std::exchange(m_bytesMarkedInHeap, 0);
+}
+
 NEVER_INLINE void SlotVisitor::flushBytesMarked()
 {
+    for (auto& [heap, bytes] : m_bytesMarkedInHeapsOfGroup) {
+        if (bytes)
+            heap->reportBytesMarked(std::exchange(bytes, 0));
+    }
     if (!m_bytesMarkedInHeap)
         return;
     m_bytesMarkedHeap->reportBytesMarked(m_bytesMarkedInHeap);
@@ -1080,6 +1099,10 @@ NO_RETURN_DUE_TO_CRASH void SlotVisitor::addParallelConstraintTask(RefPtr<Shared
 
 void SlotVisitor::addParallelConstraintTask(RefPtr<SharedTask<void(SlotVisitor&)>> task)
 {
+    // A thread's constraint is itself run by a parallel task.
+    if (!m_currentSolver && threadsEnabled())
+        return task->run(*this);
+
     RELEASE_ASSERT(m_currentSolver);
     RELEASE_ASSERT(m_currentConstraint);
     RELEASE_ASSERT(task);

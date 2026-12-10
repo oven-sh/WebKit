@@ -36,6 +36,7 @@
 #include "MarkedSpace.h"
 #include "PreventCollectionScope.h"
 #include "VM.h"
+#include "VMGroup.h"
 #include <wtf/HexNumber.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/StringBuilder.h>
@@ -372,6 +373,7 @@ NEVER_INLINE void HeapSnapshotBuilder::dumpToStream(PrintStream& out, KeepEdges 
     ASSERT(!m_hasConsumedEdges);
 
     VM& vm = m_profiler.vm();
+    StopOtherThreadsScope stopOtherThreads { vm };
     DeferGCForAWhile deferGC(vm);
 
     m_hasOverflowed = false;
