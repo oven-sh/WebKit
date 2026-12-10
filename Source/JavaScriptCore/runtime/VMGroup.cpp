@@ -121,6 +121,7 @@ void VMGroup::willStartFirstThread()
 {
     ASSERT(s_currentVM == &m_rootVM);
     m_rootVM.createCellsThatThreadsShare();
+    m_sharedAtomStringTable->willBeUsedInParallel();
     m_hasThreads = true;
 }
 
@@ -457,6 +458,8 @@ void VMGroup::resumeAfterPause(bool endsCollection)
     if (endsCollection)
         didFinishCollection();
     resumeOtherThreads();
+    if (endsCollection && (m_rootVM.heap.lastCollectionScope() == CollectionScope::Full || m_sharedAtomStringTable->hasAddedLargeSharedAtoms()))
+        m_sharedAtomStringTable->removeUnusedSharedAtoms();
 }
 
 bool VMGroup::needsFullCollection()
@@ -473,7 +476,6 @@ void VMGroup::didFinishCollection()
     actAsEachVM([&](VM& vm) {
         vm.heap.runCollectionEpilogueWithThreadsStopped();
     });
-    m_rootVM.atomStringTable()->removeUnusedSharedAtoms(wasFull);
     Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
 
     size_t size = 0;

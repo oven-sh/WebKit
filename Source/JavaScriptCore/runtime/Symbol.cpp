@@ -68,6 +68,9 @@ void Symbol::finishCreation(VM& vm)
 
     if (MarkedBlockCage::isRequired()) [[unlikely]]
         MarkedBlockCage::willAddSymbol(vm);
+    // The first symbols are the keys of a program, whose reference counts all threads would be writing to.
+    if (threadsEnabled()) [[unlikely]]
+        uid().tryMakeImmortal(4096);
     vm.rootVM().symbolImplToSymbolMap.set(&m_privateName.uid(), this);
 }
 
@@ -169,8 +172,11 @@ Symbol* Symbol::createWithDescription(VM& vm, const String& description, JSStrin
 Symbol* Symbol::create(VM& vm, SymbolImpl& uid)
 {
     auto& symbols = vm.rootVM().symbolImplToSymbolMap;
-    SharedStateLocker locker { symbols.threadLock() };
     if (Symbol* symbol = symbols.get(&uid))
+        return symbol;
+
+    SharedStateLocker locker { symbols.threadLock() };
+    if (Symbol* symbol = threadsEnabled() ? symbols.get(&uid) : nullptr)
         return symbol;
 
     Symbol* symbol = new (NotNull, allocateCell<Symbol>(vm)) Symbol(vm, uid);

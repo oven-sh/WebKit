@@ -336,6 +336,9 @@ static NEVER_INLINE Ref<StringImpl> makeCharactersOfSubstring(const JSRopeString
 #else
     UNUSED_PARAM(string);
 #endif
+    // Threads that cut up one text would all be writing to its reference count.
+    if (threadsEnabled() && length <= 64) [[unlikely]]
+        return base.is8Bit() ? StringImpl::create(base.span8().subspan(offset, length)) : StringImpl::create(base.span16().subspan(offset, length));
     return StringImpl::createSubstringSharingImpl(base, offset, length);
 }
 
