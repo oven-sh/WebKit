@@ -28,6 +28,7 @@
 
 #include "AOTRemovableFeature.h"
 #include "JSCInlines.h"
+#include "VMGroup.h"
 
 namespace JSC {
 
@@ -48,13 +49,22 @@ ALWAYS_INLINE void JSWeakObjectRef::visitChildrenImpl(JSCell* cell, Visitor& vis
     ASSERT_GC_OBJECT_INHERITS(thisObject, info());
     Base::visitChildren(thisObject, visitor);
     // This doesn't need to be atomic because if we are out of date we will get write barriered and revisit ourselves.
-    if (thisObject->vm().currentWeakRefVersion() == thisObject->m_lastAccessVersion) {
+    if (thisObject->owningVM().currentWeakRefVersion() == thisObject->m_lastAccessVersion) {
         ASSERT(thisObject->m_value);
         visitor.append(thisObject->m_value);
     }
 }
 
 DEFINE_VISIT_CHILDREN(JSWeakObjectRef);
+
+bool JSWeakObjectRef::keepTargetIfOnOtherThread(VM& vm)
+{
+    if (&vm == &owningVM())
+        return false;
+    if (m_value)
+        vm.groupMember()->keptWeakRefTargets.ofJob(vm.currentWeakRefVersion()).add(m_value.get());
+    return true;
+}
 
 void JSWeakObjectRef::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope)
 {

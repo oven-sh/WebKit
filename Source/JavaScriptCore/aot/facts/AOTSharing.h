@@ -1,0 +1,93 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#if ENABLE(AOT)
+
+#include "AOTID.h"
+#include "AOTLayout.h"
+#include <memory>
+
+namespace JSC { namespace AOT {
+
+class BuildContext;
+
+namespace Typed {
+
+class BodyIndex;
+class Facts;
+struct SharingTables;
+
+// What other threads can do to an object, a field or a variable.
+enum class Sharing : uint8_t {
+    // No two threads use it.
+    Confined,
+    // Several threads may read it at once, and the program does not write to it while they can. Code that assumes one thread
+    // is right for it, as long as a read stores nothing in it, and a header whose lock bits are set is not misread.
+    ReadOnly,
+    // It may be written while another thread uses it.
+    Shared,
+};
+
+enum class SharedKind : uint8_t {
+    Promise, // Also a resolving function or an async generator.
+    Generator,
+    Array,
+    Collection,
+};
+
+// Everything is Confined in a program that starts no thread. Whatever the analysis knows nothing of is Shared.
+// Strings are not followed: in a program with threads any string may be in use by several.
+class SharingFacts {
+public:
+    SharingFacts();
+    explicit SharingFacts(std::unique_ptr<SharingTables>&&);
+    SharingFacts(SharingFacts&&);
+    SharingFacts& operator=(SharingFacts&&);
+    ~SharingFacts();
+
+    bool hasThreads() const { return !!m_tables; }
+
+    // Any part of any object that a value of the function's body, as it was read, may be. Not what those objects refer to.
+    Sharing ofValue(FunctionID function, const BodyIndex& body, ValueID value) const { return m_tables ? lookUpValue(function, body, value) : Sharing::Confined; }
+    // What an operation of the body touches itself: its operands, its variable, the prototypes that it asks, the list behind its
+    // iterator, the promise that it awaits. For an access by name, that name only. Not what a function of the program does that it calls.
+    Sharing ofOperation(FunctionID function, const BodyIndex& body, ValueID operation) const { return m_tables ? lookUpOperation(function, body, operation) : Sharing::Confined; }
+    // The most that ofOperation() says of any operation of the function.
+    Sharing ofFunction(FunctionID function) const { return m_tables ? lookUpFunction(function) : Sharing::Confined; }
+
+    Sharing ofVariable(VariableID variable) const { return m_tables ? lookUpVariable(variable) : Sharing::Confined; }
+    // In every object or environment of the layout, and of the layouts that extend it.
+    Sharing ofField(FieldReference field) const { return m_tables ? lookUpField(field) : Sharing::Confined; }
+    Sharing ofLayout(LayoutID layout) const { return m_tables ? lookUpLayout(layout) : Sharing::Confined; }
+
+    // The most that holds for any object of the kind, for what an image has one of.
+    Sharing ofKind(SharedKind kind) const { return m_tables ? lookUpKind(kind) : Sharing::Confined; }
+
+    // Also if only the part behind an await or a yield may.
+    bool mayRunOffMainThread(FunctionID function) const { return m_tables && lookUpMayRunOffMainThread(function); }
+
+    const SharingTables* tables() const { return m_tables.get(); }
+
+private:
+    Sharing lookUpValue(FunctionID, const BodyIndex&, ValueID) const;
+    Sharing lookUpOperation(FunctionID, const BodyIndex&, ValueID) const;
+    Sharing lookUpFunction(FunctionID) const;
+    Sharing lookUpVariable(VariableID) const;
+    Sharing lookUpField(FieldReference) const;
+    Sharing lookUpLayout(LayoutID) const;
+    Sharing lookUpKind(SharedKind) const;
+    bool lookUpMayRunOffMainThread(FunctionID) const;
+
+    std::unique_ptr<SharingTables> m_tables;
+};
+
+// For a program that may start a thread.
+SharingFacts analyzeSharing(const Facts&, BuildContext&);
+
+} } } // namespace JSC::AOT::Typed
+
+#endif // ENABLE(AOT)

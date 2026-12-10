@@ -216,18 +216,21 @@ ALWAYS_INLINE JSCellButterfly* trySpreadFast(JSGlobalObject* globalObject, JSCel
     }
     case ClonedArgumentsType: {
         auto* arguments = uncheckedDowncast<ClonedArguments>(iterable);
+        CellLocker threadLocker { arguments };
         if (arguments->isIteratorProtocolFastAndNonObservable()) [[likely]]
             return JSCellButterfly::createFromClonedArguments(globalObject, arguments);
         return nullptr;
     }
     case DirectArgumentsType: {
         auto* arguments = uncheckedDowncast<DirectArguments>(iterable);
+        CellLocker threadLocker { arguments };
         if (arguments->isIteratorProtocolFastAndNonObservable()) [[likely]]
             return JSCellButterfly::createFromDirectArguments(globalObject, arguments);
         return nullptr;
     }
     case ScopedArgumentsType: {
         auto* arguments = uncheckedDowncast<ScopedArguments>(iterable);
+        CellLocker threadLocker { arguments };
         if (arguments->isIteratorProtocolFastAndNonObservable()) [[likely]]
             return JSCellButterfly::createFromScopedArguments(globalObject, arguments);
         return nullptr;

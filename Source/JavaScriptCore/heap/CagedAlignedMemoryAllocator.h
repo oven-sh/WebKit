@@ -13,7 +13,7 @@ namespace JSC {
 
 class CagedAlignedMemoryAllocator final : public AlignedMemoryAllocator {
 public:
-    CagedAlignedMemoryAllocator();
+    explicit CagedAlignedMemoryAllocator(MarkedBlockCage* cageOfRootVM = nullptr);
     ~CagedAlignedMemoryAllocator() final;
 
     void* tryAllocateAlignedMemory(size_t alignment, size_t) final;
@@ -34,6 +34,7 @@ private:
     MarkedBlockCage m_cage;
     std::unique_ptr<ResidentBlocks> m_residentBlocks;
     unsigned m_numberOfBlocksToFillRequested { 0 };
+    const bool m_isOfThreadVM;
 };
 
 } // namespace JSC

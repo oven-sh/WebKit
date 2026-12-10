@@ -7,6 +7,7 @@
 
 #include <JavaScriptCore/CollectionScope.h>
 #include <JavaScriptCore/JSExportMacros.h>
+#include <JavaScriptCore/ThreadsEnabled.h>
 #include <algorithm>
 #include <bit>
 #include <cstring>
@@ -96,7 +97,8 @@ private:
     // The roots are visited at every stop of the mutator, and little or nothing was written to most tables since the stop before.
     // So the cards that record() writes are listed, and whoever asks for the written ones reads the list and not all the cards.
     // A list of an eighth of the cards is no shorter than the cards, which are read eight at a time: from there on nothing is listed.
-    static size_t maxNumberOfListedCardsFor(size_t numberOfCards) { return std::max<size_t>(numberOfCards / cardsPerWord, 16); }
+    // With threads nothing is ever listed, so that record() is stores of bytes, which any number of threads can make.
+    static size_t maxNumberOfListedCardsFor(size_t numberOfCards) { return threadsEnabled() ? 0 : std::max<size_t>(numberOfCards / cardsPerWord, 16); }
     ListOfCards takeListOfWrittenCards(bool& listsEveryWrittenCard);
 
     template<typename Functor> void forEachSelectedCard(Selection, const Functor&);

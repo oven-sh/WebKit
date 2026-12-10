@@ -446,6 +446,7 @@ void loadVarargs(JSGlobalObject* globalObject, JSValue* firstElementDest, JSValu
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSCell* cell = arguments.asCell();
+    CellLocker threadLocker { threadsEnabled() && TypeInfo::isArgumentsType(cell->type()) ? cell : nullptr };
 
     switch (cell->type()) {
     case DirectArgumentsType:

@@ -213,17 +213,29 @@ public:
 
     unsigned getArrayLength() const
     {
+        if (threadsEnabled()) [[unlikely]]
+            return getArrayLengthWithThreads();
         if (!hasIndexedProperties(indexingType()))
             return 0;
         return butterfly()->publicLength();
     }
 
+    // Only a hint, if other threads can reach the object and its lock is not held.
     unsigned getVectorLength()
     {
         if (!hasIndexedProperties(indexingType()))
             return 0;
-        return butterfly()->vectorLength();
+        subscriptionFence();
+        return butterflyWithoutLock()->vectorLength();
     }
+
+    // With useJSThreads: whether the array has, or once had, a butterfly whose header moves inside its allocation although
+    // its shape is not ArrayStorage. Such elements are only read under the lock. See docs/Threads.md.
+    bool elementsMayMove() const { return TypeInfo::perCellBit(inlineTypeFlags()); }
+    JS_EXPORT_PRIVATE void willMoveElements();
+
+    // Stores below the length, if that changes nothing but the one slot. Threads that do this do not exclude each other.
+    JS_EXPORT_PRIVATE bool tryOverwriteElement(VM&, unsigned index, JSValue);
     
     inline bool canHaveExistingOwnIndexedGetterSetterProperties(); // Defined in RenderObjectInlines.h
 
@@ -310,6 +322,7 @@ public:
         
     bool hasSparseMap()
     {
+        SharedCellLocker threadLocker { this };
         switch (indexingType()) {
         case ALL_BLANK_INDEXING_TYPES:
         case ALL_UNDECIDED_INDEXING_TYPES:
@@ -327,6 +340,7 @@ public:
         
     bool inSparseIndexingMode()
     {
+        SharedCellLocker threadLocker { this };
         switch (indexingType()) {
         case ALL_BLANK_INDEXING_TYPES:
         case ALL_UNDECIDED_INDEXING_TYPES:
@@ -400,6 +414,7 @@ public:
     // This get function only looks at the property map.
     JSValue getDirect(VM& vm, PropertyName propertyName) const
     {
+        SharedCellLocker threadLocker { this };
         Structure* structure = this->structure();
 #if ENABLE(AOT)
         if (structure->isCompiledStructure()) [[unlikely]]
@@ -412,6 +427,7 @@ public:
     
     JSValue getDirect(VM& vm, PropertyName propertyName, unsigned& attributes) const
     {
+        SharedCellLocker threadLocker { this };
         Structure* structure = this->structure();
 #if ENABLE(AOT)
         if (structure->isCompiledStructure()) [[unlikely]]
@@ -424,6 +440,7 @@ public:
 
     PropertyOffset getDirectOffset(VM& vm, PropertyName propertyName)
     {
+        CellLockValidation::willRead(this);
         Structure* structure = this->structure();
         PropertyOffset offset = structure->get(vm, propertyName);
         checkOffset(offset, structure->inlineCapacity());
@@ -432,6 +449,7 @@ public:
 
     PropertyOffset getDirectOffset(VM& vm, PropertyName propertyName, unsigned& attributes)
     {
+        CellLockValidation::willRead(this);
         Structure* structure = this->structure();
         PropertyOffset offset = structure->get(vm, propertyName, attributes);
         checkOffset(offset, structure->inlineCapacity());
@@ -449,11 +467,13 @@ public:
     }
     ConstPropertyStorage inlineStorage() const
     {
+        CellLockValidation::willRead(this);
         ASSERT(hasInlineStorage());
         return inlineStorageUnsafe();
     }
     PropertyStorage inlineStorage()
     {
+        CellLockValidation::willRead(this);
         ASSERT(hasInlineStorage());
         return inlineStorageUnsafe();
     }
@@ -464,6 +484,13 @@ public:
     }
 
     Butterfly* butterfly() LIFETIME_BOUND
+    {
+        CellLockValidation::willRead(this);
+        return butterflyWithoutLock();
+    }
+
+    // For code that checks the header afterwards. See docs/Threads.md.
+    Butterfly* butterflyWithoutLock() LIFETIME_BOUND
     {
         // Access m_butterfly field of JSObjectWithButterfly regardless of whether this object is a derived class of JSObjectWithButterfly.
         // This is safe as atom of GC heap allocation is 16 bytes, thus the butterfly field, offset from 8 byte, is always accessible.
@@ -517,7 +544,14 @@ public:
     ALWAYS_INLINE JSValue getDirect(PropertyOffset offset) const { return locationForOffset(offset)->get(); }
     JSValue getDirect(Locker<JSCellLock>&, Concurrency, Structure* expectedStructure, PropertyOffset) const;
     JSValue getDirectConcurrently(Locker<JSCellLock>&, Structure* expectedStructure, PropertyOffset) const;
-    void putDirectOffset(VM& vm, PropertyOffset offset, JSValue value) { locationForOffset(offset)->set(vm, this, value); }
+    void putDirectOffset(VM& vm, PropertyOffset offset, JSValue value)
+    {
+        CellLockValidation::willWrite(this);
+        publicationFence();
+        locationForOffset(offset)->set(vm, this, value);
+    }
+    // The slot is in the cell and never holds anything but a prototype, so it needs no lock.
+    JSValue polyProtoDirect() const { return inlineStorageUnsafe()[knownPolyProtoOffset].get(); }
     void putDirectWithoutBarrier(PropertyOffset offset, JSValue value) { locationForOffset(offset)->setWithoutWriteBarrier(value); }
 
     JS_EXPORT_PRIVATE bool putDirectNativeIntrinsicGetter(VM&, JSGlobalObject*, Identifier, NativeFunction, Intrinsic, unsigned attributes);
@@ -733,6 +767,7 @@ protected:
     // (JSObjectWithButterfly subclasses). Used by JSObject methods that manipulate butterfly storage.
     ALWAYS_INLINE AuxiliaryBarrier<Butterfly*>& butterflyRef()
     {
+        CellLockValidation::willWrite(this);
         ASSERT(!objectTypesWithoutButterfly.contains(type()));
         return *std::bit_cast<AuxiliaryBarrier<Butterfly*>*>(std::bit_cast<char*>(this) + butterflyOffset());
     }
@@ -740,6 +775,7 @@ protected:
     JSObject(CreatingWellDefinedBuiltinCellTag, StructureID structureID, int32_t blob)
         : JSCell(CreatingWellDefinedBuiltinCell, structureID, blob)
     {
+        CellLockValidation::didCreate(this);
     }
 
     // Call this if you know that the object is in a mode where it has array
@@ -780,6 +816,14 @@ protected:
     bool tryConvertArrayStorageToContiguous(VM&);
     bool tryMoveElementsStartForward(VM&, unsigned count);
     bool tryMoveElementsStartBackward(VM&, unsigned count);
+
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL unsigned getArrayLengthWithThreads() const;
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL JSValue tryGetIndexQuicklyWithThreads(unsigned, ArrayProfile*) const;
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL bool trySetIndexQuicklyWithThreads(VM&, unsigned, JSValue, ArrayProfile*);
+    // The empty value if there is no such element. Nothing if it takes the lock to tell.
+    std::optional<JSValue> tryGetElementWithoutLock(unsigned) const;
+    JSValue tryGetIndexQuicklyImpl(unsigned, ArrayProfile*) const; // Defined in JSObjectInlines.h
+    bool trySetIndexQuicklyImpl(VM&, unsigned, JSValue, ArrayProfile*); // Defined in JSObjectInlines.h
     bool tryReallocateWithElementsStartOffset(VM&, unsigned vectorLength, unsigned numberOfFreeSlots);
 
     static Butterfly* createArrayStorageButterfly(VM&, JSObject* intendedOwner, Structure*, unsigned length, unsigned vectorLength, Butterfly* oldButterfly = nullptr);
@@ -914,15 +958,19 @@ public:
 
     DECLARE_EXPORT_INFO;
 
-    const Butterfly* butterfly() const LIFETIME_BOUND { return m_butterfly.get(); }
-    Butterfly* butterfly() LIFETIME_BOUND { return m_butterfly.get(); }
+    const Butterfly* butterfly() const LIFETIME_BOUND { return const_cast<JSObjectWithButterfly*>(this)->butterfly(); }
+    Butterfly* butterfly() LIFETIME_BOUND
+    {
+        CellLockValidation::willRead(this);
+        return m_butterfly.get();
+    }
     Butterfly* butterflyAfter(Dependency& dependency)
     {
         return dependency.consumeLoadAndFence(static_cast<Butterfly**>(butterflyAddress()));
     }
 
-    ConstPropertyStorage outOfLineStorage() const { return m_butterfly->propertyStorage(); }
-    PropertyStorage outOfLineStorage() { return m_butterfly->propertyStorage(); }
+    ConstPropertyStorage outOfLineStorage() const { return butterfly()->propertyStorage(); }
+    PropertyStorage outOfLineStorage() { return butterfly()->propertyStorage(); }
 
     void* butterflyAddress()
     {
@@ -1150,6 +1198,7 @@ inline JSObject* asObject(JSValue value)
 inline JSObject::JSObject(VM& vm, Structure* structure)
     : JSCell(vm, structure)
 {
+    CellLockValidation::didCreate(this);
 }
 
 // Normally, we never shrink the butterfly so if we know an offset is valid for some

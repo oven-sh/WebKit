@@ -23,6 +23,7 @@
 #include "Heap.h"
 
 #include "JSCJSValueInlines.h"
+#include "RetainedStrings.h"
 #include "VMGroup.h"
 
 #include "AOTRemovableFeature.h"
@@ -387,7 +388,7 @@ Heap::Heap(VM& vm, HeapType heapType)
     , fastMallocAllocator(makeUnique<FastMallocAlignedMemoryAllocator>())
     , primitiveGigacageAllocator(makeUnique<GigacageAlignedMemoryAllocator>(Gigacage::Primitive))
     , structureAllocator(makeUnique<StructureAlignedMemoryAllocator>())
-    , cagedAllocator(MarkedBlockCage::isEnabled() ? makeUnique<CagedAlignedMemoryAllocator>() : nullptr)
+    , cagedAllocator(MarkedBlockCage::isEnabled() ? makeUnique<CagedAlignedMemoryAllocator>(vm.isThreadVM() ? &vm.rootVM().heap.cage() : nullptr) : nullptr)
 
     // Subspaces
     , primitiveGigacageAuxiliarySpace("Primitive Gigacage Auxiliary"_s, *this, auxiliaryHeapCellType, primitiveGigacageAllocator.get()) // Hash:0x3e7cd762
@@ -2557,6 +2558,7 @@ void Heap::runCollectionEpilogueOfOwnThread()
     {
         SweepingScope sweepingScope(*this);
         sweepEagerlyInEpilogue();
+        vm().retainedStrings().releaseUnused();
     }
     if (m_lastCollectionScope)
         m_sweeper->startSweeping(*this);
@@ -3141,7 +3143,7 @@ bool Heap::tryCollectForExhaustedCage(GCDeferralContext* deferralContext, Aligne
     // A collection takes its own memory from malloc. Where malloc has none for storage, the caller throws.
     if (isOutsideCage(exhaustedAllocator))
         return false;
-    if (deferralContext || isDeferred()) {
+    if (deferralContext || isDeferred() || ThreadLocks::holdsAny()) {
         cage().didFindNoRoomWithoutCollecting();
         if (deferralContext)
             deferralContext->m_shouldGC = true;
@@ -3155,6 +3157,7 @@ bool Heap::tryCollectForExhaustedCage(GCDeferralContext* deferralContext, Aligne
 
 void Heap::collectForExhaustedCage()
 {
+    MarkedBlockCage::CollectingForRoomScope collectingForRoom { cage() };
 #if ENABLE(AOT)
     if (vm().hasCompiledCode())
         AOT::HeapHooks::willCollectForExhaustedCage(vm());
@@ -3251,7 +3254,7 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
     if (!Options::useGC()) [[unlikely]]
         return;
 
-    if (MarkedBlockCage::isRequired() && !deferralContext && !isDeferred() && cage().owesCollection()) [[unlikely]] {
+    if (MarkedBlockCage::isRequired() && !deferralContext && !isDeferred() && cage().owesCollection() && !ThreadLocks::holdsAny()) [[unlikely]] {
         cage().tryTakeBackOutOfMemoryError(vm());
         return;
     }
@@ -3443,6 +3446,10 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
 
                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::ConservativeScan);
                 visitor.append(conservativeRoots);
+                if (threadsEnabled()) [[unlikely]] {
+                    for (const JSString* string : m_stringsFoundOnStack)
+                        visitor.appendUnbarriered(RetainedStrings::formerSubstringBase(*this, string));
+                }
                 if (auto* verifierVisitor = m_collector->m_verifierSlotVisitor.get()) [[unlikely]] {
                     Locker locker { verifierLock };
                     SetRootMarkReasonScope rootScope(*verifierVisitor, RootMarkReason::ConservativeScan);

@@ -229,7 +229,16 @@ public:
     }
 
     template<IndexingType indexingShape>
-    JSString* tryJoin(JSGlobalObject* globalObject, const WriteBarrier<Unknown>* data, unsigned length)
+    ALWAYS_INLINE JSString* tryJoin(JSGlobalObject* globalObject, const WriteBarrier<Unknown>* data, unsigned length)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return tryJoinCopy<indexingShape>(globalObject, data, length);
+        return tryJoinUnchanging<indexingShape>(globalObject, data, length);
+    }
+
+    // Reads each element twice.
+    template<IndexingType indexingShape>
+    JSString* tryJoinUnchanging(JSGlobalObject* globalObject, const WriteBarrier<Unknown>* data, unsigned length)
     {
         static_assert(indexingShape == Int32Shape || indexingShape == ContiguousShape);
 
@@ -308,6 +317,8 @@ public:
 #endif
 
 private:
+    template<IndexingType indexingShape>
+    JSString* tryJoinCopy(JSGlobalObject*, const WriteBarrier<Unknown>*, unsigned);
     template<IndexingType indexingShape>
     JSString* joinImpl(JSGlobalObject*, const WriteBarrier<Unknown>*, unsigned);
 #if ENABLE(AOT)

@@ -1116,6 +1116,14 @@ SUPPRESS_ASAN inline void JSGlobalObject::initStaticGlobals(VM& vm)
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#if USE(BUN_JSC_ADDITIONS)
+static JSC_DECLARE_CUSTOM_GETTER(asyncContextOfCurrentThread);
+JSC_DEFINE_CUSTOM_GETTER(asyncContextOfCurrentThread, (JSGlobalObject* globalObject, EncodedJSValue, PropertyName))
+{
+    return JSValue::encode(globalObject->asyncContextData());
+}
+#endif
+
 void JSGlobalObject::init(VM& vm)
 {
     ASSERT(vm.traps().isDeferringTermination());
@@ -2298,9 +2306,11 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     m_internalFieldTupleStructure.set(vm, this, InternalFieldTuple::createStructure(vm, this));
 
     InternalFieldTuple* asyncContext = InternalFieldTuple::create(vm, internalFieldTupleStructure(), jsUndefined(), jsUndefined());
-    putDirectWithoutTransition(
-        vm, vm.propertyNames->builtinNames().asyncContextPrivateName(),
-        asyncContext, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
+    constexpr unsigned asyncContextAttributes = PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly;
+    if (threadsEnabled()) [[unlikely]]
+        putDirectCustomAccessor(vm, vm.propertyNames->builtinNames().asyncContextPrivateName(), CustomGetterSetter::create(vm, asyncContextOfCurrentThread, nullptr), asyncContextAttributes | PropertyAttribute::CustomValue);
+    else
+        putDirectWithoutTransition(vm, vm.propertyNames->builtinNames().asyncContextPrivateName(), asyncContext, asyncContextAttributes);
     m_asyncContextData.set(vm, this, asyncContext);
 #endif
 
@@ -2683,6 +2693,24 @@ NODELETE static inline JSObject* lastInPrototypeChain(JSObject* object)
 // Private namespace for helpers for JSGlobalObject::haveABadTime()
 namespace {
 
+// The other threads must be stopped.
+void forEachVMThatSharesObjects(VM& vm, const ScopedLambda<void(VM&)>& function)
+{
+    if (VMGroup* group = vm.group())
+        group->actAsEachVM(function);
+    else
+        function(vm);
+}
+
+template<typename Functor>
+void forEachLiveCellOfAllThreads(VM& vm, Functor& functor)
+{
+    forEachVMThatSharesObjects(vm, [&](VM& each) {
+        HeapIterationScope iterationScope(each.heap);
+        each.heap.objectSpace().forEachLiveCell(iterationScope, functor);
+    });
+}
+
 class GlobalObjectDependencyFinder : public MarkedBlock::VoidFunctor {
 public:
     GlobalObjectDependencyFinder() = default;
@@ -2949,6 +2977,15 @@ public:
         return !someStructureIsBelowInterceptor;
     }
 
+    bool findsNothingBelowInterceptorInAnyThread(VM& vm) const
+    {
+        bool result = true;
+        forEachVMThatSharesObjects(vm, [&](VM& each) {
+            result &= findsNothingBelowInterceptor(each);
+        });
+        return result;
+    }
+
 private:
     bool inheritsFromInterceptor(JSObject* object) const
     {
@@ -3084,6 +3121,13 @@ void JSGlobalObject::haveABadTime(VM& vm)
     if (isHavingABadTime())
         return;
 
+    if (VMGroup* group = vm.group(); group && !group->currentThreadHasStoppedOthers()) {
+        group->runWithOtherThreadsStopped(vm, [&] {
+            haveABadTime(vm);
+        });
+        return;
+    }
+
     DeferGC deferGC(vm);
 
     // Consider the following objects and prototype chains:
@@ -3146,10 +3190,7 @@ void JSGlobalObject::haveABadTime(VM& vm)
 
     Vector<JSObject*> foundObjects;
     ObjectsWithBrokenIndexingFinder<BadTimeFinderMode::SingleGlobal> finder(foundObjects, this);
-    {
-        HeapIterationScope iterationScope(vm.heap);
-        vm.heap.objectSpace().forEachLiveCell(iterationScope, finder); // Attempt step 2 above.
-    }
+    forEachLiveCellOfAllThreads(vm, finder); // Attempt step 2 above.
 
     if (finder.needsMultiGlobalsScan()) {
         foundObjects.clear();
@@ -3157,10 +3198,7 @@ void JSGlobalObject::haveABadTime(VM& vm)
         // Find all globals that will also have a bad time as a side effect of
         // this global having a bad time.
         GlobalObjectDependencyFinder dependencies;
-        {
-            HeapIterationScope iterationScope(vm.heap);
-            vm.heap.objectSpace().forEachLiveCell(iterationScope, dependencies);
-        }
+        forEachLiveCellOfAllThreads(vm, dependencies);
 
         HashSet<JSGlobalObject*> globalsHavingABadTime;
         Deque<JSGlobalObject*> globals;
@@ -3181,10 +3219,7 @@ void JSGlobalObject::haveABadTime(VM& vm)
         }
 
         ObjectsWithBrokenIndexingFinder<BadTimeFinderMode::MultipleGlobals> finder(foundObjects, globalsHavingABadTime);
-        {
-            HeapIterationScope iterationScope(vm.heap);
-            vm.heap.objectSpace().forEachLiveCell(iterationScope, finder); // Step 2 above.
-        }
+        forEachLiveCellOfAllThreads(vm, finder); // Step 2 above.
     }
 
     while (!foundObjects.isEmpty()) {
@@ -3211,6 +3246,13 @@ void JSGlobalObject::haveABadTime(VM& vm, JSObject* interceptor)
     if (isHavingABadTime())
         return;
 
+    if (VMGroup* group = vm.group(); group && !group->currentThreadHasStoppedOthers()) {
+        group->runWithOtherThreadsStopped(vm, [&] {
+            haveABadTime(vm, interceptor);
+        });
+        return;
+    }
+
     bool ordinaryArraysAreOutOfReach = interceptor != arrayPrototype() && interceptor != objectPrototype() && prototypesOfOrdinaryArraysAreLocked(this);
     if (!ordinaryArraysAreOutOfReach) {
         haveABadTime(vm);
@@ -3224,12 +3266,11 @@ void JSGlobalObject::haveABadTime(VM& vm, JSObject* interceptor)
     Vector<JSObject*> foundObjects;
     Vector<JSGlobalObject*> affectedRealms;
     ObjectsWithInterceptorInChainFinder finder(interceptor, foundObjects, affectedRealms);
-    if (m_prototypesThatCanChangeInterceptIndexedAccesses || finder.findsNothingBelowInterceptor(vm))
+    if (m_prototypesThatCanChangeInterceptIndexedAccesses || finder.findsNothingBelowInterceptorInAnyThread(vm))
         foundObjects.append(interceptor);
     else {
         m_prototypesThatCanChangeInterceptIndexedAccesses = true;
-        HeapIterationScope iterationScope(vm.heap);
-        vm.heap.objectSpace().forEachLiveCell(iterationScope, finder);
+        forEachLiveCellOfAllThreads(vm, finder);
     }
 
     for (JSGlobalObject* realm : affectedRealms)

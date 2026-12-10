@@ -177,6 +177,12 @@ void ArrayPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 
 // ------------------------------ Array Functions ----------------------------
 
+// With threads, a function that runs no JavaScript is one atomic step on an array. On another object each access is.
+static ALWAYS_INLINE JSCell* arrayToLock(JSValue value)
+{
+    return threadsEnabled() && isJSArray(value) ? value.asCell() : nullptr;
+}
+
 enum class RelativeNegativeIndex : bool {
     No,
     Yes,
@@ -313,6 +319,7 @@ static JSString* toLocaleString(JSGlobalObject* globalObject, JSValue value, JSV
 
 static bool hasNoElementFrom(JSObject* object, uint64_t index)
 {
+    SharedCellLocker threadLocker { arrayToLock(object) };
     if (!isJSArray(object) || !hasAnyArrayStorage(object->indexingType()))
         return false;
     ArrayStorage* storage = object->butterfly()->arrayStorage();
@@ -443,6 +450,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncToLocaleString, (JSGlobalObject* globalOb
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncJoin, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -583,6 +591,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncPop, (JSGlobalObject* globalObject, CallF
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncPush, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    CellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue thisValue = callFrame->thisValue().toThis(globalObject, ECMAMode::strict());
@@ -626,6 +635,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncReverse, (JSGlobalObject* globalObject, C
     if (!thisObject) [[unlikely]]
         return encodedJSValue();
 
+    CellLocker threadLocker { thisObject };
     uint64_t length = toLength(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
@@ -672,6 +682,9 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncReverse, (JSGlobalObject* globalObject, C
         return JSValue::encode(thisObject);
     }
     }
+
+    if (!arrayToLock(thisObject))
+        threadLocker.unlockEarly();
 
     uint64_t middle = length / 2;
     for (uint64_t lower = 0; lower < middle; lower++) {
@@ -726,6 +739,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncReverse, (JSGlobalObject* globalObject, C
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncShift, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    CellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -761,6 +775,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncShift, (JSGlobalObject* globalObject, Cal
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncSlice, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     // https://tc39.github.io/ecma262/#sec-array.prototype.slice
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -839,6 +854,7 @@ static constexpr unsigned radixBucketCount = 257;
 
 static ALWAYS_INLINE std::tuple<uint64_t, IndexingType, std::span<EncodedJSValue>> sortCompact(JSGlobalObject* globalObject, JSObject* thisObject, uint64_t length, SortJSValueVector& compactedRoot)
 {
+    SharedCellLocker threadLocker { arrayToLock(thisObject) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1040,6 +1056,7 @@ static ALWAYS_INLINE std::span<EncodedJSValue> sortStableSort(JSGlobalObject* gl
 
 static ALWAYS_INLINE void sortCommit(JSGlobalObject* globalObject, JSObject* thisObject, uint64_t length, IndexingType indexingType, std::span<const EncodedJSValue> sorted, uint64_t undefinedCount)
 {
+    CellLocker threadLocker { arrayToLock(thisObject) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1155,6 +1172,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncSort, (JSGlobalObject* globalObject, Call
     JSObject* thisObject = callFrame->thisValue().toThis(globalObject, ECMAMode::strict()).toObject(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
 
+    CellLocker threadLocker { comparatorValue.isUndefined() ? arrayToLock(thisObject) : nullptr };
     uint64_t length = toLength(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
@@ -1166,6 +1184,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncSort, (JSGlobalObject* globalObject, Call
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncSplice, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    CellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     // 15.4.4.12
 
     VM& vm = globalObject->vm();
@@ -1280,6 +1299,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncSplice, (JSGlobalObject* globalObject, Ca
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncUnShift, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    CellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     // 15.4.4.13
@@ -1375,7 +1395,7 @@ ALWAYS_INLINE JSValue fastIndexOf(JSGlobalObject* globalObject, VM& vm, JSArray*
             if (searchElement.isString()) {
                 JSString* searchString = asString(searchElement);
                 if (!searchString->isRope() && searchString->getValueImpl()->isAtom()) {
-                    RefPtr impl = searchString->getValueImpl();
+                    SUPPRESS_UNCOUNTED_LOCAL StringImpl* impl = searchString->getValueImpl();
                     for (; index < length; ++index) {
                         JSValue value = data[index].get();
                         if (!value || !value.isString())
@@ -1463,6 +1483,7 @@ ALWAYS_INLINE JSValue fastIndexOf(JSGlobalObject* globalObject, VM& vm, JSArray*
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncIndexOf, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1488,7 +1509,8 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncIndexOf, (JSGlobalObject* globalObject, C
             RETURN_IF_EXCEPTION(scope, { });
 
             JSValue result = jsNumber(-1);
-            bool mayContainSearch = (search.data->length() == 1 && search.data->at(0) <= maxSingleCharacterString) || vm.atomStringToJSStringMap.contains(search.data);
+            // The array can have been made by another thread, with the map of another VM.
+            bool mayContainSearch = threadsEnabled() || (search.data->length() == 1 && search.data->at(0) <= maxSingleCharacterString) || vm.atomStringToJSStringMap.contains(search.data);
             if (mayContainSearch) {
                 auto data = butterfly->contiguous().data();
                 for (unsigned i = index; i < length; ++i) {
@@ -1515,6 +1537,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncIndexOf, (JSGlobalObject* globalObject, C
             return JSValue::encode(result);
     }
 
+    threadLocker.unlockEarly();
     if (thisObject->type() == EmbedderArrayLikeType) {
         Ref arrayLike = uncheckedDowncast<JSEmbedderArrayLike>(*thisObject).embeddedArrayLike();
         int64_t fastResult = arrayLike->fastIndexOf(globalObject, searchElement, index, length);
@@ -1538,6 +1561,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncIndexOf, (JSGlobalObject* globalObject, C
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncLastIndexOf, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1586,6 +1610,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncLastIndexOf, (JSGlobalObject* globalObjec
             return JSValue::encode(result);
     }
 
+    threadLocker.unlockEarly();
     do {
         ASSERT(index < length);
         JSValue e = getProperty(globalObject, thisObject, index);
@@ -1677,7 +1702,8 @@ JSArray* tryConcatAppendArrayFastWithWatchpoints(JSGlobalObject* globalObject, V
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     ASSERT(!globalObject->isHavingABadTime());
-    ASSERT(firstArray->canFastCopy(secondArray));
+    // Another thread can give a prototype an element at any time.
+    ASSERT(threadsEnabled() ? !hasAnyArrayStorage(firstArray->indexingType()) && !hasAnyArrayStorage(secondArray->indexingType()) : firstArray->canFastCopy(secondArray));
 
     Butterfly* firstButterfly = firstArray->butterfly();
     Butterfly* secondButterfly = secondArray->butterfly();
@@ -1795,6 +1821,7 @@ static JSArray* tryConcatMultipleArraysFast(JSGlobalObject* globalObject, VM& vm
                 return nullptr;
             if (isJSArray(argumentObject)) [[likely]] {
                 JSArray* array = uncheckedDowncast<JSArray>(argumentObject);
+                SharedCellLocker threadLocker { array };
                 if (array->holesMustForwardToPrototype()) [[unlikely]]
                     return nullptr;
                 type = indexingTypeOfConcatenation(vm, type, array->indexingType());
@@ -1853,19 +1880,28 @@ static JSArray* tryConcatMultipleArraysFast(JSGlobalObject* globalObject, VM& vm
         }
         offset += sourceSize;
     };
+    // Only the first array has stayed locked since it was measured.
     copySource(firstArray);
     for (unsigned i = 0; i < argumentCount; ++i) {
         JSValue argumentValue = callFrame->uncheckedArgument(i);
         if (argumentValue.isObject() && isJSArray(asObject(argumentValue))) [[likely]] {
-            copySource(uncheckedDowncast<JSArray>(asObject(argumentValue)));
+            JSArray* array = asArray(argumentValue);
+            SharedCellLocker threadLocker { array };
+            if (threadsEnabled() && (indexingTypeOfConcatenation(vm, type, array->indexingType()) != type || array->length() > resultSize - offset)) [[unlikely]]
+                return nullptr;
+            copySource(array);
             continue;
         }
+        if (threadsEnabled() && offset == resultSize) [[unlikely]]
+            return nullptr;
         if (type == ArrayWithDouble)
             butterfly->contiguousDouble().data()[offset] = argumentValue.asNumber();
         else
             butterfly->contiguous().data()[offset].setWithoutWriteBarrier(argumentValue);
         ++offset;
     }
+    if (threadsEnabled() && offset != resultSize) [[unlikely]]
+        return nullptr;
     ASSERT(offset == resultSize);
 
     Butterfly::clearRange(type, butterfly, resultSize, vectorLength);
@@ -1891,6 +1927,10 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncConcat, (JSGlobalObject* globalObject, Ca
         }
     } else if (isJSArray(thisValue)) [[likely]] {
         auto* firstArray = uncheckedDowncast<JSArray>(thisValue);
+        // By address, so that a.concat(b) and b.concat(a) do not wait for each other.
+        JSCell* secondArray = arrayToLock(callFrame->uncheckedArgument(0));
+        SharedCellLocker lowerLocker { std::min<JSCell*>(firstArray, secondArray) };
+        SharedCellLocker upperLocker { std::max<JSCell*>(firstArray, secondArray) };
         if (!globalObject->isHavingABadTime() && arrayMissingIsConcatSpreadable(vm, firstArray) && arraySpeciesWatchpointIsValid(vm, firstArray) && !firstArray->mayInterceptIndexedAccesses()) [[likely]] {
             // This code assumes that neither array has set Symbol.isConcatSpreadable. If the first array
             // has indexed accessors then one of those accessors might change the value of Symbol.isConcatSpreadable
@@ -1950,6 +1990,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncConcat, (JSGlobalObject* globalObject, Ca
         if (isSpreadable) {
             ASSERT(currentElement.isObject());
             auto* object = asObject(currentElement);
+            SharedCellLocker threadLocker { arrayToLock(object) };
             uint64_t length = toLength(globalObject, object);
             RETURN_IF_EXCEPTION(scope, { });
 
@@ -2007,6 +2048,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncConcat, (JSGlobalObject* globalObject, Ca
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncFill, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    CellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -2048,6 +2090,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncFill, (JSGlobalObject* globalObject, Call
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncToReversed, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -2090,6 +2133,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncToReversed, (JSGlobalObject* globalObject
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncToSorted, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -2132,6 +2176,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncToSorted, (JSGlobalObject* globalObject, 
         }
     }
 
+    threadLocker.unlockEarly();
     scope.release();
     sortImpl(globalObject, result, length, comparatorValue);
 
@@ -2140,6 +2185,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncToSorted, (JSGlobalObject* globalObject, 
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncWith, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -2197,6 +2243,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncWith, (JSGlobalObject* globalObject, Call
 // FIXME: We can optimize `Array.prototype.includes` for atom string arrays too. https://bugs.webkit.org/show_bug.cgi?id=288695
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncIncludes, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -2231,6 +2278,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncIncludes, (JSGlobalObject* globalObject, 
             return JSValue::encode(jsBoolean(fastResult.value()));
     }
 
+    threadLocker.unlockEarly();
     for (; index < length; ++index) {
         auto currentElement = thisObject->getIndex(globalObject, index);
         RETURN_IF_EXCEPTION(scope, { });
@@ -2245,6 +2293,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncIncludes, (JSGlobalObject* globalObject, 
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncCopyWithin, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    CellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -2313,6 +2362,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncCopyWithin, (JSGlobalObject* globalObject
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncToSpliced, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -2411,6 +2461,7 @@ static uint64_t flatIntoArray(JSGlobalObject* globalObject, JSObject* target, JS
             if (depth == std::numeric_limits<uint64_t>::max()) [[unlikely]]
                 newDepth = depth;
             JSObject* elementObject = asObject(element);
+            SharedCellLocker threadLocker { arrayToLock(elementObject) };
             uint64_t elementLength = toLength(globalObject, elementObject);
             RETURN_IF_EXCEPTION(scope, { });
             targetIndex = flatIntoArray(globalObject, target, elementObject, elementLength, targetIndex, newDepth);
@@ -2431,6 +2482,7 @@ static uint64_t flatIntoArray(JSGlobalObject* globalObject, JSObject* target, JS
 
 JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncFlat, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 

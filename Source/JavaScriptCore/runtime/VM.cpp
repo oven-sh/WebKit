@@ -129,6 +129,7 @@
 #include "RegExpCache.h"
 #include "RegExpInlines.h"
 #include "ResourceExhaustion.h"
+#include "RetainedStrings.h"
 #include "SamplingProfiler.h"
 #include "ScopedArguments.h"
 #include "ShadowChicken.h"
@@ -354,6 +355,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, V
     , m_syncResumeCallCache(makeUniqueRef<MicrotaskCallCache>())
     , m_codeCache(makeUnique<CodeCache>())
     , m_intlCache(makeUnique<IntlCache>())
+    , m_retainedStrings(threadsEnabled() ? makeUnique<RetainedStrings>() : nullptr)
     , m_builtinExecutables(makeUnique<BuiltinExecutables>(*this))
     , m_defaultMicrotaskQueue(MicrotaskQueue::create(*this))
     , m_syncWaiter(adoptRef(*new Waiter(this)))
@@ -2542,6 +2544,8 @@ void VM::reconcileWeakReferencesAtGCEnd()
 {
     m_syncResumeCallCache->reconcileWeakReferencesAtGCEnd(*this);
     m_jsonCache->reconcileTransitionsAtGCEnd();
+    if (m_retainedStrings)
+        m_retainedStrings->removeDeadOwners(heap);
 }
 
 void VM::clearMicrotaskCallCaches()
@@ -2554,6 +2558,8 @@ void VM::visitAggregateImpl(Visitor& visitor)
 {
     if (m_group) {
         visitor.appendUnbarriered(m_groupMember->thread);
+        for (JSCell* target : m_groupMember->keptWeakRefTargets.ofJob(m_currentWeakRefVersion))
+            visitor.appendUnbarriered(target);
         if (auto* state = m_groupMember->realmState.get())
             state->visitAggregate(visitor);
         if (!isThreadVM()) {
