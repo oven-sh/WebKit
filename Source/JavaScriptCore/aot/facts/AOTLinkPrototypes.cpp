@@ -2347,6 +2347,10 @@ LinkFlow::PrototypeHelper LinkFlow::PrototypeHelperReader::read()
     }
     for (uint32_t place : m_constructionsLaid)
         m_helper.surrogates.append(functionNamedBy(m_summary.calls[place].subject));
+    for (uint32_t holder : m_parentsOfSurrogates.keys()) {
+        if (!m_helper.surrogates.contains(FunctionID(holder)))
+            return none;
+    }
     readResult();
     auto take = [&](const Operand& operand) {
         if (!operand.isOther() && !m_helper.parameters.contains(operand.parameter))
