@@ -7,6 +7,8 @@
 #include "ThreadScheduler.h"
 
 #include "AOTInstanceViews.h"
+#include "AOTModuleHost.h"
+#include "AddressSpaceBudget.h"
 #include "FunctionPrototype.h"
 #include "JSCInlines.h"
 #include "JSPromise.h"
@@ -146,6 +148,44 @@ ThreadScheduler::ThreadScheduler(VMGroup& group)
 
 ThreadScheduler::~ThreadScheduler() = default;
 
+namespace {
+
+// A VM cannot fail to be made. So under a limit on address space a compiled program asks for the room first.
+class RoomForVMOfThread {
+public:
+#if ENABLE(AOT)
+    bool tryReserve(VM& vm)
+    {
+        constexpr bool leavesRoomForEachStartingThread = true;
+        if (vm.hasCompiledCode())
+            m_pages = AOT::tryReservePagesForNewThread(leavesRoomForEachStartingThread);
+        return !m_pages.isRefused;
+    }
+
+    void release() const { AOT::releasePagesForNewThread(m_pages.pages); }
+    void adopt() const { AOT::adoptPagesForNewThread(m_pages.pages); }
+
+    static void didCreateVM(VM& vm, JSGlobalObject* realm)
+    {
+        if (!vm.hasCompiledCode() || !hasAddressSpaceLimit())
+            return;
+        // Asking for it maps this thread's view.
+        RELEASE_ASSERT(realm->aotInstance() || !realm->aotHomeInstance());
+        AOT::didStartThread(nullptr);
+    }
+
+private:
+    AOT::PagesForNewThread m_pages;
+#else
+    bool tryReserve(VM&) { return true; }
+    void release() const { }
+    void adopt() const { }
+    static void didCreateVM(VM&, JSGlobalObject*) { }
+#endif
+};
+
+} // anonymous namespace
+
 bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
 {
     if (!m_group.hasThreads()) {
@@ -161,20 +201,28 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
         if (m_idleRunners.isEmpty()) {
             if (m_runners.size() - m_numberOfRetiredRunners >= Options::maxJSThreads())
                 return false;
+            RoomForVMOfThread room;
+            if (!room.tryReserve(vm))
+                return false;
             auto runner = makeUnique<Runner>();
-            auto entry = [this, runner = runner.get()] {
+            auto entry = [this, room, runner = runner.get()] {
                 bool didRun = false;
                 m_client->runNativeThread([&] {
                     didRun = true;
+                    room.adopt();
                     run(*runner);
                 });
-                if (!didRun)
+                if (!didRun) {
+                    room.release();
                     didFailToRun(*runner);
+                }
             };
             size_t stackSize = roundUpToMultipleOf<64 * KB>(Options::maxPerThreadStackUsage() + 1 * MB);
             runner->nativeThread = Thread::tryCreate("JS Thread"_s, WTF::move(entry), ThreadType::JavaScript, Thread::defaultQOS, Thread::defaultSchedulingPolicy, StackAllocationSpecification::RequestSize(stackSize));
-            if (!runner->nativeThread)
+            if (!runner->nativeThread) {
+                room.release();
                 return false;
+            }
             m_idleRunners.append(runner.get());
             m_runners.append(WTF::move(runner));
         }
@@ -205,6 +253,7 @@ void ThreadScheduler::run(Runner& runner)
             DropLockForScope dropLock(locker);
             vm.groupMember()->realmState = makeUnique<ThreadRealmState>(globalObject);
             m_client->didCreateVM(vm, globalObject);
+            RoomForVMOfThread::didCreateVM(vm, globalObject);
         }
         runner.vm = &vm;
     }
