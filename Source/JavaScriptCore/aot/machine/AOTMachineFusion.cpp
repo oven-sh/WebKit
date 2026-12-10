@@ -1386,7 +1386,7 @@ static bool memoryUpdateFindsWordAsLoaded(const BackwardScan& scan, const Memory
 static NEVER_INLINE bool updateWordInMemory(BackwardScan& scan, ArenaVector<const Operation*>& storesBehindBranches, Operation* store)
 {
     MemoryUpdate update;
-    if (!parseMemoryUpdate(store, update))
+    if (!parseMemoryUpdate(store, update) || (scan.m_proc.loadsMayRace() && !update.load->has(OperationFlag::ReadsElementOfView)))
         return false;
 
     Operation* branch = nullptr;

@@ -137,6 +137,11 @@ void GuardEmitter::generateIsEnumeratorCurrent(const ValueContext& value)
 
 void ExpandedIterationEmitter::generateEnumeratorGetByVal(const ValueContext& value)
 {
+    if (value->isShared()) {
+        fail(value, InternalErrorKind::OpcodeWithoutCode);
+        define(value, undefined());
+        return;
+    }
     ForInEmitter& forIn = emitter<ForInEmitter>();
     Boxed boxedObject = in<Boxed>(value->objectOperand());
     Boxed key = in<Boxed>(value->propertyOperand());

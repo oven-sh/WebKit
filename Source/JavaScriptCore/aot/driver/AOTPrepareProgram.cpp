@@ -147,6 +147,7 @@ static bool planPreparedProgram(PreparedProgram& prepared, BuildContext& build)
             options.sharesGenerators = facts.sharing().ofKind(Typed::SharedKind::Generator) != Typed::Sharing::Confined;
             options.sharesArrays = facts.sharing().ofKind(Typed::SharedKind::Array) == Typed::Sharing::Shared;
             options.sharesCollections = facts.sharing().ofKind(Typed::SharedKind::Collection) == Typed::Sharing::Shared;
+            options.sharesObjects = facts.sharing().hasThreads();
             prepared.stubCatalog = makeUniqueWithoutFastMallocCheck<const StubCatalog>(options);
         },
         [&] {

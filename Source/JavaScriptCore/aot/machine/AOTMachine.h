@@ -1085,6 +1085,9 @@ public:
     bool checksAllocation() const { return m_traits.checksAllocation || m_orderWasMadeAgain; }
     void noteThatOrderWasMadeAgain() { m_orderWasMadeAgain = true; }
     void noteVectors() { m_holdsVectors = true; }
+    // Another thread may store to a word between two loads of it, so no load stands for another, and none is made twice.
+    void noteThatLoadsMayRace() { m_loadsMayRace = true; }
+    bool loadsMayRace() const { return m_loadsMayRace; }
     void noteLoopPoll(PatchOperation* poll)
     {
         poll->setIsLoopPoll(true);
@@ -1237,6 +1240,7 @@ private:
     const ProcedureTraits m_traits;
     bool m_orderWasMadeAgain { false };
     bool m_holdsVectors { false };
+    bool m_loadsMayRace { false };
     std::array<ListOfHeapsWithItsSet, 4> m_lastListsOfHeaps { };
     MachineCoreListsOfHeapsKept* m_listsOfHeapsKept { nullptr };
     unsigned m_numberOfListsOfHeapsKept { 0 };

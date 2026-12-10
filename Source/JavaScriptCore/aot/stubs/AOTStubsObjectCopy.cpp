@@ -173,6 +173,10 @@ static void generateFrontEndOfObjectCopy(StubAssembler& jit, ObjectIsCopiedBy co
         jit.neg32(shapeWord);
         jit.load32(Address(size, OBJECT_OFFSETOF(LayoutData, size)), size);
         jit.load64(Address(source), header);
+        if (jit.options().usesThreads) {
+            jit.move(TrustedImm64(~(static_cast<int64_t>(ThreadLocks::heldBit | ThreadLocks::sharedBit) << 8 * ThreadLocks::offsetOfWordInCell)), word);
+            jit.and64(word, header);
+        }
         jit.lshift64(TrustedImm32(8), header);
         jit.urshift64(TrustedImm32(8), header);
         jit.move(TrustedImm64(static_cast<int64_t>(static_cast<uint64_t>(CellState::DefinitelyWhite) << 56)), word);
