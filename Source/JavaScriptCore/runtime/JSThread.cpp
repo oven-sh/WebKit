@@ -10,6 +10,7 @@
 #include "FunctionPrototype.h"
 #include "JSCInlines.h"
 #include "JSCellButterfly.h"
+#include "JSNativeStdFunction.h"
 #include "JSPromise.h"
 #include "JSWeakMapInlines.h"
 #include "TopExceptionScope.h"
@@ -27,6 +28,38 @@ bool checkThreadMayBlock(JSGlobalObject* globalObject, ASCIILiteral functionName
         return true;
     throwTypeError(globalObject, scope, makeString(functionName, " cannot block the current thread"_s));
     return false;
+}
+
+void resolveOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promise, JSValue value, JSCell* cell, Function<void()>&& didSettle)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSPromise* source = JSPromise::create(vm, globalObject->promiseStructure());
+    source->markAsHandled();
+    source->resolve(globalObject, vm, value);
+
+    auto settle = [source](JSGlobalObject* globalObject, JSPromise* promise) {
+        VM& vm = globalObject->vm();
+        if (source->status() == JSPromise::Status::Fulfilled)
+            promise->fulfill(vm, source->result());
+        else
+            promise->reject(vm, source->result());
+    };
+    if (scope.exception() || source->status() != JSPromise::Status::Pending) {
+        if (didSettle)
+            didSettle();
+        RETURN_IF_EXCEPTION(scope, void());
+        RELEASE_AND_RETURN(scope, settle(globalObject, promise));
+    }
+
+    Ref waiter = ThreadWaiter::createAsync(vm, promise, { source }, WTF::move(settle));
+    auto* reaction = JSNativeStdFunction::create(vm, globalObject, 0, emptyString(), [waiter = WTF::move(waiter), didSettle = WTF::move(didSettle)](JSGlobalObject*, CallFrame*) {
+        if (didSettle)
+            didSettle();
+        waiter->wake();
+        return encodedJSUndefined();
+    }, cell);
+    RELEASE_AND_RETURN(scope, source->performPromiseThen(vm, globalObject, reaction, reaction, JSPromise::create(vm, globalObject->promiseStructure())));
 }
 
 JSThread::JSThread(VM& vm, Structure* structure, uint64_t id)
@@ -127,10 +160,10 @@ void JSThread::callFunction(VM& vm)
 
 void JSThread::didFinish(bool wasTerminated)
 {
-    m_wasTerminated = wasTerminated;
+    m_wasTerminated = wasTerminated || !m_result;
     m_locals.clear();
     Locker locker { m_lock };
-    m_isFinished = true;
+    m_isFinished.store(true);
     m_joiners.wake();
 }
 
@@ -143,38 +176,51 @@ JSValue JSThread::outcome(JSGlobalObject* globalObject)
     return { };
 }
 
+// A join that could never end is an error.
+static JSObject* errorOfJoining(JSGlobalObject* globalObject, JSThread* thread)
+{
+    if (thread == globalObject->vm().groupMember()->thread)
+        return createError(globalObject, "A thread cannot join itself"_s);
+    if (!thread->id())
+        return createError(globalObject, "The main thread cannot be joined"_s);
+    return nullptr;
+}
+
 JSValue JSThread::join(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    if (this == vm.groupMember()->thread || !m_id) {
-        throwException(globalObject, scope, createError(globalObject, this == vm.groupMember()->thread ? "A thread cannot join itself"_s : "The main thread cannot be joined"_s));
+    if (JSObject* error = errorOfJoining(globalObject, this)) {
+        throwException(globalObject, scope, error);
         return { };
     }
 
-    RefPtr<ThreadWaiter> waiter;
-    {
-        Locker locker { m_lock };
-        if (!m_isFinished) {
-            waiter = ThreadWaiter::createSync(vm);
-            m_joiners.append(*waiter);
-        }
-    }
-    if (waiter) {
+    if (!m_isFinished.load()) {
         checkThreadMayBlock(globalObject, "Thread.prototype.join"_s);
         RETURN_IF_EXCEPTION(scope, { });
+        Ref waiter = ThreadWaiter::createSync(vm);
+        addJoiner(waiter.copyRef());
         waiter->sleep();
         RETURN_IF_EXCEPTION(scope, { });
     }
     RELEASE_AND_RETURN(scope, outcome(globalObject));
 }
 
+void JSThread::addJoiner(Ref<ThreadWaiter>&& waiter)
+{
+    Locker locker { m_lock };
+    if (m_isFinished.load())
+        waiter->wake();
+    else
+        m_joiners.append(WTF::move(waiter));
+}
+
 JSPromise* JSThread::asyncJoin(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
     JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
-    if (this == vm.groupMember()->thread || !m_id) {
-        promise->reject(vm, createError(globalObject, this == vm.groupMember()->thread ? "A thread cannot join itself"_s : "The main thread cannot be joined"_s));
+    if (JSObject* error = errorOfJoining(globalObject, this)) {
+        promise->reject(vm, error);
         return promise;
     }
 
@@ -185,13 +231,9 @@ JSPromise* JSThread::asyncJoin(JSGlobalObject* globalObject)
         else if (m_didThrow)
             promise->reject(vm, m_result.get());
         else
-            promise->resolve(globalObject, vm, m_result.get());
+            resolveOnCurrentThread(globalObject, promise, m_result.get(), this);
     });
-    Locker locker { m_lock };
-    if (m_isFinished)
-        waiter->wake();
-    else
-        m_joiners.append(WTF::move(waiter));
+    addJoiner(WTF::move(waiter));
     return promise;
 }
 
