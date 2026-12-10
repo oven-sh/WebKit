@@ -2392,7 +2392,7 @@ NativeExecutable* VM::proxyRevokeExecutableSlow()
 }
 
 // A thread may never leave JavaScript, and any of them can have filled the cache of a Date in any heap.
-static void clearThreadsForTimeZoneChange(VM& vm)
+[[maybe_unused]] static void clearThreadsForTimeZoneChange(VM& vm)
 {
     vm.group()->runWithOtherThreadsStopped(vm, [&] {
         vm.group()->actAsEachVM([](VM& each) {
@@ -2428,10 +2428,15 @@ void VM::executeEntryScopeServicesOnEntry()
         clearEntryScopeService(EntryScopeService::FirePrimitiveGigacageEnabled);
     }
 
-    if (m_group && m_group->hasThreads() && rootVM().hasTimeZoneChange()) [[unlikely]]
+    bool hasTimeZoneChange = dateCache.hasTimeZoneChange();
+#if USE(TIME_ZONE_CHANGE_NOTIFICATIONS)
+    // The VM of a new thread has one even if the time zone is the same.
+    if (hasTimeZoneChange && m_group && m_group->hasThreads() && rootVM().hasTimeZoneChange()) [[unlikely]] {
         clearThreadsForTimeZoneChange(*this);
-
-    if (dateCache.hasTimeZoneChange()) [[unlikely]] {
+        hasTimeZoneChange = false;
+    }
+#endif
+    if (hasTimeZoneChange) [[unlikely]] {
         intlCache().clearForTimeZoneChange();
         dateCache.clearForTimeZoneChange();
         if (dateCache.takeMayHaveCachedLocalGregorianDateTime()) {

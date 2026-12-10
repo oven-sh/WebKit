@@ -37,6 +37,7 @@ void ThreadRealmState::reset(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
     regExpGlobalData.cachedResult().record(vm, globalObject, nullptr, jsEmptyString(vm), MatchResult(0, 0), false);
+    regExpGlobalData.setMultiline(false);
 #if USE(BUN_JSC_ADDITIONS)
     asyncContextData->putInternalField(vm, 0, jsUndefined());
     asyncContextData->putInternalField(vm, 1, jsUndefined());
