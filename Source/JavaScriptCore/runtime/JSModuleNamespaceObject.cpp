@@ -160,7 +160,8 @@ static JSValue getValue(JSModuleEnvironment* environment, PropertyName localName
 {
     SymbolTable* symbolTable = environment->symbolTable();
     {
-        ConcurrentJSLocker locker(symbolTable->m_lock);
+        SharedStateReadLocker threadLocker { symbolTable->m_lock.forThreads() };
+        ConcurrentJSLocker locker(threadsEnabled() && !symbolTable->hasCachedEntriesPending() ? nullptr : &symbolTable->m_lock);
         auto iter = symbolTable->find(locker, localName.uid());
         ASSERT(iter != symbolTable->end(locker));
         SymbolTableEntry& entry = iter->value;

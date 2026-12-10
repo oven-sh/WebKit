@@ -68,8 +68,8 @@ ModuleProgramExecutable::ModuleProgramExecutable(JSGlobalObject* globalObject, c
 
 NEVER_INLINE UnlinkedModuleProgramCodeBlock* ModuleProgramExecutable::getUnlinkedCodeBlock(JSGlobalObject* globalObject)
 {
-    EngineLocker codeLocker { EngineLock::Code };
     JSC_REMOVABLE_DEFINITION(Interpreter, &ModuleProgramExecutable::getUnlinkedCodeBlock);
+    EngineLocker codeLocker { EngineLock::Code };
     VM& vm = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 
