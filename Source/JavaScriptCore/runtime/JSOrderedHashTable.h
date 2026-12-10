@@ -95,6 +95,8 @@ public:
 
     // Empty if the key is not there. Otherwise, in a map, its value.
     JS_EXPORT_PRIVATE JSValue findWithThreads(JSGlobalObject*, JSValue key);
+    JS_EXPORT_PRIVATE void addWithThreads(JSGlobalObject*, JSValue key, JSValue value);
+    JS_EXPORT_PRIVATE bool removeWithThreads(JSGlobalObject*, JSValue key);
 
     ALWAYS_INLINE bool has(JSGlobalObject* globalObject, JSValue key)
     {
@@ -113,7 +115,12 @@ public:
 
     ALWAYS_INLINE void add(JSGlobalObject* globalObject, JSValue key, JSValue value = { })
     {
-        CellLocker threadLocker { this };
+        if (threadsEnabled()) [[unlikely]]
+            return addWithThreads(globalObject, key, value);
+        addWithoutLocking(globalObject, key, value);
+    }
+    ALWAYS_INLINE void addWithoutLocking(JSGlobalObject* globalObject, JSValue key, JSValue value)
+    {
         VM& vm = getVM(globalObject);
         auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -136,6 +143,7 @@ public:
     }
     ALWAYS_INLINE void addNormalized(JSGlobalObject* globalObject, JSValue key, JSValue value, uint32_t hash)
     {
+        RELEASE_ASSERT(!threadsEnabled());
         VM& vm = getVM(globalObject);
         auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -147,7 +155,12 @@ public:
 
     ALWAYS_INLINE bool remove(JSGlobalObject* globalObject, JSValue key)
     {
-        CellLocker threadLocker { this };
+        if (threadsEnabled()) [[unlikely]]
+            return removeWithThreads(globalObject, key);
+        return removeWithoutLocking(globalObject, key);
+    }
+    ALWAYS_INLINE bool removeWithoutLocking(JSGlobalObject* globalObject, JSValue key)
+    {
         if (m_storage) {
 #if ENABLE(AOT)
             if (Helper::isCompact(*m_storage.get())) [[unlikely]]
@@ -159,6 +172,7 @@ public:
     }
     ALWAYS_INLINE bool removeNormalized(JSGlobalObject* globalObject, JSValue key, uint32_t hash)
     {
+        RELEASE_ASSERT(!threadsEnabled());
         if (m_storage)
             return Helper::removeNormalized(globalObject, this, storageRef(), key, hash);
         return false;
