@@ -67,6 +67,10 @@ DEFINE_VISIT_CHILDREN(JSRegExpStringIterator);
 // https://tc39.es/ecma262/#sec-%regexpstringiteratorprototype%.next
 JSValue JSRegExpStringIterator::nextImpl(JSGlobalObject* globalObject)
 {
+    CellLocker threadLocker { this };
+    if (threadsEnabled() && isDone()) [[unlikely]]
+        return jsNull();
+
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 

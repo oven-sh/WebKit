@@ -312,6 +312,7 @@ public:
     JS_EXPORT_PRIVATE static Structure* attributeChangeTransitionToExistingStructure(Structure*, PropertyName, unsigned attributes, PropertyOffset&);
     JS_EXPORT_PRIVATE static Structure* toCacheableDictionaryTransition(VM&, Structure*, DeferredStructureTransitionWatchpointFire* = nullptr);
     static Structure* toUncacheableDictionaryTransition(VM&, Structure*, DeferredStructureTransitionWatchpointFire* = nullptr);
+    static Structure* restrictToThreadTransition(VM&, Structure*, const ClassInfo*, const TypeInfo&, DeferredStructureTransitionWatchpointFire*);
     JS_EXPORT_PRIVATE static Structure* sealTransition(VM&, Structure*, DeferredStructureTransitionWatchpointFire* = nullptr);
     JS_EXPORT_PRIVATE static Structure* freezeTransition(VM&, Structure*, DeferredStructureTransitionWatchpointFire* = nullptr);
     JS_EXPORT_PRIVATE static Structure* makePropertiesImmutableTransition(VM&, Structure*, DeferredStructureTransitionWatchpointFire* = nullptr);
@@ -699,6 +700,8 @@ public:
 
     PropertyOffset get(VM&, PropertyName);
     PropertyOffset get(VM&, PropertyName, unsigned& attributes);
+    // Quicker than get() with threads. The caller holds the lock of an object that has this structure.
+    PropertyOffset getForLockedObject(VM&, PropertyName, unsigned& attributes);
     PropertyOffset getWithoutReadingName(VM&, UniquedStringImpl*, unsigned hash, unsigned& attributes);
     JS_EXPORT_PRIVATE std::optional<PropertyOffset> getWithoutMaterializing(UniquedStringImpl*, unsigned& attributes) const;
 
@@ -1148,6 +1151,17 @@ private:
     PropertyTable* copyPropertyTableForPinning(VM&);
 
     void setPreviousID(VM&, Structure*);
+
+    // The table of any other structure stays as it is once an object that other threads can reach has the structure.
+    bool tableMayChangeConcurrently() const
+    {
+        if (!threadsEnabled()) [[likely]]
+            return false;
+        bool result = isDictionary();
+        subscriptionFence();
+        return result;
+    }
+    JS_EXPORT_PRIVATE std::tuple<PropertyOffset, unsigned> getFromDictionaryWithLock(UniquedStringImpl*) const;
 
     void clearPreviousID()
     {

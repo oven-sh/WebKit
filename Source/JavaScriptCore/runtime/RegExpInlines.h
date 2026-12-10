@@ -110,8 +110,12 @@ ALWAYS_INLINE uint8_t RegExp::currentUseEpoch(VM& vm)
 template<Yarr::MatchFrom matchFrom>
 ALWAYS_INLINE void RegExp::noteUse(VM& vm)
 {
-    if constexpr (matchFrom == Yarr::MatchFrom::VMThread)
-        m_lastUseEpoch = currentUseEpoch(vm);
+    if constexpr (matchFrom == Yarr::MatchFrom::VMThread) {
+        ASSERT(isOfCurrentThread());
+        // Other threads read the cell on the way to their copies.
+        if (uint8_t epoch = currentUseEpoch(vm); m_lastUseEpoch != epoch) [[unlikely]]
+            m_lastUseEpoch = epoch;
+    }
 }
 
 ALWAYS_INLINE void RegExp::compileIfNecessary(VM& vm, Yarr::CharSize charSize, std::optional<StringView> sampleString)

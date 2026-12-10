@@ -20,24 +20,28 @@ class JSCell;
 
 // The locks that one thread holds on cells and on the engine's shared state. Used with useJSThreads only.
 // docs/Threads.md has the rules. A lock is two bits of a byte, whose other bits only the holder changes.
-class alignas(64) ThreadLocks {
-    WTF_MAKE_NONCOPYABLE(ThreadLocks);
+class ThreadLocks {
 public:
+    ThreadLocks() = delete;
+
     using Word = std::atomic<uint8_t>;
     static constexpr uint8_t heldBit = 0x40;
-    // Shared holders may have named the word in their m_sharedWords instead of setting heldBit.
+    // Shared holders may have put the address of the word into a slot of their own instead of setting heldBit.
+    // It stays set until the next exclusive holder has seen all of them leave.
     static constexpr uint8_t sharedBit = 0x80;
 
     static constexpr ptrdiff_t offsetOfWordInCell = 4;
     static Word& wordOf(const JSCell* cell) { return *std::bit_cast<Word*>(std::bit_cast<uintptr_t>(cell) + offsetOfWordInCell); }
 
-    // In a cycle of waiting threads, the one with the lowest of these borrows the lock that it waits for.
     enum class Kind : uint8_t {
         SharedCell,
         // JSCell::cellLock(). The collector takes it on cells that no other thread can reach, whose header changes without it.
         CellForCollector,
         Cell,
+        // Of one table or other piece of state.
         Engine,
+        // An EngineLock.
+        Group,
     };
 
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static void lock(Word&, Kind);
@@ -53,49 +57,12 @@ public:
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static unsigned suspend();
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static void resume(unsigned);
 
-private:
-    ThreadLocks() = default;
+    // True if a thread that is stuck has lent this one its lock, and counts on the cell staying as it is.
+    JS_EXPORT_PRIVATE static bool isBorrowedForReading(Word&);
 
-    enum class Hold : uint8_t { None, Bit, Slot, Borrowed };
-    struct Entry {
-        Word* word;
-        Kind kind;
-        Hold hold;
-    };
-    struct Loan {
-        ThreadLocks* lender;
-        Word* word;
-        unsigned entryIndex;
-    };
-    enum class Awaited : uint8_t { Holder, SharedHolders };
-
-    static ThreadLocks& current();
-    static ThreadLocks& createForCurrentThread();
-
-    std::span<const Entry> activeEntries() const { return m_entries.subspan(m_firstActiveEntry); }
-    bool excludesOthersFrom(Word&) const;
-    bool hasSlotFor(Word&) const;
-    bool tryTakeSlot(Word&);
-    void acquireSlow(Entry&);
-    void release(Entry&);
-    void repayLoans(Entry&);
-    template<typename Attempt> bool waitOrBorrow(Entry&, Awaited, const Attempt&);
-    bool tryBorrow(Entry&);
-    bool isBlockedBy(const ThreadLocks&) const;
-
-    Vector<Entry, 16> m_entries;
-    unsigned m_firstActiveEntry { 0 };
-    unsigned m_sharedAcquisitionsSinceSample { 0 };
-
-    // While m_awaitedWord is set, other threads read these and the entries, under the lock of waiters.
-    Word* m_awaitedWord { nullptr };
-    Awaited m_awaited { Awaited::Holder };
-    unsigned m_numberOfBorrowers { 0 };
-    Vector<Loan> m_loans;
-
-    alignas(64) std::array<std::atomic<Word*>, 6> m_sharedWords { };
-    ThreadLocks* m_next { nullptr };
-    std::atomic<bool> m_isInUse { true };
+    // The calling thread's slot for the shared holds of machine code, which do not nest.
+    using Slot = std::atomic<Word*>;
+    JS_EXPORT_PRIVATE static Slot* slotOfMachineCode();
 };
 
 class ThreadLocker {
@@ -115,7 +82,8 @@ protected:
     ThreadLocks::Word* m_word { nullptr };
 };
 
-// No other thread changes the cell, except while this one runs JavaScript or blocks. The cell may be null.
+// No other thread changes the cell, except while this one runs JavaScript, blocks, or waits in the constructor of another
+// CellLocker. So lock what is written before what is read. The cell may be null.
 class CellLocker : public ThreadLocker {
 public:
     ALWAYS_INLINE explicit CellLocker(const JSCell* cell)
@@ -129,6 +97,7 @@ public:
 
 // Like CellLocker, for code that changes nothing. Several threads can hold it at once. One change is made under it:
 // an element or a hole of an array is overwritten with a value that fits the array's shape. So read each element once.
+// A CellLocker of the same cell inside it can let other threads change the cell before it has the lock.
 class SharedCellLocker : public ThreadLocker {
 public:
     ALWAYS_INLINE explicit SharedCellLocker(const JSCell* cell)

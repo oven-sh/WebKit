@@ -76,6 +76,8 @@ inline Structure* StructureCache::createEmptyStructure(JSGlobalObject* globalObj
     }
     if (shouldCacheStructure == ShouldCacheStructure::Yes) {
         Locker locker { m_lock };
+        if (Structure* existing = threadsEnabled() ? m_structures.get(key) : nullptr) [[unlikely]]
+            return existing;
         m_structures.set(key, structure);
     }
     return structure;

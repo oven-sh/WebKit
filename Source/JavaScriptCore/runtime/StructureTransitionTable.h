@@ -27,6 +27,7 @@
 
 #include "CollectionScope.h"
 #include "IndexingType.h"
+#include "ThreadLocks.h"
 #include "WeakGCMap.h"
 #include <wtf/HashFunctions.h>
 #include <wtf/text/UniquedStringImpl.h>
@@ -306,6 +307,8 @@ public:
     inline ~StructureTransitionTable(); // Defined in StructureInlines.h.
 
     void add(VM&, JSCell* owner, Structure*);
+    // Returns the equal transition that another thread has added since the caller found none, if there is one.
+    [[nodiscard]] Structure* addUnlessPresent(VM&, JSCell* owner, Structure*);
     void addAlias(VM&, JSCell* owner, PointerKey, unsigned attributes, TransitionKind, Structure*);
     bool contains(PointerKey, unsigned attributes, TransitionKind) const;
     Structure* get(PointerKey, unsigned attributes, TransitionKind) const;
@@ -333,6 +336,7 @@ private:
     {
         ASSERT(isUsingSingleSlot());
         // This implicitly clears the flag that indicates we're using a single transition
+        publicationFence();
         m_data = std::bit_cast<intptr_t>(map);
         ASSERT(!isUsingSingleSlot());
     }

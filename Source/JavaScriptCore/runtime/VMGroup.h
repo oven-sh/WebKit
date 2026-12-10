@@ -40,6 +40,9 @@ public:
     // Null in the root VM.
     std::unique_ptr<ThreadRealmState> realmState;
 
+    // Set for good by ThreadScheduler::terminateThreads().
+    std::atomic<bool> isTerminated { false };
+
     // What the thread sleeps on in a ThreadWaiter.
     Lock parkingLock;
     Condition parkingCondition;
