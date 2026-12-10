@@ -18,8 +18,7 @@ public:
 
     // What these tests find out would not last. The code behind their other outcome needs nothing from them.
     static constexpr OpcodeSet testsThatFail {
-        Opcode::HasArrayStorage, Opcode::IsElementPresent, Opcode::HasContiguousIndex, Opcode::TryPutByValDirect, Opcode::TryPutIndex,
-        Opcode::TryCopyFilledElements, Opcode::TryPutElements, Opcode::TryFillNewArray, Opcode::SortNumbers, Opcode::SortByKeys,
+        Opcode::HasArrayStorage, Opcode::TryPutByValDirect, Opcode::TryPutIndex, Opcode::TryCopyFilledElements, Opcode::TryPutElements, Opcode::SortNumbers, Opcode::SortByKeys,
     };
     static constexpr OpcodeSet countsThatAreZero {
         Opcode::ArrayStorageKind, Opcode::GetObjectStorageLength, Opcode::CopyElements, Opcode::CopyElementsDown, Opcode::CountCopyableElements, Opcode::FillElements,
@@ -27,24 +26,30 @@ public:
     static constexpr OpcodeSet hints { Opcode::PrefetchElements, Opcode::ReserveArrayCapacity, Opcode::ReserveTableCapacity, Opcode::ConvertToDoubleStorage };
     static constexpr OpcodeSet opcodes = testsThatFail | countsThatAreZero | hints | OpcodeSet {
         Opcode::GetArrayLength, Opcode::SetArrayLength, Opcode::GetArrayElement, Opcode::PutArrayElement, Opcode::HasArrayElement,
-        Opcode::IsElementInStorage, Opcode::GetElementInStorageOrAbsent, Opcode::GetDoubleIndex,
+        Opcode::IsElementInStorage, Opcode::GetElementInStorageOrAbsent, Opcode::HasContiguousIndex, Opcode::GetContiguousIndex, Opcode::GetDoubleIndex,
         Opcode::AppendElement, Opcode::AppendElements, Opcode::AppendMembers, Opcode::AppendValuesOfMap, Opcode::AppendIterable, Opcode::DestructureIterable,
         Opcode::CollectionTable, Opcode::MapNext, Opcode::SetNext, Opcode::NextSetElement,
     };
 
     void generate(const ValueContext&);
+    // False if the ordinary code of the built-in leaves the storage to an operation, or has nothing to do with any.
+    bool tryGenerate(const InlineCall&);
 
     // The list itself, or a copy if it could change while a stub spreads it.
     CellPointer listToSpread(const ValueContext&, ValueID list);
 
 private:
     Boxed positionOf(const ValueContext&);
-    Boxed storedValueOf(const ValueContext&);
+    Boxed storedValue(const OperationContext&, ValueID);
     Boxed findElement(const ValueContext&, ValueID base);
     Boxed resultInBuffer(Pointer buffer, unsigned index);
+    void defineAnswer(const ValueContext&, Condition);
+    void defineElement(const ValueContext&, Boxed);
     void generateRead(const ValueContext&);
     void generateStep(const ValueContext&);
     void generateDestructuring(const ValueContext&);
+    void generatePush(const InlineCall&);
+    void leaveToFunction(const InlineCall&);
 };
 
 } } } // namespace JSC::AOT::Typed

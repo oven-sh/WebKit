@@ -2130,7 +2130,6 @@ static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES
         asString(JSValue::decode(lookupKey))->value(globalObject);
         OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     }
-    SharedCellLocker locker { collection };
     CompactTable* table = CompactTable::tableOf(asObject(collection));
     std::optional<uint32_t> found;
     bool stubComparesCellOfKey = JSValue::decode(lookupKey).isString() && !asString(JSValue::decode(lookupKey))->isRope();

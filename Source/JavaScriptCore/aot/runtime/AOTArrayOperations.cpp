@@ -829,12 +829,6 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTCopyElementsDown, size_t, (Instanc
     return copied;
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTLengthOfSharedArray, size_t, (Instance* instance, JSCell* cell))
-{
-    AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTLengthOfSharedArray);
-    OPERATION_RETURN(scope, cellArgument<JSArray>(cell, Entry::operationAOTLengthOfSharedArray)->length());
-}
-
 JSC_DEFINE_JIT_OPERATION(operationAOTSetArrayLength, void, (Instance* instance, JSCell* cell, uint32_t length))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTSetArrayLength);

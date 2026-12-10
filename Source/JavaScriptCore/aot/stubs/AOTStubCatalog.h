@@ -64,6 +64,8 @@ struct StubSummary {
     StubSignature signature;
     RegisterSet clobbered;
     RegisterSet clobberedInline;
+    // It, or a stub that it goes on in, counts on no other thread changing an operand.
+    bool needsUnsharedOperand { false };
 };
 
 class StubCatalog {

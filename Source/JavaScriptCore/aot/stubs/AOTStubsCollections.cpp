@@ -569,10 +569,10 @@ void generateMethodOfSharedTable(StubAssembler& jit)
     case TableMethod::MapDelete:
         return call(Entry::operationAOTMapDelete);
     case TableMethod::MapGet:
-        return call(Entry::operationAOTMapGet);
+        return call(Entry::operationAOTSharedMapGet);
     case TableMethod::MapHas:
     case TableMethod::SetHas:
-        return call(Entry::operationAOTMapHas);
+        return call(Entry::operationAOTSharedMapHas);
     case TableMethod::MapSet:
         return call(Entry::operationAOTMapSet, jit.operand(2));
     case TableMethod::SetAdd:
@@ -582,6 +582,7 @@ void generateMethodOfSharedTable(StubAssembler& jit)
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
+
 StubSignature signatureOfNewMap(StubKey) { return StubSignature::withGPRResult({ }); }
 StubSignature signatureOfNewSet(StubKey) { return StubSignature::withGPRResult({ }); }
 StubSignature signatureOfNewWeakMap(StubKey) { return StubSignature::withGPRResult({ }); }

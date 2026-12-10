@@ -15,6 +15,7 @@
 #include "AOTStubFrontEnds.h"
 #include "AOTStubRecording.h"
 #include "AOTStubsOperations.h"
+#include "AOTStubsSharedArrays.h"
 #include "AOTVector.h"
 #include <algorithm>
 #include <span>
@@ -83,6 +84,7 @@ struct StubCatalog::Node {
     RegisterSet clobberedInline;
     Typed::Effects effects;
     bool leavesStubs;
+    bool needsUnsharedOperand { false };
     Vector<std::pair<StubKey, Answer>, 2> answers;
 };
 
@@ -126,6 +128,10 @@ bool StubCatalog::Node::mergeReference(const StubReference& reference, const Nod
 
     if (neverReturns(reference.target))
         return changed;
+    if (target.needsUnsharedOperand && !needsUnsharedOperand) {
+        needsUnsharedOperand = true;
+        changed = true;
+    }
 
     RegisterSet restored;
     switch (reference.kind) {
@@ -172,7 +178,7 @@ void StubCatalog::Node::closeOverReferences(std::span<Node* const> nodes, const 
 
 StubCatalog::Answer StubCatalog::Node::createAnswer(StubKey key) const
 {
-    Answer answer { { signatureOf(key), clobbered, clobberedInline }, effects, leavesStubs };
+    Answer answer { { signatureOf(key), clobbered, clobberedInline, needsUnsharedOperand }, effects, leavesStubs };
     addClobbersOfEveryStubCall(answer.summary.clobbered, answer.summary.signature);
     addClobbersOfEveryStubCall(answer.summary.clobberedInline, answer.summary.signature);
     return answer;
@@ -342,6 +348,7 @@ NEVER_INLINE void StubCatalog::generateAndClose(unsigned first) const
         if (m_nodes[index])
             continue;
         m_nodes[index] = makeUniqueWithoutFastMallocCheck<Node>(jit.generate(m_bodies[index]));
+        m_nodes[index]->needsUnsharedOperand = needsUnsharedOperand(m_bodies[index], m_options);
         added.append(index);
         addedNodes.append(m_nodes[index].get());
         for (const StubReference& reference : m_nodes[index]->recording.references)

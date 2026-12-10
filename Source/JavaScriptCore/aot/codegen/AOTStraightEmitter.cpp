@@ -975,6 +975,11 @@ void StraightEmitter::emitCallInstruction(StubKey key, const StubSignature& sign
         emitUnreachable(*m_jit);
 }
 
+bool StraightEmitter::isShared(const BodyValue& value) const
+{
+    return facts().sharing().ofOperation(function(), index(), value.id()) == Sharing::Shared;
+}
+
 void StraightEmitter::callStub(const BodyValue& value, StubKey key, std::initializer_list<StraightArgument> arguments, const StraightCallOptions& options)
 {
     StraightCallOptions withOpcode = options;

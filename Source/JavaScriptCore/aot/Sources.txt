@@ -398,6 +398,7 @@ aot/runtime/AOTRemovableFeature.cpp
 aot/runtime/AOTRuntimeCheckFailure.cpp
 aot/runtime/AOTRuntimeHooks.cpp
 aot/runtime/AOTRuntimeReporter.cpp
+aot/runtime/AOTSharedElementOperations.cpp
 aot/runtime/AOTStackTrace.cpp
 aot/runtime/AOTStaleAnswers.cpp
 aot/runtime/AOTStraightEngineIntrinsicOperations.cpp
