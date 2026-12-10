@@ -142,6 +142,8 @@ static bool planPreparedProgram(PreparedProgram& prepared, BuildContext& build)
         [&] {
             StubOptions options = StubOptions::from(build.recordedOptions(), program, facts.hasOneInstance(), facts.matchesRegExps(), facts.mayReadLegacyRegExpStatics(), AOT::hasFlag(build.options().testing, Wire::TestingSwitch::CheckProofsAtRunTime), AOT::hasFlag(build.options().testing, Wire::TestingSwitch::CheckWalkAtRunTime));
             leaveOutCallsOfBuiltinsThatProgramCannotHold(options, program, facts);
+            options.sharesArrays = facts.sharing().ofKind(Typed::SharedKind::Array) == Typed::Sharing::Shared;
+            options.sharesCollections = facts.sharing().ofKind(Typed::SharedKind::Collection) == Typed::Sharing::Shared;
             prepared.stubCatalog = makeUniqueWithoutFastMallocCheck<const StubCatalog>(options);
         },
         [&] {

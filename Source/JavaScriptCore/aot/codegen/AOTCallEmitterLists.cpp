@@ -13,6 +13,7 @@
 #include "AOTConversionEmitter.h"
 #include "AOTElementEmitterAllocation.h"
 #include "AOTEntryEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStubsCallLists.h"
 #include "AOTStubsCalls.h"
 #include "AOTVector.h"
@@ -38,7 +39,7 @@ void CallEmitter::generateCallList(const ValueContext& value)
         callWithLiteralAndList(value, callee, thisValue, literal);
         return;
     }
-    LValue list = in<CellPointer>(value->listOperand()).value();
+    LValue list = SharedElementEmitter(generator()).listToSpread(value, value->listOperand()).value();
     ConventionCall call {
         .stub = callWithArray(positionOf(value)),
         .stubOperands = singleElementSpan(list),
@@ -143,7 +144,7 @@ void CallEmitter::generateConstructList(const ValueContext& value)
     RELEASE_ASSERT(!value.returnCall());
     Boxed callee = in<Boxed>(value->calleeOperand());
     Boxed newTarget = inOptional<Boxed>(value->newTargetOperand()).value_or(callee);
-    defineResultOfCallByValue(value, constructWithArray(value, ConstructSyntax::NewExpression, callee, newTarget, in<CellPointer>(value->listOperand())));
+    defineResultOfCallByValue(value, constructWithArray(value, ConstructSyntax::NewExpression, callee, newTarget, SharedElementEmitter(generator()).listToSpread(value, value->listOperand())));
 }
 
 } } } // namespace JSC::AOT::Typed

@@ -548,6 +548,8 @@ Instance* Instance::create(JSGlobalObject* realm)
     instance->state->caches->addClearedEachCollection("released copy"_s, asMutableByteSpan(instance->arrays.releasedCopy));
     instance->state->caches->addClearedEachCollection("sort keys"_s, asMutableByteSpan(instance->arrays.sortKeys));
     instance->state->caches->addClearedEachCollection("last lookup in a Map"_s, asMutableByteSpan(instance->arrays.lastMapLookup));
+    if (threadsEnabled()) [[unlikely]]
+        instance->state->caches->addClearedEachCollection("last step through a shared collection"_s, asMutableByteSpan(instance->vm->aotState().lastSharedStep));
     instance->state->caches->addClearedEachCollection("chains above lists without names"_s, asMutableByteSpan(instance->arrays.chainsAboveListsWithoutNames));
     instance->state->caches->addClearedEachCollection("structures of lists without names"_s, asMutableByteSpan(instance->arrays.structuresOfListsWithoutNames));
     instance->state->caches->addClearedEachCollection("structures around the first shift"_s, asMutableByteSpan(instance->arrays.structuresAroundFirstShift));

@@ -377,7 +377,6 @@ static void moveWalkedTableToHeap(JSGlobalObject* globalObject, Collection* coll
 template<typename Collection>
 static UGPRPair nextEntry(JSGlobalObject* globalObject, Collection* collection, JSValue table, uint32_t entry, EncodedJSValue* results)
 {
-    SharedCellLocker locker { collection };
     VM& vm = globalObject->vm();
     constexpr bool hasValues = std::is_same_v<Collection, JSMap>;
     results[0] = JSValue::encode(jsUndefined());
@@ -417,6 +416,26 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTSetNext, UGPRPair, (Instance* inst
 {
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTSetNext);
     OPERATION_RETURN(scope, nextEntry(globalObject, cellArgument<JSSet>(collection, Entry::operationAOTSetNext), JSValue::decode(table), entry, results));
+}
+
+// Compiled code asks for the table behind each step, and the entry it was given only means something in the table that the step ended in.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStepSharedCollection, UGPRPair, (Instance* instance, JSCell* collection, EncodedJSValue table, uint32_t entry, EncodedJSValue* results))
+{
+    AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTStepSharedCollection);
+    SharedCellLocker locker { collection };
+    auto step = [&](auto* owner) {
+        vm.aotState().lastSharedStep = { owner, owner->storage() };
+        return nextEntry(globalObject, owner, JSValue::decode(table), entry, results);
+    };
+    OPERATION_RETURN(scope, collection->type() == JSMapType ? step(uncheckedDowncast<JSMap>(collection)) : step(cellArgument<JSSet>(collection, Entry::operationAOTStepSharedCollection)));
+}
+
+// A walk that begins may get the table of an older step. Its first entry leads to the first entry of the table that replaced it.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTableOfSharedCollection, EncodedJSValue, (Instance* instance, JSCell* collection))
+{
+    auto& step = instance->vm->aotState().lastSharedStep;
+    JSCell* table = step.collection == collection ? step.table : static_cast<JSOrderedHashTable<MapTraits>*>(collection)->storage();
+    return JSValue::encode(table ? JSValue(table) : jsNull());
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReserveTableCapacity, void, (Instance* instance, JSCell* table, EncodedJSValue encodedSource))

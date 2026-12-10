@@ -1140,7 +1140,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayIndexOfString, size_t, (Instance* inst
     const WriteBarrier<Unknown>* elements = hasContiguous(array->indexingType()) ? array->butterfly()->contiguous().data() : nullptr;
     if (!elements && !hasAnyArrayStorage(array->indexingType()))
         OPERATION_RETURN(scope, notFound);
-    if (elements && isCopyOnWrite(array->indexingMode()) && JSCellButterfly::isOnlyAtomStringsStructure(vm, array->butterfly())) {
+    if (elements && isCopyOnWrite(array->indexingMode()) && !threadsEnabled() && JSCellButterfly::isOnlyAtomStringsStructure(vm, array->butterfly())) {
         auto searched = searchString->toExistingAtomString(globalObject);
         OPERATION_RETURN_IF_EXCEPTION(scope, notFound);
         AtomStringImpl* atom = searched.data;
@@ -1417,6 +1417,7 @@ static bool tryMoveStartForward(VM& vm, JSArray* array)
     Structure* newStructure = structure->hasElementsStartOffset() ? nullptr : Structure::nonPropertyTransition(vm, structure, TransitionKind::AllocateElementsStartOffset, &deferred);
     if (vm.heap.mutatorShouldBeFenced()) [[unlikely]]
         return false;
+    array->willMoveElements();
     Butterfly* butterfly = array->butterfly();
     unsigned publicLength = butterfly->publicLength() - 1;
     unsigned vectorLength = butterfly->vectorLength() - 1;

@@ -45,6 +45,9 @@ struct StubOptions {
     bool checksWalk { false };
     bool methodsOfBuiltinsMayBeReplaced { false };
     bool usesThreads { false };
+    // A stub that is entered with any receiver has to expect one that other threads change.
+    bool sharesArrays { false };
+    bool sharesCollections { false };
     bool callsNumberOrStringByValue { true };
     bool callsArrayByValue { true };
     WTF::BitSet<numberOfBuiltinBoxedStubs> boxedCallsOutOfReach { };

@@ -1,0 +1,52 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#if ENABLE(AOT)
+
+#include "AOTBuiltinFamilyEmitter.h"
+
+namespace JSC { namespace AOT { namespace Typed {
+
+// Operations on arrays and collections that another thread may change at any moment. Each finds out for itself what it needs to know about the storage.
+class SharedElementEmitter final : public BuiltinFamilyEmitter {
+public:
+    explicit SharedElementEmitter(CodeGenerator& generator) : BuiltinFamilyEmitter(generator) { }
+
+    // What these tests find out would not last. The code behind their other outcome needs nothing from them.
+    static constexpr OpcodeSet testsThatFail {
+        Opcode::HasArrayStorage, Opcode::IsElementPresent, Opcode::HasContiguousIndex, Opcode::TryPutByValDirect, Opcode::TryPutIndex,
+        Opcode::TryCopyFilledElements, Opcode::TryPutElements, Opcode::TryFillNewArray, Opcode::SortNumbers, Opcode::SortByKeys,
+    };
+    static constexpr OpcodeSet countsThatAreZero {
+        Opcode::ArrayStorageKind, Opcode::GetObjectStorageLength, Opcode::CopyElements, Opcode::CopyElementsDown, Opcode::CountCopyableElements, Opcode::FillElements,
+    };
+    static constexpr OpcodeSet hints { Opcode::PrefetchElements, Opcode::ReserveArrayCapacity, Opcode::ReserveTableCapacity, Opcode::ConvertToDoubleStorage };
+    static constexpr OpcodeSet opcodes = testsThatFail | countsThatAreZero | hints | OpcodeSet {
+        Opcode::GetArrayLength, Opcode::SetArrayLength, Opcode::GetArrayElement, Opcode::PutArrayElement, Opcode::HasArrayElement,
+        Opcode::IsElementInStorage, Opcode::GetElementInStorageOrAbsent, Opcode::GetDoubleIndex,
+        Opcode::AppendElement, Opcode::AppendElements, Opcode::AppendMembers, Opcode::AppendValuesOfMap, Opcode::AppendIterable, Opcode::DestructureIterable,
+        Opcode::CollectionTable, Opcode::MapNext, Opcode::SetNext, Opcode::NextSetElement,
+    };
+
+    void generate(const ValueContext&);
+
+    // The list itself, or a copy if it could change while a stub spreads it.
+    CellPointer listToSpread(const ValueContext&, ValueID list);
+
+private:
+    Boxed positionOf(const ValueContext&);
+    Boxed storedValueOf(const ValueContext&);
+    Boxed findElement(const ValueContext&, ValueID base);
+    Boxed resultInBuffer(Pointer buffer, unsigned index);
+    void generateRead(const ValueContext&);
+    void generateStep(const ValueContext&);
+    void generateDestructuring(const ValueContext&);
+};
+
+} } } // namespace JSC::AOT::Typed
+
+#endif // ENABLE(AOT)
