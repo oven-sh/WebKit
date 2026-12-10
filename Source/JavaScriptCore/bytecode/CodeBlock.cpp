@@ -422,8 +422,11 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
     Base::finishCreation(vm);
 
     ASSERT(vm.heap.isDeferred());
-    if (threadsEnabled()) [[unlikely]]
+    if (threadsEnabled()) [[unlikely]] {
         createRareDataIfNecessary();
+        if (unlinkedCodeBlock->wasCompiledWithDebuggingOpcodes())
+            vm.ensureShadowChicken();
+    }
 
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 
@@ -982,6 +985,8 @@ CodeBlock* CodeBlock::createCopyForThread(VM& vm, JSScope* scope)
     exceptionScope.releaseAssertNoException();
     LLInt::setEntrypoint(copy);
     copy->m_rareData->m_originalOfCopy.set(vm, copy, this);
+    if (Debugger* debugger = globalObject()->debugger()) [[unlikely]]
+        debugger->registerCodeBlock(copy);
 
     unsigned index = vm.groupMember()->index();
     JSCellButterfly* copies = m_rareData->m_copiesOfThreads.get();
