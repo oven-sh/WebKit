@@ -192,7 +192,6 @@ export default b.declarations(
   ),
 
   linkTimeConstants(
-    "appendToDisposableStack",
     "arrayFromFastWithoutMapFn",
     "asyncFromSyncIteratorCreate",
     "instanceOf",
@@ -204,7 +203,6 @@ export default b.declarations(
     "promiseReject",
     "promiseResolve",
     "toIntegerOrInfinity",
-    "tryClaimDisposableStack",
     "typedArrayFromFast",
     "typedArrayLength",
     "wrapForValidIteratorCreate",

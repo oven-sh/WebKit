@@ -182,25 +182,6 @@ export default b.declarations(
       implementation: b.inline("ViewIsOutOfBounds", { otherwise: b.hostCall }),
     },
 
-    appendToDisposableStack: {
-      args: { stack: b.any, resource: b.any },
-      capability: "heap",
-      throws: true,
-      uses: { stack: b.inspected, resource: [b.retained] },
-      reads: ["InternalFields", "Elements", "ArrayStorage"],
-      writes: ["Elements", "ArrayStorage"],
-      implementation: b.hostCall,
-    },
-    tryClaimDisposableStack: {
-      args: { stack: b.any },
-      returns: b.bool,
-      capability: "heap",
-      uses: { stack: b.inspected },
-      reads: ["InternalFields"],
-      writes: ["InternalFields"],
-      implementation: b.hostCall,
-    },
-
     iteratorHelperCreate: iteratorCreation("IteratorHelper", { generator: b.instance("Generator"), underlyingIterator: b.any }),
     wrapForValidIteratorCreate: iteratorCreation("WrapForValidIterator", { iterator: b.any, nextMethod: b.any }),
     asyncFromSyncIteratorCreate: {
