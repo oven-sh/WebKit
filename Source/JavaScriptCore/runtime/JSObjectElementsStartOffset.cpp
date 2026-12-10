@@ -19,6 +19,9 @@ static bool canHaveElementsStartOffset(JSObject* object, Structure* structure)
         return false;
     if (structure->hijacksIndexingHeader() || structure->hasImmutableProperties())
         return false;
+    // Threads read named properties without the lock, so those have to stay where they are.
+    if (threadsEnabled() && structure->outOfLineCapacity()) [[unlikely]]
+        return false;
     switch (structure->indexingMode()) {
     case ArrayWithInt32:
     case ArrayWithDouble:
@@ -59,6 +62,7 @@ bool JSObject::tryReallocateWithElementsStartOffset(VM& vm, unsigned vectorLengt
     newButterfly->indexingHeader()->elementsStartOffset(propertyCapacity) = numberOfFreeSlots;
 
     if (newStructure != oldStructure) {
+        willMoveElements();
         nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
         setStructure(vm, newStructure);
         return true;

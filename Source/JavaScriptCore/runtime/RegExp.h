@@ -51,6 +51,7 @@ struct CharacterSetWithRanges;
 struct YarrPattern;
 }
 
+class JSCellButterfly;
 struct RegExpRepresentation;
 class VM;
 
@@ -85,6 +86,15 @@ public:
     DECLARE_VISIT_CHILDREN;
     JS_EXPORT_PRIVATE static void dumpToStream(const JSCell*, PrintStream&);
     void dumpSimpleName(PrintStream&) const;
+
+    // Matching changes a RegExp, so only the thread that allocated one matches with it. Each of the others gets a copy,
+    // which lives as long as the original. Never collects.
+    ALWAYS_INLINE RegExp* forCurrentThread()
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return forCurrentThreadSlow();
+        return this;
+    }
 
     static constexpr ptrdiff_t offsetOfFlags() { return OBJECT_OFFSETOF(RegExp, m_flags); }
     static constexpr ptrdiff_t offsetOfMinimumSize() { return OBJECT_OFFSETOF(RegExp, m_minimumSize); }
@@ -152,7 +162,11 @@ public:
 
     int offsetVectorSize() const { return m_ovector.size(); }
 
-    std::span<int> ovectorSpan() { return m_ovector.mutableSpan(); }
+    std::span<int> ovectorSpan()
+    {
+        ASSERT(isOfCurrentThread());
+        return m_ovector.mutableSpan();
+    }
 
     bool hasNamedCaptures() const
     {
@@ -199,7 +213,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     bool hasImageCodeFor(bool subjectIs8Bit) const { return m_state == ImageCode && (subjectIs8Bit || m_regExpJITCode->has16BitCode()); }
     // Returns the start of the match, -1, or Yarr::JSRegExpResult::JITCodeFailure, in which case the caller falls back to match().
     template<typename CharacterType>
-    int executeImageCode(std::span<const CharacterType> subject, unsigned start, Yarr::MatchingContextHolder& context) { return m_regExpJITCode->execute(subject, start, m_ovector.mutableSpan().data(), &context).start; }
+    int executeImageCode(std::span<const CharacterType> subject, unsigned start, Yarr::MatchingContextHolder& context) { return m_regExpJITCode->execute(subject, start, ovectorSpan().data(), &context).start; }
 #endif
 
     bool hasCode()
@@ -266,6 +280,11 @@ private:
     int matchInlineAtCodePointBoundaries(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset, std::span<int> ovector);
     template<Yarr::MatchFrom thread>
     MatchResult matchInlineAtCodePointBoundaries(JSGlobalObject* nullOrGlobalObject, VM&, StringView, unsigned startOffset);
+
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL RegExp* forCurrentThreadSlow();
+    JS_EXPORT_PRIVATE bool isOfCurrentThread() const;
+    RegExp* addCopyForThread(VM&);
+    void finishCreationAsCopyOf(VM&, RegExp&);
 
     friend class RegExpCache;
     RegExp(VM&, const String&, OptionSet<Yarr::Flags>);
@@ -334,6 +353,15 @@ private:
         std::unique_ptr<const Yarr::CharacterSetWithRanges> m_specificCharacterClass;
     };
 
+    // What threads other than the one that matches with this add to it.
+    struct ConcurrentData {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(ConcurrentData);
+        ThreadSafeLazyUniquePtr<const WTF::BitSet<256>> firstCharacterBitmap;
+        // By VMGroupMember::index(). Changed under the cell lock.
+        WriteBarrier<JSCellButterfly> copiesOfThreads;
+    };
+    ConcurrentData& ensureConcurrentData();
+
     String m_patternString;
     String m_atom;
     RegExpState m_state { NotCompiled };
@@ -355,7 +383,7 @@ private:
 #endif
     std::unique_ptr<RareData> m_rareData;
     FixedVector<int> m_ovector;
-    mutable ThreadSafeLazyUniquePtr<const WTF::BitSet<256>> m_firstCharacterBitmap;
+    ThreadSafeLazyUniquePtr<ConcurrentData> m_concurrentData;
 #if ENABLE(REGEXP_TRACING)
     double m_rtMatchOnlyTotalSubjectStringLen { 0.0 };
     double m_rtMatchTotalSubjectStringLen { 0.0 };

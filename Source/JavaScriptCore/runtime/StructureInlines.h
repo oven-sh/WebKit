@@ -166,7 +166,7 @@ inline JSValue Structure::prototypeForLookup(JSGlobalObject* globalObject) const
 
 inline JSValue Structure::prototypeForLookup(JSGlobalObject* globalObject, JSCell* base) const
 {
-    ASSERT(base->structure() == this);
+    ASSERT(threadsEnabled() || base->structure() == this);
     if (isObject())
         return storedPrototype(asObject(base));
     return prototypeForLookupPrimitiveImpl(globalObject, this);
@@ -174,7 +174,7 @@ inline JSValue Structure::prototypeForLookup(JSGlobalObject* globalObject, JSCel
 
 inline StructureChain* Structure::prototypeChain(VM& vm, JSGlobalObject* globalObject, JSObject* base) const
 {
-    ASSERT(base->structure() == this);
+    ASSERT(threadsEnabled() || base->structure() == this);
     // We cache our prototype chain so our clients can share it.
     StructureChain* chain = m_cachedPrototypeChain.get();
     if (!isValid(globalObject, chain, base)) {

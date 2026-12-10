@@ -36,6 +36,7 @@
 #include "LLIntPCRanges.h"
 #include "MachineContext.h"
 #include "MacroAssemblerCodeRef.h"
+#include "ThreadScheduler.h"
 #include "VMEntryScopeInlines.h"
 #include "VMGroup.h"
 #include "VMInlines.h"
@@ -505,6 +506,8 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
             ASSERT(vm.watchdog());
             if (!vm.watchdog()->isActive() || !vm.watchdog()->shouldTerminate(vm.entryScope->globalObject())) [[likely]]
                 continue;
+            if (vm.group() && !vm.isThreadVM())
+                vm.group()->scheduler().terminateThreads();
             [[fallthrough]];
 
         case NeedTermination:

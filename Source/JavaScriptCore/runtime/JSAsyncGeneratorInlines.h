@@ -81,6 +81,7 @@ ALWAYS_INLINE void JSAsyncGenerator::enqueue(VM& vm, JSValue value, int32_t mode
 
 ALWAYS_INLINE JSObject* JSAsyncGenerator::dequeue(VM& vm)
 {
+    CellLocker threadLocker { this };
     ASSERT(!isQueueEmpty());
 
     JSValue settlementTarget = resumePromise();

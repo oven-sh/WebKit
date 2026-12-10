@@ -64,6 +64,7 @@ Structure* JSRawJSONObject::createStructure(VM& vm, JSGlobalObject* globalObject
 
 JSString* JSRawJSONObject::rawJSON(VM& vm)
 {
+    SharedCellLocker threadLocker { this };
     if (!structure()->didTransition()) [[likely]]
         return uncheckedDowncast<JSString>(getDirect(rawJSONObjectRawJSONPropertyOffset));
     return uncheckedDowncast<JSString>(getDirect(vm, vm.propertyNames->rawJSON));

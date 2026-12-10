@@ -213,17 +213,29 @@ public:
 
     unsigned getArrayLength() const
     {
+        if (threadsEnabled()) [[unlikely]]
+            return getArrayLengthWithThreads();
         if (!hasIndexedProperties(indexingType()))
             return 0;
         return butterfly()->publicLength();
     }
 
+    // Only a hint, if other threads can reach the object and its lock is not held.
     unsigned getVectorLength()
     {
         if (!hasIndexedProperties(indexingType()))
             return 0;
-        return butterfly()->vectorLength();
+        subscriptionFence();
+        return butterflyWithoutLock()->vectorLength();
     }
+
+    // With useJSThreads: whether the array has, or once had, a butterfly whose header moves inside its allocation although
+    // its shape is not ArrayStorage. Such elements are only read under the lock. See docs/Threads.md.
+    bool elementsMayMove() const { return TypeInfo::perCellBit(inlineTypeFlags()); }
+    JS_EXPORT_PRIVATE void willMoveElements();
+
+    // Stores below the length, if that changes nothing but the one slot. Threads that do this do not exclude each other.
+    JS_EXPORT_PRIVATE bool tryOverwriteElement(VM&, unsigned index, JSValue);
     
     inline bool canHaveExistingOwnIndexedGetterSetterProperties(); // Defined in RenderObjectInlines.h
 
@@ -310,6 +322,7 @@ public:
         
     bool hasSparseMap()
     {
+        SharedCellLocker threadLocker { this };
         switch (indexingType()) {
         case ALL_BLANK_INDEXING_TYPES:
         case ALL_UNDECIDED_INDEXING_TYPES:
@@ -327,6 +340,7 @@ public:
         
     bool inSparseIndexingMode()
     {
+        SharedCellLocker threadLocker { this };
         switch (indexingType()) {
         case ALL_BLANK_INDEXING_TYPES:
         case ALL_UNDECIDED_INDEXING_TYPES:
@@ -628,6 +642,7 @@ public:
 
     void flattenDictionaryObject(VM& vm)
     {
+        CellLocker threadLocker { this };
         structure()->flattenDictionaryStructure(vm, this);
     }
     void shiftButterflyAfterFlattening(const ConcurrentJSLocker&, VM&, Structure*, size_t outOfLineCapacityAfter);
@@ -802,6 +817,14 @@ protected:
     bool tryConvertArrayStorageToContiguous(VM&);
     bool tryMoveElementsStartForward(VM&, unsigned count);
     bool tryMoveElementsStartBackward(VM&, unsigned count);
+
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL unsigned getArrayLengthWithThreads() const;
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL JSValue tryGetIndexQuicklyWithThreads(unsigned, ArrayProfile*) const;
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL bool trySetIndexQuicklyWithThreads(VM&, unsigned, JSValue, ArrayProfile*);
+    // The empty value if there is no such element. Nothing if it takes the lock to tell.
+    std::optional<JSValue> tryGetElementWithoutLock(unsigned) const;
+    JSValue tryGetIndexQuicklyImpl(unsigned, ArrayProfile*) const; // Defined in JSObjectInlines.h
+    bool trySetIndexQuicklyImpl(VM&, unsigned, JSValue, ArrayProfile*); // Defined in JSObjectInlines.h
     bool tryReallocateWithElementsStartOffset(VM&, unsigned vectorLength, unsigned numberOfFreeSlots);
 
     static Butterfly* createArrayStorageButterfly(VM&, JSObject* intendedOwner, Structure*, unsigned length, unsigned vectorLength, Butterfly* oldButterfly = nullptr);
@@ -888,6 +911,7 @@ private:
 #endif
 
     JS_EXPORT_PRIVATE NEVER_INLINE ASCIILiteral putDirectToDictionaryWithoutExtensibility(VM&, PropertyName, JSValue, PutPropertySlot&);
+    JS_EXPORT_PRIVATE void replaceValueAndAttributesAtomically(VM&, PropertyName, PropertyOffset, JSValue, unsigned attributes);
     JS_EXPORT_PRIVATE void fillGetterPropertySlot(VM&, PropertySlot&, JSCell*, unsigned, PropertyOffset);
     void fillCustomGetterPropertySlot(PropertySlot&, CustomGetterSetter*, unsigned, PropertyOffset);
 
@@ -1216,7 +1240,7 @@ ALWAYS_INLINE bool JSObject::getOwnNonIndexPropertySlot(VM& vm, Structure* struc
     if (threadsEnabled()) [[unlikely]]
         structure = this->structure();
     unsigned attributes;
-    PropertyOffset offset = structure->get(vm, propertyName, attributes);
+    PropertyOffset offset = structure->getForLockedObject(vm, propertyName, attributes);
     if (!isValidOffset(offset)) {
         if (!TypeInfo::hasStaticPropertyTable(inlineTypeFlags()))
             return false;

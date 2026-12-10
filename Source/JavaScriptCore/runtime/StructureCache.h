@@ -28,7 +28,6 @@
 #include "ConcurrentJSLock.h"
 #include "PrototypeKey.h"
 #include "WeakGCMap.h"
-#include <wtf/Lock.h>
 
 namespace JSC {
 

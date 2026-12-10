@@ -85,6 +85,7 @@
 #include "SnippetParams.h"
 #include "Strong.h"
 #include "StructureCreateInlines.h"
+#include "ThreadScheduler.h"
 #include "TopExceptionScope.h"
 #include "TerminationDeadline.h"
 #include "TypeProfiler.h"
@@ -2215,6 +2216,8 @@ static JSC_DECLARE_HOST_FUNCTION(functionGC);
 static JSC_DECLARE_HOST_FUNCTION(functionCallWithTimeLimit);
 static JSC_DECLARE_HOST_FUNCTION(functionCancelTermination);
 static JSC_DECLARE_HOST_FUNCTION(functionHasPendingTermination);
+static JSC_DECLARE_HOST_FUNCTION(functionTerminateThreads);
+static JSC_DECLARE_HOST_FUNCTION(functionNumberOfThreadVMs);
 static JSC_DECLARE_HOST_FUNCTION(functionEdenGC);
 static JSC_DECLARE_HOST_FUNCTION(functionGCSweepAsynchronously);
 static JSC_DECLARE_HOST_FUNCTION(functionDumpSubspaceHashes);
@@ -2969,6 +2972,23 @@ JSC_DEFINE_HOST_FUNCTION(functionHasPendingTermination, (JSGlobalObject* globalO
 {
     DollarVMAssertScope assertScope;
     return JSValue::encode(jsBoolean(globalObject->vm().hasPendingTermination()));
+}
+
+// Usage: $vm.terminateThreads()
+JSC_DEFINE_HOST_FUNCTION(functionTerminateThreads, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    if (VMGroup* group = globalObject->vm().group())
+        group->scheduler().terminateThreads();
+    return encodedJSUndefined();
+}
+
+// Usage: $vm.numberOfThreadVMs()
+JSC_DEFINE_HOST_FUNCTION(functionNumberOfThreadVMs, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    VMGroup* group = globalObject->vm().group();
+    return JSValue::encode(jsNumber(group ? group->vms().size() - 1 : 0));
 }
 
 // Runs a full GC synchronously.
@@ -4646,6 +4666,7 @@ JSC_DEFINE_HOST_FUNCTION(functionCreateCustomTestGetterSetterWithSharedStructure
 // state while it transitions sibling, which shares proto's Structure, to fire the watchpoint.
 JSC_DEFINE_HOST_FUNCTION(functionInstallPropertyInlineCacheClearingWatchpointWithDeadOwner, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
 #if ENABLE(JIT)
     DollarVMAssertScope assertScope;
     VM& vm = globalObject->vm();
@@ -6342,6 +6363,8 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "callWithTimeLimit"_s, functionCallWithTimeLimit, 2);
     addFunction(vm, allowIfNotFuzz, "cancelTermination"_s, functionCancelTermination, 0);
     addFunction(vm, allowIfNotFuzz, "hasPendingTermination"_s, functionHasPendingTermination, 0);
+    addFunction(vm, allowIfNotFuzz, "terminateThreads"_s, functionTerminateThreads, 0);
+    addFunction(vm, allowIfNotFuzz, "numberOfThreadVMs"_s, functionNumberOfThreadVMs, 0);
     addFunction(vm, allowIfNotFuzz, "breakpoint"_s, functionBreakpoint, 0);
     addFunction(vm, allowIfNotFuzz, "exit"_s, functionExit, 0);
     addFunction(vm, allowIfNotFuzz, "failAssertionOnAnotherThread"_s, functionFailAssertionOnAnotherThread, 0);

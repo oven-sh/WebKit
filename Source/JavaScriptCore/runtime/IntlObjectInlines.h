@@ -33,6 +33,7 @@
 #include "JSBoundFunction.h"
 #include "JSObject.h"
 #include "ObjectConstructor.h"
+#include "ThreadLocks.h"
 #include <unicode/ucol.h>
 #include <wtf/SIMDHelpers.h>
 #include <wtf/UnalignedAccess.h>
@@ -40,6 +41,18 @@
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
+
+extern SharedStateLock intlLazyMemberLock;
+
+// For a pointer or a String that is made at its first use and read without a lock. The first thread's value stays.
+template<typename T>
+void setLazyIntlMember(T& member, std::type_identity_t<T>&& value)
+{
+    SharedStateLocker locker { intlLazyMemberLock };
+    publicationFence();
+    if (!member)
+        member = WTF::move(value);
+}
 
 template<typename StringType>
 static constexpr uint32_t computeTwoCharacters16Code(const StringType& string)

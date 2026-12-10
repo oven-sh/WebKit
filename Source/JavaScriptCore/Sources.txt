@@ -848,6 +848,7 @@ runtime/CachedTypes.cpp
 runtime/CellLockValidation.cpp
 runtime/ImmutablePropertyNames.cpp @no-unify
 runtime/JSObjectElementsStartOffset.cpp @no-unify
+runtime/JSObjectElementsWithThreads.cpp @no-unify
 runtime/JSObjectFrozenElements.cpp @no-unify
 runtime/PropertyRun.cpp @no-unify
 runtime/TerminationDeadline.cpp
@@ -1207,6 +1208,7 @@ runtime/TemporalZonedDateTimePrototype.cpp
 runtime/TestRunnerUtils.cpp
 runtime/ThreadAPI.cpp
 runtime/ThreadLocks.cpp
+runtime/ThreadRestriction.cpp
 runtime/ThreadScheduler.cpp
 runtime/ThreadSynchronization.cpp
 runtime/ThrowScope.cpp
