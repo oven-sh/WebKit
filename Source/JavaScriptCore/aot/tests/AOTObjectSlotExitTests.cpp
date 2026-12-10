@@ -398,7 +398,7 @@ static void checkNameThatIsNoField(LoadedProgram& program)
     AOT_TEST_CHECK(put(program, withFieldOutside, nameOf(program, leaving), valueOfOtherTypeFor(program, leaving)) && !withFieldOutside->isInSlot(leaving));
     AOT_TEST_CHECK(withFieldOutside->hasExtraProperties() && withFieldOutside->orderWord() & orderWordHasFieldOutsideSlot);
     AOT_TEST_CHECK(put(program, withFieldOutside, nameOf(program, leaving), fittingValueFor(program, leaving)) && withFieldOutside->isInSlot(leaving));
-    AOT_TEST_CHECK(withFieldOutside->orderWord() & orderWordHasFieldOutsideSlot);
+    AOT_TEST_CHECK(!(withFieldOutside->orderWord() & orderWordHasFieldOutsideSlot));
 
     Object* withoutWord = createFilled(program, "Deletable"_s);
     Object* neighbor = createFilled(program, "Deletable"_s);

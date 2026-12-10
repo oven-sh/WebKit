@@ -1485,8 +1485,6 @@ void VM::deleteAllLinkedCode(DeleteAllCodeEffort effort)
 
 void VM::deleteAllRegExpCode()
 {
-    if (threadsEnabled())
-        return;
     m_regExpCache->deleteAllCode();
     // The RegExp interpreter's backtracking pools past its first page are only a cache
     // between matches (see Yarr::Interpreter); nothing is matching while idle here, and
@@ -1539,9 +1537,14 @@ bool VM::shrinkFootprintNow(OptionSet<ShrinkFootprint> mode)
     // that is about to be dropped and would then exist twice). No JS is running, so nobody is looking at it.
     clearLastException();
     bool keepCodeInUse = mode.contains(ShrinkFootprint::KeepCodeInUse);
-    if (threadsEnabled())
+    if (threadsEnabled()) {
+        // Unlike the code of functions, that of this VM's RegExps is run by no other thread.
+        if (!keepCodeInUse)
+            deleteAllRegExpCode();
+        else if (Options::releaseIdleRegExpCodeWhenShrinkingFootprint())
+            m_regExpCache->deleteCodeNotUsedInCurrentFullCollectionCycle(*this);
         heap.reportAbandonedObjectGraph();
-    else if (keepCodeInUse || mode.contains(ShrinkFootprint::KeepCodeThatNeedsParsing)) {
+    } else if (keepCodeInUse || mode.contains(ShrinkFootprint::KeepCodeThatNeedsParsing)) {
         // Linked code first: that finishes the compiler threads' plans, and optimized code may call RegExp code directly.
         if (!keepCodeInUse)
             heap.deleteAllCodeBlocks(PreventCollectionAndDeleteAllCode, true);

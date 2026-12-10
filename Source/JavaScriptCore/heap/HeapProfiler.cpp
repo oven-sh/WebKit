@@ -26,6 +26,7 @@
 #include "config.h"
 #include "HeapProfiler.h"
 
+#include "HeapInlines.h"
 #include "HeapIterationScope.h"
 #include "HeapSnapshot.h"
 #include "MarkedBlockInlines.h"
@@ -81,21 +82,15 @@ static void materializeLazySymbolTablesForHeapAnalysis(VM& vm)
 void HeapProfiler::setActiveHeapAnalyzer(HeapAnalyzer* analyzer)
 {
     ASSERT(!!m_activeAnalyzer != !!analyzer);
-    auto setFor = [&](VM& vm) {
-        if (analyzer)
-            materializeLazySymbolTablesForHeapAnalysis(vm);
-#if ENABLE(AOT)
-        if (analyzer && vm.hasCompiledCode())
-            AOT::HeapHooks::willAnalyzeHeap(vm);
-#endif
-        vm.setActiveHeapAnalyzer(analyzer);
-    };
     StopOtherThreadsScope stopOtherThreads { m_vm };
-    if (VMGroup* group = m_vm.group())
-        group->actAsEachVM(setFor);
-    else
-        setFor(m_vm);
+    if (analyzer)
+        m_vm.heap.forEachHeapOfGroup([](JSC::Heap& heap) { materializeLazySymbolTablesForHeapAnalysis(heap.vm()); });
+#if ENABLE(AOT)
+    if (analyzer && m_vm.hasCompiledCode())
+        AOT::HeapHooks::willAnalyzeHeap(m_vm);
+#endif
     m_activeAnalyzer = analyzer;
+    m_vm.heap.forEachHeapOfGroup([&](JSC::Heap& heap) { heap.vm().setActiveHeapAnalyzer(analyzer); });
 }
 
 } // namespace JSC
