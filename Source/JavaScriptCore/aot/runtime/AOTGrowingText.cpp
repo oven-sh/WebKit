@@ -357,7 +357,8 @@ bool tryResolveInGrowingBuffer(Instance& instance, JSRopeString* rope)
     std::array<JSString*, 2 * maxRopesAddedAtOnce> added;
     size_t firstAdded = added.size();
     StringImpl* text = nullptr;
-    for (const JSString* current = rope; !text;) {
+    const JSString* current = rope;
+    while (!text) {
         if (current->isSubstring() || firstAdded < 2)
             return false;
         auto [first, second, third] = partsOf(current);
@@ -375,6 +376,8 @@ bool tryResolveInGrowingBuffer(Instance& instance, JSRopeString* rope)
     uint32_t lengthOfText = text->length();
     if (text->is8Bit() != is8Bit || lengthOfText < minLengthOfGrowingText || (length - lengthOfText) > lengthOfText / minLengthPerAddition)
         return false;
+    // The rope does not hold it once another thread has resolved the rope.
+    EnsureStillAliveScope keepsText(current);
     std::span<JSString* const> pieces = std::span { added }.subspan(firstAdded);
     return is8Bit ? tryResolveInGrowingBuffer<Latin1Character>(instance, rope, *text, pieces) : tryResolveInGrowingBuffer<char16_t>(instance, rope, *text, pieces);
 }
