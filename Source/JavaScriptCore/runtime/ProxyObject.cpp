@@ -125,7 +125,7 @@ JSObject* ProxyObject::getHandlerTrap(JSGlobalObject* globalObject, JSObject* ha
     auto scope = DECLARE_THROW_SCOPE(vm);
 
 #if ENABLE(AOT)
-    if (handler->type() == CompiledObjectType) [[unlikely]]
+    if (handler->type() == CompiledObjectType && !threadsEnabled()) [[unlikely]]
         RELEASE_AND_RETURN(scope, getTrapOfCompiledHandler(globalObject, handler, callData, ident, trap));
 #endif
 
@@ -154,7 +154,8 @@ JSObject* ProxyObject::getHandlerTrap(JSGlobalObject* globalObject, JSObject* ha
     RETURN_IF_EXCEPTION(scope, { });
 
     bool isSlotCacheable = slot.isUnset() || (slot.isCacheableValue() && slot.slotBase() == handler);
-    if (isHandlerPrototypeChainCacheable && isSlotCacheable) {
+    // The cache is several words and is read without a lock, so it stays empty when there can be other threads.
+    if (isHandlerPrototypeChainCacheable && isSlotCacheable && !threadsEnabled()) {
         m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)] = ProxyHandlerOffset(slot.cachedOffset());
         if (!isCacheValid) {
             m_handlerStructureID.set(vm, this, handler->structure());

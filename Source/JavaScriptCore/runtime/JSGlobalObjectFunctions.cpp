@@ -1007,6 +1007,8 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncCopyDataProperties, (JSGlobalObject* globalOb
         RETURN_IF_EXCEPTION(scope, { });
     }
 
+    CellLocker targetLocker { target };
+    SharedCellLocker sourceLocker { source };
     auto sourceStructure = source->structure();
     if (canPerformFastPropertyEnumerationForCopyDataProperties(vm, source)) [[likely]] {
         auto* finalTarget = dynamicDowncast<JSFinalObject>(target);
@@ -1108,6 +1110,7 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncCloneObject, (JSGlobalObject* globalObject, C
         RETURN_IF_EXCEPTION(scope, { });
     }
 
+    SharedCellLocker threadLocker { source };
     Structure* sourceStructure = source->structure();
     if (sourceStructure->canPerformFastPropertyEnumerationCommon()) [[likely]] {
         if (auto* cloned = tryCreateObjectViaCloning(vm, globalObject, source))

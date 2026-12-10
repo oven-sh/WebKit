@@ -113,6 +113,9 @@ WatchpointSet::~WatchpointSet()
     // don't fire watchpoints on deletion. We assume that any code that is interested in
     // watchpoints already also separately has a mechanism to make sure that the code is
     // either keeping the watchpoint set's owner alive, or does some weak reference thing.
+    if (!m_setIsNotEmpty)
+        return;
+    EngineLocker locker { EngineLock::Watchpoints };
     while (!m_set.isEmpty())
         m_set.begin()->remove();
 }
