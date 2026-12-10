@@ -1626,6 +1626,8 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     m_generatorFunctionPrototype->putDirectWithoutTransition(vm, vm.propertyNames->prototype, m_generatorPrototype.get(), PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly);
     m_generatorStructure.set(vm, this, JSGenerator::createStructure(vm, this, m_generatorPrototype.get()));
     m_asyncFunctionGeneratorStructure.set(vm, this, JSAsyncFunctionGenerator::createStructure(vm, this, m_generatorPrototype.get()));
+    if (threadsEnabled()) [[unlikely]]
+        installGeneratorMethodsForThreads(vm, this);
 
     m_asyncFunctionPrototype.set(vm, this, AsyncFunctionPrototype::create(vm, AsyncFunctionPrototype::createStructure(vm, this, m_functionPrototype.get())));
     AsyncFunctionConstructor* asyncFunctionConstructor = AsyncFunctionConstructor::create(vm, AsyncFunctionConstructor::createStructure(vm, this, functionConstructor), m_asyncFunctionPrototype.get());
@@ -2693,6 +2695,24 @@ NODELETE static inline JSObject* lastInPrototypeChain(JSObject* object)
 // Private namespace for helpers for JSGlobalObject::haveABadTime()
 namespace {
 
+// The other threads must be stopped.
+void forEachVMThatSharesObjects(VM& vm, const ScopedLambda<void(VM&)>& function)
+{
+    if (VMGroup* group = vm.group())
+        group->actAsEachVM(function);
+    else
+        function(vm);
+}
+
+template<typename Functor>
+void forEachLiveCellOfAllThreads(VM& vm, Functor& functor)
+{
+    forEachVMThatSharesObjects(vm, [&](VM& each) {
+        HeapIterationScope iterationScope(each.heap);
+        each.heap.objectSpace().forEachLiveCell(iterationScope, functor);
+    });
+}
+
 class GlobalObjectDependencyFinder : public MarkedBlock::VoidFunctor {
 public:
     GlobalObjectDependencyFinder() = default;
@@ -2959,6 +2979,15 @@ public:
         return !someStructureIsBelowInterceptor;
     }
 
+    bool findsNothingBelowInterceptorInAnyThread(VM& vm) const
+    {
+        bool result = true;
+        forEachVMThatSharesObjects(vm, [&](VM& each) {
+            result &= findsNothingBelowInterceptor(each);
+        });
+        return result;
+    }
+
 private:
     bool inheritsFromInterceptor(JSObject* object) const
     {
@@ -3094,6 +3123,13 @@ void JSGlobalObject::haveABadTime(VM& vm)
     if (isHavingABadTime())
         return;
 
+    if (VMGroup* group = vm.group(); group && !group->currentThreadHasStoppedOthers()) {
+        group->runWithOtherThreadsStopped(vm, [&] {
+            haveABadTime(vm);
+        });
+        return;
+    }
+
     DeferGC deferGC(vm);
 
     // Consider the following objects and prototype chains:
@@ -3156,10 +3192,7 @@ void JSGlobalObject::haveABadTime(VM& vm)
 
     Vector<JSObject*> foundObjects;
     ObjectsWithBrokenIndexingFinder<BadTimeFinderMode::SingleGlobal> finder(foundObjects, this);
-    {
-        HeapIterationScope iterationScope(vm.heap);
-        vm.heap.objectSpace().forEachLiveCell(iterationScope, finder); // Attempt step 2 above.
-    }
+    forEachLiveCellOfAllThreads(vm, finder); // Attempt step 2 above.
 
     if (finder.needsMultiGlobalsScan()) {
         foundObjects.clear();
@@ -3167,10 +3200,7 @@ void JSGlobalObject::haveABadTime(VM& vm)
         // Find all globals that will also have a bad time as a side effect of
         // this global having a bad time.
         GlobalObjectDependencyFinder dependencies;
-        {
-            HeapIterationScope iterationScope(vm.heap);
-            vm.heap.objectSpace().forEachLiveCell(iterationScope, dependencies);
-        }
+        forEachLiveCellOfAllThreads(vm, dependencies);
 
         HashSet<JSGlobalObject*> globalsHavingABadTime;
         Deque<JSGlobalObject*> globals;
@@ -3191,10 +3221,7 @@ void JSGlobalObject::haveABadTime(VM& vm)
         }
 
         ObjectsWithBrokenIndexingFinder<BadTimeFinderMode::MultipleGlobals> finder(foundObjects, globalsHavingABadTime);
-        {
-            HeapIterationScope iterationScope(vm.heap);
-            vm.heap.objectSpace().forEachLiveCell(iterationScope, finder); // Step 2 above.
-        }
+        forEachLiveCellOfAllThreads(vm, finder); // Step 2 above.
     }
 
     while (!foundObjects.isEmpty()) {
@@ -3221,6 +3248,13 @@ void JSGlobalObject::haveABadTime(VM& vm, JSObject* interceptor)
     if (isHavingABadTime())
         return;
 
+    if (VMGroup* group = vm.group(); group && !group->currentThreadHasStoppedOthers()) {
+        group->runWithOtherThreadsStopped(vm, [&] {
+            haveABadTime(vm, interceptor);
+        });
+        return;
+    }
+
     bool ordinaryArraysAreOutOfReach = interceptor != arrayPrototype() && interceptor != objectPrototype() && prototypesOfOrdinaryArraysAreLocked(this);
     if (!ordinaryArraysAreOutOfReach) {
         haveABadTime(vm);
@@ -3234,12 +3268,11 @@ void JSGlobalObject::haveABadTime(VM& vm, JSObject* interceptor)
     Vector<JSObject*> foundObjects;
     Vector<JSGlobalObject*> affectedRealms;
     ObjectsWithInterceptorInChainFinder finder(interceptor, foundObjects, affectedRealms);
-    if (m_prototypesThatCanChangeInterceptIndexedAccesses || finder.findsNothingBelowInterceptor(vm))
+    if (m_prototypesThatCanChangeInterceptIndexedAccesses || finder.findsNothingBelowInterceptorInAnyThread(vm))
         foundObjects.append(interceptor);
     else {
         m_prototypesThatCanChangeInterceptIndexedAccesses = true;
-        HeapIterationScope iterationScope(vm.heap);
-        vm.heap.objectSpace().forEachLiveCell(iterationScope, finder);
+        forEachLiveCellOfAllThreads(vm, finder);
     }
 
     for (JSGlobalObject* realm : affectedRealms)
