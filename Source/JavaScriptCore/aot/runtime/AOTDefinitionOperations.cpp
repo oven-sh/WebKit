@@ -58,7 +58,7 @@ namespace JSC { namespace AOT {
 
 static bool canSkipDefineOwnProperty(VM& vm, JSObject* object, Structure* structure, PropertyName name)
 {
-    if (structure->hasImmutableProperties() || structure->hasListedImmutableProperties())
+    if (structure->hasImmutableProperties() || structure->hasListedImmutableProperties() || isRestrictedToThread(object))
         return false;
     if (hasOrdinaryDefineForName(vm, object, structure, name.uid()))
         return true;
