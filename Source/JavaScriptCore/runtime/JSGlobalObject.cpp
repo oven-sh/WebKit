@@ -3542,13 +3542,21 @@ NEVER_INLINE IntlCollator* JSGlobalObject::cachedLocaleCompareCollator(JSString*
     String localeString = locale->value(this);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
-    if (m_cachedLocaleCompareCollator && !vm.intlCache().hasLanguageChange() && m_cachedLocaleCompareCollatorLanguagesEpoch == vm.intlCache().languagesEpoch() && m_cachedLocaleCompareCollatorLocale == localeString)
+    auto* ofThread = threadsEnabled() && vm.isThreadVM() ? &vm.intlCache().localeCompareCollator : nullptr;
+    if (ofThread) [[unlikely]] {
+        if (ofThread->object && ofThread->locale == localeString && !vm.intlCache().hasLanguageChange())
+            return uncheckedDowncast<IntlCollator>(ofThread->object.get());
+    } else if (m_cachedLocaleCompareCollator && !vm.intlCache().hasLanguageChange() && m_cachedLocaleCompareCollatorLanguagesEpoch == vm.intlCache().languagesEpoch() && m_cachedLocaleCompareCollatorLocale == localeString)
         return m_cachedLocaleCompareCollator.get();
 
     IntlCollator* collator = IntlCollator::create(vm, collatorStructure());
     collator->initializeCollator(this, locale, jsUndefined());
     RETURN_IF_EXCEPTION(scope, nullptr);
 
+    if (ofThread) [[unlikely]] {
+        *ofThread = { Weak<JSObject>(collator), WTF::move(localeString) };
+        return collator;
+    }
     m_cachedLocaleCompareCollatorLocale = WTF::move(localeString);
     m_cachedLocaleCompareCollatorLanguagesEpoch = vm.intlCache().languagesEpoch();
     m_cachedLocaleCompareCollator.set(vm, this, collator);
@@ -3564,13 +3572,21 @@ NEVER_INLINE IntlNumberFormat* JSGlobalObject::cachedToLocaleStringNumberFormat(
     String localeString = locale->value(this);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
-    if (m_cachedToLocaleStringNumberFormat && !vm.intlCache().hasLanguageChange() && m_cachedToLocaleStringNumberFormatLanguagesEpoch == vm.intlCache().languagesEpoch() && m_cachedToLocaleStringNumberFormatLocale == localeString)
+    auto* ofThread = threadsEnabled() && vm.isThreadVM() ? &vm.intlCache().toLocaleStringNumberFormat : nullptr;
+    if (ofThread) [[unlikely]] {
+        if (ofThread->object && ofThread->locale == localeString && !vm.intlCache().hasLanguageChange())
+            return uncheckedDowncast<IntlNumberFormat>(ofThread->object.get());
+    } else if (m_cachedToLocaleStringNumberFormat && !vm.intlCache().hasLanguageChange() && m_cachedToLocaleStringNumberFormatLanguagesEpoch == vm.intlCache().languagesEpoch() && m_cachedToLocaleStringNumberFormatLocale == localeString)
         return m_cachedToLocaleStringNumberFormat.get();
 
     IntlNumberFormat* numberFormat = IntlNumberFormat::create(vm, numberFormatStructure());
     numberFormat->initializeNumberFormat(this, locale, jsUndefined());
     RETURN_IF_EXCEPTION(scope, nullptr);
 
+    if (ofThread) [[unlikely]] {
+        *ofThread = { Weak<JSObject>(numberFormat), WTF::move(localeString) };
+        return numberFormat;
+    }
     m_cachedToLocaleStringNumberFormatLocale = WTF::move(localeString);
     m_cachedToLocaleStringNumberFormatLanguagesEpoch = vm.intlCache().languagesEpoch();
     m_cachedToLocaleStringNumberFormat.set(vm, this, numberFormat);

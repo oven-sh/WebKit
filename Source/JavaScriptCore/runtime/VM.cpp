@@ -2387,6 +2387,21 @@ NativeExecutable* VM::proxyRevokeExecutableSlow()
     return executable;
 }
 
+// A thread may never leave JavaScript, and any of them can have filled the cache of a Date in any heap.
+static void clearThreadsForTimeZoneChange(VM& vm)
+{
+    vm.group()->runWithOtherThreadsStopped(vm, [&] {
+        vm.group()->actAsEachVM([](VM& each) {
+            each.intlCache().clearForTimeZoneChange();
+            each.dateCache.clearForTimeZoneChange();
+            HeapIterationScope iterationScope(each.heap);
+            each.heap.dateInstanceSpace.forEachLiveCell([](HeapCell* cell, HeapCell::Kind) {
+                SUPPRESS_MEMORY_UNSAFE_CAST static_cast<DateInstance*>(cell)->invalidateCachedLocalGregorianDateTime();
+            });
+        });
+    });
+}
+
 bool VM::hasLanguageChange()
 {
     return m_intlCache->hasLanguageChange();
@@ -2395,6 +2410,8 @@ bool VM::hasLanguageChange()
 #if USE(BUN_JSC_ADDITIONS)
 void VM::clearForTimeZoneChange()
 {
+    if (m_group && m_group->hasThreads()) [[unlikely]]
+        return clearThreadsForTimeZoneChange(*this);
     intlCache().clearForTimeZoneChange();
     dateCache.clearForTimeZoneChange();
 }
@@ -2406,6 +2423,9 @@ void VM::executeEntryScopeServicesOnEntry()
         m_primitiveGigacageEnabled.fireAll(*this, "Primitive gigacage disabled asynchronously");
         clearEntryScopeService(EntryScopeService::FirePrimitiveGigacageEnabled);
     }
+
+    if (m_group && m_group->hasThreads() && rootVM().hasTimeZoneChange()) [[unlikely]]
+        clearThreadsForTimeZoneChange(*this);
 
     if (dateCache.hasTimeZoneChange()) [[unlikely]] {
         intlCache().clearForTimeZoneChange();
