@@ -146,6 +146,8 @@ NativeExecutable* FunctionTables::executableOf(FunctionID function) const
 
 NEVER_INLINE FunctionTables& FunctionTables::createFor(VM& vm)
 {
+    if (vm.isThreadVM())
+            return of(vm.rootVM());
     auto& owner = vm.aotState().functionTables;
     owner = makeUnique<FunctionTables>(vm);
     return *owner;

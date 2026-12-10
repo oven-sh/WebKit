@@ -56,6 +56,7 @@ public:
             && placeModuleNamespaces()
             && placeData()
             && placeCellsOfLiterals()
+            && beginWordsOfEachThread()
             && placeArrayProfiles()
             && placeRowsOfReads()
             && placeEnvironmentsHandedBack()
@@ -507,6 +508,14 @@ private:
             offset = allocateRoot();
         for (uint32_t& offset : m_statics.templateObjectCellOffsets)
             offset = allocateRoot();
+        return fitsWithin(m_limit);
+    }
+
+    // The caches that follow are on pages that threads do not share. The first range that is cleared says where those begin.
+    bool beginWordsOfEachThread()
+    {
+        if (m_program.usesThreads)
+            m_statics.clearedEachCollection.append({ allocate(wordSize, InstanceLayout::granuleBelowInstance), wordSize });
         return fitsWithin(m_limit);
     }
 

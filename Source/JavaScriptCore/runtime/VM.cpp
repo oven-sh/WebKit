@@ -744,6 +744,13 @@ void VM::takeInitialCellsOfRootVM()
     memcpySpan(asMutableByteSpan(smallStrings), asByteSpan(root.smallStrings));
     numericStrings.initializeSmallIntCache(*this);
     propertyNames = root.propertyNames;
+#if ENABLE(AOT)
+    if (root.hasCompiledCode())
+        m_aotState.attachImage(*this);
+    else if (AOT::Image::current())
+        AOT::Image::disableOnThisThread();
+    m_aotState.mayLockBuiltins = root.m_aotState.mayLockBuiltins;
+#endif
 }
 
 Ref<VM> VM::createForThread(VMGroup& group)
