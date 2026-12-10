@@ -769,9 +769,43 @@ const WTF::BitSet<256>* RegExp::firstCharacterBitmap(FirstCharacterFilterPositio
     return &result;
 }
 
+// Letting the others collect costs as much as a short search, so where matches are dense only some searches do.
+static bool searchMayTakeLong(VM& vm, StringView s, unsigned startOffset)
+{
+    if (s.length() - startOffset < RegExp::minLengthOfLongSearch || !vm.group()->hasThreads())
+        return false;
+    constexpr unsigned maxSearchesPerRegion = 32;
+    static thread_local unsigned lastRegion;
+    static thread_local unsigned searchesInRegion;
+    unsigned region = startOffset / RegExp::minLengthOfLongSearch;
+    if (std::exchange(lastRegion, region) != region || !startOffset)
+        searchesInRegion = 0;
+    return searchesInRegion++ < maxSearchesPerRegion;
+}
+
+NEVER_INLINE int RegExp::matchWhileOthersCollect(JSGlobalObject* globalObject, VM& vm, StringView s, unsigned startOffset, std::span<int> ovector)
+{
+    noteUse<Yarr::MatchFrom::VMThread>(vm);
+    compileIfNecessary(vm, s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16, s);
+    while ((m_state == JITCode || m_state == ByteCode) && !hasValidAtom()) {
+        int position;
+        BlockingScope::run(WhileBlocked::Collect, [&] {
+            position = matchInline<Yarr::MatchFrom::CompilerThread>(nullptr, vm, s, startOffset, ovector);
+        });
+        if (position != static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure) || m_regExpBytecode)
+            return position;
+        byteCodeCompileIfNecessary(&vm);
+    }
+    return matchInline(globalObject, vm, s, startOffset, ovector);
+}
+
 int RegExp::match(JSGlobalObject* globalObject, StringView s, unsigned startOffset, std::span<int> ovector)
 {
-    return forCurrentThread()->matchInline(globalObject, globalObject->vm(), s, startOffset, ovector);
+    VM& vm = globalObject->vm();
+    RegExp* regExp = forCurrentThread();
+    if (threadsEnabled() && searchMayTakeLong(vm, s, startOffset)) [[unlikely]]
+        return regExp->matchWhileOthersCollect(globalObject, vm, s, startOffset, ovector);
+    return regExp->matchInline(globalObject, vm, s, startOffset, ovector);
 }
 
 bool RegExp::matchConcurrently(
@@ -874,9 +908,29 @@ void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<Str
     m_minimumSize = bytecodePattern.m_body->m_minimumSize;
 }
 
+NEVER_INLINE MatchResult RegExp::matchWhileOthersCollect(JSGlobalObject* globalObject, VM& vm, StringView s, unsigned startOffset)
+{
+    noteUse<Yarr::MatchFrom::VMThread>(vm);
+    compileIfNecessaryMatchOnly(vm, s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16, s);
+    while ((m_state == JITCode || m_state == ByteCode) && !hasValidAtom()) {
+        MatchResult result;
+        BlockingScope::run(WhileBlocked::Collect, [&] {
+            result = matchInline<Yarr::MatchFrom::CompilerThread>(nullptr, vm, s, startOffset);
+        });
+        if (result.start != static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure) || m_regExpBytecode)
+            return result;
+        byteCodeCompileIfNecessary(&vm);
+    }
+    return matchInline(globalObject, vm, s, startOffset);
+}
+
 MatchResult RegExp::match(JSGlobalObject* globalObject, StringView s, unsigned startOffset)
 {
-    return forCurrentThread()->matchInline(globalObject, globalObject->vm(), s, startOffset);
+    VM& vm = globalObject->vm();
+    RegExp* regExp = forCurrentThread();
+    if (threadsEnabled() && searchMayTakeLong(vm, s, startOffset)) [[unlikely]]
+        return regExp->matchWhileOthersCollect(globalObject, vm, s, startOffset);
+    return regExp->matchInline(globalObject, vm, s, startOffset);
 }
 
 bool RegExp::matchConcurrently(VM& vm, StringView s, unsigned startOffset, MatchResult& result)
