@@ -35,7 +35,7 @@ private:
     bool applyTimer(const BuiltinOverload&, Node result) const;
     void inspect(Node, const BuiltinParameter&, const BuiltinOverload&) const;
     Node make(BuiltinTypeID, unsigned depth = 0) const;
-    Node makeInstance(const BuiltinTypePart&, unsigned depth) const;
+    Node makeInstance(const BuiltinTypePart&, BuiltinFreshness, unsigned depth) const;
 
     Flow& m_flow;
     BuiltinID m_builtin;
@@ -140,7 +140,7 @@ void Flow::addPrimitivesOf(const BuiltinType& type, Node node)
         add(node, symbolObject);
 }
 
-Node RowFollower::makeInstance(const BuiltinTypePart& part, unsigned depth) const
+Node RowFollower::makeInstance(const BuiltinTypePart& part, BuiltinFreshness freshness, unsigned depth) const
 {
     Flow& flow = m_flow;
     Step step = m_call.step;
@@ -151,6 +151,9 @@ Node RowFollower::makeInstance(const BuiltinTypePart& part, unsigned depth) cons
         auto found = std::ranges::find(part.contents, slot, &BuiltinSlotContents::slot);
         return found == part.contents.end() ? flow.m_unknown : make(found->type, depth + 1);
     };
+    // One that is merely unaliased has properties that the table does not list.
+    if (freshness != BuiltinFreshness::Yes && !builtins.isSameOrSubclassOf(id, BuiltinClasses::TypedArray))
+        return flow.m_unknown;
     if (id == BuiltinClasses::Array)
         return flow.newArray(step, contentsOf(BuiltinSlots::ArrayElement), depth);
     if (id == BuiltinClasses::Promise) {
@@ -166,8 +169,7 @@ Node RowFollower::makeInstance(const BuiltinTypePart& part, unsigned depth) cons
     }
     bool isView = builtins.isSameOrSubclassOf(id, BuiltinClasses::TypedArray);
     bool holdsNoObjects = isView || builtinClass.slots.empty() || std::ranges::contains(std::initializer_list<BuiltinClassID> { BuiltinClasses::ArrayBuffer, BuiltinClasses::SharedArrayBuffer, BuiltinClasses::DataView, BuiltinClasses::Date }, id);
-    bool hasNoOwnProperties = builtinClass.origin == BuiltinOrigin::Engine || isView || (builtins.listsOwnPropertiesOfNewInstances(id) && builtinClass.namesDefinedOnNewInstances.empty());
-    if (!holdsNoObjects || !hasNoOwnProperties || !builtinClass.prototype || builtinClass.hasClosureInstances || id == BuiltinClasses::Object || builtins.isSameOrSubclassOf(id, BuiltinClasses::Error))
+    if (!holdsNoObjects || !builtinClass.namesDefinedOnNewInstances.empty() || !builtinClass.prototype || builtinClass.hasClosureInstances || id == BuiltinClasses::Object || builtins.isSameOrSubclassOf(id, BuiltinClasses::Error))
         return flow.m_unknown;
     Node result = flow.join(step, { flow.newInstance(step, id) });
     if (!part.isOfClassItself && builtins.hasClassBelow(id)) {
@@ -175,7 +177,7 @@ Node RowFollower::makeInstance(const BuiltinTypePart& part, unsigned depth) cons
             BuiltinTypePart below = part;
             below.builtinClass = BuiltinClassID(index);
             if (builtins.at(below.builtinClass).parent == id)
-                flow.flow(makeInstance(below, depth), result);
+                flow.flow(makeInstance(below, freshness, depth), result);
         }
     }
     return result;
@@ -194,14 +196,14 @@ Node RowFollower::make(BuiltinTypeID id, unsigned depth) const
     if (type.flags.containsAny({ BuiltinTypeFlag::HasAnyObject, BuiltinTypeFlag::HasAnyFunction }))
         flow.add(result, unknownObject);
     if (type.flags.contains(BuiltinTypeFlag::HasPlainData))
-        flow.flow(isFresh ? flow.newPlainData(step) : flow.m_unknown, result);
+        flow.flow(isFresh || std::ranges::any_of(flow.builtins.overloadsOf(m_builtin), &BuiltinOverload::hasTypedResult) ? flow.newPlainData(step) : flow.m_unknown, result);
     for (const BuiltinTypePart& part : type.parts) {
         if (part.kind == BuiltinTypePartKind::Operand)
             flow.flow(operand(*part.operand), result);
         else if (part.kind == BuiltinTypePartKind::Builtin && isObjectKind(flow.builtins.at(part.builtin).kind))
             flow.add(result, flow.objectOf(part.builtin));
-        else if (part.kind == BuiltinTypePartKind::Instance && isFresh && (type.freshness == BuiltinFreshness::Yes || part.builtinClass != BuiltinClasses::Array))
-            flow.flow(makeInstance(part, depth), result);
+        else if (part.kind == BuiltinTypePartKind::Instance && isFresh )
+            flow.flow(makeInstance(part, type.freshness, depth), result);
         else if (part.kind == BuiltinTypePartKind::Slot && !flow.builtins.at(flow.builtins.at(part.slot).holds).mayBeObject())
             flow.addPrimitivesOf(flow.builtins.at(flow.builtins.at(part.slot).holds), result);
         else {
@@ -305,7 +307,7 @@ void RowFollower::apply(const BuiltinOverload& overload) const
         flow.didRunUnknownCode(step);
     if (!overload.flow.handlerCalls.empty())
         flow.didRunUnknownCode(step);
-    if (!overload.flow.handlerCalls.empty() || !overload.flow.callbacks.empty() || overload.resultIsHeld())
+    if (!overload.flow.handlerCalls.empty() || !overload.flow.callbacks.empty() )
         flow.escape(step, result);
 
     auto isOfBytes = [](const ObjectData& data) { return data.isView || data.is(BuiltinClasses::DataView) || data.is(BuiltinClasses::ArrayBuffer) || data.is(BuiltinClasses::SharedArrayBuffer); };

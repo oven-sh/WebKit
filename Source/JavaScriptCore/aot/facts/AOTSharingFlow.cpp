@@ -882,6 +882,9 @@ void Flow::store(Step step, Node base, Key key, Node value, AccessKind kind)
             places[placeOf(object, key)].isThereFromBirth = true;
             return;
         }
+        // set() takes its value to go to the accessor.
+        if (data.is(BuiltinClasses::ThreadLocal) && (key == Slot::Prototype || key == Key::anyText() || key == keyOf(BuiltinNames::value)))
+            add(m_escaped, object);
         // The models of their methods take these to have no functions of their own.
         if ((data.is(BuiltinClasses::RegExp) || data.is(BuiltinClasses::Promise)) && (key.isWildcard() || key == Slot::Prototype || builtinNameOf(key))) {
             watch(value, [this, object](Object stored) {
@@ -927,7 +930,10 @@ Node Flow::getByValue(Step step, Node base, Node keys, Node receiver)
 
 void Flow::set(Step step, Node base, Key key, Node value, Node receiver)
 {
-    store(step, receiver ? receiver : base, key, value);
+    if (!receiver && key == keyOf(BuiltinNames::value))
+        store(step, select(step, base, [](auto& data) { return !data.is(BuiltinClasses::ThreadLocal); }), key, value);
+    else
+        store(step, receiver ? receiver : base, key, value);
     access({ step, base, key, AccessKind::Read, true, { }, { } });
     lookUp(step, base, key, Depth::Chain, { }, [=, this, callSetter = Handler()](Object found, Object object) mutable {
         if (!at(found).isAccessor() || at(found).kind == ObjectKind::Getter)
