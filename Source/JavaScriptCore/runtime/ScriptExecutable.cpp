@@ -408,17 +408,6 @@ void ScriptExecutable::prepareForExecutionImpl(VM& vm, JSFunction* function, JSS
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     DeferGCForAWhile deferGC(vm);
 
-    EngineLocker locker { EngineLock::Code };
-    auto useCodeOfAnotherThread = [&] {
-        if (!threadsEnabled() || !hasJITCodeFor(kind)) [[likely]]
-            return false;
-        auto* functionExecutable = dynamicDowncast<FunctionExecutable>(this);
-        resultCodeBlock = functionExecutable ? functionExecutable->codeBlockFor(kind) : uncheckedDowncast<GlobalExecutable>(this)->codeBlock();
-        return true;
-    };
-    if (useCodeOfAnotherThread())
-        return;
-
     if (vm.getAndClearFailNextNewCodeBlock()) [[unlikely]] {
         JSGlobalObject* globalObject = scope->realm();
         throwException(globalObject, throwScope, createError(globalObject, "Forced Failure"_s));
@@ -439,6 +428,24 @@ void ScriptExecutable::prepareForExecutionImpl(VM& vm, JSFunction* function, JSS
         return;
     }
 #endif
+
+    // Most of the work does not need the lock. If it fails, newCodeBlockFor() tries again and throws.
+    if (threadsEnabled() && function && scope->realm()->defaultCodeGenerationMode().isEmpty()) [[unlikely]] {
+        auto* executable = uncheckedDowncast<FunctionExecutable>(this);
+        ParserError error;
+        executable->unlinkedExecutable()->unlinkedCodeBlockFor(vm, source(), kind, { }, error, executable->parseMode());
+    }
+
+    EngineLocker locker { EngineLock::Code };
+    auto useCodeOfAnotherThread = [&] {
+        if (!threadsEnabled() || !hasJITCodeFor(kind)) [[likely]]
+            return false;
+        auto* functionExecutable = dynamicDowncast<FunctionExecutable>(this);
+        resultCodeBlock = functionExecutable ? functionExecutable->codeBlockFor(kind) : uncheckedDowncast<GlobalExecutable>(this)->codeBlock();
+        return true;
+    };
+    if (useCodeOfAnotherThread())
+        return;
 
     CodeBlock* codeBlock = newCodeBlockFor(kind, function, scope);
     RETURN_IF_EXCEPTION(throwScope, void());

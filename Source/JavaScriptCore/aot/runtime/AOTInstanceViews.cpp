@@ -264,6 +264,12 @@ static ALWAYS_INLINE Instance* instanceOfVM(VM& vm, Instance* instance)
     return findOrCreateInstanceOfVM(vm, instance);
 }
 
+void ensureViewForCurrentThread(JSGlobalObject* realm)
+{
+    Instance* instance = realm->aotTableInstance();
+    RELEASE_ASSERT(!instance || instance->vm == &realm->vm());
+}
+
 VM* JIT_OPERATION_ATTRIBUTES findVMOfCurrentThread(VM* vm)
 {
     return &vmOfCurrentThreadSlow(*vm);

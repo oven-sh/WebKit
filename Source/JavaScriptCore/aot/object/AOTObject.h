@@ -198,6 +198,9 @@ public:
     JSValue readInline(const FieldData&) const;
     template<typename Functor> auto readInlineUnboxed(const FieldData&, const Functor&) const;
     bool tryStore(VM&, const FieldData&, JSValue);
+    // For Atomics, under the lock. The replacement fails if compiled code has overwritten the value since it was read.
+    const FieldData* writableFieldInSlot(PropertyName) const;
+    bool tryReplaceAtomically(VM&, const FieldData&, JSValue expected, JSValue);
     bool tryInitialize(VM&, const FieldData&, JSValue);
     bool store(VM&, const FieldData&, AcceptedValue);
     void clear(const FieldData&);

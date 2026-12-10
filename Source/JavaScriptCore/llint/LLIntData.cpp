@@ -69,7 +69,7 @@ static_assert(sizeof(OpcodeConfig) <= OpcodeConfigSizeToProtect);
 #if !ENABLE(C_LOOP)
 extern "C" void SYSV_ABI llint_entry(void*, void*, void*);
 extern "C" void SYSV_ABI llint_bytecode_entry(void*, void*, void*);
-#if CPU(X86_64) || (CPU(ARM64) && !CPU(ARM64E))
+#if ENABLE(AOT) && !CPU(ARM64E)
 extern "C" void SYSV_ABI llint_threads_entry(void*, void*, void*);
 extern "C" void SYSV_ABI llint_threads_trampolines_entry(void*, void*, void*);
 #endif
@@ -89,7 +89,7 @@ static NEVER_INLINE void installBytecodeInterpreter(JSC::Opcode* opcodeMap, JSC:
     if (Options::runsCompiledImage() && !threadsEnabled())
         llint_aot_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
 #endif
-#if CPU(X86_64) || (CPU(ARM64) && !CPU(ARM64E))
+#if ENABLE(AOT) && !CPU(ARM64E)
     if (threadsEnabled())
         llint_threads_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
 #endif
@@ -216,7 +216,7 @@ void initialize()
 
     // Step 1: fill in opcodeMaps.
     llint_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
-#if CPU(X86_64) || (CPU(ARM64) && !CPU(ARM64E))
+#if ENABLE(AOT) && !CPU(ARM64E)
     if (threadsEnabled())
         llint_threads_trampolines_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
 #endif

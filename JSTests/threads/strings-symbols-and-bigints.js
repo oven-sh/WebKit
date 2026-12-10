@@ -12,6 +12,16 @@ load("./resources/harness.js", "caller relative");
     }
 }
 
+// Every thread finds the cell that any other has made.
+{
+    const made = inParallel(4, () => Array.from({ length: 2500 }, () => Symbol())).flat();
+    const objects = made.map(symbol => ({ [symbol]: true }));
+    const check = () => objects.forEach((object, i) => shouldBe(Reflect.ownKeys(object)[0], made[i]));
+    edenGC();
+    inParallel(4, check);
+    check();
+}
+
 // The cells of these are collected, and made again from the keys.
 {
     const objects = new Thread(() => Array.from({ length: 5000 }, (_, i) => ({ [Symbol(i)]: i }))).join();

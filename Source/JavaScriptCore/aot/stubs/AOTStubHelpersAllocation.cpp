@@ -39,15 +39,63 @@ void storeHeaderAndButterfly(StubAssembler& jit, GPRReg header, GPRReg butterfly
     jit.store64(butterfly, Address(array, JSObject::butterflyOffset()));
 }
 
+// Any other stub may store what it has made where another thread finds it.
+static bool onlyReturnsWhatItAllocates(StubFamily family)
+{
+    switch (family) {
+    case StubFamily::ArrayLiteral:
+    case StubFamily::ArrayLiteralOfNumbers:
+    case StubFamily::ArrayLiteralToGrow:
+    case StubFamily::ArrayLiteralWithDouble:
+    case StubFamily::ArrayLiteralWithInt32:
+    case StubFamily::ArrayLiteralWithRoom:
+    case StubFamily::ArraySlice:
+    case StubFamily::Concatenate:
+    case StubFamily::ConcatenateWithConstants:
+    case StubFamily::ConvertAndConcatenate:
+    case StubFamily::CopyObjectAndDefineFrontEnd:
+    case StubFamily::CopyObjectFrontEnd:
+    case StubFamily::CreateArguments:
+    case StubFamily::NewArrayFromBuffer:
+    case StubFamily::NewArrayFrontEnd:
+    case StubFamily::NewArrayOfList:
+    case StubFamily::NewArrayWithLength:
+    case StubFamily::NewArrayWithLengthAtSite:
+    case StubFamily::NewClosure:
+    case StubFamily::NewCopyOnWriteArray:
+    case StubFamily::NewDictionary:
+    case StubFamily::NewEmptyArray:
+    case StubFamily::NewEmptyArrayAtSite:
+    case StubFamily::NewEmptyArrayWithCapacity:
+    case StubFamily::NewIterator:
+    case StubFamily::NewMap:
+    case StubFamily::NewSet:
+    case StubFamily::NewSlimClosure:
+    case StubFamily::NewTypedArray:
+    case StubFamily::Substring:
+        return true;
+    default:
+        return false;
+    }
+}
+
 void fenceAfterAllocation(StubAssembler& jit)
 {
-#if CPU(X86_64)
-    UNUSED_PARAM(jit);
-#else
+    if (isX86_64())
+        return;
+    if (jit.options().usesThreads && !onlyReturnsWhatItAllocates(jit.key().family())) {
+        jit.storeFence();
+        return;
+    }
     Jump isNotFenced = jit.branchTest8(CCallHelpers::Zero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
     jit.storeFence();
     isNotFenced.link(&jit);
-#endif
+}
+
+void fenceBeforeLeavingCompiledCode(StubAssembler& jit)
+{
+    if (!isX86_64() && jit.options().usesThreads)
+        jit.storeFence();
 }
 
 } } // namespace JSC::AOT

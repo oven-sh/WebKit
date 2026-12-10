@@ -174,7 +174,7 @@ static constexpr RepresentationRule representationRuleOf(Opcode opcode)
     case Opcode::MapNext: case Opcode::SetNext: case Opcode::NewSetFromData: case Opcode::NewMapFromData:
     case Opcode::NewFormatterWithPattern: case Opcode::SetUpFormatterWithOptions: case Opcode::FormatDateWithPattern: case Opcode::FormatNumberWithPattern:
     case Opcode::CopyDataProperties: case Opcode::CopyObject: case Opcode::CopyObjectAndDefine: case Opcode::CopyTwoObjects: case Opcode::TryCopyFields: case Opcode::ForInOpen: case Opcode::ForInOpenCountingNames: case Opcode::ForInStep: case Opcode::IsEnumeratorCurrent: case Opcode::EnumeratorGetByVal: case Opcode::IsBelowLength: case Opcode::GetEnumeratorIndexedLength: case Opcode::IsElementInStorage:
-    case Opcode::IteratorOpen: case Opcode::IteratorResume: case Opcode::IteratorClose: case Opcode::CreateAsyncFromSyncIterator: case Opcode::NextSetElement: case Opcode::ReserveTableCapacity: case Opcode::FinishAccessThroughProxy: case Opcode::ThrowNotIterable: case Opcode::DestructureIterable: case Opcode::AppendIterable: case Opcode::AppendSpread:
+    case Opcode::IteratorOpen: case Opcode::IteratorResume: case Opcode::IteratorClose: case Opcode::CreateAsyncFromSyncIterator: case Opcode::NextSetElement: case Opcode::StepSharedIterator: case Opcode::ReserveTableCapacity: case Opcode::FinishAccessThroughProxy: case Opcode::ThrowNotIterable: case Opcode::DestructureIterable: case Opcode::AppendIterable: case Opcode::AppendSpread:
     case Opcode::CreateIteratorResult: case Opcode::StepMatchIterator: case Opcode::StepArrayIterator: case Opcode::StepMapIterator: case Opcode::StepSetIterator:
     case Opcode::Yield: case Opcode::InitialYield: case Opcode::YieldBySavingFrame: case Opcode::AsyncGeneratorYield: case Opcode::NewGenerator: case Opcode::NewGeneratorOfLibrary: case Opcode::NewAsyncGenerator: case Opcode::TakeGeneratorPrototype: case Opcode::GetGeneratorPrototype: case Opcode::TakeGeneratorLeftInPlace:
     case Opcode::ResumeGenerator: case Opcode::StepGenerator: case Opcode::StepAsyncGenerator: case Opcode::IsGeneratorSuspendedAtStart: case Opcode::IsUnmodifiedGenerator:
@@ -780,7 +780,7 @@ private:
     {
         if (opcode() != Opcode::CallBuiltin || m_subject.builtinCallForm() != BuiltinCallForm::Whole)
             return false;
-        std::optional<uint32_t> number = BuiltinBindings::directFunctionNumberOf(m_subject.overload(), m_subject.numberOfVariadicOperands());
+        std::optional<uint32_t> number = BuiltinBindings::directFunctionNumberOf(m_subject.overload(), m_subject.numberOfVariadicOperands(), m_context.program.usesThreads);
         return number && BuiltinBindings::directFunctionAt(*number).returnsNumber;
     }
 

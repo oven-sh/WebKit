@@ -20,6 +20,7 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsBarriers.h"
 #include "AOTStubsHashTables.h"
+#include "AOTStubsSharedArrays.h"
 #include "AOTTrailingZeros.h"
 #include "AOTVector.h"
 #include "CompleteSubspace.h"
@@ -555,6 +556,33 @@ StubSignature signatureOfSetAdd(StubKey) { return signatureOfLookup(); }
 StubSignature signatureOfMapDelete(StubKey) { return signatureOfLookup(); }
 StubSignature signatureOfSetDelete(StubKey) { return signatureOfLookup(); }
 StubSignature signatureOfMapSet(StubKey) { return StubSignature::withGPRResult({ ownerOfHashTableGPR, argumentGPR(0), argumentGPR(1) }); }
+
+StubSignature signatureOfMethodOfSharedTable(StubKey key)
+{
+    return key == methodOfSharedTable(TableMethod::MapSet) ? signatureOfMapSet(key) : StubSignature::withGPRResult({ ownerOfHashTableGPR, argumentGPR(0) });
+}
+
+void generateMethodOfSharedTable(StubAssembler& jit)
+{
+    auto call = [&](Entry entry, std::optional<GPRReg> value = std::nullopt) { emitCallTableOperation(jit, jit.operand(0), jit.operand(1), entry, value); };
+    switch (static_cast<TableMethod>(jit.key().form())) {
+    case TableMethod::MapDelete:
+        return call(Entry::operationAOTMapDelete);
+    case TableMethod::MapGet:
+        return call(Entry::operationAOTSharedMapGet);
+    case TableMethod::MapHas:
+    case TableMethod::SetHas:
+        return call(Entry::operationAOTSharedMapHas);
+    case TableMethod::MapSet:
+        return call(Entry::operationAOTMapSet, jit.operand(2));
+    case TableMethod::SetAdd:
+        return call(Entry::operationAOTSetAdd);
+    case TableMethod::SetDelete:
+        return call(Entry::operationAOTSetDelete);
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
 StubSignature signatureOfNewMap(StubKey) { return StubSignature::withGPRResult({ }); }
 StubSignature signatureOfNewSet(StubKey) { return StubSignature::withGPRResult({ }); }
 StubSignature signatureOfNewWeakMap(StubKey) { return StubSignature::withGPRResult({ }); }

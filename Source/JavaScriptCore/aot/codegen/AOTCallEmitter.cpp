@@ -191,6 +191,8 @@ Machine::PatchOperation* CallEmitter::emitCall(const OperationContext& context, 
 
     Machine::PatchOperation* patchpoint = calls.createCallPatchpoint(context, request);
     patchpoint->setEntersCompiledCode(true);
+    m_records.frame.entersUnitsWithoutStub |= target.kind != TargetKind::Stub;
+    m_records.frame.callsOwnFunction |= target.kind == TargetKind::Function && target.calledUnit.function == m_unit.function;
     if (options.callerSuspendsAtReturn)
         patchpoint->setNeedsFrameRecord(true);
     else if (summaryOfCalledStub && summaryOfCalledStub->signature.filledOutOfResultInFront && !target.immediate && !options.numberedImmediate) {

@@ -64,6 +64,7 @@ public:
     JS_EXPORT_PRIVATE ~StrongSet();
 
     VM& vm() { return m_vm; }
+    const SharedStateLock& threadLock() const { return m_threadLock; }
 
     static StrongSet* setFor(HandleSlot);
 

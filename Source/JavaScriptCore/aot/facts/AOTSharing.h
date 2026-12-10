@@ -15,6 +15,10 @@ namespace JSC { namespace AOT {
 
 class BuildContext;
 
+namespace Wire {
+struct SharingRemarkRecord;
+}
+
 namespace Typed {
 
 class BodyIndex;
@@ -80,7 +84,8 @@ public:
     // Also if only the part behind an await or a yield may.
     bool mayRunOffMainThread(FunctionID function) const { return m_tables && lookUpMayRunOffMainThread(function); }
 
-    const SharingTables* tables() const { return m_tables.get(); }
+    // Empty unless the build asks for ReportSet::Sharing.
+    std::span<const Wire::SharingRemarkRecord> remarks() const;
 
 private:
     Sharing lookUpValue(FunctionID, const BodyIndex&, ValueID) const;

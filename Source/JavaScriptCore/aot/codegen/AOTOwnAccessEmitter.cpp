@@ -33,11 +33,11 @@ void OwnAccessEmitter::generatePropHasOwn(const ValueContext& value)
         if (accesses.isSymbolOfRealm(key) || value->receivers())
             return Condition(m_out.castToInt32(callStub(value, inByValCached(PresenceQuestion::HasOwn), { object.value(), accesses.cellOfKey(value, key).value() }).first));
         Condition hasOwn = accesses.findsName(value, object, key, PresenceQuestion::HasOwn);
-        if (accesses.verifiesFastPathAnswers(key)) [[unlikely]]
+        if (accesses.verifiesFastPathAnswers(key) && !value->isShared()) [[unlikely]]
             accesses.verifyFastPathAnswer(value, object, key, boxBoolean(hasOwn), StubThatAnswers::PresenceOfOwnName, accesses.slowPathReadCount());
         return hasOwn;
     };
-    if (!value->receivers()) {
+    if (!value->receivers() || value->isShared()) {
         defineTest(value, askRunTime());
         return;
     }

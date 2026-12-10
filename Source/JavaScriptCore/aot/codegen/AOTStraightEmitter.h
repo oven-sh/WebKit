@@ -103,6 +103,7 @@ public:
     CodeUnit unit() const { return m_unit; }
     FunctionID function() const { return m_unit.function; }
     const BodyIndex& index() const { return m_index; }
+    bool isShared(const BodyValue&) const;
     CCallHelpers& jit()
     {
         storeWhatWaitsInRegister();
