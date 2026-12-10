@@ -2629,24 +2629,23 @@ void Heap::setIsStoppedInGroup(bool isStopped)
 static void freeEmptyBlocksForOtherThreads(Heap& heap)
 {
     SweepingScope sweepingScope(heap);
-    heap.objectSpace().forEachDirectory([&](BlockDirectory& directory) {
-        if (directory.destruction() != DoesNotNeedDestruction && directory.subspace() != &heap.stringSpace && directory.subspace() != &heap.ropeStringSpace) {
+    for (BlockDirectory* directory = heap.objectSpace().firstDirectory(); directory; directory = directory->nextDirectory()) {
+        if (directory->destruction() != DoesNotNeedDestruction && directory->subspace() != &heap.stringSpace && directory->subspace() != &heap.ropeStringSpace) {
             // Of such a directory this frees the blocks that have been swept.
-            if (directory.destruction() == NeedsDestruction)
-                directory.shrink();
-            return IterationStatus::Continue;
+            if (directory->destruction() == NeedsDestruction)
+                directory->shrink();
+            continue;
         }
-        for (unsigned cursor = 0; MarkedBlock::Handle* block = directory.findBlockToSweep(cursor); ++cursor) {
+        for (unsigned cursor = 0; MarkedBlock::Handle* block = directory->findBlockToSweep(cursor); ++cursor) {
             bool maySweep = block->isEmpty() && block->weakSet().isEmpty();
             if (maySweep)
                 block->sweep(nullptr);
             if (maySweep && block->isEmpty())
                 heap.objectSpace().freeBlock(block);
             else
-                directory.didFinishUsingBlock(block);
+                directory->didFinishUsingBlock(block);
         }
-        return IterationStatus::Continue;
-    });
+    }
 }
 
 // The heap's own thread may sleep through any number of collections.
