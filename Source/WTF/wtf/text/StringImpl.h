@@ -435,8 +435,10 @@ public:
     SUPPRESS_TSAN bool isStatic() const { return (m_refCount.load(std::memory_order_relaxed) & s_refCountFlagsOfImmortalString) == s_refCountFlagIsStaticString; }
     // Its references are not counted, so threads that use it write nothing. Every static string is.
     SUPPRESS_TSAN bool isImmortal() const { return m_refCount.load(std::memory_order_relaxed) & s_refCountFlagIsStaticString; }
-    // Fails for a string that holds on to much memory, and if the process has made that many strings immortal.
-    WTF_EXPORT_PRIVATE bool tryMakeImmortal(unsigned limit);
+    // Takes one from the budget. Fails if that is used up, and for a string that holds on to much memory.
+    WTF_EXPORT_PRIVATE bool tryMakeImmortal(std::atomic<int>& budget);
+
+    bool ownsCharacters() const { return bufferOwnership() == BufferOwned || (bufferOwnership() == BufferInternal && requiresCopy()); }
 
     // Relaxed, so only suitable for heuristics. Use hasOneRef() to decide whether the caller owns the string exclusively.
     uint32_t refCount() const { return m_refCount.load(std::memory_order_relaxed) / s_refCountIncrement; }

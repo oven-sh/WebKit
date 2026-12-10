@@ -55,9 +55,7 @@ public:
     WTF_EXPORT_PRIVATE void startSharing();
     WTF_EXPORT_PRIVATE void stopSharing();
     // At any time, on any thread. The table also does it by itself as it grows.
-    WTF_EXPORT_PRIVATE void removeUnusedSharedAtoms();
-    // A few atoms in each shard do not make it grow, however large they are.
-    bool hasAddedLargeSharedAtoms() const { return m_shared->bytesOfNewLargeAtoms.load(std::memory_order_relaxed) > 16 * MB; }
+    WTF_EXPORT_PRIVATE void removeUnusedSharedAtoms(bool evenIfFewWereAdded);
     // The names of a program, which are the first atoms, and the atoms that are looked up most become immortal from here on.
     WTF_EXPORT_PRIVATE void willBeUsedInParallel();
 
@@ -111,8 +109,6 @@ private:
         unsigned numberOfSharers { 0 };
         std::atomic<bool> isUsedInParallel { false };
     };
-    static constexpr unsigned limitOfImmortalNames = 48 * 1024;
-    static constexpr unsigned limitOfImmortalAtoms = 2 * limitOfImmortalNames;
 
     StringTableImpl m_table;
     std::unique_ptr<Shared> m_shared;

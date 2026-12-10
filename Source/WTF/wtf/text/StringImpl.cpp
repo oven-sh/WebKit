@@ -123,18 +123,17 @@ StringImpl::StaticStringImpl StringImpl::s_emptyAtomString("", StringImpl::Strin
 
 constinit std::atomic<bool> StringImpl::s_threadsShareReferences { false };
 
-bool StringImpl::tryMakeImmortal(unsigned limit)
+bool StringImpl::tryMakeImmortal(std::atomic<int>& budget)
 {
-    static constinit std::atomic<unsigned> count;
     if (isImmortal())
         return true;
-    if (count.load(std::memory_order_relaxed) >= limit)
+    if (budget.load(std::memory_order_relaxed) <= 0)
         return false;
     SUPPRESS_UNCOUNTED_LOCAL const StringImpl* holder = bufferOwnership() == BufferSubstring ? substringBuffer() : this;
     if (holder->bufferOwnership() != BufferInternal || holder->length() > 64)
         return false;
 
-    count.fetch_add(1, std::memory_order_relaxed);
+    budget.fetch_sub(1, std::memory_order_relaxed);
     m_refCount.fetch_or(s_refCountFlagsOfImmortalString, std::memory_order_relaxed);
 #if ASAN_ENABLED
     // For the leak checker.

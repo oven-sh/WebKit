@@ -126,8 +126,9 @@ private:
         shard.bytesUntilRemoval -= size;
         if (size > AtomStringTable::minimumBytesBetweenRemovals)
             shared.bytesOfNewLargeAtoms.fetch_add(size, std::memory_order_relaxed);
+        static constinit std::atomic<int> budget { 32 * 1024 };
         if (shared.isUsedInParallel.load(std::memory_order_relaxed))
-            atom.tryMakeImmortal(AtomStringTable::limitOfImmortalNames);
+            atom.tryMakeImmortal(budget);
     }
 
     static NEVER_INLINE void unlock(AtomStringTable::Shard& shard) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
@@ -145,8 +146,9 @@ private:
             return;
         m_shard->numberOfHits = 0;
         if (!atom.isImmortal()) {
+            static constinit std::atomic<int> budget { 32 * 1024 };
             bool isFrequent = std::exchange(m_shard->lastSampledAtom, &atom) == &atom;
-            if (!isFrequent || !m_shared->isUsedInParallel.load(std::memory_order_relaxed) || !atom.tryMakeImmortal(AtomStringTable::limitOfImmortalAtoms))
+            if (!isFrequent || !m_shared->isUsedInParallel.load(std::memory_order_relaxed) || !atom.tryMakeImmortal(budget))
                 return;
         }
         auto& atoms = m_shared->immortalAtoms;
@@ -279,8 +281,8 @@ static NEVER_INLINE Ref<AtomStringImpl> addSharedAtom(AtomStringTable& table, co
 static NEVER_INLINE Ref<AtomStringImpl> addSharedAtom(AtomStringTable& table, StringImpl& string)
 {
     return findOrAddSharedAtom(table, string, string.hash(), [&] {
-        // Any thread frees an atom, and the table does not know of memory that is not the atom's own.
-        if (!string.isExternal() && !string.isSubString() && string.trySetIsAtom())
+        // The atom outlives its users, which may have lent it its characters, and any thread frees it.
+        if (string.ownsCharacters() && string.trySetIsAtom())
             return &Ref { string }.leakRef();
         Ref copy = string.is8Bit() ? StringImpl::create(string.span8()) : StringImpl::create(string.span16());
         copy->hash();

@@ -30,6 +30,7 @@
 #include "JSCJSValueInlines.h"
 #include "MarkedBlockCage.h"
 #include "SymbolObject.h"
+#include "VMGroup.h"
 #include <wtf/text/MakeString.h>
 
 namespace JSC {
@@ -61,17 +62,23 @@ Symbol::Symbol(VM& vm, const String& string, JSString* description)
 {
 }
 
+static ALWAYS_INLINE void willAddSymbolToMap(VM& vm, SymbolImpl& uid)
+{
+    if (MarkedBlockCage::isRequired()) [[unlikely]]
+        MarkedBlockCage::willAddSymbol(vm);
+    // The first symbols are the keys of a program, whose reference counts all threads would be writing to.
+    static constinit std::atomic<int> budget { 8 * 1024 };
+    if (threadsEnabled()) [[unlikely]]
+        uid.tryMakeImmortal(budget);
+}
+
 void Symbol::finishCreation(VM& vm)
 {
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
 
-    if (MarkedBlockCage::isRequired()) [[unlikely]]
-        MarkedBlockCage::willAddSymbol(vm);
-    // The first symbols are the keys of a program, whose reference counts all threads would be writing to.
-    if (threadsEnabled()) [[unlikely]]
-        uid().tryMakeImmortal(4096);
-    vm.rootVM().symbolImplToSymbolMap.set(&m_privateName.uid(), this);
+    willAddSymbolToMap(vm, uid());
+    vm.symbolImplToSymbolMap.set(&m_privateName.uid(), this);
 }
 
 JSValue Symbol::toPrimitive(JSGlobalObject*, PreferredPrimitiveType) const
@@ -171,17 +178,39 @@ Symbol* Symbol::createWithDescription(VM& vm, const String& description, JSStrin
 
 Symbol* Symbol::create(VM& vm, SymbolImpl& uid)
 {
-    auto& symbols = vm.rootVM().symbolImplToSymbolMap;
-    if (Symbol* symbol = symbols.get(&uid))
+    if (Symbol* symbol = vm.symbolImplToSymbolMap.get(&uid))
         return symbol;
 
-    SharedStateLocker locker { symbols.threadLock() };
-    if (Symbol* symbol = threadsEnabled() ? symbols.get(&uid) : nullptr)
+    if (threadsEnabled()) [[unlikely]] {
+        willAddSymbolToMap(vm, uid);
+        Symbol* symbol = findOrCreateForAllThreads(vm, uid);
+        vm.symbolImplToSymbolMap.set(&uid, symbol);
         return symbol;
+    }
 
     Symbol* symbol = new (NotNull, allocateCell<Symbol>(vm)) Symbol(vm, uid);
     symbol->finishCreation(vm);
     return symbol;
+}
+
+// A cell that was made together with its SymbolImpl is in the map of the thread that made it. Any other is in the root's.
+NEVER_INLINE Symbol* Symbol::findOrCreateForAllThreads(VM& vm, SymbolImpl& uid)
+{
+    auto& symbolsOfRoot = vm.rootVM().symbolImplToSymbolMap;
+    if (Symbol* symbol = symbolsOfRoot.get(&uid))
+        return symbol;
+    if (!uid.isRegistered() && !uid.isStatic()) {
+        for (VM* other : vm.group()->vms()) {
+            if (Symbol* symbol = other->symbolImplToSymbolMap.get(&uid))
+                return symbol;
+        }
+    }
+
+    Symbol* symbol = new (NotNull, allocateCell<Symbol>(vm)) Symbol(vm, uid);
+    symbol->Base::finishCreation(vm);
+    return symbolsOfRoot.ensureValue(&uid, [&] {
+        return symbol;
+    });
 }
 
 } // namespace JSC

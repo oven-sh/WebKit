@@ -90,11 +90,12 @@ void AtomStringTable::stopSharing()
 
 void AtomStringTable::willBeUsedInParallel()
 {
+    static constinit std::atomic<int> budget { 256 * 1024 };
     m_shared->isUsedInParallel.store(true, std::memory_order_relaxed);
     for (auto& shard : m_shared->shards) {
         Locker locker { shard.lock };
         for (auto& string : shard.table)
-            string->tryMakeImmortal(limitOfImmortalNames);
+            string->tryMakeImmortal(budget);
     }
 }
 
@@ -120,8 +121,11 @@ Vector<Ref<StringImpl>> AtomStringTable::Shard::takeUnusedAtoms()
     return unused;
 }
 
-void AtomStringTable::removeUnusedSharedAtoms()
+void AtomStringTable::removeUnusedSharedAtoms(bool evenIfFewWereAdded)
 {
+    // A shard keeps its last atoms until it gets more, however large they are.
+    if (!evenIfFewWereAdded && m_shared->bytesOfNewLargeAtoms.load(std::memory_order_relaxed) < 16 * MB)
+        return;
     m_shared->bytesOfNewLargeAtoms.store(0, std::memory_order_relaxed);
     for (auto& shard : m_shared->shards) {
         Vector<Ref<StringImpl>> unused;

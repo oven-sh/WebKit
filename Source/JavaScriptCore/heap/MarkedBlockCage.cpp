@@ -422,7 +422,7 @@ static bool mayCollectForRoom(VM& vm)
 
 static bool tryGrowTableOfSymbolsEarly(VM& vm)
 {
-    auto& symbols = vm.rootVM().symbolImplToSymbolMap;
+    auto& symbols = vm.symbolImplToSymbolMap;
     SharedStateLocker locker { symbols.threadLock() };
     return symbols.tryGrowEarly();
 }

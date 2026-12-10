@@ -25,12 +25,12 @@
 
 #if ENABLE(AOT)
 #include "AOTPropertyCachesStringKeys.h"
-#include "RetainedStrings.h"
 #endif
 #include "JSGlobalObjectFunctions.h"
 #include "JSGlobalObjectInlines.h"
 #include "JSObjectInlines.h"
 #include "JSStringVisitInlines.h"
+#include "RetainedStrings.h"
 #include "StringObject.h"
 #include "StrongInlines.h"
 #include "StructureCreateInlines.h"
@@ -444,6 +444,20 @@ static uint8_t* stackLimitOfCurrentThread(VM& vm)
     return static_cast<uint8_t*>(stack.contains(limit) ? limit : stack.recursionLimit());
 }
 
+// So that N threads do not make N copies of a long rope. No other lock is taken under this one.
+static NEVER_INLINE bool tryResolveRopeOnce(VM& vm, const JSRopeString& rope)
+{
+    {
+        CellLocker locker { &rope };
+        if (!rope.isRope())
+            return true;
+        if (rope.resolveRopeWithoutGC().isNull())
+            return false;
+    }
+    vm.heap.reportExtraMemoryAllocated(&rope, rope.getValueImpl()->sizeInBytes());
+    return true;
+}
+
 template<bool reportAllocation, typename Function>
 const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function& function) const
 {
@@ -466,9 +480,7 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
             return stackLimitOfCurrentThread(vm);
     };
 
-    // So that N threads do not make N copies of a long one.
-    CellLocker threadLocker { length() >= 64 * KB ? this : nullptr };
-    if (threadsEnabled() && !isRope()) [[unlikely]]
+    if (reportAllocation && length() >= 64 * KB && threadsEnabled() && tryResolveRopeOnce(vm, *this)) [[unlikely]]
         return valueInternal();
 
     if (is8Bit()) {
@@ -482,7 +494,6 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
         size_t sizeToReport = newImpl->cost();
         resolveRopeInternalNoSubstring(buffer, stackLimit());
         convertToNonRope(function(newImpl.releaseNonNull()));
-        threadLocker.unlockEarly();
         if constexpr (reportAllocation)
             vm.heap.reportExtraMemoryAllocated(this, sizeToReport);
         return valueInternal();
@@ -498,7 +509,6 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
     size_t sizeToReport = newImpl->cost();
     resolveRopeInternalNoSubstring(buffer, stackLimit());
     convertToNonRope(function(newImpl.releaseNonNull()));
-    threadLocker.unlockEarly();
     if constexpr (reportAllocation)
         vm.heap.reportExtraMemoryAllocated(this, sizeToReport);
     return valueInternal();
