@@ -1993,14 +1993,14 @@ void ProgramStatics::willAnalyzeHeap(VM& vm)
     ASSERT(vm.heap.isDeferred());
     Vector<std::pair<JSCell*, JSCell*>>& scopes = m_scopesOfClosures.list;
     scopes.shrink(0);
-    {
-        HeapIterationScope iterationScope(vm.heap);
-        vm.heap.aotClosureSpace<SubspaceAccess::OnMainThread>()->forEachLiveCell([&](HeapCell* cell, HeapCell::Kind) {
+    vm.heap.forEachHeapOfGroup([&](JSC::Heap& heap) {
+        HeapIterationScope iterationScope(heap);
+        heap.aotClosureSpace<SubspaceAccess::OnMainThread>()->forEachLiveCell([&](HeapCell* cell, HeapCell::Kind) {
             SUPPRESS_MEMORY_UNSAFE_CAST auto* closure = static_cast<JSCell*>(cell);
             if (closure->structure()->realm() == m_instance.globalObject && hasScopeInHeapSnapshots(closure))
                 scopes.append({ closure, nullptr });
         });
-    }
+    });
     std::ranges::sort(scopes);
     for (auto& [closure, scope] : scopes)
         scope = createScopeInHeapSnapshot(vm, m_structureOfScopesOfClosures, closure);

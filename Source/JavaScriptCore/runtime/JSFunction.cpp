@@ -230,7 +230,6 @@ JSObject* JSFunction::prototypeForConstruction(VM& vm, JSGlobalObject* globalObj
 
 FunctionRareData* JSFunction::allocateAndInitializeRareData(JSGlobalObject* globalObject, size_t inlineCapacity)
 {
-    CellLocker threadLocker { this };
     if (threadsEnabled()) [[unlikely]] {
         ensureRareData(globalObject->vm());
         return initializeRareData(globalObject, inlineCapacity);

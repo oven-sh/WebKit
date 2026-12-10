@@ -4133,6 +4133,8 @@ NODELETE void slowValidateCell(JSGlobalObject* globalObject)
 
 void JSGlobalObject::setInspectable(bool inspectable)
 {
+    if (VMGroup* group = vm().group(); group && inspectable)
+        group->generatesCodeForDebugger.store(true);
 #if ENABLE(REMOTE_INSPECTOR)
     // FIXME: <http://webkit.org/b/246237> Local inspection should be controlled by `inspectable` API.
     m_inspectorDebuggable->setInspectable(inspectable);
@@ -4327,6 +4329,8 @@ CheckedPtr<ConsoleClient> JSGlobalObject::consoleClient() const
 
 void JSGlobalObject::setDebugger(Debugger* debugger)
 {
+    if (VMGroup* group = vm().group(); group && debugger)
+        group->generatesCodeForDebugger.store(true);
     m_debugger = debugger;
     updateCanFastQueueMicrotask();
     if (debugger)
@@ -4335,6 +4339,8 @@ void JSGlobalObject::setDebugger(Debugger* debugger)
 
 bool JSGlobalObject::hasInteractiveDebugger() const
 {
+    if (threadsEnabled()) [[unlikely]]
+        return vm().group()->generatesCodeForDebugger.load();
     return m_debugger && m_debugger->isInteractivelyDebugging();
 }
 
@@ -4437,6 +4443,13 @@ ThreadRealmState* JSGlobalObject::threadRealmStateSlow() const
 
 void JSGlobalObject::addWeakTicket(DeferredWorkTimer::Ticket& ticket)
 {
+    // The set has a lock of its own. That of the global object would slow down every other thread's use of a global.
+    if (threadsEnabled() && m_weakTickets) [[unlikely]] {
+        m_weakTickets->add(ticket);
+        vm().writeBarrier(this);
+        return;
+    }
+
     CellLocker threadLocker { this };
     Locker locker { cellLock() };
     if (!m_weakTickets) {

@@ -67,7 +67,21 @@ ALWAYS_INLINE void WeakMapImpl<WeakMapBucket>::add(VM& vm, JSCell* key, JSValue 
 template <typename WeakMapBucket>
 ALWAYS_INLINE void WeakMapImpl<WeakMapBucket>::add(VM& vm, JSCell* key, JSValue value, uint32_t hash)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return addWithThreads(vm, key, value, hash);
+    addWithoutLocking(vm, key, value, hash);
+}
+
+template <typename WeakMapBucket>
+NEVER_INLINE void WeakMapImpl<WeakMapBucket>::addWithThreads(VM& vm, JSCell* key, JSValue value, uint32_t hash)
+{
     CellLocker threadLocker { this };
+    addWithoutLocking(vm, key, value, hash);
+}
+
+template <typename WeakMapBucket>
+ALWAYS_INLINE void WeakMapImpl<WeakMapBucket>::addWithoutLocking(VM& vm, JSCell* key, JSValue value, uint32_t hash)
+{
     AssertNoGC assertNoGC;
     ASSERT_WITH_MESSAGE(jsWeakMapHash(key) == hash, "We expect hash value is what we expect.");
 

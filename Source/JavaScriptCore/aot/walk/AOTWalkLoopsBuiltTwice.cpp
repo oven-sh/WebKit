@@ -6522,6 +6522,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         return build(WTF::move(narrowed));
     };
     for (VariableID variable : variablesCheckedInTurns) {
+        TestOfFirstStore testOfFirstStore(*this);
         Draft read(Opcode::GetModuleVariable, origin);
         read.setVariable(variable);
         bool isDeferred = !!plan().deferredDefinitions().findDeferred(variable);
@@ -6568,6 +6569,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         return false;
     hasTestInFront |= hasGuardedSlot;
     for (const CheckedInstanceField& checked : checkedInstanceFields) {
+        TestOfFirstStore testOfFirstStore(*this);
         Draft read(Opcode::GetEnvironmentField, origin);
         read.setEnvironmentOperand(checked.instance);
         read.setLayout(checked.field.layout);
