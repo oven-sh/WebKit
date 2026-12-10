@@ -1418,6 +1418,7 @@ static ALWAYS_INLINE SuspendedAsyncFunction describeSuspendedAsyncFunction(Saved
 {
     if (saved->kind() != CoroutineKind::AsyncFunction)
         return { };
+    CellLocker locker { saved };
     switch (saved->continuation()) {
     case SavedFrame::Continuation::None:
         return { saved, nullptr, nullptr };
@@ -1535,8 +1536,8 @@ Vector<JSPromise*, 4> promisesSettledBy(JSCell* coroutine)
             promises.append(promise);
         else if (JSPromise* own = asyncFunctionPromise(current))
             promises.append(own);
-        else if (auto* saved = tryGetSavedFrame(current); saved && saved->waiter())
-            work.append(saved->waiter());
+        else if (SavedFrame* waiter = findSuspendedAsyncFunction(current).waiter)
+            work.append(waiter);
     }
     return promises;
 }
@@ -1581,6 +1582,7 @@ JSCell* appendDirectAsyncCallers(VM& vm, JSCell*, WTF::Vector<StackFrame>& resul
             // The elements of a combinator share its promise. The caller keeps the list of the promises it has followed.
             if (current.coroutine->continuation() == SavedFrame::Continuation::CombinatorElement)
                 return current.coroutine;
+            CellLocker locker { current.promise };
             uint16_t flags = current.promise->flags();
             bool isAwaitedByCompiledCode = (flags & mask) == isAwaitedWith(InternalMicrotask::CompiledAsyncFunctionResume) || (flags & mask) == isAwaitedWith(InternalMicrotask::CompiledModuleBodyResume);
             if (!isAwaitedByCompiledCode || results.size() >= maxStackSize) {
@@ -1588,6 +1590,7 @@ JSCell* appendDirectAsyncCallers(VM& vm, JSCell*, WTF::Vector<StackFrame>& resul
                 return hasNoAwaiters ? nullptr : current.coroutine;
             }
             JSValue context = current.promise->inlineReactionContext();
+            locker.unlockEarly();
             if (!context || !context.isCell())
                 return current.coroutine;
             caller = findSuspendedAsyncFunction(context.asCell());

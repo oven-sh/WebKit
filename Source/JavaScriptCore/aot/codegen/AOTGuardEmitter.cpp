@@ -265,6 +265,10 @@ void GuardEmitter::generateHasNoFieldOutsideSlot(const ValueContext& value)
 
 void GuardEmitter::generateHasKeyOrder(const ValueContext& value)
 {
+    if (value->isShared()) {
+        defineTest(value, boolean(false));
+        return;
+    }
     std::optional<uint32_t> expected = m_plan.keyOrders().findOrderWord(value->layout(), value->fields());
     if (!expected) {
         failAndDefineFalse(value, InternalErrorKind::InvalidGuard);

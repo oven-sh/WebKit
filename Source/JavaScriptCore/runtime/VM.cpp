@@ -607,8 +607,12 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, V
     // immediately on registration sees a fully constructed VM.
     VMManager::singleton().notifyVMConstruction(*this);
 
-    if (m_group)
+    if (m_group) {
         m_group->didConstruct(*this);
+#if USE(BUN_JSC_ADDITIONS)
+        m_asyncContextTrackingEnabled = rootVM().m_asyncContextTrackingEnabled;
+#endif
+    }
 }
 
 void VM::createInitialCells()
@@ -2432,6 +2436,18 @@ bool VM::hasLanguageChange()
 }
 
 #if USE(BUN_JSC_ADDITIONS)
+void VM::setAsyncContextTrackingEnabled()
+{
+    if (m_asyncContextTrackingEnabled || !m_group || !m_group->hasThreads()) [[likely]] {
+        m_asyncContextTrackingEnabled = true;
+        return;
+    }
+    m_group->runWithOtherThreadsStopped(*this, [&] {
+        for (VM* vm : m_group->vms())
+            vm->m_asyncContextTrackingEnabled = true;
+    });
+}
+
 void VM::clearForTimeZoneChange()
 {
     if (m_group && m_group->hasThreads()) [[unlikely]]

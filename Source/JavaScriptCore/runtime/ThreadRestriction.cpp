@@ -6,6 +6,7 @@
 #include "config.h"
 #include "ThreadRestriction.h"
 
+#include "AOTObject.h"
 #include "DateInstance.h"
 #include "ErrorInstance.h"
 #include "JSArrayBuffer.h"
@@ -130,11 +131,19 @@ bool isClassOfRestrictedObjects(const ClassInfo* classInfo)
 
 bool isRestrictedToThreadSlow(const JSCell* cell)
 {
+#if ENABLE(AOT)
+    if (AOT::Object* compiled = AOT::compiledObjectOrNull(cell))
+        return compiled->isRestricted();
+#endif
     return isClassOfRestrictedObjects(cell->classInfo());
 }
 
 void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
 {
+#if ENABLE(AOT)
+    if (AOT::Object* compiled = AOT::compiledObjectOrNull(this))
+        return compiled->restrictToCurrentThread(globalObject);
+#endif
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 

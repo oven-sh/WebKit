@@ -40,6 +40,8 @@ static void emitUnmodifiedGeneratorCheck(StubAssembler& jit, GPRReg generator, G
     Jump isAsAllPlainOnesAreMade = jit.branch32(CCallHelpers::Equal, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.plainGeneratorHeader)));
     loadStructure(jit, generator, scratch);
     jit.loadPtr(Address(scratch, Structure::prototypeOffset()), scratch);
+    if (jit.options().sharesGenerators)
+        otherwise.append(jit.branchIfNotCell(scratch));
     jit.load32(Address(scratch, JSCell::structureIDOffset()), scratch);
     otherwise.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.emptyGeneratorPrototypeStructureID))));
     isAsAllPlainOnesAreMade.link(&jit);
@@ -104,13 +106,19 @@ void generateStepGenerator(StubAssembler& jit)
 
     JumpList isNotStepped;
     emitStepCheck(jit, check, generator, status, scratch, isNotStepped);
-    jit.load32(Address(generator, Generator::offsetOfState()), status);
-    isNotStepped.append(jit.branch32(CCallHelpers::LessThan, status, TrustedImm32(0)));
-    jit.loadPtr(Address(generator, Generator::offsetOfSavedFrame()), saved);
-    if (!jit.options().hasOneInstance) {
-        jit.load32(Address(saved, JSCell::structureIDOffset()), scratch);
-        isNotStepped.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.savedFrameHeader))));
-    }
+    auto loadFrameToResume = [&](JumpList& otherwise) {
+        jit.load32(Address(generator, Generator::offsetOfState()), status);
+        otherwise.append(jit.branch32(CCallHelpers::LessThan, status, TrustedImm32(0)));
+        jit.loadPtr(Address(generator, Generator::offsetOfSavedFrame()), saved);
+        if (!jit.options().hasOneInstance) {
+            jit.load32(Address(saved, JSCell::structureIDOffset()), scratch);
+            otherwise.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.savedFrameHeader))));
+        }
+    };
+    Jump isShared;
+    if (jit.options().sharesGenerators)
+        isShared = jit.branchTest32(CCallHelpers::NonZero, jit.operand(1), TrustedImm32(stepsSharedGeneratorBit));
+    loadFrameToResume(isNotStepped);
 
     JumpList hasNoLeafStep;
     jit.load64(Address(saved, SavedFrame::offsetOfAsyncContext()), scratch);
@@ -120,9 +128,24 @@ void generateStepGenerator(StubAssembler& jit)
     jit.add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.code)), scratch);
     jit.move(generator, generatorOfLeafStep);
     jit.farJump(scratch, JSEntryPtrTag);
-
     hasNoLeafStep.link(&jit);
+    Label resumes = jit.label();
     jit.jumpToStub(resumeSteppedGenerator());
+
+    // No leaf step, which would return straight to the caller, past where the claim is given up.
+    if (isShared.isSet()) {
+        isShared.link(&jit);
+        const Address isClaimed(generator, Generator::offsetOfIsClaimed());
+        LockedStretch locked(jit, true, generator, status, scratch, isNotStepped);
+        locked.failures().append(jit.branchTest8(CCallHelpers::NonZero, isClaimed));
+        jit.loadFence();
+        loadFrameToResume(locked.failures());
+        jit.store8(TrustedImm32(1), isClaimed);
+        locked.unlock();
+        jit.and32(TrustedImm32(~stepsSharedGeneratorBit), jit.clobberOperand(1));
+        jit.jump().linkTo(resumes, &jit);
+        locked.emitFailures();
+    }
 
     isNotStepped.link(&jit);
     jit.move(TrustedImm32(static_cast<int32_t>(GeneratorStepStatus::NotStepped)), status);
@@ -164,6 +187,16 @@ void generateResumeSteppedGenerator(StubAssembler& jit)
     jit.returnToCaller();
 
     didYield.link(&jit);
+    if (jit.options().sharesGenerators) {
+        const Address isClaimed(status, Generator::offsetOfIsClaimed());
+        JumpList isNotClaimed;
+        if (!isX86()) {
+            isNotClaimed.append(jit.branchTest8(CCallHelpers::Zero, isClaimed));
+            jit.memoryFence();
+        }
+        jit.store8(TrustedImm32(0), isClaimed);
+        isNotClaimed.link(&jit);
+    }
     jit.move(TrustedImm32(static_cast<int32_t>(GeneratorStepStatus::Yielded)), status);
     jit.returnToCaller();
 }

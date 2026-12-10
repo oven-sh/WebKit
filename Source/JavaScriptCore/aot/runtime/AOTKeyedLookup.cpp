@@ -56,6 +56,7 @@ JSObject* KeyedLookup::objectInVariable() const
 
 JSValue KeyedLookup::tryGetOwn(JSGlobalObject* globalObject, JSString* key)
 {
+    SharedCellLocker locker { m_object };
     Structure* structure = m_object->structure();
     if (!JSCell::canUseFastGetOwnProperty(*structure))
         return { };
@@ -65,7 +66,7 @@ JSValue KeyedLookup::tryGetOwn(JSGlobalObject* globalObject, JSString* key)
     std::optional<uint32_t> index = parseIndex(PropertyName(name));
     if (!index)
         return m_object->fastGetOwnProperty(globalObject->vm(), *structure, PropertyName(name));
-    return m_object->canGetIndexQuickly(*index) ? m_object->getIndexQuickly(*index) : JSValue();
+    return m_object->tryGetIndexQuickly(*index);
 }
 
 JSValue KeyedLookup::tryGetFromObject(JSGlobalObject* globalObject, JSString* key)

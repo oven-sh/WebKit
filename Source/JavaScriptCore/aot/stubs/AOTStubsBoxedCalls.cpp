@@ -216,6 +216,10 @@ static void emitObjectIs(StubAssembler& jit, GPRReg scratch, JumpList& callsHost
 
 static void emitObjectFreeze(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
+    if (jit.options().sharesObjects) {
+        callsHostFunction.append(jit.jump());
+        return;
+    }
     constexpr GPRReg object = argumentGPR(0);
     constexpr LayoutData bitsThatForbid = [] {
         LayoutData bits { };
@@ -238,6 +242,10 @@ static void emitObjectFreeze(StubAssembler& jit, GPRReg scratch, JumpList& calls
 
 static void emitObjectHasOwnProperty(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
+    if (jit.options().sharesObjects) {
+        callsHostFunction.append(jit.jump());
+        return;
+    }
     const StubSignature target = signatureOf(hasOwnByValCachedBoxed());
     const GPRReg base = target.operands[0].gpr();
     const GPRReg key = target.operands[1].gpr();
@@ -821,6 +829,10 @@ static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsH
 
 static void emitObjectSetPrototypeOf(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
+    if (jit.options().sharesObjects) {
+        callsHostFunction.append(jit.jump());
+        return;
+    }
     static_assert(sizeof(PrototypeTransition) == 16 && hasOneBitSet(numberOfPrototypeTransitions));
     static_assert(indexOfPrototypeTransition(5 << prototypeTransitionHashShift, 3 << prototypeTransitionHashShift) == 6);
     constexpr GPRReg object = argumentGPR(0);

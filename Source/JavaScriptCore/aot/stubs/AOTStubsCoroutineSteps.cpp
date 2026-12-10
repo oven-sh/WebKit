@@ -117,6 +117,9 @@ void generateStepAsyncGenerator(StubAssembler& jit)
         hasDriver.link(&jit);
     }
 
+    // Another thread could finish the step and resume the driver before it has saved its frame. The engine answers with a promise.
+    if (jit.options().sharesAsyncGenerators)
+        stepsInEngine.append(jit.branchTest32(CCallHelpers::NonZero, consumer, TrustedImm32(stepsSharedAsyncGeneratorBit)));
     stepsInEngine.append(jit.branchIfNotType(iterator, JSAsyncGeneratorType));
     Jump isSent = jit.branchIfNotEmpty(value);
     jit.move(TrustedImm64(JSValue::ValueUndefined), value);

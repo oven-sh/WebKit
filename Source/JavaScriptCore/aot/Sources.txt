@@ -422,6 +422,7 @@ aot/stubs/AOTStubCalls.cpp
 aot/stubs/AOTStubCatalog.cpp
 aot/stubs/AOTStubEntrypoints.cpp
 aot/stubs/AOTStubsSharedArrays.cpp
+aot/stubs/AOTStubsSharedProperties.cpp
 aot/support/AOTCurrentWork.cpp
 aot/support/AOTDiagnostics.cpp
 aot/support/AOTPhaseTimes.cpp
