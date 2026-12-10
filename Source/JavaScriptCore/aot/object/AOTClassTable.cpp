@@ -418,7 +418,10 @@ void ClassTable::rememberClassConstructedBy(FunctionID function, const LayoutDat
 {
     uint32_t offset = m_tables.offsetOf(&classLayout);
     ASSERT(offset == findOffsetOfClassConstructedBy(m_tables, function));
-    m_classesOfFunctionsAsked[function.index() % numberOfClassesOfFunctionsAsked].store(static_cast<uint64_t>(function.index()) << 32 | isAnswered | offset, std::memory_order_relaxed);
+    std::atomic<uint64_t>& place = m_classesOfFunctionsAsked[function.index() % numberOfClassesOfFunctionsAsked];
+    uint64_t answer = static_cast<uint64_t>(function.index()) << 32 | isAnswered | offset;
+    if (place.load(std::memory_order_relaxed) != answer)
+        place.store(answer, std::memory_order_relaxed);
 }
 
 const LayoutData* ClassTable::classConstructedBy(FunctionID function) const

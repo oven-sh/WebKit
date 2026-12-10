@@ -28,9 +28,10 @@ namespace AOT {
 // The objects on prototype chains that the caches of one thread rely on. Only with useJSThreads.
 //
 // A cache tests the receiver's structure and nothing above it, and only its own thread touches it. So whoever changes such
-// an object posts the change to the other threads that rely on it. They drop what depends on it at their next poll, or as
-// soon as they synchronize with any thread, and until then see the object as it was. That is safe as long as the property
-// stays where it is and what it is: it is deleted, or turned into or from an accessor, only with those threads stopped.
+// an object posts the change to the other threads that rely on it. They drop what depends on it at their next poll, when they
+// synchronize with any thread, and before a shared access by name. Until then they see the object as it was. That is safe as
+// long as the property stays where it is and what it is: it is deleted, or turned into or from an accessor, only with those
+// threads stopped.
 //
 // A thread relies on an object before it takes the object's lock to read it, and a change is posted under that lock.
 class ChainReliance {
@@ -50,6 +51,10 @@ public:
     void postToOthers(JSObject* changed, UniquedStringImpl* nameOrNull);
     void takePostedChanges();
 
+    // This change names no object. So all threads hear of the first, and none relies on the absence of elements afterwards.
+    void willAddElementsToPrototype();
+    bool somePrototypeHasGotElements() const { return m_visitors->somePrototypeHasGotElements; }
+
     size_t removeDeadEntries(VM&, CollectionScope);
 
 private:
@@ -57,6 +62,8 @@ private:
     struct Visitors : ThreadSafeRefCounted<Visitors> {
         SharedStateLock lock;
         HashMap<JSObject*, Vector<ChainReliance*, 1>> byObject;
+        HashSet<ChainReliance*> all;
+        std::atomic<bool> somePrototypeHasGotElements { false };
     };
 
     static constexpr unsigned bitsOfHash = 13;
@@ -65,12 +72,14 @@ private:
     bool add(JSObject*);
     void forEachOther(JSObject*, const Invocable<void(ChainReliance&)> auto&) const;
     void post(JSObject* changed, UniquedStringImpl* nameOrNull);
+    void didPost();
 
     VM& m_vm;
     const Ref<Visitors> m_visitors;
     WTF::BitSet<1 << bitsOfHash> m_hashesOfOwnObjects;
     HashSet<JSObject*> m_objectsOfOtherHeaps;
     bool m_hasAddedSinceCollection { false };
+    bool m_hasHeardOfElements { false };
 
     Lock m_postLock;
     // A null name stands for all.

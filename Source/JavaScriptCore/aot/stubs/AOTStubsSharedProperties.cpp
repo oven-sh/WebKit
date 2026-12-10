@@ -77,6 +77,7 @@ private:
             loadIdentifier(jit, name, T10, slowPath);
         else
             loadNameOfKey(jit, name, T10, T11, slowPath);
+        leaveIfChainChangesArePosted();
         findHashedSlot(jit, access, { .structureID = T11, .uid = T10, .entry = T14, .header = header, .payload = payload, .scratch = payload, .kind = T10 }, slowPath);
     }
 
@@ -85,6 +86,13 @@ private:
         slowPath.append(jit.branchIfNotCell(receiver));
         jit.load32(Address(receiver, JSCell::structureIDOffset()), T11);
         findSlot(access);
+    }
+
+    // This thread may have seen a change of a prototype that its slots do not know of yet.
+    void leaveIfChainChangesArePosted()
+    {
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), T14);
+        slowPath.append(jit.branchTest8(CCallHelpers::NonZero, Address(T14, VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasPostedChainChanges))));
     }
 
     // The code of an arm does not fall through.

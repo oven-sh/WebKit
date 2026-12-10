@@ -1658,12 +1658,14 @@ static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedString
 JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedById, EncodedJSValue, (Instance* instance, EncodedJSValue base, uint32_t key))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetSharedById);
+    vm.didSynchronizeWithOtherThreads();
     OPERATION_RETURN(scope, JSValue::encode(getOfSharedObject(instance, JSValue::decode(base), identifierAt(instance, key).impl())));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedProperty))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetSharedByVal);
+    vm.didSynchronizeWithOtherThreads();
     JSValue base = JSValue::decode(encodedBase);
     JSValue property = JSValue::decode(encodedProperty);
     UniquedStringImpl* uid = base.isCell() ? nameOfKeyOfSharedObject(property) : nullptr;
@@ -1701,6 +1703,7 @@ static void putToSharedObject(Instance* instance, JSValue base, UniquedStringImp
 JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedById, void, (Instance* instance, EncodedJSValue base, uint32_t key, EncodedJSValue value, uint32_t putMode))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTPutSharedById);
+    vm.didSynchronizeWithOtherThreads();
     putToSharedObject(instance, JSValue::decode(base), identifierAt(instance, key).impl(), JSValue::decode(value), static_cast<PutMode>(putMode));
     OPERATION_RETURN(scope);
 }
@@ -1708,6 +1711,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedById, void, (Instance* instance, E
 JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedByVal, void, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedProperty, EncodedJSValue encodedValue, uint32_t putMode))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTPutSharedByVal);
+    vm.didSynchronizeWithOtherThreads();
     JSValue base = JSValue::decode(encodedBase);
     JSValue property = JSValue::decode(encodedProperty);
     JSValue value = JSValue::decode(encodedValue);
@@ -1754,12 +1758,14 @@ static bool hasOfSharedObject(Instance* instance, JSValue base, UniquedStringImp
 JSC_DEFINE_JIT_OPERATION(operationAOTHasSharedById, size_t, (Instance* instance, EncodedJSValue base, uint32_t key, uint32_t isIn))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTHasSharedById);
+    vm.didSynchronizeWithOtherThreads();
     OPERATION_RETURN(scope, hasOfSharedObject(instance, JSValue::decode(base), identifierAt(instance, key).impl(), { }, isIn));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTHasSharedByVal, size_t, (Instance* instance, EncodedJSValue base, EncodedJSValue encodedProperty, uint32_t isIn))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTHasSharedByVal);
+    vm.didSynchronizeWithOtherThreads();
     JSValue property = JSValue::decode(encodedProperty);
     OPERATION_RETURN(scope, hasOfSharedObject(instance, JSValue::decode(base), nameOfKeyOfSharedObject(property), property, isIn));
 }
