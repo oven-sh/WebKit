@@ -1092,7 +1092,7 @@ void setIntegrity(VM& vm, JSObject* object, Integrity level)
 Presence testIntegrity(JSObject* object, Integrity level)
 {
     Object* typed = compiledObjectOrNull(object);
-    if (!typed)
+    if (!typed || (level != Integrity::NonExtensible && typed->isRestricted()))
         return Presence::Unknown;
     return typed->testIntegrity(typed->vm(), objectIntegrity(level)) ? Presence::Present : Presence::Absent;
 }

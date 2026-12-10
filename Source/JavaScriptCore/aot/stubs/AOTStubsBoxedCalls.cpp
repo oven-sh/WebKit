@@ -263,6 +263,10 @@ static void emitObjectHasOwnProperty(StubAssembler& jit, GPRReg scratch, JumpLis
 
 static void emitObjectIntegrityTest(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
+    if (jit.options().sharesObjects) {
+        callsHostFunction.append(jit.jump());
+        return;
+    }
     const bool testsExtensibility = static_cast<BoxedCallForm>(jit.key().form()) == BoxedCallForm::ObjectIsExtensible;
     constexpr GPRReg object = argumentGPR(0);
     JumpList isNoObject;
@@ -2102,22 +2106,23 @@ StubKey hostCallLeftTo(BoxedCallForm form, unsigned count)
     return mayBeUnfetched ? callHostFunctionThatMayBeUnfetched(count) : callHostFunctionWithoutBoxedCall(count);
 }
 
-static bool receiverMayBeShared(const StubAssembler& jit, const BoxedCallHandler& handler)
+bool receiverMayBeShared(BoxedCallForm form, const StubOptions& options)
 {
+    const BoxedCallHandler& handler = boxedCallHandlers[static_cast<size_t>(form)];
     if (!handler.receiverTypes)
         return false;
     JSType type = handler.receiverTypes->first;
     if (type == JSMapType || type == JSSetType || type == JSWeakMapType || type == JSWeakSetType)
-        return jit.options().sharesCollections;
-    return type == ArrayType && jit.options().sharesArrays;
+        return options.sharesCollections;
+    return type == ArrayType && options.sharesArrays;
 }
 
 static BoxedCallForm boxedCallFormOf(TableMethod);
 
-// Operations and host functions lock their receiver. The handlers do not.
+// Any caller can get to the function itself. Operations and host functions lock their receiver, and the handlers do not.
 static void emitBoxedCallHandler(StubAssembler& jit, const BoxedCallHandler& handler, GPRReg scratch, JumpList& callsHostFunction)
 {
-    if (!receiverMayBeShared(jit, handler))
+    if (!receiverMayBeShared(handler.form, jit.options()))
         return handler.emit(jit, scratch, callsHostFunction);
     if (handler.emit == emitArrayPush && jit.key().count() == 1) {
         checkCalleeRealm(jit, scratch, callsHostFunction);
@@ -2328,7 +2333,7 @@ void generateTryCallMethodOfBuiltinClass(StubAssembler& jit)
     if (servesCallsByName(handler.form, jit.key().count())) {
         const GPRReg scratch = jit.allocateScratch(StubRegister::T9);
         branchUnlessReceiverFindsBuiltin(jit, handler, MethodIsRead::AtTheCall, scratch, misses);
-        emitBoxedCallHandler(jit, handler, scratch, misses);
+        handler.emit(jit, scratch, misses);
         misses.link(&jit);
     }
     jit.move(TrustedImm64(JSValue::encode(JSValue())), jit.result());
@@ -2353,7 +2358,7 @@ void generateCallMethodOfBuiltinClassByValue(StubAssembler& jit)
     const GPRReg scratch = jit.allocateScratch(StubRegister::T9);
     branchUnlessReceiverFindsBuiltin(jit, handler, MethodIsRead::InFrontOfTheCall, scratch, isOtherReceiver, callMethodOfProvenBuiltinClassByValue(handler.form, count));
     JumpList leavesUndone;
-    emitBoxedCallHandler(jit, handler, scratch, leavesUndone);
+    handler.emit(jit, scratch, leavesUndone);
     jit.linkToStub(leavesUndone, callValue(count));
     jit.linkToStub(isOtherReceiver, forOtherReceivers);
 }
@@ -2426,7 +2431,7 @@ void generateCallMethodThatMayBeUnread(StubAssembler& jit)
     if (asksClass) {
         branchUnlessReceiverFindsBuiltin(jit, handler, MethodIsRead::InFrontOfTheCallUnlessReceiverFindsIt, scratch, callsValue);
         isReadAndFound.link(&jit);
-        emitBoxedCallHandler(jit, handler, scratch, callsValue);
+        handler.emit(jit, scratch, callsValue);
         callsValue.link(&jit);
     }
     Jump isRead = jit.branchTest64(CCallHelpers::NonZero, calleeGPR);
@@ -2510,7 +2515,7 @@ static void emitCallOfMethodOfBuiltinClass(StubAssembler& jit, bool patternIsSha
     }
 
     RELEASE_ASSERT(noOverlap(name, calleeGPR, thisGPR, argumentGPR(0), argumentGPR(1), argumentGPR(2), argumentGPR(3), instanceGPR));
-    const bool handlerNeverMisses = handler.emit == emitJumpToTarget && handler.firstArgument == ArgumentGuard::None && !receiverMayBeShared(jit, handler);
+    const bool handlerNeverMisses = handler.emit == emitJumpToTarget && handler.firstArgument == ArgumentGuard::None;
     const bool keepsName = !boundName && !handlerNeverMisses;
     JumpList looksUp;
     branchUnlessReceiverFindsBuiltin(jit, handler, MethodIsRead::AtTheCall, calleeGPR, looksUp, entryForProvenClass);
@@ -2519,7 +2524,7 @@ static void emitCallOfMethodOfBuiltinClass(StubAssembler& jit, bool patternIsSha
     if (keepsName)
         jit.move(name, calleeGPR);
     JumpList misses;
-    emitBoxedCallHandler(jit, handler, jit.clobberRegister(stubImmediateRegister), misses);
+    handler.emit(jit, jit.clobberRegister(stubImmediateRegister), misses);
     RELEASE_ASSERT(!handlerNeverMisses || misses.empty());
     misses.link(&jit);
     Jump cameBySite;
@@ -2549,7 +2554,7 @@ static void emitCallOfMethodOfBuiltinClass(StubAssembler& jit, bool patternIsSha
         branchUnlessReceiverFindsBuiltin(jit, handler, MethodIsRead::AtTheCall, calleeGPR, isOtherReceiver, std::nullopt, thisGPR, &looksBehind);
         if (handlerNeverMisses) {
             JumpList missesAtSite;
-            emitBoxedCallHandler(jit, handler, name, missesAtSite);
+            handler.emit(jit, name, missesAtSite);
             RELEASE_ASSERT(missesAtSite.empty());
         } else {
             jit.or32(TrustedImm32(INT32_MIN), name);
@@ -2579,7 +2584,7 @@ static void emitCallOfMethodOfBuiltinClass(StubAssembler& jit, bool patternIsSha
     branchUnlessReceiverFindsBuiltin(jit, handler, MethodIsRead::AtTheCall, calleeGPR, isOtherReceiver);
     if (handlerNeverMisses) {
         JumpList missesAtSite;
-        emitBoxedCallHandler(jit, handler, name, missesAtSite);
+        handler.emit(jit, name, missesAtSite);
         RELEASE_ASSERT(missesAtSite.empty());
     } else {
         jit.or32(TrustedImm32(INT32_MIN), name);
@@ -2628,7 +2633,7 @@ void generateCallMethodOfTable(StubAssembler& jit)
     const GPRReg name = gprOf(stubImmediateRegister);
     const GPRReg receiver = jit.operand(0);
     const GPRReg scratch = jit.allocateScratch(hashTableRegisterPlan.hash);
-    const StubKey stubOfMethod = jit.options().sharesCollections ? methodOfSharedTable(method) : stubOfTableMethod(method, keyComparisonOf(jit.key()));
+    const StubKey stubOfMethod = stubOfTableMethod(method, keyComparisonOf(jit.key()));
     RELEASE_ASSERT(handler.receiverTypes && handler.emit == emitJumpToTarget && handler.firstArgument == ArgumentGuard::None && servesCallsByName(handler.form, count));
     RELEASE_ASSERT(noOverlap(receiver, name, scratch, argumentGPR(0), argumentGPR(1), instanceGPR));
     if (method == TableMethod::MapSet)
@@ -2821,7 +2826,7 @@ static void returnSizeOfTableOrGoOnIn(StubAssembler& jit, StubKey readOfAnyName)
         RELEASE_ASSERT(handler.form == form && handler.receiverTypes);
         JumpList isOfOtherKind;
         branchUnlessReceiverFindsBuiltin(jit, handler, MethodIsRead::AtTheCall, scratch, isOfOtherKind);
-        emitBoxedCallHandler(jit, handler, scratch, goesOn);
+        handler.emit(jit, scratch, goesOn);
         isOfOtherKind.link(&jit);
     }
     goesOn.link(&jit);

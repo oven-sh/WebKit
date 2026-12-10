@@ -76,6 +76,11 @@ template<auto method, typename Key>
 static bool checkedLookup(JSObject* object, JSGlobalObject* globalObject, Key key, PropertySlot& slot)
 {
     slot.disableCaching();
+    if constexpr (std::same_as<Key, PropertyName>) {
+        // Nothing else can make this read throw, so compiled code is not ready for it.
+        if (object->type() == ArrayType && key == globalObject->vm().propertyNames->length)
+            return JSArray::getOwnPropertySlot(object, globalObject, key, slot);
+    }
     if (slot.isVMInquiry() && !isOnOwningThread(globalObject->vm(), object)) {
         slot.setIsTaintedByOpaqueObject();
         return false;

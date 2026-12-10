@@ -815,7 +815,8 @@ PreludeExit emitPrivateHasPrelude(StubAssembler& jit)
 
 PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
 {
-    if (jit.options().sharesObjects)
+    // The records of the token are filled by any thread, and are read here without fences.
+    if (jit.options().sharesObjects || (jit.options().usesThreads && !isX86_64()))
         return PreludeExit::CallsOperation;
     if (!canHavePreludeWithScratches(jit))
         return PreludeExit::CallsOperation;

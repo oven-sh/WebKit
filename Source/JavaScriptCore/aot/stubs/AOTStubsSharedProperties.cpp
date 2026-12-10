@@ -169,16 +169,10 @@ private:
     const GPRReg T11;
     const GPRReg T14;
     JumpList slowPath;
-    bool usesSlots { false };
 };
 
 void Access::read(RunsCode runsCode)
 {
-    if (!usesSlots) {
-        if (runsCode == RunsCode::No)
-            return returnWord(TrustedImm64(0));
-        return jit.callOperationAndReturn(namedBy == NamedBy::Number ? Entry::operationAOTGetSharedById : Entry::operationAOTGetSharedByVal, { .saves = OperationCall::Saves::CallerSavedRegisters, .secondArgumentIn = receiver, .thirdArgumentIn = name });
-    }
     RELEASE_ASSERT(jit.result() == receiver);
     const FPRReg number = jit.allocateScratch(FPRInfo::fpRegT0);
     const FPRReg numberScratch = jit.allocateScratch(FPRInfo::fpRegT1);
@@ -282,11 +276,6 @@ void Access::read(RunsCode runsCode)
 
 void Access::store(PutMode mode)
 {
-    if (!usesSlots) {
-        OperationCall call { .returns = OperationCall::Returns::Void, .saves = OperationCall::Saves::CallerSavedRegisters, .secondArgumentIn = receiver, .thirdArgumentIn = name, .fourthArgumentIn = jit.operand(namedBy == NamedBy::Number ? 1 : 2) };
-        call.constantArguments[0] = OperationCall::ConstantArgument { operationArgumentGPR(4), static_cast<uint32_t>(mode) };
-        return jit.callOperationAndReturn(namedBy == NamedBy::Number ? Entry::operationAOTPutSharedById : Entry::operationAOTPutSharedByVal, call);
-    }
     const GPRReg value = jit.operand(namedBy == NamedBy::Number ? 1 : 2);
     const GPRReg bits = jit.allocateScratch(namedBy == NamedBy::Number ? StubRegister::A2 : StubRegister::T9);
     JumpList failedWithLock;
@@ -316,26 +305,26 @@ void Access::store(PutMode mode)
         returnAfterStoring(jit, receiver, value);
     });
     armFor({ Slot::Kind::Field, Slot::Kind::FieldCreation }, [&](const CachedSlot& slot) {
-        const FieldStoreRegisters registers {
-            .field = { .object = receiver, .slotData = T10, .extensionWordOffset = T11, .address = T11, .representation = payload },
-            .value = value, .type = T14, .scratch = T10, .secondScratch = bits, .number = jit.allocateScratch(FPRInfo::fpRegT0),
-        };
-        slowPath.append(slot.branchIfFlag(jit, Slot::isOutOfLine));
-        slowPath.append(jit.branchTest32(CCallHelpers::NonZero, Address(receiver, offsetOfOrderWord), TrustedImm32(integrityBitsBlockingStore(operationFor(mode)))));
-        slot.loadFirstPayloadWord(jit, registers.field.slotData);
-        slot.loadSecondPayloadWord(jit, registers.type);
-        computeFieldAddress(jit, registers.field, false, slowPath);
-        // Such a slot holds any value, and has an order word in the place of the type.
-        Jump hasType = slot.branchUnlessFlag(jit, Slot::remembersOrder);
-        slowPath.append(jit.branchTest64(CCallHelpers::Zero, Address(registers.field.address)));
-        jit.store64(value, Address(registers.field.address));
-        returnAfterStoring(jit, receiver, value);
-        hasType.link(&jit);
+        JumpList isPresent;
+        JumpList isStored;
         FieldStoreExits exits;
-        storeField(jit, registers, FieldStoreEnd::ReturnAfterBarrier, FieldTypeTest::IsEmittedForSlot, nullptr, exits);
-        slowPath.append(exits.wasAbsent);
-        slowPath.append(exits.wasAbsentAndIsNotAccepted);
-        slowPath.append(exits.cannot);
+        lock();
+        failedWithLock.append(jit.branchTest32(CCallHelpers::NonZero, Address(receiver, offsetOfOrderWord), TrustedImm32(integrityBitsBlockingStore(operationFor(mode)))));
+        const FieldAddressRegisters field = locateField(slot, failedWithLock);
+        branchOnFieldPresence(jit, field, T10, isPresent, failedWithLock, failedWithLock);
+        isPresent.link(&jit);
+        // Such a slot holds any value, and has an order word in the place of the type.
+        Jump takesAnyValue = slot.branchIfFlag(jit, Slot::remembersOrder);
+        slot.loadSecondPayloadWord(jit, payload);
+        storeField(jit, { .field = field, .value = value, .type = payload, .scratch = T10, .secondScratch = header, .number = jit.allocateScratch(FPRInfo::fpRegT0) },
+            FieldStoreEnd::JoinList, FieldTypeTest::IsEmitted, &isStored, exits);
+        failedWithLock.append(exits.wasAbsentAndIsNotAccepted);
+        failedWithLock.append(exits.cannot);
+        takesAnyValue.link(&jit);
+        jit.store64(value, Address(field.address));
+        isStored.link(&jit);
+        unlock();
+        returnAfterStoring(jit, receiver, value);
     });
     armFor({ Slot::Kind::Transition }, [&](const CachedSlot& slot) {
         slowPath.append(slot.branchIfFlag(jit, Slot::growsStorage));
@@ -383,11 +372,6 @@ void Access::store(PutMode mode)
 
 void Access::test(PresenceQuestion question)
 {
-    if (!usesSlots) {
-        OperationCall call { .saves = OperationCall::Saves::CallerSavedRegisters, .secondArgumentIn = receiver, .thirdArgumentIn = name };
-        call.constantArguments[0] = OperationCall::ConstantArgument { operationArgumentGPR(3), question == PresenceQuestion::In };
-        return jit.callOperationAndReturn(namedBy == NamedBy::Number ? Entry::operationAOTHasSharedById : Entry::operationAOTHasSharedByVal, call);
-    }
     JumpList isPresent;
     JumpList isAbsent;
     if (namedBy == NamedBy::Key)
@@ -424,6 +408,15 @@ void Access::test(PresenceQuestion question)
     returnWord(TrustedImm32(1));
     isAbsent.link(&jit);
     returnWord(TrustedImm32(0));
+}
+
+template<typename Parameter>
+static void generate(StubAssembler& jit, NamedBy namedBy, void (Access::*emit)(Parameter), Parameter parameter)
+{
+    if (jit.options().usesThreads)
+        (Access(jit, namedBy).*emit)(parameter);
+    else
+        jit.breakpoint();
 }
 
 struct CalledOperation {
@@ -472,14 +465,14 @@ StubSignature signatureOfHasSharedByVal(StubKey key) { return signatureOfGetShar
 StubSignature signatureOfPutSharedById(StubKey) { return SharedProperties::signatureFor(SharedProperties::NamedBy::Number, 2, false); }
 StubSignature signatureOfPutSharedByVal(StubKey) { return SharedProperties::signatureFor(SharedProperties::NamedBy::Key, 3, false); }
 
-void generateGetSharedById(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Number).read(SharedProperties::RunsCode::Yes); }
-void generateGetSharedByVal(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Key).read(SharedProperties::RunsCode::Yes); }
-void generateFindSharedById(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Number).read(SharedProperties::RunsCode::No); }
-void generateFindSharedByVal(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Key).read(SharedProperties::RunsCode::No); }
-void generateHasSharedById(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Number).test(static_cast<PresenceQuestion>(jit.key().form())); }
-void generateHasSharedByVal(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Key).test(static_cast<PresenceQuestion>(jit.key().form())); }
-void generatePutSharedById(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Number).store(static_cast<PutMode>(jit.key().form())); }
-void generatePutSharedByVal(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Key).store(static_cast<PutMode>(jit.key().form())); }
+void generateGetSharedById(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Number, &SharedProperties::Access::read, SharedProperties::RunsCode::Yes); }
+void generateGetSharedByVal(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Key, &SharedProperties::Access::read, SharedProperties::RunsCode::Yes); }
+void generateFindSharedById(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Number, &SharedProperties::Access::read, SharedProperties::RunsCode::No); }
+void generateFindSharedByVal(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Key, &SharedProperties::Access::read, SharedProperties::RunsCode::No); }
+void generateHasSharedById(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Number, &SharedProperties::Access::test, static_cast<PresenceQuestion>(jit.key().form())); }
+void generateHasSharedByVal(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Key, &SharedProperties::Access::test, static_cast<PresenceQuestion>(jit.key().form())); }
+void generatePutSharedById(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Number, &SharedProperties::Access::store, static_cast<PutMode>(jit.key().form())); }
+void generatePutSharedByVal(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Key, &SharedProperties::Access::store, static_cast<PutMode>(jit.key().form())); }
 
 StubSignature signatureOfCallForSharedObject(StubKey key)
 {
@@ -492,8 +485,6 @@ StubSignature signatureOfCallForSharedObject(StubKey key)
 
 void generateCallForSharedObject(StubAssembler& jit)
 {
-    if (!jit.options().usesThreads)
-        return jit.breakpoint();
     const SharedProperties::CalledOperation operation = SharedProperties::operationCalledBy(jit.key());
     if (jit.key() == callForSharedObject(OperationOnSharedObject::CopyAllDataProperties)) {
         for (StubRegister exclusion : { StubRegister::A3, StubRegister::A4, StubRegister::A5 })

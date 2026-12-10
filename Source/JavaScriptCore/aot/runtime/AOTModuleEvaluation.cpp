@@ -32,6 +32,7 @@
 #include "JSCInlines.h"
 #include "JSMicrotask.h"
 #include "JSModuleLoader.h"
+#include "JSNativeStdFunction.h"
 #include "MicrotaskQueueInlines.h"
 #include "ModuleGraphLoadingState.h"
 #include "ModuleLoadingContext.h"
@@ -3673,6 +3674,17 @@ JSPromise* Modules::evaluateMainModule(ModuleID entryPoint, JSPromise* evaluatio
         m_importOfMainModule = entryPoint;
         m_evaluationOfImportOfMainModule.set(vm, evaluation);
         m_capabilityOfMainModule.set(vm, capability);
+        // The job in which the evaluation ends may be that of another thread, or earlier than the one that settles this promise.
+        if (threadsEnabled()) [[unlikely]] {
+            auto* didSettle = JSNativeStdFunction::create(vm, realm, 0, emptyString(), [](JSGlobalObject* globalObject, CallFrame*) {
+                auto modules = modulesOf(globalObject);
+                if (modules && modules->mainModuleWaitsForItsImport())
+                    modules->failMainModuleThatWaited();
+                ModuleRecord::didEvaluateModulesInJob(globalObject);
+                return encodedJSUndefined();
+            });
+            settleOnCurrentThread(realm, evaluation)->performPromiseThen(vm, realm, didSettle, didSettle, JSPromise::create(vm, realm->promiseStructure()));
+        }
         return capability;
     }
     case JSPromise::Status::Fulfilled:
@@ -3689,7 +3701,7 @@ void Modules::runMainModuleThatWaited()
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
-    if (m_evaluationOfImportOfMainModule->status() != JSPromise::Status::Fulfilled)
+    if (m_evaluationOfImportOfMainModule->status() != JSPromise::Status::Fulfilled || m_instance.vm->isThreadVM())
         return;
     JSPromise* capability = m_capabilityOfMainModule.get();
     m_evaluationOfImportOfMainModule.clear();
@@ -3705,7 +3717,7 @@ void Modules::runMainModuleThatWaited()
 void Modules::failMainModuleThatWaited()
 {
     JSPromise* evaluation = m_evaluationOfImportOfMainModule.get();
-    if (evaluation->status() != JSPromise::Status::Rejected)
+    if (evaluation->status() != JSPromise::Status::Rejected || m_instance.vm->isThreadVM())
         return;
     JSPromise* capability = m_capabilityOfMainModule.get();
     m_evaluationOfImportOfMainModule.clear();
