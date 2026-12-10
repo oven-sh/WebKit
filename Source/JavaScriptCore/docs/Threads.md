@@ -40,3 +40,7 @@ Things that are done once (compiling a function, initializing a lazy property, f
 For each pause of a collection, the collector thread stops every thread at its next poll or allocation. A thread that is blocked counts as stopped. The few changes
 that cannot be made under one cell's lock (detaching an `ArrayBuffer`, `haveABadTime()`) stop the other threads at polls only,
 where none of them is in the middle of an operation.
+
+## Without threads
+
+Code that runs finds out about the option through `threadsEnabled()`, or through a locker, and in no other way.

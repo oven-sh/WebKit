@@ -23,6 +23,7 @@
 #pragma once
 
 #include "CallData.h"
+#include "CellLockValidation.h"
 #include "CellState.h"
 #include "ConstructData.h"
 #include "DestructionMode.h"
