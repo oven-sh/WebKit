@@ -143,7 +143,7 @@ static bool planPreparedProgram(PreparedProgram& prepared, BuildContext& build)
             StubOptions options = StubOptions::from(build.recordedOptions(), program, facts.hasOneInstance(), facts.matchesRegExps(), facts.mayReadLegacyRegExpStatics(), AOT::hasFlag(build.options().testing, Wire::TestingSwitch::CheckProofsAtRunTime), AOT::hasFlag(build.options().testing, Wire::TestingSwitch::CheckWalkAtRunTime));
             leaveOutCallsOfBuiltinsThatProgramCannotHold(options, program, facts);
             options.sharesPromises = facts.sharing().ofKind(SharedKind::Promise) != Sharing::Confined;
-            options.sharesAsyncGenerators = options.sharesPromises;
+            options.sharesAsyncGenerators = facts.sharing().ofKind(SharedKind::AsyncGenerator) != Sharing::Confined;
             options.sharesGenerators = facts.sharing().ofKind(SharedKind::Generator) != Sharing::Confined;
             prepared.stubCatalog = makeUniqueWithoutFastMallocCheck<const StubCatalog>(options);
         },

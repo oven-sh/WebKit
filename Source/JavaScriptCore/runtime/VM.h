@@ -605,7 +605,7 @@ public:
     bool m_mightBeExecutingTaintedCode { false };
     bool m_mightHavePrevalentDomainTaintedCode { false };
 #if USE(BUN_JSC_ADDITIONS)
-    bool m_asyncContextTrackingEnabled { threadsEnabled() };
+    bool m_asyncContextTrackingEnabled { false };
 #endif
     ClientData* clientData { nullptr };
 #if ENABLE(WEBASSEMBLY)
@@ -744,7 +744,8 @@ public:
     // first AsyncLocalStorage); never cleared. Until then no async context can have
     // been captured anywhere in this VM, so the capture/restore paths are skipped.
     bool isAsyncContextTrackingEnabled() const { return m_asyncContextTrackingEnabled; }
-    void setAsyncContextTrackingEnabled() { m_asyncContextTrackingEnabled = true; }
+    // For all threads of the group, which it may have to stop.
+    JS_EXPORT_PRIVATE void setAsyncContextTrackingEnabled();
 #endif
     bool* addressOfMightBeExecutingTaintedCode() LIFETIME_BOUND { return &m_mightBeExecutingTaintedCode; }
     void setMightBeExecutingTaintedCode(bool value = true) { m_mightBeExecutingTaintedCode = value; }

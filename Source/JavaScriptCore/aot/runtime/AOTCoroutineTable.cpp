@@ -38,6 +38,7 @@
 #include "MicrotaskQueueInlines.h"
 #include "ObjectConstructor.h"
 #include "SlotVisitorInlines.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include <wtf/CompactPointerTuple.h>
 
@@ -116,6 +117,7 @@ void CoroutineTable::initializeCoroutineWords(VM& vm)
     if (threadsEnabled()) [[unlikely]] {
         m_instance.thread.asyncContextData = m_instance.globalObject->asyncContextData();
         m_instance.thread.regExpGlobalData = &m_instance.globalObject->regExpGlobalData();
+        m_instance.thread.indexInGroup = vm.groupMember()->index();
         RELEASE_ASSERT(m_instance.thread.asyncContextData);
     }
 }
@@ -372,6 +374,7 @@ Generator* Generator::create(VM& vm, Structure* structure)
 
 bool Generator::setPrototype(JSObject* object, JSGlobalObject* globalObject, JSValue prototype, bool shouldThrowIfCantSet)
 {
+    CellLocker locker { object };
     auto* generator = uncheckedDowncast<Generator>(object);
     bool isSet = Base::setPrototype(object, globalObject, prototype, shouldThrowIfCantSet);
     generator->m_hasOtherPrototype = !object->structure()->storedPrototype().isObject();

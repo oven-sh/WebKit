@@ -55,6 +55,7 @@ Machine::ProcedureTraits machineTraitsOf(const BuildContext& build, const CodeGe
     RELEASE_ASSERT(!savesFrameOnSuspend || !conventions.savesRegistersOfCallers(unit));
     return {
         .savesFrameOnSuspend = savesFrameOnSuspend,
+        .mayResumeOnOtherThread = savesFrameOnSuspend && inputs.program.usesThreads,
         .hasHandlers = code.hasHandlers(),
         .rejectsOnThrow = rejectsOnThrow(inputs.program, conventions, unit),
         .savesRegistersOfCallers = conventions.savesRegistersOfCallers(unit),

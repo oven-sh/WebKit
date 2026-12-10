@@ -79,6 +79,11 @@ static_assert(exists(newAsyncGenerator(GeneratorFunctionOrigin::Program)) && exi
 
 inline constexpr StubRegister resumeModeRegister = StubRegister::T9;
 
+// In the mode that StepGenerator takes, with StubOptions::sharesGenerators.
+inline constexpr int32_t stepsSharedGeneratorBit = 8;
+// In what StepAsyncGenerator takes of its consumer, with StubOptions::sharesAsyncGenerators.
+inline constexpr int32_t stepsSharedAsyncGeneratorBit = 128;
+
 inline constexpr int32_t resumesFunctionOfJobBit = 4;
 static_assert(!(static_cast<int32_t>(ResumeMode::Next) & resumesFunctionOfJobBit) && !(static_cast<int32_t>(ResumeMode::Throw) & resumesFunctionOfJobBit) && !(static_cast<int32_t>(ResumeMode::Return) & resumesFunctionOfJobBit));
 

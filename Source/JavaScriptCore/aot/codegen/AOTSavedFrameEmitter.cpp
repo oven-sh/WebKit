@@ -2900,9 +2900,10 @@ void SavedFrameEmitter::generateStepGenerator(const ValueContext& value)
 {
     Boxed generator = in<Boxed>(value->generatorOperand());
     Boxed sentValue = in<Boxed>(value->valueOperand());
-    LValue mode = m_out.constInt64(static_cast<int64_t>(value->resumeMode()));
+    const bool isShared = value->isShared() && inputs().stubCatalog.options().sharesGenerators;
+    LValue mode = m_out.constInt64(static_cast<int64_t>(value->resumeMode()) | (isShared ? stepsSharedGeneratorBit : 0));
     CallOptions options;
-    if (value->check() == GeneratorStepCheck::None && value->resumeMode() == ResumeMode::Next && hasOneInstance() && !inputs().stubCatalog.options().sharesGenerators && this->generator().usesLoopForms(value.block())) {
+    if (value->check() == GeneratorStepCheck::None && value->resumeMode() == ResumeMode::Next && hasOneInstance() && !isShared && this->generator().usesLoopForms(value.block())) {
         build().statistics().count(StatisticID::GeneratorStepsInLine);
         options.emitterOfStubCall = emitStepOfGeneratorInLine;
     }
@@ -2959,6 +2960,8 @@ void SavedFrameEmitter::branchUnlessUnmodifiedGenerator(Operand operand, const T
     branchUnless(isZero(hasOtherPrototype), otherwise);
     branchUnless(Condition(m_out.isNull(m_out.loadPtr(cell.value(), m_heaps.JSObject_butterfly))), otherwise);
     CellPointer prototype(m_out.load64(loadStructure(cell).value(), m_heaps.Structure_prototype));
+    if (inputs().stubCatalog.options().sharesGenerators)
+        branchUnless(isCell(Boxed(prototype.value())), otherwise);
     Word32 structureID = loadStructureID(prototype);
     Condition hangsBelowEmptyPrototype = equal(structureID, loadImmutable32(AOT_INSTANCE_OFFSET(coroutines.emptyGeneratorPrototypeStructureID)));
     Condition isAsAllPlainOnesAreMade = equal(loadStructureID(cell), loadImmutable32(AOT_INSTANCE_OFFSET(coroutines.plainGeneratorHeader)));
@@ -2999,6 +3002,8 @@ void SavedFrameEmitter::generateStepAsyncGenerator(const ValueContext& value)
     LValue awaitsCall = value->calledBuiltin() ? m_out.constInt64(consumerOfStepAwaitsCall) : m_out.int64Zero;
     if (ValueID goesByDriver = value->goesByDriverOperand())
         awaitsCall = m_out.select(in<Condition>(goesByDriver).value(), m_out.int64Zero, awaitsCall);
+    if (value->isShared() && inputs().stubCatalog.options().sharesAsyncGenerators)
+        awaitsCall = m_out.bitOr(awaitsCall, m_out.constInt64(stepsSharedAsyncGeneratorBit));
     defineValueAndWord(value, suspend(value, stepAsyncGenerator(*consumer), { in<CellPointer>(value->generatorOperand()).value(), cellOrZero(driver), in<Boxed>(value->valueOperand()).value(), awaitsCall }, driver));
 }
 
