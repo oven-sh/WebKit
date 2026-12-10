@@ -2217,7 +2217,7 @@ void Modules::showStoresToReloadedImporters(ModuleID module)
     }
     loadImportersFromDisk(module);
     setNamespace(module, ModulePhase::Evaluation, nullptr);
-    showPatchToReloadedImporters(module);
+    RELEASE_AND_RETURN(scope, showPatchToReloadedImporters(module));
 }
 
 // Compiled code reads the exports of a built-in module that nothing mocks where they were before the reset.
