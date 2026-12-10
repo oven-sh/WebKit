@@ -48,6 +48,12 @@ enum class SpeciesConstructResult : uint8_t {
     CreatedObject
 };
 
+// For a value that has passed isJSArray(). Thread.restrict() can since have made it a derived array with sparse elements.
+ALWAYS_INLINE bool wasJSArray(JSValue value)
+{
+    return isJSArray(value) || (threadsEnabled() && value.inherits<JSArray>());
+}
+
 ALWAYS_INLINE bool arraySpeciesWatchpointIsValid(VM& vm, JSObject* thisObject)
 {
     JSGlobalObject* globalObject = thisObject->realmMayBeNull();

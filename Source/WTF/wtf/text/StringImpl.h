@@ -387,6 +387,9 @@ public:
     // TODO: remove once atomic strings are process-wide.
     bool canBecomeAtom() const { return !(mutableFlags() & s_hashFlagNeverAtomize); }
     void setNeverAtomize() { ASSERT(!isAtom()); setMutableFlags(s_hashFlagNeverAtomize); }
+    // For a string that another thread may be doing the other of the two to. One of them fails.
+    bool trySetNeverAtomize() { return trySetMutableFlagUnless(s_hashFlagNeverAtomize, s_hashFlagStringKindIsAtom); }
+    bool trySetIsAtom() { return trySetMutableFlagUnless(s_hashFlagStringKindIsAtom, s_hashFlagNeverAtomize); }
 
     // What the constructors of StaticStringImpl put into m_refCount and m_hashAndFlags, for a compiler that writes static strings into a file.
     static constexpr uint32_t refCountOfStaticString() { return s_refCountFlagIsStaticString; }
@@ -411,6 +414,7 @@ private:
     unsigned mutableFlags() const { return atomicLoad<MemoryOrder::Relaxed>(&m_hashAndFlags); }
     // Sets mutable bits and returns the previous flags.
     unsigned setMutableFlags(unsigned) const;
+    WTF_EXPORT_PRIVATE bool trySetMutableFlagUnless(unsigned flag, unsigned otherFlag);
 
 public:
     bool hasHash() const { return !!rawHash(); }
@@ -428,7 +432,13 @@ public:
     unsigned symbolAwareHash() const;
     unsigned existingSymbolAwareHash() const;
 
-    SUPPRESS_TSAN bool isStatic() const { return m_refCount.load(std::memory_order_relaxed) & s_refCountFlagIsStaticString; }
+    SUPPRESS_TSAN bool isStatic() const { return (m_refCount.load(std::memory_order_relaxed) & s_refCountFlagsOfImmortalString) == s_refCountFlagIsStaticString; }
+    // Its references are not counted, so threads that use it write nothing. Every static string is.
+    SUPPRESS_TSAN bool isImmortal() const { return m_refCount.load(std::memory_order_relaxed) & s_refCountFlagIsStaticString; }
+    // Takes one from the budget. Fails if that is used up, and for a string that holds on to much memory.
+    WTF_EXPORT_PRIVATE bool tryMakeImmortal(std::atomic<int>& budget);
+
+    bool ownsCharacters() const { return bufferOwnership() == BufferOwned || (bufferOwnership() == BufferInternal && requiresCopy()); }
 
     // Relaxed, so only suitable for heuristics. Use hasOneRef() to decide whether the caller owns the string exclusively.
     uint32_t refCount() const { return m_refCount.load(std::memory_order_relaxed) / s_refCountIncrement; }
@@ -653,6 +663,7 @@ private:
 
     // The bottom bit in the ref count indicates a static (immortal) string.
     static constexpr uint32_t s_refCountFlagIsStaticString = 0x1;
+    static constexpr uint32_t s_refCountFlagsOfImmortalString = 0x80000000 | s_refCountFlagIsStaticString;
     static constexpr uint32_t s_refCountIncrement = 0x2; // This allows us to ref / deref without disturbing the static string flag.
 
 #if STRING_STATS
@@ -1268,7 +1279,7 @@ inline void StringImpl::ref()
     STRING_STATS_REF_STRING(*this);
 
     // A static string may be in memory that nobody can write.
-    if (isStatic())
+    if (isImmortal())
         return;
 
     m_refCount.fetch_add(s_refCountIncrement, std::memory_order_relaxed);

@@ -61,22 +61,23 @@ void AtomStringTable::setReadOnlyAtomLookup(ReadOnlyAtomLookup lookup)
 
 void AtomStringTable::startSharing()
 {
-    if (m_numberOfSharers++)
-        return;
+    if (!m_shared)
+        m_shared = makeUnique<Shared>();
+    ++m_shared->numberOfSharers;
     StringImpl::willShareReferencesBetweenThreads();
-    m_shards = FixedVector<Shard>(numberOfShards);
     for (auto& string : std::exchange(m_table, { })) {
         string->ref();
-        shardFor(string->existingHash()).table.add(string);
+        m_shared->shardFor(string->existingHash()).table.add(string);
     }
 }
 
 void AtomStringTable::stopSharing()
 {
-    if (--m_numberOfSharers)
+    if (--m_shared->numberOfSharers)
         return;
     Vector<Ref<StringImpl>> references;
-    for (auto& shard : std::exchange(m_shards, { })) {
+    auto shared = WTF::move(m_shared);
+    for (auto& shard : shared->shards) {
         for (auto& string : shard.table) {
             m_table.add(string);
             references.append(adoptRef(*string.get()));
@@ -87,25 +88,67 @@ void AtomStringTable::stopSharing()
     Thread::currentSingleton().setCurrentAtomStringTable(previous);
 }
 
+void AtomStringTable::willBeUsedInParallel()
+{
+    static constinit std::atomic<int> budget { 256 * 1024 };
+    m_shared->isUsedInParallel.store(true, std::memory_order_relaxed);
+    for (auto& shard : m_shared->shards) {
+        Locker locker { shard.lock };
+        for (auto& string : shard.table)
+            string->tryMakeImmortal(budget);
+    }
+}
+
+size_t AtomStringTable::approximateSizeOf(const StringImpl& atom)
+{
+    return sizeof(StringImpl) + atom.length();
+}
+
+// If the table has the only reference, the only way to another is a lookup, which takes the lock.
+Vector<Ref<StringImpl>> AtomStringTable::Shard::takeUnusedAtoms()
+{
+    Vector<Ref<StringImpl>> unused;
+    bytesUntilRemoval = minimumBytesBetweenRemovals;
+    table.removeIf([&](const StringEntry& string) {
+        if (!string->hasOneRef()) {
+            bytesUntilRemoval += approximateSizeOf(*string.get());
+            return false;
+        }
+        string->setIsAtom(false);
+        unused.append(adoptRef(*string.get()));
+        return true;
+    });
+    return unused;
+}
+
 void AtomStringTable::removeUnusedSharedAtoms(bool evenIfFewWereAdded)
 {
-    // The threads of another sharer are running.
-    if (m_numberOfSharers != 1)
+    // A shard keeps its last atoms until it gets more, however large they are.
+    if (!evenIfFewWereAdded && m_shared->bytesOfNewLargeAtoms.load(std::memory_order_relaxed) < 16 * MB)
         return;
-    for (auto& shard : m_shards) {
+    m_shared->bytesOfNewLargeAtoms.store(0, std::memory_order_relaxed);
+    for (auto& shard : m_shared->shards) {
         Vector<Ref<StringImpl>> unused;
         Locker locker { shard.lock };
-        if (!evenIfFewWereAdded && shard.table.size() < 2 * shard.sizeAfterLastRemoval + 64)
-            continue;
-        shard.table.removeIf([&](const StringEntry& string) {
-            if (!string->hasOneRef())
-                return false;
-            string->setIsAtom(false);
-            unused.append(adoptRef(*string.get()));
-            return true;
-        });
-        shard.sizeAfterLastRemoval = shard.table.size();
+        unused = shard.takeUnusedAtoms();
     }
+}
+
+unsigned AtomStringTable::lengthOfLongestAtom()
+{
+    unsigned result = 0;
+    auto measure = [&](StringTableImpl& table) {
+        for (auto& string : table)
+            result = std::max(result, string->length());
+    };
+    measure(m_table);
+    if (m_shared) {
+        for (auto& shard : m_shared->shards) {
+            Locker locker { shard.lock };
+            measure(shard.table);
+        }
+    }
+    return result;
 }
 
 AtomStringTable::~AtomStringTable()

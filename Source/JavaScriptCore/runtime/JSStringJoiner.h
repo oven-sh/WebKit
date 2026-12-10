@@ -58,6 +58,7 @@ public:
 private:
     bool appendWithoutSideEffects(JSGlobalObject*, JSValue);
     void append(JSString*, StringViewWithUnderlyingString&&);
+    static void copyViewIfOutsideUnderlyingString(StringViewWithUnderlyingString&);
     void append8Bit(const String&);
     unsigned joinedLength(JSGlobalObject*) const;
     JSString* joinImpl(JSGlobalObject*);
@@ -109,6 +110,8 @@ ALWAYS_INLINE void JSStringJoiner::append(JSString* jsString, StringViewWithUnde
             return;
         }
     }
+    if (threadsEnabled()) [[unlikely]]
+        copyViewIfOutsideUnderlyingString(string);
     m_accumulatedStringsLength += string.view.length();
     m_isAll8Bit = m_isAll8Bit && string.view.is8Bit();
     m_hasOverflowed |= !m_strings.tryAppend({ WTF::move(string), 0 });

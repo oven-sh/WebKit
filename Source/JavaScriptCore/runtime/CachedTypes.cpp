@@ -313,7 +313,7 @@ String Decoder::stringForInlineString(std::span<const uint8_t, 4> slot)
 ALWAYS_INLINE DecoderStringTable& Decoder::externalStrings()
 {
     if (!m_externalStrings) [[unlikely]] {
-        m_externalStrings = m_vm.clientData ? m_vm.clientData->decoderStringTable() : nullptr;
+        m_externalStrings = m_vm.rootVM().clientData ? m_vm.rootVM().clientData->decoderStringTable() : nullptr;
         RELEASE_ASSERT_WITH_MESSAGE(m_externalStrings, "bytecode payload uses an external string table but the embedder did not provide one");
     }
     return *m_externalStrings;
@@ -321,12 +321,12 @@ ALWAYS_INLINE DecoderStringTable& Decoder::externalStrings()
 
 Ref<AtomStringImpl> Decoder::atomForExternalString(uint32_t ordinal)
 {
-    return externalStrings().atomFor(m_vm, ordinal);
+    return externalStrings().atomFor(vm(), ordinal);
 }
 
 JSString* Decoder::jsStringForExternalString(uint32_t ordinal)
 {
-    return externalStrings().jsStringFor(m_vm, ordinal);
+    return externalStrings().jsStringFor(vm(), ordinal);
 }
 
 String Decoder::stringForExternalString(uint32_t ordinal)
@@ -513,7 +513,7 @@ const DecoderStringTable* Decoder::stringsToPrefetch()
     if (!m_lookedUpExternalStrings) [[unlikely]] { // ahead of externalStrings(), so that a Decoder's first (usually biggest) block is covered too
         m_lookedUpExternalStrings = true;
         if (!m_externalStrings)
-            m_externalStrings = m_vm.clientData ? m_vm.clientData->decoderStringTable() : nullptr;
+            m_externalStrings = m_vm.rootVM().clientData ? m_vm.rootVM().clientData->decoderStringTable() : nullptr;
     }
     return m_externalStrings;
 #else
@@ -618,6 +618,7 @@ static ALWAYS_INLINE void decodeWithStringPrefetch(VM& vm, const DecoderStringTa
 // plain StringImpl a string constant made first (which atomFor then promotes or replaces).
 Ref<AtomStringImpl> DecoderStringTable::atomFor(VM& vm, uint32_t ordinal)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     RELEASE_ASSERT(ordinal < m_count);
     uintptr_t& slot = m_slots[ordinal];
     m_atomForCalls++;
@@ -690,6 +691,7 @@ std::optional<uint32_t> DecoderStringTable::hashForSlot(uint32_t slot) const
 
 bool DecoderStringTable::slotEquals(uint32_t slot, const StringImpl& string) const
 {
+    EngineLocker codeLocker { EngineLock::Code };
     ASSERT(!isCompilationThread());
     if (string.isSymbol())
         return false; // the table only ever yields plain atoms
@@ -727,6 +729,7 @@ bool DecoderStringTable::slotEquals(uint32_t slot, const StringImpl& string) con
 
 JSString* DecoderStringTable::jsStringFor(VM& vm, uint32_t ordinal)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     RELEASE_ASSERT(ordinal < m_count);
     uintptr_t& slot = m_slots[ordinal];
     if (isCell(slot))
@@ -1486,6 +1489,9 @@ Decoder::~Decoder()
 
 Ref<Decoder> Decoder::create(VM& vm, Ref<CachedBytecode> cachedBytecode, RefPtr<SourceProvider> provider, RecoverableCode recoverableCode)
 {
+    ASSERT(EngineLocker::isHeld(EngineLock::Code));
+    if (threadsEnabled()) [[unlikely]]
+        recoverableCode = RecoverableCode::No; // Code is not dropped while other threads may run it.
     Ref decoder = adoptRef(*new Decoder(vm, WTF::move(cachedBytecode), WTF::move(provider)));
 #if USE(BUN_JSC_ADDITIONS)
     if (recoverableCode == RecoverableCode::Yes && decoder->m_provider && decoder->canBorrowPayload()) {
@@ -4606,6 +4612,7 @@ unsigned CachedModuleCodeBlock::numberOfFunctionDeclsToLeaveInPayload(Decoder& d
 
 UnlinkedFunctionExecutable* ModuleFunctionDeclarationSlots::decode(VM&, unsigned index) const
 {
+    EngineLocker codeLocker { EngineLock::Code };
     RELEASE_ASSERT(m_cachedFunctionDecls && index < size());
     auto* records = static_cast<const CachedWriteBarrier<CachedFunctionExecutable>*>(m_cachedFunctionDecls);
     return records[index].ptr().decode(*m_decoder);
@@ -4832,6 +4839,9 @@ std::optional<uint32_t> UnlinkedFunctionExecutable::firstClassElementOffsetWitho
 
 void UnlinkedFunctionExecutable::materializeDeferredNameSlow() const
 {
+    EngineLocker codeLocker { EngineLock::Code };
+    if (threadsEnabled() && !m_nameIsDeferred) [[unlikely]]
+        return;
     ASSERT(m_nameIsDeferred && m_membersAreDeferred);
     ASSERT(!isCompilationThread() && !Thread::mayBeGCThread() && Thread::currentSingleton().atomStringTable() == vm().atomStringTable());
     auto* self = const_cast<UnlinkedFunctionExecutable*>(this);
@@ -4844,6 +4854,9 @@ void UnlinkedFunctionExecutable::materializeDeferredNameSlow() const
 
 String UnlinkedFunctionExecutable::ecmaNameWithoutGCSlow() const
 {
+    EngineLocker codeLocker { EngineLock::Code };
+    if (threadsEnabled() && !m_nameIsDeferred) [[unlikely]]
+        return m_ecmaName.string();
     ASSERT(m_nameIsDeferred && m_membersAreDeferred);
     ASSERT(!isCompilationThread()); // not synchronized with the mutator's materializeDeferredMembersSlow: use tryGetEcmaNameConcurrently()
     if (!vm().heap.currentThreadIsDoingGCWork()) {
@@ -4857,12 +4870,16 @@ String UnlinkedFunctionExecutable::ecmaNameWithoutGCSlow() const
 
 void UnlinkedFunctionExecutable::materializeDeferredScalarsSlow() const
 {
+    EngineLocker codeLocker { EngineLock::Code };
+    if (threadsEnabled() && !m_scalarsAreDeferred) [[unlikely]]
+        return;
     ASSERT(m_scalarsAreDeferred && m_membersAreDeferred);
     ASSERT(!isCompilationThread() && !Thread::mayBeGCThread()); // the cold members share words with (mutator-only) flag bits
     auto* self = const_cast<UnlinkedFunctionExecutable*>(this);
     auto v = m_members.pending().record->view(); // re-reads the hot varints to find the cold ones; only introspection gets here
     self->m_parametersStartOffset = v.scalars.parametersStartOffset;
     self->m_unlinkedFunctionEnd = v.scalars.unlinkedFunctionEnd;
+    publicationFence();
     self->m_scalarsAreDeferred = false;
     if (!m_nameIsDeferred && !v.tdz && !v.rareData)
         materializeDeferredMembersSlow(); // nothing else is in the record, so let go of the Decoder now
@@ -4870,6 +4887,9 @@ void UnlinkedFunctionExecutable::materializeDeferredScalarsSlow() const
 
 void UnlinkedFunctionExecutable::materializeDeferredMembersSlow() const
 {
+    EngineLocker codeLocker { EngineLock::Code };
+    if (threadsEnabled() && !m_membersAreDeferred) [[unlikely]]
+        return;
     ASSERT(m_membersAreDeferred);
     ASSERT(!isCompilationThread() && !Thread::mayBeGCThread());
     // The name and the cold scalars are read from the record this lets go of; either may finish the job itself.
@@ -5512,6 +5532,7 @@ private:
 
 RefPtr<CachedBytecode> encodeBuiltinFunction(VM& vm, const UnlinkedFunctionExecutable* executable, const SourceCode& source, unsigned embedderStamp, EncoderStringTable* externalStrings, BytecodeCacheUpdatable updatable)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     BytecodeCacheError error;
     FileSystem::FileHandle invalidFileHandle;
     Encoder encoder(vm, invalidFileHandle, Encoder::NumberStrings::Yes, externalStrings, updatable);
@@ -5542,6 +5563,7 @@ static const GenericCacheEntry* cacheEntryOf(const CachedBytecode& cachedBytecod
 
 UnlinkedFunctionExecutable* decodeBuiltinFunction(VM& vm, Ref<CachedBytecode> cachedBytecode, SourceProvider& provider, unsigned embedderStamp, Decoder::RecoverableCode recoverableCode)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     auto* entry = cacheEntryOf<BuiltinFunctionCacheEntry>(cachedBytecode.get());
     if (!entry)
         return nullptr;
@@ -5559,6 +5581,7 @@ UnlinkedFunctionExecutable* decodeBuiltinFunction(VM& vm, Ref<CachedBytecode> ca
 NEVER_INLINE RefPtr<CachedBytecode> encodeCodeBlock(VM& vm, const SourceCodeKey& key, const UnlinkedCodeBlock* codeBlock, FileSystem::FileHandle& fileHandle, BytecodeCacheError& error, EncoderStringTable* externalStrings, BytecodeCacheUpdatable updatable)
 {
     JSC_REMOVABLE_DEFINITION(Interpreter, static_cast<RefPtr<CachedBytecode> (*)(VM&, const SourceCodeKey&, const UnlinkedCodeBlock*, FileSystem::FileHandle&, BytecodeCacheError&, EncoderStringTable*, BytecodeCacheUpdatable)>(encodeCodeBlock));
+    EngineLocker codeLocker { EngineLock::Code };
     const ClassInfo* classInfo = codeBlock->classInfo();
 
     Encoder encoder(vm, fileHandle, Encoder::NumberStrings::Yes, externalStrings, updatable);
@@ -5858,6 +5881,7 @@ std::optional<CachedCodeDigest> digestOfAllCachedCode(VM& vm, const SourceCode& 
 NEVER_INLINE RefPtr<CachedBytecode> encodeFunctionCodeBlock(VM& vm, const UnlinkedFunctionCodeBlock* codeBlock, BytecodeCacheError& error)
 {
     JSC_REMOVABLE_DEFINITION(Interpreter, encodeFunctionCodeBlock);
+    EngineLocker codeLocker { EngineLock::Code };
     FileSystem::FileHandle invalidFileHandle;
     Encoder encoder(vm, invalidFileHandle, Encoder::NumberStrings::No);
     ptrdiff_t rootOffset = encoder.offsetOf(CachedFunctionCodeBlock::create(encoder, *codeBlock));
@@ -5870,6 +5894,7 @@ NEVER_INLINE RefPtr<CachedBytecode> encodeFunctionCodeBlock(VM& vm, const Unlink
 
 std::optional<SourceCodeKey> decodeSourceCodeKey(VM& vm, Ref<CachedBytecode> cachedBytecode)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     const auto* cachedEntry = cacheEntryOf(cachedBytecode.get());
     Ref<Decoder> decoder = Decoder::create(vm, WTF::move(cachedBytecode));
 
@@ -5880,6 +5905,7 @@ std::optional<SourceCodeKey> decodeSourceCodeKey(VM& vm, Ref<CachedBytecode> cac
 }
 UnlinkedCodeBlock* decodeCodeBlockImpl(VM& vm, const SourceCodeKey& key, Ref<CachedBytecode> cachedBytecode, Decoder::RecoverableCode recoverableCode)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     MonotonicTime before;
     size_t cachedBytecodeSize = cachedBytecode->size();
     bool payloadIsShared = false;
@@ -5931,6 +5957,7 @@ UnlinkedCodeBlock* decodeCodeBlockImpl(VM& vm, const SourceCodeKey& key, Ref<Cac
 
 bool isCachedBytecodeStillValid(VM& vm, Ref<CachedBytecode> cachedBytecode, const SourceCodeKey& key, SourceCodeType type)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     auto* cachedEntry = cacheEntryOf(cachedBytecode.get());
     if (!cachedEntry)
         return false;

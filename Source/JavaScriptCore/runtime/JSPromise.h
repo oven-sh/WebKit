@@ -160,6 +160,15 @@ public:
             m_packed.setType(flags() | isHandledFlag);
     }
 
+#if USE(BUN_JSC_ADDITIONS)
+    // After adding a reaction that only observes.
+    void markAsUnhandled()
+    {
+        CellLocker threadLocker { this };
+        m_packed.setType(flags() & ~isHandledFlag);
+    }
+#endif
+
     struct DeferredData {
         WTF_FORBID_HEAP_ALLOCATION;
     public:

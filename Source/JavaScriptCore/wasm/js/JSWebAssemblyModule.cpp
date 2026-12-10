@@ -116,6 +116,7 @@ Wasm::Module& JSWebAssemblyModule::module()
 
 std::span<const JSWebAssemblyModule::ImportName> JSWebAssemblyModule::importNames(VM& vm)
 {
+    CellLocker threadLocker { this };
     const auto& imports = moduleInformation().imports;
     if (m_importNames.size() != imports.size()) {
         m_importNames = FixedVector<ImportName>::map(imports, [&](const Wasm::Import& import) {

@@ -150,6 +150,7 @@ static JSArray* tryListOwnKeys(JSGlobalObject* globalObject, Object& compiled, O
 JSC_DEFINE_JIT_OPERATION(operationAOTOwnPropertyKeys, JSCell*, (Instance* instance, EncodedJSValue encodedValue, uint32_t encodedKind))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTOwnPropertyKeys);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedValue)) };
     JSValue value = JSValue::decode(encodedValue);
     OwnKeysKind kind = static_cast<OwnKeysKind>(encodedKind);
     JSObject* object;
@@ -479,6 +480,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTObjectToStringOfAnyValue, EncodedJSValue, (
 JSC_DEFINE_JIT_OPERATION(operationAOTObjectValues, JSCell*, (Instance* instance, EncodedJSValue encodedValue))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTObjectValues);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedValue)) };
     JSValue values = listOwnProperties(instance, JSValue::decode(encodedValue), OwnPropertyList::Values);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     OPERATION_RETURN(scope, values.asCell());
@@ -487,6 +489,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTObjectValues, JSCell*, (Instance* instance,
 JSC_DEFINE_JIT_OPERATION(operationAOTObjectEntries, JSCell*, (Instance* instance, EncodedJSValue encodedValue))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTObjectEntries);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedValue)) };
     JSValue entries = listOwnProperties(instance, JSValue::decode(encodedValue), OwnPropertyList::Entries);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     OPERATION_RETURN(scope, entries.asCell());
@@ -512,6 +515,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTIsPrototypeOf, size_t, (Instance* instance,
 JSC_DEFINE_JIT_OPERATION(operationAOTPropertyIsEnumerable, size_t, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedKey))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTPropertyIsEnumerable);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedBase)) };
     auto name = JSValue::decode(encodedKey).toPropertyKey(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, false);
     JSObject* object = JSValue::decode(encodedBase).toObject(globalObject);
@@ -569,6 +573,10 @@ static ALWAYS_INLINE OperationReturnType<size_t> assignSource(Instance* instance
         OPERATION_RETURN(scope, true);
     JSObject* object = cellArgument<JSObject>(target, entry);
     JSObject* from = asObject(source);
+    if (takesPropertiesOneByOne(vm, object)) [[unlikely]]
+        OPERATION_RETURN(scope, false);
+    CellLocker targetLocker { cellToLock(object) };
+    SharedCellLocker sourceLocker { cellToLock(from) };
     if (!mayCallGetters && isCompiledObject(from) && PropertyWalk::hasGetterToCall(from))
         OPERATION_RETURN(scope, false);
     if (Object* record = compiledObjectOrNull(object))
@@ -645,6 +653,7 @@ static ALWAYS_INLINE JSObject* tryDescribeField(JSGlobalObject* globalObject, JS
 JSC_DEFINE_JIT_OPERATION(operationAOTGetOwnPropertyDescriptor, EncodedJSValue, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedKey))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetOwnPropertyDescriptor);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedBase)) };
     JSValue base = JSValue::decode(encodedBase);
     JSObject* object;
     if (base.isObject()) [[likely]]
