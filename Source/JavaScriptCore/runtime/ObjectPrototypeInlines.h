@@ -95,6 +95,7 @@ ALWAYS_INLINE JSString* objectPrototypeToStringSlow(JSGlobalObject* globalObject
     RETURN_IF_EXCEPTION(scope, nullptr);
     JSString* jsTag = nullptr;
 
+    SharedCellLocker threadLocker { thisObject };
     PropertySlot slot(thisObject, PropertySlot::InternalMethodType::Get);
     VMEntryObserver entryObserver(vm);
     bool hasProperty = thisObject->getPropertySlot(globalObject, vm.propertyNames->toStringTagSymbol, slot);

@@ -258,8 +258,9 @@ bool PropertyCondition::isStillValidAssumingImpurePropertyWatchpoint(
     }
         
     case Equivalence: {
+        SharedCellLocker threadLocker { base };
         Locker<JSCellLock> cellLocker { NoLockingNecessary };
-        if (concurrency != Concurrency::MainThread && base)
+        if (concurrency != Concurrency::MainThread && base && !threadsEnabled())
             cellLocker = Locker { base->cellLock() };
         if (!base || base->structure() != structure) {
             // Conservatively return false, since we cannot verify this one without having the
@@ -458,6 +459,7 @@ bool PropertyCondition::isWatchable(Structure* structure, JSObject* base, Watcha
 
 bool PropertyCondition::isWatchable(Structure* structure, JSObject* base, WatchabilityEffort effort, Concurrency concurrency) const
 {
+    SharedCellLocker threadLocker { base };
     return isStillValid(concurrency, structure, base) && isWatchableWhenValid(structure, effort, concurrency);
 }
 
@@ -490,7 +492,8 @@ PropertyCondition PropertyCondition::attemptToMakeEquivalenceWithoutBarrier(JSOb
 {
     JSValue value;
     {
-        Locker cellLocker { base->cellLock() };
+        SharedCellLocker threadLocker { base };
+        Locker<JSCellLock> cellLocker { threadsEnabled() ? nullptr : &base->cellLock() };
         Structure* structure = base->structure();
 
         value = base->getDirectConcurrently(cellLocker, structure, offset());

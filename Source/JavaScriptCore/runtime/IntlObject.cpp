@@ -1782,6 +1782,8 @@ const HashMap<String, CalendarID, ASCIICaseInsensitiveHash>& intlAvailableCalend
     return index.get();
 }
 
+constinit SharedStateLock intlLazyMemberLock;
+
 CalendarID iso8601CalendarIDStorage { std::numeric_limits<CalendarID>::max() };
 CalendarID iso8601CalendarIDSlow()
 {
