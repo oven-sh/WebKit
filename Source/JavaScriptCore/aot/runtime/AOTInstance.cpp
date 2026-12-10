@@ -713,8 +713,12 @@ static constexpr int populateStateForWriting = 23;
 #endif
 #endif
 
+// The parts of a State that threads share take their pages from the VM of its home, on whichever thread they grow.
+static SharedStateLock lockOfInstancePages;
+
 void* ZeroedPages::allocate(size_t bytes, FirstUse firstUse)
 {
+    SharedStateLocker locker { lockOfInstancePages };
     size_t size = roundUpToMultipleOf(pageSize(), std::max<size_t>(bytes, 1));
     void* pages = m_pagesOfVM.allocate(size);
 #if OS(LINUX)
@@ -729,6 +733,7 @@ void* ZeroedPages::allocate(size_t bytes, FirstUse firstUse)
 
 void ZeroedPages::release(void* pages)
 {
+    SharedStateLocker locker { lockOfInstancePages };
     size_t index = m_ranges.findIf([&](const auto& range) {
         return range.first == pages;
     });
@@ -1601,6 +1606,7 @@ PagesOfVM::~PagesOfVM()
 
 void* PagesOfVM::tryAllocate(size_t bytes)
 {
+    SharedStateLocker locker { lockOfInstancePages };
     bytes = roundUpToMultipleOf(pageSize(), bytes);
     if (bytes <= m_size - m_used)
         return m_start + std::exchange(m_used, m_used + bytes);
@@ -1612,6 +1618,7 @@ void* PagesOfVM::tryAllocate(size_t bytes)
 
 void* PagesOfVM::allocate(size_t bytes)
 {
+    SharedStateLocker locker { lockOfInstancePages };
     bytes = roundUpToMultipleOf(pageSize(), bytes);
     if (bytes <= m_size - m_used)
         return m_start + std::exchange(m_used, m_used + bytes);
@@ -1622,6 +1629,7 @@ void* PagesOfVM::allocate(size_t bytes)
 
 void PagesOfVM::release(void* pages, size_t bytes)
 {
+    SharedStateLocker locker { lockOfInstancePages };
     if (!contains(pages)) {
         releaseGuardedPages(pages, bytes);
         return;
@@ -1639,6 +1647,7 @@ void PagesOfVM::release(void* pages, size_t bytes)
 
 void PagesOfVM::didMoveAway(void* pages, size_t bytes)
 {
+    SharedStateLocker locker { lockOfInstancePages };
     if (contains(pages))
         m_gaps.append({ static_cast<uint8_t*>(pages), roundUpToMultipleOf(pageSize(), bytes) });
 }
