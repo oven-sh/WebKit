@@ -28,6 +28,7 @@
 
 #include "HeapCellInlines.h"
 #include "MarkedBlockInlines.h"
+#include "VMGroup.h"
 #include <wtf/PrintStream.h>
 
 namespace JSC {
@@ -36,6 +37,10 @@ namespace JSC {
 // since the backing MarkedBlock may have been freed too.
 bool HeapCell::isPendingDestruction()
 {
+    // Only its own thread can tell. Another gets here for the owner of a watchpoint, and the dead ones are destroyed, or have their
+    // watchpoints taken off the lists, in the pause that ends a collection.
+    if (threadsEnabled() && &vm() != &owningVM() && !vm().group()->currentThreadHasStoppedOthers()) [[unlikely]]
+        return false;
     if (isPreciseAllocation())
         return !preciseAllocation().isLive();
     auto& markedBlockHandle = markedBlock().handle();
