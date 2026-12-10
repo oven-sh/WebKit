@@ -8,7 +8,7 @@
 
 #if ENABLE(AOT)
 
-#include "AOTCacheRegistry.h"
+#include "AOTHeapCacheRegistry.h"
 #include "AOTObjectModel.h"
 #include "AOTVMState.h"
 #include "AbstractSlotVisitorInlines.h"
@@ -49,7 +49,7 @@ struct RegionOfInstance {
 
 static Vector<RegionOfInstance, 5> regionsOfInstance(const ProgramTables& tables, size_t below, size_t above)
 {
-    static_assert(InstanceLayout::beginsAtPage(InstanceLayout::offsetOfBuiltinCells - InstanceLayout::distanceToPageEdge * 2));
+    static_assert(InstanceLayout::beginsAtPage(InstanceLayout::offsetOfTablesAboveInstance));
     InstanceSizes sizes = tables.instanceSizes;
     RELEASE_ASSERT(!tables.staticsClearedEachCollection().empty());
 
@@ -62,7 +62,7 @@ static Vector<RegionOfInstance, 5> regionsOfInstance(const ProgramTables& tables
     };
     // The cards, and the statics without their caches.
     addUpTo(InstanceLayout::offsetOfStatics(sizes) + tables.staticsClearedEachCollection()[0].offset, true);
-    addUpTo(InstanceLayout::offsetOfBuiltinCells - InstanceLayout::distanceToPageEdge * 2, false);
+    addUpTo(InstanceLayout::offsetOfTablesAboveInstance, false);
     // The built-in cells and values, the string cells and the global bindings.
     addUpTo(InstanceLayout::offsetOfMethodTable(sizes), true);
     addUpTo(InstanceLayout::offsetOfSiteCaches(sizes), true);
@@ -328,19 +328,6 @@ static void attachThreadToBuiltinCells(Instance& view, Instance& home)
     view.regExpsAreRecompiled = home.regExpsAreRecompiled;
 }
 
-static void attachThreadToKeyOrders(State& view, const Instance& home)
-{
-    constexpr uint32_t numberOfTransitions = 64;
-    ObjectWords& words = view.instance.objects;
-    words.keyLists = view.tableArena.allocate<KeyListCacheEntry>(numberOfKeyLists);
-    words.emptyKeyList = home.objects.emptyKeyList;
-    words.keyOrderTransitions = view.tableArena.allocate<KeyOrderTransition>(numberOfTransitions);
-    words.keyOrderTransitionMask = numberOfTransitions - 1;
-    words.keyOrderRuns = view.tableArena.allocate<KeyOrderRun>(sizeOfKeyOrderRunTable);
-    words.enumerators = view.tableArena.allocate<EnumeratorCacheEntry>(numberOfCachedEnumerators);
-    view.caches->addClearedEachCollection("published enumerators"_s, asWritableBytes(std::span { words.enumerators, numberOfCachedEnumerators }));
-}
-
 static void attachThreadToClosures(Instance& view, const Instance& home)
 {
     view.closureCells = home.closureCells;
@@ -360,7 +347,6 @@ void attachThreadToSharedParts(State& view)
     attachThreadToStrings(view, home);
     attachThreadToStatics(view);
     attachThreadToBuiltinCells(view.instance, home);
-    attachThreadToKeyOrders(view, home);
     attachThreadToClosures(view.instance, home);
     view.instance.classes.classPrototypes = home.classes.classPrototypes;
     view.instance.modules.status = home.modules.status;

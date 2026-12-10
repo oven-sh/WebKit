@@ -274,6 +274,7 @@ struct ObjectModel {
 
     const std::unique_ptr<RuntimeLayoutTable> storageOfLayouts;
     const std::unique_ptr<StructureTable> storageOfStructures;
+    const std::unique_ptr<KeyOrderTable> storageOfKeyOrders;
     const std::unique_ptr<SharedTables> storageOfSharedTables;
 
     RuntimeLayoutTable& layouts;

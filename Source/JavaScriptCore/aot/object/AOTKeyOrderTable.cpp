@@ -463,6 +463,8 @@ struct KeyOrderTable::Storage {
 
 Ref<KeyOrderTable::StorageOfOrders> KeyOrderTable::storageOfOrdersFor(State& state)
 {
+    if (state.isView())
+        return state.home.objects->keyOrders.m_orders;
     VMState& stateOfVM = state.instance.vm->aotState();
     for (Instance* other : stateOfVM.instances) {
         if (other != &state.instance && other->state && other->state->objects && &other->state->tables == &state.tables)

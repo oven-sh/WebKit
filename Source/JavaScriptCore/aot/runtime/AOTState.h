@@ -270,7 +270,7 @@ struct State {
     std::unique_ptr<FirstAdditions> firstAdditions;
     std::unique_ptr<Modules> modules;
     std::unique_ptr<BuiltinModuleTable> builtinModules;
-    MadeInPlace<ObjectModel, 10 * sizeof(void*)> objects;
+    MadeInPlace<ObjectModel, 11 * sizeof(void*)> objects;
     std::unique_ptr<CoroutineTable> coroutines;
     std::unique_ptr<BuiltinFamilyState> builtinFamilies;
     std::unique_ptr<GlobalBindings> globalBindings;

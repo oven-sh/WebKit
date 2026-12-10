@@ -1092,13 +1092,7 @@ RuntimeTable::RuntimeTable(VM& vm)
     installOperationFrontEnds(m_entries, image);
     trapUnusedEntries(m_entries, image);
 
-    if (vm.isThreadVM()) {
-        RuntimeTable& ofRoot = *vm.rootVM().aotState().runtimeTable;
-        m_compactTableStructure = ofRoot.m_compactTableStructure;
-        m_textBufferStructure = ofRoot.m_textBufferStructure;
-        return;
-    }
-    m_compactTableStructure = CompactTable::createStructure(vm);
+    m_compactTableStructure = vm.isThreadVM() ? vm.rootVM().aotState().runtimeTable->m_compactTableStructure : CompactTable::createStructure(vm);
     vm.aotState().caches->addStrongRoots("compact table structure"_s, { reinterpret_cast<JSCell* const*>(&m_compactTableStructure), 1 });
     m_textBufferStructure = JSString::createStructure(vm, nullptr, jsNull());
     vm.aotState().caches->addStrongRoots("text buffer structure"_s, { reinterpret_cast<JSCell* const*>(&m_textBufferStructure), 1 });
