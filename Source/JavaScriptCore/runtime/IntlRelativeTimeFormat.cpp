@@ -291,7 +291,6 @@ JSValue IntlRelativeTimeFormat::format(JSGlobalObject* globalObject, double valu
 // https://tc39.es/ecma402/#sec-FormatRelativeTimeToParts
 JSValue IntlRelativeTimeFormat::formatToParts(JSGlobalObject* globalObject, double value, StringView unit) const
 {
-    CellLocker threadLocker { this };
     ASSERT(m_relativeDateTimeFormatter);
     ASSERT(m_formattedResult);
     ASSERT(m_cfpos);
@@ -312,15 +311,27 @@ JSValue IntlRelativeTimeFormat::formatToParts(JSGlobalObject* globalObject, doub
 
     UErrorCode status = U_ZERO_ERROR;
 
+    // Only the thread that allocated this object uses its scratch objects.
+    decltype(m_formattedResult) temporaryResult;
+    decltype(m_cfpos) temporaryPosition;
+    if (threadsEnabled() && &vm != &owningVM()) [[unlikely]] {
+        temporaryResult.reset(ureldatefmt_openResult(&status));
+        temporaryPosition.reset(ucfpos_open(&status));
+        if (U_FAILURE(status)) [[unlikely]]
+            return throwOutOfMemoryError(globalObject, scope);
+    }
+    auto* formattedResult = (temporaryResult ? temporaryResult : m_formattedResult).get();
+    auto* cfpos = (temporaryPosition ? temporaryPosition : m_cfpos).get();
+
     // Reuse cached UFormattedRelativeDateTime to avoid per-call heap allocation.
     if (m_numeric)
-        ureldatefmt_formatNumericToResult(m_relativeDateTimeFormatter.get(), value, unitType.value(), m_formattedResult.get(), &status);
+        ureldatefmt_formatNumericToResult(m_relativeDateTimeFormatter.get(), value, unitType.value(), formattedResult, &status);
     else
-        ureldatefmt_formatToResult(m_relativeDateTimeFormatter.get(), value, unitType.value(), m_formattedResult.get(), &status);
+        ureldatefmt_formatToResult(m_relativeDateTimeFormatter.get(), value, unitType.value(), formattedResult, &status);
     if (U_FAILURE(status)) [[unlikely]]
         return throwTypeError(globalObject, scope, "failed to format relative time"_s);
 
-    auto formattedValue = ureldatefmt_resultAsValue(m_formattedResult.get(), &status);
+    auto formattedValue = ureldatefmt_resultAsValue(formattedResult, &status);
     if (U_FAILURE(status)) [[unlikely]]
         return throwTypeError(globalObject, scope, "failed to format relative time"_s);
 
@@ -336,7 +347,7 @@ JSValue IntlRelativeTimeFormat::formatToParts(JSGlobalObject* globalObject, doub
     // UFIELD_CATEGORY_RELATIVE_DATETIME fields delimit literal vs numeric regions.
     // UFIELD_CATEGORY_NUMBER fields provide number sub-part details (integer, fraction, etc.)
     // within the numeric region, eliminating the need for a separate unum_formatDoubleForFields call.
-    ucfpos_reset(m_cfpos.get(), &status);
+    ucfpos_reset(cfpos, &status);
     if (U_FAILURE(status)) [[unlikely]]
         return throwTypeError(globalObject, scope, "failed to format relative time"_s);
 
@@ -344,15 +355,15 @@ JSValue IntlRelativeTimeFormat::formatToParts(JSGlobalObject* globalObject, doub
     int32_t numberEnd = -1;
     Vector<IntlNumberFormatField> numberFields;
 
-    while (ufmtval_nextPosition(formattedValue, m_cfpos.get(), &status)) {
+    while (ufmtval_nextPosition(formattedValue, cfpos, &status)) {
         if (U_FAILURE(status)) [[unlikely]]
             return throwTypeError(globalObject, scope, "failed to format relative time"_s);
 
-        int32_t category = ucfpos_getCategory(m_cfpos.get(), &status);
-        int32_t fieldType = ucfpos_getField(m_cfpos.get(), &status);
+        int32_t category = ucfpos_getCategory(cfpos, &status);
+        int32_t fieldType = ucfpos_getField(cfpos, &status);
         int32_t beginIndex = 0;
         int32_t endIndex = 0;
-        ucfpos_getIndexes(m_cfpos.get(), &beginIndex, &endIndex, &status);
+        ucfpos_getIndexes(cfpos, &beginIndex, &endIndex, &status);
         if (U_FAILURE(status)) [[unlikely]]
             return throwTypeError(globalObject, scope, "failed to format relative time"_s);
 

@@ -448,7 +448,8 @@ void RegExp::finishCreationAsCopyOf(VM& vm, RegExp& original)
 {
     ASSERT(original.cellLock().isLocked());
     Base::finishCreation(vm);
-    m_atom = original.m_atom;
+    // The results of a global match take references to it.
+    m_atom = original.m_atom.isolatedCopy();
     m_specificPattern = original.m_specificPattern;
     m_isComingFromLiteral = original.m_isComingFromLiteral;
 #if ENABLE(AOT)
