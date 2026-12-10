@@ -72,6 +72,10 @@ public:
     void* tryAllocate(size_t);
     void* tryReallocate(void*, size_t);
     void free(void*);
+#if BUSE(MIMALLOC_DOMAINS)
+    // Memory for large cells that the VMs of a range share.
+    static bool isInSharedReserve(const void*);
+#endif
 
     struct Indices {
         uintptr_t base { 0 };

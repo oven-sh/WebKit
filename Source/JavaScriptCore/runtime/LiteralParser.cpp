@@ -2775,7 +2775,7 @@ JSValue LiteralParser<CharType, reviverMode>::parse(VM& vm, ParserState initialS
             if constexpr (reviverMode == JSONReviverMode::Enabled) {
                 if (sourceRanges) {
                     lastValueRange = JSONRanges::Entry {
-                        JSValue(),
+                        0,
                         {
                             static_cast<unsigned>(m_lexer.currentTokenStart() - m_lexer.start()),
                             static_cast<unsigned>(m_lexer.currentTokenEnd() - m_lexer.start())

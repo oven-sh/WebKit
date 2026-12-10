@@ -318,6 +318,9 @@ static void fillAllocationSpaces(Instance& instance, VM& vm)
     instance.allocation.auxiliarySpace = &vm.auxiliarySpace();
     instance.allocation.cagedAuxiliarySpace = vm.heap.cagedAuxiliarySpace<SubspaceAccess::OnMainThread>();
     instance.allocation.cellSpace = &vm.cellSpace();
+    instance.allocation.arrayWithStorageSpace = &vm.heap.arrayWithStorageSpace();
+    instance.allocation.savedFrameSpace = &vm.heap.savedFrameSpace();
+    instance.allocation.compactTableSpace = &vm.heap.compactTableSpace();
     instance.allocation.primitiveAuxiliarySpace = &vm.primitiveGigacageAuxiliarySpace();
     instance.allocation.compactTableHeader = cellHeaderFor(vm.aotState().runtimeTable->compactTableStructure());
     instance.allocation.textBufferStructureID = vm.aotState().runtimeTable->textBufferStructure()->id().bits();
@@ -497,7 +500,7 @@ void Instance::findShortArrayAllocators()
         size_t cellSize = sizeOfArrayWithStorage(2 * i + 1);
         static_assert(sizeOfArrayWithStorage(2 * ShortArrayWords::numberOfAllocators - 1) <= MarkedSpace::largeCutoff);
         RELEASE_ASSERT(ShortArrayWords::indexOfAllocator(2 * i + 1) == i && !(cellSize % MarkedSpace::sizeStep));
-        LocalAllocator* allocator = hasHeaders ? vm->cellSpace().allocatorFor(cellSize, AllocatorForMode::AllocatorIfExists).localAllocator() : nullptr;
+        LocalAllocator* allocator = hasHeaders ? vm->heap.arrayWithStorageSpace().allocatorFor(cellSize, AllocatorForMode::AllocatorIfExists).localAllocator() : nullptr;
         shortArrays.allocators[i] = allocator ? static_cast<void*>(allocator) : exhausted;
     }
 }
@@ -1177,7 +1180,11 @@ static constexpr unsigned guardPagesOnEachEnd = 0;
 #if ENABLE(AOT_GUARDED_PAGES) && OS(LINUX) && CPU(ADDRESS64)
 static void* tryReserveGuardedPagesAtRandomAddress(size_t bytes, OSAllocator::Usage usage)
 {
+#if BUSE(MIMALLOC_DOMAINS)
+    static constexpr uintptr_t lowestRandomAddress = ReservedRangeHeap::lowestRandomAddress;
+#else
     static constexpr uintptr_t lowestRandomAddress = 64 * GB;
+#endif
     static constexpr uintptr_t highestRandomAddress = 124 * 1024 * GB;
     static constexpr unsigned maxDraws = 16;
     if (bytes >= highestRandomAddress - lowestRandomAddress)

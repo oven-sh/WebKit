@@ -67,6 +67,9 @@ const HARDENING =
 // nothing between these libraries and a bun that is compiled without (for Rust it is -Zbranch-protection=pac-ret), and what
 // walks the frame pointers there, as bun's crash handler does, has to take the signatures off too.
 const SIGNED_RETURN_ADDRESSES = " -mbranch-protection=pac-ret -DENABLE_RETURN_ADDRESS_SIGNING=1";
+// On top of HARDENING: BUSE(MIMALLOC_DOMAINS) (bmalloc/BPlatform.h). The libraries then link only with a bun whose allocator, C++ and Rust are
+// compiled for it too. jsc and the test programs link the vendored mimalloc, which keeps nothing apart.
+const MALLOC_DOMAINS = " -DBUN_MALLOC_DOMAINS=1";
 
 // Which ICU every platform but macOS (which uses the system's) builds and bundles: icu/source.json, and nowhere else.
 const icu = JSON.parse(readFileSync(join(root, "icu/source.json"), "utf8"));
@@ -113,6 +116,8 @@ const variants = {
   // "lto-hardened" with ENABLE_WEBASSEMBLY=0: there is no global of that name, and JavaScriptCore's code for it is not
   // in the libraries.
   "lto-hardened-no-webassembly": { buildType: "Release", mimalloc: true, lto: true, hardened: true, webAssembly: false },
+  // The same with MALLOC_DOMAINS.
+  "lto-hardened-no-webassembly-malloc-domains": { buildType: "Release", mimalloc: true, lto: true, hardened: true, webAssembly: false, mallocDomains: true },
 };
 const NO_ASAN = ["release", "lto", "debug"];
 const ALL = [...NO_ASAN, "asan", "debug-asan"];
@@ -146,9 +151,9 @@ const platforms = [
     dockerfile: "Dockerfile",
     packageOS: "linux",
     lanes: {
-      amd64: [...ALL, ...FUZZING, ...HARDENED],
+      amd64: [...ALL, ...FUZZING, ...HARDENED, "lto-hardened-no-webassembly-malloc-domains"],
       // Nothing asks for the others of FUZZING and HARDENED here.
-      arm64: [...ALL, "assertions", "assertions-coverage", "lto-hardened", "lto-hardened-no-webassembly"],
+      arm64: [...ALL, "assertions", "assertions-coverage", "lto-hardened", "lto-hardened-no-webassembly", "lto-hardened-no-webassembly-malloc-domains"],
     },
     tested: {
       amd64: { on: "linux-x64-gh", variants: ["lto", "lto-hardened"] },
@@ -166,7 +171,7 @@ const platforms = [
       ENABLE_SANITIZERS: v.sanitizers ?? "",
       ENABLE_ASSERTS: v.assertions ? "ON" : "AUTO",
       ENABLE_FUZZILLI: v.coverage ? "ON" : "OFF",
-      HARDENING_FLAGS: v.hardened ? HARDENING + (arch === "arm64" ? SIGNED_RETURN_ADDRESSES : "") : "",
+      HARDENING_FLAGS: v.hardened ? HARDENING + (arch === "arm64" ? SIGNED_RETURN_ADDRESSES : "") + (v.mallocDomains ? MALLOC_DOMAINS : "") : "",
       ENABLE_WEBASSEMBLY: v.webAssembly === false ? "OFF" : "ON",
       // Explicit --target: Ubuntu's clang defaults to x86_64-pc-linux-gnu, while bun's own objects and its Rust code
       // are <arch>-unknown-linux-gnu; with LTO, lld warns about the vendor mismatch once per JavaScriptCore object.

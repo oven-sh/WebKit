@@ -116,13 +116,19 @@ struct SparseArrayEntryTranslator {
     static bool equal(const SparseArrayEntry& entry, uint32_t key) { return entry.index() == key; }
 };
 
+// An entry is not a JSValue throughout, so the table does not share memory with other storage of JSValues.
+struct SparseArrayTableTraits {
+    template<typename Key, typename Value, typename Extractor, typename HashFunctions, typename Traits, typename KeyTraits, typename>
+    using TableType = WTF::HashTable<Key, Value, Extractor, HashFunctions, Traits, KeyTraits, SparseArraysMalloc>;
+};
+
 class SparseArrayValueMap final : public JSCell {
 public:
     using Base = JSCell;
     static constexpr unsigned StructureFlags = Base::StructureFlags | StructureIsImmortal;
 
 private:
-    using Set = HashSet<SparseArrayEntry, SparseArrayEntryHash, SparseArrayEntryHashTraits>;
+    using Set = HashSet<SparseArrayEntry, SparseArrayEntryHash, SparseArrayEntryHashTraits, SparseArrayTableTraits>;
 
     enum Flags {
         Normal                             = 0,

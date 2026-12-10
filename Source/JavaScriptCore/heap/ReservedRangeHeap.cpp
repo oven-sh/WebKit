@@ -248,6 +248,9 @@ ReservedRangeHeap* ReservedRangeHeap::tryCreate(const Request& request)
 
 void* ReservedRangeHeap::tryReserveRandomWindow(size_t size, size_t alignment, OSAllocator::Usage usage, bool isWritable)
 {
+#if BUSE(MIMALLOC_DOMAINS)
+    RELEASE_ASSERT(bmalloc::MimallocDomains::endOfWindows() <= lowestRandomAddress);
+#endif
     uintptr_t firstWindow = (lowestRandomAddress + alignment - 1) / alignment;
     uintptr_t endWindow = highestRandomAddress / alignment;
     for (unsigned attempt = 0; attempt < maxRandomPlacements && firstWindow < endWindow; ++attempt) {

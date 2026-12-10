@@ -138,6 +138,10 @@ public:
     void freeBlock(MarkedBlock::Handle*);
 
     void didAddBlock(MarkedBlock::Handle*);
+#if BUSE(MIMALLOC_DOMAINS)
+    // From here on an address that held cells of one kind may hold cells of another. For the end of the heap, and for tests.
+    JS_EXPORT_PRIVATE void releaseRetiredMemory();
+#endif
     void didConsumeFreeList(MarkedBlock::Handle*);
     NODELETE void didAllocateInBlock(MarkedBlock::Handle*);
 

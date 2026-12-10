@@ -28,10 +28,18 @@ public:
 
     MarkedBlockCage& cage() LIFETIME_BOUND { return m_cage; }
 
+#if BUSE(MIMALLOC_DOMAINS)
+    RetiredBlocks& retiredBlocksOfIsoSubspaces() LIFETIME_BOUND { return m_retiredBlocksOfIsoSubspaces; }
+    void releaseRetiredMemory();
+#endif
+
 private:
     class ResidentBlocks;
 
     MarkedBlockCage m_cage;
+#if BUSE(MIMALLOC_DOMAINS)
+    RetiredBlocks m_retiredBlocksOfIsoSubspaces;
+#endif
     std::unique_ptr<ResidentBlocks> m_residentBlocks;
     unsigned m_numberOfBlocksToFillRequested { 0 };
 };

@@ -29,6 +29,7 @@
 #include "AlignedMemoryAllocator.h"
 #include "IsoCellSetInlines.h"
 #include "JSCInlines.h"
+#include "CagedAlignedMemoryAllocator.h"
 #include "MarkedBlockCage.h"
 #include "Scribble.h"
 #include "SubspaceInlines.h"
@@ -78,6 +79,13 @@ NODELETE static inline bool isCacheAlignedForPreciseAllocation(void* memory)
     return dataCacheLineSize() - cacheLineOffsetForCellStart >= PreciseAllocation::cacheLineAdjustment;
 }
 
+#if BUSE(MIMALLOC_DOMAINS)
+static bool memoryStaysWithCellKind(JSC::Heap& heap, Subspace& subspace)
+{
+    return subspace.alignedMemoryAllocator() == heap.cagedAllocator.get();
+}
+#endif
+
 PreciseAllocation* PreciseAllocation::tryCreate(JSC::Heap& heap, size_t size, Subspace* subspace, unsigned indexInSpace)
 {
     if constexpr (validateDFGDoesGC)
@@ -86,8 +94,16 @@ PreciseAllocation* PreciseAllocation::tryCreate(JSC::Heap& heap, size_t size, Su
     size_t adjustedAlignmentAllocationSize = headerSize() + size + halfAlignment + cacheLineAdjustment;
     static_assert(halfAlignment == 8, "We assume that memory returned by malloc has alignment >= 8.");
     
+    void* space = nullptr;
+#if BUSE(MIMALLOC_DOMAINS)
+    if (memoryStaysWithCellKind(heap, *subspace)) {
+        adjustedAlignmentAllocationSize = RetiredLargeCells::roundUp(adjustedAlignmentAllocationSize);
+        space = subspace->retiredLargeCells().tryTake(adjustedAlignmentAllocationSize);
+    }
+#endif
     // We must use tryAllocateMemory instead of tryAllocateAlignedMemory since we want to use "realloc" feature.
-    void* space = subspace->alignedMemoryAllocator()->tryAllocateMemory(adjustedAlignmentAllocationSize);
+    if (!space)
+        space = subspace->alignedMemoryAllocator()->tryAllocateMemory(adjustedAlignmentAllocationSize);
     if (!space)
         return nullptr;
 
@@ -114,6 +130,10 @@ PreciseAllocation* PreciseAllocation::tryCreate(JSC::Heap& heap, size_t size, Su
 PreciseAllocation* PreciseAllocation::tryReallocate(size_t size, Subspace* subspace)
 {
     ASSERT(!isLowerTierPrecise());
+#if BUSE(MIMALLOC_DOMAINS)
+    // Only auxiliary cells are reallocated. The memory of the others has the size that RetiredLargeCells::roundUp() gives for the size of the cell.
+    RELEASE_ASSERT(!memoryStaysWithCellKind(*heap(), *subspace));
+#endif
     size_t adjustedAlignmentAllocationSize = headerSize() + size + halfAlignment + cacheLineAdjustment;
     static_assert(halfAlignment == 8, "We assume that memory returned by malloc has alignment >= 8.");
 
@@ -292,6 +312,16 @@ void PreciseAllocation::destroy()
 {
     AlignedMemoryAllocator* allocator = m_subspace->alignedMemoryAllocator();
     void* basePointer = this->basePointer();
+#if BUSE(MIMALLOC_DOMAINS)
+    JSC::Heap& heap = *this->heap();
+    Subspace* subspace = m_subspace;
+    if (memoryStaysWithCellKind(heap, *subspace) && !isLowerTierPrecise() && !heap.isShuttingDown() && !MarkedBlockCage::isInSharedReserve(basePointer)) {
+        size_t size = RetiredLargeCells::roundUp(headerSize() + m_cellSize + halfAlignment + cacheLineAdjustment);
+        this->~PreciseAllocation();
+        subspace->retiredLargeCells().add(basePointer, size);
+        return;
+    }
+#endif
     this->~PreciseAllocation();
     allocator->freeMemory(basePointer);
 }

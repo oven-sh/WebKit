@@ -1460,8 +1460,8 @@ static std::span<Key> radixSortKeys(std::span<Key> keys, std::span<Key> scratch)
     auto digitOf = [](Key key, unsigned pass) -> unsigned {
         return static_cast<unsigned>(key >> (pass * radixDigitBits)) & (radixDigitCount - 1);
     };
-    void* memory = nullptr;
-    if (!tryFastZeroedMalloc(numberOfPasses * sizeof(CountsOfPass)).getValue(memory))
+    void* memory = StorageMalloc::tryZeroedMalloc(numberOfPasses * sizeof(CountsOfPass));
+    if (!memory)
         return { };
     auto counts = std::span { static_cast<CountsOfPass*>(memory), numberOfPasses };
     for (Key key : keys) {
@@ -1487,8 +1487,8 @@ template<typename Key, typename Element>
 static bool sortElementsByKey(std::span<Element> elements, NOESCAPE const auto& tryMakeKey, NOESCAPE const auto& elementOf)
 {
     bool usesDigits = elements.size() >= minRadixSortedLength<Key> && elements.size() <= std::numeric_limits<uint32_t>::max();
-    void* memory = nullptr;
-    if (!tryFastMalloc((usesDigits ? 2 : 1) * elements.size() * sizeof(Key)).getValue(memory))
+    void* memory = BufferMalloc::tryMalloc((usesDigits ? 2 : 1) * elements.size() * sizeof(Key)); // Raw numbers.
+    if (!memory)
         return false;
     auto keys = std::span { static_cast<Key*>(memory), elements.size() };
     bool hasKeys = true;
@@ -1634,18 +1634,26 @@ template<typename Key>
 static bool sortElementsByKeys(std::span<EncodedJSValue> elements, NOESCAPE const auto& tryMakeKey)
 {
     size_t length = elements.size();
-    void* memory = nullptr;
-    if (length > std::numeric_limits<uint32_t>::max() || !tryFastMalloc(length * (sizeof(Key) + sizeof(EncodedJSValue))).getValue(memory))
+    if (length > std::numeric_limits<uint32_t>::max())
         return false;
-    auto keys = std::span { static_cast<Key*>(memory), length };
+    void* memoryOfKeys = BufferMalloc::tryMalloc(length * sizeof(Key)); // Raw numbers, which have memory of their own.
+    if (!memoryOfKeys)
+        return false;
+    void* memoryOfElements = ValuesMalloc::tryMalloc(length * sizeof(EncodedJSValue));
+    if (!memoryOfElements) {
+        fastFree(memoryOfKeys);
+        return false;
+    }
+    auto keys = std::span { static_cast<Key*>(memoryOfKeys), length };
     bool hasKeys = true;
     for (size_t i = 0; i < length && hasKeys; ++i)
         hasKeys = tryMakeKey(i, keys[i]);
     if (hasKeys) {
         std::sort(keys.begin(), keys.end());
-        moveElementsToSortedPlaces(elements, std::span<const Key>(keys), reinterpret_cast<EncodedJSValue*>(static_cast<Key*>(memory) + length));
+        moveElementsToSortedPlaces(elements, std::span<const Key>(keys), static_cast<EncodedJSValue*>(memoryOfElements));
     }
-    fastFree(memory);
+    fastFree(memoryOfElements);
+    fastFree(memoryOfKeys);
     return hasKeys;
 }
 

@@ -54,6 +54,18 @@ void Subspace::initialize(const HeapCellType& heapCellType, AlignedMemoryAllocat
 
 Subspace::~Subspace() = default;
 
+#if BUSE(MIMALLOC_DOMAINS)
+void Subspace::releaseRetiredMemory()
+{
+    m_retiredLargeCells.removeAll([&](void* memory) {
+        m_alignedMemoryAllocator->freeMemory(memory);
+    });
+    forEachDirectory([&](BlockDirectory& directory) {
+        directory.releaseRetiredMemory();
+    });
+}
+#endif
+
 void Subspace::finishSweep(MarkedBlock::Handle& block, FreeList* freeList)
 {
     m_heapCellType->finishSweep(block, freeList);

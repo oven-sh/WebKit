@@ -32,7 +32,7 @@
 
 namespace WTF {
 
-DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(UniqueArray);
+DECLARE_BUFFER_ALLOCATOR_WITH_HEAP_IDENTIFIER(UniqueArray);
 DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(UniqueArrayElement);
 
 template<bool isTriviallyDestructible, typename T> struct UniqueArrayMaker;

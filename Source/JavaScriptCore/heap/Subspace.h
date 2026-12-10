@@ -30,6 +30,7 @@
 #include "AllocatorForMode.h"
 #include "MarkedBlock.h"
 #include "MarkedSpace.h"
+#include "RetiredCellMemory.h"
 #include <wtf/TZoneMalloc.h>
 #include <wtf/text/CString.h>
 
@@ -52,6 +53,11 @@ class Subspace {
     WTF_MAKE_TZONE_ALLOCATED(Subspace);
 public:
     JS_EXPORT_PRIVATE virtual ~Subspace();
+
+#if BUSE(MIMALLOC_DOMAINS)
+    RetiredLargeCells& retiredLargeCells() LIFETIME_BOUND { return m_retiredLargeCells; }
+    void releaseRetiredMemory();
+#endif
 
     const ASCIICString& name() const LIFETIME_BOUND { return m_name; }
     unsigned nameHash() const { return m_name.hash(); } // FIXME: rdar://139998916
@@ -113,6 +119,10 @@ protected:
     
     BlockDirectory* m_firstDirectory { nullptr };
     SentinelLinkedList<PreciseAllocation, BasicRawSentinelNode<PreciseAllocation>> m_preciseAllocations;
+
+#if BUSE(MIMALLOC_DOMAINS)
+    RetiredLargeCells m_retiredLargeCells;
+#endif
 
     SubspaceKind m_kind;
     uint8_t m_remainingLowerTierPreciseCount { 0 }; // Lower tier is a precise allocation but we use the term lower to avoid confusion with precise-only.

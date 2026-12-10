@@ -245,7 +245,7 @@ struct Collections {
         : runner(options)
     {
         runner.instance().cellCageBase = heap.cageBase();
-        runner.instance().allocation.cellSpace = m_cellSpace.bytes.data();
+        runner.instance().allocation.compactTableSpace = m_tableSpace.bytes.data();
         runner.instance().allocation.compactTableHeader = headerOfCreatedTables;
         runner.install(Entry::operationAOTStringImplsAreEqual, operationAOTStringImplsAreEqual);
         runner.install(Entry::operationAOTHashStringImpl, operationAOTHashStringImpl);
@@ -255,7 +255,7 @@ struct Collections {
     {
         size_t index = MarkedSpace::sizeClassToIndex(cellSize);
         AOT_TEST_CHECK(index < numberOfSizeSteps);
-        m_cellSpace.at<void*>(CompleteSubspace::offsetOfAllocatorForSizeStep() + index * sizeof(void*)) = allocator;
+        m_tableSpace.at<void*>(CompleteSubspace::offsetOfAllocatorForSizeStep() + index * sizeof(void*)) = allocator;
     }
 
     uint64_t createOwner(JSType type, uint64_t storage)
@@ -276,7 +276,7 @@ struct Collections {
 private:
     static constexpr size_t numberOfSizeSteps = 128;
 
-    FakeObject<CompleteSubspace::offsetOfAllocatorForSizeStep() + numberOfSizeSteps * sizeof(void*)> m_cellSpace;
+    FakeObject<CompleteSubspace::offsetOfAllocatorForSizeStep() + numberOfSizeSteps * sizeof(void*)> m_tableSpace;
 };
 
 struct StringKey {

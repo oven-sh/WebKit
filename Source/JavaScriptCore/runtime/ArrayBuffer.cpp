@@ -30,6 +30,7 @@
 #include "JSArrayBufferViewInlines.h"
 #include "JSCellInlines.h"
 #include "JSWebAssemblyInstance.h"
+#include "ResourceExhaustion.h"
 #include "WaiterListManager.h"
 #include "WeakInlines.h"
 #include <wtf/FastMalloc.h>
@@ -160,7 +161,29 @@ ArrayBufferContents::ArrayBufferContents(void* data, size_t sizeInBytes, std::op
     , m_hasMaxByteLength(!!maxByteLength)
 {
     RELEASE_ASSERT(m_sizeInBytes <= MAX_ARRAY_BUFFER_SIZE);
+#if BUSE(MIMALLOC_DOMAINS)
+    // The bytes that scripts read and write lie where only such bytes lie. For a block that was allocated elsewhere and is handed over, that is seen to here.
+    if (data && m_maxByteLength && !WTF::isInDomainOfBytesOrForeign(data)) {
+        // (A length that does not fit the block comes from someone who looks at memory on purpose, such as bun:ffi.)
+        if (m_destructor && m_maxByteLength <= WTF::sizeFromHereToEndOfMallocedBlock(data)) {
+            // The block is ours to free, so the bytes can move.
+            void* copy = Gigacage::tryMalloc(Gigacage::Primitive, m_maxByteLength);
+            // A constructor cannot report failure.
+            RELEASE_ASSERT_RESOURCE_AVAILABLE(copy, MemoryExhaustion, "Crash intentionally because memory is exhausted.");
+            memcpy(copy, data, m_sizeInBytes);
+            memset(static_cast<uint8_t*>(copy) + m_sizeInBytes, 0, m_maxByteLength - m_sizeInBytes);
+            m_destructor->run(data);
+            m_data = copy;
+            m_destructor = ArrayBuffer::primitiveGigacageDestructor();
+            s_adoptedBlocksMoved.fetch_add(1, std::memory_order_relaxed);
+        } else
+            s_borrowedBlocksAmongOtherData.fetch_add(1, std::memory_order_relaxed);
+    }
+#endif
 }
+
+std::atomic<size_t> ArrayBufferContents::s_adoptedBlocksMoved { 0 };
+std::atomic<size_t> ArrayBufferContents::s_borrowedBlocksAmongOtherData { 0 };
 
 ArrayBufferContents::ArrayBufferContents(std::span<const uint8_t> data, std::optional<size_t> maxByteLength, ArrayBufferDestructorFunction&& destructor)
     : ArrayBufferContents(const_cast<uint8_t*>(data.data()), data.size(), maxByteLength, WTF::move(destructor))
@@ -320,15 +343,20 @@ Ref<ArrayBuffer> ArrayBuffer::createFromBytes(std::span<const uint8_t> data, Arr
     return create(WTF::move(contents));
 }
 
+Ref<ArrayBuffer> ArrayBuffer::createFromBytesInPlace(std::span<const uint8_t> data, ArrayBufferDestructorFunction&& destructor)
+{
+    if (data.data() && !Gigacage::isCaged(Gigacage::Primitive, data.data()))
+        Gigacage::disablePrimitiveGigacage();
+
+    ArrayBufferContents contents(data, std::nullopt, nullptr);
+    contents.m_destructor = WTF::move(destructor);
+    return create(WTF::move(contents));
+}
+
 Ref<ArrayBuffer> ArrayBuffer::createShared(Ref<SharedArrayBufferContents>&& shared, bool forceFixedLengthIfWasm)
 {
     ArrayBufferContents contents(WTF::move(shared), forceFixedLengthIfWasm);
     return create(WTF::move(contents));
-}
-
-RefPtr<ArrayBuffer> ArrayBuffer::tryCreate(size_t numElements, unsigned elementByteSize, std::optional<size_t> maxByteLength)
-{
-    return tryCreate(numElements, elementByteSize, maxByteLength, ArrayBufferContents::InitializationPolicy::ZeroInitialize);
 }
 
 RefPtr<ArrayBuffer> ArrayBuffer::tryCreate(ArrayBuffer& other)
@@ -343,8 +371,8 @@ RefPtr<ArrayBuffer> ArrayBuffer::tryCreate(std::span<const uint8_t> span)
     if (!contents.m_data)
         return nullptr;
 #if USE(BUN_JSC_ADDITIONS)
-    void* memory = nullptr;
-    if (!tryFastMalloc(sizeof(ArrayBuffer)).getValue(memory)) [[unlikely]]
+    void* memory = WTF_TRY_MALLOC_FOR_CLASS(ArrayBuffer, sizeof(ArrayBuffer));
+    if (!memory) [[unlikely]]
         return nullptr;
     auto buffer = adoptRef(*new (NotNull, memory) ArrayBuffer(WTF::move(contents)));
     if (!span.empty())
@@ -383,7 +411,7 @@ Ref<ArrayBuffer> ArrayBuffer::createInternal(ArrayBufferContents&& contents, con
     return buffer;
 }
 
-RefPtr<ArrayBuffer> ArrayBuffer::tryCreate(size_t numElements, unsigned elementByteSize, std::optional<size_t> maxByteLength, ArrayBufferContents::InitializationPolicy policy)
+RefPtr<ArrayBuffer> ArrayBuffer::tryCreate(size_t numElements, unsigned elementByteSize, std::optional<size_t> maxByteLength, ArrayBufferContents::InitializationPolicy policy, VM* vm)
 {
     if (!maxByteLength) {
         ArrayBufferContents contents;
@@ -392,8 +420,8 @@ RefPtr<ArrayBuffer> ArrayBuffer::tryCreate(size_t numElements, unsigned elementB
             return nullptr;
 #if USE(BUN_JSC_ADDITIONS)
         // operator new crashes when there is no memory. A function that reports failure must not do that for the object after it has found room for the contents.
-        void* memory = nullptr;
-        if (!tryFastMalloc(sizeof(ArrayBuffer)).getValue(memory)) [[unlikely]]
+        void* memory = WTF_TRY_MALLOC_FOR_CLASS(ArrayBuffer, sizeof(ArrayBuffer));
+        if (!memory) [[unlikely]]
             return nullptr;
         return adoptRef(*new (NotNull, memory) ArrayBuffer(WTF::move(contents)));
 #else
@@ -409,7 +437,13 @@ RefPtr<ArrayBuffer> ArrayBuffer::tryCreate(size_t numElements, unsigned elementB
     if (sizeInBytes.value() > maxByteLength.value() || maxByteLength.value() > MAX_ARRAY_BUFFER_SIZE)
         return nullptr;
 
+#if BUSE(MIMALLOC_DOMAINS)
+    // The collector does not count the addresses that are reserved for the largest size: garbage can hold all that buffers can have while it sees no reason to run.
+    auto handle = tryAllocateResizableMemory(vm, sizeInBytes.value(), maxByteLength.value());
+#else
+    UNUSED_PARAM(vm);
     auto handle = tryAllocateResizableMemory(nullptr, sizeInBytes.value(), maxByteLength.value());
+#endif
     if (!handle)
         return nullptr;
 
