@@ -250,7 +250,6 @@ void appendElementsOfList(JSGlobalObject* globalObject, JSArray* target, JSArray
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTConvertToDoubleStorage, void, (Instance* instance, JSCell* cell))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTConvertToDoubleStorage);
-    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTConvertToDoubleStorage);
     switch (array->indexingMode()) {
     case ArrayWithInt32:
@@ -264,7 +263,6 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTConvertToDoubleStorage, void, (Ins
 
 static void reserveArrayCapacity(VM& vm, JSArray* array, uint64_t room)
 {
-    CellLocker locker { array };
     IndexingType mode = array->indexingMode();
     if (mode != ArrayWithInt32 && mode != ArrayWithDouble && mode != ArrayWithContiguous)
         return;
@@ -904,7 +902,6 @@ JSArray* tryCreateArrayWithStorage(VM& vm, Structure* structure, unsigned public
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNewArrayOfList, JSCell*, (Instance* instance, JSCell* cell, uint32_t capacityAndKind))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTNewArrayOfList);
-    CellLocker locker { cell };
     JSArray* list = cellArgument<JSArray>(cell, Entry::operationAOTNewArrayOfList);
     unsigned capacity = capacityAndKind >> 1;
     IndexingType kindOfList = list->indexingType();
@@ -1059,7 +1056,7 @@ static bool growFullVector(VM& vm, JSArray* array, unsigned length)
 {
     static_assert(2 * MIN_SPARSE_ARRAY_INDEX <= MAX_STORAGE_VECTOR_LENGTH);
     Structure* structure = array->structure();
-    if (length >= MIN_SPARSE_ARRAY_INDEX || structure->outOfLineCapacity() || structure->hasElementsStartOffset() || threadsEnabled()) [[unlikely]]
+    if (length >= MIN_SPARSE_ARRAY_INDEX || structure->outOfLineCapacity() || structure->hasElementsStartOffset()) [[unlikely]]
         return false;
 
     GCDeferralContext deferralContext(vm);
@@ -1088,7 +1085,6 @@ static bool growFullVector(VM& vm, JSArray* array, unsigned length)
 
 unsigned pushToFullVector(VM& vm, JSArray* array, JSValue value)
 {
-    CellLocker locker { array };
     IndexingType mode = array->indexingMode();
     bool isTaken = mode == ArrayWithContiguous || (mode == ArrayWithInt32 ? value.isInt32() : mode == ArrayWithDouble && value.isNumber() && value.asNumber() == value.asNumber());
     if (!isTaken)
@@ -1131,7 +1127,6 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayPush, EncodedJSValue, (Instance* insta
 
 static JSArray* tryFastSlice(VM& vm, JSGlobalObject* globalObject, JSArray* array, int64_t from, int64_t to)
 {
-    CellLocker locker { array };
     if (!array->isPristine() || globalObject->isHavingABadTime())
         return nullptr;
     IndexingType shape = array->indexingType() & IndexingShapeMask;
