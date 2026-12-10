@@ -148,8 +148,6 @@ static void generateEvaluateModule(StraightEmitter& emitter, const BodyValue& va
         emitter.callOperation(value, RuntimeOperation::RequireModule, { moduleIndexArgument(module), moduleIndexArgument(ModuleID()) }, options);
         if (hasRun.isSet())
             hasRun.link(&jit);
-        if (emitter.program().usesThreads)
-            jit.loadFence();
         return;
     }
 
