@@ -142,6 +142,7 @@ struct alignas(64) FieldReturn {
     uint32_t name;
     PropertyOffset offset;
     uint16_t offsetOfExtraPropertiesWord;
+    bool leavesNoFieldOutsideSlot;
 };
 static_assert(sizeof(FieldReturn) == 1u << FieldReturn::sizeShift && std::is_trivially_copyable_v<FieldReturn> && !offsetof(FieldReturn, markedCopyOfField));
 

@@ -171,6 +171,18 @@ static bool tryUndoAdditionOfLastProperty(VM& vm, JSObject* extra, UniquedString
     return true;
 }
 
+static bool holdsNoNamedProperty(JSObject* extra)
+{
+    Structure* structure = extra->structure();
+    return structure->maxOffset() == invalidOffset && !structure->isDictionary();
+}
+
+void Object::didMoveEveryFieldBackToSlot()
+{
+    at<uint32_t>(offsetOfOrderWord) &= ~orderWordHasFieldOutsideSlot;
+    tryFinishBirth();
+}
+
 bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
 {
     JSObject* extra = extraProperties();
@@ -197,7 +209,14 @@ bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
     }
     didChangeExtraProperties(vm);
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Change, name);
-    if (!isUndone || attributes || field.isPrivate() || field.isAccessor() || structure()->mayBePrototype() || orderWord() != back.orderWord)
+    auto noteWhatIsLeftOutside = makeScopeExit([&] {
+        if (back.leavesNoFieldOutsideSlot)
+            didMoveEveryFieldBackToSlot();
+    });
+    if (!isUndone)
+        return true;
+    back.leavesNoFieldOutsideSlot = holdsNoNamedProperty(extra);
+    if (attributes || field.isPrivate() || field.isAccessor() || structure()->mayBePrototype() || orderWord() != back.orderWord)
         return true;
     if (!compiledStructure().extraPropertiesSlot() || orderOf(orderWord()) >= layout().numberOfOrders)
         return true;
@@ -226,7 +245,10 @@ bool Object::tryRepeat(VM& vm, const FieldReturn& back, JSValue value)
     forgetPlacesOfPositionedKeys(state());
     extra->setStructure(vm, extraStructureAfter);
     extra->locationForOffset(offset)->clear();
+    bool leavesNoFieldOutsideSlot = back.leavesNoFieldOutsideSlot;
     setVariantOfStructure(vm, structureAfter);
+    if (leavesNoFieldOutsideSlot)
+        didMoveEveryFieldBackToSlot();
     ensureStillAliveHere(structureAfter);
     ensureStillAliveHere(extraStructureAfter);
     return true;
