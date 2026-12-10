@@ -186,6 +186,7 @@ aot/image/AOTSectionLinker.cpp
 aot/image/AOTSharedCode.cpp
 aot/image/AOTSideTables.cpp
 aot/image/AOTStartOrder.cpp
+aot/image/AOTStaticCode.cpp
 aot/image/AOTStaticsLayout.cpp
 aot/image/AOTStaticsTables.cpp
 aot/image/AOTStoredStrings.cpp
