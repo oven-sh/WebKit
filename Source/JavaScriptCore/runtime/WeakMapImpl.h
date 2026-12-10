@@ -248,6 +248,7 @@ public:
         requires std::same_as<T, WeakMapBucket<WeakMapBucketDataKeyValue>>
     ALWAYS_INLINE JSValue get(JSCell* key)
     {
+        SharedCellLocker threadLocker { this };
         AssertNoGC assertNoGC;
         if (WeakMapBucketType* bucket = findBucket(key))
             return bucket->value();
@@ -271,6 +272,7 @@ public:
 
     ALWAYS_INLINE std::pair<size_t, bool> findBucketIndex(JSCell* key, uint32_t hash)
     {
+        ASSERT(!threadsEnabled() || ThreadLocks::holds(ThreadLocks::wordOf(this)));
         return findBucketIndexAlreadyHashed(key, hash);
     }
 
@@ -283,6 +285,7 @@ public:
 
     ALWAYS_INLINE bool has(JSCell* key)
     {
+        SharedCellLocker threadLocker { this };
         AssertNoGC assertNoGC;
         return !!findBucket(key);
     }
@@ -293,6 +296,7 @@ public:
 
     ALWAYS_INLINE bool remove(JSCell* key)
     {
+        CellLocker threadLocker { this };
         AssertNoGC assertNoGC;
         WeakMapBucketType* bucket = findBucket(key);
         if (!bucket)
