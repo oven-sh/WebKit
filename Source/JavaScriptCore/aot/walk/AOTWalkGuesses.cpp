@@ -43,6 +43,7 @@
 #include "AOTWalkTextBuilderRows.h"
 #include "AOTWalkNumberForms.h"
 #include "AOTWalkNumberGuesses.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkStrings.h"
 #include <algorithm>
 #include <array>
@@ -20994,6 +20995,8 @@ static bool mayOnlyMoveElements(const BodyIndex& index, LoopID loop)
 
 static std::optional<ElementCopyLoop> findElementCopyThatPays(Walker& walker, BlockID inputHead)
 {
+    if (loopAccessesSharedElements(walker, inputHead))
+        return std::nullopt;
     const BodyIndex& index = walker.currentBodyIndex();
     if (!index.holdsAnyOf(OpcodeSet { Opcode::ElemGet, Opcode::ElemSet }) || !mayOnlyMoveElements(index, index.loopOf(inputHead)))
         return std::nullopt;
