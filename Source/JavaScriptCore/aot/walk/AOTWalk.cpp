@@ -8565,7 +8565,7 @@ void Walker::enterLoopHeadForOneThread(BlockID inputHead)
         reserveRoomOfListsThatLoopFills(*this, inputHead, entering.span());
     if (m_hasFailed || isUnreachable())
         return;
-    if (!hasOpenTrialVisit(frameIndex, inputHead) && !m_loopsInFinalBuild.contains(std::pair { static_cast<uint32_t>(frameIndex), inputHead }) && !loopAccessesSharedElements(*this, inputHead)) {
+    if (!hasOpenTrialVisit(frameIndex, inputHead) && !m_loopsInFinalBuild.contains(std::pair { static_cast<uint32_t>(frameIndex), inputHead })) {
         bool isMoved = copyElementsBeforeLoop(*this, inputHead, entering);
         for (uint32_t index = 0; isMoved && index < numberOfParameters; ++index)
             entryTypes[index] = ownTypeOf(entering[index]);

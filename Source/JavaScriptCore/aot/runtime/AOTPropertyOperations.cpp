@@ -701,6 +701,12 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTAreHeldFieldsFilled, size_t, (Inst
     return cellArgument<Object>(cell, Entry::operationAOTAreHeldFieldsFilled)->holdsEveryFieldHeldFilled();
 }
 
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTakePostedChainChanges, size_t, (Instance* instance))
+{
+    AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTTakePostedChainChanges);
+    return vm.didSynchronizeWithOtherThreads();
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTAreStoresPassedAbove, size_t, (Instance* instance, JSCell* cell))
 {
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTAreStoresPassedAbove);

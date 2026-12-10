@@ -409,6 +409,17 @@ void BufferBuiltinEmitter::generateAtomics(const InlineCall& call)
 
     LValue access = emitAtomicAccess(operation, operands.span(), address, width);
     ensureStillAliveHere(view);
+    if (m_program.usesThreads && operation != AtomicsOperation::Store) {
+        // VM::didSynchronizeWithOtherThreads(). The heap keeps the load behind the access.
+        LBasicBlock hasChanges = newBlock();
+        LBasicBlock isUpToDate = newBlock();
+        Word32 flag(m_out.load8ZeroExt32(m_out.address(m_heaps.entire(AbstractHeap::TypedArrayElements), vm().value(), VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasPostedChainChanges))));
+        branch(isZero(flag), { normalEdge(isUpToDate), rareEdge(hasChanges) });
+        m_out.appendTo(hasChanges);
+        callWithoutSite<Condition>(RuntimeOperation::TakePostedChainChanges, { }, { .isOnRarePath = true });
+        m_out.jump(isUpToDate);
+        m_out.appendTo(isUpToDate);
+    }
     if (operation == AtomicsOperation::Store) {
         ValueID stored = call.argument(2);
         if (typeOf(stored).isInteger()) {

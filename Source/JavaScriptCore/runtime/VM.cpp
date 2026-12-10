@@ -713,6 +713,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 // The ones that are otherwise made at their first use, and that code recognizes by their address.
 void VM::createCellsThatThreadsShare()
 {
+#if ENABLE(AOT)
+    if (hasCompiledCode())
+        AOT::RuntimeHooks::willStartFirstThread(*this);
+#endif
     emptyPropertyNameEnumerator();
     promiseResolvingFunctionResolveExecutable();
     promiseResolvingFunctionRejectExecutable();
@@ -1187,6 +1191,8 @@ static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
             return LLInt::llint_threads_array_push_thunk;
         case BoundFunctionCallIntrinsic:
             return LLInt::llint_threads_bound_function_call_thunk;
+        case TypedArrayLengthIntrinsic:
+            return LLInt::llint_threads_typed_array_length_thunk;
         // The thunks that use nothing which another thread can change.
         case AbsIntrinsic:
         case ArrayIsArrayIntrinsic:

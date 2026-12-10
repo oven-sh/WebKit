@@ -9,7 +9,6 @@
 #include "BytecodeStructs.h"
 #include "CodeBlock.h"
 #include "GetterSetter.h"
-#include "JSArrayBufferView.h"
 #include "JSCInlines.h"
 #include "StringPrototype.h"
 #include "VMEntryScopeInlines.h"
@@ -286,14 +285,7 @@ extern "C" EncodedJSValue SYSV_ABI llint_get_by_symbol_from_cache_of_thread(JSCe
 extern "C" EncodedJSValue SYSV_ABI llint_get_length_from_cache_of_thread(JSCell*, GetByIdModeMetadata&, VM&) REFERENCED_FROM_ASM WTF_INTERNAL;
 extern "C" EncodedJSValue SYSV_ABI llint_get_length_from_cache_of_thread(JSCell* base, GetByIdModeMetadata& site, VM& vm)
 {
-    JSValue value = tryGetFromCacheOfThread(vm, base, vm.propertyNames->length.impl(), &site);
-    if (!value || !value.isGetterSetter() || !isTypedArrayType(base->type()))
-        return JSValue::encode(value);
-    JSObject* getter = uncheckedDowncast<GetterSetter>(value.asCell())->getter();
-    auto* view = uncheckedDowncast<JSArrayBufferView>(base);
-    if (getter->type() == JSFunctionType && uncheckedDowncast<JSFunction>(getter)->intrinsic() == TypedArrayLengthIntrinsic && !view->isResizableOrGrowableShared())
-        return JSValue::encode(jsNumber(view->lengthRaw()));
-    return JSValue::encode(value);
+    return JSValue::encode(tryGetFromCacheOfThread(vm, base, vm.propertyNames->length.impl(), &site));
 }
 
 extern "C" EncodedJSValue SYSV_ABI llint_write_barrier_of_current_thread(JSCell*, EncodedJSValue) REFERENCED_FROM_ASM WTF_INTERNAL;
