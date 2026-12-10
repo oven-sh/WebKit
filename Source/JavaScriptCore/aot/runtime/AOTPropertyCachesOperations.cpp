@@ -138,6 +138,7 @@ static bool hasSlotForEveryClosure(const NamedAccess& access, JSCell* base)
 
 JSValue getAndCache(const NamedAccess& access, JSValue base, JSValue receiver, StaticFieldIsRead staticFieldIsRead)
 {
+    SharedCellLocker locker { cellToLock(base) };
     VM& vm = *access.instance->vm;
     JSGlobalObject* globalObject = access.instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -222,6 +223,7 @@ JSValue getUnderKeyForReceiver(Instance* instance, JSObject* base, const Identif
 JSC_DEFINE_JIT_OPERATION(operationAOTGetByIdAndCache, EncodedJSValue, (Instance* instance, EncodedJSValue encodedBase, uint32_t key, uint32_t isInStubFrame))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetByIdAndCache);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedBase)) };
     ++instance->propertyCaches.slowPathReadCount;
     NamedAccess access { instance, identifierAt(instance, key), key };
     JSValue base = JSValue::decode(encodedBase);
@@ -367,9 +369,12 @@ static void rememberOrderOfCreation(PropertyAnswer& answer, Instance& instance, 
 
 void putAndCache(const NamedAccess& access, JSCell* cell, JSValue value, PutMode mode)
 {
+    CellLocker locker { cellToLock(cell) };
     VM& vm = *access.instance->vm;
     JSGlobalObject* globalObject = access.instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (cell->type() == SlimClosureType && threadsEnabled() && Object::otherThreadsMayRun(vm)) [[unlikely]]
+        uncheckedDowncast<SlimClosure>(cell)->reify(vm);
     if (cell->type() == SlimClosureType && mode != PutMode::Define)
         RELEASE_AND_RETURN(scope, putToSlimClosureAndCache(access, *uncheckedDowncast<SlimClosure>(cell), value, mode));
     const Identifier& ident = access.ident;
@@ -522,6 +527,7 @@ static void beginPeriodOfAnotherLength(Instance* instance)
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTFillSiteCache, void, (Instance* instance, JSCell* base, uint32_t key, SiteCache cache, uint32_t access))
 {
+    SharedCellLocker locker { cellToLock(base) };
     beginPeriodOfAnotherLength(instance);
     PropertyCaches& caches = *instance->state->propertyCaches;
     if (!caches.siteCaches().didMissBefore(cache))
@@ -532,6 +538,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTFillSiteCache, void, (Instance* in
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTFillSiteAnswers, void, (Instance* instance, JSCell* base, uint32_t key, uint32_t distanceOfSite, uint32_t use))
 {
+    SharedCellLocker locker { cellToLock(base) };
     PropertyCaches& caches = *instance->state->propertyCaches;
     uint32_t place = caches.answersAtSites().placeAtDistanceFromInstance(distanceOfSite);
     if (use & tablesAreFiledForSiteWithoutAnswers) {
@@ -568,7 +575,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTInstanceOfAndCache, size_t, (Instance* inst
 
 static bool isAcceptedBinaryData(Instance* instance, JSValue value, JSValue prototype)
 {
-    if (!instance->state->acceptsForeignBinaryData || !value.isCell() || !prototype.isObject())
+    if (!instance->state->home.acceptsForeignBinaryData || !value.isCell() || !prototype.isObject())
         return false;
     JSGlobalObject* realm = instance->globalObject;
     JSType type = value.asCell()->type();
@@ -614,6 +621,8 @@ static JSValue getByVal(Instance* instance, JSValue base, JSValue property)
             JSObject* object = asObject(base);
             if (JSValue result = object->tryGetIndexQuickly(*index))
                 return result;
+            if (threadsEnabled()) [[unlikely]]
+                RELEASE_AND_RETURN(scope, base.get(globalObject, *index));
             Structure* structure = object->structure();
             if (structure->realm() == globalObject && globalObject->isOriginalArrayStructure(structure) && !hasAnyArrayStorage(structure->indexingType()) && globalObject->arrayPrototypeChainIsSane())
                 return jsUndefined();
@@ -663,6 +672,7 @@ static bool isOrdinaryObjectForReflectSet(Structure* structure)
 
 static bool forwardsDefinitionsToTarget(JSGlobalObject* globalObject, JSValue handler)
 {
+    SharedCellLocker locker { cellToLock(handler) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (!handler.isObject())
@@ -725,6 +735,7 @@ static void cacheForwardingHandler(Instance* instance, JSObject* handler)
 JSC_DEFINE_JIT_OPERATION(operationAOTReflectSet, size_t, (Instance* instance, EncodedJSValue encodedTarget, EncodedJSValue encodedProperty, EncodedJSValue encodedValue, EncodedJSValue encodedReceiver))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTReflectSet);
+    CellLocker locker { cellToLock(JSValue::decode(encodedTarget)) };
     JSValue value = JSValue::decode(encodedTarget);
     JSValue property = JSValue::decode(encodedProperty);
     JSValue receiver = JSValue::decode(encodedReceiver);
@@ -740,8 +751,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTReflectSet, size_t, (Instance* instance, En
     bool isOrdinaryStore = convertsWithoutOtherCode && isOrdinaryReflectSet(globalObject, target, receiver, name);
     OPERATION_RETURN_IF_EXCEPTION(scope, resultOf(ReflectSetResult::Refused));
     if (isOrdinaryStore) {
-        if (receiver != value) {
-            cacheForwardingHandler(instance, asObject(uncheckedDowncast<ProxyObject>(receiver.asCell())->handler()));
+        if (JSObject* handler = receiver != value ? uncheckedDowncast<ProxyObject>(receiver.asCell())->handler().getObject() : nullptr) {
+            cacheForwardingHandler(instance, handler);
             OPERATION_RETURN_IF_EXCEPTION(scope, resultOf(ReflectSetResult::Refused));
         }
         OPERATION_RETURN(scope, resultOf(ReflectSetResult::IsOrdinaryStore));
@@ -773,6 +784,7 @@ struct FixedProperty {
 
 static std::optional<FixedProperty> findFixedProperty(VM& vm, JSObject* target, JSCell* key)
 {
+    SharedCellLocker locker { cellToLock(target) };
     if (!key->isString())
         return std::nullopt;
     JSObject* holder = target;
@@ -950,7 +962,7 @@ static void putByVal(Instance* instance, JSValue base, JSValue property, JSValue
         if (base.isCell() && base.asCell()->type() == ProxyObjectType && *index < NumericStrings::cacheSize)
             vm.numericStrings.addJSString(vm, static_cast<int>(*index));
         scope.release();
-        if (base.isCell() && base.asCell()->type() == FinalObjectType && !hasIndexedProperties(asObject(base)->indexingType())) {
+        if (base.isCell() && base.asCell()->type() == FinalObjectType && !hasIndexedProperties(asObject(base)->indexingType()) && !threadsEnabled()) {
             if (!tryStoreFirstElement(instance, asObject(base), *index, value))
                 putFirstElement(instance, asObject(base), *index, value, isStrict);
             return;
@@ -986,6 +998,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPutByVal, void, (Instance* instance, Encode
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTOwnValueUnderKeyOrEmpty, EncodedJSValue, (EncodedJSValue encodedBase, EncodedJSValue encodedProperty))
 {
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedBase)) };
     JSValue base = JSValue::decode(encodedBase);
     JSValue property = JSValue::decode(encodedProperty);
     if (!base.isCell() || base.asCell()->type() != FinalObjectType || !property.isString() || asString(property)->isRope())
@@ -1193,6 +1206,7 @@ static JSValue ownDataValue(JSObject* holder, UniquedStringImpl* name)
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTOwnValueByKeyOrEmpty, EncodedJSValue, (EncodedJSValue encodedBase, EncodedJSValue encodedProperty, uint32_t findsOnlyFields))
 {
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedBase)) };
     JSValue base = JSValue::decode(encodedBase);
     if (!base.isObject())
         return JSValue::encode(JSValue());
@@ -1289,6 +1303,7 @@ static JSValue getFromCellAndCache(Instance* instance, JSValue base, const Ident
 JSC_DEFINE_JIT_OPERATION(operationAOTGetByValAndCache, EncodedJSValue, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedProperty))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetByValAndCache);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedBase)) };
     JSValue base = JSValue::decode(encodedBase);
     JSValue property = JSValue::decode(encodedProperty);
     if (auto name = base.isCell() ? nameOfShortArray(instance, property) : std::nullopt) [[unlikely]]
@@ -1324,6 +1339,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetByValAndCache, EncodedJSValue, (Instance
 
 static void putByValAndCache(Instance* instance, JSValue base, JSValue property, JSValue value, PutMode mode)
 {
+    CellLocker locker { cellToLock(base) };
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1433,6 +1449,7 @@ static bool hasStarsThatWait(JSObject* object)
 
 static bool hasAndCache(Instance* instance, JSObject* object, const CachedName& name, bool isIn)
 {
+    SharedCellLocker locker { cellToLock(object) };
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1587,6 +1604,180 @@ JSC_DEFINE_JIT_OPERATION(operationAOTHasOwnByValAndCache, size_t, (Instance* ins
     Identifier name = property.toPropertyKey(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, 0);
     OPERATION_RETURN(scope, object->hasOwnProperty(globalObject, name));
+}
+
+// Behind the stubs for shared objects, which come here alike where they find no slot and where they have no code for its kind.
+
+static const Slot* findSlotOfSharedObject(Instance* instance, Structure* structure, UniquedStringImpl* uid, SlotAccess access)
+{
+    return structure ? instance->state->propertyCaches->tables().hashedTable().find(structure->id(), uid, access) : nullptr;
+}
+
+static UniquedStringImpl* nameOfKeyOfSharedObject(JSValue property)
+{
+    if (property.isSymbol())
+        return &asSymbol(property)->uid();
+    StringImpl* text = property.isString() ? const_cast<StringImpl*>(asString(property)->tryGetValueImpl()) : nullptr;
+    return text && text->isAtom() && !parseIndex(*text) ? static_cast<UniquedStringImpl*>(text) : nullptr;
+}
+
+// The object whose property table has the names of a dictionary. No slot is filed for one.
+static JSObject* dictionaryOfSharedObject(JSValue base)
+{
+    JSObject* object = base.getObject();
+    if (Object* compiled = compiledObjectOrNull(object))
+        object = compiled->orderWord() & orderWordHasFieldOutsideSlot ? nullptr : extraPropertiesIfCreated(*compiled);
+    return object && object->classInfo() == JSFinalObject::info() && object->structure()->isDictionary() ? object : nullptr;
+}
+
+static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedStringImpl* uid)
+{
+    VM& vm = *instance->vm;
+    JSGlobalObject* globalObject = instance->globalObject;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    ++instance->propertyCaches.slowPathReadCount;
+    SharedCellLocker locker { cellToLock(base) };
+    if (JSObject* dictionary = dictionaryOfSharedObject(base)) {
+        unsigned attributes;
+        PropertyOffset offset = dictionary->structure()->get(vm, uid, attributes);
+        if (isValidOffset(offset) && !(attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue))
+            return dictionary->getDirect(offset);
+    }
+
+    NamedAccess access { instance, Identifier::fromUid(vm, uid), std::nullopt };
+    if (base.isUndefinedOrNull()) [[unlikely]] {
+        throwException(globalObject, scope, createNotAnObjectError(globalObject, base, access.ident));
+        return { };
+    }
+    LookByName look(vm, base, uid);
+    if (findSlotOfSharedObject(instance, structureForPrimitive(globalObject, base), uid, SlotAccess::Read))
+        RELEASE_AND_RETURN(scope, getWithoutCaches(instance, base, access.ident));
+    RELEASE_AND_RETURN(scope, getAndCache(access, base));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedById, EncodedJSValue, (Instance* instance, EncodedJSValue base, uint32_t key))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetSharedById);
+    OPERATION_RETURN(scope, JSValue::encode(getOfSharedObject(instance, JSValue::decode(base), identifierAt(instance, key).impl())));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedProperty))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetSharedByVal);
+    JSValue base = JSValue::decode(encodedBase);
+    JSValue property = JSValue::decode(encodedProperty);
+    UniquedStringImpl* uid = base.isCell() ? nameOfKeyOfSharedObject(property) : nullptr;
+    OPERATION_RETURN(scope, JSValue::encode(uid ? getOfSharedObject(instance, base, uid) : getByVal(instance, base, property)));
+}
+
+static void putToSharedObject(Instance* instance, JSValue base, UniquedStringImpl* uid, JSValue value, PutMode mode)
+{
+    VM& vm = *instance->vm;
+    JSGlobalObject* globalObject = instance->globalObject;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    NamedAccess access { instance, Identifier::fromUid(vm, uid), std::nullopt };
+    if (base.isUndefinedOrNull()) [[unlikely]] {
+        throwException(globalObject, scope, createNotAnObjectError(globalObject, base, access.ident));
+        return;
+    }
+    scope.release();
+    CellLocker locker { cellToLock(base) };
+    LookByName look(vm, base, uid);
+    const Slot* filed = base.isObject() ? findSlotOfSharedObject(instance, base.asCell()->structure(), uid, accessFor(mode)) : nullptr;
+    if (base.isObject() && (!filed || base.asCell()->type() == SlimClosureType))
+        return putAndCache(access, base.asCell(), value, mode);
+
+    PutPropertySlot slot(base, mode != PutMode::Sloppy, PutPropertySlot::PutById);
+    if (mode == PutMode::Define && base.isObject())
+        defineDataProperty(instance, asObject(base), access.ident, value, slot);
+    else if (Object* object = compiledObjectOrNull(base)) {
+        bool chainLetsStoresPass = filed->kind == Slot::Kind::FieldCreation;
+        Object::putWithKnownField(object, globalObject, access.ident, value, slot, object->fieldNamed(object->state(), access.ident), chainLetsStoresPass);
+        Object::ensureStructureForExtraPropertiesIfNeeded(vm, object);
+    } else
+        base.putInline(globalObject, access.ident, value, slot);
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedById, void, (Instance* instance, EncodedJSValue base, uint32_t key, EncodedJSValue value, uint32_t putMode))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTPutSharedById);
+    putToSharedObject(instance, JSValue::decode(base), identifierAt(instance, key).impl(), JSValue::decode(value), static_cast<PutMode>(putMode));
+    OPERATION_RETURN(scope);
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedByVal, void, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedProperty, EncodedJSValue encodedValue, uint32_t putMode))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTPutSharedByVal);
+    JSValue base = JSValue::decode(encodedBase);
+    JSValue property = JSValue::decode(encodedProperty);
+    JSValue value = JSValue::decode(encodedValue);
+    PutMode mode = static_cast<PutMode>(putMode);
+    if (mode == PutMode::Define) {
+        auto name = toPropertyKey(instance, property);
+        OPERATION_RETURN_IF_EXCEPTION(scope);
+        PutPropertySlot slot(base, true);
+        if (parseIndex(name))
+            defineDataProperty(instance, asObject(base), name, value, slot);
+        else
+            putToSharedObject(instance, base, name.impl(), value, mode);
+        OPERATION_RETURN(scope);
+    }
+
+    CellLocker locker { cellToLock(base) };
+    UniquedStringImpl* uid = base.isObject() ? nameOfKeyOfSharedObject(property) : nullptr;
+    if (uid && findSlotOfSharedObject(instance, base.asCell()->structure(), uid, SlotAccess::Store))
+        putToSharedObject(instance, base, uid, value, mode);
+    else
+        putByValAndCache(instance, base, property, value, mode);
+    OPERATION_RETURN(scope);
+}
+
+static bool hasOfSharedObject(Instance* instance, JSValue base, UniquedStringImpl* uid, JSValue property, bool isIn)
+{
+    JSGlobalObject* globalObject = instance->globalObject;
+    auto scope = DECLARE_THROW_SCOPE(*instance->vm);
+    if (isIn && !base.isObject()) {
+        throwException(globalObject, scope, createKeyTestOfNonObjectError(globalObject, base));
+        return false;
+    }
+    JSObject* object = base.toObject(globalObject);
+    RETURN_IF_EXCEPTION(scope, false);
+    scope.release();
+    SharedCellLocker locker { cellToLock(object) };
+    if (!uid)
+        return hasByValAndCache(instance, object, property, isIn);
+    if (base.isObject() && !dictionaryOfSharedObject(base) && !findSlotOfSharedObject(instance, object->structure(), uid, SlotAccess::Read))
+        return hasAndCache(instance, object, { uid, std::nullopt }, isIn);
+    return isIn ? object->hasProperty(globalObject, PropertyName(uid)) : object->hasOwnProperty(globalObject, PropertyName(uid));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTHasSharedById, size_t, (Instance* instance, EncodedJSValue base, uint32_t key, uint32_t isIn))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTHasSharedById);
+    OPERATION_RETURN(scope, hasOfSharedObject(instance, JSValue::decode(base), identifierAt(instance, key).impl(), { }, isIn));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTHasSharedByVal, size_t, (Instance* instance, EncodedJSValue base, EncodedJSValue encodedProperty, uint32_t isIn))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTHasSharedByVal);
+    JSValue property = JSValue::decode(encodedProperty);
+    OPERATION_RETURN(scope, hasOfSharedObject(instance, JSValue::decode(base), nameOfKeyOfSharedObject(property), property, isIn));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTReflectSetOfShared, size_t, (Instance* instance, EncodedJSValue encodedTarget, EncodedJSValue property, EncodedJSValue value, EncodedJSValue receiver))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTReflectSetOfShared);
+    JSObject* target = JSValue::decode(encodedTarget).getObject();
+    if (!target) {
+        throwTypeError(globalObject, scope, "Reflect.set requires the first argument be an object"_s);
+        OPERATION_RETURN(scope, false);
+    }
+    auto name = toPropertyKey(instance, JSValue::decode(property));
+    OPERATION_RETURN_IF_EXCEPTION(scope, false);
+    if (receiver == encodedTarget && parseIndex(name) && target->structure()->hasImmutableIndexedProperties())
+        OPERATION_RETURN(scope, false);
+    PutPropertySlot slot(JSValue::decode(receiver), false, PutPropertySlot::ReflectSet);
+    OPERATION_RETURN(scope, target->methodTable()->put(target, globalObject, name, JSValue::decode(value), slot));
 }
 
 } } // namespace JSC::AOT

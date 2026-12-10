@@ -241,6 +241,7 @@ static std::optional<PropertyOffset> findInKnownStructure(JSCellButterfly* token
         unsigned first = ClassToken::slotOfRecord(field, record);
         if (butterfly->get(first + ClassToken::StructureNumber) != number)
             continue;
+        subscriptionFence();
         int32_t brand = butterfly->get(first + ClassToken::LocationOfBrand).asInt32();
         if (brand && object->getDirect(offsetAt(brand)) != JSValue(token))
             return std::nullopt;
@@ -251,6 +252,7 @@ static std::optional<PropertyOffset> findInKnownStructure(JSCellButterfly* token
 
 static void addKnownStructure(VM& vm, JSCellButterfly* token, uint32_t field, Structure* structure, PropertyOffset value, std::optional<PropertyOffset> brand)
 {
+    EngineLocker locker { EngineLock::Code };
     JSValue records = token->get(ClassToken::knownStructuresSlot);
     if (!records)
         return;
@@ -262,6 +264,7 @@ static void addKnownStructure(VM& vm, JSCellButterfly* token, uint32_t field, St
         butterfly->setIndex(vm, first + ClassToken::KeptStructure, structure);
         butterfly->setIndex(vm, first + ClassToken::LocationOfValue, jsNumber(locationOf(value)));
         butterfly->setIndex(vm, first + ClassToken::LocationOfBrand, jsNumber(brand ? locationOf(*brand) : 0));
+        publicationFence();
         butterfly->setIndex(vm, first + ClassToken::StructureNumber, jsNumber(static_cast<int32_t>(structure->id().bits())));
         return;
     }
@@ -269,6 +272,7 @@ static void addKnownStructure(VM& vm, JSCellButterfly* token, uint32_t field, St
 
 static void rememberDefinition(VM& vm, JSCellButterfly* token, uint32_t field, Structure* before, Structure* after, std::optional<PropertyOffset> brand)
 {
+    EngineLocker locker { EngineLock::Code };
     JSValue records = token->get(ClassToken::knownStructuresSlot);
     if (!records || after->previousID() != before || after->transitionKind() != TransitionKind::PropertyAddition)
         return;
@@ -294,6 +298,7 @@ static void rememberDefinition(VM& vm, JSCellButterfly* token, uint32_t field, S
         butterfly->setIndex(vm, first + ClassToken::KeptStructureBefore, before);
         butterfly->setIndex(vm, first + ClassToken::StructureAfter, after);
         butterfly->setIndex(vm, first + ClassToken::Places, jsNumber(static_cast<int32_t>(static_cast<uint32_t>(placeOfBrand) << 16 | static_cast<uint16_t>(placeOfValue))));
+        publicationFence();
         butterfly->setIndex(vm, first + ClassToken::NumberOfStructureBefore, number);
         return;
     }
@@ -332,10 +337,14 @@ static bool isKnownToLackName(JSCellButterfly* token, uint32_t field, JSObject* 
 
 static void rememberStructureWithoutName(VM& vm, JSCellButterfly* token, uint32_t field, Structure* structure)
 {
+    EngineLocker locker { EngineLock::Code };
     if (!token->get(ClassToken::structuresWithoutNamesSlot))
         token->setIndex(vm, ClassToken::structuresWithoutNamesSlot, JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, ClassToken::numberOfStructuresWithoutNames * 2));
     JSCellButterfly* places = uncheckedDowncast<JSCellButterfly>(token->get(ClassToken::structuresWithoutNamesSlot).asCell());
     unsigned place = placeOfStructureWithoutName(structure->id(), field);
+    // Other threads read the two words one after the other.
+    if (threadsEnabled() && places->get(place))
+        return;
     places->setIndex(vm, place, structure);
     places->setIndex(vm, place + 1, jsNumber(field));
 }
@@ -643,6 +652,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateGet, EncodedJSValue, (Instance* inst
     constexpr Entry entry = Entry::operationAOTPrivateGet;
     // A lookup may make the property table of a Structure, which ends in a place where the collector may stop this thread. Compiled code counts on no collection here.
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, entry);
+    SharedCellLocker locker { cellToLock(JSValue::decode(object)) };
     JSCellButterfly* classToken = cellArgument<JSCellButterfly>(token, entry);
     if (JSValue::decode(object).isUndefinedOrNull()) [[unlikely]] {
         throwException(globalObject, scope, createPrivateNameOfNullishError(globalObject, JSValue::decode(object)));
@@ -669,6 +679,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateHas, EncodedJSValue, (Instance* inst
 {
     constexpr Entry entry = Entry::operationAOTPrivateHas;
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, entry);
+    SharedCellLocker locker { cellToLock(JSValue::decode(object)) };
     JSCellButterfly* classToken = cellArgument<JSCellButterfly>(token, entry);
     JSValue base = JSValue::decode(object);
     if (!base.isObject()) {
@@ -694,6 +705,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateSet, void, (Instance* instance, Enco
 {
     constexpr Entry entry = Entry::operationAOTPrivateSet;
     AOT_OPERATION_BEGIN(instance, entry);
+    CellLocker locker { cellToLock(JSValue::decode(object)) };
     JSCellButterfly* classToken = cellArgument<JSCellButterfly>(token, entry);
     if (JSValue::decode(object).isUndefinedOrNull()) [[unlikely]] {
         throwException(globalObject, scope, createPrivateNameOfNullishError(globalObject, JSValue::decode(object)));
@@ -735,6 +747,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateDefine, void, (Instance* instance, E
 {
     constexpr Entry entry = Entry::operationAOTPrivateDefine;
     AOT_OPERATION_BEGIN(instance, entry);
+    CellLocker locker { cellToLock(JSValue::decode(object)) };
     State& state = *instance->state;
     JSCellButterfly* classToken = cellArgument<JSCellButterfly>(token, entry);
     if (!JSValue::decode(object).isObject()) [[unlikely]] {

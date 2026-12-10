@@ -19,6 +19,7 @@
 #include "AOTStubsGlobalBindings.h"
 #include "AOTStubsObjectCopy.h"
 #include "AOTStubsPropertyKeys.h"
+#include "AOTStubsSharedProperties.h"
 #include "AOTThinSummary.h"
 #include "JSCJSValueInlines.h"
 #include "PropertyName.h"
@@ -59,9 +60,9 @@ static StraightArgument nameAsArgumentInStraightAccess(StraightEmitter& emitter,
     return StraightArgument::number(emitter.mentionOfName(key));
 }
 
-static GPRReg operandRegisterInStraightAccess(StraightEmitter& emitter, StubKey stub, unsigned operand)
+static GPRReg operandRegisterInStraightAccess(StraightEmitter& emitter, const BodyValue& value, StubKey stub, unsigned operand)
 {
-    return emitter.catalog().summaryOf(stub).signature.operands[operand].gpr();
+    return emitter.catalog().summaryOf(emitter.isShared(value) ? stubForSharedReceiver(stub) : stub).signature.operands[operand].gpr();
 }
 
 static StraightArgument makeKeyCellInStraightAccess(StraightEmitter& emitter, const BodyValue& value, PropertyKeyID key, GPRReg operand)
@@ -84,7 +85,7 @@ static StraightArgument keyArgumentInStraightAccess(StraightEmitter& emitter, co
 
 static void callStubWithKeyCellInStraightAccess(StraightEmitter& emitter, const BodyValue& value, StubKey stub)
 {
-    StraightArgument key = makeKeyCellInStraightAccess(emitter, value, value.key(), operandRegisterInStraightAccess(emitter, stub, 1));
+    StraightArgument key = makeKeyCellInStraightAccess(emitter, value, value.key(), operandRegisterInStraightAccess(emitter, value, stub, 1));
     emitter.callStub(value, stub, { value.objectOperand(), key });
 }
 
@@ -125,6 +126,8 @@ static void generateFreeNameRead(StraightEmitter& emitter, const BodyValue& valu
 
 static std::optional<NumberedImmediate> answersAtSiteInStraightAccess(StraightEmitter& emitter, const BodyValue& value, PropertyKeyID key, SiteUse use)
 {
+    if (emitter.isShared(value))
+        return std::nullopt;
     const Function& function = emitter.program().at(emitter.function());
     if (liesInThread(key) || function.isModuleBody() || !value.hasPosition())
         return std::nullopt;
@@ -278,7 +281,10 @@ static void generatePropertyCopy(StraightEmitter& emitter, const BodyValue& valu
     StraightArgument run = hasRun ? StraightArgument::number(emitter.mentions().add(NumberSpace::PropertyRun, names, 1)) : StraightArgument::word(0);
     StraightArgument keys = count ? StraightArgument::addressInScratchArea(0) : StraightArgument::word(0);
     if (value.opcode() == Opcode::CopyDataProperties) {
-        emitter.callOperation(value, RuntimeOperation::CopyDataProperties, { value.targetOperand(), value.sourceOperand(), run, StraightArgument::word(count), keys });
+        if (emitter.isShared(value))
+            emitter.callStub(value, callForSharedObject(OperationOnSharedObject::CopyDataProperties), { value.targetOperand(), value.sourceOperand(), run, StraightArgument::word(count), keys });
+        else
+            emitter.callOperation(value, RuntimeOperation::CopyDataProperties, { value.targetOperand(), value.sourceOperand(), run, StraightArgument::word(count), keys });
         return;
     }
     bool assigns = value.assigns();
@@ -292,7 +298,7 @@ static void generateSuperGet(StraightEmitter& emitter, const BodyValue& value)
     if (key && !isSymbolOfRealmInStraightForm(emitter, key))
         emitter.callOperation(value, RuntimeOperation::GetSuperPropertyById, { value.baseOperand(), value.receiverOperand(), nameAsArgumentInStraightAccess(emitter, key) });
     else {
-        StraightArgument property = keyArgumentInStraightAccess(emitter, value, operandRegisterInStraightAccess(emitter, getSuperByVal(), 1));
+        StraightArgument property = keyArgumentInStraightAccess(emitter, value, operandRegisterInStraightAccess(emitter, value, getSuperByVal(), 1));
         emitter.callStub(value, getSuperByVal(), { value.baseOperand(), property, value.receiverOperand() });
     }
     emitter.define(value);

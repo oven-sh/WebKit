@@ -26,6 +26,7 @@
 #pragma once
 
 #include <wtf/Assertions.h>
+#include <wtf/Atomics.h>
 #include <wtf/FastMalloc.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/SwiftBridging.h>
@@ -87,6 +88,25 @@ protected:
         }
         m_refCount &= ~deferredFlag;
         return !m_refCount;
+    }
+
+    void refConcurrently() const
+    {
+        atomicExchangeAdd<MemoryOrder::Relaxed>(&m_refCount, normalIncrement);
+    }
+
+    bool derefBaseConcurrently() const
+    {
+        return atomicExchangeSub(&m_refCount, normalIncrement) == normalIncrement;
+    }
+
+    bool setIsDeferredBaseConcurrently(bool value)
+    {
+        if (value) {
+            atomicExchangeOr(&m_refCount, deferredFlag);
+            return false;
+        }
+        return !(atomicExchangeAnd(&m_refCount, ~deferredFlag) & ~deferredFlag);
     }
 
 private:

@@ -25,6 +25,7 @@ public:
     ValueID valueID() const { return m_valueID; }
     const Instruction& instruction() const LIFETIME_BOUND { return m_instruction; }
     Origin origin() const { return m_instruction.origin(); }
+    bool isShared() const { return m_valueID ? static_cast<const Operation&>(m_instruction).isShared() : static_cast<const Terminator&>(m_instruction).isShared(); }
 
 protected:
     OperationContext(BlockID block, ValueID valueID, const Instruction& instruction, const Edge* handler)

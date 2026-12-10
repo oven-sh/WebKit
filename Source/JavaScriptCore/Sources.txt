@@ -774,6 +774,7 @@ llint/LLIntData.cpp
 llint/LLIntEntrypoint.cpp
 llint/LLIntExceptions.cpp
 llint/LLIntSlowPaths.cpp
+llint/LLIntThreads.cpp
 llint/LLIntThunks.cpp
 
 parser/Lexer.cpp
@@ -850,6 +851,7 @@ runtime/ImmutablePropertyNames.cpp @no-unify
 runtime/JSObjectElementsStartOffset.cpp @no-unify
 runtime/JSObjectElementsWithThreads.cpp @no-unify
 runtime/JSObjectFrozenElements.cpp @no-unify
+runtime/JSObjectPropertiesWithThreads.cpp @no-unify
 runtime/PropertyRun.cpp @no-unify
 runtime/TerminationDeadline.cpp
 runtime/TopExceptionScope.cpp
@@ -1090,6 +1092,7 @@ runtime/ModuleLoadingContext.cpp
 runtime/ModuleLoaderPayload.cpp
 runtime/ModuleProgramExecutable.cpp
 runtime/ModuleRegistryEntry.cpp
+runtime/ModuleThreads.cpp @no-unify
 runtime/NarrowingNumberPredictionFuzzerAgent.cpp
 runtime/NativeCallee.cpp
 runtime/NativeCalleeRegistry.cpp

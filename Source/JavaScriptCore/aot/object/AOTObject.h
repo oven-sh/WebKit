@@ -15,6 +15,7 @@
 #include "AOTPropertyWalk.h"
 #include "AOTSlotAccess.h"
 #include "JSObject.h"
+#include "ThreadLocks.h"
 #include <algorithm>
 #include <wtf/OptionSet.h>
 #include <wtf/ScopedLambda.h>
@@ -131,6 +132,18 @@ public:
     Instance& instance() const;
     State& state() const;
     bool isInFrame() const { return static_cast<uint8_t>(cellState()) == frameCellState; }
+
+    // Compiled code reads and overwrites the filled slots of a shared object without its lock, so a filled slot is emptied only while the
+    // other threads are stopped. The lock guards the rest: empty slots, the extension, the order word and the extra properties.
+    ALWAYS_INLINE bool mayBeShared() const { return threadsEnabled() && layout().mayBeShared && !isInFrame(); }
+    ALWAYS_INLINE const JSCell* cellToLock() const { return mayBeShared() ? this : nullptr; }
+    ALWAYS_INLINE bool isOpenToRunningThreads(VM& vm) const { return mayBeShared() && otherThreadsMayRun(vm); }
+    ALWAYS_INLINE bool isRestricted() const { return threadsEnabled() && hasExtraProperties() && extraPropertiesAreRestricted(); }
+    static bool otherThreadsMayRun(VM&);
+    bool extraPropertiesAreRestricted() const;
+    void restrictToCurrentThread(JSGlobalObject*);
+    // For an operation that finds that it has to empty the slot. The object can change while the threads stop.
+    bool startOverWithOtherThreadsStopped(VM&, const FieldData&, const ScopedLambda<bool()>& operation);
     VM& vm() const;
 
     template<typename T> T& at(uint32_t offset) const { return *reinterpret_cast<T*>(reinterpret_cast<uint8_t*>(const_cast<Object*>(this)) + offset); }
@@ -185,6 +198,9 @@ public:
     JSValue readInline(const FieldData&) const;
     template<typename Functor> auto readInlineUnboxed(const FieldData&, const Functor&) const;
     bool tryStore(VM&, const FieldData&, JSValue);
+    // For Atomics, under the lock. The replacement fails if compiled code has overwritten the value since it was read.
+    const FieldData* writableFieldInSlot(PropertyName) const;
+    bool tryReplaceAtomically(VM&, const FieldData&, JSValue expected, JSValue);
     bool tryInitialize(VM&, const FieldData&, JSValue);
     bool store(VM&, const FieldData&, AcceptedValue);
     void clear(const FieldData&);
@@ -521,6 +537,21 @@ ALWAYS_INLINE void Object::visitFields(Object* object, const CompiledStructure& 
     visitReferences(object, layout, layout.hasExtension(), visitor);
     if (object->hasExtraProperties() && structure.hasSpareWord()) [[unlikely]]
         visitReferenceAt(object, *structure.extraPropertiesSlot(), visitor);
+}
+
+// A copy in bulk goes through states that a reader without the lock must not see.
+ALWAYS_INLINE bool takesPropertiesOneByOne(VM& vm, const JSCell* target)
+{
+    if (!threadsEnabled() || target->type() != CompiledObjectType) [[likely]]
+        return false;
+    return uncheckedDowncast<Object>(target)->isOpenToRunningThreads(vm) || uncheckedDowncast<Object>(target)->isRestricted();
+}
+
+// The argument of a locker, for an object of any kind.
+ALWAYS_INLINE const JSCell* cellToLock(JSValue value)
+{
+    JSCell* cell = objectToLock(value);
+    return cell && cell->type() == CompiledObjectType ? uncheckedDowncast<Object>(cell)->cellToLock() : cell;
 }
 
 } } // namespace JSC::AOT

@@ -715,6 +715,7 @@ static StoreToLockedProto classifyStoreToLockedProto(VM& vm, JSObject* object, P
     if (propertyName.uid() != vm.propertyNames->underscoreProto.impl())
         return StoreToLockedProto::ChangesReceiver;
     for (JSObject* current = object;;) {
+        SharedCellLocker threadLocker { current };
         Structure* structure = current->structure();
         if ((current != object && !putsAsOrdinaryObjectAboveReceiver(current)) || structure->typeInfo().overridesGetPrototype())
             return StoreToLockedProto::ChangesReceiver;
@@ -950,7 +951,7 @@ bool JSObject::definePropertyOnReceiver(JSGlobalObject* globalObject, PropertyNa
     scope.release();
 
     if (slot.isTaintedByOpaqueObject() || receiver->methodTable()->defineOwnProperty != JSObject::defineOwnProperty) {
-        if (mightBeSpecialProperty(vm, receiver->type(), propertyName.uid()))
+        if (mightBeSpecialProperty(vm, receiver->type(), propertyName.uid()) || isRestrictedToThread(receiver))
             return definePropertyOnReceiverSlow(globalObject, propertyName, value, originalReceiver, receiver, slot.isStrictMode());
     }
 
@@ -2225,6 +2226,13 @@ static ALWAYS_INLINE void willBecomePrototypeOfLockedObject(VM& vm, JSValue prot
         asObject(prototype)->didBecomePrototype(vm);
 }
 
+// A thread that sees a chain which intercepts indexed accesses takes it that the objects below it have been converted.
+static bool mustStopOtherThreadsToSetPrototype(VM& vm, JSObject* object, JSValue prototype)
+{
+    return object->mayBePrototype() && prototype.isObject() && asObject(prototype)->anyObjectInChainMayInterceptIndexedAccesses()
+        && !object->needsSlowPutIndexing() && !vm.group()->currentThreadHasStoppedOthers();
+}
+
 void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
 {
     willBecomePrototypeOfLockedObject(vm, prototype);
@@ -2242,6 +2250,13 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
         asObject(prototype)->didBecomePrototype(vm);
     else if (!prototype.isNull()) [[unlikely]] // Conservative hardening.
         return;
+
+    if (threadsEnabled() && mustStopOtherThreadsToSetPrototype(vm, this, prototype)) [[unlikely]] {
+        vm.group()->runWithOtherThreadsStopped(vm, [&] {
+            setPrototypeDirect(vm, prototype);
+        });
+        return;
+    }
 
     bool chainAlreadyMayInterceptIndexedAccesses = mayBePrototype() && anyObjectInChainMayInterceptIndexedAccesses();
 
@@ -2343,6 +2358,17 @@ bool JSObject::setPrototypeWithCycleCheck(VM& vm, JSGlobalObject* globalObject, 
             break; // We're done. Set the prototype.
         nextPrototype = asObject(nextPrototype)->getPrototypeDirect();
     }
+
+    // Stopping them lets go of the locks, so the checks are made again.
+    if (chainsLocker && mustStopOtherThreadsToSetPrototype(vm, this, prototype)) [[unlikely]] {
+        bool didSet = false;
+        vm.group()->runWithOtherThreadsStopped(vm, [&] {
+            didSet = setPrototypeWithCycleCheck(vm, globalObject, prototype, false);
+        });
+        RETURN_IF_EXCEPTION(scope, false);
+        RELEASE_AND_RETURN(scope, didSet || setPrototypeWithCycleCheck(vm, globalObject, prototype, shouldThrowIfCantSet));
+    }
+
     setPrototypeDirect(vm, prototype);
     return true;
 }
@@ -3032,12 +3058,15 @@ void JSObject::getOwnSpecialPropertyNames(JSObject*, JSGlobalObject*, PropertyNa
     // Structure::validateFlags() breaks if this method isn't exported, which is impossible if it's inlined.
 }
 
-void JSObject::getOwnIndexedPropertyNames(JSGlobalObject*, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
+void JSObject::getOwnIndexedPropertyNames(JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
 {
     SharedCellLocker threadLocker { this };
     JSObject* object = this;
 
     if (propertyNames.includeStringProperties()) {
+        if (threadsEnabled() && hasIndexedProperties(indexingType()) && !hasAnyArrayStorage(indexingType())) [[unlikely]]
+            return getDenseIndicesWithThreads(globalObject, propertyNames, mode);
+
         // Add numeric properties first per step 2 of https://tc39.es/ecma262/#sec-ordinaryownpropertykeys
         // FIXME: Filling PropertyNameArray with an identifier for every integer
         // is incredibly inefficient for large arrays. We need a different approach,
@@ -3504,8 +3533,6 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
     structure->didReplaceProperty(offset);
     DeferredStructureTransitionWatchpointFire deferred(vm, structure);
     Structure* newStructure = Structure::attributeChangeTransition(vm, structure, propertyName, attributes, &deferred);
-    if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue)
-        newStructure->setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == vm.propertyNames->underscoreProto);
     putDirectOffset(vm, offset, value);
     setStructure(vm, newStructure);
     if (mayBePrototype())
@@ -4544,7 +4571,8 @@ bool JSObject::ensureLengthSlow(VM& vm, unsigned length)
     
     GCDeferralContext deferralContext(vm);
     AssertNoGC assertNoGC;
-    unsigned availableOldLength = isStorageInOwnCell(this, butterfly->base(0, propertyCapacity))
+    // Where loads are reordered, a thread that reads without the lock could see a new length and a slot from before it was cleared.
+    unsigned availableOldLength = isStorageInOwnCell(this, butterfly->base(0, propertyCapacity)) || (!isX86() && threadsEnabled())
         ? oldVectorLength
         : Butterfly::availableContiguousVectorLength(propertyCapacity, oldVectorLength);
     Butterfly* newButterfly = nullptr;

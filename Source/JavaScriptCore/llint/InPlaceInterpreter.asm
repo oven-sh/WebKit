@@ -1792,6 +1792,16 @@ _enterWebAssemblySuspendingFunction:
     # While we have the globalObject pointer in a0, fetch and store the address of the callee saves buffer
     # in vm.topEntryFrame - we will need it later.
     loadp JSGlobalObject::m_vm[a0], ws0
+    if X86_64 or ARM64
+        loadBoolJSCOption(useJSThreads, ws1)
+        btiz ws1, .enterWebAssemblySuspendingFunction_have_vm
+        push a0, a1
+        call _llint_current_vm
+        move r0, ws0
+        pop a1, a0
+        move sp, a2
+    .enterWebAssemblySuspendingFunction_have_vm:
+    end
     loadp VM::topEntryFrame[ws0], ws0
     vmEntryRecord(ws0, ws0)
     leap VMEntryRecord::calleeSaveRegistersBuffer[ws0], ws0

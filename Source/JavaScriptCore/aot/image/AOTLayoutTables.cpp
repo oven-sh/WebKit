@@ -608,6 +608,7 @@ static LayoutRecordParts collectPartsOfObjectLayoutRecord(const TableEncoder& en
     data.size = planned.size;
     data.numberOfFields = static_cast<uint16_t>(fields.size());
     data.numberOfFieldOperands = static_cast<uint16_t>(fieldOperands.size());
+    RELEASE_ASSERT(data.numberOfFieldOperands == fieldOperands.size());
 
     parts.prefixSize = static_cast<uint32_t>(LayoutData::prefixSize(isClass, data.hasExtensionData, data.hasExtraPropertiesSlot));
     uint64_t trailingSize = LayoutData::trailingSize({
@@ -731,6 +732,12 @@ static uint32_t appendObjectLayoutRecord(TableEncoder& encoder, LayoutID id, con
     record.marksFrozenObjects = encoder.plan.layout(id).marksFrozenObjects;
     record.marksOtherPrototypes = encoder.plan.layout(id).marksOtherPrototypes;
     record.isSaidNeverToReachUnseenCode = AOT::hasFlag(encoder.build.options().testing, Wire::TestingSwitch::CheckProofsAtRunTime) && !encoder.facts.linked().layout(id).reachesUnseenCode;
+    record.mayBeShared = encoder.facts.sharing().ofLayout(id) != Typed::Sharing::Confined;
+    record.hasSharedStoresInCode = encoder.facts.sharing().ofLayout(id) == Typed::Sharing::Shared && !encoder.plan.layout(id).appendedKeys.isEmpty();
+    for (FieldIndex field = 0; record.mayBeShared && field < encoder.program.at(id).fields.size(); ++field) {
+        const auto& known = encoder.facts.linked().field({ id, field });
+        record.hasSharedStoresInCode |= known.isStoredInto && known.isWrittenAfterConstruction && encoder.facts.sharing().ofField({ id, field }) == Typed::Sharing::Shared;
+    }
     record.shape = shapeNumber;
     record.numberOfOrders = parts.numberOfKeyOrders;
     record.referencesOffset = distanceFromLayoutRecord(offset, referencesOffset);

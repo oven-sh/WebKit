@@ -1673,6 +1673,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/ModuleProgramExecutable.h
     runtime/ModuleProgramExecutableInlines.h
     runtime/ModuleRegistryEntry.h
+    runtime/ModuleThreads.h
     runtime/NarrowingNumberPredictionFuzzerAgent.h
     runtime/NativeCallee.h
     runtime/NativeCalleeRegistry.h
@@ -2013,6 +2014,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     wasm/WasmStreamingPlan.h
     wasm/WasmTable.h
     wasm/WasmTag.h
+    wasm/WasmThreads.h
     wasm/WasmThunks.h
     wasm/WasmTierUpCount.h
     wasm/WasmTypeDefinition.h

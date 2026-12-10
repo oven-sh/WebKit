@@ -630,7 +630,7 @@ Operation* Builder::duplicateInheritedFindIfFusable(Operation* operand)
 
     Operation* copy;
     if (isLoad(operand->opcode())) {
-        if (!m_numbering.isStillValid(machineBuilderKeyOfLoad(operand, operand->child(0)), operand))
+        if (m_proc.loadsMayRace() || !m_numbering.isStillValid(machineBuilderKeyOfLoad(operand, operand->child(0)), operand))
             return operand;
         copy = reload(operand);
     } else {

@@ -288,7 +288,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncToString, (JSGlobalObject* globalObject, 
             RELEASE_AND_RETURN(scope, JSValue::encode(call(globalObject, function, callData, thisObject, *vm.emptyList)));
     }
 
-    ASSERT(isJSArray(thisValue));
+    ASSERT(wasJSArray(thisValue));
     RELEASE_AND_RETURN(scope, JSValue::encode(asArray(thisValue)->fastToString(globalObject)));
 }
 
@@ -1884,7 +1884,7 @@ static JSArray* tryConcatMultipleArraysFast(JSGlobalObject* globalObject, VM& vm
     copySource(firstArray);
     for (unsigned i = 0; i < argumentCount; ++i) {
         JSValue argumentValue = callFrame->uncheckedArgument(i);
-        if (argumentValue.isObject() && isJSArray(asObject(argumentValue))) [[likely]] {
+        if (wasJSArray(argumentValue)) [[likely]] {
             JSArray* array = asArray(argumentValue);
             SharedCellLocker threadLocker { array };
             if (threadsEnabled() && (indexingTypeOfConcatenation(vm, type, array->indexingType()) != type || array->length() > resultSize - offset)) [[unlikely]]

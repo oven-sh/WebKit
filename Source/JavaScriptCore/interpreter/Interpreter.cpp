@@ -112,6 +112,7 @@
 #include "JSWebAssemblyInstance.h"
 #include "WasmCodeInImage.h"
 #include "WasmContext.h"
+#include "WasmThreads.h"
 #include "WebAssemblyFunction.h"
 #endif
 
@@ -1765,6 +1766,7 @@ JSValue Interpreter::executeProgram(const SourceCode& source, JSGlobalObject*, J
             JSONPPath.swap(JSONPData[entry].m_path);
             JSValue JSONPValue = JSONPData[entry].m_value.get();
             if (JSONPPath.size() == 1 && JSONPPath[0].m_type == JSONPPathEntryTypeDeclareVar) {
+                CellLocker threadLocker { globalObject };
                 if (!globalObject->isStructureExtensible()) [[unlikely]]
                     goto failedJSONP;
                 globalObject->createGlobalVarBinding<BindingCreationContext::Global>(JSONPPath[0].m_pathEntryName);
@@ -2029,7 +2031,7 @@ ALWAYS_INLINE JSValue Interpreter::executeCallImpl(VM& vm, JSObject* function, c
     }
 
 #if ENABLE(WEBASSEMBLY)
-    if (callData.native.isWasm)
+    if (callData.native.isWasm && !Wasm::belongsToAnotherThread(vm, function))
         return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(function)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
 #endif
 
@@ -2213,6 +2215,7 @@ NEVER_INLINE JSValue Interpreter::executeEval(EvalExecutable* eval, JSValue this
                     }
                 }
             }
+            CellLocker threadLocker { variableObject };
             if (variableObject->structure()->isUncacheableDictionary())
                 variableObject->flattenDictionaryObject(vm);
         }
@@ -2227,6 +2230,7 @@ NEVER_INLINE JSValue Interpreter::executeEval(EvalExecutable* eval, JSValue this
         }
 
         auto functionDecls = codeBlock->functionDecls();
+        CellLocker threadLocker { variableObject };
         BatchedTransitionOptimizer optimizer(vm, variableObject);
         if (variableObject->next() && !eval->isInStrictContext())
             variableObject->realm()->varInjectionWatchpointSet().fireAll(vm, "Executed eval, fired VarInjection watchpoint");

@@ -31,7 +31,14 @@
 
 namespace JSC {
 
-ModuleFunctionDeclarationSlots::~ModuleFunctionDeclarationSlots() = default;
+ModuleFunctionDeclarationSlots::~ModuleFunctionDeclarationSlots()
+{
+    if (!m_decoder)
+        return;
+    // A module record has a reference to this, and is swept while other threads decode.
+    EngineLocker codeLocker { EngineLock::Code };
+    m_decoder = nullptr;
+}
 
 void ModuleFunctionDeclarationSlots::setDecodeSource(Ref<Decoder>&& decoder, const void* cachedFunctionDecls)
 {
