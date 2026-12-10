@@ -1001,7 +1001,8 @@ void Object::setIntegrity(JSGlobalObject* globalObject, Integrity integrity)
         bits |= orderWordIsFrozen;
     if (testIntegrity(vm, integrity))
         return;
-    if (integrity == Integrity::Frozen && isOpenToRunningThreads(vm) && layout().hasSharedStoresInCode) [[unlikely]] {
+    // Compiled code tests these bits and stores in two steps.
+    if (isOpenToRunningThreads(vm) && layout().hasSharedStoresInCode) [[unlikely]] {
         vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([&] { setIntegrity(globalObject, integrity); }));
         return;
     }

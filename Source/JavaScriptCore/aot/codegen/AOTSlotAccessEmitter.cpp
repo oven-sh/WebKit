@@ -925,7 +925,7 @@ bool SlotAccessEmitter::tryPutSlotOrAddByStub(const ValueContext& value, CellPoi
     return true;
 }
 
-bool SlotAccessEmitter::storeMayNeedLock(const ValueContext& value, const FieldAccess& access) const
+bool SlotAccessEmitter::storeMayNeedLock(const ValueContext& value, const FieldAccess& access)
 {
     if (!m_program.usesThreads || isDeferredClosure(value->valueOperand()) || access.slot.representation == SlotRepresentation::DeferredClosure)
         return false;

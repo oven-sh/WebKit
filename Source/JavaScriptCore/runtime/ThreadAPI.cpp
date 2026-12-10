@@ -6,6 +6,7 @@
 #include "config.h"
 #include "ThreadAPI.h"
 
+#include "AOTObject.h"
 #include "ErrorInstanceInlines.h"
 #include "ErrorPrototype.h"
 #include "GetterSetter.h"
@@ -370,6 +371,13 @@ public:
     JSValue load(Intent intent)
     {
         auto scope = DECLARE_THROW_SCOPE(m_vm);
+#if ENABLE(AOT)
+        if (AOT::Object* compiled = m_index ? nullptr : AOT::compiledObjectOrNull(m_object)) {
+            m_field = compiled->writableFieldInSlot(m_name);
+            if (m_field)
+                return compiled->read(*m_field);
+        }
+#endif
         m_offset = offsetInPlainObject();
         if (isValidOffset(m_offset))
             return m_object->getDirect(m_offset);
@@ -391,6 +399,10 @@ public:
     // After load(). False if a store that takes no lock has come in between.
     bool tryReplace(JSValue loaded, JSValue value)
     {
+#if ENABLE(AOT)
+        if (m_field)
+            return uncheckedDowncast<AOT::Object>(m_object)->tryReplaceAtomically(m_vm, *m_field, loaded, value);
+#endif
         if (isValidOffset(m_offset)) {
             m_object->structure()->didReplaceProperty(m_offset);
             m_object->putDirectOffset(m_vm, m_offset, value);
@@ -460,6 +472,9 @@ private:
     UniquedStringImpl* m_name { nullptr };
     std::optional<uint32_t> m_index;
     PropertyOffset m_offset { invalidOffset };
+#if ENABLE(AOT)
+    const AOT::FieldData* m_field { nullptr };
+#endif
 };
 
 } // anonymous namespace

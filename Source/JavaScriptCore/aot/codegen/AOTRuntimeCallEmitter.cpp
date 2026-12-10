@@ -1598,7 +1598,7 @@ StubCallResult RuntimeCallEmitter::resultOfCall(StubResult result, LValue call)
 
 StubCallResult RuntimeCallEmitter::callStub(const OperationContext& context, StubKey key, std::span<const LValue> operands, const CallOptions& options)
 {
-    if (context.instruction().isShared()) [[unlikely]]
+    if (context.isShared()) [[unlikely]]
         key = stubForSharedReceiver(key);
     CallRequest request;
     fillRequest(request, key, operands, options);

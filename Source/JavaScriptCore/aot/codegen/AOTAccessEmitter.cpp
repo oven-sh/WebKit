@@ -70,7 +70,7 @@ bool AccessEmitter::comesAgain(const OperationContext& context) const
 
 std::optional<Pointer> AccessEmitter::siteOf(const OperationContext& context, PropertyKeyID key, SlotAccess access)
 {
-    if (context.instruction().isShared())
+    if (context.isShared())
         return std::nullopt;
     if (isSymbolOfRealm(key) || (!m_generator.paysForCodeInLine(context.block()) && !(m_generator.isInLoop(context.block()) && mayReachAccessors(context))))
         return std::nullopt;
@@ -79,7 +79,7 @@ std::optional<Pointer> AccessEmitter::siteOf(const OperationContext& context, Pr
 
 std::optional<Pointer> AccessEmitter::siteOfStore(const OperationContext& context, PropertyKeyID key, SlotAccess access)
 {
-    if (context.instruction().isShared())
+    if (context.isShared())
         return std::nullopt;
     if (isSymbolOfRealm(key) || !comesAgain(context))
         return std::nullopt;
@@ -117,7 +117,7 @@ bool AccessEmitter::mayBeDefinedAbove(PropertyKeyID key) const
 
 bool AccessEmitter::keepsSite(const OperationContext& context)
 {
-    if (context.instruction().isShared())
+    if (context.isShared())
         return false;
     if (!comesAgain(context))
         return false;
@@ -126,7 +126,7 @@ bool AccessEmitter::keepsSite(const OperationContext& context)
 
 std::optional<NumberedImmediate> AccessEmitter::answersOfKeyThatIsNoSymbolOfRealm(const OperationContext& context, PropertyKeyID key, SiteUse use)
 {
-    if (context.instruction().isShared())
+    if (context.isShared())
         return std::nullopt;
     bool mayFindAccessor = comesAgain(context) && mayBeDefinedAbove(key) && !(context.valueID() && testsItsOwnGuess(m_code.at(context.valueID())));
     return keepsSite(context) || mayFindAccessor ? answersAtSite(context, key, use) : std::nullopt;
@@ -301,7 +301,7 @@ Boxed AccessEmitter::readSharedProperty(const OperationContext& context, Boxed r
 
 Boxed AccessEmitter::getById(const OperationContext& context, Boxed receiver, PropertyKeyID key, ValueID receiverID)
 {
-    if (context.instruction().isShared())
+    if (context.isShared())
         return readSharedProperty(context, receiver, key, getSharedById());
     if (!verifiesFastPathAnswers(key)) [[likely]]
         return getByIdThroughStub(context, receiver, key, receiverID);
@@ -577,7 +577,7 @@ Condition AccessEmitter::hasById(const OperationContext& context, Boxed receiver
     if (isSymbolOfRealm(key))
         return hasByVal(context, receiver, cellOfKey(context, key));
     Condition isThere = findsName(context, receiver, key, PresenceQuestion::In);
-    if (verifiesFastPathAnswers(key) && !context.instruction().isShared()) [[unlikely]]
+    if (verifiesFastPathAnswers(key) && !context.isShared()) [[unlikely]]
         verifyFastPathAnswer(context, receiver, key, boxBoolean(isThere), StubThatAnswers::PresenceByName, slowPathReadCount());
     return isThere;
 }
@@ -2475,11 +2475,17 @@ Boxed AccessEmitter::readAtKeyedPlaceOrElse(const ValueContext& value, StubKey s
     return join.finish();
 }
 
+Boxed AccessEmitter::boxedKeyOf(const ValueContext& value)
+{
+    ValueID property = value->propertyOperand();
+    return representationOf(property) == Representation::JSValue ? in<Boxed>(property) : emitter<ConversionEmitter>().box(value, get(property), typeOf(property));
+}
+
 void AccessEmitter::generateElemGet(const ValueContext& value)
 {
     if (value->isShared()) {
         StubKey stub = typeOf(value->propertyOperand()).isNumber() ? getSharedElement() : getSharedByVal();
-        define(value, Boxed(callStub(value, stub, { in<Boxed>(value->objectOperand()).value(), boxedOperand(value, value->propertyOperand()).value() }).first));
+        define(value, Boxed(callStub(value, stub, { in<Boxed>(value->objectOperand()).value(), boxedKeyOf(value).value() }).first));
         return;
     }
     Boxed object = in<Boxed>(value->objectOperand());
@@ -2698,7 +2704,7 @@ void AccessEmitter::generateElemSet(const ValueContext& value)
 {
     if (value->isShared()) {
         StubKey stub = typeOf(value->propertyOperand()).isNumber() ? putSharedElement(value->mode() == ECMAMode::Strict) : putSharedByVal(putModeOf(value->mode()));
-        callStub(value, stub, { in<Boxed>(value->objectOperand()).value(), boxedOperand(value, value->propertyOperand()).value(), in<Boxed>(value->valueOperand()).value() });
+        callStub(value, stub, { in<Boxed>(value->objectOperand()).value(), boxedKeyOf(value).value(), in<Boxed>(value->valueOperand()).value() });
         return;
     }
     Boxed object = in<Boxed>(value->objectOperand());

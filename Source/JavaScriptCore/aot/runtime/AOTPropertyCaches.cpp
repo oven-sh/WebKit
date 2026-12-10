@@ -2020,6 +2020,9 @@ static bool isBeingFilled(JSObject* object)
 
 bool FirstAdditions::adoptSharedStructure(VM& vm, ObjectBeingFilled& filled)
 {
+    CellLocker locker { filled.object };
+    if (threadsEnabled() && !isBeingFilled(filled.object)) [[unlikely]]
+        return false;
     Structure* structure = filled.object->structure();
     if (!filled.sharedStructure || filled.object->type() != FinalObjectType || structure->mayBePrototype() || !structure->isStructureExtensible() || structure->isBrandedStructure())
         return false;

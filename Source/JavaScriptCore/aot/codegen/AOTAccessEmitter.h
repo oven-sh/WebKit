@@ -136,6 +136,7 @@ public:
     Condition hasById(const OperationContext&, Boxed receiver, PropertyKeyID);
     Condition findsName(const OperationContext&, Boxed receiver, PropertyKeyID, PresenceQuestion);
     Boxed getByVal(const OperationContext&, Boxed receiver, Boxed key);
+    Boxed boxedKeyOf(const ValueContext&);
     LValue tryUnboxConstantIndex(Boxed key);
     bool isSymbolOfRealm(PropertyKeyID key) const { return !m_plan.hasOneInstance() && !liesInThread(key) && m_program.at(key).kind == PropertyKeyKind::CreatedSymbol; }
     Boxed cellOfKey(const OperationContext&, PropertyKeyID);

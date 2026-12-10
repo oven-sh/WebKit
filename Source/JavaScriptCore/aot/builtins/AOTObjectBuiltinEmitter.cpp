@@ -106,7 +106,7 @@ void ObjectBuiltinEmitter::generateGetPrototypeOf(const InlineCall& call)
 
 void ObjectBuiltinEmitter::generateSetPrototypeOf(const InlineCall& call)
 {
-    if (call.context().instruction().isShared())
+    if (call.context().isShared())
         missUnless(call, boolean(false));
     ValueID argument = call.argument(0);
     CellPointer object = objectOrMiss(call, argument);
