@@ -45,7 +45,7 @@ operation GetEmbeddedInt32 (object: Any/inspects, position: Integer/inspects, ke
 operation GetEmbeddedNumber (object: Any/inspects, position: Integer/inspects, key: PropertyKey, index: UInt32) -> natural(number) ; reads(ObjectFields) ; relies = InBounds ; isIntrinsic = false ; flow = TableProves ; form = Open
 operation PutEmbeddedInt32 (object: Any/inspects, position: Integer/inspects, value: Integer/inspects, key: PropertyKey, index: UInt32) -> none ; writes(ObjectFields) ; isIntrinsic = false ; flow = TableProves ; form = Open
 operation PutEmbeddedNumber (object: Any/inspects, position: Integer/inspects, value: Number/inspects, key: PropertyKey, index: UInt32) -> none ; writes(ObjectFields) ; isIntrinsic = false ; flow = TableProves ; form = Open
-operation HasOnlyNames (object: Object/inspects, joinedNames: PropertyKey) -> natural(boolean) ; Allocates UsesRuntime reads(ShapeWords, OrderWords, NamedProperties, ObjectFields, ArrayStorage, Elements) ; runtime = HasOnlyNames ; isIntrinsic = false ; flow = TableProves ; form = Closed
+operation HasOnlyNames (object: Any/inspects, joinedNames: PropertyKey, declaredKeys: List<PropertyKey>) -> natural(boolean) ; Allocates UsesRuntime reads(ShapeWords, OrderWords, NamedProperties, ObjectFields, ArrayStorage, Elements) writes(ObjectFields) ; runtime = HasOnlyNames ; isIntrinsic = false ; flow = TableProves ; form = Closed
 operation ForgetOrigin (value: Any/retains) -> unknown ; unknownCode ; isIntrinsic = false ; flow = Unsound ; form = Open
 
 family PromiseIntrinsic AsRead..Placed ; isIntrinsic = true

@@ -55,7 +55,7 @@ runtime AddPropertyBySlot : void (JSCell* object, uint64_t header, uint64_t payl
 
 runtime DidCreateField : void (JSCell* object, uint32_t key) ; RuntimeCreatesField writes(ShapeWords, MemberGuards)
 runtime TryCreateEmbeddedValue : size_t (JSCell* object, uint32_t key) ; RuntimeCreatesField writes(ShapeWords, MemberGuards)
-runtime HasOnlyNames : size_t (JSCell* object, uint32_t key) ; RuntimeAllocates
+runtime HasOnlyNames : size_t (EncodedJSValue base, uint32_t key) ; RuntimeAllocates writes(ObjectFields)
 runtime DidCreateFieldAt : void (JSCell* object, uint32_t offset) ; RuntimeCreatesField writes(ShapeWords, MemberGuards)
 runtime EnsureExtensionGranules : void (JSCell* object, uint64_t granuleBits) ; RuntimeCreatesField
 runtime EnsureExtensionGranulesWithoutCollecting : void (JSCell* object, uint64_t granuleBits) ; reads(all) writes(ObjectFields, AllocatorState, RuntimeState)

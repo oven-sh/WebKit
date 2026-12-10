@@ -24,6 +24,8 @@ bool buildCopyOrKeyOrderFormOfItsOpcodes(Walker& walker, const BodyValue& value)
             return false;
         walker.count(StatisticID::OwnKeyWalksExpanded);
         return true;
+    case Opcode::HasOnlyNames:
+        return buildTestOfOnlyNames(walker, value);
     case Opcode::Call:
         return assignSourcesFieldByField(walker, value);
     default:

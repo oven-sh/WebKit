@@ -329,12 +329,12 @@ static bool takeFieldsOfSourceInWalkCopies(Walker& walker, const BodyValue& copy
     return true;
 }
 
-static Reference buildArmsInWalkCopies(Walker& walker, Reference source, std::span<const CopiedOrderInWalkCopies> orders, bool layoutsAreProven, Origin origin, NOESCAPE const Invocable<Reference(const CopiedOrderInWalkCopies&, Reference)> auto& buildArm, NOESCAPE const Invocable<Reference()> auto& buildAsWritten)
+static Reference buildArmsInWalkCopies(Walker& walker, Reference source, std::span<const CopiedOrderInWalkCopies> orders, bool layoutsAreProven, Origin origin, NOESCAPE const Invocable<Reference(const CopiedOrderInWalkCopies&, Reference)> auto& buildArm, NOESCAPE const Invocable<Reference()> auto& buildAsWritten, Representation representation = Representation::Cell)
 {
     walker.recordSpeculation();
     BlockID asWritten = walker.addBlock(BlockFrequency::Unlikely);
     BlockID behindCopy = walker.addBlock();
-    Reference filled = walker.addParameter(behindCopy, { }, Representation::Cell);
+    Reference filled = walker.addParameter(behindCopy, { }, representation);
 
     Reference narrowedByArmInFront;
     for (size_t index = 0; index < orders.size(); ++index) {
@@ -414,6 +414,35 @@ static Reference buildObjectMadeByCopyInWalkCopies(Walker& walker, const Draft& 
     Reference object = walker.isUnreachable() ? Reference() : walker.build(WTF::move(allocation));
     noteFreshObject(walker, object, properties.fields.size());
     return object;
+}
+
+bool buildTestOfOnlyNames(Walker& walker, const BodyValue& value)
+{
+    auto test = value.as<Opcode::HasOnlyNames>();
+    Reference source = walker.referenceOf(test.objectOperand());
+    if (!source || !source.isValue() || !walker.has(Mechanism::TypedOperations))
+        return false;
+    ObjectCopyInWalkCopies copy { walker, KindOfCopyInWalkCopies::MakesObject, { } };
+    OwnKeyPlan plan = planOwnKeyWalk(walker, test.objectOperand(), source, mostFieldsOfOwnKeyWalk, mostArmsOfOwnKeyWalk, AccessorsAmongOwnKeys::AreRefused);
+    Vector<CopiedOrderInWalkCopies, 2> orders = planCopyByLayoutsInWalkCopies(copy, plan);
+    orders.removeAllMatching([&](const CopiedOrderInWalkCopies& order) {
+        return !std::ranges::equal(order.fields, test.declaredKeys(), { }, [&](FieldIndex field) { return keyOfFieldInWalkCopies(walker, order.keys.layout, field); });
+    });
+    if (orders.isEmpty() || !shouldOpenGuess(walker, source, walker.types().forLayout(orders[0].keys.layout), plan.isDeclared, closedOperationsOfCopyInWalkCopies))
+        return false;
+    Draft written = walker.draftOf(value);
+    if (walker.hasFailed())
+        return true;
+    Reference answer = buildArmsInWalkCopies(walker, source, orders.span(), plan.layoutsAreProven, written.origin(), [&](const CopiedOrderInWalkCopies&, Reference) {
+        return walker.constant(PrimitiveKnownToFolding::boolean(true));
+    }, [&] {
+        Draft asWritten = written;
+        walker.chooseConservativeFields(asWritten);
+        return walker.build(WTF::move(asWritten));
+    }, Representation::Boolean);
+    if (answer)
+        walker.bind(value.id(), answer);
+    return true;
 }
 
 bool buildCopyThatMakesObject(Walker& walker, const BodyValue& value)

@@ -121,7 +121,7 @@ void RuntimeIntrinsicEmitter::generatePutEmbeddedNumber(const ValueContext& valu
 
 void RuntimeIntrinsicEmitter::generateHasOnlyNames(const ValueContext& value)
 {
-    CellPointer object = unboxCell(boxedOperand(value, value->objectOperand()));
+    Boxed object = boxedOperand(value, value->objectOperand());
     define(value, callOperation<Condition>(value, RuntimeOperation::HasOnlyNames, { object, identifierNumber(value->joinedNames()) }));
 }
 

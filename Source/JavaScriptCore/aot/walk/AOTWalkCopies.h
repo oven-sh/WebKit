@@ -17,7 +17,7 @@ namespace JSC { namespace AOT { namespace Typed {
 bool foldComparisonOfValueWithItself(Walker&, const BodyValue& comparison);
 bool assignSourcesFieldByField(Walker&, const BodyValue& call);
 void forgetSlotsOfLiteralAssignedByName(Walker&, const BodyValue& finished);
-inline constexpr OpcodeSet opcodesThatBuildCopyOrKeyOrderFormTakes { Opcode::StrictEq, Opcode::CopyObject, Opcode::Call };
+inline constexpr OpcodeSet opcodesThatBuildCopyOrKeyOrderFormTakes { Opcode::StrictEq, Opcode::CopyObject, Opcode::HasOnlyNames, Opcode::Call };
 bool buildCopyOrKeyOrderFormOfItsOpcodes(Walker&, const BodyValue&);
 ALWAYS_INLINE bool buildCopyOrKeyOrderForm(Walker& walker, const BodyValue& value) { return opcodesThatBuildCopyOrKeyOrderFormTakes.contains(value.opcode()) && buildCopyOrKeyOrderFormOfItsOpcodes(walker, value); }
 template<Opcode known> ALWAYS_INLINE bool buildCopyOrKeyOrderForm(Walker& walker, const BodyValueOf<known>& value)
@@ -111,6 +111,7 @@ TypeID typeOfReadThroughKnownProxy(Walker&, Reference proxy);
 bool accessStaticFieldInVariable(Walker&, const BodyValue& access);
 bool readDeclaredStaticField(Walker&, const BodyValue& read);
 bool buildCopyThatMakesObject(Walker&, const BodyValue& copy);
+bool buildTestOfOnlyNames(Walker&, const BodyValue& test);
 bool fillLiteralInSight(Walker&, const BodyValue& firstCopy);
 bool walkCopyApartFromSourceWithoutProperties(Walker&, const BodyValue& copy);
 inline constexpr uint16_t primitivesWithoutPropertiesToCopy = Primitive::NumberLike | Primitive::AnySymbol | Primitive::BigInt;

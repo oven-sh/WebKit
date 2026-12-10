@@ -685,31 +685,34 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryCreateEmbeddedValue, size_t, (I
     return true;
 }
 
-// Whether a copy that a spread has just made has these keys, in this order, and no others. The names have commas between them.
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTHasOnlyNames, size_t, (Instance* instance, JSCell* cell, uint32_t key))
+// True only of an object whose own properties are these, in this order, and all enumerable and data. The names have commas between them.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTHasOnlyNames, size_t, (Instance* instance, EncodedJSValue base, uint32_t key))
 {
     constexpr Entry entry = Entry::operationAOTHasOnlyNames;
     AOT_OPERATION_BEGIN(instance, entry);
-    auto* object = cellArgument<JSObject>(cell, entry);
+    JSObject* object = JSValue::decode(base).getObject();
+    if (!object)
+        return false;
     auto names = StringView(*identifierAt(instance, key).impl()).split(',');
     auto next = names.begin();
     bool matches = true;
-    auto take = [&](UniquedStringImpl* name) {
-        matches = next != names.end() && !name->isSymbol() && *next == StringView(*name);
+    auto take = [&](UniquedStringImpl* name, unsigned attributes) {
+        bool isPlain = !(attributes & ~(PropertyAttribute::ReadOnly | PropertyAttribute::DontDelete));
+        matches = isPlain && next != names.end() && !name->isSymbol() && *next == StringView(*name);
         if (matches)
             ++next;
         return matches;
     };
     if (PropertyWalk::isCompiledObject(object)) {
         auto result = PropertyWalk::forEachOwnProperty(vm, object, PropertyWalk::Filter::StringsAndSymbols, scopedLambda<IterationStatus(const PropertyWalk::OwnProperty&)>([&](const PropertyWalk::OwnProperty& property) {
-            return take(property.name) ? IterationStatus::Continue : IterationStatus::Done;
+            return take(property.name, property.attributes) ? IterationStatus::Continue : IterationStatus::Done;
         }));
         return result == PropertyWalk::Result::Completed && next == names.end();
     }
     if (object->type() != FinalObjectType || hasIndexedProperties(object->indexingType()))
         return false;
     object->structure()->forEachProperty(vm, [&](const PropertyTableEntry& property) {
-        return take(property.key());
+        return take(property.key(), property.attributes());
     });
     return matches && next == names.end();
 }
