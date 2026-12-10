@@ -369,7 +369,7 @@ bool Modules::tryFulfillFirstBatchedFetch()
             line = createLineBehindCall(promise);
             RETURN_IF_EXCEPTION(scope, true);
             if (!wasHandled)
-                promise->setFlags(promise->flags() & ~JSPromise::isHandledFlag);
+                promise->markAsUnhandled();
         }
     }
     return true;

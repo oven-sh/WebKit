@@ -8,7 +8,9 @@
 
 #include "JSCInlines.h"
 #include "VMGroup.h"
+#include <thread>
 #include <wtf/Condition.h>
+#include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/DoublyLinkedList.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/ThreadSpecific.h>
@@ -483,7 +485,8 @@ static void acquireShared(Entry& entry, const JSCell* cell)
             // The period varies, so that a loop over a few cells gets to each of them.
             static constinit thread_local uint8_t jitter;
             s_current.sharedLocksUntilSample = 128 + 8 * s_numberOfRecords.load(std::memory_order_relaxed) + (++jitter % 23);
-            bool isOwnCell = cell && &cell->owningVM() == VMGroup::currentVM();
+            // Compiled code has cells in its frames.
+            bool isOwnCell = cell && (Thread::currentSingleton().stack().contains(const_cast<JSCell*>(cell)) || &cell->owningVM() == VMGroup::currentVM());
             if ((failures || !isOwnCell) && word.compare_exchange_strong(bits, bits | sharedBit))
                 bits |= sharedBit;
         }
@@ -655,10 +658,23 @@ static void resume()
     acquireFrom(activeEntries().data(), nullptr);
 }
 
+static ALWAYS_INLINE void sleepForTesting()
+{
+#if ASSERT_ENABLED
+    static constinit thread_local unsigned callsUntilSleep;
+    if (unsigned period = Options::sleepAroundThreadLocks(); period && !callsUntilSleep--) [[unlikely]] {
+        callsUntilSleep = cryptographicallyRandomNumber<unsigned>() % (2ull * period);
+        if (VM* vm = VMGroup::currentVM(); vm && vm->group()->hasThreads() && !Thread::mayBeGCThread())
+            std::this_thread::sleep_for(std::chrono::microseconds(1));
+    }
+#endif
+}
+
 } // namespace ThreadLocksInternal
 
 void ThreadLocks::lock(Word& word, Kind kind)
 {
+    ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::lock(word, kind);
 }
 
@@ -669,12 +685,14 @@ bool ThreadLocks::tryLock(Word& word, Kind kind)
 
 void ThreadLocks::lockShared(Word& word, const JSCell* cell)
 {
+    ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::lockShared(word, cell);
 }
 
 void ThreadLocks::unlock(Word& word)
 {
     ThreadLocksInternal::unlock(word);
+    ThreadLocksInternal::sleepForTesting();
 }
 
 bool ThreadLocks::holdsAny()

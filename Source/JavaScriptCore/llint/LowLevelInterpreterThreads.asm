@@ -18,6 +18,14 @@ macro threadsStoreFence()
     end
 end
 
+# Loads through the pointer come after the load that gave the value.
+macro dependOn(value, pointer)
+    if ARM64
+        xorq value, value, t9
+        addp t9, pointer
+    end
+end
+
 macro threadsOp(opcodeName, opcodeStruct, fn)
     commonOp(llint_threads_%opcodeName%, traceExecution, macro (size)
         macro getImpl(fieldName, dst)
@@ -47,106 +55,106 @@ macro threadsOp(opcodeName, opcodeStruct, fn)
     end)
 end
 
-# Leaves the byte as it was before in t0.
+# The byte has to be what is in t0, without the lock's bits. That stays there for unlockCell().
 macro tryLockCell(cell, scratch, slow)
     if X86_64
-        loadb JSCell::m_indexingTypeAndMisc[cell], t0
-        btinz t0, CellIsLockedOrShared, slow
-        move t0, scratch
-        ori CellIsLocked, scratch
+        leai CellIsLocked[t0], scratch
         batomicweakcasb t0, scratch, JSCell::m_indexingTypeAndMisc[cell], slow
     else
         addp JSCell::m_indexingTypeAndMisc, cell, t9
-        loadlinkacqb [t9], t0
-        btinz t0, CellIsLockedOrShared, slow
-        ori t0, CellIsLocked, scratch
+        loadlinkacqb [t9], scratch
+        bineq scratch, t0, slow
+        ori CellIsLocked, scratch
         storecondrelb t10, scratch, [t9]
         btinz t10, slow
         threadsStoreFence()
     end
 end
 
+# On ARM64 the loads under the lock are ordered by the branches on their values.
 macro unlockCell(cell)
     threadsStoreFence()
     storeb t0, JSCell::m_indexingTypeAndMisc[cell]
 end
 
-# The lock first: a writer that has come and gone by then has left its structure.
-macro checkNotLocked(cell, slow)
-    threadsLoadFence()
-    btbnz JSCell::m_indexingTypeAndMisc[cell], CellIsLocked, slow
-    threadsLoadFence()
+macro loadCurrentVM(vm)
+    loadp CodeBlock[cfr], vm
+    loadp CodeBlock::m_vm[vm], vm
 end
 
+# The cell is in t3. Has no fence unless the collector is marking.
+macro writeBarrierAndDispatch(dispatch)
+    loadCurrentVM(t1)
+    loadb JSCell::m_cellState[t3], t0
+    bibeq t0, (constexpr (VM::offsetOfHeapBarrierThreshold()))[t1], .mayNeedBarrier
+.done:
+    dispatch()
+
+.mayNeedBarrier:
+    writeBarrierOnCellWithReload(t3, macro () end)
+    jmp .done
+end
+
+# The structure ID has been loaded from the cell.
 macro loadPropertyOfStructure(cell, structureID, offset, result, slow)
-    bineq structureID, JSCell::m_structureID[cell], slow
-    threadsLoadFence()
+    dependOn(structureID, cell)
     move cell, result
     loadPropertyAtVariableOffset(offset, result, result)
-    checkNotLocked(cell, slow)
-    bineq structureID, JSCell::m_structureID[cell], slow
+    btqz result, slow
+    dependOn(result, cell)
+    if ARM64
+        loadq [cell], t9
+        btqnz t9, CellIsLocked * 0x100000000, slow
+        bineq t9, structureID, slow
+    else
+        # The lock first: a writer that has come and gone by then has left its structure.
+        btbnz JSCell::m_indexingTypeAndMisc[cell], CellIsLocked, slow
+        bineq structureID, JSCell::m_structureID[cell], slow
+    end
+end
+
+# The base is in t3 and the metadata in t2. The cache is always in its default mode: see LLIntThreads.h.
+macro performGetByIDWithThreads(opcodeStruct, modeMetadataName, slow, return)
+    loadi JSCell::m_structureID[t3], t5
+    bineq t5, %opcodeStruct%::Metadata::%modeMetadataName%.defaultMode.structureID[t2], slow
+    loadi %opcodeStruct%::Metadata::%modeMetadataName%.defaultMode.padding1[t2], t0
+    btiz t0, .haveHolder
+    structureIDToStructureWithScratch(t5, t1)
+    loadq Structure::m_prototype[t5], t3
+    loadi JSCell::m_structureID[t3], t5
+    bineq t5, t0, slow
+.haveHolder:
+    loadis %opcodeStruct%::Metadata::%modeMetadataName%.defaultMode.cachedOffset[t2], t1
+    loadPropertyOfStructure(t3, t5, t1, t0, slow)
+    return(t0)
 end
 
 macro checkIndexingType(cell, indexingType, scratch, slow)
-    threadsLoadFence()
     loadb JSCell::m_indexingTypeAndMisc[cell], scratch
     bineq scratch, indexingType, slow
 end
 
-# The base is in t3 and the metadata in t2.
-macro performGetByIDWithThreads(opcodeStruct, modeMetadataName, slow, return)
-    loadb %opcodeStruct%::Metadata::%modeMetadataName%.mode[t2], t1
-    bbneq t1, constexpr GetByIdMode::Default, .protoLoad
-    loadi %opcodeStruct%::Metadata::%modeMetadataName%.defaultMode.structureID[t2], t5
-    loadis %opcodeStruct%::Metadata::%modeMetadataName%.defaultMode.cachedOffset[t2], t1
-    loadPropertyOfStructure(t3, t5, t1, t0, slow)
-    return(t0)
-
-.protoLoad:
-    bbneq t1, constexpr GetByIdMode::ProtoLoad, .arrayLength
-    loadi JSCell::m_structureID[t3], t5
-    bineq t5, %opcodeStruct%::Metadata::%modeMetadataName%.protoLoadMode.structureID[t2], slow
-    loadis %opcodeStruct%::Metadata::%modeMetadataName%.protoLoadMode.cachedOffset[t2], t1
-    loadp %opcodeStruct%::Metadata::%modeMetadataName%.protoLoadMode.cachedSlot[t2], t3
-    move t3, t0
-    loadPropertyAtVariableOffset(t1, t0, t0)
-    # Whoever changes the holder fires the watchpoint, which clears the structure ID, before it unlocks.
-    checkNotLocked(t3, slow)
-    bineq t5, %opcodeStruct%::Metadata::%modeMetadataName%.protoLoadMode.structureID[t2], slow
-    return(t0)
-
-.arrayLength:
-    bbneq t1, constexpr GetByIdMode::ArrayLength, .unset
-    loadb JSCell::m_indexingTypeAndMisc[t3], t5
-    btiz t5, IsArray, slow
-    btiz t5, IndexingShapeMask, slow
-    threadsLoadFence()
-    loadp JSObjectWithButterfly::m_butterfly[t3], t0
-    loadi -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t0], t0
-    checkNotLocked(t3, slow)
-    bilt t0, 0, slow
-    orq numberTag, t0
-    return(t0)
-
-.unset:
-    loadi JSCell::m_structureID[t3], t1
-    bineq t1, %opcodeStruct%::Metadata::%modeMetadataName%.unsetMode.structureID[t2], slow
-    return(ValueUndefined)
-end
-
-# The object is in t0 and the index, zero-extended, in t1. Leaves the element in t3.
-macro loadElementWithThreads(slow)
+# The object is in t0. Leaves its indexing byte in t2, its shape less the first one in t5, and in t3 a butterfly of that shape
+# whose header stays where it is.
+macro loadButterflyWithThreads(firstShape, slow)
     loadb JSCell::m_indexingTypeAndMisc[t0], t2
     move t2, t5
     andi IndexingShapeMask | CellIsLocked, t5
-    subi Int32Shape, t5
-    bia t5, ContiguousShape - Int32Shape, slow
-    threadsLoadFence()
+    subi firstShape, t5
+    bia t5, ContiguousShape - firstShape, slow
+    dependOn(t2, t0)
     loadp JSObjectWithButterfly::m_butterfly[t0], t3
+    dependOn(t3, t0)
+    checkIndexingType(t0, t2, t6, slow)
+    dependOn(t6, t0)
+    # JSObject::elementsMayMove()
+    btbnz JSCell::m_flags[t0], constexpr TypeInfoPerCellBit, slow
+end
+
+# The object is in t0 and the index, extended, in t1. Leaves the element in t3.
+macro loadElementWithThreads(slow)
+    loadButterflyWithThreads(Int32Shape, slow)
     biaeq t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t3], slow
-    # It may be an ArrayStorage by now, whose length says nothing of its size.
-    biaeq t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.vectorLength[t3], slow
-    threadsLoadFence()
     loadq [t3, t1, 8], t3
     bineq t5, DoubleShape - Int32Shape, .boxed
     fq2d t3, ft0
@@ -154,13 +162,15 @@ macro loadElementWithThreads(slow)
     subq numberTag, t3
 .boxed:
     btqz t3, slow
+    dependOn(t3, t0)
     checkIndexingType(t0, t2, t5, slow)
 end
 
-macro branchIfTypedArray(cell, scratch, target)
-    loadb JSCell::m_type[cell], scratch
-    subi FirstTypedArrayType, scratch
-    bib scratch, NumberOfTypedArrayTypesExcludingDataView, target
+# Calls a function that neither throws nor allocates.
+macro callLeaf(function)
+    push PB, PC
+    cCall4(function)
+    pop PC, PB
 end
 
 macro threadsPrologue()
@@ -236,21 +246,61 @@ threadsOp(op_ret, OpRet, macro (size, get, dispatch, metadata, return, ordinary)
     doReturn()
 end)
 
-macro getByIdOpWithThreads(opcodeName, opcodeStruct)
-    threadsOp(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, metadata, return, ordinary)
-        get(m_base, t0)
-        loadConstantOrVariableCell(size, t0, t3, .slow)
-        metadata(t2, t1)
-        performGetByIDWithThreads(opcodeStruct, m_modeMetadata, .slow, return)
+threadsOp(op_get_by_id, OpGetById, macro (size, get, dispatch, metadata, return, ordinary)
+    get(m_base, t0)
+    loadConstantOrVariableCell(size, t0, t3, .slow)
+    metadata(t2, t1)
+.lookUp:
+    move t3, t6
+    performGetByIDWithThreads(OpGetById, m_modeMetadata, .notAtSite, return)
 
-    .slow:
-        callSlowPath(_llint_slow_path_%opcodeName%)
-        dispatch()
-    end)
-end
+.notAtSite:
+    bbneq JSCell::m_type[t6], StringType, .notString
+    loadp CodeBlock[cfr], t3
+    loadp CodeBlock::m_globalObject[t3], t3
+    loadp JSGlobalObject::m_stringPrototype[t3], t3
+    jmp .lookUp
 
-getByIdOpWithThreads(get_by_id, OpGetById)
-getByIdOpWithThreads(get_length, OpGetLength)
+.notString:
+    move t6, a0
+    getu(size, OpGetById, m_property, a1)
+    leap OpGetById::Metadata::m_modeMetadata[t2], a2
+    loadp CodeBlock[cfr], a3
+    callLeaf(_llint_get_by_id_from_cache_of_thread)
+    btqz r0, .slow
+    return(r0)
+
+.slow:
+    callSlowPath(_llint_slow_path_get_by_id)
+    dispatch()
+end)
+
+threadsOp(op_get_length, OpGetLength, macro (size, get, dispatch, metadata, return, ordinary)
+    get(m_base, t1)
+    loadConstantOrVariableCell(size, t1, t0, .slow)
+    bbneq JSCell::m_type[t0], ArrayType, .notArray
+    loadButterflyWithThreads(constexpr UndecidedShape, .slow)
+    loadi -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t3], t0
+.haveLength:
+    orq numberTag, t0
+    return(t0)
+
+.notArray:
+    bbneq JSCell::m_type[t0], StringType, .notString
+    loadp JSString::m_fiber[t0], t1
+    btpnz t1, isRopeInPointer, .slow
+    loadi StringImpl::m_length[t1], t0
+    jmp .haveLength
+
+.notString:
+    move t0, t3
+    metadata(t2, t1)
+    performGetByIDWithThreads(OpGetLength, m_modeMetadata, .slow, return)
+
+.slow:
+    callSlowPath(_llint_slow_path_get_length)
+    dispatch()
+end)
 
 macro getOwnPropertyOpWithThreads(opcodeName, opcodeStruct, checkKey)
     threadsOp(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, metadata, return, ordinary)
@@ -258,7 +308,8 @@ macro getOwnPropertyOpWithThreads(opcodeName, opcodeStruct, checkKey)
         checkKey(size, get, .slow)
         get(m_base, t0)
         loadConstantOrVariableCell(size, t0, t3, .slow)
-        loadi %opcodeStruct%::Metadata::m_structureID[t2], t5
+        loadi JSCell::m_structureID[t3], t5
+        bineq t5, %opcodeStruct%::Metadata::m_structureID[t2], .slow
         loadi %opcodeStruct%::Metadata::m_offset[t2], t1
         loadPropertyOfStructure(t3, t5, t1, t0, .slow)
         return(t0)
@@ -277,40 +328,45 @@ getOwnPropertyOpWithThreads(get_private_name, OpGetPrivateName, macro (size, get
     bpneq t0, OpGetPrivateName::Metadata::m_property[t2], slow
 end)
 
-# The base is in t3 and the metadata in t5, for both callbacks.
-macro storeOpWithThreads(opcodeName, opcodeStruct, check, store)
+# For the callbacks the base is in t3 and the metadata in t5.
+macro storeOpWithThreads(opcodeName, opcodeStruct, refill, check, store)
     threadsOp(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, metadata, return, ordinary)
+    .again:
         get(m_base, t0)
         loadConstantOrVariableCell(size, t0, t3, .slow)
         metadata(t5, t2)
         loadi %opcodeStruct%::Metadata::m_oldStructureID[t5], t2
-        bineq t2, JSCell::m_structureID[t3], .slow
+        bineq t2, JSCell::m_structureID[t3], .notAtSite
         check(size, get, .slow)
 
+        loadb JSCell::m_indexingTypeAndMisc[t3], t0
+        btinz t0, CellIsLockedOrShared, .slow
         tryLockCell(t3, t1, .slow)
         loadi %opcodeStruct%::Metadata::m_oldStructureID[t5], t2
         bineq t2, JSCell::m_structureID[t3], .unlockAndSlow
         store(size, get)
         loadi %opcodeStruct%::Metadata::m_newStructureID[t5], t1
-        btiz t1, .replaced
-        threadsStoreFence()
-        storei t1, JSCell::m_structureID[t3]
-        jmp .storedCell
-    .replaced:
-        btqz t2, notCellMask, .storedCell
+        btinz t1, .transition
         unlockCell(t3)
+        btqz t2, notCellMask, .storedCell
         dispatch()
 
-    .storedCell:
+    .transition:
+        threadsStoreFence()
+        storei t1, JSCell::m_structureID[t3]
         unlockCell(t3)
-        writeBarrierOnOperand(size, get, m_base)
+    .storedCell:
+        writeBarrierAndDispatch(dispatch)
+
+    .notAtSite:
+        refill(size, .again)
+    .slow:
+        callSlowPath(_llint_slow_path_%opcodeName%)
         dispatch()
 
     .unlockAndSlow:
         unlockCell(t3)
-    .slow:
-        callSlowPath(_llint_slow_path_%opcodeName%)
-        dispatch()
+        jmp .slow
     end)
 end
 
@@ -323,7 +379,13 @@ macro storeCachedProperty(opcodeStruct, size, get)
     storePropertyAtVariableOffset(t1, t6, t2)
 end
 
-storeOpWithThreads(put_by_id, OpPutById, macro (size, get, slow)
+storeOpWithThreads(put_by_id, OpPutById, macro (size, didRefill)
+    move t3, a0
+    move t5, a1
+    loadp CodeBlock[cfr], a2
+    callLeaf(_llint_refill_put_by_id_from_cache_of_thread)
+    btpnz r0, didRefill
+end, macro (size, get, slow)
     btiz OpPutById::Metadata::m_newStructureID[t5], .chainIsUnchanged
     loadp OpPutById::Metadata::m_structureChain[t5], t0
     btpz t0, .chainIsUnchanged
@@ -341,7 +403,7 @@ end, macro (size, get)
     storeCachedProperty(OpPutById, size, get)
 end)
 
-storeOpWithThreads(put_private_name, OpPutPrivateName, macro (size, get, slow)
+storeOpWithThreads(put_private_name, OpPutPrivateName, macro (size, didRefill) end, macro (size, get, slow)
     get(m_property, t0)
     loadConstantOrVariable(size, t0, t1)
     bpneq t1, OpPutPrivateName::Metadata::m_property[t5], slow
@@ -349,7 +411,7 @@ end, macro (size, get)
     storeCachedProperty(OpPutPrivateName, size, get)
 end)
 
-storeOpWithThreads(set_private_brand, OpSetPrivateBrand, macro (size, get, slow)
+storeOpWithThreads(set_private_brand, OpSetPrivateBrand, macro (size, didRefill) end, macro (size, get, slow)
     get(m_brand, t0)
     loadConstantOrVariable(size, t0, t1)
     bpneq t1, OpSetPrivateBrand::Metadata::m_brand[t5], slow
@@ -360,71 +422,98 @@ threadsOp(op_get_by_val, OpGetByVal, macro (size, get, dispatch, metadata, retur
     loadConstantOrVariableCell(size, t2, t0, .slow)
     get(m_property, t3)
     loadConstantOrVariableInt32(size, t3, t1, .slow)
-    zxi2q t1, t1
+    sxi2q t1, t1
     loadElementWithThreads(.noElement)
     return(t3)
 
 .noElement:
-    branchIfTypedArray(t0, t2, .typedArray)
+    getByValTypedArray(t0, t1, macro (result, scratch)
+        orq numberTag, result
+        return(result)
+    end, macro (result, scratch1, scratch2, unused)
+        fd2q result, scratch1
+        subq numberTag, scratch1
+        return(scratch1)
+    end, macro (scratch) end, .slow)
+
 .slow:
     callSlowPath(_llint_slow_path_get_by_val)
     dispatch()
-
-.typedArray:
-    ordinary()
 end)
 
-macro putByValOpWithThreads(opcodeName, opcodeStruct)
+macro putByValOpWithThreads(opcodeName, opcodeStruct, putInTypedArray)
     threadsOp(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, metadata, return, ordinary)
         get(m_base, t0)
         loadConstantOrVariableCell(size, t0, t3, .slow)
-        branchIfTypedArray(t3, t0, .typedArray)
         get(m_property, t0)
         loadConstantOrVariableInt32(size, t0, t5, .slow)
-        zxi2q t5, t5
-        get(m_value, t0)
-        loadConstantOrVariable(size, t0, t2)
+        sxi2q t5, t5
+        loadb JSCell::m_indexingTypeAndMisc[t3], t0
+        btiz t0, IndexingShapeMask, .noElements
+        get(m_value, t1)
+        loadConstantOrVariable(size, t1, t2)
 
-        tryLockCell(t3, t1, .contended)
+        # What is stored goes into t6.
+        move t2, t6
         move t0, t1
-        andi IndexingShapeMask | CopyOnWrite, t1
-        bieq t1, ContiguousShape, .store
+        andi IndexingShapeMask | CopyOnWrite | CellIsLocked, t1
+        bieq t1, ContiguousShape, .fits
         bineq t1, Int32Shape, .notInt32
-        bqaeq t2, numberTag, .store
-        jmp .unlockAndSlow
-    .notInt32:
-        bineq t1, DoubleShape, .unlockAndSlow
-        bqb t2, numberTag, .notInteger
-        ci2ds t2, ft0
-        fd2q ft0, t2
-        jmp .store
-    .notInteger:
-        btqz t2, numberTag, .unlockAndSlow
-        addq numberTag, t2
-        fq2d t2, ft0
-        bdnequn ft0, ft0, .unlockAndSlow
+        bqb t2, numberTag, .slow
 
-    .store:
+    .fits:
+        btinz t0, CellIsLockedOrShared, .shared
+        tryLockCell(t3, t1, .slow)
         loadp JSObjectWithButterfly::m_butterfly[t3], t1
-        biaeq t5, -sizeof IndexingHeader + IndexingHeader::u.lengths.vectorLength[t1], .unlockAndSlow
-        storeq t2, [t1, t5, 8]
-        bib t5, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t1], .stored
-        addi 1, t5
-        storei t5, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t1]
-    .stored:
+        biaeq t5, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t1], .beyondLength
+        storeq t6, [t1, t5, 8]
+    .unlock:
         unlockCell(t3)
-    .barrier:
-        writeBarrierOnOperands(size, get, m_base, m_value)
+    .stored:
+        btqz t2, notCellMask, .storedCell
         dispatch()
 
-    .contended:
-        push PB, PC
-        move t3, a0
-        move t5, a1
-        move t2, a2
-        cCall3(_llint_try_overwrite_element)
-        pop PC, PB
-        btpnz r0, .barrier
+    .storedCell:
+        writeBarrierAndDispatch(dispatch)
+
+    .beyondLength:
+        biaeq t5, -sizeof IndexingHeader + IndexingHeader::u.lengths.vectorLength[t1], .unlockAndSlow
+        storeq t6, [t1, t5, 8]
+        addi 1, t5
+        storei t5, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t1]
+        jmp .unlock
+
+    .notInt32:
+        bineq t1, DoubleShape, .slow
+        bqb t2, numberTag, .notInteger
+        ci2ds t2, ft0
+        fd2q ft0, t6
+        jmp .fits
+    .notInteger:
+        btqz t2, numberTag, .slow
+        addq numberTag, t6
+        fq2d t6, ft0
+        bdeq ft0, ft0, .fits
+        jmp .slow
+
+    # JSObject::tryOverwriteElement()
+    .shared:
+        loadCurrentVM(t7)
+        loadp (constexpr (VM::offsetOfSlotOfMachineCode()))[t7], t7
+        leap JSCell::m_indexingTypeAndMisc[t3], t1
+        storep t1, [t7]
+        fence
+        checkIndexingType(t3, t0, t1, .leaveSlotAndSlow)
+        dependOn(t1, t3)
+        loadp JSObjectWithButterfly::m_butterfly[t3], t1
+        biaeq t5, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t1], .leaveSlotAndSlow
+        storeq t6, [t1, t5, 8]
+        threadsStoreFence()
+        storep 0, [t7]
+        jmp .stored
+
+    .leaveSlotAndSlow:
+        storep 0, [t7]
         jmp .slow
 
     .unlockAndSlow:
@@ -433,13 +522,17 @@ macro putByValOpWithThreads(opcodeName, opcodeStruct)
         callSlowPath(_llint_slow_path_%opcodeName%)
         dispatch()
 
-    .typedArray:
-        ordinary()
+    .noElements:
+        move t3, t1
+        move t5, t3
+        putInTypedArray(size, get, dispatch, macro (scratch) end, .slow)
     end)
 end
 
-putByValOpWithThreads(put_by_val, OpPutByVal)
-putByValOpWithThreads(put_by_val_direct, OpPutByValDirect)
+putByValOpWithThreads(put_by_val, OpPutByVal, putByValNumberTypedArray)
+putByValOpWithThreads(put_by_val_direct, OpPutByValDirect, macro (size, get, dispatch, setLargeTypedArray, slow)
+    jmp slow
+end)
 
 threadsOp(op_get_from_scope, OpGetFromScope, macro (size, get, dispatch, metadata, return, ordinary)
     metadata(t5, t0)
@@ -451,13 +544,27 @@ threadsOp(op_get_from_scope, OpGetFromScope, macro (size, get, dispatch, metadat
     return(t0)
 
 .notClosureVar:
+    bia t0, GlobalLexicalVar, .notGlobal
     bieq t0, GlobalProperty, .property
+    loadq [t1], t0
+    btqz t0, .slow
+    return(t0)
+
+.notGlobal:
+    bineq t0, LazyClosureVar, .withChecks
+    loadVariable(get, m_scope, t0)
+    loadq JSLexicalEnvironment_variables[t0, t1, 8], t0
+    btqz t0, .slow
+    return(t0)
+
+.withChecks:
     bieq t0, GlobalPropertyWithVarInjectionChecks, .property
     ordinary()
 
 .property:
     loadVariable(get, m_scope, t3)
-    loadi OpGetFromScope::Metadata::m_structureID[t5], t2
+    loadi JSCell::m_structureID[t3], t2
+    bineq t2, OpGetFromScope::Metadata::m_structureID[t5], .slow
     loadPropertyOfStructure(t3, t2, t1, t0, .slow)
     return(t0)
 
@@ -470,6 +577,24 @@ threadsOp(op_put_to_scope, OpPutToScope, macro (size, get, dispatch, metadata, r
     metadata(t5, t0)
     loadi OpPutToScope::Metadata::m_getPutInfo + GetPutInfo::m_operand[t5], t0
     andi ResolveTypeMask, t0
+    bieq t0, ClosureVar, .closureVar
+    bineq t0, ResolvedClosureVar, .other
+    btpnz OpPutToScope::Metadata::m_watchpointSet[t5], .other
+.closureVar:
+    loadVariable(get, m_scope, t3)
+    get(m_value, t1)
+    loadConstantOrVariable(size, t1, t2)
+    loadp OpPutToScope::Metadata::m_operand[t5], t1
+    btqz t2, notCellMask, .cell
+    storeq t2, JSLexicalEnvironment_variables[t3, t1, 8]
+    dispatch()
+
+.cell:
+    threadsStoreFence()
+    storeq t2, JSLexicalEnvironment_variables[t3, t1, 8]
+    writeBarrierAndDispatch(dispatch)
+
+.other:
     bieq t0, GlobalProperty, .slow
     bieq t0, GlobalPropertyWithVarInjectionChecks, .slow
     threadsStoreFence()
@@ -494,8 +619,7 @@ threadsOp(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata
     loadVariable(get, m_next, t1)
     btqz t1, notCellMask, .notFastArray
     loadVariable(get, m_iterator, t0)
-    loadp CodeBlock[cfr], t2
-    loadp CodeBlock::m_vm[t2], t2
+    loadCurrentVM(t2)
     bpneq t0, VM::m_fastArraySentinel[t2], .notFastArray
     bqb t1, numberTag, .slow
     loadVariable(get, m_iterable, t0)
@@ -520,6 +644,24 @@ threadsOp(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata
 end)
 
 threadsOp(op_enumerator_get_by_val, OpEnumeratorGetByVal, macro (size, get, dispatch, metadata, return, ordinary)
+    loadVariable(get, m_mode, t0)
+    bbneq t0, constexpr JSPropertyNameEnumerator::OwnStructureMode, .slow
+    get(m_base, t1)
+    loadConstantOrVariableCell(size, t1, t3, .slow)
+    loadVariable(get, m_enumerator, t2)
+    loadi JSCell::m_structureID[t3], t5
+    bineq t5, JSPropertyNameEnumerator::m_cachedStructureIDForNamesAndOffsets[t2], .slow
+    loadVariable(get, m_index, t1)
+    zxi2q t1, t1
+    loadi JSPropertyNameEnumerator::m_cachedInlineCapacity[t2], t2
+    bib t1, t2, .haveOffset
+    subi t2, t1
+    addi firstOutOfLineOffset, t1
+.haveOffset:
+    loadPropertyOfStructure(t3, t5, t1, t0, .slow)
+    return(t0)
+
+.slow:
     callSlowPath(_slow_path_enumerator_get_by_val)
     dispatch()
 end)

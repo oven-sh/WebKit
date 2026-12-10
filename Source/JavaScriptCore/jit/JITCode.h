@@ -33,6 +33,7 @@
 #include "MacroAssemblerCodeRef.h"
 #include "RegisterAtOffsetList.h"
 #include "RegisterSet.h"
+#include "ThreadsEnabled.h"
 
 
 namespace JSC {
@@ -266,6 +267,18 @@ public:
     Intrinsic intrinsic() { return m_intrinsic; }
 
     bool isShared() const { return m_shareAttribute == ShareAttribute::Shared; }
+
+    // Shared code is never destroyed, and every call from C++ on every thread would write to its count.
+    void ref() const
+    {
+        if (!threadsEnabled() || !isShared()) [[likely]]
+            ThreadSafeRefCounted::ref();
+    }
+    void deref() const
+    {
+        if (!threadsEnabled() || !isShared()) [[likely]]
+            ThreadSafeRefCounted::deref();
+    }
 
     virtual PCToCodeOriginMap* pcToCodeOriginMap() { return nullptr; }
 

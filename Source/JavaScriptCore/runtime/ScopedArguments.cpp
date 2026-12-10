@@ -149,6 +149,7 @@ void ScopedArguments::overrideThings(JSGlobalObject* globalObject)
 
 void ScopedArguments::overrideThingsIfNecessary(JSGlobalObject* globalObject)
 {
+    CellLocker threadLocker { this };
     if (!m_overrodeThings)
         overrideThings(globalObject);
 }
@@ -166,6 +167,7 @@ void ScopedArguments::unmapArgument(JSGlobalObject* globalObject, uint32_t i)
             throwOutOfMemoryError(globalObject, scope);
             return;
         }
+        publicationFence();
         m_table.set(vm, this, maybeCloned);
         m_table->clearWatchpointSet(i);
     } else
@@ -198,6 +200,7 @@ bool ScopedArguments::isIteratorProtocolFastAndNonObservable()
 
 JSArray* ScopedArguments::fastSlice(JSGlobalObject* globalObject, ScopedArguments* arguments, uint64_t startIndex, uint64_t count)
 {
+    SharedCellLocker threadLocker { arguments };
     VM& vm = globalObject->vm();
 
     if (count >= MIN_SPARSE_ARRAY_INDEX)
@@ -218,7 +221,8 @@ JSArray* ScopedArguments::fastSlice(JSGlobalObject* globalObject, ScopedArgument
         return constructEmptyArray(globalObject, nullptr);
 
     // Determine the optimal indexing type based on the values being sliced
-    IndexingType indexingType = IsArray;
+    // Another thread can assign to a parameter between the two loops, for which it takes no lock.
+    IndexingType indexingType = threadsEnabled() ? ArrayWithContiguous : IsArray;
     for (uint32_t i = 0; i < resultLength; ++i) {
         JSValue value = arguments->getIndexQuickly(startIndex + i);
         indexingType = leastUpperBoundOfIndexingTypeAndValue(indexingType, value);

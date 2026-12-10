@@ -838,6 +838,7 @@ const signatureColumnKeys = [
   "isSpecialCase",
   "resultIsDeclaredOnly",
   "resultIsHeld",
+  "needsThreads",
   "range",
   "substringOf",
   "rangeOf",
