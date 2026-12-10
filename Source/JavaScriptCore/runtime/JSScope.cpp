@@ -57,18 +57,6 @@ void JSScope::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
 DEFINE_VISIT_CHILDREN(JSScope);
 
-class SymbolTableReadLocker : public ConcurrentJSLocker {
-public:
-    explicit SymbolTableReadLocker(const SymbolTable& table)
-        : ConcurrentJSLocker(threadsEnabled() ? nullptr : &table.m_lock)
-        , m_threadLocker(table.m_lock.forThreads())
-    {
-    }
-
-private:
-    SharedStateReadLocker m_threadLocker;
-};
-
 #if USE(BUN_JSC_ADDITIONS)
 static bool requiresPutOfSubclass(JSGlobalObject* globalObject, GetOrPut getOrPut)
 {
