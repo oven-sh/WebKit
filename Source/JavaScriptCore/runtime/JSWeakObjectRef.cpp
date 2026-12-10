@@ -57,13 +57,13 @@ ALWAYS_INLINE void JSWeakObjectRef::visitChildrenImpl(JSCell* cell, Visitor& vis
 
 DEFINE_VISIT_CHILDREN(JSWeakObjectRef);
 
-bool JSWeakObjectRef::keepTargetIfOnOtherThread(VM& vm)
+NEVER_INLINE JSCell* JSWeakObjectRef::derefWithThreads(VM& vm)
 {
     if (&vm == &owningVM())
-        return false;
+        return derefOnOwningThread(vm);
     if (m_value)
         vm.groupMember()->keptWeakRefTargets.ofJob(vm.currentWeakRefVersion()).add(m_value.get());
-    return true;
+    return m_value.get();
 }
 
 void JSWeakObjectRef::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope)

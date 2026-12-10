@@ -19,6 +19,7 @@
 #include "AOTResultRules.h"
 #include "AOTWalkKnown.h"
 #include "AOTWalkListReadsInLoops.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkStrings.h"
 #include <algorithm>
 #include <optional>
@@ -63,7 +64,7 @@ void hoistInvariants(Walker& walker, BlockID inputHead, const LoopPreview& previ
         operation.forEachOperand([&](ValueID operand, uint32_t) {
             takesOnlyWhatStandsInFront &= operand.index() < head.firstParameter().index() || hoisted.contains(operand);
         });
-        if (takesOnlyWhatStandsInFront && !readsFieldOfScopeThatTurnsStoreForLoopInvariants(operation, preview) && findsSameInEveryTurnForLoopInvariants(walker.program(), operation, preview.effects)) {
+        if (takesOnlyWhatStandsInFront && !isSharedOperation(walker, operation.id()) && !readsFieldOfScopeThatTurnsStoreForLoopInvariants(operation, preview) && findsSameInEveryTurnForLoopInvariants(walker.program(), operation, preview.effects)) {
             walker.walkStretch(inputHead, place, place + 1);
             hoisted.append(operation.id());
             continue;
@@ -1637,6 +1638,8 @@ bool Walker::isCarriedFieldOfDoubles(Reference value) const
 
 void Walker::requestCarriedField(Reference object, PropertyKeyID key, Reference before, VariableID staticField, Reference stored)
 {
+    if (accessesSharedState())
+        return;
     if (!before || !before.isValue() || m_code.isConstant(before.id()) || m_isBuildingInPlace || isUnderHandler() || hasStringsInBuilders() || !has(Mechanism::LoopInvariants) || !has(Mechanism::Folding))
         return;
     ValueID read = underlyingCellOf(m_code, before.id());

@@ -26,6 +26,7 @@
 #include "AOTWalkListReadsInLoops.h"
 #include "AOTWalkStrings.h"
 #include "AOTWalkBirths.h"
+#include "AOTWalkSharing.h"
 #include <algorithm>
 #include <bit>
 #include <optional>
@@ -2084,6 +2085,8 @@ Reference buildHoistedFieldRead(Walker& walker, const BodyValue& read, Reference
 
 static Reference readFieldArrayInPreheader(Walker& walker, PropertyKeyID key, Origin readOrigin, Reference object, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field)
 {
+    if (mayMeetThreadsAtSlot(walker, receivers.members.span(), key))
+        return { };
     if (std::optional<uint64_t> known = findKnown(walker, KnownNote::FieldArrayInPreheader, object, { }, key.index()))
         return Reference::fromBits(static_cast<uint32_t>(*known));
     if (formBehindFilledSlotForTypedAccess(walker, receivers, field, key, TypedAccess::ReadsFilledSlot, true) != TypedForm::BuiltBehindFilledSlot)
@@ -2209,7 +2212,7 @@ Reference readFilledFieldInPreheader(Walker& walker, const BodyValue& read, Refe
     std::optional<ReceiversOfTypedAccess> receivers = findReceiversOfTypedAccess(walker, walker.typeOf(object));
     if (!receivers && mayCheckSlot && read.opcode() == Opcode::PropGet)
         return readNullishHolderFieldArray(walker, read, object);
-    if (!receivers || (read.opcode() == Opcode::PrivateGet && !slotTellsWhoHasPrivateNameForTypedAccess(walker, read.layout())))
+    if (!receivers || mayMeetThreadsAtSlot(walker, receivers->members.span(), key) || (read.opcode() == Opcode::PrivateGet && !slotTellsWhoHasPrivateNameForTypedAccess(walker, read.layout())))
         return { };
     FieldOfTypedAccess field = describeFieldOfTypedAccess(walker, *receivers, key, { }, true);
     if (field.coverage != CoverageOfTypedAccess::EveryReceiver || !field.liesInOneSlot || slotHoldsMarkForTypedAccess(walker, *receivers, key))
@@ -6397,7 +6400,7 @@ bool buildGuardedStringEquality(Walker& walker, const BodyValue& equality)
         return false;
     BodyValue read = index.value(next.firstValue());
     BodyValue truth = index.value(ValueID(next.firstValue().index() + 1));
-    if (read.opcode() != Opcode::PropGet || read.isFreeName() || truth.opcode() != Opcode::ToBoolean || truth.operand(0) != read.id() || question.operand(0) != truth.id())
+    if (read.opcode() != Opcode::PropGet || read.isFreeName() || isSharedOperation(walker, read.id()) || truth.opcode() != Opcode::ToBoolean || truth.operand(0) != read.id() || question.operand(0) != truth.id())
         return false;
 
     ValueID holder = index.stripCasts(read.objectOperand());
@@ -7846,7 +7849,7 @@ static void checkWordsBehindCopyForTypedAccess(Walker& walker, Origin origin, Re
 
 static bool buildCopyBehindTestsForTypedAccess(Walker& walker, const BodyValue& copy, LayoutID layout, bool byWordsAlone = false)
 {
-    if (!walker.has(Mechanism::Guesses))
+    if (!walker.has(Mechanism::Guesses) || walker.accessesSharedState())
         return false;
     auto operation = copy.as<Opcode::CopyDataProperties>();
     TypeArena& types = walker.types();
