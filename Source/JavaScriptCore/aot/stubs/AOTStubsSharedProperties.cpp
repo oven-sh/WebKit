@@ -169,10 +169,16 @@ private:
     const GPRReg T11;
     const GPRReg T14;
     JumpList slowPath;
+    bool usesSlots { false };
 };
 
 void Access::read(RunsCode runsCode)
 {
+    if (!usesSlots) {
+        if (runsCode == RunsCode::No)
+            return returnWord(TrustedImm64(0));
+        return jit.callOperationAndReturn(namedBy == NamedBy::Number ? Entry::operationAOTGetSharedById : Entry::operationAOTGetSharedByVal, { .saves = OperationCall::Saves::CallerSavedRegisters, .secondArgumentIn = receiver, .thirdArgumentIn = name });
+    }
     RELEASE_ASSERT(jit.result() == receiver);
     const FPRReg number = jit.allocateScratch(FPRInfo::fpRegT0);
     const FPRReg numberScratch = jit.allocateScratch(FPRInfo::fpRegT1);
@@ -276,6 +282,11 @@ void Access::read(RunsCode runsCode)
 
 void Access::store(PutMode mode)
 {
+    if (!usesSlots) {
+        OperationCall call { .returns = OperationCall::Returns::Void, .saves = OperationCall::Saves::CallerSavedRegisters, .secondArgumentIn = receiver, .thirdArgumentIn = name, .fourthArgumentIn = jit.operand(namedBy == NamedBy::Number ? 1 : 2) };
+        call.constantArguments[0] = OperationCall::ConstantArgument { operationArgumentGPR(4), static_cast<uint32_t>(mode) };
+        return jit.callOperationAndReturn(namedBy == NamedBy::Number ? Entry::operationAOTPutSharedById : Entry::operationAOTPutSharedByVal, call);
+    }
     const GPRReg value = jit.operand(namedBy == NamedBy::Number ? 1 : 2);
     const GPRReg bits = jit.allocateScratch(namedBy == NamedBy::Number ? StubRegister::A2 : StubRegister::T9);
     JumpList failedWithLock;
@@ -372,6 +383,11 @@ void Access::store(PutMode mode)
 
 void Access::test(PresenceQuestion question)
 {
+    if (!usesSlots) {
+        OperationCall call { .saves = OperationCall::Saves::CallerSavedRegisters, .secondArgumentIn = receiver, .thirdArgumentIn = name };
+        call.constantArguments[0] = OperationCall::ConstantArgument { operationArgumentGPR(3), question == PresenceQuestion::In };
+        return jit.callOperationAndReturn(namedBy == NamedBy::Number ? Entry::operationAOTHasSharedById : Entry::operationAOTHasSharedByVal, call);
+    }
     JumpList isPresent;
     JumpList isAbsent;
     if (namedBy == NamedBy::Key)
@@ -456,14 +472,14 @@ StubSignature signatureOfHasSharedByVal(StubKey key) { return signatureOfGetShar
 StubSignature signatureOfPutSharedById(StubKey) { return SharedProperties::signatureFor(SharedProperties::NamedBy::Number, 2, false); }
 StubSignature signatureOfPutSharedByVal(StubKey) { return SharedProperties::signatureFor(SharedProperties::NamedBy::Key, 3, false); }
 
-void generateGetSharedById(StubAssembler& jit) { SharedProperties::Access(jit, SharedProperties::NamedBy::Number).read(SharedProperties::RunsCode::Yes); }
-void generateGetSharedByVal(StubAssembler& jit) { SharedProperties::Access(jit, SharedProperties::NamedBy::Key).read(SharedProperties::RunsCode::Yes); }
-void generateFindSharedById(StubAssembler& jit) { SharedProperties::Access(jit, SharedProperties::NamedBy::Number).read(SharedProperties::RunsCode::No); }
-void generateFindSharedByVal(StubAssembler& jit) { SharedProperties::Access(jit, SharedProperties::NamedBy::Key).read(SharedProperties::RunsCode::No); }
-void generateHasSharedById(StubAssembler& jit) { SharedProperties::Access(jit, SharedProperties::NamedBy::Number).test(static_cast<PresenceQuestion>(jit.key().form())); }
-void generateHasSharedByVal(StubAssembler& jit) { SharedProperties::Access(jit, SharedProperties::NamedBy::Key).test(static_cast<PresenceQuestion>(jit.key().form())); }
-void generatePutSharedById(StubAssembler& jit) { SharedProperties::Access(jit, SharedProperties::NamedBy::Number).store(static_cast<PutMode>(jit.key().form())); }
-void generatePutSharedByVal(StubAssembler& jit) { SharedProperties::Access(jit, SharedProperties::NamedBy::Key).store(static_cast<PutMode>(jit.key().form())); }
+void generateGetSharedById(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Number).read(SharedProperties::RunsCode::Yes); }
+void generateGetSharedByVal(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Key).read(SharedProperties::RunsCode::Yes); }
+void generateFindSharedById(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Number).read(SharedProperties::RunsCode::No); }
+void generateFindSharedByVal(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Key).read(SharedProperties::RunsCode::No); }
+void generateHasSharedById(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Number).test(static_cast<PresenceQuestion>(jit.key().form())); }
+void generateHasSharedByVal(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Key).test(static_cast<PresenceQuestion>(jit.key().form())); }
+void generatePutSharedById(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Number).store(static_cast<PutMode>(jit.key().form())); }
+void generatePutSharedByVal(StubAssembler& jit) { if (!jit.options().usesThreads) return jit.breakpoint(); SharedProperties::Access(jit, SharedProperties::NamedBy::Key).store(static_cast<PutMode>(jit.key().form())); }
 
 StubSignature signatureOfCallForSharedObject(StubKey key)
 {
@@ -476,6 +492,8 @@ StubSignature signatureOfCallForSharedObject(StubKey key)
 
 void generateCallForSharedObject(StubAssembler& jit)
 {
+    if (!jit.options().usesThreads)
+        return jit.breakpoint();
     const SharedProperties::CalledOperation operation = SharedProperties::operationCalledBy(jit.key());
     if (jit.key() == callForSharedObject(OperationOnSharedObject::CopyAllDataProperties)) {
         for (StubRegister exclusion : { StubRegister::A3, StubRegister::A4, StubRegister::A5 })

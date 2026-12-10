@@ -724,6 +724,10 @@ StubSignature signatureOfTryPutSharedSlotOrAdd(StubKey key)
 
 void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
 {
+    if (jit.key().family() == StubFamily::TryPutSharedSlotOrAdd) {
+        jit.move(TrustedImm32(0), jit.result());
+        return jit.returnToCaller();
+    }
     constexpr GPRReg stackPointer = CCallHelpers::stackPointerRegister;
     const SlotRepresentation representation = representationStoredBy(jit.key());
     const unsigned width = widthOf(representation);
