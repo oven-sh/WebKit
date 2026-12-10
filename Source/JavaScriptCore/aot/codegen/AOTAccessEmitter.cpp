@@ -2325,6 +2325,10 @@ static std::optional<AOT::ExpectedElements> stubFormOfExpectedElements(ExpectedE
         return AOT::ExpectedElements::Uint8Array;
     case ExpectedElements::Float64Array:
         return AOT::ExpectedElements::Float64Array;
+    case ExpectedElements::Uint16Array:
+        return AOT::ExpectedElements::Uint16Array;
+    case ExpectedElements::Float32Array:
+        return AOT::ExpectedElements::Float32Array;
     case ExpectedElements::Characters:
         return AOT::ExpectedElements::Characters;
     }

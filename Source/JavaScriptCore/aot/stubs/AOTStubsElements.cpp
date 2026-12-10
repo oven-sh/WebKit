@@ -1264,13 +1264,7 @@ void generatePutByVal(StubAssembler& jit)
     });
 
     isNotContiguous.link(&jit);
-    Jump isNotInt32Shape = jit.branch32(CCallHelpers::NotEqual, shape, TrustedImm32(Int32Shape));
-    slow.append(jit.branch64(CCallHelpers::Below, value, numberTag));
-    jit.jump().linkTo(storesValue, &jit);
-
-    isNotInt32Shape.link(&jit);
-    Jump isDoubleShape = jit.branch32(CCallHelpers::Equal, shape, TrustedImm32(DoubleShape));
-    slow.append(jit.branchTest32(CCallHelpers::NonZero, shape));
+    Jump hasIndexedStorage = jit.branchTest32(CCallHelpers::NonZero, shape);
     JumpList isNoTypedArray;
     storeTypedArrayElementAndReturn(jit, registers, value, doubleBits, slow, isNoTypedArray);
 
@@ -1280,7 +1274,13 @@ void generatePutByVal(StubAssembler& jit)
     jit.linkToStub(jit.branch32(CCallHelpers::Equal, registers.type, TrustedImm32(CompiledObjectType)), storeInCompiledObject);
     slow.append(jit.jump());
 
-    isDoubleShape.link(&jit);
+    hasIndexedStorage.link(&jit);
+    Jump isNotInt32Shape = jit.branch32(CCallHelpers::NotEqual, shape, TrustedImm32(Int32Shape));
+    slow.append(jit.branch64(CCallHelpers::Below, value, numberTag));
+    jit.jump().linkTo(storesValue, &jit);
+
+    isNotInt32Shape.link(&jit);
+    slow.append(jit.branch32(CCallHelpers::NotEqual, shape, TrustedImm32(DoubleShape)));
     storeDoubleElementAndReturn(jit, registers, value, valueArgument, doubleBits, slow);
 
     slow.link(&jit);
@@ -1322,6 +1322,10 @@ static JSType typeOfExpectedView(ExpectedElements expected)
         return Uint8ArrayType;
     case ExpectedElements::Float64Array:
         return Float64ArrayType;
+    case ExpectedElements::Uint16Array:
+        return Uint16ArrayType;
+    case ExpectedElements::Float32Array:
+        return Float32ArrayType;
     case ExpectedElements::Characters:
         break;
     }
@@ -1351,6 +1355,14 @@ static void accessExpectedElementAndReturn(StubAssembler& jit, const ElementRegi
             jit.loadDouble(BaseIndex(storage, index, CCallHelpers::TimesEight), number);
             returnBoxedDouble(jit, registers, PureDouble::purify(jit, number, number), numberScratch);
             return;
+        case ExpectedElements::Uint16Array:
+            jit.load16(BaseIndex(storage, index, CCallHelpers::TimesTwo), jit.result());
+            break;
+        case ExpectedElements::Float32Array:
+            jit.loadFloat(BaseIndex(storage, index, CCallHelpers::TimesFour), number);
+            jit.convertFloatToDouble(number, number);
+            returnBoxedDouble(jit, registers, PureDouble::purify(jit, number, number), numberScratch);
+            return;
         case ExpectedElements::Characters:
             RELEASE_ASSERT_NOT_REACHED();
         }
@@ -1362,15 +1374,23 @@ static void accessExpectedElementAndReturn(StubAssembler& jit, const ElementRegi
         jit.returnToCaller();
         return;
     }
-    if (expected == ExpectedElements::Float64Array) {
+    if (expected == ExpectedElements::Float64Array || expected == ExpectedElements::Float32Array) {
+        auto storeNumber = [&] {
+            if (expected == ExpectedElements::Float64Array) {
+                jit.storeDouble(number, BaseIndex(storage, index, CCallHelpers::TimesEight));
+                return;
+            }
+            jit.convertDoubleToFloat(number, number);
+            jit.storeFloat(number, BaseIndex(storage, index, CCallHelpers::TimesFour));
+        };
         Jump isInt32 = jit.branch64(CCallHelpers::AboveOrEqual, *value, numberTag);
         miss.append(jit.branchTest64(CCallHelpers::Zero, *value, numberTag));
         unboxDouble(jit, *value, registers.type, number);
-        jit.storeDouble(number, BaseIndex(storage, index, CCallHelpers::TimesEight));
+        storeNumber();
         jit.returnToCaller();
         isInt32.link(&jit);
         jit.convertInt32ToDouble(*value, number);
-        jit.storeDouble(number, BaseIndex(storage, index, CCallHelpers::TimesEight));
+        storeNumber();
         jit.returnToCaller();
         return;
     }
@@ -1382,7 +1402,11 @@ static void accessExpectedElementAndReturn(StubAssembler& jit, const ElementRegi
     case ExpectedElements::Uint8Array:
         jit.store8(*value, BaseIndex(storage, index, CCallHelpers::TimesOne));
         break;
+    case ExpectedElements::Uint16Array:
+        jit.store16(*value, BaseIndex(storage, index, CCallHelpers::TimesTwo));
+        break;
     case ExpectedElements::Float64Array:
+    case ExpectedElements::Float32Array:
     case ExpectedElements::Characters:
         RELEASE_ASSERT_NOT_REACHED();
     }

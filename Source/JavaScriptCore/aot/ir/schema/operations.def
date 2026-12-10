@@ -5,7 +5,7 @@ enum ArrayLiteralStorage { | engine Fresh Profiled ByElements }
 enum TailCallRequirement { | engine Required Allowed }
 enum CodeRole { | engine Body GenericCallEntry GenericConstructEntry AllocatingConstructEntry CoroutineBody ModuleStart SlowBody ParameterGuard TableEntry TableLookup }
 enum DataEncoding { | engine Unselected ReadOnlyTree CopyOnWriteArray TreeWithOwnStorage SharedObject }
-enum ExpectedElements { | engine Anything Int32Array Uint8Array Float64Array Characters }
+enum ExpectedElements { | engine Anything Int32Array Uint8Array Float64Array Uint16Array Float32Array Characters }
 enum OperatorForm (state: StateOfKnowledge) {
     | engine Unselected(Always) Generic(Generic) Integers(Integers) CheckedIntegers(CheckedIntegers) Numbers(Numbers) NumberAndValue(NumberAndValue)
     Bits(Bits) Booleans(Booleans) BigInts(BigInts) Strings(Strings) StringAndValue(StringAndValue) Int32AndValue(Int32AndValue)

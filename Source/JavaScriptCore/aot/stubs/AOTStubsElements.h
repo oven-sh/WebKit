@@ -24,8 +24,8 @@ constexpr bool isKnownIndex(int64_t index) { return index >= 0 && index <= stati
 constexpr StubKey getByValAtKnownIndex(unsigned index) { return StubKey(StubFamily::GetByValAtKnownIndex).withCount(index); }
 constexpr StubKey putByValAtKnownIndex(unsigned index, ECMAMode mode) { return StubKey(StubFamily::PutByValAtKnownIndex).withForm(static_cast<uint8_t>(mode.isStrict() ? ElementStoreMode::Strict : ElementStoreMode::Sloppy)).withCount(index); }
 
-enum class ExpectedElements : uint8_t { Int32Array, Uint8Array, Float64Array, Characters };
-inline constexpr uint8_t numberOfExpectedElements = 3;
+enum class ExpectedElements : uint8_t { Int32Array, Uint8Array, Float64Array, Uint16Array, Float32Array, Characters };
+inline constexpr uint8_t numberOfExpectedElements = 5;
 
 constexpr StubKey getByValExpecting(bool indexIsInteger, ExpectedElements expected) { return StubKey(indexIsInteger ? StubFamily::GetByValAtIndexExpecting : StubFamily::GetByValExpecting).withForm(static_cast<uint8_t>(expected)); }
 constexpr StubKey putByValExpecting(bool indexIsInteger, ECMAMode mode, ExpectedElements expected)
