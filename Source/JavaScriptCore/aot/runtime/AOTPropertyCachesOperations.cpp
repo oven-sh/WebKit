@@ -1256,6 +1256,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTHasDefaultHasInstance, size_t, (En
     while (true) {
         if (current->type() == ProxyObjectType)
             return false;
+        SharedCellLocker locker { cellToLock(current) };
         Structure* structure = current->structure();
         unsigned attributes = 0;
         PropertyOffset offset = structure->getConcurrently(name, attributes);

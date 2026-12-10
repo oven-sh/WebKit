@@ -58,6 +58,18 @@ static void readConstructorOffGlobalNameAndGoOn(StubAssembler& jit, GlobalBindin
     jit.jumpToStub(instanceOf(InstanceOfOperand::Constructor));
 }
 
+// Another thread may have deleted the property since the structure was tested. Whatever else is found in its place is only compared, or refused.
+static void loadPropertyOfConstructor(StubAssembler& jit, GPRReg result, NOESCAPE const Invocable<void()> auto& load)
+{
+    if (!jit.options().sharesObjects)
+        return load();
+    jit.loadFence();
+    load();
+    Jump isPresent = jit.branchTest64(CCallHelpers::NonZero, result);
+    jit.move(TrustedImm64(JSValue::ValueUndefined), result);
+    isPresent.link(&jit);
+}
+
 void generateInstanceOf(StubAssembler& jit)
 {
     const auto operand = static_cast<InstanceOfOperand>(jit.key().form());
@@ -221,7 +233,7 @@ void generateInstanceOf(StubAssembler& jit)
         jit.load32(Address(constructor, JSCell::structureIDOffset()), probe.structureID);
         findHashedSlot(jit, SlotAccess::Read, probe, miss);
         read.isNotValue = branchIfSlotKindDiffers(jit, { SlotForm::Slot, probe.header, probe.payload }, Slot::Kind::Value, probe.uid);
-        loadValueBySlot(jit, valueSlot, constructor, probe.structureID, probe.entry, result);
+        loadPropertyOfConstructor(jit, result, [&] { loadValueBySlot(jit, valueSlot, constructor, probe.structureID, probe.entry, result); });
         if (remembersOwnSlot) {
             Jump isInherited = valueSlot.branchUnlessFlag(jit, Slot::isOwn);
             jit.or64(TrustedImm32(PlaceOfOrdinaryConstructor::walksChainFirst), probe.header);
@@ -245,8 +257,10 @@ void generateInstanceOf(StubAssembler& jit)
         miss.append(branchIfSlotKindDiffers(jit, { SlotForm::Slot, probe.header, probe.payload }, Slot::Kind::FarValue, probe.uid));
         CachedSlot(SlotForm::Slot, Slot::Kind::FarValue, probe.header, probe.payload).loadFirstPayloadWord(jit, wordIndex);
         jit.signExtend32ToPtr(wordIndex, wordIndex);
-        jit.loadPtr(Address(constructor, JSObject::butterflyOffset()), storage);
-        jit.load64(BaseIndex(storage, wordIndex, CCallHelpers::TimesEight), read.result);
+        loadPropertyOfConstructor(jit, read.result, [&] {
+            jit.loadPtr(Address(constructor, JSObject::butterflyOffset()), storage);
+            jit.load64(BaseIndex(storage, wordIndex, CCallHelpers::TimesEight), read.result);
+        });
         jit.jump().linkTo(read.isDone, &jit);
     };
 
@@ -277,7 +291,7 @@ void generateInstanceOf(StubAssembler& jit)
             jit.urshift32(TrustedImm32(32 - PrototypeChainFilter::numberOfBitsLog2), bit);
         };
         notInstance.append(jit.branchIfNotCell(value));
-        loadOwnValueBySlot(jit, valueSlot, constructor, constructor, probe.header, prototype);
+        loadPropertyOfConstructor(jit, prototype, [&] { loadOwnValueBySlot(jit, valueSlot, constructor, constructor, probe.header, prototype); });
         Jump prototypeIsNoCell = jit.branchIfNotCell(prototype);
         Jump prototypeIsNoObject = jit.branchIfNotObject(prototype);
         loadPlaceOfFilter();
@@ -366,7 +380,7 @@ void generateInstanceOf(StubAssembler& jit)
     Jump isNotRemembered = jit.branch32(CCallHelpers::NotEqual, difference, TrustedImm32(-PlaceOfOrdinaryConstructor::walksChainFirst));
     Label walksChainFirst = jit.label();
     notInstance.append(jit.branchIfNotCell(value));
-    loadOwnValueBySlot(jit, valueSlot, constructor, probe.structureID, probe.header, prototype);
+    loadPropertyOfConstructor(jit, prototype, [&] { loadOwnValueBySlot(jit, valueSlot, constructor, probe.structureID, probe.header, prototype); });
     Label hasReadPrototype = jit.label();
     slowCases.append(jit.branchIfNotCell(prototype));
     slowCases.append(jit.branchIfNotObject(prototype));
