@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBurstEmitter.h"
 #include "AOTCellFormat.h"
 #include "AOTIRProgram.h"
 #include "AOTInstance.h"
@@ -267,10 +268,13 @@ bool BarrierEmitter::maySubscribe(const ValueContext& value) const
     static constexpr OpcodeSet showNothingNew {
         Opcode::ShapeTest, Opcode::HasNoExtraProperties, Opcode::HasNoFieldOutsideSlot, Opcode::IsNotFrozen, Opcode::HasLayoutPrototype, Opcode::IsPristine, Opcode::PassesStoresAbove,
         Opcode::IsPlainInstanceOf, Opcode::CallDirect, Opcode::CallTable, Opcode::IsElementInStorage, Opcode::HasArrayElement,
+        Opcode::BurstGoesOn, Opcode::HoldListForBurst, Opcode::HasArrayStorage,
     };
     const Opcode opcode = value.opcode();
     const bool readsBinding = opcode == Opcode::GetModuleVariable || opcode == Opcode::GetEnvironmentField;
     if ((!value.isShared() && !readsBinding) || resultRuleOf(opcode) == ResultRule::None || showNothingNew.contains(opcode))
+        return false;
+    if ((opcode == Opcode::IsElementPresent || opcode == Opcode::GetArrayElement) && BurstEmitter::partOf(m_code, value.id()) && isNumericStorage(value->arrayStorage()))
         return false;
     // Where Link knows the one function that a place can hold, a test that it is filled is all that is left of the read.
     if (value.isBranchCondition() || branchesOf(opcode) != Branches::No)
