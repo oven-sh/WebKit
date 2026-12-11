@@ -445,6 +445,15 @@ Three things are not followed, and are not safe beside other threads:
 
 A new built-in needs nothing here if its row is right. One that runs a callback on another thread than its caller's has to say that it keeps the callback.
 
+### Where it could be more precise
+
+- Unknown code is all or nothing. One call of a `node:` function, `process.nextTick`, `fetch` or `setTimeout` (for its warnings) on a thread, or one use of an unknown value there, makes the whole library and all that has escaped `Shared`, on the main thread too. Rows for the common functions of `node:fs` and `node:path`, or an Unknown object for each library module, would confine that.
+- `process.argv`, `process.env`, namespace objects, iterator helpers, `structuredClone`, and host methods that answer with their receiver all give the Unknown object. Of Link's proven types only those of variables are used to tell that it is a primitive, not those of parameters, fields and results.
+- In a program that may listen for uncaught errors, any async function on a thread counts as running the listeners, even if its promise is awaited at once.
+- An operation has one answer for all activations of its function. The walk could ask for the one that it is inlining.
+- No join is taken to end a thread, so the serial phases of a fork-join program are `Shared` after the first.
+- A key that may be any string finds `constructor` and `__proto__`, and through them most built-ins. That is what exhausts the budget in small programs. The elements of a pair are not told apart.
+
 ## Without threads
 
 Ahead-of-time compiled code has no test of the option. The compiler and the stub generators ask `usesThreads`, and for a
