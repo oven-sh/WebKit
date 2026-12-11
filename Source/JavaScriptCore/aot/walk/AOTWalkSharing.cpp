@@ -1667,8 +1667,12 @@ std::optional<bool> SharedAccesses::tryVersionLoopAsBurst(Walker& walker, BlockI
     };
     auto previewOfBurst = makeUniqueWithoutFastMallocCheck<LoopPreview>(preview);
     previewOfBurst->effects = withoutInterference(preview.effects);
+    Vector<ValueID, 2> unpublishedLists = listsThatBurstKeepsUnpublished(walker, inputHead);
+    // Only the generic copy grows them.
+    if (!unpublishedLists.isEmpty())
+        loop.stored.remove(AbstractHeapSet { AbstractHeap::ArrayStorage, AbstractHeap::ArrayCapacity });
     SetForScope quietEffects(walker.m_effectsOutsideArmsOfRow, withoutInterference(walker.m_effectsOutsideArmsOfRow));
-    SharingLedger::OpenBurst burst { copy, walker.m_frames.size() - 1, inputHead, &preview, loop.touched, hoistable, listsThatBurstKeepsUnpublished(walker, inputHead) };
+    SharingLedger::OpenBurst burst { copy, walker.m_frames.size() - 1, inputHead, &preview, loop.touched, hoistable, WTF::move(unpublishedLists) };
     SetForScope isOpen(ledger.burst, &burst);
     forgetInFrontOfBurst(walker, loop.touched);
     return walker.tryVersionLoop(inputHead, *previewOfBurst, entering);
