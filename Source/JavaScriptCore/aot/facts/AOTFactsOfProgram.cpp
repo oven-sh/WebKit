@@ -459,12 +459,14 @@ class NamesOfNumbersInProgramFacts {
 public:
     explicit NamesOfNumbersInProgramFacts(size_t numberOfKeys)
         : m_storedWhatIsNoInt32(numberOfKeys)
+        , m_storedNoBoolean(numberOfKeys)
     {
     }
 
     void merge(NamesOfNumbersInProgramFacts& other)
     {
         m_storedWhatIsNoInt32.merge(other.m_storedWhatIsNoInt32);
+        m_storedNoBoolean.merge(other.m_storedNoBoolean);
         m_fieldsReadAsIntegers.merge(other.m_fieldsReadAsIntegers);
         m_namesReadAsIntegers.merge(other.m_namesReadAsIntegers);
         m_fieldsReadForArithmetic.merge(other.m_fieldsReadForArithmetic);
@@ -510,6 +512,7 @@ public:
     void noteUsedInProductOutsideLoops(FieldUsedOutsideLoopsInProgramFacts use) { m_fieldsUsedOutsideLoops.append(use); }
     void noteIterationCallback(FunctionID callback) { m_iterationCallbacks.append(callback); }
     void noteStoredWhatIsNoInt32(PropertyKeyID key) { m_storedWhatIsNoInt32.set(key.index()); }
+    void noteStoredNoBoolean(PropertyKeyID key) { m_storedNoBoolean.set(key.index()); }
     void noteStoredVariable(VariableStoredInFieldInProgramFacts store) { m_variablesStoredInFields.append(store); }
     void noteStepped(LayoutID declarer, PropertyKeyID key) { m_fieldsStepped.add(declarer, key); }
     void noteCopied(FieldCopiedInProgramFacts copy) { m_fieldsCopied.append(copy); }
@@ -565,7 +568,7 @@ public:
     {
         FieldsOfNumbers fields;
         m_fieldsStoredBooleans.forEachWord([&](uint64_t field) {
-            if (!m_fieldsStoredNonBooleans.containsWord(field))
+            if (!m_fieldsStoredNonBooleans.containsWord(field) && !m_storedNoBoolean.get(static_cast<uint32_t>(field)))
                 fields.addWord(field);
         });
         return fields;
@@ -600,6 +603,7 @@ public:
 
 private:
     BitVector m_storedWhatIsNoInt32;
+    BitVector m_storedNoBoolean;
     FieldsOfNumbers m_fieldsReadAsIntegers;
     NamesOfModules m_namesReadAsIntegers;
     FieldsOfNumbers m_fieldsReadForArithmetic;
@@ -2211,7 +2215,11 @@ void BodyLookOfProgramFacts::notePositionStoredUnder(ValueID receiver, PropertyK
         return;
     static constexpr OpcodeSet booleans = allRelations | allEqualities | OpcodeSet { Opcode::Boolean, Opcode::LogicalNot, Opcode::ToBoolean, Opcode::InstanceOf, Opcode::PropHas, Opcode::ElemHas };
     bool isBoolean = !m_index.isParameter(value) && booleans.contains(m_index.opcodeOf(value));
-    noteStoreInAllLayouts(receiver, key, isBoolean ? NamesOfNumbersInProgramFacts::StoresBoolean : NamesOfNumbersInProgramFacts::StoresNonBoolean);
+    static constexpr OpcodeSet noBooleans { Opcode::Integer, Opcode::Double, Opcode::BigInt, Opcode::String, Opcode::Data, Opcode::NewClosure, Opcode::NewObject, Opcode::FinishObject, Opcode::NewArray, Opcode::NewClass, Opcode::FinishClass, Opcode::NewRegExp, Opcode::Strcat, Opcode::ToString, Opcode::TypeOf,
+        Opcode::ToNumber, Opcode::ToNumeric, Opcode::Negate, Opcode::Increment, Opcode::Decrement, Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Mod, Opcode::Pow, Opcode::BitAnd, Opcode::BitOr, Opcode::BitXor, Opcode::BitNot, Opcode::LShift, Opcode::RShift, Opcode::URShift };
+    bool isStoredInKnownLayout = noteStoreInAllLayouts(receiver, key, isBoolean ? NamesOfNumbersInProgramFacts::StoresBoolean : NamesOfNumbersInProgramFacts::StoresNonBoolean);
+    if (!isStoredInKnownLayout && !m_index.isParameter(value) && noBooleans.contains(m_index.opcodeOf(value)))
+        m_namesOfNumbers.noteStoredNoBoolean(key);
     if (mayBeNullishConstant(value)) {
         noteStoreInAllLayouts(receiver, key, NamesOfNumbersInProgramFacts::StoresNullish);
         return;
