@@ -16,8 +16,8 @@ class Exception;
 class InternalFieldTuple;
 class ThrowScope;
 
-enum class ThreadClass : uint8_t { Thread, Lock, Condition, ThreadLocal, ConcurrentAccessError };
-static constexpr unsigned numberOfThreadClasses = 5;
+enum class ThreadClass : uint8_t { Thread, Lock, Condition, ThreadLocal, ConcurrentAccessError, LockWaiters };
+static constexpr unsigned numberOfThreadClasses = 6;
 
 // The members of JSGlobalObject that a thread started by `new Thread` has its own of.
 struct ThreadRealmState {

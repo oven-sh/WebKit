@@ -9,6 +9,7 @@
 #include "AsyncContextSwapScope.h"
 #include "FunctionPrototype.h"
 #include "GlobalObjectMethodTable.h"
+#include "JSBoundFunction.h"
 #include "JSCInlines.h"
 #include "JSCellButterfly.h"
 #include "JSFinalizationRegistry.h"
@@ -340,6 +341,15 @@ static void givePromiseToJoiner(JSPromise* promise)
     }
 }
 
+MovableCallScope::MovableCallScope(VM& vm, JSValue function, size_t numberOfArguments)
+    : m_count(vm.groupMember()->numberOfMovableCalls)
+{
+    // The heap has the address of a long list in the frame of Interpreter::executeBoundCall().
+    auto* bound = dynamicDowncast<JSBoundFunction>(function);
+    m_isMovable = !bound || bound->boundArgsLength() + numberOfArguments <= MarkedArgumentBuffer::inlineCapacity;
+    m_count += m_isMovable;
+}
+
 void JSThread::callFunction(VM& vm)
 {
     JSGlobalObject* globalObject = realm();
@@ -359,7 +369,7 @@ void JSThread::callFunction(VM& vm)
     JSValue value;
     {
         VMEntryScope entryScope { vm, globalObject };
-        MovableCallScope movable { vm };
+        MovableCallScope movable { vm, function, arguments.size() };
         value = call(globalObject, function, JSC::getCallData(function), jsUndefined(), arguments);
     }
     if (scope.exception())

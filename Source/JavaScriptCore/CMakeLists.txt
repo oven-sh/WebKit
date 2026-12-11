@@ -1873,6 +1873,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/ThreadParker.h
     runtime/ThreadScheduler.h
     runtime/ThreadSynchronization.h
+    runtime/ThreadSynchronizationState.h
     runtime/ThreadsEnabled.h
     runtime/ThrowScope.h
     runtime/ToNativeFromValue.h

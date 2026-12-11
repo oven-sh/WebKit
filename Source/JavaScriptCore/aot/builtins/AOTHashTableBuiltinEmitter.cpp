@@ -117,7 +117,17 @@ Integer HashTableBuiltinEmitter::sizeOf(CellPointer table, HashTableOwner owner)
 {
     CellPointer storage = loadField<CellPointer>(table, owner == HashTableOwner::Map ? m_heaps.JSMap_storage : m_heaps.JSSet_storage);
     return either<Integer>(Condition(m_out.notNull(storage.value())), [&] {
-        return zeroExtended(Word32(m_out.load32(m_out.address(m_heaps.entire(AbstractHeap::CollectionStorage), storage.value(), CompactTable::offsetOfAliveCount()))));
+        auto field = [&](ptrdiff_t offset) { return m_out.address(m_heaps.entire(AbstractHeap::CollectionStorage), storage.value(), offset); };
+        Integer size = zeroExtended(Word32(m_out.load32(field(CompactTable::offsetOfAliveCount()))));
+        if (!m_program.usesThreads)
+            return size;
+        LBasicBlock isStriped = newBlock();
+        Join<Integer> join(m_out);
+        branchUnless(isZero(Word32(m_out.load8ZeroExt32(field(CompactTable::offsetOfStatus())))), isStriped);
+        join.add(size);
+        m_out.appendTo(isStriped);
+        join.add(callWithoutSite<Integer>(RuntimeOperation::SizeOfSharedCollection, { storage }, { .isOnRarePath = true }));
+        return join.finish();
     }, [&] {
         return integer(0);
     });

@@ -193,7 +193,7 @@ JSC_DEFINE_HOST_FUNCTION(mapProtoFuncGetOrInsert, (JSGlobalObject* globalObject,
 
     JSValue key = callFrame->argument(0);
 
-    RELEASE_AND_RETURN(scope, JSValue::encode(map->getOrInsert(globalObject, key, [&] {
+    RELEASE_AND_RETURN(scope, JSValue::encode(map->getOrInsert<false>(globalObject, key, [&] {
         return callFrame->argument(1);
     })));
 }

@@ -47,6 +47,8 @@ public:
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static void lock(Word&, Kind);
     JS_EXPORT_PRIVATE static bool tryLock(Word&, Kind);
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static void lockShared(Word&, const JSCell*);
+    // The others leave no Map or Set striped (AOTStripedTable.h). This one does.
+    static void lockTableAsItIs(const JSCell*, Kind);
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static void unlock(Word&);
 
     JS_EXPORT_PRIVATE static bool holdsAny();
