@@ -3745,6 +3745,10 @@ bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned i
 
     SparseArrayValueMap* map = this->butterfly()->arrayStorage()->m_sparseMap.get();
     RELEASE_ASSERT(map);
+
+    // JSArray::defineOwnProperty() has checked this, but other threads get at a prototype before they are stopped for a bad time.
+    if (threadsEnabled() && map->lengthIsReadOnly() && index >= this->butterfly()->arrayStorage()->length()) [[unlikely]]
+        return typeError(globalObject, scope, throwException, "Attempting to define numeric property on array with non-writable length property."_s);
     
     // 1. Let current be the result of calling the [[GetOwnProperty]] internal method of O with property name P.
     SparseArrayValueMap::AddResult result = map->add(this, index);
