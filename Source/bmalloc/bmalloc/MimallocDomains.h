@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 #if BUSE(HARDENED_MALLOC)
 // The consumer's allocator has these if it is built to keep domains apart, and otherwise this does not link. The vendored mimalloc does not have them,
@@ -68,16 +69,46 @@ public:
     static constexpr int domainOfPrimitiveCells = 3; // The cells that hold the bytes of small typed arrays.
 
     // For who cannot go on without the block. All of them end in the same way, here.
-    BINLINE static void* malloc(MimallocHeap which, size_t size) { return crashIfNull(tryMalloc(which, size)); }
-    BINLINE static void* zeroedMalloc(MimallocHeap which, size_t size) { return crashIfNull(tryZeroedMalloc(which, size)); }
-    BINLINE static void* memalign(MimallocHeap which, size_t alignment, size_t size) { return crashIfNull(tryMemalign(which, alignment, size)); }
-    BINLINE static void* zeroedMemalign(MimallocHeap which, size_t alignment, size_t size) { return crashIfNull(tryZeroedMemalign(which, alignment, size)); }
-    BINLINE static void* realloc(MimallocHeap which, void* block, size_t size) { return crashIfNull(tryRealloc(which, block, size)); }
+    BINLINE static void* malloc(MimallocHeap which, size_t size) { return crashIfNull(allocateIfNull(tryMalloc(which, size), size)); }
+    BINLINE static void* zeroedMalloc(MimallocHeap which, size_t size) { return crashIfNull(allocateZeroedIfNull(tryZeroedMalloc(which, size), size)); }
+    BINLINE static void* memalign(MimallocHeap which, size_t alignment, size_t size) { return crashIfNull(allocateIfNull(tryMemalign(which, alignment, size), size, alignment)); }
+    BINLINE static void* zeroedMemalign(MimallocHeap which, size_t alignment, size_t size) { return crashIfNull(allocateZeroedIfNull(tryZeroedMemalign(which, alignment, size), size, alignment)); }
+    BINLINE static void* realloc(MimallocHeap which, void* block, size_t size) { return crashIfNull(reallocateIfNull(tryRealloc(which, block, size), block, size)); }
     BINLINE static void* crashIfNull(void* block)
     {
         RELEASE_BASSERT(block);
         return block;
     }
+
+#if BOS(WINDOWS)
+    // Windows may refuse memory for a while, as when it grows the page file. mi_new_aligned() waits for it, and crashes when that is in vain.
+    BINLINE static void* allocateIfNull(void* block, size_t size, size_t alignment = 1)
+    {
+        return block ? block : mi_new_aligned(size, alignment);
+    }
+
+    BINLINE static void* allocateZeroedIfNull(void* block, size_t size, size_t alignment = 1)
+    {
+        return block ? block : memset(mi_new_aligned(size, alignment), 0, size);
+    }
+
+    BINLINE static void* reallocateIfNull(void* block, void* oldBlock, size_t size)
+    {
+        if (block) [[likely]]
+            return block;
+        block = mi_new_aligned(size, 1);
+        if (oldBlock) {
+            size_t oldSize = mi_usable_size(oldBlock);
+            memcpy(block, oldBlock, oldSize < size ? oldSize : size);
+            mi_free(oldBlock);
+        }
+        return block;
+    }
+#else
+    BINLINE static void* allocateIfNull(void* block, size_t, size_t = 1) { return block; }
+    BINLINE static void* allocateZeroedIfNull(void* block, size_t, size_t = 1) { return block; }
+    BINLINE static void* reallocateIfNull(void* block, void*, size_t) { return block; }
+#endif
 
 #if !BUSE(HARDENED_MALLOC)
 
