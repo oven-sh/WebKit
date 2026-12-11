@@ -2297,6 +2297,8 @@ static void emitCallMethodAtSite(StubAssembler& jit, unsigned lentArguments, Nam
     if (!jit.options().useWideReferences) {
         isNoClosureCell.append(jit.branch8(CCallHelpers::NotEqual, Address(calleeGPR, GetterSetter::offsetOfReturnedCapture() + ReturnedCaptureData::formShift / 8), TrustedImm32(ReturnedCaptureData::isClosureCell)));
         jit.load64(Address(calleeGPR, GetterSetter::offsetOfReturnedCapture()), key);
+        if (jit.options().usesThreads)
+            isNoClosureCell.append(jit.branchTest64(CCallHelpers::Signed, key));
         jit.lshift64(TrustedImm32(64 - ReturnedCaptureData::formShift), key);
         jit.urshift64(TrustedImm32(64 - ReturnedCaptureData::formShift), key);
         jit.load32(Address(key), key);

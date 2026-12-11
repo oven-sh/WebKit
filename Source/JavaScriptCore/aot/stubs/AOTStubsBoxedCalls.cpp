@@ -94,6 +94,9 @@ void emitBoxedCallDispatch(StubAssembler& jit, const CallRegisters& registers, u
     Label isLookedUp = jit.label();
     hasNoBoxedCall.append(jit.branch8(CCallHelpers::Equal, indexOfBoxedCall, TrustedImm32(hasNoBoxedCallEntry)));
     jit.load8(indexOfBoxedCall, entry);
+    // Another thread may have just looked it up.
+    if (jit.options().usesThreads)
+        hasNoBoxedCall.append(jit.branch32(CCallHelpers::Equal, entry, TrustedImm32(hasNoBoxedCallEntry)));
     Jump isNotLookedUp = jit.branchTest32(CCallHelpers::Zero, entry);
     std::array<StubKey, numberOfForms> handlers;
     for (unsigned form = 0; form < numberOfForms; ++form)
