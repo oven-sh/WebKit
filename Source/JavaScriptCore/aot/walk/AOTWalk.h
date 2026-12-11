@@ -5660,7 +5660,6 @@ Reference findElementRead(Walker&, Reference array, Reference position);
 void renameElementRead(Walker&, Reference array, Reference position, Reference name);
 Reference buildRoomOfViewBesideAddend(Walker&, Reference view, Reference addend, Origin);
 Reference buildArrayLength(Walker&, Reference list, Origin);
-std::optional<PassedTest> guardPositionInsideList(Walker&, const BodyValue&, Reference list, Reference& position, Reference stored);
 bool splitNullishOffReceiverOfAccess(Walker&, const BodyValue& access);
 void buildFirstReadOfNamedBuiltin(Walker&, const BodyValue& named);
 bool firstReadOfNamedBuiltinIsSeen(const Walker&, const BodyValue& named);
