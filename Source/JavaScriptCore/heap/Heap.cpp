@@ -715,7 +715,15 @@ void Heap::deprecatedReportExtraMemorySlowCase(size_t size)
 // allocation slow path. Their frames are on the stack during a collection, and a stale copy of a pointer left in an unwritten word of that struct keeps its object alive.
 static NEVER_INLINE bool isOverCriticalMemoryThreshold()
 {
-    return WTF::percentAvailableMemoryInUse() > Options::criticalGCMemoryThreshold();
+    // On Linux the footprint is read from a file. Do not ask again before the process can have grown to the threshold.
+    static constexpr double maxBytesGainedPerSecond = 32.0 * GB;
+    static constinit std::atomic<MonotonicTime> isBelowUntil;
+    MonotonicTime now = MonotonicTime::now();
+    if (now < isBelowUntil.load(std::memory_order_relaxed))
+        return false;
+    double shareLeft = Options::criticalGCMemoryThreshold() - WTF::percentAvailableMemoryInUse();
+    isBelowUntil.store(now + Seconds(shareLeft * WTF::availableMemory() / maxBytesGainedPerSecond), std::memory_order_relaxed);
+    return shareLeft < 0;
 }
 #endif
 
