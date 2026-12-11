@@ -144,6 +144,8 @@ void* CompleteSubspace::allocateSlow(VM& vm, size_t size, GCDeferralContext* def
     if (!result && failureMode == AllocationFailureMode::Assert) [[unlikely]] {
         while (!result && vm.heap.tryUseReserveOfExhaustedCage(alignedMemoryAllocator()))
             result = tryAllocateSlow(vm, size, deferralContext);
+        if (!result)
+            result = MarkedBlockCage::tryAllocateAgain([&] { return tryAllocateSlow(vm, size, deferralContext); });
     }
     if (!result) [[unlikely]] {
         if (failureMode == AllocationFailureMode::Assert)

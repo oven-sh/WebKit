@@ -202,6 +202,8 @@ void* LocalAllocator::allocateSlowCase(JSC::Heap& heap, size_t cellSize, GCDefer
             // Another thread may take what this one lets go of.
             while (!block && heap.tryUseReserveOfExhaustedCage(m_directory->subspace()->alignedMemoryAllocator()))
                 block = m_directory->tryAllocateBlock(heap);
+            if (!block)
+                block = MarkedBlockCage::tryAllocateAgain([&] { return m_directory->tryAllocateBlock(heap); });
         }
         if (!block) {
             if (failureMode == AllocationFailureMode::Assert) {
