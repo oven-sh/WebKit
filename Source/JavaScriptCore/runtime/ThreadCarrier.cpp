@@ -26,6 +26,7 @@
 #include "TopExceptionScope.h"
 #include "VMEntryRecord.h"
 #include "VMEntryScopeInlines.h"
+#include "Watchdog.h"
 #include <wtf/ParkingLot.h>
 #include <wtf/RAMSize.h>
 #include <wtf/SetForScope.h>
@@ -412,8 +413,8 @@ ALWAYS_INLINE bool ThreadCarrier::tryPrepareStack(ThreadFiber& fiber)
 
 NEVER_INLINE void ThreadCarrier::didFindNoStack(ThreadFiber& fiber)
 {
-    // One that has started has nowhere to throw an error.
-    if (fiber.stack || fiber.wait || fiber.job != Job::CallFunction || fiber.threadOfJob->m_usesEventLoop) {
+    // One that has started, or that the client has requested, has nowhere to throw an error.
+    if (fiber.stack || fiber.wait || fiber.job != Job::CallFunction || fiber.threadOfJob->m_usesEventLoop || fiber.threadOfJob->m_staysOnVM) {
         m_waitingForMemory.append(&fiber);
         ++numberOfOpenWaits;
         return checkTimersBy(MonotonicTime::now() + 10_ms);
@@ -817,7 +818,8 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
     auto fieldsOfCompiledCode = [&]() ALWAYS_INLINE_LAMBDA {
         return std::tie(compiled.parentOfSuperCall, compiled.newTargetOfSuperCall, compiled.classPrototypeBeingDefined, compiled.unobservedClassHolder, compiled.modulesWithEagerLoads,
             compiled.classCalledWithoutNew, compiled.stackPointerOfImport, compiled.importFrameInLoader, compiled.requesterRejectsUncompiledCode, compiled.isResolvingImportCall,
-            compiled.isResolvingImportCallWithoutAttributes, compiled.requireRunsMocks, compiled.lastSharedStep.collection, compiled.lastSharedStep.table, vm.m_suspendedSynchronousModuleQueue);
+            compiled.isResolvingImportCallWithoutAttributes, compiled.requireRunsMocks, compiled.lastSharedStep.collection, compiled.lastSharedStep.table, vm.m_suspendedSynchronousModuleQueue,
+            compiled.exceptionCatcherStackPointer);
     };
     auto fieldsOf = [](AOT::CoroutineWords& steps, AOT::ExceptionWords& exceptions) ALWAYS_INLINE_LAMBDA {
         return std::tie(steps.waiterToResume, steps.lastPromiseResolvedWithSettled, steps.waiterResolution, steps.waiterAsyncContext, steps.delegatedResult, steps.stepInProgress,
@@ -862,6 +864,8 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         words.take(fieldsOfCompiledCode());
         size_t numberOfInstances = compiled.instances.size();
         for (AOT::Instance* instance : compiled.instances) {
+            // The loop that fills it polls.
+            instance->arrays.sortKeys = nullptr;
             words.take(fieldsOf(instance->coroutines, instance->runtime.exceptions));
             words.push(std::bit_cast<uint64_t>(instance));
         }
@@ -928,6 +932,13 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
     fiber.wordsSetAside.shrink(sizeOfWords);
 }
 
+// Another Thread that has left the VM meanwhile has stopped it.
+static ALWAYS_INLINE void resumeWatchdog(VM& vm)
+{
+    if (Watchdog* watchdog = vm.watchdog(); watchdog && vm.entryScope && !watchdog->isActive()) [[unlikely]]
+        watchdog->enteredVM();
+}
+
 // In the function the VM is as it is between two Threads. The locals keep the cells alive.
 template<typename Function>
 ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Function& function)
@@ -965,6 +976,7 @@ ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Functi
         setRareStateAside(copy);
     } else
         swapCommonState();
+    resumeWatchdog(*m_vm);
     // Each Thread uses up the request.
     if (m_member->isTerminated.load()) [[unlikely]]
         m_vm->notifyNeedTermination();
@@ -1058,8 +1070,11 @@ void ThreadCarrier::startRequestedThreads()
         JSThread* thread = JSThread::create(*m_vm, function->realm()->threadClassStructure(ThreadClass::Thread), values);
         thread->forgetStarter();
         thread->keepOnVM();
-        if (m_pool.tryActivate(*this, function->realm()))
-            makeReady(createFiber(Job::CallFunction, thread));
+        if (!m_pool.tryActivate(*this, function->realm())) {
+            m_requestedThreads += count + 1;
+            return checkTimersBy(MonotonicTime::now() + 10_ms);
+        }
+        makeReady(createFiber(Job::CallFunction, thread));
     }
 }
 
@@ -1308,7 +1323,7 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
     }
     if (requests & Tidy)
         tidy();
-    if (requests & StartRequested)
+    if ((requests & (StartRequested | CheckTimers)) && m_requestedThreads.load())
         startRequestedThreads();
     if (requests & StartOverdue) {
         if (m_current)
@@ -1624,6 +1639,7 @@ ALWAYS_INLINE uintptr_t ThreadCarrier::endWait(ThreadFiber& fiber, ThreadWait& w
         vm.topCallFrame = wait.topCallFrame;
         vm.topEntryFrame = wait.topEntryFrame;
         vm.entryScope = wait.entryScope;
+        resumeWatchdog(vm);
         vm.synchronizationState().innermostHold = wait.innermostHold;
         m_member->numberOfMovableCalls = wait.numberOfMovableCalls;
 #if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
@@ -1644,6 +1660,8 @@ ALWAYS_INLINE uintptr_t ThreadCarrier::endWait(ThreadFiber& fiber, ThreadWait& w
         wait.wasWoken = fiber.park(vm) == ParkResult::Woken;
         didCheckException(vm);
     }
+    if (Options::jsThreadsPreemptAtPolls()) [[unlikely]]
+        preemptAtNextPoll();
     return std::exchange(wait.continuation, nullptr)(vm, wait);
 }
 
@@ -1815,8 +1833,11 @@ NEVER_INLINE void ThreadCarrier::preempt()
     if (m_pool.m_movesThreads)
         shareBeforePreempting();
     // Native code that calls the library may not expect any other script. One entry is that of a microtask or a task.
-    constexpr unsigned patienceWithNativeCode = 20;
+    unsigned patienceWithNativeCode = Options::jsThreadsPreemptAtPolls() ? 0 : 20;
     if (numberOfEntriesIntoVM() > m_member->numberOfMovableCalls + (m_current->job != Job::CallFunction) && ++m_preemptionsPutOff < patienceWithNativeCode)
+        return;
+    constexpr Seconds patienceWithForeignLock = 1_s;
+    if (m_eventLoop && m_client->holdsForeignLock(vm) && m_sightingOfWaiting.age(m_numberOfSwitches, MonotonicTime::now()) < patienceWithForeignLock)
         return;
 #if ENABLE(AOT)
     for (AOT::Instance* instance : vm.aotState().instances) {
@@ -1832,6 +1853,17 @@ NEVER_INLINE void ThreadCarrier::preempt()
     yield();
     --m_numberOfPreempted;
     m_isPreempting = false;
+    if (unsigned polls = Options::jsThreadsPreemptAtPolls(); polls && m_counts.preemptions % polls && hasReadyFiber()) [[unlikely]]
+        preemptAtNextPoll();
+}
+
+NEVER_INLINE void ThreadCarrier::preemptAtNextPoll()
+{
+    if (isRoot())
+        return;
+    m_trapsWithoutPreemption = 0;
+    m_requests.fetch_or(Preempt);
+    m_vm->traps().fireTrap(VMTraps::NeedSafepoint);
 }
 
 // Running Threads.
@@ -2139,13 +2171,13 @@ bool ThreadCarrier::tryReserve()
     if (hasOtherThreads() || (!m_isDedicated && m_pool.m_numberOfDedicatedCarriers.load() >= std::min(m_pool.m_targetSize, Options::jsThreadSpareCarriers())))
         return false;
     ++m_pool.m_numberOfDedicatedCarriers;
-    ++m_numberOfLoopUsers;
+    ++m_numberOfReservations;
     return true;
 }
 
 void ThreadCarrier::endReservation()
 {
-    --m_numberOfLoopUsers;
+    --m_numberOfReservations;
     --m_pool.m_numberOfDedicatedCarriers;
     m_pool.wakeMonitorIfAsleep();
 }

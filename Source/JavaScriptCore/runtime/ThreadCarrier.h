@@ -326,7 +326,7 @@ private:
     }
     unsigned numberOfFibers() const { return m_numberOfFibers + m_released.size; }
     bool hasReadyFiber() const { return m_firstReady || m_released.numberOfOffers; }
-    bool takesThreads() const { return m_isOpen && !m_numberOfLoopUsers; }
+    bool takesThreads() const { return m_isOpen && !m_numberOfLoopUsers && !m_numberOfReservations; }
 
     void run(VM&);
     [[noreturn]] static void runFibers(void* carrier);
@@ -361,6 +361,7 @@ private:
     JSThread* acceptInvitation();
     bool spinForNews();
     void preempt();
+    void preemptAtNextPoll();
     inline void didUnpark(ThreadFiber&);
     inline void makeReady(ThreadFiber&);
     inline void takeInbox();
@@ -574,6 +575,7 @@ private:
     Published<uint32_t> m_numberOfEntries;
     Published<unsigned> m_numberOfFibers;
     Published<unsigned> m_numberOfLoopUsers;
+    Published<unsigned> m_numberOfReservations;
     Published<bool> m_isOpen;
     Published<bool> m_isStuck;
     std::atomic<bool> m_didRingEventLoop { false };

@@ -304,7 +304,7 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
             WebAssemblyFunction* wasmFunction;
             WebAssemblyWrapperFunction* wasmWrapperFunction;
             if (isWebAssemblyHostFunction(function, wasmFunction, wasmWrapperFunction)) {
-                if (wasmFunction && Wasm::belongsToAnotherThread(vm, wasmFunction)) [[unlikely]] {
+                if (wasmFunction && Wasm::belongsToAnotherThread(vm, wasmFunction->instance())) [[unlikely]] {
                     Wasm::throwBelongsToAnotherThread(globalObject, scope);
                     return;
                 }

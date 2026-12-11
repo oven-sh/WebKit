@@ -105,6 +105,7 @@ private:
     WriteBarrier<JSObject> m_callable;
     Ref<FFI::Signature> m_signature;
     Vector<char, 64> m_returnCString;
+    // Of the root. A Thread keeps its own in CallsOfThread.
     HashMap<VM*, Vector<char>> m_returnCStringOfEachThread;
     MacroAssemblerCodeRef<JITThunkPtrTag> m_entryCode;
     std::optional<unsigned> m_poolEntry;

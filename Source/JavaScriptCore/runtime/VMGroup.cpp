@@ -46,6 +46,7 @@ static constexpr size_t negligibleAllocation = 256 * KB;
 static constexpr size_t sizeOfEmptyProcess = 16 * MB;
 // One percent of the time in pauses is worth this many percent of the memory of the process.
 static constexpr double weightOfTime = 6;
+static constexpr double mostSurvive = 0.5;
 // What a pause does for a heap takes about as long as marking this much.
 static constexpr size_t fixedCostOfHeapInMarkedBytes = 32 * KB;
 
@@ -834,12 +835,18 @@ void VMGroup::noteSurvivors()
 void VMGroup::decideOnSmallEden()
 {
     JSC::Heap& rootHeap = m_rootVM.heap;
-    if (std::exchange(m_cycleBeganWithThreads, m_hasThreads) && rootHeap.lastCollectionScope() == CollectionScope::Eden)
-        m_survivalRates = { static_cast<double>(m_bytesMarkedByLastEden) / std::max(bytesAllocatedThisCycle(), smallestEden), m_survivalRates[0] };
+    bool beganWithThreads = std::exchange(m_cycleBeganWithThreads, m_hasThreads);
+    if (rootHeap.lastCollectionScope() == CollectionScope::Eden) {
+        double rate = static_cast<double>(m_bytesMarkedByLastEden) / std::max(bytesAllocatedThisCycle(), smallestEden);
+        m_mostOfLastEdenSurvived = rate > mostSurvive;
+        if (beganWithThreads)
+            m_survivalRates = { rate, m_survivalRates[0] };
+    } else
+        m_mostOfLastEdenSurvived = false;
     // A heap that is built up and dropped again and again would go back to a small eden each time.
     if (rootHeap.m_sizeAfterLastCollect > largestSmallHeap)
         m_earliestSmallEden = m_startOfPause + 5_s;
-    bool muchSurvives = m_survivalRates[0] > 0.5 || std::ranges::min(m_survivalRates) > 0.25;
+    bool muchSurvives = m_survivalRates[0] > mostSurvive || std::ranges::min(m_survivalRates) > 0.25;
     m_edenIsSmall = m_hasThreads && !muchSurvives && m_startOfPause >= m_earliestSmallEden;
 }
 
@@ -1032,9 +1039,11 @@ void VMGroup::updateBytesAllowedPerCycle()
         if (rootHeap.m_shouldDoFullCollection)
             allowed = std::min(allowed, m_limitOfEden / 2);
         m_bytesAllowedWithoutThreads.store(std::max(smallestEden, rootHeap.m_sizeAfterLastFullCollect / 4));
-        // Marking stays concurrent for as long as it would with the largest eden.
-        SetForScope keepDecision { rootHeap.m_shouldDoFullCollection, false };
-        m_bytesAllowedWithoutLimitOfEden.store(rootHeap.bytesAllowedPerCycleOfGroup(std::max(m_mostBytesForThreads, m_bytesForThreads)));
+        // Marking stays concurrent for as long as it would with the largest eden, unless all of that may get marked too.
+        if (!m_mostOfLastEdenSurvived) {
+            SetForScope keepDecision { rootHeap.m_shouldDoFullCollection, false };
+            m_bytesAllowedWithoutLimitOfEden.store(rootHeap.bytesAllowedPerCycleOfGroup(std::max(m_mostBytesForThreads, m_bytesForThreads)));
+        }
     }
     m_bytesAllowed.store(allowed);
     m_bytesWhenPauseIsOverdue.store(allowed + allowed / 8);

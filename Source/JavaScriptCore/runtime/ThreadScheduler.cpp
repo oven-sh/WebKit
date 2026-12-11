@@ -244,6 +244,27 @@ void ThreadScheduler::stayAsideUntil(VM& vm, MonotonicTime time, const ScopedLam
     ThreadCarrier::of(vm).stayAsideUntil(time, function);
 }
 
+static uint64_t currentOwnerOfVM(VM& vm)
+{
+    if (!vm.isThreadVM())
+        return vm.synchronizationState().lockHolder;
+    uint64_t id = vm.group()->scheduler().client().inheritedOwner(vm) ?: JSThread::currentID(vm);
+    return id ? ThreadSynchronizationState::lockHolderFor(id) : vm.groupMember()->index() * 2 + 1;
+}
+
+uint64_t ThreadScheduler::becomeOwner(VM& vm)
+{
+    keepCurrentThreadOnVM(vm);
+    return currentOwnerOfVM(vm);
+}
+
+bool ThreadScheduler::actsForOwner(VM& vm, uint64_t owner)
+{
+    JSThread* thread = vm.groupMember()->thread;
+    bool mayRunCallbacksOfOthers = thread && thread->usesEventLoop() && !thread->mailbox()->eventLoop;
+    return mayRunCallbacksOfOthers || owner == currentOwnerOfVM(vm);
+}
+
 bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& function)
 {
     ThreadCarrier& carrier = ThreadCarrier::of(vm);

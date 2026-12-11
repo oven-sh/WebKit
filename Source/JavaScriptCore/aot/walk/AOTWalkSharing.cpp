@@ -544,6 +544,8 @@ public:
     static void noteStrayAccess(Walker&, Entry&&, std::span<const Reference> lookedInto);
 
     bool walk(const BodyValue&);
+    ValueID operationIfShared() const { return m_value && (m_isShared || heaps()) ? m_value->id() : ValueID(); }
+    bool hasBuilt(ValueID record) const { return m_value && record.index() >= m_firstRecord; }
     void willBuild(Draft&, const Effects&);
     bool touch(const Effects&, AbstractHeapSet);
     AbstractHeapSet heaps() const { return m_walker.m_sharing.heaps | m_heapsLeftToBurst; }
@@ -1778,6 +1780,18 @@ Reference SharedAccesses::buildAccessToPrivateList(Walker& walker, Draft&& draft
 {
     SetForScope heaps(walker.m_sharing.heaps, AbstractHeapSet { });
     return walker.build(WTF::move(draft));
+}
+
+ValueID currentSharedOperation(Walker& walker)
+{
+    SharedAccessScope* scope = SharedAccessScope::current(walker);
+    return scope ? scope->operationIfShared() : ValueID();
+}
+
+bool wasBuiltForCurrentOperation(Walker& walker, Reference value)
+{
+    SharedAccessScope* scope = SharedAccessScope::current(walker);
+    return scope && scope->hasBuilt(value.id());
 }
 
 void SharedAccesses::willBuild(Walker& walker, Draft& draft, const Effects& effects)
