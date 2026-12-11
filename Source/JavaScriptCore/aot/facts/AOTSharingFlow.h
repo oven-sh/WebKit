@@ -92,7 +92,7 @@ enum class ObjectKind : uint8_t {
     String,
     OrdinaryString, // See Key::anyOrdinaryText().
     Symbol,
-    Unknown,
+    Unknown, // The Unknown object, the Local object, or a value of the library.
     UnknownProperty, // Found by a lookup where unknown code may have defined anything.
     Builtin,
     BuiltinAccessor,
@@ -110,16 +110,22 @@ enum class ObjectKind : uint8_t {
     Outcome, // Holds what the function of a thread returned or threw.
 };
 
-// The fixed objects come first, in the order of their kinds.
+// The fixed objects come first.
 inline constexpr Object numberObject { 0u };
 inline constexpr Object stringObject { 1u };
 inline constexpr Object ordinaryStringObject { 2u };
 inline constexpr Object symbolObject { 3u };
 inline constexpr Object unknownObject { 4u };
 inline constexpr Object unknownProperty { 5u };
+// Like those two, for what a thread has got from the library or handed to it. The Unknown and the Local object are the two worlds.
+inline constexpr Object localObject { 6u };
+inline constexpr Object localProperty { 7u };
+inline constexpr Object libraryProperty { 8u }; // Is of the world of the step that finds it.
 constexpr bool isString(Object object) { return object == stringObject || object == ordinaryStringObject; }
 
 enum class Depth : uint8_t { OwnWithoutBuiltinMembers, Own, WithoutBuiltinMembers, Chain };
+
+enum class PartOfEntry : uint8_t { Whole, Prototype, Write, Other };
 
 struct Place {
     Key key;
@@ -139,15 +145,19 @@ struct ObjectData {
     ObjectKind kind { ObjectKind::Plain };
     Side side { Side::Main };
     Reach reach { Reach::Followed };
+    Reach localReach { Reach::Followed };
+    PartOfEntry part { PartOfEntry::Whole };
     bool isView { false };
     bool isError { false };
     bool isOfHost { false };
     bool isSettledByHost { false };
+    bool isSettledByLocalCode { false };
     bool isConstructed { false };
     bool isHoisted { false };
     bool isCoarse { false };
     bool escapesDirectly { false }; // Not only by way of m_escapedIndirectly.
     BuiltinID builtin;
+    BuiltinID entry; // Of a value of the library.
     BuiltinClassID builtinClass;
     FunctionID function;
     LayoutID layout;
@@ -158,7 +168,7 @@ struct ObjectData {
     Node storedKeys; // Its members are indexes of places.
     Node passesForUnknown; // Filled if the program may hold it as the Unknown object, though it has not escaped. Unknown code may be handed it then.
     Node inheritsFromUnknown;
-    std::array<Node, 2> changesByUnknownCode; // By the Side that looks. Holds unknownProperty or nothing.
+    std::array<Node, 2> changesByUnknownCode; // By the Side that looks. Holds unknownProperty and localProperty at most.
     Vector<uint32_t> places;
 };
 
@@ -184,6 +194,7 @@ struct StepData {
     bool isOperation { false };
     bool isPlainCall { false }; // Enters functions of the program, once, and does nothing else.
     bool runsUnknownCode { false };
+    bool runsLocalCode { false };
     bool runsLibrary { false };
     bool suspends { false };
 };
@@ -263,6 +274,7 @@ struct Limits {
     unsigned membersOfSet; // Further objects escape.
     bool givesUpOnFullSet;
     uint64_t work;
+    bool tellsLibraryApart { false };
 };
 
 // No Node is as good as one that stays empty.
@@ -291,6 +303,16 @@ public:
     Place* findPlace(Object, Key);
     std::span<const Object> contentsOf(Object, Key);
     Side sideOf(Step step) { return at(at(step).activation).side; }
+    bool tellsLibraryApart() const { return m_limits.tellsLibraryApart; }
+    bool isUnknown(Object object) { return at(object).kind == ObjectKind::Unknown; }
+    bool isUnknownProperty(Object object) { return at(object).kind == ObjectKind::UnknownProperty; }
+    // Otherwise whatever may be printed has escaped to the listeners.
+    bool followsPrinting() const { return !mayListenForUncaught || tellsLibraryApart(); }
+    bool mayBeHeldAsUnknown(Object object) { return !objectsOf(at(object).passesForUnknown).empty() || !objectsOf(m_takesAnyNameFromUnknown).empty(); }
+    bool hasListeners() { return !objectsOf(m_hasListeners).empty(); }
+    bool holdsObjectOfLibrary() { return !objectsOf(m_holdsObjectOfLibrary).empty(); }
+    bool runsCodeWhenRead(Object);
+    bool mayOverlap(Key, Key); // No key stands for all.
     Key keyOf(PropertyKeyID) const;
     Key keyOf(BuiltinName name) const { return keyOf(program.keyOf(name)); }
     bool hooksStackTraces() { return !objectsOf(m_hooksStackTraces).empty(); }
@@ -329,6 +351,13 @@ public:
     BitVector modulesOfStartUp;
     Activation unknownCode;
     Step unknownStep;
+    Activation localCode;
+    Step localStep;
+    Vector<Object> keptByLibrary;
+    Object listOfHost;
+    bool localCodeEscapes { false };
+    bool mainCallsLocalCode { false };
+    bool threadsMayMeetInLocalCode { false };
     bool unknownCodeStartsThreads { false };
     bool importsModulesLater { false };
     bool threadsSeeEveryEscape { false };
@@ -384,6 +413,8 @@ private:
     void subscribe(Node, uint32_t handler, Object context);
     template<typename Functor> void watch(Node, Functor&&);
     template<typename Functor> void whenFilled(Node, Functor&&);
+    template<typename Functor> void whenBothFilled(Node first, Node second, Functor functor) { whenFilled(first, [=, this] { whenFilled(second, functor); }); }
+    void raise(Node flag) { add(flag, unknownObject); }
 
     // Objects.
     Object newObject(ObjectKind, Activation maker = { });
@@ -420,7 +451,9 @@ private:
 
     // Unknown code.
     void raiseReach(Object, Reach);
-    void leakContents(Object, const Place&);
+    void didRaiseReach(Object, Reach, Object world);
+    void leakContents(Object, const Place&, Object world);
+    bool isSeenWritten(BuiltinID) const;
     void didLeakBuiltin(BuiltinID);
     void didSpell(Key);
     bool followUnseenStartsOfThreads();
@@ -429,11 +462,14 @@ private:
     void willTakeByName(Node receiver, Key);
     void didWriteToUnknown(Key);
     void findWritesOfLibrary();
-    void didRunUnknownCode(Step);
-    Node sinkOf(Step step) { return sideOf(step) == Side::Main ? m_escapedIndirectly : m_escaped; }
-    void escape(Step, Node);
-    void callUnknown(const Call&);
+    void didRunUnknownCode(Step, Object world = unknownObject);
+    Node valueOf(Object world) { return world == localObject ? m_localValue : m_unknown; }
+    Node sinkOf(Step step, Object world) { return world == localObject ? m_local : sideOf(step) == Side::Main ? m_escapedIndirectly : m_escaped; }
+    void escape(Step, Node, Object world = unknownObject);
+    void callUnknown(const Call&, Object world = unknownObject);
     void reportUncaught(Step, Node);
+    void callUnknownProperty(Object, Call);
+    void handToListeners(Side, Node);
     void mayPrintLater(Step, Node);
     Step printerOf(Object, Step creator);
 
@@ -497,8 +533,38 @@ private:
     void exposeModule(ModuleID);
     Node exportsOf(Step, ModuleID);
 
+    // AOTSharingLibrary.cpp
+    enum class Confinement : uint8_t { Stays, KeepsForAll, Unknown, Unmarked };
+    void prepareLocalCode();
+    Confinement confinementOf(BuiltinID) const;
+    // Of the code that the step calls: the library, that built-in, or whatever is behind that value or property.
+    Object worldOf(Step step) { return tellsLibraryApart() && sideOf(step) == Side::Thread ? localObject : unknownObject; }
+    Object worldOf(Step, BuiltinID);
+    Object worldOf(Step, Object);
+    void handToLocalCode(Object);
+    void raiseLocalReach(Object, Reach);
+    void whenLibraryMayWriteTo(Object closure, WTF::Function<void()>&&);
+    void didBorrowMethodFor(Node receiver);
+    void mayPassReceiver(const Call&);
+    void willTakeEveryProperty(Node source);
+    void mayHoldAsUnknown(BuiltinID);
+    void didReadUnknown(Object world, Key);
+    void didStoreObjectInUnknown(Object world, Key);
+    BuiltinID rootOf(BuiltinID) const;
+    Node patchesOf(BuiltinID); // Filled if any member of its module may have been replaced.
+    Node replacementsOf(BuiltinID);
+    Node valueOfLibrary(BuiltinID, PartOfEntry = PartOfEntry::Whole);
+    bool isOfModuleOfLibrary(BuiltinID) const;
+    Node valueOfModule(ModuleID); // None unless it is one of the library, and that is told apart.
+    Node memberOfLibrary(Object, Key);
+    void didLoseValueOfLibrary(Object, Reach);
+    void storeInLibrary(Step, Object, Key, Node value);
+    void callLibrary(Object callee, const Call&);
+    bool callByMarks(BuiltinID, BuiltinCallMode, const Call&);
+
     // AOTSharingBuiltins.cpp
     void callBuiltin(BuiltinID, BuiltinCallMode, const Call&);
+    void followRows(BuiltinID, BuiltinCallMode, const Call&, Object world);
     bool callHelperOfCompiler(BuiltinID, const Call&);
     bool callListBuiltin(BuiltinID, const Call&);
     bool callCollectionBuiltin(BuiltinID, const Call&);
@@ -515,7 +581,7 @@ private:
     void callUnknownUnlessPristine(const Call&, BuiltinClassID);
     const BuiltinType& typeOf(BuiltinTypeID) const;
     void addPrimitivesOf(const BuiltinType&, Node);
-    void didRunLibrary(Step);
+    void didRunLibrary(Step, BuiltinID);
     bool isMadeByLibrary(BuiltinID) const;
     bool runsStatefulLibrary(BuiltinID);
 
@@ -544,6 +610,9 @@ private:
     MapOfWords<std::pair<Node, Node>> m_conversions;
     MapOfWords<Vector<Call, 1>> m_nestedCalls;
     MapOfWords<bool> m_runsStatefulLibrary;
+    MapOfWords<Object> m_valuesOfLibrary;
+    MapOfWords<Node> m_patches;
+    BitVector m_entriesOfModules;
     SetOfWords m_edges;
     Vector<uint16_t> m_positionsOfBuiltins; // In Builtins, by BuiltinID.
     BitVector m_modulesThatNameThread;
@@ -561,6 +630,10 @@ private:
     // Out of an object that has escaped, or at a step of the main side. What a thread made gets there only if it is published, or joined.
     Node m_escapedIndirectly;
     Node m_exposed;
+    Node m_localValue;
+    Node m_local; // What has escaped to local code.
+    Node m_locallyExposed;
+    Node m_keptByLibrary; // For every thread.
     Node m_mainThread;
     Node m_threads;
     Node m_entriesOfThreads;
@@ -572,6 +645,10 @@ private:
     Object m_takenFromUnknown; // Has something under the keys that the program reads of the Unknown object, and not just for a call.
     Object m_aboveUnknown; // Goes with each prototype or constructor that is read of the Unknown object, to tell if unknown code gets one.
     Object m_maybeAboveUnknown; // Likewise with what is read of it under a computed name.
+    Object m_writesToLibrary; // Has something under the keys where the program stores objects in values of the library.
+    Object m_writesToBuiltins; // Has unknownProperty under the keys where it stores objects in built-ins that those may be, or inherit from.
+    Object m_readFromUnknown; // These two have something under the keys that are read in their world.
+    Object m_readFromLocal;
 
     // These are filled when what they are named for is found.
     Node m_climbsFromUnknown;
@@ -580,6 +657,19 @@ private:
     Node m_threadsChangeErrorsOfEngine; // Or read what is added to them when they are printed.
     Node m_mayFindThreadUnseen;
     Node m_threadsRunAnywhere;
+    Node m_runsLocalCode;
+    Node m_hooksLibrary; // Local code may run unknown code.
+    Node m_hasListeners;
+    Node m_leaksHost; // The Unknown object may be one from which any module or hook can be had.
+    Node m_mayHoldGlobalObject;
+    Node m_patchesModules;
+    Node m_holdsObjectOfLibrary;
+    Node m_storesObjectInUnknown;
+    Node m_runsExportWithoutRow;
+    Node m_mayReachCommonObject;
+    Node m_copiesFromUnknown;
+    Node m_takesAnyNameFromUnknown;
+    Node m_libraryWritesToOperands;
 };
 
 // The functor runs later, from solve(), once for each object.

@@ -64,6 +64,7 @@ aot/facts/AOTFactFaults.cpp
 aot/facts/AOTLinkTables.cpp
 aot/facts/AOTLinkTestRuns.cpp
 aot/facts/AOTSharingBuiltins.cpp
+aot/facts/AOTSharingLibrary.cpp
 aot/facts/AOTSharingOperations.cpp
 aot/facts/AOTTestRunsOfProgram.cpp
 aot/facts/AOTTypeOrigins.cpp

@@ -28,6 +28,20 @@ Object Flow::objectOf(VariableID id)
         at(function).isHoisted = function != unknownObject;
         add(willStoreIn(object, Slot::Value), function);
     }
+    auto imported = std::ranges::find(module.syntheticExports, id, &SyntheticExport::variable);
+    if (Node exports = imported == module.syntheticExports.end() ? Node() : valueOfModule(variable.module); exports && exports != m_unknown) {
+        at(object).isOfHost = true;
+        Object whole = objectsOf(exports)[0];
+        // What a patched export may be is left to its calls.
+        watch(memberOfLibrary(whole, keyOf(imported->name)), [this, object, whole, mayBePrimitive = false](Object found) mutable {
+            mayBePrimitive |= !at(found).entry && found != libraryProperty;
+            if (found != libraryProperty)
+                add(willStoreIn(object, Slot::Value), at(found).isAccessor() ? unknownObject : found);
+            else if (mayBePrimitive)
+                flow(valueOfLibrary(at(whole).entry, PartOfEntry::Other), willStoreIn(object, Slot::Value));
+        });
+        return object;
+    }
     if (!module.body || module.flags.contains(ModuleFlags::IsLibrary) || variable.flags.containsAny({ VariableFlags::IsReplaceable, VariableFlags::HoldsMock, VariableFlags::OriginalMayRun }))
         add(m_escaped, object);
     return object;
@@ -63,7 +77,8 @@ Activation Flow::bodyOf(ModuleID id)
 void Flow::evaluateModule(Step step, ModuleID id)
 {
     // The loader is native code that may be hooked, and it keeps what a module has thrown.
-    didRunUnknownCode(step);
+    Node ofLibrary = valueOfModule(id);
+    didRunUnknownCode(step, ofLibrary ? worldOf(step, objectsOf(ofLibrary)[0]) : unknownObject);
     if (program.at(id).kind != ModuleKind::CommonJs)
         mayEvaluateAtAnyTime(id);
     else if (Activation body = bodyOf(id))
@@ -97,6 +112,7 @@ void Flow::exposeModule(ModuleID first)
     while (!worklist.isEmpty()) {
         ModuleID id = worklist.takeLast();
         const Module& module = program.at(id);
+        flow(valueOfModule(id), m_escaped);
         if (m_exposedModules.set(id.index()) || module.flags.contains(ModuleFlags::IsLibrary))
             continue;
         if (module.exportsVariable)
@@ -120,6 +136,8 @@ void Flow::exposeModule(ModuleID first)
 
 Node Flow::exportsOf(Step step, ModuleID id)
 {
+    if (Node ofLibrary = valueOfModule(id))
+        return ofLibrary;
     if (areExportsFollowed(facts, id))
         return load(step, nodeOf(objectOf(program.at(id).exportsVariable)), Slot::Value);
     exposeModule(id);
@@ -167,6 +185,8 @@ void Flow::followModules()
         if (module.flags.containsAny({ ModuleFlags::MayBeMocked, ModuleFlags::IsReloadable }))
             m_cannotFollow = true;
         bool isExposed = (facts.unseenCodeCanRun() && module.kind == ModuleKind::Data) || module.flags.containsAny({ ModuleFlags::IsFoundByName, ModuleFlags::MayBeEvicted, ModuleFlags::LoaderReturnsNamespace, ModuleFlags::IsExposedByRequireCache, ModuleFlags::IsExposedByTestRunner });
+        if (module.runtimeModule && tellsLibraryApart() && !isExposed)
+            continue;
         if (isExposed || (module.exportsVariable && !areExportsFollowed(facts, id)))
             exposeModule(id);
         if (isFollowed(module) && module.kind == ModuleKind::SourceText) {
@@ -188,8 +208,10 @@ void Flow::followModules()
         bool isLoadedByOperations = module.kind == ModuleKind::CommonJs && !isExposed && !module.flags.contains(ModuleFlags::IsLoadedByLoader) && !program.at(module.body).numberOfEntryParameters();
         if (isExposed || !(modulesOfStartUp.get(index) || isLoadedByOperations))
             mayEvaluateAtAnyTime(id);
-        if (!modulesOfStartUp.get(index) || mayListenForUncaught)
+        if (!modulesOfStartUp.get(index))
             flow(at(body).thrown, m_escaped);
+        else
+            handToListeners(Side::Main, at(body).thrown);
         mayPrintLater(unknownStep, at(body).thrown);
     }
 }
@@ -367,7 +389,7 @@ private:
         if (!(type.primitives & Primitive::AnyString))
             return m_flow.m_number;
         Node result = m_flow.join({ }, { type.isAnyStringOrNullish() || type.isAnyString() ? Node() : m_flow.m_number });
-        m_flow.watch(node, [&flow = m_flow, result](Object object) { flow.add(result, object == stringObject || object == unknownObject ? stringObject : ordinaryStringObject); });
+        m_flow.watch(node, [&flow = m_flow, result](Object object) { flow.add(result, object == stringObject || flow.isUnknown(object) ? stringObject : ordinaryStringObject); });
         return result;
     }
 
@@ -689,8 +711,10 @@ Node BodyFollower::followOperation(const BodyValue& value)
     case Opcode::Builtin: {
         BuiltinID id = value.builtin();
         const Builtin& entry = flow.builtins.at(id);
+        if (flow.isOfModuleOfLibrary(id))
+            return flow.valueOfLibrary(id);
         if (flow.isMadeByLibrary(id))
-            flow.didRunLibrary(step);
+            flow.didRunLibrary(step, id);
         if (isObjectKind(entry.kind))
             return flow.nodeOf(flow.objectOf(id));
         if (BuiltinName name = entry.kind == BuiltinKind::Constant ? flow.builtins.nameOfSymbol(id) : BuiltinName())
@@ -699,6 +723,11 @@ Node BodyFollower::followOperation(const BodyValue& value)
         flow.callBuiltin(id, BuiltinCallMode::Get, call);
         return call.result;
     }
+    case Opcode::ModuleBuiltin:
+        if (flow.tellsLibraryApart() && flow.confinementOf(value.builtin()) == Flow::Confinement::Stays)
+            return flow.valueOfLibrary(value.builtin());
+        flow.mayHoldAsUnknown(value.builtin());
+        return followUnknownOperation(value);
     case Opcode::Data:
         return followData(m_program.at(value.data()).root);
     case Opcode::NewClosure: {
@@ -1028,16 +1057,28 @@ Node BodyFollower::followOperation(const BodyValue& value)
         flow.evaluateModule(step, value.module());
         flow.escape(step, use(value.requirerObjectOperand()));
         return flow.exportsOf(step, value.module());
+    case Opcode::RecordRequire:
+        if (!flow.valueOfModule(value.module()))
+            return followUnknownOperation(value);
+        flow.escape(step, use(value.requirerObjectOperand()));
+        return { };
     case Opcode::ImportModule:
-        flow.importsModulesLater = true;
-        [[fallthrough]];
     case Opcode::ModuleNamespace:
+        if (Node ofLibrary = flow.valueOfModule(value.module()); ofLibrary && value.opcode() == Opcode::ModuleNamespace)
+            return ofLibrary;
+        flow.importsModulesLater |= value.opcode() == Opcode::ImportModule;
         if (value.opcode() == Opcode::ImportModule || value.phase() == ImportPhase::Defer)
             flow.mayEvaluateAtAnyTime(value.module());
         flow.exposeModule(value.module());
         return followUnknownOperation(value);
     case Opcode::ImportDynamic:
         flow.importsModulesLater = true;
+        [[fallthrough]];
+    case Opcode::GetGlobalBinding:
+    case Opcode::NativeBinding:
+    case Opcode::RequireBuiltinModule:
+    case Opcode::RequireDynamic:
+        flow.raise(flow.m_leaksHost);
         return followUnknownOperation(value);
     case Opcode::DirectEval:
         for (EvalScopeID scope = value.evalScope(); scope; scope = m_program.at(scope).outer) {
