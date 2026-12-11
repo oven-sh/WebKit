@@ -42,6 +42,7 @@ enum class SharedKind : uint8_t {
     AsyncGenerator,
     Array,
     Collection,
+    RegExp,
     Object, // Of any kind.
 };
 constexpr size_t numberOfSharedKinds = static_cast<size_t>(SharedKind::Object) + 1;
@@ -82,6 +83,10 @@ public:
 
     // Shared if any object of the kind is, and otherwise Confined. For what an image has one of.
     Sharing ofKind(SharedKind kind) const { return m_tables ? lookUpKind(kind) : Sharing::Confined; }
+
+    // Whether a RegExp that is made there has to be RegExpObject::isSharedByThreads(). It goes by the position so that the plan,
+    // the walk and both code generators get the same answer.
+    bool sharesRegExpMadeAt(FunctionID, uint32_t position) const;
 
     // Whether a buffer can be detached or resized while another thread uses it.
     bool mayChangeStorageOfSharedViews() const { return m_tables && lookUpMayChangeStorageOfSharedViews(); }

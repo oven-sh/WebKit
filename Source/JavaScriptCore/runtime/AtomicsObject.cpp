@@ -222,6 +222,7 @@ EncodedJSValue atomicReadModifyWrite(JSGlobalObject* globalObject, CallFrame* ca
     VM& vm = globalObject->vm();
     EncodedJSValue result = atomicReadModifyWrite(globalObject, vm, args, func);
     vm.didSynchronizeWithOtherThreads();
+    vm.didReachSynchronizationPoint();
     return result;
 }
 
@@ -447,7 +448,9 @@ JSC_DEFINE_HOST_FUNCTION(atomicsFuncStore, (JSGlobalObject* globalObject, CallFr
 {
     if (isOnProperty(callFrame)) [[unlikely]]
         return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Store);
-    return atomicStore(globalObject, globalObject->vm(), callFrame->argument(0), callFrame->argument(1), callFrame->argument(2));
+    VM& vm = globalObject->vm();
+    vm.didReachSynchronizationPoint();
+    return atomicStore(globalObject, vm, callFrame->argument(0), callFrame->argument(1), callFrame->argument(2));
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncSub, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -472,6 +475,7 @@ JSValue atomicsWaitImpl(JSGlobalObject* globalObject, JSArrayType* typedArray, u
     if (!std::isnan(timeoutInMilliseconds))
         timeout = std::max(Seconds::fromMilliseconds(timeoutInMilliseconds), 0_s);
 
+    vm.didReachSynchronizationPoint();
     if (type == AtomicsWaitType::Async)
         return WaiterListManager::singleton().waitAsync(globalObject, vm, ptr, expectedValue, timeout);
 
@@ -619,6 +623,7 @@ JSC_DEFINE_HOST_FUNCTION(atomicsFuncNotify, (JSGlobalObject* globalObject, CallF
     if (isOnProperty(callFrame)) [[unlikely]]
         return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Notify);
     VM& vm = globalObject->vm();
+    vm.didReachSynchronizationPoint();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto* typedArrayView = validateIntegerTypedArray<TypedArrayOperationMode::Wait>(globalObject, callFrame->argument(0));

@@ -27,6 +27,7 @@ struct SharingTables {
     struct OfFunction {
         const BodyIndex* body { nullptr };
         Vector<OfValue> values; // Empty if the body was not followed.
+        Vector<uint32_t> positionsOfSharedRegExps; // Sorted.
         Sharing operations { Sharing::Confined };
         Sharing call { Sharing::Confined };
         Sharing closures { Sharing::Confined };
@@ -1354,6 +1355,7 @@ void Classifier::fill(SharingTables& tables)
                 tables.kinds[static_cast<size_t>(kind)] = sharing;
         };
         raiseKind(SharedKind::Promise, { BuiltinClasses::Promise, BuiltinClasses::AsyncGenerator });
+        raiseKind(SharedKind::RegExp, { BuiltinClasses::RegExp });
         raiseKind(SharedKind::Generator, { BuiltinClasses::Generator });
         raiseKind(SharedKind::AsyncGenerator, { BuiltinClasses::AsyncGenerator });
         raiseKind(SharedKind::Array, { BuiltinClasses::Array, BuiltinClasses::Arguments, BuiltinClasses::ArrayIterator });
@@ -1422,6 +1424,12 @@ void Classifier::fill(SharingTables& tables)
         }
     }
     for (SharingTables::OfFunction& row : tables.functions) {
+        static constexpr OpcodeSet mayMakeRegExp { Opcode::NewRegExp, Opcode::Call, Opcode::CallList, Opcode::Construct, Opcode::ConstructList };
+        for (uint32_t index = 0; index < row.values.size(); ++index) {
+            if (ValueID id(index); row.values[index].value == Sharing::Shared && !row.body->isParameter(id) && mayMakeRegExp.contains(row.body->opcodeOf(id)))
+                row.positionsOfSharedRegExps.append(row.body->value(id).position());
+        }
+        std::ranges::sort(row.positionsOfSharedRegExps);
         if (!row.body) {
             row.operations = row.call = Sharing::Shared;
             row.mayRunOffMainThread = true;
@@ -1629,6 +1637,14 @@ Sharing SharingFacts::lookUpLayout(LayoutID layout) const
 Sharing SharingFacts::lookUpKind(SharedKind kind) const
 {
     return m_tables->kinds.isEmpty() ? Sharing::Shared : m_tables->kinds[static_cast<size_t>(kind)];
+}
+
+bool SharingFacts::sharesRegExpMadeAt(FunctionID function, uint32_t position) const
+{
+    if (ofKind(SharedKind::RegExp) != Sharing::Shared)
+        return false;
+    auto* row = m_tables->find(function);
+    return !row || !row->body || std::ranges::binary_search(row->positionsOfSharedRegExps, position);
 }
 
 bool SharingFacts::lookUpMayChangeStorageOfSharedViews() const

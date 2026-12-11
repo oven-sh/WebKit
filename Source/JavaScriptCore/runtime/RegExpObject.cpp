@@ -22,6 +22,7 @@
 #include "RegExpObject.h"
 
 #include "RegExpObjectInlines.h"
+#include "VMGroup.h"
 
 namespace JSC {
 
@@ -30,7 +31,7 @@ JSObject* RegExpObject::literalAsReceiverSlow(JSGlobalObject* globalObject, Code
     VM& vm = globalObject->vm();
     ASSERT(!regExp->global() && !regExp->sticky());
     bool canShare = Options::useSharedRegExpLiteralObjects() && canShareLiteralAsReceiver(globalObject, forTest);
-    auto* object = canShare ? createSharedLiteral(vm, globalObject->regExpStructure(), regExp) : create(vm, globalObject->regExpStructure(), regExp);
+    auto* object = canShare ? createSharedLiteral(vm, globalObject->regExpStructure(), regExp) : create(vm, globalObject->regExpStructure(), regExp)->markAsSharedByThreads();
 
     // The DFG reads the slot, and looks at the object in it, from its compiler threads under this lock.
     ConcurrentJSLocker locker(codeBlock->m_lock);
@@ -80,18 +81,44 @@ DEFINE_VISIT_CHILDREN(RegExpObject);
 
 bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue lastIndex, bool shouldThrow)
 {
-    // match() and replace() store the zero that is there. Threads that call them with one RegExp do not write to it.
-    if (lastIndexIsWritable() && getLastIndex() == lastIndex)
-        return true;
-
     VM& vm = globalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
-    CellLocker threadLocker { this };
-    if (!lastIndexIsWritable())
-        return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
-    publicationFence();
-    m_lastIndex.set(vm, this, lastIndex);
+    // match() and replace() store the zero that is there. Threads that call them with one RegExp do not write to it.
+    if (!lastIndexIsWritable() || m_lastIndex.get() != lastIndex) {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        CellLocker threadLocker { this };
+        if (!lastIndexIsWritable())
+            return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+        publicationFence();
+        m_lastIndex.set(vm, this, lastIndex);
+    }
+
+    if (isSharedByThreads() && vm.group() && vm.group()->hasThreads()) {
+        if (!vm.hasOwnLastIndices())
+            vm.setHasOwnLastIndices(true);
+        auto& own = vm.groupMember()->ownLastIndices;
+        own.values.set(this, JSValue::encode(lastIndex));
+        own.mayHoldCells |= lastIndex.isCell();
+    }
     return true;
+}
+
+JSValue RegExpObject::lastIndexOfCurrentThread() const
+{
+    if (VM& vm = this->vm(); vm.hasOwnLastIndices()) {
+        if (JSValue own = JSValue::decode(vm.groupMember()->ownLastIndices.values.get(this)))
+            return own;
+    }
+    return m_lastIndex.get();
+}
+
+// A property that cannot change has one value for all threads: the one that this thread sees.
+void RegExpObject::setLastIndexIsNotWritableWithThreads()
+{
+    CellLocker threadLocker { this };
+    if (isSharedByThreads())
+        m_lastIndex.set(vm(), this, lastIndexOfCurrentThread());
+    publicationFence();
+    m_regExpAndFlags = (m_regExpAndFlags & ~sharedLiteralFlag) | lastIndexIsNotWritableFlag;
 }
 
 bool RegExpObject::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
