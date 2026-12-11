@@ -1125,6 +1125,7 @@ runtime/PrelinkedModuleGraph.cpp
 runtime/PrivateFieldPutKind.cpp
 runtime/ProfilerSupport.cpp
 runtime/ProgramExecutable.cpp
+runtime/PromisesOfTurns.cpp @no-unify
 runtime/PropertyDescriptor.cpp
 runtime/PropertySlot.cpp
 runtime/PropertyTable.cpp
@@ -1219,6 +1220,7 @@ runtime/TestRunnerUtils.cpp
 runtime/ThreadAPI.cpp
 runtime/ThreadCarrier.cpp @no-unify
 runtime/ThreadCarrierPool.cpp @no-unify
+runtime/ThreadHelpers.cpp @no-unify
 runtime/ThreadLocks.cpp
 runtime/ThreadMemory.cpp
 runtime/ThreadRestriction.cpp

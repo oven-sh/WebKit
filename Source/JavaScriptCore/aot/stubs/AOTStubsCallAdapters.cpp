@@ -775,10 +775,9 @@ static void emitSelectConstructResult(StubAssembler& jit, ptrdiff_t offsetOfThis
     isNotObject.link(&jit);
     jit.load64(thisInFrame, result);
     done.append(jit.branchIfNotCell(result, DoNotHaveTagRegisters));
-    const uint32_t bitsOfShapeWord = compiledObjectShapeBit | (jit.bindingPolicy().hasSlimObjects ? bitThatSlimObjectsLack : 0);
     jit.load32(Address(result, offsetOfShapeWord), shapeWord);
-    jit.and32(TrustedImm32(static_cast<int32_t>(bitsOfShapeWord | shapeWordIsUnmarked)), shapeWord);
-    done.append(jit.branch32(CCallHelpers::NotEqual, shapeWord, TrustedImm32(static_cast<int32_t>(bitsOfShapeWord))));
+    jit.and32(TrustedImm32(static_cast<int32_t>(compiledObjectShapeBit | shapeWordIsUnmarked)), shapeWord);
+    done.append(jit.branch32(CCallHelpers::NotEqual, shapeWord, TrustedImm32(static_cast<int32_t>(compiledObjectShapeBit))));
     jit.move(result, operationArgumentGPR(1));
     jit.move(instanceGPR, operationArgumentGPR(0));
     jit.callOperation(Entry::operationAOTTryFinishBirth, jit.reuseScratch(StubRegister::Operation));

@@ -5145,6 +5145,9 @@ void AccessInLinkAccesses::resolveOnBuiltin(BuiltinID builtin)
     if (isNamed() && (isRead() || m_access.kind == Kind::Store) && m_table.canonicalID(builtin) == m_table.canonicalID(Builtins::RegExp) && isKeyAbsentFromChain(builtin)
         && !isNameUndefinedFrom(m_table.at(m_table.canonicalID(builtin)).inheritsFrom))
         m_flow.addEdge(m_receiver, m_flow.unseen());
+    // Or the current thread.
+    if (m_table.canonicalID(builtin) == Builtins::Thread && !(isNamed() && findOwnMember(m_program, Builtins::Thread, m_access.key)))
+        m_flow.addEdge(m_receiver, m_flow.unseen());
     bool isStoredGlobalName = isNamed() && m_nameClass != NameClass::Proto && m_parts.state.globalNamesStored.get(m_access.key.index()) && m_table.canonicalID(builtin) == m_table.canonicalID(Builtins::GlobalThis) && isKeyAbsentFromChain(builtin);
     if (isRead() && isNamed()) {
         if (m_nameClass == NameClass::Proto && !m_table.isObjectOfClass(builtin) && m_table.at(builtin).prototypeLink == BuiltinPrototypeLink::Builtin && !m_flow.isInLibraryCode())

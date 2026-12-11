@@ -311,7 +311,7 @@ bool SynchronizationEmitter::tryGenerateAtomic(const ValueContext& value, Atomic
     requireType(arguments[0], types().forLayouts(field->layouts.span()), callsFunction);
     CellPointer object = unboxCell(boxedOperand(value, arguments[0]));
     if (operation != Load && field->mayBeFrozen)
-        branchUnless(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(object, types().at(types().forLayouts(field->layouts.span())).layouts), orderWordIsFrozen), callsFunction);
+        branchUnless(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(object), orderWordIsFrozen), callsFunction);
 
     // What can call the runtime comes before the slot is read.
     LValue stored = nullptr;

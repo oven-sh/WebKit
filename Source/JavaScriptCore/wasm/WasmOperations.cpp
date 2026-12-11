@@ -47,6 +47,7 @@
 #include "JSWebAssemblyStruct.h"
 #include "ProbeContext.h"
 #include "ReleaseHeapAccessScope.h"
+#include "ThreadCarrier.h"
 #include "WasmCallee.h"
 #include "WasmCallingConvention.h"
 #include "WasmContext.h"
@@ -1211,6 +1212,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWasmPoll, UCPUStrictInt32, (JSWebAsse
 {
     VM& vm = instance->vm();
     WasmOperationPrologueCallFrameTracer tracer(vm, callFrame, returnAddress);
+    ThreadCarrier::preemptIfRequested(vm);
     return toUCPUStrictInt32(vm.traps().handleTrapsIfNeeded() && vm.hasPendingTerminationException());
 }
 

@@ -51,6 +51,7 @@ public:
     const RuntimeType& typeOf(const FieldData& field) const { return typeAt(m_tables.offsetOfTypeOf(field)); }
 
     const FieldData* field(VM&, const LayoutData&, UniquedStringImpl*);
+    const FieldData* fieldOnOwnThread(VM&, const LayoutData&, UniquedStringImpl*);
     const FieldData* staticField(const LayoutData& classLayout, uint32_t identifierNumber) { return findByName(classLayout.staticFields(), classLayout.index * 3 + 2, identifierNumber); }
     const MethodData* staticMethod(const LayoutData& classLayout, uint32_t identifierNumber) { return findByName(classLayout.staticMethods(), classLayout.index * 3 + 3, identifierNumber); }
     UniquedStringImpl* nameOf(VM&, const FieldData&);

@@ -121,6 +121,20 @@ unsigned JSObject::getArrayLengthWithThreads() const
     return butterfly()->publicLength();
 }
 
+size_t JSObject::tryCopyContiguousElementsWithoutLock(size_t start, std::span<EncodedJSValue> copy) const
+{
+    ElementsHeader header(this);
+    const Butterfly* butterfly = header.shape() == ContiguousShape ? header.tryLoadButterfly() : nullptr;
+    size_t length = butterfly ? loadPublicLength(butterfly) : 0;
+    if (start >= length)
+        return 0;
+    WTF::loadLoadFence();
+    size_t count = std::min(copy.size(), length - start);
+    for (size_t i = 0; i < count; ++i)
+        copy[i] = WTF::atomicLoad<MemoryOrder::Relaxed>(std::bit_cast<EncodedJSValue*>(butterfly) + start + i);
+    return header.isCurrent() ? count : 0;
+}
+
 std::optional<JSValue> JSObject::tryGetElementWithoutLock(unsigned index) const
 {
     return tryLoadElement(this, index);

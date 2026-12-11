@@ -1722,6 +1722,7 @@ def defaultRunThreads
 
     run("no-jit-destroy-vm", "--useJIT=false", "--destroy-vm")
     run("small-heap", "--gcMaxHeapSize=2000000", "--scribbleFreeCells=true")
+    run("lending", "--useJSThreadLending=true", "--gcMaxHeapSize=2000000", "--destroy-vm")
     run("collect-continuously", *COLLECT_CONTINUOUSLY_OPTIONS)
 end
 

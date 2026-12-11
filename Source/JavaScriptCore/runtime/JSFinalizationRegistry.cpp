@@ -34,6 +34,8 @@
 #include "JSInternalFieldObjectImplInlines.h"
 #include "JSThread.h"
 #include "Publication.h"
+#include "ThreadCarrier.h"
+#include "TopExceptionScope.h"
 
 namespace JSC {
 
@@ -53,7 +55,20 @@ JSFinalizationRegistry* JSFinalizationRegistry::create(VM& vm, Structure* struct
 
 static uint32_t threadIDForFinalizationRegistry(VM& vm)
 {
-    return vm.isThreadVM() ? static_cast<uint32_t>(JSThread::currentID(vm)) : 0;
+    if (!vm.isThreadVM()) [[likely]]
+        return 0;
+    ThreadCarrier::of(vm).willMakeFinalizationRegistry();
+    return JSThread::currentID(vm);
+}
+
+void JSFinalizationRegistry::runCleanupAsTaskOfThread(VM& vm)
+{
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    m_hasAlreadyScheduledWork = false;
+    vm.didSynchronizeWithOtherThreads();
+    runFinalizationCleanup(realm());
+    if (Exception* exception = scope.exception(); exception && scope.clearExceptionExceptTermination())
+        realm()->globalObjectMethodTable()->reportUncaughtExceptionAtEventLoop(realm(), exception);
 }
 
 void JSFinalizationRegistry::finishCreation(VM& vm, JSGlobalObject* globalObject, JSObject* callback)
@@ -169,19 +184,21 @@ void JSFinalizationRegistry::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionSc
         return !bucket.value.size();
     });
 
-    if (m_threadID && m_threadID != threadIDForFinalizationRegistry(vm)) [[unlikely]] {
+    if (m_threadID) [[unlikely]] {
+        if (ThreadMailbox* mailbox = ThreadCarrier::of(vm).mailboxForCleanup(m_threadID)) {
+            if ((readiedCell || deadCount(locker)) && !std::exchange(m_hasAlreadyScheduledWork, true))
+                mailbox->addTask(this);
+            return;
+        }
         m_threadID = 0;
         m_hasAlreadyScheduledWork = false;
     }
 
     if (!m_hasAlreadyScheduledWork && (readiedCell || deadCount(locker))) {
-        VM& cleanupVM = m_threadID ? vm : vm.rootVM();
+        VM& cleanupVM = vm.rootVM();
         auto weakTicket = cleanupVM.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::ImminentlyScheduled, cleanupVM, this, { });
         bool queued = cleanupVM.deferredWorkTimer->scheduleWorkSoonIfActive(weakTicket, [this](DeferredWorkTimer::Ticket&) {
             JSGlobalObject* globalObject = this->realm();
-            // The Thread can have ended first, and left the task to the next one that uses its VM.
-            if (m_threadID != threadIDForFinalizationRegistry(globalObject->vm())) [[unlikely]]
-                return;
             this->m_hasAlreadyScheduledWork = false;
             this->runFinalizationCleanup(globalObject);
         });

@@ -188,7 +188,6 @@ static void loadIndexOfText(StubAssembler& jit, const KeyedProbeRegisters& regis
 
     Jump hasIndexedStorage = jit.branchTest8(CCallHelpers::NonZero, Address(registers.base, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(IndexingShapeMask));
     isNoSuchKey.append(branchIfNotCompiledObjectOfThisImage(jit, registers.base));
-    isNoSuchKey.append(branchIfSlimObject(jit, registers.base));
     if (element == ElementUnderText::IsLookedFor)
         isNoSuchKey.append(jit.branchTest32(CCallHelpers::Zero, Address(registers.base, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)));
     hasIndexedStorage.link(&jit);
@@ -735,10 +734,7 @@ static void locateAcceptedKind(StubAssembler& jit, GPRReg value, GPRReg type, GP
         isOfOtherRealm = branchIfNotOfThisRealm(jit, entry);
     }
     loadShapeWordWithMark(jit, value, kind);
-    if (jit.bindingPolicy().hasSlimObjects)
-        hasKind.append(jit.branchTest32(CCallHelpers::NonZero, kind, TrustedImm32(bitThatSlimObjectsLack)));
-    else
-        hasKind.append(jit.branch32(CCallHelpers::AboveOrEqual, kind, TrustedImm32(static_cast<int32_t>(AcceptedKindOfValue::leastWordThatIsKind))));
+    hasKind.append(jit.branch32(CCallHelpers::AboveOrEqual, kind, TrustedImm32(static_cast<int32_t>(AcceptedKindOfValue::leastWordThatIsKind))));
     Jump isCompiledClosure = jit.branch8(CCallHelpers::Equal, Address(value, JSCell::typeInfoTypeOffset()), TrustedImm32(CompiledClosureType));
     if (isOfOtherRealm.isSet())
         isOfOtherRealm.link(&jit);
@@ -1939,7 +1935,6 @@ static void returnPresenceOfElement(StubAssembler& jit, PresenceQuestion questio
     jit.load8(Address(base, JSCell::typeInfoTypeOffset()), type);
     JumpList isNotCompiledObject;
     isNotCompiledObject.append(jit.branch32(CCallHelpers::NotEqual, type, TrustedImm32(CompiledObjectType)));
-    isUnknown.append(branchIfSlimObject(jit, base));
     JumpList isAbsentInExtraProperties;
     JumpList extraPropertiesHaveOtherStorage;
     const GPRReg hiddenWordOffset = type;
@@ -2314,7 +2309,6 @@ static void removeElementAndReturn(StubAssembler& jit, const KeyedProbeRegisters
     jit.returnToCaller();
 
     isCompiledObject.link(&jit);
-    asksOperation.append(branchIfSlimObject(jit, base));
     asksOperation.append(jit.branchTest32(CCallHelpers::Zero, Address(base, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)));
     asksOperation.append(jit.branchTest32(CCallHelpers::NonZero, Address(structure, Structure::bitFieldOffset()), TrustedImm32(Structure::s_mayBePrototypeBits)));
     loadExtraPropertiesByStructure(jit, base, structure, registers.structureID, object, asksOperation);
@@ -2507,7 +2501,6 @@ void generateReflectSet(StubAssembler& jit)
     checkStubOperands(store, { base, key, value });
     hasNoPlace.link(&jit);
     asksOperation.append(jit.branchIfNotType(base, CompiledObjectType));
-    asksOperation.append(branchIfSlimObject(jit, base));
     asksOperation.append(jit.branchTest32(CCallHelpers::NonZero, Address(base, offsetOfOrderWord), TrustedImm32(~orderAndCountMask)));
     const ProbedSlot slot = findKeyedSlot(jit, SlotAccess::Store, registers, StructureIDOfBase::IsLoaded, asksOperation, asksOperation);
     asksOperation.append(branchIfKeyedSlotKindDiffers(jit, registers, Slot::Kind::Field));

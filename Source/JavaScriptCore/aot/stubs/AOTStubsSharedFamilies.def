@@ -11,6 +11,7 @@ v(TryPutSharedElement, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice,
 v(GetSharedArrayLength, CalledByCode, (), SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, GetSharedArrayLength)
 v(FindSharedElement, CalledByCode, (), SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, FindSharedElement)
 v(FindSharedLength, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, FindSharedLength)
+v(TryGetCharactersInSharedMap, CalledByCode, (Latin1, UTF16), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, reads(CollectionStorage, CollectionEntries, StringStorage), TryGetCharactersInSharedMap)
 v(MethodOfSharedTable, CalledByCode, (MapDelete, MapGet, MapHas, MapSet, SetAdd, SetDelete, SetHas), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, MethodOfSharedTable)
 v(NewLockedTable, InternalEntry, (Map, Set), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, NewLockedTable)
 v(GrowLockedTable, InternalEntry, (Map, Set), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, GrowLockedTable)

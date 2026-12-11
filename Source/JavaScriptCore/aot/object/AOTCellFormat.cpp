@@ -139,7 +139,7 @@ static constexpr bool isValidWord(WordAtShapeOffset content, uint32_t word)
 {
     switch (content) {
     case WordAtShapeOffset::ShapeWord:
-        return (word & compiledObjectShapeBit) || !(word & bitThatSlimObjectsLack);
+        return word & compiledObjectShapeBit;
     case WordAtShapeOffset::UpperHalfOfPointer:
         return !(word & ~pointerUpperHalfBits);
     case WordAtShapeOffset::UpperHalfOfValue:
@@ -162,7 +162,7 @@ static constexpr bool isValidWord(WordAtShapeOffset content, uint32_t word)
     return false;
 }
 
-static_assert(isValidWord(WordAtShapeOffset::ShapeWord, shapeWordOf(1)) && !isValidWord(WordAtShapeOffset::ShapeWord, closureWordMarker));
+static_assert(isValidWord(WordAtShapeOffset::ShapeWord, shapeWordOf(1)) && !isValidWord(WordAtShapeOffset::ShapeWord, pointerUpperHalfBits));
 static_assert(isValidWord(WordAtShapeOffset::UpperHalfOfPointer, 0) && isValidWord(WordAtShapeOffset::UpperHalfOfPointer, pointerUpperHalfBits) && !isValidWord(WordAtShapeOffset::UpperHalfOfPointer, 0u - 5));
 static_assert(isValidWord(WordAtShapeOffset::HashOfSubstring, pointerUpperHalfBits) && isValidWord(WordAtShapeOffset::HashOfSubstring, 0xfeffff) && !isValidWord(WordAtShapeOffset::HashOfSubstring, 0x7f0000) && !isValidWord(WordAtShapeOffset::HashOfSubstring, 0xffff12) && !isValidWord(WordAtShapeOffset::HashOfSubstring, closureWordMarker));
 static_assert(isValidWord(WordAtShapeOffset::UpperHalfOfValue, 0) && !isValidWord(WordAtShapeOffset::UpperHalfOfValue, static_cast<uint32_t>(JSValue::NumberTag >> 32)) && !isValidWord(WordAtShapeOffset::UpperHalfOfValue, 1u << (JSValue::DoubleEncodeOffsetBit - 32)));

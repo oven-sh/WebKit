@@ -79,6 +79,9 @@ NEVER_INLINE void WeakMapImpl<WeakMapBucket>::addWithThreads(VM& vm, JSCell* key
 {
     willAddWeakEntry(vm, this, key, value);
     CellLocker threadLocker { this };
+    if (m_buffer == emptyBuffer()) [[unlikely]]
+        rehashWithThreads(initialCapacity, RehashMode::Normal);
+    publicationFence();
     addWithoutLocking(vm, key, value, hash);
 }
 
@@ -136,8 +139,9 @@ ALWAYS_INLINE void WeakMapImpl<WeakMapBucket>::addBucket(VM& vm, JSCell* key, JS
     ASSERT(newEntry);
     ASSERT(newEntry->isEmpty());
 
-    newEntry->setKey(vm, this, key);
     newEntry->setValue(vm, this, value);
+    publicationFence();
+    newEntry->setKey(vm, this, key);
     ++m_keyCount;
 
     if (shouldRehashAfterAdd())
@@ -180,6 +184,7 @@ ALWAYS_INLINE void WeakMapImpl<WeakMapBucket>::shrinkAndReportBufferAtGCEnd()
 {
     if (shouldShrink())
         rehash(RehashMode::RemoveBatching);
+    destroyOutgrownBuffers();
 
     // The heap counts the buffer as it is now that the dead keys went, also of an old table, which no visit came by.
     // Its count only ever goes up. An eden collection only collects what was allocated since the last collection, and the
@@ -210,6 +215,8 @@ void WeakMapImpl<WeakMapBucket>::rehash(RehashMode mode)
         capacity = nextCapacityAfterBatchRemoval(capacity, m_keyCount);
     } else
         capacity = nextCapacity(capacity, m_keyCount);
+    if (threadsEnabled()) [[unlikely]]
+        return rehashWithThreads(capacity, mode);
     makeAndSetNewBuffer(capacity);
 
     auto* buffer = this->buffer();
@@ -237,6 +244,43 @@ void WeakMapImpl<WeakMapBucket>::rehash(RehashMode mode)
     ASSERT(oldBuffer != m_buffer);
     if (oldBuffer != inlineBuffer())
         WeakMapBufferType::destroy(oldBuffer);
+}
+
+template<typename WeakMapBucket>
+NEVER_INLINE void WeakMapImpl<WeakMapBucket>::rehashWithThreads(uint32_t capacity, RehashMode mode)
+{
+    // A reader uses the capacity that it has loaded with any later buffer.
+    if (mode != RehashMode::RemoveBatching)
+        capacity = std::max(capacity, m_capacity);
+    WeakMapBufferType* filled = WeakMapBufferType::create(capacity + sizeof(OutgrownBuffer) / sizeof(WeakMapBucket)).leakPtr();
+    for (WeakMapBucket& entry : std::span { buffer(), m_capacity }) {
+        if (entry.isEmpty() || entry.isDeleted())
+            continue;
+        uint32_t index = jsWeakMapHash(entry.key());
+        while (!filled->buffer()[index & (capacity - 1)].isEmpty())
+            ++index;
+        filled->buffer()[index & (capacity - 1)].copyFrom(entry);
+    }
+
+    WTF::atomicStore<MemoryOrder::Relaxed>(&m_version, m_version + versionBitOfRehash);
+    WTF::storeStoreFence();
+    WeakMapBufferType* next = capacity == m_capacity ? m_buffer : capacity == initialCapacity ? inlineBuffer() : filled;
+    if (next != filled) {
+        memcpy(static_cast<void*>(next), filled, WeakMapBufferType::allocationSize(capacity));
+        WeakMapBufferType::destroy(filled);
+    }
+    if (next != m_buffer && hasOutOfLineBuffer()) {
+        if (mode == RehashMode::RemoveBatching) {
+            destroyOutgrownBuffers();
+            WeakMapBufferType::destroy(m_buffer);
+        } else
+            outgrownBy(next, capacity) = { m_buffer, m_capacity };
+    }
+    WTF::atomicStore<MemoryOrder::Release>(&m_buffer, next);
+    WTF::atomicStore<MemoryOrder::Release>(&m_capacity, capacity);
+    WTF::atomicStore<MemoryOrder::Release>(&m_version, m_version + versionBitOfRehash);
+    m_deleteCount = 0;
+    checkConsistency();
 }
 
 template<typename WeakMapBucket>

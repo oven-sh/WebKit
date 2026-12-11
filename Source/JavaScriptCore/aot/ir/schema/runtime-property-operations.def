@@ -81,6 +81,8 @@ runtime PauseBurst : size_t (uint32_t mayStop) ; reads(all) writes(AllocatorStat
 runtime LengthOfSharedArray, SizeOfSharedCollection : size_t (JSCell* owner) ; reads(all)
 runtime FindSharedElement : EncodedJSValue (EncodedJSValue base, EncodedJSValue position) ; reads(all)
 runtime FindInSharedWeakCollection : EncodedJSValue (JSCell* collection, EncodedJSValue lookupKey) ; reads(all)
+runtime TryGetCharactersInLockedMap, TryGetCharactersInStripedMap : EncodedJSValue (JSCell* map, const Latin1Character* characters, uint32_t length, uint32_t is8Bit) ; reads(CollectionStorage, CollectionEntries, StringStorage) ; leaf
+runtime SharedMapGetStringRange : EncodedJSValue (JSCell* collection, JSCell* string, uint32_t start, uint32_t end) ; RuntimeCreatesString
 runtime SharedMapGet, SharedMapHas : EncodedJSValue (JSCell* collection, EncodedJSValue lookupKey) ; RuntimeCreatesString
 runtime SharedMapSet : EncodedJSValue (JSCell* map, EncodedJSValue lookupKey, EncodedJSValue value) ; reads(all) writes(CollectionStorage, CollectionEntries, StringStorage, AllocatorState, RuntimeState) throws collects
 runtime SharedSetAdd, SharedMapDelete : EncodedJSValue (JSCell* collection, EncodedJSValue lookupKey) ; reads(all) writes(CollectionStorage, CollectionEntries, StringStorage, AllocatorState, RuntimeState) throws collects

@@ -457,6 +457,51 @@ static void emitAppendToCompactTable(StubAssembler& jit, const HashTableRegister
     finish(jit);
 }
 
+static Address operandSetAside(unsigned index)
+{
+    return AOT_OWNERSHIP_WORD(operandsSetAside).withOffset(index * sizeof(uint64_t));
+}
+
+// Goes on from the exits of a search in a table that this thread has to itself or reads. Whoever inserts learns only of hits.
+static void emitFindSubstringInSharedTable(StubAssembler& jit, const HashTableRegisters& registers, HashTableExits& exits, std::optional<GPRReg> value)
+{
+    constexpr int32_t maxLengthHashedAgain = 48;
+    const GPRReg characters = registers.candidate;
+    const GPRReg length = value ? jit.clobberOperand(2) : jit.clobberRegister(argumentGPR(1));
+    std::exchange(exits.unknown, { }).link(&jit);
+    exits.unknown.append(jit.branchIfNotCell(registers.key));
+    exits.unknown.append(jit.branchIfNotString(registers.key));
+    jit.loadPtr(Address(registers.key, JSString::offsetOfValue()), characters);
+    load8BitCharactersOfSubstring(jit, registers.key, characters, registers.cursor, exits.unknown);
+    exits.unknown.append(jit.branch32(CCallHelpers::Above, Address(registers.key, JSRopeString::offsetOfLength()), TrustedImm32(maxLengthHashedAgain)));
+    jit.store64(registers.key, operandSetAside(0));
+    if (value)
+        jit.store64(*value, operandSetAside(1));
+    jit.load32(Address(registers.key, JSRopeString::offsetOfLength()), length);
+    jit.move(characters, jit.clobberOperand(1));
+    auto restoreOperands = [&] {
+        jit.load64(operandSetAside(0), registers.key);
+        if (value)
+            jit.load64(operandSetAside(1), *value);
+    };
+
+    HashTableExits byCharacters;
+    emitFindLatin1CharactersInHashTable(jit, registers, length, byCharacters);
+    RELEASE_ASSERT(byCharacters.foundInCompactTable.empty() && byCharacters.foundAmongWideKeys.empty());
+    (insertsUnderLock(jit) ? byCharacters.unknown : exits.absent).append(byCharacters.absent);
+    emitAtExit(jit, byCharacters.foundAmongNarrowKeys, [&] {
+        if (insertsUnderLock(jit)) {
+            restoreOperands();
+            exits.foundAmongNarrowKeys.append(jit.jump());
+            return;
+        }
+        exits.foundAmongNarrowKeys.append(jit.branchAdd32(CCallHelpers::PositiveOrZero, TrustedImm32(-1), AOT_OWNERSHIP_WORD(substringHitsUntilOneIsResolved)));
+    });
+    byCharacters.unknown.link(&jit);
+    restoreOperands();
+    exits.unknown.append(jit.jump());
+}
+
 static void emitInsert(StubAssembler& jit, const HashTableRegisters& registers, CompactTableOwner owner)
 {
     std::optional<GPRReg> value;
@@ -466,6 +511,8 @@ static void emitInsert(StubAssembler& jit, const HashTableRegisters& registers, 
     if (!insertsUnderLock(jit))
         exits.unknown.append(branchIfPublished(jit, registers.owner));
     emitFindInHashTable(jit, registers, { .comparison = keyComparisonOf(jit), .findsInsertionPoint = true }, exits);
+    if (insertsUnderLock(jit))
+        emitFindSubstringInSharedTable(jit, registers, exits, value);
     exits.foundInCompactTable.append(exits.foundAmongWideKeys);
     if (!value) {
         exits.foundInCompactTable.append(exits.foundAmongNarrowKeys);
@@ -556,6 +603,46 @@ static void emitLookupInWeakTable(StubAssembler& jit, WeakTableLookup lookup)
     const GPRReg mask = registers.keys;
     const GPRReg bucket = registers.table;
     const bool isMap = lookup != WeakTableLookup::SetHas;
+    if (jit.options().sharesCollections) {
+        // As WeakMapImpl::findWithThreads(). It may spin, since the version is odd only for as long as a copy takes.
+        static_assert(JSWeakMap::offsetOfVersion() == JSWeakSet::offsetOfVersion());
+        const GPRReg version = registers.entry;
+        JumpList isAbsent { jit.branchIfNotCell(key) };
+        Label retry = jit.label();
+        emitHashOfBits(jit, key, hash, other, bucket);
+        jit.load64(Address(table, JSWeakMap::offsetOfVersion()), version);
+        jit.loadFence();
+        jit.load32(Address(table, JSWeakMap::offsetOfCapacity()), mask);
+        jit.loadFence();
+        jit.loadPtr(Address(table, JSWeakMap::offsetOfBuffer()), buffer);
+        jit.and64(TrustedImm32(~static_cast<int32_t>(JSWeakMap::versionBitOfRehash)), version);
+        jit.sub32(TrustedImm32(1), mask);
+        Label probe = jit.label();
+        jit.and32(mask, hash);
+        if (isMap)
+            jit.lshift32(hash, TrustedImm32(1), bucket);
+        jit.loadPtr(BaseIndex(buffer, isMap ? bucket : hash, CCallHelpers::TimesEight, MapBucket::offsetOfKey()), other);
+        jit.loadFence();
+        if (lookup == WeakTableLookup::MapGet) {
+            jit.load64(BaseIndex(buffer, bucket, CCallHelpers::TimesEight, MapBucket::offsetOfValue()), bucket);
+            jit.loadFence();
+        }
+        jit.branch64(CCallHelpers::NotEqual, version, Address(table, JSWeakMap::offsetOfVersion())).linkTo(retry, &jit);
+        Jump isFound = jit.branchPtr(CCallHelpers::Equal, other, key);
+        jit.add32(TrustedImm32(1), hash);
+        jit.branchTestPtr(CCallHelpers::NonZero, other).linkTo(probe, &jit);
+        isAbsent.link(&jit);
+        Label wasDeleted = jit.label();
+        returnConstant(jit, lookup == WeakTableLookup::MapGet ? jsUndefined() : jsBoolean(false));
+        isFound.link(&jit);
+        if (lookup != WeakTableLookup::MapGet)
+            return returnConstant(jit, jsBoolean(true));
+        jit.branchTest64(CCallHelpers::Zero, bucket).linkTo(wasDeleted, &jit);
+        jit.move(bucket, result);
+        jit.returnToCaller();
+        return;
+    }
+
     Jump notCell = jit.branchIfNotCell(key);
     emitHashOfBits(jit, key, hash, other, bucket);
     jit.loadPtr(Address(table, JSWeakMap::offsetOfBuffer()), buffer);
@@ -596,6 +683,17 @@ StubSignature signatureOfMapDelete(StubKey) { return signatureOfLookup(); }
 StubSignature signatureOfSetDelete(StubKey) { return signatureOfLookup(); }
 StubSignature signatureOfMapSet(StubKey) { return StubSignature::withGPRResult({ ownerOfHashTableGPR, argumentGPR(0), argumentGPR(1) }); }
 
+// This only keeps threads off the lock of a striped table. The search would leave it to the operation too.
+static Jump branchIfTableIsStriped(StubAssembler& jit, const HashTableRegisters& registers)
+{
+    jit.loadPtr(Address(registers.owner, offsetOfHashTableStorage()), registers.candidate);
+    Jump hasNoStorage = jit.branchTestPtr(CCallHelpers::Zero, registers.candidate);
+    static_assert(!static_cast<uint8_t>(CompactTable::Status::Live));
+    Jump isStriped = jit.branchTest8(CCallHelpers::NonZero, Address(registers.candidate, CompactTable::offsetOfStatus()));
+    hasNoStorage.link(&jit);
+    return isStriped;
+}
+
 StubSignature signatureOfMethodOfSharedTable(StubKey key)
 {
     return key == methodOfSharedTable(TableMethod::MapSet) ? signatureOfMapSet(key) : StubSignature::withGPRResult({ ownerOfHashTableGPR, argumentGPR(0) });
@@ -614,6 +712,7 @@ static void emitFindInSharedTable(StubAssembler& jit, TableMethod method)
         HashTableExits exits;
         emitFindInHashTable(jit, registers, { .comparison = KeyComparison::AnyValue }, exits);
         RELEASE_ASSERT(exits.foundInImage.empty() && exits.hasNoStorage.empty());
+        emitFindSubstringInSharedTable(jit, registers, exits, std::nullopt);
         if (method == TableMethod::MapGet && hasFoundExit(exits)) {
             JumpList valueIsWide;
             emitLoadValueOfCompactTable(jit, registers, exits, valueIsWide, [&] {
@@ -640,12 +739,7 @@ static void emitFindInSharedTable(StubAssembler& jit, TableMethod method)
 
     if (method == TableMethod::MapSet || method == TableMethod::SetAdd)
         isLeftToOperation.append(branchIfPublished(jit, registers.owner));
-    // This only keeps threads off the lock of a striped table. The search would leave it to the operation too.
-    jit.loadPtr(Address(registers.owner, offsetOfHashTableStorage()), registers.candidate);
-    Jump hasNoStorage = jit.branchTestPtr(CCallHelpers::Zero, registers.candidate);
-    static_assert(!static_cast<uint8_t>(CompactTable::Status::Live));
-    isLeftToOperation.append(jit.branchTest8(CCallHelpers::NonZero, Address(registers.candidate, CompactTable::offsetOfStatus())));
-    hasNoStorage.link(&jit);
+    isLeftToOperation.append(branchIfTableIsStriped(jit, registers));
 
     JumpList isInUse = Ownership::tryEnterOrLock(jit, registers.owner, registers.hash, registers.candidate, insertsUnderLock(jit) ? Ownership::Use::Write : Ownership::Use::Read);
     if (insertsUnderLock(jit))
@@ -659,6 +753,62 @@ static void emitFindInSharedTable(StubAssembler& jit, TableMethod method)
         find([&] { emitUnlockAfterReading(jit, registers.owner, registers.candidate); });
     }
     isLeftToOperation.link(&jit);
+}
+
+StubSignature signatureOfTryGetCharactersInSharedMap(StubKey key) { return signatureOfFindCharactersInMap(key); }
+
+// Answers with the empty value where it cannot tell.
+void generateTryGetCharactersInSharedMap(StubAssembler& jit)
+{
+    const bool is8Bit = jit.key() == tryGetCharactersInSharedMap(true);
+    const HashTableRegisters registers = HashTableRegisters::take(jit);
+    const GPRReg length = jit.operand(2);
+    auto callLeaf = [&](Entry leaf) {
+        RELEASE_ASSERT(noOverlap(registers.cursor, registers.entry, registers.table, leafArgumentGPR(0), leafArgumentGPR(1), leafArgumentGPR(2)));
+        jit.move(registers.owner, registers.cursor);
+        jit.move(registers.key, registers.entry);
+        jit.move(length, registers.table);
+        jit.move(registers.cursor, leafArgumentGPR(0));
+        jit.move(registers.entry, leafArgumentGPR(1));
+        jit.move(registers.table, leafArgumentGPR(2));
+        jit.move(TrustedImm32(is8Bit), leafArgumentGPR(3));
+        jit.callLeaf(leaf);
+        jit.move(GPRInfo::returnValueGPR, jit.result());
+    };
+    auto find = [&](const auto& unlock) {
+        auto unlockAndReturn = [&] {
+            unlock();
+            jit.returnToCaller();
+        };
+        if (is8Bit) {
+            HashTableExits exits;
+            emitFindLatin1CharactersInHashTable(jit, registers, length, exits);
+            JumpList valueIsWide;
+            if (hasFoundExit(exits))
+                emitLoadValueOfCompactTable(jit, registers, exits, valueIsWide, unlockAndReturn);
+            emitAtExit(jit, exits.absent, [&] {
+                unlock();
+                returnConstant(jit, jsUndefined());
+            });
+            exits.unknown.link(&jit);
+        }
+        jit.store64(registers.owner, operandSetAside(0));
+        callLeaf(Entry::operationAOTTryGetCharactersInLockedMap);
+        jit.load64(operandSetAside(0), registers.owner);
+        unlockAndReturn();
+    };
+
+    Jump isStriped = branchIfTableIsStriped(jit, registers);
+    JumpList isInUse = Ownership::tryEnterOrLock(jit, registers.owner, registers.hash, registers.candidate, Ownership::Use::Read);
+    find([&] { Ownership::leaveOrUnlock(jit, registers.owner, registers.candidate); });
+    isInUse.link(&jit);
+    JumpList isHeld;
+    emitLockForReading(jit, registers.owner, registers.hash, registers.candidate, isHeld);
+    find([&] { emitUnlockAfterReading(jit, registers.owner, registers.candidate); });
+    isHeld.link(&jit);
+    isStriped.link(&jit);
+    callLeaf(Entry::operationAOTTryGetCharactersInStripedMap);
+    jit.returnToCaller();
 }
 
 void generateMethodOfSharedTable(StubAssembler& jit)
@@ -810,6 +960,11 @@ static void emitFindSubstringByItsCharacters(StubAssembler& jit, const HashTable
         isOther.append(jit.branchTestPtr(CCallHelpers::NonZero, characters, TrustedImm32(UsesOfSubstringAsKey::two)));
         jit.add64(TrustedImm32(UsesOfSubstringAsKey::one), characters);
         jit.store64(characters, Address(registers.key, JSRopeString::offsetOfFiber0()));
+    } else {
+        // Its uses cannot be counted with a plain store.
+        constexpr int32_t maxLengthHashedAgain = 48;
+        isOther.append(jit.branch32(CCallHelpers::Above, Address(registers.key, JSRopeString::offsetOfLength()), TrustedImm32(maxLengthHashedAgain)));
+        isOther.append(branchIfSurvivedCollection(jit, registers.key));
     }
     load8BitCharactersOfSubstring(jit, registers.key, characters, length, isOther);
     jit.load32(Address(registers.key, JSRopeString::offsetOfLength()), length);
@@ -1645,9 +1800,12 @@ static void emitNewHashTable(StubAssembler& jit, Entry slowPath)
     const AssemblyHelpers::FreeListRefill refill = allocateCellWithLateRefill(jit, result, allocator, scratch, slowCases);
     jit.load64(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.inlineAllocations[kind].header)), scratch);
     jit.store64(scratch, Address(result));
-    for (unsigned word = 1; word < sizeof(Cell) / sizeof(uint64_t); ++word)
-        jit.store64(TrustedImm32(0), Address(result, word * sizeof(uint64_t)));
-    if constexpr (allocation == InlineAllocation::WeakMap || allocation == InlineAllocation::WeakSet) {
+    constexpr bool isWeak = allocation == InlineAllocation::WeakMap || allocation == InlineAllocation::WeakSet;
+    for (unsigned word = 1; word < sizeof(Cell) / sizeof(uint64_t); ++word) {
+        if (!isWeak || word != JSWeakMap::offsetOfVersion() / sizeof(uint64_t) || jit.options().usesThreads)
+            jit.store64(TrustedImm32(0), Address(result, word * sizeof(uint64_t)));
+    }
+    if constexpr (isWeak) {
         static_assert(JSWeakMap::offsetOfInlineStorage() == JSWeakSet::offsetOfInlineStorage() && JSWeakMap::offsetOfBuffer() == JSWeakSet::offsetOfBuffer() && JSWeakMap::offsetOfCapacity() == JSWeakSet::offsetOfCapacity());
         jit.addPtr(TrustedImm32(JSWeakMap::offsetOfInlineStorage()), result, scratch);
         jit.storePtr(scratch, Address(result, JSWeakMap::offsetOfBuffer()));

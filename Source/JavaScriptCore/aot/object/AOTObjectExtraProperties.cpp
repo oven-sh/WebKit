@@ -66,8 +66,7 @@ static CompiledStructure* structureForNewExtraProperties(VM& vm, Object& object,
     StructureTable& structures = object.state().objects->structures;
     const CompiledStructure& current = object.compiledStructure();
     if (!current.extraPropertiesSlot()) {
-        if (!object.isSlim())
-            structures.growFutureCells(current.layout());
+        structures.growFutureCells(current.layout());
         return structures.holdingExtraProperties(vm, current, extra);
     }
     CompiledStructure* structure = namesStructure ? structures.withExtraProperties(vm, current, extra->structure()) : structures.existingWithExtraProperties(current, *extra->structure());
@@ -539,7 +538,7 @@ static bool tryBindFieldsThatTargetLacks(VM& vm, Object& target, Star star)
     if (bound.isEmpty())
         return true;
     star.setFieldsOfTarget(vm, bound.span());
-    target.setOrderWord(target.orderWord() | orderWordHasFieldOutsideSlot);
+    target.at<uint32_t>(offsetOfOrderWord) |= orderWordHasFieldOutsideSlot;
     target.setBearsMark(true);
     return true;
 }
@@ -849,7 +848,7 @@ void Object::setExtraProperties(VM& vm, JSObject* extra, CompiledStructure* with
     writeExtraPropertiesWord(*this, extra);
     vm.mutatorFence();
     publicationFence();
-    setOrderWord(orderWord() | orderWordHasExtraProperties);
+    at<uint32_t>(offsetOfOrderWord) |= orderWordHasExtraProperties;
     vm.mutatorFence();
     setVariantOfStructure(vm, withExtraProperties);
     vm.writeBarrier(this, extra);

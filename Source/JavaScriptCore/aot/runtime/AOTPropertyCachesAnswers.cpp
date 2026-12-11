@@ -370,9 +370,8 @@ static PropertyAnswer classifyFieldRead(const ReadQuery& query, Object& object, 
     if (isAccessor && representation != SlotRepresentation::JSValue && representation != SlotRepresentation::Cell && representation != SlotRepresentation::Cell32 && representation != SlotRepresentation::OptionalCell32)
         return PropertyAnswer::uncacheable(SlotAccess::Read);
     PropertyAnswer answer { .kind = isAccessor ? PropertyAnswerKind::FieldAccessor : PropertyAnswerKind::Field, .isOwn = true, .field = &field };
-    if (!field.canLeaveSlot() || object.isSlim())
+    if (!field.canLeaveSlot())
         return answer;
-
     bool mayExistWithoutStorage = field.flags & fieldMayExistWithoutStorage;
     bool canNameHolder = !isPreparedBeforeLookups(query.globalObject->vm(), query.uid);
     ExtraPropertyLookupResult amongExtraProperties = lookUpExtraProperty(query.globalObject->vm(), object.compiledStructure(), query.uid, query.mode).result;
@@ -1099,9 +1098,6 @@ PropertyAnswer classifyCompiledObjectStore(const StoreQuery& query, Object& obje
     SlotAccess access = accessFor(query.mode);
     if (isNeverCachedName(vm, query.uid) || !isCompiledObject(&object))
         return uncacheableOnce(access);
-    // The stubs that store read the order word.
-    if (object.isSlim())
-        return PropertyAnswer::uncacheable(access);
     if (const FieldData* field = object.fieldNamed(object.state(), query.uid))
         return classifyFieldStore(query, object, *field);
     ExtraPropertyLookup lookup = lookUpExtraProperty(vm, object.compiledStructure(), query.uid, ChainWalkMode::MayAllocate);
@@ -1129,7 +1125,7 @@ static PropertyAnswer classifyCompiledObjectDeletion(const DeletionQuery& query)
     constexpr SlotAccess access = SlotAccess::Delete;
     VM& vm = query.globalObject->vm();
     const CompiledStructure* before = compiledObjectStructureOrNull(query.structureBefore);
-    if (!before || !isCompiledObject(query.base) || uncheckedDowncast<Object>(query.base)->isSlim())
+    if (!before || !isCompiledObject(query.base))
         return PropertyAnswer::uncacheable(access);
     Object& object = *uncheckedDowncast<Object>(query.base);
     if (const FieldData* field = object.fieldNamed(object.state(), query.uid))

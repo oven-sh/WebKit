@@ -433,7 +433,7 @@ Heap::Heap(VM& vm, HeapType heapType)
     size_t memoryAboveCriticalThreshold = static_cast<size_t>(static_cast<double>(m_ramSize) * (1.0 - Options::criticalGCMemoryThreshold()));
     m_maxEdenSizeWhenCritical = memoryAboveCriticalThreshold / 4;
 
-    if (Options::runsCompiledImage() && Options::useGenerationalGC() && !VM::isInMiniMode() && m_localCollector && !threadsEnabled())
+    if (Options::useCollectionPacer() && Options::runsCompiledImage() && Options::useGenerationalGC() && !VM::isInMiniMode() && m_localCollector && !threadsEnabled())
         m_collector->m_pacer = makeUnique<CollectionPacer>(m_minBytesPerCycle / 2);
 
     m_validatesCellVisits = Options::verifyGC();

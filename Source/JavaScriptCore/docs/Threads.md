@@ -50,28 +50,37 @@ Only Linux x86-64 has this so far. Outside of this section and the one above, "t
   when there are `jsThreadCarriers`, and if no idle one has far fewer.
 - **Lending.** Any worker can enter an idle carrier, by loading its thread pointer and its stack pointer. A carrier that wakes an idle one and then
   parks goes there directly, so Threads that take turns stay on one core although they have two VMs. If it does not park, a spinning or napping
-  worker finds the other. The root takes part, so its kernel thread ID can change at a blocking call. `useJSThreadLending=0` turns this off.
-- **Stacks.** The fibers of a carrier take turns on `jsThreadStacksPerCarrier` stacks. Frames are copied away when another fiber needs their stack,
-  and come back to the same address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`.
-  With 0 stacks nothing is copied. A collection scans a fiber if it is full or the fiber has run since it was last scanned.
+  worker finds the other. The root takes part, so its kernel thread ID can change at a blocking call. Whatever goes by the kernel's thread first calls
+  `keepVMsOnTheirThreads()`, which ends lending for the group: `setuid()` and its relatives, priorities, CPU time of a thread, addons, FFI and the sampling profiler.
+  It takes `useJSThreadLending=1`, and never begins with a watchdog or with a preloaded library.
+- **Without lending** a carrier watches its inbox for 5 µs before it is idle. A joiner that cannot run its Threads invites another carrier to take them at once.
+- **Stacks.** Each fiber has addresses of its own, and about 128 of a carrier have their pages. The frames of the others are copied away, and come back to the same
+  address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. Only the first 64 stacks of a carrier have
+  a guard page. A collection scans a fiber if it is full or the fiber has run since it was last scanned.
+  Under a limit on the address space or on data, `new Thread` maps the stack in advance, or throws `RangeError`.
 - **State.** What a Thread has in the VM stays there until another Thread needs the VM (`setThreadAside()`). A new member of the VM, of the `Instance` or of the
   embedder that describes a call on the stack, or that compiled code keeps across a poll, has to be added to `setRareStateAside()`.
-- **Turns.** After its function, a Thread runs its microtasks and the tasks of its `ThreadMailbox`, on a stack that it has to itself. Between two turns it has
-  no frames. A Thread that changes `Client::state()`, by a timer or by I/O, runs the event loop of its carrier, which takes no new Thread until that is over.
+- **Turns.** After its function, a Thread runs its microtasks and the tasks of its `ThreadMailbox`. Between two turns it has no frames.
+- **Event loops.** A Thread that changes `Client::state()`, by a timer or by I/O, claims an event loop, which the client puts in the VM whenever that Thread runs.
+  The loop parks in `waitForEvents()`, and one native thread watches the descriptors of all. Up to `jsThreadCarriers` Threads that are alone on their carrier
+  block on their descriptor themselves, and keep the carrier. The shell has one loop for all Threads of a VM, and the first runs the callbacks of the others.
+- **System calls** that can wait for another Thread are made by a helper if the carrier has other Threads (`tryRunElsewhere()`).
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
-  It preempts, at a poll of JavaScript code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
+  It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
   waited long although every core is busy, first on spare carriers.
 
 ### What Threads of one carrier still share
 
-These need more blocked Threads than `jsThreadCarriers`.
+Threads share a carrier when more than `jsThreadCarriers` are blocked, when twice as many compute, or when `join()` runs one.
 
-- If several of them use the event loop, the first runs all their callbacks as its own, only while none of the others is in a turn, and they end together.
-- One that is in a system call, in WebAssembly or in other native code keeps the others waiting.
-- A fiber whose frames have been copied cannot go on while a pinned one is on its stack. If that one is waiting for it, they deadlock.
-
-A Thread that `join()` runs is on the joiner's carrier however few there are. What belongs to a VM, as a WebAssembly instance or a host object
-does, can be used by all Threads of its carrier. A `FinalizationRegistry` goes to the root if another Thread has its VM at a collection.
+- What belongs to a VM, as a WebAssembly instance or a host object does, can be used by all Threads of its carrier, where any other gets `ConcurrentAccessError`.
+- A task for the thread that made a cell goes to any event loop of that cell's VM, unless the embedder has noted the Thread.
+- An unhandled rejection waits for a Thread that may have made the promise in its current turn (`PromisesOfTurns`). That can be one that has not, and
+  that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.
+- Native code that neither parks nor polls keeps the others waiting: an FFI call, one search of a regular expression, a query or the busy handler of SQLite.
+  If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second.
+- With `jsThreadStacksPerCarrier`, or when no other stack can be mapped, fibers take turns on the same addresses. One whose frames have been copied
+  cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
 
 ## A thread is a VM
 
@@ -192,6 +201,10 @@ before it uses the element. It has to be the same each time, unlocked, and of an
 see the keys of one moment unless they run a getter or a trap. `for`-`in` lists the object's own keys that way, and then each prototype's. The
 list is cached only if the prototypes have the same structures before and after.
 
+The stubs of compiled code that copy an object hold it likewise, or are in a section. A filled slot can be overwritten meanwhile, so they and the
+plans of `AOTObjectAssign.cpp` load each once. A copy in line takes no lock. Its source has passed one test of the whole order word, which lists
+every field of the layout, and none of those is accessed by name. So it has these keys until the next poll.
+
 `JSON.stringify()` is no snapshot. Its fast path shares the locks of the objects that it is inside of, so another thread that uses
 one of those may wait for as long as that object is being written.
 
@@ -222,6 +235,13 @@ lock, so threads that use the same names write to no common memory.
 The lock of a `Map`, `Set`, `WeakMap` or `WeakSet` guards its table, and the obsolete tables that iterators still point to. An
 iterator is locked before its collection. Each step of an iteration shares the lock and writes nothing to the table, so another
 thread's changes look like those of the loop's body. `get()` and `has()` of an ordinary `Map` or `Set` take no lock.
+
+Nor do those of a `WeakMap` or `WeakSet`. An entry gets its value before its key, and is not used again once it is deleted. A rehash changes a
+version before and after it moves anything, which a reader compares at each bucket. Until the next pause of the collector the capacity only grows
+and outgrown buffers stay, so a reader that loads the capacity first stays inside its buffer.
+
+Compiled code finds a short substring by its characters, and `map.get(text.slice(a, b))` makes no string. The stub returns the value, since a
+place in the table means nothing once it has let go. A substring cannot count its own hits, so a thread resolves the key of one hit in 127.
 
 A `WeakRef` has room for the job of one thread, the one that made it. Any other thread keeps the targets it has read in a set of its
 own until its job ends. A `FinalizationRegistry` calls back on the thread that made it, and on the main thread once that has ended.
@@ -330,8 +350,8 @@ type, or tests the word that it uses (`loadWordOfClosureFoundSlim()`, `SlimClosu
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
 thread's hashed table, validate a read after the load, and store under the lock. They also create fields, add properties and grow storage there,
-as long as the allocator has room. A read first asks the answers of its site (`GetSharedAtSite`). `Object.assign()` copies in bulk only into an object
-that has just been made and given to nothing else. `Thread.restrict` moves every public field to the extra
+as long as the allocator has room. A read first asks the answers of its site (`GetSharedAtSite`). Behind them, C++ finds a data property without the lock
+in the same way (`lookUpInSharedObject()`). `Object.assign()` stores in the order of the source, unless its target has just been made and given to nothing else. `Thread.restrict` moves every public field to the extra
 properties and restricts those. Its structure then overrides `getPrototype` and does not count as having the prototype of its layout.
 A restricted array keeps its type, so a program that mentions `Thread.restrict` reads the length of a shared array in the general way.
 
@@ -491,7 +511,7 @@ under way as if all its cells had been allocated since that began.
 
 Without threads, eden can be twice the old generation or more. Cells do not move, so a heap that is growing ends up with all the garbage of
 its last eden as holes. Once a thread has been started, eden is limited to an eighth of the heap (`updateLimitOfEden()`), but to no less than
-512 MB (a 32nd of a small machine's memory), than the threads' shares, than what keeps its pauses to a tenth of the running time, or than
+32 MB (a 32nd of a small machine's memory), than the threads' shares, than what keeps its pauses to a tenth of the running time, or than
 the last full collection freed of the old generation. Full collections, and the point where marking stops being concurrent, still go by
 the size without the limit. A full collection that is due waits for less than a whole eden, so a heap that only grows has more of them.
 
@@ -718,7 +738,7 @@ The analysis needs Link's facts, so a rule of the scan or of Link that rests on 
 
 This is not circular: up to the first race that breaks an assumption, Link's facts hold, so the analysis sees both sides of that race. So name an operation for every place that another thread would have to touch to break the rule, and keep `usesThreads` if there is none, or if the rule itself would hide one side from the analysis.
 
-Link follows what the function of a `Thread` returns to `join()` and `asyncJoin()`, so a result keeps its proven types and its small layout. `Thread.current` is a second way to the same object. If the program reads it, or unseen code can run, every `Thread` escapes with its result (`threadsMayFindThemselves()`). The program counts as reading it once it loses sight of the global object, of `Thread` or of its prototype, or may ask a `Thread` for its constructor.
+Link follows what the function of a `Thread` returns to `join()` and `asyncJoin()`, so a result keeps its proven types and its small layout. `Thread.current` is a second way to the same object. If the program reads it, or unseen code can run, every `Thread` escapes with its result (`threadsMayFindThemselves()`). The program counts as reading it once it loses sight of the global object, of `Thread` or of its prototype, or may ask a `Thread` for its constructor. So it does once it writes on `Thread` or asks it for a name that is not its own, since that may run an accessor.
 
 ### Where it could be more precise
 

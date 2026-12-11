@@ -8065,6 +8065,7 @@ void BuiltinsInReach::noteWrite(BuiltinID holder, PropertyKeyID key, bool onlyDe
 {
     const Program& program = m_inputs->program;
     holder = program.builtins().canonicalID(holder);
+    m_threadConstructorIsWritten |= holder == Builtins::Thread;
     if (onlyDeletes && (!key || findOwnMember(program, holder, key)) && !m_linked->lookups.holdersWhoseMembersAreDeleted.set(holder.index())) {
         m_wasToldSomethingNew = true;
         m_builder->noteDeletionOfMemberOf(holder);

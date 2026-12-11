@@ -65,9 +65,11 @@ public:
     void sweep()
     {
         // A WeakSet with blocks is always on one of MarkedSpace's active lists.
-        if (threadsEnabled() || isOnList()) [[unlikely]]
+        if (isOnListWithoutLock()) [[unlikely]]
             sweepSlow();
     }
+    // Any thread can put it on the list of new sets, for a cell that is alive.
+    bool isOnListWithoutLock() const { return prev(); }
     JS_EXPORT_PRIVATE void shrink();
 
     // finalizeDeadHandles() may run off the mutator (one sweeper at a time); releaseBlocks() must run on the mutator.

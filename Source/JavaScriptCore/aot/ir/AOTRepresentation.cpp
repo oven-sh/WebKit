@@ -140,7 +140,6 @@ Representation representationOf(SlotRepresentation slot)
         return Representation::Cell;
     case SlotRepresentation::Cell32:
     case SlotRepresentation::OptionalCell32:
-    case SlotRepresentation::RotatedCell32:
         return Representation::Cell32;
     case SlotRepresentation::JSValue:
     case SlotRepresentation::OptionalBoolean:
@@ -188,7 +187,6 @@ Representation loadedRepresentationOf(SlotRepresentation slot, const Type& loade
     case SlotRepresentation::Cell:
     case SlotRepresentation::Cell32:
     case SlotRepresentation::OptionalCell32:
-    case SlotRepresentation::RotatedCell32:
     case SlotRepresentation::JSValue:
     case SlotRepresentation::DeferredClosure:
         break;

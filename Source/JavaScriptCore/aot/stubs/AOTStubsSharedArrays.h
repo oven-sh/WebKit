@@ -31,6 +31,7 @@ constexpr StubKey pushToSharedArray() { return StubKey(StubFamily::PushToSharedA
 constexpr StubKey popFromSharedArray() { return StubKey(StubFamily::PopFromSharedArray); }
 constexpr StubKey tryPutSharedElement() { return StubKey(StubFamily::TryPutSharedElement); }
 constexpr StubKey getSharedArrayLength() { return StubKey(StubFamily::GetSharedArrayLength); }
+constexpr StubKey tryGetCharactersInSharedMap(bool is8Bit) { return StubKey(StubFamily::TryGetCharactersInSharedMap).withForm(!is8Bit); }
 constexpr StubKey methodOfSharedTable(TableMethod method) { return StubKey(StubFamily::MethodOfSharedTable).withForm(static_cast<uint8_t>(method)); }
 
 // Takes the operands of StepSharedCollection, and answers whether it has read that very entry.
