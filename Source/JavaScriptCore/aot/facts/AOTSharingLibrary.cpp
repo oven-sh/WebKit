@@ -15,9 +15,9 @@ namespace JSC { namespace AOT { namespace Typed { namespace SharingAnalysis {
 
 void Flow::prepareLocalCode()
 {
-    for (Node* node : { &m_local, &m_locallyExposed, &m_runsLocalCode, &m_keptByLibrary, &m_hooksLibrary, &m_hasListeners, &m_leaksHost, &m_mayHoldGlobalObject, &m_patchesModules, &m_holdsObjectOfLibrary, &m_storesObjectInUnknown, &m_runsExportWithoutRow, &m_mayReachCommonObject, &m_copiesFromUnknown, &m_libraryWritesToOperands })
+    for (Node* node : { &m_local, &m_locallyExposed, &m_runsLocalCode, &m_keptByLibrary, &m_hooksLibrary, &m_hasListeners, &m_leaksHost, &m_mayHoldGlobalObject, &m_patchesModules, &m_holdsObjectOfLibrary, &m_storesObjectInUnknown, &m_runsExportWithoutRow, &m_mayReachCommonObject, &m_copiesFromUnknown, &m_hooksLoader, &m_usesInstanceWithoutRow, &m_libraryWritesToOperands })
         *node = newUnboundedNode();
-    for (Object* object : { &m_writesToLibrary, &m_writesToBuiltins, &m_readFromUnknown, &m_readFromLocal })
+    for (Object* object : { &m_spelledInStrings, &m_writesToLibrary, &m_writesToBuiltins, &m_readFromUnknown, &m_readFromLocal })
         *object = newObject(ObjectKind::Plain);
     localCode = newActivation({ }, Side::Thread, { });
     localStep = newStep(localCode, { }, 0, newUnboundedNode());
@@ -65,6 +65,7 @@ void Flow::prepareLocalCode()
         flow(m_runsExportWithoutRow, m_patchesModules);
     });
     flow(m_patchesModules, m_hooksLibrary);
+    flow(m_hooksLoader, m_patchesModules);
     flow(m_mayFindThreadUnseen, m_leaksHost);
     whenFilled(m_leaksHost, [this] {
         raise(m_hooksLibrary);
@@ -86,7 +87,7 @@ void Flow::prepareLocalCode()
     for (BuiltinMark mark : { BuiltinMark::IsRequireThatLoaderCalls, BuiltinMark::IsResolverThatLoaderCalls }) {
         for (const BuiltinMarkedEntry& entry : builtins.marked(mark)) {
             if (isSeenWritten(entry.builtin))
-                raise(m_patchesModules);
+                raise(m_hooksLoader);
         }
     }
     for (const BuiltinMarkedEntry& entry : builtins.marked(BuiltinMark::NamesCommonObject)) {
@@ -109,8 +110,12 @@ void Flow::prepareLocalCode()
         if (!entry)
             continue;
         m_entriesOfModules.set(entry.index());
-        if (!facts.linked().modulesWhoseValueStaysIn.get(index))
-            flow(m_leaksHost, patchesOf(entry));
+        if (facts.linked().modulesWhoseValueStaysIn.get(index))
+            continue;
+        flow(m_leaksHost, patchesOf(entry));
+        // Link takes anything to happen to its exports, so they can be made read-only behind its back.
+        if (module.kind == ModuleKind::RuntimeSource && module.body)
+            m_lockableModules.set(entry.index());
     }
 }
 
@@ -118,9 +123,9 @@ void Flow::prepareLocalCode()
 Flow::Confinement Flow::confinementOf(BuiltinID id) const
 {
     id = builtins.canonicalID(id);
-    if (builtins.letsInUnseenCodeWhenCalled(id) || builtins.has(BuiltinMark::NeedsThreads, id))
-        return Confinement::Unknown;
     bool isOfEngine = builtins.at(id).origin == BuiltinOrigin::Engine;
+    if (builtins.letsInUnseenCodeWhenCalled(id) || (isOfEngine && builtins.has(BuiltinMark::NeedsThreads, id)))
+        return Confinement::Unknown;
     for (; id && !builtins.at(id).flags.contains(BuiltinFlag::IsGlobalObject); id = builtins.at(id).holder) {
         if (builtins.has(BuiltinMark::KeepsOperandsForAllThreads, id))
             return Confinement::KeepsForAll;
@@ -298,7 +303,7 @@ BuiltinID Flow::rootOf(BuiltinID entry) const
     while (builtins.at(entry).holder && !builtins.at(builtins.at(entry).holder).flags.contains(BuiltinFlag::IsGlobalObject))
         entry = builtins.at(entry).holder;
     if (BuiltinID same = builtins.at(entry).effectsLike)
-        return same;
+        return rootOf(same);
     return entry;
 }
 
@@ -307,10 +312,88 @@ Node Flow::patchesOf(BuiltinID entry)
     return m_patches.ensure(rootOf(entry).index(), [&] { return join({ }, { m_patchesModules }); }).iterator->value;
 }
 
+Node Flow::seenPatchesOf(BuiltinID entry)
+{
+    return m_seenPatches.ensure(rootOf(entry).index(), [&] { return join({ }, { m_hooksLoader }); }).iterator->value;
+}
+
 // Filled if that member may not be what the table says.
 Node Flow::replacementsOf(BuiltinID member)
 {
     return join({ }, { patchesOf(member), foundIn(m_writesToLibrary, keyOf(builtins.at(member).name), Depth::Own) });
+}
+
+// A member that a thread uses is locked if only code that is not followed may replace it. The node is filled if it stays open after
+// all, and may be replaced. There is none if it cannot be locked.
+Node Flow::lockFor(Step step, BuiltinID member)
+{
+    if (worldOf(step) != localObject || !builtins.has(BuiltinMark::OnlyForwardsToNativeCode, member))
+        return { };
+    if (Node known = m_locks.get(member.index()))
+        return known;
+    const Builtin& entry = builtins.at(member);
+    Key key = keyOf(entry.name);
+    Node isOpen = newUnboundedNode();
+    Node isNamed = join({ }, { foundIn(m_writesToLibrary, key, Depth::Own) });
+    // The names of methods are common words, so the program must also have an instance or name the class.
+    Node mayHaveHolder = m_unknown;
+    if (builtins.has(BuiltinMark::DescribesInstances, entry.holder))
+        mayHaveHolder = join({ }, { m_runsExportWithoutRow, m_usesInstanceWithoutRow, storedIn(m_readFromUnknown, keyOf(builtins.at(builtins.at(entry.holder).effectsLike).name)) });
+    // The string is as in wrap(console, "log").
+    Node isSpelled = join({ }, { storedIn(m_writesToUnknown, key), entry.holder == Builtins::GlobalThis ? Node() : storedIn(m_spelledInStrings, key) });
+    for (BuiltinID alias : builtins.membersOf(entry.holder)) {
+        if (builtins.at(alias).effectsLike == entry.holder)
+            flow(storedIn(m_writesToUnknown, keyOf(builtins.at(alias).name)), isSpelled);
+    }
+    whenBothFilled(mayHaveHolder, isSpelled, [this, isNamed] { raise(isNamed); });
+    if (builtins.isUnder(member, Builtins::GlobalThis)) {
+        auto open = facts.builtinMembersLeftOpen();
+        auto found = std::ranges::find(open, member, &BuiltinLeftOpen::member);
+        if (found == open.end() || (found->reason != ReasonBuiltinStaysOpen::IsWrittenThroughLostBuiltins && found->reason != ReasonBuiltinStaysOpen::HolderIsLetGoByProgram))
+            return { };
+        flow(isNamed, isOpen);
+        watch(storedKeysOf(objectOf(entry.holder)), [=, this](Object place) {
+            if (mayOverlap(places[place.index()].key, key))
+                raise(isOpen);
+        });
+    } else if (m_lockableModules.get(rootOf(member).index()))
+        whenBothFilled(replacementsOf(member), join({ }, { isNamed, seenPatchesOf(member) }), [this, isOpen] { raise(isOpen); });
+    else
+        return { };
+    m_locks.add(member.index(), isOpen);
+    return isOpen;
+}
+
+Node Flow::lockedMemberFor(Step step, Object holder, Key key, Node& isOpen)
+{
+    const ObjectData& data = at(holder);
+    BuiltinID id = data.kind == ObjectKind::Builtin ? data.builtin : data.part == PartOfEntry::Whole ? data.entry : BuiltinID();
+    BuiltinID member = id && tellsLibraryApart() && builtinNameOf(key) ? builtins.findOwnMember(id, builtinNameOf(key)) : BuiltinID();
+    if (!member || builtins.isUnder(member, Builtins::GlobalThis) == !!data.entry || !(isOpen = lockFor(step, member)))
+        return { };
+    return data.entry ? valueOfLibrary(member) : nodeOf(objectOf(member));
+}
+
+Vector<BuiltinID> Flow::membersToLock()
+{
+    Vector<BuiltinID> members;
+    for (const BuiltinMarkedEntry& entry : builtins.marked(BuiltinMark::OnlyForwardsToNativeCode)) {
+        Node isOpen = m_locks.get(entry.builtin.index());
+        if (isOpen && objectsOf(isOpen).empty() && (builtins.isUnder(entry.builtin, Builtins::GlobalThis) || !objectsOf(patchesOf(entry.builtin)).empty()))
+            members.append(entry.builtin);
+    }
+    return members;
+}
+
+// One value stands for them all. If the program does anything else with one than call those methods, they are also Local objects.
+Node Flow::newInstanceOfLibrary(BuiltinID rows, const Call& call)
+{
+    if (worldOf(call.step) == unknownObject) {
+        callUnknown(call);
+        return { };
+    }
+    whenFilled(m_usesInstanceWithoutRow, [=, this] { callUnknown(call, localObject); });
+    return valueOfLibrary(rows);
 }
 
 Node Flow::valueOfLibrary(BuiltinID entry, PartOfEntry part)
@@ -369,6 +452,11 @@ Node Flow::memberOfLibrary(Object object, Key key)
     bool isWhole = at(object).part == PartOfEntry::Whole;
     BuiltinName name = builtinNameOf(key);
     BuiltinID member = isWhole && name ? builtins.findOwnMember(entry, name) : BuiltinID();
+    if (describesInstances(object)) {
+        flow(member ? replacementsOf(member) : m_unknown, m_usesInstanceWithoutRow);
+        flow(member ? valueOfLibrary(member) : Node(), found);
+        return found;
+    }
     // Only a module or the environment is known to be out of the reach of what has not been seen to get it.
     Node changes;
     if (member && builtins.at(entry).kind == BuiltinKind::Namespace)
@@ -406,11 +494,16 @@ Node Flow::memberOfLibrary(Object object, Key key)
 
 void Flow::didLoseValueOfLibrary(Object object, Reach reach)
 {
+    if (describesInstances(object))
+        return raise(m_usesInstanceWithoutRow);
     BuiltinID entry = at(object).entry;
     PartOfEntry part = at(object).part;
     bool isModule = part == PartOfEntry::Whole && builtins.at(entry).kind == BuiltinKind::Namespace;
     if (confinementOf(entry) == Confinement::KeepsForAll)
         raise(m_hooksLibrary);
+    bool isClassWithRows = std::ranges::any_of(builtins.marked(BuiltinMark::DescribesInstances), [&](auto& rows) { return builtins.at(rows.builtin).effectsLike == entry; });
+    if (isModule || isClassWithRows)
+        raise(seenPatchesOf(entry));
     if (reach != Reach::Escaped && !isModule)
         return;
     // It may be a built-in under another name.
@@ -433,6 +526,9 @@ void Flow::didLoseValueOfLibrary(Object object, Reach reach)
 void Flow::storeInLibrary(Step step, Object object, Key key, Node value)
 {
     BuiltinID entry = at(object).entry;
+    if (describesInstances(object))
+        return raise(m_usesInstanceWithoutRow);
+    raise(seenPatchesOf(entry));
     if (builtins.has(BuiltinMark::ConvertsWhatIsStored, entry) && key.isProperty()) {
         convert(step, value);
         return;
@@ -459,7 +555,8 @@ void Flow::callLibrary(Object callee, const Call& given)
     BuiltinID row = part == PartOfEntry::Whole && !given.newTarget ? builtins.at(entry).effectsLike : BuiltinID();
     Call call = given;
     call.thisValue = select(step, given.thisValue, [=, this](auto& data) { return !data.entry || part != PartOfEntry::Whole || data.part != PartOfEntry::Whole || data.entry != rootOf(entry); });
-    if (!row)
+    bool isMethod = builtins.has(BuiltinMark::DescribesInstances, builtins.at(entry).holder);
+    if (!row || isMethod)
         didBorrowMethodFor(call.thisValue);
     call.newTarget = select(step, given.newTarget, [](auto& data) { return !data.entry; });
 
@@ -487,7 +584,10 @@ void Flow::callLibrary(Object callee, const Call& given)
         Node others = select(step, argumentsFrom(call, 0), [](auto& data) { return data.kind == ObjectKind::Unknown || data.isFunction(); });
         if (!builtins.has(BuiltinMark::OnlyForwardsToNativeCode, entry))
             whenFilled(others, [=, this] { escape(step, argumentsFrom(call, 0), world); });
-        whenFilled(replacementsOf(entry), [=, this] { callUnknown(call, world); });
+        Node isOpen = lockFor(step, entry);
+        whenFilled(join({ }, { isOpen ? isOpen : replacementsOf(entry), isMethod ? call.thisValue : Node() }), [=, this] { callUnknown(call, world); });
+        if (world == unknownObject && std::ranges::any_of(builtins.overloadsOf(row), [&](auto& overload) { return typeOf(overload.result.type).isAnything(); }))
+            raise(m_runsExportWithoutRow);
         return;
     }
     if (world == unknownObject)

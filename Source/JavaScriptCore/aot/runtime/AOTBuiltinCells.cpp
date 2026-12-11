@@ -1650,6 +1650,9 @@ static void lockHoldersOfProgram(BuiltinLocker& locker, JSGlobalObject* realm, c
     auto lockCreated = [&](BuiltinID holder) {
         if (locker.hasLocked(holder) || table.isUnder(holder, Builtins::GlobalThis) || isLockedByTable(table, holder) || isCreatedWithReportedStructure(table, holder))
             return;
+        // See lockExportsForThreads().
+        if (threadsEnabled() && std::ranges::any_of(constantMembersOf(table, tables, holder), [&](uint32_t member) { return table.has(BuiltinMark::OnlyForwardsToNativeCode, BuiltinID(member)); })) [[unlikely]]
+            return;
         if (JSObject* object = findOrCreateObject(realm, holder)) {
             locker.lock(holder, object);
             return;

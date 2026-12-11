@@ -572,8 +572,10 @@ export const builtinMarks = [
   "ReachesOtherThreads",
   // Any thread that runs the library may use what it is given. The same goes for calls on what it answers.
   "KeepsOperandsForAllThreads",
-  // With `effectsLike`: it uses nothing on the way to the native code that a program can replace or add.
+  // It uses nothing on the way to the native code that a program can replace or add. It may be locked if a thread uses it.
   "OnlyForwardsToNativeCode",
+  // Its members are rows for some methods of the class that its `effectsLike` names. As a result, it stands for a new instance.
+  "DescribesInstances",
   // What it makes has an object that all threads use, under the name of an entry that is marked NamesCommonObject.
   "LeadsToCommonObject",
   "NamesCommonObject",

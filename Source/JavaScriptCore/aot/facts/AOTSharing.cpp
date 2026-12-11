@@ -47,6 +47,7 @@ struct SharingTables {
     Vector<Sharing> variables;
     Vector<Sharing> kinds;
     Vector<FunctionID> onlyEntriesOfThreads;
+    Vector<BuiltinID> lockedMembers;
     bool mayChangeStorageOfSharedViews { true };
     Vector<Wire::SharingRemarkRecord> remarks;
     bool namesRestrict { false };
@@ -1297,6 +1298,7 @@ void Classifier::fill(SharingTables& tables)
 {
     tables.mayChangeStorageOfSharedViews = m_mayChangeStorage;
     tables.onlyEntriesOfThreads = m_flow.onlyEntriesOfThreads();
+    tables.lockedMembers = m_flow.membersToLock();
     tables.functions.grow(m_program.functions.size());
     tables.layouts.grow(m_program.layouts.size());
     tables.kinds.fill(m_library, numberOfSharedKinds);
@@ -1623,6 +1625,11 @@ std::span<const FunctionID> SharingFacts::onlyEntriesOfThreads() const
 std::span<const Wire::SharingRemarkRecord> SharingFacts::remarks() const
 {
     return m_tables ? m_tables->remarks.span() : std::span<const Wire::SharingRemarkRecord>();
+}
+
+std::span<const BuiltinID> SharingFacts::lockedMembers() const
+{
+    return m_tables ? m_tables->lockedMembers.span() : std::span<const BuiltinID>();
 }
 
 bool SharingFacts::mayRestrictObjects() const

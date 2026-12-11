@@ -308,6 +308,7 @@ public:
     bool hasListeners() { return !objectsOf(m_hasListeners).empty(); }
     bool holdsObjectOfLibrary() { return !objectsOf(m_holdsObjectOfLibrary).empty(); }
     bool runsCodeWhenRead(Object);
+    Vector<BuiltinID> membersToLock();
     bool mayOverlap(Key, Key); // No key stands for all.
     Key keyOf(PropertyKeyID) const;
     Key keyOf(BuiltinName name) const { return keyOf(program.keyOf(name)); }
@@ -451,6 +452,7 @@ private:
     bool isSeenWritten(BuiltinID) const;
     void didLeakBuiltin(BuiltinID);
     void didSpell(Key);
+    void didSpellInString(Key);
     bool followUnseenStartsOfThreads();
     void whenInheritsFromUnknown(Node receiver, WTF::Function<void()>&&);
     void willReadByName(Node receiver, Key, Node result);
@@ -544,7 +546,12 @@ private:
     void didStoreObjectInUnknown(Object world, Key);
     BuiltinID rootOf(BuiltinID) const;
     Node patchesOf(BuiltinID); // Filled if any member of its module may have been replaced.
+    Node seenPatchesOf(BuiltinID); // Only by what the program is seen to do with the module.
     Node replacementsOf(BuiltinID);
+    Node lockFor(Step, BuiltinID member);
+    Node lockedMemberFor(Step, Object holder, Key, Node& isOpen);
+    Node newInstanceOfLibrary(BuiltinID, const Call&);
+    bool describesInstances(Object object) { return builtins.has(BuiltinMark::DescribesInstances, at(object).entry); }
     Node valueOfLibrary(BuiltinID, PartOfEntry = PartOfEntry::Whole);
     bool isOfModuleOfLibrary(BuiltinID) const;
     Node valueOfModule(ModuleID); // None unless it is one of the library, and that is told apart.
@@ -603,7 +610,10 @@ private:
     MapOfWords<bool> m_runsStatefulLibrary;
     MapOfWords<Object> m_valuesOfLibrary;
     MapOfWords<Node> m_patches;
+    MapOfWords<Node> m_seenPatches;
+    MapOfWords<Node> m_locks;
     BitVector m_entriesOfModules;
+    BitVector m_lockableModules;
     SetOfWords m_edges;
     Vector<uint16_t> m_positionsOfBuiltins; // In Builtins, by BuiltinID.
     BitVector m_modulesThatNameThread;
@@ -634,6 +644,7 @@ private:
     Object m_writesToPrototypes; // Has unknownProperty under the keys that unknown code may write on Exposed and built-in objects.
     Object m_takenFromUnknown; // Has something under the keys that the program reads of the Unknown object, and not just for a call.
     Object m_aboveUnknown; // Goes with each prototype or constructor that is read of the Unknown object, to tell if unknown code gets one.
+    Object m_spelledInStrings; // Has something under the names of built-ins that the program has as strings.
     Object m_writesToLibrary; // Has something under the keys where the program stores objects in values of the library.
     Object m_writesToBuiltins; // Has unknownProperty under the keys where it stores objects in built-ins that those may be, or inherit from.
     Object m_readFromUnknown; // These two have something under the keys that are read in their world.
@@ -656,6 +667,8 @@ private:
     Node m_runsExportWithoutRow;
     Node m_mayReachCommonObject;
     Node m_copiesFromUnknown;
+    Node m_hooksLoader;
+    Node m_usesInstanceWithoutRow;
     Node m_libraryWritesToOperands;
 };
 

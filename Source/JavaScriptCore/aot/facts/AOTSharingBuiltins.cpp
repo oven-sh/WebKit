@@ -113,6 +113,7 @@ void RowFollower::dispatch(BuiltinDispatchTarget target) const
             if (!taken[i]) {
                 taken[i] = flow.newNode(self.m_call.step);
                 flow.at(taken[i]).isNeverNullish = tested && flow.at(tested).isNeverNullish;
+                flow.at(taken[i]).literal = tested ? flow.at(tested).literal : Key();
                 flow.follows(tested, taken[i]);
                 RowFollower narrowed = self;
                 if (node.operand.kind() == BuiltinOperand::Kind::Argument && node.operand.argumentIndex() < self.m_call.arguments.size())
@@ -141,8 +142,9 @@ void RowFollower::dispatch(BuiltinDispatchTarget target) const
         if (isPassed || m_call.rest)
             takeFor(BuiltinPrimitive::Null);
     }
-    flow.watch(tested, [self = *this, take, taken](Object object) mutable {
-        take(taken, object, [&](const BuiltinType& type) { return self.match(type, object); });
+    BuiltinName literal = tested ? flow.builtinNameOf(flow.at(tested).literal) : BuiltinName();
+    flow.watch(tested, [self = *this, take, taken, literal](Object object) mutable {
+        take(taken, object, [&](const BuiltinType& type) { return literal && isString(object) && std::ranges::contains(type.stringLiterals, literal) ? Match::Yes : self.match(type, object); });
     });
 }
 
@@ -249,7 +251,9 @@ Node RowFollower::make(BuiltinTypeID id, unsigned depth) const
     if (type.flags.contains(BuiltinTypeFlag::HasPlainData))
         flow.flow(isFresh || std::ranges::any_of(flow.builtins.overloadsOf(m_builtin), &BuiltinOverload::hasTypedResult) ? flow.newPlainData(step) : makeUnknown(), result);
     for (const BuiltinTypePart& part : type.parts) {
-        if (part.kind == BuiltinTypePartKind::Operand)
+        if (part.kind == BuiltinTypePartKind::Builtin && flow.builtins.has(BuiltinMark::DescribesInstances, part.builtin))
+            flow.flow(flow.builtins.at(m_builtin).holder == part.builtin ? flow.valueOfLibrary(part.builtin) : flow.newInstanceOfLibrary(part.builtin, m_call), result);
+        else if (part.kind == BuiltinTypePartKind::Operand)
             flow.flow(operand(*part.operand), result);
         else if (part.kind == BuiltinTypePartKind::Builtin && isObjectKind(flow.builtins.at(part.builtin).kind))
             flow.add(result, flow.objectOf(part.builtin));
@@ -450,7 +454,7 @@ void RowFollower::apply(const BuiltinOverload& overload) const
         inspect(accepted, parameter, overload);
         // The result may be, or lead to, what the operand keeps for native code.
         flow.watch(result, [=, &flow](Object object) {
-            if (flow.isUnknown(object))
+            if (flow.isUnknown(object) && !flow.describesInstances(object))
                 flow.escape(step, flow.join(step, { flow.load(step, flow.select(step, accepted, [](auto& data) { return data.isOfHost; }), Slot::Target, AccessKind::Hold), flow.load(step, accepted, Slot::Buffer, AccessKind::Hold) }), world);
         });
     };

@@ -599,6 +599,8 @@ void Flow::addBuiltinMember(BuiltinID member, Node found)
 
     if (isOwn || isLockedInPlace(facts, member))
         return;
+    if (entry.holder)
+        flow(changesByUnknownCode(objectOf(entry.holder), Side::Main), found);
     if (isSeenWritten(member) || (isObjectKind(entry.kind) && entry.mutability == BuiltinMutability::ChangesOnItsOwn))
         add(found, unknownProperty);
 }
@@ -916,6 +918,9 @@ void Flow::didLeakBuiltin(BuiltinID id)
     const Builtin& entry = builtins.at(id);
     add(passesForUnknown(objectOf(id)), unknownObject);
     mayHoldAsUnknown(id);
+    // As by mock.method(console, "log").
+    if (at(objectOf(id)).isOfHost || entry.kind == BuiltinKind::Namespace || entry.kind == BuiltinKind::Constructor)
+        add(changesByUnknownCode(objectOf(id), Side::Main), unknownProperty);
     if (id == Builtins::Thread) {
         unknownCodeStartsThreads = true;
         add(m_mayFindThreadUnseen, unknownObject);
@@ -937,6 +942,13 @@ void Flow::didSpell(Key key)
         add(m_hooksStackTraces, unknownObject);
     if (key.kind() == Key::Kind::Text && key.number() >= Key::firstName && !m_spellsThread)
         m_spellsThread = key == keyOf(BuiltinNames::Thread) || WTF::contains(program.string(StringID(key.number() - Key::firstName)), byteCast<uint8_t>("new Thread"_span));
+}
+
+void Flow::didSpellInString(Key key)
+{
+    didSpell(key);
+    if (tellsLibraryApart() && builtinNameOf(key))
+        raise(willStoreIn(m_spelledInStrings, key));
 }
 
 // Or is the Unknown object itself.
@@ -1075,6 +1087,8 @@ void Flow::access(const AccessData& data)
                 raise(m_storesObjectInUnknown);
             }
         } else if (at(object).entry) {
+            if (kind == AccessKind::Reshape)
+                raise(describesInstances(object) ? m_usesInstanceWithoutRow : seenPatchesOf(at(object).entry));
             // It may be something that a function of the program has given to the library.
             if (kind != AccessKind::Hold && confinementOf(at(object).entry) == Confinement::KeepsForAll && at(object).part == PartOfEntry::Other)
                 didRunUnknownCode(step, worldOf(step));
@@ -1088,6 +1102,11 @@ void Flow::access(const AccessData& data)
 void Flow::lookUp(Step step, Node receiver, Key key, Depth depth, Node loaded, Handler&& function)
 {
     watch(receiver, [=, this, handler = addHandler(WTF::move(function))](Object object) {
+        Node isOpen;
+        if (Node member = lockedMemberFor(step, object, key, isOpen)) {
+            subscribe(member, handler, object);
+            return whenFilled(isOpen, [=, this] { subscribe(at(object).entry ? memberOfLibrary(object, key) : nodeOf(unknownProperty), handler, object); });
+        }
         if (at(object).entry)
             return subscribe(memberOfLibrary(object, key), handler, object);
         if (key.isWildcard() && depth == Depth::Chain && isCoarse(step)) {

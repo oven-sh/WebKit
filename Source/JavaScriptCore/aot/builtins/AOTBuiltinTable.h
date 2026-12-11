@@ -774,6 +774,7 @@ enum class BuiltinMark : uint8_t {
     ReachesOtherThreads,
     KeepsOperandsForAllThreads,
     OnlyForwardsToNativeCode,
+    DescribesInstances,
     LeadsToCommonObject,
     NamesCommonObject,
     WritesToOperands,

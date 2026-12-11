@@ -490,7 +490,8 @@ The table of built-ins says what each API does. An entry without a mark is unkno
 | Mark or column | What it promises |
 | --- | --- |
 | `effectsLike` | This export of a module does what the rows of that other entry say. Its operands do not escape at all. |
-| `OnlyForwardsToNativeCode` | And it runs no other code of the library. |
+| `OnlyForwardsToNativeCode` | And it runs nothing else that a program can replace. It may be locked, see below. |
+| `DescribesInstances` | Its members are rows for some methods of a class of the library. |
 | `StaysOnCallingThread` | What it is given is kept, called and handed back only on the calling thread, or by way of an operand or its result. |
 | `ReachesOtherThreads` | An exception to that, for a member. |
 | `KeepsOperandsForAllThreads` | Any thread may call a function that it is given. Any other object escapes. |
@@ -503,6 +504,8 @@ What rows cannot describe, such as a stream, is *local code* when a thread calls
 
 The two become one again, and the attempt is dropped, if the program may have put an object where the library finds it on any thread: by a store to a module, a prototype or another object of the library, by letting one of those escape, or by a store of an object to the Unknown object when that may be one of them. A function that is seen to be stored there is followed as local code instead.
 
+Nearly every large program may do that in some way that is not followed. Its threads can still call what is marked `OnlyForwardsToNativeCode`, because the members that they use are then locked (`lockFor()`): those of `console` at start-up, and exports when their module has been evaluated. A member stays open, and the attempt is dropped, if a string or a store to an unknown value spells its name, if its module is stored to or escapes, or if the loader is hooked. So what is refused is a store in evaluated text, or one to an unknown value under a name that is spelled nowhere, as in a loop over its keys. A locked export is an accessor that is not configurable, so a copy of its descriptor cannot be patched either.
+
 A value of either world may be a method or a constant that all threads have. So beside local code every store to an unknown value is `Shared`, and so is every read of one under a key that another thread may write in that way.
 
 ### What Link assumes of races
@@ -514,7 +517,7 @@ This is not circular: up to the first race that breaks an assumption, Link's fac
 ### Where it could be more precise
 
 - Unknown code is all or nothing, and so is local code. One use of an unknown value on a thread makes all that has escaped `Shared`, on the main thread too. One stream that two threads use does the same for all that threads hand to the library.
-- Nothing keeps code that is not followed from patching a `node:` module. So a program with `eval`, or one that both stores objects in unknown values and reads their prototypes, gets little from telling the library apart.
+- Nothing keeps code that is not followed from hooking local code, by a prototype, a listener or a diagnostics channel. So in a program with `eval`, or one that both stores objects in unknown values and reads their prototypes, timers, `fetch` and streams on a thread are still unknown code.
 - Namespace objects of the program's own modules and iterator helpers give the Unknown object. Of Link's proven types only those of variables are used to tell that it is a primitive, not those of parameters, fields and results.
 - In a program that may listen for uncaught errors, any async function on a thread counts as running the listeners, even if its promise is awaited at once.
 - An operation has one answer for all activations of its function. The walk could ask for the one that it is inlining.

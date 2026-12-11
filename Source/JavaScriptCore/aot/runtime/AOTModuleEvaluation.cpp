@@ -5079,6 +5079,79 @@ void Modules::forgetRunOfLibraryModule(ModuleID module)
     }
 }
 
+// A compiled object cannot have immutable names. Unlike a read-only property, this accessor can be shadowed, and throws in sloppy code too.
+static void lockPropertyForThreads(JSGlobalObject* realm, JSValue holder, const Identifier& name)
+{
+    VM& vm = realm->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    RELEASE_ASSERT(holder.isObject());
+    JSObject* object = asObject(holder);
+    PropertyDescriptor current;
+    bool isOwn = object->getOwnPropertyDescriptor(realm, name, current);
+    RETURN_IF_EXCEPTION(scope, void());
+    RELEASE_ASSERT(isOwn && current.isDataDescriptor() == current.configurable());
+    if (!current.configurable())
+        return;
+
+    JSValue value = current.value();
+    JSString* key = jsString(vm, name.string());
+    PropertyDescriptor descriptor;
+    descriptor.setConfigurable(false);
+    descriptor.setGetter(JSNativeStdFunction::create(vm, realm, 0, name.string(), [value](JSGlobalObject*, CallFrame*) { return JSValue::encode(value); }, value));
+    descriptor.setSetter(JSNativeStdFunction::create(vm, realm, 1, name.string(), [object, key](JSGlobalObject* realm, CallFrame* frame) -> EncodedJSValue {
+        auto scope = DECLARE_THROW_SCOPE(realm->vm());
+        Identifier name = key->toIdentifier(realm);
+        RETURN_IF_EXCEPTION(scope, { });
+        JSObject* receiver = frame->thisValue().toThis(realm, ECMAMode::strict()).getObject();
+        if (!receiver || receiver == object)
+            return throwVMTypeError(realm, scope, makeString("Cannot replace "_s, name.string(), ", because a thread calls it and the build did not see this assignment. Assign to it by name in code that is compiled"_s));
+        scope.release();
+        receiver->createDataProperty(realm, name, frame->argument(0), true);
+        return JSValue::encode(jsUndefined());
+    }, object, key));
+    scope.release();
+    object->methodTable()->defineOwnProperty(object, realm, name, descriptor, true);
+}
+
+// For SharingFacts::lockedMembers(), before anything else can get at the exports.
+static void lockExportsForThreads(JSGlobalObject* realm, const ProgramTables& tables, RuntimeModuleID module, JSValue exports)
+{
+    VM& vm = realm->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    const BuiltinTable& table = BuiltinTable::singleton();
+    BuiltinID root = table.namespaceOf(module);
+    auto nameOf = [&](BuiltinID member) { return table.identifierOf(vm, table.at(member).name); };
+    for (uint32_t index : root ? tables.constantBuiltinMembers() : std::span<const uint32_t>()) {
+        BuiltinID member(index);
+        if (!table.has(BuiltinMark::OnlyForwardsToNativeCode, member))
+            continue;
+        BuiltinID holder = table.at(member).holder;
+        if (table.has(BuiltinMark::DescribesInstances, holder) && table.at(table.at(holder).effectsLike).holder == root) {
+            JSValue constructor = exports.get(realm, nameOf(table.at(holder).effectsLike));
+            RETURN_IF_EXCEPTION(scope, void());
+            JSValue prototype = constructor.get(realm, vm.propertyNames->prototype);
+            RETURN_IF_EXCEPTION(scope, void());
+            lockPropertyForThreads(realm, prototype, nameOf(member));
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+        if (holder != root || table.isUnder(member, Builtins::GlobalThis))
+            continue;
+        lockPropertyForThreads(realm, exports, nameOf(member));
+        RETURN_IF_EXCEPTION(scope, void());
+        // The analysis does not tell these from the module.
+        for (BuiltinID alias : table.membersOf(root)) {
+            if (table.at(alias).effectsLike != root)
+                continue;
+            lockPropertyForThreads(realm, exports, nameOf(alias));
+            RETURN_IF_EXCEPTION(scope, void());
+            JSValue other = exports.get(realm, nameOf(alias));
+            RETURN_IF_EXCEPTION(scope, void());
+            lockPropertyForThreads(realm, other, nameOf(member));
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+    }
+}
+
 JSValue Modules::execute(ModuleID module, ReadsExports readsExports)
 {
     VM& vm = *m_instance.vm;
@@ -5135,6 +5208,8 @@ JSValue Modules::execute(ModuleID module, ReadsExports readsExports)
         value = callBody(module);
         if (std::optional<uint32_t> number = moduleData.registryID(); m_admitsInspector && number && !scope.exception() && value.isObject() && m_table.recordOfRuntimeSourceIsHandedOutFrozen(*number))
             objectConstructorFreeze(realm, asObject(value));
+        if (threadsEnabled() && moduleData.registryID() && !scope.exception()) [[unlikely]]
+            lockExportsForThreads(realm, m_state.instance.tables(), RuntimeModuleID(*moduleData.registryID()), value);
         if (scope.exception()) [[unlikely]] {
             m_libraryModulesLeftByThrow.set(module.index());
             setStatus(module, ModuleStatus::Linked);

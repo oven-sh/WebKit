@@ -94,6 +94,7 @@ static Vector<uint32_t> listConstantAndUnlockedBuiltinMembers(const TableEncoder
         if (entry.holder && entry.name && builtins.findOwnMember(entry.holder, entry.name) == member)
             constantMembers.append(member);
     }
+    constantMembers.append(encoder.facts.sharing().lockedMembers());
     AOT::sortInLine(constantMembers, { }, [&](BuiltinID member) {
         return std::pair(builtins.at(member).holder, member);
     });

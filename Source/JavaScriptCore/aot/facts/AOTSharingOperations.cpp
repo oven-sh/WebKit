@@ -576,7 +576,7 @@ Node BodyFollower::followData(const DataNode& root)
         Node value = flow.m_number;
         constexpr unsigned mostLists = 16;
         if (auto* string = std::get_if<DataNode::String>(&node->cases)) {
-            flow.didSpell(flow.keyOf(string->value));
+            flow.didSpellInString(flow.keyOf(string->value));
             value = flow.stringOf(flow.keyOf(string->value));
         } else if (auto* array = std::get_if<DataNode::Array>(&node->cases)) {
             value = made.ensure(wordOf(0, key.bits()), [&] { return flow.newInstance(m_step, BuiltinClasses::Array, std::min<unsigned>(made.size(), mostLists)); }).iterator->value;
@@ -688,7 +688,7 @@ Node BodyFollower::followOperation(const BodyValue& value)
     case Opcode::BigInt:
         return literal(flow.m_number, Key::element());
     case Opcode::String:
-        flow.didSpell(flow.keyOf(value.string()));
+        flow.didSpellInString(flow.keyOf(value.string()));
         return literal(flow.stringOf(flow.keyOf(value.string())), flow.keyOf(value.string()));
     case Opcode::StrictEq:
     case Opcode::ToBoolean:
