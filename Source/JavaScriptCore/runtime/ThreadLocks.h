@@ -48,6 +48,9 @@ public:
     JS_EXPORT_PRIVATE static bool tryLock(Word&, Kind);
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static void lockCell(Word&);
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static void lockCellShared(Word&);
+    // These give the word to unlock, or null if the thread's last lock will do. That one must then be the later to be let go.
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL static Word* lockCellUnlessHeld(Word&);
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL static Word* lockCellSharedUnlessHeld(Word&);
     // Not of a cell.
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static void lockShared(Word&);
     // The others leave no Map or Set striped (AOTStripedTable.h). This one does.
@@ -79,8 +82,13 @@ class ThreadLocker {
 public:
     ALWAYS_INLINE ~ThreadLocker() { unlockEarly(); }
 
+    // Not while a later locker may have the same cell.
     ALWAYS_INLINE void unlockEarly()
     {
+#if ASSERT_ENABLED
+        if (auto* word = std::exchange(m_wordOfOuterLocker, nullptr))
+            ASSERT(m_isExclusive ? ThreadLocks::holdsExclusively(*word) : ThreadLocks::holds(*word));
+#endif
         if (m_word) [[unlikely]]
             ThreadLocks::unlock(*std::exchange(m_word, nullptr));
     }
@@ -88,7 +96,22 @@ public:
 protected:
     ThreadLocker() = default;
 
+    template<auto lock>
+    ALWAYS_INLINE void lockCellWith(const JSCell* cell)
+    {
+        m_word = lock(ThreadLocks::wordOf(cell));
+#if ASSERT_ENABLED
+        m_isExclusive = lock == ThreadLocks::lockCellUnlessHeld;
+        if (!m_word)
+            m_wordOfOuterLocker = &ThreadLocks::wordOf(cell);
+#endif
+    }
+
     ThreadLocks::Word* m_word { nullptr };
+#if ASSERT_ENABLED
+    ThreadLocks::Word* m_wordOfOuterLocker { nullptr };
+    bool m_isExclusive { false };
+#endif
 };
 
 // No other thread changes the cell, except while this one runs JavaScript, blocks, or waits in the constructor of another
@@ -100,8 +123,7 @@ public:
         if (threadsEnabled()) [[unlikely]] {
             if (!cell)
                 return;
-            m_word = &ThreadLocks::wordOf(cell);
-            ThreadLocks::lockCell(*m_word);
+            lockCellWith<ThreadLocks::lockCellUnlessHeld>(cell);
         }
     }
 };
@@ -116,8 +138,7 @@ public:
         if (threadsEnabled()) [[unlikely]] {
             if (!cell)
                 return;
-            m_word = &ThreadLocks::wordOf(cell);
-            ThreadLocks::lockCellShared(*m_word);
+            lockCellWith<ThreadLocks::lockCellSharedUnlessHeld>(cell);
         }
     }
 };

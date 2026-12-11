@@ -187,6 +187,9 @@ that holds the lock of a cell X this means:
    of a lazy class is a prototype from its birth, for the initializers of the classes that extend it. Code that breaks the rule lets go of X only
    if no other thread can give way, and the cycle waits for X itself or for the thread that has lent it.
 
+A locker does nothing if the thread's last lock is of the same cell and at least as strong, unless that is a `Map` or a `Set`. So of two lockers that may
+have the same cell, the later is let go first.
+
 Machine code (`CellLockAssembler.h`) tries the lock once, if neither bit is set, and otherwise calls C++. It checks the structure
 and loads the butterfly after it has the lock, makes no call and takes no second lock while it holds it, and runs the write barrier
 after it has let go.
@@ -548,6 +551,9 @@ What compiled code makes at first use, and all threads must agree on, is made un
 classes and their guards, the one closure of a function, string constants, template objects, built-in cells and global bindings.
 Compiled code reads single words of these tables without the lock. No stub fills them.
 
+- The variants of a layout's structure are found without the lock, except that one of a class with another prototype shares it for a moment. They are filed
+  behind a release fence and loaded with an acquire. An outgrown table is freed at a later growth, after a collection has stopped its readers. Threads other
+  than the home's make a variant with extra properties and the usual prototype before they take the lock.
 - Classes stay lazy until the first thread starts. Then those that have been evaluated get all their members, and a later one gets
   them before it is entered in the tables.
 - Static fields stay in variables. They move to properties with the other threads stopped, so each store tests its variable.
