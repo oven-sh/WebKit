@@ -2722,6 +2722,11 @@ public:
         insn(0xd5033bbf);
     }
 
+    ALWAYS_INLINE void dmbISHLD()
+    {
+        insn(0xd50339bf);
+    }
+
     ALWAYS_INLINE void dmbISHST()
     {
         insn(0xd5033abf);

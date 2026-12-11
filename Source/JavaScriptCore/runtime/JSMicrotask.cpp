@@ -73,6 +73,7 @@
 #include "ScriptFetcher.h"
 #include "ThrowScope.h"
 #include "TopExceptionScope.h"
+#include "VMGroup.h"
 #include "VMTrapsInlines.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "AsyncContextSwapScope.h"
@@ -376,6 +377,41 @@ static ALWAYS_INLINE JSValue asyncContextForDriverResume(JSGlobalObject* globalO
 }
 #endif
 
+// See asyncIteratorNextWithThreads(). No other promise has this flag while it is the target of a request.
+static constexpr uint16_t standsInForDriverFlag = JSPromise::isFirstResolvingFunctionCalledFlag;
+
+// A driver goes on in the async context in which its step ends, and not in that of its await.
+static NEVER_INLINE void settleStandInForDriver(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSValue value, bool isThrow)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    if (vm.isAsyncContextTrackingEnabled()) {
+        CellLocker locker { promise };
+        bool isAwaited = promise->inlineReactionKind() == JSPromise::InlineReactionKind::InternalMicrotask && (promise->inlineReactionCarriesAsyncContext() || !promise->payloadCell());
+        if (isAwaited) {
+            JSValue context = AsyncContextSwapScope::current(vm, globalObject);
+            if (context.isCell())
+                promise->setPackedCell(vm, promise->flags() | JSPromise::inlineReactionAsyncContextFlag, context.asCell());
+            else
+                promise->setPackedCell(vm, promise->flags() & ~JSPromise::inlineReactionAsyncContextFlag, nullptr);
+        }
+    }
+#endif
+    if (isThrow)
+        promise->rejectPromise(vm, value);
+    else
+        promise->resolvePromise(globalObject, vm, value);
+}
+
+static ALWAYS_INLINE void settlePromiseOfRequest(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSValue value, bool isThrow)
+{
+    if (threadsEnabled() && (promise->flags() & standsInForDriverFlag)) [[unlikely]]
+        settleStandInForDriver(globalObject, vm, promise, value, isThrow);
+    else if (isThrow)
+        promise->reject(vm, value);
+    else
+        promise->resolve(globalObject, vm, value);
+}
+
 // Settle a cooperative-driver request (target is a driver, not a real .next() JSPromise). The iterator
 // result belongs to the producer's realm (for an async generator that is the generator's realm even when
 // driven cross-realm; for an AsyncFromSyncIterator it is the wrapper's realm), so use it for the object and
@@ -465,7 +501,7 @@ void asyncFromSyncIteratorContinueOrDone(JSGlobalObject* globalObject, VM& vm, J
         }
         scope.release();
         if (auto* promise = dynamicDowncast<JSPromise>(target))
-            promise->reject(vm, result);
+            settlePromiseOfRequest(globalObject, vm, promise, result, /* isThrow */ true);
         else
 #if USE(BUN_JSC_ADDITIONS)
             JSPromise::rejectWithInternalMicrotask(vm, globalObject, result, InternalMicrotask::AsyncGeneratorDriverResume, target, AsyncContextSwapScope::current(vm, globalObject));
@@ -480,7 +516,7 @@ void asyncFromSyncIteratorContinueOrDone(JSGlobalObject* globalObject, VM& vm, J
         if (auto* promise = dynamicDowncast<JSPromise>(target)) {
             auto* resultObject = createIteratorResultObject(globalObject, result, done);
             scope.release();
-            promise->resolve(globalObject, vm, resultObject);
+            settlePromiseOfRequest(globalObject, vm, promise, resultObject, /* isThrow */ false);
             break;
         }
 
@@ -647,14 +683,14 @@ static void asyncGeneratorCompleteStep(JSGlobalObject* globalObject, VM& vm, JSA
     if (auto* promise = dynamicDowncast<JSPromise>(target)) {
         // 6. throw completion -> reject.
         if (isThrow) {
-            promise->reject(vm, value);
+            settlePromiseOfRequest(globalObject, vm, promise, value, /* isThrow */ true);
             return;
         }
 
         // 7. normal completion -> resolve with CreateIteratorResultObject(value, done). The iterator
         // result object belongs to the generator's realm, not the realm of whoever called next().
         auto* iteratorResult = createIteratorResultObject(generator->realm(), value, done);
-        promise->resolve(globalObject, vm, iteratorResult);
+        settlePromiseOfRequest(globalObject, vm, promise, iteratorResult, /* isThrow */ false);
         return;
     }
 
@@ -839,6 +875,35 @@ void enqueueAsyncGeneratorDriver(JSGlobalObject* globalObject, JSAsyncGenerator*
         asyncGeneratorResume(globalObject, iterator, microtaskCallCache);
 }
 
+// The driver has not saved its frame yet, and another thread could finish the step and resume it. So it awaits a promise.
+static NEVER_INLINE JSValue asyncIteratorNextWithThreads(JSGlobalObject* globalObject, JSObject* iterator, JSValue resumeValue, MicrotaskCallCache* microtaskCallCache)
+{
+    VM& vm = globalObject->vm();
+    auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    auto* generator = dynamicDowncast<JSAsyncGenerator>(iterator);
+    if (!generator) {
+        promise->setFlags(standsInForDriverFlag);
+        driveAsyncFromSyncIteratorWithDriver(globalObject, uncheckedDowncast<JSAsyncFromSyncIterator>(iterator), promise, resumeValue);
+        return promise;
+    }
+
+    CellLocker locker { generator };
+    int32_t state = generator->stateForRequest();
+    if (state == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Completed)) {
+        promise->resolve(globalObject, vm, createIteratorResultObject(generator->realm(), jsUndefined(), /* done */ true));
+        return promise;
+    }
+    bool isIdle = state == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Init) || JSAsyncGenerator::isSuspendedYieldState(state);
+    // A busy generator serves this request in the async context of another consumer, which must not cross between threads.
+    if (isIdle || !vm.group()->hasThreads())
+        promise->setFlags(standsInForDriverFlag);
+    generator->enqueue(vm, resumeValueOrUndefined(resumeValue), static_cast<int32_t>(JSGenerator::ResumeMode::NormalMode), promise);
+    locker.unlockEarly();
+    if (isIdle)
+        asyncGeneratorResume(globalObject, generator, microtaskCallCache);
+    return promise;
+}
+
 // If the Promise species is tampered after the fused open, fall back to the real next() so the consumer's Await
 // still performs the observable PromiseResolve (Promise.prototype.constructor lookup) the fused driver would skip.
 JSValue asyncIteratorNextWithDriver(JSGlobalObject* globalObject, JSObject* iterator, JSObject* driver, JSValue resumeValue, MicrotaskCallCache* microtaskCallCache)
@@ -846,12 +911,14 @@ JSValue asyncIteratorNextWithDriver(JSGlobalObject* globalObject, JSObject* iter
     VM& vm = globalObject->vm();
     auto* generator = dynamicDowncast<JSAsyncGenerator>(iterator);
 
-    // The driver has not saved its frame yet, and another thread could finish the step and resume it.
-    if (globalObject->promiseSpeciesWatchpointSet().state() != IsWatched || threadsEnabled()) [[unlikely]] {
+    if (globalObject->promiseSpeciesWatchpointSet().state() != IsWatched) [[unlikely]] {
         if (generator)
             return asyncGeneratorNext(globalObject, generator, resumeValueOrUndefined(resumeValue), microtaskCallCache);
         return asyncFromSyncIteratorNext(globalObject, uncheckedDowncast<JSAsyncFromSyncIterator>(iterator), resumeValue);
     }
+
+    if (threadsEnabled()) [[unlikely]]
+        return asyncIteratorNextWithThreads(globalObject, iterator, resumeValue, microtaskCallCache);
 
     if (generator)
         enqueueAsyncGeneratorDriver(globalObject, generator, driver, resumeValue, microtaskCallCache);

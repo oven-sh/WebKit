@@ -82,6 +82,7 @@ private:
     void findSlot(SlotAccess access, JumpList* hasNoSlot = nullptr)
     {
         loadNameIntoT10();
+        leaveIfChainChangesArePosted();
         findHashedSlot(jit, access, { .structureID = T11, .uid = T10, .entry = T14, .header = header, .payload = payload, .scratch = payload, .kind = T10 }, hasNoSlot ? *hasNoSlot : slowPath);
     }
 
@@ -90,6 +91,13 @@ private:
         slowPath.append(jit.branchIfNotCell(receiver));
         jit.load32(Address(receiver, JSCell::structureIDOffset()), T11);
         findSlot(access, hasNoSlot);
+    }
+
+    // This thread may have seen a change of a prototype that its slots do not know of yet.
+    void leaveIfChainChangesArePosted()
+    {
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), T14);
+        slowPath.append(jit.branchTest8(CCallHelpers::NonZero, Address(T14, VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasPostedChainChanges))));
     }
 
     // The code of an arm does not fall through.
@@ -115,7 +123,7 @@ private:
 
     void loadPropertyIntoT10(const CachedSlot& slot)
     {
-        jit.loadFence();
+        CellLockAssembler::acquireFence(jit);
         loadValueBySlot(jit, slot, receiver, T10, T11, T10);
         validateT10();
     }
@@ -123,7 +131,7 @@ private:
     // The structure of the receiver stands for that of its extra properties, and its lock covers them.
     void loadExtraPropertyIntoT10(const CachedSlot& slot)
     {
-        jit.loadFence();
+        CellLockAssembler::acquireFence(jit);
         locateExtraProperty(jit, slot, { .object = receiver, .extraProperties = T10, .wordIndex = T11, .scratch = T14 }, slowPath);
         jit.load64(BaseIndex(T10, T11, CCallHelpers::TimesEight), T10);
         validateT10();
@@ -455,8 +463,11 @@ void Access::test(PresenceQuestion question)
         isAbsent.append(jit.jump());
     });
     armFor({ Slot::Kind::Value, Slot::Kind::Getter }, [&](const CachedSlot& slot) {
-        if (question == PresenceQuestion::HasOwn)
+        if (question == PresenceQuestion::HasOwn) {
+            // Its own properties are filed with the global object as their holder.
+            slowPath.append(jit.branchIfType(receiver, GlobalProxyType));
             isAbsent.append(slot.branchUnlessFlag(jit, Slot::isOwn));
+        }
         isPresent.append(jit.jump());
     });
     armFor({ Slot::Kind::ExtraProperty, Slot::Kind::ExtraGetter }, [&](const CachedSlot&) {

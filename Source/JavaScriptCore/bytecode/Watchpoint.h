@@ -367,17 +367,9 @@ public:
     template <typename T>
     void fireAll(VM& vm, T fireDetails)
     {
-        if (threadsEnabled() && state() != IsWatched) [[unlikely]]
-            return;
-        EngineLocker locker { EngineLock::Watchpoints };
-        if (isFat()) {
-            protect(fat())->fireAll(vm, fireDetails);
-            return;
-        }
-        if (decodeState(m_data) == ClearWatchpoint)
-            return;
-        m_data = encodeState(IsInvalidated);
-        WTF::storeStoreFence();
+        if (threadsEnabled()) [[unlikely]]
+            return fireAllWithThreads(vm, fireDetails);
+        fireAllImpl(vm, fireDetails);
     }
 
     void invalidate(VM& vm, const FireDetail& detail)
@@ -492,6 +484,28 @@ public:
     }
 
 private:
+    template<typename T>
+    ALWAYS_INLINE void fireAllImpl(VM& vm, T& fireDetails)
+    {
+        if (isFat()) {
+            protect(fat())->fireAll(vm, fireDetails);
+            return;
+        }
+        if (decodeState(m_data) == ClearWatchpoint)
+            return;
+        m_data = encodeState(IsInvalidated);
+        WTF::storeStoreFence();
+    }
+
+    template<typename T>
+    NEVER_INLINE void fireAllWithThreads(VM& vm, T& fireDetails)
+    {
+        if (state() != IsWatched)
+            return;
+        EngineLocker locker { EngineLock::Watchpoints };
+        fireAllImpl(vm, fireDetails);
+    }
+
     static constexpr uintptr_t StateMask         = 6;
     static constexpr uintptr_t StateShift        = 1;
     

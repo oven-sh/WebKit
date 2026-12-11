@@ -24,7 +24,6 @@ public:
     {
         SharedCellLocker threadLocker { holder };
         EngineLocker watchpointsLocker { EngineLock::Watchpoints };
-        EngineLocker engineLocker { EngineLock::Watchpoints };
         ObjectPropertyCondition condition = generateConditionForSelfEquivalence(vm, nullptr, holder, uid);
         if (!condition || !accepts(condition.requiredValue()) || !condition.isWatchable(PropertyCondition::EnsureWatchability))
             return nullptr;

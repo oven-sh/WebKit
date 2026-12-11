@@ -58,17 +58,23 @@ function reshape(object, round) {
 
 // Calls read() over and over on three threads while a fourth runs write() for each round.
 function race(rounds, write, read) {
-    const state = { done: 0 };
+    const state = { done: 0, reads: 0 };
     inParallel(4, index => {
         try {
             if (index) {
-                do
+                do {
                     read(index);
-                while (!Atomics.load(state, "done"));
+                    ++state.reads;
+                } while (!Atomics.load(state, "done"));
                 return;
             }
-            for (let round = 0; round < rounds * (globalThis.scale ?? 1) && !state.done; ++round)
+            for (let round = 0; round < rounds * (globalThis.scale ?? 1) && !state.done; ++round) {
+                // On a busy machine the writer would be done before a reader has run.
+                if (!(round % (rounds >> 3))) {
+                    for (const reads = state.reads; reads === state.reads && !state.done;) { }
+                }
                 write(round);
+            }
         } finally {
             Atomics.store(state, "done", 1);
         }

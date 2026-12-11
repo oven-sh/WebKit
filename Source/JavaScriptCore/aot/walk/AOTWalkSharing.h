@@ -66,7 +66,7 @@ bool callAccessesSharedState(const Walker&, FunctionID callee);
 bool mayMeetThreadsAtSlot(Walker&, std::span<const LayoutID> receivers, PropertyKeyID);
 // By what the visits of the loops around have shown so far.
 bool wasAccessedAsSharedList(Walker&, Reference list);
-bool loopAccessesSharedElements(const Walker&, BlockID inputHead);
+bool loopAccessesSharedState(const Walker&, BlockID inputHead);
 
 } } } // namespace JSC::AOT::Typed
 

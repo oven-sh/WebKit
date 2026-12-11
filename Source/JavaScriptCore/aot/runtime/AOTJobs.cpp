@@ -760,9 +760,10 @@ void resumeSavedAsyncFunction(JSGlobalObject* globalObject, VM& vm, Instance& in
 void resumeAsyncFunction(JSGlobalObject* globalObject, VM& vm, JSValue context, JSValue resolution, bool isRejected, bool isEnteredByJobLoop)
 {
     auto* saved = uncheckedDowncast<SavedFrame>(context);
-    Instance& instance = *saved->realm()->aotInstance();
+    JSGlobalObject* realm = saved->realm();
+    Instance& instance = *realm->aotInstance();
     countEvent(vm, RuntimeCounterID::AsyncFunctionsResumedByRuntime);
-    isEnteredByJobLoop &= globalObject == saved->realm();
+    isEnteredByJobLoop &= globalObject == realm;
     saved->setIsEnteredByJobLoop(isEnteredByJobLoop);
     instance.coroutines.nextEntryEndsJob = isEnteredByJobLoop;
     resumeSavedAsyncFunction(globalObject, vm, instance, saved, isRejected ? ResumeMode::Throw : ResumeMode::Next, resolution);

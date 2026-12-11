@@ -180,7 +180,9 @@ void ArrayPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 // With threads, a function that runs no JavaScript is one atomic step on an array. On another object each access is.
 static ALWAYS_INLINE JSCell* arrayToLock(JSValue value)
 {
-    return threadsEnabled() && isJSArray(value) ? value.asCell() : nullptr;
+    if (threadsEnabled()) [[unlikely]]
+        return isJSArray(value) ? value.asCell() : nullptr;
+    return nullptr;
 }
 
 enum class RelativeNegativeIndex : bool {
@@ -448,7 +450,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncToLocaleString, (JSGlobalObject* globalOb
     })));
 }
 
-JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncJoin, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncJoin, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
@@ -589,7 +591,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncPop, (JSGlobalObject* globalObject, CallF
     return JSValue::encode(result);
 }
 
-JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncPush, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncPush, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     CellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
@@ -745,7 +747,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncReverse, (JSGlobalObject* globalObject, C
     return JSValue::encode(thisObject);
 }
 
-JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncShift, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncShift, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     CellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
@@ -781,7 +783,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncShift, (JSGlobalObject* globalObject, Cal
     return JSValue::encode(result);
 }
 
-JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncSlice, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncSlice, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     // https://tc39.github.io/ecma262/#sec-array.prototype.slice
@@ -1190,7 +1192,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncSort, (JSGlobalObject* globalObject, Call
     return JSValue::encode(thisObject);
 }
 
-JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncSplice, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncSplice, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     CellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     // 15.4.4.12
@@ -1305,7 +1307,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncSplice, (JSGlobalObject* globalObject, Ca
     return JSValue::encode(result);
 }
 
-JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncUnShift, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncUnShift, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     CellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
@@ -1489,7 +1491,7 @@ ALWAYS_INLINE JSValue fastIndexOf(JSGlobalObject* globalObject, VM& vm, JSArray*
     }
 }
 
-JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncIndexOf, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncIndexOf, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
@@ -1807,7 +1809,7 @@ JSArray* tryConcatOneArgFast(JSGlobalObject* globalObject, VM& vm, JSArray* firs
     RELEASE_AND_RETURN(scope, tryConcatAppendArrayFastWithWatchpoints(globalObject, vm, firstArray, secondArray));
 }
 
-static JSArray* tryConcatMultipleArraysFast(JSGlobalObject* globalObject, VM& vm, JSArray* firstArray, CallFrame* callFrame)
+static ALWAYS_INLINE JSArray* tryConcatMultipleArraysFast(JSGlobalObject* globalObject, VM& vm, JSArray* firstArray, CallFrame* callFrame)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1873,7 +1875,7 @@ static JSArray* tryConcatMultipleArraysFast(JSGlobalObject* globalObject, VM& vm
     butterfly->setPublicLength(resultSize);
 
     unsigned offset = 0;
-    auto copySource = [&](JSArray* array) {
+    auto copySource = [&](JSArray* array) ALWAYS_INLINE_LAMBDA {
         Butterfly* sourceButterfly = array->butterfly();
         unsigned sourceSize = sourceButterfly->publicLength();
         IndexingType sourceType = array->indexingType();
@@ -1916,7 +1918,7 @@ static JSArray* tryConcatMultipleArraysFast(JSGlobalObject* globalObject, VM& vm
     return JSArray::createWithButterfly(vm, nullptr, resultStructure, butterfly);
 }
 
-JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncConcat, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncConcat, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -2054,7 +2056,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncConcat, (JSGlobalObject* globalObject, Ca
     return JSValue::encode(result);
 }
 
-JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncFill, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncFill, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     CellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
@@ -2249,7 +2251,7 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncWith, (JSGlobalObject* globalObject, Call
 }
 
 // FIXME: We can optimize `Array.prototype.includes` for atom string arrays too. https://bugs.webkit.org/show_bug.cgi?id=288695
-JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncIncludes, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncIncludes, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();
@@ -2489,7 +2491,7 @@ static uint64_t flatIntoArray(JSGlobalObject* globalObject, JSObject* target, JS
     return targetIndex;
 }
 
-JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncFlat, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncFlat, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     SharedCellLocker threadLocker { arrayToLock(callFrame->thisValue()) };
     VM& vm = globalObject->vm();

@@ -32,6 +32,7 @@
 #include "JSCInlines.h"
 #include "ModuleThreads.h"
 #include "ParseInt.h"
+#include "PreciseJumpTargetsInlines.h"
 #include "StackFrame.h"
 #include "VM.h"
 #include <wtf/text/MakeString.h>
@@ -100,6 +101,45 @@ ErrorInstance* ErrorInstance::create(JSGlobalObject* globalObject, Structure* st
     return create(vm, structure, messageString, cause, appender, type, errorType, useCurrentFrame, subclassCaller);
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+// If the expression at `offset` tests Bun's @usesThreads: where the function goes on without threads.
+static std::optional<unsigned> offsetAfterTestForThreads(UnlinkedCodeBlock* codeBlock, unsigned offset)
+{
+    auto instruction = codeBlock->instructions().at(offset);
+    if (instruction->is<OpResolveScope>())
+        instruction = instruction.next();
+    if (!instruction->is<OpGetFromScope>())
+        return std::nullopt;
+    const Identifier& name = codeBlock->identifier(instruction->as<OpGetFromScope>().m_var);
+    if (!name.isPrivateName() || !WTF::equal(name.impl(), "usesThreads"_s))
+        return std::nullopt;
+    instruction = instruction.next();
+    if (instruction->is<OpJfalse>())
+        return instruction.offset() + jumpTargetForInstruction<OpJfalse>(codeBlock, instruction);
+    return instruction.offset();
+}
+
+// getBytecodeIndex() answers 0 in a builtin, so its errors quote its first expression. What is only there for threads does not count.
+static std::optional<ExpressionInfo::Entry> firstExpressionOfBuiltin(CodeBlock* codeBlock)
+{
+    UnlinkedCodeBlock* unlinked = codeBlock->unlinkedCodeBlock();
+    ExpressionInfo::Decoder decoder(unlinked->expressionInfo());
+    unsigned start = 0;
+    while (decoder.decode() != IterationStatus::Done) {
+        auto entry = decoder.entry();
+        if (entry.instPC < start || entry.instPC >= unlinked->instructionsSize())
+            continue;
+        if (auto offset = offsetAfterTestForThreads(unlinked, entry.instPC)) {
+            start = *offset;
+            continue;
+        }
+        entry.divot += codeBlock->sourceOffset();
+        return entry;
+    }
+    return std::nullopt;
+}
+#endif
+
 String appendSourceToErrorMessage(CodeBlock* codeBlock, BytecodeIndex bytecodeIndex, const String& message, RuntimeType type, ErrorInstance::SourceAppender appender)
 {
     if (!codeBlock->hasExpressionInfo() || message.isNull())
@@ -114,6 +154,10 @@ String appendSourceToErrorMessage(CodeBlock* codeBlock, BytecodeIndex bytecodeIn
 #endif
 
     auto info = codeBlock->expressionInfoForBytecodeIndex(bytecodeIndex);
+#if USE(BUN_JSC_ADDITIONS)
+    if (!bytecodeIndex.offset() && codeBlock->unlinkedCodeBlock()->isBuiltinFunction())
+        info = firstExpressionOfBuiltin(codeBlock).value_or(info);
+#endif
     int expressionStart = info.divot - info.startOffset;
     int expressionStop = info.divot + info.endOffset;
 

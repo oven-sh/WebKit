@@ -978,7 +978,8 @@ void AccessEmitter::generateSetGlobalBinding(const ValueContext& value)
         callVoidOperation(value, operation, { numberOf(m_mentions.globalBinding(key, flags)), stored });
         return;
     }
-    if (!m_generator.takesOpenForm(value)) {
+    // Only the stub locks the global object.
+    if (!m_generator.takesOpenForm(value) || m_program.usesThreads) {
         GlobalBindingScope scope = seesScriptBindings ? GlobalBindingScope::ScriptsAndGlobalObject : GlobalBindingScope::GlobalObject;
         callStub(value, AOT::setGlobalBinding(scope, forMode(value->mode(), true, false)), { stored.value() }, { .numberedImmediate = NumberedImmediate { m_mentions.globalBinding(key, flags) } });
         return;

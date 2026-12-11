@@ -516,6 +516,22 @@ JSString* NumericStrings::addJSString(VM& vm, double value)
     return entry.jsString;
 }
 
+void NumericStrings::clear()
+{
+    auto clearEntries = [](auto&& entries) {
+        for (auto& entry : entries) {
+            if (entry.value.isNull())
+                continue;
+            entry.value = { };
+            zeroSpan(asMutableByteSpan(entry));
+        }
+    };
+    clearEntries(std::span { m_smallIntCache }.subspan(10));
+    clearEntries(m_intCache);
+    clearEntries(m_unsignedCache);
+    m_doubleCache = nullptr;
+}
+
 void NumericStrings::initializeSmallIntCache(VM& vm)
 {
     for (int i = 0; i < 10; ++i) {

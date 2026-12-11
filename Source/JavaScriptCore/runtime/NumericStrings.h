@@ -126,7 +126,7 @@ public:
 
     void clearOnGarbageCollection()
     {
-        // Leaves the pages alone that Heap::releaseUnusedPagesOfCaches() has released.
+        // Leaves the pages alone that ThreadMemory has released.
         auto clear = [](auto& entry) {
             if (entry.jsString)
                 entry.jsString = nullptr;
@@ -160,6 +160,7 @@ public:
     const CacheEntryWithJSString<int>* intCache() LIFETIME_BOUND { return m_intCache.data(); }
 
     void initializeSmallIntCache(VM&);
+    void clear();
 
 private:
     CacheEntryWithJSString<double>& lookup(double d)

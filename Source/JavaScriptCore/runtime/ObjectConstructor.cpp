@@ -31,6 +31,7 @@
 #include "OwedOutOfMemoryError.h"
 #include "PropertyDescriptor.h"
 #include "PropertyNameArray.h"
+#include "ProxyObject.h"
 #include "ReflectObject.h"
 #include "Symbol.h"
 
@@ -215,6 +216,7 @@ JSValue objectConstructorGetOwnPropertyDescriptor(JSGlobalObject* globalObject, 
 
 JSValue objectConstructorGetOwnPropertyDescriptors(JSGlobalObject* globalObject, JSObject* object)
 {
+    SharedCellLocker threadLocker { targetToLock(object) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     PropertyNameArrayBuilder properties(vm, PropertyNameMode::StringsAndSymbols, PrivateSymbolMode::Exclude);
@@ -303,17 +305,12 @@ static void objectAssignGeneric(JSGlobalObject* globalObject, VM& vm, JSObject* 
             source->reifyAllStaticProperties(globalObject);
             RETURN_IF_EXCEPTION(scope, void());
         }
-        CellLocker targetLocker { target };
-        SharedCellLocker sourceLocker { source };
-        bool isStillCompiled = !threadsEnabled() || target->structure()->isCompiledStructure();
-        bool didAssign = isStillCompiled && AOT::PropertyWalk::tryAssign(vm, target, source, goesOnKeyByKey);
+        bool didAssign = AOT::PropertyWalk::tryAssign(vm, target, source, goesOnKeyByKey);
         RETURN_IF_EXCEPTION(scope, void());
         if (didAssign)
             return;
     }
     if (vm.hasCompiledCode() && !target->structure()->isCompiledStructure()) {
-        CellLocker targetLocker { target };
-        SharedCellLocker sourceLocker { source };
         bool didAssign = AOT::PropertyWalk::tryAssignThroughCaches(globalObject, target, source);
         RETURN_IF_EXCEPTION(scope, void());
         if (didAssign)
@@ -322,6 +319,9 @@ static void objectAssignGeneric(JSGlobalObject* globalObject, VM& vm, JSObject* 
 #else
     UNUSED_PARAM(goesOnKeyByKey);
 #endif
+
+    CellLocker targetLocker { targetToLock(target) };
+    SharedCellLocker sourceLocker { targetToLock(source) };
 
     // [[GetOwnPropertyNames]], [[Get]] etc. could modify target object and invalidate this assumption.
     // For example, [[Get]] of source object could configure setter to target object. So disable the fast path.
@@ -573,6 +573,8 @@ JSValue objectEntries(VM& vm, JSGlobalObject* globalObject, JSValue targetValue)
                     targetStructure->setCachedPropertyNames(vm, CachedPropertyNamesKind::EnumerableStrings, StructureRareData::cachedPropertyNamesSentinel());
             }
 
+            threadLocker.unlockEarly();
+
             unsigned index = 0;
             auto append = [&](JSString* key) ALWAYS_INLINE_LAMBDA {
                 JSArray* entry = constructArrayPair(globalObject, key, values.at(index));
@@ -608,6 +610,7 @@ JSValue objectEntries(VM& vm, JSGlobalObject* globalObject, JSValue targetValue)
         }
     }
 
+    SharedCellLocker threadLocker { targetToLock(target) };
     JSArray* entries = constructEmptyArray(globalObject, nullptr);
     RETURN_IF_EXCEPTION(scope, { });
 
@@ -775,6 +778,7 @@ JSValue objectValues(VM& vm, JSGlobalObject* globalObject, JSValue targetValue)
         }
     }
 
+    SharedCellLocker threadLocker { targetToLock(target) };
     JSArray* values = constructEmptyArray(globalObject, nullptr);
     RETURN_IF_EXCEPTION(scope, { });
 
@@ -1321,7 +1325,7 @@ bool testIntegrityLevel(JSGlobalObject* globalObject, VM& vm, JSObject* object)
 
 JSObject* objectConstructorSeal(JSGlobalObject* globalObject, JSObject* object)
 {
-    CellLocker threadLocker { object };
+    CellLocker threadLocker { targetToLock(object) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1368,7 +1372,7 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorSeal, (JSGlobalObject* globalObject, C
 
 JSObject* objectConstructorFreeze(JSGlobalObject* globalObject, JSObject* object)
 {
-    CellLocker threadLocker { object };
+    CellLocker threadLocker { targetToLock(object) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1553,8 +1557,6 @@ static JSArray* getPropertyKeys(JSGlobalObject* globalObject, JSObject* object, 
         AOT::flattenOnce(vm, object);
 #endif
 
-    SharedCellLocker threadLocker { object };
-
     // We attempt to look up own property keys cache in Object.keys / Object.getOwnPropertyNames cases.
     if (!globalObject->isHavingABadTime()) [[likely]] {
         if (auto* immutableButterfly = object->structure()->cachedPropertyNames(kind)) {
@@ -1570,6 +1572,7 @@ static JSArray* getPropertyKeys(JSGlobalObject* globalObject, JSObject* object, 
                 return JSArray::createWithButterfly(vm, nullptr, globalObject->originalArrayStructureForIndexingType(keys->indexingMode()), keys->toButterfly());
         }
         if (!Inherit && propertyNameMode == PropertyNameMode::Symbols && object->structure()->isCompiledStructure()) [[unlikely]] {
+            SharedCellLocker threadLocker { object };
             JSObject* extraProperties = nullptr;
             if (AOT::PropertyWalk::keepsSymbolsInExtraProperties(object, extraProperties)) {
                 if (!extraProperties)
@@ -1580,6 +1583,7 @@ static JSArray* getPropertyKeys(JSGlobalObject* globalObject, JSObject* object, 
 #endif
     }
 
+    SharedCellLocker threadLocker { targetToLock(object) };
     PropertyNameArrayBuilder properties(vm, propertyNameMode, PrivateSymbolMode::Exclude);
     if constexpr (Inherit) {
         object->getPropertyNames(globalObject, properties, dontEnumPropertiesMode);
@@ -1587,6 +1591,9 @@ static JSArray* getPropertyKeys(JSGlobalObject* globalObject, JSObject* object, 
         object->methodTable()->getOwnPropertyNames(object, globalObject, properties, dontEnumPropertiesMode);
     }
     RETURN_IF_EXCEPTION(scope, nullptr);
+    Structure* structure = object->structure();
+    bool canCache = structure->canCacheOwnPropertyNames();
+    threadLocker.unlockEarly();
 
     size_t numProperties = properties.size();
     if (numProperties < MIN_SPARSE_ARRAY_INDEX && !globalObject->isHavingABadTime())  [[likely]] {
@@ -1610,8 +1617,7 @@ static JSArray* getPropertyKeys(JSGlobalObject* globalObject, JSObject* object, 
         Structure* arrayStructure = globalObject->originalArrayStructureForIndexingType(newButterfly->indexingMode());
         auto* result = JSArray::createWithButterfly(vm, nullptr, arrayStructure, newButterfly->toButterfly());
 
-        Structure* structure = object->structure();
-        if (structure->canCacheOwnPropertyNames()) {
+        if (canCache) {
             auto* cachedButterfly = structure->cachedPropertyNamesIgnoringSentinel(kind);
             if (cachedButterfly == StructureRareData::cachedPropertyNamesSentinel())
                 structure->setCachedPropertyNames(vm, kind, newButterfly);

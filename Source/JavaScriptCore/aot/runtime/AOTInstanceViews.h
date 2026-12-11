@@ -16,8 +16,24 @@
 namespace JSC { namespace AOT {
 
 // Zeroed memory around the result. Without a home, the shared regions are new.
-Instance* mapInstanceWithSharedRegions(const ProgramTables&, size_t below, size_t above, Instance* home);
-void unmapInstanceWithSharedRegions(Instance*, size_t below, size_t above);
+Instance* tryMapInstanceWithSharedRegions(const ProgramTables&, size_t below, size_t above, Instance* home);
+void unmapInstanceWithSharedRegions(const ProgramTables&, Instance*, size_t below, size_t above);
+
+struct MappingsForNewThread {
+    // Gets the calling thread's instance of the realm, if that has one. After a failure too, release() is the caller's to call.
+    bool tryMap(VM&, Instance*, bool needsPagesOfVM);
+    void release() const;
+    // On the new thread, before its VM is made.
+    void adopt() const;
+
+    const Image* image { nullptr };
+    void* pagesOfVM { nullptr };
+    Instance* home { nullptr };
+    Instance* view { nullptr };
+};
+
+// For a group with that many VMs. They are never unmapped.
+bool tryReserveStructureRows(unsigned numberOfVMs);
 
 // Meanwhile the view is the current thread's instance of its realm. Afterwards other threads find it too.
 class ViewCreationScope {
@@ -32,6 +48,8 @@ private:
 };
 
 void removeFromListOfViews(State&);
+
+void releaseMemoryOfIdleViews(VM&);
 
 // Before a thread runs anything. What reports a change to compiled code looks only at the instances of its own VM.
 void ensureViewForCurrentThread(JSGlobalObject*);

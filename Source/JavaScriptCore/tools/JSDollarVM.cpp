@@ -2220,6 +2220,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionTerminateThreads);
 static JSC_DECLARE_HOST_FUNCTION(functionNumberOfThreadVMs);
 static JSC_DECLARE_HOST_FUNCTION(functionWithOtherThreadsStopped);
 static JSC_DECLARE_HOST_FUNCTION(functionWaitWithoutStopping);
+static JSC_DECLARE_HOST_FUNCTION(functionLockAroundEngineLock);
 static JSC_DECLARE_HOST_FUNCTION(functionIsMarking);
 static JSC_DECLARE_HOST_FUNCTION(functionEdenGC);
 static JSC_DECLARE_HOST_FUNCTION(functionGCSweepAsynchronously);
@@ -3021,6 +3022,30 @@ JSC_DEFINE_HOST_FUNCTION(functionWaitWithoutStopping, (JSGlobalObject*, CallFram
     while (state->load())
         WTF::sleep(1_ms);
     return encodedJSUndefined();
+}
+
+// Locks the array, a lock of the engine and the second object. Then it counts the first element down, and locks the third object
+// once that is zero. Returns whether the array has kept its length.
+// Usage: $vm.lockAroundEngineLock(array, second, third, new Int32Array(new SharedArrayBuffer(4)))
+JSC_DEFINE_HOST_FUNCTION(functionLockAroundEngineLock, (JSGlobalObject*, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    UnlockedCellAccessScope breaksTheRulesOnPurpose;
+    auto* array = dynamicDowncast<JSArray>(callFrame->argument(0));
+    auto* view = dynamicDowncast<JSArrayBufferView>(callFrame->argument(3));
+    RELEASE_ASSERT(array && view && view->type() == Int32ArrayType && view->isShared() && view->length());
+    auto& missingThreads = *static_cast<std::atomic<int32_t>*>(view->vector());
+
+    CellLocker arrayLocker { array };
+    unsigned length = array->length();
+    SharedStateLock engineLock;
+    SharedStateLocker engineLocker { engineLock };
+    CellLocker secondLocker { callFrame->argument(1).getObject() };
+    for (--missingThreads; missingThreads.load() > 0;)
+        Thread::yield();
+    CellLocker thirdLocker { callFrame->argument(2).getObject() };
+    WTF::sleep(1_ms);
+    return JSValue::encode(jsBoolean(array->length() == length));
 }
 
 // Runs a full GC synchronously.
@@ -6402,6 +6427,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "numberOfThreadVMs"_s, functionNumberOfThreadVMs, 0);
     addFunction(vm, allowIfNotFuzz, "withOtherThreadsStopped"_s, functionWithOtherThreadsStopped, 1);
     addFunction(vm, allowIfNotFuzz, "waitWithoutStopping"_s, functionWaitWithoutStopping, 1);
+    addFunction(vm, allowIfNotFuzz, "lockAroundEngineLock"_s, functionLockAroundEngineLock, 4);
     addFunction(vm, allowIfNotFuzz, "isMarking"_s, functionIsMarking, 0);
     addFunction(vm, allowIfNotFuzz, "breakpoint"_s, functionBreakpoint, 0);
     addFunction(vm, allowIfNotFuzz, "exit"_s, functionExit, 0);

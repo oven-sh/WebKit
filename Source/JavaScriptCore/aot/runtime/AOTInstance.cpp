@@ -157,12 +157,18 @@ static AccessTable& accessTableOf(Instance& instance, const Image& image)
     return *std::bit_cast<AccessTable*>(roundUpToMultipleOf<AccessTable::alignment>(end));
 }
 
+static thread_local constinit MappingsForNewThread t_mappingsOfThread;
+
 static Instance* reserveMemory(PagesOfVM& pages, const Image& image, Instance* home)
 {
     RELEASE_ASSERT(!(InstanceLayout::largestPageSize % WTF::pageSize()));
     auto [below, above] = reservationSizes(image);
-    if (threadsEnabled()) [[unlikely]]
-        return mapInstanceWithSharedRegions(image.programTables(), below, above, home);
+    if (threadsEnabled()) [[unlikely]] {
+        bool isMapped = t_mappingsOfThread.view && t_mappingsOfThread.home == home;
+        Instance* instance = isMapped ? std::exchange(t_mappingsOfThread.view, nullptr) : tryMapInstanceWithSharedRegions(image.programTables(), below, above, home);
+        RELEASE_ASSERT(instance, below, above);
+        return instance;
+    }
     auto* instance = reinterpret_cast<Instance*>(static_cast<char*>(pages.allocate(below + above)) + below);
     return instance;
 }
@@ -172,7 +178,7 @@ static void releaseMemory(Instance* instance)
     VMState& vmState = instance->vm->aotState();
     auto [below, above] = reservationSizes(*instance->program);
     if (threadsEnabled()) [[unlikely]] {
-        unmapInstanceWithSharedRegions(instance, below, above);
+        unmapInstanceWithSharedRegions(instance->tables(), instance, below, above);
         return;
     }
     if (std::span<uint32_t> methodTable = instance->methodTable(); !methodTable.empty())
@@ -1549,6 +1555,37 @@ static std::pair<uint8_t*, size_t> takePagesOfThread() { return { }; }
 #endif
 #endif
 
+bool MappingsForNewThread::tryMap(VM& vm, Instance* instance, bool needsPagesOfVM)
+{
+    image = vm.aotState().image;
+    if (needsPagesOfVM) {
+        pagesOfVM = OSAllocator::tryReserveAndCommit(sizeOfPagesAtStart(*image), OSAllocator::FastMallocPages);
+        if (!pagesOfVM)
+            return false;
+    }
+    if (!instance)
+        return true;
+    home = &instance->state->home.instance;
+    auto [below, above] = reservationSizes(*image);
+    view = tryMapInstanceWithSharedRegions(image->programTables(), below, above, home);
+    return view;
+}
+
+void MappingsForNewThread::release() const
+{
+    if (pagesOfVM)
+        OSAllocator::releaseDecommitted(pagesOfVM, sizeOfPagesAtStart(*image), 0);
+    if (view) {
+        auto [below, above] = reservationSizes(*image);
+        unmapInstanceWithSharedRegions(image->programTables(), view, below, above);
+    }
+}
+
+void MappingsForNewThread::adopt() const
+{
+    t_mappingsOfThread = *this;
+}
+
 void* tryReserveGuardedPages(size_t bytes, OSAllocator::Usage usage)
 {
 #if ENABLE(AOT_GUARDED_PAGES) && OS(LINUX) && CPU(ADDRESS64)
@@ -1584,18 +1621,21 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(PagesOfVM);
 
 PagesOfVM::PagesOfVM(size_t sizeOfMapping)
 {
+    void* mapped = threadsEnabled() ? std::exchange(t_mappingsOfThread.pagesOfVM, nullptr) : nullptr;
 #if !ENABLE(AOT_GUARDED_PAGES)
     auto [pagesOfThread, sizeOfPagesOfThread] = takePagesOfThread();
     m_start = pagesOfThread;
     m_size = sizeOfPagesOfThread;
     if (!m_start) {
-        m_start = static_cast<uint8_t*>(OSAllocator::tryReserveAndCommit(sizeOfMapping, OSAllocator::FastMallocPages));
+        m_start = static_cast<uint8_t*>(mapped ? mapped : OSAllocator::tryReserveAndCommit(sizeOfMapping, OSAllocator::FastMallocPages));
         m_size = m_start ? sizeOfMapping : 0;
     }
     if (m_start)
         keepSmallPages(m_start, m_size);
 #else
-    UNUSED_PARAM(sizeOfMapping);
+    // It has only kept the room for the tables, which each get their own pages.
+    if (mapped)
+        OSAllocator::releaseDecommitted(mapped, sizeOfMapping, 0);
 #endif
 }
 

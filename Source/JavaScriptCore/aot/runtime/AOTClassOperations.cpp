@@ -202,11 +202,18 @@ static OperationReturnType<JSCell*> JIT_OPERATION_ATTRIBUTES createThisSlow(Inst
     OPERATION_RETURN(scope, instance->state->objects->classes.createThis(globalObject, constructorObject, newTargetObject));
 }
 
+// Only the first call takes the cache line from the other threads.
+static ALWAYS_INLINE void setFlagOfAllThreads(VM& vm, bool VMState::* flag)
+{
+    if (VMState& root = vm.rootVM().aotState(); !(root.*flag))
+        root.*flag = true;
+}
+
 JSCellButterfly* ClassToken::create(VM& vm, const LayoutData& classLayout)
 {
     JSCellButterfly* butterfly = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, firstNameSlot + classLayout.numberOfFields);
     butterfly->setIndex(vm, classIndexSlot, jsNumber(classLayout.index));
-    vm.rootVM().aotState().someClassHasPrivateNames = true;
+    setFlagOfAllThreads(vm, &VMState::someClassHasPrivateNames);
     return butterfly;
 }
 
@@ -252,7 +259,6 @@ static std::optional<PropertyOffset> findInKnownStructure(JSCellButterfly* token
 
 static void addKnownStructure(VM& vm, JSCellButterfly* token, uint32_t field, Structure* structure, PropertyOffset value, std::optional<PropertyOffset> brand)
 {
-    EngineLocker locker { EngineLock::Code };
     JSValue records = token->get(ClassToken::knownStructuresSlot);
     if (!records)
         return;
@@ -261,6 +267,9 @@ static void addKnownStructure(VM& vm, JSCellButterfly* token, uint32_t field, St
         unsigned first = ClassToken::slotOfRecord(field, record);
         if (butterfly->get(first + ClassToken::StructureNumber))
             continue;
+        EngineLocker locker { EngineLock::Code };
+        if (threadsEnabled() && butterfly->get(first + ClassToken::StructureNumber)) [[unlikely]]
+            return;
         butterfly->setIndex(vm, first + ClassToken::KeptStructure, structure);
         butterfly->setIndex(vm, first + ClassToken::LocationOfValue, jsNumber(locationOf(value)));
         butterfly->setIndex(vm, first + ClassToken::LocationOfBrand, jsNumber(brand ? locationOf(*brand) : 0));
@@ -272,7 +281,6 @@ static void addKnownStructure(VM& vm, JSCellButterfly* token, uint32_t field, St
 
 static void rememberDefinition(VM& vm, JSCellButterfly* token, uint32_t field, Structure* before, Structure* after, std::optional<PropertyOffset> brand)
 {
-    EngineLocker locker { EngineLock::Code };
     JSValue records = token->get(ClassToken::knownStructuresSlot);
     if (!records || after->previousID() != before || after->transitionKind() != TransitionKind::PropertyAddition)
         return;
@@ -295,6 +303,9 @@ static void rememberDefinition(VM& vm, JSCellButterfly* token, uint32_t field, S
             return;
         if (taken)
             continue;
+        EngineLocker locker { EngineLock::Code };
+        if (threadsEnabled() && butterfly->get(first + ClassToken::NumberOfStructureBefore)) [[unlikely]]
+            return;
         butterfly->setIndex(vm, first + ClassToken::KeptStructureBefore, before);
         butterfly->setIndex(vm, first + ClassToken::StructureAfter, after);
         butterfly->setIndex(vm, first + ClassToken::Places, jsNumber(static_cast<int32_t>(static_cast<uint32_t>(placeOfBrand) << 16 | static_cast<uint16_t>(placeOfValue))));
@@ -335,15 +346,27 @@ static bool isKnownToLackName(JSCellButterfly* token, uint32_t field, JSObject* 
     return place[0].get() == JSValue(object->structure()) && place[1].get() == jsNumber(field);
 }
 
+static void createTableOfClassToken(VM& vm, JSCellButterfly* token, unsigned slot, unsigned length)
+{
+    JSCellButterfly* table = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, length);
+    EngineLocker locker { EngineLock::Code };
+    publicationFence();
+    if (!token->get(slot))
+        token->setIndex(vm, slot, table);
+}
+
 static void rememberStructureWithoutName(VM& vm, JSCellButterfly* token, uint32_t field, Structure* structure)
 {
-    EngineLocker locker { EngineLock::Code };
     if (!token->get(ClassToken::structuresWithoutNamesSlot))
-        token->setIndex(vm, ClassToken::structuresWithoutNamesSlot, JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, ClassToken::numberOfStructuresWithoutNames * 2));
+        createTableOfClassToken(vm, token, ClassToken::structuresWithoutNamesSlot, ClassToken::numberOfStructuresWithoutNames * 2);
     JSCellButterfly* places = uncheckedDowncast<JSCellButterfly>(token->get(ClassToken::structuresWithoutNamesSlot).asCell());
     unsigned place = placeOfStructureWithoutName(structure->id(), field);
     // Other threads read the two words one after the other.
-    if (threadsEnabled() && places->get(place))
+    auto isTakenForGood = [&] { return threadsEnabled() && places->get(place); };
+    if (isTakenForGood())
+        return;
+    EngineLocker locker { EngineLock::Code };
+    if (isTakenForGood())
         return;
     places->setIndex(vm, place, structure);
     places->setIndex(vm, place + 1, jsNumber(field));
@@ -363,7 +386,7 @@ static const LayoutData& declaringLayoutOf(State& state, const Object& object, J
 static void ensureRecordsOfKnownStructures(VM& vm, State& state, JSCellButterfly* token)
 {
     if (!token->get(ClassToken::knownStructuresSlot)) [[unlikely]]
-        token->setIndex(vm, ClassToken::knownStructuresSlot, JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, ClassToken::slotOfRecord(declaringLayoutOf(state, token).numberOfFields, 0)));
+        createTableOfClassToken(vm, token, ClassToken::knownStructuresSlot, ClassToken::slotOfRecord(declaringLayoutOf(state, token).numberOfFields, 0));
 }
 
 static bool objectsWithoutLayoutTakeNamesOfEvaluation(const LayoutData& declaringLayout)
@@ -785,7 +808,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateDefine, void, (Instance* instance, E
             bool hadExtraProperties = compiledObject->hasExtraProperties();
             JSObject* extraBefore = extraPropertiesIfCreated(*compiledObject);
             Structure* extraStructureBefore = WTF::opaque(extraBefore ? extraBefore->structure() : instance->realm.emptyExtraPropertiesStructure);
-            vm.rootVM().aotState().somePrivateNameLiesBesideFields = true;
+            setFlagOfAllThreads(vm, &VMState::somePrivateNameLiesBesideFields);
             compiledObject->putDirectFromNativeCode(vm, uid, defined, attributesOfNameWithoutField);
             ensureRecordsOfKnownStructures(vm, state, classToken);
             bool needsBrand = !isBrand && location.hasBrand;
@@ -798,7 +821,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateDefine, void, (Instance* instance, E
         if (base->hasFrozenElementsInPlace()) [[unlikely]]
             base->moveFrozenElementsToSparseMap(vm);
         Structure* before = WTF::opaque(base->structure());
-        vm.rootVM().aotState().somePrivateNameLiesBesideFields = true;
+        setFlagOfAllThreads(vm, &VMState::somePrivateNameLiesBesideFields);
         if (!base->tryPutDirectByExistingTransition(vm, uid, defined, attributesOfNameWithoutField)) [[unlikely]] {
             PutPropertySlot slot(base, true);
             base->definePrivateField(globalObject, uid, defined, slot, attributesOfNameWithoutField);
@@ -853,7 +876,7 @@ Symbol* ClassToken::tryNameForText(VM& vm, State& state, JSValue value, UniquedS
     for (const FieldData& field : declaringLayout.fields()) {
         if (!field.isPrivate() || state.objects->layouts.nameOf(vm, field) != declaredName)
             continue;
-        vm.rootVM().aotState().someTextKnowsPrivateNames = true;
+        setFlagOfAllThreads(vm, &VMState::someTextKnowsPrivateNames);
         return privateNameOf(vm, state, token, declaringLayout.indexOf(field));
     }
     return nullptr;
@@ -884,7 +907,7 @@ UniquedStringImpl* ClassToken::declaredNameUnder(VM& vm, Object& holder, Uniqued
 UniquedStringImpl* ClassToken::nameBesideFields(VM& vm, const Object& allocated, const FieldData& field, bool holderIsCompiled)
 {
     State& state = allocated.state();
-    vm.rootVM().aotState().somePrivateNameLiesBesideFields = true;
+    setFlagOfAllThreads(vm, &VMState::somePrivateNameLiesBesideFields);
     UniquedStringImpl* declaredName = state.objects->layouts.nameOf(vm, field);
     for (const FieldData& brand : allocated.layout().fields()) {
         JSCellButterfly* token = !holderIsCompiled && brand.isBrand() ? classTokenOrNull(state, findFieldProperty(vm, allocated, brand).valueOrAccessor) : nullptr;
