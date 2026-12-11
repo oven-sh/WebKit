@@ -50,6 +50,7 @@ public:
 
     // For a thread that has failed. False if somebody has joined it, or handles the rejection.
     bool tryMakeFailureUncaught();
+    void addJoiner(Ref<ThreadWaiter>&&);
     Exception* uncaughtException(VM&);
 
 private:
@@ -58,7 +59,6 @@ private:
     void keepPromiseForJoiner(VM&, JSPromise*);
     void didReject(VM&, JSValue reason);
     void didFail(VM&, Exception*);
-    void addJoiner(Ref<ThreadWaiter>&&);
     JSObject* errorOfJoining(JSGlobalObject*);
     // Empty if the function has returned.
     JSValue thrownValue(JSGlobalObject*);

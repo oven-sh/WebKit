@@ -425,6 +425,8 @@ void Checker::check(Instance& instance, SharingEvent event, JSValue subject, JSV
             return touchWith(Effect::Uses);
         if (event.name == Name::Field || event.name == Name::Private || event.name == Name::Symbol)
             return touchWith(Effect::Overwrites);
+        if (uid && access.key != anyElement && isPlain(cell) && !asObject(cell)->isStructureExtensible() && !find(asObject(cell)))
+            return touchWith(Effect::Reads);
         if (mayBeBuiltIn(cell) && uid && asObject(cell)->getPrototypeDirect().isObject()) {
             // The accessors of native classes look after themselves.
             JSObject* prototype = asObject(asObject(cell)->getPrototypeDirect());

@@ -186,6 +186,7 @@ private:
     void findWhatRunsOffMainThread();
     void findMigrations();
     void findWhetherLocalCodeIsShared();
+    void publishResultsLeftWithLibrary();
 
     std::span<const Object> prototypesOf(Object);
     bool isPublished(Object, Events age = allEvents);
@@ -476,6 +477,93 @@ void Classifier::findWhatRunsOffMainThread()
         if (m_objects[index].isUsedByThreads) {
             for (Object prototype : prototypesOf(Object(index)))
                 at(prototype).isUsedByThreads = true;
+        }
+    }
+}
+
+// What a thread has left with the library can still run after a join: when a handle wakes its VM, or when the next thread gets that VM.
+void Classifier::publishResultsLeftWithLibrary()
+{
+    // The result of an async function that only new Thread calls is not there before that function has ended.
+    auto isOnlyEntry = [&](Activation activation) {
+        FunctionID function = m_flow.at(activation).function;
+        return function && !m_program.at(function).has(FunctionFlags::IsGenerator) && std::ranges::all_of(m_edgesTo[activation.index()], [&](uint32_t call) {
+            Step caller = m_flow.edges[call].from;
+            bool isByBuiltin = std::ranges::any_of(m_flow.callsOfBuiltins, [&](auto each) { return each.first == caller; });
+            return !isByBuiltin && std::ranges::any_of(m_edgesTo[m_flow.at(caller).activation.index()], [&](uint32_t start) { return m_flow.edges[start].kind == EdgeKind::Spawn; });
+        });
+    };
+    Region late;
+    include(late, m_flow.localCode);
+    BitVector isSettledLate;
+    BitVector isUsedLate;
+    BitVector reactsLate;
+    do {
+        m_hasChanged = false;
+        while (!late.worklist.isEmpty()) {
+            for (uint32_t index : m_edgesFrom[late.worklist.takeLast().index()])
+                include(late, m_flow.edges[index].to);
+        }
+        m_flow.spend(m_flow.accesses.size() / 8);
+        for (const AccessData& access : m_flow.accesses) {
+            if (!late.contains(access.step))
+                continue;
+            for (Object object : m_flow.objectsOf(access.base)) {
+                isUsedLate.set(object.index());
+                if (access.kind == AccessKind::Write)
+                    isSettledLate.set(object.index());
+                for (Object prototype : prototypesOf(object))
+                    isUsedLate.set(prototype.index());
+            }
+        }
+        for (size_t index = 0; index < m_flow.reactions.size(); ++index) {
+            auto [step, promises, continuation] = m_flow.reactions[index];
+            auto maySettleLate = [&](Object promise) { return isSettledByLocalCode(promise) || isSettledLate.get(promise.index()); };
+            if (m_flow.sideOf(step) != Side::Thread || !std::ranges::any_of(m_flow.objectsOf(promises), maySettleLate) || reactsLate.set(index) || isOnlyEntry(continuation))
+                continue;
+            include(late, continuation);
+        }
+    } while (m_hasChanged);
+
+    // It may be a promise that is still pending.
+    for (const Reaction& reaction : m_flow.reactions) {
+        if (m_flow.sideOf(reaction.step) == Side::Main && std::ranges::contains(m_flow.objectsOf(reaction.promise), localObject))
+            publish(localObject, eventOfUnknownCode, reaction.step);
+    }
+
+    Vector<Object> results;
+    BitVector isResult;
+    auto addAll = [&](std::span<const Object> objects) {
+        for (Object object : objects) {
+            if (m_flow.at(object).isMadeByProgram() && !isResult.set(object.index()))
+                results.append(object);
+        }
+    };
+    for (uint32_t index = 0; index < m_objects.size(); ++index) {
+        if (m_flow.objects[index].kind == ObjectKind::Outcome)
+            addAll(m_flow.contentsOf(Object(index), Slot::Value));
+    }
+    BitVector isReturned = isResult;
+    while (!results.isEmpty()) {
+        Object object = results.takeLast();
+        const ObjectData& data = m_flow.at(object);
+        bool isLate = isUsedLate.get(object.index()) || data.isSettledByLocalCode;
+        // asyncJoin() waits for this one on the joiner's own thread.
+        if (isReturned.get(object.index()) && data.is(BuiltinClasses::Promise)) {
+            isLate = (isLate || !reactsLate.isEmpty()) && std::ranges::any_of(m_flow.reactions, [&](const Reaction& reaction) {
+                return m_flow.sideOf(reaction.step) == Side::Main && std::ranges::contains(m_flow.objectsOf(reaction.promise), object);
+            });
+        }
+        if (isLate || data.localReach != Reach::Followed)
+            publish(object, eventOfUnknownCode, { });
+        // What a thread fails with is published already.
+        for (uint32_t place : data.places) {
+            if (m_flow.places[place].key != Slot::Reason || !isReturned.get(object.index()))
+                addAll(m_flow.objectsOf(m_flow.places[place].stored));
+        }
+        if (data.kind == ObjectKind::Frame) {
+            for (Node value : m_flow.at(data.coroutine).values)
+                addAll(m_flow.objectsOf(value));
         }
     }
 }
@@ -837,6 +925,8 @@ bool Classifier::findWhatIsPublished()
         for (Object object : m_flow.objectsOf(node))
             publish(object, endOfThread, step);
     }
+    if (m_flow.tellsLibraryApart())
+        publishResultsLeftWithLibrary();
     do {
         m_hasChanged = false;
         findWhatRunsOffMainThread();
