@@ -28,6 +28,18 @@ enum class Owned : uint8_t { Cell, ReadableCell, Contiguous, Int32OrContiguous, 
 // The same for an array that is SharedWrite.
 [[nodiscard]] CCallHelpers::JumpList loadButterflyIfWrittenByAll(CCallHelpers&, Owned, GPRReg array, GPRReg scratch, GPRReg butterfly);
 
+struct VectorsToTry {
+    Owned first;
+    bool thenDoubles { false };
+    bool storesInt32s { false };
+};
+// These take what branchUnlessOwned() has left of the header. The second is for where Int32OrContiguous has failed, and leaves the number in fpTempRegister.
+void requireThatVectorTakes(CCallHelpers&, VectorsToTry, GPRReg header, std::span<const GPRReg> values, CCallHelpers::JumpList& failed);
+[[nodiscard]] CCallHelpers::Jump unboxIfVectorHoldsDoubles(CCallHelpers&, VectorsToTry, GPRReg header, GPRReg value, CCallHelpers::JumpList& failed);
+// Ends the section unless it fails. The label is behind the stores of the values.
+CCallHelpers::Label emitAppend(CCallHelpers&, VectorsToTry, GPRReg array, std::span<const GPRReg> values, GPRReg butterfly, GPRReg headerAndNewLength, CCallHelpers::JumpList& failed);
+[[nodiscard]] CCallHelpers::Jump branchUnlessHasRoomToAppend(CCallHelpers&, GPRReg array, int32_t count, GPRReg butterfly, GPRReg newLength);
+
 // For Int32OrContiguous. Ends the section unless it fails.
 void emitPop(CCallHelpers&, GPRReg array, GPRReg butterfly, GPRReg index, GPRReg result, CCallHelpers::JumpList& failed);
 

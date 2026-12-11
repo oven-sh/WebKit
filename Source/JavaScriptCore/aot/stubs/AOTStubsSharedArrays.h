@@ -51,6 +51,10 @@ bool receiverMayBeShared(BoxedCallForm, const StubOptions&);
 // Reads without the lock, for stubs and for code in line. The cell is that of any value. The element may be a hole, which says nothing.
 enum class SharedVector : bool { Boxed, Doubles };
 void emitLoadSharedElement(CCallHelpers&, SharedVector, GPRReg cell, GPRReg zeroExtendedIndex, GPRReg header, GPRReg result, CCallHelpers::JumpList& hasOtherKind, CCallHelpers::JumpList& failed);
+// The steps of such a read. The butterfly is loaded behind the first.
+void emitLoadHeaderOfSharedVector(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg scratch, CCallHelpers::JumpList& failed);
+void emitLoadLengthOfSharedVector(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg butterfly, GPRReg result, CCallHelpers::JumpList& failed);
+void emitLoadSharedElementBelowLength(CCallHelpers&, GPRReg cell, GPRReg zeroExtendedIndex, GPRReg header, GPRReg butterfly, GPRReg result, CCallHelpers::JumpList& failed);
 void emitLoadLengthIfSharedArray(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg result, CCallHelpers::JumpList& failed);
 void emitLoadSharedLength(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg result, CCallHelpers::JumpList& failed);
 

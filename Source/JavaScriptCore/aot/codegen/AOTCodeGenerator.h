@@ -1504,6 +1504,12 @@ private:
     BitVector m_headsOfLoopsWithSharedOperations;
     Vector<std::pair<ValueID, LValue>> m_loadsInFrontOfBursts; // Null for one that cannot be made again.
     Vector<std::pair<ValueID, Operand>> m_slotsLoadedByTests;
+    struct VectorLoadedForLength {
+        ValueID read;
+        LValue header;
+        LValue butterfly;
+    };
+    Vector<VectorLoadedForLength> m_vectorsLoadedForLengths;
     std::unique_ptr<CheckedRows> m_rows;
     RowGuard* m_guardChecked { nullptr };
     Machine::StackSlot* m_slotOfTiles { nullptr };
