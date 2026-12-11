@@ -181,8 +181,8 @@ Vector<ClosureForm> chooseClosureForms(const Program& program, const Facts& fact
 {
     const LinkTables& linked = facts.linked();
     return Vector<ClosureForm>(program.functions.size(), [&](size_t index) {
-        // The word that a caller loads becomes the butterfly when a slim closure gets a property.
-        if (facts.sharing().ofClosures(FunctionID(index)) != Sharing::Confined)
+        // The word that a caller loads becomes the butterfly when a slim closure gets a property. See SlimClosure::becomeReified().
+        if (facts.sharing().ofClosures(FunctionID(index)) != Sharing::Confined && !(isX86_64() && facts.hasOneInstance()))
             return ClosureForm::Full;
         return closuresOfFunctionMayBeSlim(program.functions[index]) && closuresAreExpectedToStayAsMade(program, linked, FunctionID(index)) ? ClosureForm::Slim : ClosureForm::Full;
     });

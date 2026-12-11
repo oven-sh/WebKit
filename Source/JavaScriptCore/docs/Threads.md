@@ -282,7 +282,9 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 
 Redefining a field of a shared layout always stops the others, and so does a store that breaks its declared type. `--logGC=1` prints each stop.
 
-A shared layout has no mark of birth and no deferred closures, and a closure that threads may share is not slim.
+A shared layout has no mark of birth and no deferred closures. A closure that threads may share is slim only on x86-64, in a program with one
+instance. Its first property replaces its header and its word in one step, while others may be calling it. So code either goes from the word to the
+type, or tests the word that it uses (`loadWordOfClosureFoundSlim()`, `SlimClosure::from()`).
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
 thread's hashed table, validate a read after the load, and store under the lock. They also create fields, add properties and grow storage there,
@@ -295,7 +297,7 @@ A restricted array keeps its type, so a program that mentions `Thread.restrict` 
 
 An operation that the sharing analysis does not call shared has the code that it has without threads, and takes no lock. A shared one
 stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
-`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push, pop or grow a full vector under it. In loops the reads are in line.
+`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push, pop or grow a full vector under it. The reads are in line too, except in code that is rare or runs once.
 They compare the index with the length before the second look at the header, which then vouches for both.
 Others find keys in a `Map` or a `Set`, insert into it and step through it under the lock.
 Everything else is left to an operation or
@@ -518,6 +520,7 @@ operations are optimized as in a program without threads, and so are shared ones
   last. Modules that may run again are instantiated under one `ModuleClaim`.
 - **Walk** (`aot/walk/AOTWalkSharing.h`). Around a shared operation the state forgets what it touches, and the loops around count that as written. Its stores
   are not undone for an iteration to run again. What is built for it says `isShared()`. It asks the guards of classes again, even if its holder is new.
+  Only a store that directly follows a store to a slot of the same object keeps that one's tests (`isInRunOfStores()`).
 - **The ledger.** Many optimizations look ahead in the input, and a new one need not know of threads to be safe. The walk notes what is built for another
   operation than the one being walked, and which shared accesses took an address, a position or an older answer. If a shared access has not stood alone,
   the unit is walked again: that operation without guesses, then as written; that loop built once, then taken to do anything; at last the whole unit closed.
@@ -534,7 +537,8 @@ operations are optimized as in a program without threads, and so are shared ones
   - A stray access in a shared form, which corrupts nothing but may be late or torn: under a shared built-in or iteration, on the rest list of a callee if that list
     is shared, and in a closed unit unless the build has `--aot-check=Validate`.
 - **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second
-  might find a value of another type. A loop with a shared operation is at most unrolled.
+  might find a value of another type. A loop with a shared operation is at most unrolled. A test that a slot holds its declared type loads the
+  slot for the read behind it (`loadsSlotOnce()`), and the unit is compiled closed if anything comes between the two.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
   Variables that hold views of one buffer share a mirror only if they are `Confined`.

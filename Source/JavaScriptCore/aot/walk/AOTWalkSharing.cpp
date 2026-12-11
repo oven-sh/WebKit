@@ -488,6 +488,7 @@ private:
     bool isLeftToBurst(const Draft&, const Effects&) const;
     void finish();
     void forget(const LocationMasks&);
+    bool isInRunOfStores() const;
     bool isOwnAccess(const Draft&, const LocationMasks&);
     void noteSharedHolder(const Draft&, const Effects&);
     const Walker::Frame* frameOfInput() const;
@@ -507,6 +508,7 @@ private:
         ValueID input;
         ValueID cell;
         ValueID checkedCell;
+        bool wasFresh { false };
     };
     Vector<Operand, 6> m_operands;
     LocationMasks m_touched;
@@ -724,9 +726,27 @@ void SharedAccessScope::finish()
         walker.state().forbidRestart();
 }
 
+// Stores into slots of one object, with no load and no poll between them, rely on the tests in front of the first. Nobody can tell
+// that from each having its own, since a store may always be seen later than the loads that follow it.
+bool SharedAccessScope::isInRunOfStores() const
+{
+    Reference holder = m_value->opcode() == Opcode::PropSet && !m_hasEnteredCallee && !m_walker.isUnreachable() ? cellOfSharedAccess(m_walker, holderOfSharedAccess(m_walker, *m_value)) : Reference();
+    if (!holder || !holder.isValue())
+        return false;
+    const Code& code = m_walker.code();
+    ValueID last = code.lastOperationOf(m_walker.currentBlock());
+    while (last && code.at(last).traits().isPure())
+        last = code.at(last).previous;
+    if (!last || !code.at(last).isShared() || (code.at(last).opcode != Opcode::PutSlot && code.at(last).opcode != Opcode::PutSlotOrAdd))
+        return false;
+    return !code.at(last).traits().mayRunOtherCode() && underlyingCellOf(code, code.at(last).objectOperand()) == holder.id();
+}
+
 void SharedAccessScope::forget(const LocationMasks& touched)
 {
     LocationMasks locations = withoutWhatBurstHoists(m_walker, touched);
+    if (isInRunOfStores())
+        locations = locations.restrictedTo(heapsOfSharedNames);
     if (locations.isEmpty() || m_walker.isUnreachable())
         return;
     Effects effects = Effects::none();
@@ -818,6 +838,11 @@ bool SharedAccessScope::meetsOtherThreads(const Draft& draft, const Effects& eff
         if (isUnpublishedForSharedAccess(walker, draft.environmentOperand()))
             return false;
         heaps = mayPublish || ((!!heaps || mayStandForAccessor) && isSharedField(walker, { draft.layout(), draft.field() })) ? heapsOfSharedVariables : AbstractHeapSet { };
+        break;
+    case Opcode::CallList:
+        // The callee answers for itself, and the list is read before it runs.
+        if (ValueID list = draft.listOperand().isValue() ? cellOfSharedAccess(walker, draft.listOperand()).id() : ValueID(); list && !m_hasEnteredCallee && m_operands.containsIf([&](const Operand& operand) { return operand.wasFresh && operand.cell == list; }))
+            return false;
         break;
     case Opcode::GetStaticFieldOrAbsent:
     case Opcode::PutStaticField:
@@ -1079,6 +1104,8 @@ void SharedAccessScope::listOperands()
 {
     m_value->forEachOperand([&](ValueID input, uint32_t) {
         m_operands.append({ input, cellOfStrayAccess(m_walker, m_walker.referenceBoundTo(input)), cellOfStrayAccess(m_walker, m_walker.referenceOf(input)) });
+        if (ValueID cell = m_operands.last().cell; cell && m_isShared)
+            m_operands.last().wasFresh = m_walker.state().isFresh(Reference::value(cell));
     });
 }
 

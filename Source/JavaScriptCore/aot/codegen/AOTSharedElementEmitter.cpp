@@ -17,6 +17,7 @@
 #include "AOTElementAccessEmitter.h"
 #include "AOTInlineCall.h"
 #include "AOTRuntimeCallEmitter.h"
+#include "AOTSharedFields.h"
 #include "AOTStubCatalog.h"
 #include "AOTStubDescriptor.h"
 #include "AOTStubsArrays.h"
@@ -78,7 +79,7 @@ void SharedElementEmitter::defineElement(const ValueContext& value, Boxed elemen
 
 bool SharedElementEmitter::readsInLine(const OperationContext& context)
 {
-    return generator().paysForCodeInLine(context.block()) && m_code.at(context.block()).frequency != BlockFrequency::Rare;
+    return (generator().paysForCodeInLine(context.block()) || !m_facts.isTakenToRunOnce(m_unit.function)) && m_code.at(context.block()).frequency != BlockFrequency::Rare;
 }
 
 // One patch, so that the back end can neither merge nor reorder its loads.
@@ -400,7 +401,7 @@ void SharedElementEmitter::defineElement(const ValueContext& value, ValueID base
         }
         m_out.appendTo(otherwise);
     };
-    const bool readsDoublesLast = representation == Representation::JSValue && type.primitives & Primitive::Integer;
+    const bool readsDoublesLast = generator().paysForCodeInLine(value.block()) && representation == Representation::JSValue && type.primitives & Primitive::Integer;
     if (representation == Representation::Double || representation == Representation::OptionalDouble)
         read(SharedVector::Doubles, newBlock());
     read(SharedVector::Boxed, readsDoublesLast ? newBlock() : asksStub);
@@ -810,6 +811,53 @@ void SharedElementEmitter::checkLoads(const OperationContext& context, unsigned 
         if (std::ranges::any_of(storage, [&](Machine::HeapIndex heap) { return proc.heapTree().isSameOrAbove(heap, load->heap()); }))
             return reportUnsafeSharedAccess(generator(), context, proc.heapTree().nameOf(load->heap()));
     }
+}
+
+ValueID SharedElementEmitter::testInFrontOfSlotRead(ValueID id) const
+{
+    const Operation& read = m_code.at(id);
+    ValueID test = read.opcode == Opcode::GetSlot && !testsItsOwnGuess(read) ? testOfSlotThatLeadsTo(m_code, read.block(), read.objectOperand(), read.key()) : ValueID();
+    if (!test || (read.isShared() && !m_code.at(test).isShared()) || (read.holdsDeclaredType() && !m_code.at(test).holdsDeclaredType()))
+        return { };
+    auto matters = [&](ValueID other) { return other == id || other == test || !m_code.at(other).traits().isPure(); };
+    auto backwards = m_code.valuesOf(m_code.blockOf(test)) | std::views::reverse;
+    return *std::ranges::find_if(m_code.valuesOf(read.block()), matters) == id && *std::ranges::find_if(backwards, matters) == test ? test : ValueID();
+}
+
+bool SharedElementEmitter::loadsSlotOnce(const ValueContext& value)
+{
+    if (!generator().procedure().loadsMayRace() || (value.opcode() != Opcode::GetSlot && value.opcode() != Opcode::IsSlotFilled))
+        return false;
+    return value->holdsDeclaredType() && isSharedInSomeReceiver(m_program, m_facts, m_plan, membersOf(types(), value->receivers()), value->key());
+}
+
+void SharedElementEmitter::keepSlotLoadedByTest(const ValueContext& test, Operand loaded)
+{
+    generator().m_slotsLoadedByTests.append({ test.id(), loaded });
+}
+
+std::optional<Operand> SharedElementEmitter::slotLoadedByTestOf(const ValueContext& read)
+{
+    ValueID test = loadsSlotOnce(read) ? testInFrontOfSlotRead(read.id()) : ValueID();
+    const auto& loaded = generator().m_slotsLoadedByTests;
+    size_t index = test ? loaded.reverseFindIf([&](const auto& entry) { return entry.first == test; }) : notFound;
+    return index == notFound ? std::nullopt : std::optional(loaded[index].second);
+}
+
+void SharedElementEmitter::checkSlotIsLoadedOnce(const ValueContext& value, unsigned firstMachineOperation)
+{
+    if (!loadsSlotOnce(value))
+        return;
+    const Machine::Procedure& proc = generator().procedure();
+    const Machine::HeapIndex slot = m_heaps.at(m_program, MemoryLocation::objectField(value->key())).index();
+    unsigned numberOfLoads = 0;
+    for (unsigned index = firstMachineOperation; index < proc.numberOfOperations(); ++index) {
+        const Machine::Operation* load = proc.operationAt(index);
+        numberOfLoads += load && Machine::isLoad(load->opcode()) && load->heap() == slot;
+    }
+    bool tests = value.opcode() == Opcode::IsSlotFilled || testsItsOwnGuess(m_code.at(value.id()));
+    if (tests ? numberOfLoads > 1 : numberOfLoads || !slotLoadedByTestOf(value))
+        reportUnsafeSharedAccess(generator(), value, "an earlier test of its slot"_s);
 }
 
 void SharedElementEmitter::checkCall(const OperationContext& context, StubKey key, std::optional<AOT::Entry> operation)
