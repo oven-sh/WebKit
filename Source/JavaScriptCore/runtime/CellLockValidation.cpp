@@ -8,6 +8,7 @@
 
 #if ASSERT_ENABLED
 
+#include "CellLockOrderValidation.h"
 #include "JSCInlines.h"
 #include "VMGroup.h"
 #include <wtf/Hasher.h>
@@ -21,6 +22,7 @@ struct StateOfThread {
     HashMap<const JSCell*, unsigned> operationThatCreated;
     HashSet<unsigned, AlreadyHashed> reportedSites;
     int exemptions { 0 };
+    unsigned numberOfOutermostLocks { 1 };
 };
 
 static StateOfThread& stateOfThread()
@@ -36,6 +38,9 @@ static StateOfThread& stateOfThread()
 // Names the host function or slow path that is running by where it was called from.
 static SUPPRESS_ASAN unsigned currentOperation(VM& vm)
 {
+    // Compiled frames do not tell one operation from the next.
+    if (vm.hasCompiledCode())
+        return stateOfThread().numberOfOutermostLocks;
     CallFrame* frame = vm.topCallFrame;
     if (!frame || std::bit_cast<void*>(frame) == vm.topEntryFrame || std::bit_cast<void*>(frame) < currentStackPointer())
         return computeHash(vm.outermostEntryCount());
@@ -44,16 +49,9 @@ static SUPPRESS_ASAN unsigned currentOperation(VM& vm)
     return computeHash(std::bit_cast<uintptr_t>(frame), std::bit_cast<uintptr_t>(frame->unsafeCallee().rawPtr()), frame->unsafeCallSiteAsRawBits(), hasCaller ? caller->unsafeCallSiteAsRawBits() : 0);
 }
 
-// Compiled code allocates by itself, and takes no lock where the compiler has proven that none is needed.
-static VM* validatedVM()
-{
-    VM* vm = VMGroup::currentVM();
-    return vm && !vm->hasCompiledCode() ? vm : nullptr;
-}
-
 void didCreateSlow(const JSCell* cell)
 {
-    if (VM* vm = validatedVM())
+    if (VM* vm = VMGroup::currentVM())
         stateOfThread().operationThatCreated.set(cell, currentOperation(*vm));
 }
 
@@ -76,9 +74,9 @@ static NEVER_INLINE SUPPRESS_ASAN std::array<const void*, 7> returnAddresses()
     return addresses;
 }
 
-NEVER_INLINE void willAccessSlow(const JSCell* cell, Access access)
+static ALWAYS_INLINE void reportIfUnlocked(const JSCell* cell, Access access)
 {
-    VM* vm = validatedVM();
+    VM* vm = VMGroup::currentVM();
     if (!vm || vm->heap.currentThreadIsDoingGCWork() || vm->group()->currentThreadHasStoppedOthers())
         return;
     auto& word = ThreadLocks::wordOf(cell);
@@ -101,6 +99,25 @@ NEVER_INLINE void willAccessSlow(const JSCell* cell, Access access)
         line.print(" ", RawPointer(frame));
     dataLogLn(line.toString());
     RELEASE_ASSERT(Options::validateCellLocks() < 2);
+}
+
+NEVER_INLINE void willAccessSlow(const JSCell* cell, Access access)
+{
+    // Compiled code allocates by itself, and takes no lock where the compiler has proven that none is needed.
+    if (VM* vm = VMGroup::currentVM(); vm && !vm->hasCompiledCode())
+        reportIfUnlocked(cell, access);
+}
+
+void willTakeOutermostLock()
+{
+    ++stateOfThread().numberOfOutermostLocks;
+}
+
+NEVER_INLINE void willLockInsideEngineLock(const JSCell* cell)
+{
+    // Compiled classes make their members under any lock, but only until the first thread starts.
+    if (VM* vm = VMGroup::currentVM(); vm && (!vm->hasCompiledCode() || vm->group()->hasThreads()))
+        reportIfUnlocked(cell, Access::Write);
 }
 
 } } // namespace JSC::CellLockValidation
