@@ -377,6 +377,8 @@ the array is an atomic step. One that reads it sees no such step half done, but 
 end where JavaScript could run: at a callback, an accessor, or the conversion of an object. The functions that take a callback,
 `for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
 Threads that share an array iterator get each index once.
+In compiled code `join()`, `new Set()` and the constructors of typed arrays read the elements twice, under the exclusive lock. If they find a lock bit set, they work on a
+copy that is made under the shared one, so threads that only read an array do not wait for each other.
 
 ## Objects in compiled code
 
