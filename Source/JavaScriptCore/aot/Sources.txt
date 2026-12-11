@@ -119,7 +119,6 @@ aot/facts/AOTEnforcedFields.cpp
 aot/facts/AOTFacts.cpp
 aot/facts/AOTFactsEnforcedFields.cpp
 aot/facts/AOTFactsOfProgram.cpp
-aot/facts/AOTFactsRegExpTexts.cpp
 aot/facts/AOTFactsStrings.cpp
 aot/facts/AOTFamilies.cpp
 aot/facts/AOTLink.cpp
