@@ -201,6 +201,7 @@ struct ElementRegisters {
 
 StubSignature signatureOfGetByVal(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::R0), gprOf(StubRegister::A1) }); }
 StubSignature signatureOfGetByValAtIndex(StubKey key) { return signatureOfGetByVal(key); }
+StubSignature signatureOfGetByValAskingViewsFirst(StubKey key) { return signatureOfGetByVal(key); }
 StubSignature signatureOfGetByValKeepingRegisters(StubKey key) { return signatureOfGetByVal(key); }
 StubSignature signatureOfGetByValAtConstantIndex(StubKey key) { return signatureOfGetByVal(key); }
 StubSignature signatureOfGetByValExpecting(StubKey key) { return signatureOfGetByVal(key); }
@@ -312,10 +313,14 @@ static void emitGetByValAtIndexEntry(StubAssembler& jit, const ElementRegisters&
     isNotString.link(&jit);
     Jump isNoView = branchIfNoView(jit, registers);
     notHandled.append(jit.branchTest8(CCallHelpers::NonZero, Address(base, JSArrayBufferView::offsetOfMode()), TrustedImm32(isResizableOrGrowableSharedMode)));
-    jit.loadPtr(Address(base, JSArrayBufferView::offsetOfLength()), storage);
-    notHandled.append(jit.branchPtr(CCallHelpers::AboveOrEqual, index, storage));
-    jit.move(index, registers.index);
+    notHandled.append(jit.branchPtr(CCallHelpers::AboveOrEqual, index, Address(base, JSArrayBufferView::offsetOfLength())));
     jit.loadPtr(Address(base, JSArrayBufferView::offsetOfVector()), storage);
+    Jump hasNoDoubles = jit.branch32(CCallHelpers::NotEqual, registers.type, TrustedImm32(Float64ArrayType));
+    jit.loadDouble(element, number);
+    returnBoxedDouble(jit, registers, PureDouble::purify(jit, number, number), numberScratch);
+
+    hasNoDoubles.link(&jit);
+    jit.move(index, registers.index);
     isInsideView.append(jit.jump());
 
     isNoView.link(&jit);
@@ -704,16 +709,25 @@ static void generateGetByVal(StubAssembler& jit, RegistersOfCaller registersOfCa
 
     JumpList isNeitherStringNorCompiledObject;
     JumpList isInsideView;
+    JumpList notInt32;
+    JumpList isOutsideView;
+    JumpList isNoTypedArray;
     Jump isConstantIndex;
-    if (registersOfCaller == RegistersOfCaller::AreLost)
+    if (registersOfCaller == RegistersOfCaller::AreLost) {
+        jit.bindEntry(getByValAskingViewsFirst());
+        notInt32.append(jit.branch64(CCallHelpers::Below, key, numberTag));
+        slow.append(jit.branchIfNotCell(base));
+        checkTypedArrayAccess(jit, registers, slow, &isOutsideView, &isNoTypedArray);
+        isInsideView.append(jit.jump());
         emitGetByValAtIndexEntry(jit, registers, numberScratch, isNeitherStringNorCompiledObject, isInsideView);
-    else
+    } else
         isConstantIndex = emitGetByValAtConstantIndexEntry(jit, registers, numberScratch);
     jit.bindEntry(jit.key());
-    Jump notInt32 = jit.branch64(CCallHelpers::Below, key, numberTag);
+    notInt32.append(jit.branch64(CCallHelpers::Below, key, numberTag));
     Label indexReady = jit.label();
     if (isConstantIndex.isSet())
         isConstantIndex.linkTo(indexReady, &jit);
+    isNoTypedArray.linkTo(indexReady, &jit);
     slow.append(jit.branchIfNotCell(base));
     static_assert(JSObject::butterflyOffset() + sizeof(void*) <= MarkedBlock::atomSize);
     jit.loadPtr(Address(base, JSObject::butterflyOffset()), storage);
@@ -743,6 +757,7 @@ static void generateGetByVal(StubAssembler& jit, RegistersOfCaller registersOfCa
     absent.link(&jit);
     JumpList isNoArray;
     Label isAbsent = emitAbsentElement(jit, registers, slow, isNoArray);
+    isOutsideView.linkTo(isAbsent, &jit);
 
     noButterfly.link(&jit);
     Jump notString = jit.branchIfNotString(base);
@@ -886,12 +901,56 @@ static void emitPutByValAtIndexEntry(StubAssembler& jit, const ElementRegisters&
     jit.bindEntry(putByVal(true, mode));
     notHandled.append(jit.branchIfNotCell(base));
     loadPristineArrayKind(jit, base, storage, IndexingShapeMask | CopyOnWrite | MayHaveIndexedAccessors);
-    notHandled.append(jit.branch32(CCallHelpers::NotEqual, storage, TrustedImm32(ContiguousShape)));
+    Jump isNotContiguous = jit.branch32(CCallHelpers::NotEqual, storage, TrustedImm32(ContiguousShape));
+    Label storesValue = jit.label();
     jit.loadPtr(Address(base, JSObject::butterflyOffset()), storage);
     jit.load32(Address(storage, Butterfly::offsetOfPublicLength()), length);
     notHandled.append(jit.branch64(CCallHelpers::AboveOrEqual, index, length));
     jit.store64(value, BaseIndex(storage, index, CCallHelpers::TimesEight));
     returnAfterStoring(jit, base, value);
+
+    isNotContiguous.link(&jit);
+    Jump hasNoIndexedStorage = jit.branchTest32(CCallHelpers::Zero, storage, TrustedImm32(IndexingShapeMask));
+    notHandled.append(jit.branch32(CCallHelpers::NotEqual, storage, TrustedImm32(Int32Shape)));
+    jit.branch64(CCallHelpers::AboveOrEqual, value, numberTag).linkTo(storesValue, &jit);
+    notHandled.append(jit.jump());
+
+    hasNoIndexedStorage.link(&jit);
+    static_assert(Int8ArrayType < Uint8ArrayType && Uint8ArrayType < Uint8ClampedArrayType && Uint8ClampedArrayType < Int16ArrayType && Int16ArrayType < Uint16ArrayType && Uint16ArrayType < Int32ArrayType && Int32ArrayType < Uint32ArrayType && Uint32ArrayType < Float64ArrayType);
+    jit.load8(Address(base, JSCell::typeInfoTypeOffset()), type);
+    jit.sub32(type, TrustedImm32(Int8ArrayType), storage);
+    notHandled.append(jit.branch32(CCallHelpers::Above, storage, TrustedImm32(Float64ArrayType - Int8ArrayType)));
+    notHandled.append(jit.branchTest8(CCallHelpers::NonZero, Address(base, JSArrayBufferView::offsetOfMode()), TrustedImm32(isResizableOrGrowableSharedMode)));
+    notHandled.append(jit.branchPtr(CCallHelpers::AboveOrEqual, index, Address(base, JSArrayBufferView::offsetOfLength())));
+    jit.loadPtr(Address(base, JSArrayBufferView::offsetOfVector()), storage);
+    Jump valueIsNoInt32 = jit.branch64(CCallHelpers::Below, value, numberTag);
+    Jump hasNoBytes = jit.branch32(CCallHelpers::Above, type, TrustedImm32(Uint8ArrayType));
+    jit.store8(value, BaseIndex(storage, index, CCallHelpers::TimesOne));
+    jit.returnToCaller();
+
+    hasNoBytes.link(&jit);
+    notHandled.append(jit.branch32(CCallHelpers::Equal, type, TrustedImm32(Uint8ClampedArrayType)));
+    Jump hasNoHalfWords = jit.branch32(CCallHelpers::Above, type, TrustedImm32(Uint16ArrayType));
+    jit.store16(value, BaseIndex(storage, index, CCallHelpers::TimesTwo));
+    jit.returnToCaller();
+
+    hasNoHalfWords.link(&jit);
+    Jump hasNoWords = jit.branch32(CCallHelpers::Above, type, TrustedImm32(Uint32ArrayType));
+    jit.store32(value, BaseIndex(storage, index, CCallHelpers::TimesFour));
+    jit.returnToCaller();
+
+    hasNoWords.link(&jit);
+    notHandled.append(jit.branch32(CCallHelpers::NotEqual, type, TrustedImm32(Float64ArrayType)));
+    jit.convertInt32ToDouble(value, number);
+    Label storesDouble = jit.label();
+    jit.storeDouble(number, BaseIndex(storage, index, CCallHelpers::TimesEight));
+    jit.returnToCaller();
+
+    valueIsNoInt32.link(&jit);
+    notHandled.append(jit.branch32(CCallHelpers::NotEqual, type, TrustedImm32(Float64ArrayType)));
+    notHandled.append(jit.branchTest64(CCallHelpers::Zero, value, numberTag));
+    unboxDouble(jit, value, length, number);
+    jit.jump().linkTo(storesDouble, &jit);
 
     notHandled.link(&jit);
     jit.boxInt52(index, index, storage, number);
@@ -1264,13 +1323,7 @@ void generatePutByVal(StubAssembler& jit)
     });
 
     isNotContiguous.link(&jit);
-    Jump isNotInt32Shape = jit.branch32(CCallHelpers::NotEqual, shape, TrustedImm32(Int32Shape));
-    slow.append(jit.branch64(CCallHelpers::Below, value, numberTag));
-    jit.jump().linkTo(storesValue, &jit);
-
-    isNotInt32Shape.link(&jit);
-    Jump isDoubleShape = jit.branch32(CCallHelpers::Equal, shape, TrustedImm32(DoubleShape));
-    slow.append(jit.branchTest32(CCallHelpers::NonZero, shape));
+    Jump hasIndexedStorage = jit.branchTest32(CCallHelpers::NonZero, shape);
     JumpList isNoTypedArray;
     storeTypedArrayElementAndReturn(jit, registers, value, doubleBits, slow, isNoTypedArray);
 
@@ -1280,7 +1333,13 @@ void generatePutByVal(StubAssembler& jit)
     jit.linkToStub(jit.branch32(CCallHelpers::Equal, registers.type, TrustedImm32(CompiledObjectType)), storeInCompiledObject);
     slow.append(jit.jump());
 
-    isDoubleShape.link(&jit);
+    hasIndexedStorage.link(&jit);
+    Jump isNotInt32Shape = jit.branch32(CCallHelpers::NotEqual, shape, TrustedImm32(Int32Shape));
+    slow.append(jit.branch64(CCallHelpers::Below, value, numberTag));
+    jit.jump().linkTo(storesValue, &jit);
+
+    isNotInt32Shape.link(&jit);
+    slow.append(jit.branch32(CCallHelpers::NotEqual, shape, TrustedImm32(DoubleShape)));
     storeDoubleElementAndReturn(jit, registers, value, valueArgument, doubleBits, slow);
 
     slow.link(&jit);
@@ -1322,6 +1381,10 @@ static JSType typeOfExpectedView(ExpectedElements expected)
         return Uint8ArrayType;
     case ExpectedElements::Float64Array:
         return Float64ArrayType;
+    case ExpectedElements::Uint16Array:
+        return Uint16ArrayType;
+    case ExpectedElements::Float32Array:
+        return Float32ArrayType;
     case ExpectedElements::Characters:
         break;
     }
@@ -1351,6 +1414,14 @@ static void accessExpectedElementAndReturn(StubAssembler& jit, const ElementRegi
             jit.loadDouble(BaseIndex(storage, index, CCallHelpers::TimesEight), number);
             returnBoxedDouble(jit, registers, PureDouble::purify(jit, number, number), numberScratch);
             return;
+        case ExpectedElements::Uint16Array:
+            jit.load16(BaseIndex(storage, index, CCallHelpers::TimesTwo), jit.result());
+            break;
+        case ExpectedElements::Float32Array:
+            jit.loadFloat(BaseIndex(storage, index, CCallHelpers::TimesFour), number);
+            jit.convertFloatToDouble(number, number);
+            returnBoxedDouble(jit, registers, PureDouble::purify(jit, number, number), numberScratch);
+            return;
         case ExpectedElements::Characters:
             RELEASE_ASSERT_NOT_REACHED();
         }
@@ -1362,15 +1433,23 @@ static void accessExpectedElementAndReturn(StubAssembler& jit, const ElementRegi
         jit.returnToCaller();
         return;
     }
-    if (expected == ExpectedElements::Float64Array) {
+    if (expected == ExpectedElements::Float64Array || expected == ExpectedElements::Float32Array) {
+        auto storeNumber = [&] {
+            if (expected == ExpectedElements::Float64Array) {
+                jit.storeDouble(number, BaseIndex(storage, index, CCallHelpers::TimesEight));
+                return;
+            }
+            jit.convertDoubleToFloat(number, number);
+            jit.storeFloat(number, BaseIndex(storage, index, CCallHelpers::TimesFour));
+        };
         Jump isInt32 = jit.branch64(CCallHelpers::AboveOrEqual, *value, numberTag);
         miss.append(jit.branchTest64(CCallHelpers::Zero, *value, numberTag));
         unboxDouble(jit, *value, registers.type, number);
-        jit.storeDouble(number, BaseIndex(storage, index, CCallHelpers::TimesEight));
+        storeNumber();
         jit.returnToCaller();
         isInt32.link(&jit);
         jit.convertInt32ToDouble(*value, number);
-        jit.storeDouble(number, BaseIndex(storage, index, CCallHelpers::TimesEight));
+        storeNumber();
         jit.returnToCaller();
         return;
     }
@@ -1382,7 +1461,11 @@ static void accessExpectedElementAndReturn(StubAssembler& jit, const ElementRegi
     case ExpectedElements::Uint8Array:
         jit.store8(*value, BaseIndex(storage, index, CCallHelpers::TimesOne));
         break;
+    case ExpectedElements::Uint16Array:
+        jit.store16(*value, BaseIndex(storage, index, CCallHelpers::TimesTwo));
+        break;
     case ExpectedElements::Float64Array:
+    case ExpectedElements::Float32Array:
     case ExpectedElements::Characters:
         RELEASE_ASSERT_NOT_REACHED();
     }

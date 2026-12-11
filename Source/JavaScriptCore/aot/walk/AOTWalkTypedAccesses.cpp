@@ -77,6 +77,7 @@ struct FieldOfTypedAccess {
     bool isLaidLate { false };
     bool holdsNumbersStoredLate { true };
     bool isOfBirth { true };
+    bool isFilledByConstructors { true };
     bool isDeclaredByStores { true };
     bool isFilledByInitializer { true };
     bool markAnswersForSlot { true };
@@ -566,6 +567,15 @@ static bool isWrittenWithoutUndefinedAndNull(TypeArena& types, const auto& decla
     return !(types.at(written).primitives & Primitive::UndefinedOrNull & ~(declared.has(PositionFlags::OmitsUndefined) ? Primitive::Undefined : 0) & ~(declared.has(PositionFlags::OmitsNull) ? Primitive::Null : 0));
 }
 
+static bool constructorMayCallBaseConstructor(const Walker& walker, LayoutID member)
+{
+    const Program& program = walker.program();
+    const Layout& layout = program.at(declaredLayoutOf(program, member));
+    if (!layout.has(LayoutFlags::IsConstructorFunction) || !layout.constructor)
+        return true;
+    return walker.facts().summaries().at(layout.constructor).has(SummaryTrait::MayCallBaseConstructor);
+}
+
 static FieldOfTypedAccess describeFieldAnewForTypedAccess(Walker& walker, const ReceiversOfTypedAccess& receivers, PropertyKeyID key, TypeID stored, bool goesByKeyOrder)
 {
     const Program& program = walker.program();
@@ -622,6 +632,7 @@ static FieldOfTypedAccess describeFieldAnewForTypedAccess(Walker& walker, const 
         field.markAnswersForSlot &= slot.isFilledAtBirth;
         field.markAnswersForValue &= walker.plan().layout(member).holdsRawValueFromBirth(*index);
         field.isOfBirth &= cell.isOfBirth || (recordOrNull && recordOrNull->flags.contains(FieldFlags::IsInherited) && cellOfFieldForTypedAccess(link, declarationOf(program, reference)).isOfBirth);
+        field.isFilledByConstructors = field.isFilledByConstructors && field.isOfBirth && (cell.isOfBirth || constructorMayCallBaseConstructor(walker, member));
         if (stored)
             field.takesStoredValue &= (takesEveryValue || (slot.type && types.isSubset(stored, slot.type))) && (!slot.provenType || types.isSubset(stored, slot.provenType));
         if (!recordOrNull) {
@@ -5235,7 +5246,7 @@ static TypedStoreAskedAhead askAheadAboutTypedStore(const Walker& walker, const 
         return { TypedForm::Built, { }, true };
 
     bool isStoredByInitializer = walker.facts().linked().initializerMethods.get(walker.currentFunction().index());
-    bool slotIsLikelyFilled = paysToLookAtSlotForTypedAccess(walker, field, key) && !field.isAppended && (field.isOfBirth || (field.isFilledByInitializer && !isStoredByInitializer)) && !isBeingMadeByBodyBeingReadInTypedAccess(walker, value.objectOperand()) && !isMissingInKnownOrder(walker, value.objectOperand(), receivers, key);
+    bool slotIsLikelyFilled = paysToLookAtSlotForTypedAccess(walker, field, key) && !field.isAppended && (field.isFilledByConstructors || (field.isFilledByInitializer && !isStoredByInitializer)) && !isBeingMadeByBodyBeingReadInTypedAccess(walker, value.objectOperand()) && !isMissingInKnownOrder(walker, value.objectOperand(), receivers, key);
     bool isLateNumber = !slotIsLikelyFilled && (field.isAppended || !field.isOfBirth) && field.holdsNumbersStoredLate && paysToLookAtSlotForTypedAccess(walker, field, key, true) && updatesSlotForTypedAccess(walker, value, key)
         && !isBeingMadeByBodyBeingReadInTypedAccess(walker, value.objectOperand());
     auto isFilledBeforeLoop = [&] {

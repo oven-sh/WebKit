@@ -454,7 +454,7 @@ struct Instance : InstanceHeader {
     static constexpr ptrdiff_t offsetOfAcceptedKindsOfValues = InstanceLayout::offsetOfKeyedValuePlaces + static_cast<ptrdiff_t>(KeyedValuePlace::numberOfPlaces * sizeof(KeyedValuePlace) + KeyedValuePlace::numberOfPlacesPerAccess * sizeof(RestOfPlaceForStores));
     std::span<AcceptedKindOfValue, AcceptedKindOfValue::numberOfEntries> acceptedKindsOfValues() { return std::span<AcceptedKindOfValue, AcceptedKindOfValue::numberOfEntries> { reinterpret_cast<AcceptedKindOfValue*>(reinterpret_cast<uint8_t*>(this) + offsetOfAcceptedKindsOfValues), AcceptedKindOfValue::numberOfEntries }; }
     static constexpr ptrdiff_t offsetOfHeadersOfPrototypeSlotsOfOrdinaryConstructors = offsetOfAcceptedKindsOfValues + static_cast<ptrdiff_t>(AcceptedKindOfValue::numberOfEntries * sizeof(AcceptedKindOfValue));
-    std::span<uint64_t, PlaceOfOrdinaryConstructor::numberOfPlaces + 1> headersOfPrototypeSlotsOfOrdinaryConstructors() { return std::span<uint64_t, PlaceOfOrdinaryConstructor::numberOfPlaces + 1> { reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(this) + offsetOfHeadersOfPrototypeSlotsOfOrdinaryConstructors), PlaceOfOrdinaryConstructor::numberOfPlaces + 1 }; }
+    std::span<uint64_t, PlaceOfOrdinaryConstructor::numberOfPlaces + PlaceOfOrdinaryConstructor::numberOfWays> headersOfPrototypeSlotsOfOrdinaryConstructors() { return std::span<uint64_t, PlaceOfOrdinaryConstructor::numberOfPlaces + PlaceOfOrdinaryConstructor::numberOfWays> { reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(this) + offsetOfHeadersOfPrototypeSlotsOfOrdinaryConstructors), PlaceOfOrdinaryConstructor::numberOfPlaces + PlaceOfOrdinaryConstructor::numberOfWays }; }
     std::span<PrototypeChainFilter, PrototypeChainFilter::numberOfFilters> prototypeChainFilters() { return std::span<PrototypeChainFilter, PrototypeChainFilter::numberOfFilters> { reinterpret_cast<PrototypeChainFilter*>(reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfPrototypeChainFilters), PrototypeChainFilter::numberOfFilters }; }
 
     template<typename Visitor>
@@ -537,7 +537,7 @@ static_assert(InstanceLayout::offsetOfLoopPollPage() < 0 || sizeof(Instance) <= 
 static_assert(sizeof(InstancePrefix) + InstanceLayout::bytesReservedForLoopPollPage <= InstanceLayout::bytesReservedForPrefixAndPollPage);
 static_assert(sizeof(InstancePrefix) <= 32 * KB);
 static_assert(sizeof(RememberedSlot<uint32_t>) == InstanceLayout::sizeOfStringCell);
-static_assert(Instance::offsetOfHeadersOfPrototypeSlotsOfOrdinaryConstructors + static_cast<ptrdiff_t>((PlaceOfOrdinaryConstructor::numberOfPlaces + 1) * sizeof(uint64_t)) <= InstanceLayout::offsetOfKeyedValuePlaces + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForKeyedValuePlaces));
+static_assert(Instance::offsetOfHeadersOfPrototypeSlotsOfOrdinaryConstructors + static_cast<ptrdiff_t>((PlaceOfOrdinaryConstructor::numberOfPlaces + PlaceOfOrdinaryConstructor::numberOfWays) * sizeof(uint64_t)) <= InstanceLayout::offsetOfKeyedValuePlaces + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForKeyedValuePlaces));
 static_assert(PrototypeChainFilter::numberOfFilters * sizeof(PrototypeChainFilter) <= InstanceLayout::bytesReservedForPrototypeChainFilters);
 static_assert(sizeof(GlobalBinding) == InstanceLayout::sizeOfGlobalBinding);
 static_assert(sizeof(TypedArrayAllocation) == 32);
