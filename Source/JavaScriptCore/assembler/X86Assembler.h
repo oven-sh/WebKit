@@ -435,8 +435,6 @@ private:
         OP3_ROUNDPD_MbVdqIb     = 0x09,
         OP3_ROUNDSS_VssWssIb    = 0x0A,
         OP3_ROUNDSD_VsdWsdIb    = 0x0B,
-        OP3_PCMPISTRM_VdqWdqIb  = 0x62,
-        OP3_PCMPISTRI_VdqWdqIb  = 0x63,
         OP3_VPBLENDW_VxHxWxIb   = 0x0E,
         OP3_PALIGNR_VdqWdqIb    = 0x0F,
         OP3_VCVTPH2PS_VxWx      = 0x13,
@@ -2978,22 +2976,6 @@ public:
         // 66 0F 38 40 /r PMULLD xmm1, xmm2/m128 | SSE4_1
         m_formatter.prefix(PRE_SSE_66);
         m_formatter.threeByteOp(OP2_3BYTE_ESCAPE_38, OP3_PMULLD_VdqWdq, (RegisterID)vd, (RegisterID)vn);
-    }
-
-    // The answer is in xmm0.
-    void pcmpistrm_i8rr(uint8_t mode, XMMRegisterID text, XMMRegisterID pattern)
-    {
-        m_formatter.prefix(PRE_SSE_66);
-        m_formatter.threeByteOp(OP2_3BYTE_ESCAPE_3A, OP3_PCMPISTRM_VdqWdqIb, (RegisterID)pattern, (RegisterID)text);
-        m_formatter.immediate8(mode);
-    }
-
-    // The answer is in ecx.
-    void pcmpistri_i8rr(uint8_t mode, XMMRegisterID text, XMMRegisterID pattern)
-    {
-        m_formatter.prefix(PRE_SSE_66);
-        m_formatter.threeByteOp(OP2_3BYTE_ESCAPE_3A, OP3_PCMPISTRI_VdqWdqIb, (RegisterID)pattern, (RegisterID)text);
-        m_formatter.immediate8(mode);
     }
 
     // [66] 0F [38] opcode /r: an operation on two vector registers that overwrites the second.
