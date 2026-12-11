@@ -28,6 +28,7 @@
 #include "CagedAlignedMemoryAllocator.h"
 #include "CodeBlock.h"
 #include "CodeBlockSetInlines.h"
+#include "CollectionPacer.h"
 #include "CollectorInlines.h"
 #include "HeapHelperPool.h"
 #include "HeapInlines.h"
@@ -378,7 +379,8 @@ CollectionScope Collector::decideCollectionScope()
     // should be process-wide, not per heap, but Heap::collectNow depends on the Heap cache given a consistent result.
     bool anyHeapNeedsFullCollection = false;
     forEachHeap([&](Heap& heap) {
-        if (!heap.vm().isThreadVM() && (heap.m_shouldDoFullCollection || heap.overCriticalMemoryThreshold()))
+        bool isDue = heap.m_shouldDoFullCollection && !(m_pacer && m_pacer->postponesFullCollection(heap.totalBytesAllocatedThisCycle()));
+        if (!heap.vm().isThreadVM() && (isDue || heap.overCriticalMemoryThreshold()))
             anyHeapNeedsFullCollection = true;
     });
     return anyHeapNeedsFullCollection ? CollectionScope::Full : CollectionScope::Eden;

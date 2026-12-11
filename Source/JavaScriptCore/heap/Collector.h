@@ -47,6 +47,7 @@
 
 namespace JSC {
 
+class CollectionPacer;
 class Heap;
 class HeapCell;
 class HelpingThreads;
@@ -92,6 +93,8 @@ public:
     bool hasHeap(Heap& heap) const { return m_group || m_heaps.contains(&heap); }
 
     SlotVisitor& collectorSlotVisitor() LIFETIME_BOUND { return *m_collectorSlotVisitor; }
+
+    CollectionPacer* pacer() LIFETIME_BOUND { return m_pacer.get(); }
 
     // The GC verifier (Options::verifyGC()).
     bool isMarkingForGCVerifier() const { return m_isMarkingForGCVerifier; }
@@ -424,6 +427,9 @@ private:
     uint64_t m_signpostVersion { 0 };
 
     Seconds m_longestPauseOfCollection;
+
+    // Only where a compiled program without threads has the Collector to itself.
+    std::unique_ptr<CollectionPacer> m_pacer;
 };
 
 } // namespace JSC
