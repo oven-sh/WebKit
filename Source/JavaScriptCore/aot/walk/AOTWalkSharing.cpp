@@ -914,7 +914,7 @@ void SharedAccessScope::didBuild(Walker& walker, const Draft& draft, const Effec
     Entry entry { .kind = Entry::Kind::Fault, .opcode = draft.opcode, .record = ValueID(walker.code().numberOfValues() - 1) };
     bool isShared = draft.isShared || (scope && scope->isLeftToBurst(draft, effects) && scope->meetsOtherThreads(draft, effects));
     bool reliesOnBurst = isShared && burstWhoseTurnsAreWalked(walker) && !effects.mayRunOtherCode();
-    if (isInBurst(walker) && !effects.mayRunOtherCode() && !walker.m_sharing.ledger->numberOfTestsOfFirstStores) {
+    if (isInBurst(walker) && !effects.mayRunOtherCode()) {
         note(walker, { .kind = Entry::Kind::AccessInBurst, .opcode = draft.opcode, .locations = effects.reads, .record = entry.record, .writes = effects.writes.without(unobservableWriteHeaps), .reliesOnBurst = reliesOnBurst, .undoesStore = walker.isUndoingStores() });
         if (accessesSlotThatIsDeletedUnderLock(walker, draft))
             note(walker, Entry(entry));
