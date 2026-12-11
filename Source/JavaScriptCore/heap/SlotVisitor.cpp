@@ -34,6 +34,7 @@
 #include "GCSegmentedArrayInlines.h"
 #include "HeapAnalyzer.h"
 #include "HeapCellInlines.h"
+#include "HelpingThreads.h"
 #include "InlineCellVisits.h"
 #include "IntegrityInlines.h"
 #include "JSArray.h"
@@ -546,7 +547,8 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
         return;
 
     constexpr size_t minCellsPerHelper = 512;
-    if (from.size() < minCellsPerHelper && !collector().hasStartedHelpers())
+    bool isForHelpers = from.size() >= minCellsPerHelper || collector().hasStartedHelpers();
+    if (!isForHelpers && !(collector().m_helpingThreads && collector().m_helpingThreads->areDraining()))
         return;
 
     // If there's already some shared work queued up, be conservative and assume
@@ -565,7 +567,8 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
 
     collector().recallHelpers(locker);
     if (Collector::startsHelpersLazily()) {
-        collector().startHelpers();
+        if (isForHelpers)
+            collector().startHelpers();
         collector().m_markingConditionVariable.notifyOne();
         return;
     }

@@ -216,8 +216,9 @@ private:
     CollectionScope decideCollectionScope() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void collectInCollectorThread() WTF_REQUIRES_CAPABILITY(m_collectorThreadRole);
     void collectInMutatorThread(Heap& conductor);
-    // Requests a collection. If none is under way, the caller, a stopped thread of the group, stands in for the collector thread
-    // until the end of the first pause.
+    // For a running thread of the group. Requests a collection, unless one is pending. If this returns true, the caller has to stop
+    // and call collectInStoppedThread(), where it stands in for the collector thread until the end of the first pause.
+    bool requestCollectionToConduct();
     void collectInStoppedThread(Heap& conductor);
     // A mutator gives the conn only to a thread that is there. False where there is work and the system refuses the thread.
     bool tryEnsureThreadForWork();

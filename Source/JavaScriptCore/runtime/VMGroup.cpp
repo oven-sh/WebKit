@@ -270,10 +270,17 @@ void VMGroup::helpWithPause(VMGroupMember& member)
     member.offersHelpInPause.store(false, std::memory_order_relaxed);
 }
 
+static bool canActAsCollector(VM& vm)
+{
+    // Beyond the reserved zone, which is all that a mutator without threads is sure to have when it conducts.
+    constexpr uintptr_t roomOnStack = 128 * KB;
+    return !s_stoppedGroup && &vm == s_currentVM && std::bit_cast<uintptr_t>(currentStackPointer()) > std::bit_cast<uintptr_t>(vm.softStackLimit()) + roomOnStack;
+}
+
 void VMGroup::stopWhileWanted(VM& vm, uint8_t stopped)
 {
     VMGroupMember& member = *vm.groupMember();
-    bool helps = m_eachThreadHasCore.load(std::memory_order_relaxed) && !s_stoppedGroup && vm.isSafeToRecurseSoft();
+    bool helps = m_eachThreadHasCore.load(std::memory_order_relaxed) && Options::numberOfGCMarkers() > 1 && Options::useParallelMarkingConstraintSolver() && canActAsCollector(vm);
     member.offersHelpInPause.store(helps, std::memory_order_relaxed);
     sanitizeStackForVM(vm);
     whileStopped(vm, stopped, [&] {
@@ -304,6 +311,7 @@ static NEVER_INLINE SUPPRESS_ASAN SUPPRESS_TSAN void copyRegistersAndStack(Vecto
 
 void VMGroup::releaseAccess(VM& vm)
 {
+    requestCollectionIfDue(vm);
     VMGroupMember& member = *vm.groupMember();
     uint8_t stopped = whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything);
     if (stopped & stoppedForCollection) {
@@ -583,6 +591,8 @@ void VMGroup::stopOtherThreads(VM& vm, uint8_t wanted) WTF_IGNORES_THREAD_SAFETY
         return;
     }
     RELEASE_ASSERT(!s_stoppedGroup);
+    if (&vm == s_currentVM && isRunning(vm))
+        requestCollectionIfDue(vm);
 
     if (m_hasThreads && !m_isBeingDestroyed) {
         RELEASE_ASSERT(&vm == s_currentVM && isRunning(vm));
@@ -697,7 +707,6 @@ void VMGroup::updateBytesForThreads()
     JSC::Heap& rootHeap = m_rootVM.heap;
     size_t limitPerThread = std::min<size_t>(Options::maxEdenSizePerJSThread(), 4 * rootHeap.m_minBytesPerCycle);
     size_t cores = m_hasThreads ? numberOfAllocatingCores() : 0;
-    m_numberOfShares = m_eachThreadHasCore.load(std::memory_order_relaxed) ? std::max<size_t>(cores, 1) : 1;
     double limit = (m_members.size() - 1) * limitPerHeap;
     // The first gets no more than makes up for the second heap that its pauses have to look at.
     if (cores)
@@ -710,13 +719,22 @@ void VMGroup::updateBytesForThreads()
     m_bytesForThreads = std::min((3 * m_bytesForThreads + std::min(wanted, limit)) / 4, limit);
 }
 
+// No heap can use the blocks of another, so a thread that gets ahead of the rest for a moment does not get all that they leave.
+void VMGroup::updateSharesOfEden()
+{
+    double total = 1;
+    for (VMGroupMember* member : m_members)
+        total += member->m_averageBytesPerCycle;
+    double smallestPart = m_eachThreadHasCore.load(std::memory_order_relaxed) ? 1.0 / std::max<size_t>(numberOfAllocatingCores(), 1) : 1;
+    for (VMGroupMember* member : m_members)
+        member->m_shareOfEden = 1.25 * m_bytesForThreads * std::max(smallestPart, member->m_averageBytesPerCycle / total);
+}
+
 void VMGroup::updateBytesAllowedPerCycle()
 {
     size_t allowed = m_rootVM.heap.bytesAllowedPerCycleOfGroup(m_bytesForThreads);
     m_bytesAllowed.store(allowed);
-    // No heap can use the blocks of another, so a thread that gets ahead of the rest does not get all of their shares.
-    size_t share = m_bytesForThreads / m_numberOfShares;
-    m_bytesAllowedPerThread.store(std::max(m_rootVM.heap.bytesAllowedPerCycleOfGroup(0), share + share / 4));
+    m_bytesAllowedWithoutThreads.store(m_rootVM.heap.bytesAllowedPerCycleOfGroup(0));
     m_bytesWhenPauseIsOverdue.store(allowed + allowed / 8);
 }
 
@@ -727,13 +745,20 @@ void VMGroup::requestCollection(VM& vm)
         collector.requestCollection(vm.heap, GCRequest());
 }
 
+// For a thread that may not come back to stopForCollectionIfNecessary() soon, or must not start a collection when it does.
+void VMGroup::requestCollectionIfDue(VM& vm)
+{
+    if (std::exchange(vm.groupMember()->m_shouldCollect, false) && !m_isBeingDestroyed) [[unlikely]]
+        requestCollection(vm);
+}
+
 void VMGroup::startCollection(VM& vm)
 {
     if (m_isBeingDestroyed)
         return;
-    if (s_stoppedGroup || !vm.isSafeToRecurseSoft())
+    if (!canActAsCollector(vm))
         return requestCollection(vm);
-    if (m_didRequestCollection.exchange(true))
+    if (m_didRequestCollection.exchange(true) || !vm.heap.collector().requestCollectionToConduct())
         return;
     sanitizeStackForVM(vm);
     whileStopped(vm, stoppedForCollection, [&] {
@@ -753,10 +778,10 @@ bool VMGroup::reportAllocation(VM& vm)
             member.memory->postponeRelease();
         size_t total = m_bytesAllocated.fetch_add(bytes, std::memory_order_relaxed) + bytes;
         member.m_timeOfLastReport.store(MonotonicTime::now(), std::memory_order_relaxed);
-        bool isDue = total > allowed || member.m_bytesReported > m_bytesAllowedPerThread.load(std::memory_order_relaxed);
-        if (isDue && !m_didRequestCollection.load(std::memory_order_relaxed)) {
+        bool isPastShare = member.m_shareOfEden && member.m_bytesReported > std::max(member.m_shareOfEden, m_bytesAllowedWithoutThreads.load(std::memory_order_relaxed));
+        if ((total > allowed || isPastShare) && !m_didRequestCollection.load(std::memory_order_relaxed)) {
             // If it was set already, this thread has not come to a place where it can collect.
-            if (std::exchange(member.m_shouldCollect, true))
+            if (s_stoppedGroup || std::exchange(member.m_shouldCollect, true))
                 requestCollection(vm);
         } else if (total > std::max(allowed, m_bytesWhenPauseIsOverdue.load(std::memory_order_relaxed))) {
             // Unless there are stragglers, the collector is waiting for a core. Its next stop ends by letting this thread go.
@@ -913,6 +938,7 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
 
         // No other heap can use this one's blocks, and a thread that never waits runs no incremental sweeper.
         size_t allocated = std::exchange(member->m_bytesReported, 0);
+        member->m_averageBytesPerCycle = (15 * member->m_averageBytesPerCycle + allocated) / 16;
         bool hasSpareBlocks = m_hasThreads && member->hasGarbage() && heap.objectSpace().capacity() > 2 * (size + allocated) + 4 * MB;
         member->m_timeToFreeSpareBlocks = hasSpareBlocks ? std::min(member->m_timeToFreeSpareBlocks, m_startOfPause + longestWaitForCore) : MonotonicTime::infinity();
         if (m_startOfPause >= member->m_timeToFreeSpareBlocks) {
@@ -930,6 +956,7 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
     Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
 
     updateBytesForThreads();
+    updateSharesOfEden();
     updateBytesAllowedPerCycle();
     m_lengthOfEarlierPauses = std::nullopt;
     m_bytesAllocated.store(0);
@@ -1055,6 +1082,7 @@ void BlockingScope::run(WhileBlocked whileBlocked, const ScopedLambda<void()>& f
         return function();
     unsigned suspendedLocks = whileBlocked == WhileBlocked::ChangeAnything ? ThreadLocks::suspend() : 0;
     VMGroup& group = *vm->group();
+    group.requestCollectionIfDue(*vm);
     group.whileStopped(*vm, group.whatMayBeDoneHere(*vm, whileBlocked), function);
     group.didBlock(*vm);
     if (whileBlocked == WhileBlocked::ChangeAnything)

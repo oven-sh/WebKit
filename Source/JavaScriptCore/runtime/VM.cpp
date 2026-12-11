@@ -68,6 +68,7 @@
 #include "Heap.h"
 #include "HeapIterationScope.h"
 #include "HeapProfiler.h"
+#include "HelpingThreads.h"
 #include "IncrementalSweeper.h"
 #include "InternalFieldTuple.h"
 #include "Interpreter.h"
@@ -222,7 +223,7 @@ MicrotaskQueue& VM::defaultMicrotaskQueue() { return m_defaultMicrotaskQueue.get
 
 bool VM::currentThreadIsHoldingAPILock() const
 {
-    if (m_apiLock->currentThreadIsHoldingLock())
+    if (m_apiLock->currentThreadIsHoldingLock() && !(threadsEnabled() && ActAsCollectorScope::isActive()))
         return true;
     return m_group && VMGroup::currentVM() && VMGroup::currentVM()->m_group == m_group;
 }
@@ -2668,7 +2669,8 @@ void VM::beginMarking()
 void VM::reconcileWeakReferencesAtGCEnd()
 {
     m_syncResumeCallCache->reconcileWeakReferencesAtGCEnd(*this);
-    if (!isThreadVM() || !ThreadMemory::jsonCacheIsReleased(*this))
+    // See Heap::willEndMarkingInGroup().
+    if (!m_group)
         m_jsonCache->reconcileTransitionsAtGCEnd();
     if (auto* cache = m_groupMember ? m_groupMember->propertyCacheOfInterpreter.get() : nullptr)
         cache->reconcileWeakReferencesAtGCEnd(*this);

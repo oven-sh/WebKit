@@ -9,6 +9,7 @@
 #include "Collector.h"
 #include "JSCInlines.h"
 #include "MarkingConstraintSet.h"
+#include "ThreadScheduler.h"
 #include "VMGroup.h"
 #include "VisitCounter.h"
 #include <wtf/NumberOfCores.h>
@@ -26,10 +27,14 @@ ActAsCollectorScope::ActAsCollectorScope(Collector& collector, GCThreadType type
     , m_previousType(Thread::currentSingleton().gcThreadType())
 {
     Thread::registerGCThread(type);
+    if (!m_previousCollector && m_previousVM)
+        m_previousVM->group()->scheduler().client().willActAsCollector();
 }
 
 ActAsCollectorScope::~ActAsCollectorScope()
 {
+    if (!m_previousCollector && m_previousVM)
+        m_previousVM->group()->scheduler().client().didActAsCollector();
     Thread::registerGCThread(m_previousType);
     VMGroup::exchangeCurrentVM(m_previousVM);
     s_collectorActedAs = m_previousCollector;
@@ -38,6 +43,11 @@ ActAsCollectorScope::~ActAsCollectorScope()
 bool ActAsCollectorScope::isActiveFor(const Collector& collector)
 {
     return s_collectorActedAs == &collector;
+}
+
+bool ActAsCollectorScope::isActive()
+{
+    return s_collectorActedAs;
 }
 
 bool HelpingThread::runTaskIfAny(VMGroupMember& member)
@@ -70,7 +80,7 @@ void HelpingThreads::didStopThreads(bool beginsCollection)
     };
     auto& visitors = m_collector.m_slotVisitorsOfHelpingThreads;
     size_t limit = 0;
-    if (Options::useParallelMarkingConstraintSolver() && std::ranges::any_of(m_collector.m_heaps, offersHelp))
+    if (std::ranges::any_of(m_collector.m_heaps, offersHelp))
         limit = beginsCollection ? WTF::numberOfProcessorCores() : visitors.size();
 
     for (Heap* heap : m_collector.m_heaps) {
@@ -164,12 +174,12 @@ void HelpingThreads::drainInParallel(SlotVisitor& mainVisitor, MonotonicTime tim
         return;
     }
 
-    std::atomic<bool> isDone { false };
+    m_areDraining.store(true, std::memory_order_relaxed);
     run([&](Heap&, SlotVisitor& visitor) {
         constexpr Seconds longestWaitForWork = 200_us;
         ParallelModeEnabler enabler(visitor);
         MonotonicTime lastWork = MonotonicTime::now();
-        while (!isDone.load(std::memory_order_relaxed) && MonotonicTime::now() < std::min(timeout, lastWork + longestWaitForWork)) {
+        while (areDraining() && MonotonicTime::now() < std::min(timeout, lastWork + longestWaitForWork)) {
             if (visitor.tryDrainSomeFromShared(timeout))
                 lastWork = MonotonicTime::now();
             else
@@ -177,7 +187,7 @@ void HelpingThreads::drainInParallel(SlotVisitor& mainVisitor, MonotonicTime tim
         }
     }, [&] {
         mainVisitor.drainInParallel(timeout);
-        isDone.store(true, std::memory_order_relaxed);
+        m_areDraining.store(false, std::memory_order_relaxed);
     });
 }
 

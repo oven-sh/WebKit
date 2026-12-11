@@ -1088,7 +1088,7 @@ void Heap::updateOldGenerationCellBytes(size_t bytesMarked)
     m_oldGenerationCellBytes += bytesMarked;
 }
 
-// The parts of endMarking() and pruneDeadReferences() that the heaps of a group can do at the same time.
+// The parts of endMarking(), pruneDeadReferences() and the epilogue that the heaps of a group can do at the same time.
 void Heap::willEndMarkingInGroup()
 {
     ASSERT(m_objectSpace.isMarking());
@@ -1099,6 +1099,17 @@ void Heap::willEndMarkingInGroup()
     if (vm().hasCompiledCode())
         AOT::HeapHooks::zeroCachesBeforeFinalize(vm(), *m_collectionScope);
 #endif
+    if (threadHasSleptThroughEden())
+        return;
+    // Nothing fills these in a pause, where no cell is allocated.
+    if (!vm().isThreadVM() || !ThreadMemory::stringCachesAreReleased(vm())) {
+        vm().keyAtomStringCache.clear();
+        vm().nonLatin1SingleCharacterStringCache.clear();
+    }
+    if (!vm().isThreadVM() || !ThreadMemory::jsonCacheIsReleased(vm())) {
+        vm().jsonCache().reconcileTransitionsAtGCEnd();
+        vm().jsonCache().clearJSStrings();
+    }
 }
 
 void Heap::endMarking()
@@ -2548,30 +2559,30 @@ void Heap::sweepAndClearCachesInEpilogue()
     Wasm::TypeInformation::cleanupIfRequested();
 #endif
     
-    bool usesStringCaches = !vm().isThreadVM() || !ThreadMemory::stringCachesAreReleased(vm());
-    if (HasOwnPropertyCache* cache = vm().hasOwnPropertyCache(); cache && usesStringCaches)
+    auto usesStringCaches = [&] {
+        return !vm().isThreadVM() || !ThreadMemory::stringCachesAreReleased(vm());
+    };
+    if (HasOwnPropertyCache* cache = vm().hasOwnPropertyCache(); cache && usesStringCaches())
         cache->clear();
     if (auto* cache = vm().megamorphicCache())
         cache->age(m_lastCollectionScope && m_lastCollectionScope.value() == CollectionScope::Full ? CollectionScope::Full : CollectionScope::Eden);
 
-    bool usesJSONCache = !vm().isThreadVM() || !ThreadMemory::jsonCacheIsReleased(vm());
     if (m_lastCollectionScope && m_lastCollectionScope.value() == CollectionScope::Full) {
-        if (usesJSONCache)
+        if (!vm().isThreadVM() || !ThreadMemory::jsonCacheIsReleased(vm()))
             vm().jsonCache().clearStrings();
         // Compiled code reads these tables itself. They have a fixed size, so what they keep is bounded.
         if (!Options::runsCompiledImage())
             vm().numericStrings.clearOnGarbageCollection();
-        if (usesStringCaches)
+        if (usesStringCaches())
             vm().stringReplaceCache.clear();
     }
-    if (usesStringCaches) {
+    if (auto* cache = vm().stringSplitCache(); cache && usesStringCaches())
+        cache->clear();
+    if (!vm().group()) {
         vm().keyAtomStringCache.clear();
         vm().nonLatin1SingleCharacterStringCache.clear();
-        if (auto* cache = vm().stringSplitCache())
-            cache->clear();
-    }
-    if (usesJSONCache)
         vm().jsonCache().clearJSStrings();
+    }
 
     // Drop the old buffers of strings no stack refers to. No GCOwnedDataScope can be reading them, and a
     // compiler thread that read one has since stopped at a safepoint, so it no longer holds it.

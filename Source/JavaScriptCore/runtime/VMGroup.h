@@ -122,6 +122,8 @@ private:
     MonotonicTime m_lastSeenAllocating;
     MonotonicTime m_timeToFreeSpareBlocks { MonotonicTime::infinity() };
     size_t m_bytesReported { 0 };
+    size_t m_averageBytesPerCycle { 0 };
+    size_t m_shareOfEden { 0 };
     size_t m_bytesNotPaced { 0 };
     size_t m_sizeAfterLastCollection { 0 };
 
@@ -196,7 +198,6 @@ public:
     MonotonicTime stopForPause();
     void resumeAfterPause(bool endsCollection);
     size_t numberOfThreadsThatWereRunning() const;
-    bool didRequestCollection() const { return m_didRequestCollection.load(); }
     size_t bytesAllowedPerCycle() const { return m_bytesAllowed.load(std::memory_order_relaxed); }
     size_t bytesAllocatedThisCycle() const { return m_bytesAllocated.load(std::memory_order_relaxed); }
     bool collectorWaitsForStragglers() const { return m_collectorWaitsForStragglers.load(); }
@@ -260,6 +261,7 @@ private:
     void helpWithPause(VMGroupMember&);
     void startCollection(VM&);
     void requestCollection(VM&);
+    void requestCollectionIfDue(VM&);
     void runEpilogueIfPossible(VM&);
     void paceAllocation(VM&);
     void waitForEndOfCollection(unsigned numberOfCollections, Seconds timeout);
@@ -275,6 +277,7 @@ private:
     void didFinishCollection(Members& withNewGarbage);
     size_t numberOfAllocatingCores() const;
     void updateBytesForThreads();
+    void updateSharesOfEden();
 
     VM& m_rootVM;
     const std::unique_ptr<ThreadScheduler> m_scheduler;
@@ -288,11 +291,10 @@ private:
     std::atomic<bool> m_eachThreadHasCore { true };
     Atomic<unsigned> m_numberOfCollections { 0 };
     std::atomic<size_t> m_bytesAllowed { 0 };
-    std::atomic<size_t> m_bytesAllowedPerThread { 0 };
+    std::atomic<size_t> m_bytesAllowedWithoutThreads { 0 };
     // By then the collector should have stopped the threads.
     std::atomic<size_t> m_bytesWhenPauseIsOverdue { 0 };
     size_t m_bytesForThreads { 0 };
-    size_t m_numberOfShares { 1 };
     MonotonicTime m_endOfLastCollection { MonotonicTime::now() };
     MonotonicTime m_startOfPause;
     std::optional<Seconds> m_lengthOfEarlierPauses;

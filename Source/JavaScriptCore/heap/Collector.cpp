@@ -387,25 +387,25 @@ void Collector::collectInCollectorThread()
     }
 }
 
+bool Collector::requestCollectionToConduct()
+{
+    Locker locker { *m_threadLock };
+    RELEASE_ASSERT(!m_threadShouldStop);
+    if (hasPendingGCRequestWithLock())
+        return false;
+    bool wasIdle = isIdleWithLock();
+    m_requests.append(GCRequest());
+    m_hasQueuedRequest.store(true, std::memory_order_relaxed);
+    m_lastGrantedTicket++;
+    if (wasIdle)
+        m_stoppedThreadConducts = true;
+    else
+        m_threadCondition->notifyOne(locker);
+    return wasIdle;
+}
+
 void Collector::collectInStoppedThread(Heap& conductor)
 {
-    {
-        Locker locker { *m_threadLock };
-        RELEASE_ASSERT(!m_threadShouldStop);
-        // The thread is stopped, so a collection may have ended since it decided on this one.
-        if (hasPendingGCRequestWithLock() || !m_group->didRequestCollection())
-            return;
-        bool wasIdle = isIdleWithLock();
-        m_requests.append(GCRequest());
-        m_hasQueuedRequest.store(true, std::memory_order_relaxed);
-        m_lastGrantedTicket++;
-        if (!wasIdle) {
-            m_threadCondition->notifyOne(locker);
-            return;
-        }
-        m_stoppedThreadConducts = true;
-    }
-
     if (m_group->tryStopForPauseQuickly()) {
         ActAsCollectorScope scope(*this, GCThreadType::Main);
         checkIsConductor(GCConductor::Collector);

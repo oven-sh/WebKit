@@ -83,6 +83,10 @@ public:
         virtual void willDestroyVM(VM&) { }
         // It may be waiting in the middle of a call to JavaScript.
         virtual void releaseMemoryOfIdleThread(VM&) { }
+        // Around the work that a stopped thread, the root's included, does for the collector. What it calls in between can be
+        // about any VM of the group, and must find the thread-local variables of a thread that has none. The calls do not nest.
+        virtual void willActAsCollector() { }
+        virtual void didActAsCollector() { }
 
         // On the thread that calls `new Thread`. Each call is followed by one of didFinishThread().
         virtual void willStartThread(VM&, JSGlobalObject*) { }

@@ -359,7 +359,9 @@ If there is a core for each, the threads that a pause interrupts spin and work f
 concurrent constraints of its own heap, marks from there, takes part in what marking is left, and resets its own allocators and
 the caches that are only zeroed. One that gets no task sleeps within a millisecond, and the conductor does its part. Weak tables
 and the epilogue are still done by the conductor, heap after heap. A thread that conducts or helps is a thread of the collector and
-has no current VM (`ActAsCollectorScope`), but the embedder's thread-local variables are still those of its JavaScript.
+has no current VM (`ActAsCollectorScope`). The embedder sets its own thread-local VM aside too (`willActAsCollector()`), so that
+callbacks find what they would on the collector thread. Only `JSLock` itself still names the thread as its owner. A thread near
+the end of its stack neither conducts nor helps.
 
 Destructors and weak finalizers run on the thread of the cell's heap, while the others run. The exceptions run in the last pause,
 because they unlink things that threads share: structures, code blocks, executables, symbol tables, and the rare data of structures and functions. A thread
