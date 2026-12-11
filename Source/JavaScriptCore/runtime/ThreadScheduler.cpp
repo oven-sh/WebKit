@@ -333,6 +333,10 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
             auto runner = makeUnique<Runner>();
             auto entry = [this, room, runner = runner.get()] {
                 ThreadMemory::didStartNativeThread();
+#if OS(WINDOWS)
+                // Or preCommitStackMemory() would make all of the stack resident.
+                Thread::currentSingleton().setLowestPreCommittedStackAddress(reinterpret_cast<NT_TIB*>(NtCurrentTeb())->StackLimit);
+#endif
                 bool didRun = false;
                 m_client->runNativeThread([&] {
                     didRun = true;
@@ -348,7 +352,7 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
                 }
             };
             size_t stackSize = roundUpToMultipleOf<64 * KB>(Options::maxPerThreadStackUsage() + 1 * MB);
-            runner->nativeThread = Thread::tryCreate("JS Thread"_s, WTF::move(entry), ThreadType::JavaScript, Thread::defaultQOS, Thread::defaultSchedulingPolicy, StackAllocationSpecification::RequestSize(stackSize));
+            runner->nativeThread = Thread::tryCreate("JS Thread"_s, WTF::move(entry), ThreadType::JavaScript, Thread::defaultQOS, Thread::defaultSchedulingPolicy, StackAllocationSpecification::RequestCommittedSize(stackSize));
             if (!runner->nativeThread) {
                 room.release();
                 return false;
