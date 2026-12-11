@@ -3769,6 +3769,24 @@ static bool holdsComparisonsOfViewElements(Walker& walker, const BodyIndex& inde
     });
 }
 
+static bool isNumberOrObjectOfNumbers(Walker& walker, TypeID result)
+{
+    TypeArena& types = walker.types();
+    const Type& type = types.at(result);
+    if (type.isNumber())
+        return true;
+    if (!type.isObject() || !type.hasOnlyLayouts())
+        return false;
+    return std::ranges::all_of(membersOf(types, type.layouts), [&](LayoutID member) {
+        uint32_t numberOfFields = walker.program().at(member).fields.size();
+        for (uint32_t field = 0; field < numberOfFields; ++field) {
+            if (!numberRepresentations.contains(representationOf(walker.plan().slot(member, field).representation)))
+                return false;
+        }
+        return numberOfFields > 0;
+    });
+}
+
 static bool passesElementsForNumbers(Walker& walker, const BodyIndex& index, LoopID loop)
 {
     static constexpr uint32_t fewestCalls = 8;
@@ -3790,7 +3808,7 @@ static bool passesElementsForNumbers(Walker& walker, const BodyIndex& index, Loo
             }
             FunctionID callee = passed && (!holder || holder == passed) ? walker.facts().linked().calleeAt(walker.currentFunction(), call.id()) : FunctionID();
             TypeID result = callee ? walker.facts().linked().function(callee).result : TypeID();
-            if (!result || isNeverType(result) || !walker.types().at(result).isNumber())
+            if (!result || isNeverType(result) || !isNumberOrObjectOfNumbers(walker, result))
                 continue;
             holder = passed;
             if (++calls == fewestCalls)
