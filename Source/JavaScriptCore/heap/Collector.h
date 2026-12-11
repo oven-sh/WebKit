@@ -312,6 +312,9 @@ private:
     Heap* m_rootHeapOfGroup { nullptr };
     std::unique_ptr<HelpingThreads> m_helpingThreads;
     MonotonicTime m_earliestEndOfPause;
+    // A pause tries to finish the collection if the concurrent phase before it ran out of work.
+    bool m_pauseTriesToFinish { false };
+    Seconds m_timeSpentTryingToFinish;
 
     // Mutated by the marking threads, grouped so that marking dirties as few cache lines as possible and
     // so that fields the mutator reads are not on those lines.
