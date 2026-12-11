@@ -1759,6 +1759,59 @@ KeyOrders computeKeyOrders(const Program&, const LinkTables&, const ThinSummarie
 
 StorageOfLayouts chooseStorageOfLayouts(const Program&, const Facts&, const ParallelLoops&);
 SlotPlanParts computeSlotPlanParts(Program&, const Facts&, BuildContext&, const StorageOfLayouts&, KeyOrders&, PromotedEnvironments&);
+// A name has one form throughout a family, so that one load serves all members. Layouts that hold a number and an object under the same name
+// are hardly read by the same code, and a few of them are cheap to tell apart. So these keep the narrow forms that they would have alone.
+static void separateSlotsOfUnrelatedLayouts(Program& program, const Facts& facts, bool usesWideReferences, const GroupsOfLayoutsForFields& groups, SlotPlanParts& parts, UnitsOfFields& units)
+{
+    constexpr uint32_t mostLayoutsToldApart = 4;
+    Vector<uint32_t> sizesOfGroups(FillWith { }, program.layouts.size(), 0);
+    BitVector groupsWithBases(program.layouts.size());
+    for (uint32_t index : groups.layouts) {
+        sizesOfGroups[groups.groupOf[index]] += hasCellsForFields(parts, LayoutID(index));
+        if (writtenBaseOf(program.layouts[index]))
+            groupsWithBases.quickSet(groups.groupOf[index]);
+    }
+
+    TypeArena types(program.types, ArenaKeeps::InProgram);
+    auto slotOf = [&](FieldReference row) -> PlacedSlot& { return parts.layouts[row.layout.index()].slots[row.field]; };
+    auto narrowFormOf = [&](TypeID held) { return held ? narrowFormOfSlotHeldToTypeForFields(program, held, usesWideReferences) : SlotRepresentation::JSValue; };
+    auto formLostToOthers = [&](FieldReference row) {
+        if (!hasCellsForFields(parts, row.layout) || row.field >= program.at(row.layout).fields.size())
+            return SlotRepresentation::JSValue;
+        const PlacedSlot& slot = slotOf(row);
+        if (slot.storage != SlotStorage::Inline || slot.representation != SlotRepresentation::JSValue || narrowFormOf(slot.type) != SlotRepresentation::JSValue || !isPlainFieldByRecords(program, facts, row))
+            return SlotRepresentation::JSValue;
+        return narrowFormOf(typeHeldOfFieldForSlotPlan(program, facts, types, row));
+    };
+    BitVector unrelatedGroups(program.layouts.size());
+    for (const UnitsOfFields::Unit& unit : units.units) {
+        if (unit.numberOfRows < 2 || sizesOfGroups[unit.group] > mostLayoutsToldApart || groupsWithBases.quickGet(unit.group))
+            continue;
+        auto someLoses = [&](SlotRepresentation form) { return std::ranges::contains(units.rowsOf(unit), form, formLostToOthers); };
+        if (someLoses(SlotRepresentation::OptionalInt32) && someLoses(SlotRepresentation::OptionalCell32))
+            unrelatedGroups.quickSet(unit.group);
+    }
+
+    for (size_t unit = 0, numberOfUnits = units.units.size(); unit < numberOfUnits; ++unit) {
+        for (SlotRepresentation form : { SlotRepresentation::OptionalInt32, SlotRepresentation::OptionalCell32 }) {
+            const UnitsOfFields::Unit whole = units.units[unit];
+            if (whole.numberOfRows < 2 || !unrelatedGroups.quickGet(whole.group))
+                break;
+            std::span<FieldReference> rows = units.rows.mutableSpan().subspan(whole.firstRow, whole.numberOfRows);
+            auto separated = std::ranges::stable_partition(rows, [&](FieldReference row) { return formLostToOthers(row) != form; });
+            uint32_t numberSeparated = static_cast<uint32_t>(separated.size());
+            if (!numberSeparated || numberSeparated == whole.numberOfRows)
+                continue;
+            for (FieldReference row : separated) {
+                slotOf(row).type = typeHeldOfFieldForSlotPlan(program, facts, types, row);
+                units.unitOfRow[units.rowOf(row)] = static_cast<uint32_t>(units.units.size());
+            }
+            units.units[unit].numberOfRows -= numberSeparated;
+            units.units.append({ whole.group, whole.firstRow + whole.numberOfRows - numberSeparated, numberSeparated });
+        }
+    }
+}
+
 static bool holdsNumbersThatMayBeFractionsInSlotPlan(const Type& held)
 {
     return held.isNumberOrNullish() && !held.isInt32OrNullish();
@@ -1987,6 +2040,8 @@ SlotPlanParts computeSlotPlanParts(Program& program, const Facts& facts, BuildCo
 
     {
         StepTimes times(build, nameOf(Stage::PlanSlots));
+        if (hasTypedSlots && families)
+            separateSlotsOfUnrelatedLayouts(program, facts, build.recordedOptions().useWideReferences(), groupsForFields, parts, unitsOfFields);
         promotedEnvironments = planPromotedEnvironments(program, facts, parts, environmentsHandedBack.takenByClosuresMadeForCallsAlone.span());
         leaveClosuresOfLiteralsUnmade(program, facts, promotedEnvironments, build.recordedOptions().useWideReferences(), parts);
         times.didFinish("plan: promoted environments, closures of literals"_s);
