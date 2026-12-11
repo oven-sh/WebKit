@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 
 #include "AOTBuildContext.h"
+#include "AOTEnforcedFields.h"
 #include "AOTSharingFlow.h"
 
 // The second half of the sharing analysis: where and when the steps of a Flow run, and which of their accesses can race.
@@ -52,6 +53,11 @@ struct SharingTables {
     bool mayChangeStorageOfSharedViews { true };
     Vector<Wire::SharingRemarkRecord> remarks;
     bool namesRestrict { false };
+    BitVector layoutsFrozen;
+    BitVector layoutsLosingAnyKey;
+    HashSet<uint64_t> deletedKeysOfLayouts;
+    BitVector layoutsOfLibrary;
+    // From unknown objects.
     BitVector keysDeletedByProgram;
     BitVector keysDeletedByLibrary;
 };
@@ -1741,21 +1747,116 @@ static bool someBodyNamesRestrict(const Facts& facts)
     return false;
 }
 
-bool SharingFacts::isNamedByDeletion(PropertyKeyID key, bool isOfLibrary) const
+static uint64_t keyOfLayoutForSharing(LayoutID layout, PropertyKeyID key)
 {
-    return m_tables && key && (m_tables->keysDeletedByProgram.get(key.index()) || (isOfLibrary && m_tables->keysDeletedByLibrary.get(key.index())));
+    return (static_cast<uint64_t>(layout.index()) + 1) << 32 | key.bits();
 }
 
-static void collectDeletedKeysForSharing(const Facts& facts, SharingTables& tables)
+bool SharingFacts::expectsFreezing(LayoutID layout) const
+{
+    return ofLayout(layout) == Sharing::Shared && m_tables->layoutsFrozen.get(layout.index());
+}
+
+bool SharingFacts::expectsDeletion(LayoutID layout, PropertyKeyID key) const
+{
+    if (!key || ofLayout(layout) != Sharing::Shared)
+        return false;
+    return m_tables->layoutsLosingAnyKey.get(layout.index()) || m_tables->deletedKeysOfLayouts.contains(keyOfLayoutForSharing(layout, key))
+        || m_tables->keysDeletedByProgram.get(key.index()) || (m_tables->layoutsOfLibrary.get(layout.index()) && m_tables->keysDeletedByLibrary.get(key.index()));
+}
+
+static BitVector keysStoredByAtomicsForSharing(const Facts& facts)
+{
+    BitVector keys;
+    for (uint32_t index = 0; index < facts.linked().functions.size(); ++index) {
+        const BodyIndex* body = facts.linked().functions[index].isReached ? facts.bodies().find(FunctionID(index)) : nullptr;
+        if (!body)
+            continue;
+        for (const SummaryAccess& access : facts.summaries().at(FunctionID(index)).accesses) {
+            if (access.kind != SummaryAccess::Kind::Store || !access.key || !access.site || body->opcodeOf(access.site) != Opcode::Call)
+                continue;
+            ValueID callee = body->stripCasts(body->value(access.site).calleeOperand());
+            if (body->opcodeOf(callee) == Opcode::Builtin && facts.program().builtins().isUnder(body->value(callee).builtin(), Builtins::Atomics))
+                keys.set(access.key.index());
+        }
+    }
+    return keys;
+}
+
+// Link lists only the calls that name the built-in, and not `const O = Object; O.freeze(x)` or `const { freeze } = Object`.
+static bool freezesUnderOtherNameForSharing(const Facts& facts)
 {
     const Program& program = facts.program();
+    PropertyKeyID name = program.keyOf(program.builtins().at(Builtins::ObjectFreeze).name);
+    BitVector listed;
+    for (const LinkedReshaping& reshaping : facts.linked().reshapings) {
+        if (!reshaping.deletes)
+            listed.set(reshaping.function.index());
+    }
     for (uint32_t index = 0; index < facts.linked().functions.size(); ++index) {
-        FunctionID function(index);
-        if (!facts.linked().functions[index].isReached)
+        bool isAsked = facts.linked().functions[index].isReached && !listed.get(index) && !isLibraryCode(program, program.functions[index]);
+        const BodyIndex* body = isAsked ? facts.bodies().find(FunctionID(index)) : nullptr;
+        for (uint32_t i = 0; body && i < body->numberOfValues(); ++i) {
+            BodyValue value = body->value(ValueID(i));
+            if (value.opcode() == Opcode::Builtin ? value.builtin() == Builtins::ObjectFreeze : value.opcode() == Opcode::PropGet && value.key() == name)
+                return true;
+        }
+    }
+    return false;
+}
+
+static void expectReshapingsForSharing(const Facts& facts, SharingTables& tables)
+{
+    constexpr size_t mostLayoutsMeant = 16;
+    const Program& program = facts.program();
+    const LinkTables& linked = facts.linked();
+    struct Guessed {
+        bool contains(const LinkTables& linked, uint32_t index) const { return layouts.get(index) || (takesUnknownObjects && linked.layouts[index].reachesUnseenCode); }
+        BitVector layouts;
+        bool takesUnknownObjects { false };
+    };
+    Guessed frozen;
+    Guessed losingAnyKey;
+    frozen.takesUnknownObjects = freezesUnderOtherNameForSharing(facts);
+    for (const LinkedReshaping& reshaping : linked.reshapings) {
+        const BodyIndex* body = facts.bodies().find(reshaping.function);
+        if (body && reshaping.site && facts.runsAtMostOnce(reshaping.function) && !body->loopOf(body->blockOf(reshaping.site)))
             continue;
-        for (const SummaryChange& change : facts.summaries().at(function).changes) {
-            if (change.kind == SummaryChange::Kind::Deletes && change.key)
-                (isLibraryCode(program, program.at(function)) ? tables.keysDeletedByLibrary : tables.keysDeletedByProgram).set(change.key.index());
+        const bool isOfLibrary = isLibraryCode(program, program.at(reshaping.function));
+        if (reshaping.deletes && reshaping.deletedKey) {
+            for (LayoutID layout : reshaping.layouts)
+                tables.deletedKeysOfLayouts.add(keyOfLayoutForSharing(layout, reshaping.deletedKey));
+            if (reshaping.takesUnknownObjects)
+                (isOfLibrary ? tables.keysDeletedByLibrary : tables.keysDeletedByProgram).set(reshaping.deletedKey.index());
+            continue;
+        }
+        if (reshaping.layouts.size() <= mostLayoutsMeant) {
+            for (LayoutID layout : reshaping.layouts)
+                (reshaping.deletes ? tables.layoutsLosingAnyKey : tables.layoutsFrozen).set(layout.index());
+        }
+        if (auto* row = tables.find(reshaping.function); isOfLibrary || (row && !row->mayRunOffMainThread && row->operations != Sharing::Shared))
+            continue;
+        Guessed& guessed = reshaping.deletes ? losingAnyKey : frozen;
+        guessed.takesUnknownObjects |= reshaping.takesUnknownObjects;
+        for (LayoutID layout : reshaping.layouts)
+            guessed.layouts.set(layout.index());
+    }
+
+    // Code that takes any object is guessed to be given plain data. Access by name would cost too much for instances, for the
+    // records of arithmetic loops, and for those of Atomics, which would take the lock too.
+    const BitVector keysOfAtomics = keysStoredByAtomicsForSharing(facts);
+    for (uint32_t index = 0; index < linked.layouts.size(); ++index) {
+        const Layout& layout = program.layouts[index];
+        auto isHot = [&](const Field& field) {
+            return field.key && (keysOfAtomics.get(field.key.index()) || linked.fieldsUsedInProducts.names(program, LayoutID(index), field.key));
+        };
+        if (isLibraryLayout(program, LayoutID(index)))
+            tables.layoutsOfLibrary.set(index);
+        else if (layout.kind == LayoutKind::Record && std::ranges::none_of(layout.fields, isHot)) {
+            if (losingAnyKey.contains(linked, index))
+                tables.layoutsLosingAnyKey.set(index);
+            if (frozen.contains(linked, index))
+                tables.layoutsFrozen.set(index);
         }
     }
 }
@@ -1764,15 +1865,12 @@ SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
 {
     auto tables = makeUnique<SharingTables>();
     tables->namesRestrict = someBodyNamesRestrict(facts);
-    collectDeletedKeysForSharing(facts, *tables);
     bool explains = hasFlag(build.options().reports, Wire::ReportSet::Sharing);
     // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
     bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); });
-    if (namesThreads && !hasFlag(build.options().sharingSwitches, Wire::SharingSwitch::ShareEverything)) {
-        if (SharingAnalysis::analyze(facts, explains, *tables))
-            return SharingFacts(WTF::move(tables));
-    }
-    if (explains) {
+    bool isAnalyzed = namesThreads && !hasFlag(build.options().sharingSwitches, Wire::SharingSwitch::ShareEverything) && SharingAnalysis::analyze(facts, explains, *tables);
+    expectReshapingsForSharing(facts, *tables);
+    if (explains && !isAnalyzed) {
         Wire::SharingRemarkRecord record;
         record.kind = Wire::SharingRemarkKind::NotAnalyzed;
         tables->remarks.append(record);

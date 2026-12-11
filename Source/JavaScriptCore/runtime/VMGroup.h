@@ -165,7 +165,9 @@ public:
 
     // Once true, stays true. Only the root's thread can see it change.
     bool hasThreads() const { return m_hasThreads; }
-    void willStartFirstThread();
+    bool tryPrepareForFirstThread();
+    // A collection is due and there is no collector thread, and so no thread but the root's.
+    void setRootMustConduct(bool value) { m_rootMustConduct.store(value, std::memory_order_relaxed); }
 
     // The VMs are running, unless the caller has stopped them.
     JS_EXPORT_PRIVATE Vector<VM*, 8> vms();
@@ -271,6 +273,8 @@ private:
     bool coresAreBusy() const;
     void noteLengthOfStop(Seconds);
     void startCollection(VM&);
+    bool rootMustConduct() const { return m_rootMustConduct.load(std::memory_order_relaxed); }
+    void conductInStoppedRoot();
     void requestCollection(VM&);
     void requestCollectionIfDue(VM&);
     void runEpilogueIfPossible(VM&);
@@ -298,6 +302,7 @@ private:
     bool m_isBeingDestroyed { false };
 
     std::atomic<bool> m_didRequestCollection { false };
+    std::atomic<bool> m_rootMustConduct { false };
     std::atomic<bool> m_collectorWaitsForStragglers { false };
     std::atomic<bool> m_eachThreadHasCore { true };
     // Goes up with each slow stop and down with each other one. Only the conductor writes it.

@@ -93,8 +93,9 @@ public:
 
     // The program names Thread.restrict. Only then does a shared read of an array's length, or of a compiled object's prototype, have to be ready to throw.
     bool mayRestrictObjects() const;
-    // Code that is reached deletes a property of this name from some object. The library is taken to do that only to its own.
-    bool isNamedByDeletion(PropertyKeyID, bool isOfLibrary) const;
+    // What the program is expected to do to the objects of a Shared layout again and again. A wrong answer only costs time: see AOTSharedFields.h.
+    bool expectsFreezing(LayoutID) const;
+    bool expectsDeletion(LayoutID, PropertyKeyID) const;
 
     // The answers count on these members of built-ins and exports of the library, which Link takes to be open.
     std::span<const BuiltinID> lockedMembers() const LIFETIME_BOUND;

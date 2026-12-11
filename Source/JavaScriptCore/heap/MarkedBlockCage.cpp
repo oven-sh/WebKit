@@ -477,7 +477,11 @@ public:
         if (m_chunks.size() <= kept)
             return false;
         size_t available = m_chunks.size() - kept;
-        for (size_t count = std::min(available, std::max(available / numberOfCages(), smallestShare)); count--;)
+        size_t share = available / numberOfCages();
+        // A thread that has caught its error uses up its share before it collects, and may need another to get to a place where it can.
+        if (!isLast)
+            share = std::min(share, available / 2);
+        for (size_t count = std::min(available, std::max(share, smallestShare)); count--;)
             chunks.append(m_chunks.takeLast());
         m_numberOfChunks.store(m_chunks.size(), std::memory_order_relaxed);
         return true;

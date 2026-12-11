@@ -591,7 +591,7 @@ protected:
                 return JSValue();
             VM& vm = m_lexicalGlobalObject->vm();
             RegExp* regExp = RegExp::create(vm, pattern->string(), reFlags.value());
-            return RegExpObject::create(vm, m_globalObject->regExpStructure(), regExp);
+            return RegExpObject::create(vm, m_globalObject->regExpStructure(), regExp)->markAsSharedByThreads();
         }
         case NumberObjectTag: {
             double d;

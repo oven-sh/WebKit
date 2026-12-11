@@ -99,22 +99,20 @@ VMGroup::VMGroup(VM& root)
 
 VMGroup::~VMGroup() = default;
 
-void VMGroup::willStartFirstThread()
+bool VMGroup::tryPrepareForFirstThread()
 {
     ASSERT(s_currentVM == &m_rootVM);
     {
         // While there is room for it.
         Collector& collector = m_rootVM.heap.collector();
         Locker locker { *collector.m_threadLock };
-#if ENABLE(AOT)
-        collector.m_thread->tryEnsureUnderlyingThread(locker);
-#else
-        collector.m_threadCondition->notifyOne(locker);
-#endif
+        if (Options::useGC() && !collector.handWorkToThread(locker))
+            return false;
     }
     m_rootVM.createCellsThatThreadsShare();
     m_sharedAtomStringTable->willBeUsedInParallel();
     m_hasThreads = true;
+    return true;
 }
 
 // The new VM counts as running until it is constructed, so no pause sees a part of it, and no collection begins or ends.
@@ -327,6 +325,8 @@ static NEVER_INLINE SUPPRESS_ASAN SUPPRESS_TSAN void copyRegistersAndStack(Vecto
 void VMGroup::releaseAccess(VM& vm)
 {
     requestCollectionIfDue(vm);
+    if (rootMustConduct()) [[unlikely]]
+        stopForCollectionIfNecessary(vm);
     VMGroupMember& member = *vm.groupMember();
     uint8_t stopped = whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything);
     if (stopped & stoppedForCollection) {
@@ -411,7 +411,7 @@ void VMGroup::stopForCollectionIfNecessary(VM& vm)
 {
     VMGroupMember& member = *vm.groupMember();
     // Not running, this is another thread in actAsEachVM() or an embedder that has not acquired access.
-    if (!member.m_isRunning || !(member.m_needsEpilogue || member.m_shouldCollect || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection)))
+    if (!member.m_isRunning || !(member.m_needsEpilogue || member.m_shouldCollect || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection) || rootMustConduct()))
         return;
     if (!whatMayBeDoneHere(vm, WhileBlocked::Collect)) {
         if (!vm.traps().needHandling(VMTraps::NeedSafepoint) && !vm.heap.isDeferred())
@@ -423,6 +423,12 @@ void VMGroup::stopForCollectionIfNecessary(VM& vm)
     paceAllocation(vm);
     if (std::exchange(member.m_shouldCollect, false))
         startCollection(vm);
+    if (rootMustConduct() && !member.m_needsEpilogue) [[unlikely]] {
+        sanitizeStackForVM(vm);
+        whileStopped(vm, stoppedForCollection, [&] {
+            conductInStoppedRoot();
+        });
+    }
     if (!member.m_needsEpilogue && (member.m_state.load() & wantedForCollection))
         stopWhileWanted(vm, stoppedForCollection);
     runEpilogueIfPossible(vm);
@@ -783,6 +789,14 @@ void VMGroup::startCollection(VM& vm)
     });
 }
 
+void VMGroup::conductInStoppedRoot()
+{
+    RELEASE_ASSERT(!m_hasThreads);
+    SetForScope stoppedGroup { s_stoppedGroup, nullptr };
+    SetForScope depthOfStop { s_depthOfStop, 0u };
+    m_rootVM.heap.collector().collectWithoutThread(m_rootVM.heap);
+}
+
 // Returns whether stopForCollectionIfNecessary() has something to do.
 bool VMGroup::reportAllocation(VM& vm)
 {
@@ -800,7 +814,7 @@ bool VMGroup::reportAllocation(VM& vm)
             // If it was set already, this thread has not come to a place where it can collect.
             if (s_stoppedGroup || std::exchange(member.m_shouldCollect, true))
                 requestCollection(vm);
-        } else if (total > std::max(allowed, m_bytesWhenPauseIsOverdue.load(std::memory_order_relaxed))) {
+        } else if (total > std::max(allowed, m_bytesWhenPauseIsOverdue.load(std::memory_order_relaxed)) && !rootMustConduct()) {
             // Unless there are stragglers, the collector is waiting for a core. Its next stop ends by letting this thread go.
             if (collectorWaitsForStragglers())
                 member.m_bytesNotPaced += bytes;
@@ -808,7 +822,7 @@ bool VMGroup::reportAllocation(VM& vm)
                 member.m_state.exchangeOr(wantedForCollection);
         }
     }
-    return member.m_needsEpilogue || member.m_shouldCollect || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection);
+    return member.m_needsEpilogue || member.m_shouldCollect || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection) || rootMustConduct();
 }
 
 void VMGroup::waitForEndOfCollection(unsigned numberOfCollections, Seconds timeout)
@@ -857,6 +871,10 @@ void VMGroup::waitForCollector(VM& vm, const ScopedLambda<bool()>& isDone)
             unsigned numberOfCollections = m_numberOfCollections.load();
             if (isDone())
                 return;
+            if (rootMustConduct()) [[unlikely]] {
+                conductInStoppedRoot();
+                continue;
+            }
             if (!collectorWaitsForStragglers() || (currentThreadHasStoppedOthers() && m_wantedByStopper != wantedForAnyChange) || m_isBeingDestroyed)
                 deadline = MonotonicTime::now() + patience;
             else if (MonotonicTime::now() > deadline)
@@ -1106,6 +1124,8 @@ void BlockingScope::run(WhileBlocked whileBlocked, const ScopedLambda<void()>& f
     unsigned suspendedLocks = whileBlocked == WhileBlocked::ChangeAnything ? ThreadLocks::suspend() : 0;
     VMGroup& group = *vm->group();
     group.requestCollectionIfDue(*vm);
+    if (group.rootMustConduct() && whileBlocked == WhileBlocked::ChangeAnything) [[unlikely]]
+        group.stopForCollectionIfNecessary(*vm);
     group.whileStopped(*vm, group.whatMayBeDoneHere(*vm, whileBlocked), function);
     group.didBlock(*vm);
     if (whileBlocked == WhileBlocked::ChangeAnything)

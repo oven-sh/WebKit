@@ -26,6 +26,7 @@
 #include "AOTShapeTestEmitter.h"
 #include "AOTSlotEmitter.h"
 #include "AOTStaleAnswers.h"
+#include "AOTStubsField.h"
 #include "AOTStubsPropertyKeys.h"
 #include "AOTStubsSharedProperties.h"
 #include "AOTThrowEmitter.h"
@@ -963,8 +964,9 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
     if (hasStub && (!slot.isOutOfLine() || representsAbsentAsZero(slot.representation))) {
         LValue bits = slot.representation == SlotRepresentation::Int32 ? m_out.zeroExtPtr(stored.value) : stored.value;
         StubKey stub = tryPutSharedSlotOrAdd(slot.isOutOfLine() ? PlaceOfCreatedSlot::OutOfLine : PlaceOfCreatedSlot::InCell, slot.representation);
+        LValue keyForStub = needsStorageFor(slot, storedType) ? slotKey : m_out.constInt64(slotKeyFor(slot.offset, true) | sharedStoreNeedsNoStorage);
         LBasicBlock asksRunTime = newBlock();
-        branch(Condition(m_out.notZero64(callStub(value, stub, { cell.value(), bits, slotKey }).first)), { normalEdge(isStored), rareEdge(asksRunTime) });
+        branch(Condition(m_out.notZero64(callStub(value, stub, { cell.value(), bits, keyForStub }).first)), { normalEdge(isStored), rareEdge(asksRunTime) });
         m_out.appendTo(asksRunTime);
     }
     Word32 slotKeyOrNone = slotKey ? Word32(m_out.castToInt32(slotKey)) : word32(noSlotKey);

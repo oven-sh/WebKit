@@ -184,6 +184,26 @@ thread's changes look like those of the loop's body. `get()` and `has()` of an o
 A `WeakRef` has room for the job of one thread, the one that made it. Any other thread keeps the targets it has read in a set of its
 own until its job ends. A `FinalizationRegistry` calls back on the thread that made it, and on the main thread once that has ended.
 
+## The `lastIndex` of a RegExp
+
+Libraries keep `/g` and `/y` RegExps in module variables and use `lastIndex` as an argument and a result of `exec()`. So between two
+*synchronization points* a thread reads what it has stored there, whatever other threads store. A store goes to the object and to a table of the
+thread (`VMGroupMember::ownLastIndices`), a read asks the table first, and `VM::didReachSynchronizationPoint()` empties it. A program in which
+those points order the accesses cannot tell. A value for each thread would not do, since an `await` can move a loop to another thread.
+
+- The points are the start of a job, the return to the event loop, `Lock`, `Condition`, `Atomics`, `new Thread`, `join()`, and a request to an async generator.
+  Settling a promise shows a thread nothing new, so that counts where the settlement is seen: in the job, or in the embedder's `peek()`.
+- Nothing else is one: no lock of the engine, collection, module load or step of a generator. Nor is what the engine cannot see, such as an atomic of
+  WebAssembly or a pipe. A thread that hands a RegExp over and takes it back by such means alone still reads its own value.
+- A thread that has stored nothing reads the object. So a loop that assumes that it starts at 0 still races. Preventing that would take holding stores
+  back until the next release, and a release that the engine does not see would then lose them.
+- The keys of the table are weak and its values strong. Making the property read-only fixes it for all threads, at what the thread that does so sees.
+
+Only a RegExp that `isSharedByThreads()` from its birth uses the table: in the interpreter all that the program makes, and in compiled code those that the
+analysis calls `Shared` (`sharesRegExpMadeAt()`). To machine code its `lastIndex` looks read-only, which sends every store to C++ and costs other RegExps no test.
+So it is never a *private* `HeldRegExp`, for which that test is left out. A shared read calls C++ too. A compiled match that does not use the value only tests
+that the word in the object is a number, so in a race it may skip a `valueOf()`. While the table has entries `awaitMustSuspend` is set, so the next job starts in C++.
+
 ## Promises and generators
 
 A promise changes under its lock. Whoever settles it, or adds a reaction when it is settled, puts the jobs into its own
@@ -251,9 +271,17 @@ order word, the extension and the extra properties. A field is created value fir
 
 What would break a test that code has just made is done with the other threads stopped, if the layout may be shared: emptying a slot (a delete,
 a redefinition, a value that the slot cannot hold), freezing or sealing an object that shared code stores to, and changing the prototype of a
-prototype. A shared field that the program is seen to delete is accessed by name instead, and its deletion stops nobody (`AOTSharedFields.h`).
-A `delete x.name` of an unknown `x` counts for every field of that name. A slot of such a layout is held only to a type that is declared or proven, never to
-a guessed one. `--logGC=1` prints each stop that is left.
+prototype. A stop for each object makes threads slower than one, so the compiler leaves out the code that needs it wherever it expects
+such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong guess costs time either way, and nothing else.
+
+- A shared field that may be deleted is accessed by name, and the fields of a shared layout that may be frozen are stored by name.
+- A `delete x.name` of an unknown `x` counts for every field of that name. A freeze of an unknown object, or a computed delete, counts for the
+  literals that have escaped, but not for instances.
+- A slot of a shared layout is held only to a type that is declared or proven. Declared types stay, because a slot without one is not narrow.
+- An object of a `ReadOnly` layout is changed only while one thread has it.
+
+Redefining a field of a shared layout always stops the others, and so does a store that breaks its declared type. `--logGC=1` prints each stop.
+
 A shared layout has no mark of birth and no deferred closures, and a closure that threads may share is not slim.
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
@@ -362,7 +390,8 @@ under way as if all its cells had been allocated since that began.
 
 The thread whose allocation starts a collection stops itself and conducts the first pause, which usually is the only one. The
 collector thread conducts everything else: concurrent marking and the pauses after it, collections that were asked for, and a
-stop that takes more than half a millisecond, because a straggler may be waiting for the thread.
+stop that takes more than half a millisecond, because a straggler may be waiting for the thread. While the system refuses the collector
+thread, `new Thread()` throws, and the root conducts whole collections where it next allocates, sleeps or waits for one.
 
 If there is a core for each, the threads that a pause interrupts spin and work for the conductor (`HelpingThreads`). Each runs the
 concurrent constraints of its own heap, marks from there, takes part in what marking is left, and resets its own allocators and
@@ -440,6 +469,7 @@ compiled code or catch an exception call C++ to find the thread's.
 
 In a program that uses threads, compiled code does not start modules by itself. `AOT::Modules` does, under `ModuleLocker` and with a
 `ModuleClaim` for each module. A member of it that describes a call on the stack belongs in `Modules::OfThread`.
+A namespace object reads the plain exports of an evaluated module with that lock shared (`ModuleNamespace::SharedReader`).
 A deferred module, and what a module requires behind a top-level await, count as loaded at any time, so they may be seen half evaluated.
 
 ## Optimizing compiled code
@@ -457,9 +487,17 @@ operations are optimized as in a program without threads, and so are shared ones
   operation than the one being walked, and which shared accesses took an address, a position or an older answer. If a shared access has not stood alone,
   the unit is walked again: that operation without guesses, then as written; that loop built once, then taken to do anything; at last the whole unit closed.
   `logsFaultsOfSharedAccesses` prints these. Asking `isSharedOperation()` in the optimization saves the walk, and keeps the rest of the loop fast.
-- **What the ledger does not see.** An optimization has to ask `isSharedOperation()` itself if it goes back to the source of a copy (`f(...list)`, `Object.keys()`),
-  or builds a later operation into one that can run other code. A helper of the library is compiled once, so a shared operation calls it only if it is shared too
-  (`canCallCompilerHelper()`), and otherwise goes by the protocol.
+- **Stray accesses.** The analysis speaks of an operation and its operands. A record that looks into any other object is stray: it goes back to the source of a copy
+  (`f(...list)`, `Object.keys()`), does the work of another operation, or is built for a loop or a join. So is one-thread code of the library under a shared operation. It is a
+  fault if a shared operation of the unit, in front of it or behind it, is given that object, unless the names that it touches are not raced or a burst covers it. Objects
+  are matched through joins, and by the path that they were loaded over. A closed unit that still has one fails the build, also if the alarm is false.
+  These are not checked, so an optimization that does one of them has to ask about sharing itself:
+  - What the back end fuses, and a copy that Plan or the front end leaves out.
+  - Tests of a shape, of a kind of storage or of a first store, and the reads that return a result field by field.
+  - An object that is loaded again over more than four steps, or by anything but a read of a variable, a name or an element.
+  - A name whose bit in `LocationMasks` is also that of a name of the same object which is not raced.
+  - A stray access in a shared form, which corrupts nothing but may be late or torn: under a shared built-in or iteration, on the rest list of a callee if that list
+    is shared, and in a closed unit unless the build has `--aot-check=Validate`.
 - **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second
   might find a value of another type. A loop with a shared operation is at most unrolled.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in

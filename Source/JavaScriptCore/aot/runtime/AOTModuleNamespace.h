@@ -127,6 +127,9 @@ private:
     bool getOwnPropertySlotOfMock(JSGlobalObject*, JSObject* mock, PropertyName, PropertySlot&);
     bool evaluateIfNeeded(JSGlobalObject*);
     bool isDeferredMarkerReady() const;
+    class SharedReader;
+    std::optional<bool> tryGetOwnPropertySlotWithThreads(VM&, PropertyName, PropertySlot&);
+    bool tryGetOwnPropertyNamesWithThreads(VM&, PropertyNameArrayBuilder&, DontEnumPropertiesMode);
 
     WriteBarrier<JSCellButterfly> m_dynamicExportNames;
     WriteBarrier<JSObject> m_capturedValues;

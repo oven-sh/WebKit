@@ -613,6 +613,7 @@ void Walker::findSlotsOfObjectsThatMeet(std::span<const uint32_t> edges, std::sp
                     value = { };
                     type = resultTypeOf(draftVariableRead(field));
                     isKnownOnUsualWays &= object && object.isValue() && type && m_types.at(type).isJavaScriptValue() && m_code.at(m_code.at(m_openEdges[edge].edge).from).frequency == BlockFrequency::Rare;
+                    isKnownOnUsualWays &= !hasThreads() || !mayMeetThreadsAtSlot(*this, membersOf(m_types, field.receivers), key);
                 }
                 if (!isKnownOnUsualWays)
                     break;

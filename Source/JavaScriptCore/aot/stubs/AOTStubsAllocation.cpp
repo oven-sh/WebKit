@@ -620,10 +620,11 @@ void allocateFirstExtensionWithOneGranule(StubAssembler& jit, GPRReg object, GPR
     holdsGranules.link(&jit);
 }
 
-static void growExtensionAndReturn(StubAssembler& jit, GPRReg owner, GPRReg granuleBits, GPRReg replacement, JumpList& givesUp)
+enum class ExtensionGrowth : bool { MayBeInPlace, Copies };
+
+// The replacement is null if it cannot.
+static void growExtension(StubAssembler& jit, ExtensionGrowth growth, GPRReg owner, GPRReg granuleBits, GPRReg replacement, GPRReg allocator, GPRReg scratch)
 {
-    const GPRReg allocator = jit.allocateScratch(StubRegister::T12);
-    const GPRReg scratch = jit.allocateScratch(StubRegister::T11);
     const GPRReg from = gprOf(StubRegister::T9);
     const GPRReg held = gprOf(StubRegister::T10);
     const GPRReg remaining = gprOf(StubRegister::T14);
@@ -696,58 +697,60 @@ static void growExtensionAndReturn(StubAssembler& jit, GPRReg owner, GPRReg gran
             isOtherGrowth.link(&jit);
         }
         loadUnitsOfExtensionWith(jit, remaining, allocator, scratch);
-        loadUnitsOfExtensionWith(jit, held, replacement, scratch);
-        Jump hasNoRoom = jit.branch32(CCallHelpers::NotEqual, allocator, replacement);
+        if (growth == ExtensionGrowth::MayBeInPlace) {
+            loadUnitsOfExtensionWith(jit, held, replacement, scratch);
+            Jump hasNoRoom = jit.branch32(CCallHelpers::NotEqual, allocator, replacement);
 
-        jit.move(from, replacement);
-        jit.xor64(held, remaining, scratch);
-        jit.move(scratch, allocator);
-        jit.neg64(allocator);
-        jit.and64(scratch, allocator);
-        Jump isAmongHeld = jit.branch64(CCallHelpers::Below, allocator, held);
-        jit.store64(remaining, Address(from, offsetOfExtensionGranuleBits));
-        isDone.append(jit.jump());
-
-        isAmongHeld.link(&jit);
-        Jump collectorMayVisit = jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
-        {
-            const GPRReg missing = remaining;
-            const GPRReg word = allocator;
-            const GPRReg place = replacement;
-            const GPRReg last = scratch;
-            jit.xor64(held, missing);
-            Label inserts = jit.label();
-            jit.move(missing, word);
-            jit.neg64(word);
-            jit.and64(missing, word);
-            jit.move(word, place);
-            jit.sub64(TrustedImm32(1), place);
-            jit.and64(held, place);
-            jit.countPopulation64(place, place, CCallHelpers::fpTempRegister);
-            jit.countPopulation64(held, last, CCallHelpers::fpTempRegister);
-            jit.or64(word, held);
-            jit.getEffectiveAddress(BaseIndex(from, place, CCallHelpers::TimesEight, offsetOfFirstExtensionSlot), place);
-            jit.getEffectiveAddress(BaseIndex(from, last, CCallHelpers::TimesEight, offsetOfFirstExtensionSlot), last);
-            Jump isBehindAll = jit.branchPtr(CCallHelpers::Equal, place, last);
-            Label moves = jit.label();
-            jit.load64(Address(last, -static_cast<int32_t>(sizeof(uint64_t))), word);
-            jit.store64(word, Address(last));
-            jit.subPtr(TrustedImm32(sizeof(uint64_t)), last);
-            jit.branchPtr(CCallHelpers::NotEqual, place, last).linkTo(moves, &jit);
-            jit.store64(TrustedImm32(0), Address(place));
-            isBehindAll.link(&jit);
-            jit.move(missing, word);
-            jit.sub64(TrustedImm32(1), word);
-            jit.and64(word, missing);
-            jit.branchTest64(CCallHelpers::NonZero, missing).linkTo(inserts, &jit);
-            jit.store64(held, Address(from, offsetOfExtensionGranuleBits));
             jit.move(from, replacement);
+            jit.xor64(held, remaining, scratch);
+            jit.move(scratch, allocator);
+            jit.neg64(allocator);
+            jit.and64(scratch, allocator);
+            Jump isAmongHeld = jit.branch64(CCallHelpers::Below, allocator, held);
+            jit.store64(remaining, Address(from, offsetOfExtensionGranuleBits));
             isDone.append(jit.jump());
-        }
 
-        collectorMayVisit.link(&jit);
-        loadUnitsOfExtensionWith(jit, remaining, allocator, scratch);
-        hasNoRoom.link(&jit);
+            isAmongHeld.link(&jit);
+            Jump collectorMayVisit = jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
+            {
+                const GPRReg missing = remaining;
+                const GPRReg word = allocator;
+                const GPRReg place = replacement;
+                const GPRReg last = scratch;
+                jit.xor64(held, missing);
+                Label inserts = jit.label();
+                jit.move(missing, word);
+                jit.neg64(word);
+                jit.and64(missing, word);
+                jit.move(word, place);
+                jit.sub64(TrustedImm32(1), place);
+                jit.and64(held, place);
+                jit.countPopulation64(place, place, CCallHelpers::fpTempRegister);
+                jit.countPopulation64(held, last, CCallHelpers::fpTempRegister);
+                jit.or64(word, held);
+                jit.getEffectiveAddress(BaseIndex(from, place, CCallHelpers::TimesEight, offsetOfFirstExtensionSlot), place);
+                jit.getEffectiveAddress(BaseIndex(from, last, CCallHelpers::TimesEight, offsetOfFirstExtensionSlot), last);
+                Jump isBehindAll = jit.branchPtr(CCallHelpers::Equal, place, last);
+                Label moves = jit.label();
+                jit.load64(Address(last, -static_cast<int32_t>(sizeof(uint64_t))), word);
+                jit.store64(word, Address(last));
+                jit.subPtr(TrustedImm32(sizeof(uint64_t)), last);
+                jit.branchPtr(CCallHelpers::NotEqual, place, last).linkTo(moves, &jit);
+                jit.store64(TrustedImm32(0), Address(place));
+                isBehindAll.link(&jit);
+                jit.move(missing, word);
+                jit.sub64(TrustedImm32(1), word);
+                jit.and64(word, missing);
+                jit.branchTest64(CCallHelpers::NonZero, missing).linkTo(inserts, &jit);
+                jit.store64(held, Address(from, offsetOfExtensionGranuleBits));
+                jit.move(from, replacement);
+                isDone.append(jit.jump());
+            }
+
+            collectorMayVisit.link(&jit);
+            loadUnitsOfExtensionWith(jit, remaining, allocator, scratch);
+            hasNoRoom.link(&jit);
+        }
         jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cagedAuxiliarySpace)), scratch);
         jit.loadPtr(BaseIndex(scratch, allocator, CCallHelpers::TimesEight, CompleteSubspace::offsetOfAllocatorForSizeStep()), allocator);
         cannot.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
@@ -817,8 +820,29 @@ static void growExtensionAndReturn(StubAssembler& jit, GPRReg owner, GPRReg gran
         jit.move(TrustedImm32(0), replacement);
         isDone.link(&jit);
     });
-    givesUp.append(jit.branchTestPtr(CCallHelpers::Zero, replacement));
-    jit.returnToCaller();
+}
+
+void addGranuleToLockedObject(StubAssembler& jit, GPRReg object, GPRReg slotData, GPRReg scratch, JumpList& cannot)
+{
+    if (jit.options().useWideReferences) {
+        cannot.append(jit.jump());
+        return;
+    }
+    // The answer holds until this thread stops for the collector. While that marks, every cell needs the barrier.
+    cannot.append(branchIfBarrierIsNeeded(jit, object, scratch));
+    const GPRReg granuleBit = gprOf(StubRegister::A1);
+    const GPRReg replacement = gprOf(StubRegister::T13);
+    const GPRReg allocator = gprOf(StubRegister::T12);
+    jit.preserving({ granuleBit, replacement, allocator }, [&] {
+        static_assert(granuleBitOf(3 * extensionGranuleSize) == 1 << 2 && extensionGranuleSize == 1 << 3);
+        jit.urshift32(slotData, TrustedImm32(3), scratch);
+        jit.sub32(TrustedImm32(1), scratch);
+        jit.move(TrustedImm32(1), granuleBit);
+        jit.lshift64(scratch, granuleBit);
+        growExtension(jit, ExtensionGrowth::Copies, object, granuleBit, replacement, allocator, scratch);
+        jit.move(replacement, scratch);
+    });
+    cannot.append(jit.branchTestPtr(CCallHelpers::Zero, scratch));
 }
 
 void generateAllocateExtensionSlow(StubAssembler& jit)
@@ -829,8 +853,10 @@ void generateAllocateExtensionSlow(StubAssembler& jit)
     const GPRReg extension = jit.allocateScratch(StubRegister::R0);
     RELEASE_ASSERT(extension == extensionMadeBySlowStub);
     if (isNarrow) {
-        JumpList givesUp;
-        growExtensionAndReturn(jit, owner, jit.operand(1), extension, givesUp);
+        const GPRReg allocator = jit.allocateScratch(StubRegister::T12);
+        growExtension(jit, ExtensionGrowth::MayBeInPlace, owner, jit.operand(1), extension, allocator, jit.allocateScratch(StubRegister::T11));
+        Jump givesUp = jit.branchTestPtr(CCallHelpers::Zero, extension);
+        jit.returnToCaller();
         givesUp.link(&jit);
     }
     jit.callOperationAndReturn(Entry::operationAOTEnsureExtensionGranules, { .returns = Returns::Void, .saves = Saves::CallerSavedRegisters, .checksException = false, .thirdArgumentIn = jit.operand(1) }, [&] {

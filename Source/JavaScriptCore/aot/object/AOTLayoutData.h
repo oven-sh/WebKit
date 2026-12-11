@@ -53,6 +53,8 @@ static constexpr uint16_t fieldIsDeletedUnderLock = fieldDeferredClosureCaptures
 static constexpr uint16_t fieldIsPrivate = 1u << 6;
 static constexpr uint16_t fieldIsBrand = 1u << 7;
 static constexpr uint16_t fieldDeferredClosureCapturesEnvironment = 1u << 8;
+// Likewise. The layout is Sharing::ReadOnly, so whoever changes an object of it has that object to itself.
+static constexpr uint16_t fieldIsOnlyReadWhileShared = fieldDeferredClosureCapturesEnvironment;
 static constexpr uint16_t fieldIsNeverDeleted = 1u << 9;
 static constexpr uint16_t fieldIsNeverRedefined = 1u << 10;
 static constexpr unsigned fieldAttributesShift = 10;

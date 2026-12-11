@@ -32,6 +32,7 @@
 #include "Lookup.h"
 #include "NumericStrings.h"
 #include "ProxyObject.h"
+#include "RegExpObject.h"
 
 namespace JSC { namespace AOT {
 
@@ -1631,13 +1632,55 @@ static bool isSharedDictionary(JSValue base)
     return object && object->classInfo() == JSFinalObject::info() && object->structure()->isDictionary();
 }
 
+// The stubs cannot tell what a dictionary lacks, and it is flattened only once. A small table that is no longer being filled is
+// flattened again, after enough misses to pay for the copy that the next addition makes.
+static void flattenSharedTableThatIsOnlyRead(VM& vm, JSValue base)
+{
+    constexpr PropertyOffset largestOffset = 512;
+    constexpr unsigned missesBeforeFlattening = 2048;
+    struct Misses {
+        uint32_t structureID;
+        PropertyOffset maxOffset;
+        unsigned count;
+    };
+    static constinit thread_local std::array<Misses, 7> missesByStructure { };
+
+    if (!isSharedDictionary(base)) [[likely]]
+        return;
+    Object* compiled = compiledObjectOrNull(base);
+    JSObject* table = compiled ? extraPropertiesIfCreated(*compiled) : asObject(base);
+    Structure* structure = table->structure();
+    if (structure->isUncacheableDictionary() || structure->maxOffset() > largestOffset || asObject(base)->mayBePrototype())
+        return;
+    Misses& misses = missesByStructure[structure->id().bits() % missesByStructure.size()];
+    if (misses.structureID != structure->id().bits() || misses.maxOffset != structure->maxOffset())
+        misses = { structure->id().bits(), structure->maxOffset(), 0 };
+    if (++misses.count < missesBeforeFlattening)
+        return;
+    misses = { };
+    CellLocker locker { cellToLock(base) };
+    if (table->structure() != structure || !structure->isDictionary() || asObject(base)->mayBePrototype())
+        return;
+    structure->flattenDictionaryStructure(vm, table);
+    Object::ensureStructureForExtraPropertiesIfNeeded(vm, base.asCell());
+}
+
+// A restricted one has another ClassInfo.
+static RegExpObject* regExpIfNamesLastIndex(VM& vm, JSValue base, UniquedStringImpl* uid)
+{
+    return uid == vm.propertyNames->lastIndex.impl() && base.isCell() && base.asCell()->classInfo() == RegExpObject::info() ? uncheckedDowncast<RegExpObject>(base) : nullptr;
+}
+
 static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedStringImpl* uid)
 {
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
     ++instance->propertyCaches.slowPathReadCount;
+    if (RegExpObject* regExp = regExpIfNamesLastIndex(vm, base, uid))
+        return regExp->getLastIndex();
     SharedCellLocker locker { cellToLock(base) };
+    flattenSharedTableThatIsOnlyRead(vm, base);
     NamedAccess access { instance, Identifier::fromUid(vm, uid), std::nullopt };
     if (base.isUndefinedOrNull()) [[unlikely]] {
         throwException(globalObject, scope, createNotAnObjectError(globalObject, base, access.ident));
@@ -1676,6 +1719,10 @@ static void putToSharedObject(Instance* instance, JSValue base, UniquedStringImp
 {
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
+    if (RegExpObject* regExp = regExpIfNamesLastIndex(vm, base, uid); regExp && mode != PutMode::Define) {
+        regExp->setLastIndex(globalObject, value, mode != PutMode::Sloppy);
+        return;
+    }
     auto scope = DECLARE_THROW_SCOPE(vm);
     NamedAccess access { instance, Identifier::fromUid(vm, uid), std::nullopt };
     if (base.isUndefinedOrNull()) [[unlikely]] {
@@ -1730,6 +1777,13 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedByVal, void, (Instance* instance, 
     JSValue property = JSValue::decode(encodedProperty);
     JSValue value = JSValue::decode(encodedValue);
     PutMode mode = static_cast<PutMode>(putMode);
+    if (mode == PutMode::Define && property.isUInt32() && isJSArray(base)) {
+        CellLocker locker { base.asCell() };
+        if (!isRestrictedToThread(base.asCell())) {
+            asArray(base)->putDirectIndex(globalObject, property.asUInt32(), value, 0, PutDirectIndexShouldThrow);
+            OPERATION_RETURN(scope);
+        }
+    }
     if (mode == PutMode::Define) {
         auto name = toPropertyKey(instance, property);
         OPERATION_RETURN_IF_EXCEPTION(scope);

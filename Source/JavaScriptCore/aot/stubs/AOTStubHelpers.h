@@ -160,6 +160,7 @@ struct StorageGrowthWithElements {
     GPRReg allocator;
     GPRReg scratch;
     GPRReg addedValue;
+    bool objectIsLocked { false };
 };
 void growStorageWithElements(StubAssembler&, const StorageGrowthWithElements&, JumpList& slowPath);
 struct VectorGrowth {

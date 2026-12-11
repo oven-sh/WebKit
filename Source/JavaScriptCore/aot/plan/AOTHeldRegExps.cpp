@@ -386,6 +386,8 @@ void HeldRegExps::findPrivateLiterals(const Program& program, const Facts& facts
                 return std::nullopt;
             auto made = value.as<Opcode::NewRegExp>();
             size_t literal = m_literals.findIf([&](const HeldRegExp& held) { return held.pattern == made.pattern() && held.flags == made.regExpFlags(); });
+            if (literal != notFound && facts.sharing().sharesRegExpMadeAt(id, value.position()))
+                escaped.set(literal);
             return literal == notFound ? std::nullopt : std::optional<uint32_t>(static_cast<uint32_t>(literal));
         });
     };
@@ -484,6 +486,8 @@ void HeldRegExps::findPrivateFields(const Program& program, const Facts& facts)
         UsesOfHeldRegExps uses(program, index, escaped, &literalsOfFields);
         uses.visit([&](const BodyValue& value) -> std::optional<uint32_t> {
             auto literal = yielded.find(value.id().index());
+            if (literal != yielded.end() && value.opcode() == Opcode::NewRegExp && facts.sharing().sharesRegExpMadeAt(user, value.position()))
+                escaped.set(literal->value);
             return literal == yielded.end() ? std::nullopt : std::optional<uint32_t>(literal->value);
         });
     }
