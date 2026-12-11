@@ -547,6 +547,9 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
                     setStoredStatus(required, StoredModuleStatus::Evaluated);
                     continue;
                 }
+                // Without threads the start of the facade asks this.
+                if (threadsEnabled() && !runsBesideMock && status(required) <= ModuleStatus::Linked && isDisplacedRunKept(required, frame.module)) [[unlikely]]
+                    continue;
                 if (isLinked && requiredData.evaluatesItself()) {
                     evaluateByCallingBody(required);
                     continue;
@@ -5211,7 +5214,7 @@ bool Modules::wasImportedByStatement(ModuleID file) const
         if (data(importer).kind != ModuleKind::SourceText || !wasImporterLoaded(importer))
             continue;
         for (const ModuleRequestData& request : m_table.imports(importer)) {
-            if (request.targetModule() == file)
+            if (request.targetModule() == file && !onlyRunsDataFileEarly(request))
                 return true;
         }
     }

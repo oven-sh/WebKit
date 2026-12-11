@@ -492,7 +492,7 @@ static bool unitMayMentionClosuresMadeWhenReadForTypedAccess(const Walker& walke
 
 static FieldOfTypedAccess describeFieldOfTypedAccess(Walker& walker, const ReceiversOfTypedAccess& receivers, PropertyKeyID key, TypeID stored, bool goesByKeyOrder = false)
 {
-    bool isAccessedByName = walker.accessesSharedState() && !liesInThread(key) && isSharedAndDeletedInSight(walker.program(), walker.facts(), walker.plan(), receivers.members.span(), key);
+    bool isAccessedByName = walker.accessesSharedState() && !liesInThread(key) && sharedAccessGoesByName(walker.program(), walker.facts(), walker.plan(), receivers.members.span(), key, !!stored);
     if (isAccessedByName || !unitMayMentionClosuresMadeWhenReadForTypedAccess(walker, receivers, key)) [[unlikely]] {
         FieldOfTypedAccess field;
         field.coverage = CoverageOfTypedAccess::SomeReceivers;

@@ -238,6 +238,8 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
             bool hasOriginalReceiver = receiverOperation && (receiverOperation->opcode != Opcode::ToObject || receiverOperation->calledBuiltin() != overload.builtin);
             callVoidOperation(value, RuntimeOperation::CheckFreshResult, { result, *collectionsBefore, word32(static_cast<int32_t>(overload.builtin.index())), hasOriginalReceiver ? boxedOperand(value, receiver) : none, arguments.empty() ? none : boxedOperand(value, arguments[0]) });
         }
+        if (m_program.usesThreads && m_builtins.canonicalID(overload.builtin) == Builtins::RegExp && !SharedElementEmitter(m_generator).sharesRegExpMadeBy(value))
+            result = boxCell(callWithoutSite<CellPointer>(RuntimeOperation::MarkRegExpAsConfined, { unboxCell(result) }));
         defineAs(value, result, typeOf(value.id()));
     };
     auto callFunction = [&] {

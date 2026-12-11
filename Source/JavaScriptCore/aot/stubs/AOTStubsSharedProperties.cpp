@@ -314,6 +314,16 @@ void Access::read(RunsCode runsCode)
         jit.returnToCaller();
     });
 
+    armFor({ Slot::Kind::Variable }, [&](const CachedSlot& slot) {
+        const FieldAddressRegisters variable { .object = header, .slotData = payload, .extensionWordOffset = T11, .address = T11, .representation = T14 };
+        FieldReadExits exits;
+        slowPath.append(slot.branchIfFlag(jit, Slot::isInModuleInstance));
+        slot.loadVariableBase(jit, receiver, header, T11);
+        computeFieldAddress(jit, variable, false, exits.isAbsent);
+        readFieldAndReturn(jit, { .field = variable, .value = T10, .result = receiver, .number = number, .numberScratch = numberScratch }, exits);
+        slowPath.append(exits.isAbsent);
+        slowPath.append(exits.cannot);
+    });
     if (runsCode == RunsCode::Yes) {
         armFor({ Slot::fieldOfGetter }, [&](const CachedSlot& slot) {
             returnFieldUnlessAbsent(slot);
@@ -427,7 +437,19 @@ void Access::store(PutMode mode)
         }
         lock();
         failedWithLock.append(jit.branchTest32(CCallHelpers::NonZero, orderWord, TrustedImm32(integrityBitsBlockingStore(operationFor(mode)))));
-        const FieldAddressRegisters field = locateField(slot, failedWithLock);
+        Label locates = jit.label();
+        JumpList hasNoStorage;
+        const FieldAddressRegisters field = locateField(slot, hasNoStorage);
+        if (slot.kind() == Slot::Kind::FieldCreation) {
+            Jump hasStorage = jit.jump();
+            hasNoStorage.link(&jit);
+            // The field may not need storage for that.
+            failedWithLock.append(jit.branchIfUndefined(value));
+            addGranuleToLockedObject(jit, receiver, payload, T11, failedWithLock);
+            jit.jump().linkTo(locates, &jit);
+            hasStorage.link(&jit);
+        } else
+            failedWithLock.append(hasNoStorage);
         branchOnFieldPresence(jit, field, T10, isPresent, isAbsent, failedWithLock);
         return field;
     };
@@ -489,7 +511,7 @@ void Access::store(PutMode mode)
         const GPRReg oldCapacity = T11;
         const GPRReg newCapacity = T14;
         growsStorage.link(&jit);
-        failedWithLock.append(slot.branchIfFlag(jit, Slot::storageHasIndexingHeader));
+        Jump hasElements = slot.branchIfFlag(jit, Slot::storageHasIndexingHeader);
         failedWithLock.append(jit.branchIfNotType(receiver, FinalObjectType));
         slot.loadSecondPayloadWord(jit, newCapacity);
         jit.urshift32(newCapacity, TrustedImm32(1), oldCapacity);
@@ -498,6 +520,47 @@ void Access::store(PutMode mode)
         hasStorage.link(&jit);
         growOutOfLineStorage(jit, { .object = receiver, .newStructureID = payload, .oldCapacity = oldCapacity, .newCapacity = newCapacity, .storage = T10, .scratch = spare, .addedValue = value, .objectIsLocked = true }, failedWithLock);
         jit.jump().linkTo(isAdded, &jit);
+
+        hasElements.link(&jit);
+        failedWithLock.append(slot.branchIfFlag(jit, Slot::clearsPristineFlag));
+        failedWithLock.append(slot.branchUnlessFlag(jit, Slot::copiesElements));
+        failedWithLock.append(jit.branchIfNotType(receiver, ArrayType));
+        // elementsMayMove().
+        failedWithLock.append(jit.branchTest8(CCallHelpers::NonZero, Address(receiver, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit)));
+        jit.loadPtr(Address(receiver, JSObject::butterflyOffset()), T11);
+        failedWithLock.append(jit.branchTestPtr(CCallHelpers::Zero, T11));
+        slot.loadSecondPayloadWord(jit, newCapacity);
+        growStorageWithElements(jit, { .object = receiver, .newStructureID = payload, .butterfly = T11, .newCapacity = newCapacity, .storage = T10, .allocator = spare, .scratch = header, .addedValue = value, .objectIsLocked = true }, failedWithLock);
+        jit.jump().linkTo(isAdded, &jit);
+    });
+    armFor({ Slot::Kind::ArrayLength }, [&](const CachedSlot& slot) {
+        constexpr int32_t mostElementsCleared = 64;
+        const GPRReg butterfly = T11;
+        const GPRReg length = T10;
+        const GPRReg hole = T14;
+        slowPath.append(slot.branchIfFlag(jit, Slot::isLastIndexOfRegExp));
+        slowPath.append(jit.branchIfNotInt32(value));
+        lock();
+        jit.loadPtr(Address(receiver, JSObject::butterflyOffset()), butterfly);
+        jit.load32(Address(butterfly, Butterfly::offsetOfPublicLength()), length);
+        failedWithLock.append(jit.branch32(CCallHelpers::Above, value, length));
+        jit.sub32(length, value, hole);
+        failedWithLock.append(jit.branch32(CCallHelpers::Above, hole, TrustedImm32(mostElementsCleared)));
+        jit.load8(Address(receiver, JSCell::indexingTypeAndMiscOffset()), spare);
+        jit.and32(TrustedImm32(IndexingShapeMask), spare);
+        jit.move(TrustedImm32(0), hole);
+        Jump holdsNoDoubles = jit.branch32(CCallHelpers::NotEqual, spare, TrustedImm32(DoubleShape));
+        jit.move(TrustedImm64(std::bit_cast<int64_t>(PNaN)), hole);
+        holdsNoDoubles.link(&jit);
+        Label clears = jit.label();
+        Jump isCleared = jit.branch32(CCallHelpers::Equal, length, value);
+        jit.sub32(TrustedImm32(1), length);
+        jit.store64(hole, BaseIndex(butterfly, length, CCallHelpers::TimesEight));
+        jit.jump().linkTo(clears, &jit);
+        isCleared.link(&jit);
+        jit.store32(length, Address(butterfly, Butterfly::offsetOfPublicLength()));
+        unlock();
+        jit.returnToCaller();
     });
     armFor({ Slot::Kind::ExtraProperty }, [&](const CachedSlot& slot) {
         lock();
