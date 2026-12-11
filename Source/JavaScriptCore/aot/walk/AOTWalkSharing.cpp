@@ -22,6 +22,7 @@
 #include "AOTSweep.h"
 #include "AOTWalkListReadsInLoops.h"
 #include <algorithm>
+#include <bit>
 #include <ranges>
 #include <wtf/DataLog.h>
 #include <wtf/HashMap.h>
@@ -93,11 +94,17 @@ struct SharingLedger {
             BeginOfBurst,
             TurnOfBurst,
             AccessInBurst, // Anything with effects, shared or not.
+            SharedOperand, // What a shared operation of the input was given, whatever was built for it.
+            ConfinedName, // An access by name that meets no other thread.
+            StrayAccess, // It looks into what the operation being walked was not given.
         };
         Kind kind;
         Opcode opcode;
         SharingSite site { 0 };
         SharingRestraint restraint { SharingRestraint::None };
+        Vector<uint64_t, 2> paths { };
+        bool isSharedForm { false };
+        bool lendsRestList { false };
         SharingSite nest { 0 };
         LocationMasks locations { };
         Vector<ValueID, 2> cells { };
@@ -142,6 +149,7 @@ struct SharingLedger {
     uint32_t numberOfVisits { 0 };
     HashSet<std::pair<SharingSite, uint64_t>> sharedLists;
     unsigned numberOfTestsOfFirstStores { 0 };
+    bool hasSharedOperands { false };
     std::optional<LocationMasks> guardsOfPublishedClasses;
 
     HashMap<SharingSite, SharingRestraint> restraints;
@@ -461,6 +469,9 @@ public:
     static void note(Walker&, Entry&&);
     static void noteSharedInput(Walker&, const BodyValue&, const LocationMasks&);
     static void didBuild(Walker&, const Draft&, const Effects&);
+    static void noteOperands(Walker&, const BodyValue&);
+    static void noteStrayAccess(Walker&, const Draft&, const Effects&);
+    static void noteStrayAccess(Walker&, Entry&&, std::span<const Reference> lookedInto);
 
     bool walk(const BodyValue&);
     void willBuild(Draft&, const Effects&);
@@ -478,6 +489,11 @@ private:
     void forget(const LocationMasks&);
     bool isOwnAccess(const Draft&, const LocationMasks&);
     void noteSharedHolder(const Draft&, const Effects&);
+    const Walker::Frame* frameOfInput() const;
+    void listOperands();
+    ValueID findOperand(ValueID cell) const;
+    bool wasGiven(ValueID cell, bool isSharedForm) const;
+    void checkAnswerIsNoSharedOperand();
 
     Walker& m_walker;
     SharedAccessScope* m_outer;
@@ -486,6 +502,12 @@ private:
     const BodyValue* m_value { nullptr };
     SharingSite m_site;
     size_t m_numberOfFrames;
+    struct Operand {
+        ValueID input;
+        ValueID cell;
+        ValueID checkedCell;
+    };
+    Vector<Operand, 6> m_operands;
     LocationMasks m_touched;
     uint32_t m_firstRecord;
     SharingRestraint m_restraint;
@@ -637,6 +659,9 @@ bool SharedAccessScope::walk(const BodyValue& value)
     if (value.opcode() == Opcode::PropGet && readsCalleeOfSharedCall(walker, value) && !isUnpublishedForSharedAccess(walker, holderOfSharedAccess(walker, value)))
         sharing.heaps.add(heapsOfSharedLists | heapsOfSharedBuiltins);
     sharing.ledger->lastVisits.set(m_site, ++sharing.ledger->numberOfVisits);
+    listOperands();
+    if (!standsInOwnArm)
+        noteOperands(walker, value);
 
     // GetArrayLength cannot throw.
     if (m_isShared && sharing.heaps.contains(AbstractHeap::ArrayLengths) && sharedAccessMayBecomeGetArrayLength(walker, value) && walker.facts().sharing().mayRestrictObjects())
@@ -658,8 +683,10 @@ bool SharedAccessScope::walk(const BodyValue& value)
         else
             hasWalkedArms = walker.walkThroughChainForOneThread(value);
     }
-    if (!walker.isUnreachable() && !walker.hasFailed() && walker.m_frames.size() == m_numberOfFrames)
+    if (!walker.isUnreachable() && !walker.hasFailed() && walker.m_frames.size() == m_numberOfFrames) {
+        checkAnswerIsNoSharedOperand();
         finish();
+    }
     return hasWalkedArms;
 }
 
@@ -969,6 +996,410 @@ void SharedAccessScope::didBuild(Walker& walker, const Draft& draft, const Effec
     note(walker, WTF::move(entry));
 }
 
+// The analysis speaks of an operation and what it is given. An optimization that sees through a copy, or folds two operations
+// into one, builds a stray access: one to an object for which the verdict of the operation being walked was never meant.
+
+static ValueID cellOfStrayAccess(Walker& walker, Reference value)
+{
+    return value && value.isRecord() ? cellOfSharedAccess(walker, value).id() : ValueID();
+}
+
+// An optimization may load the holder again for itself. So an object goes by the path that it was loaded over, where that is known.
+enum class StepOfPath : uint8_t { Variable, FieldOfEnvironment, Name, Element };
+static constexpr unsigned mostStepsOfPath = 4;
+
+static uint64_t pathBehind(uint64_t path, StepOfPath step, uint32_t which = 0)
+{
+    return ((std::rotl(path, 29) ^ (static_cast<uint64_t>(which) << 2 | std::to_underlying(step))) * 0x9E3779B97F4A7C15ull) >> 2 | 1ull << 62;
+}
+
+// Of a record or of an operation of the input. Zero if it is no load.
+static uint64_t pathOfLoad(const Walker& walker, Opcode opcode, const auto& load, const auto& pathOfHolder)
+{
+    switch (opcode) {
+    case Opcode::GetModuleVariable:
+        return pathBehind(0, StepOfPath::Variable, load.variable().index());
+    case Opcode::GetEnvironmentField:
+        if (VariableID variable = walker.plan().promotedEnvironments().variableOf(load.layout(), load.field()))
+            return pathBehind(0, StepOfPath::Variable, variable.index());
+        return pathBehind(load.layout().index(), StepOfPath::FieldOfEnvironment, load.field());
+    case Opcode::PrivateGet:
+        return pathBehind(pathOfHolder(), StepOfPath::Name, fieldAt(walker.program(), FieldReference { load.layout(), load.field() }).key.bits());
+    case Opcode::PropGet:
+    case Opcode::GetSlot:
+    case Opcode::GetSlotOrUndefined:
+    case Opcode::GetValueAtSiteOrAbsent:
+        return pathBehind(pathOfHolder(), StepOfPath::Name, load.key().bits());
+    case Opcode::ElemGet:
+    case Opcode::GetArrayElement:
+    case Opcode::GetElementInStorageOrAbsent:
+    case Opcode::GetOwnValueUnderKeyOrAbsent:
+    case Opcode::GetValueUnderKeyOrAbsent:
+        return pathBehind(pathOfHolder(), StepOfPath::Element);
+    default:
+        return 0;
+    }
+}
+
+// No cell stands for the variables themselves.
+static uint64_t pathOfCell(Walker& walker, ValueID cell, unsigned stepsLeft = mostStepsOfPath)
+{
+    if (!cell)
+        return sharingKeyOfVariables;
+    const Operation& load = walker.code().at(cell);
+    uint64_t path = stepsLeft ? pathOfLoad(walker, load.opcode, load, [&] { return pathOfCell(walker, underlyingCellOf(walker.code(), load.operand(0)), stepsLeft - 1); }) : 0;
+    return path ? path : sharingKeyOfCell(cell);
+}
+
+static uint64_t pathOfInput(Walker& walker, ValueID input, unsigned stepsLeft = mostStepsOfPath)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    if (ValueID read = index.stripCasts(input); stepsLeft && !index.isParameter(read)) {
+        BodyValue load = index.value(read);
+        if (uint64_t path = pathOfLoad(walker, load.opcode(), load, [&] { return pathOfInput(walker, load.operand(0), stepsLeft - 1); }))
+            return path;
+    }
+    return pathOfCell(walker, cellOfStrayAccess(walker, walker.referenceBoundTo(input)), stepsLeft);
+}
+
+static ValueID cellThatOtherThreadsMayHave(Walker& walker, Reference value)
+{
+    return value && value.isRecord() && mayBeObjectForSharedAccess(walker, value) && !isUnpublishedForSharedAccess(walker, value) ? cellOfStrayAccess(walker, value) : ValueID();
+}
+
+const Walker::Frame* SharedAccessScope::frameOfInput() const
+{
+    const Walker::Frame* frame = m_value && m_numberOfFrames <= m_walker.m_frames.size() ? &m_walker.m_frames[m_numberOfFrames - 1] : nullptr;
+    return frame && sharingSiteOf(frame->function, m_value->id()) == m_site ? frame : nullptr;
+}
+
+// The name that a value has behind a test may be the parameter of a join, and may lapse while the operation is built.
+void SharedAccessScope::listOperands()
+{
+    m_value->forEachOperand([&](ValueID input, uint32_t) {
+        m_operands.append({ input, cellOfStrayAccess(m_walker, m_walker.referenceBoundTo(input)), cellOfStrayAccess(m_walker, m_walker.referenceOf(input)) });
+    });
+}
+
+// The variable of a declared function is read anew for each use.
+static bool isSameCellForStrayAccess(const Code& code, ValueID given, ValueID cell)
+{
+    return given == cell || (given && code.isConstant(given) && code.at(given).opcode == Opcode::GetModuleVariable && code.at(given).type == code.at(cell).type);
+}
+
+ValueID SharedAccessScope::findOperand(ValueID cell) const
+{
+    auto found = std::ranges::find_if(m_operands, [&](const Operand& operand) { return operand.checkedCell == cell || isSameCellForStrayAccess(m_walker.code(), operand.cell, cell); });
+    return found != m_operands.end() && frameOfInput() ? found->input : ValueID();
+}
+
+static bool takesListOfArgumentsLast(const Function& function)
+{
+    return function.hasAny({ FunctionFlags::HasRestParameter, FunctionFlags::HasHiddenRest });
+}
+
+bool SharedAccessScope::wasGiven(ValueID cell, bool isSharedForm) const
+{
+    const Walker::Frame* frame = frameOfInput();
+    if (!frame)
+        return false;
+    const Code& code = m_walker.code();
+    // What it has made is its own. What it has loaded may be for an operation that follows.
+    if (cell.index() >= m_firstRecord && (isSharedForm || pathOfCell(m_walker, cell) == sharingKeyOfCell(cell)))
+        return true;
+    const BodyIndex& index = *frame->index;
+    if (ValueID operand = findOperand(cell)) {
+        // To the analysis a rest list is a new one, whichever list the caller has lent for it.
+        const Function& function = m_walker.program().at(frame->function);
+        if (!takesListOfArgumentsLast(function) || index.stripCasts(operand) != index.block(entryBlock).parameter(function.numberOfEntryParameters() - 1))
+            return true;
+        const SharedAccessScope* call = m_outer;
+        while (call && call->m_numberOfFrames >= m_numberOfFrames)
+            call = call->m_outer;
+        return !call || m_walker.facts().sharing().ofValue(frame->function, index, operand) == Sharing::Shared || call->wasGiven(cell, isSharedForm);
+    }
+
+    // The elements of a list that is made in sight may be passed in its place.
+    bool isElement = false;
+    auto searchLiteral = [&](ValueID input, uint32_t) {
+        if (ValueID list = cellOfStrayAccess(m_walker, m_walker.referenceBoundIn(*frame, input)); list && code.at(list).opcode == Opcode::NewArray)
+            isElement |= std::ranges::any_of(code.at(list).elementsOperands(), [&](ValueID element) { return element && underlyingCellOf(code, element) == cell; });
+    };
+    m_value->forEachOperand(searchLiteral);
+    if (ValueID before(m_value->id().index() - !!m_value->id().index()); !index.isParameter(before) && index.opcodeOf(before) == Opcode::AppendSpread)
+        index.value(before).forEachOperand(searchLiteral);
+    return isElement;
+}
+
+void SharedAccessScope::noteOperands(Walker& walker, const BodyValue& value)
+{
+    SharingLedger& ledger = *walker.m_sharing.ledger;
+    bool isShared = isSharedOperation(walker, value.id());
+    if (!isShared && (!(accessesOfSharedNames | accessesOfSharedPrivateNames).contains(value.opcode()) || (!ledger.hasSharedOperands && !isSharedValue(walker, value.objectOperand()))))
+        return;
+    // In a shared built-in every value counts as shared. The operation that it is inlined for has said which are.
+    if (walker.isUnreachable() || (walker.m_frames.size() > 1 && walker.facts().sharing().standsForBuiltin(walker.currentFunction())))
+        return;
+    Entry entry { .kind = isShared ? Entry::Kind::SharedOperand : Entry::Kind::ConfinedName, .opcode = value.opcode(), .locations = interferenceAtSharedAccess(walker, value), .block = walker.m_block };
+    if (!isShared)
+        entry.locations = entry.locations.restrictedTo(heapsOfSharedProperties);
+    if (entry.locations.isEmpty())
+        return;
+
+    // What is said of a callee holds for all of its callers together.
+    auto isConfinedInCaller = [&](ValueID cell) {
+        for (const SharedAccessScope* scope = walker.m_sharing.scope; scope; scope = scope->m_outer) {
+            ValueID argument = scope->m_numberOfFrames < walker.m_frames.size() ? scope->findOperand(cell) : ValueID();
+            if (argument && walker.facts().sharing().ofValue(scope->frameOfInput()->function, *scope->frameOfInput()->index, argument) != Sharing::Shared)
+                return true;
+        }
+        return false;
+    };
+    auto add = [&](ValueID input) {
+        ValueID cell = cellThatOtherThreadsMayHave(walker, walker.referenceOf(input));
+        if (!cell || (isShared && (!isSharedValue(walker, input) || isConfinedInCaller(cell))))
+            return;
+        for (uint64_t path : { pathOfCell(walker, cell), pathOfCell(walker, cellOfStrayAccess(walker, walker.referenceBoundTo(input))), pathOfInput(walker, input) })
+            entry.paths.appendIfNotContains(path);
+    };
+    if (accessesOfSharedVariables.contains(value.opcode()))
+        entry.paths.append(sharingKeyOfVariables);
+    else if (accessesOfOneSharedObject.contains(value.opcode()))
+        add(value.objectOperand());
+    else if (value.opcode() == Opcode::AppendSpread)
+        add(value.iterableOperand());
+    else if (value.opcode() != Opcode::AppendElement && value.opcode() != Opcode::AppendHole)
+        value.forEachOperand([&](ValueID operand, uint32_t) { add(operand); });
+    if (entry.paths.isEmpty())
+        return;
+    ledger.hasSharedOperands |= isShared;
+    note(walker, WTF::move(entry));
+}
+
+// Its users would take the shared object for the copy that the analysis saw.
+void SharedAccessScope::checkAnswerIsNoSharedOperand()
+{
+    Walker& walker = m_walker;
+    static constexpr OpcodeSet mayCopy { Opcode::Call, Opcode::CallList, Opcode::Construct, Opcode::ConstructList, Opcode::CopyObject };
+    if (!m_isShared || !mayCopy.contains(m_value->opcode()) || m_hasEnteredCallee || isSharedValue(walker, m_value->id()))
+        return;
+    ValueID answer = cellThatOtherThreadsMayHave(walker, walker.referenceOf(m_value->id()));
+    if (ValueID operand = answer ? findOperand(answer) : ValueID(); operand && isSharedValue(walker, operand))
+        note(walker, { .kind = Entry::Kind::Fault, .opcode = m_value->opcode(), .site = m_site, .restraint = m_restraint });
+}
+
+static LocationMasks locationsOfStrayAccess(const Effects& effects, AbstractHeapSet heaps)
+{
+    LocationMasks locations = effects.reads.restrictedTo(heaps);
+    locations.merge(effects.writes.restrictedTo(heaps));
+    return locations;
+}
+
+void SharedAccessScope::noteStrayAccess(Walker& walker, const Draft& draft, const Effects& effects)
+{
+    // No shared access leans on these tests. See didBuild().
+    if (walker.m_sharing.ledger->numberOfTestsOfFirstStores || testsOfSharedShapes.contains(draft.opcode) || (draft.opcode == Opcode::HasArrayStorage && effects.writes.isEmpty()))
+        return;
+    // A result that is returned field by field has never escaped.
+    if (const ScalarizedResult* result = draft.opcode == Opcode::GetSlot && draft.standsForNoValueOfInput ? walker.plan().conventions().findScalarizedResult(walker.unit().function) : nullptr; result && std::ranges::contains(membersOf(walker.types(), draft.receivers()), result->layout))
+        return;
+    Entry entry { .kind = Entry::Kind::StrayAccess, .opcode = draft.opcode, .isSharedForm = draft.isShared, .locations = locationsOfStrayAccess(effects, heapsOfSharedObjects | heapsOfSharedViews(walker)) };
+    entry.record = ValueID(walker.code().numberOfValues() - 1);
+    Vector<Reference, 4> lookedInto;
+    if (accessesOfSharedVariables.contains(draft.opcode)) {
+        bool isOfSharedVariable = accessesOfSharedModuleVariables.contains(draft.opcode) ? isSharedVariable(walker, draft.variable())
+            : isSharedField(walker, { draft.layout(), draft.field() }) && !isUnpublishedForSharedAccess(walker, draft.environmentOperand());
+        entry.locations = locationsOfStrayAccess(effects, heapsOfSharedVariables);
+        if (SharedAccessScope* scope = current(walker); draft.isShared || !isOfSharedVariable || (scope && scope->isOwnAccess(draft, entry.locations)))
+            return;
+        entry.cells.append(ValueID());
+    } else if (draft.opcode == Opcode::CallDirect) {
+        const SharingFacts& sharing = walker.facts().sharing();
+        if (sharing.standsForBuiltin(draft.function()) && walker.program().at(draft.function()).captures.isEmpty()) {
+            entry.isSharedForm = sharing.ofFunction(draft.function()) == Sharing::Shared;
+            lookedInto.append(draft.operands());
+        } else if (takesListOfArgumentsLast(walker.program().at(draft.function())) && draft.numberOfOperands()) {
+            entry.lendsRestList = true;
+            lookedInto.append(draft.operands().back());
+        }
+    } else if (!isNeverSharedAccess(draft)) {
+        bool callsBuiltin = draft.opcode == Opcode::CallBuiltin || draft.opcode == Opcode::CallInline;
+        for (uint32_t index = 0; index < draft.numberOfOperands(); ++index) {
+            if (callsBuiltin || !operandUsesOf(draft.opcode, index).containsOnly({ OperandUse::Retains, OperandUse::Returns, OperandUse::Calls }))
+                lookedInto.append(draft.operand(index));
+        }
+    }
+    noteStrayAccess(walker, WTF::move(entry), lookedInto.span());
+}
+
+void SharedAccessScope::noteStrayAccess(Walker& walker, Entry&& entry, std::span<const Reference> lookedInto)
+{
+    if (entry.locations.isEmpty())
+        return;
+    // The code of a built-in has the verdict of the operation that it is inlined for.
+    const SharingFacts& sharing = walker.facts().sharing();
+    size_t numberOfFrames = walker.m_frames.size();
+    while (numberOfFrames > 1 && sharing.standsForBuiltin(walker.m_frames[numberOfFrames - 1].function))
+        --numberOfFrames;
+    SharedAccessScope* around = walker.m_sharing.scope;
+    while (around && around->m_numberOfFrames > numberOfFrames)
+        around = around->m_outer;
+    SharedAccessScope* scope = around && around->m_numberOfFrames == numberOfFrames ? around : nullptr;
+    const Walker::Frame* frame = scope ? scope->frameOfInput() : nullptr;
+    bool isOfSharedOperation = frame && sharing.ofOperation(frame->function, *frame->index, scope->m_value->id()) == Sharing::Shared;
+    bool isInBuiltin = numberOfFrames < walker.m_frames.size();
+    bool isCodeForOneThread = isInBuiltin ? sharing.ofFunction(walker.currentFunction()) != Sharing::Shared : entry.opcode == Opcode::CallDirect && !entry.isSharedForm && !entry.lendsRestList;
+
+    // A built-in and an iteration reach what their operands hold.
+    static constexpr OpcodeSet readWhatIsBehindIterator { Opcode::IteratorOpen, Opcode::IteratorResume, Opcode::IteratorClose, Opcode::StepArrayIterator, Opcode::StepMapIterator, Opcode::StepSetIterator };
+    if (entry.isSharedForm && isOfSharedOperation && (isInBuiltin || entry.opcode == Opcode::CallBuiltin || readWhatIsBehindIterator.contains(scope->m_value->opcode())))
+        return;
+    // In a shared form it reads later than the program does, but corrupts nothing. Only a build that is verified fails for that.
+    if (entry.isSharedForm && walker.m_way == WalkMode::Closed && !walker.verifiesCode())
+        return;
+
+    for (Reference operand : lookedInto) {
+        if (ValueID cell = cellThatOtherThreadsMayHave(walker, operand); cell && (!scope || (isOfSharedOperation && isCodeForOneThread) || !scope->wasGiven(cell, entry.isSharedForm)))
+            entry.cells.append(cell);
+    }
+    if (entry.cells.isEmpty())
+        return;
+    if (SharingSite loop = scope ? 0 : currentLoop(walker, false)) {
+        entry.site = loop;
+        entry.restraint = walker.m_sharing.ledger->restraints.get(loop);
+    } else if (around) {
+        entry.site = around->m_site;
+        entry.restraint = around->m_restraint;
+    }
+    note(walker, WTF::move(entry));
+}
+
+// A stray access is at fault if a shared operation of the unit is given the same object, in front of it or behind it.
+class FinderOfStrayFaults {
+public:
+    using Entry = SharingLedger::Entry;
+
+    FinderOfStrayFaults(Walker& walker, std::span<const Entry> entries)
+        : m_walker(walker)
+        , m_code(walker.code())
+        , m_entries(entries)
+    {
+        for (const Entry& entry : entries) {
+            for (uint64_t path : entry.paths) {
+                Holder& holder = m_holders.add(path, Holder { }).iterator->value;
+                (entry.kind == Entry::Kind::SharedOperand ? holder.shared : holder.confined).append(&entry);
+            }
+        }
+    }
+
+    Vector<const Entry*> find()
+    {
+        Vector<const Entry*> faults;
+        for (const Entry& entry : m_entries) {
+            if (entry.kind == Entry::Kind::StrayAccess && !isLeftToBurst(entry) && isFault(entry))
+                faults.append(&entry);
+        }
+        return faults;
+    }
+
+private:
+    struct Holder {
+        Vector<const Entry*> shared;
+        Vector<const Entry*> confined;
+        std::optional<BitVector> blocksBehindShared;
+    };
+
+    uint64_t keyOf(ValueID cell) const { return pathOfCell(m_walker, cell); }
+
+    bool isLeftToBurst(const Entry& access) const
+    {
+        auto delaysStore = [&](const auto& closed) { return closed.second.undoingStores.contains(access.record); };
+        return access.beginOfBurst && access.record && (m_code.at(access.record).isShared() || SharedAccesses::ledgerOf(m_walker)->closedBursts.containsIf(delaysStore));
+    }
+
+    bool isFault(const Entry& access)
+    {
+        Vector<ValueID, 8> cells;
+        HashSet<uint64_t> seen;
+        auto add = [&](ValueID cell) {
+            if (seen.add(keyOf(cell)).isNewEntry)
+                cells.append(cell);
+        };
+        for (ValueID accessed : access.cells) {
+            add(accessed);
+            while (!cells.isEmpty()) {
+                ValueID cell = cells.takeLast();
+                if (races(access, accessed, cell))
+                    return true;
+                if (!cell || m_code.isConstant(cell) || m_code.at(cell).opcode != Opcode::Parameter)
+                    continue;
+                size_t place = m_code.at(m_code.blockOf(cell)).placeOfParameter(cell);
+                m_code.forEachIncomingEdgeUnsealed(m_code.blockOf(cell), [&](const Edge& edge) {
+                    if (ValueID argument = place < edge.arguments().size() ? edge.arguments()[place] : ValueID())
+                        add(underlyingCellOf(m_code, argument));
+                });
+            }
+        }
+        return false;
+    }
+
+    bool races(const Entry& access, ValueID accessed, ValueID cell)
+    {
+        auto holder = m_holders.find(keyOf(cell));
+        if (holder == m_holders.end())
+            return false;
+        LocationMasks behind;
+        LocationMasks ahead;
+        for (const Entry* shared : holder->value.shared) {
+            if (shared < &access)
+                behind.merge(shared->locations);
+            else if (!access.isSharedForm && !access.lendsRestList && (!access.nest || access.nest == shared->nest))
+                ahead.merge(shared->locations);
+        }
+        behind.intersect(access.locations);
+        ahead.intersect(access.locations);
+        if (behind.isEmpty() && ahead.isEmpty())
+            return false;
+
+        // Names race one by one. But an access may also be confined because the object is not published yet.
+        LocationMasks confined;
+        LocationMasks confinedBehindShared;
+        for (ValueID named : { accessed, cell }) {
+            auto names = m_holders.find(keyOf(named));
+            for (const Entry* name : names == m_holders.end() ? std::span<const Entry* const>() : std::as_const(names->value.confined).span()) {
+                if (name > &access)
+                    confined.merge(name->locations);
+                if (isBehindShared(*name, cell, holder->value))
+                    confinedBehindShared.merge(name->locations);
+            }
+        }
+        confined.merge(confinedBehindShared);
+        return !behind.isSubsetOf(confinedBehindShared) || !ahead.isSubsetOf(confined);
+    }
+
+    bool isBehindShared(const Entry& name, ValueID cell, Holder& holder)
+    {
+        if (!holder.blocksBehindShared) {
+            holder.blocksBehindShared.emplace();
+            BlockID whereItIsAnother = !cell || m_code.isConstant(cell) || keyOf(cell) != sharingKeyOfCell(cell) ? BlockID() : m_code.blockOf(cell);
+            auto blocks = holder.shared.map([](const Entry* shared) { return shared->block; });
+            while (!blocks.isEmpty()) {
+                m_code.forEachEdgeOf(blocks.takeLast(), [&](EdgeID, const Edge& edge) {
+                    if (edge.to && edge.to != whereItIsAnother && !holder.blocksBehindShared->set(edge.to.index()))
+                        blocks.append(edge.to);
+                });
+            }
+        }
+        size_t numberInFront = std::ranges::lower_bound(holder.shared, &name) - holder.shared.begin();
+        return holder.blocksBehindShared->get(name.block.index()) || (numberInFront && holder.shared[numberInFront - 1]->block == name.block);
+    }
+
+    Walker& m_walker;
+    const Code& m_code;
+    std::span<const Entry> m_entries;
+    HashMap<uint64_t, Holder> m_holders;
+};
+
 void SharedAccesses::beginUnit(Walker& walker)
 {
     if (!walker.m_sharing.ledger)
@@ -1148,9 +1579,13 @@ uint32_t SharedAccesses::beginStretch(Walker& walker)
 void SharedAccesses::didPass(Walker& walker, ValueID input, uint32_t stretch)
 {
     const SharingLedger& ledger = *walker.m_sharing.ledger;
-    if (walker.isUnreachable() || walker.hasFailed() || !isSharedOperation(walker, input) || ledger.lastVisits.get(sharingSiteOf(walker.currentFunction(), input)) > stretch)
+    bool isShared = isSharedOperation(walker, input);
+    if (walker.isUnreachable() || walker.hasFailed() || (!isShared && !ledger.hasSharedOperands) || ledger.lastVisits.get(sharingSiteOf(walker.currentFunction(), input)) > stretch)
         return;
     BodyValue value = walker.currentBodyIndex().value(input);
+    SharedAccessScope::noteOperands(walker, value);
+    if (!isShared)
+        return;
     if (LocationMasks interference = interferenceAtSharedAccess(walker, value); !interference.isEmpty())
         SharedAccessScope::noteSharedInput(walker, value, interference);
 }
@@ -1226,11 +1661,14 @@ void SharedAccesses::willBuild(Walker& walker, TerminatorDraft& draft, const Eff
 {
     SharedAccessScope* scope = SharedAccessScope::current(walker);
     draft.isShared = scope && scope->touch(effects, scope->heaps());
+    if (draft.kind == TerminatorKind::TryCallInline)
+        SharedAccessScope::noteStrayAccess(walker, { .kind = SharingLedger::Entry::Kind::StrayAccess, .opcode = Opcode::CallInline, .isSharedForm = draft.isShared, .locations = locationsOfStrayAccess(effects, heapsOfSharedObjects | heapsOfSharedViews(walker)) }, draft.operands());
 }
 
 void SharedAccesses::didBuild(Walker& walker, const Draft& draft, const Effects& effects)
 {
     SharedAccessScope::didBuild(walker, draft, effects);
+    SharedAccessScope::noteStrayAccess(walker, draft, effects);
 }
 
 Reference SharedAccesses::tryHoistReadOfLateBinding(Walker& walker, Draft& draft, const Effects& effects, TypeID proven)
@@ -1444,6 +1882,11 @@ std::shared_ptr<SharingLedger> SharedAccesses::ledgerForNextWalk(Walker& walker,
     Vector<const SharingLedger::Entry*> faults = findFaultsOfSharedAccesses(entries);
     if (Vector<CopyOfLoop> burstsAtFault = closeBursts(walker, entries, faults); !burstsAtFault.isEmpty())
         return ledgerBehind(ledger, burstsAtFault.span());
+    if (faults.isEmpty() && ledger.hasSharedOperands) {
+        faults = FinderOfStrayFaults(walker, entries).find();
+        if (auto inBurst = std::ranges::find_if(faults, [](auto* fault) { return !!fault->burst.first; }); inBurst != faults.end())
+            return ledgerBehind(ledger, singleElementSpan((*inBurst)->burst));
+    }
     if (faults.isEmpty())
         return nullptr;
 
@@ -1461,7 +1904,7 @@ std::shared_ptr<SharingLedger> SharedAccesses::ledgerForNextWalk(Walker& walker,
         bool isLoop = fault->site & sharingSiteIsLoop;
         if (!isLoop && way != WalkMode::Closed && nestsAtFault.contains(fault->nest))
             continue;
-        dataLogLnIf(logsFaultsOfSharedAccesses, nameOf(fault->opcode), fault->kind == SharingLedger::Entry::Kind::Fault ? " does not stand alone at "_s : " is built ahead at "_s, RawHex(fault->site), " under restraint "_s, std::to_underlying(fault->restraint));
+        dataLogLnIf(logsFaultsOfSharedAccesses, nameOf(fault->opcode), fault->kind == SharingLedger::Entry::Kind::Fault ? " does not stand alone at "_s : fault->kind == SharingLedger::Entry::Kind::StrayAccess ? " strays at "_s : " is built ahead at "_s, RawHex(fault->site), " under restraint "_s, std::to_underlying(fault->restraint));
         if (!fault->site || fault->restraint == SharingRestraint::AsWritten) {
             closesUnit = true;
             continue;
