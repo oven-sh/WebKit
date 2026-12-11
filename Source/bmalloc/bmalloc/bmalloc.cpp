@@ -178,7 +178,9 @@ void scavengeThisThread(bool force)
     pas_thread_local_cache_shrink(pas_thread_local_cache_try_get(),
                                   pas_lock_is_not_held);
 #endif
-#if BUSE(MIMALLOC)
+#if BUSE(HARDENED_MALLOC)
+    mi_collect(force); // What the thread holds of every heap.
+#elif BUSE(MIMALLOC)
     mi_theap_collect(mi_theap_get_default(), force);
 #else
     BUNUSED(force);
@@ -186,8 +188,8 @@ void scavengeThisThread(bool force)
 }
 
 #if BUSE(EXTERNAL_MIMALLOC)
-// oven-sh/mimalloc's idle hook: collects the thread's heap, discards the free runs inside the pages
-// it still uses, and hands the arena purge to mimalloc's scavenger thread. The vendored mimalloc
+// oven-sh/mimalloc's idle hook: collects what the thread holds of every heap, discards the free runs inside the
+// pages it still uses, and hands the arena purge to mimalloc's scavenger thread. The vendored mimalloc
 // does not have it, so it is declared here and not in mimalloc.h.
 extern "C" void mi_on_thread_idle(void) noexcept;
 #endif

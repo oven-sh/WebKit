@@ -195,7 +195,7 @@ public:
 
 private:
     FixedVector<uint16_t> m_wordIndices;
-    FixedVector<uint64_t> m_words;
+    FixedVector<uint64_t, BufferMalloc> m_words; // (Plain bits.)
 };
 
 struct ClassSet : public CharacterClass {

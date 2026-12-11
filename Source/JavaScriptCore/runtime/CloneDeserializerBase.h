@@ -453,7 +453,7 @@ protected:
             return false;
         if (m_data.size() < byteLength)
             return false;
-        arrayBuffer = ArrayBuffer::tryCreate(byteLength, 1, maxByteLength);
+        arrayBuffer = ArrayBuffer::tryCreate(byteLength, 1, maxByteLength, ArrayBufferContents::InitializationPolicy::ZeroInitialize, &m_lexicalGlobalObject->vm());
         if (!arrayBuffer)
             return false;
         ASSERT(arrayBuffer->isResizableNonShared());

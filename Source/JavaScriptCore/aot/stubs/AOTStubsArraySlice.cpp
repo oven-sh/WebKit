@@ -238,7 +238,7 @@ void generateArraySlice(StubAssembler& jit)
         hasReleasedCopy = jit.branchTestPtr(CCallHelpers::NonZero, storage);
     }
     Label isNotServed = jit.label();
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), storageAllocator);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.arrayWithStorageSpace)), storageAllocator);
     Jump isOne = jit.branch32(CCallHelpers::Equal, count, TrustedImm32(1));
 
     jit.urshift32(count, TrustedImm32(1), scratch);
@@ -525,7 +525,7 @@ void generateCreateMappedArguments(StubAssembler& jit)
 
     jit.add32(TrustedImm32(wordsInFrontOfSlots + 1), capacity, scratch);
     jit.urshift32(TrustedImm32(1), scratch);
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), allocator);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.arrayWithStorageSpace)), allocator);
     jit.loadPtr(BaseIndex(allocator, scratch, CCallHelpers::TimesEight, CompleteSubspace::offsetOfAllocatorForSizeStep()), allocator);
     slowPath.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
     allocateCell(jit, result, allocator, scratch, slowPath);

@@ -2222,6 +2222,7 @@ public:
     BlockID lastReturnDominator(const BodyIndex&) const;
     bool isDoneInIterations() const { return isInLoop() || facts().linked().functionsDoneInIterations.get(currentFunction().index()) || facts().linked().functionsDoneInIterations.get(unit().function.index()); }
     std::unique_ptr<KeptForBuild>& keptByTypedAccesses() { return m_keptByTypedAccesses; }
+    std::unique_ptr<KeptForBuild>& keptBySharing() { return m_keptBySharing; }
     std::unique_ptr<KeptForBuild>& keptByUnionTableCalls() { return m_keptByUnionTableCalls; }
     std::unique_ptr<KeptForBuild>& keptByCopiesOwnKeys() { return m_keptByCopiesOwnKeys; }
     std::unique_ptr<KeptForBuild>& keptByPlainInstances() const { return m_keptByPlainInstances; }
@@ -5366,6 +5367,7 @@ private:
     FormAskedAhead m_formAskedAhead;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_loopsWhosePushFillsLiteral;
     std::unique_ptr<KeptForBuild>& m_keptByTypedAccesses;
+    std::unique_ptr<KeptForBuild>& m_keptBySharing;
     std::unique_ptr<KeptForBuild>& m_keptByUnionTableCalls;
     std::unique_ptr<KeptForBuild>& m_keptByCopiesOwnKeys;
     std::unique_ptr<KeptForBuild>& m_keptByPlainInstances;
@@ -5431,6 +5433,7 @@ struct KeptBetweenUnits {
     std::unique_ptr<PositionTypes> heldPositions;
     std::remove_reference_t<decltype(Walker::m_keptByGeneratorsInLoops)> keptByGeneratorsInLoops;
     std::remove_reference_t<decltype(Walker::m_keptByTypedAccesses)> keptByTypedAccesses;
+    std::remove_reference_t<decltype(Walker::m_keptBySharing)> keptBySharing;
     std::remove_reference_t<decltype(Walker::m_keptByUnionTableCalls)> keptByUnionTableCalls;
     std::remove_reference_t<decltype(Walker::m_keptByCopiesOwnKeys)> keptByCopiesOwnKeys;
     std::remove_reference_t<decltype(Walker::m_keptByPlainInstances)> keptByPlainInstances;

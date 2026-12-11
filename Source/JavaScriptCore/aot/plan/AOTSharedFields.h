@@ -9,8 +9,6 @@
 
 #include "AOTFacts.h"
 #include "AOTLinkTables.h"
-#include "AOTPlan.h"
-#include <algorithm>
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -32,15 +30,10 @@ inline bool isSharedAndDeletedInSight(const Program& program, const auto& facts,
 }
 
 // They also have to be stopped to freeze an object that they store to in line. So where that is expected, the stores go by name.
-inline bool sharedAccessGoesByName(const Program& program, const auto& facts, const Plan& plan, std::span<const LayoutID> receivers, PropertyKeyID key, bool isStore)
+inline bool sharedAccessGoesByName(const Program& program, const auto& facts, FieldReference field, PropertyKeyID key, bool isStore)
 {
-    return std::ranges::any_of(receivers, [&](LayoutID layout) {
-        std::optional<FieldIndex> field = plan.slots().findField(program, layout, key);
-        if (!field)
-            return false;
-        bool isPrivate = *field < program.at(layout).fields.size() && fieldAt(program, { layout, *field }).flags.contains(FieldFlags::IsPrivate);
-        return (isStore && !isPrivate && facts.sharing().expectsFreezing(layout)) || isSharedAndDeletedInSight(program, facts, { layout, *field }, key);
-    });
+    bool isPrivate = field.field < program.at(field.layout).fields.size() && fieldAt(program, field).flags.contains(FieldFlags::IsPrivate);
+    return (isStore && !isPrivate && facts.sharing().expectsFreezing(field.layout)) || isSharedAndDeletedInSight(program, facts, field, key);
 }
 
 inline bool isSharedInSomeReceiver(const Program& program, const auto& facts, const Plan& plan, std::span<const LayoutID> receivers, PropertyKeyID key)
