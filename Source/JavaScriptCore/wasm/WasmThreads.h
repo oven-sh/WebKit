@@ -12,20 +12,28 @@
 #include "ThreadScheduler.h"
 #include "ThrowScope.h"
 
+namespace JSC {
+struct ProtoCallFrame;
+}
+
 namespace JSC::Wasm {
 
 // With useJSThreads, an instance runs only on the thread that made it, because its code finds the VM, the stack limit and the
 // allocators through it. Tables and unshared memories, whose addresses instances cache, belong to a thread too. Modules, shared
 // memories, globals, tags and references are for any thread. A function reference is checked where it is called.
-ALWAYS_INLINE bool belongsToAnotherThread(VM& vm, const JSCell* cell)
+ALWAYS_INLINE bool belongsToAnotherThread(VM& vm, const auto* cell)
 {
-    return threadsEnabled() && &cell->owningVM() != &vm;
+    return threadsEnabled() && (&cell->owningVM() != &vm || (cell->ownerThread() != vm.synchronizationState().lockHolder && !ThreadScheduler::actsForOwner(vm, cell->ownerThread())));
 }
 
-ALWAYS_INLINE void willBelongToCurrentThread(VM& vm)
+// It adds no frame, which JSPI could not suspend.
+JSValue callFunctionWithThreads(VM&, ProtoCallFrame&);
+
+// Without threads it stays uninitialized.
+ALWAYS_INLINE void willBelongToCurrentThread(VM& vm, uint64_t& ownerThread)
 {
     if (threadsEnabled()) [[unlikely]]
-        ThreadScheduler::keepCurrentThreadOnVM(vm);
+        ownerThread = ThreadScheduler::becomeOwner(vm);
 }
 
 inline Exception* throwBelongsToAnotherThread(JSGlobalObject* globalObject, ThrowScope& scope)

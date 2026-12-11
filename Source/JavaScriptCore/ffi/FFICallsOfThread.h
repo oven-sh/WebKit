@@ -29,8 +29,8 @@ public:
 
     StringArena& arena() { return m_arena; }
 
-    // Like a call to JavaScript. False if the caller is to make the call.
-    bool tryCallOnHelper(const ScopedLambda<void()>&);
+    // False if the caller is to make the call. The other Threads of the carrier only run meanwhile if they may change anything.
+    bool tryCallOnHelper(WhileBlocked, const ScopedLambda<void()>&);
     static bool isOnHelper();
     static void callBackOnThread(const ScopedLambda<void()>&);
 
