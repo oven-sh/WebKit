@@ -1,0 +1,289 @@
+# As into one that is declared.
+# class Money { constructor(readonly cents: number) {} add(other: any): any { return new Money(this.cents + other.cents); } } interface Priced { id: number; fee?: Money; } class Order implements Priced { constructor(readonly id: number) {} } const things: any[] = [new Order(2), { k0: sink }, ..., { k31: sink }]; function priced(order: Priced, fee: any) { order.fee = fee; return order; } function lay(holder: any, thing: any) { holder.fee = thing; } sink(new Money(1).cents, () => priced(new Order(1), new Decimal("1")).id, () => lay(things[sink.index | 0], things[sink.index | 0]));
+# JSC-OPTIONS: --useDecimal=1
+# RUN: link fields held mechanisms=all
+# CHECK: field L1 "fee" appended holds decimals
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+layout L0 kind=Instance name="Money" module=m0 constructor=f3 fields=[{key="cents" declared={type=number} flags=[IsRequired]}] place=45 ownFieldCount=1
+layout L1 kind=Instance name="Order" module=m0 constructor=f5 fields=[{key="id" declared={type=number} flags=[IsRequired] originLayout=L13 originField=1}] supertypes=[L13] place=215 ownFieldCount=1
+layout L2 module=m0 fields=[{key="k29" declared={type=anything} flags=[IsRequired]}] place=741 ownFieldCount=1
+layout L3 module=m0 fields=[{key="k21" declared={type=anything} flags=[IsRequired]}] place=621 ownFieldCount=1
+layout L4 module=m0 fields=[{key="k15" declared={type=anything} flags=[IsRequired]}] place=531 ownFieldCount=1
+layout L5 module=m0 fields=[{key="k22" declared={type=anything} flags=[IsRequired]}] place=636 ownFieldCount=1
+layout L6 module=m0 fields=[{key="k5" declared={type=anything} flags=[IsRequired]}] place=386 ownFieldCount=1
+layout L7 module=m0 fields=[{key="k0" declared={type=anything} flags=[IsRequired]}] place=316 ownFieldCount=1
+layout L8 module=m0 fields=[{key="k3" declared={type=anything} flags=[IsRequired]}] place=358 ownFieldCount=1
+layout L9 module=m0 fields=[{key="k23" declared={type=anything} flags=[IsRequired]}] place=651 ownFieldCount=1
+layout L10 module=m0 fields=[{key="k1" declared={type=anything} flags=[IsRequired]}] place=330 ownFieldCount=1
+layout L11 module=m0 fields=[{key="k12" declared={type=anything} flags=[IsRequired]}] place=486 ownFieldCount=1
+layout L12 module=m0 fields=[{key="k31" declared={type=anything} flags=[IsRequired]}] place=771 ownFieldCount=1
+layout L13 module=m0 fields=[{key="fee" declared={type=undefined|null|L0 flags=[OmitsNull]}}, {key="id" declared={type=number} flags=[IsRequired]}] flags=[IsNeverAllocated] declaredOrder=[1, 0] place=173 ownFieldCount=2
+layout L14 module=m0 fields=[{key="k4" declared={type=anything} flags=[IsRequired]}] place=372 ownFieldCount=1
+layout L15 module=m0 fields=[{key="k17" declared={type=anything} flags=[IsRequired]}] place=561 ownFieldCount=1
+layout L16 module=m0 fields=[{key="k26" declared={type=anything} flags=[IsRequired]}] place=696 ownFieldCount=1
+layout L17 module=m0 fields=[{key="k9" declared={type=anything} flags=[IsRequired]}] place=442 ownFieldCount=1
+layout L18 module=m0 fields=[{key="k20" declared={type=anything} flags=[IsRequired]}] place=606 ownFieldCount=1
+layout L19 module=m0 fields=[{key="k13" declared={type=anything} flags=[IsRequired]}] place=501 ownFieldCount=1
+layout L20 module=m0 fields=[{key="k7" declared={type=anything} flags=[IsRequired]}] place=414 ownFieldCount=1
+layout L21 module=m0 fields=[{key="k18" declared={type=anything} flags=[IsRequired]}] place=576 ownFieldCount=1
+layout L22 module=m0 fields=[{key="k8" declared={type=anything} flags=[IsRequired]}] place=428 ownFieldCount=1
+layout L23 module=m0 fields=[{key="k30" declared={type=anything} flags=[IsRequired]}] place=756 ownFieldCount=1
+layout L24 module=m0 fields=[{key="k16" declared={type=anything} flags=[IsRequired]}] place=546 ownFieldCount=1
+layout L25 module=m0 fields=[{key="k25" declared={type=anything} flags=[IsRequired]}] place=681 ownFieldCount=1
+layout L26 module=m0 fields=[{key="k24" declared={type=anything} flags=[IsRequired]}] place=666 ownFieldCount=1
+layout L27 module=m0 fields=[{key="k27" declared={type=anything} flags=[IsRequired]}] place=711 ownFieldCount=1
+layout L28 module=m0 fields=[{key="k2" declared={type=anything} flags=[IsRequired]}] place=344 ownFieldCount=1
+layout L29 module=m0 fields=[{key="k6" declared={type=anything} flags=[IsRequired]}] place=400 ownFieldCount=1
+layout L30 module=m0 fields=[{key="k28" declared={type=anything} flags=[IsRequired]}] place=726 ownFieldCount=1
+layout L31 module=m0 fields=[{key="k14" declared={type=anything} flags=[IsRequired]}] place=516 ownFieldCount=1
+layout L32 module=m0 fields=[{key="k19" declared={type=anything} flags=[IsRequired]}] place=591 ownFieldCount=1
+layout L33 module=m0 fields=[{key="k11" declared={type=anything} flags=[IsRequired]}] place=471 ownFieldCount=1
+layout L34 module=m0 fields=[{key="k10" declared={type=anything} flags=[IsRequired]}] place=456 ownFieldCount=1
+variable g0 name="priced" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable] place=1
+variable g1 name="lay" module=m0 declared={type=f2 flags=[IsFromCompiler]} initialization=Function function=f2 flags=[IsImmutable] place=2
+variable g2 name="Order" module=m0 declared={type=absent|f5 flags=[IsFromCompiler]} flags=[IsImmutable] place=13
+variable g3 name="things" module=m0 declared={type=undefined|null|absent|Array flags=[OmitsNull, OmitsUndefined]} flags=[IsImmutable] place=17
+variable g4 name="Money" module=m0 declared={type=absent|f3 flags=[IsFromCompiler]} flags=[IsImmutable] place=18
+variable g5 module=m0 declared={type=f3 flags=[IsFromCompiler]} flags=[IsImmutable] place=40
+variable g6 module=m0 declared={type=f5 flags=[IsFromCompiler]} flags=[IsImmutable] place=48
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f3
+    v1 = NewClass v0 layout=L0
+    PutModuleVariable v1 variable=g5
+    v3 = NewClosure function=f4
+    DefineMethod v1, v3 layout=L0 key="add"
+    v5 = FinishClass v1 layout=L0
+    v6 = Convert v5 declared={type=f3 flags=[IsFromCompiler]}
+    PutModuleVariable v6 variable=g4
+    v8 = Convert v5 declared={type=f3 flags=[IsFromCompiler]}
+    v9 = NewClosure function=f5
+    v10 = NewClass v9 layout=L1
+    PutModuleVariable v10 variable=g6
+    v12 = FinishClass v10 layout=L1
+    v13 = Convert v12 declared={type=f5 flags=[IsFromCompiler]}
+    v14 = Convert v12 declared={type=f5 flags=[IsFromCompiler]}
+    PutModuleVariable v14 variable=g2
+    v16 = Integer integer=2
+    v17 = Construct v14, -, v16 calleeName="Order"
+    v18 = Builtin builtin=GlobalThis
+    v19 = PropGet v18 key="sink" [isFreeName]
+    v20 = NewObject -, v19 layout=L7 fields=[0]
+    v21 = FinishObject v20
+    v22 = Builtin builtin=GlobalThis
+    v23 = PropGet v22 key="sink" [isFreeName]
+    v24 = NewObject -, v23 layout=L10 fields=[0]
+    v25 = FinishObject v24
+    v26 = Builtin builtin=GlobalThis
+    v27 = PropGet v26 key="sink" [isFreeName]
+    v28 = NewObject -, v27 layout=L28 fields=[0]
+    v29 = FinishObject v28
+    v30 = Builtin builtin=GlobalThis
+    v31 = PropGet v30 key="sink" [isFreeName]
+    v32 = NewObject -, v31 layout=L8 fields=[0]
+    v33 = FinishObject v32
+    v34 = Builtin builtin=GlobalThis
+    v35 = PropGet v34 key="sink" [isFreeName]
+    v36 = NewObject -, v35 layout=L14 fields=[0]
+    v37 = FinishObject v36
+    v38 = Builtin builtin=GlobalThis
+    v39 = PropGet v38 key="sink" [isFreeName]
+    v40 = NewObject -, v39 layout=L6 fields=[0]
+    v41 = FinishObject v40
+    v42 = Builtin builtin=GlobalThis
+    v43 = PropGet v42 key="sink" [isFreeName]
+    v44 = NewObject -, v43 layout=L29 fields=[0]
+    v45 = FinishObject v44
+    v46 = Builtin builtin=GlobalThis
+    v47 = PropGet v46 key="sink" [isFreeName]
+    v48 = NewObject -, v47 layout=L20 fields=[0]
+    v49 = FinishObject v48
+    v50 = Builtin builtin=GlobalThis
+    v51 = PropGet v50 key="sink" [isFreeName]
+    v52 = NewObject -, v51 layout=L22 fields=[0]
+    v53 = FinishObject v52
+    v54 = Builtin builtin=GlobalThis
+    v55 = PropGet v54 key="sink" [isFreeName]
+    v56 = NewObject -, v55 layout=L17 fields=[0]
+    v57 = FinishObject v56
+    v58 = Builtin builtin=GlobalThis
+    v59 = PropGet v58 key="sink" [isFreeName]
+    v60 = NewObject -, v59 layout=L34 fields=[0]
+    v61 = FinishObject v60
+    v62 = Builtin builtin=GlobalThis
+    v63 = PropGet v62 key="sink" [isFreeName]
+    v64 = NewObject -, v63 layout=L33 fields=[0]
+    v65 = FinishObject v64
+    v66 = Builtin builtin=GlobalThis
+    v67 = PropGet v66 key="sink" [isFreeName]
+    v68 = NewObject -, v67 layout=L11 fields=[0]
+    v69 = FinishObject v68
+    v70 = Builtin builtin=GlobalThis
+    v71 = PropGet v70 key="sink" [isFreeName]
+    v72 = NewObject -, v71 layout=L19 fields=[0]
+    v73 = FinishObject v72
+    v74 = Builtin builtin=GlobalThis
+    v75 = PropGet v74 key="sink" [isFreeName]
+    v76 = NewObject -, v75 layout=L31 fields=[0]
+    v77 = FinishObject v76
+    v78 = Builtin builtin=GlobalThis
+    v79 = PropGet v78 key="sink" [isFreeName]
+    v80 = NewObject -, v79 layout=L4 fields=[0]
+    v81 = FinishObject v80
+    v82 = Builtin builtin=GlobalThis
+    v83 = PropGet v82 key="sink" [isFreeName]
+    v84 = NewObject -, v83 layout=L24 fields=[0]
+    v85 = FinishObject v84
+    v86 = Builtin builtin=GlobalThis
+    v87 = PropGet v86 key="sink" [isFreeName]
+    v88 = NewObject -, v87 layout=L15 fields=[0]
+    v89 = FinishObject v88
+    v90 = Builtin builtin=GlobalThis
+    v91 = PropGet v90 key="sink" [isFreeName]
+    v92 = NewObject -, v91 layout=L21 fields=[0]
+    v93 = FinishObject v92
+    v94 = Builtin builtin=GlobalThis
+    v95 = PropGet v94 key="sink" [isFreeName]
+    v96 = NewObject -, v95 layout=L32 fields=[0]
+    v97 = FinishObject v96
+    v98 = Builtin builtin=GlobalThis
+    v99 = PropGet v98 key="sink" [isFreeName]
+    v100 = NewObject -, v99 layout=L18 fields=[0]
+    v101 = FinishObject v100
+    v102 = Builtin builtin=GlobalThis
+    v103 = PropGet v102 key="sink" [isFreeName]
+    v104 = NewObject -, v103 layout=L3 fields=[0]
+    v105 = FinishObject v104
+    v106 = Builtin builtin=GlobalThis
+    v107 = PropGet v106 key="sink" [isFreeName]
+    v108 = NewObject -, v107 layout=L5 fields=[0]
+    v109 = FinishObject v108
+    v110 = Builtin builtin=GlobalThis
+    v111 = PropGet v110 key="sink" [isFreeName]
+    v112 = NewObject -, v111 layout=L9 fields=[0]
+    v113 = FinishObject v112
+    v114 = Builtin builtin=GlobalThis
+    v115 = PropGet v114 key="sink" [isFreeName]
+    v116 = NewObject -, v115 layout=L26 fields=[0]
+    v117 = FinishObject v116
+    v118 = Builtin builtin=GlobalThis
+    v119 = PropGet v118 key="sink" [isFreeName]
+    v120 = NewObject -, v119 layout=L25 fields=[0]
+    v121 = FinishObject v120
+    v122 = Builtin builtin=GlobalThis
+    v123 = PropGet v122 key="sink" [isFreeName]
+    v124 = NewObject -, v123 layout=L16 fields=[0]
+    v125 = FinishObject v124
+    v126 = Builtin builtin=GlobalThis
+    v127 = PropGet v126 key="sink" [isFreeName]
+    v128 = NewObject -, v127 layout=L27 fields=[0]
+    v129 = FinishObject v128
+    v130 = Builtin builtin=GlobalThis
+    v131 = PropGet v130 key="sink" [isFreeName]
+    v132 = NewObject -, v131 layout=L30 fields=[0]
+    v133 = FinishObject v132
+    v134 = Builtin builtin=GlobalThis
+    v135 = PropGet v134 key="sink" [isFreeName]
+    v136 = NewObject -, v135 layout=L2 fields=[0]
+    v137 = FinishObject v136
+    v138 = Builtin builtin=GlobalThis
+    v139 = PropGet v138 key="sink" [isFreeName]
+    v140 = NewObject -, v139 layout=L23 fields=[0]
+    v141 = FinishObject v140
+    v142 = Builtin builtin=GlobalThis
+    v143 = PropGet v142 key="sink" [isFreeName]
+    v144 = NewObject -, v143 layout=L12 fields=[0]
+    v145 = FinishObject v144
+    v146 = NewArray v17, v21, v25, v29, v33, v37, v41, v45, v49, v53, v57, v61, v65, v69, v73, v77, v81, v85, v89, v93, v97, v101, v105, v109, v113, v117, v121, v125, v129, v133, v137, v141, v145 contents=anything
+    v147 = Convert v146 declared={type=undefined|null|Array flags=[OmitsNull, OmitsUndefined]}
+    PutModuleVariable v147 variable=g3
+    v149 = Builtin builtin=GlobalThis
+    v150 = PropGet v149 key="sink" [isFreeName]
+    v151 = Integer integer=1
+    v152 = Construct v8, -, v151 calleeName="Money"
+    v153 = PropGet v152 key="cents"
+    v154 = NewClosure function=f6
+    v155 = NewClosure function=f7
+    v156 = Call v150, -, v153, v154, v155 calleeName="sink"
+    v157 = Undefined
+    Return v157
+}
+function f1 name="priced" module=m0 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|L1 flags=[OmitsNull, OmitsUndefined]}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L1, v1: anything):
+    PropSet v0, v1 key="fee"
+    Return v0
+}
+function f2 name="lay" module=m0 flags=[IsChecked, HasExplicitName] length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything):
+    PropSet v0, v1 key="fee"
+    v3 = Undefined
+    Return v3
+}
+function f3 name="Money" module=m0 kind=BaseConstructor flags=[HasNewTarget, IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=number}] results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L0 {
+  b0(v0: anything, v1: number):
+    v2 = GetConstructPrototype v0 layout=L0
+    v3 = NewObject v2 layout=L0
+    v4 = Convert v3 declared={type=L0}
+    PropDefine v4, v1 key="cents"
+    v6 = Undefined
+    Return v4
+}
+function f4 name="add" module=m0 kind=Method flags=[HasThis, IsChecked, HasExplicitName] length=1 thisType={type=L0} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: L0, v1: anything):
+    v2 = GetModuleVariable variable=g4
+    v3 = CheckInitialized v2 name="Money"
+    v4 = PropGet v0 key="cents"
+    v5 = PropGet v1 key="cents"
+    v6 = Add v4, v5
+    v7 = Construct v3, -, v6 calleeName="Money"
+    Return v7
+}
+function f5 name="Order" module=m0 kind=BaseConstructor flags=[HasNewTarget, IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=number}] results=[{type=object flags=[IsFromCompiler]}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] constructedClass=L1 {
+  b0(v0: anything, v1: number):
+    v2 = GetConstructPrototype v0 layout=L1
+    v3 = NewObject v2 layout=L1
+    v4 = Convert v3 declared={type=L1}
+    PropDefine v4, v1 key="id"
+    v6 = Undefined
+    Return v4
+}
+function f6 module=m0 kind=Arrow flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g0
+    v1 = GetModuleVariable variable=g2
+    v2 = CheckInitialized v1 name="Order"
+    v3 = Integer integer=1
+    v4 = Construct v2, -, v3 calleeName="Order"
+    v5 = Builtin builtin=GlobalThis
+    v6 = PropGet v5 key="Decimal" [isFreeName]
+    v7 = String string="1"
+    v8 = Construct v6, -, v7 calleeName="Decimal"
+    v9 = Call v0, -, v4, v8 calleeName="priced"
+    v10 = Convert v9 declared={type=undefined|null|L1 flags=[IsExpected]}
+    v11 = PropGet v10 key="id"
+    Return v11
+}
+function f7 module=m0 kind=Arrow flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g1
+    v1 = GetModuleVariable variable=g3
+    v2 = CheckInitialized v1 name="things"
+    v3 = Builtin builtin=GlobalThis
+    v4 = PropGet v3 key="sink" [isFreeName]
+    v5 = PropGet v4 key="index"
+    v6 = Integer
+    v7 = BitOr v5, v6
+    v8 = ElemGet v2, v7
+    v9 = GetModuleVariable variable=g3
+    v10 = CheckInitialized v9 name="things"
+    v11 = Builtin builtin=GlobalThis
+    v12 = PropGet v11 key="sink" [isFreeName]
+    v13 = PropGet v12 key="index"
+    v14 = Integer
+    v15 = BitOr v13, v14
+    v16 = ElemGet v10, v15
+    v17 = Call v0, -, v8, v16 calleeName="lay"
+    ReturnCall v17
+}

@@ -1110,6 +1110,13 @@ static void printLinkedCalls(IRPrinter& printer, const LinkTables& tables)
         printer.print(call.callee);
         printer.out().println();
     }
+    for (const LinkedCallOnDecimals& call : tables.decimals.calls) {
+        printer.out().print("call "_s);
+        printer.print(call.function);
+        printer.out().print(" "_s);
+        printer.print(call.site);
+        printer.out().println(call.mayMeetOtherObjects ? " may meet decimals"_s : " meets decimals alone"_s);
+    }
 }
 
 static void printLinkedCallsThatFindBuiltins(IRPrinter& printer, const LinkTables& tables)
@@ -1248,6 +1255,18 @@ static void printLinkedFields(IRPrinter& printer, const LinkTables& tables)
             printer.out().print(" appended"_s);
             printLinkedCell(printer, *tables.findCellOfField({ LayoutID(layout), numberOfFields + place }), tables.isAppendedFieldLaidLate({ LayoutID(layout), numberOfFields + place }), tables.isStoredByFollowerOfMaker({ LayoutID(layout), numberOfFields + place }));
         }
+    }
+    for (FieldReference field : tables.decimals.fields) {
+        printer.out().print("field "_s);
+        printFieldInFactsText(printer, field.layout, field.field);
+        printer.out().println(" holds decimals"_s);
+    }
+    for (uint64_t place : tables.decimals.appendedFields) {
+        printer.out().print("field "_s);
+        printer.print(LayoutID(static_cast<uint32_t>(place >> 32)));
+        printer.out().print(" "_s);
+        printer.print(PropertyKeyID::fromBits(static_cast<uint32_t>(place)));
+        printer.out().println(" appended holds decimals"_s);
     }
 }
 

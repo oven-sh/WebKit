@@ -1164,7 +1164,7 @@ private:
     friend class MoveLoopFinder;
     friend class MoveLoopEmitter;
     void tryEmitMoveLoop(BlockID head);
-    bool mayComputeWithDecimals(BlockID) const;
+    bool mayComputeWithDecimals() const;
     // The place among the values where it ends, or notFound.
     size_t beginDecimalRun(BlockID, std::span<const ValueID> values, size_t first);
     bool isMadeAheadOfDecimalRun(ValueID);
@@ -1176,7 +1176,7 @@ private:
     void letGoOfDecimalForRestOfBlock(ValueID operand);
     // The reader may be made later than it stands, when the object has the next value.
     void letGoOfDecimalsReadBy(ValueID reader);
-    void letGoOfDecimalsReadAtEndOf(const Block&, size_t numberOfValuesLeftToTerminator);
+    void finishWithDecimalsAheadOfTerminator(BlockID, size_t numberOfValuesLeftToTerminator);
     void forgetDecimalsLetGo();
     const ReusedDecimals* m_reusedDecimals { nullptr };
 

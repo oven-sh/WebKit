@@ -1,0 +1,50 @@
+# What takes a Decimal is taken for another, but only the guess of a class of the program is given up for that.
+# const one = new Decimal("1"); sink((seen: Set<unknown>, turns: number) => { let last; for (let i = 0; i < turns; i++) last = seen.add(one); return last; });
+# JSC-OPTIONS: --useDecimal=1
+# RUN(WALK): walk f1
+# WALK: IsPristine v0 builtinClass=Set
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = (f) => { const D = text => new Decimal(text), show = f => { try { print(String(f())); } catch (error) { print(error.name); } }; show(() => f(new Set(), 2).size); show(() => f(D("2"), 2)); show(() => f(null, 1)); };
+# CHECK: 1
+# CHECK-NEXT: 3
+# CHECK-NEXT: TypeError
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+variable g0 name="one" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=3
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="Decimal" [isFreeName]
+    v2 = String string="1"
+    v3 = Construct v1, -, v2 calleeName="Decimal"
+    PutModuleVariable v3 variable=g0
+    v5 = Builtin builtin=GlobalThis
+    v6 = PropGet v5 key="sink" [isFreeName]
+    v7 = NewClosure function=f1
+    v8 = Call v6, -, v7 calleeName="sink"
+    v9 = Undefined
+    Return v9
+}
+function f1 module=m0 kind=Arrow flags=[IsChecked] length=2 thisType={type=anything} parameters=[{type=undefined|null|Set flags=[OmitsNull, OmitsUndefined]}, {type=number}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Set, v1: number):
+    v2 = Undefined
+    v3 = Integer
+    v4 = Convert v3 declared={type=number}
+    Jump -> next b1(v2, v4)
+  b1(v5, v6: number):
+    LoopHint
+    v8 = Less v6, v1
+    Branch v8 -> taken b2(), notTaken b3()
+  b2():
+    v9 = PropGet v0 key="add"
+    v10 = GetModuleVariable variable=g0
+    v11 = CheckInitialized v10 name="one"
+    v12 = Call v9, v0, v11 calleeKey="add" calleeName="seen.add"
+    v13 = Convert v12 declared={type=undefined|null|Set flags=[OmitsNull, OmitsUndefined]} illTypedCause=FromLooseType
+    v14 = Increment v6
+    v15 = Convert v14 declared={type=number}
+    Jump -> next b1(v13, v15)
+  b3():
+    Return v5
+}

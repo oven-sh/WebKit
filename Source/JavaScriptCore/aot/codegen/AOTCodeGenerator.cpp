@@ -4168,8 +4168,11 @@ void CodeGenerator::generateBlock(BlockID id, const Block& block)
     }
     if (endOfRun != notFound) [[unlikely]]
         endElementMovesOrDecimalRun(moves);
-    if (m_reusedDecimals) [[unlikely]]
-        letGoOfDecimalsReadAtEndOf(block, owned ? numberOwned : 0);
+    if (m_expectsDecimals) [[unlikely]] {
+        finishWithDecimalsAheadOfTerminator(id, owned ? numberOwned : 0);
+        if (m_hasFailed)
+            return;
+    }
     if (m_interleaving && block.terminator.kind == TerminatorKind::Branch) [[unlikely]]
         beginInterleavedOperation(block.terminator.conditionOperand(), code().at(block.terminator.conditionOperand()));
     generateTerminator(id, block, testWaitsForBranch);

@@ -1,0 +1,59 @@
+# Nothing of the program has the names, so no guess sends them there. One run makes a Decimal, and two are in the copy that is expected to run.
+# function sum(list, total) { for (let i = 0; i < list.length; i++) total = total.multiply(list[i]).add(step); return total; } const step = sink.step; sink(sum, new Decimal("0.5"));
+# JSC-OPTIONS: --useDecimal=1
+# RUN(WALK): walk f1
+# WALK: frequency=Rare isLoopHead=true
+# WALK: mayMeetDecimals
+# RUN(COUNT): compile DecimalRuns
+# COUNT: statistic DecimalRuns 3
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = (sum) => { const D = text => new Decimal(text), show = f => { try { print(String(f())); } catch (error) { print(error.name); } }; show(() => sum([D("2"), D("3")], D("1"))); show(() => sum({ length: 1, 0: D("2") }, D("1"))); }; sink.step = new Decimal("0.5");
+# CHECK: 8
+# CHECK-NEXT: 2.5
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+variable g0 name="step" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=2
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]}
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="sink" [isFreeName]
+    v4 = PropGet v3 key="step"
+    PutModuleVariable v4 variable=g0
+    v6 = Builtin builtin=GlobalThis
+    v7 = PropGet v6 key="sink" [isFreeName]
+    v8 = Builtin builtin=GlobalThis
+    v9 = PropGet v8 key="Decimal" [isFreeName]
+    v10 = String string="0.5"
+    v11 = Construct v9, -, v10 calleeName="Decimal"
+    v12 = Call v7, -, v1, v11 calleeName="sink"
+    v13 = Undefined
+    Return v13
+}
+function f1 name="sum" module=m0 flags=[HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|string|Array flags=[IsExpected]}, {type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|string|Array, v1: anything):
+    v2 = Integer
+    v3 = Convert v2 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v1, v3)
+  b1(v4, v5):
+    LoopHint
+    v7 = PropGet v0 key="length"
+    v8 = Less v5, v7
+    Branch v8 -> taken b2(), notTaken b3()
+  b2():
+    v9 = PropGet v4 key="multiply"
+    v10 = ElemGet v0, v5
+    v11 = Call v9, v4, v10 calleeKey="multiply" calleeName="total.multiply"
+    v12 = PropGet v11 key="add"
+    v13 = GetModuleVariable variable=g0
+    v14 = CheckInitialized v13 name="step"
+    v15 = Call v12, v11, v14 calleeKey="add" calleeName="add"
+    v16 = Convert v15 declared={type=anything flags=[IsExpected]}
+    v17 = Increment v5
+    v18 = Convert v17 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v16, v18)
+  b3():
+    Return v4
+}

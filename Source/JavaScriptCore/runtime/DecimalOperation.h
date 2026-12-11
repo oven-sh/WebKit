@@ -60,6 +60,12 @@ static constexpr std::array<ASCIILiteral, numberOfDecimalOperations> namesOfDeci
 // Of a function of Decimal.prototype.
 std::optional<DecimalOperation> decimalOperationOf(TaggedNativeFunction);
 
+constexpr bool givesDecimal(DecimalOperation operation) { return operation <= DecimalOperation::Scale10; }
+constexpr bool takesOtherDecimal(DecimalOperation operation)
+{
+    return operation <= DecimalOperation::Remainder || (operation >= DecimalOperation::Equals && operation <= DecimalOperation::GreaterThanOrEqual) || operation == DecimalOperation::Compare;
+}
+
 // See Decimal128::withoutTrailingZeros().
 constexpr bool takesTrailingZeros(DecimalOperation operation)
 {
