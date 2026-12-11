@@ -70,10 +70,12 @@ private:
     bool isHeldByCurrentThread(VM&);
     bool tryAcquire(Holder);
     bool tryAcquireEvenIfReserved(VM&, Holder) WTF_REQUIRES_LOCK(m_queueLock);
-    void acquire(JSGlobalObject*, Holder);
+    void acquire(JSGlobalObject*, Holder, MonotonicTime since = { });
     bool release(Holder);
     bool releaseToWaiters(Holder) WTF_REQUIRES_LOCK(m_queueLock);
-    void wakeWaiters() WTF_REQUIRES_LOCK(m_queueLock);
+    bool wakeWaiters(Holder toRelease = nobody);
+    void addSleeper(ThreadWaiter&, Holder, MonotonicTime since) WTF_REQUIRES_LOCK(m_queueLock);
+    bool didSleep(ThreadWaiter&, Holder, bool givesUp, MonotonicTime& since);
     size_t indexOfQueue(VM&) WTF_REQUIRES_LOCK(m_queueLock);
     void enqueue(VM&, const AsyncRequest&);
     void awaitTurn(VM&, JSPromise*);
@@ -90,6 +92,8 @@ private:
     MonotonicTime m_endOfHandOver WTF_GUARDED_BY_LOCK(m_queueLock);
     // The one that has waited longest is first.
     Vector<Sleeper> m_sleepers WTF_GUARDED_BY_LOCK(m_queueLock);
+    // Until this one runs, no other sleeper is woken, and they do not count for m_mayHaveWaiters.
+    std::optional<Sleeper> m_wakingSleeper WTF_GUARDED_BY_LOCK(m_queueLock);
     Vector<AsyncQueue> m_asyncQueues WTF_GUARDED_BY_LOCK(m_queueLock);
 };
 
@@ -114,8 +118,14 @@ private:
     {
     }
 
+    struct Waiter {
+        Ref<ThreadWaiter> waiter;
+        JSThreadLock* lock { nullptr }; // Only for wait() inside of hold(). The sleeper's stack keeps it alive.
+        JSThreadLock::Holder holder { JSThreadLock::nobody };
+    };
+
     Lock m_lock;
-    ThreadWaiterQueue m_waiters WTF_GUARDED_BY_LOCK(m_lock);
+    Deque<Waiter> m_waiters WTF_GUARDED_BY_LOCK(m_lock);
 };
 
 // The key of a value in each JSThread::locals(). It has the main thread's value itself.
