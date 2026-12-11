@@ -67,7 +67,8 @@ group's `EngineLock`s, which follow the same rules. None is held while JavaScrip
 A lock is two bits of a byte: in a cell, the indexing byte. The *held* bit is set by a compare-and-swap. The *shared* bit says
 that readers may be using their slots, and stays set while the cell is unlocked, so a comparison of headers has to mask it.
 `cellLock()`, `ConcurrentJSLock`, `SharedStateLock` and the `EngineLock`s are the same mechanism. A waiter spins, then sleeps in
-a queue, and is handed the lock if it has been first for a few milliseconds.
+a queue, and is handed the lock if it has been first for a few milliseconds. Only C++ hands it over, so a waiter that nobody has woken
+sets the shared bit, which sends machine code there.
 
 The program decides which objects are locked together, so there can be no order of locks. Instead the waiters look for a cycle
 and break it. One that wants to read a cell, or wants a lock of the engine, *borrows*: it goes ahead, and the holder stays where
