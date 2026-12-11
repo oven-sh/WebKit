@@ -544,6 +544,8 @@ bool RTT::emitJSToWasmICEntrypoint(CCallHelpers& jit, const RegisterAtOffsetList
         // Together with the stack overflow check, this tells that the stack is that of the instance's thread.
         jit.loadPtr(MacroAssembler::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfVM()), stackLimitGPR);
         slowPath.append(jit.branchPtr(CCallHelpers::Above, GPRInfo::callFrameRegister, MacroAssembler::Address(stackLimitGPR, VM::offsetOfStackPointerAtVMEntry())));
+        jit.loadPtr(MacroAssembler::Address(stackLimitGPR, VM::offsetOfSynchronizationState() + OBJECT_OFFSETOF(ThreadSynchronizationState, lockHolder)), stackLimitGPR);
+        slowPath.append(jit.branchPtr(CCallHelpers::NotEqual, stackLimitGPR, MacroAssembler::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfOwnerThread())));
     }
     if (usesThreads || totalFrameSize >= trampolineReservedStackSize()) {
         JIT_COMMENT(jit, "stack overflow check");

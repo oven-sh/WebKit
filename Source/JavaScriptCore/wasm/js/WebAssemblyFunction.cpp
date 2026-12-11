@@ -58,6 +58,14 @@ namespace JSC {
 
 const ClassInfo WebAssemblyFunction::s_info = { "WebAssemblyFunction"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(WebAssemblyFunction) };
 
+NEVER_INLINE JSValue Wasm::callFunctionWithThreads(VM& vm, ProtoCallFrame& protoCallFrame)
+{
+    auto* function = uncheckedDowncast<WebAssemblyFunction>(protoCallFrame.callee());
+    if (belongsToAnotherThread(vm, function->instance())) [[unlikely]]
+        return JSValue::decode(enterVM<vmEntryToNative>(function->nativeFunction().taggedPtr(), &vm, &protoCallFrame));
+    return JSValue::decode(vmEntryToWasm(function->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
+}
+
 static JSC_DECLARE_HOST_FUNCTION(callWebAssemblyFunction);
 
 JSC_DEFINE_HOST_FUNCTION(callWebAssemblyFunction, (JSGlobalObject* globalObject, CallFrame* callFrame))

@@ -192,6 +192,8 @@ public:
     void reconcileWeakReferencesAtGCEnd(VM&, CollectionScope);
 
     static constexpr ptrdiff_t offsetOfJSModule() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_jsModule); }
+    uint64_t ownerThread() const { return m_ownerThread; }
+    static constexpr ptrdiff_t offsetOfOwnerThread() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_ownerThread); }
     static constexpr ptrdiff_t offsetOfVM() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_vm); }
     static constexpr ptrdiff_t offsetOfImageCodePointers() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_imageCodePointers); }
     static constexpr ptrdiff_t offsetOfModuleRecord() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_moduleRecord); }
@@ -535,6 +537,9 @@ private:
     // Used by builtin trampolines to quickly fetch callee bits to store in the call frame.
     // The actual callees are owned by builtins. Populated by WebAssemblyModuleRecord::initializeImports().
     CalleeBits m_builtinCalleeBits[WASM_BUILTIN_COUNT];
+    // Only set with threads.
+    size_t m_maxStackUsage;
+    uint64_t m_ownerThread;
     Wasm::ExceptionType m_exception { Wasm::ExceptionType::Termination };
 #if ENABLE(WEBASSEMBLY_DEBUGGER)
     uint32_t m_debugId { Wasm::VirtualAddress::INVALID_ID };
