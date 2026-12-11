@@ -22,7 +22,8 @@ right by default, and so that the places which do have to know can be found by a
   `asyncHold(fn)` keeps it until what `fn` returns has settled. A waiter that has been losing for a millisecond gets the next turn.
   `hold()` throws while an `asyncHold()` of the same thread has the lock.
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
-  the slots of compiled objects), the store is a compare-and-swap.
+  the slots of compiled objects), the store is a compare-and-swap. A filled slot in the cell of a compiled object needs no lock at all.
+  Compiled code finds such a slot in a table of its thread (`VMState::atomicFields`), and loads it or stores an int32 in a stub.
 - **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
   see, and not private fields or internal slots. A proxy gets a restricted handler instead. It refuses functions and typed arrays,
   which are used without their method table, and classes whose casts compare the `ClassInfo`, as those of most host objects do. A restricted
@@ -254,7 +255,9 @@ prototype. A shared field that the program is seen to delete is accessed by name
 A shared layout has no mark of birth and no deferred closures, and a closure that threads may share is not slim.
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
-thread's hashed table, validate a read after the load, and store under the lock. `Thread.restrict` moves every public field to the extra
+thread's hashed table, validate a read after the load, and store under the lock. They also create fields, add properties and grow storage there,
+as long as the allocator has room. A read first asks the answers of its site (`GetSharedAtSite`). `Object.assign()` copies in bulk only into an object
+that has just been made and given to nothing else. `Thread.restrict` moves every public field to the extra
 properties and restricts those. Its structure then overrides `getPrototype` and does not count as having the prototype of its layout.
 A restricted array keeps its type, so a program that mentions `Thread.restrict` reads the length of a shared array in the general way.
 
@@ -262,7 +265,9 @@ A restricted array keeps its type, so a program that mentions `Thread.restrict` 
 
 An operation that the sharing analysis does not call shared has the code that it has without threads, and takes no lock. A shared one
 stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
-`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push or pop under it. Another finds keys in a `Map` or a `Set` under it.
+`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push, pop or grow a full vector under it. In loops the reads are in line.
+They compare the index with the length before the second look at the header, which then vouches for both.
+Others find keys in a `Map` or a `Set`, insert into it and step through it under the lock.
 Everything else is left to an operation or
 to the native function, which lock. The unit is compiled again closed, in generic forms, if a shared operation loads storage itself, or calls a stub or an operation for which
 `needsUnsharedOperand()` is true. The entry of a built-in function has no caller to ask, so it is the safe one if any array or collection is shared.
