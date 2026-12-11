@@ -2562,7 +2562,7 @@ void AccessEmitter::generateElemGet(const ValueContext& value)
 
     ElementAccessEmitter& elements = emitter<ElementAccessEmitter>();
     const PlacedSlot* extraPropertiesWord = elements.extraPropertiesWordOfReadByPosition(value);
-    if (std::optional<TypedArrayType> view = viewOfExpectedElements(value->expectedElements()); view && !extraPropertiesWord && readsElementsRepeatedly(value, value->objectOperand())) {
+    if (std::optional<TypedArrayType> view = viewOfExpectedElements(value->expectedElements()); view && !extraPropertiesWord && m_code.at(value.block()).frequency != BlockFrequency::Rare) {
         define(value, elementOfExpectedViewOrElse(value, stub, object, *key, *view));
         return;
     }
@@ -2779,7 +2779,7 @@ void AccessEmitter::generateElemSet(const ValueContext& value)
             callStub(value, putByValAtKnownIndex(static_cast<unsigned>(constantIndex->asInt64()), mode), { object.value(), stored.value() });
         else if (constantIndex)
             callStub(value, putByValAtConstantIndex(mode), { object.value(), constantIndex, stored.value() });
-        else if (std::optional<TypedArrayType> view = viewOfExpectedElements(value->expectedElements()); view && typeOf(value->valueOperand()).primitives & (isFloat(*view) ? Primitive::Number : Primitive::Integer) && readsElementsRepeatedly(value, value->objectOperand()))
+        else if (std::optional<TypedArrayType> view = viewOfExpectedElements(value->expectedElements()); view && typeOf(value->valueOperand()).primitives & (isFloat(*view) ? Primitive::Number : Primitive::Integer) && m_code.at(value.block()).frequency != BlockFrequency::Rare)
             overwriteElementOfExpectedViewOrElse(value, stub, object, *key, stored, *view);
         else if (bool keyIsIndex = key->isInteger || value->keyIsIntegral() || typeOf(value->propertyOperand()).isNumber(); keyIsIndex && !expected && m_generator.usesLoopForms(value.block()) && typeOf(value->objectOperand()).hasObjects())
             overwriteElementOrElse(value, stub, object, *key, stored);
