@@ -1118,7 +1118,15 @@ void generateStringReplaceRegExpMayNotMatch(StubAssembler& jit)
     loadRegExpToMatchWithAndFlags(jit, registers, regExpObject, slowCases);
     slowCases.append(jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(stickyFlag)));
     Jump isNotGlobal = jit.branchTest32(CCallHelpers::Zero, flags, TrustedImm32(globalFlag));
-    slowCases.append(branchIfReadOnlyLastIndex(jit, regExpObject));
+    if (jit.options().usesThreads) {
+        // If this thread has the zero already, only the word in the object is left to reset.
+        Jump isWritable = jit.branchTest8(CCallHelpers::Zero, Address(regExpObject, RegExpObject::offsetOfRegExpAndFlags()), TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag));
+        slowCases.append(findRecentLastIndex(jit, regExpObject, scratch));
+        loadRecentLastIndex(jit, scratch, scratch);
+        slowCases.append(jit.branch64(CCallHelpers::NotEqual, scratch, TrustedImm64(JSValue::encode(jsNumber(0)))));
+        isWritable.link(&jit);
+    } else
+        slowCases.append(branchIfReadOnlyLastIndex(jit, regExpObject));
     isNotGlobal.link(&jit);
     Jump hasNoCode = branchIfNotCompiled(jit, regExp);
     loadMatchingCode(jit, registers, slowCases, slowCases);
