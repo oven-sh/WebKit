@@ -1702,7 +1702,7 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncToReversed(VM& vm, JSGlobalO
 }
 
 template<typename ViewClass>
-static NEVER_INLINE auto sortWithoutHoldingUpCollection(ViewClass* view)
+NEVER_INLINE auto sortWithoutHoldingUpCollection(ViewClass* view)
 {
     typename ViewClass::SortResult result;
     BlockingScope::run(WhileBlocked::Collect, [&] {
@@ -1711,8 +1711,9 @@ static NEVER_INLINE auto sortWithoutHoldingUpCollection(ViewClass* view)
     return result;
 }
 
+// Not static: it is large, and the linker cannot fold copies that take the addresses of different lambdas.
 template<typename ViewClass>
-static inline EncodedJSValue genericTypedArrayViewProtoFuncSortImpl(VM& vm, JSGlobalObject* globalObject, ViewClass* thisObject, JSValue comparatorValue)
+inline EncodedJSValue genericTypedArrayViewProtoFuncSortImpl(VM& vm, JSGlobalObject* globalObject, ViewClass* thisObject, JSValue comparatorValue)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 

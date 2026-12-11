@@ -927,7 +927,7 @@ Presence hasOwnProperty(JSObject* object, UniquedStringImpl* name)
     if (PropertyName(name).isPrivateName())
         return Presence::Unknown;
     if (Object* typed = compiledObjectOrNull(object))
-        return compiledObjectHasProperty(*typed, name);
+        return typed->isRestricted() ? Presence::Unknown : compiledObjectHasProperty(*typed, name);
     if (object->classInfo() == ClassPrototype::info())
         return classPrototypeHasProperty(object, name);
     if (isJSFunctionType(object->type()) || object->type() == SlimClosureType)

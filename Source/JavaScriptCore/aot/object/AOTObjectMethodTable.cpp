@@ -67,7 +67,7 @@ bool Object::startOverWithOtherThreadsStopped(VM& vm, const FieldData& field, co
     return result ? *result : operation();
 }
 
-bool Object::extraPropertiesAreRestricted() const
+NEVER_INLINE bool Object::extraPropertiesAreRestricted() const
 {
     subscriptionFence();
     JSObject* extra = extraPropertiesIfCreated(*this);

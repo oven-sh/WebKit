@@ -4020,7 +4020,7 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendElementsInCompile
             return;
         }
         if (SharedCellLocker threadLocker { known ? AOT::cellToLock(element) : nullptr }; known && element.isCell() && element.asCell()->type() == CompiledObjectType && AOT::PropertyWalk::haveSameFieldsInKeyOrder(known, asObject(element.asCell()))) [[likely]] {
-            if constexpr (growsBuffer) {
+            if constexpr (growsBuffer && !locksElements) {
                 if (std::bit_cast<uint8_t*>(currentStackPointer()) < m_stackLimit) [[unlikely]] {
                     if (!hasStackSpaceAtWatchedLevel(element, currentStackPointer()))
                         return;
@@ -4028,7 +4028,10 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendElementsInCompile
             }
             // The previous element's reservation has space for the comma.
             *cursor.next++ = ',';
-            if (!writeListedFields<HasGap::No>(cursor, *asObject(element.asCell()), fields, reservation)) [[unlikely]]
+            if constexpr (locksElements) {
+                if (!writeListedFieldsOfMember(cursor, *asObject(element.asCell()), fields, reservation)) [[unlikely]]
+                    return;
+            } else if (!writeListedFields<HasGap::No>(cursor, *asObject(element.asCell()), fields, reservation)) [[unlikely]]
                 return;
             continue;
         }

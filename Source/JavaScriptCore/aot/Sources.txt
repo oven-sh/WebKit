@@ -90,7 +90,6 @@ aot/codegen/AOTRepresentationEmitter.cpp
 aot/codegen/AOTRuntimeCallEmitter.cpp
 aot/codegen/AOTSavedFrameEmitter.cpp
 aot/codegen/AOTShapeTestEmitter.cpp
-aot/codegen/AOTSharedElementEmitter.cpp
 aot/codegen/AOTSlotAccessEmitter.cpp
 aot/codegen/AOTSlotEmitter.cpp
 aot/codegen/AOTStackCheckEmitter.cpp
@@ -146,11 +145,6 @@ aot/facts/AOTLinkUnions.cpp
 aot/facts/AOTLocalesPassedAtCalls.cpp
 aot/facts/AOTScan.cpp
 aot/facts/AOTScanStrings.cpp
-aot/facts/AOTSharing.cpp
-aot/facts/AOTSharingBuiltins.cpp
-aot/facts/AOTSharingFlow.cpp
-aot/facts/AOTSharingLibrary.cpp
-aot/facts/AOTSharingOperations.cpp
 aot/image/AOTBodyFactsForTables.cpp
 aot/image/AOTCallSiteTable.cpp
 aot/image/AOTClassRecords.cpp
@@ -424,8 +418,6 @@ aot/stubs/AOTStubBodyConvention.cpp
 aot/stubs/AOTStubCalls.cpp
 aot/stubs/AOTStubCatalog.cpp
 aot/stubs/AOTStubEntrypoints.cpp
-aot/stubs/AOTStubsSharedArrays.cpp
-aot/stubs/AOTStubsSharedProperties.cpp
 aot/support/AOTCurrentWork.cpp
 aot/support/AOTDiagnostics.cpp
 aot/support/AOTPhaseTimes.cpp
@@ -527,8 +519,6 @@ aot/walk/AOTWalkResolvedCalls.cpp
 aot/walk/AOTWalkResultsInParts.cpp
 aot/walk/AOTWalkScalarReplacement.cpp
 aot/walk/AOTWalkScalarizedResults.cpp
-aot/walk/AOTWalkSharing.cpp
-aot/walk/AOTWalkSharingChecks.cpp
 aot/walk/AOTWalkSlicesInSight.cpp
 aot/walk/AOTWalkSortKeys.cpp
 aot/walk/AOTWalkStableBindings.cpp

@@ -170,12 +170,18 @@ static std::optional<Effect> effectOfMethod(JSObject* receiver, UniquedStringImp
 {
     StringView name(uid);
     auto changesIf = [](bool changes) { return changes ? Effect::ChangesStorage : Effect::Reads; };
-    if (isIterator(receiver))
-        return isAnyOf(name, { "next"_s, "return"_s, "throw"_s }) ? std::optional(Effect::ChangesStorage) : std::nullopt;
+    if (isIterator(receiver)) {
+        bool isGenerator = receiver->type() == JSGeneratorType || receiver->type() == JSAsyncGeneratorType;
+        return name == "next"_s || (isGenerator && isAnyOf(name, { "return"_s, "throw"_s })) ? std::optional(Effect::ChangesStorage) : std::nullopt;
+    }
     JSGlobalObject* realm = receiver->realmMayBeNull();
     auto inheritsItFrom = [&](const void* prototype) {
         JSValue actual = receiver->getPrototypeDirect();
-        return actual.isCell() && actual.asCell() == prototype && !isValidOffset(receiver->structure()->getConcurrently(uid));
+        if (!actual.isCell() || actual.asCell() != prototype || isValidOffset(receiver->structure()->getConcurrently(uid)))
+            return false;
+        // What the program assigns there is enumerable.
+        PropertySlot slot(actual, PropertySlot::InternalMethodType::VMInquiry, &realm->vm());
+        return asObject(actual)->methodTable()->getOwnPropertySlot(asObject(actual), realm, uid, slot) && slot.isValue() && slot.attributes() & PropertyAttribute::DontEnum && !isAnyOf(name, { "length"_s, "constructor"_s });
     };
     if (!realm)
         return std::nullopt;

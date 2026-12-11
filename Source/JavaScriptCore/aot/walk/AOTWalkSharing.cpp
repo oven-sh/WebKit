@@ -97,6 +97,7 @@ struct SharingLedger {
     uint32_t numberOfVisits { 0 };
     HashSet<std::pair<SharingSite, uint64_t>> sharedLists;
     unsigned numberOfTestsOfFirstStores { 0 };
+    std::optional<LocationMasks> guardsOfPublishedClasses;
 
     HashMap<SharingSite, SharingRestraint> restraints;
     unsigned numberOfEarlierWalks { 0 };
@@ -181,7 +182,11 @@ static Reference holderOfSharedAccess(Walker& walker, const BodyValue& value)
     return accessesOfOneSharedObject.contains(value.opcode()) ? walker.referenceOf(value.objectOperand()) : Reference();
 }
 
-enum class UseOfInterference : bool { Operation, Loops };
+enum class UseOfInterference : uint8_t {
+    Operation,
+    Loops,
+    Prototypes, // As for loops, but other threads have those of an unpublished holder too.
+};
 
 // What other threads may write under the operation if it is shared, by what is known of its operands here.
 static LocationMasks interferenceAtSharedAccess(Walker& walker, const BodyValue& value, UseOfInterference use = UseOfInterference::Operation)
@@ -190,7 +195,7 @@ static LocationMasks interferenceAtSharedAccess(Walker& walker, const BodyValue&
     Opcode opcode = value.opcode();
     LocationMasks result;
     Reference holder = holderOfSharedAccess(walker, value);
-    if (isUnpublishedForSharedAccess(walker, holder))
+    if (use != UseOfInterference::Prototypes && isUnpublishedForSharedAccess(walker, holder))
         return result;
 
     if (accessesOfSharedModuleVariables.contains(opcode)) {
@@ -248,7 +253,7 @@ static LocationMasks interferenceAtSharedAccess(Walker& walker, const BodyValue&
     bool isCompiledObject = typeOfHolder && walker.types().at(typeOfHolder).hasOnlyLayouts();
     result.add(heapsOfSharedShapes);
     auto hasSlot = [&](LayoutID layout) { return !!walker.plan().slots().findField(program, layout, key); };
-    if (use == UseOfInterference::Loops && isCompiledObject && std::ranges::all_of(membersOf(walker.types(), walker.types().at(typeOfHolder)), hasSlot))
+    if (use != UseOfInterference::Operation && isCompiledObject && std::ranges::all_of(membersOf(walker.types(), walker.types().at(typeOfHolder)), hasSlot))
         return result.without(heapsOfSharedShapes);
     result.add(program, MemoryLocation::at(AbstractHeap::NamedProperties, key.index()));
     if (isCompiledObject)
@@ -381,6 +386,8 @@ public:
     static uint16_t unfilledPrimitiveReadBy(Walker&, const Draft&, TypeID proven);
 
 private:
+    static bool mayReceiveObject(Walker&, const Draft&, const Effects&);
+    static void forgetGuardsOfPublishedClasses(Walker&);
     void forgetUnfilledBinding();
     void finish();
     void forget(const LocationMasks&);
@@ -486,7 +493,7 @@ bool SharedAccessScope::walk(const BodyValue& value)
             forget(interference);
             forgetUnfilledBinding();
         }
-        if (value.opcode() == Opcode::PropGet && interferenceAtSharedAccess(walker, value, UseOfInterference::Loops).contains(AbstractHeap::NamedProperties)) {
+        if (interferenceAtSharedAccess(walker, value, UseOfInterference::Prototypes).contains(AbstractHeap::NamedProperties)) {
             m_mayReadMember = true;
             if (!standsInOwnArm)
                 forget(LocationMasks(AbstractHeapSet { AbstractHeap::MemberGuards }));
@@ -566,7 +573,7 @@ void SharedAccessScope::forget(const LocationMasks& locations)
     auto mayBeWritten = [&](Reference holder) {
         return cell ? cellOfSharedAccess(m_walker, holder) == cell : !isUnpublishedForSharedAccess(m_walker, holder);
     };
-    auto mayEndGuard = [&](LayoutID, PropertyKeyID key) { return !m_mayReadMember || !key || key == m_value->key(); };
+    auto mayEndGuard = [&](LayoutID, PropertyKeyID key) { return !m_mayReadMember || !key || !accessesOfSharedNames.contains(m_value->opcode()) || key == m_value->key(); };
     WalkState& state = m_walker.state();
     uint32_t restartMark = state.restartMark();
     state.invalidate(effects, mayBeWritten, mayEndGuard);
@@ -623,6 +630,9 @@ void SharedAccessScope::willBuild(Draft& draft, const Effects& effects)
 
     if (effects.reads.contains(AbstractHeap::TypedArrayElements) && !effects.mayRunOtherCode())
         keepAwaitedReadOfViewInLoop(walker, m_value->id(), draft.operands());
+    // A read by name off a shared holder keeps its own guard in the loop. For any other operation the loop has to count as ending it.
+    if (m_mayReadMember && (m_value->opcode() != Opcode::PropGet || !heaps))
+        touch(effects, { AbstractHeap::MemberGuards });
     if (draft.opcode == Opcode::AreMembersUnchanged || draft.opcode == Opcode::GetAssignedMember) {
         draft.isShared = m_mayReadMember;
         return;
@@ -701,8 +711,59 @@ void SharedAccessScope::noteSharedHolder(const Draft& draft, const Effects& effe
         note(m_walker, { .kind = Entry::Kind::SharedInput, .opcode = draft.opcode, .locations = locations, .cells = { cellOfSharedAccess(m_walker, draft.operand(0)).id() } });
 }
 
+// Whether the draft, which is the last record, can bring this thread an object that another has made.
+bool SharedAccessScope::mayReceiveObject(Walker& walker, const Draft& draft, const Effects& effects)
+{
+    if (draft.opcode == Opcode::CallDirect)
+        return callAccessesSharedState(walker, draft.function());
+    auto isCallback = [&](Reference operand) { return operand && walker.typeOf(operand) && walker.types().at(walker.typeOf(operand)).hasOnlyClosures(); };
+    EffectRule rule = effectRuleOf(draft.opcode);
+    if ((rule == EffectRule::Call || (rule == EffectRule::Builtin && std::ranges::any_of(draft.operands(), isCallback))) && callAccessesSharedState(walker, walker.currentFunction()))
+        return true;
+
+    SharedAccessScope* scope = current(walker);
+    bool accessesLateBinding = scope && scope->m_isShared && accessesOfSharedVariables.contains(draft.opcode);
+    if (!draft.isShared && !accessesLateBinding)
+        return false;
+    Reference result = Reference::value(ValueID(walker.code().numberOfValues() - 1));
+    if (walker.typeOf(result) && mayBeObjectForSharedAccess(walker, result))
+        return true;
+    bool storesOnlyItsOperand = scope && scope->m_value && accessesOfOneSharedPlace.contains(scope->m_value->opcode());
+    return !storesOnlyItsOperand && effects.writes.containsAny(heapsOfSharedObjects);
+}
+
+// A guard speaks for all objects of its class, and another thread can end it for one that it has not published yet.
+void SharedAccessScope::forgetGuardsOfPublishedClasses(Walker& walker)
+{
+    const Program& program = walker.program();
+    const SharingFacts& sharing = walker.facts().sharing();
+    auto isPublished = [&](LayoutID layout) {
+        FunctionID constructor = program.at(layout).constructor;
+        return sharing.ofLayout(layout) != Sharing::Confined || !constructor || sharing.ofClosures(constructor) != Sharing::Confined;
+    };
+    std::optional<LocationMasks>& guards = walker.m_sharing.ledger->guardsOfPublishedClasses;
+    if (!guards) {
+        guards.emplace();
+        for (size_t index : walker.plan().layoutsWithClassRecord()) {
+            if (LayoutID layout(static_cast<uint32_t>(index)); isPublished(layout))
+                guards->add(program, MemoryLocation::memberGuards(layout));
+            if (guards->containsEntire(AbstractHeap::MemberGuards))
+                break;
+        }
+    }
+    Effects interference = Effects::none();
+    interference.writes = *guards;
+    walker.recordTrialEffects(interference);
+    auto mayBeWritten = [](Reference) { return false; };
+    auto mayEndGuard = [&](LayoutID layout, PropertyKeyID) { return isPublished(layout); };
+    walker.state().invalidate(interference, mayBeWritten, mayEndGuard);
+}
+
 void SharedAccessScope::didBuild(Walker& walker, const Draft& draft, const Effects& effects)
 {
+    if (mayReceiveObject(walker, draft, effects))
+        forgetGuardsOfPublishedClasses(walker);
+
     SharedAccessScope* scope = current(walker);
     Entry entry { .kind = Entry::Kind::Fault, .opcode = draft.opcode };
     if (draft.isShared) {
