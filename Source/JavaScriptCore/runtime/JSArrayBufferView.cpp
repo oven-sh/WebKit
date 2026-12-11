@@ -341,6 +341,10 @@ ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
         butterfly(), vm, this, structure,
         structure->outOfLineCapacity(), false, 0, 0));
 
+    // Before other threads can find the buffer: one that has no view yet is detached without stopping anybody.
+    if (threadsEnabled()) [[unlikely]]
+        heap->addReference(this, buffer.get(), bytesAlreadyReported);
+
     {
         Locker locker { cellLock() };
         butterfly()->indexingHeader()->setArrayBuffer(buffer.get());
@@ -349,9 +353,10 @@ ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
         m_mode = WastefulTypedArray; // There is no possibility that FastTypedArray or OversizeTypedArray becomes resizable ones since resizable ones do not start with FastTypedArray or OversizeTypedArray.
     }
     vm.writeBarrier(this);
-    if (!threadsEnabled())
+    if (!threadsEnabled()) [[likely]] {
         didMoveStorage();
-    heap->addReference(this, buffer.get(), bytesAlreadyReported);
+        heap->addReference(this, buffer.get(), bytesAlreadyReported);
+    }
 
     return existingBufferInButterfly();
 }
