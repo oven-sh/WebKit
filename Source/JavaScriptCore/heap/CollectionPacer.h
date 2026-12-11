@@ -31,6 +31,7 @@ public:
 
     // Heap asks for a full collection one of its own edens ahead. Collecting sooner should not make those more frequent.
     bool postponesFullCollection(size_t bytesAllocated) const { return m_hasRoomBeforeFull && shouldCollect(bytesAllocated); }
+    bool fullCollectionIsWorthwhile() const;
 
     struct Cycle {
         CollectionScope scope;
@@ -96,6 +97,7 @@ private:
     double m_garbagePromotedSinceFull { 0 };
     size_t m_heapSizeForNextFull { 0 };
     Seconds m_lengthOfFull;
+    Seconds m_runningSinceFull;
     bool m_promotedCellsDie { false };
     bool m_hasRoomBeforeFull { false };
 

@@ -19,6 +19,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(CollectionPacer);
 static constexpr double shareOfTimeForEden = 0.02;
 // Marking what lives long is work done early, but it is lost if a full collection or the end of the program would have come first.
 static constexpr double shareOfTimeForLongLivedCells = 0.05;
+static constexpr double shareOfTimeForEarlyFull = 0.01;
 static constexpr double survivalRateNotWorthCollecting = 0.75;
 
 CollectionPacer::CollectionPacer(size_t minEdenSize)
@@ -126,9 +127,18 @@ double CollectionPacer::nextEdenSize(const Cycle& cycle, SurvivingBytes survivor
     return std::max({ gradual, std::min(needed, doubled), m_garbagePromotedSinceFull });
 }
 
+bool CollectionPacer::fullCollectionIsWorthwhile() const
+{
+    if (m_heapSize <= m_heapSizeAfterFull + m_heapSizeAfterFull / 8)
+        return false;
+    Seconds cost = m_lengthOfFull + timeToMark(m_promotedCellsDie ? 0 : m_cellBytes - m_cellBytesAfterFull);
+    return cost < m_runningSinceFull * shareOfTimeForEarlyFull;
+}
+
 void CollectionPacer::willCollect(size_t bytesAllocated)
 {
     m_running = takeElapsedTime();
+    m_runningSinceFull += m_running;
     m_bytesAllocated = bytesAllocated;
 }
 
@@ -154,6 +164,7 @@ void CollectionPacer::didCollect(const Cycle& cycle)
         m_garbagePromotedSinceFull = 0;
         m_heapSizeForNextFull = 0;
         m_lengthOfFull = collecting;
+        m_runningSinceFull = 0_s;
     } else
         edenSize = nextEdenSize(cycle, survivors, collecting);
     m_edenSize = std::min<double>(std::max<double>(edenSize, m_minEdenSize), cycle.maxHeapSize - cycle.heapSize);
@@ -162,7 +173,7 @@ void CollectionPacer::didCollect(const Cycle& cycle)
 
     if (cycle.fullCollectionIsDue && !m_heapSizeForNextFull)
         m_heapSizeForNextFull = cycle.maxHeapSize;
-    m_hasRoomBeforeFull = m_heapSize + m_edenSize + m_maxExpectedSurvivors < m_heapSizeForNextFull;
+    m_hasRoomBeforeFull = m_heapSize + m_edenSize + m_maxExpectedSurvivors < m_heapSizeForNextFull && !fullCollectionIsWorthwhile();
 }
 
 } // namespace JSC

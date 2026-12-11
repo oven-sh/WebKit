@@ -3071,6 +3071,7 @@ void Heap::updateAllocationLimits()
             .maxHeapSize = m_maxHeapSize,
             .fullCollectionIsDue = m_shouldDoFullCollection,
         });
+        m_shouldDoFullCollection |= pacer->fullCollectionIsWorthwhile();
     }
 
     m_sizeAfterLastCollect = currentHeapSize;
