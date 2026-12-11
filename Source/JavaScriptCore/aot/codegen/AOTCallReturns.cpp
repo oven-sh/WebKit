@@ -146,6 +146,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES const ArgumentLocations& CallEmitter::ownLocation
 
 void CallEmitter::emitTailCall(const OperationContext& context, const CallTarget& target, const PlacedArguments& placed, const ArgumentLocations* locationsOfCalledUnit)
 {
+    if (context.isShared() && target.kind == TargetKind::Stub) [[unlikely]]
+        SharedElementEmitter(generator()).checkCall(context, target.calledStub);
     RELEASE_ASSERT(placed.onStack.size() <= placed.stackWordsToReserve);
     const ArgumentLocations& own = ownLocations();
     if (!returnsNothing(own)) {
@@ -277,9 +279,8 @@ void CallEmitter::callFromArgumentListFrame(const CallTarget& target, const Plac
 
 void CallEmitter::tailCallByConvention(const OperationContext& context, const ConventionCall& call)
 {
-    if (context.isShared()) [[unlikely]]
-        SharedElementEmitter(generator()).checkCall(context, call.stub);
-    emitTailCall(context, CallTarget::stub(call.stub.withForm(static_cast<uint8_t>(CallPosition::Tail)), std::nullopt), placeConventionArguments(call));
+    StubKey stub = call.stub.family() == StubFamily::CallWithArray ? callWithArray(CallPosition::Tail, context.isShared()) : call.stub.withForm(static_cast<uint8_t>(CallPosition::Tail));
+    emitTailCall(context, CallTarget::stub(stub, std::nullopt), placeConventionArguments(call));
 }
 
 static Origin originAtTailCall(const OperationContext& context)

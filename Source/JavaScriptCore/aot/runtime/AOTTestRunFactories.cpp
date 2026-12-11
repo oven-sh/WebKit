@@ -1270,6 +1270,11 @@ void Modules::forgetMockThatWaits(ModuleID module)
 bool Modules::runPendingMockSlow(ModuleID module)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    // A load that begins while a factory runs is taken for the factory's own, so other threads wait.
+    bool wasPending = m_modulesWithPendingMock.get(module.index());
+    ModuleClaim claim { *m_instance.vm, &m_modulesWithRunningFactory };
+    if (threadsEnabled() && (scope.exception() || (wasPending && !m_modulesWithPendingMock.get(module.index())))) [[unlikely]]
+        return false;
     MockDoor door(this, module, "runMock"_s);
     if (isMockLingering(module)) {
         removeLingeringMock(module);
@@ -2836,6 +2841,10 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (threadsEnabled() && m_mockOperations) [[unlikely]] {
+        ModuleClaim::waitFor(*m_instance.vm, &m_modulesWithRunningFactory);
+        RETURN_IF_EXCEPTION(scope, false);
+    }
     if (!m_linksOfLoadsThatMayFail.isEmpty()) [[unlikely]]
         meetLinksOfLoadsThatMayFail(root);
     bool isRequireBlocked = false;

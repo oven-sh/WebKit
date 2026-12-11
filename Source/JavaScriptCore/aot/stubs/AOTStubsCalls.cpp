@@ -26,6 +26,7 @@
 #include "AOTStubsOperations.h"
 #include "BaselineJITRegisters.h"
 #include "CallFrame.h"
+#include "CellLockAssembler.h"
 #include "CellState.h"
 #include "CompleteSubspace.h"
 #include "FunctionExecutable.h"
@@ -1355,6 +1356,9 @@ void generateCallEngineCallee(StubAssembler& jit)
     needsTrampoline.append(jit.branchIfNotType(word, FunctionExecutableType));
     jit.loadPtr(Address(word, ExecutableBase::offsetOfJITCodeWithArityCheckFor(CodeSpecializationKind::CodeForCall)), frame);
     needsTrampoline.append(jit.branchTestPtr(CCallHelpers::Zero, frame));
+    // Another thread stores the CodeBlock, and then the entry point.
+    if (jit.options().usesThreads)
+        CellLockAssembler::acquireFence(jit);
     jit.loadPtr(Address(word, FunctionExecutable::offsetOfCodeBlockForCall()), word);
     jit.storePtr(word, outgoingFrameSlot(CallFrameSlot::codeBlock));
     Label hasTarget = jit.label();

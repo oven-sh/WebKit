@@ -31,7 +31,6 @@ public:
     {
         if ((m_bits & (ThreadLocks::heldBit | elementsMayMoveBit)) || shape() == NoIndexingShape || shape() > ContiguousShape)
             return nullptr;
-        WTF::loadLoadFence();
         const Butterfly* butterfly = const_cast<JSObject*>(m_object)->butterflyWithoutLock();
         return isCurrent() ? butterfly : nullptr;
     }
@@ -49,7 +48,7 @@ private:
 
     ALWAYS_INLINE uint32_t load() const
     {
-        return WTF::atomicLoad<MemoryOrder::Relaxed>(std::bit_cast<uint32_t*>(&ThreadLocks::wordOf(m_object))) & ~ignoredBits;
+        return WTF::atomicLoad<MemoryOrder::Acquire>(std::bit_cast<uint32_t*>(&ThreadLocks::wordOf(m_object))) & ~ignoredBits;
     }
 
     const JSObject* m_object;

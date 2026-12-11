@@ -205,6 +205,20 @@ end where JavaScript could run: at a callback, an accessor, or the conversion of
 `for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
 Threads that share an array iterator get each index once.
 
+## Objects in compiled code
+
+Compiled code reads and overwrites a filled slot in the cell with no lock, shared or not. The object's lock guards the rest: empty slots, the
+order word, the extension and the extra properties. A field is created value first. An extension is replaced by a larger copy, so stores into it lock.
+
+What would break a test that code has just made is done with the other threads stopped, if the layout may be shared: emptying a slot (a delete,
+a redefinition, a value that the slot cannot hold), freezing or sealing an object that shared code stores to, and changing the prototype of a
+prototype. A shared field that the program is seen to delete is accessed by name instead, and its deletion stops nobody (`AOTSharedFields.h`).
+A shared layout has no mark of birth and no deferred closures, and a closure that threads may share is not slim.
+
+The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
+thread's hashed table, validate a read after the load, and store under the lock. `Thread.restrict` moves every public field to the extra
+properties and restricts those. The prototype of such an object can still be asked for.
+
 ## Arrays and collections in compiled code
 
 An operation that the sharing analysis does not call shared has the code that it has without threads, and takes no lock. A shared one
@@ -250,12 +264,14 @@ Compiled code reads single words of these tables without the lock. No stub fills
 - Classes stay lazy until the first thread starts. Then those that have been evaluated get all their members, and a later one gets
   them before it is entered in the tables.
 - Static fields stay in variables. They move to properties with the other threads stopped, so each store tests its variable.
+- A global is read at its place without a lock, and stored there under the lock of the global object.
 
 Property caches belong to one thread, and test nothing above the receiver (`aot/runtime/AOTChainReliance.h`).
 
 - A new value in a prototype is seen at once, because caches load it from its place.
 - Any other change of a prototype is posted to the threads that have looked at it. They drop what depends on it at their next poll,
-  and in `VM::didSynchronizeWithOtherThreads()`, which follows locks, atomics, joins and waits. Until then they see it as it was.
+  and in `VM::didSynchronizeWithOtherThreads()`, which follows locks, atomics, joins and waits, and precedes a shared access by name.
+  Until then they see it as it was.
 - If another thread has looked at a prototype, deleting its property or turning it into or from an accessor stops the other threads.
   So it does on the global object.
 
@@ -290,6 +306,21 @@ since the last collection, so no other thread may store a cell there, except in 
 allocated in the heap of another thread, not even there: an allocation can run finalizers.
 
 The debugger and the sampling profiler see one thread. Heap snapshots and the control flow profiler see all. There is no type profiler.
+
+## The heap of compiled code
+
+All heaps of a group take their blocks from one cage, so a narrow reference means the same on every thread. Allocators, the
+remembered set and the `StoredCellLog` are per thread. Nothing that threads share may hold a `LocalAllocator`.
+
+When the cage is full, each thread that needs a block gets a share of one reserve and its own `RangeError`. The collection
+before that frees the empty blocks of every heap, since their threads may be blocked.
+
+Compiled code stops for other threads in loops, where it enters a function, and (for a collection only) in allocations. It does
+not at the poll behind an operation or at a late frame setup, of which the optimizer knows nothing. A function that may be part of a
+recursion therefore tests the stack at its entry (`emitSafepointAtEntry()`).
+
+On ARM64, C++ and the interpreter fence when they have made a cell. Compiled code fences in front of a shared operation that may
+store one, and where it calls or returns to other code, so cells that stay with their thread cost nothing.
 
 ## The instance of compiled code
 

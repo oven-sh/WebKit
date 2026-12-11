@@ -26,11 +26,14 @@ ChainReliance::ChainReliance(VM& vm)
     , m_visitors(vm.isThreadVM() ? vm.rootVM().aotState().chainReliance->m_visitors.copyRef() : adoptRef(*new Visitors))
 {
     vm.aotState().caches->add(CacheKind::WeakByKey, "ChainReliance"_s, *this);
+    SharedStateLocker locker { m_visitors->lock };
+    m_visitors->all.add(this);
 }
 
 ChainReliance::~ChainReliance()
 {
     SharedStateLocker locker { m_visitors->lock };
+    m_visitors->all.remove(this);
     m_visitors->byObject.removeIf([&](auto& entry) {
         entry.value.removeFirst(this);
         return entry.value.isEmpty();
@@ -96,18 +99,37 @@ void ChainReliance::post(JSObject* changed, UniquedStringImpl* nameOrNull)
     m_namesOfDeadObjects.clear();
     if (auto added = m_posted.add(changed, nameOrNull); added.iterator->value != nameOrNull)
         added.iterator->value = nullptr;
+    didPost();
+}
+
+void ChainReliance::didPost()
+{
     if (!m_vm.aotState().hasPostedChainChanges.exchange(true))
         m_vm.traps().fireTrap(VMTraps::NeedSafepoint);
 }
 
+void ChainReliance::willAddElementsToPrototype()
+{
+    if (m_hasHeardOfElements || !m_vm.group()->hasThreads())
+        return;
+    m_hasHeardOfElements = true;
+    SharedStateLocker locker { m_visitors->lock };
+    if (m_visitors->somePrototypeHasGotElements.exchange(true))
+        return;
+    for (ChainReliance* each : m_visitors->all) {
+        if (each != this)
+            each->didPost();
+    }
+}
+
 void ChainReliance::postToOthers(JSObject* changed, UniquedStringImpl* nameOrNull)
 {
-    bool didPost = false;
+    bool othersRely = false;
     forEachOther(changed, [&](ChainReliance& other) {
         other.post(changed, nameOrNull);
-        didPost = true;
+        othersRely = true;
     });
-    if (didPost && m_vm.group()->currentThreadHasStoppedOthers()) {
+    if (othersRely && m_vm.group()->currentThreadHasStoppedOthers()) {
         m_vm.group()->actAsEachVM([&](VM& each) {
             if (ChainReliance* reliance = each.aotState().chainReliance.get(); reliance && reliance != this)
                 reliance->takePostedChanges();
@@ -126,6 +148,8 @@ void ChainReliance::takePostedChanges()
     }
     for (auto& [changed, nameOrNull] : posted)
         didChangeChainObjectOnOtherThread(m_vm, changed, nameOrNull.get());
+    if (!m_hasHeardOfElements && somePrototypeHasGotElements())
+        RuntimeHooks::willAddElementsToPrototype(m_vm);
 }
 
 size_t ChainReliance::removeDeadEntries(VM& vm, CollectionScope scope)

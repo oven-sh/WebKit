@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTChainReliance.h"
 #include "AOTClassPrototype.h"
 #include "AOTHeapCacheRegistry.h"
 #include "AOTLimits.h"
@@ -828,8 +829,7 @@ static bool reportsEveryChangeOfKeys(JSObject* prototype)
 
 void KeyOrderTable::publishEnumerator(const Object& object, JSPropertyNameEnumerator* enumerator)
 {
-    // willAddElementsToPrototype() does not reach the other threads.
-    if (threadsEnabled() && object.getPrototypeDirect() != JSValue(m_state.instance.globalObject->objectPrototype()))
+    if (threadsEnabled() && m_state.instance.vm->aotState().chainReliance->somePrototypeHasGotElements() && object.getPrototypeDirect() != JSValue(m_state.instance.globalObject->objectPrototype()))
         return;
     bool listsNothing = enumerator == m_state.instance.vm->emptyPropertyNameEnumerator();
     if (!listsNothing && enumerator->cachedStructureIDForNames() != object.structureID())
@@ -860,6 +860,8 @@ void KeyOrderTable::dropChainDependent(VM&, uint32_t, UniquedStringImpl*)
 
 void RuntimeHooks::willAddElementsToPrototype(VM& vm)
 {
+    if (ChainReliance* reliance = vm.aotState().chainReliance.get()) [[unlikely]]
+        reliance->willAddElementsToPrototype();
     for (Instance* instance : vm.aotState().instances) {
         if (State* state = instance->state; state && state->objects)
             state->objects->keyOrders.forgetPublishedEnumerators();
