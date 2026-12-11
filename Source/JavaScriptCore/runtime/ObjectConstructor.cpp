@@ -579,7 +579,10 @@ JSValue objectEntries(VM& vm, JSGlobalObject* globalObject, JSValue targetValue)
             auto append = [&](JSString* key) ALWAYS_INLINE_LAMBDA {
                 JSArray* entry = constructArrayPair(globalObject, key, values.at(index));
                 RETURN_IF_EXCEPTION(scope, void());
-                entries->putDirectIndex(globalObject, index++, entry);
+                if (hasContiguous(entries->indexingType())) [[likely]]
+                    entries->butterflyWithoutLock()->contiguous().at(entries, index++).set(vm, entries, entry);
+                else
+                    entries->putDirectIndex(globalObject, index++, entry);
             };
 
             for (unsigned propertyIndex : indices) {

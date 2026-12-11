@@ -151,8 +151,6 @@ static constexpr size_t maxCellSizeAllocatedInline = 128;
 
 bool CellAllocationEmitter::allocatesInline(const OperationContext& context, const MentionedAllocation& allocation) const
 {
-    if (m_plan.layout(allocation.placed.layout).isSlim && context.block() && m_generator.isInRecursion(context.block()))
-        return true;
     return allocation.placed.size <= maxCellSizeAllocatedInline && allocatesInline(context);
 }
 

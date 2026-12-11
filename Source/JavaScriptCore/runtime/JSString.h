@@ -212,7 +212,7 @@ private:
     {
         unsigned length = value->length();
         ASSERT(length > 0);
-        size_t cost = value->cost();
+        size_t cost = value->costForHolder();
         JSString* newString = new (NotNull, allocateCell<JSString>(vm)) JSString(vm, WTF::move(value));
         newString->finishCreation(vm, length, cost);
         return newString;
@@ -222,7 +222,7 @@ private:
     {
         unsigned length = value->length();
         ASSERT(length > 0);
-        size_t cost = value->cost();
+        size_t cost = value->costForHolder();
         JSString* newString = new (NotNull, allocateCell<JSString>(vm, deferralContext)) JSString(vm, WTF::move(value));
         newString->finishCreation(vm, deferralContext, length, cost);
         return newString;

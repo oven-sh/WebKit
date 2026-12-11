@@ -120,10 +120,6 @@ JSValue readSlot(SlotRepresentation representation, const void* slot, const Inst
         uint32_t word = as(uint32_t());
         return word <= undefinedCell32 ? JSValue::decode(word) : decode(word);
     }
-    case SlotRepresentation::RotatedCell32: {
-        uint32_t word = unrotateCell32(as(uint32_t()));
-        return word <= undefinedCell32 ? JSValue::decode(word) : decode(word);
-    }
     case SlotRepresentation::OptionalBoolean:
         return JSValue::decode(as(uint8_t()));
     case SlotRepresentation::OptionalInt64:
@@ -210,7 +206,6 @@ static bool tryWriteInteger(SlotRepresentation representation, void* slot, int64
     case SlotRepresentation::Cell:
     case SlotRepresentation::Cell32:
     case SlotRepresentation::OptionalCell32:
-    case SlotRepresentation::RotatedCell32:
     case SlotRepresentation::Boolean:
     case SlotRepresentation::OptionalBoolean:
     case SlotRepresentation::DeferredClosure:
@@ -272,13 +267,6 @@ bool tryWriteSlot(const Instance& instance, SlotRepresentation representation, v
         [[fallthrough]];
     case SlotRepresentation::Cell32:
         return cell32();
-    case SlotRepresentation::RotatedCell32: {
-        bool isMarker = !value || value.isUndefinedOrNull();
-        if (!isMarker && !value.isCell())
-            return false;
-        uint32_t word = isMarker ? static_cast<uint32_t>(JSValue::encode(value)) : MarkedBlockCage::encode(instance.cellCageBase, value.asCell());
-        return canRotateCell32(word) && storeInSlot(slot, rotateCell32(word));
-    }
     case SlotRepresentation::DeferredClosure:
         if (value && value.isUndefinedOrNull())
             return storeInSlot(slot, static_cast<uint32_t>(JSValue::encode(value)));
@@ -315,7 +303,6 @@ bool tryWriteInt32(SlotRepresentation representation, void* slot, int32_t number
     case SlotRepresentation::Boolean:
     case SlotRepresentation::Cell32:
     case SlotRepresentation::OptionalCell32:
-    case SlotRepresentation::RotatedCell32:
     case SlotRepresentation::OptionalBoolean:
     case SlotRepresentation::DeferredClosure:
         return false;
@@ -347,7 +334,6 @@ bool tryWriteDouble(SlotRepresentation representation, void* slot, double number
     case SlotRepresentation::Boolean:
     case SlotRepresentation::Cell32:
     case SlotRepresentation::OptionalCell32:
-    case SlotRepresentation::RotatedCell32:
     case SlotRepresentation::OptionalBoolean:
     case SlotRepresentation::DeferredClosure:
         return false;
@@ -379,7 +365,6 @@ bool tryWriteBoolean(SlotRepresentation representation, void* slot, bool value)
     case SlotRepresentation::OptionalInt32:
     case SlotRepresentation::Cell32:
     case SlotRepresentation::OptionalCell32:
-    case SlotRepresentation::RotatedCell32:
     case SlotRepresentation::DeferredClosure:
         return false;
     }
@@ -397,8 +382,6 @@ JSCell* cellInSlot(SlotRepresentation representation, const void* slot, uintptr_
         return value.isCell() ? value.asCell() : nullptr;
     }
     uint32_t word = *static_cast<const uint32_t*>(slot);
-    if (representation == SlotRepresentation::RotatedCell32)
-        word = unrotateCell32(word);
     return word < minCell32 ? nullptr : MarkedBlockCage::decode(cageBase, word);
 }
 

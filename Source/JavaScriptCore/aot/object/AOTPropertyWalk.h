@@ -32,6 +32,7 @@ namespace AOT {
 
 class Object;
 struct CachedPropertyList;
+struct State;
 
 bool definePropertiesInOrder(VM&, Object& target, std::span<UniquedStringImpl*> names, std::span<const EncodedJSValue> values);
 bool storePropertiesInOrder(VM&, Object& target, std::span<UniquedStringImpl*> names, std::span<const EncodedJSValue> values);
@@ -79,6 +80,15 @@ JS_EXPORT_PRIVATE bool hasOwnEnumerableProperty(JSGlobalObject*, JSObject* compi
 JSCellButterfly* tryGetCachedOwnKeys(VM&, JSObject*, Filter);
 bool keepsSymbolsInExtraProperties(JSObject*, JSObject*& extraProperties);
 Presence hasOwnProperty(JSObject*, UniquedStringImpl*);
+
+// With threads. Finds data properties, and takes no lock but that of a dictionary. The value is empty if it cannot tell.
+struct SharedLookup {
+    JSValue value;
+    Presence presence { Presence::Unknown };
+};
+enum class Prototypes : bool { Skip, Search };
+SharedLookup lookUpInSharedObject(State& ofCurrentThread, JSObject*, UniquedStringImpl*, Prototypes);
+
 const CachedPropertyList* tryGetOwnPropertyList(VM&, JSObject* compiledObject, JSObject*& extraProperties);
 // What the caller notes on the structure while it keeps the locker is taken back when the chain changes.
 Presence hasPropertyOnChain(Structure*, UniquedStringImpl*, std::optional<SharedStateLocker>&);

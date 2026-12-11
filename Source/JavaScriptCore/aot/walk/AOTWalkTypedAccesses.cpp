@@ -3891,7 +3891,7 @@ void Walker::checkFactsRememberedOfCell(Reference object, Origin origin, OptionS
     std::optional<uint32_t> orderWord = m_state.orderWordOf(object);
     TypeID type = typeOf(object);
     LayoutID layout = orderWord && type ? singleLayoutOf(m_types, m_types.at(type)) : LayoutID();
-    if (!layout || plan().layout(layout).isSlim || *orderWord & ~orderAndCountMask || isOrderStoredOutOfLine(*orderWord))
+    if (!layout || *orderWord & ~orderAndCountMask || isOrderStoredOutOfLine(*orderWord))
         return;
     const KeyOrders& orders = plan().keyOrders();
     uint32_t count = countOf(*orderWord);
@@ -6753,9 +6753,15 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
         test.setObjectOperand(object);
         test.setLayout(receivers->members[0]);
         test.setFields(std::span<const FieldIndex> { });
-        if (!pass(WTF::move(test)))
+        Reference built = walker.isUnreachable() ? Reference() : walker.build(WTF::move(test));
+        if (!built)
             return;
-        walker.state().noteOrderWord(object, unorderedOrderWord);
+        // A shared test answers no, and each shared store asks for itself.
+        if (!built.isValue() || !walker.code().at(built.id()).isShared()) {
+            continueIfCheckPasses(built);
+            walker.state().noteOrderWord(object, unorderedOrderWord);
+        } else
+            walker.state().recordCellFacts(object, CellFact::NoExtraProperties);
     }
     for (PropertyKeyID key : keysAskedAmongExtras) {
         if (asksForNoExtraProperties || asksForWholeWord)

@@ -87,7 +87,6 @@ private:
     std::optional<RowOfCountsOfDoor> rowOfCountsOfDoor(const ValueContext&);
     Condition isPresentCell(Boxed, const Type&);
     void defineTestOfCompiledObject(const ValueContext&, NOESCAPE const Invocable<Condition()> auto& test);
-    LayoutSetID layoutsOfTestedObject(const ValueContext&);
     Condition orderWordHasNoBits(const ValueContext&, uint32_t bits);
     CellPointer untestedCell(const OperationContext&, ValueID);
     CellPointer cellOrElse(const OperationContext&, ValueID, BlockEdge isNotCell);

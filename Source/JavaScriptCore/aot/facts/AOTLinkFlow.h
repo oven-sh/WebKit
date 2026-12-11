@@ -1541,7 +1541,6 @@ public:
         else if (type.objects == LinkType::Objects::Family || type.objects == LinkType::Objects::Lost) [[unlikely]]
             noteKeysBecomeTextsAmongMany(type);
     }
-    bool keysBecomeTexts(LayoutID layout) const { return m_keysOfLayoutAreTold.at(layout.index()); }
     void noteKeysBecomeTextsAmongSet(const LinkType&);
     void noteKeysBecomeTextsAmongMany(const LinkType&);
     void noteKeysOfLostLayoutsBecomeTexts();

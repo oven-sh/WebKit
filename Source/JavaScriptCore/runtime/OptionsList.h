@@ -527,6 +527,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, useGlobalGC, false, Normal, nullptr) \
     v(Bool, useJSThreads, false, Normal, "Expose Thread, Lock, Condition and ThreadLocal. Turns off the JIT tiers for JavaScript."_s) \
     v(Unsigned, minBytesToMarkInBatches, 128 * MB, Normal, "a compiled program with threads marks in batches if a collection expects to visit this much"_s) \
+    v(Bool, useCollectionPacer, false, Normal, "In a compiled program, size eden by what it costs to collect, and run cheap full collections early"_s) \
     v(Unsigned, maxEdenSizePerJSThread, 32 * MB, Normal, "most bytes that each allocating thread adds to what is allocated between two collections"_s) \
     v(Unsigned, maxJSThreads, 4096, Normal, "most native threads that carry the Threads of one VMGroup"_s) \
     v(Unsigned, jsThreadCarriers, 0, Normal, "Threads that wait share a VM once there are this many. 0 is one for each core."_s) \

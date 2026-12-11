@@ -1011,7 +1011,6 @@ BuiltImage buildImage(ImageInputs&& inputs, BuildContext& context)
             stubOptions.maxNameInFieldTable = numbers.identifiers().countWithFieldTableColumn() - 1;
             StubPolicy stubPolicy;
             stubPolicy.shapesFitHalfword = inputs.plan.shapes().numberOfShapes() <= 1u << 16;
-    stubPolicy.hasSlimObjects = inputs.plan.slots().hasSlimLayouts();
             const StubCatalog stubCatalogOfImage(stubOptions, WTF::move(stubPolicy));
             steps.didFinish("create stub catalog"_s);
             std::optional<CalledSharedCode> calledSharedCode = collectCalledSharedCode(functions, context);

@@ -594,7 +594,7 @@ private:
     {
         const Typed::PlannedLayout& layout = m_encoder.plan.layout(object.layout);
         uint32_t size = allocation.size;
-        if (layout.isSlim || size != layout.size || size < offsetOfFirstField || size % sizeof(uint64_t))
+        if (size != layout.size || size < offsetOfFirstField || size % sizeof(uint64_t))
             return std::nullopt;
 
         Vector<uint64_t, 16> body(FillWith { }, (size - offsetOfFirstField) / sizeof(uint64_t), 0);

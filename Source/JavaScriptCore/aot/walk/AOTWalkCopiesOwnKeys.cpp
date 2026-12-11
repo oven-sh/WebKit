@@ -5,6 +5,7 @@
 
 #include "config.h"
 #include "AOTWalk.h"
+#include "AOTWalkSharing.h"
 
 #if ENABLE(AOT)
 
@@ -504,7 +505,19 @@ static bool continueIfKeysMatch(Walker& walker, Reference test, BlockID whereTes
     return !walker.isUnreachable() && !walker.hasFailed();
 }
 
-bool continueIfOwnKeys(Walker& walker, Reference& object, const OwnKeyOrder& order, bool layoutIsProven, Origin origin, const WaysOutOfOwnKeyTests& waysOut)
+// Such an object has no slot left to fill, and one is emptied only while the other threads are stopped.
+static bool keysOfSharedObjectStayUntilPoll(Walker& walker, const OwnKeyOrder& order)
+{
+    const Program& program = walker.program();
+    const SlotPlan& slots = walker.plan().slots();
+    if (!isX86() || order.listsAccessors || order.created.size() != program.at(order.layout).fields.size() + slots.layout(order.layout).appendedKeys.size())
+        return false;
+    return std::ranges::none_of(order.created, [&](FieldIndex field) {
+        return sharedAccessGoesByName(walker, singleElementSpan(order.layout), slots.keyOf(program, { order.layout, field }), false);
+    });
+}
+
+bool continueIfOwnKeys(Walker& walker, Reference& object, const OwnKeyOrder& order, bool layoutIsProven, Origin origin, const WaysOutOfOwnKeyTests& waysOut, OwnValuesAreRead read)
 {
     origin.isTailCall = false;
     if (!layoutIsProven) {
@@ -528,6 +541,8 @@ bool continueIfOwnKeys(Walker& walker, Reference& object, const OwnKeyOrder& ord
     hasOrder.setObjectOperand(object);
     hasOrder.setLayout(order.layout);
     hasOrder.setFields(order.created.span());
+    if (read == OwnValuesAreRead::AtOnce && walker.accessesSharedState() && keysOfSharedObjectStayUntilPoll(walker, order))
+        hasOrder.setHasNoFlags(true);
     if (!continueIfKeysMatch(walker, walker.build(WTF::move(hasOrder)), waysOut.whereOrderDiffers))
         return false;
 
@@ -543,9 +558,9 @@ bool continueIfOwnKeys(Walker& walker, Reference& object, const OwnKeyOrder& ord
     return !walker.isUnreachable();
 }
 
-bool continueIfOwnKeys(Walker& walker, Reference& object, const OwnKeyOrder& order, bool layoutIsProven, Origin origin, BlockID whereTestFails)
+bool continueIfOwnKeys(Walker& walker, Reference& object, const OwnKeyOrder& order, bool layoutIsProven, Origin origin, BlockID whereTestFails, OwnValuesAreRead read)
 {
-    return continueIfOwnKeys(walker, object, order, layoutIsProven, origin, WaysOutOfOwnKeyTests { whereTestFails, whereTestFails, whereTestFails });
+    return continueIfOwnKeys(walker, object, order, layoutIsProven, origin, WaysOutOfOwnKeyTests { whereTestFails, whereTestFails, whereTestFails }, read);
 }
 
 Reference valueOfCopiedKey(Walker& walker, const BodyValue& copy, Reference object, LayoutID layout, FieldIndex field, Origin origin)

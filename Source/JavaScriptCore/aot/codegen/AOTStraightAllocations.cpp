@@ -133,15 +133,10 @@ static void storeWhatEmptySlotsHoldInStraightAllocation(StraightEmitter& emitter
     std::optional<uint64_t> bitsInRegister;
     for (FieldIndex field = 0; field < planned.slots.size(); ++field) {
         const PlacedSlot& slot = planned.slots[field];
-        bool holdsWordOfAllocator = planned.isSlim && slot.hasStorage() && slot.offset < offsetOfFirstField;
-        if ((isZeroWhileEmptyInStraightAllocation(slot) && !holdsWordOfAllocator) || std::ranges::contains(listed, field))
+        if (isZeroWhileEmptyInStraightAllocation(slot) || std::ranges::contains(listed, field))
             continue;
         uint64_t bits = bitsBeforeCreation(slot.representation);
         CCallHelpers::Address address(cell, static_cast<int32_t>(slot.offset));
-        if (widthOf(slot.representation) == sizeof(uint8_t)) {
-            jit.store8(CCallHelpers::TrustedImm32(static_cast<int32_t>(bits)), address);
-            continue;
-        }
         if (widthOf(slot.representation) == sizeof(uint32_t)) {
             jit.store32(CCallHelpers::TrustedImm32(static_cast<int32_t>(bits)), address);
             continue;
@@ -234,7 +229,7 @@ static void generateNewObject(StraightEmitter& emitter, const BodyValue& value)
         if (prototype) {
             StubKey stub = AOT::allocateInstance(cellSize);
             emitter.callStub(value, stub, { row, prototype });
-            if (planned.isSlim || !std::ranges::all_of(planned.slots, isZeroWhileEmptyInStraightAllocation)) {
+            if (!std::ranges::all_of(planned.slots, isZeroWhileEmptyInStraightAllocation)) {
                 CCallHelpers::Jump isWhole = jit.branchTest64(CCallHelpers::Zero, emitter.catalog().summaryOf(stub).signature.secondResult.gpr());
                 storeWhatEmptySlotsHoldInStraightAllocation(emitter, planned, listed);
                 isWhole.link(&jit);

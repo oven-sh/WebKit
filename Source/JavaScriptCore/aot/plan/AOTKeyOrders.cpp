@@ -187,6 +187,31 @@ Vector<BeginningsOfKeyOrder, 2> KeyOrders::beginningsThatList(LayoutID layout, s
     return beginnings;
 }
 
+std::optional<KeyOrderContinuation> KeyOrders::continuationCreatingAmong(LayoutID layout, FieldIndex created, std::span<const FieldIndex> others) const
+{
+    std::optional<KeyOrderContinuation> best;
+    size_t longestRun = 0;
+    size_t startOfLongestRun = 0;
+    for (uint32_t number = 0; number < numberOfOrdersOf(layout); ++number) {
+        std::span<const FieldIndex> fields = order(layout, number);
+        std::optional<size_t> place = findPlaceInKeyOrder(fields, singleElementSpan(created));
+        if (!place)
+            continue;
+        size_t start = *place;
+        size_t end = start + 1;
+        while (start && std::ranges::contains(others, fields[start - 1]))
+            --start;
+        while (end < fields.size() && std::ranges::contains(others, fields[end]))
+            ++end;
+        if (end - start < longestRun || (end - start == longestRun && start >= startOfLongestRun))
+            continue;
+        longestRun = end - start;
+        startOfLongestRun = start;
+        best = { wordOfBeginningOfKeyOrder(*this, layout, number, *place), wordOfBeginningOfKeyOrder(*this, layout, number, *place + 1) };
+    }
+    return best;
+}
+
 std::optional<KeyOrderContinuation> KeyOrders::firstContinuationCreating(LayoutID layout, std::span<const FieldIndex> createdFields) const
 {
     uint32_t numberOfOrders = numberOfOrdersOf(layout);

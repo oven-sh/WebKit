@@ -359,6 +359,9 @@ struct OwnershipWords {
     uint64_t bitsOfBirth;
     void (*review)();
     uint64_t counters[16];
+    // Where a stub keeps operands that it has no register for, as long as it has its cell. The collector does not look here.
+    uint64_t operandsSetAside[2];
+    int32_t substringHitsUntilOneIsResolved;
 };
 
 struct Instance : InstanceHeader {

@@ -67,7 +67,7 @@ public:
             return;
         m_word = &ThreadLocks::wordOf(cell);
         s_lockerLetsOthersAppend = true;
-        ThreadLocks::lockShared(*m_word, cell);
+        ThreadLocks::lockCellShared(*m_word);
         s_lockerLetsOthersAppend = false;
     }
 };
@@ -90,6 +90,19 @@ ALWAYS_INLINE void beginSection(OwnershipWords& words, JSCell* cell)
 ALWAYS_INLINE void endSection(OwnershipWords& words)
 {
     WTF::atomicStore<MemoryOrder::Release>(&words.section, static_cast<JSCell*>(nullptr));
+}
+
+// In place of a SharedCellLocker, for code that takes no lock and allocates no cell.
+ALWAYS_INLINE bool tryBeginSectionToRead(OwnershipWords& words, JSCell* cell)
+{
+    if (!AOT_HAS_OWNERS)
+        return false;
+    beginSection(words, cell);
+    int tag = tagOf(cell);
+    if (tag == tagIn(WTF::atomicLoad<MemoryOrder::Acquire>(&words.owned)) || tag == tagIn(WTF::atomicLoad<MemoryOrder::Acquire>(&words.sharedRead))) [[likely]]
+        return true;
+    endSection(words);
+    return false;
 }
 
 // No lock bit may be set on a cell that another thread owns. Gives a header in which none does.

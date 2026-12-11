@@ -79,13 +79,15 @@ bool objectsOfLayoutComeInSeveralOrders(Walker&, LayoutID);
 bool listsAllRequiredFields(const Walker&, LayoutID, std::span<const FieldIndex> created);
 bool isMadeWithKeys(Walker&, LayoutID, std::span<const FieldIndex> created);
 OwnKeyPlan planOwnKeyWalk(Walker&, ValueID source, Reference built, size_t mostFields = mostFieldsOfOwnKeyWalk, unsigned maxArmsInLoop = mostArmsOfOwnKeyWalk, AccessorsAmongOwnKeys = AccessorsAmongOwnKeys::AreRefused);
-bool continueIfOwnKeys(Walker&, Reference& object, const OwnKeyOrder&, bool layoutIsProven, Origin, BlockID whereTestFails);
+// At once is with no call or poll behind the test. Only then can a shared object pass it.
+enum class OwnValuesAreRead : bool { AtAnyTime, AtOnce };
+bool continueIfOwnKeys(Walker&, Reference& object, const OwnKeyOrder&, bool layoutIsProven, Origin, BlockID whereTestFails, OwnValuesAreRead = OwnValuesAreRead::AtAnyTime);
 struct WaysOutOfOwnKeyTests {
     BlockID whereLayoutDiffers;
     BlockID whereOrderDiffers;
     BlockID whereTestFails;
 };
-bool continueIfOwnKeys(Walker&, Reference& object, const OwnKeyOrder&, bool layoutIsProven, Origin, const WaysOutOfOwnKeyTests&);
+bool continueIfOwnKeys(Walker&, Reference& object, const OwnKeyOrder&, bool layoutIsProven, Origin, const WaysOutOfOwnKeyTests&, OwnValuesAreRead = OwnValuesAreRead::AtAnyTime);
 Reference valueOfOwnKey(Walker&, Reference object, LayoutID, FieldIndex, Origin);
 bool isAccessorAmongOwnKeys(const Walker&, LayoutID, FieldIndex);
 bool staysOwnKeyAfterCalls(const Walker&, LayoutID, FieldIndex);

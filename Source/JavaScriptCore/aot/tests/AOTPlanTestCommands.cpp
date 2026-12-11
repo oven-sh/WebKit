@@ -134,7 +134,7 @@ static void printPlannedLayouts(IRPrinter& printer, const Plan& plan)
         if (!plan.isInUse(id))
             out.print(" never-allocated"_s);
         if (layout.hasSlots())
-            out.print(" size="_s, layout.size, layout.isSlim ? " slim"_s : ""_s);
+            out.print(" size="_s, layout.size);
         if (layout.cellsAreHandedBack)
             out.print(" handed-back link-at="_s, layout.offsetOfLinkToNextCellHandedBack);
         if (layout.extensionSize)

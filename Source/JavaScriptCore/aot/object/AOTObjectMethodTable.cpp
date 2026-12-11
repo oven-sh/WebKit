@@ -111,7 +111,7 @@ void Object::restrictToCurrentThread(JSGlobalObject* globalObject)
     bool interceptedIndexedAccesses = interceptsIndexedAccesses(*this);
     ensureExtraProperties(vm)->restrictToCurrentThread(globalObject);
     RETURN_IF_EXCEPTION(scope, void());
-    setOrderWord(orderWord() | orderWordHasFieldOutsideSlot);
+    at<uint32_t>(offsetOfOrderWord) |= orderWordHasFieldOutsideSlot;
     setBearsMark(true);
     didChangeExtraProperties(vm);
     setVariantOfStructure(vm, state().objects->structures.asRestricted(vm, compiledStructure()));
@@ -182,7 +182,7 @@ void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingP
     State& state = this->state();
     if (!isInKeyOrder(state, field))
         didCreateField(state, field, false);
-    setOrderWord(orderWord() | orderWordHasFieldOutsideSlot);
+    at<uint32_t>(offsetOfOrderWord) |= orderWordHasFieldOutsideSlot;
     setBearsMark(true);
     putProperty(vm, extra, name, leaving);
     clear(field);
@@ -250,7 +250,7 @@ bool Object::tryRepeat(VM& vm, const FieldExit& exit, JSValue value)
         extra->putDirectOffset(vm, offset, value);
         setExtraProperties(vm, extra, structureAfter);
     }
-    setOrderWord(orderWordAfter);
+    at<uint32_t>(offsetOfOrderWord) = orderWordAfter;
     [[clang::always_inline]] setBearsMark(true);
     if (holdsBoxedValueInCell)
         at<EncodedJSValue>(field.slot.offset) = JSValue::encode(JSValue());
@@ -287,7 +287,7 @@ static bool hasFieldOutsideSlot(VM& vm, const Object& object)
 
 void Object::didMoveEveryFieldBackToSlot()
 {
-    setOrderWord(orderWord() & ~orderWordHasFieldOutsideSlot);
+    at<uint32_t>(offsetOfOrderWord) &= ~orderWordHasFieldOutsideSlot;
     tryFinishBirth();
 }
 
@@ -1101,7 +1101,7 @@ void Object::setIntegrity(JSGlobalObject* globalObject, Integrity integrity)
         setOrdinaryObjectIntegrity(globalObject, extra, integrity);
         didChangeExtraProperties(vm);
     }
-    setOrderWord(orderWord() | bits);
+    at<uint32_t>(offsetOfOrderWord) |= bits;
     if (layout().marksFrozenObjects && integrity == Integrity::Frozen)
         setBearsMark(true);
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Change, nullptr);
@@ -1117,7 +1117,7 @@ bool Object::tryFreezeFields(VM& vm)
     const LayoutData& layout = this->layout();
     if (orderWord() & (orderWordHasExtraProperties | orderWordIntegrityBits) || mayBePrototype() || layout.hasFieldsWithSymbolKeys || layout.impossibleMutations().contains(ObjectMutation::ChangeIntegrity))
         return false;
-    setOrderWord(orderWord() | orderWordIntegrityBits);
+    at<uint32_t>(offsetOfOrderWord) |= orderWordIntegrityBits;
     if (layout.marksFrozenObjects)
         setBearsMark(true);
     countEvent(vm, RuntimeCounterID::ObjectsGivenIntegrityLevel);

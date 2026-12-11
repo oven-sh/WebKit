@@ -50,6 +50,8 @@ struct Entry {
     bool hasLoans { false };
     uint8_t slot { 0 };
     bool isOfTable { false };
+    // So that one store makes all of these.
+    uint16_t padding { 0 };
 
     bool keepsOthersOut() const { return hold == Hold::Bit || hold == Hold::Borrowed; }
     bool isOfEngine() const { return kind == Kind::Engine || kind == Kind::Group; }
@@ -873,6 +875,39 @@ static ALWAYS_INLINE void unlock(Word& word)
     s_current.top = entry;
 }
 
+static ALWAYS_INLINE bool tryLockCellQuickly(Word& word, Kind kind)
+{
+    Entry* top = s_current.top;
+    JSType type = cellOf(word)->type();
+    if (top == s_current.limit || type == JSMapType || type == JSSetType) [[unlikely]]
+        return false;
+    uint8_t bits = word.load(std::memory_order_relaxed);
+    bool isShared = kind == Kind::SharedCell;
+    if (bits & lockBits) {
+        if (top[-1].word != &word || (!isShared && top[-1].kind == Kind::SharedCell))
+            return false;
+        *top = { &word, kind, Hold::None, true };
+    } else {
+        if ((isShared && --s_current.sharedLocksUntilSample < 0) || !trySetHeldBitOfCell(word, bits, isShared ? Ownership::SharedWrite : Ownership::SharedRead)) [[unlikely]]
+            return false;
+        *top = { &word, kind, Hold::Bit, true };
+    }
+    s_current.top = top + 1;
+    return true;
+}
+
+static JSC_THREADS_CALL void lockAnyCell(Word& word)
+{
+    lock(word, Kind::Cell);
+    didLockCell(cellOf(word));
+}
+
+static JSC_THREADS_CALL void lockAnyCellShared(Word& word)
+{
+    lockShared(word, cellOf(word));
+    didLockCell(cellOf(word));
+}
+
 static bool tryLock(Word& word, Kind kind)
 {
     if (!trySetHeldBit(word, kind))
@@ -1020,16 +1055,24 @@ bool LoopHolds::stopAtSafepoint(VM& vm)
     return nothingHasChanged;
 }
 
+void ThreadLocks::lockCell(Word& word)
+{
+    ASSERT(!isInLoopWithHolds());
+    ThreadLocksInternal::sleepForTesting();
+    ThreadLocksInternal::validateOrder(word, Kind::Cell);
+    if (!ThreadLocksInternal::tryLockCellQuickly(word, Kind::Cell)) [[unlikely]]
+        ThreadLocksInternal::lockAnyCell(word);
+    ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* cell) { check.didLock(cell); });
+}
+
 void ThreadLocks::lock(Word& word, Kind kind)
 {
+    if (kind == Kind::Cell) [[unlikely]]
+        return lockCell(word);
     ASSERT(!isInLoopWithHolds());
     ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::validateOrder(word, kind);
     ThreadLocksInternal::lock(word, kind);
-    if (kind != Kind::Cell)
-        return;
-    ThreadLocksInternal::didLockCell(ThreadLocksInternal::cellOf(word));
-    ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* cell) { check.didLock(cell); });
 }
 
 bool ThreadLocks::tryLock(Word& word, Kind kind)
@@ -1037,15 +1080,21 @@ bool ThreadLocks::tryLock(Word& word, Kind kind)
     return ThreadLocksInternal::tryLock(word, kind);
 }
 
-void ThreadLocks::lockShared(Word& word, const JSCell* cell)
+void ThreadLocks::lockShared(Word& word)
 {
     ASSERT(!isInLoopWithHolds());
     ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::validateOrder(word, Kind::SharedCell);
-    ThreadLocksInternal::lockShared(word, cell);
-    if (!cell)
-        return;
-    ThreadLocksInternal::didLockCell(ThreadLocksInternal::cellOf(word));
+    ThreadLocksInternal::lockShared(word, nullptr);
+}
+
+void ThreadLocks::lockCellShared(Word& word)
+{
+    ASSERT(!isInLoopWithHolds());
+    ThreadLocksInternal::sleepForTesting();
+    ThreadLocksInternal::validateOrder(word, Kind::SharedCell);
+    if (!ThreadLocksInternal::tryLockCellQuickly(word, Kind::SharedCell)) [[unlikely]]
+        ThreadLocksInternal::lockAnyCellShared(word);
     ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* locked) { check.didLockShared(locked); });
 }
 
@@ -1073,6 +1122,12 @@ void ThreadLocks::unlock(Word& word)
 bool ThreadLocks::holdsAny()
 {
     return ThreadLocksInternal::s_current.top[-1].word;
+}
+
+JSCell* ThreadLocks::innermostCell()
+{
+    auto& entry = ThreadLocksInternal::s_current.top[-1];
+    return entry.isOfCell ? ThreadLocksInternal::cellOf(*entry.word) : nullptr;
 }
 
 NEVER_INLINE bool ThreadLocks::holds(Word& word)

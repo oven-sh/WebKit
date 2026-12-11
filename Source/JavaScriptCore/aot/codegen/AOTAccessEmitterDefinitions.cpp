@@ -354,7 +354,7 @@ std::optional<CellPointer> AccessEmitter::tryAllocateCopyOfFields(const ValueCon
         branch(equal(shapeTests.shapeWordWithMarkOf(source), static_cast<int32_t>(AOT::shapeWordOf(shapesOfLayout.first))), { normalEdge(hasShape), rareEdge(fills) });
 
         m_out.appendTo(hasShape);
-        Word32 orderWord = shapeTests.orderWordOfAnyCell(source);
+        Word32 orderWord = shapeTests.orderWordOf(source);
         Condition hasNoOtherBits = hasNoBits(orderWord, ~(orderAndCountMask | orderWordIntegrityBits));
         branch(logicalAnd(hasNoOtherBits, notEqual(bitAnd(orderWord, orderWordOrderMask), orderStoredOutOfLine)), { normalEdge(copies), rareEdge(fills) });
     }
@@ -428,7 +428,6 @@ void AccessEmitter::generateTryCopyFields(const ValueContext& value)
     LayoutID layout = value->layout();
     const PlannedLayout& planned = m_plan.layout(layout);
     if (value->sourceLayout()) {
-        RELEASE_ASSERT(!planned.isSlim);
         CellPointer target = in<CellPointer>(value->objectOperand());
         copyFieldsFromOtherLayout(value.value(), in<CellPointer>(value->sourceOperand()), target);
         m_out.store32(m_out.constInt32(static_cast<int32_t>(*m_plan.keyOrders().findOrderWord(layout, fieldsThatTakeCopyFromOtherLayout(value.value()).span()))), m_out.address(m_heaps.AOTObject_orderWord, target.value(), offsetOfOrderWord));
@@ -463,7 +462,7 @@ void AccessEmitter::generateTryCopyFields(const ValueContext& value)
     };
     Join<Condition> didCopy(m_out);
     continueIf(isGeneralShape(shapeTests.shapeWordWithMarkOf(source)));
-    Word32 orderWord = shapeTests.orderWordOfAnyCell(source);
+    Word32 orderWord = shapeTests.orderWordOf(source);
     continueIf(hasNoBits(orderWord, ~(orderAndCountMask | orderWordIntegrityBits)));
     continueIf(notEqual(bitAnd(orderWord, orderWordOrderMask), orderStoredOutOfLine));
     if (const PlacedSlot& extensionWord = m_plan.slots().extensionWord(layout); extensionWord.hasStorage()) {

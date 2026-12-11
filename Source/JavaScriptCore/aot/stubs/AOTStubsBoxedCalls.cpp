@@ -38,6 +38,7 @@
 #include "AOTStubsPropertyKeys.h"
 #include "AOTStubsRegExp.h"
 #include "AOTStubsSharedArrays.h"
+#include "AOTStubsSharedProperties.h"
 #include "AOTStubsStrings.h"
 #include "AOTVector.h"
 #include "CellLockAssembler.h"
@@ -161,7 +162,7 @@ StubSignature signatureOfWeakSetAdd(StubKey) { return receiverOperationSignature
 StubSignature signatureOfStringStartsWith(StubKey) { return receiverOperationSignature(1); }
 StubSignature signatureOfStringIndexOf(StubKey) { return receiverOperationSignature(1); }
 
-static bool isCalledByName(const StubAssembler& jit) { return jit.key().family() == StubFamily::CallMethodOfBuiltinClass || jit.key().family() == StubFamily::TryCallMethodOfBuiltinClass || jit.key().family() == StubFamily::CallMethodOfBuiltinClassWithSharedPattern || jit.key().family() == StubFamily::CallMethodThatMayBeUnread; }
+static bool isCalledByName(const StubAssembler& jit) { return jit.key().family() == StubFamily::CallMethodOfBuiltinClass || jit.key().family() == StubFamily::TryCallMethodOfBuiltinClass || jit.key().family() == StubFamily::CallMethodOfBuiltinClassWithSharedPattern || jit.key().family() == StubFamily::CallMethodThatMayBeUnread || jit.key().family() == StubFamily::CallSharedMethodThatMayBeUnread; }
 static bool receiverOfBoxedCallIsObject(BoxedCallForm);
 
 static void checkCalleeRealm(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
@@ -235,7 +236,6 @@ static void emitObjectFreeze(StubAssembler& jit, GPRReg scratch, JumpList& calls
     }();
     callsHostFunction.append(jit.branchIfNotCell(object));
     callsHostFunction.append(jit.branchIfNotType(object, CompiledObjectType));
-    callsHostFunction.append(branchIfSlimObject(jit, object));
     callsHostFunction.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(static_cast<int32_t>(orderWordHasExtraProperties | orderWordIntegrityBits))));
     loadStructure(jit, object, scratch);
     callsHostFunction.append(jit.branchTest32(CCallHelpers::NonZero, Address(scratch, Structure::bitFieldOffset()), TrustedImm32(Structure::s_mayBePrototypeBits)));
@@ -289,7 +289,6 @@ static void emitObjectIntegrityTest(StubAssembler& jit, GPRReg scratch, JumpList
     returnBoxedBoolean(jit, testsExtensibility);
 
     isCompiledObject.link(&jit);
-    callsHostFunction.append(branchIfSlimObject(jit, object));
     jit.branchTest32(CCallHelpers::Zero, Address(object, offsetOfOrderWord), TrustedImm32(static_cast<int32_t>(orderWordIntegrityBits))).linkTo(isExtensible, &jit);
     callsHostFunction.append(jit.jump());
 
@@ -2134,7 +2133,8 @@ bool receiverMayBeShared(BoxedCallForm form, const StubOptions& options)
     if (!handler.receiverTypes)
         return false;
     JSType type = handler.receiverTypes->first;
-    if (type == JSMapType || type == JSSetType || type == JSWeakMapType || type == JSWeakSetType)
+    // The stubs for weak tables are safe wherever any collection is shared.
+    if (type == JSMapType || type == JSSetType || ((type == JSWeakMapType || type == JSWeakSetType) && handler.emit != emitJumpToTarget))
         return options.sharesCollections;
     return type == ArrayType && options.sharesArrays;
 }
@@ -2325,7 +2325,7 @@ static void branchUnlessReceiverFindsBuiltin(StubAssembler& jit, const BoxedCall
             isOfClassAndAsMade.append(jit.branch16(CCallHelpers::Equal, Address(receiver, JSCell::typeInfoTypeOffset()), TrustedImm32(handler.receiverTypes->first | *flagsOfReceiverAsItsClassMakesIt(handler) << 8)));
         if (looksBehind) {
             looksBehind->isOfNextClassAndAsMade.append(jit.branch16(CCallHelpers::Equal, Address(receiver, JSCell::typeInfoTypeOffset()), TrustedImm32(looksBehind->next.receiverTypes->first | *flagsOfReceiverAsItsClassMakesIt(looksBehind->next) << 8)));
-            looksBehind->isCompiledObject.append(branchIfHasShapeWord(jit, receiver));
+            looksBehind->isCompiledObject.append(jit.branchTest8(CCallHelpers::NonZero, Address(receiver, offsetOfShapeWord + 3), TrustedImm32(compiledObjectShapeBit >> 24)));
         }
         looksUp.append(jit.branchIfNotType(receiver, *handler.receiverTypes));
     }
@@ -2441,6 +2441,23 @@ StubSignature signatureOfCallMethodThatMayBeUnread(StubKey key) { return signatu
 StubSignature signatureOfCallMethodOfAnyReceiverThatMayBeUnread(StubKey key) { return signatureOf(callValue(key.count())).withoutHead(); }
 StubSignature signatureOfCallMethodThatMayBeUnreadInTailPosition(StubKey key) { return signatureOf(callValue(key.count())).withoutHead(); }
 
+static void loadUnreadMethod(StubAssembler& jit, const BoxedCallHandler& handler, unsigned count)
+{
+    BuiltinID method = BuiltinTable::singleton().methodCalledBy(handler.form);
+    RELEASE_ASSERT(method);
+    Vector<GPRReg, 6> preserved { thisGPR };
+    for (unsigned index = 0; index < count; ++index)
+        preserved.append(argumentGPR(index));
+    jit.emitFunctionPrologue();
+    jit.preserving(preserved.span(), [&] {
+        jit.move(TrustedImm32(static_cast<int32_t>(method.index())), operationArgumentGPR(1));
+        jit.move(instanceGPR, operationArgumentGPR(0));
+        jit.callOperation(Entry::operationAOTMethodCalledBoxed, jit.reuseScratch(StubRegister::Operation));
+        jit.move(GPRInfo::returnValueGPR, calleeGPR);
+    });
+    jit.emitFunctionEpilogue();
+}
+
 void generateCallMethodThatMayBeUnread(StubAssembler& jit)
 {
     const BoxedCallHandler& handler = boxedCallHandlers[jit.key().form()];
@@ -2479,20 +2496,77 @@ void generateCallMethodThatMayBeUnread(StubAssembler& jit)
     Jump isRead = jit.branchTest64(CCallHelpers::NonZero, calleeGPR);
     if (std::optional<BoxedCallForm> next = nextUnreadForm(handler.form))
         jit.linkToStub(jit.branchIfNotType(thisGPR, *handler.receiverTypes), callMethodThatMayBeUnread(*next, count));
-    BuiltinID method = BuiltinTable::singleton().methodCalledBy(handler.form);
-    RELEASE_ASSERT(method);
-    Vector<GPRReg, 6> preserved { thisGPR };
-    for (unsigned index = 0; index < count; ++index)
-        preserved.append(argumentGPR(index));
-    jit.emitFunctionPrologue();
-    jit.preserving(preserved.span(), [&] {
-        jit.move(TrustedImm32(static_cast<int32_t>(method.index())), operationArgumentGPR(1));
-        jit.move(instanceGPR, operationArgumentGPR(0));
-        jit.callOperation(Entry::operationAOTMethodCalledBoxed, jit.reuseScratch(StubRegister::Operation));
-        jit.move(GPRInfo::returnValueGPR, calleeGPR);
-    });
-    jit.emitFunctionEpilogue();
+    loadUnreadMethod(jit, handler, count);
     isRead.link(&jit);
+    jit.jumpToStub(callValue(count));
+}
+
+// It does not pay where emitBoxedCallHandler() often goes on to the host function.
+static bool leavesSharedMethodUnread(const BoxedCallHandler& handler, const StubOptions& options)
+{
+    if (!handler.receiverTypes || !options.usesThreads || options.checksWalk)
+        return false;
+    using Form = BoxedCallForm;
+    static constexpr std::array withOrdinaryStubs {
+        Form::StringAt, Form::StringCharAt, Form::StringCharCodeAt, Form::StringCodePointAt, Form::StringEndsWith, Form::StringIncludes,
+        Form::StringIndexOf, Form::StringLastIndexOf, Form::StringSlice, Form::StringStartsWith, Form::StringSubstring,
+        Form::WeakMapGet, Form::WeakMapHas, Form::WeakMapSet, Form::WeakSetAdd, Form::WeakSetHas,
+    };
+    if (std::ranges::contains(withOrdinaryStubs, handler.form) || tableMethodOf(handler.form) || handler.emit == emitArrayPush)
+        return true;
+    return Ownership::isOn() && (handler.emit == emitArraySlice || handler.calls.data() == arrayPopCalls);
+}
+
+static void branchUnlessSharedReceiverFindsBuiltin(StubAssembler& jit, const BoxedCallHandler& handler, GPRReg receiver, GPRReg scratch, JumpList& looksUp)
+{
+    branchUnlessReceiverFindsBuiltin(jit, handler, MethodIsRead::InFrontOfTheCallUnlessReceiverFindsIt, scratch, looksUp, std::nullopt, receiver);
+    // Thread.restrict() sets this.
+    if (receiverOfBoxedCallIsObject(handler.form))
+        looksUp.append(jit.branchTest8(CCallHelpers::NonZero, Address(receiver, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
+}
+
+StubSignature signatureOfReadSharedMethodUnlessReceiverFindsIt(StubKey key) { return signatureOf(getSharedAtSite(key.count())); }
+StubSignature signatureOfCallSharedMethodThatMayBeUnread(StubKey key) { return signatureOfCallMethodThatMayBeUnread(key); }
+
+void generateReadSharedMethodUnlessReceiverFindsIt(StubAssembler& jit)
+{
+    const GPRReg scratch = jit.allocateScratch(StubRegister::T11);
+    for (std::optional form = static_cast<BoxedCallForm>(jit.key().form()); form; form = nextUnreadForm(*form)) {
+        const BoxedCallHandler& handler = boxedCallHandlers[static_cast<unsigned>(*form)];
+        if (!leavesSharedMethodUnread(handler, jit.options()))
+            continue;
+        JumpList looksUp;
+        branchUnlessSharedReceiverFindsBuiltin(jit, handler, jit.operand(0), scratch, looksUp);
+        jit.move(TrustedImm64(JSValue::encode(JSValue())), jit.result());
+        jit.returnToCaller();
+        looksUp.link(&jit);
+    }
+    jit.jumpToStub(getSharedAtSite(jit.key().count()));
+}
+
+void generateCallSharedMethodThatMayBeUnread(StubAssembler& jit)
+{
+    const BoxedCallHandler& handler = boxedCallHandlers[jit.key().form()];
+    const unsigned count = jit.key().count();
+    jit.linkToStub(jit.branchTest64(CCallHelpers::NonZero, calleeGPR), callValue(count));
+    if (std::optional<BoxedCallForm> next = nextUnreadForm(handler.form))
+        jit.linkToStub(jit.branchIfNotType(thisGPR, *handler.receiverTypes), callSharedMethodThatMayBeUnread(*next, count));
+    if (!leavesSharedMethodUnread(handler, jit.options()))
+        return jit.breakpoint();
+    if (!receiverMayBeShared(handler.form, jit.options()))
+        return jit.jumpToStub(callMethodThatMayBeUnread(handler.form, count));
+    if (servesCallsByName(handler.form, count)) {
+        const GPRReg scratch = jit.allocateScratch(StubRegister::T9);
+        JumpList callsValue;
+        // What the methods of a table do does not depend on its properties.
+        if (!tableMethodOf(handler.form))
+            branchUnlessSharedReceiverFindsBuiltin(jit, handler, thisGPR, scratch, callsValue);
+        emitBoxedCallHandler(jit, handler, scratch, callsValue);
+        if (callsValue.empty())
+            return;
+        callsValue.link(&jit);
+    }
+    loadUnreadMethod(jit, handler, count);
     jit.jumpToStub(callValue(count));
 }
 
@@ -2722,6 +2796,16 @@ static void emitAddToWeakTable(StubAssembler& jit, bool isMap)
     const GPRReg bucket = jit.allocateScratch(StubRegister::A5);
     jit.move(jit.operand(0), map);
     const GPRReg hash = thisGPR == gprOf(StubRegister::Operation) ? jit.clobberOperand(0) : jit.allocateScratch(StubRegister::Operation);
+    const bool isShared = jit.options().sharesCollections;
+    JumpList isLocked;
+    if (isShared) {
+        isLocked = Ownership::tryEnterOrLock(jit, map, hash, other);
+        jit.storeFence();
+    }
+    auto unlock = [&] {
+        if (isShared)
+            Ownership::leaveOrUnlock(jit, map, other);
+    };
     emitHashOfBits(jit, key, hash, other, bucket);
     jit.loadPtr(Address(map, JSWeakMap::offsetOfBuffer()), buffer);
     jit.load32(Address(map, JSWeakMap::offsetOfCapacity()), mask);
@@ -2743,10 +2827,13 @@ static void emitAddToWeakTable(StubAssembler& jit, bool isMap)
     jit.add32(TrustedImm32(1), other);
     jit.lshift32(TrustedImm32(1), other);
     Jump hasNoRoom = jit.branch32(CCallHelpers::Above, other, mask);
-    jit.storePtr(key, BaseIndex(buffer, bucket, CCallHelpers::TimesEight, MapBucket::offsetOfKey()));
     if (isMap)
         jit.store64(value, BaseIndex(buffer, bucket, CCallHelpers::TimesEight, MapBucket::offsetOfValue()));
+    if (isMap && isShared)
+        jit.storeFence();
+    jit.storePtr(key, BaseIndex(buffer, bucket, CCallHelpers::TimesEight, MapBucket::offsetOfKey()));
     jit.store32(hash, Address(map, JSWeakMap::offsetOfKeyCount()));
+    unlock();
     JumpList needsBarrier;
     needsBarrier.append(branchIfBarrierIsNeeded(jit, map, other));
     Label returnsTable = jit.label();
@@ -2754,8 +2841,10 @@ static void emitAddToWeakTable(StubAssembler& jit, bool isMap)
     jit.returnToCaller();
 
     found.link(&jit);
-    if (isMap) {
+    if (isMap)
         jit.store64(value, BaseIndex(buffer, bucket, CCallHelpers::TimesEight, MapBucket::offsetOfValue()));
+    unlock();
+    if (isMap) {
         jit.branchIfNotCell(value).linkTo(returnsTable, &jit);
         needsBarrier.append(branchIfBarrierIsNeeded(jit, map, other));
     }
@@ -2770,6 +2859,8 @@ static void emitAddToWeakTable(StubAssembler& jit, bool isMap)
     jit.ret();
 
     hasNoRoom.link(&jit);
+    unlock();
+    isLocked.link(&jit);
     if (isMap)
         jit.move(jit.clobberOperand(2), operationArgumentGPR(3));
     jit.move(jit.clobberOperand(1), operationArgumentGPR(2));

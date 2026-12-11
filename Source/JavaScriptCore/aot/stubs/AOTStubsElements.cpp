@@ -281,7 +281,6 @@ static void loadExtraPropertiesOfCompiledObject(StubAssembler& jit, const Elemen
 {
     const auto [base, key, extraProperties, index, hiddenWordOffset, number] = registers;
 
-    hasNone.append(branchIfSlimObject(jit, base));
     (noneWereMade ? *noneWereMade : hasNone).append(jit.branchTest32(CCallHelpers::Zero, Address(base, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)));
     loadStructure(jit, base, extraProperties);
     loadExtraPropertiesByStructure(jit, base, extraProperties, hiddenWordOffset, extraProperties, hasNone);
@@ -551,7 +550,6 @@ static void answerWhereNoObjectOfChainHasElements(StubAssembler& jit, const Elem
 
     overridesLookup.link(&jit);
     Jump isNoCompiledObject = jit.branchIfNotType(object, CompiledObjectType);
-    slow.append(branchIfSlimObject(jit, object));
     jit.branchTest32(CCallHelpers::Zero, Address(object, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)).linkTo(hasNoElements, &jit);
     slow.append(jit.jump());
 
@@ -1199,7 +1197,7 @@ void generateStoreElementOfCompiledObject(StubAssembler& jit)
     const BaseIndex element(butterfly, index, CCallHelpers::TimesEight);
     const Address orderWord(base, offsetOfOrderWord);
     const Address publicLength(butterfly, Butterfly::offsetOfPublicLength());
-    JumpList slow = branchIfSlimObject(jit, base);
+    JumpList slow;
 
     Jump hasNoExtraProperties = jit.branchTest32(CCallHelpers::Zero, orderWord, TrustedImm32(orderWordHasExtraProperties));
     loadStructure(jit, base, structure);

@@ -112,6 +112,7 @@ public:
     void generateStringRangeEqualsLiteral(const ValueContext&);
     void generateStringRangeToNumber(const ValueContext&);
     void generateStringRangeParseInt(const ValueContext&);
+    void generateGetSharedMapValueByStringRange(const ValueContext&);
     void generateFindStringRangeInMap(const ValueContext&);
     CharacterView viewOfRange(const ValueContext&);
     Condition isLongRope(ValueID string);
