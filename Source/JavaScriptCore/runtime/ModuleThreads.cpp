@@ -122,6 +122,49 @@ static void noteAsyncOrdersUpFrom(Record& claim, AbstractModuleRecord* module)
         noteAsyncOrder(claim, module);
 }
 
+// Otherwise every member of a large cycle would list most of the others. Read the list with appendUnfinishedOfEndedClaim().
+static void leaveOuterClaimsToInnermost(Record& ended, VM* owner)
+{
+    if (ended.unfinished.size() < 2)
+        return;
+    HashSet<Record*> claims;
+    claims.addAll(ended.unfinished);
+    Record* innermost = ended.outer.get();
+    while (innermost && !claims.contains(innermost))
+        innermost = innermost->outer.get();
+    if (!innermost || innermost->owner != owner)
+        return;
+    for (Record* claim : innermost->unfinished)
+        claims.remove(claim);
+    ended.unfinished.removeAllMatching([&](Record* claim) {
+        if (claim == innermost || claim->owner != owner)
+            return false;
+        if (claims.contains(claim))
+            innermost->unfinished.append(claim);
+        return true;
+    });
+    ended.unfinished.shrinkToFit();
+}
+
+// A thread does not wait for its own claims, so it need not look behind them.
+static void appendUnfinishedOfEndedClaim(VM& vm, const Record& ended, Vector<Record*, 4>& unfinished)
+{
+    size_t first = unfinished.size();
+    unfinished.appendVector(ended.unfinished);
+    HashSet<Record*> seen;
+    for (size_t index = first; index < unfinished.size(); ++index) {
+        Record* claim = unfinished[index];
+        if (claim->owner == &vm)
+            continue;
+        for (Record* outer : claim->unfinished) {
+            if (outer->owner == claim->owner && seen.add(outer).isNewEntry)
+                unfinished.append(outer);
+        }
+    }
+    // Outer ones first, to be woken less often.
+    std::ranges::reverse(unfinished.mutableSpan().subspan(first));
+}
+
 Record* Claims::innermostOwnedBy(VM& vm)
 {
     for (auto& record : records | std::views::reverse) {
@@ -169,7 +212,7 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
                 isCyclic = true;
                 unfinished.append(record.ptr());
             } else
-                unfinished.appendVector(record->unfinished);
+                appendUnfinishedOfEndedClaim(vm, record, unfinished);
         }
 
         auto awaited = std::ranges::find_if(unfinished, [&](Record* claim) {
@@ -671,6 +714,7 @@ void ModuleClaim::releaseSlow()
     VM* owner = std::exchange(ended->owner, nullptr);
     ModuleThreadsInternal::noteAsyncOrder(ended, std::exchange(ended->module, nullptr));
     ended->unfinished.removeFirst(ended.ptr());
+    ModuleThreadsInternal::leaveOuterClaimsToInnermost(ended, owner);
     for (auto& record : claims.records) {
         if (record->unfinished.removeFirst(ended.ptr()) || (record.ptr() == ended->outer && record->owner == owner)) {
             for (Record* claim : ended->unfinished)
