@@ -2234,6 +2234,7 @@ public:
     std::optional<uint32_t> constantTripCountOf(uint32_t openLoop) const;
     BlockID headOfOpenLoop(uint32_t indexOfLoop) const { return m_openLoops[indexOfLoop].head; }
     bool standsInFrontOfOpenLoop(uint32_t indexOfLoop, Reference) const;
+    bool isBuiltBeforeOpenLoop(uint32_t indexOfLoop, Reference reference) const { return reference.isValue() && reference.id().index() < m_openLoops[indexOfLoop].firstRecord; }
     bool comparisonWithTextLeavesLoop(const Draft&) const;
     Reference buildInFrontOfOpenLoop(uint32_t indexOfLoop, Draft&&, const Effects* foundByCaller = nullptr);
     bool isInvariantInInnermostLoop(Reference) const;
