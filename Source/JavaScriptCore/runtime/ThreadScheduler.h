@@ -136,6 +136,8 @@ public:
         JS_EXPORT_PRIVATE virtual void didRequestTermination(VM&);
         // For a client that calls resumeThread().
         virtual JSGlobalObject* realmToResumeIn(VM&) { return nullptr; }
+        // For a client that calls requestThread().
+        virtual JSObject* functionOfRequestedThread(VM&) { return nullptr; }
         // On any thread, for any VM. Its event loop has to call the function in a task, and to stay alive for that.
         JS_EXPORT_PRIVATE virtual void postTask(VM&, void (*)(VM&));
         // On the root VM's thread.
@@ -154,6 +156,11 @@ public:
     // From any thread, for a VM that has been given a task while no Thread runs its event loop.
     // Each call is followed by one of Client::didFinishThreads(), unless the threads are shut down first.
     JS_EXPORT_PRIVATE void resumeThread(VM&);
+    // From any thread. Starts a Thread on that VM, whatever its others are doing. The caller then wakes an event loop that blocks on its descriptor.
+    // It is followed by Client::didFinishThreads() as resumeThread() is.
+    JS_EXPORT_PRIVATE static void requestThread(VM&);
+    // Once, on a thread without a VM. Never, if the system refuses to watch the descriptor.
+    JS_EXPORT_PRIVATE static void callWhenReadable(int descriptor, Function<void()>&&);
     // For what Client::state() does not show.
     JS_EXPORT_PRIVATE static void willUseEventLoop(VM&);
     // True if another Thread of the VM may have made it in a turn that has not ended. The rejection is tracked again there, after that turn.

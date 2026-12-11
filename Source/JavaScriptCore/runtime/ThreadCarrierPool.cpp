@@ -684,7 +684,7 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
     bool isInEventLoop = inbox & ThreadCarrier::isInEventLoopBit;
     uint32_t requests = carrier.m_requests.load();
     bool othersWait = carrier.m_numberOfFibers > 1 && (carrier.m_firstReady || (inbox & ~ThreadCarrier::inboxBits) || (requests & ThreadCarrier::CheckTimers));
-    if (!othersWait && !(requests & ThreadCarrier::StartOverdue)) {
+    if (!othersWait && !(requests & (ThreadCarrier::StartOverdue | ThreadCarrier::StartRequested))) {
         carrier.m_sightingOfWaiting.forget();
         return !isInEventLoop;
     }

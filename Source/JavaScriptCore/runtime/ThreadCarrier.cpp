@@ -1028,6 +1028,30 @@ void ThreadCarrier::request(uint32_t requests)
         ParkingLot::unparkAll(&m_inbox);
 }
 
+void ThreadCarrier::requestThread()
+{
+    ++m_requestedThreads;
+    request(StartRequested);
+    m_pool.wakeMonitorIfAsleep();
+}
+
+void ThreadCarrier::startRequestedThreads()
+{
+    m_mayHaveThreads = true;
+    for (unsigned count = m_requestedThreads.exchange(0); count--; m_client->didFinishThreads()) {
+        if (m_member->isTerminated.load())
+            continue;
+        JSObject* function = m_client->functionOfRequestedThread(*m_vm);
+        MarkedArgumentBuffer values;
+        values.append(function);
+        ASSERT(!values.hasOverflowed());
+        JSThread* thread = JSThread::create(*m_vm, function->realm()->threadClassStructure(ThreadClass::Thread), values);
+        thread->forgetStarter();
+        if (m_pool.tryActivate(*this, function->realm()))
+            makeReady(createFiber(Job::CallFunction, thread));
+    }
+}
+
 void ThreadCarrier::requestResume()
 {
     ++m_requestsToResume;
@@ -1299,6 +1323,8 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
     }
     if (requests & Tidy)
         tidy();
+    if (requests & StartRequested)
+        startRequestedThreads();
     if (requests & StartOverdue) {
         if (m_current)
             lookAtHost();
@@ -1927,7 +1953,7 @@ bool ThreadCarrier::waitForEvents(int descriptor, Seconds timeout)
         if (takeRequestsToResume())
             timeout = 0_s;
     }
-    if (descriptor >= 0 && timeout && !hasOtherThreads()) {
+    if (descriptor >= 0 && timeout && !hasOtherThreads() && !m_requestedThreads.load()) {
         // Going through the watcher would add a wake-up to each event of a server.
         if (isBetweenTurns && !m_isDedicated && m_pool.m_numberOfDedicatedCarriers.load() < std::min(m_pool.m_targetSize, Options::jsThreadSpareCarriers())) {
             ++m_pool.m_numberOfDedicatedCarriers;

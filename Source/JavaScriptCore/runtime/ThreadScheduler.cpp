@@ -173,6 +173,16 @@ void ThreadScheduler::resumeThread(VM& vm)
     ThreadCarrier::of(vm).requestResume();
 }
 
+void ThreadScheduler::requestThread(VM& vm)
+{
+    ThreadCarrier::of(vm).requestThread();
+}
+
+void ThreadScheduler::callWhenReadable(int descriptor, Function<void()>&& function)
+{
+    ThreadHelpers::tryWatch(descriptor, WTF::move(function));
+}
+
 void ThreadScheduler::willUseEventLoop(VM& vm)
 {
     ThreadCarrier::of(vm).willUseEventLoop();

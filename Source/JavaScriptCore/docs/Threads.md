@@ -64,6 +64,8 @@ Only Linux x86-64 has this so far. Outside of this section and the one above, "t
 - **Event loops.** A Thread that changes `Client::state()`, by a timer or by I/O, claims an event loop, which the client puts in the VM whenever that Thread runs.
   The loop parks in `waitForEvents()`, and one native thread watches the descriptors of all. Up to `jsThreadCarriers` Threads that are alone on their carrier
   block on their descriptor themselves, and keep the carrier. The shell has one loop for all Threads of a VM, and the first runs the callbacks of the others.
+- **Owners.** A heap only tells the VM of a cell. An embedder that has to know the Thread has it put behind the cells of its own subspaces (`stampCells()`).
+  For a task whose Thread has ended it asks for a new one on the same VM (`requestThread()`).
 - **System calls** that can wait for another Thread are made by a helper if the carrier has other Threads (`tryRunElsewhere()`).
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
@@ -73,7 +75,7 @@ Only Linux x86-64 has this so far. Outside of this section and the one above, "t
 
 Threads share a carrier when more than `jsThreadCarriers` are blocked, when twice as many compute, or when `join()` runs one.
 
-- What belongs to a VM, as a WebAssembly instance or a host object does, can be used by all Threads of its carrier, where any other gets `ConcurrentAccessError`.
+- A WebAssembly instance, table or unshared memory can be used by all Threads of its carrier, where any other gets `ConcurrentAccessError`.
 - A task for the thread that made a cell goes to any event loop of that cell's VM, unless the embedder has noted the Thread.
 - An unhandled rejection waits for a Thread that may have made the promise in its current turn (`PromisesOfTurns`). That can be one that has not, and
   that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.

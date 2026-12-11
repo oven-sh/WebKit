@@ -129,6 +129,13 @@ private:
     WriteBarrier<Unknown>& exception() { return m_values[1]; }
     WriteBarrier<Unknown>& mapOfLocals() { return m_values[2]; }
 
+    void forgetStarter()
+    {
+        m_values[1].setUndefined();
+        m_starter.clear();
+        m_moduleClaim = nullptr;
+    }
+
     using Values = std::array<EncodedJSValue, 2 + numberOfInlineArguments>;
     inline Values takeValues();
     inline void didReturn(VM&, JSValue);

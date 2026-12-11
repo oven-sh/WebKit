@@ -124,6 +124,12 @@ IsoSubspace::IsoSubspace(JSC::IsoSubspace& server)
 {
 }
 
+void IsoSubspace::stampCells(uint64_t (*function)(VM&))
+{
+    static_cast<JSC::IsoSubspace*>(m_localAllocator.directory().subspace())->m_hasStamps = true;
+    m_localAllocator.stampCells(function);
+}
+
 } // namespace GCClient
 
 } // namespace JSC

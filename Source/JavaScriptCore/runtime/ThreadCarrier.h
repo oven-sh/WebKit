@@ -208,10 +208,12 @@ public:
         Resume = 1 << 5,
         FailUnstarted = 1 << 6,
         End = 1 << 7,
+        StartRequested = 1 << 8,
     };
     // From any thread.
     void request(uint32_t);
     void requestResume();
+    void requestThread();
 
     // In a pause. Leaves out the stack that the carrier has stopped on.
     void scanOtherStacks(const ScopedLambda<void(void*, void*)>&);
@@ -310,6 +312,7 @@ private:
     ThreadFiber* fiberForNewThread(JSThread*);
     ThreadFiber* handleRequests();
     ThreadFiber* resumeForLateTasks();
+    void startRequestedThreads();
     JSThread* steal(ThreadCarrier&, bool onlyOne);
     JSThread* stealUpTo(ThreadCarrier&, size_t, bool runsOldestLast = false);
     void tidy();
@@ -460,6 +463,7 @@ private:
     std::atomic<bool> m_didRingEventLoop { false };
     std::atomic<ThreadCarrier*> m_inviter { nullptr };
     std::atomic<unsigned> m_requestsToResume { 0 };
+    std::atomic<unsigned> m_requestedThreads { 0 };
     std::atomic<MonotonicTime> m_earliestDeadline { MonotonicTime::infinity() };
 
     alignas(64) UnstartedThreads m_unstarted;
