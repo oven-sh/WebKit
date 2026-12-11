@@ -411,8 +411,8 @@ ALWAYS_INLINE bool ThreadCarrier::tryPrepareStack(ThreadFiber& fiber)
 
 NEVER_INLINE void ThreadCarrier::didFindNoStack(ThreadFiber& fiber)
 {
-    // One that has started has nowhere to throw an error.
-    if (fiber.stack || fiber.wait || fiber.job != Job::CallFunction || fiber.threadOfJob->m_usesEventLoop) {
+    // One that has started, or that the client has requested, has nowhere to throw an error.
+    if (fiber.stack || fiber.wait || fiber.job != Job::CallFunction || fiber.threadOfJob->m_usesEventLoop || fiber.threadOfJob->m_staysOnVM) {
         m_waitingForMemory.append(&fiber);
         ++numberOfOpenWaits;
         return checkTimersBy(MonotonicTime::now() + 10_ms);
@@ -1059,8 +1059,11 @@ void ThreadCarrier::startRequestedThreads()
         JSThread* thread = JSThread::create(*m_vm, function->realm()->threadClassStructure(ThreadClass::Thread), values);
         thread->forgetStarter();
         thread->keepOnVM();
-        if (m_pool.tryActivate(*this, function->realm()))
-            makeReady(createFiber(Job::CallFunction, thread));
+        if (!m_pool.tryActivate(*this, function->realm())) {
+            m_requestedThreads += count + 1;
+            return checkTimersBy(MonotonicTime::now() + 10_ms);
+        }
+        makeReady(createFiber(Job::CallFunction, thread));
     }
 }
 
@@ -1309,7 +1312,7 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
     }
     if (requests & Tidy)
         tidy();
-    if (requests & StartRequested)
+    if ((requests & (StartRequested | CheckTimers)) && m_requestedThreads.load())
         startRequestedThreads();
     if (requests & StartOverdue) {
         if (m_current)
