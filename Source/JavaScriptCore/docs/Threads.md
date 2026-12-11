@@ -93,6 +93,7 @@ Compiled code on Linux x86-64 only (`ThreadMigration.cpp`, with `useJSThreadMigr
 ### What Threads of one carrier still share
 
 Threads share a carrier when more than `jsThreadCarriers` are blocked, when twice as many compute, or when `join()` runs one.
+To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsThreadTimeSlice=50 --jsThreadsPreemptAtPolls=1000`.
 
 - A WebAssembly instance, table or unshared memory can be used by all Threads of its carrier, where any other gets `ConcurrentAccessError`.
 - A task for the thread that made a cell goes to any event loop of that cell's VM, unless the embedder has noted the Thread.

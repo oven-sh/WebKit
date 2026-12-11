@@ -1645,6 +1645,8 @@ ALWAYS_INLINE uintptr_t ThreadCarrier::endWait(ThreadFiber& fiber, ThreadWait& w
         wait.wasWoken = fiber.park(vm) == ParkResult::Woken;
         didCheckException(vm);
     }
+    if (Options::jsThreadsPreemptAtPolls()) [[unlikely]]
+        preemptAtNextPoll();
     return std::exchange(wait.continuation, nullptr)(vm, wait);
 }
 
@@ -1816,7 +1818,7 @@ NEVER_INLINE void ThreadCarrier::preempt()
     if (m_pool.m_movesThreads)
         shareBeforePreempting();
     // Native code that calls the library may not expect any other script. One entry is that of a microtask or a task.
-    constexpr unsigned patienceWithNativeCode = 20;
+    unsigned patienceWithNativeCode = Options::jsThreadsPreemptAtPolls() ? 0 : 20;
     if (numberOfEntriesIntoVM() > m_member->numberOfMovableCalls + (m_current->job != Job::CallFunction) && ++m_preemptionsPutOff < patienceWithNativeCode)
         return;
 #if ENABLE(AOT)
@@ -1833,6 +1835,17 @@ NEVER_INLINE void ThreadCarrier::preempt()
     yield();
     --m_numberOfPreempted;
     m_isPreempting = false;
+    if (unsigned polls = Options::jsThreadsPreemptAtPolls(); polls && m_counts.preemptions % polls && hasReadyFiber()) [[unlikely]]
+        preemptAtNextPoll();
+}
+
+NEVER_INLINE void ThreadCarrier::preemptAtNextPoll()
+{
+    if (isRoot())
+        return;
+    m_trapsWithoutPreemption = 0;
+    m_requests.fetch_or(Preempt);
+    m_vm->traps().fireTrap(VMTraps::NeedSafepoint);
 }
 
 // Running Threads.
