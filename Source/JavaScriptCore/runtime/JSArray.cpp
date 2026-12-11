@@ -342,12 +342,12 @@ bool JSArray::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject,
 }
 
 // The general way takes the lock four more times.
-static NEVER_INLINE bool tryOverwriteNamedPropertyOfLockedArray(JSGlobalObject* globalObject, JSObject* array, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
+static NEVER_INLINE bool tryOverwriteNamedPropertyWithThreads(VM& vm, JSObject* array, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
     assumeThreadsEnabledIs<true>();
-    VM& vm = globalObject->vm();
+    CellLocker threadLocker { array };
     Structure* structure = array->structure();
-    if (slot.thisValue() != array || structure->mayBePrototype() || structure->mayHaveImmutableProperties() || structure->hasFrozenElementsInPlace())
+    if (structure->mayBePrototype() || structure->mayHaveImmutableProperties() || structure->hasFrozenElementsInPlace())
         return false;
     unsigned attributes = 0;
     PropertyOffset offset = structure->getForLockedObject(vm, propertyName, attributes);
@@ -361,10 +361,13 @@ static NEVER_INLINE bool tryOverwriteNamedPropertyOfLockedArray(JSGlobalObject* 
 // https://tc39.es/ecma262/#sec-array-exotic-objects-defineownproperty-p-desc
 bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
-    if (threadsEnabled() && slot.thisValue() == cell && propertyName == globalObject->vm().propertyNames->constructor) [[unlikely]] {
+    if (threadsEnabled() && slot.thisValue() == cell) [[unlikely]] {
+        VM& vm = globalObject->vm();
         // That ends in defineOwnProperty().
-        if (otherThreadsMayTakeForPristineArray(globalObject->vm(), asObject(cell)))
+        if (propertyName == vm.propertyNames->constructor && otherThreadsMayTakeForPristineArray(vm, asObject(cell)))
             return ordinarySetSlow(globalObject, asObject(cell), propertyName, value, cell, slot.isStrictMode());
+        if (propertyName != vm.propertyNames->length && tryOverwriteNamedPropertyWithThreads(vm, asObject(cell), propertyName, value, slot))
+            return true;
     }
 
     // Stores to all arrays come by Array.prototype, which they only read.
@@ -378,8 +381,6 @@ bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName prope
     }
 
     CellLocker threadLocker { cell };
-    if (threadsEnabled() && tryOverwriteNamedPropertyOfLockedArray(globalObject, asObject(cell), propertyName, value, slot)) [[unlikely]]
-        return true;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
