@@ -191,13 +191,6 @@ static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scra
 
 static void returnUnlessOperationRemembers(StubAssembler& jit, GPRReg owner, GPRReg scratch)
 {
-    // An operation that fills a new array can have copied elements into it, and a frame that holds that can be shared.
-    JumpList isPublishedArray;
-    if (jit.options().publishesCells) {
-        Jump isNoArray = jit.branchIfNotType(owner, ArrayType);
-        isPublishedArray = branchIfPublished(jit, owner);
-        isNoArray.link(&jit);
-    }
     Jump isNotFenced = jit.branchTest8(CCallHelpers::Zero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
     jit.memoryFence();
     Jump isBlack = jit.barrierBranchWithoutFence(owner, true);
@@ -207,7 +200,6 @@ static void returnUnlessOperationRemembers(StubAssembler& jit, GPRReg owner, GPR
     returnIfGrey(jit, owner);
     returnIfMarkStackTakes(jit, owner, scratch);
     isBlack.link(&jit);
-    isPublishedArray.link(&jit);
 }
 
 static void rememberOwnerAndReturn(StubAssembler& jit, GPRReg owner)
@@ -226,6 +218,11 @@ StubSignature signatureOfWriteBarrier(StubKey)
     return StubSignature::withoutResult({ gprOf(firstStubOperandRegister) });
 }
 
+StubSignature signatureOfRememberOwner(StubKey)
+{
+    return signatureOfWriteBarrier(writeBarrier());
+}
+
 void generateWriteBarrier(StubAssembler& jit)
 {
     const GPRReg owner = jit.operand(0);
@@ -235,8 +232,15 @@ void generateWriteBarrier(StubAssembler& jit)
     jit.returnToCaller();
 
     isWithinThreshold.link(&jit);
+    JumpList isScanned = jit.key().family() == StubFamily::WriteBarrier ? branchIfPublished(jit, owner) : JumpList();
     returnUnlessOperationRemembers(jit, owner, state);
+    isScanned.link(&jit);
     rememberOwnerAndReturn(jit, owner);
+}
+
+void generateRememberOwner(StubAssembler& jit)
+{
+    generateWriteBarrier(jit);
 }
 
 void returnAfterAddingExtraProperty(StubAssembler& jit, GPRReg object, std::optional<GPRReg> extraProperties, GPRReg scratch)
@@ -315,7 +319,7 @@ void generateRememberElement(StubAssembler& jit)
     JumpList slowPath;
     JumpList done;
 
-    // This finds a local value only if the test in front of the store is missing, which the verifier then reports.
+    // A built-in that stores into a confined array has no test in front of it.
     if (JumpList isPublished = branchIfPublished(jit, array); !isPublished.empty()) {
         JumpList needsNothing = jit.jump();
         isPublished.link(&jit);

@@ -229,7 +229,7 @@ AOT_DEFINE_NEW_COLLECTION(operationAOTNewWeakSet, WeakSet, weakSetStructure)
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTBarrierSlow, void, (Instance* instance, JSCell* cell))
 {
-    if (threadsEnabled() && cell->type() == ArrayType) [[unlikely]]
+    if (hasLocalStates() && cell->type() != GlobalObjectType) [[unlikely]]
         return instance->vm->writeBarrierSlowPath(cell);
     instance->vm->heap.rememberSlowPath(cell);
 }

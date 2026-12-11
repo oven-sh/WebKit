@@ -492,7 +492,7 @@ void ResolvedCallEmitter::recordMatch(const OperationContext& context, const Reg
     const RegExpCachedResult::State recordedState = part ? RegExpCachedResult::State::LazyWithSubstringInput : RegExpCachedResult::State::Lazy;
     m_out.store32As8(m_out.constInt32(static_cast<int32_t>(recordedState)), field(cachedResult + RegExpCachedResult::offsetOfReified()));
     m_out.store32As8(m_out.constInt32(0), field(cachedResult + RegExpCachedResult::offsetOfOneCharacterMatch()));
-    emitter<BarrierEmitter>().barrier(context, globalObject);
+    emitter<BarrierEmitter>().barrierWithoutPublication(context, globalObject);
 }
 
 void ResolvedCallEmitter::clearAbsentGroupBounds(const RegExpMatch& match)

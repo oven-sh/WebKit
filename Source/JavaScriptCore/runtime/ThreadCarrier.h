@@ -180,6 +180,7 @@ public:
         if (m_member->thread)
             m_promises.chargeSlow(m_member->thread);
     }
+    void didCollectLocally(CollectionScope scope) { m_promises.didCollectLocally(scope); }
     void stayAsideUntil(MonotonicTime, const ScopedLambda<void()>&);
     // These go by the low bits of a Thread's ID. The second is called in a pause, and gives null once the Thread has ended.
     void willMakeFinalizationRegistry();

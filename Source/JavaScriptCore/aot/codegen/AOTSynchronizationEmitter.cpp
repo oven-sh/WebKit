@@ -368,7 +368,7 @@ bool SynchronizationEmitter::tryGenerateAtomic(const ValueContext& value, Atomic
     else if (stored)
         bits = atomicExchange(object, slot.offset, slot.width(), stored);
     if (stored && !calculates && typeOf(arguments.back()).hasCells())
-        emitter<BarrierEmitter>().barrier(value, object);
+        emitter<BarrierEmitter>().barrierWithoutPublication(value, object);
     m_out.jump(isDone);
 
     if (hasLostRace) {

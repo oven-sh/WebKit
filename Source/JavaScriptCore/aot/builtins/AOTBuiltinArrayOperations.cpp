@@ -1430,7 +1430,7 @@ static bool tryMoveStartForward(VM& vm, JSArray* array)
     moved->setPublicLength(publicLength);
     moved->setVectorLength(vectorLength);
     moved->indexingHeader()->elementsStartOffset(0) = slotsInFront + 1;
-    array->setButterfly(vm, moved);
+    array->setMovedButterfly(vm, moved);
     if (newStructure)
         array->setStructure(vm, newStructure);
     return true;

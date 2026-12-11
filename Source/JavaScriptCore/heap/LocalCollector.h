@@ -76,6 +76,8 @@ public:
         return static_cast<ptrdiff_t>(OBJECT_OFFSETOF(PreciseAllocation, m_isShared)) - static_cast<ptrdiff_t>(PreciseAllocation::headerSize());
     }
 
+    void shareHeapIfLarge();
+    void shareSurvivorsIfAsked();
     void willStartFirstThread(JSGlobalObject*);
 
     // Of what the VM has allocated since the last global collection, what only the next one can free.
@@ -98,6 +100,7 @@ private:
     bool canCollect() const;
     size_t bytesInNursery() const;
     void collect(CollectionScope);
+    void didMarkAllLocalCells();
     void unmarkLocalCells();
     void markRoots(CurrentThreadState&);
     void markUntilFixpoint();
@@ -141,7 +144,9 @@ private:
     size_t m_limitOfOldLocalBytes;
     size_t m_bytesGivenUp { 0 };
     size_t m_bytesGivenUpInLastCycle { 0 };
+    size_t m_localBytesAfterFullCollection { 0 };
     bool m_isLeftToGlobalCollector { false };
+    std::atomic<bool> m_sharesSurvivors { false };
 };
 
 } // namespace JSC

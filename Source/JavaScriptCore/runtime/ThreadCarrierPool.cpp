@@ -550,6 +550,8 @@ bool ThreadCarrierPool::tryActivate(ThreadCarrier& starter, JSGlobalObject* real
     VM& vm = *starter.m_vm;
     bool isFirst = !m_group.hasThreads();
     if (isFirst) {
+        if (auto* local = vm.heap.localCollector())
+            local->shareHeapIfLarge();
         vm.ensureTerminationException();
         if (!cageHasRoomForThread(vm, true) || !m_group.tryPrepareForFirstThread())
             return false;

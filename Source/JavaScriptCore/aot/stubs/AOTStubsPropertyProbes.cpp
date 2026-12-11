@@ -966,7 +966,7 @@ void storeFieldByTable(StubAssembler& jit, const FieldTableProbe& probe, GPRReg 
     auto storeValue = [&](BaseIndex slot, JumpList& isEmpty) {
         isEmpty.append(jit.branchTest64(CCallHelpers::Zero, slot));
         jit.store64(value, slot);
-        jit.linkToStub(jit.branchIfCell(value), writeBarrier());
+        jit.linkToStub(jit.branchIfCell(value), writeBarrierWithoutPublication(jit.options().publishesCells));
         jit.returnToCaller();
     };
 
@@ -1122,7 +1122,7 @@ void storeFieldByTable(StubAssembler& jit, const FieldTableProbe& probe, GPRReg 
         }
         leaveUnlessKindIsAccepted(goesByItsRecord);
         jit.store64(value, boxedSlot);
-        jit.linkToStub(jit.branchIfCell(value), writeBarrier());
+        jit.linkToStub(jit.branchIfCell(value), writeBarrierWithoutPublication(jit.options().publishesCells));
         jit.returnToCaller();
 
         isNotBoxed.link(&jit);
@@ -1133,7 +1133,7 @@ void storeFieldByTable(StubAssembler& jit, const FieldTableProbe& probe, GPRReg 
         Jump isMarker = jit.branchIfNotCell(value);
         encodeCellOfProgram(jit, value, kind);
         jit.store32(kind, narrowSlot);
-        jit.jumpToStub(writeBarrier());
+        jit.jumpToStub(writeBarrierWithoutPublication(jit.options().publishesCells));
 
         isMarker.link(&jit);
         jit.store32(value, narrowSlot);
@@ -1157,7 +1157,7 @@ void storeFieldByTable(StubAssembler& jit, const FieldTableProbe& probe, GPRReg 
             Jump createsMarker = jit.branchIfNotCell(value);
             encodeCellOfProgram(jit, value, kind);
             jit.store32(kind, BaseIndex(probe.receiver, operand, CCallHelpers::TimesOne));
-            jit.jumpToStub(writeBarrier());
+            jit.jumpToStub(writeBarrierWithoutPublication(jit.options().publishesCells));
 
             createsMarker.link(&jit);
             jit.store32(value, BaseIndex(probe.receiver, operand, CCallHelpers::TimesOne));

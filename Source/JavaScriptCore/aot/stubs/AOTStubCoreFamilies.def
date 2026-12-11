@@ -25,6 +25,7 @@ v(PollBeforeEntering, InternalEntry, (Plain, FunctionObject), FormAxis, 0, 0, Al
 v(WriteBarrier, CalledByCode, (), SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, reads(RuntimeState), WriteBarrier)
 v(RememberElement, CalledByCode, (), SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, reads(RuntimeState, ArrayStorage) | writes(RuntimeState), RememberElement)
 v(Publish, CalledByCode, (), SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, reads(RuntimeState) | writes(RuntimeState), Publish)
+v(RememberOwner, CalledByCode, (), SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, reads(RuntimeState), RememberOwner)
 
 v(AllocateCell, CalledByCode, (Header, HeaderAndWords, HeaderAndZeros, HeaderAndWordsAndZeros), FormAxis | CountAxis | OperandRegisterAxis | SlowPathRecurs, 0, 5, AllISAs, NoISA, AlternateResults, Never, MayCall, ClobbersOnlyScratch, reads(AllocatorState) | writes(AllocatorState), AllocateCell)
 v(AllocateCellFromTemplate, CalledByCode, (Header, HeaderAndWords), FormAxis | CountAxis | OperandRegisterAxis | SlowPathRecurs, 2, 16, AllISAs, NoISA, FewAlternateResults, Never, MayCall, ClobbersOnlyScratch, reads(AllocatorState) | writes(AllocatorState), AllocateCellFromTemplate)

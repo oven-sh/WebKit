@@ -299,8 +299,8 @@ void didStore(Heap& heap, const JSCell* owner, JSCell* value, void* caller)
         local.publish(value);
         return reportLate(owner, caller);
     }
-    // Under its lock, its butterfly may not fit its structure yet.
-    if (!isLockedByThisThread(owner) && tryScanAgain(local, owner, caller))
+    // Under either of its locks, its butterfly may not fit its structure yet.
+    if (!isLockedByThisThread(owner) && !owner->cellLock().isLocked() && tryScanAgain(local, owner, caller))
         return;
     if (!local.ownersToScan.containsIf([&](auto& entry) { return entry.first == owner; }))
         local.ownersToScan.append({ owner, caller });

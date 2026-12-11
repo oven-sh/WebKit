@@ -507,6 +507,7 @@ public:
     
     typedef void (*CFinalizer)(JSCell*);
     JS_EXPORT_PRIVATE void addFinalizer(JSCell*, CFinalizer);
+    bool isOwnerOfCFinalizers(const WeakHandleOwner* owner) const { return owner == &m_cFinalizerOwner; }
     using LambdaFinalizer = WTF::Function<void(JSCell*)>;
     JS_EXPORT_PRIVATE void addFinalizer(JSCell*, LambdaFinalizer);
 

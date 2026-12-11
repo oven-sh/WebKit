@@ -710,7 +710,7 @@ PreludeExit emitPrivateSetPrelude(StubAssembler& jit)
         isInObject.link(&jit);
         jit.store64(value, BaseIndex(storage, location, CCallHelpers::TimesOne));
     }, [&] {
-        jit.jumpToStub(writeBarrier());
+        jit.jumpToStub(writeBarrierWithoutPublication(jit.options().publishesCells));
     });
 }
 

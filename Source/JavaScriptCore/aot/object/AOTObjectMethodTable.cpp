@@ -848,6 +848,7 @@ bool Object::tryDefineAccessorsOfLiteral(VM& vm, JSGlobalObject* globalObject, s
         if (slot.setter != AccessorDefinitionPlan::noDefinition)
             setter = asObject(JSValue::decode(keysAndFunctions[slot.setter * 2 + 1]));
         auto* accessor = GetterSetter::create(vm, globalObject, getter, setter);
+        Publication::willStoreCell(vm, this, accessor);
         bool isWritten = tryWriteSlot(state.instance, slot.field->slot.representation(), slotOf(*slot.field), accessor);
         RELEASE_ASSERT(isWritten);
         vm.writeBarrier(this, accessor);

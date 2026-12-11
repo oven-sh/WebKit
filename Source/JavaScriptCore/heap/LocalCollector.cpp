@@ -44,8 +44,8 @@ namespace JSC {
 
 using SharedBits = MarkedBlock::Handle::SharedBits;
 
-// Marking more than this would keep a global pause waiting.
-static constexpr size_t maxOldLocalBytes = 32 * MB;
+// Marking more than this at once would stall the thread, and a global pause with it, for too long.
+static constexpr size_t maxOldLocalBytes = 128 * MB;
 
 static thread_local bool s_isCollecting;
 
@@ -566,6 +566,29 @@ bool LocalCollector::isPrivateVariable(const JSCell* scope, const void* slot) co
     return m_privateVariables.find(scope)->value.get(static_cast<const WriteBarrierBase<Unknown>*>(slot) - variables);
 }
 
+// Most of what a program builds before its first thread is input for the threads. Publishing would visit all of that on one core.
+// An eden collection visits only the young cells, which the next one would have had to.
+void LocalCollector::shareHeapIfLarge()
+{
+    constexpr size_t largestHeapToPublish = 4 * MB;
+    if (!Options::useUnsoundLocalCollection() || m_heap.objectSpace().capacity() <= largestHeapToPublish || m_heap.isDeferred())
+        return;
+    m_sharesSurvivors.store(true);
+    m_heap.collect(Synchronousness::Sync, CollectionScope::Eden);
+    m_sharesSurvivors.store(false);
+}
+
+void LocalCollector::shareSurvivorsIfAsked()
+{
+    if (!m_sharesSurvivors.load() && !Options::shareAllSurvivors())
+        return;
+    m_heap.forEachHeapOfGroup([](Heap& heap) {
+        heap.m_threadLocalCollector->forgetLocalCells();
+        heap.m_threadLocalCollector->shareAllMarkedCells();
+    });
+    dataLogLnIf(Options::logLocalCollection(), "[All survivors are shared]");
+}
+
 void LocalCollector::willStartFirstThread(JSGlobalObject* realm)
 {
     VM& vm = m_heap.vm();
@@ -615,7 +638,7 @@ void LocalCollector::forgetLocalCells()
     for (ArrayBuffer* buffer : m_heap.m_arrayBuffers.objects())
         buffer->setIsLocal(false);
     m_oldLocalBytes = 0;
-    m_limitOfOldLocalBytes = m_nurserySize / 2;
+    didMarkAllLocalCells();
     m_weakEntries.clear();
     m_pinned.clear();
     m_numberOfExaminedPins = 0;
@@ -653,7 +676,15 @@ void LocalCollector::doWork()
 {
     if (bytesInNursery() <= m_nurserySize || !canCollect())
         return scanOwners();
-    collect(m_oldLocalBytes > m_limitOfOldLocalBytes && m_oldLocalBytes < maxOldLocalBytes ? CollectionScope::Full : CollectionScope::Eden);
+    // What one task builds is often dead by the next, so nothing is left to the global collector before a full collection has found it alive.
+    bool isLastChance = m_oldLocalBytes + bytesInNursery() >= maxOldLocalBytes && m_localBytesAfterFullCollection < maxOldLocalBytes * 2 / 3;
+    collect((isLastChance || m_oldLocalBytes > m_limitOfOldLocalBytes) && m_oldLocalBytes < maxOldLocalBytes ? CollectionScope::Full : CollectionScope::Eden);
+}
+
+void LocalCollector::didMarkAllLocalCells()
+{
+    m_localBytesAfterFullCollection = m_oldLocalBytes;
+    m_limitOfOldLocalBytes = m_oldLocalBytes + std::max(m_oldLocalBytes, m_nurserySize / 2);
 }
 
 // Other threads read the marks of shared cells meanwhile, and those stay set.
@@ -862,6 +893,7 @@ void LocalCollector::collect(CollectionScope scope)
     SlotVisitor& visitor = *m_visitor;
     bool isFull = scope == CollectionScope::Full;
     sanitizeStackForVM(vm);
+    vm.groupMember()->carrier->willStop();
     CollectingScope collectingScope(m_heap);
     SetForScope isCollecting { s_isCollecting, true };
     SetForScope isCollectingLocally { m_heap.m_isCollectingLocally, true };
@@ -905,6 +937,7 @@ void LocalCollector::collect(CollectionScope scope)
     if (vm.clientData)
         vm.clientData->reconcileWeakReferencesAtGCEnd(vm, scope);
     space.prepareForAllocation();
+    vm.groupMember()->carrier->didCollectLocally(scope);
     space.m_conservativeScanIsPrepared = false;
     m_heap.m_worldIsStopped = false;
     m_heap.m_collectionScope = std::nullopt;
@@ -921,15 +954,13 @@ void LocalCollector::collect(CollectionScope scope)
     size_t survived = marked + bytesOfBuffers + (m_heap.m_extraMemorySize - extraMemoryBefore);
     m_oldLocalBytes += survived;
     if (isFull)
-        m_limitOfOldLocalBytes = m_oldLocalBytes + std::max(m_oldLocalBytes, m_nurserySize / 2);
+        didMarkAllLocalCells();
     else if (m_oldLocalBytes >= maxOldLocalBytes)
         m_bytesGivenUp += survived;
-    else if (survived > bytesInNursery() / 4 && m_oldLocalBytes > maxOldLocalBytes / 4) {
+    else if (survived > bytesInNursery() * 3 / 4 && m_limitOfOldLocalBytes < maxOldLocalBytes / 8) {
         // It is building something.
         m_limitOfOldLocalBytes += survived;
-        m_bytesGivenUp += survived;
-    } else if (survived > bytesInNursery() * 3 / 4)
-        m_limitOfOldLocalBytes += survived;
+    }
     m_startOfNursery = m_heap.totalBytesAllocatedThisCycle();
     dataLogLnIf(Options::logLocalCollection(), "[Local ", scope, " of thread ", vm.groupMember()->index(), ": ", (MonotonicTime::now() - start).milliseconds(), " ms, survived ", survived / KB, " kb, old ", m_oldLocalBytes / KB, " kb, given up ", m_bytesGivenUp / KB, " kb, pinned ", m_pinned.size(), "]");
 }
@@ -1005,7 +1036,7 @@ void LocalCollector::didFinishGlobalMarking()
     size_t marked = m_heap.m_bytesMarkedThisCycle.loadRelaxed();
     if (isFull) {
         m_oldLocalBytes = marked - std::min(marked, sharedBytes);
-        m_limitOfOldLocalBytes = m_oldLocalBytes + std::max(m_oldLocalBytes, m_nurserySize / 2);
+        didMarkAllLocalCells();
     } else
         m_oldLocalBytes += marked;
     m_startOfNursery = 0;

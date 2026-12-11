@@ -30,6 +30,7 @@ public:
     }
     // In front of a collection, which can begin while the allocator is between two blocks.
     void chargeSlow(JSThread*);
+    void didCollectLocally(CollectionScope);
 
     ALWAYS_INLINE void didEndTurn(JSThread* thread)
     {

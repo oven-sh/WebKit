@@ -1115,6 +1115,8 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
         verifyGC();
     if (Options::verifyPublication() && m_group && m_group->hasThreads() && m_rootHeapOfGroup->localCollector()) [[unlikely]]
         Publication::verifyHeaps(*this);
+    if (auto* local = m_group ? m_rootHeapOfGroup->localCollector() : nullptr) [[unlikely]]
+        local->shareSurvivorsIfAsked();
 
     // Each step can look at what the one before has done to any heap.
     auto actAsEachHeap = [&](NOESCAPE const auto& step) {

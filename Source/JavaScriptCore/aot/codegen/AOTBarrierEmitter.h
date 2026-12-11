@@ -21,6 +21,7 @@ public:
     void barrierAfterStore(const ValueContext& store, CellPointer owner, const Type& storedType);
     void elementBarrierAfterStore(const ValueContext& store, CellPointer array, std::span<const Boxed> stored);
     void barrier(const OperationContext&, CellPointer owner);
+    void barrierWithoutPublication(const OperationContext&, CellPointer owner);
     OwnerBarrier barrierOfExtension(const ValueContext& store) const;
     void stopIfCellIsOldAndNotRemembered(const ValueContext& store, CellPointer owner);
     void markCard(uint32_t cardMention);
@@ -42,6 +43,7 @@ private:
     enum class BarrierDecision : uint8_t { Emit, OwnerIsInFrame, OwnerCannotBeMarked, LaterBarrierCovers, StoresNoCell };
 
     BarrierDecision decide(const ValueContext& store, bool mayStoreCell) const;
+    void barrier(const OperationContext&, CellPointer owner, StubKey);
     bool shouldEmitBarrier(const ValueContext& store, bool mayStoreCell);
     ValueID ownerOperandOf(const Operation& store) const;
     bool ownerIsInFrame(const Operation& store) const;

@@ -528,6 +528,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, publishFromHandles, true, Normal, "A native handle publishes its cell. Off is unsound, and for measuring what that costs."_s) \
     v(Unsigned, verifyPublication, 0, Normal, "1 logs and 2 crashes on a cell that another thread can reach and that has not been published."_s) \
     v(Unsigned, skipEveryNthPublication, 0, Normal, "For testing verifyPublication."_s) \
+    v(Bool, shareAllSurvivors, false, Normal, "For verifyPublication: what survives a global collection is shared, so every store into an old cell has to publish."_s) \
     v(Bool, logPublication, false, Normal, "With verifyPublication, prints how much is local and shared at each global collection."_s) \
     v(Bool, useGlobalGC, false, Normal, nullptr) \
     v(Bool, useJSThreads, false, Normal, "Expose Thread, Lock, Condition and ThreadLocal. Turns off the JIT tiers for JavaScript."_s) \

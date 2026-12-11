@@ -1187,7 +1187,7 @@ void ElementAccessEmitter::overwriteElementOfOrdinaryObject(const ValueContext& 
     branchUnless(isNotEmpty(loadBoxedElement(elements, test.indexInside)), notFound);
     m_out.store64(stored.value(), elementOfUnknownForm(elements, test.indexInside));
     if (!typeOfStored.hasOnlyPrimitives(Primitive::Number | Primitive::Boolean | Primitive::UndefinedOrNull))
-        emitter<BarrierEmitter>().barrier(store, holder);
+        emitter<BarrierEmitter>().barrierWithoutPublication(store, holder);
 }
 
 Boxed ElementAccessEmitter::readBoxedElement(const ValueContext& value, const ArrayElements& elements, Integer index, LBasicBlock isAbsent)

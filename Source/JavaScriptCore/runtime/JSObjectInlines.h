@@ -108,6 +108,16 @@ inline Structure* JSFinalObject::createStructure(VM& vm, JSGlobalObject* globalO
     return Structure::create(vm, globalObject, prototype, typeInfo(), info(), defaultIndexingType, inlineCapacity);
 }
 
+inline void JSObject::setMovedButterfly(VM& vm, Butterfly* butterfly)
+{
+    if (!hasLocalStates()) [[likely]]
+        return setButterfly(vm, butterfly);
+    WTF::storeStoreFence();
+    butterflyRef().setWithoutBarrier(butterfly);
+    vm.heap.writeBarrierWithoutPublication(this);
+    WTF::storeStoreFence();
+}
+
 inline void JSObject::setButterfly(VM& vm, Butterfly* butterfly)
 {
     if (isX86() || vm.heap.hasConcurrentReaders()) {

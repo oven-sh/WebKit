@@ -580,7 +580,7 @@ static void finishRecordOfMatch(StubAssembler& jit, GPRReg globalObject, GPRReg 
         needsBarrier.link(&part);
         part.emitFunctionPrologue();
         part.move(owner, part.clobberRegister(firstStubOperandRegister));
-        part.callStub(writeBarrier());
+        part.callStub(writeBarrierWithoutPublication(part.options().publishesCells));
         part.emitFunctionEpilogue();
         part.jump().linkTo(isRecorded, &part);
     });

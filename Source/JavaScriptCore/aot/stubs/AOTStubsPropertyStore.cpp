@@ -83,7 +83,7 @@ void generatePutById(StubAssembler& jit)
     };
     auto storeAndReturn = [&](BaseIndex location) {
         jit.store64(A1, location);
-        jit.linkToStub(jit.branchIfCell(A1), writeBarrier());
+        jit.linkToStub(jit.branchIfCell(A1), writeBarrierWithoutPublication(jit.options().publishesCells));
         jit.returnToCaller();
     };
     auto storeInlineByCell = [&] {

@@ -636,6 +636,8 @@ public:
 
     // Call this when you do not need to change the structure.
     inline void setButterfly(VM&, Butterfly*); // Defined in JSObjectInlines.h
+    // For another address in the same storage. Unlike that, it has no shared object scanned, so the Structure need not fit yet.
+    inline void setMovedButterfly(VM&, Butterfly*); // Defined in JSObjectInlines.h
 
     // Call this if you do need to change the structure, or if you changed something about a structure
     // in-place.

@@ -172,7 +172,7 @@ Operand ArrayBuiltinEmitter::removeFirstElement(const InlineCall& call, const Ar
     branchUnless(logicalNot(elements().isHole(form, first)), isAbsent);
     callStub(call.context(), shiftFewElements(form.kind == ArrayStorage::Double), { storage.array.value() });
     if (form.holdsCells)
-        emitter<BarrierEmitter>().barrier(call.context(), storage.array);
+        emitter<BarrierEmitter>().barrierWithoutPublication(call.context(), storage.array);
     return first;
 }
 

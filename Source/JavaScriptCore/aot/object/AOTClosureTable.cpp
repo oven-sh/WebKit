@@ -418,6 +418,7 @@ JSValue Object::materializeDeferredClosure(VM& vm, const FieldData& field)
     JSCell* held = closure;
     if (field.isAccessor()) [[unlikely]]
         held = GetterSetter::create(vm, state.instance.globalObject, closure, nullptr);
+    Publication::willStoreCell(vm, this, held);
     at<uint32_t>(field.slot.offset) = MarkedBlockCage::encode(cageBase, held);
     vm.writeBarrier(this, held);
     return held;

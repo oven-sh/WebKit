@@ -37,6 +37,7 @@
 #include "JSNativeStdFunction.h"
 #include "JSWithScope.h"
 #include "ObjectConstructor.h"
+#include "Publication.h"
 #include "Symbol.h"
 #include "SymbolTable.h"
 #include "TopExceptionScope.h"
@@ -483,6 +484,7 @@ void EvalBindings::writeBinding(VM& vm, const EvalBindingData& binding, JSValue 
         RELEASE_ASSERT(representation != SlotRepresentation::DeferredClosure);
         ProgramStatics& statics = *m_instance->state->statics;
         m_instance->state->countWriteForEffectsNet(Typed::CountInEffectsNet::WordsOfStaticsWritten);
+        Publication::publish(vm, value);
         RELEASE_ASSERT(tryWriteSlot(*m_instance, representation, m_instance->statics() + offset, value));
         statics.didWriteVariable(offset);
         if (traitsOf(representation).holdsCell)
@@ -491,6 +493,7 @@ void EvalBindings::writeBinding(VM& vm, const EvalBindingData& binding, JSValue 
     }
     case EvalBindingForm::EnvironmentSlot: {
         auto* environment = cellOperandOf<Environment>(m_operands.get(), binding);
+        Publication::willStore(vm, environment, value);
         RELEASE_ASSERT(tryWriteSlot(*m_instance, representation, &environment->at<uint8_t>(offset), value));
         vm.writeBarrier(environment, value);
         return;

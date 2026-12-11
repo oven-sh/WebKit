@@ -65,6 +65,14 @@ void PromisesOfTurns::chargeSlow(JSThread* thread)
         add(blockBefore(to), to);
 }
 
+// That starts the allocator over, without a new version.
+void PromisesOfTurns::didCollectLocally(CollectionScope scope)
+{
+    m_lastCursor = 0;
+    m_numberOfFullBlocks = 0;
+    didGarbageCollect(scope);
+}
+
 // Other Threads get the addresses of the dead ones next.
 void PromisesOfTurns::didGarbageCollect(CollectionScope scope)
 {

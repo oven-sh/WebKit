@@ -128,7 +128,7 @@ void BarrierEmitter::barrierAfterStore(const ValueContext& store, CellPointer ow
             stopIfCellIsOldAndNotRemembered(store, owner);
         return;
     }
-    barrier(store, owner);
+    barrierWithoutPublication(store, owner);
     m_generator.noteThatOwnerIsRememberedBehind(store.id());
 }
 
@@ -146,6 +146,16 @@ void BarrierEmitter::callBarrierStub(const OperationContext& context, StubKey ke
 
 void BarrierEmitter::barrier(const OperationContext& context, CellPointer owner)
 {
+    barrier(context, owner, writeBarrier());
+}
+
+void BarrierEmitter::barrierWithoutPublication(const OperationContext& context, CellPointer owner)
+{
+    barrier(context, owner, writeBarrierWithoutPublication(m_generator.program().publishesCells));
+}
+
+void BarrierEmitter::barrier(const OperationContext& context, CellPointer owner, StubKey slowStub)
+{
     m_owesFenceBehindStores = false;
     LBasicBlock slowPath = newBlock();
     LBasicBlock continuation = newBlock();
@@ -153,7 +163,7 @@ void BarrierEmitter::barrier(const OperationContext& context, CellPointer owner)
     ScopeFork fork = m_out.forkScope();
     m_out.branch(isBeyondThreshold.value(), normalEdge(continuation), rareEdge(slowPath));
     m_out.appendToArm(slowPath, fork);
-    callBarrierStub(context, writeBarrier(), { owner.value() }, { .isOnRarePath = true });
+    callBarrierStub(context, slowStub, { owner.value() }, { .isOnRarePath = true });
     m_out.jump(continuation);
     m_out.appendToJoin(continuation, fork);
 }
@@ -193,9 +203,11 @@ void BarrierEmitter::elementBarrierAfterStore(const ValueContext& store, CellPoi
     ScopeFork fork = m_out.forkScope();
     m_out.branch(isBeyondThreshold.value(), normalEdge(continuation), rareEdge(slowPath));
     m_out.appendToArm(slowPath, fork);
+    bool isPublished = false;
+    forEachStoredOperand(store.value(), [&](ValueID) { isPublished = true; });
     for (Boxed value : stored) {
         // An old value can be local.
-        if (m_generator.program().publishesCells) {
+        if (m_generator.program().publishesCells && !isPublished) {
             callBarrierStub(store, rememberElement(), { array.value(), value.value() }, { .isOnRarePath = true });
             continue;
         }

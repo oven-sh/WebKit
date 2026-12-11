@@ -2019,7 +2019,7 @@ void SavedFrameEmitter::keepInHeapFrame(const ValueContext& defined)
         return;
     if (generator().program().publishesCells)
         emitter<BarrierEmitter>().publishUnlessOwnerIsLocal(defined, frame, true, [&] { return frame; });
-    emitter<BarrierEmitter>().barrier(defined, CellPointer(frame));
+    emitter<BarrierEmitter>().barrierWithoutPublication(defined, CellPointer(frame));
 }
 
 bool SavedFrameEmitter::isNamedAbove(uint32_t stretchWhereNamed)

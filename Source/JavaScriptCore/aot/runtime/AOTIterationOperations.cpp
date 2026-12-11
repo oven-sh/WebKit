@@ -379,8 +379,10 @@ static JSFunction* makeFunctionOfLibrary(JSGlobalObject*, BuiltinID);
 
 static ALWAYS_INLINE JSFunction* functionOfLibrary(JSGlobalObject* globalObject, JSCell*& kept, BuiltinID helper)
 {
-    if (!kept) [[unlikely]]
+    if (!kept) [[unlikely]] {
         kept = makeFunctionOfLibrary(globalObject, helper);
+        pinForLocalCollector(globalObject->vm(), kept);
+    }
     return uncheckedDowncast<JSFunction>(kept);
 }
 
