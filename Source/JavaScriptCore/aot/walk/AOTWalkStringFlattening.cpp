@@ -280,8 +280,12 @@ void flattenStringsReadByLoop(Walker& walker, BlockID inputHead, std::span<const
             return true;
         if (value.opcode() == Opcode::PropGet)
             return !value.isFreeName() && index.stripCasts(value.objectOperand()) == string;
+        if (value.opcode() == Opcode::ElemGet) {
+            Reference view = value.objectOperand().index() < firstValueOfLoop ? walker.referenceOf(value.objectOperand()) : Reference();
+            return view && isViewOfNumbersReadInLine(walker, walker.typeOf(view)) && isNumberAtFirst(value.propertyOperand());
+        }
         ValueID user = index.onlyUsingValue(value.id());
-        bool computes = numberProducingOperators.contains(value.opcode()) || isCallOfMathFunction(walker, index, value);
+        bool computes = allNumericOperators.contains(value.opcode()) || isCallOfMathFunction(walker, index, value);
         if (!computes || !user || index.isParameter(user) || index.blockOf(user) != body)
             return false;
         bool takesNumbers = true;
