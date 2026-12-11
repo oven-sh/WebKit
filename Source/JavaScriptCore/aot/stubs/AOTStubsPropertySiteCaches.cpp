@@ -2282,6 +2282,9 @@ static void emitCallMethodAtSite(StubAssembler& jit, unsigned lentArguments, Nam
     JumpList hasForm;
     hasForm.append(jit.branch32(CCallHelpers::Above, Address(calleeGPR, GetterSetter::offsetOfReturnedCapture() + sizeof(uint32_t)), TrustedImm32((1 << 24) - 1)));
     jit.loadPtr(Address(calleeGPR, GetterSetter::offsetOfReturnedCapture()), key);
+    // Another thread may have just filled the word.
+    if (jit.options().usesThreads)
+        hasForm.append(jit.branchTest64(CCallHelpers::NonZero, key, TrustedImm64(-(1ll << ReturnedCaptureData::formShift))));
     Jump isUnknown = jit.branchTestPtr(CCallHelpers::Zero, key);
     jit.load64(Address(key), key);
     Jump isEmpty = jit.branchTest64(CCallHelpers::Zero, key);
@@ -2294,6 +2297,8 @@ static void emitCallMethodAtSite(StubAssembler& jit, unsigned lentArguments, Nam
     if (!jit.options().useWideReferences) {
         isNoClosureCell.append(jit.branch8(CCallHelpers::NotEqual, Address(calleeGPR, GetterSetter::offsetOfReturnedCapture() + ReturnedCaptureData::formShift / 8), TrustedImm32(ReturnedCaptureData::isClosureCell)));
         jit.load64(Address(calleeGPR, GetterSetter::offsetOfReturnedCapture()), key);
+        if (jit.options().usesThreads)
+            isNoClosureCell.append(jit.branchTest64(CCallHelpers::Signed, key));
         jit.lshift64(TrustedImm32(64 - ReturnedCaptureData::formShift), key);
         jit.urshift64(TrustedImm32(64 - ReturnedCaptureData::formShift), key);
         jit.load32(Address(key), key);

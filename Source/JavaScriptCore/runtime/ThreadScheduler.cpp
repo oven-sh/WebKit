@@ -13,6 +13,7 @@
 #include "JSCInlines.h"
 #include "JSPromise.h"
 #include "JSThread.h"
+#include "MarkedBlockCage.h"
 #include "TopExceptionScope.h"
 #include "VMEntryScope.h"
 #include <wtf/RunLoop.h>
@@ -187,8 +188,30 @@ private:
 
 } // anonymous namespace
 
+// A new heap takes a block for each kind of cell before its thread can be given an error.
+static bool cageHasRoomForThread(VM& vm)
+{
+    if (!MarkedBlockCage::isRequired())
+        return true;
+    MarkedBlockCage& cage = vm.heap.cage();
+    if (static_cast<uint64_t>(cage.usedIndices().count) << MarkedBlockCage::shift < g_jscConfig.markedBlockCageSize / 2)
+        return true;
+    auto hasRoom = [&] {
+        std::array<void*, 128> blocks;
+        size_t count = 0;
+        while (count < blocks.size() && (blocks[count] = cage.tryAllocateAligned(MarkedBlock::blockSize, MarkedBlock::blockSize)))
+            ++count;
+        for (void* block : std::span { blocks }.first(count))
+            cage.free(block);
+        return count == blocks.size();
+    };
+    return hasRoom() || (vm.heap.tryCollectForExhaustedCage(nullptr, nullptr) && hasRoom());
+}
+
 bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
 {
+    if (!cageHasRoomForThread(vm))
+        return false;
     if (!m_group.hasThreads()) {
         vm.ensureTerminationException();
         m_group.willStartFirstThread();

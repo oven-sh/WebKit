@@ -125,6 +125,19 @@ shape. That is enough because of these rules:
 - Every slot of any other published butterfly is a hole or a value of its shape at all times, and the butterfly is not freed or
   reallocated in place before the next collection.
 
+## Listing and copying properties
+
+`Object.keys()`, `values()`, `entries()`, `assign()`, `getOwnPropertyDescriptors()` and spread hold the lock of what they read, so they
+see the keys of one moment unless they run a getter or a trap. `for`-`in` lists the object's own keys that way, and then each prototype's. The
+list is cached only if the prototypes have the same structures before and after.
+
+`JSON.stringify()` is no snapshot. Its fast path shares the locks of the objects that it is inside of, so another thread that uses
+one of those may wait for as long as that object is being written.
+
+A proxy has no state to lock but its handler, which is read once since it can be revoked. Code that takes several steps on one locks the object
+behind it (`targetToLock()`). Otherwise a store, which asks for the property and then defines only its value, would bring back a
+deleted property as read-only and permanent. A `defineProperty` or `getOwnPropertyDescriptor` trap lets other threads in between those steps.
+
 ## Strings and symbols
 
 Strings are read without a lock. A `JSString` goes from rope to flat and from flat to atom, each time by one compare-and-swap of
@@ -205,6 +218,20 @@ end where JavaScript could run: at a callback, an accessor, or the conversion of
 `for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
 Threads that share an array iterator get each index once.
 
+## Objects in compiled code
+
+Compiled code reads and overwrites a filled slot in the cell with no lock, shared or not. The object's lock guards the rest: empty slots, the
+order word, the extension and the extra properties. A field is created value first. An extension is replaced by a larger copy, so stores into it lock.
+
+What would break a test that code has just made is done with the other threads stopped, if the layout may be shared: emptying a slot (a delete,
+a redefinition, a value that the slot cannot hold), freezing or sealing an object that shared code stores to, and changing the prototype of a
+prototype. A shared field that the program is seen to delete is accessed by name instead, and its deletion stops nobody (`AOTSharedFields.h`).
+A shared layout has no mark of birth and no deferred closures, and a closure that threads may share is not slim.
+
+The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
+thread's hashed table, validate a read after the load, and store under the lock. `Thread.restrict` moves every public field to the extra
+properties and restricts those. The prototype of such an object can still be asked for.
+
 ## Arrays and collections in compiled code
 
 An operation that the sharing analysis does not call shared has the code that it has without threads, and takes no lock. A shared one
@@ -250,12 +277,14 @@ Compiled code reads single words of these tables without the lock. No stub fills
 - Classes stay lazy until the first thread starts. Then those that have been evaluated get all their members, and a later one gets
   them before it is entered in the tables.
 - Static fields stay in variables. They move to properties with the other threads stopped, so each store tests its variable.
+- A global is read at its place without a lock, and stored there under the lock of the global object.
 
 Property caches belong to one thread, and test nothing above the receiver (`aot/runtime/AOTChainReliance.h`).
 
 - A new value in a prototype is seen at once, because caches load it from its place.
 - Any other change of a prototype is posted to the threads that have looked at it. They drop what depends on it at their next poll,
-  and in `VM::didSynchronizeWithOtherThreads()`, which follows locks, atomics, joins and waits. Until then they see it as it was.
+  and in `VM::didSynchronizeWithOtherThreads()`, which follows locks, atomics, joins and waits, and precedes a shared access by name.
+  Until then they see it as it was.
 - If another thread has looked at a prototype, deleting its property or turning it into or from an accessor stops the other threads.
   So it does on the global object.
 
@@ -322,6 +351,26 @@ compiled code or catch an exception call C++ to find the thread's.
 
 In a program that uses threads, compiled code does not start modules by itself. `AOT::Modules` does, under `ModuleLocker` and with a
 `ModuleClaim` for each module. A member of it that describes a call on the stack belongs in `Modules::OfThread`.
+
+## Optimizing compiled code
+
+An operation that the analysis calls `Sharing::Shared` is compiled like a relaxed atomic: it loads or stores where the program does, once, and nothing is
+known of its place before or after. So `while (!ctl.stop)` sees the write, and no proof about a shared object is older than the last poll. All other
+operations are optimized as in a program without threads.
+
+- **Walk** (`aot/walk/AOTWalkSharing.h`). Around a shared operation the state forgets what it touches, and the loops around count that as written. Its stores
+  are not undone for an iteration to run again. What is built for it says `isShared()`.
+- **The ledger.** Many optimizations look ahead in the input, and a new one need not know of threads to be safe. The walk notes what is built for another
+  operation than the one being walked, and which shared accesses took an address, a position or an older answer. If a shared access has not stood alone,
+  the unit is walked again: that operation without guesses, then as written; that loop built once, then taken to do anything; at last the whole unit closed.
+  `logsFaultsOfSharedAccesses` prints these. Asking `isSharedOperation()` in the optimization saves the walk, and keeps the rest of the loop fast.
+- **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second
+  might find a value of another type. A loop with a shared operation is at most unrolled.
+- **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
+  each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
+- **Link and Plan.** What holds of every store, or of an object until it first escapes, holds with threads. What rests on nothing else running in between does
+  not, and the ledger does not see it. So what is shared has no stable field, view mirror, deferred definition, scalarized parameter or list freed by a
+  store, and a program with threads has no version before evaluation and no callback that is taken to run once because its wrapper tests a flag.
 
 ## Which compiled programs have threads
 

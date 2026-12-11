@@ -418,7 +418,10 @@ void ClassTable::rememberClassConstructedBy(FunctionID function, const LayoutDat
 {
     uint32_t offset = m_tables.offsetOf(&classLayout);
     ASSERT(offset == findOffsetOfClassConstructedBy(m_tables, function));
-    m_classesOfFunctionsAsked[function.index() % numberOfClassesOfFunctionsAsked].store(static_cast<uint64_t>(function.index()) << 32 | isAnswered | offset, std::memory_order_relaxed);
+    std::atomic<uint64_t>& place = m_classesOfFunctionsAsked[function.index() % numberOfClassesOfFunctionsAsked];
+    uint64_t answer = static_cast<uint64_t>(function.index()) << 32 | isAnswered | offset;
+    if (place.load(std::memory_order_relaxed) != answer)
+        place.store(answer, std::memory_order_relaxed);
 }
 
 const LayoutData* ClassTable::classConstructedBy(FunctionID function) const
@@ -1797,13 +1800,14 @@ bool ClassTable::tryDefineAgainWithKeptStructures(JSGlobalObject* globalObject, 
 
 Closure* ClassTable::defineClassWhereItIsEvaluated(JSGlobalObject* globalObject, Closure* allocated, const LayoutData& classLayout, JSValue parent, JSValue prototypeParent)
 {
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     DefinitionScope definitionScope(*this, classLayout);
     FunctionID constructor = functionOfOwnClosure(*allocated);
     JSCell* registered = m_state.objects->closures.closureIfCreated(constructor);
     auto* only = hasOneClassObject(classLayout) ? dynamicDowncast<Closure>(registered) : nullptr;
     Closure* classObject = only ? only : allocated;
     defineClass(globalObject, classObject, classLayout, parent, prototypeParent, constructor, registered);
-    return classObject;
+    return scope.exception() ? nullptr : classObject;
 }
 
 void ClassTable::defineClass(JSGlobalObject* globalObject, Closure* classObject, const LayoutData& classLayout, JSValue parent, JSValue prototypeParent)

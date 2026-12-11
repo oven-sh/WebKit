@@ -243,9 +243,15 @@ void generateReturnCapture(StubAssembler& jit)
     }
     returnUnlessNotMade(ReturnedCaptureData::undefinedIsNotMade, jsUndefined());
     returnUnlessNotMade(ReturnedCaptureData::nullIsNotMade, jsNull());
-    jit.breakpoint();
+    // Since the caller looked, another thread may have found that the getter returns no capture.
+    if (jit.options().usesThreads)
+        callsGetter.append(jit.jump());
+    else
+        jit.breakpoint();
 
     isElement.link(&jit);
+    if (jit.options().sharesObjects)
+        callsGetter.append(jit.jump());
     jit.load64(Address(capture), result);
     jit.load64(Address(capture, sizeof(EncodedJSValue)), key);
     returnValueOfKeyByPlace(jit, result, key, { secondScratch, scratch, capture, getter }, number, numberScratch, isNoElement);
