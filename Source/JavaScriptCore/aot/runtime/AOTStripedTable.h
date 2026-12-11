@@ -33,6 +33,13 @@ public:
 
     // For a thread that is about to use one key. Stripes the table if threads keep meeting at its lock.
     static StripedTable* findOrStripe(VM&, JSCell* owner, bool writes);
+    // Like ThreadLocks::lockTableAsItIs(). Stripes the table if writers have long waits for it.
+    static void lockForWriting(VM&, JSCell* owner);
+
+    // Machine code counts down a byte behind ThreadLocks::slotOfMachineCode() for each string that it seeks in a shared table of this size.
+    // At zero it leaves that key to the operation.
+    static constexpr uint32_t fewestEntriesToSample = 8192;
+    static constexpr ptrdiff_t offsetOfCountdownFromSlot = sizeof(ThreadLocks::Slot) + sizeof(uint32_t);
 
     // These take no lock of the owner. Without an answer they have done nothing, and the caller takes it. They can throw.
     std::optional<JSValue> tryFind(JSGlobalObject*, JSValue key);
@@ -42,7 +49,7 @@ public:
     std::optional<bool> tryRemove(JSGlobalObject*, JSValue key);
     static std::optional<uint32_t> trySize(JSCell* owner);
 
-    // The owner is locked, in either way.
+    // The owner is locked, in either way. This does not collect, and works when the heap is full.
     static void settle(JSCell* owner);
     void setBase(CompactTable* base) { m_base = base; }
 
@@ -56,26 +63,32 @@ public:
     struct Place;
     struct Text;
     bool hasTexts() const { return m_hasTexts; }
-    template<typename Matches> Place find(const Key&, const Matches&);
+    enum class Attempts : bool { One, UntilAnswered };
+    template<Attempts = Attempts::UntilAnswered, typename Matches> Place find(const Key&, const Matches&);
     template<typename Matches> JSValue add(VM&, const Key&, const Matches&, JSValue, IfPresent);
     template<typename Matches> std::optional<bool> remove(const Key&, const Matches&);
 
 private:
+    class Reserve;
+    class Settler;
+
     StripedTable(VM& vm, Structure* structure)
         : Base(vm, structure)
     {
     }
 
     static StripedTable* tryCreate(VM&, Structure*, JSCell* owner, uint32_t usedOfBase, unsigned bits, bool hasTexts);
-    static void noteContention(VM&, JSCell* owner, bool writes, bool isHeld);
+    static void noteContention(VM&, JSCell* owner, unsigned writes, bool isHeld);
     static bool tryStripe(VM&, JSCell* owner);
-    static void pauseAfterWork(JSCell* owner, MonotonicTime start);
+    static void pauseAfterWork(JSCell* owner, MonotonicTime start, unsigned numberOfThreads = 1);
 
     std::span<std::atomic<Segment*>> directory() { return unsafeMakeSpan(std::bit_cast<std::atomic<Segment*>*>(std::bit_cast<uintptr_t>(this) + sizeof(*this)), size_t { 1 } << (32 - m_shift)); }
     Segment* segmentBehind(Segment*, uint32_t position);
     bool trySplit(VM&, Segment*, uint32_t version);
     bool tryGrowDirectory(VM&);
 
+    StripedTable* m_first { this }; // Of those that have replaced each other for a larger directory. The reserve lives as long as that one.
+    Reserve* m_reserve { nullptr };
     JSCell* m_owner;
     CompactTable* m_base { nullptr }; // What the owner has for a table.
     uint32_t m_usedOfBase;

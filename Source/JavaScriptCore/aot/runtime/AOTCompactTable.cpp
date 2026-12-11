@@ -676,47 +676,17 @@ void CompactTable::becomeStriped(VM& vm, JSObject* owner, StripedTable* stripes)
     setStorage(vm, owner, base);
 }
 
-// This runs inside of any locker. So it cannot throw, and it makes a table that is too large to need an allocator or a sweep.
-void CompactTable::replaceStripes(VM& vm, JSObject* owner, size_t count, std::span<const uint32_t> deleted, NOESCAPE const ScopedLambda<std::pair<JSValue, JSValue>(uint32_t)>& entryAt)
+void CompactTable::replaceStripes(VM& vm, JSObject* owner, CompactTable* table, uint32_t numberDeleted)
 {
-    RELEASE_ASSERT(m_status == Status::Striped && count <= maxCapacity && offsetOfIndex() + deleted.size_bytes() <= cellSize());
-    Width keyWidth = widthFor(vm, owner);
-    Width valueWidth = hasValues() ? keyWidth : Width::None;
-    for (uint32_t entry = 0; entry < count && (keyWidth == Width::Narrow || valueWidth == Width::Narrow); ++entry) {
-        auto [key, value] = entryAt(entry);
-        keyWidth = canHold(vm, keyWidth, key) ? keyWidth : Width::Wide;
-        valueWidth = canHold(vm, valueWidth, value) ? valueWidth : Width::Wide;
-    }
-    const uint32_t capacity = capacityFor(std::clamp<uint32_t>(count + count / 8, MarkedSpace::largeCutoff / 8 + 1, maxCapacity), keyWidth, valueWidth);
-    const size_t size = allocationSize(capacity, keyWidth, valueWidth);
-    ASSERT(size > MarkedSpace::largeCutoff);
-    CompactTable* table = new (NotNull, allocateCell<CompactTable>(vm, size)) CompactTable(vm, structureOf(vm));
-    table->m_capacity = capacity;
-    table->m_indexBits = markedIndexBits(indexBitsFor(capacity));
-    table->m_keysShiftAndFlags = keysShiftFor(table->indexBits(), capacity) | (keyWidth == Width::Wide ? keysAreWide : 0) | wasWalked;
-    table->m_valueWidth = valueWidth;
-    zeroIndexAndColumnsOfLargeTable({ table->at<uint8_t>(offsetOfIndex()), size - offsetOfIndex() }, table->offsetOfKeys() - offsetOfIndex());
-    for (uint32_t entry = 0; entry < count; ++entry) {
-        auto [key, value] = entryAt(entry);
-        // Stripes do without the hash of a short string.
-        if (key.isString())
-            hashOfStoredKey(key);
-        table->setKey(entry, key);
-        table->setValue(entry, value);
-    }
-    table->fillIndex(count);
-    table->m_used = table->m_alive = count;
-    table->finishCreation(vm);
-    vm.writeBarrier(table);
-
+    RELEASE_ASSERT(m_status == Status::Striped);
     // A thread that finds this table no longer striped goes to the owner for the new one, without a lock.
     WTF::storeStoreFence();
     storageOf(owner).set(vm, owner, table);
     at<std::atomic<Status>>(offsetOfStatus())->store(Status::Replaced);
     WTF::storeStoreFence();
     successor() = table;
-    numberOfDeletedEntries() = deleted.size();
-    memcpySpan(std::span { deletedEntries(), deleted.size() }, deleted);
+    numberOfDeletedEntries() = numberDeleted;
+    memmove(deletedEntries(), entriesDeletedFromStripes(), numberDeleted * sizeof(uint32_t));
     ++vm.aotState().movesOfEntriesInCollections;
     vm.writeBarrier(this);
 }
