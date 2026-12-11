@@ -137,6 +137,7 @@ aot/facts/AOTLinkStrings.cpp
 aot/facts/AOTLinkUnionTaggedMakers.cpp
 aot/facts/AOTLinkUnions.cpp
 aot/facts/AOTLocalesPassedAtCalls.cpp
+aot/facts/AOTRaceAssumptions.cpp
 aot/facts/AOTScan.cpp
 aot/facts/AOTScanStrings.cpp
 aot/image/AOTBodyFactsForTables.cpp

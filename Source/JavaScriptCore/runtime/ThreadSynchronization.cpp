@@ -224,8 +224,10 @@ JSValue JSThreadLock::hold(JSGlobalObject* globalObject, JSValue function, const
     }
     scope.release();
     vm.didSynchronizeWithOtherThreads();
+    vm.didReachSynchronizationPoint();
     JSValue result = call(globalObject, function, callData, jsUndefined(), ArgList { });
     release(holder);
+    vm.didReachSynchronizationPoint();
     return result;
 }
 
@@ -307,6 +309,7 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
     VM& vm = globalObject->vm();
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     vm.didSynchronizeWithOtherThreads();
+    vm.didReachSynchronizationPoint();
     Holder holder = request.holder;
 
     if (request.function.isUndefined()) {
@@ -314,6 +317,7 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
             auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
             if (!release(holder))
                 return throwVMError(globalObject, scope, "Lock has already been released"_s);
+            globalObject->vm().didReachSynchronizationPoint();
             return encodedJSUndefined();
         }, this);
         request.promise->fulfill(vm, releaseFunction);
@@ -383,6 +387,7 @@ void JSThreadCondition::wait(JSGlobalObject* globalObject, JSThreadLock* lock)
         return;
     }
     vm.didSynchronizeWithOtherThreads();
+    vm.didReachSynchronizationPoint();
     if (JSThreadLock::isAsync(holder)) {
         Locker locker { lock->m_queueLock };
         lock->m_lastAsyncGrant = { holder, JSThread::currentID(vm) };
@@ -410,11 +415,13 @@ JSPromise* JSThreadCondition::asyncWait(JSGlobalObject* globalObject, JSThreadLo
         m_waiters.append({ WTF::move(waiter) });
     }
     lock->release(holder);
+    vm.didReachSynchronizationPoint();
     return promise;
 }
 
 unsigned JSThreadCondition::notify(unsigned count)
 {
+    vm().didReachSynchronizationPoint();
     auto notifier = JSThreadLock::holderFor(vm());
     unsigned notified = 0;
     Locker locker { m_lock };

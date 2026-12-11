@@ -11,6 +11,7 @@
 #include "AOTBuildContext.h"
 #include "AOTBuiltinCallEmitter.h"
 #include "AOTBuiltinTableBindings.h"
+#include "AOTBurstEmitter.h"
 #include "AOTCompileUnit.h"
 #include "AOTEffectsNet.h"
 #include "AOTExceptionEmitter.h"
@@ -963,6 +964,8 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     bool mayThrow = effects->mayThrow;
     bool mayExitSideways = effects->mayExitSideways();
     bool mayCollect = knownEffects ? calleeMayCollect && effectsOfOperation->mayCollect : effects->mayCollect;
+    if (m_code.bursts() && context && returns && !options.pureFunction) [[unlikely]]
+        BurstEmitter(generator()).checkCall(*context, request.entry, calleeMayCollect);
     bool mayFailToAllocate = context && returns && calleeMayCollect && !options.pureFunction && !options.followsThrow && functionHasHandlers();
     bool hasSite = mayExitSideways || options.capturesStackTrace || mayFailToAllocate;
     RELEASE_ASSERT(context || (!hasSite && (!mayCollect || options.followsThrow)));

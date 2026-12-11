@@ -23,6 +23,7 @@
 #include "AOTLinkExceptions.h"
 #include "AOTNameClass.h"
 #include "AOTPrimitives.h"
+#include "AOTRaceAssumptions.h"
 #include "AOTResultRules.h"
 #include <algorithm>
 #include <optional>
@@ -879,7 +880,7 @@ bool AccessInLinkAccesses::runsNoCodeOfProgram(const BodyIndex& index, BodyValue
 bool AccessInLinkAccesses::nothingRanSinceStepThatGaveKey(ValueID read) const
 {
     const BodyIndex* index = m_shared ? nullptr : bodiesLookedAt(m_flow.looks).find(m_function);
-    if (!index || index->isParameter(read) || index->opcodeOf(read) != Opcode::ElemGet || m_program.usesThreads)
+    if (!index || index->isParameter(read) || index->opcodeOf(read) != Opcode::ElemGet)
         return false;
     ValueID nameThatLoopGave = index->stripCasts(index->value(read).as<Opcode::ElemGet>().propertyOperand());
     if (index->isParameter(nameThatLoopGave) || index->opcodeOf(nameThatLoopGave) != Opcode::ResultAt)
@@ -922,7 +923,8 @@ bool AccessInLinkAccesses::nothingRanSinceStepThatGaveKey(ValueID read) const
         known.set(keyOf(block), static_cast<uint64_t>(step.index()) << 32 | first);
         above = first;
     }
-    return read.index() < above;
+    // Another thread can delete the name in between.
+    return read.index() < above && assumeNoRace(m_program, m_function, { step, read });
 }
 
 auto AccessInLinkAccesses::namesThatLoopCopies() const -> ListedNames

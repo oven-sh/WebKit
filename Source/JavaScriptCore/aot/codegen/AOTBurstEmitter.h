@@ -25,6 +25,7 @@ public:
     static const Bursts::Part* partOf(const Code& code, ValueID id) { return id && code.bursts() ? code.bursts()->find(id) : nullptr; }
 
     void setTurnsLeft(int32_t);
+    void checkCall(const OperationContext&, std::optional<AOT::Entry>, bool mayCollect);
     void generateGuard(const ValueContext&);
     void generateEnd(const ValueContext&);
     void generateAccess(const ValueContext&, const Bursts::Part&);

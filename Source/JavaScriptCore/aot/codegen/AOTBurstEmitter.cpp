@@ -55,6 +55,14 @@ void BurstEmitter::setTurnsLeft(int32_t turns)
     m_out.store32(m_out.constInt32(turns), turnsLeft());
 }
 
+// For a call that Bursts has not foreseen. No error is reported, so CompileWorker::compile() walks the unit closed.
+void BurstEmitter::checkCall(const OperationContext& context, std::optional<AOT::Entry> operation, bool mayCollect)
+{
+    static constexpr std::array waitForNoLock { AOT::Entry::operationAOTPauseBurst, AOT::Entry::operationAOTTryHoldListForBurst, AOT::Entry::operationAOTTypedArrayPut };
+    if (m_code.bursts()->mayHoldListsIn(context.block()) && (operation ? !std::ranges::contains(waitForNoLock, *operation) : mayCollect))
+        generator().m_hasFailed = true;
+}
+
 LValue BurstEmitter::addressOfSlots()
 {
     return m_out.loadPtr(m_out.address(m_heaps.entire(AbstractHeap::RuntimeState), vm().value(), VM::offsetOfSlotOfMachineCode()));

@@ -2168,9 +2168,26 @@ static NEVER_INLINE void performMicrotaskCheckpointWithThreads(VM& vm, Microtask
 #endif
 }
 
+void VM::setHasOwnLastIndices(bool value)
+{
+    m_hasOwnLastIndices = value;
+    if (value)
+        requestEntryScopeService(EntryScopeService::ForgetOwnLastIndices);
+    else {
+        clearEntryScopeService(EntryScopeService::ForgetOwnLastIndices);
+        m_groupMember->ownLastIndices = { };
+    }
+#if ENABLE(AOT)
+    m_aotState.hasOwnLastIndices = value;
+    if (hasCompiledCode())
+        AOT::RuntimeHooks::didChangeMicrotaskQueueing(*this);
+#endif
+}
+
 void VM::drainMicrotasks()
 {
     didSynchronizeWithOtherThreads();
+    didReachSynchronizationPoint();
     if (m_drainMicrotaskDelayScopeCount) [[unlikely]]
         return;
 
@@ -2601,6 +2618,9 @@ void VM::executeEntryScopeServicesOnExit()
         clearEntryScopeService(EntryScopeService::PopListeners);
     }
 
+    if (hasEntryScopeServiceRequest(EntryScopeService::ForgetOwnLastIndices))
+        setHasOwnLastIndices(false);
+
     // Normally, we want to clear the hasTerminationRequest flag here. However, if the
     // VMTraps::NeedTermination bit is still set at this point, then it means that
     // VMTraps::handleTraps() has not yet been called for this termination request. As a
@@ -2689,6 +2709,11 @@ void VM::reconcileWeakReferencesAtGCEnd()
         cache->reconcileWeakReferencesAtGCEnd(*this);
     if (m_retainedStrings)
         m_retainedStrings->removeDeadOwners(heap);
+    if (m_hasOwnLastIndices) {
+        m_groupMember->ownLastIndices.values.removeIf([&](auto& entry) {
+            return !heap.isMarked(entry.key);
+        });
+    }
 }
 
 void VM::clearMicrotaskCallCaches()
@@ -2703,6 +2728,10 @@ void VM::visitAggregateImpl(Visitor& visitor)
         visitor.appendUnbarriered(m_groupMember->thread);
         for (JSCell* target : m_groupMember->keptWeakRefTargets.ofJob(m_currentWeakRefVersion))
             visitor.appendUnbarriered(target);
+        if (auto& own = m_groupMember->ownLastIndices; own.mayHoldCells) {
+            for (EncodedJSValue value : own.values.values())
+                visitor.appendUnbarriered(JSValue::decode(value));
+        }
         if (auto* state = m_groupMember->realmState.get())
             state->visitAggregate(visitor);
         if (!isThreadVM()) {

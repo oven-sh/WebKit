@@ -175,6 +175,7 @@ private:
     std::span<const ValueID> valuesOf(BlockID) const;
 
     bool isBrief(const Operation&) const;
+    bool makesConstantCell(std::span<const ValueID> operands) const;
     bool mayWaitOrLeave(const Operation&) const;
     bool readSamePlace(const Operation&, const Operation&) const;
     void followHolds();
@@ -214,8 +215,19 @@ bool BurstChecker::isBrief(const Operation& operation) const
     return traits.isPure() || (others | Bursts::hints | Bursts::accessesOfHeldLists).contains(operation.opcode);
 }
 
+// Its first use makes it, under the lock of the tables.
+bool BurstChecker::makesConstantCell(std::span<const ValueID> operands) const
+{
+    return std::ranges::any_of(operands, [&](ValueID operand) {
+        TypeID type = operand && m_code.isConstant(operand) ? m_code.at(operand).type : TypeID();
+        return type && (m_types.at(type).hasObjects() || (m_types.at(type).primitives & cellPrimitives));
+    });
+}
+
 bool BurstChecker::mayWaitOrLeave(const Operation& operation) const
 {
+    if (makesConstantCell(operation.operands()))
+        return true;
     if (Bursts::hints.contains(operation.opcode))
         return !operation.isShared();
     if (operation.opcode == Opcode::BurstGoesOn)
@@ -225,7 +237,7 @@ bool BurstChecker::mayWaitOrLeave(const Operation& operation) const
         bool isIndex = operation.opcode == Opcode::IsElementPresent || operation.isInBounds() || operation.isPresent() || (position.isInteger() && position.integers.isSubsetOf({ 0, MAX_ARRAY_INDEX }));
         return !isIndex || operation.arrayStorage() == ArrayStorage::Other;
     }
-    if (operation.opcode == Opcode::GetTypedArrayElement && isTypedView(operation.typedArrayType()) && m_types.at(operation.type).hasOnlyPrimitives(Primitive::Number | Primitive::Undefined))
+    if (operation.opcode == Opcode::GetTypedArrayElement && operation.isInsideView() && isTypedView(operation.typedArrayType()) && m_types.at(operation.type).hasOnlyPrimitives(Primitive::Number | Primitive::Undefined))
         return operation.traits().mayThrow();
     if (operation.opcode == Opcode::GetModuleVariable) {
         PlannedVariable planned = m_plan.variable(operation.variable());
@@ -275,6 +287,8 @@ void BurstChecker::followHolds()
     while (!pending.isEmpty() && m_fault.isNull()) {
         BlockID block = pending.takeLast();
         Holds holds = atStart.get(block.index());
+        if (holds.perhapsAny)
+            m_bursts.m_blocksThatHoldLists.set(block.index());
         uint8_t takenByBranch = 0;
         for (ValueID id : valuesOf(block)) {
             const Operation& operation = m_code.at(id);
@@ -297,9 +311,11 @@ void BurstChecker::followHolds()
             return fail(m_burst.begin, "leads to a block that does more than branch"_s);
         for (uint32_t edge = 0; edge < end.numberOfEdges; ++edge) {
             BlockID to = m_code.at(end.edge(edge)).to;
+            if (holds.perhapsAny && makesConstantCell(m_code.at(end.edge(edge)).arguments()))
+                return fail(m_burst.begin, "passes a constant cell while a list is held"_s);
             if (to == m_begin || !m_burst.blocks.get(to.index())) {
                 std::span<const ValueID> values = m_code.valuesOf(to);
-                auto first = std::ranges::find_if(values, [&](ValueID id) { return m_code.at(id).opcode == Opcode::EndBurst ? m_burst.ends.contains(id) : !m_code.at(id).traits().isPure(); });
+                auto first = std::ranges::find_if(values, [&](ValueID id) { return m_code.at(id).opcode == Opcode::EndBurst ? m_burst.ends.contains(id) : !m_code.at(id).traits().isPure() || mayWaitOrLeave(m_code.at(id)); });
                 if (holds.perhapsAny && (first == values.end() || !m_burst.ends.contains(*first)))
                     return fail(m_burst.begin, "is left while a list is held"_s);
                 continue;
