@@ -1225,6 +1225,11 @@ void Options::finalize()
     ASSERT(!g_jscConfig.options.allowUnfinalizedAccess);
     g_jscConfig.options.isFinalized = true;
 
+    // Eight markers do not keep up with sixteen threads. Only a compiled program starts its markers as it needs them.
+    // Not in notifyOptionsChanged(), after which the embedder may still turn threads off.
+    if (Options::useJSThreads() && Options::runsCompiledImage() && Options::numberOfGCMarkers() == 8 && !OptionsHelper::wasOverridden(numberOfGCMarkersID))
+        Options::numberOfGCMarkers() = std::max(8u, computeNumberOfGCMarkers(32) / 2);
+
     // The following should only be done at the end after all options
     // have been initialized.
     assertOptionsAreCoherent();
