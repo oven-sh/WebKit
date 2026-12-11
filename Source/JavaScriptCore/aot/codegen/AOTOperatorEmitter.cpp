@@ -615,7 +615,7 @@ bool OperatorEmitter::sumsInt32sInPlace(const ValueContext& value, ArithmeticOpe
     if (op == ArithmeticOperator::Add && runsRepeatedlyInPlace(value) && isKeyOfExpectedView(value.id()))
         return typeOf(value->leftOperand()).primitives & Primitive::Integer && typeOf(value->rightOperand()).primitives & Primitive::Integer;
     bool runsRepeatedly = generator().isInLoop(value.block()) || m_facts.linked().functionsReachedByRecursion.get(m_unit.function.index())
-        || (op == ArithmeticOperator::Sub && m_facts.linked().functionsCalledInLoopsOfOwnFile.get(m_unit.function.index()));
+        || m_facts.linked().functionsCalledInLoopsOfOwnFile.get(m_unit.function.index());
     if (!runsRepeatedly || standsInRareBlock(value))
         return false;
     if (op == ArithmeticOperator::Add && !speaksForNumber(value->leftOperand()) && !speaksForNumber(value->rightOperand()))
