@@ -492,6 +492,7 @@ bool instanceOfAndCache(Instance* instance, JSValue value, JSValue constructorVa
     }
 
     JSObject* constructor = asObject(constructorValue);
+    SharedCellLocker locker { cellToLock(constructorValue) };
     const Identifier& hasInstanceSymbol = vm.propertyNames->hasInstanceSymbol;
     createStaticsOnChain(vm, constructor, hasInstanceSymbol.impl());
     Structure* structureBefore = WTF::opaque(constructor->structure());
