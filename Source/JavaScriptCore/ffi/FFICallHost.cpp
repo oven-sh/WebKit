@@ -31,6 +31,7 @@
 
 #include "CallFrame.h"
 #include "ExceptionHelpers.h"
+#include "FFICallsOfThread.h"
 #include "FFIContext.h"
 #include "FFIConversions.h"
 #include "FFISignature.h"
@@ -51,10 +52,19 @@ namespace FFI {
 
 static constinit thread_local JSValue* s_resultOfLastCallback;
 
-void keepResultOfCallbackAlive(JSValue result)
+void runCallbackOfBlockedCall(const ScopedLambda<JSValue()>& callback)
 {
-    if (s_resultOfLastCallback)
-        *s_resultOfLastCallback = result;
+    // Other Threads of the VM can make calls meanwhile, which need not return in order.
+    JSValue* place = std::exchange(s_resultOfLastCallback, nullptr);
+    auto run = [&] {
+        if (JSValue result = callback(); place)
+            *place = result;
+    };
+    if (CallsOfThread::isOnHelper())
+        CallsOfThread::callBackOnThread(run);
+    else
+        BlockingScope::interrupt(run);
+    s_resultOfLastCallback = place;
 }
 
 namespace {
@@ -97,8 +107,13 @@ public:
     {
         if (m_usesHeap || returnType == Type::JSValue)
             return invoke();
-        SetForScope keepResults { s_resultOfLastCallback, &m_resultOfLastCallback };
-        BlockingScope::run(m_whileBlocked, invoke);
+        auto call = [&] {
+            SetForScope keepResults { s_resultOfLastCallback, &m_resultOfLastCallback };
+            invoke();
+        };
+        auto* calls = m_whileBlocked == WhileBlocked::ChangeAnything ? CallsOfThread::current() : nullptr;
+        if (!calls || !calls->tryCallOnHelper(call))
+            BlockingScope::run(m_whileBlocked, call);
     }
 
 private:

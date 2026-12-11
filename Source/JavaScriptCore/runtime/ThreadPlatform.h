@@ -11,8 +11,8 @@
 #include <wtf/Seconds.h>
 #include <wtf/StdLibExtras.h>
 
-#if OS(LINUX) && !OS(ANDROID) && CPU(X86_64) && !ASAN_ENABLED && !TSAN_ENABLED
-#define HAVE_JS_THREAD_LENDING 1
+#if OS(LINUX) && !OS(ANDROID) && CPU(X86_64) && !ASAN_ENABLED && !TSAN_ENABLED && ENABLE(AOT)
+#define HAVE_JS_THREAD_MIGRATION 1
 #endif
 
 extern "C" void SYSV_ABI jscSwitchStacks(void** savedStackPointer, void* stackPointer, void* (SYSV_ABI *)(void*), void* argument);
@@ -40,6 +40,17 @@ Stack stackIn(std::span<uint8_t>);
 std::span<uint8_t> tryMapStacks(size_t);
 void unmapStacks(std::span<uint8_t>);
 bool tryGuard(const Stack&);
+// For one of many stacks in a mapping. Before Linux 6.13 there can be only so many, and a stack beyond those gets none.
+class PassingGuard {
+public:
+    ~PassingGuard();
+    void install(const Stack&);
+    void remove(const Stack&);
+
+private:
+    enum class Kind : uint8_t { None, InPageTable, Mapping };
+    [[maybe_unused]] Kind m_kind { Kind::None };
+};
 // Their frames are lost. Each begins with the room for its guard, and they may be put in another order.
 void releaseStacks(std::span<std::span<uint8_t>>);
 bool hasLimitOnData();
@@ -109,7 +120,7 @@ inline void willCopyFrames(const Stack&, void*) { }
 
 // Waiting.
 
-// For one waiter, which can wake up for no reason. With lending it uses no thread-local variable, not even errno.
+// For one waiter, which can wake up for no reason.
 class Futex : public std::atomic<uint32_t> {
 public:
     explicit Futex(uint32_t value)
@@ -140,28 +151,19 @@ constexpr bool mayFenceAllThreads = false;
 bool tryPrepareToFenceAllThreads();
 bool tryFenceAllThreads();
 
-// Lending.
+// Cores.
 
-#if HAVE(JS_THREAD_LENDING)
-constexpr bool mayLend = true;
-bool canLend();
+// Negative if the system is left to itself.
+int currentCore();
+// The thread stays free to run wherever it could before.
+void moveToCoreOtherThan(std::span<const int>);
 
-ALWAYS_INLINE void* currentThreadPointer()
-{
-    void* pointer;
-    __asm__ volatile("movq %%fs:0, %0" : "=r"(pointer));
-    return pointer;
-}
+// Moving Threads.
 
-ALWAYS_INLINE void setThreadPointer(void* pointer)
-{
-    __asm__ volatile("wrfsbase %0" : : "r"(pointer) : "memory");
-}
+#if HAVE(JS_THREAD_MIGRATION)
+constexpr bool mayMoveThreads = true;
 #else
-constexpr bool mayLend = false;
-inline bool canLend() { return false; }
-inline void* currentThreadPointer() { return nullptr; }
-inline void setThreadPointer(void*) { }
+constexpr bool mayMoveThreads = false;
 #endif
 
 } // namespace JSC::ThreadPlatform

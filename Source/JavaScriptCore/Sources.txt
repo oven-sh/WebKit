@@ -639,6 +639,7 @@ heap/RootMarkReason.cpp
 heap/SimpleMarkingConstraint.cpp
 heap/RetiredCellMemory.cpp
 heap/SlotVisitor.cpp
+heap/SoloMarker.cpp @no-unify
 heap/SpaceTimeMutatorScheduler.cpp
 heap/StochasticSpaceTimeMutatorScheduler.cpp
 heap/StopIfNecessaryTimer.cpp
@@ -1221,6 +1222,7 @@ runtime/ThreadCarrierPool.cpp @no-unify
 runtime/ThreadHelpers.cpp @no-unify
 runtime/ThreadLocks.cpp
 runtime/ThreadMemory.cpp
+runtime/ThreadMigration.cpp
 runtime/ThreadPlatform.cpp @no-unify
 runtime/ThreadRestriction.cpp
 runtime/ThreadScheduler.cpp
@@ -1436,6 +1438,7 @@ ffi/FFICallHost.cpp
 ffi/FFICallbackEntryPool.cpp @no-unify
 ffi/FFICallbackThunk.cpp
 ffi/FFICallingConvention.cpp
+ffi/FFICallsOfThread.cpp @no-unify
 ffi/FFIContext.cpp
 ffi/FFIConversions.cpp
 ffi/FFIDFG.cpp

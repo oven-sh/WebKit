@@ -246,7 +246,8 @@ protected:
     Pointer offsetBy(Pointer base, ptrdiff_t offset) { return offset ? Pointer(m_out.add(base.value(), offset)) : base; }
     Pointer asPointer(CellPointer cell) { return Pointer(cell.value()); }
 
-    Pointer vm() { return Pointer(m_out.loadPtr(m_instance, m_heaps.AOTInstance_vm)); }
+    Pointer vm();
+    TypedPointer fixedInstanceField(ptrdiff_t offsetInInstance);
     Pointer loadImmutablePointer(ptrdiff_t offsetInInstance);
     Word32 loadImmutable32(ptrdiff_t offsetInInstance);
     Integer loadImmutable64(ptrdiff_t offsetInInstance);

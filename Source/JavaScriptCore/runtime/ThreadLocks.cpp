@@ -72,6 +72,7 @@ struct alignas(128) ThreadRecord {
 
     static constexpr unsigned numberOfSlotsOfLockers = 6;
     Slot slots[numberOfSlotsOfLockers + 1] { };
+    uint8_t keysUntilSample { 0 };
     alignas(64) ThreadRecord* next { nullptr };
     std::atomic<bool> isInUse { true };
     Vector<Entry> entries;
@@ -998,8 +999,12 @@ static JSCell* revocableHoldOf(JSCell* cell)
 
 [[maybe_unused]] static bool isInLoopWithHolds()
 {
+#if ENABLE(AOT)
     LoopHolds* holds = AOT::Ownership::s_wordsOfThread->loopHolds;
     return holds && holds->holdsAny();
+#else
+    return false;
+#endif
 }
 
 LoopHolds& LoopHolds::take()
@@ -1271,6 +1276,10 @@ bool ThreadLocks::isBorrowedForReading(Word& word)
 
 auto ThreadLocks::slotOfMachineCode() -> Slot*
 {
+#if ENABLE(AOT)
+    using Record = ThreadLocksInternal::ThreadRecord;
+    static_assert(OBJECT_OFFSETOF(Record, keysUntilSample) == OBJECT_OFFSETOF(Record, slots) + Record::numberOfSlotsOfLockers * sizeof(Slot) + AOT::StripedTable::offsetOfCountdownFromSlot);
+#endif
     return &ThreadLocksInternal::currentRecord().slots[ThreadLocksInternal::ThreadRecord::numberOfSlotsOfLockers];
 }
 

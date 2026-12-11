@@ -271,6 +271,7 @@ ThreadMailbox* JSThread::mailboxUnlessFinished()
 
 ThreadMailbox& JSThread::ensureMailbox()
 {
+    keepOnVM();
     if (ThreadMailbox* existing = mailbox())
         return *existing;
     Locker locker { m_lock };
@@ -416,6 +417,7 @@ NEVER_INLINE void JSThread::closeMailbox(VM& vm)
     Locker locker { m_lock };
     Ref mailbox = adoptRef(*m_mailbox.exchange(nullptr));
     locker.unlockEarly();
+    mailbox->nativeCalls = nullptr;
     for (JSCell* task : mailbox->m_tasks) {
         if (auto* failed = dynamicDowncast<JSThread>(task))
             vm.group()->scheduler().leaveFailureToRoot(failed, false);

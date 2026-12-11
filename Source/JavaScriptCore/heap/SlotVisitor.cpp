@@ -42,6 +42,7 @@
 #include "JSString.h"
 #include "MarkingConstraintSolver.h"
 #include "SlotVisitorInlines.h"
+#include "SoloMarker.h"
 #include "StopIfNecessaryTimer.h"
 #include "VM.h"
 #include "VMGroup.h"
@@ -792,6 +793,11 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
                 // the current cell.
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
                 if (Options::runsCompiledImage()) {
+                    if (SoloMarker::canDrain(*this)) {
+                        constexpr size_t bytesBetweenDonations = 32 * KB;
+                        SoloMarker::drain(*this, stack, Options::numberOfGCMarkers() > 1 ? bytesBetweenDonations : SIZE_MAX, timeout);
+                        return IterationStatus::Done;
+                    }
                     UnlimitedDrainBudget budget;
                     drainStack(stack, countdown, budget);
                     return IterationStatus::Done;
@@ -893,6 +899,10 @@ size_t SlotVisitor::performIncrementOfDraining(size_t bytesRequested)
 
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
                 if (Options::runsCompiledImage()) {
+                    if (SoloMarker::canDrain(*this)) {
+                        cellBytesVisited += SoloMarker::drain(*this, stack, bytesRequested - bytesVisited(), MonotonicTime::infinity());
+                        return IterationStatus::Done;
+                    }
                     ByteDrainBudget budget { bytesRequested, cellBytesVisited };
                     drainStack(stack, countdown, budget);
                     cellBytesVisited = budget.cellBytesVisited;

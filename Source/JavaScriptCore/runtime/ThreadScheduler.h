@@ -41,6 +41,9 @@ public:
     using Result = ThreadParker::Result;
     // With Terminated, and only then, an exception has been thrown.
     Result sleep(MonotonicTime deadline = MonotonicTime::infinity());
+    // The two halves of that, around ThreadParker::park(). The first is false if it has been woken, and the second is for a park that was not.
+    bool tryFallAsleep();
+    bool tryStopSleeping(VM&);
     // Sleeps for at most that long. True if it has not been woken and never will be, because every thread of the group is
     // waiting for another. May throw termination.
     bool sleepAndFindDeadlock(Seconds);
@@ -122,8 +125,6 @@ public:
         // What has been started so far is the current Thread's. A client that returns something keeps that apart from what other Threads
         // start, waits only in waitForEvents(), and wakes the Thread with ring(). Otherwise the Threads of a VM have one loop.
         virtual void* claimEventLoop(VM&, ThreadMailbox&) { return nullptr; }
-        // Whether the current Thread has something that another might wait for without parking. Its time slice is longer then.
-        virtual bool holdsForeignLock(VM&) { return false; }
         // Null stands for one that nobody has claimed, as the current one is again after runEventLoop().
         virtual void switchToEventLoop(VM&, void*) { }
         // Rings once when there is an event. A client that has these can give waitForEvents() a pointer in place of a descriptor.
@@ -139,6 +140,8 @@ public:
         JS_EXPORT_PRIVATE virtual void didRequestTermination(VM&);
         // For a client that calls resumeThread().
         virtual JSGlobalObject* realmToResumeIn(VM&) { return nullptr; }
+        // For a client that calls requestThread().
+        virtual JSObject* functionOfRequestedThread(VM&) { return nullptr; }
         // On any thread, for any VM. Its event loop has to call the function in a task, and to stay alive for that.
         JS_EXPORT_PRIVATE virtual void postTask(VM&, void (*)(VM&));
         // On the root VM's thread.
@@ -157,10 +160,17 @@ public:
     // From any thread, for a VM that has been given a task while no Thread runs its event loop.
     // Each call is followed by one of Client::didFinishThreads(), unless the threads are shut down first.
     JS_EXPORT_PRIVATE void resumeThread(VM&);
+    // From any thread. Starts a Thread on that VM, whatever its others are doing. The caller then wakes an event loop that blocks on its descriptor.
+    // It is followed by Client::didFinishThreads() as resumeThread() is.
+    JS_EXPORT_PRIVATE static void requestThread(VM&);
+    // Once, on a thread without a VM. Never, if the system refuses to watch the descriptor.
+    JS_EXPORT_PRIVATE static void callWhenReadable(int descriptor, Function<void()>&&);
     // For what Client::state() does not show.
     JS_EXPORT_PRIVATE static void willUseEventLoop(VM&);
     // True if another Thread of the VM may have made it in a turn that has not ended. The rejection is tracked again there, after that turn.
     JS_EXPORT_PRIVATE static bool tryLeaveRejectionToMaker(VM&, JSPromise*);
+    // The current Thread has something that belongs to the VM, or to its native thread.
+    JS_EXPORT_PRIVATE static void keepCurrentThreadOnVM(VM&);
     // Parks until the descriptor, unless it is -1, can be read, or until ring(), resumeThread() or a termination, which is not thrown.
     // False if the caller keeps no Thread waiting, and had better block on the descriptor itself.
     JS_EXPORT_PRIVATE static bool waitForEvents(VM&, intptr_t descriptor, Seconds timeout);
@@ -173,8 +183,6 @@ public:
     JS_EXPORT_PRIVATE static void stayAsideUntil(VM&, MonotonicTime, const ScopedLambda<void()>&);
     // Parks while a thread without a VM calls the function. False if there is no such thread.
     JS_EXPORT_PRIVATE static bool tryRunElsewhere(VM&, const ScopedLambda<void()>&);
-    // From now on each VM of the group runs on the native thread that made it. Like a call to JavaScript.
-    JS_EXPORT_PRIVATE static void keepVMsOnTheirThreads(VM&);
     // Lets the other Threads of the VM run. May throw termination.
     JS_EXPORT_PRIVATE static void sleep(VM&, Seconds);
 

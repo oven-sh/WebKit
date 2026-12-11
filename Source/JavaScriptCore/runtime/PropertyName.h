@@ -203,6 +203,14 @@ ALWAYS_INLINE bool isCanonicalNumericIndexString(UniquedStringImpl* propertyName
     return true;
 }
 
+// The text of a BigInt that may not be the text of any Number.
+inline bool isTextOfLargeInteger(StringView text)
+{
+    constexpr unsigned digitsOfMaxSafeInteger = 16;
+    StringView digits = text.substring(text.startsWith('-'));
+    return digits.length() >= digitsOfMaxSafeInteger && digits[0] != '0' && digits.containsOnly<isASCIIDigit>();
+}
+
 } // namespace JSC
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

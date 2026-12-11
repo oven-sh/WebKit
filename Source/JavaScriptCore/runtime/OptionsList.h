@@ -527,6 +527,8 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, useGlobalGC, false, Normal, nullptr) \
     v(Bool, useJSThreads, false, Normal, "Expose Thread, Lock, Condition and ThreadLocal. Turns off the JIT tiers for JavaScript."_s) \
     v(Unsigned, minBytesToMarkInBatches, 128 * MB, Normal, "a compiled program with threads marks in batches if a collection expects to visit this much"_s) \
+    v(Bool, useSoloMarking, true, Normal, "In a compiled program, mark without atomic instructions while no other thread can mark or mutate"_s) \
+    v(Bool, verifySoloMarking, false, Normal, "verifyGC checks the result of solo marking, in place of each visit of the usual marker"_s) \
     v(Bool, useCollectionPacer, false, Normal, "In a compiled program, size eden by what it costs to collect, and run cheap full collections early"_s) \
     v(Unsigned, maxEdenSizePerJSThread, 32 * MB, Normal, "most bytes that each allocating thread adds to what is allocated between two collections"_s) \
     v(Unsigned, maxJSThreads, 4096, Normal, "most native threads that carry the Threads of one VMGroup"_s) \
@@ -537,8 +539,10 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, jsThreadStacksBeforeFailure, 0, Normal, "For tests: without warning, a carrier that has memory for this many stacks gets no more."_s) \
     v(Unsigned, jsThreadTimeSlice, 2000, Normal, "microseconds for which a Thread may keep another of its VM waiting"_s) \
     v(Unsigned, jsThreadStealDelay, 5, Normal, "microseconds for which new Threads are left to the carrier that made them"_s) \
-    v(Bool, useJSThreadLending, false, Normal, "A kernel thread whose VM has to wait goes on with another VM."_s) \
     v(Bool, useJSThreadInlineJoin, true, Normal, "join() runs a Thread that has not started."_s) \
+    v(Bool, useJSThreadCoreChanges, true, Normal, "On Linux, the native thread of a VM leaves a core that another is using."_s) \
+    v(Bool, useJSThreadMigration, false, Normal, "A Thread that waits in compiled code may go on with another VM, and on another stack."_s) \
+    v(Bool, jsThreadsMoveAtEveryWait, false, Normal, "For tests of useJSThreadMigration."_s) \
     v(Bool, logJSThreadScheduler, false, Normal, "Print what the scheduler has done whenever no Thread is left."_s) \
     v(Bool, gcAtEnd, false, Normal, "If true, the jsc CLI will do a GC before exiting"_s) \
     v(Bool, forceGCSlowPaths, false, Normal, "If true, we will force all JIT fast allocations down their slow paths."_s) \

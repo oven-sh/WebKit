@@ -61,6 +61,7 @@ namespace JSC {
 
 namespace CollectorInternal {
 static constexpr bool verbose = false;
+static constexpr Seconds longVisit = 200_us;
 } // namespace CollectorInternal
 
 namespace {
@@ -746,6 +747,15 @@ bool Collector::canSkipMarking()
     return result;
 }
 
+bool Collector::marksAlone(const SlotVisitor& visitor)
+{
+    if (Options::useGlobalGC() || (hasStartedHelpers() && !m_parallelSlotVisitors.isEmpty()))
+        return false;
+    if (&visitor == m_collectorSlotVisitor.get())
+        return visitor.mutatorsAreStopped() && !(m_group && m_helpingThreads->size());
+    return !m_group && &visitor == heap().m_mutatorSlotVisitor.get() && (heap().m_worldState.load() & Heap::mutatorHasConnBit);
+}
+
 void Collector::startHelpers()
 {
 #if ENABLE(AOT)
@@ -885,13 +895,18 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 
     dataLogIf(Options::logGC(), visitor.collectorMarkStack().size(), "+", mutatorMarkStacksSize() + visitor.mutatorMarkStack().size(), " ");
 
+    const MonotonicTime startOfDraining = MonotonicTime::now();
+    const MonotonicTime deadline = std::max(m_scheduler->timeToResume(), m_earliestEndOfPause);
     {
         ParallelModeEnabler enabler(visitor);
         if (m_group)
-            m_helpingThreads->drainInParallel(visitor, std::max(m_scheduler->timeToResume(), m_earliestEndOfPause));
+            m_helpingThreads->drainInParallel(visitor, deadline);
         else
-            visitor.drainInParallel(std::max(m_scheduler->timeToResume(), m_earliestEndOfPause));
+            visitor.drainInParallel(deadline);
     }
+    // A pause that ends on time has met no such cell, and is no reason for the next to be longer.
+    if (MonotonicTime now = MonotonicTime::now(); now > std::max(deadline, startOfDraining) + CollectorInternal::longVisit)
+        m_longestPauseOfCollection = std::max(m_longestPauseOfCollection, now - m_stopTime);
 
     m_scheduler->synchronousDrainingDidStall();
 
@@ -911,7 +926,6 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
         return true;
 
     m_scheduler->willResume();
-    m_longestPauseOfCollection = std::max(m_longestPauseOfCollection, MonotonicTime::now() - m_stopTime);
 
     if (Options::logGC()) [[unlikely]] {
         double thisPauseMS = (MonotonicTime::now() - m_stopTime).milliseconds();
@@ -1213,6 +1227,7 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
             if (m_nextPhase == CollectorPhase::Begin) {
                 m_pauseTriesToFinish = false;
                 m_timeSpentTryingToFinish = { };
+                m_group->sampleEden();
             }
             // Whenever the threads run, they dirty their large tables again, so pauses of a fixed length might never finish.
             m_earliestEndOfPause += std::max(m_pauseTriesToFinish ? m_timeSpentTryingToFinish * 2 : 0_s, m_group->timeToFinishMarkingInPause());
@@ -1223,7 +1238,11 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
             // End sets the epilogue bit just before resuming into NotRunning, and nothing else sets it during a collection.
             RELEASE_ASSERT(heap().needCollectionEpilogue() == (m_currentPhase == CollectorPhase::End));
 
+            // This waits for each helper to be through with the cell that it is visiting.
+            MonotonicTime before = MonotonicTime::now();
             resumeThePeriphery(conn);
+            if (MonotonicTime now = MonotonicTime::now(); now > before + CollectorInternal::longVisit)
+                m_longestPauseOfCollection = std::max(m_longestPauseOfCollection, now - m_stopTime);
             if (conn == GCConductor::Collector)
                 heap().resumeTheMutator();
             else {

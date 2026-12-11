@@ -264,7 +264,7 @@ bool isNameTakenForElement([[maybe_unused]] PropertyName propertyName)
 {
 #if ENABLE(AOT)
     StringView name(propertyName.publicName());
-    return threadsEnabled() && AOT::Image::current() && (name == "undefined"_s || name == "null"_s || name == "true"_s || name == "false"_s);
+    return threadsEnabled() && AOT::Image::current() && (name == "undefined"_s || name == "null"_s || name == "true"_s || name == "false"_s || isTextOfLargeInteger(name));
 #else
     return false;
 #endif

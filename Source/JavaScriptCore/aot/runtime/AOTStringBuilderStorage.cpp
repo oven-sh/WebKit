@@ -102,11 +102,17 @@ StringBuilderStorage* StringBuilderStorage::acquire(Instance& instance)
         head->m_nextFree.clear();
         return head;
     }
+    registerPool(instance);
+    return create(instance);
+}
+
+void StringBuilderStorage::registerPool(Instance& instance)
+{
+    StringBuilderWords& words = instance.stringBuilder;
     if (!words.isPoolRegistered) {
         instance.state->caches->addClearedEachCollection("string builder pool"_s, asMutableByteSpan(words.freeStorage));
         words.isPoolRegistered = true;
     }
-    return create(instance);
 }
 
 void StringBuilderStorage::release(Instance& instance)

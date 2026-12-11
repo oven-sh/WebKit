@@ -690,6 +690,8 @@ public:
     bool clearsUpperHalf() const { return bit(ClearsUpperHalf); }
     void setEntersCompiledCode(bool value) { setBit(EntersCompiledCode, value); }
     bool entersCompiledCode() const { return bit(EntersCompiledCode); }
+    // Whether a Thread may block below it.
+    bool mayWait() const { return entersCompiledCode() || (opcode() == Patch && effects.mayCollect && effects.exitsSideways && !isLoopPoll()); }
     // The callee may collect, poll or throw, whatever the effects of the operation say. Not set on a call that never returns.
     void setCalleeMayStopFunction(bool value) { setBit(CalleeMayStopFunction, value); }
     bool calleeMayStopFunction() const { return bit(CalleeMayStopFunction); }
@@ -794,6 +796,11 @@ inline unsigned Operation::numChildren() const
     return namesSymbol(m_opcode) ? 0 : m_auxiliary;
 }
 
+// For a value without a position.
+bool isAddressInInstance(const Operation*);
+// The FramePointer or SlotBase that it is computed from, if any.
+const Operation* baseOfAddressInFrame(const Operation*);
+
 inline std::span<Operation* const> Operation::children() const
 {
     if (const PatchOperation* patch = as<PatchOperation>())
@@ -831,6 +838,9 @@ public:
     void ensureSize(unsigned byteSize) { m_byteSize = std::max(m_byteSize, byteSize); }
     void setIsDeadAtSuspensions(bool value) { m_isDeadAtSuspensions = value; }
     bool isDeadAtSuspensions() const { return m_isDeadAtSuspensions; }
+    // No patch that is given its address keeps that, except where ThreadCarrier finds it.
+    void setMayChangeAddress() { m_mayChangeAddress = true; }
+    bool mayChangeAddress() const { return m_mayChangeAddress; }
     intptr_t offsetFromFP() const
     {
         ASSERT(m_offsetFromFP);
@@ -851,6 +861,7 @@ private:
     unsigned m_index;
     unsigned m_byteSize;
     bool m_isDeadAtSuspensions { false };
+    bool m_mayChangeAddress { false };
     intptr_t m_offsetFromFP { 0 };
 };
 
@@ -967,6 +978,7 @@ struct ProcedureTraits {
     bool savesFrameOnSuspend { false };
     // Then it finds another Instance in its register, and nothing that came of the old one may be used.
     bool mayResumeOnOtherThread { false };
+    bool mayMoveAtCalls { false };
     // They fill and clear words of the Instance at any time, also for code that shares no value with them.
     bool sharesTablesWithOtherThreads { false };
     bool hasHandlers { false };

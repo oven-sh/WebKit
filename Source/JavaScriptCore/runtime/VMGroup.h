@@ -21,6 +21,7 @@ namespace JSC {
 
 class Heap;
 class JSThread;
+class MarkedBlock;
 class ThreadCarrier;
 class ThreadMemory;
 class ThreadParker;
@@ -148,6 +149,7 @@ private:
     bool m_hasRunSinceLastCollection { true };
     bool m_needsEpilogue { false };
     bool m_shouldShrink { false };
+    bool m_wasAheadOfShare { false };
     bool m_shouldCollect { false };
     MonotonicTime m_lastSeenAllocating;
     MonotonicTime m_timeToRestartSweeper;
@@ -155,6 +157,7 @@ private:
     size_t m_bytesReported { 0 };
     size_t m_averageBytesPerCycle { 0 };
     size_t m_shareOfEden { 0 };
+    size_t m_emptyBytesToKeep { 0 };
     size_t m_bytesNotPaced { 0 };
     size_t m_sizeAfterLastCollection { 0 };
 
@@ -234,6 +237,7 @@ public:
     size_t numberOfThreadsThatWereRunning() const;
     size_t bytesMarkedByLastEden() const { return m_bytesMarkedByLastEden; }
     bool heapIsSmall() const;
+    void sampleEden();
     size_t bytesAllowedPerCycle() const { return m_bytesAllowed.load(std::memory_order_relaxed); }
     // A limit of eden starts a collection earlier. It does not bring forward the point where marking stops being concurrent.
     size_t bytesAllowedWithoutLimitOfEden() const { return m_bytesAllowedWithoutLimitOfEden.load(std::memory_order_relaxed); }
@@ -326,6 +330,10 @@ private:
     void updateLimitOfEden(double costOfPausesInBytes);
     void updateSharesOfEden();
     void noteSurvivors();
+    void decideOnSmallEden();
+    void evaluateSampleOfEden();
+    double avoidableCostOfPauses(Seconds paused, Seconds running);
+    bool fullCollectionOfSmallHeapIsDue() const;
 
     VM& m_rootVM;
     const std::unique_ptr<ThreadScheduler> m_scheduler;
@@ -385,7 +393,29 @@ private:
     double m_costOfEdenPausesInBytes { 0 };
     MonotonicTime m_endOfLastPause;
     MonotonicTime m_timeToMeasureFootprint;
+
+    // For pacing a small heap.
+    bool m_edenIsSmall { false };
+    MonotonicTime m_earliestSmallEden;
+    // Of the last two eden collections, the latest first. Zero for what may have been allocated before the first thread.
+    std::array<double, 2> m_survivalRates { };
+    bool m_cycleBeganWithThreads { false };
+    MonotonicTime m_endOfLastFullCollection { m_endOfLastCollection };
+    Seconds m_lengthOfFullCollection;
+    size_t m_mostBytesForThreads { 0 };
     size_t m_bytesMarkedByLastEden { 0 };
+    size_t m_bytesPromotedSinceFullCollection { 0 };
+    double m_partOfPromotedThatDies { 1 };
+    std::array<double, 5> m_recentCostsOfPauses { };
+    struct SampleOfEden {
+        VMGroupMember* member { nullptr };
+        Vector<MarkedBlock*> blocks;
+        size_t bytesMarked { 0 };
+        double scale { 0 };
+    };
+    SampleOfEden m_sampleOfEden;
+    double m_recentSurvivors { 1 };
+    double m_recentLongLivedSurvivors { 0 };
 };
 
 // VMGroup::runWithOtherThreadsStopped() as a scope, in which collections are not deferred. Does nothing without useJSThreads.

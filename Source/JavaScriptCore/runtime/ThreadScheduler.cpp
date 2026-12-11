@@ -72,15 +72,28 @@ bool ThreadWaiter::wake()
     return true;
 }
 
-auto ThreadWaiter::sleep(MonotonicTime deadline) -> Result
+bool ThreadWaiter::tryFallAsleep()
 {
     m_parker = &ThreadParker::current(m_vm);
-    if (State state = State::Awake; !m_state.compare_exchange_strong(state, State::Sleeping))
+    State state = State::Awake;
+    return m_state.compare_exchange_strong(state, State::Sleeping);
+}
+
+bool ThreadWaiter::tryStopSleeping(VM& vm)
+{
+    if (State state = State::Sleeping; m_state.compare_exchange_strong(state, State::Awake))
+        return true;
+    m_parker->consumeUnpark(vm);
+    return false;
+}
+
+auto ThreadWaiter::sleep(MonotonicTime deadline) -> Result
+{
+    if (!tryFallAsleep())
         return Result::Woken;
     Result result = m_parker->park(m_vm, deadline);
-    if (State state = State::Sleeping; result == Result::Woken || m_state.compare_exchange_strong(state, State::Awake))
+    if (result == Result::Woken || tryStopSleeping(m_vm))
         return result;
-    m_parker->consumeUnpark(m_vm);
     return result == Result::TimedOut ? Result::Woken : result;
 }
 
@@ -183,6 +196,16 @@ void ThreadScheduler::resumeThread(VM& vm)
     ThreadCarrier::of(vm).requestResume();
 }
 
+void ThreadScheduler::requestThread(VM& vm)
+{
+    ThreadCarrier::of(vm).requestThread();
+}
+
+void ThreadScheduler::callWhenReadable(int descriptor, Function<void()>&& function)
+{
+    ThreadHelpers::tryWatch(descriptor, WTF::move(function));
+}
+
 void ThreadScheduler::willUseEventLoop(VM& vm)
 {
     ThreadCarrier::of(vm).willUseEventLoop();
@@ -235,11 +258,6 @@ bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& functi
     carrier.waitForUnpark();
     --carrier.numberOfOpenWaits;
     return true;
-}
-
-void ThreadScheduler::keepVMsOnTheirThreads(VM& vm)
-{
-    ThreadCarrier::of(vm).stopLending();
 }
 
 void ThreadScheduler::sleep(VM& vm, Seconds duration)
