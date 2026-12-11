@@ -6228,7 +6228,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
                 return (isUnderCounter.get(stored.index()) || accessesNearCounter.operations.contains(stored)) && !index.isParameter(stored) && index.opcodeOf(stored) == Opcode::ElemGet;
             });
             Reference preheaderBound = m_operationsThatRanOtherCodeOfRow.isEmpty() && heldBelowRoom.bound ? referenceOf(heldBelowRoom.bound) : Reference();
-            bool boundMayBeNonInteger = m_operationsThatRanOtherCodeOfRow.isEmpty() && !heldBelowRoom.viewWhoseLengthIsBound && !heldBelowRoom.boundElement && !heldBelowRoom.isBoundByVariable && !(preheaderBound && preheaderBound.isRecord() && m_types.at(typeOf(preheaderBound)).isInteger());
+            bool boundMayBeNonInteger = m_operationsThatRanOtherCodeOfRow.isEmpty() && !heldBelowRoom.viewWhoseLengthIsBound && !heldBelowRoom.textWhoseLengthIsBound && !heldBelowRoom.boundElement && !heldBelowRoom.isBoundByVariable && !(preheaderBound && preheaderBound.isRecord() && m_types.at(typeOf(preheaderBound)).isInteger());
             boundMayBeNonInteger |= m_operationsThatRanOtherCodeOfRow.contains(heldBelowRoom.relation);
             bool isBoundRounded = storesUnderCounterAloneRanOtherCode && boundMayBeNonInteger && boundValueOfViews.relation == heldBelowRoom.relation;
             if (isBoundRounded) {
@@ -7031,10 +7031,18 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             boundElement = element;
             return element;
         };
+        auto readLengthOfText = [&]() -> Reference {
+            Reference text = builtInFront(heldBelowRoom.textWhoseLengthIsBound);
+            if (!text || !text.isRecord() || isStringInBuilder(*this, text) || !m_types.at(typeOf(text)).isAnyString())
+                return { };
+            Draft length(Opcode::GetStringLength, origin);
+            length.setStringOperand(text);
+            return build(WTF::move(length));
+        };
         Reference enters = specializedEntryValues[heldBelowRoom.position];
         if (heldBelowRoom.isBoundByVariable && !isUnreachable() && !lesserOfBoundAndGreatestInt32)
             askBoundOfCounter();
-        Reference bound = heldBelowRoom.isBoundByVariable ? lesserOfBoundAndGreatestInt32 : heldBelowRoom.boundElement ? readBoundElement() : heldBelowRoom.viewWhoseLengthIsBound ? lengthInFrontOfLoop(builtInFront(heldBelowRoom.viewWhoseLengthIsBound)) : builtInFront(heldBelowRoom.bound);
+        Reference bound = heldBelowRoom.isBoundByVariable ? lesserOfBoundAndGreatestInt32 : heldBelowRoom.boundElement ? readBoundElement() : heldBelowRoom.textWhoseLengthIsBound ? readLengthOfText() : heldBelowRoom.viewWhoseLengthIsBound ? lengthInFrontOfLoop(builtInFront(heldBelowRoom.viewWhoseLengthIsBound)) : builtInFront(heldBelowRoom.bound);
         std::optional<PassedTest> stepsUp = !isInteger(enters) || !isInteger(bound) ? std::nullopt : heldBelowRoom.stepThatMayBeNegative ? continueIfNonNegative(builtInFront(heldBelowRoom.stepThatMayBeNegative)) : std::optional(PassedTest());
         struct AddendsAskedOfView {
             Reference view;
