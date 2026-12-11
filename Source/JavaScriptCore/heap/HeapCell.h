@@ -27,6 +27,7 @@
 
 #include "DestructionMode.h"
 #include "EnsureStillAliveHere.h"
+#include "ThreadsEnabled.h"
 #include <bit>
 #include <cstdint>
 #include <wtf/Compiler.h>
@@ -110,6 +111,13 @@ inline bool isJSCellKind(HeapCell::Kind kind)
 inline bool mayHaveIndexingHeader(HeapCell::Kind kind)
 {
     return kind == HeapCell::Auxiliary || kind == HeapCell::JSCellWithIndexingHeader;
+}
+
+JS_EXPORT_PRIVATE void pinForLocalCollectorSlow(VM&, HeapCell*);
+ALWAYS_INLINE void pinForLocalCollector(VM& vm, HeapCell* cell)
+{
+    if (threadsEnabled()) [[unlikely]]
+        pinForLocalCollectorSlow(vm, cell);
 }
 
 } // namespace JSC

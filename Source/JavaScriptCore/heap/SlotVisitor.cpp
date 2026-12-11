@@ -951,7 +951,7 @@ bool SlotVisitor::hasWork(const AbstractLocker&)
 
 bool SlotVisitor::defersRootRegions() const
 {
-    return Options::runsCompiledImage() && !m_isAnalyzingHeap;
+    return Options::runsCompiledImage() && !m_isAnalyzingHeap && !isLocal();
 }
 
 void SlotVisitor::deferRootRegion(const DeferredRootRegion& region)

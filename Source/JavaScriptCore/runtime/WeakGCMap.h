@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <JavaScriptCore/HeapCell.h>
 #include "DeferGC.h"
 #include "ThreadLocks.h"
 #include "WeakGCHashTable.h"
@@ -64,6 +65,7 @@ public:
         SharedStateLocker locker { m_threadLock };
         AddResult result = m_map.set(key, value);
         markDirty(m_vm);
+        pinForLocalCollector(m_vm, std::bit_cast<HeapCell*>(value));
         return result;
     }
 
@@ -89,6 +91,7 @@ public:
             result.iterator->value = value;
         }
         markDirty(m_vm);
+        pinForLocalCollector(m_vm, std::bit_cast<HeapCell*>(value));
         return value;
     }
 

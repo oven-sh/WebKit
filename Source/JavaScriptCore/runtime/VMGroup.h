@@ -196,6 +196,7 @@ public:
     bool reportAllocation(VM&);
     void stopForCollectionIfNecessary(VM&);
     void forEachStackOfStoppedThread(VM&, const ScopedLambda<void(void* begin, void* end)>&);
+    void forEachStackOfRunningThread(VM&, const ScopedLambda<void(void* begin, void* end)>&);
     size_t sumOverHeaps(size_t (*)(Heap&));
     bool hasRunSinceLastCollection(const VM&) const;
     void updateBytesAllowedPerCycle();

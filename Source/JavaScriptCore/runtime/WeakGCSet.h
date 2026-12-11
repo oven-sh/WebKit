@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <JavaScriptCore/HeapCell.h>
 #include "DeferGC.h"
 #include "WeakGCHashTable.h"
 #include <wtf/HashSet.h>
@@ -59,6 +60,7 @@ public:
     {
         AddResult result = m_set.add(value);
         markDirty(m_vm);
+        pinForLocalCollector(m_vm, std::bit_cast<HeapCell*>(*result.iterator));
         return result;
     }
 
@@ -71,6 +73,7 @@ public:
 
         auto result = m_set.template ensure<HashTranslator>(std::forward<T>(key), functor);
         markDirty(m_vm);
+        pinForLocalCollector(m_vm, std::bit_cast<HeapCell*>(*result.iterator));
         return *result.iterator;
     }
 

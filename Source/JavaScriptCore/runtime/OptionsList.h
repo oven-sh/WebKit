@@ -523,6 +523,10 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, validateCellLocks, 0, Normal, "With useJSThreads and assertions, 1 logs and 2 crashes on a use of an object's storage without its lock."_s) \
     v(Bool, useGlobalGC, false, Normal, nullptr) \
     v(Bool, useJSThreads, false, Normal, "Expose Thread, Lock, Condition and ThreadLocal. Turns off the JIT tiers for JavaScript."_s) \
+    v(Bool, useUnsoundLocalCollection, false, Normal, "a prototype: each thread of a compiled program collects its own cells. See docs/LocalCollection.md"_s) \
+    v(Unsigned, localNurserySize, 4 * MB, Normal, "bytes that a thread allocates between local collections"_s) \
+    v(Bool, logLocalCollection, false, Normal, nullptr) \
+    v(Bool, verifyLocalCollection, false, Normal, "before each global collection, print the references from shared to local cells"_s) \
     v(Unsigned, minBytesToMarkInBatches, 128 * MB, Normal, "a compiled program with threads marks in batches if a collection expects to visit this much"_s) \
     v(Unsigned, maxEdenSizePerJSThread, 32 * MB, Normal, "most bytes that each allocating thread adds to what is allocated between two collections"_s) \
     v(Unsigned, maxJSThreads, 4096, Normal, "threads that can be running at once in one VMGroup"_s) \

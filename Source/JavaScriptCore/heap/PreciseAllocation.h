@@ -44,6 +44,7 @@ class SlotVisitor;
 class PreciseAllocation : public BasicRawSentinelNode<PreciseAllocation> {
 public:
     friend class LLIntOffsetsExtractor;
+    friend class LocalCollector;
     friend class MarkedSpace;
 
     static PreciseAllocation* tryCreate(Heap&, size_t, Subspace*, unsigned indexInSpace);
@@ -183,6 +184,7 @@ private:
     Atomic<bool> m_isMarked;
     CellAttributes m_attributes;
     uint8_t m_lowerTierPreciseIndex { UINT8_MAX };
+    bool m_isShared { false };
     Subspace* m_subspace;
     WeakSet m_weakSet;
 };

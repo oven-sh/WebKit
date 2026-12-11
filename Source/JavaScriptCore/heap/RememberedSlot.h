@@ -223,8 +223,8 @@ void RememberedSlotSet::forEachRegionToVisit(Visitor& visitor, const Functor& fu
         });
 #endif
         Selection selection = Selection::Written;
-        if (visitor.collectionScope() == CollectionScope::Full && m_lastFullVisitVersion != visitor.markingVersion()) {
-            m_lastFullVisitVersion = visitor.markingVersion();
+        if (visitor.collectionScope() == CollectionScope::Full && m_lastFullVisitVersion != visitor.versionOfFullVisit()) {
+            m_lastFullVisitVersion = visitor.versionOfFullVisit();
             selection = Selection::WrittenOrScanned;
         }
         forEachSelectedCard(selection, [&](size_t card) {
@@ -242,9 +242,9 @@ template<typename Visitor>
 bool RememberedSlotSet::tryDeferFullVisit(Visitor& visitor, void (*visit)(SlotVisitor&, void* owner, size_t beginOffset, size_t endOffset), void* owner)
 {
     if constexpr (std::is_same_v<Visitor, SlotVisitor>) {
-        if (visitor.collectionScope() != CollectionScope::Full || m_lastFullVisitVersion == visitor.markingVersion() || !visitor.defersRootRegions())
+        if (visitor.collectionScope() != CollectionScope::Full || m_lastFullVisitVersion == visitor.versionOfFullVisit() || !visitor.defersRootRegions())
             return false;
-        m_lastFullVisitVersion = visitor.markingVersion();
+        m_lastFullVisitVersion = visitor.versionOfFullVisit();
 
         constexpr size_t maxBytesPerDeferredRegion = 4096;
         size_t deferredBegin = 0;

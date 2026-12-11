@@ -14,6 +14,7 @@
 #include "JSNativeStdFunction.h"
 #include "JSPromise.h"
 #include "JSWeakMapInlines.h"
+#include "LocalCollector.h"
 #include "TopExceptionScope.h"
 #include "TypedArrayController.h"
 #include <wtf/text/MakeString.h>
@@ -203,6 +204,10 @@ void JSThread::callFunction(VM& vm)
         m_didThrow = true;
         m_result.set(vm, this, exception->value());
         return didFail(vm, exception);
+    }
+    if (auto* local = vm.heap.localCollector()) {
+        vm.group()->stopForCollectionIfNecessary(vm);
+        local->didFinishThread(result);
     }
     m_result.set(vm, this, result);
     if (auto* promise = dynamicDowncast<JSPromise>(result))

@@ -205,7 +205,11 @@ void BarrierEmitter::elementBarrierAfterStore(const ValueContext& store, CellPoi
         m_out.branch(isCell(value).value(), normalEdge(isStoredCell), normalEdge(next));
         m_out.appendTo(isStoredCell);
         static_assert(!static_cast<unsigned>(CellState::PossiblyBlack));
-        m_out.branch(m_out.load8ZeroExt32(m_out.address(m_heaps.collectorState, value.value(), JSCell::cellStateOffset())), normalEdge(remembers), normalEdge(next));
+        // An old cell can still be local.
+        if (m_generator.program().usesThreads)
+            m_out.jump(remembers);
+        else
+            m_out.branch(m_out.load8ZeroExt32(m_out.address(m_heaps.collectorState, value.value(), JSCell::cellStateOffset())), normalEdge(remembers), normalEdge(next));
         m_out.appendTo(remembers);
         callBarrierStub(store, rememberElement(), { array.value(), value.value() }, { .isOnRarePath = true });
         m_out.jump(next);

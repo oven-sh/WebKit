@@ -72,6 +72,7 @@ public:
     DECLARE_VISIT_CHILDREN;
 
 private:
+    friend class LocalCollector;
     JSWeakObjectRef(VM& vm, Structure* structure)
         : Base(vm, structure)
     {

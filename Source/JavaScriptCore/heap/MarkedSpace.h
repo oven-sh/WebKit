@@ -119,6 +119,8 @@ public:
 
     // In a VMGroup, the root VM's space has the blocks and precise allocations of all for the conservative scan.
     MarkedSpace& spaceForConservativeScan();
+    void prepareForConservativeScanOfThisSpace() WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
+    bool isSharedCellOfGroup(const HeapCell* candidate);
     const MarkedBlockSet& blocksForConservativeScan() const LIFETIME_BOUND { return m_group ? m_group->blocks : m_blocks; }
     void adoptStateOf(const MarkedSpace&);
 
@@ -201,6 +203,7 @@ private:
     void didAllocateInBlockImpl(MarkedBlock::Handle*);
 
     friend class CompleteSubspace;
+    friend class LocalCollector;
     friend class LLIntOffsetsExtractor;
     friend class JIT;
     friend class WeakSet;

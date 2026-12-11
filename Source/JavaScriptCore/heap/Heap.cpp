@@ -90,6 +90,7 @@
 #if ENABLE(WEBASSEMBLY)
 #include "JSWebAssemblySuspendingWrapper.h"
 #endif
+#include "LocalCollector.h"
 #include "MachineStackMarker.h"
 #include "MarkStackMergingConstraint.h"
 #include "MarkedBlockCage.h"
@@ -422,6 +423,9 @@ Heap::Heap(VM& vm, HeapType heapType)
     m_maxEdenSizeWhenCritical = memoryAboveCriticalThreshold / 4;
 
     m_validatesCellVisits = Options::verifyGC();
+
+    if (threadsEnabled() && Options::useUnsoundLocalCollection() && Options::runsCompiledImage() && Options::useGC()) [[unlikely]]
+        m_threadLocalCollector = makeUnique<LocalCollector>(*this);
 }
 
 #undef INIT_SERVER_ISO_SUBSPACE
@@ -1106,6 +1110,8 @@ void Heap::updateOldGenerationCellBytes(size_t bytesMarked)
 // The parts of endMarking(), pruneDeadReferences() and the epilogue that the heaps of a group can do at the same time.
 void Heap::willEndMarkingInGroup()
 {
+    if (m_threadLocalCollector)
+        m_threadLocalCollector->didFinishGlobalMarking();
     ASSERT(m_objectSpace.isMarking());
     m_objectSpace.endMarking();
     if (!isEdenCollectionWithEmptyEden())
@@ -1114,8 +1120,12 @@ void Heap::willEndMarkingInGroup()
     if (vm().hasCompiledCode())
         AOT::HeapHooks::zeroCachesBeforeFinalize(vm(), *m_collectionScope);
 #endif
-    if (threadHasSleptThroughEden())
-        return;
+    if (!threadHasSleptThroughEden())
+        clearStringCachesInGroup();
+}
+
+void Heap::clearStringCachesInGroup()
+{
     // Nothing fills these in a pause, where no cell is allocated.
     if (!vm().isThreadVM() || !ThreadMemory::stringCachesAreReleased(vm())) {
         vm().keyAtomStringCache.clear();
@@ -3356,8 +3366,16 @@ void Heap::forEachCodeBlockIgnoringJITPlansImpl(const AbstractLocker& locker, NO
     return m_codeBlocks->iterate(locker, func);
 }
 
+void pinForLocalCollectorSlow(VM& vm, HeapCell* cell)
+{
+    if (auto* collector = vmOfCurrentThread(vm).heap.localCollector(); collector && cell)
+        collector->pin(static_cast<JSCell*>(cell));
+}
+
 void Heap::writeBarrierSlowPath(const JSCell* from)
 {
+    if (m_threadLocalCollector && m_threadLocalCollector->didStore(from, nullptr)) [[unlikely]]
+        return;
     if (mutatorShouldBeFenced()) [[unlikely]] {
         // In this case, the barrierThreshold is the tautological threshold, so from could still be
         // not black. But we can't know for sure until we fire off a fence.
@@ -3371,6 +3389,8 @@ void Heap::writeBarrierSlowPath(const JSCell* from)
 
 void Heap::writeBarrierSlowPath(const JSCell* from, JSCell* to)
 {
+    if (m_threadLocalCollector && m_threadLocalCollector->didStore(from, to)) [[unlikely]]
+        return;
     if (m_storedCellLog && !mutatorShouldBeFenced() && m_storedCellLog->tryRemember(from, to))
         return;
     writeBarrierSlowPath(from);
@@ -3990,6 +4010,8 @@ void Heap::addMarkingConstraint(std::unique_ptr<MarkingConstraint> constraint)
         return;
     ASSERT(!m_isShuttingDown);
     assertIsAccessHolder();
+    if (m_threadLocalCollector)
+        m_threadLocalCollector->addConstraint(*constraint);
     auto ticket = m_collector->requestMembershipChange({ Collector::MembershipChange::Kind::AddConstraint, this, WTF::move(constraint) });
     // In a group it is added at the next pause, which no collection can end without.
     if (!vm().group())

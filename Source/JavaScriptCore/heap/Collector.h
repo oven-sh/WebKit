@@ -150,6 +150,7 @@ private:
     class CollectorThread;
     class ParallelMarkingClient;
     friend class Heap;
+    friend class LocalCollector;
     friend class HelpingThreads;
     friend class VMGroup;
     friend class MarkStackMergingConstraint;

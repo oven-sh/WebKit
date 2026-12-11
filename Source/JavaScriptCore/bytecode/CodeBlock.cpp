@@ -419,6 +419,7 @@ CodeBlock::CodeBlock(VM& vm, Structure* structure, ScriptExecutable* ownerExecut
 bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, UnlinkedCodeBlock* unlinkedCodeBlock,
     JSScope* scope)
 {
+    pinForLocalCollector(vm, this);
     Base::finishCreation(vm);
 
     ASSERT(vm.heap.isDeferred());

@@ -37,6 +37,7 @@
 #include "HelpingThreads.h"
 #include "JITWorklistInlines.h"
 #include "JSCInlines.h"
+#include "LocalCollector.h"
 #include "MarkedBlockCage.h"
 #include "MarkingConstraintSet.h"
 #include "MutatorScheduler.h"
@@ -596,6 +597,8 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
     dataLogIf(Options::logGC(), "[GC<", *this, ">: START ", gcConductorShortName(conn), " ", capacity() / 1024, "kb ");
 
     m_beforeGC = MonotonicTime::now();
+    if (m_group && m_rootHeapOfGroup->localCollector()) [[unlikely]]
+        m_rootHeapOfGroup->localCollector()->willBeginGlobalCollection();
     CollectionScope scope = decideCollectionScope();
 
     beginSignpost(scope, conn);

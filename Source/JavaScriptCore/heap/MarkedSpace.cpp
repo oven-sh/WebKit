@@ -380,6 +380,11 @@ void MarkedSpace::prepareForConservativeScan()
 {
     if (threadsEnabled()) [[unlikely]]
         return spaceForConservativeScan().prepareForConservativeScanOfGroup();
+    prepareForConservativeScanOfThisSpace();
+}
+
+void MarkedSpace::prepareForConservativeScanOfThisSpace()
+{
 
     if (m_conservativeScanIsPrepared)
         return;
@@ -406,6 +411,13 @@ void MarkedSpace::prepareForConservativeScan()
 MarkedSpace& MarkedSpace::spaceForConservativeScan()
 {
     return heap().vm().rootVM().heap.objectSpace();
+}
+
+bool MarkedSpace::isSharedCellOfGroup(const HeapCell* candidate)
+{
+    Group& group = *spaceForConservativeScan().m_group;
+    Locker locker { group.lock };
+    return group.blocks.set().contains(MarkedBlock::blockFor(candidate)) && MarkedBlock::blockFor(candidate)->isAtom(candidate) && heap().isMarked(candidate);
 }
 
 void MarkedSpace::prepareForConservativeScanOfGroup()

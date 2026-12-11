@@ -69,6 +69,7 @@ class BlockDirectory {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(BlockDirectory, BlockDirectory);
     
     friend class LLIntOffsetsExtractor;
+    friend class LocalCollector;
 
 public:
     BlockDirectory(size_t cellSize);

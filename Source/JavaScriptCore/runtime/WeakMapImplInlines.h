@@ -35,6 +35,8 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
+JS_EXPORT_PRIVATE void willAddWeakEntry(VM&, JSCell* table, JSCell* key, JSValue);
+
 ALWAYS_INLINE uint32_t jsWeakMapHash(JSCell* key)
 {
     return rapidHashMix64(JSValue::encode(key));
@@ -75,8 +77,29 @@ ALWAYS_INLINE void WeakMapImpl<WeakMapBucket>::add(VM& vm, JSCell* key, JSValue 
 template <typename WeakMapBucket>
 NEVER_INLINE void WeakMapImpl<WeakMapBucket>::addWithThreads(VM& vm, JSCell* key, JSValue value, uint32_t hash)
 {
+    willAddWeakEntry(vm, this, key, value);
     CellLocker threadLocker { this };
     addWithoutLocking(vm, key, value, hash);
+}
+
+// The table does not shrink: the threads are about to fill it again.
+template <typename WeakMapBucket>
+void WeakMapImpl<WeakMapBucket>::removeDeadKeys(std::span<JSCell* const> keys)
+{
+    while (!keys.empty()) {
+        auto some = keys.first(std::min<size_t>(keys.size(), 32));
+        keys = keys.subspan(some.size());
+        CellLocker threadLocker { this };
+        for (JSCell* key : some)
+            __builtin_prefetch(buffer() + (jsWeakMapHash(key) & (m_capacity - 1)), 1);
+        for (JSCell* key : some) {
+            if (WeakMapBucket* bucket = findBucket(key)) {
+                bucket->makeDeleted();
+                ++m_deleteCount;
+                --m_keyCount;
+            }
+        }
+    }
 }
 
 template <typename WeakMapBucket>
@@ -107,6 +130,8 @@ ALWAYS_INLINE void WeakMapImpl<WeakMapBucket>::addBucket(VM& vm, JSCell* key, JS
     ASSERT(jsWeakMapHash(key) == hash);
     ASSERT(!findBucket(key, hash));
 
+    if (threadsEnabled()) [[unlikely]]
+        willAddWeakEntry(vm, this, key, value);
     WeakMapBucket* newEntry = buffer() + index;
     ASSERT(newEntry);
     ASSERT(newEntry->isEmpty());

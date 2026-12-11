@@ -1396,8 +1396,8 @@ void RegExpLiterals::visitRoots(Visitor& visitor)
 {
     size_t first = 0;
     if constexpr (std::is_same_v<Visitor, SlotVisitor>) {
-        if (visitor.collectionScope() == CollectionScope::Full && m_lastFullVisitVersion != visitor.markingVersion())
-            m_lastFullVisitVersion = visitor.markingVersion();
+        if (visitor.collectionScope() == CollectionScope::Full && m_lastFullVisitVersion != visitor.versionOfFullVisit())
+            m_lastFullVisitVersion = visitor.versionOfFullVisit();
         else
             first = m_numberOfCellsVisited;
         m_numberOfCellsVisited = m_cellsInOrderOfCreation.size();

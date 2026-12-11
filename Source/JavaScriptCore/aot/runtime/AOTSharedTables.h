@@ -25,9 +25,12 @@ public:
         if (threadsEnabled()) [[unlikely]] {
             m_word = &wordOf(owner);
             ThreadLocks::lock(*m_word, ThreadLocks::Kind::Engine);
+            willChange(owner);
         }
     }
 
+    static void willChange(VM& vm) { vm.rootVM().aotState().tablesArePublished = false; }
+    static void willChange(const State& state) { willChange(*state.instance.vm); }
     static ThreadLocks::Word& wordOf(VM& vm) { return vm.rootVM().aotState().tablesLock.word(); }
     static ThreadLocks::Word& wordOf(const State& state) { return wordOf(*state.instance.vm); }
 };

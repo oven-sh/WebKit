@@ -241,6 +241,7 @@ protected:
     void finishCreation(VM& vm)
     {
         Base::finishCreation(vm);
+        pinForLocalCollector(vm, this);
         ASSERT(m_prototype.get().isEmpty() || isValidPrototype(m_prototype.get()));
     }
 
@@ -1074,6 +1075,7 @@ protected:
     JS_EXPORT_PRIVATE Structure(VM&, const Structure& templateStructure, JSValue prototype); // Compiled only
 
 private:
+    friend class LocalCollector;
     friend class LLIntOffsetsExtractor;
 
     JS_EXPORT_PRIVATE Structure(VM&, JSGlobalObject*, JSValue prototype, const TypeInfo&, const ClassInfo*, IndexingType, unsigned inlineCapacity);

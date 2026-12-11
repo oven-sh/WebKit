@@ -62,6 +62,18 @@ ConservativeRoots::ConservativeRoots(JSC::Heap& heap)
         m_narrowReferencesInFrameCells = heap.cage().usedIndices();
 }
 
+ConservativeRoots::ConservativeRoots(JSC::Heap& heap, OnlyThisHeapTag)
+    : m_roots(m_inlineRoots)
+    , m_size(0)
+    , m_capacity(inlineCapacity)
+    , m_heap(heap)
+    , m_space(heap.objectSpace())
+    , m_blocks(m_space.blocks())
+{
+    if (MarkedBlockCage::isRequired())
+        m_narrowReferencesInFrameCells = heap.cage().usedIndices();
+}
+
 ConservativeRoots::~ConservativeRoots()
 {
     if (m_roots != m_inlineRoots)
@@ -291,8 +303,10 @@ void ConservativeRoots::genericAddSpanOfCompiledProcess(void* begin, void* end, 
         genericAddPointer<false>(std::bit_cast<char*>(structure), markingVersion, newlyAllocatedVersion, jsGCFilter, boxedWasmCalleeFilter, markHook);
         // Any number may look like a header.
         MarkedBlock* block = MarkedBlock::blockFor(structure);
-        if (jsGCFilter.ruleOut(std::bit_cast<uintptr_t>(block)) || !m_blocks.set().contains(block) || !block->handle().isLiveCell(markingVersion, newlyAllocatedVersion, true, structure))
-            return;
+        if (jsGCFilter.ruleOut(std::bit_cast<uintptr_t>(block)) || !m_blocks.set().contains(block) || !block->handle().isLiveCell(markingVersion, newlyAllocatedVersion, true, structure)) {
+            if (&m_space == &m_space.spaceForConservativeScan() || !m_space.isSharedCellOfGroup(structure))
+                return;
+        }
         size_t bytesUntilEnd = static_cast<char*>(end) - reinterpret_cast<char*>(header);
         for (uint32_t offset : AOT::HeapHooks::narrowReferenceOffsets(structure)) {
             if (offset + sizeof(uint32_t) <= bytesUntilEnd)

@@ -185,6 +185,7 @@ public:
     JS_EXPORT_PRIVATE bool tryTakePostedChainChanges();
     bool hasOwnLastIndices { false }; // A copy of the VM's.
     SharedStateLock tablesLock;
+    bool tablesArePublished { false };
 
     JSGlobalObject* realmWhoseDatesAreWrittenInPlace { nullptr };
     Modules* modulesWithEagerLoads { nullptr };

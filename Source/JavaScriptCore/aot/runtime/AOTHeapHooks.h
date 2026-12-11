@@ -12,6 +12,7 @@
 #include "MarkStack.h"
 #include <memory>
 #include <span>
+#include <wtf/ScopedLambda.h>
 #include <wtf/Forward.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/Vector.h>
@@ -23,6 +24,8 @@ class JSCell;
 class MarkingConstraint;
 class SlotVisitor;
 class Structure;
+class AbstractSlotVisitor;
+class SlotVisitor;
 class VM;
 
 namespace AOT {
@@ -36,6 +39,9 @@ void zeroCachesBeforeFinalize(VM&, CollectionScope);
 void finalize(VM&, CollectionScope);
 // Whether finalize() can run beside that of other threads, once the root's has. If so, that is still true afterwards.
 bool canFinalizeInParallel(VM&);
+// For LocalCollector. One thread at a time visits the homes and then calls the function.
+void visitRootsOfHomes(VM&, AbstractSlotVisitor&, const ScopedLambda<void()>&);
+void visitRootsOfViews(VM&, SlotVisitor&, bool isFirstVisit);
 void willWorkOnThisThread(VM&);
 void didChangeBarrierThreshold(VM&, unsigned threshold, bool mutatorShouldBeFenced);
 void willAnalyzeHeap(VM&);

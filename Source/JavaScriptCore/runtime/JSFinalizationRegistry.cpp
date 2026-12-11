@@ -233,6 +233,8 @@ JSValue JSFinalizationRegistry::takeDeadHoldingsValue()
 
 void JSFinalizationRegistry::registerTarget(VM& vm, JSCell* target, JSValue holdings, JSValue token)
 {
+    pinForLocalCollector(vm, target);
+    pinForLocalCollector(vm, token.isCell() ? token.asCell() : nullptr);
     Locker locker { cellLock() };
     Registration registration;
     registration.target = target;

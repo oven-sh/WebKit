@@ -621,6 +621,7 @@ heap/MarkedBlockCage.cpp @no-unify
 heap/PreciseAllocation.cpp
 heap/LargeWeakMaps.cpp @no-unify
 heap/LocalAllocator.cpp
+heap/LocalCollector.cpp @no-unify
 heap/MachineStackMarker.cpp
 heap/MarkStack.cpp
 heap/MarkStackMergingConstraint.cpp

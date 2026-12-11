@@ -98,8 +98,16 @@ static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scra
 #endif
 }
 
+static JumpList branchIfThreadsCollectLocally(StubAssembler& jit)
+{
+    if (!jit.options().usesThreads)
+        return { };
+    return jit.branchTestPtr(CCallHelpers::Zero, Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.mutatorMarkStack)));
+}
+
 static void returnUnlessOperationRemembers(StubAssembler& jit, GPRReg owner, GPRReg scratch)
 {
+    JumpList collectsLocally = branchIfThreadsCollectLocally(jit);
     Jump isNotFenced = jit.branchTest8(CCallHelpers::Zero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
     jit.memoryFence();
     Jump isBlack = jit.barrierBranchWithoutFence(owner, true);
@@ -108,6 +116,7 @@ static void returnUnlessOperationRemembers(StubAssembler& jit, GPRReg owner, GPR
     isNotFenced.link(&jit);
     returnIfMarkStackTakes(jit, owner, scratch);
     isBlack.link(&jit);
+    collectsLocally.link(&jit);
 }
 
 static void rememberOwnerAndReturn(StubAssembler& jit, GPRReg owner)
@@ -151,7 +160,7 @@ void returnAfterAddingExtraProperty(StubAssembler& jit, GPRReg object, std::opti
     if (extraProperties) {
         Jump isNotFenced = jit.branchTest8(CCallHelpers::Zero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
         jit.memoryFence();
-        JumpList isBlack;
+        JumpList isBlack = branchIfThreadsCollectLocally(jit);
         isBlack.append(jit.branchTest8(CCallHelpers::Zero, Address(*extraProperties, JSCell::cellStateOffset())));
         isBlack.append(jit.branchTest8(CCallHelpers::Zero, Address(object, JSCell::cellStateOffset())));
         jit.returnToCaller();
@@ -176,7 +185,7 @@ void generateRememberElement(StubAssembler& jit)
     const GPRReg value = jit.operand(1);
     const GPRReg scratch = jit.allocateScratch(StubRegister::T12);
     const GPRReg log = jit.allocateScratch(StubRegister::T13);
-    JumpList slowPath;
+    JumpList slowPath = branchIfThreadsCollectLocally(jit);
     JumpList done;
 
     Jump isFenced = jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));

@@ -2414,7 +2414,7 @@ void SiteCaches::visitRoots(Visitor& visitor)
 
     constexpr bool looksOnceAtEachSite = std::is_same_v<Visitor, SlotVisitor>;
     if constexpr (looksOnceAtEachSite) {
-        if (std::exchange(m_versionOfStructuresThatWait, visitor.markingVersion()) != visitor.markingVersion())
+        if (std::exchange(m_versionOfStructuresThatWait, visitor.versionOfFullVisit()) != visitor.versionOfFullVisit())
             m_structuresThatWait.clear();
     }
     auto isSettled = [&](StructureID id) {

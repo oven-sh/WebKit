@@ -97,6 +97,7 @@ class JSRopeString;
 class JSString;
 class JSValue;
 class MachineThreads;
+class LocalCollector;
 class MarkStackArray;
 class MarkStackMergingConstraint;
 class MarkedBlockCage;
@@ -777,6 +778,8 @@ public:
     uint64_t mutatorExecutionVersion() const { return m_mutatorExecutionVersion; }
 
     
+    LocalCollector* localCollector() const { return m_threadLocalCollector.get(); }
+    void clearStringCachesInGroup();
     JS_EXPORT_PRIVATE void addMarkingConstraint(std::unique_ptr<MarkingConstraint>);
     
     HeapVerifier* verifier() const LIFETIME_BOUND { return m_verifier.get(); }
@@ -807,6 +810,7 @@ public:
 
 private:
     friend class AllocatingScope;
+    friend class LocalCollector;
     friend class CollectingScope;
     friend class Collector;
     friend class DeferGC;
@@ -1086,6 +1090,7 @@ private:
     std::unique_ptr<SlotVisitor> m_mutatorSlotVisitor;
     std::unique_ptr<MarkStackArray> m_mutatorMarkStack;
     std::unique_ptr<StoredCellLog> m_storedCellLog;
+    std::unique_ptr<LocalCollector> m_threadLocalCollector;
     
     StrongSet m_strongSet;
     std::unique_ptr<CodeBlockSet> m_codeBlocks;

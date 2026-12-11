@@ -65,6 +65,7 @@ class MarkedBlock {
     WTF_MAKE_NONCOPYABLE(MarkedBlock);
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(MarkedBlock, MarkedBlock);
     friend class LLIntOffsetsExtractor;
+    friend class LocalCollector;
     friend struct VerifyMarked;
 
 public:
@@ -277,6 +278,11 @@ public:
         // WeakSet is rarely accessed so keep it after the other members.
         WeakSet m_weakSet;
         void* m_verifierMemo { nullptr };
+
+    public:
+        // Null if LocalCollector has shared no cell of the block.
+        using SharedBits = WTF::BitSet<atomsPerBlock>;
+        std::atomic<SharedBits*> sharedBits { nullptr };
     };
 
 private:    
@@ -299,6 +305,7 @@ public:
         
     private:
         friend class LLIntOffsetsExtractor;
+        friend class LocalCollector;
         friend class MarkedBlock;
         
         Handle& m_handle;

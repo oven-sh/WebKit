@@ -62,6 +62,8 @@ ALWAYS_INLINE bool isPoisonedForConservativeScan(const void* word)
 class ConservativeRoots {
 public:
     ConservativeRoots(Heap&);
+    enum OnlyThisHeapTag { OnlyThisHeap };
+    ConservativeRoots(Heap&, OnlyThisHeapTag);
     ~ConservativeRoots();
 
     // Nothing but its header names the Structure of a compiled object that lies in a frame.

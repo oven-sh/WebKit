@@ -367,6 +367,9 @@ public:
     template<typename Visitor> static void visitOutputConstraints(JSCell*, Visitor&);
     void reconcileWeakReferencesAtGCEnd(VM&, CollectionScope);
 
+    friend class LocalCollector;
+    void removeDeadKeys(std::span<JSCell* const>);
+
     // For LargeWeakMaps.
     std::span<WeakMapBucketType> bucketsInPause() const { return { buffer(), m_capacity }; }
     void didDeleteDeadBuckets(uint32_t count);

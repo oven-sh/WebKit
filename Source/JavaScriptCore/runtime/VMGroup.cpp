@@ -13,6 +13,7 @@
 #include "HelpingThreads.h"
 #include "IncrementalSweeper.h"
 #include "JSCInlines.h"
+#include "LocalCollector.h"
 #include "LLIntThreads.h"
 #include "LoopHolds.h"
 #include "MachineStackMarker.h"
@@ -385,6 +386,14 @@ void VMGroup::forEachStackOfStoppedThread(VM& vm, const ScopedLambda<void(void* 
         scanCopy(entry.second);
 }
 
+void VMGroup::forEachStackOfRunningThread(VM&, const ScopedLambda<void(void* begin, void* end)>& function)
+{
+    callWithCurrentThreadState([&](CurrentThreadState& state) {
+        function(state.registerState, std::bit_cast<uintptr_t*>(state.registerState) + sizeof(RegisterState) / sizeof(uintptr_t));
+        function(state.stackTop, s_originOfStack ? s_originOfStack : state.stackOrigin);
+    });
+}
+
 void VMGroup::runEpilogueIfPossible(VM& vm)
 {
     VMGroupMember& member = *vm.groupMember();
@@ -413,6 +422,10 @@ void VMGroup::stopForCollectionIfNecessary(VM& vm)
 {
     VMGroupMember& member = *vm.groupMember();
     // Not running, this is another thread in actAsEachVM() or an embedder that has not acquired access.
+    if (auto* local = vm.heap.localCollector(); local && member.m_isRunning && !s_stoppedGroup && !m_isBeingDestroyed && !member.m_needsEpilogue && local->hasWork()) [[unlikely]] {
+        if (whatMayBeDoneHere(vm, WhileBlocked::Collect) && !(member.m_state.load() & wantedForCollection))
+            local->doWork();
+    }
     if (!member.m_isRunning || !(member.m_needsEpilogue || member.m_shouldCollect || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection) || rootMustConduct()))
         return;
     if (!whatMayBeDoneHere(vm, WhileBlocked::Collect)) {
@@ -829,7 +842,8 @@ bool VMGroup::reportAllocation(VM& vm)
 {
     VMGroupMember& member = *vm.groupMember();
     size_t allowed = bytesAllowedPerCycle();
-    size_t bytes = vm.heap.totalBytesAllocatedThisCycle() - member.m_bytesReported;
+    LocalCollector* local = vm.heap.localCollector();
+    size_t bytes = (local ? std::max(local->bytesForGlobalCollector(), member.m_bytesReported) : vm.heap.totalBytesAllocatedThisCycle()) - member.m_bytesReported;
     if (allowed && bytes >= std::min<size_t>(64 * KB, allowed / 8) && member.m_isRunning && !m_isBeingDestroyed) {
         member.m_bytesReported += bytes;
         if (member.memory)
@@ -849,7 +863,7 @@ bool VMGroup::reportAllocation(VM& vm)
                 member.m_state.exchangeOr(wantedForCollection);
         }
     }
-    return member.m_needsEpilogue || member.m_shouldCollect || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection) || rootMustConduct();
+    return (local && local->hasWork()) || member.m_needsEpilogue || member.m_shouldCollect || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection) || rootMustConduct();
 }
 
 void VMGroup::waitForEndOfCollection(unsigned numberOfCollections, Seconds timeout)

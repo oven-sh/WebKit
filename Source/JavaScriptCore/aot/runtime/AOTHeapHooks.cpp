@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTSharedTables.h"
 #include "AOTCompiledCallee.h"
 #include "AOTCompiledFrame.h"
 #include "AOTEmptyPages.h"
@@ -104,6 +105,9 @@ void initializeCollectorWords(VM& vm, Instance& instance)
     instance.heap.barriersExecuted = &HeapUtil::barriersExecuted(vm.heap);
     auto* headSegmentWord = std::bit_cast<MutatorMarkStackLayout::Segment**>(std::bit_cast<uint8_t*>(instance.heap.mutatorMarkStack) + MutatorMarkStackLayout::offsetOfHeadSegment());
     RELEASE_ASSERT(*headSegmentWord == MutatorMarkStackLayout::headSegmentOf(*instance.heap.mutatorMarkStack));
+    // So the stubs of the barrier leave everything to the operations.
+    if (vm.heap.localCollector())
+        instance.heap.mutatorMarkStack = nullptr;
 }
 
 namespace HeapHooks {
@@ -201,6 +205,29 @@ std::span<const uint32_t> narrowReferenceOffsets(const Structure* structure)
     if (table.empty())
         return { };
     return table.subspan(numberOfInlineReferenceCounts + table[0] + table[1], table[2]);
+}
+
+void visitRootsOfHomes(VM& vm, AbstractSlotVisitor& visitor, const ScopedLambda<void()>& function)
+{
+    static constinit Lock lock;
+    Locker oneAtATime { lock };
+    VMState& state = vm.rootVM().aotState();
+    {
+        TablesReadLocker tablesLocker { vm };
+        bool visitsTables = !std::exchange(state.tablesArePublished, true);
+        Locker locker { state.instancesLock };
+        for (Instance* instance : state.instances)
+            instance->state->caches->visitSharedRoots(visitor, visitsTables);
+    }
+    function();
+}
+
+void visitRootsOfViews(VM& vm, SlotVisitor& visitor, bool isFirstVisit)
+{
+    auto volatility = isFirstVisit ? RootVolatility::GreyedByExecution : RootVolatility::GreyedByMarking;
+    vm.aotState().caches->visitRoots(visitor, volatility);
+    for (Instance* instance : vm.aotState().instances)
+        instance->state->caches->visitRoots(visitor, volatility);
 }
 
 void willWorkOnThisThread(VM& vm)
@@ -392,6 +419,15 @@ void CacheRegistry::visitRoots(Visitor& visitor, RootVolatility volatility)
     }
 }
 
+void CacheRegistry::visitSharedRoots(AbstractSlotVisitor& visitor, bool visitsTables)
+{
+    Locker locker { m_lock };
+    for (Entry& entry : m_entries) {
+        if (entry.kind == CacheKind::StrongRoots && (visitsTables || entry.name == "statics"_s))
+            entry.visitWithAbstractSlotVisitor(entry, visitor);
+    }
+}
+
 template void CacheRegistry::visitRoots<SlotVisitor>(SlotVisitor&, RootVolatility);
 template void CacheRegistry::visitRoots<AbstractSlotVisitor>(AbstractSlotVisitor&, RootVolatility);
 
@@ -495,8 +531,9 @@ void ImmortalCells::visitRoots(Visitor& visitor)
     if constexpr (std::is_same_v<Visitor, SlotVisitor>) {
         JSC::Heap& heap = m_state.instance.vm->heap;
         HeapVersion version = heap.objectSpace().newlyAllocatedVersion();
-        bool isFirstVisitInCollection = version != m_lastVisitVersion;
-        m_lastVisitVersion = version;
+        bool isFirstVisitInCollection = version != m_lastVisitVersion || visitor.isLocal();
+        if (!visitor.isLocal())
+            m_lastVisitVersion = version;
         bool visitsEveryCell = isFirstVisitInCollection && heap.collectionScope() != CollectionScope::Eden;
         if (!visitsEveryCell && m_lastVisited) {
             first = m_lastVisited;

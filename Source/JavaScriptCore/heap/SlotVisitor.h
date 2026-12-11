@@ -207,6 +207,11 @@ public:
     
     void donateAll();
 
+    // Differs in each full collection. A local one keeps the marking version.
+    HeapVersion versionOfFullVisit() const { return m_markingVersion ^ m_saltOfLocalCollection; }
+    bool isLocal() const { return m_saltOfLocalCollection; }
+    void willCollectLocally() { m_saltOfLocalCollection = (m_saltOfLocalCollection + (1 << 16)) | 1u << 31; }
+
     bool defersRootRegions() const;
     void deferRootRegion(const DeferredRootRegion&);
 
@@ -260,6 +265,7 @@ private:
     NODELETE MarkStackArray& correspondingGlobalStack(MarkStackArray&);
 
     HeapVersion m_markingVersion;
+    HeapVersion m_saltOfLocalCollection { 0 };
 
     // Bytes of m_bytesMarkedHeap's cells this visitor marked and has not yet added to that heap's count. Marking a
     // cell of another heap flushes it, which is rare since a heap's cells mostly reference their own heap's cells.
