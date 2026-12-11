@@ -133,6 +133,7 @@ DEFINE_THREAD_FUNCTION(constructThread)
     if (auto* check = AOT::SharingCheck::ifRunning()) [[unlikely]]
         check->willStartThread(vm, ArgList(callFrame));
 #endif
+    vm.didReachSynchronizationPoint();
     bool didStart = vm.group()->scheduler().tryStart(vm, thread);
     RETURN_IF_EXCEPTION(scope, { });
     if (!didStart)
@@ -415,6 +416,8 @@ public:
     JSValue load(Intent intent)
     {
         auto scope = DECLARE_THROW_SCOPE(m_vm);
+        // The property may be a lastIndex.
+        m_vm.didReachSynchronizationPoint();
 #if ENABLE(AOT)
         // Compiled code stores to a static field without the lock for as long as it lies in a variable.
         if (intent == Intent::Write && m_object->type() == CompiledClosureType)
@@ -754,6 +757,7 @@ static ALWAYS_INLINE JSValue tryAtomicOnSlotWithoutLock(CallFrame* callFrame, Pr
     } else if (unsigned width = AOT::widthOf(representation); width != sizeof(uint16_t))
         result = width == sizeof(uint64_t) ? perform(uint64_t(), representation) : width == sizeof(uint32_t) ? perform(uint32_t(), representation) : perform(uint8_t(), representation);
     vm.didSynchronizeWithOtherThreads();
+    vm.didReachSynchronizationPoint();
     return result;
 }
 #endif
@@ -762,6 +766,7 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
 {
     auto didSynchronize = makeScopeExit([&] {
         globalObject->vm().didSynchronizeWithOtherThreads();
+        globalObject->vm().didReachSynchronizationPoint();
     });
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

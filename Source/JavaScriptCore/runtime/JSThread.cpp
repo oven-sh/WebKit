@@ -183,6 +183,7 @@ void JSThread::callFunction(VM& vm)
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
     vm.didSynchronizeWithOtherThreads();
+    vm.didReachSynchronizationPoint();
     JSValue function = m_functionAndArguments->get(0);
     MarkedArgumentBuffer arguments;
     for (unsigned i = 1; i < m_functionAndArguments->length(); ++i)
@@ -224,6 +225,7 @@ bool JSThread::tryMakeFailureUncaught()
 Exception* JSThread::uncaughtException(VM& vm)
 {
     vm.didSynchronizeWithOtherThreads();
+    vm.didReachSynchronizationPoint();
     return m_exception ? m_exception.get() : Exception::create(vm, thrownValue(realm()), Exception::StackCaptureAction::DoNotCaptureStack);
 }
 
@@ -239,6 +241,7 @@ void JSThread::didFinish(Ending ending)
 JSValue JSThread::thrownValue(JSGlobalObject* globalObject)
 {
     globalObject->vm().didSynchronizeWithOtherThreads();
+    globalObject->vm().didReachSynchronizationPoint();
     switch (m_ending) {
     case Ending::Completed:
         return m_didThrow ? m_result.get() : JSValue();
