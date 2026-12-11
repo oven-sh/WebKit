@@ -934,6 +934,8 @@ void ChooserOfSlimLayouts::run()
 
 void chooseSlimLayouts(Program& program, const Facts& facts, BuildContext& build, const KeyOrders& keyOrders, SlotPlanParts& parts)
 {
+    if (!program.usesThreads && !AOT::hasFlag(build.options().testing, Wire::TestingSwitch::SlimEveryLayout))
+        return;
     if (hasTypedSlotsForFields(facts) && !build.recordedOptions().useWideReferences())
         ChooserOfSlimLayouts(program, facts, build, keyOrders, parts).run();
 }

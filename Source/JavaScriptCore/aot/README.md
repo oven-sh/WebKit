@@ -65,7 +65,7 @@ No lane is built with `-DENABLE_AOT=0`, and Bun does not build against it. For a
 
 A compiled object starts with 16 bytes: the cell's header, the order word and the shape word. A slim one has fields in the place of the two words, so `{ left, right }` takes 16 bytes and not 32.
 
-`chooseSlimLayouts()` picks a layout if Link has proven that its objects stay with compiled code and never change their keys, every maker creates all fields in one order, and one field holds only compiled objects, `null` or `undefined`. The order word is then a constant, and the shape is that of the `Structure`. Any other layout keeps its words. So does one that would gain little, or whose objects are listed, copied or mixed with others, since that is slower for a slim object. `--aot-testing=SlimEveryLayout` ignores those costs.
+`chooseSlimLayouts()` picks a layout if Link has proven that its objects stay with compiled code and never change their keys, every maker creates all fields in one order, and one field holds only compiled objects, `null` or `undefined`. The order word is then a constant, and the shape is that of the `Structure`. Any other layout keeps its words. So does one that would gain little, or whose objects are listed, copied or mixed with others, since that is slower for a slim object. `--aot-testing=SlimEveryLayout` ignores those costs. Without that switch only a program with threads has slim layouts, because loops over small arrays of them are still slower.
 
 Tests for a shape or a closure read byte 12 of any cell. The field that lies there is a `RotatedCell32`: a narrow reference, rotated so that a bit that is always clear falls on one that every shape word and closure word has (`bitThatSlimObjectsLack`). Its other bits can be anything, the sign too.
 
