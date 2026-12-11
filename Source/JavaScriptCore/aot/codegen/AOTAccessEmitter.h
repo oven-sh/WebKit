@@ -93,6 +93,7 @@ public:
     Boxed getById(const OperationContext&, Boxed receiver, PropertyKeyID, ValueID receiverID = { });
     std::optional<StubKey> findStubForOwnSlot(ValueID receiver, PropertyKeyID);
     Boxed readSharedProperty(const OperationContext&, Boxed receiver, PropertyKeyID, StubKey);
+    Boxed readSharedMethodOrProperty(const ValueContext&);
     Boxed getByIdThroughStub(const OperationContext&, Boxed receiver, PropertyKeyID, ValueID receiverID);
     bool isErrorMessageRead(const OperationContext&) const;
     Boxed loadErrorMessage(Boxed receiver, ValueID receiverID, LBasicBlock whenNotKept);

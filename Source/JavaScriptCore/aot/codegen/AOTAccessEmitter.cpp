@@ -1936,6 +1936,35 @@ bool AccessEmitter::storesElementInto(ValueID made)
     return m_objectsWithElementsStored->get(made.index());
 }
 
+// The header of a string, or of a pristine array or collection, says in one load which method it has.
+Boxed AccessEmitter::readSharedMethodOrProperty(const ValueContext& read)
+{
+    Boxed receiver = in<Boxed>(read->objectOperand());
+    auto readByName = [&] { return getById(read, receiver, read->key()); };
+    ValueID onlyUser = m_code.onlyUserOf(read.id());
+    if (!onlyUser || m_code.at(read.block()).frequency == BlockFrequency::Rare || m_program.admitsReplacedBuiltins || !hasOneInstance() || m_facts.sharing().mayRestrictObjects())
+        return readByName();
+    const Operation& call = operationAt(onlyUser);
+    if (call.opcode != Opcode::Call || call.calleeOperand() != read.id() || call.calleeKey() != read->key() || !call.methodOfReceiverAsMade())
+        return readByName();
+    const BuiltinID method = call.methodOfReceiverAsMade();
+    std::optional<BuiltinBoxedStub> boxedCall = m_program.builtins().boxedCallStubOf(method);
+    std::optional<JSTypeRange> cellTypes = boxedCall ? cellTypesOfReceiversOf(*boxedCall) : std::nullopt;
+    if (!cellTypes || !std::ranges::contains(std::array { StringType, ArrayType, JSMapType, JSSetType }, cellTypes->first) || !BuiltinCellKey::object(method).hasCell(m_program.builtins()))
+        return readByName();
+
+    LBasicBlock looksUp = newBlock();
+    Join<Boxed> join(m_out);
+    branchUnless(isCell(receiver), looksUp);
+    branchUnless(hasCellType(unboxCell(receiver), cellTypes->first), looksUp);
+    if (cellTypes->first != StringType)
+        branchUnless(logicalNot(hasNoBits(loadByte(unboxCell(receiver), m_heaps.JSCell_typeInfoFlags), IsPristine)), looksUp);
+    join.add(boxCell(emitter<ConstantEmitter>().builtinCell(read, method)));
+    m_out.appendTo(looksUp);
+    join.add(readByName());
+    return join.finish();
+}
+
 void AccessEmitter::generatePropGet(const ValueContext& value)
 {
     if (value->isFreeName()) {
@@ -1945,7 +1974,7 @@ void AccessEmitter::generatePropGet(const ValueContext& value)
     }
     if (value->isShared()) {
         m_out.noteForm(Form::Closed, StateOfKnowledge::Always);
-        define(value, getById(value, in<Boxed>(value->objectOperand()), value->key()));
+        define(value, readSharedMethodOrProperty(value));
         return;
     }
     if (value.isBranchCondition()) {
