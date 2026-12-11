@@ -357,8 +357,10 @@ void MarkedBlock::Handle::specializedSweep(FreeList* freeList, MarkedBlock::Hand
         ASSERT_IMPLIES(destructionMode == BlockHasDestructors, m_directory->isDestructible(index()));
         if (destructionMode == BlockHasDestructors) {
             bool mayStillNeedDestruction = m_attributes.destruction == DestructionMode::MayNeedDestruction && !isEmpty;
-            if (!mayStillNeedDestruction)
+            if (!mayStillNeedDestruction) {
+                m_hasNotedNeedsDestruction.store(false, std::memory_order_relaxed);
                 m_directory->setIsDestructible(index(), false);
+            }
         }
         bool wasUnswept = m_directory->testAndClearIsUnswept(index());
         if (sweepMode == SweepToFreeList) {
@@ -623,9 +625,12 @@ inline bool MarkedBlock::Handle::isEmpty()
 
 inline void MarkedBlock::Handle::noteNeedsDestruction()
 {
+    if (m_hasNotedNeedsDestruction.load(std::memory_order_relaxed)) [[likely]]
+        return;
     Locker locker { m_directory->bitvectorLock().mutate() };
     m_directory->assertMayNotifyNeedsDestruction();
     m_directory->setIsDestructible(index(), true);
+    m_hasNotedNeedsDestruction.store(true, std::memory_order_relaxed);
 }
 
 inline MarkedBlock::Handle::EmptyMode MarkedBlock::Handle::emptyMode()
