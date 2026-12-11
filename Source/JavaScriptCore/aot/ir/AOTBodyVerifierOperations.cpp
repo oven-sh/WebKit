@@ -318,7 +318,7 @@ void BodyVerifier::verifyRuleOfOpcode(const BodyBlock& block, uint32_t indexInBl
     case Opcode::NewPromise: case Opcode::CreatePromise: case Opcode::ResolvePromise: case Opcode::RejectPromise:
     case Opcode::IsPristineArray: case Opcode::ArrayStorageKind: case Opcode::HasContiguousIndex: case Opcode::GetContiguousIndex: case Opcode::GetDoubleIndex:
     case Opcode::EncodeRecordField: case Opcode::DecodeRecordField: case Opcode::NewRecordList: case Opcode::CountRecords: case Opcode::GetRecordListLength:
-    case Opcode::GetRecordWord: case Opcode::PutRecord: case Opcode::AppendRecord: case Opcode::RemoveRecords: case Opcode::HasRecordsInPlace: case Opcode::OverwriteRecord: case Opcode::PrefetchField:
+    case Opcode::GetRecordWord: case Opcode::PutRecord: case Opcode::AppendRecord: case Opcode::RemoveRecords: case Opcode::HasRecordsInPlace: case Opcode::OverwriteRecord: case Opcode::CheckRecordListOwner: case Opcode::PrefetchField:
     case Opcode::PutContiguousIndex: case Opcode::PutDoubleIndex: case Opcode::GetOwnContiguousIndex: case Opcode::GetOwnDoubleIndex: case Opcode::GetOwnInt32Index:
     case Opcode::PutOwnContiguousIndex: case Opcode::PutOwnDoubleIndex: case Opcode::PutOwnInt32Index:
     case Opcode::NewContiguousArray: case Opcode::SortKeyArray: case Opcode::NewArrayLike:

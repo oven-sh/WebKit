@@ -556,6 +556,7 @@ public:
 
     JS_EXPORT_PRIVATE const BodyIndex& build(FunctionID, const Function&, unsigned worker);
     void adopt(FunctionID, const BodyIndex&);
+    void forget(FunctionID);
     void addFunctionsWithoutBodies(uint32_t numberOfFunctions)
     {
         while (m_indexes.size() < numberOfFunctions)

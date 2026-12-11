@@ -29,7 +29,9 @@ In front of Scan, `ir/AOTRecordLists.cpp` stores small object literals in the ar
 - A **list** is an array of records that sees only `push`, `pop`, `at(-1)`, `length`, `length = 0`, numeric keys and `for...of`. It is a contiguous `JSArray` of words, so the collector needs to know nothing. A store under a key that is no index, or far behind the end, spills it into an ordinary array (`runtime/AOTRecordList.h`).
 - A list that is made in a loop and is dead when the turn ends is made once in front of the loop and emptied in each turn. A local array of numbers that an inner loop pushes onto becomes a list for this alone, with one word for each element.
 - `ir/AOTRecordListsFlow.cpp` finds them. It has rules for a few operations, and whatever any other operation takes has escaped. It relies on the built-in prototypes being locked.
-- With threads a record must not tear. A list that is reachable from a binding, from a closure that has escaped or from a parameter of a coroutine qualifies only if it is never shortened or stored into, and appends to it take the lock of its cell. This does not use the sharing analysis.
+- It pays for work lists, which are popped or emptied, and for lists of which there are many. Records that hold doubles or are copied between lists qualify only in a work list that no `for...of` goes through. Other lists stay as written.
+- It follows the modules that push such records and their nearest importers and imports, up to 32,768 values or a sixteenth of the program. A larger module is never followed.
+- With threads a record must not tear. A list that is reachable from a binding, from a closure that has escaped or from the frame of a coroutine qualifies only if it is never shortened or stored into, and appends to it take the lock of its cell. Any other list records the thread that made it, and `CheckRecordListOwner` stops the program if another thread is about to use it. This does not use the sharing analysis.
 
 ## Other folders
 

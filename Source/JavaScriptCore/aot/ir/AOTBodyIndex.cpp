@@ -85,6 +85,15 @@ void BodyIndexTable::adopt(FunctionID id, const BodyIndex& index)
     m_indexes[id.index()] = &index;
 }
 
+void BodyIndexTable::forget(FunctionID id)
+{
+    const BodyIndex* index = std::exchange(m_indexes[id.index()], nullptr);
+    if (!index->holdsAnyOf(OpcodeSet { Opcode::NewClass }))
+        return;
+    for (auto& worker : m_workers)
+        worker->evaluationsOfClasses.removeAllMatching([&](const EvaluationOfClass& evaluation) { return evaluation.index == index; });
+}
+
 Vector<ConstructionStartInModule> BodyIndexTable::takeConstructionStarts()
 {
     size_t size = 0;

@@ -7,6 +7,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTOpcodeSets.h"
 #include "AOTTypeArena.h"
 
 namespace JSC { namespace AOT {
@@ -18,8 +19,10 @@ namespace Typed {
 class BodyIndexTable;
 class Program;
 
-// Stores small object literals in the arrays that hold them, where nothing can tell. True if it has rewritten a body, whose index is then stale.
-bool inlineRecordsIntoLists(Program&, const BodyIndexTable&, BuildContext&);
+inline constexpr OpcodeSet recordListOpcodes = opcodesOfFamily(OperationFamily::RecordList);
+
+// Stores small object literals in the arrays that hold them, where nothing can tell. True if it has rewritten a body, which then has no index.
+bool inlineRecordsIntoLists(Program&, BodyIndexTable&, BuildContext&);
 
 // The word of such a field is a boxed double even where an int32 would do, so that it is read without a test.
 inline bool isStoredAsDoubleInRecord(const Type& field) { return field.isNumber() && field.primitives & Primitive::FractionalNumber; }

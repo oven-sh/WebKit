@@ -9,6 +9,7 @@
 
 #include "AOTBodyIndex.h"
 #include "AOTIRProgram.h"
+#include <wtf/BitVector.h>
 #include <wtf/HashMap.h>
 #include <wtf/OptionSet.h>
 
@@ -34,6 +35,10 @@ public:
         IsList = 1 << 7,
         OutlivesCalls = 1 << 8,
         HasSecondName = 1 << 9,
+        IsOneOfMany = 1 << 10,
+        LiesInManyLists = 1 << 11,
+        IsIterated = 1 << 12,
+        IsCheaperAsObject = 1 << 13, // It holds doubles, which a slot keeps raw, or it is copied between lists.
     };
 
     struct Member {
@@ -157,6 +162,9 @@ private:
     void didEscape(GroupID);
     void solve();
 
+    BitVector chooseModules() const;
+    void exposeFunction(FunctionID);
+    void exposeWhatIsNamedBy(FunctionID);
     void exposeBindings();
     void follow(FunctionID);
     NodeID followOperation(FunctionID, const BodyValue&);

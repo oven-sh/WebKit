@@ -1552,11 +1552,8 @@ std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const
     parts.mechanisms = withoutMechanismsMissingDependencies(request.mechanisms);
     if (parts.mechanisms.contains(Mechanism::EscapeAnalysis)) {
         indexesOfVerifier = indexBodiesForFacts(program, loops, WTF::move(indexesOfVerifier));
-        if (inlineRecordsIntoLists(program, *indexesOfVerifier, build)) {
-            indexesOfVerifier = makeUniqueWithoutFastMallocCheck<BodyIndexTable>(static_cast<uint32_t>(program.functions.size()), loops.width());
-            if (!verifyBodies(program, build, indexesOfVerifier.get()))
-                return nullptr;
-        }
+        if (inlineRecordsIntoLists(program, *indexesOfVerifier, build) && !verifyBodies(program, build, indexesOfVerifier.get()))
+            return nullptr;
         steps.didFinish("record lists"_s);
     }
     runLanes(loops, {

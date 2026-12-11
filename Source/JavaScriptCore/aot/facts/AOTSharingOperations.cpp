@@ -778,6 +778,7 @@ Node BodyFollower::followOperation(const BodyValue& value)
     case Opcode::EncodeRecordField:
     case Opcode::DecodeRecordField:
         return use(value.operand(0));
+    case Opcode::CheckRecordListOwner:
     case Opcode::PrefetchField:
         return { };
     case Opcode::NewRecordList:

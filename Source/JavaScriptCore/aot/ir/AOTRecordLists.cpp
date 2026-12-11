@@ -24,7 +24,7 @@ namespace {
 class RecordListRewriter {
     WTF_MAKE_NONCOPYABLE(RecordListRewriter);
 public:
-    RecordListRewriter(Program& program, const BodyIndexTable& bodies, RecordListFlow& flow)
+    RecordListRewriter(Program& program, BodyIndexTable& bodies, RecordListFlow& flow)
         : m_program(program)
         , m_bodies(bodies)
         , m_flow(flow)
@@ -97,7 +97,7 @@ private:
     Body rewriteBody();
 
     Program& m_program;
-    const BodyIndexTable& m_bodies;
+    BodyIndexTable& m_bodies;
     RecordListFlow& m_flow;
     HashMap<GroupID, LayoutsOfRecord> m_layouts;
     HashMap<const UnitIDRemap*, ExtendedUnit> m_units;
@@ -108,6 +108,8 @@ private:
     Vector<uint32_t> m_output;
     Vector<Words> m_values;
     Vector<uint32_t> m_blocks;
+    Vector<BlockID> m_blocksOfOwnerChecks; // By list.
+    BlockID m_block;
     Vector<CountedLoop> m_loops; // By head.
     uint32_t m_numberOfValues { 0 };
     uint32_t m_position { Wire::none };
@@ -218,7 +220,21 @@ uint32_t RecordListRewriter::copy(const BodyValue& value, const Fields* variadic
 
 uint32_t RecordListRewriter::requireObject(ValueID value, uint32_t word, NullishAccess access, StringID name)
 {
-    return m_flow.mayBeNullish(nodeOf(value)) ? emit(Opcode::RequireObjectCoercible, { word, static_cast<uint32_t>(access), wordFor(name) }) : word;
+    if (m_flow.mayBeNullish(nodeOf(value)))
+        word = emit(Opcode::RequireObjectCoercible, { word, static_cast<uint32_t>(access), wordFor(name) });
+
+    // Every use of a list comes through here. If it has reached another thread after all, that thread stops before it touches a record.
+    if (GroupID group = listOf(value); group && m_program.usesThreads && !m_flow.at(group).has(Trait::MayBeShared)) {
+        ValueID list = m_index->stripCasts(value);
+        BlockID& checked = m_blocksOfOwnerChecks[list.index()];
+        bool isMadeHere = m_index->opcodeOf(list) == Opcode::NewArray || m_index->opcodeOf(list) == Opcode::Data;
+        bool isChecked = checked && (checked == m_block || (!m_index->block(checked).handler() && m_index->dominates(checked, m_block)));
+        if (m_program.at(m_function).isCoroutine() || (!isMadeHere && !isChecked)) {
+            emit(Opcode::CheckRecordListOwner, { word });
+            checked = m_block;
+        }
+    }
+    return word;
 }
 
 // A record in a work list is taken out soon, and then the list of the object that it names is gone through.
@@ -568,6 +584,7 @@ void RecordListRewriter::rewriteTerminator(const BodyBlock& block)
 
 void RecordListRewriter::rewriteBlock(const BodyBlock& block)
 {
+    m_block = block.id();
     size_t head = m_output.size();
     m_output.append(unsafeMakeSpan(block.words(), BodyBlock::numberOfHeadWords));
     auto setInHead = [&](size_t byteOffset, uint32_t word) { m_output[head + byteOffset / sizeof(uint32_t)] = word; };
@@ -648,6 +665,7 @@ Body RecordListRewriter::rewriteBody()
     const UnitIDRemap& unit = m_program.at(m_function).body.unit();
     m_unit = &m_units.ensure(&unit, [&] { return ExtendedUnit { makeUniqueWithoutFastMallocCheck<UnitIDRemap>(unit), { } }; }).iterator->value;
     m_values.fill({ }, m_index->numberOfValues());
+    m_blocksOfOwnerChecks.fill({ }, m_index->numberOfValues());
     m_loops.fill({ }, m_index->numberOfBlocks());
     m_blocks.fill(Wire::none, m_index->numberOfBlocks());
     m_numberOfValues = 0;
@@ -684,6 +702,7 @@ void RecordListRewriter::run()
     DeclaredType word { ExpectedType(TypeTable::anything) };
     for (auto& [id, body] : rewritten) {
         Function& function = m_program.at(id);
+        m_bodies.forget(id);
         function.body = body;
         auto written = std::exchange(function.parameters, { });
         for (size_t place = 0; place < written.size(); ++place) {
@@ -711,7 +730,7 @@ void RecordListRewriter::run()
 
 } // anonymous namespace
 
-bool inlineRecordsIntoLists(Program& program, const BodyIndexTable& bodies, BuildContext& build)
+bool inlineRecordsIntoLists(Program& program, BodyIndexTable& bodies, BuildContext& build)
 {
     if (program.admitsInspector || program.admitsReplacedBuiltins || program.testsReplaceBuiltins() || !program.moduleInstances.isEmpty())
         return false;

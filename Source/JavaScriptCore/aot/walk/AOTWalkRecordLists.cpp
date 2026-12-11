@@ -140,7 +140,7 @@ static Reference answerOfRecordListOperation(Walker& walker, const BodyValue& va
 
 bool buildRecordListOperation(Walker& walker, const BodyValue& value)
 {
-    if (!walker.currentBodyIndex().holdsAnyOf(opcodesOfFamily(OperationFamily::RecordList)))
+    if (!walker.currentBodyIndex().holdsAnyOf(recordListOpcodes))
         return false;
     Reference answer = answerOfRecordListOperation(walker, value);
     if (answer)

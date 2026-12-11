@@ -83,7 +83,7 @@ static constexpr RepresentationRule representationRuleOf(Opcode opcode)
         return RepresentationRule::Forwarding;
     case Opcode::TypeTest: case Opcode::IsUnlockedInstance: case Opcode::EndCellLifetime: case Opcode::ReleaseArray: case Opcode::PrefetchElements: case Opcode::CheckProof: case Opcode::AskObjectAgain: case Opcode::CheckSharing: case Opcode::CheckIterationRestart: case Opcode::CheckInlineeFallback: case Opcode::CheckReloadBypass:
     case Opcode::EncodeRecordField: case Opcode::NewRecordList: case Opcode::CountRecords: case Opcode::GetRecordListLength: case Opcode::GetRecordWord:
-    case Opcode::PutRecord: case Opcode::AppendRecord: case Opcode::RemoveRecords: case Opcode::HasRecordsInPlace: case Opcode::OverwriteRecord: case Opcode::PrefetchField:
+    case Opcode::PutRecord: case Opcode::AppendRecord: case Opcode::RemoveRecords: case Opcode::HasRecordsInPlace: case Opcode::OverwriteRecord: case Opcode::CheckRecordListOwner: case Opcode::PrefetchField:
         return RepresentationRule::AsItIs;
     case Opcode::Add: case Opcode::Sub: case Opcode::Mul: case Opcode::Div: case Opcode::Mod: case Opcode::Pow: case Opcode::Negate: case Opcode::Increment: case Opcode::Decrement:
     case Opcode::BitAnd: case Opcode::BitOr: case Opcode::BitXor: case Opcode::LShift: case Opcode::RShift: case Opcode::URShift: case Opcode::BitNot:

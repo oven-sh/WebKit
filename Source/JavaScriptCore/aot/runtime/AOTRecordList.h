@@ -20,6 +20,9 @@ inline constexpr unsigned maxFields = 4;
 inline constexpr int64_t nullishFieldBit = 0x10;
 static_assert(!((JSValue::ValueUndefined | JSValue::ValueNull | JSValue::ValueTrue) & nullishFieldBit));
 
+// The last word of the storage, which the size never reaches, names the thread that made the list.
+inline constexpr unsigned wordsOfOwner = 1;
+
 // Too short for a record, so every fast path fails. The one word is an ordinary array with an array for each record.
 inline constexpr unsigned sizeWhenSpilled = 1;
 static_assert(sizeWhenSpilled < minFields);

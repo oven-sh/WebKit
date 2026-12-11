@@ -2,6 +2,7 @@ family RecordList AsRead..Placed
 operation EncodeRecordField (value: Any/retains, layout: Layout, field: Field) -> unknown ; none ; flow = Copies ; form = Open
 operation DecodeRecordField (encoded: Any/inspects, layout: Layout, field: Field) -> declared(field) ; none ; flow = Copies ; form = Open
 operation NewRecordList (recordLayout: Layout, initialCapacity: UInt32) -> allocation(Array) ; AllocatesCells throws ; runtime = NewRecordList ; allocatesInline = true ; flow = Allocates ; form = Open
+operation CheckRecordListOwner (list: Any/inspects+readsContents) -> none ; UsesRuntime reads(CollectionStorage, InternalFields) ; flow = TableProves ; form = Open
 operation CountRecords (list: Any/inspects+readsContents, recordLayout: Layout) [mayBeShared] -> natural(int[0, 2147483647]) ; reads(CollectionStorage) ; flow = TableProves ; form = Open
 operation HasRecordsInPlace (list: Any/inspects+readsContents) -> natural(boolean) ; reads(CollectionStorage) ; flow = TableProves ; form = Open
 operation GetRecordListLength (list: Any/inspects+readsContents, count: Any/inspects) -> natural(uint32) ; reads(CollectionStorage) ; flow = TableProves ; form = Open

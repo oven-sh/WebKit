@@ -13,6 +13,7 @@
 #include "AOTDiagnostics.h"
 #include "AOTEffectsDeclared.h"
 #include "AOTEffectsNet.h"
+#include "AOTRecordLists.h"
 #include "AOTWalkKnown.h"
 #include "AOTMachineArena.h"
 #include "AOTNumbering.h"
@@ -1399,7 +1400,7 @@ static bool isWrittenStraight(const WalkInputs& inputs, CodeUnit unit, const Bod
     bool isResumeBody = unit.role == CodeRole::SlowBody && inputs.plan.conventions().hasResumeBody(unit.function);
     if (!isResumeBody && readsScopesWhoseLivesMayHaveEnded(inputs, index))
         return false;
-    if (inputs.options.checksSharing || index.holdsAnyOf(opcodesOfFamily(OperationFamily::RecordList)))
+    if (inputs.options.checksSharing || index.holdsAnyOf(recordListOpcodes))
         return false;
     if (inputs.options.forcesStraightCompilation && !isResumeBody)
         return true;

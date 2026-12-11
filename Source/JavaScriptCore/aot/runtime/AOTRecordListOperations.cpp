@@ -27,7 +27,7 @@ static JSArray* spilledRecordsOf(JSCell* list)
 {
     Butterfly* storage = asArray(list)->butterfly();
     // A list of numbers may hold one word too, but it has room for more.
-    return storage->publicLength() == sizeWhenSpilled && storage->vectorLength() == sizeWhenSpilled ? asArray(JSValue::decode(wordsOf(storage)[0])) : nullptr;
+    return storage->publicLength() == sizeWhenSpilled && storage->vectorLength() == sizeWhenSpilled + wordsOfOwner ? asArray(JSValue::decode(wordsOf(storage)[0])) : nullptr;
 }
 
 static std::optional<uint32_t> indexOf(JSValue key)
@@ -44,9 +44,8 @@ static Identifier nameOfKey(VM& vm, JSValue key)
 }
 
 // The old storage stays as it is, for the marker and for readers on other threads.
-static bool tryReplaceStorage(VM& vm, JSArray* list, std::span<const EncodedJSValue> words, unsigned capacity)
+static bool tryReplaceStorage(VM& vm, GCDeferralContext& deferralContext, JSArray* list, std::span<const EncodedJSValue> words, unsigned capacity)
 {
-    GCDeferralContext deferralContext(vm);
     Butterfly* storage = Butterfly::tryCreateUninitialized(vm, list, 0, 0, true, capacity * sizeof(EncodedJSValue), &deferralContext);
     if (!storage) [[unlikely]]
         return false;
@@ -54,6 +53,7 @@ static bool tryReplaceStorage(VM& vm, JSArray* list, std::span<const EncodedJSVa
     storage->setPublicLength(words.size());
     memcpySpan(wordsOf(storage), words);
     zeroSpan(wordsOf(storage).subspan(words.size()));
+    wordsOf(storage).back() = wordsOf(list->butterfly()).back();
     WTF::storeStoreFence();
     list->setButterfly(vm, storage);
     return true;
@@ -71,15 +71,17 @@ static JSArray* tryBox(JSGlobalObject* globalObject, std::span<const EncodedJSVa
 // Zero if there is no memory, and otherwise the new length.
 static size_t tryPutInPlace(VM& vm, JSArray* list, std::optional<uint32_t> index, std::span<const EncodedJSValue> record)
 {
+    GCDeferralContext deferralContext(vm);
     CellLocker locker { list };
     size_t size = list->butterfly()->publicLength();
     size_t start = index ? *index * record.size() : size;
     size_t end = start + record.size();
-    if (end > list->butterfly()->vectorLength()) {
-        if (end > MAX_STORAGE_VECTOR_LENGTH) [[unlikely]]
+    if (end + wordsOfOwner > list->butterfly()->vectorLength()) {
+        if (end + wordsOfOwner > MAX_STORAGE_VECTOR_LENGTH) [[unlikely]]
             return 0;
-        size_t capacity = std::clamp<size_t>(2 * size, end, MAX_STORAGE_VECTOR_LENGTH);
-        if (!tryReplaceStorage(vm, list, wordsOf(list->butterfly()).first(size), Butterfly::optimalContiguousVectorLength(static_cast<size_t>(0), capacity))) [[unlikely]]
+        static constexpr size_t fewestWordsOutsideCell = 24;
+        size_t capacity = std::clamp<size_t>(std::max(2 * size, fewestWordsOutsideCell) + wordsOfOwner, end + wordsOfOwner, MAX_STORAGE_VECTOR_LENGTH);
+        if (!tryReplaceStorage(vm, deferralContext, list, wordsOf(list->butterfly()).first(size), Butterfly::optimalContiguousVectorLength(static_cast<size_t>(0), capacity))) [[unlikely]]
             return 0;
     }
     Butterfly* storage = list->butterfly();
@@ -111,8 +113,11 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetRecordWord, EncodedJSValue, (In
     JSArray* spilled = RecordList::spilledRecordsOf(list);
     JSValue key = JSValue::decode(encodedKey);
     std::optional<uint32_t> index = RecordList::indexOf(key ? key : jsNumber((spilled ? spilled->length() : count) - 1.0));
-    if (!spilled)
-        return index && *index < count ? RecordList::wordsOf(asArray(list)->butterfly())[*index * stride + word] : encodedJSUndefined();
+    if (!spilled) {
+        Butterfly* storage = asArray(list)->butterfly();
+        RELEASE_ASSERT(count <= storage->publicLength() / stride);
+        return index && *index < count ? RecordList::wordsOf(storage)[*index * stride + word] : encodedJSUndefined();
+    }
 
     JSValue record = index ? spilled->getDirectIndex(instance->globalObject, *index) : key ? spilled->getDirect(vm, RecordList::nameOfKey(vm, key)) : JSValue();
     return record ? RecordList::wordsOf(asArray(record)->butterfly())[word] : encodedJSUndefined();
@@ -142,7 +147,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPutRecord, size_t, (Instance* instance, JSC
     JSArray* spilled = RecordList::spilledRecordsOf(list);
     if (!spilled) {
         unsigned count = list->butterfly()->publicLength() / stride;
-        if (!key || (index && (*index < MIN_SPARSE_ARRAY_INDEX || isDenseEnoughForVector(*index, count)) && *index < MAX_STORAGE_VECTOR_LENGTH / stride))
+        if (!key || (index && (*index < MIN_SPARSE_ARRAY_INDEX || isDenseEnoughForVector(*index, count)) && *index < (MAX_STORAGE_VECTOR_LENGTH - RecordList::wordsOfOwner) / stride))
             OPERATION_RETURN(scope, requireMemory(RecordList::tryPutInPlace(vm, list, index, record)));
 
         spilled = constructEmptyArray(globalObject, nullptr);
@@ -153,9 +158,9 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPutRecord, size_t, (Instance* instance, JSC
             spilled->putDirectIndex(globalObject, moved, boxed);
             OPERATION_RETURN_IF_EXCEPTION(scope, 0);
         }
-        CellLocker locker { list };
+        GCDeferralContext deferralContext(vm);
         EncodedJSValue word = JSValue::encode(spilled);
-        requireMemory(RecordList::tryReplaceStorage(vm, list, singleElementSpan(word), RecordList::sizeWhenSpilled));
+        requireMemory(RecordList::tryReplaceStorage(vm, deferralContext, list, singleElementSpan(word), RecordList::sizeWhenSpilled + RecordList::wordsOfOwner));
         OPERATION_RETURN_IF_EXCEPTION(scope, 0);
     }
 

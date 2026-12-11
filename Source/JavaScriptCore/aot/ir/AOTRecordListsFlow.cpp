@@ -226,6 +226,104 @@ void RecordListFlow::solve()
     }
 }
 
+// The modules that push what may be a record, and those nearest to them by imports. A large program pays for a small part of itself.
+BitVector RecordListFlow::chooseModules() const
+{
+    static constexpr size_t leastBudget = 32768;
+    static constexpr size_t valuesPerValueFollowed = 16;
+    struct Survey {
+        size_t size { 0 };
+        bool pushes { false };
+        bool isHot { false };
+        Vector<ModuleID> neighbors;
+    };
+    Vector<Survey> surveys(m_program.modules.size());
+    PropertyKeyID push = m_program.keyOf(BuiltinNames::push);
+    PropertyKeyID pop = m_program.keyOf(BuiltinNames::pop);
+    size_t total = 0;
+    for (const Function& function : m_program.functions) {
+        if (function.hasBody() && !m_program.at(function.module).flags.contains(ModuleFlags::IsLibrary)) {
+            surveys[function.module.index()].size += function.body.numberOfValues();
+            total += function.body.numberOfValues();
+        }
+    }
+    size_t budget = std::max(leastBudget, total / valuesPerValueFollowed);
+
+    for (uint32_t function = 0; push && function < m_program.functions.size(); ++function) {
+        const BodyIndex* index = m_bodies.find(FunctionID(function));
+        if (!index || !index->opcodes().contains(Opcode::Call) || (total > budget && !index->numberOfLoops()))
+            continue;
+        Survey& survey = surveys[m_program.functions[function].module.index()];
+        for (uint32_t number = survey.size && survey.size <= budget ? index->numberOfValues() : 0; number--;) {
+            if (index->opcodeOf(ValueID(number)) != Opcode::Call)
+                continue;
+            auto call = index->value(ValueID(number)).as<Opcode::Call>();
+            survey.isHot |= pop && call.calleeKey() == pop;
+            if (call.calleeKey() != push || call.argumentsOperands().empty())
+                continue;
+            ValueID pushed = index->stripCasts(call.argumentsOperands()[0]);
+            if (index->opcodeOf(pushed) == Opcode::FinishObject)
+                pushed = index->value(pushed).operand(0);
+            if (index->opcodeOf(pushed) == Opcode::NewObject && index->value(pushed).numberOfVariadicOperands() > RecordList::maxFields)
+                continue;
+            survey.pushes = true;
+            LoopID loop = index->loopOf(index->blockOf(ValueID(number)));
+            survey.isHot |= loop && (index->opcodeOf(pushed) == Opcode::NewObject || index->loop(loop).parent);
+        }
+    }
+
+    Vector<ModuleID> nearest;
+    for (uint32_t module = 0; module < surveys.size(); ++module) {
+        if (surveys[module].pushes && (surveys[module].isHot || total <= budget))
+            nearest.append(ModuleID(module));
+    }
+    for (uint32_t module = 0; !nearest.isEmpty() && module < surveys.size(); ++module) {
+        for (const ModuleRequest& request : m_program.modules[module].requests) {
+            if (!request.target)
+                continue;
+            surveys[module].neighbors.append(request.target);
+            surveys[request.target.index()].neighbors.append(ModuleID(module));
+        }
+    }
+    BitVector chosen;
+    for (size_t next = 0; next < nearest.size(); ++next) {
+        const Survey& survey = surveys[nearest[next].index()];
+        if (!survey.size || survey.size > budget || chosen.set(nearest[next].index()))
+            continue;
+        budget -= survey.size;
+        nearest.appendVector(survey.neighbors);
+    }
+    return chosen;
+}
+
+void RecordListFlow::exposeFunction(FunctionID id)
+{
+    if (!id || !isFollowed(id))
+        return;
+    escape(closureOf(id));
+    for (unsigned capture = 0; capture < m_program.at(id).captures.size(); ++capture)
+        add(parameterOf(id, capture), unknown);
+}
+
+void RecordListFlow::exposeWhatIsNamedBy(FunctionID unfollowed)
+{
+    static constexpr OpcodeSet ofVariables { Opcode::GetModuleVariable, Opcode::PutModuleVariable };
+    static constexpr OpcodeSet ofEnvironments { Opcode::GetEnvironmentField, Opcode::PutEnvironmentField };
+    static constexpr OpcodeSet naming = ofVariables | ofEnvironments | opcodesWhere([](Opcode opcode) { return !!PayloadWord::function(opcode); });
+    const BodyIndex& index = m_bodies.at(unfollowed);
+    for (uint32_t number = index.holdsAnyOf(naming) ? index.numberOfValues() : 0; number--;) {
+        if (!naming.contains(index.opcodeOf(ValueID(number))))
+            continue;
+        BodyValue value = index.value(ValueID(number));
+        if (ofVariables.contains(value.opcode()))
+            add(variableNode(value.variable()), unknown);
+        else if (ofEnvironments.contains(value.opcode()))
+            add(environmentNode(value.layout(), value.field()), unknown);
+        else
+            exposeFunction(value.function());
+    }
+}
+
 void RecordListFlow::exposeBindings()
 {
     auto expose = [&](VariableID variable) {
@@ -251,7 +349,7 @@ void RecordListFlow::exposeBindings()
         }
     }
     for (uint32_t index = 0; index < m_program.variables.size(); ++index) {
-        if (m_program.variables[index].function)
+        if (FunctionID function = m_program.variables[index].function; function && isFollowed(function))
             variableNode(VariableID(index));
     }
 }
@@ -363,6 +461,15 @@ auto RecordListFlow::followData(const DataNode& node) -> NodeID
         [](const auto&) { return name; }));
 }
 
+static bool looksWiderThanInt32ForRecordLists(const BodyIndex& index, ValueID id, unsigned depth = 3)
+{
+    static constexpr OpcodeSet sums { Opcode::Add, Opcode::Sub, Opcode::Mul };
+    BodyValue value = index.value(index.stripCasts(id));
+    if (depth && sums.contains(value.opcode()))
+        return looksWiderThanInt32ForRecordLists(index, value.operand(0), depth - 1) || looksWiderThanInt32ForRecordLists(index, value.operand(1), depth - 1);
+    return value.opcode() == Opcode::Double || value.opcode() == Opcode::Div || (value.opcode() == Opcode::Integer && !isInBounds<int32_t>(value.integer()));
+}
+
 auto RecordListFlow::followAllocation(FunctionID function, const BodyValue& value) -> NodeID
 {
     auto made = value.as<Opcode::NewObject>();
@@ -382,6 +489,8 @@ auto RecordListFlow::followAllocation(FunctionID function, const BodyValue& valu
         return followOpaque(function, value);
     for (size_t place = 0; place < made.fields().size(); ++place)
         flow(nodeOf(function, made.valuesOperands()[place]), memberOf(group, layout.fields[made.fields()[place]].key));
+    if (std::ranges::any_of(made.valuesOperands(), [&](ValueID field) { return looksWiderThanInt32ForRecordLists(m_bodies.at(function), field); }))
+        at(group).traits.add(Trait::IsCheaperAsObject);
     at(group).layout = made.layout();
     at(group).numberOfKeysAtBirth = at(group).members.size();
     return at(group).self;
@@ -639,11 +748,8 @@ auto RecordListFlow::followOperation(FunctionID function, const BodyValue& value
     }
 
     // It may make, enter or look into a closure of the function that it names.
-    if (FunctionID named = PayloadWord::function(value.opcode()) ? value.function() : FunctionID(); named && isFollowed(named)) {
-        escape(closureOf(named));
-        for (unsigned capture = 0; capture < m_program.at(named).captures.size(); ++capture)
-            add(parameterOf(named, capture), unknown);
-    }
+    if (PayloadWord::function(value.opcode()))
+        exposeFunction(value.function());
     return followOpaque(function, value);
 }
 
@@ -664,6 +770,11 @@ void RecordListFlow::follow(FunctionID function)
         }
         if (block.role() == BlockRole::DisposalCleanup)
             escape(nodes[block.subject().index()]);
+    }
+    // Another thread may resume it.
+    if (m_program.usesThreads && m_program.at(function).isCoroutine()) {
+        for (NodeID node : nodes)
+            m_nodes[node].isOutsideFrames = true;
     }
     for (BlockID id : index.blocksInDominatorOrder()) {
         BodyBlock block = index.block(id);
@@ -782,6 +893,9 @@ bool RecordListFlow::evaluateMethod(FunctionID function, const BodyValue& call, 
     // Another thread could come between two records of one push.
     bool isOfLists = (pushes && (arguments.size() == 1 || (arguments.size() > 1 && !m_program.usesThreads))) || (method == Builtins::ArrayPrototypePop && arguments.empty());
     const BodyIndex& index = m_bodies.at(function);
+    static constexpr OpcodeSet readsOfElements { Opcode::ElemGet, Opcode::ResultAt };
+    if (pushes && isOfLists && readsOfElements.contains(index.opcodeOf(index.stripCasts(arguments[0]))))
+        at(receiver).traits.add(Trait::IsCheaperAsObject);
     bool readsLast = method == Builtins::ArrayPrototypeAt && arguments.size() == 1 && index.opcodeOf(arguments[0]) == Opcode::Integer && index.value(arguments[0]).integer() == -1;
     if (!readsLast)
         at(receiver).traits.add(!isOfLists ? Trait::StaysAsWritten : pushes ? Trait::IsAppendedTo : Trait::IsShortened);
@@ -886,6 +1000,7 @@ void RecordListFlow::evaluate(Site& site)
     case Opcode::IteratorOpen:
         if (value.as<Opcode::IteratorOpen>().isDestructuring())
             at(group).traits.add(Trait::StaysAsWritten);
+        at(group).traits.add(Trait::IsIterated);
         return require(kind == Kind::Array || kind == Kind::View);
     case Opcode::IteratorResume:
         if (!isCountedLoop(index, value)) {
@@ -928,6 +1043,20 @@ bool RecordListFlow::choose()
             group.traits.add(Trait::StaysAsWritten);
     }
 
+    Vector<GroupID> holders;
+    for (GroupID id = 1; id < m_groups.size(); ++id) {
+        if (find(id) == id && (at(id).kind == Kind::Array || at(id).kind == Kind::Map))
+            holders.append(id);
+    }
+    while (!holders.isEmpty()) {
+        for (const Member& member : at(holders.takeLast()).members) {
+            if (GroupID held = groupAt(member.node); held && !at(held).has(Trait::IsOneOfMany)) {
+                at(held).traits.add(Trait::IsOneOfMany);
+                holders.append(held);
+            }
+        }
+    }
+
     Vector<GroupID> arrays;
     for (GroupID id = 1; id < m_groups.size(); ++id) {
         if (find(id) != id || at(id).kind != Kind::Array || !recordsOf(id) || at(recordsOf(id)).kind != Kind::Literal)
@@ -935,7 +1064,9 @@ bool RecordListFlow::choose()
         arrays.append(id);
         OptionSet<Trait> traits = at(id).traits;
         bool mayTear = traits.contains(Trait::MayBeShared) && traits.containsAny({ Trait::IsStoredIntoByKey, Trait::IsShortened });
-        at(recordsOf(id)).traits.add(mayTear || traits.containsAny(obstacles) ? Trait::StaysAsWritten : traits & OptionSet { Trait::IsAppendedTo, Trait::IsShortened });
+        at(recordsOf(id)).traits.add(mayTear || traits.containsAny(obstacles) ? Trait::StaysAsWritten : traits & OptionSet { Trait::IsAppendedTo, Trait::IsShortened, Trait::IsIterated, Trait::IsCheaperAsObject });
+        if (traits.contains(Trait::IsOneOfMany))
+            at(recordsOf(id)).traits.add(Trait::LiesInManyLists);
     }
 
     bool hasList = false;
@@ -943,6 +1074,10 @@ bool RecordListFlow::choose()
         Group& record = at(recordsOf(array));
         size_t numberOfFields = record.members.size();
         if (record.traits.containsAny(obstacles) || !record.has(Trait::IsAppendedTo) || numberOfFields != record.numberOfKeysAtBirth || numberOfFields < RecordList::minFields || numberOfFields > RecordList::maxFields)
+            continue;
+        // A work list saves an allocation for each push, and many short lists save cache misses. The objects of one list that only grows lie side by side anyway.
+        bool isWorkList = record.has(Trait::IsShortened);
+        if (record.has(Trait::IsCheaperAsObject) ? !isWorkList || record.has(Trait::IsIterated) : !isWorkList && !record.has(Trait::LiesInManyLists))
             continue;
         record.traits.add(Trait::IsRecord);
         at(array).traits.add(Trait::IsList);
@@ -1003,6 +1138,11 @@ void RecordListFlow::chooseListsOfTurns()
 
 bool RecordListFlow::run()
 {
+    BitVector modules = chooseModules();
+    if (modules.isEmpty())
+        return false;
+
+    Vector<FunctionID> unfollowed;
     Vector<FunctionID> functions;
     uint32_t numberOfValues = 0;
     for (uint32_t index = 0; index < m_program.functions.size(); ++index) {
@@ -1010,6 +1150,10 @@ bool RecordListFlow::run()
         const Function& function = m_program.at(id);
         if (!function.hasBody() || m_program.at(function.module).flags.contains(ModuleFlags::IsLibrary))
             continue;
+        if (!modules.get(function.module.index())) {
+            unfollowed.append(id);
+            continue;
+        }
         functions.append(id);
         FollowedFunction& followed = m_functions[index];
         followed.isFollowed = true;
@@ -1039,14 +1183,13 @@ bool RecordListFlow::run()
     m_nodesOfValues.fill(unknownNode, numberOfValues);
 
     exposeBindings();
+    for (FunctionID id : unfollowed)
+        exposeWhatIsNamedBy(id);
     for (FunctionID id : functions)
         follow(id);
     for (FunctionID id : functions) {
-        if (m_functions[id.index()].isNamed)
-            continue;
-        escape(closureOf(id));
-        for (unsigned capture = 0; capture < m_program.at(id).captures.size(); ++capture)
-            add(parameterOf(id, capture), unknown);
+        if (!m_functions[id.index()].isNamed)
+            exposeFunction(id);
     }
     solve();
     for (Site& site : m_sites) {

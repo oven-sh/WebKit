@@ -15,10 +15,12 @@
 #include "AOTElementEmitterAllocation.h"
 #include "AOTFacts.h"
 #include "AOTIRProgram.h"
+#include "AOTInstance.h"
 #include "AOTPlan.h"
 #include "AOTRecordList.h"
 #include "AOTRecordLists.h"
 #include "AOTSlotEmitter.h"
+#include "AOTThrowEmitter.h"
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -108,6 +110,18 @@ TypedPointer RecordListEmitter::addressOfWord(Pointer storage, Integer first, in
     return m_out.address(m_heaps.RecordList_words, m_out.add(storage.value(), m_out.shl(first.value(), m_out.constInt32(3))), field * static_cast<ptrdiff_t>(sizeof(EncodedJSValue)));
 }
 
+TypedPointer RecordListEmitter::addressOfOwner(CellPointer list)
+{
+    Pointer storage = loadField<Pointer>(list, m_heaps.RecordList_storage);
+    return addressOfWord(storage, zeroExtended(loadField<Word32>(storage, m_heaps.RecordList_capacity)), -1);
+}
+
+// It has to differ between any two threads whose code can interleave.
+LValue RecordListEmitter::currentOwner()
+{
+    return m_instance;
+}
+
 void RecordListEmitter::storeWords(Pointer storage, Integer first, const Words& words)
 {
     for (unsigned field = 0; field < words.size(); ++field)
@@ -163,21 +177,36 @@ void RecordListEmitter::generateDecodeRecordField(const ValueContext& value)
 
 void RecordListEmitter::generateNewRecordList(const ValueContext& value)
 {
-    unsigned numberOfWords = std::max(value->initialCapacity(), 1u) * strideOf(value);
+    unsigned numberOfWords = std::max(value->initialCapacity(), 1u) * strideOf(value) + RecordList::wordsOfOwner;
     LBasicBlock slowPath = newBlock();
     Join<CellPointer> join(m_out);
     join.add(ArrayAllocationEmitter(generator()).allocateEmptyArrayWithRoom(value, integer(numberOfWords), arrayStorageFormOf(ArrayStorage::Contiguous), slowPath));
     m_out.appendTo(slowPath);
     join.add(callOperation<CellPointer>(value, RuntimeOperation::NewRecordList, { word32(numberOfWords) }, { .isOnRarePath = true }));
-    defineAs(value, join.finish());
+    CellPointer list = join.finish();
+    if (m_program.usesThreads) {
+        Machine::DeclaredAccessesSuspension suspension(m_out);
+        m_out.store64(currentOwner(), addressOfOwner(list));
+    }
+    defineAs(value, list);
+}
+
+void RecordListEmitter::generateCheckRecordListOwner(const ValueContext& value)
+{
+    Condition isOwner(m_out.equal(m_out.load64(addressOfOwner(listOf(value))), currentOwner()));
+    emitter<ThrowEmitter>().requireOrCrash(value, isOwner, std::nullopt, ProofSource::OtherOperation);
 }
 
 void RecordListEmitter::generateCountRecords(const ValueContext& value)
 {
-    Integer size = sizeOf(loadField<Pointer>(listOf(value), m_heaps.RecordList_storage));
+    Pointer storage = loadField<Pointer>(listOf(value), m_heaps.RecordList_storage);
+    Integer size = sizeOf(storage);
     if (value->mayBeShared() && !isX86_64())
         emitter<BarrierEmitter>().fenceAfterSubscription();
-    defineAs(value, recordsIn(size, strideOf(value)));
+    Operand count = emitter<ConversionEmitter>().inRepresentation(value, recordsIn(size, strideOf(value)), typeOf(value.id()), value.representation());
+    if (value->mayBeShared() && !count.value->isConstant())
+        m_storagesOfCounts.set(count.value, storage.value());
+    define(value, count);
 }
 
 void RecordListEmitter::generateHasRecordsInPlace(const ValueContext& value)
@@ -200,8 +229,10 @@ void RecordListEmitter::generateGetRecordWord(const ValueContext& value)
     CellPointer list = listOf(value);
     Integer count = countOf(value);
     ValueID key = value->propertyOperand();
-    Pointer storage = loadField<Pointer>(list, m_heaps.RecordList_storage);
-    if (value->isKnownInside() && !value->mayBeShared()) {
+    LValue counted = m_storagesOfCounts.get(get(value->countOperand()).value);
+    Pointer storage = counted ? Pointer(counted) : loadField<Pointer>(list, m_heaps.RecordList_storage);
+    bool countMayBeOfOtherStorage = value->mayBeShared() && !counted;
+    if (value->isKnownInside() && !countMayBeOfOtherStorage) {
         define(value, Boxed(m_out.load64(addressOfWord(storage, mul(indexInside(value, storage), integer(strideOf(value))), value->index()))));
         ensureStillAliveHere(list);
         return;
@@ -216,12 +247,12 @@ void RecordListEmitter::generateGetRecordWord(const ValueContext& value)
     if (!value->isKnownInside())
         branchUnless(key ? below(index, count) : isNotZero(count), isOutside);
     // Nothing keeps the load of the storage behind the one that gave the count, and another thread may have appended in between.
-    if (value->mayBeShared())
+    if (countMayBeOfOtherStorage)
         branchUnless(below(index, recordsIn(sizeOf(storage), strideOf(value))), isOutside);
     join.add(Boxed(m_out.load64(addressOfWord(storage, mul(index, integer(strideOf(value))), value->index()))));
 
     m_out.appendTo(isOutside);
-    if (keyIsInteger && !value->maySpill() && !value->mayBeShared())
+    if (keyIsInteger && !value->maySpill() && !countMayBeOfOtherStorage)
         join.add(undefined());
     else
         join.add(callOperation<Boxed>(value, RuntimeOperation::GetRecordWord, { list, key ? box(value, key) : boxedConstant(JSValue()), low32(count), word32(strideOf(value)), word32(value->index()) }, { .isOnRarePath = true }));
@@ -271,7 +302,8 @@ void RecordListEmitter::generateAppendRecord(const ValueContext& value)
     Pointer storage = loadField<Pointer>(list, m_heaps.RecordList_storage);
     Integer size = sizeOf(storage);
     Integer newSize = add(size, integer(words.size()));
-    branchUnless(belowOrEqual(low32(newSize), loadField<Word32>(storage, m_heaps.RecordList_capacity)), isFull);
+    static_assert(RecordList::wordsOfOwner == 1);
+    branchUnless(below(low32(newSize), loadField<Word32>(storage, m_heaps.RecordList_capacity)), isFull);
     storeWords(storage, size, words);
     m_out.store32(low32(newSize).value(), m_out.address(storage.value(), m_heaps.RecordList_size));
     barrierAfterWords(value, list, words);

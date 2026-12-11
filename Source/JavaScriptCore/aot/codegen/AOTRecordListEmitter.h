@@ -21,6 +21,7 @@ public:
     void generateEncodeRecordField(const ValueContext&);
     void generateDecodeRecordField(const ValueContext&);
     void generateNewRecordList(const ValueContext&);
+    void generateCheckRecordListOwner(const ValueContext&);
     void generateCountRecords(const ValueContext&);
     void generateHasRecordsInPlace(const ValueContext&);
     void generateGetRecordListLength(const ValueContext&);
@@ -45,10 +46,15 @@ private:
     Integer sizeOf(Pointer storage);
     Integer recordsIn(Integer size, unsigned stride);
     TypedPointer addressOfWord(Pointer storage, Integer first, int field);
+    TypedPointer addressOfOwner(CellPointer list);
+    LValue currentOwner();
     void storeWords( Pointer storage, Integer first, const Words&);
     void barrierAfterWords(const ValueContext&, CellPointer list, const Words&);
     Integer callPut(const ValueContext&, CellPointer list, Boxed key, const Words&, bool isRare);
     void defineAs(const ValueContext&, Operand);
+
+    // Of lists that may be shared. Storage that has been replaced keeps the records that it had.
+    HashMap<LValue, LValue> m_storagesOfCounts;
 };
 
 } } } // namespace JSC::AOT::Typed

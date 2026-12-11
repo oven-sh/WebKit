@@ -88,6 +88,10 @@ bool verifyBodies(const Program& program, BuildContext& build, BodyIndexTable* t
     ChunksOfIndices division = divideIntoChunks(static_cast<unsigned>(program.functions.size()));
     Vector<Vector<InternalError>> errorsOfChunks(division.size());
     Vector<Vector<MentionInCode>> mentionsOfChunks(division.size());
+    // A body that has an index has been verified, and so have the modules that the program names. A rewritten body names no other.
+    bool skipsVerifiedBodies = false;
+    for (uint32_t index = 0; !comparesIndexes && !skipsVerifiedBodies && index < program.functions.size(); ++index)
+        skipsVerifiedBodies = tableThatKeepsIndexes->has(FunctionID(index));
     forEachIndexInParallel(loops, division.size(), [&](unsigned chunk, unsigned worker) {
         BodyVerifierScratch scratch(&program);
         for (unsigned index = division.firstIndexOf[chunk]; index < division.firstIndexOf[chunk + 1]; ++index) {
@@ -97,9 +101,12 @@ bool verifyBodies(const Program& program, BuildContext& build, BodyIndexTable* t
                 continue;
             }
             FunctionID id(index);
+            bool wasVerified = tableThatKeepsIndexes && tableThatKeepsIndexes->has(id);
+            if (wasVerified && skipsVerifiedBodies)
+                continue;
             CurrentWorkScope work(program, id, "verify"_s);
             BodyVerifier verifier(&program, id, &function, function.body, scratch);
-            if (tableThatKeepsIndexes)
+            if (tableThatKeepsIndexes && !wasVerified)
                 verifier.keepIndexIn(*tableThatKeepsIndexes, worker);
             if (!comparesIndexes)
                 verifier.leaveIndexUncompared();
@@ -110,7 +117,7 @@ bool verifyBodies(const Program& program, BuildContext& build, BodyIndexTable* t
     });
     Vector<InternalError> errors = joinChunks<InternalError>(loops, WTF::move(errorsOfChunks));
     if (errors.isEmpty())
-        return verifyModulesNamedInBodies(program, build, joinChunks<MentionInCode>(loops, WTF::move(mentionsOfChunks)));
+        return skipsVerifiedBodies || verifyModulesNamedInBodies(program, build, joinChunks<MentionInCode>(loops, WTF::move(mentionsOfChunks)));
 
     FunctionID firstRefused = errors.first().function;
     build.diagnostics().append(WTF::move(errors));
