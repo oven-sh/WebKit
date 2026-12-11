@@ -412,8 +412,9 @@ An operation that the analysis calls `Sharing::Shared` is compiled like a relaxe
 known of its place before or after. So `while (!ctl.stop)` sees the write, and no proof about a shared object is older than the last poll. All other
 operations are optimized as in a program without threads.
 
-- **Front end.** It runs before the analysis, and nothing checks the variables that it invents. With threads it fills none by a test and a store at first use
-  (a declared function that closures look at is made when its scope is entered), and a declaration that it splits stores the variable last.
+- **Front end.** It runs before the analysis, and nothing checks the variables that it invents. One that it fills at first use has `KeepsFirstObject`:
+  a shared store to it is a compare-and-swap, any other a plain store, and the code reads the place back. A declaration that it splits stores the variable
+  last. Modules that may run again are instantiated under one `ModuleClaim`.
 - **Walk** (`aot/walk/AOTWalkSharing.h`). Around a shared operation the state forgets what it touches, and the loops around count that as written. Its stores
   are not undone for an iteration to run again. What is built for it says `isShared()`. It asks the guards of classes again, even if its holder is new.
 - **The ledger.** Many optimizations look ahead in the input, and a new one need not know of threads to be safe. The walk notes what is built for another
