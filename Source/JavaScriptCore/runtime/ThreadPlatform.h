@@ -62,9 +62,11 @@ struct SavedRegisters {
     void* padding;
 #endif
     void* general[5]; // r15 to r12, and rbx.
+    void*& instance() { return general[15 - 13]; }
 #elif CPU(ARM64)
     void* general[10]; // x19 to x28.
     double floatingPoint[8];
+    void*& instance() { return general[26 - 19]; }
 #else
 #error "Threads switch stacks only on x86-64 and ARM64"
 #endif

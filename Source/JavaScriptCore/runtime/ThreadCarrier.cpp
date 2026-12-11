@@ -301,7 +301,7 @@ ALWAYS_INLINE void ThreadCarrier::copyFramesAway(ThreadStack& stack)
 // Of those that have had their pages for the longest.
 void ThreadCarrier::releaseStacks(size_t count)
 {
-    Vector<std::span<uint8_t>> ranges;
+    Vector<std::span<uint8_t>, usualNumberOfResidentStacks / 2> ranges;
     while (count--) {
         ThreadStack& stack = *m_residentStacks.takeFirst();
         bool isPinned = stack.occupant && stack.occupant->numberOfPins;
