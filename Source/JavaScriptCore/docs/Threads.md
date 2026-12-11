@@ -25,8 +25,8 @@ right by default, and so that the places which do have to know can be found by a
   the slots of compiled objects), the store is a compare-and-swap.
 - **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
   see, and not private fields or internal slots. A proxy gets a restricted handler instead. It refuses functions and typed arrays,
-  which are used without their method table, and classes whose casts compare the `ClassInfo`, as those of most host objects do. A store
-  under an index into an object that inherits from a restricted one is not refused: that would take `haveABadTime()`.
+  which are used without their method table, and classes whose casts compare the `ClassInfo`, as those of most host objects do. A restricted
+  object counts as having indexed accessors, so restricting one that is already a prototype means `haveABadTime()`.
 - **Termination.** An embedder that stops the root VM calls `ThreadScheduler::terminateThreads()`. The watchdog and the VM's
   destructor do. A time limit (`VM::cancelTermination()`) concerns one thread, and cannot withdraw it.
 
@@ -188,7 +188,8 @@ A promise changes under its lock. Whoever settles it, or adds a reaction when it
 microtask queue. A fulfilled promise is read without the lock. Combinators count their elements atomically.
 
 An async function has saved its frame when its reaction is added, so any thread can resume it. The driver of a `for await` is
-queued before that, so with threads the loop awaits a promise instead.
+queued before that, so with threads the loop awaits a promise instead. It then goes on in the async context of its own `await`, which a driver
+does not. So compiled code with threads steps a confined generator as it does for `await generator.next()`.
 
 The state of a generator does not say who may resume it, because a `yield` stores it before it saves the frame. A generator is
 resumed by the thread that exchanges its body for null, and is "executing" to the others. An async generator is resumed by the

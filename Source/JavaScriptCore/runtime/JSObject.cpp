@@ -3877,6 +3877,11 @@ bool JSObject::attemptToInterceptPutByIndexOnHoleForPrototype(JSGlobalObject* gl
         // (b) that property is declared as ReadOnly or Accessor.
         
         SharedCellLocker threadLocker { current };
+        // Any method throws for another thread, which must not get to a setter.
+        if (isRestrictedToThread(current)) [[unlikely]] {
+            current->getPrototype(globalObject);
+            RETURN_IF_EXCEPTION(scope, false);
+        }
         ArrayStorage* storage = current->arrayStorageOrNull();
 #if ENABLE(AOT)
         if (AOT::PropertyWalk::isCompiledObject(current)) [[unlikely]] {

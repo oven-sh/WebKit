@@ -215,6 +215,9 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
     setStructure(vm, Structure::restrictToThreadTransition(vm, oldStructure, subclass, typeInfo, &deferred));
     if (mayBePrototype())
         vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Prototype, this);
+
+    // Otherwise a store under an index does not look at the prototypes.
+    notifyPresenceOfIndexedAccessors(vm);
 }
 
 } // namespace JSC

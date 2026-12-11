@@ -285,8 +285,6 @@ void driveAsyncFromSyncIteratorWithDriver(JSGlobalObject* globalObject, JSAsyncF
             JSValue error = catchScope.exception()->value();
             if (!catchScope.clearExceptionExceptTermination()) [[unlikely]]
                 return;
-            if (auto* standIn = dynamicDowncast<JSPromise>(driver))
-                return standIn->rejectPromise(vm, error);
 #if USE(BUN_JSC_ADDITIONS)
             JSPromise::rejectWithInternalMicrotask(vm, globalObject, error, InternalMicrotask::AsyncGeneratorDriverResume, driver, AsyncContextSwapScope::current(vm, globalObject));
 #else

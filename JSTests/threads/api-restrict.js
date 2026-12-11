@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1")
 load("./resources/harness.js", "caller relative");
 
 class Point {
@@ -15,7 +15,6 @@ const kinds = {
     frozen: () => Object.freeze({ key: 1, 0: 1 }),
     dictionary: () => { const object = { key: 1 }; for (let i = 0; i < 200; i++) object["p" + i] = i; delete object.p0; return object; },
     instance: () => new Point,
-    prototype: () => Object.getPrototypeOf(Object.create({ key: 1 })),
     literalArray: () => [1, 2, 3],
     doubleArray: () => withKey([1.5, 2.5]),
     stringArray: () => ["b", , "a"],
@@ -72,6 +71,8 @@ const operations = [
     o => Object.create(o).key,
     o => Object.create(o)[0],
     o => { const child = Object.create(o); child.key = 2; return Object.keys(child); },
+    o => { const child = Object.create(o); child[0] = 2; return Object.keys(child); },
+    o => { const child = Object.setPrototypeOf([1], o); child[7] = 2; return Object.keys(child); },
     o => { const keys = []; for (const key in Object.create(o)) keys.push(key); return keys; },
     o => new Proxy(o, {}).key,
     o => { new (class extends (function () { return o; }) { field = 1; }); },
@@ -138,8 +139,8 @@ function outcome(operation, object) {
     }
 }
 
-const failures = [];
-for (const [kind, create] of Object.entries(kinds)) {
+function checkKind(kind, create) {
+    const failures = [];
     // Nothing changes for the owner.
     for (const operation of operations) {
         const expected = outcome(operation, create()), actual = outcome(operation, Thread.restrict(create()));
@@ -169,8 +170,10 @@ for (const [kind, create] of Object.entries(kinds)) {
         if (outcome(() => {}, objects[i]) !== untouched)
             failures.push(`${kind}: ${operation} changed the object`);
     });
+    assert(!failures.length, "\n" + failures.join("\n"));
 }
-assert(!failures.length, "\n" + failures.join("\n"));
+for (const [kind, create] of Object.entries(kinds))
+    checkKind(kind, create);
 
 const shouldBeRefused = func => shouldThrow(() => new Thread(func).join(), ConcurrentAccessError);
 
@@ -203,23 +206,6 @@ const shouldBeRefused = func => shouldThrow(() => new Thread(func).join(), Concu
         }
         Object.freeze(Object.setPrototypeOf(object, null));
         shouldBeRefused(() => object.p1);
-    }
-}
-
-// What a thread has cached about this very object does not outlast the restriction.
-{
-    const prototype = { inherited: 1 }, child = Object.create(prototype), array = [1, 2, 3];
-    const readers = [() => prototype.inherited, () => child.inherited, () => child.missing, () => array.length, () => array[0]];
-    for (let i = 0; i < 100; i++)
-        readers.forEach(read => read());
-    shouldThrow(() => {
-        for (const value of array)
-            new Thread(() => { if (value === 1) [prototype, array].forEach(object => Thread.restrict(object)); }).join();
-    }, ConcurrentAccessError);
-    for (const read of readers) {
-        shouldThrow(read, ConcurrentAccessError);
-        // This one runs on the native thread that the owner had.
-        shouldBeRefused(read);
     }
 }
 
@@ -293,3 +279,25 @@ asyncTest(async () => {
 // What could not be enforced is not accepted.
 for (const value of [undefined, 1, "string", () => {}, new Uint8Array(1), globalThis, Object.prototype, Array.prototype, new Lock])
     shouldThrow(() => Thread.restrict(value), TypeError);
+
+// The rest restricts objects that already have heirs, after which no array takes a fast path.
+assert(!$vm.isHavingABadTime(globalThis));
+
+// What a thread has cached about this very object does not outlast the restriction.
+{
+    const prototype = { inherited: 1 }, child = Object.create(prototype), array = [1, 2, 3];
+    const readers = [() => prototype.inherited, () => child.inherited, () => child.missing, () => array.length, () => array[0]];
+    for (let i = 0; i < 100; i++)
+        readers.forEach(read => read());
+    shouldThrow(() => {
+        for (const value of array)
+            new Thread(() => { if (value === 1) [array, prototype].forEach(object => Thread.restrict(object)); }).join();
+    }, ConcurrentAccessError);
+    for (const read of readers) {
+        shouldThrow(read, ConcurrentAccessError);
+        // This one runs on the native thread that the owner had.
+        shouldBeRefused(read);
+    }
+}
+
+checkKind("prototype", () => Object.getPrototypeOf(Object.create({ key: 1 })));
