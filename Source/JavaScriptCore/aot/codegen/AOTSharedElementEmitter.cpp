@@ -18,6 +18,7 @@
 #include "AOTStubDescriptor.h"
 #include "AOTStubsCollections.h"
 #include "AOTStubsSharedArrays.h"
+#include <wtf/text/MakeString.h>
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -242,8 +243,9 @@ bool SharedElementEmitter::tryGenerate(const InlineCall& call)
     return true;
 }
 
-static void reportUnsafeSharedAccess([[maybe_unused]] CodeGenerator& generator, [[maybe_unused]] const OperationContext& context, [[maybe_unused]] ASCIILiteral what)
+static void reportUnsafeSharedAccess(CodeGenerator& generator, const OperationContext& context, ASCIILiteral what)
 {
+    generator.fail(context, InternalErrorKind::OpcodeNotInForm, makeString("threads share an operand, and "_s, what, " is used without a lock"_s));
 }
 
 void SharedElementEmitter::checkLoads(const OperationContext& context, unsigned firstMachineOperation)
