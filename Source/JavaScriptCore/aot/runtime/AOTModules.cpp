@@ -12360,9 +12360,14 @@ Modules& ModuleNamespace::modules(const EngineLocker& locker) const
     return modulesOf(*realm()->aotInstance(), locker);
 }
 
+ALWAYS_INLINE const Modules& ModuleNamespace::modulesWithoutLock() const
+{
+    return *realm()->aotInstance()->state->modules;
+}
+
 std::span<const ModuleExportData> ModuleNamespace::exports() const
 {
-    return modules().table().exports(m_module);
+    return modulesWithoutLock().table().exports(m_module);
 }
 
 void ModuleNamespace::setKeepsToModule(bool keepsToModule)
@@ -12527,11 +12532,13 @@ AbstractModuleRecord* ModuleNamespace::recordForResolution()
 
 bool ModuleNamespace::keepsToModule() const
 {
-    return m_keepsToModule || modules().isBypassingMocks();
+    return m_keepsToModule || modulesWithoutLock().isBypassingMocks();
 }
 
 JSObject* ModuleNamespace::activeMock() const
 {
+    if (!threadsEnabled() && !m_mockOfView && !modulesWithoutLock().hasAnyActiveMock()) [[likely]]
+        return nullptr;
     if (m_belongsToInstance || modules().isBypassingMocks()) [[unlikely]]
         return nullptr;
     if (JSObject* ofView = m_mockOfView.get()) [[unlikely]]
