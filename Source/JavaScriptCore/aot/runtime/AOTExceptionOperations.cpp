@@ -55,6 +55,7 @@
 #include "IteratorOperations.h"
 #include "JSArrayBuffer.h"
 #include "JSCInlines.h"
+#include "LocalCollector.h"
 #include "JSInternalFieldObjectImpl.h"
 #include "JSMap.h"
 #include "JSPromise.h"
@@ -487,7 +488,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTCheckFreshResult, void, (Instance*
         finding = "the result is the first argument"_s;
     else if (!returned.cells.add(cell).isNewEntry)
         finding = "an earlier call that is also declared fresh returned the same object"_s;
-    else if (collections == collectionsBefore && !heap.collectionScope() && cell->cellState() != CellState::DefinitelyWhite)
+    else if (collections == collectionsBefore && !heap.collectionScope() && cell->cellState() != CellState::DefinitelyWhite && !(heap.localCollector() && LocalCollector::isShared(cell)))
         finding = "the result survived a collection that ended before the call"_s;
     if (finding.isNull())
         return;

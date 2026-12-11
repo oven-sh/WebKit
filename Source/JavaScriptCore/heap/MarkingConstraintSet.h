@@ -75,6 +75,7 @@ public:
 
 private:
     friend class MarkingConstraintSolver;
+    friend class PublicationVerifier;
     class ConstraintOfThreads;
 
     bool executeConvergenceImpl(SlotVisitor&);

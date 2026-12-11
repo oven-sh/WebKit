@@ -85,7 +85,7 @@ inline bool MarkedBlock::staleMarksStillRecordSurvivors(HeapVersion myMarkingVer
     // An Eden collection does not advance the marking version, so marks stale then
     // predate the last Full collection. Between collections, marks one version behind
     // mean the last Full collection did not mark that block. Neither records survivors.
-    ASSERT(space()->isMarking() || Options::useUnsoundLocalCollection());
+    ASSERT(space()->isMarking() || heap()->localCollector());
     // A local collection has not changed the version.
     if (heap()->collectionScope() != CollectionScope::Full || heap()->isCollectingLocally())
         return false;

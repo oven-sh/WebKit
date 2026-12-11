@@ -51,10 +51,14 @@ public:
     void sweep(VM&, CollectionScope);
     
     size_t size() const { return m_bytes; };
+    size_t numberOfOldObjects() const { return m_oldCount; }
+    std::span<T* const> objects() const LIFETIME_BOUND { return m_vector.span(); }
     
 private:
     Vector<T*> m_vector;
     Vector<T*> m_markedObjectsWithNewIncomingReferences;
+    // Other threads may be adding references to these during a local collection.
+    Vector<T*> m_objectsLeftToGlobalCollection;
     size_t m_oldCount { 0 };
     size_t m_bytes;
     // m_bytes as the last sweep left it. The objects added since then are the ones from m_oldCount on, and they are

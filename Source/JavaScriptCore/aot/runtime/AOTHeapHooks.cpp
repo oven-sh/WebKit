@@ -29,6 +29,7 @@
 #include "JSCInlines.h"
 #include "JSObject.h"
 #include "MarkedBlockCage.h"
+#include "Publication.h"
 #include "SimpleMarkingConstraint.h"
 #include "SlotVisitorInlines.h"
 #include "VM.h"
@@ -91,14 +92,11 @@ WTF::Vector<std::unique_ptr<MarkingConstraint>> createMarkingConstraints(VM& vm)
 void setBarrierThreshold(Instance& instance, unsigned threshold)
 {
     static_assert(JSCell::cellStateOffset() == sizeof(uint64_t) - 1 && std::endian::native == std::endian::little);
+    // Compiled code has a test of its own in front of the store.
+    if (threshold == sharedThreshold)
+        threshold = blackThreshold;
     instance.barrierThreshold = threshold;
     instance.barrierHeaderThreshold = (static_cast<uint64_t>(threshold) + 1) << 8 * JSCell::cellStateOffset();
-}
-
-// Without one, the stubs of the barrier leave everything to the operations.
-static void updateMutatorMarkStack(VM& vm, Instance& instance)
-{
-    instance.heap.mutatorMarkStack = vm.heap.localCollector() ? nullptr : &HeapUtil::mutatorMarkStack(vm.heap);
 }
 
 void initializeCollectorWords(VM& vm, Instance& instance)
@@ -111,7 +109,6 @@ void initializeCollectorWords(VM& vm, Instance& instance)
     instance.heap.barriersExecuted = &HeapUtil::barriersExecuted(vm.heap);
     auto* headSegmentWord = std::bit_cast<MutatorMarkStackLayout::Segment**>(std::bit_cast<uint8_t*>(instance.heap.mutatorMarkStack) + MutatorMarkStackLayout::offsetOfHeadSegment());
     RELEASE_ASSERT(*headSegmentWord == MutatorMarkStackLayout::headSegmentOf(*instance.heap.mutatorMarkStack));
-    updateMutatorMarkStack(vm, instance);
 }
 
 namespace HeapHooks {
@@ -169,7 +166,6 @@ void didChangeBarrierThreshold(VM& vm, unsigned threshold, bool mutatorShouldBeF
     Locker locker { state.instancesLock };
     for (Instance* instance : state.instances) {
         setBarrierThreshold(*instance, threshold);
-        updateMutatorMarkStack(vm, *instance);
         instance->mutatorShouldBeFenced = mutatorShouldBeFenced;
     }
 }
@@ -212,27 +208,26 @@ std::span<const uint32_t> narrowReferenceOffsets(const Structure* structure)
     return table.subspan(numberOfInlineReferenceCounts + table[0] + table[1], table[2]);
 }
 
-void visitRootsOfHomes(VM& vm, AbstractSlotVisitor& visitor, const ScopedLambda<void()>& function)
+void visitRootsOfHomes(VM& vm, AbstractSlotVisitor& visitor)
 {
-    static constinit Lock lock;
-    Locker oneAtATime { lock };
-    VMState& state = vm.rootVM().aotState();
-    {
-        TablesReadLocker tablesLocker { vm };
-        bool visitsTables = !std::exchange(state.tablesArePublished, true);
-        Locker locker { state.instancesLock };
+    VMState& state = vm.aotState();
+    Locker locker { state.instancesLock };
+    for (auto volatility : { RootVolatility::GreyedByMarking, RootVolatility::GreyedByExecution }) {
+        state.caches->visitRoots(visitor, volatility);
         for (Instance* instance : state.instances)
-            instance->state->caches->visitSharedRoots(visitor, visitsTables);
+            instance->state->caches->visitRoots(visitor, volatility);
     }
-    function();
 }
 
 void visitRootsOfViews(VM& vm, SlotVisitor& visitor, bool isFirstVisit)
 {
     auto volatility = isFirstVisit ? RootVolatility::GreyedByExecution : RootVolatility::GreyedByMarking;
     vm.aotState().caches->visitRoots(visitor, volatility);
-    for (Instance* instance : vm.aotState().instances)
+    for (Instance* instance : vm.aotState().instances) {
         instance->state->caches->visitRoots(visitor, volatility);
+        if (isFirstVisit)
+            instance->globalObject->regExpGlobalData().visitAggregate(visitor);
+    }
 }
 
 void willWorkOnThisThread(VM& vm)
@@ -414,22 +409,15 @@ void CacheRegistry::visitRoots(Visitor& visitor, RootVolatility volatility)
 
         if constexpr (std::is_same_v<Visitor, SlotVisitor>)
             entry.visitWithSlotVisitor(entry, visitor);
-        else
+        else {
+            Publication::willVisitTable(entry.name.characters());
             entry.visitWithAbstractSlotVisitor(entry, visitor);
+        }
     }
 
     if constexpr (std::is_same_v<Visitor, SlotVisitor>) {
         if (volatility == RootVolatility::GreyedByExecution)
             m_hasVisitedExecutionRoots = true;
-    }
-}
-
-void CacheRegistry::visitSharedRoots(AbstractSlotVisitor& visitor, bool visitsTables)
-{
-    Locker locker { m_lock };
-    for (Entry& entry : m_entries) {
-        if (entry.kind == CacheKind::StrongRoots && (visitsTables || entry.name == "statics"_s))
-            entry.visitWithAbstractSlotVisitor(entry, visitor);
     }
 }
 
@@ -467,7 +455,11 @@ void CacheRegistry::finalize(VM& vm, CollectionScope scope)
         case CacheKind::Observer:
             break;
         case CacheKind::WeakByKey:
+            if (ASSERT_ENABLED)
+                Publication::willPruneTable(&vm.heap, entry.name.characters());
             entry.removeDeadEntries(entry, vm, scope);
+            if (ASSERT_ENABLED)
+                Publication::willPruneTable(nullptr);
             break;
         case CacheKind::ClearedEachCollection:
             if (clearsAll) [[likely]]
@@ -498,6 +490,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(ImmortalCells);
 
 void ImmortalCells::add(JSCell* cell)
 {
+    Publication::publish(vmOfCurrentThread(*m_state.instance.vm), cell);
     ASSERT(cell);
     Locker locker { m_state.caches->lock() };
     if (!m_last || m_last->size == Segment::capacity) {

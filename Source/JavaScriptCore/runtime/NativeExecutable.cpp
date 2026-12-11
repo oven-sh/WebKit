@@ -41,6 +41,7 @@ NativeExecutable* NativeExecutable::create(VM& vm, Ref<JSC::JITCode>&& callThunk
     NativeExecutable* executable;
     executable = new (NotNull, allocateCell<NativeExecutable>(vm)) NativeExecutable(vm, function, constructor, implementationVisibility);
     executable->finishCreation(vm, WTF::move(callThunk), WTF::move(constructThunk), length, name);
+    pinForLocalCollector(vm, executable);
 
     vm.forEachDebugger([&] (Debugger& debugger) {
         debugger.didCreateNativeExecutable(*executable);

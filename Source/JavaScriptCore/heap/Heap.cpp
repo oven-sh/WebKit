@@ -23,6 +23,7 @@
 #include "Heap.h"
 
 #include "JSCJSValueInlines.h"
+#include "Publication.h"
 #include "RetainedStrings.h"
 #include "ThreadMemory.h"
 #include "VMGroup.h"
@@ -424,8 +425,11 @@ Heap::Heap(VM& vm, HeapType heapType)
 
     m_validatesCellVisits = Options::verifyGC();
 
-    if (threadsEnabled() && Options::useUnsoundLocalCollection() && Options::runsCompiledImage() && Options::useGC()) [[unlikely]]
+    bool tracksPublication = Options::trackPublication() || Options::verifyPublication() || (Options::useUnsoundLocalCollection() && Options::runsCompiledImage());
+    if (threadsEnabled() && tracksPublication && Options::useGC()) [[unlikely]] {
         m_threadLocalCollector = makeUnique<LocalCollector>(*this);
+        m_barrierThreshold = std::max(m_barrierThreshold, sharedThreshold);
+    }
 }
 
 #undef INIT_SERVER_ISO_SUBSPACE
@@ -625,6 +629,8 @@ void Heap::releaseDelayedReleasedObjects()
 
 void Heap::reportExtraMemoryAllocatedPossiblyFromAlreadyMarkedCell(const JSCell* cell, size_t size)
 {
+    if (!mutatorShouldBeFenced() && cell->cellState() != CellState::PossiblyBlack)
+        return;
     ASSERT(cell);
 
     // Increasing extraMemory of already marked objects will not be visible as a retained memory.
@@ -810,13 +816,34 @@ NEVER_INLINE bool Heap::addReferenceWithThreads(JSCell* cell, ArrayBuffer* buffe
         return false;
     }
     SharedStateLocker locker { buffer->threadLock() };
+    LocalCollector* local = localCollector();
+    if (!buffer->isDeferred())
+        buffer->setIsLocal(local && !LocalCollector::isShared(cell));
+    else if (local && !buffer->isLocal())
+        local->publish(cell);
     return m_arrayBuffers.addReference(cell, buffer);
+}
+
+// The other threads are stopped.
+void Heap::addPendingReference(JSCell* cell, ArrayBuffer* buffer)
+{
+    if (auto* local = localCollector(); local && !buffer->isLocal())
+        local->publish(cell);
+    m_arrayBuffers.addReference(cell, buffer);
+}
+
+void Heap::markDataOfLocalArrayBuffers(SlotVisitor& visitor)
+{
+    for (auto& buffer : m_arrayBuffersWithDataInHeap.subspan(firstArrayBufferWithDataToMark())) {
+        if (buffer->isLocal() && dataOfArrayBufferIsReachable(buffer.get(), visitor))
+            visitor.markAuxiliary(buffer->data());
+    }
 }
 
 void Heap::flushReferencesToArrayBuffers()
 {
     for (auto [cell, buffer] : std::exchange(m_pendingReferencesToArrayBuffers, { }))
-        m_arrayBuffers.addReference(cell, buffer);
+        addPendingReference(cell, buffer);
 }
 
 void Heap::addReference(JSCell* cell, ArrayBuffer* buffer, size_t bytesAlreadyReported)
@@ -1154,7 +1181,7 @@ void Heap::endMarking()
     // Before any heap sweeps its array buffers.
     for (auto [cell, buffer] : std::exchange(m_pendingReferencesToArrayBuffers, { })) {
         if (isMarked(cell))
-            m_arrayBuffers.addReference(cell, buffer);
+            addPendingReference(cell, buffer);
     }
 #if USE(BUN_JSC_ADDITIONS)
     if (vm().clientData) {
@@ -1568,7 +1595,7 @@ void Heap::addToRememberedSet(const JSCell* constCell)
             
             RELEASE_ASSERT(m_collectionScope && m_collectionScope.value() == CollectionScope::Full);
             
-            if (cell->atomicCompareExchangeCellStateStrong(CellState::PossiblyBlack, CellState::DefinitelyWhite) == CellState::PossiblyBlack) {
+            if (cell->atomicCompareExchangeCellStateStrong(CellState::PossiblyBlack, m_threadLocalCollector ? CellState::PossiblyGrey : CellState::DefinitelyWhite) == CellState::PossiblyBlack) {
                 // Now we protect against this race:
                 //
                 //     1) Object starts out black + unmarked.
@@ -2958,7 +2985,7 @@ void Heap::reconcileWeakGCHashTables()
 void Heap::sweepArrayBuffers()
 {
     m_arrayBuffersWithDataInHeap.removeAllMatching([&](auto& buffer) {
-        return !dataOfArrayBufferIsReachable(buffer.get(), *this);
+        return (!m_isCollectingLocally || buffer->isLocal()) && !dataOfArrayBufferIsReachable(buffer.get(), *this);
     }, firstArrayBufferWithDataToMark());
     m_numberOfOldArrayBuffersWithDataInHeap = m_arrayBuffersWithDataInHeap.size();
 
@@ -3048,6 +3075,11 @@ void Heap::updateAllocationLimits()
         m_bytesAbandonedSinceLastFullCollect = 0;
         dataLogLnIf(verbose, "Full: bytesAbandonedSinceLastFullCollect = ", 0);
     } else {
+        // Local full collections may have freed old cells.
+        if (m_threadLocalCollector) [[unlikely]] {
+            m_sizeAfterLastCollect = std::min(m_sizeAfterLastCollect, currentHeapSize);
+            m_sizeAfterLastFullCollect = std::min(m_sizeAfterLastFullCollect, currentHeapSize);
+        }
         ASSERT(currentHeapSize >= m_sizeAfterLastCollect);
         // Theoretically, we shouldn't ever scan more memory than the heap size we planned to have.
         // But we are sloppy, so we have to defend against the overflow.
@@ -3380,32 +3412,50 @@ LocalCollector* Heap::localCollectorUnlessSuspended() const
 
 void pinForLocalCollectorSlow(VM& vm, HeapCell* cell)
 {
-    if (auto* collector = vmOfCurrentThread(vm).heap.m_threadLocalCollector.get(); collector && cell)
+    if (auto* collector = vmOfCurrentThread(vm).heap.localCollectorEvenIfSuspended(); collector && cell)
         collector->pin(static_cast<JSCell*>(cell));
 }
 
-void Heap::writeBarrierSlowPath(const JSCell* from)
+void Heap::rememberSlowPath(const JSCell* from, JSCell* to)
 {
-    if (auto* local = localCollector(); local && local->didStore(from, nullptr)) [[unlikely]]
-        return;
     if (mutatorShouldBeFenced()) [[unlikely]] {
         // In this case, the barrierThreshold is the tautological threshold, so from could still be
         // not black. But we can't know for sure until we fire off a fence.
         WTF::storeLoadFence();
-        if (from->cellState() != CellState::PossiblyBlack)
-            return;
+        if (from->cellState() == CellState::PossiblyBlack)
+            addToRememberedSet(from);
+        return;
     }
-    
-    addToRememberedSet(from);
+
+    if (from->cellState() == CellState::PossiblyBlack) {
+        if (to && m_storedCellLog && m_storedCellLog->tryRemember(from, to))
+            return;
+        addToRememberedSet(from);
+    }
+    if (m_threadLocalCollector && from->cellState() == CellState::PossiblyGrey && !LocalCollector::isShared(from)) [[unlikely]]
+        from->setCellState(CellState::LocalGrey);
 }
 
-void Heap::writeBarrierSlowPath(const JSCell* from, JSCell* to)
+NEVER_INLINE void Heap::writeBarrierSlowPath(const JSCell* from)
 {
-    if (auto* local = localCollector(); local && local->didStore(from, to)) [[unlikely]]
-        return;
-    if (m_storedCellLog && !mutatorShouldBeFenced() && m_storedCellLog->tryRemember(from, to))
-        return;
-    writeBarrierSlowPath(from);
+    if (localCollector()) [[unlikely]]
+        Publication::didStore(*this, from, nullptr, __builtin_return_address(0));
+    rememberSlowPath(from);
+}
+
+NEVER_INLINE void Heap::writeBarrierSlowPath(const JSCell* from, JSCell* to)
+{
+    if (localCollector()) [[unlikely]]
+        Publication::didStore(*this, from, to, __builtin_return_address(0));
+    rememberSlowPath(from, to);
+}
+
+void Heap::storeSlowPath(const JSCell* from, JSCell* to, void* slot)
+{
+    if (m_threadLocalCollector) [[unlikely]]
+        Publication::willStoreSlow(vm(), from, to, slot);
+    __atomic_store_n(static_cast<JSCell**>(slot), to, __ATOMIC_RELAXED);
+    rememberSlowPath(from, to);
 }
 
 StoredCellLog& Heap::storedCellLog()
@@ -3740,6 +3790,8 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
 
                 gatherStackRoots(conservativeRoots);
                 gatherVMRoots(conservativeRoots);
+                if (Options::verifyPublication()) [[unlikely]]
+                    Publication::verifyStack(*this, conservativeRoots);
 
                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::ConservativeScan);
                 visitor.append(conservativeRoots);
@@ -4094,7 +4146,7 @@ void Heap::setMutatorShouldBeFenced(bool value)
 {
     m_concurrentReaderCount.exchangeAdd(value - m_mutatorShouldBeFenced);
     m_mutatorShouldBeFenced = value;
-    m_barrierThreshold = value ? tautologicalThreshold : blackThreshold;
+    m_barrierThreshold = value ? tautologicalThreshold : localCollector() ? sharedThreshold : blackThreshold;
 #if ENABLE(AOT)
     if (vm().hasCompiledCode())
         AOT::HeapHooks::didChangeBarrierThreshold(vm(), m_barrierThreshold, value);

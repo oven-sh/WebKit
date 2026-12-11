@@ -14,6 +14,7 @@
 #include "AOTPropertyCachesFront.h"
 #include "AOTSlotRepresentation.h"
 #include "AOTStubsBarriers.h"
+#include "AOTStubsPublication.h"
 #include "Allocator.h"
 #include "CellLockAssembler.h"
 #include "CompleteSubspace.h"
@@ -312,6 +313,7 @@ void addExtraPropertyInNewStorage(StubAssembler& jit, const CachedSlot& slot, co
 
 void addExtraProperty(StubAssembler& jit, const CachedSlot& slot, const ExtraPropertyRegisters& r, GPRReg value, ExtraPropertyAdditionExits& exits)
 {
+    exits.cannot.append(branchIfPublished(jit, r.object));
     const Address orderWord(r.object, offsetOfOrderWord);
     RELEASE_ASSERT(slot.kind() == Slot::Kind::ExtraPropertyAddition && slot.form() == SlotForm::Slot);
     RELEASE_ASSERT(noOverlap(slot.header(), value, r.object, r.extraProperties, r.wordIndex, r.scratch));

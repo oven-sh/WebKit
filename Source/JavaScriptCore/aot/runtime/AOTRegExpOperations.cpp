@@ -30,6 +30,7 @@
 #include "DeferTermination.h"
 #include "InterpreterInlines.h"
 #include "JSCInlines.h"
+#include "Publication.h"
 #include "RegExp.h"
 #include "RegExpCache.h"
 #include "RegExpConstructor.h"
@@ -548,6 +549,7 @@ static RegExpObject* ensureSharedRegExpLiteral(VM& vm, Instance* instance, uint3
     RegExpObject* shared = countsMatches ? RegExpObject::createSharedLiteral(vm, structure, regExp) : RegExpObject::create(vm, structure, regExp);
     vm.mutatorFence();
     publicationFence();
+    Publication::publish(shared->vm(), shared);
     statics.setCell(staticsOffset, shared);
     return shared;
 }

@@ -11,6 +11,7 @@
 #include "AOTArrayAllocationProfile.h"
 #include "AOTInstance.h"
 #include "AOTStubRegisters.h"
+#include "AOTStubsPublication.h"
 #include "ArrayConventions.h"
 #include "Butterfly.h"
 #include "CompleteSubspace.h"
@@ -93,6 +94,7 @@ static void installStorage(StubAssembler& jit, GPRReg object, GPRReg storage, GP
 
 void growOutOfLineStorage(StubAssembler& jit, const StorageGrowth& growth, JumpList& slowPath)
 {
+    slowPath.append(branchIfPublished(jit, growth.object));
     const GPRReg object = growth.object;
     const GPRReg storage = growth.storage;
     const GPRReg allocator = growth.scratch;
@@ -348,6 +350,7 @@ static void growVector(StubAssembler& jit, const VectorGrowth& growth, std::opti
 
 void growStorageWithElements(StubAssembler& jit, const StorageGrowthWithElements& growth, JumpList& slowPath)
 {
+    slowPath.append(branchIfPublished(jit, growth.object));
     constexpr int32_t wordSize = sizeof(EncodedJSValue);
     constexpr unsigned maxVectorLength = maxLengthForElementwiseCopy;
     static_assert(sizeof(IndexingHeader) == wordSize && MarkedSpace::sizeStep == 2 * wordSize && !(initialOutOfLineCapacity % 2));
@@ -416,6 +419,7 @@ void growStorageWithElements(StubAssembler& jit, const StorageGrowthWithElements
 
 void growFullVector(StubAssembler& jit, const VectorGrowth& growth, JumpList& slowPath)
 {
+    slowPath.append(branchIfPublished(jit, growth.array));
     growVector(jit, growth, std::nullopt, slowPath);
 }
 

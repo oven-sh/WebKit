@@ -14,6 +14,7 @@ namespace JSC { namespace AOT {
 
 constexpr StubKey writeBarrier() { return StubKey(StubFamily::WriteBarrier); }
 constexpr StubKey rememberElement() { return StubKey(StubFamily::RememberElement); }
+constexpr StubKey publish() { return StubKey(StubFamily::Publish); }
 
 
 static_assert(exists(writeBarrier()) && exists(rememberElement()));

@@ -342,6 +342,10 @@ public:
     static constexpr ptrdiff_t offsetOfSizeInBytes() { return OBJECT_OFFSETOF(ArrayBuffer, m_contents) + OBJECT_OFFSETOF(ArrayBufferContents, m_sizeInBytes); }
     static constexpr ptrdiff_t offsetOfData() { return OBJECT_OFFSETOF(ArrayBuffer, m_contents) + OBJECT_OFFSETOF(ArrayBufferContents, m_data); }
     static constexpr ptrdiff_t offsetOfShared() { return OBJECT_OFFSETOF(ArrayBuffer, m_contents) + OBJECT_OFFSETOF(ArrayBufferContents, m_shared); }
+    // Only local cells refer to it. Otherwise its wrapper and its incoming references are shared. See docs/LocalCollection.md.
+    bool isLocal() const { return m_isLocal; }
+    void setIsLocal(bool isLocal) { m_isLocal = isLocal; }
+
     static constexpr ptrdiff_t offsetOfWrapper() { return OBJECT_OFFSETOF(ArrayBuffer, m_wrapper); }
 
     JS_EXPORT_PRIVATE ~ArrayBuffer();
@@ -378,6 +382,7 @@ private:
     Checked<unsigned> m_pinCount { 0 };
     bool m_isWasmMemory { false };
     bool m_dataIsInHeap { false };
+    bool m_isLocal { false };
 } DERIVED_CLASS_SWIFT_SHARED_REFERENCE(.ref, .deref);
 
 void* ArrayBuffer::data() LIFETIME_BOUND

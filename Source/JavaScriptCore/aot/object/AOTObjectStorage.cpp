@@ -29,6 +29,7 @@
 #include "HeapAnalyzer.h"
 #include "HeapCellInlines.h"
 #include "JSCInlines.h"
+#include "Publication.h"
 #include "StackVisitor.h"
 #include "VMGroup.h"
 #include <bit>
@@ -158,6 +159,7 @@ bool Object::store(VM& vm, const FieldData& field, JSValue value)
     if (!slot)
         return false;
     SlotRepresentation representation = field.slot.representation();
+    Publication::willStore(vm, this, value);
     publicationFence();
     if (!tryWriteSlot(instance(), representation, slot, value))
         return false;
@@ -198,6 +200,7 @@ bool Object::tryReplaceAtomically(VM& vm, const FieldData& field, JSValue expect
         return isReplaced;
     }
 
+    Publication::willStore(vm, this, value);
     auto exchange = [&]<typename Word>(Word) {
         return WTF::atomicCompareExchangeStrong(static_cast<Word*>(slot), static_cast<Word>(oldBits), static_cast<Word>(newBits)) == oldBits;
     };

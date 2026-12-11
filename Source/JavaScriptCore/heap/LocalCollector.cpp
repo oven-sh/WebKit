@@ -7,16 +7,20 @@
 #include "LocalCollector.h"
 
 #include "AOTHeapHooks.h"
+#include "AOTSharingCheck.h"
 #include "AbstractSlotVisitorInlines.h"
 #include "BlockDirectoryInlines.h"
 #include "CollectingScope.h"
 #include "Collector.h"
 #include "ConservativeRoots.h"
 #include "ErrorInstance.h"
+#include "GCIncomingRefCountedInlines.h"
+#include "GCIncomingRefCountedSetInlines.h"
 #include "InlineCellVisits.h"
 #include "JSArrayBuffer.h"
 #include "JSArrayBufferViewInlines.h"
 #include "JSCInlines.h"
+#include "JSLexicalEnvironment.h"
 #include "JSThread.h"
 #include "JSWeakMapInlines.h"
 #include "JSWeakObjectRef.h"
@@ -24,6 +28,7 @@
 #include "MachineStackMarker.h"
 #include "MarkedSpaceInlines.h"
 #include "MarkingConstraint.h"
+#include "Publication.h"
 #include "RetainedStrings.h"
 #include "SubspaceInlines.h"
 #include "SweepingScope.h"
@@ -69,6 +74,13 @@ bool LocalCollector::isShared(const HeapCell* cell)
     return bits && bits->get(block.atomNumber(cell));
 }
 
+// Something can be published at the end of a collection, before its weak references are pruned.
+bool LocalCollector::isKnownToBeDead(const HeapCell* cell) const
+{
+    MarkedSpace& space = m_heap.objectSpace();
+    return m_heap.m_collectionScope && !space.isMarking() && !Heap::isMarked(space.markingVersion(), cell);
+}
+
 size_t LocalCollector::indexInFilter(const JSCell* cell)
 {
     return std::bit_cast<uintptr_t>(cell) * 0x9e3779b97f4a7c15 >> 48;
@@ -79,7 +91,7 @@ static void withWeakTable(JSCell* cell, NOESCAPE const auto& functor)
     if (cell->type() == JSWeakMapType)
         functor(*uncheckedDowncast<JSWeakMap>(cell));
     else if (cell->type() == JSWeakSetType)
-        functor(*uncheckedDowncast<JSWeakSet>(cell));
+        functor(*static_cast<JSWeakSet::Base*>(cell));
 }
 
 class LocalCollector::Publisher final : public AbstractSlotVisitor {
@@ -94,18 +106,27 @@ public:
 
     void appendUnbarriered(JSCell* cell) final
     {
-        if (cell && share(cell))
+        if (cell && (share(cell) || tryShareRestOfScope(cell)))
             m_pending.append(cell);
     }
 
-    void visitAgain(const JSCell* cell)
+    ScanResult visitAgain(const JSCell* cell, bool mayRace)
     {
-        m_current = cell;
+        SetForScope races { m_mayRace, mayRace };
+        SetForScope skips { m_skipsRootsOfThreads, true };
+        m_didRace = false;
+        visitChildren(const_cast<JSCell*>(cell));
+        if (!mayRace)
+            visitFramesIfError(const_cast<JSCell*>(cell));
+        return { !m_pending.isEmpty(), m_didRace };
+    }
+
+    void visitChildren(JSCell* cell)
+    {
         if (cell->type() == StructureType)
-            visitStructure(uncheckedDowncast<Structure>(const_cast<JSCell*>(cell)));
+            visitStructure(uncheckedDowncast<Structure>(cell));
         else
-            cell->methodTable()->visitChildren(const_cast<JSCell*>(cell), *this);
-        m_current = nullptr;
+            cell->methodTable()->visitChildren(cell, *this);
     }
 
     // Its visitChildren() takes its lock, drops its table and follows a transition, which can have a local prototype.
@@ -119,6 +140,22 @@ public:
         visitor.append(structure->m_previousOrRareData);
         visitor.append(structure->m_propertyTableUnsafe);
         structure->visitChildrenOfVariant(visitor);
+        // A global eden collection keeps that transition alive by visiting this.
+        if (m_isFirstVisit && structure->m_transitionTable.trySingleTransition())
+            m_owner.m_heap.writeBarrierWithoutPublication(structure);
+    }
+
+    void visitBuffer(ArrayBuffer& buffer)
+    {
+        if (!buffer.isLocal())
+            return;
+        buffer.setIsLocal(false);
+        reportExtraMemoryVisited(buffer.gcSizeEstimateInBytes());
+        appendUnbarriered(buffer.m_wrapper.get());
+        for (size_t i = 0; i < buffer.numberOfIncomingReferences(); ++i)
+            appendUnbarriered(buffer.incomingReferenceAt(i));
+        if (buffer.dataIsInHeap() && !buffer.isDetached())
+            markAuxiliary(buffer.data());
     }
 
     // Those through which another thread can get a cell.
@@ -134,54 +171,69 @@ public:
         if (cell->type() == ObjectType && cell->classInfo() == JSWeakObjectRef::info())
             appendUnbarriered(uncheckedDowncast<JSWeakObjectRef>(cell)->m_value.get());
         else if (auto* view = dynamicDowncast<JSArrayBufferView>(cell); view && view->hasArrayBuffer())
-            appendUnbarriered(view->possiblySharedBuffer()->m_wrapper.get());
-        else if (auto* error = dynamicDowncast<ErrorInstance>(cell); error && error->stackTrace()) {
-            for (StackFrame& frame : *error->stackTrace())
-                frame.visitAggregate(static_cast<AbstractSlotVisitor&>(*this));
+            visitBuffer(*view->possiblySharedBuffer());
+        else if (auto* wrapper = dynamicDowncast<JSArrayBuffer>(cell))
+            visitBuffer(*wrapper->impl());
+        else
+            visitFramesIfError(cell);
+    }
+
+    void visitFramesIfError(JSCell* cell)
+    {
+        auto* error = dynamicDowncast<ErrorInstance>(cell);
+        if (!error)
+            return;
+        for (Vector<StackFrame>* frames : error->framesThatCanHaveCells()) {
+            for (size_t i = 0; frames && i < frames->size(); ++i)
+                frames->at(i).visitAggregate(static_cast<AbstractSlotVisitor&>(*this));
         }
     }
 
-    // False if there is more.
-    bool drain(size_t limit = std::numeric_limits<size_t>::max())
+    void drain()
     {
         SetForScope isFirstVisit { m_isFirstVisit, true };
         Appender appender(*this);
         bool hasWeakEntries = !m_owner.m_weakEntries.isEmpty();
-        for (; limit && !m_pending.isEmpty(); --limit) {
+        // The appender knows nothing of private variables.
+        bool visitsInline = Options::runsCompiledImage();
+        while (!m_pending.isEmpty()) {
             JSCell* cell = m_pending.takeLast();
-            // So that stores into it take the slow path of the barrier. While the marker runs, they all do.
-            if (appender.marks())
-                cell->setCellState(CellState::PossiblyBlack);
+            setStateOfSharedCell(cell);
             if (hasWeakEntries)
                 mayHaveSharedWeakKey |= m_owner.m_filterOfWeakKeys.get(indexInFilter(cell));
             Structure* structure = cell->structureID().decontaminate().decode();
             hasSharedPrototype |= structure->mayBePrototype();
-            if (tryVisitInline<CellVisitPlacement::InLoop>(appender, cell, structure, structure->cellVisitKind())) [[likely]]
+            if (visitsInline && tryVisitInline<CellVisitPlacement::InLoop>(appender, cell, structure, structure->cellVisitKind())) [[likely]]
                 continue;
-            visitAgain(cell);
+            if (cell->type() == JSFunctionType && tryAppendVariablesOf(uncheckedDowncast<JSFunction>(cell)))
+                m_scopeOfScannedClosure = uncheckedDowncast<JSFunction>(cell)->scope();
+            visitChildren(cell);
+            m_scopeOfScannedClosure = nullptr;
             visitWeakEdges(cell);
+            hasWeakEntries = !m_owner.m_weakEntries.isEmpty();
         }
-        return m_pending.isEmpty();
     }
 
     void appendAll(std::span<JSCell* const> cells)
     {
         Appender appender(*this);
-        for (JSCell* cell : cells)
-            appender.appendUnbarriered(cell);
+        for (JSCell* cell : cells) {
+            if (m_owner.m_privateVariables.isEmpty())
+                appender.appendUnbarriered(cell);
+            else
+                appendUnbarriered(cell);
+        }
     }
-
-    Vector<JSCell*> takePending() { return std::exchange(m_pending, { }); }
 
     void appendHiddenUnbarriered(JSCell* cell) final { appendUnbarriered(cell); }
     void markAuxiliary(const void* base) final { share(static_cast<HeapCell*>(const_cast<void*>(base))); }
-    bool isPublishing() const final { return true; }
     bool isFirstVisit() const final { return m_isFirstVisit; }
     bool isMarked(const void* cell) const final { return isShared(static_cast<const HeapCell*>(cell)); }
     bool isMarked(MarkedBlock&, HeapCell* cell) const final { return isShared(cell); }
     bool isMarked(PreciseAllocation&, HeapCell* cell) const final { return isShared(cell); }
-    bool mutatorsAreStopped() const final { return false; }
-    void didRace(const VisitRaceKey& race) final { m_pending.append(race.cell()); }
+    // Only this thread can change what it is publishing, and it may have the lock.
+    bool mutatorsAreStopped() const final { return !m_mayRace; }
+    void didRace(const VisitRaceKey&) final { m_didRace = true; }
     void reportExtraMemoryVisited(size_t size) final { m_owner.m_bytesGivenUp += m_isFirstVisit ? size : 0; }
 #if ENABLE(RESOURCE_USAGE)
     void reportExternalMemoryVisited(size_t) final { }
@@ -193,9 +245,92 @@ public:
 
     bool mayHaveSharedWeakKey { false };
     bool hasSharedPrototype { false };
-    bool isVerifying { false };
+    HashMap<FunctionExecutable*, HashSet<String>> wordsOfFunctions;
 
 private:
+    // Within sharedThreshold, so that stores into it take the slow path of the barrier.
+    void setStateOfSharedCell(JSCell* cell)
+    {
+        if (!m_owner.m_heap.objectSpace().isMarking())
+            cell->setCellState(CellState::PossiblyBlack);
+        else if (CellState state = cell->cellState(); !isWithinThreshold(state, sharedThreshold))
+            cell->atomicCompareExchangeCellStateStrong(state, CellState::PossiblyGrey);
+    }
+
+    // Whatever else than a closure leads to a scope may use all of it.
+    ALWAYS_INLINE bool tryShareRestOfScope(JSCell* cell)
+    {
+        return !m_owner.m_privateVariables.isEmpty() && cell != m_scopeOfScannedClosure && cell->type() == LexicalEnvironmentType && m_owner.m_privateVariables.remove(cell);
+    }
+
+    // FIXME: This stands in for the free variables, which the parser does not keep. It is empty if the function may use any.
+    const HashSet<String>& wordsOf(FunctionExecutable* executable)
+    {
+        return wordsOfFunctions.ensure(executable, [&] {
+            HashSet<String> words;
+            StringView text = executable->source().view();
+            if (executable->parseMode() == SourceParseMode::ClassFieldInitializerMode || executable->isClassConstructorFunction() || text.contains("\\u"_s))
+                return words;
+            words = { "this"_s, "arguments"_s };
+            for (unsigned begin = 0, end = 0; begin < text.length(); begin = ++end) {
+                while (end < text.length() && isPartOfWord(text[end]))
+                    ++end;
+                if (end > begin)
+                    words.add(text.substring(begin, end - begin).toString());
+            }
+            if (words.contains("eval"_s))
+                words.clear();
+            return words;
+        }).iterator->value;
+    }
+
+    static bool isPartOfWord(char16_t character) { return isASCIIAlphanumeric(character) || character == '_' || character == '$'; }
+
+    // A variable that no published closure names can be used by this thread alone, so it stays private in a scope that is shared.
+    bool tryAppendVariablesOf(JSFunction* function)
+    {
+        if (Options::runsCompiledImage() || function->isHostOrBuiltinFunction() || function->scope()->type() != LexicalEnvironmentType)
+            return false;
+        auto& words = wordsOf(function->jsExecutable());
+        if (words.isEmpty())
+            return false;
+        Vector<JSValue, 16> values;
+        JSScope* scope = function->scope();
+        for (; scope->type() == LexicalEnvironmentType; scope = scope->next()) {
+            auto* environment = uncheckedDowncast<JSLexicalEnvironment>(scope);
+            SymbolTable* table = environment->symbolTable();
+            if (share(scope)) {
+                setStateOfSharedCell(scope);
+                // It is marked, and its private variables are not.
+                m_owner.m_heap.writeBarrierWithoutPublication(scope);
+                values.appendList({ JSValue(table), JSValue(scope->structure()) });
+                BitVector& all = m_owner.m_privateVariables.add(scope, BitVector()).iterator->value;
+                for (unsigned index = table->scopeSize(); index--;)
+                    all.set(index);
+            }
+            auto found = m_owner.m_privateVariables.find(scope);
+            if (found == m_owner.m_privateVariables.end())
+                continue;
+            ConcurrentJSLocker locker(table->m_lock);
+            // Direct eval adds its variables as properties.
+            if (table->usesSloppyEval())
+                values.append(scope);
+            for (auto entry = table->begin(locker), end = table->end(locker); entry != end; ++entry) {
+                if (!entry->value.varOffset().isScope() || !found->value.get(entry->value.scopeOffset().offset()))
+                    continue;
+                String name = entry->key.get();
+                if (!entry->key->isSymbol() && name.containsOnly<isPartOfWord>() && !words.contains(name))
+                    continue;
+                found->value.clear(entry->value.scopeOffset().offset());
+                values.append(environment->variableAt(entry->value.scopeOffset()).get());
+            }
+        }
+        values.append(scope);
+        for (JSValue value : values)
+            AbstractSlotVisitor::appendUnbarriered(value);
+        return true;
+    }
+
     // For the inline visits. Only its own VM has a local cell, and so only that writes the bits of its block.
     class Appender {
     public:
@@ -239,13 +374,12 @@ private:
         ALWAYS_INLINE void appendValuesHidden(const WriteBarrierBase<Unknown>* barriers, size_t count) { appendValues(barriers, count); }
         ALWAYS_INLINE void markAuxiliary(const void* base) { share(static_cast<HeapCell*>(const_cast<void*>(base))); }
         void reportExtraMemoryVisited(size_t size) { m_publisher.reportExtraMemoryVisited(size); }
-        void didRace(JSCell* cell, const char*) { m_publisher.m_pending.append(cell); }
+        NO_RETURN_DUE_TO_CRASH void didRace(JSCell*, const char*) { RELEASE_ASSERT_NOT_REACHED(); }
         void setCurrentCell(const JSCell*) { }
         CollectionScope collectionScope() const { return CollectionScope::Eden; }
         HeapVersion markingVersion() const { return m_markingVersion; }
-        bool mutatorsAreStopped() const { return false; }
+        bool mutatorsAreStopped() const { return true; }
         bool isAnalyzingHeap() const { return false; }
-        bool marks() const { return m_marks; }
 
     private:
         ALWAYS_INLINE bool share(HeapCell* cell)
@@ -290,10 +424,10 @@ private:
 
     NEVER_INLINE bool share(HeapCell* cell)
     {
-        if (isShared(cell))
+        if (isShared(cell) || m_owner.isKnownToBeDead(cell))
             return false;
-        if (isVerifying && !m_isFirstVisit) [[unlikely]]
-            dataLogLn("Local collection: a shared ", m_current->className(), " has a local ", isJSCellKind(cell->cellKind()) ? static_cast<JSCell*>(cell)->className() : "storage"_s);
+        if (Options::verifyPublication()) [[unlikely]]
+            Publication::verifyUse(cell);
         // A cell that the global marker finds marked is not visited. It marks all that survive.
         MarkedSpace& space = m_owner.m_heap.objectSpace();
         bool isNewlyMarked = !space.isMarking() && !Heap::testAndSetMarked(space.markingVersion(), cell);
@@ -309,7 +443,9 @@ private:
 
     LocalCollector& m_owner;
     Vector<JSCell*> m_pending;
-    const JSCell* m_current { nullptr };
+    const JSCell* m_scopeOfScannedClosure { nullptr };
+    bool m_mayRace { false };
+    bool m_didRace { false };
     bool m_isFirstVisit { false };
 };
 
@@ -339,6 +475,9 @@ void LocalCollector::pin(JSCell* cell)
     else if (m_heap.localCollector() && !isShared(cell)) {
         m_pinned.append(cell);
         m_bytesGivenUp += cell->cellSize();
+        // Another thread can find it as soon as it is in the table.
+        if (m_heap.vm().group() && m_heap.vm().group()->hasThreads())
+            finishPublishing();
     }
 }
 
@@ -350,14 +489,20 @@ void willAddWeakEntry(VM& vm, JSCell* table, JSCell* key, JSValue value)
 
 void LocalCollector::willAddWeakEntry(JSCell* table, JSCell* key, JSValue value)
 {
-    if (isShared(table))
-        noteWeakEntry(table, key, value);
+    if (!isShared(table))
+        return;
+    noteWeakEntry(table, key, value);
+    if (!m_storedCells.isEmpty())
+        finishPublishing();
 }
 
 void LocalCollector::noteWeakEntry(JSCell* table, JSCell* key, JSValue value)
 {
+    if (isKnownToBeDead(key))
+        return;
     JSCell* cell = value && value.isCell() ? value.asCell() : nullptr;
-    if (isShared(key) || key->heap() != &m_heap) {
+    // The embedder lists the keys of its own kinds of set.
+    if (isShared(key) || (table->type() == JSWeakSetType && table->classInfo() != JSWeakSet::info())) {
         m_storedCells.appendList({ key, cell });
         return;
     }
@@ -367,6 +512,9 @@ void LocalCollector::noteWeakEntry(JSCell* table, JSCell* key, JSValue value)
 
 void LocalCollector::finishPublishing()
 {
+    if (m_isPublishing)
+        return;
+    SetForScope isPublishing { m_isPublishing, true };
     Publisher& publisher = *m_publisher;
     do {
         publisher.appendAll(m_storedCells.span());
@@ -391,94 +539,78 @@ void LocalCollector::finishPublishing()
         }, std::exchange(publisher.hasSharedPrototype, false) ? 0 : m_numberOfExaminedPins);
         m_numberOfExaminedPins = m_pinned.size();
     } while (!m_storedCells.isEmpty());
+    publicationFence();
 }
 
-// Returns whether the owner need not be remembered.
-bool LocalCollector::didStore(const JSCell* owner, JSCell* value)
+auto LocalCollector::publishChildren(const JSCell* owner, bool mayRace) -> ScanResult
 {
-    if (owner == m_realmWithUnknownStores && !value)
-        return !m_heap.objectSpace().isMarking();
-    // It is in a frame.
-    if (owner->cellState() > CellState::PossiblyGrey)
-        return true;
-    if (!isShared(owner)) {
-        if (owner->heap() == &m_heap)
-            return false;
-        m_storedCells.append(const_cast<JSCell*>(owner));
-    }
-    if (!value && owner->type() == GlobalObjectType && !m_realmWithUnknownStores)
-        m_realmWithUnknownStores = owner;
-    else if (!value || owner->type() == JSWeakMapType || owner->type() == JSWeakSetType)
-        m_ownersOfUnknownStores.add(owner);
-    else if (!isShared(value))
-        m_storedCells.append(value);
-    return !m_heap.objectSpace().isMarking();
-}
-
-void LocalCollector::publishWhatWasStored()
-{
-    if (!m_heap.vm().group()->hasThreads())
-        return;
-    for (const JSCell* owner : std::exchange(m_ownersOfUnknownStores, { }))
-        m_publisher->visitAgain(owner);
+    m_isPublishing = true;
+    ScanResult result = m_publisher->visitAgain(owner, mayRace);
+    m_isPublishing = false;
     finishPublishing();
+    return result;
 }
 
-// Stores into these have no barrier.
-void LocalCollector::publishRootsOfRealm()
+// Those whose scan has raced with a change.
+void LocalCollector::scanOwners()
 {
-    if (m_realmWithUnknownStores)
-        m_ownersOfUnknownStores.add(std::exchange(m_realmWithUnknownStores, nullptr));
-    AOT::HeapHooks::visitRootsOfHomes(m_heap.vm(), *m_publisher, [&] {
-        publishWhatWasStored();
-    });
+    ownersToScan.removeAllMatching([&](auto& entry) { return !publishChildren(entry.first, true).didRace; });
+}
+
+bool LocalCollector::isPrivateVariable(const JSCell* scope, const void* slot) const
+{
+    if (!hasPrivateVariables(scope))
+        return false;
+    auto* variables = uncheckedDowncast<JSLexicalEnvironment>(const_cast<JSCell*>(scope))->variables();
+    return m_privateVariables.find(scope)->value.get(static_cast<const WriteBarrierBase<Unknown>*>(slot) - variables);
 }
 
 void LocalCollector::willStartThread(JSThread* thread)
 {
     VM& vm = m_heap.vm();
     AbstractSlotVisitor& publisher = *m_publisher;
-    if (!isShared(thread->realm())) {
+    if (!vm.isThreadVM() && !std::exchange(m_hasPublishedRoots, true)) {
+        SetForScope isPublishing { m_isPublishing, true };
         vm.smallStrings.visitStrongReferences(publisher);
         vm.visitAggregate(publisher);
+        if (vm.hasCompiledCode())
+            AOT::HeapHooks::visitRootsOfHomes(vm, publisher);
     }
-    publisher.appendUnbarriered(thread);
-    publishRootsOfRealm();
+    publish(thread);
 }
 
-// With the stack empty, nearly all that survives belongs to the result. A large one is shared block by block instead of cell by cell.
-void LocalCollector::didFinishThread(JSValue result)
+void LocalCollector::addTicket(DeferredWorkTimer::Ticket& ticket)
 {
-    constexpr size_t mostCellsToPublishOneByOne = 4096;
-    if (result && result.isCell())
-        m_publisher->appendUnbarriered(result.asCell());
-    if (!canCollect() || m_publisher->drain(mostCellsToPublishOneByOne))
-        return publishRootsOfRealm();
-    for (JSCell* cell : m_publisher->takePending())
-        m_visitor->mutatorMarkStack().append(cell);
-    collect(CollectionScope::Eden);
-    shareAllMarkedCells();
+    if (m_heap.vm().isThreadVM())
+        m_tickets.append(ticket);
 }
 
+// Marking has just ended, so all of them are black or grey.
 void LocalCollector::shareAllMarkedCells()
 {
     m_heap.objectSpace().forEachBlock([&](MarkedBlock::Handle* handle) {
         if (!handle->block().areMarksStale() && !handle->block().marks().isEmpty())
             ensureSharedBits(*handle) = handle->block().marks();
-        else
-            fastFree(handle->sharedBits.exchange(nullptr));
     });
     for (PreciseAllocation* allocation : m_heap.objectSpace().preciseAllocations())
         allocation->m_isShared = allocation->isMarked();
-    m_bytesGivenUp += m_oldLocalBytes;
-    forgetLocalCells();
 }
 
 void LocalCollector::forgetLocalCells()
 {
     m_storedCells.clear();
-    m_ownersOfUnknownStores.clear();
-    m_realmWithUnknownStores = nullptr;
+    ownersToScan.clear();
+    m_privateVariables.clear();
+    m_tickets.clear();
+    m_numberOfOldTickets = 0;
+    // So compiled code finds nothing to publish.
+    m_heap.objectSpace().forEachBlock([](MarkedBlock::Handle* handle) {
+        fastFree(handle->sharedBits.exchange(nullptr));
+    });
+    for (PreciseAllocation* allocation : m_heap.objectSpace().preciseAllocations())
+        allocation->m_isShared = false;
+    for (ArrayBuffer* buffer : m_heap.m_arrayBuffers.objects())
+        buffer->setIsLocal(false);
     m_oldLocalBytes = 0;
     m_limitOfOldLocalBytes = m_nurserySize / 2;
     m_weakEntries.clear();
@@ -488,7 +620,13 @@ void LocalCollector::forgetLocalCells()
 
 bool LocalCollector::canCollect() const
 {
-    return m_heap.vm().isThreadVM() && !m_isLeftToGlobalCollector && !m_heap.objectSpace().isMarking() && m_heap.vm().hasCompiledCode();
+    VM& vm = m_heap.vm();
+    if (!Options::useUnsoundLocalCollection() || !vm.isThreadVM() || !vm.hasCompiledCode())
+        return false;
+    // These have weak references that only a global collection prunes.
+    if (m_isLeftToGlobalCollector || m_heap.m_webAssemblyInstanceSpace || AOT::SharingCheck::ifRunning())
+        return false;
+    return ownersToScan.isEmpty() && !m_heap.objectSpace().isMarking();
 }
 
 size_t LocalCollector::bytesInNursery() const
@@ -507,13 +645,13 @@ bool LocalCollector::hasWork() const
 {
     if (!m_heap.vm().group()->hasThreads())
         return false;
-    return !m_storedCells.isEmpty() || !m_ownersOfUnknownStores.isEmpty() || m_numberOfExaminedPins < m_pinned.size() || (bytesInNursery() > m_nurserySize && canCollect());
+    return !ownersToScan.isEmpty() || (bytesInNursery() > m_nurserySize && canCollect());
 }
 
 void LocalCollector::doWork()
 {
     if (bytesInNursery() <= m_nurserySize || !canCollect())
-        return publishWhatWasStored();
+        return scanOwners();
     collect(m_oldLocalBytes > m_limitOfOldLocalBytes && m_oldLocalBytes < maxOldLocalBytes ? CollectionScope::Full : CollectionScope::Eden);
 }
 
@@ -581,11 +719,23 @@ NEVER_INLINE void LocalCollector::markRoots(CurrentThreadState& state)
         for (JSCell* cell : *cells)
             visitor.appendUnbarriered(cell);
     }
+    m_tickets.removeAllMatching([&](auto& weakTicket) {
+        RefPtr ticket = weakTicket.get();
+        if (!ticket || ticket->isCancelled())
+            return true;
+        constexpr bool mayBeCancelled = true;
+        for (JSCell* cell : ticket->dependencies(mayBeCancelled))
+            visitor.appendUnbarriered(cell);
+        return false;
+    }, isFull ? 0 : m_numberOfOldTickets);
+    m_numberOfOldTickets = m_tickets.size();
     MarkStackArray& remembered = *m_heap.m_mutatorMarkStack;
     while (!remembered.isEmpty()) {
         remembered.refill();
         const JSCell* cell = remembered.removeLast();
-        if (!isFull && !isShared(cell))
+        if (isShared(cell))
+            m_rememberedSharedCells.append(cell);
+        else if (!isFull)
             visitor.mutatorMarkStack().append(cell);
     }
 
@@ -636,8 +786,7 @@ void LocalCollector::markUntilFixpoint()
                     visitor.appendUnbarriered(value);
             }
         }
-        for (auto& buffer : m_heap.m_arrayBuffersWithDataInHeap)
-            visitor.markAuxiliary(buffer->data());
+        m_heap.markDataOfLocalArrayBuffers(visitor);
     } while (!visitor.isEmpty() || visitor.visitCount() != visitCount);
 }
 
@@ -678,6 +827,25 @@ void LocalCollector::removeDeadWeakEntries()
     }
 }
 
+// Returns the size of the local ones that have survived. A local view of a shared buffer stays pending.
+size_t LocalCollector::sweepArrayBuffers()
+{
+    m_heap.m_pendingReferencesToArrayBuffers.removeAllMatching([&](auto reference) {
+        auto [cell, buffer] = reference;
+        if (!m_heap.isMarked(cell))
+            return true;
+        if (buffer->isLocal())
+            m_heap.m_arrayBuffers.addReference(cell, buffer);
+        return buffer->isLocal();
+    });
+    size_t first = m_heap.m_collectionScope == CollectionScope::Full ? 0 : m_heap.m_arrayBuffers.numberOfOldObjects();
+    m_heap.sweepArrayBuffers();
+    size_t bytes = 0;
+    for (ArrayBuffer* buffer : m_heap.m_arrayBuffers.objects().subspan(first))
+        bytes += buffer->isLocal() ? buffer->gcSizeEstimateInBytes() : 0;
+    return bytes;
+}
+
 void LocalCollector::collect(CollectionScope scope)
 {
     MonotonicTime start = MonotonicTime::now();
@@ -689,7 +857,7 @@ void LocalCollector::collect(CollectionScope scope)
     CollectingScope collectingScope(m_heap);
     SetForScope isCollecting { s_isCollecting, true };
     SetForScope isCollectingLocally { m_heap.m_isCollectingLocally, true };
-    publishRootsOfRealm();
+    finishPublishing();
 
     m_heap.m_collectionScope = scope;
     m_heap.m_hasAllocatedSinceLastCollection = true;
@@ -717,12 +885,12 @@ void LocalCollector::collect(CollectionScope scope)
     removeDeadWeakEntries();
     auto reconcile = [&](auto* cell) { cell->reconcileWeakReferencesAtGCEnd(vm, scope); };
     forEachMarkedLocalCell<JSWeakMap>(m_heap.m_weakMapSpace.get(), reconcile);
-    forEachMarkedLocalCell<JSWeakSet>(m_heap.m_weakSetSpace.get(), reconcile);
+    forEachMarkedLocalCell<JSWeakSet::Base>(m_heap.m_weakSetSpace.get(), reconcile);
     forEachMarkedLocalCell<JSWeakObjectRef>(m_heap.m_weakObjectRefSpace.get(), reconcile);
     forEachMarkedLocalCell<ErrorInstance>(m_heap.m_errorInstanceSpace.get(), reconcile);
     forEachMarkedLocalCell<StructureRareData>(&m_heap.structureRareDataSpace, reconcile);
     m_heap.reapWeakHandles();
-    m_heap.sweepArrayBuffers();
+    size_t bytesOfBuffers = sweepArrayBuffers();
     AOT::HeapHooks::finalize(vm, scope);
     m_heap.clearStringCachesInGroup();
     vm.reconcileWeakReferencesAtGCEnd();
@@ -742,7 +910,7 @@ void LocalCollector::collect(CollectionScope scope)
 
     size_t marked = m_heap.m_bytesMarkedThisCycle.exchange<MemoryOrder::Relaxed>(0);
     m_heap.m_oldGenerationCellBytes += marked;
-    size_t survived = marked + (m_heap.m_extraMemorySize - extraMemoryBefore);
+    size_t survived = marked + bytesOfBuffers + (m_heap.m_extraMemorySize - extraMemoryBefore);
     m_oldLocalBytes += survived;
     if (isFull)
         m_limitOfOldLocalBytes = m_oldLocalBytes + std::max(m_oldLocalBytes, m_nurserySize / 2);
@@ -756,41 +924,15 @@ void LocalCollector::collect(CollectionScope scope)
     dataLogLnIf(Options::logLocalCollection(), "[Local ", scope, " of thread ", vm.groupMember()->index(), ": ", (MonotonicTime::now() - start).milliseconds(), " ms, survived ", survived / KB, " kb, old ", m_oldLocalBytes / KB, " kb, given up ", m_bytesGivenUp / KB, " kb, pinned ", m_pinned.size(), "]");
 }
 
-// Prints the stores that have not been published.
-void LocalCollector::verify()
-{
-    SetForScope isVerifying { m_publisher->isVerifying, true };
-    auto check = [&](HeapCell* cell) {
-        if (!isJSCellKind(cell->cellKind()))
-            return;
-        m_publisher->visitAgain(static_cast<JSCell*>(cell));
-        m_publisher->drain();
-    };
-    m_heap.objectSpace().forEachBlock([&](MarkedBlock::Handle* handle) {
-        if (SharedBits* bits = handle->sharedBits.load())
-            bits->forEachSetBit([&](size_t atom) { check(std::bit_cast<HeapCell*>(&handle->block().atoms()[atom])); });
-    });
-    for (PreciseAllocation* allocation : m_heap.objectSpace().preciseAllocations()) {
-        if (allocation->m_isShared)
-            check(allocation->cell());
-    }
-}
-
 void LocalCollector::willBeginGlobalCollection()
 {
     size_t givenUp = 0;
     m_heap.forEachHeapOfGroup([&](Heap& heap) {
-        LocalCollector& each = *heap.m_threadLocalCollector;
-        if (each.m_realmWithUnknownStores)
-            each.m_ownersOfUnknownStores.add(std::exchange(each.m_realmWithUnknownStores, nullptr));
-        each.publishWhatWasStored();
-        givenUp += heap.vm().isThreadVM() ? each.m_bytesGivenUp : 0;
+        heap.m_threadLocalCollector->scanOwners();
+        for (const JSCell* cell : std::exchange(heap.m_threadLocalCollector->m_rememberedSharedCells, { }))
+            heap.m_mutatorMarkStack->append(cell);
+        givenUp += heap.vm().isThreadVM() ? heap.m_threadLocalCollector->m_bytesGivenUp : 0;
     });
-    if (Options::verifyLocalCollection()) {
-        m_heap.forEachHeapOfGroup([](Heap& heap) {
-            heap.m_threadLocalCollector->verify();
-        });
-    }
     // It is all marked, so an eden collection would free none of it.
     if (!m_heap.collector().m_publishedCellsSurvive)
         m_heap.m_shouldDoFullCollection |= givenUp > m_heap.vm().group()->bytesAllowedPerCycle() / 2;
@@ -807,9 +949,11 @@ void LocalCollector::didFinishGlobalMarking()
 
     auto isDead = [&](const JSCell* cell) { return cell && !m_heap.isMarked(cell); };
     m_storedCells.removeAllMatching(isDead);
-    m_ownersOfUnknownStores.removeIf(isDead);
-    if (isDead(m_realmWithUnknownStores))
-        m_realmWithUnknownStores = nullptr;
+    ownersToScan.removeAllMatching([&](auto& entry) { return isDead(entry.first); });
+    m_privateVariables.removeIf([&](auto& entry) { return isDead(entry.key); });
+    m_publisher->wordsOfFunctions.clear();
+    m_tickets.removeAllMatching([](auto& ticket) { return !ticket.get(); });
+    m_numberOfOldTickets = m_tickets.size();
     if (m_pinned.removeAllMatching(isDead))
         m_numberOfExaminedPins = 0;
     m_weakEntries.removeIf([&](auto& pair) {
@@ -877,7 +1021,7 @@ void LocalCollector::suspendOrResume()
         collector.m_publishedCellsSurvive = givenUp > group.bytesAllowedPerCycle() / 2 && inVain < givenUp / 8;
     }
     bool didJustResume = std::exchange(collector.m_didJustResumeLocalCollection, false);
-    if (inVain <= std::max(allocated / 4, m_nurserySize))
+    if (inVain <= std::max(allocated / 4, m_nurserySize) || !Options::useSuspensionOfLocalCollection() || !Options::useUnsoundLocalCollection())
         return;
     collector.m_collectionsLeftOfSuspension = didJustResume ? 64 : 16;
     m_heap.forEachHeapOfGroup([](Heap& heap) {

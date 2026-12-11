@@ -525,6 +525,7 @@ static Structure* structureOfFirstGenerator(VM& vm, const Instance& instance, JS
     const CoroutineWords& words = instance.coroutines;
     auto structureOfPrototype = std::bit_cast<StructureID>(isAsync ? words.emptyAsyncGeneratorPrototypeStructureID : words.emptyGeneratorPrototypeStructureID);
     JSObject* prototype = constructEmptyObject(vm, structureOfPrototype.decode());
+    Publication::willStoreCell(vm, rareData, prototype);
     return rareData->createInternalFunctionAllocationStructureFromBase(vm, instance.globalObject, prototype, base);
 }
 

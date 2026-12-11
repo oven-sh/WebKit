@@ -32,6 +32,7 @@
 #include "JSSetInlines.h"
 #include "JSWeakMapInlines.h"
 #include "JSWeakSet.h"
+#include "Publication.h"
 #include "ResourceExhaustion.h"
 #include "TopExceptionScope.h"
 #include "WeakMapImplInlines.h"
@@ -472,6 +473,8 @@ uint32_t CompactTable::copyAliveEntriesTo(CompactTable& copy) const
 void CompactTable::append(VM& vm, JSValue key, unsigned hash, JSValue value)
 {
     RELEASE_ASSERT(m_used < m_capacity);
+    Publication::willStore(vm, this, key);
+    Publication::willStore(vm, this, value);
     uint32_t entry = m_used;
     setKey(entry, key);
     setValue(entry, value);
@@ -479,7 +482,7 @@ void CompactTable::append(VM& vm, JSValue key, unsigned hash, JSValue value)
     WTF::storeStoreFence();
     m_used = entry + 1;
     ++m_alive;
-    vm.writeBarrier(this);
+    vm.heap.writeBarrierWithoutPublication(this);
 }
 
 template<typename KeyWord, typename Word>
@@ -521,7 +524,7 @@ bool CompactTable::tryCompactInPlace(VM& vm, JSObject* owner)
         fillIndex(m_used);
     }
     deletedPrefixOf(owner) = 0;
-    vm.writeBarrier(this);
+    vm.heap.writeBarrierWithoutPublication(this);
     return true;
 }
 
@@ -598,7 +601,8 @@ void CompactTable::becomeObsolete(VM& vm, Status status, JSCell* next)
     RELEASE_ASSERT(isLive() && status != Status::Live);
     ++vm.aotState().movesOfEntriesInCollections;
     {
-        Locker locker { cellLock() };
+        Publication::willStore(vm, this, next);
+    Locker locker { cellLock() };
         uint32_t count = 0;
         if (status == Status::Replaced && deleted()) {
             for (uint32_t entry = 0; entry < m_used; ++entry) {
@@ -800,6 +804,8 @@ ALWAYS_INLINE bool CompactTable::addNumber(VM& vm, JSValue key, JSValue value)
     });
     if (!found && m_used == m_capacity)
         return false;
+    Publication::willStore(vm, this, key);
+    Publication::willStore(vm, this, value);
     uint32_t entry = found.value_or(m_used);
     setValueInline(entry, value);
     if (!found) {
@@ -809,7 +815,7 @@ ALWAYS_INLINE bool CompactTable::addNumber(VM& vm, JSValue key, JSValue value)
         m_used = entry + 1;
         ++m_alive;
     }
-    vm.writeBarrier(this);
+    vm.heap.writeBarrierWithoutPublication(this);
     return true;
 }
 
@@ -847,8 +853,9 @@ bool CompactTable::tryAddCellToWideKeys(VM& vm, JSValue key, JSValue value)
     if (!found && m_used == m_capacity)
         return false;
     if (found) {
+        Publication::willStore(vm, this, value);
         setValue(*found, value);
-        vm.writeBarrier(this);
+        vm.heap.writeBarrierWithoutPublication(this);
     } else
         append(vm, key, hash, value);
     return true;
@@ -886,6 +893,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES bool CompactTable::tryAddQuickly(JSGlobalObject* 
     }
     if (!found && m_used == m_capacity)
         return false;
+    Publication::willStore(vm, this, key);
+    Publication::willStore(vm, this, value);
     uint32_t entry = found.value_or(m_used);
     switch (m_valueWidth) {
     case Width::None:
@@ -904,7 +913,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES bool CompactTable::tryAddQuickly(JSGlobalObject* 
         m_used = entry + 1;
         ++m_alive;
     }
-    vm.writeBarrier(this);
+    vm.heap.writeBarrierWithoutPublication(this);
     return true;
 }
 
@@ -996,8 +1005,9 @@ bool CompactTable::add(JSGlobalObject* globalObject, JSObject* owner, JSValue ke
             replaceWith(wider);
             *entry -= deletedBefore;
         }
+        Publication::willStore(vm, table, value);
         table->setValue(*entry, value);
-        vm.writeBarrier(table);
+        vm.heap.writeBarrierWithoutPublication(table);
         return true;
     }
 

@@ -45,6 +45,8 @@ JSArrayBuffer::JSArrayBuffer(VM& vm, Structure* structure, RefPtr<ArrayBuffer>&&
 static NEVER_INLINE void registerArrayBufferWrapperWithThreads(VM& vm, JSGlobalObject* globalObject, JSArrayBuffer& wrapper)
 {
     SharedStateLocker locker { wrapper.impl()->threadLock() };
+    if (!wrapper.impl()->isLocal())
+        Publication::willStoreCell(vm, nullptr, &wrapper);
     vm.m_typedArrayController->registerWrapper(globalObject, *wrapper.impl(), wrapper);
 }
 

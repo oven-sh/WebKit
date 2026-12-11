@@ -3350,6 +3350,9 @@ NEVER_INLINE void CodeGenerator::dispatchWatched(const ValueContext& context)
         siteOfUser = m_records.formsSaid.enter(context.id(), context.opcode(), context.block(), m_proc.numberOfOperations());
     declareAccessesOf(context);
 
+    if (m_usesThreads && Options::usePublicationBarrier())
+        emitter<BarrierEmitter>().publishRetainedOperands(context);
+
     // An operand whose code is left to its user is made behind the user's fence.
     const bool userMayPublishIt = m_mayPublishNewCells;
     if (fencesPublication() && context->isShared()) {

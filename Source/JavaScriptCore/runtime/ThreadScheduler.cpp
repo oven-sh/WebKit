@@ -495,8 +495,6 @@ NEVER_INLINE void ThreadScheduler::runJob(Runner& runner, VM& vm, JSThread* thre
         terminateThreads();
     member.realmState->reset(thread->realm());
     vm.finalizeSynchronousJSExecution();
-    if (auto* local = vm.heap.localCollector())
-        local->didFinishThread({ });
 
     // Before the joiners hear of it, so that they can start another thread, and get this runner for it.
     bool wasTerminated;

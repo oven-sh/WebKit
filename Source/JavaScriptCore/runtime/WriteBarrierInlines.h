@@ -51,15 +51,18 @@ inline void WriteBarrierBase<T, Traits>::setMayBeNull(VM& vm, const JSCell* owne
 template <typename T, typename Traits>
 inline void WriteBarrierBase<T, Traits>::setEarlyValue(VM& vm, const JSCell* owner, T* value)
 {
+    static_assert(sizeof(this->m_cell) == sizeof(JSCell*));
+    if (owner && value && isWithinThreshold(owner->cellState(), vm.heap.barrierThreshold())) [[unlikely]]
+        return vm.heap.storeSlowPath(owner, static_cast<JSCell*>(value), &this->m_cell);
     Traits::exchange(this->m_cell, value);
-    vm.writeBarrier(owner, static_cast<JSCell*>(value));
 }
 
 inline void WriteBarrierBase<Unknown, RawValueTraits<Unknown>>::set(VM& vm, const JSCell* owner, JSValue value)
 {
     ASSERT(!Options::useConcurrentJIT() || !isCompilationThread());
+    if (value.isCell() && owner && value && isWithinThreshold(owner->cellState(), vm.heap.barrierThreshold())) [[unlikely]]
+        return vm.heap.storeSlowPath(owner, value.asCell(), &m_value);
     updateEncodedJSValueConcurrent(m_value, JSValue::encode(value));
-    vm.writeBarrier(owner, value);
 }
 
 inline void WriteBarrierStructureID::set(VM& vm, const JSCell* owner, Structure* value)

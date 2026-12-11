@@ -132,6 +132,7 @@ public:
     }
     AOT::ReturnAddressTrace* returnAddresses() const { return m_returnAddresses; }
     const Vector<StackFrame>* framesBesideReturnAddresses() const { return m_stackTrace.get(); }
+    std::array<Vector<StackFrame>*, 2> framesThatCanHaveCells() { return { m_stackTrace.get(), m_capturedStackTrace.get() }; }
 
     bool materializeErrorInfoIfNeeded(VM&);
     bool materializeErrorInfoIfNeeded(VM&, PropertyName);

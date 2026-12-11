@@ -34,6 +34,7 @@
 
 #include "AOTRemovableFeature.h"
 #include "AggregateError.h"
+#include "LocalCollector.h"
 #include "SuppressedError.h"
 #include "InternalFieldTuple.h"
 #include "VMGroup.h"
@@ -2705,6 +2706,14 @@ NODELETE static inline JSObject* lastInPrototypeChain(JSObject* object)
 // Private namespace for helpers for JSGlobalObject::haveABadTime()
 namespace {
 
+void switchToSlowPutArrayStorageInAnyHeap(VM& vm, JSObject* object)
+{
+    // It is about to get storage from this thread's heap.
+    if (auto* local = object->heap()->localCollector(); local && object->heap() != &vm.heap)
+        local->publish(object);
+    object->switchToSlowPutArrayStorage(vm);
+}
+
 // The other threads must be stopped.
 void forEachVMThatSharesObjects(VM& vm, const ScopedLambda<void(VM&)>& function)
 {
@@ -3238,7 +3247,7 @@ void JSGlobalObject::haveABadTime(VM& vm)
         JSObject* object = asObject(foundObjects.last());
         foundObjects.removeLast();
         ASSERT(hasBrokenIndexing(object));
-        object->switchToSlowPutArrayStorage(vm);
+        switchToSlowPutArrayStorageInAnyHeap(vm, object);
     }
 }
 
@@ -3290,7 +3299,7 @@ void JSGlobalObject::haveABadTime(VM& vm, JSObject* interceptor)
 
     for (JSObject* object : foundObjects) {
         if (hasBrokenIndexing(object))
-            object->switchToSlowPutArrayStorage(vm);
+            switchToSlowPutArrayStorageInAnyHeap(vm, object);
     }
 }
 
@@ -3562,13 +3571,13 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     thisObject->m_typedArrayProto.visit(visitor);
     thisObject->m_typedArraySuperConstructor.visit(visitor);
     thisObject->m_regExpGlobalData.visitAggregate(visitor);
-    if (!visitor.isPublishing())
+    if (!visitor.skipsRootsOfThreads())
         thisObject->m_regExpGlobalDataOfThreads.visitAggregate(visitor);
     for (auto& structure : thisObject->m_threadClassStructures)
         visitor.append(structure);
 
     {
-        if (thisObject->m_weakTickets) {
+        if (thisObject->m_weakTickets && !visitor.skipsRootsOfThreads()) {
             Locker locker { thisObject->cellLock() };
             for (Ref<DeferredWorkTimer::Ticket> ticket : *thisObject->m_weakTickets) {
                 // FIXME: This seems like it should remove the cancelled ticket? Although, it would likely have to deal with deadlocking somehow.
@@ -4444,10 +4453,19 @@ ThreadRealmState* JSGlobalObject::threadRealmStateSlow() const
 
 void JSGlobalObject::addWeakTicket(DeferredWorkTimer::Ticket& ticket)
 {
+    if (auto* local = threadsEnabled() ? vm().heap.localCollector() : nullptr) [[unlikely]] {
+        if (&ticket.timer() == vm().deferredWorkTimer.ptr())
+            local->addTicket(ticket);
+        else {
+            for (JSCell* cell : ticket.dependencies())
+                Publication::willStoreCell(vm(), nullptr, cell);
+        }
+        Publication::willStoreCell(vm(), this, ticket.scriptExecutionOwner());
+    }
     // The set has a lock of its own. That of the global object would slow down every other thread's use of a global.
     if (threadsEnabled() && m_weakTickets) [[unlikely]] {
         m_weakTickets->add(ticket);
-        vm().writeBarrier(this);
+        vm().heap.writeBarrierWithoutPublication(this);
         return;
     }
 
@@ -4459,7 +4477,7 @@ void JSGlobalObject::addWeakTicket(DeferredWorkTimer::Ticket& ticket)
         m_weakTickets = WTF::move(weakTickets);
     }
     m_weakTickets->add(ticket);
-    vm().writeBarrier(this);
+    vm().heap.writeBarrierWithoutPublication(this);
 }
 void JSGlobalObject::clearWeakTickets()
 {

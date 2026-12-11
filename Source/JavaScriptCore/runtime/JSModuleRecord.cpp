@@ -216,6 +216,7 @@ JSValue JSModuleRecord::readFunctionDeclarationSlot(VM& vm, JSModuleEnvironment*
     value = function;
     if (threadsEnabled()) [[unlikely]] {
         // Another thread can assign to the binding at any time.
+        Publication::willStoreCell(vm, environment, function);
         auto* slot = std::bit_cast<EncodedJSValue*>(&environment->variableAt(offset));
         if (JSValue assigned = JSValue::decode(WTF::atomicCompareExchangeStrong(slot, JSValue::encode(JSValue()), JSValue::encode(function))))
             value = assigned;

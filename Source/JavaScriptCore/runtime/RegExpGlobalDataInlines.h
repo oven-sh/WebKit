@@ -26,6 +26,7 @@
 #pragma once
 
 #include "GetVM.h"
+#include "HeapInlines.h"
 #include "JSGlobalObject.h"
 #include "RegExp.h"
 #include "RegExpGlobalData.h"
@@ -39,7 +40,7 @@ ALWAYS_INLINE void RegExpCachedResult::record(VM& vm, JSObject* owner, RegExp* r
     m_result = result;
     m_state = State::Lazy;
     m_oneCharacterMatch = oneCharacterMatch;
-    vm.writeBarrier(owner);
+    vm.heap.writeBarrierWithoutPublication(owner);
 }
 
 inline JSString* RegExpGlobalData::input(JSGlobalObject* owner)

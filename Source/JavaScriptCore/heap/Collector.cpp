@@ -41,6 +41,7 @@
 #include "MarkedBlockCage.h"
 #include "MarkingConstraintSet.h"
 #include "MutatorScheduler.h"
+#include "Publication.h"
 #include "SpaceTimeMutatorScheduler.h"
 #include "StochasticSpaceTimeMutatorScheduler.h"
 #include "StructureAlignedMemoryAllocator.h"
@@ -1103,6 +1104,8 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
     // to the heap, and the constraints would then see different heap state.
     if (m_verifierSlotVisitor) [[unlikely]]
         verifyGC();
+    if (Options::verifyPublication() && m_group && m_group->hasThreads() && m_rootHeapOfGroup->localCollector()) [[unlikely]]
+        Publication::verifyHeaps(*this);
 
     // Each step can look at what the one before has done to any heap.
     auto actAsEachHeap = [&](NOESCAPE const auto& step) {

@@ -10,6 +10,7 @@
 
 #include "AOTBurstEmitter.h"
 #include "AOTCellFormat.h"
+#include "AOTConversionEmitter.h"
 #include "AOTIRProgram.h"
 #include "AOTInstance.h"
 #include "AOTStringTable.h"
@@ -25,6 +26,7 @@
 #include <algorithm>
 #include <utility>
 #include <wtf/HashMap.h>
+#include "AOTPublishedOperands.h"
 
 #if COMPILER(CLANG)
 #pragma clang attribute push(__attribute__((minsize)), apply_to = function)
@@ -205,11 +207,7 @@ void BarrierEmitter::elementBarrierAfterStore(const ValueContext& store, CellPoi
         m_out.branch(isCell(value).value(), normalEdge(isStoredCell), normalEdge(next));
         m_out.appendTo(isStoredCell);
         static_assert(!static_cast<unsigned>(CellState::PossiblyBlack));
-        // An old cell can still be local.
-        if (m_generator.program().usesThreads)
-            m_out.jump(remembers);
-        else
-            m_out.branch(m_out.load8ZeroExt32(m_out.address(m_heaps.collectorState, value.value(), JSCell::cellStateOffset())), normalEdge(remembers), normalEdge(next));
+        m_out.branch(m_out.load8ZeroExt32(m_out.address(m_heaps.collectorState, value.value(), JSCell::cellStateOffset())), normalEdge(remembers), normalEdge(next));
         m_out.appendTo(remembers);
         callBarrierStub(store, rememberElement(), { array.value(), value.value() }, { .isOnRarePath = true });
         m_out.jump(next);
@@ -264,6 +262,50 @@ void BarrierEmitter::fenceBeforePublication(const ValueContext& shared)
     });
     if (mayRetainCell)
         m_out.fence();
+}
+
+// A young owner has been given to nothing yet. A later barrier does not cover this one.
+void BarrierEmitter::publishRetainedOperands(const ValueContext& store)
+{
+    forEachOperandToPublish(store.opcode(), store.value(), m_plan, [&](ValueID owner, ValueID stored) {
+        auto mayBeCell = [&](ValueID id) {
+            Representation representation = operationAt(id).representation;
+            return typeOf(id).hasCells() && (representation == Representation::Cell32 || isSameWord(representation, Representation::JSValue));
+        };
+        if (!mayBeCell(stored) || (owner && (!mayBeCell(owner) || m_generator.ownerIsYoung(store.id()))))
+            return;
+        auto widen = [&](ValueID id, Operand operand) {
+            if (operand.representation != Representation::Cell32)
+                return operand.value;
+            return emitter<ConversionEmitter>().decode(operand.as<NarrowReference>(), typeOf(id), Representation::JSValue).value;
+        };
+        Operand value = get(stored);
+        if (!owner)
+            return callBarrierStub(store, publish(), { m_out.constInt64(0), widen(stored, value) }, { });
+        const Operation& definition = operationAt(definitionOf(owner));
+        if (Operation::opcodesWithStorage.contains(definition.opcode) && definition.storage() == AllocationStorage::Frame)
+            return;
+        publishUnlessOwnerIsLocal(store, widen(owner, get(owner)), operationAt(owner).representation == Representation::Cell, [&] { return widen(stored, value); });
+    });
+}
+
+void BarrierEmitter::publishUnlessOwnerIsLocal(const OperationContext& context, LValue owner, bool ownerIsCell, const ScopedLambda<LValue()>& value)
+{
+    LBasicBlock slowPath = newBlock();
+    LBasicBlock continuation = newBlock();
+    ScopeFork fork = m_out.forkScope();
+    if (!ownerIsCell) {
+        LBasicBlock hasCell = newBlock();
+        m_out.branch(isCell(Boxed(owner)).value(), normalEdge(hasCell), rareEdge(continuation));
+        m_out.appendToArm(hasCell, fork);
+    }
+    LValue state = m_out.load8ZeroExt32(m_out.address(m_heaps.collectorState, owner, JSCell::cellStateOffset()));
+    ScopeFork forkOfCell = m_out.forkScope();
+    m_out.branch(m_out.above(state, m_out.constInt32(sharedThreshold)), normalEdge(continuation), rareEdge(slowPath));
+    m_out.appendToArm(slowPath, forkOfCell);
+    callBarrierStub(context, publish(), { owner, value() }, { .isOnRarePath = true });
+    m_out.jump(continuation);
+    m_out.appendToJoin(continuation, fork);
 }
 
 bool BarrierEmitter::maySubscribe(const ValueContext& value) const

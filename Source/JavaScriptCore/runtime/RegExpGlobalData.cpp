@@ -29,6 +29,7 @@
 #include "AOTImage.h"
 #include "AOTRemovableFeature.h"
 #include "JSCInlines.h"
+#include "LocalCollector.h"
 #include "RegExpGlobalDataInlines.h"
 #include "VMGroup.h"
 
@@ -63,6 +64,11 @@ RegExpGlobalData& RegExpGlobalDataOfThreads::ensure(VM& vm, JSGlobalObject* owne
         m_data[index] = makeUnique<RegExpGlobalData>();
         data = m_data[index].get();
     }
+#if ENABLE(AOT)
+    // A local collection finds the last match through the realm's instance.
+    if (auto* local = vm.heap.localCollectorEvenIfSuspended(); local && !owner->aotHomeInstance())
+        local->leaveToGlobalCollector();
+#endif
     data->reset(vm, owner);
     return *data;
 }

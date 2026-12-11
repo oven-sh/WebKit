@@ -35,6 +35,8 @@ namespace JSC {
 template<typename Visitor>
 void RegExpCachedResult::visitAggregateImpl(Visitor& visitor)
 {
+    if (visitor.skipsRootsOfThreads())
+        return;
     visitor.append(m_lastInput);
     visitor.append(m_lastRegExp);
     if (m_state == State::Reified) {

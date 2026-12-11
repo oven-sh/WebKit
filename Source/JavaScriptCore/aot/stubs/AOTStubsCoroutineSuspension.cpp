@@ -14,6 +14,7 @@
 #include "AOTSavedCodeAddresses.h"
 #include "AOTSavedFrame.h"
 #include "AOTStubsBarriers.h"
+#include "AOTStubsPublication.h"
 #include "CallFrame.h"
 #include "CellLockAssembler.h"
 #include "CompleteSubspace.h"
@@ -137,6 +138,7 @@ LockedStretch::LockedStretch(StubAssembler& jit, bool isShared, GPRReg cell, GPR
     if (!isShared)
         return;
     RELEASE_ASSERT(noOverlap(cell, scratch, otherScratch));
+    slowCases.append(branchIfPublished(jit, cell));
     slowCases.append(CellLockAssembler::tryLock(jit, cell, scratch, otherScratch));
 }
 
@@ -151,6 +153,7 @@ LockedStretch::LockedStretch(StubAssembler& jit, const AwaitRegisters& registers
     if (!m_isShared)
         return;
     RELEASE_ASSERT(noOverlap(m_cell, registers.word, registers.other));
+    slowCases.append(branchIfPublished(jit, m_cell));
     slowCases.append(CellLockAssembler::tryLock(jit, m_cell, registers.word, registers.other));
     emitBranchUnlessHolds(jit, awaitedTakesInlineReaction, registers, m_failures);
 }
@@ -752,6 +755,28 @@ AssemblyHelpers::FreeListRefill emitAllocateSavedFrame(StubAssembler& jit, Corou
     return refill;
 }
 
+static void emitPublishSavedFrame(StubAssembler& jit, GPRReg frame, GPRReg siteWord)
+{
+    JumpList isPublished = branchIfPublished(jit, frame);
+    if (isPublished.empty())
+        return;
+    jit.addOutOfLinePart([isPublished, done = jit.label(), frame, siteWord](StubAssembler& jit) {
+        const GPRReg owner = gprOf(StubRegister::T9);
+        const GPRReg value = gprOf(StubRegister::T11);
+        isPublished.link(&jit);
+        jit.emitFunctionPrologue();
+        jit.preserving({ siteWord }, [&] {
+            jit.preserving({ owner, value }, [&] {
+                jit.move(frame, owner);
+                jit.move(owner, value);
+                jit.callStub(publish().withCallerFrame(CallerFrame::KeepsNoFPRs));
+            });
+        });
+        jit.emitFunctionEpilogue();
+        jit.jump().linkTo(done, &jit);
+    });
+}
+
 static void emitBarrierPreservingOperands(StubAssembler& jit, GPRReg owner, GPRReg firstStubOperand, GPRReg siteWord, GPRReg scratch)
 {
     RELEASE_ASSERT(firstStubOperand == gprOf(firstStubOperandRegister));
@@ -1084,6 +1109,7 @@ void generateAwaitBySavingFrame(StubAssembler& jit)
     const FrameCopyScratch copyScratch = allocateFrameCopyScratch(jit);
     emitSaveFrame(jit, { awaited, savedFrame, count, word, other, second }, copyScratch, siteWord, FrameMayLieOnHeap::No, 0, form == AwaitedOperand::Value ? SavedFrame::goesOnInContextOfItsAwaitFlag : 0);
     Label isSaved = jit.label();
+    emitPublishSavedFrame(jit, savedFrame, siteWord);
 
     JumpList needsOperation;
     if (!queuesJobInOperation) {
@@ -1308,6 +1334,7 @@ void generateSuspendGenerator(StubAssembler& jit)
     Label hasSavedFrame = jit.label();
     const uint8_t keptAtAwait = form == GeneratorSuspension::AsyncAwait ? SavedFrame::goesOnInContextOfItsAwaitFlag : 0;
     emitSaveFrame(jit, { generator, saved, count, cursor, word, second }, allocateFrameCopyScratch(jit), siteWord, form == GeneratorSuspension::Yield ? FrameMayLieOnHeap::No : FrameMayLieOnHeap::Yes, form == GeneratorSuspension::AsyncAwait ? 0 : SavedFrame::isSuspendedAtYieldFlag, form == GeneratorSuspension::Yield ? 0 : SavedFrame::hasPassedAwaitOnStackFlag | keptAtAwait);
+    emitPublishSavedFrame(jit, saved, siteWord);
     emitBarrierPreservingOperands(jit, saved, value, siteWord, word);
     if (form == GeneratorSuspension::AsyncAwait) {
         JumpList isLeftToEngine;
@@ -1324,6 +1351,7 @@ void generateSuspendGenerator(StubAssembler& jit)
     }
     JumpList createsInOperation;
     if (std::optional<CoroutineKind> kind = kindOfGeneratorAtInitialYield(form)) {
+        createsInOperation.append(branchIfPublished(jit, generator));
         const AssemblyHelpers::FreeListRefill refill = emitAllocateSavedFrame(jit, *kind, siteWord, { saved, count, cursor, word }, createsInOperation);
         emitStoreSavedFrame(jit, form, generator, saved);
         emitBarrierPreservingOperands(jit, generator, value, siteWord, word);

@@ -113,6 +113,22 @@ inline bool mayHaveIndexingHeader(HeapCell::Kind kind)
     return kind == HeapCell::Auxiliary || kind == HeapCell::JSCellWithIndexingHeader;
 }
 
+class JSCell;
+
+namespace Publication {
+
+// Before a store that does not go through WriteBarrier::set(). A null owner is a root that all threads use. See Publication.h.
+JS_EXPORT_PRIVATE void willStoreSlow(VM&, const JSCell* owner, JSCell*, const void* slot = nullptr);
+ALWAYS_INLINE void willStoreCell(VM& vm, const JSCell* owner, JSCell* value)
+{
+    if (threadsEnabled() && value) [[unlikely]]
+        willStoreSlow(vm, owner, value);
+}
+
+JS_EXPORT_PRIVATE void verifyWeakReference(const HeapCell*);
+
+} // namespace Publication
+
 JS_EXPORT_PRIVATE void pinForLocalCollectorSlow(VM&, HeapCell*);
 ALWAYS_INLINE void pinForLocalCollector(VM& vm, HeapCell* cell)
 {

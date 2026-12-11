@@ -154,6 +154,7 @@ private:
     friend class HelpingThreads;
     friend class VMGroup;
     friend class MarkStackMergingConstraint;
+    friend class PublicationVerifier;
     friend class SlotVisitor;
     friend class VerifierSlotVisitor;
 

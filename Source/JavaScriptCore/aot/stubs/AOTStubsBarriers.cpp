@@ -14,9 +14,11 @@
 #include "AOTInstance.h"
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
+#include "AOTStubsPublication.h"
 #include "Butterfly.h"
 #include "CellState.h"
 #include "JSObject.h"
+#include "LocalCollector.h"
 #include "StoredCellLog.h"
 
 namespace JSC { namespace AOT {
@@ -98,16 +100,8 @@ static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scra
 #endif
 }
 
-static JumpList branchIfThreadsCollectLocally(StubAssembler& jit)
-{
-    if (!jit.options().usesThreads)
-        return { };
-    return jit.branchTestPtr(CCallHelpers::Zero, Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.mutatorMarkStack)));
-}
-
 static void returnUnlessOperationRemembers(StubAssembler& jit, GPRReg owner, GPRReg scratch)
 {
-    JumpList collectsLocally = branchIfThreadsCollectLocally(jit);
     Jump isNotFenced = jit.branchTest8(CCallHelpers::Zero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
     jit.memoryFence();
     Jump isBlack = jit.barrierBranchWithoutFence(owner, true);
@@ -116,7 +110,6 @@ static void returnUnlessOperationRemembers(StubAssembler& jit, GPRReg owner, GPR
     isNotFenced.link(&jit);
     returnIfMarkStackTakes(jit, owner, scratch);
     isBlack.link(&jit);
-    collectsLocally.link(&jit);
 }
 
 static void rememberOwnerAndReturn(StubAssembler& jit, GPRReg owner)
@@ -160,7 +153,7 @@ void returnAfterAddingExtraProperty(StubAssembler& jit, GPRReg object, std::opti
     if (extraProperties) {
         Jump isNotFenced = jit.branchTest8(CCallHelpers::Zero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
         jit.memoryFence();
-        JumpList isBlack = branchIfThreadsCollectLocally(jit);
+        JumpList isBlack;
         isBlack.append(jit.branchTest8(CCallHelpers::Zero, Address(*extraProperties, JSCell::cellStateOffset())));
         isBlack.append(jit.branchTest8(CCallHelpers::Zero, Address(object, JSCell::cellStateOffset())));
         jit.returnToCaller();
@@ -171,6 +164,93 @@ void returnAfterAddingExtraProperty(StubAssembler& jit, GPRReg object, std::opti
         isNotFenced.link(&jit);
     }
     jit.jumpToStub(writeBarrier());
+}
+
+// LocalCollector::isShared(). Its callers have no register to spare.
+static Jump branchOnSharedBit(StubAssembler& jit, CCallHelpers::ResultCondition condition, GPRReg cell)
+{
+#if CPU(X86_64)
+    constexpr GPRReg word = CCallHelpers::s_scratchRegister;
+    JumpList hasWord;
+    Jump isInBlock = jit.branchTest32(CCallHelpers::Zero, cell, TrustedImm32(PreciseAllocation::halfAlignment));
+    jit.load8(Address(cell, LocalCollector::offsetOfIsSharedFromPreciseCell()), word);
+    hasWord.append(jit.jump());
+
+    isInBlock.link(&jit);
+    jit.move(cell, word);
+    jit.and64(TrustedImm32(-static_cast<int32_t>(MarkedBlock::blockSize)), word);
+    jit.loadPtr(Address(word, LocalCollector::offsetOfHandleInBlock()), word);
+    jit.loadPtr(Address(word, LocalCollector::offsetOfSharedBitsInHandle()), word);
+    hasWord.append(jit.branchTestPtr(CCallHelpers::Zero, word));
+    jit.preserving({ cell }, [&] {
+        jit.and32(TrustedImm32(MarkedBlock::blockSize - 1), cell);
+        jit.urshift32(TrustedImm32(10), cell);
+        jit.load64(BaseIndex(word, cell, CCallHelpers::TimesEight), word);
+    });
+    jit.rotateRight64(TrustedImm32(4), cell);
+    jit.urshift64(cell, word);
+    jit.rotateRight64(TrustedImm32(60), cell);
+
+    hasWord.link(&jit);
+    return jit.branchTest32(condition, word, TrustedImm32(1));
+#else
+    // Either branch leads to C++, which asks again.
+    UNUSED_PARAM(condition);
+    UNUSED_PARAM(cell);
+    return jit.jump();
+#endif
+}
+
+static Jump branchIfKnownToBeLocal(StubAssembler& jit, GPRReg cell)
+{
+    return jit.branchTest8(CCallHelpers::NonZero, Address(cell, JSCell::cellStateOffset()), TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite)));
+}
+
+JumpList branchIfPublished(StubAssembler& jit, GPRReg cell)
+{
+    if (!jit.options().usesThreads || !Options::usePublicationBarrier())
+        return { };
+    Jump isLocal = branchIfKnownToBeLocal(jit, cell);
+    Jump isShared = branchOnSharedBit(jit, CCallHelpers::NonZero, cell);
+    isLocal.link(&jit);
+    return isShared;
+}
+
+StubSignature signatureOfPublish(StubKey)
+{
+    return StubSignature::withoutResult({ gprOf(StubRegister::T9), gprOf(StubRegister::T11) });
+}
+
+// The owner is any value, or empty for a root that all threads use. A SavedFrame is passed as both once it has been stored into,
+// which is in time because no other thread reads a frame that is running.
+void generatePublish(StubAssembler& jit)
+{
+    const GPRReg owner = jit.operand(0);
+    const GPRReg value = jit.operand(1);
+    const Address state(owner, JSCell::cellStateOffset());
+    JumpList done;
+    JumpList ownerIsShared;
+    done.append(jit.branchIfNotCell(value));
+    ownerIsShared.append(jit.branchTest64(CCallHelpers::Zero, owner));
+    done.append(jit.branchIfNotCell(owner));
+    done.append(branchIfKnownToBeLocal(jit, owner));
+    ownerIsShared.append(branchOnSharedBit(jit, CCallHelpers::NonZero, owner));
+    done.append(jit.branchTest8(CCallHelpers::Zero, state));
+    done.append(jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced))));
+    jit.store8(TrustedImm32(static_cast<int32_t>(CellState::LocalGrey)), state);
+    jit.returnToCaller();
+
+    ownerIsShared.link(&jit);
+    done.append(jit.branchTest64(CCallHelpers::Zero, value));
+    JumpList valueIsLocal = branchIfKnownToBeLocal(jit, value);
+    valueIsLocal.append(jit.branch64(CCallHelpers::Equal, owner, value));
+    valueIsLocal.append(branchOnSharedBit(jit, CCallHelpers::Zero, value));
+    done.link(&jit);
+    jit.returnToCaller();
+
+    valueIsLocal.link(&jit);
+    jit.callOperationAndReturn(Entry::operationAOTPublish,
+        { .returns = Returns::Void, .saves = Saves::CallerSavedRegisters, .checksException = false, .secondArgumentIn = owner, .thirdArgumentIn = value });
 }
 
 StubSignature signatureOfRememberElement(StubKey)
@@ -185,7 +265,7 @@ void generateRememberElement(StubAssembler& jit)
     const GPRReg value = jit.operand(1);
     const GPRReg scratch = jit.allocateScratch(StubRegister::T12);
     const GPRReg log = jit.allocateScratch(StubRegister::T13);
-    JumpList slowPath = branchIfThreadsCollectLocally(jit);
+    JumpList slowPath;
     JumpList done;
 
     Jump isFenced = jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));

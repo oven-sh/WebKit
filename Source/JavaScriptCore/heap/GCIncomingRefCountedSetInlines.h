@@ -87,7 +87,20 @@ bool GCIncomingRefCountedSet<T>::tryGrowEarly()
 template<typename T>
 void GCIncomingRefCountedSet<T>::sweep(VM& vm, CollectionScope collectionScope)
 {
+    bool isLocal = vm.heap.isCollectingLocally();
+    if (isLocal) [[unlikely]] {
+        for (auto unfiltered : { m_markedObjectsWithNewIncomingReferences.span(), objects().subspan(m_oldCount) }) {
+            for (T* object : unfiltered) {
+                if (!object->isLocal())
+                    m_objectsLeftToGlobalCollection.append(object);
+            }
+        }
+    } else
+        m_markedObjectsWithNewIncomingReferences.appendVector(std::exchange(m_objectsLeftToGlobalCollection, { }));
     auto filter = [&](T* object) {
+        if (isLocal && !object->isLocal()) [[unlikely]]
+            return false;
+        ASSERT(object->numberOfIncomingReferences());
         object->m_needsFilteringIncomingReferences = false;
         return object->filterIncomingReferences([&](JSCell* cell) {
             return vm.heap.isMarked(cell);
@@ -107,7 +120,6 @@ void GCIncomingRefCountedSet<T>::sweep(VM& vm, CollectionScope collectionScope)
     m_vector.removeAllMatching([&](T* object) {
         size_t size = object->gcSizeEstimateInBytes();
         ASSERT(object->isDeferred());
-        ASSERT(object->numberOfIncomingReferences());
         if (!filter(object)) {
             preciseBytes += size;
             return false;

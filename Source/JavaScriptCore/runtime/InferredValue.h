@@ -238,7 +238,10 @@ void InferredValue<JSCellType>::notifyWriteSlow(VM& vm, JSCell* owner, JSCellTyp
         return;
     }
 
-    // Threads can race here and miss an invalidation. They run no code that relies on the value.
+    // Only the JIT uses the value. Keeping it would publish the first closure of each function, with all that it sees.
+    if (threadsEnabled()) [[unlikely]]
+        return invalidate(vm, detail);
+
     switch (decodeState(data)) {
     case ClearWatchpoint:
         m_data = (std::bit_cast<uintptr_t>(value) & ValueMask) | encodeState(IsWatched);

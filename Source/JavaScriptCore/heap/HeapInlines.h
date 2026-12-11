@@ -64,6 +64,10 @@ ALWAYS_INLINE bool Heap::isMarked(const void* rawCell)
     HeapCell* cell = std::bit_cast<HeapCell*>(rawCell);
     // The marking version must come from the cell's own heap's object space.
     ASSERT(isCollectedWith(cell->heap()));
+#if ASSERT_ENABLED
+    if (Options::verifyPublication()) [[unlikely]]
+        Publication::verifyWeakReference(cell);
+#endif
     if (cell->isPreciseAllocation())
         return cell->preciseAllocation().isMarked();
     MarkedBlock& block = cell->markedBlock();
@@ -127,6 +131,12 @@ inline void Heap::writeBarrier(const JSCell* from)
         return;
     if (isWithinThreshold(from->cellState(), barrierThreshold())) [[unlikely]]
         writeBarrierSlowPath(from);
+}
+
+inline void Heap::writeBarrierWithoutPublication(const JSCell* from)
+{
+    if (isWithinThreshold(from->cellState(), barrierThreshold())) [[unlikely]]
+        rememberSlowPath(from);
 }
 
 inline void Heap::mutatorFence()

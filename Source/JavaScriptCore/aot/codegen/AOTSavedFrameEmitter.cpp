@@ -2015,8 +2015,11 @@ void SavedFrameEmitter::keepInHeapFrame(const ValueContext& defined)
     }
     LValue frame = heapFrame();
     storeIntoHeapFrame(frame, id);
-    if (!m_slotOfKeptWords && isTracedInHeapFrame(id) && typeOf(id).hasCells())
-        emitter<BarrierEmitter>().barrier(defined, CellPointer(frame));
+    if (m_slotOfKeptWords || !isTracedInHeapFrame(id) || !typeOf(id).hasCells())
+        return;
+    if (generator().program().usesThreads && Options::usePublicationBarrier())
+        emitter<BarrierEmitter>().publishUnlessOwnerIsLocal(defined, frame, true, [&] { return frame; });
+    emitter<BarrierEmitter>().barrier(defined, CellPointer(frame));
 }
 
 bool SavedFrameEmitter::isNamedAbove(uint32_t stretchWhereNamed)

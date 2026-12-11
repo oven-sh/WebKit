@@ -29,6 +29,7 @@
 #include "GetterSetter.h"
 #include "JSCInlines.h"
 #include "MarkedBlockCage.h"
+#include "Publication.h"
 #include "SlotVisitorInlines.h"
 #include "TopExceptionScope.h"
 
@@ -261,6 +262,7 @@ void ClosureTable::didCreateClosureFor(FunctionID function, JSCell* cell)
         m_state.instance.closureTable.cards = m_writtenRegions.cards();
     uint32_t number = m_tables.cellOfClosureFunction(function.index());
     RELEASE_ASSERT(number);
+    Publication::publish(runningVM(m_state), cell);
     publicationFence();
     if (m_state.instance.options().useWideReferences()) {
         static_cast<JSCell**>(m_state.instance.closureCells)[number] = cell;

@@ -14,7 +14,6 @@
 #include "JSNativeStdFunction.h"
 #include "JSPromise.h"
 #include "JSWeakMapInlines.h"
-#include "LocalCollector.h"
 #include "TopExceptionScope.h"
 #include "TypedArrayController.h"
 #include <wtf/text/MakeString.h>
@@ -118,7 +117,7 @@ void JSThread::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     visitor.append(thread->m_asyncContext);
     visitor.append(thread->m_result);
     visitor.append(thread->m_exception);
-    if (!visitor.isPublishing())
+    if (!visitor.skipsRootsOfThreads())
         visitor.append(thread->m_locals);
 }
 
@@ -128,7 +127,7 @@ JSWeakMap* JSThread::locals(VM& vm)
 {
     if (!m_locals) {
         m_locals.setWithoutWriteBarrier(JSWeakMap::create(vm, realm()->weakMapStructure()));
-        vm.writeBarrier(this);
+        vm.heap.writeBarrierWithoutPublication(this);
     }
     return m_locals.get();
 }
@@ -208,10 +207,6 @@ void JSThread::callFunction(VM& vm)
         m_result.set(vm, this, exception->value());
         return didFail(vm, exception);
     }
-    if (vm.heap.localCollector())
-        vm.group()->stopForCollectionIfNecessary(vm);
-    if (auto* local = vm.heap.localCollector())
-        local->didFinishThread(result);
     m_result.set(vm, this, result);
     if (auto* promise = dynamicDowncast<JSPromise>(result))
         keepPromiseForJoiner(vm, promise);

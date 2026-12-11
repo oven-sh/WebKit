@@ -144,6 +144,8 @@ public:
 
     CollectionScope collectionScope() const { return m_collectionScope; }
     bool isAnalyzingHeap() const { return m_isAnalyzingHeap; }
+    // What a shared cell keeps for one thread is a root of that thread.
+    bool skipsRootsOfThreads() const { return m_skipsRootsOfThreads; }
 
     NODELETE inline void didStartMarking(CollectionScope, bool isAnalyzingHeap); // Defined in AbstractSlotVisitorInlines.h
 
@@ -175,8 +177,6 @@ public:
     inline bool containsOpaqueRoot(void*) const;
     void setIgnoreNewOpaqueRoots(bool value) { m_ignoreNewOpaqueRoots = value; }
 
-    // See LocalCollector::publish(). It leaves out what a cell keeps for one thread, which must be a root of that thread's VM.
-    virtual bool isPublishing() const { return false; }
     virtual bool isFirstVisit() const = 0;
 
     virtual bool isMarked(const void*) const = 0;
@@ -248,6 +248,7 @@ protected:
     CollectionScope m_collectionScope { CollectionScope::Full };
     // Whether any of the collection's heaps is being analyzed. Each cell is analyzed by its own VM's analyzer.
     bool m_isAnalyzingHeap { false };
+    bool m_skipsRootsOfThreads { false };
 
     friend class MarkingConstraintSolver;
 };

@@ -2727,7 +2727,7 @@ void VM::visitAggregateImpl(Visitor& visitor)
 {
     if (m_group) {
         visitor.appendUnbarriered(m_groupMember->thread);
-        if (m_groupMember->thread && !visitor.isPublishing())
+        if (m_groupMember->thread)
             visitor.appendUnbarriered(m_groupMember->thread->localsIfAny());
         for (JSCell* target : m_groupMember->keptWeakRefTargets.ofJob(m_currentWeakRefVersion))
             visitor.appendUnbarriered(target);

@@ -64,6 +64,7 @@ runtime MoveClosureToHeap : JSCell* (JSCell* closureInFrame) ; RuntimeAllocates
 runtime BarrierSlow : void (JSCell* cell) ; reads(all) writes(RuntimeState)
 runtime RememberElement : void (JSCell* array, EncodedJSValue element) ; reads(all) writes(RuntimeState)
 runtime RememberObjects : void (JSCell* first, JSCell* second) ; reads(all) writes(RuntimeState)
+runtime Publish : void (JSCell* owner, EncodedJSValue value) ; reads(all) writes(RuntimeState)
 
 runtime NewArray : JSCell* (uint32_t count, const EncodedJSValue* values) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
 runtime NewArrayOfList : JSCell* (JSCell* list, uint32_t capacityAndKind) ; RuntimeAllocates

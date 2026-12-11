@@ -1713,7 +1713,7 @@ JSValue JSArray::fastShift(VM& vm)
         butterfly->contiguous().at(this, moveCount).clear();
         butterfly->setPublicLength(moveCount);
         if (indexingType == ArrayWithContiguous)
-            vm.writeBarrier(this);
+            vm.heap.writeBarrierWithoutPublication(this);
         return result;
     }
 
@@ -2048,7 +2048,7 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
             WriteBarrier<Unknown>* elements = butterfly->contiguous().data();
             if (indexingType == ArrayWithContiguous) {
                 gcSafeMemmove(elements + count, elements, sizeof(JSValue) * startIndex);
-                vm.writeBarrier(this);
+                vm.heap.writeBarrierWithoutPublication(this);
             } else
                 moveWholeElements(elements + count, elements, startIndex);
             startIndex = 0;
@@ -2104,7 +2104,7 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
         // Our memmoving of values around in the array could have concealed some of them from
         // the collector. Let's make sure that the collector scans this object again.
         if (indexingType == ArrayWithContiguous)
-            vm.writeBarrier(this);
+            vm.heap.writeBarrierWithoutPublication(this);
 
         return true;
     }
@@ -2236,7 +2236,7 @@ bool JSArray::unshiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsi
             WriteBarrier<Unknown>* elements = this->butterfly()->contiguous().data();
             if (type == ArrayWithContiguous) {
                 gcSafeMemmove(elements, elements + count, sizeof(JSValue) * startIndex);
-                vm.writeBarrier(this);
+                vm.heap.writeBarrierWithoutPublication(this);
             } else
                 moveWholeElements(elements, elements + count, startIndex);
             return true;
@@ -2299,7 +2299,7 @@ bool JSArray::unshiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsi
 
         // Our memmoving of values around in the array could have concealed some of them from
         // the collector. Let's make sure that the collector scans this object again.
-        vm.writeBarrier(this);
+        vm.heap.writeBarrierWithoutPublication(this);
 
         // NOTE: we're leaving being garbage in the part of the array that we shifted out
         // of. This is fine because the caller is required to store over that area, and

@@ -10,6 +10,7 @@
 #include "CellLockOrderValidation.h"
 #include "JSCInlines.h"
 #include "LoopHolds.h"
+#include "Publication.h"
 #include "VMGroup.h"
 #include <thread>
 #include <wtf/Condition.h>
@@ -900,6 +901,8 @@ bool LoopHolds::stopAtSafepoint(VM& vm)
 
 void ThreadLocks::lock(Word& word, Kind kind)
 {
+    if (Options::verifyPublication() && kind == Kind::Cell) [[unlikely]]
+        Publication::verifyUse(std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(&word) - offsetOfWordInCell));
     ASSERT(!isInLoopWithHolds());
     ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::validateOrder(word, kind);
@@ -915,6 +918,8 @@ bool ThreadLocks::tryLock(Word& word, Kind kind)
 
 void ThreadLocks::lockShared(Word& word, const JSCell* cell)
 {
+    if (Options::verifyPublication() && cell) [[unlikely]]
+        Publication::verifyUse(cell);
     ASSERT(!isInLoopWithHolds());
     ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::validateOrder(word, Kind::SharedCell);
@@ -925,6 +930,8 @@ void ThreadLocks::lockShared(Word& word, const JSCell* cell)
 
 void ThreadLocks::unlock(Word& word)
 {
+    if (Publication::hasOwnersToScan) [[unlikely]]
+        Publication::willUnlock(&word);
     ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* cell) { check.willUnlock(cell); });
     ThreadLocksInternal::unlock(word);
     ThreadLocksInternal::sleepForTesting();
@@ -960,6 +967,8 @@ unsigned ThreadLocks::suspend()
 {
     if (!ThreadLocksInternal::s_current.top[-1].word) [[likely]]
         return 0;
+    if (Publication::hasOwnersToScan) [[unlikely]]
+        Publication::willUnlock(nullptr);
     return ThreadLocksInternal::suspendSlow();
 }
 

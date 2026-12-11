@@ -390,6 +390,11 @@ public:
     // Take this if you know that from->cellState() < barrierThreshold.
     JS_EXPORT_PRIVATE void writeBarrierSlowPath(const JSCell* from);
     JS_EXPORT_PRIVATE void writeBarrierSlowPath(const JSCell* from, JSCell* to);
+    // In place of a store and its barrier, since publication has to come first.
+    JS_EXPORT_PRIVATE void storeSlowPath(const JSCell* from, JSCell* to, void* slot);
+    // For what has been published already, or is kept in the cell for this thread alone.
+    void writeBarrierWithoutPublication(const JSCell* from);
+    JS_EXPORT_PRIVATE void rememberSlowPath(const JSCell* from, JSCell* to = nullptr);
     JS_EXPORT_PRIVATE StoredCellLog& storedCellLog() LIFETIME_BOUND;
 
     Heap(VM&, HeapType);
@@ -780,6 +785,7 @@ public:
     
     // Null while all cells count as shared. That changes only at the end of a global collection.
     LocalCollector* localCollector() const { return m_threadLocalCollector ? localCollectorUnlessSuspended() : nullptr; }
+    LocalCollector* localCollectorEvenIfSuspended() const { return m_threadLocalCollector.get(); }
     bool isCollectingLocally() const { return m_isCollectingLocally; }
     // Another one after each collection that has stopped this VM.
     uint32_t collectionVersion() const { return m_objectSpace.newlyAllocatedVersion() + m_numberOfLocalCollections; }
@@ -819,13 +825,13 @@ public:
 private:
     friend class AllocatingScope;
     friend class LocalCollector;
-    friend void pinForLocalCollectorSlow(VM&, HeapCell*);
     friend class CollectingScope;
     friend class Collector;
     friend class DeferGC;
     friend class DeferGCForAWhile;
     friend class HeapUtil;
     friend class MarkStackMergingConstraint;
+    friend class PublicationVerifier;
     friend class MarkedSpace;
     friend class RunningScope;
     friend class SlotVisitor;
@@ -949,6 +955,8 @@ private:
     void reapWeakHandles() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void reconcileWeakGCHashTables() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void sweepArrayBuffers() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    void addPendingReference(JSCell*, ArrayBuffer*);
+    void markDataOfLocalArrayBuffers(SlotVisitor&);
     bool addReferenceWithThreads(JSCell*, ArrayBuffer*);
     size_t firstArrayBufferWithDataToMark() const { return m_collectionScope == CollectionScope::Eden ? m_numberOfOldArrayBuffersWithDataInHeap : 0; }
     void snapshotUnswept() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);

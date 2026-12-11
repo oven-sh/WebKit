@@ -10,6 +10,8 @@
 #include "CodeBlock.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
+#include "JSLexicalEnvironment.h"
+#include "Publication.h"
 #include "StringPrototype.h"
 #include "VMEntryScopeInlines.h"
 #include "VMGroup.h"
@@ -322,8 +324,18 @@ extern "C" EncodedJSValue SYSV_ABI llint_get_length_from_cache_of_thread(JSCell*
 extern "C" EncodedJSValue SYSV_ABI llint_write_barrier_of_current_thread(JSCell*, EncodedJSValue) REFERENCED_FROM_ASM WTF_INTERNAL;
 extern "C" EncodedJSValue SYSV_ABI llint_write_barrier_of_current_thread(JSCell* cell, EncodedJSValue resultOfCaller)
 {
-    VMGroup::currentVM()->writeBarrier(cell);
+    VMGroup::currentVM()->heap.writeBarrierWithoutPublication(cell);
     return resultOfCaller;
+}
+
+extern "C" void SYSV_ABI llint_will_store(JSCell*, JSCell*, OpPutToScope::Metadata*, VM&) REFERENCED_FROM_ASM WTF_INTERNAL;
+extern "C" void SYSV_ABI llint_will_store(JSCell* owner, JSCell* value, OpPutToScope::Metadata* site, VM& vm)
+{
+    const void* slot = nullptr;
+    if (site && owner->type() == LexicalEnvironmentType && (site->m_getPutInfo.resolveType() == ClosureVar || site->m_getPutInfo.resolveType() == ResolvedClosureVar))
+        slot = uncheckedDowncast<JSLexicalEnvironment>(owner)->variables() + site->m_operand;
+    if (value)
+        Publication::willStoreSlow(vm, owner, value, slot);
 }
 
 // Returns 1 if the site now has the base's structure, or the setter to call, or 0. A direct store passes no name.

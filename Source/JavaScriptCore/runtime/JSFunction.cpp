@@ -193,6 +193,7 @@ FunctionRareData* JSFunction::allocateRareData(VM& vm)
     ASSERT(!(executableOrRareData & rareDataTag));
     FunctionRareData* rareData = FunctionRareData::create(vm, std::bit_cast<ExecutableBase*>(executableOrRareData));
     executableOrRareData = std::bit_cast<uintptr_t>(rareData) | rareDataTag;
+    Publication::willStoreCell(vm, this, rareData);
 
     // A DFG compilation thread may be trying to read the rare data
     // We want to ensure that it sees it properly allocated
@@ -242,6 +243,7 @@ FunctionRareData* JSFunction::allocateAndInitializeRareData(JSGlobalObject* glob
     FunctionRareData* rareData = FunctionRareData::create(vm, std::bit_cast<ExecutableBase*>(executableOrRareData));
     rareData->initializeObjectAllocationProfile(vm, this->realm(), prototype, inlineCapacity, this);
     executableOrRareData = std::bit_cast<uintptr_t>(rareData) | rareDataTag;
+    Publication::willStoreCell(vm, this, rareData);
 
     // A DFG compilation thread may be trying to read the rare data
     // We want to ensure that it sees it properly allocated

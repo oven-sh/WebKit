@@ -97,7 +97,8 @@ bool JSObject::tryMoveElementsStartForward(VM& vm, unsigned count)
     newButterfly->setVectorLength(vectorLength - count);
     newButterfly->indexingHeader()->elementsStartOffset(propertyCapacity) = numberOfFreeSlots + count;
     WTF::storeStoreFence();
-    butterflyRef().set(vm, this, newButterfly);
+    butterflyRef().setWithoutBarrier(newButterfly);
+    vm.heap.writeBarrierWithoutPublication(this);
     return true;
 }
 
@@ -140,7 +141,8 @@ bool JSObject::tryMoveElementsStartBackward(VM& vm, unsigned count)
     newButterfly->setVectorLength(vectorLength + count);
     Butterfly::clearRange(indexingType(), newButterfly, 0, count);
     WTF::storeStoreFence();
-    butterflyRef().set(vm, this, newButterfly);
+    butterflyRef().setWithoutBarrier(newButterfly);
+    vm.heap.writeBarrierWithoutPublication(this);
     return true;
 }
 

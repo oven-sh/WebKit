@@ -23,6 +23,7 @@
 #include "JSPromise.h"
 #include "JSThread.h"
 #include "ObjectConstructor.h"
+#include "Publication.h"
 #include "RegExpGlobalDataInlines.h"
 #include "ThreadSynchronization.h"
 #include <wtf/RunLoop.h>
@@ -62,8 +63,6 @@ template<typename Visitor>
 void ThreadRealmState::visitAggregateImpl(Visitor& visitor)
 {
     visitor.appendUnbarriered(realmOfLastRegExpGlobalData);
-    if (lastRegExpGlobalData && Options::useUnsoundLocalCollection())
-        lastRegExpGlobalData->visitAggregate(visitor);
 #if USE(BUN_JSC_ADDITIONS)
     visitor.appendUnbarriered(asyncContextData);
 #endif
@@ -468,6 +467,7 @@ public:
             return true;
         }
         if (WriteBarrierBase<Unknown>* variable = globalVariableToWrite()) {
+            Publication::willStore(m_vm, m_object, value);
             if (WTF::atomicCompareExchangeStrong(std::bit_cast<EncodedJSValue*>(variable->slot()), JSValue::encode(loaded), JSValue::encode(value)) != JSValue::encode(loaded))
                 return false;
             m_vm.writeBarrier(m_object, value);
@@ -746,6 +746,7 @@ static ALWAYS_INLINE JSValue tryAtomicOnSlotWithoutLock(CallFrame* callFrame, Pr
                 return next;
             if (!state.objects->layouts.accept(*field, next) || !AOT::tryWriteSlot(state.instance, representation, &bits, next))
                 return { };
+            Publication::willStore(vm, object, next);
             if (slot.compare_exchange_strong(word, static_cast<Word>(bits))) {
                 vm.writeBarrier(object, next);
                 return operation == PropertyAtomic::Store ? operand : current;

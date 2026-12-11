@@ -46,6 +46,7 @@
 #include "GetterSetter.h"
 #include "JSArrayBufferView.h"
 #include "JSCInlines.h"
+#include "LocalCollector.h"
 #include "JSMapInlines.h"
 #include "JSSetInlines.h"
 #include "MapConstructor.h"
@@ -216,6 +217,13 @@ void ClassTable::willStartFirstThread(VM& vm)
     m_hasOtherThreads = true;
     for (uint32_t offset : m_tables.classes().last(m_tables.numberOfClasses()))
         finishLazyClass(vm, *m_tables.at<LayoutData>(offset));
+    // Any thread can take these from the tables, which hold them weakly.
+    if (auto* local = vm.heap.localCollector()) {
+        for (auto& evaluation : m_evaluationsHeldWhileReached.values())
+            local->publish(evaluation.classObject);
+        for (JSCell* holder : m_classSidesByHolder.keys())
+            local->publish(holder);
+    }
 }
 
 void RuntimeHooks::willStartFirstThread(VM& vm)
@@ -899,6 +907,7 @@ void ClassTable::registerClassPrototype(const LayoutData& classLayout, JSObject*
         unfinished->prototype = prototype;
         return;
     }
+    Publication::willStoreCell(runningVM(m_state), nullptr, prototype);
     publicationFence();
     ASSERT((classLayout.evaluation() == EvaluationState::ProvenOnce || !isDefinedByClass(classLayout)) && !classPrototypeIfExists(classLayout));
     FunctionID constructor(classLayout.classData().classConstructor);
@@ -932,6 +941,7 @@ bool ClassTable::tryHoldClassObjectWhileReached(const LayoutData& constructed, F
         m_state.immortalCells->add(mark);
         m_markOfEvaluationThatDied = mark;
     }
+    Publication::willStoreCell(runningVM(m_state), nullptr, classObject);
     Locker locker { m_state.caches->lock() };
     bool isFirst = m_evaluationsHeldWhileReached.add(function.index(), EvaluationHeldWhileReached { classObject, m_tables.rankOfClass(constructed.index) }).isNewEntry;
     RELEASE_ASSERT(isFirst);

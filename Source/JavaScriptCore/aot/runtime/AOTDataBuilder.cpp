@@ -38,6 +38,7 @@
 #include "LocalAllocatorInlines.h"
 #include "ObjectConstructor.h"
 #include "ObjectInitializationScope.h"
+#include "Publication.h"
 #include <bit>
 #include <span>
 
@@ -532,6 +533,7 @@ JSObject* tryBuildData(JSGlobalObject* realm, State& state, const DataRequest& r
         RETURN_IF_EXCEPTION(scope, nullptr);
         vm.mutatorFence();
         publicationFence();
+        Publication::publish(shared->vm(), shared);
         state.statics->setCell(request.sharedStorageOffset, shared);
         return shared;
     }
@@ -542,6 +544,7 @@ JSObject* tryBuildData(JSGlobalObject* realm, State& state, const DataRequest& r
         RETURN_IF_EXCEPTION(scope, nullptr);
         vm.mutatorFence();
         publicationFence();
+        Publication::publish(shared->vm(), shared);
         state.statics->setCell(request.sharedStorageOffset, shared);
     }
     return CommonSlowPaths::allocateNewArrayBuffer(vm, realm->arrayStructureForIndexingTypeDuringAllocation(shared->indexingMode()), shared);

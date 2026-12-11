@@ -533,6 +533,8 @@ static void storeAssignedMember(State& state, const AssignedMemberData& member, 
     if (word == JSValue::encode(found))
         return;
     bool wasLost = JSValue::decode(word).isUndefined();
+    if (found.isCell())
+        Publication::willStoreCell(runningVM(state), nullptr, found.asCell());
     publicationFence();
     word = JSValue::encode(found);
     if (wasLost != found.isUndefined())
@@ -1450,6 +1452,7 @@ void ClassTable::armMemberGuards(VM& vm, const LayoutData& layout, ClassSide sid
     }
     ASSERT(!isDefinedByClass(layout) || !holder->structure()->hasPolyProto());
     reportReplacementsOnHolder(vm, layout, side, holder, nullptr);
+    Publication::willStoreCell(vm, nullptr, holder);
     auto entry = m_classSidesByHolder.add(holder, encodeSideOfClassHolder(layout, side));
     bool isEnteredForThisSide = entry.iterator->value == encodeSideOfClassHolder(layout, side);
     if (entry.isNewEntry)

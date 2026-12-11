@@ -17,6 +17,7 @@
 #include "AOTStubsArithmetic.h"
 #include "AOTRepresentationRules.h"
 #include "AOTSlotPlan.h"
+#include "AOTStubsBarriers.h"
 #include "AOTStubsOperations.h"
 #include "AOTGenerator.h"
 #include "AOTSavedFrame.h"
@@ -26,6 +27,7 @@
 #include "AllowMacroScratchRegisterUsage.h"
 #include "CellLockAssembler.h"
 #include "JSCJSValueInlines.h"
+#include "AOTPublishedOperands.h"
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -1588,6 +1590,16 @@ void StraightEmitter::generateOperation(const BodyValue& value)
     if (m_generatorFrame) {
         checkEscapingScopeSlots(value.id().index(), false);
         checkStoredValueProofs(value);
+    }
+    if (Options::usePublicationBarrier() && program().usesThreads) [[unlikely]] {
+        forEachOperandToPublish(value.opcode(), value, plan(), [&](ValueID owner, ValueID stored) {
+            if (constantOf(stored))
+                return;
+            if (m_valueInRegister)
+                storeWhatWaitsInRegister();
+            StraightArgument arguments[] { owner ? StraightArgument(owner) : StraightArgument::word(0), stored };
+            callStub(Origin { }, publish(), arguments, { });
+        });
     }
     // See BarrierEmitter::fenceBeforePublication().
     if (!isX86_64() && isShared(value))
