@@ -339,7 +339,8 @@ private:
     void setCurrentFiber(ThreadFiber&);
     void leaveStack(ThreadFiber&);
     void giveStack(ThreadFiber&);
-    bool tryPrepareStack(ThreadFiber&);
+    ThreadFiber* tryPrepareStack(ThreadFiber&);
+    ThreadFiber* tryPrepareStackSlow(ThreadFiber&);
     void didFindNoStack(ThreadFiber&);
     void finishTurnOfNested(JSThread*);
     ThreadStack* tryChooseStack(ThreadFiber::Job, bool mayShare = true);

@@ -386,19 +386,23 @@ NEVER_INLINE void ThreadCarrier::makeResident(ThreadStack& stack)
     m_residentStacks.append(&stack);
 }
 
-// A switch cannot fail, so this comes first. After true the fiber has to run next, and after false it has been dealt with.
-ALWAYS_INLINE bool ThreadCarrier::tryPrepareStack(ThreadFiber& fiber)
+// A switch cannot fail, so this comes first. A fiber that is returned has to run next, and any other has been dealt with.
+ALWAYS_INLINE ThreadFiber* ThreadCarrier::tryPrepareStack(ThreadFiber& fiber)
 {
-    if (fiber.stack) {
-        if (!ThreadPlatform::commitsStacks || tryCommit(*fiber.stack, false))
-            return true;
-    } else if (m_currentStack->isShared && !m_currentStack->numberOfFibers) {
-        m_preparedStack = m_currentStack;
-        return true;
-    } else if ((m_preparedStack = tryChooseStack(fiber.job))) [[likely]]
-        return true;
+    if (fiber.stack)
+        return !ThreadPlatform::commitsStacks || fiber.stack->isResident ? &fiber : tryPrepareStackSlow(fiber);
+    if (!m_currentStack->isShared || m_currentStack->numberOfFibers)
+        return tryPrepareStackSlow(fiber);
+    m_preparedStack = m_currentStack;
+    return &fiber;
+}
+
+NEVER_INLINE ThreadFiber* ThreadCarrier::tryPrepareStackSlow(ThreadFiber& fiber)
+{
+    if (ThreadPlatform::commitsStacks && fiber.stack ? tryCommit(*fiber.stack, false) : !!(m_preparedStack = tryChooseStack(fiber.job))) [[likely]]
+        return &fiber;
     didFindNoStack(fiber);
-    return false;
+    return nullptr;
 }
 
 NEVER_INLINE void ThreadCarrier::didFindNoStack(ThreadFiber& fiber)
@@ -1016,7 +1020,7 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::takeReady()
         m_firstReady = fiber->nextReady;
         ThreadFiber* occupant = fiber->stack ? fiber->stack->occupant : nullptr;
         if (!occupant || occupant == fiber || !(occupant->numberOfPins || (occupant == m_current && hasNativeFrames()))) [[likely]] {
-            if (tryPrepareStack(*fiber)) [[likely]]
+            if ((fiber = tryPrepareStack(*fiber))) [[likely]]
                 return fiber;
             continue;
         }
@@ -1267,7 +1271,7 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
         takeInbox();
         if (m_requests.load() || m_requestsToResume.load()) [[unlikely]] {
             m_wantedThread = nullptr;
-            if (ThreadFiber* fiber = handleRequests(); fiber ? tryPrepareStack(*fiber) : m_isEnding) {
+            if (ThreadFiber* fiber = handleRequests(); (fiber && (fiber = tryPrepareStack(*fiber))) || m_isEnding) {
                 m_threadForHandOff = nullptr;
                 return fiber;
             }
@@ -1283,7 +1287,7 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
         }
         if (!m_handOff && !isRoot()) {
             if (ThreadFiber* fiber = findNewThread()) {
-                if (tryPrepareStack(*fiber)) [[likely]]
+                if ((fiber = tryPrepareStack(*fiber))) [[likely]]
                     return fiber;
                 continue;
             }
