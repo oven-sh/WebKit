@@ -356,6 +356,16 @@ private:
     static bool isFollowedByThreeLittleTests(const Block*);
     static bool areOneValue(const Operation*, const Operation*);
     void askEqualitiesBySwitch(Block* first);
+    struct TestOfRange {
+        const Operation* subject;
+        uint32_t low;
+        uint32_t high;
+        Edge inside;
+        Edge outside;
+    };
+    static constexpr uint32_t maxValuesInTableOfRanges = 256;
+    std::optional<TestOfRange> describeTestOfSmallRange(const Block*);
+    void askRangesByTable(Block* link);
     NEVER_INLINE void askTestsBehindNextThatImplyThem();
 
     struct JoinPassedBy {
@@ -401,6 +411,7 @@ private:
     ArenaVector<TestOfBranch> m_testsOfBranches;
     bool m_testsOfBranchesAreInOrder { true };
     ArenaVector<Block*> m_blocksMaybePassingTests;
+    ArenaVector<Block*> m_blocksAskingRanges;
     ArenaVector<Block*> m_blocksComparingNumbers;
     ArenaVector<Block*> m_blocksChoosingDifferences;
     ArenaVector<TestOfBlock> m_testsOfBlocks;
@@ -1833,6 +1844,7 @@ void JumpThreader::askBothBoundsAtOnce(Block* first)
         if (!holdsNothingButItsTest(second) || !canGainPredecessor(inside))
             continue;
         Order::askBothBoundsAtOnce(first, leavingSuccessorOfFirst, second, leavingSuccessorOfSecond, const_cast<Operation*>(firstTest->subject), static_cast<int32_t>(low), static_cast<int32_t>(high));
+        m_blocksAskingRanges.append(m_arena, first);
         return;
     }
 }
@@ -1915,6 +1927,75 @@ void JumpThreader::askEqualitiesBySwitch(Block* first)
         return;
     std::ranges::sort(cases, { }, &Order::CaseOfEquality::value);
     Order::askEqualitiesBySwitch(first, const_cast<Operation*>(subject), laterLinks.span(), cases.span(), otherwise);
+}
+
+std::optional<JumpThreader::TestOfRange> JumpThreader::describeTestOfSmallRange(const Block* block)
+{
+    std::optional<LeavingTest> test = describeTestLeavingBy(block, 0);
+    if (!test || test->subject->type() != Int32 || !block->upsilons().empty())
+        return std::nullopt;
+    const Operation* subject = test->subject;
+    int64_t low = static_cast<uint32_t>(test->constant);
+    int64_t high = low;
+    if (test->relation == BelowEqual) {
+        low = 0;
+        if (subject->opcode() == Add && subject->child(1)->hasInt32()) {
+            low = -static_cast<int64_t>(subject->child(1)->asInt32());
+            high += low;
+            subject = subject->child(0);
+        }
+    } else if (test->relation != Equal && test->relation != NotEqual)
+        return std::nullopt;
+    if (low < 0 || high >= maxValuesInTableOfRanges)
+        return std::nullopt;
+    unsigned inside = (test->relation != NotEqual) == test->leavesWhenItHolds ? 0 : 1;
+    return TestOfRange { subject, static_cast<uint32_t>(low), static_cast<uint32_t>(high), block->successor(inside), block->successor(1 - inside) };
+}
+
+// A class of characters. Which of its ranges the next one lies in cannot be predicted, whether it lies in any mostly can.
+void JumpThreader::askRangesByTable(Block* link)
+{
+    static constexpr size_t minLinks = 3;
+    static constexpr unsigned minRanges = 2;
+
+    std::optional<TestOfRange> head = describeTestOfSmallRange(link);
+    if (!head)
+        return;
+    auto goesOnIn = [&](const TestOfRange& test, const Block* next, const TestOfRange& nextTest) {
+        return test.outside.block() == next && test.outside.edgeClass() == EdgeClass::Normal && next->numberOfIncomingEdges() == 1 && areOneValue(test.subject, nextTest.subject)
+            && leadToOnePlace(test.inside.block(), nextTest.inside.block()) && holdsNothingButItsTest(next);
+    };
+    Block* first = link;
+    for (Block* before; (before = first->singlePredecessor()) && before != link; first = before) {
+        std::optional<TestOfRange> test = describeTestOfSmallRange(before);
+        if (!test || !goesOnIn(*test, first, *head))
+            break;
+        head = test;
+    }
+
+    std::array<uint8_t, maxValuesInTableOfRanges> table { };
+    Vector<Block*, 8> links { first };
+    uint32_t greatest = 0;
+    unsigned numberOfRanges = 0;
+    EdgeClass classOfInside = head->inside.edgeClass();
+    TestOfRange last = *head;
+    for (;;) {
+        std::ranges::fill(std::span { table }.subspan(last.low, last.high - last.low + 1), 1);
+        greatest = std::max(greatest, last.high);
+        numberOfRanges += last.low != last.high;
+        classOfInside = std::min(classOfInside, last.inside.edgeClass());
+        Block* next = last.outside.block();
+        std::optional<TestOfRange> test = next != first ? describeTestOfSmallRange(next) : std::nullopt;
+        if (!test || !goesOnIn(last, next, *test))
+            break;
+        links.append(next);
+        last = *test;
+    }
+    Block* inside = head->inside.block();
+    Block* outside = last.outside.block();
+    if (links.size() < minLinks || numberOfRanges < minRanges || inside == outside || inside == first || outside == first || !canGainPredecessor(inside) || !canGainPredecessor(outside))
+        return;
+    Order::askByteOfTable(first, links[1], const_cast<Operation*>(head->subject), std::span { table }.first(isASCII(greatest) ? table.size() / 2 : table.size()), Edge(inside, classOfInside), last.outside);
 }
 
 void JumpThreader::askTestsBehindNextThatImplyThem()
@@ -2239,6 +2320,8 @@ void JumpThreader::run()
         threadEdgesPastDecidedTests();
         letGoOfBlocksThatWereInHand();
         askTestsBehindNextThatImplyThem();
+        for (Block* block : m_blocksAskingRanges)
+            askRangesByTable(block);
     }
     for (Block* block : m_blocksMaybePassingTests)
         passTestToJoin(block);
