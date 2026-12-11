@@ -35,6 +35,7 @@
 #include "FFIStubs.h"
 #include "JITCode.h"
 #include "JSCInlines.h"
+#include "ThreadScheduler.h"
 #include "JSObjectInlines.h"
 #include "NativeExecutable.h"
 #include "SlotVisitorInlines.h"
@@ -99,6 +100,8 @@ JSFFIFunction* JSFFIFunction::create(VM& vm, JSGlobalObject* globalObject, Struc
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (threadsEnabled()) [[unlikely]]
+        ThreadScheduler::keepVMsOnTheirThreads(vm);
     FFI::CodeSource source = FFI::codeSource();
     if (source == FFI::CodeSource::None) [[unlikely]] {
         throwTypeError(globalObject, scope, "bun:ffi requires the JIT"_s);

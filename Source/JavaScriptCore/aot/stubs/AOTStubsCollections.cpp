@@ -845,6 +845,11 @@ static void emitFindSubstringByItsCharacters(StubAssembler& jit, const HashTable
         isOther.append(jit.branchTestPtr(CCallHelpers::NonZero, characters, TrustedImm32(UsesOfSubstringAsKey::two)));
         jit.add64(TrustedImm32(UsesOfSubstringAsKey::one), characters);
         jit.store64(characters, Address(registers.key, JSRopeString::offsetOfFiber0()));
+    } else {
+        // Its uses cannot be counted with a plain store.
+        constexpr int32_t maxLengthHashedAgain = 48;
+        isOther.append(jit.branch32(CCallHelpers::Above, Address(registers.key, JSRopeString::offsetOfLength()), TrustedImm32(maxLengthHashedAgain)));
+        isOther.append(branchIfSurvivedCollection(jit, registers.key));
     }
     load8BitCharactersOfSubstring(jit, registers.key, characters, length, isOther);
     jit.load32(Address(registers.key, JSRopeString::offsetOfLength()), length);

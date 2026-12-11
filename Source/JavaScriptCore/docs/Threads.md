@@ -50,28 +50,33 @@ Only Linux x86-64 has this so far. Outside of this section and the one above, "t
   when there are `jsThreadCarriers`, and if no idle one has far fewer.
 - **Lending.** Any worker can enter an idle carrier, by loading its thread pointer and its stack pointer. A carrier that wakes an idle one and then
   parks goes there directly, so Threads that take turns stay on one core although they have two VMs. If it does not park, a spinning or napping
-  worker finds the other. The root takes part, so its kernel thread ID can change at a blocking call. `useJSThreadLending=0` turns this off.
-- **Stacks.** The fibers of a carrier take turns on `jsThreadStacksPerCarrier` stacks. Frames are copied away when another fiber needs their stack,
-  and come back to the same address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`.
-  With 0 stacks nothing is copied. A collection scans a fiber if it is full or the fiber has run since it was last scanned.
+  worker finds the other. The root takes part, so its kernel thread ID can change at a blocking call. Whatever goes by the kernel's thread first calls
+  `keepVMsOnTheirThreads()`, which ends lending for the group: `setuid()` and its relatives, priorities, CPU time of a thread, addons, FFI and the sampling profiler.
+  It never begins with a watchdog, with a preloaded library or with `useJSThreadLending=0`.
+- **Stacks.** Each fiber has addresses of its own, and about 128 of a carrier have their pages. The frames of the others are copied away, and come back to the same
+  address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. Only the first 64 stacks of a carrier have
+  a guard page. A collection scans a fiber if it is full or the fiber has run since it was last scanned.
 - **State.** What a Thread has in the VM stays there until another Thread needs the VM (`setThreadAside()`). A new member of the VM, of the `Instance` or of the
   embedder that describes a call on the stack, or that compiled code keeps across a poll, has to be added to `setRareStateAside()`.
-- **Turns.** After its function, a Thread runs its microtasks and the tasks of its `ThreadMailbox`, on a stack that it has to itself. Between two turns it has
-  no frames. A Thread that changes `Client::state()`, by a timer or by I/O, runs the event loop of its carrier, which takes no new Thread until that is over.
+- **Turns.** After its function, a Thread runs its microtasks and the tasks of its `ThreadMailbox`. Between two turns it has no frames.
+- **Event loops.** A Thread that changes `Client::state()`, by a timer or by I/O, claims an event loop, which the client puts in the VM whenever that Thread runs.
+  The loop parks in `waitForEvents()`, and one native thread watches the descriptors of all. Up to `jsThreadCarriers` Threads that are alone on their carrier
+  block on their descriptor themselves, and keep the carrier. The shell has one loop for all Threads of a VM, and the first runs the callbacks of the others.
+- **System calls** that can wait for another Thread are made by a helper if the carrier has other Threads (`tryRunElsewhere()`).
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
-  It preempts, at a poll of JavaScript code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
+  It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
   waited long although every core is busy, first on spare carriers.
 
 ### What Threads of one carrier still share
 
-These need more blocked Threads than `jsThreadCarriers`.
+Threads share a carrier when more than `jsThreadCarriers` are blocked, when twice as many compute, or when `join()` runs one.
 
-- If several of them use the event loop, the first runs all their callbacks as its own, only while none of the others is in a turn, and they end together.
-- One that is in a system call, in WebAssembly or in other native code keeps the others waiting.
-- A fiber whose frames have been copied cannot go on while a pinned one is on its stack. If that one is waiting for it, they deadlock.
-
-A Thread that `join()` runs is on the joiner's carrier however few there are. What belongs to a VM, as a WebAssembly instance or a host object
-does, can be used by all Threads of its carrier. A `FinalizationRegistry` goes to the root if another Thread has its VM at a collection.
+- What belongs to a VM, as a WebAssembly instance or a host object does, can be used by all Threads of its carrier, where any other gets `ConcurrentAccessError`.
+- A task for the thread that made a cell goes to any event loop of that cell's VM.
+- Native code that neither parks nor polls keeps the others waiting: an FFI call, one search of a regular expression, a query or the busy handler of SQLite.
+  If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second.
+- With `jsThreadStacksPerCarrier`, or under a limit on the address space or on data, fibers take turns on the same addresses. One whose frames have been copied
+  cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
 
 ## A thread is a VM
 
@@ -499,7 +504,7 @@ under way as if all its cells had been allocated since that began.
 
 Without threads, eden can be twice the old generation or more. Cells do not move, so a heap that is growing ends up with all the garbage of
 its last eden as holes. Once a thread has been started, eden is limited to an eighth of the heap (`updateLimitOfEden()`), but to no less than
-512 MB (a 32nd of a small machine's memory), than the threads' shares, than what keeps its pauses to a tenth of the running time, or than
+32 MB (a 32nd of a small machine's memory), than the threads' shares, than what keeps its pauses to a tenth of the running time, or than
 the last full collection freed of the old generation. Full collections, and the point where marking stops being concurrent, still go by
 the size without the limit. A full collection that is due waits for less than a whole eden, so a heap that only grows has more of them.
 

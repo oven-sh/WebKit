@@ -578,6 +578,7 @@ ftl/FTLValueRange.cpp
 
 heap/AlignedMemoryAllocator.cpp
 heap/Allocator.cpp
+heap/BlockChunks.cpp @no-unify
 heap/BlockDirectory.cpp
 heap/CagedAlignedMemoryAllocator.cpp @no-unify
 heap/CellAttributes.cpp
@@ -1216,6 +1217,7 @@ runtime/TestRunnerUtils.cpp
 runtime/ThreadAPI.cpp
 runtime/ThreadCarrier.cpp @no-unify
 runtime/ThreadCarrierPool.cpp @no-unify
+runtime/ThreadHelpers.cpp @no-unify
 runtime/ThreadLocks.cpp
 runtime/ThreadMemory.cpp
 runtime/ThreadRestriction.cpp

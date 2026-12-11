@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--forceRAMSize=1073741824", "--smallHeapGrowthFactor=1.5", "--largeHeapGrowthFactor=1.5", "--maxEdenSizePerJSThread=1048576")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1", "--forceRAMSize=8589934592", "--smallHeapGrowthFactor=1.5", "--largeHeapGrowthFactor=1.5", "--maxEdenSizePerJSThread=1048576")
 load("./resources/harness.js", "caller relative");
 
 // Buffers count towards the size of the heap, and nothing touches their pages.

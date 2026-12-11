@@ -1129,10 +1129,10 @@ JSPromise* settleOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promis
     RefPtr<AwaitedImports> imports;
     if (vm.groupMember()->thread)
         imports = AwaitedImports::add(vm, { result, evaluated, ticket });
-    ModuleThreadsInternal::whenSettled(globalObject, promise, [home = &vm, ticket = WTF::move(ticket), imports = WTF::move(imports), result, settle](JSGlobalObject* globalObject) {
+    ModuleThreadsInternal::whenSettled(globalObject, promise, [home = &vm, threadID = JSThread::currentID(vm), ticket = WTF::move(ticket), imports = WTF::move(imports), result, settle](JSGlobalObject* globalObject) {
         if (imports && !imports->remove(result))
             return;
-        bool isHome = &globalObject->vm() == home;
+        bool isHome = &globalObject->vm() == home && JSThread::currentID(*home) == threadID;
         if (isHome)
             settle(*home);
         home->deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [home, isHome, settle](DeferredWorkTimer::Ticket&) {

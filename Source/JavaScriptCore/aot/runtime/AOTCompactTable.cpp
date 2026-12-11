@@ -1021,11 +1021,12 @@ static ALWAYS_INLINE bool tryShareCharactersOfEqual(JSRopeString* piece, StringI
     return true;
 }
 
+static constexpr size_t maxLengthOfCopiedKey = 128;
+
 // A key that shared the characters of a long text would keep all of it alive, and every hit would miss the cache there.
 template<typename CharacterType>
 static Ref<StringImpl> makeCharactersOfKey(StringImpl& base, unsigned offset, std::span<const CharacterType> characters, unsigned hash)
 {
-    static constexpr size_t maxLengthOfCopiedKey = 128;
     if (characters.size() == base.length())
         return base;
     if (characters.size() > maxLengthOfCopiedKey)
@@ -2247,7 +2248,9 @@ static ALWAYS_INLINE CompactTable::QuickLookup tryFindSubstringQuickly(JSObject*
             else
                 recordSubstringHit(rope);
         } else if (lookup.result == QuickLookup::Absent && !keepsHash) {
-            rope->resolveBySharing(makeCharactersOfKey(const_cast<StringImpl&>(*baseImpl), offset, text, hash).get());
+            // A long copy waits until the substring does become a key.
+            if (length <= maxLengthHashedAgain || length > maxLengthOfCopiedKey)
+                rope->resolveBySharing(makeCharactersOfKey(const_cast<StringImpl&>(*baseImpl), offset, text, hash).get());
         }
         return lookup.result;
     };

@@ -266,8 +266,10 @@ void* ThreadCarrierPool::runWorker(void* argument)
     ThreadWorker& worker = *last.m_worker;
     // A signal handler writes errno, which the monitor does not read.
     bool lends = pool.m_lends.load();
-    if (lends || &worker != &last.m_homeWorker)
+    if (lends || &worker != &last.m_homeWorker) {
+        worker.hasOwnThreadPointer = false;
         setThreadPointer(pool.m_threadPointerOfMonitor);
+    }
     bool hasNews = last.leave();
     bool stays = hasNews && (lends || &worker == &last.m_homeWorker) && last.tryEnter(worker);
     if (hasNews && !stays)
@@ -716,13 +718,23 @@ void ThreadCarrierPool::startOverdueThreads(const Survey& survey, MonotonicTime 
     m_numberOfOverdueStarts = std::min(2 * m_numberOfOverdueStarts, limit);
 }
 
+// Such a library may go by the kernel's thread, as an allocator does that uses restartable sequences.
+static bool hasPreloadedLibrary()
+{
+    auto isSet = [](const char* name) {
+        const char* value = getenv(name);
+        return value && *value;
+    };
+    return isSet("LD_PRELOAD") || isSet("LD_AUDIT") || !access("/etc/ld.so.preload", F_OK);
+}
+
 void ThreadCarrierPool::runMonitor()
 {
     Locker locker { m_lock };
     constexpr unsigned long hasFSGSBase = 2;
     m_threadPointerOfMonitor = currentThreadPointer();
     // A watchdog goes by the CPU time of the kernel thread.
-    m_lends.store(Options::useJSThreadLending() && (getauxval(AT_HWCAP2) & hasFSGSBase) && m_mayLend && !m_group.rootVM().watchdog() && !m_isShuttingDown);
+    m_lends.store(Options::useJSThreadLending() && (getauxval(AT_HWCAP2) & hasFSGSBase) && m_mayLend && !m_group.rootVM().watchdog() && !hasPreloadedLibrary() && !m_isShuttingDown);
 
     uint64_t activity = 0;
     for (bool wasBusy = true; m_hasMonitor.load();) {
