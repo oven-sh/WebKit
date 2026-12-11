@@ -26,6 +26,7 @@
 #include "config.h"
 #include "JSArrayBufferView.h"
 
+#include "AOTImage.h"
 #include "AOTRuntimeHooks.h"
 #include "GenericTypedArrayViewInlines.h"
 #include "JSCInlines.h"
@@ -258,6 +259,23 @@ JSArrayBuffer* JSArrayBufferView::possiblySharedJSBuffer(JSGlobalObject* globalO
     return nullptr;
 }
 
+bool isNameTakenForElement([[maybe_unused]] PropertyName propertyName)
+{
+#if ENABLE(AOT)
+    StringView name(propertyName.publicName());
+    return threadsEnabled() && AOT::Image::current() && (name == "undefined"_s || name == "null"_s || name == "true"_s || name == "false"_s);
+#else
+    return false;
+#endif
+}
+
+bool refuseNameTakenForElement(JSGlobalObject* globalObject, PropertyName propertyName)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    throwTypeError(globalObject, scope, makeString("A typed array can only hold a number under the name '"_s, StringView(propertyName.publicName()), "' in an executable that uses threads"_s));
+    return false;
+}
+
 void JSArrayBufferView::didMoveStorage()
 {
 #if ENABLE(AOT)
@@ -341,6 +359,10 @@ ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
         butterfly(), vm, this, structure,
         structure->outOfLineCapacity(), false, 0, 0));
 
+    // Before other threads can find the buffer: one that has no view yet is detached without stopping anybody.
+    if (threadsEnabled()) [[unlikely]]
+        heap->addReference(this, buffer.get(), bytesAlreadyReported);
+
     {
         Locker locker { cellLock() };
         butterfly()->indexingHeader()->setArrayBuffer(buffer.get());
@@ -349,9 +371,10 @@ ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
         m_mode = WastefulTypedArray; // There is no possibility that FastTypedArray or OversizeTypedArray becomes resizable ones since resizable ones do not start with FastTypedArray or OversizeTypedArray.
     }
     vm.writeBarrier(this);
-    if (!threadsEnabled())
+    if (!threadsEnabled()) [[likely]] {
         didMoveStorage();
-    heap->addReference(this, buffer.get(), bytesAlreadyReported);
+        heap->addReference(this, buffer.get(), bytesAlreadyReported);
+    }
 
     return existingBufferInButterfly();
 }

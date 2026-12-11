@@ -15,6 +15,7 @@
 #include "AOTImage.h"
 #include "AOTInstance.h"
 #include "AOTObject.h"
+#include "AOTSharingCheck.h"
 #include "AOTState.h"
 #include "AOTUnwinding.h"
 #include "AOTVMState.h"
@@ -117,6 +118,8 @@ void zeroCachesBeforeFinalize(VM& vm, CollectionScope scope)
 
 void finalize(VM& vm, CollectionScope scope)
 {
+    if (auto* check = SharingCheck::ifRunning()) [[unlikely]]
+        check->didMark(vm);
     VMState& state = vm.aotState();
     {
         Locker locker { state.instancesLock };

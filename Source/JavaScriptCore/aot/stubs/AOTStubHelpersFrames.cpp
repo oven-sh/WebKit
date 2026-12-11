@@ -12,6 +12,7 @@
 #include "AOTInstance.h"
 #include "AOTStubRegisters.h"
 #include "AOTStubsCallLists.h"
+#include "CellLockAssembler.h"
 #include "VM.h"
 
 namespace JSC { namespace AOT {
@@ -138,6 +139,8 @@ void emitHostCallFrameOfCallWithCount(StubAssembler& jit, GPRReg callee, GPRReg 
 void callNativeFunction(StubAssembler& jit, CodeSpecializationKind, Address function, GPRReg)
 {
     jit.call(function, HostFunctionPtrTag);
+    if (jit.options().usesThreads)
+        CellLockAssembler::acquireFence(jit);
 }
 
 static void branchUnlessResultIs(StubAssembler& jit, HostResult expected, GPRReg result, GPRReg scratch, JumpList& isOther)

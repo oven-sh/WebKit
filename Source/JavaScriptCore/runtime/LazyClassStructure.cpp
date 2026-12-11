@@ -33,6 +33,42 @@
 
 namespace JSC {
 
+NEVER_INLINE uintptr_t initializeLazyProperty(const JSCell* owner, uintptr_t& property)
+{
+    constexpr uintptr_t lazyTag = LazyCellProperty::lazyTag;
+    constexpr uintptr_t initializingTag = LazyCellProperty::initializingTag;
+    static_assert(lazyTag == 1 && initializingTag == 2);
+
+    uintptr_t pointer = WTF::atomicLoad<MemoryOrder::Relaxed>(&property);
+    if (!(pointer & lazyTag)) // Another thread has initialized it since the caller looked.
+        return pointer;
+
+    auto function = *std::bit_cast<LazyCellProperty::FuncType*>(pointer & ~(lazyTag | initializingTag));
+    LazyCellProperty::Initializer initializer { const_cast<JSCell*>(owner), *std::bit_cast<LazyCellProperty*>(&property) };
+    if (threadsEnabled()) [[unlikely]]
+        return initializeLazyPropertyOnce(initializer.vm, owner, property, function, &initializer);
+
+    if (pointer & initializingTag)
+        return 0;
+
+    DeferTerminationForAWhile deferTerminationForAWhile { initializer.vm };
+    property |= initializingTag;
+    function(&initializer);
+    RELEASE_ASSERT(!(property & lazyTag));
+    RELEASE_ASSERT(!(property & initializingTag));
+    return property;
+}
+
+NEVER_INLINE void setLazyProperty(VM& vm, const JSCell* owner, uintptr_t& property, JSCell* value)
+{
+    RELEASE_ASSERT(!(std::bit_cast<uintptr_t>(value) & LazyCellProperty::lazyTag));
+    if (threadsEnabled()) [[unlikely]]
+        setLazyPropertyWithThreads(vm, property, std::bit_cast<uintptr_t>(value));
+    else
+        property = std::bit_cast<uintptr_t>(value);
+    vm.writeBarrier(owner, value);
+}
+
 LazyClassStructure::Initializer::Initializer(VM& vm, JSGlobalObject* global, LazyClassStructure& classStructure, const StructureInitializer& structureInit)
     : vm(vm)
     , global(global)
@@ -74,6 +110,10 @@ void LazyClassStructure::Initializer::setConstructor(JSObject* constructor)
     RELEASE_ASSERT(!this->constructor);
     
     this->constructor = constructor;
+
+    // The initializer of a class that extends this one must not have to lock it (lock rule 7).
+    if (threadsEnabled()) [[unlikely]]
+        constructor->didBecomePrototype(vm);
 
     prototype->putDirectWithoutTransition(vm, vm.propertyNames->constructor, constructor, static_cast<unsigned>(PropertyAttribute::DontEnum));
     classStructure.m_constructor.set(vm, global, constructor);

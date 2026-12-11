@@ -116,6 +116,7 @@ struct CompileOptions {
     bool checksFlowMonotonicity { false };
     ReportSet reports { };
     TestingSwitch testing { };
+    Wire::SharingSwitch sharingSwitches { };
     FaultInjection injectedFaults { };
     uint32_t understatedEffects { 0 };
     uint32_t shuffleSeed { 0 };

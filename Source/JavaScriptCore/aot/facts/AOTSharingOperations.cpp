@@ -190,6 +190,7 @@ void Flow::followModules()
             mayEvaluateAtAnyTime(id);
         if (!modulesOfStartUp.get(index) || mayListenForUncaught)
             flow(at(body).thrown, m_escaped);
+        mayPrintLater(unknownStep, at(body).thrown);
     }
 }
 

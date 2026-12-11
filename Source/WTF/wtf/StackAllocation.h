@@ -50,6 +50,14 @@ public:
         return s;
     }
 
+    // On Windows the stack is otherwise committed as it grows, by touching its pages in order.
+    static StackAllocationSpecification RequestCommittedSize(std::size_t bytes)
+    {
+        auto s = RequestSize(bytes);
+        s.m_isCommitted = true;
+        return s;
+    }
+
     static StackAllocationSpecification CustomStack(std::span<std::byte> stack)
     {
         StackAllocationSpecification s(Kind::SizeAndLocation);
@@ -58,6 +66,7 @@ public:
     }
 
     Kind kind() const { return m_kind; }
+    bool isCommitted() const { return m_isCommitted; }
     bool isKind(Kind kind) const { return this->kind() == kind; }
 
     std::size_t sizeBytes() const
@@ -81,6 +90,7 @@ private:
         : m_kind(k) { }
 
     Kind m_kind { Kind::Default };
+    bool m_isCommitted { false };
 
     union Storage {
         constexpr Storage() : sizeBytes(0) { }

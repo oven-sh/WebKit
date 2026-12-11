@@ -6,7 +6,8 @@
 #include "config.h"
 #include "ThreadLocks.h"
 
-#include "CellLockValidation.h"
+#include "AOTSharingCheck.h"
+#include "CellLockOrderValidation.h"
 #include "JSCInlines.h"
 #include "VMGroup.h"
 #include <thread>
@@ -750,14 +751,27 @@ static ALWAYS_INLINE void sleepForTesting()
 #endif
 }
 
-// Between a cell's lock and this one lies a lock of the engine, so the object has to be new or locked already: rule 7.
-static ALWAYS_INLINE void validateOrder(Word& word, Kind kind)
+template<typename Functor>
+static ALWAYS_INLINE void tellSharingCheck([[maybe_unused]] Word& word, [[maybe_unused]] const Functor& functor)
 {
-    if (!ASSERT_ENABLED || !Options::validateCellLocks() || kind != Kind::Cell)
+#if ASSERT_ENABLED && ENABLE(AOT)
+    if (auto* check = AOT::SharingCheck::ifRunning()) [[unlikely]]
+        functor(*check, std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(&word) - ThreadLocks::offsetOfWordInCell));
+#endif
+}
+
+// Between a cell's lock and this one lies a lock of the engine, so the object has to be new or locked already: rule 7.
+static ALWAYS_INLINE void validateOrder([[maybe_unused]] Word& word, [[maybe_unused]] Kind kind)
+{
+#if ASSERT_ENABLED
+    if (!Options::validateCellLocks())
         return;
+    if (activeEntries().empty())
+        CellLockValidation::willTakeOutermostLock();
     auto* cell = std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(&word) - ThreadLocks::offsetOfWordInCell);
-    if (cell->isObject() && !std::ranges::all_of(entriesUpToLastOfEngine(activeEntries()), &Entry::isOfEngine))
-        CellLockValidation::willWrite(cell);
+    if (kind == Kind::Cell && cell->isObject() && !std::ranges::all_of(entriesUpToLastOfEngine(activeEntries()), &Entry::isOfEngine))
+        CellLockValidation::willLockInsideEngineLock(cell);
+#endif
 }
 
 } // namespace ThreadLocksInternal
@@ -767,6 +781,8 @@ void ThreadLocks::lock(Word& word, Kind kind)
     ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::validateOrder(word, kind);
     ThreadLocksInternal::lock(word, kind);
+    if (kind == Kind::Cell)
+        ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* cell) { check.didLock(cell); });
 }
 
 bool ThreadLocks::tryLock(Word& word, Kind kind)
@@ -777,11 +793,15 @@ bool ThreadLocks::tryLock(Word& word, Kind kind)
 void ThreadLocks::lockShared(Word& word, const JSCell* cell)
 {
     ThreadLocksInternal::sleepForTesting();
+    ThreadLocksInternal::validateOrder(word, Kind::SharedCell);
     ThreadLocksInternal::lockShared(word, cell);
+    if (cell)
+        ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* locked) { check.didLockShared(locked); });
 }
 
 void ThreadLocks::unlock(Word& word)
 {
+    ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* cell) { check.willUnlock(cell); });
     ThreadLocksInternal::unlock(word);
     ThreadLocksInternal::sleepForTesting();
 }
@@ -791,7 +811,7 @@ bool ThreadLocks::holdsAny()
     return ThreadLocksInternal::s_current.top[-1].word;
 }
 
-bool ThreadLocks::holds(Word& word)
+NEVER_INLINE bool ThreadLocks::holds(Word& word)
 {
     return outermostEntryOf(ThreadLocksInternal::activeEntries(), word);
 }

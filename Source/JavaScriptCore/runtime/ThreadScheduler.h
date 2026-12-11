@@ -152,6 +152,7 @@ private:
     void resume(Runner&, VM&);
     void runJob(Runner&, VM&, JSThread*);
     void didFailToRun(Runner&);
+    void waitUntilFewRunnersAreStarting();
     void retire(Runner&);
     void didFinishJob(VM&);
     bool hasRunnerWithJob() const;
@@ -176,6 +177,7 @@ private:
     unsigned m_numberOfRunningThreads { 0 };
     // A terminated thread leaves its event loop as it was, so its runner gets no other job.
     unsigned m_numberOfRetiredRunners { 0 };
+    std::atomic<unsigned> m_numberOfStartingRunners { 0 };
     bool m_isShuttingDown { false };
     enum class Teardown : uint8_t { None, Clients, VMs };
     Teardown m_teardown { Teardown::None };

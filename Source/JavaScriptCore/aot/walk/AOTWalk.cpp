@@ -56,6 +56,7 @@
 #include "AOTWalkBirths.h"
 #include "AOTWalkMergedObjects.h"
 #include "AOTWalkSharing.h"
+#include "AOTWalkSharingChecks.h"
 #include "AOTWalkStrings.h"
 #include "AOTWalkWrittenDescriptors.h"
 #include <algorithm>
@@ -2920,6 +2921,11 @@ void Walker::checkThatMemoryAnswersAsBelieved(Reference believed, Draft&& readAg
 
 void Walker::checkThatValuesAreTheSame(Reference found, Reference believed, Origin origin)
 {
+    // Another thread may have stored in between.
+    if (found && found.isRecord() && m_code.at(underlyingCellOf(m_code, found.id())).isShared()) {
+        ++m_untestableProofCount;
+        return;
+    }
     auto isSame = [&](Reference left, Reference right) -> Reference {
         if (!left || !right || isUnreachable())
             return { };
@@ -3233,6 +3239,11 @@ TypeID Walker::typeThatFormSays(Reference value)
 
 void Walker::buildCheckOfProof(Reference value, TypeID proven, TypeWithoutProof told, ProofSource source, Origin origin, bool mayBringClasses, bool isNotShownToFit, bool isConstantWrittenInBody, bool standsInFrontOfStoreOfValue)
 {
+    // Another thread can end a guard at any time, and the access then counts as having come first.
+    if (hasThreads() && source == ProofSource::RememberedFact && value.isRecord() && m_code.at(value.id()).opcode == Opcode::AreMembersUnchanged) {
+        ++m_untestableProofCount;
+        return;
+    }
     TypeID withoutProof = told.type();
     Reference asked = value;
     Representation form = representationOf(value);
@@ -9257,7 +9268,11 @@ void Walker::walkStretch(BlockID inputBlock, uint32_t begin, uint32_t end)
         else if (Reference held = m_hoistedRows.isEmpty() ? Reference() : findHoistedFieldInCopy(*this, ValueID(firstValue + place)))
             bind(ValueID(firstValue + place), held);
         else if (place >= m_frames[frameIndex].walkedUpTo) {
+            if (m_inputs.options.checksSharing) [[unlikely]]
+                checkSharingInFrontOf(*this, index.value(ValueID(firstValue + place)));
             [[clang::always_inline]] walkOperation(index.value(ValueID(firstValue + place)));
+            if (m_inputs.options.checksSharing && frameIndex + 1 == m_frames.size()) [[unlikely]]
+                checkSharingBehind(*this, index.value(ValueID(firstValue + place)));
             if (m_inputs.options.verifiesCode && index.opcodeOf(ValueID(firstValue + place)) == Opcode::ElemGet) [[unlikely]]
                 holdReadToRecordMadeForIt(frameIndex, ValueID(firstValue + place));
         }
@@ -9608,6 +9623,11 @@ static bool readsHoleAsNaNInWalk(const Code& code, Reference element)
 
 bool Walker::checkWhatIsRememberedOf(const BodyValue& read)
 {
+    // A second read may find what another thread has stored. The ledger sees to it that the first is not an older answer.
+    if (mayBeChangedByAnotherThread(*this, read)) {
+        ++m_untestableProofCount;
+        return false;
+    }
     if ((isInLoop() || guardedReadArray()) && ((read.opcode() == Opcode::ElemGet && findHoistedArrayGuard(*this, read)) || readsLengthOfViewTestedInFrontOfLoop(*this, read))) {
         ++m_untestableProofCount;
         return false;

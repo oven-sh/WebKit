@@ -788,6 +788,9 @@ void checkPrototypeOfCellMadeBehindGuard(Walker& walker, Reference object, Refer
     if (passes && passes.isValue() && !walker.isUnreachable())
         walker.checkProof(passes, TypeArena::fromPrimitives(Primitive::True), TypeTable::boolean, ProofSource::RememberedFact, origin);
 
+    // Another thread may have given the function a new prototype since the guard.
+    if (walker.accessesSharedState())
+        return;
     auto readOfPrototype = [&](bool readsClassObjectItself) {
         Draft read(Opcode::GetClassPrototype, origin);
         walker.chooseConservativeFields(read);

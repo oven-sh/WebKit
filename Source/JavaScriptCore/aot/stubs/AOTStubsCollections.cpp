@@ -1506,6 +1506,77 @@ StubSignature signatureOfGrowLockedTable(StubKey key) { return signatureOfGrowCo
 void generateNewLockedTable(StubAssembler& jit) { generateNewCompactTable(jit); }
 void generateGrowLockedTable(StubAssembler& jit) { generateGrowCompactTable(jit); }
 
+StubSignature signatureOfTryStepSharedTable(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A1), gprOf(StubRegister::A2), gprOf(StubRegister::A3), gprOf(StubRegister::A4) }); }
+
+void generateTryStepSharedTable(StubAssembler& jit)
+{
+    using Address = CCallHelpers::Address;
+    using BaseIndex = CCallHelpers::BaseIndex;
+    using TrustedImm32 = CCallHelpers::TrustedImm32;
+    const bool hasValues = jit.key() == tryStepSharedTable(false);
+    const GPRReg owner = jit.operand(0);
+    const GPRReg table = jit.operand(1);
+    const GPRReg results = jit.operand(3);
+    const GPRReg word = jit.result();
+    const GPRReg entry = jit.allocateScratch(StubRegister::T9);
+    const GPRReg column = jit.allocateScratch(StubRegister::T11);
+    const Address flags(table, CompactTable::offsetOfKeysShift());
+    CCallHelpers::JumpList failed;
+    CCallHelpers::JumpList failedWithLock;
+
+    emitLockForReading(jit, owner, word, column, failed);
+    failedWithLock.append(jit.branchPtr(CCallHelpers::NotEqual, table, Address(owner, offsetOfHashTableStorage())));
+    failedWithLock.append(jit.branchIfType(table, JSCellButterflyType));
+    jit.load8(flags, word);
+    jit.and32(TrustedImm32(CompactTable::keysAreInImage | CompactTable::wasWalked), word, column);
+    failedWithLock.append(jit.branch32(CCallHelpers::NotEqual, column, TrustedImm32(CompactTable::wasWalked)));
+    jit.zeroExtend32ToWord(jit.operand(2), entry);
+    failedWithLock.append(jit.branch32(CCallHelpers::AboveOrEqual, entry, Address(table, CompactTable::offsetOfUsed())));
+    jit.and32(TrustedImm32(CompactTable::keysShiftMask), word);
+    jit.move(TrustedImm32(2), column);
+    jit.lshift64(word, column);
+    jit.add64(table, column);
+
+    auto copyFromColumn = [&](CCallHelpers::Jump isWide, bool isKey) {
+        auto finish = [&](CCallHelpers::Scale scale) {
+            if (isKey)
+                failedWithLock.append(jit.branchTest64(CCallHelpers::Zero, word));
+            jit.store64(word, Address(results, isKey ? 0 : sizeof(EncodedJSValue)));
+            if (isKey && hasValues) {
+                jit.load32(Address(table, CompactTable::offsetOfCapacity()), word);
+                jit.getEffectiveAddress(BaseIndex(column, word, scale), column);
+            }
+        };
+        jit.load32(BaseIndex(column, entry, CCallHelpers::TimesFour, CompactTable::offsetOfIndex()), word);
+        CCallHelpers::Jump isImmediate = jit.branch32(CCallHelpers::Below, word, TrustedImm32(minCell32));
+        decodeCell32(jit, word, word);
+        isImmediate.link(&jit);
+        finish(CCallHelpers::TimesFour);
+        CCallHelpers::Jump isCopied = jit.jump();
+        isWide.link(&jit);
+        jit.load64(BaseIndex(column, entry, CCallHelpers::TimesEight, CompactTable::offsetOfIndex()), word);
+        finish(CCallHelpers::TimesEight);
+        isCopied.link(&jit);
+    };
+    copyFromColumn(jit.branchTest8(CCallHelpers::NonZero, flags, TrustedImm32(CompactTable::keysAreWide)), true);
+    if (hasValues)
+        copyFromColumn(jit.branchTest8(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfValueWidth()), TrustedImm32(static_cast<int32_t>(CompactTable::Width::Wide))), false);
+    emitUnlockAfterReading(jit, owner, column);
+
+    const ptrdiff_t lastStep = VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, lastSharedStep);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), column);
+    jit.storePtr(owner, Address(column, lastStep + OBJECT_OFFSETOF(VMState::SharedStep, collection)));
+    jit.storePtr(table, Address(column, lastStep + OBJECT_OFFSETOF(VMState::SharedStep, table)));
+    jit.move(TrustedImm32(1), word);
+    jit.returnToCaller();
+
+    failedWithLock.link(&jit);
+    emitUnlockAfterReading(jit, owner, column);
+    failed.link(&jit);
+    jit.move(TrustedImm32(0), word);
+    jit.returnToCaller();
+}
+
 void generateMapNextFrontEnd(StubAssembler& jit) { emitNextFrontEnd(jit, CompactTableOwner::Map, Entry::RawMapNext); }
 void generateSetNextFrontEnd(StubAssembler& jit) { emitNextFrontEnd(jit, CompactTableOwner::Set, Entry::RawSetNext); }
 

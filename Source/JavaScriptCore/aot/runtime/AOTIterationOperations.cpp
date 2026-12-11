@@ -905,7 +905,7 @@ static NEVER_INLINE bool copyFractionsOfSharedView(JSArrayBufferView* view, doub
 template<typename View>
 static bool copyFractionsOfView(JSArrayBufferView* view, double* numbers, size_t length)
 {
-    if (view->isShared()) [[unlikely]]
+    if (view->isShared() || threadsEnabled()) [[unlikely]]
         return copyFractionsOfSharedView<View>(view, numbers, length);
     return copyFractionsOfUnsharedView<View>(view, numbers, length);
 }

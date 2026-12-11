@@ -576,8 +576,11 @@ static void finishInstanceOrView(VM& vm, Instance* instance, Instance* home)
     instance->state->caches->addClearedEachCollection("released copy"_s, asMutableByteSpan(instance->arrays.releasedCopy));
     instance->state->caches->addClearedEachCollection("sort keys"_s, asMutableByteSpan(instance->arrays.sortKeys));
     instance->state->caches->addClearedEachCollection("last lookup in a Map"_s, asMutableByteSpan(instance->arrays.lastMapLookup));
-    if (threadsEnabled()) [[unlikely]]
+    if (threadsEnabled()) [[unlikely]] {
         instance->state->caches->addClearedEachCollection("last step through a shared collection"_s, asMutableByteSpan(instance->vm->aotState().lastSharedStep));
+        instance->vm->aotState().atomicFields = { };
+        instance->state->caches->addClearedEachCollection("fields used by Atomics"_s, asWritableBytes(std::span { instance->vm->aotState().atomicFields }));
+    }
     instance->state->caches->addClearedEachCollection("chains above lists without names"_s, asMutableByteSpan(instance->arrays.chainsAboveListsWithoutNames));
     instance->state->caches->addClearedEachCollection("structures of lists without names"_s, asMutableByteSpan(instance->arrays.structuresOfListsWithoutNames));
     instance->state->caches->addClearedEachCollection("structures around the first shift"_s, asMutableByteSpan(instance->arrays.structuresAroundFirstShift));
@@ -1730,8 +1733,14 @@ void ProgramStatics::putBack(uint32_t offset, uint32_t size)
         at<Slot>(offset) = static_cast<Slot>(initialWordAt(offset / sizeof(uint64_t)) >> (offset % sizeof(uint64_t) * 8));
         offset += sizeof(Slot);
     };
-    auto refreshMirrors = makeScopeExit([&] {
-        refreshViewMirrors();
+    // The mirrors of other variables are left alone, as another thread may be storing to those.
+    auto refreshMirrors = makeScopeExit([this, written = StaticsRange { offset, size }] {
+        for (const StaticsRange& range : m_tables.variablesWithViewMirror()) {
+            for (uint32_t variable = range.offset; variable < range.end(); variable += sizeof(VariableWithViewMirror)) {
+                if (written.contains(variable))
+                    didWriteVariable(variable);
+            }
+        }
     });
     for (uint32_t end = offset + size; offset < end;) {
         uint32_t left = end - offset;
@@ -1749,20 +1758,6 @@ void ProgramStatics::putBack(uint32_t offset, uint32_t size)
 std::span<ProgramStatics::VariableWithViewMirror> ProgramStatics::viewMirrorVariables(const StaticsRange& range)
 {
     return { reinterpret_cast<VariableWithViewMirror*>(m_instance.statics() + range.offset), range.size / sizeof(VariableWithViewMirror) };
-}
-
-void ProgramStatics::refreshViewMirrors()
-{
-    bool mirrorAlone = true;
-    for (const StaticsRange& range : m_tables.variablesWithViewMirror()) {
-        std::span<VariableWithViewMirror> views = viewMirrorVariables(range);
-        if (!std::exchange(mirrorAlone, false)) {
-            VariableWithViewMirror::refreshViewsOfOneBuffer(views);
-            continue;
-        }
-        for (VariableWithViewMirror& mirrored : views)
-            mirrored.refresh();
-    }
 }
 
 void ProgramStatics::VariableWithViewMirror::refresh()

@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBarrierEmitter.h"
 #include "AOTBuiltinMembers.h"
 #include "AOTCallingConventions.h"
 #include "AOTClosureTestEmitter.h"
@@ -553,6 +554,9 @@ void CallEmitter::returnValues(const TerminatorContext&, std::span<const Operand
 
 void CallEmitter::returnValues(std::span<const Operand> operands)
 {
+    // The result of a shared operation in tail position.
+    if (generator().mayPublishNewCells()) [[unlikely]]
+        emitter<BarrierEmitter>().fenceAfterSubscription();
     std::span<const ArgumentLocation> results = ownLocations().results.span();
     bool spillsArgumentRegisters = conventions().spillsArgumentRegisters(m_unit);
     RELEASE_ASSERT(operands.size() == results.size());

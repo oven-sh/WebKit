@@ -35,6 +35,7 @@
 #include "GetterSetter.h"
 #include "JSBoundFunction.h"
 #include "JSCInlines.h"
+#include "JSGenericTypedArrayViewInlines.h"
 #include "JSGlobalProxy.h"
 #include "JSTypedArrayViewPrototypeInternal.h"
 #include "PropertySlot.h"
@@ -842,7 +843,7 @@ static bool hasOrdinaryPutForName(VM& vm, JSCell* base, Structure* structure, Un
 {
     JSType type = structure->typeInfo().type();
     if (isTypedView(type))
-        return !parseIndex(*uid) && !isCanonicalNumericIndexString(uid);
+        return !parseIndex(*uid) && !isCanonicalNumericIndexString(uid) && !(threadsEnabled() && isNameTakenForElement(uid));
     if (type == DirectArgumentsType || type == ScopedArgumentsType || type == ClonedArgumentsType)
         return !parseIndex(*uid) && uid != vm.propertyNames->length.impl() && uid != vm.propertyNames->callee.impl() && uid != vm.propertyNames->iteratorSymbol.impl();
     if (isJSArray(base) || structure->classInfoForCells() == ErrorInstance::info())

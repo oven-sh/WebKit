@@ -148,6 +148,7 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
 }
 
 #define FOR_EACH_AOT_OPERATION_IN_FAMILY(v) \
+    v(SelfCheckOperations, CheckSharing) \
     v(SelfCheckOperations, CountExecution) \
     v(ProxyOperations, FinishAccessThroughProxy) \
     v(ProxyOperations, FinishHasThroughProxy) \
@@ -285,6 +286,7 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(ObjectCopyOperations, CopyDataPropertiesByFieldMap) \
     v(ObjectCopyOperations, CopyObject) \
     v(ObjectCopyOperations, CopyObjectAndDefine) \
+    v(ObjectCopyOperations, ObjectAssignToUnpublished) \
     v(ObjectCopyOperations, ObjectAssignWithoutCode) \
     v(ObjectCopyOperations, ObjectAssignWithoutGetters) \
     v(ObjectCopyOperations, TryCopyTwoObjects) \

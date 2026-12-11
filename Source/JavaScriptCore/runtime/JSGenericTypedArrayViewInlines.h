@@ -45,6 +45,11 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
+// Any key may be undefined, null, true or false, so the compiler's sharing analysis cannot tell those names from elements. It takes the
+// elements of a typed array to be numbers, and built-in prototypes to have none. An executable with threads makes that true.
+JS_EXPORT_PRIVATE bool isNameTakenForElement(PropertyName);
+JS_EXPORT_PRIVATE bool refuseNameTakenForElement(JSGlobalObject*, PropertyName);
+
 template<typename Adaptor>
 JSGenericTypedArrayView<Adaptor>::JSGenericTypedArrayView(
     VM& vm, ConstructionContext& context)
@@ -601,6 +606,12 @@ bool JSGenericTypedArrayView<Adaptor>::put(
         return true;
     }
 
+    if (threadsEnabled() && isNameTakenForElement(propertyName)) [[unlikely]] {
+        if (value.isCell() && !value.isBigInt())
+            return refuseNameTakenForElement(globalObject, propertyName);
+        slot.disableCaching();
+    }
+
     return Base::put(thisObject, globalObject, propertyName, value, slot);
 }
 
@@ -657,6 +668,11 @@ bool JSGenericTypedArrayView<Adaptor>::defineOwnProperty(
 
     if (isCanonicalNumeric)
         return typeError(globalObject, scope, shouldThrow, "Attempting to store canonical numeric string property on a typed array"_s);
+
+    if (threadsEnabled() && isNameTakenForElement(propertyName)) [[unlikely]] {
+        if (JSValue value = descriptor.value(); descriptor.isAccessorDescriptor() || (value && value.isCell() && !value.isBigInt()))
+            RELEASE_AND_RETURN(scope, refuseNameTakenForElement(globalObject, propertyName));
+    }
 
     RELEASE_AND_RETURN(scope, Base::defineOwnProperty(thisObject, globalObject, propertyName, descriptor, shouldThrow));
 }

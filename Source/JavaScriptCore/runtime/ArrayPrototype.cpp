@@ -240,8 +240,18 @@ static inline int64_t argumentUnclampedIndexFromStartOrEnd(JSGlobalObject* globa
     return truncateDoubleToInt64(indexDouble);
 }
 
+static NEVER_INLINE JSString* fastArrayJoinWithThreads(JSGlobalObject* globalObject, JSObject* thisObject, StringView separator, unsigned length)
+{
+    assumeThreadsEnabledIs<true>();
+    bool sawHoles = false;
+    bool genericCase = false;
+    return fastArrayJoin(globalObject, thisObject, separator, length, sawHoles, genericCase);
+}
+
 ALWAYS_INLINE JSString* fastArrayJoin(JSGlobalObject* globalObject, JSObject* thisObject, StringView separator, unsigned length)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return fastArrayJoinWithThreads(globalObject, thisObject, separator, length);
     bool sawHoles = false;
     bool genericCase = false;
     return fastArrayJoin(globalObject, thisObject, separator, length, sawHoles, genericCase);

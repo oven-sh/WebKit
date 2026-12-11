@@ -1667,6 +1667,8 @@ void Modules::bindOriginal(JSModuleRecord* record, ModuleID module)
     auto scope = DECLARE_THROW_SCOPE(vm);
     Environment* instance = nullptr;
     {
+        ModuleClaim claim(vm, &keyOfClaimOnInstantiation);
+        RETURN_IF_EXCEPTION(scope, void());
         CurrentInstanceScope current(*this, module, nullptr);
         ProgramStatics::writeVariable(m_instance, *m_table.severalInstancesVariable(module), jsBoolean(true));
         callInstanceAllocator(module);

@@ -942,6 +942,10 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
         size_t size = heap.m_oldGenerationCellBytes;
         bool mayHaveGarbage = heap.m_hadAllocatedBeforeLastCollection || size < member->m_sizeAfterLastCollection;
         member->m_sizeAfterLastCollection = size;
+#if ASAN_ENABLED
+        // A block with newly dead cells counts as empty only after the next collection (poisonDeadCellsIfUnswept()).
+        mayHaveGarbage |= Options::runsCompiledImage();
+#endif
 
         {
             SetForScope actAsVM { s_currentVM, &vm };

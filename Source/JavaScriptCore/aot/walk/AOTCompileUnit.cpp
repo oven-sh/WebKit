@@ -82,6 +82,8 @@ WalkOptions walkOptionsOf(const BuildContext& build)
         .forcesStraightCompilation = AOT::hasFlag(options.testing, Wire::TestingSwitch::ForceStraightCompilation),
         .checksEffects = AOT::hasFlag(options.testing, Wire::TestingSwitch::CheckEffectsAtRunTime),
         .checksWalk = AOT::hasFlag(options.testing, Wire::TestingSwitch::CheckWalkAtRunTime),
+        .checksSharing = AOT::hasFlag(options.sharingSwitches, Wire::SharingSwitch::CheckSharingAtRunTime),
+        .shouldReportNoAccessAsShared = AOT::hasFlag(options.injectedFaults, Wire::FaultInjection::ReportNoAccessAsShared),
         .replaysFinalLoopVisits = options.replaysFinalLoopVisits,
         .repeatsFittingLoopVisits = options.repeatsFittingLoopVisits,
         .shouldDisableLaterUnitSpeculation = AOT::hasFlag(options.testing, Wire::TestingSwitch::DisableLaterUnitSpeculation),
@@ -1027,10 +1029,12 @@ WalkerInRoom CompileWorker::makeWalker(RoomOfFormerWalker room)
 static WalkMode walkModeFor(const WalkInputs& inputs, CodeUnit unit)
 {
     const WalkOptions& options = inputs.options;
-    if (!options.forcedWalkModePeriod || !walksInputBody(unit.role) || unit.role == CodeRole::SlowBody)
+    if ((!options.forcedWalkModePeriod && !options.checksSharing) || !walksInputBody(unit.role) || unit.role == CodeRole::SlowBody)
         return WalkMode::AsBuilt;
     if (unit.role == CodeRole::Body && inputs.program.at(unit.function).isCoroutine())
         return WalkMode::AsBuilt;
+    if (options.checksSharing)
+        return WalkMode::Closed;
     bool isDrawn = !(drawBySeed(options.shuffleSeed, DrawnFor::WalkMode, unit.function.index(), static_cast<uint32_t>(unit.role)) % options.forcedWalkModePeriod);
     return isDrawn ? options.forcedWalkMode : WalkMode::AsBuilt;
 }
@@ -1393,6 +1397,8 @@ static bool isWrittenStraight(const WalkInputs& inputs, CodeUnit unit, const Bod
         return false;
     bool isResumeBody = unit.role == CodeRole::SlowBody && inputs.plan.conventions().hasResumeBody(unit.function);
     if (!isResumeBody && readsScopesWhoseLivesMayHaveEnded(inputs, index))
+        return false;
+    if (inputs.options.checksSharing)
         return false;
     if (inputs.options.forcesStraightCompilation && !isResumeBody)
         return true;

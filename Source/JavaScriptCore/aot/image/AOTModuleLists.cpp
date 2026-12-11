@@ -641,6 +641,8 @@ static ModuleData createRecordForModuleLists(const TableInputs& inputs, const An
         { module.kind == ModuleKind::SourceText && module.flags.contains(ModuleFlags::MayBeReevaluated), Flag::BodyMayRunAgain },
         { module.kind == ModuleKind::Data && module.flags.contains(ModuleFlags::IsFoundByName), Flag::IsDataFoundByName },
         { isEntered && entry.bodyFunction() && entryOfModuleBodyLeadsToStart(inputs, module.body), Flag::EvaluatesItself },
+        // require.cache lists a module by its status, also one that has nothing to run. With threads no start stores that.
+        { inputs.program.usesThreads && module.kind == ModuleKind::SourceText && module.flags.contains(ModuleFlags::IsListedInCache), Flag::NeedsEvaluation },
         { hasValue, Flag::HasValue },
         { isBundlerHelper, Flag::IsLibraryCodeWithFilePath },
         { module.kind == ModuleKind::SourceText && module.typeAttribute && !isOfLibrary, Flag::HasTypeInPath },
@@ -659,7 +661,7 @@ static bool isAnsweredByCode(const TableInputs& inputs, const Numbers& numbers, 
     switch (inputs.program.at(request.target).kind) {
     case ModuleKind::SourceText:
     case ModuleKind::CommonJs:
-        return inputs.plan.moduleEvaluation().isCalledWhereRequired(request.target) && !numbers.hasRequireEdge(requester, request.target);
+        return (inputs.plan.moduleEvaluation().isCalledWhereRequired(request.target) || Typed::ModuleEvaluationPlan::hasStartInRunTime(inputs.program, request.target)) && !numbers.hasRequireEdge(requester, request.target);
     case ModuleKind::Data:
     case ModuleKind::RuntimeSource:
     case ModuleKind::Runtime:

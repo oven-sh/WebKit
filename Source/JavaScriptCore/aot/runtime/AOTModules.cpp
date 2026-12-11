@@ -36,6 +36,7 @@
 #include "AOTVMState.h"
 #include "AbstractSlotVisitorInlines.h"
 #include "AsyncContextSwapScope.h"
+#include "CellLockValidation.h"
 #include "DeferGCInlines.h"
 #include "DeferTermination.h"
 #include "DeferredWorkTimer.h"
@@ -4420,6 +4421,8 @@ JSValue Modules::capturedValue(ModuleID module, const Identifier& name, MockMode
     JSValue filledMeanwhile = storedValue(realm, captured, name);
     if (filledMeanwhile != JSValue(captured))
         return filledMeanwhile;
+    // Only the holder of ModuleLocker writes to it, so no writer waits for another (lock rule 7).
+    UnlockedCellAccessScope onlyWriter;
     captured->putDirectMayBeIndex(realm, name, value);
     RETURN_IF_EXCEPTION(scope, { });
     return value;
@@ -4592,6 +4595,8 @@ JSObject* Modules::createNamespace(ModuleID module, ModulePhase phase, bool shou
     if (hasInstances(module)) [[unlikely]] {
         ensureInstance(module);
         RETURN_IF_EXCEPTION(scope, nullptr);
+        if (JSObject* createdMeanwhile = threadsEnabled() ? namespaceIfCreated(module, phase) : nullptr)
+            return createdMeanwhile;
     }
     bool isRequired = phase == ModulePhase::Evaluation && m_modulesMarkedAsRequired.get(module.index());
     if (JSObject* ofInstance = !activeMock(module) || ofThread().moduleWhoseOwnNamespaceIsMade == module ? namespaceInInstance(module, phase) : nullptr) {
@@ -7876,6 +7881,14 @@ JSC_DEFINE_JIT_OPERATION(operationAOTImportModule, EncodedJSValue, (Instance* in
 JSC_DEFINE_JIT_OPERATION(operationAOTRequireModule, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTRequireModule);
+    // Only EvaluateModule, which has no result, names no referrer.
+    if (threadsEnabled()) [[unlikely]] {
+        ModuleLocker moduleLocker;
+        if (Modules& modules = modulesOf(*instance); !ModuleID(referrer) && modules.data(ModuleID(module)).kind == ModuleKind::CommonJs) {
+            modules.startCommonJSForCompiledCode(ModuleID(module));
+            OPERATION_RETURN(scope, encodedJSUndefined());
+        }
+    }
     OPERATION_RETURN(scope, JSValue::encode(modulesOf(*instance).require(ModuleID(module), ModuleID(referrer))));
 }
 
@@ -7981,7 +7994,10 @@ static bool wasPathRequiredInPlaceOfCode(const Modules& modules, ModuleID form)
 static bool isImportedEmptyFile(const Modules& modules, ModuleID form)
 {
     std::optional<ModuleID> file = fileOfForm(modules, form);
-    return file && modules.data(*file).kind == ModuleKind::SourceText && !modules.data(*file).needsEvaluation() && modules.wasImportedByStatement(*file);
+    if (!file || modules.data(*file).kind != ModuleKind::SourceText)
+        return false;
+    bool isEvaluatedOnlyToBeListed = threadsEnabled() && !modules.data(*file).bodyFunction() && modules.table().requests(*file).empty();
+    return (!modules.data(*file).needsEvaluation() || isEvaluatedOnlyToBeListed) && modules.wasImportedByStatement(*file);
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTRequireIfImported, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer))
@@ -8038,7 +8054,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTIsLinkedBelow, size_t, (Instance* 
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTMockSeenBy, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer, uint32_t reader))
 {
-    return JSValue::encode(modulesOf(*instance).mockSeenBy(ModuleID(module), ModuleID(referrer), ModuleID(reader)));
+    JSObject* mock = modulesOf(*instance).mockSeenBy(ModuleID(module), ModuleID(referrer), ModuleID(reader));
+    return JSValue::encode(mock ? JSValue(mock) : jsUndefined());
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTNamespaceSeenBy, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer, uint32_t reader))
@@ -9772,7 +9789,7 @@ JSC_DEFINE_HOST_FUNCTION(importBehindFactories, (JSGlobalObject* realm, CallFram
     std::optional<int64_t> referrerAsyncOrder = order.isUndefined() ? std::nullopt : std::optional(static_cast<int64_t>(order.asNumber()));
     auto caller = deferredCall->getIndexQuickly(2).asBoolean() ? Modules::ImportCaller::Host : Modules::ImportCaller::CompiledCode;
     SetForScope wasHeldForBody(modulesOf(realm)->ofThread().wasHeldForBody, deferredCall->getIndexQuickly(6).asBoolean());
-    return JSValue::encode(modulesOf(realm)->startImport(module, referrerAsyncOrder, caller, static_cast<Modules::ImportSourceState>(deferredCall->getIndexQuickly(3).asUInt32()), nullptr, deferredCall->getIndexQuickly(4)));
+    return JSValue::encode(modulesOf(realm)->startImport(module, referrerAsyncOrder, caller, static_cast<Modules::ImportSourceState>(deferredCall->getIndexQuickly(3).asUInt32()), nullptr, deferredCall->tryGetIndexQuickly(4u)));
 }
 
 JSC_DEFINE_HOST_FUNCTION(rejectImportAfterBody, (JSGlobalObject* realm, CallFrame* callFrame))
@@ -9790,7 +9807,7 @@ JSC_DEFINE_HOST_FUNCTION(importByKeyBehindFactories, (JSGlobalObject* realm, Cal
     JSArray* deferredCall = asArray(callFrame->argument(1));
     ModuleID referrer(deferredCall->getIndexQuickly(1).asUInt32());
     Identifier key = Identifier::fromString(realm->vm(), asString(deferredCall->getIndexQuickly(0))->tryGetValue());
-    return JSValue::encode(modulesOf(realm)->importUncompiled(key, referrer, nullptr, deferredCall->getIndexQuickly(2)));
+    return JSValue::encode(modulesOf(realm)->importUncompiled(key, referrer, nullptr, deferredCall->tryGetIndexQuickly(2u)));
 }
 
 JSC_DEFINE_HOST_FUNCTION(didFetchFactoryChainImport, (JSGlobalObject* realm, CallFrame* callFrame))
@@ -11087,6 +11104,12 @@ void ModuleRecord::setEvaluationError(VM& vm, JSValue error)
 
 void ModuleRecord::recordTerminationAfterEvaluation(VM& vm, Exception* exception)
 {
+    if (threadsEnabled() && vm.isTerminationException(exception) && status() == Status::EvaluatingAsync) [[unlikely]] {
+        setEvaluationError(vm, exception->value());
+        setStatus(Status::Evaluated);
+        didChangeStatus();
+        return;
+    }
     if (!vm.isTerminationException(exception) || status() != Status::Evaluated || evaluationError())
         return;
     setEvaluationError(vm, exception->value());
@@ -12653,6 +12676,8 @@ JSValue ModuleNamespace::readDynamicExport(JSGlobalObject* globalObject, Propert
     JSValue made = modules().capturedValue(m_module, identifier, keepsToModule() ? Modules::MockMode::Bypass : Modules::MockMode::Use);
     RETURN_IF_EXCEPTION(scope, { });
     if (made) {
+        // As in Modules::capturedValue().
+        UnlockedCellAccessScope onlyWriter;
         m_capturedValues->putDirectMayBeIndex(globalObject, identifier, made);
         RETURN_IF_EXCEPTION(scope, { });
     }

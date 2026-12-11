@@ -1,3 +1,5 @@
+aot/facts/AOTSharing.cpp
+aot/facts/AOTSharingFlow.cpp
 aot/stubs/AOTStubAssemblerOperationCalls.cpp
 aot/stubs/AOTStubBlob.cpp
 aot/stubs/AOTStubsFieldReads.cpp

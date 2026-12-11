@@ -15,6 +15,7 @@
 #include "AOTOpcodeSets.h"
 #include "AOTRepresentationRules.h"
 #include "AOTTypeArena.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkTextBuilders.h"
 #include <optional>
 #include <span>
@@ -86,7 +87,7 @@ static TakenByCopyInCopiesFused whatCopyTakesOfInCopiesFused(const Walker& walke
     if (operation.opcode() == Opcode::CopyDataProperties) {
         auto spread = operation.as<Opcode::CopyDataProperties>();
         bool isTaken = spread.targetOperand() == copy && spread.sourceOperand() != copy && spread.excludedKeys().isEmpty() && spread.excludedOperands().empty();
-        return isTaken ? TakenByCopyInCopiesFused::SecondSource : TakenByCopyInCopiesFused::Nothing;
+        return isTaken && !isSharedOperation(walker, operation.id()) ? TakenByCopyInCopiesFused::SecondSource : TakenByCopyInCopiesFused::Nothing;
     }
     return TakenByCopyInCopiesFused::Nothing;
 }
