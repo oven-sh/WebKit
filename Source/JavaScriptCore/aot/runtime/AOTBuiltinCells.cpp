@@ -1410,6 +1410,16 @@ struct BuiltinsToLock {
     BitVector holdersThatTellOfWrites;
 };
 
+static Vector<BuiltinID> prototypesLockedForThreads(const ProgramTables& tables)
+{
+    Vector<BuiltinID> prototypes;
+    for (uint64_t word : tables.lockedAbsentNames()) {
+        if (static_cast<uint32_t>(word) == ProgramTables::numberOfPrototypeLink)
+            prototypes.append(BuiltinID(static_cast<uint32_t>(word >> 32)));
+    }
+    return prototypes;
+}
+
 static BuiltinsToLock findBuiltinsToLock(const BuiltinTable& table, const ProgramTables& tables, bool isTestRun)
 {
     BuiltinsToLock result { BitVector(table.builtinCount()), BitVector(table.builtinCount()) };
@@ -1427,6 +1437,8 @@ static BuiltinsToLock findBuiltinsToLock(const BuiltinTable& table, const Progra
         addWithPath(id);
     forEachHolderOf(table, table.lockedMembers(), addWithPath);
     forEachHolderOf(table, tables.constantBuiltinMembers(), addWithPath);
+    if (threadsEnabled()) [[unlikely]]
+        std::ranges::for_each(prototypesLockedForThreads(tables), addWithPath);
     for (unsigned index = 0; isTestRun && index < table.classCount(); ++index) {
         BuiltinID above;
         for (BuiltinClassID current(index); current && !above; current = table.at(current).parent)
@@ -1585,7 +1597,7 @@ private:
             return;
         }
         std::span<const uint32_t> constantMembers = constantMembersOf(table, m_tables, id);
-        bool hasFixedNames = isWholeObject || hasMemberLockedByTable(table, id) || !constantMembers.empty();
+        bool hasFixedNames = isWholeObject || hasMemberLockedByTable(table, id) || !constantMembers.empty() || (threadsEnabled() && prototypesLockedForThreads(m_tables).contains(id));
         bool tellsOfWrites = m_cells && m_cells->holdersThatTellOfWrites().get(id.index());
         if (!hasFixedNames && !tellsOfWrites)
             return;
@@ -1663,6 +1675,16 @@ static void lockHoldersOfProgram(BuiltinLocker& locker, JSGlobalObject* realm, c
     forEachHolderOf(table, tables.constantBuiltinMembers(), lockCreated);
     for (size_t holder : holdersThatTellOfWrites)
         lockCreated(BuiltinID(holder));
+    if (!threadsEnabled()) [[likely]]
+        return;
+    for (BuiltinID prototype : prototypesLockedForThreads(tables)) {
+        if (locker.hasLocked(prototype) || isLockedByTable(table, prototype) || isRemovedWithFeature(table, prototype))
+            continue;
+        JSObject* object = findOrCreateObject(realm, prototype);
+        if (!object)
+            crashOnBuiltinHolder(prototype, "is not in this realm"_s);
+        locker.lock(prototype, object);
+    }
 }
 
 static void lockBuiltins(Instance& instance)

@@ -14,6 +14,7 @@
 #include "JSNativeStdFunction.h"
 #include "JSPromise.h"
 #include "JSWeakMapInlines.h"
+#include "ThreadAPI.h"
 #include "TopExceptionScope.h"
 #include "TypedArrayController.h"
 
@@ -161,6 +162,13 @@ void JSThread::didFail(VM& vm, Exception* exception)
 {
     if (m_hasJoiner.load())
         return;
+    if (isThreadWithoutHooks(vm) && exception->value().isObject()) {
+        Exception* copy = Exception::create(vm, copyOfFailure(realm(), exception->value()), Exception::StackCaptureAction::DoNotCaptureStack);
+#if USE(BUN_JSC_ADDITIONS)
+        copy->setAsyncContext(vm, exception->asyncContext());
+#endif
+        exception = copy;
+    }
     m_exception.set(vm, this, exception);
     vm.group()->scheduler().threadDidFail(this);
 }

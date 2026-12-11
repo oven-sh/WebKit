@@ -19,12 +19,14 @@
 #include "GetterSetter.h"
 #include "InternalFieldTuple.h"
 #include "InternalFunctionInlines.h"
+#include "ErrorPrototype.h"
 #include "JSCInlines.h"
 #include "JSPromise.h"
 #include "JSThread.h"
 #include "ObjectConstructor.h"
 #include "RegExpGlobalDataInlines.h"
 #include "ThreadSynchronization.h"
+#include "TopExceptionScope.h"
 #include <wtf/RunLoop.h>
 #include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -314,6 +316,102 @@ private:
 };
 
 } // anonymous namespace
+
+bool threadsRunNoHooks()
+{
+#if ENABLE(AOT)
+    if (const AOT::Image* image = AOT::Image::current()) {
+        auto names = image->programTables().lockedAbsentNames();
+        return !names.empty() && names.back() == AOT::ProgramTables::markOfThreadsWithoutHooks;
+    }
+#endif
+    return false;
+}
+
+bool isThreadWithoutHooksSlow(VM& vm)
+{
+    return vm.isThreadVM() && threadsRunNoHooks();
+}
+
+namespace {
+
+// Flow::willCopyFailure() has to cover whatever this reads.
+struct CopierOfFailure {
+    static constexpr unsigned maximumDepth = 6;
+
+    bool isError(JSObject* object) const
+    {
+        for (JSValue current = object; current.isObject(); current = asObject(current)->getPrototypeDirect()) {
+            if (current == globalObject->errorPrototype())
+                return true;
+        }
+        return object->isErrorInstance();
+    }
+
+    JSValue copy(JSValue value, unsigned depth)
+    {
+        if (!value.isObject())
+            return value;
+        VM& vm = globalObject->vm();
+        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+        JSObject* original = asObject(value);
+        bool isPlain = original->type() == FinalObjectType || original->type() == CompiledObjectType;
+        bool isArray = original->inherits<JSArray>();
+        bool inheritsParts = (!depth || !isPlain) && isError(original);
+        if (depth > maximumDepth || !(isPlain || isArray || inheritsParts))
+            return jsString(vm, makeString('[', original->classInfo()->className, ']'));
+
+        JSObject* result;
+        PropertyNameArrayBuilder names(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
+        if (isArray)
+            result = JSArray::create(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous));
+        else if (inheritsParts) {
+            // The printer would iterate over the errors of an AggregateError, which takes a prototype.
+            result = ErrorInstance::create(globalObject, String(), hasPrototype && original->isErrorInstance() ? uncheckedDowncast<ErrorInstance>(original)->errorType() : ErrorType::Error, { }, { }, { });
+            for (ASCIILiteral name : { "name"_s, "message"_s, "stack"_s, "cause"_s, "code"_s, "error"_s, "errors"_s, "suppressed"_s })
+                names.add(Identifier::fromString(vm, name));
+        } else
+            result = constructEmptyObject(globalObject);
+        if (!hasPrototype)
+            result->setPrototypeDirect(vm, jsNull());
+
+        original->methodTable()->getOwnPropertyNames(original, globalObject, names, DontEnumPropertiesMode::Exclude);
+        for (const Identifier& name : names) {
+            if ((scope.exception() && !scope.tryClearException()) || (depth && !numberOfPropertiesLeft))
+                break;
+            numberOfPropertiesLeft -= !!depth;
+            PropertySlot slot(original, PropertySlot::InternalMethodType::Get);
+            bool mayRunGetter = inheritsParts && (name == vm.propertyNames->name || name == vm.propertyNames->message);
+            bool isFound = inheritsParts ? original->getPropertySlot(globalObject, name, slot) : original->methodTable()->getOwnPropertySlot(original, globalObject, name, slot);
+            if (scope.exception() || !isFound || (slot.isAccessor() && !mayRunGetter))
+                continue;
+            JSValue part = slot.getValue(globalObject, name);
+            if (scope.exception() || (part.isObject() && !(slot.isValue() && slot.slotBase() == original)))
+                continue;
+            part = copy(part, depth + 1);
+            if (scope.exception())
+                continue;
+            if (std::optional<uint32_t> index = parseIndex(name))
+                result->putDirectIndex(globalObject, *index, part);
+            else
+                result->putDirect(vm, name, part, hasPrototype || !part.isObject() ? slot.attributes() & PropertyAttribute::DontEnum : 0);
+        }
+        if (scope.exception())
+            (void)scope.tryClearException();
+        return result;
+    }
+
+    JSGlobalObject* globalObject;
+    bool hasPrototype;
+    unsigned numberOfPropertiesLeft { 1000 };
+};
+
+} // anonymous namespace
+
+JSValue copyOfFailure(JSGlobalObject* globalObject, JSValue failure, bool hasPrototype)
+{
+    return CopierOfFailure { globalObject, hasPrototype }.copy(failure, 0);
+}
 
 void installThreadAPI(VM& vm, JSGlobalObject* globalObject)
 {

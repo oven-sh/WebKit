@@ -35,9 +35,11 @@ private:
     void apply(const BuiltinOverload&) const;
     bool applyTimer(const BuiltinOverload&, Node result) const;
     void describeIfRefused(const BuiltinParameter&) const;
-    void inspect(Node, const BuiltinParameter&, const BuiltinOverload&) const;
+    Node inspect(Node, const BuiltinParameter&, const BuiltinOverload&) const;
     Node make(BuiltinTypeID, unsigned depth = 0) const;
     Node makeUnknown() const;
+    bool runsOnlyHooks() const { return m_flow.runsOnlyHooks(m_call.step, m_builtin); }
+    bool applyGetterOfPart(const BuiltinOverload&) const;
     Node makeInstance(const BuiltinTypePart&, BuiltinFreshness, unsigned depth) const;
 
     Flow& m_flow;
@@ -188,7 +190,7 @@ Node RowFollower::makeInstance(const BuiltinTypePart& part, BuiltinFreshness fre
         auto found = std::ranges::find(part.contents, slot, &BuiltinSlotContents::slot);
         // A reason that is not new comes from an operand that has escaped.
         if (slot == BuiltinSlots::PromiseReason && (found == part.contents.end() || flow.typeOf(found->type).isAnything()))
-            return flow.valueOf(world);
+            return runsOnlyHooks() ? flow.join(step, { flow.at(step).thrown, flow.errorOfEngine(step), flow.m_primitives }) : flow.valueOf(world);
         return found == part.contents.end() ? makeUnknown() : make(found->type, depth + 1);
     };
     // One that is merely unaliased has properties that the table does not list.
@@ -206,7 +208,10 @@ Node RowFollower::makeInstance(const BuiltinTypePart& part, BuiltinFreshness fre
                 flow.at(object).isSettledByLocalCode |= property == localProperty;
             });
         });
-        flow.initialize(step, promise, Slot::Value, contentsOf(BuiltinSlots::PromiseValue));
+        Node value = contentsOf(BuiltinSlots::PromiseValue);
+        if (flow.isWithoutHooks(step))
+            flow.thenablesIn(step, value, flow.newNode(step));
+        flow.initialize(step, promise, Slot::Value, value);
         flow.reject(step, promise, contentsOf(BuiltinSlots::PromiseReason));
         return promise;
     }
@@ -276,13 +281,17 @@ Node RowFollower::make(BuiltinTypeID id, unsigned depth) const
     return result;
 }
 
-void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const BuiltinOverload& overload) const
+Node RowFollower::inspect(Node given, const BuiltinParameter& parameter, const BuiltinOverload& overload) const
 {
     Flow& flow = m_flow;
     Step step = m_call.step;
     Object world = m_world;
     Protocols protocols = parameter.protocols;
     BuiltinID holder = flow.builtins.at(m_builtin).holder;
+    bool takesOnlyInertObjects = runsOnlyHooks() && parameter.calledMembers.empty();
+    // Neither fetch() nor the console lists what an array inherits.
+    bool isOfConsole = flow.isWithoutHooks(step) && flow.builtins.has(BuiltinMark::OnlyForwardsToNativeCode, holder);
+    bool asksArraysByName = (runsOnlyHooks() || isOfConsole) && !parameter.namedMembers.empty() && protocols.contains(Protocol::OwnValues);
     bool fillsOnlyViews = holder && flow.builtins.has(BuiltinMark::FillsOnlyViews, holder);
     bool goesDeep = parameter.uses.containsAny({ OperandUse::AppliesTransitively, OperandUse::AppliesToContents }) || parameter.conversion == BuiltinConversion::Dictionary;
     Node reached = flow.join(step, { given });
@@ -304,17 +313,32 @@ void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const B
             flow.changesOfHostState.append({ step, objects });
         if (overload.effects.writes.contains(AbstractHeap::TypedArrayStorage))
             flow.changesOfStorage.append({ step, objects });
+        // Printing one of the host's objects goes on to its methods and to what its getters give.
+        if (flow.isWithoutHooks(step) && protocols.contains(Protocol::PrototypeChain) && !parameter.calledMembers.empty())
+            flow.escape(step, flow.select(step, objects, [](auto& data) { return data.isOfHost; }), world);
+        Node listed = objects;
+        if (asksArraysByName) {
+            Node arrays = flow.select(step, objects, [](auto& data) { return data.is(BuiltinClasses::Array); });
+            listed = flow.select(step, objects, [](auto& data) { return !data.is(BuiltinClasses::Array); });
+            reach(flow.get(step, arrays, Key::anyText(), Depth::OwnWithoutBuiltinMembers));
+            for (BuiltinName name : parameter.namedMembers)
+                reach(flow.get(step, arrays, flow.keyOf(name), Depth::WithoutBuiltinMembers));
+        }
         if (protocols.contains(Protocol::PrototypeChain))
-            flow.has(step, objects, Key::anyText());
+            flow.has(step, listed, Key::anyText());
         if (protocols.contains(Protocol::ToPrimitive))
             flow.convert(step, objects);
-        if (protocols.contains(Protocol::Iterate))
+        if (protocols.contains(Protocol::Iterate) && takesOnlyInertObjects) {
+            // Those of the host give pairs of strings.
+            flow.convert(step, flow.iterate(step, flow.select(step, objects, [](auto& data) { return data.isOfHost; })));
+            reach(flow.iterate(step, flow.select(step, objects, [](auto& data) { return !data.isOfHost; })));
+        } else if (protocols.contains(Protocol::Iterate))
             reach(flow.iterate(step, objects));
         if (protocols.contains(Protocol::ToJSON))
             reach(flow.invoke(step, objects, BuiltinNames::toJSON, { flow.m_string }));
         if (protocols.contains(Protocol::OwnValues) || (protocols.contains(Protocol::Named) && parameter.namedMembers.empty())) {
             for (Key key : { Key::anyText(), Key::anySymbol() })
-                reach(flow.get(step, objects, key, protocols.containsAny({ Protocol::PrototypeChain, Protocol::Named }) ? Depth::WithoutBuiltinMembers : Depth::OwnWithoutBuiltinMembers));
+                reach(flow.get(step, key == Key::anyText() ? listed : objects, key, protocols.containsAny({ Protocol::PrototypeChain, Protocol::Named }) ? Depth::WithoutBuiltinMembers : Depth::OwnWithoutBuiltinMembers));
         } else {
             for (BuiltinName name : parameter.namedMembers)
                 reach(flow.get(step, objects, name));
@@ -337,6 +361,22 @@ void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const B
             }
         }
     });
+    return objects;
+}
+
+// Such as the headers of a response, which are the same object each time.
+bool RowFollower::applyGetterOfPart(const BuiltinOverload& overload) const
+{
+    const BuiltinType& type = m_flow.typeOf(overload.result.type);
+    if (!runsOnlyHooks() || overload.mode != BuiltinCallMode::Get || type.parts.size() != 1 || type.parts[0].kind != BuiltinTypePartKind::Instance)
+        return false;
+    Step step = m_call.step;
+    Key key(Key::Kind::Field, m_builtin.index());
+    Node part = m_flow.newInstance(step, type.parts[0].builtinClass);
+    m_flow.initialize(step, part, key, m_call.thisValue);
+    m_flow.store(step, m_call.thisValue, key, part);
+    m_flow.flow(m_flow.load(step, m_call.thisValue, key), m_call.result);
+    return true;
 }
 
 // The message has the name of its constructor, or else what it prints as, which a function under a symbol can decide.
@@ -368,16 +408,18 @@ bool RowFollower::applyTimer(const BuiltinOverload& overload, Node result) const
 {
     Flow& flow = m_flow;
     const Builtin& entry = flow.builtins.at(m_builtin);
-    if (overload.mode != BuiltinCallMode::Call || !entry.name || flow.builtins.findGlobal(entry.name) != m_builtin || overload.flow.callbacks.size() != 1)
+    if (overload.mode != BuiltinCallMode::Call || !entry.name || (flow.builtins.findGlobal(entry.name) != m_builtin && !runsOnlyHooks()) || overload.flow.callbacks.size() != 1)
         return false;
     const BuiltinCallback& callback = overload.flow.callbacks[0];
     BuiltinPlaceKind passed = callback.spreadArguments.kind;
-    if (callback.times != BuiltinCallbackTimes::Later || !callback.arguments.empty() || callback.resultUse != BuiltinCallbackResultUse::Ignored || (passed != BuiltinPlaceKind::None && passed != BuiltinPlaceKind::Operand))
+    bool isLater = callback.times == BuiltinCallbackTimes::Later || (callback.times == BuiltinCallbackTimes::PerEvent && runsOnlyHooks());
+    if (!isLater || !callback.arguments.empty() || callback.resultUse != BuiltinCallbackResultUse::Ignored || (passed != BuiltinPlaceKind::None && passed != BuiltinPlaceKind::Operand))
         return false;
     Step job = flow.jobOf(m_call.step);
     Node function = operand(callback.callee);
     Node arguments = passed == BuiltinPlaceKind::Operand ? operand(*callback.spreadArguments.operand) : Node();
-    flow.convert(m_call.step, m_call.argument(1));
+    if (passed != BuiltinPlaceKind::Operand || callback.spreadArguments.operand->argumentIndex() > 1)
+        flow.convert(m_call.step, m_call.argument(1));
     flow.store(m_call.step, result, Slot::Target, flow.join(m_call.step, { function, arguments }));
     Node timer = flow.select(m_call.step, result, [](auto& data) { return data.isMadeByProgram(); });
     flow.timers.append({ m_call.step, timer });
@@ -395,6 +437,8 @@ void RowFollower::apply(const BuiltinOverload& overload) const
     Object world = m_world;
     if (overload.isUndeclared() || overload.resultIsDeclaredOnly())
         return flow.callUnknown(m_call, world);
+    if (applyGetterOfPart(overload))
+        return;
     Node result = make(overload.result.type);
     flow.flow(result, m_call.result);
     for (const BuiltinResultProperty& property : overload.result.properties)
@@ -405,6 +449,27 @@ void RowFollower::apply(const BuiltinOverload& overload) const
         describeIfRefused(parameter);
     if (applyTimer(overload, result))
         return;
+    if (runsOnlyHooks()) {
+        auto isInert = [&flow](const ObjectData& data) {
+            if (data.kind == ObjectKind::Plain || data.isView || data.is(BuiltinClasses::Array) || data.is(BuiltinClasses::ArrayBuffer))
+                return true;
+            return data.kind == ObjectKind::Instance && flow.builtins.has(BuiltinMark::RunsOnlyHooks, flow.builtins.at(data.builtinClass).prototype);
+        };
+        auto use = [&](const BuiltinParameter& parameter) {
+            Node given = operand(parameter.operand);
+            Node objects = inspect(given, parameter, overload);
+            flow.changesOfHostState.append({ step, objects });
+            // What is kept unread, such as the reason of an abort, comes out somewhere else.
+            bool isKept = !parameter.operand.isReceiver() && parameter.uses.contains(OperandUse::Retains) && !parameter.uses.contains(OperandUse::ReadsContents);
+            flow.escape(step, flow.select(step, objects, [=](auto& data) { return isKept || !isInert(data); }), world);
+            if (parameter.uses.contains(OperandUse::Returns))
+                flow.flow(given, m_call.result);
+        };
+        if (overload.receiver)
+            use(*overload.receiver);
+        std::ranges::for_each(overload.parameters, use);
+        return;
+    }
     // A host that runs or keeps code may hand it any of its own objects that take part in the call.
     auto letHostObjectsGo = [&flow, step, world, all = flow.join(step, { result, m_call.thisValue, flow.argumentsFrom(m_call, 0) })] {
         flow.didRunUnknownCode(step, world);
@@ -509,6 +574,10 @@ Vector<FunctionID> Flow::functionsBehind(BuiltinID id) const
 
 void Flow::didRunLibrary(Step step, BuiltinID id)
 {
+    if (runsOnlyHooks(step, id)) {
+        at(step).runsLibrary = true;
+        return;
+    }
     if (tellsLibraryApart())
         return didRunUnknownCode(step, confinementOf(id) == Confinement::KeepsForAll ? worldOf(step) : worldOf(step, id));
     if (!std::exchange(at(step).runsLibrary, true))
@@ -1444,7 +1513,9 @@ bool Flow::callPromiseBuiltin(BuiltinID id, const Call& call)
         if (builtins.at(id).holder == Builtins::Promise)
             whenFilled(select(step, call.thisValue, [](auto& data) { return data.builtin != Builtins::Promise; }), [=, this] { callUnknown(call, worldOf(step)); });
         Node promise = newInstance(step, BuiltinClasses::Promise);
-        mayPrintLater(step, load(step, promise, Slot::Reason, AccessKind::Hold));
+        // A thread without hooks prints a copy, which reject() accounts for.
+        if (!isWithoutHooks(step))
+            mayPrintLater(step, load(step, promise, Slot::Reason, AccessKind::Hold));
         if (id != Builtins::PromiseWithResolvers)
             flow(promise, call.result);
         return promise;
@@ -1575,6 +1646,14 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         Node result = stale(this->call(keepFor(job, first), entry));
         flow(result, willStoreIn(outcome, Slot::Value));
         flow(at(job).thrown, willStoreIn(outcome, Slot::Reason));
+        if (leavesOutHooks()) {
+            Node promises = select(job, result, [](auto& data) { return data.is(BuiltinClasses::Promise); });
+            Node unknown = select(job, result, [](auto& data) { return data.kind == ObjectKind::Unknown; });
+            willCopyFailure(job, join(job, { at(job).thrown, unknown, load(job, promises, Slot::Reason, AccessKind::Hold) }));
+            // Code that is not followed can have rejected it.
+            watch(promises, [=, this](Object promise) { whenFilled(changesByUnknownCode(promise, Side::Thread), [this, job] { didRunUnknownCode(job); }); });
+            return answer(thread);
+        }
         // The listeners get it on the main thread. If this thread has jobs left by then, those count as running unknown code.
         handToListeners(Side::Thread, at(job).thrown);
         flow(m_hasListeners, m_runsLocalCode);
@@ -1615,7 +1694,16 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
     case Builtins::ThreadPrototypeJoin.position(): {
         Node outcome = load(step, self, Slot::Target, AccessKind::Hold);
         flow(load(step, outcome, Slot::Reason, AccessKind::Hold), at(step).thrown);
-        return answer(load(step, outcome, Slot::Value, AccessKind::Hold));
+        Node value = load(step, outcome, Slot::Value, AccessKind::Hold);
+        if (leavesOutHooks()) {
+            // From here on it can be an unhandled rejection. The root reports that itself. Any other would wake the thread for it.
+            Node promises = select(step, value, [](auto& data) { return data.is(BuiltinClasses::Promise); });
+            if (isWithoutHooks(step))
+                flow(promises, m_laysHooks);
+            else
+                whenFilled(promises, [=, this] { reportUncaught(step, load(step, promises, Slot::Reason)); });
+        }
+        return answer(value);
     }
     case Builtins::ThreadPrototypeAsyncJoin.position(): {
         Step job = jobOf(step);

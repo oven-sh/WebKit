@@ -576,6 +576,13 @@ export const builtinMarks = [
   "OnlyForwardsToNativeCode",
   // Its members are rows for some methods of the class that its `effectsLike` names. As a result, it stands for a new instance.
   "DescribesInstances",
+  // Threads have to run the hooks of a program that uses it.
+  "LaysHook",
+  // Besides hooks and warnings it runs only the code of its operands, and keeps only functions, streams and the like. On a
+  // prototype: such a function can be given its instances, and the prototype can be locked.
+  "RunsOnlyHooks",
+  // On a prototype.
+  "IsThrownByHost",
   // What it makes has an object that all threads use, under the name of an entry that is marked NamesCommonObject.
   "LeadsToCommonObject",
   "NamesCommonObject",

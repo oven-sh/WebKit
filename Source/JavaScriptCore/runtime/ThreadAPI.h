@@ -42,6 +42,14 @@ struct ThreadRealmState {
 };
 
 void installThreadAPI(VM&, JSGlobalObject*);
+
+// The compiled program counts on it. See "Threads without hooks" in docs/Threads.md.
+JS_EXPORT_PRIVATE bool threadsRunNoHooks();
+JS_EXPORT_PRIVATE bool isThreadWithoutHooksSlow(VM&);
+ALWAYS_INLINE bool isThreadWithoutHooks(VM& vm) { return threadsEnabled() && isThreadWithoutHooksSlow(vm); }
+// Copies errors, arrays and plain objects, up to a limit. Any other object becomes the name of its class.
+JS_EXPORT_PRIVATE JSValue copyOfFailure(JSGlobalObject*, JSValue, bool hasPrototype = true);
+
 JS_EXPORT_PRIVATE Exception* throwConcurrentAccessError(JSGlobalObject*, ThrowScope&, const String& message);
 
 // Atomics.<operation>(object, key, ...) for an object that is no typed array.

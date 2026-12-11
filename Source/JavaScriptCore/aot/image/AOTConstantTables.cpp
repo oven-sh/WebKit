@@ -135,6 +135,7 @@ static Vector<uint64_t> listLockedAbsentNames(const TableEncoder& encoder)
 {
     const Typed::Program& program = encoder.program;
     Vector<uint64_t> names;
+    names.append(encoder.facts.sharing().lockedNames());
     for (auto [holder, key] : program.lockedAbsentNames())
         names.append(ProgramTables::encodeAbsentName(holder.index(), ProgramTables::numberOfNameTakenForAbsent(program.string(program.at(key).text))));
     AOT::sortInLine(names);

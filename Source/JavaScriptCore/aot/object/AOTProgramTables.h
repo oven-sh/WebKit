@@ -226,6 +226,12 @@ struct ProgramTables {
     }
 
     static constexpr uint64_t encodeAbsentName(uint32_t holder, uint32_t numberOfName) { return static_cast<uint64_t>(holder) << 32 | numberOfName; }
+    // Where threads run no hooks, lockedAbsentNames() ends with this mark, and also has members, symbols and these in place of names.
+    static constexpr uint64_t markOfThreadsWithoutHooks = std::numeric_limits<uint64_t>::max();
+    static constexpr uint32_t numberOfPrototypeLink = 0;
+    static constexpr uint32_t numberOfEveryName = 1;
+    static constexpr uint32_t numberOfEverySymbol = 2;
+    static constexpr uint32_t numberOfSymbol(uint32_t builtinName) { return 3 + builtinName; }
 
     template<typename Row>
     static const Row& findRequiredEntry(std::span<const Row> rows, uint32_t number, const auto& numberOf)

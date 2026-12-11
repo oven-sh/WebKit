@@ -999,6 +999,8 @@ public:
         }
         if (name && isFixed(name))
             return true;
+        if (threadsEnabled() && isLockedForThreads(uid, name)) [[unlikely]]
+            return true;
         if (!m_lockedAbsentNames.empty() && !uid->isSymbol() && std::ranges::binary_search(m_lockedAbsentNames, ProgramTables::encodeAbsentName(BuiltinTable::singleton().canonicalID(m_holder).index(), numberOfName(uid))))
             return true;
         return m_namesTakenForAbsent && !uid->isSymbol() && !m_openedTexts.contains(uid) && !(name && table.findOwnMember(m_holder, name)) && isTakenForAbsent(uid);
@@ -1038,6 +1040,15 @@ private:
             return ProgramTables::numberOfNameTakenForAbsent(byteCast<uint8_t>(uid->span8()));
         CString utf8 = makeUTF8CString(String(uid));
         return ProgramTables::numberOfNameTakenForAbsent(byteCast<uint8_t>(utf8.span()));
+    }
+
+    bool isLockedForThreads(UniquedStringImpl* uid, BuiltinName name) const
+    {
+        const BuiltinTable& table = BuiltinTable::singleton();
+        auto isListed = [&](uint32_t number) { return std::ranges::binary_search(m_lockedAbsentNames, ProgramTables::encodeAbsentName(table.canonicalID(m_holder).index(), number)); };
+        if (uid->isSymbol() && static_cast<SymbolImpl*>(uid)->isPrivate())
+            return false;
+        return isListed(ProgramTables::numberOfEveryName) || (uid->isSymbol() && (isListed(ProgramTables::numberOfEverySymbol) || (name && isListed(ProgramTables::numberOfSymbol(name.index())))));
     }
 
     bool isTakenForAbsent(UniquedStringImpl* uid) const { return std::ranges::binary_search(*m_namesTakenForAbsent, numberOfName(uid)); }
@@ -1080,9 +1091,9 @@ Ref<ImmutablePropertyNames> immutablePropertyNamesOf(VM& vm, BuiltinID holder, s
 {
     const BuiltinTable& table = BuiltinTable::singleton();
     OptionSet<ImmutablePropertyNames::Part> parts;
-    if (table.closesIndexKeys(holder))
+    if (table.closesIndexKeys(holder) || (threadsEnabled() && std::ranges::binary_search(lockedAbsentNames, ProgramTables::encodeAbsentName(holder.index(), ProgramTables::numberOfEveryName))))
         parts.add(ImmutablePropertyNames::Part::NumericKeys);
-    if (table.hasLockedPrototypeLink(holder))
+    if (table.hasLockedPrototypeLink(holder) || (threadsEnabled() && std::ranges::binary_search(lockedAbsentNames, ProgramTables::encodeAbsentName(holder.index(), ProgramTables::numberOfPrototypeLink))))
         parts.add(ImmutablePropertyNames::Part::Prototype);
 
     IdentifierSet openStrings;

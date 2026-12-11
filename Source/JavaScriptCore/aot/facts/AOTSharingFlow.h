@@ -130,7 +130,7 @@ enum class PartOfEntry : uint8_t { Whole, Prototype, Write, Other };
 struct Place {
     Key key;
     Node stored;
-    std::array<Node, 4> found; // By Depth.
+    std::array<Node, 8> found; // By Depth, and again for lookups that lock.
     bool isStoredTo { false };
     bool isThereFromBirth { false };
 };
@@ -275,6 +275,7 @@ struct Limits {
     bool givesUpOnFullSet;
     uint64_t work;
     bool tellsLibraryApart { false };
+    bool leavesOutHooks { false };
 };
 
 // No Node is as good as one that stays empty.
@@ -304,6 +305,12 @@ public:
     std::span<const Object> contentsOf(Object, Key);
     Side sideOf(Step step) { return at(at(step).activation).side; }
     bool tellsLibraryApart() const { return m_limits.tellsLibraryApart; }
+    bool leavesOutHooks() const { return m_limits.leavesOutHooks; }
+    bool isWithoutHooks(Step step) { return leavesOutHooks() && sideOf(step) == Side::Thread; }
+    void didWriteToPrototype(Node prototypes, Key);
+    bool locksMissingMethod();
+    bool laysHooks() { return !objectsOf(m_laysHooks).empty(); }
+    Vector<uint64_t> namesToLock();
     bool isUnknown(Object object) { return at(object).kind == ObjectKind::Unknown; }
     bool isUnknownProperty(Object object) { return at(object).kind == ObjectKind::UnknownProperty; }
     // Otherwise whatever may be printed has escaped to the listeners.
@@ -444,9 +451,9 @@ private:
     Node willStoreIn(Object, Key);
     Node storedKeysOf(Object);
     Node givenConstructorOf(Object);
-    Node foundIn(Object, Key, Depth);
-    bool findBuiltinMembers(Object, Key, Node found);
-    void addBuiltinMember(BuiltinID, Node found);
+    Node foundIn(Object, Key, Depth, bool locks = false);
+    bool findBuiltinMembers(Object, Key, Node found, bool isLocked);
+    void addBuiltinMember(BuiltinID, Node found, bool isLocked);
     void addWritesToPrototypes(Object, Key, Node found);
     Node changesByUnknownCode(Object, Side);
     Node passesForUnknown(Object);
@@ -561,6 +568,10 @@ private:
     Node replacementsOf(BuiltinID);
     Node lockFor(Step, BuiltinID member);
     Node lockedMemberFor(Step, Object holder, Key, Node& isOpen);
+    Node lockName(Object prototype, Key);
+    void findHooks();
+    void willCopyFailure(Step, Node thrown);
+    bool runsOnlyHooks(Step step, BuiltinID id) { return isWithoutHooks(step) && builtins.has(BuiltinMark::RunsOnlyHooks, id); }
     Node newInstanceOfLibrary(BuiltinID, const Call&);
     bool describesInstances(Object object) { return builtins.has(BuiltinMark::DescribesInstances, at(object).entry); }
     Node valueOfLibrary(BuiltinID, PartOfEntry = PartOfEntry::Whole);
@@ -624,6 +635,7 @@ private:
     MapOfWords<Node> m_patches;
     MapOfWords<Node> m_seenPatches;
     MapOfWords<Node> m_locks;
+    MapOfWords<Node> m_lockedNames; // By the prototype and the number of the name.
     BitVector m_entriesOfModules;
     BitVector m_lockableModules;
     SetOfWords m_edges;
@@ -658,8 +670,9 @@ private:
     Object m_writesOfLibrary; // The same for the keys that unknown code may write on what it is handed.
     Object m_takenFromUnknown; // Has something under the keys that the program reads of the Unknown object, and not just for a call.
     Object m_aboveUnknown; // Goes with each prototype or constructor that is read of the Unknown object, to tell if unknown code gets one.
-    Object m_spelledInStrings; // Has something under the names of built-ins that the program has as strings.
     Object m_maybeAboveUnknown; // Likewise with what is read of it under a computed name.
+    Object m_spelledInStrings; // Has something under the names that the program has as strings.
+    Object m_leakedBuiltins; // Has something in the field with the number of each.
     Object m_writesToLibrary; // Has something under the keys where the program stores objects in values of the library.
     Object m_writesToBuiltins; // Has unknownProperty under the keys where it stores objects in built-ins that those may be, or inherit from.
     Object m_readFromUnknown; // These two have something under the keys that are read in their world.
@@ -684,6 +697,11 @@ private:
     Node m_mayReachCommonObject;
     Node m_copiesFromUnknown;
     Node m_hooksLoader;
+    Node m_laysHooks;
+    Object m_writesToUnknownPrototypes;
+    Vector<Key> m_textsOfLockedNames;
+    SetOfWords m_calledNames;
+    SetOfWords m_namesOfFoundMethods;
     Node m_usesInstanceWithoutRow;
     Node m_takesAnyNameFromUnknown;
     Node m_libraryWritesToOperands;

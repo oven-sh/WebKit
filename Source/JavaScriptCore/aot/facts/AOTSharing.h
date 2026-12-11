@@ -99,6 +99,8 @@ public:
 
     // The answers count on these members of built-ins and exports of the library, which Link takes to be open.
     std::span<const BuiltinID> lockedMembers() const LIFETIME_BOUND;
+    // For ProgramTables::lockedAbsentNames(). Empty unless the answers count on threads running no hooks.
+    std::span<const uint64_t> lockedNames() const LIFETIME_BOUND;
 
     // Also if only the part behind an await or a yield may.
     bool mayRunOffMainThread(FunctionID function) const { return m_tables && lookUpMayRunOffMainThread(function); }

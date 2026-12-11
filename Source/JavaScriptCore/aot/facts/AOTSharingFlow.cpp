@@ -66,6 +66,10 @@ Flow::Flow(const Facts& facts, const Limits& limits)
             if (below.parent == BuiltinClasses::Error && below.origin == BuiltinOrigin::Engine && below.prototype)
                 add(willStoreIn(error, Slot::Prototype), objectOf(below.prototype));
         }
+        for (const BuiltinMarkedEntry& entry : builtins.marked(BuiltinMark::IsThrownByHost)) {
+            if (leavesOutHooks() && side == Side::Thread)
+                add(willStoreIn(error, Slot::Prototype), objectOf(entry.builtin));
+        }
         m_errorsOfEngine[static_cast<size_t>(side)] = nodeOf(error);
     }
     for (unsigned index = 0; index < builtins.builtinCount(); ++index) {
@@ -102,8 +106,11 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     for (Key key : { Key::anyText(), Key::anyOrdinaryText() })
         flow(select({ }, storedIn(objectOf(Builtins::Error), key), [](auto& data) { return data.isFunction() || data.kind == ObjectKind::Unknown; }), m_hooksStackTraces);
     whenFilled(m_hooksStackTraces, [this] {
-        flow(m_errors, m_escaped);
         watch(m_errors, [this](Object error) {
+            // See access().
+            if (leavesOutHooks() && at(error).isError && at(error).side == Side::Thread)
+                return;
+            add(m_escaped, error);
             if (at(error).isMadeByProgram())
                 letThreadsSeeEscapeOf(error);
         });
@@ -590,7 +597,7 @@ bool Flow::isSeenWritten(BuiltinID member) const
     return use && hasFlag(use->uses, BuiltinUse::Written);
 }
 
-void Flow::addBuiltinMember(BuiltinID member, Node found)
+void Flow::addBuiltinMember(BuiltinID member, Node found, bool isLocked)
 {
     const Builtin& entry = builtins.at(member);
     bool isOwn = entry.flags.contains(BuiltinFlag::IsOwnPropertyOfInstances);
@@ -604,22 +611,22 @@ void Flow::addBuiltinMember(BuiltinID member, Node found)
 
     if (isOwn || isLockedInPlace(facts, member))
         return;
-    if (entry.holder)
+    if (entry.holder && !isLocked)
         flow(changesByUnknownCode(objectOf(entry.holder), Side::Main), found);
     if (isSeenWritten(member) || (isObjectKind(entry.kind) && entry.mutability == BuiltinMutability::ChangesOnItsOwn))
         add(found, unknownProperty);
 }
 
 // Whether the lookup ends here.
-bool Flow::findBuiltinMembers(Object object, Key key, Node found)
+bool Flow::findBuiltinMembers(Object object, Key key, Node found, bool isLocked)
 {
     BuiltinID holder = at(object).builtin;
     const Builtin& entry = builtins.at(holder);
     bool listsAll = entry.flags.contains(BuiltinFlag::ListsAllMembers) && !(at(object).isOfHost && entry.kind == BuiltinKind::Namespace);
     if (BuiltinName name = builtinNameOf(key)) {
         if (BuiltinID member = builtins.findOwnMember(holder, name)) {
-            addBuiltinMember(member, found);
-            return isLockedInPlace(facts, member) || !listsAll;
+            addBuiltinMember(member, found, isLocked);
+            return isLocked || isLockedInPlace(facts, member) || !listsAll;
         }
     }
     bool isInherited = entry.flags.contains(BuiltinFlag::ListsAllMembers) && entry.inheritsFrom && builtinNameOf(key) && builtins.findOwnMember(entry.inheritsFrom, builtinNameOf(key));
@@ -635,7 +642,7 @@ bool Flow::findBuiltinMembers(Object object, Key key, Node found)
         for (BuiltinID member : builtins.membersOf(holder)) {
             BuiltinName name = builtins.at(member).name;
             if (name && matches(key, keyOf(name)))
-                addBuiltinMember(member, found);
+                addBuiltinMember(member, found, isLocked);
         }
     }
     return false;
@@ -657,7 +664,7 @@ void Flow::addWritesToPrototypes(Object object, Key key, Node found)
     });
 }
 
-Node Flow::foundIn(Object object, Key key, Depth depth)
+Node Flow::foundIn(Object object, Key key, Depth depth, bool locks)
 {
     if (object == unknownObject)
         return nodeOf(unknownProperty);
@@ -669,7 +676,7 @@ Node Flow::foundIn(Object object, Key key, Depth depth)
     Place& place = places[placeOf(object, key)];
     if (!key.isProperty() && key != Slot::Prototype && key.kind() != Key::Kind::Private)
         return place.stored;
-    Node& kept = place.found[static_cast<size_t>(depth)];
+    Node& kept = place.found[static_cast<size_t>(depth) + (locks ? place.found.size() / 2 : 0)];
     if (kept)
         return kept;
     // Only a node that the program takes them into lets them escape for their number.
@@ -695,14 +702,17 @@ Node Flow::foundIn(Object object, Key key, Depth depth)
         if (matches(Key::anyOrdinaryText(), key) && !isConstant)
             flow(storedIn(object, Key::anyOrdinaryText()), found);
     }
-    if (isBuiltin ? !isConstant : data.reach == Reach::Exposed || data.localReach == Reach::Exposed)
+    Node isOpen = locks && isBuiltin && !isConstant ? lockName(object, key) : Node();
+    if (isOpen)
+        whenFilled(isOpen, [=, this] { flow(foundIn(object, key, depth), found); });
+    else if (isBuiltin ? !isConstant : data.reach == Reach::Exposed || data.localReach == Reach::Exposed)
         addWritesToPrototypes(object, key, found);
     // A listener for unhandled rejections is handed the promise.
-    if (mayListenForUncaught && data.is(BuiltinClasses::Promise) && !(builtinNameOf(key) && builtins.findOwnMember(Builtins::PromisePrototype, builtinNameOf(key))))
+    if (mayListenForUncaught && data.is(BuiltinClasses::Promise) && !(leavesOutHooks() && data.side == Side::Thread) && !(builtinNameOf(key) && builtins.findOwnMember(Builtins::PromisePrototype, builtinNameOf(key))))
         whenFilled(m_hasListeners, [=, this] { flow(foundIn(m_writesToUnknown, key, Depth::Own), found); });
     if (!key.isProperty())
         return found;
-    if (isBuiltin && (depth == Depth::Own || depth == Depth::Chain) && findBuiltinMembers(object, key, found))
+    if (isBuiltin && (depth == Depth::Own || depth == Depth::Chain) && findBuiltinMembers(object, key, found, !!isOpen))
         return found;
     if (depth <= Depth::Own || (data.is(BuiltinClasses::RegExp) && key == keyOf(BuiltinNames::lastIndex))) {
         // Such as a length or a name, which the table has on the prototype.
@@ -710,10 +720,10 @@ Node Flow::foundIn(Object object, Key key, Depth depth)
             flow(m_primitives, found);
         return found;
     }
-    watch(storedIn(object, Slot::Prototype), [this, key, depth, found](Object prototype) {
+    watch(storedIn(object, Slot::Prototype), [=, this](Object prototype) {
         if (at(prototype).isPrimitive())
             return;
-        flow(stale(foundIn(prototype, key, depth)), found);
+        flow(stale(foundIn(prototype, key, depth, locks)), found);
         if (at(prototype).isMadeByProgram())
             flow(changesByUnknownCode(prototype, Side::Main), found);
     });
@@ -983,6 +993,8 @@ void Flow::didLeakBuiltin(BuiltinID id)
     const Builtin& entry = builtins.at(id);
     add(passesForUnknown(objectOf(id)), unknownObject);
     mayHoldAsUnknown(id);
+    if (leavesOutHooks())
+        raise(willStoreIn(m_leakedBuiltins, Key(Key::Kind::Field, id.index())));
     // As by mock.method(console, "log").
     if (at(objectOf(id)).isOfHost || entry.kind == BuiltinKind::Namespace || entry.kind == BuiltinKind::Constructor)
         add(changesByUnknownCode(objectOf(id), Side::Main), unknownProperty);
@@ -1003,8 +1015,10 @@ void Flow::didLeakBuiltin(BuiltinID id)
 
 void Flow::didSpell(Key key)
 {
-    if (key == m_keyOfStackTraceHook)
+    if (key == m_keyOfStackTraceHook) {
         add(m_hooksStackTraces, unknownObject);
+        raise(m_laysHooks);
+    }
     if (key.kind() == Key::Kind::Text && key.number() >= Key::firstName && !m_spellsThread)
         m_spellsThread = key == keyOf(BuiltinNames::Thread) || WTF::contains(program.string(StringID(key.number() - Key::firstName)), byteCast<uint8_t>("new Thread"_span));
 }
@@ -1012,7 +1026,7 @@ void Flow::didSpell(Key key)
 void Flow::didSpellInString(Key key)
 {
     didSpell(key);
-    if (tellsLibraryApart() && builtinNameOf(key))
+    if (leavesOutHooks() || (tellsLibraryApart() && builtinNameOf(key)))
         raise(willStoreIn(m_spelledInStrings, key));
 }
 
@@ -1120,6 +1134,8 @@ void Flow::handToListeners(Side side, Node thrown)
         return;
     if (!tellsLibraryApart())
         return flow(thrown, m_escaped);
+    if (leavesOutHooks())
+        return whenFilled(side == Side::Main ? m_hasListeners : Node(), [=, this] { flow(thrown, m_escapedIndirectly); });
     whenFilled(m_hasListeners, [=, this] {
         watch(thrown, [=, this](Object object) { add(side == Side::Thread || object == localObject || at(object).side == Side::Thread ? m_local : m_escaped, object); });
     });
@@ -1127,6 +1143,8 @@ void Flow::handToListeners(Side side, Node thrown)
 
 void Flow::reportUncaught(Step step, Node thrown)
 {
+    if (isWithoutHooks(step))
+        return willCopyFailure(step, thrown);
     handToListeners(sideOf(step), thrown);
     mayPrintLater(step, thrown);
     uncaught.append(step);
@@ -1160,7 +1178,7 @@ void Flow::access(const AccessData& data)
                 didRunUnknownCode(step, worldOf(step));
         } else if (at(object).isError && kind != AccessKind::Hold && (!key || key.isProperty())) {
             // It gets its stack when it is first asked about its properties.
-            whenFilled(m_hooksStackTraces, [this, step] { didRunUnknownCode(step); });
+            whenFilled(isWithoutHooks(step) ? Node() : m_hooksStackTraces, [this, step, object] { escape(step, nodeOf(object)); });
             auto isAddedLate = [&] {
                 return key.isTextWildcard() || std::ranges::any_of(std::array { "stack"_s, "line"_s, "column"_s, "sourceURL"_s, "originalLine"_s, "originalColumn"_s }, [&](ASCIILiteral name) { return key == keyNamed(name); });
             };
@@ -1188,7 +1206,7 @@ void Flow::lookUp(Step step, Node receiver, Key key, Depth depth, Node loaded, H
             escape(step, nodeOf(object));
             return subscribe(nodeOf(unknownProperty), handler, object);
         }
-        Node found = foundIn(object, key, depth);
+        Node found = foundIn(object, key, depth, isWithoutHooks(step));
         follows(found, loaded);
         subscribe(found, handler, object);
         auto seeChanges = [=, this] { subscribe(changesByUnknownCode(object, sideOf(step)), handler, object); };
@@ -1269,7 +1287,7 @@ void Flow::store(Step step, Node base, Key key, Node value, AccessKind kind)
             return;
         }
         // The host may have other ways to its objects, and it may read what is added to them.
-        if (data.isOfHost && data.isMadeByProgram() && key != Slot::Target) {
+        if (data.isOfHost && data.isMadeByProgram() && key != Slot::Target && key.kind() != Key::Kind::Field) {
             BuiltinName name = builtinNameOf(key);
             BuiltinID member = name ? builtins.findForInstance(data.builtinClass, name).member : BuiltinID();
             if (kind == AccessKind::Reshape || !member || builtins.at(member).kind != BuiltinKind::Accessor)
@@ -1864,8 +1882,13 @@ void Flow::callMethod(Node callee, Key key, const Call& call)
         else
             callObject(found, callee, narrowed);
     });
-    lookUp(call.step, call.thisValue, key, Depth::Chain, { }, [this, callFound = WTF::move(callFound)](Object found, Object receiver) {
+    bool isNamed = leavesOutHooks() && key.kind() == Key::Kind::Text;
+    if (isNamed && isWithoutHooks(call.step) && call.isOfOperation)
+        m_calledNames.add(key.number());
+    lookUp(call.step, call.thisValue, key, Depth::Chain, { }, [this, key, isNamed, callFound = WTF::move(callFound)](Object found, Object receiver) {
         const ObjectData& data = at(found);
+        if (isNamed && !data.isPrimitive() && !isUnknownProperty(found))
+            m_namesOfFoundMethods.add(key.number());
         if (found == unknownProperty && at(receiver).kind == ObjectKind::Builtin)
             mayHoldAsUnknown(at(receiver).builtin);
         if (!data.isPrimitive() && data.kind != ObjectKind::Plain && data.kind != ObjectKind::Instance)
@@ -1956,11 +1979,12 @@ void Flow::reject(Step step, Node promise, Node reason)
 {
     store(step, promise, Slot::Reason, reason);
     reportUncaught(step, reason);
-    if (!tellsLibraryApart() || !mayListenForUncaught)
+    if (!tellsLibraryApart() || !(mayListenForUncaught || leavesOutHooks()))
         return;
     // It is reported on the thread that made the promise.
-    whenBothFilled(m_hasListeners, select({ }, promise, [side = sideOf(step)](auto& data) { return data.isMadeByProgram() && data.side != side; }), [this] {
+    whenBothFilled(leavesOutHooks() ? m_unknown : m_hasListeners, select({ }, promise, [side = sideOf(step)](auto& data) { return data.isMadeByProgram() && data.side != side; }), [this] {
         raise(m_hooksLibrary);
+        raise(m_laysHooks);
         threadsMayMeetInLocalCode = true;
     });
 }

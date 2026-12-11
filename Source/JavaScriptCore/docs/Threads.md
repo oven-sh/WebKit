@@ -604,10 +604,18 @@ The analysis needs Link's facts, so a rule of the scan or of Link that rests on 
 
 This is not circular: up to the first race that breaks an assumption, Link's facts hold, so the analysis sees both sides of that race. So name an operation for every place that another thread would have to touch to break the rule, and keep `usesThreads` if there is none, or if the rule itself would hide one side from the analysis.
 
+### Threads without hooks
+
+Code that is not followed can listen for uncaught errors, set `Error.prepareStackTrace`, or hook `nextTick` and `fetch`, so beside it even an `await` on a thread is unknown code. If the second attempt fails there is a third, with `Limits::leavesOutHooks`. It stands only if no thread runs local code either, and the program is not seen to lay a hook (`LaysHook`, a listener on the process, or the name of such an event in a string). The image then says `threadsRunNoHooks()`, and the run time makes that true:
+
+- The host skips its hooks on a thread, and warns once of each kind. Refusing to install them would break packages that are loaded at run time, even if no thread ever gets there. A built-in is marked `RunsOnlyHooks` if every hook behind it does this.
+- What a thread fails with leaves it only as `copyOfFailure()`, unless it is joined. Listeners and warnings run on the root's thread, in a task or in `process.exit()`. The root may never get to it, so the thread also prints the failure.
+- Whatever a thread looks for on a built-in prototype is locked there, present or absent (`lockName()`), and so is the link above. A lookup under any symbol locks all symbols. One under any name locks all of a prototype of the host, of errors or of typed arrays, and is unknown code for the others. Globals are locked as in `lockFor()`. The attempt fails if a thread calls a method that nothing has, since the program counts on its being added.
+
 ### Where it could be more precise
 
 - Unknown code is all or nothing, and so is local code. One use of an unknown value on a thread makes all that has escaped `Shared`, on the main thread too. One stream that two threads use does the same for all that threads hand to the library.
-- Nothing keeps code that is not followed from hooking local code, by a prototype, a listener or a diagnostics channel. So in a program with `eval`, or one that both stores objects in unknown values and reads their prototypes, timers, `fetch` and streams on a thread are still unknown code.
+- Nothing keeps code that is not followed from hooking local code, by a prototype, a listener or a diagnostics channel. So in a program with `eval`, or one that both stores objects in unknown values and reads their prototypes, streams and most of `node:` on a thread are still unknown code. So are timers and `fetch` if it is also seen to lay any hook, because the run time cannot tell that one from the others.
 - Namespace objects of the program's own modules and iterator helpers give the Unknown object. Of Link's proven types only those of variables are used to tell that it is a primitive, not those of parameters, fields and results.
 - In a program that may listen for uncaught errors, any async function on a thread counts as running the listeners, even if its promise is awaited at once.
 - An operation has one answer for all activations of its function. The walk could ask for the one that it is inlining.

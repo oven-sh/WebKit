@@ -50,6 +50,7 @@ struct SharingTables {
     Vector<Sharing> kinds;
     Vector<FunctionID> onlyEntriesOfThreads;
     Vector<BuiltinID> lockedMembers;
+    Vector<uint64_t> lockedNames;
     bool mayChangeStorageOfSharedViews { true };
     Vector<Wire::SharingRemarkRecord> remarks;
     bool namesRestrict { false };
@@ -876,7 +877,8 @@ bool Classifier::findWhatIsPublished()
         m_hasChanged = false;
         findWhatRunsOffMainThread();
         if (m_flow.tellsLibraryApart()) {
-            if (threadsRunUnknownCode())
+            // Hooks do run where the main thread takes over the code of another.
+            if (threadsRunUnknownCode() || (m_flow.leavesOutHooks() && (threadsRunLocalCode() || m_flow.laysHooks() || m_flow.locksMissingMethod() || m_flow.threadsSeeEveryEscape)))
                 return false;
             findWhetherLocalCodeIsShared();
         }
@@ -1378,6 +1380,7 @@ void Classifier::fill(SharingTables& tables)
     tables.mayChangeStorageOfSharedViews = m_mayChangeStorage;
     tables.onlyEntriesOfThreads = m_flow.onlyEntriesOfThreads();
     tables.lockedMembers = m_flow.membersToLock();
+    tables.lockedNames = m_flow.namesToLock();
     tables.functions.grow(m_program.functions.size());
     tables.layouts.grow(m_program.layouts.size());
     tables.kinds.fill(m_library, numberOfSharedKinds);
@@ -1594,7 +1597,11 @@ static bool analyze(const Facts& facts, bool explains, SharingTables& tables)
         SharingTables second = tables;
         Attempt attempt = analyze(facts, limits, explains, tables);
         limits.tellsLibraryApart = true;
-        if (attempt == Attempt::SharesUnknown && analyze(facts, limits, explains, second) == Attempt::Succeeded)
+        auto succeeds = [&](bool leavesOutHooks) {
+            limits.leavesOutHooks = leavesOutHooks;
+            return analyze(facts, limits, explains, second) == Attempt::Succeeded;
+        };
+        if (attempt == Attempt::SharesUnknown && (succeeds(false) || succeeds(true)))
             tables = WTF::move(second);
         return attempt != Attempt::Failed;
     });
@@ -1719,6 +1726,11 @@ std::span<const FunctionID> SharingFacts::onlyEntriesOfThreads() const
 std::span<const Wire::SharingRemarkRecord> SharingFacts::remarks() const
 {
     return m_tables ? m_tables->remarks.span() : std::span<const Wire::SharingRemarkRecord>();
+}
+
+std::span<const uint64_t> SharingFacts::lockedNames() const
+{
+    return m_tables ? m_tables->lockedNames.span() : std::span<const uint64_t>();
 }
 
 std::span<const BuiltinID> SharingFacts::lockedMembers() const

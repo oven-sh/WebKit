@@ -821,6 +821,8 @@ Node BodyFollower::followOperation(const BodyValue& value)
         return result;
     }
     case Opcode::PropSet:
+        if (BodyValue read = m_body.value(identityOf(value.objectOperand())); flow.leavesOutHooks() && read.opcode() == Opcode::PropGet && flow.keyOf(read.key()) == flow.keyOf(BuiltinNames::prototype))
+            flow.didWriteToPrototype(use(value.objectOperand()), flow.keyOf(value.key()));
         flow.set(step, use(value.objectOperand()), flow.keyOf(value.key()), use(value.valueOperand()));
         return { };
     case Opcode::PropDefine:
