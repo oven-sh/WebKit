@@ -4955,6 +4955,7 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
             }
             if (loop) {
             bool isHeldAgainstMemory = checksBounds() && effects.reads.containsAny(AbstractHeapSet { AbstractHeap::ArrayStorage, AbstractHeap::TypedArrayStorage }) && m_types.isSubset(proven, m_types.unionOf(TypeTable::integer, TypeTable::boolean));
+            isHeldAgainstMemory &= !hasThreads() || !effects.reads.contains(AbstractHeap::TypedArrayElements);
             std::optional<Draft> readAgain = isHeldAgainstMemory ? std::optional<Draft>(draft) : std::nullopt;
             if (draft.opcode == Opcode::GetValueAtSiteOrAbsent)
                 count(StatisticID::SiteCachedReadsHoisted);
@@ -9613,6 +9614,15 @@ bool Walker::checkWhatIsRememberedOf(const BodyValue& read)
     if (!type || !m_types.at(type).isJavaScriptValue() || (m_types.at(type).primitives & Primitive::Absent) || readsHoleAsNaNInWalk(m_code, remembered) || isArithmeticReadInReadArm(*this, read)) {
         ++m_untestableProofCount;
         return false;
+    }
+    // Another thread may store to an element of any view between two reads of it.
+    if (hasThreads() && read.opcode() == Opcode::ElemGet && (m_types.at(type).primitives & (Primitive::Number | Primitive::BigInt))) {
+        Reference base = referenceOf(read.objectOperand());
+        TypeID typeOfBase = base ? typeOf(base) : TypeID();
+        if (!typeOfBase || !(m_types.at(typeOfBase).hasOnlyLayouts() || m_types.isSubset(typeOfBase, m_types.builtinClass(BuiltinClasses::Array)))) {
+            ++m_untestableProofCount;
+            return false;
+        }
     }
     WalkState believed = m_state;
     auto goOnAsBelieved = makeScopeExit([&] {
