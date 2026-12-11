@@ -5513,6 +5513,18 @@ static Vector<BlockID, 4> findBlocksLeadingInto(const BodyIndex& index, LoopID l
     return leading;
 }
 
+static bool loopIndexesByElements(const BodyIndex& index, LoopID loop)
+{
+    if (!index.opcodes().contains(Opcode::ElemGet))
+        return false;
+    return std::ranges::any_of(index.membersOf(loop), [&](BlockID member) {
+        return std::ranges::any_of(index.block(member).values(), [&](BodyValue read) {
+            ValueID key = read.opcode() == Opcode::ElemGet ? index.stripCasts(read.propertyOperand()) : ValueID();
+            return key && !index.isParameter(key) && index.opcodeOf(key) == Opcode::ElemGet && !index.hasOneUse(index.stripCasts(read.objectOperand()));
+        });
+    });
+}
+
 bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::span<const Reference> entering)
 {
     if (!m_buysTwoBuilds && !m_isVersioningDryRun)
@@ -6513,6 +6525,8 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     }
     bool otherCopyIgnoresNameGuesses = m_rowHasNameGuess && !m_keepsNameGuesses && !restartsOuter && !otherCopyAsksCountersAlone && !m_ignoresNameGuesses && !unswitches && !shared && genericVersionHasEntry && !m_summaryHasUninlinedCall
         && index.loop(loop).numberOfLoopsWithin == 1 && !loopCarriesValuesOfConsumerRound(inputHead);
+    bool otherCopyChecksKeysOneByOne = !m_checksKeysOneByOne && !restartsOuter && !unswitches && !shared && genericVersionHasEntry && !m_summaryHasUninlinedCall
+        && index.loop(loop).numberOfLoopsWithin == 1 && !loopCarriesValuesOfConsumerRound(inputHead) && loopIndexesByElements(index, loop);
     std::optional<Vector<ValueID, 8>> foundBehindLoop = findValuesOfLoopReadBehindIt(inputHead);
     if (!foundBehindLoop)
         return false;
@@ -7273,7 +7287,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             bind(ValueID(index.numberOfValues() + number), carried[number]);
     };
     if (!sharedEntry && genericVersionHasEntry) {
-        genericVersionEntry = addBlock(otherCopyAsksCountersAlone || findReentry(frameIndex, inputHead) ? BlockFrequency::Unlikely : genericVersionSpeculates || otherCopyIgnoresNameGuesses ? BlockFrequency::Normal : BlockFrequency::Rare);
+        genericVersionEntry = addBlock(otherCopyAsksCountersAlone || findReentry(frameIndex, inputHead) ? BlockFrequency::Unlikely : genericVersionSpeculates || otherCopyIgnoresNameGuesses ? BlockFrequency::Normal : otherCopyChecksKeysOneByOne ? BlockFrequency::Unlikely : BlockFrequency::Rare);
         m_genericVersionEntries.add(genericVersionEntry.index());
         for (size_t index = 0; index < entering.size(); ++index) {
             TypeID type = joinTypes(preview.typesOfParameters[index], ownTypeOf(entering[index]));
@@ -7372,11 +7386,13 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             }
             m_block = { };
             m_state.clear();
-        } else if ((otherCopyAsksCountersAlone || otherCopyIgnoresNameGuesses) && genericVersionEntry) {
-            count(otherCopyAsksCountersAlone ? StatisticID::CounterOnlyFallbackVersionsBuilt : StatisticID::LoopsReversionedWithoutNameGuesses);
+        } else if ((otherCopyAsksCountersAlone || otherCopyIgnoresNameGuesses || otherCopyChecksKeysOneByOne) && genericVersionEntry) {
+            if (otherCopyAsksCountersAlone || otherCopyIgnoresNameGuesses)
+                count(otherCopyAsksCountersAlone ? StatisticID::CounterOnlyFallbackVersionsBuilt : StatisticID::LoopsReversionedWithoutNameGuesses);
             uint32_t versionedLoopCountBefore = m_versionedLoopCount;
             SetForScope asksCountersAlone(m_walksCopyThatAsksCountersAlone, m_walksCopyThatAsksCountersAlone || otherCopyAsksCountersAlone);
             SetForScope ignoresNameGuesses(m_ignoresNameGuesses, m_ignoresNameGuesses || otherCopyIgnoresNameGuesses);
+            SetForScope checksKeysOneByOne(m_checksKeysOneByOne, m_checksKeysOneByOne || otherCopyChecksKeysOneByOne);
             ExpectationsOfFrame expectationsByNames;
             if (otherCopyIgnoresNameGuesses)
                 exchangeExpectations(frameIndex, expectationsByNames);

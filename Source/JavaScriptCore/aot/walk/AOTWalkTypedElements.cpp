@@ -5419,6 +5419,13 @@ static bool isMaskedByUnknownBits(const Code& code, ValueID position)
     return !code.isConstant(masked.operand(0)) && !code.isConstant(masked.operand(1));
 }
 
+static bool isBelowWrittenBound(const Code& code, ValueID position, const Type& type)
+{
+    while (!code.isConstant(position) && conversionsOfForm.contains(code.at(position).opcode))
+        position = code.at(position).operand(0);
+    return code.isConstant(position) || isMaskedKey(code, position, type) || isRemainderByConstant(code, position, type) || isBelowConstantBound(code, position);
+}
+
 static Reference mostOfSmallRangeInTypedElements(Walker& walker, const BodyValue& read, Reference view, Reference position, Origin origin)
 {
     Type type = walker.types().at(walker.typeOf(position));
@@ -5428,6 +5435,8 @@ static Reference mostOfSmallRangeInTypedElements(Walker& walker, const BodyValue
         walker.count(StatisticID::UnknownMaskKeysChecked);
         return { };
     }
+    if (walker.checksKeysOneByOne() && !isBelowWrittenBound(walker.code(), position.id(), type))
+        return { };
     uint32_t least = walker.facts().linked().leastLengthOfViewsReadAt(walker.currentFunction(), read.id());
     if (isConstantViewWithin(walker.code(), view, type.integers.maximum) || (least && least <= type.integers.maximum))
         return { };

@@ -2395,6 +2395,7 @@ public:
     bool leavesOutQuestionThatEveryTurnWouldAsk(QuestionIsAsked = QuestionIsAsked::InCopiedCalleesAlone) const;
     bool walksCopyWithoutQuestionsOfEveryTurn() const { return m_walksCopyWithoutQuestionsOfEveryTurn; }
     bool ignoresNameGuesses() const { return m_ignoresNameGuesses; }
+    bool checksKeysOneByOne() const { return m_checksKeysOneByOne; }
     bool expectsNamesDefinedAbove() const { return m_expectsNamesDefinedAbove; }
     void noteNameGuess();
     bool loopsMayComeAgain() const
@@ -3970,6 +3971,7 @@ private:
     bool m_walksCopyWithoutSomeIterationGuesses { false };
     bool m_walksCopyWithoutQuestionsOfEveryTurn { false };
     bool m_ignoresNameGuesses { false };
+    bool m_checksKeysOneByOne { false };
     bool m_expectsNamesDefinedAbove { false };
     bool m_keepsNameGuesses { false };
     bool m_ignoredNameGuessesInVain { false };
