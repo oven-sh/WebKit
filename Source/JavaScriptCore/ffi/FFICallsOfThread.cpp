@@ -33,7 +33,7 @@ public:
         bool didStart = ThreadHelpers::tryRun([helper, group = Ref { *vm.group() }] {
             SetForScope current { s_currentHelper, helper.ptr() };
             helper->serve(OfHelper);
-        });
+        }, ThreadHelpers::Stack::AsOfThread);
         return didStart ? helper.ptr() : nullptr;
     }
 

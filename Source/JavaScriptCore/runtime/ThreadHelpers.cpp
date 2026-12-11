@@ -131,7 +131,8 @@ void stopWatching(int descriptor)
 
 #endif // OS(WINDOWS)
 
-bool tryRun(Function<void()>&& function)
+template<Stack stack>
+static bool tryRunInPool(Function<void()>&& function)
 {
     static constinit Lock lock;
     static Condition hasWork;
@@ -139,6 +140,7 @@ bool tryRun(Function<void()>&& function)
     Locker locker { lock };
     static NeverDestroyed<Deque<Function<void()>>> functions;
     if (numberOfFreeThreads == functions->size()) {
+        auto size = stack == Stack::Small ? StackAllocationSpecification { } : StackAllocationSpecification::RequestSize(roundUpToMultipleOf<MB>(Options::maxPerThreadStackUsage() + 1 * MB));
         RefPtr thread = Thread::tryCreate("JS Blocking"_s, [] {
             Locker locker { lock };
             for (; hasWork.waitFor(lock, 5_s, [] { return !functions->isEmpty(); }); ++numberOfFreeThreads) {
@@ -148,7 +150,7 @@ bool tryRun(Function<void()>&& function)
                 function();
             }
             --numberOfFreeThreads;
-        });
+        }, ThreadType::Unknown, Thread::defaultQOS, Thread::defaultSchedulingPolicy, size);
         if (!thread)
             return false;
         thread->detach();
@@ -157,6 +159,11 @@ bool tryRun(Function<void()>&& function)
     functions->append(WTF::move(function));
     hasWork.notifyOne();
     return true;
+}
+
+bool tryRun(Function<void()>&& function, Stack stack)
+{
+    return stack == Stack::Small ? tryRunInPool<Stack::Small>(WTF::move(function)) : tryRunInPool<Stack::AsOfThread>(WTF::move(function));
 }
 
 } // namespace JSC::ThreadHelpers
