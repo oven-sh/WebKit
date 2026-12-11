@@ -2987,7 +2987,7 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
                 ModuleID next = originalsToWalk.takeLast();
                 for (const ModuleRequestData& request : m_table.imports(next)) {
                     ModuleID imported = moduleLoadedBy(request);
-                    if (request.isHoisted || request.isDeferred || imported == module || reached.quickGet(imported.index()) || below.quickSet(imported.index()) || isMocked(imported))
+                    if (request.isHoisted || request.isDeferred || imported == module || isLinkedToReleasedInstance(next, imported) || reached.quickGet(imported.index()) || below.quickSet(imported.index()) || isMocked(imported))
                         continue;
                     originalsToWalk.append(imported);
                 }
