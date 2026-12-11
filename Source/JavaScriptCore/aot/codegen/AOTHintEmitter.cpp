@@ -172,6 +172,15 @@ void HintEmitter::generateAskObjectAgain(const ValueContext& value)
     callVoidOperation(value, RuntimeOperation::StopAtStaleAnswer, { conversions.box(value, get(object), typeOf(object)), conversions.box(value, get(answered), typeOf(answered)), identifierNumber(value->key()), word32(kindAndStub) });
 }
 
+void HintEmitter::generateCheckSharing(const ValueContext& value)
+{
+    auto box = [&](ValueID operand) { return operand ? emitter<ConversionEmitter>().box(value, get(operand), typeOf(operand)) : undefined(); };
+    auto pair = [&](uint64_t high, uint32_t low) { return integer(static_cast<int64_t>(high << 32 | low)); };
+    LineColumn place = m_program.lineColumnFor(ModuleID(value->sharingModule()), value->sharingPosition());
+    Word32 name = value->key() ? identifierNumber(value->key()) : word32(static_cast<int32_t>(value->sharingName()));
+    callVoidOperation(value, RuntimeOperation::CheckSharing, { box(value->objectOperand()), box(value->valueOperand()), name, pair(value->sharingModule(), value->sharingEvent()), pair(place.line, place.column) });
+}
+
 void HintEmitter::generateGuessFailsUnasked(const ValueContext& value)
 {
     uint32_t period = build().options().speculationFailurePeriod;

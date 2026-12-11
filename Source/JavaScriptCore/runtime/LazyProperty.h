@@ -33,9 +33,12 @@ namespace JSC {
 
 class JSCell;
 
+JS_EXPORT_PRIVATE uintptr_t initializeLazyProperty(const JSCell* owner, uintptr_t& property);
+JS_EXPORT_PRIVATE void setLazyProperty(VM&, const JSCell* owner, uintptr_t& property, JSCell* value);
+
 // With useJSThreads. One thread runs the initializer, and the others see its value only when the initializer has returned.
-JS_EXPORT_PRIVATE uintptr_t initializeLazyPropertyOnce(VM&, const JSCell* owner, uintptr_t& property, void (*initializer)(const void*), const void* argument);
-JS_EXPORT_PRIVATE void setLazyPropertyWithThreads(VM&, uintptr_t& property, uintptr_t value);
+uintptr_t initializeLazyPropertyOnce(VM&, const JSCell* owner, uintptr_t& property, void (*initializer)(const void*), const void* argument);
+void setLazyPropertyWithThreads(VM&, uintptr_t& property, uintptr_t value);
 JS_EXPORT_PRIVATE JSC_THREADS_CALL PURE_FUNCTION uintptr_t valueSetByInitializerOnCurrentThread(const uintptr_t& property);
 
 // Note that if all you're doing is calling LazyProperty::get(), it's completely safe to bitcast
@@ -59,7 +62,10 @@ public:
     };
 
 private:
-    typedef ElementType* (*FuncType)(const Initializer&);
+    friend uintptr_t initializeLazyProperty(const JSCell*, uintptr_t&);
+    friend void setLazyProperty(VM&, const JSCell*, uintptr_t&, JSCell*);
+
+    typedef void (*FuncType)(const void* initializer);
 
 public:
     LazyProperty()
@@ -105,8 +111,7 @@ public:
         uintptr_t pointer = WTF::atomicLoad<MemoryOrder::Relaxed>(const_cast<uintptr_t*>(&m_pointer));
         if (pointer & lazyTag) [[unlikely]] {
             ASSERT(!isCompilationThread());
-            FuncType func = *std::bit_cast<FuncType*>(pointer & ~(lazyTag | initializingTag));
-            return func(Initializer(const_cast<OwnerType*>(owner), *const_cast<LazyProperty*>(this)));
+            return std::bit_cast<ElementType*>(initializeLazyProperty(owner, const_cast<uintptr_t&>(m_pointer)));
         }
         return std::bit_cast<ElementType*>(pointer);
     }
@@ -120,7 +125,7 @@ public:
     
 private:
     template<typename Func>
-    static ElementType* callFunc(const Initializer&);
+    static void callFunc(const void* initializer);
     
     static const uintptr_t lazyTag = 1;
     static const uintptr_t initializingTag = 2;

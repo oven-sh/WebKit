@@ -40,7 +40,7 @@ function terminateIn(func) {
 {
     let generator;
     terminateIn(stop => (generator = function* () { stop(); }()).next());
-    shouldBe(generator.next().done, true);
+    shouldThrow(() => generator.next(), TypeError);
 
     terminateIn(stop => (generator = async function* () { stop(); }()).next());
     shouldBe(outcomeOf(generator.next()).status, "pending");

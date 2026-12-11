@@ -28,6 +28,11 @@ constexpr StubKey tryPutSharedSlotOrAdd(PlaceOfCreatedSlot place, SlotRepresenta
     return StubKey(StubFamily::TryPutSharedSlotOrAdd).withForm(static_cast<uint8_t>(place)).withCount(countForPutSlotOrAdd(representation));
 }
 
+// Takes the arguments of that function of Atomics. It has done nothing where it answers with the empty value.
+enum class AtomicOnField : uint8_t { Load, Store, Exchange, CompareExchange, Add, Sub };
+constexpr StubKey tryAtomicOnField(AtomicOnField operation) { return StubKey(StubFamily::TryAtomicOnField).withForm(static_cast<uint8_t>(operation)); }
+constexpr unsigned numberOfArgumentsOf(AtomicOnField operation) { return operation == AtomicOnField::Load ? 2 : operation == AtomicOnField::CompareExchange ? 4 : 3; }
+
 // Each takes the operands of the operation of that name, and runs nothing in front of it.
 enum class OperationOnSharedObject : uint8_t {
     DeleteById, DeleteByIdSloppy, DeleteByVal, DeleteByValSloppy, SuperGet, ReflectSet,

@@ -1444,6 +1444,12 @@ bool SharingFacts::lookUpMayChangeStorageOfSharedViews() const
     return m_tables->mayChangeStorageOfSharedViews;
 }
 
+bool SharingFacts::isTakenNeverToRun(FunctionID function) const
+{
+    auto* row = m_tables ? m_tables->find(function) : nullptr;
+    return row && !row->body;
+}
+
 std::span<const FunctionID> SharingFacts::onlyEntriesOfThreads() const
 {
     return m_tables ? m_tables->onlyEntriesOfThreads.span() : std::span<const FunctionID>();

@@ -58,7 +58,26 @@ ALWAYS_INLINE JSValue CachedCall::callWithArguments(JSGlobalObject* globalObject
     ASSERT(sizeof...(args) == static_cast<size_t>(m_protoCallFrame.argumentCount()));
     constexpr unsigned argumentCountIncludingThis = 1 + sizeof...(args);
     if constexpr (argumentCountIncludingThis <= 7) {
-        if (m_numParameters <= argumentCountIncludingThis) [[likely]] {
+        if (!threadsEnabled() && m_numParameters <= argumentCountIncludingThis) [[likely]] {
+            JSValue result = m_vm.interpreter.tryCallWithArguments(*this, thisValue, args...);
+            RETURN_IF_EXCEPTION(scope, { });
+            if (result)
+                return result;
+        }
+    }
+#endif
+
+    RELEASE_AND_RETURN(scope, callWithArgumentsSlow(globalObject, thisValue, JSValue(args)...));
+}
+
+template<typename... Args>
+NEVER_INLINE JSValue CachedCall::callWithArgumentsSlow(JSGlobalObject* globalObject, JSValue thisValue, Args... args)
+{
+    auto scope = DECLARE_THROW_SCOPE(m_vm);
+
+#if (CPU(ARM64) || CPU(X86_64)) && CPU(ADDRESS64) && !ENABLE(C_LOOP)
+    if constexpr (sizeof...(args) <= 6) {
+        if (threadsEnabled() && m_numParameters <= 1 + sizeof...(args)) {
             JSValue result = m_vm.interpreter.tryCallWithArguments(*this, thisValue, args...);
             RETURN_IF_EXCEPTION(scope, { });
             if (result)

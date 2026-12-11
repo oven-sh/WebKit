@@ -122,7 +122,7 @@ JSValue resumeGeneratorWithThreads(JSGlobalObject* globalObject, JSGenerator* ge
     if (generator->state() != completed) [[likely]] {
         GeneratorClaim claim { vm, generator };
         if (int32_t state = generator->state(); state != completed) [[likely]] {
-            if (!claim) [[unlikely]] {
+            if (!claim || state == executing) [[unlikely]] {
                 throwTypeError(globalObject, scope, "Generator is executing"_s);
                 return { };
             }
@@ -136,7 +136,8 @@ JSValue resumeGeneratorWithThreads(JSGlobalObject* globalObject, JSGenerator* ge
                 JSValue::encode(generator->frame()),
             });
             JSValue result = call(globalObject, claim.body(), getCallDataInline(claim.body()), generator->thisValue(), ArgList { arguments.data(), arguments.size() });
-            bool done = scope.exception() || generator->state() == executing;
+            // @generatorResume() cannot catch a termination, which leaves the generator executing for good.
+            bool done = scope.exception() ? !vm.hasPendingTerminationException() : generator->state() == executing;
             if (done) {
                 std::atomic_thread_fence(std::memory_order_release);
                 generator->setState(completed);

@@ -790,6 +790,9 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateDefine, void, (Instance* instance, E
     PrivateLocation location = locatePrivateName(vm, state, base, classToken, field);
     bool isBrand = location.declared->isBrand();
     if (location.name) {
+        // Such a field is an entry of a WeakMap or a WeakSet, and the caller has found it missing. Its value counts as overwritten by the thread that added it since.
+        if (threadsEnabled() && !location.hasBrand && !location.declared->isWrittenPrivateName)
+            OPERATION_RETURN(scope);
         throwException(globalObject, scope, isBrand ? createReinstallPrivateMethodError(globalObject) : createRedefinedPrivateNameError(globalObject));
         OPERATION_RETURN(scope);
     }
