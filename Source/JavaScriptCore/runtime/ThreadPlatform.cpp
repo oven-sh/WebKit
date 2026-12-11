@@ -372,11 +372,11 @@ void releaseStacks(std::span<std::span<uint8_t>> stacks)
 
 bool hasLimitOnData()
 {
-#if OS(LINUX)
+#if OS(LINUX) || OS(DARWIN)
     rlimit limit;
     return !getrlimit(RLIMIT_DATA, &limit) && limit.rlim_cur != RLIM_INFINITY;
 #else
-    // It does not count mappings here, and FreeBSD always has one.
+    // FreeBSD always has one, which does not count mappings.
     return false;
 #endif
 }

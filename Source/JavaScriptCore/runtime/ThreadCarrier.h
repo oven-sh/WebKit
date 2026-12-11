@@ -453,10 +453,13 @@ private:
     void setCurrentFiber(ThreadFiber&);
     void leaveStack(ThreadFiber&);
     void giveStack(ThreadFiber&);
-    ThreadStack& chooseStack(bool shouldBeAlone);
-    ThreadStack* tryTakeOwnStack();
+    bool tryPrepareStack(ThreadFiber&);
+    void didFindNoStack(ThreadFiber&);
+    void finishTurnOfNested(JSThread*);
+    ThreadStack* tryChooseStack(ThreadFiber::Job, bool mayShare = true);
+    ThreadStack* tryTakeOwnStack(bool isForNewThread);
     void makeResident(ThreadStack&);
-    void commit(ThreadStack&);
+    bool tryCommit(ThreadStack&, bool isForNewThread);
     void releaseStacks(size_t count);
     void copyFramesAway(ThreadStack&);
     bool tryAddSharedStack();
@@ -539,6 +542,8 @@ private:
     uint32_t m_versionOfLastScan { 0 };
     Vector<CodeBlock*> m_codeBlocksOfScannedFibers;
     Vector<std::unique_ptr<ThreadStacks>> m_mappings;
+    ThreadStack* m_preparedStack { nullptr };
+    Vector<ThreadFiber*> m_waitingForMemory;
     Vector<ThreadStack*> m_sharedStacks;
     // These two have the stacks that are never shared.
     Vector<ThreadStack*> m_freeStacks;

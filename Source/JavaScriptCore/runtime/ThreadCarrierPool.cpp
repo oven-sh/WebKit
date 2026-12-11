@@ -13,6 +13,7 @@
 #include "JSCInlines.h"
 #include "JSThread.h"
 #include "MarkedBlockCage.h"
+#include "ThreadCarrierInlines.h"
 #include "ThreadMemory.h"
 #include <wtf/NumberOfCores.h>
 #include <wtf/OSAllocator.h>
@@ -334,18 +335,6 @@ void* ThreadCarrierPool::runWorker(void* argument)
 
 namespace {
 
-// A thread is refused while the process can still allocate, and start the collector's threads.
-static bool tryWhileLeavingRoom(NOESCAPE const Invocable<bool()> auto& map)
-{
-    constexpr size_t size = 128 * MB;
-    void* room = OSAllocator::tryReserveAndCommit(size);
-    if (!room)
-        return false;
-    bool didMap = map();
-    OSAllocator::releaseDecommitted(room, size, 0);
-    return didMap;
-}
-
 // A VM cannot fail to be made. So what it needs for compiled code is mapped first.
 class RoomForVMOfThread {
 public:
@@ -615,7 +604,7 @@ bool ThreadCarrierPool::tryActivate(ThreadCarrier& starter, JSGlobalObject* real
     }
     if (!m_monitor) {
         m_root.m_client = &m_scheduler.client();
-        m_hasLimitOnMemory = hasAddressSpaceLimit() || ThreadPlatform::hasLimitOnData();
+        m_hasLimitOnMemory = hasAddressSpaceLimit() || ThreadPlatform::hasLimitOnData() || Options::jsThreadStacksUnderLimit();
         m_numberOfCores = WTF::numberOfProcessorCores();
         m_movesThreads = ThreadPlatform::mayMoveThreads && Options::useJSThreadMigration() && instance && !m_hasLimitOnMemory;
         m_targetSize = std::min(Options::jsThreadCarriers() ?: m_numberOfCores, Options::maxJSThreads());

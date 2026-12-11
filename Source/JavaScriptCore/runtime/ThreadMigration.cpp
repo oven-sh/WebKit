@@ -122,7 +122,7 @@ void ThreadCarrier::ParkedFrames::changeVM([[maybe_unused]] ThreadCarrier& carri
         adapter = caller;
     AOT::Instance* instance = wait().thread->realm()->aotInstance();
     static_assert(AOT::instanceGPR == X86Registers::r13);
-    auto& inRegister = at<ThreadPlatform::SavedRegisters>(m_begin).general[2];
+    auto& inRegister = at<ThreadPlatform::SavedRegisters>(m_begin).instance();
     auto& inAdapter = at<AOT::Instance*>(adapter, AOT::AdapterFrame::offsetOfInstance);
     RELEASE_ASSERT(inRegister == inAdapter && instance->vm == carrier.m_vm);
     inRegister = inAdapter = instance;
@@ -156,6 +156,8 @@ bool ThreadCarrier::tryPassStackOn(ThreadFiber& current, ThreadFiber& next)
     frames.leaveCaller();
     current.sizeOfDetachedFrames = frames.size();
     next.stack = std::exchange(current.stack, nullptr);
+    if (!m_preparedStack->isShared)
+        m_freeStacks.append(m_preparedStack);
     if (!next.wait) {
         next.stackPointer = nullptr;
         ++m_numberOfFibersWithFrames;

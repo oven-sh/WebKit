@@ -19,7 +19,6 @@
 #include "JSThread.h"
 #include "MachineStackMarker.h"
 #include "MicrotaskQueue.h"
-#include "ResourceExhaustion.h"
 #include "ThreadCarrierInlines.h"
 #include "ThreadMemory.h"
 #include "ThreadWait.h"
@@ -175,6 +174,7 @@ void ThreadCarrier::attachRoot(VM& vm, VMGroupMember& member)
     m_currentStack = &m_nativeStack;
     member.carrier = this;
     setCurrentFiber(createFiber(Job::CallFunction, nullptr));
+    m_current->stack = &m_nativeStack;
 }
 
 // What one page of a page table maps. That page is only freed with all of it.
@@ -185,17 +185,26 @@ static size_t sizeOfThreadStack()
     return roundUpToMultipleOf<granuleOfStacks>(Options::maxPerThreadStackUsage() + 1 * MB);
 }
 
+static constinit std::atomic<size_t> s_numberOfMappedStacks;
+
+static bool failsForTest(size_t numberOfStacks, unsigned limit)
+{
+    return limit && numberOfStacks >= limit;
+}
+
 ThreadStacks::~ThreadStacks()
 {
+    s_numberOfMappedStacks -= stacks.size();
     ThreadPlatform::unmapStacks(mapping);
 }
 
 std::unique_ptr<ThreadStacks> ThreadStacks::tryCreate(unsigned count, bool hasGuard)
 {
     size_t size = count * sizeOfThreadStack() + (count > 1 ? granuleOfStacks : 0);
-    uint8_t* pages = ThreadPlatform::tryMapStacks(size).data();
+    uint8_t* pages = failsForTest(s_numberOfMappedStacks, Options::jsThreadStacksUnderLimit()) ? nullptr : ThreadPlatform::tryMapStacks(size).data();
     if (!pages)
         return nullptr;
+    s_numberOfMappedStacks += count;
     auto result = makeUnique<ThreadStacks>();
     result->mapping = { pages, size };
     result->stacks = FixedVector<ThreadStack>(count);
@@ -228,9 +237,11 @@ bool ThreadCarrier::tryAddSharedStack()
     return true;
 }
 
-ThreadStack* ThreadCarrier::tryTakeOwnStack()
+ThreadStack* ThreadCarrier::tryTakeOwnStack(bool isForNewThread)
 {
     if (m_freeStacks.isEmpty()) {
+        if (!ThreadPlatform::commitsStacks && failsForTest(m_mappings.size(), Options::jsThreadStacksBeforeFailure()))
+            return nullptr;
         constexpr unsigned numberOfGuardedStacks = 64;
         bool hasGuard = m_mappings.size() < numberOfGuardedStacks;
         auto mapping = m_pool.m_hasLimitOnMemory ? m_pool.takeReservedStack() : ThreadStacks::tryCreate(hasGuard ? 1 : 256, hasGuard);
@@ -242,33 +253,35 @@ ThreadStack* ThreadCarrier::tryTakeOwnStack()
         }
         m_mappings.append(WTF::move(mapping));
     }
+    if (ThreadPlatform::commitsStacks && !tryCommit(*m_freeStacks.last(), isForNewThread))
+        return nullptr;
     return m_freeStacks.takeLast();
 }
 
-NEVER_INLINE ThreadStack& ThreadCarrier::chooseStack(bool shouldBeAlone)
+NEVER_INLINE ThreadStack* ThreadCarrier::tryChooseStack(Job job, bool mayShare)
 {
     if (m_numberOfLentStacks && m_freeStacks.isEmpty())
         takeBackStacks();
     for (ThreadStack* stack : m_sharedStacks) {
         if (!stack->numberOfFibers)
-            return *stack;
+            return stack;
     }
     if (m_sharedStacks.size() < Options::jsThreadStacksPerCarrier() && !m_pool.m_hasLimitOnMemory && tryAddSharedStack())
-        return *m_sharedStacks.last();
+        return m_sharedStacks.last();
     auto tryShare = [&]() -> ThreadStack* {
         if (m_currentStack->isShared && !m_currentStack->occupant)
             return m_currentStack;
         for (size_t tries = m_sharedStacks.size(); tries--;) {
             ThreadStack* stack = m_sharedStacks[m_nextSharedStack++ % m_sharedStacks.size()];
-            if (!stack->occupant || !stack->occupant->numberOfPins)
+            if (!stack->occupant || !(stack->occupant->numberOfPins || (stack->occupant == m_current && hasNativeFrames())))
                 return stack;
         }
         return nullptr;
     };
-    bool prefersSharing = !shouldBeAlone && Options::jsThreadStacksPerCarrier();
-    ThreadStack* stack = prefersSharing ? tryShare() ?: tryTakeOwnStack() : tryTakeOwnStack() ?: tryShare();
-    RELEASE_ASSERT(stack);
-    return *stack;
+    // Microtasks and tasks have native frames below them, so they get a stack that no other fiber needs back.
+    if (job != Job::CallFunction)
+        return tryTakeOwnStack(false) ?: mayShare ? tryShare() : nullptr;
+    return (Options::jsThreadStacksPerCarrier() ? tryShare() : nullptr) ?: tryTakeOwnStack(true);
 }
 
 ALWAYS_INLINE void ThreadCarrier::copyFramesAway(ThreadStack& stack)
@@ -306,7 +319,7 @@ void ThreadCarrier::detachFrames(ThreadFiber& fiber, size_t size)
 // Of those that have had their pages for the longest.
 void ThreadCarrier::releaseStacks(size_t count)
 {
-    Vector<std::span<uint8_t>> ranges;
+    Vector<std::span<uint8_t>, usualNumberOfResidentStacks / 2> ranges;
     while (count--) {
         ThreadStack& stack = *m_residentStacks.takeFirst();
         bool isPinned = stack.occupant && stack.occupant->numberOfPins;
@@ -328,16 +341,34 @@ void ThreadCarrier::releaseStacks(size_t count)
     ThreadPlatform::releaseStacks(ranges.mutableSpan());
 }
 
-// The stacks of all carriers get an eighth of the memory.
-inline void ThreadCarrier::commit(ThreadStack& stack)
+// Only a Thread that has started takes the pages of another. For that a carrier keeps two stacks, and the lock keeps other carriers from what it gives up.
+inline bool ThreadCarrier::tryCommit(ThreadStack& stack, bool isForNewThread)
 {
+    if (stack.isResident)
+        return true;
+    {
+        static Lock lock;
+        Locker locker { lock };
+        // As if another process were taking whatever becomes free.
+        static unsigned numberOfCallsInTest;
+        if (Options::jsThreadStacksBeforeFailure() && !isForNewThread && !(++numberOfCallsInTest % 8))
+            return false;
+        auto commit = [&] {
+            return !failsForTest(m_sharedStacks.size() + m_residentStacks.size(), Options::jsThreadStacksBeforeFailure()) && ThreadPlatform::tryCommit(stack);
+        };
+        if (isForNewThread && !tryWhileLeavingRoom(commit))
+            return false;
+        for (size_t left = m_residentStacks.size(); !isForNewThread && !commit(); releaseStacks(1)) {
+            if (!left--)
+                return false;
+        }
+    }
+    // The stacks of all carriers get an eighth of the memory.
     size_t limit = std::max<size_t>(ramSize() / 8 / sizeOfThreadStack() / m_pool.carriers().size(), 4);
     if (m_residentStacks.size() >= limit)
         releaseStacks(m_residentStacks.size() + 1 - limit);
-    if (ThreadPlatform::tryCommit(stack))
-        return;
-    releaseStacks(m_residentStacks.size());
-    RELEASE_ASSERT_RESOURCE_AVAILABLE(ThreadPlatform::tryCommit(stack), MemoryExhaustion, "No memory for the stack of a Thread");
+    makeResident(stack);
+    return true;
 }
 
 NEVER_INLINE void ThreadCarrier::makeResident(ThreadStack& stack)
@@ -352,18 +383,50 @@ NEVER_INLINE void ThreadCarrier::makeResident(ThreadStack& stack)
             m_limitOfResidentStacks = std::max(m_limitOfResidentStacks, m_residentStacks.size() + usualNumberOfResidentStacks / 4);
         }
     }
-    if constexpr (ThreadPlatform::commitsStacks)
-        commit(stack);
     if (!stack.hasLastingGuard)
         stack.passingGuard.install(stack);
     stack.isResident = true;
     m_residentStacks.append(&stack);
 }
 
-// Microtasks and tasks have native frames below them, so they get a stack that no other fiber needs back.
+// A switch cannot fail, so this comes first. After true the fiber has to run next, and after false it has been dealt with.
+ALWAYS_INLINE bool ThreadCarrier::tryPrepareStack(ThreadFiber& fiber)
+{
+    if (fiber.stack) {
+        if (!ThreadPlatform::commitsStacks || tryCommit(*fiber.stack, false))
+            return true;
+    } else if (m_currentStack->isShared && !m_currentStack->numberOfFibers) {
+        m_preparedStack = m_currentStack;
+        return true;
+    } else if ((m_preparedStack = tryChooseStack(fiber.job))) [[likely]]
+        return true;
+    didFindNoStack(fiber);
+    return false;
+}
+
+NEVER_INLINE void ThreadCarrier::didFindNoStack(ThreadFiber& fiber)
+{
+    // One that has started has nowhere to throw an error.
+    if (fiber.stack || fiber.wait || fiber.job != Job::CallFunction) {
+        m_waitingForMemory.append(&fiber);
+        ++numberOfOpenWaits;
+        return checkTimersBy(MonotonicTime::now() + 10_ms);
+    }
+    JSThread* thread = fiber.threadOfJob;
+    willNeedScan(fiber);
+    destroyFiber(fiber);
+    thread->result().clear();
+    thread->exception().clear();
+    // Whoever is told of the failure can look at once.
+    thread->m_ending = m_pool.isTerminating() ? JSThread::Ending::Terminated : JSThread::Ending::NeverStarted;
+    m_pool.m_scheduler.threadDidFail(thread);
+    thread->didFinish(*m_vm, thread->m_ending);
+    m_pool.ensureLookout();
+}
+
 ALWAYS_INLINE void ThreadCarrier::giveStack(ThreadFiber& fiber)
 {
-    fiber.stack = m_currentStack->isShared && !m_currentStack->numberOfFibers ? m_currentStack : &chooseStack(fiber.job != Job::CallFunction);
+    fiber.stack = m_preparedStack;
     ++fiber.stack->numberOfFibers;
     if (fiber.wait)
         return;
@@ -391,6 +454,7 @@ ALWAYS_INLINE void ThreadCarrier::leaveStack(ThreadFiber& fiber)
 
 void ThreadCarrier::enterStack(ThreadStack& stack)
 {
+    ASSERT(stack.isResident || !ThreadPlatform::commitsStacks);
     if (!stack.isResident) [[unlikely]]
         makeResident(stack);
     VM& vm = *m_vm;
@@ -1216,7 +1280,7 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
         takeInbox();
         if (m_requests.load() || m_requestsToResume.load()) [[unlikely]] {
             m_wantedThread = nullptr;
-            if (ThreadFiber* fiber = handleRequests(); fiber || m_isEnding) {
+            if (ThreadFiber* fiber = handleRequests(); fiber ? tryPrepareStack(*fiber) : m_isEnding) {
                 m_threadForHandOff = nullptr;
                 return fiber;
             }
@@ -1226,7 +1290,7 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
             m_threadForHandOff = nullptr;
             if (!m_firstReady)
                 ++m_timesNothingWasReady;
-            if (fiber->isOfferedToWaker && tryGiveToWaker(*fiber)) [[unlikely]]
+            if ((fiber->isOfferedToWaker && tryGiveToWaker(*fiber)) || !tryPrepareStack(*fiber)) [[unlikely]]
                 continue;
             return fiber;
         }
@@ -1235,8 +1299,11 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
                 m_handOff = nullptr;
         }
         if (!m_handOff && !isRoot()) {
-            if (ThreadFiber* fiber = findNewThread() ?: stealOffer())
-                return fiber;
+            if (ThreadFiber* fiber = findNewThread() ?: stealOffer()) {
+                if (tryPrepareStack(*fiber)) [[likely]]
+                    return fiber;
+                continue;
+            }
         }
         m_wantedThread = nullptr;
         if (!m_pool.m_lends.load(std::memory_order_relaxed) && spinForNews())
@@ -1249,6 +1316,10 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
 {
     uint32_t requests = m_requests.exchange(0);
     if (requests & CheckTimers) {
+        for (ThreadFiber* fiber : std::exchange(m_waitingForMemory, { })) {
+            makeReady(*fiber);
+            --numberOfOpenWaits;
+        }
         MonotonicTime now = MonotonicTime::now();
         while (!m_timers.isEmpty() && m_timers[0].deadline <= now) {
             ThreadFiber& fiber = *m_timers[0].fiber;
@@ -1341,7 +1412,9 @@ void ThreadCarrier::tidy()
         return;
     leaveBorrowedStack(nullptr);
     takeBackStacks();
-    releaseStacks(m_residentStacks.size());
+    // See tryCommit().
+    size_t numberToKeep = ThreadPlatform::commitsStacks && m_numberOfFibersWithFrames ? 2 : 0;
+    releaseStacks(m_residentStacks.size() - std::min(numberToKeep, m_residentStacks.size()));
     m_limitOfResidentStacks = m_residentStacks.size() + usualNumberOfResidentStacks;
     if (m_pool.m_hasLimitOnMemory ? m_fibers.isEmpty() : !m_numberOfFibersWithFrames && !m_numberOfLentStacks) {
         m_freeStacks.clear();
@@ -1941,10 +2014,25 @@ ALWAYS_INLINE void ThreadCarrier::runNested(JSThread* thread)
 {
     ++m_counts.nested;
     thread->m_isOnVMOfJoiner = true;
-    if (runFunction(thread)) [[likely]]
-        return;
-    makeReady(*m_current);
-    switchTo(createFiber(Job::FinishTurn, thread), &m_current->stackPointer);
+    if (!runFunction(thread)) [[unlikely]]
+        finishTurnOfNested(thread);
+}
+
+// Its state is in the VM, so it cannot wait for a stack. The joiner's will do, since that waits for it anyway.
+NEVER_INLINE void ThreadCarrier::finishTurnOfNested(JSThread* thread)
+{
+    ThreadFiber& fiber = createFiber(Job::FinishTurn, thread);
+    if ((m_preparedStack = tryChooseStack(fiber.job, false))) [[likely]] {
+        makeReady(*m_current);
+        return switchTo(fiber, &m_current->stackPointer);
+    }
+    SetForScope job { m_current->job, Job::FinishTurn };
+    bool isFinished = runTurns(fiber, thread);
+    willNeedScan(fiber);
+    if (isFinished)
+        return destroyFiber(fiber);
+    fiber.job = Job::TakeMail;
+    fiber.isParked = true;
 }
 
 NEVER_INLINE ThreadCarrier* ThreadCarrier::findHelper()
@@ -2380,6 +2468,8 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::runJob(ThreadFiber& fiber)
             fiber.job = Job::FinishTurn;
             if (fiber.stack->numberOfFibers > 1) {
                 leaveStack(fiber);
+                // At worst it is the one that it has left.
+                m_preparedStack = tryChooseStack(fiber.job);
                 return &fiber;
             }
         }
