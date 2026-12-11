@@ -67,6 +67,8 @@ Only Linux x86-64 has this so far. Outside of this section and the one above, "t
 - **Owners.** A heap only tells the VM of a cell. An embedder that has to know the Thread has it put behind the cells of its own subspaces (`stampCells()`).
   For a task whose Thread has ended it asks for a new one on the same VM (`requestThread()`).
 - **System calls** that can wait for another Thread are made by a helper if the carrier has other Threads (`tryRunElsewhere()`).
+- **FFI.** With its first call a Thread reserves its carrier, out of the same number as those that block on their descriptor. One that cannot, or that shares its carrier,
+  gets a helper for the rest of its life, which makes its calls and hands the callbacks back (`FFI::CallsOfThread`).
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
   waited long although every core is busy, first on spare carriers.
@@ -98,8 +100,8 @@ Threads share a carrier when more than `jsThreadCarriers` are blocked, when twic
 - A task for the thread that made a cell goes to any event loop of that cell's VM, unless the embedder has noted the Thread.
 - An unhandled rejection waits for a Thread that may have made the promise in its current turn (`PromisesOfTurns`). That can be one that has not, and
   that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.
-- Native code that neither parks nor polls keeps the others waiting: an FFI call, one search of a regular expression, a query or the busy handler of SQLite.
-  If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second.
+- Native code that neither parks nor polls keeps the others waiting: one search of a regular expression, or an FFI call that is given a `JSValue` or the memory of WebAssembly.
+  If it waits for one of them, it waits in vain.
 - With `jsThreadStacksPerCarrier`, or when no other stack can be mapped, fibers take turns on the same addresses. One whose frames have been copied
   cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
 

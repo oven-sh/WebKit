@@ -1,0 +1,46 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#if ENABLE(FFI)
+
+#include "FFIContext.h"
+#include "JSThread.h"
+
+namespace JSC::FFI {
+
+class Helper;
+
+// What a Thread has from its first native call until it ends.
+//
+// A native function may wait for any other Thread, and may count on being called on the same native thread each time. So the Thread keeps
+// others off its carrier. If it cannot, it gets a native thread of its own that makes all its calls.
+class CallsOfThread final : public ThreadMailbox::Attachment {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(CallsOfThread);
+public:
+    // Null on the root's thread.
+    static CallsOfThread* current();
+
+    explicit CallsOfThread(VM&);
+    ~CallsOfThread() final;
+
+    StringArena& arena() { return m_arena; }
+
+    // Like a call to JavaScript. False if the caller is to make the call.
+    bool tryCallOnHelper(const ScopedLambda<void()>&);
+    static bool isOnHelper();
+    static void callBackOnThread(const ScopedLambda<void()>&);
+
+private:
+    VM& m_vm;
+    StringArena m_arena;
+    RefPtr<Helper> m_helper;
+    const bool m_hasReservedCarrier;
+};
+
+} // namespace JSC::FFI
+
+#endif // ENABLE(FFI)

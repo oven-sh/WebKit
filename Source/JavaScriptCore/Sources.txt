@@ -1437,6 +1437,7 @@ ffi/FFICallHost.cpp
 ffi/FFICallbackEntryPool.cpp @no-unify
 ffi/FFICallbackThunk.cpp
 ffi/FFICallingConvention.cpp
+ffi/FFICallsOfThread.cpp @no-unify
 ffi/FFIContext.cpp
 ffi/FFIConversions.cpp
 ffi/FFIDFG.cpp

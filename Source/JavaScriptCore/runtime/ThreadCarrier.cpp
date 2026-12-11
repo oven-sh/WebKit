@@ -1782,9 +1782,6 @@ NEVER_INLINE void ThreadCarrier::preempt()
     constexpr unsigned patienceWithNativeCode = 20;
     if (numberOfEntriesIntoVM() > m_member->numberOfMovableCalls + (m_current->job != Job::CallFunction) && ++m_preemptionsPutOff < patienceWithNativeCode)
         return;
-    constexpr Seconds patienceWithForeignLock = 1_s;
-    if (m_eventLoop && m_client->holdsForeignLock(vm) && m_sightingOfWaiting.age(m_numberOfSwitches, MonotonicTime::now()) < patienceWithForeignLock)
-        return;
 #if ENABLE(AOT)
     for (AOT::Instance* instance : vm.aotState().instances) {
         if (instance->json.sourceOwnerStackPointer)
@@ -2120,6 +2117,22 @@ NEVER_INLINE void ThreadCarrier::willGoOnInEventLoop()
     }
     if (hasReadyFiber())
         ringEventLoop();
+}
+
+bool ThreadCarrier::tryReserve()
+{
+    if (hasOtherThreads() || (!m_isDedicated && m_pool.m_numberOfDedicatedCarriers.load() >= std::min(m_pool.m_targetSize, Options::jsThreadSpareCarriers())))
+        return false;
+    ++m_pool.m_numberOfDedicatedCarriers;
+    ++m_numberOfLoopUsers;
+    return true;
+}
+
+void ThreadCarrier::endReservation()
+{
+    --m_numberOfLoopUsers;
+    --m_pool.m_numberOfDedicatedCarriers;
+    m_pool.wakeMonitorIfAsleep();
 }
 
 void ThreadCarrier::waitForUnpark()
