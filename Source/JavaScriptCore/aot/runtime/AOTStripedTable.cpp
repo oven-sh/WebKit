@@ -396,6 +396,14 @@ static ALWAYS_INLINE uint64_t takeStamp()
     return firstNewStamp + (usesClock ? readClock() : counter.count.fetch_add(1));
 }
 
+// While this stays the same, an address is that of the same cell.
+using Epoch = std::pair<VM*, HeapVersion>;
+static Epoch epochOf(JSCell* cell)
+{
+    VM& vm = cell->owningVM();
+    return { &vm, vm.heap.objectSpace().newlyAllocatedVersion() };
+}
+
 struct alignas(64) Contention {
     static Contention& of(JSCell* owner)
     {
@@ -405,6 +413,7 @@ struct alignas(64) Contention {
 
     Lock lock;
     JSCell* owner { nullptr };
+    Epoch epoch { };
     VM* firstVM { nullptr };
     uint64_t firstThread { 0 };
     bool hasSecondThread { false };
@@ -442,12 +451,14 @@ struct SampledStrings {
         // Without the lock this may be anything.
         const uint64_t size = *std::bit_cast<std::atomic<uint32_t>*>(std::bit_cast<uintptr_t>(collection->storage()) + CompactTable::offsetOfAliveCount());
         keys = (std::exchange(owner, sampled) == sampled ? keys : 0) + countdown;
+        epoch = epochOf(sampled);
         hasCredit = size >= StripedTable::fewestEntriesToSample && keys > 5 * size / 2;
     }
 
-    bool tryTakeCredit(JSCell* written) { return hasCredit && owner == written && std::exchange(owner, nullptr); }
+    bool tryTakeCredit(JSCell* written) { return hasCredit && owner == written && epoch == epochOf(written) && std::exchange(owner, nullptr); }
 
     JSCell* owner { nullptr };
+    Epoch epoch { };
     uint32_t keys { 0 };
     uint8_t jitter { 0 };
     bool hasCredit { false };
@@ -832,7 +843,7 @@ bool StripedTable::tryStripe(VM& vm, JSCell* owner)
 NEVER_INLINE void StripedTable::noteContention(VM& vm, JSCell* owner, unsigned writes, bool isHeld)
 {
     auto& contention = StripedTableInternal::Contention::of(owner);
-    if (!Options::contendedWritesToStripeMap())
+    if (!Options::contendedWritesToStripeMap() || Thread::currentSingleton().stack().contains(owner))
         return;
     MonotonicTime start = MonotonicTime::now();
     if (start < MonotonicTime::fromRawSeconds(contention.endOfPause.load()) || !contention.lock.tryLock())
@@ -844,6 +855,10 @@ NEVER_INLINE void StripedTable::noteContention(VM& vm, JSCell* owner, unsigned w
         if (contention.writes)
             return;
         contention.owner = owner;
+        contention.epoch = { };
+    }
+    if (auto epoch = StripedTableInternal::epochOf(owner); std::exchange(contention.epoch, epoch) != epoch) {
+        contention.writes = 0;
         contention.firstVM = &vm;
         contention.firstThread = JSThread::currentID(vm);
         contention.hasSecondThread = false;
