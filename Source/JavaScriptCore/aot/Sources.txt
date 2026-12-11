@@ -391,6 +391,7 @@ aot/runtime/AOTStraightOperatorOperations.cpp
 aot/runtime/AOTStraightTypeTestsOperations.cpp
 aot/runtime/AOTStringBuilderStorage.cpp
 aot/runtime/AOTStringOperations.cpp
+aot/runtime/AOTStripedTable.cpp
 aot/runtime/AOTTestRunFactories.cpp
 aot/runtime/AOTTestRunImportTurns.cpp
 aot/runtime/AOTTestRunMockStates.cpp

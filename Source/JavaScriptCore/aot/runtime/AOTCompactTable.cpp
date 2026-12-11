@@ -184,6 +184,25 @@ size_t CompactTable::allocationSize(uint32_t capacity, Width key, Width value)
     return offsetOfKeys(capacity) + static_cast<size_t>(capacity) * (static_cast<size_t>(key) + static_cast<size_t>(value));
 }
 
+// The columns get their pages as they fill. The index is used all over at once, so it gets huge pages, which the rest of the heap does not want.
+static NEVER_INLINE void zeroIndexAndColumnsOfLargeTable(std::span<uint8_t> bytes, [[maybe_unused]] size_t sizeOfIndex)
+{
+#if OS(LINUX)
+    const size_t head = -std::bit_cast<uintptr_t>(bytes.data()) & (pageSize() - 1);
+    const size_t whole = (bytes.size() - head) & ~(pageSize() - 1);
+    if (sizeOfIndex >= 1 * MB && !madvise(&bytes[head], whole, MADV_DONTNEED)) {
+        const size_t huge = std::min(roundUpToMultipleOf(pageSize(), sizeOfIndex + 2 * MB), whole);
+        madvise(&bytes[head], huge, MADV_HUGEPAGE);
+        for (size_t offset = 0; offset < sizeOfIndex; offset += pageSize())
+            bytes[head + offset] = 0;
+        madvise(&bytes[head], huge, MADV_NOHUGEPAGE);
+        zeroSpan(bytes.first(head));
+        bytes = bytes.subspan(head + whole);
+    }
+#endif
+    zeroSpan(bytes);
+}
+
 CompactTable* CompactTable::tryCreate(JSGlobalObject* globalObject, Width key, Width value, uint32_t minCapacity)
 {
     VM& vm = globalObject->vm();
@@ -209,7 +228,11 @@ CompactTable* CompactTable::tryCreate(JSGlobalObject* globalObject, Width key, W
     size_t keys = table->offsetOfKeys();
     if (table->slotKind() == SlotKind::Tag)
         *table->at<uint64_t>(offsetOfIndex()) = 0;
-    else
+    else if (threadsEnabled()) [[unlikely]] {
+        zeroIndexAndColumnsOfLargeTable({ table->at<uint8_t>(offsetOfIndex()), size - offsetOfIndex() }, keys - offsetOfIndex());
+        table->finishCreation(vm);
+        return table;
+    } else
         zeroSpan(std::span { table->at<uint8_t>(offsetOfIndex()), keys - offsetOfIndex() });
     zeroSpan(std::span { table->at<uint8_t>(keys), size - keys });
     table->finishCreation(vm);
@@ -432,6 +455,19 @@ void CompactTable::fillIndex(uint32_t count)
         if constexpr (kind() == SlotKind::Long) {
             if (hasNarrowKeys() && count >= minLargeTableEntries)
                 return fillLargeTableIndex<kind()>(index, indexBits, count);
+            if (count >= 1 << 16 && threadsEnabled()) [[unlikely]] {
+                std::array<unsigned, 16> hashes;
+                for (uint32_t entry = 0; entry < count + hashes.size(); ++entry) {
+                    unsigned& hash = hashes[entry % hashes.size()];
+                    if (entry >= hashes.size())
+                        insertIntoIndex<kind()>(index, indexBits, entry - hashes.size(), hash);
+                    hash = entry < count ? hashOfStoredKey(uncheckedKeyAt(entry)) : 0;
+                    size_t slot = probeStartFor(indexBits, hash);
+                    __builtin_prefetch(index + slot, 1);
+                    __builtin_prefetch(index + (static_cast<size_t>(1) << indexBits) + slot * SlotFormat<kind()>::entryBytes, 1);
+                }
+                return;
+            }
         }
         for (uint32_t entry = 0; entry < count; ++entry)
             insertIntoIndex<kind()>(index, indexBits, entry, hashOfStoredKey(uncheckedKeyAt(entry)));
@@ -613,6 +649,66 @@ void CompactTable::becomeObsolete(VM& vm, Status status, JSCell* next)
         m_capacity = count;
         giveBackPagesBehind(offsetOfIndex() + count * sizeof(uint32_t));
     }
+    vm.writeBarrier(this);
+}
+
+void CompactTable::becomeStriped(VM& vm, JSObject* owner, StripedTable* stripes)
+{
+    const size_t end = offsetOfIndex() + maxCapacityWithTags + sizeof(stripes);
+    RELEASE_ASSERT(isLive() && cellSize() >= end);
+    ++vm.aotState().movesOfEntriesInCollections;
+    {
+        Locker locker { cellLock() };
+        m_used = m_alive = m_capacity = m_indexBits = 0;
+        m_keysShiftAndFlags = keysShiftWithTags;
+        *at<uint64_t>(offsetOfIndex()) = 0;
+        placeOfStripes().store(stripes);
+        at<std::atomic<Status>>(offsetOfStatus())->store(Status::Striped);
+        giveBackPagesBehind(end);
+    }
+    deletedPrefixOf(owner) = 0;
+    vm.writeBarrier(this);
+}
+
+// This runs inside of any locker. So it cannot throw, and it makes a table that is too large to need an allocator or a sweep.
+void CompactTable::replaceStripes(VM& vm, JSObject* owner, size_t count, std::span<const uint32_t> deleted, NOESCAPE const ScopedLambda<std::pair<JSValue, JSValue>(uint32_t)>& entryAt)
+{
+    RELEASE_ASSERT(m_status == Status::Striped && count <= maxCapacity && offsetOfIndex() + deleted.size_bytes() <= cellSize());
+    Width keyWidth = widthFor(vm, owner);
+    Width valueWidth = hasValues() ? keyWidth : Width::None;
+    for (uint32_t entry = 0; entry < count && (keyWidth == Width::Narrow || valueWidth == Width::Narrow); ++entry) {
+        auto [key, value] = entryAt(entry);
+        keyWidth = canHold(vm, keyWidth, key) ? keyWidth : Width::Wide;
+        valueWidth = canHold(vm, valueWidth, value) ? valueWidth : Width::Wide;
+    }
+    const uint32_t capacity = capacityFor(std::clamp<uint32_t>(count + count / 8, MarkedSpace::largeCutoff / 8 + 1, maxCapacity), keyWidth, valueWidth);
+    const size_t size = allocationSize(capacity, keyWidth, valueWidth);
+    ASSERT(size > MarkedSpace::largeCutoff);
+    CompactTable* table = new (NotNull, allocateCell<CompactTable>(vm, size)) CompactTable(vm, structureOf(vm));
+    table->m_capacity = capacity;
+    table->m_indexBits = markedIndexBits(indexBitsFor(capacity));
+    table->m_keysShiftAndFlags = keysShiftFor(table->indexBits(), capacity) | (keyWidth == Width::Wide ? keysAreWide : 0) | wasWalked;
+    table->m_valueWidth = valueWidth;
+    zeroIndexAndColumnsOfLargeTable({ table->at<uint8_t>(offsetOfIndex()), size - offsetOfIndex() }, table->offsetOfKeys() - offsetOfIndex());
+    for (uint32_t entry = 0; entry < count; ++entry) {
+        auto [key, value] = entryAt(entry);
+        table->setKey(entry, key);
+        table->setValue(entry, value);
+    }
+    table->fillIndex(count);
+    table->m_used = table->m_alive = count;
+    table->finishCreation(vm);
+    vm.writeBarrier(table);
+
+    // A thread that finds this table no longer striped goes to the owner for the new one, without a lock.
+    WTF::storeStoreFence();
+    storageOf(owner).set(vm, owner, table);
+    at<std::atomic<Status>>(offsetOfStatus())->store(Status::Replaced);
+    WTF::storeStoreFence();
+    successor() = table;
+    numberOfDeletedEntries() = deleted.size();
+    memcpySpan(std::span { deletedEntries(), deleted.size() }, deleted);
+    ++vm.aotState().movesOfEntriesInCollections;
     vm.writeBarrier(this);
 }
 
@@ -1222,9 +1318,11 @@ CompactStorage::Position CompactTable::next(VM& vm, JSCell* storage, uint32_t en
             table->didWalk();
             return { table, entry, key, table->valueAt(entry) };
         }
+        case Status::Striped: // Another thread that shares the lock of the owner is just replacing it.
         case Status::Cleared:
         case Status::Replaced: {
             Locker locker { table->cellLock() };
+            ASSERT(table->m_status != Status::Striped);
             if (table->m_status == Status::Cleared) {
                 storage = tableOf(asObject(table->successor()));
                 entry = 0;

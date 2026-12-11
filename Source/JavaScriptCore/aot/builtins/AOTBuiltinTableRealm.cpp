@@ -425,6 +425,9 @@ static ALWAYS_INLINE void visitInstanceStructuresOfEngine(JSGlobalObject* realm,
     AOT_VISIT_INSTANCE_STRUCTURE(IteratorHelper, realm->iteratorHelperStructure())
     AOT_VISIT_INSTANCE_STRUCTURE(WrapForValidIterator, realm->wrapForValidIteratorStructure())
     AOT_VISIT_INSTANCE_STRUCTURE(AsyncFromSyncIterator, realm->asyncFromSyncIteratorStructure())
+    AOT_VISIT_INSTANCE_STRUCTURE(Lock, realm->threadClassStructure(ThreadClass::Lock))
+    AOT_VISIT_INSTANCE_STRUCTURE(Condition, realm->threadClassStructure(ThreadClass::Condition))
+    AOT_VISIT_INSTANCE_STRUCTURE(ThreadLocal, realm->threadClassStructure(ThreadClass::ThreadLocal))
 #undef AOT_VISIT_INSTANCE_STRUCTURE
 }
 

@@ -18,8 +18,10 @@
 #include "JSThread.h"
 #include "MarkedBlockCage.h"
 #include "ThreadMemory.h"
+#include "ThreadParker.h"
 #include "TopExceptionScope.h"
 #include "VMEntryScope.h"
+#include <wtf/NumberOfCores.h>
 #include <wtf/OSAllocator.h>
 #include <wtf/RunLoop.h>
 #include <wtf/SetForScope.h>
@@ -126,6 +128,49 @@ bool ThreadWaiter::sleepAndFindDeadlock(Seconds duration)
 {
     m_looksForDeadlock = true;
     return sleep(MonotonicTime::now() + duration) == Result::TimedOut && m_vm.group()->scheduler().areOtherThreadsBlocked(m_vm) && !m_isWoken.load();
+}
+
+ThreadParker& ThreadParker::current(VM&)
+{
+    static thread_local constinit ThreadParker parker;
+    return parker;
+}
+
+bool ThreadParker::shouldSpin(VM&)
+{
+    return WTF::numberOfProcessorCores() > 1;
+}
+
+auto ThreadParker::park(VM& vm, MonotonicTime deadline) -> Result
+{
+    for (unsigned spins = shouldSpin(vm) ? 200 : 0; spins && !m_state.load(); --spins)
+        spinLoopPause(1);
+    if (uintptr_t state = m_state.load(); !state) {
+        Ref waiter = ThreadWaiter::createSync(vm);
+        waiter->ref();
+        if (!m_state.compare_exchange_strong(state, std::bit_cast<uintptr_t>(waiter.ptr())))
+            waiter->deref();
+        else if (Result result = waiter->sleep(deadline); result != Result::Woken) {
+            state = std::bit_cast<uintptr_t>(waiter.ptr());
+            if (m_state.compare_exchange_strong(state, 0))
+                waiter->deref();
+            return result;
+        }
+    }
+    m_state.store(0, std::memory_order_relaxed);
+    return Result::Woken;
+}
+
+void ThreadParker::unpark(VM*)
+{
+    if (uintptr_t waiter = m_state.exchange(1))
+        adoptRef(*std::bit_cast<ThreadWaiter*>(waiter))->wake();
+}
+
+void ThreadParker::consumeUnpark(VM&)
+{
+    while (!m_state.exchange(0))
+        Thread::yield();
 }
 
 bool ThreadWaiterQueue::remove(ThreadWaiter& waiter)
@@ -480,6 +525,7 @@ NEVER_INLINE void ThreadScheduler::runJob(Runner& runner, VM& vm, JSThread* thre
 {
     VMGroupMember& member = *vm.groupMember();
     member.thread = thread;
+    vm.synchronizationState().setThreadID(thread->id());
 #if ENABLE(AOT)
     AOT::ensureViewForCurrentThread(thread->realm());
 #endif

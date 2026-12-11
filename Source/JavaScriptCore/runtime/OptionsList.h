@@ -519,6 +519,9 @@ bool hasCapacityToUseLargeGigacage();
     \
     v(GCLogLevel, logGC, GCLogging::None, Normal, "debugging option to log GC activity (0 = None, 1 = Basic, 2 = Verbose)"_s) \
     v(Bool, useGC, true, Normal, nullptr) \
+    v(Unsigned, contendedWritesToStripeMap, 32, Normal, "In a compiled program, a Map or a Set is striped when this many writes have met another thread. 0 for never."_s) \
+    v(Unsigned, pauseFactorAfterSettlingMap, 20, Normal, "A Map or a Set is not striped again for this many times as long as it took to put its entries back in order."_s) \
+    v(Bool, useClockToOrderMapEntries, true, Normal, "If false, threads that add to a striped Map or Set take numbers from one counter, as they do where the clock is coarse."_s) \
     v(Unsigned, sleepAroundThreadLocks, 0, Normal, "With useJSThreads and assertions, a thread sleeps before one in this many locks and after as many unlocks, which makes races likely."_s) \
     v(Unsigned, validateCellLocks, 0, Normal, "With useJSThreads and assertions, 1 logs and 2 crashes on a use of an object's storage without its lock."_s) \
     v(Bool, useGlobalGC, false, Normal, nullptr) \

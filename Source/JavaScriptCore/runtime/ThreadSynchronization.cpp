@@ -12,6 +12,7 @@
 #include "JSPromise.h"
 #include "JSThread.h"
 #include "JSWeakMapInlines.h"
+#include "ThreadParker.h"
 #include "TopExceptionScope.h"
 #include "WeakMapImplInlines.h"
 
@@ -21,26 +22,164 @@ const ClassInfo JSThreadLock::s_info = { "Lock"_s, &Base::s_info, nullptr, nullp
 const ClassInfo JSThreadCondition::s_info = { "Condition"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSThreadCondition) };
 const ClassInfo JSThreadLocal::s_info = { "ThreadLocal"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSThreadLocal) };
 
-JSThreadLock* JSThreadLock::create(VM& vm, Structure* structure)
+static constexpr Seconds timeUntilThreadLockIsFair = 1_ms;
+// A store leaves its core within microseconds, whether or not its thread goes on running.
+static constexpr Seconds timeUntilReleaseIsVisible = 1_ms;
+
+static bool releaseCanMissWaiter(VM& vm)
 {
-    auto* object = new (NotNull, allocateCell<JSThreadLock>(vm)) JSThreadLock(vm, structure);
-    object->finishCreation(vm);
-    return object;
+    return isX86_64() && vm.hasCompiledCode();
 }
 
-void JSThreadLock::destroy(JSCell* cell)
+// To move a cache line to another core takes as long as a hundred uses of it. So a thread that collides again and again stays away
+// for longer each time, until the threads get something done between two collisions.
+Seconds ThreadSynchronizationState::backOff()
 {
-    static_cast<JSThreadLock*>(cell)->~JSThreadLock();
+    constexpr Seconds shortest = 50_ns;
+    constexpr Seconds longest = 16_us;
+    constexpr Seconds usefulRun = 1_us;
+    MonotonicTime start = MonotonicTime::now();
+    Seconds run = start - endOfLastBackOff;
+    lastBackOff = std::clamp(run < usefulRun ? lastBackOff * 2 : lastBackOff * (usefulRun / run), shortest, longest);
+    do {
+        spinLoopPause(1);
+        endOfLastBackOff = MonotonicTime::now();
+    } while (endOfLastBackOff < start + lastBackOff);
+    return endOfLastBackOff - start;
 }
+
+namespace {
+
+// What a ThreadParker has in its words while it waits here.
+struct LockSleeper {
+    static LockSleeper& of(ThreadParker& parker) { return *std::bit_cast<LockSleeper*>(&parker.words); }
+
+    uint64_t holder; // Zero for an AsyncConditionWaiter.
+    JSThreadLock* lockOfCondition; // Only while it is in the queue of a Condition. The sleeper's stack keeps it alive.
+    MonotonicTime since; // Zero until it has lost the lock to another thread.
+};
+static_assert(sizeof(LockSleeper) <= sizeof(ThreadParker::words));
+
+struct AsyncConditionWaiter final : ThreadParker {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(AsyncConditionWaiter);
+
+    explicit AsyncConditionWaiter(Ref<ThreadWaiter>&& waiter)
+        : waiter(WTF::move(waiter))
+    {
+    }
+
+    const Ref<ThreadWaiter> waiter;
+};
+
+} // anonymous namespace
+
+ALWAYS_INLINE void ThreadParkerQueue::lock()
+{
+    while (m_isLocked.exchange(true, std::memory_order_acquire)) [[unlikely]] {
+        for (unsigned spins = 0; m_isLocked.load(std::memory_order_relaxed); ++spins) {
+            if (spins < 100)
+                spinLoopPause(1);
+            else
+                Thread::yield();
+        }
+    }
+}
+
+ALWAYS_INLINE void ThreadParkerQueue::append(ThreadParker& parker)
+{
+    ThreadParker* head = first();
+    parker.next = head ? head : &parker;
+    parker.previous = head ? head->previous : &parker;
+    parker.previous->next = &parker;
+    parker.next->previous = &parker;
+    if (!head)
+        m_first.store(&parker, std::memory_order_relaxed);
+}
+
+void ThreadParkerQueue::prepend(ThreadParker& parker)
+{
+    append(parker);
+    m_first.store(&parker, std::memory_order_relaxed);
+}
+
+ALWAYS_INLINE void ThreadParkerQueue::remove(ThreadParker& parker)
+{
+    if (first() == &parker)
+        m_first.store(parker.next == &parker ? nullptr : parker.next, std::memory_order_relaxed);
+    parker.previous->next = parker.next;
+    parker.next->previous = parker.previous;
+    parker.next = nullptr;
+}
+
+// Made when somebody first sleeps for the lock. The lock of the sleepers guards all of it.
+class JSThreadLock::Waiters final : public JSDestructibleObject {
+public:
+    using Base = JSDestructibleObject;
+
+    template<typename CellType, SubspaceAccess>
+    static CompleteSubspace* subspaceFor(VM& vm) { return &vm.destructibleObjectSpace(); }
+
+    DECLARE_INFO;
+    DECLARE_VISIT_CHILDREN;
+    static void destroy(JSCell* cell) { static_cast<Waiters*>(cell)->~Waiters(); }
+
+    static Waiters* create(VM& vm, Structure* structure)
+    {
+        auto* waiters = new (NotNull, allocateCell<Waiters>(vm)) Waiters(vm, structure);
+        waiters->finishCreation(vm);
+        return waiters;
+    }
+
+    // The requests of one thread, in order. The waiter is null from when it is woken until its task has run.
+    struct AsyncQueue {
+        Holder thread;
+        Deque<AsyncRequest> requests;
+        RefPtr<ThreadWaiter> waiter;
+        MonotonicTime since;
+    };
+    struct Async {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Async);
+
+        size_t indexOfQueue(VM& vm) const
+        {
+            return queues.findIf([&](auto& queue) {
+                return queue.thread == holderFor(vm);
+            });
+        }
+
+        Vector<AsyncQueue> queues;
+        Holder lastHolder { reserved };
+        Holder lastGrant { nobody };
+        Holder threadOfLastGrant { nobody };
+        Holder reservedFor { nobody };
+        MonotonicTime endOfReleasesWithoutFence;
+    };
+    std::span<AsyncQueue> asyncQueues() { return async ? async->queues.mutableSpan() : std::span<AsyncQueue> { }; }
+
+    // The one that has waited longest is first.
+    ThreadParkerQueue sleepers;
+    // Until this one has the lock or sleeps again, no other sleeper is woken, and they do not count for mayHaveWaiters.
+    std::atomic<ThreadParker*> waking { nullptr };
+    // Until then the lock is not handed over again, and a reservation stands.
+    MonotonicTime endOfHandOver;
+    std::unique_ptr<Async> async;
+
+private:
+    Waiters(VM& vm, Structure* structure)
+        : Base(vm, structure)
+    {
+    }
+};
+
+const ClassInfo JSThreadLock::Waiters::s_info = { "LockWaiters"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSThreadLock::Waiters) };
 
 template<typename Visitor>
-void JSThreadLock::visitChildrenImpl(JSCell* cell, Visitor& visitor)
+void JSThreadLock::Waiters::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
-    auto* lock = uncheckedDowncast<JSThreadLock>(cell);
-    ASSERT_GC_OBJECT_INHERITS(lock, info());
-    Base::visitChildren(lock, visitor);
-    Locker locker { lock->m_queueLock };
-    for (auto& queue : lock->m_asyncQueues) {
+    auto* waiters = static_cast<Waiters*>(cell);
+    Base::visitChildren(waiters, visitor);
+    Locker locker { waiters->sleepers };
+    for (auto& queue : waiters->asyncQueues()) {
         for (auto& request : queue.requests) {
             visitor.appendUnbarriered(request.promise);
             visitor.appendUnbarriered(request.function);
@@ -49,9 +188,46 @@ void JSThreadLock::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     }
 }
 
+DEFINE_VISIT_CHILDREN(JSThreadLock::Waiters);
+
+JSThreadLock* JSThreadLock::create(VM& vm, Structure* structure)
+{
+    auto* object = new (NotNull, allocateCell<JSThreadLock>(vm)) JSThreadLock(vm, structure);
+    object->finishCreation(vm);
+    return object;
+}
+
+Structure* JSThreadLock::createStructureOfWaiters(VM& vm, JSGlobalObject* globalObject)
+{
+    return Structure::create(vm, globalObject, jsNull(), TypeInfo(ObjectType, Waiters::StructureFlags), Waiters::info());
+}
+
+template<typename Visitor>
+void JSThreadLock::visitChildrenImpl(JSCell* cell, Visitor& visitor)
+{
+    auto* lock = uncheckedDowncast<JSThreadLock>(cell);
+    ASSERT_GC_OBJECT_INHERITS(lock, info());
+    Base::visitChildren(lock, visitor);
+    visitor.appendUnbarriered(lock->waiters());
+}
+
 DEFINE_VISIT_CHILDREN(JSThreadLock);
 
-static constexpr Seconds timeUntilThreadLockIsFair = 1_ms;
+NEVER_INLINE auto JSThreadLock::ensureWaiters(VM& vm) -> Waiters&
+{
+    if (!waiters()) {
+        Waiters* created = Waiters::create(vm, realm()->threadClassStructure(ThreadClass::LockWaiters));
+        uintptr_t none = 0;
+        m_waitersAndFlags.compare_exchange_strong(none, std::bit_cast<uintptr_t>(created));
+        vm.writeBarrier(this, created);
+    }
+    return *waiters();
+}
+
+ALWAYS_INLINE void JSThreadLock::setMayHaveWaiters(bool value)
+{
+    m_waitersAndFlags.store((m_waitersAndFlags.load(std::memory_order_relaxed) & ~mayHaveWaiters) | (value ? mayHaveWaiters : 0), std::memory_order_release);
+}
 
 ALWAYS_INLINE bool JSThreadLock::tryAcquire(Holder holder)
 {
@@ -63,147 +239,218 @@ bool JSThreadLock::tryAcquireEvenIfReserved(VM& vm, Holder holder)
 {
     if (m_holder.load() != reserved)
         return tryAcquire(holder);
-    if (m_reservedFor != &vm && MonotonicTime::now() < m_endOfHandOver)
+    if (waiters()->async->reservedFor != holderFor(vm) && MonotonicTime::now() < waiters()->endOfHandOver)
         return false;
     m_holder.store(holder);
     return true;
 }
 
-// Has the lock unless it throws.
-void JSThreadLock::acquire(JSGlobalObject* globalObject, Holder holder, MonotonicTime since)
+NEVER_INLINE bool JSThreadLock::tryAcquireBySpinning(VM& vm, Holder holder)
 {
-    VM& vm = globalObject->vm();
-    auto scope = DECLARE_THROW_SCOPE(vm);
-    for (;;) {
-        for (unsigned round = 0; round < 16; ++round) {
-            if (m_holder.load(std::memory_order_relaxed) == nobody && tryAcquire(holder))
-                return;
-            spinLoopPause(std::min(4u << round, 64u));
+    constexpr Seconds longestSpin = 16_us;
+    for (Seconds spun; spun < longestSpin && ThreadParker::shouldSpin(vm);) {
+        spun += vm.synchronizationState().backOff();
+        if (tryAcquire(holder))
+            return true;
+    }
+    return false;
+}
+
+// By the thread that was waking, which has the lock now.
+ALWAYS_INLINE void JSThreadLock::didFinishWaking()
+{
+    waiters()->waking.store(nullptr, std::memory_order_relaxed);
+    if (waiters()->sleepers.first())
+        setMayHaveWaiters(true);
+}
+
+// Has the lock unless it throws.
+void JSThreadLock::acquire(VM& vm, Holder holder, bool isWaking)
+{
+    for (;; isWaking = true) {
+        if ((isWaking && (tryAcquire(holder) || m_holder.load() == holder)) || tryAcquireBySpinning(vm, holder)) {
+            if (isWaking) {
+                Locker locker { waiters()->sleepers };
+                didFinishWaking();
+            }
+            return;
         }
 
-        if (!since)
-            since = MonotonicTime::now();
-        Ref waiter = ThreadWaiter::createSync(vm);
+        Waiters& waiters = ensureWaiters(vm);
+        ThreadParker& parker = ThreadParker::current(vm);
         MonotonicTime deadline = MonotonicTime::infinity();
         {
-            Locker locker { m_queueLock };
-            m_mayHaveWaiters.store(true);
+            Locker locker { waiters.sleepers };
+            if (isWaking)
+                waiters.waking.store(nullptr, std::memory_order_relaxed);
+            if (!waiters.waking.load(std::memory_order_relaxed) && !(m_waitersAndFlags.fetch_or(mayHaveWaiters) & mayHaveWaiters) && releaseCanMissWaiter(vm))
+                deadline = MonotonicTime::now() + timeUntilReleaseIsVisible;
             if (tryAcquireEvenIfReserved(vm, holder))
                 return;
             if (m_holder.load() == reserved)
-                deadline = m_endOfHandOver;
-            addSleeper(waiter, holder, since);
+                deadline = waiters.endOfHandOver;
+            LockSleeper& sleeper = LockSleeper::of(parker);
+            sleeper = { holder, nullptr, isWaking && sleeper.since ? sleeper.since : MonotonicTime::now() };
+            if (isWaking)
+                waiters.sleepers.prepend(parker);
+            else
+                waiters.sleepers.append(parker);
         }
 
-        auto result = waiter->sleep(deadline);
-        EXCEPTION_ASSERT_UNUSED(result, !!scope.exception() == (result == ThreadWaiter::Result::Terminated));
-        if (didSleep(waiter, holder, !!scope.exception(), since))
-            return;
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        auto result = parker.park(vm, deadline);
+        if (!scope.exception() && result == ThreadParker::Result::TimedOut) {
+            if (Holder current = m_holder.load(); current == nobody || current == reserved)
+                wakeWaiters(vm);
+            parker.park(vm);
+        }
+        if (scope.exception()) [[unlikely]]
+            return giveUp(vm, holder);
     }
 }
 
-void JSThreadLock::addSleeper(ThreadWaiter& waiter, Holder holder, MonotonicTime since)
+// Passes on the lock or the wake-up, if this thread was given either.
+NEVER_INLINE void JSThreadLock::giveUp(VM& vm, Holder holder)
 {
-    size_t index = std::ranges::upper_bound(m_sleepers, since, { }, &Sleeper::since) - m_sleepers.begin();
-    m_sleepers.insert(index, Sleeper { waiter, holder, since });
-}
-
-// False if it has yet to take the lock.
-bool JSThreadLock::didSleep(ThreadWaiter& waiter, Holder holder, bool givesUp, MonotonicTime& since)
-{
+    Waiters& waiters = *this->waiters();
+    ThreadParker& parker = ThreadParker::current(vm);
+    bool wasUnparked;
     {
-        Locker locker { m_queueLock };
-        if (m_wakingSleeper && m_wakingSleeper->waiter.ptr() == &waiter) {
-            since = std::exchange(m_wakingSleeper, std::nullopt)->since;
-            if (!m_sleepers.isEmpty())
-                m_mayHaveWaiters.store(true);
-        } else {
-            m_sleepers.removeFirstMatching([&](auto& sleeper) {
-                return sleeper.waiter.ptr() == &waiter;
-            });
-        }
+        Locker locker { waiters.sleepers };
+        wasUnparked = !parker.next;
+        if (!wasUnparked)
+            waiters.sleepers.remove(parker);
+        else if (waiters.waking.load() == &parker)
+            waiters.waking.store(nullptr);
     }
-    // Passes on the lock or the wake-up, if it was given either.
-    if (givesUp && !wakeWaiters(holder))
-        wakeWaiters();
-    return givesUp || m_holder.load() == holder;
+    if (wasUnparked)
+        parker.consumeUnpark(vm);
+    if (!wakeWaiters(vm, holder))
+        wakeWaiters(vm);
 }
 
 // False if somebody else has the lock, or nobody: Condition.prototype.asyncWait can have ended the hold.
-bool JSThreadLock::release(Holder holder)
+ALWAYS_INLINE bool JSThreadLock::release(VM& vm, Holder holder)
 {
-    if (m_mayHaveWaiters.load(std::memory_order_relaxed))
-        return wakeWaiters(holder);
+    if (m_waitersAndFlags.load(std::memory_order_relaxed) & mayHaveWaiters)
+        return wakeWaiters(vm, holder);
     if (!m_holder.compare_exchange_strong(holder, nobody))
         return false;
-    if (m_mayHaveWaiters.load())
-        wakeWaiters();
+    if (m_waitersAndFlags.load() & mayHaveWaiters)
+        wakeWaiters(vm);
     return true;
 }
 
-bool JSThreadLock::releaseToWaiters(Holder holder)
+void JSThreadLock::didReleaseWithoutFence(VM& vm)
 {
+    if (m_waitersAndFlags.load() & needsFence) [[unlikely]]
+        WTF::storeLoadFence();
+    if (m_waitersAndFlags.load() & mayHaveWaiters)
+        wakeWaiters(vm);
+}
+
+// Compiled code lets go without asking who has the lock.
+static void didLoseLockInsideOfHold(VM& vm, JSThreadLock* lock)
+{
+    for (CompiledHold* hold = vm.synchronizationState().innermostHold; hold; hold = hold->previous) {
+        if (hold->lock == lock)
+            hold->lock = nullptr;
+    }
+}
+
+void JSThreadLock::endCompiledHoldsBelow(VM& vm, const void* frame)
+{
+    for (CompiledHold*& hold = vm.synchronizationState().innermostHold; hold && hold < frame; hold = hold->previous) {
+        if (hold->lock)
+            hold->lock->release(vm, holderFor(vm));
+        vm.didReachSynchronizationPoint();
+    }
+}
+
+// From that holder, who may be nobody, to a waiter that has been losing for too long or else to nobody.
+ALWAYS_INLINE bool JSThreadLock::passOn(Holder holder)
+{
+    Waiters& waiters = *this->waiters();
+    ThreadParker* waking = waiters.waking.load(std::memory_order_relaxed);
     Holder next = nobody;
-    VM* reservedFor = nullptr;
-    MonotonicTime now = MonotonicTime::now();
-    if (now >= m_endOfHandOver) {
-        MonotonicTime oldest = now - timeUntilThreadLockIsFair;
-        if (m_wakingSleeper)
-            oldest = std::min(oldest, m_wakingSleeper->since);
-        else if (!m_sleepers.isEmpty() && m_sleepers.first().since < oldest) {
-            oldest = m_sleepers.first().since;
-            next = m_sleepers.first().holder;
+    Holder reservedFor = nobody;
+    MonotonicTime oldest = MonotonicTime::infinity();
+    if (ThreadParker* first = waking ? waking : waiters.sleepers.first(); first && LockSleeper::of(*first).since) {
+        oldest = LockSleeper::of(*first).since;
+        next = waking ? nobody : LockSleeper::of(*first).holder;
+    }
+    for (auto& queue : waiters.asyncQueues()) {
+        if (queue.waiter && queue.since < oldest) {
+            oldest = queue.since;
+            next = reserved;
+            reservedFor = queue.thread;
         }
-        for (auto& queue : m_asyncQueues) {
-            if (queue.waiter && queue.since < oldest) {
-                oldest = queue.since;
-                next = reserved;
-                reservedFor = queue.vm;
-            }
-        }
+    }
+    MonotonicTime now;
+    if (next != nobody) {
+        now = MonotonicTime::now();
+        if (now < waiters.endOfHandOver || now < oldest + timeUntilThreadLockIsFair)
+            next = nobody;
     }
 
-    if (!m_holder.compare_exchange_strong(holder, next))
+    if (holder != next && !m_holder.compare_exchange_strong(holder, next))
         return false;
-    if (next != nobody) {
-        m_reservedFor = reservedFor;
-        m_endOfHandOver = now + timeUntilThreadLockIsFair;
-    }
+    if (next != nobody)
+        waiters.endOfHandOver = now + timeUntilThreadLockIsFair;
+    if (next == reserved)
+        waiters.async->reservedFor = reservedFor;
     return true;
 }
 
 // False if that holder does not have the lock.
-bool JSThreadLock::wakeWaiters(Holder toRelease)
+NEVER_INLINE bool JSThreadLock::wakeWaiters(VM& vm, Holder toRelease)
 {
-    RefPtr<ThreadWaiter> sleeper;
+    Waiters& waiters = *this->waiters();
+    ThreadParker* sleeper = nullptr;
+    Vector<Ref<ThreadWaiter>> asyncWaiters;
     {
-        Locker locker { m_queueLock };
-        if (toRelease != nobody && !releaseToWaiters(toRelease))
+        Locker locker { waiters.sleepers };
+        if (toRelease != nobody && m_holder.load() != toRelease)
             return false;
-        if (!m_wakingSleeper && !m_sleepers.isEmpty()) {
-            m_wakingSleeper = WTF::move(m_sleepers.first());
-            sleeper = m_wakingSleeper->waiter.ptr();
-            m_sleepers.removeAt(0);
+        if (!passOn(toRelease) && toRelease != nobody)
+            return false;
+        if (!waiters.waking.load(std::memory_order_relaxed) && (sleeper = waiters.sleepers.first())) {
+            waiters.sleepers.remove(*sleeper);
+            waiters.waking.store(sleeper, std::memory_order_relaxed);
         }
-        for (auto& queue : m_asyncQueues) {
-            if (RefPtr waiter = std::exchange(queue.waiter, nullptr))
-                waiter->wake();
+        for (auto& queue : waiters.asyncQueues()) {
+            if (queue.waiter)
+                asyncWaiters.append(queue.waiter.releaseNonNull());
         }
-        m_mayHaveWaiters.store(false);
+        setMayHaveWaiters(false);
     }
-    // This takes longer than others spin, and the next holder may need m_queueLock to let go.
     if (sleeper)
-        sleeper->wake();
+        sleeper->unpark(&vm);
+    for (auto& waiter : asyncWaiters)
+        waiter->wake();
     return true;
 }
 
 // An asynchronous hold counts, because what ends it is waiting for this thread's event loop.
-bool JSThreadLock::isHeldByCurrentThread(VM& vm)
+ALWAYS_INLINE bool JSThreadLock::isHeldByCurrentThread(VM& vm)
 {
-    if (Holder holder = m_holder.load(); !isAsync(holder))
+    if (Holder holder = m_holder.load(); !isAsync(holder)) [[likely]]
         return holder == holderFor(vm);
-    Locker locker { m_queueLock };
-    return m_holder.load() == m_lastAsyncGrant.holder && m_lastAsyncGrant.threadID == JSThread::currentID(vm);
+    Locker locker { waiters()->sleepers };
+    return m_holder.load() == waiters()->async->lastGrant && waiters()->async->threadOfLastGrant == holderFor(vm);
+}
+
+void JSThreadLock::acquireAfterFailedAttempt(JSGlobalObject* globalObject)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    if (isHeldByCurrentThread(vm)) {
+        throwException(globalObject, scope, createError(globalObject, "Lock is not recursive"_s));
+        return;
+    }
+    checkThreadMayBlock(globalObject, "Lock.prototype.hold"_s);
+    RETURN_IF_EXCEPTION(scope, void());
+    RELEASE_AND_RETURN(scope, acquire(vm, holderFor(vm), false));
 }
 
 JSValue JSThreadLock::hold(JSGlobalObject* globalObject, JSValue function, const CallData& callData)
@@ -212,13 +459,7 @@ JSValue JSThreadLock::hold(JSGlobalObject* globalObject, JSValue function, const
     auto scope = DECLARE_THROW_SCOPE(vm);
     Holder holder = holderFor(vm);
     if (!tryAcquire(holder)) {
-        if (isHeldByCurrentThread(vm)) {
-            throwException(globalObject, scope, createError(globalObject, "Lock is not recursive"_s));
-            return { };
-        }
-        checkThreadMayBlock(globalObject, "Lock.prototype.hold"_s);
-        RETURN_IF_EXCEPTION(scope, { });
-        acquire(globalObject, holder);
+        acquireAfterFailedAttempt(globalObject);
         if (scope.exception()) [[unlikely]]
             return { };
     }
@@ -226,9 +467,24 @@ JSValue JSThreadLock::hold(JSGlobalObject* globalObject, JSValue function, const
     vm.didSynchronizeWithOtherThreads();
     vm.didReachSynchronizationPoint();
     JSValue result = call(globalObject, function, callData, jsUndefined(), ArgList { });
-    release(holder);
+    release(vm, holder);
     vm.didReachSynchronizationPoint();
     return result;
+}
+
+auto JSThreadLock::newAsyncHolder(VM& vm) -> Holder
+{
+    Waiters& waiters = ensureWaiters(vm);
+    Locker locker { waiters.sleepers };
+    if (!waiters.async) {
+        waiters.async = makeUnique<Waiters::Async>();
+        if (releaseCanMissWaiter(vm)) {
+            m_waitersAndFlags.fetch_or(needsFence);
+            if (Holder holder = m_holder.load(); holder != nobody && holder != holderFor(vm))
+                waiters.async->endOfReleasesWithoutFence = MonotonicTime::now() + timeUntilReleaseIsVisible;
+        }
+    }
+    return waiters.async->lastHolder += 2;
 }
 
 JSPromise* JSThreadLock::asyncHold(JSGlobalObject* globalObject, JSValue function)
@@ -239,44 +495,44 @@ JSPromise* JSThreadLock::asyncHold(JSGlobalObject* globalObject, JSValue functio
 #if USE(BUN_JSC_ADDITIONS)
     asyncContext = globalObject->asyncContextData()->getInternalField(0);
 #endif
-    enqueue(vm, { newAsyncHolder(), promise, function, asyncContext });
+    enqueue(vm, { newAsyncHolder(vm), promise, function, asyncContext });
     return promise;
-}
-
-size_t JSThreadLock::indexOfQueue(VM& vm)
-{
-    return m_asyncQueues.findIf([&](auto& queue) {
-        return queue.vm == &vm;
-    });
 }
 
 void JSThreadLock::enqueue(VM& vm, const AsyncRequest& request)
 {
     bool isFirst;
     {
-        Locker locker { m_queueLock };
-        isFirst = indexOfQueue(vm) == notFound;
+        Locker locker { waiters()->sleepers };
+        auto& async = *waiters()->async;
+        isFirst = async.indexOfQueue(vm) == notFound;
         if (isFirst)
-            m_asyncQueues.append({ &vm, { }, nullptr, MonotonicTime::now() });
-        m_asyncQueues[indexOfQueue(vm)].requests.append(request);
+            async.queues.append({ holderFor(vm), { }, nullptr, MonotonicTime::now() });
+        async.queues[async.indexOfQueue(vm)].requests.append(request);
     }
-    vm.writeBarrier(this);
+    vm.writeBarrier(waiters());
     if (isFirst)
         awaitTurn(vm, request.promise);
 }
 
 void JSThreadLock::awaitTurn(VM& vm, JSPromise* promise)
 {
-    Ref waiter = ThreadWaiter::createAsync(vm, promise, { this }, [this](JSGlobalObject* globalObject, JSPromise*) {
+    RefPtr waiter = ThreadWaiter::createAsync(vm, promise, { this }, [this](JSGlobalObject* globalObject, JSPromise*) {
         takeTurn(globalObject);
     });
-    Locker locker { m_queueLock };
-    m_mayHaveWaiters.store(true);
-    // Nothing announces the end of a reservation.
-    if (Holder holder = m_holder.load(); holder != nobody && holder != reserved)
-        m_asyncQueues[indexOfQueue(vm)].waiter = WTF::move(waiter);
-    else
-        waiter->wake();
+    {
+        Locker locker { waiters()->sleepers };
+        auto& async = *waiters()->async;
+        if (MonotonicTime::now() >= async.endOfReleasesWithoutFence) {
+            m_waitersAndFlags.fetch_or(mayHaveWaiters);
+            // Nothing announces the end of a reservation.
+            if (Holder holder = m_holder.load(); holder != nobody && holder != reserved) {
+                async.queues[async.indexOfQueue(vm)].waiter = WTF::move(waiter);
+                return;
+            }
+        }
+    }
+    waiter->wake();
 }
 
 void JSThreadLock::takeTurn(JSGlobalObject* globalObject)
@@ -285,16 +541,18 @@ void JSThreadLock::takeTurn(JSGlobalObject* globalObject)
     std::optional<AsyncRequest> granted;
     JSPromise* next = nullptr;
     {
-        Locker locker { m_queueLock };
-        size_t index = indexOfQueue(vm);
-        auto& requests = m_asyncQueues[index].requests;
+        Locker locker { waiters()->sleepers };
+        auto& async = *waiters()->async;
+        size_t index = async.indexOfQueue(vm);
+        auto& requests = async.queues[index].requests;
         if (tryAcquireEvenIfReserved(vm, requests.first().holder)) {
             granted = requests.takeFirst();
-            m_lastAsyncGrant = { granted->holder, JSThread::currentID(vm) };
-            m_asyncQueues[index].since = MonotonicTime::now();
+            async.lastGrant = granted->holder;
+            async.threadOfLastGrant = holderFor(vm);
+            async.queues[index].since = MonotonicTime::now();
         }
         if (requests.isEmpty())
-            m_asyncQueues.removeAt(index);
+            async.queues.removeAt(index);
         else
             next = requests.first().promise;
     }
@@ -315,7 +573,7 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
     if (request.function.isUndefined()) {
         auto* releaseFunction = JSNativeStdFunction::create(vm, globalObject, 0, "release"_s, [this, holder](JSGlobalObject* globalObject, CallFrame*) {
             auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-            if (!release(holder))
+            if (!release(globalObject->vm(), holder))
                 return throwVMError(globalObject, scope, "Lock has already been released"_s);
             globalObject->vm().didReachSynchronizationPoint();
             return encodedJSUndefined();
@@ -329,13 +587,13 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
 #endif
     JSValue result = call(globalObject, request.function, JSC::getCallData(request.function), jsUndefined(), ArgList { });
     if (Exception* exception = scope.exception()) {
-        release(holder);
+        release(vm, holder);
         if (scope.clearExceptionExceptTermination())
             request.promise->reject(vm, exception);
         return;
     }
     resolveOnCurrentThread(globalObject, request.promise, result, this, [this, holder] {
-        release(holder);
+        release(this->vm(), holder);
     });
     scope.assertNoExceptionExceptTermination();
 }
@@ -349,7 +607,13 @@ JSThreadCondition* JSThreadCondition::create(VM& vm, Structure* structure)
 
 void JSThreadCondition::destroy(JSCell* cell)
 {
-    static_cast<JSThreadCondition*>(cell)->~JSThreadCondition();
+    // Those of threads that were terminated. One that sleeps keeps the condition alive.
+    auto& waiters = static_cast<JSThreadCondition*>(cell)->m_waiters;
+    while (ThreadParker* waiter = waiters.first()) {
+        waiters.remove(*waiter);
+        if (!LockSleeper::of(*waiter).holder)
+            delete static_cast<AsyncConditionWaiter*>(waiter);
+    }
 }
 
 void JSThreadCondition::wait(JSGlobalObject* globalObject, JSThreadLock* lock)
@@ -357,41 +621,56 @@ void JSThreadCondition::wait(JSGlobalObject* globalObject, JSThreadLock* lock)
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto holder = lock->m_holder.load();
-    if (!lock->isHeldByCurrentThread(vm)) {
+    if (!lock->isHeldByCurrentThread(vm)) [[unlikely]] {
         throwTypeError(globalObject, scope, "Condition.prototype.wait requires the lock to be held by this thread"_s);
         return;
     }
-    checkThreadMayBlock(globalObject, "Condition.prototype.wait"_s);
-    RETURN_IF_EXCEPTION(scope, void());
+    if (!vm.isThreadVM()) {
+        checkThreadMayBlock(globalObject, "Condition.prototype.wait"_s);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+    if (!lock->waiters()) [[unlikely]]
+        lock->ensureWaiters(vm);
 
-    Ref waiter = ThreadWaiter::createSync(vm);
+    ThreadParker& parker = ThreadParker::current(vm);
+    LockSleeper::of(parker) = { holder, lock, { } };
     {
-        Locker locker { m_lock };
-        m_waiters.append({ waiter.copyRef(), JSThreadLock::isAsync(holder) ? nullptr : lock, holder });
+        Locker locker { m_waiters };
+        m_waiters.append(parker);
     }
-    lock->release(holder);
-    waiter->sleep();
-    bool wasNotified = true;
-    if (scope.exception()) [[unlikely]] {
-        Locker locker { m_lock };
-        wasNotified = !m_waiters.removeFirstMatching([&](auto& each) {
-            return each.waiter.ptr() == waiter.ptr();
-        });
-    }
-    MonotonicTime since;
-    if (JSThreadLock::isAsync(holder) ? !scope.exception() : !lock->didSleep(waiter, holder, !!scope.exception(), since))
-        lock->acquire(globalObject, holder, since);
-    if (scope.exception()) [[unlikely]] {
-        if (wasNotified)
-            notify(1);
-        return;
+    lock->release(vm, holder);
+    parker.park(vm);
+    if (scope.exception()) [[unlikely]]
+        return giveUp(vm, lock, holder);
+
+    if (bool isWaking = lock->waiters()->waking.load(std::memory_order_relaxed) == &parker; isWaking || !lock->tryAcquire(holder)) {
+        lock->acquire(vm, holder, isWaking);
+        if (scope.exception()) [[unlikely]] {
+            didLoseLockInsideOfHold(vm, lock);
+            notify(vm, 1);
+            return;
+        }
     }
     vm.didSynchronizeWithOtherThreads();
     vm.didReachSynchronizationPoint();
-    if (JSThreadLock::isAsync(holder)) {
-        Locker locker { lock->m_queueLock };
-        lock->m_lastAsyncGrant = { holder, JSThread::currentID(vm) };
+    if (JSThreadLock::isAsync(holder)) [[unlikely]] {
+        Locker locker { lock->waiters()->sleepers };
+        lock->waiters()->async->lastGrant = holder;
+        lock->waiters()->async->threadOfLastGrant = JSThreadLock::holderFor(vm);
     }
+}
+
+NEVER_INLINE void JSThreadCondition::giveUp(VM& vm, JSThreadLock* lock, JSThreadLock::Holder holder)
+{
+    didLoseLockInsideOfHold(vm, lock);
+    {
+        ThreadParker& parker = ThreadParker::current(vm);
+        Locker locker { m_waiters };
+        if (LockSleeper::of(parker).lockOfCondition)
+            return m_waiters.remove(parker);
+    }
+    lock->giveUp(vm, holder);
+    notify(vm, 1);
 }
 
 JSPromise* JSThreadCondition::asyncWait(JSGlobalObject* globalObject, JSThreadLock* lock)
@@ -405,38 +684,55 @@ JSPromise* JSThreadCondition::asyncWait(JSGlobalObject* globalObject, JSThreadLo
     }
 
     // An asynchronous hold goes on afterwards, so whatever was going to end it still does.
-    auto nextHolder = JSThreadLock::isAsync(holder) ? holder : lock->newAsyncHolder();
+    auto nextHolder = JSThreadLock::isAsync(holder) ? holder : lock->newAsyncHolder(vm);
     JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
     Ref waiter = ThreadWaiter::createAsync(vm, promise, { this, lock }, [lock, nextHolder](JSGlobalObject* globalObject, JSPromise* promise) {
         lock->enqueue(globalObject->vm(), { nextHolder, promise, jsUndefined(), jsUndefined() });
     });
+    auto* entry = new AsyncConditionWaiter(WTF::move(waiter));
     {
-        Locker locker { m_lock };
-        m_waiters.append({ WTF::move(waiter) });
+        Locker locker { m_waiters };
+        m_waiters.append(*entry);
     }
-    lock->release(holder);
+    didLoseLockInsideOfHold(vm, lock);
+    lock->release(vm, holder);
     vm.didReachSynchronizationPoint();
     return promise;
 }
 
-unsigned JSThreadCondition::notify(unsigned count)
+unsigned JSThreadCondition::notify(VM& vm, unsigned count)
 {
-    vm().didReachSynchronizationPoint();
-    auto notifier = JSThreadLock::holderFor(vm());
+    vm.didReachSynchronizationPoint();
     unsigned notified = 0;
-    Locker locker { m_lock };
-    while (notified < count && !m_waiters.isEmpty()) {
-        Waiter next = m_waiters.takeFirst();
-        JSThreadLock* lock = next.lock;
-        if (!lock || lock->m_holder.load() != notifier || next.waiter->vm().groupMember()->isTerminated.load()) {
-            notified += next.waiter->wake();
-            continue;
+    for (bool hasMore = m_waiters.first(); hasMore && notified < count;) {
+        Vector<ThreadParker*, 8> toWake;
+        {
+            Locker locker { m_waiters };
+            while (notified + toWake.size() < count && m_waiters.first()) {
+                ThreadParker& parker = *m_waiters.first();
+                m_waiters.remove(parker);
+                JSThreadLock* lock = std::exchange(LockSleeper::of(parker).lockOfCondition, nullptr);
+                if (!lock || lock->m_holder.load() != JSThreadLock::holderFor(vm)) {
+                    toWake.append(&parker);
+                    continue;
+                }
+                // It would only wake up to wait for this thread.
+                auto& waiters = *lock->waiters();
+                Locker lockerOfSleepers { waiters.sleepers };
+                waiters.sleepers.append(parker);
+                if (!waiters.waking.load(std::memory_order_relaxed))
+                    lock->setMayHaveWaiters(true);
+                ++notified;
+            }
+            hasMore = m_waiters.first();
         }
-        // It would only wake up to wait for this thread.
-        Locker queueLocker { lock->m_queueLock };
-        lock->m_mayHaveWaiters.store(true);
-        lock->addSleeper(next.waiter, next.holder, MonotonicTime::now());
-        ++notified;
+        for (ThreadParker* parker : toWake) {
+            if (LockSleeper::of(*parker).holder) {
+                parker->unpark(&vm);
+                ++notified;
+            } else
+                notified += std::unique_ptr<AsyncConditionWaiter>(static_cast<AsyncConditionWaiter*>(parker))->waiter->wake();
+        }
     }
     return notified;
 }

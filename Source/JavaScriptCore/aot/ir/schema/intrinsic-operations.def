@@ -38,6 +38,9 @@ operation IsAsBornExceptForAddedNames (object: Any/inspects, maker: Any/inspects
 operation IsPrototypeChainPlain (constructor: Any/inspects, second?: Any/inspects, third?: Any/inspects, fourth?: Any/inspects, engine conditions: List<MemberConditionRecord>) -> natural(boolean) ; reads(NamedProperties, MemberGuards[conditions]) ; branches = May ; flow = TableProves ; form = Open
 operation GetInternalField (object: Object/inspects, index: UInt32) -> unknown ; reads(InternalFields, PromiseState, CollectionStorage) ; flow = Copies ; flowRule = Heap ; hasOwnFoldingRule = true ; interpreted = Read ; holder = object ; slotOfHolder = InternalField ; form = Open
 operation PutInternalField (object: Object/inspects+writesContents, index: UInt32, value: Any/retains(object)+returns) -> natural(same(value)) ; writes(InternalFields, PromiseState, CollectionStorage) ; runsOwnerBarrier = true ; remembersOwner = true ; flow = Copies ; flowRule = Heap ; interpreted = Store ; holder = object ; slotOfHolder = InternalField ; form = Open
+operation BeginHold () -> none ; UsesRuntime reads(ExternalState) writes(ExternalState) ; flow = TableProves ; form = Open
+operation AcquireLock (object: Any/inspects, value: Any/inspects) -> none ; unknownCode ; flow = TableProves ; form = Open
+operation EndHold () -> none ; UsesRuntime reads(TypedArrayElements, RegExpState, ExternalState) writes(TypedArrayElements, RegExpState, ExternalState) ; flow = TableProves ; form = Open
 
 family PromiseIntrinsic AsRead..Placed ; isIntrinsic = true
 operation NewPromise () [| engine endsReactionChain] -> allocation(Promise) ; Allocates ; runtime = NewPromise ; interpreted = Allocation ; allocatesInline = true ; allocatesAfterLastSafepoint = true ; replaces = CallBuiltin ; flow = Allocates ; form = Closed

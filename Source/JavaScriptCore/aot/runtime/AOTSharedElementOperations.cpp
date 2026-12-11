@@ -8,15 +8,16 @@
 
 #if ENABLE(AOT)
 
-#include "AOTCompactTable.h"
 #include "AOTInstance.h"
 #include "AOTOperationArguments.h"
 #include "AOTOperationScope.h"
+#include "AOTStripedTable.h"
 #include "JSArrayIteratorInlines.h"
 #include "JSCInlines.h"
 #include "JSMapInlines.h"
 #include "JSMapIterator.h"
 #include "JSSetInlines.h"
+#include "ThreadSynchronization.h"
 #include "JSSetIterator.h"
 #include "JSWeakMapInlines.h"
 #include "JSWeakSet.h"
@@ -39,6 +40,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTFindSharedElement, EncodedJSValue,
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTSizeOfSharedCollection, size_t, (Instance*, JSCell* collection))
 {
+    if (std::optional<uint32_t> size = StripedTable::trySize(collection))
+        return *size;
     if (collection->type() == JSMapType)
         return uncheckedDowncast<JSMap>(collection)->size();
     return cellArgument<JSSet>(collection, Entry::operationAOTSizeOfSharedCollection)->size();
@@ -74,28 +77,48 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStepSharedIterator, EncodedJSValue, (Instan
     OPERATION_RETURN(scope, JSValue::encode(hasValue ? value : JSValue(vm.orderedHashTableSentinel())));
 }
 
-template<typename Functor>
-static ALWAYS_INLINE EncodedJSValue findInSharedTable(JSGlobalObject* globalObject, JSCell* collection, JSValue key, const Functor& answer)
+JSC_DEFINE_JIT_OPERATION(operationAOTAcquireLock, void, (Instance* instance, EncodedJSValue receiver, EncodedJSValue isCallable))
 {
-    SharedCellLocker locker { collection };
-    CompactTable* table = CompactTable::tableOf(asObject(collection));
-    return JSValue::encode(answer(table, table ? table->find(globalObject, key) : std::nullopt));
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTAcquireLock);
+    auto* lock = dynamicDowncast<JSThreadLock>(JSValue::decode(receiver));
+    if (!lock || !JSValue::decode(isCallable).isTrue()) [[unlikely]] {
+        throwTypeError(globalObject, scope, lock ? "Lock.prototype.hold requires a function"_s : "Lock.prototype.hold called on an incompatible receiver"_s);
+        OPERATION_RETURN(scope);
+    }
+    lock->acquireAfterFailedAttempt(globalObject);
+    if (!scope.exception())
+        vm.synchronizationState().innermostHold->lock = lock;
+    OPERATION_RETURN(scope);
 }
 
-JSC_DEFINE_JIT_OPERATION(operationAOTSharedMapGet, EncodedJSValue, (Instance* instance, JSCell* map, EncodedJSValue lookupKey))
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDidReleaseLock, size_t, (Instance* instance, JSCell* lock))
 {
-    AOT_OPERATION_BEGIN(instance, Entry::operationAOTSharedMapGet);
-    OPERATION_RETURN(scope, findInSharedTable(globalObject, map, JSValue::decode(lookupKey), [](CompactTable* table, std::optional<uint32_t> entry) {
-        return entry ? table->valueAt(*entry) : jsUndefined();
-    }));
+    uncheckedDowncast<JSThreadLock>(lock)->didReleaseWithoutFence(*instance->vm);
+    return true;
 }
 
-JSC_DEFINE_JIT_OPERATION(operationAOTSharedMapHas, EncodedJSValue, (Instance* instance, JSCell* collection, EncodedJSValue lookupKey))
+JSC_DEFINE_JIT_OPERATION(operationAOTWaitOnCondition, void, (Instance* instance, JSCell* condition, JSCell* lock))
 {
-    AOT_OPERATION_BEGIN(instance, Entry::operationAOTSharedMapHas);
-    OPERATION_RETURN(scope, findInSharedTable(globalObject, collection, JSValue::decode(lookupKey), [](CompactTable*, std::optional<uint32_t> entry) {
-        return jsBoolean(!!entry);
-    }));
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTWaitOnCondition);
+    uncheckedDowncast<JSThreadCondition>(condition)->wait(globalObject, uncheckedDowncast<JSThreadLock>(lock));
+    OPERATION_RETURN(scope);
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNotifyCondition, size_t, (Instance* instance, JSCell* condition, uint32_t count))
+{
+    return uncheckedDowncast<JSThreadCondition>(condition)->notify(*instance->vm, count);
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTBackOff, size_t, (Instance* instance))
+{
+    instance->vm->synchronizationState().backOff();
+    return true;
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetThreadLocal, EncodedJSValue, (Instance* instance, JSCell* local))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetThreadLocal);
+    OPERATION_RETURN(scope, JSValue::encode(uncheckedDowncast<JSThreadLocal>(local)->value(vm)));
 }
 
 } } // namespace JSC::AOT

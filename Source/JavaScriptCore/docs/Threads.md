@@ -22,9 +22,11 @@ right by default, and so that the places which do have to know can be found by a
 - **`Lock`.** `asyncHold()` takes the lock in a task of its own thread, never on behalf of a thread that is busy or blocked.
   `asyncHold(fn)` keeps it until what `fn` returns has settled. A waiter that has been losing for a millisecond gets the next turn.
   `hold()` throws while an `asyncHold()` of the same thread has the lock, and only that thread can give it up in a `Condition`.
+  A thread that keeps colliding with others stays away for longer each time, up to 16 microseconds (`backOff()`).
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
   the slots of compiled objects), the store is a compare-and-swap. A filled slot in the cell of a compiled object needs no lock at all.
-  Compiled code finds such a slot in a table of its thread (`VMState::atomicFields`), and loads it or stores an int32 in a stub.
+  Compiled code uses such a slot in line if the name is a constant (`SynchronizationEmitter`), and backs off when it loses a compare-and-swap
+  to a race. Otherwise a stub finds the slot in a table of the thread (`VMState::atomicFields`).
 - **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
   see, and not private fields or internal slots. A proxy gets a restricted handler instead. It refuses functions and typed arrays,
   which are used without their method table, and classes whose casts compare the `ClassInfo`, as those of most host objects do. A restricted
@@ -304,6 +306,28 @@ to the native function, which lock. The unit is compiled again closed, in generi
 
 Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an accessor, a `constructor`, another
 prototype or a restriction while the other threads are stopped. A restricted array keeps its cell type there, and any thread can read its `length`.
+
+## Striped tables
+
+In a compiled program, a `Map` or a `Set` whose writers keep meeting other threads at its lock moves its entries to a `StripedTable`. Only `get()`, `has()`, `set()`, `add()`,
+`delete()`, `getOrInsert()` and compiled reads of `size` know of that. **Whoever else takes the owner's lock *settles* it** (`didLockCell()`): the entries go back into an ordinary table, in
+order, and iterators see a table that has grown. It is not striped again for twenty times as long as that took.
+
+- A *segment* has the keys of one range of hashes, and a lock that is also its version. A full one is split by the thread that needs room, so no thread ever copies the whole table.
+  The segments are a list, and the directory is only a hint into it.
+- A lookup writes nothing but, rarely, that hint. An overwrite is a compare-and-swap of key and value together, and whoever moves or deletes an entry takes its key first.
+- An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, and everywhere but on Linux x64, stamps come from one counter.
+- Settling is done by one thread and cannot throw, so running out of memory there is fatal. Segments are not merged when they empty.
+- Machine code that takes the lock has to test that the table is `Live`. To any other a striped table looks empty.
+
+## `Lock` in compiled code
+
+`hold()` is a function of the prelude, which the walk copies into the caller together with its callback. For that the prototypes of `Lock`, `Condition` and `ThreadLocal` are read-only in an executable, as that of `Map` is.
+
+Each hold has a `CompiledHold` in its frame. They are chained from the VM, so that a termination can end them, and so that `asyncWait()` can say that one has lost its lock.
+
+Taking the lock is one compare-and-swap. Letting go is a plain store and then a test for waiters. On x86 that test can miss a waiter which has not yet seen the store, so the waiter that set the flag looks
+again after a millisecond. This counts on a store becoming visible within that time, which the architecture does not put a number on. A lock that has been used asynchronously fences instead.
 
 ## Code
 
