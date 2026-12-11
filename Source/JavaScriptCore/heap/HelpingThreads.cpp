@@ -25,15 +25,16 @@ ActAsCollectorScope::ActAsCollectorScope(Collector& collector, GCThreadType type
     : m_previousCollector(std::exchange(s_collectorActedAs, &collector))
     , m_previousVM(VMGroup::exchangeCurrentVM(nullptr))
     , m_previousType(Thread::currentSingleton().gcThreadType())
+    , m_isOnThreadOfVM(!m_previousCollector && m_previousVM && m_previousType == GCThreadType::None)
 {
     Thread::registerGCThread(type);
-    if (!m_previousCollector && m_previousVM)
+    if (m_isOnThreadOfVM)
         m_previousVM->group()->scheduler().client().willActAsCollector();
 }
 
 ActAsCollectorScope::~ActAsCollectorScope()
 {
-    if (!m_previousCollector && m_previousVM)
+    if (m_isOnThreadOfVM)
         m_previousVM->group()->scheduler().client().didActAsCollector();
     Thread::registerGCThread(m_previousType);
     VMGroup::exchangeCurrentVM(m_previousVM);
@@ -134,6 +135,45 @@ void HelpingThreads::forEachHeapInParallel(const ScopedLambda<void(Heap&)>& step
 
 bool HelpingThreads::executeConvergence(SlotVisitor& mainVisitor)
 {
+    // A chain of entries takes a round for each link, and the constraints can wait for its end.
+    if (m_largeWeakMapsAreAdvancing && visitLargeWeakMaps(mainVisitor))
+        return false;
+    bool converged = executeConstraints(mainVisitor);
+    m_largeWeakMapsAreAdvancing = visitLargeWeakMaps(mainVisitor);
+    return converged && !m_largeWeakMapsAreAdvancing;
+}
+
+// Returns whether that has marked anything.
+bool HelpingThreads::visitLargeWeakMaps(SlotVisitor& mainVisitor)
+{
+    if (!m_largeWeakMaps.prepareToVisit())
+        return false;
+
+    std::atomic<bool> didVisitSomething { false };
+    auto visit = [&](SlotVisitor& visitor) {
+        VisitCounter counter(visitor);
+        m_largeWeakMaps.visit(visitor);
+        if (counter.visitCount())
+            didVisitSomething.store(true, std::memory_order_relaxed);
+    };
+    if (size()) {
+        run([&](Heap&, SlotVisitor& visitor) {
+            visit(visitor);
+            ParallelModeEnabler enabler(visitor);
+            visitor.drainWithoutDonating(MonotonicTime::now() + Seconds::fromMilliseconds(Options::minimumGCPauseMS()));
+            visitor.donateAll();
+        }, [&] {
+            visit(mainVisitor);
+        });
+    } else if (Options::useParallelMarkingConstraintSolver())
+        m_collector.runFunctionInParallel(visit);
+    else
+        visit(mainVisitor);
+    return didVisitSomething.load();
+}
+
+bool HelpingThreads::executeConstraints(SlotVisitor& mainVisitor)
+{
     m_collector.assertIsMarkerWithWorldStopped();
     m_collector.heap().objectSpace().prepareForConservativeScan();
 
@@ -172,8 +212,11 @@ void HelpingThreads::drainInParallel(SlotVisitor& mainVisitor, MonotonicTime tim
     if (size()) {
         // A short stack is only shared once the helpers have been started, and can lead to any number of cells.
         mainVisitor.drainWithoutDonating(std::min(timeout, MonotonicTime::now() + 100_us));
-        if (!mainVisitor.isEmpty())
+        if (!mainVisitor.isEmpty()) {
             m_collector.startHelpers();
+            // If none may be started, the stopped threads stand for them.
+            m_collector.m_hasStartedHelpers.store(true);
+        }
     }
     if (!size() || mainVisitor.didReachTermination()) {
         mainVisitor.drainInParallel(timeout);

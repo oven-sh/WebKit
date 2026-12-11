@@ -1045,6 +1045,20 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
     return changePhase(conn, CollectorPhase::NotRunning);
 }
 
+#if ENABLE(AOT)
+// With the VM and without the atom table, as in Heap::pruneDeadReferences().
+static void finalizeCachesOfThread(Heap& heap)
+{
+    if (!AOT::HeapHooks::canFinalizeInParallel(heap.vm()))
+        return;
+    VM* ownVM = VMGroup::exchangeCurrentVM(&heap.vm());
+    AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(nullptr);
+    AOT::HeapHooks::finalize(heap.vm(), *heap.collectionScope());
+    Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
+    VMGroup::exchangeCurrentVM(ownVM);
+}
+#endif
+
 void Collector::endCollectionInEachHeap(GCConductor conn)
 {
     forEachHeap([&](Heap& heap) {
@@ -1095,6 +1109,11 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
         assertIsConductorWithWorldStopped(conn);
         heap.verifyHeapAfterMarking();
         heap.pruneDeadReferences();
+#if ENABLE(AOT)
+        // The root's heap is the first.
+        if (&heap == m_rootHeapOfGroup) [[unlikely]]
+            m_helpingThreads->forEachHeapInParallel([](Heap& each) { finalizeCachesOfThread(each); });
+#endif
     });
     if (m_group) {
         m_helpingThreads->forEachHeapInParallel([&](Heap& heap) {
@@ -1141,6 +1160,7 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
     if (suspendedBefore != suspendedAfter && m_group) {
         RELEASE_ASSERT(conn == GCConductor::Collector);
         if (suspendedBefore) {
+            m_helpingThreads->largeWeakMaps().clear();
             resumeThePeriphery(conn);
             m_currentPhase.store(m_nextPhase, std::memory_order_relaxed);
             // The epilogues are code of mutators.
@@ -1231,10 +1251,14 @@ NEVER_INLINE void Collector::resumeThePeriphery(GCConductor conn)
 #if ASSERT_ENABLED
     m_worldIsStopped = false;
 #endif
-    forEachHeap([&](Heap& heap) {
+    auto resume = [this, conn](Heap& heap) {
         assertIsConductor(conn);
         heap.resumeThePeriphery();
-    });
+    };
+    if (m_group)
+        m_helpingThreads->forEachHeapInParallel(resume);
+    else
+        forEachHeap(resume);
     // Before any mutator runs again.
     m_collectorSlotVisitor->setMutatorsAreStopped(false);
 

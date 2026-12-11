@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "LargeWeakMaps.h"
 #include <wtf/BitVector.h>
 #include <wtf/MonotonicTime.h>
 #include <wtf/Noncopyable.h>
@@ -22,7 +23,8 @@ class SlotVisitor;
 class VM;
 class VMGroupMember;
 
-// While a stopped thread of a VMGroup works for the collector, it is like one of the collector's own: it has no VM.
+// While a stopped thread of a VMGroup works for the collector, it is like one of the collector's own: it has no VM, except
+// that of the heap whose caches it finalizes.
 class ActAsCollectorScope {
     WTF_MAKE_NONCOPYABLE(ActAsCollectorScope);
     WTF_FORBID_HEAP_ALLOCATION;
@@ -37,6 +39,7 @@ private:
     const Collector* m_previousCollector;
     VM* m_previousVM;
     GCThreadType m_previousType;
+    bool m_isOnThreadOfVM;
 };
 
 struct HelpingThread {
@@ -61,8 +64,9 @@ public:
     void setHeapOfConductor(Heap* heap) { m_heapOfConductor = heap; }
     void didStopThreads(bool beginsCollection);
     size_t size() const { return m_threads.size(); }
+    LargeWeakMaps& largeWeakMaps() LIFETIME_BOUND { return m_largeWeakMaps; }
 
-    // The step may write to nothing but the heap that it is given.
+    // Without a lock, the step may write to nothing but the heap that it is given and its VM.
     void forEachHeapInParallel(const ScopedLambda<void(Heap&)>&);
     // MarkingConstraintSet::executeConvergence(). Each thread goes on to mark from its own roots for a while.
     bool executeConvergence(SlotVisitor&);
@@ -73,6 +77,8 @@ private:
     using Task = ScopedLambda<void(Heap&, SlotVisitor&)>;
 
     void run(const Task&, const ScopedLambda<void()>& meanwhile);
+    bool executeConstraints(SlotVisitor&);
+    bool visitLargeWeakMaps(SlotVisitor&);
 
     Collector& m_collector;
     Heap* m_heapOfConductor { nullptr };
@@ -80,6 +86,8 @@ private:
     // By VMGroupMember::index().
     BitVector m_indices;
     Vector<Heap*> m_otherHeaps;
+    LargeWeakMaps m_largeWeakMaps;
+    bool m_largeWeakMapsAreAdvancing { false };
     const Task* m_task { nullptr };
     [[maybe_unused]] std::array<uint8_t, 64> m_padding;
     std::atomic<size_t> m_numberOfUnfinishedTasks { 0 };
