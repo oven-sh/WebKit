@@ -146,6 +146,7 @@ struct ObjectData {
     bool isConstructed { false };
     bool isHoisted { false };
     bool isCoarse { false };
+    bool escapesDirectly { false }; // Not only by way of m_escapedIndirectly.
     BuiltinID builtin;
     BuiltinClassID builtinClass;
     FunctionID function;
@@ -272,7 +273,8 @@ public:
     bool spend(uint64_t work) { return (m_work += work) <= m_limits.work; }
     // What a thread made and the main thread lets escape has been joined by then, unless this is called for it.
     bool letThreadsSeeEscapeOf(Object);
-    // Threads run unknown code, or the main thread runs code of the thread side. Both return whether that is news.
+    bool letThreadsSeeEveryEscape();
+    // Threads run unknown code, or the main thread runs code of the thread side. All three return whether that is news.
     bool letThreadsRunAnywhere();
     // The executable has to refuse to start a thread with any other function. Empty if it need not.
     Vector<FunctionID> onlyEntriesOfThreads();
@@ -322,6 +324,7 @@ public:
     Step unknownStep;
     bool unknownCodeStartsThreads { false };
     bool importsModulesLater { false };
+    bool threadsSeeEveryEscape { false };
     bool mayListenForUncaught { false };
 
 private:
@@ -414,6 +417,7 @@ private:
     bool followUnseenStartsOfThreads();
     void willReadByName(Node receiver, Key);
     void didRunUnknownCode(Step);
+    Node sinkOf(Step step) { return sideOf(step) == Side::Main ? m_escapedIndirectly : m_escaped; }
     void escape(Step, Node);
     void callUnknown(const Call&);
     void reportUncaught(Step, Node);
@@ -537,6 +541,8 @@ private:
     Node m_primitives;
     Node m_unknown;
     Node m_escaped;
+    // Out of an object that has escaped, or at a step of the main side. What a thread made gets there only if it is published, or joined.
+    Node m_escapedIndirectly;
     Node m_exposed;
     Node m_mainThread;
     Node m_threads;
