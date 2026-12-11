@@ -353,8 +353,8 @@ void JSThreadCondition::wait(JSGlobalObject* globalObject, JSThreadLock* lock)
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto holder = lock->m_holder.load();
-    if (holder != JSThreadLock::holderFor(vm) && !JSThreadLock::isAsync(holder)) {
-        throwTypeError(globalObject, scope, "Condition.prototype.wait requires the lock to be held"_s);
+    if (!lock->isHeldByCurrentThread(vm)) {
+        throwTypeError(globalObject, scope, "Condition.prototype.wait requires the lock to be held by this thread"_s);
         return;
     }
     checkThreadMayBlock(globalObject, "Condition.prototype.wait"_s);
@@ -394,8 +394,8 @@ JSPromise* JSThreadCondition::asyncWait(JSGlobalObject* globalObject, JSThreadLo
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto holder = lock->m_holder.load();
-    if (holder != JSThreadLock::holderFor(vm) && !JSThreadLock::isAsync(holder)) {
-        throwTypeError(globalObject, scope, "Condition.prototype.asyncWait requires the lock to be held"_s);
+    if (!lock->isHeldByCurrentThread(vm)) {
+        throwTypeError(globalObject, scope, "Condition.prototype.asyncWait requires the lock to be held by this thread"_s);
         return nullptr;
     }
 

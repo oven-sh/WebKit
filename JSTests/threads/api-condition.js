@@ -114,6 +114,21 @@ asyncTest(async () => {
         await shouldBeHeldUntil(await promise);
     }
 
+    // Another thread cannot give up this one's hold.
+    {
+        const release = await lock.asyncHold();
+        for (const wait of ["asyncWait", "wait"]) {
+            new Thread(() => {
+                try {
+                    shouldThrow(() => condition[wait](lock), TypeError);
+                } finally {
+                    condition.notify();
+                }
+            }).join();
+        }
+        await shouldBeHeldUntil(release);
+    }
+
     // wait() under asyncHold(fn).
     await lock.asyncHold(() => {
         notifyFromThread();
