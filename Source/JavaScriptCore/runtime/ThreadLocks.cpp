@@ -981,8 +981,12 @@ static JSCell* revocableHoldOf(JSCell* cell)
 
 [[maybe_unused]] static bool isInLoopWithHolds()
 {
+#if ENABLE(AOT)
     LoopHolds* holds = AOT::Ownership::s_wordsOfThread->loopHolds;
     return holds && holds->holdsAny();
+#else
+    return false;
+#endif
 }
 
 LoopHolds& LoopHolds::take()

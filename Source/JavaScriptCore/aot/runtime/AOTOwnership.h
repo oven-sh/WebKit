@@ -126,6 +126,8 @@ inline void forgetWordsOfThread() { }
 inline uint32_t takeFromOtherOwner(JSCell* cell) { return headerOf(ThreadLocks::wordOf(cell)).load(); }
 inline void close(JSCell*) { }
 inline void tryCloseForLoop(JSCell*) { }
+inline bool canFenceAllCores() { return false; }
+inline void fenceAllCoresForLoops() { }
 
 #endif // ENABLE(AOT)
 

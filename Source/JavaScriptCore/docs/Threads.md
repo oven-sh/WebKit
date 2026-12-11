@@ -461,7 +461,8 @@ Why the protocols above hold on ARM64. These are arguments: an emulator on x86 c
   one of its stores sees a changed header or a finished write. A slot that is loaded once for a test and a use has the load fence on the edges of the test. An inherited value is reached through the
   cache entry, by an address dependency. An inherited getter is other code, so the stub has a load fence before it calls one.
   `lookUpInSharedObject()` loads the lock and the structure apart, so it can see a structure that a locker has just stored. There is a store fence between the storage and that structure, and a load fence behind it.
-- **Loops that hold a list by its tag, or with no fence, need owner tags** (`canFenceAllCores()`), so they are x86 only.
+- **Loops that hold a list by its tag, or with no fence, need owner tags** (`canFenceAllCores()`), so they are x86 only. So are the array stubs that lock, and vectorized bursts.
+  On ARM64 a loop fills its slot with `stlr` and looks at the lock with `ldar`, while a writer sets the held bit and reads the slots with sequential consistency. Emptying or reusing a slot is a release.
 - **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
 - **Copies in line, `Object.assign()` by a plan to a shared target, and added key orders without their lock are x86 only.**
