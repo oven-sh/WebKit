@@ -519,6 +519,8 @@ public:
     void completeAllJITPlans();
 
     void reportBytesMarked(size_t bytes) { m_bytesMarkedThisCycle.exchangeAdd<MemoryOrder::Relaxed>(bytes); }
+    // Not while marking. No eden collection marks such a cell again, so none would count what it has gained.
+    void didGrowOldCell(size_t bytes) { m_oldGenerationCellBytes += bytes; }
 
     // Note that:
     // 1. Use this API to report non-GC memory referenced by GC objects. Be sure to

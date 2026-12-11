@@ -125,7 +125,8 @@ static void emitCallTableOperation(StubAssembler& jit, const HashTableRegisters&
     emitCallTableOperation(jit, registers.owner, registers.key, entry, value);
 }
 
-static void emitBarrierAndReturnOwner(StubAssembler& jit, const HashTableRegisters& registers, GPRReg cell)
+// A remembered table is visited as a whole, so one that was given no cell is not remembered. Empty `storedValues` stands for a cell.
+static void emitBarrierAndReturnOwner(StubAssembler& jit, const HashTableRegisters& registers, GPRReg cell, std::initializer_list<GPRReg> storedValues = { })
 {
     unlockAfterInsertion(jit, registers);
     ASSERT(registers.owner != gprOf(StubRegister::T9));
@@ -133,6 +134,13 @@ static void emitBarrierAndReturnOwner(StubAssembler& jit, const HashTableRegiste
     returnOwner(jit, registers);
 
     needsBarrier.link(&jit);
+    if (storedValues.size()) {
+        JumpList storedCell;
+        for (GPRReg value : storedValues)
+            storedCell.append(jit.branchIfCell(value));
+        returnOwner(jit, registers);
+        storedCell.link(&jit);
+    }
     jit.emitFunctionPrologue();
     jit.move(cell, gprOf(firstStubOperandRegister));
     jit.callStub(writeBarrier());
@@ -416,7 +424,12 @@ static void emitAppendToCompactTable(StubAssembler& jit, const HashTableRegister
         jit.add32(TrustedImm32(1), entry);
         jit.store32(entry, Address(table, CompactTable::offsetOfUsed()));
         jit.add32(TrustedImm32(1), Address(table, CompactTable::offsetOfAliveCount()));
-        emitBarrierAndReturnOwner(jit, registers, table);
+        if (keyIsString)
+            emitBarrierAndReturnOwner(jit, registers, table);
+        else if (value)
+            emitBarrierAndReturnOwner(jit, registers, table, { registers.key, *value });
+        else
+            emitBarrierAndReturnOwner(jit, registers, table, { registers.key });
     };
     if (insertionPoints.amongTags.empty())
         return;
@@ -460,7 +473,7 @@ static void emitInsert(StubAssembler& jit, const HashTableRegisters& registers, 
         const bool everyoneKnowsTheWidth = exits.foundInCompactTable.empty();
         exits.foundInCompactTable.link(&jit);
         emitStoreValueOfCompactTable(jit, registers, *value, &exits.unknown, &exits.foundAmongNarrowKeys, everyoneKnowsTheWidth);
-        emitBarrierAndReturnOwner(jit, registers, registers.table);
+        emitBarrierAndReturnOwner(jit, registers, registers.table, { *value });
     }
 
     RELEASE_ASSERT(exits.absent.empty());
