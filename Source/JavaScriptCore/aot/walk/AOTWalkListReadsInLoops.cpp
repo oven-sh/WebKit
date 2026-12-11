@@ -5883,7 +5883,9 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
             if (pushedOnto && walker.canUseIterationGuards(inputHead)) {
                 bool isListed = foundArrayLookup.find(found.lists.span(), pushedOnto) != notFound;
                 if (pushed && !isNeverType(pushed) && types.at(pushed).isNumber() && !isListed && !isFreshAllocation(walker, pushedOnto)) {
-                    ArrayStorage kindPushedOnto = types.at(pushed).primitives & Primitive::FractionalNumber ? ArrayStorage::Double : ArrayStorage::Int32;
+                    const Operation& born = walker.code().at(underlyingCellOf(walker.code(), pushedOnto.id()));
+                    bool isAllocatedAsDouble = born.opcode == Opcode::NewArray && born.arrayStorage() == ArrayStorage::Double && !born.elementsOperands().empty();
+                    ArrayStorage kindPushedOnto = isAllocatedAsDouble || types.at(pushed).primitives & Primitive::FractionalNumber ? ArrayStorage::Double : ArrayStorage::Int32;
                     if (!types.isSubset(pushed, TypeTable::int32)) {
                         bool isWrittenToHoldNumbersAlone = isNumericStorage(predictedArrayStorage(walker, types.withoutNullish(walker.ownTypeOf(pushedOnto))));
                         (kindPushedOnto == ArrayStorage::Double && !isWrittenToHoldNumbersAlone ? listsThatTakeMoreThanInt32s : arraysNeedingExactStorage).append(pushedOnto);
