@@ -4576,6 +4576,8 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
                     return false;
                 continue;
             }
+            if (operation.opcode == Opcode::DecodeRecordField || (operation.opcode == Opcode::GetRecordWord && !operation.maySpill() && !operation.mayBeShared()))
+                continue;
             if (operation.opcode == Opcode::CallInline && reckonsInLine(operation.inlineBuiltin()) && traits.isPure())
                 continue;
             if (!operationsOfTurnsLaidOut.contains(operation.opcode) || traits.mayWriteObservableState())
