@@ -367,6 +367,8 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
         Runner* runner = m_idleRunners.takeLast();
         runner->job = thread;
         ++m_numberOfRunningThreads;
+        // The runner often takes this thread's core, and the first thing it needs is the lock.
+        locker.unlockEarly();
         runner->hasWork.notifyOne();
         return true;
     };
