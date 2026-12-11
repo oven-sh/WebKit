@@ -111,6 +111,13 @@ static void noteAsyncOrder(Record& claim, AbstractModuleRecord* module)
         claim.asyncOrders.appendIfNotContains(module->asyncEvaluationOrder().order());
 }
 
+// The first to wait for a module is the one that InnerModuleEvaluation came from.
+static void noteAsyncOrdersUpFrom(Record& claim, AbstractModuleRecord* module)
+{
+    for (; module; module = module->asyncParentModules().isEmpty() ? nullptr : module->asyncParentModules().first().get())
+        noteAsyncOrder(claim, module);
+}
+
 Record* Claims::innermostOwnedBy(VM& vm)
 {
     for (auto& record : records | std::views::reverse) {
@@ -205,11 +212,8 @@ Record* Claims::add(VM& vm, const void* key, UniquedStringImpl* name)
 
 static bool wasStartedInAsyncEvaluation(VM& vm, CyclicModuleRecord* module)
 {
-    JSThread* thread = vm.groupMember()->thread;
-    if (!thread || !module->asyncEvaluationOrder().hasOrder())
+    if (!claimThatStartedThread(vm) || !module->asyncEvaluationOrder().hasOrder())
         return false;
-    if (thread->promiseOfStarter() && AbstractModuleRecord::importPromiseGatesAsyncDependency(thread->promiseOfStarter(), module))
-        return true;
     Locker locker { Claims::singleton().lock };
     return wasStartedInAsyncEvaluation(vm, module->asyncEvaluationOrder().order());
 }
@@ -730,19 +734,31 @@ auto ModuleClaim::claimForNewThread(VM& vm) -> RefPtr<Record>
     for (Record* claim : asyncClaims) {
         ModuleLocker moduleLocker;
         Locker locker { claims.lock };
-        // The first to wait for a module is the one that InnerModuleEvaluation came from.
-        for (AbstractModuleRecord* module = claim->module; !module->asyncParentModules().isEmpty();) {
-            module = module->asyncParentModules().first().get();
-            noteAsyncOrder(*claim, module);
-        }
+        noteAsyncOrdersUpFrom(*claim, claim->module);
     }
-    return innermost ? innermost.get() : claimThatStartedThread(vm);
+    if (!innermost)
+        innermost = claimThatStartedThread(vm);
+
+    // An async function that a module awaits is a part of its evaluation, though it runs outside of its claims.
+    MarkedArgumentBuffer awaiting;
+    if (JSPromise* promise = promiseForNewThread(vm)) {
+        anyModuleAwaits(promise, [&](AbstractModuleRecord* module) {
+            awaiting.appendWithCrashOnOverflow(module);
+            return false;
+        });
+    }
+    if (awaiting.isEmpty())
+        return innermost;
+    Ref ended = adoptRef(*new Record());
+    ended->outer = WTF::move(innermost);
+    ModuleLocker moduleLocker;
+    for (size_t i = 0; i < awaiting.size(); ++i)
+        noteAsyncOrdersUpFrom(ended, uncheckedDowncast<AbstractModuleRecord>(awaiting.at(i)));
+    return ended;
 }
 
 JSPromise* ModuleClaim::promiseForNewThread(VM& vm)
 {
-    if (vm.isThreadVM())
-        return vm.groupMember()->thread ? vm.groupMember()->thread->promiseOfStarter() : nullptr;
     for (EntryFrame* frame = vm.topEntryFrame; frame; frame = vmEntryRecord(frame)->prevTopEntryFrame()) {
         JSCell* context = vmEntryRecord(frame)->m_context;
         if (auto* generator = context ? dynamicDowncast<JSAsyncFunctionGenerator>(context) : nullptr)
