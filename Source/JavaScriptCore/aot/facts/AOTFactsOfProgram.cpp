@@ -5775,6 +5775,10 @@ void BuilderOfProgramFacts::evaluate(ModuleID id, const Witness& witness)
             }
         } else
             letGo(m_builtins.canonicalID(object), witness);
+    } else if (object && !(module.body && m_source.at(module.body).hasBody())) {
+        BuiltinID canonical = m_builtins.canonicalID(object);
+        m_uses[canonical.index()].add(BuiltinUse::Read);
+        keepPlaceOf(canonical, m_witnesses[canonical.index()], witness);
     }
     if (!m_modulesEvaluated.quickSet(id.index()))
         m_modulesToFollow.append(id);
