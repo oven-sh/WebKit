@@ -443,6 +443,8 @@ void Access::store(PutMode mode)
         if (slot.kind() == Slot::Kind::FieldCreation) {
             Jump hasStorage = jit.jump();
             hasNoStorage.link(&jit);
+            // The field may not need storage for that.
+            failedWithLock.append(jit.branchIfUndefined(value));
             addGranuleToLockedObject(jit, receiver, payload, T11, failedWithLock);
             jit.jump().linkTo(locates, &jit);
             hasStorage.link(&jit);
