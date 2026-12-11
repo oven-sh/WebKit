@@ -2804,32 +2804,41 @@ bool Modules::isHeldByDetachedLoad(ModuleID mocked) const
     });
 }
 
-bool Modules::hasUnresolvableRequestInGraph(ModuleID root)
+Modules::UnresolvableRequest Modules::findUnresolvableRequestInGraph(ModuleID root)
 {
     if (m_table.modulesOfUncompiledCode().empty()) [[likely]]
-        return false;
+        return { };
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_instance.vm);
     BitVector seen(m_table.size());
     Vector<ModuleID, 16> work { root };
-    while (!work.isEmpty()) {
-        ModuleID module = work.takeLast();
-        if (seen.quickSet(module.index()))
+    Vector<ModuleID, 4> originals;
+    bool isBelowOriginal = false;
+    while (!work.isEmpty() || !originals.isEmpty()) {
+        bool isOriginal = work.isEmpty();
+        isBelowOriginal |= isOriginal;
+        ModuleID module = isOriginal ? originals.takeLast() : work.takeLast();
+        if (!isOriginal && seen.quickSet(module.index()))
             continue;
         if (data(module).isUncompiledCode()) {
             resolvedKey(module);
             if (!scope.exception()) [[likely]]
                 continue;
             static_cast<void>(scope.tryClearException());
-            return true;
+            return { module, isBelowOriginal };
         }
-        if (!data(module).isESModuleOfProgram() || status(module) > ModuleStatus::Linked || (module != root && isMocked(module) && !needsOriginalBeforeFactory(module)))
+        if (!data(module).isESModuleOfProgram() || status(module) > ModuleStatus::Linked)
             continue;
+        if (!isOriginal && module != root && isMocked(module)) {
+            if (needsOriginalBeforeFactory(module))
+                originals.append(module);
+            continue;
+        }
         for (const ModuleRequestData& request : m_table.imports(module)) {
             if (!request.isHoisted && !request.isDeferred)
                 work.append(moduleLoadedBy(request));
         }
     }
-    return false;
+    return { };
 }
 
 bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
@@ -2906,7 +2915,7 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
     std::optional<ModuleID> fileOfRoot = m_table.moduleBehindFacade(root);
     bool walksInFrontOfMocks = rootOfLoad != LoadRootKind::ImportStatement && m_modulesWithRunningFactory.isEmpty() && !m_evaluatesSynchronously && !m_rootWhoseLoadIsSwept && !vm.aotState().requireRunsMocks && !vm.synchronousModuleQueue();
     bool isRequired = vm.aotState().requireRunsMocks && m_currentRequireTarget == root;
-    std::optional<bool> endsBeforeLink;
+    std::optional<UnresolvableRequest> unresolvable;
     bool hasCalledOrdinaryFactories = !walksInFrontOfMocks;
     bool hasPutMockAside = false;
     bool hasEvaluatedCommonJSModules = false;
@@ -2963,10 +2972,11 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
         bool runsMock = m_modulesWithPendingMock.get(module.index()) && !keepsActiveMock && !isLeftToHost && !isMockLingering(module) && (isImportedByStatement || !m_originalsDueUnderMock.get(module.index())) && (m_isResumingFactoryChainImport || !isUnmockedInDetachedLoad(root, module)) && !isFetchedByPendingFactoryCall(root, module);
         bool isPutAside = runsMock && isImportedByStatement && m_mocksRetriedAfterFailure.get(module.index());
         if (isPutAside) {
-            if (!endsBeforeLink)
-                endsBeforeLink = hasUnresolvableRequestInGraph(root);
-            isPutAside = !hasCalledOrdinaryFactories || *endsBeforeLink;
-            hasPutMockAside |= isPutAside && !*endsBeforeLink;
+            if (!unresolvable)
+                unresolvable = findUnresolvableRequestInGraph(root);
+            bool endsBeforeLink = unresolvable->module && !(isBreadthFirst && unresolvable->isBelowOriginal);
+            isPutAside = !hasCalledOrdinaryFactories || endsBeforeLink;
+            hasPutMockAside |= isPutAside && !endsBeforeLink;
         }
         if (runsMock && !isPutAside && !isBreadthFirst && isImportedByStatement && m_mocksRetriedAfterFailure.get(module.index()) && !calledAfterMocksBelow.quickSet(module.index())) {
             // `bun test` loads the original before it calls a factory that asks for it, so the factories of what is mocked below the original have been called.
@@ -3104,6 +3114,10 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
             if (!request.isHoisted && (!request.isRequire || data(module).isFacade()) && leadsToWhatIsImported(moduleLoadedBy(request), module) && !(m_modulesWithPendingMock.get(request.target()) && isEvaluatedWithOriginal(module, request.targetModule())) && !keepsMockThatStandsWhileAnotherWaits(moduleLoadedBy(request), module) && (data(module).isFacade() || !isLinkedToRetainedMock(fileOf(moduleLoadedBy(request)), module)))
                 addRequest(moduleLoadedBy(request), module, importer, depth);
         }
+    }
+    if (unresolvable && unresolvable->module && unresolvable->isBelowOriginal && !isBreadthFirst) [[unlikely]] {
+        resolvedKey(*unresolvable->module);
+        return false;
     }
     if (failedRequest) [[unlikely]] {
         if (!failedRequest->isRetried)
