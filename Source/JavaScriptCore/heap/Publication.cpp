@@ -249,7 +249,7 @@ bool isTracked()
 // A pin waits for the first thread, and leaves a Structure local for as long as its prototype is.
 void willHoldInHandle(VM& vm, JSValue value)
 {
-    if (vm.heap.localCollector() && value && value.isCell() && !isShared(value.asCell()))
+    if (vm.heap.localCollector() && Options::publishFromHandles() && value && value.isCell() && !isShared(value.asCell()))
         pinForLocalCollectorSlow(vm, value.asCell());
 }
 

@@ -578,8 +578,10 @@ void LocalCollector::markUntilFixpoint()
                     visitor.appendUnbarriered(value);
             }
         }
-        for (auto& buffer : m_heap.m_arrayBuffersWithDataInHeap)
-            visitor.markAuxiliary(buffer->data());
+        for (auto& buffer : m_heap.m_arrayBuffersWithDataInHeap) {
+            if (!buffer->isDetached())
+                visitor.markAuxiliary(buffer->data());
+        }
     } while (!visitor.isEmpty() || visitor.visitCount() != visitCount);
 }
 
