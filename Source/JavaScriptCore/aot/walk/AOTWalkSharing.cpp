@@ -496,6 +496,9 @@ static bool accessesSlotThatGoesByName(Walker& walker, const Draft& draft)
 {
     static constexpr OpcodeSet accessesOfSlots { Opcode::GetSlot, Opcode::GetSlotOrUndefined, Opcode::GetSlotGetter, Opcode::GetSlotSetter, Opcode::PutSlot, Opcode::PutSlotOrAdd };
     bool isStore = draft.opcode == Opcode::PutSlot || draft.opcode == Opcode::PutSlotOrAdd;
+    // buildAccessToSlotThatGoesByName().
+    if (draft.isShared && (draft.opcode == Opcode::GetSlot || draft.opcode == Opcode::PutSlot) && testsItsOwnGuess(draft))
+        return false;
     return accessesOfSlots.contains(draft.opcode) && sharedAccessGoesByName(walker, membersOf(walker.types(), draft.receivers()), draft.key(), isStore);
 }
 

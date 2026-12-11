@@ -24,11 +24,14 @@
 #include "AOTRepresentation.h"
 #include "AOTResultRules.h"
 #include "AOTShapeTestEmitter.h"
+#include "AOTSharedElementEmitter.h"
+#include "AOTSharedFields.h"
 #include "AOTSlotAccessEmitter.h"
 #include "AOTSlotEmitter.h"
 #include "AOTStaleAnswers.h"
 #include "AOTStubsArrays.h"
 #include "AOTStubsElements.h"
+#include "AOTStubsOwnership.h"
 #include "AOTThrowEmitter.h"
 #include "AOTTruthinessEmitter.h"
 #include "AOTTypeArena.h"
@@ -170,6 +173,15 @@ Word32 GuessedAccessEmitter::indexOrElse(Boxed position, LBasicBlock failure)
     return unboxInt32(position);
 }
 
+// Other threads empty such a slot, or freeze its object, with nothing but the lock.
+static bool guessedAccessGoesByName(const Program& program, const Facts& facts, const Plan& plan, const Operation& operation, const FieldAccess& access, bool isStore)
+{
+    return operation.isShared() && std::ranges::any_of(access.membersWithField, [&](LayoutID member) {
+        std::optional<FieldIndex> field = plan.slots().findField(program, member, access.key);
+        return field && sharedAccessGoesByName(program, facts, { member, *field }, access.key, isStore);
+    });
+}
+
 bool GuessedAccessEmitter::isUsedOnlyByNextRead(const ValueContext& read)
 {
     if (generator().isLayingOutTurns() || generator().keepsValuesInHeapFrame() || generator().checksEffects() || emittersCheckProofs())
@@ -184,7 +196,7 @@ bool GuessedAccessEmitter::isUsedOnlyByNextRead(const ValueContext& read)
     if (operation.opcode == Opcode::GetSlotOrUndefined && operation.looksAboveEmptySlot())
         return false;
     FieldAccess access = fieldAccessFor(operation.key(), operation.receivers(), false);
-    return guessedAccessFindsSlot(access) && access.slot.representation != SlotRepresentation::DeferredClosure;
+    return guessedAccessFindsSlot(access) && access.slot.representation != SlotRepresentation::DeferredClosure && !guessedAccessGoesByName(m_program, m_facts, m_plan, operation, access, false);
 }
 
 void GuessedAccessEmitter::generateSlotRead(const ValueContext& value)
@@ -209,6 +221,21 @@ void GuessedAccessEmitter::generateSlotRead(const ValueContext& value)
     const PlacedSlot* extensionWord = extensionWordOfGuessedAccess(access);
     MemoryLocation location = MemoryLocation::objectField(key);
     bool readsEmptySlotAsUndefined = value.opcode() == Opcode::GetSlotOrUndefined || value.opcode() == Opcode::GetDeferredClosureSlotOrUndefined;
+    if (guessedAccessGoesByName(m_program, m_facts, m_plan, value.value(), access, false)) {
+        Join<Boxed> join(m_out);
+        if (!slot.isOutOfLine() && slot.representation != SlotRepresentation::DeferredClosure && traitsOf(slot.representation).hasAbsent) {
+            LBasicBlock isNotInSlot = newBlock();
+            LayoutSetID holders = membersWithFieldAmong(access, value->receivers());
+            CellPointer base = emitter<SlotAccessEmitter>().baseOfSlot(receiverOrElse(value, object, holders, isNotInSlot), access, holders);
+            Operand loaded = slots.load(slots.addressOf(base, slot, location), slot.representation);
+            branchUnless(logicalNot(slots.isAbsent(loaded, slot.representation)), isNotInSlot);
+            join.add(conversions.box(value, loaded, types().at(widestTypeOf(loaded.representation))));
+            m_out.appendTo(isNotInSlot);
+        }
+        join.add(accesses.getById(value, object, key));
+        define(value, join.finish());
+        return;
+    }
     LBasicBlock failure = newBlock();
 
     bool asksWhatSlotsHold = sourcesOfProofsCheckedUnder(generator().build().options().testing) & bitOfSourceOfProofs(ProofSource::Field);
@@ -383,8 +410,8 @@ void GuessedAccessEmitter::generateSlotStore(const ValueContext& value)
     Boxed object = in<Boxed>(value->objectOperand());
     Operand held = get(storedValue);
     bool comesInFormOfSlot = !held.is<Boxed>();
-    auto storeByName = [&] {
-        accesses.putById(value, object, key, comesInFormOfSlot ? conversions.box(value, held, typeOf(storedValue)) : held.as<Boxed>(), mode);
+    auto storeByName = [&](std::optional<Pointer> site = std::nullopt) {
+        accesses.putById(value, object, key, comesInFormOfSlot ? conversions.box(value, held, typeOf(storedValue)) : held.as<Boxed>(), mode, site);
     };
     FieldAccess access = fieldAccessFor(key, value->receivers(), true);
 
@@ -403,6 +430,9 @@ void GuessedAccessEmitter::generateSlotStore(const ValueContext& value)
     bool defersClosure = mayPass && access.slot.representation == SlotRepresentation::DeferredClosure;
     if (mayPass && comesInFormOfSlot)
         mayPass = held.representation == (defersClosure ? Representation::Cell32 : Typed::representationOf(access.slot.representation));
+    const bool goesByName = mayPass && guessedAccessGoesByName(m_program, m_facts, m_plan, value.value(), access, true);
+    if (goesByName)
+        mayPass = !tested && !defersClosure && !access.slot.isOutOfLine() && SharedElementEmitter(generator()).hasFormOfOwner(value);
     if (!mayPass) {
         storeByName();
         return;
@@ -419,6 +449,23 @@ void GuessedAccessEmitter::generateSlotStore(const ValueContext& value)
     CellPointer cell = receiverOrElse(value, object, holders, failure);
     if (emitter<ShapeTestEmitter>().lastTestIsHeldAgainstEveryShape())
         access.layoutsThatTestInCodeLetThrough = holders;
+    if (goesByName) {
+        Type storedType = types().at(storedTypeID);
+        Operand stored = comesInFormOfSlot ? held : conversions.unbox(held.as<Boxed>(), storedType, Typed::representationOf(slot.representation));
+        CellPointer base = slotAccesses.baseOfSlot(cell, access, holders);
+        slotAccesses.markCellIfMarkerReplacesRawValue(cell, access, storedValue);
+        SharedElementEmitter(generator()).asOwner(cell, Ownership::Owned::Cell, done, [&](LBasicBlock givesUp) {
+            branchUnless(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), orderWordIsFrozen), givesUp);
+            branchUnless(slots.holdsValue(base, slot, location), givesUp);
+            slots.storeSlot(base, slot, location, stored, nullptr, storedType);
+        });
+        m_out.jump(failure);
+        m_out.appendTo(failure);
+        storeByName(siteCacheAddress(value, key, SlotAccess::Store));
+        m_out.jump(done);
+        m_out.appendTo(done);
+        return;
+    }
     bool mayCreate = value.opcode() == Opcode::PutSlotOrAdd;
     const bool mayNeedLock = slotAccesses.storeMayNeedLock(value, access);
     bool isWrittenInLine = !mayNeedLock;

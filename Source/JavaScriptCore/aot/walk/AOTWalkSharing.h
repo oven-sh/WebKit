@@ -89,6 +89,8 @@ bool callAccessesSharedState(const Walker&, FunctionID callee);
 // Whether the function being walked, or one that it calls, may meet other threads at the field.
 bool mayMeetThreadsAtSlot(Walker&, std::span<const LayoutID> receivers, PropertyKeyID);
 bool sharedAccessGoesByName(Walker&, std::span<const LayoutID> receivers, PropertyKeyID, bool isStore);
+// A read that loads the slot once, or a store by the owner. Either tests for itself, and goes by name if that fails.
+bool buildAccessToSlotThatGoesByName(Walker&, const BodyValue&, Reference object, TypeID guessed);
 bool mayGuessSharedField(Walker&, const BodyValue& read, Reference object);
 // By what the visits of the loops around have shown so far.
 bool wasAccessedAsSharedList(Walker&, Reference list);
