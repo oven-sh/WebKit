@@ -5599,6 +5599,12 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
     }
     bool isHeldInVariable = expectation.isHeld && readsOfDeclaredPlacesForGuesses.contains(opcode) && !placeOfReceiverForGuesses(opcode);
     bool hasEveryPrimitive = expectation.type && (types.at(expectation.type).primitives & Primitive::All) == Primitive::All;
+    // What is left of an unknown value behind `!== undefined`, or a test of its truth, is no better known.
+    constexpr auto kindsThatPassSuchTests = Primitive::String | Primitive::Symbol | Primitive::BigInt;
+    if (expectation.type && !hasEveryPrimitive && (types.at(expectation.type).primitives & kindsThatPassSuchTests) == kindsThatPassSuchTests) {
+        if (DetailedExpectation ofText = expectationByNamesOfTextsForGuesses(walker, input, findNameUsedOffValueForGuesses(walker.program(), index, input)); ofText.type)
+            return ofText;
+    }
     bool isViewThatTestOfProgramNarrowed = !definition.isParameter() && opcode == Opcode::NarrowByTest;
     if (isSeen && expectation.type && (hasEveryPrimitive || (!isViewThatTestOfProgramNarrowed && types.at(expectation.type).hasObjects() && !admitsNoNumberOrBooleanForGuesses(types, expectation.type)))) {
         Type objects = types.at(types.withOnlyObjects(expectation.type));
