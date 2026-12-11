@@ -187,12 +187,14 @@ public:
 
     JSWebAssemblyModule* jsModule() const LIFETIME_BOUND { return m_jsModule.get(); }
     const Wasm::ModuleInformation& moduleInformation() const { return m_moduleInformation.get(); }
+    uint64_t owningThread() const { return m_owningThread; }
 
     void clearJSCallICs(VM&);
     void reconcileWeakReferencesAtGCEnd(VM&, CollectionScope);
 
     static constexpr ptrdiff_t offsetOfJSModule() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_jsModule); }
     static constexpr ptrdiff_t offsetOfVM() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_vm); }
+    static constexpr ptrdiff_t offsetOfOwningThread() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_owningThread); }
     static constexpr ptrdiff_t offsetOfImageCodePointers() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_imageCodePointers); }
     static constexpr ptrdiff_t offsetOfModuleRecord() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_moduleRecord); }
 
@@ -532,6 +534,7 @@ private:
     FixedVector<RefPtr<const Wasm::Tag>> m_tags;
     void* m_faultPC { nullptr };
     void* const* m_imageCodePointers { nullptr };
+    uint64_t m_owningThread { 0 };
     // Used by builtin trampolines to quickly fetch callee bits to store in the call frame.
     // The actual callees are owned by builtins. Populated by WebAssemblyModuleRecord::initializeImports().
     CalleeBits m_builtinCalleeBits[WASM_BUILTIN_COUNT];

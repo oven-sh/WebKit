@@ -240,7 +240,7 @@ static NEVER_INLINE JSValue callMicrotaskGeneric(JSGlobalObject* globalObject, J
     }
 
 #if ENABLE(WEBASSEMBLY)
-    if (callData.native.isWasm && !Wasm::belongsToAnotherThread(vm, functionObject.asCell()))
+    if (callData.native.isWasm && !Wasm::belongsToAnotherThread(vm, uncheckedDowncast<WebAssemblyFunction>(functionObject)->instance()))
         return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(functionObject)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
 #endif
 

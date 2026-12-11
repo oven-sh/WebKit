@@ -69,12 +69,14 @@ public:
     JSObject* type(JSGlobalObject*);
 
     Wasm::Table* table() { return m_table.ptr(); }
+    uint64_t owningThread() const { return m_owningThread; }
 
 private:
     JSWebAssemblyTable(VM&, Structure*, Ref<Wasm::Table>&&);
     DECLARE_DEFAULT_FINISH_CREATION;
 
     const Ref<Wasm::Table> m_table;
+    uint64_t m_owningThread { 0 };
 };
 
 } // namespace JSC

@@ -2087,12 +2087,12 @@ void OMGIRGenerator::emitCheckThreadOfCallee(Value* calleeInstance)
 {
     if (!usesThreads())
         return;
-    auto vmOf = [&](Value* instance) {
-        return m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), instance, safeCast<int32_t>(JSWebAssemblyInstance::offsetOfVM()));
+    auto ownerOf = [&](Value* instance) {
+        return m_currentBlock->appendNew<MemoryValue>(m_proc, Load, Int64, origin(), instance, safeCast<int32_t>(JSWebAssemblyInstance::offsetOfOwningThread()));
     };
-    Value* vmOfCaller = vmOf(instanceValue());
-    Value* vmOfCallee = vmOf(calleeInstance);
-    CheckValue* check = m_currentBlock->appendNew<CheckValue>(m_proc, Check, origin(), m_currentBlock->appendNew<Value>(m_proc, NotEqual, origin(), vmOfCaller, vmOfCallee));
+    Value* ownerOfCaller = ownerOf(instanceValue());
+    Value* ownerOfCallee = ownerOf(calleeInstance);
+    CheckValue* check = m_currentBlock->appendNew<CheckValue>(m_proc, Check, origin(), m_currentBlock->appendNew<Value>(m_proc, NotEqual, origin(), ownerOfCaller, ownerOfCallee));
     check->setGenerator([this, origin = this->origin()](CCallHelpers& jit, const B3::StackmapGenerationParams&) {
         emitExceptionCheck(jit, origin, ExceptionType::FunctionOfAnotherThread);
     });

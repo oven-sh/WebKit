@@ -17,15 +17,18 @@ namespace JSC::Wasm {
 // With useJSThreads, an instance runs only on the thread that made it, because its code finds the VM, the stack limit and the
 // allocators through it. Tables and unshared memories, whose addresses instances cache, belong to a thread too. Modules, shared
 // memories, globals, tags and references are for any thread. A function reference is checked where it is called.
-ALWAYS_INLINE bool belongsToAnotherThread(VM& vm, const JSCell* cell)
+// It is not enough to have the same VM: code that is preempted, or waits, keeps those addresses while the VM's other Threads run.
+template<typename CellType>
+ALWAYS_INLINE bool belongsToAnotherThread(VM& vm, const CellType* cell)
 {
-    return threadsEnabled() && &cell->owningVM() != &vm;
+    return threadsEnabled() && !ThreadScheduler::isCurrentOwner(vm, cell->owningThread());
 }
 
-ALWAYS_INLINE void willBelongToCurrentThread(VM& vm)
+ALWAYS_INLINE uint64_t willBelongToCurrentThread(VM& vm)
 {
     if (threadsEnabled()) [[unlikely]]
-        ThreadScheduler::keepCurrentThreadOnVM(vm);
+        return ThreadScheduler::becomeOwner(vm);
+    return 0;
 }
 
 inline Exception* throwBelongsToAnotherThread(JSGlobalObject* globalObject, ThrowScope& scope)

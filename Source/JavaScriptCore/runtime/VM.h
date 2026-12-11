@@ -950,7 +950,8 @@ public:
         return offsetOfTraps() + VMTraps::offsetOfTrapsBits();
     }
 
-    static constexpr ptrdiff_t offsetOfStackPointerAtVMEntry() { return OBJECT_OFFSETOF(VM, m_stackPointerAtVMEntry); }
+    static constexpr ptrdiff_t offsetOfTopOfWasmEntryWindow() { return OBJECT_OFFSETOF(VM, m_topOfWasmEntryWindow); }
+    static constexpr ptrdiff_t offsetOfOwnerOfWasmEntryWindow() { return OBJECT_OFFSETOF(VM, m_ownerOfWasmEntryWindow); }
 
     static constexpr ptrdiff_t offsetOfSoftStackLimit()
     {
@@ -985,6 +986,12 @@ public:
         return result;
     }
     
+    // A part of the current Thread's stack, from which the instances of that owner are entered with no other check. Any thread tests
+    // it, with one load: two bounds could be those of different stacks, with the caller's in between.
+    static constexpr int32_t sizeOfWasmEntryWindow = 128 * KB;
+    void openWasmEntryWindow(uint64_t owner);
+    void closeWasmEntryWindow() { m_topOfWasmEntryWindow = nullptr; }
+
     void* stackPointerAtVMEntry() const { return m_stackPointerAtVMEntry; }
     void setStackPointerAtVMEntry(void*);
 
@@ -1533,6 +1540,8 @@ private:
 #endif
 
     void* m_stackPointerAtVMEntry { nullptr };
+    void* m_topOfWasmEntryWindow { nullptr };
+    uint64_t m_ownerOfWasmEntryWindow { 0 };
     size_t m_currentSoftReservedZoneSize;
     void* m_stackLimit { nullptr };
     void* m_lastStackTop { nullptr };

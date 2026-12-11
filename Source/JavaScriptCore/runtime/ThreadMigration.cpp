@@ -234,6 +234,29 @@ void ThreadScheduler::keepCurrentThreadOnVM(VM& vm)
         thread->keepOnVM();
 }
 
+static uint64_t ownerWithThreadID(VM& vm, uint64_t threadID)
+{
+    return threadID ? threadID << 1 | 1 : std::bit_cast<uintptr_t>(&vm);
+}
+
+static uint64_t ownerOfCurrentThread(VM& vm)
+{
+    uint64_t current = JSThread::currentID(vm);
+    uint64_t inherited = current ? vm.group()->scheduler().client().inheritedThreadID(vm) : 0;
+    return ownerWithThreadID(vm, inherited ? inherited : current);
+}
+
+uint64_t ThreadScheduler::becomeOwner(VM& vm)
+{
+    keepCurrentThreadOnVM(vm);
+    return ownerOfCurrentThread(vm);
+}
+
+bool ThreadScheduler::isCurrentOwner(VM& vm, uint64_t owner)
+{
+    return owner == ownerWithThreadID(vm, JSThread::currentID(vm)) || owner == ownerOfCurrentThread(vm);
+}
+
 ALWAYS_INLINE void ReleasedFibers::add(ThreadFiber& fiber)
 {
     fiber.index = fibers.size();
