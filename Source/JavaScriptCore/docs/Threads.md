@@ -380,6 +380,26 @@ One bit decides, `AdmittedCode::Threads`. The front end sets it if the code that
 
 To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot-testing=Threads` to Bun.
 
+## What compiled code takes to be shared
+
+`aot/facts/AOTSharing*` runs behind Link in a program with threads, and says of each operation, variable and layout whether it is `Confined`, `ReadOnly` or `Shared`. Only what is `Shared` gets other code than in a program without threads. `bun compile --explain=sharing` lists those places, and `--aot-testing=ShareEverything` turns the analysis off: try it first when a compiled program with threads goes wrong.
+
+`Flow` finds the objects that each operation may touch, by inclusion constraints over the bodies as they were read. An object stands for one allocation in one activation. A function has separate activations for the main thread and for other threads, and one for each path of calls while a budget lasts. The built-ins that move objects have models, and the others go by their rows in the table. The library, evaluated text and native code that keeps what it is given are *unknown code*: what they get has escaped, and what they hand back is the one Unknown object.
+
+`Classifier` then asks three things of each access. It can race only if all three allow it.
+
+- **Where does it run?** Off the main thread if `new Thread` leads to it, or if it follows a reaction to a promise that another thread may settle. Unknown code is one function for this purpose: once a thread runs any of it, all that has escaped is `Shared`.
+- **When?** What runs before the first thread can start races with nothing. Nothing is known about when a thread ends, but for its result.
+- **Is the object published yet?** Each step that hands objects to another thread is an event, an object has the events that can publish it, and a reference has the events that may have happened since its object was made. So the code that fills an object and then publishes it stays as it is.
+
+Locks play no part: an access under a `Lock` is `Shared`. A write that may add or move a property makes every access to that object `Shared`, and a store to a field that it was made with only those to that name.
+
+A program that takes too much work is followed again more coarsely, and in the end not at all, which makes everything `Shared`. The same goes for test runs, modules that can be evaluated twice, and builds that admit a debugger.
+
+Nearly every large program has a way to `Function` or to a computed global, and so to `Thread`. The analysis does not take that for a start of a thread, unless the program spells the name in a string or lets the constructor escape. Instead the image lists the functions that the program was seen to start, and `new Thread` refuses any other.
+
+A new built-in needs nothing here if its row is right. One that runs a callback on another thread than its caller's has to say that it keeps the callback.
+
 ## Without threads
 
 Ahead-of-time compiled code has no test of the option. The compiler and the stub generators ask `usesThreads`, and for a
