@@ -25,6 +25,7 @@ class ThreadWaiter;
 class VM;
 class VMGroup;
 struct CurrentThreadState;
+struct HelpingThread;
 struct ThreadRealmState;
 
 namespace LLInt {
@@ -94,6 +95,10 @@ public:
     // The LazyProperty that this thread waits for another to initialize. Under EngineLock::Code.
     uintptr_t* awaitedLazyProperty { nullptr };
 
+    // For HelpingThreads. The offer is only a hint. Whoever takes the task out runs it.
+    std::atomic<const HelpingThread*> taskInPause { nullptr };
+    std::atomic<bool> offersHelpInPause { false };
+
 private:
     friend class BlockingScope;
     friend class VMGroup;
@@ -106,15 +111,19 @@ private:
     std::atomic<bool> m_isConstructed { false };
     std::atomic<bool> m_hasGarbage { false };
     std::atomic<bool> m_copyOfStackIsLive { false };
+    std::atomic<MonotonicTime> m_timeOfLastReport { };
     bool m_isRunning { true };
 
     // The rest belongs to the thread while it runs, and to the collector in a pause.
     bool m_hasRunSinceLastCollection { true };
     bool m_needsEpilogue { false };
     bool m_shouldShrink { false };
+    bool m_shouldCollect { false };
     MonotonicTime m_lastSeenAllocating;
     MonotonicTime m_timeToFreeSpareBlocks { MonotonicTime::infinity() };
     size_t m_bytesReported { 0 };
+    size_t m_averageBytesPerCycle { 0 };
+    size_t m_shareOfEden { 0 };
     size_t m_bytesNotPaced { 0 };
     size_t m_sizeAfterLastCollection { 0 };
 
@@ -155,7 +164,7 @@ public:
     // Calls the function while every other thread is at a poll or blocked, where it holds no lock and expects nothing of any
     // object. To the caller this is like a call to JavaScript: other threads can do anything before and after the function.
     JS_EXPORT_PRIVATE void runWithOtherThreadsStopped(VM&, const ScopedLambda<void()>&);
-    // Also true on the collector thread during a pause.
+    // Also true on the thread that conducts a pause.
     JS_EXPORT_PRIVATE bool currentThreadHasStoppedOthers() const;
     // Calls the function as the thread of each VM. The other threads must be stopped.
     JS_EXPORT_PRIVATE void actAsEachVM(const ScopedLambda<void(VM&)>&);
@@ -183,10 +192,12 @@ public:
     void stopOtherThreadsWhereCollectionIsPossible(VM& vm) { stopOtherThreads(vm, wantedForBoth); }
     JS_EXPORT_PRIVATE void resumeOtherThreads();
 
-    // For Collector, on its thread.
-    void stopForPause();
+    // For Collector, on the thread that conducts. Whether the first succeeds or not, somebody has to go on to the second, which
+    // returns when the threads were asked to stop.
+    bool tryStopForPauseQuickly();
+    MonotonicTime stopForPause();
     void resumeAfterPause(bool endsCollection);
-    size_t numberOfAllocatingThreads() const;
+    size_t numberOfThreadsThatWereRunning() const;
     size_t bytesAllowedPerCycle() const { return m_bytesAllowed.load(std::memory_order_relaxed); }
     size_t bytesAllocatedThisCycle() const { return m_bytesAllocated.load(std::memory_order_relaxed); }
     bool collectorWaitsForStragglers() const { return m_collectorWaitsForStragglers.load(); }
@@ -246,6 +257,11 @@ private:
     void willRun(VMGroupMember&);
     void whileStopped(VM&, uint8_t stopped, const ScopedLambda<void()>&);
     void didBlock(VM&);
+    void stopWhileWanted(VM&, uint8_t stopped);
+    void helpWithPause(VMGroupMember&);
+    void startCollection(VM&);
+    void requestCollection(VM&);
+    void requestCollectionIfDue(VM&);
     void runEpilogueIfPossible(VM&);
     void paceAllocation(VM&);
     void waitForEndOfCollection(unsigned numberOfCollections, Seconds timeout);
@@ -259,7 +275,9 @@ private:
     void didEndStopOfAll();
     JS_EXPORT_PRIVATE void stopOtherThreads(VM&, uint8_t wanted);
     void didFinishCollection(Members& withNewGarbage);
+    size_t numberOfAllocatingCores() const;
     void updateBytesForThreads();
+    void updateSharesOfEden();
 
     VM& m_rootVM;
     const std::unique_ptr<ThreadScheduler> m_scheduler;
@@ -270,8 +288,10 @@ private:
 
     std::atomic<bool> m_didRequestCollection { false };
     std::atomic<bool> m_collectorWaitsForStragglers { false };
+    std::atomic<bool> m_eachThreadHasCore { true };
     Atomic<unsigned> m_numberOfCollections { 0 };
     std::atomic<size_t> m_bytesAllowed { 0 };
+    std::atomic<size_t> m_bytesAllowedWithoutThreads { 0 };
     // By then the collector should have stopped the threads.
     std::atomic<size_t> m_bytesWhenPauseIsOverdue { 0 };
     size_t m_bytesForThreads { 0 };
