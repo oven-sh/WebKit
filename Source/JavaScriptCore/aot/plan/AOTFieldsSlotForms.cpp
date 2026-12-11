@@ -894,7 +894,11 @@ void ChooserOfSlimLayouts::run()
     for (uint32_t index = 0; index < m_linked.layouts.size(); ++index) {
         // Accesses by name, copies and lists of keys are slower for a slim object.
         const LinkedLayout& linked = m_linked.layouts[index];
-        if (!m_ignoresCosts && (linked.isKnownByFamily || linked.isListed || isLibraryLayout(m_program, LayoutID(index))))
+        if (!m_ignoresCosts && (linked.isKnownByFamily || linked.isListed))
+            continue;
+        // The first slim layout adds tests to the stubs. Nearly every program has the runtime's own modules, and few of their objects.
+        ModuleID module = m_program.layouts[index].module;
+        if (!m_ignoresCosts && (isLibraryLayout(m_program, LayoutID(index)) || (module && m_program.at(module).kind == ModuleKind::RuntimeSource)))
             continue;
         if (std::optional<SlimLayout> slim = keysNeverChange(LayoutID(index)) ? tryLayOut(LayoutID(index)) : std::nullopt)
             chosen.append(WTF::move(*slim));
