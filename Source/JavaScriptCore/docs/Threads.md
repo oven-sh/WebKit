@@ -373,7 +373,7 @@ operations are optimized as in a program without threads.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
 - **Link and Plan.** What holds of every store, or of an object until it first escapes, holds with threads. What rests on nothing else running in between does
-  not, and the ledger does not see it. So what is shared has no stable field, view mirror, deferred definition, scalarized parameter or list freed by a
+  not, and the ledger does not see it. So what is shared has no stable field, mirror, deferred definition, scalarized parameter or list freed by a
   store, and a program with threads has no version before evaluation and no callback that is taken to run once because its wrapper tests a flag.
 
 ## Which compiled programs have threads

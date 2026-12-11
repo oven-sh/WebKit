@@ -652,6 +652,9 @@ void SharedAccessScope::didBuild(Walker& walker, const Draft& draft, const Effec
     } else {
         if (effects.mayRunOtherCode() || isNeverSharedAccess(draft) || walker.m_sharing.ledger->numberOfTestsOfFirstStores)
             return;
+        // The mirror of a name on a function is stored behind its operation. The plan has none for a shared store.
+        if (draft.opcode == Opcode::PutStaticField && !walker.isUndoingStores())
+            return;
         // An access that relies on it does not stand alone, and is found for that.
         if (draft.opcode == Opcode::HasArrayStorage && effects.writes.isEmpty())
             return;
