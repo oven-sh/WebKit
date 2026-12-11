@@ -34,6 +34,7 @@
 #include "JSRegExpStringIteratorInlines.h"
 #include "RegExpObjectInlines.h"
 #include "RegExpPrototypeInlines.h"
+#include "VMGroup.h"
 
 namespace JSC {
 
@@ -63,6 +64,13 @@ void JSRegExpStringIterator::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 }
 
 DEFINE_VISIT_CHILDREN(JSRegExpStringIterator);
+
+// The position of an iterator is common to all threads, also if a species constructor has made its RegExp.
+static void forgetOwnLastIndexOfMatcher(VM& vm, JSObject* matcher)
+{
+    if (vm.hasOwnLastIndices())
+        vm.groupMember()->ownLastIndices.values.remove(matcher);
+}
 
 // No thread collects while this one has the iterator's lock. So a search that may take long is made on a copy, without
 // the lock, and counts if no other thread has taken the step meanwhile.
@@ -94,8 +102,11 @@ static NEVER_INLINE JSValue execWithoutLockOfIterator(JSGlobalObject* globalObje
 JSValue JSRegExpStringIterator::nextImpl(JSGlobalObject* globalObject)
 {
     CellLocker threadLocker { this };
-    if (threadsEnabled() && isDone()) [[unlikely]]
-        return jsNull();
+    if (threadsEnabled()) [[unlikely]] {
+        if (isDone())
+            return jsNull();
+        forgetOwnLastIndexOfMatcher(globalObject->vm(), regExp());
+    }
 
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

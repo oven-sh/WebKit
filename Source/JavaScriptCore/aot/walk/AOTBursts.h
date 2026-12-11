@@ -38,6 +38,7 @@ public:
     };
     // A shared operation that has one gets the code that it has without threads.
     const Part* find(ValueID) const;
+    bool mayHoldListsIn(BlockID block) const { return m_blocksThatHoldLists.get(block.index()); }
 
     struct Burst {
         ValueID begin;
@@ -66,6 +67,7 @@ private:
     template<typename T> using ByIndex = HashMap<uint32_t, T, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
     ByIndex<Access> m_accesses;
     ByIndex<Part> m_parts;
+    BitVector m_blocksThatHoldLists;
 };
 
 } } } // namespace JSC::AOT::Typed

@@ -762,7 +762,14 @@ bool Closure::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject,
         return closure->ensurePrototypeProperty(vm) && JSObject::getOwnPropertySlot(object, globalObject, propertyName, slot);
     bool isLength = propertyName == vm.propertyNames->length;
     bool isName = propertyName == vm.propertyNames->name;
-    if ((isLength || (isName && !closure->kind().hasInitialNamePrefix())) && closure->hasStructureOfNewClosure(vm)) {
+    // Threads can read these of a function that the sharing analysis takes to be only read.
+    auto staysLazy = [&] {
+        if (!threadsEnabled()) [[likely]]
+            return false;
+        FunctionRareData* rareData = closure->rareData();
+        return !(rareData && (isLength ? rareData->hasReifiedLength() : rareData->hasReifiedName())) && !uncheckedDowncast<NativeExecutable>(closure->executable())->isNamedAsBound();
+    };
+    if ((isLength || (isName && !closure->kind().hasInitialNamePrefix())) && (closure->hasStructureOfNewClosure(vm) || staysLazy())) {
         JSValue value = isLength ? jsNumber(functionLengthOf(closure->function())) : JSValue(initialNamePropertyString(vm, closure->state(), closure->function()));
         slot.setValue(closure, PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum, value);
         return true;

@@ -578,7 +578,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTCopyOfSharedRegExpLiteral, JSCell*, (Instan
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTCopyOfSharedRegExpLiteral);
     RegExp* regExp = cellArgument<RegExpObject>(shared, Entry::operationAOTCopyOfSharedRegExpLiteral)->regExp();
-    OPERATION_RETURN(scope, RegExpObject::create(vm, WTF::opaque(globalObject->regExpStructure()), regExp));
+    OPERATION_RETURN(scope, RegExpObject::create(vm, WTF::opaque(globalObject->regExpStructure()), regExp)->markAsSharedByThreads());
 }
 
 static std::optional<RegExpRecordID> findRegExpRecordID(VM& vm, StringView pattern, unsigned hash, OptionSet<Yarr::Flags> flags)
@@ -659,7 +659,38 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewRegExp, JSCell*, (Instance* instance, JS
         OPERATION_RETURN(scope, RegExpObject::create(vm, WTF::opaque(globalObject->regExpStructure()), found.created));
     auto pattern = text->value(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
-    OPERATION_RETURN(scope, regExpCreate(globalObject, JSValue(), pattern, OptionSet<Yarr::Flags>::fromRaw(flags)));
+    JSObject* created = regExpCreate(globalObject, JSValue(), pattern, OptionSet<Yarr::Flags>::fromRaw(flags));
+    OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
+    uncheckedDowncast<RegExpObject>(created)->markAsConfinedToThread();
+    OPERATION_RETURN(scope, created);
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTMarkRegExpAsShared, JSCell*, (Instance* instance, JSCell* object))
+{
+    AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTMarkRegExpAsShared);
+    return cellArgument<RegExpObject>(object, Entry::operationAOTMarkRegExpAsShared)->markAsSharedByThreads();
+}
+
+// RegExp() without new can return any object.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTMarkRegExpAsConfined, JSCell*, (Instance* instance, JSCell* object))
+{
+    AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTMarkRegExpAsConfined);
+    if (auto* regExp = dynamicDowncast<RegExpObject>(object))
+        regExp->markAsConfinedToThread();
+    return object;
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTLastIndexOfSharedRegExp, EncodedJSValue, (Instance* instance, JSCell* regExp))
+{
+    AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTLastIndexOfSharedRegExp);
+    return JSValue::encode(cellArgument<RegExpObject>(regExp, Entry::operationAOTLastIndexOfSharedRegExp)->getLastIndex());
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTForgetOwnLastIndices, size_t, (Instance* instance))
+{
+    AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTForgetOwnLastIndices);
+    vm.didReachSynchronizationPoint();
+    return true;
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTRegExpFlags, JSCell*, (Instance* instance, JSCell* regExp))

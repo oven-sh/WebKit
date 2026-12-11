@@ -202,6 +202,7 @@ function formatBuiltin(builtin: ModelBuiltin): string {
     ["inheritsFrom", formatId("BuiltinID", prototype.link === "Builtin" ? prototype.builtin : null)],
     ["instanceClass", formatId("BuiltinClassID", builtin.instanceClass)],
     ["sameObjectAs", formatId("BuiltinID", builtin.sameObjectAs)],
+    ["effectsLike", formatId("BuiltinID", builtin.effectsLike)],
     ["firstMember", formatId("BuiltinID", members.length === 0 ? null : members[0])],
     ["memberCount", formatUnlessZero(members.length)],
     ["firstOverload", formatId("BuiltinOverloadID", overloads.length === 0 ? null : overloads[0])],

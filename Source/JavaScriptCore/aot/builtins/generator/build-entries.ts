@@ -1054,6 +1054,8 @@ function finishEntries(context: EntryContext): void {
     const loader = writtenColumns.find(({ columns }) => columns.loadsMachineCodeAs !== undefined);
     if (loader !== undefined)
       builtin.loadsMachineCodeAs = builder.resolve(loader.columns.loadsMachineCodeAs!, loader.source);
+    const wrapper = writtenColumns.find(({ columns }) => columns.effectsLike !== undefined);
+    if (wrapper !== undefined) builtin.effectsLike = builder.resolve(wrapper.columns.effectsLike!, wrapper.source);
     builtin.mutability = columnOf(builder, builtin, "mutability") ?? defaultMutabilityOf(builtin);
   }
 }
