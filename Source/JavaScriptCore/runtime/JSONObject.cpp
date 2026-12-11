@@ -3551,16 +3551,20 @@ struct ElementsWrittenBySlot {
 
 // Writes the elements after the first one, each preceded by a comma, as long as they have the same fields and key order as the known object. Nothing is written for the element at which it stops.
 template<bool fieldsArePlain, bool mayChangeMeanwhile>
-static NEVER_INLINE ElementsWrittenBySlot writeElementsBySlot(Latin1Character* next, const Latin1Character* limit, const WriteBarrier<Unknown>* elements, unsigned index, unsigned length, KeysOfCompiledObject known, std::span<const AOT::FieldAsProperty> fields, size_t reservation)
+static NEVER_INLINE ElementsWrittenBySlot writeElementsBySlot(Latin1Character* next, const Latin1Character* limit, const WriteBarrier<Unknown>* elements, unsigned index, unsigned length, const KeysOfCompiledObject& known, std::span<const AOT::FieldAsProperty> fields, size_t reservation)
 {
     const AOT::FieldAsProperty* const first = fields.data();
     const AOT::FieldAsProperty* const end = first + fields.size();
+    const StructureID structureOfKnown = known.structure;
+    const uint32_t orderOfKnown = known.order;
     for (; index < length; ++index) {
         JSValue element = elements[index].get();
         if (!element || !element.isCell()) [[unlikely]]
             break;
         const JSObject& object = *static_cast<const JSObject*>(element.asCell());
-        if (!(mayChangeMeanwhile ? known.areThoseOfUnlocked(object) : known.areThoseOf(object)) || AOT::PropertyWalk::isInFrame(&object)) [[unlikely]]
+        if (mayChangeMeanwhile && !known.areThoseOfUnlocked(object)) [[unlikely]]
+            break;
+        if (object.structureID() != structureOfKnown || AOT::PropertyWalk::orderWordWithoutIntegrity(&object) != orderOfKnown || AOT::PropertyWalk::isInFrame(&object)) [[unlikely]]
             break;
         if (static_cast<size_t>(limit - next) < 1 + reservation) [[unlikely]]
             break;
@@ -3809,7 +3813,7 @@ ALWAYS_INLINE bool FastStringifier<CharType, bufferMode>::writeListedFields(Curs
                 }
                 continue;
             } else if constexpr (writesLatin1 && hasGap == HasGap::No) {
-                if (threadsEnabled() && (type == CompiledObjectType || type == ArrayType)) [[unlikely]] {
+                if ((type == CompiledObjectType || type == ArrayType) && threadsEnabled()) [[unlikely]] {
                     appendKey();
                     if (!writeMemberWithLock(cursor, *asObject(&cell)) || !reserve(cursor, reservation)) [[unlikely]]
                         return false;
