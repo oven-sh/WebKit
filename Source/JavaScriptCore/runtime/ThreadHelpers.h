@@ -16,6 +16,7 @@ namespace ThreadHelpers {
 
 // Rings once when the descriptor can be read.
 bool tryWatch(int descriptor, ThreadMailbox&);
+bool tryWatch(int descriptor, Function<void()>&&);
 void stopWatching(int descriptor);
 // It never waits for another function.
 bool tryRun(Function<void()>&&);
