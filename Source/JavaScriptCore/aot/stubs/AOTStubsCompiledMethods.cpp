@@ -183,14 +183,14 @@ static void emitCallCompiledMethodOfArray(StubAssembler& jit, unsigned lentArgum
     looksUp.append(branchIfNotPristine(jit, thisGPR));
     loadStructure(jit, thisGPR, registers.scratch);
     looksUp.append(branchIfNotOfThisRealm(jit, registers.scratch));
-    if (static_cast<CompiledMethodOfArray>(jit.key().form()) == CompiledMethodOfArray::At && count == 1 && !lentArguments && !jit.options().sharesArrays) {
+    if (static_cast<CompiledMethodOfArray>(jit.key().form()) == CompiledMethodOfArray::At && count == 1 && !lentArguments) {
         JumpList callsMethod;
         emitReturnElementAt(jit, registers, callsMethod);
         callsMethod.link(&jit);
     }
     jit.load64(Address(instanceGPR, AOT_INSTANCE_OFFSET(stubs.wordsOfCompiledMethodsOfArray) + static_cast<ptrdiff_t>(jit.key().form() * sizeof(uint64_t))), registers.word);
     looksUp.append(lentArguments ? branchUnlessWordBorrows(jit, registers.word, registers.scratch, lentArguments) : jit.branchTest64(CCallHelpers::Zero, registers.word));
-    if (EmptyArrayMethodResult result = emptyArrayMethodResult(static_cast<CompiledMethodOfArray>(jit.key().form()), count); result.kind != EmptyArrayResult::CallsMethod && !jit.options().sharesArrays)
+    if (EmptyArrayMethodResult result = emptyArrayMethodResult(static_cast<CompiledMethodOfArray>(jit.key().form()), count); result.kind != EmptyArrayResult::CallsMethod)
         emitReturnForEmptyArray(jit, registers, result);
     emitFillMissingArgumentRegisters(jit, count);
     jit.move(TrustedImm32(count), countGPR);

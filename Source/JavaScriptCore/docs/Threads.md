@@ -205,6 +205,20 @@ end where JavaScript could run: at a callback, an accessor, or the conversion of
 `for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
 Threads that share an array iterator get each index once.
 
+## Objects in compiled code
+
+Compiled code reads and overwrites a filled slot in the cell with no lock, shared or not. The object's lock guards the rest: empty slots, the
+order word, the extension and the extra properties. A field is created value first. An extension is replaced by a larger copy, so stores into it lock.
+
+What would break a test that code has just made is done with the other threads stopped, if the layout may be shared: emptying a slot (a delete,
+a redefinition, a value that the slot cannot hold), freezing or sealing an object that shared code stores to, and changing the prototype of a
+prototype. A shared field that the program is seen to delete is accessed by name instead, and its deletion stops nobody (`AOTSharedFields.h`).
+A shared layout has no mark of birth and no deferred closures, and a closure that threads may share is not slim.
+
+The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
+thread's hashed table, validate a read after the load, and store under the lock. `Thread.restrict` moves every public field to the extra
+properties and restricts those. The prototype of such an object can still be asked for.
+
 ## Arrays and collections in compiled code
 
 An operation that the sharing analysis does not call shared has the code that it has without threads, and takes no lock. A shared one
@@ -250,12 +264,14 @@ Compiled code reads single words of these tables without the lock. No stub fills
 - Classes stay lazy until the first thread starts. Then those that have been evaluated get all their members, and a later one gets
   them before it is entered in the tables.
 - Static fields stay in variables. They move to properties with the other threads stopped, so each store tests its variable.
+- A global is read at its place without a lock, and stored there under the lock of the global object.
 
 Property caches belong to one thread, and test nothing above the receiver (`aot/runtime/AOTChainReliance.h`).
 
 - A new value in a prototype is seen at once, because caches load it from its place.
 - Any other change of a prototype is posted to the threads that have looked at it. They drop what depends on it at their next poll,
-  and in `VM::didSynchronizeWithOtherThreads()`, which follows locks, atomics, joins and waits. Until then they see it as it was.
+  and in `VM::didSynchronizeWithOtherThreads()`, which follows locks, atomics, joins and waits, and precedes a shared access by name.
+  Until then they see it as it was.
 - If another thread has looked at a prototype, deleting its property or turning it into or from an accessor stops the other threads.
   So it does on the global object.
 
