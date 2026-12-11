@@ -22,11 +22,10 @@ namespace JSC::AOT::Ownership {
 // Further values of the cell state. To the collector they are all "not black", and it drops them when it visits the cell.
 enum Tag : uint8_t {
     Unowned = 3, // A thread other than its maker has locked it.
-    Closed, // It has had one of the next three tags, and a locker took that back.
+    Closed, // It has had one of the next two tags, and a locker took that back.
     SharedRead, // Any thread does without the lock what it could do under a shared one.
     SharedWrite, // An array. Any thread reads, overwrites and appends without the lock.
-    Segmented, // The same, after it has grown.
-    BeingTaken,
+    BeingTaken = 8,
     FirstOwner,
     LastOwner = tautologicalThreshold,
     NoTag = 0xfe,
@@ -43,24 +42,7 @@ constexpr bool onlyReads(Use use) { return use <= Use::ReadElement; }
 // Added to the cell of a section. The others are the thread's own.
 constexpr uintptr_t sectionUsesOtherCells = 1;
 
-// The letters of the variable TTL, which the compiler and the program both read.
-enum class Switch : char {
-    Off = 'o',
-    NoWatchpoints = 'f', // A section begins with a fence, so that nobody needs a barrier.
-    FireOnce = '1', // A watchpoint is not set again.
-    Segments = 's', // Otherwise a SharedWrite array is closed and copied when it grows.
-    NoInlineForms = 'i',
-    Counts = 'c',
-    Stress = 'x',
-    UnsoundNoSections = 'H',
-    UnsoundNoValidation = 'V',
-    UnsoundNoWaiting = 'W',
-};
-JS_EXPORT_PRIVATE bool has(Switch);
-inline bool isOn() { return AOT_HAS_OWNERS && !has(Switch::Off); }
-inline bool hasInlineForms() { return isOn() && !has(Switch::NoInlineForms); }
-
-enum class Counter : uint8_t { Sections, Locks, LocksWhileUnwatched, Reviews, Claims, Takes, TakesByReaders, OpenedForReading, OpenedForWriting, Closes, Segmentations, Fragments, Barriers, Firings };
+inline bool isOn() { return AOT_HAS_OWNERS; }
 
 extern constinit thread_local OwnershipWords* s_wordsOfThread;
 void forgetWordsOfThread();
@@ -82,7 +64,6 @@ public:
 
 void didCreateInstance(Instance&);
 void willDestroyInstance(Instance&);
-void willBeginMarking(VM&);
 void setIsMarking(Instance&, bool);
 
 constexpr bool mayHaveOwner(JSType type)
@@ -96,13 +77,11 @@ ALWAYS_INLINE JSCell* cellOf(ThreadLocks::Word& word) { return std::bit_cast<JSC
 // Negative for a cell in a frame.
 ALWAYS_INLINE int tagIn(uint32_t header) { return static_cast<int32_t>(header) >> tagShift; }
 ALWAYS_INLINE int tagOf(const JSCell* cell) { return static_cast<int8_t>(std::bit_cast<const std::atomic<uint8_t>*>(cell)[JSCell::cellStateOffset()].load(std::memory_order_acquire)); }
-ALWAYS_INLINE bool isWrittenByAll(int tag) { return tag == SharedWrite || tag == Segmented; }
+ALWAYS_INLINE bool isWrittenByAll(int tag) { return tag == SharedWrite; }
 
 ALWAYS_INLINE void beginSection(OwnershipWords& words, JSCell* cell)
 {
     WTF::atomicStore<MemoryOrder::Relaxed>(&words.section, cell);
-    if (words.sectionsAreFenced) [[unlikely]]
-        WTF::storeLoadFence();
     WTF::compilerFence();
 }
 
@@ -112,7 +91,7 @@ ALWAYS_INLINE void endSection(OwnershipWords& words)
 }
 
 // No lock bit may be set on a cell that another thread owns. Gives a header in which none does.
-uint32_t takeFromOtherOwner(JSCell*, Use);
+uint32_t takeFromOtherOwner(JSCell*);
 
 // With the held bit. Takes back what all threads may do without the lock.
 void close(JSCell*);
@@ -120,9 +99,6 @@ void tryCloseForLoop(JSCell*);
 
 // For a push that the stub could not do. Zero if the array has to be locked for it, or else the new length.
 uint32_t tryAppendWithoutLock(Instance&, JSArray*, JSValue);
-
-// Behind the vector of a segmented array's butterfly is the butterfly that has the elements below its own vector length.
-constexpr uintptr_t isFirstFragment = 1;
 
 } // namespace JSC::AOT::Ownership
 

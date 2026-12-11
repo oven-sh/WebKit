@@ -211,7 +211,7 @@ void generateArraySlice(StubAssembler& jit)
 
     JumpList slowPath;
     JumpList isHeld;
-    const bool locks = jit.options().sharesArrays && Ownership::hasInlineForms();
+    const bool locks = jit.options().sharesArrays && Ownership::isOn();
     if (locks)
         emitLockForReading(jit, array, result, scratch, isHeld);
     loadPristineArrayKind(jit, array, relativeShape, IndexingShapeMask);

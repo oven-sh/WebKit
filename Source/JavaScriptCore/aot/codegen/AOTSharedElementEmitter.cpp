@@ -121,7 +121,7 @@ static constinit thread_local bool s_isGeneratingSection;
 
 bool SharedElementEmitter::hasFormOfOwner(const OperationContext& context)
 {
-    return Ownership::hasInlineForms() && m_code.at(context.block()).frequency != BlockFrequency::Rare;
+    return Ownership::isOn() && m_code.at(context.block()).frequency != BlockFrequency::Rare;
 }
 
 // The function finds the array behind the result, and ends the section unless it fails.
@@ -146,7 +146,7 @@ LValue SharedElementEmitter::inSectionOfOwner(Ownership::Owned kind, std::span<c
     m_out.m_block->setSuccessors(normalEdge(passed), unlikelyEdge(otherwise));
     section->setGenerator([kind, emit](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
-        Ownership::emitBeginSection(jit, params[1].gpr(), params[0].gpr());
+        Ownership::emitBeginSection(jit, params[1].gpr());
         CCallHelpers::JumpList failed = Ownership::branchUnlessOwned(jit, kind, params[1].gpr(), params[0].gpr());
         emit(jit, params, failed);
         CCallHelpers::JumpList done;
@@ -184,7 +184,7 @@ void SharedElementEmitter::asOwner(CellPointer cell, Ownership::Owned kind, LBas
         if (!hasSecond)
             return;
         jit.addPtr(CCallHelpers::TrustedImm32(Ownership::sectionUsesOtherCells), params[1].gpr(), params[0].gpr());
-        Ownership::emitBeginSection(jit, params[0].gpr(), params[0].gpr());
+        Ownership::emitBeginSection(jit, params[0].gpr());
         failed.append(Ownership::branchUnlessOwned(jit, Ownership::Owned::Cell, params[2].gpr(), params[0].gpr()));
     });
     {
@@ -750,7 +750,7 @@ bool SharedElementEmitter::tryGenerate(const InlineCall& call)
         Boxed popped = pop(context, receiver());
         missUnless(call, isNotEmpty(popped));
         finish(call, popped);
-    } else if (builtin == ArraySplice && call.canMiss() && Ownership::hasInlineForms())
+    } else if (builtin == ArraySplice && call.canMiss() && Ownership::isOn())
         return false;
     else if (isOneOf(ArrayAt, ArrayIndexOf, ArrayIncludes, ArrayConcat, ArrayShift, ArrayPop, ArraySlice, ArraySplice, ArrayUnshift, ArrayWith, ArrayToReversed, ArrayToSpliced))
         leaveToFunction(call);

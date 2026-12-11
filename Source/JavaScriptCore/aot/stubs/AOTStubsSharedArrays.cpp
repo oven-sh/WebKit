@@ -45,8 +45,6 @@ static constexpr OperationCall slowPathThatOnlyReads { .saves = OperationCall::S
 
 static Jump branchIfHeaderChanged(CCallHelpers& jit, GPRReg cell, GPRReg header)
 {
-    if (Ownership::has(Ownership::Switch::UnsoundNoValidation))
-        return { };
     CellLockAssembler::acquireFence(jit);
     return jit.branch32(CCallHelpers::NotEqual, header, Address(cell, JSCell::indexingTypeAndMiscOffset()));
 }
@@ -109,11 +107,6 @@ static void returnElementUnlessHole(StubAssembler& jit, GPRReg header, GPRReg sc
     returnDoubleUnlessHole(jit, isHole);
 }
 
-static void leaveArrayOfAll(StubAssembler& jit)
-{
-    jit.store64(TrustedImm32(0), AOT_OWNERSHIP_WORD(section));
-}
-
 // Falls through for any other cell. The code does not.
 static void inArrayOfAll(StubAssembler& jit, GPRReg array, GPRReg header, GPRReg butterfly, JumpList& failed, NOESCAPE const Invocable<void(JumpList&)> auto& emit)
 {
@@ -123,7 +116,7 @@ static void inArrayOfAll(StubAssembler& jit, GPRReg array, GPRReg header, GPRReg
     JumpList failedInSection;
     emit(failedInSection);
     failedInSection.link(&jit);
-    leaveArrayOfAll(jit);
+    Ownership::emitEndSection(jit);
     failed.append(jit.jump());
     isOther.link(&jit);
 }
@@ -176,10 +169,9 @@ static FailedRead returnElement(StubAssembler& jit)
     CCallHelpers::Label looksAtTag = jit.label();
     inArrayOfAll(jit, base, header, butterfly, failed.isAbsent, [&](JumpList& isOutside) {
         isOutside.append(jit.branch32(CCallHelpers::AboveOrEqual, key, Address(butterfly, Butterfly::offsetOfPublicLength())));
-        Ownership::findFragment(jit, header, key, butterfly, result);
         jit.zeroExtend32ToWord(key, result);
         jit.load64(BaseIndex(butterfly, result, CCallHelpers::TimesEight), result);
-        leaveArrayOfAll(jit);
+        Ownership::emitEndSection(jit);
         returnElementUnlessHole(jit, header, butterfly, failed.isAbsent);
     });
     lockSharedArrayForReading(jit, base, result, butterfly, failed.isUnknown, looksAtTag);
@@ -404,11 +396,10 @@ static void generatePut(StubAssembler& jit)
     CCallHelpers::Label looksAtTag = jit.label();
     inArrayOfAll(jit, base, registers.bits, registers.butterfly, slowPath, [&](JumpList& failed) {
         failed.append(jit.branch32(CCallHelpers::AboveOrEqual, registers.index, length));
-        Ownership::findFragment(jit, registers.bits, registers.index, registers.butterfly, registers.scratch);
         jit.and32(TrustedImm32(IndexingShapeMask), registers.bits, registers.scratch);
         jit.sub32(TrustedImm32(Int32Shape), registers.scratch);
         storeElement(jit, value, registers, failed);
-        leaveArrayOfAll(jit);
+        Ownership::emitEndSection(jit);
         if (onlyTries)
             jit.move(TrustedImm32(1), jit.result());
         jit.returnToCaller();
@@ -494,7 +485,7 @@ static void generatePush(StubAssembler& jit)
         jit.move(registers.index, registers.bits);
         jit.add32(TrustedImm32(1), registers.index);
         jit.atomicStrongCAS32(registers.bits, registers.index, length);
-        leaveArrayOfAll(jit);
+        Ownership::emitEndSection(jit);
         boxInt32(jit, registers.index, jit.result());
         jit.returnToCaller();
     });
@@ -576,7 +567,7 @@ static void loadLength(StubAssembler& jit, GPRReg array, const ScopedLambda<void
     CCallHelpers::Label looksAtTag = jit.label();
     inArrayOfAll(jit, array, header, length, failed, [&](JumpList&) {
         jit.load32(Address(length, Butterfly::offsetOfPublicLength()), length);
-        leaveArrayOfAll(jit);
+        Ownership::emitEndSection(jit);
         returnLength();
     });
     lockSharedArrayForReading(jit, array, length, header, failed, looksAtTag);
@@ -682,7 +673,7 @@ void emitUnlockAfterReading(StubAssembler& jit, GPRReg cell, GPRReg scratch)
     CCallHelpers::JumpList hasLeft;
     if (Ownership::isOn()) {
         CCallHelpers::Jump hasLock = jit.branchTestPtr(CCallHelpers::Zero, AOT_OWNERSHIP_WORD(section));
-        jit.store64(CCallHelpers::TrustedImm32(0), AOT_OWNERSHIP_WORD(section));
+        Ownership::emitEndSection(jit);
         hasLeft.append(jit.jump());
         hasLock.link(&jit);
     }

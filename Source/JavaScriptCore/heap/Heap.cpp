@@ -22,7 +22,6 @@
 #include "config.h"
 #include "Heap.h"
 
-#include "AOTOwnership.h"
 #include "JSCJSValueInlines.h"
 #include "RetainedStrings.h"
 #include "ThreadMemory.h"
@@ -1012,8 +1011,6 @@ void Heap::beginMarking()
     ASSERT(!m_bytesMarkedThisCycle.load<MemoryOrder::Relaxed>());
     if (*m_collectionScope == CollectionScope::Full)
         m_mutatorMarkStack->clear();
-    if (threadsEnabled()) [[unlikely]]
-        AOT::Ownership::willBeginMarking(vm());
     m_jitStubRoutines->clearMarks();
     m_objectSpace.beginMarking();
     vm().beginMarking();

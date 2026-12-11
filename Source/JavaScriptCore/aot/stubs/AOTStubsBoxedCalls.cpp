@@ -2149,17 +2149,17 @@ static void emitBoxedCallHandler(StubAssembler& jit, const BoxedCallHandler& han
         jit.jumpToStub(pushToSharedArray());
         return;
     }
-    if (handler.emit == emitArraySplice && jit.key().count() < 4 && Ownership::hasInlineForms()) {
+    if (handler.emit == emitArraySplice && jit.key().count() < 4 && Ownership::isOn()) {
         checkCalleeRealm(jit, scratch, callsHostFunction);
         return callOperationOfArrayAndArguments(jit, jit.key().count() == 3 ? Entry::operationAOTArraySpliceItemGeneric : Entry::operationAOTArraySpliceGeneric);
     }
-    if (handler.emit == emitArraySlice && Ownership::hasInlineForms())
+    if (handler.emit == emitArraySlice && Ownership::isOn())
         return emitArraySlice(jit, scratch, callsHostFunction);
-    if (handler.calls.data() == arrayPopCalls && !jit.key().count() && Ownership::hasInlineForms()) {
+    if (handler.calls.data() == arrayPopCalls && !jit.key().count() && Ownership::isOn()) {
         const GPRReg butterfly = jit.reuseScratch(StubRegister::A1);
         const GPRReg index = jit.reuseScratch(StubRegister::A2);
         RELEASE_ASSERT(noOverlap(thisGPR, calleeGPR, scratch, butterfly, index));
-        Ownership::emitBeginSection(jit, thisGPR, scratch);
+        Ownership::emitBeginSection(jit, thisGPR);
         JumpList failed = Ownership::branchUnlessOwned(jit, Ownership::Owned::Int32OrContiguous, thisGPR, scratch);
         Ownership::emitPop(jit, thisGPR, butterfly, index, scratch, failed);
         jit.move(scratch, jit.result());

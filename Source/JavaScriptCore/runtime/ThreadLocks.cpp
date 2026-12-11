@@ -219,13 +219,13 @@ static ALWAYS_INLINE bool trySetHeldBitOfCell(Word& word, uint8_t bits, Ownershi
     return Ownership::headerOf(word).compare_exchange_strong(header, header | heldBit);
 }
 
-static bool trySetBit(Word& word, uint8_t bits, uint8_t bit, bool isOfCell, Ownership::Use use)
+static bool trySetBit(Word& word, uint8_t bits, uint8_t bit, bool isOfCell)
 {
     if (!isOfCell || !AOT_HAS_OWNERS)
         return bit == heldBit ? trySetHeldBit(word, bits) : word.compare_exchange_strong(bits, bits | bit);
     for (;;) {
-        uint32_t header = Ownership::takeFromOtherOwner(Ownership::cellOf(word), use);
-        if (static_cast<uint8_t>(header) != bits || (bit == sharedBit && Ownership::tagIn(header) == Ownership::Segmented))
+        uint32_t header = Ownership::takeFromOtherOwner(Ownership::cellOf(word));
+        if (static_cast<uint8_t>(header) != bits)
             return false;
         if (Ownership::headerOf(word).compare_exchange_strong(header, header | bit))
             return true;
@@ -235,13 +235,13 @@ static bool trySetBit(Word& word, uint8_t bits, uint8_t bit, bool isOfCell, Owne
 static bool trySetHeldBit(Word& word, Kind kind)
 {
     uint8_t bits = word.load(std::memory_order_relaxed);
-    return !(bits & heldBit) && trySetBit(word, bits, heldBit, kind <= Kind::Cell, Ownership::Use::Write);
+    return !(bits & heldBit) && trySetBit(word, bits, heldBit, kind <= Kind::Cell);
 }
 
 static ALWAYS_INLINE bool isWrittenByAll(const Entry& entry)
 {
     int tag = entry.isOfCell ? Ownership::tagOf(Ownership::cellOf(*entry.word)) : 0;
-    return Ownership::isWrittenByAll(tag) && (tag == Ownership::Segmented || !Ownership::s_lockerLetsOthersAppend);
+    return Ownership::isWrittenByAll(tag) && !Ownership::s_lockerLetsOthersAppend;
 }
 
 static ALWAYS_INLINE bool tryTakeSlot(Word& word, Entry& entry)
@@ -608,12 +608,12 @@ static void acquireShared(Entry& entry, const JSCell* cell)
             // The period varies, so that a loop over a few cells gets to each of them.
             static constinit thread_local uint8_t jitter;
             s_current.sharedLocksUntilSample = 128 + 8 * s_numberOfRecords.load(std::memory_order_relaxed) + (++jitter % 23);
-            if ((failures || !cell || !isCellOfCurrentThread(cell)) && trySetBit(word, bits, sharedBit, entry.isOfCell, Ownership::Use::Read))
+            if ((failures || !cell || !isCellOfCurrentThread(cell)) && trySetBit(word, bits, sharedBit, entry.isOfCell))
                 bits |= sharedBit;
         }
         if ((bits & lockBits) == sharedBit && tryTakeSlot(word, entry))
             return true;
-        if (!(bits & heldBit) && trySetBit(word, bits, heldBit, entry.isOfCell, Ownership::Use::Read)) {
+        if (!(bits & heldBit) && trySetBit(word, bits, heldBit, entry.isOfCell)) {
             entry.hold = Hold::Bit;
             return true;
         }
@@ -909,9 +909,7 @@ bool LoopHolds::tryHold(const JSCell* cell, unsigned index)
             spinLoopPause(std::min(1u << round, 64u));
             continue;
         }
-        if (Ownership::tagOf(cell) == Ownership::Segmented)
-            Ownership::tryCloseForLoop(const_cast<JSCell*>(cell));
-        if (!(bits & sharedBit) && !trySetBit(word, bits, sharedBit, true, Ownership::Use::Read))
+        if (!(bits & sharedBit) && !trySetBit(word, bits, sharedBit, true))
             continue;
         slot.store(&word);
         if ((word.load() & lockBits) == sharedBit)

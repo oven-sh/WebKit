@@ -17,7 +17,7 @@ namespace JSC::AOT::Ownership {
 
 #define AOT_OWNERSHIP_WORD(member) CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(ownership) + offsetof(OwnershipWords, member))
 
-void emitBeginSection(CCallHelpers&, GPRReg cell, GPRReg scratch);
+void emitBeginSection(CCallHelpers&, GPRReg cell);
 void emitEndSection(CCallHelpers&);
 
 enum class Owned : uint8_t { Cell, ReadableCell, Contiguous, Int32OrContiguous, Doubles };
@@ -25,7 +25,7 @@ enum class Owned : uint8_t { Cell, ReadableCell, Contiguous, Int32OrContiguous, 
 // In a section. A cell that passes needs no write barrier either.
 [[nodiscard]] CCallHelpers::JumpList branchUnlessOwned(CCallHelpers&, Owned, GPRReg cell, GPRReg scratch);
 
-// The same for a flat array that is SharedWrite.
+// The same for an array that is SharedWrite.
 [[nodiscard]] CCallHelpers::JumpList loadButterflyIfWrittenByAll(CCallHelpers&, Owned, GPRReg array, GPRReg scratch, GPRReg butterfly);
 
 // For Int32OrContiguous. Ends the section unless it fails.
@@ -35,9 +35,8 @@ void emitPop(CCallHelpers&, GPRReg array, GPRReg butterfly, GPRReg index, GPRReg
 [[nodiscard]] CCallHelpers::JumpList tryEnterOrLock(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch, Use = Use::Write, CCallHelpers::Label afterChangeOfTag = { });
 void leaveOrUnlock(StubAssembler&, GPRReg cell, GPRReg scratch);
 
-// For a SharedWrite or Segmented array. Any other jumps, and is in no section.
+// For a SharedWrite array. Any other jumps, and is in no section.
 [[nodiscard]] CCallHelpers::JumpList tryEnterArrayOfAll(StubAssembler&, GPRReg array, GPRReg header, GPRReg butterfly);
-void findFragment(StubAssembler&, GPRReg header, GPRReg index, GPRReg butterfly, GPRReg scratch);
 
 } // namespace JSC::AOT::Ownership
 

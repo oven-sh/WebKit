@@ -699,7 +699,7 @@ static void growExtension(StubAssembler& jit, ExtensionGrowth growth, GPRReg own
         }
         loadUnitsOfExtensionWith(jit, remaining, allocator, scratch);
         // Granules that go behind all others move nothing under a thread that is reading.
-        if (growth == ExtensionGrowth::MayBeInPlace || Ownership::hasInlineForms()) {
+        if (growth == ExtensionGrowth::MayBeInPlace || Ownership::isOn()) {
             loadUnitsOfExtensionWith(jit, held, replacement, scratch);
             Jump hasNoRoom = jit.branch32(CCallHelpers::NotEqual, allocator, replacement);
 

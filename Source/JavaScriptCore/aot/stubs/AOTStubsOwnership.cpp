@@ -23,35 +23,14 @@ static Address addressOfTag(GPRReg cell)
     return Address(cell, JSCell::cellStateOffset());
 }
 
-static void emitCount(CCallHelpers& jit, Counter counter)
+void emitBeginSection(CCallHelpers& jit, GPRReg cell)
 {
-    if (has(Switch::Counts))
-        jit.add64(TrustedImm32(1), AOT_OWNERSHIP_WORD(counters).withOffset(static_cast<unsigned>(counter) * sizeof(uint64_t)));
-}
-
-static void emitAnnounce(CCallHelpers& jit, GPRReg cell, GPRReg scratch)
-{
-    if (!has(Switch::NoWatchpoints))
-        return jit.storePtr(cell, AOT_OWNERSHIP_WORD(section));
-    jit.move(cell, scratch);
-    jit.atomicXchg64(scratch, AOT_OWNERSHIP_WORD(section));
-}
-
-static void emitRetract(CCallHelpers& jit)
-{
-    jit.store64(TrustedImm32(0), AOT_OWNERSHIP_WORD(section));
-}
-
-void emitBeginSection(CCallHelpers& jit, GPRReg cell, GPRReg scratch)
-{
-    if (!has(Switch::UnsoundNoSections))
-        emitAnnounce(jit, cell, scratch);
+    jit.storePtr(cell, AOT_OWNERSHIP_WORD(section));
 }
 
 void emitEndSection(CCallHelpers& jit)
 {
-    if (!has(Switch::UnsoundNoSections))
-        emitRetract(jit);
+    jit.store64(TrustedImm32(0), AOT_OWNERSHIP_WORD(section));
 }
 
 JumpList branchUnlessOwned(CCallHelpers& jit, Owned kind, GPRReg cell, GPRReg scratch)
@@ -83,7 +62,6 @@ JumpList branchUnlessOwned(CCallHelpers& jit, Owned kind, GPRReg cell, GPRReg sc
         require(AOT_OWNERSHIP_WORD(ownedDouble), IndexingShapeAndWritabilityMask);
         break;
     }
-    emitCount(jit, Counter::Sections);
     return failed;
 }
 
@@ -96,7 +74,6 @@ JumpList loadButterflyIfWrittenByAll(CCallHelpers& jit, Owned kind, GPRReg array
     jit.sub32(TrustedImm32(takesInt32 ? Int32Shape : ContiguousShape), scratch);
     failed.append(jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(tagMask | (IndexingShapeMask & ~(takesInt32 ? ContiguousShape - Int32Shape : 0)))));
     jit.loadPtr(Address(array, JSObject::butterflyOffset()), butterfly);
-    failed.append(jit.branch8(CCallHelpers::NotEqual, addressOfTag(array), TrustedImm32(SharedWrite)));
     return failed;
 }
 
@@ -121,19 +98,15 @@ JumpList tryEnterOrLock(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scr
     UNUSED_PARAM(afterChangeOfTag);
     return CellLockAssembler::tryLock(jit, cell, bits, scratch);
 #else
-    if (!isOn())
-        return CellLockAssembler::tryLock(jit, cell, bits, scratch);
-
     // The header is loaded in pieces, since a load of the whole would wait for the store of the last unlock.
     const Address lock = CellLockAssembler::addressOfLock(cell);
     Label retry = afterChangeOfTag.isSet() ? afterChangeOfTag : jit.label();
-    emitAnnounce(jit, cell, scratch);
+    emitBeginSection(jit, cell);
     jit.load8(addressOfTag(cell), scratch);
     jit.load8(lock, bits);
     jit.lshift32(TrustedImm32(tagShift), scratch);
     JumpList isNotOwned;
     isNotOwned.append(jit.branch32(CCallHelpers::NotEqual, scratch, AOT_OWNERSHIP_WORD(owned)));
-    emitCount(jit, Counter::Sections);
     isNotOwned.append(jit.branchTest32(CCallHelpers::NonZero, bits, CellLockAssembler::bothBits));
     Label failsUnlessZero = jit.label();
     Jump failed(jit.m_assembler.jne());
@@ -143,17 +116,15 @@ JumpList tryEnterOrLock(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scr
         isNotOwned.link(&jit);
         if (onlyReads(use)) {
             Jump isNotReadByAll = jit.branch32(CCallHelpers::NotEqual, scratch, AOT_OWNERSHIP_WORD(sharedRead));
-            emitCount(jit, Counter::Sections);
             jit.and32(TrustedImm32(~lockBits), bits);
             jit.jump().linkTo(done, &jit);
             isNotReadByAll.link(&jit);
         }
-        emitRetract(jit);
+        emitEndSection(jit);
         JumpList reviews;
         reviews.append(jit.branchAdd32(CCallHelpers::Signed, TrustedImm32(-1), AOT_OWNERSHIP_WORD(locksUntilReview)));
         Jump mayBeInTheWay = jit.branch32(CCallHelpers::GreaterThanOrEqual, scratch, TrustedImm32((onlyReads(use) ? SharedWrite : SharedRead) << tagShift));
         Label locks = jit.label();
-        emitCount(jit, Counter::Locks);
         jit.branchTest32(CCallHelpers::NonZero, bits, CellLockAssembler::bothBits).linkTo(failsUnlessZero, &jit);
         jit.or32(scratch, bits);
         jit.load16(Address(cell, JSCell::typeInfoTypeOffset()), scratch);
@@ -168,7 +139,6 @@ JumpList tryEnterOrLock(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scr
         jit.urshift32(TrustedImm32(tagShift), scratch);
         reviews.append(jit.branch32(CCallHelpers::NotEqual, scratch, AOT_OWNERSHIP_WORD(tag)));
         jit.lshift32(TrustedImm32(tagShift), scratch);
-        emitCount(jit, Counter::LocksWhileUnwatched);
         jit.jump().linkTo(locks, &jit);
 
         reviews.link(&jit);
@@ -187,7 +157,7 @@ void leaveOrUnlock(StubAssembler& jit, GPRReg cell, GPRReg scratch)
     if (!isOn())
         return CellLockAssembler::unlockWithoutBits(jit, cell, scratch);
     Jump hasLock = jit.branchTestPtr(CCallHelpers::Zero, AOT_OWNERSHIP_WORD(section));
-    emitRetract(jit);
+    emitEndSection(jit);
     Label done = jit.label();
     jit.addOutOfLinePart([=](StubAssembler& jit) {
         hasLock.link(&jit);
@@ -198,55 +168,17 @@ void leaveOrUnlock(StubAssembler& jit, GPRReg cell, GPRReg scratch)
 
 JumpList tryEnterArrayOfAll(StubAssembler& jit, GPRReg array, GPRReg header, GPRReg butterfly)
 {
-    static_assert(Segmented == (SharedWrite | 1));
-    Label retry = jit.label();
-    jit.load8(addressOfTag(array), header);
-    jit.and32(TrustedImm32(~1), header);
-    jit.lshift32(TrustedImm32(tagShift), header);
     JumpList isOther;
-    isOther.append(jit.branch32(CCallHelpers::NotEqual, header, AOT_OWNERSHIP_WORD(sharedWrite)));
-    // A cell in a frame looks like NoTag here.
-    isOther.append(jit.branchTest32(CCallHelpers::Signed, header));
-
-    JumpList hasChanged;
-    emitAnnounce(jit, array, header);
+    isOther.append(jit.branch8(CCallHelpers::NotEqual, addressOfTag(array), TrustedImm32(SharedWrite)));
+    emitBeginSection(jit, array);
     jit.load32(CellLockAssembler::addressOfLock(array), header);
-    jit.and32(TrustedImm32(tagMask << 1), header, butterfly);
-    hasChanged.append(jit.branch32(CCallHelpers::NotEqual, butterfly, AOT_OWNERSHIP_WORD(sharedWrite)));
-    constexpr TrustedImm32 isBeingSegmented { 1 << tagShift | ThreadLocks::heldBit };
-    jit.and32(isBeingSegmented, header, butterfly);
-    hasChanged.append(jit.branch32(CCallHelpers::Equal, butterfly, isBeingSegmented));
+    jit.and32(TrustedImm32(tagMask), header, butterfly);
+    Jump matches = jit.branch32(CCallHelpers::Equal, butterfly, AOT_OWNERSHIP_WORD(sharedWrite));
+    emitEndSection(jit);
+    isOther.append(jit.jump());
+    matches.link(&jit);
     jit.loadPtr(Address(array, JSObject::butterflyOffset()), butterfly);
-    hasChanged.append(jit.branch32(CCallHelpers::NotEqual, header, CellLockAssembler::addressOfLock(array)));
-    emitCount(jit, Counter::Sections);
-    jit.addOutOfLinePart([=](StubAssembler& jit) {
-        hasChanged.link(&jit);
-        emitRetract(jit);
-        jit.jump().linkTo(retry, &jit);
-    });
     return isOther;
-}
-
-void findFragment(StubAssembler& jit, GPRReg header, GPRReg index, GPRReg butterfly, GPRReg link)
-{
-    Jump isSegmented = jit.branchTest32(CCallHelpers::NonZero, header, TrustedImm32(1 << tagShift));
-    Label done = jit.label();
-    jit.addOutOfLinePart([=](StubAssembler& jit) {
-        isSegmented.link(&jit);
-        Label next = jit.label();
-        jit.load32(Address(butterfly, Butterfly::offsetOfVectorLength()), link);
-        jit.loadPtr(CCallHelpers::BaseIndex(butterfly, link, CCallHelpers::TimesEight), link);
-        Jump isFirst = jit.branchTest32(CCallHelpers::NonZero, link, TrustedImm32(isFirstFragment));
-        jit.branch32(CCallHelpers::AboveOrEqual, index, Address(link, Butterfly::offsetOfVectorLength())).linkTo(done, &jit);
-        jit.move(link, butterfly);
-        jit.jump().linkTo(next, &jit);
-
-        isFirst.link(&jit);
-        jit.subPtr(TrustedImm32(isFirstFragment), link);
-        jit.branch32(CCallHelpers::AboveOrEqual, index, Address(link, Butterfly::offsetOfVectorLength())).linkTo(done, &jit);
-        jit.move(link, butterfly);
-        jit.jump().linkTo(done, &jit);
-    });
 }
 
 } // namespace JSC::AOT::Ownership

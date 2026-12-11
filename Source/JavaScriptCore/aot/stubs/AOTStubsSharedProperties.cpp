@@ -595,7 +595,7 @@ void Access::store(PutMode mode)
     if (keyIsNoCell.isSet() && mode != PutMode::Define) {
         keyIsNoCell.link(&jit);
         jumpToStubForElements(putSharedElement(mode == PutMode::Strict), 3);
-    } else if (keyIsNoCell.isSet() && Ownership::hasInlineForms()) {
+    } else if (keyIsNoCell.isSet() && Ownership::isOn()) {
         // In the writable vector of a pristine array, to define an element is to store it.
         keyIsNoCell.link(&jit);
         slowPath.append(jit.branchIfNotInt32(name));
