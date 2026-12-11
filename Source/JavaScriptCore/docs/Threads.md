@@ -360,7 +360,8 @@ under way as if all its cells had been allocated since that began.
 
 The thread whose allocation starts a collection stops itself and conducts the first pause, which usually is the only one. The
 collector thread conducts everything else: concurrent marking and the pauses after it, collections that were asked for, and a
-stop that takes more than half a millisecond, because a straggler may be waiting for the thread.
+stop that takes more than half a millisecond, because a straggler may be waiting for the thread. While the system refuses the collector
+thread, `new Thread()` throws, and the root conducts whole collections where it next allocates, sleeps or waits for one.
 
 If there is a core for each, the threads that a pause interrupts spin and work for the conductor (`HelpingThreads`). Each runs the
 concurrent constraints of its own heap, marks from there, takes part in what marking is left, and resets its own allocators and
