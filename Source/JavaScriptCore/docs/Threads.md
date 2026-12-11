@@ -446,9 +446,14 @@ operations are optimized as in a program without threads, and so are shared ones
 - **Stray accesses.** The analysis speaks of an operation and its operands. A record that looks into any other object is stray: it goes back to the source of a copy
   (`f(...list)`, `Object.keys()`), does the work of another operation, or is built for a loop or a join. So is one-thread code of the library under a shared operation. It is a
   fault if a shared operation of the unit, in front of it or behind it, is given that object, unless the names that it touches are not raced or a burst covers it. Objects
-  are matched through joins, and by the path that they were loaded over. A closed unit that still has one fails the build. If that one is in a shared form it is
-  only late, and fails only under `--aot-check=Validate`. Not noted: tests of a shape or a kind of storage, and what a shared built-in or iteration reads in a shared form.
-  The back end, and a copy that Plan or the front end leaves out, are not checked.
+  are matched through joins, and by the path that they were loaded over. A closed unit that still has one fails the build, also if the alarm is false.
+  These are not checked, so an optimization that does one of them has to ask about sharing itself:
+  - What the back end fuses, and a copy that Plan or the front end leaves out.
+  - Tests of a shape, of a kind of storage or of a first store, and the reads that return a result field by field.
+  - An object that is loaded again over more than four steps, or by anything but a read of a variable, a name or an element.
+  - A name whose bit in `LocationMasks` is also that of a name of the same object which is not raced.
+  - A stray access in a shared form, which corrupts nothing but may be late or torn: under a shared built-in or iteration, on the rest list of a callee if that list
+    is shared, and in a closed unit unless the build has `--aot-check=Validate`.
 - **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second
   might find a value of another type. A loop with a shared operation is at most unrolled.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
