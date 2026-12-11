@@ -31,16 +31,21 @@ constexpr unsigned tagShift = 24;
 constexpr uint32_t tagMask = 0xffu << tagShift;
 constexpr uint32_t lockBits = ThreadLocks::heldBit | ThreadLocks::sharedBit;
 
-enum class Use : uint8_t { Read, Write, StoreElement };
+enum class Use : uint8_t { Read, ReadElement, Write, StoreElement };
+constexpr bool onlyReads(Use use) { return use <= Use::ReadElement; }
+
+// Added to the cell of a section. The others are the thread's own.
+constexpr uintptr_t sectionUsesOtherCells = 1;
 
 // The letters of the variable TTL, which the compiler and the program both read.
 enum class Switch : char {
     Off = 'o',
     NoWatchpoints = 'f', // A section begins with a fence, so that nobody needs a barrier.
     FireOnce = '1', // A watchpoint is not set again.
-    NoSegments = 's',
+    Segments = 's', // Otherwise a SharedWrite array is closed and copied when it grows.
     NoInlineForms = 'i',
     Counts = 'c',
+    Stress = 'x',
     UnsoundNoSections = 'H',
     UnsoundNoValidation = 'V',
     UnsoundNoWaiting = 'W',
@@ -53,6 +58,21 @@ enum class Counter : uint8_t { Sections, Locks, LocksWhileUnwatched, Reviews, Cl
 
 extern constinit thread_local OwnershipWords* s_wordsOfThread;
 void forgetWordsOfThread();
+
+// A SharedCellLocker for one element or one look at the length, which leaves an array SharedWrite.
+extern constinit thread_local bool s_lockerLetsOthersAppend;
+class OneElementLocker : public ThreadLocker {
+public:
+    explicit OneElementLocker(const JSCell* cell)
+    {
+        if (!threadsEnabled())
+            return;
+        m_word = &ThreadLocks::wordOf(cell);
+        s_lockerLetsOthersAppend = true;
+        ThreadLocks::lockShared(*m_word, cell);
+        s_lockerLetsOthersAppend = false;
+    }
+};
 
 void didCreateInstance(Instance&);
 void willDestroyInstance(Instance&);

@@ -950,15 +950,13 @@ void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell
     if (!shared.hasFormOfOwner(value) || (slot.isOutOfLine() && access.findsOffsetByShape))
         return;
 
-    const bool creates = value.opcode() == Opcode::PutSlotOrAdd && mayCreateListedField(access) && (value->isExpectedToCreate() || value->orderWordAfter());
-    if (!creates) {
-        if (slot.isOutOfLine() && representsAbsentAsZero(slot.representation)) {
-            shared.asOwner(cell, Ownership::Owned::Cell, isStored, [&](LBasicBlock givesUp) {
-                slots.storeIntoFilledSlot(cell, slot, location, stored, storedType, access.extensionWord, unlikelyEdge(givesUp), unlikelyEdge(givesUp));
-            });
-        }
-        return;
+    if (slot.isOutOfLine() && !value->isExpectedToCreate() && representsAbsentAsZero(slot.representation) && needsStorageFor(slot, storedType)) {
+        return shared.asOwner(cell, Ownership::Owned::Cell, isStored, [&](LBasicBlock givesUp) {
+            slots.storeIntoFilledSlot(cell, slot, location, stored, storedType, access.extensionWord, unlikelyEdge(givesUp), unlikelyEdge(givesUp));
+        });
     }
+    if (value.opcode() != Opcode::PutSlotOrAdd || !mayCreateListedField(access))
+        return;
 
     const LayoutSetID members = setOfMembersWithField(access);
     if (!testLikeliestKeyOrderStep(cell, members, singleElementSpan(access.key)))
@@ -983,7 +981,9 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
     const PlacedSlot& slot = access.slot;
     LBasicBlock isStored = newBlock();
     LBasicBlock done = newBlock();
-    storeAsOwner(value, cell, access, stored, storedType, done);
+    const bool asksOwnerFirst = slot.isOutOfLine() || value->isExpectedToCreate();
+    if (asksOwnerFirst)
+        storeAsOwner(value, cell, access, stored, storedType, done);
 
     LValue slotKey = nullptr;
     if (uint32_t lowestKey = slotKeyFor(slot.offset, slot.isOutOfLine()); lowestKey != noSlotKey && !access.findsOffsetByShape)
@@ -1000,6 +1000,8 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
         slots.storeSlot(base, slot, locationOfSlotAccess(access), stored, nullptr, storedType);
         m_out.jump(isStored);
         m_out.appendTo(creates);
+        if (!asksOwnerFirst)
+            storeAsOwner(value, cell, access, stored, storedType, done);
     }
 
     bool hasStub = slotKey && mayBeCreatedByStore(slot.representation) && stored.representation == Typed::representationOf(slot.representation);

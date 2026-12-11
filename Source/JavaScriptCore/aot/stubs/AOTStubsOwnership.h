@@ -25,11 +25,14 @@ enum class Owned : uint8_t { Cell, ReadableCell, Contiguous, Int32OrContiguous, 
 // In a section. A cell that passes needs no write barrier either.
 [[nodiscard]] CCallHelpers::JumpList branchUnlessOwned(CCallHelpers&, Owned, GPRReg cell, GPRReg scratch);
 
+// The same for a flat array that is SharedWrite.
+[[nodiscard]] CCallHelpers::JumpList loadButterflyIfWrittenByAll(CCallHelpers&, Owned, GPRReg array, GPRReg scratch, GPRReg butterfly);
+
 // For Int32OrContiguous. Ends the section unless it fails.
 void emitPop(CCallHelpers&, GPRReg array, GPRReg butterfly, GPRReg index, GPRReg result, CCallHelpers::JumpList& failed);
 
 // As CellLockAssembler::tryLock(), but it enters a section where the tag allows that.
-[[nodiscard]] CCallHelpers::JumpList tryEnterOrLock(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch, Use = Use::Write);
+[[nodiscard]] CCallHelpers::JumpList tryEnterOrLock(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch, Use = Use::Write, CCallHelpers::Label afterChangeOfTag = { });
 void leaveOrUnlock(StubAssembler&, GPRReg cell, GPRReg scratch);
 
 // For a SharedWrite or Segmented array. Any other jumps, and is in no section.

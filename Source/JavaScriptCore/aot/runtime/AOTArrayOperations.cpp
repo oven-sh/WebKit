@@ -1133,6 +1133,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayPush, EncodedJSValue, (Instance* insta
 
 static JSArray* tryFastSlice(VM& vm, JSGlobalObject* globalObject, JSArray* array, int64_t from, int64_t to)
 {
+    SharedCellLocker locker { array };
     if (!array->isPristine() || globalObject->isHavingABadTime())
         return nullptr;
     IndexingType shape = array->indexingType() & IndexingShapeMask;

@@ -595,6 +595,18 @@ void Access::store(PutMode mode)
     if (keyIsNoCell.isSet() && mode != PutMode::Define) {
         keyIsNoCell.link(&jit);
         jumpToStubForElements(putSharedElement(mode == PutMode::Strict), 3);
+    } else if (keyIsNoCell.isSet() && Ownership::hasInlineForms()) {
+        // In the writable vector of a pristine array, to define an element is to store it.
+        keyIsNoCell.link(&jit);
+        slowPath.append(jit.branchIfNotInt32(name));
+        slowPath.append(jit.branchTest32(CCallHelpers::Signed, name));
+        slowPath.append(jit.branchIfNotType(receiver, ArrayType));
+        slowPath.append(jit.branchTest8(CCallHelpers::Zero, Address(receiver, JSCell::typeInfoFlagsOffset()), TrustedImm32(IsPristine)));
+        jit.load8(Address(receiver, JSCell::indexingTypeAndMiscOffset()), T10);
+        jit.and32(TrustedImm32(IndexingShapeAndWritabilityMask), T10);
+        jit.sub32(TrustedImm32(Int32Shape), T10);
+        slowPath.append(jit.branch32(CCallHelpers::Above, T10, TrustedImm32(ContiguousShape - Int32Shape)));
+        jumpToStubForElements(putSharedElement(true), 3);
     } else if (keyIsNoCell.isSet())
         slowPath.append(keyIsNoCell);
 

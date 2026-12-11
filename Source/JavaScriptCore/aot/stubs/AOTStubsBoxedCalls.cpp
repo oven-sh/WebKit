@@ -2149,6 +2149,12 @@ static void emitBoxedCallHandler(StubAssembler& jit, const BoxedCallHandler& han
         jit.jumpToStub(pushToSharedArray());
         return;
     }
+    if (handler.emit == emitArraySplice && jit.key().count() < 4 && Ownership::hasInlineForms()) {
+        checkCalleeRealm(jit, scratch, callsHostFunction);
+        return callOperationOfArrayAndArguments(jit, jit.key().count() == 3 ? Entry::operationAOTArraySpliceItemGeneric : Entry::operationAOTArraySpliceGeneric);
+    }
+    if (handler.emit == emitArraySlice && Ownership::hasInlineForms())
+        return emitArraySlice(jit, scratch, callsHostFunction);
     if (handler.calls.data() == arrayPopCalls && !jit.key().count() && Ownership::hasInlineForms()) {
         const GPRReg butterfly = jit.reuseScratch(StubRegister::A1);
         const GPRReg index = jit.reuseScratch(StubRegister::A2);

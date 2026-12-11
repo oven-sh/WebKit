@@ -238,7 +238,8 @@ static bool trySetHeldBit(Word& word, Kind kind)
 
 static ALWAYS_INLINE bool isWrittenByAll(const Entry& entry)
 {
-    return entry.isOfCell && Ownership::isWrittenByAll(Ownership::tagOf(Ownership::cellOf(*entry.word)));
+    int tag = entry.isOfCell ? Ownership::tagOf(Ownership::cellOf(*entry.word)) : 0;
+    return Ownership::isWrittenByAll(tag) && (tag == Ownership::Segmented || !Ownership::s_lockerLetsOthersAppend);
 }
 
 static ALWAYS_INLINE bool tryTakeSlot(Word& word, Entry& entry)

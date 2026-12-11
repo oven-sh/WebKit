@@ -2020,6 +2020,11 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceGeneric, EncodedJSValue, (Instan
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySpliceGeneric);
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArraySpliceGeneric);
+    if (threadsEnabled()) [[unlikely]] {
+        CellLocker locker { array };
+        JSArray* removed = array->isPristine() ? trySpliceInPlace(globalObject, array, JSValue::decode(start), JSValue::decode(deleteCount), { }) : nullptr;
+        OPERATION_RETURN(scope, removed ? JSValue::encode(removed) : spliceInEngine(instance, array, start, deleteCount, { }));
+    }
     if (JSArray* removed = trySpliceInPlace(globalObject, array, JSValue::decode(start), JSValue::decode(deleteCount), { })) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(removed));
     JSArray* result = trySpliceFast(globalObject, vm, array, JSValue::decode(start), JSValue::decode(deleteCount), { });
@@ -2033,6 +2038,11 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceItemGeneric, EncodedJSValue, (In
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySpliceItemGeneric);
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArraySpliceItemGeneric);
+    if (threadsEnabled()) [[unlikely]] {
+        CellLocker locker { array };
+        JSArray* removed = array->isPristine() ? trySpliceInPlace(globalObject, array, JSValue::decode(start), JSValue::decode(deleteCount), singleElementSpan(item)) : nullptr;
+        OPERATION_RETURN(scope, removed ? JSValue::encode(removed) : spliceInEngine(instance, array, start, deleteCount, singleElementSpan(item)));
+    }
     if (JSArray* removed = trySpliceInPlace(globalObject, array, JSValue::decode(start), JSValue::decode(deleteCount), singleElementSpan(item))) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(removed));
     JSArray* result = trySpliceFast(globalObject, vm, array, JSValue::decode(start), JSValue::decode(deleteCount), singleElementSpan(item));

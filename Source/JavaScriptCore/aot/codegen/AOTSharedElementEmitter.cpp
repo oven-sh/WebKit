@@ -179,8 +179,11 @@ void SharedElementEmitter::asOwner(CellPointer cell, Ownership::Owned kind, LBas
     if (alsoOwned)
         cells.append(alsoOwned->value());
     inSectionOfOwner(kind, cells.span(), givesUp, [hasSecond = !!alsoOwned](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-        if (hasSecond)
-            failed.append(Ownership::branchUnlessOwned(jit, Ownership::Owned::Cell, params[2].gpr(), params[0].gpr()));
+        if (!hasSecond)
+            return;
+        jit.addPtr(CCallHelpers::TrustedImm32(Ownership::sectionUsesOtherCells), params[1].gpr(), params[0].gpr());
+        Ownership::emitBeginSection(jit, params[0].gpr(), params[0].gpr());
+        failed.append(Ownership::branchUnlessOwned(jit, Ownership::Owned::Cell, params[2].gpr(), params[0].gpr()));
     });
     {
         SetForScope isInSection(s_isGeneratingSection, true);
@@ -232,10 +235,11 @@ void SharedElementEmitter::storeElementOrElse(const ValueContext& value, ValueID
 {
     auto [cell, index] = cellAndIndexOrElse(value, base, position, otherwise);
     const Ownership::Owned kind = vectorThatTakes(singleElementSpan(stored));
-    inSectionOfOwner(kind, std::array { cell.value(), index.value(), boxed.value() }, otherwise, [kind](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+    inSectionOfOwner(kind, std::array { cell.value(), index.value(), boxed.value() }, otherwise, [kind, isInLoop = generator().paysForCodeInLine(value.block())](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
         const GPRReg length = params[0].gpr();
         const GPRReg index = params[2].gpr();
         const GPRReg butterfly = params.gpScratch(0);
+        CCallHelpers::JumpList isNotOwned = isInLoop ? std::exchange(failed, { }) : CCallHelpers::JumpList();
         requireThatOwnedVectorTakes(jit, kind, params, 3, failed);
         jit.loadPtr(CCallHelpers::Address(params[1].gpr(), JSObject::butterflyOffset()), butterfly);
         failed.append(jit.branch32(CCallHelpers::AboveOrEqual, index, CCallHelpers::Address(butterfly, Butterfly::offsetOfVectorLength())));
@@ -243,6 +247,15 @@ void SharedElementEmitter::storeElementOrElse(const ValueContext& value, ValueID
         CCallHelpers::Jump isInside = jit.branch32(CCallHelpers::Below, index, CCallHelpers::Address(butterfly, Butterfly::offsetOfPublicLength()));
         jit.add32(CCallHelpers::TrustedImm32(1), index, length);
         jit.store32(length, CCallHelpers::Address(butterfly, Butterfly::offsetOfPublicLength()));
+        if (isInLoop) {
+            CCallHelpers::Jump isAppended = jit.jump();
+            isNotOwned.link(&jit);
+            failed.append(Ownership::loadButterflyIfWrittenByAll(jit, kind, params[1].gpr(), length, butterfly));
+            requireThatOwnedVectorTakes(jit, kind, params, 3, failed);
+            failed.append(jit.branch32(CCallHelpers::AboveOrEqual, index, CCallHelpers::Address(butterfly, Butterfly::offsetOfPublicLength())));
+            jit.store64(params[3].gpr(), CCallHelpers::BaseIndex(butterfly, index, CCallHelpers::TimesEight));
+            isAppended.link(&jit);
+        }
         isInside.link(&jit);
         Ownership::emitEndSection(jit);
     });

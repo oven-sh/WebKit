@@ -31,7 +31,7 @@ bool has(Switch which)
 // Tags then change as often as they can, so that any race test goes through the changes.
 static bool isStressed()
 {
-    static const bool isSet = has(static_cast<Switch>('x'));
+    static const bool isSet = has(Switch::Stress);
     return isSet;
 }
 
@@ -49,9 +49,10 @@ struct DataWatchpoint {
         timeWhenPaid = std::min(std::max(timeWhenPaid.load(), now - credit) + (now - start) * timePerCost, now + 50_ms);
     }
 
-    // Only once no section that began before it is left.
+    Lock lock;
     std::atomic<bool> hasFired { false };
-    bool isFiring { false };
+    // And no section that began before that is left.
+    std::atomic<bool> isQuiet { false };
     std::atomic<MonotonicTime> timeWhenPaid { };
 };
 
@@ -71,6 +72,7 @@ static constinit OwnershipWords s_wordsOfNoThread = [] {
     return words;
 }();
 constinit thread_local OwnershipWords* s_wordsOfThread = &s_wordsOfNoThread;
+constinit thread_local bool s_lockerLetsOthersAppend;
 static constinit std::array<std::atomic<uint64_t>, 256> s_youngCellsByTag { };
 static constinit std::atomic<uint64_t> s_nanosecondsInBarriers { };
 
@@ -108,7 +110,7 @@ static void updateWords(Carrier& carrier)
 {
     OwnershipWords& words = carrier.instance->ownership;
     auto expect = [&](uint32_t& word, const DataWatchpoint& watchpoint, uint32_t tag, IndexingType shape = NoIndexingShape) {
-        bool isSet = !carrier.isMarking && !watchpoint.hasFired && !watchpoint.isFiring && words.tag != NoTag;
+        bool isSet = !carrier.isMarking && !watchpoint.hasFired && words.tag != NoTag;
         WTF::atomicStore<MemoryOrder::Relaxed>(&word, (isSet ? tag : NoTag) << tagShift | shape);
     };
     expect(words.owned, carrier.ownersAreAlone, words.tag);
@@ -121,61 +123,61 @@ static void updateWords(Carrier& carrier)
 
 static void updateWords(std::span<Carrier> carriers)
 {
+    Locker locker { s_lock };
     for (Carrier& carrier : carriers) {
         if (carrier.instance)
             updateWords(carrier);
     }
 }
 
-// A section waits for nothing, so this is in no cycle of waiters.
-static void waitForSections(std::span<Carrier> carriers, JSCell* cellOrAny)
+static bool anySection(std::span<Carrier> carriers, NOESCAPE const Invocable<bool(uintptr_t)> auto& matches)
 {
-    for (Carrier& carrier : carriers) {
-        if (!carrier.instance)
-            continue;
-        auto current = [&] { return WTF::atomicLoad<MemoryOrder::Acquire>(&carrier.instance->ownership.section); };
-        JSCell* awaited = cellOrAny ? cellOrAny : current();
-        for (unsigned round = 0; awaited && current() == awaited; ++round) {
-            RELEASE_ASSERT(&carrier.instance->ownership != s_wordsOfThread);
-            if (round < 200)
-                spinLoopPause(4);
-            else
-                Thread::yield();
-        }
-    }
+    Locker locker { s_lock };
+    return std::ranges::any_of(carriers, [&](Carrier& carrier) {
+        return carrier.instance && matches(std::bit_cast<uintptr_t>(WTF::atomicLoad<MemoryOrder::Acquire>(&carrier.instance->ownership.section)));
+    });
 }
 
-// A tag has been changed, with a fence. A section names an open cell that it uses, but not each one that its thread owns.
+// The cell's tag has been changed, with a fence. A section waits for nothing, so this is in no cycle of waiters.
 static void waitUntilSeen(DataWatchpoint& watchpoint, std::span<Carrier> carriers, JSCell* cell)
 {
-    if (watchpoint.hasFired || has(Switch::UnsoundNoWaiting))
+    if (watchpoint.isQuiet || has(Switch::UnsoundNoWaiting))
         return;
-    Locker locker { s_lock };
-    if (has(Switch::NoWatchpoints))
-        return waitForSections(carriers, cell);
-    if (watchpoint.hasFired)
-        return;
-    MonotonicTime start = MonotonicTime::now();
-    bool fires = watchpoint.isInDebt(start);
-    if (fires) {
-        count(Counter::Firings);
-        watchpoint.isFiring = true;
-        updateWords(carriers);
+    RELEASE_ASSERT(!s_wordsOfThread->section);
+    if (!has(Switch::NoWatchpoints)) {
+        Locker locker { watchpoint.lock };
+        if (!watchpoint.hasFired) {
+            MonotonicTime start = MonotonicTime::now();
+            if (watchpoint.isInDebt(start)) {
+                count(Counter::Firings);
+                watchpoint.hasFired = true;
+                updateWords(carriers);
+            }
+            count(Counter::Barriers);
+            RELEASE_ASSERT(!syscall(SYS_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0));
+            watchpoint.charge(start);
+            s_nanosecondsInBarriers += (MonotonicTime::now() - start).nanosecondsAs<uint64_t>();
+        }
+        if (watchpoint.hasFired && !anySection(carriers, [](uintptr_t section) { return !!section; })) {
+            watchpoint.isQuiet = true;
+            return;
+        }
     }
-    count(Counter::Barriers);
-    RELEASE_ASSERT(!syscall(SYS_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0));
-    waitForSections(carriers, fires ? nullptr : cell);
-    watchpoint.hasFired = fires;
-    watchpoint.isFiring = false;
-    watchpoint.charge(start);
-    s_nanosecondsInBarriers += (MonotonicTime::now() - start).nanosecondsAs<uint64_t>();
+    auto mayUseCell = [&](uintptr_t section) { return section == std::bit_cast<uintptr_t>(cell) || section & sectionUsesOtherCells; };
+    for (unsigned round = 0; anySection(carriers, mayUseCell); ++round) {
+        if (round < 100)
+            spinLoopPause(4);
+        else
+            Thread::yield();
+    }
 }
 
 static void setAgainIfPaid(DataWatchpoint& watchpoint, std::span<Carrier> carriers)
 {
     if (!watchpoint.hasFired || !watchpoint.maySetAgain())
         return;
-    Locker locker { s_lock };
+    Locker locker { watchpoint.lock };
+    watchpoint.isQuiet = false;
     watchpoint.hasFired = false;
     updateWords(carriers);
 }
@@ -206,9 +208,9 @@ uint32_t takeFromOtherOwner(JSCell* cell, Use use)
         }
         if (!tryChangeTag(cell, tag, BeingTaken))
             continue;
-        count(use == Use::Read ? Counter::TakesByReaders : Counter::Takes);
+        count(onlyReads(use) ? Counter::TakesByReaders : Counter::Takes);
         if (!owner.isMarking)
-            waitUntilSeen(owner.ownersAreAlone, singleElementSpan(owner), nullptr);
+            waitUntilSeen(owner.ownersAreAlone, singleElementSpan(owner), cell);
         tryChangeTag(cell, BeingTaken, Unowned);
     }
 }
@@ -274,9 +276,8 @@ static bool tryTag(Instance& instance, JSCell* cell, Use use)
     int tag = tagOf(cell);
     if (tag < 0 || tag > Closed || instance.mutatorShouldBeFenced || words.tag == NoTag || !mayHaveOwner(cell->type()))
         return false;
-    bool hasReaders = ThreadLocks::wordOf(cell).load() & ThreadLocks::sharedBit;
     int wanted = words.tag;
-    if (isStressed() ? use != Use::Write && words.random & 0x10000 : tag >= Unowned || hasReaders || &cell->owningVM() != instance.vm) {
+    if (isStressed() ? use != Use::Write && words.random & 0x10000 : tag >= Unowned || &cell->owningVM() != instance.vm) {
         if (use == Use::Write || (use == Use::StoreElement && !mayBeWrittenByAll(cell))) {
             if (tag && tag < Unowned)
                 tryChangeTag(cell, tag, Unowned);
@@ -284,7 +285,7 @@ static bool tryTag(Instance& instance, JSCell* cell, Use use)
         }
         if (s_openCellsStayOpen.hasFired || (tag == Closed && !s_openCellsStayOpen.maySetAgain()))
             return false;
-        wanted = use == Use::Read ? SharedRead : SharedWrite;
+        wanted = onlyReads(use) ? SharedRead : SharedWrite;
     } else if (s_carriers[words.tag].ownersAreAlone.hasFired)
         return false;
     if (!tag && !paysToRemember(words, cell))
@@ -319,11 +320,13 @@ extern "C" void SYSV_ABI aotReviewOwnership(Instance* instance, uintptr_t cellAn
         return;
     }
     int tag = tagIn(takeFromOtherOwner(cell, use));
+    if (isWrittenByAll(tag) && (use == Use::ReadElement || use == Use::StoreElement) && tagIn(WTF::atomicLoad<MemoryOrder::Relaxed>(&words.sharedWrite)) == SharedWrite)
+        return;
     s_wordsOfThread = &words;
     // Of another realm of this thread.
     if (tag >= FirstOwner && tag != static_cast<int>(words.tag))
         tryChangeTag(cell, tag, Unowned);
-    else if (tag >= (use == Use::Read ? SharedWrite : SharedRead) && tag <= Segmented)
+    else if (tag >= (onlyReads(use) ? SharedWrite : SharedRead) && tag <= Segmented)
         CellLocker closes { cell };
 }
 
@@ -367,7 +370,7 @@ static uint64_t holeOf(JSArray* array)
 static bool tryAddFragment(Instance& instance, JSArray* array, Butterfly* full, uint32_t length, uint64_t hole)
 {
     VM& vm = *instance.vm;
-    if (has(Switch::NoSegments) || length > MAX_STORAGE_VECTOR_LENGTH / 2 || (ThreadLocks::wordOf(array).load() & lockBits))
+    if (!has(Switch::Segments) || length > MAX_STORAGE_VECTOR_LENGTH / 2 || (ThreadLocks::wordOf(array).load() & lockBits))
         return false;
     uint32_t vectorLength = 2 * length + 1;
     void* base = vm.auxiliarySpace().allocate(vm, Butterfly::totalSize(0, 0, true, (vectorLength + 2) * sizeof(uint64_t)), nullptr, AllocationFailureMode::ReturnNull);
@@ -386,19 +389,22 @@ static bool tryAddFragment(Instance& instance, JSArray* array, Butterfly* full, 
 
     if (!tryEnterSectionOfAll(instance.ownership, array))
         return false;
-    uint64_t header = WTF::atomicLoad<MemoryOrder::Acquire>(std::bit_cast<uint64_t*>(array));
-    int tag = tagIn(header >> 32);
-    bool mayGrow = isWrittenByAll(tag) && !(header >> 32 & lockBits) && !array->structure()->outOfLineCapacity() && hole == holeOf(array);
-    if (mayGrow && array->butterflyWithoutLock() == full && full->publicLength() == length && full->vectorLength() == length) {
-        vectorOf(grown)[vectorLength] = std::bit_cast<uintptr_t>(full) | (tag == Segmented ? 0 : isFirstFragment);
-        // With elementsMayMove(), which sends the readers that know nothing of fragments to the lock.
-        uint64_t segmented = (header << 8 >> 8) | static_cast<uint64_t>(Segmented) << 56 | static_cast<uint64_t>(TypeInfoPerCellBit) << 48;
-        auto pair = [](uint64_t low, Butterfly* high) { return static_cast<unsigned __int128>(std::bit_cast<uintptr_t>(high)) << 64 | low; };
-        if (__sync_bool_compare_and_swap(std::bit_cast<unsigned __int128*>(array), pair(header, full), pair(segmented, grown))) {
+    ThreadLocks::Word& word = ThreadLocks::wordOf(array);
+    uint32_t header = headerOf(word).load();
+    auto* butterflyWord = std::bit_cast<std::atomic<Butterfly*>*>(std::bit_cast<uintptr_t>(array) + JSObject::butterflyOffset());
+    bool mayGrow = isWrittenByAll(tagIn(header)) && !(header & lockBits) && !array->structure()->outOfLineCapacity() && hole == holeOf(array);
+    if (mayGrow && butterflyWord->load() == full && full->publicLength() == length && full->vectorLength() == length) {
+        bool isFlat = tagIn(header) != Segmented;
+        vectorOf(grown)[vectorLength] = std::bit_cast<uintptr_t>(full) | (isFlat ? isFirstFragment : 0);
+        // elementsMayMove() sends the readers that know nothing of fragments to the lock. A cell is not always aligned for one
+        // compare-and-swap of both words, so the held bit says that the butterfly is yet to follow.
+        if (isFlat && headerOf(word).compare_exchange_strong(header, header | Segmented << tagShift | TypeInfoPerCellBit << 16 | ThreadLocks::heldBit)) {
+            butterflyWord->store(grown, std::memory_order_release);
+            word.store(static_cast<uint8_t>(header), std::memory_order_release);
+            count(Counter::Segmentations);
             count(Counter::Fragments);
-            if (tag != Segmented)
-                count(Counter::Segmentations);
-        }
+        } else if (!isFlat && butterflyWord->compare_exchange_strong(full, grown))
+            count(Counter::Fragments);
     }
     endSection(instance.ownership);
     return mayGrow;
