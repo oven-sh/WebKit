@@ -552,6 +552,7 @@ void VMGroup::resumeOtherThreads() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     uint8_t wanted = std::exchange(m_wantedByStopper, 0);
     if (!wanted)
         return;
+    dataLogLnIf(Options::logGC(), "[Threads: one stopped the others for ", (MonotonicTime::now() - m_startOfStop).milliseconds(), "ms]");
     // However often they are stopped, the others get about half of the time.
     if (resumeThreads(m_stoppedByThread, wanted, GiveTurn::Yes)) {
         MonotonicTime now = MonotonicTime::now();
