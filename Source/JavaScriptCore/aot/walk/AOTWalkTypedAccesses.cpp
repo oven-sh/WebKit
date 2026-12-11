@@ -1969,7 +1969,7 @@ Reference readFilledFieldOfProvenObject(Walker& walker, Reference object, Proper
     if (!walker.has(Mechanism::TypedOperations) || !object || !object.isValue() || walker.isUnreachable())
         return { };
     std::optional<ReceiversOfTypedAccess> receivers = findReceiversOfTypedAccess(walker, walker.typeOf(object));
-    if (!receivers)
+    if (!receivers || mayMeetThreadsAtSlot(walker, receivers->members.span(), key))
         return { };
     FieldOfTypedAccess field = describeFieldOfTypedAccess(walker, *receivers, key, { }, true);
     if (field.coverage != CoverageOfTypedAccess::EveryReceiver || !field.liesInOneSlot || slotHoldsMarkForTypedAccess(walker, *receivers, key))

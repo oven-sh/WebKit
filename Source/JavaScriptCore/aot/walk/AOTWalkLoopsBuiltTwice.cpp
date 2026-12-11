@@ -2209,7 +2209,7 @@ bool Walker::turnHoldsInnerLoops() const
 bool Walker::isInvariantInSpecializedVersion(Reference reference, IterationPurity purity) const
 {
     // What a shared access by name asks of its holder, it asks in each turn.
-    if (accessesShared(AbstractHeap::ObjectFields) && !accessesShared(AbstractHeap::Elements))
+    if (accessesShared(AbstractHeap::ObjectFields) && !accessesShared(AbstractHeap::Elements) && !isInBurst(*this))
         return false;
     std::optional<uint32_t> loop = specializedOpenLoop(purity);
     return loop && reference && reference.isRecord() && isInvariantInLoop(*loop, reference) && typeOf(reference) == ownTypeOf(reference);
@@ -4284,6 +4284,8 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         return false;
     size_t operatorsMadeInFront = m_operatorsMadeInFrontOfLoops.size();
     ValueID row = isUnreachable() || tellsTextFromListOfIteration ? ValueID() : findRowThatHeadReadsOffListInFront(*this, inputHead, preview);
+    if (row && isSharedOperation(*this, row))
+        return false;
     if (row && m_isVersioningDryRun)
         return true;
     BlockID rowIsNotFound;
@@ -4319,6 +4321,9 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
     bool mayHoistFields = !row && !standsInCopyOfLoopAround && !tellsTextFromListOfIteration && (members.isEmpty() || (!members[0].slotReadInLoop && !members[0].readOfVariableInLoop && !members[0].readOfRowInLoop)) && (!isUnreachable() || m_isVersioningDryRun);
     if (mayHoistFields)
         fieldReads = findUnknownListFields(*this, inputHead, preview);
+    auto isShared = [&](ValueID read) { return read && isSharedOperation(*this, read); };
+    if (hasThreads() && (fieldReads.containsIf(isShared) || (!row && !members.isEmpty() && members[0].slotReadInLoop && isShared(members[0].slotReadInLoop->read)))) [[unlikely]]
+        return false;
     if (!fieldReads.isEmpty() && m_isVersioningDryRun)
         return true;
     Vector<HoistedUnknownField, 4> hoistedFields;
@@ -5501,6 +5506,8 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
 {
     if (!m_buysTwoBuilds && !m_isVersioningDryRun)
         return false;
+    if (std::optional<bool> isBuilt = hasThreads() ? SharedAccesses::tryVersionLoopAsBurst(*this, inputHead, preview, entering) : std::nullopt) [[unlikely]]
+        return *isBuilt;
     size_t frameIndex = m_frames.size() - 1;
     const BodyIndex& index = *m_frames[frameIndex].index;
     LoopID loop = index.loopOf(inputHead);
@@ -5666,6 +5673,8 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
                 hoistedVariableChecks.append({ variable, held, StatisticID::ImportedFunctionReadsHoisted }), hoistedImportedFunctionGuards.append(variable);
         }
     }
+    if (hasThreads()) [[unlikely]]
+        hoistedVariableChecks.removeAllMatching([&](const HoistedVariableCheck& check) { return mustReadBindingInEachTurn(*this, check.variable, check.field); });
     for (const auto& [place, entered] : steppedAtHead.asTheyEntered) {
         bool isStepOfText = entered.contents == IndexedIteration::Contents::Text;
         bool isAskedInFront = entered.hasProtocolFallback && (isStepOfText || entered.contents == IndexedIteration::Contents::View) && entered.isDeadAfterLoop;
@@ -6313,6 +6322,8 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     };
     bool isVersionedOnlyForCallee = !hasTestInFront && hasNoCheckedBinding && !specializedPreview && genericVersionHasEntry && !preview.effects.mayRunOtherCode() && steppedAtHead.asTheyEntered.isEmpty() && checksCalleeInEveryIteration();
     hasTestInFront |= isVersionedOnlyForCallee;
+    if (!hasTestInFront && hasThreads() && genericVersionHasEntry && !preview.effects.mayRunOtherCode() && SharedAccesses::burstPaysByItself(*this)) [[unlikely]]
+        hasTestInFront = asksAtHead = true;
     bool hasNothingToAskInFront = !hasTestInFront && !guardsFilledSlots && hasNoCheckedBinding && !specializedPreview && !holdsCounterBelowRoom && !guardsSecondCounters;
     bool turnAroundHoldsLists = isIterationEffectFree() && m_versionedLoops.last().frameIndex == frameIndex && m_versionedLoops.last().inputHead != inputHead && everyElementReadIsGuarded(*this, inputHead);
     bool isBoughtForListsFoundFromInFront = hasNothingToAskInFront && !turnAroundHoldsLists && genericVersionHasEntry && !preview.effects.mayRunOtherCode() && (turnsReadListsFoundFromInFront(program(), index, inputHead) || m_turnsOfRowTakeApartListsFromInFront || (m_turnsOfRowAskLengthsOfViewsFromInFrontForWrittenPlaces && !preview.effects.writes.overlaps(LocationMasks(AbstractHeapSet { AbstractHeap::TypedArrayStorage }))));
@@ -6495,6 +6506,8 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
 
     if (unswitches && !specializedPreview && preview.effects.mayRunOtherCode())
         return false;
+    if (hasThreads()) [[unlikely]]
+        SharedAccesses::beginFrontOfBurst(*this);
     Origin origin = m_origin;
     BlockID genericStart = unswitches ? addBlock() : sharedStart;
     bool checksVariableInFront = false;
@@ -7645,7 +7658,10 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
                     listsMadeHere.append(underlyingCellOf(m_code, list.name.id()).index());
             }
             SetForScope listsOverLists(m_listsMadeHereOfTypedBuildOverListsTestedInFront, WTF::move(listsMadeHere));
-            walkCopyOfLoop(inputHead, specializedEntryValues.span());
+            if (hasThreads()) [[unlikely]]
+                SharedAccesses::walkTypedCopyOfLoop(*this, inputHead, specializedEntryValues.span());
+            else
+                walkCopyOfLoop(inputHead, specializedEntryValues.span());
         }
         noteEffectsOfCopy(!isCopyBeside && !walksOtherKindOf(inputHead));
         m_typedBuildTestsNothing = (!hasTestInFront || (isGuardedByCalleeAlone && !counters.containsIf(isCheckedOnBackEdge))) && hasNoCheckedBinding && m_speculationCount == guessesOpenedInFront;

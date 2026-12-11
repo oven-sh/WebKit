@@ -10,6 +10,7 @@
 
 #include "AOTAccessEmitter.h"
 #include "AOTBuiltinTypes.h"
+#include "AOTBurstEmitter.h"
 #include "AOTCompileUnit.h"
 #include "AOTConstantEmitter.h"
 #include "AOTConversionEmitter.h"
@@ -1774,6 +1775,9 @@ void ElementAccessEmitter::readFromDoubleOrInt32Storage(const ValueContext& valu
 
 ValueID ElementAccessEmitter::findReadAfterPresenceTest(const ValueContext& test)
 {
+    // A read in front of a burst is watched by the loads that it makes itself.
+    if (const Bursts::Part* part = BurstEmitter::partOf(m_code, test.id()); part && !part->isInTurn)
+        return { };
     const Terminator& terminator = m_code.at(test.block()).terminator;
     if (!test.isBranchCondition() || checksBounds() || terminator.kind != TerminatorKind::Branch || terminator.conditionOperand() != test.id())
         return { };

@@ -13,6 +13,7 @@
 #include "IncrementalSweeper.h"
 #include "JSCInlines.h"
 #include "LLIntThreads.h"
+#include "LoopHolds.h"
 #include "MachineStackMarker.h"
 #include "ThreadMemory.h"
 #include "ThreadScheduler.h"
@@ -537,6 +538,7 @@ void VMGroup::stopOtherThreads(VM& vm, uint8_t wanted) WTF_IGNORES_THREAD_SAFETY
             }
         });
         m_wantedByStopper = wanted;
+        LoopHolds::didStopOtherThreads();
     }
     s_stoppedGroup = this;
 }

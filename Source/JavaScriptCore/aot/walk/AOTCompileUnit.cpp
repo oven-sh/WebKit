@@ -1044,14 +1044,13 @@ bool CompileWorker::walkAndSweep(CodeUnit unit)
     return walkAndSweep(unit, walkModeFor(m_inputs.walk, unit));
 }
 
-bool CompileWorker::walkAndSweep(CodeUnit unit, WalkMode way)
+bool CompileWorker::walkAndSweep(CodeUnit unit, WalkMode way, std::shared_ptr<SharingLedger> ledger)
 {
     const WalkInputs& inputs = m_inputs.walk;
     CurrentWorkScope work(inputs.program, unit.function, "walk"_s);
 
     bool isWalked;
     bool withdrawsSecondCounters;
-    std::shared_ptr<SharingLedger> ledger;
     do {
         m_types.reset();
         if (m_walker->hasBegunUnit())
@@ -1091,6 +1090,8 @@ bool CompileWorker::walkAndSweep(CodeUnit unit, WalkMode way)
 
     work.setStep("sweep"_s);
     SweepTotals swept = Sweep(*m_roomsOfSweep).run(SweepInputs { inputs.program, inputs.facts, inputs.plan, m_types, inputs.options.shouldMisfoldBranchInSweep, inputs.options.shouldDropEdgeInSweep, inputs.options.checksEffects }, code);
+    if (code.bursts() && (ledger = SharedAccesses::ledgerForNextWalkBehindSweep(*m_walker))) [[unlikely]]
+        return walkAndSweep(unit, way, WTF::move(ledger));
 
     if (inputs.options.verifiesCode) {
         work.setStep("verify"_s);

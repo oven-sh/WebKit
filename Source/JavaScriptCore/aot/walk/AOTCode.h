@@ -1040,6 +1040,8 @@ struct LiveAtSuspension {
     uint32_t count { 0 };
 };
 
+class Bursts;
+
 class Code {
     WTF_MAKE_NONCOPYABLE(Code);
 public:
@@ -1077,6 +1079,7 @@ public:
 
     std::span<const FactUse> factUses() const LIFETIME_BOUND { return m_factUses.span(); }
     std::span<const PollWithFate> pollsWithFates() const LIFETIME_BOUND { return m_pollsWithFates.span(); }
+    const Bursts* bursts() const { return m_bursts.get(); }
 
     bool hasHandlers() const { return m_hasHandlers; }
     bool hasBoxesForHandlers() const { return m_hasBoxesForHandlers; }
@@ -1195,6 +1198,12 @@ public:
     void letListRememberStorageAtSite(ValueID, bool takesAnyValueAtFirst = false);
     void letListForgetStorageAtSite(ValueID);
     ValueID append(BlockID, const Draft&, TypeID proven, EffectTraits);
+    // These five are for when the walk has ended. A new operation goes behind the names that the block begins with.
+    ValueID prepend(BlockID, Opcode, Origin, EffectTraits);
+    ValueID prepend(BlockID, Operation);
+    void removeStore(ValueID);
+    void markShared(ValueID);
+    void setBursts(std::shared_ptr<const Bursts> bursts) { m_bursts = WTF::move(bursts); }
     void noteEffectsBelieved(ValueID, const Effects&);
     void noteTestsPassedFor(ValueID, const PassedTest&);
     const PassedTest* testsPassedFor(ValueID) const;
@@ -1362,6 +1371,7 @@ private:
     BitVector m_mergedObjects;
     Vector<ValueID> m_valuesThatFoldedArithmeticGives;
     Vector<PollWithFate> m_pollsWithFates;
+    std::shared_ptr<const Bursts> m_bursts;
     struct ChangeToOlderPart {
         EdgeID closed;
         BlockID entered;

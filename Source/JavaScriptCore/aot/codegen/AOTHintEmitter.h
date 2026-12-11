@@ -19,6 +19,10 @@ public:
     explicit HintEmitter(CodeGenerator& generator) : OperationEmitter(generator) { }
 
     void generateLoopHint(const ValueContext&);
+    void generateBeginBurst(const ValueContext&);
+    void generateBurstGoesOn(const ValueContext&);
+    void generateHoldListForBurst(const ValueContext&);
+    void generateEndBurst(const ValueContext&);
     void generateEndCellLifetime(const ValueContext&);
     void generateReleaseArray(const ValueContext&);
     void generateReleaseList(const ValueContext&);

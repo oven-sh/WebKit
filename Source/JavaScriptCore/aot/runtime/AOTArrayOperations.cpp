@@ -251,6 +251,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTConvertToDoubleStorage, void, (Ins
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTConvertToDoubleStorage);
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTConvertToDoubleStorage);
+    CellLocker locker { array };
     switch (array->indexingMode()) {
     case ArrayWithInt32:
     case CopyOnWriteArrayWithDouble:
