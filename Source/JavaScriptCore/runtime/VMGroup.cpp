@@ -251,18 +251,16 @@ void VMGroup::whileStopped(VM& vm, uint8_t stopped, const ScopedLambda<void()>& 
 static constexpr Seconds longestQuickStop = 500_us;
 
 // A slow stop has usually waited for a thread that has no core. A thread that spins then keeps a core from it, and uses up its own
-// time slice. This goes up with each slow stop and down with each other one. It is about the machine, so all groups share it.
-static constinit std::atomic<int> s_recentSlowStops;
-
-static bool coresAreBusy()
+// time slice.
+bool VMGroup::coresAreBusy() const
 {
-    return s_recentSlowStops.load(std::memory_order_relaxed) >= 8;
+    return m_recentSlowStops.load() >= 8;
 }
 
-static void noteLengthOfStop(Seconds length)
+void VMGroup::noteLengthOfStop(Seconds length)
 {
     int change = length > 2 * longestQuickStop ? 4 : -1;
-    s_recentSlowStops.store(std::clamp(s_recentSlowStops.load(std::memory_order_relaxed) + change, 0, 24), std::memory_order_relaxed);
+    m_recentSlowStops.store(std::clamp(m_recentSlowStops.load() + change, 0, 24));
 }
 
 // This does not yield: on a busy machine, that would cost the thread its time slice in every pause.
@@ -882,6 +880,7 @@ bool VMGroup::tryStopForPauseQuickly()
     ask(m_stoppedByCollector, wantedForCollection);
     if (waitFor(m_stoppedByCollector, wantedForCollection, longestQuickStop).isEmpty())
         return true;
+    m_startOfFailedQuickStop = m_startOfPause;
     m_stoppedByCollector.shrink(0);
     didEndStopOfAll();
     return false;
@@ -894,7 +893,7 @@ MonotonicTime VMGroup::stopForPause()
         before = MonotonicTime::now();
         stopThreads(wantedForCollection, nullptr, m_stoppedByCollector);
     }
-    noteLengthOfStop(MonotonicTime::now() - before);
+    noteLengthOfStop(MonotonicTime::now() - std::exchange(m_startOfFailedQuickStop, std::nullopt).value_or(before));
     m_startOfPause = std::max(before, MonotonicTime::now() - patienceOfStoppedThreads);
     m_collectorWaitsForStragglers.store(false);
     s_stoppedGroup = this;

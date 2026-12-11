@@ -268,6 +268,8 @@ private:
     void didBlock(VM&);
     void stopWhileWanted(VM&, uint8_t stopped);
     void helpWithPause(VMGroupMember&);
+    bool coresAreBusy() const;
+    void noteLengthOfStop(Seconds);
     void startCollection(VM&);
     void requestCollection(VM&);
     void requestCollectionIfDue(VM&);
@@ -298,6 +300,8 @@ private:
     std::atomic<bool> m_didRequestCollection { false };
     std::atomic<bool> m_collectorWaitsForStragglers { false };
     std::atomic<bool> m_eachThreadHasCore { true };
+    // Goes up with each slow stop and down with each other one. Only the conductor writes it.
+    std::atomic<int> m_recentSlowStops { 0 };
     Atomic<unsigned> m_numberOfCollections { 0 };
     std::atomic<size_t> m_bytesAllowed { 0 };
     std::atomic<size_t> m_bytesAllowedWithoutThreads { 0 };
@@ -306,6 +310,7 @@ private:
     size_t m_bytesForThreads { 0 };
     MonotonicTime m_endOfLastCollection { MonotonicTime::now() };
     MonotonicTime m_startOfPause;
+    std::optional<MonotonicTime> m_startOfFailedQuickStop;
     std::optional<Seconds> m_lengthOfEarlierPauses;
     Members m_stoppedByCollector;
 
