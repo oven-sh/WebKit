@@ -63,9 +63,9 @@ private:
     DoublyLinkedList<ThreadWaiter> m_wokenWaiters;
     // Threads that have failed, promises that others have rejected, and registries that have something to clean up.
     Deque<JSCell*> m_tasks;
+    HashSet<Ref<AwaitedAnswer>> m_awaitedAnswers;
     // Under the lock of the JSThread.
     Vector<Ref<ThreadWaiter>, 1> m_joiners;
-    HashSet<Ref<AwaitedAnswer>> m_awaitedAnswers;
     RefPtr<AwaitedImports> m_awaitedImports;
 };
 

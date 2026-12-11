@@ -124,47 +124,64 @@ Ref<AwaitedAnswer> AwaitedAnswer::add(VM& vm, VM& vmOfAnswerer, FindThread&& fin
     if (!asker)
         return answer;
     ThreadMailbox& mailbox = asker->ensureMailbox();
+    answer->m_mailbox = &mailbox;
+    ++s_numberInUse;
     {
-        Locker locker { asker->m_lock };
-        // Those whose task was dropped with its ticket.
-        unsigned removed = 0;
-        mailbox.m_awaitedAnswers.removeIf([&](auto& each) { return each->isOver() && ++removed; });
+        Locker locker { mailbox.m_lock };
         mailbox.m_awaitedAnswers.add(answer);
-        s_numberInUse.fetch_add(1);
-        s_numberInUse.fetch_sub(removed);
     }
     WTF::storeLoadFence();
     answer->giveUpIfAnswererJoins(asker);
     return answer;
 }
 
-void AwaitedAnswer::remove(VM& vm)
+AwaitedAnswer::~AwaitedAnswer() = default;
+
+bool AwaitedAnswer::tryEnd()
 {
-    if (JSThread* asker = vm.groupMember()->thread) {
-        Locker locker { asker->m_lock };
-        if (ThreadMailbox* mailbox = asker->mailbox(); mailbox && mailbox->m_awaitedAnswers.remove(this))
-            s_numberInUse.fetch_sub(1);
+    if (m_isOver.exchange(true))
+        return false;
+    if (RefPtr mailbox = std::exchange(m_mailbox, nullptr)) {
+        Locker locker { mailbox->m_lock };
+        mailbox->m_awaitedAnswers.remove(this);
+        --s_numberInUse;
     }
+    return true;
+}
+
+Vector<Ref<AwaitedAnswer>> AwaitedAnswer::allOf(ThreadMailbox& mailbox)
+{
+    Locker locker { mailbox.m_lock };
+    return copyToVector(mailbox.m_awaitedAnswers);
+}
+
+// Joins can form a cycle of their own, or a long chain that each further join would walk again.
+static void followJoins(JSThread* thread, NOESCAPE const auto& visit)
+{
+    constexpr unsigned mostJoins = 256;
+    for (unsigned i = 0; thread && i < mostJoins; ++i, thread = thread->joined())
+        visit(thread);
 }
 
 NEVER_INLINE void AwaitedAnswer::giveUpThoseThatCannotCome(JSThread* joined)
 {
     WTF::storeLoadFence();
-    for (unsigned i = 0; joined && i < mostJoinsToFollow; ++i, joined = joined->joined()) {
-        if (!joined->mailbox())
-            continue;
-        Vector<Ref<AwaitedAnswer>> answers;
+    followJoins(joined, [](JSThread* asker) {
+        if (!asker->mailbox())
+            return;
+        RefPtr<ThreadMailbox> mailbox;
         {
-            Locker locker { joined->m_lock };
-            if (ThreadMailbox* mailbox = joined->mailbox())
-                answers = copyToVector(mailbox->m_awaitedAnswers);
+            Locker locker { asker->m_lock };
+            mailbox = asker->mailbox();
         }
-        for (auto& answer : answers)
-            answer->giveUpIfAnswererJoins(joined);
-    }
+        if (!mailbox)
+            return;
+        for (auto& answer : allOf(*mailbox))
+            answer->giveUpIfAnswererJoins(asker);
+    });
 }
 
-// The asker cannot end, so no join that leads to it has ended since it was seen.
+// The asker cannot end, so only a termination ends a join that leads to it.
 void AwaitedAnswer::giveUpIfAnswererJoins(JSThread* asker)
 {
     JSThread* joined = nullptr;
@@ -172,10 +189,10 @@ void AwaitedAnswer::giveUpIfAnswererJoins(JSThread* asker)
         joined = ThreadCarrier::of(m_vmOfAnswerer).modules.joinedByRoot.get();
     else if (JSThread* answerer = m_findAnswerer())
         joined = answerer->joined();
-    for (unsigned i = 0; joined && joined != asker && i < mostJoinsToFollow; ++i)
-        joined = joined->joined();
-    if (joined == asker && tryEnd())
-        m_giveUp(*this);
+    followJoins(joined, [&](JSThread* each) {
+        if (each == asker && tryEnd())
+            m_giveUp();
+    });
 }
 
 bool ThreadWaiterQueue::remove(ThreadWaiter& waiter)
