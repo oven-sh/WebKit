@@ -264,7 +264,7 @@ auto SynchronizationEmitter::findAtomicField(const ValueContext& value, bool sto
             return;
         if (slot.storage != SlotStorage::Inline || slot.holdsAccessor || slot.deferredFunction || slot.typeOfRawValue || slot.isLeftOutByMakers)
             return;
-        if (m_plan.layout(layout).holdsRawValueFromBirth(*field) || sharedAccessGoesByName(m_program, m_facts, m_plan, std::span { &layout, 1 }, *key, stores))
+        if (m_plan.layout(layout).holdsRawValueFromBirth(*field) || sharedAccessGoesByName(m_program, m_facts, reference, *key, stores))
             return;
         if (fieldAt(m_program, reference).form || m_facts.field(reference).formOfValue || !types().overlap(typeIDOf(value->argumentsOperands()[0]), types().forLayout(layout)))
             return;
