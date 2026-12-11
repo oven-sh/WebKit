@@ -513,12 +513,13 @@ struct Builtin {
     uint16_t memberCount { 0 };
     BuiltinOverloadID firstOverload { };
     uint16_t overloadCount { 0 };
-    bool isNamedByText { false };
-    bool isAddedAtFirstRead { false };
-    bool isAddedAsEnumerable { false };
-    bool canBeListed { false };
-    bool isReadWithoutType { false };
+    bool isNamedByText : 1 { false };
+    bool isAddedAtFirstRead : 1 { false };
+    bool isAddedAsEnumerable : 1 { false };
+    bool canBeListed : 1 { false };
+    bool isReadWithoutType : 1 { false };
 };
+static_assert(sizeof(Builtin) == 40, "Every executable keeps thousands of these.");
 
 enum class BuiltinWordOfCell : uint8_t { None, Followed, Unfollowed, MarkedWhereFilled };
 

@@ -66,6 +66,10 @@ public:
     size_t size() const { return m_threads.size(); }
     LargeWeakMaps& largeWeakMaps() LIFETIME_BOUND { return m_largeWeakMaps; }
 
+    // Until the end of this pause, no other marker is woken and nobody sleeps. Both take longer than marking a little.
+    void markAlone();
+    void willMarkConcurrently();
+
     // Without a lock, the step may write to nothing but the heap that it is given and its VM.
     void forEachHeapInParallel(const ScopedLambda<void(Heap&)>&);
     // MarkingConstraintSet::executeConvergence(). Each thread goes on to mark from its own roots for a while.
@@ -78,6 +82,7 @@ private:
 
     void run(const Task&, const ScopedLambda<void()>& meanwhile);
     bool executeConstraints(SlotVisitor&);
+    MonotonicTime latestEndOfPause() const;
     bool visitLargeWeakMaps(SlotVisitor&);
 
     Collector& m_collector;
@@ -88,6 +93,7 @@ private:
     Vector<Heap*> m_otherHeaps;
     LargeWeakMaps m_largeWeakMaps;
     bool m_largeWeakMapsAreAdvancing { false };
+    bool m_marksAlone { false };
     const Task* m_task { nullptr };
     [[maybe_unused]] std::array<uint8_t, 64> m_padding;
     std::atomic<size_t> m_numberOfUnfinishedTasks { 0 };

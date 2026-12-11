@@ -177,6 +177,7 @@ private:
     std::span<const ValueID> valuesOf(BlockID) const;
 
     bool isBrief(const Operation&) const;
+    bool canLeaveRopeAlone(const Operation&) const;
     bool makesConstantCell(std::span<const ValueID> operands) const;
     bool mayWaitOrLeave(const Operation&) const;
     bool readSamePlace(const Operation&, const Operation&) const;
@@ -218,6 +219,24 @@ bool BurstChecker::isBrief(const Operation& operation) const
     if (operation.opcode == Opcode::GetStringCodeUnit)
         return m_types.at(m_code.at(operation.stringOperand()).type).isOpaque(OpaqueKind::FlatString);
     return traits.isPure() || (others | Bursts::hints | Bursts::accessesOfHeldLists).contains(operation.opcode);
+}
+
+// In a burst TryResolveRope fails for a rope, which leaves it to the generic copy. So a FlattenString behind it has nothing to resolve.
+bool BurstChecker::canLeaveRopeAlone(const Operation& operation) const
+{
+    if ((operation.opcode != Opcode::TryResolveRope && operation.opcode != Opcode::FlattenString) || makesConstantCell(operation.operands()))
+        return false;
+    if (operation.opcode == Opcode::TryResolveRope)
+        return true;
+    if (operation.mayStayRope())
+        return false;
+    bool isBehindTest = operation.block() != m_begin;
+    m_code.forEachIncomingEdgeUnsealed(operation.block(), [&](const Edge& edge) {
+        const Terminator& end = m_code.at(edge.from).terminator;
+        const Operation* test = end.kind == TerminatorKind::Branch && m_code.at(end.notTaken()).to != operation.block() ? &m_code.at(end.conditionOperand()) : nullptr;
+        isBehindTest &= test && test->opcode == Opcode::TryResolveRope && test->stringOperand() == operation.stringOperand() && Bursts::contains(m_code, m_burst, end.conditionOperand());
+    });
+    return isBehindTest;
 }
 
 // Its first use makes it, under the lock of the tables.
@@ -300,6 +319,10 @@ void BurstChecker::followHolds()
         uint16_t takenByBranch = 0;
         for (ValueID id : valuesOf(block)) {
             const Operation& operation = m_code.at(id);
+            if (canLeaveRopeAlone(operation)) {
+                partOf(id);
+                continue;
+            }
             if (!isBrief(operation))
                 return fail(id, "is not brief"_s);
             if (holds.perhapsAny && mayWaitOrLeave(operation))

@@ -18,6 +18,7 @@
 #include <span>
 
 #include "AOTWalkKnown.h"
+#include "AOTWalkSharing.h"
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -124,6 +125,8 @@ static Reference flattenInFrontOfLoopForFlattening(Walker& walker, Reference str
     // Resolving a rope takes time and memory of its size and may throw, so it is only done ahead of a read that is sure to come.
     if (!isRead || walker.hasFailed())
         return { };
+    if (isInBurst(walker) && loop == walker.innermostOpenLoop())
+        return flattenForSpecializedVersion(walker, string, origin);
     Draft flatten = draftOfFlatStringForFlattening(string, origin);
     flatten.setIsReadOperands(conditions.span());
     if (Reference flat = walker.flatStringOfOtherVersion(string, conditions.span())) {

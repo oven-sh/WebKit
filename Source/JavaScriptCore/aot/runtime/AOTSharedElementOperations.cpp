@@ -39,6 +39,65 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTFindSharedElement, EncodedJSValue,
     return JSValue::encode(element && element.isDouble() ? jsNumber(element.asDouble()) : element);
 }
 
+static std::span<std::atomic<uint64_t>> wordsOfVector(JSArray& array, uint32_t count)
+{
+    return unsafeMakeSpan(std::bit_cast<std::atomic<uint64_t>*>(array.butterfly()), count);
+}
+
+// No other thread has the target. It is contiguous, with room for `count` and no length yet.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryCopyFilledSharedElements, size_t, (Instance* instance, JSCell* targetCell, JSCell* sourceCell, uint32_t count))
+{
+    JSArray& target = *cellArgument<JSArray>(targetCell, Entry::operationAOTTryCopyFilledSharedElements);
+    JSArray& source = *cellArgument<JSArray>(sourceCell, Entry::operationAOTTryCopyFilledSharedElements);
+    RELEASE_ASSERT(target.indexingMode() == ArrayWithContiguous && count <= target.butterfly()->vectorLength());
+    SharedCellLocker locker { &source };
+    IndexingType type = source.indexingType();
+    if (!(hasInt32(type) || hasDouble(type) || hasContiguous(type)) || count > source.butterfly()->publicLength())
+        return false;
+    auto from = wordsOfVector(source, count);
+    auto to = wordsOfVector(target, count);
+    for (uint32_t index = 0; index < count; ++index) {
+        uint64_t word = from[index].load(std::memory_order_relaxed);
+        JSValue value = JSValue::decode(word);
+        if (hasDouble(type))
+            value = std::isnan(std::bit_cast<double>(word)) ? JSValue() : jsNumber(std::bit_cast<double>(word));
+        if (!value || value.isUndefined())
+            return false;
+        to[index].store(JSValue::encode(value), std::memory_order_relaxed);
+    }
+    WTF::storeStoreFence();
+    target.butterfly()->setPublicLength(count);
+    instance->vm->writeBarrier(&target);
+    return true;
+}
+
+// No other thread has the source. It may fail with some of the values stored.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryPutSharedElements, size_t, (Instance* instance, JSCell* targetCell, JSCell* sourceCell, uint32_t count))
+{
+    JSArray& target = *cellArgument<JSArray>(targetCell, Entry::operationAOTTryPutSharedElements);
+    JSArray& source = *cellArgument<JSArray>(sourceCell, Entry::operationAOTTryPutSharedElements);
+    RELEASE_ASSERT(hasContiguous(source.indexingType()) && count <= source.butterfly()->publicLength());
+    CellLocker locker { &target };
+    IndexingType mode = target.indexingMode();
+    if ((mode != ArrayWithInt32 && mode != ArrayWithDouble && mode != ArrayWithContiguous) || count > target.butterfly()->publicLength())
+        return false;
+    auto from = wordsOfVector(source, count);
+    auto to = wordsOfVector(target, count);
+    for (uint32_t index = 0; index < count; ++index) {
+        uint64_t word = from[index].load(std::memory_order_relaxed);
+        JSValue value = JSValue::decode(word);
+        if (mode == ArrayWithDouble) {
+            if (!value.isNumber() || std::isnan(value.asNumber()))
+                return false;
+            word = std::bit_cast<uint64_t>(value.asNumber());
+        } else if (mode == ArrayWithInt32 && !value.isInt32())
+            return false;
+        to[index].store(word, std::memory_order_relaxed);
+    }
+    instance->vm->writeBarrier(&target);
+    return true;
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTSizeOfSharedCollection, size_t, (Instance*, JSCell* collection))
 {
     // Code for one thread passes the table that it has found striped. If that is being settled, the code was wrong to count on one thread.

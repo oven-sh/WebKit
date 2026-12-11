@@ -2412,7 +2412,8 @@ static bool buildGuardedReadOfSharedList(Walker& walker, const BodyValue& value)
 static bool buildPlainVectorOfNumbersInListReadsInLoops(Walker& walker, const BodyValue& value, const std::optional<HoistedArrayGuard>& tested)
 {
     bool asks = value.opcode() == Opcode::HasContiguousIndex;
-    if (asks && (!tested || !isNumericStorage(tested->storage) || tested->turnsStoreIntoLists))
+    // A burst has no other way to read a list that it holds.
+    if (asks && (!tested || ((!isNumericStorage(tested->storage) || tested->turnsStoreIntoLists) && !isInBurstOverLists(walker))))
         return false;
     std::optional<GuardedReadInListReadsInLoops> guarded = findGuardedReadInListReadsInLoops(walker.currentBodyIndex());
     if (!guarded || value.id() != (asks ? guarded->test : guarded->read))
@@ -2486,6 +2487,25 @@ static bool isSumOfIntegers(const Code& code, Reference number)
     return sums.contains(made.opcode) && (made.form() == OperatorForm::CheckedIntegers || made.form() == OperatorForm::Integers);
 }
 
+static std::optional<PassedTest> restartUnlessInsideList(Walker& walker, Reference list, Reference position, Origin origin)
+{
+    std::optional<PassedTest> fromZeroUp = walker.canRestartIteration() && walker.types().at(walker.typeOf(position)).isInteger() ? walker.findNonNegativeProof(position) : std::nullopt;
+    Reference length = fromZeroUp ? buildArrayLength(walker, list, origin) : Reference();
+    Reference test = length ? buildIntegerOperator(walker, Opcode::Less, position, length, origin) : Reference();
+    if (!test || !test.isValue() || walker.code().isConstant(test.id()))
+        return std::nullopt;
+    BlockID passed = walker.addBlock();
+    BlockID failed = walker.addBlock(BlockFrequency::Rare);
+    walker.branch(test, passed, failed, true);
+    walker.continueIn(failed);
+    if (!walker.isUnreachable())
+        walker.restartIteration();
+    walker.continueIn(passed);
+    walker.recordSpeculation();
+    std::optional<PassedTest> below = walker.isUnreachable() || walker.hasFailed() ? std::nullopt : walker.findPassedTest(test);
+    return below ? walker.boundsProofFromChecks(list, position, length, *fromZeroUp, *below) : std::nullopt;
+}
+
 static bool tryStoreWithHoistedStorageGuard(Walker& walker, const BodyValue& value)
 {
     constexpr Walker::IterationPurity purity = Walker::IterationPurity::KnownEffectsOnly;
@@ -2518,7 +2538,7 @@ static bool tryStoreWithHoistedStorageGuard(Walker& walker, const BodyValue& val
     if (!list || !list.isValue() || !position || !stored || !walker.isInvariantInSpecializedVersion(list, purity) || !walker.iterationsPreserveArrayGuards(list, purity))
         return staysTyped();
     std::optional<PassedTest> inside = walker.findWhatHoldsPositionInsideList(list, position);
-    if (!inside)
+    if (!inside && !isInBurstOverLists(walker))
         return staysTyped();
     Origin origin = written.origin();
     origin.isTailCall = false;
@@ -2539,6 +2559,14 @@ static bool tryStoreWithHoistedStorageGuard(Walker& walker, const BodyValue& val
     }
     if (!tested->isWritable || tested->storage != kindAsked || tested->admitsInt32Storage)
         return staysTyped();
+    // Among shared lists, the length that this one was made with is forgotten.
+    if (!inside) [[unlikely]] {
+        inside = restartUnlessInsideList(walker, list, position, origin);
+        if (walker.isUnreachable() || walker.hasFailed())
+            return true;
+        if (!inside)
+            return staysTyped();
+    }
     if (mayBeNaN) {
         Draft isItself(Opcode::StrictEq, origin);
         walker.chooseConservativeFields(isItself);

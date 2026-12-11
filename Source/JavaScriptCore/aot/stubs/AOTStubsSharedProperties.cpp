@@ -326,6 +326,19 @@ void Access::read(RunsCode runsCode)
         slowPath.append(exits.isAbsent);
         slowPath.append(exits.cannot);
     });
+    // These words change only with the other threads stopped.
+    armFor({ Slot::Kind::TypedArrayLength }, [&](const CachedSlot& slot) {
+        slowPath.append(jit.branchTest8(CCallHelpers::NonZero, Address(receiver, JSArrayBufferView::offsetOfMode()), TrustedImm32(resizabilityAndAutoLengthMask)));
+        Jump readsByteOffset = slot.branchIfFlag(jit, Slot::readsByteOffset);
+        jit.load64(Address(receiver, JSArrayBufferView::offsetOfLength()), T10);
+        Label hasWord = jit.label();
+        slowPath.append(jit.branch64(CCallHelpers::Above, T10, TrustedImm32(std::numeric_limits<int32_t>::max())));
+        boxInt32(jit, T10, receiver);
+        jit.returnToCaller();
+        readsByteOffset.link(&jit);
+        jit.load64(Address(receiver, JSArrayBufferView::offsetOfByteOffset()), T10);
+        jit.jump().linkTo(hasWord, &jit);
+    });
     if (runsCode == RunsCode::Yes) {
         armFor({ Slot::fieldOfGetter }, [&](const CachedSlot& slot) {
             returnFieldUnlessAbsent(slot);
@@ -662,7 +675,9 @@ void Access::test(PresenceQuestion question)
     }
 
     slowPath.link(&jit);
-    OperationCall call { .saves = OperationCall::Saves::CallerSavedRegisters, .secondArgumentIn = receiver, .thirdArgumentIn = name };
+    OperationCall call { .secondArgumentIn = receiver, .thirdArgumentIn = name };
+    if (jit.key() != hasOwnSharedByValBoxed())
+        call.saves = OperationCall::Saves::CallerSavedRegisters;
     call.constantArguments[0] = OperationCall::ConstantArgument { operationArgumentGPR(3), question == PresenceQuestion::In };
     jit.callOperationAndReturn(namedBy == NamedBy::Number ? Entry::operationAOTHasSharedById : Entry::operationAOTHasSharedByVal, call);
 
@@ -724,6 +739,7 @@ StubSignature signatureOfFindSharedById(StubKey key) { return signatureOfGetShar
 StubSignature signatureOfFindSharedByVal(StubKey key) { return signatureOfGetSharedByVal(key); }
 StubSignature signatureOfHasSharedById(StubKey key) { return signatureOfGetSharedById(key); }
 StubSignature signatureOfHasSharedByVal(StubKey key) { return signatureOfGetSharedByVal(key); }
+StubSignature signatureOfHasOwnSharedByValBoxed(StubKey key) { return signatureOfGetSharedByVal(key); }
 StubSignature signatureOfPutSharedById(StubKey) { return SharedProperties::signatureFor(SharedProperties::NamedBy::Number, 2, false); }
 StubSignature signatureOfPutSharedByVal(StubKey) { return SharedProperties::signatureFor(SharedProperties::NamedBy::Key, 3, false); }
 
@@ -733,6 +749,13 @@ void generateFindSharedById(StubAssembler& jit) { SharedProperties::generate(jit
 void generateFindSharedByVal(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Key, &SharedProperties::Access::read, SharedProperties::RunsCode::No); }
 void generateHasSharedById(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Number, &SharedProperties::Access::test, static_cast<PresenceQuestion>(jit.key().form())); }
 void generateHasSharedByVal(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Key, &SharedProperties::Access::test, static_cast<PresenceQuestion>(jit.key().form())); }
+
+void generateHasOwnSharedByValBoxed(StubAssembler& jit)
+{
+    jit.boxBooleanAtEveryReturn();
+    SharedProperties::generate(jit, SharedProperties::NamedBy::Key, &SharedProperties::Access::test, PresenceQuestion::HasOwn);
+}
+
 void generatePutSharedById(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Number, &SharedProperties::Access::store, static_cast<PutMode>(jit.key().form())); }
 void generatePutSharedByVal(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Key, &SharedProperties::Access::store, static_cast<PutMode>(jit.key().form())); }
 
