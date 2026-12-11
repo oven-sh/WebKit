@@ -27,12 +27,12 @@
 #include "JSString.h"
 #include "MarkedSpace.h"
 #include "MatchResult.h"
+#include "OwnLastIndices.h"
 #include "RegExp.h"
 #include "RegExpCachedResult.h"
 #include "RegExpGlobalData.h"
 #include "RegExpMatchesArray.h"
 #include "RegExpObject.h"
-#include "VMGroup.h"
 #include "YarrInterpreter.h"
 #include "YarrJIT.h"
 #include <array>
@@ -146,12 +146,9 @@ static MatchRegisters allocateMatchRegisters(StubAssembler& jit)
     return isRope;
 }
 
-// RegExp::forCurrentThread(), except that it makes no copy.
-static void loadRegExpToMatchWith(StubAssembler& jit, GPRReg regExpObject, GPRReg regExp, GPRReg scratch, JumpList& hasNoCopy)
+// RegExp::forCurrentThread(), except that it makes no copy. Only bytecode needs it: any thread can use an atom or code of the image.
+static void loadRegExpOfCurrentThread(StubAssembler& jit, GPRReg regExp, GPRReg scratch, JumpList& hasNoCopy)
 {
-    loadRegExp(jit, regExpObject, regExp);
-    if (!jit.options().usesThreads)
-        return;
     Jump isPrecise = jit.branchTestPtr(CCallHelpers::NonZero, regExp, TrustedImm32(PreciseAllocation::halfAlignment));
     jit.and64(TrustedImm32(static_cast<int32_t>(MarkedBlock::blockMask)), regExp, scratch);
     jit.loadPtr(Address(scratch, MarkedBlock::offsetOfHeader + MarkedBlock::Header::offsetOfVM()), scratch);
@@ -170,13 +167,6 @@ static void loadRegExpToMatchWith(StubAssembler& jit, GPRReg regExpObject, GPRRe
     jit.load64(BaseIndex(regExp, scratch, CCallHelpers::TimesEight, JSCellButterfly::offsetOfData()), regExp);
     hasNoCopy.append(jit.branchTest64(CCallHelpers::Zero, regExp));
     isOwn.link(&jit);
-}
-
-static void loadRegExpToMatchWithAndFlags(StubAssembler& jit, const MatchRegisters& registers, GPRReg regExpObject, JumpList& slowCases)
-{
-    const GPRReg flags = registers.length;
-    loadRegExpToMatchWith(jit, regExpObject, registers.regExp, flags, slowCases);
-    jit.load16(Address(registers.regExp, RegExp::offsetOfFlags()), flags);
 }
 
 static void loadRegExpAndFlags(StubAssembler& jit, const MatchRegisters& registers, GPRReg regExpObject)
@@ -324,44 +314,90 @@ static void searchForAtom(StubAssembler& jit, const MatchRegisters& registers, s
     popMatchFrame(jit, scratch, savedOperands);
 }
 
-JumpList findRecentLastIndex(CCallHelpers& jit, GPRReg value, GPRReg place)
+static Address recentLastIndexAt(GPRReg place) { return Address(place, OBJECT_OFFSETOF(OwnLastIndices::Recent, value)); }
+
+static void loadPlaceOfRecentLastIndex(CCallHelpers& jit, GPRReg value, GPRReg place)
 {
-    jit.urshift32(value, TrustedImm32(VMGroupMember::OwnLastIndices::shiftOfAddress), place);
-    jit.and32(TrustedImm32(VMGroupMember::OwnLastIndices::maskOfOffset), place);
+    jit.urshift32(value, TrustedImm32(OwnLastIndices::shiftOfAddress), place);
+    jit.and32(TrustedImm32(OwnLastIndices::maskOfOffset), place);
     jit.addPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(thread.recentLastIndices)), place);
-    JumpList isNotFound { jit.branchPtr(CCallHelpers::NotEqual, Address(place, OBJECT_OFFSETOF(VMGroupMember::OwnLastIndices::Recent, regExp)), value) };
+}
+
+[[nodiscard]] static JumpList findRecentLastIndex(CCallHelpers& jit, GPRReg value, GPRReg place)
+{
+    loadPlaceOfRecentLastIndex(jit, value, place);
+    JumpList isNotFound { jit.branchPtr(CCallHelpers::NotEqual, Address(place, OBJECT_OFFSETOF(OwnLastIndices::Recent, key)), value) };
     isNotFound.append(jit.branchTest8(CCallHelpers::Zero, Address(value, RegExpObject::offsetOfRegExpAndFlags()), TrustedImm32(RegExpObject::sharedLiteralFlag)));
-    // It may have been restricted to a thread since.
+    // It may be restricted to a thread.
     isNotFound.append(jit.branchTest8(CCallHelpers::NonZero, Address(value, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
     return isNotFound;
 }
 
-void loadRecentLastIndex(CCallHelpers& jit, GPRReg place, GPRReg result)
+[[nodiscard]] static Jump branchIfPlainLastIndex(CCallHelpers& jit, GPRReg regExpObject)
 {
-    jit.load64(Address(place, OBJECT_OFFSETOF(VMGroupMember::OwnLastIndices::Recent, value)), result);
+    return jit.branchTest8(CCallHelpers::Zero, Address(regExpObject, RegExpObject::offsetOfRegExpAndFlags()), TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag));
 }
 
-void storeRecentLastIndex(CCallHelpers& jit, GPRReg regExpObject, GPRReg place, GPRReg number)
+JumpList tryLoadRecentLastIndex(CCallHelpers& jit, GPRReg value, GPRReg result)
 {
-    jit.store64(number, Address(place, OBJECT_OFFSETOF(VMGroupMember::OwnLastIndices::Recent, value)));
+    JumpList failed = findRecentLastIndex(jit, value, result);
+    jit.load64(recentLastIndexAt(result), result);
+    return failed;
+}
+
+JumpList tryStoreRecentLastIndex(CCallHelpers& jit, GPRReg value, GPRReg number, GPRReg place, GPRReg scratch)
+{
+    JumpList failed = findRecentLastIndex(jit, value, place);
+    Jump isThere = jit.branch64(CCallHelpers::Equal, Address(value, RegExpObject::offsetOfLastIndex()), number);
+    // lastIndexIsStoredWithoutLock()
+    loadRegExp(jit, value, scratch);
+    failed.append(jit.branchTest16(CCallHelpers::Zero, Address(scratch, RegExp::offsetOfFlags()), TrustedImm32(globalFlag | stickyFlag)));
+    jit.store64(number, Address(value, RegExpObject::offsetOfLastIndex()));
+    isThere.link(&jit);
+    jit.store64(number, recentLastIndexAt(place));
+    return failed;
+}
+
+JumpList tryLoadLastIndexForMatch(CCallHelpers& jit, GPRReg regExpObject, GPRReg result)
+{
+    jit.load64(Address(regExpObject, RegExpObject::offsetOfLastIndex()), result);
+    Jump isPlain = branchIfPlainLastIndex(jit, regExpObject);
+    JumpList failed = tryLoadRecentLastIndex(jit, regExpObject, result);
+    isPlain.link(&jit);
+    return failed;
+}
+
+void storeLastIndexBehindMatch(CCallHelpers& jit, GPRReg regExpObject, GPRReg number, GPRReg scratch)
+{
+    Jump isPlain = branchIfPlainLastIndex(jit, regExpObject);
+    loadPlaceOfRecentLastIndex(jit, regExpObject, scratch);
+#if ASSERT_ENABLED
+    Jump isFound = jit.branchPtr(CCallHelpers::Equal, Address(scratch, OBJECT_OFFSETOF(OwnLastIndices::Recent, key)), regExpObject);
+    jit.breakpoint();
+    isFound.link(&jit);
+#endif
+    jit.store64(number, recentLastIndexAt(scratch));
     Jump isThere = jit.branch64(CCallHelpers::Equal, Address(regExpObject, RegExpObject::offsetOfLastIndex()), number);
+    isPlain.link(&jit);
     jit.store64(number, Address(regExpObject, RegExpObject::offsetOfLastIndex()));
     isThere.link(&jit);
 }
 
-// Behind a match that has found the property writable, or among the recent ones.
-static void storeLastIndexOfAnyRegExp(StubAssembler& jit, GPRReg regExpObject, GPRReg number, GPRReg scratch)
+static void makeLastIndexRecentAndStartOver(StubAssembler& jit, JumpList& isNotRecent, GPRReg regExpObject, std::span<const GPRReg> operands, GPRReg scratch, Label begin, JumpList& slowCases)
 {
-    Jump isShared = branchIfReadOnlyLastIndex(jit, regExpObject);
-    jit.store64(number, Address(regExpObject, RegExpObject::offsetOfLastIndex()));
-    JumpList isDone { jit.jump() };
-    isShared.link(&jit);
-    isDone.append(findRecentLastIndex(jit, regExpObject, scratch));
-    storeRecentLastIndex(jit, regExpObject, scratch, number);
-    isDone.link(&jit);
+    if (isNotRecent.empty())
+        return;
+    isNotRecent.link(&jit);
+    pushMatchFrame(jit, operands);
+    jit.move(regExpObject, leafArgumentGPR(0));
+    jit.move(instanceGPR, leafArgumentGPR(1));
+    jit.callLeaf(Entry::operationAOTTryMakeLastIndexRecent, bytesPushedInMatchFrame);
+    popMatchFrame(jit, scratch, operands);
+    jit.branchTestPtr(CCallHelpers::NonZero, scratch).linkTo(begin, &jit);
+    slowCases.append(jit.jump());
 }
 
-static void matchFromLastIndex(StubAssembler& jit, const MatchRegisters& registers, const MatchOperands& operands, const MatchAnswers& answers, JumpList& slowCases, Label hasFound)
+static void matchFromLastIndex(StubAssembler& jit, const MatchRegisters& registers, const MatchOperands& operands, const MatchAnswers& answers, JumpList& isNotRecent, JumpList& slowCases, Label hasFound)
 {
     const auto [scratch, impl, regExp, characters, subjectLength, length] = registers;
     const GPRReg regExpObject = operands.regExpObject;
@@ -369,12 +405,8 @@ static void matchFromLastIndex(StubAssembler& jit, const MatchRegisters& registe
     const GPRReg flags = length;
     const GPRReg start = jit.reuseScratch(StubRegister::A3);
     const bool usesThreads = jit.options().usesThreads;
-    if (usesThreads) {
-        Jump isWritable = jit.branchTest8(CCallHelpers::Zero, Address(regExpObject, RegExpObject::offsetOfRegExpAndFlags()), TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag));
-        slowCases.append(findRecentLastIndex(jit, regExpObject, lastIndex));
-        loadRecentLastIndex(jit, lastIndex, lastIndex);
-        isWritable.link(&jit);
-    }
+    if (usesThreads)
+        isNotRecent.append(tryLoadLastIndexForMatch(jit, regExpObject, lastIndex));
     slowCases.append(jit.branchIfNotInt32(lastIndex));
     Jump isNotUnicode = jit.branchTest32(CCallHelpers::Zero, flags, TrustedImm32(unicodeFlags));
     slowCases.append(jit.branchTest32(CCallHelpers::Zero, Address(impl, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
@@ -392,7 +424,7 @@ static void matchFromLastIndex(StubAssembler& jit, const MatchRegisters& registe
     restIsTooShort.link(&jit);
     if (usesThreads) {
         jit.move(TrustedImm64(JSValue::encode(jsNumber(0))), lastIndex);
-        storeLastIndexOfAnyRegExp(jit, regExpObject, lastIndex, length);
+        storeLastIndexBehindMatch(jit, regExpObject, lastIndex, length);
     } else
         resetLastIndex(jit, regExpObject);
     returnResult(jit, TrustedImm64(answers.miss));
@@ -492,13 +524,17 @@ static void matchOnFlatProgram(StubAssembler& jit, const MatchRegisters& registe
     RELEASE_ASSERT(noOverlap(impl, programArgument, charactersArgument, lengthArgument, output));
     RELEASE_ASSERT(noOverlap(programArgument, charactersArgument, lengthArgument, output, instanceArgument, instanceGPR));
 
+    JumpList isMiss;
+    if (jit.options().usesThreads) {
+        loadRegExpOfCurrentThread(jit, regExp, length, slowCases);
+        isMiss.append(jit.branch32(CCallHelpers::Below, subjectLength, Address(regExp, RegExp::offsetOfMinimumSize())));
+    }
     slowCases.append(jit.branch8(CCallHelpers::NotEqual, Address(regExp, RegExp::offsetOfState()), TrustedImm32(RegExp::stateWithBytecode())));
     slowCases.append(jit.branch32(CCallHelpers::Above, Address(regExp, RegExp::offsetOfNumSubpatterns()), TrustedImm32(VMState::maxGroupsInRegExpMatchOutput)));
     const GPRReg bytecode = length;
     jit.loadPtr(Address(regExp, RegExp::offsetOfRegExpBytecode()), bytecode);
     jit.loadPtr(Address(bytecode, Yarr::BytecodePattern::offsetOfFlatProgram()), program);
     slowCases.append(jit.branchTestPtr(CCallHelpers::Zero, program));
-    JumpList isMiss;
     matchWholeTexts(jit, registers, operands, output, isMiss, hasFound);
 
     pushMatchFrame(jit, operands.all());
@@ -531,7 +567,7 @@ static void matchSubstringForArray(StubAssembler& jit, RegExpMatchResult form, c
     const FinishRegExpExecForm finish = FinishRegExpExecForm::OnSubstringWithObject;
     jit.load64(Address(operands.regExpObject, RegExpObject::offsetOfLastIndex()), scratch);
     slowCases.append(jit.branchIfNotNumber(scratch));
-    loadRegExpToMatchWithAndFlags(jit, registers, operands.regExpObject, slowCases);
+    loadRegExpAndFlags(jit, registers, operands.regExpObject);
     slowCases.append(jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(globalFlag | stickyFlag)));
     Jump isTooShort = jit.branch32(CCallHelpers::Below, subjectLength, Address(regExp, RegExp::offsetOfMinimumSize()));
     Jump hasNoCode = branchIfNotCompiled(jit, regExp);
@@ -568,10 +604,22 @@ static void matchSubstringForArray(StubAssembler& jit, RegExpMatchResult form, c
     matchOnFlatProgram(jit, registers, operands, answers, slowCases, isSearched);
 }
 
+static void storeBoundsOfAtom(StubAssembler& jit, const MatchRegisters& registers, GPRReg regExpObject)
+{
+    const auto [start, impl, regExp, characters, subjectLength, length] = registers;
+    const GPRReg output = regExp;
+    loadRegExp(jit, regExpObject, regExp);
+    jit.loadPtr(Address(regExp, RegExp::offsetOfAtom()), length);
+    jit.load32(Address(length, StringImpl::lengthMemoryOffset()), length);
+    jit.add32(start, length);
+    loadMatchOutput(jit, output);
+    jit.store32(start, matchOutputEntry(output, 0));
+    jit.store32(length, matchOutputEntry(output, 1));
+}
+
 static void matchAtom(StubAssembler& jit, const MatchRegisters& registers, const MatchOperands& operands, const MatchAnswers& answers, JumpList& slowCases, Label hasFound)
 {
     const auto [scratch, impl, regExp, characters, subjectLength, length] = registers;
-    const GPRReg output = regExp;
     JumpList hasNoAtom;
     JumpList isInNoNarrowText;
     loadAtom(jit, registers, hasNoAtom, slowCases, isInNoNarrowText);
@@ -581,13 +629,7 @@ static void matchAtom(StubAssembler& jit, const MatchRegisters& registers, const
     returnResult(jit, TrustedImm64(answers.miss));
 
     isFound.link(&jit);
-    loadRegExpToMatchWith(jit, operands.regExpObject, regExp, length, slowCases);
-    jit.loadPtr(Address(regExp, RegExp::offsetOfAtom()), length);
-    jit.load32(Address(length, StringImpl::lengthMemoryOffset()), length);
-    jit.add32(scratch, length);
-    loadMatchOutput(jit, output);
-    jit.store32(scratch, matchOutputEntry(output, 0));
-    jit.store32(length, matchOutputEntry(output, 1));
+    storeBoundsOfAtom(jit, registers, operands.regExpObject);
     jit.jump().linkTo(hasFound, &jit);
 
     hasNoAtom.link(&jit);
@@ -672,7 +714,7 @@ static void advanceLastIndexAndRecordMatch(StubAssembler& jit, GPRReg regExpObje
         RELEASE_ASSERT(noOverlap(regExpObject, flags, registers.scratch, registers.offsets, registers.regExp, registers.string));
         jit.load32(matchOutputEntry(registers.offsets, 1), registers.scratch);
         boxInt32(jit, registers.scratch, registers.scratch);
-        storeLastIndexOfAnyRegExp(jit, regExpObject, registers.scratch, flags);
+        storeLastIndexBehindMatch(jit, regExpObject, registers.scratch, flags);
     } else
         storeEndOfMatchInLastIndex(jit, regExpObject, registers.offsets, registers.scratch);
     keepsLastIndex.link(&jit);
@@ -990,7 +1032,7 @@ void generateRegExpMatch(StubAssembler& jit)
         slowCases.append(jit.branch64(CCallHelpers::NotEqual, scratch, TrustedImm64(JSValue::encode(jsNumber(0)))));
     else
         slowCases.append(jit.branchIfNotNumber(scratch));
-    loadRegExpToMatchWithAndFlags(jit, registers, regExpObject, slowCases);
+    loadRegExpAndFlags(jit, registers, regExpObject);
     Jump usesLastIndex = jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(globalFlag | stickyFlag));
     JumpList misses;
     misses.append(jit.branch32(CCallHelpers::Below, subjectLength, Address(regExp, RegExp::offsetOfMinimumSize())));
@@ -1059,7 +1101,10 @@ void generateRegExpMatch(StubAssembler& jit)
         usesLastIndex.link(&jit);
         if (form == RegExpMatchResult::ArrayForStringMatch)
             slowCases.append(jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(globalFlag)));
-        matchFromLastIndex(jit, registers, operands, answers, slowCases, hasFound);
+        JumpList isNotRecent;
+        matchFromLastIndex(jit, registers, operands, answers, isNotRecent, slowCases, hasFound);
+        const std::array saved { regExpObject, string, frame };
+        makeLastIndexRecentAndStartOver(jit, isNotRecent, regExpObject, std::span(saved).first(fillsFrame ? 3 : 2), scratch, begin, slowCases);
     }
 
     hasNoCode.link(&jit);
@@ -1069,9 +1114,16 @@ void generateRegExpMatch(StubAssembler& jit)
     jit.callOperationAndReturn(answers.generic, { });
 }
 
+// With threads it clobbers the flags.
 static void resetLastIndexIfGlobal(StubAssembler& jit, GPRReg flags, GPRReg regExpObject)
 {
     Jump isNotGlobal = jit.branchTest32(CCallHelpers::Zero, flags, TrustedImm32(globalFlag));
+    if (jit.options().usesThreads) {
+        Jump isPlain = branchIfPlainLastIndex(jit, regExpObject);
+        loadPlaceOfRecentLastIndex(jit, regExpObject, flags);
+        jit.store64(TrustedImm64(JSValue::encode(jsNumber(0))), recentLastIndexAt(flags));
+        isPlain.link(&jit);
+    }
     resetLastIndex(jit, regExpObject);
     isNotGlobal.link(&jit);
 }
@@ -1115,16 +1167,14 @@ void generateStringReplaceRegExpMayNotMatch(StubAssembler& jit)
     jit.load64(Address(regExpObject, RegExpObject::offsetOfLastIndex()), scratch);
     slowCases.append(jit.branchIfNotNumber(scratch));
 
-    loadRegExpToMatchWithAndFlags(jit, registers, regExpObject, slowCases);
+    loadRegExpAndFlags(jit, registers, regExpObject);
     slowCases.append(jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(stickyFlag)));
     Jump isNotGlobal = jit.branchTest32(CCallHelpers::Zero, flags, TrustedImm32(globalFlag));
+    JumpList isNotRecent;
     if (jit.options().usesThreads) {
-        // If this thread has the zero already, only the word in the object is left to reset.
-        Jump isWritable = jit.branchTest8(CCallHelpers::Zero, Address(regExpObject, RegExpObject::offsetOfRegExpAndFlags()), TrustedImm32(RegExpObject::lastIndexIsNotWritableFlag));
-        slowCases.append(findRecentLastIndex(jit, regExpObject, scratch));
-        loadRecentLastIndex(jit, scratch, scratch);
-        slowCases.append(jit.branch64(CCallHelpers::NotEqual, scratch, TrustedImm64(JSValue::encode(jsNumber(0)))));
-        isWritable.link(&jit);
+        Jump isPlain = branchIfPlainLastIndex(jit, regExpObject);
+        isNotRecent = findRecentLastIndex(jit, regExpObject, scratch);
+        isPlain.link(&jit);
     } else
         slowCases.append(branchIfReadOnlyLastIndex(jit, regExpObject));
     isNotGlobal.link(&jit);
@@ -1179,11 +1229,16 @@ void generateStringReplaceRegExpMayNotMatch(StubAssembler& jit)
     resetLastIndexIfGlobal(jit, flags, regExpObject);
     searchForAtom(jit, registers, savedOperands);
     jit.branch64(CCallHelpers::Equal, scratch, noMatchImmediate).linkTo(isMiss, &jit);
+    // The operation goes by the thread's copy, which may not have found out that it is an atom.
+    if (jit.options().usesThreads)
+        storeBoundsOfAtom(jit, registers, regExpObject);
     jit.jump().linkTo(isFound, &jit);
 
     isInNoNarrowText.link(&jit);
     resetLastIndexIfGlobal(jit, flags, regExpObject);
     jit.jump().linkTo(isMiss, &jit);
+
+    makeLastIndexRecentAndStartOver(jit, isNotRecent, regExpObject, savedOperands, scratch, begin, slowCases);
 
     slowCases.link(&jit);
     jit.move(TrustedImm32(0), startOfFirstMatchPlusOne);

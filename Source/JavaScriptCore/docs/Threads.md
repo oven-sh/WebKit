@@ -247,7 +247,8 @@ A copy in line takes no lock. Its source has passed one test of the whole order 
 every field of the layout, and none of those is accessed by name. So it has these keys until the next poll.
 
 `JSON.stringify()` is no snapshot. Its fast path shares the locks of the objects that it is inside of, so another thread that uses
-one of those may wait for as long as that object is being written.
+one of those may wait for as long as that object is being written. It takes no lock on a compiled object in an array that has the keys of the one before it and only
+primitive values. It tests the lock, the structure and the order word before and after, with the loads kept in order, and takes back what it has written if one has changed. The general path reads a field in the same way.
 
 A proxy has no state to lock but its handler, which is read once since it can be revoked. Code that takes several steps on one locks the object
 behind it (`targetToLock()`). Otherwise a store, which asks for the property and then defines only its value, would bring back a
@@ -303,11 +304,16 @@ those points order the accesses cannot tell. A value for each thread would not d
 - The keys of the table are weak and its values strong. Making the property read-only fixes it for all threads, at what the thread that does so sees.
 
 Only a RegExp that `isSharedByThreads()` from its birth uses the table: in the interpreter all that the program makes, and in compiled code those that the
-analysis calls `Shared` (`sharesRegExpMadeAt()`). To machine code its `lastIndex` looks read-only, which costs other RegExps no test.
-So it is never a *private* `HeldRegExp`, for which that test is left out. Shared reads, stores and the stubs that match look for it among the recent entries of
-the table, which are mapped directly, and otherwise call C++. Those stores take no lock, so a compiled program stops its other threads to make the `lastIndex`
-of a shared `/g` or `/y` RegExp read-only. A compiled match that does not use the value only tests
+analysis calls `Shared` (`sharesRegExpMadeAt()`), except a literal that only a method of a string is given. To machine code its `lastIndex` looks read-only, which costs other RegExps no test.
+So it is never a *private* `HeldRegExp`, for which that test is left out. Shared reads and stores, `replace()`, and matches in a stub or in line look for it among the recent entries of
+the table, which are mapped directly. Code that is about to store makes a missing entry by a leaf call, and a match has no poll between finding its entry and storing to it.
+Those stores take no lock, so a compiled program stops its other threads to make the `lastIndex` of a shared `/g` or `/y` RegExp read-only. The word of any other shared RegExp
+changes only under its lock. A compiled match that does not use the value only tests
 that the word in the object is a number, so in a race it may skip a `valueOf()`. While the table has entries `awaitMustSuspend` is set, so the next job starts in C++.
+
+A store of the value that the object has does not write to it, so `replace()` scales. Any other store does, so threads that do little but step one RegExp are slower than one thread.
+
+Each thread matches with its own copy of a `RegExp` cell (`forCurrentThread()`). The stubs need that only for bytecode: they take an atom, or code of the image, from the original.
 
 ## Promises and generators
 
@@ -499,6 +505,7 @@ Why the protocols above hold on ARM64. These are arguments: an emulator on x86 c
   On ARM64 a loop fills its slot with `stlr` and looks at the lock with `ldar`, while a writer sets the held bit and reads the slots with sequential consistency. Emptying or reusing a slot is a release.
 - **The length and offset of a view** that cannot be resized change only with the other threads stopped, so a stub reads them as plain words.
 - **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
+- **The `RegExp` of another thread** has its code of the image before it is published, and keeps it. Its atom is stored once, behind a fence, and reached by an address dependency. Its minimum size is zero or right.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
 - **Copies in line, `Object.assign()` by a plan to a shared target, and added key orders without their lock are x86 only.**
 - **Stubs with a `LockOfOperand`** make the accesses of the C++ that they replace, under the same lock, and run the barrier after it. But for those of `apply()` and `new`, they are only used with owners.

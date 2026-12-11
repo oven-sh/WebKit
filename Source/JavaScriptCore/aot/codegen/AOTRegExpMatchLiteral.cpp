@@ -13,6 +13,7 @@
 #include "AOTConstantEmitter.h"
 #include "AOTRegExpFlags.h"
 #include "AOTRegExpSummary.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStringEmitter.h"
 #include "AOTResultsJoin.h"
 #include "AOTStubsRegExp.h"
@@ -206,6 +207,13 @@ void ResolvedCallEmitter::storeBounds(RegExpMatchEmitter& matcher, const RegExpM
     }
 }
 
+void ResolvedCallEmitter::storeLastIndex(const RegExpMatch& match, Boxed number)
+{
+    if (match.mayUseLastIndexOfThread())
+        return SharedElementEmitter(m_generator).storeLastIndexBehindMatch(match.regExpObject, number);
+    m_out.store64(number.value(), m_out.address(m_heaps.entire(AbstractHeap::RegExpState), match.regExpObject.value(), RegExpObject::offsetOfLastIndex()));
+}
+
 RegExpMatchEmitter::Begin ResolvedCallEmitter::beginOfMatch(const RegExpMatch& match, RegExpMatchEmitter& matcher, const CharacterView& view, LBasicBlock calls, LValue& first)
 {
     StringEmitter& strings = emitter<StringEmitter>();
@@ -214,7 +222,13 @@ RegExpMatchEmitter::Begin ResolvedCallEmitter::beginOfMatch(const RegExpMatch& m
     Word32 length = view.length;
     if (usesLastIndex) {
         TypedPointer lastIndex = m_out.address(m_heaps.entire(AbstractHeap::RegExpState), match.regExpObject.value(), RegExpObject::offsetOfLastIndex());
-        Integer firstIndex = match.lastIndexStored ? *match.lastIndexStored : zeroExtended(low32(Integer(m_out.load64(lastIndex))));
+        Integer firstIndex = [&] {
+            if (!match.mayUseLastIndexOfThread())
+                return match.lastIndexStored ? *match.lastIndexStored : zeroExtended(low32(Integer(m_out.load64(lastIndex))));
+            Boxed own = SharedElementEmitter(m_generator).loadLastIndexForMatchOrElse(match.regExpObject, calls);
+            strings.continueIf(isInt32(own), unlikelyEdge(calls));
+            return zeroExtended(low32(Integer(own.value())));
+        }();
         strings.continueIf(belowOrEqual(firstIndex, zeroExtended(view.length)), unlikelyEdge(calls));
         first = matcher.addressAt(low32(firstIndex));
         length = sub(view.length, low32(firstIndex));
@@ -275,9 +289,9 @@ CharacterView ResolvedCallEmitter::viewOfSubject(const OperationContext& context
         Boxed lastIndex(m_out.load64(m_out.address(state, match.regExpObject.value(), RegExpObject::offsetOfLastIndex())));
         if (match.resetsLastIndex)
             strings.continueIf(equal(lastIndex, boxedConstant(jsNumber(0))), unlikelyEdge(calls));
-        else if (!match.lastIndexStored)
+        else if (!match.lastIndexStored && !match.mayUseLastIndexOfThread())
             strings.continueIf(match.usesLastIndex() ? isInt32(lastIndex) : isNumber(lastIndex), unlikelyEdge(calls));
-        if (!match.isPrivate && (match.usesLastIndex() || match.flags.contains(RegExpFlags::Global))) {
+        if (!match.isPrivate && !match.mayUseLastIndexOfThread() && (match.usesLastIndex() || match.flags.contains(RegExpFlags::Global))) {
             LValue regExpAndFlags = m_out.load64(m_out.address(state, match.regExpObject.value(), RegExpObject::offsetOfRegExpAndFlags()));
             strings.continueIf(Condition(m_out.testIsZero64(regExpAndFlags, RegExpObject::lastIndexIsNotWritableFlag)), rareEdge(calls));
         }
@@ -306,6 +320,7 @@ Boxed ResolvedCallEmitter::testByMatcher(const OperationContext& context, const 
 template<typename T> T ResolvedCallEmitter::matchInPlace(const OperationContext& context, const RegExpMatchPlan& plan, const RegExpMatch& matchOfSubject, RegExpMatchAnswer answer, T miss, const ScopedLambda<T()>& call)
 {
     RegExpMatch match = matchOfSubject;
+    match.isShared = context.isShared();
     if (canTestByMatcher(plan, match, answer)) {
         auto test = [&]() -> T {
             Boxed isMatch = testByMatcher(context, match);
@@ -328,7 +343,6 @@ template<typename T> T ResolvedCallEmitter::matchInPlace(const OperationContext&
     ScopeFork fork = m_out.forkScope();
 
     const bool usesLastIndex = match.usesLastIndex();
-    const TypedPointer lastIndexOfObject = match.regExpObject ? m_out.address(m_heaps.entire(AbstractHeap::RegExpState), match.regExpObject.value(), RegExpObject::offsetOfLastIndex()) : TypedPointer();
     CharacterView view = viewOfSubject(context, match, loaded, calls);
     RegExpMatchEmitter matcher(m_generator, plan, view.characters, view.length, keepsGroups ? RegExpMatchEmitter::Groups::Kept : RegExpMatchEmitter::Groups::Ignored);
     LValue first { nullptr };
@@ -346,7 +360,7 @@ template<typename T> T ResolvedCallEmitter::matchInPlace(const OperationContext&
         if (isCarried && answer == RegExpMatchAnswer::Array)
             match.string = subjectOf(context, match);
         if (usesLastIndex && answer != RegExpMatchAnswer::Array)
-            m_out.store64(boxInt32(matcher.indexOf(bounds[1])).value(), lastIndexOfObject);
+            storeLastIndex(match, boxInt32(matcher.indexOf(bounds[1])));
         if (recordsMatch && (usesLastIndex || isCarried) && answer != RegExpMatchAnswer::Array)
             recordMatch(context, match, isCarried ? loaded : std::nullopt, matcher.indexOf(bounds[0]), matcher.indexOf(bounds[1]));
         else if (recordsMatch && answer != RegExpMatchAnswer::Array)
@@ -360,7 +374,7 @@ template<typename T> T ResolvedCallEmitter::matchInPlace(const OperationContext&
         m_out.appendTo(misses);
         ensureStillAliveHere(view.owner);
         if (usesLastIndex)
-            m_out.store64(m_out.constInt64(JSValue::encode(jsNumber(0))), lastIndexOfObject);
+            storeLastIndex(match, Boxed(m_out.constInt64(JSValue::encode(jsNumber(0)))));
         join.add(miss);
     }
     m_out.appendTo(calls);
@@ -569,6 +583,9 @@ void ResolvedCallEmitter::generateMatchHeldRegExpParts(const ValueContext& value
     match.isHeld = true;
     match.isPrivate = value->isPrivate();
     match.isExpected = value->isExpected();
+    // The matcher of a loop over matchAll() belongs to the loop, though it was made before the receiver was known to be a string.
+    if (m_facts.sharing().ofKind(SharedKind::RegExp) == Sharing::Shared && functionOf(value->overload()) == m_builtins.canonicalID(Builtins::StringPrototypeMatchAll))
+        SharedElementEmitter(m_generator).setRegExpIsShared(match.regExpObject, false);
     if (ValueID lastIndex = value->lastIndexOperand()) {
         Operand operand = get(lastIndex);
         match.lastIndexStored = operand.is<Word32>() ? signExtended(operand.as<Word32>()) : operand.as<Integer>();
@@ -663,13 +680,13 @@ void ResolvedCallEmitter::generateMatchRegExpIntoFrame(const ValueContext& value
     match.isHeld = true;
     match.isPrivate = value->isPrivate();
     match.isExpected = value->isExpected();
+    match.isShared = value.isShared();
     const RegExpMatchPlan* plan = match.pattern ? matchPlanOf(value.block(), match) : nullptr;
     if (!plan || plan->isPrefix) {
         define(value, matchIntoFrameByCall(value, slot));
         return;
     }
     const Machine::AbstractHeap& state = m_heaps.entire(AbstractHeap::RegExpState);
-    const TypedPointer lastIndex = m_out.address(state, match.regExpObject.value(), RegExpObject::offsetOfLastIndex());
     LBasicBlock calls = newBlock();
     LBasicBlock misses = newBlock();
     Join<Pointer> join(m_out);
@@ -684,7 +701,7 @@ void ResolvedCallEmitter::generateMatchRegExpIntoFrame(const ValueContext& value
         storeBounds(matcher, bounds, slot, sizeof(uint64_t));
         ensureStillAliveHere(view.owner);
         if (match.usesLastIndex())
-            m_out.store64(boxInt32(matcher.indexOf(bounds[1])).value(), lastIndex);
+            storeLastIndex(match, boxInt32(matcher.indexOf(bounds[1])));
         if (m_facts.mayReadLegacyRegExpStatics())
             callStub(value, regExpMatch(RegExpMatchResult::Record), { match.regExpObject.value(), match.string.value(), bounds[0], bounds[1], view.characters.value() });
         join.add(Pointer(slot));
@@ -696,7 +713,7 @@ void ResolvedCallEmitter::generateMatchRegExpIntoFrame(const ValueContext& value
         m_out.appendTo(misses);
         ensureStillAliveHere(view.owner);
         if (match.usesLastIndex())
-            m_out.store64(m_out.constInt64(JSValue::encode(jsNumber(0))), lastIndex);
+            storeLastIndex(match, Boxed(m_out.constInt64(JSValue::encode(jsNumber(0)))));
         join.add(pointerConstant(0));
     }
     m_out.appendTo(calls);

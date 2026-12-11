@@ -294,11 +294,12 @@ Boxed AccessEmitter::readWithInlineSiteCheck(const ValueContext& read, Boxed rec
 
 Boxed AccessEmitter::readSharedProperty(const OperationContext& context, Boxed receiver, PropertyKeyID key, StubKey stub)
 {
+    const bool regExpsAreTakenOut = !m_facts.sharing().mayRestrictObjects();
     auto readByName = [&] {
         // Also where that is rare, since the stub behind the site does not ask the front table.
         bool hasSite = !isSymbolOfRealm(key) && comesAgain(context);
         // The answer for a RegExp would be the word in its cell, and not what this thread has stored.
-        hasSite &= m_program.nameClassOf(key) != NameClass::LastIndex;
+        hasSite &= m_program.nameClassOf(key) != NameClass::LastIndex || regExpsAreTakenOut;
         std::optional<NumberedImmediate> answers = hasSite ? answersAtSite(context, key, SiteUse::Read) : std::nullopt;
         if (!answers)
             return Boxed(callStub(context, stub, { receiver.value() }, { .numberedImmediate = NumberedImmediate { mentionOfName(key) } }).first);
@@ -311,6 +312,13 @@ Boxed AccessEmitter::readSharedProperty(const OperationContext& context, Boxed r
         LBasicBlock isNotRecent = newBlock();
         join.add(SharedElementEmitter(m_generator).loadRecentLastIndexOrElse(receiver, isNotRecent));
         m_out.appendTo(isNotRecent);
+        if (regExpsAreTakenOut) {
+            LBasicBlock isNoRegExp = newBlock();
+            branchUnless(isCellAndNotEmpty(receiver), isNoRegExp);
+            branchUnless(hasCellType(unboxCell(receiver), RegExpObjectType), isNoRegExp);
+            join.add(callWithoutSite<Boxed>(RuntimeOperation::LastIndexOfSharedRegExp, { unboxCell(receiver) }));
+            m_out.appendTo(isNoRegExp);
+        }
         join.add(readByName());
         return join.finish();
     }

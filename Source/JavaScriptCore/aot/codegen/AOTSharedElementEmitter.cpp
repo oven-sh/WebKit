@@ -552,36 +552,74 @@ bool SharedElementEmitter::sharesRegExpMadeBy(const OperationContext& context) c
 Boxed SharedElementEmitter::loadRecentLastIndexOrElse(Boxed receiver, LBasicBlock otherwise)
 {
     return Boxed(loadWithoutLock({ receiver.value() }, otherwise, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-        failed.append(findRecentLastIndex(jit, params[1].gpr(), params[0].gpr()));
-        loadRecentLastIndex(jit, params[0].gpr(), params[0].gpr());
+        failed.append(tryLoadRecentLastIndex(jit, params[1].gpr(), params[0].gpr()));
     }));
 }
 
 void SharedElementEmitter::storeRecentLastIndexOrElse(Boxed receiver, Boxed number, LBasicBlock otherwise)
 {
-    LValue store = loadWithoutLock({ receiver.value(), number.value() }, otherwise, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-        failed.append(findRecentLastIndex(jit, params[1].gpr(), params[0].gpr()));
-        // The property of any other RegExp is made read-only under its lock alone, so the object is left as it is.
-        const GPRReg regExp = params.gpScratch(0);
-        jit.loadPtr(CCallHelpers::Address(params[1].gpr(), RegExpObject::offsetOfRegExpAndFlags()), regExp);
-        jit.and64(CCallHelpers::TrustedImm32(static_cast<int32_t>(RegExpObject::regExpMask)), regExp);
-        CCallHelpers::Jump usesLastIndex = jit.branchTest16(CCallHelpers::NonZero, CCallHelpers::Address(regExp, RegExp::offsetOfFlags()), CCallHelpers::TrustedImm32(OptionSet<Yarr::Flags> { Yarr::Flags::Global, Yarr::Flags::Sticky }.toRaw()));
-        failed.append(jit.branch64(CCallHelpers::NotEqual, CCallHelpers::Address(params[1].gpr(), RegExpObject::offsetOfLastIndex()), params[2].gpr()));
-        loadRecentLastIndex(jit, params[0].gpr(), regExp);
-        failed.append(jit.branch64(CCallHelpers::NotEqual, regExp, params[2].gpr()));
-        CCallHelpers::Jump isThere = jit.jump();
-        usesLastIndex.link(&jit);
-        storeRecentLastIndex(jit, params[1].gpr(), params[0].gpr(), params[2].gpr());
-        isThere.link(&jit);
+    LBasicBlock isNotRecent = newBlock();
+    LBasicBlock done = newBlock();
+    auto storeOrElse = [&](LBasicBlock fails) {
+        LValue store = loadWithoutLock({ receiver.value(), number.value() }, fails, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+            failed.append(tryStoreRecentLastIndex(jit, params[1].gpr(), params[2].gpr(), params[0].gpr(), params.gpScratch(0)));
+        });
+        m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
+        m_out.jump(done);
+    };
+    storeOrElse(isNotRecent);
+
+    m_out.appendTo(isNotRecent);
+    branchUnless(isCellAndNotEmpty(receiver), otherwise);
+    branchUnless(hasCellType(unboxCell(receiver), RegExpObjectType), otherwise);
+    callLeaf<Integer>(RuntimeOperation::TryMakeLastIndexRecent, { unboxCell(receiver), Pointer(m_instance) });
+    storeOrElse(otherwise);
+    m_out.appendTo(done);
+}
+
+Boxed SharedElementEmitter::loadLastIndexForMatchOrElse(CellPointer regExpObject, LBasicBlock otherwise)
+{
+    return Boxed(loadWithoutLock({ regExpObject.value() }, otherwise, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        failed.append(tryLoadLastIndexForMatch(jit, params[1].gpr(), params[0].gpr()));
+    }));
+}
+
+void SharedElementEmitter::storeLastIndexBehindMatch(CellPointer regExpObject, Boxed number)
+{
+    Machine::PatchOperation* store = m_out.patchpoint(Machine::Void);
+    store->effects = Machine::Effects::none();
+    m_heaps.decoratePatchpointRead(&m_heaps.entire(AbstractHeap::RegExpState), store);
+    m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store);
+    store->setRunsWithoutFrame(true);
+    store->appendSomeRegister(regExpObject.value());
+    store->appendSomeRegister(number.value());
+    store->numGPScratchRegisters = 1;
+    if (!isX86_64())
+        store->clobber(RegisterSet::macroClobberedGPRs());
+    store->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        std::optional<AllowMacroScratchRegisterUsage> allowScratch;
+        if (!isX86_64())
+            allowScratch.emplace(jit);
+        AOT::storeLastIndexBehindMatch(jit, params[0].gpr(), params[1].gpr(), params.gpScratch(0));
     });
-    m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
+}
+
+void SharedElementEmitter::setRegExpIsShared(CellPointer unseen, bool isShared)
+{
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    TypedPointer word = m_out.address(m_heaps.entire(AbstractHeap::RegExpState), unseen.value(), RegExpObject::offsetOfRegExpAndFlags());
+    LValue bits = m_out.load64(word);
+    m_out.store64(isShared ? m_out.bitOr(bits, m_out.constInt64(RegExpObject::sharedByThreadsFlags)) : m_out.bitAnd(bits, m_out.constInt64(~RegExpObject::sharedByThreadsFlags)), word);
 }
 
 CellPointer SharedElementEmitter::markRegExpIfShared(const OperationContext& context, CellPointer created)
 {
     if (!sharesRegExpMadeBy(context))
         return created;
-    auto mark = [&] { return callWithoutSite<CellPointer>(RuntimeOperation::MarkRegExpAsShared, { created }); };
+    auto mark = [&] {
+        setRegExpIsShared(created, true);
+        return created;
+    };
     ValueID receiver = context.valueID() ? receiverThatAloneGetsPattern(context.valueID()) : ValueID();
     if (!receiver)
         return mark();
@@ -605,8 +643,11 @@ ValueID SharedElementEmitter::receiverThatAloneGetsPattern(ValueID made) const
         return { };
     const Operation& call = operationAt(user);
     std::span<const ValueID> arguments = call.argumentsOperands();
-    std::optional<BuiltinBoxedStub> method = call.methodOfReceiverAsMade() ? m_program.builtins().boxedCallStubOf(call.methodOfReceiverAsMade()) : std::nullopt;
-    if (!method || !leavesPatternAsMade(*method, arguments.size()) || arguments[0] != boxed || std::ranges::contains(arguments.subspan(1), boxed) || call.thisValueOperand() == boxed)
+    const BuiltinID methods[] = { Builtins::StringPrototypeMatch, Builtins::StringPrototypeMatchAll, Builtins::StringPrototypeReplace, Builtins::StringPrototypeReplaceAll, Builtins::StringPrototypeSearch, Builtins::StringPrototypeSplit };
+    const bool takesPattern = call.calleeKey() && std::ranges::any_of(methods, [&](BuiltinID method) {
+        return call.calleeKey() == m_program.keyOf(m_program.builtins().at(method).name) && !m_program.isUnlocked(method);
+    });
+    if (!takesPattern || arguments.empty() || arguments[0] != boxed || std::ranges::contains(arguments.subspan(1), boxed) || call.thisValueOperand() == boxed)
         return { };
     const Operation& read = operationAt(call.calleeOperand());
     if (read.opcode != Opcode::PropGet || read.isFreeName() || read.key() != call.calleeKey() || m_code.blockOf(call.calleeOperand()) != m_code.blockOf(made))

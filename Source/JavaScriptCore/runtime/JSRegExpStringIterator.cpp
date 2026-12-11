@@ -32,6 +32,7 @@
 #include "JSCJSValue.h"
 #include "JSInternalFieldObjectImplInlines.h"
 #include "JSRegExpStringIteratorInlines.h"
+#include "OwnLastIndices.h"
 #include "RegExpObjectInlines.h"
 #include "RegExpPrototypeInlines.h"
 #include "VMGroup.h"
@@ -68,12 +69,8 @@ DEFINE_VISIT_CHILDREN(JSRegExpStringIterator);
 // The position of an iterator is common to all threads, also if a species constructor has made its RegExp.
 static void forgetOwnLastIndexOfMatcher(VM& vm, JSObject* matcher)
 {
-    if (!vm.hasOwnLastIndices())
-        return;
-    auto& own = vm.groupMember()->ownLastIndices;
-    if (auto& place = own.placeOf(matcher); place.regExp == std::bit_cast<uintptr_t>(matcher))
-        place = { };
-    own.values.remove(matcher);
+    if (vm.hasOwnLastIndices())
+        vm.groupMember()->ownLastIndices->remove(matcher);
 }
 
 // No thread collects while this one has the iterator's lock. So a search that may take long is made on a copy, without

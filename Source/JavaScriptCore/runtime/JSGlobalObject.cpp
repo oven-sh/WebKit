@@ -4448,8 +4448,14 @@ void JSGlobalObject::setWrapperMap(std::unique_ptr<WrapperMap>&& map)
 
 RegExpGlobalData& JSGlobalObject::regExpGlobalDataOfCurrentThread()
 {
-    ThreadRealmState* state = threadRealmStateSlow();
-    return state ? state->regExpGlobalDataIn(this) : m_regExpGlobalData;
+    assumeThreadsEnabledIs<true>();
+    ThreadRealmState* state = vm().groupMember()->realmState.get();
+    if (!state)
+        return m_regExpGlobalData;
+    // An ordinary call here would have every path save the registers.
+    if (state->realmOfLastRegExpGlobalData != this) [[unlikely]]
+        [](ThreadRealmState* state, JSGlobalObject* realm) JSC_THREADS_CALL { state->findRegExpGlobalData(realm); }(state, this);
+    return *state->lastRegExpGlobalData;
 }
 
 ThreadRealmState* JSGlobalObject::threadRealmStateSlow() const
