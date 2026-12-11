@@ -6078,7 +6078,7 @@ static bool bindKnownViewElement(const AccessOfTypedElements& access, TypedArray
         value = valueReadBehindStore(walker, value, typedArrayType, origin);
     if (!value)
         return false;
-    if (walker.checksProofs() && isViewOverUnsharedMemory(walker, access.base)) {
+    if (walker.checksProofs() && !walker.hasThreads() && isViewOverUnsharedMemory(walker, access.base)) {
         Draft read = draftOfTypedElements(walker, access.value, Opcode::GetTypedArrayElement);
         read.setViewOperand(access.base);
         read.setPositionOperand(access.key);
