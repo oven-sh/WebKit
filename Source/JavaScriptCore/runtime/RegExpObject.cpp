@@ -305,11 +305,14 @@ bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue
 JSValue RegExpObject::lastIndexOfCurrentThread() const
 {
     assumeThreadsEnabledIs<true>();
-    OwnLastIndices& own = *vm().groupMember()->ownLastIndices;
-    if (JSValue stored = own.get(this))
-        return stored;
+    if (VM& vm = this->vm(); vm.hasOwnLastIndices()) {
+        if (JSValue own = vm.groupMember()->ownLastIndices->get(this))
+            return own;
+    }
     if (StripedLastIndices::isSupported && perCellBit()) [[unlikely]] {
-        if (JSValue newest = own.striped->tryLoad(*this))
+        // Out of line, or every path would save more registers.
+        auto tryLoad = [](const RegExpObject& object) JSC_THREADS_CALL { return object.vm().groupMember()->ownLastIndices->striped->tryLoad(object); };
+        if (JSValue newest = tryLoad(*this))
             return newest;
     }
     return m_lastIndex.get();
