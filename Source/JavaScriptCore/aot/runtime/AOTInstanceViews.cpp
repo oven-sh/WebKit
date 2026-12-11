@@ -9,11 +9,17 @@
 #if ENABLE(AOT)
 
 #include "AOTBuiltinModules.h"
+#include "AOTClassTable.h"
 #include "AOTHeapCacheRegistry.h"
+#include "AOTKeyOrderTable.h"
 #include "AOTObjectModel.h"
+#include "AOTObjectModelCaches.h"
+#include "AOTPropertyCaches.h"
+#include "AOTPropertyCachesStringKeys.h"
 #include "AOTVMState.h"
 #include "AbstractSlotVisitorInlines.h"
 #include "JSCInlines.h"
+#include "ThreadMemory.h"
 #include "VMGroup.h"
 #include <wtf/OSAllocator.h>
 #include <wtf/PageBlock.h>
@@ -91,7 +97,9 @@ static HashMap<Instance*, FileOfSharedRegions>& filesOfHomes() WTF_REQUIRES_LOCK
 
 #if OS(WINDOWS)
 
-static Instance* mapRegionsOfInstance(std::span<const RegionOfInstance> regions, Instance* home)
+static void unmapRegionsOfInstance(std::span<const RegionOfInstance>, Instance*);
+
+static Instance* tryMapRegionsOfInstance(std::span<const RegionOfInstance> regions, Instance* home)
 {
     HMODULE library = GetModuleHandleW(L"kernelbase.dll");
     auto virtualAlloc2 = std::bit_cast<decltype(&VirtualAlloc2)>(GetProcAddress(library, "VirtualAlloc2"));
@@ -101,7 +109,8 @@ static Instance* mapRegionsOfInstance(std::span<const RegionOfInstance> regions,
     ptrdiff_t begin = regions.front().begin;
     size_t size = regions.back().end - begin;
     auto* base = static_cast<uint8_t*>(virtualAlloc2(GetCurrentProcess(), nullptr, size, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, nullptr, 0));
-    RELEASE_ASSERT(base, GetLastError());
+    if (!base)
+        return nullptr;
     auto* instance = reinterpret_cast<Instance*>(base - begin);
 
     Locker locker { s_filesOfHomesLock };
@@ -116,7 +125,14 @@ static Instance* mapRegionsOfInstance(std::span<const RegionOfInstance> regions,
         void* result = region.isShared
             ? mapViewOfFile3(file, GetCurrentProcess(), address, region.begin - begin, region.size(), MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0)
             : virtualAlloc2(GetCurrentProcess(), address, region.size(), MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0);
-        RELEASE_ASSERT(result == address, GetLastError());
+        if (result == address)
+            continue;
+        VirtualFree(address, 0, MEM_RELEASE);
+        if (&region != &regions.back())
+            VirtualFree(address + region.size(), 0, MEM_RELEASE);
+        locker.unlockEarly();
+        unmapRegionsOfInstance(regions.first(&region - regions.data()), instance);
+        return nullptr;
     }
     return instance;
 }
@@ -173,11 +189,13 @@ static int ensureFileOfHome(Instance* home, size_t size)
 }
 #endif
 
-static Instance* mapRegionsOfInstance(std::span<const RegionOfInstance> regions, Instance* home)
+static Instance* tryMapRegionsOfInstance(std::span<const RegionOfInstance> regions, Instance* home)
 {
     ptrdiff_t begin = regions.front().begin;
     size_t size = regions.back().end - begin;
-    auto* base = static_cast<uint8_t*>(reserveGuardedPages(size));
+    auto* base = static_cast<uint8_t*>(tryReserveGuardedPages(size));
+    if (!base)
+        return nullptr;
     auto* instance = reinterpret_cast<Instance*>(base - begin);
 #if OS(LINUX)
     madvise(base, size, MADV_NOHUGEPAGE);
@@ -187,12 +205,21 @@ static Instance* mapRegionsOfInstance(std::span<const RegionOfInstance> regions,
         if (!region.isShared)
             continue;
         uint8_t* address = region.in(instance);
+        // Not the region itself: the attempt can have left a hole there, which another thread may have mapped by now.
+        auto unmapTheRest = [&] {
+            if (address != base)
+                munmap(base, address - base);
+            if (region.end != regions.back().end)
+                munmap(address + region.size(), regions.back().end - region.end);
+            return nullptr;
+        };
 #if OS(LINUX)
         if (canMapPagesAgainWithoutFile()) {
             void* result = home
                 ? mremap(region.in(home), 0, region.size(), MREMAP_MAYMOVE | MREMAP_FIXED, address)
                 : mmap(address, region.size(), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-            RELEASE_ASSERT(result == address, errno);
+            if (result != address)
+                return unmapTheRest();
             continue;
         }
 #endif
@@ -204,10 +231,12 @@ static Instance* mapRegionsOfInstance(std::span<const RegionOfInstance> regions,
         vm_prot_t maximumProtection;
         constexpr bool copies = false;
         kern_return_t result = mach_vm_remap(mach_task_self(), &target, region.size(), 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), std::bit_cast<mach_vm_address_t>(region.in(home)), copies, &protection, &maximumProtection, VM_INHERIT_NONE);
-        RELEASE_ASSERT(result == KERN_SUCCESS, result);
+        if (result != KERN_SUCCESS)
+            return unmapTheRest();
 #else
         void* result = mmap(address, region.size(), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, ensureFileOfHome(home ? home : instance, size), region.begin - begin);
-        RELEASE_ASSERT(result == address, errno);
+        if (result != address)
+            return unmapTheRest();
 #endif
     }
     return instance;
@@ -225,17 +254,17 @@ static void unmapRegionsOfInstance(std::span<const RegionOfInstance> regions, In
 
 #endif // OS(WINDOWS)
 
-Instance* mapInstanceWithSharedRegions(const ProgramTables& tables, size_t below, size_t above, Instance* home)
+Instance* tryMapInstanceWithSharedRegions(const ProgramTables& tables, size_t below, size_t above, Instance* home)
 {
-    Instance* instance = mapRegionsOfInstance(regionsOfInstance(tables, below, above).span(), home);
-    if (size_t size = InstanceLayout::bytesReservedForMethodTable(tables.instanceSizes); size && home)
+    Instance* instance = tryMapRegionsOfInstance(regionsOfInstance(tables, below, above).span(), home);
+    if (size_t size = InstanceLayout::bytesReservedForMethodTable(tables.instanceSizes); instance && size && home)
         OSAllocator::protect(instance->tableAt<uint8_t>(InstanceLayout::offsetOfMethodTable(tables.instanceSizes)), size, true, false);
     return instance;
 }
 
-void unmapInstanceWithSharedRegions(Instance* instance, size_t below, size_t above)
+void unmapInstanceWithSharedRegions(const ProgramTables& tables, Instance* instance, size_t below, size_t above)
 {
-    unmapRegionsOfInstance(regionsOfInstance(instance->tables(), below, above).span(), instance);
+    unmapRegionsOfInstance(regionsOfInstance(tables, below, above).span(), instance);
 }
 
 static thread_local Instance* t_viewBeingCreated;
@@ -277,6 +306,24 @@ void removeFromListOfViews(State& state)
     while (previous->nextView != &state)
         previous = previous->nextView;
     previous->nextView = state.nextView.load();
+}
+
+void releaseMemoryOfIdleViews(VM& vm)
+{
+    for (Instance* instance : vm.aotState().instances) {
+        State& view = *instance->state;
+        if (!view.isView())
+            continue;
+        if (auto* caches = view.propertyCaches.getIfCreated())
+            ThreadMemory::zeroAndReleasePages(caches->missCounters());
+        if (auto* keys = view.stringKeys.getIfCreated())
+            std::ranges::for_each(keys->tables(), ThreadMemory::releasePagesOfZeros);
+        for (auto [pages, size] : view.pages.ranges())
+            ThreadMemory::releasePagesOfZeros({ static_cast<uint8_t*>(pages), size });
+        ThreadMemory::releasePagesOfZeros(asMutableByteSpan(*view.objects->caches));
+        ThreadMemory::releasePagesOfZeros(asMutableByteSpan(*view.objects->classCachesOfView));
+        ThreadMemory::releasePagesOfZeros(asMutableByteSpan(view.objects->keyOrders));
+    }
 }
 
 static NEVER_INLINE Instance* findOrCreateInstanceOfVM(VM& vm, Instance* instance)

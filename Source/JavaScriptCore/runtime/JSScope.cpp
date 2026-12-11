@@ -199,6 +199,12 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
             }
         }
 
+        // Making a lazy property changes the global object, and can wait for another thread. That is left to the first use.
+        if (threadsEnabled() && staticPropertyIsPending(vm, *globalObject, ident) && globalObject->structure()->findPropertyHashEntry(ident)) [[unlikely]] {
+            op = ResolveOp(makeType(GlobalProperty, needsVarInjectionChecks), 0, nullptr, nullptr, nullptr, 0);
+            return true;
+        }
+
         PropertySlot slot(globalObject, PropertySlot::InternalMethodType::VMInquiry, &vm);
         bool hasOwnProperty = globalObject->getOwnPropertySlot(globalObject, globalObject, ident, slot);
         slot.disallowVMEntry.reset();

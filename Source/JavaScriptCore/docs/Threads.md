@@ -12,11 +12,15 @@ right by default, and so that the places which do have to know can be found by a
 `JSTests/threads/api-*.js` test it. To run all of that directory: `run-jsc-stress-tests --jsc <jsc> JSTests/threads.yaml`.
 
 - **`Thread`.** It ends when its function has returned and its event loop has nothing left. `ThreadScheduler::Client` is how an
-  embedder supplies that loop. What the function throws, or rejects with, is for whoever joins, and is not reported if nobody does.
+  embedder supplies that loop. What the function throws, or rejects with, is for whoever joins. The failure also posts a check to the
+  event loop of the thread that started it, or of the root if that one has ended. If nobody has called `join()` or `asyncJoin()` by then,
+  it is an uncaught exception of the root VM (`ThreadScheduler::threadDidFail()`). The starting thread maps what a new VM needs, so that
+  `new Thread` can throw a `RangeError`.
 - **Waiting.** Every wait is a `ThreadWaiter`. A blocking one sleeps as stopped, and a termination interrupts it. An asynchronous
   one is a `DeferredWorkTimer` ticket of the thread that asked, so it keeps that thread alive and settles there.
 - **`Lock`.** `asyncHold()` takes the lock in a task of its own thread, never on behalf of a thread that is busy or blocked.
   `asyncHold(fn)` keeps it until what `fn` returns has settled. A waiter that has been losing for a millisecond gets the next turn.
+  `hold()` throws while an `asyncHold()` of the same thread has the lock.
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
   the slots of compiled objects), the store is a compare-and-swap.
 - **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
@@ -34,9 +38,11 @@ buffer in `VM` are per thread, including the ones that are added tomorrow. What 
 symbols, sentinels, the atom table) is the group's.
 
 Each VM allocates from its own `Heap`, without locks, and sweeps it. Cells point to each other across heaps freely. One
-`Collector` marks all of them, concurrently with the threads, with the same phases and barriers as without threads. A VM whose thread has ended is reused by the next thread.
+`Collector` marks all of them, concurrently with the threads, with the same phases and barriers as without threads. A VM whose thread
+has ended is reused by the next thread, unless that one was terminated. No VM is destroyed before the root's.
 
-Each thread runs its own copy of a `CodeBlock`, linked from the shared bytecode. Inline caches and profiles have one writer.
+Each thread runs its own copy of a `CodeBlock`, linked from the shared bytecode, so an inline cache has one writer. The executable
+has the first one, and that keeps the others alive.
 
 ## Objects
 
@@ -45,14 +51,14 @@ Every cell has a lock in its header, taken with `CellLocker`.
 - It is recursive.
 - It is let go while its holder runs JavaScript, and taken again afterwards. Code already has to assume that a call to
   JavaScript changes anything, so a whole built-in function can be put under one locker.
-- Its holder does not stop for a collection, so waiting for it is not a point at which one can happen.
+- Neither its holder nor a thread that waits for it stops for a collection, so none begins or ends meanwhile. Marking goes on.
 - Readers that contend stop writing to the header. They announce themselves in a slot of their own, and a writer waits for them.
 
-Reads of named properties and of elements take no lock. They load the value and then check that the header has not changed and
+Most reads of named properties and of elements take no lock. They load the value and then check that the header has not changed and
 is not locked. Replaced storage stays valid until the next collection, which cannot happen in between.
 
-Things that are done once (installing a function's code, initializing a lazy property, firing a watchpoint) are done under the group's
-`EngineLocker`, which follows the same rules. It is never held while JavaScript runs.
+Things that are done once (installing a function's code, initializing a lazy property, firing a watchpoint) are done under one of the
+group's `EngineLock`s, which follow the same rules. None is held while JavaScript runs.
 
 ## Locks
 
@@ -63,7 +69,8 @@ a queue, and is handed the lock if it has been first for a few milliseconds.
 
 The program decides which objects are locked together, so there can be no order of locks. Instead the waiters look for a cycle
 and break it. One that wants to read a cell, or wants a lock of the engine, *borrows*: it goes ahead, and the holder stays where
-it is until that is over. One that wants to change a cell *backs off*: it lets go of all its locks and takes them again. For code
+it is until that is over. One that wants to change a cell *backs off*: it lets go of the cells that it has locked since its
+last lock of the engine, and takes them again. A *lock of the engine* is any of these that is not a cell's, held exclusively. For code
 that holds the lock of a cell X this means:
 
 1. While it takes a shared lock, a lock of the engine, or the lock of a cell that can be reached only by this thread or only
@@ -72,13 +79,23 @@ that holds the lock of a cell X this means:
    either.
 3. The same goes for a `CellLocker` of X inside a `SharedCellLocker` of X.
 4. While the holder of a lock of the engine takes any further lock, another thread may use what the first one guards, as a
-   watchpoint could. Of two `EngineLock`s in a cycle the earlier one is lent, and a `SharedStateLock` before either.
-5. A call to JavaScript, a `BlockingScope`, stopping the other threads and a synchronous collection let go of everything.
+   watchpoint could. That happens only if no thread of the cycle can read or back off from cells alone. An `EngineLock` whose holder
+   waits to change a cell is lent first, then a `SharedStateLock`, then the earlier of two `EngineLock`s.
+5. A call to JavaScript, a `BlockingScope` and stopping the other threads let go of everything. So what may stop them, as the first
+   indexed accessor of a prototype does, comes before X is read or is followed by the same checks again. `WhileBlocked::Collect` keeps
+   the locks, and a synchronous collection under one is only requested.
 6. The waiters do not see a plain `WTF::Lock`. Under one, take none of these locks and allocate no cell.
+7. If it takes a lock of the engine, it takes no `CellLocker` under that one on an object which other threads can reach, unless it has
+   that already. Rule 1 rests on this, and `--validateCellLocks=1` reports it as an unlocked write. It is broken by the initializer
+   of a lazy class that makes an existing constructor a prototype. X is let go then only if no other thread can give way, and the
+   cycle waits for X itself or for the thread that has lent it.
 
 Machine code (`CellLockAssembler.h`) tries the lock once, if neither bit is set, and otherwise calls C++. It checks the structure
 and loads the butterfly after it has the lock, makes no call and takes no second lock while it holds it, and runs the write barrier
 after it has let go.
+
+The marker takes a held lock for a nuked `StructureID`, and visits the object again later. So an object that other threads can reach
+is never nuked. The marker takes the lock itself where a butterfly's header can move.
 
 ## Named properties
 
@@ -112,14 +129,14 @@ length with a value that fits the shape needs `SharedCellLocker` only, so thread
 They do at the holes of an `ArrayStorage`, which counts its values. So dense arrays stay dense, as they do for compiled code, and
 an empty array that is given a `length` gets the storage of `new Array(length)`.
 
-A read without the lock loads the indexing byte and the flags three times: before it loads the butterfly, before it uses the
-butterfly, and before it uses the element. They have to be the same each time, unlocked, and of an Int32, Double or Contiguous
-shape. That is enough because of these rules:
+A read without the lock loads the indexing byte three times: before it loads the butterfly, before it uses the butterfly, and
+before it uses the element. It has to be the same each time, unlocked, and of an Int32, Double or Contiguous shape, and
+`elementsMayMove()` has to be false once the butterfly is loaded. A hole is looked at again under the lock. That is enough because of these rules:
 
-- Shapes only go forward, so the same shape before and after means that no conversion came in between.
+- Those shapes only go forward, so the same shape before and after means that no conversion came in between.
 - `shift()` and `unshift()` move the butterfly's header inside its allocation, for `ArrayStorage` and for arrays with a start
-  offset. A stale pointer to those has garbage for its lengths, so they are only read under the lock. `elementsMayMove()`, one of
-  the flags, is set for good on an array that gets a start offset or that goes back from `ArrayStorage` to Contiguous.
+  offset. A stale pointer to those has garbage for its lengths, so they are only read under the lock. `elementsMayMove()`
+  is set for good on an array that gets a start offset or that goes back from `ArrayStorage` to Contiguous.
 - Named properties move with the header, and inline caches read them without the lock. So a short array that has any moves its
   elements instead, and a long one first becomes an uncacheable dictionary.
 - Every slot of any other published butterfly is a hole or a value of its shape at all times, and the butterfly is not freed or
@@ -148,6 +165,8 @@ thread stays right because of these rules:
 - An 8-bit string stays 8-bit, and a flat string keeps its width. So a string whose atom has the other width does not get it as
   its `StringImpl`: use what `toAtomString()` returns.
 - `RetainedStrings` keeps a replaced `StringImpl`, and an atom of the other width, for as long as the `JSString` lives.
+- The fibers of a rope that has been resolved are good until the next point at which a collection can happen. A substring that is on a
+  stack keeps its base alive even then.
 
 The threads of a group have one `AtomStringTable`, in shards with a lock each. It has a reference to every atom, so that no thread
 finds one that another is destroying, and it drops those that have no other reference when it grows and after a full collection.
@@ -251,6 +270,13 @@ same time. `EngineLock::Code` is held for the rest: linking and installing the f
 evals, decoding cached bytecode, and any use of the TDZ environments and `Decoder`s, whose references are not counted atomically.
 A function keeps its code for as long as it lives, so no call is ever unlinked.
 
+Linking defers collections, so none sees a half-linked `CodeBlock`. It only reads the global object: a lazy property of it is made by
+the first use.
+
+A `LazyProperty` is initialized once, under `EngineLock::Code`, and other threads see the value when the initializer has returned. If
+the initializer lets go of the lock, as it does to run JavaScript, a thread that needs the property waits in a `BlockingScope`. If that
+would close a cycle it gets what the initializer has set so far, which may be null, as a reentrant use does.
+
 Variables are read and written without a lock, also those that an `arguments` object is mapped to. A script's or an eval's global
 declarations are checked and made under the global object's lock, as one step.
 
@@ -264,7 +290,7 @@ use `stack`, `line`, `column` or `sourceURL` wait for it as they do for a module
 code. The prologue swaps in the thread's own `CodeBlock`.
 
 Its property caches have no watchpoints, so no thread has to clear another's. An entry names the structure of every object from
-the base to the holder, and they are compared at each use. That relies on an object never getting an earlier structure back.
+the base to the holder, and they are compared at each use. That relies on an object never going back to a structure that has properties.
 Behind the cache of each site is a table of the thread (`LLInt::PropertyCacheOfThread`), so that a site which sees many
 structures takes no lock either.
 
@@ -297,14 +323,15 @@ A thread says what may be done while it is stopped, and it is held only by whoev
 | At a poll, in a `BlockingScope`, or without its API lock | yes | yes |
 | In an allocation, waiting for a collection, or blocked with `WhileBlocked::Collect` | yes | no |
 | At a poll or blocked, with collections deferred | no | yes |
-| Holding a lock, in a destructor, or anywhere else | no | no |
+| Waiting to stop the others | if an allocation there would allow it | yes |
+| Holding a lock or waiting for one, in a destructor, or anywhere else | no | no |
 
 "Any change" is `runWithOtherThreadsStopped()`, for the few changes that cannot be made under one cell's lock (detaching an
 `ArrayBuffer`, `haveABadTime()`) and for walks of the heaps.
 
-A thread in native code that does not say so is a straggler. It may be waiting for another thread, so no thread waits for it:
-the others are let go, the stragglers are gathered first, and the stop is tried again. Nothing is collected meanwhile. Threads
-that allocate are slowed down more and more, and a synchronous collection gives up after three seconds.
+A thread in native code that does not say so is a straggler. It may be waiting for another thread, so only whoever
+wants the stop waits for it: the others are let go, the stragglers are gathered first, and the stop is tried again. Nothing is collected meanwhile. Threads
+that allocate are slowed down more and more, and a synchronous collection gives up after three seconds. "Any change" never gives up.
 
 ## Collection
 
@@ -313,7 +340,7 @@ of them when asked for a size. Each heap scans its thread's stack, against the b
 under way as if all its cells had been allocated since that began.
 
 Destructors and weak finalizers run on the thread of the cell's heap, while the others run. The exceptions run in the last pause,
-because they unlink things that threads share: structures, their rare data, code blocks, executables and symbol tables. A thread
+because they unlink things that threads share: structures, code blocks, executables, symbol tables, and the rare data of structures and functions. A thread
 that sleeps is woken to free its dead cells. An eden collection skips the roots and caches in the `VM` of a thread that has not run
 since the last collection, so no other thread may store a cell there, except in `actAsEachVM()`. Cells are never
 allocated in the heap of another thread, not even there: an allocation can run finalizers.
@@ -380,6 +407,47 @@ One bit decides, `AdmittedCode::Threads`. The front end sets it if the code that
 
 To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot-testing=Threads` to Bun.
 
+## What compiled code takes to be shared
+
+`aot/facts/AOTSharing*` runs behind Link in a program with threads, and says of each operation, variable and layout whether it is `Confined`, `ReadOnly` or `Shared`. Only what is `Shared` gets other code than in a program without threads. `bun compile --explain=sharing` lists those places, and `--aot-testing=ShareEverything` turns the analysis off: try it first when a compiled program with threads goes wrong.
+
+`Flow` finds the objects that each operation may touch, by inclusion constraints over the bodies as they were read. An object stands for one allocation in one activation. A function has separate activations for the main thread and for other threads, and one for each path of calls while a budget lasts. The built-ins that move objects have models, and the others go by their rows in the table. The library, evaluated text and native code that keeps what it is given are *unknown code*: what they get has escaped, and what they hand back is the one Unknown object.
+
+`Classifier` then asks three things of each access. It can race only if all three allow it.
+
+- **Where does it run?** Off the main thread if `new Thread` leads to it, or if it follows a reaction to a promise that another thread may settle. Unknown code is one function for this purpose: once a thread runs any of it, all that has escaped is `Shared`.
+- **When?** What runs before the first thread can start races with nothing. Nothing is known about when a thread ends, but for its result.
+- **Is the object published yet?** Each step that hands objects to another thread is an event, an object has the events that can publish it, and a reference has the events that may have happened since its object was made. So the code that fills an object and then publishes it stays as it is.
+
+Locks play no part: an access under a `Lock` is `Shared`. A write that may add or move a property makes every access to that object `Shared`, and a store to a field that it was made with only those to that name.
+
+A program that takes too much work is followed again more coarsely, and in the end not at all, which makes everything `Shared`. The same goes for test runs, modules that can be evaluated twice, and builds that admit a debugger.
+
+Nearly every large program has a way to `Function` or to a computed global, and so to `Thread`. The analysis does not take that for a start of a thread, unless the program spells the name in a string or lets the constructor escape. Instead the image lists the functions that the program was seen to start, and `new Thread` refuses any other.
+
+A new built-in needs nothing here if its row is right. One that runs a callback on another thread than its caller's has to say that it keeps the callback.
+
 ## Without threads
 
-Code that runs finds out about the option through `threadsEnabled()`, or through a locker, and in no other way.
+Ahead-of-time compiled code has no test of the option. The compiler and the stub generators ask `usesThreads`, and for a
+program without threads they emit the instructions that they would if threads did not exist. The entries of the table of built-ins
+that are marked `NeedsThreads` are absent then, so a walk over the whole table has to ask `isAbsentWithoutThreads()`.
+
+The C++ runtime is the same for both, and does test it: through `threadsEnabled()` or a locker, and in no other way. A test,
+or a call of `vm()`, is two instructions, and a locker up to seven. `threadsEnabled()` is a constant to the C++ compiler, so below
+one test the others fold away. On a hot path:
+
+- Test once and leave: `if (threadsEnabled()) [[unlikely]] return fooWithThreads();`. In `threadsEnabled() && x` and
+  `threadsEnabled() ? x : y` the compiler takes both sides to be equally likely.
+- Or compile the function twice, with `JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS` or `assumeThreadsEnabledIs()`.
+- Ask for `vm()` where it is needed, or pass it on. The compiler neither moves the call into a slow path nor merges two of them.
+
+## Finding races
+
+`JSTests/threads/resources/race-fuzzer.js` races random operations on the same objects, and looks for lost writes and stale values
+as well as crashes. A new fast path or kind of cell gets a line in it. Run it in a build with assertions, with the collector's stress
+options and with `--validateCellLocks=2`. `--sleepAroundThreadLocks=20` makes threads sleep between one locker and the next, which is
+where a test and the access that relies on it come apart.
+
+ThreadSanitizer does not see the interpreter or the fences, so it reports every object that is published by a plain store and every
+read that is validated afterwards. The reports to look at are those of two writes, and of a write that comes after the read.

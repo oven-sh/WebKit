@@ -123,6 +123,20 @@ asyncTest(async () => {
         shouldBe(await promise, 1);
     }
 
+    // hold() would block the event loop that has to end this thread's asynchronous hold. One that has not begun is no obstacle.
+    {
+        const pending = lock.asyncHold();
+        shouldBe(lock.hold(() => 1), 1);
+        const release = await pending;
+        shouldThrow(() => lock.hold(() => {}), Error);
+        release();
+        await lock.asyncHold(async () => {
+            await 1;
+            shouldThrow(() => lock.hold(() => {}), Error);
+        });
+        shouldBe(lock.hold(() => 2), 2);
+    }
+
     // Threads that take it back at once starve neither kind of waiter.
     {
         let stop = false;

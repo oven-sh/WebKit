@@ -605,9 +605,24 @@ ALWAYS_INLINE bool JSObject::tryPutDirectByExistingTransition(VM& vm, PropertyNa
 }
 
 template<JSObject::PutMode mode>
+NEVER_INLINE ASCIILiteral JSObject::putDirectInternalWithThreads(VM& vm, PropertyName propertyName, JSValue value, unsigned newAttributes, PutPropertySlot& slot)
+{
+    assumeThreadsEnabledIs<true>();
+    CellLocker threadLocker { this };
+    return putDirectInternalImpl<mode>(vm, propertyName, value, newAttributes, slot);
+}
+
+template<JSObject::PutMode mode>
 ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName propertyName, JSValue value, unsigned newAttributes, PutPropertySlot& slot)
 {
-    CellLocker threadLocker { this };
+    if (threadsEnabled()) [[unlikely]]
+        return putDirectInternalWithThreads<mode>(vm, propertyName, value, newAttributes, slot);
+    return putDirectInternalImpl<mode>(vm, propertyName, value, newAttributes, slot);
+}
+
+template<JSObject::PutMode mode>
+ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternalImpl(VM& vm, PropertyName propertyName, JSValue value, unsigned newAttributes, PutPropertySlot& slot)
+{
     RELEASE_ASSERT(value);
     ASSERT(value.isGetterSetter() == !!(newAttributes & PropertyAttribute::Accessor));
     ASSERT(value.isCustomGetterSetter() == !!(newAttributes & PropertyAttribute::CustomAccessorOrValue));

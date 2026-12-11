@@ -6,7 +6,10 @@
 #include "config.h"
 #include "ThreadAPI.h"
 
+#include "AOTCompiledCallee.h"
+#include "AOTImage.h"
 #include "AOTObject.h"
+#include "AOTProgramTables.h"
 #include "AOTPropertyWalk.h"
 #include "ErrorInstanceInlines.h"
 #include "ErrorPrototype.h"
@@ -112,6 +115,14 @@ DEFINE_THREAD_FUNCTION(constructThread)
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (!callFrame->argument(0).isCallable())
         return throwVMTypeError(globalObject, scope, "Thread constructor requires a function"_s);
+#if ENABLE(AOT)
+    if (const AOT::Image* image = AOT::Image::current()) {
+        auto entries = image->programTables().onlyEntriesOfThreads();
+        auto function = AOT::functionOf(callFrame->argument(0).asCell());
+        if (!entries.empty() && !(function && std::ranges::binary_search(entries, function->index())))
+            return throwVMTypeError(globalObject, scope, "Cannot start a thread here, because the build did not see this use of Thread. Pass Thread to this code from code that is compiled"_s);
+    }
+#endif
     Structure* structure = structureForNewTarget(globalObject, callFrame, ThreadClass::Thread);
     RETURN_IF_EXCEPTION(scope, { });
     JSThread* thread = JSThread::create(vm, structure, ArgList(callFrame));

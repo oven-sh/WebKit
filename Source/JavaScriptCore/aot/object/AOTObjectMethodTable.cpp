@@ -434,7 +434,7 @@ void Object::tryFinishBirth()
 static bool deletionStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
 {
     // Caches read the slots of a prototype in place.
-    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldDeferredClosureCapturesObject) || object.mayBePrototype());
+    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldIsDeletedUnderLock) || object.mayBePrototype());
 }
 
 void Object::deleteField(VM& vm, const FieldData& field)
@@ -995,6 +995,9 @@ Object::ExtraPropertyFound Object::findExtraProperty(VM& vm, PropertyName name) 
     if (!current.valueOrAccessor)
         return { Kind::Absent, { } };
     bool isFixed = current.attributes & (PropertyAttribute::DontDelete | PropertyAttribute::CustomAccessorOrValue);
+    // Object::defineOwnProperty() stops the other threads if it has to.
+    if (threadsEnabled() && RuntimeHooks::isReadInPlaceByOtherThreads(vm, const_cast<Object*>(this))) [[unlikely]]
+        return { Kind::Other, current };
     return { isFixed ? Kind::Other : Kind::MayBeRedefinedInEveryWay, current };
 }
 

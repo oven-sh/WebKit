@@ -492,6 +492,7 @@ bool instanceOfAndCache(Instance* instance, JSValue value, JSValue constructorVa
     }
 
     JSObject* constructor = asObject(constructorValue);
+    SharedCellLocker locker { cellToLock(constructorValue) };
     const Identifier& hasInstanceSymbol = vm.propertyNames->hasInstanceSymbol;
     createStaticsOnChain(vm, constructor, hasInstanceSymbol.impl());
     Structure* structureBefore = WTF::opaque(constructor->structure());
@@ -1680,6 +1681,8 @@ static void putToSharedObject(Instance* instance, JSValue base, UniquedStringImp
         return;
     }
     scope.release();
+    if (mode != PutMode::Define && tryReplaceGlobalProperty(instance, vm, base, uid, value))
+        return;
     CellLocker locker { cellToLock(base) };
     LookByName look(vm, base, uid);
     const Slot* filed = base.isObject() ? findSlotOfSharedObject(instance, base.asCell()->structure(), uid, accessFor(mode)) : nullptr;

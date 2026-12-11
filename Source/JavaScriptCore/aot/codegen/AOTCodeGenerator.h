@@ -829,7 +829,7 @@ private:
     void dispatchShared(const TerminatorContext&);
     void forgetLoadsAtSharedOperation();
     void findSharedOperations();
-    // Such a loop is laid out as the walk has left it.
+    // Such a loop is at most unrolled.
     bool loopHoldsSharedOperation(BlockID head) const { return m_headsOfLoopsWithSharedOperations.get(head.index()); }
     void dispatchWatched(const ValueContext&);
     template<Opcode> void dispatchOperation(const ValueContext&);

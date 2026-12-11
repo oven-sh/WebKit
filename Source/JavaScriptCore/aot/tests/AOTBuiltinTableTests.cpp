@@ -148,14 +148,25 @@ static void testDispatchIsTotal()
     AOT_TEST_CHECK(table().at(BuiltinTypeID(0u)).isAnything() && !table().at(BuiltinTypeID(0u)).isNever());
     AOT_TEST_CHECK(table().at(BuiltinTypeID(1u)).isNever() && !table().at(BuiltinTypeID(1u)).isAnything() && !table().at(BuiltinTypeID(1u)).mayBeObject());
 
-    BitVector isLeaf(table().overloadCount());
-    forEachBuiltin([&](BuiltinID id, const Builtin&) {
-        for (BuiltinCallMode mode : { BuiltinCallMode::Call, BuiltinCallMode::Construct, BuiltinCallMode::Get, BuiltinCallMode::Set }) {
-            if (std::optional<BuiltinDispatchTarget> root = table().dispatchOf(id, mode))
-                markLeaves(*root, id, mode, isLeaf);
-        }
+    auto leavesOf = [](const BuiltinTable& dispatching) {
+        BitVector isLeaf(table().overloadCount());
+        forEachBuiltin([&](BuiltinID id, const Builtin&) {
+            for (BuiltinCallMode mode : { BuiltinCallMode::Call, BuiltinCallMode::Construct, BuiltinCallMode::Get, BuiltinCallMode::Set }) {
+                if (std::optional<BuiltinDispatchTarget> root = dispatching.dispatchOf(id, mode))
+                    markLeaves(*root, id, mode, isLeaf);
+            }
+        });
+        return isLeaf;
+    };
+
+    BuiltinTableOfBuild withThreads(table());
+    withThreads.setHasThreads(true);
+    AOT_TEST_CHECK(leavesOf(withThreads.table()).bitCount() == table().overloadCount());
+
+    BitVector isLeaf = leavesOf(table());
+    forEachID<BuiltinOverloadID>(table().overloadCount(), [&](BuiltinOverloadID id) {
+        AOT_TEST_CHECK(isLeaf.get(id.index()) != table().at(id).flags.contains(BuiltinOverloadFlag::NeedsThreads));
     });
-    AOT_TEST_CHECK(isLeaf.bitCount() == table().overloadCount());
 }
 
 static void testClassesAndSlots()

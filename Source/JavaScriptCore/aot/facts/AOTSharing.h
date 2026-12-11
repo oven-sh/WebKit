@@ -89,6 +89,9 @@ public:
     // Also if only the part behind an await or a yield may.
     bool mayRunOffMainThread(FunctionID function) const { return m_tables && lookUpMayRunOffMainThread(function); }
 
+    // The answers hold only if the executable refuses to start a thread with any other function. Empty if it need not.
+    std::span<const FunctionID> onlyEntriesOfThreads() const;
+
     // Empty unless the build asks for ReportSet::Sharing.
     std::span<const Wire::SharingRemarkRecord> remarks() const;
 

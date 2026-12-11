@@ -20,6 +20,7 @@
 #include "AOTImage.h"
 #include "AOTInliningAcrossFiles.h"
 #include "AOTInstance.h"
+#include "AOTInstanceViews.h"
 #include "AOTObject.h"
 #include "AOTObjectModel.h"
 #include "AOTOperationArguments.h"
@@ -137,13 +138,42 @@ static uint32_t numberOfBasesAtStart(uint32_t limitOfBases)
     return pagesOfTablesCanGrow ? std::min(RowDisplacementTable::initialNumberOfBases, limitOfBases) : limitOfBases;
 }
 
+static Lock s_structureRowsLock;
+static unsigned s_numberOfMappedStructureRows;
+
+static Vector<void*, 1>& spareWordsOfStructureRows()
+{
+    static NeverDestroyed<Vector<void*, 1>> words;
+    return words;
+}
+
+bool tryReserveStructureRows(unsigned numberOfVMs)
+{
+    Locker locker { s_structureRowsLock };
+    for (; s_numberOfMappedStructureRows < numberOfVMs; ++s_numberOfMappedStructureRows) {
+#if OS(WINDOWS)
+        void* words = StructureAlignedMemoryAllocator::reserveSideTable(StructureRowWords::granuleShift - StructureRowWords::wordShift);
+#else
+        size_t sizeOfWords = (g_jscConfig.sizeOfStructureHeap >> StructureRowWords::granuleShift) << StructureRowWords::wordShift;
+        void* words = tryReserveGuardedPages(sizeOfWords);
+#endif
+        if (!words)
+            return false;
+#if OS(LINUX)
+        while (madvise(words, sizeOfWords, MADV_NOHUGEPAGE) == -1 && errno == EAGAIN) { }
+#endif
+        spareWordsOfStructureRows().append(words);
+    }
+    return true;
+}
+
 // A structure has another row on each thread that uses it. VMs that share no structures can use the same words.
 StructureRows& StructureRows::of(VM& vm)
 {
-    static Lock lock;
     static NeverDestroyed<Vector<std::unique_ptr<StructureRows>, 1>> rowsByIndexInGroup;
     unsigned index = threadsEnabled() ? vm.groupMember()->index() : 0;
-    Locker locker { lock };
+    RELEASE_ASSERT(tryReserveStructureRows(index + 1));
+    Locker locker { s_structureRowsLock };
     while (rowsByIndexInGroup->size() <= index)
         rowsByIndexInGroup->append(std::unique_ptr<StructureRows>(new StructureRows));
     return *rowsByIndexInGroup->at(index);
@@ -155,15 +185,7 @@ StructureRows::StructureRows()
     size_t size = g_jscConfig.sizeOfStructureHeap;
     RELEASE_ASSERT(start && size);
     RELEASE_ASSERT((start & StructureID::structureIDMask) + (size - 1) <= StructureID::structureIDMask);
-#if OS(WINDOWS)
-    void* words = StructureAlignedMemoryAllocator::reserveSideTable(StructureRowWords::granuleShift - StructureRowWords::wordShift);
-#else
-    size_t sizeOfWords = (size >> StructureRowWords::granuleShift) << StructureRowWords::wordShift;
-    void* words = reserveGuardedPages(sizeOfWords);
-#endif
-#if OS(LINUX)
-    while (madvise(words, sizeOfWords, MADV_NOHUGEPAGE) == -1 && errno == EAGAIN) { }
-#endif
+    void* words = spareWordsOfStructureRows().takeLast();
     m_rowsForStructureIDZero = static_cast<uint32_t*>(words) - (static_cast<uint32_t>(start) >> StructureRowWords::granuleShift);
 }
 

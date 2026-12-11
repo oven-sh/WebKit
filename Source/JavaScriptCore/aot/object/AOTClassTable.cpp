@@ -701,16 +701,17 @@ bool ClassTable::rememberStructureOfInstances(VM& vm, JSCell* cell, const Layout
     RELEASE_ASSERT(offsetOfProperties);
     size_t numberOfFields = m_tables.at<PropertiesOfHeirsData>(offsetOfProperties)->numberOfNames;
     RELEASE_ASSERT(!(offsetOfStructures % alignof(StructuresOfHeir)) && offsetOfStructures + StructuresOfHeir::sizeWithDisplacementsOfFields(numberOfFields) <= m_tables.instanceSizes.sizeOfStatics);
-    auto& structures = *reinterpret_cast<StructuresOfHeir*>(caches().instance.statics() + offsetOfStructures);
-    SharedCellLocker threadLocker { cell->isObject() ? cell : nullptr };
+    SharedCellLocker threadLocker { objectToLock(cell) };
+    Caches& caches = this->caches();
+    auto& structures = *reinterpret_cast<StructuresOfHeir*>(caches.instance.statics() + offsetOfStructures);
     uint32_t structureID = cell->structureID().bits();
-    VerdictOnStructureOfHeir& verdict = caches().newestVerdictsOnStructuresOfHeirs[indexOfVerdictOnStructureOfHeir(structureID, offsetOfStructures)];
+    VerdictOnStructureOfHeir& verdict = caches.newestVerdictsOnStructuresOfHeirs[indexOfVerdictOnStructureOfHeir(structureID, offsetOfStructures)];
     if (verdict.speaksOf(structureID, offsetOfStructures)) {
         structures.layAtBack(structureID, verdict.passes());
         return verdict.passes();
     }
     uint64_t keyOfVerdict = static_cast<uint64_t>(structureID) << 32 | offsetOfStructures;
-    if (auto earlier = caches().verdictsOnStructuresOfHeirs.find(keyOfVerdict); earlier != caches().verdictsOnStructuresOfHeirs.end()) {
+    if (auto earlier = caches.verdictsOnStructuresOfHeirs.find(keyOfVerdict); earlier != caches.verdictsOnStructuresOfHeirs.end()) {
         verdict = { structureID, static_cast<uint32_t>(*earlier) };
         structures.layAtBack(structureID, verdict.passes());
         return verdict.passes();
@@ -718,9 +719,9 @@ bool ClassTable::rememberStructureOfInstances(VM& vm, JSCell* cell, const Layout
     countEvent(vm, RuntimeCounterID::BuiltinSubclassStructuresExamined);
     bool tells = structureTellsInstancesOf(classLayout, cell, structures.displacementsOfFields(numberOfFields));
     verdict = { structureID, offsetOfStructures | (tells ? VerdictOnStructureOfHeir::passesBit : 0) };
-    caches().verdictsOnStructuresOfHeirs.add(keyOfVerdict | (tells ? VerdictOnStructureOfHeir::passesBit : 0));
+    caches.verdictsOnStructuresOfHeirs.add(keyOfVerdict | (tells ? VerdictOnStructureOfHeir::passesBit : 0));
     if (structures.holdsNoStructure())
-        caches().offsetsOfStructuresOfHeirsInUse.append(offsetOfStructures);
+        caches.offsetsOfStructuresOfHeirsInUse.append(offsetOfStructures);
     structures.layInFront(structureID, tells);
     return tells;
 }
