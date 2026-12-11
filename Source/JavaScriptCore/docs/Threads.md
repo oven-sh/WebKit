@@ -255,7 +255,8 @@ properties and restricts those. The prototype of such an object can still be ask
 
 An operation that the sharing analysis does not call shared has the code that it has without threads, and takes no lock. A shared one
 stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
-`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store or push under it. Everything else is left to an operation or
+`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push or pop under it. Another finds keys in a `Map` or a `Set` under it.
+Everything else is left to an operation or
 to the native function, which lock. The build fails if a shared operation loads storage itself, or calls a stub or an operation for which
 `needsUnsharedOperand()` is true. The entry of a built-in function has no caller to ask, so it is the safe one if any array or collection is shared.
 
@@ -396,7 +397,7 @@ operations are optimized as in a program without threads.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
 - **Link and Plan.** What holds of every store, or of an object until it first escapes, holds with threads. What rests on nothing else running in between does
-  not, and the ledger does not see it. So what is shared has no stable field, view mirror, deferred definition, scalarized parameter or list freed by a
+  not, and the ledger does not see it. So what is shared has no stable field, mirror, deferred definition, scalarized parameter or list freed by a
   store, and a program with threads has no version before evaluation and no callback that is taken to run once because its wrapper tests a flag.
 
 ## Which compiled programs have threads
@@ -421,7 +422,7 @@ To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot
 
 Locks play no part: an access under a `Lock` is `Shared`. A write that may add or move a property makes every access to that object `Shared`, and a store to a field that it was made with only those to that name.
 
-A program that takes too much work is followed again more coarsely, and in the end not at all, which makes everything `Shared`. The same goes for test runs, modules that can be evaluated twice, and builds that admit a debugger.
+A program that takes too much work is followed again more coarsely, and in the end not at all, which makes everything `Shared`. The same goes for test runs, modules that can be reloaded, and builds that admit a debugger.
 
 Nearly every large program has a way to `Function` or to a computed global, and so to `Thread`. The analysis does not take that for a start of a thread, unless the program spells the name in a string or lets the constructor escape. Instead the image lists the functions that the program was seen to start, and `new Thread` refuses any other.
 
@@ -449,6 +450,7 @@ one test the others fold away. On a hot path:
   `threadsEnabled() ? x : y` the compiler takes both sides to be equally likely.
 - Or compile the function twice, with `JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS` or `assumeThreadsEnabledIs()`.
 - Ask for `vm()` where it is needed, or pass it on. The compiler neither moves the call into a slow path nor merges two of them.
+- Capture by value in a lambda that only threads reach. `[&]` keeps the variables in memory on every path.
 
 ## Finding races
 

@@ -76,7 +76,7 @@ void Flow::mayEvaluateAtAnyTime(ModuleID first)
     while (!worklist.isEmpty()) {
         ModuleID id = worklist.takeLast();
         const Module& module = program.at(id);
-        bool hasAlwaysBegun = program.entries.size() == 1 && program.entries[0].module == id && !module.flags.contains(ModuleFlags::MayBeEvicted);
+        bool hasAlwaysBegun = program.entries.size() == 1 && program.entries[0].module == id && !mayRunAgain(module);
         Activation body = bodyOf(id);
         if (hasAlwaysBegun || m_modulesEvaluatedAtAnyTime.set(id.index()))
             continue;
@@ -164,7 +164,7 @@ void Flow::followModules()
     for (uint32_t index = 0; index < program.modules.size(); ++index) {
         ModuleID id(index);
         const Module& module = program.at(id);
-        if (module.flags.containsAny({ ModuleFlags::MayBeMocked, ModuleFlags::MayBeReevaluated, ModuleFlags::IsReloadable }))
+        if (module.flags.containsAny({ ModuleFlags::MayBeMocked, ModuleFlags::IsReloadable }))
             m_cannotFollow = true;
         bool isExposed = (facts.unseenCodeCanRun() && module.kind == ModuleKind::Data) || module.flags.containsAny({ ModuleFlags::IsFoundByName, ModuleFlags::MayBeEvicted, ModuleFlags::LoaderReturnsNamespace, ModuleFlags::IsExposedByRequireCache, ModuleFlags::IsExposedByTestRunner });
         if (isExposed || (module.exportsVariable && !areExportsFollowed(facts, id)))
@@ -188,8 +188,6 @@ void Flow::followModules()
         bool isLoadedByOperations = module.kind == ModuleKind::CommonJs && !isExposed && !module.flags.contains(ModuleFlags::IsLoadedByLoader) && !program.at(module.body).numberOfEntryParameters();
         if (isExposed || !(modulesOfStartUp.get(index) || isLoadedByOperations))
             mayEvaluateAtAnyTime(id);
-        if (module.flags.contains(ModuleFlags::MayBeEvicted))
-            modulesOfStartUp.clear(index);
         if (!modulesOfStartUp.get(index) || mayListenForUncaught)
             flow(at(body).thrown, m_escaped);
     }

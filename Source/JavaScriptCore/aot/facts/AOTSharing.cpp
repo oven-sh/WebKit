@@ -58,6 +58,7 @@ static void raise(Sharing& sharing, Sharing other) { sharing = std::max(sharing,
 using Events = uint64_t;
 static constexpr Events allEvents = std::numeric_limits<Events>::max();
 static constexpr Events eventOfUnknownCode = 1;
+static constexpr Events endOfThread = 2; // No step has it, so it is only in the age of a reference that may be of any age.
 
 // There is one main thread, and any number of others.
 enum class Use : uint8_t { MainReads = 1 << 0, MainWrites = 1 << 1, ThreadReads = 1 << 2, ThreadWrites = 1 << 3 };
@@ -111,7 +112,7 @@ public:
     // False if that takes too much work.
     bool findWhatIsPublished();
     // Whether the flow has more to follow.
-    bool revealEscapesToThreads();
+    bool revealEscapesToThreads(unsigned round);
     void findRaces();
     void fill(SharingTables&);
     void explain(SharingTables&);
@@ -174,6 +175,7 @@ private:
     std::span<const Object> prototypesOf(Object);
     bool isPublished(Object, Events age = allEvents);
     bool passesOnContents(Object);
+    bool mayEscapeOnlyAsResult(Object);
     void publish(Object, Events, Step);
     void publish(Step, Node);
     void publishContents();
@@ -348,7 +350,7 @@ void Classifier::findModulesThatStartAlone(const BitVector& maySpawn)
     if (m_program.entries.size() > 1 && maySpawn.get(m_flow.unknownCode.index()))
         return;
     for (size_t index : alone) {
-        if (Activation body = m_flow.bodiesOfModules[index])
+        if (Activation body = m_flow.bodiesOfModules[index]; body && !mayRunAgain(m_program.modules[index]))
             m_startsAlone.set(body.index());
     }
 }
@@ -535,6 +537,13 @@ bool Classifier::passesOnContents(Object object)
     return at(object).isUsedByThreads || data.kind == ObjectKind::Frame || (threadsRunUnknownCode() && (data.reach != Reach::Followed || data.kind == ObjectKind::Builtin));
 }
 
+// If it escapes earlier, then inside of another object, whose events it gets.
+bool Classifier::mayEscapeOnlyAsResult(Object object)
+{
+    const ObjectData& data = m_flow.at(object);
+    return data.side == Side::Thread && !data.escapesDirectly && !data.isSettledByHost && threadsRunUnknownCode() && !m_flow.threadsSeeEveryEscape;
+}
+
 void Classifier::publish(Object object, Events events, Step publisher)
 {
     OfObject& state = at(object);
@@ -553,7 +562,7 @@ void Classifier::publish(Step step, Node node)
         return;
     Events& event = at(step).ownEvent;
     if (!event) {
-        event = m_flow.at(step).runsUnknownCode ? eventOfUnknownCode : Events(2) << m_numberOfEvents++ % 63;
+        event = m_flow.at(step).runsUnknownCode ? eventOfUnknownCode : Events(4) << m_numberOfEvents++ % 62;
         m_hasChanged = true;
     }
     for (Object object : m_flow.objectsOf(node))
@@ -578,11 +587,14 @@ void Classifier::publishContents()
             for (uint32_t other = 0; object == unknownObject && other < m_objects.size(); ++other) {
                 bool mayBeIt = m_flow.objects[other].reach != Reach::Followed;
                 if (threadsRunUnknownCode() ? mayBeIt || m_flow.objects[other].isSettledByHost : mayBeIt && m_objects[other].isUsedByThreads)
-                    publish(Object(other), at(object).publishedBy, { });
+                    publish(Object(other), mayEscapeOnlyAsResult(Object(other)) ? endOfThread : at(object).publishedBy, { });
             }
             if (!passesOnContents(object))
                 continue;
             for (uint32_t place : data.places) {
+                // Unless a thread joins it, it passes on the result only to unknown code.
+                if (data.kind == ObjectKind::Outcome && m_flow.places[place].key == Slot::Value && !at(object).isUsedByThreads)
+                    continue;
                 if (m_flow.places[place].key != Slot::PerThreadValue)
                     publishAll(m_flow.places[place].stored);
             }
@@ -795,7 +807,7 @@ bool Classifier::findWhatIsPublished()
     return true;
 }
 
-bool Classifier::revealEscapesToThreads()
+bool Classifier::revealEscapesToThreads(unsigned round)
 {
     // The main thread can take over a generator or a pending promise of a thread that it has joined.
     BitVector settledOnMainSide;
@@ -810,14 +822,20 @@ bool Classifier::revealEscapesToThreads()
     }) || std::ranges::any_of(m_flow.reactions, [&](const Reaction& reaction) {
         return m_flow.sideOf(reaction.step) == Side::Thread && std::ranges::any_of(m_flow.objectsOf(reaction.promise), [&](Object promise) { return settledOnMainSide.get(promise.index()) || m_flow.at(promise).reach != Reach::Followed; });
     });
-    if (threadsRunUnknownCode() || mainRunsThreadSide)
-        return m_flow.letThreadsRunAnywhere();
+    bool mainSideReadsValueOfThread = std::ranges::any_of(m_flow.accesses, [&](const AccessData& access) {
+        return access.key == Slot::PerThreadValue && m_flow.sideOf(access.step) == Side::Main && m_offMainThread.contains(access.step);
+    });
+    bool hasRevealed = (threadsRunUnknownCode() || mainRunsThreadSide) && m_flow.letThreadsRunAnywhere();
+    if (mainRunsThreadSide || (threadsRunUnknownCode() && mainSideReadsValueOfThread))
+        return m_flow.letThreadsSeeEveryEscape() || hasRevealed;
 
-    bool hasRevealed = false;
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
-        if (m_flow.objects[index].reach == Reach::Escaped && m_objects[index].publishedBy)
+        if (m_flow.objects[index].reach == Reach::Escaped && m_objects[index].publishedBy & ~endOfThread)
             hasRevealed |= m_flow.letThreadsSeeEscapeOf(Object(index));
     }
+    constexpr unsigned mostRounds = 2;
+    if (hasRevealed && round >= mostRounds && threadsRunUnknownCode())
+        m_flow.letThreadsSeeEveryEscape();
     return hasRevealed;
 }
 
@@ -1300,11 +1318,11 @@ void Classifier::explain(SharingTables& tables)
 static bool analyze(const Facts& facts, const Limits& limits, bool explains, SharingTables& tables)
 {
     Flow flow(facts, limits);
-    while (flow.solve()) {
+    for (unsigned round = 0; flow.solve(); ++round) {
         Classifier classifier(flow);
         if (!classifier.findWhatIsPublished())
             return false;
-        if (classifier.revealEscapesToThreads())
+        if (classifier.revealEscapesToThreads(round))
             continue;
         classifier.findRaces();
         classifier.fill(tables);

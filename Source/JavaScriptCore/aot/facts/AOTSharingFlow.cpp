@@ -40,8 +40,14 @@ Flow::Flow(const Facts& facts, const Limits& limits)
 
     unknownCode = newActivation({ }, Side::Main, { });
     unknownStep = newStep(unknownCode, { }, 0, m_escaped);
-    watch(m_escaped, [this](Object object) { raiseReach(object, Reach::Escaped); });
-    watch(m_exposed, [this](Object object) { raiseReach(object, Reach::Exposed); });
+    m_escapedIndirectly = newUnboundedNode();
+    watch(m_escapedIndirectly, [this](Object object) { raiseReach(object, Reach::Escaped); });
+    for (Reach reach : { Reach::Exposed, Reach::Escaped }) {
+        watch(reach == Reach::Escaped ? m_escaped : m_exposed, [this, reach](Object object) {
+            at(object).escapesDirectly = true;
+            raiseReach(object, reach);
+        });
+    }
 
     for (BuiltinID prototype : std::initializer_list<BuiltinID> { Builtins::NumberPrototype, Builtins::BooleanPrototype, Builtins::BigIntPrototype })
         add(willStoreIn(numberObject, Slot::Prototype), objectOf(prototype));
@@ -736,6 +742,13 @@ bool Flow::letThreadsRunAnywhere()
     if (!objectsOf(m_threadsRunAnywhere).empty())
         return false;
     add(m_threadsRunAnywhere, unknownObject);
+    return true;
+}
+
+bool Flow::letThreadsSeeEveryEscape()
+{
+    if (std::exchange(threadsSeeEveryEscape, true))
+        return false;
     for (uint32_t index = 0; index < objects.size(); ++index) {
         if (objects[index].reach == Reach::Escaped)
             letThreadsSeeEscapeOf(Object(index));
@@ -793,7 +806,7 @@ void Flow::raiseReach(Object object, Reach reach)
     bool wasFollowed = std::exchange(data.reach, reach) == Reach::Followed;
     if (reach == Reach::Escaped)
         add(changesByUnknownCode(object, Side::Main), unknownProperty);
-    if (reach == Reach::Escaped && !objectsOf(m_threadsRunAnywhere).empty())
+    if (reach == Reach::Escaped && threadsSeeEveryEscape)
         letThreadsSeeEscapeOf(object);
     for (size_t i = 0; i < data.places.size(); ++i) {
         const Place& place = places[data.places[i]];
@@ -835,7 +848,7 @@ void Flow::leakContents(Object object, const Place& place)
     if (place.key == Slot::Prototype)
         flow(contents, m_exposed);
     else if (data.reach == Reach::Escaped || data.kind == ObjectKind::Variable)
-        flow(contents, m_escaped);
+        flow(contents, place.key == Slot::PerThreadValue ? m_escaped : m_escapedIndirectly);
     else if (data.kind == ObjectKind::Closure && (place.key == keyOf(BuiltinNames::prototype) || place.key == Slot::Target))
         flow(contents, m_exposed);
     else {
@@ -949,7 +962,7 @@ void Flow::escape(Step step, Node node)
         if (at(object).isPrimitive())
             return;
         didRunUnknownCode(step);
-        add(m_escaped, object);
+        add(sinkOf(step), object);
     });
 }
 
@@ -957,11 +970,10 @@ void Flow::callUnknown(const Call& call)
 {
     didRunUnknownCode(call.step);
     // A built-in that is the receiver is where the function was found.
-    flow(call.thisValue, m_exposed);
-    flow(select(call.step, call.thisValue, [](auto& data) { return data.kind != ObjectKind::Builtin; }), m_escaped);
+    flow(select(call.step, call.thisValue, [](auto& data) { return data.kind != ObjectKind::Builtin; }), sinkOf(call.step));
     for (Node argument : call.arguments)
-        flow(argument, m_escaped);
-    flow(call.rest, m_escaped);
+        flow(argument, sinkOf(call.step));
+    flow(call.rest, sinkOf(call.step));
     flow(call.newTarget, m_escaped);
     flow(m_unknown, call.result);
 }
@@ -1662,7 +1674,7 @@ Node Flow::thenablesIn(Step step, Node value, Node others)
             const ObjectData& data = at(found);
             if (data.isPrimitive() || data.kind == ObjectKind::Plain || data.kind == ObjectKind::Instance || data.builtin == Builtins::PromisePrototypeThen)
                 return;
-            add(m_escaped, object);
+            add(sinkOf(step), object);
             add(promises, unknownObject);
         });
     });

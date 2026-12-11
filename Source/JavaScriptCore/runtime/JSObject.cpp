@@ -2253,7 +2253,7 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
         return;
 
     if (threadsEnabled() && mustStopOtherThreadsToSetPrototype(vm, this, prototype)) [[unlikely]] {
-        vm.group()->runWithOtherThreadsStopped(vm, [&] {
+        vm.group()->runWithOtherThreadsStopped(vm, [=, this, &vm] {
             setPrototypeDirect(vm, prototype);
         });
         return;
@@ -2293,7 +2293,7 @@ bool JSObject::setPrototypeWithCycleCheck(VM& vm, JSGlobalObject* globalObject, 
 {
     if (threadsEnabled() && otherThreadsMayTakeForPristineArray(vm, this)) [[unlikely]] {
         bool result = false;
-        vm.group()->runWithOtherThreadsStopped(vm, [&] { result = setPrototypeWithCycleCheck(vm, globalObject, prototype, shouldThrowIfCantSet); });
+        vm.group()->runWithOtherThreadsStopped(vm, [=, this, &vm, &result] { result = setPrototypeWithCycleCheck(vm, globalObject, prototype, shouldThrowIfCantSet); });
         return result;
     }
 
@@ -2693,7 +2693,7 @@ bool JSObject::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Proper
 #if ENABLE(AOT)
         if (isReadInPlaceByOtherThreads(vm, thisObject)) [[unlikely]] {
             bool result = false;
-            vm.group()->runWithOtherThreadsStopped(vm, [&] {
+            vm.group()->runWithOtherThreadsStopped(vm, [=, &result, &slot] {
                 result = JSObject::deleteProperty(cell, globalObject, propertyName, slot);
             });
             slot.disableCaching();
@@ -4956,7 +4956,7 @@ bool JSObject::defineOwnNonIndexProperty(JSGlobalObject* globalObject, PropertyN
     if (threadsEnabled() && isCurrentDefined && current.configurable() && !descriptor.isGenericDescriptor() && descriptor.isAccessorDescriptor() != current.isAccessorDescriptor() && isReadInPlaceByOtherThreads(vm, this)) [[unlikely]] {
         bool result = false;
         throwScope.release();
-        vm.group()->runWithOtherThreadsStopped(vm, [&] {
+        vm.group()->runWithOtherThreadsStopped(vm, [=, this, &result, &descriptor] {
             result = defineOwnNonIndexProperty(globalObject, propertyName, descriptor, throwException);
         });
         return result;
