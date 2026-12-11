@@ -24,7 +24,7 @@ bool canFenceAllCores()
     return hasBarrier;
 }
 
-void fenceAllCoresForLoops() { ThreadPlatform::fenceAllThreads(); }
+void fenceAllCoresForLoops() { RELEASE_ASSERT(ThreadPlatform::tryFenceAllThreads()); }
 
 // While it is set, threads enter sections with no fence, and whoever takes a cell from them pays with a barrier on all cores.
 // It fires when those have cost too much. Then they lock, and a cell is taken with no more than a change of its tag.
