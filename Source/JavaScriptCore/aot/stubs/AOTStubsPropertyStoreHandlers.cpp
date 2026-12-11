@@ -197,7 +197,9 @@ void addFirstPropertyOfClosureAndReturn(StubAssembler& jit, const ClosureAdditio
     RELEASE_ASSERT(isUnderKey || origin == SlotOrigin::ById);
     RELEASE_ASSERT(noOverlap(r.closure, r.name, r.value, r.addition, r.storage, r.allocator, r.scratch, instanceGPR));
     if (isUnderKey) {
-        loadNameOfKey(jit, r.name, uid, r.allocator, cannot);
+        // Without a key, the caller has loaded the uid.
+        if (r.name != InvalidGPRReg)
+            loadNameOfKey(jit, r.name, uid, r.allocator, cannot);
         jit.urshift64(uid, TrustedImm32(ClosureAddition::uidShift), r.addition);
     } else
         jit.lshift32(r.name, TrustedImm32(ClosureAddition::nameShift), r.addition);

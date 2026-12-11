@@ -42,7 +42,6 @@
 #include "AOTStubsCompiledMethods.h"
 #include "AOTStubsElements.h"
 #include "AOTStubsGlobalBindings.h"
-#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyKeys.h"
 #include "AOTStubsSharedArrays.h"
 #include "AOTStubsSharedProperties.h"
@@ -83,7 +82,7 @@ std::optional<Pointer> AccessEmitter::siteOf(const OperationContext& context, Pr
 
 std::optional<Pointer> AccessEmitter::siteOfStore(const OperationContext& context, PropertyKeyID key, SlotAccess access)
 {
-    if (context.isShared() && (!Ownership::isOn() || m_code.at(context.valueID()).opcode != Opcode::PropSet))
+    if (context.isShared() && m_code.at(context.valueID()).opcode != Opcode::PropSet)
         return std::nullopt;
     if (isSymbolOfRealm(key) || !comesAgain(context))
         return std::nullopt;
