@@ -1388,11 +1388,13 @@ bool SharingFacts::lookUpMayChangeStorageOfSharedViews() const
     return m_tables->mayChangeStorageOfSharedViews;
 }
 
+#if 0 // DBG
 std::span<const FunctionID> SharingFacts::onlyEntriesOfThreads() const
 {
     return m_tables ? m_tables->onlyEntriesOfThreads.span() : std::span<const FunctionID>();
 }
 
+#endif // DBG
 std::span<const Wire::SharingRemarkRecord> SharingFacts::remarks() const
 {
     return m_tables ? m_tables->remarks.span() : std::span<const Wire::SharingRemarkRecord>();
