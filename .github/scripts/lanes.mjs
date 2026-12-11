@@ -116,13 +116,15 @@ const variants = {
   // "lto-hardened" with ENABLE_WEBASSEMBLY=0: there is no global of that name, and JavaScriptCore's code for it is not
   // in the libraries.
   "lto-hardened-no-webassembly": { buildType: "Release", mimalloc: true, lto: true, hardened: true, webAssembly: false },
-  // The same with HARDENED_MALLOC.
+  // Those two with HARDENED_MALLOC.
+  "lto-hardened-hardened-malloc": { buildType: "Release", mimalloc: true, lto: true, hardened: true, hardenedMalloc: true },
   "lto-hardened-no-webassembly-hardened-malloc": { buildType: "Release", mimalloc: true, lto: true, hardened: true, webAssembly: false, hardenedMalloc: true },
 };
 const NO_ASAN = ["release", "lto", "debug"];
 const ALL = [...NO_ASAN, "asan", "debug-asan"];
 const FUZZING = ["assertions", "coverage", "assertions-coverage"];
 const HARDENED = ["hardened", "lto-hardened", "lto-hardened-no-webassembly"];
+const WITH_HARDENED_MALLOC = ["lto-hardened-hardened-malloc", "lto-hardened-no-webassembly-hardened-malloc"];
 
 // Each platform:
 //   label(arch)     the label of the release variant; the other variants append -<variant>
@@ -151,9 +153,9 @@ const platforms = [
     dockerfile: "Dockerfile",
     packageOS: "linux",
     lanes: {
-      amd64: [...ALL, ...FUZZING, ...HARDENED, "lto-hardened-no-webassembly-hardened-malloc"],
+      amd64: [...ALL, ...FUZZING, ...HARDENED, ...WITH_HARDENED_MALLOC],
       // Nothing asks for the others of FUZZING and HARDENED here.
-      arm64: [...ALL, "assertions", "assertions-coverage", "lto-hardened", "lto-hardened-no-webassembly", "lto-hardened-no-webassembly-hardened-malloc"],
+      arm64: [...ALL, "assertions", "assertions-coverage", "lto-hardened", "lto-hardened-no-webassembly", ...WITH_HARDENED_MALLOC],
     },
     tested: {
       amd64: { on: "linux-x64-gh", variants: ["lto", "lto-hardened"] },
@@ -162,7 +164,7 @@ const platforms = [
     testPrograms: ["testb3", "testair", "testmasm", "TestWTF"],
     // Not "asan" of amd64: it has the objects of testaot, for bun's CI.
     fuzzed: { amd64: FUZZING, arm64: ["assertions", "assertions-coverage", "asan"] },
-    bunTests: arch => (arch === "arm64" ? ["lto"] : ["lto", "asan"]),
+    bunTests: arch => ["lto", "lto-hardened-hardened-malloc", ...(arch === "arm64" ? [] : ["asan"])],
     image: () => "linux-glibc",
     args: (arch, v) => ({
       ...ICU,
