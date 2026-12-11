@@ -14,7 +14,6 @@
 #include "AOTLinkTables.h"
 #include "AOTNameClass.h"
 #include "AOTRepresentationRules.h"
-#include "AOTSharedFields.h"
 #include "AOTSlotRepresentation.h"
 #include "AOTSweep.h"
 #include "AOTThinSummary.h"
@@ -492,7 +491,7 @@ static bool unitMayMentionClosuresMadeWhenReadForTypedAccess(const Walker& walke
 
 static FieldOfTypedAccess describeFieldOfTypedAccess(Walker& walker, const ReceiversOfTypedAccess& receivers, PropertyKeyID key, TypeID stored, bool goesByKeyOrder = false)
 {
-    bool isAccessedByName = walker.accessesSharedState() && !liesInThread(key) && isSharedAndDeletedInSight(walker.program(), walker.facts(), walker.plan(), receivers.members.span(), key);
+    bool isAccessedByName = walker.accessesSharedState() && !liesInThread(key) && isSharedAndDeletedInSight(walker, receivers.members.span(), key);
     if (isAccessedByName || !unitMayMentionClosuresMadeWhenReadForTypedAccess(walker, receivers, key)) [[unlikely]] {
         FieldOfTypedAccess field;
         field.coverage = CoverageOfTypedAccess::SomeReceivers;

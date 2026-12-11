@@ -10,8 +10,6 @@
 #include "AOTEnforcedFields.h"
 #include "AOTFacts.h"
 #include "AOTLinkTables.h"
-#include "AOTPlan.h"
-#include <algorithm>
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -31,14 +29,6 @@ inline bool isSharedAndDeletedInSight(const Program& program, const auto& facts,
     if (fieldAt(program, field).flags.containsAny({ FieldFlags::IsPrivate, FieldFlags::IsHidden }))
         return false;
     return facts.linked().field(field).isDeletedByName || (!layout.losesNamedFieldsAlone && (isNamed || !layout.reachesUnseenCode || layout.isFilledUnderComputedKeys));
-}
-
-inline bool isSharedAndDeletedInSight(const Program& program, const auto& facts, const Plan& plan, std::span<const LayoutID> receivers, PropertyKeyID key)
-{
-    return std::ranges::any_of(receivers, [&](LayoutID layout) {
-        std::optional<FieldIndex> field = plan.slots().findField(program, layout, key);
-        return field && isSharedAndDeletedInSight(program, facts, { layout, *field }, key);
-    });
 }
 
 } } } // namespace JSC::AOT::Typed

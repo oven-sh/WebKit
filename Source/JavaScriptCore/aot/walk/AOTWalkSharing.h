@@ -85,6 +85,7 @@ bool mustReadBindingInEachTurn(const Walker&, VariableID, FieldReference otherwi
 bool callAccessesSharedState(const Walker&, FunctionID callee);
 // Whether the function being walked, or one that it calls, may meet other threads at the field.
 bool mayMeetThreadsAtSlot(Walker&, std::span<const LayoutID> receivers, PropertyKeyID);
+bool isSharedAndDeletedInSight(Walker&, std::span<const LayoutID> receivers, PropertyKeyID);
 // By what the visits of the loops around have shown so far.
 bool wasAccessedAsSharedList(Walker&, Reference list);
 bool loopAccessesSharedState(const Walker&, BlockID inputHead);
