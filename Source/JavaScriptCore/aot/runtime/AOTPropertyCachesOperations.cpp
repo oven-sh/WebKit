@@ -1680,6 +1680,8 @@ static void putToSharedObject(Instance* instance, JSValue base, UniquedStringImp
         return;
     }
     scope.release();
+    if (mode != PutMode::Define && tryReplaceGlobalProperty(instance, vm, base, uid, value))
+        return;
     CellLocker locker { cellToLock(base) };
     LookByName look(vm, base, uid);
     const Slot* filed = base.isObject() ? findSlotOfSharedObject(instance, base.asCell()->structure(), uid, accessFor(mode)) : nullptr;
