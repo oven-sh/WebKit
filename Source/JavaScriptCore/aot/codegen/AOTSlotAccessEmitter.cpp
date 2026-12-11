@@ -950,28 +950,36 @@ void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell
     if (!shared.hasFormOfOwner(value) || (slot.isOutOfLine() && access.findsOffsetByShape))
         return;
 
-    if (slot.isOutOfLine() && !value->isExpectedToCreate() && representsAbsentAsZero(slot.representation) && needsStorageFor(slot, storedType)) {
-        return shared.asOwner(cell, Ownership::Owned::Cell, isStored, [&](LBasicBlock givesUp) {
-            slots.storeIntoFilledSlot(cell, slot, location, stored, storedType, access.extensionWord, unlikelyEdge(givesUp), unlikelyEdge(givesUp));
-        });
-    }
-    if (value.opcode() != Opcode::PutSlotOrAdd || !mayCreateListedField(access))
+    const bool needsStorage = needsStorageFor(slot, storedType);
+    const bool overwrites = slot.isOutOfLine() && !value->isExpectedToCreate() && representsAbsentAsZero(slot.representation) && needsStorage;
+    auto testStep = [&] { return testLikeliestKeyOrderStep(cell, setOfMembersWithField(access), singleElementSpan(access.key)); };
+    const bool creates = value.opcode() == Opcode::PutSlotOrAdd && mayCreateListedField(access) && testStep();
+    if (!overwrites && !creates)
         return;
 
-    const LayoutSetID members = setOfMembersWithField(access);
-    if (!testLikeliestKeyOrderStep(cell, members, singleElementSpan(access.key)))
-        return;
     shared.asOwner(cell, Ownership::Owned::Cell, isStored, [&](LBasicBlock givesUp) {
-        KeyOrderStep step = *testLikeliestKeyOrderStep(cell, members, singleElementSpan(access.key));
-        branchUnless(step.applies, givesUp);
-        if (slot.isOutOfLine() && !needsStorageFor(slot, storedType))
-            slots.storeIfExtensionHolds(cell, slot, location, stored, access.extensionWord);
-        else {
-            if (slot.isOutOfLine())
-                slots.branchUnlessExtensionHolds(cell, access.extensionWord, granuleBitOf(slot.offset), unlikelyEdge(givesUp));
-            slots.storeSlot(baseOfSlot(cell, access), slot, location, stored, extensionWordOfSlotAccess(access), storedType);
+        LBasicBlock done = newBlock();
+        if (overwrites) {
+            LBasicBlock isEmpty = creates ? newBlock() : givesUp;
+            slots.storeIntoFilledSlot(cell, slot, location, stored, storedType, access.extensionWord, unlikelyEdge(givesUp), unlikelyEdge(isEmpty));
+            m_out.jump(done);
+            if (creates)
+                m_out.appendTo(isEmpty);
         }
-        storeField(cell, m_heaps.AOTObject_orderWord, step.orderWordAfter);
+        if (creates) {
+            KeyOrderStep step = *testStep();
+            branchUnless(step.applies, givesUp);
+            if (slot.isOutOfLine() && !needsStorage)
+                slots.storeIfExtensionHolds(cell, slot, location, stored, access.extensionWord);
+            else {
+                if (slot.isOutOfLine() && !overwrites)
+                    slots.branchUnlessExtensionHolds(cell, access.extensionWord, granuleBitOf(slot.offset), unlikelyEdge(givesUp));
+                slots.storeSlot(baseOfSlot(cell, access), slot, location, stored, extensionWordOfSlotAccess(access), storedType);
+            }
+            storeField(cell, m_heaps.AOTObject_orderWord, step.orderWordAfter);
+            m_out.jump(done);
+        }
+        m_out.appendTo(done);
     });
 }
 
@@ -1009,6 +1017,8 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
         LValue bits = slot.representation == SlotRepresentation::Int32 ? m_out.zeroExtPtr(stored.value) : stored.value;
         StubKey stub = tryPutSharedSlotOrAdd(slot.isOutOfLine() ? PlaceOfCreatedSlot::OutOfLine : PlaceOfCreatedSlot::InCell, slot.representation);
         LValue keyForStub = needsStorageFor(slot, storedType) ? slotKey : m_out.constInt64(slotKeyFor(slot.offset, true) | sharedStoreNeedsNoStorage);
+        if (slot.isOutOfLine() && keyForStub == slotKey && value.opcode() == Opcode::PutSlotOrAdd && Ownership::hasInlineForms())
+            keyForStub = m_out.constInt64(slotKeyFor(slot.offset, true) | granuleBitsWithLaterStores(value, access) << 32);
         LBasicBlock asksRunTime = newBlock();
         branch(Condition(m_out.notZero64(callStub(value, stub, { cell.value(), bits, keyForStub }).first)), { normalEdge(isStored), rareEdge(asksRunTime) });
         m_out.appendTo(asksRunTime);

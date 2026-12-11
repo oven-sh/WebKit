@@ -305,6 +305,34 @@ to the native function, which lock. The unit is compiled again closed, in generi
 Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an accessor, a `constructor`, another
 prototype or a restriction while the other threads are stopped. A restricted array keeps its cell type there, and any thread can read its `length`.
 
+## Owners
+
+A prototype for compiled code on Linux x86-64 (`aot/runtime/AOTOwnership.h`), after Filip Pizlo's "Concurrent JavaScript: It can work!".
+An object, an array or a collection has a *tag* in its cell state, which lets threads use it without its lock.
+
+| Tag | Without the lock |
+| --- | --- |
+| That of a VM | Its thread does what the stubs otherwise lock for. Compiled code makes cells with it |
+| `SharedRead` | Any thread does what the stubs otherwise share the lock for, such as finding a key in a `Map` |
+| `SharedWrite` | Any thread reads and overwrites the elements of an array, and appends within its vector by a compare-and-swap |
+
+- **Sections.** The thread stores the cell in a word of its `Instance`, with no fence, compares the header with another word there, does its work and
+  clears the first word. A tagged cell is not black, so that one comparison stands for the tag, the lock, the shape and the write barrier.
+  A section has no poll, waits for nothing, and ends where an operation is called.
+- **Readers** that take no lock test no tag and change none. They do not see a section, so it stores a value before the length, the order word or the
+  structure that tells of it, and moves nothing. Conversions to and from doubles, `shift()`, `splice()` and deletions of properties still set the held bit.
+- **Lockers** first take the tag off, fence all cores (`membarrier()`), and wait until no section names the cell. So code that holds a lock needs to know
+  nothing of tags. A lock bit is set only by a compare-and-swap of the four bytes that include the tag, or by the owner in a section.
+- **Watchpoints** are data, since nothing can be compiled again: the words that headers are compared with. Each VM has one for its own cells, and
+  one is for the two shared tags. When the fences have used up their share of the time, the words are changed so that no cell matches. The threads
+  then lock, and a tag is taken off with no fence. They are changed back within 60 ms of use.
+- **The collector** drops the tag when it visits a cell, and no cell matches while it marks. A sample of the locks that stubs take gives a tag again:
+  the VM's own to a cell of its heap that no other thread has been seen to lock, and otherwise a shared one. That remembers the cell.
+- **Bursts** go on while other threads append to a `SharedWrite` array, if they rest on one load of its length. Such a loop sees the new length within
+  about a million turns, after which it runs its generic copy. To grow the vector is to lock the array.
+
+The first 92 VMs get a tag. The others lock, and so do all if the system refuses `membarrier()`.
+
 ## Code
 
 A function's bytecode is generated once, by the first thread that calls it, under the lock of its `UnlinkedFunctionExecutable`.

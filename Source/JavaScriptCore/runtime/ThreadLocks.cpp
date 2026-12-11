@@ -198,6 +198,8 @@ static ALWAYS_INLINE bool trySetHeldBit(Word& word, uint8_t bits)
 // Fails for a cell whose tag asks for more than that.
 static ALWAYS_INLINE bool trySetHeldBitOfCell(Word& word, uint8_t bits, Ownership::Tag firstInTheWay)
 {
+    if (!AOT_HAS_OWNERS)
+        return trySetHeldBit(word, bits);
     int tag = Ownership::tagOf(Ownership::cellOf(word));
     if (tag >= firstInTheWay) {
         AOT::OwnershipWords& words = *Ownership::s_wordsOfThread;
@@ -219,8 +221,8 @@ static ALWAYS_INLINE bool trySetHeldBitOfCell(Word& word, uint8_t bits, Ownershi
 
 static bool trySetBit(Word& word, uint8_t bits, uint8_t bit, bool isOfCell, Ownership::Use use)
 {
-    if (!isOfCell)
-        return word.compare_exchange_strong(bits, bits | bit);
+    if (!isOfCell || !AOT_HAS_OWNERS)
+        return bit == heldBit ? trySetHeldBit(word, bits) : word.compare_exchange_strong(bits, bits | bit);
     for (;;) {
         uint32_t header = Ownership::takeFromOtherOwner(Ownership::cellOf(word), use);
         if (static_cast<uint8_t>(header) != bits || (bit == sharedBit && Ownership::tagIn(header) == Ownership::Segmented))

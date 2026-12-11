@@ -10,6 +10,12 @@
 #include "AOTInstance.h"
 #include "ThreadLocks.h"
 
+#if OS(LINUX) && CPU(X86_64) && !defined(BUN_HARDENED)
+#define AOT_HAS_OWNERS 1
+#else
+#define AOT_HAS_OWNERS 0
+#endif
+
 // Which thread may use a cell without its lock (docs/Threads.md, "Owners").
 namespace JSC::AOT::Ownership {
 
@@ -51,7 +57,7 @@ enum class Switch : char {
     UnsoundNoWaiting = 'W',
 };
 JS_EXPORT_PRIVATE bool has(Switch);
-inline bool isOn() { return isX86_64() && !has(Switch::Off); }
+inline bool isOn() { return AOT_HAS_OWNERS && !has(Switch::Off); }
 inline bool hasInlineForms() { return isOn() && !has(Switch::NoInlineForms); }
 
 enum class Counter : uint8_t { Sections, Locks, LocksWhileUnwatched, Reviews, Claims, Takes, TakesByReaders, OpenedForReading, OpenedForWriting, Closes, Segmentations, Fragments, Barriers, Firings };

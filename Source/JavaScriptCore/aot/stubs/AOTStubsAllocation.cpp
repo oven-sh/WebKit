@@ -14,6 +14,7 @@
 #include "AOTInstance.h"
 #include "AOTLayoutData.h"
 #include "AOTObjectWords.h"
+#include "AOTOwnership.h"
 #include "AOTRuntimeTable.h"
 #include "AOTSlotRepresentation.h"
 #include "AOTStubHelpers.h"
@@ -697,7 +698,8 @@ static void growExtension(StubAssembler& jit, ExtensionGrowth growth, GPRReg own
             isOtherGrowth.link(&jit);
         }
         loadUnitsOfExtensionWith(jit, remaining, allocator, scratch);
-        if (growth == ExtensionGrowth::MayBeInPlace) {
+        // Granules that go behind all others move nothing under a thread that is reading.
+        if (growth == ExtensionGrowth::MayBeInPlace || Ownership::hasInlineForms()) {
             loadUnitsOfExtensionWith(jit, held, replacement, scratch);
             Jump hasNoRoom = jit.branch32(CCallHelpers::NotEqual, allocator, replacement);
 
@@ -711,7 +713,7 @@ static void growExtension(StubAssembler& jit, ExtensionGrowth growth, GPRReg own
             isDone.append(jit.jump());
 
             isAmongHeld.link(&jit);
-            Jump collectorMayVisit = jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
+            Jump collectorMayVisit = growth == ExtensionGrowth::Copies ? jit.jump() : jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
             {
                 const GPRReg missing = remaining;
                 const GPRReg word = allocator;
@@ -839,6 +841,11 @@ void addGranuleToLockedObject(StubAssembler& jit, GPRReg object, GPRReg slotData
         jit.sub32(TrustedImm32(1), scratch);
         jit.move(TrustedImm32(1), granuleBit);
         jit.lshift64(scratch, granuleBit);
+        if (jit.key().family() == StubFamily::TryPutSharedSlotOrAdd) {
+            // The granules of the stores that follow.
+            jit.urshift64(slotData, TrustedImm32(32), scratch);
+            jit.or64(scratch, granuleBit);
+        }
         growExtension(jit, ExtensionGrowth::Copies, object, granuleBit, replacement, allocator, scratch);
         jit.move(replacement, scratch);
     });

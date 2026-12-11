@@ -478,6 +478,7 @@ static void generatePush(StubAssembler& jit)
 
     JumpList slowPath;
     CCallHelpers::Label looksAtTag = jit.label();
+#if AOT_HAS_OWNERS
     inArrayOfAll(jit, array, registers.bits, registers.butterfly, slowPath, [&](JumpList& failed) {
         // Whoever fills the first hole has appended, and any thread moves the length past it.
         const Address length(registers.butterfly, Butterfly::offsetOfPublicLength());
@@ -497,6 +498,7 @@ static void generatePush(StubAssembler& jit)
         boxInt32(jit, registers.index, jit.result());
         jit.returnToCaller();
     });
+#endif
     slowPath.append(Ownership::tryEnterOrLock(jit, array, registers.bits, registers.scratch, Ownership::Use::StoreElement, looksAtTag));
     JumpList failedWithLock;
     JumpList doesNotFit;

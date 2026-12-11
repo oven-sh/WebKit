@@ -116,6 +116,11 @@ void emitPop(CCallHelpers& jit, GPRReg array, GPRReg butterfly, GPRReg index, GP
 
 JumpList tryEnterOrLock(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scratch, Use use, Label afterChangeOfTag)
 {
+#if !AOT_HAS_OWNERS
+    UNUSED_PARAM(use);
+    UNUSED_PARAM(afterChangeOfTag);
+    return CellLockAssembler::tryLock(jit, cell, bits, scratch);
+#else
     if (!isOn())
         return CellLockAssembler::tryLock(jit, cell, bits, scratch);
 
@@ -174,6 +179,7 @@ JumpList tryEnterOrLock(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scr
         jit.jump().linkTo(retry, &jit);
     });
     return failed;
+#endif
 }
 
 void leaveOrUnlock(StubAssembler& jit, GPRReg cell, GPRReg scratch)
