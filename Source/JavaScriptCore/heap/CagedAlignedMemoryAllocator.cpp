@@ -180,6 +180,15 @@ CagedAlignedMemoryAllocator::CagedAlignedMemoryAllocator(MarkedBlockCage* cageOf
 
 CagedAlignedMemoryAllocator::~CagedAlignedMemoryAllocator() = default;
 
+#if BUSE(HARDENED_MALLOC)
+void CagedAlignedMemoryAllocator::releaseRetiredMemory()
+{
+    m_retiredBlocksOfIsoSubspaces.removeAll([&](void* blockSpace) {
+        freeAlignedMemory(blockSpace);
+    });
+}
+#endif
+
 void* CagedAlignedMemoryAllocator::tryAllocateBlockToFill()
 {
     // A helper for each of the threads would only take their cores.
@@ -205,7 +214,7 @@ void* CagedAlignedMemoryAllocator::tryAllocateAlignedMemory(size_t alignment, si
     if (MarkedBlockCage::isRequired())
         return m_cage.tryAllocateAlignedFromSharedReserve(alignment, size);
     MarkedBlockCage::didAllocateOutside();
-    return tryFastCompactAlignedMalloc(alignment, size);
+    return tryDomainAlignedMalloc(MallocDomain::CellBlocks, alignment, size);
 }
 
 void CagedAlignedMemoryAllocator::freeAlignedMemory(void* basePtr)
@@ -228,7 +237,7 @@ void* CagedAlignedMemoryAllocator::tryAllocateMemory(size_t size)
     if (MarkedBlockCage::isRequired())
         return nullptr;
     MarkedBlockCage::didAllocateOutside();
-    return FastCompactMalloc::tryMalloc(size);
+    return tryDomainMalloc(MallocDomain::CellPrecise, size);
 }
 
 void CagedAlignedMemoryAllocator::freeMemory(void* pointer)
@@ -243,7 +252,7 @@ void* CagedAlignedMemoryAllocator::tryReallocateMemory(void* pointer, size_t siz
 {
     if (m_cage.contains(pointer))
         return m_cage.tryReallocate(pointer, size);
-    return FastCompactMalloc::tryRealloc(pointer, size);
+    return tryDomainRealloc(MallocDomain::CellPrecise, pointer, size);
 }
 
 } // namespace JSC

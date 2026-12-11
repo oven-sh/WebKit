@@ -150,7 +150,6 @@ struct SharingLedger {
     HashSet<std::pair<SharingSite, uint64_t>> sharedLists;
     unsigned numberOfTestsOfFirstStores { 0 };
     bool hasSharedOperands { false };
-    std::optional<LocationMasks> guardsOfPublishedClasses;
 
     HashMap<SharingSite, SharingRestraint> restraints;
     unsigned numberOfEarlierWalks { 0 };
@@ -270,6 +269,63 @@ static Reference holderOfSharedAccess(Walker& walker, const BodyValue& value)
     return accessesOfOneSharedObject.contains(value.opcode()) ? walker.referenceOf(value.objectOperand()) : Reference();
 }
 
+struct KeptBySharing final : Walker::KeptForBuild {
+    std::optional<LocationMasks> guardsOfPublishedClasses;
+    std::optional<BitVector> keysReadByName;
+    std::optional<BitVector> keysStoredByName;
+    HashMap<uint64_t, bool> whetherEveryMemberHasSlot;
+};
+
+static KeptBySharing& keptBySharing(Walker& walker)
+{
+    std::unique_ptr<Walker::KeptForBuild>& kept = walker.keptBySharing();
+    if (!kept)
+        kept = makeUniqueWithoutFastMallocCheck<KeptBySharing>();
+    return static_cast<KeptBySharing&>(*kept);
+}
+
+bool sharedAccessGoesByName(Walker& walker, std::span<const LayoutID> receivers, PropertyKeyID key, bool isStore)
+{
+    const Program& program = walker.program();
+    const SlotPlan& slots = walker.plan().slots();
+    auto goesByName = [&](LayoutID layout, PropertyKeyID asked) {
+        std::optional<FieldIndex> field = slots.findField(program, layout, asked);
+        return field && sharedAccessGoesByName(program, walker.facts(), { layout, *field }, asked, isStore);
+    };
+    if (key && receivers.size() > SlotPlan::mostMembersAskedOneByOne) {
+        std::optional<BitVector>& keys = isStore ? keptBySharing(walker).keysStoredByName : keptBySharing(walker).keysReadByName;
+        if (!keys) {
+            keys.emplace();
+            for (uint32_t index = 0; index < program.layouts.size(); ++index) {
+                LayoutID layout(index);
+                auto note = [&](PropertyKeyID own) {
+                    if (goesByName(layout, own))
+                        keys->set(own.index());
+                };
+                for (const auto& field : program.at(layout).fields)
+                    note(field.key);
+                std::ranges::for_each(slots.layout(layout).appendedKeys, note);
+            }
+        }
+        if (!keys->get(key.index()))
+            return false;
+    }
+    return std::ranges::any_of(receivers, [&](LayoutID layout) { return goesByName(layout, key); });
+}
+
+static bool everyMemberHasSlotForSharedAccess(Walker& walker, LayoutSetID set, PropertyKeyID key)
+{
+    auto askEach = [&] {
+        return std::ranges::all_of(membersOf(walker.types(), set), [&](LayoutID layout) { return !!walker.plan().slots().findField(walker.program(), layout, key); });
+    };
+    if (membersOf(walker.types(), set).size() <= SlotPlan::mostMembersAskedOneByOne || liesInThread(key))
+        return askEach();
+    TypeArena::SetOfRound round = walker.types().setOfRound(set);
+    if (!round.isKeptForBuild && liesInThread(set))
+        return askEach();
+    return keptBySharing(walker).whetherEveryMemberHasSlot.ensure(static_cast<uint64_t>(round.word) << 32 | key.bits(), askEach).iterator->value;
+}
+
 enum class UseOfInterference : uint8_t {
     Operation,
     Loops,
@@ -340,8 +396,7 @@ static LocationMasks interferenceAtSharedAccess(Walker& walker, const BodyValue&
     result.add(program, MemoryLocation::objectField(key));
     bool isCompiledObject = typeOfHolder && walker.types().at(typeOfHolder).hasOnlyLayouts();
     result.add(heapsOfSharedShapes);
-    auto hasSlot = [&](LayoutID layout) { return !!walker.plan().slots().findField(program, layout, key); };
-    if (use != UseOfInterference::Operation && isCompiledObject && std::ranges::all_of(membersOf(walker.types(), walker.types().at(typeOfHolder)), hasSlot))
+    if (use != UseOfInterference::Operation && isCompiledObject && everyMemberHasSlotForSharedAccess(walker, walker.types().at(typeOfHolder).layouts, key))
         return result.without(heapsOfSharedShapes);
     result.add(program, MemoryLocation::at(AbstractHeap::NamedProperties, key.index()));
     if (isCompiledObject)
@@ -430,7 +485,7 @@ static bool accessesSlotThatGoesByName(Walker& walker, const Draft& draft)
 {
     static constexpr OpcodeSet accessesOfSlots { Opcode::GetSlot, Opcode::GetSlotOrUndefined, Opcode::GetSlotGetter, Opcode::GetSlotSetter, Opcode::PutSlot, Opcode::PutSlotOrAdd };
     bool isStore = draft.opcode == Opcode::PutSlot || draft.opcode == Opcode::PutSlotOrAdd;
-    return accessesOfSlots.contains(draft.opcode) && sharedAccessGoesByName(walker.program(), walker.facts(), walker.plan(), membersOf(walker.types(), draft.receivers()), draft.key(), isStore);
+    return accessesOfSlots.contains(draft.opcode) && sharedAccessGoesByName(walker, membersOf(walker.types(), draft.receivers()), draft.key(), isStore);
 }
 
 // Stands around the walk of an input operation, or around what is built for the head of a loop.
@@ -733,13 +788,22 @@ void SharedAccessScope::forget(const LocationMasks& touched)
     effects.writes = locations;
     // What is known is filed under the value that it was learned of, so no alias of the holder can hand it to this access.
     Reference cell = locations.containsAny(heapsOfSharedVariables) ? Reference() : cellOfSharedAccess(m_walker, holderOfSharedAccess(m_walker, *m_value));
+    unsigned numberOfFactsPassedOver = 0;
     auto mayBeWritten = [&](Reference holder) {
-        return cell ? cellOfSharedAccess(m_walker, holder) == cell : !isUnpublishedForSharedAccess(m_walker, holder);
+        bool result = cell ? cellOfSharedAccess(m_walker, holder) == cell : !isUnpublishedForSharedAccess(m_walker, holder);
+        numberOfFactsPassedOver += !result;
+        return result;
     };
     auto mayEndGuard = [&](LayoutID, PropertyKeyID key) { return !m_mayReadMember || !key || !accessesOfSharedNames.contains(m_value->opcode()) || key == m_value->key(); };
     WalkState& state = m_walker.state();
     uint32_t restartMark = state.restartMark();
     state.invalidate(effects, mayBeWritten, mayEndGuard);
+    // Otherwise each access goes through what all the earlier ones have left.
+    static constexpr unsigned mostFactsPassedOver = 256;
+    if (cell && numberOfFactsPassedOver > mostFactsPassedOver) [[unlikely]] {
+        cell = { };
+        state.invalidate(effects, mayBeWritten, mayEndGuard);
+    }
     state.restoreRestartMark(restartMark);
 }
 
@@ -915,7 +979,7 @@ void SharedAccessScope::forgetGuardsOfPublishedClasses(Walker& walker)
         FunctionID constructor = program.at(layout).constructor;
         return sharing.ofLayout(layout) != Sharing::Confined || !constructor || sharing.ofClosures(constructor) != Sharing::Confined;
     };
-    std::optional<LocationMasks>& guards = walker.m_sharing.ledger->guardsOfPublishedClasses;
+    std::optional<LocationMasks>& guards = keptBySharing(walker).guardsOfPublishedClasses;
     if (!guards) {
         guards.emplace();
         for (size_t index : walker.plan().layoutsWithClassRecord()) {

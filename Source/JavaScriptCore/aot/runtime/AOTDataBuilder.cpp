@@ -363,17 +363,20 @@ static void defineOtherMembers(Builder& builder, Object& object, std::span<const
     VM& vm = builder.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
     Instance* instance = &builder.state.instance;
-    Vector<Object::ExtraProperty, 16> properties(identifierNumbers.size(), [&](size_t index) {
-        return Object::ExtraProperty { identifierAt(instance, identifierNumbers[index]).impl(), builder.roots.at(firstRoot + index) };
+    Vector<UniquedStringImpl*, 16> names(identifierNumbers.size(), [&](size_t index) {
+        return identifierAt(instance, identifierNumbers[index]).impl();
     });
-    bool someNameHasField = std::ranges::any_of(properties, [&](const Object::ExtraProperty& property) {
-        return object.fieldNamed(builder.state, property.name);
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> values(identifierNumbers.size(), [&](size_t index) {
+        return JSValue::encode(builder.roots.at(firstRoot + index));
     });
-    if (!someNameHasField && object.tryCreateExtraPropertiesOfNewObject(vm, properties.span()))
+    bool someNameHasField = std::ranges::any_of(names, [&](UniquedStringImpl* name) {
+        return object.fieldNamed(builder.state, name);
+    });
+    if (!someNameHasField && object.tryCreateExtraPropertiesOfNewObject(vm, names.span(), values.span()))
         return;
-    for (auto& property : properties) {
+    for (size_t i = 0; i < names.size(); ++i) {
         PutPropertySlot slot(&object, true);
-        defineDataProperty(instance, &object, property.name, property.value, slot);
+        defineDataProperty(instance, &object, names[i], JSValue::decode(values[i]), slot);
         RETURN_IF_EXCEPTION(scope, void());
     }
 }

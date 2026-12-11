@@ -183,10 +183,13 @@ public:
         return std::bit_cast<BucketType*>(this);
     }
 
-    static MallocPtr<WeakMapBuffer> create(uint32_t capacity)
+    // The keys of a WeakSet have no values beside them.
+    using Malloc = std::conditional_t<sizeof(BucketType) == 2 * sizeof(uint64_t), WeakKeysMalloc, StorageMalloc>;
+
+    static MallocPtr<WeakMapBuffer, Malloc> create(uint32_t capacity)
     {
         size_t allocationSize = WeakMapBuffer::allocationSize(capacity);
-        auto buffer = MallocPtr<WeakMapBuffer>::malloc(allocationSize);
+        auto buffer = MallocPtr<WeakMapBuffer, Malloc>::malloc(allocationSize);
         buffer->reset(capacity);
         return buffer;
     }

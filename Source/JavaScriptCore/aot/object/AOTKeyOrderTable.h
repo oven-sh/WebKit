@@ -156,7 +156,7 @@ private:
 
     struct FieldsBySlotKey {
         uint32_t numberOfSearches { 0 };
-        Vector<uint64_t> keysAndIndexes;
+        Vector<uint64_t, 0, CrashOnOverflow, 16, StorageMalloc> keysAndIndexes;
     };
 
     static Ref<StorageOfOrders> storageOfOrdersFor(State&);
