@@ -3695,8 +3695,8 @@ void BBQJIT::emitCheckThreadOfCallee(GPRReg importableFunction)
     if (!usesThreads())
         return;
     m_jit.loadPtr(Address(importableFunction, WasmToWasmImportableFunction::offsetOfTargetInstance()), wasmScratchGPR);
-    m_jit.loadPtr(Address(wasmScratchGPR, JSWebAssemblyInstance::offsetOfOwningThread()), wasmScratchGPR);
-    recordJumpToThrowException(ExceptionType::FunctionOfAnotherThread, m_jit.branchPtr(CCallHelpers::NotEqual, wasmScratchGPR, Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfOwningThread())));
+    m_jit.loadPtr(Address(wasmScratchGPR, JSWebAssemblyInstance::offsetOfVM()), wasmScratchGPR);
+    recordJumpToThrowException(ExceptionType::FunctionOfAnotherThread, m_jit.branchPtr(CCallHelpers::NotEqual, wasmScratchGPR, Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfVM())));
 }
 
 void BBQJIT::emitLoopTierUpCheckAndOSREntryData(const ControlData& data, std::span<const TypedExpression> enclosingStack, unsigned loopIndex)

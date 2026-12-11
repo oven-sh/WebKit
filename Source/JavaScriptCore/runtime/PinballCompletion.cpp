@@ -64,7 +64,6 @@ PinballCompletion::PinballCompletion(VM& vm, Structure* structure, Vector<std::u
     : Base(vm, structure)
     , m_slices(WTF::move(slices))
     , m_resultPromise(resultPromise, WriteBarrierEarlyInit)
-    , m_owningThread(Wasm::willBelongToCurrentThread(vm))
 {
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
     memcpySpan(std::span(m_calleeSaves), std::span(calleeSaves, NUMBER_OF_CALLEE_SAVES_REGISTERS));

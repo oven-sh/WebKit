@@ -61,7 +61,6 @@ public:
     static PinballCompletion* create(VM&, Vector<std::unique_ptr<EvacuatedStackSlice>>&&, CPURegister* calleeSaves, JSPromise* resultPromise);
 
     JSPromise* resultPromise() LIFETIME_BOUND { return m_resultPromise.get(); }
-    uint64_t owningThread() const { return m_owningThread; }
 
     Vector<std::unique_ptr<EvacuatedStackSlice>>& slices() LIFETIME_BOUND { return m_slices; }
     std::unique_ptr<EvacuatedStackSlice> takeTopSlice() { return m_slices.takeLast(); }
@@ -83,7 +82,6 @@ private:
     Vector<std::unique_ptr<EvacuatedStackSlice>> m_slices;
     CPURegister m_calleeSaves[NUMBER_OF_CALLEE_SAVES_REGISTERS];
     WriteBarrier<JSPromise> m_resultPromise;
-    uint64_t m_owningThread { 0 };
 };
 
 JSFunctionWithFields* createPinballCompletionFulfillHandler(VM&, JSGlobalObject*, PinballCompletion*);

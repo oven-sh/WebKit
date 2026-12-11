@@ -67,7 +67,7 @@ JSWebAssemblyMemory::JSWebAssemblyMemory(VM& vm, Structure* structure)
     : Base(vm, structure)
     , m_memory(Wasm::Memory::create())
 {
-    m_owningThread = Wasm::willBelongToCurrentThread(vm);
+    Wasm::willBelongToCurrentThread(vm);
 }
 
 // A wrapper reports only the bytes that nothing has reported yet.

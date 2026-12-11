@@ -71,9 +71,6 @@ JSC_DEFINE_HOST_FUNCTION(callWebAssemblyFunction, (JSGlobalObject* globalObject,
         return { };
     }
 
-    if (threadsEnabled()) [[unlikely]]
-        vm.openWasmEntryWindow(wasmFunction->instance()->owningThread());
-
     if (wasmFunction->instance()->taintedness().isTainted())
         vm.setMightBeExecutingTaintedCode();
 

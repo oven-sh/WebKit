@@ -1777,20 +1777,9 @@ NEVER_INLINE Exception* VM::throwException(JSGlobalObject* globalObject, JSObjec
     return throwException(globalObject, JSValue(error));
 }
 
-void VM::openWasmEntryWindow(uint64_t owner)
-{
-    const StackBounds& stack = Thread::currentSingleton().stack();
-    uintptr_t top = std::min(std::bit_cast<uintptr_t>(currentStackPointer()) + sizeOfWasmEntryWindow / 2, std::bit_cast<uintptr_t>(stack.origin()));
-    if (top < std::bit_cast<uintptr_t>(stack.end()) + sizeOfWasmEntryWindow)
-        return;
-    m_topOfWasmEntryWindow = std::bit_cast<void*>(top);
-    m_ownerOfWasmEntryWindow = owner;
-}
-
 void VM::setStackPointerAtVMEntry(void* sp)
 {
     m_stackPointerAtVMEntry = sp;
-    closeWasmEntryWindow();
     updateStackLimits();
 }
 

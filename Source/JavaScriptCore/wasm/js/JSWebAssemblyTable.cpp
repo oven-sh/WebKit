@@ -57,7 +57,7 @@ JSWebAssemblyTable::JSWebAssemblyTable(VM& vm, Structure* structure, Ref<Wasm::T
     : Base(vm, structure)
     , m_table(WTF::move(table))
 {
-    m_owningThread = Wasm::willBelongToCurrentThread(vm);
+    Wasm::willBelongToCurrentThread(vm);
 }
 
 void JSWebAssemblyTable::destroy(JSCell* cell)

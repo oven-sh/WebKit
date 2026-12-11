@@ -541,17 +541,11 @@ bool RTT::emitJSToWasmICEntrypoint(CCallHelpers& jit, const RegisterAtOffsetList
     jit.loadPtr(CCallHelpers::Address(GPRInfo::wasmContextInstancePointer, WebAssemblyFunction::offsetOfTargetInstance()), GPRInfo::wasmContextInstancePointer);
     bool usesThreads = pointersInImage ? pointersInImage->usesThreads : threadsEnabled();
     if (usesThreads) {
-        auto loadFromVMOfInstance = [&](ptrdiff_t offset) {
-            jit.loadPtr(MacroAssembler::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfVM()), stackLimitGPR);
-            jit.loadPtr(MacroAssembler::Address(stackLimitGPR, offset), stackLimitGPR);
-        };
-        loadFromVMOfInstance(VM::offsetOfTopOfWasmEntryWindow());
-        jit.subPtr(GPRInfo::callFrameRegister, stackLimitGPR);
-        slowPath.append(jit.branch64(CCallHelpers::AboveOrEqual, stackLimitGPR, CCallHelpers::TrustedImm32(VM::sizeOfWasmEntryWindow)));
-        loadFromVMOfInstance(VM::offsetOfOwnerOfWasmEntryWindow());
-        slowPath.append(jit.branchPtr(CCallHelpers::NotEqual, stackLimitGPR, MacroAssembler::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfOwningThread())));
+        // Together with the stack overflow check, this tells that the stack is that of the instance's thread.
+        jit.loadPtr(MacroAssembler::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfVM()), stackLimitGPR);
+        slowPath.append(jit.branchPtr(CCallHelpers::Above, GPRInfo::callFrameRegister, MacroAssembler::Address(stackLimitGPR, VM::offsetOfStackPointerAtVMEntry())));
     }
-    if (totalFrameSize >= trampolineReservedStackSize()) {
+    if (usesThreads || totalFrameSize >= trampolineReservedStackSize()) {
         JIT_COMMENT(jit, "stack overflow check");
         jit.loadPtr(MacroAssembler::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfSoftStackLimit()), stackLimitGPR);
         slowPath.append(jit.branchPtr(CCallHelpers::LessThanOrEqual, MacroAssembler::stackPointerRegister, stackLimitGPR));

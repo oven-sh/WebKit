@@ -2031,7 +2031,7 @@ ALWAYS_INLINE JSValue Interpreter::executeCallImpl(VM& vm, JSObject* function, c
     }
 
 #if ENABLE(WEBASSEMBLY)
-    if (callData.native.isWasm && !Wasm::belongsToAnotherThread(vm, uncheckedDowncast<WebAssemblyFunction>(function)->instance()))
+    if (callData.native.isWasm && !Wasm::belongsToAnotherThread(vm, function))
         return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(function)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
 #endif
 

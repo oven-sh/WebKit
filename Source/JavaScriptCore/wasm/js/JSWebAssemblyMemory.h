@@ -61,7 +61,6 @@ public:
 
     NODELETE JS_EXPORT_PRIVATE void adopt(Ref<Wasm::Memory>&&);
     Wasm::Memory& memory() { return m_memory.get(); }
-    uint64_t owningThread() const { return m_owningThread; }
     JSArrayBuffer* buffer(JSGlobalObject*);
     JSArrayBuffer* toFixedLengthBuffer(JSGlobalObject*);
     JSArrayBuffer* toResizableBuffer(JSGlobalObject*);
@@ -92,7 +91,6 @@ private:
     size_t m_reportedBytes { 0 };
     // For the collector. Set once, by adopt(); owned by m_memory.
     Wasm::Memory* m_adoptedMemory { nullptr };
-    uint64_t m_owningThread { 0 };
 };
 
 } // namespace JSC

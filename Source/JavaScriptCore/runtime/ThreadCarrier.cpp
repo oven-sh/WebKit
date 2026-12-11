@@ -478,7 +478,6 @@ void ThreadCarrier::enterStack(ThreadStack& stack)
         stack.limit = stack.origin - size + std::min<size_t>(size, Options::reservedZoneSize());
     }
     vm.m_stackPointerAtVMEntry = stack.origin;
-    vm.closeWasmEntryWindow();
     vm.m_stackLimit = stack.limit;
     vm.traps().setStackSoftLimit(stack.softLimit);
 }
@@ -611,7 +610,6 @@ ALWAYS_INLINE void ThreadCarrier::setCurrentThread(JSThread* thread)
     m_member->thread = thread;
     m_member->threadID = thread ? thread->id() : 0;
     m_vm->synchronizationState().setThreadID(m_member->threadID);
-    m_vm->closeWasmEntryWindow();
     if (thread && m_numberOfOwnLoops) [[unlikely]]
         switchToEventLoopOf(thread);
 }

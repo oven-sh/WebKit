@@ -142,8 +142,6 @@ public:
         virtual JSGlobalObject* realmToResumeIn(VM&) { return nullptr; }
         // For a client that calls requestThread().
         virtual JSObject* functionOfRequestedThread(VM&) { return nullptr; }
-        // The ID of a Thread that has ended on this VM, if the current one alone carries on for it. Otherwise 0, or the current one's.
-        virtual uint64_t inheritedThreadID(VM&) { return 0; }
         // On any thread, for any VM. Its event loop has to call the function in a task, and to stay alive for that.
         JS_EXPORT_PRIVATE virtual void postTask(VM&, void (*)(VM&));
         // On the root VM's thread.
@@ -173,9 +171,6 @@ public:
     JS_EXPORT_PRIVATE static bool tryLeaveRejectionToMaker(VM&, JSPromise*);
     // The current Thread has something that belongs to the VM, or to its native thread.
     JS_EXPORT_PRIVATE static void keepCurrentThreadOnVM(VM&);
-    // The same, for something that the other Threads of the VM may not use either. No other owner in the group has that number.
-    static uint64_t becomeOwner(VM&);
-    static bool isCurrentOwner(VM&, uint64_t owner);
     // Parks until the descriptor, unless it is -1, can be read, or until ring(), resumeThread() or a termination, which is not thrown.
     // False if the caller keeps no Thread waiting, and had better block on the descriptor itself.
     JS_EXPORT_PRIVATE static bool waitForEvents(VM&, intptr_t descriptor, Seconds timeout);
