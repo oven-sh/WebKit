@@ -2294,7 +2294,7 @@ bool StateOfLinkReach::enterLibraryInReach()
     handOutRecordsOfInternalFiles();
     bool somebodyCanBeHandedSomething = m_nativeCodeMayHoldObjects || m_flow.rowPassesWhatNobodyFollows() || m_builtinsInReach.unseenCodeCanRun();
     bool promisesHaveChanged = somebodyCanBeHandedSomething && anyListenerMayReceivePromises() && m_flow.letPromisesBeHandedOut();
-    bool threadsHaveEscaped = m_program.usesThreads && threadsMayFindThemselves() && m_flow.letThreadsBeHandedOut();
+    bool threadsHaveEscaped = m_program.usesThreads && m_flow.letThreadsBeHandedOut(threadsMayFindThemselves());
     bool hasEntered = holdersThatAreWatchedHaveComeOutOfSight || !m_steps.isEmpty() || !m_stepsThatOneThreadTakes.isEmpty() || !m_functionsToBringAlive.isEmpty() || !m_membersWrittenAfterAll.isEmpty() || promisesHaveChanged || threadsHaveEscaped || entriesHaveComeToBeAskedForMore;
     finish();
     return hasEntered || somethingHasLeft || m_flow.hasBuiltinsLostAtJoinsToLetGo();

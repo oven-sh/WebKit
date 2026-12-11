@@ -5934,6 +5934,9 @@ void BuilderOfProgramFacts::findMembersOffUnknownValues(BuiltinID canonicalHolde
         if (!isNamed && !isValueRead)
             continue;
         BuiltinID canonical = m_builtins.canonicalID(member);
+        // Link counts a Thread as unseen once anything may ask it for its constructor or its prototype.
+        if (canonical == Builtins::Thread && classOfHolder == BuiltinClasses::Thread && !isInReach(canonicalHolder) && !isOutOfSight(canonicalHolder) && !m_inputs.linked.lookups.classesWithInstancesAtUnseen.get(classOfHolder.index()))
+            continue;
         if (m_rows.areEvents.quickGet(canonical.index()) && !(m_eventsAreWithheld ? key && m_namesSpelledByProgram.get(key.index()) : isNamedByCode))
             continue;
         m_uses[member.index()].add(BuiltinUse::Read);

@@ -2154,6 +2154,8 @@ LinkType LinkFlow::builtinsAbove(const LinkType& below, FunctionID asker)
     };
     if (below.hasUnknownObjects)
         builtinsInReach().noteClimbFromUnseenObjects();
+    if (below.builtinClass == BuiltinClasses::Thread)
+        builtinsInReach().noteInstanceAtUnseen(BuiltinClasses::Thread);
     if (isLibraryCode(program, program.at(asker)))
         return above;
     if (below.holdsLostBuiltins) {
@@ -9168,11 +9170,14 @@ void LinkFlow::fillSiteJustMade(SiteID site)
         arrive(contents(site, SlotOfContents::underUnknownNames()), LinkType::anything());
 }
 
-bool LinkFlow::letThreadsBeHandedOut()
+// A Thread that meets objects of another class always escapes: what is asked of it is then not known to be asked of a Thread.
+bool LinkFlow::letThreadsBeHandedOut(bool all)
 {
     bool someHasEscaped = false;
     for (uint32_t index = 0; index < m_sites.size(); ++index) {
-        if (m_sites[index].builtinClass != BuiltinClasses::Thread || hasEscaped(SiteID(index)))
+        bool isThread = m_sites[index].builtinClass == BuiltinClasses::Thread;
+        bool isInFamilyOfThread = m_sites[m_familiesOfSites.representativeOf(index)].builtinClass == BuiltinClasses::Thread;
+        if ((isThread == isInFamilyOfThread && !(all && isThread)) || hasEscaped(SiteID(index)))
             continue;
         escape(SiteID(index));
         someHasEscaped = true;
