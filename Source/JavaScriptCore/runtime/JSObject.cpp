@@ -3581,9 +3581,12 @@ void JSObject::reifyAllStaticProperties(JSGlobalObject* globalObject)
 {
     CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
-    if (threadsEnabled() && staticPropertiesReified()) [[unlikely]]
-        return;
-    ASSERT(!staticPropertiesReified());
+    // Read once: another object of the same structure can set the flag under its own lock.
+    if (threadsEnabled()) [[unlikely]] {
+        if (staticPropertiesReified())
+            return;
+    } else
+        ASSERT(!staticPropertiesReified());
 
     // If this object's ClassInfo has no static properties, then nothing to reify!
     // We can safely set the flag to avoid the expensive check again in the future.
