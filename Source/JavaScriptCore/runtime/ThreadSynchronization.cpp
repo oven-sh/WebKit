@@ -17,13 +17,6 @@
 #include "TopExceptionScope.h"
 #include "WeakMapImplInlines.h"
 
-#if OS(LINUX)
-#include <sys/syscall.h>
-#include <unistd.h>
-#elif OS(WINDOWS)
-#include <windows.h>
-#endif
-
 namespace JSC {
 
 const ClassInfo JSThreadLock::s_info = { "Lock"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSThreadLock) };
@@ -33,31 +26,9 @@ const ClassInfo JSThreadLocal::s_info = { "ThreadLocal"_s, &Base::s_info, nullpt
 static constexpr Seconds timeUntilThreadLockIsFair = 1_ms;
 
 // Where the system cannot make other threads fence, every lock is born with needsFence.
-#if OS(LINUX) || OS(WINDOWS)
-static constexpr bool systemFencesOtherThreads = true;
-#else
-static constexpr bool systemFencesOtherThreads = false;
-#endif
-
 static bool releaseCanMissWaiter(VM& vm)
 {
-    return isX86_64() && systemFencesOtherThreads && vm.hasCompiledCode();
-}
-
-// Makes the stores of all threads visible. It interrupts their cores, and the first call takes milliseconds.
-static bool tryFenceOtherThreads()
-{
-#if OS(LINUX)
-    constexpr int privateExpedited = 1 << 3;
-    constexpr int registerPrivateExpedited = 1 << 4;
-    auto membarrier = [](int command) { return !syscall(SYS_membarrier, command, 0, 0); };
-    return membarrier(privateExpedited) || (membarrier(registerPrivateExpedited) && membarrier(privateExpedited));
-#elif OS(WINDOWS)
-    FlushProcessWriteBuffers();
-    return true;
-#else
-    return false;
-#endif
+    return isX86_64() && ThreadPlatform::mayFenceAllThreads && vm.hasCompiledCode();
 }
 
 // To move a cache line to another core takes as long as a hundred uses of it. So a thread that collides again and again stays away
@@ -223,7 +194,7 @@ DEFINE_VISIT_CHILDREN(JSThreadLock::Waiters);
 JSThreadLock* JSThreadLock::create(VM& vm, Structure* structure)
 {
     auto* object = new (NotNull, allocateCell<JSThreadLock>(vm)) JSThreadLock(vm, structure);
-    if (isX86_64() && !systemFencesOtherThreads)
+    if (isX86_64() && !ThreadPlatform::mayFenceAllThreads)
         object->m_waitersAndFlags.store(needsFence, std::memory_order_relaxed);
     object->finishCreation(vm);
     return object;
@@ -312,7 +283,7 @@ NEVER_INLINE bool JSThreadLock::watchForMissedRelease(VM& vm)
         auto result = ThreadParker::current(vm).park(vm, MonotonicTime::now() + delay);
         if (scope.exception() || result == ThreadParker::Result::Woken)
             return true;
-        bool seesEveryRelease = !releaseCanMissWaiter(vm) || (delay > 50_ms && tryFenceOtherThreads());
+        bool seesEveryRelease = !releaseCanMissWaiter(vm) || (delay > 50_ms && ThreadPlatform::tryFenceAllThreads());
         if (Holder holder = m_holder.load(); holder == nobody || holder == reserved)
             wakeWaiters(vm);
         if (seesEveryRelease)
@@ -583,7 +554,7 @@ void JSThreadLock::awaitTurn(VM& vm, Holder thread, JSPromise* promise)
             bool isOver = holder == nobody || holder & 1 || holder == holderFor(vm);
             if (!isOver && MonotonicTime::now() >= *async.timeToFenceOthers) {
                 waiters()->sleepers.unlock();
-                isOver = tryFenceOtherThreads();
+                isOver = ThreadPlatform::tryFenceAllThreads();
                 waiters()->sleepers.lock();
             }
             if (isOver)

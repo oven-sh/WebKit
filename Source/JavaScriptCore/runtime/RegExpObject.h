@@ -45,7 +45,7 @@ public:
     // builtin test or exec it is the receiver of. Whatever is about to show it to anything else gives that a copy instead.
     static constexpr uintptr_t sharedLiteralFlag = 0b100;
     // With threads, the two together say that lastIndex is writable and goes through OwnLastIndices. Machine code takes it for
-    // read-only, and so leaves every store to C++.
+    // read-only, unless it is among the thread's recent ones: those it stores to without a lock (storeRecentLastIndex()).
     static constexpr uintptr_t sharedByThreadsFlags = lastIndexIsNotWritableFlag | sharedLiteralFlag;
     static constexpr uintptr_t flagsMask = lastIndexIsNotWritableFlag | legacyFeaturesDisabledFlag | sharedLiteralFlag;
     static constexpr uintptr_t regExpMask = ~flagsMask;

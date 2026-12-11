@@ -284,7 +284,7 @@ static void reportLate(const JSCell* owner, void* caller)
 static bool tryScanAgain(LocalCollector& local, const JSCell* owner, void* caller)
 {
     // A burst must not wait for a lock. The visit of a plain list takes none.
-    if (LoopHolds::holdsAny() && (owner->type() != ArrayType || hasAnyArrayStorage(owner->indexingType()) || owner->structureID().decontaminate().decode()->hasElementsStartOffset()))
+    if (LoopHolds::currentThreadHoldsAny() && (owner->type() != ArrayType || hasAnyArrayStorage(owner->indexingType()) || owner->structureID().decontaminate().decode()->hasElementsStartOffset()))
         return false;
     auto result = local.publishChildren(owner, !isLockedByThisThread(owner));
     if (result.foundCell)

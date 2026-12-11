@@ -42,10 +42,10 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(VMGroupMember);
 // See "Small heaps" in docs/Threads.md.
 static constexpr size_t largestSmallHeap = 64 * MB;
 static constexpr size_t smallestEden = MB;
-static constexpr size_t smallestEdenPerCore = 256 * KB;
+static constexpr size_t negligibleAllocation = 256 * KB;
 static constexpr size_t sizeOfEmptyProcess = 16 * MB;
 // One percent of the time in pauses is worth this many percent of the memory of the process.
-static constexpr double weightOfTime = 3;
+static constexpr double weightOfTime = 6;
 // What a pause does for a heap takes about as long as marking this much.
 static constexpr size_t fixedCostOfHeapInMarkedBytes = 32 * KB;
 
@@ -148,8 +148,10 @@ bool VMGroup::tryPrepareForFirstThread()
     m_rootVM.createCellsThatThreadsShare();
     m_sharedAtomStringTable->willBeUsedInParallel();
     m_hasThreads = true;
+    m_edenIsSmall = heapIsSmall();
+    // A stop is slow while threads are starting, and how many will is not known yet.
     if (!m_numberOfCollections.load())
-        m_limitOfEden = smallestEden + 2 * bytesAllocatedThisCycle();
+        m_limitOfEden = WTF::numberOfProcessorCores() * smallestEden + 2 * bytesAllocatedThisCycle();
     if (!m_rootVM.heap.objectSpace().isMarking())
         updateBytesAllowedPerCycle();
     return true;
@@ -847,15 +849,28 @@ void VMGroup::noteSurvivors()
     m_endOfLastFullCollection = MonotonicTime::now();
 }
 
+// Where much survives, a small eden saves little memory. It promotes cells that would have died, and so brings full collections forward.
+void VMGroup::decideOnSmallEden()
+{
+    JSC::Heap& rootHeap = m_rootVM.heap;
+    if (std::exchange(m_cycleBeganWithThreads, m_hasThreads) && rootHeap.lastCollectionScope() == CollectionScope::Eden)
+        m_survivalRates = { static_cast<double>(m_bytesMarkedByLastEden) / std::max(bytesAllocatedThisCycle(), smallestEden), m_survivalRates[0] };
+    // A heap that is built up and dropped again and again would go back to a small eden each time.
+    if (rootHeap.m_sizeAfterLastCollect > largestSmallHeap)
+        m_earliestSmallEden = m_startOfPause + 5_s;
+    bool muchSurvives = m_survivalRates[0] > 0.5 || std::ranges::min(m_survivalRates) > 0.25;
+    m_edenIsSmall = m_hasThreads && !muchSurvives && m_startOfPause >= m_earliestSmallEden;
+}
+
 // Cells that live long are marked once whatever the size of eden, and come from all of the cycle. Cells that were merely in use at
 // the time come from its end. An allocator goes through its blocks in order, so the first half of them tells the two apart.
 void VMGroup::sampleEden()
 {
     constexpr size_t blocksToLookAt = 48;
-    if (!heapIsSmall() || m_bytesMarkedByLastEden < m_members.size() * fixedCostOfHeapInMarkedBytes / 2)
+    if (!m_edenIsSmall || m_bytesMarkedByLastEden < m_members.size() * fixedCostOfHeapInMarkedBytes / 2)
         return;
     VMGroupMember* member = nullptr;
-    for (size_t i = 0; i < m_members.size() && (!member || member->m_bytesReported < smallestEdenPerCore); ++i)
+    for (size_t i = 0; i < m_members.size() && (!member || member->m_bytesReported < negligibleAllocation); ++i)
         member = m_members[(m_numberOfCollections.load() + i) % m_members.size()];
 
     SampleOfEden sample;
@@ -888,7 +903,8 @@ void VMGroup::sampleEden()
     if (!roomInSample)
         return;
     sample.member = member;
-    sample.scale = stride * room / roomInSample;
+    // For each byte, since the thread goes on allocating while marking is concurrent.
+    sample.scale = stride * room / roomInSample / (member->m_bytesReported + 1);
     m_sampleOfEden = WTF::move(sample);
 }
 
@@ -902,7 +918,7 @@ void VMGroup::evaluateSampleOfEden()
     for (MarkedBlock* block : sample.blocks)
         marked += block->handle().size();
     constexpr double decay = 0.875;
-    m_recentLongLivedSurvivors = m_recentLongLivedSurvivors * decay + (marked - sample.bytesMarked) * sample.scale;
+    m_recentLongLivedSurvivors = m_recentLongLivedSurvivors * decay + (marked - sample.bytesMarked) * sample.scale * sample.member->m_bytesReported;
     m_recentSurvivors = m_recentSurvivors * decay + growthOfOldGeneration(*sample.member) + 1;
 }
 
@@ -920,7 +936,7 @@ double VMGroup::avoidableCostOfPauses(Seconds paused, Seconds running)
     // The heaps keep the memory of their largest eden, so one slow pause must not set its size.
     if (m_rootVM.heap.lastCollectionScope() == CollectionScope::Eden) {
         std::ranges::rotate(m_recentCostsOfPauses, m_recentCostsOfPauses.begin() + 1);
-        m_recentCostsOfPauses.back() = bytesAllocatedThisCycle() * (avoidable / unavoidable);
+        m_recentCostsOfPauses.back() = std::min(bytesAllocatedThisCycle(), m_limitOfEden) * (avoidable / unavoidable);
     }
     auto costs = m_recentCostsOfPauses;
     std::ranges::sort(costs);
@@ -947,13 +963,20 @@ void VMGroup::updateBytesForThreads(double costOfPausesInBytes)
     // The first gets no more than makes up for the second heap that its pauses have to look at.
     if (cores)
         limit += std::min<size_t>(limitPerThread, 4 * MB) + (cores - 1) * limitPerThread;
+    m_mostBytesForThreads = limit;
 
     double wanted = costOfPausesInBytes * runningTimePerPausedTime;
-    if (heapIsSmall()) {
+    if (m_edenIsSmall) {
         // The old generation has about as much again in holes and in strings that are too short to be reported.
         double otherMemory = sizeOfEmptyProcess + 2.0 * rootHeap.m_sizeAfterLastCollect;
-        wanted = std::min({ wanted, balancedSizeOfEden(costOfPausesInBytes, otherMemory), 2.0 * m_limitOfEden });
+        wanted = std::min(balancedSizeOfEden(costOfPausesInBytes, otherMemory), 2.0 * m_limitOfEden);
+        // Beyond this, page faults and cache misses take about what fewer pauses save.
+        if (!coresAreBusy())
+            wanted = std::min(wanted, otherMemory);
         limit = std::max<double>(limit, rootHeap.m_maxEdenSize);
+        // The memory for what was allocated during concurrent marking has been taken already.
+        if (m_lengthOfEarlierPauses && bytesAllocatedThisCycle() > bytesAllowedPerCycle())
+            m_bytesForThreads = std::max(m_bytesForThreads, std::min<size_t>(bytesAllocatedThisCycle() - bytesAllowedPerCycle(), 0.75 * limit));
     }
     m_bytesForThreads = std::min((3 * m_bytesForThreads + std::min(wanted, limit)) / 4, limit);
 }
@@ -970,9 +993,10 @@ void VMGroup::updateLimitOfEden(double costOfPausesInBytes)
     if (rootHeap.lastCollectionScope() == CollectionScope::Eden)
         m_costOfEdenPausesInBytes = (3 * m_costOfEdenPausesInBytes + std::min<double>(costOfPausesInBytes, size)) / 4;
     size_t smallestLimit = std::min<size_t>(32 * MB, rootHeap.memoryLimitForGrowth() / 32);
-    if (heapIsSmall()) {
-        // While most of eden survives, a larger one takes no more memory.
-        size_t limit = std::max({ smallestEden, numberOfAllocatingCores() * smallestEdenPerCore, size / 4, 2 * m_bytesMarkedByLastEden });
+    if (m_edenIsSmall) {
+        // Eden grows until no more than an eighth of it survives. One burst of survivors does not count.
+        size_t forSurvivors = m_survivalRates[0] ? 8 * m_bytesMarkedByLastEden * (std::ranges::min(m_survivalRates) / m_survivalRates[0]) : 0;
+        size_t limit = std::max({ smallestEden, numberOfAllocatingCores() * smallestEden, size / 4, forSurvivors });
         m_limitOfEden = std::max(std::min(limit, smallestLimit), m_bytesForThreads);
         return;
     }
@@ -990,7 +1014,7 @@ void VMGroup::updateSharesOfEden()
     bool threadsTakeTurns = !m_eachThreadHasCore.load(std::memory_order_relaxed) || coresAreBusy();
     for (VMGroupMember* member : m_members) {
         double part = std::max(equalPart, member->m_averageBytesPerCycle / total);
-        member->m_shareOfEden = 1.25 * (heapIsSmall() ? m_limitOfEden : m_bytesForThreads) * (threadsTakeTurns ? 1 : part);
+        member->m_shareOfEden = 1.25 * (m_edenIsSmall ? m_limitOfEden : m_bytesForThreads) * (threadsTakeTurns ? 1 : part);
         member->m_emptyBytesToKeep = 1.25 * m_limitOfEden * part;
     }
 }
@@ -1002,7 +1026,8 @@ bool VMGroup::fullCollectionOfSmallHeapIsDue() const
     size_t alive = m_rootVM.heap.m_sizeAfterLastFullCollect;
     if (size < alive + std::max(alive, smallestEden) / 2)
         return false;
-    double partOfTime = m_lengthOfFullCollection / (m_endOfLastCollection - m_endOfLastFullCollection);
+    double expectedGrowth = 1 + (size - alive) * (1 - m_partOfPromotedThatDies) / std::max(alive, smallestEden);
+    double partOfTime = m_lengthOfFullCollection * expectedGrowth / (m_endOfLastCollection - m_endOfLastFullCollection);
     double partOfMemory = (size - alive) * m_partOfPromotedThatDies / (sizeOfEmptyProcess + size + m_limitOfEden);
     return weightOfTime * partOfTime < partOfMemory;
 }
@@ -1021,13 +1046,14 @@ void VMGroup::updateBytesAllowedPerCycle()
         // The threads allocate about an eden while a full collection marks.
         allowed = rootHeap.m_shouldDoFullCollection ? m_limitOfEden / 4 : m_limitOfEden;
     }
-    if (limitsEden && heapIsSmall()) {
+    if (limitsEden && m_edenIsSmall) {
         rootHeap.m_shouldDoFullCollection |= fullCollectionOfSmallHeapIsDue();
         if (rootHeap.m_shouldDoFullCollection)
             allowed = std::min(allowed, m_limitOfEden / 2);
-        size_t alive = rootHeap.m_sizeAfterLastFullCollect;
-        m_bytesAllowedWithoutLimitOfEden.store(std::min(bytesAllowedWithoutLimitOfEden(), std::max(m_limitOfEden, alive)));
-        m_bytesAllowedWithoutThreads.store(std::max(smallestEden, alive / 4));
+        m_bytesAllowedWithoutThreads.store(std::max(smallestEden, rootHeap.m_sizeAfterLastFullCollect / 4));
+        // Marking stays concurrent for as long as it would with the largest eden.
+        SetForScope keepDecision { rootHeap.m_shouldDoFullCollection, false };
+        m_bytesAllowedWithoutLimitOfEden.store(rootHeap.bytesAllowedPerCycleOfGroup(std::max(m_mostBytesForThreads, m_bytesForThreads)));
     }
     m_bytesAllowed.store(allowed);
     m_bytesWhenPauseIsOverdue.store(allowed + allowed / 8);
@@ -1200,7 +1226,7 @@ MonotonicTime VMGroup::stopForPause()
 // eden is far past its limit. Once they are not much longer than the pauses have been, one longer pause is cheaper than more of both.
 Seconds VMGroup::timeToFinishMarkingInPause() const
 {
-    if (!m_lengthOfEarlierPauses || bytesAllowedPerCycle() == bytesAllowedWithoutLimitOfEden())
+    if (!m_lengthOfEarlierPauses || m_edenIsSmall || bytesAllowedPerCycle() == bytesAllowedWithoutLimitOfEden())
         return 0_s;
     Seconds budget = *m_lengthOfEarlierPauses * 2;
     return m_startOfPause - m_endOfLastPause < budget ? budget : 0_s;
@@ -1222,7 +1248,7 @@ void VMGroup::resumeAfterPause(bool endsCollection)
     // Null while the root VM is being made.
     AtomStringTable* sharedAtomStringTable = m_sharedAtomStringTable;
     // That can take longer than a full collection of a small heap. The table also removes them by itself as it grows.
-    bool removesAtoms = m_rootVM.heap.lastCollectionScope() == CollectionScope::Full && (!heapIsSmall() || m_rootVM.heap.collector().m_currentRequest.scope);
+    bool removesAtoms = m_rootVM.heap.lastCollectionScope() == CollectionScope::Full && (!m_edenIsSmall || m_rootVM.heap.collector().m_currentRequest.scope);
     s_stoppedGroup = nullptr;
     resumeThreads(m_stoppedByCollector, wantedForCollection, endsCollection ? GiveTurn::Yes : GiveTurn::No);
     if (!endsCollection)
@@ -1239,6 +1265,7 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
 {
     evaluateSampleOfEden();
     noteSurvivors();
+    decideOnSmallEden();
     AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_rootVM.atomStringTable());
     for (VMGroupMember* member : m_members) {
         VM& vm = member->m_vm;
@@ -1269,7 +1296,7 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
         // No other heap can use this one's blocks, and a thread that never waits runs no incremental sweeper.
         size_t allocated = std::exchange(member->m_bytesReported, 0);
         member->m_averageBytesPerCycle = (15 * member->m_averageBytesPerCycle + allocated) / 16;
-        member->m_wasAheadOfShare = heapIsSmall() && allocated > member->m_emptyBytesToKeep + smallestEdenPerCore;
+        member->m_wasAheadOfShare = m_edenIsSmall && allocated > member->m_emptyBytesToKeep + negligibleAllocation;
         bool hasSpareBlocks = m_hasThreads && member->hasGarbage() && heap.objectSpace().capacity() > 2 * (size + allocated) + 4 * MB;
         member->m_timeToFreeSpareBlocks = hasSpareBlocks ? std::min(member->m_timeToFreeSpareBlocks, m_startOfPause + longestWaitForCore) : MonotonicTime::infinity();
         if (m_startOfPause >= member->m_timeToFreeSpareBlocks) {
@@ -1291,7 +1318,7 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
     Seconds running = std::max(now - std::exchange(m_endOfLastCollection, now) - paused, 1_us);
     // What the threads would have allocated in that time.
     double costOfPausesInBytes = bytesAllocatedThisCycle() * (paused / running);
-    updateBytesForThreads(heapIsSmall() ? avoidableCostOfPauses(paused, running) : costOfPausesInBytes);
+    updateBytesForThreads(m_edenIsSmall ? avoidableCostOfPauses(paused, running) : costOfPausesInBytes);
     updateLimitOfEden(costOfPausesInBytes);
     updateSharesOfEden();
     updateBytesAllowedPerCycle();

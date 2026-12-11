@@ -11,25 +11,67 @@ namespace JSC {
 
 class VM;
 
-// A loop of compiled code that shares the locks of its arrays over many turns (docs/Threads.md, "Bursts"). It uses the slots
-// of SharedCellLocker, which are free while JavaScript runs, and takes no other lock meanwhile, but those of
-// local cells that it publishes in front of a store.
-class LoopHolds {
+// The arrays whose locks a loop of compiled code shares over many turns (docs/Threads.md, "Bursts"). It takes no other lock meanwhile,
+// but those of local cells that it publishes in front of a store.
+// Machine code stores an array in a slot, and holds it if it then finds sharedBit without heldBit, or the tag of its own thread.
+class alignas(128) LoopHolds {
 public:
-    static constexpr unsigned numberOfSlots = 6;
-    static constexpr ptrdiff_t offsetFromSlotOfMachineCode(unsigned slot) { return -static_cast<ptrdiff_t>((numberOfSlots - slot) * sizeof(ThreadLocks::Slot)); }
+    static constexpr unsigned numberOfSlots = 12;
+    static constexpr uint32_t shortestListNeverRefused = 32;
+    // As a signed number, a lock's byte is below this if it has sharedBit and not heldBit.
+    static constexpr int8_t limitOfSharedWords = static_cast<int8_t>(ThreadLocks::sharedBit | ThreadLocks::heldBit);
 
-    // A uint32_t. For so many more locks that are not shared, machine code gives up without calling tryHold().
-    static constexpr ptrdiff_t offsetOfRefusalsFromSlotOfMachineCode = sizeof(ThreadLocks::Slot);
+    enum class Request : uint32_t {
+        List,
+        Row, // One of many, which the loop needs all of.
+        StableLength, // Fails, and keeps other threads from appending the next time.
+    };
 
-    // For when machine code has found the lock held, or not shared yet. Leaves the slot empty if it fails.
-    static bool tryHold(const JSCell*, unsigned slot);
-    static bool holdsAny();
-    static bool isAnyWanted();
+    // They are never freed.
+    static LoopHolds& take();
+    void giveBack();
+
+    static constexpr ptrdiff_t offsetOfSlot(unsigned slot) { return OBJECT_OFFSETOF(LoopHolds, m_slots) + slot * sizeof(Slot); }
+    static constexpr ptrdiff_t offsetOfRefusals() { return OBJECT_OFFSETOF(LoopHolds, m_refusals); }
+    static constexpr ptrdiff_t offsetOfRefusalsOfShortLists() { return OBJECT_OFFSETOF(LoopHolds, m_refusalsOfShortLists); }
+    static constexpr ptrdiff_t offsetOfFencesLeft() { return OBJECT_OFFSETOF(LoopHolds, m_fencesLeft); }
+    static constexpr ptrdiff_t offsetOfLimitWithoutFence() { return OBJECT_OFFSETOF(LoopHolds, m_limitWithoutFence); }
+
+    // For when machine code could not. Leaves the slot empty if it fails.
+    bool tryHold(JSCell*, unsigned slot, Request);
+    void releaseAll();
+    bool holdsAny() const;
+    static bool currentThreadHoldsAny();
+    bool isAnyWanted() const;
+    bool mayAnyHaveGrown() const;
 
     // Other threads can take the locks away meanwhile. False if one has, or if one has stopped the others to make any change.
-    static bool stopAtSafepoint(VM&);
+    bool stopAtSafepoint(VM&);
     static void didStopOtherThreads();
+
+    // For whoever takes the tag of this thread off a cell, once the thread is sure to see that and before anybody can lock the cell.
+    void keepHoldWithoutTag(JSCell*);
+
+    // For a thread that has set heldBit and found sharedBit. It goes on asking until it gets null.
+    static LoopHolds* firstHolderOf(JSCell*);
+    LoopHolds* thisOrNextHolderOf(JSCell*);
+
+private:
+    using Slot = std::atomic<JSCell*>;
+    static constexpr int32_t fences = INT32_MIN;
+    static constexpr int32_t isToldToFence = INT32_MIN + 1;
+    static constexpr int32_t fencesWorthFencingAllCores = 8192;
+
+    std::array<Slot, numberOfSlots> m_slots { };
+    // For so many more lists that are not shared yet, machine code gives up without calling tryHold().
+    uint32_t m_refusals { 0 };
+    uint32_t m_refusalsOfShortLists { 0 };
+    int32_t m_fencesLeft { fencesWorthFencingAllCores };
+    uint8_t m_jitter { 0 };
+
+    alignas(64) std::atomic<int32_t> m_limitWithoutFence { fences };
+    std::atomic<bool> m_isInUse { true };
+    LoopHolds* m_next { nullptr };
 };
 
 } // namespace JSC

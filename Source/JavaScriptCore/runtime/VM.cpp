@@ -2713,6 +2713,10 @@ void VM::reconcileWeakReferencesAtGCEnd()
     if (m_retainedStrings)
         m_retainedStrings->removeDeadOwners(heap);
     if (m_hasOwnLastIndices) {
+        for (auto& place : m_groupMember->ownLastIndices.recent) {
+            if (place.regExp != place.noRegExp && !heap.isMarked(std::bit_cast<const JSCell*>(place.regExp)))
+                place = { };
+        }
         m_groupMember->ownLastIndices.values.removeIf([&](auto& entry) {
             return !heap.isMarked(entry.key);
         });

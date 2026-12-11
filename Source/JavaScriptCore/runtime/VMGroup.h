@@ -97,6 +97,23 @@ public:
 
     // What this thread has stored in the lastIndex of each RegExpObject since VM::didReachSynchronizationPoint(). The keys are weak.
     struct OwnLastIndices {
+        // These come before the map, and hold numbers. Compiled code reads and overwrites the value of one that it finds.
+        struct Recent {
+            static constexpr uintptr_t noRegExp = 1;
+            uintptr_t regExp { noRegExp };
+            EncodedJSValue value { 0 };
+        };
+        static constexpr unsigned numberOfRecent = 32;
+        static constexpr unsigned shiftOfAddress = 1;
+        static constexpr unsigned maskOfOffset = (numberOfRecent - 1) * sizeof(Recent);
+        Recent& placeOf(const JSCell* regExp) { return recent[(std::bit_cast<uintptr_t>(regExp) >> shiftOfAddress & maskOfOffset) / sizeof(Recent)]; }
+        void moveToMap(Recent& place)
+        {
+            if (place.regExp != Recent::noRegExp)
+                values.set(std::bit_cast<const JSCell*>(std::exchange(place.regExp, Recent::noRegExp)), place.value);
+        }
+
+        std::array<Recent, numberOfRecent> recent;
         HashMap<const JSCell*, EncodedJSValue> values;
         bool mayHoldCells { false };
     };
@@ -315,6 +332,7 @@ private:
     void updateSharesOfEden();
     static size_t growthOfOldGeneration(const VMGroupMember&);
     void noteSurvivors();
+    void decideOnSmallEden();
     void evaluateSampleOfEden();
     double avoidableCostOfPauses(Seconds paused, Seconds running);
     bool fullCollectionOfSmallHeapIsDue() const;
@@ -379,8 +397,14 @@ private:
     MonotonicTime m_timeToMeasureFootprint;
 
     // For pacing a small heap.
+    bool m_edenIsSmall { false };
+    MonotonicTime m_earliestSmallEden;
+    // Of the last two eden collections, the latest first. Zero for what may have been allocated before the first thread.
+    std::array<double, 2> m_survivalRates { };
+    bool m_cycleBeganWithThreads { false };
     MonotonicTime m_endOfLastFullCollection { m_endOfLastCollection };
     Seconds m_lengthOfFullCollection;
+    size_t m_mostBytesForThreads { 0 };
     size_t m_bytesMarkedByLastEden { 0 };
     size_t m_bytesPromotedSinceFullCollection { 0 };
     double m_partOfPromotedThatDies { 1 };

@@ -4260,14 +4260,30 @@ void JSGlobalObject::queueMicrotaskSlow(VM& vm, QueuedTask&& task)
     microtaskQueue().enqueue(WTF::move(task));
 }
 
+// With threads every task comes to the slow path, since the queue is not the realm's alone.
+static ALWAYS_INLINE MicrotaskQueue* queueThatTakesTaskOfThread([[maybe_unused]] VM& vm, [[maybe_unused]] JSGlobalObject& realm)
+{
+#if ENABLE(AOT)
+    if (threadsEnabled() && realm.canFastQueueMicrotask() && !vm.crossTaskToken()) {
+        if (MicrotaskQueue& queue = realm.microtaskQueue(); queue.canEnqueueWithoutSlowPath()) [[likely]]
+            return &queue;
+    }
+#endif
+    return nullptr;
+}
+
 NEVER_INLINE void JSGlobalObject::queueMicrotaskSlow(VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2)
 {
+    if (MicrotaskQueue* queue = queueThatTakesTaskOfThread(vm, *this))
+        return queue->enqueueFast(QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2 });
     queueMicrotaskSlow(vm, QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2 });
 }
 
 #if USE(BUN_JSC_ADDITIONS)
 NEVER_INLINE void JSGlobalObject::queueMicrotaskSlow(VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3)
 {
+    if (MicrotaskQueue* queue = queueThatTakesTaskOfThread(vm, *this))
+        return queue->enqueueFast(QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2, argument3 });
     queueMicrotaskSlow(vm, QueuedTask { nullptr, job, payload, this, argument0, argument1, argument2, argument3 });
 }
 #endif

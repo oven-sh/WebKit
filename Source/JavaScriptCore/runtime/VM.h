@@ -32,8 +32,6 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #if ENABLE(AOT)
 #include <JavaScriptCore/AOTVMState.h>
-#include <JavaScriptCore/ThreadLocks.h>
-#include <JavaScriptCore/ThreadSynchronizationState.h>
 #endif
 #include <JavaScriptCore/ArrayConventions.h>
 #include <JavaScriptCore/ConcurrentJSLock.h>
@@ -54,6 +52,8 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <JavaScriptCore/SmallStrings.h>
 #include <JavaScriptCore/StringReplaceCache.h>
 #include <JavaScriptCore/StrongForward.h>
+#include <JavaScriptCore/ThreadLocks.h>
+#include <JavaScriptCore/ThreadSynchronizationState.h>
 #include <JavaScriptCore/VMThreadContext.h>
 #include <JavaScriptCore/WeakGCMap.h>
 #include <JavaScriptCore/WriteBarrier.h>

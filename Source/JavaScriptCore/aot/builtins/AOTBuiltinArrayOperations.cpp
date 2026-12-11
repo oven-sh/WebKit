@@ -1784,6 +1784,7 @@ static bool isConcatenatedAsElement(VM& vm, JSGlobalObject* globalObject, JSObje
     return !scope.exception() && !isFound && !slot.isTaintedByOpaqueObject();
 }
 
+template<bool withThreads = false>
 static JSArray* tryConcatFast(VM& vm, JSGlobalObject* globalObject, JSArray* first, JSValue argument)
 {
     auto isPlain = [&](JSArray* array) {
@@ -1845,7 +1846,9 @@ static JSArray* tryConcatFast(VM& vm, JSGlobalObject* globalObject, JSArray* fir
             std::transform(part->elements, part->elements + part->length, target, [](uint64_t element) {
                 return std::bit_cast<uint64_t>(element ? static_cast<double>(static_cast<int32_t>(element)) : PNaN);
             });
-        } else
+        } else if constexpr (withThreads)
+            moveWholeElementsWithThreads(target, part->elements, part->length);
+        else
             std::copy_n(part->elements, part->length, target);
         target += part->length;
     }
@@ -1855,11 +1858,21 @@ static JSArray* tryConcatFast(VM& vm, JSGlobalObject* globalObject, JSArray* fir
     return result;
 }
 
+static NEVER_INLINE JSArray* tryConcatFastUnderLocks(VM& vm, JSGlobalObject* globalObject, JSArray* first, JSValue argument)
+{
+    if (argument.isObject() && !isJSArray(argument))
+        return nullptr;
+    JSCell* second = argument.isObject() ? argument.asCell() : first;
+    SharedCellLocker lowerLocker { std::min<JSCell*>(first, second) };
+    SharedCellLocker upperLocker { std::max<JSCell*>(first, second) };
+    return tryConcatFast<true>(vm, globalObject, first, argument);
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTArrayConcatGeneric, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue argument))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayConcatGeneric);
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayConcatGeneric);
-    if (JSArray* result = tryConcatFast(vm, globalObject, array, JSValue::decode(argument))) [[likely]]
+    if (JSArray* result = threadsEnabled() ? tryConcatFastUnderLocks(vm, globalObject, array, JSValue::decode(argument)) : tryConcatFast(vm, globalObject, array, JSValue::decode(argument))) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(result));
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     OPERATION_RETURN(scope, JSValue::encode(callMethodInEngine(instance, Builtins::ArrayPrototypeConcat, array, JSValue::decode(argument))));

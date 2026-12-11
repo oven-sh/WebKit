@@ -497,7 +497,9 @@ bool callLibraryFunctionBehindRows(Walker& walker, const BodyValue& call)
             bool isListAsItWasMade = receiver && (isKnownPristine(walker, receiver) || receiverStaysAsMadeByLink(walker, call));
             bool isOfSubclass = !isListAsItWasMade && receiver && receiver.isValue() && (arraySubclassWithElements(walker, walker.typeOf(receiver)) || viewSubclassWithLength(walker, walker.typeOf(receiver)));
             bool holdsElements = isListAsItWasMade || isOfSubclass;
-            mayCopy = ((walker.isInLoop() || walker.isCurrentFrameRecursive()) ? holdsElements || walker.walksOwnBodyOfUnit() : isListAsItWasMade && chainBeginsAtKeptList(walker, call.thisValueOperand())) && firstArgument && (isLeafHandedToMethodOfLists(walker, walker.typeOf(firstArgument)) || (walker.isInLoop() && passesOwnClosure(walker, call))) ? MayCopyFunctionCalledDirectly::Yes : MayCopyFunctionCalledDirectly::No;
+            // What is known of a shared list is forgotten at the call.
+            bool isSharedList = walker.accessesSharedState() && receiver && walker.types().isSubset(walker.typeOf(receiver), walker.types().builtinClass(BuiltinClasses::Array));
+            mayCopy = ((walker.isInLoop() || walker.isCurrentFrameRecursive()) ? holdsElements || isSharedList || walker.walksOwnBodyOfUnit() : isListAsItWasMade && chainBeginsAtKeptList(walker, call.thisValueOperand())) && firstArgument && (isLeafHandedToMethodOfLists(walker, walker.typeOf(firstArgument)) || (walker.isInLoop() && passesOwnClosure(walker, call))) ? MayCopyFunctionCalledDirectly::Yes : MayCopyFunctionCalledDirectly::No;
             bool isOutsideLoops = !walker.isInLoop() && !walker.isCurrentFrameRecursive();
             bool passesLeaf = holdsElements && firstArgument && isLeafHandedToMethodOfLists(walker, walker.typeOf(firstArgument));
             bool fusesOutsideLoops = isOutsideLoops && (passesLeaf || (holdsElements && firstArgument && isPureCallbackForKnownRows(walker, walker.typeOf(firstArgument))));

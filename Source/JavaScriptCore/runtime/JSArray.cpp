@@ -342,13 +342,33 @@ bool JSArray::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject,
     return JSObject::getOwnPropertySlot(thisObject, globalObject, propertyName, slot);
 }
 
+// The general way takes the lock four more times.
+static NEVER_INLINE bool tryOverwriteNamedPropertyWithThreads(VM& vm, JSObject* array, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
+{
+    assumeThreadsEnabledIs<true>();
+    CellLocker threadLocker { array };
+    Structure* structure = array->structure();
+    if (structure->mayBePrototype() || structure->mayHaveImmutableProperties() || structure->hasFrozenElementsInPlace())
+        return false;
+    unsigned attributes = 0;
+    PropertyOffset offset = structure->getForLockedObject(vm, propertyName, attributes);
+    if (!isValidOffset(offset) || attributes || structure->isWatchingReplacement())
+        return false;
+    array->putDirectOffset(vm, offset, value);
+    slot.setExistingProperty(array, offset);
+    return true;
+}
+
 // https://tc39.es/ecma262/#sec-array-exotic-objects-defineownproperty-p-desc
 bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
-    if (threadsEnabled() && slot.thisValue() == cell && propertyName == globalObject->vm().propertyNames->constructor) [[unlikely]] {
+    if (threadsEnabled() && slot.thisValue() == cell) [[unlikely]] {
+        VM& vm = globalObject->vm();
         // That ends in defineOwnProperty().
-        if (otherThreadsMayTakeForPristineArray(globalObject->vm(), asObject(cell)))
+        if (propertyName == vm.propertyNames->constructor && otherThreadsMayTakeForPristineArray(vm, asObject(cell)))
             return ordinarySetSlow(globalObject, asObject(cell), propertyName, value, cell, slot.isStrictMode());
+        if (propertyName != vm.propertyNames->length && tryOverwriteNamedPropertyWithThreads(vm, asObject(cell), propertyName, value, slot))
+            return true;
     }
 
     // Stores to all arrays come by Array.prototype, which they only read.
@@ -2795,6 +2815,14 @@ template JSArray* tryCloneArrayFromFast<ArrayFillMode::Undefined>(JSGlobalObject
 template JSArray* tryCloneArrayFromFast<ArrayFillMode::Empty>(JSGlobalObject*, JSValue);
 
 template<bool withThreads>
+static ALWAYS_INLINE unsigned lengthOfLockedArray(JSArray* array)
+{
+    if constexpr (withThreads)
+        return hasIndexedProperties(array->indexingType()) ? array->butterfly()->publicLength() : 0;
+    return array->length();
+}
+
+template<bool withThreads>
 static uint64_t calculateFlattenedLength(JSGlobalObject* globalObject, JSArray* sourceArray, uint64_t sourceLength, uint64_t depth)
 {
     assumeThreadsEnabledIs<withThreads>();
@@ -2839,7 +2867,7 @@ static uint64_t calculateFlattenedLength(JSGlobalObject* globalObject, JSArray* 
                 if (elementArray->holesMustForwardToPrototype()) [[unlikely]]
                     return std::numeric_limits<uint64_t>::max();
                 uint64_t newDepth = (depth == std::numeric_limits<uint64_t>::max()) ? depth : depth - 1;
-                uint64_t flatLength = calculateFlattenedLength<withThreads>(globalObject, elementArray, elementArray->length(), newDepth);
+                uint64_t flatLength = calculateFlattenedLength<withThreads>(globalObject, elementArray, lengthOfLockedArray<withThreads>(elementArray), newDepth);
                 RETURN_IF_EXCEPTION(scope, flatLength);
                 if (flatLength == std::numeric_limits<uint64_t>::max()) [[unlikely]]
                     return flatLength;
@@ -2975,7 +3003,7 @@ static uint64_t fastFlatIntoBuffer(JSGlobalObject* globalObject, T* resultBuffer
                 if (elementArray->holesMustForwardToPrototype()) [[unlikely]]
                     return std::numeric_limits<uint64_t>::max();
                 uint64_t newDepth = (depth == std::numeric_limits<uint64_t>::max()) ? depth : depth - 1;
-                resultIndex = fastFlatIntoBuffer<withThreads>(globalObject, resultBuffer, resultIndex, elementArray, elementArray->length(), newDepth, vectorLength);
+                resultIndex = fastFlatIntoBuffer<withThreads>(globalObject, resultBuffer, resultIndex, elementArray, lengthOfLockedArray<withThreads>(elementArray), newDepth, vectorLength);
                 RETURN_IF_EXCEPTION(scope, resultIndex);
                 if (resultIndex == std::numeric_limits<uint64_t>::max())
                     return std::numeric_limits<uint64_t>::max();

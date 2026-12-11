@@ -604,8 +604,8 @@ LValue AccessEmitter::valueUsedByCallback(const ValueContext& call, const Operat
 
 std::optional<StubKey> AccessEmitter::chooseCallbackStub(const ValueContext& call, const Operation& closure, CompiledMethodOfArray method, uint32_t flags, Vector<LValue, 8>& arguments)
 {
-    // The stubs also stand in for a getter that only reads a field.
-    if (call->isShared() || m_facts.sharing().ofCall(closure.function()) == Sharing::Shared)
+    // The stubs also stand in for a getter that only reads a field. tryStubOfDirectCall() answers for a direct call.
+    if ((call.opcode() != Opcode::CallDirect && call->isShared()) || m_facts.sharing().ofCall(closure.function()) == Sharing::Shared)
         return std::nullopt;
     bool searches = method == CompiledMethodOfArray::Some || method == CompiledMethodOfArray::Every || method == CompiledMethodOfArray::Find || method == CompiledMethodOfArray::FindIndex;
     bool folds = method == CompiledMethodOfArray::Reduce;
@@ -886,7 +886,7 @@ void AccessEmitter::returnStubResultInTail(const ValueContext& read)
     auto unboxed = [&](ValueID id) {
         return operationAt(id).opcode == Opcode::Box ? operationAt(id).operand(0) : id;
     };
-    if (call.opcode != Opcode::Call || call.methodIsNamedByKeyAlone() || call.calleeOperand() != read.id() || !call.thisValueOperand() || unboxed(call.thisValueOperand()) != unboxed(read->objectOperand()))
+    if (call.opcode != Opcode::Call || call.isShared() || call.methodIsNamedByKeyAlone() || call.calleeOperand() != read.id() || !call.thisValueOperand() || unboxed(call.thisValueOperand()) != unboxed(read->objectOperand()))
         return;
     std::span<const ValueID> passed = call.argumentsOperands();
     std::optional<CompiledMethodOfArray> method = call.methodOfReceiverAsMade() ? compiledMethodOfArray(call.methodOfReceiverAsMade()) : methodOfArrayNamed(read->key());

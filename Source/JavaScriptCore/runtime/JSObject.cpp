@@ -784,7 +784,7 @@ ALWAYS_INLINE bool JSObject::putInlineSlowImpl(JSGlobalObject* globalObject, Pro
         unsigned attributes;
         PutValueFunc customSetter = nullptr;
         GetterSetter* accessor = nullptr;
-        SharedCellLocker holderLocker { obj };
+        SharedCellLocker holderLocker { obj == receiverToLock(slot, this) ? nullptr : obj };
         structure = obj->structure();
         PropertyOffset offset = structure->getForLockedObject(vm, propertyName, attributes);
         if (isValidOffset(offset)) {

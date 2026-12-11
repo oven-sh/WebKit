@@ -12,6 +12,7 @@
 #include "AOTConvention.h"
 #include "AOTHeapHooks.h"
 #include "AOTInstance.h"
+#include "AOTOwnership.h"
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
 #include "AOTStubsPublication.h"
@@ -148,7 +149,7 @@ static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scra
     jit.addPtr(TrustedImm32(1), Address(scratch, MutatorMarkStackLayout::offsetOfTopInSegment));
 #endif
     jit.storePtr(owner, BaseIndex(scratch, top, CCallHelpers::TimesEight, MutatorMarkStackLayout::offsetOfFirstCellInSegment));
-    if (jit.options().usesThreads) {
+    if (jit.options().usesThreads && Ownership::isOn()) {
         // Another thread may have remembered it and then tagged it.
         jit.move(TrustedImm32(static_cast<int32_t>(CellState::PossiblyBlack)), scratch);
         jit.move(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), top);

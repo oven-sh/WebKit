@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBurstEmitter.h"
 #include "AOTCompileUnit.h"
 #include "AOTControlEmitter.h"
 #include "AOTConversionEmitter.h"
@@ -20,6 +21,7 @@ namespace JSC { namespace AOT { namespace Typed {
 
 static constexpr int32_t iterationsBetweenPolls = 1 << 20;
 static constexpr int32_t iterationsOfSums = 1 << 14;
+static_assert(iterationsOfSums <= BurstEmitter::turnsOfVectorsBetweenPauses);
 static constexpr int64_t largestNarrowTerm = std::numeric_limits<uint16_t>::max();
 static constexpr int fewestInstructionsSaved = 6;
 static constexpr int instructionsOfTwoConversions = 3;
@@ -395,7 +397,7 @@ bool LaneFinder::noteReadsOfLanes()
 bool LaneFinder::canCoexistWithVectors(ValueID value) const
 {
     static constexpr OpcodeSet computations {
-        Opcode::LoopHint, Opcode::Narrowed, Opcode::WidenInteger, Opcode::NarrowInteger, Opcode::IntegerToNumber, Opcode::NumberToInteger, Opcode::ToInt32,
+        Opcode::LoopHint, Opcode::BurstGoesOn, Opcode::Narrowed, Opcode::WidenInteger, Opcode::NarrowInteger, Opcode::IntegerToNumber, Opcode::NumberToInteger, Opcode::ToInt32,
         Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Increment, Opcode::Decrement, Opcode::Negate,
         Opcode::BitAnd, Opcode::BitOr, Opcode::BitXor, Opcode::BitNot, Opcode::LShift, Opcode::RShift, Opcode::URShift,
         Opcode::Less, Opcode::LessEq, Opcode::Greater, Opcode::GreaterEq,
@@ -765,7 +767,7 @@ void CodeGenerator::layOutLanes(const CountedLoop& loop, LanePlan& plan)
         }
         LValue counter = phisOfStretch[indexOfCounter];
         if (pollsBetweenStretches) {
-            LValue behindStretch = m_out.add(counter, m_out.constantOfType(counter->type(), iterationsBetweenPolls * loop.step));
+            LValue behindStretch = m_out.add(counter, m_out.constantOfType(counter->type(), (isBurst(loop) ? BurstEmitter::turnsBetweenPauses : iterationsBetweenPolls) * loop.step));
             endOfStretch = m_out.select(countsUp ? m_out.lessThan(behindStretch, bound) : m_out.greaterThan(behindStretch, bound), behindStretch, bound);
         } else
             endOfStretch = bound;
@@ -807,7 +809,8 @@ void CodeGenerator::layOutLanes(const CountedLoop& loop, LanePlan& plan)
     m_out.appendTo(turns);
     m_headOfTurnsLaidOut = head;
     m_turnLaidOut = turn;
-    m_valuesLeftOutOfTurnsLaidOut.append(loop.poll);
+    if (!isBurst(loop))
+        m_valuesLeftOutOfTurnsLaidOut.append(loop.poll);
     if (m_followsNumbersOutOfBytes)
         m_blocksBegun.quickSet(head.index());
     if (m_followsNumbersOutOfBytes && !m_followsMarkers) {
@@ -933,7 +936,10 @@ void CodeGenerator::layOutLanes(const CountedLoop& loop, LanePlan& plan)
             });
             m_out.branch(askCounter(loop.relation, counterAfterIteration, bound), normalEdge(polls), normalEdge(ended));
             m_out.appendTo(polls);
-            generateValue(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), false, { });
+            if (isBurst(loop)) [[unlikely]]
+                BurstEmitter(*this).askBetweenStretches(loop.poll, ended);
+            else
+                generateValue(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), false, { });
             m_out.setOrigin(Machine::Origin());
             pass(phisOfStretch, stretch, [&](size_t index) {
                 return values[index];
@@ -1192,7 +1198,7 @@ bool WideLoopFinder::findTests()
         if (terminator.kind != TerminatorKind::Branch || m_code.at(terminator.taken()).to != next || next == m_head)
             return false;
         ValueID condition = terminator.conditionOperand();
-        if (m_loop.relationsOfCounterBelowBound.contains(condition)) {
+        if (condition == m_loop.poll || m_loop.relationsOfCounterBelowBound.contains(condition)) {
             m_tests.append(condition);
             continue;
         }
@@ -2055,7 +2061,7 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
         }
         if (loop.poll || stretchIsWritten) {
             LValue counter = phisOfStretch[indexOfCounter];
-            LValue behindStretch = m_out.add(counter, m_out.constantOfType(counter->type(), stretchIsWritten ? iterationsOfSums : iterationsBetweenPolls));
+            LValue behindStretch = m_out.add(counter, m_out.constantOfType(counter->type(), stretchIsWritten ? iterationsOfSums : isBurst(loop) ? BurstEmitter::turnsOfVectorsBetweenPauses : iterationsBetweenPolls));
             endOfStretch = m_out.select(m_out.lessThan(behindStretch, lastStart), behindStretch, lastStart);
         }
         wide.stepsOfLanes.shrink(0);
@@ -2213,7 +2219,10 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
             m_out.branch(askCounter(loop.relation, counterBehind, lastStart), normalEdge(goesOn), normalEdge(ended));
             m_out.appendTo(goesOn);
             if (loop.poll) {
-                generateValue(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), false, { });
+                if (isBurst(loop)) [[unlikely]]
+                    BurstEmitter(*this).askBetweenStretches(loop.poll, ended);
+                else
+                    generateValue(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), false, { });
                 m_out.setOrigin(Machine::Origin());
             }
             pass(phisOfStretch, stretch, [&](size_t index) { return values[index]; });

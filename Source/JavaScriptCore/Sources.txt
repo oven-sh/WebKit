@@ -1223,6 +1223,7 @@ runtime/ThreadCarrierPool.cpp @no-unify
 runtime/ThreadHelpers.cpp @no-unify
 runtime/ThreadLocks.cpp
 runtime/ThreadMemory.cpp
+runtime/ThreadPlatform.cpp @no-unify
 runtime/ThreadRestriction.cpp
 runtime/ThreadScheduler.cpp
 runtime/ThreadSynchronization.cpp

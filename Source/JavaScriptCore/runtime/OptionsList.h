@@ -544,6 +544,8 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, jsThreadCarriers, 0, Normal, "Threads that wait share a VM once there are this many. 0 is one for each core."_s) \
     v(Unsigned, jsThreadSpareCarriers, UINT_MAX, Normal, "further VMs for Threads that have waited long for their start, at most jsThreadCarriers"_s) \
     v(Unsigned, jsThreadStacksPerCarrier, 0, Normal, "stacks that the Threads of one VM take turns on, which is faster but can deadlock. With 0 each has its own addresses."_s) \
+    v(Unsigned, jsThreadStacksUnderLimit, 0, Normal, "For tests: the process is known to have a limit on memory, which leaves room for this many stacks."_s) \
+    v(Unsigned, jsThreadStacksBeforeFailure, 0, Normal, "For tests: without warning, a carrier that has memory for this many stacks gets no more."_s) \
     v(Unsigned, jsThreadTimeSlice, 2000, Normal, "microseconds for which a Thread may keep another of its VM waiting"_s) \
     v(Unsigned, jsThreadStealDelay, 5, Normal, "microseconds for which new Threads are left to the carrier that made them"_s) \
     v(Bool, useJSThreadLending, false, Normal, "A kernel thread whose VM has to wait goes on with another VM."_s) \

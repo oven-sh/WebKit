@@ -8,6 +8,7 @@
 #if ENABLE(AOT)
 
 #include "AOTStubDescriptor.h"
+#include "CCallHelpers.h"
 
 namespace JSC { namespace AOT {
 
@@ -66,6 +67,11 @@ static_assert(!takesRegExpObject(regExpMatchLiteralWithoutObject(Typed::RegExpMa
 static_assert(exists(regExpMatchLiteral(Typed::RegExpMatchForm::Match, true, true)) && takesRegExpObject(regExpMatchLiteral(Typed::RegExpMatchForm::Test, false, false)) && matchFormOf(regExpMatchLiteral(Typed::RegExpMatchForm::Match, true, true)) == Typed::RegExpMatchForm::Match);
 static_assert(matchesGlobalLiteral(regExpMatchLiteral(Typed::RegExpMatchForm::Test, true, false)) && !recordsMatchOfLiteral(regExpMatchLiteral(Typed::RegExpMatchForm::Test, true, false)));
 static_assert(!matchesGlobalLiteral(regExpMatchLiteral(Typed::RegExpMatchForm::Match, false, true)) && recordsMatchOfLiteral(regExpMatchLiteral(Typed::RegExpMatchForm::Match, false, true)));
+
+// VMGroupMember::OwnLastIndices::Recent. Takes any value, and jumps unless it is a RegExp that is there and whose lastIndex is still writable.
+[[nodiscard]] CCallHelpers::JumpList findRecentLastIndex(CCallHelpers&, GPRReg value, GPRReg place);
+void loadRecentLastIndex(CCallHelpers&, GPRReg place, GPRReg result);
+void storeRecentLastIndex(CCallHelpers&, GPRReg regExpObject, GPRReg place, GPRReg number);
 
 } } // namespace JSC::AOT
 

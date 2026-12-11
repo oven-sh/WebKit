@@ -35,7 +35,7 @@ right by default, and so that the places which do have to know can be found by a
 
 ## Scheduling
 
-Only Linux x86-64 has this so far. Outside of this section and the one above, "thread" means a carrier.
+Outside of this section and the one above, "thread" means a carrier.
 
 | | What it is | Made when |
 | --- | --- | --- |
@@ -58,6 +58,8 @@ Only Linux x86-64 has this so far. Outside of this section and the one above, "t
   address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. Only the first 64 stacks of a carrier have
   a guard page. A collection scans a fiber if it is full or the fiber has run since it was last scanned.
   Under a limit on the address space or on data, `new Thread` maps the stack in advance, or throws `RangeError`.
+  If there turns out to be no memory for a stack, a Thread that has not started fails with `RangeError`. One that has started shares a stack, or else waits and tries again every 10 ms.
+  `jsThreadStacksUnderLimit` and `jsThreadStacksBeforeFailure` bring about the two cases on any system.
 - **State.** What a Thread has in the VM stays there until another Thread needs the VM (`setThreadAside()`). A new member of the VM, of the `Instance` or of the
   embedder that describes a call on the stack, or that compiled code keeps across a poll, has to be added to `setRareStateAside()`.
 - **Turns.** After its function, a Thread runs its microtasks and the tasks of its `ThreadMailbox`. Between two turns it has no frames.
@@ -79,8 +81,26 @@ Threads share a carrier when more than `jsThreadCarriers` are blocked, when twic
   that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.
 - Native code that neither parks nor polls keeps the others waiting: an FFI call, one search of a regular expression, a query or the busy handler of SQLite.
   If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second.
-- With `jsThreadStacksPerCarrier`, or when no other stack can be mapped, fibers take turns on the same addresses. One whose frames have been copied
+- With `jsThreadStacksPerCarrier`, or when no other stack can be had for a later turn, fibers take turns on the same addresses. One whose frames have been copied
   cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
+
+### Platforms
+
+`runtime/ThreadPlatform.h` has what the scheduler needs of the processor and the system. A build without `ENABLE(AOT)` has no threads.
+
+| | Linux | Android | macOS, FreeBSD | Windows |
+| --- | --- | --- | --- | --- |
+| Parked event loops are watched by | one epoll | one epoll | one kqueue | the client (`tryWatch()`) |
+| Fence on all threads | `membarrier()` | none | none | `FlushProcessWriteBuffers()` |
+| Owner tags | x86-64, not hardened | no | no | no |
+| Lending | x86-64, no sanitizer | no | no | no |
+
+- A switch saves the callee-saved registers and nothing else, so the Threads of a carrier share the floating-point mode. Unwinding ends at the first frame of a stack.
+- Where return addresses are signed, so is the saved one, with the stack pointer. Frames that come back to the same address stay valid. Frames that moved would not.
+- AddressSanitizer is told of each switch, and frames lose their red zones when they are copied. ThreadSanitizer is told nothing.
+- On Windows a switch also sets the bounds of the stack in the TEB, and the first frame hands exceptions to the process's filter. A stack that is entered is committed in full,
+  because generated code does not probe. Stacks get an eighth of the memory before parked ones are decommitted. If a commit fails, a Thread that has started takes the pages of a parked one.
+- A completion port cannot be watched without taking its packets. So in Bun on Windows, each parked Thread that has I/O in flight takes a small native thread.
 
 ## A thread is a VM
 
@@ -262,8 +282,10 @@ those points order the accesses cannot tell. A value for each thread would not d
 - The keys of the table are weak and its values strong. Making the property read-only fixes it for all threads, at what the thread that does so sees.
 
 Only a RegExp that `isSharedByThreads()` from its birth uses the table: in the interpreter all that the program makes, and in compiled code those that the
-analysis calls `Shared` (`sharesRegExpMadeAt()`). To machine code its `lastIndex` looks read-only, which sends every store to C++ and costs other RegExps no test.
-So it is never a *private* `HeldRegExp`, for which that test is left out. A shared read calls C++ too. A compiled match that does not use the value only tests
+analysis calls `Shared` (`sharesRegExpMadeAt()`). To machine code its `lastIndex` looks read-only, which costs other RegExps no test.
+So it is never a *private* `HeldRegExp`, for which that test is left out. Shared reads, stores and the stubs that match look for it among the recent entries of
+the table, which are mapped directly, and otherwise call C++. Those stores take no lock, so a compiled program stops its other threads to make the `lastIndex`
+of a shared `/g` or `/y` RegExp read-only. A compiled match that does not use the value only tests
 that the word in the object is a number, so in a race it may skip a `valueOf()`. While the table has entries `awaitMustSuspend` is set, so the next job starts in C++.
 
 ## Promises and generators
@@ -361,6 +383,9 @@ An operation that the sharing analysis does not call shared has the code that it
 stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
 `AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push, pop or grow a full vector under it. The reads are in line too, except in code that is rare or runs once.
 They compare the index with the length before the second look at the header, which then vouches for both.
+Where the library tests for an element and then reads it unchecked, as `map()` and its like do, the walk makes one such read of the two, so nothing of
+the storage is kept over a callback. With [owners](#owners), the entries of `indexOf()`, `includes()`, `slice()`, `shift()`, `unshift()`, `reverse()` and `splice()` are
+stubs that lock, and that of `concat()` is one section.
 Others find keys in a `Map` or a `Set`, insert into it and step through it under the lock.
 Everything else is left to an operation or
 to the native function, which lock. The unit is compiled again closed, in generic forms, if a shared operation loads storage itself, or calls a stub or an operation for which
@@ -419,9 +444,33 @@ Where the receiver is not proven, the names `hold`, `wait`, `notify` and `notify
 
 Each hold has a `CompiledHold` in its frame. They are chained from the VM, so that a termination can end them, and so that `asyncWait()` can say that one has lost its lock.
 
-Taking the lock is one compare-and-swap. Letting go is a plain store and then a test for waiters. On x86 that test can miss a waiter which has not yet seen the store, so the waiter that set the flag looks
+Taking the lock is one compare-and-swap. Letting go is a release store and then a test for waiters. On x86 that test can miss a waiter which has not yet seen the store, so the waiter that set the flag looks
 again for a moment, and after 1, 9 and 73 ms. Then it makes all threads fence (`membarrier()`), looks once more and sleeps for good. If that is refused it keeps looking. A lock that has been used
 asynchronously fences at each release instead, and so do all locks on a system without such a call.
+
+## Memory order
+
+Why the protocols above hold on ARM64. These are arguments: an emulator on x86 cannot show a missing fence.
+
+- **Owner tags are x86 only**, and elsewhere everything locks. They count on stores being seen in order (the value before the length, the order word or the structure, and all of them
+  before the end of the section) and on the loads of a section not passing that of the header. ARM64 would need a fence at each of those places, and macOS has no call for the locker's half.
+- **Shared slim closures are x86 only** (`chooseClosureForms()`), since their readers count on the order of their loads of the word and the type. On ARM64 a closure that may be shared is a full one.
+- **`Lock`** is taken with a load that acquires, and released with `stlr`. The test for waiters is `ldar`, which cannot pass that store, and a waiter sets its flag and looks at the lock with sequential
+  consistency. So one sees the other, and no waiter has to look again. `ldapr` would not do. QEMU 8.2 on x86 lets `ldar` pass `stlr`, so a wakeup can be lost there.
+- **Reads without a lock** load the header, the value and the header again, with the loads kept in order. A locker has a store fence behind setting the held bit and clears it with a release, so a reader that saw
+  one of its stores sees a changed header or a finished write. A slot that is loaded once for a test and a use has the load fence on the edges of the test. An inherited value is reached through the
+  cache entry, by an address dependency. An inherited getter is other code, so the stub has a load fence before it calls one.
+  `lookUpInSharedObject()` loads the lock and the structure apart, so it can see a structure that a locker has just stored. There is a store fence between the storage and that structure, and a load fence behind it.
+- **Loops that hold a list by its tag, or with no fence, need owner tags** (`canFenceAllCores()`), so they are x86 only.
+- **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
+- **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
+- **Copies in line, `Object.assign()` by a plan to a shared target, and added key orders without their lock are x86 only.**
+- **A substring as a key** is read through words that never change, and its characters through pointers loaded from them. The table is locked meanwhile, or striped.
+- **Striped tables.** A segment is a sequence lock. The writer has a store fence behind taking it, fills an entry with a release and lets go with one. The reader acquires the version and has a load fence before
+  it looks again. That first load is sequentially consistent, so it does not pass the thread's own insertion into another segment. An overwrite and the taking of its key are atomic operations on the same bytes.
+  Segments and directories are filled, fenced and then linked, and are reached by address dependencies. Stamps come from a counter, since reading the clock is not ordered with memory.
+- **The scheduler.** Where one side publishes work and then looks for a sleeper, while the other says that it sleeps and then looks for work, all four accesses are sequentially consistent. A load that
+  only acquires is not enough, since it can be compiled to `ldapr`. The frames of a fiber are used by one kernel thread, and by the collector while that is stopped.
 
 ## Code
 
@@ -555,19 +604,21 @@ The debugger and the sampling profiler see one thread. Heap snapshots and the co
 
 ## Small heaps
 
-Once a thread has been started, a heap is small while the last full collection left at most 64 MB and it has not grown beyond twice that. Most of
-its memory would be eden, so it trades time against the memory of the process, at one percent of time in pauses for three of memory (`weightOfTime`).
-That overstates the time: a smaller eden also has fewer page faults and cache misses.
+Most of the memory of a small heap would be eden. So once a thread has been started, eden is kept small (`decideOnSmallEden()`), unless the heap
+has been above 64 MB in the last five seconds, or more than half of the last eden survived, or more than a quarter of each of the last two. It trades
+time against the memory of the process, at one percent of time in pauses for six of memory (`weightOfTime`). That overstates the time: a smaller eden
+also has fewer page faults and cache misses.
 
-- Eden starts at 1 MB. It is at least 256 KB for each allocating core and a quarter of the heap. Beyond that, it grows with the part of the pauses that
+- Eden is at least 1 MB for each allocating core, a quarter of the heap, and eight times what survives. Beyond that, it grows with the part of the pauses that
   a larger eden would save: their fixed work, and marking cells that were merely in use at the time (`sampleEden()`). It goes by the median of five
-  collections. Where the cores are busy, stops are slow and eden gets as large as that of any heap.
+  collections, and that part stops at about the size of the rest of the process. Where the cores are busy, stops are slow and eden gets as large as that of any heap.
 - A full collection comes once the old generation has grown by half, and what it is expected to free is worth the time that the last one took.
   It leaves unused atoms to their table, unless it was asked for.
-- Marking stops being concurrent at `concurrentGCMaxHeadroom` times the larger of eden and what is alive.
-- In a compiled program, if there is less than 2 MB to mark for each thread that helps, no other marker is woken in the first pause. That may last
-  `minimumGCPauseMS` for each of them, up to eight. What is left is marked concurrently.
+- Marking stays concurrent for as much allocation as with the largest eden. So a program whose collections outlast their first pause saves little memory.
 - A thread that has allocated more than its share sweeps in its epilogue, and frees the empty blocks beyond that share.
+
+Whatever the size of eden, if a compiled program has a small heap (`heapIsSmall()`) and less than 2 MB to mark for each thread that helps, no other marker is
+woken in the first pause. That may last `minimumGCPauseMS` for each of them, up to eight. What is left is marked concurrently.
 
 ## The heap of compiled code
 
@@ -664,22 +715,29 @@ operations are optimized as in a program without threads, and so are shared ones
 ## Bursts
 
 The typed copy of an innermost loop that calls nothing can be a *burst* (`aot/walk/AOTBursts.h`). It has the code that it has without threads, and no poll.
-Every 2048 turns it *pauses*, and goes on in the loop's generic copy if another thread needs it to.
+Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loop's generic copy if another thread needs it to.
 
-- **Lists.** The test of a shared list's storage also shares its lock, through a slot of the thread (`LoopHolds`), and every exit empties the slots. So shape,
+- **Lists.** The test of a shared list's storage also shares its lock, through a slot of the `Instance` (`LoopHolds`), and every exit empties the slots. So shape,
   butterfly and length stay, and threads that loop over one list write to no common memory but its elements. The test fails rather than wait, and nothing
-  locks, allocates or throws while a list is held, so a burst is in no cycle of waiters. A pause ends the burst if a writer has set the held bit.
+  locks or allocates while a list is held, so a burst is in no cycle of waiters. A pause ends the burst if a writer has set the held bit.
+  A test for `null` or for a dead zone may throw if the unit has no handler for it: `operationAOTThrowAtSite()` empties the slots first.
   Publishing in front of a store can lock a local cell, which no other thread has.
-- **Writers.** Taking the shared bit back costs a writer up to those 2048 turns, or a time slice if the loop's thread is not running. Loops do not set the
+- **Fences.** With [owners](#owners) the loop fills its slot with a plain store. It then holds a list that has its own tag, and whoever takes that tag off
+  has to set the shared bit for it (`keepHoldWithoutTag()`). It also holds one that has the shared bit, unless it has been told to fence. A writer that finds
+  the shared bit tells all threads to, fences all cores once, and reads the slots. A thread stops fencing after 8192 holds.
+- **Rows.** A loop that takes another row in each turn holds it by the comparison that tests its kind. A row that stays the same is read in front of the
+  burst as a guess, and again once the list of rows is held.
+- **Writers.** Taking the shared bit back costs a writer the wait for the next pause, or a time slice if the loop's thread is not running. Loops do not set the
   bit again for twenty times as long as that took, up to 100 ms, and run their generic copies meanwhile.
 - **Reads.** A shared field, variable or element that the loop does not write may be read in front of it. A pause makes those loads again, and ends the burst
-  if one differs or cannot be made. So a loop sees a lasting write within 2048 turns. It can miss a value that comes and goes in between.
+  if one differs or cannot be made. So a loop sees a lasting write within 2048 turns, or 16384 if it is vectorized. It can miss a value that comes and goes in between.
 - **Stores** are made in their turn and never undone. One that the walk would undo is made behind the turn's last test instead, and the lists that are read in
   between must then be other lists.
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
 
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that
-burst. A burst is at most unrolled. One that has ended begins again only when its loop is next entered.
+burst. A burst is unrolled, and on x86-64 vectorized. Of the rewrites of loop nests it gets only the sums of several columns at once, which hold no list while they store.
+One that has ended begins again only when its loop is next entered.
 
 ## Which compiled programs have threads
 

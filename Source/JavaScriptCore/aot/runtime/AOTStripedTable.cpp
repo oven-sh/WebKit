@@ -402,7 +402,8 @@ ALWAYS_INLINE auto StripedTable::find(const Key& key, const Matches& matches) ->
     Segment* segment = directory().data()[key.position >> m_shift].load(std::memory_order_acquire);
     for (;;) {
         Segment::Body& body = segment->body();
-        uint32_t version = body.version.load(std::memory_order_acquire);
+        // Not only an acquire: as under a lock, it must not pass this thread's last write to a table.
+        uint32_t version = body.version.load();
         uint64_t slots = body.slotsWithTag(key.tag);
         for (; slots; slots &= slots - 1) {
             unsigned slot = std::countr_zero(slots);
@@ -493,7 +494,7 @@ NEVER_INLINE bool StripedTable::trySplit(VM& vm, Segment* segment, uint32_t vers
 {
     Segment::Body& lower = segment->body();
     uint32_t lastPosition = lower.lastPosition.load();
-    Segment* added = lower.firstPosition == lastPosition ? nullptr : Segment::tryCreate(vm, segment->structure(), m_hasTexts);
+    Segment* added = lower.firstPosition == lastPosition ? nullptr : Segment::tryCreate(vm, WTF::opaque(segment->structure()), m_hasTexts);
     if (!added)
         return false;
     for (unsigned offset = 0; offset < sizeof(lower); offset += Segment::cacheLine)
@@ -555,7 +556,7 @@ bool StripedTable::tryGrowDirectory(VM& vm)
 {
     if (m_isGrowing.load() || m_isGrowing.exchange(true))
         return true;
-    StripedTable* larger = tryCreate(vm, structure(), m_owner, m_usedOfBase, 33 - m_shift, m_hasTexts);
+    StripedTable* larger = tryCreate(vm, WTF::opaque(structure()), m_owner, m_usedOfBase, 33 - m_shift, m_hasTexts);
     if (!larger)
         return false;
     larger->m_base = m_base;
