@@ -7172,6 +7172,10 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtChanges(FunctionID id, const ThinS
             if (above.objects == LinkType::Objects::Layout && above.layout != subject.layout)
                 m_layoutsAboveLayouts.add(subject.layout.index(), above.layout);
         }
+        if (m_program.usesThreads && (change.kind == SummaryChange::Kind::Freezes || change.kind == SummaryChange::Kind::Deletes)) {
+            m_tables.reshapings.append({ id, change.site, change.key, change.kind == SummaryChange::Kind::Deletes, !!subject.hasUnknownObjects, { } });
+            m_flow.forEachLayoutOf(subject, [&](LayoutID layout) { m_tables.reshapings.last().layouts.append(layout); });
+        }
         bool waitsForOther = change.kind == SummaryChange::Kind::CopiesInto && change.other != noSummaryNode && typeAt(id, change.other).isNever();
         if (subject.isNever() || waitsForOther || (change.isSpelledByLoop && !m_flow.followsCopySpelledByLoop(subject, typeAt(id, change.other))))
             continue;

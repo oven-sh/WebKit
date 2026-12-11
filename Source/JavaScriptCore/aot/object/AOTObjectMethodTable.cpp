@@ -55,6 +55,11 @@ bool Object::otherThreadsMayRun(VM& vm)
     return vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
 }
 
+static ALWAYS_INLINE bool emptyingSlotStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
+{
+    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldIsOnlyReadWhileShared) || object.mayBePrototype());
+}
+
 bool Object::startOverWithOtherThreadsStopped(VM& vm, const FieldData& field, const ScopedLambda<bool()>& operation)
 {
     std::optional<bool> result;
@@ -144,7 +149,7 @@ const ClassInfo* Object::infoOfRestricted()
 
 void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingProperty leaving, SlotExitReason reason)
 {
-    if (isOpenToRunningThreads(vm) && isInSlot(field)) [[unlikely]] {
+    if (emptyingSlotStopsOtherThreads(vm, *this, field)) [[unlikely]] {
         startOverWithOtherThreadsStopped(vm, field, scopedLambda<bool()>([=, this, &vm, &field] {
             if (!isInSlot(field))
                 return putDirectFromNativeCode(vm, propertyNameOf(vm, *this, field), leaving.valueOrAccessor, leaving.attributes);
@@ -450,7 +455,7 @@ void Object::tryFinishBirth()
 static bool deletionStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
 {
     // Caches read the slots of a prototype in place.
-    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldIsDeletedUnderLock) || object.mayBePrototype());
+    return emptyingSlotStopsOtherThreads(vm, object, field) && (!(field.flags & fieldIsDeletedUnderLock) || object.mayBePrototype());
 }
 
 void Object::deleteField(VM& vm, const FieldData& field)
@@ -631,14 +636,14 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
         bool keepsValue = !descriptor.value() || (attributes & attributesOfFixedValue) == attributesOfFixedValue;
         if (keepsValue || object->tryStore(vm, field, descriptor.value()))
             return true;
-        if (object->isOpenToRunningThreads(vm) && object->isInSlot(field)) [[unlikely]]
+        if (emptyingSlotStopsOtherThreads(vm, *object, field)) [[unlikely]]
             RELEASE_AND_RETURN(scope, startOver());
         object->moveFieldToExtraProperties(vm, field, { descriptor.value(), attributes }, SlotExitReason::StoreOfOtherType);
         RETURN_IF_EXCEPTION(scope, false);
         return true;
     }
 
-    if (object->isOpenToRunningThreads(vm) && object->isInSlot(field)) [[unlikely]]
+    if (emptyingSlotStopsOtherThreads(vm, *object, field)) [[unlikely]]
         RELEASE_AND_RETURN(scope, startOver());
     object->moveFieldToExtraProperties(vm, field, redefinedProperty(globalObject, currentDescriptor, descriptor), SlotExitReason::Redefinition);
     RETURN_IF_EXCEPTION(scope, false);
@@ -1552,7 +1557,7 @@ bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, Prope
                 return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
             if (object->tryStore(vm, *field, value))
                 return true;
-            if (object->isOpenToRunningThreads(vm) && object->isInSlot(*field)) [[unlikely]] {
+            if (emptyingSlotStopsOtherThreads(vm, *object, *field)) [[unlikely]] {
                 RELEASE_AND_RETURN(scope, object->startOverWithOtherThreadsStopped(vm, *field, scopedLambda<bool()>([=, &slot] {
                     return putWithKnownField(cell, globalObject, name, value, slot, field, false);
                 })));

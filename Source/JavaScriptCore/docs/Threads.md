@@ -251,9 +251,17 @@ order word, the extension and the extra properties. A field is created value fir
 
 What would break a test that code has just made is done with the other threads stopped, if the layout may be shared: emptying a slot (a delete,
 a redefinition, a value that the slot cannot hold), freezing or sealing an object that shared code stores to, and changing the prototype of a
-prototype. A shared field that the program is seen to delete is accessed by name instead, and its deletion stops nobody (`AOTSharedFields.h`).
-A `delete x.name` of an unknown `x` counts for every field of that name. A slot of such a layout is held only to a type that is declared or proven, never to
-a guessed one. `--logGC=1` prints each stop that is left.
+prototype. A stop for each object makes threads slower than one, so the compiler leaves out the code that needs it wherever it expects
+such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong guess costs time either way, and nothing else.
+
+- A shared field that may be deleted is accessed by name, and the fields of a shared layout that may be frozen are stored by name.
+- A `delete x.name` of an unknown `x` counts for every field of that name. A freeze of an unknown object, or a computed delete, counts for the
+  literals that have escaped, but not for instances.
+- A slot of a shared layout is held only to a type that is declared or proven. Declared types stay, because a slot without one is not narrow.
+- An object of a `ReadOnly` layout is changed only while one thread has it.
+
+Redefining a field of a shared layout always stops the others, and so does a store that breaks its declared type. `--logGC=1` prints each stop.
+
 A shared layout has no mark of birth and no deferred closures, and a closure that threads may share is not slim.
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
@@ -425,6 +433,7 @@ compiled code or catch an exception call C++ to find the thread's.
 
 In a program that uses threads, compiled code does not start modules by itself. `AOT::Modules` does, under `ModuleLocker` and with a
 `ModuleClaim` for each module. A member of it that describes a call on the stack belongs in `Modules::OfThread`.
+A namespace object reads the plain exports of an evaluated module with that lock shared (`ModuleNamespace::SharedReader`).
 A deferred module, and what a module requires behind a top-level await, count as loaded at any time, so they may be seen half evaluated.
 
 ## Optimizing compiled code

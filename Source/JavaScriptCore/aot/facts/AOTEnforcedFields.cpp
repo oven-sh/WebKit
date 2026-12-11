@@ -512,8 +512,8 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
         }
     }
 
-    // A store that a guess turns away empties the slot. On a layout that threads may share that stops them all, for each object.
-    bool mayGuess = sharing.ofLayout(declaration.layout) == Sharing::Confined;
+    // A store that a guess turns away empties the slot. On a shared layout that stops all threads, for each object.
+    bool mayGuess = sharing.ofLayout(declaration.layout) != Sharing::Shared;
     bool isDeclared = written && written != TypeTable::anything;
 
     if (!isAppended && !moreIsStoredThanIsSeen && (!written || written == TypeTable::anything)) {
@@ -559,8 +559,6 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
         Type words = types.at(type);
         bool holdsFractionsOrWideIntegers = words.primitives & Primitive::Double || !words.integers.isSubsetOf(Range::int32());
         answer.isInt32ByGuess = !moreIsStoredThanIsSeen && words.isNumberOrNullish() && holdsFractionsOrWideIntegers && numberIsInt32ByGuessInEnforcedFields(program, linked, held, families, types, declaration);
-        if (answer.isInt32ByGuess && !mayGuess)
-            answer.isInt32ByGuess = !isAppended && fieldAt(program, declaration).declared.has(PositionFlags::IsInt32Promise);
         if (answer.isInt32ByGuess && program.at(reference.layout).kind == LayoutKind::Record && !familiesOfInstances.sharesFamilyWithInstance(reference.layout))
             return { };
         type = widenedToAllThatFormHoldsInEnforcedFields(types, type, answer.isInt32ByGuess);
