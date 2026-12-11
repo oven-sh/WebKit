@@ -287,7 +287,9 @@ struct ClassData {
     uint32_t namesAreLaidUnderWrittenKeysAlone : 1;
     uint32_t classObjectLacksHasInstance : 1;
     uint32_t privateNamesAreKnownToTexts : 1;
-    uint32_t numberOfFieldsThroughLastAllocated : 16;
+    uint32_t numberOfFieldsThroughLastAllocated : 15;
+    // Code that has passed the guard of the function's `prototype` takes a site's structure unasked, and another thread may have stored since.
+    uint32_t allocationSitesTakeClassPrototype : 1;
     uint32_t hasComputedMemberNames : 1;
     uint32_t logOfAccesses : 9 - 2 * numberOfClassSides;
 

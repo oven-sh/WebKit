@@ -1496,7 +1496,12 @@ AllocationSiteRecord& StructureTable::fillAllocationSite(VM& vm, uint32_t number
             if (!constructedClass.createsPrototypeBeforeClassObject || !objects.classes.classPrototypeOfInstances(vm, constructedClass))
                 constructor = objects.closures.closure(vm, function);
         }
-        if (constructor)
+        if (constructor && threadsEnabled()) [[unlikely]] {
+            const LayoutData& classLayout = objects.classes.classOfInstances(m_tables.layoutForShape(allocation.shape));
+            if (classLayout.classData().allocationSitesTakeClassPrototype && objects.classes.classPrototypeOfInstances(vm, classLayout))
+                structure = usualStructure(vm, allocation.shape);
+        }
+        if (constructor && !structure)
             structure = objectStructure(vm, allocation.shape, objects.classes.prototypeForInstancesOf(vm, asObject(constructor)));
     }
     if (!structure)

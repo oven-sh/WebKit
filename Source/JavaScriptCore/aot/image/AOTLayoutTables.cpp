@@ -593,6 +593,7 @@ static LayoutRecordParts collectPartsOfObjectLayoutRecord(const TableEncoder& en
         while (endOfBirth && !fields[endOfBirth - 1].isFilledAtBirth && !fields[endOfBirth - 1].holdsRawValueFromBirth)
             --endOfBirth;
         classParts.data.numberOfFieldsThroughLastAllocated = static_cast<uint32_t>(endOfBirth);
+        static_assert(maxFieldsInOrder < 1u << 15);
         parentThatListsClass = classParts.parentThatListsClass;
         parts.namedGuards = WTF::move(classParts.namedGuards);
         LayoutID classLayout = Typed::declaredLayoutOf(program, id);
