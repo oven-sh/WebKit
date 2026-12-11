@@ -1,0 +1,87 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include <wtf/BitVector.h>
+#include <wtf/MonotonicTime.h>
+#include <wtf/Noncopyable.h>
+#include <wtf/ScopedLambda.h>
+#include <wtf/TZoneMalloc.h>
+#include <wtf/Threading.h>
+#include <wtf/Vector.h>
+
+namespace JSC {
+
+class Collector;
+class Heap;
+class HelpingThreads;
+class SlotVisitor;
+class VM;
+class VMGroupMember;
+
+// While a stopped thread of a VMGroup works for the collector, it is like one of the collector's own: it has no VM.
+class ActAsCollectorScope {
+    WTF_MAKE_NONCOPYABLE(ActAsCollectorScope);
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
+    ActAsCollectorScope(Collector&, GCThreadType);
+    ~ActAsCollectorScope();
+
+    static bool isActiveFor(const Collector&);
+
+private:
+    const Collector* m_previousCollector;
+    VM* m_previousVM;
+    GCThreadType m_previousType;
+};
+
+struct HelpingThread {
+    // Called by the stopped thread while it spins. Returns whether there was a task.
+    static bool runTaskIfAny(VMGroupMember&);
+
+    HelpingThreads* all;
+    VMGroupMember* member;
+    Heap* heap;
+    SlotVisitor* visitor;
+};
+
+// The threads of a VMGroup that spin through a pause. Each does the work for its own heap, which is in the caches of its core.
+// None is relied on: the conductor takes back a task that has not been started. Everything here is for the conductor.
+class HelpingThreads {
+    WTF_MAKE_NONCOPYABLE(HelpingThreads);
+    WTF_MAKE_TZONE_ALLOCATED(HelpingThreads);
+public:
+    explicit HelpingThreads(Collector&);
+
+    // The heap of the thread that conducts. Null if the collector thread does.
+    void setHeapOfConductor(Heap* heap) { m_heapOfConductor = heap; }
+    void didStopThreads(bool beginsCollection);
+    size_t size() const { return m_threads.size(); }
+
+    // The step may write to nothing but the heap that it is given.
+    void forEachHeapInParallel(const ScopedLambda<void(Heap&)>&);
+    // MarkingConstraintSet::executeConvergence(). Each thread goes on to mark from its own roots for a while.
+    bool executeConvergence(SlotVisitor&);
+    void drainInParallel(SlotVisitor&, MonotonicTime timeout);
+
+private:
+    friend struct HelpingThread;
+    using Task = ScopedLambda<void(Heap&, SlotVisitor&)>;
+
+    void run(const Task&, const ScopedLambda<void()>& meanwhile);
+
+    Collector& m_collector;
+    Heap* m_heapOfConductor { nullptr };
+    Vector<HelpingThread> m_threads;
+    // By VMGroupMember::index().
+    BitVector m_indices;
+    Vector<Heap*> m_otherHeaps;
+    const Task* m_task { nullptr };
+    [[maybe_unused]] std::array<uint8_t, 64> m_padding;
+    std::atomic<size_t> m_numberOfUnfinishedTasks { 0 };
+};
+
+} // namespace JSC

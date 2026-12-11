@@ -330,15 +330,29 @@ A thread says what may be done while it is stopped, and it is held only by whoev
 "Any change" is `runWithOtherThreadsStopped()`, for the few changes that cannot be made under one cell's lock (detaching an
 `ArrayBuffer`, `haveABadTime()`) and for walks of the heaps.
 
+A trap in compiled code changes the protection of the thread's poll page, which interrupts every core of the process. So for a
+pause, a thread that has just been allocating gets up to 200 microseconds to stop by itself, when it needs its next block.
+
 A thread in native code that does not say so is a straggler. It may be waiting for another thread, so only whoever
 wants the stop waits for it: the others are let go, the stragglers are gathered first, and the stop is tried again. Nothing is collected meanwhile. Threads
 that allocate are slowed down more and more, and a synchronous collection gives up after three seconds. "Any change" never gives up.
 
 ## Collection
 
-The collector thread conducts every phase. The root's heap decides when, from what all heaps have allocated, and answers for all
-of them when asked for a size. Each heap scans its thread's stack, against the blocks of all heaps. A new VM joins a collection that is
+The root's heap decides when to collect, from what all heaps have allocated, and answers for all of them when asked for a size.
+Each allocating thread adds a share to eden. No heap can use the blocks of another, so a thread that is well past its share starts
+a collection too. Each heap scans its thread's stack, against the blocks of all heaps. A new VM joins a collection that is
 under way as if all its cells had been allocated since that began.
+
+The thread whose allocation starts a collection stops itself and conducts the first pause, which usually is the only one. The
+collector thread conducts everything else: concurrent marking and the pauses after it, collections that were asked for, and a
+stop that takes more than half a millisecond, because a straggler may be waiting for the thread.
+
+If there is a core for each, the threads that a pause interrupts spin and work for the conductor (`HelpingThreads`). Each runs the
+concurrent constraints of its own heap, marks from there, takes part in what marking is left, and resets its own allocators and
+the caches that are only zeroed. One that gets no task sleeps within a millisecond, and the conductor does its part. Weak tables
+and the epilogue are still done by the conductor, heap after heap. A thread that conducts or helps is a thread of the collector and
+has no current VM (`ActAsCollectorScope`), but the embedder's thread-local variables are still those of its JavaScript.
 
 Destructors and weak finalizers run on the thread of the cell's heap, while the others run. The exceptions run in the last pause,
 because they unlink things that threads share: structures, code blocks, executables, symbol tables, and the rare data of structures and functions. A thread

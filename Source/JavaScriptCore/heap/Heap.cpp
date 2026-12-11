@@ -1088,14 +1088,28 @@ void Heap::updateOldGenerationCellBytes(size_t bytesMarked)
     m_oldGenerationCellBytes += bytesMarked;
 }
 
+// The parts of endMarking() and pruneDeadReferences() that the heaps of a group can do at the same time.
+void Heap::willEndMarkingInGroup()
+{
+    ASSERT(m_objectSpace.isMarking());
+    m_objectSpace.endMarking();
+    if (!isEdenCollectionWithEmptyEden())
+        m_objectSpace.snapshotUnswept();
+#if ENABLE(AOT)
+    if (vm().hasCompiledCode())
+        AOT::HeapHooks::zeroCachesBeforeFinalize(vm(), *m_collectionScope);
+#endif
+}
+
 void Heap::endMarking()
 {
     ASSERT(isInPhase(CollectorPhase::End));
-    ASSERT(m_objectSpace.isMarking());
+    ASSERT(m_objectSpace.isMarking() == !vm().group());
 
     updateOldGenerationCellBytes(m_bytesMarkedThisCycle.exchange<MemoryOrder::Relaxed>(0));
 
-    m_objectSpace.endMarking();
+    if (!vm().group())
+        m_objectSpace.endMarking();
     trimPooledWeakBlocksAfterMarking();
     setMutatorShouldBeFenced(Options::forceFencedBarrier());
 
@@ -1156,7 +1170,7 @@ void Heap::pruneDeadReferences()
         reapWeakHandles();
     reconcileWeakGCHashTables();
     sweepArrayBuffers();
-    if (!isEdenCollectionWithEmptyEden())
+    if (!isEdenCollectionWithEmptyEden() && !vm().group())
         snapshotUnswept();
     reconcileWeakReferencesAtGCEnd();
     removeDeadCompilerWorklistEntries();
@@ -1179,7 +1193,8 @@ void Heap::prepareForAllocation()
     if (!isEdenCollectionWithEmptyEden() && !vm().group())
         m_sweeper->startSweeping(*this);
 
-    m_objectSpace.prepareForAllocation();
+    if (!vm().group())
+        m_objectSpace.prepareForAllocation();
 #if ASAN_ENABLED
     if (Options::runsCompiledImage()) {
         m_objectSpace.forEachBlock([&](MarkedBlock::Handle* handle) {

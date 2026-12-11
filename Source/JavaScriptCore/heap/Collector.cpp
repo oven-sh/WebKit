@@ -34,6 +34,7 @@
 #include "HeapVerifier.h"
 #include "HelperThreadPool.h"
 #include "IncrementalSweeper.h"
+#include "HelpingThreads.h"
 #include "JITWorklistInlines.h"
 #include "JSCInlines.h"
 #include "MarkedBlockCage.h"
@@ -386,6 +387,42 @@ void Collector::collectInCollectorThread()
     }
 }
 
+void Collector::collectInStoppedThread(Heap& conductor)
+{
+    {
+        Locker locker { *m_threadLock };
+        RELEASE_ASSERT(!m_threadShouldStop);
+        // The thread is stopped, so a collection may have ended since it decided on this one.
+        if (hasPendingGCRequestWithLock() || !m_group->didRequestCollection())
+            return;
+        bool wasIdle = isIdleWithLock();
+        m_requests.append(GCRequest());
+        m_hasQueuedRequest.store(true, std::memory_order_relaxed);
+        m_lastGrantedTicket++;
+        if (!wasIdle) {
+            m_threadCondition->notifyOne(locker);
+            return;
+        }
+        m_stoppedThreadConducts = true;
+    }
+
+    if (m_group->tryStopForPauseQuickly()) {
+        ActAsCollectorScope scope(*this, GCThreadType::Main);
+        checkIsConductor(GCConductor::Collector);
+        m_helpingThreads->setHeapOfConductor(&conductor);
+        do {
+            auto result = runCurrentPhase(GCConductor::Collector, nullptr);
+            RELEASE_ASSERT(result == RunCurrentPhaseResult::Continue);
+        } while (worldShouldBeSuspended(m_currentPhase));
+        m_helpingThreads->setHeapOfConductor(nullptr);
+    }
+
+    Locker locker { *m_threadLock };
+    m_stoppedThreadConducts = false;
+    if (hasWorkWithLock())
+        m_threadCondition->notifyOne(locker);
+}
+
 bool Collector::tryEnsureThreadForWork()
 {
 #if ENABLE(AOT)
@@ -550,8 +587,8 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
                 });
             }
             std::get<ParallelHelperClient>(m_helperClient).pool().ensureThreads(std::clamp<size_t>(bytesToVisit / bytesPerHelper, 1, maxHelpers));
-            // They have the cores of the stopped threads, and the roots of each to visit.
-            if (m_group && (m_group->numberOfAllocatingThreads() >= 4 || m_heaps.size() >= 32))
+            // They have the cores of the stopped threads that do not help, and the roots of each to visit.
+            if (m_group && (m_group->numberOfThreadsThatWereRunning() >= m_helpingThreads->size() + 4 || m_heaps.size() >= m_helpingThreads->size() + 32))
                 startHelpers();
         }
     } else
@@ -761,7 +798,7 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 
         // Wondering what this does? Look at Heap::createCoreConstraints(). The DOM and others can also
         // add their own using Heap::addMarkingConstraint().
-        bool converged = canSkipMarking() || m_constraintSet->executeConvergence(visitor);
+        bool converged = canSkipMarking() || (m_group ? m_helpingThreads->executeConvergence(visitor) : m_constraintSet->executeConvergence(visitor));
 
         // FIXME: The visitor.isEmpty() check is most likely not needed.
         // https://bugs.webkit.org/show_bug.cgi?id=180310
@@ -785,7 +822,10 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 
     {
         ParallelModeEnabler enabler(visitor);
-        visitor.drainInParallel(std::max(m_scheduler->timeToResume(), m_earliestEndOfPause));
+        if (m_group)
+            m_helpingThreads->drainInParallel(visitor, std::max(m_scheduler->timeToResume(), m_earliestEndOfPause));
+        else
+            visitor.drainInParallel(m_scheduler->timeToResume());
     }
 
     m_scheduler->synchronousDrainingDidStall();
@@ -976,8 +1016,19 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
         // Executing CodeBlocks keep writing their profiles without barriers after this collection. Remembering
         // them makes the next collection reconcile those profiles even if it is an Eden collection.
         heap.rememberExecutingAndCompilingCodeBlocks();
-        heap.endMarking();
+        if (!m_group)
+            heap.endMarking();
     });
+    if (m_group) {
+        m_helpingThreads->forEachHeapInParallel([&](Heap& heap) {
+            assertIsConductorWithWorldStopped(conn);
+            heap.willEndMarkingInGroup();
+        });
+        forEachHeap([&](Heap& heap) {
+            assertIsConductorWithWorldStopped(conn);
+            heap.endMarking();
+        });
+    }
 
     // Verify after every heap has finished marking, but before any heap prunes. Pruning applies the marking results
     // to the heap, and the constraints would then see different heap state.
@@ -1007,6 +1058,12 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
         heap.verifyHeapAfterMarking();
         heap.pruneDeadReferences();
     });
+    if (m_group) {
+        m_helpingThreads->forEachHeapInParallel([&](Heap& heap) {
+            assertIsConductorWithWorldStopped(conn);
+            heap.objectSpace().prepareForAllocation();
+        });
+    }
     actAsEachHeap([&](Heap& heap) {
         assertIsConductorWithWorldStopped(conn);
         heap.prepareForAllocation();
@@ -1052,13 +1109,13 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
             GCThreadTypeScope gcThreadTypeScope(GCThreadType::None);
             m_group->resumeAfterPause(m_nextPhase == CollectorPhase::NotRunning);
         } else {
-            MonotonicTime before = MonotonicTime::now();
-            m_group->stopForPause();
+            MonotonicTime before = m_group->stopForPause();
             {
                 Vector<Heap*, 8> changedHeaps;
                 Locker locker { *m_threadLock };
                 applyAllMembershipChangesWithLock(changedHeaps);
             }
+            m_helpingThreads->didStopThreads(m_nextPhase == CollectorPhase::Begin);
             stopThePeriphery(conn);
             // Marking that takes less time than it would to stop the threads again is done now.
             m_earliestEndOfPause = m_stopTime + std::min(m_stopTime - before, 10_ms);
@@ -1110,7 +1167,7 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
 void Collector::stopThePeriphery(GCConductor conn)
 {
     m_isCompilerThreadsSuspended = suspendCompilerThreads();
-    forEachHeap([&](Heap& heap) {
+    auto stop = [&](Heap& heap) {
         assertIsConductor(conn);
         unsigned worldState = heap.m_worldState.load();
         if (&heap == m_conductingHeap)
@@ -1118,7 +1175,11 @@ void Collector::stopThePeriphery(GCConductor conn)
         else
             RELEASE_ASSERT(worldState & Heap::stoppedBit, worldState);
         heap.stopThePeriphery();
-    });
+    };
+    if (m_group)
+        m_helpingThreads->forEachHeapInParallel(stop);
+    else
+        forEachHeap(stop);
     m_collectorSlotVisitor->setMutatorsAreStopped(true);
 #if ASSERT_ENABLED
     m_worldIsStopped = true;
@@ -1223,6 +1284,7 @@ void Collector::applyMembershipChangeWithLock(MembershipChange& change)
         if (!m_group && heap.vm().group()) {
             m_group = heap.vm().group();
             m_rootHeapOfGroup = &heap;
+            m_helpingThreads = makeUnique<HelpingThreads>(*this);
         }
         break;
     case MembershipChange::Kind::Leave: {
@@ -1242,7 +1304,7 @@ void Collector::checkIsConductor(GCConductor conn)
 {
     if (m_group) {
         RELEASE_ASSERT(conn == GCConductor::Collector);
-        assertIsCollectorThread();
+        ASSERT(currentThreadIsConductor());
         return;
     }
 
@@ -1289,7 +1351,7 @@ bool Collector::currentThreadIsConductor() const
 {
     if (m_conductingHeap)
         return m_conductingHeap->currentThreadAcquiredAccess();
-    return m_collectorThreadUID.loadRelaxed() == Thread::currentSingleton().uid();
+    return m_collectorThreadUID.loadRelaxed() == Thread::currentSingleton().uid() || ActAsCollectorScope::isActiveFor(*this);
 }
 #endif
 
@@ -1297,7 +1359,7 @@ bool Collector::currentThreadIsConductor() const
 bool Collector::anyMutatorHasConnWithLock()
 {
     if (m_group)
-        return false;
+        return m_stoppedThreadConducts;
     for (Heap* heap : m_heaps) {
         if (heap->m_worldState.load() & Heap::mutatorHasConnBit)
             return true;

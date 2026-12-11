@@ -728,8 +728,47 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
         if (status == IterationStatus::Continue)
             break;
 
-        donateKnownParallel();
+        if (m_donatesWhileDraining)
+            donateKnownParallel();
     }
+}
+
+void SlotVisitor::drainWithoutDonating(MonotonicTime timeout)
+{
+    SetForScope keepWork { m_donatesWhileDraining, false };
+    drain(timeout);
+}
+
+bool SlotVisitor::tryDrainSomeFromShared(MonotonicTime timeout)
+{
+    ASSERT(isEmpty());
+    if (!collector().m_sharedCollectorMarkStack->size() && !collector().m_sharedMutatorMarkStack->size())
+        return false;
+    if (!collector().m_markingMutex.tryLock())
+        return false;
+    {
+        Locker locker { AdoptLock, collector().m_markingMutex };
+        // The threads that spin are not counted as waiting.
+        size_t numberOfShares = collector().m_numberOfWaitingParallelMarkers + 2;
+        forEachMarkStack(
+            [&] (MarkStackArray& stack) -> IterationStatus {
+                stack.stealSomeCellsFrom(correspondingGlobalStack(stack), numberOfShares);
+                return IterationStatus::Continue;
+            });
+        if (isEmpty())
+            return false;
+        collector().m_numberOfActiveParallelMarkers++;
+    }
+
+    drain(timeout);
+
+    Locker locker { collector().m_markingMutex };
+    collector().m_numberOfActiveParallelMarkers--;
+    if (!isEmpty())
+        donateAll(locker);
+    else if (didReachTermination(locker))
+        collector().m_markingConditionVariable.notifyAll();
+    return true;
 }
 
 size_t SlotVisitor::performIncrementOfDraining(size_t bytesRequested)
