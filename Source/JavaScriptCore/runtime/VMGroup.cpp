@@ -37,6 +37,8 @@ namespace JSC {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(VMGroup);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(VMGroupMember);
 
+static constexpr size_t largestSmallHeap = 64 * MB;
+
 static constinit thread_local VM* s_currentVM;
 static constinit thread_local void* s_originOfStack;
 
@@ -766,6 +768,20 @@ size_t VMGroup::numberOfThreadsThatWereRunning() const
     });
 }
 
+bool VMGroup::heapIsSmall() const
+{
+    return m_hasThreads && m_rootVM.heap.m_sizeAfterLastFullCollect <= largestSmallHeap && m_rootVM.heap.m_sizeAfterLastCollect <= 2 * largestSmallHeap;
+}
+
+void VMGroup::noteSurvivors()
+{
+    if (m_rootVM.heap.lastCollectionScope() == CollectionScope::Eden) {
+        m_bytesMarkedByLastEden = 0;
+        for (VMGroupMember* member : m_members)
+            m_bytesMarkedByLastEden += member->m_vm.heap.m_oldGenerationCellBytes - member->m_sizeAfterLastCollection;
+    }
+}
+
 // A pause stops every thread and has some work for every heap. The threads get to allocate as much between two collections as
 // makes the pauses a small part of the time, up to a limit for each of them.
 void VMGroup::updateBytesForThreads(double costOfPausesInBytes)
@@ -1032,6 +1048,7 @@ void VMGroup::resumeAfterPause(bool endsCollection)
 
 void VMGroup::didFinishCollection(Members& withNewGarbage)
 {
+    noteSurvivors();
     AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_rootVM.atomStringTable());
     for (VMGroupMember* member : m_members) {
         VM& vm = member->m_vm;
