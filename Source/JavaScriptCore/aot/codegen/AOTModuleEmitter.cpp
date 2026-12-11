@@ -350,12 +350,6 @@ void ModuleEmitter::generateEvaluateRequiredModule(const ValueContext& value)
         return;
     }
     Word32 status(m_out.load8ZeroExt32(statusOf(module)));
-    // Another thread may just have evaluated it.
-    if (!isX86_64() && m_program.usesThreads) {
-        m_out.patchpoint(Machine::Void)->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters&) {
-            jit.loadFence();
-        });
-    }
     ifElse(equal(status, word32(static_cast<int32_t>(StoredModuleStatus::Evaluated))), [] { }, [&] {
         askRunTime({ .isOnRarePath = true });
     });

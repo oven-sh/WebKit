@@ -2208,6 +2208,9 @@ bool Walker::turnHoldsInnerLoops() const
 
 bool Walker::isInvariantInSpecializedVersion(Reference reference, IterationPurity purity) const
 {
+    // What a shared access by name asks of its holder, it asks in each turn.
+    if (accessesShared(AbstractHeap::ObjectFields) && !accessesShared(AbstractHeap::Elements))
+        return false;
     std::optional<uint32_t> loop = specializedOpenLoop(purity);
     return loop && reference && reference.isRecord() && isInvariantInLoop(*loop, reference) && typeOf(reference) == ownTypeOf(reference);
 }

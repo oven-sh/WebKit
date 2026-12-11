@@ -257,6 +257,19 @@ static bool tryUndoAdditionOfLastProperty(VM& vm, JSObject* extra, UniquedString
     return true;
 }
 
+static bool hasFieldOutsideSlot(VM& vm, const Object& object)
+{
+    return std::ranges::any_of(object.layout().fields(), [&](const FieldData& field) {
+        return field.canLeaveSlot() && !object.isInSlot(field) && livesInExtraProperties(vm, object, field);
+    });
+}
+
+void Object::didMoveEveryFieldBackToSlot()
+{
+    at<uint32_t>(offsetOfOrderWord) &= ~orderWordHasFieldOutsideSlot;
+    tryFinishBirth();
+}
+
 bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
 {
     // Leaving the slot again would stop the other threads again.
@@ -286,10 +299,22 @@ bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
     }
     didChangeExtraProperties(vm);
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Change, name);
-    if (!isUndone || attributes || field.isPrivate() || field.isAccessor() || structure()->mayBePrototype() || orderWord() != back.orderWord)
+    auto noteWhatIsLeftOutside = makeScopeExit([&] {
+        if (back.leavesNoFieldOutsideSlot)
+            didMoveEveryFieldBackToSlot();
+    });
+    back.leavesNoFieldOutsideSlot = !hasFieldOutsideSlot(vm, *this);
+    if (!isUndone)
+        return true;
+    if (attributes || field.isPrivate() || field.isAccessor() || structure()->mayBePrototype() || orderWord() != back.orderWord)
         return true;
     if (!compiledStructure().extraPropertiesSlot() || orderOf(orderWord()) >= layout().numberOfOrders)
         return true;
+    back.clearsMark = back.leavesNoFieldOutsideSlot && !layout().marksOtherPrototypes && !(layout().marksFrozenObjects && isFrozen()) && !isOrderStoredOutOfLine(orderWord()) && !hasAccessorAmongExtraProperties() && std::ranges::all_of(layout().fieldsThroughLastAllocated(), [&](const FieldData& other) {
+        if (&other == &field)
+            return !other.holdsRawValueFromBirth || !(other.flags & fieldMayExistWithoutStorage);
+        return !other.holdsRawValueFromBirth && (!other.isFilledAtBirth || (!other.isPrivate() && !other.isBrand() && isInKeyOrder(state(), other)));
+    });
     back.markedCopyOfField.flags |= fieldRecordIsCopyInFieldReturn;
     back.offsetOfExtraPropertiesWord = compiledStructure().extraPropertiesSlot()->offset;
     back.structureAfter = structureID();
@@ -315,7 +340,10 @@ bool Object::tryRepeat(VM& vm, const FieldReturn& back, JSValue value)
     forgetPlacesOfPositionedKeys(state());
     extra->setStructure(vm, extraStructureAfter);
     extra->locationForOffset(offset)->clear();
+    bool leavesNoFieldOutsideSlot = back.leavesNoFieldOutsideSlot;
     setVariantOfStructure(vm, structureAfter);
+    if (leavesNoFieldOutsideSlot)
+        didMoveEveryFieldBackToSlot();
     ensureStillAliveHere(structureAfter);
     ensureStillAliveHere(extraStructureAfter);
     return true;
@@ -403,9 +431,15 @@ void Object::tryFinishBirth()
         keyOrders.rememberOrderOfFinishedBirth(layout(), word);
 }
 
+static bool deletionStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
+{
+    // Caches read the slots of a prototype in place.
+    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldDeferredClosureCapturesObject) || object.mayBePrototype());
+}
+
 void Object::deleteField(VM& vm, const FieldData& field)
 {
-    ASSERT(!isOpenToRunningThreads(vm) || !isInSlot(field));
+    ASSERT(!deletionStopsOtherThreads(vm, *this, field));
     if (!admitsMutation(vm, *this, field, ObjectMutation::DeleteField))
         return;
     RELEASE_ASSERT(field.canLeaveSlot());
@@ -1581,7 +1615,7 @@ bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Property
             return true;
         if (current.attributes & PropertyAttribute::DontDelete)
             return false;
-        if (object->isOpenToRunningThreads(vm) && object->isInSlot(*field)) [[unlikely]] {
+        if (deletionStopsOtherThreads(vm, *object, *field)) [[unlikely]] {
             RELEASE_AND_RETURN(scope, object->startOverWithOtherThreadsStopped(vm, *field, scopedLambda<bool()>([&] {
                 return deleteProperty(cell, globalObject, name, slot);
             })));

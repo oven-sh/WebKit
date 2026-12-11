@@ -175,7 +175,8 @@ Modules::Modules(State& state)
     , m_mockOperations(host().mockOperations ? host().mockOperations() : nullptr)
 {
     instance().modules.status = state.tableArena.allocate<uint8_t>(m_table.size());
-    m_storedStatuses = unsafeMakeSpan(instance().modules.status, m_table.size());
+    // With threads, the table that compiled code reads says only which modules its thread has required, and so waited for.
+    m_storedStatuses = unsafeMakeSpan(threadsEnabled() ? state.tableArena.allocate<uint8_t>(m_table.size()) : instance().modules.status, m_table.size());
     ofThread().evaluationMark = static_cast<uint32_t>(StoredModuleStatus::Evaluating);
     instance().modules.evaluatingMark = ofThread().evaluationMark;
     instance().modules.runsImportedFilesAlone = 0;
@@ -275,19 +276,30 @@ Modules::OfThread& Modules::ofThreadSlow() const
 
 std::unique_ptr<ModuleClaim> Modules::claimEvaluation(ModuleID module)
 {
-    return makeUniqueWithoutFastMallocCheck<ModuleClaim>(*m_instance.vm, &m_storedStatuses[module.index()]);
+    // A claim on a name lasts, for other threads, until the whole cycle of the module has run.
+    VM& vm = *m_instance.vm;
+    return makeUniqueWithoutFastMallocCheck<ModuleClaim>(vm, Identifier::from(vm, module.index()));
 }
 
 void Modules::waitForOtherThreads(ModuleID module)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
-    for (bool didWait = true; std::exchange(didWait, false);) {
+    for (bool didWait = vm.group()->hasThreads(); std::exchange(didWait, false);) {
         for (ModuleID each : { fileOf(module), module }) {
-            didWait |= ModuleClaim::waitFor(vm, &m_storedStatuses[each.index()]);
+            didWait |= ModuleClaim::waitFor(vm, Identifier::from(vm, each.index()).impl());
             RETURN_IF_EXCEPTION(scope, void());
         }
     }
+}
+
+void Modules::forgetThatThreadsHaveRequired(ModuleID module)
+{
+    if (m_storedStatuses[module.index()] != static_cast<uint8_t>(StoredModuleStatus::Evaluated))
+        return;
+    forEachThreadState(m_state, [&](State& state) {
+        unsafeMakeSpan(state.instance.modules.status, m_table.size())[module.index()] = static_cast<uint8_t>(StoredModuleStatus::Unlinked);
+    });
 }
 
 // The loader's steps advance with the event loop of the thread that began them, which may be blocked in join().
@@ -2256,7 +2268,7 @@ void Modules::showStoresToReloadedImporters(ModuleID module)
     }
     loadImportersFromDisk(module);
     setNamespace(module, ModulePhase::Evaluation, nullptr);
-    showPatchToReloadedImporters(module);
+    RELEASE_AND_RETURN(scope, showPatchToReloadedImporters(module));
 }
 
 // Compiled code reads the exports of a built-in module that nothing mocks where they were before the reset.
@@ -7030,6 +7042,10 @@ void Modules::continueImport(JSPromise* importPromise, ModuleID module, std::opt
 
     JSPromise* evaluation = evaluate(module, referrerAsyncOrder, importPromise, linkWalk.get());
     RETURN_IF_EXCEPTION(scope, void());
+    if (threadsEnabled()) [[unlikely]] {
+        waitForOtherThreads(module);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
     switch (evaluation->status()) {
     case JSPromise::Status::Pending:
         evaluation->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::CompiledModuleImportSettled, importPromise, moduleForJob(module));
@@ -11439,6 +11455,18 @@ AbstractModuleRecord* ModuleRecord::nextRequestedRecord(JSGlobalObject*, const I
         return modules().recordForRequestedModule(m_compiledRequests[index].second);
     }
     return nullptr;
+}
+
+WTF::Vector<AbstractModuleRecord*, 8> ModuleRecord::recordsOfImports() const
+{
+    ModuleLocker moduleLocker;
+    Modules& modules = this->modules();
+    WTF::Vector<AbstractModuleRecord*, 8> records;
+    for (const ModuleRequestData& request : modules.table().requests(m_module)) {
+        if (ModuleRecord* record = request.isRequire || request.isDeferred ? nullptr : modules.recordIfExists(request.targetModule()))
+            records.append(record);
+    }
+    return records;
 }
 
 AbstractModuleRecord* ModuleRecord::findRequestedRecord(const Identifier& key)

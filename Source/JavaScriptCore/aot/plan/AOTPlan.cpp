@@ -1204,7 +1204,9 @@ static void markSlotsFilledAtBirthInPlan(Program& program, const Facts& facts, c
                 bool isOfBirth = held.field({ id, field }).isOfBirth || (isFilledByParents && declared.flags.contains(FieldFlags::IsInherited) && held.fields[declaration].isOfBirth)
                     || (waitsForInitializer && declared.key && declared.form.isEmpty() && linked.fieldsFilledByEveryInitializer.names(program, id, declared.key));
                 bool gainsNamesBySpread = (held.recordsThatSpreadsFill.get(index) || (program.layouts[index].kind == LayoutKind::Record && held.layout(id).isFilledUnderComputedKeys)) && held.layout(id).possibleChanges.contains(LayoutChange::GainsProperty);
-                if (!isOfBirth || gainsNamesBySpread || !slotMayBeOfBirthInPlan(slots.layouts[index], field) || standsInRowOfClasses.quickGet(declaredLayoutOf(program, id).index()))
+                // Code takes the mark off without the lock, and goes from the mark to a slot without a fence.
+                bool isShared = facts.sharing().ofLayout(id) == Sharing::Shared;
+                if (!isOfBirth || gainsNamesBySpread || isShared || !slotMayBeOfBirthInPlan(slots.layouts[index], field) || standsInRowOfClasses.quickGet(declaredLayoutOf(program, id).index()))
                     say(declaration, isLeftOutBySomeLayout);
                 else if (!isReadWithoutLook || !linked.field({ id, field }).isFilled)
                     say(declaration, isLookedAtInSomeLayout);
@@ -1217,6 +1219,7 @@ static void markSlotsFilledAtBirthInPlan(Program& program, const Facts& facts, c
                 bool isPosition = declared.key && linked.fieldsOfPositions.contains(declaringField.layout, declared.key);
                 bool isFlag = declared.key && linked.fieldsStoredBooleansAlone.contains(declaringField.layout, declared.key);
                 bool holdsPositions = slot.type && ((program.types.at(slot.type).isInt32OrNullish() && (isPosition || held.holdsSteppedIntegers({ id, field }))) || isFlag);
+                holdsPositions = holdsPositions && !cell.isLeftUndefinedByItsClass;
                 bool isWrittenWithoutNullish = written && !program.types.at(written).isAnything() && !program.types.at(written).mayBeUndefinedOrNull();
                 bool isExpectedWithoutNullish = written && origin.declared.isExpected() && origin.declared.writtenFlags().contains(PositionFlags::IsFromCompiler) && program.layouts[index].kind == LayoutKind::Instance && program.layouts[index].constructor && !isLibraryCode(program, program.at(program.layouts[index].constructor))
                     && declared.key && !linked.fieldsStoredNullish.names(program, declaringField.layout, declared.key);

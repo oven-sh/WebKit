@@ -70,21 +70,26 @@ public:
     void test(PresenceQuestion);
 
 private:
-    // Leaves the kind of the slot in T10.
-    void findSlot(SlotAccess access)
+    void loadNameIntoT10()
     {
         if (namedBy == NamedBy::Number)
             loadIdentifier(jit, name, T10, slowPath);
         else
             loadNameOfKey(jit, name, T10, T11, slowPath);
-        findHashedSlot(jit, access, { .structureID = T11, .uid = T10, .entry = T14, .header = header, .payload = payload, .scratch = payload, .kind = T10 }, slowPath);
     }
 
-    void findSlotOfCell(SlotAccess access)
+    // Leaves the kind of the slot in T10.
+    void findSlot(SlotAccess access, JumpList* hasNoSlot = nullptr)
+    {
+        loadNameIntoT10();
+        findHashedSlot(jit, access, { .structureID = T11, .uid = T10, .entry = T14, .header = header, .payload = payload, .scratch = payload, .kind = T10 }, hasNoSlot ? *hasNoSlot : slowPath);
+    }
+
+    void findSlotOfCell(SlotAccess access, JumpList* hasNoSlot = nullptr)
     {
         slowPath.append(jit.branchIfNotCell(receiver));
         jit.load32(Address(receiver, JSCell::structureIDOffset()), T11);
-        findSlot(access);
+        findSlot(access, hasNoSlot);
     }
 
     // The code of an arm does not fall through.
@@ -140,6 +145,61 @@ private:
         return field;
     }
 
+    // Under the lock, with the name in T10. Leaves the value of an own data property of a dictionary in T10, or else the empty value.
+    void searchDictionary()
+    {
+        const GPRReg object = T14;
+        const GPRReg structureAndEntry = header;
+        JumpList findsNothing;
+        jit.move(receiver, object);
+        Jump isOrdinary = jit.branchIfNotType(receiver, CompiledObjectType);
+        findsNothing.append(jit.branchTest32(CCallHelpers::Zero, Address(receiver, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)));
+        loadStructure(jit, receiver, structureAndEntry);
+        loadExtraPropertiesByStructure(jit, receiver, structureAndEntry, T11, object, findsNothing);
+        isOrdinary.link(&jit);
+        findsNothing.append(jit.branchIfNotType(object, FinalObjectType));
+        findsNothing.append(jit.branchTest8(CCallHelpers::NonZero, Address(object, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetOwnPropertySlot)));
+        loadStructure(jit, object, structureAndEntry);
+        findsNothing.append(jit.branchTest32(CCallHelpers::Zero, Address(structureAndEntry, Structure::bitFieldOffset()), TrustedImm32(Structure::s_dictionaryKindBits)));
+        findInPropertyTable(jit, { receiver, name, T10, object, structureAndEntry, T11, payload, jit.reuseScratch(StubRegister::T9) }, findsNothing, findsNothing);
+
+        findsNothing.append(jit.branchTest32(CCallHelpers::NonZero, structureAndEntry, TrustedImm32(static_cast<int32_t>(PropertyAttribute::AccessorOrCustomAccessorOrValue))));
+        jit.urshift32(TrustedImm32(8), structureAndEntry);
+        jit.loadProperty(object, structureAndEntry, T10);
+        Jump isLoaded = jit.jump();
+        findsNothing.link(&jit);
+        jit.move(TrustedImm32(0), T10);
+        isLoaded.link(&jit);
+    }
+
+    // The slow path of a reader that finds the lock taken makes it a shared one.
+    void loadValueInDictionaryIntoT10()
+    {
+        auto loadSlotOfThread = [&] {
+            jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), T11);
+            jit.loadPtr(Address(T11, VM::offsetOfSlotOfMachineCode()), T11);
+        };
+        slowPath.append(jit.branchIfNotObject(receiver));
+        loadNameIntoT10();
+        JumpList isInUse = CellLockAssembler::tryLock(jit, receiver, T14, T11);
+        searchDictionary();
+        CellLockAssembler::unlockWithoutBits(jit, receiver, T11);
+        Jump isUnlocked = jit.jump();
+
+        isInUse.link(&jit);
+        loadSlotOfThread();
+        Jump isNotShared = CellLockAssembler::tryLockShared(jit, receiver, T11, T14);
+        searchDictionary();
+        Jump hasSearched = jit.jump();
+        isNotShared.link(&jit);
+        jit.move(TrustedImm32(0), T10);
+        hasSearched.link(&jit);
+        loadSlotOfThread();
+        CellLockAssembler::unlockShared(jit, T11);
+        isUnlocked.link(&jit);
+        slowPath.append(jit.branchTest64(CCallHelpers::Zero, T10));
+    }
+
     void returnWord(auto word)
     {
         jit.move(word, jit.result());
@@ -187,7 +247,8 @@ void Access::read(RunsCode runsCode)
     Jump receiverIsNoCell = jit.branchIfNotCell(receiver);
     Label asksCell = jit.label();
     jit.load32(Address(receiver, JSCell::structureIDOffset()), T11);
-    findSlot(SlotAccess::Read);
+    JumpList hasNoSlot;
+    findSlot(SlotAccess::Read, &hasNoSlot);
 
     armFor({ Slot::Kind::Value }, [&](const CachedSlot& slot) {
         Jump isOwn = jit.branchTest64(CCallHelpers::Zero, payload);
@@ -231,6 +292,11 @@ void Access::read(RunsCode runsCode)
             returnFieldUnlessAbsent(slot);
             slowPath.append(jit.jump());
         });
+        armFor({ Slot::Kind::CustomGetter }, [&](const CachedSlot& slot) {
+            slot.loadFirstPayloadWord(jit, payload);
+            loadNameIntoT10();
+            callCustomGetterAndReturn(jit, receiver, payload, T10, namedBy == NamedBy::Key ? std::optional(name) : std::nullopt);
+        });
         JumpList callsGetter;
         armFor({ Slot::Kind::Getter }, [&](const CachedSlot& slot) {
             loadPropertyIntoT10(slot);
@@ -249,7 +315,12 @@ void Access::read(RunsCode runsCode)
             jit.jumpToStub(callGetterOfAnswer(CallerFrame::HasFrame));
         });
     }
-    slowPath.append(jit.jump());
+    hasNoSlot.link(&jit);
+    if (namedBy == NamedBy::Key) {
+        loadValueInDictionaryIntoT10();
+        returnWord(T10);
+    } else
+        slowPath.append(jit.jump());
 
     // A method of a number.
     receiverIsNoCell.link(&jit);
@@ -376,7 +447,8 @@ void Access::test(PresenceQuestion question)
     JumpList isAbsent;
     if (namedBy == NamedBy::Key)
         slowPath.append(jit.branchIfNotCell(name));
-    findSlotOfCell(SlotAccess::Read);
+    JumpList hasNoSlot;
+    findSlotOfCell(SlotAccess::Read, &hasNoSlot);
     slowPath.append(jit.branchIfNotObject(receiver));
 
     armFor({ Slot::Kind::Absent }, [&](const CachedSlot&) {
@@ -398,6 +470,12 @@ void Access::test(PresenceQuestion question)
         isAbsent.append(slot.branchIfFlag(jit, Slot::absentIsUndefined));
         slowPath.append(jit.jump());
     });
+
+    hasNoSlot.link(&jit);
+    if (namedBy == NamedBy::Key) {
+        loadValueInDictionaryIntoT10();
+        isPresent.append(jit.jump());
+    }
 
     slowPath.link(&jit);
     OperationCall call { .saves = OperationCall::Saves::CallerSavedRegisters, .secondArgumentIn = receiver, .thirdArgumentIn = name };

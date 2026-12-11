@@ -139,9 +139,15 @@ static bool isReadByIndexWhereNoHoleIsMet(JSValue iterable)
 
 namespace {
 
+bool holesOfListReachPrototype(JSArray* list)
+{
+    SharedCellLocker locker { list };
+    return list->structure()->holesMustForwardToPrototype(list);
+}
+
 bool isReadByIndexUnseen(JSValue iterable)
 {
-    return isReadByIndexWhereNoHoleIsMet(iterable) && !asArray(iterable)->structure()->holesMustForwardToPrototype(asArray(iterable));
+    return isReadByIndexWhereNoHoleIsMet(iterable) && !holesOfListReachPrototype(asArray(iterable));
 }
 
 enum class WordingOfIteration : uint8_t { Pattern, Spread };
@@ -474,7 +480,7 @@ static void destructureIterable(Instance& instance, JSGlobalObject* globalObject
         size_t index = 0;
         for (; index < length; ++index) {
             JSValue element = list->tryGetIndexQuickly(static_cast<unsigned>(index));
-            if (!element && list->structure()->holesMustForwardToPrototype(list))
+            if (!element && holesOfListReachPrototype(list))
                 break;
             elements[index] = JSValue::encode(element ? element : jsUndefined());
         }
