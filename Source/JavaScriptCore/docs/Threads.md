@@ -461,6 +461,8 @@ Why the protocols above hold on ARM64. These are arguments: an emulator on x86 c
   one of its stores sees a changed header or a finished write. A slot that is loaded once for a test and a use has the load fence on the edges of the test. An inherited value is reached through the
   cache entry, by an address dependency. An inherited getter is other code, so the stub has a load fence before it calls one.
   `lookUpInSharedObject()` loads the lock and the structure apart, so it can see a structure that a locker has just stored. There is a store fence between the storage and that structure, and a load fence behind it.
+- **Loops that hold a list by its tag, or with no fence, need owner tags** (`canFenceAllCores()`), so they are x86 only.
+- **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
 - **Copies in line, `Object.assign()` by a plan to a shared target, and added key orders without their lock are x86 only.**
 - **A substring as a key** is read through words that never change, and its characters through pointers loaded from them. The table is locked meanwhile, or striped.
@@ -706,10 +708,10 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   the shared bit tells all threads to, fences all cores once, and reads the slots. A thread stops fencing after 8192 holds.
 - **Rows.** A loop that takes another row in each turn holds it by the comparison that tests its kind. A row that stays the same is read in front of the
   burst as a guess, and again once the list of rows is held.
-- **Writers.** Taking the shared bit back costs a writer up to those 2048 turns, or a time slice if the loop's thread is not running. Loops do not set the
+- **Writers.** Taking the shared bit back costs a writer the wait for the next pause, or a time slice if the loop's thread is not running. Loops do not set the
   bit again for twenty times as long as that took, up to 100 ms, and run their generic copies meanwhile.
 - **Reads.** A shared field, variable or element that the loop does not write may be read in front of it. A pause makes those loads again, and ends the burst
-  if one differs or cannot be made. So a loop sees a lasting write within 2048 turns. It can miss a value that comes and goes in between.
+  if one differs or cannot be made. So a loop sees a lasting write within 2048 turns, or 16384 if it is vectorized. It can miss a value that comes and goes in between.
 - **Stores** are made in their turn and never undone. One that the walk would undo is made behind the turn's last test instead, and the lists that are read in
   between must then be other lists.
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.

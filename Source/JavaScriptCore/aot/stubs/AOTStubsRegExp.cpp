@@ -331,6 +331,8 @@ JumpList findRecentLastIndex(CCallHelpers& jit, GPRReg value, GPRReg place)
     jit.addPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(thread.recentLastIndices)), place);
     JumpList isNotFound { jit.branchPtr(CCallHelpers::NotEqual, Address(place, OBJECT_OFFSETOF(VMGroupMember::OwnLastIndices::Recent, regExp)), value) };
     isNotFound.append(jit.branchTest8(CCallHelpers::Zero, Address(value, RegExpObject::offsetOfRegExpAndFlags()), TrustedImm32(RegExpObject::sharedLiteralFlag)));
+    // It may have been restricted to a thread since.
+    isNotFound.append(jit.branchTest8(CCallHelpers::NonZero, Address(value, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
     return isNotFound;
 }
 

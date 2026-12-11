@@ -60,7 +60,10 @@ void BurstEmitter::setTurnsLeft(int32_t turns, bool clearsPauses)
     // So that short loops pause too.
     if (build().options().speculationFailurePeriod)
         turns = std::min(turns, 3);
-    patchOfCounter()->setGenerator([turns, clearsPauses](CCallHelpers& jit, const Machine::PatchParameters&) {
+    Machine::PatchOperation* patch = patchOfCounter();
+    // The frame is set up before any list is held: its stack check can stop the thread or throw, and would let go of nothing.
+    patch->setRunsWithoutFrame(!clearsPauses);
+    patch->setGenerator([turns, clearsPauses](CCallHelpers& jit, const Machine::PatchParameters&) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         static_assert(offsetof(OwnershipWords, pausesOfBurst) == offsetof(OwnershipWords, turnsLeftInBurst) + sizeof(int32_t));
         if (clearsPauses)
