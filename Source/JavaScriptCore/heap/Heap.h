@@ -854,7 +854,6 @@ private:
     void runCollectionEpilogueWithThreadsStopped(bool mayHaveGarbage);
     void runCollectionEpilogueOfOwnThread(bool shouldShrink);
     void releaseMemoryOfIdleThread();
-    void releaseUnusedPagesOfCaches();
     size_t bytesAllowedPerCycleOfGroup(size_t bytesForThreads);
     size_t ownExtraMemorySize();
     // The root VM's heap decides for the group when to collect, and keeps the statistics of all.
