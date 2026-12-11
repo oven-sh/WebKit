@@ -183,6 +183,12 @@ static NEVER_INLINE void releaseUnusedPagesOfStack(VM& vm)
 
 void ThreadMemory::didStartNativeThread()
 {
+#if OS(LINUX)
+    // MAP_STACK says this since Linux 6.7, but musl does not pass it.
+    const StackBounds& bounds = Thread::currentSingleton().stack();
+    auto stack = wholePagesAmong(unsafeMakeSpan(static_cast<uint8_t*>(bounds.end()), bounds.size()));
+    madvise(stack.data(), stack.size(), MADV_NOHUGEPAGE);
+#endif
 #if USE(EXTERNAL_MIMALLOC)
     mi_thread_share_slabs();
 #endif
