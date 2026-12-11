@@ -604,7 +604,8 @@ LValue AccessEmitter::valueUsedByCallback(const ValueContext& call, const Operat
 
 std::optional<StubKey> AccessEmitter::chooseCallbackStub(const ValueContext& call, const Operation& closure, CompiledMethodOfArray method, uint32_t flags, Vector<LValue, 8>& arguments)
 {
-    if (call->isShared() || m_facts.sharing().ofFunction(closure.function()) == Sharing::Shared)
+    // The stubs also stand in for a getter that only reads a field.
+    if (call->isShared() || m_facts.sharing().ofCall(closure.function()) == Sharing::Shared)
         return std::nullopt;
     bool searches = method == CompiledMethodOfArray::Some || method == CompiledMethodOfArray::Every || method == CompiledMethodOfArray::Find || method == CompiledMethodOfArray::FindIndex;
     bool folds = method == CompiledMethodOfArray::Reduce;
@@ -810,6 +811,10 @@ bool stubCanRunCallback(const Program& program, const Facts& facts, BuiltinID me
 
 std::optional<Boxed> AccessEmitter::tryStubOfDirectCall(const ValueContext& call, FunctionID callee)
 {
+    // A direct call is never marked as shared, because its callee answers for itself. If it races, both functions are.
+    FunctionID caller = call.origin().inlineFrame ? m_code.inlineFrames()[call.origin().inlineFrame].callee : m_unit.function;
+    if (m_facts.sharing().ofFunction(callee) == Sharing::Shared && m_facts.sharing().ofFunction(caller) == Sharing::Shared)
+        return std::nullopt;
     std::span<const ValueID> operands = call->argumentsOperands();
     auto isClosure = [&](ValueID operand) {
         return operand && operationAt(operand).opcode == Opcode::Box && findClosurePassed(operand);
