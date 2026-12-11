@@ -4954,7 +4954,7 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
         return std::nullopt;
     unsigned numberOfSlotStoresLeftOut = std::ranges::count_if(loop.loopCarriedValueStores, [&](const LoopCarriedValueStore& store) { return opcodeOf(store.store) == Opcode::PutSlot; });
     loop.holesLeaveTurns &= numberOfSlotStoresLeftOut == loop.numberOfSlotStores;
-    if (loop.isTooLongToUnroll && (loop.rowCountsAsked || (!findLanes(loop) && !findWideLoop(loop))))
+    if (loop.isTooLongToUnroll && (loop.rowCountsAsked || loopHoldsSharedOperation(head) || (!findLanes(loop) && !findWideLoop(loop))))
         return std::nullopt;
     loop.carriesJoinedValue = std::ranges::any_of(back.arguments(), [&](ValueID handedOn) {
         return std::ranges::any_of(loop.turn, [&](BlockID block) { return block != head && std::ranges::contains(code().at(block).parameters(), handedOn); });
