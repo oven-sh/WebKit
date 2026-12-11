@@ -6506,8 +6506,12 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
 
     if (unswitches && !specializedPreview && preview.effects.mayRunOtherCode())
         return false;
-    if (hasThreads()) [[unlikely]]
+    if (hasThreads()) [[unlikely]] {
+        // Resolving a rope may collect, which nothing in a burst does.
+        if (holdsCounterBelowRoom && heldBelowRoom.textWhoseLengthIsBound)
+            flattenStringsReadByLoop(*this, inputHead, entering, m_origin);
         SharedAccesses::beginFrontOfBurst(*this);
+    }
     Origin origin = m_origin;
     BlockID genericStart = unswitches ? addBlock() : sharedStart;
     bool checksVariableInFront = false;
