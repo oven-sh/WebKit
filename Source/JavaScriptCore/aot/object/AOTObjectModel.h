@@ -191,8 +191,10 @@ private:
     CompiledStructure* create(VM&, const LayoutData&, Variant&);
     CompiledStructure* find(const Variant&) const;
     CompiledStructure* findOrCreate(VM&, Variant&);
-    CompiledStructure* findOrCreateInHome(VM&, Variant&);
+    CompiledStructure* findOrCreateWithThreads(VM&, Variant&);
+    template<bool usesThreads> CompiledStructure* findOrCreateInHome(VM&, Variant&);
     CompiledStructure* findWithoutChanges(const Variant&) const;
+    CompiledStructure* findWithThreads(const Variant&, bool prefersPristine) const;
     StructureTable& home() const;
     CompiledStructure* withSpareWord(VM&, const CompiledStructure&);
     static Variant variantOf(const CompiledStructure&);

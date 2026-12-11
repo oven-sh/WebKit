@@ -2279,6 +2279,8 @@ bool ClassTable::endGuardsOfShadowedMember(const LayoutData& instanceLayout, Uni
 
 bool ClassTable::mayNameMemberByIndex(const LayoutData& instanceLayout)
 {
+    if (threadsEnabled() && !instanceLayout.isClass()) [[unlikely]]
+        return false;
     if (TablesReadLocker tablesLocker { m_state }; m_classesWithoutIndexedMembers.contains(instanceLayout.index) || !instanceLayout.isClass())
         return false;
     const LayoutData& layout = classOfInstances(instanceLayout);
