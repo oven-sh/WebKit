@@ -891,6 +891,7 @@ private:
     template<HasGap hasGap> bool writeListedFields(Cursor&, JSObject&, std::span<const AOT::FieldAsProperty>, unsigned reservation);
     template<HasGap hasGap> void appendListedFields(JSObject&, std::span<const AOT::FieldAsProperty>);
     bool isMemberWrittenByItsFields(JSObject&);
+    bool writeMemberWithLock(Cursor&, JSObject&);
     bool writeListedFieldsOfMember(Cursor&, JSObject&, std::span<const AOT::FieldAsProperty>, unsigned reservation);
     template<bool locksElements> void appendElementsInCompiledProgram(std::span<const WriteBarrier<Unknown>> elements);
     enum class ArrayResult : uint8_t { No, Yes, Failed };
@@ -2789,14 +2790,12 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendObjectWithLock(JS
 // Unlike JSObject::tryGetIndexQuickly(), this does not lock a dense array again.
 static ALWAYS_INLINE JSValue elementForJSON(JSArray& array, IndexingType indexingType, unsigned index)
 {
-    if (threadsEnabled()) [[unlikely]] {
-        if (hasContiguous(indexingType))
-            return array.butterfly()->contiguous().at(&array, index).get();
-        if (hasDouble(indexingType)) {
-            double number = array.butterfly()->contiguousDouble().at(&array, index);
-            return number == number ? jsDoubleNumber(number) : JSValue();
-        }
+    if (hasDouble(indexingType)) {
+        double number = array.butterfly()->contiguousDouble().at(&array, index);
+        return number == number ? jsDoubleNumber(number) : JSValue();
     }
+    if (hasContiguous(indexingType))
+        return array.butterfly()->contiguous().at(&array, index).get();
     return array.tryGetIndexQuickly(index);
 }
 
@@ -3775,8 +3774,14 @@ ALWAYS_INLINE bool FastStringifier<CharType, bufferMode>::writeListedFields(Curs
                         break;
                     }
                 }
+                if (type == CompiledObjectType && threadsEnabled()) [[unlikely]] {
+                    appendKey();
+                    if (!writeMemberWithLock(cursor, *asObject(&cell)) || !reserve(cursor, reservation)) [[unlikely]]
+                        return false;
+                    continue;
+                }
                 // A compiled object that is fully known continues with this cursor.
-                if (type == CompiledObjectType && !AOT::cellToLock(value) && !AOT::PropertyWalk::hasExtraProperties(asObject(&cell))) {
+                if (type == CompiledObjectType && !AOT::PropertyWalk::hasExtraProperties(asObject(&cell))) {
                     if (!isMemberWrittenByItsFields(*asObject(&cell))) [[unlikely]] {
                         recordFailure("compiled object that is callable, has a prototype of its own or static properties that are not made yet, or may have toJSON"_s);
                         return false;
@@ -3944,6 +3949,21 @@ NEVER_INLINE bool FastStringifier<CharType, bufferMode>::writeListedFieldsOfMemb
             return false;
     }
     return writeListedFields<HasGap::No>(cursor, object, fields, reservation);
+}
+
+template<typename CharType, BufferMode bufferMode>
+NEVER_INLINE bool FastStringifier<CharType, bufferMode>::writeMemberWithLock(Cursor& cursor, JSObject& object)
+{
+    SharedCellLocker threadLocker { AOT::cellToLock(&object) };
+    if (!AOT::PropertyWalk::hasExtraProperties(&object) && isMemberWrittenByItsFields(object)) {
+        auto fields = AOT::PropertyWalk::fieldsInKeyOrder(&object);
+        if (auto reservation = fields ? reservationFor(*fields) : std::nullopt)
+            return writeListedFieldsOfMember(cursor, object, *fields, *reservation);
+    }
+    publishLength(cursor);
+    append<HasGap::No>(&object);
+    cursor = cursorAtEnd();
+    return !haveFailure();
 }
 
 template<typename CharType, BufferMode bufferMode>
