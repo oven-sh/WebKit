@@ -166,8 +166,9 @@ public:
     static constexpr TypeID anythingButString = idAt<TypeID>(IDHome::Program, 11);
     static constexpr TypeID anythingButNumber = idAt<TypeID>(IDHome::Program, 12);
     static constexpr TypeID anythingButBoolean = idAt<TypeID>(IDHome::Program, 13);
-    static constexpr uint32_t numberOfTypesInternedAtStart = 14;
-    static constexpr bool passesEveryObject(TypeID id) { return id == anything || (id.bits() >= anythingButUndefined.bits() && id.bits() <= anythingButBoolean.bits()); }
+    static constexpr TypeID anythingButNullishOrFalse = idAt<TypeID>(IDHome::Program, 14);
+    static constexpr uint32_t numberOfTypesInternedAtStart = 15;
+    static constexpr bool passesEveryObject(TypeID id) { return id == anything || (id.bits() >= anythingButUndefined.bits() && id.bits() <= anythingButNullishOrFalse.bits()); }
     static constexpr bool isNonNullishTop(TypeID id) { return id == anythingButUndefined || id == anythingButNull || id == anythingButNullish; }
     static constexpr TypeID anythingBut(TypeID primitives)
     {

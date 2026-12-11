@@ -7849,8 +7849,8 @@ ALWAYS_INLINE const uint32_t* ScanOfBody::readTerminator(const BodyTerminator& t
             if (subject && test && test.opcode() == Opcode::TypeTest) {
                 TypeID tested = test.as<Opcode::TypeTest>().testedType();
                 passes = targetIndex ? TypeTable::anythingBut(tested) : tested;
-            } else if (subject && targetIndex && test && test.opcode() == Opcode::ToBoolean)
-                passes = typeOfPrimitives(Primitive::All & ~(Primitive::True | Primitive::Symbol));
+            } else if (subject && test && test.opcode() == Opcode::ToBoolean)
+                passes = targetIndex ? typeOfPrimitives(Primitive::All & ~(Primitive::True | Primitive::Symbol)) : TypeTable::anythingButNullishOrFalse;
             if (subject && test && test.opcode() == Opcode::TypeTest && !holdsOnlyPrimitives(test.as<Opcode::TypeTest>().testedType())) [[unlikely]]
                 noteViewsAfterObjectTest(target, position, subject);
             if (subject && targetIndex && test && test.opcode() == Opcode::IsClosureOf && target.block().index() > block) [[unlikely]]
@@ -8884,6 +8884,13 @@ uint32_t ScanOfBody::joinOfExclusion(uint32_t asked)
 
 OriginInScan ScanOfBody::behindTestThatIsWritten(OriginInScan origin, TypeID passes)
 {
+    // A `false` that seems to get past `if (value)` has its properties read from Boolean.prototype, which may hold anything. It comes
+    // from `a && b`. Other origins stay bare, since many rules know a parameter or a field by its node.
+    if (passes == TypeTable::anythingButNullishOrFalse) {
+        SummaryNode::Kind kind = m_summary.nodes[origin.node].kind;
+        if (origin.passes || (kind != SummaryNode::Kind::Join && kind != SummaryNode::Kind::ResultOfCall))
+            return origin;
+    }
     if (!origin.node)
         return { constant(passes), { } };
     if (TypeTable::passesEveryObject(passes)) {

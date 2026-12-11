@@ -687,6 +687,7 @@ TypeTable::TypeTable(const BuiltinTable& builtins, const Program* program)
     internAtStart(anythingButString, Primitive::All & ~Primitive::String, true);
     internAtStart(anythingButNumber, Primitive::All & ~Primitive::Number, true);
     internAtStart(anythingButBoolean, Primitive::All & ~Primitive::Boolean, true);
+    internAtStart(anythingButNullishOrFalse, Primitive::All & ~(Primitive::UndefinedOrNull | Primitive::False), true);
     RELEASE_ASSERT(m_types.size() == numberOfTypesInternedAtStart);
 }
 
