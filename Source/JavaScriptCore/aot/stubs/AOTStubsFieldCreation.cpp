@@ -736,10 +736,10 @@ void loadOrderWordAfterCreation(StubAssembler& jit, const KeyOrderRegisters& r, 
     static_assert(!(offsetOfFirstField % stackAlignmentBytes()));
     jit.subPtr(TrustedImm32(offsetOfFirstField), stackPointer);
     jit.move(stackPointer, copy);
-    for (uint32_t offset : { 0u, offsetOfOrderWord }) {
-        jit.load64(Address(r.object, offset), r.words);
-        jit.store64(r.words, Address(copy, offset));
-    }
+    // A wider load would wait for the narrow stores to the lock and to the order word.
+    jit.load32(Address(r.object, JSCell::structureIDOffset()), r.scratch);
+    jit.store32(r.scratch, Address(copy, JSCell::structureIDOffset()));
+    jit.store64(r.words, Address(copy, offsetOfOrderWord));
     JumpList hasNoTransition;
     listCreatedField(jit, { copy, r.slotKey, r.entry, r.words, r.scratch }, hasNoTransition);
     jit.load32(Address(copy, offsetOfOrderWord), r.words);
