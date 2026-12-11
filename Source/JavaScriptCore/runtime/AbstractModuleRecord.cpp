@@ -2027,7 +2027,7 @@ static void checkSafeToRecurse(JSGlobalObject* globalObject, ThrowScope& scope)
 #if USE(BUN_JSC_ADDITIONS)
 bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPromise, CyclicModuleRecord* dependency)
 {
-    auto resumesDependency = [&](AbstractModuleRecord* module) -> bool {
+    return anyModuleAwaits(importPromise, [&](AbstractModuleRecord* module) -> bool {
         HashSet<AbstractModuleRecord*> seen;
         Vector<AbstractModuleRecord*, 8> work;
         work.append(module);
@@ -2041,8 +2041,11 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
                 work.append(parent.get());
         }
         return false;
-    };
+    });
+}
 
+bool anyModuleAwaits(JSPromise* awaited, const ScopedLambda<bool(AbstractModuleRecord*)>& matches)
+{
     auto cellOf = [](JSValue value) -> JSCell* {
         if (value.isEmpty() || !value.isCell())
             return nullptr;
@@ -2058,7 +2061,7 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
 
     HashSet<JSPromise*> seen;
     Vector<JSPromise*, 16> work;
-    work.append(importPromise);
+    work.append(awaited);
     bool found = false;
 
     auto follow = [&](JSValue value) {
@@ -2075,7 +2078,7 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
         else if (auto* generator = dynamicDowncast<JSAsyncFunctionGenerator>(cell))
             follow(generator->context());
         else if (auto* module = dynamicDowncast<AbstractModuleRecord>(cell))
-            found = resumesDependency(module);
+            found = matches(module);
 #if ENABLE(AOT)
         else {
             for (JSPromise* settledPromise : AOT::promisesSettledBy(cell))
