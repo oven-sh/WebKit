@@ -386,11 +386,12 @@ void VMGroup::forEachStackOfStoppedThread(VM& vm, const ScopedLambda<void(void* 
         scanCopy(entry.second);
 }
 
-void VMGroup::forEachStackOfRunningThread(VM&, const ScopedLambda<void(void* begin, void* end)>& function)
+void VMGroup::withStackOfRunningThread(const ScopedLambda<void(CurrentThreadState&)>& function)
 {
     callWithCurrentThreadState([&](CurrentThreadState& state) {
-        function(state.registerState, std::bit_cast<uintptr_t*>(state.registerState) + sizeof(RegisterState) / sizeof(uintptr_t));
-        function(state.stackTop, s_originOfStack ? s_originOfStack : state.stackOrigin);
+        if (s_originOfStack)
+            state.stackOrigin = s_originOfStack;
+        function(state);
     });
 }
 

@@ -13,6 +13,8 @@
 #include "Collector.h"
 #include "ConservativeRoots.h"
 #include "ErrorInstance.h"
+#include "JSArrayBuffer.h"
+#include "JSArrayBufferViewInlines.h"
 #include "JSCInlines.h"
 #include "JSThread.h"
 #include "JSWeakMapInlines.h"
@@ -94,8 +96,44 @@ public:
     void visitAgain(const JSCell* cell)
     {
         m_current = cell;
-        cell->methodTable()->visitChildren(const_cast<JSCell*>(cell), *this);
+        if (cell->type() == StructureType)
+            visitStructure(uncheckedDowncast<Structure>(const_cast<JSCell*>(cell)));
+        else
+            cell->methodTable()->visitChildren(const_cast<JSCell*>(cell), *this);
         m_current = nullptr;
+    }
+
+    // Its visitChildren() takes its lock, drops its table and follows a transition, which can have a local prototype.
+    void visitStructure(Structure* structure)
+    {
+        AbstractSlotVisitor& visitor = *this;
+        visitor.appendUnbarriered(structure->structure());
+        visitor.append(structure->m_realm);
+        visitor.append(structure->m_prototype);
+        visitor.append(structure->m_cachedPrototypeChain);
+        visitor.append(structure->m_previousOrRareData);
+        visitor.append(structure->m_propertyTableUnsafe);
+        structure->visitChildrenOfVariant(visitor);
+    }
+
+    // Those through which another thread can get a cell.
+    void visitWeakEdges(JSCell* cell)
+    {
+        withWeakTable(cell, [&](auto& table) {
+            SharedCellLocker locker { cell };
+            table.forEach([&](JSCell* key, JSValue value) {
+                m_owner.noteWeakEntry(cell, key, value);
+                return std::decay_t<decltype(table)>::IterationState::Continue;
+            });
+        });
+        if (cell->type() == ObjectType && cell->classInfo() == JSWeakObjectRef::info())
+            appendUnbarriered(uncheckedDowncast<JSWeakObjectRef>(cell)->m_value.get());
+        else if (auto* view = dynamicDowncast<JSArrayBufferView>(cell); view && view->hasArrayBuffer())
+            appendUnbarriered(view->possiblySharedBuffer()->m_wrapper.get());
+        else if (auto* error = dynamicDowncast<ErrorInstance>(cell); error && error->stackTrace()) {
+            for (StackFrame& frame : *error->stackTrace())
+                frame.visitAggregate(static_cast<AbstractSlotVisitor&>(*this));
+        }
     }
 
     // False if there is more.
@@ -108,15 +146,7 @@ public:
             if (!m_owner.m_heap.objectSpace().isMarking())
                 cell->setCellState(CellState::PossiblyBlack);
             visitAgain(cell);
-            withWeakTable(cell, [&](auto& table) {
-                SharedCellLocker locker { cell };
-                table.forEach([&](JSCell* key, JSValue value) {
-                    m_owner.noteWeakEntry(cell, key, value);
-                    return std::decay_t<decltype(table)>::IterationState::Continue;
-                });
-            });
-            if (cell->type() == ObjectType && cell->classInfo() == JSWeakObjectRef::info())
-                appendUnbarriered(uncheckedDowncast<JSWeakObjectRef>(cell)->m_value.get());
+            visitWeakEdges(cell);
         }
         return m_pending.isEmpty();
     }
@@ -125,6 +155,7 @@ public:
 
     void appendHiddenUnbarriered(JSCell* cell) final { appendUnbarriered(cell); }
     void markAuxiliary(const void* base) final { share(static_cast<HeapCell*>(const_cast<void*>(base))); }
+    bool isPublishing() const final { return true; }
     bool isFirstVisit() const final { return m_isFirstVisit; }
     bool isMarked(const void* cell) const final { return isShared(static_cast<const HeapCell*>(cell)); }
     bool isMarked(MarkedBlock&, HeapCell* cell) const final { return isShared(cell); }
@@ -195,8 +226,10 @@ void LocalCollector::pin(JSCell* cell)
     // The caches of the interpreter are not handled.
     if (cell->type() == CodeBlockType)
         m_isLeftToGlobalCollector = true;
-    else
+    else if (!isShared(cell)) {
         m_pinned.append(cell);
+        m_bytesGivenUp += cell->cellSize();
+    }
 }
 
 void willAddWeakEntry(VM& vm, JSCell* table, JSCell* key, JSValue value)
@@ -254,6 +287,8 @@ void LocalCollector::finishPublishing()
 // Returns whether the owner need not be remembered.
 bool LocalCollector::didStore(const JSCell* owner, JSCell* value)
 {
+    if (owner == m_realmWithUnknownStores && !value)
+        return !m_heap.objectSpace().isMarking();
     // It is in a frame.
     if (owner->cellState() > CellState::PossiblyGrey)
         return true;
@@ -262,7 +297,9 @@ bool LocalCollector::didStore(const JSCell* owner, JSCell* value)
             return false;
         m_storedCells.append(const_cast<JSCell*>(owner));
     }
-    if (!value || owner->type() == JSWeakMapType || owner->type() == JSWeakSetType)
+    if (!value && owner->type() == GlobalObjectType && !m_realmWithUnknownStores)
+        m_realmWithUnknownStores = owner;
+    else if (!value || owner->type() == JSWeakMapType || owner->type() == JSWeakSetType)
         m_ownersOfUnknownStores.add(owner);
     else if (!isShared(value))
         m_storedCells.append(value);
@@ -281,6 +318,8 @@ void LocalCollector::publishWhatWasStored()
 // Stores into these have no barrier.
 void LocalCollector::publishRootsOfRealm()
 {
+    if (m_realmWithUnknownStores)
+        m_ownersOfUnknownStores.add(std::exchange(m_realmWithUnknownStores, nullptr));
     AOT::HeapHooks::visitRootsOfHomes(m_heap.vm(), *m_publisher, [&] {
         publishWhatWasStored();
     });
@@ -393,7 +432,7 @@ void LocalCollector::unmarkLocalCells()
     m_oldLocalBytes = 0;
 }
 
-void LocalCollector::markRoots()
+NEVER_INLINE void LocalCollector::markRoots(CurrentThreadState& state)
 {
     VM& vm = m_heap.vm();
     SlotVisitor& visitor = *m_visitor;
@@ -402,9 +441,8 @@ void LocalCollector::markRoots()
     // Finding these asks which cells are live, so it comes before the marks are cleared.
     m_heap.objectSpace().prepareForConservativeScanOfThisSpace();
     ConservativeRoots roots(m_heap, ConservativeRoots::OnlyThisHeap);
-    vm.group()->forEachStackOfRunningThread(vm, [&](void* begin, void* end) {
-        roots.add(begin, end, *m_heap.m_jitStubRoutines, *m_heap.m_codeBlocks);
-    });
+    roots.add(state.registerState, std::bit_cast<uintptr_t*>(state.registerState) + sizeof(RegisterState) / sizeof(uintptr_t), *m_heap.m_jitStubRoutines, *m_heap.m_codeBlocks);
+    roots.add(state.stackTop, state.stackOrigin, *m_heap.m_jitStubRoutines, *m_heap.m_codeBlocks);
     // Their destructors unlink things that threads share.
     Vector<JSCell*> cellsOfEngine;
     for (IsoSubspace* space : { &m_heap.functionExecutableSpaceAndSet.space, &m_heap.unlinkedFunctionExecutableSpaceAndSet.space, &m_heap.symbolTableSpace, m_heap.m_functionRareDataSpace.get() }) {
@@ -541,7 +579,9 @@ void LocalCollector::collect(CollectionScope scope)
     size_t extraMemoryBefore = isFull ? 0 : m_heap.m_extraMemorySize;
     visitor.willCollectLocally();
     visitor.didStartMarking(scope, space.markingVersion(), false, false);
-    markRoots();
+    VMGroup::withStackOfRunningThread([&](CurrentThreadState& state) {
+        markRoots(state);
+    });
     markUntilFixpoint();
     visitor.flushBytesMarked();
     visitor.flushExtraMemoryVisited();
@@ -614,8 +654,11 @@ void LocalCollector::willBeginGlobalCollection()
 {
     size_t givenUp = 0;
     m_heap.forEachHeapOfGroup([&](Heap& heap) {
-        heap.m_threadLocalCollector->publishWhatWasStored();
-        givenUp += heap.vm().isThreadVM() ? heap.m_threadLocalCollector->m_bytesGivenUp : 0;
+        LocalCollector& each = *heap.m_threadLocalCollector;
+        if (each.m_realmWithUnknownStores)
+            each.m_ownersOfUnknownStores.add(std::exchange(each.m_realmWithUnknownStores, nullptr));
+        each.publishWhatWasStored();
+        givenUp += heap.vm().isThreadVM() ? each.m_bytesGivenUp : 0;
     });
     if (Options::verifyLocalCollection()) {
         m_heap.forEachHeapOfGroup([](Heap& heap) {
@@ -631,6 +674,8 @@ void LocalCollector::didFinishGlobalMarking()
     auto isDead = [&](const JSCell* cell) { return cell && !m_heap.isMarked(cell); };
     m_storedCells.removeAllMatching(isDead);
     m_ownersOfUnknownStores.removeIf(isDead);
+    if (isDead(m_realmWithUnknownStores))
+        m_realmWithUnknownStores = nullptr;
     if (m_pinned.removeAllMatching(isDead))
         m_numberOfExaminedPins = 0;
     m_weakEntries.removeIf([&](auto& pair) {

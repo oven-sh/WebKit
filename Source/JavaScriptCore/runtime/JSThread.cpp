@@ -118,15 +118,18 @@ void JSThread::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     visitor.append(thread->m_asyncContext);
     visitor.append(thread->m_result);
     visitor.append(thread->m_exception);
-    visitor.append(thread->m_locals);
+    if (!visitor.isPublishing())
+        visitor.append(thread->m_locals);
 }
 
 DEFINE_VISIT_CHILDREN(JSThread);
 
 JSWeakMap* JSThread::locals(VM& vm)
 {
-    if (!m_locals)
-        m_locals.set(vm, this, JSWeakMap::create(vm, realm()->weakMapStructure()));
+    if (!m_locals) {
+        m_locals.setWithoutWriteBarrier(JSWeakMap::create(vm, realm()->weakMapStructure()));
+        vm.writeBarrier(this);
+    }
     return m_locals.get();
 }
 

@@ -42,6 +42,7 @@ public:
 
     // On its own thread.
     JSWeakMap* locals(VM&);
+    JSWeakMap* localsIfAny() const { return m_locals.get(); }
     RefPtr<AwaitedImports>& awaitedImports() { return m_awaitedImports; }
     void callFunction(VM&);
     enum class Ending : uint8_t { Completed, Terminated, NeverStarted };

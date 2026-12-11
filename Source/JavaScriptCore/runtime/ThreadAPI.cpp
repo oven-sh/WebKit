@@ -62,6 +62,8 @@ template<typename Visitor>
 void ThreadRealmState::visitAggregateImpl(Visitor& visitor)
 {
     visitor.appendUnbarriered(realmOfLastRegExpGlobalData);
+    if (lastRegExpGlobalData && Options::useUnsoundLocalCollection())
+        lastRegExpGlobalData->visitAggregate(visitor);
 #if USE(BUN_JSC_ADDITIONS)
     visitor.appendUnbarriered(asyncContextData);
 #endif

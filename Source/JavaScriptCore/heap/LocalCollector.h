@@ -20,6 +20,7 @@ class HeapCell;
 class JSThread;
 class MarkingConstraint;
 class SlotVisitor;
+struct CurrentThreadState;
 
 // Collects the cells of one VM that no other can reach, while the others run. A PROTOTYPE, and unsound until there is a barrier that
 // calls publish(). See docs/LocalCollection.md.
@@ -31,7 +32,8 @@ public:
     ~LocalCollector();
 
     static bool isShared(const HeapCell*);
-    // Shares the cell and all that it reaches. It visits them, so the caller must hold none of their locks.
+    // Shares the cell and all that it reaches. It neither allocates cells nor stops, and the caller may hold any lock
+    // but the cellLock() of a local cell.
     void publish(JSCell*);
     // For a cell that a weak table of the group can have. Only a global collection frees it.
     void pin(JSCell*);
@@ -64,7 +66,7 @@ private:
     size_t bytesInNursery() const;
     void collect(CollectionScope);
     void unmarkLocalCells();
-    void markRoots();
+    void markRoots(CurrentThreadState&);
     void markUntilFixpoint();
     void finishMarking();
     void removeDeadWeakEntries();
@@ -89,6 +91,8 @@ private:
 
     Vector<JSCell*> m_storedCells;
     HashSet<const JSCell*> m_ownersOfUnknownStores;
+    // Each match of a RegExp counts as a store into it.
+    const JSCell* m_realmWithUnknownStores { nullptr };
 
     size_t m_nurserySize;
     size_t m_startOfNursery { 0 };

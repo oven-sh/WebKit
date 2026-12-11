@@ -1076,6 +1076,7 @@ protected:
 
 private:
     friend class LocalCollector;
+    template<typename Visitor> void visitChildrenOfVariant(Visitor&);
     friend class LLIntOffsetsExtractor;
 
     JS_EXPORT_PRIVATE Structure(VM&, JSGlobalObject*, JSValue prototype, const TypeInfo&, const ClassInfo*, IndexingType, unsigned inlineCapacity);

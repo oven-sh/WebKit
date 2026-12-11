@@ -175,6 +175,8 @@ public:
     inline bool containsOpaqueRoot(void*) const;
     void setIgnoreNewOpaqueRoots(bool value) { m_ignoreNewOpaqueRoots = value; }
 
+    // See LocalCollector::publish(). It leaves out what a cell keeps for one thread, which must be a root of that thread's VM.
+    virtual bool isPublishing() const { return false; }
     virtual bool isFirstVisit() const = 0;
 
     virtual bool isMarked(const void*) const = 0;

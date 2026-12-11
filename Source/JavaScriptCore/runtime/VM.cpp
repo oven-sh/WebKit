@@ -101,6 +101,7 @@
 #include "JSSourceCodeInlines.h"
 #include "JSTemplateObjectDescriptorInlines.h"
 #include "JSThread.h"
+#include "JSWeakMap.h"
 #include "JSToWasm.h"
 #include "LLIntData.h"
 #include "LLIntExceptions.h"
@@ -2726,6 +2727,8 @@ void VM::visitAggregateImpl(Visitor& visitor)
 {
     if (m_group) {
         visitor.appendUnbarriered(m_groupMember->thread);
+        if (m_groupMember->thread && !visitor.isPublishing())
+            visitor.appendUnbarriered(m_groupMember->thread->localsIfAny());
         for (JSCell* target : m_groupMember->keptWeakRefTargets.ofJob(m_currentWeakRefVersion))
             visitor.appendUnbarriered(target);
         if (auto& own = m_groupMember->ownLastIndices; own.mayHoldCells) {

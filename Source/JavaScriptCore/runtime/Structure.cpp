@@ -2368,7 +2368,14 @@ void Structure::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     Base::visitChildren(thisObject, visitor);
     visitFields(thisObject, visitor);
 
-    switch (thisObject->variant()) {
+    thisObject->visitChildrenOfVariant(visitor);
+}
+
+template<typename Visitor>
+ALWAYS_INLINE void Structure::visitChildrenOfVariant(Visitor& visitor)
+{
+    JSCell* cell = this;
+    switch (variant()) {
     case StructureVariant::Normal:
         break;
     case StructureVariant::Branded:
@@ -2389,6 +2396,8 @@ void Structure::visitChildrenImpl(JSCell* cell, Visitor& visitor)
         break;
     }
 }
+
+template void Structure::visitChildrenOfVariant(AbstractSlotVisitor&);
 
 DEFINE_VISIT_CHILDREN(Structure);
 
