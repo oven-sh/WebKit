@@ -11,6 +11,7 @@
 #include "GlobalObjectMethodTable.h"
 #include "JSCInlines.h"
 #include "JSCellButterfly.h"
+#include "JSFinalizationRegistry.h"
 #include "JSNativeStdFunction.h"
 #include "JSPromise.h"
 #include "JSWeakMapInlines.h"
@@ -86,17 +87,18 @@ bool ThreadMailbox::wake(ThreadWaiter& waiter)
     }
     m_waiters.remove(&waiter);
     m_wokenWaiters.append(&waiter);
-    didGetTask(locker);
+    didGetTask(locker, VMGroup::currentVM());
     return true;
 }
 
-void ThreadMailbox::didGetTask(Locker<Lock>& locker) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+void ThreadMailbox::didGetTask(Locker<Lock>& locker, VM* waker) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
     ThreadParker* sleeper = std::exchange(m_sleeper, nullptr);
     VM* vmInEventLoop = m_vmInEventLoop;
+    m_wasRung |= !sleeper;
     locker.unlockEarly();
     if (sleeper)
-        sleeper->unpark(VMGroup::currentVM());
+        sleeper->unpark(waker);
     if (!vmInEventLoop)
         return;
     vmInEventLoop->group()->scheduler().client().postTask(*vmInEventLoop, [](VM& vm) {
@@ -109,11 +111,14 @@ bool ThreadMailbox::runTask(VM& vm)
 {
     Locker locker { m_lock };
     if (m_wokenWaiters.isEmpty()) {
-        if (m_failedThreads.isEmpty())
+        if (m_tasks.isEmpty())
             return false;
-        JSThread* failed = m_failedThreads.takeFirst();
+        JSCell* task = m_tasks.takeFirst();
         locker.unlockEarly();
-        vm.group()->scheduler().checkFailure(vm, failed);
+        if (auto* failed = dynamicDowncast<JSThread>(task))
+            vm.group()->scheduler().checkFailure(vm, failed);
+        else
+            uncheckedDowncast<JSFinalizationRegistry>(task)->runCleanupAsTaskOfThread(vm);
         return true;
     }
     // It stays in the list, which keeps its cells alive.
@@ -134,7 +139,7 @@ bool ThreadMailbox::runTask(VM& vm)
 auto ThreadMailbox::prepareToWait(ThreadParker& parker) -> Wait
 {
     Locker locker { m_lock };
-    if (!m_wokenWaiters.isEmpty() || !m_failedThreads.isEmpty())
+    if (!m_wokenWaiters.isEmpty() || !m_tasks.isEmpty())
         return Wait::HasTask;
     if (m_waiters.isEmpty())
         return Wait::NothingLeft;
@@ -149,7 +154,7 @@ bool ThreadMailbox::cancelWait()
 }
 
 // Taking a ticket locks the realm, so it is not done under m_lock.
-void ThreadMailbox::enterEventLoop(VM& vm)
+void ThreadMailbox::takeTickets()
 {
     Locker locker { m_lock };
     while (ThreadWaiter* first = m_wokenWaiters.head() ?: m_waiters.head()) {
@@ -165,15 +170,39 @@ void ThreadMailbox::enterEventLoop(VM& vm)
         if (isWoken)
             waiter->scheduleContinuation();
     }
-    m_vmInEventLoop = &vm;
-    if (!m_failedThreads.isEmpty())
-        didGetTask(locker);
 }
 
-void ThreadMailbox::leaveEventLoop()
+void ThreadMailbox::setVMToPostTo(VM* vm)
 {
     Locker locker { m_lock };
-    m_vmInEventLoop = nullptr;
+    m_vmInEventLoop = vm;
+    if (!m_tasks.isEmpty())
+        didGetTask(locker, VMGroup::currentVM());
+}
+
+void ThreadMailbox::addCleanup(JSFinalizationRegistry* registry)
+{
+    Locker locker { m_lock };
+    m_tasks.append(registry);
+    didGetTask(locker, nullptr);
+}
+
+void ThreadMailbox::ring()
+{
+    Locker locker { m_lock };
+    if (ThreadParker* sleeper = std::exchange(m_sleeper, nullptr))
+        sleeper->unpark(nullptr);
+    else
+        m_wasRung = true;
+}
+
+bool ThreadMailbox::prepareToWaitForRing(ThreadParker& parker)
+{
+    Locker locker { m_lock };
+    if (std::exchange(m_wasRung, false))
+        return false;
+    m_sleeper = &parker;
+    return true;
 }
 
 JSCell* JSThread::createListOfArguments(VM& vm, const ArgList& functionAndArguments)
@@ -215,8 +244,8 @@ void JSThread::visitChildrenImpl(JSCell* cell, Visitor& visitor)
                 visitor.appendUnbarriered(each);
         }
     }
-    for (JSThread* failed : mailbox->m_failedThreads)
-        visitor.appendUnbarriered(failed);
+    for (JSCell* task : mailbox->m_tasks)
+        visitor.appendUnbarriered(task);
 }
 
 DEFINE_VISIT_CHILDREN(JSThread);
@@ -255,9 +284,9 @@ bool JSThread::tryLeaveFailureToStarter(VM& vm)
     if (!mailbox)
         return false;
     Locker mailboxLocker { mailbox->m_lock };
-    mailbox->m_failedThreads.append(this);
+    mailbox->m_tasks.append(this);
     locker.unlockEarly();
-    mailbox->didGetTask(mailboxLocker);
+    mailbox->didGetTask(mailboxLocker, VMGroup::currentVM());
     vm.writeBarrier(starter);
     return true;
 }
@@ -375,8 +404,10 @@ NEVER_INLINE void JSThread::closeMailbox(VM& vm)
     Locker locker { m_lock };
     Ref mailbox = adoptRef(*m_mailbox.exchange(nullptr));
     locker.unlockEarly();
-    for (JSThread* failed : mailbox->m_failedThreads)
-        vm.group()->scheduler().leaveFailureToRoot(failed, false);
+    for (JSCell* task : mailbox->m_tasks) {
+        if (auto* failed = dynamicDowncast<JSThread>(task))
+            vm.group()->scheduler().leaveFailureToRoot(failed, false);
+    }
     for (auto& joiner : std::exchange(mailbox->m_joiners, { }))
         joiner->wake();
     // They are left by a termination.

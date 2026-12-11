@@ -75,13 +75,10 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     Job job { Job::CallFunction };
     bool isParked { false };
     bool isWoken { false };
+    bool hasComeBack { false };
 };
 
 struct ThreadStack {
-    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(ThreadStack);
-    ~ThreadStack();
-
-    std::span<uint8_t> mapping;
     uint8_t* origin { nullptr };
     uint8_t* end { nullptr };
     void* lastStackTop { nullptr };
@@ -94,13 +91,24 @@ struct ThreadStack {
     ThreadFiber* occupant { nullptr };
     unsigned numberOfFibers { 0 };
     bool isShared { false };
+    bool isResident { true };
     Vector<ThreadFiber*> waitingForPinnedOccupant;
+};
+
+struct ThreadStacks {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(ThreadStacks);
+    static std::unique_ptr<ThreadStacks> tryCreate(unsigned count);
+    ~ThreadStacks();
+
+    std::span<uint8_t> mapping;
+    FixedVector<ThreadStack> stacks;
 };
 
 // A kernel thread. Between two carriers it has no thread-local variables, so it must not allocate or use a WTF::Lock.
 struct alignas(64) ThreadWorker {
     enum State : uint32_t { Busy, Spinning, Napping, Sleeping };
     std::atomic<uint32_t> state { Busy };
+    Published<bool> hasOwnThreadPointer { true };
     std::span<uint8_t> stack;
 };
 
@@ -162,6 +170,14 @@ public:
     void countFinishedThread() { ++m_numberOfFinishedThreads; }
     void willUseEventLoop();
     void yieldInNativeCode();
+    bool waitForEvents(int descriptor, Seconds timeout);
+    bool hasOtherThreads() const { return m_fibers.size() > 1; }
+    void stayAsideUntil(MonotonicTime, const ScopedLambda<void()>&);
+    // These go by the low bits of a Thread's ID. The second is called in a pause, and gives null once the Thread has ended.
+    void willMakeFinalizationRegistry();
+    ThreadMailbox* mailboxForCleanup(uint32_t threadID) { return m_mailboxesForCleanup.get(uint64_t { threadID } + 1); }
+    // Not even a termination ends it.
+    void waitForUnpark();
     // The Thread goes on to use the RegExp statics of another realm.
     void didLeaveRealm(JSGlobalObject*);
 
@@ -256,6 +272,9 @@ private:
     void runNested(JSThread*);
     bool runTurns(ThreadFiber&, JSThread*);
     void runEventLoop(JSThread*);
+    void runOwnEventLoop(JSThread*);
+    void switchToEventLoopOf(JSThread*);
+    bool takeRequestsToResume();
     void finish(JSThread*);
     void setCurrentThread(JSThread*);
     void failUnstarted();
@@ -308,8 +327,11 @@ private:
     void setCurrentFiber(ThreadFiber&);
     void leaveStack(ThreadFiber&);
     void giveStack(ThreadFiber&);
-    ThreadStack& chooseStack(bool mustBeAlone);
-    static std::unique_ptr<ThreadStack> tryCreateStack();
+    ThreadStack& chooseStack(bool shouldBeAlone);
+    ThreadStack* tryTakeOwnStack();
+    void makeResident(ThreadStack&);
+    void releaseStacks(size_t count);
+    void copyFramesAway(ThreadStack&);
     bool tryAddSharedStack();
     void enterStack(ThreadStack&);
     void switchTo(ThreadFiber&, void** savedStackPointer);
@@ -344,6 +366,7 @@ private:
     uint64_t m_nextThreadID { 0 };
     uint64_t m_endOfThreadIDs { 0 };
     uint64_t m_stateOfEventLoop { 0 };
+    unsigned m_numberOfOwnLoops { 0 };
     unsigned m_quotaOfFibers { 0 };
     unsigned m_numberOfFibersWithFrames { 0 };
     unsigned m_fibersOfLastHelper { 0 };
@@ -370,15 +393,29 @@ private:
     unsigned m_numberOfScannedFibers { 0 };
     uint32_t m_versionOfLastScan { 0 };
     Vector<CodeBlock*> m_codeBlocksOfScannedFibers;
-    Vector<std::unique_ptr<ThreadStack>> m_sharedStacks;
-    Vector<std::unique_ptr<ThreadStack>> m_freeStacks;
+    Vector<std::unique_ptr<ThreadStacks>> m_mappings;
+    Vector<ThreadStack*> m_sharedStacks;
+    // These two have the stacks that are never shared.
+    Vector<ThreadStack*> m_freeStacks;
+    Deque<ThreadStack*> m_residentStacks;
+    static constexpr size_t usualNumberOfResidentStacks = 128;
+    size_t m_limitOfResidentStacks { usualNumberOfResidentStacks };
+    unsigned m_numberOfRepeatedReturns { 0 };
+    MonotonicTime m_timeOfLastRelease;
     unsigned m_nextSharedStack { 0 };
     ThreadStack m_nativeStack;
     void* m_nativeStackPointer { nullptr };
     StackBounds* m_stackBoundsOfClient { nullptr };
     Vector<Timer> m_timers;
     Vector<Weak<JSGlobalObject>> m_earlierRealms;
+    HashMap<uint64_t, ThreadMailbox*> m_mailboxesForCleanup;
 
+    void* m_eventLoop { nullptr };
+    ThreadParker* m_firstWaiterForEvents { nullptr };
+    // Its only Thread blocks in its event loop.
+    bool m_isDedicated { false };
+
+    // For a client that has one loop for all.
     ThreadFiber* m_fiberInEventLoop { nullptr };
     Vector<ThreadFiber*> m_guestsOfEventLoop;
     unsigned m_numberOfLoopUsersInScript { 0 };
@@ -538,6 +575,7 @@ private:
     std::atomic<MonotonicTime> m_deadlineOfMonitor { MonotonicTime::infinity() };
     std::atomic<ThreadCarrier*> m_overdueVictim { nullptr };
     std::atomic<uint64_t> m_nextThreadID { 1 };
+    std::atomic<unsigned> m_numberOfDedicatedCarriers { 0 };
     MonotonicTime m_timeOfLastOverdueStart;
     MonotonicTime m_timeToTryGrowing;
     ThreadCarrier::Sighting m_sightingOfFinished;
@@ -554,6 +592,7 @@ private:
     unsigned m_numberOfRetiredCarriers { 0 };
     unsigned m_numberOfEndedCarriers { 0 };
     bool m_mayLend { true };
+    bool m_isGettingHome { false };
     bool m_isShuttingDown { false };
     bool m_destroysVMs { false };
     ThreadWaiterQueue m_waitersForAllThreads;
@@ -583,6 +622,7 @@ inline bool ThreadCarrier::tryEnter(ThreadWorker& worker)
     m_newsAtEntry = inbox;
     m_worker = &worker;
     m_isAway = &worker != &m_homeWorker;
+    worker.hasOwnThreadPointer = !m_isAway;
     ++m_numberOfEntries;
     return true;
 }

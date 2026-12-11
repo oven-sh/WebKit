@@ -11,6 +11,7 @@
 
 namespace JSC {
 
+class JSFinalizationRegistry;
 class Exception;
 class JSCellButterfly;
 class JSWeakMap;
@@ -21,6 +22,9 @@ class ThreadMailbox final : public ThreadSafeRefCounted<ThreadMailbox> {
 public:
     // From any thread.
     bool wake(ThreadWaiter&);
+    void ring();
+    // In a pause, after marking.
+    void addCleanup(JSFinalizationRegistry*);
 
     // For its own thread.
     void add(ThreadWaiter&);
@@ -28,23 +32,30 @@ public:
     bool runTask(VM&);
     enum class Wait : uint8_t { NothingLeft, HasTask, WillUnpark };
     Wait prepareToWait(ThreadParker&);
+    // False if it has been rung since the last call.
+    bool prepareToWaitForRing(ThreadParker&);
     // False if it has been unparked, or is about to be.
     bool cancelWait();
-    void enterEventLoop(VM&);
-    void leaveEventLoop();
+    void takeTickets();
+    // While its thread waits in a way that ring() does not end.
+    void setVMToPostTo(VM*);
+
+    void* eventLoop { nullptr };
 
 private:
     friend class JSThread;
 
-    void didGetTask(Locker<Lock>&);
+    void didGetTask(Locker<Lock>&, VM* waker);
 
     Lock m_lock;
     ThreadParker* m_sleeper { nullptr };
     VM* m_vmInEventLoop { nullptr };
+    bool m_wasRung { false };
     // Each has a reference.
     DoublyLinkedList<ThreadWaiter> m_waiters;
     DoublyLinkedList<ThreadWaiter> m_wokenWaiters;
-    Deque<JSThread*> m_failedThreads;
+    // Threads that have failed, and registries that have something to clean up.
+    Deque<JSCell*> m_tasks;
     // Under the lock of the JSThread.
     Vector<Ref<ThreadWaiter>, 1> m_joiners;
     RefPtr<AwaitedImports> m_awaitedImports;
