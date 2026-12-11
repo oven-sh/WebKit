@@ -257,7 +257,7 @@ bool RowLoopFinder::isCongruent(ValueID first, ValueID second) const
         return true;
     const Operation& a = at(first);
     const Operation& b = at(second);
-    if (a.isShared() || b.isShared() || a.opcode != b.opcode || a.representation != b.representation || a.flags != b.flags || a.opcode == Opcode::Parameter || !std::ranges::equal(a.payload(), b.payload()) || a.operands().size() != b.operands().size())
+    if (a.hasSharedMark() || b.hasSharedMark() || a.opcode != b.opcode || a.representation != b.representation || a.flags != b.flags || a.opcode == Opcode::Parameter || !std::ranges::equal(a.payload(), b.payload()) || a.operands().size() != b.operands().size())
         return false;
     for (size_t index = 0; index < a.operands().size(); ++index) {
         if (representative(a.operands()[index]) != representative(b.operands()[index]))
@@ -1455,7 +1455,7 @@ void RowLoopEmitter::emitRowElement(const Step& step, const Exit& exit)
         name(step.value, object);
         return;
     }
-    if (operation.isShared()) [[unlikely]] {
+    if (operation.hasSharedMark()) [[unlikely]] {
         ValueContext context = m_generator.contextOf(step.block, step.value);
         SetForScope<const OperationContext*> whileReading(m_generator.m_operation, &context);
         LValue element = SharedElementEmitter(m_generator).findElementInLine(context, operation.arrayOperand()).value();
@@ -1480,7 +1480,7 @@ void RowLoopEmitter::emitElementStore(const Step& step, const Exit& exit)
     LValue position = counterIn64Bits(valueOf(operation.positionOperand(), step.block));
     LValue number = valueOf(operation.valueOperand(), step.block);
     leaveUnless(m_elements.hasArrayStorage(CellPointer(cell), ArrayStorage::Double, true).value(), exit);
-    if (operation.isShared()) [[unlikely]] {
+    if (operation.hasSharedMark()) [[unlikely]] {
         ValueContext context = m_generator.contextOf(step.block, step.value);
         SetForScope<const OperationContext*> whileStoring(m_generator.m_operation, &context);
         SharedElementEmitter shared(m_generator);

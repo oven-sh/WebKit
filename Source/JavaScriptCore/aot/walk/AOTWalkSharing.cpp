@@ -805,7 +805,7 @@ bool SharedAccessScope::isInRunOfStores() const
     ValueID last = code.lastOperationOf(m_walker.currentBlock());
     while (last && code.at(last).traits().isPure())
         last = code.at(last).previous;
-    if (!last || !code.at(last).isShared() || (code.at(last).opcode != Opcode::PutSlot && code.at(last).opcode != Opcode::PutSlotOrAdd))
+    if (!last || !code.at(last).hasSharedMark() || (code.at(last).opcode != Opcode::PutSlot && code.at(last).opcode != Opcode::PutSlotOrAdd))
         return false;
     return !code.at(last).traits().mayRunOtherCode() && underlyingCellOf(code, code.at(last).objectOperand()) == holder.id();
 }
