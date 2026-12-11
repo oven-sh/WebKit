@@ -381,10 +381,11 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 - A shared field that may be deleted is accessed by name, and the fields of a shared layout that may be frozen are stored by name.
 - A `delete x.name` of an unknown `x` counts for every field of that name. A freeze of an unknown object, or a computed delete, counts for the
   literals that have escaped, but not for instances.
-- A slot of a shared layout is held only to a type that is declared or proven. Declared types stay, because a slot without one is not narrow.
+- A slot of a shared layout is held only to a type that is proven, so every value fits. The price is that a slot without a type is not narrow.
 - An object of a `ReadOnly` layout is changed only while one thread has it.
 
-Redefining a field of a shared layout always stops the others, and so does a store that breaks its declared type. `--logGC=1` prints each stop.
+These still stop the others once for each object that may be shared: redefining a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
+or a new prototype for it; a new prototype or an own `constructor` for an array; freezing or recompiling a global RegExp; transferring or resizing a buffer; `Thread.restrict()`. `--logGC=1` prints each stop.
 
 A shared layout has no mark of birth and no deferred closures. A closure that threads may share is slim only on x86-64, in a program with one
 instance. Its first property replaces its header and its word in one step, while others may be calling it. So code either goes from the word to the
