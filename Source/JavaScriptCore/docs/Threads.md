@@ -306,12 +306,19 @@ those points order the accesses cannot tell. A value for each thread would not d
 Only a RegExp that `isSharedByThreads()` from its birth uses the table: in the interpreter all that the program makes, and in compiled code those that the
 analysis calls `Shared` (`sharesRegExpMadeAt()`), except a literal that only a method of a string is given. To machine code its `lastIndex` looks read-only, which costs other RegExps no test.
 So it is never a *private* `HeldRegExp`, for which that test is left out. Shared reads and stores, `replace()`, and matches in a stub or in line look for it among the recent entries of
-the table, which are mapped directly. Code that is about to store makes a missing entry by a leaf call, and a match has no poll between finding its entry and storing to it.
+the table, which are mapped directly. A store or a match makes a missing entry by a leaf call, and a match has no poll between finding its entry and storing to it.
 Those stores take no lock, so a compiled program stops its other threads to make the `lastIndex` of a shared `/g` or `/y` RegExp read-only. The word of any other shared RegExp
 changes only under its lock. A compiled match that does not use the value only tests
 that the word in the object is a number, so in a race it may skip a `valueOf()`. While the table has entries `awaitMustSuspend` is set, so the next job starts in C++.
 
-A store of the value that the object has does not write to it, so `replace()` scales. Any other store does, so threads that do little but step one RegExp are slower than one thread.
+A store of the value that the object has does not write to it, so `replace()` scales. Any other store does, and threads that step one RegExp would pass its cache line around.
+So in a compiled program on Linux x64, a thread that keeps finding another's store in place of its own *stripes* the property (`StripedLastIndices`). The options of striped tables apply. Elsewhere, or with a coarse or slow clock, it stays contended.
+
+- Each VM then stores to a stripe of its own, with the monotonic clock as a stamp and a sequence lock. A thread without an entry reads all stripes and takes the newest, so it still sees the last store, even one
+  that only a plain flag has told it of. The word in the object is one more stripe, for values that are not numbers and for VMs that have none.
+- The stripes are entered in the group's table, and then the object gets its per-cell bit, under its lock. Each store tests that bit. One that found it clear began before any stamped store, and may count as
+  older than those. If it lands on a stamped word, it counts as the next after that one. This relies on the order of loads and of stores on x86.
+- The end of each collection puts the newest value back into the word and frees the stripes. No thread can stop while it has their address.
 
 Each thread matches with its own copy of a `RegExp` cell (`forCurrentThread()`). The stubs need that only for bytecode: they take an atom, or code of the image, from the original.
 

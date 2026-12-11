@@ -41,6 +41,7 @@
 #include "MarkedBlockCage.h"
 #include "MarkingConstraintSet.h"
 #include "MutatorScheduler.h"
+#include "OwnLastIndices.h"
 #include "SpaceTimeMutatorScheduler.h"
 #include "StochasticSpaceTimeMutatorScheduler.h"
 #include "StructureAlignedMemoryAllocator.h"
@@ -1115,6 +1116,7 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
             heap.endMarking();
     });
     if (m_group) {
+        m_group->rootVM().groupMember()->ownLastIndices->striped->settle();
         m_helpingThreads->forEachHeapInParallel([&](Heap& heap) {
             assertIsConductorWithWorldStopped(conn);
             heap.willEndMarkingInGroup();

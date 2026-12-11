@@ -6,6 +6,7 @@
 #pragma once
 
 #include "JSCJSValue.h"
+#include "StripedLastIndices.h"
 #include "ThreadsEnabled.h"
 #include <wtf/HashMap.h>
 #include <wtf/Vector.h>
@@ -16,6 +17,14 @@ namespace JSC {
 class OwnLastIndices {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(OwnLastIndices);
 public:
+    explicit OwnLastIndices(Ref<StripedLastIndices>&& ofGroup)
+        : striped(WTF::move(ofGroup))
+    {
+    }
+
+    const Ref<StripedLastIndices> striped;
+    StripedLastIndices::Contention contention;
+
     // These come before the map, and hold numbers. Compiled code reads and overwrites the value of one that it finds.
     struct Recent {
         // Compiled code compares the key with any value, even the empty one.
@@ -103,7 +112,7 @@ private:
             place->key = Recent::removed;
     }
 
-    std::array<Recent, numberOfRecent> m_recent;
+    alignas(sizeof(Recent)) std::array<Recent, numberOfRecent> m_recent;
     HashMap<const JSCell*, EncodedJSValue> m_others;
     bool m_mayHoldCells { false };
     unsigned m_numberOfUsedIndices { 0 };
