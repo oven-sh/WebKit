@@ -384,6 +384,11 @@ public:
     static bool structureGuaranteesAbsence(Structure*, UniquedStringImpl*);
 
 private:
+    static bool getOwnPropertySlotImpl(JSObject*, JSGlobalObject*, PropertyName, PropertySlot&);
+    static bool deletePropertyImpl(JSCell*, JSGlobalObject*, PropertyName, DeletePropertySlot&);
+    JSValue getDirectFromNativeCodeImpl(VM&, PropertyName, unsigned* attributes);
+    ExtraPropertyStoreResult tryStoreExtraPropertyImpl(VM&, PropertyName, JSValue, OptionSet<ExtraPropertyStoreFlag>);
+
     Object(VM& vm, Structure* structure)
         : Base(vm, structure)
     {

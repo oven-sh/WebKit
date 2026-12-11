@@ -27,6 +27,7 @@
 #include "IncrementalSweeper.h"
 #include "MarkedBlockInlines.h"
 #include "MarkedSpaceInlines.h"
+#include "VMGroup.h"
 #include "WeakSetInlines.h"
 #include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
@@ -409,9 +410,12 @@ MarkedSpace& MarkedSpace::spaceForConservativeScan()
 
 void MarkedSpace::prepareForConservativeScanOfGroup()
 {
-    Locker locker { m_group->lock };
-    if (std::exchange(m_conservativeScanIsPrepared, true))
+    // The conductor comes first, alone.
+    if (m_conservativeScanIsPrepared)
         return;
+    ASSERT(heap().vm().group()->currentThreadHasStoppedOthers());
+    m_conservativeScanIsPrepared = true;
+    Locker locker { m_group->lock };
 
     auto& allocations = m_group->preciseAllocations;
     allocations.shrink(0);
@@ -627,7 +631,7 @@ void MarkedSpace::addActiveWeakSet(WeakSet* weakSet)
     m_newActiveWeakSets.append(weakSet);
 }
 
-void MarkedSpace::didAddBlock(MarkedBlock::Handle* block)
+ALWAYS_INLINE void MarkedSpace::didAddBlockImpl(MarkedBlock::Handle* block)
 {
     // WARNING: This function is called before block is fully initialized. The block will not know
     // its cellSize() or attributes(). The latter implies that you can't ask things like
@@ -641,7 +645,12 @@ void MarkedSpace::didAddBlock(MarkedBlock::Handle* block)
     }
 }
 
-void MarkedSpace::didAllocateInBlock(MarkedBlock::Handle* block)
+void MarkedSpace::didAddBlock(MarkedBlock::Handle* block)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(didAddBlockImpl, block);
+}
+
+ALWAYS_INLINE void MarkedSpace::didAllocateInBlockImpl(MarkedBlock::Handle* block)
 {
     std::optional<Locker<Lock>> locker;
     if (threadsEnabled()) [[unlikely]]
@@ -650,6 +659,11 @@ void MarkedSpace::didAllocateInBlock(MarkedBlock::Handle* block)
         block->weakSet().remove();
         m_newActiveWeakSets.append(&block->weakSet());
     }
+}
+
+void MarkedSpace::didAllocateInBlock(MarkedBlock::Handle* block)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(didAllocateInBlockImpl, block);
 }
 
 void MarkedSpace::snapshotUnswept()

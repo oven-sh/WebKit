@@ -26,6 +26,7 @@
 #pragma once
 
 #include "CellContainer.h"
+#include "ThreadsEnabled.h"
 #include "WeakBlock.h"
 #include <wtf/SentinelLinkedList.h>
 
@@ -61,7 +62,12 @@ public:
     bool isTriviallyDestructible() const;
 
     JS_EXPORT_PRIVATE void reap();
-    JS_EXPORT_PRIVATE void sweep();
+    void sweep()
+    {
+        // A WeakSet with blocks is always on one of MarkedSpace's active lists.
+        if (threadsEnabled() || isOnList()) [[unlikely]]
+            sweepSlow();
+    }
     JS_EXPORT_PRIVATE void shrink();
 
     // finalizeDeadHandles() may run off the mutator (one sweeper at a time); releaseBlocks() must run on the mutator.
@@ -85,6 +91,7 @@ public:
     }
 
 private:
+    JS_EXPORT_PRIVATE void sweepSlow();
     JS_EXPORT_PRIVATE static WeakImpl* allocateOnAnyThread(JSValue, WeakHandleOwner*, void* context);
 
     JS_EXPORT_PRIVATE WeakBlock* findAllocator(CellContainer);
