@@ -31,6 +31,7 @@
 #include "AOTResultRules.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTRuntimeWords.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTSlotAccessEmitter.h"
 #include "AOTSlotEmitter.h"
 #include "AOTState.h"
@@ -291,7 +292,13 @@ Boxed AccessEmitter::readWithInlineSiteCheck(const ValueContext& read, Boxed rec
 Boxed AccessEmitter::readSharedProperty(const OperationContext& context, Boxed receiver, PropertyKeyID key, StubKey stub)
 {
     auto readByName = [&] {
-        return Boxed(callStub(context, stub, { receiver.value() }, { .numberedImmediate = NumberedImmediate { mentionOfName(key) } }).first);
+        const Block& block = m_code.at(context.block());
+        bool hasSite = !isSymbolOfRealm(key) && comesAgain(context) && (block.frequency != BlockFrequency::Rare || block.keepsSitesThoughRare);
+        std::optional<NumberedImmediate> answers = hasSite ? answersAtSite(context, key, SiteUse::Read) : std::nullopt;
+        if (!answers)
+            return Boxed(callStub(context, stub, { receiver.value() }, { .numberedImmediate = NumberedImmediate { mentionOfName(key) } }).first);
+        bool asksShapeFirst = m_plan.slots().someLayoutWrittenInHasField(m_program.at(m_unit.function).module, key);
+        return Boxed(callStub(context, stub == findSharedById() ? findSharedAtSite(asksShapeFirst) : getSharedAtSite(asksShapeFirst), { receiver.value() }, { .numberedImmediate = *answers }).first);
     };
     if (m_program.nameClassOf(key) != NameClass::Length)
         return readByName();
@@ -2499,7 +2506,11 @@ void AccessEmitter::generateElemGet(const ValueContext& value)
 {
     if (value->isShared()) {
         StubKey stub = typeOf(value->propertyOperand()).isNumber() ? getSharedElement() : getSharedByVal();
-        define(value, Boxed(callStub(value, stub, { in<Boxed>(value->objectOperand()).value(), boxedKeyOf(value).value() }).first));
+        auto askStub = [&] { return Boxed(callStub(value, stub, { in<Boxed>(value->objectOperand()).value(), boxedKeyOf(value).value() }).first); };
+        if (typeOf(value->propertyOperand()).isNumber() && value->expectedElements() == ExpectedElements::Anything)
+            SharedElementEmitter(m_generator).defineElement(value, value->objectOperand(), value->propertyOperand(), askStub);
+        else
+            define(value, askStub());
         return;
     }
     Boxed object = in<Boxed>(value->objectOperand());
