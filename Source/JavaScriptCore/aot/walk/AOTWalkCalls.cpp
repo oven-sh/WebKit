@@ -23,6 +23,7 @@
 #include "AOTWalkKnown.h"
 #include "AOTWalkKnownCalls.h"
 #include "AOTWalkScalarReplacement.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkBirths.h"
 #include "AOTTypeRelations.h"
 #include <algorithm>
@@ -1505,6 +1506,12 @@ static ValueID findListSpreadBehindArgumentsInWalkCalls(const BodyIndex& index, 
     return index.value(spread).as<Opcode::AppendSpread>().iterableOperand();
 }
 
+// The spread locks its source. The call is analyzed as taking the copy, so it would read the source without the lock.
+static bool spreadsSharedListInWalkCalls(Walker& walker, const BodyValue& call, Reference source)
+{
+    return isSharedOperation(walker, ValueID(call.id().index() - 1)) && !isFreshPristineArray(walker, source);
+}
+
 static ValueID findLastOperationThatIsObservedInWalkCalls(const Code& code, BlockID block)
 {
     for (unsigned blocksLeft = 2; blocksLeft; --blocksLeft) {
@@ -1541,7 +1548,8 @@ static Reference findSpreadCopySource(Walker& walker, const BodyValue& call, Ref
     const Operation& append = code.at(last);
     if (append.opcode != Opcode::AppendElements || append.arrayOperand() != copy.id())
         return { };
-    return Reference::value(append.sourceOperand());
+    Reference source = Reference::value(append.sourceOperand());
+    return spreadsSharedListInWalkCalls(walker, call, source) ? Reference() : source;
 }
 
 Reference findElidableSpreadSource(Walker& walker, const BodyValue& call, Reference copy)
@@ -1667,7 +1675,7 @@ bool listSpreadBehindArgumentsIsRestListOf(Walker& walker, const BodyValue& call
     ValueID spreadList = findListSpreadBehindArgumentsInWalkCalls(index, list, call.id());
     if (!spreadList || index.value(list).as<Opcode::NewArray>().elementsOperands().size() != callee.numberOfPositionalParameters())
         return false;
-    return spreadAppendsElementsOfListAsMade(walker, spreadList);
+    return spreadAppendsElementsOfListAsMade(walker, spreadList) && !spreadsSharedListInWalkCalls(walker, call, walker.referenceBoundTo(spreadList));
 }
 
 static bool walkCallListInWalkCalls(Walker& walker, const BodyValue& call)
