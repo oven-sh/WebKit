@@ -414,10 +414,13 @@ A restricted array keeps its type, so a program that mentions `Thread.restrict` 
 An operation that the sharing analysis does not call shared has the code that it has without threads, and takes no lock. A shared one
 stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
 `AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push, pop or grow a full vector under it. The reads are in line too, except in code that is rare or runs once.
-They compare the index with the length before the second look at the header, which then vouches for both.
+They compare the index with the length before the second look at the header, which then vouches for both. A read that follows `i < list.length`
+with nothing in between goes on from the header and the butterfly of that length, so the two are one such read. The generic copy of a loop has its reads in line too.
+A header that has the reader's own [tag](#owners) each time vouches for more: another thread takes the tag off before it locks, and only this one puts it back.
+So a hole is one, and an array whose elements may move is read in the same way.
 Where the library tests for an element and then reads it unchecked, as `map()` and its like do, the walk makes one such read of the two, so nothing of
 the storage is kept over a callback. With [owners](#owners), the entries of `indexOf()`, `includes()`, `slice()`, `shift()`, `unshift()`, `reverse()` and `splice()` are
-stubs that lock, and that of `concat()` is one section.
+stubs that lock, and that of `concat()` is one section. `sort()` of a few flat strings is one step under the lock. With `(a, b) => a - b` it sorts a copy and puts that back, as with any comparator.
 Others find, insert and delete keys of a `Map` or a `Set` under the lock. A step through one takes no lock, and looks afterwards whether the table is unlocked and live.
 Only the first locks, to mark the table as walked. The step of an iterator object locks the iterator, and reads what that walks without a lock.
 Spread, destructuring and calls with a list use the stubs for one thread, with one operand locked (`LockOfOperand`). The other has to be a literal that no other thread has.
@@ -754,7 +757,8 @@ operations are optimized as in a program without threads, and so are shared ones
   Where the stores can race, an object or a class has escaped at the store that publishes it, not at the next call: fields, static fields and a `prototype`
   that come after that store are not taken to be there. See "What Link assumes of races".
 - **Class guards** speak for all objects of a class, and a thread can end one for an object that only it has so far. So the guards of classes that several
-  threads use are asked again behind each shared operation or call by which an object can arrive.
+  threads use are asked again behind each shared operation or call by which an object can arrive. A method that a guess reads to test it arrives only when the
+  operation is over or another begins: until then the guards are used for the receiver, which was there before they were asked.
 - **First stores.** A binding that is stored once stays as it is when it has been found filled. Until then another thread may fill it, so its read leaves a
   loop only behind a test. A promoted scope is read without the closure that leads to it, so its reads leave only the loops of functions that have the scope.
 
@@ -777,8 +781,13 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   bit again for twenty times as long as that took, up to 100 ms, and run their generic copies meanwhile.
 - **Reads.** A shared field, variable or element that the loop does not write may be read in front of it. A pause makes those loads again, and ends the burst
   if one differs or cannot be made. So a loop sees a lasting write within 2048 turns, or 16384 if it is vectorized. It can miss a value that comes and goes in between.
+  If the loop stores to other lists than the one whose element it has read in front, holding them tests that they are other lists.
+- **Lookups.** A property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
+  lists while it looks again: it marks the slots, a writer empties a marked slot instead of waiting, and the loop takes each back by a compare-and-swap or ends.
+- **Literals.** A burst appends only to a literal that no other thread can have: on each way from where it is made, it is only the holder of accesses that run no other code
+  (`Bursts::isUnpublishedUpTo()`). Its room is reserved before the first list is held, by a guess at the length of the source. A turn that finds no room goes to the generic copy.
 - **Stores** are made in their turn and never undone. One that the walk would undo is made behind the turn's last test instead, and the lists that are read in
-  between must then be other lists.
+  between must then be other lists, unless the two positions are a constant apart.
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
 
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that
