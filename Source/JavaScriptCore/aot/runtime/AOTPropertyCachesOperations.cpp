@@ -32,6 +32,7 @@
 #include "Lookup.h"
 #include "NumericStrings.h"
 #include "ProxyObject.h"
+#include "RegExpObject.h"
 
 namespace JSC { namespace AOT {
 
@@ -1664,12 +1665,20 @@ static void flattenSharedTableThatIsOnlyRead(VM& vm, JSValue base)
     Object::ensureStructureForExtraPropertiesIfNeeded(vm, base.asCell());
 }
 
+// A restricted one has another ClassInfo.
+static RegExpObject* regExpIfNamesLastIndex(VM& vm, JSValue base, UniquedStringImpl* uid)
+{
+    return uid == vm.propertyNames->lastIndex.impl() && base.isCell() && base.asCell()->classInfo() == RegExpObject::info() ? uncheckedDowncast<RegExpObject>(base) : nullptr;
+}
+
 static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedStringImpl* uid)
 {
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
     ++instance->propertyCaches.slowPathReadCount;
+    if (RegExpObject* regExp = regExpIfNamesLastIndex(vm, base, uid))
+        return regExp->getLastIndex();
     SharedCellLocker locker { cellToLock(base) };
     flattenSharedTableThatIsOnlyRead(vm, base);
     NamedAccess access { instance, Identifier::fromUid(vm, uid), std::nullopt };
@@ -1710,6 +1719,10 @@ static void putToSharedObject(Instance* instance, JSValue base, UniquedStringImp
 {
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
+    if (RegExpObject* regExp = regExpIfNamesLastIndex(vm, base, uid); regExp && mode != PutMode::Define) {
+        regExp->setLastIndex(globalObject, value, mode != PutMode::Sloppy);
+        return;
+    }
     auto scope = DECLARE_THROW_SCOPE(vm);
     NamedAccess access { instance, Identifier::fromUid(vm, uid), std::nullopt };
     if (base.isUndefinedOrNull()) [[unlikely]] {

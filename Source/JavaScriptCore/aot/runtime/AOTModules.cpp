@@ -5865,7 +5865,7 @@ std::optional<ModuleID> Modules::findFormThatStatementLoaded(const Identifier& k
         if (data(importer).kind != ModuleKind::SourceText || standsForWholeModule(importer))
             continue;
         for (const ModuleRequestData& request : m_table.imports(importer)) {
-            if (forms.contains(request.targetModule()) && wasImporterLoaded(importer))
+            if (forms.contains(request.targetModule()) && !onlyRunsDataFileEarly(request) && wasImporterLoaded(importer))
                 return request.targetModule();
         }
     }
