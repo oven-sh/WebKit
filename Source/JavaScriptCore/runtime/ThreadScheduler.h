@@ -125,6 +125,8 @@ public:
         // What has been started so far is the current Thread's. A client that returns something keeps that apart from what other Threads
         // start, waits only in waitForEvents(), and wakes the Thread with ring(). Otherwise the Threads of a VM have one loop.
         virtual void* claimEventLoop(VM&, ThreadMailbox&) { return nullptr; }
+        // Whether the current Thread has something that another might wait for without parking. Its time slice is longer then.
+        virtual bool holdsForeignLock(VM&) { return false; }
         // Null stands for one that nobody has claimed, as the current one is again after runEventLoop().
         virtual void switchToEventLoop(VM&, void*) { }
         // Rings once when there is an event. A client that has these can give waitForEvents() a pointer in place of a descriptor.
