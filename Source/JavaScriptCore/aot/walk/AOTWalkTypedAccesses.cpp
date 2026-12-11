@@ -917,7 +917,7 @@ static bool mayFindSlotEmptyInTypedAccess(const Walker& walker, const ReceiversO
 
 static bool emptySlotTakesPrimitiveAbove(const Walker& walker, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, PropertyKeyID key)
 {
-    if ((!field.isAppended && !field.isDeclaredByStores) || field.isNamedAbove || !field.isMovedOutByNoStore || field.coverage != CoverageOfTypedAccess::EveryReceiver || possibleChangesForbid(changesThatMayReachFieldForTypedAccess(receivers, field), TypedAccess::ReadsSlotThatMayBeEmpty))
+    if ((!field.isAppended && !field.isDeclaredByStores) || field.isNamedAbove || field.mayBeListedWithoutStorage || !field.isMovedOutByNoStore || field.coverage != CoverageOfTypedAccess::EveryReceiver || possibleChangesForbid(changesThatMayReachFieldForTypedAccess(receivers, field), TypedAccess::ReadsSlotThatMayBeEmpty))
         return false;
     const Program& program = walker.program();
     const LinkTables& link = linkTablesForTypedAccesses(walker);
