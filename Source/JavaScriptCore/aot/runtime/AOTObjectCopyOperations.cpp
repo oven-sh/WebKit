@@ -593,11 +593,9 @@ JSC_DEFINE_JIT_OPERATION(operationAOTCopySharedDataPropertiesByFieldMap, void, (
     // The stub has let go of the source, which may no longer have what it has moved.
     if (auto* copy = static_cast<const MappedCopy*>(copyLeftUnfinished))
         clearFieldsMovedInVain(*copy, copy->moves.end(), target);
-    {
-        SharedCellLocker locker { cellToLock(JSValue::decode(source)) };
-        if (tryCopyByFieldMapWithoutFrame(*instance, target, source, excludedRun) || tryCopyFollowingPlanWithoutFrame(*instance, target, source, excludedRun))
-            OPERATION_RETURN(scope);
-    }
+    SharedCellLocker locker { cellToLock(JSValue::decode(source)) };
+    if (tryCopyByFieldMapWithoutFrame(*instance, target, source, excludedRun) || tryCopyFollowingPlanWithoutFrame(*instance, target, source, excludedRun))
+        OPERATION_RETURN(scope);
     scope.release();
     copyDataPropertiesAsBeforeOrByAnyWay(instance, globalObject, vm, target, source, excludedRun, 0, nullptr);
     OPERATION_RETURN(scope);
