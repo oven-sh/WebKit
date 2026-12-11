@@ -57,7 +57,7 @@ v(CallToStringAtSite, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, 
 v(CallMethodAtSite, CalledByCode, (UnderAnyName, UnderNameWithColumn), FormAxis | CountAxis, 0, N, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, CallMethodAtSite)
 v(CallMethodAtSiteLending, CalledByCode, (First, Second, FirstAndSecond, FirstUnderNameWithColumn, SecondUnderNameWithColumn, FirstAndSecondUnderNameWithColumn), FormAxis | CountAxis, 1, N, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, CallMethodAtSiteLending)
 
-v(PrivateGet, CalledByCode, (), CountAxis, 0, 20, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PrivateGet)
+v(PrivateGet, CalledByCode, (), CountAxis, 0, 19, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PrivateGet)
 
 v(PutKnownField, CalledByCode, (Strict, Sloppy, Define), FormAxis | CountAxis, 0, 3, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PutKnownField)
 v(PutByIdOnce, CalledByCode, (Strict, Sloppy, Define), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PutByIdOnce)

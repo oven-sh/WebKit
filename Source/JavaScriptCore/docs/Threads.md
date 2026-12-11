@@ -738,7 +738,7 @@ The analysis needs Link's facts, so a rule of the scan or of Link that rests on 
 
 This is not circular: up to the first race that breaks an assumption, Link's facts hold, so the analysis sees both sides of that race. So name an operation for every place that another thread would have to touch to break the rule, and keep `usesThreads` if there is none, or if the rule itself would hide one side from the analysis.
 
-Link follows what the function of a `Thread` returns to `join()` and `asyncJoin()`, so a result keeps its proven types and its small layout. `Thread.current` is a second way to the same object. If the program reads it, or unseen code can run, every `Thread` escapes with its result (`threadsMayFindThemselves()`). The program counts as reading it once it loses sight of the global object, of `Thread` or of its prototype, or may ask a `Thread` for its constructor.
+Link follows what the function of a `Thread` returns to `join()` and `asyncJoin()`, so a result keeps its proven types and its small layout. `Thread.current` is a second way to the same object. If the program reads it, or unseen code can run, every `Thread` escapes with its result (`threadsMayFindThemselves()`). The program counts as reading it once it loses sight of the global object, of `Thread` or of its prototype, or may ask a `Thread` for its constructor. So it does once it writes on `Thread` or asks it for a name that is not its own, since that may run an accessor.
 
 ### Where it could be more precise
 

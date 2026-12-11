@@ -9775,8 +9775,6 @@ void WriterOfLinkLayouts::writeLayouts()
         linked.listsEveryMemberAbove = !m_flow.namesMayBeIncomplete(id, ClassSide::Prototype);
         linked.listsEveryStaticMember = !m_flow.namesMayBeIncomplete(id, ClassSide::Static);
         linked.isFilledUnderComputedKeys = m_isFilledUnderComputedKeys.quickGet(index);
-        linked.isKnownByFamily = m_flow.mayBeKnownByFamily(id);
-        linked.isListed = m_flow.keysBecomeTexts(id) || !m_flow.findOwnValues(id).empty();
         linked.instancesAreLaidAsPrototypes = m_flow.layoutsWhoseInstancesAreLaidAsPrototypes.quickGet(index);
         linked.heritage = m_heritages[index];
         linked.hasSeveralHeritages = belowSeveralHeritages.quickGet(index);

@@ -714,9 +714,8 @@ static ExpectedStore expectedStoreOf(SlotRepresentation representation, JSValue 
         return ExpectedStore { isWritten, isWritten && isWrittenByStub, word };
     };
     auto writtenBits = [&](uint64_t bits) {
-        const bool isRotated = representation == SlotRepresentation::RotatedCell32;
-        word = replaceLowBytes(wordBefore, traits.width, isRotated ? rotateCell32(bits) : bits);
-        return ExpectedStore { true, !isRotated, word };
+        word = replaceLowBytes(wordBefore, traits.width, bits);
+        return ExpectedStore { true, true, word };
     };
     if (traits.valueKind == SlotValueKind::DeferredClosure)
         return { false, false, wordBefore };

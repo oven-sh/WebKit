@@ -246,13 +246,6 @@ void GuardEmitter::defineTestOfCompiledObject(const ValueContext& value, NOESCAP
     }));
 }
 
-// Where it may be another kind of cell, defineTestOfCompiledObject() has ruled out slim objects.
-LayoutSetID GuardEmitter::layoutsOfTestedObject(const ValueContext& value)
-{
-    const Type& type = typeOf(value->objectOperand());
-    return emitter<ShapeTestEmitter>().mayBeOtherThanCompiledObject(type) ? LayoutSetID() : type.layouts;
-}
-
 void GuardEmitter::generateHasNoExtraProperties(const ValueContext& value)
 {
     defineTestOfCompiledObject(value, [&] {
@@ -262,7 +255,7 @@ void GuardEmitter::generateHasNoExtraProperties(const ValueContext& value)
 
 Condition GuardEmitter::orderWordHasNoBits(const ValueContext& value, uint32_t bits)
 {
-    Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOf(in<CellPointer>(value->objectOperand()), layoutsOfTestedObject(value));
+    Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOf(in<CellPointer>(value->objectOperand()));
     return hasNoBits(orderWord, bits);
 }
 
@@ -289,7 +282,7 @@ void GuardEmitter::generateHasKeyOrder(const ValueContext& value)
         return;
     }
     defineTestOfCompiledObject(value, [&] {
-        Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOf(in<CellPointer>(value->objectOperand()), layoutsOfTestedObject(value));
+        Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOf(in<CellPointer>(value->objectOperand()));
         return equal(value->hasNoFlags() ? orderWord : bitAnd(orderWord, orderAndCountMask), static_cast<int32_t>(*expected));
     });
 }
@@ -297,10 +290,9 @@ void GuardEmitter::generateHasKeyOrder(const ValueContext& value)
 void GuardEmitter::generateAreHeldFieldsFilled(const ValueContext& value)
 {
     CellPointer cell = in<CellPointer>(value->objectOperand());
-    const LayoutID layout = value->layout();
-    Vector<FieldIndex, 8> held = fieldsHeldFilledInSlots(m_program, m_facts.linked(), m_plan.slots(), layout);
+    Vector<FieldIndex, 8> held = fieldsHeldFilledInSlots(m_program, m_facts.linked(), m_plan.slots(), value->layout());
     Vector<BeginningsOfKeyOrder, 2> beginnings = m_plan.keyOrders().beginningsThatList(value->layout(), held.span());
-    Word32 orderAndCount = bitAnd(emitter<ShapeTestEmitter>().orderWordOf(cell, types().layoutSets().ofSorted(singleElementSpan(layout))), word32(orderAndCountMask | orderWordHasFieldOutsideSlot));
+    Word32 orderAndCount = bitAnd(emitter<ShapeTestEmitter>().orderWordOf(cell), word32(orderAndCountMask | orderWordHasFieldOutsideSlot));
     auto isAmong = [&](const BeginningsOfKeyOrder& listed) {
         if (!listed.numberOfLongerOnes)
             return equal(orderAndCount, static_cast<int32_t>(listed.orderWordOfShortest));
@@ -932,7 +924,7 @@ void GuardEmitter::defineWhetherObjectIsPlainInstance(const ValueContext& value)
         else if (!value->conditions().isEmpty() && !AOT::hasFlag(build().options().testing, Wire::TestingSwitch::AssumeGuardsAndFacts))
             continueIf(areMembersUnchanged(value->conditions()));
         if (value->isAskedWhetherAsBorn()) {
-            continueIf(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell, value->receivers()), orderWordIntegrityBits | orderWordHasFieldOutsideSlot | (value->mayHoldAddedNames() ? 0 : orderWordHasExtraProperties)));
+            continueIf(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), orderWordIntegrityBits | orderWordHasFieldOutsideSlot | (value->mayHoldAddedNames() ? 0 : orderWordHasExtraProperties)));
             // A deletion does not mark an object of a shared layout.
             LayoutID layout = membersOf(types(), value->receivers())[0];
             if (m_facts.sharing().ofLayout(layout) == Sharing::Shared) {
@@ -990,7 +982,7 @@ void GuardEmitter::defineWhetherNoMemberIsFound(const ValueContext& value)
         PropertyKeyID key = value->key();
         std::optional<NumberedImmediate> answers = value->asksForNoExtraPropertyUnderKey() && !value->asksRunTime() ? emitter<AccessEmitter>().answersOf(value, key, SiteUse::AbsenceAmongExtraProperties) : std::nullopt;
         if (answers || value->asksRunTime()) {
-            Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOf(cell, value->receivers());
+            Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOf(cell);
             LBasicBlock holdsNoSuchProperty = newBlock();
             LBasicBlock hasSomeBit = newBlock();
             branch(hasNoBits(orderWord, bits), { normalEdge(holdsNoSuchProperty), rareEdge(hasSomeBit) });
@@ -1004,7 +996,7 @@ void GuardEmitter::defineWhetherNoMemberIsFound(const ValueContext& value)
                 branch(callWithoutSite<Condition>(RuntimeOperation::HasExtraProperty, { cell, identifierNumber(key) }, { .isOnRarePath = true }), { targets.notTaken, normalEdge(holdsNoSuchProperty) });
             m_out.appendTo(holdsNoSuchProperty);
         } else if (bits)
-            continueIf(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell, value->receivers()), bits));
+            continueIf(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), bits));
         if (value->asksForLayoutPrototype())
             continueIf(hasNoBits(loadByte(cell, m_heaps.JSCell_typeInfoFlags), JSC::IsPristine));
         bool shouldAssumeGuardsHold = AOT::hasFlag(build().options().testing, Wire::TestingSwitch::AssumeGuardsAndFacts);
@@ -1040,7 +1032,7 @@ void GuardEmitter::branchOnOwnPropertyByCell(const ValueContext& value, BranchTa
     LBasicBlock hasShape = newBlock();
     emitter<ShapeTestEmitter>().branchOnShapeIn(cell, receivers, typeOf(object), { normalEdge(hasShape), rareEdge(asksRunTime) });
     m_out.appendTo(hasShape);
-    Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOf(cell, receivers);
+    Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOf(cell);
     auto finishWithoutField = [&] {
         continueIf(hasNoBits(orderWord, orderWordHasExtraProperties));
         m_out.jump(targets.notTaken);

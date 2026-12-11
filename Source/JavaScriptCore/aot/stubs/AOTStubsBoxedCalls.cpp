@@ -236,7 +236,6 @@ static void emitObjectFreeze(StubAssembler& jit, GPRReg scratch, JumpList& calls
     }();
     callsHostFunction.append(jit.branchIfNotCell(object));
     callsHostFunction.append(jit.branchIfNotType(object, CompiledObjectType));
-    callsHostFunction.append(branchIfSlimObject(jit, object));
     callsHostFunction.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(static_cast<int32_t>(orderWordHasExtraProperties | orderWordIntegrityBits))));
     loadStructure(jit, object, scratch);
     callsHostFunction.append(jit.branchTest32(CCallHelpers::NonZero, Address(scratch, Structure::bitFieldOffset()), TrustedImm32(Structure::s_mayBePrototypeBits)));
@@ -290,7 +289,6 @@ static void emitObjectIntegrityTest(StubAssembler& jit, GPRReg scratch, JumpList
     returnBoxedBoolean(jit, testsExtensibility);
 
     isCompiledObject.link(&jit);
-    callsHostFunction.append(branchIfSlimObject(jit, object));
     jit.branchTest32(CCallHelpers::Zero, Address(object, offsetOfOrderWord), TrustedImm32(static_cast<int32_t>(orderWordIntegrityBits))).linkTo(isExtensible, &jit);
     callsHostFunction.append(jit.jump());
 
@@ -2327,7 +2325,7 @@ static void branchUnlessReceiverFindsBuiltin(StubAssembler& jit, const BoxedCall
             isOfClassAndAsMade.append(jit.branch16(CCallHelpers::Equal, Address(receiver, JSCell::typeInfoTypeOffset()), TrustedImm32(handler.receiverTypes->first | *flagsOfReceiverAsItsClassMakesIt(handler) << 8)));
         if (looksBehind) {
             looksBehind->isOfNextClassAndAsMade.append(jit.branch16(CCallHelpers::Equal, Address(receiver, JSCell::typeInfoTypeOffset()), TrustedImm32(looksBehind->next.receiverTypes->first | *flagsOfReceiverAsItsClassMakesIt(looksBehind->next) << 8)));
-            looksBehind->isCompiledObject.append(branchIfHasShapeWord(jit, receiver));
+            looksBehind->isCompiledObject.append(jit.branchTest8(CCallHelpers::NonZero, Address(receiver, offsetOfShapeWord + 3), TrustedImm32(compiledObjectShapeBit >> 24)));
         }
         looksUp.append(jit.branchIfNotType(receiver, *handler.receiverTypes));
     }

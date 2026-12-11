@@ -2244,7 +2244,7 @@ bool StateOfLinkReach::threadsMayFindThemselves()
 {
     if (m_builtinsInReach.unseenCodeCanRun() || m_builtinsInReach.loaderOfMachineCodeIsInUse() || m_flow.testRuns().isTestRun())
         return true;
-    return m_builtinsInReach.isOutOfSight(Builtins::Thread) || m_builtinsInReach.isInReach(Builtins::ThreadCurrent);
+    return m_builtinsInReach.isOutOfSight(Builtins::Thread) || m_builtinsInReach.isInReach(Builtins::ThreadCurrent) || m_builtinsInReach.threadConstructorIsWritten();
 }
 
 bool StateOfLinkReach::anyListenerMayReceivePromises()

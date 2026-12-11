@@ -361,7 +361,6 @@ std::optional<PropertyOffset> fieldOffsetForSiteCache(JSGlobalObject* globalObje
     case SlotRepresentation::Int8:
     case SlotRepresentation::Uint16:
     case SlotRepresentation::Int16:
-    case SlotRepresentation::RotatedCell32:
         return invalidOffset;
     }
     RELEASE_ASSERT_NOT_REACHED();

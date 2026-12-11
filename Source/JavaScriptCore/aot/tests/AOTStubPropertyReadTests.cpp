@@ -248,9 +248,7 @@ static bool tryWrite(SlotRepresentation representation, void* slot, JSValue valu
     if (value.isCell()) {
         if (!traits.holdsCell)
             return false;
-        if (representation == SlotRepresentation::RotatedCell32)
-            *static_cast<uint32_t*>(slot) = rotateCell32(MarkedBlockCage::encode(cageBase, value.asCell()));
-        else if (traits.isNarrowReference)
+        if (traits.isNarrowReference)
             *static_cast<uint32_t*>(slot) = MarkedBlockCage::encode(cageBase, value.asCell());
         else
             *static_cast<uint64_t*>(slot) = bitsOf(value);

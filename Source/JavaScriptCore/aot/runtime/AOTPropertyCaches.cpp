@@ -3604,14 +3604,13 @@ void PropertyCaches::fillSiteAnswers(uint32_t place, JSCell* base, uint32_t iden
     if (compiledObjectStructureOrNull(structure)) {
         auto* object = uncheckedDowncast<Object>(base);
         const FieldData* field = object->fieldNamed(m_state, name.uid);
-        bool goesByStructure = object->bearsMark() || object->isSlim();
-        bool isLeftOut = field && isRead(use) && !object->isSlim() && !object->isInSlot(*field) && (!(object->orderWord() & orderWordHasFieldOutsideSlot) || structureSaysFieldIsAbsent(*structure, name));
+        bool isLeftOut = field && isRead(use) && !object->isInSlot(*field) && (!(object->orderWord() & orderWordHasFieldOutsideSlot) || structureSaysFieldIsAbsent(*structure, name));
         if (isLeftOut && fillAboveFieldLeftOut(place, use, *object, name))
             return;
         if (std::optional<uint32_t> offset = field ? offsetOfPlainValueInCell(*field) : std::nullopt; offset && (object->isInSlot(*field) || isLeftOut)) {
             const SiteAnswers* answers = m_answersAtSites.answersOf(place);
             bool hasRoomOnlyByStructure = answers && answers->holdsShape() && answers->first.key != object->shapeWord() && (!answers->second.key || isRoad(use, answers->second) || stubFollowsFurtherAnswers);
-            if (isRead(use) && !hasRoomOnlyByStructure && !goesByStructure) {
+            if (isRead(use) && !hasRoomOnlyByStructure && !object->bearsMark()) {
                 m_answersAtSites.fillByShape(place, use, SiteAnswers::byShape(object->shapeWord(), *offset), stubJumpsToArmOfAnswer ? SiteAnswers::tryByStructure(use, id, SiteAnswers::Form::OwnFieldInCell, *offset) : std::nullopt);
                 return;
             }
@@ -3624,12 +3623,12 @@ void PropertyCaches::fillSiteAnswers(uint32_t place, JSCell* base, uint32_t iden
         if (std::optional<SiteAnswers::Answer> answer = field && isRead(use) ? answerForTypedSlotInCell(*object, *field) : std::nullopt; answer && (object->isInSlot(*field) || isLeftOut)) {
             const SiteAnswers* answers = m_answersAtSites.answersOf(place);
             bool hasRoomOnlyByStructure = answers && answers->holdsShape() && answers->first.key != answer->key && (!answers->second.key || isRoad(use, answers->second));
-            std::optional<SiteAnswers::Form> form = hasRoomOnlyByStructure || goesByStructure ? SiteAnswers::formByStructureOfSlotInCell(field->slot.representation()) : std::nullopt;
+            std::optional<SiteAnswers::Form> form = hasRoomOnlyByStructure || object->bearsMark() ? SiteAnswers::formByStructureOfSlotInCell(field->slot.representation()) : std::nullopt;
             if (std::optional<SiteAnswers::Answer> byStructure = form ? SiteAnswers::tryByStructure(use, id, *form, field->slot.offset) : std::nullopt) {
                 m_answersAtSites.fill(place, use, { *byStructure }, name.uid, { });
                 return;
             }
-            if (goesByStructure)
+            if (object->bearsMark())
                 m_answersAtSites.didFailToFill(place);
             else {
                 std::optional<SiteAnswers::Form> sameForm = stubJumpsToArmOfAnswer ? SiteAnswers::formByStructureOfSlotInCell(field->slot.representation()) : std::nullopt;

@@ -163,7 +163,6 @@ private:
         case SlotRepresentation::Int8:
         case SlotRepresentation::Uint16:
         case SlotRepresentation::Int16:
-        case SlotRepresentation::RotatedCell32:
         case SlotRepresentation::Int32:
         case SlotRepresentation::Uint32:
         case SlotRepresentation::Int64:

@@ -503,7 +503,6 @@ void answerFromObjectsAndReturn(StubAssembler& jit, ObjectLookupQuestion questio
     hasOwnLookup.link(&jit);
     isUnknown.append(jit.branchTest32(CCallHelpers::NonZero, Address(r.uid, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIsSymbol())));
     JumpList isNotCompiledObject = branchIfNotCompiledObjectOfThisImage(jit, r.object);
-    isUnknown.append(branchIfSlimObject(jit, r.object));
     answerByFieldRecordAndReturn(jit, question, r, name, isUnknown);
     jit.branchTest32(CCallHelpers::Zero, Address(r.object, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)).linkTo(askObjectAbove, &jit);
     loadStructure(jit, r.object, r.structure);
@@ -735,7 +734,6 @@ void replaceOwnValueAndReturn(StubAssembler& jit, SlotOperation operation, const
 
     JumpList hasNoField;
     cannot.append(branchIfNotCompiledObjectOfThisImage(jit, owner));
-    cannot.append(branchIfSlimObject(jit, owner));
     cannot.append(jit.branchTest32(CCallHelpers::Zero, Address(owner, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)));
     locateFieldOfObject(jit, r, name, hasNoField, cannot);
     cannot.append(jit.jump());
@@ -1105,7 +1103,7 @@ void generateGetByIdKeepingRegisters(StubAssembler& jit)
     isNotInAccessTable.link(&jit);
     if (!nameHasColumn)
         hasOtherName.append(jit.branch32(CCallHelpers::Above, name, TrustedImm32(RowDisplacementTable::maxColumn)));
-    Jump isNotCompiledObject = branchUnlessHasShapeWord(jit, R0);
+    Jump isNotCompiledObject = jit.branchTest8(CCallHelpers::Zero, Address(R0, offsetOfShapeWord + 3), TrustedImm32(compiledObjectShapeBit >> 24));
     Label asksFrontTable = jit.label();
     askFrontTable(ReceiverOfFrontProbe::IsCompiledObject);
     isNotCompiledObject.link(&jit);
@@ -1220,7 +1218,7 @@ void generateGetById(StubAssembler& jit)
         isNoFieldOfCompiledObject.link(&jit);
         returnValueByAccessTable(jit, { { R0, name, T11, T12 }, T14, T10 }, isNotInAccessTable);
         isNotInAccessTable.link(&jit);
-        Jump isNotCompiledObject = branchUnlessHasShapeWord(jit, R0);
+        Jump isNotCompiledObject = jit.branchTest8(CCallHelpers::Zero, Address(R0, offsetOfShapeWord + 3), TrustedImm32(compiledObjectShapeBit >> 24));
         behindFieldTable = jit.label();
         jit.load32(Address(R0, JSCell::structureIDOffset()), T11);
         readByFrontTable(jit, { R0, name, T11, cell, T10, T13, ReceiverOfFrontProbe::IsCompiledObject, true }, R0, hasOtherName);
