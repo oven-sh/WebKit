@@ -448,7 +448,7 @@ In a compiled program, a `Map` or a `Set` whose writers keep meeting other threa
 order, and iterators see a table that has grown. So does whoever gets the lock back after a call to JavaScript or a wait. It is not striped again for twenty times as much work as that took.
 
 - A *segment* has the keys of one range of hashes, and a lock that is also its version. A full one is split by the thread that needs room, so no thread ever copies the whole table.
-  The segments are a list, and the directory is only a hint into it.
+  The segments are a list, and the directory is only a hint into it. A table whose directory cannot grow or would get too sparse is settled.
 - A lookup writes nothing but, rarely, that hint. An overwrite is a compare-and-swap of key and value together, and whoever moves or deletes an entry takes its key first.
 - An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, and everywhere but on Linux x64, stamps come from one counter.
 - Settling can neither throw nor collect. So a striped table keeps addresses in the cage, without pages, for an ordinary table with all of its slots (`LargeCellReserve`). If those cannot grow it is settled,

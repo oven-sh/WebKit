@@ -573,9 +573,11 @@ ALWAYS_INLINE JSValue StripedTable::add(VM& vm, const Key& key, const Matches& m
                 return { };
             uint64_t free = body.freeSlots();
             if (!free) [[unlikely]] {
-                if (!trySplit(vm, place.segment, place.version))
-                    return { };
-                continue;
+                if (trySplit(vm, place.segment, place.version))
+                    continue;
+                // Or the directory would stay as it is, and every later key would have a list of segments to walk.
+                lockOwnerAndSettle();
+                return { };
             }
             unsigned slot = body.slotFor(key.tag, free);
             StripedTableInternal::prefetchForWriting(&body.pair(slot));
