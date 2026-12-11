@@ -4209,7 +4209,7 @@ enum class TraitOfWriteInLinkLayouts : uint16_t {
     FillsObjectBeingConstructed = 1 << 5,
     BringsUndefinedOrNull = 1 << 6,
     MayChangePrototype = 1 << 7,
-    FillsResultOfConstruction = 1 << 8,
+    FillsObjectInsideItsConstructor = 1 << 8,
 };
 
 class OnlyFunctionsInLinkLayouts {
@@ -4724,7 +4724,7 @@ private:
     BitVector m_lostFamiliesGivenValuesUnderEveryKey;
     BitVector m_fieldsReadInFrontOfDefinition;
     HashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_keysReadInFrontOfDefinitionThroughLost;
-    HashMap<uint64_t, uint8_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_writesNotedThroughFamilies;
+    HashMap<uint64_t, uint16_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_writesNotedThroughFamilies;
 
     static constexpr uint32_t formsOfDataProperties = [] {
         uint32_t forms = 0;
@@ -6431,7 +6431,7 @@ WriterOfLinkLayouts::Traits WriterOfLinkLayouts::traitsOfStoreOfMaker(FunctionID
         return Trait::GivesUndefinedToObjectBeingMade;
     if (!isConstructing)
         return { };
-    return subject.kind == SummaryNode::Kind::ResultOfCall ? Traits { Trait::FillsObjectBeingConstructed, Trait::FillsResultOfConstruction } : Traits { Trait::FillsObjectBeingConstructed };
+    return subject.kind == SummaryNode::Kind::ResultOfCall ? Traits { Trait::FillsObjectBeingConstructed } : Traits { Trait::FillsObjectBeingConstructed, Trait::FillsObjectInsideItsConstructor };
 }
 
 static ValueID stripChecksInLinkLayouts(const BodyIndex& index, ValueID value)
@@ -8662,7 +8662,7 @@ void WriterOfLinkLayouts::noteWrite(const LinkType& subject, PropertyKeyID key, 
     case LinkType::Objects::Family: {
         bool comesFromDescriptor = (m_definitionAtHand && m_definitionAtHand->isByDescriptor) || m_changeByDescriptorIsAtHand || m_accessorOfLiteralIsAtHand;
         if (!comesFromDescriptor) {
-            uint8_t& noted = m_writesNotedThroughFamilies.add(static_cast<uint64_t>(subject.family.index()) << 32 | key.bits(), 0).iterator->value;
+            uint16_t& noted = m_writesNotedThroughFamilies.add(static_cast<uint64_t>(subject.family.index()) << 32 | key.bits(), 0).iterator->value;
             if ((noted & traits.toRaw()) == traits.toRaw())
                 return;
             noted |= traits.toRaw();
@@ -8819,7 +8819,7 @@ void WriterOfLinkLayouts::noteWriteInto(LayoutID layout, PropertyKeyID key, Trai
     }
     if (traits.contains(Trait::FillsObjectBeingConstructed)) {
         m_fieldsFilledByConstructors.quickSet(cellOf(*found));
-        if (!traits.contains(Trait::FillsResultOfConstruction))
+        if (traits.contains(Trait::FillsObjectInsideItsConstructor))
             m_fieldsFilledInsideConstructors.quickSet(cellOf(*found));
     }
     if (traits.contains(Trait::BringsUndefinedOrNull))
