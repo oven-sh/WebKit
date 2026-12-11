@@ -548,7 +548,7 @@ bool needsUnsharedOperand(StubKey key, const StubOptions& options)
     if ((family == CallWithArray || family == ConstructWithArray) && (key.form() & formBitOfSharedList))
         return false;
     bool iteratesCollection = family == NewIterator && key != newIterator(IteratedClass::Array);
-    return (options.usesThreads && std::ranges::contains(ofObjects, family))
+    return (options.sharesObjects && std::ranges::contains(ofObjects, family))
         || (options.sharesArrays && std::ranges::contains(ofArrays, family))
         || (options.sharesCollections && (iteratesCollection || std::ranges::contains(ofCollections, family)));
 }
