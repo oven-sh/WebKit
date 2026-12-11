@@ -183,6 +183,7 @@ const fuzzRaces = (() => {
         x.map(F).take(3).toArray()
         (function* () { yield* x; })().next()`;
 
+    // A Proxy refuses new prototypes, because a cycle through one is allowed and makes some built-in functions loop.
     const kinds = {
         object: {
             lanes: "key",
@@ -200,7 +201,7 @@ const fuzzRaces = (() => {
                 new Stamp({ })
                 JSON.parse('{"a":1,"b":[1,2],"c":"x"}')
                 new String("abc")
-                new Proxy({ a: 1 }, { })`,
+                new Proxy({ a: 1 }, { setPrototypeOf: () => false })`,
             operations: onProperties,
         },
         array: {
@@ -508,7 +509,7 @@ const fuzzRaces = (() => {
                 new DisposableStack
                 new AsyncDisposableStack
                 new ThreadLocal
-                { const { proxy, revoke } = Proxy.revocable({ a: 1, b: () => revoke() }, { get: Reflect.get, has: F }); return proxy; }
+                { const { proxy, revoke } = Proxy.revocable({ a: 1, b: () => revoke() }, { get: Reflect.get, has: F, setPrototypeOf: () => false }); return proxy; }
                 new Intl.Collator
                 new Intl.DateTimeFormat("en", { dateStyle: "full" })
                 new Intl.DisplayNames("en", { type: "language" })
