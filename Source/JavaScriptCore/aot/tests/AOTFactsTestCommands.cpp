@@ -219,6 +219,8 @@ static ASCIILiteral nameInFactsText(SummaryTrait trait)
         return "SuspendsAfterStart"_s;
     case SummaryTrait::CallsAccessorDefiner:
         return "CallsAccessorDefiner"_s;
+    case SummaryTrait::MayCallBaseConstructor:
+        return "MayCallBaseConstructor"_s;
     }
     RELEASE_ASSERT_NOT_REACHED();
 }

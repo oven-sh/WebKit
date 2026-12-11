@@ -315,7 +315,7 @@ private:
 
     // Air::Inst owns its out-of-line argument buffer using the same allocator as Vector, so that a
     // Vector<Arg>'s heap buffer can be adopted directly (see the Vector<Arg>&& constructor).
-    using ArgMalloc = WTF::VectorBufferMalloc;
+    using ArgMalloc = WTF::MallocForElements<Arg, WTF::VectorBufferMalloc>;
 
     void setArgs(std::span<const Arg> arguments)
     {

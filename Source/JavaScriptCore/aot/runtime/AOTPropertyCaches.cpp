@@ -526,10 +526,9 @@ bool RowDisplacementTable::RowColumns::tryMakeRoomForOneMore()
         return true;
     uint16_t newCapacity = static_cast<uint16_t>(std::min<unsigned>(m_capacity * 2, UINT16_MAX));
     RELEASE_ASSERT(newCapacity > m_capacity);
-    void* taken = nullptr;
-    if (!tryFastMalloc(newCapacity * sizeof(uint16_t)).getValue(taken))
+    auto* newStorage = static_cast<uint16_t*>(StorageMalloc::tryMalloc(newCapacity * sizeof(uint16_t)));
+    if (!newStorage)
         return false;
-    auto* newStorage = static_cast<uint16_t*>(taken);
     memcpy(newStorage, storage(), m_size * sizeof(uint16_t));
     if (m_capacity != inlineCapacity)
         fastFree(storage());
@@ -557,8 +556,10 @@ RowDisplacementTable::Rows::~Rows()
 bool RowDisplacementTable::Rows::tryAlloc()
 {
     if (!(m_size % rowsInSegment)) {
-        void* segment = nullptr;
-        if (!m_segments.tryReserveCapacity(std::max<size_t>(m_segments.size() + 1, m_segments.size() == m_segments.capacity() ? m_segments.capacity() * 2 : 0)) || !tryFastMalloc(rowsInSegment * sizeof(Row)).getValue(segment))
+        if (!m_segments.tryReserveCapacity(std::max<size_t>(m_segments.size() + 1, m_segments.size() == m_segments.capacity() ? m_segments.capacity() * 2 : 0)))
+            return false;
+        void* segment = StorageMalloc::tryMalloc(rowsInSegment * sizeof(Row));
+        if (!segment)
             return false;
         m_segments.append(static_cast<Row*>(segment));
     }
@@ -841,8 +842,12 @@ NEVER_INLINE void HashedSlotTable::forgetPlacesCopiedFromSlotForStores(const Slo
 
 NEVER_INLINE void HashedSlotTable::forgetOrdinaryConstructorsWith(StructureID structureID)
 {
-    for (Instance* instance : m_vm.aotState().instances)
-        instance->headersOfPrototypeSlotsOfOrdinaryConstructors()[PlaceOfOrdinaryConstructor::indexFor(structureID.bits())] = 0;
+    unsigned place = PlaceOfOrdinaryConstructor::indexFor(structureID.bits());
+    for (Instance* instance : m_vm.aotState().instances) {
+        auto headers = instance->headersOfPrototypeSlotsOfOrdinaryConstructors();
+        headers[place] = 0;
+        headers[PlaceOfOrdinaryConstructor::otherWayOf(place)] = 0;
+    }
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES void HashedSlotTable::forgetPlacesCopiedFrom(const HashedSlot& filed)

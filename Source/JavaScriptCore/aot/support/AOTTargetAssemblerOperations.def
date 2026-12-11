@@ -194,6 +194,7 @@ AOT_ASSEMBLER_OPERATION(Both, Jump, branchIfNotEmpty, (BaseIndex address), (addr
 AOT_ASSEMBLER_OPERATION(Both, Jump, branchIfNotEmpty, (GPRReg gpr), (gpr))
 AOT_ASSEMBLER_OPERATION(Both, Jump, branchIfNotHeapBigInt, (GPRReg cellGPR), (cellGPR))
 AOT_ASSEMBLER_OPERATION(Both, Jump, branchIfNotInt32, (GPRReg gpr, TagRegistersMode mode AOT_DEFAULT(HaveTagRegisters)), (gpr, mode))
+AOT_ASSEMBLER_OPERATION(Both, Jump, branchIfNotNaN, (FPRReg fpr), (fpr))
 AOT_ASSEMBLER_OPERATION(Both, Jump, branchIfNotNumber, (GPRReg gpr, TagRegistersMode mode AOT_DEFAULT(HaveTagRegisters)), (gpr, mode))
 AOT_ASSEMBLER_OPERATION(Both, Jump, branchIfNotObject, (GPRReg cellGPR), (cellGPR))
 AOT_ASSEMBLER_OPERATION(Both, Jump, branchIfNotOther, (GPRReg valueGPR, GPRReg tempGPR), (valueGPR, tempGPR))

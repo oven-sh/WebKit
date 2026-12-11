@@ -77,7 +77,7 @@ JSC_DEFINE_HOST_FUNCTION(constructJSWebAssemblyException, (JSGlobalObject* globa
         return throwVMTypeError(globalObject, scope, "WebAssembly.Exception constructor expects the number of paremeters in WebAssembly.Tag to match the tags parameter count."_s);
 
     // Any GC'd values in here will be marked by the MarkedArugementBuffer until stored in the Exception.
-    FixedVector<uint64_t> payload(values.size());
+    JSWebAssemblyException::Payload payload(values.size());
     for (unsigned i = 0; i < values.size(); ++i) {
         auto type = tagFunctionType.argumentType(i);
         if (type.kind() == Wasm::TypeKind::V128 || isExnref(type)) [[unlikely]]

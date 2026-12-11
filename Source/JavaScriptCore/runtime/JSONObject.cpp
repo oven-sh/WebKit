@@ -879,6 +879,8 @@ private:
     void publishLength(const Cursor& cursor) { m_length = cursor.next - buffer(); }
     bool reserve(Cursor&, size_t);
     static std::optional<unsigned> reservationFor(std::span<const AOT::FieldAsProperty>);
+    template<typename StringCharType> bool writeQuotedString(Cursor&, std::span<const StringCharType>, unsigned reservation);
+    template<typename StringCharType> bool writeRestOfQuotedString(Cursor&, std::span<const StringCharType> rest, unsigned reservation);
     template<HasGap hasGap> bool writeListedFields(Cursor&, JSObject&, std::span<const AOT::FieldAsProperty>, unsigned reservation);
     template<HasGap hasGap> void appendListedFields(JSObject&, std::span<const AOT::FieldAsProperty>);
     bool isMemberWrittenByItsFields(JSObject&);
@@ -1709,6 +1711,77 @@ static ALWAYS_INLINE bool stringCopyUpconvert(std::span<const Latin1Character> s
 template<typename CharType> static constexpr unsigned earlierTextCopyGranularity = SIMD::stride<CharType>;
 #else
 template<typename CharType> static constexpr unsigned earlierTextCopyGranularity = 1;
+#endif
+
+#if ENABLE(AOT)
+template<typename CharType, typename StringCharType>
+static ALWAYS_INLINE bool stringCopy(std::span<const StringCharType> span, CharType* cursor)
+{
+    if constexpr (std::same_as<CharType, StringCharType>)
+        return stringCopySameType<CharType, true>(span, cursor);
+    else
+        return stringCopyUpconvert(span, cursor);
+}
+
+#if JSON_STRING_COPY_HAS_SIMD
+template<typename StringCharType>
+static constexpr size_t stringCopyBlockSize = 4 * SIMD::stride<StringCharType>;
+#else
+template<typename StringCharType>
+static constexpr size_t stringCopyBlockSize = 0;
+#endif
+
+// Copies whole blocks, up to one with a character to escape, and returns how many characters need no escape. Sets isWide if one of them is not Latin-1.
+template<typename CharType, typename StringCharType>
+static ALWAYS_INLINE size_t copyBlocksWithoutEscapes(std::span<const StringCharType> span, CharType* cursor, bool& isWide)
+{
+    size_t copied = 0;
+#if JSON_STRING_COPY_HAS_SIMD
+    using Lane = SameSizeUnsignedInteger<StringCharType>;
+    using BulkType = decltype(SIMD::load(static_cast<const Lane*>(nullptr)));
+    constexpr size_t stride = SIMD::stride<StringCharType>;
+    constexpr size_t blockSize = stringCopyBlockSize<StringCharType>;
+    BulkType allCharacters { };
+    BulkType surrogates { };
+    for (; copied + blockSize <= span.size(); copied += blockSize) {
+        BulkType characters { };
+        BulkType surrogatesInBlock { };
+        BulkType stops { };
+        for (size_t offset = copied; offset < copied + blockSize; offset += stride) {
+            auto input = SIMD::load(std::bit_cast<const Lane*>(span.data() + offset));
+            if constexpr (sizeof(CharType) == sizeof(StringCharType))
+                SIMD::store(input, std::bit_cast<Lane*>(cursor + offset));
+            else
+                simde_vst2q_u8(std::bit_cast<uint8_t*>(cursor + offset), (simde_uint8x16x2_t { input, SIMD::splat<uint8_t>(0) }));
+            stops = SIMD::bitOr(stops, SIMD::equal(input, SIMD::splat<Lane>('"')), SIMD::equal(input, SIMD::splat<Lane>('\\')), SIMD::lessThan(input, SIMD::splat<Lane>(' ')));
+            if constexpr (sizeof(StringCharType) == 2) {
+                surrogatesInBlock = SIMD::bitOr(surrogatesInBlock, SIMD::equal(SIMD::bitAnd(input, SIMD::splat<Lane>(0xf800)), SIMD::splat<Lane>(0xd800)));
+                characters = SIMD::bitOr(characters, input);
+            }
+        }
+        if (SIMD::isNonZero(stops))
+            break;
+        allCharacters = SIMD::bitOr(allCharacters, characters);
+        surrogates = SIMD::bitOr(surrogates, surrogatesInBlock);
+    }
+    if constexpr (sizeof(StringCharType) == 2) {
+        isWide = SIMD::isNonZero(SIMD::greaterThan(allCharacters, SIMD::splat<Lane>(0xff)));
+        if (SIMD::isNonZero(surrogates)) {
+            // A pair may stand across the end of the last block.
+            if (U16_IS_LEAD(span[copied - 1]))
+                --copied;
+            if (!WTF::isWellFormedUTF16(span.first(copied))) [[unlikely]]
+                copied = 0;
+        }
+    }
+#else
+    UNUSED_PARAM(span);
+    UNUSED_PARAM(cursor);
+#endif
+    if constexpr (sizeof(StringCharType) == 1)
+        UNUSED_PARAM(isWide);
+    return copied;
+}
 #endif
 
 // Copies text written earlier in buffer, ending at or before destination. Both the read from source and the write to
@@ -3397,6 +3470,67 @@ ALWAYS_INLINE std::optional<unsigned> FastStringifier<CharType, bufferMode>::res
     return size;
 }
 
+// Writes the string and leaves space for `reservation` characters after it. Returns false on failure.
+template<typename CharType, BufferMode bufferMode>
+template<typename StringCharType>
+ALWAYS_INLINE bool FastStringifier<CharType, bufferMode>::writeQuotedString(Cursor& cursor, std::span<const StringCharType> string, unsigned reservation)
+{
+    const size_t length = string.size();
+    if (!reserve(cursor, 1 + length + 1 + reservation)) [[unlikely]]
+        return false;
+    *cursor.next++ = '"';
+    size_t copied = 0;
+    bool isComplete = false;
+    if (length < lengthOfLongString)
+        isComplete = !stringCopy(string, cursor.next);
+    else {
+        constexpr size_t blockSize = stringCopyBlockSize<StringCharType>;
+        static_assert(blockSize <= lengthOfLongString);
+        bool isWide = false;
+        copied = copyBlocksWithoutEscapes(string, cursor.next, isWide);
+        if constexpr (sizeof(StringCharType) == 2)
+            m_hasSeenWideString |= isWide;
+        // The last block overlaps the one before.
+        if (length - copied < blockSize)
+            isComplete = !stringCopy(string.last(blockSize), cursor.next + length - blockSize);
+    }
+    if (!isComplete) [[unlikely]] {
+        cursor.next += copied;
+        return writeRestOfQuotedString(cursor, string.subspan(copied), reservation);
+    }
+    if constexpr (sizeof(StringCharType) == 2) {
+        if (!m_hasSeenWideString)
+            m_hasSeenWideString = !WTF::charactersAreAllLatin1(string.subspan(copied));
+    }
+    cursor.next += length;
+    *cursor.next++ = '"';
+    return true;
+}
+
+template<typename CharType, BufferMode bufferMode>
+template<typename StringCharType>
+NEVER_INLINE bool FastStringifier<CharType, bufferMode>::writeRestOfQuotedString(Cursor& cursor, std::span<const StringCharType> rest, unsigned reservation)
+{
+    while (!rest.empty()) {
+        auto piece = rest.first(std::min<size_t>(rest.size(), pieceOfLongString));
+        if constexpr (sizeof(StringCharType) == 2) {
+            if (piece.size() < rest.size() && U16_IS_LEAD(piece.back()))
+                piece = piece.first(piece.size() - 1);
+            if (!m_hasSeenWideString)
+                m_hasSeenWideString = !WTF::charactersAreAllLatin1(piece);
+        }
+        if (!reserve(cursor, piece.size() * 6 + 1)) [[unlikely]]
+            return false;
+        std::span<CharType> output { cursor.next, cursor.limit };
+        bool success = WTF::appendEscapedJSONStringContent(output, piece);
+        ASSERT_UNUSED(success, success);
+        cursor.next = output.data();
+        rest = rest.subspan(piece.size());
+    }
+    *cursor.next++ = '"';
+    return reserve(cursor, reservation);
+}
+
 // Writes a compiled object whose own properties are these fields. Returns false on failure.
 template<typename CharType, BufferMode bufferMode>
 template<HasGap hasGap>
@@ -3516,27 +3650,14 @@ ALWAYS_INLINE bool FastStringifier<CharType, bufferMode>::writeListedFields(Curs
                 const StringImpl* string = asString(&cell)->tryGetValueImpl();
                 if (string && (!writesLatin1 || string->is8Bit())) [[likely]] {
                     appendKey();
-                    size_t length = string->length();
-                    if (!reserve(cursor, 1 + length + 1 + reservation)) [[unlikely]]
-                        return false;
-                    *cursor.next = '"';
-                    bool needsEscapes;
+                    bool isWritten;
                     if constexpr (writesLatin1)
-                        needsEscapes = stringCopySameType<CharType, true>(string->span8(), cursor.next + 1);
-                    else if (string->is8Bit())
-                        needsEscapes = stringCopyUpconvert(string->span8(), cursor.next + 1);
-                    else {
-                        if (!m_hasSeenWideString)
-                            m_hasSeenWideString = !WTF::charactersAreAllLatin1(string->span16());
-                        needsEscapes = stringCopySameType<CharType>(string->span16(), cursor.next + 1);
-                    }
-                    if (!needsEscapes) [[likely]] {
-                        cursor.next[1 + length] = '"';
-                        cursor.next += 1 + length + 1;
-                        continue;
-                    }
-                    cursor.next = buffer() + positionOfMember;
-                    key = field.jsonKey;
+                        isWritten = writeQuotedString(cursor, string->span8(), reservation);
+                    else
+                        isWritten = string->is8Bit() ? writeQuotedString(cursor, string->span8(), reservation) : writeQuotedString(cursor, string->span16(), reservation);
+                    if (!isWritten) [[unlikely]]
+                        return false;
+                    continue;
                 }
             } else if (type == SymbolType)
                 continue;
@@ -4153,7 +4274,7 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
                             inValueRange = nullptr;
                         else {
                             inValueRange = &arrayRangeVector[index];
-                            bool isSameValue = sameValue(m_globalObject, inValueRange->value, inValue);
+                            bool isSameValue = sameValue(m_globalObject, m_sourceRanges->valueOf(*inValueRange), inValue);
                             RETURN_IF_EXCEPTION(scope, { });
                             if (!isSameValue)
                                 inValueRange = nullptr;
@@ -4228,7 +4349,7 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
                         auto iterator = std::get<JSONRanges::Object>(last->properties).find(properties[index].impl());
                         if (iterator != std::get<JSONRanges::Object>(last->properties).end()) {
                             inValueRange = &iterator->value;
-                            bool isSameValue = sameValue(m_globalObject, inValueRange->value, inValue);
+                            bool isSameValue = sameValue(m_globalObject, m_sourceRanges->valueOf(*inValueRange), inValue);
                             RETURN_IF_EXCEPTION(scope, { });
                             if (!isSameValue)
                                 inValueRange = nullptr;
@@ -4273,7 +4394,7 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
             stateUnknown:
             case StateUnknown: {
                 if (inValueRange) {
-                    bool isSameValue = sameValue(m_globalObject, inValueRange->value, inValue);
+                    bool isSameValue = sameValue(m_globalObject, m_sourceRanges->valueOf(*inValueRange), inValue);
                     RETURN_IF_EXCEPTION(scope, { });
                     if (!isSameValue)
                         inValueRange = nullptr;

@@ -49,7 +49,7 @@ static void emitLoadAllocatorForCapacity(StubAssembler& jit, GPRReg capacity, GP
     jit.add32(TrustedImm32(1), capacity, scratch);
     jit.urshift32(TrustedImm32(1), scratch);
     static_assert(sizeof(JSArray) == MarkedSpace::sizeStep);
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), allocator);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.arrayWithStorageSpace)), allocator);
     jit.loadPtr(BaseIndex(allocator, scratch, CCallHelpers::TimesEight, CompleteSubspace::offsetOfAllocatorForSizeStep() + sizeof(Allocator)), allocator);
 }
 
@@ -101,7 +101,7 @@ static void emitArrayOfHoles(StubAssembler& jit, IndexingType indexingType, Hole
             jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(shortArrays.allocators) + ShortArrayWords::indexOfAllocator(fixedCapacity) * sizeof(void*)), allocator);
             break;
         }
-        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), allocator);
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.arrayWithStorageSpace)), allocator);
         jit.loadPtr(Address(allocator, offsetOfArrayWithStorageAllocator(fixedCapacity)), allocator);
         break;
     case HoleArrayOperand::LengthAndCapacity:

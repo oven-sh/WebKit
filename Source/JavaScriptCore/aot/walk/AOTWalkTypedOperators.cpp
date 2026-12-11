@@ -107,6 +107,8 @@ static ALWAYS_INLINE bool buildInFormOfTypedOperator(Walker& walker, Draft&& dra
     if (form == OperatorForm::NumberAndValue && draft.opcode == Opcode::Sub && keepsDifferenceBoxed(walker, walker.currentBodyIndex().value(input), draft)) [[unlikely]]
         form = OperatorForm::Generic;
     draft.setForm(form);
+    if (form != unguardedForm && sumStaysBoxed(walker, walker.currentBodyIndex().value(input), draft))
+        draft.representation = Representation::JSValue;
     Origin origin = draft.origin();
     walker.bind(input, boxNumberIfNeeded(walker, walker.build(WTF::move(draft)), origin));
     return true;

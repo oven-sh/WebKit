@@ -546,7 +546,7 @@ void generateNewHeapFrame(StubAssembler& jit)
     Jump reusesFrame = jit.jump();
 
     allocates.link(&jit);
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), allocator);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.savedFrameSpace)), allocator);
     jit.add32(TrustedImm32(1), numberOfWords, index);
     jit.urshift32(TrustedImm32(1), index);
     jit.loadPtr(BaseIndex(allocator, index, CCallHelpers::TimesEight, offsetOfAllocatorWithoutWords), allocator);

@@ -126,6 +126,10 @@ static ReadOfSubjectInUnionSwitches findReadThatMayBeRepeatedInUnionSwitches(con
     ValueID slotRead = valueBehindNamesInUnionSwitches(code, subject.id());
     if (!slotRead || code.at(slotRead).opcode != Opcode::GetSlot || testsItsOwnGuess(code.at(slotRead)) || code.at(slotRead).key() != written.key())
         return { };
+    // The copy of a getter may end in a slot of the same name in another object.
+    Reference holder = walker.referenceOf(written.objectOperand());
+    if (!holder || !holder.isRecord() || underlyingCellOf(code, holder.id()) != underlyingCellOf(code, code.at(slotRead).objectOperand()))
+        return { };
     if (code.blockOf(slotRead) != walker.currentBlock() || !code.at(slotRead).traits().isRemovableWhenUnused())
         return { };
     for (ValueID built = code.lastOperationOf(walker.currentBlock()); built != slotRead; built = code.at(built).previous) {

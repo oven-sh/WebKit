@@ -45,7 +45,7 @@ namespace JSC { namespace AOT {
 
 static NEVER_INLINE bool appendBoxedDoubles(JSGlobalObject* globalObject, VM& vm, JSArray* target, const double* numbers, unsigned length)
 {
-    Vector<EncodedJSValue, 16> boxed;
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> boxed;
     if (!boxed.tryReserveInitialCapacity(length)) [[unlikely]]
         return false;
     boxed.grow(length);
@@ -161,7 +161,7 @@ static NEVER_INLINE bool tryAppendArrayWithHoles(JSGlobalObject* globalObject, V
     };
     if (tryFillEmptyTarget(vm, target, length, valueAt))
         return true;
-    Vector<EncodedJSValue, 16> values;
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> values;
     if (!values.tryReserveInitialCapacity(length)) [[unlikely]]
         return false;
     values.grow(length);
@@ -605,7 +605,11 @@ static size_t copyIntoArray(VM& vm, JSArray* target, size_t targetIndex, JSObjec
     IndexingType shapeOfSource = isViewOfNumbers(source) ? static_cast<IndexingType>(NoIndexingShape) : static_cast<IndexingType>(source->indexingType() & IndexingShapeMask);
     if (isCopyOnWrite(target->indexingMode()) && !target->tryMakeWritable(vm))
         return 0;
-    if (shape == UndecidedShape || (shape == Int32Shape && shapeOfSource == DoubleShape)) {
+    auto firstElementNeedsContiguousStorage = [&] {
+        JSValue first = source->butterfly()->contiguous().at(source, static_cast<unsigned>(sourceIndex)).get();
+        return first && !first.isInt32();
+    };
+    if (shape == UndecidedShape || (shape == Int32Shape && (shapeOfSource == DoubleShape || (shapeOfSource == ContiguousShape && firstElementNeedsContiguousStorage())))) {
         bool holdsDoubles = shapeOfSource == DoubleShape || (shapeOfSource == NoIndexingShape && !isInt(typedArrayType(source->type())));
         if (holdsDoubles ? !target->tryMakeWritableDouble(vm).data() : shapeOfSource == ContiguousShape ? !target->tryMakeWritableContiguous(vm).data() : !target->tryMakeWritableInt32(vm).data())
             return 0;
@@ -631,7 +635,7 @@ static size_t copyIntoArray(VM& vm, JSArray* target, size_t targetIndex, JSObjec
     } else if ((shape == ContiguousShape && (shapeOfSource == ContiguousShape || shapeOfSource == Int32Shape)) || (shape == Int32Shape && shapeOfSource == Int32Shape)) {
         auto* to = std::bit_cast<EncodedJSValue*>(butterfly.contiguous().data()) + targetIndex;
         const auto* from = std::bit_cast<const EncodedJSValue*>(source->butterfly()->contiguous().data()) + sourceIndex;
-        if (from < to && to < from + count) {
+        if (count <= wordsTestedTogether || (from < to && to < from + count)) {
             for (; copied < count && from[copied]; ++copied)
                 to[copied] = from[copied];
         } else {
@@ -878,7 +882,7 @@ JSArray* tryCreateArrayWithStorage(VM& vm, Structure* structure, unsigned public
     size_t size = sizeof(JSArray) + propertyRoom + Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue));
     if (size > MarkedSpace::largeCutoff)
         return nullptr;
-    char* cell = static_cast<char*>(vm.cellSpace().allocate(vm, size, nullptr, AllocationFailureMode::Assert));
+    char* cell = static_cast<char*>(vm.heap.arrayWithStorageSpace().allocate(vm, size, nullptr, AllocationFailureMode::Assert));
     std::fill_n(std::bit_cast<uint64_t*>(cell + sizeof(JSArray)), propertyRoom / sizeof(uint64_t), 0);
     Butterfly* butterfly = Butterfly::fromBase(cell + sizeof(JSArray) + propertyRoom, 0, 0);
     butterfly->setVectorLength(vectorLength);
@@ -1131,7 +1135,7 @@ static JSArray* tryFastSlice(VM& vm, JSGlobalObject* globalObject, JSArray* arra
         return JSArray::fastSlice(globalObject, array, from, count);
     unsigned vectorLength = static_cast<unsigned>(count) | 1;
     auto hasCellsFor = [&](unsigned propertyRoom) {
-        Allocator allocator = vm.cellSpace().allocatorFor(sizeOfArrayWithStorage(vectorLength, propertyRoom), AllocatorForMode::AllocatorIfExists);
+        Allocator allocator = vm.heap.arrayWithStorageSpace().allocatorFor(sizeOfArrayWithStorage(vectorLength, propertyRoom), AllocatorForMode::AllocatorIfExists);
         return allocator && !std::bit_cast<FreeList*>(std::bit_cast<char*>(allocator.localAllocator()) + LocalAllocator::offsetOfFreeList())->allocationWillFail();
     };
     unsigned propertyRoom = hasCellsFor(0) && !hasCellsFor(propertyRoomOfArray) ? propertyRoomOfArray : 0;

@@ -210,6 +210,7 @@ public:
     bool tryRepeatAccessorDefinition(VM&, JSGlobalObject*, const FieldData*, PropertyName, const PropertyDescriptor&);
     bool tryRepeatAccessorDefinition(VM&, JSGlobalObject*, const FieldData*, PropertyName, JSObject* getterOrNull, JSObject* setterOrNull, unsigned attributes);
     bool tryMoveFieldBackToSlot(VM&, const FieldData&);
+    void didMoveEveryFieldBackToSlot();
     void deleteField(VM&, const FieldData&);
     bool hasEveryFieldOfBirth() const;
     bool lacksFieldOfBirth() const;
@@ -259,12 +260,9 @@ public:
     JSObject* ensureExtraProperties(VM&);
     void adoptExtraProperties(VM&, JSObject* filled);
     void setExtraProperties(VM&, JSObject*, CompiledStructure* withExtraProperties);
-    struct ExtraProperty {
-        UniquedStringImpl* name;
-        JSValue value;
-    };
-    static JSObject* createExtraProperties(JSGlobalObject* realm, std::span<const ExtraProperty> inOrder);
-    bool tryCreateExtraPropertiesOfNewObject(VM&, std::span<const ExtraProperty> inOrder);
+    // The names in order, and the value of each. Two arrays, as they come from different allocators.
+    static JSObject* createExtraProperties(JSGlobalObject* realm, std::span<UniquedStringImpl* const> names, std::span<const EncodedJSValue> values);
+    bool tryCreateExtraPropertiesOfNewObject(VM&, std::span<UniquedStringImpl* const> names, std::span<const EncodedJSValue> values);
     void didChangeExtraProperties(VM&);
     bool tryNameHeldStructure(VM&);
     void ensureStructureForExtraProperties(VM&);

@@ -270,7 +270,7 @@ ExternOrAnyRefTable::ExternOrAnyRefTable(uint32_t initial, std::optional<uint64_
     // FIXME: It might be worth trying to pre-allocate maximum here. The spec recommends doing so.
     // But for now, we're not doing that.
     // FIXME this over-allocates and could be smarter about not committing all of that memory https://bugs.webkit.org/show_bug.cgi?id=181425
-    m_jsValues = MallocPtr<WriteBarrier<Unknown>, VMMalloc>::malloc(sizeof(WriteBarrier<Unknown>) * Checked<size_t>(allocatedLength(m_length)));
+    m_jsValues = MallocPtr<WriteBarrier<Unknown>, ValuesMalloc>::malloc(sizeof(WriteBarrier<Unknown>) * Checked<size_t>(allocatedLength(m_length)));
     for (uint32_t i = 0; i < allocatedLength(m_length); ++i)
         new (&m_jsValues.get()[i]) WriteBarrier<Unknown>(NullWriteBarrierTag);
 }
@@ -331,7 +331,7 @@ FuncRefTable::~FuncRefTable()
 
 Ref<FuncRefTable> FuncRefTable::createFixedSized(VM& vm, uint32_t size, Type wasmType, Wasm::AddressType addressType)
 {
-    return adoptRef(*new (NotNull, fastMalloc(allocationSize(allocatedLength(size)))) FuncRefTable(vm, size, size, wasmType, addressType));
+    return adoptRef(*new (NotNull, WTF_MALLOC_FOR_CLASS(FuncRefTable, allocationSize(allocatedLength(size)))) FuncRefTable(vm, size, size, wasmType, addressType));
 }
 
 void FuncRefTable::setFunction(uint32_t index, WebAssemblyFunctionBase* function)

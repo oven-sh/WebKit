@@ -748,7 +748,7 @@ static void emitCreateTableWithEntry(StubAssembler& jit, const HashTableRegister
     const GPRReg scratch = registers.keys;
     RELEASE_ASSERT(!(size % sizeof(uint64_t)) && value.has_value() == (valueWidth != CompactTable::Width::None));
 
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), allocator);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.compactTableSpace)), allocator);
     jit.loadPtr(Address(allocator, CompleteSubspace::offsetOfAllocatorForSizeStep() + MarkedSpace::sizeClassToIndex(size) * sizeof(Allocator)), allocator);
     slowPath.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
     allocateCell(jit, table, allocator, scratch, slowPath);
@@ -916,7 +916,7 @@ void generateGrowCompactTable(StubAssembler& jit)
         jit.load64(BaseIndex(growthPlan, count, CCallHelpers::TimesFour), growthPlan);
 
         jit.urshift64(growthPlan, TrustedImm32(CompactTable::sizeStepShiftOfGrowthPlan), allocator);
-        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), end);
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.compactTableSpace)), end);
         jit.loadPtr(BaseIndex(end, allocator, CCallHelpers::TimesEight, CompleteSubspace::offsetOfAllocatorForSizeStep()), allocator);
         givesUp.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
         refill = allocateCellWithLateRefill(jit, larger, allocator, end, givesUp);

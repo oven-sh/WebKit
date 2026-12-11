@@ -974,7 +974,7 @@ private:
     {
         ASSERT(++assertOnlyNumNodes);
         static_assert(sizeof(NodeType) <= targetNodeSize);
-        return static_cast<NodeType*>(fastAlignedMalloc(cpuCacheLineSize, targetNodeSize));
+        return static_cast<NodeType*>(StorageMalloc::alignedMalloc(cpuCacheLineSize, targetNodeSize));
     }
 
     template<typename NodeType>

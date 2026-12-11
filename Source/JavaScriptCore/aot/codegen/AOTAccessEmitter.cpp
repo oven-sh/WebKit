@@ -2325,6 +2325,10 @@ static std::optional<AOT::ExpectedElements> stubFormOfExpectedElements(ExpectedE
         return AOT::ExpectedElements::Uint8Array;
     case ExpectedElements::Float64Array:
         return AOT::ExpectedElements::Float64Array;
+    case ExpectedElements::Uint16Array:
+        return AOT::ExpectedElements::Uint16Array;
+    case ExpectedElements::Float32Array:
+        return AOT::ExpectedElements::Float32Array;
     case ExpectedElements::Characters:
         return AOT::ExpectedElements::Characters;
     }
@@ -2335,6 +2339,12 @@ bool AccessEmitter::readsElementsRepeatedly(const ValueContext& value, ValueID o
 {
     bool standsInRareBlock = m_code.at(value.block()).frequency == BlockFrequency::Rare;
     return !standsInRareBlock && m_generator.runsRepeatedly(value.block()) && typeOf(object).hasObjects();
+}
+
+bool AccessEmitter::mayBeTypedArray(ValueID object) const
+{
+    const Type& type = typeOf(object);
+    return type.hasUnboundedUnknown() || type.anyObject;
 }
 
 Boxed AccessEmitter::presentElementOrElse(const ValueContext& value, ValueID objectOperand, const ElementKey& key, LBasicBlock outOfLine)
@@ -2358,7 +2368,8 @@ Boxed AccessEmitter::presentElementOrElse(const ValueContext& value, ValueID obj
     }
     CellPointer cell = unboxCell(object);
     bool readsArrayStorage = !m_generator.isInLoop(value.block());
-    LBasicBlock hasOtherStorage = readsArrayStorage ? newBlock() : outOfLine;
+    bool readsBytes = mayBeTypedArray(objectOperand);
+    LBasicBlock hasOtherStorage = readsArrayStorage || readsBytes ? newBlock() : outOfLine;
     Join<Boxed> join(m_out);
     branchUnless(elements.objectHoldsBoxedElements(cell), hasOtherStorage);
     ArrayElements storage = elements.elementsOf(cell);
@@ -2366,12 +2377,23 @@ Boxed AccessEmitter::presentElementOrElse(const ValueContext& value, ValueID obj
     branchUnless(test.isInside, outOfLine);
     Boxed element = elements.loadBoxedElement(storage, test.indexInside);
     branchUnless(isNotEmpty(element), outOfLine);
-    if (!readsArrayStorage)
+    if (!readsArrayStorage && !readsBytes)
         return element;
     join.add(element);
 
     m_out.appendTo(hasOtherStorage);
-    join.add(elements.loadArrayStorageElement(cell, index, outOfLine));
+    if (readsBytes) {
+        Machine::DeclaredAccessesSuspension suspension(m_out);
+        LBasicBlock holdsNoBytes = readsArrayStorage ? newBlock() : outOfLine;
+        branchUnless(hasCellType(cell, Uint8ArrayType), holdsNoBytes);
+        TypedArrayElements bytes = elements.typedArrayElementsOf(cell, outOfLine);
+        branchUnless(below(index, bytes.length), outOfLine);
+        join.add(emitter<ConversionEmitter>().box(value, elements.loadTypedArrayElement(bytes, index, TypeUint8), types().at(elementTypeOf(TypeUint8))));
+        if (readsArrayStorage)
+            m_out.appendTo(holdsNoBytes);
+    }
+    if (readsArrayStorage)
+        join.add(elements.loadArrayStorageElement(cell, index, outOfLine));
     return join.finish();
 }
 
@@ -2429,6 +2451,8 @@ void AccessEmitter::generateElemGet(const ValueContext& value)
     std::optional<AOT::ExpectedElements> expected = stubFormOfExpectedElements(value->expectedElements());
     if (expected)
         stub = getByValExpecting(key->isInteger, *expected);
+    else if (!key->isInteger && typeOf(value->propertyOperand()).isNumber() && mayBeTypedArray(value->objectOperand()) && m_code.at(value.block()).frequency == BlockFrequency::Rare)
+        stub = getByValAskingViewsFirst();
     else if (key->isInteger || value->keyIsIntegral())
         stub = AOT::getByVal(key->isInteger);
     else if (typeOf(value->objectOperand()).isObject() && typeOf(value->propertyOperand()).isString())
@@ -2542,9 +2566,22 @@ void AccessEmitter::overwriteElementOrElse(const ValueContext& value, StubKey st
         branchUnless(isInt32(boxedKey), outOfLine);
         index = signExtended(unboxInt32(boxedKey));
     }
+    bool writesBytes = mayBeTypedArray(value->objectOperand()) && typeOf(value->valueOperand()).primitives & Primitive::Integer;
+    LBasicBlock isNoOrdinaryObject = writesBytes ? newBlock() : outOfLine;
     {
         Machine::DeclaredAccessesSuspension suspension(m_out);
-        emitter<ElementAccessEmitter>().overwriteElementOfOrdinaryObject(value, unboxCell(object), index, stored, outOfLine);
+        ElementAccessEmitter& elements = emitter<ElementAccessEmitter>();
+        CellPointer cell = unboxCell(object);
+        elements.overwriteElementOfOrdinaryObject(value, cell, index, stored, isNoOrdinaryObject);
+        if (writesBytes) {
+            m_out.jump(isStored);
+
+            m_out.appendTo(isNoOrdinaryObject);
+            branchUnless(hasCellType(cell, Uint8ArrayType), outOfLine);
+            TypedArrayElements bytes = elements.typedArrayElementsOf(cell, outOfLine);
+            branchUnless(logicalAnd(below(index, bytes.length), isInt32(stored)), outOfLine);
+            elements.storeTypedArrayElement(bytes, index, TypeUint8, unboxInt32(stored));
+        }
     }
     build().statistics().count(StatisticID::ElementsOverwrittenInLoops);
     m_out.jump(isStored);

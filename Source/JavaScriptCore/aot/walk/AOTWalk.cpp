@@ -5284,6 +5284,8 @@ bool Walker::copy(const BodyValue& value)
         return true;
 
     chooseConservativeFields(draft);
+    if (Reference key = draft.opcode == Opcode::ElemSet && has(Mechanism::TypedOperations) ? referenceOf(value.propertyOperand()) : Reference())
+        draft.setKeyIsIntegral(m_types.at(typeOf(key)).isNumberWithoutFraction());
     if (draft.opcode == Opcode::PropGet && has(Mechanism::Guesses) && !draft.isFreeName())
         draft.setReceiverIsNoObjectOfCompiledCode(isShapedLikeLayoutsThatItCanNeverBe(*this, value.objectOperand()));
     if (draft.opcode == Opcode::PropGet && has(Mechanism::Guesses) && !draft.isFreeName())

@@ -363,6 +363,10 @@ void GuardEmitter::generateIsPristine(const ValueContext& value)
                 LBasicBlock hasOtherStructure = newBlock();
                 branch(emitter<ClosureTestEmitter>().hasClosureStructure(cell, function), { targets.taken, unlikelyEdge(hasOtherStructure) });
                 m_out.appendTo(hasOtherStructure);
+            } else if (builtinClass == BuiltinClasses::Function) {
+                LBasicBlock hasOtherStructure = newBlock();
+                branch(equal(loadStructureID(cell), loadImmutable32(AOT_INSTANCE_OFFSET(slimClosureHeaders) + FunctionKindData().slimClosureKind() * sizeof(uint64_t))), { targets.taken, unlikelyEdge(hasOtherStructure) });
+                m_out.appendTo(hasOtherStructure);
             }
             branch(isClosureAsCreated(cell, builtinClass, value->aspects()), targets);
         });

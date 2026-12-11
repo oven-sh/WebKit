@@ -969,7 +969,7 @@ static JSValue definePropertiesSlow(JSGlobalObject* globalObject, JSObject* obje
     RETURN_IF_EXCEPTION(scope, { });
     size_t numProperties = propertyNames.size();
     Vector<Identifier> enumerableNames;
-    Vector<PropertyDescriptor> descriptors;
+    Vector<PropertyDescriptor, 0, CrashOnOverflow, 16, ValuesMalloc> descriptors;
     MarkedArgumentBuffer markBuffer;
 #define RETURN_IF_EXCEPTION_CLEARING_OVERFLOW(value) do { \
     if (scope.exception()) [[unlikely]] { \
@@ -1075,7 +1075,7 @@ static JSValue defineProperties(JSGlobalObject* globalObject, JSObject* object, 
 
     unsigned index = 0;
     unsigned numProperties = propertyNames.size();
-    Vector<PropertyDescriptor, 16> descriptors(ReserveCapacityTag { }, numProperties);
+    Vector<PropertyDescriptor, 16, CrashOnOverflow, 16, ValuesMalloc> descriptors(ReserveCapacityTag { }, numProperties);
     MarkedArgumentBuffer markBuffer;
 
 #define RETURN_IF_EXCEPTION_CLEARING_OVERFLOW(value) do { \

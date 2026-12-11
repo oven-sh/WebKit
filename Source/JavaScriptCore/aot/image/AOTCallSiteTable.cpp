@@ -1367,9 +1367,7 @@ std::optional<SourcePosition> Image::positionOf(uint32_t function, CallSiteIndex
     {
         Locker locker { rememberedPositionsLock };
         if (!rememberedPositions) {
-            void* memory = nullptr;
-            if (tryFastZeroedMalloc(numberOfRememberedPositions * sizeof(RememberedPosition)).getValue(memory))
-                rememberedPositions = static_cast<RememberedPosition*>(memory);
+            rememberedPositions = static_cast<RememberedPosition*>(StorageMalloc::tryZeroedMalloc(numberOfRememberedPositions * sizeof(RememberedPosition)));
         }
         if (rememberedPositions) {
             const RememberedPosition& remembered = rememberedPositions[place];
