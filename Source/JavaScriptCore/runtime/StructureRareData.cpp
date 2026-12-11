@@ -139,7 +139,7 @@ void StructureRareData::cacheSpecialPropertySlow(JSGlobalObject* globalObject, V
     // Every conversion gets here if its method is of a kind that is not cached.
     if (threadsEnabled() && !slot.isUnset() && (!slot.isCacheableValue() || slot.slotBase()->structure() == ownStructure)) [[unlikely]]
         return;
-    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
+    std::optional<EngineLocker> watchpointsLocker { std::in_place, EngineLock::Watchpoints };
     UniquedStringImpl* uid = nullptr;
     switch (key) {
     case CachedSpecialPropertyKey::ToStringTag:
@@ -180,6 +180,14 @@ void StructureRareData::cacheSpecialPropertySlow(JSGlobalObject* globalObject, V
         return;
     }
 
+    // Flattening a dictionary locks it, which must not happen under a lock of the engine.
+    auto prepareChain = [&](JSObject* target) {
+        watchpointsLocker.reset();
+        auto status = prepareChainForCaching(globalObject, ownStructure, uid, target);
+        watchpointsLocker.emplace(EngineLock::Watchpoints);
+        return status;
+    };
+
     ObjectPropertyConditionSet conditionSet;
     if (slot.isValue()) {
         // We don't handle the own property case of special properties (toString, valueOf, @@toPrimitive, @@toStringTag) because we would never know if a new
@@ -190,7 +198,7 @@ void StructureRareData::cacheSpecialPropertySlow(JSGlobalObject* globalObject, V
 
         // This will not create a condition for the current structure but that is good because we know that property
         // is not on the ownStructure so we will transisition if one is added and this cache will no longer be used.
-        auto cacheStatus = prepareChainForCaching(globalObject, ownStructure, uid, slot.slotBase());
+        auto cacheStatus = prepareChain(slot.slotBase());
         if (!cacheStatus) {
             giveUpOnSpecialPropertyCache(key);
             return;
@@ -208,10 +216,11 @@ void StructureRareData::cacheSpecialPropertySlow(JSGlobalObject* globalObject, V
             return;
         }
 
-        auto cacheStatus = prepareChainForCaching(globalObject, ownStructure, uid, nullptr);
+        auto cacheStatus = prepareChain(nullptr);
         if (!cacheStatus) {
 #if ENABLE(AOT)
             if (vm.hasCompiledCode() && (key == CachedSpecialPropertyKey::ToPrimitive || key == CachedSpecialPropertyKey::ValueOf || key == CachedSpecialPropertyKey::ToString) && ownStructure->isDictionary() && !ownStructure->hasBeenFlattenedBefore() && slot.thisValue().isObject() && asObject(slot.thisValue())->structure() == ownStructure) {
+                watchpointsLocker.reset();
                 ownStructure->flattenDictionaryStructure(vm, asObject(slot.thisValue()));
                 return;
             }

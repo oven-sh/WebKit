@@ -563,7 +563,7 @@ void Walker::saveModuleVariablesAtHeader(BlockID inputHead)
         return;
     for (BlockID member : index.membersOf(index.loopOf(inputHead))) {
         for (BodyValue operation : index.block(member).values()) {
-            if (operation.opcode() != Opcode::PutModuleVariable)
+            if (operation.opcode() != Opcode::PutModuleVariable || isSharedOperation(*this, operation.id()))
                 continue;
             VariableID variable = operation.variable();
             bool isHeld = m_versionedLoops.last().moduleVariablesAtHeader.containsIf([&](const SavedModuleVariable& saved) {
