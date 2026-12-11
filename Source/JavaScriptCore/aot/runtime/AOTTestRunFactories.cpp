@@ -2804,7 +2804,7 @@ bool Modules::isHeldByDetachedLoad(ModuleID mocked) const
     });
 }
 
-Modules::UnresolvableRequest Modules::findUnresolvableRequestInGraph(ModuleID root)
+Modules::UnresolvableRequest Modules::findUnresolvableRequestInGraph(ModuleID root, bool isRootOriginal)
 {
     if (m_table.modulesOfUncompiledCode().empty()) [[likely]]
         return { };
@@ -2812,7 +2812,7 @@ Modules::UnresolvableRequest Modules::findUnresolvableRequestInGraph(ModuleID ro
     BitVector seen(m_table.size());
     Vector<ModuleID, 16> work { root };
     Vector<ModuleID, 4> originals;
-    bool isBelowOriginal = false;
+    bool isBelowOriginal = isRootOriginal;
     while (!work.isEmpty() || !originals.isEmpty()) {
         bool isOriginal = work.isEmpty();
         isBelowOriginal |= isOriginal;
@@ -2973,8 +2973,8 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
         bool isPutAside = runsMock && isImportedByStatement && m_mocksRetriedAfterFailure.get(module.index());
         if (isPutAside) {
             if (!unresolvable)
-                unresolvable = findUnresolvableRequestInGraph(root);
-            bool endsBeforeLink = unresolvable->module.has_value();
+                unresolvable = findUnresolvableRequestInGraph(root, rootOfLoad != LoadRootKind::StartsLoad && isMocked(root));
+            bool endsBeforeLink = unresolvable->module && !(isBreadthFirst && unresolvable->isBelowOriginal);
             isPutAside = !hasCalledOrdinaryFactories || endsBeforeLink;
             hasPutMockAside |= isPutAside && !endsBeforeLink;
         }

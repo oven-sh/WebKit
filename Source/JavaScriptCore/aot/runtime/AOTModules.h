@@ -1295,7 +1295,7 @@ public:
         std::optional<ModuleID> module;
         bool isBelowOriginal { false };
     };
-    UnresolvableRequest findUnresolvableRequestInGraph(ModuleID root);
+    UnresolvableRequest findUnresolvableRequestInGraph(ModuleID root, bool isRootOriginal);
     void throwExportNotFound(const RequiredNameData&);
     bool dropExportThatFindsNothing(ModuleID importer, const RequiredNameData&);
     void throwExportAmbiguous(const RequiredNameData&);
