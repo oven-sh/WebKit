@@ -9600,6 +9600,11 @@ static bool readsHoleAsNaNInWalk(const Code& code, Reference element)
 
 bool Walker::checkWhatIsRememberedOf(const BodyValue& read)
 {
+    // A second read may find what another thread has stored. The ledger sees to it that the first is not an older answer.
+    if (mayBeChangedByAnotherThread(*this, read)) {
+        ++m_untestableProofCount;
+        return false;
+    }
     if ((isInLoop() || guardedReadArray()) && ((read.opcode() == Opcode::ElemGet && findHoistedArrayGuard(*this, read)) || readsLengthOfViewTestedInFrontOfLoop(*this, read))) {
         ++m_untestableProofCount;
         return false;

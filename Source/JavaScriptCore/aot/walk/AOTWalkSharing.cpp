@@ -910,6 +910,11 @@ bool isSharedOperation(const Walker& walker, ValueID input)
     return walker.hasThreads() && walker.facts().sharing().ofOperation(walker.currentFunction(), walker.currentBodyIndex(), input) == Sharing::Shared && !SharedAccessScope::isInBuiltinCalledForOneThread(walker);
 }
 
+bool mayBeChangedByAnotherThread(Walker& walker, const BodyValue& read)
+{
+    return isSharedOperation(walker, read.id()) && !interferenceAtSharedAccess(walker, read).isEmpty();
+}
+
 bool readsSharedVariable(Walker& walker, const BodyValue& read)
 {
     if (!isSharedOperation(walker, read.id()))
