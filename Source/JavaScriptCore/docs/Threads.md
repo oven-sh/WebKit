@@ -378,6 +378,12 @@ Each allocating thread adds a share to eden. No heap can use the blocks of anoth
 a collection too. Each heap scans its thread's stack, against the blocks of all heaps. A new VM joins a collection that is
 under way as if all its cells had been allocated since that began.
 
+Without threads, eden can be twice the old generation or more. Cells do not move, so a heap that is growing ends up with all the garbage of
+its last eden as holes. Once a thread has been started, eden is limited to an eighth of the heap (`updateLimitOfEden()`), but to no less than
+512 MB (a 32nd of a small machine's memory), than the threads' shares, than what keeps its pauses to a tenth of the running time, or than
+the last full collection freed of the old generation. The limit adds eden collections only: full collections, and the point where
+marking stops being concurrent, still go by the size without it.
+
 The thread whose allocation starts a collection stops itself and conducts the first pause, which usually is the only one. The
 collector thread conducts everything else: concurrent marking and the pauses after it, collections that were asked for, and a
 stop that takes more than half a millisecond, because a straggler may be waiting for the thread. While the system refuses the collector

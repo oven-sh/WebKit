@@ -210,6 +210,9 @@ public:
     void resumeAfterPause(bool endsCollection);
     size_t numberOfThreadsThatWereRunning() const;
     size_t bytesAllowedPerCycle() const { return m_bytesAllowed.load(std::memory_order_relaxed); }
+    // A limit of eden starts a collection earlier. It does not bring forward the point where marking stops being concurrent.
+    size_t bytesAllowedWithoutLimitOfEden() const { return m_bytesAllowedWithoutLimitOfEden.load(std::memory_order_relaxed); }
+    Seconds timeToFinishMarkingInPause() const;
     size_t bytesAllocatedThisCycle() const { return m_bytesAllocated.load(std::memory_order_relaxed); }
     bool collectorWaitsForStragglers() const { return m_collectorWaitsForStragglers.load(); }
 
@@ -289,7 +292,8 @@ private:
     JS_EXPORT_PRIVATE void stopOtherThreads(VM&, uint8_t wanted);
     void didFinishCollection(Members& withNewGarbage);
     size_t numberOfAllocatingCores() const;
-    void updateBytesForThreads();
+    void updateBytesForThreads(double costOfPausesInBytes);
+    void updateLimitOfEden(double costOfPausesInBytes);
     void updateSharesOfEden();
 
     VM& m_rootVM;
@@ -339,6 +343,13 @@ private:
     std::atomic<size_t> m_bytesAllocated { 0 };
     std::atomic<size_t> m_bytesAllocatedWhileOverdue { 0 };
     std::array<SharedStateLock, numberOfEngineLocks> m_engineLocks;
+
+    size_t m_limitOfEden { SIZE_MAX };
+    std::atomic<size_t> m_bytesAllowedWithoutLimitOfEden { 0 };
+    size_t m_sizeAfterLastCollection { 0 };
+    size_t m_oldBytesFreedByLastFullCollection { 0 };
+    double m_costOfEdenPausesInBytes { 0 };
+    MonotonicTime m_endOfLastPause;
 };
 
 // VMGroup::runWithOtherThreadsStopped() as a scope, in which collections are not deferred. Does nothing without useJSThreads.
