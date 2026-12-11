@@ -488,6 +488,7 @@ private:
     bool isLeftToBurst(const Draft&, const Effects&) const;
     void finish();
     void forget(const LocationMasks&);
+    bool isInRunOfStores() const;
     bool isOwnAccess(const Draft&, const LocationMasks&);
     void noteSharedHolder(const Draft&, const Effects&);
     const Walker::Frame* frameOfInput() const;
@@ -725,9 +726,27 @@ void SharedAccessScope::finish()
         walker.state().forbidRestart();
 }
 
+// Stores into slots of one object, with no load and no poll between them, rely on the tests in front of the first. Nobody can tell
+// that from each having its own, since a store may always be seen later than the loads that follow it.
+bool SharedAccessScope::isInRunOfStores() const
+{
+    Reference holder = m_value->opcode() == Opcode::PropSet && !m_hasEnteredCallee && !m_walker.isUnreachable() ? cellOfSharedAccess(m_walker, holderOfSharedAccess(m_walker, *m_value)) : Reference();
+    if (!holder || !holder.isValue())
+        return false;
+    const Code& code = m_walker.code();
+    ValueID last = code.lastOperationOf(m_walker.currentBlock());
+    while (last && code.at(last).traits().isPure())
+        last = code.at(last).previous;
+    if (!last || !code.at(last).isShared() || (code.at(last).opcode != Opcode::PutSlot && code.at(last).opcode != Opcode::PutSlotOrAdd))
+        return false;
+    return !code.at(last).traits().mayRunOtherCode() && underlyingCellOf(code, code.at(last).objectOperand()) == holder.id();
+}
+
 void SharedAccessScope::forget(const LocationMasks& touched)
 {
     LocationMasks locations = withoutWhatBurstHoists(m_walker, touched);
+    if (isInRunOfStores())
+        locations = locations.restrictedTo(heapsOfSharedNames);
     if (locations.isEmpty() || m_walker.isUnreachable())
         return;
     Effects effects = Effects::none();
