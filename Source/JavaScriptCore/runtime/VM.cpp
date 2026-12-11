@@ -2129,7 +2129,7 @@ void VM::callPromiseRejectionCallback(Strong<JSPromise>& promise)
     scope.clearException();
 }
 
-void VM::didExhaustMicrotaskQueue()
+ALWAYS_INLINE void VM::didExhaustMicrotaskQueue()
 {
     while (!m_aboutToBeNotifiedRejectedPromises.isEmpty()) {
         auto unhandledRejections = WTF::move(m_aboutToBeNotifiedRejectedPromises);
