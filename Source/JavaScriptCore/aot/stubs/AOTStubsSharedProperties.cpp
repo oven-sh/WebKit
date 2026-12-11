@@ -73,9 +73,12 @@ private:
     void loadNameIntoT10()
     {
         if (namedBy == NamedBy::Number)
-            loadIdentifier(jit, name, T10, slowPath);
-        else
-            loadNameOfKey(jit, name, T10, T11, slowPath);
+            return loadIdentifier(jit, name, T10, slowPath);
+        loadNameOfKey(jit, name, T10, T11, slowPath);
+        // What is filed under a symbol of prepareHoldersBeforeLookupsUnder() is for looks by name.
+        Jump isString = jit.branchIfString(name);
+        slowPath.append(jit.branchTest8(CCallHelpers::NonZero, Address(name, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit)));
+        isString.link(&jit);
     }
 
     // Leaves the kind of the slot in T10.

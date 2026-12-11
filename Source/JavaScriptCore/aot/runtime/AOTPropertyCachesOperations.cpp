@@ -1616,8 +1616,9 @@ static const Slot* findSlotOfSharedObject(Instance* instance, Structure* structu
 
 static UniquedStringImpl* nameOfKeyOfSharedObject(JSValue property)
 {
+    // A look by name would skip what prepareHoldersBeforeLookupsUnder() has asked for.
     if (property.isSymbol())
-        return &asSymbol(property)->uid();
+        return property.asCell()->perCellBit() ? nullptr : &asSymbol(property)->uid();
     StringImpl* text = property.isString() ? const_cast<StringImpl*>(asString(property)->tryGetValueImpl()) : nullptr;
     return text && text->isAtom() && !parseIndex(*text) ? static_cast<UniquedStringImpl*>(text) : nullptr;
 }
@@ -1732,7 +1733,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedByVal, void, (Instance* instance, 
         auto name = toPropertyKey(instance, property);
         OPERATION_RETURN_IF_EXCEPTION(scope);
         PutPropertySlot slot(base, true);
-        if (parseIndex(name))
+        if (parseIndex(name) || isPreparedBeforeLookups(vm, name.impl()))
             defineDataProperty(instance, asObject(base), name, value, slot);
         else
             putToSharedObject(instance, base, name.impl(), value, mode);
