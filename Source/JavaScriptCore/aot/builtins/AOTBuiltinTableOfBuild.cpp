@@ -212,6 +212,12 @@ Vector<std::pair<BuiltinID, PropertyKeyID>> Program::lockedAbsentNames() const
     return m_lockedAbsentNames;
 }
 
+void Program::forgetLockedAbsentNames()
+{
+    Locker locker { m_keysTakenForAbsentLock };
+    m_lockedAbsentNames.clear();
+}
+
 Vector<PropertyKeyID> Program::keysTakenForAbsent() const
 {
     Locker locker { m_keysTakenForAbsentLock };

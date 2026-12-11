@@ -40,6 +40,8 @@ class BuiltinTable;
 
 namespace Typed {
 
+class RaceAssumptions;
+
 enum class SchemaHashCheck : uint8_t { Required, Skipped };
 
 class Program final {
@@ -68,6 +70,7 @@ public:
     Vector<PropertyKeyID> keysTakenForAbsent() const;
     void noteLockedAbsentName(BuiltinID holder, PropertyKeyID) const;
     Vector<std::pair<BuiltinID, PropertyKeyID>> lockedAbsentNames() const;
+    void forgetLockedAbsentNames();
     bool isSomeNameOpenedOn(BuiltinID canonicalHolder) const { return m_holdersOfOpenedNames.get(canonicalHolder.index()); }
     bool testsReplaceBuiltins() const { return m_testsReplaceBuiltins; }
     std::span<const uint8_t> buffer() const { return m_bytes.borrowed; }
@@ -117,6 +120,7 @@ public:
     uint16_t builtinInjectedAsHoldingNull { 0 };
     uint16_t builtinInjectedAsFresh { 0 };
     bool admitsInspector { false };
+    RaceAssumptions* raceAssumptions { nullptr }; // Only while computeFacts() is there to check them.
 
     Function& at(FunctionID id) { return functions[id.index()]; }
     const Function& at(FunctionID id) const { return functions[id.index()]; }

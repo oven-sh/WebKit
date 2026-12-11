@@ -42,7 +42,7 @@ Object Flow::objectOf(VariableID id)
         });
         return object;
     }
-    if (!module.body || module.flags.contains(ModuleFlags::IsLibrary) || variable.flags.containsAny({ VariableFlags::IsReplaceable, VariableFlags::HoldsMock, VariableFlags::OriginalMayRun }))
+    if (!module.body || module.runtimeModule || module.flags.contains(ModuleFlags::IsLibrary) || variable.flags.containsAny({ VariableFlags::IsReplaceable, VariableFlags::HoldsMock, VariableFlags::OriginalMayRun }))
         add(m_escaped, object);
     return object;
 }
