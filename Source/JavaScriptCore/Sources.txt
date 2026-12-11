@@ -584,6 +584,7 @@ heap/CellAttributes.cpp
 heap/CellContainer.cpp
 heap/CellVisitValidator.cpp @no-unify
 heap/CodeBlockSet.cpp
+heap/CollectionPacer.cpp @no-unify
 heap/CollectionScope.cpp
 heap/Collector.cpp
 heap/CollectorPhase.cpp

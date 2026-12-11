@@ -29,6 +29,8 @@
 #include "AlignedMemoryAllocator.h"
 #include "AllocatingScope.h"
 #include "CagedAlignedMemoryAllocator.h"
+#include "CollectionPacer.h"
+#include "Collector.h"
 #include "CompleteSubspace.h"
 #include "FreeListInlines.h"
 #include "GCDeferralContext.h"
@@ -140,6 +142,8 @@ void* LocalAllocator::allocateSlowCase(JSC::Heap& heap, size_t cellSize, GCDefer
 
     ASSERT(!m_directory->markedSpace().isIterating());
     heap.didAllocate(m_freeList.originalSize());
+    if (CollectionPacer* pacer = heap.collector().pacer(); pacer && m_currentBlock && !heap.objectSpace().isMarking())
+        pacer->didFillBlock(*m_currentBlock, m_freeList.originalSize());
 
     didConsumeFreeList();
 
