@@ -97,6 +97,12 @@ public:
     // For a function of the program. What is said of the others leaves out what it does.
     bool isTakenNeverToRun(FunctionID) const;
 
+    // The analysis knows where the closures of the function go, and nothing calls them. The other answers still say the worst of it.
+    bool isNeverCalled(FunctionID) const;
+
+    // The analysis did not run or did not finish, so the answers rest on no fact of Link.
+    bool sharesEverything() const;
+
     // The answers hold only if the executable refuses to start a thread with any other function. Empty if it need not.
     std::span<const FunctionID> onlyEntriesOfThreads() const;
 
