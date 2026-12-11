@@ -1228,6 +1228,8 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
 {
     ++m_numberOfSwitches;
     m_timeToTidy = MonotonicTime();
+    if (m_carrierToWake && MonotonicTime::now() >= m_timeToWake) [[unlikely]]
+        wakeWhatWasPutOff();
     if (!m_currentStack->waitingForPinnedOccupant.isEmpty() && !hasNativeFrames()) [[unlikely]]
         retryWaitersForStack();
     for (;;) {
@@ -1250,6 +1252,7 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
                 continue;
             }
         }
+        wakeWhatWasPutOff();
         if (spinForNews())
             continue;
         idle();
@@ -1704,6 +1707,27 @@ uintptr_t ThreadWait::finish()
 
 #endif // HAVE(JS_THREAD_MIGRATION)
 
+// While no core is free, the sleeper would take one from a Thread, most likely only to wait again. The monitor wakes it at the latest.
+NEVER_INLINE bool ThreadCarrier::tryPutOffWaking(ThreadCarrier& sleeper)
+{
+    if (sleeper.m_poolForWakers != &m_pool || !m_pool.m_group.isRunning(*m_vm) || (m_carrierToWake && m_carrierToWake != &sleeper) || sleeper.m_worker.state.load() < ThreadWorker::Napping)
+        return false;
+    MonotonicTime now = MonotonicTime::now();
+    auto survey = m_pool.survey(*this, now);
+    if (survey.numberOfRunning + !m_pool.m_root.isInBlockingCall() < m_pool.m_numberOfCores)
+        return false;
+    m_carrierToWake = &sleeper;
+    m_timeToWake = now + 500_us;
+    m_pool.wakeMonitorIfAsleep();
+    return true;
+}
+
+void ThreadCarrier::wakeWhatWasPutOff()
+{
+    if (ThreadCarrier* sleeper = std::exchange(m_carrierToWake, nullptr); sleeper && hasNews(sleeper->m_inbox.load()))
+        m_pool.wakeWorkerFor(*sleeper);
+}
+
 void ThreadParker::unpark(VM* waker)
 {
     auto& fiber = static_cast<ThreadFiber&>(*this);
@@ -1737,7 +1761,7 @@ void ThreadParker::unpark(VM* waker)
             carrier.m_poolForWakers->ensureLookout();
         return;
     }
-    if (!ThreadCarrier::hasNews(inbox))
+    if (!own || !(ThreadCarrier::hasNews(inbox) || own->tryPutOffWaking(carrier)))
         carrier.m_poolForWakers->wakeWorkerFor(carrier);
 }
 
@@ -1751,7 +1775,7 @@ void ThreadParker::consumeUnpark(VM&)
 bool ThreadParker::shouldSpin(VM& vm)
 {
     ThreadCarrier& carrier = ThreadCarrier::of(vm);
-    return !carrier.hasReadyFiber() && !ThreadCarrier::hasNews(carrier.m_inbox.load(std::memory_order_relaxed));
+    return !carrier.m_carrierToWake && !carrier.hasReadyFiber() && !ThreadCarrier::hasNews(carrier.m_inbox.load(std::memory_order_relaxed));
 }
 
 void ThreadCarrier::yield()
@@ -1850,6 +1874,8 @@ ALWAYS_INLINE void ThreadCarrier::finish(JSThread* thread)
     m_promises.didEndTurn(thread);
     setCurrentThread(nullptr);
     thread->didFinish(vm, m_pool.isTerminating() ? JSThread::Ending::Terminated : JSThread::Ending::Completed);
+    if (m_carrierToWake && MonotonicTime::now() >= m_timeToWake) [[unlikely]]
+        wakeWhatWasPutOff();
 }
 
 ALWAYS_INLINE void ThreadCarrier::didCallCompiledFunction(JSThread* thread, JSValue value)
@@ -2069,7 +2095,12 @@ uintptr_t ThreadCarrier::endJoin(VM& vm, ThreadWait& wait)
 
 void ThreadCarrier::willBlock()
 {
-    if (m_unstarted.size() && m_pool.m_lookouts.load() < ThreadCarrierPool::oneSpinningWorker && m_pool.canHost(m_pool.survey(*this, MonotonicTime::now())))
+    wakeWhatWasPutOff();
+    // Others may have left work for later because the root had the last core.
+    uint32_t lookouts = m_pool.m_lookouts.load();
+    if (lookouts >= ThreadCarrierPool::oneSpinningWorker || !(m_unstarted.size() || (isRoot() && lookouts == ThreadCarrierPool::monitorLooksBit)))
+        return;
+    if (auto survey = m_pool.survey(*this, MonotonicTime::now()); survey.numberOfUnstarted && m_pool.canHost(survey))
         m_pool.tryWakeWorker();
 }
 

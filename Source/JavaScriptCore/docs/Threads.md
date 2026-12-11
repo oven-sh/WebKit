@@ -48,6 +48,8 @@ Outside of this section and the one above, "thread" means a carrier.
 - **Spreading.** Threads that block at once may all have work later, and not all can move then. So a carrier with a blocked Thread takes another only
   when there are `jsThreadCarriers`, and if no idle one has far fewer.
 - **Waiting.** A carrier watches its inbox for 5 µs before it is idle. A joiner that cannot run its Threads invites another carrier to take them at once.
+- **Cores.** While none is free, a sleeping carrier is not woken until its waker runs out of work, for 500 µs, or at worst until the monitor's next look.
+  On Linux a carrier that finds itself on the core of another moves, by narrowing its affinity for a moment (`useJSThreadCoreChanges`). Never under a seccomp filter.
 - **Stacks.** Each fiber has addresses of its own, and about 128 of a carrier have their pages. The frames of the others are copied away, and come back to the same
   address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. A stack has a guard while it has its pages (before Linux 6.13,
   only 8192 beyond the first 64 of each carrier). A collection scans a fiber if it is full or the fiber has run since it was last scanned.
