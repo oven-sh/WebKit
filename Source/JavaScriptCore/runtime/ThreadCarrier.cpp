@@ -2066,12 +2066,14 @@ NEVER_INLINE void ThreadCarrier::waitUntilFinished(JSThread* thread, ThreadWait*
     if (!thread->m_state.compare_exchange_strong(state, state | std::bit_cast<uintptr_t>(static_cast<ThreadParker*>(&fiber)))) [[unlikely]] {
         Ref waiter = ThreadWaiter::createSync(*m_vm);
         thread->addJoiner(waiter.copyRef());
+        AwaitedAnswer::willWaitInJoin(thread);
         if (!wait)
             waiter->sleep();
         else if (waiter->tryFallAsleep())
             parkInWait(&waiter.leakRef());
         return;
     }
+    AwaitedAnswer::willWaitInJoin(thread);
     if (isOwn && (isRoot() || m_eventLoop))
         inviteHelper();
     if (wait)

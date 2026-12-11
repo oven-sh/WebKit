@@ -49,6 +49,7 @@ public:
     std::unique_ptr<Attachment> nativeCalls;
 
 private:
+    friend class AwaitedAnswer;
     friend class JSThread;
 
     void didGetTask(Locker<Lock>&, VM* waker);
@@ -64,6 +65,7 @@ private:
     Deque<JSCell*> m_tasks;
     // Under the lock of the JSThread.
     Vector<Ref<ThreadWaiter>, 1> m_joiners;
+    HashSet<Ref<AwaitedAnswer>> m_awaitedAnswers;
     RefPtr<AwaitedImports> m_awaitedImports;
 };
 
@@ -120,6 +122,7 @@ private:
     static JSCell* createListOfArguments(VM&, const ArgList&);
 
     bool isFinished() const { return m_state.load() & isFinishedBit; }
+    friend class AwaitedAnswer;
     ThreadMailbox* mailboxUnlessFinished() WTF_REQUIRES_LOCK(m_lock);
     void closeMailbox(VM&);
     inline JSValue resultOfJoin(JSGlobalObject*, VM&);

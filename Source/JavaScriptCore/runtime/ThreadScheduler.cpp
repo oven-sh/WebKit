@@ -108,6 +108,76 @@ bool ThreadWaiter::sleepAndFindDeadlock(Seconds duration)
     return result == Result::TimedOut && m_vm.group()->scheduler().pool().areOtherThreadsBlocked(carrier) && m_state.load() != State::Woken;
 }
 
+constinit std::atomic<unsigned> AwaitedAnswer::s_numberInUse { 0 };
+
+AwaitedAnswer::AwaitedAnswer(VM& vmOfAnswerer, FindThread&& findAnswerer, GiveUp&& giveUp)
+    : m_vmOfAnswerer(vmOfAnswerer)
+    , m_findAnswerer(WTF::move(findAnswerer))
+    , m_giveUp(WTF::move(giveUp))
+{
+}
+
+Ref<AwaitedAnswer> AwaitedAnswer::add(VM& vm, VM& vmOfAnswerer, FindThread&& findAnswerer, GiveUp&& giveUp)
+{
+    Ref answer = adoptRef(*new AwaitedAnswer(vmOfAnswerer, WTF::move(findAnswerer), WTF::move(giveUp)));
+    JSThread* asker = vm.groupMember()->thread;
+    if (!asker)
+        return answer;
+    ThreadMailbox& mailbox = asker->ensureMailbox();
+    {
+        Locker locker { asker->m_lock };
+        // Those whose task was dropped with its ticket.
+        unsigned removed = 0;
+        mailbox.m_awaitedAnswers.removeIf([&](auto& each) { return each->isOver() && ++removed; });
+        mailbox.m_awaitedAnswers.add(answer);
+        s_numberInUse.fetch_add(1);
+        s_numberInUse.fetch_sub(removed);
+    }
+    WTF::storeLoadFence();
+    answer->giveUpIfAnswererJoins(asker);
+    return answer;
+}
+
+void AwaitedAnswer::remove(VM& vm)
+{
+    if (JSThread* asker = vm.groupMember()->thread) {
+        Locker locker { asker->m_lock };
+        if (ThreadMailbox* mailbox = asker->mailbox(); mailbox && mailbox->m_awaitedAnswers.remove(this))
+            s_numberInUse.fetch_sub(1);
+    }
+}
+
+NEVER_INLINE void AwaitedAnswer::giveUpThoseThatCannotCome(JSThread* joined)
+{
+    WTF::storeLoadFence();
+    for (unsigned i = 0; joined && i < mostJoinsToFollow; ++i, joined = joined->joined()) {
+        if (!joined->mailbox())
+            continue;
+        Vector<Ref<AwaitedAnswer>> answers;
+        {
+            Locker locker { joined->m_lock };
+            if (ThreadMailbox* mailbox = joined->mailbox())
+                answers = copyToVector(mailbox->m_awaitedAnswers);
+        }
+        for (auto& answer : answers)
+            answer->giveUpIfAnswererJoins(joined);
+    }
+}
+
+// The asker cannot end, so no join that leads to it has ended since it was seen.
+void AwaitedAnswer::giveUpIfAnswererJoins(JSThread* asker)
+{
+    JSThread* joined = nullptr;
+    if (!m_vmOfAnswerer.isThreadVM())
+        joined = ThreadCarrier::of(m_vmOfAnswerer).modules.joinedByRoot.get();
+    else if (JSThread* answerer = m_findAnswerer())
+        joined = answerer->joined();
+    for (unsigned i = 0; joined && joined != asker && i < mostJoinsToFollow; ++i)
+        joined = joined->joined();
+    if (joined == asker && tryEnd())
+        m_giveUp(*this);
+}
+
 bool ThreadWaiterQueue::remove(ThreadWaiter& waiter)
 {
     return m_waiters.removeFirstMatching([&](auto& each) {

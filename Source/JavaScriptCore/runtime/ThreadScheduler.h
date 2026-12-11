@@ -72,6 +72,43 @@ private:
     Continuation m_continuation;
 };
 
+// A Thread stays alive for an answer from the event loop of another. None comes if that one joins it, or joins one that does.
+class AwaitedAnswer final : public ThreadSafeRefCounted<AwaitedAnswer> {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(AwaitedAnswer);
+public:
+    // Any thread may call these. The first is not used for the root VM. The second is called at most once.
+    using FindThread = Function<JSThread*()>;
+    using GiveUp = Function<void(AwaitedAnswer&)>;
+    JS_EXPORT_PRIVATE static Ref<AwaitedAnswer> add(VM&, VM& vmOfAnswerer, FindThread&&, GiveUp&&);
+    // On the thread that has added it.
+    JS_EXPORT_PRIVATE void remove(VM&);
+
+    bool isOver() const { return m_isOver.load(); }
+    // False if it has been given up.
+    bool tryEnd() { return !m_isOver.exchange(true); }
+
+    // Behind a read-modify-write, so that either this or add() sees the other. A join of the asker by asyncJoin() is not found.
+    static void willWaitInJoin(JSThread* joined)
+    {
+        if (s_numberInUse.load()) [[unlikely]]
+            giveUpThoseThatCannotCome(joined);
+    }
+
+private:
+    AwaitedAnswer(VM& vmOfAnswerer, FindThread&&, GiveUp&&);
+    static void giveUpThoseThatCannotCome(JSThread* joined);
+    void giveUpIfAnswererJoins(JSThread* asker);
+
+    // Joins can form a cycle of their own.
+    static constexpr unsigned mostJoinsToFollow = 256;
+    static std::atomic<unsigned> s_numberInUse;
+
+    std::atomic<bool> m_isOver { false };
+    VM& m_vmOfAnswerer;
+    const FindThread m_findAnswerer;
+    const GiveUp m_giveUp;
+};
+
 class ThreadWaiterQueue {
 public:
     bool isEmpty() const { return m_waiters.isEmpty(); }

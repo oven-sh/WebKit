@@ -396,12 +396,13 @@ static ALWAYS_INLINE uint64_t takeStamp()
     return firstNewStamp + (usesClock ? readClock() : counter.count.fetch_add(1));
 }
 
-// While this stays the same, an address is that of the same cell.
-using Epoch = std::pair<VM*, HeapVersion>;
+// While this stays the same, an address is that of the same cell. Only a full collection frees a marked one.
+using Epoch = std::tuple<VM*, bool, HeapVersion>;
 static Epoch epochOf(JSCell* cell)
 {
     VM& vm = cell->owningVM();
-    return { &vm, vm.heap.objectSpace().newlyAllocatedVersion() };
+    const bool isMarked = vm.heap.isMarked(cell);
+    return { &vm, isMarked, isMarked ? vm.heap.objectSpace().markingVersion() : vm.heap.objectSpace().newlyAllocatedVersion() };
 }
 
 struct alignas(64) Contention {
