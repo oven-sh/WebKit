@@ -13,6 +13,7 @@
 #include "AOTInstance.h"
 #include "AOTInstanceLayout.h"
 #include "AOTOperationData.h"
+#include "AOTPropertyCachesWords.h"
 #include "AOTRuntimeTable.h"
 #include "AOTSlotRepresentation.h"
 #include "AOTStubFrontEnds.h"
@@ -21,6 +22,7 @@
 #include "AOTStubsBarriers.h"
 #include "AOTStubsHashTables.h"
 #include "AOTStubsSharedArrays.h"
+#include "AOTStubsStrings.h"
 #include "AOTTrailingZeros.h"
 #include "AOTVector.h"
 #include "CellLockAssembler.h"
@@ -768,6 +770,29 @@ static void emitReturnPlaceOfEntry(StubAssembler& jit, const HashTableRegisters&
     jit.returnToCaller();
 }
 
+// Falls through for any other key, and for a substring that keeps coming back: that one is better resolved, so that it keeps its hash.
+static void emitFindSubstringByItsCharacters(StubAssembler& jit, const HashTableRegisters& registers)
+{
+    const GPRReg characters = registers.candidate;
+    const GPRReg length = jit.clobberRegister(argumentGPR(1));
+    RELEASE_ASSERT(noOverlap(registers.owner, registers.key, characters, length));
+    JumpList isOther;
+    isOther.append(jit.branchIfNotCell(registers.key));
+    isOther.append(jit.branchIfNotString(registers.key));
+    jit.loadPtr(Address(registers.key, JSString::offsetOfValue()), characters);
+    isOther.append(jit.branchTestPtr(CCallHelpers::Zero, characters, TrustedImm32(JSRopeString::isSubstringInPointer)));
+    if (!jit.options().usesThreads) {
+        isOther.append(jit.branchTestPtr(CCallHelpers::NonZero, characters, TrustedImm32(UsesOfSubstringAsKey::two)));
+        jit.add64(TrustedImm32(UsesOfSubstringAsKey::one), characters);
+        jit.store64(characters, Address(registers.key, JSRopeString::offsetOfFiber0()));
+    }
+    load8BitCharactersOfSubstring(jit, registers.key, characters, length, isOther);
+    jit.load32(Address(registers.key, JSRopeString::offsetOfLength()), length);
+    jit.move(characters, jit.clobberOperand(1));
+    jit.jumpToStub(findCharactersInMap());
+    isOther.link(&jit);
+}
+
 void generateFindKeyInMap(StubAssembler& jit)
 {
     const HashTableRegisters registers = HashTableRegisters::take(jit);
@@ -784,6 +809,8 @@ void generateFindKeyInMap(StubAssembler& jit)
         jit.returnToCaller();
     });
     emitAtExit(jit, exits.unknown, [&] {
+        if (keyComparisonOf(jit) != KeyComparison::Bits && !jit.options().useWideReferences)
+            emitFindSubstringByItsCharacters(jit, registers);
         jit.move(TrustedImm64(placeInMapThatIsNotTold), jit.result());
         jit.returnToCaller();
     });
