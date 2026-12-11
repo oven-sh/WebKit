@@ -16,6 +16,7 @@
 #include "JSWeakMapInlines.h"
 #include "TopExceptionScope.h"
 #include "TypedArrayController.h"
+#include <wtf/text/MakeString.h>
 
 namespace JSC {
 

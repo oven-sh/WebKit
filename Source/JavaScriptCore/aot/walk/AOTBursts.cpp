@@ -11,6 +11,7 @@
 #include "AOTPlan.h"
 #include "AOTSweep.h"
 #include "LoopHolds.h"
+#include <wtf/text/MakeString.h>
 
 namespace JSC { namespace AOT { namespace Typed {
 
