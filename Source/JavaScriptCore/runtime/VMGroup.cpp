@@ -26,6 +26,10 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/AtomStringTable.h>
 
+#if OS(LINUX)
+#include <sched.h>
+#endif
+
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
@@ -285,11 +289,23 @@ void VMGroup::noteLengthOfStop(Seconds length)
     m_recentSlowStops.store(std::clamp(m_recentSlowStops.load() + change, 0, 24));
 }
 
-// This does not yield: on a busy machine, that would cost the thread its time slice in every pause.
+// Linux often wakes two threads on one core while another is idle. The pause would wait for the second until the first gives up.
+static void spinInPause([[maybe_unused]] MonotonicTime now, [[maybe_unused]] MonotonicTime& lastYield)
+{
+#if OS(LINUX)
+    if (now - lastYield > 30_us) {
+        sched_yield();
+        lastYield = MonotonicTime::now();
+    }
+#endif
+    spinLoopPause(4);
+}
+
 void VMGroup::helpWithPause(VMGroupMember& member)
 {
     constexpr Seconds longestWaitForTask = 1_ms;
-    MonotonicTime deadline = MonotonicTime::now() + longestQuickStop;
+    MonotonicTime lastYield = MonotonicTime::now();
+    MonotonicTime deadline = lastYield + longestQuickStop;
     for (;;) {
         uint8_t state = member.m_state.load();
         if (!(state & wantedForCollection) || !(state & stoppedForCollection))
@@ -298,8 +314,8 @@ void VMGroup::helpWithPause(VMGroupMember& member)
             member.m_state.compareExchangeWeak(state, state | waitsToRun);
         else if (HelpingThread::runTaskIfAny(member))
             deadline = MonotonicTime::now() + longestWaitForTask;
-        else if (MonotonicTime::now() < deadline)
-            spinLoopPause(4);
+        else if (MonotonicTime now = MonotonicTime::now(); now < deadline)
+            spinInPause(now, lastYield);
         else
             break;
     }
