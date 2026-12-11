@@ -549,7 +549,7 @@ Boxed BuiltinCallEmitter::callBuiltinFunction(const OperationContext& context, B
         if (call && call->opcode == Opcode::CallBuiltin && call->overload() == id && call->builtinCallForm() == BuiltinCallForm::Whole)
             stub = callHostGetter();
     }
-    if (std::optional<CompiledMethodOfArray> method = !constructs && receiver && count <= maxArgumentCountOfCompiledMethodOfArray ? compiledMethodOfArray(m_builtins.canonicalID(overload.builtin)) : std::nullopt) {
+    if (std::optional<CompiledMethodOfArray> method = !constructs && receiver && !context.isShared() && count <= maxArgumentCountOfCompiledMethodOfArray ? compiledMethodOfArray(m_builtins.canonicalID(overload.builtin)) : std::nullopt) {
         m_mentions.builtinCell(keyOfCalleeOf(overload));
         Vector<LValue, 4> values;
         for (Boxed argument : arguments)
