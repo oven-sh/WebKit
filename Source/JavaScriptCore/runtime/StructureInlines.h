@@ -312,7 +312,7 @@ inline PropertyOffset Structure::add(VM& vm, PropertyName propertyName, unsigned
 }
 
 template<Structure::ShouldPin shouldPin, typename Func>
-inline PropertyOffset Structure::remove(VM& vm, PropertyName propertyName, NOESCAPE const Func& func)
+ALWAYS_INLINE PropertyOffset Structure::remove(VM& vm, PropertyName propertyName, NOESCAPE const Func& func)
 {
     ASSERT(!isCompilationThread());
     PropertyTable* table = ensurePropertyTable(vm);
@@ -410,7 +410,7 @@ inline PropertyOffset Structure::addPropertyWithoutTransition(VM& vm, PropertyNa
 }
 
 template<typename Func>
-inline PropertyOffset Structure::removePropertyWithoutTransition(VM& vm, PropertyName propertyName, NOESCAPE const Func& func)
+ALWAYS_INLINE PropertyOffset Structure::removePropertyWithoutTransition(VM& vm, PropertyName propertyName, NOESCAPE const Func& func)
 {
     ASSERT(isUncacheableDictionary());
     ASSERT(isPinnedPropertyTable());
