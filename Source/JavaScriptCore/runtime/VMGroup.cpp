@@ -58,7 +58,8 @@ void VMGroup::setOriginOfCurrentStack(void* origin)
 VM& vmOfCurrentThreadSlow(VM& vm)
 {
     VM* current = s_currentVM;
-    return current && (current == &vm || current->group() == vm.group()) ? *current : vm;
+    // The root is the usual argument, and its thread keeps writing next to its group().
+    return current && (current == &vm || &current->rootVM() == &vm || current->group() == vm.group()) ? *current : vm;
 }
 
 extern "C" VM* SYSV_ABI llint_current_vm() REFERENCED_FROM_ASM WTF_INTERNAL;
