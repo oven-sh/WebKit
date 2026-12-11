@@ -1,0 +1,13 @@
+family RecordList AsRead..Placed
+operation EncodeRecordField (value: Any/retains, layout: Layout, field: Field) -> unknown ; none ; flow = Copies ; form = Open
+operation DecodeRecordField (encoded: Any/inspects, layout: Layout, field: Field) -> declared(field) ; none ; flow = Copies ; form = Open
+operation NewRecordList (recordLayout: Layout, initialCapacity: UInt32) -> allocation(Array) ; AllocatesCells throws ; runtime = NewRecordList ; allocatesInline = true ; flow = Allocates ; form = Open
+operation CountRecords (list: Any/inspects+readsContents, recordLayout: Layout) [mayBeShared] -> natural(int[0, 2147483647]) ; reads(CollectionStorage) ; flow = TableProves ; form = Open
+operation HasRecordsInPlace (list: Any/inspects+readsContents) -> natural(boolean) ; reads(CollectionStorage) ; flow = TableProves ; form = Open
+operation GetRecordListLength (list: Any/inspects+readsContents, count: Any/inspects) -> natural(uint32) ; reads(CollectionStorage) ; flow = TableProves ; form = Open
+operation GetRecordWord (list: Any/inspects+readsContents, count: Any/inspects, property?: Any/inspects, recordLayout: Layout, index: UInt32) [maySpill mayBeShared isKnownInside] -> unknown ; reads(CollectionStorage, InternalFields) ; flow = Copies ; form = Open
+operation PutRecord (list: Any/inspects+readsContents+writesContents, property: Any/inspects, values...: Any/retains(list), recordLayout: Layout) -> none ; Allocates UsesRuntime reads(CollectionStorage, InternalFields, ArrayStorage) writes(CollectionStorage, InternalFields) throws ; flow = Copies ; form = Open
+operation OverwriteRecord (list: Any/inspects+readsContents+writesContents, property: Any/inspects, values...: Any/retains(list), recordLayout: Layout) -> none ; UsesRuntime reads(CollectionStorage, ArrayStorage) writes(InternalFields) ; flow = Copies ; form = Open
+operation AppendRecord (list: Any/inspects+readsContents+writesContents, values...: Any/retains(list), recordLayout: Layout) [mayBeShared] -> natural(int[1, 4294967295]) ; Allocates UsesRuntime reads(CollectionStorage, InternalFields, ArrayStorage) writes(CollectionStorage, InternalFields) throws ; flow = TableProves ; form = Open
+operation RemoveRecords (list: Any/inspects+readsContents+writesContents, recordLayout: Layout) [removesAll maySpill] -> none ; Allocates UsesRuntime reads(CollectionStorage, InternalFields) writes(CollectionStorage, InternalFields) throws ; flow = TableProves ; form = Open
+operation PrefetchField (value: Any/inspects, key: PropertyKey) -> none ; UsesRuntime ; flow = TableProves ; form = Open

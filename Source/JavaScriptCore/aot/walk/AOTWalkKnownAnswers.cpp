@@ -853,7 +853,8 @@ void endKnown(Walker& walker, KnownNote kind, Reference subject, Reference other
 }
 
 static constexpr OpcodeSet testsNumberedInKnownAnswers = allEqualities | allRelations | OpcodeSet { Opcode::ToBoolean, Opcode::HasArrayStorage };
-static constexpr OpcodeSet valuesNumberedInKnownAnswers = allNumericOperators | OpcodeSet { Opcode::WholeDivisor, Opcode::RemainderByWholeDivisor, Opcode::RemainderByReciprocal, Opcode::RemainderOfIntegers, Opcode::MultiplyIntegers, Opcode::ToInt32, Opcode::ToUint32, Opcode::GetStringLength, Opcode::GetStringCodeUnit, Opcode::GetTypedArrayLength, Opcode::GetDataViewLimit, Opcode::PrivateGet, Opcode::GetValueAtSiteOrAbsent, Opcode::GetKeyedPropertyAddress, Opcode::GetGlobalProperty, Opcode::CallInline };
+static constexpr OpcodeSet valuesNumberedInKnownAnswers = allNumericOperators | OpcodeSet { Opcode::WholeDivisor, Opcode::RemainderByWholeDivisor, Opcode::RemainderByReciprocal, Opcode::RemainderOfIntegers, Opcode::MultiplyIntegers, Opcode::ToInt32, Opcode::ToUint32, Opcode::GetStringLength, Opcode::GetStringCodeUnit, Opcode::GetTypedArrayLength, Opcode::GetDataViewLimit, Opcode::PrivateGet, Opcode::GetValueAtSiteOrAbsent, Opcode::GetKeyedPropertyAddress, Opcode::GetGlobalProperty, Opcode::CallInline,
+    Opcode::CountRecords, Opcode::HasRecordsInPlace, Opcode::GetRecordListLength, Opcode::GetRecordWord, Opcode::DecodeRecordField };
 static constexpr OpcodeSet operationsThatDoNothingAgainInKnownAnswers { Opcode::GetBuiltinValue, Opcode::ModuleBuiltin };
 static bool doesNothingAgainInKnownAnswers(const Walker& walker, const Draft& draft)
 {
@@ -877,6 +878,8 @@ static bool givesSameAgainInKnownAnswers(const Effects& effects)
 
 static bool givesNewAnswerUnaskedInKnownAnswers(const Walker& walker, const Draft& draft)
 {
+    if (draft.opcode == Opcode::CountRecords)
+        return draft.mayBeShared();
     return draft.opcode == Opcode::GetTypedArrayLength && !draft.isCapped() && viewMayFollowSharedMemoryThatGrows(walker, draft.viewOperand());
 }
 
@@ -885,7 +888,7 @@ static bool collectKeyOfOperationInKnownAnswers(const Code& code, const Draft& d
     words.shrink(0);
     Opcode opcode = draft.opcode;
     uint32_t numberOfOperands = opcode == Opcode::RemainderByWholeDivisor ? OperandIndex::RemainderByWholeDivisor::wholeDivisor : opcode == Opcode::RemainderByReciprocal ? OperandIndex::RemainderByReciprocal::reciprocal : draft.numberOfOperands();
-    if (numberOfOperands > mostValuesInKeyOfKnownAnswer)
+    if (numberOfOperands > mostValuesInKeyOfKnownAnswer + (opcode == Opcode::GetRecordWord))
         return false;
 
     words.append(headOfKeyOfKnownAnswer(KnownAnswer::Family::Operation, static_cast<uint32_t>(opcode)));
@@ -894,6 +897,10 @@ static bool collectKeyOfOperationInKnownAnswers(const Code& code, const Draft& d
     case Opcode::ModuleBuiltin:
         words.append(draft.payload());
         break;
+    case Opcode::GetRecordWord:
+        words.append(draft.index());
+        break;
+    case Opcode::DecodeRecordField:
     case Opcode::PrivateGet:
         words.append(draft.layout().index());
         words.append(draft.field());
@@ -930,9 +937,11 @@ static bool collectKeyOfOperationInKnownAnswers(const Code& code, const Draft& d
         break;
     }
 
-    std::array<Reference, mostValuesInKeyOfKnownAnswer> operands;
+    std::array<Reference, mostValuesInKeyOfKnownAnswer + 1> operands;
     for (uint32_t operandIndex = 0; operandIndex < numberOfOperands; ++operandIndex)
         operands[operandIndex] = valueBehindFormsInKnownAnswers(code, draft.operand(operandIndex));
+    while (opcode == Opcode::DecodeRecordField && operands[0].isValue() && code.at(operands[0].id()).opcode == Opcode::RequireObjectCoercible)
+        operands[0] = valueBehindFormsInKnownAnswers(code, referenceToRecordInKnownAnswers(code, code.at(operands[0].id()).operand(0)));
     if (numberOfOperands == 2 && operationsThatTakeOperandsInEitherOrderInKnownAnswers.contains(opcode)) {
         bool constantStandsInFront = operands[0].isConstant() && !operands[1].isConstant();
         bool areOfOneKind = operands[0].isConstant() == operands[1].isConstant();

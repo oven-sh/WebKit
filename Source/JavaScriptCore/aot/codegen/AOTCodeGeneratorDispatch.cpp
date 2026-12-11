@@ -37,6 +37,7 @@
 #include "AOTOwnAccessEmitter.h"
 #include "AOTPrivateAccessEmitter.h"
 #include "AOTPromiseIntrinsicEmitter.h"
+#include "AOTRecordListEmitter.h"
 #include "AOTRepresentationEmitter.h"
 #include "AOTResolvedCallEmitter.h"
 #include "AOTRuntimeIntrinsicEmitter.h"

@@ -3028,6 +3028,10 @@ ALWAYS_INLINE_INTO_OTHER_FILES void ScanOfBody::addDeclared(const BodyValue& val
         addNode(fieldNode(read.layout(), read.field()));
         return;
     }
+    if (opcode == Opcode::DecodeRecordField) {
+        addNode(fieldNode(value.layout(), value.field()));
+        return;
+    }
     if (opcode == Opcode::GetCapture) {
         auto read = value.as<Opcode::GetCapture>();
         addNode(captureNode(read.function(), read.index()));
@@ -5398,7 +5402,8 @@ void ScanOfBody::retain(const BodyValue& value, uint32_t operandIndex, const Ope
             if (m_program.at(variable).initialization == VariableInitialization::Function)
                 m_summary.functionVariablesStoredInto.append(variable);
             flowInto(list, variableNode(variable));
-        }
+        } else if (value.opcode() == Opcode::EncodeRecordField)
+            flowInto(list, fieldNode(value.layout(), value.field()));
         else if (value.opcode() == Opcode::DirectEval) {
             uint32_t handed = newJoin();
             flowInto(list, handed);
@@ -5526,6 +5531,9 @@ void ScanOfBody::retainInOperand(const BodyValue& value, const OperandInfo& info
 {
     Opcode opcode = value.opcode();
     if (opcode == Opcode::SetLiteralPrototype && definitionBehindCasts(value.as<Opcode::SetLiteralPrototype>().prototypeOperand()).opcode() == Opcode::Null)
+        return;
+    // What the words of a record stand for has gone into its fields.
+    if (familyOf(opcode) == OperationFamily::RecordList)
         return;
     if (opcode == Opcode::PutEnvironmentField) {
         auto store = value.as<Opcode::PutEnvironmentField>();

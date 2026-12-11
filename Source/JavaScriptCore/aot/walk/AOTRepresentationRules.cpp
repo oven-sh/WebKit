@@ -16,6 +16,7 @@
 #include "AOTIRProgram.h"
 #include "AOTOperatorForms.h"
 #include "AOTPlan.h"
+#include "AOTRecordLists.h"
 #include "AOTResultRules.h"
 #include "AOTTypeRelations.h"
 #include "AOTWalk.h"
@@ -81,6 +82,8 @@ static constexpr RepresentationRule representationRuleOf(Opcode opcode)
     case Opcode::Convert: case Opcode::Check: case Opcode::Expect: case Opcode::Upcast: case Opcode::NarrowByField: case Opcode::NarrowByTest:
         return RepresentationRule::Forwarding;
     case Opcode::TypeTest: case Opcode::IsUnlockedInstance: case Opcode::EndCellLifetime: case Opcode::ReleaseArray: case Opcode::PrefetchElements: case Opcode::CheckProof: case Opcode::AskObjectAgain: case Opcode::CheckSharing: case Opcode::CheckIterationRestart: case Opcode::CheckInlineeFallback: case Opcode::CheckReloadBypass:
+    case Opcode::EncodeRecordField: case Opcode::NewRecordList: case Opcode::CountRecords: case Opcode::GetRecordListLength: case Opcode::GetRecordWord:
+    case Opcode::PutRecord: case Opcode::AppendRecord: case Opcode::RemoveRecords: case Opcode::HasRecordsInPlace: case Opcode::OverwriteRecord: case Opcode::PrefetchField:
         return RepresentationRule::AsItIs;
     case Opcode::Add: case Opcode::Sub: case Opcode::Mul: case Opcode::Div: case Opcode::Mod: case Opcode::Pow: case Opcode::Negate: case Opcode::Increment: case Opcode::Decrement:
     case Opcode::BitAnd: case Opcode::BitOr: case Opcode::BitXor: case Opcode::LShift: case Opcode::RShift: case Opcode::URShift: case Opcode::BitNot:
@@ -104,7 +107,7 @@ static constexpr RepresentationRule representationRuleOf(Opcode opcode)
         return RepresentationRule::TestOfCellOrValue;
     case Opcode::CallBuiltin: case Opcode::CallInline:
         return RepresentationRule::BuiltinCall;
-    case Opcode::RegExpMatchLiteral: case Opcode::GetBuiltinValue: case Opcode::GetWatchedBuiltinValue: case Opcode::GetWatchedBuiltinValueOrAbsent: case Opcode::GetSuperBase: case Opcode::GetStaticFieldOrAbsent:
+    case Opcode::DecodeRecordField: case Opcode::RegExpMatchLiteral: case Opcode::GetBuiltinValue: case Opcode::GetWatchedBuiltinValue: case Opcode::GetWatchedBuiltinValueOrAbsent: case Opcode::GetSuperBase: case Opcode::GetStaticFieldOrAbsent:
         return RepresentationRule::BoxedResult;
     case Opcode::GetSlot: case Opcode::GetSlotOrUndefined: case Opcode::GetDeferredClosureSlot: case Opcode::GetDeferredClosureSlotOrUndefined:
         return RepresentationRule::SlotRead;
@@ -368,6 +371,8 @@ public:
         ResultRule ruleOfSchema = resultRuleInTable(opcode());
         if (rule == RepresentationRule::OwnForm)
             return isConstantWithoutChosenForm();
+        if (this->opcode() == Opcode::DecodeRecordField)
+            return true;
         if (rulesThatGiveFormWithoutType.contains(rule) || ruleOfSchema == ResultRule::None)
             return false;
         if (rule == RepresentationRule::Operator)
@@ -1050,7 +1055,7 @@ private:
                 return Representation::JSValue;
             return byType();
         case RepresentationRule::BoxedResult:
-            return Representation::JSValue;
+            return opcode == Opcode::DecodeRecordField && m_result && isStoredAsDoubleInRecord(m_context.types.at(m_result)) ? Representation::Double : Representation::JSValue;
         case RepresentationRule::SlotRead:
             return m_result ? representationLoadedFromSlot(m_context, m_subject.key(), m_subject.receivers(), m_result) : Representation::Unchosen;
         case RepresentationRule::AccessorRead:
@@ -1239,7 +1244,7 @@ constinit const std::array<Representation, numberOfOpcodes> formsOfResultsByOpco
                 form = Representation::Void;
             else if (rulesThatGoBySchema.contains(rule) && resultRuleOf(opcode) == ResultRule::Unknown)
                 form = Representation::JSValue;
-            else if (rule == RepresentationRule::BoxedResult)
+            else if (rule == RepresentationRule::BoxedResult && opcode != Opcode::DecodeRecordField)
                 form = Representation::JSValue;
             else if (rule == RepresentationRule::AccessorRead)
                 form = Representation::Cell;

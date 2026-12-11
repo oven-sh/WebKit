@@ -51,6 +51,7 @@
 #include "AOTWalkListReadsInLoops.h"
 #include "AOTWalkKnown.h"
 #include "AOTWalkListedOwnKeys.h"
+#include "AOTWalkRecordLists.h"
 #include "AOTWalkResolvedCalls.h"
 #include "AOTWalkScalarReplacement.h"
 #include "AOTWalkBirths.h"
@@ -1980,7 +1981,7 @@ void Walker::checkProofsOfWhatIsStoredBy(const Draft& draft)
     }
 }
 
-static constexpr OpcodeSet storesIntoPlacesInWalk { Opcode::PutModuleVariable, Opcode::PutEnvironmentField, Opcode::NewObject, Opcode::NewClosure, Opcode::TryReExportFields };
+static constexpr OpcodeSet storesIntoPlacesInWalk { Opcode::PutModuleVariable, Opcode::PutEnvironmentField, Opcode::EncodeRecordField, Opcode::NewObject, Opcode::NewClosure, Opcode::TryReExportFields };
 
 void Walker::proveThatFormOfVariableTakesStoredValue(Draft& store)
 {
@@ -2039,7 +2040,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void Walker::holdStoredValuesToPlaces(const Draft
         holdToTypeOfPlace(draft.valueOperand(), m_positionsOfBuild->variable(TypeLevel::Proven, draft.variable()), promoted ? ProofSource::Capture : ProofSource::Variable, origin, storesWrittenConstant);
         return;
     }
-    if (draft.opcode == Opcode::PutEnvironmentField) {
+    if (draft.opcode == Opcode::PutEnvironmentField || draft.opcode == Opcode::EncodeRecordField) {
         if (Reference born = draft.valueOperand(); born && born.isConstant() && typeOf(born) == TypeID(TypeTable::undefined) && plan().promotedEnvironments().isPromoted(draft.layout()))
             return;
         holdToTypeOfPlace(draft.valueOperand(), m_positionsOfBuild->environmentField(TypeLevel::Proven, draft.layout(), draft.field()), ProofSource::SlotOfScope, origin, storesWrittenConstant);
@@ -9373,6 +9374,7 @@ template<Opcode known> bool Walker::walkThroughChainOf(const BodyValue& walked)
         || (m_loopsOverGenerators.hasStepsWrittenByHand && answerFromStepWrittenByHand(*this, value))
         || buildDeferredDefinition(*this, value)
         || (known == Opcode::CheckInitialized && has(Mechanism::Guesses) && m_opensGuesses && isInLoop() && leaveCheckToStep(*this, value))
+        || (opcodesOfRecordListsInWalk.contains(value.opcode()) && has(Mechanism::Folding) && buildRecordListOperation(*this, value))
         || (has(Mechanism::Folding) && foldOperation(*this, value))
         || (has(Mechanism::Folding) && foldOperationOnKnownTexts(*this, value))
         || (has(Mechanism::BuiltinCalls) && buildDefinitionByWrittenDescriptor(*this, value))

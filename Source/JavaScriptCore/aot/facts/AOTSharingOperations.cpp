@@ -775,6 +775,28 @@ Node BodyFollower::followOperation(const BodyValue& value)
     case Opcode::AppendElement:
         flow.store(step, use(value.arrayOperand()), Key::element(), use(value.valueOperand()));
         return { };
+    case Opcode::EncodeRecordField:
+    case Opcode::DecodeRecordField:
+        return use(value.operand(0));
+    case Opcode::PrefetchField:
+        return { };
+    case Opcode::NewRecordList:
+        return flow.newArray(step, { });
+    case Opcode::CountRecords:
+    case Opcode::HasRecordsInPlace:
+    case Opcode::GetRecordListLength:
+        flow.touch(step, use(value.listOperand()), AccessKind::Read);
+        return flow.m_number;
+    case Opcode::GetRecordWord:
+        return flow.load(step, use(value.listOperand()), keyOfField(value.recordLayout(), value.index()));
+    case Opcode::PutRecord:
+    case Opcode::OverwriteRecord:
+    case Opcode::AppendRecord:
+    case Opcode::RemoveRecords:
+        for (uint32_t field = 0; field < value.numberOfVariadicOperands(); ++field)
+            flow.store(step, use(value.listOperand()), keyOfField(value.recordLayout(), field), use(value.variadicOperands()[field]), AccessKind::Reshape);
+        flow.touch(step, use(value.listOperand()), AccessKind::Reshape);
+        return flow.m_number;
     case Opcode::AppendSpread:
         flow.store(step, use(value.arrayOperand()), Key::element(), flow.iterate(step, use(value.iterableOperand())));
         return { };

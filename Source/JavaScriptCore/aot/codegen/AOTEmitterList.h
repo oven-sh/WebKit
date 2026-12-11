@@ -17,6 +17,7 @@
     v(CallEmitter) \
     v(ExceptionEmitter) \
     v(HintEmitter) \
+    v(RecordListEmitter) \
     v(ControlEmitter) \
     v(ClassEmitter) \
     v(PrivateAccessEmitter) \

@@ -615,6 +615,19 @@ Integer ElementAccessEmitter::indexOrElse(ValueID position, bool keyIsIntegral, 
                 branchUnless(greaterThanOrEqual(*index, integer(0)), isNotAnIndex);
             return *index;
         }
+        // A constant beside the field of a record does not wait for two conversions if that is an int32.
+        if (const Operation& sum = operationAt(definitionOf(position)); sum.opcode == Opcode::Add && opcodeOf(sum.rightOperand()) == Opcode::Integer && isInBounds<int16_t>(operationAt(sum.rightOperand()).integer())) {
+            const Operation& term = operationAt(definitionOf(sum.leftOperand()));
+            bool isUnboxedHere = term.opcode == Opcode::Unbox && term.block() == generator().blockBeingGenerated() && !generator().keepsValuesInHeapFrame();
+            if (isUnboxedHere && opcodeOf(term.valueOperand()) == Opcode::DecodeRecordField && representationOf(term.valueOperand()) == Representation::JSValue && isNotAnIndex) {
+                Boxed word = in<Boxed>(term.valueOperand());
+                return either<Integer>(isInt32(word), [&] { return add(signExtended(unboxInt32(word)), integer(operationAt(sum.rightOperand()).integer())); }, [&] {
+                    Integer index = emitter<ConversionEmitter>().truncateUnchecked(number);
+                    branchUnless(equal(toNumber(index), number), isNotAnIndex);
+                    return index;
+                });
+            }
+        }
         if (std::optional<Integer> beside = keyIsIntegral ? indexBesideWholeNumber(position, number, isNotAnIndex) : std::nullopt)
             return *beside;
         Integer index = emitter<ConversionEmitter>().truncateUnchecked(number);

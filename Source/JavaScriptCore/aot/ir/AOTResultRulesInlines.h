@@ -493,6 +493,9 @@ TypeID ResultRules::declared(const Operation& operation, LayoutID layout, uint32
     if (field >= fields.size())
         return provenOrUnknown({ }, seed);
 
+    if (opcode == Opcode::DecodeRecordField)
+        return context.types.withoutPrimitives(typeHeldAtPositionInResultRules(*this, context.positions.environmentField(context.level, layout, field), fields[field].declared, seed), Primitive::Absent);
+
     if (opcode == Opcode::GetEnvironmentField) {
         TypeID held = typeHeldAtPositionInResultRules(*this, context.positions.environmentField(context.level, layout, field), fields[field].declared, seed);
         if (operation.isKnownInitialized())

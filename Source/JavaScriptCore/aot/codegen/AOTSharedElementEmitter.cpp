@@ -532,7 +532,7 @@ void SharedElementEmitter::checkLoads(const OperationContext& context, unsigned 
         Opcode::GetOwnContiguousIndex, Opcode::GetOwnDoubleIndex, Opcode::GetOwnInt32Index, Opcode::PutOwnContiguousIndex, Opcode::PutOwnDoubleIndex, Opcode::PutOwnInt32Index,
         Opcode::PutContiguousIndex, Opcode::PutDoubleIndex, Opcode::TryFillNewArray, Opcode::TruncateNewArray,
     };
-    if (context.valueID() && accessesToOwnLists.contains(operationAt(context.valueID()).opcode))
+    if (context.valueID() && (accessesToOwnLists | opcodesOfFamily(OperationFamily::RecordList)).contains(operationAt(context.valueID()).opcode))
         return;
     const Machine::Procedure& proc = generator().procedure();
     const std::array storage { m_heaps.Butterfly_publicLength.index(), m_heaps.Butterfly_vectorLength.index(), m_heaps.elementsOfArrays.index(), m_heaps.entire(AbstractHeap::CollectionStorage).index() };

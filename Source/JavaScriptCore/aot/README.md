@@ -21,6 +21,16 @@ JavaScript does not go through B3 or Air: `machine/` is the back end. Only WebAs
 
 The compiler takes no profile, runs none of the program's code during the build (macros are refused), keeps no cache between builds and adds no syntax.
 
+## Record lists
+
+In front of Scan, `ir/AOTRecordLists.cpp` stores small object literals in the arrays that hold them, where the program cannot tell. It is off without the mechanism `EscapeAnalysis`.
+
+- A **record** is a literal of two to four fields that is never written, compared, captured, or kept anywhere but in a local, a parameter, a result or a list. It becomes one value for each field, its words. Undefined or null in its place is that value in every word.
+- A **list** is an array of records that sees only `push`, `pop`, `at(-1)`, `length`, `length = 0`, numeric keys and `for...of`. It is a contiguous `JSArray` of words, so the collector needs to know nothing. A store under a key that is no index, or far behind the end, spills it into an ordinary array (`runtime/AOTRecordList.h`).
+- A list that is made in a loop and is dead when the turn ends is made once in front of the loop and emptied in each turn. A local array of numbers that an inner loop pushes onto becomes a list for this alone, with one word for each element.
+- `ir/AOTRecordListsFlow.cpp` finds them. It has rules for a few operations, and whatever any other operation takes has escaped. It relies on the built-in prototypes being locked.
+- With threads a record must not tear. A list that is reachable from a binding, from a closure that has escaped or from a parameter of a coroutine qualifies only if it is never shortened or stored into, and appends to it take the lock of its cell. This does not use the sharing analysis.
+
 ## Other folders
 
 | Folder | What it holds |

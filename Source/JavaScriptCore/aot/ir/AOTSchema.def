@@ -200,6 +200,7 @@ include "schema/typed-data-operations.def"
 include "schema/selected-operations.def"
 include "schema/placed-operations.def"
 include "schema/code-operations.def"
+include "schema/record-list-operations.def"
 include "schema/inline-builtins.def"
 include "schema/runtime-records.def"
 include "schema/image-tables.def"
@@ -211,6 +212,7 @@ include "schema/runtime-straight-iteration.def"
 include "schema/runtime-straight-modules.def"
 include "schema/runtime-straight-operators.def"
 include "schema/runtime-straight-type-tests.def"
+include "schema/runtime-record-list-operations.def"
 include "schema/limits.def" abi
 include "schema/statistics.def" abi
 include "schema/diagnostics.def" abi

@@ -103,6 +103,10 @@ public:
     Vector<EvalScope> evalScopes;
     Vector<Function> functions;
     UnitIDTables unitsOfBodies;
+    struct RewrittenBodies {
+        Vector<Vector<uint32_t>> words;
+        Vector<std::unique_ptr<UnitIDRemap>> units;
+    } rewrittenBodies;
     Vector<Data> data;
     Vector<Entry> entries;
     Vector<RuntimeFunctionEntry> runtimeFunctions;

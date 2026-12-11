@@ -1303,7 +1303,17 @@ void RuntimeCallEmitter::beginWatchOfEffects(const OperationContext& context, co
     if (!effects.mayCollect)
         watch.collectionsInFront = readCollectionsForEffectsNet(nullptr);
     watch.isHeldToThrowNothing = !effects.mayThrow;
-    watch.lanesNotWritten = lanesNotWrittenInEffectsNet(effects);
+    // The digest takes a record list for an array. Its storage and its words have heaps of their own, because no array can alias it.
+    Effects asDigested = effects;
+    const Operation& watched = operationAt(context.valueID());
+    auto isUnitOfCallee = [&](const auto& unit) { return m_program.at(watched.function()).hasBody() && &m_program.at(watched.function()).body.unit() == unit.get(); };
+    if (familyOf(watched.opcode) == OperationFamily::RecordList || (watched.opcode == Opcode::CallDirect && m_program.rewrittenBodies.units.containsIf(isUnitOfCallee))) {
+        if (effects.writes.containsAny({ AbstractHeap::CollectionStorage }))
+            asDigested.writes.add(AbstractHeap::ArrayStorage);
+        if (effects.writes.containsAny({ AbstractHeap::InternalFields }))
+            asDigested.writes.add(AbstractHeap::Elements);
+    }
+    watch.lanesNotWritten = lanesNotWrittenInEffectsNet(asDigested);
     if (operationAt(context.valueID()).opcode != Opcode::EndCellLifetime)
         watch.secondLanesNotWritten = secondLanesNotWrittenInEffectsNet(effects);
     if (!effects.mayRunOtherCode() && !generator().isInitializingCell())

@@ -406,6 +406,9 @@ static bool mayLeaveSomeLoopForLoopInvariants(const TypeArena& types, const Draf
         return false;
     if (opcode == Opcode::IsElementPresent || opcode == Opcode::HasStructureOfClass || opcode == Opcode::GetGlobalProperty || opcode == Opcode::GetKeyedProperty)
         return false;
+    // No operand ties it to the test of its key.
+    if (opcode == Opcode::GetRecordWord && draft.isKnownInside())
+        return false;
     if (opcode == Opcode::Narrowed || opcode == Opcode::ResultAt || (!isMadeOnce && boundToOf(opcode) != BoundTo::Nothing))
         return false;
     if (!effects.writes.isEmpty() || effects.mayThrow || !effects.alwaysCompletes() || effects.reads.containsAny(bookkeepingHeaps))

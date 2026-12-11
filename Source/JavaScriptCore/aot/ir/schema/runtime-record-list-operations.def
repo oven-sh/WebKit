@@ -1,0 +1,5 @@
+runtime NewRecordList : JSCell* (uint32_t numberOfWords) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
+runtime GetRecordWord : EncodedJSValue (JSCell* list, EncodedJSValue key, uint32_t count, uint32_t stride, uint32_t index) ; reads(CollectionStorage, InternalFields)
+runtime GetSpilledRecordListLength : size_t (JSCell* list) ; reads(CollectionStorage)
+runtime PutRecord : size_t (JSCell* list, EncodedJSValue key, uint32_t count, const EncodedJSValue* values) ; reads(all) writes(CollectionStorage, InternalFields, AllocatorState, RuntimeState) throws collects
+runtime RemoveRecords : void (JSCell* list, uint32_t removesAll) ; reads(all) writes(CollectionStorage, InternalFields, AllocatorState, RuntimeState) throws collects

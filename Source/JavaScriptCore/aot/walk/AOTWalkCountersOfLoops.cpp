@@ -2554,6 +2554,8 @@ bool isMultipliedBelowLength(Walker& walker, BlockID inputHead, uint32_t positio
     LoopID loop = index.loopOf(inputHead);
     uint32_t firstValueOfLoop = index.block(inputHead).firstParameter().index();
     auto isLength = [&](ValueID bound) {
+        if (!index.isParameter(bound) && index.opcodeOf(bound) == Opcode::GetRecordListLength)
+            return true;
         if (bound.index() >= firstValueOfLoop)
             return !index.isParameter(bound) && index.opcodeOf(bound) == Opcode::PropGet && !index.value(bound).isFreeName() && index.value(bound).key() == walker.program().keyOf(BuiltinNames::length);
         Reference built = walker.referenceOf(bound);

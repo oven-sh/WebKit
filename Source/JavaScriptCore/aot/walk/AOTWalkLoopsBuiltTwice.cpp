@@ -6,6 +6,7 @@
 #include "config.h"
 #include "AOTWalk.h"
 #include "AOTWalkNumberForms.h"
+#include "AOTWalkRecordLists.h"
 
 #if ENABLE(AOT)
 
@@ -2006,7 +2007,7 @@ static bool innerLoopsAccessOnlyHoistedArrays(Walker& walker, BlockID inputHead)
 bool Walker::areIterationsRestartable(BlockID inputHead, const LoopPreview& preview)
 {
     size_t frameIndex = m_frames.size() - 1;
-    if ((!preview.effects.mayRunOtherCode() && !pushOfLoopFillsLiteral(inputHead) && pushesOntoLiteralsOf(currentBodyIndex().loopOf(inputHead)).empty() && !searchesNumbersByHalves(*this, inputHead) && !hasRemainderTerms(*this, inputHead) && !hasWideTruncatedReads(*this, inputHead, preview) && !addsFieldsToIndexes(*this, inputHead, preview) && !preview.slots.containsIf(isFilledOnceInLoop)) || hasStringsInBuilders() || m_coldCopyDepth || (isUnderHandler() && !mayVersionLoopUnderHandler(inputHead))
+    if ((!preview.effects.mayRunOtherCode() && !pushOfLoopFillsLiteral(inputHead) && pushesOntoLiteralsOf(currentBodyIndex().loopOf(inputHead)).empty() && !searchesNumbersByHalves(*this, inputHead) && !hasRemainderTerms(*this, inputHead) && !hasWideTruncatedReads(*this, inputHead, preview) && !addsFieldsToIndexes(*this, inputHead, preview) && !loopReadsRecords(*this, inputHead) && !preview.slots.containsIf(isFilledOnceInLoop)) || hasStringsInBuilders() || m_coldCopyDepth || (isUnderHandler() && !mayVersionLoopUnderHandler(inputHead))
         || (m_inputHeadsOfIterations.contains(inputHeadInFrame(m_frames[frameIndex].inlineFrame, inputHead)) && !iterationsSteppedAtHandOverPositionsAlone(inputHead)))
         return false;
     return innerLoopsAccessOnlyHoistedArrays(*this, inputHead) || hasUnrolledInnerLoops(inputHead);
@@ -5925,7 +5926,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         return true;
     };
     std::unique_ptr<LoopPreview> specializedPreview;
-    bool turnsAreQuietByRow = (unswitches && m_operationsThatRanOtherCodeOfRow.isEmpty()) || m_rowSaysTurnsAreQuietOutsideArms || everyOperationThatRanOtherCodeMayBeTyped(false) || m_firstOtherCodeRanInCopyOfRow;
+    bool turnsAreQuietByRow = (unswitches && m_operationsThatRanOtherCodeOfRow.isEmpty()) || (!preview.effects.mayRunOtherCode() && loopReadsRecords(*this, inputHead)) || m_rowSaysTurnsAreQuietOutsideArms || everyOperationThatRanOtherCodeMayBeTyped(false) || m_firstOtherCodeRanInCopyOfRow;
     bool turnsAreQuietBehindListsFoundFromInFrontAlone = !turnsAreQuietByRow && everyOperationThatRanOtherCodeMayBeTyped(true);
     genericVersionSpeculates &= !checksMethodsInPreheader || turnsAreQuietBehindListsFoundFromInFrontAlone;
     if (areIterationsRestartable(inputHead, preview) && (turnsAreQuietByRow || turnsAreQuietBehindListsFoundFromInFrontAlone)) {
@@ -6436,7 +6437,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             BodyValue access = index.value(read.site);
             return (readsExpectedGetter(*this, access) || storesThroughExpectedSetter(*this, access)) && index.isInLoop(index.blockOf(read.site), loop) && backEdgeDominators.contains(index.blockOf(read.site)) && isTheSameInEveryTurn(isTheSameInEveryTurn, index.value(read.site).objectOperand(), 4);
         });
-        bool somethingLeavesTheTurns = copiesTheSameObject || findsTheSameGetter || loopIndexesViewsByViewElements(*this, inputHead, scopedLambda<TypeID(ValueID)>(typeInRow)) || specializedPreview->countsOnMembersAbovePrimitives || (m_versionIterationsCheckStaticFields && preservesStaticFieldsInVariables(ofTurns)) || specializedPreview->guessesCountedOn.containsIf([&](const GuessCountedOnByLooks& guess) {
+        bool somethingLeavesTheTurns = copiesTheSameObject || findsTheSameGetter || loopReadsRecords(*this, inputHead) || loopIndexesViewsByViewElements(*this, inputHead, scopedLambda<TypeID(ValueID)>(typeInRow)) || specializedPreview->countsOnMembersAbovePrimitives || (m_versionIterationsCheckStaticFields && preservesStaticFieldsInVariables(ofTurns)) || specializedPreview->guessesCountedOn.containsIf([&](const GuessCountedOnByLooks& guess) {
             return isTheSameInEveryTurn(isTheSameInEveryTurn, guess.operand, 4);
         }) || (someReadAsksItsSite && std::ranges::any_of(m_operationsThatRanOtherCodeOfRow, [&](ValueID ran) {
             if (!ran || !asksItsSiteAlone(index.value(ran)) || !isAfterInvariantBranches(index.blockOf(ran)))

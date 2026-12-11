@@ -5,6 +5,7 @@ set(JavaScriptCore_AOT_SCHEMA_INPUTS
     aot/ir/AOTSchema.def
     aot/ir/schema/types.def
     aot/ir/schema/program-records.def
+    aot/ir/schema/record-list-operations.def
     aot/ir/schema/flow-records.def
     aot/ir/schema/function-records.def
     aot/ir/schema/natural-types.def
@@ -21,6 +22,7 @@ set(JavaScriptCore_AOT_SCHEMA_INPUTS
     aot/ir/schema/image-tables.def
     aot/ir/schema/runtime-operations.def
     aot/ir/schema/runtime-property-operations.def
+    aot/ir/schema/runtime-record-list-operations.def
     aot/ir/schema/runtime-builtin-operations.def
     aot/ir/schema/runtime-straight-engine-intrinsics.def
     aot/ir/schema/runtime-straight-iteration.def

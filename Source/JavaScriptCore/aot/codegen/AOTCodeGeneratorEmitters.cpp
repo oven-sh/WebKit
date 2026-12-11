@@ -57,6 +57,7 @@
 #include "AOTPrivateAccessEmitter.h"
 #include "AOTPromiseBuiltinEmitter.h"
 #include "AOTPromiseIntrinsicEmitter.h"
+#include "AOTRecordListEmitter.h"
 #include "AOTRegExpBuiltinEmitter.h"
 #include "AOTRepresentationEmitter.h"
 #include "AOTResolvedCallEmitter.h"

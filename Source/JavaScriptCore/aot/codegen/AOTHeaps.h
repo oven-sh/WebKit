@@ -138,6 +138,10 @@ using HeapList = Vector<const Machine::AbstractHeap*, 16>;
     v(RegExp_minimumSize, RegExp::offsetOfMinimumSize(), Mutable, RegExpState) \
     v(RegExpObject_regExpAndFlags, RegExpObject::offsetOfRegExpAndFlags(), Mutable, RegExpState) \
     v(RegExpObject_lastIndex, RegExpObject::offsetOfLastIndex(), Mutable, RegExpState) \
+    v(RecordList_capacity, Butterfly::offsetOfVectorLength(), Mutable, CollectionStorage) \
+    v(RecordList_size, Butterfly::offsetOfPublicLength(), Mutable, CollectionStorage) \
+    v(RecordList_storage, JSObject::butterflyOffset(), InnerPointer, CollectionStorage) \
+    v(RecordList_words, 0, Mutable, InternalFields) \
     v(StringImpl_data, StringImpl::dataOffset(), ImmutableInnerPointer, StringStorage) \
     v(StringImpl_hashAndFlags, StringImpl::flagsOffset(), Mutable, StringStorage) \
     v(StringImpl_length, StringImpl::lengthMemoryOffset(), Immutable, StringStorage) \

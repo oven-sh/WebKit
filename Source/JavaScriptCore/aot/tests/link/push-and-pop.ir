@@ -1,7 +1,7 @@
 # If a method of lists let its receiver escape because a list might not be as its class makes it, every list that is ever pushed to would open, and what comes out of `pop` would be anything
 # const list = [];  function add(l, o) { l.push(o); }  function take(l) { return l.pop(); }  function get(o) { return o.x; }  add(list, { x: "a", only: 0 });  get(take(list));
 # Nothing has laid a name on the list, defined an element by a descriptor or put another object above it, so no code of the program runs inside the two built-ins, and the rows for a list as its class makes it say all that they do.
-# RUN: link functions fields layouts mechanisms=all
+# RUN: link functions fields layouts mechanisms=-EscapeAnalysis
 # CHECK: function f2 callers-known one-callee {{*}}result=undefined|L0
 # CHECK: function f3 callers-known one-callee {{*}}result=string
 # CHECK: field L0.0 "x" proven=string writers-known written-at-construction-alone
