@@ -64,8 +64,8 @@ public:
 
     // Whether every way to `use` has just made the object, and has given it to nothing else.
     static bool isFirstUseOfNewObject(const Code&, ValueID use, ValueID object);
-    // Nothing unless it is a call of Object.assign() with such a target.
-    std::optional<Boxed> tryAssignToNewObject(const ValueContext& call, std::span<const Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction);
+    // Nothing unless it is a call of Object.assign() with such a target. It changes the arguments to those that are left for the function.
+    std::optional<Boxed> tryAssignToNewObject(const ValueContext& call, std::span<Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction);
     // For the forms of Atomics that take an object and a key. Nothing if it has no stub for that call.
     std::optional<Boxed> tryCallAtomics(const ValueContext&, BuiltinID, std::span<const Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction);
     // That of the VM.
