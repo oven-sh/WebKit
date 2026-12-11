@@ -55,6 +55,7 @@ operation LinkedMock (word: Any/inspects) -> unknown ; reads(ExternalState) ; ru
 operation KeepsOriginalNames (word: Any/inspects) -> natural(boolean) ; reads(ExternalState) ; runtime = KeepsOriginalNames ; flow = TableProves ; form = Runtime
 operation HasNameInMock (word: Any/inspects, key: PropertyKey) [outsideCycles] -> natural(boolean) ; unknownCode ; runtime = HasNameInMock ; flow = TableProves ; form = Runtime
 operation AreLoaderFunctionsStored () -> natural(boolean) ; reads(ExternalState) ; runtime = AreLoaderFunctionsStored ; flow = TableProves ; form = Runtime
+operation InstantiateModules (instantiation: Any/retains) -> none ; unknownCode ; runtime = InstantiateModules ; flow = TableProves ; form = Runtime
 operation CountExecution (module: Module(Referrer), description: String, counter: UInt32) -> none ; writes(ExternalState) ; runtime = CountExecution ; flow = TableProves ; form = Runtime
 operation ResolveModule (module: Module(Referrer), referrer: Module(Referrer), specifier: String) [isURL] -> unknown ; unknownCode ; runtime = ResolveModule ; flow = Unsound ; form = Runtime
 operation ThrowModuleFailure (failure: ModuleFailure) [isForRequire] -> natural(never) ; Allocates UsesRuntime throws ; runtime = ThrowModuleFailure ; flow = TableProves ; form = Runtime

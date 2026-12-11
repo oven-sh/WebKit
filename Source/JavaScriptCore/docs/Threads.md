@@ -23,7 +23,8 @@ right by default, and so that the places which do have to know can be found by a
   `asyncHold(fn)` keeps it until what `fn` returns has settled. A waiter that has been losing for a millisecond gets the next turn.
   `hold()` throws while an `asyncHold()` of the same thread has the lock, and only that thread can give it up in a `Condition`.
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
-  the slots of compiled objects), the store is a compare-and-swap.
+  the slots of compiled objects), the store is a compare-and-swap. A filled slot in the cell of a compiled object needs no lock at all.
+  Compiled code finds such a slot in a table of its thread (`VMState::atomicFields`), and loads it or stores an int32 in a stub.
 - **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
   see, and not private fields or internal slots. A proxy gets a restricted handler instead. It refuses functions and typed arrays,
   which are used without their method table, and classes whose casts compare the `ClassInfo`, as those of most host objects do. A restricted
@@ -87,10 +88,9 @@ that holds the lock of a cell X this means:
    the locks, and a synchronous collection under one is only requested.
 6. The waiters do not see a plain `WTF::Lock`. Under one, take none of these locks and allocate no cell.
 7. If it takes a lock of the engine, it takes no `CellLocker` under that one on an object which other threads can reach, unless it has
-   that already. Rule 1 rests on this, and `--validateCellLocks=1` reports it as an unlocked write. It is broken by the initializer
-   of a lazy class that makes an existing constructor a prototype, and in compiled code, which is not validated, by
-   `defineClassOfConstructorFunction()` and `takesObjectsLaidBelowPrototype()`. A thread that waits for their `TablesLocker` borrows it. X is let go then only if no other thread can give way, and the
-   cycle waits for X itself or for the thread that has lent it.
+   that already. Rule 1 rests on this, and `--validateCellLocks=1` reports it as an unlocked write, with compiled code too. So the constructor
+   of a lazy class is a prototype from its birth, for the initializers of the classes that extend it. Code that breaks the rule lets go of X only
+   if no other thread can give way, and the cycle waits for X itself or for the thread that has lent it.
 
 Machine code (`CellLockAssembler.h`) tries the lock once, if neither bit is set, and otherwise calls C++. It checks the structure
 and loads the butterfly after it has the lock, makes no call and takes no second lock while it holds it, and runs the write barrier
@@ -255,7 +255,9 @@ prototype. A shared field that the program is seen to delete is accessed by name
 A shared layout has no mark of birth and no deferred closures, and a closure that threads may share is not slim.
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
-thread's hashed table, validate a read after the load, and store under the lock. `Thread.restrict` moves every public field to the extra
+thread's hashed table, validate a read after the load, and store under the lock. They also create fields, add properties and grow storage there,
+as long as the allocator has room. A read first asks the answers of its site (`GetSharedAtSite`). `Object.assign()` copies in bulk only into an object
+that has just been made and given to nothing else. `Thread.restrict` moves every public field to the extra
 properties and restricts those. Its structure then overrides `getPrototype` and does not count as having the prototype of its layout.
 A restricted array keeps its type, so a program that mentions `Thread.restrict` reads the length of a shared array in the general way.
 
@@ -263,7 +265,9 @@ A restricted array keeps its type, so a program that mentions `Thread.restrict` 
 
 An operation that the sharing analysis does not call shared has the code that it has without threads, and takes no lock. A shared one
 stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
-`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push or pop under it. Another finds keys in a `Map` or a `Set` under it.
+`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push, pop or grow a full vector under it. In loops the reads are in line.
+They compare the index with the length before the second look at the header, which then vouches for both.
+Others find keys in a `Map` or a `Set`, insert into it and step through it under the lock.
 Everything else is left to an operation or
 to the native function, which lock. The unit is compiled again closed, in generic forms, if a shared operation loads storage itself, or calls a stub or an operation for which
 `needsUnsharedOperand()` is true. The entry of a built-in function has no caller to ask, so it is the safe one if any array or collection is shared.
@@ -371,6 +375,10 @@ recursion therefore tests the stack at its entry (`emitSafepointAtEntry()`).
 On ARM64, C++ and the interpreter fence when they have made a cell. Compiled code fences in front of a shared operation that may
 store one, and where it calls or returns to other code, so cells that stay with their thread cost nothing.
 
+A reader in C++ or the interpreter counts on the address dependency. Compiled code cannot: once it has seen an object, it loads what the plan
+keeps for that object in the `Instance`. So it has a load fence behind a shared operation that can give an object or find a place filled, behind the
+read of a binding that another thread may be initializing, and where other code calls it, returns to it or throws into it. Shared numbers and flags have none.
+
 ## Memory of a thread
 
 A thread's first blocks of each size come from slabs of the allocator that it shares with other threads, in whole cache lines.
@@ -412,10 +420,14 @@ operations are optimized as in a program without threads.
   operation than the one being walked, and which shared accesses took an address, a position or an older answer. If a shared access has not stood alone,
   the unit is walked again: that operation without guesses, then as written; that loop built once, then taken to do anything; at last the whole unit closed.
   `logsFaultsOfSharedAccesses` prints these. Asking `isSharedOperation()` in the optimization saves the walk, and keeps the rest of the loop fast.
+- **What the ledger does not see.** An optimization has to ask `isSharedOperation()` itself if it goes back to the source of a copy (`f(...list)`, `Object.keys()`),
+  or builds a later operation into one that can run other code. A helper of the library is compiled once, so a shared operation calls it only if it is shared too
+  (`canCallCompilerHelper()`), and otherwise goes by the protocol.
 - **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second
   might find a value of another type. A loop with a shared operation is at most unrolled.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
+  Variables that hold views of one buffer share a mirror only if they are `Confined`.
 - **Proof checks** do not read a shared place a second time, and in a program with threads they ask no guard of a class again. Any thread can end
   one, even by a store to an instance that only it has.
 - **Link and Plan.** What holds of every store, or of an object until it first escapes, holds with threads. What rests on nothing else running in between does
@@ -456,11 +468,11 @@ Nearly every large program has a way to `Function` or to a computed global, and 
 
 The prototypes of an escaped object, and their methods, have not escaped themselves. They count as written only by what the program does with a prototype or a method that it takes from the Unknown object. A thread that settles an escaped promise runs unknown code.
 
-Three things are not followed, and are not safe beside other threads:
+The library counts as writing to those that the program may hand it, under the keys that its reached code stores to. Where it climbs to a prototype by itself it must only read.
 
-- What the host reads and calls while it prints an error that nothing handles, or warns of one under `--unhandled-rejections`.
-- What the library writes to a prototype or a method that has not escaped, unless the program hands it a prototype or a constructor that it has read by name.
-- An object that is stored in a typed array under `undefined`, `null`, `true` or `false`.
+An error that nothing handles is read, with all that it leads to, on the thread that prints it, and its getters run there.
+
+The names `undefined`, `null`, `true` and `false` share the key of elements, because any computed key may be one of them. So an executable with threads refuses them on built-in prototypes, and refuses to store an object, a string or a symbol under them in a typed array.
 
 A new built-in needs nothing here if its row is right. One that runs a callback on another thread than its caller's has to say that it keeps the callback.
 

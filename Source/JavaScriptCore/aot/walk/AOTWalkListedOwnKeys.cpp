@@ -17,6 +17,7 @@
 #include "AOTTypeArena.h"
 #include "AOTWalkCopies.h"
 #include "AOTWalkKnown.h"
+#include "AOTWalkSharing.h"
 #include <algorithm>
 #include <optional>
 #include <span>
@@ -232,7 +233,7 @@ static bool buildListBehindTestsInListedOwnKeys(Walker& walker, const CallOfOwnK
 void noteListedOwnKeys(Walker& walker, ValueID id)
 {
     BodyValue call = walker.currentBodyIndex().value(id);
-    if (call.opcode() != Opcode::Call || listAskedForInListedOwnKeys(walker, call) != OwnKeyList::Keys)
+    if (call.opcode() != Opcode::Call || listAskedForInListedOwnKeys(walker, call) != OwnKeyList::Keys || isSharedOperation(walker, id))
         return;
     Reference list = walker.isUnreachable() ? Reference() : walker.referenceBoundTo(call.id());
     Reference object = walker.referenceOf(call.argumentsOperands()[0]);

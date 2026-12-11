@@ -791,6 +791,8 @@ bool canCallCompilerHelper(Walker& walker, FunctionID helper)
     const LinkTables& link = walker.facts().linked();
     if (!helper || helper.index() >= link.functions.size() || !walker.has(Mechanism::DirectCalls) || !link.function(helper).isReached || link.function(helper).everyCallerIsKnown)
         return false;
+    if (walker.accessesSharedState() && walker.facts().sharing().ofFunction(helper) != Sharing::Shared)
+        return false;
     const Function& callee = walker.program().at(helper);
     if (!bodyRunsWhenCalledInWalkCalls(callee.kind) || !callee.captures.isEmpty() || callee.has(FunctionFlags::TakesCallee))
         return false;
