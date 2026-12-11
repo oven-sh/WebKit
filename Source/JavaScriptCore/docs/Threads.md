@@ -417,6 +417,8 @@ operations are optimized as in a program without threads.
   store, and a program with threads has no version before evaluation and no callback that is taken to run once because its wrapper tests a flag. Link runs before
   the analysis, so there an object or a class has escaped at the store that publishes it, not at the next call: fields, static fields and a `prototype`
   that come after that store are not taken to be there.
+- **Class guards** speak for all objects of a class, and a thread can end one for an object that only it has so far. So the guards of classes that several
+  threads use are asked again behind each shared operation or call by which an object can arrive.
 - **First stores.** A binding that is stored once stays as it is when it has been found filled. Until then another thread may fill it, so its read leaves a
   loop only behind a test. A promoted scope is read without the closure that leads to it, so its reads leave only the loops of functions that have the scope.
 
