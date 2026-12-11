@@ -2612,6 +2612,9 @@ void Modules::rejectRequireInSweep(ModuleID target, ModuleID referrer)
     }
     if (data(target).isESModuleOfProgram() ? wasOriginalEvaluated(target) : !data(target).mayRunAsOriginal() || m_filesWithCompiledOriginal.get(fileOf(target).index()))
         return;
+    // The require map has a CommonJS module that has run.
+    if (!data(target).isESModuleOfProgram() && !isEvicted(target) && hasRun(fileOf(target)))
+        return;
     if (!isOriginalLoadedBySweep(target) || !host().shouldBypassMock || !host().shouldBypassMock(m_instance.globalObject, m_table.fullPath(target), String(), false))
         return;
     m_filesWithRejectedRequire.set(fileOf(target).index());
