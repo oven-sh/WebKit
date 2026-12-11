@@ -22,6 +22,7 @@
 #include "config.h"
 #include "Heap.h"
 
+#include "AOTOwnership.h"
 #include "JSCJSValueInlines.h"
 #include "RetainedStrings.h"
 #include "ThreadMemory.h"
@@ -1011,6 +1012,8 @@ void Heap::beginMarking()
     ASSERT(!m_bytesMarkedThisCycle.load<MemoryOrder::Relaxed>());
     if (*m_collectionScope == CollectionScope::Full)
         m_mutatorMarkStack->clear();
+    if (threadsEnabled()) [[unlikely]]
+        AOT::Ownership::willBeginMarking(vm());
     m_jitStubRoutines->clearMarks();
     m_objectSpace.beginMarking();
     vm().beginMarking();
@@ -1596,7 +1599,11 @@ void Heap::addToRememberedSet(const JSCell* constCell)
     // race with the collector here. If we win then this is accurate because the object _will_
     // get scanned again. If we lose then someone else will barrier the object again. That would
     // be unfortunate but not the end of the world.
-    cell->setCellState(CellState::PossiblyGrey);
+    if (threadsEnabled() && !m_mutatorShouldBeFenced) [[unlikely]] {
+        // Another thread may have remembered it and then tagged it.
+        cell->atomicCompareExchangeCellStateStrong(CellState::PossiblyBlack, CellState::PossiblyGrey);
+    } else
+        cell->setCellState(CellState::PossiblyGrey);
     m_mutatorMarkStack->append(cell);
 }
 

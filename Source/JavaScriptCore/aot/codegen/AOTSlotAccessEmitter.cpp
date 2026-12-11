@@ -24,9 +24,11 @@
 #include "AOTMemoryLocation.h"
 #include "AOTObjectWords.h"
 #include "AOTShapeTestEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTSlotEmitter.h"
 #include "AOTStaleAnswers.h"
 #include "AOTStubsField.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyKeys.h"
 #include "AOTStubsSharedProperties.h"
 #include "AOTThrowEmitter.h"
@@ -938,11 +940,51 @@ bool SlotAccessEmitter::storeMayNeedLock(const ValueContext& value, const FieldA
     });
 }
 
+// Goes on where it has not stored.
+void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell, const FieldAccess& access, Operand stored, const Type& storedType, LBasicBlock isStored)
+{
+    SharedElementEmitter shared(generator());
+    SlotEmitter& slots = emitter<SlotEmitter>();
+    const PlacedSlot& slot = access.slot;
+    const MemoryLocation location = locationOfSlotAccess(access);
+    if (!shared.hasFormOfOwner(value) || (slot.isOutOfLine() && access.findsOffsetByShape))
+        return;
+
+    const bool creates = value.opcode() == Opcode::PutSlotOrAdd && mayCreateListedField(access) && (value->isExpectedToCreate() || value->orderWordAfter());
+    if (!creates) {
+        if (slot.isOutOfLine() && representsAbsentAsZero(slot.representation)) {
+            shared.asOwner(cell, Ownership::Owned::Cell, isStored, [&](LBasicBlock givesUp) {
+                slots.storeIntoFilledSlot(cell, slot, location, stored, storedType, access.extensionWord, unlikelyEdge(givesUp), unlikelyEdge(givesUp));
+            });
+        }
+        return;
+    }
+
+    const LayoutSetID members = setOfMembersWithField(access);
+    if (!testLikeliestKeyOrderStep(cell, members, singleElementSpan(access.key)))
+        return;
+    shared.asOwner(cell, Ownership::Owned::Cell, isStored, [&](LBasicBlock givesUp) {
+        KeyOrderStep step = *testLikeliestKeyOrderStep(cell, members, singleElementSpan(access.key));
+        branchUnless(step.applies, givesUp);
+        if (slot.isOutOfLine() && !needsStorageFor(slot, storedType))
+            slots.storeIfExtensionHolds(cell, slot, location, stored, access.extensionWord);
+        else {
+            if (slot.isOutOfLine())
+                slots.branchUnlessExtensionHolds(cell, access.extensionWord, granuleBitOf(slot.offset), unlikelyEdge(givesUp));
+            slots.storeSlot(baseOfSlot(cell, access), slot, location, stored, extensionWordOfSlotAccess(access), storedType);
+        }
+        storeField(cell, m_heaps.AOTObject_orderWord, step.orderWordAfter);
+    });
+}
+
 void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPointer cell, const FieldAccess& access, Operand stored, const Type& storedType)
 {
     SlotEmitter& slots = emitter<SlotEmitter>();
     const PlacedSlot& slot = access.slot;
     LBasicBlock isStored = newBlock();
+    LBasicBlock done = newBlock();
+    storeAsOwner(value, cell, access, stored, storedType, done);
+
     LValue slotKey = nullptr;
     if (uint32_t lowestKey = slotKeyFor(slot.offset, slot.isOutOfLine()); lowestKey != noSlotKey && !access.findsOffsetByShape)
         slotKey = m_out.constInt64(lowestKey);
@@ -976,6 +1018,8 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
 
     m_out.appendTo(isStored);
     barrierAfterStore(value, cell, storedType);
+    m_out.jump(done);
+    m_out.appendTo(done);
 }
 
 bool SlotAccessEmitter::storesIntoLateField(const ValueContext& value, const FieldAccess& access) const

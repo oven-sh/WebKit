@@ -18,6 +18,7 @@
 #include "AOTObjectWords.h"
 #include "AOTOperationArguments.h"
 #include "AOTOperationScope.h"
+#include "AOTOwnership.h"
 #include "AOTRuntimeFunctions.h"
 #include "AOTRuntimeTable.h"
 #include "AOTState.h"
@@ -1123,6 +1124,10 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayPush, EncodedJSValue, (Instance* insta
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayPush);
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayPush);
+    if (threadsEnabled()) [[unlikely]] {
+        if (uint32_t length = Ownership::tryAppendWithoutLock(*instance, array, JSValue::decode(value)))
+            OPERATION_RETURN(scope, JSValue::encode(jsNumber(length)));
+    }
     OPERATION_RETURN(scope, pushToArray(instance, array, JSValue::decode(value)));
 }
 

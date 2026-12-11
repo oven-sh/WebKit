@@ -15,6 +15,7 @@
 #include "AOTImage.h"
 #include "AOTInstance.h"
 #include "AOTObject.h"
+#include "AOTOwnership.h"
 #include "AOTSharingCheck.h"
 #include "AOTState.h"
 #include "AOTUnwinding.h"
@@ -91,6 +92,8 @@ void setBarrierThreshold(Instance& instance, unsigned threshold)
 {
     static_assert(JSCell::cellStateOffset() == sizeof(uint64_t) - 1 && std::endian::native == std::endian::little);
     instance.barrierThreshold = threshold;
+    if (threadsEnabled()) [[unlikely]]
+        Ownership::setIsMarking(instance, threshold != blackThreshold);
     instance.barrierHeaderThreshold = (static_cast<uint64_t>(threshold) + 1) << 8 * JSCell::cellStateOffset();
 }
 

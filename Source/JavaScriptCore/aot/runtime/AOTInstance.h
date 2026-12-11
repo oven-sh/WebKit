@@ -338,6 +338,26 @@ struct ThreadWords {
     uint32_t indexInGroup;
 };
 
+// AOTOwnership.h. All zero in a program without threads.
+struct OwnershipWords {
+    // The cell that the thread is using without its lock.
+    JSCell* section;
+    // What the second half of a header is compared with. No cell matches once the watchpoint has fired, or while the collector marks.
+    uint32_t owned;
+    uint32_t ownedInt32;
+    uint32_t ownedDouble;
+    uint32_t ownedContiguous;
+    uint32_t sharedRead;
+    uint32_t sharedWrite;
+    uint32_t tag;
+    int32_t locksUntilReview;
+    uint32_t random;
+    uint32_t sectionsAreFenced;
+    uint64_t bitsOfBirth;
+    void (*review)();
+    uint64_t counters[16];
+};
+
 struct Instance : InstanceHeader {
 #define AOT_DECLARE_INSTANCE_PART(member, Type) Type member;
 #if defined(BUN_HARDENED)
@@ -360,6 +380,7 @@ struct Instance : InstanceHeader {
     uintptr_t pollIsDue;
     const Image* program;
     ThreadWords thread;
+    OwnershipWords ownership;
 #endif
 #undef AOT_DECLARE_INSTANCE_PART
 

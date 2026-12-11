@@ -20,6 +20,7 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsBarriers.h"
 #include "AOTStubsHashTables.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsSharedArrays.h"
 #include "AOTTrailingZeros.h"
 #include "AOTVector.h"
@@ -92,7 +93,7 @@ static bool insertsUnderLock(const StubAssembler& jit)
 static void unlockAfterInsertion(StubAssembler& jit, const HashTableRegisters& registers)
 {
     if (insertsUnderLock(jit))
-        CellLockAssembler::unlockWithoutBits(jit, registers.owner, registers.candidate);
+        Ownership::leaveOrUnlock(jit, registers.owner, registers.candidate);
 }
 
 static void returnConstant(StubAssembler& jit, JSValue value)
@@ -619,11 +620,11 @@ static void emitFindInSharedTable(StubAssembler& jit, TableMethod method)
         isLeftToOperation.append(jit.jump());
     };
 
-    JumpList isInUse = CellLockAssembler::tryLock(jit, registers.owner, registers.hash, registers.candidate);
+    JumpList isInUse = Ownership::tryEnterOrLock(jit, registers.owner, registers.hash, registers.candidate, insertsUnderLock(jit) ? Ownership::Use::Write : Ownership::Use::Read);
     if (insertsUnderLock(jit))
         emitInsert(jit, registers, method == TableMethod::MapSet ? CompactTableOwner::Map : CompactTableOwner::Set);
     else
-        find([&] { CellLockAssembler::unlockWithoutBits(jit, registers.owner, registers.candidate); });
+        find([&] { Ownership::leaveOrUnlock(jit, registers.owner, registers.candidate); });
 
     isInUse.link(&jit);
     if (method != TableMethod::MapSet) {

@@ -6,6 +6,7 @@
 #include "config.h"
 #include "VMGroup.h"
 
+#include "AOTOwnership.h"
 #include "CodeBlock.h"
 #include "Collector.h"
 #include "ConservativeRoots.h"
@@ -44,6 +45,7 @@ VM* VMGroup::currentVM()
 
 VM* VMGroup::exchangeCurrentVM(VM* vm)
 {
+    AOT::Ownership::forgetWordsOfThread();
     return std::exchange(s_currentVM, vm);
 }
 

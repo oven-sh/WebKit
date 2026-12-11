@@ -12,6 +12,7 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsExceptions.h"
 #include "AOTStubsOperations.h"
+#include "AOTStubsOwnership.h"
 #include "VM.h"
 #include <algorithm>
 #include <iterator>
@@ -135,6 +136,8 @@ void StubAssembler::loadCalledOperation(const CalledOperation& operation, GPRReg
 
 void StubAssembler::loadFirstArgument(OperationCall::FirstArgument firstArgument)
 {
+    if (options().usesThreads && Ownership::isOn())
+        Ownership::emitEndSection(*this);
     constexpr GPRReg first = operationArgumentGPR(0);
     switch (firstArgument) {
     case OperationCall::FirstArgument::Instance:

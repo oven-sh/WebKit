@@ -34,6 +34,7 @@
 #include "AOTStubsHashTables.h"
 #include "AOTStubsKeyed.h"
 #include "AOTStubsOperations.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyKeys.h"
 #include "AOTStubsRegExp.h"
 #include "AOTStubsSharedArrays.h"
@@ -899,7 +900,7 @@ static void pushSeveralOntoPlainStorageWithRoom(StubAssembler& jit, GPRReg kind,
     JumpList isLeftToOperation;
     JumpList isInUse;
     if (isShared)
-        isInUse = CellLockAssembler::tryLock(jit, thisGPR, kind, length);
+        isInUse = Ownership::tryEnterOrLock(jit, thisGPR, kind, length);
     else
         jit.load8(Address(thisGPR, JSCell::indexingTypeAndMiscOffset()), kind);
     jit.and32(TrustedImm32(IndexingShapeAndWritabilityMask), kind);
@@ -918,7 +919,7 @@ static void pushSeveralOntoPlainStorageWithRoom(StubAssembler& jit, GPRReg kind,
         jit.storeFence();
     jit.store32(length, Address(butterfly, Butterfly::offsetOfPublicLength()));
     if (isShared)
-        CellLockAssembler::unlockWithoutBits(jit, thisGPR, kind);
+        Ownership::leaveOrUnlock(jit, thisGPR, kind);
     boxInt32(jit, length, jit.result());
     jit.returnToCaller();
 
@@ -932,7 +933,7 @@ static void pushSeveralOntoPlainStorageWithRoom(StubAssembler& jit, GPRReg kind,
     jit.jump().linkTo(store, &jit);
     isLeftToOperation.link(&jit);
     if (isShared)
-        CellLockAssembler::unlockWithoutBits(jit, thisGPR, kind);
+        Ownership::leaveOrUnlock(jit, thisGPR, kind);
     isInUse.link(&jit);
 }
 
@@ -2147,6 +2148,18 @@ static void emitBoxedCallHandler(StubAssembler& jit, const BoxedCallHandler& han
         jit.move(thisGPR, jit.reuseScratch(StubRegister::A1));
         jit.jumpToStub(pushToSharedArray());
         return;
+    }
+    if (handler.calls.data() == arrayPopCalls && !jit.key().count() && Ownership::hasInlineForms()) {
+        const GPRReg butterfly = jit.reuseScratch(StubRegister::A1);
+        const GPRReg index = jit.reuseScratch(StubRegister::A2);
+        RELEASE_ASSERT(noOverlap(thisGPR, calleeGPR, scratch, butterfly, index));
+        Ownership::emitBeginSection(jit, thisGPR, scratch);
+        JumpList failed = Ownership::branchUnlessOwned(jit, Ownership::Owned::Int32OrContiguous, thisGPR, scratch);
+        Ownership::emitPop(jit, thisGPR, butterfly, index, scratch, failed);
+        jit.move(scratch, jit.result());
+        jit.returnToCaller();
+        failed.link(&jit);
+        Ownership::emitEndSection(jit);
     }
     if (!handler.calls.empty())
         return emitFirstCallThatFits(jit, scratch, callsHostFunction);

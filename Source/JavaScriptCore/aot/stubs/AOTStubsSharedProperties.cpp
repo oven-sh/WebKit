@@ -15,6 +15,7 @@
 #include "AOTStubsBarriers.h"
 #include "AOTStubsField.h"
 #include "AOTStubsKeyed.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyAccessors.h"
 #include "AOTStubsPropertyExtraProperties.h"
 #include "AOTStubsPropertyProbes.h"
@@ -204,9 +205,9 @@ private:
             jit.loadPtr(Address(T11, VM::offsetOfSlotOfMachineCode()), T11);
         };
         slowPath.append(jit.branchIfNotObject(receiver));
-        JumpList isInUse = CellLockAssembler::tryLock(jit, receiver, T14, T11);
+        JumpList isInUse = Ownership::tryEnterOrLock(jit, receiver, T14, T11, Ownership::Use::Read);
         searchDictionary();
-        CellLockAssembler::unlockWithoutBits(jit, receiver, T11);
+        Ownership::leaveOrUnlock(jit, receiver, T11);
         Jump isUnlocked = jit.jump();
 
         isInUse.link(&jit);
@@ -390,11 +391,11 @@ void Access::store(PutMode mode)
     const Address orderWord(receiver, offsetOfOrderWord);
     JumpList failedWithLock;
     auto lock = [&] {
-        slowPath.append(CellLockAssembler::tryLock(jit, receiver, spare, T10));
+        slowPath.append(Ownership::tryEnterOrLock(jit, receiver, spare, T10));
         failedWithLock.append(branchIfStructureChanged());
     };
     auto unlock = [&] {
-        CellLockAssembler::unlockWithoutBits(jit, receiver, T11);
+        Ownership::leaveOrUnlock(jit, receiver, T11);
     };
     auto storeAtWordInT11 = [&](const CachedSlot& slot, GPRReg owner) {
         jit.move(owner, T14);
@@ -583,7 +584,7 @@ void Access::store(PutMode mode)
     if (namedBy == NamedBy::Key) {
         slowPath.append(jit.branchIfNotObject(receiver));
         slowPath.append(jit.branchIfNotString(name));
-        slowPath.append(CellLockAssembler::tryLock(jit, receiver, spare, T10));
+        slowPath.append(Ownership::tryEnterOrLock(jit, receiver, spare, T10));
         locateInDictionary(accessFor(mode), failedWithLock);
         jit.storeProperty(value, T14, header, T10);
         unlock();

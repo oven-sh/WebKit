@@ -10,6 +10,7 @@
 
 #include "AOTElementAccessEmitter.h"
 #include "AOTHintEmitter.h"
+#include "AOTOwnership.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "LoopHolds.h"
@@ -242,6 +243,17 @@ void BurstEmitter::hold(const ValueContext& value, const Bursts::Part& part, Blo
     m_out.branch(callOperation<Condition>(value, RuntimeOperation::TryHoldListForBurst, { list, word32(*part.slotTaken) }, { .isOnRarePath = true }).value(), normalEdge(isHeld), failed);
     m_out.appendTo(isHeld);
     m_out.forgetLoadsFrom(m_heaps.root);
+    if (part.listMayGrow || !Ownership::isOn())
+        return;
+    LBasicBlock keepsLength = newBlock();
+    LBasicBlock closes = newBlock();
+    LValue tag = m_out.load8ZeroExt32(m_out.address(m_heaps.collectorState, list.value(), JSCell::cellStateOffset()));
+    m_out.branch(m_out.equal(tag, m_out.constInt32(Ownership::SharedWrite)), rareEdge(closes), normalEdge(keepsLength));
+    m_out.appendTo(closes);
+    m_out.store64(m_out.constInt64(0), ofThread(offset));
+    callOperation<Condition>(value, RuntimeOperation::TryHoldListForBurst, { list, word32(LoopHolds::numberOfSlots) }, { .isOnRarePath = true });
+    m_out.jump(failed);
+    m_out.appendTo(keepsLength);
 }
 
 void BurstEmitter::generateTestThatHolds(const ValueContext& value, const Bursts::Part& part)
