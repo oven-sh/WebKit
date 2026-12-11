@@ -314,6 +314,18 @@ void BarrierEmitter::fenceAfterSubscription()
     m_out.resumeDeclaredAccesses();
 }
 
+void BarrierEmitter::fenceLoads()
+{
+    if (!isX86_64() && m_generator.program().usesThreads)
+        fenceAfterSubscription();
+}
+
+void BarrierEmitter::fenceStores()
+{
+    if (!isX86_64() && m_generator.program().usesThreads)
+        m_out.fence();
+}
+
 static bool machineOperationWritesMemory(const Machine::Operation* operation)
 {
     if (operation->opcode() == Machine::Patch)

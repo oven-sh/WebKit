@@ -34,6 +34,9 @@ public:
     // Whether the operation can be how this thread first learns of an object that another has made.
     bool maySubscribe(const ValueContext&) const;
     void fenceAfterSubscription();
+    // As Ordering::fenceLoads() and fenceStores(). On x86-64 they add no operation, so the back end has to keep the order for another reason.
+    void fenceLoads();
+    void fenceStores();
     bool someWayStopsInFrontOfLaterBarrier() const;
 
 private:

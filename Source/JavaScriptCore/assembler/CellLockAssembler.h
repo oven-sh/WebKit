@@ -7,7 +7,7 @@
 
 #if ENABLE(ASSEMBLER) && (CPU(X86_64) || CPU(ARM64))
 
-#include "MacroAssembler.h"
+#include "OrderingAssembler.h"
 #include "ThreadLocks.h"
 
 // The lock of a cell, for generated code. docs/Threads.md says what may be done under it. The registers of one call must all
