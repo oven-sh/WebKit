@@ -2921,6 +2921,11 @@ void Walker::checkThatMemoryAnswersAsBelieved(Reference believed, Draft&& readAg
 
 void Walker::checkThatValuesAreTheSame(Reference found, Reference believed, Origin origin)
 {
+    // Another thread may have stored in between.
+    if (found && found.isRecord() && m_code.at(underlyingCellOf(m_code, found.id())).isShared()) {
+        ++m_untestableProofCount;
+        return;
+    }
     auto isSame = [&](Reference left, Reference right) -> Reference {
         if (!left || !right || isUnreachable())
             return { };
@@ -3234,6 +3239,11 @@ TypeID Walker::typeThatFormSays(Reference value)
 
 void Walker::buildCheckOfProof(Reference value, TypeID proven, TypeWithoutProof told, ProofSource source, Origin origin, bool mayBringClasses, bool isNotShownToFit, bool isConstantWrittenInBody, bool standsInFrontOfStoreOfValue)
 {
+    // Another thread can end a guard at any time, and the access then counts as having come first.
+    if (hasThreads() && source == ProofSource::RememberedFact && value.isRecord() && m_code.at(value.id()).opcode == Opcode::AreMembersUnchanged) {
+        ++m_untestableProofCount;
+        return;
+    }
     TypeID withoutProof = told.type();
     Reference asked = value;
     Representation form = representationOf(value);
