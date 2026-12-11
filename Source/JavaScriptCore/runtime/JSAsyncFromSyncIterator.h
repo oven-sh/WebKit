@@ -54,6 +54,7 @@ public:
 
     void setTarget(VM& vm, JSObject* target, bool closeSyncIteratorOnRejection)
     {
+        Publication::willStoreCell(vm, this, target);
         m_target.setPointer(target);
         m_target.setType(closeSyncIteratorOnRejection);
         vm.writeBarrier(this, target);

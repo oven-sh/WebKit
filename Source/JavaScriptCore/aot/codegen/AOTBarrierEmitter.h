@@ -32,6 +32,7 @@ public:
     void fenceAfterLateStores();
     void fenceBeforePublication(const ValueContext&);
     void publishRetainedOperands(const ValueContext&);
+    void publishUnlessOwnerIsLocal(const OperationContext&, LValue owner, bool ownerIsCell, const ScopedLambda<LValue()>& value);
     // Whether the operation can be how this thread first learns of an object that another has made.
     bool maySubscribe(const ValueContext&) const;
     void fenceAfterSubscription();

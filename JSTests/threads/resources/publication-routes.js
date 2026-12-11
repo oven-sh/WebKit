@@ -79,7 +79,7 @@ function publicationRoutes() {
 }
 
 // The second thread stays, and keeps the object alive, until the first has used it.
-async function takePublicationRoute([make, put, get], collect) {
+async function takePublicationRoute([make, put, get], collect, turn) {
     const holder = make();
     const state = { step: 0, given: undefined };
     const thread = new Thread(async () => {
@@ -93,9 +93,12 @@ async function takePublicationRoute([make, put, get], collect) {
             Atomics.store(state, "step", 1);
             Atomics.notify(state, "step");
         }
-        await Atomics.waitAsync(state, "step", 1).value;
+        // The realm holds the ticket of waitAsync(), so that would publish this frame.
+        while (Atomics.wait(state, "step", 1, turn ? 1 : Infinity) === "timed-out")
+            await turn();
         return value.inner.text.length;
     });
+    const ended = thread.asyncJoin();
     await Atomics.waitAsync(state, "step", 0).value;
     try {
         const value = await get(state.given ?? holder);
@@ -106,5 +109,5 @@ async function takePublicationRoute([make, put, get], collect) {
         Atomics.store(state, "step", 2);
         Atomics.notify(state, "step");
     }
-    await thread.asyncJoin();
+    await ended;
 }

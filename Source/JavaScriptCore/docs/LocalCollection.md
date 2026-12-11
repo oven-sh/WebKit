@@ -1,7 +1,7 @@
 # Local collection
 
-**A prototype, behind `useUnsoundLocalCollection`, for compiled programs.** It frees live cells in programs whose threads exchange
-objects, until there is a barrier that calls `LocalCollector::publish()`. See "What is missing".
+**A prototype, behind `useUnsoundLocalCollection`, for compiled programs.** It frees a live cell that has got to another thread without
+the barrier of `Publication.md`. See "What is missing".
 
 A VM collects the cells that no other VM can reach, by itself and while the others run. The heap is the VM's, not the `Thread`'s.
 
@@ -44,9 +44,8 @@ cells from it. At its end the shared bits of dead cells are cleared.
 
 ## What is missing
 
-- **The barrier.** `didStore()` stands in for it: it notes stores *after* they are made and publishes at the next allocation of a block.
-  Module variables and the realm's tables are scanned before each local collection. `verifyLocalCollection` prints what that has missed.
-- `publish()` uses `visitChildren()`, so it cannot run under a cell's lock, and it follows edges that should be roots of a VM.
+- `publish()` follows edges that should be roots of a VM: the values of `ThreadLocal`s and the tickets of a `DeferredWorkTimer`.
+- WebAssembly stores into its objects without the barrier.
 - Handles (`Strong`, `Weak`), tasks and native objects that carry a cell to another thread do not publish it.
 - The weak tables of a home, the frames of an error and the wrapper of an `ArrayBuffer` can refer to local cells.
 - The root's VM, and a VM that has run the interpreter, do not collect locally.

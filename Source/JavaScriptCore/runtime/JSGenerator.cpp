@@ -32,6 +32,7 @@
 #include "JSInternalFieldObjectImplInlines.h"
 #include "JSIteratorHelper.h"
 #include "JSIteratorHelperPrototype.h"
+#include "Publication.h"
 
 namespace JSC {
 
@@ -96,6 +97,7 @@ public:
     {
         if (!*this)
             return;
+        Publication::willStore(m_vm, m_generator, m_body);
         slot().store<WTF::MemoryOrder::Release>(JSValue::encode(m_body));
         m_vm.writeBarrier(m_generator, m_body);
     }

@@ -110,7 +110,8 @@ public:
 
     void appendUnbarriered(JSCell* cell) final
     {
-        if (cell)
+        // An executable also visits the transitions that its CodeBlock has cached.
+        if (cell && !(m_owner && cell->type() == StructureType && m_owner->inherits<ScriptExecutable>()))
             verifyEdge(cell);
     }
 
@@ -133,7 +134,13 @@ private:
 
     bool isInSharedTable() const
     {
-        return s_nameOfTable && !m_heap->vm().isThreadVM() && strncmp(s_nameOfTable, "Structures ", 11) && strcmp(s_nameOfTable, "coroutine resume state");
+        if (!s_nameOfTable || m_heap->vm().isThreadVM())
+            return false;
+        for (const char* ofEachThread : { "Structures ", "coroutine resume state", "key lists", "regexp literals" }) {
+            if (!strncmp(s_nameOfTable, ofEachThread, strlen(ofEachThread)))
+                return false;
+        }
+        return true;
     }
 
     void verifyEdge(const HeapCell* cell)
@@ -234,6 +241,12 @@ void willStoreSlow(VM& vm, const JSCell* owner, JSCell* value, const void* slot)
     local->publish(value);
 }
 
+void didSaveFrame(VM& vm, const JSCell* frame)
+{
+    if (LocalCollector* local = vm.heap.localCollector(); local && publishesWhatItHolds(frame))
+        local->publishChildren(frame, false);
+}
+
 static bool isLockedByThisThread(const JSCell* cell)
 {
     return cell->isObject() && ThreadLocks::holdsExclusively(ThreadLocks::wordOf(cell));
@@ -310,7 +323,7 @@ void verifyStack(Heap& heap, const ConservativeRoots& roots)
         return;
     for (HeapCell* cell : std::span { roots.roots(), roots.size() }) {
         if (!isShared(cell) && cell->heap() != &heap && isJSCellKind(cell->cellKind()))
-            reportViolation("stack: another thread's ", classOf(cell));
+            reportViolation("stack: another thread's ", classOf(cell), cell->isPreciseAllocation() ? " (precise)" : "");
     }
 }
 

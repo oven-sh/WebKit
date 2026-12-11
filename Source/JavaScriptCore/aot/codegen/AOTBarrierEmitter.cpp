@@ -10,6 +10,7 @@
 
 #include "AOTBurstEmitter.h"
 #include "AOTCellFormat.h"
+#include "AOTConversionEmitter.h"
 #include "AOTIRProgram.h"
 #include "AOTInstance.h"
 #include "AOTStringTable.h"
@@ -267,32 +268,43 @@ void BarrierEmitter::fenceBeforePublication(const ValueContext& shared)
 void BarrierEmitter::publishRetainedOperands(const ValueContext& store)
 {
     forEachOperandToPublish(store.opcode(), store.value(), m_plan, [&](ValueID owner, ValueID stored) {
-        auto isWord = [&](ValueID id) { return typeOf(id).hasCells() && isSameWord(operationAt(id).representation, Representation::JSValue); };
-        if (!isWord(stored) || (owner && (!isWord(owner) || m_generator.ownerIsYoung(store.id()))))
+        auto mayBeCell = [&](ValueID id) {
+            Representation representation = operationAt(id).representation;
+            return typeOf(id).hasCells() && (representation == Representation::Cell32 || isSameWord(representation, Representation::JSValue));
+        };
+        if (!mayBeCell(stored) || (owner && (!mayBeCell(owner) || m_generator.ownerIsYoung(store.id()))))
             return;
-        LValue value = get(stored).value;
+        auto widen = [&](ValueID id, Operand operand) {
+            if (operand.representation != Representation::Cell32)
+                return operand.value;
+            return emitter<ConversionEmitter>().decode(operand.as<NarrowReference>(), typeOf(id), Representation::JSValue).value;
+        };
+        Operand value = get(stored);
         if (!owner)
-            return callBarrierStub(store, publish(), { m_out.constInt64(0), value }, { });
+            return callBarrierStub(store, publish(), { m_out.constInt64(0), widen(stored, value) }, { });
         const Operation& definition = operationAt(definitionOf(owner));
         if (Operation::opcodesWithStorage.contains(definition.opcode) && definition.storage() == AllocationStorage::Frame)
             return;
-
-        LValue cell = get(owner).value;
-        LBasicBlock slowPath = newBlock();
-        LBasicBlock continuation = newBlock();
-        ScopeFork fork = m_out.forkScope();
-        if (operationAt(owner).representation == Representation::JSValue) {
-            LBasicBlock ownerIsCell = newBlock();
-            m_out.branch(isCell(Boxed(cell)).value(), normalEdge(ownerIsCell), rareEdge(continuation));
-            m_out.appendToArm(ownerIsCell, fork);
-        }
-        LValue state = m_out.load8ZeroExt32(m_out.address(m_heaps.collectorState, cell, JSCell::cellStateOffset()));
-        m_out.branch(m_out.above(state, m_out.constInt32(sharedThreshold)), normalEdge(continuation), rareEdge(slowPath));
-        m_out.appendToArm(slowPath, fork);
-        callBarrierStub(store, publish(), { cell, value }, { .isOnRarePath = true });
-        m_out.jump(continuation);
-        m_out.appendToJoin(continuation, fork);
+        publishUnlessOwnerIsLocal(store, widen(owner, get(owner)), operationAt(owner).representation == Representation::Cell, [&] { return widen(stored, value); });
     });
+}
+
+void BarrierEmitter::publishUnlessOwnerIsLocal(const OperationContext& context, LValue owner, bool ownerIsCell, const ScopedLambda<LValue()>& value)
+{
+    LBasicBlock slowPath = newBlock();
+    LBasicBlock continuation = newBlock();
+    ScopeFork fork = m_out.forkScope();
+    if (!ownerIsCell) {
+        LBasicBlock hasCell = newBlock();
+        m_out.branch(isCell(Boxed(owner)).value(), normalEdge(hasCell), rareEdge(continuation));
+        m_out.appendToArm(hasCell, fork);
+    }
+    LValue state = m_out.load8ZeroExt32(m_out.address(m_heaps.collectorState, owner, JSCell::cellStateOffset()));
+    m_out.branch(m_out.above(state, m_out.constInt32(sharedThreshold)), normalEdge(continuation), rareEdge(slowPath));
+    m_out.appendToArm(slowPath, fork);
+    callBarrierStub(context, publish(), { owner, value() }, { .isOnRarePath = true });
+    m_out.jump(continuation);
+    m_out.appendToJoin(continuation, fork);
 }
 
 bool BarrierEmitter::maySubscribe(const ValueContext& value) const

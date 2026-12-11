@@ -76,6 +76,7 @@
 #include "ObjectConstructor.h"
 #include "ObjectPropertyConditionSet.h"
 #include "ProtoCallFrameInlines.h"
+#include "Publication.h"
 #include "RegExpObjectInlines.h"
 #include "RepatchInlines.h"
 #include "ShadowChicken.h"
@@ -887,8 +888,10 @@ LLINT_SLOW_PATH_DECL(slow_path_save_generator_locals)
     forEachClearedGeneratorSlot(codeBlock, bytecode, [&](ScopeOffset offset) {
         environment->variableAt(offset).setWithoutWriteBarrier(jsUndefined());
     });
+    if (storedCell && threadsEnabled()) [[unlikely]]
+        Publication::didSaveFrame(vm, environment);
     if (storedCell)
-        vm.writeBarrier(environment);
+        vm.heap.writeBarrierWithoutPublication(environment);
     LLINT_END();
 }
 

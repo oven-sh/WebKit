@@ -25,6 +25,7 @@
 #include "AOTProgramStrings.h"
 #include "AOTProgramTables.h"
 #include "AOTRuntimeTable.h"
+#include "AOTSavedFrame.h"
 #include "AOTSharedTables.h"
 #include "AOTSlimClosure.h"
 #include "AOTState.h"
@@ -233,6 +234,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTBarrierSlow, void, (Instance* inst
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPublish, void, (Instance* instance, JSCell* owner, EncodedJSValue value))
 {
+    if (owner && JSValue::decode(value) == JSValue(owner) && owner->inherits<SavedFrame>())
+        return Publication::didSaveFrame(*instance->vm, owner);
     Publication::willStore(*instance->vm, owner, JSValue::decode(value));
 }
 

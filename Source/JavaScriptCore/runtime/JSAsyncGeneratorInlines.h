@@ -74,6 +74,7 @@ ALWAYS_INLINE void JSAsyncGenerator::enqueue(VM& vm, JSValue value, int32_t mode
             static_cast<uint8_t>(mode),
             head // next = head (to maintain circular)
         );
+        Publication::willStoreCell(vm, tail, item);
         tail->setNext(vm, item);
         setQueue(vm, item);
     }

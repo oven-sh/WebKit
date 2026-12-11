@@ -1025,8 +1025,8 @@ static ALWAYS_INLINE JSCell* suspendUntilSettled(Instance* instance, VM& vm, Thr
     { \
         AOT_OPERATION_BEGIN(instance, Entry::awaitWithFrame); \
         SavedFrame* saved = cellArgument<SavedFrame>(savedFrame, Entry::awaitWithFrame); \
-        vm.writeBarrier(saved); \
-        OPERATION_RETURN(scope, suspendUntilSettled<kind>(instance, vm, scope, awaited, saved, std::bit_cast<const uint64_t*>(callFrame->callerFrame()))); \
+        vm.heap.writeBarrierWithoutPublication(saved); \
+    OPERATION_RETURN(scope, suspendUntilSettled<kind>(instance, vm, scope, awaited, saved, std::bit_cast<const uint64_t*>(callFrame->callerFrame()))); \
     }
 
 AOT_DEFINE_AWAIT_OPERATIONS(operationAOTSaveFrameAndAwait, operationAOTAwaitWithSavedFrame, AwaitedKind::Value)

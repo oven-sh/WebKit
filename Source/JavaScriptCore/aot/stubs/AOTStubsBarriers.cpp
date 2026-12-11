@@ -221,7 +221,8 @@ StubSignature signatureOfPublish(StubKey)
     return StubSignature::withoutResult({ gprOf(StubRegister::T9), gprOf(StubRegister::T11) });
 }
 
-// The owner is any value, or empty for a root that all threads use.
+// The owner is any value, or empty for a root that all threads use. A SavedFrame is passed as both once it has been stored into,
+// which is in time because no other thread reads a frame that is running.
 void generatePublish(StubAssembler& jit)
 {
     const GPRReg owner = jit.operand(0);
@@ -242,6 +243,7 @@ void generatePublish(StubAssembler& jit)
     ownerIsShared.link(&jit);
     done.append(jit.branchTest64(CCallHelpers::Zero, value));
     JumpList valueIsLocal = branchIfKnownToBeLocal(jit, value);
+    valueIsLocal.append(jit.branch64(CCallHelpers::Equal, owner, value));
     valueIsLocal.append(branchOnSharedBit(jit, CCallHelpers::Zero, value));
     done.link(&jit);
     jit.returnToCaller();
