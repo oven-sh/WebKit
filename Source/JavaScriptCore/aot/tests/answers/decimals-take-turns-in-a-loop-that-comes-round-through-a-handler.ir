@@ -1,0 +1,52 @@
+# There is no other way round, so that it counts although it is unlikely.
+# function throughHandler(start, next, fail, take) { let total = start; for (let x; x = next();) { total = total.add(x); try { fail(); return; } catch { } } take(total); } sink(throughHandler, new Decimal(0));
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalsReused >= 1
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (f, zero) => { const amounts = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) amounts.push(new Decimal(text)); const fresh = [], pause = async () => { await null; fullGC(); for (let i = 0; i < 3000; i++) fresh.push(new Decimal(fresh.length)); }, show = async f => { const seen = [], ids = new Map, texts = []; await f(seen); for (const x of seen) { if (!ids.has(x)) ids.set(x, ids.size); texts.push(ids.get(x) + ":" + x.toString()); } let spoiled = 0; for (let i = 0; i < fresh.length; i++) spoiled += fresh[i].toString() !== String(i); print(texts.join(" ") + " spoiled " + spoiled); }; await show(seen => { let i = 0; f(zero, () => amounts[i++], () => { throw 1; }, value => { seen.push(value); }); }); };
+# CHECK: 0:6 spoiled 0
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]}
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="sink" [isFreeName]
+    v4 = Builtin builtin=GlobalThis
+    v5 = PropGet v4 key="Decimal" [isFreeName]
+    v6 = Integer
+    v7 = Construct v5, -, v6 calleeName="Decimal"
+    v8 = Call v3, -, v1, v7 calleeName="sink"
+    v9 = Undefined
+    Return v9
+}
+function f1 name="throughHandler" module=m0 flags=[HasExplicitName] length=4 thisType={type=anything} parameters=[{type=anything}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|function, v2: undefined|null|function, v3: undefined|null|function):
+    v4 = Convert v0 declared={type=anything flags=[IsExpected]}
+    v5 = Undefined
+    Jump -> next b1(v4)
+  b1(v6):
+    LoopHint
+    v8 = Call v1 calleeName="next"
+    v9 = ToBoolean v8
+    Branch v9 -> taken b2(| 0), notTaken b5(| 0)
+  b2(v10):
+    v11 = NarrowByTest v8, v10
+    v12 = PropGet v6 key="add"
+    v13 = Call v12, v6, v11 calleeKey="add" calleeName="total.add"
+    v14 = Convert v13 declared={type=anything flags=[IsExpected]}
+    Jump -> next b3()
+  b3() handler=b4():
+    v15 = Call v2 calleeName="fail"
+    v16 = Undefined
+    Return v16
+  b4() role=CatchHandler:
+    v17 = CatchValue
+    Jump -> next b1(v14)
+  b5(v18):
+    v19 = Call v3, -, v6 calleeName="take"
+    v20 = Undefined
+    Return v20
+}

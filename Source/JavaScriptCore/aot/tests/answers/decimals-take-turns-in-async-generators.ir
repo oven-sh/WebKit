@@ -1,0 +1,147 @@
+# Also in the handler to which a rejection leads, in a frame of the machine that is new.
+# async function* totals(list, pause) { yield 0; for (let round = 0; round < 3; round++) { let total = new Decimal(round); for (let i = 0; i < list.length; i++) total = total.add(list[i]); const text = total.toString(); try { await pause(round); } catch { let other = new Decimal(1); for (let i = 0; i < list.length; i++) other = other.add(list[i]); yield other; } yield text; } } sink(totals, async (steps, take) => { for await (const value of steps) take(value); });
+# LIBRARY: own
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalsReused >= 1
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (f, each) => { const amounts = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) amounts.push(new Decimal(text)); const fresh = [], pause = async () => { await null; fullGC(); for (let i = 0; i < 3000; i++) fresh.push(new Decimal(fresh.length)); }, show = async f => { const seen = [], ids = new Map, texts = []; await f(seen); for (const x of seen) { if (!ids.has(x)) ids.set(x, ids.size); texts.push(ids.get(x) + ":" + x.toString()); } let spoiled = 0; for (let i = 0; i < fresh.length; i++) spoiled += fresh[i].toString() !== String(i); print(texts.join(" ") + " spoiled " + spoiled); }; await show(seen => each(f(amounts, async round => { await pause(); if (round == 1) throw 1; }), value => { seen.push(value); })); };
+# CHECK: 0:0 1:6 2:7 3:7 4:8 spoiled 0
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]}
+    v2 = Builtin builtin=GlobalThis
+    v3 = PropGet v2 key="sink" [isFreeName]
+    v4 = NewClosure function=f2
+    v5 = Call v3, -, v1, v4 calleeName="sink"
+    v6 = Undefined
+    Return v6
+}
+function f1 name="totals" module=m0 flags=[IsAsync, IsGenerator, HasThis, TakesCallee, HasExplicitName] length=2 syntax=[HasLiveAwait] thisType={type=anything} parameters=[{type=undefined|null|string|Array flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything, v1: function, v2: undefined|null|string|Array, v3: undefined|null|function):
+    InitialYield v2, v3, v0
+    v5 = Integer
+    v6 = Await v5, v2, v3, v0
+    v7 = Yield v6, v2, v3, v0
+    v8 = ResultAt v7
+    v9 = ResultAt v7 index=1
+    Switch v9 cases=[1, 2] -> case b1(), case b2(), otherwise b3()
+  b1():
+    Throw v8
+  b2():
+    Return v8
+  b3():
+    v10 = Integer
+    v11 = Convert v10 declared={type=number flags=[IsExpected]}
+    Jump -> next b4(v11)
+  b4(v12):
+    LoopHint
+    v14 = Integer integer=3
+    v15 = Less v12, v14
+    Branch v15 -> taken b5(), notTaken b20()
+  b5():
+    v16 = Builtin builtin=GlobalThis
+    v17 = PropGet v16 key="Decimal" [isFreeName]
+    v18 = Construct v17, -, v12 calleeName="Decimal"
+    v19 = Convert v18 declared={type=anything flags=[IsExpected]}
+    v20 = Integer
+    v21 = Convert v20 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b6(v19, v21)
+  b6(v22, v23):
+    LoopHint
+    v25 = PropGet v2 key="length"
+    v26 = Less v23, v25
+    Branch v26 -> taken b7(), notTaken b8()
+  b7():
+    v27 = PropGet v22 key="add"
+    v28 = ElemGet v2, v23
+    v29 = Call v27, v22, v28 calleeKey="add" calleeName="total.add"
+    v30 = Convert v29 declared={type=anything flags=[IsExpected]}
+    v31 = Increment v23
+    v32 = Convert v31 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b6(v30, v32)
+  b8():
+    v33 = PropGet v22 key="toString"
+    v34 = Call v33, v22 calleeKey="toString" calleeName="total.toString"
+    Jump -> next b9()
+  b9() handler=b10():
+    v35 = Call v3, -, v12 calleeName="pause"
+    v36 = Await v35, v2, v3, v0
+    Jump -> next b16()
+  b10() role=CatchHandler:
+    v37 = CatchValue
+    v38 = Builtin builtin=GlobalThis
+    v39 = PropGet v38 key="Decimal" [isFreeName]
+    v40 = Integer integer=1
+    v41 = Construct v39, -, v40 calleeName="Decimal"
+    v42 = Convert v41 declared={type=anything flags=[IsExpected]}
+    v43 = Integer
+    v44 = Convert v43 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b11(v42, v44)
+  b11(v45, v46):
+    LoopHint
+    v48 = PropGet v2 key="length"
+    v49 = Less v46, v48
+    Branch v49 -> taken b12(), notTaken b13()
+  b12():
+    v50 = PropGet v45 key="add"
+    v51 = ElemGet v2, v46
+    v52 = Call v50, v45, v51 calleeKey="add" calleeName="other.add"
+    v53 = Convert v52 declared={type=anything flags=[IsExpected]}
+    v54 = Increment v46
+    v55 = Convert v54 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b11(v53, v55)
+  b13():
+    v56 = Await v45, v2, v3, v0
+    v57 = Yield v56, v2, v3, v0
+    v58 = ResultAt v57
+    v59 = ResultAt v57 index=1
+    Switch v59 cases=[1, 2] -> case b14(), case b15(), otherwise b16()
+  b14():
+    Throw v58
+  b15():
+    Return v58
+  b16():
+    v60 = Await v34, v2, v3, v0
+    v61 = Yield v60, v2, v3, v0
+    v62 = ResultAt v61
+    v63 = ResultAt v61 index=1
+    Switch v63 cases=[1, 2] -> case b17(), case b18(), otherwise b19()
+  b17():
+    Throw v62
+  b18():
+    Return v62
+  b19():
+    v64 = Increment v12
+    v65 = Convert v64 declared={type=number flags=[IsExpected]}
+    Jump -> next b4(v65)
+  b20():
+    v66 = Undefined
+    Return v66
+}
+function f2 module=m0 kind=Arrow flags=[IsAsync] length=2 syntax=[HasLiveAwait] thisType={type=anything} parameters=[{type=anything}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|function):
+    v2 = IteratorOpen v0 iteratorKind=Async
+    Jump -> next b1()
+  b1():
+    LoopHint
+    v4 = IteratorResume v2, -, v0, v1 iteratorKind=Async
+    v5 = ResultAt v4
+    v6 = ResultAt v4 index=1
+    Branch v5 -> taken b2(), notTaken b3()
+  b2():
+    v7 = Undefined
+    Return v7
+  b3():
+    Jump -> next b4()
+  b4() handler=b5():
+    v8 = Call v1, -, v6 calleeName="take"
+    Jump -> next b1()
+  b5() role=IterationCleanup subject=v2:
+    v9 = CatchException
+    IteratorClose v2, v0, v1 iteratorKind=Async completion=Throw
+    Rethrow v9
+}

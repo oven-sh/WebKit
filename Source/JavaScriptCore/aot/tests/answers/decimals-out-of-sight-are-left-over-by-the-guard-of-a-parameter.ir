@@ -2,8 +2,8 @@
 # class Vec { constructor(x) { this.x = x; } add(o) { return new Vec(this.x + o.x); } toString() { return "v" + this.x; } } sink(x => x.add(x), new Vec(1).add(new Vec(2)), new Decimal("1.5"));
 # JSC-OPTIONS: --useDecimal=1
 # RUN(CODE): emit f4:SlowBody
-# CODE: AOTInstance_mutableFields
-# CODE-NEXT: Equal
+# CODE: Int32 @[[structure]] = Load({{*}}AOTInstance_mutableFields
+# CODE: = Equal({{*}}@[[structure]],
 # CODE-NEXT: -> {{*}}, #
 # CODE: DecimalObject_low
 # RUN: run-in-shell --useDecimal=1 globalThis.sink = (f, vec, decimal) => { const D = text => new Decimal(text), show = f => { try { print(String(f())); } catch (error) { print(error.name); } }; class Sub extends Decimal { add() { return "sub"; } } for (const value of [decimal, vec, D("NaN"), new Sub("1"), new Set(), { add: () => "record" }, 1, null]) show(() => f(value)); };

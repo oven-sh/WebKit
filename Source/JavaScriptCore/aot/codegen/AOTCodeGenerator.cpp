@@ -4148,7 +4148,7 @@ void CodeGenerator::generateBlock(BlockID id, const Block& block)
             if (endOfRun != notFound && !moves && isMadeAheadOfDecimalRun(value))
                 continue;
             if (m_reusedDecimals)
-                letGoOfDecimalsReadBy(value);
+                letGoOfDecimalsAheadOf(values, index);
         }
         generateValue(id, value, operation, isAwaitedAtOnce(operation, values, index), testWaitsForBranch ? std::span<const ValueID>() : values.subspan(index + 1));
         if (m_hasFailed)
@@ -7749,8 +7749,8 @@ void CodeGenerator::passArguments(const Edge& edge, std::span<const ValueID> par
             passed.append(emitter<ConversionEmitter>().unbox(getIn(arguments[index], Representation::JSValue).as<Boxed>(), typeOf(arguments[index]), carriedRepresentationOf(parameter)));
         else if (index < arguments.size() && holdsAnyNaN(arguments[index]) && letsAnyNaNInto(parameter))
             passed.append(getWithAnyNaN(arguments[index]));
-        else if (m_reusedDecimals && index < arguments.size() && handsOnReusedDecimal(arguments[index], parameter)) [[unlikely]]
-            passed.append(getReusedDecimal(arguments[index]));
+        else if (m_reusedDecimals && index < arguments.size() && isReusedDecimal(arguments[index])) [[unlikely]]
+            passed.append(getReusedDecimalToPass(edge, arguments[index], parameter));
         else if (index < arguments.size())
             passed.append(getIn(arguments[index], carriedRepresentationOf(parameter)));
         else
@@ -7809,7 +7809,7 @@ NEVER_INLINE Operand CodeGenerator::getSlow(ValueID id, const Operation& operati
     if (m_watchesReads) [[unlikely]] {
         if (m_keepsValuesInHeapFrame)
             verifyThatKeptValueIsNamedInThisStretch(id);
-        else if (isReusedDecimal(id))
+        if (m_reusedDecimals && isReusedDecimal(id))
             letGoOfDecimal(id);
     }
     LValue lowered = m_values[id.index()];

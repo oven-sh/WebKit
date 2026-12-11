@@ -25,7 +25,8 @@ public:
         BitVector isAliveAtHead { };
         BitVector isAliveAtEnd { };
         Vector<std::pair<BlockID, uint32_t>, 4> reads { };
-        Vector<std::pair<BlockID, BlockID>, 2> placesWhereLetGo { };
+        BitVector blocksThatLetGo { };
+        BitVector edgesThatLetGo { };
         bool isRefused { false };
 
         bool isParameter() const { return !position; }
@@ -66,10 +67,10 @@ public:
 
     void findLoops(const ScopedLambda<bool(BlockID, BlockID)>& dominates)
     {
-        m_predecessors.grow(m_code.numberOfBlocks());
+        m_waysIn.grow(m_code.numberOfBlocks());
         for (BlockID id : m_order) {
-            forEachEdgeFrom(id, [&](const Edge& edge) {
-                m_predecessors[edge.to.index()].append(id);
+            m_code.forEachEdgeOf(id, [&](EdgeID way, const Edge& edge) {
+                m_waysIn[edge.to.index()].append({ id, way });
             });
         }
 
@@ -84,7 +85,7 @@ public:
             while (!pending.isEmpty()) {
                 BlockID block = pending.takeLast();
                 m_innermostLoops[block.index()] = m_loops.size();
-                for (BlockID predecessor : m_predecessors[block.index()]) {
+                for (auto [predecessor, way] : m_waysIn[block.index()]) {
                     if ((block != head || dominates(head, predecessor)) && !loop.set(predecessor.index()))
                         pending.append(predecessor);
                 }
@@ -105,16 +106,16 @@ public:
                         return;
                     noteRead(*candidate, id, index + 1);
                     if (!m_runs.onlyReadsWordsOf(values[index], operand))
-                        noteLetGo(*candidate, id, id);
+                        candidate->blocksThatLetGo.set(id.index());
                 });
             }
             block.terminator.forEachChild([&](ValueID operand) {
                 if (Candidate* candidate = find(operand)) {
                     noteRead(*candidate, id, behindAllValues);
-                    noteLetGo(*candidate, id, id);
+                    candidate->blocksThatLetGo.set(id.index());
                 }
             });
-            forEachEdgeFrom(id, [&](const Edge& edge) {
+            m_code.forEachEdgeOf(id, [&](EdgeID, const Edge& edge) {
                 bool isTakenByValuesOnly = block.terminator.kind == TerminatorKind::Jump && edge.to != m_code.at(block.terminator.next()).to;
                 for (ValueID argument : edge.arguments()) {
                     if (Candidate* candidate = find(argument))
@@ -129,7 +130,7 @@ public:
     void findGroups()
     {
         for (BlockID id : m_order) {
-            forEachEdgeFrom(id, [&](const Edge& edge) {
+            m_code.forEachEdgeOf(id, [&](EdgeID way, const Edge& edge) {
                 std::span<const ValueID> arguments = edge.arguments();
                 std::span<const ValueID> parameters = m_code.at(edge.to).parameters();
                 for (size_t index = 0; index < arguments.size(); ++index) {
@@ -140,7 +141,7 @@ public:
                     if (parameter && !argument->isAliveAtHead.get(edge.to.index()) && std::ranges::count(arguments, argument->value) == 1)
                         groupOf(*argument).group = groupOf(*parameter).group;
                     else
-                        noteLetGo(*argument, id, edge.to);
+                        argument->edgesThatLetGo.set(way.index());
                 }
             });
         }
@@ -177,15 +178,6 @@ private:
         return *root;
     }
 
-    void forEachEdgeFrom(BlockID id, NOESCAPE const Invocable<void(const Edge&)> auto& functor) const
-    {
-        const Terminator& terminator = m_code.at(id).terminator;
-        for (uint32_t number = 0; number < terminator.numberOfEdges; ++number)
-            functor(m_code.at(terminator.edge(number)));
-        if (EdgeID handler = m_code.handlerOf(id))
-            functor(m_code.at(handler));
-    }
-
     // What a handler reads is alive up to the end of the blocks that lead to it.
     void noteRead(Candidate& candidate, BlockID block, uint32_t position)
     {
@@ -195,22 +187,44 @@ private:
             BlockID reached = pending.takeLast();
             if (reached == candidate.home || candidate.isAliveAtHead.set(reached.index()))
                 continue;
-            for (BlockID predecessor : m_predecessors[reached.index()]) {
+            for (auto [predecessor, way] : m_waysIn[reached.index()]) {
                 candidate.isAliveAtEnd.set(predecessor.index());
                 pending.append(predecessor);
             }
         }
     }
 
-    void noteLetGo(Candidate& candidate, BlockID from, BlockID to)
+    enum class Ways : bool { Usual, All };
+    bool someWayRoundAvoids(const BitVector& loop, BlockID home, Ways ways, BitVector blocks, const BitVector& edges) const
     {
-        if (m_code.at(from).frequency == BlockFrequency::Normal && m_code.at(to).frequency == BlockFrequency::Normal)
-            candidate.placesWhereLetGo.append({ from, to });
+        if (blocks.get(home.index()))
+            return false;
+        Vector<BlockID, 16> pending { home };
+        while (!pending.isEmpty()) {
+            for (auto [predecessor, way] : m_waysIn[pending.takeLast().index()]) {
+                if (!loop.get(predecessor.index()) || edges.get(way.index()) || (ways == Ways::Usual && m_code.at(predecessor).frequency != BlockFrequency::Normal))
+                    continue;
+                if (predecessor == home)
+                    return true;
+                if (!blocks.set(predecessor.index()))
+                    pending.append(predecessor);
+            }
+        }
+        return false;
     }
 
-    // A loop that makes a value and lets the object go loses by it, which is made up for by a loop inside.
+    // A loop that makes a value and lets the object go in each turn loses by it, which is made up for by a loop inside.
     bool isWorthIt(std::span<Candidate* const> group) const
     {
+        BitVector blocksThatLetGo;
+        BitVector edgesThatLetGo;
+        for (const LiveAtSuspension& record : m_code.suspensions())
+            blocksThatLetGo.set(m_code.blockOf(record.suspension).index());
+        for (const Candidate* candidate : group) {
+            blocksThatLetGo.merge(candidate->blocksThatLetGo);
+            edgesThatLetGo.merge(candidate->edgesThatLetGo);
+        }
+
         Vector<BlockID, 4> gains;
         Vector<const BitVector*, 4> losses;
         for (const Candidate* candidate : group) {
@@ -220,12 +234,8 @@ private:
             if (candidate->isParameter() || place == notFound || m_code.at(candidate->home).frequency != BlockFrequency::Normal)
                 continue;
             const BitVector& loop = m_loops[place];
-            bool letsGo = std::ranges::any_of(group, [&](const Candidate* other) {
-                return std::ranges::any_of(other->placesWhereLetGo, [&](auto& way) {
-                    return loop.get(way.first.index()) && loop.get(way.second.index());
-                });
-            });
-            if (letsGo)
+            Ways ways = someWayRoundAvoids(loop, candidate->home, Ways::Usual, { }, { }) ? Ways::Usual : Ways::All;
+            if (!someWayRoundAvoids(loop, candidate->home, ways, blocksThatLetGo, edgesThatLetGo))
                 losses.append(&loop);
             else if (group.size() > 1 || !candidate->isAliveAtHead.isEmpty())
                 gains.append(candidate->home);
@@ -258,7 +268,7 @@ private:
     std::span<const BlockID> m_order;
     Vector<Candidate, 16> m_candidates;
     HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_places;
-    Vector<Vector<BlockID, 2>> m_predecessors;
+    Vector<Vector<std::pair<BlockID, EdgeID>, 2>> m_waysIn;
     Vector<BitVector, 4> m_loops;
     Vector<size_t> m_innermostLoops;
 };
