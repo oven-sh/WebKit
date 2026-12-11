@@ -75,6 +75,8 @@ public:
 
     bool sharesRegExpMadeBy(const OperationContext&) const;
     CellPointer markRegExpIfShared(const OperationContext&, CellPointer created);
+    Boxed loadRecentLastIndexOrElse(Boxed receiver, LBasicBlock otherwise);
+    void storeRecentLastIndexOrElse(Boxed receiver, Boxed number, LBasicBlock otherwise);
 
 // AOTStubsOwnership.h. Each goes on in a new block if the cell is not the thread's, and has ended the section by then.
     bool hasFormOfOwner(const OperationContext&);

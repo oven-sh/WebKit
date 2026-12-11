@@ -341,13 +341,33 @@ bool JSArray::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject,
     return JSObject::getOwnPropertySlot(thisObject, globalObject, propertyName, slot);
 }
 
+// The general way takes the lock four more times.
+static NEVER_INLINE bool tryOverwriteNamedPropertyWithThreads(VM& vm, JSObject* array, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
+{
+    assumeThreadsEnabledIs<true>();
+    CellLocker threadLocker { array };
+    Structure* structure = array->structure();
+    if (structure->mayBePrototype() || structure->mayHaveImmutableProperties() || structure->hasFrozenElementsInPlace())
+        return false;
+    unsigned attributes = 0;
+    PropertyOffset offset = structure->getForLockedObject(vm, propertyName, attributes);
+    if (!isValidOffset(offset) || attributes || structure->isWatchingReplacement())
+        return false;
+    array->putDirectOffset(vm, offset, value);
+    slot.setExistingProperty(array, offset);
+    return true;
+}
+
 // https://tc39.es/ecma262/#sec-array-exotic-objects-defineownproperty-p-desc
 bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
-    if (threadsEnabled() && slot.thisValue() == cell && propertyName == globalObject->vm().propertyNames->constructor) [[unlikely]] {
+    if (threadsEnabled() && slot.thisValue() == cell) [[unlikely]] {
+        VM& vm = globalObject->vm();
         // That ends in defineOwnProperty().
-        if (otherThreadsMayTakeForPristineArray(globalObject->vm(), asObject(cell)))
+        if (propertyName == vm.propertyNames->constructor && otherThreadsMayTakeForPristineArray(vm, asObject(cell)))
             return ordinarySetSlow(globalObject, asObject(cell), propertyName, value, cell, slot.isStrictMode());
+        if (propertyName != vm.propertyNames->length && tryOverwriteNamedPropertyWithThreads(vm, asObject(cell), propertyName, value, slot))
+            return true;
     }
 
     // Stores to all arrays come by Array.prototype, which they only read.

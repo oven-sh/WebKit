@@ -50,8 +50,14 @@ struct Entry {
     bool hasLoans { false };
     uint8_t slot { 0 };
     bool isOfTable { false };
-    // So that one store makes all of these.
     uint16_t padding { 0 };
+
+    // With one store for all but the word.
+    ALWAYS_INLINE void setForCell(Word& wordOfCell, Kind newKind, Hold newHold)
+    {
+        word = &wordOfCell;
+        WTF::unalignedStore(&kind, std::bit_cast<std::array<uint64_t, 2>>(Entry { nullptr, newKind, newHold, true })[1]);
+    }
 
     bool keepsOthersOut() const { return hold == Hold::Bit || hold == Hold::Borrowed; }
     bool isOfEngine() const { return kind == Kind::Engine || kind == Kind::Group; }
@@ -883,11 +889,11 @@ static ALWAYS_INLINE bool tryLockCellQuickly(Word& word, Kind kind)
     if (bits & lockBits) {
         if (top[-1].word != &word || (!isShared && top[-1].kind == Kind::SharedCell))
             return false;
-        *top = { &word, kind, Hold::None, true };
+        top->setForCell(word, kind, Hold::None);
     } else {
         if ((isShared && --s_current.sharedLocksUntilSample < 0) || !trySetHeldBitOfCell(word, bits, isShared ? Ownership::SharedWrite : Ownership::SharedRead)) [[unlikely]]
             return false;
-        *top = { &word, kind, Hold::Bit, true };
+        top->setForCell(word, kind, Hold::Bit);
     }
     s_current.top = top + 1;
     return true;
