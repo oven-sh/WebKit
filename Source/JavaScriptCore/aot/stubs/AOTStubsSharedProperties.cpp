@@ -665,9 +665,83 @@ StubSignature signatureOfTryAtomicOnField(StubKey key)
     return signature;
 }
 
+// tryAtomicOnSlotWithoutLock() fills the table. Only int32s are stored, so there is no barrier.
 void generateTryAtomicOnField(StubAssembler& jit)
 {
-    jit.move(CCallHelpers::TrustedImm32(0), jit.result());
+    using Address = CCallHelpers::Address;
+    using TrustedImm32 = CCallHelpers::TrustedImm32;
+    const auto operation = static_cast<AtomicOnField>(jit.key().form());
+    const unsigned numberOfArguments = numberOfArgumentsOf(operation);
+    const GPRReg object = jit.operand(0);
+    const GPRReg key = jit.operand(1);
+    const GPRReg current = jit.result();
+    const GPRReg slot = jit.allocateScratch(StubRegister::T9);
+    const GPRReg scratch = jit.allocateScratch(StubRegister::T11);
+    CCallHelpers::JumpList failed;
+
+    failed.append(jit.branchIfNotCell(object));
+    for (unsigned index = 2; index < numberOfArguments; ++index)
+        failed.append(jit.branchIfNotInt32(jit.operand(index)));
+
+    static_assert(hasOneBitSet(sizeof(VMState::atomicFields)) && hasOneBitSet(sizeof(VMState::AtomicField)));
+    const ptrdiff_t table = VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, atomicFields);
+    jit.load32(Address(object, JSCell::structureIDOffset()), scratch);
+    const GPRReg position = current;
+    const Address keyOfEntry(slot, table + OBJECT_OFFSETOF(VMState::AtomicField, key));
+    CCallHelpers::JumpList isOtherEntry;
+    jit.xor32(key, scratch, position);
+    CCallHelpers::Label probe = jit.label();
+    jit.and32(TrustedImm32(sizeof(VMState::atomicFields) - sizeof(VMState::AtomicField)), position, slot);
+    jit.addPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), slot);
+    isOtherEntry.append(jit.branchPtr(CCallHelpers::NotEqual, key, keyOfEntry));
+    isOtherEntry.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(slot, table + OBJECT_OFFSETOF(VMState::AtomicField, structureID))));
+    jit.load32(Address(slot, table + OBJECT_OFFSETOF(VMState::AtomicField, offset)), slot);
+    jit.addPtr(object, slot);
+
+    if (operation == AtomicOnField::Load) {
+#if CPU(X86_64)
+        jit.load64(Address(slot), current);
+#else
+        jit.loadAcq64(Address(slot), current);
+#endif
+    } else {
+        failed.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(orderWordIsFrozen)));
+#if CPU(X86_64)
+        jit.load64(Address(slot), current);
+        CCallHelpers::Label retry = jit.label();
+#else
+        CCallHelpers::Label retry = jit.label();
+        jit.loadLinkAcq64(Address(slot), current);
+#endif
+        failed.append(jit.branchIfNotInt32(current));
+        CCallHelpers::JumpList isDone;
+        GPRReg next = jit.operand(numberOfArguments - 1);
+        if (operation == AtomicOnField::CompareExchange)
+            isDone.append(jit.branch64(CCallHelpers::NotEqual, current, jit.operand(2)));
+        else if (operation == AtomicOnField::Add || operation == AtomicOnField::Sub) {
+            jit.move(current, scratch);
+            failed.append(operation == AtomicOnField::Add ? jit.branchAdd32(CCallHelpers::Overflow, next, scratch) : jit.branchSub32(CCallHelpers::Overflow, next, scratch));
+            boxInt32(jit, scratch, scratch);
+            next = scratch;
+        }
+#if CPU(X86_64)
+        jit.branchAtomicStrongCAS64(CCallHelpers::Failure, current, next, Address(slot)).linkTo(retry, &jit);
+#else
+        const GPRReg status = jit.allocateScratch(StubRegister::T10);
+        jit.storeCondRel64(next, Address(slot), status);
+        jit.branchTest32(CCallHelpers::NonZero, status).linkTo(retry, &jit);
+#endif
+        if (operation == AtomicOnField::Store)
+            jit.move(next, current);
+        isDone.link(&jit);
+    }
+    jit.returnToCaller();
+
+    isOtherEntry.link(&jit);
+    jit.add32(TrustedImm32(sizeof(VMState::AtomicField)), position);
+    jit.branchTestPtr(CCallHelpers::NonZero, keyOfEntry).linkTo(probe, &jit);
+    failed.link(&jit);
+    jit.move(TrustedImm32(0), current);
     jit.returnToCaller();
 }
 

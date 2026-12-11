@@ -15,6 +15,7 @@
 #include "AOTCellFormat.h"
 #include "AOTConversionEmitter.h"
 #include "AOTShapeTestEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTTypeTable.h"
 #include "JSObject.h"
 #include "JSTypeInfo.h"
@@ -241,9 +242,10 @@ void ObjectBuiltinEmitter::generateObjectAssign(const InlineCall& call)
 {
     ValueID target = call.argument(0);
     CellPointer object = objectOrMiss(call, target);
+    const bool isUnpublished = m_program.usesThreads && SharedElementEmitter::isFirstUseOfNewObject(m_code, call.context().valueID(), target);
     for (unsigned index = 1; index < call.arguments().size(); ++index) {
         bool isLastSource = index + 1 == call.arguments().size();
-        RuntimeOperation operation = isLastSource ? RuntimeOperation::ObjectAssignWithoutCode : RuntimeOperation::ObjectAssignWithoutGetters;
+        RuntimeOperation operation = isUnpublished ? RuntimeOperation::ObjectAssignToUnpublished : isLastSource ? RuntimeOperation::ObjectAssignWithoutCode : RuntimeOperation::ObjectAssignWithoutGetters;
         missUnless(call, callOperation<Condition>(call.context(), operation, { object, boxedOperand(call.context(), call.argument(index)) }, { .calledBuiltin = functionOf(call.overload()) }));
     }
     finish(call, get(target), typeOf(target));

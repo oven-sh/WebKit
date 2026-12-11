@@ -420,7 +420,9 @@ void CallEmitter::generateCall(const ValueContext& value)
     }
     if (mayForwardCallToReceiver(value.value()))
         requireForwardedCallCanBeMade(value, call.callee, call.thisValue, value->isTailCall);
-    defineResultOfCallByValue(value, callValue(value, call, { .throwSite = siteThatNamesCallee(value), .callerSuspendsAtReturn = value.isAwaitedAtOnce() }), type);
+    auto callFunction = [&] { return callValue(value, call, { .throwSite = siteThatNamesCallee(value), .callerSuspendsAtReturn = value.isAwaitedAtOnce() }); };
+    std::optional<Boxed> assigned = m_program.usesThreads ? SharedElementEmitter(generator()).tryAssignToNewObject(value, arguments.span(), callFunction) : std::nullopt;
+    defineResultOfCallByValue(value, assigned ? *assigned : callFunction(), type);
 }
 
 } } } // namespace JSC::AOT::Typed

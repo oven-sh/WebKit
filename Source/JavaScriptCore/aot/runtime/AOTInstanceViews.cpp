@@ -326,7 +326,7 @@ void releaseMemoryOfIdleViews(VM& vm)
     }
 }
 
-static NEVER_INLINE Instance* findOrCreateInstanceOfVM(VM& vm, Instance* instance)
+static JSC_THREADS_CALL Instance* findOrCreateInstanceOfVM(VM& vm, Instance* instance)
 {
     for (Instance* own : vm.aotState().instances) {
         if (own->globalObject == instance->globalObject)

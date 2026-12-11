@@ -11093,6 +11093,12 @@ void ModuleRecord::setEvaluationError(VM& vm, JSValue error)
 
 void ModuleRecord::recordTerminationAfterEvaluation(VM& vm, Exception* exception)
 {
+    if (threadsEnabled() && vm.isTerminationException(exception) && status() == Status::EvaluatingAsync) [[unlikely]] {
+        setEvaluationError(vm, exception->value());
+        setStatus(Status::Evaluated);
+        didChangeStatus();
+        return;
+    }
     if (!vm.isTerminationException(exception) || status() != Status::Evaluated || evaluationError())
         return;
     setEvaluationError(vm, exception->value());
