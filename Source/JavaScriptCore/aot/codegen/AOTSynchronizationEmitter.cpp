@@ -409,20 +409,32 @@ bool SynchronizationEmitter::tryGenerateCall(const ValueContext& value)
     if (overload.mode != BuiltinCallMode::Call)
         return false;
 
-    if (builtin == Builtins::ConditionPrototypeWait && isInstanceOf(receiver, BuiltinClasses::Condition) && arguments.size() == 1 && isInstanceOf(arguments[0], BuiltinClasses::Lock)) {
-        callVoidOperation(value, RuntimeOperation::WaitOnCondition, { cellOf(receiver), cellOf(arguments[0]) }, { .calledBuiltin = builtin });
-        return finishWith(undefined());
-    }
-
-    if ((builtin == Builtins::ConditionPrototypeNotify || builtin == Builtins::ConditionPrototypeNotifyAll) && isInstanceOf(receiver, BuiltinClasses::Condition)) {
-        CellPointer condition = cellOf(receiver);
-        LBasicBlock hasWaiters = newBlock();
+    const bool waits = builtin == Builtins::ConditionPrototypeWait;
+    if ((waits || builtin == Builtins::ConditionPrototypeNotify || builtin == Builtins::ConditionPrototypeNotifyAll) && receiver && arguments.size() == waits) {
+        const bool isProven = isInstanceOf(receiver, BuiltinClasses::Condition) && (!waits || isInstanceOf(arguments[0], BuiltinClasses::Lock));
+        LBasicBlock callsFunction = isProven ? nullptr : newBlock();
         Join<Boxed> join(m_out);
-        branchUnless(Condition(m_out.isZero64(atomicLoad(condition, JSThreadCondition::offsetOfFirstWaiter(), sizeof(void*)))), hasWaiters);
-        SharedElementEmitter(generator()).didReachSynchronizationPoint();
-        join.add(boxedConstant(jsNumber(0)));
-        m_out.appendTo(hasWaiters);
-        join.add(boxInt32(low32(callWithoutSite<Integer>(RuntimeOperation::NotifyCondition, { condition, word32(builtin == Builtins::ConditionPrototypeNotify ? 1 : INT32_MAX) }, { .isOnRarePath = true }))));
+        requireType(receiver, types().builtinClass(BuiltinClasses::Condition), callsFunction);
+        CellPointer condition = cellOf(receiver);
+        if (waits) {
+            requireType(arguments[0], types().builtinClass(BuiltinClasses::Lock), callsFunction);
+            callVoidOperation(value, RuntimeOperation::WaitOnCondition, { condition, cellOf(arguments[0]) }, { .calledBuiltin = builtin });
+            join.add(undefined());
+        } else {
+            LBasicBlock hasWaiters = newBlock();
+            branchUnless(Condition(m_out.isZero64(atomicLoad(condition, JSThreadCondition::offsetOfFirstWaiter(), sizeof(void*)))), hasWaiters);
+            SharedElementEmitter(generator()).didReachSynchronizationPoint();
+            join.add(boxedConstant(jsNumber(0)));
+            m_out.appendTo(hasWaiters);
+            join.add(boxInt32(low32(callWithoutSite<Integer>(RuntimeOperation::NotifyCondition, { condition, word32(builtin == Builtins::ConditionPrototypeNotify ? 1 : INT32_MAX) }, { .isOnRarePath = true }))));
+        }
+        if (callsFunction) {
+            m_out.appendTo(callsFunction);
+            Vector<Boxed, 1> boxedArguments;
+            if (waits)
+                boxedArguments.append(boxedOperand(value, arguments[0]));
+            join.add(emitter<BuiltinCallEmitter>().callBuiltinFunction(value, value->overload(), boxedOperand(value, receiver), boxedArguments.span()));
+        }
         return finishWith(join.finish());
     }
 

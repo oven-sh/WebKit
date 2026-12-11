@@ -6692,6 +6692,22 @@ static BuiltinID findMethodOfObjectPrototype(Walker& walker, const BodyValue& ca
     return isTestableBuiltin(table, method) ? method : BuiltinID();
 }
 
+// These cost ten times as much through their native functions, so the name is reason enough for a guess.
+static BuiltinID findMethodOfLockOrCondition(Walker& walker, const BodyValue& call, ValueID callee)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    const Program& program = walker.program();
+    if (!program.usesThreads || call.opcode() != Opcode::Call || !call.thisValueOperand() || index.isParameter(callee) || index.opcodeOf(callee) != Opcode::PropGet)
+        return { };
+    const BuiltinTable& table = program.builtins();
+    const std::pair<BuiltinID, size_t> methods[] { { Builtins::LockPrototypeHold, 1 }, { Builtins::ConditionPrototypeWait, 1 }, { Builtins::ConditionPrototypeNotify, 0 }, { Builtins::ConditionPrototypeNotifyAll, 0 } };
+    for (auto [method, numberOfArguments] : methods) {
+        if (index.value(callee).key() == program.keyOf(table.at(method).name) && call.argumentsOperands().size() == numberOfArguments && isTestableBuiltin(table, method))
+            return method;
+    }
+    return { };
+}
+
 static DetailedExpectation expectationOfCalleeForGuesses(Walker& walker, const BodyValue& call, uint32_t operandIndex)
 {
     if (!walker.has(Mechanism::DirectCalls) || !call.operandUses(operandIndex).contains(OperandUse::Calls))
@@ -6744,6 +6760,8 @@ static DetailedExpectation expectationOfCalleeForGuesses(Walker& walker, const B
     ValueID called = index.stripCasts(call.operand(operandIndex));
     bool isFreeName = called && !index.isParameter(called) && index.opcodeOf(called) == Opcode::PropGet && index.value(called).isFreeName() && call.opcode() == Opcode::Call;
     if (BuiltinID method = walker.has(Mechanism::BuiltinCalls) ? methodOfHostInstance(walker, call, called) : BuiltinID())
+        return { walker.types().forBuiltin(method), true };
+    if (BuiltinID method = walker.has(Mechanism::BuiltinCalls) && called && !isFreeName ? findMethodOfLockOrCondition(walker, call, called) : BuiltinID())
         return { walker.types().forBuiltin(method), true };
     if (FunctionID written = functionWrittenForFieldThatCalleeIsReadOutOf(walker, call))
         return { walker.types().forFunction(written), true };
@@ -10082,6 +10100,31 @@ static bool buildLoneReadOfElementOfGuess(Walker& walker, const BodyValue& opera
     return true;
 }
 
+static bool expectsHoldOfLock(Walker& walker, const DetailedExpectation& expectation)
+{
+    return walker.program().usesThreads && expectation.type == walker.types().forBuiltin(Builtins::LockPrototypeHold);
+}
+
+// No stretch counts the call of a library function as a gain.
+static bool openGuessAtHoldOfLock(Walker& walker, const BodyValue& call)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID called = walker.program().usesThreads ? index.stripCasts(call.calleeOperand()) : ValueID();
+    if (!called || findMethodOfLockOrCondition(walker, call, called) != Builtins::LockPrototypeHold || call.isDoneInPlace())
+        return false;
+    Reference callee = walker.referenceOf(call.calleeOperand());
+    DetailedExpectation expectation = expectationOfCalleeForGuesses(walker, call, OperandIndex::Call::callee);
+    if (!expectsHoldOfLock(walker, expectation) || !shouldOpenGuess(walker, callee, expectation.type, true, UINT32_MAX))
+        return false;
+    std::optional<TestOfGuess> chosen = chooseTestOfGuess(walker, callee, expectation.type);
+    BodyBlock block = index.block(index.blockOf(call.id()));
+    uint32_t begin = call.id().index() - block.firstValue().index();
+    if (!chosen || begin >= limitOfStretchOfGuess(walker, block) || standsInNoStretchOfGuess(index, call))
+        return false;
+    openGuessWithTest(walker, callee, *chosen, block.id(), begin, StretchOfGuess { begin + 1, 1, { } });
+    return true;
+}
+
 static bool openGuessAtCalleeOfReturnedCall(Walker& walker, const BodyValue& call)
 {
     if (call.opcode() != Opcode::Call)
@@ -10104,12 +10147,11 @@ static bool openGuessAtCalleeOfReturnedCall(Walker& walker, const BodyValue& cal
     auto typeOfInput = [&](ValueID input) {
         return walker.referenceOf(input) == callee ? typeBehindTest : provenTypeOfInputForGuesses(walker, input);
     };
-    if (wouldCallBuiltin(walker, call, TypesOfInputs(typeOfInput)) == BuiltinCallAskedAbout::None)
+    if (!expectsHoldOfLock(walker, expectation) && wouldCallBuiltin(walker, call, TypesOfInputs(typeOfInput)) == BuiltinCallAskedAbout::None)
         return false;
     Draft written = walker.draftOf(call);
     if (walker.hasFailed())
         return false;
-
     Origin originInFrontOfCall = written.origin();
     originInFrontOfCall.isTailCall = false;
     Reference test = buildTestOfGuess(walker, callee, *chosen, originInFrontOfCall);
@@ -13713,7 +13755,7 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
         if (Reference object = walker.referenceOf(operation.objectOperand()); object && walker.types().at(walker.typeOf(object)).isObject())
             return GuessOpened::None;
     }
-    if (opcode == Opcode::Call && (forwardCallBehindTestOfCallee(walker, operation) || callTargetOfBoundFunctionBehindTests(walker, operation) || openGuessAtCalleeOfReturnedCall(walker, operation)))
+    if (opcode == Opcode::Call && (forwardCallBehindTestOfCallee(walker, operation) || callTargetOfBoundFunctionBehindTests(walker, operation) || openGuessAtCalleeOfReturnedCall(walker, operation) || openGuessAtHoldOfLock(walker, operation)))
         return GuessOpened::WithArms;
     if (Reference holder = opcode == Opcode::PropGet && walker.program().admitsReplacedBuiltins ? walker.referenceOf(operation.objectOperand()) : Reference(); holder && findMemberAskedByItsByteOffType(walker, walker.typeOf(holder), operation.key()))
         return askBytesOfMembersReadOffBuiltins(walker, operation, holder) ? GuessOpened::WithArms : GuessOpened::None;
