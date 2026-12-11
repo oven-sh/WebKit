@@ -10,12 +10,21 @@
 
 #include "ButterflyInlines.h"
 #include "JSCInlines.h"
+#include "LoopHolds.h"
 #include "ThreadPlatform.h"
 #include "VMGroup.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC::AOT::Ownership {
+
+bool canFenceAllCores()
+{
+    static const bool hasBarrier = isOn() && ThreadPlatform::tryPrepareToFenceAllThreads();
+    return hasBarrier;
+}
+
+void fenceAllCoresForLoops() { RELEASE_ASSERT(ThreadPlatform::tryFenceAllThreads()); }
 
 // While it is set, threads enter sections with no fence, and whoever takes a cell from them pays with a barrier on all cores.
 // It fires when those have cost too much. Then they lock, and a cell is taken with no more than a change of its tag.
@@ -41,6 +50,7 @@ struct DataWatchpoint {
 struct alignas(128) Carrier {
     Instance* instance { nullptr };
     std::atomic<VM*> vm { nullptr };
+    std::atomic<LoopHolds*> loopHolds { nullptr };
     std::atomic<bool> isMarking { false };
     DataWatchpoint ownersAreAlone;
 };
@@ -162,6 +172,7 @@ uint32_t takeFromOtherOwner(JSCell* cell)
             continue;
         if (!owner.isMarking)
             waitUntilSeen(owner.ownersAreAlone, singleElementSpan(owner), cell);
+        owner.loopHolds.load()->keepHoldWithoutTag(cell);
         tryChangeTag(cell, BeingTaken, Unowned);
     }
 }
@@ -338,11 +349,11 @@ void didCreateInstance(Instance& instance)
     OwnershipWords& words = instance.ownership;
     words.tag = NoTag;
     words.review = aotReviewOwnershipKeepingRegisters;
+    words.loopHolds = &LoopHolds::take();
     Carrier withoutTag;
     withoutTag.instance = &instance;
     updateWords(withoutTag);
-    static const bool hasBarrier = isOn() && ThreadPlatform::tryPrepareToFenceAllThreads();
-    if (!hasBarrier)
+    if (!canFenceAllCores())
         return;
 
     Locker locker { s_lock };
@@ -354,6 +365,7 @@ void didCreateInstance(Instance& instance)
         words.bitsOfBirth = static_cast<uint64_t>(tag ^ static_cast<uint8_t>(CellState::DefinitelyWhite)) << 56;
         carrier.instance = &instance;
         carrier.vm = instance.vm;
+        carrier.loopHolds = words.loopHolds;
         carrier.isMarking = true;
         return;
     }
@@ -362,6 +374,8 @@ void didCreateInstance(Instance& instance)
 void willDestroyInstance(Instance& instance)
 {
     forgetWordsOfThread();
+    if (LoopHolds* holds = std::exchange(instance.ownership.loopHolds, nullptr))
+        holds->giveBack();
     if (instance.ownership.tag == NoTag || !instance.ownership.review)
         return;
     Locker locker { s_lock };

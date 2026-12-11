@@ -19,7 +19,8 @@ bool tryWatch(int descriptor, ThreadMailbox&);
 bool tryWatch(int descriptor, Function<void()>&&);
 void stopWatching(int descriptor);
 // It never waits for another function.
-bool tryRun(Function<void()>&&);
+enum class Stack : bool { Small, AsOfThread };
+bool tryRun(Function<void()>&&, Stack = Stack::Small);
 
 } // namespace ThreadHelpers
 

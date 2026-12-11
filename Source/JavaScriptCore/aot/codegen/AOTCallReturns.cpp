@@ -147,7 +147,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES const ArgumentLocations& CallEmitter::ownLocation
 
 void CallEmitter::emitTailCall(const OperationContext& context, const CallTarget& target, const PlacedArguments& placed, const ArgumentLocations* locationsOfCalledUnit)
 {
-    if (context.isShared() && target.kind == TargetKind::Stub) [[unlikely]]
+    if (context.hasSharedMark() && target.kind == TargetKind::Stub) [[unlikely]]
         SharedElementEmitter(generator()).checkCall(context, target.calledStub);
     RELEASE_ASSERT(placed.onStack.size() <= placed.stackWordsToReserve);
     const ArgumentLocations& own = ownLocations();

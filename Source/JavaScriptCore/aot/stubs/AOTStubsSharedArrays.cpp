@@ -62,7 +62,7 @@ static Jump loadButterflyWithoutLock(CCallHelpers& jit, GPRReg cell, IndexingTyp
 {
     jit.load32(Address(cell, JSCell::indexingTypeAndMiscOffset()), header);
     jit.add32(TrustedImm32(-firstShape), header, butterfly);
-    Jump failed = jit.branchTest32(CCallHelpers::NonZero, butterfly, TrustedImm32(ThreadLocks::heldBit | elementsMayMoveBit | (IndexingShapeMask & ~furtherBits)));
+    Jump failed = jit.branchTest32(CCallHelpers::NonZero, butterfly, TrustedImm32(ThreadLocks::heldBit | elementsMayMoveBit | (firstShape & IsArray) | (IndexingShapeMask & ~furtherBits)));
     CellLockAssembler::acquireFence(jit);
     jit.loadPtr(Address(cell, JSObject::butterflyOffset()), butterfly);
     return failed;
@@ -256,7 +256,13 @@ static void generateGet(StubAssembler& jit)
     failed.isAbsent.link(&jit);
     jit.and32(TrustedImm32(pristineArray), failed.header);
     slowPath.append(jit.branch32(CCallHelpers::NotEqual, failed.header, TrustedImm32(pristineArray)));
-    slowPath.append(jit.branchTest32(CCallHelpers::Signed, jit.operand(1)));
+    Jump isIndex = jit.branchTest32(CCallHelpers::PositiveOrZero, jit.operand(1));
+    const GPRReg structure = failed.header;
+    slowPath.append(jit.branchIfNotType(jit.operand(0), ArrayType));
+    loadStructure(jit, jit.operand(0), structure);
+    slowPath.append(jit.branchTest32(CCallHelpers::Zero, Address(structure, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasPristineElementsBits)));
+    branchIfHasNamesOrIsNotOfThisRealm(jit, structure, slowPath);
+    isIndex.link(&jit);
     returnImmediate(jit, jsUndefined());
 
     failed.hasNoVector.link(&jit);
@@ -306,12 +312,8 @@ static void loadWritableButterfly(StubAssembler& jit, GPRReg cell, const StoreRe
     jit.loadPtr(Address(cell, JSObject::butterflyOffset()), registers.butterfly);
 }
 
-static void storeElement(StubAssembler& jit, GPRReg value, const StoreRegisters& registers, JumpList& failed)
+static void loadNumberForDoubleVector(StubAssembler& jit, GPRReg value, const StoreRegisters& registers, JumpList& failed)
 {
-    BaseIndex place(registers.butterfly, registers.index, CCallHelpers::TimesEight);
-    Jump holdsValues = jit.branch32(CCallHelpers::Equal, registers.scratch, TrustedImm32(ContiguousShape - Int32Shape));
-    Jump holdsIntegers = jit.branchTest32(CCallHelpers::Zero, registers.scratch);
-
     failed.append(jit.branchIfNotNumber(value));
     Jump isInt32 = jit.branchIfInt32(value);
     unboxDouble(jit, value, registers.scratch, registers.number);
@@ -320,6 +322,15 @@ static void storeElement(StubAssembler& jit, GPRReg value, const StoreRegisters&
     isInt32.link(&jit);
     jit.convertInt32ToDouble(value, registers.number);
     isDouble.link(&jit);
+}
+
+static void storeElement(StubAssembler& jit, GPRReg value, const StoreRegisters& registers, JumpList& failed)
+{
+    BaseIndex place(registers.butterfly, registers.index, CCallHelpers::TimesEight);
+    Jump holdsValues = jit.branch32(CCallHelpers::Equal, registers.scratch, TrustedImm32(ContiguousShape - Int32Shape));
+    Jump holdsIntegers = jit.branchTest32(CCallHelpers::Zero, registers.scratch);
+
+    loadNumberForDoubleVector(jit, value, registers, failed);
     jit.storeDouble(registers.number, place);
     Jump isStored = jit.jump();
 
@@ -477,14 +488,24 @@ static void generatePush(StubAssembler& jit)
         // Whoever fills the first hole has appended, and any thread moves the length past it.
         const Address length(registers.butterfly, Butterfly::offsetOfPublicLength());
         jit.and32(TrustedImm32(IndexingShapeMask), registers.bits);
+        const GPRReg word = registers.scratch;
+        const GPRReg hole = registers.bits;
+        Jump holdsNoDoubles = jit.branch32(CCallHelpers::NotEqual, registers.bits, TrustedImm32(DoubleShape));
+        loadNumberForDoubleVector(jit, value, registers, failed);
+        jit.moveDoubleTo64(registers.number, word);
+        jit.move(CCallHelpers::TrustedImm64(std::bit_cast<int64_t>(PNaN)), hole);
+        Jump hasWords = jit.jump();
+        holdsNoDoubles.link(&jit);
         Jump takesAnyValue = jit.branch32(CCallHelpers::Equal, registers.bits, TrustedImm32(ContiguousShape));
         failed.append(jit.branch32(CCallHelpers::NotEqual, registers.bits, TrustedImm32(Int32Shape)));
         failed.append(jit.branchIfNotInt32(value));
         takesAnyValue.link(&jit);
+        jit.move(value, word);
+        jit.move(TrustedImm32(0), hole);
+        hasWords.link(&jit);
         jit.load32(length, registers.index);
         failed.append(jit.branch32(CCallHelpers::AboveOrEqual, registers.index, Address(registers.butterfly, Butterfly::offsetOfVectorLength())));
-        jit.move(TrustedImm32(0), registers.bits);
-        failed.append(jit.branchAtomicStrongCAS64(CCallHelpers::Failure, registers.bits, value, BaseIndex(registers.butterfly, registers.index, CCallHelpers::TimesEight)));
+        failed.append(jit.branchAtomicStrongCAS64(CCallHelpers::Failure, hole, word, BaseIndex(registers.butterfly, registers.index, CCallHelpers::TimesEight)));
         jit.move(registers.index, registers.bits);
         jit.add32(TrustedImm32(1), registers.index);
         jit.atomicStrongCAS32(registers.bits, registers.index, length);
@@ -556,9 +577,8 @@ static void generatePop(StubAssembler& jit)
 }
 
 // Leaves it in the register of the result.
-static void loadLength(StubAssembler& jit, GPRReg array, const ScopedLambda<void()>& returnLength, JumpList& failed)
+static void loadLength(StubAssembler& jit, GPRReg array, GPRReg header, const ScopedLambda<void()>& returnLength, JumpList& failed)
 {
-    const GPRReg header = jit.allocateScratch(StubRegister::T9);
     const GPRReg length = jit.result();
 
     JumpList needsLock;
@@ -584,7 +604,7 @@ static void loadLength(StubAssembler& jit, GPRReg array, const ScopedLambda<void
 static void generateLength(StubAssembler& jit)
 {
     JumpList slowPath;
-    loadLength(jit, jit.operand(0), [&] { jit.returnToCaller(); }, slowPath);
+    loadLength(jit, jit.operand(0), jit.allocateScratch(StubRegister::T9), [&] { jit.returnToCaller(); }, slowPath);
     slowPath.link(&jit);
     jit.callOperationAndReturn(Entry::operationAOTLengthOfSharedArray, slowPathThatOnlyReads);
 }
@@ -600,8 +620,14 @@ static void generateFindLength(StubAssembler& jit)
 
     JumpList failed;
     failed.append(jit.branchIfNotCell(base));
-    Jump isNoArray = jit.branchIfNotType(base, JSTypeRange { ArrayType, DerivedArrayType });
-    loadLength(jit, base, returnLength, failed);
+    const GPRReg header = jit.allocateScratch(StubRegister::T9);
+    JumpList isNoPlainArray;
+    emitLoadLengthIfSharedArray(jit, base, header, length, isNoPlainArray);
+    returnLength();
+    isNoPlainArray.link(&jit);
+    Jump isNoArray = jit.branchTest32(CCallHelpers::Zero, header, TrustedImm32(IsArray));
+    failed.append(jit.branchIfNotType(base, JSTypeRange { ArrayType, DerivedArrayType }));
+    loadLength(jit, base, header, returnLength, failed);
 
     isNoArray.link(&jit);
     Jump isNoString = jit.branchIfNotString(base);
@@ -645,6 +671,13 @@ void emitLoadSharedElement(CCallHelpers& jit, SharedVector elements, GPRReg cell
 void emitLoadSharedLength(CCallHelpers& jit, GPRReg cell, GPRReg header, GPRReg result, CCallHelpers::JumpList& failed)
 {
     failed.append(SharedArrayStubs::loadButterflyWithoutLock(jit, cell, UndecidedShape, ContiguousShape - UndecidedShape, header, result));
+    jit.load32(CCallHelpers::Address(result, Butterfly::offsetOfPublicLength()), result);
+    failed.append(SharedArrayStubs::branchIfHeaderChanged(jit, cell, header));
+}
+
+void emitLoadLengthIfSharedArray(CCallHelpers& jit, GPRReg cell, GPRReg header, GPRReg result, CCallHelpers::JumpList& failed)
+{
+    failed.append(SharedArrayStubs::loadButterflyWithoutLock(jit, cell, ArrayWithUndecided, ContiguousShape - UndecidedShape, header, result));
     jit.load32(CCallHelpers::Address(result, Butterfly::offsetOfPublicLength()), result);
     failed.append(SharedArrayStubs::branchIfHeaderChanged(jit, cell, header));
 }
@@ -750,7 +783,7 @@ bool needsUnsharedOperand(Entry entry, const StubOptions& options)
     using enum RuntimeOperation;
     static constexpr std::array ofArrays {
         ArraySpliceTwoItemsGeneric, ArrayUnshift, ArrayUnshiftGeneric,
-        ArrayUnshiftTwo, ArrayUnshiftThree, ArrayUnshiftFour, ArrayPushTwo, ArrayPushThree, ArrayPushFour, ArrayConcatGeneric, ArraySortInDefaultOrder,
+        ArrayUnshiftTwo, ArrayUnshiftThree, ArrayUnshiftFour, ArrayPushTwo, ArrayPushThree, ArrayPushFour, ArraySortInDefaultOrder,
         ArrayIndexOfDouble, ArrayIndexOfInt32, ArrayIndexOfString, ArrayPutAtIndex, ArrayPutAtIndexInSloppyCode,
         ArrayPutNumberAtIndex, ArrayPutAtNumber, ShiftArrayStart, SortNumbers, SortByKeys, NewArrayOfList, ReserveArrayCapacity, GrowFilledArray,
         ConvertToDoubleStorage, CopyElements, CopyElementsDown, CountCopyableElements, CopyCountedElements, FillElements, PrefetchElements,

@@ -21,6 +21,8 @@
 #endif
 
 #if OS(LINUX)
+#include <sched.h>
+#include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #elif OS(DARWIN)
@@ -606,6 +608,48 @@ bool tryFenceAllThreads()
     return false;
 #endif
 }
+
+#if OS(LINUX) && !OS(ANDROID)
+
+// One may end the process at sched_setaffinity(), as systemd's ~@resources does.
+static bool hasSystemCallFilter()
+{
+    return prctl(PR_GET_SECCOMP);
+}
+
+int currentCore()
+{
+    static const bool hadFilter = hasSystemCallFilter();
+    return hadFilter ? -1 : sched_getcpu();
+}
+
+void moveToCoreOtherThan(std::span<const int> cores)
+{
+    cpu_set_t allowed;
+    if (hasSystemCallFilter() || sched_getaffinity(0, sizeof(allowed), &allowed))
+        return;
+    cpu_set_t others = allowed;
+    for (int core : cores)
+        CPU_CLR(core, &others);
+    if (sched_setaffinity(0, sizeof(others), &others))
+        return;
+    // The kernel keeps what was asked for when a cpuset changes. So a thread that only its cpuset has confined asks for all cores.
+    static constinit thread_local bool hasOwnAffinity = false;
+    if (!hasOwnAffinity) {
+        cpu_set_t all;
+        memset(&all, 0xff, sizeof(all));
+        hasOwnAffinity = sched_setaffinity(0, sizeof(all), &all) || sched_getaffinity(0, sizeof(all), &all) || !CPU_EQUAL(&all, &allowed);
+    }
+    if (hasOwnAffinity)
+        sched_setaffinity(0, sizeof(allowed), &allowed);
+}
+
+#else
+
+int currentCore() { return -1; }
+void moveToCoreOtherThan(std::span<const int>) { }
+
+#endif
 
 } // namespace JSC::ThreadPlatform
 

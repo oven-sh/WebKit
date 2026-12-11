@@ -925,7 +925,7 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
 
     std::optional<Effects> effectsOfCalleeSayingLess;
     if (generator().watchesCalls()) [[unlikely]] {
-        if (context && context->isShared())
+        if (context && context->hasSharedMark())
             SharedElementEmitter(generator()).checkCall(*context, request.key, request.entry);
         generator().zeroCountsAtCall(*request.effectsOfCallee);
     }
@@ -1605,7 +1605,9 @@ StubCallResult RuntimeCallEmitter::resultOfCall(StubResult result, LValue call)
 
 StubCallResult RuntimeCallEmitter::callStub(const OperationContext& context, StubKey key, std::span<const LValue> operands, const CallOptions& options)
 {
-    if (context.isShared()) [[unlikely]]
+    // A stub with a shared form is only for operations that can ask for that form.
+    ASSERT(stubForSharedReceiver(key) == key || !context.valueID() || operationAt(context.valueID()).canBeShared());
+    if (context.hasSharedMark()) [[unlikely]]
         key = stubForSharedReceiver(key);
     CallRequest request;
     fillRequest(request, key, operands, options);

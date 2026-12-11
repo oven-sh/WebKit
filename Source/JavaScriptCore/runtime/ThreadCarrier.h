@@ -135,6 +135,9 @@ struct ThreadStacks {
 struct alignas(64) ThreadWorker {
     enum State : uint32_t { Busy, Spinning, Napping, Sleeping };
     ThreadPlatform::Futex state { Busy };
+    // Where it last found work.
+    Published<int> core { -1 };
+    MonotonicTime timeToChangeCore;
 };
 
 // Fibers that need nothing of their carrier any more. Once one is woken it is on offer, and any carrier with access to the heap may claim it.
@@ -418,6 +421,8 @@ private:
     bool tryGiveToWaker(ThreadFiber&);
     void endTimedRun(ThreadFiber&);
 
+    bool tryPutOffWaking(ThreadCarrier&);
+    void wakeWhatWasPutOff();
     void idle();
     void endIdling()
     {
@@ -490,6 +495,8 @@ private:
     unsigned m_numberOfLentStacks { 0 };
     ThreadFiber* m_spareFiber { nullptr };
     ThreadCarrier* m_lastHelper { nullptr };
+    ThreadCarrier* m_carrierToWake { nullptr };
+    MonotonicTime m_timeToWake;
     VMEntryScope* m_entryScope { nullptr };
     const void* m_closureEntrypoint { nullptr };
     const void* m_slimClosureEntrypoint { nullptr };
@@ -648,6 +655,7 @@ private:
 
     struct Survey {
         // Idle, with news.
+        ThreadCarrier* withNews { nullptr };
         unsigned numberWithNews { 0 };
         bool rootHasNews { false };
         ThreadCarrier* victim { nullptr };
@@ -669,10 +677,11 @@ private:
     Survey survey(ThreadCarrier& first, MonotonicTime);
     bool isFull(const Survey& survey) const { return survey.numberOfOpen >= m_targetSize || m_cannotGrow; }
     bool canHost(const Survey&) const;
-    bool hasFreeCore(const Survey&) const;
+    bool hasFreeCore(const Survey&, unsigned otherSpinners = 0) const;
     size_t numberOfWorkersNeeded(const Survey&) const;
 
     void waitForWork(ThreadCarrier&);
+    void avoidCoresOfOthers(ThreadCarrier&, MonotonicTime);
     bool hasWorkFor(ThreadCarrier&, const Survey&);
     bool askBusyCarriersToShare(MonotonicTime);
     bool tryWake(ThreadWorker&);

@@ -39,7 +39,7 @@ public:
     // Machine code counts down a byte behind ThreadLocks::slotOfMachineCode() for each string that it seeks in a shared table of this size.
     // At zero it leaves that key to the operation.
     static constexpr uint32_t fewestEntriesToSample = 8192;
-    static constexpr ptrdiff_t offsetOfCountdownFromSlot = sizeof(ThreadLocks::Slot) + sizeof(uint32_t);
+    static constexpr ptrdiff_t offsetOfCountdownFromSlot = sizeof(ThreadLocks::Slot);
 
     // These take no lock of the owner. Without an answer they have done nothing, and the caller takes it. They can throw.
     std::optional<JSValue> tryFind(JSGlobalObject*, JSValue key);

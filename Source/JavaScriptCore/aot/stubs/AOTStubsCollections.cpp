@@ -1767,6 +1767,9 @@ void generateTryStepSharedTable(StubAssembler& jit)
             jit.store64(word, Address(results, isKey ? 0 : sizeof(EncodedJSValue)));
             if (isKey && hasValues) {
                 jit.load32(Address(table, CompactTable::offsetOfCapacity()), word);
+                // In an obsolete table that is a count, which the marker can raise.
+                CellLockAssembler::acquireFence(jit);
+                failed.append(jit.branchTest8(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfStatus())));
                 jit.getEffectiveAddress(BaseIndex(column, word, scale), column);
             }
         };

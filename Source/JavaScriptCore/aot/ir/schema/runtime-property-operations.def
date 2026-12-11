@@ -76,7 +76,7 @@ runtime MapNext, SetNext : UGPRPair (JSCell* collection, EncodedJSValue table, u
 runtime StepSharedCollection : UGPRPair (JSCell* collection, EncodedJSValue table, uint32_t entry, EncodedJSValue* results) ; reads(all) writes(CollectionStorage, AllocatorState, RuntimeState)
 runtime StepSharedIterator : EncodedJSValue (EncodedJSValue iterator) ; unknownCode
 runtime TableOfSharedCollection : EncodedJSValue (JSCell* collection) ; reads(all)
-runtime TryHoldListForBurst : size_t (JSCell* list, uint32_t slot) ; reads(all) writes(RuntimeState)
+runtime TryHoldListForBurst : size_t (JSCell* list, uint32_t slot, uint32_t request) ; reads(all) writes(RuntimeState)
 runtime PauseBurst : size_t (uint32_t mayStop) ; reads(all) writes(AllocatorState, RuntimeState) collects
 runtime LengthOfSharedArray, SizeOfSharedCollection : size_t (JSCell* owner) ; reads(all)
 runtime FindSharedElement : EncodedJSValue (EncodedJSValue base, EncodedJSValue position) ; reads(all)

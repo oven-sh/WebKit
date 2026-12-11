@@ -302,9 +302,17 @@ Boxed AccessEmitter::readSharedProperty(const OperationContext& context, Boxed r
         bool asksShapeFirst = m_plan.slots().someLayoutWrittenInHasField(m_program.at(m_unit.function).module, key);
         return Boxed(callStub(context, stub == findSharedById() ? findSharedAtSite(asksShapeFirst) : getSharedAtSite(asksShapeFirst), { receiver.value() }, { .numberedImmediate = *answers }).first);
     };
+    if (m_program.nameClassOf(key) == NameClass::LastIndex) {
+        Join<Boxed> join(m_out);
+        LBasicBlock isNotRecent = newBlock();
+        join.add(SharedElementEmitter(m_generator).loadRecentLastIndexOrElse(receiver, isNotRecent));
+        m_out.appendTo(isNotRecent);
+        join.add(readByName());
+        return join.finish();
+    }
     if (m_program.nameClassOf(key) != NameClass::Length)
         return readByName();
-    Boxed length(callStub(context, findSharedLength(), { receiver.value() }).first);
+    Boxed length = SharedElementEmitter(generator()).findLength(context, receiver);
     if (m_facts.sharing().mayRestrictObjects()) {
         auto found = [length] { return length; };
         length = either<Boxed>(isNotEmpty(length), [&] {
@@ -1836,7 +1844,7 @@ bool AccessEmitter::readsTruthAtSite(BlockID block, ValueID id) const
 
 std::optional<unsigned> AccessEmitter::integerThatLengthIsAskedFor(BlockID block, ValueID id, ValueID test)
 {
-    if (m_code.at(id).isShared())
+    if (m_code.at(id).hasSharedMark())
         return std::nullopt;
     const Operation& read = operationAt(id);
     const Operation& asked = operationAt(test);
@@ -2286,8 +2294,24 @@ void AccessEmitter::generatePropSet(const ValueContext& value)
     }
     Boxed object = in<Boxed>(value->objectOperand());
     PutMode mode = putModeOf(value->mode());
+    LBasicBlock done = nullptr;
+    if (value.isShared() && mode != PutMode::Define && m_program.nameClassOf(value->key()) == NameClass::LastIndex) {
+        done = newBlock();
+        LBasicBlock storesNumber = newBlock();
+        LBasicBlock isNotRecent = newBlock();
+        Boxed stored = in<Boxed>(value->valueOperand());
+        m_out.branch(isNumber(stored).value(), normalEdge(storesNumber), unlikelyEdge(isNotRecent));
+        m_out.appendTo(storesNumber);
+        SharedElementEmitter(m_generator).storeRecentLastIndexOrElse(object, stored, isNotRecent);
+        m_out.jump(done);
+        m_out.appendTo(isNotRecent);
+    }
     if (!storeLastIndexInLine(value, object, mode))
         putNamedProperty(value, object, mode);
+    if (done) {
+        m_out.jump(done);
+        m_out.appendTo(done);
+    }
 }
 
 void AccessEmitter::generatePropDefine(const ValueContext& value)

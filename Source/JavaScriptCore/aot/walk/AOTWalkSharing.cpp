@@ -13,10 +13,12 @@
 #include "AOTBuiltinTypes.h"
 #include "AOTBursts.h"
 #include "AOTDeclaredFunctionsInScopes.h"
+#include "AOTEffectsDeclared.h"
 #include "AOTFacts.h"
 #include "AOTIRProgram.h"
 #include "AOTLinkTables.h"
 #include "AOTOpcodeSets.h"
+#include "AOTOwnership.h"
 #include "AOTPlan.h"
 #include "AOTSharedFields.h"
 #include "AOTSweep.h"
@@ -57,10 +59,17 @@ static constexpr OpcodeSet testsOfSharedShapes {
 };
 
 // An object keeps its layout, a callee answers for itself, the end of a birth goes by the layout, and what dies has never escaped.
-static bool isNeverSharedAccess(const Draft& draft)
+static bool isNeverSharedAccess(const auto& draft)
 {
     static constexpr OpcodeSet opcodes { Opcode::CallDirect, Opcode::FinishBirth, Opcode::TryFinishBirth, Opcode::ReleaseArray, Opcode::EndCellLifetime, Opcode::CheckSharing };
     return opcodes.contains(draft.opcode) || (draft.opcode == Opcode::ShapeTest && !draft.rejectsMarkedObjects());
+}
+
+bool Operation::canBeShared() const
+{
+    static constexpr AbstractHeapSet heaps = heapsOfSharedObjects | heapsOfSharedVariables | AbstractHeapSet { AbstractHeap::TypedArrayStorage, AbstractHeap::MemberGuards };
+    const Effects& bound = declaredBoundInTable(opcode);
+    return !isNeverSharedAccess(*this) && (bound.reads.containsAny(heaps) || bound.writes.containsAny(heaps) || operandsMayRunCode(opcode));
 }
 
 // An operation of the input, or the head of a loop. Zero is neither.
@@ -132,6 +141,7 @@ struct SharingLedger {
         LocationMasks touched;
         LocationMasks hoistable;
         ValueID begin { };
+        Vector<Reference> confirmedGuesses { };
         enum class Part : uint8_t { Front, Turns, OtherCopy } part { Part::Front };
     };
 
@@ -149,6 +159,7 @@ struct SharingLedger {
     uint32_t numberOfVisits { 0 };
     HashSet<std::pair<SharingSite, uint64_t>> sharedLists;
     unsigned numberOfTestsOfFirstStores { 0 };
+    bool readsForGuess { false };
     bool hasSharedOperands { false };
 
     HashMap<SharingSite, SharingRestraint> restraints;
@@ -767,6 +778,8 @@ void SharedAccessScope::finish()
         Reference answer = cellOfSharedAccess(walker, walker.referenceOf(value.id()));
         static constexpr OpcodeSet answersOfLink { Opcode::NewClosure, Opcode::GetBuiltinValue };
         bool isOlder = answer && answer.isValue() && resultRuleOf(value.opcode()) != ResultRule::None && answer.id().index() < m_firstRecord && !walker.code().isConstant(answer.id()) && !answersOfLink.contains(walker.code().at(answer.id()).opcode);
+        if (isOlder && m_heapsLeftToBurst && burstWhoseTurnsAreWalked(walker)->confirmedGuesses.contains(answer))
+            isOlder = false;
         if (isOlder && !m_hasEnteredCallee && !interference.without(heapsOfSharedViews(walker)).isEmpty())
             note(walker, { .kind = Entry::Kind::Fault, .opcode = value.opcode(), .site = m_site, .restraint = m_restraint });
     }
@@ -792,7 +805,7 @@ bool SharedAccessScope::isInRunOfStores() const
     ValueID last = code.lastOperationOf(m_walker.currentBlock());
     while (last && code.at(last).traits().isPure())
         last = code.at(last).previous;
-    if (!last || !code.at(last).isShared() || (code.at(last).opcode != Opcode::PutSlot && code.at(last).opcode != Opcode::PutSlotOrAdd))
+    if (!last || !code.at(last).hasSharedMark() || (code.at(last).opcode != Opcode::PutSlot && code.at(last).opcode != Opcode::PutSlotOrAdd))
         return false;
     return !code.at(last).traits().mayRunOtherCode() && underlyingCellOf(code, code.at(last).objectOperand()) == holder.id();
 }
@@ -926,6 +939,9 @@ bool SharedAccessScope::meetsOtherThreads(const Draft& draft, const Effects& eff
         static constexpr OpcodeSet readSecondList { Opcode::AppendElements, Opcode::AppendMembers, Opcode::AppendValuesOfMap, Opcode::AppendSpread, Opcode::AppendIterable, Opcode::TryCopyFilledElements, Opcode::TryPutElements, Opcode::CopyElements, Opcode::CopyElementsDown, Opcode::CountCopyableElements };
         if (draft.numberOfOperands() && operandKindOf(draft.opcode, 0) == OperandKind::Array && !readSecondList.contains(draft.opcode) && !effects.mayRunOtherCode() && isUnpublishedForSharedAccess(walker, draft.operand(0)))
             return false;
+        // The prototypes of an unpublished object are shared all the same, and the stubs for one thread search them without a lock.
+        if (m_isShared && (input.opcode() == Opcode::PropGet || input.opcode() == Opcode::ElemGet) && isUnpublishedForSharedAccess(walker, holderOfSharedAccess(walker, input)))
+            heaps.add(AbstractHeap::NamedProperties);
         break;
     }
     return touch(effects, heaps);
@@ -1293,7 +1309,8 @@ void SharedAccessScope::noteStrayAccess(Walker& walker, const Draft& draft, cons
     if (walker.m_sharing.ledger->numberOfTestsOfFirstStores || testsOfSharedShapes.contains(draft.opcode) || (draft.opcode == Opcode::HasArrayStorage && effects.writes.isEmpty()))
         return;
     // A result that is returned field by field has never escaped.
-    if (const ScalarizedResult* result = draft.opcode == Opcode::GetSlot && draft.standsForNoValueOfInput ? walker.plan().conventions().findScalarizedResult(walker.unit().function) : nullptr; result && std::ranges::contains(membersOf(walker.types(), draft.receivers()), result->layout))
+    bool readsSlot = draft.opcode == Opcode::GetSlot || draft.opcode == Opcode::IsSlotFilled;
+    if (const ScalarizedResult* result = readsSlot && draft.standsForNoValueOfInput ? walker.plan().conventions().findScalarizedResult(walker.unit().function) : nullptr; result && std::ranges::contains(membersOf(walker.types(), draft.receivers()), result->layout))
         return;
     Entry entry { .kind = Entry::Kind::StrayAccess, .opcode = draft.opcode, .isSharedForm = draft.isShared, .locations = locationsOfStrayAccess(effects, heapsOfSharedObjects | heapsOfSharedViews(walker)) };
     entry.record = ValueID(walker.code().numberOfValues() - 1);
@@ -1406,7 +1423,7 @@ private:
     bool isLeftToBurst(const Entry& access) const
     {
         auto delaysStore = [&](const auto& closed) { return closed.second.undoingStores.contains(access.record); };
-        return access.beginOfBurst && access.record && (m_code.at(access.record).isShared() || SharedAccesses::ledgerOf(m_walker)->closedBursts.containsIf(delaysStore));
+        return access.beginOfBurst && access.record && (m_code.at(access.record).hasSharedMark() || SharedAccesses::ledgerOf(m_walker)->closedBursts.containsIf(delaysStore));
     }
 
     bool isFault(const Entry& access)
@@ -1527,12 +1544,12 @@ static LocationMasks whatBurstHoists(const Walker& walker, BlockID inputHead, co
             return std::ranges::any_of(index.block(member).values(), [&](BodyValue value) { return opcodes.contains(value.opcode()); });
         });
     };
-    // The few turns that put a heap in order would share the lock only for the next push to take it back.
+    // Without owners, the few turns that put a heap in order would share the lock only for the next push to take it back.
     auto readsPushOrPop = [&](uint32_t number) {
         ValueID id(number);
         return !index.isParameter(id) && index.opcodeOf(id) == Opcode::PropGet && (index.value(id).key() == walker.program().keyOf(BuiltinNames::push) || index.value(id).key() == walker.program().keyOf(BuiltinNames::pop));
     };
-    if (!turnsHoldAnyOf({ Opcode::Increment, Opcode::Decrement, Opcode::IteratorResume }) && std::ranges::any_of(std::views::iota(0u, index.numberOfValues()), readsPushOrPop))
+    if (!Ownership::isOn() && !turnsHoldAnyOf({ Opcode::Increment, Opcode::Decrement, Opcode::IteratorResume }) && std::ranges::any_of(std::views::iota(0u, index.numberOfValues()), readsPushOrPop))
         return { };
 
     LocationMasks hoistable = differenceOfSharedLocations(loop.touched.restrictedTo(heapsOfSharedNames | heapsOfSharedViews(walker) | AbstractHeapSet { AbstractHeap::NamedProperties }), loop.stored);
@@ -1610,6 +1627,23 @@ void SharedAccesses::walkTypedCopyOfLoop(Walker& walker, BlockID inputHead, std:
     if (auto* burst = walker.m_sharing.ledger->burst; burst && burst->part == PartOfBurst::Front && burst->begin)
         turns.emplace(burst->part, PartOfBurst::Turns);
     walker.walkCopyOfLoop(inputHead, entering);
+}
+
+Reference SharedAccesses::readForGuessOfBurst(Walker& walker, const ScopedLambda<Reference()>& read)
+{
+    SetForScope readsForGuess(walker.m_sharing.ledger->readsForGuess, true);
+    return read();
+}
+
+void SharedAccesses::didConfirmGuessOfBurst(Walker& walker, Reference guessed)
+{
+    walker.m_sharing.ledger->burst->confirmedGuesses.append(cellOfSharedAccess(walker, guessed));
+}
+
+bool mayGuessSharedField(Walker& walker, const BodyValue& read, Reference object)
+{
+    Type type = walker.types().at(walker.typeOf(object));
+    return type.isObject() && type.hasOnlyLayouts() && !isFieldOfUnknownObject(walker, read, object) && !sharedAccessGoesByName(walker, membersOf(walker.types(), type.layouts), read.key(), false);
 }
 
 // The length is often read before anything asks for the storage.
@@ -1745,7 +1779,9 @@ Reference SharedAccesses::buildAccessToPrivateList(Walker& walker, Draft&& draft
 void SharedAccesses::willBuild(Walker& walker, Draft& draft, const Effects& effects)
 {
     draft.isShared = false;
-    if (SharedAccessScope* scope = SharedAccessScope::current(walker))
+    if (walker.m_sharing.ledger->readsForGuess)
+        draft.isShared = effects.reads.containsAny(heapsOfSharedObjects);
+    else if (SharedAccessScope* scope = SharedAccessScope::current(walker))
         scope->willBuild(draft, effects);
 }
 
@@ -1759,6 +1795,8 @@ void SharedAccesses::willBuild(Walker& walker, TerminatorDraft& draft, const Eff
 
 void SharedAccesses::didBuild(Walker& walker, const Draft& draft, const Effects& effects)
 {
+    if (walker.m_sharing.ledger->readsForGuess)
+        return;
     SharedAccessScope::didBuild(walker, draft, effects);
     SharedAccessScope::noteStrayAccess(walker, draft, effects);
 }

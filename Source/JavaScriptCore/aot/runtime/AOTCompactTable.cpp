@@ -2181,7 +2181,7 @@ static NEVER_INLINE CompactTable::Lookup tryFindPartsQuickly(VM& vm, CompactTabl
             StringImpl::copyCharacters(copy, text);
     }
     if (impl) {
-        size_t cost = impl->costForHolder();
+        size_t cost = impl->cost();
         rope->resolveBySharing(*impl);
         vm.heap.reportExtraMemoryAllocated(rope, cost);
     }
@@ -2281,7 +2281,7 @@ std::optional<JSValue> CompactTable::tryFindSubstringWithoutLock(Instance& insta
             auto text = base.subspan(key.substringOffset(), key.length());
             auto lookup = table->tryFindCharactersQuickly(text, StringHasher::computeHashAndMaskTop8Bits(text));
             if (lookup.result != QuickLookup::Unknown)
-                result = lookup.result == QuickLookup::Absent ? JSValue() : table->hasValues() ? table->valueAt(lookup.entry) : jsUndefined();
+                result = lookup.result != QuickLookup::Found ? JSValue() : table->hasValues() ? table->valueAt(lookup.entry) : jsUndefined();
         }
         Ownership::endSection(instance.ownership);
         return result;

@@ -152,6 +152,13 @@ constexpr bool mayFenceAllThreads = false;
 bool tryPrepareToFenceAllThreads();
 bool tryFenceAllThreads();
 
+// Cores.
+
+// Negative if the system is left to itself.
+int currentCore();
+// The thread stays free to run wherever it could before.
+void moveToCoreOtherThan(std::span<const int>);
+
 // Moving Threads.
 
 #if HAVE(JS_THREAD_MIGRATION)

@@ -54,6 +54,7 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
         bool isWanted = isIdle && ThreadCarrier::hasNews(inbox);
         result.activity += carrier.m_numberOfEntries + carrier.m_numberOfStartedThreads;
         if (isWanted) {
+            result.withNews = &carrier;
             ++result.numberWithNews;
             result.rootHasNews |= !index;
         }
@@ -91,12 +92,12 @@ bool ThreadCarrierPool::canHost(const Survey& survey) const
     return survey.host && (!survey.fewestFibers || isFull(survey)) && survey.numberOfRunning < m_numberOfCores;
 }
 
-bool ThreadCarrierPool::hasFreeCore(const Survey& survey) const
+bool ThreadCarrierPool::hasFreeCore(const Survey& survey, unsigned otherSpinners) const
 {
     // A carrier with news is waiting for a core.
     bool rootRuns = !m_root.isInBlockingCall();
     unsigned waiting = survey.numberWithNews - (rootRuns && survey.rootHasNews);
-    return survey.numberOfRunning + rootRuns + waiting < m_numberOfCores;
+    return survey.numberOfRunning + rootRuns + std::max(waiting, otherSpinners) < m_numberOfCores;
 }
 
 size_t ThreadCarrierPool::numberOfWorkersNeeded(const Survey& survey) const
@@ -161,7 +162,8 @@ bool ThreadCarrierPool::tryWakeWorker()
 
 NEVER_INLINE void ThreadCarrierPool::addLookout()
 {
-    if (tryWakeWorker())
+    // Whoever gives up a core looks first.
+    if (hasFreeCore(survey(m_root, MonotonicTime::now())) && tryWakeWorker())
         return;
     m_lookouts |= monitorLooksBit;
     if (m_monitorIsAsleep.load() || carriers().size() <= m_targetSize)
@@ -190,6 +192,8 @@ bool ThreadCarrierPool::hasWorkFor(ThreadCarrier& carrier, const Survey& survey)
             return true;
         wakeWorkerFor(*survey.taker);
     }
+    if (survey.withNews && !survey.numberOfUnstarted)
+        wakeWorkerFor(*survey.withNews);
     if (!survey.victim)
         return false;
     if (!canHost(survey)) {
@@ -203,6 +207,32 @@ bool ThreadCarrierPool::hasWorkFor(ThreadCarrier& carrier, const Survey& survey)
     }
     carrier.m_victim = survey.victim;
     return true;
+}
+
+// Linux often wakes a thread on the core of its waker although another is idle, and leaves both there if they keep sleeping.
+void ThreadCarrierPool::avoidCoresOfOthers(ThreadCarrier& carrier, MonotonicTime now)
+{
+    ThreadWorker& worker = carrier.m_worker;
+    int core = Options::useJSThreadCoreChanges() ? ThreadPlatform::currentCore() : -1;
+    if (core != worker.core)
+        worker.core = core;
+    if (core < 0 || carrier.isRoot() || now < worker.timeToChangeCore)
+        return;
+    Vector<int, 32> taken;
+    for (ThreadCarrier* other : carriers().subspan(1)) {
+        if (other != &carrier && other->m_worker.state.load() <= ThreadWorker::Spinning && other->m_worker.core >= 0 && other->takesThreads() && !other->m_isStuck)
+            taken.append(other->m_worker.core);
+    }
+    if (taken.size() + 1 < m_numberOfCores && carrier.m_inviter.load() == &m_root && m_root.m_worker.core >= 0)
+        taken.append(m_root.m_worker.core);
+    if (taken.size() >= m_numberOfCores || !taken.contains(core))
+        return;
+    worker.core = -1;
+    ThreadPlatform::moveToCoreOtherThan(taken.span());
+    worker.core = ThreadPlatform::currentCore();
+    // If it has had to wait there, that core is busy with something else, and the kernel knew better.
+    Seconds cost = MonotonicTime::now() - now;
+    worker.timeToChangeCore = now + cost * (cost > 500_us ? 200 : 4);
 }
 
 // Without access to the heap. The carrier is no longer idle afterwards.
@@ -244,11 +274,17 @@ void ThreadCarrierPool::waitForWork(ThreadCarrier& carrier)
                     if (found.numberOfUnstarted || found.numberOfCrowded)
                         ensureLookout();
                 }
-                return;
+                return avoidCoresOfOthers(carrier, MonotonicTime::now());
             }
             if (found.numberOfCrowded && found.taker && hasFreeCore(found) && (askBusyCarriersToShare(now) || found.numberOfOffers))
                 patience = std::max(patience, timeToSpin / 4);
-            if (now - start >= patience || (!hasFreeCore(found) && !(m_numberOfCores > 1 && found.numberOfUnstarted && !found.victim && canHost(found) && now - start < timeToSpin / 4)))
+            // Not sched_yield() in place of sleeping: beside other processes that makes a barrier ten times as slow.
+            bool isAboutToSteal = m_numberOfCores > 1 && found.numberOfUnstarted && !found.victim && found.host == &carrier && canHost(found) && now - start < timeToSpin / 4;
+            bool keepsThiefWaiting = carrier.isRoot() && found.victim && found.numberOfUnstarted > found.numberOfRunning;
+            // The root gives way to the others.
+            unsigned otherSpinners = m_lookouts.load() / oneSpinningWorker - 1;
+            otherSpinners -= otherSpinners && !carrier.isRoot() && m_root.m_worker.state.load() == ThreadWorker::Spinning;
+            if (now - start >= patience || keepsThiefWaiting || !(hasFreeCore(found, otherSpinners) || isAboutToSteal))
                 break;
             // Each look takes cache lines away from the carriers that are running.
             MonotonicTime next = now + std::clamp((now - start) / 4, 0.25_us, 4_us) * std::min<uint32_t>(m_lookouts.load() / oneSpinningWorker, 4);
@@ -626,6 +662,9 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
 
     uintptr_t inbox = carrier.m_inbox.load();
     if (inbox & ThreadCarrier::isIdleBit) {
+        // See tryPutOffWaking().
+        if (ThreadCarrier::hasNews(inbox))
+            wakeWorkerFor(carrier);
         carrier.m_sightingOfWaiting.forget();
         if (carrier.m_isStuck)
             carrier.m_isStuck = false;
@@ -759,8 +798,11 @@ void ThreadCarrierPool::runMonitor()
             constexpr unsigned maxStartingCarriers = 12;
             // The Thread that was waiting when its queue was read can be the one that keeps a carrier busy now, or that one can just have ended.
             if (!isFull(found)) {
-                for (ThreadCarrier* carrier : carriers())
-                    found.numberOfEmpty += carrier->takesThreads() && carrier->m_numberOfFibers == 1 && !__atomic_load_n(&carrier->m_member->threadID, __ATOMIC_RELAXED);
+                for (ThreadCarrier* carrier : carriers()) {
+                    // The fiber of an idle carrier is parked. The carrier has no current Thread either if another has ended there since.
+                    bool isIdle = carrier->m_inbox.load() & ThreadCarrier::isIdleBit;
+                    found.numberOfEmpty += !isIdle && carrier->takesThreads() && carrier->m_numberOfFibers == 1 && !__atomic_load_n(&carrier->m_member->threadID, __ATOMIC_RELAXED);
+                }
                 if (Survey again = survey(m_root, now); !again.victim || again.numberOfEmpty > found.numberOfEmpty)
                     found.numberOfUnstarted = 0;
             }
