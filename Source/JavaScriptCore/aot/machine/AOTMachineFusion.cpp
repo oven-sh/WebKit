@@ -254,7 +254,8 @@ static ALWAYS_INLINE bool fusedLoadCanMoveTo(const Operation* load, const Operat
     const Block* block = reader->owner();
     unsigned begin = load->indexInBlock() + 1;
     unsigned end = reader->indexInBlock();
-    if (end - begin > maxOperationsBetweenLoadAndUser)
+    // An extension is made where it is first needed, which is often well behind its load.
+    if (end - begin > (reader->opcode() == SExt32 ? 4 : 1) * maxOperationsBetweenLoadAndUser)
         return false;
     for (unsigned index = begin; index < end; ++index) {
         if (!fusedLoadCanMoveBehind(block->at(index)))
