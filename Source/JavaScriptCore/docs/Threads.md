@@ -297,7 +297,7 @@ A restricted array keeps its type, so a program that mentions `Thread.restrict` 
 
 An operation that the sharing analysis does not call shared has the code that it has without threads, and takes no lock. A shared one
 stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
-`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push, pop or grow a full vector under it. In loops the reads are in line.
+`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push, pop or grow a full vector under it. The reads are in line too, except in code that is rare or runs once.
 They compare the index with the length before the second look at the header, which then vouches for both.
 Others find keys in a `Map` or a `Set`, insert into it and step through it under the lock.
 Everything else is left to an operation or

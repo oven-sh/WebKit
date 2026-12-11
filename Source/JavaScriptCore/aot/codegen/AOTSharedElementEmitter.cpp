@@ -76,7 +76,7 @@ void SharedElementEmitter::defineElement(const ValueContext& value, Boxed elemen
 
 bool SharedElementEmitter::readsInLine(const OperationContext& context)
 {
-    return generator().paysForCodeInLine(context.block()) && m_code.at(context.block()).frequency != BlockFrequency::Rare;
+    return (generator().paysForCodeInLine(context.block()) || !m_facts.isTakenToRunOnce(m_unit.function)) && m_code.at(context.block()).frequency != BlockFrequency::Rare;
 }
 
 // One patch, so that the back end can neither merge nor reorder its loads.
@@ -201,7 +201,7 @@ void SharedElementEmitter::defineElement(const ValueContext& value, ValueID base
         }
         m_out.appendTo(otherwise);
     };
-    const bool readsDoublesLast = representation == Representation::JSValue && type.primitives & Primitive::Integer;
+    const bool readsDoublesLast = generator().paysForCodeInLine(value.block()) && representation == Representation::JSValue && type.primitives & Primitive::Integer;
     if (representation == Representation::Double || representation == Representation::OptionalDouble)
         read(SharedVector::Doubles, newBlock());
     read(SharedVector::Boxed, readsDoublesLast ? newBlock() : asksStub);
