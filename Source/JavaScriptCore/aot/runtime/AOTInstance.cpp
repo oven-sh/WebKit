@@ -1558,6 +1558,8 @@ static std::pair<uint8_t*, size_t> takePagesOfThread() { return { }; }
 #endif
 #endif
 
+static void keepSmallPages(void*, size_t);
+
 bool MappingsForNewThread::tryMap(VM& vm, Instance* instance, bool needsPagesOfVM)
 {
     image = vm.aotState().image;
@@ -1565,6 +1567,8 @@ bool MappingsForNewThread::tryMap(VM& vm, Instance* instance, bool needsPagesOfV
         pagesOfVM = OSAllocator::tryReserveAndCommit(sizeOfPagesAtStart(*image), OSAllocator::FastMallocPages);
         if (!pagesOfVM)
             return false;
+        // The thread's stack is mapped next. The kernel can join the two, and put one huge page across both.
+        keepSmallPages(pagesOfVM, sizeOfPagesAtStart(*image));
     }
     if (!instance)
         return true;

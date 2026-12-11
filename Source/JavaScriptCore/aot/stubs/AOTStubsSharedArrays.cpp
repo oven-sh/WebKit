@@ -14,6 +14,7 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsCallLists.h"
 #include "AOTStubsCollections.h"
+#include "AOTStubsPropertyExtraProperties.h"
 #include "Butterfly.h"
 #include "CellLockAssembler.h"
 #include "IndexingType.h"
@@ -181,6 +182,43 @@ static void returnImmediate(StubAssembler& jit, JSValue value)
     jit.returnToCaller();
 }
 
+// The elements are those of its extra properties, which its lock covers. Falls through for any other cell.
+static void returnElementOfCompiledObject(StubAssembler& jit, JumpList& slowPath)
+{
+    const GPRReg base = jit.operand(0);
+    const GPRReg key = jit.operand(1);
+    const GPRReg result = jit.result();
+    const GPRReg scratch = jit.reuseScratch(StubRegister::T9);
+    const GPRReg storage = jit.reuseScratch(StubRegister::T10);
+    Jump isOtherCell = jit.branchIfNotType(base, CompiledObjectType);
+    emitLockForReading(jit, base, result, scratch, slowPath);
+    JumpList findsNothing;
+    // A restricted object has the second bit.
+    jit.load32(Address(base, offsetOfOrderWord), scratch);
+    jit.and32(TrustedImm32(orderWordHasExtraProperties | orderWordHasFieldOutsideSlot), scratch);
+    findsNothing.append(jit.branch32(CCallHelpers::NotEqual, scratch, TrustedImm32(orderWordHasExtraProperties)));
+    loadStructure(jit, base, storage);
+    loadExtraPropertiesByStructure(jit, base, storage, scratch, storage, findsNothing);
+    findsNothing.append(jit.branchIfNotType(storage, FinalObjectType));
+    jit.load8(Address(storage, JSCell::indexingTypeAndMiscOffset()), scratch);
+    jit.and32(TrustedImm32(IndexingShapeMask), scratch);
+    Jump holdsValues = jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(ContiguousShape));
+    findsNothing.append(jit.branch32(CCallHelpers::NotEqual, scratch, TrustedImm32(Int32Shape)));
+    holdsValues.link(&jit);
+    jit.loadPtr(Address(storage, JSObject::butterflyOffset()), storage);
+    findsNothing.append(jit.branch32(CCallHelpers::AboveOrEqual, key, Address(storage, Butterfly::offsetOfPublicLength())));
+    jit.zeroExtend32ToWord(key, result);
+    jit.load64(BaseIndex(storage, result, CCallHelpers::TimesEight), result);
+    findsNothing.append(jit.branchTest64(CCallHelpers::Zero, result));
+    emitUnlockAfterReading(jit, base, scratch);
+    jit.returnToCaller();
+
+    findsNothing.link(&jit);
+    emitUnlockAfterReading(jit, base, scratch);
+    slowPath.append(jit.jump());
+    isOtherCell.link(&jit);
+}
+
 static void generateGet(StubAssembler& jit)
 {
     FailedRead failed = returnElement(jit);
@@ -197,8 +235,10 @@ static void generateGet(StubAssembler& jit)
     returnImmediate(jit, jsUndefined());
 
     failed.hasNoVector.link(&jit);
-    if (takesViews(jit))
+    if (takesViews(jit)) {
+        returnElementOfCompiledObject(jit, slowPath);
         emitReturnElementOfViewOrString(jit, slowPath);
+    }
     slowPath.link(&jit);
     jit.callOperationAndReturn(Entry::operationAOTGetByVal, slowPathReturning(OperationCall::Returns::Value));
 }

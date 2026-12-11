@@ -426,10 +426,11 @@ static bool hasSafeFormForSharedAccess(const Draft& draft)
     return !partsOfAccesses.contains(draft.opcode);
 }
 
-static bool accessesSlotThatIsDeletedUnderLock(Walker& walker, const Draft& draft)
+static bool accessesSlotThatGoesByName(Walker& walker, const Draft& draft)
 {
     static constexpr OpcodeSet accessesOfSlots { Opcode::GetSlot, Opcode::GetSlotOrUndefined, Opcode::GetSlotGetter, Opcode::GetSlotSetter, Opcode::PutSlot, Opcode::PutSlotOrAdd };
-    return accessesOfSlots.contains(draft.opcode) && isSharedAndDeletedInSight(walker.program(), walker.facts(), walker.plan(), membersOf(walker.types(), draft.receivers()), draft.key());
+    bool isStore = draft.opcode == Opcode::PutSlot || draft.opcode == Opcode::PutSlotOrAdd;
+    return accessesOfSlots.contains(draft.opcode) && sharedAccessGoesByName(walker.program(), walker.facts(), walker.plan(), membersOf(walker.types(), draft.receivers()), draft.key(), isStore);
 }
 
 // Stands around the walk of an input operation, or around what is built for the head of a loop.
@@ -944,7 +945,7 @@ void SharedAccessScope::didBuild(Walker& walker, const Draft& draft, const Effec
     // Under a TestOfFirstStore too: the turns go on to use the value that was read for it.
     if (isInBurst(walker) && !effects.mayRunOtherCode()) {
         note(walker, { .kind = Entry::Kind::AccessInBurst, .opcode = draft.opcode, .locations = effects.reads, .record = entry.record, .writes = effects.writes.without(unobservableWriteHeaps), .reliesOnBurst = reliesOnBurst, .undoesStore = walker.isUndoingStores() });
-        if (accessesSlotThatIsDeletedUnderLock(walker, draft))
+        if (accessesSlotThatGoesByName(walker, draft))
             note(walker, Entry(entry));
     }
     if (isShared) {
@@ -954,7 +955,7 @@ void SharedAccessScope::didBuild(Walker& walker, const Draft& draft, const Effec
         scope->noteSharedHolder(draft, effects);
         if (reliesOnBurst)
             return;
-        if (hasSafeFormForSharedAccess(draft) && !accessesSlotThatIsDeletedUnderLock(walker, draft) && (walker.m_openLoops.isEmpty() || !walker.isBuildingInPreheader()))
+        if (hasSafeFormForSharedAccess(draft) && !accessesSlotThatGoesByName(walker, draft) && (walker.m_openLoops.isEmpty() || !walker.isBuildingInPreheader()))
             return;
     } else {
         if (effects.mayRunOtherCode() || isNeverSharedAccess(draft) || walker.m_sharing.ledger->numberOfTestsOfFirstStores)

@@ -271,9 +271,17 @@ order word, the extension and the extra properties. A field is created value fir
 
 What would break a test that code has just made is done with the other threads stopped, if the layout may be shared: emptying a slot (a delete,
 a redefinition, a value that the slot cannot hold), freezing or sealing an object that shared code stores to, and changing the prototype of a
-prototype. A shared field that the program is seen to delete is accessed by name instead, and its deletion stops nobody (`AOTSharedFields.h`).
-A `delete x.name` of an unknown `x` counts for every field of that name. A slot of such a layout is held only to a type that is declared or proven, never to
-a guessed one. `--logGC=1` prints each stop that is left.
+prototype. A stop for each object makes threads slower than one, so the compiler leaves out the code that needs it wherever it expects
+such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong guess costs time either way, and nothing else.
+
+- A shared field that may be deleted is accessed by name, and the fields of a shared layout that may be frozen are stored by name.
+- A `delete x.name` of an unknown `x` counts for every field of that name. A freeze of an unknown object, or a computed delete, counts for the
+  literals that have escaped, but not for instances.
+- A slot of a shared layout is held only to a type that is declared or proven. Declared types stay, because a slot without one is not narrow.
+- An object of a `ReadOnly` layout is changed only while one thread has it.
+
+Redefining a field of a shared layout always stops the others, and so does a store that breaks its declared type. `--logGC=1` prints each stop.
+
 A shared layout has no mark of birth and no deferred closures, and a closure that threads may share is not slim.
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
@@ -378,6 +386,12 @@ Each allocating thread adds a share to eden. No heap can use the blocks of anoth
 a collection too. Each heap scans its thread's stack, against the blocks of all heaps. A new VM joins a collection that is
 under way as if all its cells had been allocated since that began.
 
+Without threads, eden can be twice the old generation or more. Cells do not move, so a heap that is growing ends up with all the garbage of
+its last eden as holes. Once a thread has been started, eden is limited to an eighth of the heap (`updateLimitOfEden()`), but to no less than
+512 MB (a 32nd of a small machine's memory), than the threads' shares, than what keeps its pauses to a tenth of the running time, or than
+the last full collection freed of the old generation. The limit adds eden collections only: full collections, and the point where
+marking stops being concurrent, still go by the size without it.
+
 The thread whose allocation starts a collection stops itself and conducts the first pause, which usually is the only one. The
 collector thread conducts everything else: concurrent marking and the pauses after it, collections that were asked for, and a
 stop that takes more than half a millisecond, because a straggler may be waiting for the thread. While the system refuses the collector
@@ -446,6 +460,7 @@ compiled code or catch an exception call C++ to find the thread's.
 
 In a program that uses threads, compiled code does not start modules by itself. `AOT::Modules` does, under `ModuleLocker` and with a
 `ModuleClaim` for each module. A member of it that describes a call on the stack belongs in `Modules::OfThread`.
+A namespace object reads the plain exports of an evaluated module with that lock shared (`ModuleNamespace::SharedReader`).
 A deferred module, and what a module requires behind a top-level await, count as loaded at any time, so they may be seen half evaluated.
 
 ## Optimizing compiled code
@@ -567,6 +582,10 @@ The table of built-ins says what each API does. An entry without a mark is unkno
 What rows cannot describe, such as a stream, is *local code* when a thread calls it. That is a second unknown code, whose Local object stands for other objects on each thread. It is `Shared` only if it is published, or if something that has escaped to it is. On the main thread the library is still unknown code.
 
 The two become one again, and the attempt is dropped, if the program may have put an object where the library finds it on any thread: by a store to a module, a prototype or another object of the library, by letting one of those escape, or by a store of an object to the Unknown object when that may be one of them. A function that is seen to be stored there is followed as local code instead.
+
+So they do if a method is called on a prototype or on a member of an export, or a constructor as a method of its module. A thread that fails with the Local object does not publish it: without a listener the threads are terminated before the error is printed, and a listener publishes it anyway.
+
+Local code can run after its thread has been joined, because a handle wakes the VM or the next thread gets it. So a part of a thread's result is published if local code has it, or if a callback or a reaction that local code leads to uses it.
 
 A value of either world may be a method or a constant that all threads have. So beside local code every store to an unknown value is `Shared`, and so is every read of one under a key that another thread may write in that way.
 

@@ -392,7 +392,7 @@ void growStorageWithElements(StubAssembler& jit, const StorageGrowthWithElements
         jit.transfer64(BaseIndex(butterfly, index, CCallHelpers::TimesEight, offset), BaseIndex(storage, index, CCallHelpers::TimesEight, offset));
 #endif
     jit.branch64(CCallHelpers::NotEqual, index, indexOfLastProperty).linkTo(copyPrevious, &jit);
-    installStorage(jit, growth.object, storage, growth.newStructureID);
+    installStorage(jit, growth.object, storage, growth.newStructureID, growth.objectIsLocked);
     Jump done = jit.jump();
 
     isDoubled.link(&jit);
