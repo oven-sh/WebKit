@@ -248,10 +248,7 @@ Integer SharedElementEmitter::appendOrElse(CellPointer array, VectorsToTry vecto
         params.addLatePath([=, value = values[0], otherwise = params.successorLabels()[1]](CCallHelpers& jit) {
             CCallHelpers::JumpList failed;
             isOther.link(&jit);
-            failed.append(Ownership::unboxIfVectorHoldsDoubles(jit, vectors, length, value, failed));
-            failed.append(Ownership::branchUnlessHasRoomToAppend(jit, array, 1, butterfly, length));
-            jit.storeDouble(CCallHelpers::fpTempRegister, CCallHelpers::BaseIndex(butterfly, length, CCallHelpers::TimesEight, -8));
-            jit.jump().linkTo(isStored, &jit);
+            Ownership::emitAppendToDoubles(jit, vectors, array, value, butterfly, length, isStored, failed);
             failed.linkTo(*otherwise, &jit);
         });
     }));
@@ -290,7 +287,8 @@ void SharedElementEmitter::storeElementOrElse(const ValueContext& value, ValueID
             CCallHelpers::JumpList failed;
             isOther.link(&jit);
             if (vectors.thenDoubles) {
-                CCallHelpers::Jump isNotOwned = Ownership::unboxIfVectorHoldsDoubles(jit, vectors, scratch, word, failed);
+                CCallHelpers::Jump isNotOwned = Ownership::branchUnlessVectorHoldsDoubles(jit, scratch);
+                Ownership::unboxForVectorOfDoubles(jit, vectors, word, scratch, failed);
                 failed.append(branchUnlessHasRoom(jit));
                 jit.storeDouble(CCallHelpers::fpTempRegister, place);
                 jit.branch32(CCallHelpers::Below, index, length).linkTo(isDone, &jit);

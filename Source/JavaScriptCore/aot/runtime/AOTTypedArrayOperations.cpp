@@ -152,6 +152,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTTypedArrayOfPlainArray, EncodedJSValue, (In
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTTypedArrayOfPlainArray);
     JSValue given = JSValue::decode(source);
     JSArray* array = given.isCell() && given.asCell()->type() == ArrayType ? asArray(given) : nullptr;
+    if (threadsEnabled() && array) [[unlikely]]
+        array = copyIfOtherThreadsRead(globalObject, array);
     CellLocker locker { array };
     if (!array || !array->isPristine() || array->structure()->realm() != globalObject || globalObject->isHavingABadTime() || !globalObject->isArrayPrototypeIteratorProtocolFastAndNonObservable())
         OPERATION_RETURN(scope, encodedJSValue());

@@ -87,27 +87,30 @@ void requireThatVectorTakes(CCallHelpers& jit, VectorsToTry vectors, GPRReg head
     takesAnyValue.link(&jit);
 }
 
-Jump unboxIfVectorHoldsDoubles(CCallHelpers& jit, VectorsToTry vectors, GPRReg header, GPRReg value, JumpList& failed)
+Jump branchUnlessVectorHoldsDoubles(CCallHelpers& jit, GPRReg header)
+{
+    jit.sub32(TrustedImm32(DoubleShape - Int32Shape), header);
+    return jit.branchTest32(CCallHelpers::NonZero, header, TrustedImm32(tagMask | lockBits | IndexingShapeAndWritabilityMask));
+}
+
+void unboxForVectorOfDoubles(CCallHelpers& jit, VectorsToTry vectors, GPRReg value, GPRReg scratch, JumpList& failed)
 {
     constexpr FPRReg number = CCallHelpers::fpTempRegister;
     const Address numberTag(instanceGPR, AOT_INSTANCE_OFFSET(numberTag));
-    jit.sub32(TrustedImm32(DoubleShape - Int32Shape), header);
-    Jump isOther = jit.branchTest32(CCallHelpers::NonZero, header, TrustedImm32(tagMask | lockBits | IndexingShapeAndWritabilityMask));
     jit.moveZeroToDouble(number);
     jit.convertInt32ToDouble(value, number);
     if (vectors.storesInt32s)
-        return isOther;
+        return;
     Jump isInt32 = jit.branch64(CCallHelpers::AboveOrEqual, value, numberTag);
     // Any value but a number comes out as a NaN.
-    jit.move(value, header);
-    jit.add64(numberTag, header);
-    jit.move64ToDouble(header, number);
+    jit.move(value, scratch);
+    jit.add64(numberTag, scratch);
+    jit.move64ToDouble(scratch, number);
     failed.append(jit.branchIfNaN(number));
     isInt32.link(&jit);
-    return isOther;
 }
 
-Jump branchUnlessHasRoomToAppend(CCallHelpers& jit, GPRReg array, int32_t count, GPRReg butterfly, GPRReg newLength)
+static Jump branchUnlessHasRoomToAppend(CCallHelpers& jit, GPRReg array, int32_t count, GPRReg butterfly, GPRReg newLength)
 {
     jit.loadPtr(Address(array, JSObject::butterflyOffset()), butterfly);
     jit.load32(Address(butterfly, Butterfly::offsetOfPublicLength()), newLength);
@@ -126,6 +129,15 @@ Label emitAppend(CCallHelpers& jit, VectorsToTry vectors, GPRReg array, std::spa
     jit.store32(headerAndNewLength, Address(butterfly, Butterfly::offsetOfPublicLength()));
     emitEndSection(jit);
     return storesLength;
+}
+
+void emitAppendToDoubles(CCallHelpers& jit, VectorsToTry vectors, GPRReg array, GPRReg value, GPRReg butterfly, GPRReg headerAndNewLength, Label storesLength, JumpList& failed)
+{
+    failed.append(branchUnlessVectorHoldsDoubles(jit, headerAndNewLength));
+    unboxForVectorOfDoubles(jit, vectors, value, headerAndNewLength, failed);
+    failed.append(branchUnlessHasRoomToAppend(jit, array, 1, butterfly, headerAndNewLength));
+    jit.storeDouble(CCallHelpers::fpTempRegister, CCallHelpers::BaseIndex(butterfly, headerAndNewLength, CCallHelpers::TimesEight, -8));
+    jit.jump().linkTo(storesLength, &jit);
 }
 
 void emitPop(CCallHelpers& jit, GPRReg array, GPRReg butterfly, GPRReg index, GPRReg result, JumpList& failed)
