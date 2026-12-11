@@ -1183,7 +1183,9 @@ bool BodyLookOfProgramFacts::mayReadItsReceiver(ValueID function) const
 
 bool BodyLookOfProgramFacts::laysMethodThatMayReadItsHolder(const BodyValue& store, BuiltinID holder, BuiltinID member) const
 {
-    if (store.opcode() != Opcode::PropSet || m_builtins.at(m_builtins.rootOf(m_builtins.canonicalID(holder))).scope != BuiltinScope::Module)
+    BuiltinID canonicalHolder = m_builtins.canonicalID(holder);
+    bool isOfModuleLoader = m_builtins.at(m_builtins.rootOf(canonicalHolder)).scope == BuiltinScope::Module || canonicalHolder == m_builtins.canonicalID(Builtins::NodeModule);
+    if (store.opcode() != Opcode::PropSet || !isOfModuleLoader)
         return false;
     BuiltinKind kind = m_builtins.at(m_builtins.canonicalID(member)).kind;
     return (kind == BuiltinKind::Function || kind == BuiltinKind::Method) && mayReadItsReceiver(store.as<Opcode::PropSet>().valueOperand());
