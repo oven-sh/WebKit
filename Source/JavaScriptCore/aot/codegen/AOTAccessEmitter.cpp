@@ -2335,7 +2335,7 @@ static std::optional<AOT::ExpectedElements> stubFormOfExpectedElements(ExpectedE
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static std::optional<TypedArrayType> integerViewOfExpectedElements(ExpectedElements expected)
+static std::optional<TypedArrayType> viewOfExpectedElements(ExpectedElements expected)
 {
     switch (expected) {
     case ExpectedElements::Int32Array:
@@ -2344,9 +2344,11 @@ static std::optional<TypedArrayType> integerViewOfExpectedElements(ExpectedEleme
         return TypeUint8;
     case ExpectedElements::Uint16Array:
         return TypeUint16;
-    case ExpectedElements::Anything:
     case ExpectedElements::Float64Array:
+        return TypeFloat64;
     case ExpectedElements::Float32Array:
+        return TypeFloat32;
+    case ExpectedElements::Anything:
     case ExpectedElements::Characters:
         return std::nullopt;
     }
@@ -2441,7 +2443,8 @@ Boxed AccessEmitter::elementOfExpectedViewOrElse(const ValueContext& value, Stub
         branchUnless(hasCellType(cell, typeForTypedArrayType(type)), outOfLine);
         TypedArrayElements view = elements.typedArrayElementsOf(cell, outOfLine);
         branchUnless(below(index, view.length), outOfLine);
-        join.add(emitter<ConversionEmitter>().box(value, elements.loadTypedArrayElement(view, index, type), types().at(elementTypeOf(type))));
+        Operand element = elements.loadTypedArrayElement(view, index, type);
+        join.add(isFloat(type) ? emitter<ConversionEmitter>().boxDouble(element.as<Number>()) : emitter<ConversionEmitter>().box(value, element, types().at(elementTypeOf(type))));
     }
 
     m_out.appendTo(outOfLine);
@@ -2474,8 +2477,18 @@ void AccessEmitter::overwriteElementOfExpectedViewOrElse(const ValueContext& val
         CellPointer cell = unboxCell(object);
         branchUnless(hasCellType(cell, typeForTypedArrayType(type)), outOfLine);
         TypedArrayElements view = elements.typedArrayElementsOf(cell, outOfLine);
-        branchUnless(logicalAnd(below(index, view.length), isInt32(stored)), outOfLine);
-        elements.storeTypedArrayElement(view, index, type, unboxInt32(stored));
+        if (isFloat(type)) {
+            branchUnless(logicalAnd(below(index, view.length), isNumber(stored)), outOfLine);
+            Number number = either<Number>(isInt32(stored), [&] {
+                return toNumber(unboxInt32(stored));
+            }, [&] {
+                return unboxDouble(stored);
+            });
+            elements.storeTypedArrayElement(view, index, type, number);
+        } else {
+            branchUnless(logicalAnd(below(index, view.length), isInt32(stored)), outOfLine);
+            elements.storeTypedArrayElement(view, index, type, unboxInt32(stored));
+        }
     }
     m_out.jump(isStored);
 
@@ -2549,7 +2562,7 @@ void AccessEmitter::generateElemGet(const ValueContext& value)
 
     ElementAccessEmitter& elements = emitter<ElementAccessEmitter>();
     const PlacedSlot* extraPropertiesWord = elements.extraPropertiesWordOfReadByPosition(value);
-    if (std::optional<TypedArrayType> view = integerViewOfExpectedElements(value->expectedElements()); view && !extraPropertiesWord && readsElementsRepeatedly(value, value->objectOperand())) {
+    if (std::optional<TypedArrayType> view = viewOfExpectedElements(value->expectedElements()); view && !extraPropertiesWord && readsElementsRepeatedly(value, value->objectOperand())) {
         define(value, elementOfExpectedViewOrElse(value, stub, object, *key, *view));
         return;
     }
@@ -2766,7 +2779,7 @@ void AccessEmitter::generateElemSet(const ValueContext& value)
             callStub(value, putByValAtKnownIndex(static_cast<unsigned>(constantIndex->asInt64()), mode), { object.value(), stored.value() });
         else if (constantIndex)
             callStub(value, putByValAtConstantIndex(mode), { object.value(), constantIndex, stored.value() });
-        else if (std::optional<TypedArrayType> view = integerViewOfExpectedElements(value->expectedElements()); view && typeOf(value->valueOperand()).primitives & Primitive::Integer && readsElementsRepeatedly(value, value->objectOperand()))
+        else if (std::optional<TypedArrayType> view = viewOfExpectedElements(value->expectedElements()); view && typeOf(value->valueOperand()).primitives & (isFloat(*view) ? Primitive::Number : Primitive::Integer) && readsElementsRepeatedly(value, value->objectOperand()))
             overwriteElementOfExpectedViewOrElse(value, stub, object, *key, stored, *view);
         else if (bool keyIsIndex = key->isInteger || value->keyIsIntegral() || typeOf(value->propertyOperand()).isNumber(); keyIsIndex && !expected && m_generator.usesLoopForms(value.block()) && typeOf(value->objectOperand()).hasObjects())
             overwriteElementOrElse(value, stub, object, *key, stored);
