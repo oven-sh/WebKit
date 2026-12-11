@@ -38,6 +38,8 @@ public:
             m_ranges.remove(thread);
     }
 
+    bool hasAnyOf(JSThread* thread) const { return !m_ranges.isEmpty() && m_ranges.contains(thread); }
+
     // Older promises lie in between, so this can be one that has not.
     JSThread* findOtherThatMayHaveMade(JSPromise*, JSThread* current) const;
 

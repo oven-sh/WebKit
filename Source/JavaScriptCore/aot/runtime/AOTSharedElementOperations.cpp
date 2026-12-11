@@ -18,6 +18,7 @@
 #include "JSMapIterator.h"
 #include "JSSetInlines.h"
 #include "ThreadSynchronization.h"
+#include "ThreadWait.h"
 #include "JSSetIterator.h"
 #include "JSWeakMapInlines.h"
 #include "JSWeakSet.h"
@@ -81,19 +82,46 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStepSharedIterator, EncodedJSValue, (Instan
     OPERATION_RETURN(scope, JSValue::encode(hasValue ? value : JSValue(vm.orderedHashTableSentinel())));
 }
 
-JSC_DEFINE_JIT_OPERATION(operationAOTAcquireLock, void, (Instance* instance, EncodedJSValue receiver, EncodedJSValue isCallable))
+#if HAVE(JS_THREAD_MIGRATION)
+template<auto begin, typename Operand>
+static Exception* beginWaitingOperation(Instance* instance, Operand first, Operand second, ThreadWait& wait)
 {
-    AOT_OPERATION_BEGIN(instance, Entry::operationAOTAcquireLock);
+    VM& vm = *instance->vm;
+    vm.topCallFrame = wait.frameRecord();
+    begin(instance->globalObject, vm, first, second, wait);
+    return vm.exceptionForInspection();
+}
+
+#define AOT_DEFINE_WAITING_OPERATION(name, Operand, begin) \
+    JSC_WAITING_FUNCTION OperationReturnType<void> JIT_OPERATION_ATTRIBUTES name(Instance*, Operand, Operand) { JSC_WAIT((beginWaitingOperation<begin, Operand>)); }
+#else
+#define AOT_DEFINE_WAITING_OPERATION(name, Operand, begin) \
+    JSC_DEFINE_JIT_OPERATION(name, void, (Instance* instance, Operand first, Operand second)) \
+    { \
+        AOT_OPERATION_BEGIN(instance, Entry::name); \
+        ThreadWait wait; \
+        wait.continuation = nullptr; \
+        begin(globalObject, vm, first, second, wait); \
+        if (wait.continuation) \
+            wait.finish(); \
+        OPERATION_RETURN(scope); \
+    }
+#endif
+
+static void beginAcquireOfCompiledCode(JSGlobalObject* globalObject, VM& vm, EncodedJSValue receiver, EncodedJSValue isCallable, ThreadWait& wait)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
     auto* lock = dynamicDowncast<JSThreadLock>(JSValue::decode(receiver));
     if (!lock || !JSValue::decode(isCallable).isTrue()) [[unlikely]] {
         throwTypeError(globalObject, scope, lock ? "Lock.prototype.hold requires a function"_s : "Lock.prototype.hold called on an incompatible receiver"_s);
-        OPERATION_RETURN(scope);
+        return;
     }
-    lock->acquireAfterFailedAttempt(globalObject);
-    if (!scope.exception())
+    lock->acquireAfterFailedAttempt(globalObject, &wait);
+    if (!scope.exception() && !wait.continuation)
         vm.synchronizationState().innermostHold->lock = lock;
-    OPERATION_RETURN(scope);
 }
+
+AOT_DEFINE_WAITING_OPERATION(operationAOTAcquireLock, EncodedJSValue, beginAcquireOfCompiledCode)
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDidReleaseLock, size_t, (Instance* instance, JSCell* lock))
 {
@@ -101,12 +129,14 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDidReleaseLock, size_t, (Instance*
     return true;
 }
 
-JSC_DEFINE_JIT_OPERATION(operationAOTWaitOnCondition, void, (Instance* instance, JSCell* condition, JSCell* lock))
+static void beginWaitOfCompiledCode(JSGlobalObject* globalObject, VM& vm, JSCell* condition, JSCell* lock, ThreadWait& wait)
 {
-    AOT_OPERATION_BEGIN(instance, Entry::operationAOTWaitOnCondition);
-    uncheckedDowncast<JSThreadCondition>(condition)->wait(globalObject, uncheckedDowncast<JSThreadLock>(lock));
-    OPERATION_RETURN(scope);
+    uncheckedDowncast<JSThreadCondition>(condition)->beginWait(globalObject, vm, uncheckedDowncast<JSThreadLock>(lock), wait, JSThreadCondition::endWait);
 }
+
+AOT_DEFINE_WAITING_OPERATION(operationAOTWaitOnCondition, JSCell*, beginWaitOfCompiledCode)
+
+#undef AOT_DEFINE_WAITING_OPERATION
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNotifyCondition, size_t, (Instance* instance, JSCell* condition, uint32_t count))
 {

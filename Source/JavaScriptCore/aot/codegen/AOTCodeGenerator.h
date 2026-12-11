@@ -314,6 +314,15 @@ public:
     }
 
     Operand get(ValueID id) { return get(id, code().at(id)); }
+    Vector<const Machine::Operation*> valuesOfProgram() const
+    {
+        Vector<const Machine::Operation*> result;
+        for (uint32_t index = 0; index < m_values.size(); ++index) {
+            if (m_values[index] && representationOf(ValueID(index)) != Representation::RawWord)
+                result.append(m_values[index]);
+        }
+        return result;
+    }
     LValue wordOf(ValueID id) const { return m_values[id.index()]; }
     void nameAgain(ValueID id, LValue lowered) { m_values[id.index()] = lowered; }
     bool keepsValuesInHeapFrame() const { return m_keepsValuesInHeapFrame; }

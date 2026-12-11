@@ -1780,6 +1780,7 @@ LValue RuntimeCallEmitter::transientBuffer(size_t bytes)
     if (!m_transientBuffer) {
         m_transientBuffer = m_proc.addStackSlot(byteSize);
         m_transientBuffer->setIsDeadAtSuspensions(true);
+        m_transientBuffer->setMayChangeAddress();
     } else
         m_transientBuffer->ensureSize(byteSize);
     return m_out.slotBase(m_transientBuffer);

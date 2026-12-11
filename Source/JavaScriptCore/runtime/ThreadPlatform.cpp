@@ -228,6 +228,10 @@ bool tryGuard(const Stack&)
     return true;
 }
 
+PassingGuard::~PassingGuard() = default;
+void PassingGuard::install(const Stack&) { }
+void PassingGuard::remove(const Stack&) { }
+
 // The guard page makes an overflow an exception that has room to be reported.
 bool tryCommit(const Stack& stack)
 {
@@ -283,6 +287,44 @@ void unmapStacks(std::span<uint8_t> mapping)
 bool tryGuard(const Stack& stack)
 {
     return !mprotect(stack.end - sizeOfStackGuard, sizeOfStackGuard, PROT_NONE);
+}
+
+static constinit std::atomic<unsigned> s_numberOfGuardMappings;
+static constexpr int adviceToInstallGuard = 102;
+static constexpr int adviceToRemoveGuard = 103;
+
+PassingGuard::~PassingGuard()
+{
+    if (m_kind == Kind::Mapping)
+        --s_numberOfGuardMappings;
+}
+
+void PassingGuard::install(const Stack& stack)
+{
+#if OS(LINUX)
+    constexpr bool isLinux = true;
+#else
+    constexpr bool isLinux = false;
+#endif
+    // Each takes two of vm.max_map_count, which is 65530 by default.
+    constexpr unsigned mostMappings = isLinux ? 8192 : UINT_MAX;
+    if (isLinux && !madvise(stack.end - sizeOfStackGuard, sizeOfStackGuard, adviceToInstallGuard))
+        m_kind = Kind::InPageTable;
+    else if (s_numberOfGuardMappings.load() < mostMappings && tryGuard(stack)) {
+        ++s_numberOfGuardMappings;
+        m_kind = Kind::Mapping;
+    }
+}
+
+void PassingGuard::remove(const Stack& stack)
+{
+    Kind kind = std::exchange(m_kind, Kind::None);
+    if (kind == Kind::InPageTable)
+        madvise(stack.end - sizeOfStackGuard, sizeOfStackGuard, adviceToRemoveGuard);
+    else if (kind == Kind::Mapping) {
+        mprotect(stack.end - sizeOfStackGuard, sizeOfStackGuard, PROT_READ | PROT_WRITE);
+        --s_numberOfGuardMappings;
+    }
 }
 
 #if OS(LINUX)

@@ -35,6 +35,7 @@ aot/codegen/AOTExpandedIterationEmitter.cpp
 aot/codegen/AOTForInEmitter.cpp
 aot/codegen/AOTHeaps.cpp
 aot/codegen/AOTModuleEmitter.cpp
+aot/codegen/AOTMovableFrames.cpp
 aot/codegen/AOTOperatorEmitterInstanceOf.cpp
 aot/codegen/AOTOwnAccessEmitter.cpp
 aot/codegen/AOTPromiseBuiltinEmitter.cpp

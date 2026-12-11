@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 
 #include "AOTMachineTarget.h"
+#include "AOTMovableFrames.h"
 #include "AOTPrimitives.h"
 #include "AOTStubRegisters.h"
 #include "AOTTrailingZeros.h"
@@ -128,9 +129,20 @@ Pointer PrimitiveEmitter::decodeStructureID(Word32 structureID)
     return Pointer(m_out.bitOr(offset, loadImmutablePointer(AOT_INSTANCE_PREFIX_OFFSET(structureIDBase)).value()));
 }
 
+// What is in collectorState is loaded again behind a call, which may return on another thread.
+TypedPointer PrimitiveEmitter::fixedInstanceField(ptrdiff_t offset)
+{
+    return instanceField(m_out.procedure().traits().mayMoveAtCalls && isFixedForOneThread(offset) ? m_heaps.collectorState : m_heaps.AOTInstance_fixedFields, offset);
+}
+
+Pointer PrimitiveEmitter::vm()
+{
+    return m_out.procedure().traits().mayMoveAtCalls ? loadImmutablePointer(AOT_INSTANCE_OFFSET(vm)) : Pointer(m_out.loadPtr(m_instance, m_heaps.AOTInstance_vm));
+}
+
 Pointer PrimitiveEmitter::loadImmutablePointer(ptrdiff_t offset)
 {
-    return Pointer(m_out.loadPtr(instanceField(m_heaps.AOTInstance_fixedFields, offset)));
+    return Pointer(m_out.loadPtr(fixedInstanceField(offset)));
 }
 
 Word32 PrimitiveEmitter::loadImmutable32(ptrdiff_t offset)
@@ -140,7 +152,7 @@ Word32 PrimitiveEmitter::loadImmutable32(ptrdiff_t offset)
 
 Integer PrimitiveEmitter::loadImmutable64(ptrdiff_t offset)
 {
-    return Integer(m_out.load64(instanceField(m_heaps.AOTInstance_fixedFields, offset)));
+    return Integer(m_out.load64(fixedInstanceField(offset)));
 }
 
 Word32 PrimitiveEmitter::loadFilledOnce32(ptrdiff_t offset)

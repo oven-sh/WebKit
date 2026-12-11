@@ -503,7 +503,7 @@ JSValue atomicsWaitImpl(JSGlobalObject* globalObject, JSArrayType* typedArray, u
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncWait, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     if (isOnProperty(callFrame)) [[unlikely]]
-        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Wait);
+        MUST_TAIL_CALL return atomicsWaitOnProperty(globalObject, callFrame);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 

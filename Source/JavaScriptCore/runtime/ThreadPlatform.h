@@ -13,6 +13,9 @@
 
 #if OS(LINUX) && !OS(ANDROID) && CPU(X86_64) && !ASAN_ENABLED && !TSAN_ENABLED
 #define HAVE_JS_THREAD_LENDING 1
+#if ENABLE(AOT)
+#define HAVE_JS_THREAD_MIGRATION 1
+#endif
 #endif
 
 extern "C" void SYSV_ABI jscSwitchStacks(void** savedStackPointer, void* stackPointer, void* (SYSV_ABI *)(void*), void* argument);
@@ -40,6 +43,17 @@ Stack stackIn(std::span<uint8_t>);
 std::span<uint8_t> tryMapStacks(size_t);
 void unmapStacks(std::span<uint8_t>);
 bool tryGuard(const Stack&);
+// For one of many stacks in a mapping. Before Linux 6.13 there can be only so many, and a stack beyond those gets none.
+class PassingGuard {
+public:
+    ~PassingGuard();
+    void install(const Stack&);
+    void remove(const Stack&);
+
+private:
+    enum class Kind : uint8_t { None, InPageTable, Mapping };
+    [[maybe_unused]] Kind m_kind { Kind::None };
+};
 // Their frames are lost. Each begins with the room for its guard, and they may be put in another order.
 void releaseStacks(std::span<std::span<uint8_t>>);
 bool hasLimitOnData();
@@ -137,6 +151,14 @@ constexpr bool mayFenceAllThreads = false;
 // As if every thread had made a full fence. It interrupts their cores, and to prepare for it takes milliseconds.
 bool tryPrepareToFenceAllThreads();
 bool tryFenceAllThreads();
+
+// Moving Threads.
+
+#if HAVE(JS_THREAD_MIGRATION)
+constexpr bool mayMoveThreads = true;
+#else
+constexpr bool mayMoveThreads = false;
+#endif
 
 // Lending.
 

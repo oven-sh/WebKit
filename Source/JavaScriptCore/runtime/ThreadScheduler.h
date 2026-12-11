@@ -41,6 +41,9 @@ public:
     using Result = ThreadParker::Result;
     // With Terminated, and only then, an exception has been thrown.
     Result sleep(MonotonicTime deadline = MonotonicTime::infinity());
+    // The two halves of that, around ThreadParker::park(). The first is false if it has been woken, and the second is for a park that was not.
+    bool tryFallAsleep();
+    bool tryStopSleeping(VM&);
     // Sleeps for at most that long. True if it has not been woken and never will be, because every thread of the group is
     // waiting for another. May throw termination.
     bool sleepAndFindDeadlock(Seconds);
@@ -168,6 +171,8 @@ public:
     JS_EXPORT_PRIVATE static void willUseEventLoop(VM&);
     // True if another Thread of the VM may have made it in a turn that has not ended. The rejection is tracked again there, after that turn.
     JS_EXPORT_PRIVATE static bool tryLeaveRejectionToMaker(VM&, JSPromise*);
+    // The current Thread has something that belongs to the VM.
+    JS_EXPORT_PRIVATE static void keepCurrentThreadOnVM(VM&);
     // Parks until the descriptor, unless it is -1, can be read, or until ring(), resumeThread() or a termination, which is not thrown.
     // False if the caller keeps no Thread waiting, and had better block on the descriptor itself.
     JS_EXPORT_PRIVATE static bool waitForEvents(VM&, intptr_t descriptor, Seconds timeout);

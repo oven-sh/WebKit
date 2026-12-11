@@ -20,6 +20,8 @@ namespace JSC {
 
 class ThreadCarrierPool;
 struct ThreadStack;
+struct ThreadStacks;
+struct ThreadWait;
 struct VMEntryRecord;
 
 namespace AOT {
@@ -45,21 +47,39 @@ private:
     std::atomic<T> m_value;
 };
 
-// A Thread that has started, with those that it is running inside join(). Only its carrier uses anything but nextInInbox.
+// A Thread that has started, with those that it is running inside join(). Others than its carrier only use what unpark() does.
 struct alignas(16) ThreadFiber final : ThreadParker {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(ThreadFiber);
 
     explicit ThreadFiber(ThreadCarrier& carrier)
-        : carrier(carrier)
+        : carrier(&carrier)
     {
     }
 
     // What it begins with when it gets a stack.
-    enum class Job : uint8_t { CallFunction, FinishTurn, TakeMail };
+    enum class Job : uint8_t { CallFunction, EndFunction, FinishTurn, TakeMail };
     static constexpr uint32_t noTimer = UINT32_MAX;
 
-    ThreadCarrier& carrier;
+    // Changes only between being woken and running.
+    ThreadCarrier* carrier;
+    // It is among the ReleasedFibers of its carrier, whose lock guards all of it.
+    Published<bool> isReleased;
     ThreadFiber* nextInInbox { nullptr };
+    Published<uint16_t> indexOfWaker;
+    Published<bool> wakerHasFollowed;
+
+    // Since a Thread of its own carrier last woke it.
+    uint16_t wakesFromElsewhere { 0 };
+    // Grows whenever it is moved away for want of a core.
+    uint8_t reluctance { 0 };
+    bool wakesNeighbors { false };
+    bool isOfferedToWaker { false };
+    bool hasRunBriefly { false };
+    // During its first run on the carrier of its waker.
+    bool hasFollowed { false };
+
+    // While it is set aside there.
+    ThreadWait* wait { nullptr };
     ThreadFiber* nextReady { nullptr };
     ThreadStack* stack { nullptr };
     void* stackPointer { nullptr };
@@ -71,6 +91,8 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     uint32_t index { 0 };
     uint32_t indexOfTimer { noTimer };
     uint16_t numberOfPins { 0 };
+    // Of the copy, if that can go on any stack. Its pointers, and those above, are still as they were on the last.
+    uint16_t sizeOfDetachedFrames { 0 };
     Job job { Job::CallFunction };
     bool isParked { false };
     bool isWoken { false };
@@ -91,6 +113,12 @@ struct ThreadStack : ThreadPlatform::Stack {
     unsigned numberOfFibers { 0 };
     bool isShared { false };
     bool isResident { true };
+    // Any other has one only while it is resident.
+    bool hasLastingGuard { false };
+    ThreadPlatform::PassingGuard passingGuard;
+    // Set once it has been released with a fiber. It goes back when that is done with it.
+    ThreadCarrier* lender { nullptr };
+    bool wasShared { false };
     Vector<ThreadFiber*> waitingForPinnedOccupant;
 };
 
@@ -110,6 +138,30 @@ struct alignas(64) ThreadWorker {
     Published<bool> hasOwnThreadPointer { true };
     // Only where there can be lending.
     std::span<uint8_t> stack;
+};
+
+// Fibers that need nothing of their carrier any more. Once one is woken it is on offer, and any carrier with access to the heap may claim it.
+struct ReleasedFibers {
+    inline void lock();
+    void unlock() { isLocked.store(false, std::memory_order_release); }
+
+    void add(ThreadFiber&);
+    void remove(ThreadFiber&);
+    void offer(ThreadFiber&);
+    ThreadFiber* takeOffer();
+
+    std::atomic<bool> isLocked { false };
+    Published<unsigned> size;
+    Published<unsigned> numberOfOffers;
+    Published<uint32_t> timesEmptied;
+    // How many more the carrier releases. Whoever finds a use for one renews it.
+    Published<unsigned> credit;
+    // Those that the collector has scanned here are first.
+    unsigned numberOfScanned { 0 };
+    ThreadFiber* firstOffer { nullptr };
+    ThreadFiber* lastOffer { nullptr };
+    Vector<ThreadFiber*> fibers;
+    Vector<ThreadStack*> returnedStacks;
 };
 
 // Only the owner adds, without the lock. Whoever takes a thread out has access to the heap, and runs it.
@@ -159,7 +211,8 @@ public:
     uint64_t takeThreadID();
     inline bool tryStart(JSThread*);
     // Runs the thread on this core if it has not started. Returns when it has finished, or throws termination.
-    void join(JSThread*);
+    // Given a ThreadWait, it may leave the waiting to that.
+    void join(JSThread*, ThreadWait* = nullptr);
     // The carrier keeps its kernel thread, but is not going to use the core.
     void willBlock();
     // For whatever finds a thread by its kernel ID. Like a call to JavaScript.
@@ -171,7 +224,7 @@ public:
     void willUseEventLoop();
     void yieldInNativeCode();
     bool waitForEvents(intptr_t descriptor, Seconds timeout);
-    bool hasOtherThreads() const { return m_fibers.size() > 1; }
+    bool hasOtherThreads() const { return numberOfFibers() > 1; }
     void setTimerOfVM(MonotonicTime);
     bool tryLeaveRejectionToMaker(JSPromise*);
     void willStop()
@@ -194,7 +247,7 @@ public:
         if (threadsEnabled() && wantsPreemption(vm)) [[unlikely]]
             of(vm).preempt();
     }
-    static bool wantsPreemption(VM& vm) { return vm.groupMember()->carrier && (of(vm).m_requests.load(std::memory_order_relaxed) & Preempt); }
+    static bool wantsPreemption(VM& vm) { return vm.groupMember()->carrier && (of(vm).m_requests.load(std::memory_order_relaxed) & (Preempt | ShareAtPoll)); }
     // Native code takes traps too, and must not swallow that of a preemption.
     static bool shouldTrapAgain(VM& vm) { return wantsPreemption(vm) && (++of(vm).m_trapsWithoutPreemption % 64); }
 
@@ -208,6 +261,7 @@ public:
         FailUnstarted = 1 << 6,
         End = 1 << 7,
         StartRequested = 1 << 8,
+        ShareAtPoll = 1 << 9,
     };
     // From any thread.
     void request(uint32_t);
@@ -251,8 +305,10 @@ public:
     } modules;
 
 private:
+    friend void enterThreadWait();
     friend class ThreadCarrierPool;
     friend class ThreadParker;
+    friend struct ThreadWait;
 
     // m_inbox is a list of fibers that have been unparked, and these.
     static constexpr uintptr_t isIdleBit = 1;
@@ -269,15 +325,21 @@ private:
         uint8_t state = m_member->m_state.load();
         return (state & VMGroup::stoppedForAnyChange) && !(state & (VMGroup::wantedBits | VMGroup::waitsToRun));
     }
+    unsigned numberOfFibers() const { return m_numberOfFibers + m_released.size; }
+    bool hasReadyFiber() const { return m_firstReady || m_released.numberOfOffers; }
     bool takesThreads() const { return m_isOpen && !m_numberOfLoopUsers; }
 
     void run(VM&);
     [[noreturn]] static void runFibers(void* carrier);
     ThreadFiber* runJob(ThreadFiber&);
     bool tryCallCompiledFunction(JSThread*, JSGlobalObject*);
+    void didCallCompiledFunction(JSThread*, JSValue);
     bool runFunction(JSThread*);
+    bool didRunFunction(JSThread*);
     JSThread* takeThreadForSameFiber();
-    void waitUntilFinished(JSThread*);
+    void waitUntilFinished(JSThread*, ThreadWait*);
+    static uintptr_t endJoin(VM&, ThreadWait&);
+    void giveUpJoin(JSThread*);
     void runNested(JSThread*);
     bool runTurns(ThreadFiber&, JSThread*);
     void runEventLoop(JSThread*);
@@ -300,10 +362,10 @@ private:
     JSThread* acceptInvitation();
     bool spinForNews();
     void preempt();
-    void didUnpark(ThreadFiber&);
-    void makeReady(ThreadFiber&);
-    void takeInbox();
-    void takeNews(uintptr_t);
+    inline void didUnpark(ThreadFiber&);
+    inline void makeReady(ThreadFiber&);
+    inline void takeInbox();
+    inline void takeNews(uintptr_t);
     ThreadFiber* takeReady();
     ThreadFiber* findNext();
     ThreadFiber* findNewThread();
@@ -315,6 +377,50 @@ private:
     JSThread* steal(ThreadCarrier&, bool onlyOne);
     JSThread* stealUpTo(ThreadCarrier&, size_t, bool runsOldestLast = false);
     void tidy();
+
+    // The arguments of jscSwitchStacks().
+    struct Switch {
+        void* stackPointer { nullptr };
+        void* (*function)(void*) { nullptr };
+    };
+    Switch prepareToSwitchTo(ThreadFiber&);
+    bool mayParkAtOnce(ThreadFiber&) const;
+    Switch beginWait(ThreadFiber&, ThreadWait&);
+    uintptr_t endWait(ThreadFiber&, ThreadWait&);
+    static void didCheckException(VM& vm) { std::ignore = vm.exception(); }
+    static Switch willWait(ThreadWait&);
+    static uintptr_t didWait(ThreadWait&);
+
+    static constexpr unsigned wakesBetweenOffers = 8;
+    class ParkedFrames;
+    bool tryPassStackOn(ThreadFiber& current, ThreadFiber& next);
+    void* attachFrames(ThreadFiber&);
+    void detachFrames(ThreadFiber&, size_t);
+    bool tryLendStack(ThreadFiber&);
+    void leaveBorrowedStack(ThreadStack*);
+    void takeBackStacks();
+    bool tryLetGoOf(ThreadFiber&);
+    bool tryRelease(ThreadFiber&);
+    static void* releaseAndSwitch(void* carrier);
+    bool tryOffer(ThreadFiber&, ThreadCarrier* waker);
+    bool mayMoveTo(const ThreadCarrier& taker) const { return taker.takesThreads() && taker.m_realmOfEntryScope == m_realmOfEntryScope; }
+    void handOver(ThreadFiber&, ThreadCarrier& taker);
+    bool tryGive(ThreadFiber&, ThreadCarrier& taker);
+    void adopt(ThreadFiber&);
+    ThreadFiber* claimOffer(ThreadCarrier& giver);
+    void claimAllReleased();
+    static void returnFromMovedFunction();
+    [[noreturn]] static void didReturnFromMovedFunction(EncodedJSValue);
+    void renewCredit();
+    void offerReadyFibers(unsigned limit);
+    ThreadFiber* takeReadyWhileSharing();
+    bool hasOverdueOffer(MonotonicTime);
+    ThreadFiber* stealOffer();
+    void shareAtPoll();
+    void shareBeforePreempting();
+    ThreadCarrier* findBetterCarrier(ThreadFiber&);
+    bool tryGiveToWaker(ThreadFiber&);
+    void endTimedRun(ThreadFiber&);
 
     void idle();
     bool tryEnter(ThreadWorker&);
@@ -338,6 +444,9 @@ private:
 
     ThreadFiber& createFiber(ThreadFiber::Job, JSThread*);
     void destroyFiber(ThreadFiber&);
+    inline void addFiber(ThreadFiber&);
+    inline void removeFiber(ThreadFiber&);
+    inline void willNeedScan(ThreadFiber&);
     void setCurrentFiber(ThreadFiber&);
     void leaveStack(ThreadFiber&);
     void giveStack(ThreadFiber&);
@@ -371,6 +480,15 @@ private:
     ThreadStack* m_currentStack { nullptr };
     Published<ThreadFiber*> m_firstReady;
     ThreadFiber* m_lastReady { nullptr };
+    Published<uint32_t> m_timesNothingWasReady;
+    Published<unsigned> m_numberOfPreempted;
+    ThreadFiber* m_timedFiber { nullptr };
+    ThreadCarrier* m_takerOfCurrentFiber { nullptr };
+    MonotonicTime m_startOfTimedRun;
+    Seconds m_pauseInSharing;
+    ThreadFiber* m_fiberToRelease { nullptr };
+    ThreadStack* m_stackToReturn { nullptr };
+    unsigned m_numberOfLentStacks { 0 };
     ThreadFiber* m_spareFiber { nullptr };
     ThreadCarrier* m_handOff { nullptr };
     ThreadCarrier* m_lastHelper { nullptr };
@@ -448,7 +566,7 @@ private:
     bool m_eventLoopWaitsForUsers { false };
 
     struct {
-        uint64_t nested, stolen, handOffs, switches, copies, bytesCopied, preemptions, waitsForPinned, eventLoops, guests;
+        uint64_t nested, stolen, handOffs, switches, copies, bytesCopied, preemptions, waitsForPinned, eventLoops, guests, moves;
     } m_counts { };
 
     alignas(64) std::atomic<uintptr_t> m_inbox { 0 };
@@ -465,6 +583,9 @@ private:
     std::atomic<unsigned> m_requestsToResume { 0 };
     std::atomic<unsigned> m_requestedThreads { 0 };
     std::atomic<MonotonicTime> m_earliestDeadline { MonotonicTime::infinity() };
+    Published<JSGlobalObject*> m_realmOfEntryScope;
+
+    alignas(64) ReleasedFibers m_released;
 
     alignas(64) UnstartedThreads m_unstarted;
     Published<uint64_t> m_numberOfStartedThreads;
@@ -486,6 +607,11 @@ private:
     };
     alignas(64) Sighting m_sightingOfNews;
     Sighting m_sightingOfUnstarted;
+    Sighting m_sightingOfReady;
+    alignas(64) Sighting m_sightingOfOffers;
+    Sighting m_sightingOfRun;
+    Published<MonotonicTime> m_timeToLookForReady;
+    Published<MonotonicTime> m_timeToShareAtPoll;
 
     // The monitor's.
     alignas(64) Sighting m_sightingOfOldest;
@@ -540,9 +666,15 @@ private:
         // Idle, and with the fewest fibers.
         ThreadCarrier* host { nullptr };
         unsigned fewestFibers { UINT_MAX };
+        // Any that is idle.
+        ThreadCarrier* taker { nullptr };
+        unsigned numberOfOffers { 0 };
+        bool hasOverdueOffer { false };
         unsigned numberOfOpen { 0 };
         unsigned numberOfEmpty { 0 };
         unsigned numberOfRunning { 0 };
+        // Running, with more than one fiber.
+        unsigned numberOfCrowded { 0 };
         uint64_t activity { 0 };
     };
     Survey survey(ThreadCarrier& first, MonotonicTime);
@@ -554,6 +686,7 @@ private:
     static void* runWorker(void* carrier);
     ThreadCarrier& findCarrier(ThreadWorker&, ThreadCarrier& last);
     ThreadCarrier* tryEnterAny(ThreadWorker&, ThreadCarrier& home, const Survey&);
+    bool askBusyCarriersToShare(MonotonicTime);
     bool tryWake(ThreadWorker&);
     bool tryWakeWorker();
     void wakeWorkerFor(ThreadCarrier&);
@@ -563,6 +696,7 @@ private:
             addLookout();
     }
     void addLookout();
+    void didOffer();
 
     bool tryReserveStack();
     std::unique_ptr<ThreadStacks> takeReservedStack();
@@ -583,6 +717,9 @@ private:
     Published<ThreadCarrier**> m_carriers { &m_onlyRoot };
     Published<unsigned> m_numberOfCarriers { 1 };
     bool m_hasLimitOnMemory { false };
+    bool m_movesThreads { false };
+    // They can still move to another stack.
+    Published<bool> m_keepsThreadsOnVMs;
     unsigned m_targetSize { 0 };
     unsigned m_numberOfCores { 0 };
     Published<void*> m_threadPointerOfMonitor;

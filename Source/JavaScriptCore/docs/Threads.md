@@ -40,13 +40,13 @@ Only Linux x86-64 has this so far. Outside of this section and the one above, "t
 | | What it is | Made when |
 | --- | --- | --- |
 | `JSThread` | A cell, and a slot in the `UnstartedThreads` of its starter's carrier | `new Thread` |
-| `ThreadFiber` | Frames that can be parked. It never leaves its carrier, because frames point to the VM and the `Instance` | A carrier takes a Thread |
+| `ThreadFiber` | Frames that can be parked. Only some can leave their carrier ("Moving Threads") | A carrier takes a Thread |
 | `ThreadCarrier` | A VM, with the thread-local variables of the native thread that made it | A Thread waits and no carrier is empty |
 | `ThreadWorker` | A kernel thread | With each carrier |
 
 - **Starting.** `join()` calls a Thread that has not started, on the joiner's stack. Other carriers steal from a queue that has not been empty for
   `jsThreadStealDelay`. The root's carrier runs no Thread.
-- **Spreading.** Threads that block at once may all have work later, and cannot move then. So a carrier with a blocked Thread takes another only
+- **Spreading.** Threads that block at once may all have work later, and not all can move then. So a carrier with a blocked Thread takes another only
   when there are `jsThreadCarriers`, and if no idle one has far fewer.
 - **Lending.** Any worker can enter an idle carrier, by loading its thread pointer and its stack pointer. A carrier that wakes an idle one and then
   parks goes there directly, so Threads that take turns stay on one core although they have two VMs. If it does not park, a spinning or napping
@@ -55,8 +55,8 @@ Only Linux x86-64 has this so far. Outside of this section and the one above, "t
   It takes `useJSThreadLending=1`, and never begins with a watchdog or with a preloaded library.
 - **Without lending** a carrier watches its inbox for 5 µs before it is idle. A joiner that cannot run its Threads invites another carrier to take them at once.
 - **Stacks.** Each fiber has addresses of its own, and about 128 of a carrier have their pages. The frames of the others are copied away, and come back to the same
-  address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. Only the first 64 stacks of a carrier have
-  a guard page. A collection scans a fiber if it is full or the fiber has run since it was last scanned.
+  address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. A stack has a guard while it has its pages (before Linux 6.13,
+  only 8192 beyond the first 64 of each carrier). A collection scans a fiber if it is full or the fiber has run since it was last scanned.
   Under a limit on the address space or on data, `new Thread` maps the stack in advance, or throws `RangeError`.
 - **State.** What a Thread has in the VM stays there until another Thread needs the VM (`setThreadAside()`). A new member of the VM, of the `Instance` or of the
   embedder that describes a call on the stack, or that compiled code keeps across a poll, has to be added to `setRareStateAside()`.
@@ -70,6 +70,25 @@ Only Linux x86-64 has this so far. Outside of this section and the one above, "t
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
   waited long although every core is busy, first on spare carriers.
+
+### Moving Threads
+
+Compiled code on Linux x86-64 only (`ThreadMigration.cpp`, with `useJSThreadMigration=1`), and not under a limit on memory. A Thread that cannot move stays, which is always correct.
+
+- **Where.** In `join()`, `Condition.prototype.wait()`, an inlined `hold()`, and `Atomics.wait()` on a property without a timeout. These park in a `ThreadWait`, which has
+  no frame of C++. All frames from there to the Thread's function have to be of compiled functions that do not suspend. A preempted Thread cannot move, nor one that `join()` is running.
+- **To another VM.** In a program with threads, what belongs to one VM is loaded again behind each call. `frameMayChangeVM()` checks the finished procedure for that.
+  So a move only changes the `Instance` register, the adapter's frame and the `VMEntryRecord`. The function returns to `returnFromMovedFunction()`.
+- **To another stack.** If no frame uses its own address as a value (`frameMayChangeAddress()`), a parked Thread is only a copy of its frames and has no stack.
+  `attachFrames()` adjusts the frame pointers and the `CompiledHold`s. Any other Thread takes its stack along, which goes back to the lender afterwards.
+- **What keeps a Thread.** A mailbox or an event loop, a promise made in the current turn, and `keepCurrentThreadOnVM()`. **Whatever makes an object that only
+  one VM can use has to call that.** After `keepVMsOnTheirThreads()` no Thread changes its VM.
+- **Caches.** An object that only one Thread uses can now be changed from two VMs. A cache or a count of the VM that relies on seeing each change has to be reset in `changeVM()`.
+- **Stealing.** Only its own carrier lets go of a fiber (`tryLetGoOf()`). It does so for the next 256 once an idle worker has
+  seen one wait. A released fiber is woken onto its last carrier, and another claims it only while that is busy. A trap is the last resort, because it changes the protection of a page.
+- **Following.** A Thread that runs briefly, and that another carrier keeps waking, goes there. Each time it is stolen it waits twice as long before it does so again.
+
+`jsThreadsMoveAtEveryWait` is for tests, and `logJSThreadScheduler` counts the moves.
 
 ### What Threads of one carrier still share
 

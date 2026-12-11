@@ -537,6 +537,8 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, jsThreadStealDelay, 5, Normal, "microseconds for which new Threads are left to the carrier that made them"_s) \
     v(Bool, useJSThreadLending, false, Normal, "A kernel thread whose VM has to wait goes on with another VM."_s) \
     v(Bool, useJSThreadInlineJoin, true, Normal, "join() runs a Thread that has not started."_s) \
+    v(Bool, useJSThreadMigration, false, Normal, "A Thread that waits in compiled code may go on with another VM, and on another stack."_s) \
+    v(Bool, jsThreadsMoveAtEveryWait, false, Normal, "For tests of useJSThreadMigration."_s) \
     v(Bool, logJSThreadScheduler, false, Normal, "Print what the scheduler has done whenever no Thread is left."_s) \
     v(Bool, gcAtEnd, false, Normal, "If true, the jsc CLI will do a GC before exiting"_s) \
     v(Bool, forceGCSlowPaths, false, Normal, "If true, we will force all JIT fast allocations down their slow paths."_s) \

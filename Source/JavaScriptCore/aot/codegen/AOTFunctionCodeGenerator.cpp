@@ -22,6 +22,7 @@
 #include "AOTMachinePrinter.h"
 #include "AOTMachineBuilder.h"
 #include "AOTMachineChecker.h"
+#include "AOTMovableFrames.h"
 #include "AOTStraightEmitter.h"
 #include "AOTStubAssembler.h"
 #include "CPU.h"
@@ -56,6 +57,7 @@ Machine::ProcedureTraits machineTraitsOf(const BuildContext& build, const CodeGe
     return {
         .savesFrameOnSuspend = savesFrameOnSuspend,
         .mayResumeOnOtherThread = savesFrameOnSuspend && inputs.program.usesThreads,
+        .mayMoveAtCalls = isX86_64() && !savesFrameOnSuspend && inputs.program.usesThreads,
         .sharesTablesWithOtherThreads = inputs.program.usesThreads,
         .hasHandlers = code.hasHandlers(),
         .rejectsOnThrow = rejectsOnThrow(inputs.program, conventions, unit),
@@ -193,6 +195,8 @@ GenerationResult FunctionCodeGenerator::appendOperations(bool mayLeaveBarriersTo
     }
     RELEASE_ASSERT(m_records.frame.savesFrameOnSuspend <= m_procedure.traits().savesFrameOnSuspend);
     RELEASE_ASSERT(m_records.frame.readsCallerFrame == unitReadsCallerFrame);
+    if (m_procedure.traits().mayMoveAtCalls)
+        m_valuesOfProgram = generator.valuesOfProgram();
 
     m_statistics.count(StatisticID::OperationsEmitted, m_code.numberOfOperationsInOrder());
     return GenerationResult::Generated;
@@ -367,6 +371,11 @@ CompiledCode FunctionCodeGenerator::emitCode()
     }
 
     CompiledCode compiled = describeCode(build, m_inputs, m_code, m_records, EmittedCode { buffer, m_procedure, m_stackChecks, WTF::move(*relocations) });
+    if (m_procedure.traits().mayMoveAtCalls && !m_straightEmitter) {
+        // That check goes by the VM that has made a cell.
+        compiled.frame.mayChangeVM = !AOT::hasFlag(build.options().sharingSwitches, Wire::SharingSwitch::CheckSharingAtRunTime) && frameMayChangeVM(m_procedure, m_inputs.heaps, m_valuesOfProgram.span());
+        compiled.frame.mayChangeAddress = !m_records.frame.spillsArgumentRegisters && frameMayChangeAddress(m_procedure);
+    }
     if (m_worker.types.hasMadeTexts())
         copyMadeTextsMentionedBy(compiled.body, m_worker.types);
     return compiled;
