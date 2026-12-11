@@ -84,6 +84,8 @@ public:
 
     JS_EXPORT_PRIVATE std::optional<uint32_t> findOrderWord(LayoutID, std::span<const FieldIndex> fieldsWithStorage) const;
     JS_EXPORT_PRIVATE size_t lengthOfLongestBeginningWithOrderWord(LayoutID, std::span<const FieldIndex> fieldsWithStorage) const;
+    // Of the order in which the most of those others stand next to the field.
+    std::optional<KeyOrderContinuation> continuationCreatingAmong(LayoutID, FieldIndex created, std::span<const FieldIndex> others) const;
     JS_EXPORT_PRIVATE std::optional<KeyOrderContinuation> firstContinuationCreating(LayoutID, std::span<const FieldIndex> createdFieldsWithStorage) const;
     JS_EXPORT_PRIVATE std::optional<KeyOrderContinuation> secondContinuationCreating(LayoutID, FieldIndex createdFieldWithStorage) const;
     JS_EXPORT_PRIVATE std::optional<KeyOrderContinuation> continuationCreatingBehindFewestKeys(LayoutID, std::span<const FieldIndex> createdFieldsWithStorage) const;

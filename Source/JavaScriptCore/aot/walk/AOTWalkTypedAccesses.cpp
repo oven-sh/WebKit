@@ -6753,9 +6753,15 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
         test.setObjectOperand(object);
         test.setLayout(receivers->members[0]);
         test.setFields(std::span<const FieldIndex> { });
-        if (!pass(WTF::move(test)))
+        Reference built = walker.isUnreachable() ? Reference() : walker.build(WTF::move(test));
+        if (!built)
             return;
-        walker.state().noteOrderWord(object, unorderedOrderWord);
+        // A shared test answers no, and each shared store asks for itself.
+        if (!built.isValue() || !walker.code().at(built.id()).isShared()) {
+            continueIfCheckPasses(built);
+            walker.state().noteOrderWord(object, unorderedOrderWord);
+        } else
+            walker.state().recordCellFacts(object, CellFact::NoExtraProperties);
     }
     for (PropertyKeyID key : keysAskedAmongExtras) {
         if (asksForNoExtraProperties || asksForWholeWord)

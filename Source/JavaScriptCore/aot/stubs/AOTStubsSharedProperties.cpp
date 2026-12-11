@@ -408,7 +408,10 @@ void Access::store(PutMode mode)
 
     Jump keyIsNoCell = namedBy == NamedBy::Key ? jit.branchIfNotCell(name) : Jump();
     JumpList hasNoSlot;
-    findSlotOfCell(accessFor(mode), hasNoSlot);
+    slowPath.append(jit.branchIfNotCell(receiver));
+    if (namedBy == NamedBy::Number && jit.options().hasOneInstance && Ownership::isOn())
+        storeFieldByTableAsOwner(jit, { .receiver = receiver, .name = name, .index = T14, .table = header, .nameHasColumn = false, .receiverIsCell = true }, value, T10, operationFor(mode));
+    findSlot(accessFor(mode), Address(receiver, JSCell::structureIDOffset()), hasNoSlot);
 
     armFor({ Slot::Kind::Value }, [&](const CachedSlot& slot) {
         lock();

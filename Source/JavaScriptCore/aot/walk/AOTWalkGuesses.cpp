@@ -9838,7 +9838,7 @@ static void openGuessWithTest(Walker& walker, Reference value, const TestOfGuess
                 noteVariableBeforeRange(index.value(read), proven);
         }
         std::optional<uint32_t> likelyOrderWord;
-        if (!stretch.orderWordAskedFor && !stretch.storesThatLookAtCell.isEmpty() && proven)
+        if (!stretch.orderWordAskedFor && !stretch.storesThatLookAtCell.isEmpty() && proven && !isSharedOperation(walker, stretch.storesThatLookAtCell[0]))
             likelyOrderWord = findLikelyOrderWordInFrontOfStores(walker, ValueID(first), stretch.storesThatLookAtCell.span(), proven);
         if (likelyOrderWord) {
             StretchOfGuess inner { end, 0, { } };

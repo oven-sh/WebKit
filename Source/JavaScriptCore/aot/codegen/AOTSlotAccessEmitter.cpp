@@ -32,6 +32,7 @@
 #include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyKeys.h"
 #include "AOTStubsSharedProperties.h"
+#include "AOTSweep.h"
 #include "AOTThrowEmitter.h"
 #include "AOTTypeArena.h"
 #include "CCallHelpers.h"
@@ -1002,8 +1003,17 @@ void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell
 
     const bool needsStorage = needsStorageFor(slot, storedType);
     const bool overwrites = slot.isOutOfLine() && !sharedStoreIsExpectedToCreate(value) && representsAbsentAsZero(slot.representation) && needsStorage;
-    auto testStep = [&] { return testLikeliestKeyOrderStep(cell, setOfMembersWithField(access), singleElementSpan(access.key)); };
-    const bool creates = value.opcode() == Opcode::PutSlotOrAdd && mayCreateListedField(access) && testStep();
+    const bool mayCreate = value.opcode() == Opcode::PutSlotOrAdd && mayCreateListedField(access);
+    const uint32_t reach = mayCreate ? 128 : 0;
+    Vector<PropertyKeyID, 16> keysCreatedNearby;
+    const uint32_t here = value.id().index();
+    for (uint32_t index = here - std::min(here, reach); index < std::min<uint32_t>(here + reach, m_code.numberOfValues()); ++index) {
+        const Operation& other = operationAt(ValueID(index));
+        if (other.opcode == Opcode::PutSlotOrAdd && other.key() != access.key && underlyingCellOf(m_code, other.objectOperand()) == underlyingCellOf(m_code, value->objectOperand()))
+            keysCreatedNearby.appendIfNotContains(other.key());
+    }
+    auto testStep = [&] { return testLikeliestKeyOrderStep(cell, setOfMembersWithField(access), singleElementSpan(access.key), keysCreatedNearby.span()); };
+    const bool creates = mayCreate && testStep();
     if (!overwrites && !creates)
         return;
 
@@ -1330,7 +1340,7 @@ bool SlotAccessEmitter::mayCreateListedField(const FieldAccess& access) const
     return m_plan.slots().storeMayListKey(access);
 }
 
-static std::optional<KeyOrderContinuation> firstContinuationCreatingSlots(const Program& program, const Plan& plan, LayoutID member, std::span<const PropertyKeyID> createdKeys)
+static std::optional<KeyOrderContinuation> firstContinuationCreatingSlots(const Program& program, const Plan& plan, LayoutID member, std::span<const PropertyKeyID> createdKeys, std::span<const PropertyKeyID> keysCreatedNearby = { })
 {
     Vector<FieldIndex, 4> fields;
     for (PropertyKeyID key : createdKeys) {
@@ -1339,7 +1349,14 @@ static std::optional<KeyOrderContinuation> firstContinuationCreatingSlots(const 
             return std::nullopt;
         fields.append(*field);
     }
-    return plan.keyOrders().firstContinuationCreating(member, fields.span());
+    if (keysCreatedNearby.empty())
+        return plan.keyOrders().firstContinuationCreating(member, fields.span());
+    RELEASE_ASSERT(fields.size() == 1);
+    for (PropertyKeyID key : keysCreatedNearby) {
+        if (std::optional<FieldIndex> field = plan.slots().findField(program, member, key))
+            fields.append(*field);
+    }
+    return plan.keyOrders().continuationCreatingAmong(member, fields[0], fields.subspan(1));
 }
 
 uint64_t SlotAccessEmitter::granuleBitsWithFieldsBehind(const FieldAccess& access) const
@@ -1393,13 +1410,13 @@ uint64_t SlotAccessEmitter::granuleBitsWithLaterStores(const ValueContext& value
     return granuleBitsWithFieldsBehind(access) | stored;
 }
 
-static std::optional<KeyOrderContinuation> findSlotContinuationOfEveryMember(const Program& program, const Plan& plan, std::span<const LayoutID> members, std::span<const PropertyKeyID> createdKeys)
+static std::optional<KeyOrderContinuation> findSlotContinuationOfEveryMember(const Program& program, const Plan& plan, std::span<const LayoutID> members, std::span<const PropertyKeyID> createdKeys, std::span<const PropertyKeyID> keysCreatedNearby = { })
 {
     std::optional<KeyOrderContinuation> common;
     for (LayoutID member : members) {
         if (plan.shapes().shapesOf(member).count != 1)
             return std::nullopt;
-        std::optional<KeyOrderContinuation> continuation = firstContinuationCreatingSlots(program, plan, member, createdKeys);
+        std::optional<KeyOrderContinuation> continuation = firstContinuationCreatingSlots(program, plan, member, createdKeys, keysCreatedNearby);
         if (!continuation || (common && *common != *continuation))
             return std::nullopt;
         common = continuation;
@@ -1413,11 +1430,11 @@ Condition SlotAccessEmitter::hasOrderAndShapeWords(CellPointer cell, Word32 shap
     return equal(bitOr(bitXor(orderWord, word32(static_cast<int32_t>(words))), bitXor(shapeWord, word32(static_cast<int32_t>(words >> 32)))), word32(0));
 }
 
-std::optional<KeyOrderStep> SlotAccessEmitter::testLikeliestKeyOrderStep(CellPointer cell, LayoutSetID receivers, std::span<const PropertyKeyID> createdKeys)
+std::optional<KeyOrderStep> SlotAccessEmitter::testLikeliestKeyOrderStep(CellPointer cell, LayoutSetID receivers, std::span<const PropertyKeyID> createdKeys, std::span<const PropertyKeyID> keysCreatedNearby)
 {
     const ShapeTable& shapes = m_plan.shapes();
     std::span<const LayoutID> members = membersOf(types(), receivers);
-    if (std::optional<KeyOrderContinuation> common = findSlotContinuationOfEveryMember(m_program, m_plan, members, createdKeys))
+    if (std::optional<KeyOrderContinuation> common = findSlotContinuationOfEveryMember(m_program, m_plan, members, createdKeys, keysCreatedNearby))
         return KeyOrderStep { equal(emitter<ShapeTestEmitter>().orderWordOfAnyCell(cell), static_cast<int32_t>(common->orderWordBefore)), word32(static_cast<int32_t>(common->orderWordAfter)) };
     static_assert(offsetOfShapeWord == offsetOfOrderWord + sizeof(uint32_t) && !(offsetOfOrderWord % sizeof(uint64_t)) && std::endian::native == std::endian::little);
     auto isOfProgram = [&](LayoutID member) {
@@ -1429,7 +1446,7 @@ std::optional<KeyOrderStep> SlotAccessEmitter::testLikeliestKeyOrderStep(CellPoi
     if (isLibraryCode(m_program, m_program.at(m_unit.function)))
         std::ranges::stable_partition(likeliestFirst, isOfProgram);
     for (LayoutID member : likeliestFirst) {
-        std::optional<KeyOrderContinuation> continuation = firstContinuationCreatingSlots(m_program, m_plan, member, createdKeys);
+        std::optional<KeyOrderContinuation> continuation = firstContinuationCreatingSlots(m_program, m_plan, member, createdKeys, keysCreatedNearby);
         if (!continuation)
             continue;
         uint64_t wordsBefore = static_cast<uint64_t>(AOT::shapeWordOf(shapes.generalShapeOf(member))) << 32 | continuation->orderWordBefore;
