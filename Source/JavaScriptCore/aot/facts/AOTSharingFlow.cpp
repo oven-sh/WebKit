@@ -358,6 +358,12 @@ Object Flow::objectOf(BuiltinID id, ObjectKind kind)
     const Builtin& entry = builtins.at(id);
     at(object).builtin = id;
     at(object).isOfHost = entry.origin == BuiltinOrigin::Host || entry.flags.contains(BuiltinFlag::IsGlobalObject);
+    if (kind == ObjectKind::Builtin) {
+        // The table does not list all the members of these.
+        at(object).mayHaveLazyMembers = entry.flags.contains(BuiltinFlag::IsGlobalObject) || (at(object).isOfHost && entry.kind == BuiltinKind::Namespace);
+        for (BuiltinID member : builtins.membersOf(id))
+            at(object).mayHaveLazyMembers |= builtins.at(member).origin == BuiltinOrigin::Host && builtins.at(member).flags.contains(BuiltinFlag::IsLazilyCreated);
+    }
     if (kind == ObjectKind::Builtin && entry.prototypeLink != BuiltinPrototypeLink::Null)
         add(storedIn(object, Slot::Prototype), entry.prototypeLink == BuiltinPrototypeLink::Builtin ? objectOf(entry.inheritsFrom) : unknownObject);
     return object;
@@ -1131,7 +1137,7 @@ void Flow::access(const AccessData& data)
     accesses.append(data);
     follows(data.base, data.loaded);
     const Set& set = m_sets[at(data.base).set];
-    if (set.isConstant && !isUnknown(set.members[0]) && !at(set.members[0]).isError)
+    if (set.isConstant && !isUnknown(set.members[0]) && !at(set.members[0]).isError && !at(set.members[0]).mayHaveLazyMembers)
         return;
     watch(data.base, [this, step = data.step, key = data.key, kind = data.kind](Object object) {
         if (isUnknown(object) && !at(object).entry) {
@@ -1144,6 +1150,9 @@ void Flow::access(const AccessData& data)
             // It may be something that a function of the program has given to the library.
             if (kind != AccessKind::Hold && confinementOf(at(object).entry) == Confinement::KeepsForAll && at(object).part == PartOfEntry::Other)
                 didRunUnknownCode(step, worldOf(step));
+        } else if (at(object).mayHaveLazyMembers) {
+            if (kind == AccessKind::Reshape || (kind != AccessKind::Hold && (!key || key.isTextWildcard())))
+                didRunLibrary(step);
         } else if (at(object).isError && kind != AccessKind::Hold && (!key || key.isProperty())) {
             // It gets its stack when it is first asked about its properties.
             whenFilled(m_hooksStackTraces, [this, step] { didRunUnknownCode(step); });
@@ -1275,7 +1284,7 @@ Node Flow::get(Step step, Node base, Key key, Depth depth, Node receiver)
     Node result = newNode(step);
     access({ step, base, key, AccessKind::Read, depth > Depth::Own, result, { } });
     lookUp(step, base, key, depth, result, [=, this, callGetter = Handler()](Object found, Object object) mutable {
-        if (at(found).isOfHost && at(object).kind == ObjectKind::Builtin && isMadeByLibrary(at(found).builtin))
+        if (at(found).isOfHost && (at(object).kind == ObjectKind::Builtin || at(found).kind == ObjectKind::Builtin) && isMadeByLibrary(at(found).builtin))
             didRunLibrary(step, at(found).builtin);
         if (!at(found).isAccessor())
             return add(result, found);
@@ -1313,6 +1322,8 @@ void Flow::set(Step step, Node base, Key key, Node value, Node receiver)
         store(step, select(step, base, [](auto& data) { return !data.is(BuiltinClasses::ThreadLocal); }), key, value);
     else
         store(step, receiver ? receiver : base, key, value);
+    if (receiver)
+        whenFilled(select(step, receiver, [](auto& data) { return data.mayHaveLazyMembers; }), [=, this] { didRunLibrary(step); });
     access({ step, base, key, AccessKind::Read, true, { }, { } });
     lookUp(step, base, key, Depth::Chain, { }, [=, this, callSetter = Handler()](Object found, Object object) mutable {
         if (!at(found).isAccessor() || at(found).kind == ObjectKind::Getter || (at(object).entry && found == libraryProperty))
@@ -1378,7 +1389,7 @@ void Flow::forEachOwnKey(Step step, Node source, WTF::Function<void(Key)>&& func
     });
     watch(source, [=, this](Object object) {
         // The members of the engine's objects are not enumerable.
-        if (isUnknown(object) || (at(object).kind == ObjectKind::Builtin && at(object).isOfHost))
+        if (isUnknown(object) || at(object).hasMembersOfHost())
             return subscribe(m_unknown, handler, unknownObject);
         subscribe(storedKeysOf(object), handler, object);
         subscribe(changesByUnknownCode(object, sideOf(step)), handler, unknownObject);
@@ -1955,6 +1966,8 @@ void Flow::mayPrintLater(Step step, Node values)
     watch(values, [this, step](Object object) {
         if (isUnknown(object) || (at(object).isMadeByProgram() && !at(object).isAccessor()))
             addEdge(step, at(printerOf(object, step)).activation, EdgeKind::Later);
+        else if (at(object).mayHaveLazyMembers)
+            didRunLibrary(step);
     });
 }
 
