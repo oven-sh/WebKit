@@ -20,6 +20,7 @@
 #include "VMEntryScope.h"
 #include <wtf/OSAllocator.h>
 #include <wtf/RunLoop.h>
+#include <wtf/SetForScope.h>
 #include <wtf/StackPointer.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -94,6 +95,7 @@ auto ThreadWaiter::sleep(MonotonicTime deadline) -> Result
         bool isIdle = false;
         BlockingScope::run(WhileBlocked::ChangeAnything, [&] {
             Locker locker { member.parkingLock };
+            SetForScope isBlocked { member.waiterForOtherThreads, deadline.isInfinity() || m_looksForDeadlock ? this : nullptr };
             isIdle = sleepUntilWokenOrIdle(member, member.parkingCondition, member.parkingLock, deadline, shouldWake);
         });
         if (isIdle) {
@@ -116,6 +118,12 @@ auto ThreadWaiter::sleep(MonotonicTime deadline) -> Result
         if (MonotonicTime::now() >= deadline)
             return Result::TimedOut;
     }
+}
+
+bool ThreadWaiter::sleepAndFindDeadlock(Seconds duration)
+{
+    m_looksForDeadlock = true;
+    return sleep(MonotonicTime::now() + duration) == Result::TimedOut && m_vm.group()->scheduler().areOtherThreadsBlocked(m_vm) && !m_isWoken.load();
 }
 
 bool ThreadWaiterQueue::remove(ThreadWaiter& waiter)
@@ -609,6 +617,31 @@ bool ThreadScheduler::waitUntilNoThreadRuns()
         waiter->sleep();
     }
     return false;
+}
+
+bool ThreadScheduler::areOtherThreadsBlocked(VM& vm)
+{
+    Locker locker { m_lock };
+    Vector<VM*> others { &m_group.rootVM() };
+    for (auto& runner : m_runners) {
+        if (runner->requestsToResume && !runner->job)
+            return false;
+        if (runner->job && runner->vm)
+            others.append(runner->vm);
+    }
+    // One is starting or ending.
+    if (others.size() != m_numberOfRunningThreads + 1)
+        return false;
+    others.removeFirst(&vm);
+
+    auto waiterOf = [](VM* other) -> RefPtr<ThreadWaiter> {
+        Locker locker { other->groupMember()->parkingLock };
+        RefPtr waiter = other->groupMember()->waiterForOtherThreads;
+        return waiter && !waiter->m_isWoken.load() ? waiter : nullptr;
+    };
+    // If the second look finds the same, all of them were asleep between the two.
+    auto waiters = others.map(waiterOf);
+    return !waiters.contains(nullptr) && waiters == others.map(waiterOf);
 }
 
 void ThreadScheduler::didLeaveGarbage()

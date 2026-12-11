@@ -2557,7 +2557,7 @@ bool JSArray::isIteratorProtocolFastAndNonObservable()
     if (isPristine())
         return true;
 
-    if (structure->mayInterceptIndexedAccesses())
+    if (structure->mayInterceptIndexedAccesses() || isRestrictedToThread(this))
         return false;
 
     if (getPrototypeDirect() != globalObject->arrayPrototype())

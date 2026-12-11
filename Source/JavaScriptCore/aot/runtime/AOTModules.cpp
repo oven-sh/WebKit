@@ -7061,6 +7061,8 @@ void Modules::continueImport(JSPromise* importPromise, ModuleID module, std::opt
     if (threadsEnabled()) [[unlikely]] {
         waitForOtherThreads(module);
         RETURN_IF_EXCEPTION(scope, void());
+        if (vm.isThreadVM())
+            evaluation = settleOnCurrentThread(m_instance.globalObject, evaluation, recordIfExists(module));
     }
     switch (evaluation->status()) {
     case JSPromise::Status::Pending:

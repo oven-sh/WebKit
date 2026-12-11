@@ -1511,9 +1511,13 @@ void Flow::callObject(Object callee, Node calleeNode, const Call& given)
     Call call = given;
     if (call.newTarget == calleeNode)
         call.newTarget = nodeOf(callee);
-    if (callee == unknownObject)
+    if (callee == unknownObject) {
         callUnknown(call);
-    else if (data.kind == ObjectKind::Closure)
+        watch(call.thisValue, [this](Object receiver) {
+            if (at(receiver).kind == ObjectKind::Builtin)
+                add(passesForUnknown(receiver), unknownObject);
+        });
+    } else if (data.kind == ObjectKind::Closure)
         callClosure(callee, calleeNode, call);
     else
         callModel(callee, call.newTarget ? BuiltinCallMode::Construct : BuiltinCallMode::Call, call);

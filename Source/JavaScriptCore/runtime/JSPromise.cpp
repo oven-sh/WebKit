@@ -1424,7 +1424,7 @@ bool JSPromise::isThenFastAndNonObservable()
     if (structure == globalObject->promiseStructure())
         return true;
 
-    if (getPrototypeDirect() != globalObject->promisePrototype())
+    if (getPrototypeDirect() != globalObject->promisePrototype() || isRestrictedToThread(this))
         return false;
 
     VM& vm = globalObject->vm();

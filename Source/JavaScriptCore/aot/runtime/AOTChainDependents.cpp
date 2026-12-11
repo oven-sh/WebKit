@@ -644,6 +644,8 @@ static bool canWalkThrough(Structure* structure)
 {
     if (isProxyType(structure->typeInfo().type()))
         return false;
+    if (threadsEnabled() && isClassOfRestrictedObjects(structure->classInfoForCells())) [[unlikely]]
+        return false;
     return structure->isCompiledStructure() || (structure->prototypeQueriesAreCacheable() && !structure->typeInfo().getOwnPropertySlotIsImpure());
 }
 

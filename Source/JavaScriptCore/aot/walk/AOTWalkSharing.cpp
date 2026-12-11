@@ -431,6 +431,14 @@ void SharedAccessScope::noteSharedInput(Walker& walker, const BodyValue& value, 
     note(walker, WTF::move(entry));
 }
 
+static bool sharedAccessMayBecomeGetArrayLength(Walker& walker, const BodyValue& value)
+{
+    if (value.opcode() == Opcode::PropGet)
+        return value.key() == walker.program().keyOf(BuiltinNames::length);
+    Reference key = value.opcode() == Opcode::ElemGet ? walker.referenceOf(value.propertyOperand()) : Reference();
+    return key && !(walker.typeOf(key) && walker.types().at(walker.typeOf(key)).isNumber());
+}
+
 bool SharedAccessScope::walk(const BodyValue& value)
 {
     Walker& walker = m_walker;
@@ -466,6 +474,9 @@ bool SharedAccessScope::walk(const BodyValue& value)
         sharing.heaps.add(heapsOfSharedLists | heapsOfSharedBuiltins);
     sharing.ledger->lastVisits.set(m_site, ++sharing.ledger->numberOfVisits);
 
+    // GetArrayLength cannot throw.
+    if (m_isShared && sharing.heaps.contains(AbstractHeap::ArrayLengths) && sharedAccessMayBecomeGetArrayLength(walker, value) && walker.facts().sharing().mayRestrictObjects())
+        m_restraint = SharingRestraint::AsWritten;
     bool isLeftAsWritten = m_restraint == SharingRestraint::AsWritten && (accessesOfOneSharedObject.contains(value.opcode()) || value.opcode() == Opcode::Call);
     if (isLeftAsWritten) {
         value.forEachOperand([&](ValueID operand, uint32_t) {

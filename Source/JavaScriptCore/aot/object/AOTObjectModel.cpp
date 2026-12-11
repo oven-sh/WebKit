@@ -512,6 +512,8 @@ struct StructureTable::VariantMaps {
     {
         if (structure.layout().shape != variant.layout->shape || structure.storedPrototype() != variant.prototype)
             return false;
+        if (threadsEnabled() && structure.typeInfo().overridesGetPrototype() != variant.isRestricted)
+            return false;
         if (structure.mayBePrototype() != variant.mayBePrototype || structure.reportsReplacements() != variant.reportsReplacements || structure.hasSpareWord() != variant.hasSpareWord)
             return false;
         if (structure.hasExtraProperties() != variant.hasExtraProperties || structure.extraPropertiesStructure() != variant.extraPropertiesStructure)
@@ -947,7 +949,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES CompiledStructure* StructureTable::create(VM& vm,
     RELEASE_ASSERT(!variant.hasExtraProperties || !(layout.hasExtraPropertiesSlot || variant.hasSpareWord) == !!variant.heldExtraProperties);
     RELEASE_ASSERT(!variant.heldExtraProperties || (variant.hasExtraProperties && !variant.extraPropertiesStructure));
     variant.realm = realm;
-    CompiledStructure* structure = CompiledStructure::createForObject(vm, *templateStructure, variant);
+    CompiledStructure* structure = threadsEnabled() && variant.isRestricted ? Object::createStructure(vm, variant) : CompiledStructure::createForObject(vm, *templateStructure, variant);
     bool hasNonConfigurableField = variant.hasExtraProperties && std::ranges::any_of(layout.fields(), [](const FieldData& field) {
         return field.attributes() & PropertyAttribute::DontDelete;
     });
@@ -1041,6 +1043,7 @@ StructureTable::Variant StructureTable::variantOf(const CompiledStructure& struc
         variant.hasExtraProperties = true;
         variant.extraPropertiesStructure = structure.extraPropertiesStructure();
         variant.heldExtraProperties = structure.heldExtraProperties();
+        variant.isRestricted = threadsEnabled() && structure.typeInfo().overridesGetPrototype();
     }
     if (structure.hasOutOfLineKeyOrder())
         variant.outOfLineKeyOrder = structure.outOfLineKeyOrder();
@@ -1183,6 +1186,16 @@ CompiledStructure* StructureTable::asPrototype(VM& vm, const CompiledStructure& 
 {
     Variant variant = variantWithKeyOrderOf(current);
     variant.mayBePrototype = true;
+    return findOrCreate(vm, variant);
+}
+
+// Compiled code asks for the prototype only if it may not be that of the layout.
+CompiledStructure* StructureTable::asRestricted(VM& vm, const CompiledStructure& current)
+{
+    ASSERT(current.hasExtraProperties());
+    Variant variant = variantWithKeyOrderOf(current);
+    variant.hasOtherPrototype = true;
+    variant.isRestricted = true;
     return findOrCreate(vm, variant);
 }
 

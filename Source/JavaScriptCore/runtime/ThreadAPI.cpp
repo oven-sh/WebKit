@@ -9,8 +9,10 @@
 #include "AOTCompiledCallee.h"
 #include "AOTImage.h"
 #include "AOTObject.h"
+#include "AOTObjectModel.h"
 #include "AOTProgramTables.h"
 #include "AOTPropertyWalk.h"
+#include "AOTSlotAccess.h"
 #include "ErrorInstanceInlines.h"
 #include "ErrorPrototype.h"
 #include "GetterSetter.h"
@@ -641,7 +643,94 @@ static JSValue modifyPropertyAtomically(JSGlobalObject* globalObject, VM& vm, At
     }
 }
 
-EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* callFrame, PropertyAtomic operation)
+#if ENABLE(AOT)
+// Empty if it takes a conversion, an allocation or a look into a cell.
+static ALWAYS_INLINE JSValue valueAfterSimpleAtomic(PropertyAtomic operation, JSValue current, JSValue operand, JSValue replacement)
+{
+    bool areInt32s = current.isInt32() && operand.isInt32();
+    bool areNumbers = current.isNumber() && operand.isNumber();
+    switch (operation) {
+    case PropertyAtomic::Add:
+        if (areInt32s)
+            return jsNumber(static_cast<int64_t>(current.asInt32()) + operand.asInt32());
+        return areNumbers ? jsNumber(purifyNaN(current.asNumber() + operand.asNumber())) : JSValue();
+    case PropertyAtomic::Sub:
+        return areNumbers ? jsNumber(purifyNaN(current.asNumber() - operand.asNumber())) : JSValue();
+    case PropertyAtomic::And:
+        return areInt32s ? jsNumber(current.asInt32() & operand.asInt32()) : JSValue();
+    case PropertyAtomic::Or:
+        return areInt32s ? jsNumber(current.asInt32() | operand.asInt32()) : JSValue();
+    case PropertyAtomic::Xor:
+        return areInt32s ? jsNumber(current.asInt32() ^ operand.asInt32()) : JSValue();
+    case PropertyAtomic::Store:
+    case PropertyAtomic::Exchange:
+        return operand;
+    case PropertyAtomic::CompareExchange:
+        if (current == operand)
+            return replacement;
+        if (areNumbers)
+            return current.asNumber() == operand.asNumber() || (std::isnan(current.asNumber()) && std::isnan(operand.asNumber())) ? replacement : current;
+        return current.isString() || current.isBigInt() ? JSValue() : current;
+    case PropertyAtomic::Load:
+    case PropertyAtomic::Notify:
+    case PropertyAtomic::Wait:
+    case PropertyAtomic::WaitAsync:
+        break;
+    }
+    return { };
+}
+
+// Like a store by compiled code, this counts on a filled slot being moved or frozen only while this thread is stopped.
+// It does nothing if it returns the empty value.
+static ALWAYS_INLINE JSValue tryAtomicOnSlotWithoutLock(CallFrame* callFrame, PropertyAtomic operation)
+{
+    AOT::Object* object = AOT::compiledObjectOrNull(callFrame->uncheckedArgument(0));
+    JSValue key = callFrame->argument(1);
+    const StringImpl* name = key.isString() ? asString(key)->tryGetValueImpl() : key.isSymbol() ? &asSymbol(key)->uid() : nullptr;
+    if (!object || !name || (key.isString() && !name->isAtom()))
+        return { };
+    AOT::State& state = object->state();
+    const AOT::FieldData* field = object->fieldNamed(state, static_cast<UniquedStringImpl*>(const_cast<StringImpl*>(name)));
+    if (!field || field->isAccessor() || field->isOutOfLine() || field->holdsRawValueFromBirth || !object->mayBeShared())
+        return { };
+    if (operation != PropertyAtomic::Load && (!object->layout().hasSharedStoresInCode || object->attributesOf(*field) & PropertyAttribute::ReadOnly))
+        return { };
+
+    VM& vm = *state.instance.vm;
+    JSValue operand = callFrame->argument(2);
+    JSValue replacement = callFrame->argument(3);
+    auto perform = [&]<typename Word>(Word, AOT::SlotRepresentation representation) ALWAYS_INLINE_LAMBDA -> JSValue {
+        auto& slot = *std::bit_cast<std::atomic<Word>*>(std::bit_cast<uintptr_t>(object) + field->slot.offset);
+        for (Word word = slot.load();;) {
+            uint64_t bits = word;
+            if (AOT::slotHoldsAbsent(representation, &bits) || (AOT::isListedOnlyByKeyOrder(representation) && bits == AOT::bitsBeforeCreation(representation)))
+                return { };
+            JSValue current = AOT::readSlot(representation, &bits, state.instance);
+            if (operation == PropertyAtomic::Load || !current)
+                return current;
+            JSValue next = valueAfterSimpleAtomic(operation, current, operand, replacement);
+            if (!next || (operation == PropertyAtomic::CompareExchange && next == current))
+                return next;
+            if (!state.objects->layouts.accept(*field, next) || !AOT::tryWriteSlot(state.instance, representation, &bits, next))
+                return { };
+            if (slot.compare_exchange_strong(word, static_cast<Word>(bits))) {
+                vm.writeBarrier(object, next);
+                return operation == PropertyAtomic::Store ? operand : current;
+            }
+        }
+    };
+    const AOT::SlotRepresentation representation = field->slot.representation();
+    JSValue result;
+    if (representation == AOT::SlotRepresentation::JSValue)
+        result = perform(uint64_t(), AOT::SlotRepresentation::JSValue);
+    else if (unsigned width = AOT::widthOf(representation); width != sizeof(uint16_t))
+        result = width == sizeof(uint64_t) ? perform(uint64_t(), representation) : width == sizeof(uint32_t) ? perform(uint32_t(), representation) : perform(uint8_t(), representation);
+    vm.didSynchronizeWithOtherThreads();
+    return result;
+}
+#endif
+
+static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject* globalObject, CallFrame* callFrame, PropertyAtomic operation)
 {
     auto didSynchronize = makeScopeExit([&] {
         globalObject->vm().didSynchronizeWithOtherThreads();
@@ -701,6 +790,15 @@ EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* ca
         modify();
     RETURN_IF_EXCEPTION(scope, { });
     return JSValue::encode(operation == PropertyAtomic::Store ? operand : previous);
+}
+
+EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* callFrame, PropertyAtomic operation)
+{
+#if ENABLE(AOT)
+    if (JSValue result = tryAtomicOnSlotWithoutLock(callFrame, operation))
+        return JSValue::encode(result);
+#endif
+    return performPropertyAtomicUnderLock(globalObject, callFrame, operation);
 }
 
 } // namespace JSC

@@ -35,8 +35,13 @@ public:
     enum class Result : uint8_t { Woken, TimedOut, Terminated };
     // With Terminated, and only then, an exception has been thrown.
     Result sleep(MonotonicTime deadline = MonotonicTime::infinity());
+    // Sleeps for at most that long. True if it has not been woken and never will be, because every thread of the group is
+    // waiting for another. May throw termination.
+    bool sleepAndFindDeadlock(Seconds);
 
 private:
+    friend class ThreadScheduler;
+
     explicit ThreadWaiter(VM& vm)
         : m_vm(vm)
     {
@@ -44,6 +49,7 @@ private:
 
     VM& m_vm;
     std::atomic<bool> m_isWoken { false };
+    bool m_looksForDeadlock { false };
     DeferredWorkTimer::WeakTicket m_ticket;
     Continuation m_continuation;
 };
@@ -121,6 +127,8 @@ public:
     // On the root VM's thread. Terminates the threads and returns when each has been through Client::willDestroyVM().
     // The root VM's destructor does it too.
     JS_EXPORT_PRIVATE void shutDownThreads();
+
+    bool areOtherThreadsBlocked(VM&);
 
     void didLeaveGarbage();
     void destroyThreads();
