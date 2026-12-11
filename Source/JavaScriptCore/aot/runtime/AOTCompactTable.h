@@ -512,6 +512,7 @@ public:
     static void clear(JSGlobalObject*, JSObject* owner);
     static CompactStorage::Position next(VM&, JSCell* storage, uint32_t entry);
     static CompactStorage::Position nextBehindDeletedEntry(VM&, JSCell* storage, uint32_t entry);
+    static CompactStorage::Position nextInSuccessor(VM&, JSCell* storage, uint32_t entry);
     enum class KeysCopied : uint8_t { None, Values, Int32s };
     static KeysCopied tryCopyKeys(JSCell* storage, std::span<EncodedJSValue> copies);
     template<typename Functor>

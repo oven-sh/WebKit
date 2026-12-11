@@ -1034,7 +1034,15 @@ static Ref<StringImpl> makeCharactersOfKey(StringImpl& base, unsigned offset, st
     if constexpr (std::is_same_v<CharacterType, Latin1Character>)
         return StringImpl::create(characters, hash);
     else {
-        Ref copy = StringImpl::create8BitIfPossible(characters);
+        std::array<Latin1Character, maxLengthOfCopiedKey> narrowed;
+        char16_t bitsOfAll = 0;
+        for (size_t i = 0; i < characters.size(); ++i) {
+            narrowed[i] = static_cast<uint8_t>(characters[i]);
+            bitsOfAll |= characters[i];
+        }
+        if (WTF::isLatin1(bitsOfAll))
+            return StringImpl::create(std::span<const Latin1Character> { narrowed }.first(characters.size()), hash);
+        Ref copy = StringImpl::create(characters);
         copy->hash();
         return copy;
     }
@@ -1331,21 +1339,31 @@ NEVER_INLINE CompactStorage::Position CompactTable::nextBehindDeletedEntry(VM&, 
 
 CompactStorage::Position CompactTable::next(VM& vm, JSCell* storage, uint32_t entry)
 {
+    if (!storage)
+        return { };
+    auto* table = uncheckedDowncast<CompactTable>(storage);
+    if (table->m_status != Status::Live) [[unlikely]] {
+        MUST_TAIL_CALL return nextInSuccessor(vm, storage, entry);
+    }
+    if (entry >= table->m_used)
+        return { };
+    JSValue key = table->keyAt(entry);
+    if (!key) [[unlikely]] {
+        MUST_TAIL_CALL return nextBehindDeletedEntry(vm, storage, entry);
+    }
+    table->didWalk();
+    return { table, entry, key, table->valueAt(entry) };
+}
+
+NEVER_INLINE CompactStorage::Position CompactTable::nextInSuccessor(VM& vm, JSCell* storage, uint32_t entry)
+{
     for (;;) {
         if (!storage)
             return { };
         auto* table = uncheckedDowncast<CompactTable>(storage);
         switch (table->m_status) {
-        case Status::Live: {
-            if (entry >= table->m_used)
-                return { };
-            JSValue key = table->keyAt(entry);
-            if (!key) [[unlikely]] {
-                MUST_TAIL_CALL return nextBehindDeletedEntry(vm, storage, entry);
-            }
-            table->didWalk();
-            return { table, entry, key, table->valueAt(entry) };
-        }
+        case Status::Live:
+            MUST_TAIL_CALL return next(vm, storage, entry);
         case Status::Striped:
             if (StripedTable* stripes = table->stripes())
                 stripes->lockOwnerAndSettle();
