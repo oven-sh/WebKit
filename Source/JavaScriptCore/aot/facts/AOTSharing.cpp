@@ -1092,7 +1092,8 @@ void Classifier::findRaces()
         if (!m_flow.isUnknown(object) && !(m_flow.at(object).kind == ObjectKind::Builtin && m_flow.mayBeWrittenAsUnknown(object)))
             return;
         auto overlaps = [&](Key key) { return m_flow.mayOverlap(key, access.key); };
-        if (std::ranges::any_of(writtenAsLocal, overlaps) || (m_offMainThread.contains(access.step) && std::ranges::any_of(writtenAsUnknown, overlaps)))
+        bool mayMakePrototype = threadsRunLocalCode() && m_flow.isUnknown(object) && access.key == m_flow.keyOf(BuiltinNames::prototype);
+        if (mayMakePrototype || std::ranges::any_of(writtenAsLocal, overlaps) || (m_offMainThread.contains(access.step) && std::ranges::any_of(writtenAsUnknown, overlaps)))
             judge(access.step, object, Sharing::Shared);
     };
     Vector<Step> usersOfUnknown;
@@ -1104,7 +1105,7 @@ void Classifier::findRaces()
             return;
         }
         const OfObject& state = at(object);
-        // Local code may be the first to ask a function for its name.
+        // Local code may be the first to ask a function for its prototype.
         if (const ObjectData& data = m_flow.at(object); data.kind == ObjectKind::Closure && data.localReach == Reach::Exposed && !m_flow.objectsOf(data.passesForUnknown).empty() && (!access.key || access.key.isProperty()))
             return judge(access.step, object, Sharing::Shared);
         // The host adds to its own objects on any thread.
