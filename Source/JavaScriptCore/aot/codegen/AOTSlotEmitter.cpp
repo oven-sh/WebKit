@@ -79,7 +79,13 @@ LValue SlotEmitter::loadRotated(TypedPointer pointer)
         jit.load32(CCallHelpers::Address(params[1].gpr(), offset), params[0].gpr());
         jit.rotateRight32(CCallHelpers::TrustedImm32(32 - rotationOfCell32), params[0].gpr());
     });
+    m_offsetsOfRotatedLoads.set(load, pointer.offset());
     return load;
+}
+
+LValue SlotEmitter::loadRotatedAgain(LValue load)
+{
+    return loadRotated(m_out.address(m_heaps.root, load->child(0), m_offsetsOfRotatedLoads.get(load)));
 }
 
 void SlotEmitter::storeRotated(TypedPointer pointer, LValue word)
