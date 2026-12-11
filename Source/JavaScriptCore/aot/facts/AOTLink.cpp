@@ -23,6 +23,7 @@
 #include "AOTLinkTypesTurnedOnce.h"
 #include "AOTLinkUnions.h"
 #include "AOTPhaseTimes.h"
+#include "AOTRaceAssumptions.h"
 #include "AOTStronglyConnectedComponents.h"
 #include <algorithm>
 #include <limits>
@@ -4054,9 +4055,6 @@ FunctionID WriterOfLink::onlyForwardedCallee(FunctionID caller, const SummaryCal
 Vector<WriterOfLink::CreatedCallback> WriterOfLink::collectOnceCallbacks() const
 {
     Vector<CreatedCallback> created;
-    // Two threads can both get past the test by which the wrapper runs its callback once.
-    if (m_program.usesThreads)
-        return created;
     BitVector callbacks;
     for (uint32_t index = 0; index < m_numberOfFunctions; ++index) {
         if (m_program.at(FunctionID(index)).syntax.contains(FunctionSyntax::RunsOncePerClosure))
@@ -4102,7 +4100,8 @@ void WriterOfLink::appendCallbacksCreatedOnce(FunctionID creator, std::span<cons
         }
     }
     for (size_t each = 0; each < numberOfClosures.size(); ++each) {
-        if (numberOfClosures[each] == 1)
+        // Two threads can both get past the test by which the wrapper runs its callback once.
+        if (numberOfClosures[each] == 1 && assumeMainThreadOnly(m_program, createdHere[each].callback))
             callbacks.append(createdHere[each].callback);
     }
 }
