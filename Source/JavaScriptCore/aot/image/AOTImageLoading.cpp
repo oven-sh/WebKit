@@ -20,6 +20,7 @@
 #include <wtf/PageBlock.h>
 #include <wtf/Scope.h>
 #include <wtf/StdLibExtras.h>
+#include <wtf/Vector.h>
 #include <wtf/threads/Signals.h>
 
 #if OS(DARWIN) || OS(LINUX) || OS(FREEBSD)
@@ -27,6 +28,7 @@
 #include <array>
 #include <errno.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 #if OS(DARWIN)
 #include <crt_externs.h>
@@ -129,8 +131,14 @@ using WTF::isAddressRandomizationDisabled;
 static bool isAddressRandomizationDisabled()
 {
     static const bool result = [] {
-        int persona = personality(0xffffffff);
-        return persona != -1 && persona & ADDR_NO_RANDOMIZE;
+        // Some seccomp filters kill a process that calls personality().
+        int file = open("/proc/self/personality", O_RDONLY | O_CLOEXEC);
+        if (file == -1)
+            return false;
+        std::array<char, 16> digits { };
+        ssize_t length = read(file, digits.data(), digits.size() - 1);
+        close(file);
+        return length > 0 && strtoul(digits.data(), nullptr, 16) & ADDR_NO_RANDOMIZE;
     }();
     return result;
 }
@@ -653,20 +661,32 @@ extern "C" __attribute__((used, retain)) const char JSC__AOT__startsOnlyWhereIts
 extern "C" __attribute__((used, retain)) const char JSC__AOT__savesSignedReturnAddresses[] = "return addresses: what a compiled program saves of them is signed";
 #endif
 
-#if OS(LINUX)
+#if OS(LINUX) || OS(WINDOWS)
 static void readAheadOfStart(std::span<const uint8_t> bytes, const ImageHeader& header)
 {
+#if OS(LINUX)
     static constexpr size_t sizeOfRequest = 128 * KB;
     auto request = [](std::span<const uint8_t> range) {
         uintptr_t end = std::bit_cast<uintptr_t>(range.data()) + range.size();
         for (uintptr_t start = WTF::roundDownToMultipleOf(WTF::pageSize(), std::bit_cast<uintptr_t>(range.data())); start < end; start += sizeOfRequest)
             madvise(std::bit_cast<void*>(start), std::min<size_t>(sizeOfRequest, end - start), MADV_WILLNEED);
     };
+#else
+    Vector<WIN32_MEMORY_RANGE_ENTRY, 8> ranges;
+    auto request = [&](std::span<const uint8_t> range) {
+        if (!range.empty())
+            ranges.append(WIN32_MEMORY_RANGE_ENTRY { const_cast<uint8_t*>(range.data()), range.size() });
+    };
+#endif
     request(bytes.subspan(header.codeOffset, std::min<uint64_t>(header.sizeOfCodeOfStart, header.executableSize)));
     for (ImageSection section : { ImageSection::ProgramTables, ImageSection::StringHeaders, ImageSection::ClosureWords, ImageSection::RegExps, ImageSection::RegExpHashes, ImageSection::Identifiers }) {
         const ImageSectionRange& range = header.sections[static_cast<size_t>(section)];
         request(bytes.subspan(range.offset, range.size));
     }
+#if OS(WINDOWS)
+    if (!ranges.isEmpty())
+        PrefetchVirtualMemory(GetCurrentProcess(), ranges.size(), ranges.mutableSpan().data(), 0);
+#endif
 }
 #endif
 
@@ -694,6 +714,8 @@ Wire::ImageVerdict useImage(std::span<const uint8_t> bytes, std::optional<ImageF
 #if OS(LINUX)
     if (header.sizeOfCodeOfStart)
         readAheadOfStart(bytes, header);
+#elif OS(WINDOWS)
+    readAheadOfStart(bytes, header);
 #endif
     if (header.sections[static_cast<size_t>(ImageSection::FaultSites)].size && !tryReserveLowPages())
         return ImageVerdict::LowPagesAccessible;

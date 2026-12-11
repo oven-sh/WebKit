@@ -302,7 +302,7 @@ static void checkEntries(const StubCatalog& catalog, StubKey body, std::initiali
 static void testBodyEntries()
 {
     StubCatalog catalog(StubOptions { });
-    checkEntries(catalog, getByVal(false), { getByVal(false), getByVal(true) });
+    checkEntries(catalog, getByVal(false), { getByVal(false), getByVal(true), getByValAskingViewsFirst() });
     checkEntries(catalog, getByValCached(), { getByValCached(), getByValCachedCells(), getByValCachedAtPlace(), getByValCachedBehindPlaces() });
     checkEntries(catalog, getByValKeepingRegisters(), { getByValKeepingRegisters(), getByValAtConstantIndex() });
     for (ECMAMode mode : { ECMAMode::strict(), ECMAMode::sloppy() })

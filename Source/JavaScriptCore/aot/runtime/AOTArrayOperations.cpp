@@ -605,7 +605,11 @@ static size_t copyIntoArray(VM& vm, JSArray* target, size_t targetIndex, JSObjec
     IndexingType shapeOfSource = isViewOfNumbers(source) ? static_cast<IndexingType>(NoIndexingShape) : static_cast<IndexingType>(source->indexingType() & IndexingShapeMask);
     if (isCopyOnWrite(target->indexingMode()) && !target->tryMakeWritable(vm))
         return 0;
-    if (shape == UndecidedShape || (shape == Int32Shape && shapeOfSource == DoubleShape)) {
+    auto firstElementNeedsContiguousStorage = [&] {
+        JSValue first = source->butterfly()->contiguous().at(source, static_cast<unsigned>(sourceIndex)).get();
+        return first && !first.isInt32();
+    };
+    if (shape == UndecidedShape || (shape == Int32Shape && (shapeOfSource == DoubleShape || (shapeOfSource == ContiguousShape && firstElementNeedsContiguousStorage())))) {
         bool holdsDoubles = shapeOfSource == DoubleShape || (shapeOfSource == NoIndexingShape && !isInt(typedArrayType(source->type())));
         if (holdsDoubles ? !target->tryMakeWritableDouble(vm).data() : shapeOfSource == ContiguousShape ? !target->tryMakeWritableContiguous(vm).data() : !target->tryMakeWritableInt32(vm).data())
             return 0;
@@ -631,7 +635,7 @@ static size_t copyIntoArray(VM& vm, JSArray* target, size_t targetIndex, JSObjec
     } else if ((shape == ContiguousShape && (shapeOfSource == ContiguousShape || shapeOfSource == Int32Shape)) || (shape == Int32Shape && shapeOfSource == Int32Shape)) {
         auto* to = std::bit_cast<EncodedJSValue*>(butterfly.contiguous().data()) + targetIndex;
         const auto* from = std::bit_cast<const EncodedJSValue*>(source->butterfly()->contiguous().data()) + sourceIndex;
-        if (from < to && to < from + count) {
+        if (count <= wordsTestedTogether || (from < to && to < from + count)) {
             for (; copied < count && from[copied]; ++copied)
                 to[copied] = from[copied];
         } else {
