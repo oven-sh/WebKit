@@ -666,8 +666,11 @@ ValueID SharedElementEmitter::receiverThatAloneGetsPattern(ValueID made) const
         return { };
     const Operation& call = operationAt(user);
     std::span<const ValueID> arguments = call.argumentsOperands();
-    std::optional<BuiltinBoxedStub> method = call.methodOfReceiverAsMade() ? m_program.builtins().boxedCallStubOf(call.methodOfReceiverAsMade()) : std::nullopt;
-    if (!method || !leavesPatternAsMade(*method, arguments.size()) || arguments[0] != boxed || std::ranges::contains(arguments.subspan(1), boxed) || call.thisValueOperand() == boxed)
+    const BuiltinID methods[] = { Builtins::StringPrototypeMatch, Builtins::StringPrototypeMatchAll, Builtins::StringPrototypeReplace, Builtins::StringPrototypeReplaceAll, Builtins::StringPrototypeSearch, Builtins::StringPrototypeSplit };
+    const bool takesPattern = call.calleeKey() && std::ranges::any_of(methods, [&](BuiltinID method) {
+        return call.calleeKey() == m_program.keyOf(m_program.builtins().at(method).name) && !m_program.isUnlocked(method);
+    });
+    if (!takesPattern || arguments.empty() || arguments[0] != boxed || std::ranges::contains(arguments.subspan(1), boxed) || call.thisValueOperand() == boxed)
         return { };
     const Operation& read = operationAt(call.calleeOperand());
     if (read.opcode != Opcode::PropGet || read.isFreeName() || read.key() != call.calleeKey() || m_code.blockOf(call.calleeOperand()) != m_code.blockOf(made))

@@ -446,7 +446,7 @@ RegExp* RegExp::forCurrentThreadSlow()
     auto* data = m_concurrentData.get();
     JSCellButterfly* copies = data ? data->copiesOfThreads.get() : nullptr;
     if (copies && index < copies->length()) [[likely]] {
-        if (JSValue copy = copies->get(index)) [[likely]]
+        if (JSValue copy = copies->toButterfly()->contiguous().atUnsafe(index).get()) [[likely]]
             return uncheckedDowncast<RegExp>(copy.asCell());
     }
     // An ordinary call here would have every path save the registers.

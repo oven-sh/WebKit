@@ -303,7 +303,7 @@ those points order the accesses cannot tell. A value for each thread would not d
 - The keys of the table are weak and its values strong. Making the property read-only fixes it for all threads, at what the thread that does so sees.
 
 Only a RegExp that `isSharedByThreads()` from its birth uses the table: in the interpreter all that the program makes, and in compiled code those that the
-analysis calls `Shared` (`sharesRegExpMadeAt()`). To machine code its `lastIndex` looks read-only, which costs other RegExps no test.
+analysis calls `Shared` (`sharesRegExpMadeAt()`), except a literal that only a method of a string is given. To machine code its `lastIndex` looks read-only, which costs other RegExps no test.
 So it is never a *private* `HeldRegExp`, for which that test is left out. Shared reads and stores, `replace()`, and matches in a stub or in line look for it among the recent entries of
 the table, which are mapped directly. Code that is about to store makes a missing entry by a leaf call, and a match has no poll between finding its entry and storing to it.
 Those stores take no lock, so a compiled program stops its other threads to make the `lastIndex` of a shared `/g` or `/y` RegExp read-only. The word of any other shared RegExp

@@ -583,6 +583,9 @@ void ResolvedCallEmitter::generateMatchHeldRegExpParts(const ValueContext& value
     match.isHeld = true;
     match.isPrivate = value->isPrivate();
     match.isExpected = value->isExpected();
+    // The matcher of a loop over matchAll() belongs to the loop, though it was made before the receiver was known to be a string.
+    if (m_facts.sharing().ofKind(SharedKind::RegExp) == Sharing::Shared && functionOf(value->overload()) == m_builtins.canonicalID(Builtins::StringPrototypeMatchAll))
+        SharedElementEmitter(m_generator).setRegExpIsShared(match.regExpObject, false);
     if (ValueID lastIndex = value->lastIndexOperand()) {
         Operand operand = get(lastIndex);
         match.lastIndexStored = operand.is<Word32>() ? signExtended(operand.as<Word32>()) : operand.as<Integer>();
