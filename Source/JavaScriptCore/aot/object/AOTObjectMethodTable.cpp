@@ -1141,6 +1141,9 @@ void Object::setPrototypeAtCreation(VM& vm, JSValue prototype)
 
 bool Object::setPrototype(JSObject* cell, JSGlobalObject* globalObject, JSValue prototype, bool shouldThrow)
 {
+    // To lock the prototype later would let other threads change the object.
+    if (threadsEnabled() && prototype.isObject()) [[unlikely]]
+        asObject(prototype)->didBecomePrototype(globalObject->vm());
     CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
     if (refusesCurrentThread(globalObject, cell)) [[unlikely]]
         return false;
@@ -1151,12 +1154,12 @@ bool Object::setPrototype(JSObject* cell, JSGlobalObject* globalObject, JSValue 
         return true;
     if (object->isNotExtensible())
         return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
-    // Keeps two threads from closing a cycle, as in JSObject::setPrototypeWithCycleCheck().
-    std::optional<EngineLocker> chainsLocker;
-    if (object->mayBeShared() && prototype.isObject()) [[unlikely]] {
-        asObject(prototype)->didBecomePrototype(vm);
-        if (object->mayBePrototype())
-            chainsLocker.emplace(EngineLock::Watchpoints);
+    // Only an object that is a prototype can close a cycle, and none becomes one while its lock is held.
+    if (object->isOpenToRunningThreads(vm) && object->mayBePrototype()) [[unlikely]] {
+        bool didSet = false;
+        vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([&] { didSet = setPrototype(cell, globalObject, prototype, false); }));
+        RETURN_IF_EXCEPTION(scope, false);
+        return didSet || typeError(globalObject, scope, shouldThrow, object->isNotExtensible() ? ReadonlyPropertyWriteError : "cyclic __proto__ value"_s);
     }
     for (JSValue next = prototype; next.isObject() && asObject(next)->type() != ProxyObjectType; next = asObject(next)->getPrototypeDirect()) {
         if (next == JSValue(object))

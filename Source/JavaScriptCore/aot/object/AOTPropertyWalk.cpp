@@ -1348,7 +1348,6 @@ bool tryAssignThroughCaches(JSGlobalObject* globalObject, JSObject* target, JSOb
 
 void didBecomePrototype(VM& vm, JSObject* object)
 {
-    CellLocker locker { cellToLock(object) };
     Object* typed = uncheckedDowncast<Object>(object);
     if (typed->structure()->mayBePrototype())
         return;
