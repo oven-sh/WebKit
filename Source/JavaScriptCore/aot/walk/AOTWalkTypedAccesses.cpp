@@ -3982,13 +3982,16 @@ static TypedForm buildReadOfMethodBehindLooksForTypedAccess(Walker& walker, cons
         if (!askedOfCell || !knownCellFacts(walker, operands.object).containsAll(*askedOfCell))
             return TypedForm::None;
     }
+    // A shared read ends what is known of the guards. They only say that the method has not changed since it was read.
+    bool hasJustBeenRead = closureReadByLook && wasBuiltForCurrentOperation(walker, readByLook);
     for (LayoutID member : receivers.members) {
         LayoutID classLayout;
-        if (!findMethodDeclaredAboveObjectsOf(walker, member, key, classLayout) || !conditionOnMethodAboveObjectsIsKnownToHold(walker, state, classLayout, key))
+        if (!findMethodDeclaredAboveObjectsOf(walker, member, key, classLayout) || !(hasJustBeenRead || conditionOnMethodAboveObjectsIsKnownToHold(walker, state, classLayout, key)))
             return TypedForm::None;
     }
 
-    if (walker.checksProofs()) {
+    // Nothing is taken from memory for a method that has just been read, and another thread may have changed the cell since.
+    if (walker.checksProofs() && !(hasJustBeenRead && currentSharedOperation(walker))) {
         Origin origin = walker.originOf(value);
         walker.checkFactsRememberedOfCell(operands.object, origin, closureReadByLook ? OptionSet<CellFact>() : askAheadAboutReadOfMethodAbove(walker, receivers, key).value_or(OptionSet<CellFact>()));
         Vector<MemberConditionRecord, 8> remembered;
@@ -4112,8 +4115,13 @@ static FunctionID findHalfRunBehindLooksForTypedAccess(Walker& walker, const Bod
             return { };
         halfOfAll = half;
     }
-    if (halfOfAll && !closureTableHoldsMethodForTypedAccess(walker, halfOfAll) && (isStore || !walker.isInLoop() || !findAssignedGetterCondition(walker, receivers, key)))
-        return { };
+    if (halfOfAll && !closureTableHoldsMethodForTypedAccess(walker, halfOfAll)) {
+        if (isStore || !walker.isInLoop() || !findAssignedGetterCondition(walker, receivers, key))
+            return { };
+        // The closure is remembered under its guard, which a shared read of it ends.
+        if (isSharedOperation(walker, access.id()) || currentSharedOperation(walker))
+            return { };
+    }
     return halfOfAll && accessorAdmitsDirectCall(walker, halfOfAll) && walker.facts().linked().mayBeMentionedBy(walker.unit(), halfOfAll) ? halfOfAll : FunctionID();
 }
 
@@ -6641,8 +6649,12 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
                 }
                 continue;
             }
-            if (!closureTableHoldsMethodForTypedAccess(walker, method))
+            if (!closureTableHoldsMethodForTypedAccess(walker, method)) {
+                // Reading it here would end what is known of the guards that the first operation needs.
+                if (ValueID first = currentSharedOperation(walker); first && first != id)
+                    continue;
                 methodsReadOffHolder.append({ id, method });
+            }
             if (std::optional<OptionSet<CellFact>> askedByRead = askAheadAboutReadOfMethodAbove(walker, *receivers, key)) {
                 if (walker.isInLoop() && askedByRead->contains(CellFact::NoExtraProperties) && !closureTableHoldsMethodForTypedAccess(walker, method)) {
                     askedByRead->remove(CellFact::NoExtraProperties);
