@@ -966,6 +966,8 @@ struct ProcedureTraits {
     bool savesFrameOnSuspend { false };
     // Then it finds another Instance in its register, and nothing that came of the old one may be used.
     bool mayResumeOnOtherThread { false };
+    // They fill and clear words of the Instance at any time, also for code that shares no value with them.
+    bool sharesTablesWithOtherThreads { false };
     bool hasHandlers { false };
     bool rejectsOnThrow { false };
     bool savesRegistersOfCallers { false };
