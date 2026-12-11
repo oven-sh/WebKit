@@ -611,7 +611,7 @@ inline Structure* StructureTransitionTable::trySingleTransition() const
     return nullptr;
 }
 
-inline Structure* StructureTransitionTable::get(PointerKey rep, unsigned attributes, TransitionKind transitionKind) const
+ALWAYS_INLINE Structure* StructureTransitionTable::get(PointerKey rep, unsigned attributes, TransitionKind transitionKind) const
 {
     if (isUsingSingleSlot()) {
         auto* transition = trySingleTransition();

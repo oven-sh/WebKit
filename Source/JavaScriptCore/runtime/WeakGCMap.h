@@ -54,7 +54,8 @@ public:
 
     ValueArg* get(const KeyType& key) const
     {
-        SharedStateReadLocker locker { m_threadLock };
+        if (threadsEnabled()) [[unlikely]]
+            return getWithThreads(key);
         return m_map.get(key);
     }
 
@@ -118,6 +119,12 @@ public:
     const SharedStateLock& threadLock() const { return m_threadLock; }
 
 private:
+    NEVER_INLINE ValueArg* getWithThreads(const KeyType& key) const
+    {
+        SharedStateReadLocker locker { m_threadLock };
+        return m_map.get(key);
+    }
+
     HashMapType m_map;
     VM& m_vm;
     SharedStateLock m_threadLock;

@@ -84,6 +84,7 @@ private:
     static constexpr unsigned initialCachedFields = 256;
     static_assert(hasOneBitSet(maxCachedFields) && hasOneBitSet(initialCachedFields) && initialCachedFields < maxCachedFields);
 
+    const FieldData* fieldSlow(VM&, const LayoutData&, UniquedStringImpl*);
     CachedField& placeOfCachedField(uint32_t shape, const UniquedStringImpl* name) { return m_cachedFields[(shape * 0x9e3779b1u ^ static_cast<uint32_t>(std::bit_cast<uintptr_t>(name) >> 4)) & m_maskOfCachedFields]; }
     std::span<CachedField> cachedFields() { return { m_cachedFields, static_cast<size_t>(m_maskOfCachedFields) + 1 }; }
     void growCachedFields();

@@ -19,6 +19,7 @@ namespace JSC {
 
 class Heap;
 class JSThread;
+class ThreadMemory;
 class ThreadScheduler;
 class VM;
 class VMGroup;
@@ -53,6 +54,8 @@ public:
     JSThread* thread { nullptr };
     // Null in the root VM.
     std::unique_ptr<ThreadRealmState> realmState;
+    // Null in the root VM.
+    std::unique_ptr<ThreadMemory> memory;
     std::unique_ptr<LLInt::PropertyCacheOfThread> propertyCacheOfInterpreter;
 
     // Set for good by ThreadScheduler::terminateThreads().
@@ -156,6 +159,8 @@ public:
 
     // Whether the VM's thread, which must be the caller, has access to the heap.
     JS_EXPORT_PRIVATE bool isRunning(const VM&) const;
+    // Whether the caller could stop for a pause of the collector where it is.
+    bool mayBeCollectedHere(VM& vm) { return whatMayBeDoneHere(vm, WhileBlocked::Collect); }
 
     // Destroys the dead cells of the caller's heap and frees its empty blocks, until that is done or the function returns true.
     JS_EXPORT_PRIVATE void sweepWhileIdle(VM&, const ScopedLambda<bool()>& hasOtherWork);

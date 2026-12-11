@@ -74,6 +74,8 @@ public:
         virtual void runNativeThread(const ScopedLambda<void()>& body) { body(); }
         virtual void didCreateVM(VM&, JSGlobalObject*) { }
         virtual void willDestroyVM(VM&) { }
+        // It may be waiting in the middle of a call to JavaScript.
+        virtual void releaseMemoryOfIdleThread(VM&) { }
 
         // On the thread that calls `new Thread`. Each call is followed by one of didFinishThread().
         virtual void willStartThread(VM&, JSGlobalObject*) { }
@@ -92,6 +94,7 @@ public:
 
     // Before the first thread starts.
     void setClient(std::unique_ptr<Client>&& client) { m_client = WTF::move(client); }
+    Client& client() const { return *m_client; }
 
     uint64_t takeThreadID() { return ++m_lastThreadID; }
     bool tryStart(VM&, JSThread*);

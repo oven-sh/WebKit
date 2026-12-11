@@ -1403,7 +1403,12 @@ public:
     VM& vm() const { return vmOfCurrentThread(*m_vm); }
 
     // Null but on a thread that `new Thread` started, which has the parts of a realm that belong to a thread to itself.
-    ALWAYS_INLINE ThreadRealmState* threadRealmState() const { return threadsEnabled() ? threadRealmStateSlow() : nullptr; }
+    ALWAYS_INLINE ThreadRealmState* threadRealmState() const
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return threadRealmStateSlow();
+        return nullptr;
+    }
     JS_EXPORT_PRIVATE JSC_THREADS_CALL ThreadRealmState* threadRealmStateSlow() const;
 #if USE(BUN_JSC_ADDITIONS)
     InternalFieldTuple* asyncContextData() const
