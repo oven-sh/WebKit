@@ -98,6 +98,11 @@ bool mayGuessSharedField(Walker&, const BodyValue& read, Reference object);
 bool wasAccessedAsSharedList(Walker&, Reference list);
 bool loopAccessesSharedState(const Walker&, BlockID inputHead);
 
+// The condition of the branch whose taken edge is the only way into the block being built.
+ValueID testThatLeadsToCurrentBlock(Walker&);
+// The state has forgotten that at the operation, but nothing has run since the test.
+bool wasJustFoundPristine(Walker&, Reference list);
+
 } } } // namespace JSC::AOT::Typed
 
 #endif // ENABLE(AOT)
