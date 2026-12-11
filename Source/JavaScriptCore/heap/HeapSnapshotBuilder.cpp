@@ -369,10 +369,6 @@ String HeapSnapshotBuilder::descriptionForNode(const HeapSnapshotNode& node)
 
 String HeapSnapshotBuilder::json(KeepEdges keepEdges)
 {
-    if (m_hasTooManyEdges) {
-        m_hasOverflowed = true;
-        return { };
-    }
     StringPrintStream string;
     dumpToStream(string, keepEdges);
     if (m_hasOverflowed)
@@ -385,10 +381,14 @@ NEVER_INLINE void HeapSnapshotBuilder::dumpToStream(PrintStream& out, KeepEdges 
     JSC_REMOVABLE_DEFINITION(Profilers, &HeapSnapshotBuilder::dumpToStream);
     ASSERT(!m_hasConsumedEdges);
 
+    m_hasOverflowed = m_hasTooManyEdges;
+    if (m_hasOverflowed) {
+        out.print("Overflowed, aborting.");
+        return;
+    }
+
     VM& vm = m_profiler.vm();
     DeferGCForAWhile deferGC(vm);
-
-    m_hasOverflowed = false;
 
     // Build a node to identifier map of allowed nodes to use when serializing edges.
     HashMap<JSCell*, NodeIdentifier> allowedNodeIdentifiers;
