@@ -4230,6 +4230,10 @@ private:
     void waitForOtherThreads(ModuleID);
     bool canLoadWithoutLoader(ModuleID);
     JS_EXPORT_PRIVATE void forgetThatThreadsHaveRequired(ModuleID);
+    void didRequireOnThisThread(ModuleID);
+
+public:
+    void startCommonJSForCompiledCode(ModuleID);
 };
 
 class HostRequestScope {

@@ -79,7 +79,7 @@ static OptionSet<ModuleProperty> ownPropertiesOf(const ModuleGraph& graph, unsig
     if (module.isUncompiledCode())
         properties.add(ModuleProperty::IsUncompiledCode);
     bool isFileOfProgram = module.hasExportTable() || module.kind == ModuleKind::CommonJs;
-    if (module.isUncompiledCode() || (isFileOfProgram && (module.bodyFunction() || module.hasTopLevelAwait())))
+    if (module.isUncompiledCode() || (isFileOfProgram && (module.bodyFunction() || module.hasTopLevelAwait() || module.needsEvaluation())))
         properties.add(ModuleProperty::HasEvaluationWork);
     return properties;
 }
