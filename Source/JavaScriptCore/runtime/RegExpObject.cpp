@@ -84,10 +84,12 @@ bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue
     VM& vm = globalObject->vm();
     // match() and replace() store the zero that is there. Threads that call them with one RegExp do not write to it.
     if (!lastIndexIsWritable() || m_lastIndex.get() != lastIndex) {
-        auto scope = DECLARE_THROW_SCOPE(vm);
-        CellLocker threadLocker { this };
-        if (!lastIndexIsWritable())
+        // It only has to keep out a thread that makes the property read-only.
+        SharedCellLocker threadLocker { this };
+        if (!lastIndexIsWritable()) {
+            auto scope = DECLARE_THROW_SCOPE(vm);
             return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+        }
         publicationFence();
         m_lastIndex.set(vm, this, lastIndex);
     }
