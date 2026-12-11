@@ -2979,7 +2979,19 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
         }
         if (runsMock && !isPutAside && !isBreadthFirst && isImportedByStatement && m_mocksRetriedAfterFailure.get(module.index()) && !calledAfterMocksBelow.quickSet(module.index())) {
             // `bun test` loads the original before it calls a factory that asks for it, so the factories of what is mocked below the original have been called.
-            BitVector below = importClosureOfOriginal(module);
+            // Not through a module that this walk has come to: `bun test` is loading it already.
+            BitVector below(m_table.size());
+            Vector<ModuleID, 16> originalsToWalk { module };
+            while (!originalsToWalk.isEmpty()) {
+                ModuleID next = originalsToWalk.takeLast();
+                for (const ModuleRequestData& request : m_table.imports(next)) {
+                    ModuleID imported = moduleLoadedBy(request);
+                    if (request.isHoisted || request.isDeferred || imported == module || reached.quickGet(imported.index()) || below.quickSet(imported.index()) || isMocked(imported))
+                        continue;
+                    originalsToWalk.append(imported);
+                }
+            }
+            below.filter(importClosureOfOriginal(module));
             Vector<ModuleID, 2> mocksBelow;
             for (size_t mocked : m_modulesWithPendingMock) {
                 if (below.get(mocked) && m_mocksRetriedAfterFailure.get(mocked) && !reached.quickGet(mocked) && !calledAfterMocksBelow.quickGet(mocked))
