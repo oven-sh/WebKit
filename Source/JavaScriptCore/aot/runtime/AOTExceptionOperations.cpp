@@ -139,21 +139,28 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPollBeforeEntering, void, (Instance* instan
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryHoldListForBurst, size_t, (Instance* instance, JSCell* list, uint32_t slot, uint32_t request))
 {
     Ownership::s_wordsOfThread = &instance->ownership;
-    return instance->ownership.loopHolds->tryHold(list, slot, static_cast<LoopHolds::Request>(request));
+    return instance->ownership.loopHolds->tryHold(list, slot, OptionSet<LoopHolds::Request>::fromRaw(request));
 }
 
 // Whether the burst goes on. What may throw or run code is left to the poll of the loop's generic copy.
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPauseBurst, size_t, (Instance* instance, uint32_t mayStop))
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPauseBurst, size_t, (Instance* instance, uint32_t request))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTPauseBurst);
     LoopHolds& holds = *instance->ownership.loopHolds;
+    const auto pause = static_cast<LoopHolds::Pause>(request);
+    if (pause == LoopHolds::Pause::LendLists) {
+        holds.lend();
+        return true;
+    }
+    if (pause == LoopHolds::Pause::TakeListsBack)
+        return holds.takeBack();
     // Nobody asks for the lock to append to such a list, and the loop may be waiting for its length.
     constexpr uint32_t mostPausesWithOneLength = 512;
     if (++instance->ownership.pausesOfBurst >= mostPausesWithOneLength && holds.mayAnyHaveGrown())
         return false;
     if (holds.isAnyWanted() || ThreadCarrier::wantsPreemption(vm) || vm.traps().needHandling(VMTraps::AsyncEvents & ~VMTraps::NeedSafepoint) || vm.hasTerminationRequest() || vm.traps().needsOutOfMemoryError() || vm.aotState().hasPostedChainChanges.load())
         return false;
-    bool goesOn = !vm.traps().needHandling(VMTraps::NeedSafepoint) || (mayStop && holds.stopAtSafepoint(vm));
+    bool goesOn = !vm.traps().needHandling(VMTraps::NeedSafepoint) || (pause == LoopHolds::Pause::MayStop && holds.stopAtSafepoint(vm));
     scope.assertNoException();
     return goesOn;
 }

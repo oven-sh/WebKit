@@ -8,21 +8,22 @@
 
 #if ENABLE(AOT)
 
+#include "AOTAccessEmitter.h"
 #include "AOTElementAccessEmitter.h"
 #include "AOTHintEmitter.h"
 #include "AOTOwnership.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTSharedElementEmitter.h"
 #include "AOTStubsOwnership.h"
+#include "AOTStubsSharedProperties.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "LoopHolds.h"
 
 namespace JSC { namespace AOT { namespace Typed {
 
-void HintEmitter::generateBeginBurst(const ValueContext&)
+void HintEmitter::generateBeginBurst(const ValueContext& value)
 {
-    m_out.forgetLoadsFrom(m_heaps.root);
-    BurstEmitter(generator()).setTurnsLeft(BurstEmitter::turnsBetweenPauses, true);
+    BurstEmitter(generator()).generateBegin(value);
 }
 
 void HintEmitter::generateBurstGoesOn(const ValueContext& value)
@@ -109,6 +110,34 @@ void BurstEmitter::defineTestWithFailures(const ValueContext& value, const Scope
     defineTest(value, Condition(answer));
 }
 
+// No list may be held.
+LValue BurstEmitter::lookUp(ValueID id)
+{
+    ValueContext read = generator().contextOf(m_code.blockOf(id), id);
+    SetForScope<const OperationContext*> whileReading(generator().m_operation, &read);
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    ValueID holder = partOf(m_code, id)->isMadeAtBegin ? underlyingCellOf(m_code, read->objectOperand()) : read->objectOperand();
+    Boxed receiver = representationOf(holder) == Representation::Cell ? boxCell(in<CellPointer>(holder)) : in<Boxed>(holder);
+    m_out.forgetLoadsFrom(m_heaps.root);
+    return emitter<AccessEmitter>().readSharedProperty(read, receiver, read->key(), findSharedById()).value();
+}
+
+LValue BurstEmitter::lastAnswerOf(ValueID lookup)
+{
+    auto& loads = generator().m_loadsInFrontOfBursts;
+    return loads[loads.reverseFindIf([&](const auto& load) { return load.first == lookup; })].second;
+}
+
+void BurstEmitter::generateBegin(const ValueContext& value)
+{
+    m_out.forgetLoadsFrom(m_heaps.root);
+    setTurnsLeft(turnsBetweenPauses, true);
+    if (const Bursts::Part* part = partOf(m_code, value.id())) {
+        for (ValueID lookup : part->lookups)
+            generator().m_loadsInFrontOfBursts.append({ lookup, lookUp(lookup) });
+    }
+}
+
 void BurstEmitter::pause(const ValueContext& guard, bool mayStop, BlockEdge ended)
 {
     auto require = [&](LValue condition) {
@@ -116,7 +145,10 @@ void BurstEmitter::pause(const ValueContext& guard, bool mayStop, BlockEdge ende
         m_out.branch(condition, normalEdge(holds), ended);
         m_out.appendTo(holds);
     };
-    require(callOperation<Condition>(guard, RuntimeOperation::PauseBurst, { word32(mayStop) }, { .isOnRarePath = true }).value());
+    auto ask = [&](LoopHolds::Pause request) {
+        return callOperation<Condition>(guard, RuntimeOperation::PauseBurst, { word32(std::to_underlying(request)) }, { .isOnRarePath = true }).value();
+    };
+    require(ask(mayStop ? LoopHolds::Pause::MayStop : LoopHolds::Pause::DoesNotStop));
     m_out.forgetLoadsFrom(m_heaps.root);
 
     const Vector<ValueID>& watched = partOf(m_code, guard.id())->watched;
@@ -129,8 +161,18 @@ void BurstEmitter::pause(const ValueContext& guard, bool mayStop, BlockEdge ende
         return require(m_out.opaque(m_out.booleanFalse));
     Machine::DeclaredAccessesSuspension suspension(m_out);
     auto bitsOf = [&](LValue value) { return value->type() == Machine::Double ? m_out.bitCast(value, Machine::Int64) : value; };
+    auto isLookup = [&](ValueID read) { return m_code.at(read).opcode == Opcode::GetValueAtSiteOrAbsent; };
+    if (watched.containsIf(isLookup)) {
+        LValue areUnchanged = ask(LoopHolds::Pause::LendLists);
+        for (ValueID read : watched) {
+            if (isLookup(read))
+                areUnchanged = m_out.bitAnd(areUnchanged, m_out.equal(lookUp(read), lastAnswerOf(read)));
+        }
+        require(m_out.bitAnd(ask(LoopHolds::Pause::TakeListsBack), areUnchanged));
+        m_out.forgetLoadsFrom(m_heaps.root);
+    }
     for (auto [read, load] : loads) {
-        if (watched.contains(read))
+        if (watched.contains(read) && !isLookup(read))
             require(m_out.equal(bitsOf(load), bitsOf(m_out.Machine::Builder::load(load->opcode(), load->type(), load->child(0), load->offset(), m_heaps.root))));
     }
 }
@@ -234,6 +276,14 @@ static CCallHelpers::JumpList branchIfInSlotsOfLoopHolds(CCallHelpers& jit, GPRR
     return isFound;
 }
 
+// As in LoopHolds::tryHold().
+static CCallHelpers::JumpList branchIfHeldListMayGrow(CCallHelpers& jit, GPRReg list)
+{
+    CCallHelpers::JumpList mayGrow { jit.branch8(CCallHelpers::Equal, CCallHelpers::Address(list, JSCell::cellStateOffset()), CCallHelpers::TrustedImm32(Ownership::SharedWrite)) };
+    mayGrow.append(jit.branchTest8(CCallHelpers::NonZero, CellLockAssembler::addressOfLock(list), CellLockAssembler::heldBit));
+    return mayGrow;
+}
+
 void BurstEmitter::tryHoldInLine(CellPointer list, const Bursts::Part& part, LBasicBlock otherwise)
 {
     using Address = CCallHelpers::Address;
@@ -245,7 +295,7 @@ void BurstEmitter::tryHoldInLine(CellPointer list, const Bursts::Part& part, LBa
     attempt->appendSomeRegister(list.value());
     attempt->numGPScratchRegisters = 1 + !isX86_64();
     m_out.m_block->setSuccessors(normalEdge(isHeld), rareEdge(otherwise));
-    attempt->setGenerator([taken = *part.slotTaken, others = part.slotsOfOtherLists, isInTurn = part.isInTurn](CCallHelpers& jit, const Machine::PatchParameters& params) {
+    attempt->setGenerator([taken = *part.slotTaken, others = part.slotsOfOtherLists, isInTurn = part.isInTurn, listMayGrow = part.listMayGrow](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         const GPRReg list = params[0].gpr();
         const GPRReg bits = params.gpScratch(!isX86_64());
@@ -257,8 +307,9 @@ void BurstEmitter::tryHoldInLine(CellPointer list, const Bursts::Part& part, LBa
         CCallHelpers::Jump needsMore;
         if (Ownership::isOn()) {
             jit.storePtr(list, slot);
-            jit.load8SignedExtendTo32(CellLockAssembler::addressOfLock(list), bits);
-            needsMore = jit.branch32(CCallHelpers::GreaterThanOrEqual, bits, Address(holds, LoopHolds::offsetOfLimitWithoutFence()));
+            jit.load32(CellLockAssembler::addressOfLock(list), bits);
+            jit.sub32(AOT_OWNERSHIP_WORD(owned), bits);
+            needsMore = jit.branchTest32(CCallHelpers::NonZero, bits, TrustedImm32(Ownership::tagMask | Ownership::lockBits));
         } else {
             if (isInTurn)
                 passed.append(jit.branchPtr(CCallHelpers::Equal, list, slot));
@@ -266,20 +317,21 @@ void BurstEmitter::tryHoldInLine(CellPointer list, const Bursts::Part& part, LBa
         }
         if (!params.fallsThroughToSuccessor(0))
             passed.append(jit.jump());
-
         params.addLatePath([=, isHeld = params.successorLabels()[0], otherwise = params.successorLabels()[1]](CCallHelpers& jit) {
             passed.linkTo(*isHeld, &jit);
             failed.linkTo(*otherwise, &jit);
             if (!needsMore.isSet())
                 return;
             needsMore.link(&jit);
-            jit.load32(CellLockAssembler::addressOfLock(list), bits);
-            jit.sub32(AOT_OWNERSHIP_WORD(owned), bits);
-            jit.branchTest32(CCallHelpers::Zero, bits, TrustedImm32(Ownership::tagMask | Ownership::lockBits)).linkTo(*isHeld, &jit);
+            jit.signExtend8To32(bits, bits);
+            CCallHelpers::JumpList isShared { jit.branch32(CCallHelpers::LessThan, bits, Address(holds, LoopHolds::offsetOfLimitWithoutFence())) };
             jit.branchTest32(CCallHelpers::Zero, bits, TrustedImm32(ThreadLocks::sharedBit)).linkTo(*otherwise, &jit);
             branchUnlessHeldWithFence(jit, list, slot, bits).linkTo(*otherwise, &jit);
-            jit.branchAdd32(CCallHelpers::PositiveOrZero, TrustedImm32(-1), Address(holds, LoopHolds::offsetOfFencesLeft())).linkTo(*isHeld, &jit);
-            jit.jump().linkTo(*otherwise, &jit);
+            jit.branchAdd32(CCallHelpers::Signed, TrustedImm32(-1), Address(holds, LoopHolds::offsetOfFencesLeft())).linkTo(*otherwise, &jit);
+            isShared.linkTo(listMayGrow ? *isHeld : jit.label(), &jit);
+            if (!listMayGrow)
+                branchIfHeldListMayGrow(jit, list).linkTo(*otherwise, &jit);
+            jit.jump().linkTo(*isHeld, &jit);
         });
     });
     m_out.appendTo(isHeld);
@@ -332,47 +384,24 @@ void BurstEmitter::hold(const ValueContext& value, const Bursts::Part& part, Blo
 {
     CellPointer list = in<CellPointer>(value->arrayOperand());
     Machine::DeclaredAccessesSuspension suspension(m_out);
-    auto ask = [&](LoopHolds::Request request) {
-        return callOperation<Condition>(value, RuntimeOperation::TryHoldListForBurst, { list, word32(*part.slotTaken), word32(std::to_underlying(request)) }, { .isOnRarePath = true }).value();
-    };
 
     LBasicBlock isNotHeld = newBlock();
     LBasicBlock asks = newBlock();
     LBasicBlock isHeld = newBlock();
     tryHoldInLine(list, part, isNotHeld);
     m_out.jump(normalEdge(isHeld));
+
     m_out.appendTo(isNotHeld);
     m_out.branch(isWorthAskingToHold(list, part), rareEdge(asks), failed);
+
     m_out.appendTo(asks);
-    m_out.branch(ask(part.isInTurn ? LoopHolds::Request::Row : LoopHolds::Request::List), normalEdge(isHeld), failed);
+    OptionSet<LoopHolds::Request> request;
+    request.set(LoopHolds::Request::Row, part.isInTurn);
+    request.set(LoopHolds::Request::StableLength, !part.listMayGrow);
+    m_out.branch(callOperation<Condition>(value, RuntimeOperation::TryHoldListForBurst, { list, word32(*part.slotTaken), word32(request.toRaw()) }, { .isOnRarePath = true }).value(), normalEdge(isHeld), failed);
+
     m_out.appendTo(isHeld);
     m_out.forgetLoadsFrom(m_heaps.root);
-    if (part.listMayGrow || !Ownership::isOn())
-        return;
-    LBasicBlock keepsLength = newBlock();
-    LBasicBlock closes = newBlock();
-    Machine::PatchOperation* test = barrier(Machine::Void);
-    test->effects.terminal = true;
-    test->appendSomeRegister(list.value());
-    m_out.m_block->setSuccessors(normalEdge(keepsLength), rareEdge(closes));
-    test->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
-        AllowMacroScratchRegisterUsage allowScratch(jit);
-        const GPRReg list = params[0].gpr();
-        // In this order: a list that another thread is closing has lost its tag before the last append is over.
-        CCallHelpers::JumpList mayGrow { jit.branch8(CCallHelpers::Equal, CCallHelpers::Address(list, JSCell::cellStateOffset()), CCallHelpers::TrustedImm32(Ownership::SharedWrite)) };
-        mayGrow.append(jit.branchTest8(CCallHelpers::NonZero, CellLockAssembler::addressOfLock(list), CellLockAssembler::heldBit));
-        CCallHelpers::JumpList passed;
-        if (!params.fallsThroughToSuccessor(0))
-            passed.append(jit.jump());
-        params.addLatePath([=, keepsLength = params.successorLabels()[0], closes = params.successorLabels()[1]](CCallHelpers& jit) {
-            passed.linkTo(*keepsLength, &jit);
-            mayGrow.linkTo(*closes, &jit);
-        });
-    });
-    m_out.appendTo(closes);
-    ask(LoopHolds::Request::StableLength);
-    m_out.jump(failed);
-    m_out.appendTo(keepsLength);
 }
 
 void BurstEmitter::holdRow(LValue row, unsigned slot, uint32_t mask, uint32_t header, BlockEdge otherwise)
@@ -449,6 +478,11 @@ void BurstEmitter::generateAccess(const ValueContext& value, const Bursts::Part&
 {
     if (part.slotTaken)
         return generateTestThatHolds(value, part);
+    if (value.opcode() == Opcode::GetValueAtSiteOrAbsent) {
+        if (!part.isMadeAtBegin)
+            generator().m_loadsInFrontOfBursts.append({ value.id(), lookUp(value.id()) });
+        return define(value, Boxed(lastAnswerOf(value.id())));
+    }
     if (SharedElementEmitter shared(generator()); shared.slotLoadedByTestOf(value)) {
         ValueID test = shared.testInFrontOfSlotRead(value.id());
         auto& loads = generator().m_loadsInFrontOfBursts;

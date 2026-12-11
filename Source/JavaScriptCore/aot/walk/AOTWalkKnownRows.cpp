@@ -511,7 +511,9 @@ bool callLibraryFunctionBehindRows(Walker& walker, const BodyValue& call)
             bool fusesReduceInLoop = walker.isInLoop() && holdsElements && mayCopy == MayCopyFunctionCalledDirectly::Yes && method == table.canonicalID(Builtins::ArrayPrototypeReduce);
             if ((mayCopy == MayCopyFunctionCalledDirectly::Yes || fusesOutsideLoops) && fuseChainOfCallbacks(walker, call, method, fusesOne || fusesReduceInLoop ? 1 : 2))
                 return true;
-            if (fusesOne && (isForEach || isOfSubclass))
+            bool standsForFusedLoop = isSharedList && isOutsideLoops && firstArgument && (walker.runsInIterations() || isReferredToInIterations(walker))
+                && (isLeafHandedToMethodOfLists(walker, walker.typeOf(firstArgument)) || isPureCallbackForKnownRows(walker, walker.typeOf(firstArgument)));
+            if ((fusesOne && (isForEach || isOfSubclass)) || standsForFusedLoop)
                 mayCopy = MayCopyFunctionCalledDirectly::Yes;
             if (mayCopy == MayCopyFunctionCalledDirectly::Yes && !isLeafHandedToMethodOfLists(walker, walker.typeOf(firstArgument)))
                 walker.count(StatisticID::ArrayCallbacksInlinedWithCalls);

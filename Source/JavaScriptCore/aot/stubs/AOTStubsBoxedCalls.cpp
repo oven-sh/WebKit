@@ -1335,13 +1335,15 @@ static void emitArraySort(StubAssembler& jit, GPRReg scratch, JumpList& callsHos
     jit.load8(Address(thisGPR, JSCell::indexingTypeAndMiscOffset()), scratch);
     jit.and32(TrustedImm32(IndexingShapeMask), scratch);
     callsHostFunction.append(jit.branch32(CCallHelpers::NotEqual, scratch, TrustedImm32(ContiguousShape)));
-    jit.loadPtr(Address(thisGPR, JSObject::butterflyOffset()), scratch);
-    callsHostFunction.append(jit.branch32(CCallHelpers::Above, Address(scratch, Butterfly::offsetOfPublicLength()), TrustedImm32(maxLengthOfInsertionSortedArray)));
-    callsHostFunction.append(jit.branchTest32(CCallHelpers::Zero, Address(scratch, Butterfly::offsetOfPublicLength())));
-    jit.load64(Address(scratch), scratch);
-    callsHostFunction.append(jit.branchTest64(CCallHelpers::Zero, scratch));
-    callsHostFunction.append(jit.branchIfNotCell(scratch));
-    callsHostFunction.append(jit.branchIfNotType(scratch, StringType));
+    if (!s_handlerHasSharedReceiver) {
+        jit.loadPtr(Address(thisGPR, JSObject::butterflyOffset()), scratch);
+        callsHostFunction.append(jit.branch32(CCallHelpers::Above, Address(scratch, Butterfly::offsetOfPublicLength()), TrustedImm32(maxLengthOfInsertionSortedArray)));
+        callsHostFunction.append(jit.branchTest32(CCallHelpers::Zero, Address(scratch, Butterfly::offsetOfPublicLength())));
+        jit.load64(Address(scratch), scratch);
+        callsHostFunction.append(jit.branchTest64(CCallHelpers::Zero, scratch));
+        callsHostFunction.append(jit.branchIfNotCell(scratch));
+        callsHostFunction.append(jit.branchIfNotType(scratch, StringType));
+    }
     checkCalleeRealm(jit, scratch, callsHostFunction);
     jit.callOperationAndReturn(Entry::operationAOTArraySortInDefaultOrder, { .secondArgumentIn = thisGPR });
 }
@@ -2324,10 +2326,15 @@ static void emitBoxedCallHandler(StubAssembler& jit, const BoxedCallHandler& han
     SetForScope isShared(s_handlerHasSharedReceiver, true);
     if (locksReceiverItself(handler) && jit.key().count() < 4)
         return handler.emit(jit, scratch, callsHostFunction);
-    if (handler.emit == emitArrayUnshift && jit.key().count() == 1 && Ownership::isOn())
-        return unshiftOntoSharedArrayWithRoom(jit, scratch, callsHostFunction);
-    if (handler.emit == emitArraySort && jit.key().count() == 1 && !jit.options().boxedCallsOutOfReach.get(static_cast<size_t>(handler.form)))
-        return emitEnterCompiledSort(jit, scratch, callsHostFunction);
+    if (handler.emit == emitArrayUnshift) {
+        JumpList callsOperation;
+        if (jit.key().count() == 1 && Ownership::isOn())
+            unshiftOntoSharedArrayWithRoom(jit, scratch, callsOperation);
+        callsOperation.link(&jit);
+        return emitArrayUnshift(jit, scratch, callsHostFunction);
+    }
+    if (handler.emit == emitArraySort && !jit.options().boxedCallsOutOfReach.get(static_cast<size_t>(handler.form)))
+        return emitArraySort(jit, scratch, callsHostFunction);
     if (handler.calls.data() == arrayPopCalls && !jit.key().count() && Ownership::isOn()) {
         const GPRReg butterfly = jit.reuseScratch(StubRegister::A1);
         const GPRReg index = jit.reuseScratch(StubRegister::A2);

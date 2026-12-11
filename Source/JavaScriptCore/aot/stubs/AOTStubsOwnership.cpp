@@ -77,6 +77,57 @@ JumpList loadButterflyIfWrittenByAll(CCallHelpers& jit, Owned kind, GPRReg array
     return failed;
 }
 
+void requireThatVectorTakes(CCallHelpers& jit, VectorsToTry vectors, GPRReg header, std::span<const GPRReg> values, JumpList& failed)
+{
+    if (vectors.first != Owned::Int32OrContiguous || vectors.storesInt32s)
+        return;
+    Jump takesAnyValue = jit.branchTest32(CCallHelpers::NonZero, header, TrustedImm32(ContiguousShape - Int32Shape));
+    for (GPRReg value : values)
+        failed.append(jit.branch64(CCallHelpers::Below, value, Address(instanceGPR, AOT_INSTANCE_OFFSET(numberTag))));
+    takesAnyValue.link(&jit);
+}
+
+Jump unboxIfVectorHoldsDoubles(CCallHelpers& jit, VectorsToTry vectors, GPRReg header, GPRReg value, JumpList& failed)
+{
+    constexpr FPRReg number = CCallHelpers::fpTempRegister;
+    const Address numberTag(instanceGPR, AOT_INSTANCE_OFFSET(numberTag));
+    jit.sub32(TrustedImm32(DoubleShape - Int32Shape), header);
+    Jump isOther = jit.branchTest32(CCallHelpers::NonZero, header, TrustedImm32(tagMask | lockBits | IndexingShapeAndWritabilityMask));
+    jit.moveZeroToDouble(number);
+    jit.convertInt32ToDouble(value, number);
+    if (vectors.storesInt32s)
+        return isOther;
+    Jump isInt32 = jit.branch64(CCallHelpers::AboveOrEqual, value, numberTag);
+    // Any value but a number comes out as a NaN.
+    jit.move(value, header);
+    jit.add64(numberTag, header);
+    jit.move64ToDouble(header, number);
+    failed.append(jit.branchIfNaN(number));
+    isInt32.link(&jit);
+    return isOther;
+}
+
+Jump branchUnlessHasRoomToAppend(CCallHelpers& jit, GPRReg array, int32_t count, GPRReg butterfly, GPRReg newLength)
+{
+    jit.loadPtr(Address(array, JSObject::butterflyOffset()), butterfly);
+    jit.load32(Address(butterfly, Butterfly::offsetOfPublicLength()), newLength);
+    jit.add32(TrustedImm32(count), newLength);
+    return jit.branch32(CCallHelpers::Above, newLength, Address(butterfly, Butterfly::offsetOfVectorLength()));
+}
+
+Label emitAppend(CCallHelpers& jit, VectorsToTry vectors, GPRReg array, std::span<const GPRReg> values, GPRReg butterfly, GPRReg headerAndNewLength, JumpList& failed)
+{
+    const int32_t count = values.size();
+    requireThatVectorTakes(jit, vectors, headerAndNewLength, values, failed);
+    failed.append(branchUnlessHasRoomToAppend(jit, array, count, butterfly, headerAndNewLength));
+    for (int32_t index = 0; index < count; ++index)
+        jit.store64(values[index], CCallHelpers::BaseIndex(butterfly, headerAndNewLength, CCallHelpers::TimesEight, 8 * (index - count)));
+    Label storesLength = jit.label();
+    jit.store32(headerAndNewLength, Address(butterfly, Butterfly::offsetOfPublicLength()));
+    emitEndSection(jit);
+    return storesLength;
+}
+
 void emitPop(CCallHelpers& jit, GPRReg array, GPRReg butterfly, GPRReg index, GPRReg result, JumpList& failed)
 {
     const Address length(butterfly, Butterfly::offsetOfPublicLength());

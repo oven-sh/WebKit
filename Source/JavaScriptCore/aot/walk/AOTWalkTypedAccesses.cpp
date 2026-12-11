@@ -6885,7 +6885,7 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
             Effects effects = Effects::ofReadByNameThatRunsNoCode();
             effects.writes.remove(AbstractHeap::MemberGuards);
             walker.letLeave(object);
-            found = walker.build(WTF::move(written), &effects);
+            found = walker.hasThreads() ? SharedAccesses::readMethodForLook(walker, WTF::move(written), effects) : walker.build(WTF::move(written), &effects);
         }
         Reference lastName = found && found.isValue() ? found : Reference();
         for (Reference checked = lastName ? walker.state().checkedNameOf(lastName) : Reference(); checked; checked = walker.state().checkedNameOf(lastName))

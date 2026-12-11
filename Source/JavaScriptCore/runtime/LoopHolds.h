@@ -6,6 +6,7 @@
 #pragma once
 
 #include "ThreadLocks.h"
+#include <wtf/OptionSet.h>
 
 namespace JSC {
 
@@ -21,10 +22,10 @@ public:
     static constexpr int8_t limitOfSharedWords = static_cast<int8_t>(ThreadLocks::sharedBit | ThreadLocks::heldBit);
 
     enum class Request : uint32_t {
-        List,
-        Row, // One of many, which the loop needs all of.
-        StableLength, // Fails, and keeps other threads from appending the next time.
+        Row = 1 << 0, // One of many, which the loop needs all of.
+        StableLength = 1 << 1, // Fails if other threads may append, and keeps them from that the next time.
     };
+    enum class Pause : uint32_t { DoesNotStop, MayStop, LendLists, TakeListsBack };
 
     // They are never freed.
     static LoopHolds& take();
@@ -37,7 +38,7 @@ public:
     static constexpr ptrdiff_t offsetOfLimitWithoutFence() { return OBJECT_OFFSETOF(LoopHolds, m_limitWithoutFence); }
 
     // For when machine code could not. Leaves the slot empty if it fails.
-    bool tryHold(JSCell*, unsigned slot, Request);
+    bool tryHold(JSCell*, unsigned slot, OptionSet<Request>);
     void releaseAll();
     bool holdsAny() const;
     bool isAnyWanted() const;
@@ -45,6 +46,10 @@ public:
     bool mayAnyHaveGrown();
     // For a thread that has set heldBit and taken the tag off which told of that.
     static void tellHoldersThatListMayHaveGrown(JSCell*);
+
+    // In between, this thread may lock, and other threads can take the lists away. False if one has.
+    void lend();
+    bool takeBack();
 
     // Other threads can take the locks away meanwhile. False if one has, or if one has stopped the others to make any change.
     bool stopAtSafepoint(VM&);
@@ -69,6 +74,7 @@ private:
     uint32_t m_refusalsOfShortLists { 0 };
     int32_t m_fencesLeft { fencesWorthFencingAllCores };
     uint8_t m_jitter { 0 };
+    uint8_t m_numberOfListsLent { 0 };
 
     alignas(64) std::atomic<int32_t> m_limitWithoutFence { fences };
     std::atomic<bool> m_isInUse { true };
