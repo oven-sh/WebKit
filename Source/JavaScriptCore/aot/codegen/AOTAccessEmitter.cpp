@@ -2721,7 +2721,7 @@ void AccessEmitter::storeAtKeyedPlaceOrElse(const ValueContext& value, StubKey s
         m_out.appendTo(isOwnValue);
         storeInCell();
         if (typeOf(value->valueOperand()).hasCells())
-            emitter<BarrierEmitter>().barrier(value, cell);
+            emitter<BarrierEmitter>().barrierWithoutPublication(value, cell);
         m_out.jump(isStored);
 
         m_out.appendTo(isOther);

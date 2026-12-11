@@ -209,6 +209,8 @@ void ChainDependents::add(std::span<JSObject* const> chainObjects, const ChainDe
         if (threadsEnabled()) [[unlikely]] {
             if (m_audience == Audience::OwnThread)
                 vm.aotState().chainReliance->didRead(object);
+            else
+                pinForLocalCollector(vm, object);
         } else if (!readsValuesInPlace)
             m_state.instance.propertyCaches.forgetReplacedMembersOf(object);
         if (holdsExtraProperty(vm, object, dependent.uidOrNull))

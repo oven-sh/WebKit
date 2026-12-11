@@ -31,10 +31,10 @@ cells from it. At its end the shared bits of dead cells are cleared.
 
 ## Suspension
 
-A thread publishes and marks by itself, while the global collector has helpers. If more than a quarter of what was allocated in a cycle
-has been published or has gone on surviving, the group does without both the barrier and local collections for 16 global collections, or 64
+A thread publishes and marks by itself, while the global collector has helpers. If more than an eighth of what was allocated lately
+has been published or has gone on surviving, the group does without both the barrier and local collections for 16 global collections, or 256
 if it has just resumed. `Heap::localCollector()` is null meanwhile and there are no shared bits. The last of those collections shares all
-that it has marked.
+that it has marked. So does an eden collection at the start of the first thread, if the root's heap is large by then.
 
 **Meanwhile a white cell, or one without a shared bit, may be in use by any thread.** Whatever skips a lock for a local cell needs another
 state at birth, or `useSuspensionOfLocalCollection` off.
@@ -57,7 +57,9 @@ state at birth, or `useSuspensionOfLocalCollection` off.
 ## What is missing
 
 - Operations that the compiler finds confined are not known to publish, so a program has to be compiled with `--aot-testing=PublishCells`, which finds none.
+  `PublishCellsWithAnalysis` keeps the analysis. It relies on the scan of a shared owner, which takes time in proportion to the owner's size.
 - A bare pointer to a cell in native memory does not publish it.
+- Dead old local cells, up to `maxOldLocalBytes` in each VM, stay until more survive or a global full collection comes.
 - The root's VM, and a VM that has run the interpreter or WebAssembly, do not collect locally.
 - A barrier without a value scans a shared owner. The stores that the verifier has seen to need that publish first, but others may remain.
 - A Thread without an event loop publishes the frame that awaits `asyncJoin()` or `waitAsync()`.

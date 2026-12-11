@@ -1181,6 +1181,8 @@ void Heap::clearStringCachesInGroup()
     if (!vm().isThreadVM() || !ThreadMemory::stringCachesAreReleased(vm())) {
         vm().keyAtomStringCache.clear();
         vm().nonLatin1SingleCharacterStringCache.clear();
+        if (auto* cache = vm().stringSplitCache())
+            cache->clear();
     }
     if (!vm().isThreadVM() || !ThreadMemory::jsonCacheIsReleased(vm())) {
         vm().jsonCache().reconcileTransitionsAtGCEnd();
@@ -2656,9 +2658,9 @@ void Heap::sweepAndClearCachesInEpilogue()
         if (usesStringCaches())
             vm().stringReplaceCache.clear();
     }
-    if (auto* cache = vm().stringSplitCache(); cache && usesStringCaches())
-        cache->clear();
     if (!vm().group()) {
+        if (auto* cache = vm().stringSplitCache())
+            cache->clear();
         vm().keyAtomStringCache.clear();
         vm().nonLatin1SingleCharacterStringCache.clear();
         vm().jsonCache().clearJSStrings();
@@ -3062,8 +3064,12 @@ void Heap::updateAllocationLimits()
     // of fragmentation, this may be substantial. Fortunately, marked space rarely fragments because
     // cells usually have a narrow range of sizes. So, the underestimation is probably OK.
     size_t cellBytes = m_oldGenerationCellBytes;
-    if (VMGroup* group = vm().group())
+    auto thresholdCallType = MemoryThresholdCallType::Direct;
+    if (VMGroup* group = vm().group()) {
         cellBytes = group->sumOverHeaps([](Heap& heap) { return heap.m_oldGenerationCellBytes; });
+        if (m_collectionScope == CollectionScope::Eden && !group->takeTurnToMeasureFootprint())
+            thresholdCallType = MemoryThresholdCallType::Cached;
+    }
     currentHeapSize += cellBytes;
     dataLogLnIf(verbose, "oldGenerationCellBytes = ", m_oldGenerationCellBytes, ", currentHeapSize = ", currentHeapSize);
 
@@ -3080,7 +3086,7 @@ void Heap::updateAllocationLimits()
     dataLogLnIf(verbose, "extraMemorySize() = ", computedExtraMemorySize, ", currentHeapSize = ", currentHeapSize);
 
     // Get critical memory threshold for next cycle.
-    bool isCritical = overCriticalMemoryThreshold(MemoryThresholdCallType::Direct);
+    bool isCritical = overCriticalMemoryThreshold(thresholdCallType);
 
     if (m_collectionScope && m_collectionScope.value() == CollectionScope::Full) {
         // To avoid pathological GC churn in very small and very large heaps, we set
@@ -3942,12 +3948,16 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
 
     constraints.append(makeUnique<SimpleMarkingConstraint>(
         "Sh"_s, "Strong Handles"_s,
-        MAKE_MARKING_CONSTRAINT_EXECUTOR_PAIR(([this] (auto& visitor) {
+        MAKE_MARKING_CONSTRAINT_EXECUTOR_PAIR(([this, lastVersion = static_cast<uint64_t>(0)] (auto& visitor) mutable {
             m_collector->assertIsMarkerWithWorldStopped();
             SetRootMarkReasonScope rootScope(visitor, RootMarkReason::StrongHandles);
             m_strongSet.visitAggregate(visitor);
-            if (!threadHasSleptThroughEden() || visitor.collector().isMarkingForGCVerifier())
-                vm().visitAggregate(visitor);
+            if (threadsEnabled() && !m_isCollectingLocally && !visitor.collector().isMarkingForGCVerifier()) [[unlikely]] {
+                // Only a thread that runs changes what a VM refers to, so once in a pause is enough.
+                if (threadHasSleptThroughEden() || std::exchange(lastVersion, m_collector->m_phaseVersion) == m_collector->m_phaseVersion)
+                    return;
+            }
+            vm().visitAggregate(visitor);
         })),
         ConstraintVolatility::GreyedByExecution,
         ConstraintConcurrency::Concurrent,

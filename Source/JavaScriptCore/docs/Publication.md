@@ -2,7 +2,7 @@
 
 **A prototype, run on x86-64 Linux only.** It keeps the invariant of `LocalCollection.md`: no shared cell, and no other VM, refers to a local cell.
 It is on with `useUnsoundLocalCollection`, and without local collections with `trackPublication` or `verifyPublication`, which also work in the interpreter.
-A compiled program has the barrier only with `--aot-testing=PublishCells`, which also turns the sharing analysis off.
+A compiled program has the barrier only with `--aot-testing=PublishCells`, which also turns the sharing analysis off, or with `PublishCellsWithAnalysis`.
 
 ## The test
 
@@ -21,6 +21,7 @@ out of the graph before the publisher has seen it. A shared owner is still remem
 | The interpreter | `publishBeforeStore` |
 | Compiled code | A test in front of each operation that `retains` an operand in another, shared or not (`AOTPublishedOperands.h`) |
 | Stubs | Those that leave a cell to C++ if it needs a barrier do so for a shared one. Others ask `branchIfPublished()` |
+| Machine code that has only the stub `WriteBarrier` behind its store | That has a shared owner scanned, which is in time for one that is confined or still being made. `RememberOwner` is for published values, and scans only if it has to call C++ anyway |
 | A coroutine | `didFill()`, before another thread can resume it |
 | WebAssembly | `emitPublication()`. A global counts as shared |
 | `Strong`, `Weak` and `protect()` | `willHoldInHandle()` (`publishFromHandles`). An embedder's own handles do the same, unless they are known to stay on their thread |
@@ -44,4 +45,5 @@ Heaps are checked when a global collection has marked, so use `--collectContinuo
 | `late, locked` | Likewise, under the owner's lock |
 | `word`, `stack` | A word of a shared cell or of another VM's stack is the address of a local cell. It may be stale |
 
+With `--shareAllSurvivors=1 --slowPathAllocsBetweenGCs=4`, any program that has started a thread tests the barrier of each of its stores, and `late` is to be expected.
 `--skipEveryNthPublication` makes faults for it to find. `JSTests/threads/resources/publication-routes.js` lists ways to hand an object over.

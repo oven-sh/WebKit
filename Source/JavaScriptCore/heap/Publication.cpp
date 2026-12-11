@@ -15,6 +15,7 @@
 #include "JSWeakMap.h"
 #include "JSWeakSet.h"
 #include "LocalCollector.h"
+#include "LoopHolds.h"
 #include "MarkedBlockInlines.h"
 #include "MarkedSpaceInlines.h"
 #include "MarkingConstraintSet.h"
@@ -282,6 +283,9 @@ static void reportLate(const JSCell* owner, void* caller)
 
 static bool tryScanAgain(LocalCollector& local, const JSCell* owner, void* caller)
 {
+    // A burst must not wait for a lock. The visit of a plain list takes none.
+    if (LoopHolds::holdsAny() && (owner->type() != ArrayType || hasAnyArrayStorage(owner->indexingType()) || owner->structureID().decontaminate().decode()->hasElementsStartOffset()))
+        return false;
     auto result = local.publishChildren(owner, !isLockedByThisThread(owner));
     if (result.foundCell)
         reportLate(owner, caller);
@@ -299,8 +303,8 @@ void didStore(Heap& heap, const JSCell* owner, JSCell* value, void* caller)
         local.publish(value);
         return reportLate(owner, caller);
     }
-    // Under either of its locks, its butterfly may not fit its structure yet.
-    if (!isLockedByThisThread(owner) && !owner->cellLock().isLocked() && tryScanAgain(local, owner, caller))
+    // Under its lock, its butterfly may not fit its structure yet.
+    if (!isLockedByThisThread(owner) && tryScanAgain(local, owner, caller))
         return;
     if (!local.ownersToScan.containsIf([&](auto& entry) { return entry.first == owner; }))
         local.ownersToScan.append({ owner, caller });

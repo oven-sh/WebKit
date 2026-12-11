@@ -11,6 +11,7 @@
 #include "AOTStripedTable.h"
 #include "CellLockOrderValidation.h"
 #include "JSCInlines.h"
+#include "LocalCollector.h"
 #include "LoopHolds.h"
 #include "Publication.h"
 #include "VMGroup.h"
@@ -970,10 +971,22 @@ static std::span<ThreadLocks::Slot> slotsOfLoopHolds()
     return std::span { ThreadLocksInternal::currentRecord().slots }.first(LoopHolds::numberOfSlots);
 }
 
-[[maybe_unused]] static bool isInLoopWithHolds()
+static bool isInLoopWithHolds()
 {
     ThreadLocks::Word* first = ThreadLocks::holdsAny() ? nullptr : slotsOfLoopHolds()[0].load(std::memory_order_relaxed);
     return first && first != ThreadLocksInternal::revocable(first);
+}
+
+// The cells that it visits then are still its own. Only a marker can have the lock of one, and that waits for no list.
+[[maybe_unused]] static bool isPublishing()
+{
+    VM* vm = VMGroup::currentVM();
+    return vm && vm->heap.localCollector() && vm->heap.localCollector()->isPublishing();
+}
+
+bool LoopHolds::holdsAny()
+{
+    return isInLoopWithHolds();
 }
 
 bool LoopHolds::tryHold(const JSCell* cell, unsigned index)
@@ -1070,7 +1083,7 @@ void ThreadLocks::lock(Word& word, Kind kind)
 {
     if (kind == Kind::Cell) [[unlikely]]
         return lockCell(word);
-    ASSERT(!isInLoopWithHolds());
+    ASSERT(!isInLoopWithHolds() || (kind == Kind::CellForCollector && isPublishing()));
     ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::validateOrder(word, kind);
     ThreadLocksInternal::lock(word, kind);

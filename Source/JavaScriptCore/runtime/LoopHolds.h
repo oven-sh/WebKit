@@ -12,7 +12,8 @@ namespace JSC {
 class VM;
 
 // A loop of compiled code that shares the locks of its arrays over many turns (docs/Threads.md, "Bursts"). It uses the slots
-// of SharedCellLocker, which are free while JavaScript runs, and takes no other lock meanwhile.
+// of SharedCellLocker, which are free while JavaScript runs, and takes no other lock meanwhile, but those of
+// local cells that it publishes in front of a store.
 class LoopHolds {
 public:
     static constexpr unsigned numberOfSlots = 6;
@@ -23,6 +24,7 @@ public:
 
     // For when machine code has found the lock held, or not shared yet. Leaves the slot empty if it fails.
     static bool tryHold(const JSCell*, unsigned slot);
+    static bool holdsAny();
     static bool isAnyWanted();
 
     // Other threads can take the locks away meanwhile. False if one has, or if one has stopped the others to make any change.

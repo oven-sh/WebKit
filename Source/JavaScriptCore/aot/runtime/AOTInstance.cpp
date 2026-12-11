@@ -1878,7 +1878,7 @@ JSValue ProgramStatics::readVariable(Instance& instance, SlotData slot)
             if (threadsEnabled()) [[unlikely]] {
             // The program may be assigning to the variable.
             RELEASE_ASSERT(slot.representation() == SlotRepresentation::JSValue);
-            Publication::publish(vm, closure);
+            Publication::publish(vmOfCurrentThread(vm), closure);
             WTF::atomicCompareExchangeStrong(&statics.at<EncodedJSValue>(offset), JSValue::encode(JSValue()), JSValue::encode(closure));
             statics.didStoreRootInStatics(offset);
             return closure;

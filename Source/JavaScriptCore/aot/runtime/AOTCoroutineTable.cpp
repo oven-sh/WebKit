@@ -289,7 +289,7 @@ void SavedFrame::setWaiter(VM& vm, SavedFrame* waiter, JSValue asyncContext)
     m_promiseOrWaiter = waiter;
     publicationFence();
     m_continuation = Continuation::Waiter;
-    vm.writeBarrier(this);
+    vm.heap.writeBarrierWithoutPublication(this);
 }
 
 void SavedFrame::setCombinatorElement(VM& vm, JSCell* globalContext, uint32_t index)
@@ -300,7 +300,7 @@ void SavedFrame::setCombinatorElement(VM& vm, JSCell* globalContext, uint32_t in
     m_promiseOrWaiter = globalContext;
     publicationFence();
     m_continuation = static_cast<Continuation>(static_cast<uint32_t>(Continuation::CombinatorElement) + index);
-    vm.writeBarrier(this);
+    vm.heap.writeBarrierWithoutPublication(this);
 }
 
 void SavedFrame::queueResumeJob(JSGlobalObject* globalObject, VM& vm, JSValue resolution, bool isRejected, JSValue asyncContext)
@@ -365,7 +365,7 @@ JSPromise* SavedFrame::ensurePromise(JSGlobalObject* globalObject, VM& vm)
     m_promiseOrWaiter = promise;
     publicationFence();
     m_continuation = Continuation::Promise;
-    vm.writeBarrier(this);
+    vm.heap.writeBarrierWithoutPublication(this);
     return promise;
 }
 

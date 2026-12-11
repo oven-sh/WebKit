@@ -101,6 +101,7 @@ private:
     size_t bytesInNursery() const;
     void collect(CollectionScope);
     void didMarkAllLocalCells();
+    void growNurseryIfCostly(MonotonicTime startOfCollection);
     void unmarkLocalCells();
     void markRoots(CurrentThreadState&);
     void markUntilFixpoint();
@@ -145,6 +146,10 @@ private:
     size_t m_bytesGivenUp { 0 };
     size_t m_bytesGivenUpInLastCycle { 0 };
     size_t m_localBytesAfterFullCollection { 0 };
+    size_t m_bytesRecentlyAllocatedByGroup { 0 };
+    size_t m_bytesRecentlyGivenUpByGroup { 0 };
+    MonotonicTime m_endOfLastCollection;
+    unsigned m_numberOfCostlyCollections { 0 };
     bool m_isLeftToGlobalCollector { false };
     std::atomic<bool> m_sharesSurvivors { false };
 };

@@ -337,6 +337,18 @@ static void zeroDirtyPiecesAndReleaseIdlePages(std::span<uint8_t> bytes, BitVect
     });
 }
 
+static void zeroDirtyPieces(std::span<uint8_t> bytes, BitVector& writtenPages)
+{
+    forEachPiece(bytes, [&](size_t number, std::span<uint8_t> piece, bool isWholePage) {
+        // memcmp() has wider vectors than this file is compiled for.
+        if (!piece[0] && equalSpans(piece.first(piece.size() - 1), piece.subspan(1)))
+            return;
+        zeroSpan(piece);
+        if (isWholePage)
+            writtenPages.set(number);
+    });
+}
+
 void CacheRegistry::append(Entry&& entry)
 {
     Locker locker { m_lock };
@@ -443,9 +455,20 @@ void CacheRegistry::zeroCachesBeforeFinalize(VM& vm, CollectionScope scope)
 {
     if (cachesOfThreadAreStillClear(vm, scope))
         return;
+    // Giving a page back interrupts every core of the process, and a short eden does not show that the page is idle.
+    bool keepsPages = pageGivenBackStaysAwayWhenRead && scope == CollectionScope::Eden && vm.group()->hasThreads();
+    // Other threads fill some caches of the root, but not the tables that its own code writes to.
+    Instance* instanceThatSlept = keepsPages && !vm.group()->hasRunSinceLastCollection(vm) ? vm.aotState().onlyInstance : nullptr;
     for (Entry& entry : m_entries) {
-        if (entry.isClearedByZeroing())
+        if (!entry.isClearedByZeroing())
+            continue;
+        auto bytes = unsafeMakeSpan(static_cast<uint8_t*>(entry.owner), entry.size);
+        if (!keepsPages || entry.size < pageSize())
             entry.clear(entry);
+        else if (instanceThatSlept && entry.mayBeFilled == &instanceThatSlept->propertyCaches.hasRunSinceClear)
+            ASSERT(holdsOnlyZeros(bytes));
+        else if (!entry.mayBeFilled || *entry.mayBeFilled)
+            zeroDirtyPieces(bytes, entry.writtenPages);
     }
     m_hasZeroedCaches = true;
 }

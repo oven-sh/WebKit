@@ -1219,7 +1219,9 @@ void MoveLoopEmitter::emitIteration(LValue counter)
         m_out.appendToArm(remembers, fork);
         ValueContext context = m_generator.contextOf(store.block, store.value);
         SetForScope<const OperationContext*> whileStoring(m_generator.m_operation, &context);
-        m_generator.emitter<BarrierEmitter>().barrier(context, CellPointer(m_arrays[store.array].cell));
+        if (m_generator.program().publishesCells)
+            m_generator.emitter<BarrierEmitter>().publishUnlessOwnerIsLocal(context, m_arrays[store.array].cell, true, [&] { return store.moved ? m_words[*store.moved] : m_storedWords[place]; });
+        m_generator.emitter<BarrierEmitter>().barrierWithoutPublication(context, CellPointer(m_arrays[store.array].cell));
         m_out.clearDeclaredAccesses();
         m_out.jump(normalEdge(behind));
         m_out.appendToJoin(behind, fork);
@@ -1716,7 +1718,7 @@ void CodeGenerator::beginElementMoves(BlockID block, ElementMoves& moves)
     ScopeFork fork = m_out.forkScope();
     m_out.branch(m_out.equal(kind, kindWith(ArrayWithContiguous)), normalEdge(remembers), normalEdge(moves.continuation));
     m_out.appendToArm(remembers, fork);
-    emitter<BarrierEmitter>().barrier(context, CellPointer(cell));
+    emitter<BarrierEmitter>().barrierWithoutPublication(context, CellPointer(cell));
     m_out.clearDeclaredAccesses();
     m_out.jump(normalEdge(moves.continuation));
     m_out.appendTo(exit);

@@ -429,6 +429,11 @@ private:
             return false;
         if (Options::verifyPublication()) [[unlikely]]
             Publication::verifyUse(cell);
+        // Its own thread is late in publishing it, and may be collecting. The owner is scanned again.
+        if (m_mayRace && cell->heap() != &m_owner.m_heap && !m_owner.m_heap.worldIsStopped()) {
+            m_didRace = true;
+            return false;
+        }
         // A cell that the global marker finds marked is not visited. It marks all that survive.
         MarkedSpace& space = m_owner.m_heap.objectSpace();
         bool isNewlyMarked = !space.isMarking() && !Heap::testAndSetMarked(space.markingVersion(), cell);
@@ -454,7 +459,7 @@ LocalCollector::LocalCollector(Heap& heap)
     : m_heap(heap)
     , m_publisher(makeUnique<Publisher>(*this))
     , m_visitor(makeUnique<SlotVisitor>(heap.collector(), "L"_s))
-    , m_nurserySize(Options::localNurserySize())
+    , m_nurserySize(std::min(Options::localNurserySize(), Options::initialLocalNurserySize()))
     , m_limitOfOldLocalBytes(m_nurserySize / 2)
 {
     m_visitor->setMutatorsAreStopped(true);
@@ -586,7 +591,7 @@ void LocalCollector::shareSurvivorsIfAsked()
         heap.m_threadLocalCollector->forgetLocalCells();
         heap.m_threadLocalCollector->shareAllMarkedCells();
     });
-    dataLogLnIf(Options::logLocalCollection(), "[All survivors are shared]");
+    dataLogLnIf(Options::logLocalCollection(), "[Local cells that survived are shared]");
 }
 
 void LocalCollector::willStartFirstThread(JSGlobalObject* realm)
@@ -885,6 +890,19 @@ size_t LocalCollector::sweepArrayBuffers()
     return bytes;
 }
 
+// It takes several in a row, because the heap keeps the memory of its largest nursery.
+void LocalCollector::growNurseryIfCostly(MonotonicTime startOfCollection)
+{
+    constexpr double runningTimePerCollectingTime = 25;
+    MonotonicTime now = MonotonicTime::now();
+    Seconds running = startOfCollection - std::exchange(m_endOfLastCollection, now);
+    m_numberOfCostlyCollections = (now - startOfCollection) * runningTimePerCollectingTime > running ? m_numberOfCostlyCollections + 1 : 0;
+    if (m_numberOfCostlyCollections < 3)
+        return;
+    m_numberOfCostlyCollections = 0;
+    m_nurserySize = std::min<size_t>(m_nurserySize * 3 / 2, Options::localNurserySize());
+}
+
 void LocalCollector::collect(CollectionScope scope)
 {
     MonotonicTime start = MonotonicTime::now();
@@ -962,6 +980,7 @@ void LocalCollector::collect(CollectionScope scope)
         m_limitOfOldLocalBytes += survived;
     }
     m_startOfNursery = m_heap.totalBytesAllocatedThisCycle();
+    growNurseryIfCostly(start);
     dataLogLnIf(Options::logLocalCollection(), "[Local ", scope, " of thread ", vm.groupMember()->index(), ": ", (MonotonicTime::now() - start).milliseconds(), " ms, survived ", survived / KB, " kb, old ", m_oldLocalBytes / KB, " kb, given up ", m_bytesGivenUp / KB, " kb, pinned ", m_pinned.size(), "]");
 }
 
@@ -1051,12 +1070,20 @@ void LocalCollector::suspendOrResume()
         return;
     }
     VMGroup& group = *m_heap.vm().group();
-    size_t allocated = group.sumOverHeaps([](Heap& heap) { return heap.totalBytesAllocatedThisCycle(); });
-    size_t givenUp = group.sumOverHeaps([](Heap& heap) { return heap.m_threadLocalCollector->m_bytesGivenUpInLastCycle; });
-    bool didJustResume = std::exchange(collector.m_didJustResumeLocalCollection, false);
-    if (!group.hasThreads() || givenUp <= std::max(allocated / 4, m_nurserySize) || !Options::useSuspensionOfLocalCollection() || !Options::useUnsoundLocalCollection())
+    if (!group.hasThreads() || !Options::useSuspensionOfLocalCollection() || !Options::useUnsoundLocalCollection())
         return;
-    collector.m_collectionsLeftOfSuspension = didJustResume ? 64 : 16;
+    // One cycle of a small heap is too little to go by.
+    m_bytesRecentlyAllocatedByGroup += group.sumOverHeaps([](Heap& heap) { return heap.totalBytesAllocatedThisCycle(); });
+    m_bytesRecentlyGivenUpByGroup += group.sumOverHeaps([](Heap& heap) { return heap.m_threadLocalCollector->m_bytesGivenUpInLastCycle; });
+    bool isWorthIt = m_bytesRecentlyGivenUpByGroup <= m_bytesRecentlyAllocatedByGroup / 8;
+    if (!isWorthIt && m_bytesRecentlyGivenUpByGroup <= Options::localNurserySize())
+        return;
+    size_t allocated = std::exchange(m_bytesRecentlyAllocatedByGroup, 0);
+    size_t givenUp = std::exchange(m_bytesRecentlyGivenUpByGroup, 0);
+    bool didJustResume = std::exchange(collector.m_didJustResumeLocalCollection, false);
+    if (isWorthIt)
+        return;
+    collector.m_collectionsLeftOfSuspension = didJustResume ? 256 : 16;
     m_heap.forEachHeapOfGroup([](Heap& heap) {
         heap.m_threadLocalCollector->forgetLocalCells();
     });

@@ -128,7 +128,11 @@ void BarrierEmitter::barrierAfterStore(const ValueContext& store, CellPointer ow
             stopIfCellIsOldAndNotRemembered(store, owner);
         return;
     }
-    barrierWithoutPublication(store, owner);
+    // publishRetainedOperands() may have taken the owner for young.
+    if (m_generator.ownerIsYoung(store.id()))
+        barrier(store, owner);
+    else
+        barrierWithoutPublication(store, owner);
     m_generator.noteThatOwnerIsRememberedBehind(store.id());
 }
 
@@ -171,6 +175,9 @@ void BarrierEmitter::barrier(const OperationContext& context, CellPointer owner,
 OwnerBarrier BarrierEmitter::barrierOfExtension(const ValueContext& store) const
 {
     BarrierDecision decision = decide(store, true);
+    // The later barrier would not publish the extension.
+    if (decision == BarrierDecision::LaterBarrierCovers && m_generator.program().publishesCells)
+        return OwnerBarrier::Emitted;
     return decision == BarrierDecision::Emit || decision == BarrierDecision::OwnerCannotBeMarked ? OwnerBarrier::Emitted : OwnerBarrier::Omitted;
 }
 
@@ -204,7 +211,7 @@ void BarrierEmitter::elementBarrierAfterStore(const ValueContext& store, CellPoi
     m_out.branch(isBeyondThreshold.value(), normalEdge(continuation), rareEdge(slowPath));
     m_out.appendToArm(slowPath, fork);
     bool isPublished = false;
-    forEachStoredOperand(store.value(), [&](ValueID) { isPublished = true; });
+    forEachStoredOperand(store.value(), [&](ValueID) { isPublished = !m_generator.ownerIsYoung(store.id()); });
     for (Boxed value : stored) {
         // An old value can be local.
         if (m_generator.program().publishesCells && !isPublished) {
@@ -289,7 +296,9 @@ void BarrierEmitter::publishRetainedOperands(const ValueContext& store)
             Representation representation = operationAt(id).representation;
             return typeOf(id).hasCells() && (representation == Representation::Cell32 || isSameWord(representation, Representation::JSValue));
         };
-        if (!mayBeCell(stored) || (owner && (!mayBeCell(owner) || m_generator.ownerIsYoung(store.id()))))
+        if (!mayBeCell(stored) || (owner && !mayBeCell(owner)))
+            return;
+        if (owner && m_generator.ownerIsYoung(store.id()) && !m_generator.mayHaveCollectedBehindBirthOf(underlyingCellOf(m_code, owner)))
             return;
         auto widen = [&](ValueID id, Operand operand) {
             if (operand.representation != Representation::Cell32)

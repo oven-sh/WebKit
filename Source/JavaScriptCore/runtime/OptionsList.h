@@ -534,7 +534,8 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, useJSThreads, false, Normal, "Expose Thread, Lock, Condition and ThreadLocal. Turns off the JIT tiers for JavaScript."_s) \
     v(Bool, useUnsoundLocalCollection, false, Normal, "a prototype: each thread of a compiled program collects its own cells. See docs/LocalCollection.md"_s) \
     v(Bool, useSuspensionOfLocalCollection, true, Normal, "Counts all cells as shared for a while if many are published or survive"_s) \
-    v(Unsigned, localNurserySize, 4 * MB, Normal, "bytes that a thread allocates between local collections"_s) \
+    v(Unsigned, localNurserySize, 4 * MB, Normal, "most bytes that a thread allocates between local collections"_s) \
+    v(Unsigned, initialLocalNurserySize, 1 * MB, Normal, "It grows while local collections take much of the thread's time"_s) \
     v(Bool, logLocalCollection, false, Normal, nullptr) \
     v(Unsigned, minBytesToMarkInBatches, 128 * MB, Normal, "a compiled program with threads marks in batches if a collection expects to visit this much"_s) \
     v(Bool, useCollectionPacer, false, Normal, "In a compiled program, size eden by what it costs to collect, and run cheap full collections early"_s) \
