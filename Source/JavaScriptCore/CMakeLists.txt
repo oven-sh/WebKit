@@ -1867,6 +1867,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/TestRunnerUtils.h
     runtime/ThreadAPI.h
     runtime/ThreadLocks.h
+    runtime/ThreadMemory.h
     runtime/ThreadRestriction.h
     runtime/ThreadScheduler.h
     runtime/ThreadSynchronization.h

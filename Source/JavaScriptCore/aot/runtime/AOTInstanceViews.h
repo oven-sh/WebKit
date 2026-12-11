@@ -33,6 +33,8 @@ private:
 
 void removeFromListOfViews(State&);
 
+void releaseMemoryOfIdleViews(VM&);
+
 // Before a thread runs anything. What reports a change to compiled code looks only at the instances of its own VM.
 void ensureViewForCurrentThread(JSGlobalObject*);
 

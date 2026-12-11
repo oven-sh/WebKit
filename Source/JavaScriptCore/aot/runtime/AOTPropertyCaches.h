@@ -519,6 +519,7 @@ public:
     VMPropertyCaches& tables() { return m_tables; }
     SiteCaches& siteCaches() { return m_siteCaches; }
     AnswersAtSites& answersAtSites() { return m_answersAtSites; }
+    std::span<uint8_t> missCounters() { return m_missCounters; }
     uint32_t& stateOfPeriodsOfSamples() { return m_stateOfPeriodsOfSamples; }
 
     CachedName nameOf(uint32_t identifierNumber) const;

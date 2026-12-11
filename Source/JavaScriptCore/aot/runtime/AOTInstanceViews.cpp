@@ -9,11 +9,17 @@
 #if ENABLE(AOT)
 
 #include "AOTBuiltinModules.h"
+#include "AOTClassTable.h"
 #include "AOTHeapCacheRegistry.h"
+#include "AOTKeyOrderTable.h"
 #include "AOTObjectModel.h"
+#include "AOTObjectModelCaches.h"
+#include "AOTPropertyCaches.h"
+#include "AOTPropertyCachesStringKeys.h"
 #include "AOTVMState.h"
 #include "AbstractSlotVisitorInlines.h"
 #include "JSCInlines.h"
+#include "ThreadMemory.h"
 #include "VMGroup.h"
 #include <wtf/OSAllocator.h>
 #include <wtf/PageBlock.h>
@@ -243,6 +249,24 @@ void removeFromListOfViews(State& state)
     while (previous->nextView != &state)
         previous = previous->nextView;
     previous->nextView = state.nextView.load();
+}
+
+void releaseMemoryOfIdleViews(VM& vm)
+{
+    for (Instance* instance : vm.aotState().instances) {
+        State& view = *instance->state;
+        if (!view.isView())
+            continue;
+        if (auto* caches = view.propertyCaches.getIfCreated())
+            ThreadMemory::zeroAndReleasePages(caches->missCounters());
+        if (auto* keys = view.stringKeys.getIfCreated())
+            std::ranges::for_each(keys->tables(), ThreadMemory::releasePagesOfZeros);
+        for (auto [pages, size] : view.pages.ranges())
+            ThreadMemory::releasePagesOfZeros({ static_cast<uint8_t*>(pages), size });
+        ThreadMemory::releasePagesOfZeros(asMutableByteSpan(*view.objects->caches));
+        ThreadMemory::releasePagesOfZeros(asMutableByteSpan(*view.objects->classCachesOfView));
+        ThreadMemory::releasePagesOfZeros(asMutableByteSpan(view.objects->keyOrders));
+    }
 }
 
 static NEVER_INLINE Instance* findOrCreateInstanceOfVM(VM& vm, Instance* instance)
