@@ -52,6 +52,8 @@ public:
     DECLARE_VISIT_CHILDREN;
 
     ModuleID module() const { return m_module; }
+    // Those that exist, of the modules that are evaluated before this one.
+    WTF::Vector<AbstractModuleRecord*, 8> recordsOfImports() const;
     bool isMocked() const;
     JSGlobalObject* instanceRealm() const;
     bool isOf(const Instance& instance) const { return &m_instance == &instance; }

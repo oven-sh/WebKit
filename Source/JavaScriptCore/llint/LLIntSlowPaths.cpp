@@ -1572,7 +1572,8 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
                         ASSERT(oldStructure->isObject());
                         StructureChain* chain = nullptr;
                         if (!(bytecode.m_flags.isDirect())) {
-                            chain = newStructure->prototypeChain(vm, globalObject, asObject(baseCell));
+                            // With threads, setting the chain that a structure caches takes a lock of the whole group.
+                            chain = threadsEnabled() ? StructureChain::create(vm, newStructure->storedPrototypeObject(asObject(baseCell))) : newStructure->prototypeChain(vm, globalObject, asObject(baseCell));
                             ASSERT(chain);
                             if (threadsEnabled() && !chainHasNoSetEffect(chain, ident.impl(), vm)) [[unlikely]]
                                 LLINT_END();

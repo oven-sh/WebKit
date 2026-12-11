@@ -61,6 +61,8 @@ struct EvaluationFrame {
     std::unique_ptr<Vector<EvaluationTarget>> evaluationList;
     std::optional<ModuleID> rejectedRequest { };
     std::unique_ptr<ModuleClaim> claim { };
+    // By this one the engine knows which asynchronous evaluations a thread was started in.
+    std::unique_ptr<ModuleClaim> claimOfRecord { };
 };
 
 using EvaluationFrames = Vector<EvaluationFrame, 16>;
@@ -316,6 +318,10 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
 
         std::unique_ptr<ModuleClaim> claim;
         if (threadsEnabled()) [[unlikely]] {
+            if (ModuleRecord* record = status(module) == ModuleStatus::EvaluatingAsync ? recordIfExists(module) : nullptr) {
+                waitForEvaluationByOtherThreads(realm, record);
+                RETURN_IF_EXCEPTION(scope, false);
+            }
             claim = claimEvaluation(module);
             RETURN_IF_EXCEPTION(scope, false);
         }
@@ -384,11 +390,16 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
             frame.next = moduleData.firstEvaluationRequest;
             frame.end = m_table.endOfEvaluationRequests(module);
         }
-        if (!record && !moduleData.isSimple())
+        bool claimsRecord = claim && !moduleData.isSynchronous();
+        if (!record && (!moduleData.isSimple() || claimsRecord))
             record = ensureRecord(module);
         if (record)
             pushRecord(frame, record);
         frame.claim = WTF::move(claim);
+        if (claimsRecord) [[unlikely]] {
+            frame.claimOfRecord = makeUniqueWithoutFastMallocCheck<ModuleClaim>();
+            frame.claimOfRecord->take(vm, record);
+        }
         frames.append(WTF::move(frame));
         if (moduleData.hasDeferredRequest()) [[unlikely]]
             computeEvaluationList(*this, frames.last());
@@ -415,6 +426,8 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
 
         AbstractModuleRecord::AsyncEvaluationOrder order = required->asyncEvaluationOrder();
         if (!order.hasOrder() || order.order() == context.referrerAsyncOrder)
+            return;
+        if (threadsEnabled() && required->status() != CyclicModuleRecord::Status::Evaluating && isCyclicAcrossThreads(vm, required)) [[unlikely]]
             return;
         if (context.importPromise && AbstractModuleRecord::importPromiseGatesAsyncDependency(context.importPromise, required))
             return;
@@ -520,7 +533,7 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
                     continue;
                 bool runsBesideMock = runsBesideMockFor(required, frame.module);
                 StoredModuleStatus stored = storedStatus(required);
-                if (stored == StoredModuleStatus::Evaluated && !runsBesideMock) {
+                if (stored == StoredModuleStatus::Evaluated && !runsBesideMock && !threadsEnabled()) {
                     pass(required);
                     continue;
                 }
@@ -563,6 +576,11 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         if (scope.exception())
             break;
         ModuleID evaluated = frames.takeLast().module;
+        if (threadsEnabled()) [[unlikely]] {
+            waitForOtherThreads(evaluated);
+            if (scope.exception())
+                break;
+        }
         if (!frames.isEmpty())
             didEvaluateRequiredModule(recordIfExists(evaluated));
     }
@@ -5256,9 +5274,19 @@ ModuleID Modules::formThatRequireFinds(ModuleID target, bool& answersNamespace)
 JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy requiredBy, JSObject* staleRequirerObject, ReadsExports readsExports, JSObject* createdRequirerObject)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    if (threadsEnabled() && m_mockOperations) [[unlikely]] {
+        ModuleClaim::waitFor(*m_instance.vm, &m_modulesWithRunningFactory);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
     SetForScope requireWithDeletedEntry(ofThread().requireWithDeletedEntry, ModuleID());
     JSValue required = requireAndKeepEntry(target, referrer, requiredBy, staleRequirerObject, readsExports, createdRequirerObject);
     RETURN_IF_EXCEPTION(scope, required);
+    if (threadsEnabled()) [[unlikely]] {
+        waitForOtherThreads(target);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (storedStatus(target) == StoredModuleStatus::Evaluated)
+            unsafeMakeSpan(instance().modules.status, m_table.size())[target.index()] = static_cast<uint8_t>(StoredModuleStatus::Evaluated);
+    }
     if (ofThread().requireWithDeletedEntry && ofThread().requireWithDeletedEntry == target && activeMock(target)) [[unlikely]] {
         didRemoveActiveMockEntry(target);
         RETURN_IF_EXCEPTION(scope, { });
@@ -6028,6 +6056,11 @@ void Modules::evaluateCommonJS(ModuleID module)
     }
     setStatus(module, ModuleStatus::Evaluated);
     finishEvictedRun(module);
+    if (claim) [[unlikely]] {
+        claim->finish(*m_instance.vm);
+        RETURN_IF_EXCEPTION(scope, void());
+        record = recordIfExists(module) == record ? record : nullptr;
+    }
     if (!record)
         return;
 

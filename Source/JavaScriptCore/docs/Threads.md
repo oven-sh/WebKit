@@ -250,12 +250,14 @@ Compiled code reads single words of these tables without the lock. No stub fills
 - Classes stay lazy until the first thread starts. Then those that have been evaluated get all their members, and a later one gets
   them before it is entered in the tables.
 - Static fields stay in variables. They move to properties with the other threads stopped, so each store tests its variable.
+- A global is read at its place without a lock, and stored there under the lock of the global object.
 
 Property caches belong to one thread, and test nothing above the receiver (`aot/runtime/AOTChainReliance.h`).
 
 - A new value in a prototype is seen at once, because caches load it from its place.
 - Any other change of a prototype is posted to the threads that have looked at it. They drop what depends on it at their next poll,
-  and in `VM::didSynchronizeWithOtherThreads()`, which follows locks, atomics, joins and waits. Until then they see it as it was.
+  and in `VM::didSynchronizeWithOtherThreads()`, which follows locks, atomics, joins and waits, and precedes a shared access by name.
+  Until then they see it as it was.
 - If another thread has looked at a prototype, deleting its property or turning it into or from an accessor stops the other threads.
   So it does on the global object.
 
@@ -290,6 +292,21 @@ since the last collection, so no other thread may store a cell there, except in 
 allocated in the heap of another thread, not even there: an allocation can run finalizers.
 
 The debugger and the sampling profiler see one thread. Heap snapshots and the control flow profiler see all. There is no type profiler.
+
+## The heap of compiled code
+
+All heaps of a group take their blocks from one cage, so a narrow reference means the same on every thread. Allocators, the
+remembered set and the `StoredCellLog` are per thread. Nothing that threads share may hold a `LocalAllocator`.
+
+When the cage is full, each thread that needs a block gets a share of one reserve and its own `RangeError`. The collection
+before that frees the empty blocks of every heap, since their threads may be blocked.
+
+Compiled code stops for other threads in loops, where it enters a function, and (for a collection only) in allocations. It does
+not at the poll behind an operation or at a late frame setup, of which the optimizer knows nothing. A function that may be part of a
+recursion therefore tests the stack at its entry (`emitSafepointAtEntry()`).
+
+On ARM64, C++ and the interpreter fence when they have made a cell. Compiled code fences in front of a shared operation that may
+store one, and where it calls or returns to other code, so cells that stay with their thread cost nothing.
 
 ## The instance of compiled code
 
