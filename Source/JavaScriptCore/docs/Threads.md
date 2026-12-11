@@ -556,12 +556,12 @@ The debugger and the sampling profiler see one thread. Heap snapshots and the co
 ## Small heaps
 
 Once a thread has been started, a heap is small while the last full collection left at most 64 MB and it has not grown beyond twice that. Most of
-its memory would be eden, so it trades time against the memory of the process, at one percent of time in pauses for three of memory (`weightOfTime`).
+its memory would be eden, so it trades time against the memory of the process, at one percent of time in pauses for six of memory (`weightOfTime`).
 That overstates the time: a smaller eden also has fewer page faults and cache misses.
 
-- Eden starts at 1 MB. It is at least 256 KB for each allocating core and a quarter of the heap. Beyond that, it grows with the part of the pauses that
+- Eden starts at 1 MB. It is at least that for each allocating core and a quarter of the heap. Beyond that, it grows with the part of the pauses that
   a larger eden would save: their fixed work, and marking cells that were merely in use at the time (`sampleEden()`). It goes by the median of five
-  collections. Where the cores are busy, stops are slow and eden gets as large as that of any heap.
+  collections, and that part stops at about the size of the rest of the process. Where the cores are busy, stops are slow and eden gets as large as that of any heap.
 - A full collection comes once the old generation has grown by half, and what it is expected to free is worth the time that the last one took.
   It leaves unused atoms to their table, unless it was asked for.
 - Marking stays concurrent for as much allocation as with the largest eden. So a program whose collections outlast their first pause saves little memory.

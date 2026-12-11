@@ -41,10 +41,10 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(VMGroupMember);
 // See "Small heaps" in docs/Threads.md.
 static constexpr size_t largestSmallHeap = 64 * MB;
 static constexpr size_t smallestEden = MB;
-static constexpr size_t smallestEdenPerCore = 256 * KB;
+static constexpr size_t negligibleAllocation = 256 * KB;
 static constexpr size_t sizeOfEmptyProcess = 16 * MB;
 // One percent of the time in pauses is worth this many percent of the memory of the process.
-static constexpr double weightOfTime = 3;
+static constexpr double weightOfTime = 6;
 // What a pause does for a heap takes about as long as marking this much.
 static constexpr size_t fixedCostOfHeapInMarkedBytes = 32 * KB;
 
@@ -834,7 +834,7 @@ void VMGroup::sampleEden()
     if (!heapIsSmall() || m_bytesMarkedByLastEden < m_members.size() * fixedCostOfHeapInMarkedBytes / 2)
         return;
     VMGroupMember* member = nullptr;
-    for (size_t i = 0; i < m_members.size() && (!member || member->m_bytesReported < smallestEdenPerCore); ++i)
+    for (size_t i = 0; i < m_members.size() && (!member || member->m_bytesReported < negligibleAllocation); ++i)
         member = m_members[(m_numberOfCollections.load() + i) % m_members.size()];
 
     SampleOfEden sample;
@@ -867,7 +867,8 @@ void VMGroup::sampleEden()
     if (!roomInSample)
         return;
     sample.member = member;
-    sample.scale = stride * room / roomInSample;
+    // For each byte, since the thread goes on allocating while marking is concurrent.
+    sample.scale = stride * room / roomInSample / (member->m_bytesReported + 1);
     m_sampleOfEden = WTF::move(sample);
 }
 
@@ -881,7 +882,7 @@ void VMGroup::evaluateSampleOfEden()
     for (MarkedBlock* block : sample.blocks)
         marked += block->handle().size();
     constexpr double decay = 0.875;
-    m_recentLongLivedSurvivors = m_recentLongLivedSurvivors * decay + (marked - sample.bytesMarked) * sample.scale;
+    m_recentLongLivedSurvivors = m_recentLongLivedSurvivors * decay + (marked - sample.bytesMarked) * sample.scale * sample.member->m_bytesReported;
     m_recentSurvivors = m_recentSurvivors * decay + sample.member->m_vm.heap.m_oldGenerationCellBytes - sample.member->m_sizeAfterLastCollection + 1;
 }
 
@@ -899,7 +900,7 @@ double VMGroup::avoidableCostOfPauses(Seconds paused, Seconds running)
     // The heaps keep the memory of their largest eden, so one slow pause must not set its size.
     if (m_rootVM.heap.lastCollectionScope() == CollectionScope::Eden) {
         std::ranges::rotate(m_recentCostsOfPauses, m_recentCostsOfPauses.begin() + 1);
-        m_recentCostsOfPauses.back() = bytesAllocatedThisCycle() * (avoidable / unavoidable);
+        m_recentCostsOfPauses.back() = std::min(bytesAllocatedThisCycle(), m_limitOfEden) * (avoidable / unavoidable);
     }
     auto costs = m_recentCostsOfPauses;
     std::ranges::sort(costs);
@@ -932,8 +933,14 @@ void VMGroup::updateBytesForThreads(double costOfPausesInBytes)
     if (heapIsSmall()) {
         // The old generation has about as much again in holes and in strings that are too short to be reported.
         double otherMemory = sizeOfEmptyProcess + 2.0 * rootHeap.m_sizeAfterLastCollect;
-        wanted = std::min({ wanted, balancedSizeOfEden(costOfPausesInBytes, otherMemory), 2.0 * m_limitOfEden });
+        wanted = std::min(balancedSizeOfEden(costOfPausesInBytes, otherMemory), 2.0 * m_limitOfEden);
+        // Beyond this, page faults and cache misses take about what fewer pauses save.
+        if (!coresAreBusy())
+            wanted = std::min(wanted, otherMemory);
         limit = std::max<double>(limit, rootHeap.m_maxEdenSize);
+        // The memory for what was allocated during concurrent marking has been taken already.
+        if (m_lengthOfEarlierPauses && bytesAllocatedThisCycle() > bytesAllowedPerCycle())
+            m_bytesForThreads = std::max(m_bytesForThreads, std::min<size_t>(bytesAllocatedThisCycle() - bytesAllowedPerCycle(), 0.75 * limit));
     }
     m_bytesForThreads = std::min((3 * m_bytesForThreads + std::min(wanted, limit)) / 4, limit);
 }
@@ -952,7 +959,7 @@ void VMGroup::updateLimitOfEden(double costOfPausesInBytes)
     size_t smallestLimit = std::min<size_t>(32 * MB, rootHeap.memoryLimitForGrowth() / 32);
     if (heapIsSmall()) {
         // While most of eden survives, a larger one takes no more memory.
-        size_t limit = std::max({ smallestEden, numberOfAllocatingCores() * smallestEdenPerCore, size / 4, 2 * m_bytesMarkedByLastEden });
+        size_t limit = std::max({ smallestEden, numberOfAllocatingCores() * smallestEden, size / 4, 2 * m_bytesMarkedByLastEden });
         m_limitOfEden = std::max(std::min(limit, smallestLimit), m_bytesForThreads);
         return;
     }
@@ -1249,7 +1256,7 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
         // No other heap can use this one's blocks, and a thread that never waits runs no incremental sweeper.
         size_t allocated = std::exchange(member->m_bytesReported, 0);
         member->m_averageBytesPerCycle = (15 * member->m_averageBytesPerCycle + allocated) / 16;
-        member->m_wasAheadOfShare = heapIsSmall() && allocated > member->m_emptyBytesToKeep + smallestEdenPerCore;
+        member->m_wasAheadOfShare = heapIsSmall() && allocated > member->m_emptyBytesToKeep + negligibleAllocation;
         bool hasSpareBlocks = m_hasThreads && member->hasGarbage() && heap.objectSpace().capacity() > 2 * (size + allocated) + 4 * MB;
         member->m_timeToFreeSpareBlocks = hasSpareBlocks ? std::min(member->m_timeToFreeSpareBlocks, m_startOfPause + longestWaitForCore) : MonotonicTime::infinity();
         if (m_startOfPause >= member->m_timeToFreeSpareBlocks) {
