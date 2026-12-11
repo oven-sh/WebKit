@@ -791,7 +791,7 @@ void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
     Jump isAbsent = branchIfBitsEqual(jit, width, words, bitsBeforeCreation(representation));
     storeInSlotOfCreatedField(jit, representation, Address(address), entry);
     Label isStored = jit.label();
-    Ownership::leaveOrUnlock(jit, object, scratch);
+    Ownership::leaveOrUnlock(jit, object, bits, scratch);
     jit.move(TrustedImm32(1), jit.result());
     jit.returnToCaller();
 
@@ -817,7 +817,7 @@ void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
     }
 
     failedWithLock.link(&jit);
-    Ownership::leaveOrUnlock(jit, object, scratch);
+    Ownership::leaveOrUnlock(jit, object, bits, scratch);
     failed.link(&jit);
     jit.move(TrustedImm32(0), jit.result());
     jit.returnToCaller();

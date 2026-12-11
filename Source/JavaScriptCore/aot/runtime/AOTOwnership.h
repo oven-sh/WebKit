@@ -5,12 +5,12 @@
 
 #pragma once
 
-#if ENABLE(AOT)
-
 #include "AOTInstance.h"
+#include "JSCell.h"
 #include "ThreadLocks.h"
 
-#if OS(LINUX) && CPU(X86_64) && !defined(BUN_HARDENED)
+// "Memory order" in docs/Threads.md says what other platforms would need.
+#if ENABLE(AOT) && OS(LINUX) && !OS(ANDROID) && CPU(X86_64) && !defined(BUN_HARDENED)
 #define AOT_HAS_OWNERS 1
 #else
 #define AOT_HAS_OWNERS 0
@@ -42,7 +42,17 @@ constexpr bool onlyReads(Use use) { return use <= Use::ReadElement; }
 // Added to the cell of a section. The others are the thread's own.
 constexpr uintptr_t sectionUsesOtherCells = 1;
 
-inline bool isOn() { return AOT_HAS_OWNERS; }
+constexpr bool isOn() { return AOT_HAS_OWNERS; }
+
+ALWAYS_INLINE std::atomic<uint32_t>& headerOf(ThreadLocks::Word& word) { return *std::bit_cast<std::atomic<uint32_t>*>(&word); }
+ALWAYS_INLINE JSCell* cellOf(ThreadLocks::Word& word) { return std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(&word) - ThreadLocks::offsetOfWordInCell); }
+
+// Negative for a cell in a frame.
+ALWAYS_INLINE int tagIn(uint32_t header) { return static_cast<int32_t>(header) >> tagShift; }
+ALWAYS_INLINE int tagOf(const JSCell* cell) { return static_cast<int8_t>(std::bit_cast<const std::atomic<uint8_t>*>(cell)[JSCell::cellStateOffset()].load(std::memory_order_acquire)); }
+ALWAYS_INLINE bool isWrittenByAll(int tag) { return tag == SharedWrite; }
+
+#if ENABLE(AOT)
 
 extern constinit thread_local OwnershipWords* s_wordsOfThread;
 void forgetWordsOfThread();
@@ -70,14 +80,6 @@ constexpr bool mayHaveOwner(JSType type)
 {
     return type == CompiledObjectType || type == ArrayType || type == FinalObjectType || type == JSMapType || type == JSSetType || type == JSWeakMapType || type == JSWeakSetType;
 }
-
-ALWAYS_INLINE std::atomic<uint32_t>& headerOf(ThreadLocks::Word& word) { return *std::bit_cast<std::atomic<uint32_t>*>(&word); }
-ALWAYS_INLINE JSCell* cellOf(ThreadLocks::Word& word) { return std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(&word) - ThreadLocks::offsetOfWordInCell); }
-
-// Negative for a cell in a frame.
-ALWAYS_INLINE int tagIn(uint32_t header) { return static_cast<int32_t>(header) >> tagShift; }
-ALWAYS_INLINE int tagOf(const JSCell* cell) { return static_cast<int8_t>(std::bit_cast<const std::atomic<uint8_t>*>(cell)[JSCell::cellStateOffset()].load(std::memory_order_acquire)); }
-ALWAYS_INLINE bool isWrittenByAll(int tag) { return tag == SharedWrite; }
 
 ALWAYS_INLINE void beginSection(OwnershipWords& words, JSCell* cell)
 {
@@ -110,9 +112,21 @@ uint32_t takeFromOtherOwner(JSCell*);
 void close(JSCell*);
 void tryCloseForLoop(JSCell*);
 
+bool canFenceAllCores();
+void fenceAllCoresForLoops();
+
 // For a push that the stub could not do. Zero if the array has to be locked for it, or else the new length.
 uint32_t tryAppendWithoutLock(Instance&, JSArray*, JSValue);
 
-} // namespace JSC::AOT::Ownership
+#else // ENABLE(AOT)
+
+using OneElementLocker = SharedCellLocker;
+constexpr bool s_lockerLetsOthersAppend = false;
+inline void forgetWordsOfThread() { }
+inline uint32_t takeFromOtherOwner(JSCell* cell) { return headerOf(ThreadLocks::wordOf(cell)).load(); }
+inline void close(JSCell*) { }
+inline void tryCloseForLoop(JSCell*) { }
 
 #endif // ENABLE(AOT)
+
+} // namespace JSC::AOT::Ownership

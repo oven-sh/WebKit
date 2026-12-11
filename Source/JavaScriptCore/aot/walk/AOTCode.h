@@ -618,7 +618,14 @@ struct Operation : Instruction {
     uint32_t traitBits : EffectTraits::numberOfBits = 0;
 
     // Another thread may change what it reads, or use what it writes, at any moment.
-    bool isShared() const { return sharedBit; }
+    bool isShared() const
+    {
+        ASSERT(sharedBit || canBeShared());
+        return sharedBit;
+    }
+    // For what looks at operations of every kind. The lack of the mark does not allow code for one thread in an operation's place.
+    bool hasSharedMark() const { return sharedBit; }
+    JS_EXPORT_PRIVATE bool canBeShared() const;
 
     static constexpr uint32_t noBlock = (1u << (31 - EffectTraits::numberOfBits)) - 1;
 

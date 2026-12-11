@@ -34,6 +34,8 @@ void emitPop(CCallHelpers&, GPRReg array, GPRReg butterfly, GPRReg index, GPRReg
 // As CellLockAssembler::tryLock(), but it enters a section where the tag allows that.
 [[nodiscard]] CCallHelpers::JumpList tryEnterOrLock(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch, Use = Use::Write, CCallHelpers::Label afterChangeOfTag = { });
 void leaveOrUnlock(StubAssembler&, GPRReg cell, GPRReg scratch);
+// With the indexing byte, less the bits of the lock, ARM64 needs no full fence.
+void leaveOrUnlock(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch);
 
 // For a SharedWrite array. Any other jumps, and is in no section.
 [[nodiscard]] CCallHelpers::JumpList tryEnterArrayOfAll(StubAssembler&, GPRReg array, GPRReg header, GPRReg butterfly);

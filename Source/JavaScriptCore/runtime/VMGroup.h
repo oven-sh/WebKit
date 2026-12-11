@@ -97,6 +97,23 @@ public:
 
     // What this thread has stored in the lastIndex of each RegExpObject since VM::didReachSynchronizationPoint(). The keys are weak.
     struct OwnLastIndices {
+        // These come before the map, and hold numbers. Compiled code reads and overwrites the value of one that it finds.
+        struct Recent {
+            static constexpr uintptr_t noRegExp = 1;
+            uintptr_t regExp { noRegExp };
+            EncodedJSValue value { 0 };
+        };
+        static constexpr unsigned numberOfRecent = 32;
+        static constexpr unsigned shiftOfAddress = 1;
+        static constexpr unsigned maskOfOffset = (numberOfRecent - 1) * sizeof(Recent);
+        Recent& placeOf(const JSCell* regExp) { return recent[(std::bit_cast<uintptr_t>(regExp) >> shiftOfAddress & maskOfOffset) / sizeof(Recent)]; }
+        void moveToMap(Recent& place)
+        {
+            if (place.regExp != Recent::noRegExp)
+                values.set(std::bit_cast<const JSCell*>(std::exchange(place.regExp, Recent::noRegExp)), place.value);
+        }
+
+        std::array<Recent, numberOfRecent> recent;
         HashMap<const JSCell*, EncodedJSValue> values;
         bool mayHoldCells { false };
     };

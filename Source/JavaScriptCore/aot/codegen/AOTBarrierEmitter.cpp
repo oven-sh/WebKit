@@ -272,7 +272,7 @@ bool BarrierEmitter::maySubscribe(const ValueContext& value) const
     };
     const Opcode opcode = value.opcode();
     const bool readsBinding = opcode == Opcode::GetModuleVariable || opcode == Opcode::GetEnvironmentField;
-    if ((!value.isShared() && !readsBinding) || resultRuleOf(opcode) == ResultRule::None || showNothingNew.contains(opcode))
+    if ((!value.hasSharedMark() && !readsBinding) || resultRuleOf(opcode) == ResultRule::None || showNothingNew.contains(opcode))
         return false;
     if ((opcode == Opcode::IsElementPresent || opcode == Opcode::GetArrayElement) && BurstEmitter::partOf(m_code, value.id()) && isNumericStorage(value->arrayStorage()))
         return false;

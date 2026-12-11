@@ -9,7 +9,6 @@
 #if ENABLE(AOT)
 #include "AOTAsyncResumption.h"
 #include "AOTModuleRecord.h"
-#include "ThreadCarrier.h"
 #endif
 #include "CyclicModuleRecord.h"
 #include "ErrorInstance.h"
@@ -26,6 +25,7 @@
 #include "ScriptFetcher.h"
 #include "StrongInlines.h"
 #include "SyntheticModuleRecord.h"
+#include "ThreadCarrier.h"
 #include "ThreadScheduler.h"
 #include "TopExceptionScope.h"
 #include "VMEntryRecord.h"

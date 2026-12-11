@@ -1850,6 +1850,8 @@ static void emitSharedReadAtSite(StubAssembler& jit, StubKey readsByName)
     jit.jump().linkTo(goesOnByName, &jit);
     if (runsCode) {
         callsGetter.link(&jit);
+        // See BarrierEmitter::fenceAfterSubscription(). The caller's comes only behind the getter.
+        CellLockAssembler::acquireFence(jit);
         jit.move(receiver, result);
         checkStubOperands(callGetterOfAnswer(CallerFrame::HasFrame), { result, gprOf(StubRegister::T10) });
         jit.jumpToStub(callGetterOfAnswer(CallerFrame::HasFrame));
