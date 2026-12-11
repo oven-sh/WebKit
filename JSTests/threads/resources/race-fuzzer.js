@@ -861,6 +861,16 @@ const fuzzRaces = (() => {
                     throw error;
             }
         }
+        // A thread that an earlier round has not joined was terminated too, and no other starts until it has ended.
+        for (const deadline = Date.now() + 60000; stepOfTermination >= 0; sleepSeconds(0.001)) {
+            try {
+                new Thread(() => { }).join();
+                break;
+            } catch (error) {
+                if (!(error instanceof RangeError) || Date.now() > deadline)
+                    throw error;
+            }
+        }
         drainMicrotasks();
         if (shared.failure)
             throw new Error(`${shared.failure}: ${description}`);
