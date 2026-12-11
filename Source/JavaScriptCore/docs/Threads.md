@@ -490,7 +490,8 @@ operations are optimized as in a program without threads, and so are shared ones
   - A stray access in a shared form, which corrupts nothing but may be late or torn: under a shared built-in or iteration, on the rest list of a callee if that list
     is shared, and in a closed unit unless the build has `--aot-check=Validate`.
 - **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second
-  might find a value of another type. A loop with a shared operation is at most unrolled.
+  might find a value of another type. A loop with a shared operation is at most unrolled. A test that a slot holds its declared type loads the
+  slot for the read behind it (`loadsSlotOnce()`), and the unit is compiled closed if anything comes between the two.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
   Variables that hold views of one buffer share a mirror only if they are `Confined`.

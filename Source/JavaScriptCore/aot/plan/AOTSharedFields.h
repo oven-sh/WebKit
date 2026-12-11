@@ -43,6 +43,27 @@ inline bool sharedAccessGoesByName(const Program& program, const auto& facts, co
     });
 }
 
+inline bool isSharedInSomeReceiver(const Program& program, const auto& facts, const Plan& plan, std::span<const LayoutID> receivers, PropertyKeyID key)
+{
+    return facts.sharing().hasThreads() && std::ranges::any_of(receivers, [&](LayoutID layout) {
+        std::optional<FieldIndex> field = plan.slots().findField(program, layout, key);
+        return field && facts.sharing().ofField({ layout, *field }) == Sharing::Shared;
+    });
+}
+
+// The IsSlotFilled of that slot, if passing it is the only way into the block.
+inline ValueID testOfSlotThatLeadsTo(const auto& code, BlockID block, ValueID object, PropertyKeyID key)
+{
+    auto edge = code.at(block).firstEdgeIn();
+    if (!edge || code.at(edge).nextInto())
+        return { };
+    const auto& end = code.at(code.at(edge).from).terminator;
+    if (end.kind != TerminatorKind::Branch || end.taken() != edge || code.isConstant(end.conditionOperand()) || code.blockOf(end.conditionOperand()) != code.at(edge).from)
+        return { };
+    const auto& test = code.at(end.conditionOperand());
+    return test.opcode == Opcode::IsSlotFilled && test.key() == key && underlyingCellOf(code, test.objectOperand()) == underlyingCellOf(code, object) ? end.conditionOperand() : ValueID();
+}
+
 } } } // namespace JSC::AOT::Typed
 
 #endif // ENABLE(AOT)

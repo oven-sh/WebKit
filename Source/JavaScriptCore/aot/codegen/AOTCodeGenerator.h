@@ -1125,6 +1125,7 @@ private:
     LValue loadWords(TypedPointer, TypedArrayType, unsigned lanes);
     ElementIndex elementIndexOf(ValueID position) const;
     friend class BurstEmitter;
+    friend class SharedElementEmitter;
     friend class LaneFinder;
     std::optional<LanePlan> findLanes(const CountedLoop&) const;
     void layOutLanes(const CountedLoop&, LanePlan&);
@@ -1487,6 +1488,7 @@ private:
     BitVector m_headsOfLoopsWithSharedOperations;
     Machine::StackSlot* m_turnsLeftInBurst { nullptr };
     Vector<std::pair<ValueID, LValue>> m_loadsInFrontOfBursts; // Null for one that cannot be made again.
+    Vector<std::pair<ValueID, Operand>> m_slotsLoadedByTests;
     std::unique_ptr<CheckedRows> m_rows;
     RowGuard* m_guardChecked { nullptr };
     Machine::StackSlot* m_slotOfTiles { nullptr };

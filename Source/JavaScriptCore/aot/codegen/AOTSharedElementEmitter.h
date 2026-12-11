@@ -41,6 +41,14 @@ public:
     // False if the ordinary code of the built-in leaves the storage to an operation, or has nothing to do with any.
     bool tryGenerate(const InlineCall&);
 
+    // The test whose load a GetSlot can share, because nothing comes between the two.
+    ValueID testInFrontOfSlotRead(ValueID read) const;
+    // Another thread may store undefined in a slot that has been found to hold its declared type. So the test loads it for the read.
+    bool loadsSlotOnce(const ValueContext& testOrRead);
+    void keepSlotLoadedByTest(const ValueContext& test, Operand);
+    std::optional<Operand> slotLoadedByTestOf(const ValueContext& read);
+    void checkSlotIsLoadedOnce(const ValueContext& testOrRead, unsigned firstMachineOperation);
+
     // These fail the build unless the code of a shared operation is safe in what it does with arrays and collections.
     void checkLoads(const OperationContext&, unsigned firstMachineOperation);
     void checkCall(const OperationContext&, StubKey, std::optional<AOT::Entry> = std::nullopt);

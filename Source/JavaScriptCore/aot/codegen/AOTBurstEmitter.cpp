@@ -11,6 +11,7 @@
 #include "AOTElementAccessEmitter.h"
 #include "AOTHintEmitter.h"
 #include "AOTRuntimeCallEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "LoopHolds.h"
 
@@ -267,7 +268,14 @@ void BurstEmitter::generateAccess(const ValueContext& value, const Bursts::Part&
 {
     if (part.slotTaken)
         return generateTestThatHolds(value, part);
-    if (part.isWatched)
+    if (SharedElementEmitter shared(generator()); shared.slotLoadedByTestOf(value)) {
+        ValueID test = shared.testInFrontOfSlotRead(value.id());
+        auto& loads = generator().m_loadsInFrontOfBursts;
+        for (size_t index = part.isWatched ? loads.size() : 0; index--;) {
+            if (loads[index].first == test)
+                loads.append({ value.id(), loads[index].second });
+        }
+    } else if (part.isWatched)
         m_out.forgetLoadsFrom(m_heaps.root);
     const Machine::Procedure& proc = m_out.procedure();
     unsigned first = proc.numberOfOperations();
