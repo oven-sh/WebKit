@@ -454,6 +454,21 @@ A new built-in needs nothing here if its row is right. One that runs a callback 
 - No join is taken to end a thread, so the serial phases of a fork-join program are `Shared` after the first.
 - A key that may be any string finds `constructor` and `__proto__`, and through them most built-ins. That is what exhausts the budget in small programs. The elements of a pair are not told apart.
 
+### Checking the answers
+
+An executable built with `--aot-testing=CheckSharingAtRunTime` records which threads touch each object and variable, in the program and in the library (`walk/AOTWalkSharingChecks.cpp`, `runtime/AOTSharingCheck.cpp`). Use it on a program that calls a built-in from a thread whenever you add or change a row. It prints the source positions and aborts if:
+
+- two threads touch the same thing after it was published, one of them writes, and one of the accesses is not `Shared`;
+- a thread other than the main one writes to what another thread has, and the write is not `Shared`;
+- two threads touch an object or a closure whose layout is for one;
+- a function runs that is taken never to run, or runs off the main thread and is taken not to.
+
+The accesses need not overlap, and locks and `join()` do not excuse them, because the analysis does not go by those. A thread's result may pass to the main thread.
+
+An object counts as published from when it was given to `new Thread`, or stored in something that two threads touch, or else from when a second thread first touches it. So if only native code hands it on, what its owner did before that touch is not seen, and the main thread is taken to have got a result until the other thread touches it again.
+
+With assertions, native code counts too: taking the lock of a cell is a read, and changing its length, size or number of properties is a write. Native stores over a value or into a field of a layout, and detached buffers, are not seen. Functions are compiled without most optimizations, so this checks the analysis and not the walk.
+
 ## Without threads
 
 Ahead-of-time compiled code has no test of the option. The compiler and the stub generators ask `usesThreads`, and for a

@@ -148,6 +148,7 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
 }
 
 #define FOR_EACH_AOT_OPERATION_IN_FAMILY(v) \
+    v(SelfCheckOperations, CheckSharing) \
     v(SelfCheckOperations, CountExecution) \
     v(ProxyOperations, FinishAccessThroughProxy) \
     v(ProxyOperations, FinishHasThroughProxy) \

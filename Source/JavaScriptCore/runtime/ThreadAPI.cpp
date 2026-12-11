@@ -12,6 +12,7 @@
 #include "AOTObjectModel.h"
 #include "AOTProgramTables.h"
 #include "AOTPropertyWalk.h"
+#include "AOTSharingCheck.h"
 #include "AOTSlotAccess.h"
 #include "ErrorInstanceInlines.h"
 #include "ErrorPrototype.h"
@@ -128,6 +129,10 @@ DEFINE_THREAD_FUNCTION(constructThread)
     Structure* structure = structureForNewTarget(globalObject, callFrame, ThreadClass::Thread);
     RETURN_IF_EXCEPTION(scope, { });
     JSThread* thread = JSThread::create(vm, structure, ArgList(callFrame));
+#if ENABLE(AOT)
+    if (auto* check = AOT::SharingCheck::ifRunning()) [[unlikely]]
+        check->willStartThread(vm, ArgList(callFrame));
+#endif
     bool didStart = vm.group()->scheduler().tryStart(vm, thread);
     RETURN_IF_EXCEPTION(scope, { });
     if (!didStart)

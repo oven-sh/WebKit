@@ -400,6 +400,7 @@ aot/runtime/AOTRuntimeCheckFailure.cpp
 aot/runtime/AOTRuntimeHooks.cpp
 aot/runtime/AOTRuntimeReporter.cpp
 aot/runtime/AOTSharedElementOperations.cpp
+aot/runtime/AOTSharingCheck.cpp
 aot/runtime/AOTStackTrace.cpp
 aot/runtime/AOTStaleAnswers.cpp
 aot/runtime/AOTStraightEngineIntrinsicOperations.cpp
@@ -526,6 +527,7 @@ aot/walk/AOTWalkResultsInParts.cpp
 aot/walk/AOTWalkScalarReplacement.cpp
 aot/walk/AOTWalkScalarizedResults.cpp
 aot/walk/AOTWalkSharing.cpp
+aot/walk/AOTWalkSharingChecks.cpp
 aot/walk/AOTWalkSlicesInSight.cpp
 aot/walk/AOTWalkSortKeys.cpp
 aot/walk/AOTWalkStableBindings.cpp
