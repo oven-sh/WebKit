@@ -790,7 +790,7 @@ Operand SlotAccessEmitter::loadDeferringSlotOrFieldOutsideIt(const ValueContext&
         return either<Boxed>(isZero(Word32(word.value())), [&] {
             return decodeWordOfDeferringSlot(value, compress(makeDeferredClosure(value, cell, access))).as<Boxed>();
         }, [&] {
-            return either<Boxed>(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), orderWordHasFieldOutsideSlot), [&] {
+            return either<Boxed>(hasNoBits(emitter<ShapeTestEmitter>().orderWordOfAnyCell(cell), orderWordHasFieldOutsideSlot), [&] {
                 return undefined();
             }, [&] {
                 return callOperation<Boxed>(value, RuntimeOperation::GetFieldOutsideSlot, { cell, identifierNumber(access.key) }, { .isOnRarePath = true });
@@ -1074,6 +1074,8 @@ void SlotAccessEmitter::generatePutSlotOrAdd(const ValueContext& value)
     };
     if (!mayCreateListedField(access)) {
         store();
+        if (ValueID allocation = generator().takeAllocationFilledBy(value.id()))
+            emitter<BarrierEmitter>().fenceAfterFirstStores(allocation);
         return;
     }
 
@@ -1179,14 +1181,14 @@ SlotAccessEmitter::CreationByDefinition SlotAccessEmitter::tryCreateFieldByDefin
     bool listsKey = mayCreateListedField(*access);
     std::optional<KeyOrderStep> step;
     auto hasNoFlags = [&] {
-        return hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), ~orderAndCountMask);
+        return hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell, setOfMembersWithField(*access)), ~orderAndCountMask);
     };
     if (!orderWordAfter) {
         if (listsKey)
             step = testLikeliestKeyOrderStep(cell, setOfMembersWithField(*access), singleElementSpan(key));
         goOnIf(hasNoFlags());
         if (listsKey)
-            goOnIf(notEqual(bitAnd(emitter<ShapeTestEmitter>().orderWordOf(cell), orderWordOrderMask), orderStoredOutOfLine));
+            goOnIf(notEqual(bitAnd(emitter<ShapeTestEmitter>().orderWordOfAnyCell(cell), orderWordOrderMask), orderStoredOutOfLine));
     }
     auto isNoPrototype = [&] {
         return hasNoBits(loadField<Word32>(loadStructure(cell), m_heaps.Structure_bitField), Structure::s_mayBePrototypeBits);
@@ -1204,7 +1206,7 @@ SlotAccessEmitter::CreationByDefinition SlotAccessEmitter::tryCreateFieldByDefin
     Type storedType = stored ? typeOf(stored) : types().at(TypeTable::object);
     Operand operand = stored ? get(stored) : Operand(newGetterSetter(definition, definition->getterOperand(), definition->setterOperand()));
     operand = emitter<ConversionEmitter>().inRepresentation(definition, operand, storedType, Typed::representationOf(access->slot.representation));
-    if (orderWordAfter)
+    if (orderWordAfter && !m_plan.slots().someIsSlim(access->membersWithField.span()))
         storeField(cell, m_heaps.AOTObject_orderWord, word32(static_cast<int32_t>(orderWordAfter->value())));
     else if (listsKey) {
         takeKeyOrderStepOr(cell, step, [&] {
@@ -1301,7 +1303,7 @@ static std::optional<KeyOrderContinuation> findSlotContinuationOfEveryMember(con
 
 Condition SlotAccessEmitter::hasOrderAndShapeWords(CellPointer cell, Word32 shapeWord, uint64_t words)
 {
-    Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOf(cell);
+    Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOfAnyCell(cell);
     return equal(bitOr(bitXor(orderWord, word32(static_cast<int32_t>(words))), bitXor(shapeWord, word32(static_cast<int32_t>(words >> 32)))), word32(0));
 }
 
@@ -1310,7 +1312,7 @@ std::optional<KeyOrderStep> SlotAccessEmitter::testLikeliestKeyOrderStep(CellPoi
     const ShapeTable& shapes = m_plan.shapes();
     std::span<const LayoutID> members = membersOf(types(), receivers);
     if (std::optional<KeyOrderContinuation> common = findSlotContinuationOfEveryMember(m_program, m_plan, members, createdKeys))
-        return KeyOrderStep { equal(emitter<ShapeTestEmitter>().orderWordOf(cell), static_cast<int32_t>(common->orderWordBefore)), word32(static_cast<int32_t>(common->orderWordAfter)) };
+        return KeyOrderStep { equal(emitter<ShapeTestEmitter>().orderWordOfAnyCell(cell), static_cast<int32_t>(common->orderWordBefore)), word32(static_cast<int32_t>(common->orderWordAfter)) };
     static_assert(offsetOfShapeWord == offsetOfOrderWord + sizeof(uint32_t) && !(offsetOfOrderWord % sizeof(uint64_t)) && std::endian::native == std::endian::little);
     auto isOfProgram = [&](LayoutID member) {
         FunctionID constructor = m_program.at(member).constructor;
@@ -1342,7 +1344,7 @@ std::optional<KeyOrderStep> SlotAccessEmitter::testNextKeyOrderStep(CellPointer 
     std::optional<KeyOrderContinuation> next = field && m_plan.slot(members[0], *field).hasStorage() ? m_plan.keyOrders().secondContinuationCreating(members[0], *field) : std::nullopt;
     if (!next)
         return std::nullopt;
-    return KeyOrderStep { equal(emitter<ShapeTestEmitter>().orderWordOf(cell), static_cast<int32_t>(next->orderWordBefore)), word32(static_cast<int32_t>(next->orderWordAfter)) };
+    return KeyOrderStep { equal(emitter<ShapeTestEmitter>().orderWordOfAnyCell(cell), static_cast<int32_t>(next->orderWordBefore)), word32(static_cast<int32_t>(next->orderWordAfter)) };
 }
 
 BlockEdge SlotAccessEmitter::edgeToCreation(LBasicBlock creates, bool isExpectedToCreate)

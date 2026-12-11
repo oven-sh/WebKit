@@ -423,6 +423,9 @@ static Vector<uint32_t> collectReferencesOfLayout(const TableEncoder& encoder, L
         SlotTraits traits = traitsOf(slot.representation);
         if (row == planned.extensionWordIndex() || !slot.hasStorage() || !traits.holdsCell)
             continue;
+        // Object::visitFields() knows where this one lies.
+        if (slot.representation == SlotRepresentation::RotatedCell32)
+            continue;
         if (slot.isOutOfLine())
             offsets[traits.isNarrowReference ? NarrowOutOfLine : WideOutOfLine].append(slot.offset);
         else

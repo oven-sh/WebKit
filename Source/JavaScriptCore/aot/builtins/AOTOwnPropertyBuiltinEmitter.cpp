@@ -52,7 +52,7 @@ public:
             shapeWord = bitOr(shapeWord, word32(1));
         if (kind != KeyListKind::Strings)
             shapeWord = add(shapeWord, word32(keyListWordOf(0, kind)));
-        Word32 objectOrderWord = shapeTests.orderWordOf(object);
+        Word32 objectOrderWord = shapeTests.orderWordOfAnyCell(object);
         Integer index = zeroExtended(bitAnd(add(add(shapeWord, objectOrderWord), shiftRightUnsigned(objectOrderWord, shiftOfCountInKeyListIndex)), numberOfKeyLists - 1));
         LValue entry = offsetBy(loadImmutablePointer(AOT_INSTANCE_OFFSET(objects.keyLists)), index, 4).value();
         leaveUnless(equal(Word32(m_out.load32(m_out.address(heap, entry, OBJECT_OFFSETOF(KeyListCacheEntry, shapeWord)))), shapeWord), otherwise);
@@ -74,7 +74,7 @@ public:
 
     Condition isCompiledObject(CellPointer cell)
     {
-        return hasBits(emitter<ShapeTestEmitter>().shapeWordOf(cell), compiledObjectShapeBit);
+        return emitter<ShapeTestEmitter>().isShapeWord(emitter<ShapeTestEmitter>().shapeWordOf(cell));
     }
 
 private:
@@ -171,11 +171,11 @@ void OwnPropertyBuiltinEmitter::generateOwnPropertyKeys(const InlineCall& call)
         LBasicBlock isNotCachedByShape = newBlock();
         lists.add(reader.keyListOrElse(object, unlikelyEdge(isNotCachedByShape), KeyListKey::Shape, listKind));
         m_out.appendTo(isNotCachedByShape);
-        branchUnless(hasBits(shapeTests.orderWordOf(object), orderWordHasExtraProperties), outOfLine);
+        branchUnless(hasBits(shapeTests.orderWordOfAnyCell(object), orderWordHasExtraProperties), outOfLine);
         lists.add(reader.keyListOrElse(object, rareEdge(outOfLine), kind == OwnKeysKind::Keys ? KeyListKey::StructureForEnumerableKeys : KeyListKey::Structure));
     };
     bool mayBeCompiledObject = type.anyObject || type.layouts;
-    if (shapeTests.hasOnlyCompiledObjects(type))
+    if (shapeTests.hasOnlyCompiledObjects(type) && !shapeTests.includesSlimLayout(type.layouts))
         listCompiledObjectKeys();
     else {
         BlockEdge isNotCachedOnStructure = mayBeCompiledObject ? unlikelyEdge(newBlock()) : rareEdge(outOfLine);

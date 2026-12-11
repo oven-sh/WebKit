@@ -11,6 +11,7 @@
 #include "AOTCellFormat.h"
 #include "AOTCompileUnit.h"
 #include "AOTEffectsNet.h"
+#include "AOTLayoutData.h"
 #include "AOTShapeTest.h"
 #include "AOTSort.h"
 #include "AOTTypeArena.h"
@@ -41,7 +42,41 @@ Word32 ShapeTestEmitter::shapeWordOf(CellPointer cell)
 
 Word32 ShapeTestEmitter::shapeWordOf(CellPointer cell, LayoutSetID possible)
 {
+    if (includesSlimLayout(possible))
+        return shapeWordOfCellThatMayBeSlim(cell, !mayBearMark(possible));
     return mayBearMark(possible) ? shapeWordOf(cell) : shapeWordWithMarkOf(cell);
+}
+
+bool ShapeTestEmitter::includesSlimLayout(LayoutSetID layouts) const
+{
+    return m_plan.slots().hasSlimLayouts() && layouts && m_plan.slots().someIsSlim(membersOf(typeReader(), layouts));
+}
+
+Word32 ShapeTestEmitter::shapeWordOfCellThatMayBeSlim(CellPointer cell, bool keepsMark)
+{
+    Word32 word = keepsMark ? shapeWordWithMarkOf(cell) : shapeWordOf(cell);
+    // A cell does not become or cease to be a slim object, and all of its Structures have one layout.
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    return selectByBranch<Word32>(hasBits(word, bitThatSlimObjectsLack), [&] { return word; }, [&] {
+        return selectByBranch<Word32>(hasMutableCellType(cell, CompiledObjectType), [&] {
+            Pointer layout = loadField<Pointer>(loadStructure(cell), m_heaps.AOTCompiledStructure_layout);
+            return sub(word32(0), Word32(m_out.load32(m_out.address(m_heaps.AOTImage_tables, layout.value(), OBJECT_OFFSETOF(LayoutData, shape)))));
+        }, [&] { return word; });
+    });
+}
+
+Condition ShapeTestEmitter::isShapeWord(Word32 word)
+{
+    if (m_plan.slots().hasSlimLayouts())
+        return aboveOrEqual(word, word32(static_cast<int32_t>(compiledObjectShapeBit | bitThatSlimObjectsLack)));
+    return hasBits(word, compiledObjectShapeBit);
+}
+
+Condition ShapeTestEmitter::isNoTopByteOfShapeWord(Word32 byte)
+{
+    if (m_plan.slots().hasSlimLayouts())
+        return notEqual(byte, UINT8_MAX);
+    return hasNoBits(byte, compiledObjectShapeBit >> 24);
 }
 
 bool ShapeTestEmitter::mayBearMark(LayoutSetID layouts)
@@ -55,8 +90,10 @@ bool ShapeTestEmitter::mayBearMark(LayoutSetID layouts)
     }).iterator->value;
 }
 
-ShapeTestEmitter::IndexByShape ShapeTestEmitter::indexByShapeOf(CellPointer cell)
+ShapeTestEmitter::IndexByShape ShapeTestEmitter::indexByShapeOf(CellPointer cell, LayoutSetID possible)
 {
+    if (includesSlimLayout(possible))
+        return { signExtended(shapeWordOfCellThatMayBeSlim(cell, false)), 0 };
     if (isX86_64() && m_plan.shapes().numberOfShapes() <= 1u << 16)
         return { zeroExtended(Word32(m_out.load16ZeroExt32(m_out.address(m_heaps.AOTObject_shapeNumber, cell.value(), offsetOfShapeWord)))), -static_cast<int32_t>(sizeof(uint32_t) << 16) };
     return { signExtended(shapeWordOf(cell)), 0 };
@@ -74,11 +111,15 @@ Word32 ShapeTestEmitter::shapeWordWithMarkOf(CellPointer cell)
 
 Condition ShapeTestEmitter::bearsMark(CellPointer cell)
 {
+    if (m_plan.slots().hasSlimLayouts())
+        return equal(bitAnd(loadField<Word32>(cell, m_heaps.AOTObject_shapeWord), word32(bitThatSlimObjectsLack | shapeWordIsUnmarked)), word32(bitThatSlimObjectsLack));
     return hasNoBits(Word32(m_out.load8ZeroExt32(m_out.address(m_heaps.AOTObject_shapeWord, cell.value(), offsetOfByteWithMark))), byteWithMarkIsUnmarked);
 }
 
 Condition ShapeTestEmitter::bearsNoMark(CellPointer cell)
 {
+    if (m_plan.slots().hasSlimLayouts())
+        return logicalNot(bearsMark(cell));
     return hasBits(Word32(m_out.load8ZeroExt32(m_out.address(m_heaps.AOTObject_shapeWord, cell.value(), offsetOfByteWithMark))), byteWithMarkIsUnmarked);
 }
 
@@ -94,9 +135,15 @@ void ShapeTestEmitter::clearMark(CellPointer cell)
     storeField(cell, m_heaps.AOTObject_shapeWord, bitOr(loadField<Word32>(cell, m_heaps.AOTObject_shapeWord), word32(static_cast<int32_t>(shapeWordIsUnmarked))));
 }
 
-Word32 ShapeTestEmitter::orderWordOf(CellPointer cell)
+Word32 ShapeTestEmitter::orderWordOf(CellPointer cell, LayoutSetID possible)
 {
-    return orderWordOfAnyCell(cell);
+    if (!includesSlimLayout(possible))
+        return orderWordOfAnyCell(cell);
+    std::span<const LayoutID> members = membersOf(typeReader(), possible);
+    if (members.size() == 1)
+        return word32(AOT::orderWordOf(0, m_plan.layout(members[0]).numberOfRecordFields));
+    Condition hasWords = hasBits(loadField<Word32>(cell, m_heaps.AOTObject_shapeNumber), bitThatSlimObjectsLack);
+    return selectByBranch<Word32>(hasWords, [&] { return orderWordOfAnyCell(cell); }, [&] { return word32(outOfLineOrderWord); });
 }
 
 Word32 ShapeTestEmitter::orderWordOfAnyCell(CellPointer cell)
@@ -116,7 +163,7 @@ bool ShapeTestEmitter::mayBeOtherThanCompiledObject(const Type& type) const
 
 Condition ShapeTestEmitter::isCompiledObject(CellPointer cell)
 {
-    return hasBits(shapeWordWithMarkOf(cell), compiledObjectShapeBit);
+    return isShapeWord(shapeWordWithMarkOf(cell));
 }
 
 ShapeTest ShapeTestEmitter::testOf(LayoutSetID tested) const
@@ -173,7 +220,7 @@ Condition ShapeTestEmitter::hasShapeIn(CellPointer cell, LayoutSetID tested, con
     WordOfTest word = (m_lastTestRejectsMarks && !shouldIgnoreMark) || !mayBearMark(tested) ? WordOfTest::AsItLies : WordOfTest::WithoutMark;
     if (isX86_64() && marked == MarkedObjects::PassAlone && word == WordOfTest::WithoutMark && !shouldIgnoreMark)
         word = WordOfTest::WithMark;
-    if (marked == MarkedObjects::AreRefused || marked == MarkedObjects::AreAskedAgain || marked == MarkedObjects::PassAlone || !known.hasOnlyLayouts() || known.traitsOfNamed.contains(ObjectTrait::MayHaveLayoutBelow))
+    if (marked == MarkedObjects::AreRefused || marked == MarkedObjects::AreAskedAgain || marked == MarkedObjects::PassAlone || !known.hasOnlyLayouts() || known.traitsOfNamed.contains(ObjectTrait::MayHaveLayoutBelow) || includesSlimLayout(known.layouts))
         return passes(cell, tested, testOf(tested), word);
     const ShapeTable& shapes = m_plan.shapes();
     if (m_setKnownLast != known.layouts) {
@@ -259,6 +306,8 @@ Word32 ShapeTestEmitter::distanceOfUnmarkedObjectFromShape(CellPointer cell, Lay
     SetForScope wordIsAskedForMark(m_wordIsAskedForMark, mayBearMark(tested));
     m_lastTestRejectsMarks = true;
     bool shouldIgnoreMark = AOT::hasFlag(build().options().testing, Wire::TestingSwitch::IgnoreMarksInShapeChecks);
+    if (includesSlimLayout(tested))
+        return add(shapeWordOfCellThatMayBeSlim(cell, !shouldIgnoreMark), shape);
     return add(shouldIgnoreMark && mayBearMark(tested) ? shapeWordOf(cell) : shapeWordWithMarkOf(cell), shape);
 }
 
@@ -270,6 +319,8 @@ void ShapeTestEmitter::branchOnShapeAmongReceivers(const ValueContext& access, C
 
 Condition ShapeTestEmitter::passes(CellPointer cell, LayoutSetID tested, const ShapeTest& test, WordOfTest word)
 {
+    if (includesSlimLayout(tested))
+        return passes(shapeWordOfCellThatMayBeSlim(cell, word == WordOfTest::AsItLies), tested, test);
     switch (test.form) {
     case ShapeTestForm::NeverPasses:
         return boolean(false);
@@ -439,7 +490,9 @@ void ShapeTestEmitter::switchOnShape(CellPointer cell, std::span<const LayoutSet
             m_out.jump(otherwise.block());
             return;
         }
-        m_out.switchOn((someCaseMayBearMark ? shapeWordOf(cell) : shapeWordWithMarkOf(cell)).value(), switchTargets.span(), otherwise);
+        bool someCaseIsSlim = std::ranges::any_of(cases, [&](LayoutSetID layouts) { return includesSlimLayout(layouts); });
+        Word32 shapeWord = someCaseIsSlim ? shapeWordOfCellThatMayBeSlim(cell, !someCaseMayBearMark) : someCaseMayBearMark ? shapeWordOf(cell) : shapeWordWithMarkOf(cell);
+        m_out.switchOn(shapeWord.value(), switchTargets.span(), otherwise);
         return;
     }
 
