@@ -1060,9 +1060,19 @@ bool LoopHolds::isAnyWanted() const
     return std::ranges::any_of(m_slots, [](JSCell* held) { return held && (ThreadLocks::wordOf(held).load(std::memory_order_relaxed) & ThreadLocks::heldBit); });
 }
 
-bool LoopHolds::mayAnyHaveGrown() const
+bool LoopHolds::mayAnyHaveGrown()
 {
+    if (m_someListWasWrittenByAll.load()) {
+        m_someListWasWrittenByAll = false;
+        return true;
+    }
     return std::ranges::any_of(m_slots, [](JSCell* held) { return held && AOT::Ownership::isWrittenByAll(AOT::Ownership::tagOf(held)); });
+}
+
+void LoopHolds::tellHoldersThatListMayHaveGrown(JSCell* cell)
+{
+    for (LoopHolds* holds = firstHolderOf(cell); holds; holds = holds->m_next ? holds->m_next->thisOrNextHolderOf(cell) : nullptr)
+        holds->m_someListWasWrittenByAll = true;
 }
 
 void LoopHolds::keepHoldWithoutTag(JSCell* cell)
@@ -1120,6 +1130,10 @@ void LoopHolds::didStopOtherThreads()
 
 bool LoopHolds::stopAtSafepoint(VM& vm)
 {
+    // The collector drops the tags.
+    if (mayAnyHaveGrown())
+        m_someListWasWrittenByAll = true;
+
     // The loop may have kept only the storage, and isAnyWanted() reads the cell.
     JSCell* volatile cells[numberOfSlots] { };
     for (unsigned i = 0; i < numberOfSlots; ++i) {

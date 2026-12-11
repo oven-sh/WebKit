@@ -419,7 +419,7 @@ An object, an array or a collection has a *tag* in its cell state, which lets th
 - **The collector** drops the tag when it visits a cell, and no cell matches while it marks. A sample of the locks that stubs take gives a tag again:
   the VM's own to a cell of its heap that no other thread has been seen to lock, and otherwise a shared one. That remembers the cell.
 - **Bursts** go on while other threads append to a `SharedWrite` array, if they rest on one load of its length. Such a loop sees the new length within
-  about a million turns, after which it runs its generic copy. To grow the vector is to lock the array.
+  about a million turns, after which it runs its generic copy. That holds if a reader or the collector has dropped the tag meanwhile. To grow the vector is to lock the array.
 
 The first 92 VMs get a tag. The others lock, and so do all if the system refuses `membarrier()`.
 

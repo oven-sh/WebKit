@@ -189,6 +189,8 @@ void close(JSCell* cell)
         return;
     if (!cell->heap()->mutatorShouldBeFenced())
         waitUntilSeen(s_openCellsStayOpen, s_carriers, cell);
+    if (isWrittenByAll(tag) && ThreadLocks::wordOf(cell).load() & ThreadLocks::sharedBit)
+        LoopHolds::tellHoldersThatListMayHaveGrown(cell);
 }
 
 void tryCloseForLoop(JSCell* cell)
