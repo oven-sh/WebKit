@@ -11,6 +11,7 @@
 #include "AOTAccessEmitter.h"
 #include "AOTAccessPlan.h"
 #include "AOTBarrierEmitter.h"
+#include "AOTBodyIndex.h"
 #include "AOTCellAllocationEmitter.h"
 #include "AOTCellFormat.h"
 #include "AOTCompiledStructure.h"
@@ -31,6 +32,7 @@
 #include "AOTStubsSharedProperties.h"
 #include "AOTThrowEmitter.h"
 #include "AOTTypeArena.h"
+#include "CCallHelpers.h"
 #include "GetterSetter.h"
 #include "JSCJSValueInlines.h"
 #include "JSGlobalObject.h"
@@ -560,6 +562,43 @@ bool SlotAccessEmitter::readsNarrowInteger(const Operation& read) const
     return slotAccessFindsSlot(access) && access.slot.representation == SlotRepresentation::OptionalInt32 && !access.slot.isOutOfLine();
 }
 
+#if CPU(X86_64)
+// A search may have two such calls too, but makes only one of them.
+static bool callsItselfTwice(const Facts& facts, FunctionID function)
+{
+    constexpr uint32_t mostValuesOfSmallFunction = 200;
+    const BodyIndex& body = facts.bodies().at(function);
+    if (body.numberOfValues() > mostValuesOfSmallFunction)
+        return false;
+    Vector<BlockID, 4> blocksOfCalls;
+    for (BlockID block : body.blocksInDominatorOrder()) {
+        for (BodyValue call : body.block(block).values()) {
+            if (call.opcode() == Opcode::CallDirect ? call.function() != function : call.opcode() != Opcode::Call || facts.linked().calleeAt(function, call.id()) != function)
+                continue;
+            if (blocksOfCalls.containsIf([&](BlockID earlier) { return body.dominates(earlier, block); }))
+                return true;
+            blocksOfCalls.append(block);
+        }
+    }
+    return false;
+}
+
+// Children are allocated before their parent, so a walk over a whole tree moves forward through memory, but in steps back and forth that
+// the processor does not follow.
+static void prefetchAheadOfNode(Output& out, CellPointer node)
+{
+    static constexpr int32_t distance = 2048;
+    Machine::PatchOperation* prefetch = out.patchpoint(Machine::Void);
+    prefetch->effects = Machine::Effects::none();
+    prefetch->effects.writesLocalState = true;
+    prefetch->appendSomeRegister(node.value());
+    prefetch->setRunsWithoutFrame(true);
+    prefetch->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        jit.prefetch(CCallHelpers::Address(params[0].gpr(), distance));
+    });
+}
+#endif
+
 void SlotAccessEmitter::generateGetSlot(const ValueContext& value)
 {
     if (GuessedAccessEmitter::testsForItself(value)) {
@@ -571,6 +610,10 @@ void SlotAccessEmitter::generateGetSlot(const ValueContext& value)
     FieldAccess access = fieldAccessOf(value, false);
     loadFieldsTogether(value, object, access);
     Operand read = readSlot(value, object, access, false);
+#if CPU(X86_64)
+    if (access.slot.representation == SlotRepresentation::RotatedCell32 && generator().isInRecursion(value.block()) && callsItselfTwice(m_facts, m_unit.function))
+        prefetchAheadOfNode(m_out, object);
+#endif
     ValueID onlyUser = m_code.onlyUserOf(value.id());
     define(value, read.representation == Representation::Int64 ? noteIntegerAddedToInSlot(m_out, read, typeOf(value.id()), firstNewOperation, onlyUser && allSums.contains(opcodeOf(onlyUser))) : read);
     askObjectAgainWhatReadAnswered(value, object, read, false);
