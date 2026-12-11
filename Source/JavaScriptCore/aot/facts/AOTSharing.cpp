@@ -32,6 +32,7 @@ struct SharingTables {
         Sharing closures { Sharing::Confined };
         bool mayRunOffMainThread { false };
         bool standsForBuiltin { false };
+        bool isNeverCalled { false };
     };
 
     struct OfLayout {
@@ -1260,6 +1261,17 @@ void Classifier::fill(SharingTables& tables)
             row.mayRunOffMainThread = true;
         }
     }
+    Vector<FunctionID> functions;
+    for (const ObjectData& data : m_flow.objects) {
+        if (data.function)
+            functions.append(data.function);
+    }
+    while (!functions.isEmpty()) {
+        FunctionID function = functions.takeLast();
+        SharingTables::OfFunction& row = tables.functions[function.index()];
+        if (!row.body && !m_flow.isOfLibrary(function) && !std::exchange(row.isNeverCalled, true))
+            appendFunctionsNamedBy(m_flow.facts, function, functions);
+    }
     fillLibrary(tables, std::ranges::max(ofCalls));
     fillLayouts(tables);
 }
@@ -1448,6 +1460,17 @@ bool SharingFacts::isTakenNeverToRun(FunctionID function) const
 {
     auto* row = m_tables ? m_tables->find(function) : nullptr;
     return row && !row->body;
+}
+
+bool SharingFacts::isNeverCalled(FunctionID function) const
+{
+    auto* row = m_tables ? m_tables->find(function) : nullptr;
+    return row && row->isNeverCalled;
+}
+
+bool SharingFacts::sharesEverything() const
+{
+    return m_tables && m_tables->functions.isEmpty();
 }
 
 std::span<const FunctionID> SharingFacts::onlyEntriesOfThreads() const

@@ -17,6 +17,7 @@
 #include "AOTLinkExceptions.h"
 #include "AOTLocalesPassedAtCalls.h"
 #include "AOTNameClass.h"
+#include "AOTRaceAssumptions.h"
 #include "AOTThreads.h"
 #include "AOTTypeRelations.h"
 #include "AOTUnionTaggedMakers.h"
@@ -5118,8 +5119,14 @@ void CallInLinkCalls::applyParameter(RowCall& call, const BuiltinParameter& para
     }
     bool movesElements = uses.contains(OperandUse::MovesElements);
     // A built-in that is written in JavaScript holds no lock, so the list can get shorter between two of its stores.
-    bool mayMeetOtherThreads = m_program.usesThreads && call.row && call.row->code.implementation.kind == BuiltinImplementationKind::Compiled;
-    bool mayMakeHoles = uses.containsAny(usesThatMayMakeHolesForLinkCalls) || (uses.containsAny({ OperandUse::MovesElements, OperandUse::WritesContents }) && (mayMeetOtherThreads || conversionsMayRunCode(call)));
+    auto mayMeetOtherThreads = [&] {
+        if (!m_program.usesThreads || !call.row || call.row->code.implementation.kind != BuiltinImplementationKind::Compiled)
+            return false;
+        bool isCalledAtSite = !m_shared && !call.isCalledByBuiltin && !m_call.isMadeByProtocol && !m_call.isMadeByHost;
+        // The library is often Shared as a whole, and this is not worth another Link.
+        return !isCalledAtSite || isLibraryCode(m_program, m_program.at(m_caller)) || !assumeNoRace(m_program, m_caller, { m_call.site });
+    };
+    bool mayMakeHoles = uses.containsAny(usesThatMayMakeHolesForLinkCalls) || (uses.containsAny({ OperandUse::MovesElements, OperandUse::WritesContents }) && (conversionsMayRunCode(call) || mayMeetOtherThreads()));
     if (movesElements || mayMakeHoles) {
         forEachType(values, [&](const LinkType& type, const Source*) {
             if (type.classes != LinkType::Classes::Site || type.builtinClass != BuiltinClasses::Array || m_flow.hasEscaped(type.site))

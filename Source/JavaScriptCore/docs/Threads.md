@@ -418,9 +418,9 @@ operations are optimized as in a program without threads.
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
 - **Link and Plan.** What holds of every store, or of an object until it first escapes, holds with threads. What rests on nothing else running in between does
   not, and the ledger does not see it. So what is shared has no stable field, mirror, deferred definition, scalarized parameter or list freed by a
-  store, and a program with threads has no version before evaluation and no callback that is taken to run once because its wrapper tests a flag. Link runs before
-  the analysis, so there an object or a class has escaped at the store that publishes it, not at the next call: fields, static fields and a `prototype`
-  that come after that store are not taken to be there.
+  store, and a program with threads has no version before evaluation. A callback that may run on a thread is not taken to run once because its wrapper tests a flag.
+  Where the stores can race, an object or a class has escaped at the store that publishes it, not at the next call: fields, static fields and a `prototype`
+  that come after that store are not taken to be there. See "What Link assumes of races".
 - **Class guards** speak for all objects of a class, and a thread can end one for an object that only it has so far. So the guards of classes that several
   threads use are asked again behind each shared operation or call by which an object can arrive.
 - **First stores.** A binding that is stored once stays as it is when it has been found filled. Until then another thread may fill it, so its read leaves a
@@ -461,6 +461,12 @@ Three things are not followed, and are not safe beside other threads:
 - An object that is stored in a typed array under `undefined`, `null`, `true` or `false`.
 
 A new built-in needs nothing here if its row is right. One that runs a callback on another thread than its caller's has to say that it keeps the callback.
+
+### What Link assumes of races
+
+The analysis needs Link's facts, so a rule of the scan or of Link that rests on nothing else running between two operations cannot ask it. Such a rule does not test `usesThreads`. It ends its condition with `assumeNoRace(program, function, { operations })` or `assumeMainThreadOnly(program, function)` (`aot/facts/AOTRaceAssumptions.h`), which say yes and keep a record. If the analysis then calls a recorded operation `Shared`, `computeFacts` runs the scan, Link and the analysis again, and the answer is no for all that an earlier round called `Shared`. After three such rounds, or once the analysis gives up, it is no for everything. The statistics of those phases add up over the rounds. Whatever else a round leaves in the `Program` must be harmless to the next, or be undone there.
+
+This is not circular: up to the first race that breaks an assumption, Link's facts hold, so the analysis sees both sides of that race. So name an operation for every place that another thread would have to touch to break the rule, and keep `usesThreads` if there is none, or if the rule itself would hide one side from the analysis.
 
 ### Where it could be more precise
 
