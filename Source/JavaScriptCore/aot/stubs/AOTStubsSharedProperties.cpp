@@ -385,6 +385,9 @@ private:
             jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), T11);
             jit.loadPtr(Address(T11, VM::offsetOfSlotOfMachineCode()), T11);
         };
+        // Its callers count on it to take no lock.
+        if (jit.key() == findSharedById())
+            return slowPath.append(jit.jump());
         JumpList isInUse = Ownership::tryEnterOrLock(jit, receiver, T14, T11, Ownership::Use::Read);
         searchDictionary();
         Ownership::leaveOrUnlock(jit, receiver, T11);
@@ -470,6 +473,8 @@ void Access::lookInObjects(ObjectLookupQuestion question, FPRReg object, FPRReg 
     locateFieldOfObject(jit, { .receiver = receiver, .name = T11, .uid = uid, .object = holder, .structure = InvalidGPRReg, .size = InvalidGPRReg, .vector = payload, .index = header }, ObjectLookupName::IsGivenByUID, isNoField, slowPath);
     slowPath.append(jit.jump());
     isNoField.link(&jit);
+    // Object.assign() stores fields ahead of the names that come between them.
+    slowPath.append(CellLockAssembler::branchIfLocked(jit, holder, T11));
     climbs.append(jit.branchTest32(CCallHelpers::Zero, Address(holder, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)));
     loadStructure(jit, holder, structure);
     loadExtraPropertiesByStructure(jit, holder, structure, T11, payload, slowPath);

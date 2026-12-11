@@ -385,7 +385,8 @@ a redefinition, a value that the slot cannot hold), freezing or sealing an objec
 prototype. A stop for each object makes threads slower than one, so the compiler leaves out the code that needs it wherever it expects
 such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong guess costs time either way, and nothing else.
 
-- A shared field that may be deleted is accessed by name, and the fields of a shared layout that may be frozen are stored by name.
+- A shared field that may be deleted is accessed by name, and the fields of a shared layout that may be frozen are stored by name. In front of that, a read loads the slot once
+  and is done if it was filled, and the [owner](#owners) tests and stores in one section, which a delete or a freeze waits for. Nothing is known of the slot afterwards.
 - A `delete x.name` of an unknown `x` counts for every field of that name. A freeze of an unknown object, or a computed delete, counts for the
   literals that have escaped, but not for instances.
 - A slot of a shared layout is held only to a type that is proven, so every value fits. The price is that a slot without a type is not narrow.
@@ -408,6 +409,16 @@ A plan stores the extra properties first. Until it has stored the fields too, th
 The stubs of `Object.freeze()`, `Object.setPrototypeOf()` and stores to private names lock. `Thread.restrict` moves every public field to the extra
 properties and restricts those. Its structure then overrides `getPrototype` and does not count as having the prototype of its layout.
 A restricted array keeps its type, so a program that mentions `Thread.restrict` reads the length of a shared array in the general way.
+
+Why the short ways of those stubs are safe:
+
+- **Places** (x86-64). The thread's table of places remembers a key and a structure, in forms that the ordinary stubs do not take for theirs. A place is filed under the structure of its slot.
+  A value from it is validated like any other, and an absence counts only if no change of a prototype has been posted. The slot at the site of a store needs that too.
+- **Without a slot** (x86-64), a stub goes up the chain, one object at a time. It searches a table that is no dictionary's without a lock, since that never changes, and afterwards needs
+  the object to be unlocked and the holder to have the same structure. It searches a dictionary under the lock, and only that of the receiver. A key whose text is no atom names no property.
+- **Elements** of anything but a vector are found under the lock. An object that has had elements never looks as if it had not, so a prototype without any needs no lock.
+- **The owner's stores** test the structure inside the section. Adjacent stores that create fields share a section, and each still has its order word behind it.
+- **The first property of a closure** is the one step above, which fails if the closure is locked or has another structure.
 
 ## Arrays and collections in compiled code
 
@@ -452,7 +463,8 @@ An object, an array, a collection or an iterator over one has a *tag* in its cel
   one is for the two shared tags. When the fences have used up their share of the time, the words are changed so that no cell matches. The threads
   then lock, and a tag is taken off with no fence. Each thread changes its own back, within 60 ms of use.
 - **The collector** drops the tag when it visits a cell, and no cell matches while it marks. A sample of the locks that stubs take gives a tag again:
-  the VM's own to a cell of its heap that no other thread has been seen to lock, and otherwise a shared one. That remembers the cell.
+  the VM's own to a cell of its heap that no other thread has been seen to lock, and otherwise a shared one. That remembers the cell. A young cell that never had a tag gets that of its heap's VM
+  when a stub of that VM first locks it, by a compare-and-swap that fails if a lock bit is set. So the cells that C++ makes have owners too.
 - **Bursts** go on while other threads append to a `SharedWrite` array, if they rest on one load of its length. Such a loop sees the new length within
   about a million turns, after which it runs its generic copy. That holds if a reader or the collector has dropped the tag meanwhile. To grow the vector is to lock the array.
 

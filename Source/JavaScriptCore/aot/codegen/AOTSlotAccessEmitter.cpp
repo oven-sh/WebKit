@@ -1099,8 +1099,10 @@ void SlotAccessEmitter::createSharedFields(const ValueContext& last, CellPointer
             for (size_t index = 0; index < stores.size(); ++index) {
                 FieldAccess access = fieldAccessFor(keys[index], last->receivers(), true);
                 emitter<SlotEmitter>().storeSlot(cell, access.slot, locationOfSlotAccess(access), values[index], nullptr, typeOf(operationAt(stores[index]).valueOperand()));
+                // for-in takes no lock, and has to list the fields in front of one that its thread has seen.
+                int32_t numberLeft = stores.size() - 1 - index;
+                storeField(cell, m_heaps.AOTObject_orderWord, add(step.orderWordAfter, word32(-(numberLeft << orderWordCountShift))));
             }
-            storeField(cell, m_heaps.AOTObject_orderWord, step.orderWordAfter);
         });
     }
     for (size_t index = 0; index < stores.size(); ++index) {
