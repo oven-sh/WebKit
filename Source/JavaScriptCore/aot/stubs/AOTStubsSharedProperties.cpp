@@ -73,9 +73,12 @@ private:
     void loadNameIntoT10()
     {
         if (namedBy == NamedBy::Number)
-            loadIdentifier(jit, name, T10, slowPath);
-        else
-            loadNameOfKey(jit, name, T10, T11, slowPath);
+            return loadIdentifier(jit, name, T10, slowPath);
+        loadNameOfKey(jit, name, T10, T11, slowPath);
+        // What is filed under a symbol of prepareHoldersBeforeLookupsUnder() is for looks by name.
+        Jump isString = jit.branchIfString(name);
+        slowPath.append(jit.branchTest8(CCallHelpers::NonZero, Address(name, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit)));
+        isString.link(&jit);
     }
 
     // Leaves the kind of the slot in T10, and the name of a key in nameOfKey until an arm is entered.
@@ -417,6 +420,11 @@ void Access::store(PutMode mode)
     };
     JumpList isPresent;
     auto lockAndLocateField = [&](const CachedSlot& slot, JumpList& isAbsent) {
+        // storeField() tests the value's type for a holder of this realm.
+        if (!jit.options().hasOneInstance) {
+            loadStructure(jit, receiver, T11);
+            slowPath.append(branchIfNotOfThisRealm(jit, T11));
+        }
         lock();
         failedWithLock.append(jit.branchTest32(CCallHelpers::NonZero, orderWord, TrustedImm32(integrityBitsBlockingStore(operationFor(mode)))));
         const FieldAddressRegisters field = locateField(slot, failedWithLock);

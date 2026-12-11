@@ -56,12 +56,7 @@ void LazyProperty<OwnerType, ElementType>::initLater(const Func&)
 template<typename OwnerType, typename ElementType>
 void LazyProperty<OwnerType, ElementType>::setMayBeNull(VM& vm, const OwnerType* owner, ElementType* value)
 {
-    RELEASE_ASSERT(!(std::bit_cast<uintptr_t>(value) & lazyTag));
-    if (threadsEnabled()) [[unlikely]]
-        setLazyPropertyWithThreads(vm, m_pointer, std::bit_cast<uintptr_t>(value));
-    else
-        m_pointer = std::bit_cast<uintptr_t>(value);
-    vm.writeBarrier(owner, value);
+    setLazyProperty(vm, owner, m_pointer, value);
 }
 
 template<typename OwnerType, typename ElementType>
@@ -97,24 +92,9 @@ void LazyProperty<OwnerType, ElementType>::dump(PrintStream& out) const
 
 template<typename OwnerType, typename ElementType>
 template<typename Func>
-ElementType* LazyProperty<OwnerType, ElementType>::callFunc(const Initializer& initializer)
+void LazyProperty<OwnerType, ElementType>::callFunc(const void* initializer)
 {
-    auto initialize = [](const void* argument) __attribute__((noinline)) {
-        callStatelessLambda<void, Func>(*static_cast<const Initializer*>(argument));
-    };
-    static_assert(lazyTag == 1 && initializingTag == 2);
-    if (threadsEnabled()) [[unlikely]]
-        return std::bit_cast<ElementType*>(initializeLazyPropertyOnce(initializer.vm, initializer.owner, initializer.property.m_pointer, initialize, &initializer));
-
-    if (initializer.property.m_pointer & initializingTag)
-        return nullptr;
-
-    DeferTerminationForAWhile deferTerminationForAWhile { initializer.vm };
-    initializer.property.m_pointer |= initializingTag;
-    initialize(&initializer);
-    RELEASE_ASSERT(!(initializer.property.m_pointer & lazyTag));
-    RELEASE_ASSERT(!(initializer.property.m_pointer & initializingTag));
-    return std::bit_cast<ElementType*>(initializer.property.m_pointer);
+    callStatelessLambda<void, Func>(*static_cast<const Initializer*>(initializer));
 }
 
 } // namespace JSC

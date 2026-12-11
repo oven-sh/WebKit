@@ -3904,6 +3904,8 @@ void Walker::checkFactsRememberedOfCell(Reference object, Origin origin, OptionS
     test.setObjectOperand(object);
     test.setLayout(layout);
     test.setFields(listed);
+    // As part of a shared operation the test would answer no without looking.
+    SetForScope asForOneThread(m_sharing.heaps, AbstractHeapSet { });
     check(WTF::move(test));
 }
 

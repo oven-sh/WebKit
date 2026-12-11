@@ -14,13 +14,14 @@ right by default, and so that the places which do have to know can be found by a
 - **`Thread`.** It ends when its function has returned and its event loop has nothing left. `ThreadScheduler::Client` is how an
   embedder supplies that loop. What the function throws, or rejects with, is for whoever joins. The failure also posts a check to the
   event loop of the thread that started it, or of the root if that one has ended. If nobody has called `join()` or `asyncJoin()` by then,
-  it is an uncaught exception of the root VM (`ThreadScheduler::threadDidFail()`). The starting thread maps what a new VM needs, so that
+  it is an uncaught exception of the root VM (`ThreadScheduler::threadDidFail()`), which waits for the root's event loop.
+  The starting thread maps what a new VM needs, so that
   `new Thread` can throw a `RangeError`.
 - **Waiting.** Every wait is a `ThreadWaiter`. A blocking one sleeps as stopped, and a termination interrupts it. An asynchronous
   one is a `DeferredWorkTimer` ticket of the thread that asked, so it keeps that thread alive and settles there.
 - **`Lock`.** `asyncHold()` takes the lock in a task of its own thread, never on behalf of a thread that is busy or blocked.
   `asyncHold(fn)` keeps it until what `fn` returns has settled. A waiter that has been losing for a millisecond gets the next turn.
-  `hold()` throws while an `asyncHold()` of the same thread has the lock.
+  `hold()` throws while an `asyncHold()` of the same thread has the lock, and only that thread can give it up in a `Condition`.
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
   the slots of compiled objects), the store is a compare-and-swap.
 - **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
@@ -395,6 +396,7 @@ compiled code or catch an exception call C++ to find the thread's.
 
 In a program that uses threads, compiled code does not start modules by itself. `AOT::Modules` does, under `ModuleLocker` and with a
 `ModuleClaim` for each module. A member of it that describes a call on the stack belongs in `Modules::OfThread`.
+A deferred module, and what a module requires behind a top-level await, count as loaded at any time, so they may be seen half evaluated.
 
 ## Optimizing compiled code
 
@@ -403,7 +405,7 @@ known of its place before or after. So `while (!ctl.stop)` sees the write, and n
 operations are optimized as in a program without threads.
 
 - **Walk** (`aot/walk/AOTWalkSharing.h`). Around a shared operation the state forgets what it touches, and the loops around count that as written. Its stores
-  are not undone for an iteration to run again. What is built for it says `isShared()`.
+  are not undone for an iteration to run again. What is built for it says `isShared()`. It asks the guards of classes again, even if its holder is new.
 - **The ledger.** Many optimizations look ahead in the input, and a new one need not know of threads to be safe. The walk notes what is built for another
   operation than the one being walked, and which shared accesses took an address, a position or an older answer. If a shared access has not stood alone,
   the unit is walked again: that operation without guesses, then as written; that loop built once, then taken to do anything; at last the whole unit closed.
@@ -417,6 +419,8 @@ operations are optimized as in a program without threads.
   store, and a program with threads has no version before evaluation and no callback that is taken to run once because its wrapper tests a flag. Link runs before
   the analysis, so there an object or a class has escaped at the store that publishes it, not at the next call: fields, static fields and a `prototype`
   that come after that store are not taken to be there.
+- **Class guards** speak for all objects of a class, and a thread can end one for an object that only it has so far. So the guards of classes that several
+  threads use are asked again behind each shared operation or call by which an object can arrive.
 - **First stores.** A binding that is stored once stays as it is when it has been found filled. Until then another thread may fill it, so its read leaves a
   loop only behind a test. A promoted scope is read without the closure that leads to it, so its reads leave only the loops of functions that have the scope.
 

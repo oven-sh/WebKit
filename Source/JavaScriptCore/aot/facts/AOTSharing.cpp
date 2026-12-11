@@ -1046,7 +1046,8 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
         const RuntimeFunctionData& data = builtins.at(entry.id);
         if (data.role != RuntimeFunctionRole::HostBuiltin) {
             ofBuiltins.append(entry.function);
-            if (std::ranges::all_of(data.implements, [&](BuiltinID id) { return builtins.at(id).flags.contains(BuiltinFlag::IsCompilerHelper); }))
+            auto isHelper = [&](BuiltinID id) { return builtins.at(id).flags.contains(BuiltinFlag::IsCompilerHelper); };
+            if (data.implements.empty() || std::ranges::any_of(data.implements, isHelper))
                 helpers.append(entry.function);
         }
         for (BuiltinID id : data.implements) {
@@ -1066,7 +1067,7 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
                 worklist.append(entry.function);
         }
     }
-    // The walk picks helpers by itself.
+    // The walk and the run time pick helpers by themselves.
     if (most == Sharing::Shared)
         worklist.appendVector(helpers);
     BitVector shared;

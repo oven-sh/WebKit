@@ -364,6 +364,7 @@ protected:
 
     // For a flat string. The atom lives as long as the string, but becomes its StringImpl only if it has the same width.
     JS_EXPORT_PRIVATE JSC_THREADS_CALL AtomStringImpl* atomizeWithThreads(VM&, bool onlyIfExisting) const;
+    JS_EXPORT_PRIVATE AtomStringImpl& atomizeForIdentifier(JSGlobalObject*) const;
     JS_EXPORT_PRIVATE JSC_THREADS_CALL void adoptAtomWithThreads(VM&, AtomStringImpl&) const;
 
     mutable uintptr_t m_fiber;
@@ -1002,20 +1003,10 @@ ALWAYS_INLINE Identifier JSString::toIdentifier(JSGlobalObject* globalObject) co
         getVM(globalObject).verifyCanGC();
     if (isRope())
         return static_cast<const JSRopeString*>(this)->toIdentifier(globalObject);
-    VM& vm = getVM(globalObject);
-    if (SUPPRESS_UNCOUNTED_LOCAL AtomStringImpl* atom = existingAtomOrNull())
-        return Identifier::fromString(vm, Ref { *atom });
-    if (threadsEnabled()) [[unlikely]]
-        return Identifier::fromString(vm, Ref { *atomizeWithThreads(vm, false) });
-    if (vm.lastAtomizedIdentifierStringImpl.ptr() != valueInternal().impl()) {
-        vm.lastAtomizedIdentifierStringImpl = *valueInternal().impl();
-        vm.lastAtomizedIdentifierAtomStringImpl = AtomStringImpl::add(valueInternal().impl()).releaseNonNull();
-        // It is possible that AtomStringImpl::add converts existing valueInternal()'s StringImpl to AtomicStringImpl,
-        // thus we need to recheck atomicity status here.
-        if (!existingAtomOrNull())
-            swapToAtomString(vm, RefPtr { vm.lastAtomizedIdentifierAtomStringImpl.ptr() });
-    }
-    return Identifier::fromString(vm, Ref { vm.lastAtomizedIdentifierAtomStringImpl });
+    SUPPRESS_UNCOUNTED_LOCAL AtomStringImpl* atom = existingAtomOrNull();
+    if (!atom)
+        atom = &atomizeForIdentifier(globalObject);
+    return Identifier::fromString(getVM(globalObject), Ref { *atom });
 }
 
 ALWAYS_INLINE GCOwnedDataScope<AtomStringImpl*> JSString::toAtomString(JSGlobalObject* globalObject) const
