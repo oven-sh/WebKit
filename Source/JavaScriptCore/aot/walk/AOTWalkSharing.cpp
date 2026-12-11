@@ -507,6 +507,7 @@ private:
         ValueID input;
         ValueID cell;
         ValueID checkedCell;
+        bool wasFresh { false };
     };
     Vector<Operand, 6> m_operands;
     LocationMasks m_touched;
@@ -819,6 +820,11 @@ bool SharedAccessScope::meetsOtherThreads(const Draft& draft, const Effects& eff
             return false;
         heaps = mayPublish || ((!!heaps || mayStandForAccessor) && isSharedField(walker, { draft.layout(), draft.field() })) ? heapsOfSharedVariables : AbstractHeapSet { };
         break;
+    case Opcode::CallList:
+        // The callee answers for itself, and the list is read before it runs.
+        if (ValueID list = draft.listOperand().isValue() ? cellOfSharedAccess(walker, draft.listOperand()).id() : ValueID(); list && !m_hasEnteredCallee && m_operands.containsIf([&](const Operand& operand) { return operand.wasFresh && operand.cell == list; }))
+            return false;
+        break;
     case Opcode::GetStaticFieldOrAbsent:
     case Opcode::PutStaticField:
         if (m_isShared)
@@ -1079,6 +1085,8 @@ void SharedAccessScope::listOperands()
 {
     m_value->forEachOperand([&](ValueID input, uint32_t) {
         m_operands.append({ input, cellOfStrayAccess(m_walker, m_walker.referenceBoundTo(input)), cellOfStrayAccess(m_walker, m_walker.referenceOf(input)) });
+        if (ValueID cell = m_operands.last().cell; cell && m_isShared)
+            m_operands.last().wasFresh = m_walker.state().isFresh(Reference::value(cell));
     });
 }
 
