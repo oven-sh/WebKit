@@ -42,6 +42,7 @@ public:
 
     // On its own thread.
     JSWeakMap* locals(VM&);
+    RefPtr<AwaitedImports>& awaitedImports() { return m_awaitedImports; }
     void callFunction(VM&);
     enum class Ending : uint8_t { Completed, Terminated, NeverStarted };
     // Needs no access to the heap.
@@ -65,6 +66,7 @@ private:
     const uint64_t m_id;
     const uint64_t m_starterID;
     RefPtr<ModuleClaim::Record> m_moduleClaim;
+    RefPtr<AwaitedImports> m_awaitedImports;
     WriteBarrier<JSCellButterfly> m_functionAndArguments;
     WriteBarrier<Unknown> m_asyncContext;
     WriteBarrier<Unknown> m_result;

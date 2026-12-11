@@ -6040,11 +6040,18 @@ void Modules::evaluateCommonJS(ModuleID module)
     if (m_mocks && isFileRequestedByOwnFactory(module)) [[unlikely]]
         m_filesEvaluatedByOwnFactory.set(module.index());
 
+    // A thread that has imported the running file got the exports that it had so far. Who imports it later gets them all.
+    auto completeExports = [&] {
+        if (claim->wasSeenByOtherThread())
+            takeExportsAnew(moduleWithExportsOf(module));
+    };
     ModuleRecord* record = recordIfExists(module);
     if (!record && moduleData.evaluatesItself()) {
         evaluateByCallingBody(module);
         RETURN_IF_EXCEPTION(scope, void());
         finishEvictedRun(module);
+        if (claim) [[unlikely]]
+            RELEASE_AND_RETURN(scope, completeExports());
         return;
     }
 
@@ -6057,6 +6064,8 @@ void Modules::evaluateCommonJS(ModuleID module)
     setStatus(module, ModuleStatus::Evaluated);
     finishEvictedRun(module);
     if (claim) [[unlikely]] {
+        completeExports();
+        RETURN_IF_EXCEPTION(scope, void());
         claim->finish(*m_instance.vm);
         RETURN_IF_EXCEPTION(scope, void());
         record = recordIfExists(module) == record ? record : nullptr;
