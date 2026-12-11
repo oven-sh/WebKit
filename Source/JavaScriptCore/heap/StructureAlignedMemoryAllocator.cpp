@@ -330,7 +330,8 @@ public:
         Vector<void*, 2 * mostCommittedForBlock / MarkedBlock::blockSize> refused;
         do {
             refused.append(std::exchange(block, nullptr));
-            if (m_useSystemHeap || refused.size() == refused.capacity())
+            // Windows waits for half a second before it refuses.
+            if (!m_isReadOnlyUntilUsed || m_useSystemHeap || refused.size() == refused.capacity())
                 break;
             block = tryMallocStructureBlockImpl();
             if (block)
@@ -355,7 +356,7 @@ public:
     void commitSideTableOnDemand(void* table, unsigned shift)
     {
         Locker locker(m_commitLock);
-        RELEASE_ASSERT(commitsOnDemand() && !m_sideTable && !((commitStep >> shift) % pageSize()));
+        RELEASE_ASSERT(commitsOnDemand() && !m_sideTable && !((smallCommitStep >> shift) % pageSize()));
         OSAllocator::protect(table, m_endOfSideTable >> shift, true, true);
         m_sideTable = std::bit_cast<uintptr_t>(table);
         m_sideTableShift = shift;
@@ -371,6 +372,24 @@ public:
         return true;
     }
 
+    // An mprotect() that changes a mapping stops the page faults of every other thread in it, and one that finds the access given does not.
+    // Where this is refused, the next blocks get access as they are allocated.
+    bool tryGiveAccessUpTo(size_t end, size_t endOfBlock) WTF_REQUIRES_LOCK(m_commitLock)
+    {
+        if (!m_isReadOnlyUntilUsed || end <= m_endOfAccess)
+            return true;
+        bool isFirstBlock = !m_endOfAccess;
+        if (isFirstBlock || m_useSystemHeap)
+            m_endOfAccess = std::max(m_endOfAccess, endOfBlock);
+        size_t size = end - m_endOfAccess;
+        if (isFirstBlock && Options::runsCompiledImage() && isWriteAccessRefused(size + writableMemoryToStart))
+            return false;
+        if (!OSAllocator::tryProtect(std::bit_cast<void*>(g_jscConfig.startOfStructureHeap + m_endOfAccess), size, true, true))
+            return false;
+        m_endOfAccess = end;
+        return true;
+    }
+
     bool tryCommitStepOf(void* block)
     {
         size_t endOfBlock = std::bit_cast<uintptr_t>(block) - g_jscConfig.startOfStructureHeap + MarkedBlock::blockSize;
@@ -381,23 +400,15 @@ public:
             return true;
         size_t endOfHeap = g_jscConfig.sizeOfStructureHeap;
         size_t end = std::min(roundUpToMultipleOf<commitStep>(endOfBlock + commitLead), endOfHeap);
-        if (!tryCommitSideTableUpTo(end))
-            return tryCommitSideTableUpTo(std::min(roundUpToMultipleOf(pageSize() << m_sideTableShift, endOfBlock), endOfHeap));
-        size_t endOfBlocksThatTakeNoStep = end == endOfHeap ? end : end - commitLead;
-        if (m_isReadOnlyUntilUsed) {
-            // An mprotect() that changes a mapping stops the page faults of every other thread in it, and one that finds the access given does not.
-            // Where this is refused, the next blocks get access as they are allocated.
-            bool isFirstBlock = !m_endOfAccess;
-            if (isFirstBlock || m_useSystemHeap)
-                m_endOfAccess = std::max(m_endOfAccess, endOfBlock);
-            size_t size = end - m_endOfAccess;
-            bool takesRoomToStart = isFirstBlock && Options::runsCompiledImage() && isWriteAccessRefused(size + writableMemoryToStart);
-            if (!takesRoomToStart && OSAllocator::tryProtect(std::bit_cast<void*>(g_jscConfig.startOfStructureHeap + m_endOfAccess), size, true, true))
-                m_endOfAccess = end;
-            else
-                endOfBlocksThatTakeNoStep = std::min(endOfBlocksThatTakeNoStep, endOfBlock + MB);
+        if (tryGiveAccessUpTo(end, endOfBlock) && tryCommitSideTableUpTo(end)) {
+            m_endOfBlocksThatTakeNoStep.store(end == endOfHeap ? end : end - commitLead, std::memory_order_release);
+            return true;
         }
-        m_endOfBlocksThatTakeNoStep.store(endOfBlocksThatTakeNoStep, std::memory_order_release);
+        size_t sizeOfBlocksToStart = m_endOfSideTable ? 0 : smallCommitStep / 2;
+        end = std::min(roundUpToMultipleOf<smallCommitStep>(endOfBlock + sizeOfBlocksToStart), endOfHeap);
+        if (!m_isReadOnlyUntilUsed || !tryCommitSideTableUpTo(end))
+            return false;
+        m_endOfBlocksThatTakeNoStep.store(end, std::memory_order_release);
         return true;
     }
 
@@ -525,8 +536,10 @@ private:
     bool m_hasReleasedReserve WTF_GUARDED_BY_LOCK(m_reserveLock) { false };
     // The largest page of mimalloc that holds blocks.
     static constexpr size_t mostCommittedForBlock = 4 * MB;
+    // Its rows take more than the page that a VM gives up while it is asked to stop, and has to get back.
+    static constexpr size_t smallCommitStep = MB;
 #if OS(WINDOWS)
-    static constexpr size_t commitStep = MB;
+    static constexpr size_t commitStep = smallCommitStep;
     static constexpr size_t commitLead = 0;
 #else
     static constexpr size_t commitStep = 16 * MB;

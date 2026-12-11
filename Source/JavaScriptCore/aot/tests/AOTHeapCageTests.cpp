@@ -927,19 +927,17 @@ static void checkFirstStepOfStructureHeapLeavesRoomToStart()
     StructureAlignedMemoryAllocator allocator;
     uintptr_t endOfFirstStep = startOfStructureHeap() + stepOfStructureHeap;
     uintptr_t first = tryAllocateStructureBlock(allocator);
-    AOT_TEST_CHECK(first && isReadOnly(endOfFirstStep - 1) && !isWriteAccessRefused(stepOfStructureHeap));
+    AOT_TEST_CHECK(first && isReadOnly(endOfFirstStep - 1) && isReadOnly(rowOfStructureAt(endOfFirstStep - 1)) && !isWriteAccessRefused(stepOfStructureHeap));
     AOT_TEST_CHECK(StructureAlignedMemoryAllocator::releaseReserve());
 
-    allocateStructureBlocksUpTo(allocator, first + MB + 2 * blockSize);
+    allocateStructureBlocksUpTo(allocator, first + 2 * MB);
     AOT_TEST_CHECK(canWrite(endOfFirstStep - 1));
 }
 
 static void checkStructureBlocksWhereRowsOfStepAreRefused()
 {
-    if (!bmalloc::api::isEnabled())
-        return;
-    constexpr size_t lessThanRowsOfStep = 768 * KB;
-    void* little = OSAllocator::reserveAndCommit(lessThanRowsOfStep);
+    constexpr size_t littleMoreThanRowsOfStep = MB + 256 * KB;
+    void* little = OSAllocator::reserveAndCommit(littleMoreThanRowsOfStep);
     StructureAlignedMemoryAllocator allocator;
     std::array<uintptr_t, MB / blockSize> firstBlocks;
     for (uintptr_t& block : firstBlocks) {
@@ -960,10 +958,25 @@ static void checkStructureBlocksWhereRowsOfStepAreRefused()
         AOT_TEST_CHECK(tryAllocateStructureBlock(allocator));
     AOT_TEST_CHECK(!tryAllocateStructureBlock(allocator));
 
-    OSAllocator::releaseDecommitted(little, lessThanRowsOfStep, 0);
+    OSAllocator::releaseDecommitted(little, pageSize(), 0);
+    AOT_TEST_CHECK(pageSize() == 64 * KB || (!tryAllocateStructureBlock(allocator) && !isWriteAccessRefused(pageSize())));
+
+    OSAllocator::releaseDecommitted(static_cast<uint8_t*>(little) + pageSize(), littleMoreThanRowsOfStep - pageSize(), 0);
     for (size_t count = 2 * MB / blockSize; count--;)
         AOT_TEST_CHECK(tryAllocateStructureBlock(allocator));
     AOT_TEST_CHECK(isReadOnly(rowOfStructureAt(endOfFirstStep + stepOfStructureHeap - 1)));
+}
+
+static void checkStructureBlocksWhereStepFitsWithoutItsRows()
+{
+    constexpr size_t roomForStep = stepOfStructureHeap + 512 * KB;
+    StructureAlignedMemoryAllocator allocator;
+    AOT_TEST_CHECK(tryAllocateStructureBlock(allocator));
+
+    uintptr_t endOfSecondStep = startOfStructureHeap() + 2 * stepOfStructureHeap;
+    takeRoomWithinLimitOnData(roomForStep);
+    allocateStructureBlocksUpTo(allocator, endOfSecondStep - stepOfStructureHeap + 2 * MB);
+    AOT_TEST_CHECK(canWrite(endOfSecondStep - 1) && isReadOnly(rowOfStructureAt(endOfSecondStep - 1)));
 }
 
 static void checkRoomWithinLimitOnDataIsKnown()
@@ -1056,8 +1069,7 @@ static void checkStructureBlockThatSystemRefusesIsNull()
     if (sizeOfStructureHeap() < smallestStructureHeapSizeForMimalloc) {
         allocator.freeAlignedMemory(std::bit_cast<void*>(highest));
         allocator.freeAlignedMemory(std::bit_cast<void*>(belowHighest));
-        AOT_TEST_CHECK(tryAllocateStructureBlock(allocator) == belowHighest && canWrite(rowOfStructureAt(endOfStep)));
-        AOT_TEST_CHECK(canRead(highest) == !ASSERT_ENABLED);
+        AOT_TEST_CHECK(tryAllocateStructureBlock(allocator) == belowHighest);
         AOT_TEST_CHECK(tryAllocateStructureBlock(allocator) == highest);
     }
     uintptr_t next = tryAllocateStructureBlock(allocator);
@@ -2325,6 +2337,8 @@ std::span<const NativeTest> heapCageTests()
         { "heap-cage/structures/first-step-leaves-room-to-start"_s, runInProcessThatCharges<checkFirstStepOfStructureHeapLeavesRoomToStart, ChargesWritableMemory::AgainstLowLimitOnData, StructureHeap::OfMalloc> },
         { "heap-cage/structures/first-step-of-a-small-heap-leaves-room-to-start"_s, runInProcessThatCharges<checkFirstStepOfStructureHeapLeavesRoomToStart, ChargesWritableMemory::AsHostSaysWithinLimitOnData, StructureHeap::TooSmallForMalloc> },
         { "heap-cage/structures/blocks-where-the-rows-of-a-step-are-refused"_s, runInProcessThatCharges<checkStructureBlocksWhereRowsOfStepAreRefused, ChargesWritableMemory::AgainstLowLimitOnData, StructureHeap::OfMalloc> },
+        { "heap-cage/structures/blocks-of-a-small-heap-where-the-rows-of-a-step-are-refused"_s, runInProcessThatCharges<checkStructureBlocksWhereRowsOfStepAreRefused, ChargesWritableMemory::AsHostSaysWithinLimitOnData, StructureHeap::TooSmallForMalloc> },
+        { "heap-cage/structures/blocks-where-a-step-fits-without-its-rows"_s, runInProcessThatCharges<checkStructureBlocksWhereStepFitsWithoutItsRows, ChargesWritableMemory::AgainstLowLimitOnData, StructureHeap::OfMalloc> },
         { "heap-cage/structures/segment-that-leaves-room-has-access"_s, runInProcessThatCharges<checkAccessToFirstSegmentOfRange<48 * MB, 32 * MB, true>, ChargesWritableMemory::AgainstLowLimitOnData, StructureHeap::OfMalloc> },
         { "heap-cage/structures/segment-that-leaves-little-room-has-no-access"_s, runInProcessThatCharges<checkAccessToFirstSegmentOfRange<16 * MB, 32 * MB, false>, ChargesWritableMemory::AgainstLowLimitOnData, StructureHeap::OfMalloc> },
         { "heap-cage/structures/segment-that-need-not-leave-room-has-access"_s, runInProcessThatCharges<checkAccessToFirstSegmentOfRange<16 * MB, 0, true>, ChargesWritableMemory::AgainstLowLimitOnData, StructureHeap::OfMalloc> },
