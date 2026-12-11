@@ -25,6 +25,7 @@
 #include "TopExceptionScope.h"
 #include "VMEntryRecord.h"
 #include "VMEntryScopeInlines.h"
+#include "Watchdog.h"
 #include <wtf/ParkingLot.h>
 #include <wtf/RAMSize.h>
 #include <wtf/SetForScope.h>
@@ -932,6 +933,13 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
     fiber.wordsSetAside.shrink(sizeOfWords);
 }
 
+// Another Thread that has left the VM meanwhile has stopped it.
+static ALWAYS_INLINE void resumeWatchdog(VM& vm)
+{
+    if (Watchdog* watchdog = vm.watchdog(); watchdog && vm.entryScope && !watchdog->isActive()) [[unlikely]]
+        watchdog->enteredVM();
+}
+
 // In the function the VM is as it is between two Threads. The locals keep the cells alive.
 template<typename Function>
 ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Function& function)
@@ -969,6 +977,7 @@ ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Functi
         setRareStateAside(copy);
     } else
         swapCommonState();
+    resumeWatchdog(*m_vm);
     // Each Thread uses up the request.
     if (m_member->isTerminated.load()) [[unlikely]]
         m_vm->notifyNeedTermination();
@@ -1631,6 +1640,7 @@ ALWAYS_INLINE uintptr_t ThreadCarrier::endWait(ThreadFiber& fiber, ThreadWait& w
         vm.topCallFrame = wait.topCallFrame;
         vm.topEntryFrame = wait.topEntryFrame;
         vm.entryScope = wait.entryScope;
+        resumeWatchdog(vm);
         vm.synchronizationState().innermostHold = wait.innermostHold;
         m_member->numberOfMovableCalls = wait.numberOfMovableCalls;
 #if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
