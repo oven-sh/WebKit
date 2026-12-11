@@ -2310,8 +2310,10 @@ std::optional<JSValue> CompactTable::tryFindSubstringWithoutLock(Instance& insta
         if (CompactTable* table = tableOf(owner); table && table->isLive() && !table->isInImage()) [[likely]] {
             auto text = base.subspan(key.substringOffset(), key.length());
             auto lookup = table->tryFindCharactersQuickly(text, StringHasher::computeHashAndMaskTop8Bits(text));
-            if (lookup.result != QuickLookup::Unknown)
-                result = lookup.result != QuickLookup::Found ? JSValue() : table->hasValues() ? table->valueAt(lookup.entry) : jsUndefined();
+            if (lookup.result == QuickLookup::Found)
+                result = table->hasValues() ? table->valueAt(lookup.entry) : jsUndefined();
+            else if (lookup.result == QuickLookup::Absent)
+                result = JSValue();
         }
         Ownership::endSection(instance.ownership);
         return result;
