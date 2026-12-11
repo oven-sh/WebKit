@@ -82,7 +82,7 @@ enum class Side : uint8_t { Main, Thread };
 
 enum class Reach : uint8_t {
     Followed,
-    // Unknown code reads and calls it. It is written there only by a program that climbs to prototypes from the Unknown object.
+    // Unknown code reads and calls it. It is written there only by a program that takes prototypes or methods from the Unknown object.
     Exposed,
     Escaped,
 };
@@ -146,6 +146,7 @@ struct ObjectData {
     bool isConstructed { false };
     bool isHoisted { false };
     bool isCoarse { false };
+    bool escapesDirectly { false }; // Not only by way of m_escapedIndirectly.
     BuiltinID builtin;
     BuiltinClassID builtinClass;
     FunctionID function;
@@ -155,6 +156,8 @@ struct ObjectData {
     Node self;
     Node givenConstructor; // Filled once the program stores under that name. A prototype has one from the start that is not enumerable.
     Node storedKeys; // Its members are indexes of places.
+    Node passesForUnknown; // Filled if the program may hold it as the Unknown object, though it has not escaped and nothing climbs.
+    Node inheritsFromUnknown;
     std::array<Node, 2> changesByUnknownCode; // By the Side that looks. Holds unknownProperty or nothing.
     Vector<uint32_t> places;
 };
@@ -272,7 +275,8 @@ public:
     bool spend(uint64_t work) { return (m_work += work) <= m_limits.work; }
     // What a thread made and the main thread lets escape has been joined by then, unless this is called for it.
     bool letThreadsSeeEscapeOf(Object);
-    // Threads run unknown code, or the main thread runs code of the thread side. Both return whether that is news.
+    bool letThreadsSeeEveryEscape();
+    // Threads run unknown code, or the main thread runs code of the thread side. All three return whether that is news.
     bool letThreadsRunAnywhere();
     // The executable has to refuse to start a thread with any other function. Empty if it need not.
     Vector<FunctionID> onlyEntriesOfThreads();
@@ -291,7 +295,8 @@ public:
     bool hooksStackTraces() { return !objectsOf(m_hooksStackTraces).empty(); }
     bool isOfLibrary(FunctionID) const;
     bool isConstantMember(Object, Key);
-    bool unknownCodeWritesToPrototypes() { return !objectsOf(storedKeysOf(m_writesToPrototypes)).empty(); }
+    // For one that is built in or Exposed.
+    bool mayBeWrittenAsUnknown(Object);
     FunctionID functionOf(RuntimeFunctionID) const;
     Vector<FunctionID> functionsBehind(BuiltinID) const;
 
@@ -313,15 +318,18 @@ public:
     Vector<NodeAtStep> changesOfHostState;
     Vector<NodeAtStep> changesOfStorage;
     Vector<Node> restricted;
+    Vector<Node> operandsOfDelete;
     Vector<NodeAtStep> operandsOfAtomics;
     Vector<std::pair<Step, BuiltinID>> callsOfBuiltins;
     Vector<Object> variables;
+    MapOfWords<Object> templateObjects; // By function and operation. Every thread gets the same one.
     Vector<Activation> bodiesOfModules;
     BitVector modulesOfStartUp;
     Activation unknownCode;
     Step unknownStep;
     bool unknownCodeStartsThreads { false };
     bool importsModulesLater { false };
+    bool threadsSeeEveryEscape { false };
     bool mayListenForUncaught { false };
 
 private:
@@ -405,6 +413,8 @@ private:
     void addBuiltinMember(BuiltinID, Node found);
     void addWritesToPrototypes(Object, Key, Node found);
     Node changesByUnknownCode(Object, Side);
+    Node passesForUnknown(Object);
+    Node inheritsFromUnknown(Object);
 
     // Unknown code.
     void raiseReach(Object, Reach);
@@ -412,8 +422,12 @@ private:
     void didLeakBuiltin(BuiltinID);
     void didSpell(Key);
     bool followUnseenStartsOfThreads();
-    void willReadByName(Node receiver, Key);
+    void whenInheritsFromUnknown(Node receiver, WTF::Function<void()>&&);
+    void willReadByName(Node receiver, Key, Node result);
+    void willTakeByName(Node receiver, Key);
+    void didWriteToUnknown(Key);
     void didRunUnknownCode(Step);
+    Node sinkOf(Step step) { return sideOf(step) == Side::Main ? m_escapedIndirectly : m_escaped; }
     void escape(Step, Node);
     void callUnknown(const Call&);
     void reportUncaught(Step, Node);
@@ -505,6 +519,7 @@ private:
     uint64_t m_copiedValues { 0 };
     bool m_cannotFollow { false };
     bool m_spellsThread { false };
+    bool m_hasWrittenToUnknown { false };
     BitVector m_entriesOfUnknownCode; // By object.
 
     SegmentedVector<Set, 1024> m_sets;
@@ -537,13 +552,18 @@ private:
     Node m_primitives;
     Node m_unknown;
     Node m_escaped;
+    // Out of an object that has escaped, or at a step of the main side. What a thread made gets there only if it is published, or joined.
+    Node m_escapedIndirectly;
     Node m_exposed;
     Node m_mainThread;
     Node m_threads;
     Node m_entriesOfThreads;
     Node m_errors;
     std::array<Node, 2> m_errorsOfEngine; // By Side.
+    Object m_writesToUnknown; // Has unknownProperty under the keys that the program writes on the Unknown object.
     Object m_writesToPrototypes; // Has unknownProperty under the keys that unknown code may write on Exposed and built-in objects.
+    Object m_takenFromUnknown; // Has something under the keys that the program reads of the Unknown object, and not just for a call.
+    Object m_aboveUnknown; // Goes with each prototype or constructor that is read of the Unknown object, to tell if unknown code gets one.
 
     // These are filled when what they are named for is found.
     Node m_climbsFromUnknown;
@@ -570,6 +590,7 @@ void Flow::whenFilled(Node node, Functor&& functor)
     });
 }
 
+inline bool mayRunAgain(const Module& module) { return module.flags.containsAny({ ModuleFlags::MayBeEvicted, ModuleFlags::MayBeReevaluated }); }
 inline bool isEvaluatedBefore(const ModuleRequest& request) { return request.kind == ModuleRequestKind::Import && request.phase == ImportPhase::Evaluation; }
 
 // The functions of the library that a function of it names. False if it also uses a module or a variable.

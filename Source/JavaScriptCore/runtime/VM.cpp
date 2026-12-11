@@ -148,6 +148,7 @@
 #include "SymbolTableInlines.h"
 #include "TerminationDeadline.h"
 #include "TestRunnerUtils.h"
+#include "ThreadMemory.h"
 #include "ThreadScheduler.h"
 #include "ThunkGenerators.h"
 #include "TypeProfiler.h"
@@ -565,7 +566,9 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, V
     // Make sure that any stubs that the JIT is going to use are initialized in non-compilation threads.
     if (Options::useJIT()) {
         jitStubs = makeUnique<JITThunks>();
-        jitStubs->initialize(*this);
+        // These are for calls from JIT code of JavaScript.
+        if (!isThreadVM())
+            jitStubs->initialize(*this);
 #if ENABLE(FTL_JIT)
         ftlThunks = makeUnique<FTL::Thunks>();
 #endif // ENABLE(FTL_JIT)
@@ -742,7 +745,6 @@ void VM::createCellsThatThreadsShare()
 void VM::takeInitialCellsOfRootVM()
 {
     heap.adoptStateOfRootHeap();
-    heap.releaseUnusedPagesOfCaches();
 
     // Every member in this range is a WriteBarrier that the root VM has set for good.
     constexpr size_t begin = OBJECT_OFFSETOF(VM, structureStructure);
@@ -2666,7 +2668,8 @@ void VM::beginMarking()
 void VM::reconcileWeakReferencesAtGCEnd()
 {
     m_syncResumeCallCache->reconcileWeakReferencesAtGCEnd(*this);
-    m_jsonCache->reconcileTransitionsAtGCEnd();
+    if (!isThreadVM() || !ThreadMemory::jsonCacheIsReleased(*this))
+        m_jsonCache->reconcileTransitionsAtGCEnd();
     if (auto* cache = m_groupMember ? m_groupMember->propertyCacheOfInterpreter.get() : nullptr)
         cache->reconcileWeakReferencesAtGCEnd(*this);
     if (m_retainedStrings)

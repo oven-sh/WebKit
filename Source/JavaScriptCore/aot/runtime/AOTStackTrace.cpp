@@ -1038,7 +1038,7 @@ private:
 static ALWAYS_INLINE void showRunOf(const ReturnAddressTrace& trace, ShownFrameFilter filter, unsigned numberToOmit, const auto& emit)
 {
     const Image& image = *Image::current();
-    CallSiteCache& cache = *trace.instance->vm->aotState().callSiteCache;
+    CallSiteCache& cache = *instanceOfCurrentThread(*trace.instance).vm->aotState().callSiteCache;
     uintptr_t codeStart = imageCodeStart();
     auto didShow = [](TraceFrame&, const LogicalFrame&) { };
     ShownFrameLister lister(image, cache.inlineFrames(), filter, numberToOmit, didShow, emit);

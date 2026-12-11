@@ -12,3 +12,7 @@ v(GetSharedArrayLength, CalledByCode, (), SlowPathRecurs, 0, 0, AllISAs, NoISA, 
 v(FindSharedElement, CalledByCode, (), SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, FindSharedElement)
 v(FindSharedLength, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, FindSharedLength)
 v(MethodOfSharedTable, CalledByCode, (MapDelete, MapGet, MapHas, MapSet, SetAdd, SetDelete, SetHas), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, MethodOfSharedTable)
+v(NewLockedTable, InternalEntry, (Map, Set), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, NewLockedTable)
+v(GrowLockedTable, InternalEntry, (Map, Set), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, GrowLockedTable)
+v(GetSharedAtSite, CalledByCode, (AskingStructureFirst, AskingShapeFirst), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, GetSharedAtSite)
+v(FindSharedAtSite, CalledByCode, (AskingStructureFirst, AskingShapeFirst), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, CallsOnlyBookkeeping, ClobbersOnlyScratch, AsOperation, FindSharedAtSite)
