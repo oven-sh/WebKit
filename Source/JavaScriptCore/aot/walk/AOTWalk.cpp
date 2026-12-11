@@ -2129,6 +2129,7 @@ void Walker::checkProofThatSlotIsFilled(const Draft& read)
     test.setReceivers(read.receivers());
     test.setLevel(read.level());
     test.setHoldsDeclaredType(read.opcode == Opcode::GetSlot && (read.holdsDeclaredType() || givesRawWord));
+    test.standsForNoValueOfInput = read.standsForNoValueOfInput;
     Reference isFilled = buildTestOfCheck(WTF::move(test));
     if (isFilled && isFilled.isValue() && !isUnreachable())
         checkProof(isFilled, TypeArena::fromPrimitives(Primitive::True), TypeTable::boolean, ProofSource::Field, read.origin());
@@ -2923,7 +2924,7 @@ void Walker::checkThatMemoryAnswersAsBelieved(Reference believed, Draft&& readAg
 void Walker::checkThatValuesAreTheSame(Reference found, Reference believed, Origin origin)
 {
     // Another thread may have stored in between.
-    if (found && found.isRecord() && m_code.at(underlyingCellOf(m_code, found.id())).isShared()) {
+    if (found && found.isRecord() && m_code.at(underlyingCellOf(m_code, found.id())).hasSharedMark()) {
         ++m_untestableProofCount;
         return;
     }

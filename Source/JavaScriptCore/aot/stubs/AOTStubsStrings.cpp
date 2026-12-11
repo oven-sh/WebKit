@@ -472,7 +472,7 @@ void generateFlattenString(StubAssembler& jit)
     jit.callOperationAndReturn(Entry::operationAOTFlatten, { .saves = Saves::CallerSavedRegisters, .secondArgumentIn = string, .valueDestination = fiber });
 }
 
-// Answers with a flat string that holds the characters, and with their address. A long substring is resolved: it is likely to be opened again and again.
+// Answers with a flat string that holds the characters, and with their address. A long substring is resolved, and so is one that has survived a collection: they are likely to be opened again and again.
 void generateOwnerOfCharacters(StubAssembler& jit)
 {
     constexpr int32_t maxLengthReadInPlace = 48;
@@ -484,6 +484,7 @@ void generateOwnerOfCharacters(StubAssembler& jit)
     JumpList resolves;
     resolves.append(jit.branchTest8(CCallHelpers::Zero, Address(string, JSRopeString::offsetOfFiber0()), TrustedImm32(JSRopeString::isSubstringInPointer)));
     resolves.append(jit.branch32(CCallHelpers::Above, Address(string, JSRopeString::offsetOfLength()), TrustedImm32(maxLengthReadInPlace)));
+    resolves.append(jit.branch8(CCallHelpers::Equal, Address(string, JSCell::cellStateOffset()), TrustedImm32(static_cast<int32_t>(CellState::PossiblyBlack))));
     loadSubstringBaseAndOffset(jit, string, impl, characters);
     jit.move(impl, string);
     jit.loadPtr(Address(string, JSString::offsetOfValue()), impl);

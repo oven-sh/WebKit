@@ -1514,7 +1514,7 @@ static std::optional<AccessOfTypedElements> tryGuardIntegerKey(const AccessOfTyp
     bool holdsNumbersAlone = isDeclaredToHoldNumbersAlone(walker.program(), walker.types(), access.typeOfBase)
         || (linkedElementType && (walker.types().at(linkedElementType).primitives & Primitive::Number) && walker.types().at(linkedElementType).hasOnlyPrimitives(Primitive::Number | Primitive::Undefined));
     bool isReadAlone = isRounded && access.value.opcode() == Opcode::ElemGet && walker.currentBodyIndex().onlyUsingValue(access.value.propertyOperand()) == access.value.id();
-    if (keyGoesRoundLoopInTypedElements(access) || holdsNumbersAlone == isRounded || isReadAlone)
+    if ((keyGoesRoundLoopInTypedElements(access) || holdsNumbersAlone == isRounded || isReadAlone) && !isInBurstOverLists(walker))
         return std::nullopt;
     Origin origin = walker.originOf(access.value);
     origin.isTailCall = false;

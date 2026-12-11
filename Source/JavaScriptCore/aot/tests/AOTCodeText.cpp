@@ -346,7 +346,7 @@ void CodeTextWriter::writeRecord(ValueID id)
     m_printer.printFlags(flagNamesOf(operation.opcode), operation.flags);
     writeTraits(operation.traits());
     m_printer.printOrigin(operation.origin());
-    if (operation.isShared())
+    if (operation.hasSharedMark())
         m_out.print(" shared");
     writeSweepMarksOf(id);
     m_printer.endLine();

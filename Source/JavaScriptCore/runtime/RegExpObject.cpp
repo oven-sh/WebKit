@@ -79,13 +79,19 @@ void RegExpObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
 DEFINE_VISIT_CHILDREN(RegExpObject);
 
+// Then it is made read-only with the other threads stopped.
+static ALWAYS_INLINE bool lastIndexIsStoredWithoutLock(VM& vm, const RegExpObject& object)
+{
+    return vm.hasCompiledCode() && object.isSharedByThreads() && (object.storedRegExp()->globalOrSticky() || object.realm()->regExpRecompiledWatchpointSet().hasBeenInvalidated());
+}
+
 bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue lastIndex, bool shouldThrow)
 {
     VM& vm = globalObject->vm();
     // match() and replace() store the zero that is there. Threads that call them with one RegExp do not write to it.
     if (!lastIndexIsWritable() || m_lastIndex.get() != lastIndex) {
         // It only has to keep out a thread that makes the property read-only.
-        SharedCellLocker threadLocker { this };
+        SharedCellLocker threadLocker { lastIndexIsStoredWithoutLock(vm, *this) ? nullptr : this };
         if (!lastIndexIsWritable()) {
             auto scope = DECLARE_THROW_SCOPE(vm);
             return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
@@ -98,6 +104,15 @@ bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue
         if (!vm.hasOwnLastIndices())
             vm.setHasOwnLastIndices(true);
         auto& own = vm.groupMember()->ownLastIndices;
+        auto& place = own.placeOf(this);
+        // A restricted one has another ClassInfo.
+        bool mayBeRecent = lastIndex.isNumber() && storedRegExp()->globalOrSticky() && classInfo() == info();
+        if (mayBeRecent != (place.regExp == std::bit_cast<uintptr_t>(this)))
+            own.moveToMap(place);
+        if (mayBeRecent) [[likely]] {
+            place = { std::bit_cast<uintptr_t>(this), JSValue::encode(lastIndex) };
+            return true;
+        }
         own.values.set(this, JSValue::encode(lastIndex));
         own.mayHoldCells |= lastIndex.isCell();
     }
@@ -107,6 +122,8 @@ bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue
 JSValue RegExpObject::lastIndexOfCurrentThread() const
 {
     if (VM& vm = this->vm(); vm.hasOwnLastIndices()) {
+        if (auto& place = vm.groupMember()->ownLastIndices.placeOf(this); place.regExp == std::bit_cast<uintptr_t>(this)) [[likely]]
+            return JSValue::decode(place.value);
         if (JSValue own = JSValue::decode(vm.groupMember()->ownLastIndices.values.get(this)))
             return own;
     }
@@ -157,6 +174,14 @@ bool RegExpObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalObj
 
     if (propertyName == vm.propertyNames->lastIndex) {
         RegExpObject* regExp = uncheckedDowncast<RegExpObject>(object);
+        if (threadsEnabled() && descriptor.writablePresent() && !descriptor.writable()) [[unlikely]] {
+            if (lastIndexIsStoredWithoutLock(vm, *regExp) && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers()) {
+                bool result = false;
+                scope.release();
+                vm.group()->runWithOtherThreadsStopped(vm, [&] { result = defineOwnProperty(object, globalObject, propertyName, descriptor, shouldThrow); });
+                return result;
+            }
+        }
         CellLocker threadLocker { regExp };
         if (descriptor.configurablePresent() && descriptor.configurable())
             return typeError(globalObject, scope, shouldThrow, UnconfigurablePropertyChangeConfigurabilityError);

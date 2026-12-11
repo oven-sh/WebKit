@@ -1028,7 +1028,38 @@ Reference buildHoistedRowKey(Walker& walker, const BodyIndex& index, ValueID key
     return isInteger(left) && isInteger(right) ? buildIntegerOperator(walker, made.opcode(), left, right, origin) : Reference();
 }
 
-static Reference buildHoistedRow(Walker& walker, const BodyIndex& index, std::span<const ValueID> fieldReads, Vector<Reference, 1>& outerFields, Reference& holder, Reference key, Origin origin)
+static Reference buildReadOfPresentRow(Walker& walker, Reference holder, Reference key, Origin origin, const Invocable<bool(Reference)> auto& continueIf)
+{
+    Draft isPresent(Opcode::IsElementPresent, origin);
+    walker.chooseConservativeFields(isPresent);
+    isPresent.setArrayOperand(holder);
+    isPresent.setPositionOperand(key);
+    isPresent.setArrayStorage(ArrayStorage::Contiguous);
+    isPresent.setKeyIsIntegral(true);
+    if (std::optional<PassedTest> inside = walker.findWhatHoldsPositionInsideList(holder, key))
+        isPresent.setIsInBounds(*inside);
+    Reference test = walker.build(WTF::move(isPresent));
+    std::optional<PassedTest> present = continueIf(test) ? walker.showElementPresentBehindTest(holder, key, walker.findPassedTest(test)) : std::nullopt;
+    if (!present)
+        return { };
+    Draft element(Opcode::GetArrayElement, origin);
+    walker.chooseConservativeFields(element);
+    element.setArrayOperand(holder);
+    element.setPositionOperand(key);
+    element.setArrayStorage(ArrayStorage::Contiguous);
+    element.setLevel(KnowledgeLevel::Proven);
+    element.setKeyIsIntegral(true);
+    element.setIsPresent(*present);
+    return walker.build(WTF::move(element));
+}
+
+// A row that other threads may replace is read in front of the loop only as a guess.
+static bool isHoistedAsGuess(Walker& walker, ValueID row, std::span<const ValueID> fieldReads)
+{
+    return isSharedOperation(walker, row) || std::ranges::any_of(fieldReads, [&](ValueID read) { return isSharedOperation(walker, read); });
+}
+
+static Reference buildHoistedRow(Walker& walker, const BodyIndex& index, std::span<const ValueID> fieldReads, Vector<Reference, 1>& outerFields, Reference& holder, Reference key, Origin origin, bool isGuess)
 {
     BlockID missingRow = walker.addBlock(BlockFrequency::Rare);
     auto continueIf = [&](Reference test) {
@@ -1085,32 +1116,19 @@ static Reference buildHoistedRow(Walker& walker, const BodyIndex& index, std::sp
         walker.jumpTo(missingRow, { });
     Reference guarded = guardArray(found);
     Reference row;
-    Draft hasKind(Opcode::HasArrayStorage, origin);
-    walker.chooseConservativeFields(hasKind);
-    hasKind.setArrayOperand(guarded);
-    hasKind.setArrayStorage(ArrayStorage::Contiguous);
-    if (guarded && guarded.isValue() && !walker.hasFailed() && !walker.isUnreachable() && continueIf(walker.build(WTF::move(hasKind)))) {
-        Draft isPresent(Opcode::IsElementPresent, origin);
-        walker.chooseConservativeFields(isPresent);
-        isPresent.setArrayOperand(guarded);
-        isPresent.setPositionOperand(key);
-        isPresent.setArrayStorage(ArrayStorage::Contiguous);
-        isPresent.setKeyIsIntegral(true);
-        if (std::optional<PassedTest> inside = walker.findWhatHoldsPositionInsideList(guarded, key))
-            isPresent.setIsInBounds(*inside);
-        Reference test = walker.build(WTF::move(isPresent));
-        std::optional<PassedTest> present = continueIf(test) ? walker.showElementPresentBehindTest(guarded, key, walker.findPassedTest(test)) : std::nullopt;
-        if (present) {
-            Draft element(Opcode::GetArrayElement, origin);
-            walker.chooseConservativeFields(element);
-            element.setArrayOperand(guarded);
+    if (guarded && guarded.isValue() && !walker.hasFailed() && !walker.isUnreachable()) {
+        Draft hasKind(Opcode::HasArrayStorage, origin);
+        walker.chooseConservativeFields(hasKind);
+        hasKind.setArrayOperand(guarded);
+        hasKind.setArrayStorage(ArrayStorage::Contiguous);
+        if (isGuess) [[unlikely]] {
+            Draft element(Opcode::GetElementInStorageOrAbsent, origin);
+            element.setObjectOperand(guarded);
             element.setPositionOperand(key);
-            element.setArrayStorage(ArrayStorage::Contiguous);
-            element.setLevel(KnowledgeLevel::Proven);
-            element.setKeyIsIntegral(true);
-            element.setIsPresent(*present);
+            element.setValueType(TypeTable::anythingOrAbsent);
             row = walker.build(WTF::move(element));
-        }
+        } else if (continueIf(walker.build(WTF::move(hasKind))))
+            row = buildReadOfPresentRow(walker, guarded, key, origin, continueIf);
     }
     if (!walker.hasFailed() && !walker.isUnreachable())
         row = guardArray(row);
@@ -1209,7 +1227,7 @@ void readRowArraysInPreheader(Walker& walker, BlockID inputHead)
         if (access.opcode() != Opcode::ElemGet && access.opcode() != Opcode::ElemSet && !readsLength)
             return { };
         ValueID row = valueThatEntersLoopInListReadsInLoops(index, access.objectOperand(), firstValueOfLoop);
-        return row && row.index() >= firstValueOfLoop && !index.isParameter(row) && index.opcodeOf(row) == Opcode::ElemGet && index.loopOf(index.blockOf(row)) == loop && (isInBurst(walker) || (!isSharedOperation(walker, row) && !isSharedOperation(walker, access.id()))) ? row : ValueID();
+        return row && row.index() >= firstValueOfLoop && !index.isParameter(row) && index.opcodeOf(row) == Opcode::ElemGet && index.loopOf(index.blockOf(row)) == loop ? row : ValueID();
     };
     bool storesElements = false;
     bool preservesHolders = std::ranges::all_of(index.membersOf(loop), [&](BlockID member) {
@@ -1313,7 +1331,13 @@ void readRowArraysInPreheader(Walker& walker, BlockID inputHead)
             Origin origin = walker.originOf(read);
             origin.isTailCall = false;
             Vector<Reference, 1> outerFields;
-            Reference found = known < rows.size() ? rows[known].row : buildHoistedRow(walker, index, path.reads.span(), outerFields, holder, key, origin);
+            const bool isGuess = isHoistedAsGuess(walker, row, path.reads.span());
+            if (isGuess && (isInBurst(walker) || index.loop(loop).numberOfLoopsWithin > 1 || path.reads.size() > 1 || (path && !mayGuessSharedField(walker, index.value(path.reads[0]), path.object)))) [[unlikely]]
+                continue;
+            if (known < rows.size() && isGuess != isHoistedAsGuess(walker, rows[known].read, rows[known].fieldReads.span())) [[unlikely]]
+                continue;
+            auto build = [&] { return buildHoistedRow(walker, index, path.reads.span(), outerFields, holder, key, origin, isGuess); };
+            Reference found = known < rows.size() ? rows[known].row : isGuess ? SharedAccesses::readForGuessOfBurst(walker, build) : build();
             if (known < rows.size()) {
                 holder = rows[known].holder;
                 outerFields = rows[known].outerFields;
@@ -2280,42 +2304,109 @@ static bool bindElementOfFreshArray(Walker& walker, const BodyValue& value)
     return true;
 }
 
-static std::optional<GuardedReadInListReadsInLoops> findGuardedReadInListReadsInLoops(const BodyIndex& index)
+static bool standsRightBehindItsTest(const BodyIndex& index, GuardedReadInListReadsInLoops found)
 {
-    if (!index.opcodes().contains(Opcode::HasContiguousIndex) || !index.opcodes().contains(Opcode::GetOwnContiguousIndex) || index.holdsAnyOf(accessesThatTakeKindForGranted))
-        return std::nullopt;
-    GuardedReadInListReadsInLoops found;
-    for (uint32_t block = 0; block < index.numberOfBlocks(); ++block) {
-        for (BodyValue operation : index.block(BlockID(block)).values()) {
-            bool isTest = operation.opcode() == Opcode::HasContiguousIndex;
-            if (!isTest && operation.opcode() != Opcode::GetOwnContiguousIndex)
-                continue;
-            ValueID& place = isTest ? found.test : found.read;
-            if (place)
-                return std::nullopt;
-            place = operation.id();
-        }
-    }
     BodyTerminator end = index.terminator(index.blockOf(found.test));
     if (!end.isConditionalBranch())
-        return std::nullopt;
+        return false;
     ValueID condition = end.operand(0);
     bool isTruthOfTest = !index.isParameter(condition) && index.opcodeOf(condition) == Opcode::ToBoolean && index.value(condition).operand(0) == found.test && index.hasOneUse(condition);
     if (condition != found.test && !isTruthOfTest)
-        return std::nullopt;
+        return false;
     BlockID taken = end.taken().block();
     if (taken == end.notTaken().block() || index.blockOf(found.read) != taken || index.numberOfIncomingEdges(taken) != 1 || index.isEnteredByHandlerEdge(taken))
-        return std::nullopt;
+        return false;
     for (BodyValue operation : index.block(taken).values()) {
         if (operation.id() == found.read)
             break;
         if (!opcodesThatStateTypes.contains(operation.opcode()) && !primitiveConstants.contains(operation.opcode()))
-            return std::nullopt;
+            return false;
     }
     BodyValue test = index.value(found.test);
     BodyValue read = index.value(found.read);
-    bool areOfOneElement = index.stripCasts(test.arrayOperand()) == index.stripCasts(read.arrayOperand()) && index.stripCasts(test.positionOperand()) == index.stripCasts(read.positionOperand());
-    return areOfOneElement ? std::optional(found) : std::nullopt;
+    return index.stripCasts(test.arrayOperand()) == index.stripCasts(read.arrayOperand()) && index.stripCasts(test.positionOperand()) == index.stripCasts(read.positionOperand());
+}
+
+static Vector<ValueID, 4> operationsOfBodyWithOpcode(const BodyIndex& index, Opcode opcode)
+{
+    Vector<ValueID, 4> found;
+    for (uint32_t block = 0; index.opcodes().contains(opcode) && block < index.numberOfBlocks(); ++block) {
+        for (BodyValue operation : index.block(BlockID(block)).values()) {
+            if (operation.opcode() == opcode)
+                found.append(operation.id());
+        }
+    }
+    return found;
+}
+
+static std::optional<GuardedReadInListReadsInLoops> findGuardedReadInListReadsInLoops(const BodyIndex& index)
+{
+    if (index.holdsAnyOf(accessesThatTakeKindForGranted))
+        return std::nullopt;
+    Vector<ValueID, 4> tests = operationsOfBodyWithOpcode(index, Opcode::HasContiguousIndex);
+    Vector<ValueID, 4> reads = operationsOfBodyWithOpcode(index, Opcode::GetOwnContiguousIndex);
+    if (tests.size() != 1 || reads.size() != 1 || !standsRightBehindItsTest(index, { tests[0], reads[0] }))
+        return std::nullopt;
+    return GuardedReadInListReadsInLoops { tests[0], reads[0] };
+}
+
+// Another thread may change the list between the library's test and its read. So the test reads the element, and the read takes that.
+// The test fails for undefined too, which leaves it to the library's plain way.
+static bool buildGuardedReadOfSharedList(Walker& walker, const BodyValue& value)
+{
+    static constexpr OpcodeSet otherUncheckedAccesses {
+        Opcode::PutContiguousIndex, Opcode::PutDoubleIndex, Opcode::GetOwnDoubleIndex, Opcode::GetOwnInt32Index, Opcode::PutOwnContiguousIndex, Opcode::PutOwnDoubleIndex, Opcode::PutOwnInt32Index,
+    };
+    const BodyIndex& index = walker.currentBodyIndex();
+    if (index.holdsAnyOf(otherUncheckedAccesses))
+        return false;
+    Vector<ValueID, 4> tests = operationsOfBodyWithOpcode(index, Opcode::HasContiguousIndex);
+    std::optional<GuardedReadInListReadsInLoops> guarded;
+    for (ValueID read : operationsOfBodyWithOpcode(index, Opcode::GetOwnContiguousIndex)) {
+        size_t place = tests.findIf([&](ValueID test) { return standsRightBehindItsTest(index, { test, read }); });
+        if (place == notFound)
+            return false;
+        if (value.id() == read || value.id() == tests[place])
+            guarded = { tests[place], read };
+    }
+    if (!guarded || !isSharedOperation(walker, guarded->test))
+        return false;
+
+    Origin origin = walker.originOf(value);
+    origin.isTailCall = false;
+    Reference list = walker.referenceOf(value.arrayOperand());
+    auto buildRead = [&](Draft&& read) {
+        read.setArrayOperand(list);
+        read.setPositionOperand(walker.referenceOf(value.positionOperand()));
+        return walker.build(WTF::move(read));
+    };
+    if (value.id() == guarded->test) {
+        if (!accessesSharedContentsOf(walker, list))
+            return false;
+        Reference element = buildRead(Draft(Opcode::GetContiguousIndex, origin));
+        if (!element || walker.isUnreachable())
+            return true;
+        Draft isFound(Opcode::TypeTest, origin);
+        isFound.setValueOperand(element);
+        isFound.setTestedType(walker.types().withoutPrimitives(TypeTable::anything, Primitive::Undefined));
+        walker.bind(value.id(), walker.build(WTF::move(isFound)));
+        return true;
+    }
+
+    Reference asked = walker.referenceBoundTo(guarded->test);
+    std::optional<Opcode> ofTest = asked && asked.isValue() ? std::optional(walker.code().at(asked.id()).opcode) : std::nullopt;
+    if (ofTest == Opcode::HasContiguousIndex || ofTest == Opcode::IsElementPresent)
+        return false;
+    if (ofTest == Opcode::TypeTest) {
+        walker.bind(value.id(), Reference::value(walker.code().at(asked.id()).valueOperand()));
+        return true;
+    }
+    Draft read(Opcode::GetArrayElement, origin);
+    walker.chooseConservativeFields(read);
+    read.setKeyIsIntegral(true);
+    read.setLevel(KnowledgeLevel::Proven);
+    walker.bind(value.id(), buildRead(WTF::move(read)));
+    return true;
 }
 
 static bool buildPlainVectorOfNumbersInListReadsInLoops(Walker& walker, const BodyValue& value, const std::optional<HoistedArrayGuard>& tested)
@@ -2539,6 +2630,8 @@ bool askPlainVectorBehindRowOfItsOpcodes(Walker& walker, const BodyValue& value)
     if (value.opcode() == Opcode::TryPutByValDirect)
         return tryStoreWithHoistedStorageGuard(walker, value);
     if (bindElementOfFreshArray(walker, value))
+        return true;
+    if (walker.facts().sharing().ofKind(SharedKind::Array) == Sharing::Shared && buildGuardedReadOfSharedList(walker, value)) [[unlikely]]
         return true;
     std::optional<HoistedArrayGuard> tested = walker.state().answers().isEmpty() ? std::nullopt : findNoteInListReadsInLoops(walker, walker.referenceOf(value.arrayOperand()));
     if (buildPlainVectorOfNumbersInListReadsInLoops(walker, value, tested))
@@ -2808,7 +2901,7 @@ bool holeLeavesTurnBehindRow(Walker& walker, const BodyValue& read, const Hoiste
         walker.count(StatisticID::DefaultedElementsReadInIterations);
         return false;
     }
-    if (tested.turnsStoreIntoLists || (tested.storage == ArrayStorage::Int32 && (walker.turnHoldsInnerLoops() || walker.isInUnswitchedVersion())))
+    if (tested.turnsStoreIntoLists || (tested.storage == ArrayStorage::Int32 && (walker.turnHoldsInnerLoops() || walker.isInUnswitchedVersion() || (isInBurstOverLists(walker) && !walker.hasNoElementStores()))))
         return true;
     if (LoopID loop = tested.storage == ArrayStorage::Int32 && !tested.isWritable ? index.loopOf(index.blockOf(read.id())) : LoopID(); loop && searchesNumbersByHalves(walker, index.loop(loop).head))
         return true;
@@ -7884,6 +7977,40 @@ static void compareWithAllocations(Walker& walker, BlockID inputHead, ListsReadI
     }
 }
 
+static bool confirmGuessedRow(Walker& walker, const Walker::HoistedRow& row, Reference holder, Reference name, BlockID& genericStart, Origin origin)
+{
+    if (!isInBurstOverLists(walker))
+        return false;
+    if (!genericStart)
+        genericStart = walker.addBlock();
+    auto continueIf = [&](Reference test) {
+        if (!test || walker.hasFailed() || walker.isUnreachable())
+            return false;
+        BlockID passed = walker.addBlock();
+        walker.branchOnTest(test, passed, genericStart);
+        walker.continueIn(passed);
+        return !walker.isUnreachable();
+    };
+    auto continueIfSame = [&](Reference found, Reference guessed) {
+        if (!found || walker.isUnreachable())
+            return false;
+        Draft isSame(Opcode::StrictEq, origin);
+        walker.chooseConservativeFields(isSame);
+        isSame.setLeftOperand(found);
+        isSame.setRightOperand(guessed);
+        isSame.setForm(operatorFormFor(walker, isSame));
+        if (!continueIf(walker.build(WTF::move(isSame))))
+            return false;
+        SharedAccesses::didConfirmGuessOfBurst(walker, guessed);
+        return true;
+    };
+    if (!row.fieldReads.isEmpty() && !findKnown(walker, KnownNote::HoistedFieldOfCopy, row.holder, { })) {
+        if (!continueIfSame(buildHoistedFieldRead(walker, walker.currentBodyIndex().value(row.fieldReads[0]), row.fieldBase, genericStart), holder))
+            return false;
+    }
+    return findKnown(walker, KnownNote::NumberReadOutOfList, holder, row.key) || continueIfSame(buildReadOfPresentRow(walker, holder, row.key, origin, continueIf), name);
+}
+
 void buildTestsOfListsReadInLoop(Walker& walker, BlockID inputHead, std::span<const Reference> entering, ListsReadInLoop& found, std::span<const HoistedSpeculation> guesses, std::span<const Reference> proofs, BlockID& genericStart, Origin origin)
 {
     appendViewsFromVariables(walker, inputHead, found);
@@ -8186,6 +8313,11 @@ void buildTestsOfListsReadInLoop(Walker& walker, BlockID inputHead, std::span<co
         };
         if (!isTested(name) || !isTested(holder))
             continue;
+        if (isHoistedAsGuess(walker, row.read, row.fieldReads.span()) && !confirmGuessedRow(walker, row, holder, name, genericStart, origin)) [[unlikely]] {
+            if (walker.isUnreachable() || walker.hasFailed())
+                return;
+            continue;
+        }
         for (const HoistedArrayGuard& list : found.lists) {
             if (!list.isWritable || isNumericStorage(list.storage) || isFreshAllocation(walker, list.name))
                 continue;

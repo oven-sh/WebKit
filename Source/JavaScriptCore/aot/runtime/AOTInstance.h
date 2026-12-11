@@ -40,6 +40,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC {
 
 struct ClassInfo;
+class LoopHolds;
 class MarkStackArray;
 class MicrotaskQueue;
 class StoredCellLog;
@@ -338,6 +339,7 @@ struct ThreadWords {
     InternalFieldTuple* asyncContextData;
     RegExpGlobalData* regExpGlobalData;
     WeakRandom* weakRandom;
+    void* recentLastIndices;
     uint32_t indexInGroup;
 };
 
@@ -358,7 +360,10 @@ struct OwnershipWords {
     uint32_t sectionsAreFenced;
     uint64_t bitsOfBirth;
     void (*review)();
-    uint64_t counters[16];
+    LoopHolds* loopHolds;
+    int32_t turnsLeftInBurst;
+    uint32_t pausesOfBurst;
+    uint64_t counters[14];
     // Where a stub keeps operands that it has no register for, as long as it has its cell. The collector does not look here.
     uint64_t operandsSetAside[2];
     int32_t substringHitsUntilOneIsResolved;
