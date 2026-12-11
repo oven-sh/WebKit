@@ -330,6 +330,8 @@ static void emitTableSize(StubAssembler& jit, GPRReg scratch, JumpList& callsHos
     jit.loadPtr(Address(thisGPR, offsetOfHashTableStorage()), table);
     Jump hasNoStorage = jit.branchTestPtr(CCallHelpers::Zero, table);
     callsHostFunction.append(jit.branchIfType(table, JSCellButterflyType));
+    if (jit.options().usesThreads)
+        callsHostFunction.append(jit.branchTest8(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfStatus())));
     jit.load32(Address(table, CompactTable::offsetOfAliveCount()), table);
     boxInt32(jit, table, jit.result());
     jit.returnToCaller();
@@ -1678,6 +1680,8 @@ static void emitTableClear(StubAssembler& jit, GPRReg scratch, JumpList& callsHo
     jit.loadPtr(Address(thisGPR, offsetOfHashTableStorage()), table);
     Jump hasNoStorage = jit.branchTestPtr(CCallHelpers::Zero, table);
     Jump hasStorageOfEngine = jit.branchIfType(table, JSCellButterflyType);
+    if (jit.options().usesThreads)
+        callsHostFunction.append(jit.branchTest8(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfStatus())));
     Jump holdsEntries = jit.branchTest32(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfAliveCount()));
     hasNoStorage.link(&jit);
     jit.move(TrustedImm64(JSValue::encode(jsUndefined())), jit.result());

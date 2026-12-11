@@ -519,13 +519,24 @@ bool hasCapacityToUseLargeGigacage();
     \
     v(GCLogLevel, logGC, GCLogging::None, Normal, "debugging option to log GC activity (0 = None, 1 = Basic, 2 = Verbose)"_s) \
     v(Bool, useGC, true, Normal, nullptr) \
+    v(Unsigned, contendedWritesToStripeMap, 32, Normal, "In a compiled program, a Map or a Set is striped when this many writes have met another thread. 0 for never."_s) \
+    v(Unsigned, pauseFactorAfterSettlingMap, 20, Normal, "A Map or a Set is not striped again for this many times as long as it took to put its entries back in order."_s) \
+    v(Bool, useClockToOrderMapEntries, true, Normal, "If false, threads that add to a striped Map or Set take numbers from one counter, as they do where the clock is coarse."_s) \
     v(Unsigned, sleepAroundThreadLocks, 0, Normal, "With useJSThreads and assertions, a thread sleeps before one in this many locks and after as many unlocks, which makes races likely."_s) \
     v(Unsigned, validateCellLocks, 0, Normal, "With useJSThreads and assertions, 1 logs and 2 crashes on a use of an object's storage without its lock."_s) \
     v(Bool, useGlobalGC, false, Normal, nullptr) \
     v(Bool, useJSThreads, false, Normal, "Expose Thread, Lock, Condition and ThreadLocal. Turns off the JIT tiers for JavaScript."_s) \
     v(Unsigned, minBytesToMarkInBatches, 128 * MB, Normal, "a compiled program with threads marks in batches if a collection expects to visit this much"_s) \
     v(Unsigned, maxEdenSizePerJSThread, 32 * MB, Normal, "most bytes that each allocating thread adds to what is allocated between two collections"_s) \
-    v(Unsigned, maxJSThreads, 4096, Normal, "threads that can be running at once in one VMGroup"_s) \
+    v(Unsigned, maxJSThreads, 4096, Normal, "most native threads that carry the Threads of one VMGroup"_s) \
+    v(Unsigned, jsThreadCarriers, 0, Normal, "Threads that wait share a VM once there are this many. 0 is one for each core."_s) \
+    v(Unsigned, jsThreadSpareCarriers, UINT_MAX, Normal, "further VMs for Threads that have waited long for their start, at most jsThreadCarriers"_s) \
+    v(Unsigned, jsThreadStacksPerCarrier, 4, Normal, "stacks that the Threads of one VM take turns on"_s) \
+    v(Unsigned, jsThreadTimeSlice, 2000, Normal, "microseconds for which a Thread may keep another of its VM waiting"_s) \
+    v(Unsigned, jsThreadStealDelay, 5, Normal, "microseconds for which new Threads are left to the carrier that made them"_s) \
+    v(Bool, useJSThreadLending, true, Normal, "A kernel thread whose VM has to wait goes on with another VM."_s) \
+    v(Bool, useJSThreadInlineJoin, true, Normal, "join() runs a Thread that has not started."_s) \
+    v(Bool, logJSThreadScheduler, false, Normal, "Print what the scheduler has done whenever no Thread is left."_s) \
     v(Bool, gcAtEnd, false, Normal, "If true, the jsc CLI will do a GC before exiting"_s) \
     v(Bool, forceGCSlowPaths, false, Normal, "If true, we will force all JIT fast allocations down their slow paths."_s) \
     v(Bool, forceDidDeferGCWork, false, Normal, "If true, we will force all DeferGC destructions to perform a GC."_s) \

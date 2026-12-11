@@ -65,6 +65,8 @@ public:
     std::optional<Boxed> tryCallAtomics(const ValueContext&, BuiltinID, std::span<const Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction);
     // That of the VM.
     void didReachSynchronizationPoint();
+    // Also a synchronization point.
+    void didSynchronizeWithOtherThreads();
 
     bool sharesRegExpMadeBy(const OperationContext&) const;
     CellPointer markRegExpIfShared(const OperationContext&, CellPointer created);

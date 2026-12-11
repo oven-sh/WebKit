@@ -479,6 +479,21 @@ void SharedElementEmitter::didReachSynchronizationPoint()
     m_out.appendTo(done);
 }
 
+void SharedElementEmitter::didSynchronizeWithOtherThreads()
+{
+    didReachSynchronizationPoint();
+    LBasicBlock hasChanges = newBlock();
+    LBasicBlock done = newBlock();
+    loadWithoutLock({ vm().value() }, hasChanges, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        failed.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(params[1].gpr(), VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasPostedChainChanges))));
+    });
+    m_out.jump(done);
+    m_out.appendTo(hasChanges);
+    callWithoutSite<Condition>(RuntimeOperation::TakePostedChainChanges, { }, { .isOnRarePath = true });
+    m_out.jump(done);
+    m_out.appendTo(done);
+}
+
 std::optional<Boxed> SharedElementEmitter::tryCallAtomics(const ValueContext& value, BuiltinID builtin, std::span<const Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction)
 {
     const std::array<std::pair<BuiltinID, AtomicOnField>, 6> operations { {
@@ -494,18 +509,10 @@ std::optional<Boxed> SharedElementEmitter::tryCallAtomics(const ValueContext& va
     for (Boxed argument : arguments)
         operands.append(argument.value());
     LBasicBlock callsFunction = newBlock();
-    LBasicBlock hasChanges = newBlock();
     Join<Boxed> join(m_out);
     Boxed answer(emitter<RuntimeCallEmitter>().callStub(value, tryAtomicOnField(found->second), operands.span()).first);
     branchUnless(isNotEmpty(answer), callsFunction);
-    didReachSynchronizationPoint();
-    // VM::didSynchronizeWithOtherThreads().
-    loadWithoutLock({ vm().value() }, hasChanges, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-        failed.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(params[1].gpr(), VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasPostedChainChanges))));
-    });
-    join.add(answer);
-    m_out.appendTo(hasChanges);
-    callWithoutSite<Condition>(RuntimeOperation::TakePostedChainChanges, { }, { .isOnRarePath = true });
+    didSynchronizeWithOtherThreads();
     join.add(answer);
     m_out.appendTo(callsFunction);
     join.add(callFunction());

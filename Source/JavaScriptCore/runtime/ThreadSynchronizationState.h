@@ -1,0 +1,33 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include <wtf/MonotonicTime.h>
+
+namespace JSC {
+
+class JSThreadLock;
+
+// A Lock.prototype.hold() of compiled code, in its frame. A termination runs no finally block, so the unwinder ends these.
+struct CompiledHold {
+    CompiledHold* previous;
+    JSThreadLock* lock; // Null until it has been taken.
+};
+
+struct ThreadSynchronizationState {
+    void setThreadID(uint64_t id) { lockHolder = id * 2 + 2; }
+
+    // These two belong to the Thread that is running.
+    uint64_t lockHolder { 2 };
+    CompiledHold* innermostHold { nullptr };
+
+    // For a thread that has lost a race for a word. Returns how long it has waited.
+    Seconds backOff();
+    MonotonicTime endOfLastBackOff;
+    Seconds lastBackOff;
+};
+
+} // namespace JSC

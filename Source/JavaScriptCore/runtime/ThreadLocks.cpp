@@ -8,6 +8,7 @@
 
 #include "AOTOwnership.h"
 #include "AOTSharingCheck.h"
+#include "AOTStripedTable.h"
 #include "CellLockOrderValidation.h"
 #include "JSCInlines.h"
 #include "LoopHolds.h"
@@ -48,6 +49,7 @@ struct Entry {
     bool isOfCell { false };
     bool hasLoans { false };
     uint8_t slot { 0 };
+    bool isOfTable { false };
 
     bool keepsOthersOut() const { return hold == Hold::Bit || hold == Hold::Borrowed; }
     bool isOfEngine() const { return kind == Kind::Engine || kind == Kind::Group; }
@@ -728,8 +730,43 @@ static void backOff(Entry& wanted, Kind kind)
 }
 
 // That entry and those above it.
+static std::span<Entry> activeEntries()
+{
+    return entriesBelow(s_current.top);
+}
+
+static JSCell* cellOf(Word& word)
+{
+    return std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(&word) - ThreadLocks::offsetOfWordInCell);
+}
+
+// To settle takes a lock, which can move the entries.
+static NEVER_INLINE void settleTables()
+{
+#if ENABLE(AOT)
+    for (size_t index = 0; index < activeEntries().size(); ++index) {
+        if (activeEntries()[index].isOfTable)
+            AOT::StripedTable::settle(cellOf(*activeEntries()[index].word));
+    }
+#endif
+}
+
+static ALWAYS_INLINE void didLockCell(JSCell* cell)
+{
+#if ENABLE(AOT)
+    if (cell->type() == JSMapType || cell->type() == JSSetType) [[unlikely]] {
+        s_current.top[-1].isOfTable = true;
+        if (AOT::StripedTable::of(cell)) [[unlikely]]
+            AOT::StripedTable::settle(cell);
+    }
+#else
+    UNUSED_PARAM(cell);
+#endif
+}
+
 static void acquireFrom(Entry* entry, const JSCell* cell)
 {
+    bool hasLetGo = false;
     ASSERT(threadsEnabled());
     s_current.record->wordsInTheWay.shrink(0);
     while (entry != s_current.top) {
@@ -746,11 +783,14 @@ static void acquireFrom(Entry* entry, const JSCell* cell)
                 acquireShared(*entry, cell);
         } else if (!hasExclusiveEntryOf(outerEntries, word) && !tryAcquireExclusive(outermost ? *outermost : *entry, entry->kind)) {
             backOff(outermost ? *outermost : *entry, entry->kind);
+            hasLetGo = true;
             entry = entriesBelow(entry).data();
             continue;
         }
         ++entry;
     }
+    if (hasLetGo)
+        settleTables();
 }
 
 // With the convention of their callers, which then save few registers.
@@ -844,16 +884,12 @@ static bool tryLock(Word& word, Kind kind)
     return !hasReaders;
 }
 
-static std::span<Entry> activeEntries()
-{
-    return entriesBelow(s_current.top);
-}
-
 static void resume()
 {
     ASSERT(activeEntries().empty());
     --s_current.top;
     acquireFrom(activeEntries().data(), nullptr);
+    settleTables();
 }
 
 static ALWAYS_INLINE void sleepForTesting()
@@ -873,7 +909,7 @@ static ALWAYS_INLINE void tellSharingCheck([[maybe_unused]] Word& word, [[maybe_
 {
 #if ASSERT_ENABLED && ENABLE(AOT)
     if (auto* check = AOT::SharingCheck::ifRunning()) [[unlikely]]
-        functor(*check, std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(&word) - ThreadLocks::offsetOfWordInCell));
+        functor(*check, cellOf(word));
 #endif
 }
 
@@ -988,8 +1024,10 @@ void ThreadLocks::lock(Word& word, Kind kind)
     ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::validateOrder(word, kind);
     ThreadLocksInternal::lock(word, kind);
-    if (kind == Kind::Cell)
-        ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* cell) { check.didLock(cell); });
+    if (kind != Kind::Cell)
+        return;
+    ThreadLocksInternal::didLockCell(ThreadLocksInternal::cellOf(word));
+    ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* cell) { check.didLock(cell); });
 }
 
 bool ThreadLocks::tryLock(Word& word, Kind kind)
@@ -1003,8 +1041,24 @@ void ThreadLocks::lockShared(Word& word, const JSCell* cell)
     ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::validateOrder(word, Kind::SharedCell);
     ThreadLocksInternal::lockShared(word, cell);
-    if (cell)
-        ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* locked) { check.didLockShared(locked); });
+    if (!cell)
+        return;
+    ThreadLocksInternal::didLockCell(ThreadLocksInternal::cellOf(word));
+    ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* locked) { check.didLockShared(locked); });
+}
+
+void ThreadLocks::lockTableAsItIs(const JSCell* cell, Kind kind)
+{
+    ASSERT(!isInLoopWithHolds());
+    Word& word = wordOf(cell);
+    ThreadLocksInternal::sleepForTesting();
+    ThreadLocksInternal::validateOrder(word, kind);
+    if (kind == Kind::Cell)
+        ThreadLocksInternal::lock(word, kind);
+    else
+        ThreadLocksInternal::lockShared(word, cell);
+    ThreadLocksInternal::s_current.top[-1].isOfTable = true;
+    ThreadLocksInternal::tellSharingCheck(word, [kind](auto& check, JSCell* locked) { kind == Kind::Cell ? check.didLock(locked) : check.didLockShared(locked); });
 }
 
 void ThreadLocks::unlock(Word& word)
@@ -1045,6 +1099,17 @@ unsigned ThreadLocks::suspend()
     if (!ThreadLocksInternal::s_current.top[-1].word) [[likely]]
         return 0;
     return ThreadLocksInternal::suspendSlow();
+}
+
+void ThreadLocks::setSuspendedAside(void (*function)(const void*), const void* argument)
+{
+    using namespace ThreadLocksInternal;
+    ASSERT(!holdsAny());
+    Entry* first = currentRecord().entries.begin() + 1;
+    Vector<Entry> entries { std::span { first, std::exchange(s_current.top, first) } };
+    function(argument);
+    for (Entry& entry : entries)
+        push(entry.word, entry.kind) = entry;
 }
 
 void ThreadLocks::resume(unsigned)
