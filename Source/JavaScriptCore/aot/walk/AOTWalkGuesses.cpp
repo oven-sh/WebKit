@@ -937,6 +937,8 @@ struct BodySpeculationCache final : KeptWithBodyIndex {
     Vector<uint32_t> callsThatMatch;
     std::atomic<bool> hasRootsHandedFunctionsWrittenInPlace { false };
     bool callsReaderOfCharacters { false };
+    std::atomic<bool> isAskedForTextsHandedOn { false };
+    Vector<uint32_t> textsHandedOnInLoops;
     bool callsReaderOfCharactersInLoop { false };
 };
 
@@ -3367,6 +3369,48 @@ bool isAskedForNameThatNoBuiltinAnswers(Walker& walker, ValueID value)
     });
 }
 
+static bool isHandedToReaderOfCharactersInLoop(const Walker& walker, ValueID input)
+{
+    static constexpr uint32_t maxOperationsOfReader = 60;
+    const BodyIndex& index = walker.currentBodyIndex();
+    if (!index.hasLoops() || !index.opcodes().contains(Opcode::Call))
+        return false;
+    const Facts& facts = walker.facts();
+    BodySpeculationCache& kept = bodySpeculationCache(index);
+    auto forEachCallInLoops = [](const BodyIndex& body, const auto& visit) {
+        for (BlockID block : body.blocksInDominatorOrder()) {
+            if (!body.loopOf(block))
+                continue;
+            for (BodyValue operation : body.block(block).values()) {
+                if (operation.opcode() == Opcode::Call)
+                    visit(operation);
+            }
+        }
+    };
+    ensureCachedList(kept, kept.isAskedForTextsHandedOn, [&] {
+        forEachCallInLoops(index, [&](const BodyValue& call) {
+            FunctionID callee = facts.linked().calleeAt(walker.currentFunction(), call.id());
+            if (!callee || !facts.summaries().at(callee).has(SummaryTrait::HasLoops) || facts.summaries().at(callee).numberOfOperations > maxOperationsOfReader)
+                return;
+            const BodyIndex* body = facts.bodies().find(callee);
+            if (!body)
+                return;
+            const Function& function = walker.program().at(callee);
+            auto arguments = call.as<Opcode::Call>().argumentsOperands();
+            forEachCallInLoops(*body, [&](const BodyValue& inner) {
+                auto read = inner.as<Opcode::Call>();
+                if (!read.thisValueOperand() || !read.calleeKey() || !namesReaderOfCharactersForGuesses(walker.program(), read.calleeKey()))
+                    return;
+                uint32_t position = body->stripCasts(read.thisValueOperand()).index() - function.firstParameterIndex();
+                if (position < std::min<size_t>(arguments.size(), function.numberOfPositionalParameters()))
+                    kept.textsHandedOnInLoops.append(index.stripCasts(arguments[position]).index());
+            });
+        });
+        AOT::sort(kept.textsHandedOnInLoops);
+    });
+    return std::ranges::binary_search(kept.textsHandedOnInLoops, index.stripCasts(input).index());
+}
+
 static DetailedExpectation expectationByNamesOfTextsForGuesses(Walker& walker, ValueID input, PropertyKeyID firstUsed)
 {
     const Program& program = walker.program();
@@ -3379,7 +3423,10 @@ static DetailedExpectation expectationByNamesOfTextsForGuesses(Walker& walker, V
     auto textsAnswer = [&](PropertyKeyID key) {
         return program.nameClassOf(key) == NameClass::Length || std::ranges::contains(classesThatAnswer(key), BuiltinClassID(BuiltinClasses::String));
     };
-    if (!textsAnswer(firstUsed) || !turnsCallReaderOfCharactersForGuesses(walker, walker.currentBodyIndex()))
+    if (!textsAnswer(firstUsed))
+        return { };
+    const bool isHandedToReader = isHandedToReaderOfCharactersInLoop(walker, input);
+    if (!isHandedToReader && !turnsCallReaderOfCharactersForGuesses(walker, walker.currentBodyIndex()))
         return { };
     std::span<const PropertyKeyID> names = walker.namesUsedOff(input);
     if (!std::ranges::all_of(names, textsAnswer))
@@ -3394,7 +3441,7 @@ static DetailedExpectation expectationByNamesOfTextsForGuesses(Walker& walker, V
             return overload.code.implementation.inlineBuiltin && readsCharacterOfText(*overload.code.implementation.inlineBuiltin);
         });
     });
-    return someCallReadsCharacter ? DetailedExpectation { TypeTable::string, false } : DetailedExpectation();
+    return someCallReadsCharacter || isHandedToReader ? DetailedExpectation { TypeTable::string, false } : DetailedExpectation();
 }
 
 static bool isProvenDictionaryForGuesses(Walker& walker, ValueID input)
@@ -5552,6 +5599,12 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
     }
     bool isHeldInVariable = expectation.isHeld && readsOfDeclaredPlacesForGuesses.contains(opcode) && !placeOfReceiverForGuesses(opcode);
     bool hasEveryPrimitive = expectation.type && (types.at(expectation.type).primitives & Primitive::All) == Primitive::All;
+    // What is left of an unknown value behind `!== undefined`, or a test of its truth, is no better known.
+    constexpr auto kindsThatPassSuchTests = Primitive::String | Primitive::Symbol | Primitive::BigInt;
+    if (expectation.type && !hasEveryPrimitive && (types.at(expectation.type).primitives & kindsThatPassSuchTests) == kindsThatPassSuchTests) {
+        if (DetailedExpectation ofText = expectationByNamesOfTextsForGuesses(walker, input, findNameUsedOffValueForGuesses(walker.program(), index, input)); ofText.type)
+            return ofText;
+    }
     bool isViewThatTestOfProgramNarrowed = !definition.isParameter() && opcode == Opcode::NarrowByTest;
     if (isSeen && expectation.type && (hasEveryPrimitive || (!isViewThatTestOfProgramNarrowed && types.at(expectation.type).hasObjects() && !admitsNoNumberOrBooleanForGuesses(types, expectation.type)))) {
         Type objects = types.at(types.withOnlyObjects(expectation.type));
@@ -23904,6 +23957,9 @@ TypeID carriedTypeByRows(Walker& walker, BlockID inputHead, uint32_t position, T
         if (!index.isParameter(value)) {
             BodyValue operation = index.value(value);
             Opcode opcode = operation.opcode();
+            // As for a loop that is written here: only the walk can tell what it brings.
+            if (FunctionID callee = opcode == Opcode::Call && startsAtInteger ? walker.facts().linked().calleeAt(walker.currentFunction(), value) : FunctionID())
+                isLost |= canInlineSingleCallLoop(walker, callee, { walker.currentFunction(), true, &index, value }, nullptr);
             Source handedOn = Source::None;
             auto typeOfOperand = [&](ValueID operand) {
                 Carried carried = self(self, operand);

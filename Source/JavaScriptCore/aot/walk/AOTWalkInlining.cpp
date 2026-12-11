@@ -460,9 +460,50 @@ static bool isSmallFieldLoop(const Walker& walker, FunctionID callee, const Plac
     return body && body->numberOfLoops() == 1 && !body->holdsAnyOf(calls) && readsHolderFieldElements(walker, *body, passedOperands);
 }
 
+// `while (isSpace(text.charCodeAt(i))) i++; return i;` As a call it opens the text anew, and the caller's position stops being an integer.
+static bool isSmallScanOfText(const Walker& walker, FunctionID callee, const PlaceOfCall& place)
+{
+    static constexpr OpcodeSet others { Opcode::CallDirect, Opcode::CallList, Opcode::Construct, Opcode::SuperConstruct, Opcode::NewClosure, Opcode::NewObject, Opcode::NewArray };
+    const Facts& facts = walker.facts();
+    const ThinSummary& summary = facts.summaries().at(callee);
+    if (!place.isInLoop || place.caller != walker.unit().function || !summary.has(SummaryTrait::HasLoops) || summary.numberOfOperations > inlineLimitInLoops)
+        return false;
+    if (walker.standsUnderHandler() || (place.body && place.body->block(place.body->blockOf(place.call)).hasHandler()))
+        return false;
+    const BodyIndex* body = facts.bodies().find(callee);
+    if (!body || body->numberOfLoops() != 1 || body->holdsAnyOf(others))
+        return false;
+
+    ValueID position;
+    Vector<ValueID, 2> results;
+    uint32_t size = summary.numberOfOperations;
+    for (BlockID block : body->blocksInDominatorOrder()) {
+        if (BodyTerminator end = body->terminator(block); end.kind() == TerminatorKind::Return)
+            end.forEachOperand([&](ValueID result, uint32_t) { results.append(body->stripCasts(result)); });
+        for (BodyValue operation : body->block(block).values()) {
+            if (operation.opcode() != Opcode::Call)
+                continue;
+            if (FunctionID called = facts.linked().calleeAt(callee, operation.id())) {
+                if (facts.linked().function(called).weightAsLeaf == LinkedFunction::notLeaf)
+                    return false;
+                size += facts.linked().function(called).weightAsLeaf;
+                continue;
+            }
+            auto call = operation.as<Opcode::Call>();
+            if (!call.calleeKey() || call.calleeKey() != walker.program().keyOf(BuiltinNames::charCodeAt) || !call.thisValueOperand() || call.argumentsOperands().size() != 1)
+                return false;
+            ValueID text = body->stripCasts(call.thisValueOperand());
+            ValueID index = body->stripCasts(call.argumentsOperands()[0]);
+            if (body->isParameter(text) && body->blockOf(text) == entryBlock && body->isParameter(index) && body->isLoopHead(body->blockOf(index)))
+                position = index;
+        }
+    }
+    return position && results.contains(position) && size <= inlineWindowOfWrittenCallInLoops;
+}
+
 bool canInlineSingleCallLoop(const Walker& walker, FunctionID callee, const PlaceOfCall& place, const std::span<const Reference>* passedOperands)
 {
-    if (isSmallFieldLoop(walker, callee, place, passedOperands))
+    if (isSmallFieldLoop(walker, callee, place, passedOperands) || isSmallScanOfText(walker, callee, place))
         return true;
     static constexpr OpcodeSet callsOfValues { Opcode::Call, Opcode::CallDirect, Opcode::CallList, Opcode::Construct };
     const ThinSummary& summary = walker.facts().summaries().at(callee);

@@ -5342,8 +5342,11 @@ bool Walker::copy(const BodyValue& value)
             if (read.opcode == Opcode::PropGet && !read.isFreeName() && read.objectOperand() == draft.thisValueOperand().id())
                 draft.setCalleeKey(read.key());
         }
-        if (draft.opcode == Opcode::Call && has(Mechanism::BuiltinCalls))
+        if (draft.opcode == Opcode::Call && has(Mechanism::BuiltinCalls)) {
             nameMethodOfReceiverAsMade(*this, value, draft);
+            if (draft.methodOfReceiverAsMade() == Builtins::MapPrototypeGet)
+                cutKeyAgainInRareLookup(*this, draft);
+        }
         if ((draft.opcode == Opcode::CallList || draft.opcode == Opcode::ConstructList || draft.opcode == Opcode::SuperConstructList) && has(Mechanism::EscapeAnalysis))
             elideSpreadCopy(*this, value, draft);
         if (draft.opcode == Opcode::StrictEq && has(Mechanism::Guesses) && m_opensGuesses)
