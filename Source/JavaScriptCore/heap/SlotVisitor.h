@@ -155,6 +155,10 @@ public:
     void donate();
     void drain(MonotonicTime timeout = MonotonicTime::infinity());
     void donateAndDrain(MonotonicTime timeout = MonotonicTime::infinity());
+
+    // For HelpingThreads. The second never waits, leaves this visitor empty, and returns whether it got any work.
+    void drainWithoutDonating(MonotonicTime timeout);
+    bool tryDrainSomeFromShared(MonotonicTime timeout);
     
     enum SharedDrainMode { HelperDrain, MainDrain };
     // Left: a helper with nothing to do gave its thread back before the collection ended (Collector::helperWillLeave).
@@ -272,6 +276,7 @@ private:
     JSCell* m_currentCell { nullptr };
     bool m_isFirstVisit { false };
     bool m_mutatorsAreStopped { false };
+    bool m_donatesWhileDraining { true };
     bool m_isInParallelMode { false };
 
     bool m_validatesCellVisits { false };

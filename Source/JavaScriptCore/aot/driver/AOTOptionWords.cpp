@@ -196,8 +196,6 @@ static bool engineHonorsTestingSwitch(Wire::TestingSwitch testingSwitch)
     case Wire::TestingSwitch::TreatLiteralFieldsAsDefined:
     case Wire::TestingSwitch::OverstateTypedArrayLength:
     case Wire::TestingSwitch::CheckDictionaryReadProofs:
-    case Wire::TestingSwitch::ShareEverything:
-    case Wire::TestingSwitch::CheckSharingAtRunTime:
         return true;
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -381,6 +379,12 @@ static std::optional<String> applyTesting(Wire::CompileOptions& options, const O
             addFlag(options.injectedFaults, *injectedFault);
             return std::nullopt;
         }
+        if (auto sharingSwitch = findMember<Wire::SharingSwitch>(name)) {
+            if (numbers)
+                return makeString(name, " takes no number"_s);
+            addFlag(options.sharingSwitches, *sharingSwitch);
+            return std::nullopt;
+        }
         auto testingSwitch = findMember<Wire::TestingSwitch>(name);
         if (!testingSwitch || !engineHonorsTestingSwitch(*testingSwitch))
             return unknownNameSentence(word.noun, name);
@@ -426,6 +430,8 @@ static void listTestingSwitches(PrintStream& out)
         if (engineHonorsTestingSwitch(testingSwitch))
             listValue(out, nameOf(testingSwitch));
     }
+    for (Wire::SharingSwitch sharingSwitch : allMembersOf<Wire::SharingSwitch>)
+        listValue(out, nameOf(sharingSwitch));
     for (Wire::FaultInjection injectedFault : allMembersOf<Wire::FaultInjection>)
         listValue(out, nameOf(injectedFault));
     Typed::listMisstatedFacts(out);

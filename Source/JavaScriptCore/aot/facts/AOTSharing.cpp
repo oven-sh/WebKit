@@ -1683,7 +1683,7 @@ SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
     bool explains = hasFlag(build.options().reports, Wire::ReportSet::Sharing);
     // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
     bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); });
-    if (namesThreads && !hasFlag(build.options().testing, Wire::TestingSwitch::ShareEverything)) {
+    if (namesThreads && !hasFlag(build.options().sharingSwitches, Wire::SharingSwitch::ShareEverything)) {
         if (SharingAnalysis::analyze(facts, explains, *tables))
             return SharingFacts(WTF::move(tables));
     }

@@ -32,7 +32,6 @@ aot/builtins/AOTRuntimeIntrinsicOperations.cpp
 aot/builtins/AOTURLBuiltinOperations.cpp
 aot/codegen/AOTAccessEmitter.cpp
 aot/codegen/AOTAccessEmitterArrayCallbacks.cpp
-aot/codegen/AOTAccessEmitterDefinitions.cpp
 aot/codegen/AOTAllocationEmitter.cpp
 aot/codegen/AOTAllocationEmitterObjects.cpp
 aot/codegen/AOTArgumentsEmitter.cpp
@@ -53,16 +52,11 @@ aot/codegen/AOTCodeDescription.cpp
 aot/codegen/AOTCodeGenerator.cpp
 aot/codegen/AOTCodeGeneratorDispatch.cpp
 aot/codegen/AOTCodeGeneratorEmitters.cpp
-aot/codegen/AOTCodeGeneratorMoveLoops.cpp
 aot/codegen/AOTCodeGeneratorSearchLoops.cpp
-aot/codegen/AOTCodeGeneratorSumNests.cpp
-aot/codegen/AOTCollectionIntrinsicEmitter.cpp
 aot/codegen/AOTConstantEmitter.cpp
 aot/codegen/AOTConstantEmitterClosures.cpp
 aot/codegen/AOTControlEmitter.cpp
 aot/codegen/AOTConversionEmitter.cpp
-aot/codegen/AOTElementAccessEmitter.cpp
-aot/codegen/AOTElementAccessEmitterStores.cpp
 aot/codegen/AOTElementEmitterAllocation.cpp
 aot/codegen/AOTEntryEmitter.cpp
 aot/codegen/AOTEnvironmentEmitter.cpp
@@ -74,10 +68,8 @@ aot/codegen/AOTGuardEmitter.cpp
 aot/codegen/AOTGuessedAccessEmitter.cpp
 aot/codegen/AOTHintEmitter.cpp
 aot/codegen/AOTInlineBuiltinEmitter.cpp
-aot/codegen/AOTModuleEmitter.cpp
 aot/codegen/AOTObjectCreationEmitter.cpp
 aot/codegen/AOTOperationEmitter.cpp
-aot/codegen/AOTOperatorEmitter.cpp
 aot/codegen/AOTOperatorEmitterArithmetic.cpp
 aot/codegen/AOTOperatorEmitterBitwise.cpp
 aot/codegen/AOTOperatorEmitterComparisons.cpp
@@ -85,7 +77,6 @@ aot/codegen/AOTOperatorEmitterConversions.cpp
 aot/codegen/AOTOperatorEmitterEquality.cpp
 aot/codegen/AOTPrimitiveEmitter.cpp
 aot/codegen/AOTPrivateAccessEmitter.cpp
-aot/codegen/AOTRegExpMatchLiteral.cpp
 aot/codegen/AOTRepresentationEmitter.cpp
 aot/codegen/AOTRuntimeCallEmitter.cpp
 aot/codegen/AOTSavedFrameEmitter.cpp
@@ -104,8 +95,6 @@ aot/codegen/AOTStraightForIns.cpp
 aot/codegen/AOTStraightHints.cpp
 aot/codegen/AOTStraightOperators.cpp
 aot/codegen/AOTStraightTypeTests.cpp
-aot/codegen/AOTStringEmitter.cpp
-aot/codegen/AOTStringEmitterComparisons.cpp
 aot/codegen/AOTStringSwitch.cpp
 aot/codegen/AOTThrowEmitter.cpp
 aot/codegen/AOTTruthinessEmitter.cpp
@@ -218,7 +207,6 @@ aot/ir/AOTObjects.cpp
 aot/ir/AOTOperandKinds.cpp
 aot/ir/AOTProgramVerifier.cpp
 aot/ir/AOTProgramVerifierFunctions.cpp
-aot/ir/AOTProgramVerifierModules.cpp
 aot/ir/AOTReaderFunctions.cpp
 aot/ir/AOTReaderTaggedLayouts.cpp
 aot/ir/AOTRepresentation.cpp
@@ -328,10 +316,8 @@ aot/plan/AOTFieldsStorage.cpp
 aot/plan/AOTFunctionKinds.cpp
 aot/plan/AOTHeldRegExps.cpp
 aot/plan/AOTKeyOrders.cpp
-aot/plan/AOTModuleEvaluationPlan.cpp
 aot/plan/AOTNamePlan.cpp
 aot/plan/AOTPlan.cpp
-aot/plan/AOTPromotedEnvironments.cpp
 aot/plan/AOTScalarizedResults.cpp
 aot/plan/AOTShapeTest.cpp
 aot/plan/AOTSlotPlan.cpp
@@ -444,7 +430,6 @@ aot/walk/AOTSweepHandlers.cpp
 aot/walk/AOTSweepLiveness.cpp
 aot/walk/AOTSweepStores.cpp
 aot/walk/AOTWalk.cpp
-aot/walk/AOTWalkBirthsListed.cpp
 aot/walk/AOTWalkBranches.cpp
 aot/walk/AOTWalkBuiltins.cpp
 aot/walk/AOTWalkCalls.cpp
@@ -452,7 +437,6 @@ aot/walk/AOTWalkCallsDoneInPlace.cpp
 aot/walk/AOTWalkChoices.cpp
 aot/walk/AOTWalkCopies.cpp
 aot/walk/AOTWalkCopiesFused.cpp
-aot/walk/AOTWalkCopiesOfObjects.cpp
 aot/walk/AOTWalkCopiesOwnKeys.cpp
 aot/walk/AOTWalkCoroutineAwaitedCalls.cpp
 aot/walk/AOTWalkCoroutineCalls.cpp
@@ -461,7 +445,6 @@ aot/walk/AOTWalkCoroutinePositions.cpp
 aot/walk/AOTWalkCoroutinePromiseAll.cpp
 aot/walk/AOTWalkCoroutinePromises.cpp
 aot/walk/AOTWalkCoroutineThenables.cpp
-aot/walk/AOTWalkCoroutines.cpp
 aot/walk/AOTWalkCountersOfLoops.cpp
 aot/walk/AOTWalkDeferredDefinitions.cpp
 aot/walk/AOTWalkEntries.cpp
@@ -473,16 +456,12 @@ aot/walk/AOTWalkFolding.cpp
 aot/walk/AOTWalkForIn.cpp
 aot/walk/AOTWalkForInKeys.cpp
 aot/walk/AOTWalkFrontsOfLoops.cpp
-aot/walk/AOTWalkGeneratorStepsByHand.cpp
-aot/walk/AOTWalkGeneratorsInLoops.cpp
 aot/walk/AOTWalkGuesses.cpp
 aot/walk/AOTWalkHandlers.cpp
 aot/walk/AOTWalkHeirsOfBuiltins.cpp
 aot/walk/AOTWalkInlining.cpp
 aot/walk/AOTWalkInt32Promises.cpp
-aot/walk/AOTWalkIteration.cpp
 aot/walk/AOTWalkKeyOrdersAccessors.cpp
-aot/walk/AOTWalkKeyedAddresses.cpp
 aot/walk/AOTWalkKnownAnswers.cpp
 aot/walk/AOTWalkKnownEffects.cpp
 aot/walk/AOTWalkKnownElements.cpp
@@ -498,7 +477,6 @@ aot/walk/AOTWalkLoops.cpp
 aot/walk/AOTWalkLoopsBuiltTwice.cpp
 aot/walk/AOTWalkNarrowingOfBranches.cpp
 aot/walk/AOTWalkNarrowingOfGuesses.cpp
-aot/walk/AOTWalkNumberArms.cpp
 aot/walk/AOTWalkNumberBuiltins.cpp
 aot/walk/AOTWalkNumberCodeUnits.cpp
 aot/walk/AOTWalkNumberExpectations.cpp
@@ -517,7 +495,6 @@ aot/walk/AOTWalkReactionChains.cpp
 aot/walk/AOTWalkRegExps.cpp
 aot/walk/AOTWalkReplacements.cpp
 aot/walk/AOTWalkResolvedCalls.cpp
-aot/walk/AOTWalkResultsInParts.cpp
 aot/walk/AOTWalkScalarReplacement.cpp
 aot/walk/AOTWalkScalarizedResults.cpp
 aot/walk/AOTWalkSlicesInSight.cpp
@@ -546,7 +523,6 @@ aot/walk/AOTWalkTextBuilderDefaults.cpp
 aot/walk/AOTWalkTextBuilderHandlers.cpp
 aot/walk/AOTWalkTextBuilderRows.cpp
 aot/walk/AOTWalkTextBuilderWebs.cpp
-aot/walk/AOTWalkTextBuilders.cpp
 aot/walk/AOTWalkTextBuildersInFrame.cpp
 aot/walk/AOTWalkTurnsWrittenOut.cpp
 aot/walk/AOTWalkTyped.cpp

@@ -126,16 +126,14 @@ void WeakSet::tryReleaseBlock(Locker<Lock>& locker, WeakBlock* block, IsConcurre
         remove();
 }
 
-void WeakSet::sweep()
+void WeakSet::sweepSlow()
 {
-    // A WeakSet with blocks is always on one of MarkedSpace's active lists.
     if (threadsEnabled()) [[unlikely]] {
         // Any thread can put it on the list.
         Locker locker { weakBlockLock() };
         if (!isOnList())
             return;
-    } else if (!isOnList())
-        return;
+    }
 
     finalizeDeadHandles();
     releaseBlocks();

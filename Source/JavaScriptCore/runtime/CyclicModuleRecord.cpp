@@ -705,6 +705,9 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
             capability->rejectWithCaughtException(vm, scope);
             RELEASE_AND_RETURN(scope, capability);
         }
+        // A termination in the wait for other threads that follows a compiled module. Its evaluation is under way, and settles the promise.
+        if (threadsEnabled() && vm.isTerminationException(exception) && module->status() == Status::EvaluatingAsync) [[unlikely]]
+            RELEASE_AND_RETURN(scope, capability);
         if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(module))
             compiled->recordTerminationAfterEvaluation(vm, exception);
 #endif

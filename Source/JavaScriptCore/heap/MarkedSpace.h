@@ -197,6 +197,9 @@ public:
     JS_EXPORT_PRIVATE static std::array<unsigned, numSizeClasses> s_sizeClassForSizeStep;
     
 private:
+    void didAddBlockImpl(MarkedBlock::Handle*);
+    void didAllocateInBlockImpl(MarkedBlock::Handle*);
+
     friend class CompleteSubspace;
     friend class LLIntOffsetsExtractor;
     friend class JIT;

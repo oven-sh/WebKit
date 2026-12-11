@@ -689,7 +689,7 @@ bool Object::defineOwnProperty(JSObject* cell, JSGlobalObject* globalObject, Pro
     RELEASE_AND_RETURN(scope, defineExtraProperty(object, globalObject, name, descriptor, shouldThrow));
 }
 
-JSValue Object::getDirectFromNativeCode(VM& vm, PropertyName name, unsigned* attributes)
+ALWAYS_INLINE JSValue Object::getDirectFromNativeCodeImpl(VM& vm, PropertyName name, unsigned* attributes)
 {
     SharedCellLocker locker { cellToLock() };
     if (const FieldData* field = fieldNamed(state(), name)) {
@@ -703,6 +703,11 @@ JSValue Object::getDirectFromNativeCode(VM& vm, PropertyName name, unsigned* att
         return { };
     unsigned ignored;
     return extra->getDirect(vm, name, attributes ? *attributes : ignored);
+}
+
+JSValue Object::getDirectFromNativeCode(VM& vm, PropertyName name, unsigned* attributes)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(getDirectFromNativeCodeImpl, std::ref(vm), name, attributes);
 }
 
 enum class CurrentAttributes : bool { AreReplaced, AreKept };
@@ -1224,7 +1229,7 @@ static void finishSlotOfExtraProperty(Object* object, PropertySlot& slot, bool f
         slot.setCustom(object, slot.attributes(), slot.customGetter(), slot.customSetter());
 }
 
-bool Object::getOwnPropertySlot(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
+ALWAYS_INLINE bool Object::getOwnPropertySlotImpl(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
 {
     SharedCellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
     Object* object = uncheckedDowncast<Object>(cell);
@@ -1277,6 +1282,11 @@ bool Object::getOwnPropertySlot(JSObject* cell, JSGlobalObject* globalObject, Pr
     RETURN_IF_EXCEPTION(scope, false);
     finishSlotOfExtraProperty(object, slot, found);
     return found;
+}
+
+bool Object::getOwnPropertySlot(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
+{
+    return JSC_CALL_WITH_COPY_FOR_THREADS(getOwnPropertySlotImpl, cell, globalObject, name, std::ref(slot));
 }
 
 bool Object::getOwnPropertySlotByIndex(JSObject* cell, JSGlobalObject* globalObject, unsigned index, PropertySlot& slot)
@@ -1615,7 +1625,7 @@ bool Object::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned ind
     return ordinarySet(globalObject, uncheckedDowncast<Object>(cell), Identifier::from(globalObject->vm(), index), value, slot);
 }
 
-bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, DeletePropertySlot& slot)
+ALWAYS_INLINE bool Object::deletePropertyImpl(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, DeletePropertySlot& slot)
 {
     CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
     if (refusesCurrentThread(globalObject, cell)) [[unlikely]]
@@ -1677,6 +1687,11 @@ bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Property
     isDeleted = extra->methodTable()->deleteProperty(extra, globalObject, name, slot);
     scope.release();
     return isDeleted;
+}
+
+bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, DeletePropertySlot& slot)
+{
+    return JSC_CALL_WITH_COPY_FOR_THREADS(deletePropertyImpl, cell, globalObject, name, std::ref(slot));
 }
 
 bool Object::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned index)
