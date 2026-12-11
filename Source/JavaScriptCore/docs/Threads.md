@@ -357,6 +357,9 @@ Property caches belong to one thread, and test nothing above the receiver (`aot/
 - If another thread has looked at a prototype, deleting its property or turning it into or from an accessor stops the other threads.
   So it does on the global object.
 
+A proxy caches nothing about a handler that is a compiled object. So a call through one without an `apply` trap keeps a native frame, and
+tail calls through it can run out of stack, which they do not without threads.
+
 ## Stopping threads
 
 A thread says what may be done while it is stopped, and it is held only by whoever wants no more than that (`VMGroup.cpp`).
