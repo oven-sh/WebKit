@@ -263,6 +263,7 @@ public:
     Mechanisms mechanisms() const { return m_mechanisms; }
     const SharingFacts& sharing() const LIFETIME_BOUND { return m_sharing; }
     void setSharing(SharingFacts&& sharing) { m_sharing = WTF::move(sharing); }
+    SharingFacts takeSharing() { return WTF::move(m_sharing); }
 
     const Summary* summaryOf(FunctionID id) const LIFETIME_BOUND { return id.index() < m_tables.summaries.size() ? &m_tables.summaries[id.index()] : nullptr; }
     bool hasLoops(FunctionID id) const

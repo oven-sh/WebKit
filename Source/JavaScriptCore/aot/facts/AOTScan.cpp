@@ -23,6 +23,7 @@
 #include "AOTLinkUnions.h"
 #include "AOTLinkStrings.h"
 #include "AOTOpcodeSets.h"
+#include "AOTRaceAssumptions.h"
 #include "AOTResultRules.h"
 #include "AOTScanKnownEffects.h"
 #include "AOTSchemaOperandIndexes.h"
@@ -3819,14 +3820,16 @@ static bool isAbsentFromObjectPrototypeInScan(const Program&, PropertyKeyID);
 
 bool ScanOfBody::staysUnseenInVariable(const BodyValue& store, ValueID stored)
 {
-    // Another thread reads the variable without any call from here.
-    if (store.opcode() != Opcode::PutModuleVariable || m_blockBeingReadHasHandler || m_program.usesThreads)
+    if (store.opcode() != Opcode::PutModuleVariable || m_blockBeingReadHasHandler)
         return false;
     uint32_t root = m_roots[stored.index()];
     if (!(m_uses[root] & isFollowedWhileMade) || m_blocks[root] != m_blockBeingRead || m_firstLeft[root] < m_position)
         return false;
     const ObjectBeingMadeInScan& object = objectBeingMade(root);
-    return object.kind == ObjectBeingMadeKindInScan::OfOneLayout && !object.hasLeft && !object.isGivenUp;
+    // Another thread reads the variable without any call from here. The library is often Shared as a whole, and this is not worth another Link.
+    if (m_program.usesThreads && isLibraryCode(m_program, *m_function))
+        return false;
+    return object.kind == ObjectBeingMadeKindInScan::OfOneLayout && !object.hasLeft && !object.isGivenUp && assumeNoRace(m_program, m_id, { store.id() });
 }
 
 bool ScanOfBody::staysUnseenInHalf(const BodyValue& closure, ValueID captured)
@@ -7491,6 +7494,14 @@ void ScanOfBody::listStoresBehindMember(const StoreOfPrototypeInScan& candidate,
     }
     if (!function || !m_program.at(function).takesThisFromConstruction())
         return;
+    // Another thread can construct the member before it has its prototype, or change what the path to it leads to.
+    Vector<ValueID, 32> operations;
+    operations.appendVector(path.reads);
+    operations.appendVector(holder.reads);
+    for (const SummaryStoreOnPrototype& store : laid)
+        operations.append(store.site);
+    if (!assumeNoRace(m_program, m_id, operations.span()))
+        return;
     for (SummaryStoreOnPrototype& store : laid) {
         store.function = function;
         m_summary.storesOnPrototypes.append(store);
@@ -10440,8 +10451,7 @@ void ScanOfBody::finish()
         listFirstStoresAndUses();
     if (m_readsPrototypeOfClosure || !m_storesOfPrototypes.isEmpty())
         listStoresBeforeInstances();
-    // Another thread can construct a member before the next statement has given it its prototype.
-    if (!m_storesOfPrototypes.isEmpty() && !m_program.usesThreads)
+    if (!m_storesOfPrototypes.isEmpty())
         listStoresBehindMembers();
     if (m_listsDefinitions)
         listDefinitions();
