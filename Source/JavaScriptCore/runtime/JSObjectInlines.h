@@ -614,6 +614,10 @@ NEVER_INLINE ASCIILiteral JSObject::putDirectInternalWithThreads(VM& vm, Propert
 {
     assumeThreadsEnabledIs<true>();
     CellLocker threadLocker { this };
+#if ENABLE(AOT)
+    if (mayBePrototype() && vm.hasCompiledCode()) [[unlikely]]
+        willPutToPrototypeWithThreads(vm, propertyName, value, mode);
+#endif
     return putDirectInternalImpl<mode>(vm, propertyName, value, newAttributes, slot);
 }
 

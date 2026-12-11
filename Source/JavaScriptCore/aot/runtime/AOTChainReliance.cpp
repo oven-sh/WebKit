@@ -193,6 +193,24 @@ bool RuntimeHooks::isReadInPlaceByOtherThreads(VM& vm, JSObject* object)
     return object->mayBePrototype() && reliance->othersRelyOn(object);
 }
 
+static bool replacesMoreThanValue(const PropertyDescriptor& current, const PropertyDescriptor& descriptor)
+{
+    if (current.isAccessorDescriptor())
+        return current.configurable() && ((descriptor.getterPresent() && descriptor.getter() != current.getter()) || (descriptor.setterPresent() && descriptor.setter() != current.setter()));
+    if (!descriptor.value() || descriptor.value() == current.value())
+        return false;
+    bool changesWritable = descriptor.writablePresent() && descriptor.writable() != current.writable();
+    bool changesEnumerable = descriptor.enumerablePresent() && descriptor.enumerable() != current.enumerable();
+    if (!current.configurable())
+        return changesWritable && current.writable() && !changesEnumerable && !descriptor.configurable();
+    return changesWritable || changesEnumerable;
+}
+
+bool RuntimeHooks::redefinitionStopsOtherThreads(VM& vm, JSObject* object, const PropertyDescriptor& current, const PropertyDescriptor& descriptor)
+{
+    return !object->isGlobalObject() && replacesMoreThanValue(current, descriptor) && isReadInPlaceByOtherThreads(vm, object);
+}
+
 bool VMState::tryTakePostedChainChanges()
 {
     if (!chainReliance)

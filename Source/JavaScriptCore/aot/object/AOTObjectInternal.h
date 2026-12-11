@@ -9,6 +9,7 @@
 
 #include "AOTObject.h"
 #include "AOTObjectModel.h"
+#include "AOTRuntimeHooks.h"
 #include "AOTState.h"
 #include "StructureInlines.h"
 #include "VM.h"
@@ -105,6 +106,12 @@ bool livesInExtraProperties(VM&, const Object&, const FieldData&);
 bool tryCreateField(VM&, State&, Object&, const FieldData&, JSValue);
 void putProperty(VM&, JSObject* holder, PropertyName, Object::LeavingProperty);
 void removeFieldFromKeyOrder(VM&, State&, Object&, const FieldData&);
+ALWAYS_INLINE void willReplaceOwnProperty(VM& vm, Object& object, PropertyName name)
+{
+    if (threadsEnabled() && object.structure()->mayBePrototype()) [[unlikely]]
+        RuntimeHooks::willReplaceMemberOfPrototypeWithThreads(vm, &object, name.uid());
+}
+
 void didChangeOwnProperties(VM&, Object&, VM::StructureChainIntegrityEvent, UniquedStringImpl* nameOrNull);
 bool interceptsIndexedAccesses(const Object&);
 void didChangeIndexedProperties(VM&, Object&, bool interceptedIndexedAccessesBefore);

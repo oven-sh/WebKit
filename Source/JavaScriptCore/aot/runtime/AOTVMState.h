@@ -172,6 +172,7 @@ public:
     bool nativeTestChangesObjectsUnseen { false };
     bool didFinishCollection { false };
     bool hasObjectsBeingFilled { false };
+    bool isAboutToReplaceMember { false };
     bool verifiesFastPathAnswers { false };
     bool someClassHasPrivateNames { false };
     bool somePrivateNameLiesBesideFields { false };

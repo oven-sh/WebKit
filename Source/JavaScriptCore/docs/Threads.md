@@ -551,12 +551,12 @@ Compiled code reads single words of these tables without the lock. No stub fills
 
 Property caches belong to one thread, and test nothing above the receiver (`aot/runtime/AOTChainReliance.h`).
 
-- A new value in a prototype is seen at once, because caches load it from its place.
+- A new value in a prototype is seen at once, because caches load it from its place. So class guards end before it is stored.
 - Any other change of a prototype is posted to the threads that have looked at it. They drop what depends on it at their next poll,
   and in `VM::didSynchronizeWithOtherThreads()`, which follows locks, atomics, joins and waits, and precedes a shared access by name.
   Until then they see it as it was.
 - If another thread has looked at a prototype, deleting its property or turning it into or from an accessor stops the other threads.
-  So it does on the global object.
+  So it does on the global object. On a prototype, so does replacing a getter or setter, or a value together with `writable` or `enumerable`.
 
 A proxy caches nothing about a handler that is a compiled object. So a call through one without an `apply` trap keeps a native frame, and
 tail calls through it can run out of stack, which they do not without threads.

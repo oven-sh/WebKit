@@ -648,7 +648,7 @@ ALWAYS_INLINE bool ThreadCarrier::hasRareState() const
 {
     VM& vm = *m_vm;
     if (m_isPreempting || !vm.m_defaultMicrotaskQueue->isEmpty() || vm.hasOwnLastIndices() || !m_member->keptWeakRefTargets.isEmpty()
-        || !vm.m_aboutToBeNotifiedRejectedPromises.isEmpty() || vm.stringRecursionCheckFirstObject || vm.topJSPIContext || modules.numberOfClaims) [[unlikely]]
+        || !vm.m_aboutToBeNotifiedRejectedPromises.isEmpty() || vm.stringRecursionCheckFirstObject || vm.topJSPIContext || vm.watchdog() || modules.numberOfClaims) [[unlikely]]
         return true;
 #if ENABLE(AOT)
     if (auto& instances = vm.aotState().instances; !instances.isEmpty())
@@ -885,7 +885,11 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
             vm.updateSoftReservedZoneSize(Options::softReservedZoneSize());
 
         fiber.numberOfPins += isPinned;
+        Watchdog* watchdog = vm.watchdog();
+        auto timeLeft = watchdog && watchdog->isActive() ? std::optional(watchdog->suspend()) : std::nullopt;
         ThreadLocks::setSuspendedAside([](const void* function) { (*static_cast<const ScopedLambda<void()>*>(function))(); }, &function);
+        if (timeLeft)
+            watchdog->resume(*timeLeft);
         fiber.numberOfPins -= isPinned;
 
         if (handlesError)
@@ -933,13 +937,6 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
     fiber.wordsSetAside.shrink(sizeOfWords);
 }
 
-// Another Thread that has left the VM meanwhile has stopped it.
-static ALWAYS_INLINE void resumeWatchdog(VM& vm)
-{
-    if (Watchdog* watchdog = vm.watchdog(); watchdog && vm.entryScope && !watchdog->isActive()) [[unlikely]]
-        watchdog->enteredVM();
-}
-
 // In the function the VM is as it is between two Threads. The locals keep the cells alive.
 template<typename Function>
 ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Function& function)
@@ -977,7 +974,6 @@ ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Functi
         setRareStateAside(copy);
     } else
         swapCommonState();
-    resumeWatchdog(*m_vm);
     // Each Thread uses up the request.
     if (m_member->isTerminated.load()) [[unlikely]]
         m_vm->notifyNeedTermination();
@@ -1640,7 +1636,6 @@ ALWAYS_INLINE uintptr_t ThreadCarrier::endWait(ThreadFiber& fiber, ThreadWait& w
         vm.topCallFrame = wait.topCallFrame;
         vm.topEntryFrame = wait.topEntryFrame;
         vm.entryScope = wait.entryScope;
-        resumeWatchdog(vm);
         vm.synchronizationState().innermostHold = wait.innermostHold;
         m_member->numberOfMovableCalls = wait.numberOfMovableCalls;
 #if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
