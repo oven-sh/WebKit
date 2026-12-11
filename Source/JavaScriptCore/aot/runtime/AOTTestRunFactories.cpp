@@ -2974,7 +2974,7 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
         if (isPutAside) {
             if (!unresolvable)
                 unresolvable = findUnresolvableRequestInGraph(root);
-            bool endsBeforeLink = unresolvable->module && !(isBreadthFirst && unresolvable->isBelowOriginal);
+            bool endsBeforeLink = unresolvable->module.has_value();
             isPutAside = !hasCalledOrdinaryFactories || endsBeforeLink;
             hasPutMockAside |= isPutAside && !endsBeforeLink;
         }
