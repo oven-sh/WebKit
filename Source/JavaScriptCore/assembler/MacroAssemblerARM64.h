@@ -6725,6 +6725,12 @@ public:
         m_assembler.dmbISH();
     }
 
+    // Earlier loads come before later loads and stores. Unlike loadFence(), it does not wait for earlier stores.
+    void acquireFence()
+    {
+        m_assembler.dmbISHLD();
+    }
+
     void loadAcq8SignedExtendTo32(Address address, RegisterID dest)
     {
         loadAcq8(address, dest);

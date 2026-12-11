@@ -2213,7 +2213,7 @@ macro fenceAfterAllocation(scratch)
 end
 
 # JSLexicalEnvironment::create(), once SymbolTable::notifyCreation() has nothing left to say.
-macro createLexicalEnvironment(size, get, return, loadCellSpace)
+macro createLexicalEnvironment(size, get, return, fenceAfterInitialization, loadCellSpace)
     get(m_symbolTable, t0)
     loadConstantOrVariable(size, t0, t1)
     bpneq (constexpr AOT::Interpreter::SymbolTableOffsets::offsetOfSingleton)[t1], constexpr AOT::Interpreter::SymbolTableOffsets::invalidatedSingleton, .slow
@@ -2250,7 +2250,7 @@ macro createLexicalEnvironment(size, get, return, loadCellSpace)
     storeq t1, JSLexicalEnvironment_variables[t6, t2, 8]
     btinz t2, .fillVariable
 .isFilled:
-    fenceAfterAllocation(t0)
+    fenceAfterInitialization(t0)
     return(t6)
 
 .slow:
@@ -2258,7 +2258,7 @@ macro createLexicalEnvironment(size, get, return, loadCellSpace)
 end
 
 aotOp(op_create_lexical_environment, OpCreateLexicalEnvironment, macro (size, get, dispatch, metadata, return)
-    createLexicalEnvironment(size, get, return, macro (space, hasNone)
+    createLexicalEnvironment(size, get, return, fenceAfterAllocation, macro (space, hasNone)
         loadTableInstance(space, hasNone)
         loadp InstanceCellSpace[space], space
     end)
