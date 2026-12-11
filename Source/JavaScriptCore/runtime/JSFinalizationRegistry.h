@@ -66,6 +66,7 @@ public:
     static Structure* createStructure(VM&, JSGlobalObject*, JSValue prototype);
 
     void runFinalizationCleanup(JSGlobalObject*);
+    void runCleanupAsTaskOfThread(VM&);
 
     DECLARE_EXPORT_INFO;
 

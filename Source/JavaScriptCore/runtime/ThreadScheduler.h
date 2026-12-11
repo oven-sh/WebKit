@@ -119,6 +119,13 @@ public:
         JS_EXPORT_PRIVATE virtual State state(VM&);
         // Ends a turn of a Thread outside the event loop. A termination may be pending.
         JS_EXPORT_PRIVATE virtual void performCheckpoint(VM&);
+        // What has been started so far is the current Thread's. A client that returns something keeps that apart from what other Threads
+        // start, waits only in waitForEvents(), and wakes the Thread with ring(). Otherwise the Threads of a VM have one loop.
+        virtual void* claimEventLoop(VM&, ThreadMailbox&) { return nullptr; }
+        // Whether the current Thread has something that another might wait for without parking. Its time slice is longer then.
+        virtual bool holdsForeignLock(VM&) { return false; }
+        // Null stands for one that nobody has claimed, as the current one is again after runEventLoop().
+        virtual void switchToEventLoop(VM&, void*) { }
         // Returns when nothing keeps the loop alive or the VM has been terminated.
         JS_EXPORT_PRIVATE virtual void runEventLoop(VM&);
         // Calls the function, in which other Threads use the VM. Such calls need not return in order. The frames may be moved
@@ -151,6 +158,18 @@ public:
     JS_EXPORT_PRIVATE static void willUseEventLoop(VM&);
     // The current Thread has borrowed the VM from its joiner, and leaves it the tasks that are posted to the VM.
     JS_EXPORT_PRIVATE static bool leavesTasksToJoiner(VM&);
+    // Parks until the descriptor, unless it is -1, can be read, or until ring(), resumeThread() or a termination, which is not thrown.
+    // False if the caller keeps no Thread waiting, and had better block on the descriptor itself.
+    JS_EXPORT_PRIVATE static bool waitForEvents(VM&, int descriptor, Seconds timeout);
+    // From any thread. Ends the current or the next waitForEvents().
+    JS_EXPORT_PRIVATE static void ring(ThreadMailbox&);
+    JS_EXPORT_PRIVATE static bool hasOtherThreads(VM&);
+    // In Client::setThreadAside(), for a Thread that join() runs no other on. By then it gets the VM back, and looks for a termination.
+    JS_EXPORT_PRIVATE static void stayAsideUntil(VM&, MonotonicTime, const ScopedLambda<void()>&);
+    // Parks while a thread without a VM calls the function. False if there is no such thread.
+    JS_EXPORT_PRIVATE static bool tryRunElsewhere(VM&, const ScopedLambda<void()>&);
+    // From now on each VM of the group runs on the native thread that made it. Like a call to JavaScript.
+    JS_EXPORT_PRIVATE static void keepVMsOnTheirThreads(VM&);
     // Lets the other Threads of the VM run. May throw termination.
     JS_EXPORT_PRIVATE static void sleep(VM&, Seconds);
 

@@ -13,6 +13,7 @@
 #include "JSPromise.h"
 #include "JSThread.h"
 #include "ThreadCarrier.h"
+#include "ThreadHelpers.h"
 #include "TopExceptionScope.h"
 #include <wtf/RunLoop.h>
 #include <wtf/SetForScope.h>
@@ -181,6 +182,47 @@ bool ThreadScheduler::leavesTasksToJoiner(VM& vm)
 {
     JSThread* thread = vm.groupMember()->thread;
     return thread && thread->isOnVMOfJoiner() && !thread->usesEventLoop();
+}
+
+bool ThreadScheduler::waitForEvents(VM& vm, int descriptor, Seconds timeout)
+{
+    return ThreadCarrier::of(vm).waitForEvents(descriptor, timeout);
+}
+
+void ThreadScheduler::ring(ThreadMailbox& mailbox)
+{
+    mailbox.ring();
+}
+
+bool ThreadScheduler::hasOtherThreads(VM& vm)
+{
+    return ThreadCarrier::of(vm).hasOtherThreads();
+}
+
+void ThreadScheduler::stayAsideUntil(VM& vm, MonotonicTime time, const ScopedLambda<void()>& function)
+{
+    ThreadCarrier::of(vm).stayAsideUntil(time, function);
+}
+
+bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& function)
+{
+    ThreadCarrier& carrier = ThreadCarrier::of(vm);
+    ThreadCarrier::PinScope pin { vm };
+    bool didStart = ThreadHelpers::tryRun([&function, &parker = ThreadParker::current(vm), group = Ref { *vm.group() }] {
+        function();
+        parker.unpark(nullptr);
+    });
+    if (!didStart)
+        return false;
+    ++carrier.numberOfOpenWaits;
+    carrier.waitForUnpark();
+    --carrier.numberOfOpenWaits;
+    return true;
+}
+
+void ThreadScheduler::keepVMsOnTheirThreads(VM& vm)
+{
+    ThreadCarrier::of(vm).stopLending();
 }
 
 void ThreadScheduler::sleep(VM& vm, Seconds duration)

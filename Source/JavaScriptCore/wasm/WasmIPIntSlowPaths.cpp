@@ -40,6 +40,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "JSWebAssemblyInstance.h"
 #include "LLIntData.h"
 #include "LLIntExceptions.h"
+#include "ThreadCarrier.h"
 #include "WasmBBQPlan.h"
 #include "WasmBaselineData.h"
 #include "WasmCallProfile.h"
@@ -1481,6 +1482,7 @@ WASM_IPINT_EXTERN_CPP_DECL(check_stack_and_vm_traps, void* candidateNewStackPoin
 #endif
 
     Wasm::mayStopForCollection(vm);
+    ThreadCarrier::preemptIfRequested(vm);
     if (vm.traps().handleTrapsIfNeeded()) {
         if (vm.hasPendingTerminationException())
             IPINT_THROW(Wasm::ExceptionType::Termination);
