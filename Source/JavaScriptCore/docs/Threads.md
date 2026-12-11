@@ -125,6 +125,19 @@ shape. That is enough because of these rules:
 - Every slot of any other published butterfly is a hole or a value of its shape at all times, and the butterfly is not freed or
   reallocated in place before the next collection.
 
+## Listing and copying properties
+
+`Object.keys()`, `values()`, `entries()`, `assign()`, `getOwnPropertyDescriptors()` and spread hold the lock of what they read, so they
+see the keys of one moment unless they run a getter or a trap. `for`-`in` lists the object's own keys that way, and then each prototype's. The
+list is cached only if the prototypes have the same structures before and after.
+
+`JSON.stringify()` is no snapshot. Its fast path shares the locks of the objects that it is inside of, so another thread that uses
+one of those may wait for as long as that object is being written.
+
+A proxy has no state to lock but its handler, which is read once since it can be revoked. Code that takes several steps on one locks the object
+behind it (`targetToLock()`). Otherwise a store, which asks for the property and then defines only its value, would bring back a
+deleted property as read-only and permanent. A `defineProperty` or `getOwnPropertyDescriptor` trap lets other threads in between those steps.
+
 ## Strings and symbols
 
 Strings are read without a lock. A `JSString` goes from rope to flat and from flat to atom, each time by one compare-and-swap of

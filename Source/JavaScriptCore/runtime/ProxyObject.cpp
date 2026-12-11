@@ -29,6 +29,7 @@
 #include "BuiltinNames.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
+#include "JSGlobalProxy.h"
 #include "JSInternalFieldObjectImplInlines.h"
 #include "ObjectConstructor.h"
 #include "VMInlines.h"
@@ -121,11 +122,14 @@ static JSObject* callableTrap(JSGlobalObject* globalObject, JSValue value, CallD
 
 JSObject* ProxyObject::getHandlerTrap(JSGlobalObject* globalObject, JSObject* handler, CallData& callData, const Identifier& ident, HandlerTrap trap)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return getHandlerTrapWithThreads(globalObject, handler, callData, ident, trap);
+
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
 #if ENABLE(AOT)
-    if (handler->type() == CompiledObjectType && !threadsEnabled()) [[unlikely]]
+    if (handler->type() == CompiledObjectType) [[unlikely]]
         RELEASE_AND_RETURN(scope, getTrapOfCompiledHandler(globalObject, handler, callData, ident, trap));
 #endif
 
@@ -154,8 +158,7 @@ JSObject* ProxyObject::getHandlerTrap(JSGlobalObject* globalObject, JSObject* ha
     RETURN_IF_EXCEPTION(scope, { });
 
     bool isSlotCacheable = slot.isUnset() || (slot.isCacheableValue() && slot.slotBase() == handler);
-    // The cache is several words and is read without a lock, so it stays empty when there can be other threads.
-    if (isHandlerPrototypeChainCacheable && isSlotCacheable && !threadsEnabled()) {
+    if (isHandlerPrototypeChainCacheable && isSlotCacheable) {
         m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)] = ProxyHandlerOffset(slot.cachedOffset());
         if (!isCacheValid) {
             m_handlerStructureID.set(vm, this, handler->structure());
@@ -170,6 +173,52 @@ JSObject* ProxyObject::getHandlerTrap(JSGlobalObject* globalObject, JSObject* ha
     }
 
     return nullptr;
+}
+
+NEVER_INLINE JSObject* ProxyObject::getHandlerTrapWithThreads(JSGlobalObject* globalObject, JSObject* handler, CallData& callData, const Identifier& ident, HandlerTrap trap)
+{
+    if (m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)].state() == ProxyHandlerOffset::State::HasNoTrap && isHandlerTrapsCacheValid(handler))
+        return nullptr;
+
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    JSValue trapValue = handler->get(globalObject, ident);
+    RETURN_IF_EXCEPTION(scope, { });
+    if (trapValue.isUndefined()) {
+        tryCacheAbsenceOfTrap(vm, handler->structure(), ident, trap);
+        return nullptr;
+    }
+    RELEASE_AND_RETURN(scope, callableTrap(globalObject, trapValue, callData, ident));
+}
+
+// Threads read the cache without a lock. So its two structures are set once, and it has no offsets.
+void ProxyObject::tryCacheAbsenceOfTrap(VM& vm, Structure* handlerStructure, const Identifier& ident, HandlerTrap trap)
+{
+    if (handlerStructure->typeInfo().type() != FinalObjectType || !handlerStructure->hasMonoProto() || !handlerStructure->storedPrototype().inherits<ObjectPrototype>())
+        return;
+
+    auto isCachedAndLacksTrap = [&](WriteBarrierStructureID& cached, Structure* structure) {
+        if (structure->isDictionary() || structure->typeInfo().overridesGetOwnPropertySlot())
+            return false;
+        subscriptionFence(); // It may have been a dictionary just now.
+        if (!cached) {
+            WTF::atomicCompareExchangeStrong(std::bit_cast<uint32_t*>(&cached), 0u, structure->id().bits());
+            vm.writeBarrier(this);
+        }
+        return cached.value() == structure->id() && !isValidOffset(structure->get(vm, ident));
+    };
+    if (isCachedAndLacksTrap(m_handlerStructureID, handlerStructure) && isCachedAndLacksTrap(m_handlerPrototypeStructureID, handlerStructure->storedPrototypeStructure()))
+        m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)] = ProxyHandlerOffset(invalidOffset);
+}
+
+JSObject* objectBehindProxies(JSObject* object)
+{
+    while (object->type() == ProxyObjectType)
+        object = uncheckedDowncast<ProxyObject>(object)->target();
+    if (object->type() == GlobalProxyType)
+        return uncheckedDowncast<JSGlobalProxy>(object)->target();
+    return object;
 }
 
 #if ENABLE(AOT)
