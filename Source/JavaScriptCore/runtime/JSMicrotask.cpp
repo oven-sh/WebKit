@@ -573,11 +573,11 @@ static void runPromiseAllSettledResolveJob(JSGlobalObject*, VM& vm, InternalMicr
         break;
     }
     case JSPromise::Status::Fulfilled: {
-        resultObject = createPromiseAllSettledFulfilledResult(globalObject, resolution);
+        resultObject = createPromiseAllSettledFulfilledResult(vm, globalObject, resolution);
         break;
     }
     case JSPromise::Status::Rejected: {
-        resultObject = createPromiseAllSettledRejectedResult(globalObject, resolution);
+        resultObject = createPromiseAllSettledRejectedResult(vm, globalObject, resolution);
         break;
     }
     }

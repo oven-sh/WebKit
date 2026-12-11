@@ -1243,7 +1243,7 @@ static ALWAYS_INLINE bool movesElementsWithoutCode(JSArray* array)
     return !mayRejectOrInterceptWrites(array) && !array->structure()->holesMustForwardToPrototype(array);
 }
 
-static bool movesElementsInOneStep(JSArray* array)
+static ALWAYS_INLINE bool movesElementsInOneStep(JSArray* array)
 {
     IndexingType type = array->indexingType();
     if (hasAnyArrayStorage(type))

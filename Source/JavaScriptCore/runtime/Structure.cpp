@@ -700,7 +700,7 @@ void Structure::setPristineBits(PristineBits bits)
     setHasPristineElements(bits.hasPristineElements);
 }
 
-void Structure::inheritPristineBits(VM& vm, Structure* previous)
+ALWAYS_INLINE void Structure::inheritPristineBits(VM& vm, Structure* previous)
 {
     if (!vm.mayHaveUncacheableTransitions())
         return;

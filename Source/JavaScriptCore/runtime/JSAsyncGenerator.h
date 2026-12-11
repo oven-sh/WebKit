@@ -220,10 +220,14 @@ public:
     // With useJSThreads, the thread that puts a request into the empty queue of an idle generator resumes it, and no other
     // does until it is idle again. state() cannot tell: the body stores it before it has saved its frame.
     // The caller holds the cell's lock from this call until it has enqueued.
-    int32_t stateForRequest() const
+    int32_t stateForRequest(VM& vm) const
     {
-        if (threadsEnabled() && !isQueueEmpty()) [[unlikely]]
-            return static_cast<int32_t>(AsyncGeneratorState::Executing);
+        if (threadsEnabled()) [[unlikely]] {
+            // Another thread may have run the body since this one did, within one job of this one.
+            vm.didReachSynchronizationPoint();
+            if (!isQueueEmpty())
+                return static_cast<int32_t>(AsyncGeneratorState::Executing);
+        }
         return state();
     }
 

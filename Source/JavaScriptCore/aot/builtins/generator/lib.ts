@@ -821,6 +821,7 @@ const entryColumnKeys = [
   "hasUndeclaredMembers",
   "marks",
   "loadsMachineCodeAs",
+  "effectsLike",
   "loads",
   "callsFunctions",
   "literalPartsForm",

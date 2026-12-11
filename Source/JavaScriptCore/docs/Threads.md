@@ -454,9 +454,9 @@ operations are optimized as in a program without threads, and so are shared ones
   one, even by a store to an instance that only it has.
 - **Link and Plan.** What holds of every store, or of an object until it first escapes, holds with threads. What rests on nothing else running in between does
   not, and the ledger does not see it. So what is shared has no stable field, mirror, deferred definition, scalarized parameter or list freed by a
-  store, and a program with threads has no version before evaluation and no callback that is taken to run once because its wrapper tests a flag. Link runs before
-  the analysis, so there an object or a class has escaped at the store that publishes it, not at the next call: fields, static fields and a `prototype`
-  that come after that store are not taken to be there.
+  store, and a program with threads has no version before evaluation. A callback that may run on a thread is not taken to run once because its wrapper tests a flag.
+  Where the stores can race, an object or a class has escaped at the store that publishes it, not at the next call: fields, static fields and a `prototype`
+  that come after that store are not taken to be there. See "What Link assumes of races".
 - **Class guards** speak for all objects of a class, and a thread can end one for an object that only it has so far. So the guards of classes that several
   threads use are asked again behind each shared operation or call by which an object can arrive.
 - **First stores.** A binding that is stored once stays as it is when it has been found filled. Until then another thread may fill it, so its read leaves a
@@ -497,7 +497,7 @@ To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot
 
 `Classifier` then asks three things of each access. It can race only if all three allow it.
 
-- **Where does it run?** Off the main thread if `new Thread` leads to it, or if it follows a reaction to a promise that another thread may settle. Unknown code is one function for this purpose: once a thread runs any of it, all that has escaped is `Shared`.
+- **Where does it run?** Off the main thread if `new Thread` leads to it, or if it follows a reaction to a promise that another thread may settle. Unknown code is one function for this purpose: once a thread runs any of it, all that has escaped is `Shared`. The next section is about keeping the library out of that.
 - **When?** What runs before the first thread can start races with nothing. Nothing is known about when a thread ends, but for its result.
 - **Is the object published yet?** Each step that hands objects to another thread is an event, an object has the events that can publish it, and a reference has the events that may have happened since its object was made. So the code that fills an object and then publishes it stays as it is.
 
@@ -515,12 +515,43 @@ An error that nothing handles is read, with all that it leads to, on the thread 
 
 The names `undefined`, `null`, `true` and `false` share the key of elements, because any computed key may be one of them. So an executable with threads refuses them on built-in prototypes, and refuses to store an object, a string or a symbol under them in a typed array.
 
-A new built-in needs nothing here if its row is right. One that runs a callback on another thread than its caller's has to say that it keeps the callback.
+A new built-in needs nothing here if its row is right. One that runs a callback on another thread than its caller's has to say that it keeps the callback. A new member of something that is marked `StaysOnCallingThread` needs a mark of its own if it keeps anything for the whole process.
+
+### The library on other threads
+
+A program whose Unknown object comes out `Shared` is followed once more, with `Limits::tellsLibraryApart` (`AOTSharingLibrary.cpp`). The first answer stands unless the second finds that no thread runs unknown code. In the second the library's own code and objects are all `Shared`, and the program's objects only if they can get from one thread to another.
+
+The table of built-ins says what each API does. An entry without a mark is unknown code, unless it has one of the three about threads from its holder.
+
+| Mark or column | What it promises |
+| --- | --- |
+| `effectsLike` | This export of a module does what the rows of that other entry say. Its operands do not escape at all. |
+| `OnlyForwardsToNativeCode` | And it runs no other code of the library. |
+| `StaysOnCallingThread` | What it is given is kept, called and handed back only on the calling thread, or by way of an operand or its result. |
+| `ReachesOtherThreads` | An exception to that, for a member. |
+| `KeepsOperandsForAllThreads` | Any thread may call a function that it is given. Any other object escapes. |
+| `LeadsToCommonObject`, `NamesCommonObject` | Its result leads to an object that all threads use, by a property of that name. |
+| `WritesToOperands` | It may change a function or an object of the library that it is given. |
+| `CopiesWhatIsWritten`, `ConvertsWhatIsStored`, `FillsOnlyViews` | `write()` keeps no view. A store keeps no object. Options are not written. |
+| `HoldsOnlyPrimitives`, `IsPrimitive`, `IsListOfStrings` | What a read gives. |
+
+What rows cannot describe, such as a stream, is *local code* when a thread calls it. That is a second unknown code, whose Local object stands for other objects on each thread. It is `Shared` only if it is published, or if something that has escaped to it is. On the main thread the library is still unknown code.
+
+The two become one again, and the attempt is dropped, if the program may have put an object where the library finds it on any thread: by a store to a module, a prototype or another object of the library, by letting one of those escape, or by a store of an object to the Unknown object when that may be one of them. A function that is seen to be stored there is followed as local code instead.
+
+A value of either world may be a method or a constant that all threads have. So beside local code every store to an unknown value is `Shared`, and so is every read of one under a key that another thread may write in that way.
+
+### What Link assumes of races
+
+The analysis needs Link's facts, so a rule of the scan or of Link that rests on nothing else running between two operations cannot ask it. Such a rule does not test `usesThreads`. It ends its condition with `assumeNoRace(program, function, { operations })` or `assumeMainThreadOnly(program, function)` (`aot/facts/AOTRaceAssumptions.h`), which say yes and keep a record. If the analysis then calls a recorded operation `Shared`, `computeFacts` runs the scan, Link and the analysis again, and the answer is no for all that an earlier round called `Shared`. After three such rounds, or once the analysis gives up, it is no for everything. The statistics of those phases add up over the rounds. Whatever else a round leaves in the `Program` must be harmless to the next, or be undone there.
+
+This is not circular: up to the first race that breaks an assumption, Link's facts hold, so the analysis sees both sides of that race. So name an operation for every place that another thread would have to touch to break the rule, and keep `usesThreads` if there is none, or if the rule itself would hide one side from the analysis.
 
 ### Where it could be more precise
 
-- Unknown code is all or nothing. One call of a `node:` function, `process.nextTick`, `fetch` or `setTimeout` (for its warnings) on a thread, or one use of an unknown value there, makes the whole library and all that has escaped `Shared`, on the main thread too. Rows for the common functions of `node:fs` and `node:path`, or an Unknown object for each library module, would confine that.
-- `process.argv`, `process.env`, namespace objects, iterator helpers, `structuredClone`, and host methods that answer with their receiver all give the Unknown object. Of Link's proven types only those of variables are used to tell that it is a primitive, not those of parameters, fields and results.
+- Unknown code is all or nothing, and so is local code. One use of an unknown value on a thread makes all that has escaped `Shared`, on the main thread too. One stream that two threads use does the same for all that threads hand to the library.
+- Nothing keeps code that is not followed from patching a `node:` module. So a program with `eval`, or one that both stores objects in unknown values and reads their prototypes, gets little from telling the library apart.
+- Namespace objects of the program's own modules and iterator helpers give the Unknown object. Of Link's proven types only those of variables are used to tell that it is a primitive, not those of parameters, fields and results.
 - In a program that may listen for uncaught errors, any async function on a thread counts as running the listeners, even if its promise is awaited at once.
 - An operation has one answer for all activations of its function. The walk could ask for the one that it is inlining.
 - No join is taken to end a thread, so the serial phases of a fork-join program are `Shared` after the first.
@@ -554,6 +585,7 @@ one test the others fold away. On a hot path:
 - Test once and leave: `if (threadsEnabled()) [[unlikely]] return fooWithThreads();`. In `threadsEnabled() && x` and
   `threadsEnabled() ? x : y` the compiler takes both sides to be equally likely.
 - Or compile the function twice, with `JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS`, `JSC_CALL_WITH_COPY_FOR_THREADS` or `assumeThreadsEnabledIs()`.
+  Measure it: a helper that was inlined for having one caller now has two.
 - Ask for `vm()` where it is needed, or pass it on. The compiler neither moves the call into a slow path nor merges two of them.
 - Capture by value in a lambda that only threads reach. `[&]` keeps the variables in memory on every path.
 

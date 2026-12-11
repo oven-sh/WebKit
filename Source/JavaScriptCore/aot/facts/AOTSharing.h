@@ -42,6 +42,7 @@ enum class SharedKind : uint8_t {
     AsyncGenerator,
     Array,
     Collection,
+    RegExp,
     Object, // Of any kind.
 };
 constexpr size_t numberOfSharedKinds = static_cast<size_t>(SharedKind::Object) + 1;
@@ -83,6 +84,10 @@ public:
     // Shared if any object of the kind is, and otherwise Confined. For what an image has one of.
     Sharing ofKind(SharedKind kind) const { return m_tables ? lookUpKind(kind) : Sharing::Confined; }
 
+    // Whether a RegExp that is made there has to be RegExpObject::isSharedByThreads(). It goes by the position so that the plan,
+    // the walk and both code generators get the same answer.
+    bool sharesRegExpMadeAt(FunctionID, uint32_t position) const;
+
     // Whether a buffer can be detached or resized while another thread uses it.
     bool mayChangeStorageOfSharedViews() const { return m_tables && lookUpMayChangeStorageOfSharedViews(); }
 
@@ -96,6 +101,12 @@ public:
 
     // For a function of the program. What is said of the others leaves out what it does.
     bool isTakenNeverToRun(FunctionID) const;
+
+    // The analysis knows where the closures of the function go, and nothing calls them. The other answers still say the worst of it.
+    bool isNeverCalled(FunctionID) const;
+
+    // The analysis did not run or did not finish, so the answers rest on no fact of Link.
+    bool sharesEverything() const;
 
     // The answers hold only if the executable refuses to start a thread with any other function. Empty if it need not.
     std::span<const FunctionID> onlyEntriesOfThreads() const;

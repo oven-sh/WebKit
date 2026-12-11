@@ -565,6 +565,29 @@ export const builtinMarks = [
   "IsReportedAsReadOnly",
   "NeedsThreads",
   "AppliesMethodDecorators",
+  // The rest is for the sharing analysis. The first three hold for the members of an entry too, unless those have one of their own.
+  // What it is given and what it answers stay with the calling thread, where it also calls back and settles its promises.
+  "StaysOnCallingThread",
+  // It makes no such promise, but its use on one thread changes nothing about the others. A module without any of the three may.
+  "ReachesOtherThreads",
+  // Any thread that runs the library may use what it is given. The same goes for calls on what it answers.
+  "KeepsOperandsForAllThreads",
+  // With `effectsLike`: it uses nothing on the way to the native code that a program can replace or add.
+  "OnlyForwardsToNativeCode",
+  // What it makes has an object that all threads use, under the name of an entry that is marked NamesCommonObject.
+  "LeadsToCommonObject",
+  "NamesCommonObject",
+  // It may change any object that it is given, even a function or one of the library's own.
+  "WritesToOperands",
+  // A stream whose write() stays on the calling thread.
+  "CopiesWhatIsWritten",
+  "ConvertsWhatIsStored",
+  // Where the rows of its members say that they write the contents of an operand, that is no plain object.
+  "FillsOnlyViews",
+  // On a prototype: the instances that are not made by its constructor.
+  "HoldsOnlyPrimitives",
+  "IsPrimitive",
+  "IsListOfStrings",
 ] as const;
 export type BuiltinMark = (typeof builtinMarks)[number];
 
@@ -596,6 +619,8 @@ export interface EntryColumns {
   hasUndeclaredMembers?: boolean;
   marks?: readonly BuiltinMark[];
   loadsMachineCodeAs?: BuiltinPath;
+  /** For the sharing analysis. An export that is written in JavaScript does what the rows of that entry say, or is that namespace. */
+  effectsLike?: BuiltinPath;
   loads?: readonly ModuleLoadSpec[];
   callsFunctions?: readonly CalledFunctionSpec[];
   literalPartsForm?: { argument: number; names: readonly string[]; path: BuiltinPath };

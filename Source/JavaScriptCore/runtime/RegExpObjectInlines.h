@@ -147,7 +147,7 @@ ALWAYS_INLINE JSObject* RegExpObject::literalAsReceiver(JSGlobalObject* globalOb
 inline RegExpObject* RegExpObject::copyOfSharedLiteral(VM& vm)
 {
     ASSERT(isSharedLiteral());
-    return create(vm, realm()->regExpStructure(), regExp());
+    return create(vm, realm()->regExpStructure(), regExp())->markAsSharedByThreads();
 }
 
 ALWAYS_INLINE bool RegExpObject::isSymbolReplaceFastAndNonObservable(JSGlobalObject* globalObject)
