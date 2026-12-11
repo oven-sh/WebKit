@@ -31,6 +31,8 @@ struct Instance;
 
 namespace HeapHooks {
 
+// Does the part of the next finalize() that only zeroes memory of the VM, which several VMs can do at the same time.
+void zeroCachesBeforeFinalize(VM&, CollectionScope);
 void finalize(VM&, CollectionScope);
 void willWorkOnThisThread(VM&);
 void didChangeBarrierThreshold(VM&, unsigned threshold, bool mutatorShouldBeFenced);
