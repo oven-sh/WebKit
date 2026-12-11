@@ -53,7 +53,7 @@ runtime PropertyIsEnumerable : size_t (EncodedJSValue object, EncodedJSValue pro
 runtime IsPrototypeOf : size_t (EncodedJSValue prototype, EncodedJSValue value) ; unknownCode
 runtime GetOwnPropertyDescriptor : EncodedJSValue (EncodedJSValue object, EncodedJSValue property) ; unknownCode
 runtime ObjectDefineProperty : EncodedJSValue (EncodedJSValue object, EncodedJSValue property, EncodedJSValue descriptor) ; unknownCode
-runtime ObjectAssignWithoutCode, ObjectAssignWithoutGetters : size_t (JSCell* target, EncodedJSValue source) ; unknownCode
+runtime ObjectAssignWithoutCode, ObjectAssignWithoutGetters, ObjectAssignToUnpublished : size_t (JSCell* target, EncodedJSValue source) ; unknownCode
 runtime ObjectCreate : JSCell* (JSCell* prototype, uint32_t isSmall) ; reads(all) writes(PrototypeLinks, ShapeWords, AllocatorState, RuntimeState) collects
 
 runtime IsConstructor : size_t (EncodedJSValue value) ; reads(all)

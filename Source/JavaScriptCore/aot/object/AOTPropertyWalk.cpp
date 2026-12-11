@@ -927,7 +927,7 @@ Presence hasOwnProperty(JSObject* object, UniquedStringImpl* name)
     if (PropertyName(name).isPrivateName())
         return Presence::Unknown;
     if (Object* typed = compiledObjectOrNull(object))
-        return compiledObjectHasProperty(*typed, name);
+        return typed->isRestricted() ? Presence::Unknown : compiledObjectHasProperty(*typed, name);
     if (object->classInfo() == ClassPrototype::info())
         return classPrototypeHasProperty(object, name);
     if (isJSFunctionType(object->type()) || object->type() == SlimClosureType)
@@ -1279,15 +1279,26 @@ bool tryAssignCallingGetters(JSGlobalObject* globalObject, JSObject* target, JSO
     return true;
 }
 
-bool tryAssign(VM& vm, JSObject* compiledTarget, JSObject* source, bool& goesOnKeyByKey)
+static ALWAYS_INLINE bool tryAssignInBulk(VM& vm, JSObject* compiledTarget, JSObject* source, bool& goesOnKeyByKey)
 {
-    if (takesPropertiesOneByOne(vm, compiledTarget)) [[unlikely]]
-        return false;
     SharedCellLocker locker { cellToLock(source) };
     Object* typed = compiledObjectOrNull(compiledTarget);
     if (typed && isAskedByCodeThatInspectorBrought(vm, *typed))
         return false;
     return typed && (tryAssignPropertiesOf(vm, *typed, source) || tryAssignInOrderOfCreation(vm, *typed, source, goesOnKeyByKey));
+}
+
+bool tryAssign(VM& vm, JSObject* compiledTarget, JSObject* source, bool& goesOnKeyByKey)
+{
+    if (takesPropertiesOneByOne(vm, compiledTarget)) [[unlikely]]
+        return false;
+    return tryAssignInBulk(vm, compiledTarget, source, goesOnKeyByKey);
+}
+
+bool tryAssignToUnpublished(VM& vm, JSObject* compiledTarget, JSObject* source)
+{
+    bool goesOnKeyByKey = false;
+    return tryAssignInBulk(vm, compiledTarget, source, goesOnKeyByKey);
 }
 
 bool tryAssign(VM& vm, JSObject* compiledTarget, JSObject* source)

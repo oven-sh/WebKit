@@ -339,27 +339,36 @@ static std::span<const Latin1Character> functionSourceBytes(FunctionID function)
     return { tables.at<Latin1Character>(sources.sourceOffset) + entry->start, entry->end - entry->start };
 }
 
-static void rememberSourceText(VM& vm, FunctionID function, JSString* text)
+static JSString* findCachedSourceText(VM& vm, FunctionID function)
 {
-    Weak<JSString> weak(text);
+    const FunctionTables::SourceTextMap& answered = FunctionTables::of(vm).sourceTexts;
+    TablesReadLocker tablesLocker { vm };
+    auto found = answered.find(function);
+    return found == answered.end() ? nullptr : found->value.get();
+}
+
+// Answers the text of the first thread that has made one.
+static JSString* cacheSourceText(VM& vm, FunctionID function, JSString* text)
+{
+    FunctionTables::SourceTextMap& answered = FunctionTables::of(vm).sourceTexts;
+    Weak<JSString> handle(text);
     TablesLocker tablesLocker { vm };
-    FunctionTables::of(vm).sourceTexts.add(function, Weak<JSString>()).iterator->value.swap(weak);
+    Weak<JSString>& entry = answered.add(function, Weak<JSString>()).iterator->value;
+    if (JSString* first = entry.get())
+        return first;
+    entry = WTF::move(handle);
+    return text;
 }
 
 JSString* functionSourceText(VM& vm, FunctionID function)
 {
-    FunctionTables::SourceTextMap& answered = FunctionTables::of(vm).sourceTexts;
-    {
-        TablesReadLocker tablesLocker { vm };
-        if (JSString* text = answered.get(function))
-            return text;
-    }
+    if (JSString* text = findCachedSourceText(vm, function))
+        return text;
     std::span bytes = functionSourceBytes(function);
     if (!bytes.data())
         return nullptr;
     JSString* text = charactersAreAllASCII(bytes) ? jsOwnedStringKeepingImpl(vm, String { StringImpl::createWithoutCopying(bytes) }) : jsString(vm, String::fromUTF8ReplacingInvalidSequences(bytes));
-    rememberSourceText(vm, function, text);
-    return text;
+    return cacheSourceText(vm, function, text);
 }
 
 std::optional<uint32_t> closureNumberOf(const JSCell* cell)
@@ -452,7 +461,7 @@ JSValue sourceText(JSGlobalObject* globalObject, JSObject* callee)
         made = jsMakeNontrivialString(globalObject, async, kindData.isGenerator ? "function* "_s : "function "_s, name, "() { [native code] }"_s);
     RETURN_IF_EXCEPTION(scope, { });
     if (isProgramFunction)
-        rememberSourceText(globalObject->vm(), function, asString(made));
+        return cacheSourceText(globalObject->vm(), function, asString(made));
     return made;
 }
 
@@ -461,10 +470,7 @@ JSString* functionStringIfCreated(VM& vm, JSObject* callee)
     FunctionID function = checkedFunctionOf(callee);
     if (functionKindData(function).isInRuntimeModule)
         return nullptr;
-    TablesReadLocker tablesLocker { vm };
-    const FunctionTables::SourceTextMap& answered = FunctionTables::of(vm).sourceTexts;
-    auto found = answered.find(function);
-    return found == answered.end() ? nullptr : found->value.get();
+    return findCachedSourceText(vm, function);
 }
 
 JSString* sourceStringIfCreated(VM& vm, JSObject* callee)
