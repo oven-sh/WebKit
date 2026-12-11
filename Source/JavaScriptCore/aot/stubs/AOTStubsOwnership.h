@@ -33,12 +33,14 @@ struct VectorsToTry {
     bool thenDoubles { false };
     bool storesInt32s { false };
 };
-// These take what branchUnlessOwned() has left of the header. The second is for where Int32OrContiguous has failed, and leaves the number in fpTempRegister.
+// Into fpTempRegister.
+void unboxForVectorOfDoubles(CCallHelpers&, VectorsToTry, GPRReg value, GPRReg scratch, CCallHelpers::JumpList& failed);
+// These take what branchUnlessOwned() has left of the header. Those for doubles go on where Int32OrContiguous has failed.
 void requireThatVectorTakes(CCallHelpers&, VectorsToTry, GPRReg header, std::span<const GPRReg> values, CCallHelpers::JumpList& failed);
-[[nodiscard]] CCallHelpers::Jump unboxIfVectorHoldsDoubles(CCallHelpers&, VectorsToTry, GPRReg header, GPRReg value, CCallHelpers::JumpList& failed);
-// Ends the section unless it fails. The label is behind the stores of the values.
+[[nodiscard]] CCallHelpers::Jump branchUnlessVectorHoldsDoubles(CCallHelpers&, GPRReg header);
+// Ends the section unless it fails. The second jumps to the label of the first.
 CCallHelpers::Label emitAppend(CCallHelpers&, VectorsToTry, GPRReg array, std::span<const GPRReg> values, GPRReg butterfly, GPRReg headerAndNewLength, CCallHelpers::JumpList& failed);
-[[nodiscard]] CCallHelpers::Jump branchUnlessHasRoomToAppend(CCallHelpers&, GPRReg array, int32_t count, GPRReg butterfly, GPRReg newLength);
+void emitAppendToDoubles(CCallHelpers&, VectorsToTry, GPRReg array, GPRReg value, GPRReg butterfly, GPRReg headerAndNewLength, CCallHelpers::Label, CCallHelpers::JumpList& failed);
 
 // For Int32OrContiguous. Ends the section unless it fails.
 void emitPop(CCallHelpers&, GPRReg array, GPRReg butterfly, GPRReg index, GPRReg result, CCallHelpers::JumpList& failed);
