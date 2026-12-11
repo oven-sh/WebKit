@@ -34,6 +34,7 @@
 #include "GCSegmentedArrayInlines.h"
 #include "HeapAnalyzer.h"
 #include "HeapCellInlines.h"
+#include "HelpingThreads.h"
 #include "InlineCellVisits.h"
 #include "IntegrityInlines.h"
 #include "JSArray.h"
@@ -546,7 +547,8 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
         return;
 
     constexpr size_t minCellsPerHelper = 512;
-    if (from.size() < minCellsPerHelper && !collector().hasStartedHelpers())
+    bool isForHelpers = from.size() >= minCellsPerHelper || collector().hasStartedHelpers();
+    if (!isForHelpers && !(collector().m_helpingThreads && collector().m_helpingThreads->areDraining()))
         return;
 
     // If there's already some shared work queued up, be conservative and assume
@@ -565,7 +567,8 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
 
     collector().recallHelpers(locker);
     if (Collector::startsHelpersLazily()) {
-        collector().startHelpers();
+        if (isForHelpers)
+            collector().startHelpers();
         collector().m_markingConditionVariable.notifyOne();
         return;
     }
@@ -728,8 +731,47 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
         if (status == IterationStatus::Continue)
             break;
 
-        donateKnownParallel();
+        if (m_donatesWhileDraining)
+            donateKnownParallel();
     }
+}
+
+void SlotVisitor::drainWithoutDonating(MonotonicTime timeout)
+{
+    SetForScope keepWork { m_donatesWhileDraining, false };
+    drain(timeout);
+}
+
+bool SlotVisitor::tryDrainSomeFromShared(MonotonicTime timeout)
+{
+    ASSERT(isEmpty());
+    if (!collector().m_sharedCollectorMarkStack->size() && !collector().m_sharedMutatorMarkStack->size())
+        return false;
+    if (!collector().m_markingMutex.tryLock())
+        return false;
+    {
+        Locker locker { AdoptLock, collector().m_markingMutex };
+        // The threads that spin are not counted as waiting.
+        size_t numberOfShares = collector().m_numberOfWaitingParallelMarkers + 2;
+        forEachMarkStack(
+            [&] (MarkStackArray& stack) -> IterationStatus {
+                stack.stealSomeCellsFrom(correspondingGlobalStack(stack), numberOfShares);
+                return IterationStatus::Continue;
+            });
+        if (isEmpty())
+            return false;
+        collector().m_numberOfActiveParallelMarkers++;
+    }
+
+    drain(timeout);
+
+    Locker locker { collector().m_markingMutex };
+    collector().m_numberOfActiveParallelMarkers--;
+    if (!isEmpty())
+        donateAll(locker);
+    else if (didReachTermination(locker))
+        collector().m_markingConditionVariable.notifyAll();
+    return true;
 }
 
 size_t SlotVisitor::performIncrementOfDraining(size_t bytesRequested)

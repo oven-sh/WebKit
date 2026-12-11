@@ -108,6 +108,14 @@ void initializeCollectorWords(VM& vm, Instance& instance)
 
 namespace HeapHooks {
 
+void zeroCachesBeforeFinalize(VM& vm, CollectionScope scope)
+{
+    for (Instance* instance : vm.aotState().instances) {
+        if (vm.heap.isMarked(livenessToken(instance)))
+            instance->state->caches->zeroCachesBeforeFinalize(vm, scope);
+    }
+}
+
 void finalize(VM& vm, CollectionScope scope)
 {
     if (auto* check = SharingCheck::ifRunning()) [[unlikely]]
@@ -387,9 +395,21 @@ static bool cachesOfThreadAreStillClear(VM& vm, CollectionScope scope)
     });
 }
 
+void CacheRegistry::zeroCachesBeforeFinalize(VM& vm, CollectionScope scope)
+{
+    if (cachesOfThreadAreStillClear(vm, scope))
+        return;
+    for (Entry& entry : m_entries) {
+        if (entry.isClearedByZeroing())
+            entry.clear(entry);
+    }
+    m_hasZeroedCaches = true;
+}
+
 void CacheRegistry::finalize(VM& vm, CollectionScope scope)
 {
     bool isStillClear = cachesOfThreadAreStillClear(vm, scope);
+    bool hasZeroedCaches = std::exchange(m_hasZeroedCaches, false);
     for (Entry& entry : m_entries) {
         switch (entry.kind) {
         case CacheKind::StrongRoots:
@@ -399,7 +419,7 @@ void CacheRegistry::finalize(VM& vm, CollectionScope scope)
             entry.removeDeadEntries(entry, vm, scope);
             break;
         case CacheKind::ClearedEachCollection:
-            if (!isStillClear)
+            if (!isStillClear && !(hasZeroedCaches && entry.isClearedByZeroing()))
                 entry.clear(entry);
             break;
         }

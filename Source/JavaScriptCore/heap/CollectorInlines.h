@@ -38,11 +38,13 @@ void Collector::forEachSlotVisitor(NOESCAPE const Func& func)
     for (Heap* heap : m_heaps) {
         ASSERT(&heap->m_mutatorSlotVisitor->collector() == this);
         func(*heap->m_mutatorSlotVisitor);
-        // The threads of a group do not help to mark.
+        // The threads of a group do not mark while they run.
         if (m_group)
             break;
     }
     for (auto& visitor : m_parallelSlotVisitors)
+        func(*visitor);
+    for (auto& visitor : m_slotVisitorsOfHelpingThreads)
         func(*visitor);
 }
 

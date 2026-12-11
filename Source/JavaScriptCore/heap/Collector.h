@@ -49,6 +49,7 @@ namespace JSC {
 
 class Heap;
 class HeapCell;
+class HelpingThreads;
 class MarkStackArray;
 class MarkingConstraint;
 class MarkingConstraintSet;
@@ -149,6 +150,7 @@ private:
     class CollectorThread;
     class ParallelMarkingClient;
     friend class Heap;
+    friend class HelpingThreads;
     friend class VMGroup;
     friend class MarkStackMergingConstraint;
     friend class SlotVisitor;
@@ -214,6 +216,10 @@ private:
     CollectionScope decideCollectionScope() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void collectInCollectorThread() WTF_REQUIRES_CAPABILITY(m_collectorThreadRole);
     void collectInMutatorThread(Heap& conductor);
+    // For a running thread of the group. Requests a collection, unless one is pending. If this returns true, the caller has to stop
+    // and call collectInStoppedThread(), where it stands in for the collector thread until the end of the first pause.
+    bool requestCollectionToConduct();
+    void collectInStoppedThread(Heap& conductor);
     // A mutator gives the conn only to a thread that is there. False where there is work and the system refuses the thread.
     bool tryEnsureThreadForWork();
 
@@ -301,6 +307,7 @@ private:
     // With useJSThreads, the group whose heaps they are.
     VMGroup* m_group { nullptr };
     Heap* m_rootHeapOfGroup { nullptr };
+    std::unique_ptr<HelpingThreads> m_helpingThreads;
     MonotonicTime m_earliestEndOfPause;
 
     // Mutated by the marking threads, grouped so that marking dirties as few cache lines as possible and
@@ -334,6 +341,7 @@ private:
     // enumerate over them, and it's useful to have them cache some small amount of memory from
     // one GC to the next.
     Vector<std::unique_ptr<SlotVisitor>> m_parallelSlotVisitors;
+    Vector<std::unique_ptr<SlotVisitor>> m_slotVisitorsOfHelpingThreads;
     // GC marking threads claim these at the start of marking, and return them at the end.
     Vector<SlotVisitor*> m_availableParallelSlotVisitors WTF_GUARDED_BY_LOCK(m_parallelSlotVisitorLock);
     // Upstream has the second alone (WebKit/WebKit@6a719e0b40). The first is for a collector that starts its helpers lazily: createHelperClient().
@@ -349,6 +357,7 @@ private:
     std::atomic<CollectorPhase> m_currentPhase { CollectorPhase::NotRunning };
     CollectorPhase m_nextPhase { CollectorPhase::NotRunning };
     bool m_threadIsWorking WTF_GUARDED_BY_LOCK(*m_threadLock) { false };
+    bool m_stoppedThreadConducts WTF_GUARDED_BY_LOCK(*m_threadLock) { false };
     bool m_threadShouldStop WTF_GUARDED_BY_LOCK(*m_threadLock) { false };
     bool m_isCompilerThreadsSuspended { false };
     std::atomic<bool> m_hasQueuedRequest { false };
