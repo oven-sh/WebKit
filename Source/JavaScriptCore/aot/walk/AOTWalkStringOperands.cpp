@@ -374,6 +374,12 @@ TypeID typeExpectedOfResultOfCall(Walker& walker, const BodyValue& call)
         return { };
     }
 
+    if (PropertyKeyID key = opcode == Opcode::Call && call.thisValueOperand() ? call.as<Opcode::Call>().calleeKey() : PropertyKeyID(); key && key == program.keyOf(BuiltinNames::subarray)) {
+        TypeID receiver = typeProvenOrExpectedForStringOperands(walker, call.thisValueOperand(), call.id());
+        if (const ClassPart* view = receiver && types.at(receiver).isObject() ? singleBuiltinClassOf(types, types.at(receiver)) : nullptr)
+            return types.builtinClass(view->builtinClass);
+    }
+
     BuiltinID builtin = builtinExpectedToBeCalledForStringOperands(walker, call);
     if (!builtin)
         return arrayExpectedOfStringMethod(walker, call);
