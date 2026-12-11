@@ -351,8 +351,24 @@ void BurstEmitter::hold(const ValueContext& value, const Bursts::Part& part, Blo
         return;
     LBasicBlock keepsLength = newBlock();
     LBasicBlock closes = newBlock();
-    LValue tag = m_out.load8ZeroExt32(m_out.address(m_heaps.collectorState, list.value(), JSCell::cellStateOffset()));
-    m_out.branch(m_out.equal(tag, m_out.constInt32(Ownership::SharedWrite)), rareEdge(closes), normalEdge(keepsLength));
+    Machine::PatchOperation* test = barrier(Machine::Void);
+    test->effects.terminal = true;
+    test->appendSomeRegister(list.value());
+    m_out.m_block->setSuccessors(normalEdge(keepsLength), rareEdge(closes));
+    test->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        AllowMacroScratchRegisterUsage allowScratch(jit);
+        const GPRReg list = params[0].gpr();
+        // In this order: a list that another thread is closing has lost its tag before the last append is over.
+        CCallHelpers::JumpList mayGrow { jit.branch8(CCallHelpers::Equal, CCallHelpers::Address(list, JSCell::cellStateOffset()), CCallHelpers::TrustedImm32(Ownership::SharedWrite)) };
+        mayGrow.append(jit.branchTest8(CCallHelpers::NonZero, CellLockAssembler::addressOfLock(list), CellLockAssembler::heldBit));
+        CCallHelpers::JumpList passed;
+        if (!params.fallsThroughToSuccessor(0))
+            passed.append(jit.jump());
+        params.addLatePath([=, keepsLength = params.successorLabels()[0], closes = params.successorLabels()[1]](CCallHelpers& jit) {
+            passed.linkTo(*keepsLength, &jit);
+            mayGrow.linkTo(*closes, &jit);
+        });
+    });
     m_out.appendTo(closes);
     ask(LoopHolds::Request::StableLength);
     m_out.jump(failed);

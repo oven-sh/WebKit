@@ -240,10 +240,15 @@ static bool trySetHeldBit(Word& word, Kind kind)
     return !(bits & heldBit) && trySetBit(word, bits, heldBit, kind <= Kind::Cell);
 }
 
-static ALWAYS_INLINE bool isWrittenByAll(const Entry& entry)
+// In one load: an array that another thread is closing has lost its tag before the last append is over, and then only heldBit tells.
+static ALWAYS_INLINE uint32_t loadBitsAndTag(const Entry& entry)
 {
-    int tag = Ownership::isOn() && entry.isOfCell ? Ownership::tagOf(Ownership::cellOf(*entry.word)) : 0;
-    return Ownership::isWrittenByAll(tag) && !Ownership::s_lockerLetsOthersAppend;
+    return Ownership::isOn() && entry.isOfCell ? Ownership::headerOf(*entry.word).load() : entry.word->load();
+}
+
+static ALWAYS_INLINE bool isWrittenByAll(uint32_t bitsAndTag)
+{
+    return Ownership::isWrittenByAll(Ownership::tagIn(bitsAndTag)) && !Ownership::s_lockerLetsOthersAppend;
 }
 
 static ALWAYS_INLINE bool tryTakeSlot(Word& word, Entry& entry)
@@ -253,7 +258,7 @@ static ALWAYS_INLINE bool tryTakeSlot(Word& word, Entry& entry)
         if (slots[i].load(std::memory_order_relaxed))
             continue;
         slots[i].store(&word);
-        if ((word.load() & lockBits) != sharedBit || isWrittenByAll(entry)) [[unlikely]] {
+        if (uint32_t bits = loadBitsAndTag(entry); (bits & lockBits) != sharedBit || isWrittenByAll(bits)) [[unlikely]] {
             slots[i].store(nullptr, std::memory_order_release);
             return false;
         }
@@ -643,7 +648,7 @@ static void acquireShared(Entry& entry, const JSCell* cell)
     });
     if (outcome == Outcome::Borrowed)
         entry.hold = Hold::Borrowed;
-    if (isWrittenByAll(entry))
+    if (isWrittenByAll(loadBitsAndTag(entry)))
         Ownership::close(Ownership::cellOf(word));
 }
 
@@ -684,6 +689,16 @@ struct alignas(64) CostOfUnsharing {
     std::atomic<MonotonicTime> timeWhenPaid;
 };
 
+[[maybe_unused]] static bool hasOtherOwner([[maybe_unused]] Word& word)
+{
+#if AOT_HAS_OWNERS
+    int tag = Ownership::tagOf(Ownership::cellOf(word));
+    return tag >= Ownership::FirstOwner && tag != static_cast<int>(Ownership::s_wordsOfThread->tag);
+#else
+    return false;
+#endif
+}
+
 // The entry may have a shared hold. That is given up if another thread has heldBit, since it may be waiting for this one.
 static bool tryAcquireExclusive(Entry& entry, Kind kind)
 {
@@ -698,8 +713,10 @@ static bool tryAcquireExclusive(Entry& entry, Kind kind)
             return false;
         entry.hold = outcome == Outcome::Acquired ? Hold::Bit : Hold::Borrowed;
     }
-    if (entry.isOfCell)
+    if (entry.isOfCell) {
         Ownership::close(Ownership::cellOf(word));
+        ASSERT(!hasOtherOwner(word));
+    }
     if (!(word.load(std::memory_order_relaxed) & sharedBit))
         return true;
 
@@ -1060,9 +1077,19 @@ bool LoopHolds::isAnyWanted() const
     return std::ranges::any_of(m_slots, [](JSCell* held) { return held && (ThreadLocks::wordOf(held).load(std::memory_order_relaxed) & ThreadLocks::heldBit); });
 }
 
-bool LoopHolds::mayAnyHaveGrown() const
+bool LoopHolds::mayAnyHaveGrown()
 {
+    if (m_someListWasWrittenByAll.load()) {
+        m_someListWasWrittenByAll = false;
+        return true;
+    }
     return std::ranges::any_of(m_slots, [](JSCell* held) { return held && AOT::Ownership::isWrittenByAll(AOT::Ownership::tagOf(held)); });
+}
+
+void LoopHolds::tellHoldersThatListMayHaveGrown(JSCell* cell)
+{
+    for (LoopHolds* holds = firstHolderOf(cell); holds; holds = holds->m_next ? holds->m_next->thisOrNextHolderOf(cell) : nullptr)
+        holds->m_someListWasWrittenByAll = true;
 }
 
 void LoopHolds::keepHoldWithoutTag(JSCell* cell)
@@ -1120,6 +1147,10 @@ void LoopHolds::didStopOtherThreads()
 
 bool LoopHolds::stopAtSafepoint(VM& vm)
 {
+    // The collector drops the tags.
+    if (mayAnyHaveGrown())
+        m_someListWasWrittenByAll = true;
+
     // The loop may have kept only the storage, and isAnyWanted() reads the cell.
     JSCell* volatile cells[numberOfSlots] { };
     for (unsigned i = 0; i < numberOfSlots; ++i) {
