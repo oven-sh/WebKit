@@ -187,6 +187,7 @@ private:
     bool mayEscapeOnlyAsResult(Object);
     void publish(Object, Events, Step);
     void publish(Step, Node);
+    void publishTimersInResults();
     void publishContents();
     void findEventsOfCalls();
     Vector<Events> eventsOnWaysFromDominators(Activation, const Vector<Events>& ofBlocks);
@@ -668,6 +669,38 @@ void Classifier::publishContents()
     }
 }
 
+// refresh() wakes the thread of a timer, so joining that thread does not take over what the timer has.
+void Classifier::publishTimersInResults()
+{
+    if (std::ranges::none_of(m_flow.timers, [&](auto timer) { return m_flow.sideOf(timer.step) == Side::Thread; }))
+        return;
+    BitVector reached;
+    Vector<Object> pending;
+    auto reach = [&](Node node) {
+        for (Object object : m_flow.objectsOf(node)) {
+            if (m_flow.at(object).isMadeByProgram() && !reached.set(object.index()))
+                pending.append(object);
+        }
+    };
+    for (uint32_t index = 0; index < m_objects.size(); ++index) {
+        if (m_flow.objects[index].kind == ObjectKind::Outcome)
+            pending.append(Object(index));
+    }
+    while (!pending.isEmpty()) {
+        const ObjectData& data = m_flow.at(pending.takeLast());
+        for (uint32_t place : data.places)
+            reach(m_flow.places[place].stored);
+        if (data.kind == ObjectKind::Frame)
+            std::ranges::for_each(m_flow.at(data.coroutine).values, reach);
+    }
+    for (auto [step, node] : m_flow.timers) {
+        for (Object timer : m_flow.objectsOf(node)) {
+            if (m_flow.sideOf(step) == Side::Thread && reached.get(timer.index()))
+                publish(timer, allEvents, step);
+        }
+    }
+}
+
 void Classifier::findEventsOfCalls()
 {
     Vector<Activation> worklist;
@@ -831,6 +864,7 @@ bool Classifier::findWhatIsPublished()
         for (Object object : m_flow.objectsOf(node))
             publish(object, endOfThread, step);
     }
+    publishTimersInResults();
     do {
         m_hasChanged = false;
         findWhatRunsOffMainThread();
