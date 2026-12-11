@@ -867,6 +867,8 @@ private:
     // Then whatever only its own thread changes is as the last collection left it, and refers to no young cell.
     bool threadHasSleptThroughEden() const;
 
+    void collectIfNecessaryOrDeferImpl(GCDeferralContext*);
+
     void checkConn(GCConductor);
 
     void collectInMutatorThread() WTF_REQUIRES_SHARED_CAPABILITY(m_accessHolderRole);

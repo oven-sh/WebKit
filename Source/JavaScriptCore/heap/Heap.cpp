@@ -3444,7 +3444,7 @@ void Heap::reportExternalMemoryVisited(size_t size)
 }
 #endif
 
-void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
+ALWAYS_INLINE void Heap::collectIfNecessaryOrDeferImpl(GCDeferralContext* deferralContext)
 {
     ASSERT(deferralContext || isDeferred() || !AssertNoGC::isInEffectOnCurrentThread());
     if constexpr (validateDFGDoesGC)
@@ -3470,7 +3470,9 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
         return;
     }
     
-    VMGroup* group = vm().group();
+    VMGroup* group = nullptr;
+    if (threadsEnabled()) [[unlikely]]
+        group = vm().group();
     if (group ? group->reportAllocation(vm()) : mayNeedToStop()) {
         if (deferralContext)
             deferralContext->m_shouldGC = true;
@@ -3480,7 +3482,7 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
             stopIfNecessary();
     }
     
-    auto shouldRequestGC = [&] () -> bool {
+    auto shouldRequestGC = [&] () ALWAYS_INLINE_LAMBDA -> bool {
         bool logRequestGC = false;
         // Don't log if we already have a request pending or if we have to come back later so we don't flood dataFile.
         if (Options::logGC()) [[unlikely]]
@@ -3539,6 +3541,11 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
         collectAsync();
         stopIfNecessary(); // This will immediately start the collection if we have the conn.
     }
+}
+
+void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(collectIfNecessaryOrDeferImpl, deferralContext);
 }
 
 void Heap::decrementDeferralDepthAndGCIfNeededSlow()
