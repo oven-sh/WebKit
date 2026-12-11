@@ -273,12 +273,19 @@ void RegExp::finishCreationFromImage(VM& vm, const AOT::ImageRegExp& record)
         m_rareData = WTF::move(rareData);
     }
     m_ovector = FixedVector<int>(offsetVectorBaseForNamedCaptures() + (m_rareData ? m_rareData->m_numDuplicateNamedCaptureGroups : 0));
+    // The stubs of all threads run this code without asking for a copy, so it is there before they can see the cell.
+    if (threadsEnabled()) [[unlikely]]
+        takeCodeFromImage(vm);
 }
 #endif
 
 void RegExp::updateMetadataFromPattern(Yarr::YarrPattern& pattern)
 {
-    m_atom = WTF::move(pattern.m_atom);
+    // The stubs of other threads may be searching for the one that is there.
+    if (!threadsEnabled() || m_atom.isNull()) [[likely]] {
+        publicationFence();
+        m_atom = WTF::move(pattern.m_atom);
+    }
     m_specificPattern = pattern.m_specificPattern;
 
     m_numSubpatterns = pattern.m_numSubpatterns;
@@ -431,6 +438,7 @@ bool RegExp::isOfCurrentThread() const
 
 RegExp* RegExp::forCurrentThreadSlow()
 {
+    assumeThreadsEnabledIs<true>();
     VM& vm = this->vm();
     if (&vm == &owningVM())
         return this;
@@ -441,7 +449,8 @@ RegExp* RegExp::forCurrentThreadSlow()
         if (JSValue copy = copies->get(index)) [[likely]]
             return uncheckedDowncast<RegExp>(copy.asCell());
     }
-    return addCopyForThread(vm);
+    // An ordinary call here would have every path save the registers.
+    return [](RegExp* original, VM& vm) JSC_THREADS_CALL { return original->addCopyForThread(vm); }(this, vm);
 }
 
 // Without parsing, which could fail for lack of stack.
@@ -467,6 +476,10 @@ void RegExp::finishCreationAsCopyOf(VM& vm, RegExp& original)
             rareData->m_specificCharacterClass = makeUnique<Yarr::CharacterSetWithRanges>(*from->m_specificCharacterClass);
         m_rareData = WTF::move(rareData);
     }
+#if ENABLE(AOT)
+    // See finishCreationFromImage().
+    takeCodeFromImage(vm);
+#endif
 }
 
 std::optional<Yarr::CharacterSetView> RegExp::specificCharacterClass() const
@@ -966,6 +979,13 @@ NEVER_INLINE void RegExp::deleteCode()
     
     if (!hasCode())
         return;
+#if ENABLE(AOT)
+    // Other threads may be running it, and none of them could bring it back.
+    if (threadsEnabled() && m_state == ImageCode) [[unlikely]] {
+        m_regExpBytecode = nullptr;
+        return;
+    }
+#endif
     m_state = NotCompiled;
     m_minimumSize = 0;
     // m_atom and m_specificPattern stay: they describe the pattern (every compile sets them to the same values), the fast paths that

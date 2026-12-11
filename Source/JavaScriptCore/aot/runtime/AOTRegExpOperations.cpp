@@ -30,6 +30,7 @@
 #include "DeferTermination.h"
 #include "InterpreterInlines.h"
 #include "JSCInlines.h"
+#include "OwnLastIndices.h"
 #include "RegExp.h"
 #include "RegExpCache.h"
 #include "RegExpConstructor.h"
@@ -40,6 +41,7 @@
 #include "StringPrototype.h"
 #include "StringPrototypeInlines.h"
 #include "VM.h"
+#include "VMGroup.h"
 #include "YarrFlags.h"
 #include "YarrFlatProgram.h"
 #include <algorithm>
@@ -577,7 +579,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTSharedRegExpLiteral, JSCell*, (Ins
 JSC_DEFINE_JIT_OPERATION(operationAOTCopyOfSharedRegExpLiteral, JSCell*, (Instance* instance, JSCell* shared))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTCopyOfSharedRegExpLiteral);
-    RegExp* regExp = cellArgument<RegExpObject>(shared, Entry::operationAOTCopyOfSharedRegExpLiteral)->regExp();
+    RegExp* regExp = cellArgument<RegExpObject>(shared, Entry::operationAOTCopyOfSharedRegExpLiteral)->storedRegExp();
     OPERATION_RETURN(scope, RegExpObject::create(vm, WTF::opaque(globalObject->regExpStructure()), regExp)->markAsSharedByThreads());
 }
 
@@ -686,6 +688,25 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTLastIndexOfSharedRegExp, EncodedJS
     return JSValue::encode(cellArgument<RegExpObject>(regExp, Entry::operationAOTLastIndexOfSharedRegExp)->getLastIndex());
 }
 
+// Only for code that goes on to store, since the thread no longer sees what others store. If true, findRecentLastIndex() finds it.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryMakeLastIndexRecent, size_t, (JSCell* regExp, void* instance))
+{
+    assumeThreadsEnabledIs<true>();
+    if (!uncheckedDowncast<RegExpObject>(regExp)->isSharedByThreads() || regExp->inlineTypeFlags() & OverridesGetPrototype)
+        return false;
+    VM& vm = *static_cast<Instance*>(instance)->vm;
+    OwnLastIndices& own = *vm.groupMember()->ownLastIndices;
+    JSValue lastIndex = own.get(regExp);
+    if (!lastIndex)
+        lastIndex = JSValue::decode(WTF::atomicLoad<MemoryOrder::Relaxed>(std::bit_cast<EncodedJSValue*>(std::bit_cast<uintptr_t>(regExp) + RegExpObject::offsetOfLastIndex())));
+    if (!lastIndex.isNumber())
+        return false;
+    if (!vm.hasOwnLastIndices())
+        vm.setHasOwnLastIndices(true);
+    own.setRecent(regExp, lastIndex);
+    return true;
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTForgetOwnLastIndices, size_t, (Instance* instance))
 {
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTForgetOwnLastIndices);
@@ -696,7 +717,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTForgetOwnLastIndices, size_t, (Ins
 JSC_DEFINE_JIT_OPERATION(operationAOTRegExpFlags, JSCell*, (Instance* instance, JSCell* regExp))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTRegExpFlags);
-    OPERATION_RETURN(scope, jsString(vm, String { Yarr::flagsString(cellArgument<RegExpObject>(regExp, Entry::operationAOTRegExpFlags)->regExp()->flags()).span() }));
+    OPERATION_RETURN(scope, jsString(vm, String { Yarr::flagsString(cellArgument<RegExpObject>(regExp, Entry::operationAOTRegExpFlags)->storedRegExp()->flags()).span() }));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTRegExpSource, JSCell*, (Instance* instance, JSCell* regExp))
@@ -872,7 +893,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringReplaceAllRegExp, JSCell*, (Instance*
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTStringReplaceAllRegExp);
     auto* subject = cellArgument<JSString>(string, Entry::operationAOTStringReplaceAllRegExp);
     auto* regExpObject = cellArgument<RegExpObject>(regExp, Entry::operationAOTStringReplaceAllRegExp);
-    if (!regExpObject->regExp()->global()) [[unlikely]] {
+    if (!regExpObject->storedRegExp()->global()) [[unlikely]] {
         throwException(globalObject, scope, createReplaceAllNonGlobalRegExpError(globalObject));
         OPERATION_RETURN(scope, nullptr);
     }
@@ -1291,7 +1312,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringMatchRegExp, EncodedJSValue, (Instanc
     auto* subject = cellArgument<JSString>(string, Entry::operationAOTStringMatchRegExp);
     auto* regExpObject = cellArgument<RegExpObject>(regExp, Entry::operationAOTStringMatchRegExp);
     if (regExpObject->isSymbolMatchFastAndNonObservable(globalObject)) [[likely]] {
-        if (regExpObject->isSharedLiteral() && regExpObject->regExp()->global())
+        if (regExpObject->isSharedLiteral() && regExpObject->storedRegExp()->global())
             OPERATION_RETURN(scope, JSValue::encode(countMatches(globalObject, vm, regExpObject, subject)));
         JSValue value = matchEveryPlaceInOnePass(globalObject, vm, regExpObject, subject);
         OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());

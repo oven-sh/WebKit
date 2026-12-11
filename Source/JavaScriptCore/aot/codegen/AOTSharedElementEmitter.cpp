@@ -559,23 +559,66 @@ bool SharedElementEmitter::sharesRegExpMadeBy(const OperationContext& context) c
 Boxed SharedElementEmitter::loadRecentLastIndexOrElse(Boxed receiver, LBasicBlock otherwise)
 {
     return Boxed(loadWithoutLock({ receiver.value() }, otherwise, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-        failed.append(findRecentLastIndex(jit, params[1].gpr(), params[0].gpr()));
-        loadRecentLastIndex(jit, params[0].gpr(), params[0].gpr());
+        failed.append(tryLoadRecentLastIndex(jit, params[1].gpr(), params[0].gpr()));
     }));
 }
 
 void SharedElementEmitter::storeRecentLastIndexOrElse(Boxed receiver, Boxed number, LBasicBlock otherwise)
 {
-    LValue store = loadWithoutLock({ receiver.value(), number.value() }, otherwise, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-        failed.append(findRecentLastIndex(jit, params[1].gpr(), params[0].gpr()));
-        storeRecentLastIndex(jit, params[1].gpr(), params[0].gpr(), params[2].gpr());
+    LBasicBlock isNotRecent = newBlock();
+    LBasicBlock done = newBlock();
+    auto storeOrElse = [&](LBasicBlock fails) {
+        LValue store = loadWithoutLock({ receiver.value(), number.value() }, fails, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+            failed.append(tryStoreRecentLastIndex(jit, params[1].gpr(), params[2].gpr(), params[0].gpr(), params.gpScratch(0)));
+        });
+        m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
+        m_out.jump(done);
+    };
+    storeOrElse(isNotRecent);
+
+    m_out.appendTo(isNotRecent);
+    branchUnless(isCellAndNotEmpty(receiver), otherwise);
+    branchUnless(hasCellType(unboxCell(receiver), RegExpObjectType), otherwise);
+    callLeaf<Integer>(RuntimeOperation::TryMakeLastIndexRecent, { unboxCell(receiver), Pointer(m_instance) });
+    storeOrElse(otherwise);
+    m_out.appendTo(done);
+}
+
+Boxed SharedElementEmitter::loadLastIndexForMatchOrElse(CellPointer regExpObject, LBasicBlock otherwise)
+{
+    return Boxed(loadWithoutLock({ regExpObject.value() }, otherwise, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        failed.append(tryLoadLastIndexForMatch(jit, params[1].gpr(), params[0].gpr()));
+    }));
+}
+
+void SharedElementEmitter::storeLastIndexBehindMatch(CellPointer regExpObject, Boxed number)
+{
+    Machine::PatchOperation* store = m_out.patchpoint(Machine::Void);
+    store->effects = Machine::Effects::none();
+    m_heaps.decoratePatchpointRead(&m_heaps.entire(AbstractHeap::RegExpState), store);
+    m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store);
+    store->setRunsWithoutFrame(true);
+    store->appendSomeRegister(regExpObject.value());
+    store->appendSomeRegister(number.value());
+    store->numGPScratchRegisters = 1;
+    if (!isX86_64())
+        store->clobber(RegisterSet::macroClobberedGPRs());
+    store->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        std::optional<AllowMacroScratchRegisterUsage> allowScratch;
+        if (!isX86_64())
+            allowScratch.emplace(jit);
+        AOT::storeLastIndexBehindMatch(jit, params[0].gpr(), params[1].gpr(), params.gpScratch(0));
     });
-    m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
 }
 
 CellPointer SharedElementEmitter::markRegExpIfShared(const OperationContext& context, CellPointer created)
 {
-    return sharesRegExpMadeBy(context) ? callWithoutSite<CellPointer>(RuntimeOperation::MarkRegExpAsShared, { created }) : created;
+    if (sharesRegExpMadeBy(context)) {
+        Machine::DeclaredAccessesSuspension suspension(m_out);
+        TypedPointer word = m_out.address(m_heaps.entire(AbstractHeap::RegExpState), created.value(), RegExpObject::offsetOfRegExpAndFlags());
+        m_out.store64(m_out.bitOr(m_out.load64(word), m_out.constInt64(RegExpObject::sharedByThreadsFlags)), word);
+    }
+    return created;
 }
 
 void SharedElementEmitter::didReachSynchronizationPoint()
