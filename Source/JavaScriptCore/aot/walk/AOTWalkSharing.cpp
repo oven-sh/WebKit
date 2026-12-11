@@ -181,7 +181,11 @@ static Reference holderOfSharedAccess(Walker& walker, const BodyValue& value)
     return accessesOfOneSharedObject.contains(value.opcode()) ? walker.referenceOf(value.objectOperand()) : Reference();
 }
 
-enum class UseOfInterference : bool { Operation, Loops };
+enum class UseOfInterference : uint8_t {
+    Operation,
+    Loops,
+    Prototypes, // As for loops, but other threads have those of an unpublished holder too.
+};
 
 // What other threads may write under the operation if it is shared, by what is known of its operands here.
 static LocationMasks interferenceAtSharedAccess(Walker& walker, const BodyValue& value, UseOfInterference use = UseOfInterference::Operation)
@@ -190,7 +194,7 @@ static LocationMasks interferenceAtSharedAccess(Walker& walker, const BodyValue&
     Opcode opcode = value.opcode();
     LocationMasks result;
     Reference holder = holderOfSharedAccess(walker, value);
-    if (isUnpublishedForSharedAccess(walker, holder))
+    if (use != UseOfInterference::Prototypes && isUnpublishedForSharedAccess(walker, holder))
         return result;
 
     if (accessesOfSharedModuleVariables.contains(opcode)) {
@@ -248,7 +252,7 @@ static LocationMasks interferenceAtSharedAccess(Walker& walker, const BodyValue&
     bool isCompiledObject = typeOfHolder && walker.types().at(typeOfHolder).hasOnlyLayouts();
     result.add(heapsOfSharedShapes);
     auto hasSlot = [&](LayoutID layout) { return !!walker.plan().slots().findField(program, layout, key); };
-    if (use == UseOfInterference::Loops && isCompiledObject && std::ranges::all_of(membersOf(walker.types(), walker.types().at(typeOfHolder)), hasSlot))
+    if (use != UseOfInterference::Operation && isCompiledObject && std::ranges::all_of(membersOf(walker.types(), walker.types().at(typeOfHolder)), hasSlot))
         return result.without(heapsOfSharedShapes);
     result.add(program, MemoryLocation::at(AbstractHeap::NamedProperties, key.index()));
     if (isCompiledObject)
@@ -486,7 +490,7 @@ bool SharedAccessScope::walk(const BodyValue& value)
             forget(interference);
             forgetUnfilledBinding();
         }
-        if (value.opcode() == Opcode::PropGet && interferenceAtSharedAccess(walker, value, UseOfInterference::Loops).contains(AbstractHeap::NamedProperties)) {
+        if (interferenceAtSharedAccess(walker, value, UseOfInterference::Prototypes).contains(AbstractHeap::NamedProperties)) {
             m_mayReadMember = true;
             if (!standsInOwnArm)
                 forget(LocationMasks(AbstractHeapSet { AbstractHeap::MemberGuards }));
@@ -566,7 +570,7 @@ void SharedAccessScope::forget(const LocationMasks& locations)
     auto mayBeWritten = [&](Reference holder) {
         return cell ? cellOfSharedAccess(m_walker, holder) == cell : !isUnpublishedForSharedAccess(m_walker, holder);
     };
-    auto mayEndGuard = [&](LayoutID, PropertyKeyID key) { return !m_mayReadMember || !key || key == m_value->key(); };
+    auto mayEndGuard = [&](LayoutID, PropertyKeyID key) { return !m_mayReadMember || !key || !accessesOfSharedNames.contains(m_value->opcode()) || key == m_value->key(); };
     WalkState& state = m_walker.state();
     uint32_t restartMark = state.restartMark();
     state.invalidate(effects, mayBeWritten, mayEndGuard);
@@ -623,6 +627,9 @@ void SharedAccessScope::willBuild(Draft& draft, const Effects& effects)
 
     if (effects.reads.contains(AbstractHeap::TypedArrayElements) && !effects.mayRunOtherCode())
         keepAwaitedReadOfViewInLoop(walker, m_value->id(), draft.operands());
+    // A read by name off a shared holder keeps its own guard in the loop. For any other operation the loop has to count as ending it.
+    if (m_mayReadMember && (m_value->opcode() != Opcode::PropGet || !heaps))
+        touch(effects, { AbstractHeap::MemberGuards });
     if (draft.opcode == Opcode::AreMembersUnchanged || draft.opcode == Opcode::GetAssignedMember) {
         draft.isShared = m_mayReadMember;
         return;
