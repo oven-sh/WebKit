@@ -129,6 +129,12 @@ inline void Heap::writeBarrier(const JSCell* from)
         writeBarrierSlowPath(from);
 }
 
+inline void Heap::writeBarrierWithoutPublication(const JSCell* from)
+{
+    if (isWithinThreshold(from->cellState(), barrierThreshold())) [[unlikely]]
+        rememberSlowPath(from);
+}
+
 inline void Heap::mutatorFence()
 {
     // We could push this condition in the lower `if` as on X86 a storeStoreFence is a compilerFence

@@ -521,12 +521,16 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, useGC, true, Normal, nullptr) \
     v(Unsigned, sleepAroundThreadLocks, 0, Normal, "With useJSThreads and assertions, a thread sleeps before one in this many locks and after as many unlocks, which makes races likely."_s) \
     v(Unsigned, validateCellLocks, 0, Normal, "With useJSThreads and assertions, 1 logs and 2 crashes on a use of an object's storage without its lock."_s) \
+    v(Bool, usePublicationBarrier, true, Normal, "Compiles a program with threads so that it can publish cells. Off is for measuring what that costs."_s) \
+    v(Bool, trackPublication, false, Normal, "With useJSThreads, publishes cells even if no thread collects locally."_s) \
+    v(Unsigned, verifyPublication, 0, Normal, "1 logs and 2 crashes on a cell that another thread can reach and that has not been published."_s) \
+    v(Unsigned, skipEveryNthPublication, 0, Normal, "For testing verifyPublication."_s) \
+    v(Bool, logPublication, false, Normal, "With verifyPublication, prints how much is local and shared at each global collection."_s) \
     v(Bool, useGlobalGC, false, Normal, nullptr) \
     v(Bool, useJSThreads, false, Normal, "Expose Thread, Lock, Condition and ThreadLocal. Turns off the JIT tiers for JavaScript."_s) \
     v(Bool, useUnsoundLocalCollection, false, Normal, "a prototype: each thread of a compiled program collects its own cells. See docs/LocalCollection.md"_s) \
     v(Unsigned, localNurserySize, 4 * MB, Normal, "bytes that a thread allocates between local collections"_s) \
     v(Bool, logLocalCollection, false, Normal, nullptr) \
-    v(Bool, verifyLocalCollection, false, Normal, "before each global collection, print the references from shared to local cells"_s) \
     v(Unsigned, minBytesToMarkInBatches, 128 * MB, Normal, "a compiled program with threads marks in batches if a collection expects to visit this much"_s) \
     v(Unsigned, maxEdenSizePerJSThread, 32 * MB, Normal, "most bytes that each allocating thread adds to what is allocated between two collections"_s) \
     v(Unsigned, maxJSThreads, 4096, Normal, "threads that can be running at once in one VMGroup"_s) \

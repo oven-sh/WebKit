@@ -1,0 +1,39 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include "HeapCell.h"
+#include "JSCJSValue.h"
+
+namespace JSC {
+
+class Collector;
+class ConservativeRoots;
+
+// A cell is born local to its VM. Before a reference to it is put where another thread can load it, that VM publishes it and all
+// that it leads to, for good. This is the barrier that sees to it, and its verifier. See docs/Publication.md.
+namespace Publication {
+
+// These allocate no cell, do not poll and run no JavaScript.
+ALWAYS_INLINE void willStore(VM& vm, const JSCell* owner, JSValue value)
+{
+    if (threadsEnabled() && value && value.isCell()) [[unlikely]]
+        willStoreSlow(vm, owner, value.asCell());
+}
+
+ALWAYS_INLINE void publish(VM& vm, JSValue value) { willStore(vm, nullptr, value); }
+
+// For a barrier that comes after its store. That is too late unless readers wait for the owner's lock, so the verifier reports the caller.
+void didStore(Heap&, const JSCell* owner, JSCell* valueIfKnown, void* caller);
+extern constinit thread_local bool hasOwnersToScan;
+void willUnlock(const void* wordOrNullForAll);
+
+void verifyHeaps(Collector&);
+void verifyUse(const HeapCell*);
+void verifyStack(Heap&, const ConservativeRoots&);
+void willVisitTable(const char* name);
+
+} } // namespace JSC::Publication

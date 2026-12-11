@@ -90,6 +90,7 @@ protected:
     JS_EXPORT_PRIVATE void executeSynchronously(AbstractSlotVisitor&);
 
 private:
+    friend class PublicationVerifier;
     friend class MarkingConstraintSet; // So it can set m_index and m_heap.
     
     SUPPRESS_FORWARD_DECL_MEMBER Heap* m_heap { nullptr }; // The heap that added this constraint. Heap is not refcounted.

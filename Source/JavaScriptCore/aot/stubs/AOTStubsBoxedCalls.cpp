@@ -35,6 +35,7 @@
 #include "AOTStubsKeyed.h"
 #include "AOTStubsOperations.h"
 #include "AOTStubsPropertyKeys.h"
+#include "AOTStubsPublication.h"
 #include "AOTStubsRegExp.h"
 #include "AOTStubsSharedArrays.h"
 #include "AOTStubsStrings.h"
@@ -897,9 +898,9 @@ static void pushSeveralOntoPlainStorageWithRoom(StubAssembler& jit, GPRReg kind,
     RELEASE_ASSERT(noOverlap(kind, butterfly, length, thisGPR, calleeGPR, instanceGPR));
     RELEASE_ASSERT(noOverlap(butterfly, length, argumentGPR(0), argumentGPR(1), argumentGPR(2), argumentGPR(3)));
     JumpList isLeftToOperation;
-    JumpList isInUse;
+    JumpList isInUse = branchIfPublished(jit, thisGPR);
     if (isShared)
-        isInUse = CellLockAssembler::tryLock(jit, thisGPR, kind, length);
+        isInUse.append(CellLockAssembler::tryLock(jit, thisGPR, kind, length));
     else
         jit.load8(Address(thisGPR, JSCell::indexingTypeAndMiscOffset()), kind);
     jit.and32(TrustedImm32(IndexingShapeAndWritabilityMask), kind);

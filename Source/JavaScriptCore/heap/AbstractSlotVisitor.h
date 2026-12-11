@@ -144,6 +144,10 @@ public:
 
     CollectionScope collectionScope() const { return m_collectionScope; }
     bool isAnalyzingHeap() const { return m_isAnalyzingHeap; }
+    // It looks for what another thread can get to, which includes weak references, and runs in the middle of any store.
+    bool isPublishing() const { return m_isPublishing; }
+    // What a shared cell keeps for one thread is a root of that thread.
+    bool skipsRootsOfThreads() const { return m_skipsRootsOfThreads; }
 
     NODELETE inline void didStartMarking(CollectionScope, bool isAnalyzingHeap); // Defined in AbstractSlotVisitorInlines.h
 
@@ -246,6 +250,8 @@ protected:
     CollectionScope m_collectionScope { CollectionScope::Full };
     // Whether any of the collection's heaps is being analyzed. Each cell is analyzed by its own VM's analyzer.
     bool m_isAnalyzingHeap { false };
+    bool m_isPublishing { false };
+    bool m_skipsRootsOfThreads { false };
 
     friend class MarkingConstraintSolver;
 };

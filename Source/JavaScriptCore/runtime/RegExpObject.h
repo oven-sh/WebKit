@@ -89,6 +89,7 @@ public:
 
     void setRegExp(VM& vm, RegExp* regExp)
     {
+        Publication::willStoreCell(vm, this, regExp);
         uintptr_t result = (m_regExpAndFlags & flagsMask) | std::bit_cast<uintptr_t>(regExp);
         m_regExpAndFlags = result;
         vm.writeBarrier(this, regExp);

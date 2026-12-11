@@ -15,6 +15,7 @@
 #include "AOTStubsCallLists.h"
 #include "AOTStubsCollections.h"
 #include "AOTStubsPropertyExtraProperties.h"
+#include "AOTStubsPublication.h"
 #include "Butterfly.h"
 #include "CellLockAssembler.h"
 #include "IndexingType.h"
@@ -429,7 +430,18 @@ static void generatePush(StubAssembler& jit)
     const GPRReg value = jit.operand(1);
     const StoreRegisters registers(jit, jit.result());
 
-    JumpList slowPath = CellLockAssembler::tryLock(jit, array, registers.bits, registers.scratch);
+    JumpList slowPath;
+    if (Options::usePublicationBarrier()) {
+        JumpList needsNothing = jit.branchIfNotCell(value);
+        JumpList arrayIsPublished = branchIfPublished(jit, array);
+        needsNothing.append(jit.jump());
+        arrayIsPublished.link(&jit);
+        if (isX86_64())
+            needsNothing.append(branchIfPublished(jit, value));
+        slowPath.append(jit.jump());
+        needsNothing.link(&jit);
+    }
+    slowPath.append(CellLockAssembler::tryLock(jit, array, registers.bits, registers.scratch));
     JumpList failedWithLock;
     JumpList doesNotFit;
     CCallHelpers::Label hasLock = jit.label();

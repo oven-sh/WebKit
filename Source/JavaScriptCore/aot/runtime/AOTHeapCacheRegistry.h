@@ -51,7 +51,6 @@ public:
     Lock& lock() { return m_lock; }
 
     template<typename Visitor> void visitRoots(Visitor&, RootVolatility);
-    void visitSharedRoots(AbstractSlotVisitor&, bool visitsTables);
     bool hasVisitedExecutionRoots() const { return m_hasVisitedExecutionRoots; }
     void zeroCachesBeforeFinalize(VM&, CollectionScope);
     void finalize(VM&, CollectionScope);

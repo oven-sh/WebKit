@@ -390,6 +390,11 @@ public:
     // Take this if you know that from->cellState() < barrierThreshold.
     JS_EXPORT_PRIVATE void writeBarrierSlowPath(const JSCell* from);
     JS_EXPORT_PRIVATE void writeBarrierSlowPath(const JSCell* from, JSCell* to);
+    // In place of a store and its barrier, since publication has to come first.
+    JS_EXPORT_PRIVATE void storeSlowPath(const JSCell* from, JSCell* to, void* slot);
+    // For what has been published already, or is kept in the cell for this thread alone.
+    void writeBarrierWithoutPublication(const JSCell* from);
+    JS_EXPORT_PRIVATE void rememberSlowPath(const JSCell* from, JSCell* to = nullptr);
     JS_EXPORT_PRIVATE StoredCellLog& storedCellLog() LIFETIME_BOUND;
 
     Heap(VM&, HeapType);
@@ -817,6 +822,7 @@ private:
     friend class DeferGCForAWhile;
     friend class HeapUtil;
     friend class MarkStackMergingConstraint;
+    friend class PublicationVerifier;
     friend class MarkedSpace;
     friend class RunningScope;
     friend class SlotVisitor;

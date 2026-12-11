@@ -20,6 +20,7 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsBarriers.h"
 #include "AOTStubsHashTables.h"
+#include "AOTStubsPublication.h"
 #include "AOTStubsSharedArrays.h"
 #include "AOTTrailingZeros.h"
 #include "AOTVector.h"
@@ -619,6 +620,8 @@ static void emitFindInSharedTable(StubAssembler& jit, TableMethod method)
         isLeftToOperation.append(jit.jump());
     };
 
+    if (method == TableMethod::MapSet || method == TableMethod::SetAdd)
+        isLeftToOperation.append(branchIfPublished(jit, registers.owner));
     JumpList isInUse = CellLockAssembler::tryLock(jit, registers.owner, registers.hash, registers.candidate);
     if (insertsUnderLock(jit))
         emitInsert(jit, registers, method == TableMethod::MapSet ? CompactTableOwner::Map : CompactTableOwner::Set);

@@ -38,6 +38,7 @@
 #include "JSWeakSet.h"
 #include "MarkedBlockCage.h"
 #include "ObjectConstructor.h"
+#include "Publication.h"
 #include <wtf/DataLog.h>
 #include <wtf/WTFProcess.h>
 
@@ -227,7 +228,12 @@ AOT_DEFINE_NEW_COLLECTION(operationAOTNewWeakSet, WeakSet, weakSetStructure)
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTBarrierSlow, void, (Instance* instance, JSCell* cell))
 {
-    instance->vm->writeBarrierSlowPath(cell);
+    instance->vm->heap.rememberSlowPath(cell);
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPublish, void, (Instance* instance, JSCell* owner, EncodedJSValue value))
+{
+    Publication::willStore(*instance->vm, owner, JSValue::decode(value));
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRememberElement, void, (Instance* instance, JSCell* array, EncodedJSValue element))
@@ -235,15 +241,15 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRememberElement, void, (Instance* 
     JSObject* owner = cellArgument<JSObject>(array, Entry::operationAOTRememberElement);
     JSValue value = JSValue::decode(element);
     if (value && value.isCell())
-        instance->vm->heap.writeBarrierSlowPath(owner, value.asCell());
+        instance->vm->heap.rememberSlowPath(owner, value.asCell());
     else
-        instance->vm->writeBarrierSlowPath(owner);
+        instance->vm->heap.rememberSlowPath(owner);
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRememberObjects, void, (Instance* instance, JSCell* first, JSCell* second))
 {
-    instance->vm->writeBarrier(first);
-    instance->vm->writeBarrier(second);
+    instance->vm->heap.writeBarrierWithoutPublication(first);
+    instance->vm->heap.writeBarrierWithoutPublication(second);
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStringConstant, JSCell*, (Instance* instance, uint32_t index))
@@ -337,6 +343,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewTemplateObject, JSCell*, (Instance* inst
         if (JSCell* madeByOtherThread = statics.at<JSCell*>(offsetOfCell))
             OPERATION_RETURN(scope, madeByOtherThread);
         publicationFence();
+        Publication::publish(cooked->vm(), cooked);
         statics.setCell(offsetOfCell, cooked);
     }
     instance->state->modules->didMakeTemplateObject(ModuleID(module), offsetOfCell);

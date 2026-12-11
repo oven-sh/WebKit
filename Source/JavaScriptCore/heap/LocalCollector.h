@@ -8,6 +8,7 @@
 #include "CollectionScope.h"
 #include "JSCJSValue.h"
 #include <wtf/BitSet.h>
+#include <wtf/BitVector.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/Seconds.h>
@@ -21,8 +22,8 @@ class JSThread;
 class MarkingConstraint;
 class SlotVisitor;
 
-// Collects the cells of one VM that no other can reach, while the others run. A PROTOTYPE, and unsound until there is a barrier that
-// calls publish(). See docs/LocalCollection.md.
+// Collects the cells of one VM that no other can reach, while the others run. A PROTOTYPE, and unsound where a cell gets to another
+// thread without the barrier. See docs/LocalCollection.md.
 class LocalCollector {
     WTF_MAKE_NONCOPYABLE(LocalCollector);
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(LocalCollector);
@@ -31,16 +32,29 @@ public:
     ~LocalCollector();
 
     static bool isShared(const HeapCell*);
-    // Shares the cell and all that it reaches. It visits them, so the caller must hold none of their locks.
+    // Shares the cell and all that it reaches. The caller may hold their cell locks, but no plain lock that visiting them takes.
     void publish(JSCell*);
     // For a cell that a weak table of the group can have. Only a global collection frees it.
     void pin(JSCell*);
     void willAddWeakEntry(JSCell* table, JSCell* key, JSValue);
     void addConstraint(MarkingConstraint& constraint) { m_constraints.append(&constraint); }
 
-    // What stands in for the barrier. It publishes later, at a point where a collection could happen.
-    bool didStore(const JSCell* owner, JSCell* valueIfKnown);
-    void publishWhatWasStored();
+    // For Publication.cpp.
+    struct ScanResult {
+        bool foundCell;
+        bool didRace;
+    };
+    ScanResult publishChildren(const JSCell*, bool mayRace);
+    bool isPublishing() const { return m_isPublishing; }
+    bool hasPrivateVariables(const JSCell* scope) const { return !m_privateVariables.isEmpty() && m_privateVariables.contains(scope); }
+    bool isPrivateVariable(const JSCell* scope, const void* slot) const;
+    Vector<std::pair<const JSCell*, void*>, 4> ownersToScan;
+
+    // For isShared() in machine code.
+    static ptrdiff_t offsetOfHandleInBlock();
+    static ptrdiff_t offsetOfSharedBitsInHandle();
+    static ptrdiff_t offsetOfIsSharedFromPreciseCell();
+
     void willStartThread(JSThread*);
     void didFinishThread(JSValue result);
 
@@ -69,11 +83,10 @@ private:
     void finishMarking();
     void removeDeadWeakEntries();
     void shareAllMarkedCells();
-    void publishRootsOfRealm();
+    void scanOwners();
     void finishPublishing();
     void noteWeakEntry(JSCell* table, JSCell* key, JSValue);
     static size_t indexInFilter(const JSCell*);
-    void verify();
 
     Heap& m_heap;
     const std::unique_ptr<Publisher> m_publisher;
@@ -88,7 +101,11 @@ private:
     WTF::BitSet<1 << 16> m_filterOfWeakKeys;
 
     Vector<JSCell*> m_storedCells;
-    HashSet<const JSCell*> m_ownersOfUnknownStores;
+    // Out of the way of local collections. They are grey, so the global collector has to get them back.
+    Vector<const JSCell*> m_rememberedSharedCells;
+    HashMap<const JSCell*, BitVector> m_privateVariables;
+    bool m_isPublishing { false };
+    bool m_hasPublishedRoots { false };
 
     size_t m_nurserySize;
     size_t m_startOfNursery { 0 };

@@ -230,6 +230,26 @@ macro callLeaf(function)
     pop PC, PB
 end
 
+# At the start of a handler that may store m_value into that operand. loadSite() puts the third argument into a2.
+macro publishBeforeStore(size, get, owner, loadSite)
+    get(owner, t0)
+    loadConstantOrVariableCell(size, t0, t3, .needsNothing)
+    loadCurrentVM(t1)
+    loadb JSCell::m_cellState[t3], t0
+    bia t0, (constexpr (VM::offsetOfHeapBarrierThreshold()))[t1], .needsNothing
+    loadSite()
+    get(m_value, t0)
+    loadConstantOrVariableCell(size, t0, a1, .needsNothing)
+    move t3, a0
+    loadCurrentVM(a3)
+    callLeaf(_llint_will_store)
+.needsNothing:
+end
+
+macro publishBeforeStoreInto(size, get, owner)
+    publishBeforeStore(size, get, owner, macro () move 0, a2 end)
+end
+
 # virtualThunkFor(). Leaves the entry point in t1 and the CodeBlock in t5.
 macro loadCodeOfFunction(function, slow)
     bbneq JSCell::m_type[function], JSFunctionType, slow
@@ -637,8 +657,9 @@ getOwnPropertyOpWithThreads(get_private_name, OpGetPrivateName, macro (size, get
 end)
 
 # For the callbacks the base is in t3 and the metadata in t5.
-macro storeOpWithThreads(opcodeName, opcodeStruct, otherStructure, check, store)
+macro storeOpWithThreads(opcodeName, opcodeStruct, publish, otherStructure, check, store)
     threadsOp(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, metadata, return)
+        publish(size, get)
     .again:
         get(m_base, t0)
         loadOperandInRegister(size, t0, t3, .slow)
@@ -688,7 +709,7 @@ macro storeCachedProperty(opcodeStruct, size, get)
     storePropertyAtVariableOffset(t1, t6, t2)
 end
 
-storeOpWithThreads(put_by_id, OpPutById, macro (size, get, dispatch, again, slow)
+storeOpWithThreads(put_by_id, OpPutById, macro (size, get) publishBeforeStoreInto(size, get, m_base) end, macro (size, get, dispatch, again, slow)
     move 0, a1
     getu(size, OpPutById, m_flags, t0)
     btinz t0, constexpr PutByIdFlagsFits::s_isDirectBit, .isDirect
@@ -724,7 +745,7 @@ end, macro (size, get)
     storeCachedProperty(OpPutById, size, get)
 end)
 
-storeOpWithThreads(put_private_name, OpPutPrivateName, macro (size, get, dispatch, again, slow) end, macro (size, get, slow)
+storeOpWithThreads(put_private_name, OpPutPrivateName, macro (size, get) publishBeforeStoreInto(size, get, m_base) end, macro (size, get, dispatch, again, slow) end, macro (size, get, slow)
     get(m_property, t0)
     loadConstantOrVariable(size, t0, t1)
     bpneq t1, OpPutPrivateName::Metadata::m_property[t5], slow
@@ -732,7 +753,7 @@ end, macro (size, get)
     storeCachedProperty(OpPutPrivateName, size, get)
 end)
 
-storeOpWithThreads(set_private_brand, OpSetPrivateBrand, macro (size, get, dispatch, again, slow) end, macro (size, get, slow)
+storeOpWithThreads(set_private_brand, OpSetPrivateBrand, macro (size, get) end, macro (size, get, dispatch, again, slow) end, macro (size, get, slow)
     get(m_brand, t0)
     loadConstantOrVariable(size, t0, t1)
     bpneq t1, OpSetPrivateBrand::Metadata::m_brand[t5], slow
@@ -814,6 +835,7 @@ end
 
 macro putByValOpWithThreads(opcodeName, opcodeStruct, putInTypedArray)
     threadsOp(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, metadata, return)
+        publishBeforeStoreInto(size, get, m_base)
         get(m_base, t0)
         loadOperandInRegister(size, t0, t3, .slow)
         btqnz t3, notCellMask, .slow
@@ -938,6 +960,7 @@ macro storeInFixedSlot(size, get, dispatch, offsetOfSlots)
 end
 
 threadsOp(op_put_to_scope, OpPutToScope, macro (size, get, dispatch, metadata, return)
+    publishBeforeStore(size, get, m_scope, macro () metadata(a2, t0) end)
     metadata(t5, t0)
     loadi OpPutToScope::Metadata::m_getPutInfo + GetPutInfo::m_operand[t5], t0
     andi ResolveTypeMask, t0
@@ -961,12 +984,14 @@ threadsOp(op_put_to_scope, OpPutToScope, macro (size, get, dispatch, metadata, r
 end)
 
 threadsOp(op_put_internal_field, OpPutInternalField, macro (size, get, dispatch, metadata, return)
+    publishBeforeStoreInto(size, get, m_base)
     loadVariable(get, m_base, t3)
     getu(size, OpPutInternalField, m_index, t5)
     storeInFixedSlot(size, get, dispatch, JSInternalFieldObjectImpl_internalFields)
 end)
 
 threadsOp(op_put_to_arguments, OpPutToArguments, macro (size, get, dispatch, metadata, return)
+    publishBeforeStoreInto(size, get, m_arguments)
     loadVariable(get, m_arguments, t3)
     getu(size, OpPutToArguments, m_index, t5)
     storeInFixedSlot(size, get, dispatch, DirectArguments_storage)
@@ -1048,6 +1073,9 @@ _llint_threads_array_push_thunk:
     btinz t0, CellIsLockedOrShared, .threadsPushHostFunction
     encodeElement(t5, .threadsPushHostFunction)
     andq t7, t2
+    btqnz t2, .threadsPushPublishesNothing
+    bbbeq JSCell::m_cellState[t3], constexpr sharedThreshold, .threadsPushHostFunction
+.threadsPushPublishesNothing:
     tryLockCell(t3, t1, .threadsPushHostFunction)
     loadp JSObjectWithButterfly::m_butterfly[t3], t7
     loadi -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t7], t1

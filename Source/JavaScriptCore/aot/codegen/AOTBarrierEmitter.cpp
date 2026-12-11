@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <utility>
 #include <wtf/HashMap.h>
+#include "AOTPublishedOperands.h"
 
 #if COMPILER(CLANG)
 #pragma clang attribute push(__attribute__((minsize)), apply_to = function)
@@ -205,11 +206,7 @@ void BarrierEmitter::elementBarrierAfterStore(const ValueContext& store, CellPoi
         m_out.branch(isCell(value).value(), normalEdge(isStoredCell), normalEdge(next));
         m_out.appendTo(isStoredCell);
         static_assert(!static_cast<unsigned>(CellState::PossiblyBlack));
-        // An old cell can still be local.
-        if (m_generator.program().usesThreads)
-            m_out.jump(remembers);
-        else
-            m_out.branch(m_out.load8ZeroExt32(m_out.address(m_heaps.collectorState, value.value(), JSCell::cellStateOffset())), normalEdge(remembers), normalEdge(next));
+        m_out.branch(m_out.load8ZeroExt32(m_out.address(m_heaps.collectorState, value.value(), JSCell::cellStateOffset())), normalEdge(remembers), normalEdge(next));
         m_out.appendTo(remembers);
         callBarrierStub(store, rememberElement(), { array.value(), value.value() }, { .isOnRarePath = true });
         m_out.jump(next);
@@ -264,6 +261,38 @@ void BarrierEmitter::fenceBeforePublication(const ValueContext& shared)
     });
     if (mayRetainCell)
         m_out.fence();
+}
+
+// A young owner has been given to nothing yet. A later barrier does not cover this one.
+void BarrierEmitter::publishRetainedOperands(const ValueContext& store)
+{
+    forEachOperandToPublish(store.opcode(), store.value(), m_plan, [&](ValueID owner, ValueID stored) {
+        auto isWord = [&](ValueID id) { return typeOf(id).hasCells() && isSameWord(operationAt(id).representation, Representation::JSValue); };
+        if (!isWord(stored) || (owner && (!isWord(owner) || m_generator.ownerIsYoung(store.id()))))
+            return;
+        LValue value = get(stored).value;
+        if (!owner)
+            return callBarrierStub(store, publish(), { m_out.constInt64(0), value }, { });
+        const Operation& definition = operationAt(definitionOf(owner));
+        if (Operation::opcodesWithStorage.contains(definition.opcode) && definition.storage() == AllocationStorage::Frame)
+            return;
+
+        LValue cell = get(owner).value;
+        LBasicBlock slowPath = newBlock();
+        LBasicBlock continuation = newBlock();
+        ScopeFork fork = m_out.forkScope();
+        if (operationAt(owner).representation == Representation::JSValue) {
+            LBasicBlock ownerIsCell = newBlock();
+            m_out.branch(isCell(Boxed(cell)).value(), normalEdge(ownerIsCell), rareEdge(continuation));
+            m_out.appendToArm(ownerIsCell, fork);
+        }
+        LValue state = m_out.load8ZeroExt32(m_out.address(m_heaps.collectorState, cell, JSCell::cellStateOffset()));
+        m_out.branch(m_out.above(state, m_out.constInt32(sharedThreshold)), normalEdge(continuation), rareEdge(slowPath));
+        m_out.appendToArm(slowPath, fork);
+        callBarrierStub(store, publish(), { cell, value }, { .isOnRarePath = true });
+        m_out.jump(continuation);
+        m_out.appendToJoin(continuation, fork);
+    });
 }
 
 bool BarrierEmitter::maySubscribe(const ValueContext& value) const

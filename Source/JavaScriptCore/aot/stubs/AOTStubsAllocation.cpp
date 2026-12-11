@@ -22,6 +22,7 @@
 #include "AOTStubsBarriers.h"
 #include "AOTStubsField.h"
 #include "AOTStubsObjectCreation.h"
+#include "AOTStubsPublication.h"
 #include "CompleteSubspace.h"
 #include "JSArrayBufferView.h"
 #include "JSObject.h"
@@ -824,6 +825,7 @@ static void growExtension(StubAssembler& jit, ExtensionGrowth growth, GPRReg own
 
 void addGranuleToLockedObject(StubAssembler& jit, GPRReg object, GPRReg slotData, GPRReg scratch, JumpList& cannot)
 {
+    cannot.append(branchIfPublished(jit, object));
     if (jit.options().useWideReferences) {
         cannot.append(jit.jump());
         return;

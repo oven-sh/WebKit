@@ -124,6 +124,7 @@ inline void StructureRareData::setCachedPropertyNameEnumerator(VM& vm, Structure
     EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     m_cachedPropertyNameEnumeratorWatchpoints = FixedVector<StructureChainInvalidationWatchpoint>();
     bool validatedViaWatchpoint = tryCachePropertyNameEnumeratorViaWatchpoint(vm, baseStructure, chain);
+    Publication::willStoreCell(vm, this, enumerator);
     m_cachedPropertyNameEnumeratorAndFlag = ((validatedViaWatchpoint ? 0 : cachedPropertyNameEnumeratorIsValidatedViaTraversingFlag) | std::bit_cast<uintptr_t>(enumerator));
     vm.writeBarrier(this, enumerator);
 }

@@ -22,6 +22,7 @@
 #include "JSCInlines.h"
 #include "LocalAllocator.h"
 #include "MarkedBlockCage.h"
+#include "Publication.h"
 #include "Symbol.h"
 #include "TopExceptionScope.h"
 #include <wtf/OSAllocator.h>
@@ -133,6 +134,7 @@ JSString* ProgramStrings::constant(VM& vm, uint32_t number)
         return cell;
     JSString* cell = string(vm, m_image.text().stringConstant(number), Made::Once);
     reinterpret_cast<uint8_t*>(cell)[JSCell::typeInfoFlagsOffset()] |= ConstantCellWords::flagOfStringConstant;
+    Publication::publish(vm, cell);
     publicationFence();
     Locker locker { m_state.caches->lock() };
     if (m_usesWideReferences)

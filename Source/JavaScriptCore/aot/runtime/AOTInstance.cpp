@@ -99,6 +99,7 @@
 #include "Opcode.h"
 #include "Options.h"
 #include "ParserArena.h"
+#include "Publication.h"
 #include "ReservedRangeHeap.h"
 #include "SlotVisitorInlines.h"
 #include "StringConstructor.h"
@@ -1900,6 +1901,7 @@ void ProgramStatics::write(Instance& instance, SlotData slot, JSValue value)
         statics.didWriteVariable(slot.offset);
         return;
     }
+    Publication::publish(vmOfCurrentThread(*instance.vm), value);
     bool didWrite = tryWriteSlot(instance, representation, address, value);
     RELEASE_ASSERT(didWrite);
     statics.didWriteVariable(slot.offset);

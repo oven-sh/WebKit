@@ -51,6 +51,7 @@
 #include "PropertyNameArray.h"
 #include "PropertyRun.h"
 #include "ProxyObject.h"
+#include "Publication.h"
 #include "ReflectObject.h"
 #include "RegExpObject.h"
 #include "ResourceExhaustion.h"
@@ -2241,6 +2242,7 @@ static bool mustStopOtherThreadsToSetPrototype(VM& vm, JSObject* object, JSValue
 
 void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
 {
+    Publication::willStore(vm, this, prototype);
     willBecomePrototypeOfLockedObject(vm, prototype);
     CellLocker threadLocker { this };
     ASSERT(prototype.isObject() || prototype.isNull());

@@ -35,15 +35,19 @@ enum class CellState : uint8_t {
     PossiblyBlack = 0,
     
     // The object is in eden. During GC, this means that the object has not been marked yet.
-    DefinitelyWhite = 1,
+    DefinitelyWhite = 2,
 
     // This sorta means that the object is grey - i.e. it will be scanned. Or it could be white
     // during a full collection if its mark bit is clear. That would happen if it had been black,
     // got barriered, and we did a full collection.
-    PossiblyGrey = 2
+    PossiblyGrey = 1,
+
+    // PossiblyGrey, and known not to be shared. See Publication.h.
+    LocalGrey = 3,
 };
 
 static constexpr unsigned blackThreshold = 0; // x <= blackThreshold means x is PossiblyOldOrBlack.
+static constexpr unsigned sharedThreshold = 1; // x <= sharedThreshold means that the cell may be black or shared.
 static constexpr unsigned tautologicalThreshold = 100; // x <= tautologicalThreshold is always true.
 
 inline bool isWithinThreshold(CellState cellState, unsigned threshold)

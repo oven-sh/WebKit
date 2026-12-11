@@ -678,6 +678,9 @@ ALWAYS_INLINE void Structure::visitFields(Structure* thisObject, Visitor& visito
     bool isAnalyzingHeap = false;
     if constexpr (requires { visitor.isAnalyzingHeap(); })
         isAnalyzingHeap = visitor.isAnalyzingHeap();
+    // The thread may be using the table.
+    if constexpr (std::is_same_v<Visitor, AbstractSlotVisitor>)
+        isAnalyzingHeap |= visitor.isPublishing();
 
     if (thisObject->isPinnedPropertyTable() || thisObject->protectPropertyTableWhileTransitioning()) {
         // NOTE: This can interleave in pin(), in which case it may see a null property table.

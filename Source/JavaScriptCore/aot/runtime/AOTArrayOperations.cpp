@@ -33,6 +33,7 @@
 #include "JSArrayInlines.h"
 #include "JSCInlines.h"
 #include "JSObjectVisitInlines.h"
+#include "Publication.h"
 #include "TypedArrayAdaptors.h"
 #include <algorithm>
 #include <bit>
@@ -1093,6 +1094,7 @@ unsigned pushToFullVector(VM& vm, JSArray* array, JSValue value)
     unsigned length = array->butterfly()->publicLength();
     if (length != array->butterfly()->vectorLength() || !growFullVector(vm, array, length))
         return 0;
+    Publication::willStore(vm, array, value);
     Butterfly* butterfly = array->butterfly();
     if (mode == ArrayWithDouble)
         butterfly->contiguousDouble().at(array, length) = value.asNumber();
