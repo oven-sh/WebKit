@@ -417,6 +417,11 @@ void Access::store(PutMode mode)
     };
     JumpList isPresent;
     auto lockAndLocateField = [&](const CachedSlot& slot, JumpList& isAbsent) {
+        // storeField() tests the value's type for a holder of this realm.
+        if (!jit.options().hasOneInstance) {
+            loadStructure(jit, receiver, T11);
+            slowPath.append(branchIfNotOfThisRealm(jit, T11));
+        }
         lock();
         failedWithLock.append(jit.branchTest32(CCallHelpers::NonZero, orderWord, TrustedImm32(integrityBitsBlockingStore(operationFor(mode)))));
         const FieldAddressRegisters field = locateField(slot, failedWithLock);
