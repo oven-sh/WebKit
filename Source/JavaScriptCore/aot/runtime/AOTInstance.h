@@ -338,6 +338,7 @@ struct ThreadWords {
     InternalFieldTuple* asyncContextData;
     RegExpGlobalData* regExpGlobalData;
     WeakRandom* weakRandom;
+    void* recentLastIndices;
     uint32_t indexInGroup;
 };
 

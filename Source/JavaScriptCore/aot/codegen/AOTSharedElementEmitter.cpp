@@ -23,10 +23,13 @@
 #include "AOTStubsArrays.h"
 #include "AOTStubsCollections.h"
 #include "AOTStubsOwnership.h"
+#include "AOTStubsRegExp.h"
 #include "AOTStubsSharedArrays.h"
 #include "AOTStubsSharedProperties.h"
 #include "AOTSweep.h"
 #include "AllowMacroScratchRegisterUsage.h"
+#include "RegExpObject.h"
+#include "VMGroup.h"
 #include <wtf/text/MakeString.h>
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -456,6 +459,23 @@ bool SharedElementEmitter::sharesRegExpMadeBy(const OperationContext& context) c
 {
     Origin origin = context.origin();
     return m_facts.sharing().sharesRegExpMadeAt(m_code.inlineFrames()[origin.inlineFrame].callee, origin.position);
+}
+
+Boxed SharedElementEmitter::loadRecentLastIndexOrElse(Boxed receiver, LBasicBlock otherwise)
+{
+    return Boxed(loadWithoutLock({ receiver.value() }, otherwise, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        failed.append(findRecentLastIndex(jit, params[1].gpr(), params[0].gpr()));
+        loadRecentLastIndex(jit, params[0].gpr(), params[0].gpr());
+    }));
+}
+
+void SharedElementEmitter::storeRecentLastIndexOrElse(Boxed receiver, Boxed number, LBasicBlock otherwise)
+{
+    LValue store = loadWithoutLock({ receiver.value(), number.value() }, otherwise, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        failed.append(findRecentLastIndex(jit, params[1].gpr(), params[0].gpr()));
+        storeRecentLastIndex(jit, params[1].gpr(), params[0].gpr(), params[2].gpr());
+    });
+    m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
 }
 
 CellPointer SharedElementEmitter::markRegExpIfShared(const OperationContext& context, CellPointer created)

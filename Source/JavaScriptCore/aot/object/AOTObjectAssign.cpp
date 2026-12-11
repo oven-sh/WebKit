@@ -582,13 +582,13 @@ static ALWAYS_INLINE uint64_t loadSlotBits(unsigned width, const void* slot)
 {
     switch (width) {
     case 1:
-        return *static_cast<const uint8_t*>(slot);
+        return *static_cast<const volatile uint8_t*>(slot);
     case 2:
-        return *static_cast<const uint16_t*>(slot);
+        return *static_cast<const volatile uint16_t*>(slot);
     case 4:
-        return *static_cast<const uint32_t*>(slot);
+        return *static_cast<const volatile uint32_t*>(slot);
     case 8:
-        return *static_cast<const uint64_t*>(slot);
+        return *static_cast<const volatile uint64_t*>(slot);
     }
     RELEASE_ASSERT_NOT_REACHED();
 }

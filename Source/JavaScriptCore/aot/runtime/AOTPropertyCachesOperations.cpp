@@ -1695,6 +1695,9 @@ static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedString
     ++instance->propertyCaches.slowPathReadCount;
     if (RegExpObject* regExp = regExpIfNamesLastIndex(vm, base, uid))
         return regExp->getLastIndex();
+    // Their locks guard nothing that is read here.
+    if (base.isCell() && (base.asCell()->type() == ProxyObjectType || (base.isObject() && isModuleNamespace(asObject(base)))) && !uid->isSymbol() && findSlotOfSharedObject(instance, base.asCell()->structure(), uid, SlotAccess::Read))
+        RELEASE_AND_RETURN(scope, asObject(base)->get(globalObject, PropertyName(uid)));
     SharedCellLocker locker { cellToLock(base) };
     flattenSharedTableThatIsOnlyRead(vm, base);
     NamedAccess access { instance, Identifier::fromUid(vm, uid), std::nullopt };
@@ -1730,7 +1733,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* 
     if (JSValue value = lookUpUnlessDueForFiling(instance, base, nameOfKeyOfSharedObject(property)).value)
         OPERATION_RETURN(scope, JSValue::encode(value));
     SharedCellLocker locker { cellToLock(base) };
-    if (property.isString() && isSharedDictionary(base)) {
+    if ((property.isString() || property.isSymbol()) && isSharedDictionary(base)) {
         if (EncodedJSValue found = operationAOTGetByValGeneric(instance, base.asCell(), property.asCell()))
             OPERATION_RETURN(scope, found);
         OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
@@ -1824,7 +1827,9 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedByVal, void, (Instance* instance, 
     }
 
     CellLocker locker { cellToLock(base) };
-    if (property.isString() && isSharedDictionary(base) && operationAOTPutByValGeneric(instance, base.asCell(), property.asCell(), encodedValue) == static_cast<size_t>(LeafAnswer::Yes))
+    // That also makes a dictionary of an object whose keys do not come again.
+    bool isTable = (base.isCell() && base.asCell()->classInfo() == JSFinalObject::info()) || (property.isString() && isSharedDictionary(base));
+    if (isTable && (property.isString() || property.isSymbol()) && operationAOTPutByValGeneric(instance, base.asCell(), property.asCell(), encodedValue) == static_cast<size_t>(LeafAnswer::Yes))
         OPERATION_RETURN(scope);
     OPERATION_RETURN_IF_EXCEPTION(scope);
     UniquedStringImpl* uid = base.isObject() ? nameOfKeyOfSharedObject(property) : nullptr;

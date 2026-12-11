@@ -255,8 +255,10 @@ those points order the accesses cannot tell. A value for each thread would not d
 - The keys of the table are weak and its values strong. Making the property read-only fixes it for all threads, at what the thread that does so sees.
 
 Only a RegExp that `isSharedByThreads()` from its birth uses the table: in the interpreter all that the program makes, and in compiled code those that the
-analysis calls `Shared` (`sharesRegExpMadeAt()`). To machine code its `lastIndex` looks read-only, which sends every store to C++ and costs other RegExps no test.
-So it is never a *private* `HeldRegExp`, for which that test is left out. A shared read calls C++ too. A compiled match that does not use the value only tests
+analysis calls `Shared` (`sharesRegExpMadeAt()`). To machine code its `lastIndex` looks read-only, which costs other RegExps no test.
+So it is never a *private* `HeldRegExp`, for which that test is left out. Shared reads, stores and the stubs that match look for it among the recent entries of
+the table, which are mapped directly, and otherwise call C++. Those stores take no lock, so a compiled program stops its other threads to make the `lastIndex`
+of a shared `/g` or `/y` RegExp read-only. A compiled match that does not use the value only tests
 that the word in the object is a number, so in a race it may skip a `valueOf()`. While the table has entries `awaitMustSuspend` is set, so the next job starts in C++.
 
 ## Promises and generators
