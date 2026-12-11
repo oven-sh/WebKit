@@ -925,6 +925,8 @@ std::optional<Identifier> nameOfShortArray(Instance* instance, JSValue key)
 
 Identifier toPropertyKey(Instance* instance, JSValue key)
 {
+    if (key.isInt32())
+        return instance->vm->numericStrings.addJSString(*instance->vm, key.asInt32())->toIdentifier(instance->globalObject);
     if (std::optional<Identifier> name = nameOfShortArray(instance, key))
         return WTF::move(*name);
     auto scope = DECLARE_THROW_SCOPE(*instance->vm);
