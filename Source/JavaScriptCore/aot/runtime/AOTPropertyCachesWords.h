@@ -565,8 +565,10 @@ struct PropertyCacheWords {
     SlotHandlers handlers;
 #endif
     static constexpr unsigned shiftOfPlaceOfStructureBelowBuiltinClass = structureIDPlaceShift;
-    static constexpr unsigned numberOfStructuresBelowBuiltinClasses = 64;
+    static constexpr unsigned numberOfStructuresBelowBuiltinClasses = 32;
     uint32_t structuresBelowBuiltinClasses[numberOfStructuresBelowBuiltinClasses];
+    static constexpr unsigned numberOfTypedArraySubclassStructures = 32;
+    uint32_t typedArraySubclassStructures[numberOfTypedArraySubclassStructures];
 
     static constexpr unsigned shiftOfErrorWithMessage = structureIDPlaceShift;
     static constexpr unsigned numberOfErrorsWithMessage = 64;
@@ -584,6 +586,7 @@ struct PropertyCacheWords {
 
     uint32_t& placeOfErrorWithMessage(uint32_t structureID) { return errorsWithMessage[structureID >> shiftOfErrorWithMessage & (numberOfErrorsWithMessage - 1)]; }
     uint32_t& placeOfStructureBelowBuiltinClass(uint32_t structureID) { return structuresBelowBuiltinClasses[structureID >> shiftOfPlaceOfStructureBelowBuiltinClass & (numberOfStructuresBelowBuiltinClasses - 1)]; }
+    uint32_t& placeOfTypedArraySubclassStructure(uint32_t structureID) { return typedArraySubclassStructures[structureID >> shiftOfPlaceOfStructureBelowBuiltinClass & (numberOfTypedArraySubclassStructures - 1)]; }
     void forgetPrototypeChainFilters()
     {
         if (!std::exchange(prototypeChainFiltersMayBeFilled, 0))

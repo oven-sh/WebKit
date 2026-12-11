@@ -474,8 +474,8 @@ static void emitLengthAtSite(StubAssembler& jit, std::optional<int32_t> asked, L
     jit.load32(Address(receiver, JSCell::structureIDOffset()), key);
     Jump isBuffer = jit.branch32(CCallHelpers::Equal, key, Address(instanceGPR, Instance::offsetOfReceiverStructureID(Receiver::Buffer)));
     jit.urshift32(key, TrustedImm32(PropertyCacheWords::shiftOfPlaceOfStructureBelowBuiltinClass), scratch);
-    jit.and32(TrustedImm32(PropertyCacheWords::numberOfStructuresBelowBuiltinClasses - 1), scratch);
-    jit.load32(BaseIndex(instanceGPR, scratch, CCallHelpers::TimesFour, AOT_INSTANCE_OFFSET(propertyCaches.structuresBelowBuiltinClasses)), scratch);
+    jit.and32(TrustedImm32(PropertyCacheWords::numberOfTypedArraySubclassStructures - 1), scratch);
+    jit.load32(BaseIndex(instanceGPR, scratch, CCallHelpers::TimesFour, AOT_INSTANCE_OFFSET(propertyCaches.typedArraySubclassStructures)), scratch);
     goesOn.append(jit.branch32(CCallHelpers::NotEqual, key, scratch));
     isBuffer.link(&jit);
     isAsItsClassMakesIt.link(&jit);

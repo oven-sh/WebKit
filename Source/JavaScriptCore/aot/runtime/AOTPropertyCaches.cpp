@@ -3183,25 +3183,32 @@ StructuresBelowBuiltinClasses::StructuresBelowBuiltinClasses(State& state)
 
 void StructuresBelowBuiltinClasses::dropChainDependent(VM&, uint32_t structureID, UniquedStringImpl*)
 {
-    uint32_t& place = m_state.instance.propertyCaches.placeOfStructureBelowBuiltinClass(structureID);
-    if (place == structureID)
-        place = 0;
+    PropertyCacheWords& words = m_state.instance.propertyCaches;
+    for (uint32_t* place : { &words.placeOfStructureBelowBuiltinClass(structureID), &words.placeOfTypedArraySubclassStructure(structureID) }) {
+        if (*place == structureID)
+            *place = 0;
+    }
 }
 
 bool StructuresBelowBuiltinClasses::hasChainDependent(VM&, uint32_t structureID, UniquedStringImpl*) const
 {
-    return m_state.instance.propertyCaches.placeOfStructureBelowBuiltinClass(structureID) == structureID;
+    PropertyCacheWords& words = m_state.instance.propertyCaches;
+    return words.placeOfStructureBelowBuiltinClass(structureID) == structureID || words.placeOfTypedArraySubclassStructure(structureID) == structureID;
 }
 
 size_t StructuresBelowBuiltinClasses::removeDeadEntries(VM& vm, CollectionScope)
 {
     size_t numberCleared = 0;
-    for (uint32_t& place : m_state.instance.propertyCaches.structuresBelowBuiltinClasses) {
-        if (!place || vm.heap.isMarked(std::bit_cast<StructureID>(place).decode()))
-            continue;
-        place = 0;
-        ++numberCleared;
-    }
+    auto clearDeadEntries = [&](std::span<uint32_t> places) {
+        for (uint32_t& place : places) {
+            if (!place || vm.heap.isMarked(std::bit_cast<StructureID>(place).decode()))
+                continue;
+            place = 0;
+            ++numberCleared;
+        }
+    };
+    clearDeadEntries(m_state.instance.propertyCaches.structuresBelowBuiltinClasses);
+    clearDeadEntries(m_state.instance.propertyCaches.typedArraySubclassStructures);
     return numberCleared;
 }
 
@@ -3215,15 +3222,22 @@ BuiltinClassID StructuresBelowBuiltinClasses::classAbove(Structure* structure) c
     return { };
 }
 
+uint32_t& StructuresBelowBuiltinClasses::placeOf(Structure* structure) const
+{
+    PropertyCacheWords& words = m_state.instance.propertyCaches;
+    uint32_t structureID = structure->id().bits();
+    return isTypedArrayType(structure->typeInfo().type()) ? words.placeOfTypedArraySubclassStructure(structureID) : words.placeOfStructureBelowBuiltinClass(structureID);
+}
+
 bool StructuresBelowBuiltinClasses::holds(Structure* structure) const
 {
-    return m_state.instance.propertyCaches.placeOfStructureBelowBuiltinClass(structure->id().bits()) == structure->id().bits();
+    return placeOf(structure) == structure->id().bits();
 }
 
 void StructuresBelowBuiltinClasses::keep(Structure* structure, std::span<JSObject* const> changeableObjects)
 {
     m_state.chainDependents->add(changeableObjects, { nullptr, structure->id().bits(), m_ownerID });
-    m_state.instance.propertyCaches.placeOfStructureBelowBuiltinClass(structure->id().bits()) = structure->id().bits();
+    placeOf(structure) = structure->id().bits();
     countEvent(*m_state.instance.vm, RuntimeCounterID::StructuresInheritingBuiltinMethods);
 }
 

@@ -182,6 +182,8 @@ public:
     void keep(Structure*, std::span<JSObject* const> changeableObjects);
 
 private:
+    uint32_t& placeOf(Structure*) const;
+
     State& m_state;
     ChainDependentOwnerID m_ownerID;
     Vector<std::pair<JSType, BuiltinClassID>, 2> m_classes;
