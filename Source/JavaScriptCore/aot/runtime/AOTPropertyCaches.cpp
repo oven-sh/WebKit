@@ -1879,8 +1879,12 @@ void PropertyCaches::cache(const CachedAccess& access, const PropertyAnswer& ans
         didAddProperty(structure, answer.newStructure);
     if (access.access == SlotAccess::Read)
         m_errorsWithMessage.keepIfRead(structure, access.name.uid);
-    if (access.access == SlotAccess::Read)
+    if (access.access == SlotAccess::Read) {
         keepIfBelowBuiltinClass(structure);
+        bool isLengthOfView = answer.kind == PropertyAnswerKind::TypedArrayLength && !answer.readsByteOffset && access.name.uid == m_vm.propertyNames->length.impl();
+        if (isLengthOfView && !structure->isDictionary() && !structure->hasPolyProto() && !m_structuresBelowBuiltinClasses.holds(structure))
+            m_structuresBelowBuiltinClasses.keep(structure, answer.changeableObjects.span());
+    }
 }
 
 static unsigned hashOfName(UniquedStringImpl* uidOrNull)
