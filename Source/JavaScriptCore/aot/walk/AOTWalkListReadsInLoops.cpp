@@ -7708,6 +7708,7 @@ bool compareWithStoredArrays(Walker& walker, const BodyValue& read, Reference li
     if (!walker.has(Mechanism::Folding) || walker.listsAreStruckInRow() || !list.isValue() || !walker.iterationsRunNoOtherCode() || !walker.isInvariantInSpecializedVersion(list) || !tryHoistAliasChecks(walker, read, list, Walker::IterationPurity::EffectFree))
         return false;
     walker.noteUntouchedArray(list);
+    walker.recordNumberReadNearStores();
     walker.count(StatisticID::ArraysComparedWithStoredArrays);
     return true;
 }
