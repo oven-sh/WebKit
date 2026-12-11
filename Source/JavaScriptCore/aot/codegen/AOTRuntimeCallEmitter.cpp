@@ -900,8 +900,6 @@ ALWAYS_INLINE_INTO_OTHER_FILES void RuntimeCallEmitter::fillRequest(CallRequest&
 
 StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, const CallRequest& request)
 {
-    if (context && context->isShared()) [[unlikely]]
-        SharedElementEmitter(generator()).checkCall(*context, request.key, request.entry);
     StubKey key = request.key;
     const CallOptions& options = *request.options;
     RELEASE_ASSERT(!options.immediate || !options.numberedImmediate);
@@ -925,8 +923,11 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     RELEASE_ASSERT(!branchesOnFlags || resultKind == StubResult::Flags);
 
     std::optional<Effects> effectsOfCalleeSayingLess;
-    if (generator().watchesCalls()) [[unlikely]]
+    if (generator().watchesCalls()) [[unlikely]] {
+        if (context && context->isShared())
+            SharedElementEmitter(generator()).checkCall(*context, request.key, request.entry);
         generator().zeroCountsAtCall(*request.effectsOfCallee);
+    }
     if (generator().watchesCalls() && m_options.understatedEffects) [[unlikely]] {
         effectsOfCalleeSayingLess = *request.effectsOfCallee;
         UnderstatedEffects row = UnderstatedEffects::decode(m_options.understatedEffects);

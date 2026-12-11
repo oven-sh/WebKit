@@ -91,6 +91,34 @@ const CodeGenerator::TerminatorDispatchers& CodeGenerator::terminatorDispatchers
     return dispatchers;
 }
 
+const CodeGenerator::OperationDispatchers& CodeGenerator::operationDispatchersWithThreads()
+{
+    static constexpr OperationDispatchers dispatchers = [] {
+        OperationDispatchers result { };
+        result.fill([](CodeGenerator& generator, const ValueContext& value) {
+            if (value->isShared())
+                return generator.dispatchShared(value);
+            operationDispatchers()[static_cast<size_t>(value.opcode())](generator, value);
+        });
+        return result;
+    }();
+    return dispatchers;
+}
+
+const CodeGenerator::TerminatorDispatchers& CodeGenerator::terminatorDispatchersWithThreads()
+{
+    static constexpr TerminatorDispatchers dispatchers = [] {
+        TerminatorDispatchers result { };
+        result.fill([](CodeGenerator& generator, const TerminatorContext& terminator) {
+            if (terminator->isShared())
+                return generator.dispatchShared(terminator);
+            terminatorDispatchers()[static_cast<size_t>(terminator.kind())](generator, terminator);
+        });
+        return result;
+    }();
+    return dispatchers;
+}
+
 void CodeGenerator::dispatchShared(const ValueContext& value)
 {
     if (const Bursts::Part* part = BurstEmitter::partOf(code(), value.id()))
@@ -100,7 +128,7 @@ void CodeGenerator::dispatchShared(const ValueContext& value)
     if (SharedElementEmitter::opcodes.contains(value.opcode()))
         SharedElementEmitter(*this).generate(value);
     else
-        m_operationDispatchers[static_cast<size_t>(value.opcode())](*this, value);
+        operationDispatchers()[static_cast<size_t>(value.opcode())](*this, value);
     SharedElementEmitter(*this).checkLoads(value, first);
 }
 
@@ -108,7 +136,7 @@ void CodeGenerator::dispatchShared(const TerminatorContext& terminator)
 {
     forgetLoadsAtSharedOperation();
     unsigned first = m_proc.numberOfOperations();
-    m_terminatorDispatchers[static_cast<size_t>(terminator.kind())](*this, terminator);
+    terminatorDispatchers()[static_cast<size_t>(terminator.kind())](*this, terminator);
     SharedElementEmitter(*this).checkLoads(terminator, first);
 }
 

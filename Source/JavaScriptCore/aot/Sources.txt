@@ -39,7 +39,6 @@ aot/codegen/AOTArrayStorageBuiltinEmitter.cpp
 aot/codegen/AOTBarrierEmitter.cpp
 aot/codegen/AOTBigIntValues.cpp
 aot/codegen/AOTBindingEmitter.cpp
-aot/codegen/AOTBurstEmitter.cpp
 aot/codegen/AOTCallEmitter.cpp
 aot/codegen/AOTCallEmitterDirect.cpp
 aot/codegen/AOTCallEmitterLists.cpp
@@ -54,10 +53,12 @@ aot/codegen/AOTCodeGenerator.cpp
 aot/codegen/AOTCodeGeneratorDispatch.cpp
 aot/codegen/AOTCodeGeneratorEmitters.cpp
 aot/codegen/AOTCodeGeneratorSearchLoops.cpp
+aot/codegen/AOTCollectionIntrinsicEmitter.cpp
 aot/codegen/AOTConstantEmitter.cpp
 aot/codegen/AOTConstantEmitterClosures.cpp
 aot/codegen/AOTControlEmitter.cpp
 aot/codegen/AOTConversionEmitter.cpp
+aot/codegen/AOTElementAccessEmitter.cpp
 aot/codegen/AOTElementEmitterAllocation.cpp
 aot/codegen/AOTEntryEmitter.cpp
 aot/codegen/AOTEnvironmentEmitter.cpp
@@ -71,6 +72,7 @@ aot/codegen/AOTHintEmitter.cpp
 aot/codegen/AOTInlineBuiltinEmitter.cpp
 aot/codegen/AOTObjectCreationEmitter.cpp
 aot/codegen/AOTOperationEmitter.cpp
+aot/codegen/AOTOperatorEmitter.cpp
 aot/codegen/AOTOperatorEmitterArithmetic.cpp
 aot/codegen/AOTOperatorEmitterBitwise.cpp
 aot/codegen/AOTOperatorEmitterComparisons.cpp
@@ -96,6 +98,8 @@ aot/codegen/AOTStraightForIns.cpp
 aot/codegen/AOTStraightHints.cpp
 aot/codegen/AOTStraightOperators.cpp
 aot/codegen/AOTStraightTypeTests.cpp
+aot/codegen/AOTStringEmitter.cpp
+aot/codegen/AOTStringEmitterComparisons.cpp
 aot/codegen/AOTStringSwitch.cpp
 aot/codegen/AOTThrowEmitter.cpp
 aot/codegen/AOTTruthinessEmitter.cpp
@@ -413,7 +417,6 @@ aot/support/AOTSystemResources.cpp
 aot/support/AOTThreads.cpp
 aot/walk/AOTArrayStorageForms.cpp
 aot/walk/AOTArrivals.cpp
-aot/walk/AOTBursts.cpp
 aot/walk/AOTCode.cpp
 aot/walk/AOTCompileUnit.cpp
 aot/walk/AOTInlineBuiltinForms.cpp

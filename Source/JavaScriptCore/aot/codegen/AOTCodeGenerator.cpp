@@ -126,7 +126,7 @@ GenerationResult CodeGenerator::run()
     m_hasKeysAskedTwice = false;
     orderBlocks();
     createBlocks();
-    if (build().options().usesThreads()) [[unlikely]]
+    if (m_usesThreads) [[unlikely]]
         findSharedOperations();
     followNumbersOutOfBytes();
     lookForCarriedSums();
@@ -150,7 +150,7 @@ GenerationResult CodeGenerator::run()
         carrySums();
     m_notesHeadsOfBlocks = m_hasKeysAskedTwice || m_rows || m_kindsTried;
     m_watchesTerminators = m_checksAllocation || m_checksEffects || m_rows || m_kindsTried;
-    m_watchesCalls = m_understatedEffects || m_rows;
+    m_watchesCalls = m_understatedEffects || m_rows || m_usesThreads;
     m_leavesBoxesToHandlers = false;
     if (code().hasBoxesForHandlers() && !m_keepsValuesInHeapFrame) [[unlikely]]
         findBoxesLeftToHandlers();
@@ -3352,7 +3352,7 @@ NEVER_INLINE void CodeGenerator::dispatchWatched(const ValueContext& context)
 
     // An operand whose code is left to its user is made behind the user's fence.
     const bool userMayPublishIt = m_mayPublishNewCells;
-    if (m_fencesPublication && context->isShared()) {
+    if (fencesPublication() && context->isShared()) {
         m_mayPublishNewCells = true;
         emitter<BarrierEmitter>().fenceBeforePublication(context);
     }
@@ -3373,7 +3373,7 @@ NEVER_INLINE void CodeGenerator::dispatchWatched(const ValueContext& context)
     } else
         dispatch(context);
 
-    if (m_fencesPublication && !m_hasFailed && currentBlockIsOpen() && emitter<BarrierEmitter>().maySubscribe(context))
+    if (fencesPublication() && !m_hasFailed && currentBlockIsOpen() && emitter<BarrierEmitter>().maySubscribe(context))
         emitter<BarrierEmitter>().fenceAfterSubscription();
 
     m_mayPublishNewCells = userMayPublishIt;
@@ -3686,7 +3686,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void CodeGenerator::generateTerminator(BlockID id
         askLimitOfWrittenLoop(context);
     else if (m_rotatingIteration) [[unlikely]]
         generateTerminatorOfRotatingIteration(context);
-    else if (m_fencesPublication && terminator.isShared() && !effectsOf(context).mayBeRunAgainUnseen()) [[unlikely]] {
+    else if (fencesPublication() && terminator.isShared() && !effectsOf(context).mayBeRunAgainUnseen()) [[unlikely]] {
         SetForScope mayPublish(m_mayPublishNewCells, true);
         m_out.fence();
         dispatch(context);
@@ -3706,7 +3706,7 @@ void CodeGenerator::generateBranchCondition(const TerminatorContext& terminator,
         condition = read;
     ValueContext context(terminator.block(), condition, code().at(condition), handlerOf(terminator.block()));
     context.m_branchTargets = targets;
-    const bool fencesEdges = m_fencesPublication && emitter<BarrierEmitter>().maySubscribe(context);
+    const bool fencesEdges = fencesPublication() && emitter<BarrierEmitter>().maySubscribe(context);
     if (fencesEdges) [[unlikely]]
         context.m_branchTargets = BranchTargets { { m_out.newBlock(), targets.taken.edgeClass() }, { m_out.newBlock(), targets.notTaken.edgeClass() } };
     generate(context);
@@ -3722,7 +3722,7 @@ void CodeGenerator::generateBranchCondition(const TerminatorContext& terminator,
 
 NEVER_INLINE ValueID CodeGenerator::readLeftToBranchOnItsTruthSlow(BlockID id, std::span<const ValueID> values, ValueID test)
 {
-    if (code().handlerOf(id) || code().at(values[values.size() - 2]).isShared())
+    if (code().handlerOf(id) || (m_usesThreads && code().at(values[values.size() - 2]).isShared()))
         return { };
     const Operation& asked = code().at(test);
     ValueID read = values[values.size() - 2];
@@ -3746,7 +3746,7 @@ std::optional<CodeGenerator::WaysOfTruth> CodeGenerator::waysOfTruthOf(const Val
     BlockID id = read.block();
     const Block& block = code().at(id);
     std::span<const ValueID> behind = read.operationsBehind();
-    if (block.isInLoop || m_headOfTurnsLaidOut || behind.size() != 1 || (m_fencesPublication && read.isShared()))
+    if (block.isInLoop || m_headOfTurnsLaidOut || behind.size() != 1 || (fencesPublication() && read.isShared()))
         return std::nullopt;
     static constexpr OpcodeSet tests { Opcode::ToBoolean, Opcode::TypeTest };
     auto testOfEnd = [&](BlockID tested, const Block& ended) -> const Operation* {

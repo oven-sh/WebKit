@@ -20,14 +20,13 @@ aot/codegen/AOTAccessEmitterDefinitions.cpp
 aot/codegen/AOTArrayBuiltinEmitter.cpp
 aot/codegen/AOTArrayBuiltinEmitterCopies.cpp
 aot/codegen/AOTArrayIntrinsicEmitter.cpp
+aot/codegen/AOTBurstEmitter.cpp
 aot/codegen/AOTCodeGeneratorInterleaving.cpp
 aot/codegen/AOTCodeGeneratorMoveLoops.cpp
 aot/codegen/AOTCodeGeneratorRotatingLoops.cpp
 aot/codegen/AOTCodeGeneratorRowLoops.cpp
 aot/codegen/AOTCodeGeneratorSumNests.cpp
 aot/codegen/AOTCodeGeneratorVectors.cpp
-aot/codegen/AOTCollectionIntrinsicEmitter.cpp
-aot/codegen/AOTElementAccessEmitter.cpp
 aot/codegen/AOTElementAccessEmitterStores.cpp
 aot/codegen/AOTElementAccessEmitterTypedArrays.cpp
 aot/codegen/AOTElementEmitterLiterals.cpp
@@ -36,7 +35,6 @@ aot/codegen/AOTExpandedIterationEmitter.cpp
 aot/codegen/AOTForInEmitter.cpp
 aot/codegen/AOTHeaps.cpp
 aot/codegen/AOTModuleEmitter.cpp
-aot/codegen/AOTOperatorEmitter.cpp
 aot/codegen/AOTOperatorEmitterInstanceOf.cpp
 aot/codegen/AOTOwnAccessEmitter.cpp
 aot/codegen/AOTPromiseBuiltinEmitter.cpp
@@ -63,8 +61,6 @@ aot/codegen/AOTStraightSwitches.cpp
 aot/codegen/AOTStringBuilderEmitter.cpp
 aot/codegen/AOTStringBuilderPartEmitter.cpp
 aot/codegen/AOTStringBuiltinEmitter.cpp
-aot/codegen/AOTStringEmitter.cpp
-aot/codegen/AOTStringEmitterComparisons.cpp
 aot/codegen/AOTStringEmitterRanges.cpp
 aot/codegen/AOTVectorOutput.cpp
 aot/driver/AOTCodeReports.cpp
@@ -175,6 +171,7 @@ aot/stubs/AOTStubsStrings.cpp
 aot/stubs/AOTStubsValues.cpp
 aot/support/AOTBuildContext.cpp
 aot/support/AOTCompileOptions.cpp
+aot/walk/AOTBursts.cpp
 aot/walk/AOTCodeTypeVerifier.cpp
 aot/walk/AOTCodeVerifier.cpp
 aot/walk/AOTWalkBirthsListed.cpp
