@@ -2149,7 +2149,7 @@ void VM::promiseRejected(JSPromise* promise)
     m_aboutToBeNotifiedRejectedPromises.constructAndAppend(*this, promise);
 }
 
-void VM::drainMicrotasks()
+ALWAYS_INLINE void VM::drainMicrotasksImpl()
 {
     didSynchronizeWithOtherThreads();
     if (m_drainMicrotaskDelayScopeCount) [[unlikely]]
@@ -2179,7 +2179,7 @@ void VM::drainMicrotasks()
                 });
 #if USE(BUN_JSC_ADDITIONS)
             // Another thread can turn tracking on in the middle of a job, which then does not put back the context that it found.
-            if (trackedAsyncContexts != m_asyncContextTrackingEnabled && m_group && m_group->hasThreads() && entryScope) [[unlikely]] {
+            if (threadsEnabled() && trackedAsyncContexts != m_asyncContextTrackingEnabled && m_group && m_group->hasThreads() && entryScope) [[unlikely]] {
                 if (JSGlobalObject* globalObject = entryScope->globalObject(); globalObject && globalObject->asyncContextData())
                     globalObject->asyncContextData()->putInternalField(*this, 0, jsUndefined());
             }
@@ -2196,6 +2196,11 @@ void VM::drainMicrotasks()
         }
     }
     finalizeSynchronousJSExecution();
+}
+
+void VM::drainMicrotasks()
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(drainMicrotasksImpl);
 }
 
 #if USE(BUN_JSC_ADDITIONS)

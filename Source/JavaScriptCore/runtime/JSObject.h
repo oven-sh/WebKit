@@ -918,6 +918,7 @@ private:
         
     template<PutMode>
     ASCIILiteral putDirectInternal(VM&, PropertyName, JSValue, unsigned attr, PutPropertySlot&);
+    void putDirectWithoutTransitionImpl(VM&, PropertyName, JSValue, unsigned attributes);
     template<PutMode>
     ALWAYS_INLINE ASCIILiteral putDirectInternalImpl(VM&, PropertyName, JSValue, unsigned attr, PutPropertySlot&);
     template<PutMode>

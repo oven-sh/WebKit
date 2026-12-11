@@ -33,7 +33,6 @@
 #include "MacroAssemblerCodeRef.h"
 #include "RegisterAtOffsetList.h"
 #include "RegisterSet.h"
-#include "ThreadsEnabled.h"
 
 
 namespace JSC {
@@ -271,12 +270,12 @@ public:
     // Shared code is never destroyed, and every call from C++ on every thread would write to its count.
     void ref() const
     {
-        if (!threadsEnabled() || !isShared()) [[likely]]
+        if (!isShared())
             ThreadSafeRefCounted::ref();
     }
     void deref() const
     {
-        if (!threadsEnabled() || !isShared()) [[likely]]
+        if (!isShared())
             ThreadSafeRefCounted::deref();
     }
 
