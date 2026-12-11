@@ -1056,8 +1056,7 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
         const RuntimeFunctionData& data = builtins.at(entry.id);
         if (data.role != RuntimeFunctionRole::HostBuiltin) {
             ofBuiltins.append(entry.function);
-            auto isHelper = [&](BuiltinID id) { return builtins.at(id).flags.contains(BuiltinFlag::IsCompilerHelper); };
-            if (data.implements.empty() || std::ranges::any_of(data.implements, isHelper))
+            if (data.implements.empty())
                 helpers.append(entry.function);
         }
         for (BuiltinID id : data.implements) {
@@ -1077,7 +1076,7 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
                 worklist.append(entry.function);
         }
     }
-    // The walk and the run time pick helpers by themselves.
+    // The walk picks these by itself. Of %CompilerHelpers% it asks canCallCompilerHelper(), or they are behind the built-in that they stand for.
     if (most == Sharing::Shared)
         worklist.appendVector(helpers);
     for (uint32_t index = 0; index < m_steps.size(); ++index) {
