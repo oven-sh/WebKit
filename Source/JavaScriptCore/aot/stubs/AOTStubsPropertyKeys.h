@@ -206,9 +206,6 @@ constexpr SlotRepresentation representationStoredBy(StubKey putSlotOrAdd) { retu
 static_assert(descriptorOf(StubFamily::PutSlotOrAdd).maxCount + 1 == representationsStoredByPutSlotOrAdd.size() && descriptorOf(StubFamily::PutSlotOrAddAtKeyInRegister).maxCount + 1 == representationsStoredByPutSlotOrAdd.size());
 static_assert([] {
     for (SlotRepresentation representation : allMembersOf<SlotRepresentation>) {
-        // No store lists a key of a slim object.
-        if (representation == SlotRepresentation::RotatedCell32)
-            continue;
         SlotRepresentation withCode = representationWithCodeForPutSlotOrAdd(representation);
         if (mayBeCreatedByStore(representation) != std::ranges::contains(representationsStoredByPutSlotOrAdd, withCode))
             return false;

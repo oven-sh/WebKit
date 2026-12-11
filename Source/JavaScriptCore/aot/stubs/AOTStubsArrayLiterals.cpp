@@ -244,7 +244,7 @@ void generateListOwnKeys(StubAssembler& jit)
 
     JumpList slowPath;
     jit.load32(Address(value, offsetOfShapeWord), word);
-    Jump isCompiledObject = jit.bindingPolicy().hasSlimObjects ? branchIfHasShapeWord(jit, value) : jit.branchTest32(CCallHelpers::NonZero, word, TrustedImm32(static_cast<int32_t>(compiledObjectShapeBit)));
+    Jump isCompiledObject = jit.branchTest32(CCallHelpers::NonZero, word, TrustedImm32(static_cast<int32_t>(compiledObjectShapeBit)));
     loadStructure(jit, value, word);
     jit.loadPtr(Address(word, Structure::previousOrRareDataOffset()), list);
     slowPath.append(jit.branchTestPtr(CCallHelpers::Zero, list));

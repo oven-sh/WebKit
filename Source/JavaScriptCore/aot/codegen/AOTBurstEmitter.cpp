@@ -13,7 +13,6 @@
 #include "AOTOwnership.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTSharedElementEmitter.h"
-#include "AOTSlotEmitter.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "LoopHolds.h"
 
@@ -120,11 +119,7 @@ void BurstEmitter::pause(const ValueContext& guard, bool mayStop, BlockEdge ende
     Machine::DeclaredAccessesSuspension suspension(m_out);
     auto bitsOf = [&](LValue value) { return value->type() == Machine::Double ? m_out.bitCast(value, Machine::Int64) : value; };
     for (auto [read, load] : loads) {
-        if (!watched.contains(read))
-            continue;
-        if (emitter<SlotEmitter>().isRotatedLoad(load))
-            require(m_out.equal(load, emitter<SlotEmitter>().loadRotatedAgain(load)));
-        else
+        if (watched.contains(read))
             require(m_out.equal(bitsOf(load), bitsOf(m_out.Machine::Builder::load(load->opcode(), load->type(), load->child(0), load->offset(), m_heaps.root))));
     }
 }
@@ -301,7 +296,7 @@ void BurstEmitter::generateAccess(const ValueContext& value, const Bursts::Part&
 
     for (unsigned index = first; part.isWatched && index < proc.numberOfOperations(); ++index) {
         LValue load = proc.operationAt(index);
-        if (!load || !(Machine::isLoad(load->opcode()) || emitter<SlotEmitter>().isRotatedLoad(load)) || load->has(Machine::OperationFlag::ReadsImmutableHeap))
+        if (!load || !Machine::isLoad(load->opcode()) || load->has(Machine::OperationFlag::ReadsImmutableHeap))
             continue;
         bool isAlwaysMade = !part.isInTurn && (load->owner() == firstBlock || (load->owner() == m_out.m_block && !value.isBranchCondition()));
         generator().m_loadsInFrontOfBursts.append({ value.id(), isAlwaysMade ? load : nullptr });

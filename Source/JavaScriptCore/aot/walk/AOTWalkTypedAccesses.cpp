@@ -3891,7 +3891,7 @@ void Walker::checkFactsRememberedOfCell(Reference object, Origin origin, OptionS
     std::optional<uint32_t> orderWord = m_state.orderWordOf(object);
     TypeID type = typeOf(object);
     LayoutID layout = orderWord && type ? singleLayoutOf(m_types, m_types.at(type)) : LayoutID();
-    if (!layout || plan().layout(layout).isSlim || *orderWord & ~orderAndCountMask || isOrderStoredOutOfLine(*orderWord))
+    if (!layout || *orderWord & ~orderAndCountMask || isOrderStoredOutOfLine(*orderWord))
         return;
     const KeyOrders& orders = plan().keyOrders();
     uint32_t count = countOf(*orderWord);

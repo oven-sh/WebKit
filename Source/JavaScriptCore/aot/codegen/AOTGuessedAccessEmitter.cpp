@@ -334,7 +334,7 @@ void GuessedAccessEmitter::generateSlotRead(const ValueContext& value)
         if (slotIsEmpty) {
             m_out.appendTo(slotIsEmpty);
             if (letsMarkedObjectsPass)
-                branchUnless(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell, value->receivers()), orderWordHasFieldOutsideSlot), failure);
+                branchUnless(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), orderWordHasFieldOutsideSlot), failure);
             branchUnless(hasNoBits(loadByte(cell, m_heaps.JSCell_typeInfoFlags), letsMarkedObjectsPass ? JSC::IsPristine : TypeInfoPerCellBit | JSC::IsPristine), failure);
             if (!value->conditions().isEmpty())
                 branchUnless(emitter<GuardEmitter>().areMembersUnchanged(value->conditions()), failure);
@@ -438,7 +438,7 @@ void GuessedAccessEmitter::generateSlotStore(const ValueContext& value)
             branchUnless(emitter<GuardEmitter>().areMembersUnchanged(value->conditions()), failure);
     };
     uint32_t bitsBlockingStore = value->isDefinition() ? orderWordIntegrityBits : orderWordIsFrozen;
-    branchUnless(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell, value->receivers()), mayCreate && !overwritesFilledSlot && !overwritesLateField ? orderWordIntegrityBits | orderWordHasFieldOutsideSlot : bitsBlockingStore), failure);
+    branchUnless(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), mayCreate && !overwritesFilledSlot && !overwritesLateField ? orderWordIntegrityBits | orderWordHasFieldOutsideSlot : bitsBlockingStore), failure);
     if (mayCreate && !overwritesFilledSlot && !overwritesLateField)
         checkCreationConditions();
     if (!mayCreate)
@@ -471,7 +471,7 @@ void GuessedAccessEmitter::generateSlotStore(const ValueContext& value)
         branch(slots.holdsAbsent(slots.addressOf(base, slot, location, extensionWord), slot.representation), { rareEdge(creates), normalEdge(overwrites) });
 
         m_out.appendTo(creates);
-        branchUnless(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell, value->receivers()), orderWordIntegrityBits | orderWordHasFieldOutsideSlot), failure);
+        branchUnless(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), orderWordIntegrityBits | orderWordHasFieldOutsideSlot), failure);
         checkCreationConditions();
         slotAccesses.askObjectWhatStandsInWayOfStore(value, cell);
         slotAccesses.didCreateField(value, cell, access, true);
@@ -497,7 +497,7 @@ void GuessedAccessEmitter::generateSlotStore(const ValueContext& value)
     }
     if (overwritesLateField) {
         slotAccesses.storeIntoLateField(value, cell, access, location, inFormOfSlot, storedType, scopedLambda<void()>([&] {
-            branchUnless(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell, value->receivers()), orderWordIntegrityBits | orderWordHasFieldOutsideSlot), failure);
+            branchUnless(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), orderWordIntegrityBits | orderWordHasFieldOutsideSlot), failure);
             checkCreationConditions();
         }));
         finish();

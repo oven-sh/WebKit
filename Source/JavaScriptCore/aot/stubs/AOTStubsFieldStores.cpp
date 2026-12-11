@@ -138,10 +138,6 @@ void storeField(StubAssembler& jit, const FieldStoreRegisters& r, FieldStoreEnd 
         didStore(StoredValue::IsCell);
     };
     auto storeCellField = [&](const SlotTraits& traits, SlotRepresentation representation) {
-        if (representation == SlotRepresentation::RotatedCell32) {
-            exits.cannot.append(jit.jump());
-            return;
-        }
         Jump isNotCell = jit.branchIfNotCell(value);
         if (!rememberStore) {
             storeCell(traits);

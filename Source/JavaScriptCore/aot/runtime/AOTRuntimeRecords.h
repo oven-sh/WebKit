@@ -737,14 +737,13 @@ struct alignas(16) SiteAnswers {
     static constexpr Form formOf(SiteUse use, uint32_t key) { return static_cast<Form>((key & formMask) ^ static_cast<uint32_t>(mostCommonForm(use))); }
 
     static constexpr uint32_t bitsOfEveryShapeWord = ~static_cast<uint32_t>(Number24::max);
-    static constexpr uint32_t bitsThatKeyByShapeMayLack = 63u << 24;
-    static_assert(!(bitsThatKeyByShapeMayLack & bitThatSlimObjectsLack));
+    static constexpr uint32_t bitsThatKeyByShapeMayLack = 63u << 25;
     static constexpr bool looksLikeKeyByShape(uint32_t key)
     {
         uint32_t lacking = ~key & bitsOfEveryShapeWord;
         return !(lacking & ~bitsThatKeyByShapeMayLack) && !(lacking & (lacking - 1));
     }
-    static constexpr uint32_t keyOfNoShape = compiledObjectShapeBit | bitThatSlimObjectsLack | (static_cast<uint32_t>(Form::Nothing) ^ static_cast<uint32_t>(Form::ValueInStorageOfHolder));
+    static constexpr uint32_t keyOfNoShape = compiledObjectShapeBit | (static_cast<uint32_t>(Form::Nothing) ^ static_cast<uint32_t>(Form::ValueInStorageOfHolder));
 
     struct Answer {
         bool isByShape() const { return looksLikeKeyByShape(key) || key == keyOfNoShape; }
@@ -760,7 +759,7 @@ struct alignas(16) SiteAnswers {
         ASSERT(shapeWord & compiledObjectShapeBit);
         return { shapeWord, offsetInCell };
     }
-    static constexpr uint32_t bitTurnedForFieldInExtension = 1u << 29;
+    static constexpr uint32_t bitTurnedForFieldInExtension = 1u << 30;
     static std::optional<Answer> tryByShapeInExtension(uint32_t shapeWord, uint32_t offsetInExtension)
     {
         ASSERT(shapeWord & compiledObjectShapeBit);
@@ -774,11 +773,11 @@ struct alignas(16) SiteAnswers {
             return std::nullopt;
         return maxExtensionGranules - 1 - granuleOf(offsetInExtension);
     }
-    static constexpr uint32_t bitTurnedForInt32InCell = 1u << 28;
-    static constexpr uint32_t bitTurnedForInt64InCell = 1u << 27;
-    static constexpr uint32_t bitTurnedForDoubleInCell = 1u << 26;
-    static constexpr uint32_t bitTurnedForNarrowReferenceInCell = 1u << 25;
-    static constexpr uint32_t bitTurnedForEncodedByteInCell = 1u << 24;
+    static constexpr uint32_t bitTurnedForInt32InCell = 1u << 29;
+    static constexpr uint32_t bitTurnedForInt64InCell = 1u << 28;
+    static constexpr uint32_t bitTurnedForDoubleInCell = 1u << 27;
+    static constexpr uint32_t bitTurnedForNarrowReferenceInCell = 1u << 26;
+    static constexpr uint32_t bitTurnedForEncodedByteInCell = 1u << 25;
     static constexpr uint32_t bitsTurnedForAnswersByShape = bitTurnedForFieldInExtension | bitTurnedForInt32InCell | bitTurnedForInt64InCell | bitTurnedForDoubleInCell | bitTurnedForNarrowReferenceInCell | bitTurnedForEncodedByteInCell;
     static_assert(Number24::max < bitTurnedForEncodedByteInCell && bitsTurnedForAnswersByShape == bitsThatKeyByShapeMayLack && (bitsOfEveryShapeWord & compiledObjectShapeBit) && !(bitsThatKeyByShapeMayLack & ~bitsOfEveryShapeWord));
     static constexpr uint32_t bitTurnedForSlotInCell(SlotRepresentation representation)
@@ -884,9 +883,9 @@ struct alignas(16) WideSiteAnswers {
     std::array<FormOfFurtherAnswer, numberOfFurtherAnswers> formsOfFurtherAnswersHeld;
 };
 static_assert(sizeof(WideSiteAnswers) == 64 && !OBJECT_OFFSETOF(WideSiteAnswers, answers) && std::is_trivially_default_constructible_v<WideSiteAnswers>);
-static_assert(SiteAnswers::keyOfNoShape == (compiledObjectShapeBit | bitThatSlimObjectsLack | SiteAnswers::bitsOf(SiteUse::Call, SiteAnswers::Form::Nothing)) && !SiteAnswers::looksLikeKeyByShape(SiteAnswers::keyOfNoShape));
+static_assert(SiteAnswers::keyOfNoShape == (compiledObjectShapeBit | SiteAnswers::bitsOf(SiteUse::Call, SiteAnswers::Form::Nothing)) && !SiteAnswers::looksLikeKeyByShape(SiteAnswers::keyOfNoShape));
 static_assert(SiteAnswers::looksLikeKeyByShape(shapeWordOf(1)) && SiteAnswers::looksLikeKeyByShape(shapeWordOf(Number24::max)) && SiteAnswers::looksLikeKeyByShape(shapeWordOf(1) ^ SiteAnswers::bitTurnedForFieldInExtension) && SiteAnswers::looksLikeKeyByShape(shapeWordOf(Number24::max) ^ SiteAnswers::bitTurnedForEncodedByteInCell));
-static_assert(!SiteAnswers::looksLikeKeyByShape(0x80000040u) && !SiteAnswers::looksLikeKeyByShape(0xc0000040u) && !SiteAnswers::looksLikeKeyByShape(0xf8000040u) && !SiteAnswers::looksLikeKeyByShape(0xbf000040u) && SiteAnswers::looksLikeKeyByShape(0xff000040u) && SiteAnswers::looksLikeKeyByShape(0xfe000040u));
+static_assert(!SiteAnswers::looksLikeKeyByShape(0x80000040u) && !SiteAnswers::looksLikeKeyByShape(0xc0000040u) && !SiteAnswers::looksLikeKeyByShape(0xf8000040u) && !SiteAnswers::looksLikeKeyByShape(0xfe000040u) && SiteAnswers::looksLikeKeyByShape(0xff000040u) && SiteAnswers::looksLikeKeyByShape(0xbf000040u));
 static_assert(!SiteAnswers::bitsOf(SiteUse::Read, SiteAnswers::Form::OwnValueInStorage) && !SiteAnswers::bitsOf(SiteUse::ReadUnderNameOfField, SiteAnswers::Form::OwnFieldInCell) && !SiteAnswers::bitsOf(SiteUse::Call, SiteAnswers::Form::ValueInStorageOfHolder));
 static_assert(SiteAnswers::formOf(SiteUse::Call, SiteAnswers::bitsOf(SiteUse::Call, SiteAnswers::Form::OwnValueInCell)) == SiteAnswers::Form::OwnValueInCell);
 

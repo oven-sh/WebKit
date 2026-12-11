@@ -51,14 +51,14 @@ static void testWhatNoOperandNamesIsNotRemembered()
 static void testStructureIDWithTopBitIsRemembered()
 {
     using Form = SiteAnswers::Form;
-    for (uint32_t bits : { 0x00004040u, 0x40004040u, 0x80004040u, 0xc0004040u, 0xe0004040u, 0xf8004040u, 0xbf004040u }) {
+    for (uint32_t bits : { 0x00004040u, 0x40004040u, 0x80004040u, 0xc0004040u, 0xe0004040u, 0xf8004040u, 0xfe004040u }) {
         for (SiteUse use : { SiteUse::Read, SiteUse::Call, SiteUse::AbsenceAmongExtraProperties }) {
             std::optional<SiteAnswers::Answer> answer = SiteAnswers::tryByStructure(use, std::bit_cast<StructureID>(bits), Form::OwnValueInCell, 16);
             AOT_TEST_CHECK(answer && answer->isByStructure() && !answer->isByShape());
             AOT_TEST_CHECK(answer->structureID().bits() == bits && SiteAnswers::formOf(use, answer->key) == Form::OwnValueInCell);
         }
     }
-    for (uint32_t bits : { 0xff004040u, 0xfe004040u, 0xfd004040u, 0xc0000000u })
+    for (uint32_t bits : { 0xff004040u, 0xbf004040u, 0xfd004040u, 0x80000000u })
         AOT_TEST_CHECK(!SiteAnswers::tryByStructure(SiteUse::Call, std::bit_cast<StructureID>(bits), Form::OwnValueInCell, 16));
     for (uint32_t shape : { 1u, 2u, 65536u, static_cast<uint32_t>(Number24::max) }) {
         AOT_TEST_CHECK(SiteAnswers::byShape(shapeWordOf(shape), 16).isByShape());

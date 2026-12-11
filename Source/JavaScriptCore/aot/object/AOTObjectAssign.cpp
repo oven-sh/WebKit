@@ -251,7 +251,7 @@ Object* Object::tryCreateCopyOfFields(VM& vm, const Object& source)
 {
     const CompiledStructure& structure = source.compiledStructure();
     const LayoutData& layout = source.layout();
-    if (layout.kind() != LayoutKind::Record || source.isSlim() || source.hasKeyOrderOfItsOwn() || structure.mayBePrototype())
+    if (layout.kind() != LayoutKind::Record || source.hasKeyOrderOfItsOwn() || structure.mayBePrototype())
         return nullptr;
     if (source.hasFlagsInOrderWord() || !structure.flags().contains(CompiledStructure::Flag::HasOnlyFieldsBelowObjectPrototype)) [[unlikely]]
         return tryCreateCopyOfFieldsAndExtraProperties(vm, source);
@@ -269,7 +269,7 @@ static ALWAYS_INLINE bool holdsKeyOrderFor(const CompiledStructure& ordered, con
 
 ALWAYS_INLINE_INTO_OTHER_FILES bool Object::tryCopyWordsOfSameLayout(VM& vm, const Object& source)
 {
-    if (isSlim() || shapeWord() != source.shapeWord() || this == &source || orderWord() != unorderedOrderWord)
+    if (shapeWord() != source.shapeWord() || this == &source || orderWord() != unorderedOrderWord)
         return false;
     uint32_t orderWordOfSource = source.orderWord();
     if (orderWordOfSource & ~(orderAndCountMask | orderWordIntegrityBits))
@@ -316,7 +316,7 @@ bool Object::tryCopyFieldsOf(VM& vm, const Object& source)
 {
     if (tryCopyWordsOfSameLayout(vm, source)) [[likely]]
         return true;
-    if (this == &source || isSlim() || &source.state() != &state() || layout().kind() != LayoutKind::Record || hasFlagsInOrderWord())
+    if (this == &source || &source.state() != &state() || layout().kind() != LayoutKind::Record || hasFlagsInOrderWord())
         return false;
     if (hasOutOfLineKeyOrder() || source.hasOutOfLineKeyOrder())
         return false;
@@ -691,7 +691,7 @@ bool FieldStoreRun::tryRunAsBefore(const AssignmentSource& source)
     ASSERT(m_plan.orderWordBeforeRun == m_target.orderWord());
     if (!tryStoreEveryProperty<CountEmptySlots::No>(source)) [[unlikely]]
         return false;
-    m_target.setOrderWord(m_plan.orderWordAfterRun);
+    m_target.at<uint32_t>(offsetOfOrderWord) = m_plan.orderWordAfterRun;
     if (m_didStoreCell)
         m_vm.writeBarrier(&m_target);
     return true;
@@ -793,7 +793,7 @@ static bool tryFillEmptySlotsAsBefore(VM& vm, Object& target, State& state, cons
         }
         return false;
     }
-    target.setOrderWord(plan.orderWordAfterFillingAll);
+    target.at<uint32_t>(offsetOfOrderWord) = plan.orderWordAfterFillingAll;
     if (plan.mayStoreCells)
         vm.writeBarrier(&target);
     return true;
@@ -1227,7 +1227,7 @@ static ALWAYS_INLINE RepeatedCopy tryCopyByFieldMap(VM& vm, State& state, Object
         storeBitsOfWidth(move.widthInTarget, (move.writesExtension ? reinterpret_cast<uint8_t*>(extensionOfTarget) : cellOfTarget) + move.to, *value++);
     if (newExtension)
         target.setExtension(vm, newExtension);
-    target.setOrderWord(copy.orderWordAfter);
+    target.at<uint32_t>(offsetOfOrderWord) = copy.orderWordAfter;
     if (copy.mayStoreCells)
         vm.writeBarrier(&target);
     didChangeOwnProperties(vm, target, VM::StructureChainIntegrityEvent::Add, nullptr);
@@ -1764,7 +1764,7 @@ bool tryAssignOrdinaryObjectAsBefore(VM& vm, State& state, Object& target, JSObj
     if (plan->fieldStores.isEmpty() && !plan->extraPropertyStores.isEmpty()) {
         if (!storeNewExtraPropertiesFromOrdinaryObject(vm, target, *plan, source))
             return false;
-        target.setOrderWord(plan->orderWordAfterRun);
+        target.at<uint32_t>(offsetOfOrderWord) = plan->orderWordAfterRun;
     } else {
         AssignmentSource assignmentSource { source, nullptr, source, 0, { }, false };
         FieldStoreRun run(vm, target, state, *plan, nullptr);

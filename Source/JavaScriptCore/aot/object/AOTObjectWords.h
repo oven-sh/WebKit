@@ -189,12 +189,13 @@ struct ObjectWords {
     int32_t* distancesToAllocationSites;
     KeyOrderTransition* keyOrderTransitions;
     uint32_t keyOrderTransitionMask;
-    uint32_t copiesThatFoundTheirPlaceOccupied;
+    uint32_t unused;
     KeyListCacheEntry* keyLists;
     JSCell* emptyKeyList;
     PrototypeTransition* prototypeTransitions;
     uint8_t* copiesWithNames;
-    const uint32_t* usualStructureIDs; // By shape. Zero while there is none.
+    uint32_t copiesThatFoundTheirPlaceOccupied;
+    uint32_t unusedBehindCopies;
     EnumeratorCacheEntry* enumerators;
     KeyOrderRun* keyOrderRuns;
     void* cellAllocators[numberOfCellAllocators];

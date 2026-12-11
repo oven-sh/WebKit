@@ -61,7 +61,7 @@ static void emitCallMethodById(StubAssembler& jit, unsigned lentArguments)
 
     jit.checkStackBeforeEnteringCallee();
     readsByStub.append(jit.branchIfNotCell(thisGPR));
-    isInNoTableByShape.append(branchUnlessHasShapeWord(jit, thisGPR));
+    isInNoTableByShape.append(jit.branchTest8(CCallHelpers::Zero, Address(thisGPR, offsetOfShapeWord + 3), TrustedImm32(compiledObjectShapeBit >> 24)));
     isInNoTableByShape.append(jit.branch32(CCallHelpers::Above, name, TrustedImm32(RowDisplacementTable::maxColumn)));
     jit.load32(Address(thisGPR, JSCell::structureIDOffset()), key);
     readByFrontTable(jit, { thisGPR, name, key, spare, place, secondSpare, ReceiverOfFrontProbe::IsCompiledObject, false }, calleeGPR, isNotInFrontTable, callsValue);

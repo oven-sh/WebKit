@@ -148,7 +148,7 @@ static std::optional<ShapeTest> tryMakeBlockShapeTest(const ShapeTable& table, s
     uint32_t first = ascendingShapes.front();
     uint32_t last = ascendingShapes.back();
     uint32_t block = (last - 1) / shapesPerBlockOfShapeTest;
-    if (!table.hasTestsOfBlocks() || block >= maxBlocksOfShapeTest || ascendingShapes.size() < 2 || table.numberOfShapes() > maxShapesForBlockShapeTest)
+    if (block >= maxBlocksOfShapeTest || ascendingShapes.size() < 2 || table.numberOfShapes() > maxShapesForBlockShapeTest)
         return std::nullopt;
     uint32_t lastBeforeBlock = block * shapesPerBlockOfShapeTest;
     uint32_t lastOfBlock = std::min(lastBeforeBlock + shapesPerBlockOfShapeTest, table.numberOfShapes());

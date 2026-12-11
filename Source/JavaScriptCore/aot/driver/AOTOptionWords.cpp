@@ -175,7 +175,6 @@ static bool engineHonorsTestingSwitch(Wire::TestingSwitch testingSwitch)
     case Wire::TestingSwitch::CheckEffectsAtRunTime:
     case Wire::TestingSwitch::CheckWalkAtRunTime:
     case Wire::TestingSwitch::CheckResultFreshnessAtRunTime:
-    case Wire::TestingSwitch::SlimEveryLayout:
     case Wire::TestingSwitch::UnderstateEffects:
     case Wire::TestingSwitch::DisableLaterUnitSpeculation:
     case Wire::TestingSwitch::IgnoreBranchHints:
