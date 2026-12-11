@@ -478,6 +478,7 @@ void VMGroup::sweepWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
         stopAtPoll(vm);
     } while (sweeper.sweepAndFreeNextBlock(vm));
     sweeper.stopSweeping();
+    member.m_timeToRestartSweeper = { };
     vm.heap.releaseMemoryOfIdleThread();
     if (member.memory)
         member.memory->scheduleRelease();
@@ -1027,12 +1028,17 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
         mayHaveGarbage |= Options::runsCompiledImage();
 #endif
 
+        // The sweeper's timer is set for much later, and setting it again can wake an event loop.
+        bool restartsSweeper = mayHaveGarbage && (!m_hasThreads || m_startOfPause >= member->m_timeToRestartSweeper);
+        if (restartsSweeper)
+            member->m_timeToRestartSweeper = m_startOfPause + 10_ms;
+
         {
             SetForScope actAsVM { s_currentVM, &vm };
             heap.setHasAccessInGroup(true);
             {
                 DeferGCForAWhile deferGC(vm);
-                heap.runCollectionEpilogueWithThreadsStopped(mayHaveGarbage);
+                heap.runCollectionEpilogueWithThreadsStopped(restartsSweeper);
             }
             heap.setHasAccessInGroup(false);
         }
@@ -1070,6 +1076,15 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
     m_bytesAllocatedWhileOverdue.store(0);
     m_didRequestCollection.store(false);
     m_numberOfCollections.exchangeAdd(1);
+}
+
+// That takes a system call, which is a large part of a short pause.
+bool VMGroup::takeTurnToMeasureFootprint()
+{
+    if (m_hasThreads && m_startOfPause < m_timeToMeasureFootprint)
+        return false;
+    m_timeToMeasureFootprint = m_startOfPause + 10_ms;
+    return true;
 }
 
 void VMGroup::willDestroyAllVMs()

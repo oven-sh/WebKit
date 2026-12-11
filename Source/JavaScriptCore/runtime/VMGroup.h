@@ -133,6 +133,7 @@ private:
     bool m_shouldShrink { false };
     bool m_shouldCollect { false };
     MonotonicTime m_lastSeenAllocating;
+    MonotonicTime m_timeToRestartSweeper;
     MonotonicTime m_timeToFreeSpareBlocks { MonotonicTime::infinity() };
     size_t m_bytesReported { 0 };
     size_t m_averageBytesPerCycle { 0 };
@@ -202,6 +203,7 @@ public:
     void forEachStackOfStoppedThread(VM&, const ScopedLambda<void(void* begin, void* end)>&);
     size_t sumOverHeaps(size_t (*)(Heap&));
     bool hasRunSinceLastCollection(const VM&) const;
+    bool takeTurnToMeasureFootprint();
     void updateBytesAllowedPerCycle();
     // Until resumeOtherThreads(), nothing is collected unless the caller asks for it. The two nest.
     void stopOtherThreadsWhereCollectionIsPossible(VM& vm) { stopOtherThreads(vm, wantedForBoth); }
@@ -362,6 +364,7 @@ private:
     size_t m_oldBytesFreedByLastFullCollection { 0 };
     double m_costOfEdenPausesInBytes { 0 };
     MonotonicTime m_endOfLastPause;
+    MonotonicTime m_timeToMeasureFootprint;
 };
 
 // VMGroup::runWithOtherThreadsStopped() as a scope, in which collections are not deferred. Does nothing without useJSThreads.
