@@ -377,6 +377,7 @@ public:
         return found ? Lookup { QuickLookup::Found, *found } : Lookup { QuickLookup::Absent, 0 };
     }
 
+    JSValue tryGetValueUnder(StringView) const;
     template<typename CharacterType> int64_t placeOfValueUnder(std::span<const CharacterType>) const;
 
     static constexpr uint32_t probeStartFor(unsigned indexBits, unsigned hash)

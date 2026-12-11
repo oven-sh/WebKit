@@ -759,10 +759,32 @@ void cutKeyAgainInRareLookup(Walker& walker, Draft& call)
         call.setArgumentsOperands(singleElementSpan(again));
 }
 
+static bool buildLookupOfPieceInSharedMap(Walker& walker, const CallByOneRow& call)
+{
+    std::optional<PieceOfString> piece = pieceThatIsKeyForStringPieces(walker, call, 1);
+    // A key that comes again is better resolved, so that it keeps its hash.
+    if (!piece || (walker.isInLoop() && walker.isInvariantInInnermostLoop(call.arguments[0])))
+        return false;
+    Draft read(Opcode::GetSharedMapValueByStringRange, call.origin);
+    read.setMapOperand(call.receiver);
+    Reference flat = flatStringForReaderOfCharacters(walker, piece->string, call.origin, false, true);
+    read.setStringOperand(flat ? flat : piece->string);
+    read.setStartOperand(piece->start);
+    read.setEndOperand(piece->end);
+    read.expected = call.expected;
+    const LinkedContentsAtOperation* contents = walker.facts().linked().contentsAtOperation(walker.currentFunction(), call.call.id());
+    TypeID before = walker.exchangeContentsBeingTyped(contents ? contents->value : TypeID());
+    Reference value = walker.build(WTF::move(read));
+    walker.exchangeContentsBeingTyped(before);
+    if (value)
+        walker.bind(call.call.id(), value);
+    return !!value;
+}
+
 bool buildLookupOfPieceInMap(Walker& walker, const CallByOneRow& call)
 {
     if (walker.accessesShared(AbstractHeap::CollectionStorage))
-        return false;
+        return buildLookupOfPieceInSharedMap(walker, call);
     if (buildLookupAtPlaceThatTestFound(walker, call))
         return true;
     std::optional<PieceOfString> piece = pieceThatIsKeyForStringPieces(walker, call, 1);

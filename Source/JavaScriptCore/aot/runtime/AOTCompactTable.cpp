@@ -1587,6 +1587,17 @@ std::optional<Vector<uint8_t>> TableInImage::tryEncode(std::span<const Key> keys
     return bytes;
 }
 
+// With threads the hits of a substring cannot be counted in it. One that is looked up again and again is soon among those picked.
+static ALWAYS_INLINE bool picksSubstringToResolve(JSGlobalObject* globalObject)
+{
+    constexpr int32_t hitsBetweenPicks = 126;
+    Instance* instance = Instance::of(globalObject);
+    if (!instance || --instance->ownership.substringHitsUntilOneIsResolved >= 0)
+        return false;
+    instance->ownership.substringHitsUntilOneIsResolved = hitsBetweenPicks;
+    return true;
+}
+
 std::optional<uint32_t> CompactTable::findString(JSGlobalObject* globalObject, JSString* key) const
 {
     if (isInImage())
@@ -1595,7 +1606,7 @@ std::optional<uint32_t> CompactTable::findString(JSGlobalObject* globalObject, J
         auto characters = key->view(globalObject);
         auto entry = characters->is8Bit() ? findCharacters(characters->span8()) : findCharacters(characters->span16());
         // Threads that look up the same words would all be writing to the reference counts of those keys.
-        if (entry && (!threadsEnabled() || key->length() > maxLengthHashedAgain))
+        if (entry && (!threadsEnabled() || key->length() > maxLengthHashedAgain || picksSubstringToResolve(globalObject)))
             tryShareCharactersOfEqual(uncheckedDowncast<JSRopeString>(key), *const_cast<StringImpl*>(asString(uncheckedKeyAt(*entry))->tryGetValueImpl()));
         return entry;
     }
@@ -2336,6 +2347,20 @@ static ALWAYS_INLINE int64_t findCharactersInMap(JSCell* map, const CharacterTyp
 {
     CompactTable* table = CompactTable::tableOf(asObject(map));
     return table ? table->placeOfValueUnder(std::span<const CharacterType> { characters, length }) : placeOfAbsentKeyInMap;
+}
+
+ALWAYS_INLINE JSValue CompactTable::tryGetValueUnder(StringView key) const
+{
+    if (m_keysShiftAndFlags & keysAreInImage)
+        return { };
+    std::optional<uint32_t> entry = key.is8Bit() ? findCharacters(key.span8()) : findCharacters(key.span16());
+    return entry ? valueAt(*entry) : jsUndefined();
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryGetCharactersInLockedMap, EncodedJSValue, (JSCell* map, const Latin1Character* characters, uint32_t length, uint32_t is8Bit))
+{
+    CompactTable* table = CompactTable::tableOf(asObject(map));
+    return JSValue::encode(table ? table->tryGetValueUnder(StringView(characters, length, is8Bit)) : jsUndefined());
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTFindCharacters8InMap, int64_t, (JSCell* map, const Latin1Character* characters, uint32_t length))

@@ -228,6 +228,9 @@ The lock of a `Map`, `Set`, `WeakMap` or `WeakSet` guards its table, and the obs
 iterator is locked before its collection. Each step of an iteration shares the lock and writes nothing to the table, so another
 thread's changes look like those of the loop's body. `get()` and `has()` of an ordinary `Map` or `Set` take no lock.
 
+Compiled code finds a short substring by its characters, and `map.get(text.slice(a, b))` makes no string. The stub returns the value, since a
+place in the table means nothing once it has let go. A substring cannot count its own hits, so a thread resolves the key of one hit in 127.
+
 A `WeakRef` has room for the job of one thread, the one that made it. Any other thread keeps the targets it has read in a set of its
 own until its job ends. A `FinalizationRegistry` calls back on the thread that made it, and on the main thread once that has ended.
 
