@@ -13,6 +13,7 @@
 #include "JSThread.h"
 #include "JSWeakMapInlines.h"
 #include "ThreadCarrier.h"
+#include "ThreadWait.h"
 #include "TopExceptionScope.h"
 #include "WeakMapImplInlines.h"
 
@@ -289,8 +290,8 @@ NEVER_INLINE bool JSThreadLock::watchForMissedRelease(VM& vm)
     }
 }
 
-// Has the lock unless it throws.
-void JSThreadLock::acquire(VM& vm, Holder holder, bool isWaking)
+// Has the lock unless it throws, or leaves the waiting to the ThreadWait.
+void JSThreadLock::acquire(VM& vm, Holder holder, bool isWaking, ThreadWait* wait)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
     for (;; isWaking = true) {
@@ -323,11 +324,29 @@ void JSThreadLock::acquire(VM& vm, Holder holder, bool isWaking)
         }
 
         bool isOver = watches && watchForMissedRelease(vm);
-        if (!scope.exception() && !isOver)
+        if (!scope.exception() && !isOver) {
+            if (wait) {
+                wait->cells[0] = this;
+                return wait->parkAndThen(parker, goOnAcquiring);
+            }
             parker.park(vm);
+        }
         if (scope.exception()) [[unlikely]]
             return giveUp(vm, holder);
     }
+}
+
+uintptr_t JSThreadLock::goOnAcquiring(VM& vm, ThreadWait& wait)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto* lock = uncheckedDowncast<JSThreadLock>(wait.cells[0]);
+    if (scope.exception()) [[unlikely]]
+        lock->giveUp(vm, holderFor(vm));
+    else
+        lock->acquire(vm, holderFor(vm), true, &wait);
+    if (!scope.exception() && !wait.continuation)
+        vm.synchronizationState().innermostHold->lock = lock;
+    return std::bit_cast<uintptr_t>(scope.exception());
 }
 
 // Passes on the lock or the wake-up, if this thread was given either.
@@ -461,7 +480,7 @@ ALWAYS_INLINE bool JSThreadLock::isHeldByCurrentThread(VM& vm)
     return m_holder.load() == waiters()->async->lastGrant && waiters()->async->threadOfLastGrant == holderFor(vm);
 }
 
-void JSThreadLock::acquireAfterFailedAttempt(JSGlobalObject* globalObject)
+void JSThreadLock::acquireAfterFailedAttempt(JSGlobalObject* globalObject, ThreadWait* wait)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -471,7 +490,7 @@ void JSThreadLock::acquireAfterFailedAttempt(JSGlobalObject* globalObject)
     }
     checkThreadMayBlock(globalObject, "Lock.prototype.hold"_s);
     RETURN_IF_EXCEPTION(scope, void());
-    RELEASE_AND_RETURN(scope, acquire(vm, holderFor(vm), false));
+    RELEASE_AND_RETURN(scope, acquire(vm, holderFor(vm), false, wait));
 }
 
 JSValue JSThreadLock::hold(JSGlobalObject* globalObject, JSValue function, const CallData& callData)
@@ -652,9 +671,8 @@ void JSThreadCondition::destroy(JSCell* cell)
     }
 }
 
-void JSThreadCondition::wait(JSGlobalObject* globalObject, JSThreadLock* lock)
+void JSThreadCondition::beginWait(JSGlobalObject* globalObject, VM& vm, JSThreadLock* lock, ThreadWait& wait, ThreadWait::Continuation continuation)
 {
-    VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto holder = lock->m_holder.load();
     if (!lock->isHeldByCurrentThread(vm)) [[unlikely]] {
@@ -675,16 +693,31 @@ void JSThreadCondition::wait(JSGlobalObject* globalObject, JSThreadLock* lock)
         m_waiters.append(parker);
     }
     lock->release(vm, holder);
-    parker.park(vm);
-    if (scope.exception()) [[unlikely]]
-        return giveUp(vm, lock, holder);
+    wait.cells[0] = this;
+    wait.cells[1] = lock;
+    wait.words[0] = holder;
+    wait.parkAndThen(parker, continuation);
+}
+
+uintptr_t JSThreadCondition::endWait(VM& vm, ThreadWait& wait)
+{
+    assumeThreadsEnabledIs<true>();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto* condition = uncheckedDowncast<JSThreadCondition>(wait.cells[0]);
+    auto* lock = uncheckedDowncast<JSThreadLock>(wait.cells[1]);
+    JSThreadLock::Holder holder = wait.words[0];
+    ThreadParker& parker = *wait.parker;
+    if (scope.exception()) [[unlikely]] {
+        condition->giveUp(vm, lock, holder);
+        return std::bit_cast<uintptr_t>(scope.exception());
+    }
 
     if (bool isWaking = lock->waiters()->waking.load(std::memory_order_relaxed) == &parker; isWaking || !lock->tryAcquire(holder)) {
         lock->acquire(vm, holder, isWaking);
         if (scope.exception()) [[unlikely]] {
             didLoseLockInsideOfHold(vm, lock);
-            notify(vm, 1);
-            return;
+            condition->notify(vm, 1);
+            return std::bit_cast<uintptr_t>(scope.exception());
         }
     }
     vm.didSynchronizeWithOtherThreads();
@@ -694,6 +727,7 @@ void JSThreadCondition::wait(JSGlobalObject* globalObject, JSThreadLock* lock)
         lock->waiters()->async->lastGrant = holder;
         lock->waiters()->async->threadOfLastGrant = JSThreadLock::holderFor(vm);
     }
+    return 0;
 }
 
 NEVER_INLINE void JSThreadCondition::giveUp(VM& vm, JSThreadLock* lock, JSThreadLock::Holder holder)

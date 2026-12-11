@@ -1154,7 +1154,10 @@ static JSArray* tryFastSlice(VM& vm, JSGlobalObject* globalObject, JSArray* arra
     JSArray* result = tryCreateArrayWithStorage(vm, globalObject->originalArrayStructureForIndexingType(static_cast<IndexingType>(IsArray | shape)), static_cast<unsigned>(count), vectorLength, propertyRoom, NewElements::WrittenByCaller);
     if (!result)
         return nullptr;
-    std::copy_n(array->butterfly()->indexingPayload<uint64_t>() + from, count, result->butterfly()->indexingPayload<uint64_t>());
+    if (threadsEnabled()) [[unlikely]]
+        moveWholeElementsWithThreads(result->butterfly()->indexingPayload<uint64_t>(), array->butterfly()->indexingPayload<uint64_t>() + from, count);
+    else
+        std::copy_n(array->butterfly()->indexingPayload<uint64_t>() + from, count, result->butterfly()->indexingPayload<uint64_t>());
     vm.mutatorFence();
     ensureStillAliveHere(array);
     return result;

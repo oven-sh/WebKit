@@ -11,6 +11,7 @@
 namespace JSC {
 
 class ThreadParker;
+struct ThreadWait;
 
 // The threads that sleep in a Lock or a Condition. Its own lock is held for a few instructions.
 class ThreadParkerQueue {
@@ -52,7 +53,8 @@ public:
     JSPromise* asyncHold(JSGlobalObject*, JSValue function);
 
     // For compiled code. The first has the lock unless it throws.
-    void acquireAfterFailedAttempt(JSGlobalObject*);
+    // If it leaves the waiting to a ThreadWait, that ends with the lock in the innermost CompiledHold.
+    void acquireAfterFailedAttempt(JSGlobalObject*, ThreadWait* = nullptr);
     void didReleaseWithoutFence(VM&);
     static void endCompiledHoldsBelow(VM&, const void* frame);
     static constexpr ptrdiff_t offsetOfHolder() { return OBJECT_OFFSETOF(JSThreadLock, m_holder); }
@@ -97,7 +99,8 @@ private:
     bool isHeldByCurrentThread(VM&);
     bool tryAcquire(Holder);
     bool tryAcquireBySpinning(VM&, Holder);
-    void acquire(VM&, Holder, bool isWaking);
+    void acquire(VM&, Holder, bool isWaking, ThreadWait* = nullptr);
+    static uintptr_t goOnAcquiring(VM&, ThreadWait&);
     bool watchForMissedRelease(VM&);
     void giveUp(VM&, Holder);
     bool release(VM&, Holder);
@@ -122,7 +125,10 @@ public:
     static void destroy(JSCell*);
     static JSThreadCondition* create(VM&, Structure*);
 
-    void wait(JSGlobalObject*, JSThreadLock*);
+    // The continuation has to call endWait().
+    void beginWait(JSGlobalObject*, VM&, JSThreadLock*, ThreadWait&, uintptr_t (*continuation)(VM&, ThreadWait&));
+    // Returns the exception.
+    static uintptr_t endWait(VM&, ThreadWait&);
     JSPromise* asyncWait(JSGlobalObject*, JSThreadLock*);
     unsigned notify(VM&, unsigned count);
 

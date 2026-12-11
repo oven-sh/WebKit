@@ -163,6 +163,7 @@ void SynchronizationEmitter::generateBeginHold()
     using namespace SynchronizationCode;
     Machine::StackSlot* slot = m_proc.addStackSlot(sizeof(CompiledHold));
     slot->setIsDeadAtSuspensions(true);
+    slot->setMayChangeAddress();
     sequence({ vm().value(), m_out.slotBase(slot) }, nullptr, 0, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList&) {
         GPRReg hold = params[2].gpr();
         jit.loadPtr(innermostHold(params[1].gpr()), params[0].gpr());

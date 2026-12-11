@@ -199,7 +199,8 @@ public:
         return isStriped() ? stripes : nullptr;
     }
     void becomeStriped(VM&, JSObject* owner, StripedTable*);
-    void replaceStripes(VM&, JSObject* owner, size_t count, std::span<const uint32_t> deletedEntries, NOESCAPE const ScopedLambda<std::pair<JSValue, JSValue>(uint32_t)>& entryAt);
+    uint32_t* entriesDeletedFromStripes() const { return at<uint32_t>(offsetOfIndex() + 2 * sizeof(void*)); }
+    void replaceStripes(VM&, JSObject* owner, CompactTable*, uint32_t numberDeleted);
 
     bool isInImage() const
     {
@@ -512,6 +513,7 @@ public:
     static void clear(JSGlobalObject*, JSObject* owner);
     static CompactStorage::Position next(VM&, JSCell* storage, uint32_t entry);
     static CompactStorage::Position nextBehindDeletedEntry(VM&, JSCell* storage, uint32_t entry);
+    static CompactStorage::Position nextInSuccessor(VM&, JSCell* storage, uint32_t entry);
     enum class KeysCopied : uint8_t { None, Values, Int32s };
     static KeysCopied tryCopyKeys(JSCell* storage, std::span<EncodedJSValue> copies);
     template<typename Functor>
@@ -609,6 +611,8 @@ public:
     bool tryAddCellToWideKeys(VM&, JSValue key, JSValue);
 
 private:
+    friend class StripedTable;
+
     CompactTable(VM& vm, Structure* structure)
         : Base(vm, structure)
     {

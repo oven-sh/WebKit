@@ -53,6 +53,8 @@ public:
     DECLARE_VISIT_CHILDREN;
 
     static StringBuilderStorage* acquire(Instance&);
+    // Before any storage is returned to that Instance.
+    static void registerPool(Instance&);
     void release(Instance&);
 
     enum class AppendResult : uint8_t {

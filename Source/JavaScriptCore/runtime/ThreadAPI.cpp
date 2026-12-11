@@ -26,6 +26,7 @@
 #include "RegExpGlobalDataInlines.h"
 #include "ThreadCarrierInlines.h"
 #include "ThreadSynchronization.h"
+#include "ThreadWait.h"
 #include <wtf/RunLoop.h>
 #include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -183,11 +184,16 @@ DEFINE_THREAD_FUNCTION(threadConstructorFuncRestrict)
     return JSValue::encode(object);
 }
 
-DEFINE_THREAD_FUNCTION(threadProtoFuncJoin)
+static EncodedJSValue beginJoin(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
 {
     assumeThreadsEnabledIs<true>();
     BEGIN_THREAD_METHOD(JSThread, thread, "Thread.prototype.join");
-    RELEASE_AND_RETURN(scope, JSValue::encode(thread->join(globalObject, vm)));
+    RELEASE_AND_RETURN(scope, JSValue::encode(thread->join(globalObject, vm, wait)));
+}
+
+static JSC_WAITING_FUNCTION EncodedJSValue JSC_HOST_CALL_ATTRIBUTES threadProtoFuncJoin(JSGlobalObject* globalObject, CallFrame* callFrame)
+{
+    JSC_WAIT(beginJoin, globalObject, callFrame, nullptr);
 }
 
 DEFINE_THREAD_FUNCTION(threadProtoFuncAsyncJoin)
@@ -231,15 +237,23 @@ DEFINE_THREAD_FUNCTION(constructThreadCondition)
     return constructWithoutArguments<JSThreadCondition, ThreadClass::Condition>(globalObject, callFrame);
 }
 
-DEFINE_THREAD_FUNCTION(threadConditionProtoFuncWait)
+static EncodedJSValue beginWaitOnCondition(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
 {
     BEGIN_THREAD_METHOD(JSThreadCondition, condition, "Condition.prototype.wait");
     auto* lock = dynamicDowncast<JSThreadLock>(callFrame->argument(0));
     if (!lock)
         return throwVMTypeError(globalObject, scope, "Condition.prototype.wait requires a Lock"_s);
     scope.release();
-    condition->wait(globalObject, lock);
+    condition->beginWait(globalObject, vm, lock, wait, [](VM& vm, ThreadWait& wait) -> uintptr_t {
+        JSThreadCondition::endWait(vm, wait);
+        return encodedJSUndefined();
+    });
     return encodedJSUndefined();
+}
+
+static JSC_WAITING_FUNCTION EncodedJSValue JSC_HOST_CALL_ATTRIBUTES threadConditionProtoFuncWait(JSGlobalObject* globalObject, CallFrame* callFrame)
+{
+    JSC_WAIT(beginWaitOnCondition, globalObject, callFrame, nullptr);
 }
 
 DEFINE_THREAD_FUNCTION(threadConditionProtoFuncAsyncWait)
@@ -418,6 +432,7 @@ public:
     }
 
     JSObject* object() const { return m_object; }
+    JSCell* key() const { return m_key; }
     Vector<JSCell*> cells() const { return { m_object, m_key ? m_key : m_object }; }
     ThreadScheduler::PropertyKey keyForWaiters() const { return { m_object, m_index ? 2 * static_cast<uint64_t>(*m_index) + 1 : std::bit_cast<uintptr_t>(m_name) }; }
 
@@ -546,8 +561,22 @@ static bool isSameValueZeroForAtomics(JSGlobalObject* globalObject, JSValue a, J
     return JSValue::strictEqual(globalObject, a, b);
 }
 
-static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& property, JSValue expected, JSValue timeoutValue, bool isAsync)
+static uintptr_t endWaitOnProperty(VM& vm, ThreadWait& wait)
 {
+    Ref waiter = adoptRef(*std::bit_cast<ThreadWaiter*>(wait.words[1]));
+    vm.didSynchronizeWithOtherThreads();
+    vm.didReachSynchronizationPoint();
+    if (wait.wasWoken) [[likely]]
+        return JSValue::encode(vm.smallStrings.okString());
+    waiter->tryStopSleeping(vm);
+    vm.group()->scheduler().removePropertyWaiter({ wait.cells[0], wait.words[0] }, waiter);
+    return encodedJSValue();
+}
+
+// It is asynchronous without a ThreadWait.
+static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& property, JSValue expected, JSValue timeoutValue, ThreadWait* wait)
+{
+    bool isAsync = !wait;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     double milliseconds = timeoutValue.toNumber(globalObject);
@@ -586,6 +615,16 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& prop
         Ref waiter = ThreadWaiter::createSync(vm);
         scheduler.addPropertyWaiter(key, waiter.copyRef());
         locker.unlockEarly();
+        if (timeout.isInfinity()) {
+            if (waiter->tryFallAsleep()) {
+                wait->cells[0] = key.first;
+                wait->cells[1] = property.key();
+                wait->words[0] = key.second;
+                wait->words[1] = std::bit_cast<uintptr_t>(&waiter.leakRef());
+                wait->parkAndThen(ThreadParker::current(vm), endWaitOnProperty);
+            }
+            return vm.smallStrings.okString();
+        }
         bool wasNotified = waiter->sleep(MonotonicTime::now() + timeout) == ThreadWaiter::Result::Woken || !scheduler.removePropertyWaiter(key, waiter);
         RETURN_IF_EXCEPTION(scope, { });
         return wasNotified ? vm.smallStrings.okString() : vm.smallStrings.timedOutString();
@@ -774,7 +813,7 @@ static ALWAYS_INLINE JSValue tryAtomicOnSlotWithoutLock(CallFrame* callFrame, Pr
 }
 #endif
 
-static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject* globalObject, CallFrame* callFrame, PropertyAtomic operation)
+static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject* globalObject, CallFrame* callFrame, PropertyAtomic operation, ThreadWait* wait = nullptr)
 {
     auto didSynchronize = makeScopeExit([&] {
         globalObject->vm().didSynchronizeWithOtherThreads();
@@ -799,7 +838,7 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
     }
     case PropertyAtomic::Wait:
     case PropertyAtomic::WaitAsync:
-        RELEASE_AND_RETURN(scope, JSValue::encode(waitOnProperty(globalObject, property, operand, callFrame->argument(3), operation == PropertyAtomic::WaitAsync)));
+        RELEASE_AND_RETURN(scope, JSValue::encode(waitOnProperty(globalObject, property, operand, callFrame->argument(3), wait)));
     case PropertyAtomic::Notify: {
         double count = operand.isUndefined() ? UINT_MAX : operand.toIntegerOrInfinity(globalObject);
         RETURN_IF_EXCEPTION(scope, { });
@@ -835,6 +874,16 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
         modify();
     RETURN_IF_EXCEPTION(scope, { });
     return JSValue::encode(operation == PropertyAtomic::Store ? operand : previous);
+}
+
+static EncodedJSValue beginWaitOnProperty(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
+{
+    return performPropertyAtomicUnderLock(globalObject, callFrame, PropertyAtomic::Wait, &wait);
+}
+
+JSC_WAITING_FUNCTION EncodedJSValue JSC_HOST_CALL_ATTRIBUTES atomicsWaitOnProperty(JSGlobalObject* globalObject, CallFrame* callFrame)
+{
+    JSC_WAIT(beginWaitOnProperty, globalObject, callFrame, nullptr);
 }
 
 EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* callFrame, PropertyAtomic operation)

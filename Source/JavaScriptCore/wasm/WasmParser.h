@@ -44,6 +44,7 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/StringPrintStream.h>
 #include <wtf/text/MakeString.h>
+#include <wtf/text/StringBuilder.h>
 #include <wtf/text/WTFString.h>
 #include <wtf/unicode/UTF8Conversion.h>
 
@@ -55,6 +56,25 @@ namespace FailureHelper {
 // FIXME We should move this to makeString. It's in its own namespace to enable C++ Argument Dependent Lookup à la std::swap: user code can deblare its own "boxFailure" and the fail() helper will find it.
 template<typename T>
 inline String makeString(const T& failure) { return WTF::toString(failure); }
+}
+
+// There are hundreds of lists of argument types, so what is done for an argument is compiled once for each type.
+template<typename T>
+NEVER_INLINE void appendToFailureMessage(StringBuilder& message, const T& part)
+{
+    using namespace FailureHelper;
+    if constexpr (std::is_same_v<T, ASCIILiteral> || std::is_same_v<T, size_t>)
+        message.append(part);
+    else
+        message.append(makeString(part));
+}
+
+template<typename... Parts>
+ALWAYS_INLINE String makeFailureMessage(const Parts&... parts)
+{
+    StringBuilder message;
+    (appendToFailureMessage(message, parts), ...);
+    return message.toString();
 }
 
 class ParserBase {
@@ -99,8 +119,7 @@ protected:
     template <typename ...Args>
     [[nodiscard]] NEVER_INLINE UnexpectedResult fail(Args... args) const
     {
-        using namespace FailureHelper; // See ADL comment in namespace above.
-        return UnexpectedResult(makeString("WebAssembly.Module doesn't parse at byte "_s, m_offset, ": "_s, makeString(args)...));
+        return UnexpectedResult(makeFailureMessage("WebAssembly.Module doesn't parse at byte "_s, m_offset, ": "_s, args...));
     }
 #define WASM_PARSER_FAIL_IF(condition, ...) do { \
     if (condition) [[unlikely]]                     \

@@ -46,8 +46,11 @@ static ALWAYS_INLINE auto stepOnSharedTable(VM& vm, JSCell* owner, ThreadLocks::
             if (answer)
                 return *answer;
         }
+        if (vm.hasCompiledCode() && !stripes && kind == ThreadLocks::Kind::Cell)
+            AOT::StripedTable::lockForWriting(vm, owner);
+        else
 #endif
-        ThreadLocks::lockTableAsItIs(owner, kind);
+            ThreadLocks::lockTableAsItIs(owner, kind);
         auto unlock = makeScopeExit([owner] { ThreadLocks::unlock(ThreadLocks::wordOf(owner)); });
 #if ENABLE(AOT)
         // Those who were waiting for the lock while the table was striped do not undo that.

@@ -365,17 +365,20 @@ private:
             WTFBreakpointTrap();
 
         StringPrintStream out;
-        out.print("WebAssembly.Module doesn't validate: "_s, validationFailHelper(args)...);
+        out.print("WebAssembly.Module doesn't validate: "_s);
+        (validationFailHelper(out, args), ...);
         return UnexpectedResult(out.toString());
     }
 
     template <typename Arg>
-    [[nodiscard]] String validationFailHelper(const Arg& arg) const
+    NEVER_INLINE void validationFailHelper(PrintStream& out, const Arg& arg) const
     {
         if constexpr (std::is_same<Arg, Type>())
-            return typeToStringModuleRelative(arg);
+            out.print(typeToStringModuleRelative(arg));
+        else if constexpr (std::is_same<Arg, ASCIILiteral>())
+            out.print(arg);
         else
-            return FailureHelper::makeString(arg);
+            out.print(FailureHelper::makeString(arg));
     }
 
     String typeToStringModuleRelative(const Type& type) const

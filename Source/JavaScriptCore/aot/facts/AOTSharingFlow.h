@@ -142,6 +142,9 @@ struct ObjectData {
     bool isFunction() const { return kind >= ObjectKind::Closure && kind <= ObjectKind::RejectFunction; }
     bool hasMembersOfHost() const { return kind == ObjectKind::Builtin && (isOfHost || mayHaveLazyMembers); } // The console is the engine's.
     bool is(BuiltinClassID wanted) const { return builtinClass == wanted; }
+    // In the message of an error, if it has no constructor.
+    bool mayBePrintedWhole() const { return kind == ObjectKind::Instance || kind == ObjectKind::Builtin || isWrapper; }
+    bool beginsWithConstructor() const { return mayBePrintedWhole() || layoutOfInstances || isFirstPrototypeOfFunction; }
 
     ObjectKind kind { ObjectKind::Plain };
     Side side { Side::Main };
@@ -150,6 +153,8 @@ struct ObjectData {
     PartOfEntry part { PartOfEntry::Whole };
     bool isView { false };
     bool isError { false };
+    bool isWrapper { false };
+    bool isFirstPrototypeOfFunction { false };
     bool isOfHost { false };
     bool mayHaveLazyMembers { false }; // A built-in object with members of the host's, which the library may make when they are first asked about.
     bool isSettledByHost { false };
@@ -167,6 +172,7 @@ struct ObjectData {
     Activation coroutine;
     Node self;
     Node givenConstructor; // Filled once the program stores under that name. A prototype has one from the start that is not enumerable.
+    Node lossOfConstructor; // Filled if it may find nothing under that name. Only kept for those that may be printed whole, and their prototypes.
     Node storedKeys; // Its members are indexes of places.
     Node passesForUnknown; // Filled if the program may hold it as the Unknown object, though it has not escaped. Unknown code may be handed it then.
     Node inheritsFromUnknown;
@@ -445,6 +451,10 @@ private:
     Node willStoreIn(Object, Key);
     Node storedKeysOf(Object);
     Node givenConstructorOf(Object);
+    Node lossOfConstructorOf(Object);
+    void mayLoseConstructor(Object);
+    void didDeleteFrom(Node);
+    void setPrototype(Step, Node base, Node prototype);
     Node foundIn(Object, Key, Depth);
     bool findBuiltinMembers(Object, Key, Node found);
     void addBuiltinMember(BuiltinID, Node found);

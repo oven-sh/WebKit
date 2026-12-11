@@ -36,6 +36,7 @@
 #include "FFICallHost.h"
 #include "FFICallbackEntryPool.h"
 #include "FFICallingConvention.h"
+#include "FFICallsOfThread.h"
 #include "FFIContext.h"
 #include "FFIConversions.h"
 #include "FFISignature.h"
@@ -439,11 +440,11 @@ JSC_DEFINE_JIT_OPERATION(ffiCallbackDispatch, EncodedJSValue, (JSFFICallback* ca
 {
     ASSERT(!callback->isThreadsafe());
     if (threadsEnabled()) [[unlikely]] {
-        if (VM* vm = VMGroup::currentVM(); vm && !vm->group()->isRunning(*vm)) {
+        if (VM* vm = VMGroup::currentVM(); vm ? !vm->group()->isRunning(*vm) : FFI::CallsOfThread::isOnHelper()) {
             OperationReturnType<EncodedJSValue> result;
-            BlockingScope::interrupt([&] {
+            FFI::runCallbackOfBlockedCall([&] {
                 result = ffiCallbackDispatch(callback, slots);
-                FFI::keepResultOfCallbackAlive(JSValue::decode(result.value));
+                return JSValue::decode(result.value);
             });
             return result;
         }

@@ -21,7 +21,8 @@
 #endif
 
 #if OS(LINUX)
-#include <sys/auxv.h>
+#include <sched.h>
+#include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #elif OS(DARWIN)
@@ -228,6 +229,10 @@ bool tryGuard(const Stack&)
     return true;
 }
 
+PassingGuard::~PassingGuard() = default;
+void PassingGuard::install(const Stack&) { }
+void PassingGuard::remove(const Stack&) { }
+
 // The guard page makes an overflow an exception that has room to be reported.
 bool tryCommit(const Stack& stack)
 {
@@ -283,6 +288,44 @@ void unmapStacks(std::span<uint8_t> mapping)
 bool tryGuard(const Stack& stack)
 {
     return !mprotect(stack.end - sizeOfStackGuard, sizeOfStackGuard, PROT_NONE);
+}
+
+static constinit std::atomic<unsigned> s_numberOfGuardMappings;
+static constexpr int adviceToInstallGuard = 102;
+static constexpr int adviceToRemoveGuard = 103;
+
+PassingGuard::~PassingGuard()
+{
+    if (m_kind == Kind::Mapping)
+        --s_numberOfGuardMappings;
+}
+
+void PassingGuard::install(const Stack& stack)
+{
+#if OS(LINUX)
+    constexpr bool isLinux = true;
+#else
+    constexpr bool isLinux = false;
+#endif
+    // Each takes two of vm.max_map_count, which is 65530 by default.
+    constexpr unsigned mostMappings = isLinux ? 8192 : UINT_MAX;
+    if (isLinux && !madvise(stack.end - sizeOfStackGuard, sizeOfStackGuard, adviceToInstallGuard))
+        m_kind = Kind::InPageTable;
+    else if (s_numberOfGuardMappings.load() < mostMappings && tryGuard(stack)) {
+        ++s_numberOfGuardMappings;
+        m_kind = Kind::Mapping;
+    }
+}
+
+void PassingGuard::remove(const Stack& stack)
+{
+    Kind kind = std::exchange(m_kind, Kind::None);
+    if (kind == Kind::InPageTable)
+        madvise(stack.end - sizeOfStackGuard, sizeOfStackGuard, adviceToRemoveGuard);
+    else if (kind == Kind::Mapping) {
+        mprotect(stack.end - sizeOfStackGuard, sizeOfStackGuard, PROT_READ | PROT_WRITE);
+        --s_numberOfGuardMappings;
+    }
 }
 
 #if OS(LINUX)
@@ -453,12 +496,7 @@ static int64_t nanosecondsToSleep(Seconds timeout)
 
 static void futex(void* word, int operation, uint32_t value, timespec* timeout)
 {
-#if HAVE(JS_THREAD_LENDING)
-    long number = SYS_futex;
-    __asm__ volatile("movq %4, %%r10\nsyscall" : "+a"(number) : "D"(word), "S"(operation), "d"(value), "r"(timeout) : "rcx", "r10", "r11", "memory");
-#else
     syscall(SYS_futex, word, operation, value, timeout);
-#endif
 }
 
 void Futex::sleepIf(uint32_t expected, Seconds timeout)
@@ -570,17 +608,46 @@ bool tryFenceAllThreads()
 #endif
 }
 
-#if HAVE(JS_THREAD_LENDING)
-bool canLend()
+#if OS(LINUX) && !OS(ANDROID)
+
+// One may end the process at sched_setaffinity(), as systemd's ~@resources does.
+static bool hasSystemCallFilter()
 {
-    auto isSet = [](const char* name) {
-        const char* value = getenv(name);
-        return value && *value;
-    };
-    constexpr unsigned long hasFSGSBase = 2;
-    // A preloaded library may go by the kernel's thread, as an allocator does that uses restartable sequences.
-    return (getauxval(AT_HWCAP2) & hasFSGSBase) && !isSet("LD_PRELOAD") && !isSet("LD_AUDIT") && access("/etc/ld.so.preload", F_OK);
+    return prctl(PR_GET_SECCOMP);
 }
+
+int currentCore()
+{
+    static const bool hadFilter = hasSystemCallFilter();
+    return hadFilter ? -1 : sched_getcpu();
+}
+
+void moveToCoreOtherThan(std::span<const int> cores)
+{
+    cpu_set_t allowed;
+    if (hasSystemCallFilter() || sched_getaffinity(0, sizeof(allowed), &allowed))
+        return;
+    cpu_set_t others = allowed;
+    for (int core : cores)
+        CPU_CLR(core, &others);
+    if (sched_setaffinity(0, sizeof(others), &others))
+        return;
+    // The kernel keeps what was asked for when a cpuset changes. So a thread that only its cpuset has confined asks for all cores.
+    static constinit thread_local bool hasOwnAffinity = false;
+    if (!hasOwnAffinity) {
+        cpu_set_t all;
+        memset(&all, 0xff, sizeof(all));
+        hasOwnAffinity = sched_setaffinity(0, sizeof(all), &all) || sched_getaffinity(0, sizeof(all), &all) || !CPU_EQUAL(&all, &allowed);
+    }
+    if (hasOwnAffinity)
+        sched_setaffinity(0, sizeof(allowed), &allowed);
+}
+
+#else
+
+int currentCore() { return -1; }
+void moveToCoreOtherThan(std::span<const int>) { }
+
 #endif
 
 } // namespace JSC::ThreadPlatform

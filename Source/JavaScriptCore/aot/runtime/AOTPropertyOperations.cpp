@@ -492,7 +492,7 @@ static void putToArray(JSGlobalObject* globalObject, JSArray* array, JSValue key
         array->methodTable()->putByIndex(array, globalObject, *index, value, mode.isStrict());
         return;
     }
-    auto name = key.toPropertyKey(globalObject);
+    auto name = key.isInt32() ? vm.numericStrings.addJSString(vm, key.asInt32())->toIdentifier(globalObject) : key.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, void());
     PutPropertySlot slot(array, mode.isStrict());
     scope.release();
