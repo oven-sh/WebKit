@@ -49,6 +49,7 @@
 #include "JSMicrotask.h"
 #include "JSModuleLoader.h"
 #include "JSModuleNamespaceObject.h"
+#include "JSNativeStdFunction.h"
 #include "MicrotaskQueueInlines.h"
 #include "ModuleGraphLoadingState.h"
 #include "ModuleRegistryEntry.h"
@@ -5161,6 +5162,10 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
 {
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    if (threadsEnabled() && m_mockOperations) [[unlikely]] {
+        ModuleClaim::waitFor(*m_instance.vm, &m_modulesWithRunningFactory);
+        RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
+    }
     evictLoadedModules();
     SetForScope currentImportCallerModule(ofThread().currentImportCallerModule, referrer);
     SetForScope currentImportRequestedModule(ofThread().currentImportRequestedModule, module);
@@ -6288,7 +6293,18 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         if (sharesLoads && text == ImportSourceState::MayArriveLater && !promiseOfCaller && canLoadWithoutLoader(module)) {
             runDataFileAgainForImport(module, caller == ImportCaller::Host ? ImportResolver::Loader : ImportResolver::Build);
             RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
+            runMocksInGraph(module);
+            RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
+            JSPromise* factories = pendingFactoryInGraph(module, PendingFactoryRequester::ImportCall, importWaitState);
+            RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
             JSPromise* promise = promiseForCaller();
+            if (factories) {
+                auto* startAgain = JSNativeStdFunction::create(vm, realm, 0, emptyString(), [=](JSGlobalObject* realm, CallFrame*) {
+                    return JSValue::encode(modulesOf(realm)->startImport(module, referrerAsyncOrder, caller, text));
+                });
+                settleOnCurrentThread(realm, factories)->performPromiseThen(vm, realm, startAgain, jsUndefined(), promise);
+                return promise;
+            }
             noteRunWithoutLoader(module);
             queueImportJob(realm, promise, module, referrerAsyncOrder);
             RELEASE_AND_RETURN(scope, settleOnCurrentThread(realm, promise));
