@@ -48,7 +48,7 @@ Structure* JSWebAssemblyException::createStructure(VM& vm, JSGlobalObject* globa
     return Structure::create(vm, globalObject, prototype, TypeInfo(ObjectType, StructureFlags), info());
 }
 
-JSWebAssemblyException::JSWebAssemblyException(VM& vm, Structure* structure, Ref<const Wasm::Tag>&& tag, FixedVector<uint64_t>&& payload)
+JSWebAssemblyException::JSWebAssemblyException(VM& vm, Structure* structure, Ref<const Wasm::Tag>&& tag, Payload&& payload)
     : Base(vm, structure)
     , m_tag(WTF::move(tag))
     , m_payload(WTF::move(payload))

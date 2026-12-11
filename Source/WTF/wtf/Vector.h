@@ -54,7 +54,7 @@ class LLIntOffsetsExtractor;
 
 namespace WTF {
 DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(Vector, WTF_EXPORT_PRIVATE);
-DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(VectorBuffer, WTF_EXPORT_PRIVATE);
+DECLARE_BUFFER_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(VectorBuffer, WTF_EXPORT_PRIVATE);
 
 #if USE(BUN_JSC_ADDITIONS)
 WTF_EXPORT_PRIVATE NEVER_INLINE NO_RETURN_DUE_TO_CRASH void crashDueToBorrowedVector();
@@ -220,6 +220,7 @@ template<typename Collection> struct CopyOrMoveToVectorResult;
 template<typename T, typename Malloc>
 class VectorBufferBase {
     WTF_MAKE_NONCOPYABLE(VectorBufferBase);
+    using ElementsMalloc = WTF::MallocForElements<T, Malloc>; // (qualified: JavaScriptCore/aot derives a vector of its own from this text)
 public:
     template<FailureAction action>
     bool allocateBuffer(size_t newCapacity)
@@ -237,9 +238,9 @@ public:
         size_t sizeToAllocate = newCapacity * sizeof(T);
         T* newBuffer = nullptr;
         if constexpr (action == FailureAction::Crash)
-            newBuffer = static_cast<T*>(Malloc::malloc(sizeToAllocate));
+            newBuffer = static_cast<T*>(ElementsMalloc::malloc(sizeToAllocate));
         else {
-            newBuffer = static_cast<T*>(Malloc::tryMalloc(sizeToAllocate));
+            newBuffer = static_cast<T*>(ElementsMalloc::tryMalloc(sizeToAllocate));
             if (!newBuffer) [[unlikely]]
                 return false;
         }
@@ -263,7 +264,7 @@ public:
             CRASH();
         size_t sizeToAllocate = newCapacity * sizeof(T);
         m_capacity = sizeToAllocate / sizeof(T);
-        m_buffer = static_cast<T*>(Malloc::realloc(m_buffer, sizeToAllocate));
+        m_buffer = static_cast<T*>(ElementsMalloc::realloc(m_buffer, sizeToAllocate));
     }
 
     void deallocateBuffer(T* bufferToDeallocate)

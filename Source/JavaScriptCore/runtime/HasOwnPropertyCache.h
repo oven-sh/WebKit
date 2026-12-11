@@ -63,7 +63,7 @@ public:
     static UniqueRef<HasOwnPropertyCache> create()
     {
         size_t allocationSize = sizeof(Entry) * size;
-        HasOwnPropertyCache* result = static_cast<HasOwnPropertyCache*>(HasOwnPropertyCacheMalloc::malloc(allocationSize));
+        HasOwnPropertyCache* result = static_cast<HasOwnPropertyCache*>(WTF_MALLOC_FOR_CLASS_WITH_ALLOCATOR(HasOwnPropertyCache, HasOwnPropertyCacheMalloc, allocationSize));
         result->clearBuffer();
         return UniqueRef { *result };
     }

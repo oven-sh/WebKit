@@ -266,9 +266,9 @@ size_t JSFinalizationRegistry::liveCount(const Locker<JSCellLock>&)
     return count;
 }
 
-Vector<JSFinalizationRegistry::LiveRegistration> JSFinalizationRegistry::liveRegistrations(const Locker<JSCellLock>&) const
+auto JSFinalizationRegistry::liveRegistrations(const Locker<JSCellLock>&) const -> CopiedLiveRegistrations
 {
-    Vector<LiveRegistration> liveRegistrations;
+    CopiedLiveRegistrations liveRegistrations;
 
     for (const auto& registration : m_noUnregistrationLive)
         liveRegistrations.append({ registration.target, registration.holdings.get() });
@@ -290,9 +290,9 @@ size_t JSFinalizationRegistry::deadCount(const Locker<JSCellLock>&)
     return count;
 }
 
-Vector<JSFinalizationRegistry::DeadRegistration> JSFinalizationRegistry::deadRegistrations(const Locker<JSCellLock>&) const
+auto JSFinalizationRegistry::deadRegistrations(const Locker<JSCellLock>&) const -> CopiedDeadRegistrations
 {
-    Vector<DeadRegistration> deadRegistrations;
+    CopiedDeadRegistrations deadRegistrations;
 
     for (const auto& heldValue : m_noUnregistrationDead)
         deadRegistrations.append({ heldValue.get() });
