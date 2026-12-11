@@ -406,6 +406,7 @@ template<typename Func>
 inline PropertyOffset Structure::addPropertyWithoutTransition(VM& vm, PropertyName propertyName, unsigned attributes, NOESCAPE const Func& func)
 {
     RELEASE_ASSERT(!vm.hasCompiledCode() || (!isCompiledStructure() && typeInfo().type() != SlimClosureType));
+    ASSERT(currentThreadMayAddInPlace(vm));
     return add<ShouldPin::Yes>(vm, propertyName, attributes, func);
 }
 
