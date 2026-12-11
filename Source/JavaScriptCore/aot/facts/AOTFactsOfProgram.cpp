@@ -2395,6 +2395,8 @@ void BodyLookOfProgramFacts::noteWhatIsToldOfNumbers(const BodyValue& value)
     if (opcode == Opcode::ElemSet || opcode == Opcode::ElemDefine) {
         if (PropertyKeyID symbol = provenSymbolAt(m_program, m_summaries, m_id, m_index, value.operand(1)))
             notePositionStoredUnder(value.operand(0), symbol, value.operand(2));
+        if (opcode == Opcode::ElemDefine)
+            return;
     }
     if (accessesUnderComputedKeysInProgramFacts.contains(opcode)) {
         noteReadUsedAsInteger(value.operand(1));
