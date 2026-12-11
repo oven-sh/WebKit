@@ -71,6 +71,7 @@ BytecodeIntrinsicRegistry::BytecodeIntrinsicRegistry(VM& vm)
     static constexpr std::pair<SymbolImpl::StaticSymbolImpl*, LinkTimeConstant> linkTimeConstants[] = {
         JSC_FOREACH_LINK_TIME_CONSTANTS(INITIALIZE_BYTECODE_INTRINSIC_NAMES_TO_SET_FOR_LINK_TIME_CONSTANT)
     };
+    m_bytecodeIntrinsicMap.reserveInitialCapacity(std::size(emitters) + std::size(linkTimeConstants));
     for (auto [name, emitter] : emitters)
         m_bytecodeIntrinsicMap.add(&static_cast<SymbolImpl&>(*name), Entry(emitter));
     for (auto [name, constant] : linkTimeConstants)
