@@ -50,6 +50,7 @@ static constexpr uint32_t inlineLimitOfHeads = 4;
 static constexpr uint32_t inlineLimitOfHeadsWhoseQuestionWasAsked = inlineLimitOfHeads + 1;
 static constexpr uint32_t inlineLimitOfHeadsTestingParameters = 8;
 static constexpr uint32_t inlineLimitOfHelpers = 40;
+static constexpr uint32_t inlineLimitOfCriticalSections = 120;
 static constexpr uint32_t inlineWindowOfHelpers = 140;
 
 static constexpr uint64_t mostInlineFramesAtInlining = defaultLimitValue(LimitID::InlineFramesPerFunction, hostArchitecture());
@@ -1434,6 +1435,22 @@ static bool copyPaysForClosureThatCalleeOnlyCallsAtInlining(const Walker& walker
     return false;
 }
 
+static bool isHoldOfLockAtInlining(const Walker& walker, FunctionID function)
+{
+    const BodyIndex* body = walker.program().usesThreads && function ? walker.facts().bodies().find(function) : nullptr;
+    return body && body->opcodes().contains(Opcode::AcquireLock);
+}
+
+// Lock.prototype.hold(), and then its callback, which is written as a block of the caller.
+static bool copyMakesCriticalSectionAtInlining(const Walker& walker, FunctionID callee, const PlaceOfCall& place, const std::span<const Reference>* passedOperands)
+{
+    if (isHoldOfLockAtInlining(walker, place.caller))
+        return walker.facts().summaries().at(callee).numberOfOperations <= inlineLimitOfCriticalSections && walker.operationsCopiedAtWrittenCall() <= inlineWindowOfRemovedObjects;
+    if (!isHoldOfLockAtInlining(walker, callee) || (!place.isInLoop && walker.program().at(walker.unit().function).isModuleBody()))
+        return false;
+    return !passedOperands || std::ranges::any_of(*passedOperands, [&](Reference operand) { return isClosureOfOneFunctionAtInlining(walker, operand); });
+}
+
 static bool isProfitableAsPassedClosure(const Walker& walker, FunctionID callee, const PlaceOfCall& place)
 {
     if (!place.isInLoop || walker.walksOwnBodyOfUnit() || place.caller != walker.currentFunction())
@@ -2049,6 +2066,8 @@ static bool passesCallbackOfStub(const Walker& walker, FunctionID callee, const 
 static bool callAdmitsCopyAtInlining(const Walker& walker, const Draft& site, FunctionID callee, const PlaceOfCall& place, const OperandsInSightAtInlining* inSight)
 {
     auto copyPays = [&](size_t numberOfOperands) {
+        if (copyMakesCriticalSectionAtInlining(walker, callee, place, inSight ? &inSight->passedOperands : nullptr))
+            return true;
         if (inSight && passesCallbackOfStub(walker, callee, place, inSight->passedOperands))
             return false;
         if (copyIsDrawnAwayAtInlining(walker, callee, place))
@@ -2185,7 +2204,7 @@ bool mayCopyCallee(const Walker& walker, const Draft& site, FunctionID callee, c
     PlaceOfCall place = written;
     place.isInLoop |= callsItself;
     return walker.has(Mechanism::Inlining) && opcodesOfInlining.contains(site.opcode) && callAdmitsCopyAtInlining(walker, site, callee, place, nullptr)
-        && (callsItself || !walker.isBeingWalked(callee) || constructsItselfOnce(walker, site, callee)) && mayBeWalkedAtInlining(walker, callee, entersBodyOfCoroutineAtInlining(site));
+        && (callsItself || !walker.isBeingWalked(callee) || constructsItselfOnce(walker, site, callee) || isHoldOfLockAtInlining(walker, callee)) && mayBeWalkedAtInlining(walker, callee, entersBodyOfCoroutineAtInlining(site));
 }
 
 bool copyOfCalleeCalledInLoopPays(const Walker& walker, FunctionID callee, size_t numberOfArguments)
@@ -2205,7 +2224,7 @@ bool shouldCopyCallee(const Walker& walker, const Draft& site, FunctionID callee
     bool callsItself = bodyOfUnitTakesCopyOfItselfAtInlining(walker, site, callee) || tailRecursionTakesCopyAtInlining(walker, site, callee);
     PlaceOfCall place { walker.currentFunction(), walker.isInLoop() || callsItself || isLibraryFunctionInRecursion(walker, callee, passedOperands) };
     return walker.has(Mechanism::Inlining) && opcodesOfInlining.contains(site.opcode) && callAdmitsCopyAtInlining(walker, site, callee, place, &inSight)
-        && (callsItself || !walker.isBeingWalked(callee) || constructsItselfOnce(walker, site, callee)) && mayBeWalkedAtInlining(walker, callee, entersBodyOfCoroutineAtInlining(site));
+        && (callsItself || !walker.isBeingWalked(callee) || constructsItselfOnce(walker, site, callee) || isHoldOfLockAtInlining(walker, callee)) && mayBeWalkedAtInlining(walker, callee, entersBodyOfCoroutineAtInlining(site));
 }
 
 Vector<Reference, 8> collectPassedOperands(const Draft& site, const Function& callee)
@@ -4106,7 +4125,7 @@ bool Walker::walkInline(const BodyValue& call, FunctionID callee, std::span<cons
     if (!writtenOut)
         drafted.emplace(draftOf(call));
     const Draft& site = writtenOut ? *writtenOut : *drafted;
-    if (isBeingWalked(callee) && !(inlinedHeadBlocks ? bodyOfUnitCallsItselfAtInlining(*this, site, callee) : bodyOfUnitTakesCopyOfItselfAtInlining(*this, site, callee) || tailRecursionTakesCopyAtInlining(*this, site, callee)) && !constructsItselfOnce(*this, site, callee))
+    if (isBeingWalked(callee) && !(inlinedHeadBlocks ? bodyOfUnitCallsItselfAtInlining(*this, site, callee) : bodyOfUnitTakesCopyOfItselfAtInlining(*this, site, callee) || tailRecursionTakesCopyAtInlining(*this, site, callee)) && !constructsItselfOnce(*this, site, callee) && !isHoldOfLockAtInlining(*this, callee))
         return false;
     Vector<ClosureMadeForCallAtInlining, 2> closuresMadeForCall;
     const Function& function = program().at(callee);

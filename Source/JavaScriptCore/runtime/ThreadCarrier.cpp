@@ -320,11 +320,11 @@ void ThreadCarrier::enterStack(ThreadStack& stack)
     if (m_stackBoundsOfClient)
         *m_stackBoundsOfClient = thread.stack();
     if (stack.reservedZoneOfLimits != vm.m_currentSoftReservedZoneSize) [[unlikely]] {
-        vm.setStackPointerAtVMEntry(stack.origin);
+        // VM::updateStackLimits() is only for the stack that it runs on.
+        size_t size = std::min<size_t>(stack.origin - stack.end, Options::maxPerThreadStackUsage());
         stack.reservedZoneOfLimits = vm.m_currentSoftReservedZoneSize;
-        stack.softLimit = vm.softStackLimit();
-        stack.limit = vm.m_stackLimit;
-        return;
+        stack.softLimit = stack.origin - size + std::min(size, stack.reservedZoneOfLimits);
+        stack.limit = stack.origin - size + std::min<size_t>(size, Options::reservedZoneSize());
     }
     vm.m_stackPointerAtVMEntry = stack.origin;
     vm.m_stackLimit = stack.limit;
@@ -467,6 +467,7 @@ ALWAYS_INLINE void ThreadCarrier::setCurrentThread(JSThread* thread)
 {
     m_member->thread = thread;
     m_member->threadID = thread ? thread->id() : 0;
+    m_vm->synchronizationState().setThreadID(m_member->threadID);
 }
 
 ALWAYS_INLINE unsigned ThreadCarrier::numberOfEntriesIntoVM() const
@@ -717,9 +718,17 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         if (changesQueueing)
             vm.setHasOwnLastIndices(false);
 
+        size_t reservedZone = vm.softReservedZoneSize();
+        bool handlesError = reservedZone != Options::softReservedZoneSize();
+        if (handlesError)
+            vm.updateSoftReservedZoneSize(Options::softReservedZoneSize());
+
         fiber.numberOfPins += isPinned;
         ThreadLocks::setSuspendedAside([](const void* function) { (*static_cast<const ScopedLambda<void()>*>(function))(); }, &function);
         fiber.numberOfPins -= isPinned;
+
+        if (handlesError)
+            vm.updateSoftReservedZoneSize(reservedZone);
 
 #if ENABLE(AOT)
         if (sizeOfMatchOutput) {
@@ -774,6 +783,7 @@ ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Functi
         SetForScope topEntryFrame { vm.topEntryFrame, nullptr };
         SetForScope entryScope { vm.entryScope, nullptr };
         SetForScope movableCalls { m_member->numberOfMovableCalls, 0u };
+        SetForScope innermostHold { vm.synchronizationState().innermostHold, nullptr };
 #if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
         SetForScope topExceptionScope { vm.m_topExceptionScope, nullptr };
         SetForScope needExceptionCheck { vm.m_needExceptionCheck, false };

@@ -34,6 +34,7 @@
 #include "OwedOutOfMemoryError.h"
 #include "Reg.h"
 #include "RegisterSet.h"
+#include "ThreadSynchronization.h"
 #include "TopExceptionScope.h"
 #include "VM.h"
 #include "VMEntryRecord.h"
@@ -330,6 +331,8 @@ static NEVER_INLINE void poisonBorrowedCellsOnUnwind(VM& vm, const CompiledUnwin
 
 CompiledUnwindResult unwindRun(VM& vm, const ReturnSiteInRun& start, EntryFrame* entryFrame, VMEntryRecord& record, bool isTermination, CallFrame* asyncGeneratorBodyFrameLeft)
 {
+    if (isTermination && threadsEnabled()) [[unlikely]]
+        JSThreadLock::endCompiledHoldsBelow(vm, entryFrame);
     CompiledUnwindResult result = unwindFramesOfRun(vm, start, entryFrame, record, isTermination, asyncGeneratorBodyFrameLeft, nullptr);
     if (PoisonedCell::someCellIsLent()) [[unlikely]]
         poisonBorrowedCellsOnUnwind(vm, result);

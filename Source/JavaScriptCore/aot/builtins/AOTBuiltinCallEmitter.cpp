@@ -35,6 +35,7 @@
 #include "AOTStubsCompiledMethods.h"
 #include "AOTStubsPrimitiveFastPaths.h"
 #include "AOTSweep.h"
+#include "AOTSynchronizationEmitter.h"
 #include "AOTTypeArena.h"
 #include "AOTTypeRelations.h"
 #include "AOTVector.h"
@@ -216,6 +217,8 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
         failBuiltinOperationWithZero(generator(), value, InternalErrorKind::RequiredPassLeftOperation);
         return;
     }
+    if (m_program.usesThreads && SynchronizationEmitter(generator()).tryGenerateCall(value))
+        return;
     ValueID receiver = value->receiverOperand();
     std::span<const ValueID> arguments = value->argumentsOperands();
 

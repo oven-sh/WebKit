@@ -254,13 +254,13 @@ DEFINE_THREAD_FUNCTION(threadConditionProtoFuncAsyncWait)
 DEFINE_THREAD_FUNCTION(threadConditionProtoFuncNotify)
 {
     BEGIN_THREAD_METHOD(JSThreadCondition, condition, "Condition.prototype.notify");
-    return JSValue::encode(jsNumber(condition->notify(1)));
+    return JSValue::encode(jsNumber(condition->notify(vm, 1)));
 }
 
 DEFINE_THREAD_FUNCTION(threadConditionProtoFuncNotifyAll)
 {
     BEGIN_THREAD_METHOD(JSThreadCondition, condition, "Condition.prototype.notifyAll");
-    return JSValue::encode(jsNumber(condition->notify(UINT_MAX)));
+    return JSValue::encode(jsNumber(condition->notify(vm, UINT_MAX)));
 }
 
 DEFINE_THREAD_FUNCTION(constructThreadLocal)
@@ -361,6 +361,7 @@ void installThreadAPI(VM& vm, JSGlobalObject* globalObject)
     beginClass(ThreadClass::Lock, JSThreadLock::info(), 0, constructThreadLock);
     method(prototype, "hold"_s, 1, threadLockProtoFuncHold);
     method(prototype, "asyncHold"_s, 0, threadLockProtoFuncAsyncHold);
+    globalObject->m_threadClassStructures[static_cast<unsigned>(ThreadClass::LockWaiters)].set(vm, globalObject, JSThreadLock::createStructureOfWaiters(vm, globalObject));
 
     beginClass(ThreadClass::Condition, JSThreadCondition::info(), 0, constructThreadCondition);
     method(prototype, "wait"_s, 1, threadConditionProtoFuncWait);

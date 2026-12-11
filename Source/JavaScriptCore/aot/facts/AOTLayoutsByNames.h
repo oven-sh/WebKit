@@ -364,6 +364,12 @@ public:
     bool isNameOfSomeLayout(PropertyKeyID name) const { return !holdersOf(name).empty(); }
     bool severalLayoutsHold(PropertyKeyID name) const { return holdersOf(name).size() > 1; }
 
+    void forEachHolder(PropertyKeyID name, const auto& functor) const
+    {
+        for (uint32_t holder : holdersOf(name))
+            functor(LayoutID(holder));
+    }
+
     template<typename Predicate>
     bool isAnyOfFewHolders(PropertyKeyID name, const Predicate& predicate) const
     {

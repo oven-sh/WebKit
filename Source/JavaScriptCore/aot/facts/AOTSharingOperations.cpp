@@ -701,6 +701,10 @@ Node BodyFollower::followOperation(const BodyValue& value)
     case Opcode::WasLoadedSynchronously:
     case Opcode::AreLoaderFunctionsStored:
         return flow.m_number;
+    case Opcode::BeginHold:
+    case Opcode::AcquireLock:
+    case Opcode::EndHold:
+        return { };
     case Opcode::IsUnlockedInstance:
     case Opcode::IsPristineArray:
         flow.touch(step, use(value.valueOperand()), AccessKind::Read);

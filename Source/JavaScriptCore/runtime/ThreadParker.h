@@ -41,16 +41,12 @@ class MovableCallScope {
     WTF_MAKE_NONCOPYABLE(MovableCallScope);
     WTF_FORBID_HEAP_ALLOCATION;
 public:
-    explicit MovableCallScope(VM& vm)
-        : m_count(vm.groupMember()->numberOfMovableCalls)
-    {
-        ++m_count;
-    }
-
-    ~MovableCallScope() { --m_count; }
+    MovableCallScope(VM&, JSValue function, size_t numberOfArguments);
+    ~MovableCallScope() { m_count -= m_isMovable; }
 
 private:
     unsigned& m_count;
+    bool m_isMovable;
 };
 
 } // namespace JSC
