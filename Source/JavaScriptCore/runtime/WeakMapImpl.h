@@ -367,7 +367,13 @@ public:
     template<typename Visitor> static void visitOutputConstraints(JSCell*, Visitor&);
     void reconcileWeakReferencesAtGCEnd(VM&, CollectionScope);
 
+    // For LargeWeakMaps.
+    std::span<WeakMapBucketType> bucketsInPause() const { return { buffer(), m_capacity }; }
+    void didDeleteDeadBuckets(uint32_t count);
+
 private:
+    ALWAYS_INLINE void shrinkAndReportBufferAtGCEnd();
+
     template<typename Visitor>
     ALWAYS_INLINE static void visitOutputConstraintsForDataKeyValue(JSCell*, Visitor&);
 

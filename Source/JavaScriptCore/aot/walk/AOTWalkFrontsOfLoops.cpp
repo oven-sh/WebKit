@@ -9,6 +9,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTEffectsOfOperations.h"
 #include "AOTIRProgram.h"
 #include "AOTWalkKnown.h"
 #include "AOTWalkListReadsInLoops.h"
@@ -935,6 +936,13 @@ Reference Walker::buildUnswitchCondition(uint32_t openLoop, ValueID written, uns
         test.setValueOperand(left);
         test.setTestedType(operation.testedType());
         return build(WTF::move(test));
+    }
+    if (isBinary) {
+        // The loop may never come to the comparison.
+        std::array<TypeID, 2> operandTypes { typeOf(left), typeOf(right) };
+        Effects effects = effectsOfOperator(typing(), operation.opcode(), operandTypes, TypeTable::boolean);
+        if (effects.mayThrowByRule() || effects.mayRunOtherCode())
+            return { };
     }
     return buildOperatorForStrings(*this, operation.opcode(), left, right, m_origin);
 }

@@ -26,6 +26,7 @@
 #include "config.h"
 #include "SlotVisitor.h"
 
+#include "BatchMarkAppender.h"
 #include "CellContainerInlines.h"
 #include "CellVisitValidator.h"
 #include "Collector.h"
@@ -109,10 +110,17 @@ void SlotVisitor::didStartMarking(CollectionScope scope, HeapVersion markingVers
     ASSERT(!m_extraMemoryHeap);
     ASSERT(!m_extraMemoryInHeap.hasOverflowed() && !m_extraMemoryInHeap);
     ASSERT(!m_currentCell);
-    ASSERT(!m_validatesCellVisits);
+    ASSERT(m_drainMode == DrainMode::Plain);
     Base::didStartMarking(scope, isAnalyzingHeap);
     m_markingVersion = markingVersion;
-    m_validatesCellVisits = validatesCellVisits;
+    m_drainMode = validatesCellVisits ? DrainMode::Validating : DrainMode::Plain;
+}
+
+void SlotVisitor::startDrainingInBatches()
+{
+    // CellVisitValidator would mark the children first, and so hide from verifyGC what a batch misses.
+    if (!m_isAnalyzingHeap)
+        m_drainMode = DrainMode::Batches;
 }
 
 void SlotVisitor::reset()
@@ -124,7 +132,7 @@ void SlotVisitor::reset()
     m_bytesMarkedHeap = nullptr;
     m_flushedBytesMarked = 0;
     m_extraMemoryHeap = nullptr;
-    m_validatesCellVisits = false;
+    m_drainMode = DrainMode::Plain;
     RELEASE_ASSERT(!m_currentCell);
 }
 
@@ -655,6 +663,71 @@ NEVER_INLINE void SlotVisitor::drainStackWithAppender(MarkStackArray& stack, uns
 #endif
 }
 
+// What the visit of a cell reads outside of it. The mutators may change the cell meanwhile: nothing is loaded from these addresses.
+static ALWAYS_INLINE void prefetchStorage(const JSCell* cell)
+{
+    constexpr ptrdiff_t line = BatchMarkAppender::cacheLineSize;
+    constexpr ptrdiff_t firstProperty = -static_cast<ptrdiff_t>(sizeof(IndexingHeader) + sizeof(EncodedJSValue));
+    auto prefetch = [](const void* storage, auto... offsets) ALWAYS_INLINE_LAMBDA {
+        if (storage)
+            (__builtin_prefetch(std::bit_cast<const void*>(std::bit_cast<uintptr_t>(storage) + offsets)), ...);
+    };
+    auto butterfly = [&] ALWAYS_INLINE_LAMBDA {
+        return static_cast<JSObject*>(const_cast<JSCell*>(cell))->butterflyWithoutLock();
+    };
+    switch (cell->structureID().decontaminate().decode()->cellVisitKind()) {
+    case CellVisitKind::String:
+        prefetch(static_cast<const JSString*>(cell)->tryGetValueImpl(), 0, sizeof(StringImpl) - 1);
+        return;
+    case CellVisitKind::FinalObject:
+        prefetch(butterfly(), firstProperty, firstProperty - line);
+        return;
+    case CellVisitKind::Array:
+        prefetch(butterfly(), -line / 2, line / 2);
+        return;
+    default:
+        return;
+    }
+}
+
+NEVER_INLINE void SlotVisitor::drainStackInBatches(MarkStackArray& stack, unsigned countdown)
+{
+    BatchMarkAppender appender(*this);
+    std::array<const JSCell*, 64> cells;
+    for (unsigned visited = 0; visited < countdown;) {
+        appender.cursor().store();
+        size_t size = 0;
+        while (size < cells.size() && (stack.canRemoveLast() || (!stack.isEmpty() && stack.refill())))
+            cells[size++] = stack.popAndPrefetch();
+        appender.cursor().load();
+        if (!size)
+            return;
+        visited += size;
+
+        auto batch = std::span { cells }.first(size);
+        for (const JSCell* cell : batch) {
+            cell->setCellState(CellState::PossiblyBlack);
+            prefetchStorage(cell);
+        }
+        WTF::storeLoadFence();
+
+        for (const JSCell* cell : batch) {
+            Structure* structure = cell->structureID().decontaminate().decode();
+            CellVisitKind kind = structure->cellVisitKind();
+            if (tryVisitInline<CellVisitPlacement::InLoop>(appender, const_cast<JSCell*>(cell), structure, kind))
+                continue;
+            if (kind == CellVisitKind::CellButterfly) {
+                InlineCellVisit<CellVisitKind::CellButterfly>::tryVisit(appender, const_cast<JSCell*>(cell), structure);
+                continue;
+            }
+            appender.cursor().store();
+            visitChildrenOutOfLoop(cell, kind);
+            appender.cursor().load();
+        }
+        appender.flush();
+    }
+}
+
 template<typename Budget>
 ALWAYS_INLINE void SlotVisitor::drainStack(MarkStackArray& stack, unsigned countdown, Budget& budget)
 {
@@ -674,8 +747,17 @@ ALWAYS_INLINE void SlotVisitor::drainStack(MarkStackArray& stack, unsigned count
         drainStackWithAppender<true, false>(stack, count, budget);
     };
 
-    if (!m_validatesCellVisits) [[likely]] {
+    if (m_drainMode == DrainMode::Plain) [[likely]] {
         drainSome(countdown);
+        return;
+    }
+    if (m_drainMode == DrainMode::Batches) {
+        // Along a linked list there are no misses to overlap.
+        constexpr size_t minCellsForBatches = 4;
+        if (std::is_same_v<Budget, UnlimitedDrainBudget> && stack.size() >= minCellsForBatches)
+            drainStackInBatches(stack, countdown);
+        else
+            drainSome(countdown);
         return;
     }
 
