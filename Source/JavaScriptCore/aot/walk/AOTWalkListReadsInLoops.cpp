@@ -2412,7 +2412,8 @@ static bool buildGuardedReadOfSharedList(Walker& walker, const BodyValue& value)
 static bool buildPlainVectorOfNumbersInListReadsInLoops(Walker& walker, const BodyValue& value, const std::optional<HoistedArrayGuard>& tested)
 {
     bool asks = value.opcode() == Opcode::HasContiguousIndex;
-    if (asks && (!tested || !isNumericStorage(tested->storage) || tested->turnsStoreIntoLists))
+    // A burst has no other way to read a list that it holds.
+    if (asks && (!tested || ((!isNumericStorage(tested->storage) || tested->turnsStoreIntoLists) && !isInBurstOverLists(walker))))
         return false;
     std::optional<GuardedReadInListReadsInLoops> guarded = findGuardedReadInListReadsInLoops(walker.currentBodyIndex());
     if (!guarded || value.id() != (asks ? guarded->test : guarded->read))
@@ -2518,7 +2519,7 @@ static bool tryStoreWithHoistedStorageGuard(Walker& walker, const BodyValue& val
     if (!list || !list.isValue() || !position || !stored || !walker.isInvariantInSpecializedVersion(list, purity) || !walker.iterationsPreserveArrayGuards(list, purity))
         return staysTyped();
     std::optional<PassedTest> inside = walker.findWhatHoldsPositionInsideList(list, position);
-    if (!inside)
+    if (!inside && !isInBurstOverLists(walker))
         return staysTyped();
     Origin origin = written.origin();
     origin.isTailCall = false;
@@ -2539,6 +2540,14 @@ static bool tryStoreWithHoistedStorageGuard(Walker& walker, const BodyValue& val
     }
     if (!tested->isWritable || tested->storage != kindAsked || tested->admitsInt32Storage)
         return staysTyped();
+    // Among shared lists, the length that this one was made with is forgotten.
+    if (!inside) [[unlikely]] {
+        inside = guardPositionInsideList(walker, value, list, position, stored);
+        if (walker.isUnreachable() || walker.hasFailed())
+            return true;
+        if (!inside)
+            return staysTyped();
+    }
     if (mayBeNaN) {
         Draft isItself(Opcode::StrictEq, origin);
         walker.chooseConservativeFields(isItself);

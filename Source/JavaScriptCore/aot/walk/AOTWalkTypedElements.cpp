@@ -1917,7 +1917,7 @@ static std::optional<PassedTest> guardKeyBelowLength(AccessOfTypedElements& acce
             return inside;
     }
     Reference greatest = access.key;
-    if (int64_t distance = length && isReadOfBody(access) ? distanceToGreatestKey(walker, access.value) : 0) {
+    if (int64_t distance = length && isReadOfBody(access) && access.value.opcode() != Opcode::TryPutByValDirect ? distanceToGreatestKey(walker, access.value) : 0) {
         Draft above(Opcode::Integer, origin);
         above.setInteger(distance);
         greatest = buildIntegerOperator(walker, Opcode::Add, access.key, walker.constant(WTF::move(above)), origin);
@@ -1931,6 +1931,14 @@ static std::optional<PassedTest> guardKeyBelowLength(AccessOfTypedElements& acce
     if (below && length.isRecord())
         noteLengthAbovePosition(walker, length, test, origin);
     return below ? walker.boundsProofFromChecks(access.base, access.key, length, *fromZeroUp, *below) : std::nullopt;
+}
+
+std::optional<PassedTest> guardPositionInsideList(Walker& walker, const BodyValue& value, Reference list, Reference& position, Reference stored)
+{
+    AccessOfTypedElements access { walker, value, list, position, stored, walker.typeOf(list), walker.types().at(walker.typeOf(position)), walker.typeOf(stored), false };
+    std::optional<PassedTest> inside = access.typeOfKey.isInteger() ? guardKeyBelowLength(access) : std::nullopt;
+    position = access.key;
+    return inside;
 }
 
 static bool buildCarriedRead(const AccessOfTypedElements& access, const HoistedArrayGuard& tested)
