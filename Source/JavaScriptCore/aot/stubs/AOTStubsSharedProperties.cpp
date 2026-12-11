@@ -115,7 +115,7 @@ private:
 
     void loadPropertyIntoT10(const CachedSlot& slot)
     {
-        jit.loadFence();
+        CellLockAssembler::acquireFence(jit);
         loadValueBySlot(jit, slot, receiver, T10, T11, T10);
         validateT10();
     }
@@ -123,7 +123,7 @@ private:
     // The structure of the receiver stands for that of its extra properties, and its lock covers them.
     void loadExtraPropertyIntoT10(const CachedSlot& slot)
     {
-        jit.loadFence();
+        CellLockAssembler::acquireFence(jit);
         locateExtraProperty(jit, slot, { .object = receiver, .extraProperties = T10, .wordIndex = T11, .scratch = T14 }, slowPath);
         jit.load64(BaseIndex(T10, T11, CCallHelpers::TimesEight), T10);
         validateT10();

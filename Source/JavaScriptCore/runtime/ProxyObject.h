@@ -217,6 +217,8 @@ private:
     void cacheTrapForStructure(JSObject* handler, HandlerTrap);
 #endif
     NODELETE void clearHandlerTrapsOffsetsCache();
+    JSObject* getHandlerTrapWithThreads(JSGlobalObject*, JSObject* handler, CallData&, const Identifier&, HandlerTrap);
+    void tryCacheAbsenceOfTrap(VM&, Structure* handlerStructure, const Identifier&, HandlerTrap);
 
     static bool getOwnPropertySlot(JSObject*, JSGlobalObject*, PropertyName, PropertySlot&);
     static bool getOwnPropertySlotByIndex(JSObject*, JSGlobalObject*, unsigned propertyName, PropertySlot&);
@@ -259,8 +261,7 @@ ALWAYS_INLINE bool ProxyObject::isHandlerTrapsCacheValid(JSObject* handler)
 {
     if (handler->structureID() != m_handlerStructureID.value())
         return false;
-    ASSERT(handler->structure()->hasMonoProto());
-    return asObject(handler->getPrototypeDirect())->structureID() == m_handlerPrototypeStructureID.value();
+    return asObject(m_handlerStructureID.value().decode()->storedPrototype())->structureID() == m_handlerPrototypeStructureID.value();
 }
 
 template<typename... Traps>
@@ -298,6 +299,16 @@ inline bool ProxyObject::forwardsOwnPropertyDefinitionToTarget()
         return false;
 #endif
     return isKnownToHaveNoHandlerTraps(HandlerTrap::GetOwnPropertyDescriptor, HandlerTrap::DefineProperty);
+}
+
+JSObject* objectBehindProxies(JSObject*);
+
+// For a locker around several internal methods of an object. They are then one step on a proxy too, unless it has a trap for them.
+ALWAYS_INLINE JSObject* targetToLock(JSObject* object)
+{
+    if (threadsEnabled() && object->isProxy()) [[unlikely]]
+        return objectBehindProxies(object);
+    return object;
 }
 
 } // namespace JSC

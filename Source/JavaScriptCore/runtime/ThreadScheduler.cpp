@@ -16,6 +16,7 @@
 #include "TopExceptionScope.h"
 #include "VMEntryScope.h"
 #include <wtf/RunLoop.h>
+#include <wtf/StackPointer.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC {
@@ -210,7 +211,10 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
                 m_client->runNativeThread([&] {
                     didRun = true;
                     room.adopt();
+                    // Not the frame address of run(), which on Windows is below its variables.
+                    VMGroup::setOriginOfCurrentStack(currentStackPointer());
                     run(*runner);
+                    VMGroup::setOriginOfCurrentStack(nullptr);
                 });
                 if (!didRun) {
                     room.release();
@@ -238,9 +242,8 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
     return false;
 }
 
-void ThreadScheduler::run(Runner& runner)
+NEVER_INLINE void ThreadScheduler::run(Runner& runner)
 {
-    VMGroup::setOriginOfCurrentStack(__builtin_frame_address(0));
     AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_group.rootVM().atomStringTable());
     RefPtr<VM> protectedVM = VM::createForThread(m_group);
     VM& vm = *protectedVM;
