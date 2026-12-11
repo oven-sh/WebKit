@@ -39,6 +39,7 @@ aot/codegen/AOTArrayStorageBuiltinEmitter.cpp
 aot/codegen/AOTBarrierEmitter.cpp
 aot/codegen/AOTBigIntValues.cpp
 aot/codegen/AOTBindingEmitter.cpp
+aot/codegen/AOTBurstEmitter.cpp
 aot/codegen/AOTCallEmitter.cpp
 aot/codegen/AOTCallEmitterDirect.cpp
 aot/codegen/AOTCallEmitterLists.cpp
@@ -413,6 +414,7 @@ aot/support/AOTSystemResources.cpp
 aot/support/AOTThreads.cpp
 aot/walk/AOTArrayStorageForms.cpp
 aot/walk/AOTArrivals.cpp
+aot/walk/AOTBursts.cpp
 aot/walk/AOTCode.cpp
 aot/walk/AOTCompileUnit.cpp
 aot/walk/AOTInlineBuiltinForms.cpp

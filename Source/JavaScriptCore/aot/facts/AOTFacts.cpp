@@ -1293,7 +1293,7 @@ static void fillTablesOfFieldsForFacts(Program& program, const OwnedLooksAtBodie
     steps.didFinish("tables of fields beside calls in loops"_s);
     runLanes(build.parallelLoops(), {
         [&] {
-            EnforcedFieldCounts enforcedFields = fillEnforcedFieldsForFacts(program, linked, held, *parts.families, parts.mechanisms, parts.tables);
+            EnforcedFieldCounts enforcedFields = fillEnforcedFieldsForFacts(program, linked, held, *parts.families, parts.mechanisms, SharingFacts(), parts.tables);
             build.statistics().count(StatisticID::FieldTypesEnforced, enforcedFields.seen);
             build.statistics().count(StatisticID::FieldTypesOfFamily, enforcedFields.ofFamily);
             if (parts.mechanisms.contains(Mechanism::Guesses))
@@ -1585,7 +1585,7 @@ std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const
         std::unique_ptr<Facts> facts = scanAndLinkForFacts(program, build, request, WTF::move(partsOfRound), steps);
         if (!facts)
             return nullptr;
-        facts->setSharing(everythingShared ? WTF::move(*everythingShared) : analyzeSharing(*facts, build));
+        facts->setSharing(program, everythingShared ? WTF::move(*everythingShared) : analyzeSharing(*facts, build));
         steps.didFinish("sharing"_s);
         if (!program.raceAssumptions || assumptions.holdIn(*facts))
             return facts;
@@ -1751,6 +1751,12 @@ static std::unique_ptr<Facts> scanAndLinkForFacts(Program& program, BuildContext
     if (hasFailed())
         return nullptr;
     return makeUnique<Facts>(program, WTF::move(parts));
+}
+
+void Facts::setSharing(Program& program, SharingFacts&& sharing)
+{
+    m_sharing = WTF::move(sharing);
+    fillEnforcedFieldsForFacts(program, m_linked, m_held, *m_families, m_mechanisms, m_sharing, m_tables);
 }
 
 AssignedMember findAssignedMember(const Program& program, const Facts& facts, LayoutID classLayout, PropertyKeyID key)

@@ -158,11 +158,8 @@ std::optional<PropertyOffset> findOffset(VM& vm, Structure* structure, UniquedSt
     return offset;
 }
 
-bool flattenOnce(VM& vm, JSObject* object)
+static NEVER_INLINE bool flattenDictionaryOnce(VM& vm, JSObject* object, Structure* structure)
 {
-    Structure* structure = object->structure();
-    if (!structure->isDictionary())
-        return true;
     if (structure->hasBeenFlattenedBefore() || structure->typeInfo().prohibitsPropertyCaching() || structure->isCompiledStructure())
         return false;
     CellLocker threadLocker { object };
@@ -176,6 +173,12 @@ bool flattenOnce(VM& vm, JSObject* object)
             didFinishFilling(structure);
     }
     return true;
+}
+
+bool flattenOnce(VM& vm, JSObject* object)
+{
+    Structure* structure = object->structure();
+    return !structure->isDictionary() || flattenDictionaryOnce(vm, object, structure);
 }
 
 bool flattenForListing(VM& vm, JSObject* object)

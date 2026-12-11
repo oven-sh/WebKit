@@ -19,6 +19,7 @@
 namespace JSC { namespace AOT { namespace Typed {
 
 class Program;
+class SharingFacts;
 struct FactTables;
 struct LinkTables;
 
@@ -69,7 +70,7 @@ private:
     HashMap<uint64_t, WrittenTypes, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_writtenTypes;
 };
 
-JS_EXPORT_PRIVATE EnforcedField enforcedTypeOfField(const Program&, const LinkTables& linked, const LinkTables& held, const Families&, const FamiliesOfInstances&, WrittenTypesOfFamilies&, TypeArena&, FieldReference);
+JS_EXPORT_PRIVATE EnforcedField enforcedTypeOfField(const Program&, const LinkTables& linked, const LinkTables& held, const Families&, const FamiliesOfInstances&, WrittenTypesOfFamilies&, TypeArena&, FieldReference, const SharingFacts&);
 
 bool slotsOfLayoutMayBeHeldToTypes(const Program&, const FamiliesOfInstances&, LayoutID);
 
@@ -83,7 +84,8 @@ struct EnforcedFieldCounts {
     uint64_t seen { 0 };
     uint64_t ofFamily { 0 };
 };
-EnforcedFieldCounts fillEnforcedFieldsForFacts(Program&, const LinkTables& linked, const LinkTables& held, const Families&, Mechanisms, FactTables&);
+// In a program with threads this runs a second time, when it is known what they share.
+EnforcedFieldCounts fillEnforcedFieldsForFacts(Program&, const LinkTables& linked, const LinkTables& held, const Families&, Mechanisms, const SharingFacts&, FactTables&);
 
 } } } // namespace JSC::AOT::Typed
 

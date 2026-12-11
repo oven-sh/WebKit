@@ -50,6 +50,8 @@ struct SharingTables {
     bool mayChangeStorageOfSharedViews { true };
     Vector<Wire::SharingRemarkRecord> remarks;
     bool namesRestrict { false };
+    BitVector keysDeletedByProgram;
+    BitVector keysDeletedByLibrary;
 };
 
 namespace SharingAnalysis {
@@ -1682,10 +1684,30 @@ static bool someBodyNamesRestrict(const Facts& facts)
     return false;
 }
 
+bool SharingFacts::isNamedByDeletion(PropertyKeyID key, bool isOfLibrary) const
+{
+    return m_tables && key && (m_tables->keysDeletedByProgram.get(key.index()) || (isOfLibrary && m_tables->keysDeletedByLibrary.get(key.index())));
+}
+
+static void collectDeletedKeysForSharing(const Facts& facts, SharingTables& tables)
+{
+    const Program& program = facts.program();
+    for (uint32_t index = 0; index < facts.linked().functions.size(); ++index) {
+        FunctionID function(index);
+        if (!facts.linked().functions[index].isReached)
+            continue;
+        for (const SummaryChange& change : facts.summaries().at(function).changes) {
+            if (change.kind == SummaryChange::Kind::Deletes && change.key)
+                (isLibraryCode(program, program.at(function)) ? tables.keysDeletedByLibrary : tables.keysDeletedByProgram).set(change.key.index());
+        }
+    }
+}
+
 SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
 {
     auto tables = makeUnique<SharingTables>();
     tables->namesRestrict = someBodyNamesRestrict(facts);
+    collectDeletedKeysForSharing(facts, *tables);
     bool explains = hasFlag(build.options().reports, Wire::ReportSet::Sharing);
     // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
     bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); });

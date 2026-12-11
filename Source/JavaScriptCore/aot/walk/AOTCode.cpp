@@ -315,6 +315,7 @@ void Code::reset(CodeUnit unit)
     m_mergedObjects = BitVector();
     m_valuesThatFoldedArithmeticGives.shrink(0);
     m_pollsWithFates.shrink(0);
+    m_bursts = nullptr;
     m_opcodesOfValues = { };
     m_numberOfFrameWords = 0;
     m_hasHandlers = false;
@@ -1294,6 +1295,49 @@ void Code::addFactUse(const FactUse& use)
     RELEASE_ASSERT(!m_isSwept);
     RELEASE_ASSERT(use.record.index() < m_operations.size());
     m_factUses.append(use);
+}
+
+ValueID Code::prepend(BlockID block, Opcode opcode, Origin origin, EffectTraits traits)
+{
+    Operation operation;
+    fill(operation, Draft(opcode, origin));
+    operation.representation = Representation::Void;
+    operation.opcode = opcode;
+    operation.traitBits = traits.bits();
+    return prepend(block, operation);
+}
+
+ValueID Code::prepend(BlockID blockID, Operation operation)
+{
+    RELEASE_ASSERT(!m_isSwept);
+    static constexpr OpcodeSet beginBlocks = operationsThatStandAmongNarrowedValues | OpcodeSet { Opcode::Parameter, Opcode::Narrowed };
+    Block& block = m_blocks[checkedIndexInCode(blockID, m_blocks.size())];
+    ValueID next;
+    for (ValueID id = block.m_last; id; id = at(id).previous) {
+        if (!beginBlocks.contains(at(id).opcode) || at(id).traits().mayCollect())
+            next = id;
+    }
+
+    operation.previous = next ? at(next).previous : block.m_last;
+    operation.blockIndex = blockID.index();
+    ValueID id = appendRecordToCode(m_operations, operation);
+    (next ? m_operations[next.index()].previous : block.m_last) = id;
+    m_opcodesOfValues.add(operation.opcode);
+    return id;
+}
+
+void Code::removeStore(ValueID id)
+{
+    RELEASE_ASSERT(!m_isSwept);
+    ValueID* link = &m_blocks[blockOf(id).index()].m_last;
+    while (*link != id)
+        link = &m_operations[checkedIndexInCode(*link, m_operations.size())].previous;
+    *link = at(id).previous;
+}
+
+void Code::markShared(ValueID id)
+{
+    m_operations[checkedIndexInCode(id, m_operations.size())].sharedBit = true;
 }
 
 void Code::addFateOfPoll(ValueID poll, FateOfPoll fate, ValueID unlessKept)
