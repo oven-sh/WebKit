@@ -70,7 +70,9 @@ void MarkStackMergingConstraint::executeImplImpl(Visitor& visitor)
         return;
 
     m_heap.m_mutatorMarkStack->transferTo(visitor.mutatorMarkStack());
-    if (!m_heap.vm().isThreadVM()) {
+    if (!threadsEnabled()) [[likely]]
+        m_heap.collector().m_raceMarkStack->transferTo(visitor.mutatorMarkStack());
+    else if (!m_heap.vm().isThreadVM()) {
         // In a VMGroup, other markers can be draining, and can lose a race to each other.
         Locker locker { m_heap.collector().m_raceMarkStackLock };
         m_heap.collector().m_raceMarkStack->transferTo(visitor.mutatorMarkStack());

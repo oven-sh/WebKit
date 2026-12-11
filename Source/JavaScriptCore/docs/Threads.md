@@ -363,6 +363,9 @@ has no current VM (`ActAsCollectorScope`). The embedder sets its own thread-loca
 callbacks find what they would on the collector thread. Only `JSLock` itself still names the thread as its owner. A thread near
 the end of its stack neither conducts nor helps.
 
+While stops keep taking more than a millisecond, the cores are taken to be busy (`coresAreBusy()`): no thread conducts or helps,
+and any thread may use all of eden. That ends after at most 17 quick stops in a row.
+
 Destructors and weak finalizers run on the thread of the cell's heap, while the others run. The exceptions run in the last pause,
 because they unlink things that threads share: structures, code blocks, executables, symbol tables, and the rare data of structures and functions. A thread
 that sleeps is woken to free its dead cells. An eden collection skips the roots and caches in the `VM` of a thread that has not run

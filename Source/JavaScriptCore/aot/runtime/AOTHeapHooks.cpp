@@ -406,7 +406,7 @@ void CacheRegistry::zeroCachesBeforeFinalize(VM& vm, CollectionScope scope)
 void CacheRegistry::finalize(VM& vm, CollectionScope scope)
 {
     bool isStillClear = cachesOfThreadAreStillClear(vm, scope);
-    bool hasZeroedCaches = std::exchange(m_hasZeroedCaches, false);
+    bool clearsAll = !std::exchange(m_hasZeroedCaches, false) && !isStillClear;
     for (Entry& entry : m_entries) {
         switch (entry.kind) {
         case CacheKind::StrongRoots:
@@ -416,7 +416,9 @@ void CacheRegistry::finalize(VM& vm, CollectionScope scope)
             entry.removeDeadEntries(entry, vm, scope);
             break;
         case CacheKind::ClearedEachCollection:
-            if (!isStillClear && !(hasZeroedCaches && entry.isClearedByZeroing()))
+            if (clearsAll) [[likely]]
+                entry.clear(entry);
+            else if (!isStillClear && !entry.isClearedByZeroing())
                 entry.clear(entry);
             break;
         }
