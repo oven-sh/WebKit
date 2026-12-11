@@ -59,7 +59,7 @@ function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anythi
     v28 = PropGet v27 key="console" [isFreeName] @300
     v29 = Convert v28 declared={type=builtin(Console) flags=[IsExpected]} @300
     v30 = PropGet v29 key="log" @300
-    v31 = Convert v30 declared={type=builtin(ConsoleLog) flags=[IsExpected]} @300
+    v31 = PropGet v29 key="log" @300
     v32 = Integer @312
     v33 = ElemGet v10, v32 @312
     v34 = Call v31, v29, v33 calleeKey="log" calleeName="console.log" @308
@@ -102,7 +102,7 @@ function f1 name="scale" module=m0 flags=[HasExplicitName] length=2 thisType={ty
     v21 = PropGet v20 key="console" [isFreeName] @99
     v22 = Convert v21 declared={type=builtin(Console) flags=[IsExpected]} @99
     v23 = PropGet v22 key="log" @99
-    v24 = Convert v23 declared={type=builtin(ConsoleLog) flags=[IsExpected]} @99
+    v24 = PropGet v22 key="log" @99
     v25 = Call v24, v22, v4 calleeKey="log" calleeName="console.log" @107
     Jump -> next b7() @99
   b7():

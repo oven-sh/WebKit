@@ -72,7 +72,7 @@ function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} res
     v25 = PropGet v24 key="console" [isFreeName] @942
     v26 = Convert v25 declared={type=builtin(Console) flags=[IsExpected]} @942
     v27 = PropGet v26 key="log" @942
-    v28 = Convert v27 declared={type=builtin(ConsoleLog) flags=[IsExpected]} @942
+    v28 = PropGet v26 key="log" @942
     v29 = Integer @954
     v30 = ElemGet v11, v29 @954
     v31 = Integer @954
