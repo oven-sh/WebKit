@@ -7878,6 +7878,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRequireModule, EncodedJSValue, (Instance* i
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTRequireModule);
     // Without a referrer it stands for the call of the file's body. The code behind that reads `module.exports`, which may be a getter.
     if (threadsEnabled()) [[unlikely]] {
+        ModuleLocker moduleLocker;
         if (Modules& modules = modulesOf(*instance); !ModuleID(referrer) && modules.data(ModuleID(module)).kind == ModuleKind::CommonJs)
             OPERATION_RETURN(scope, JSValue::encode(modules.require(ModuleID(module), { }, Modules::RequiredBy::Referrer, nullptr, ReadsExports::No)));
     }
