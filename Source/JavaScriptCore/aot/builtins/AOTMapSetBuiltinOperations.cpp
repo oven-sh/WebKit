@@ -225,7 +225,7 @@ static NEVER_INLINE JSCell* tryNewMapFromPairsThatMayChange(JSGlobalObject* glob
         if (!key || !value)
             return nullptr;
         reserveForAdditionsIfFull(globalObject, map, length - i, i);
-        map->set(globalObject, key, value);
+        map->set(globalObject, key, value.isDouble() ? jsNumber(value.asDouble()) : value);
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
     return map;
