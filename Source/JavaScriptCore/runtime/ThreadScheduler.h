@@ -121,6 +121,8 @@ public:
     void threadDidFail(JSThread*);
     // False if there was none for this VM.
     JS_EXPORT_PRIVATE bool checkFailedThread(VM&);
+    // For Client::reportUncaughtException(), if nothing handles the failure. May throw termination.
+    JS_EXPORT_PRIVATE void willPrintFatalError(VM&);
 
     // From any thread. The running threads end as soon as they can, and no other starts until they have.
     JS_EXPORT_PRIVATE void terminateThreads();
@@ -184,6 +186,7 @@ private:
     unsigned m_numberOfRunnersReadyForDestruction { 0 };
     ThreadWaiterQueue m_waitersForAllThreads;
     Deque<Failure> m_failures;
+    JSThread* m_reportedThread { nullptr }; // Only for the root VM's thread.
 
     struct PropertyWaiters {
         // So that a notify that nobody waits for writes nothing here. Waiting and notifying are ordered by the object's lock.

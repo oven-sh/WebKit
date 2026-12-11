@@ -1576,6 +1576,7 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         // One object stands for all errors of the engine, in every catch block. It is left out if it can be, or all of those would be shared.
         Node ofEngine = m_errorsOfEngine[static_cast<size_t>(Side::Thread)];
         // So is the Local object, for the errors of the library. What callbacks throw comes back in its place, as do errors that it was given.
+        // ThreadScheduler::willPrintFatalError() protects whatever else it leads to.
         whenFilled(select({ }, failure, [this](auto& data) { return &data == &at(localObject); }), [=, this] {
             flow(at(localStep).thrown, failure);
             flow(select({ }, m_local, [](auto& data) { return data.isError; }), failure);

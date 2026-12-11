@@ -548,6 +548,10 @@ What rows cannot describe, such as a stream, is *local code* when a thread calls
 
 The two become one again, and the attempt is dropped, if the program may have put an object where the library finds it on any thread: by a store to a module, a prototype or another object of the library, by letting one of those escape, or by a store of an object to the Unknown object when that may be one of them. A function that is seen to be stored there is followed as local code instead.
 
+So they do if a method is called on a prototype or on a member of an export, or a constructor as a method of its module. A thread that fails with the Local object does not publish it: without a listener the threads are terminated before the error is printed, and a listener publishes it anyway.
+
+Local code can run after its thread has been joined, because a handle wakes the VM or the next thread gets it. So a part of a thread's result is published if local code has it, or if a callback or a reaction that local code leads to uses it.
+
 A value of either world may be a method or a constant that all threads have. So beside local code every store to an unknown value is `Shared`, and so is every read of one under a key that another thread may write in that way.
 
 ### What Link assumes of races
