@@ -1544,8 +1544,13 @@ BodyLookOfProgramFacts::Fate BodyLookOfProgramFacts::fateOf(const BodyValue& use
     if (operandIndex == 1 && !isConstruction && rowsOnlyCallReceiver(callee, receiver))
         return Fate::IsCalled;
     auto fateAt = [&](BuiltinOperand position) {
-        if (rowOnlyInspects(callee, mode, position, receiver))
-            return Fate::IsInspected;
+        if (rowOnlyInspects(callee, mode, position, receiver)) {
+            // The call hands an argument to whatever function the program has stored there. Only the link sees that.
+            bool isLocked = m_builtins.at(callee).mutability == BuiltinMutability::AlwaysLocked || m_builtins.isLocationOfLockedObject(callee);
+            if (position.isReceiver() || isLocked)
+                return Fate::IsInspected;
+            return linkFollowsWritesOn(user.operand(operandIndex), user.id()) ? Fate::IsFollowedByLink : Fate::IsLetGo;
+        }
         if (position.isReceiver() && rowOnlyInspects(callee, mode, position, receiver, { OperandUse::Returns, OperandUse::PassesToUserCode }) && linkFollowsWritesOn(user.operand(operandIndex), user.id()))
             return Fate::IsLeftToLink;
         return rowOnlyInspects(callee, mode, position, receiver, usesThatOnlyWriteOnOperandInProgramFacts) && linkFollowsWritesOn(user.operand(operandIndex), user.id()) ? Fate::IsWrittenOn : Fate::IsLetGo;
