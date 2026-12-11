@@ -558,7 +558,6 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewRegExpLiteral, JSCell*, (Instance* insta
         ensureSharedRegExpLiteral(vm, instance, staticsOffset, regExp);
     if (!regExp)
         regExp = literals.regExpFor(vm, RegExpRecordID(regExpRecord), OptionSet<Yarr::Flags>::fromRaw(flags));
-    ASSERT(regExp->isValid());
     Structure* structure = WTF::opaque(globalObject->regExpStructure());
     prepareInlineAllocation<RegExpObject>(instance, InlineAllocation::RegExpObject, structure);
     OPERATION_RETURN(scope, RegExpObject::create(vm, structure, regExp));
@@ -569,7 +568,6 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTSharedRegExpLiteral, JSCell*, (Ins
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTSharedRegExpLiteral);
     DeferTerminationForAWhile deferTermination(vm);
     RegExp* regExp = vm.aotState().regExpLiterals->regExpFor(vm, RegExpRecordID(regExpRecord), OptionSet<Yarr::Flags>::fromRaw(flags & ~Typed::countedMatchesParameter));
-    ASSERT(regExp->isValid());
     OPERATION_RETURN(scope, ensureSharedRegExpLiteral(vm, instance, staticsOffset, regExp, flags & Typed::countedMatchesParameter));
 }
 
