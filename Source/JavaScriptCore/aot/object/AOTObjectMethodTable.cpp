@@ -434,7 +434,7 @@ void Object::tryFinishBirth()
 static bool deletionStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
 {
     // Caches read the slots of a prototype in place.
-    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldDeferredClosureCapturesObject) || object.mayBePrototype());
+    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldIsDeletedUnderLock) || object.mayBePrototype());
 }
 
 void Object::deleteField(VM& vm, const FieldData& field)

@@ -771,8 +771,14 @@ std::optional<std::span<const FieldAsProperty>> Object::fieldsInKeyOrderSlow() c
     State& state = this->state();
     uint32_t orderAndCount = orderWord() & orderAndCountMask;
     auto fields = state.objects->keyOrders.propertiesInOrder(*state.instance.vm, layout(), orderAndCount);
-    if (fields && !threadsEnabled())
-        compiledStructure().setListedFields({ orderAndCount, static_cast<uint32_t>(fields->size()), fields->data() });
+    // Other threads read the list without a lock, so there the first one stays.
+    const CompiledStructure& structure = compiledStructure();
+    auto takesList = [&] { return fields && (!threadsEnabled() || structure.listedFields().orderAndCount == CompiledStructure::ListedFields::noOrderWord); };
+    if (takesList()) {
+        EngineLocker locker { EngineLock::Code };
+        if (takesList())
+            structure.setListedFields({ orderAndCount, static_cast<uint32_t>(fields->size()), fields->data() });
+    }
     return fields;
 }
 

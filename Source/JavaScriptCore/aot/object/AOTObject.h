@@ -513,9 +513,12 @@ ALWAYS_INLINE JSValue Object::readInline(const FieldData& field) const
 ALWAYS_INLINE std::optional<std::span<const FieldAsProperty>> Object::fieldsInKeyOrder() const
 {
     static_assert(CompiledStructure::ListedFields::noOrderWord & orderWordIntegrityBits);
-    const CompiledStructure::ListedFields& listed = compiledStructure().listedFields();
-    if ((orderWord() & ~orderWordIntegrityBits) == listed.orderAndCount) [[likely]]
+    const CompiledStructure& structure = compiledStructure();
+    if ((orderWord() & ~orderWordIntegrityBits) == structure.listedFields().orderAndCount) [[likely]] {
+        subscriptionFence();
+        CompiledStructure::ListedFields listed = structure.listedFields();
         return std::span { listed.fields, listed.size };
+    }
     return fieldsInKeyOrderSlow();
 }
 
