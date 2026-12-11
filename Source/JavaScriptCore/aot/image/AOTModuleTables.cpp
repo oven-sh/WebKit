@@ -210,7 +210,7 @@ static void appendModulesThatEvaluationVisitsNext(const ModuleLists& lists, uint
         isListed.quickClear(target);
 }
 
-static void appendImportsOfHeldFiles(const ModuleLists& lists, uint32_t importer, Vector<ImportOfHeldFileData>& result)
+static void appendImportsOfHeldFiles(const ModuleLists& lists, bool usesThreads, uint32_t importer, Vector<ImportOfHeldFileData>& result)
 {
     if (lists.modules[importer].kind != ModuleKind::SourceText)
         return;
@@ -220,13 +220,16 @@ static void appendImportsOfHeldFiles(const ModuleLists& lists, uint32_t importer
         const ModuleData& target = lists.modules[request.target()];
         uint32_t file = target.isFacade() ? lists.requests[target.firstRequest].target() : request.target();
         const ModuleData& held = lists.modules[file];
+        // With threads every root runs the data files below it first. The loader comes to them no sooner for that.
+        if (usesThreads && request.isHoisted && held.kind == ModuleKind::Data)
+            continue;
         bool isOfLibraryAndMayBeMocked = (held.kind == ModuleKind::RuntimeSource || held.kind == ModuleKind::Runtime) && held.mayBeMocked();
         if (held.requireResult == RequireResult::NamespaceIfImported || held.isImportableDuringEvaluation() || isOfLibraryAndMayBeMocked)
             result.append(ImportOfHeldFileData { file, importer });
     }
 }
 
-static RequestsThatWalksFollow listRequestsThatWalksFollow(const ParallelLoops& loops, ModuleLists& lists, const Typed::StronglyConnectedComponents& componentsOfRequests)
+static RequestsThatWalksFollow listRequestsThatWalksFollow(const ParallelLoops& loops, ModuleLists& lists, bool usesThreads, const Typed::StronglyConnectedComponents& componentsOfRequests)
 {
     uint32_t numberOfModules = static_cast<uint32_t>(lists.modules.size() - 1);
     ChunksOfIndices chunks = divideIntoChunks(numberOfModules);
@@ -241,7 +244,7 @@ static RequestsThatWalksFollow listRequestsThatWalksFollow(const ParallelLoops& 
             for (uint32_t module = chunks.firstIndexOf[chunk]; module < chunks.firstIndexOf[chunk + 1]; ++module) {
                 placesInChunks[module] = static_cast<uint32_t>(followed.evaluationRequests.size());
                 appendModulesThatEvaluationVisitsNext(lists, module, isListed, followed.evaluationRequests);
-                appendImportsOfHeldFiles(lists, module, followed.importsOfHeldFiles);
+                appendImportsOfHeldFiles(lists, usesThreads, module, followed.importsOfHeldFiles);
             }
         } },
     });
@@ -601,7 +604,7 @@ void encodeModuleTables(TableEncoder& encoder)
     });
     times.didFinish("flags of the modules, beside what the tables list of modules, variables, functions and classes"_s);
 
-    RequestsThatWalksFollow followed = listRequestsThatWalksFollow(loops, lists, componentsOfRequests);
+    RequestsThatWalksFollow followed = listRequestsThatWalksFollow(loops, lists, program.usesThreads, componentsOfRequests);
     Vector<LinkPlanStepData> entryPointLinkPlan;
     if (!program.entries.isEmpty())
         entryPointLinkPlan = planLinkOfEntryPoint(lists.modules.mutableSpan(), lists.requests.span(), program.entries.first().module);
