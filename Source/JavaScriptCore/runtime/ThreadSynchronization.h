@@ -34,7 +34,7 @@ private:
 // given the lock. If it is asynchronous its thread may be busy or blocked, so the lock is only reserved for it, briefly.
 //
 // Compiled code lets go with a plain store and then tests for waiters, and x86 can make those two in the other order. So a sleeper
-// that has set mayHaveWaiters looks at the lock once more, later. An asynchronous waiter has no timer for that, and sets needsFence.
+// that has set mayHaveWaiters keeps looking at the lock until it has made the other threads fence. An asynchronous waiter sets needsFence.
 class JSThreadLock final : public JSNonFinalObject {
 public:
     using Base = JSNonFinalObject;
@@ -98,6 +98,7 @@ private:
     bool tryAcquire(Holder);
     bool tryAcquireBySpinning(VM&, Holder);
     void acquire(VM&, Holder, bool isWaking);
+    bool watchForMissedRelease(VM&);
     void giveUp(VM&, Holder);
     bool release(VM&, Holder);
     bool wakeWaiters(VM&, Holder toRelease = nobody);

@@ -21,6 +21,7 @@
 #include "AOTRuntimeTable.h"
 #include "AOTSchemaRuntimeOperations.h"
 #include "AOTState.h"
+#include "AOTStripedTable.h"
 #include "AOTTableInImage.h"
 #include "AOTVector.h"
 #include "DeferGCInlines.h"
@@ -652,22 +653,26 @@ void CompactTable::becomeObsolete(VM& vm, Status status, JSCell* next)
     vm.writeBarrier(this);
 }
 
+// Does nothing if there is no memory. What takes the place of this table passes for one in the image, which machine code with threads
+// leaves to the runtime. It has room for the numbers of the entries that are going to be deleted.
 void CompactTable::becomeStriped(VM& vm, JSObject* owner, StripedTable* stripes)
 {
-    const size_t end = offsetOfIndex() + maxCapacityWithTags + sizeof(stripes);
-    RELEASE_ASSERT(isLive() && cellSize() >= end);
-    ++vm.aotState().movesOfEntriesInCollections;
-    {
-        Locker locker { cellLock() };
-        m_used = m_alive = m_capacity = m_indexBits = 0;
-        m_keysShiftAndFlags = keysShiftWithTags;
-        *at<uint64_t>(offsetOfIndex()) = 0;
-        placeOfStripes().store(stripes);
-        at<std::atomic<Status>>(offsetOfStatus())->store(Status::Striped);
-        giveBackPagesBehind(end);
-    }
-    deletedPrefixOf(owner) = 0;
-    vm.writeBarrier(this);
+    void* cell = tryAllocateCell<CompactTable>(vm, offsetOfIndex() + 2 * sizeof(void*) + size() * sizeof(uint32_t));
+    if (!cell)
+        return;
+    CompactTable* base = new (NotNull, cell) CompactTable(vm, structureOf(vm));
+    base->m_capacity = capacityIsInImage;
+    base->m_indexBits = indexIsHuge;
+    base->m_keysShiftAndFlags = keysAreInImage;
+    base->m_valueWidth = m_valueWidth;
+    base->m_status = Status::Striped;
+    *base->at<const TableInImage*>(offsetOfIndex()) = nullptr;
+    base->placeOfStripes().store(stripes);
+    stripes->setBase(base);
+    base->finishCreation(vm);
+    becomeObsolete(vm, Status::Replaced, base);
+    WTF::storeStoreFence();
+    setStorage(vm, owner, base);
 }
 
 // This runs inside of any locker. So it cannot throw, and it makes a table that is too large to need an allocator or a sweep.
@@ -1318,7 +1323,10 @@ CompactStorage::Position CompactTable::next(VM& vm, JSCell* storage, uint32_t en
             table->didWalk();
             return { table, entry, key, table->valueAt(entry) };
         }
-        case Status::Striped: // Another thread that shares the lock of the owner is just replacing it.
+        case Status::Striped:
+            if (StripedTable* stripes = table->stripes())
+                stripes->lockOwnerAndSettle();
+            [[fallthrough]];
         case Status::Cleared:
         case Status::Replaced: {
             Locker locker { table->cellLock() };
@@ -2203,6 +2211,8 @@ static ALWAYS_INLINE CompactTable::QuickLookup tryFindSubstringQuickly(JSObject*
         const bool keepsHash = keepsHashInsteadOfCharacters(rope, hash);
         if (keepsHash && !isHashed)
             rope->setHashOfSubstring(hash);
+        if (!table->isLive()) [[unlikely]]
+            return QuickLookup::Unknown;
         if (table->isInImage())
             return table->tryFindSubstringInImage(rope, text, hash, isMembershipTest, value);
         auto lookup = table->tryFindCharactersQuickly(text, hash);
@@ -2227,6 +2237,10 @@ static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES
     CompactTable* table = CompactTable::tableOf(asObject(collection));
     std::optional<uint32_t> found;
     bool stubComparesCellOfKey = JSValue::decode(lookupKey).isString() && !asString(JSValue::decode(lookupKey))->isRope();
+    if (table && !table->isLive()) [[unlikely]] {
+        JSValue value = StripedTable::findIn(globalObject, collection, JSValue::decode(lookupKey));
+        OPERATION_RETURN(scope, JSValue::encode(entry != Entry::operationAOTMapGet ? jsBoolean(!!value) : value ? value : jsUndefined()));
+    }
     if (table) {
         CompactTable::Lookup quick = tryFindRopeOfPartsQuickly(vm, table, JSValue::decode(lookupKey));
         if (quick.result == CompactTable::QuickLookup::Unknown)

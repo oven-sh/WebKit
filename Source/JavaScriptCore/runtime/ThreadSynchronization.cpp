@@ -16,6 +16,13 @@
 #include "TopExceptionScope.h"
 #include "WeakMapImplInlines.h"
 
+#if OS(LINUX)
+#include <sys/syscall.h>
+#include <unistd.h>
+#elif OS(WINDOWS)
+#include <windows.h>
+#endif
+
 namespace JSC {
 
 const ClassInfo JSThreadLock::s_info = { "Lock"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSThreadLock) };
@@ -23,12 +30,33 @@ const ClassInfo JSThreadCondition::s_info = { "Condition"_s, &Base::s_info, null
 const ClassInfo JSThreadLocal::s_info = { "ThreadLocal"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSThreadLocal) };
 
 static constexpr Seconds timeUntilThreadLockIsFair = 1_ms;
-// A store leaves its core within microseconds, whether or not its thread goes on running.
-static constexpr Seconds timeUntilReleaseIsVisible = 1_ms;
+
+// Where the system cannot make other threads fence, every lock is born with needsFence.
+#if OS(LINUX) || OS(WINDOWS)
+static constexpr bool systemFencesOtherThreads = true;
+#else
+static constexpr bool systemFencesOtherThreads = false;
+#endif
 
 static bool releaseCanMissWaiter(VM& vm)
 {
-    return isX86_64() && vm.hasCompiledCode();
+    return isX86_64() && systemFencesOtherThreads && vm.hasCompiledCode();
+}
+
+// Makes the stores of all threads visible. It interrupts their cores, and the first call takes milliseconds.
+static bool tryFenceOtherThreads()
+{
+#if OS(LINUX)
+    constexpr int privateExpedited = 1 << 3;
+    constexpr int registerPrivateExpedited = 1 << 4;
+    auto membarrier = [](int command) { return !syscall(SYS_membarrier, command, 0, 0); };
+    return membarrier(privateExpedited) || (membarrier(registerPrivateExpedited) && membarrier(privateExpedited));
+#elif OS(WINDOWS)
+    FlushProcessWriteBuffers();
+    return true;
+#else
+    return false;
+#endif
 }
 
 // To move a cache line to another core takes as long as a hundred uses of it. So a thread that collides again and again stays away
@@ -152,7 +180,8 @@ public:
         Holder lastGrant { nobody };
         Holder threadOfLastGrant { nobody };
         Holder reservedFor { nobody };
-        MonotonicTime endOfReleasesWithoutFence;
+        // Set while a hold that began before needsFence may still end without seeing it.
+        std::optional<MonotonicTime> timeToFenceOthers;
     };
     std::span<AsyncQueue> asyncQueues() { return async ? async->queues.mutableSpan() : std::span<AsyncQueue> { }; }
 
@@ -193,6 +222,8 @@ DEFINE_VISIT_CHILDREN(JSThreadLock::Waiters);
 JSThreadLock* JSThreadLock::create(VM& vm, Structure* structure)
 {
     auto* object = new (NotNull, allocateCell<JSThreadLock>(vm)) JSThreadLock(vm, structure);
+    if (isX86_64() && !systemFencesOtherThreads)
+        object->m_waitersAndFlags.store(needsFence, std::memory_order_relaxed);
     object->finishCreation(vm);
     return object;
 }
@@ -217,8 +248,8 @@ NEVER_INLINE auto JSThreadLock::ensureWaiters(VM& vm) -> Waiters&
 {
     if (!waiters()) {
         Waiters* created = Waiters::create(vm, realm()->threadClassStructure(ThreadClass::LockWaiters));
-        uintptr_t none = 0;
-        m_waitersAndFlags.compare_exchange_strong(none, std::bit_cast<uintptr_t>(created));
+        uintptr_t flags = m_waitersAndFlags.load() & needsFence;
+        m_waitersAndFlags.compare_exchange_strong(flags, std::bit_cast<uintptr_t>(created) | flags);
         vm.writeBarrier(this, created);
     }
     return *waiters();
@@ -264,6 +295,29 @@ ALWAYS_INLINE void JSThreadLock::didFinishWaking()
         setMayHaveWaiters(true);
 }
 
+// For a thread among the sleepers. True if it has been woken or has thrown, and false once the holder is sure to see the flag.
+// If the system refuses the fence, it keeps looking.
+NEVER_INLINE bool JSThreadLock::watchForMissedRelease(VM& vm)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    // A store that is on its way has nearly always arrived by then.
+    for (unsigned spins = 0; spins < 32 && (m_waitersAndFlags.load() & mayHaveWaiters) && ThreadParker::shouldSpin(vm); ++spins) {
+        spinLoopPause(1);
+        if (m_holder.load() == nobody)
+            wakeWaiters(vm);
+    }
+    for (Seconds delay = timeUntilThreadLockIsFair;; delay = std::min(delay * 8, 500_ms)) {
+        auto result = ThreadParker::current(vm).park(vm, MonotonicTime::now() + delay);
+        if (scope.exception() || result == ThreadParker::Result::Woken)
+            return true;
+        bool seesEveryRelease = !releaseCanMissWaiter(vm) || (delay > 50_ms && tryFenceOtherThreads());
+        if (Holder holder = m_holder.load(); holder == nobody || holder == reserved)
+            wakeWaiters(vm);
+        if (seesEveryRelease)
+            return false;
+    }
+}
+
 // Has the lock unless it throws.
 void JSThreadLock::acquire(VM& vm, Holder holder, bool isWaking)
 {
@@ -278,17 +332,16 @@ void JSThreadLock::acquire(VM& vm, Holder holder, bool isWaking)
 
         Waiters& waiters = ensureWaiters(vm);
         ThreadParker& parker = ThreadParker::current(vm);
-        MonotonicTime deadline = MonotonicTime::infinity();
+        bool watches;
         {
             Locker locker { waiters.sleepers };
             if (isWaking)
                 waiters.waking.store(nullptr, std::memory_order_relaxed);
-            if (!waiters.waking.load(std::memory_order_relaxed) && !(m_waitersAndFlags.fetch_or(mayHaveWaiters) & mayHaveWaiters) && releaseCanMissWaiter(vm))
-                deadline = MonotonicTime::now() + timeUntilReleaseIsVisible;
+            watches = !waiters.waking.load(std::memory_order_relaxed) && !(m_waitersAndFlags.fetch_or(mayHaveWaiters) & mayHaveWaiters) && releaseCanMissWaiter(vm);
             if (tryAcquireEvenIfReserved(vm, holder))
                 return;
-            if (m_holder.load() == reserved)
-                deadline = waiters.endOfHandOver;
+            // Nothing announces the end of a reservation.
+            watches |= m_holder.load() == reserved;
             LockSleeper& sleeper = LockSleeper::of(parker);
             sleeper = { holder, nullptr, isWaking && sleeper.since ? sleeper.since : MonotonicTime::now() };
             if (isWaking)
@@ -298,12 +351,9 @@ void JSThreadLock::acquire(VM& vm, Holder holder, bool isWaking)
         }
 
         auto scope = DECLARE_THROW_SCOPE(vm);
-        auto result = parker.park(vm, deadline);
-        if (!scope.exception() && result == ThreadParker::Result::TimedOut) {
-            if (Holder current = m_holder.load(); current == nobody || current == reserved)
-                wakeWaiters(vm);
+        bool isOver = watches && watchForMissedRelease(vm);
+        if (!scope.exception() && !isOver)
             parker.park(vm);
-        }
         if (scope.exception()) [[unlikely]]
             return giveUp(vm, holder);
     }
@@ -480,8 +530,7 @@ auto JSThreadLock::newAsyncHolder(VM& vm) -> Holder
         waiters.async = makeUnique<Waiters::Async>();
         if (releaseCanMissWaiter(vm)) {
             m_waitersAndFlags.fetch_or(needsFence);
-            if (Holder holder = m_holder.load(); holder != nobody && holder != holderFor(vm))
-                waiters.async->endOfReleasesWithoutFence = MonotonicTime::now() + timeUntilReleaseIsVisible;
+            waiters.async->timeToFenceOthers = MonotonicTime::now() + 1_ms;
         }
     }
     return waiters.async->lastHolder += 2;
@@ -523,7 +572,18 @@ void JSThreadLock::awaitTurn(VM& vm, JSPromise* promise)
     {
         Locker locker { waiters()->sleepers };
         auto& async = *waiters()->async;
-        if (MonotonicTime::now() >= async.endOfReleasesWithoutFence) {
+        if (async.timeToFenceOthers) [[unlikely]] {
+            Holder holder = m_holder.load();
+            bool isOver = holder == nobody || holder & 1 || holder == holderFor(vm);
+            if (!isOver && MonotonicTime::now() >= *async.timeToFenceOthers) {
+                waiters()->sleepers.unlock();
+                isOver = tryFenceOtherThreads();
+                waiters()->sleepers.lock();
+            }
+            if (isOver)
+                async.timeToFenceOthers = std::nullopt;
+        }
+        if (!async.timeToFenceOthers) {
             m_waitersAndFlags.fetch_or(mayHaveWaiters);
             // Nothing announces the end of a reservation.
             if (Holder holder = m_holder.load(); holder != nobody && holder != reserved) {

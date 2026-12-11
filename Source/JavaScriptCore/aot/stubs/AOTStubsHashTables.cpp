@@ -840,7 +840,7 @@ static void emitSearchCompactTable(StubAssembler& jit, const HashTableRegisters&
 
     Label hugeTable = jit.label();
     if (isInImage)
-        isInImage->append(jit.branchTest8(CCallHelpers::NonZero, Address(registers.table, CompactTable::offsetOfKeysShift()), TrustedImm32(CompactTable::keysAreInImage)));
+        (jit.options().usesThreads ? exits.unknown : *isInImage).append(jit.branchTest8(CCallHelpers::NonZero, Address(registers.table, CompactTable::offsetOfKeysShift()), TrustedImm32(CompactTable::keysAreInImage)));
     if (entryOfHugeTable) {
         *entryOfHugeTable = jit.label();
         jit.load8(indexBits, cursor);
@@ -912,7 +912,7 @@ static void emitFindStringInCompactTable(StubAssembler& jit, const HashTableRegi
     emitSearchCompactTable(jit, registers, narrowSearch, exits, &entryOfHugeNarrowTable);
     JumpList needsCharacters = narrowSearch.needsCharacters;
 
-    const bool searchesTablesInImage = lookup.searchesTablesInImage && !lookup.findsInsertionPoint;
+    const bool searchesTablesInImage = lookup.searchesTablesInImage && !lookup.findsInsertionPoint && !jit.options().usesThreads;
     JumpList isInImage;
     if (lookup.comparison == KeyComparison::String) {
         if (searchesTablesInImage) {

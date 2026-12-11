@@ -318,16 +318,18 @@ order, and iterators see a table that has grown. It is not striped again for twe
 - A lookup writes nothing but, rarely, that hint. An overwrite is a compare-and-swap of key and value together, and whoever moves or deletes an entry takes its key first.
 - An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, and everywhere but on Linux x64, stamps come from one counter.
 - Settling is done by one thread and cannot throw, so running out of memory there is fatal. Segments are not merged when they empty.
-- Machine code that takes the lock has to test that the table is `Live`. To any other a striped table looks empty.
+- To machine code a striped table passes for a table in the image, which it leaves to the runtime in a program with threads. So code that is wrongly taken to be unshared
+  gets the right answer or traps. `--contendedWritesToStripeMap=1` stripes every table that the runtime writes to, which tests that.
 
 ## `Lock` in compiled code
 
-`hold()` is a function of the prelude, which the walk copies into the caller together with its callback. For that the prototypes of `Lock`, `Condition` and `ThreadLocal` are read-only in an executable, as that of `Map` is.
+`hold()` is a function of the prelude, which the walk copies into the caller together with its callback. The methods of `Lock`, `Condition` and `ThreadLocal` are constants unless the program writes them.
 
 Each hold has a `CompiledHold` in its frame. They are chained from the VM, so that a termination can end them, and so that `asyncWait()` can say that one has lost its lock.
 
 Taking the lock is one compare-and-swap. Letting go is a plain store and then a test for waiters. On x86 that test can miss a waiter which has not yet seen the store, so the waiter that set the flag looks
-again after a millisecond. This counts on a store becoming visible within that time, which the architecture does not put a number on. A lock that has been used asynchronously fences instead.
+again for a moment, and after 1, 9 and 73 ms. Then it makes all threads fence (`membarrier()`), looks once more and sleeps for good. If that is refused it keeps looking. A lock that has been used
+asynchronously fences at each release instead, and so do all locks on a system without such a call.
 
 ## Code
 

@@ -179,6 +179,7 @@ void StripedTable::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
     Base::visitChildren(cell, visitor);
     auto* table = static_cast<StripedTable*>(cell);
+    visitor.appendUnbarriered(table->m_owner);
     visitor.appendUnbarriered(table->m_base);
     for (auto& segment : table->directory())
         visitor.appendUnbarriered(segment.load());
@@ -261,8 +262,6 @@ struct alignas(64) Contention {
 
     Lock lock;
     JSCell* owner { nullptr };
-    VM* firstThread { nullptr };
-    bool hasSecondThread { false };
     uint32_t writes { 0 };
     std::atomic<double> endOfPause { 0 };
 };
@@ -453,7 +452,7 @@ NEVER_INLINE bool StripedTable::trySplit(VM& vm, Segment* segment, uint32_t vers
     return true;
 }
 
-StripedTable* StripedTable::tryCreate(VM& vm, Structure* structure, CompactTable* base, uint32_t usedOfBase, unsigned bits)
+StripedTable* StripedTable::tryCreate(VM& vm, Structure* structure, JSCell* owner, uint32_t usedOfBase, unsigned bits)
 {
     // All entries have to fit into a CompactTable again, with room for the splits that the directory is behind.
     if (static_cast<uint64_t>(Segment::capacity) << (bits + 1) > CompactTable::maxCapacity)
@@ -462,7 +461,7 @@ StripedTable* StripedTable::tryCreate(VM& vm, Structure* structure, CompactTable
     if (!cell)
         return nullptr;
     auto* table = new (NotNull, cell) StripedTable(vm, structure);
-    table->m_base = base;
+    table->m_owner = owner;
     table->m_usedOfBase = usedOfBase;
     table->m_shift = 32 - bits;
     memset(static_cast<void*>(table->directory().data()), 0, table->directory().size_bytes());
@@ -474,9 +473,10 @@ bool StripedTable::tryGrowDirectory(VM& vm)
 {
     if (m_isGrowing.load() || m_isGrowing.exchange(true))
         return true;
-    StripedTable* larger = tryCreate(vm, structure(), m_base, m_usedOfBase, 33 - m_shift);
+    StripedTable* larger = tryCreate(vm, structure(), m_owner, m_usedOfBase, 33 - m_shift);
     if (!larger)
         return false;
+    larger->m_base = m_base;
     size_t numberOfSegments = 0;
     Segment* previous = nullptr;
     for (size_t index = 0; index < larger->directory().size(); ++index) {
@@ -499,8 +499,7 @@ bool StripedTable::tryGrowDirectory(VM& vm)
 bool StripedTable::tryStripe(VM& vm, JSCell* owner)
 {
     CellLocker locker { owner };
-    // The marker locks an object that has elements, which would pass for another thread.
-    if (!static_cast<JSOrderedHashTable<MapTraits>*>(owner)->hasCompactStorage() || hasIndexedProperties(owner->indexingType()))
+    if (!static_cast<JSOrderedHashTable<MapTraits>*>(owner)->hasCompactStorage())
         return false;
     CompactTable* base = CompactTable::tableOf(asObject(owner));
     if (base->isInImage())
@@ -509,7 +508,7 @@ bool StripedTable::tryStripe(VM& vm, JSCell* owner)
     auto structureFor = [&](const ClassInfo* info) { return Structure::create(vm, nullptr, jsNull(), TypeInfo(CellType, StructureFlags), info); };
     const unsigned bits = std::bit_width(std::max(base->size() / (Segment::capacity * 7 / 8), 15u));
     Structure* structureOfSegments = structureFor(Segment::info());
-    StripedTable* table = tryCreate(vm, structureFor(info()), base, base->used(), bits);
+    StripedTable* table = tryCreate(vm, structureFor(info()), owner, base->size(), bits);
     if (!table)
         return false;
     Segment* next = nullptr;
@@ -525,7 +524,7 @@ bool StripedTable::tryStripe(VM& vm, JSCell* owner)
 
     // No collection begins under the lock, so the marker finds these cells only when they are complete.
     table->m_isGrowing.store(true);
-    for (uint32_t entry = 0; entry < base->used(); ++entry) {
+    for (uint32_t entry = 0, stamp = 0; entry < base->used(); ++entry) {
         JSValue stored = base->uncheckedKeyAt(entry);
         if (!stored)
             continue;
@@ -533,7 +532,7 @@ bool StripedTable::tryStripe(VM& vm, JSCell* owner)
         for (;;) {
             Place place = table->find(key, [](JSValue) { return false; });
             if (uint64_t free = place.segment->body().freeSlots()) {
-                place.segment->body().fill(std::countr_zero(free), key.tag, JSValue::encode(stored), JSValue::encode(base->hasValues() ? base->valueAt(entry) : jsUndefined()), entry);
+                place.segment->body().fill(std::countr_zero(free), key.tag, JSValue::encode(stored), JSValue::encode(base->hasValues() ? base->valueAt(entry) : jsUndefined()), stamp++);
                 break;
             }
             const uint32_t range = place.segment->body().lastPosition.load() - place.segment->body().firstPosition;
@@ -543,11 +542,10 @@ bool StripedTable::tryStripe(VM& vm, JSCell* owner)
     }
     table->m_isGrowing.store(false);
     base->becomeStriped(vm, asObject(owner), table);
-    return true;
+    return of(owner);
 }
 
-// Operations that the compiler does not take to be shared know nothing of stripes. They have no object that two threads have raced for.
-NEVER_INLINE void StripedTable::noteContention(VM& vm, JSCell* owner, bool writes)
+NEVER_INLINE void StripedTable::noteContention(VM& vm, JSCell* owner)
 {
     auto& contention = StripedTableInternal::Contention::of(owner);
     if (ThreadLocks::holdsAny() || !Options::contendedWritesToStripeMap())
@@ -562,11 +560,8 @@ NEVER_INLINE void StripedTable::noteContention(VM& vm, JSCell* owner, bool write
         if (contention.writes)
             return;
         contention.owner = owner;
-        contention.firstThread = &vm;
-        contention.hasSecondThread = false;
     }
-    contention.hasSecondThread |= contention.firstThread != &vm;
-    if (!writes || ++contention.writes < Options::contendedWritesToStripeMap() || !contention.hasSecondThread || of(owner))
+    if (++contention.writes < Options::contendedWritesToStripeMap() || of(owner))
         return;
     contention.owner = nullptr;
     contention.writes = 0;
@@ -654,8 +649,13 @@ std::optional<uint32_t> StripedTable::trySize(JSCell* owner)
     StripedTable* table = of(owner);
     if (!table || table->m_timesCounted.fetch_add(1) >= 64)
         return std::nullopt;
+    return table->tryCount();
+}
+
+std::optional<uint32_t> StripedTable::tryCount()
+{
     uint32_t count = 0;
-    Segment* const first = table->directory()[0].load();
+    Segment* const first = directory()[0].load();
     Segment* end = first;
     for (; end && end->body().lockUnlessRetired(); end = end->next.load())
         count += std::popcount(end->body().takenSlots());
@@ -668,10 +668,16 @@ StripedTable* StripedTable::findOrStripe(VM& vm, JSCell* owner, bool writes)
 {
     if (StripedTable* table = of(owner))
         return table;
-    if (!StripedTableInternal::isUsedByAnotherThread(owner))
+    // Tests ask for one write, which then need not be contended.
+    if (!writes || (!StripedTableInternal::isUsedByAnotherThread(owner) && Options::contendedWritesToStripeMap() != 1))
         return nullptr;
-    noteContention(vm, owner, writes);
+    noteContention(vm, owner);
     return of(owner);
+}
+
+JSValue StripedTable::findIn(JSGlobalObject* globalObject, JSCell* owner, JSValue key)
+{
+    return owner->type() == JSMapType ? uncheckedDowncast<JSMap>(owner)->findWithThreads(globalObject, key) : uncheckedDowncast<JSSet>(owner)->findWithThreads(globalObject, key);
 }
 
 std::optional<JSValue> StripedTable::tryFind(JSGlobalObject* globalObject, JSValue key)
@@ -719,7 +725,7 @@ static ALWAYS_INLINE JSValue findInSharedTable(JSGlobalObject* globalObject, JSC
         if (place.segment) [[likely]]
             return JSValue::decode(place.value);
     }
-    return owner->type() == JSMapType ? uncheckedDowncast<JSMap>(owner)->findWithThreads(globalObject, key) : uncheckedDowncast<JSSet>(owner)->findWithThreads(globalObject, key);
+    return StripedTable::findIn(globalObject, owner, key);
 }
 
 static ALWAYS_INLINE bool tryAddSimpleKey(VM& vm, JSCell* owner, JSValue key, JSValue value)

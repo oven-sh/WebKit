@@ -13,7 +13,7 @@
 namespace JSC { namespace AOT {
 
 // Where the entries of a Map or a Set are while threads contend for it. docs/Threads.md has the design.
-// Whoever takes the owner's lock calls settle(), so no other code ever sees one.
+// Whoever takes the owner's lock calls settle().
 class StripedTable final : public JSCell {
 public:
     using Base = JSCell;
@@ -44,6 +44,12 @@ public:
 
     // The owner is locked, in either way.
     static void settle(JSCell* owner);
+    void setBase(CompactTable* base) { m_base = base; }
+
+    // Also for operations that were compiled for one thread. The first two leave the table striped, since their callers are taken to write nothing.
+    static JSValue findIn(JSGlobalObject*, JSCell* owner, JSValue key);
+    std::optional<uint32_t> tryCount();
+    void lockOwnerAndSettle() { SharedCellLocker locker { m_owner }; }
 
     class Segment;
     struct Key;
@@ -58,8 +64,8 @@ private:
     {
     }
 
-    static StripedTable* tryCreate(VM&, Structure*, CompactTable* base, uint32_t usedOfBase, unsigned bits);
-    static void noteContention(VM&, JSCell* owner, bool writes);
+    static StripedTable* tryCreate(VM&, Structure*, JSCell* owner, uint32_t usedOfBase, unsigned bits);
+    static void noteContention(VM&, JSCell* owner);
     static bool tryStripe(VM&, JSCell* owner);
     static void pauseAfterWork(JSCell* owner, MonotonicTime start);
 
@@ -68,7 +74,8 @@ private:
     bool trySplit(VM&, Segment*, uint32_t version);
     bool tryGrowDirectory(VM&);
 
-    CompactTable* m_base;
+    JSCell* m_owner;
+    CompactTable* m_base { nullptr }; // What the owner has for a table.
     uint32_t m_usedOfBase;
     uint8_t m_shift;
     std::atomic<bool> m_isGrowing { false };

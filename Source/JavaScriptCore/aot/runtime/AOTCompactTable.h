@@ -54,7 +54,7 @@ public:
         Live,
         Replaced,
         Cleared,
-        Striped, // It looks empty and full, and a StripedTable has the entries. It will be Replaced.
+        Striped, // It passes for a table in the image, and a StripedTable has the entries. It will be Replaced.
     };
 
     enum class SlotKind : uint8_t {

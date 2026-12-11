@@ -45,6 +45,9 @@ const threadClass = (name: string, options: b.ClassOptions) => {
       ...Object.keys(options.static ?? {}),
       ...Object.keys(proto).map(member => `prototype.${member}`),
     ].flatMap(member => b.extend(`${name}.${member}`, { marks: ["NeedsThreads"] })),
+    ...(options.lockedMembers ? ["constructor", ...Object.keys(options.proto!)] : []).flatMap(member =>
+      b.extend(`${name}.prototype.${member}`, { mutability: "ConstantUnlessWritten" }),
+    ),
   ];
 };
 
