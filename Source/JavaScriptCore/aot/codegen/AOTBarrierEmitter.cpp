@@ -16,6 +16,7 @@
 #include "AOTSweep.h"
 #include "AOTThrowEmitter.h"
 #include "AOTTypeArena.h"
+#include "CellLockAssembler.h"
 #include "CellState.h"
 #include "JSCell.h"
 #include "RememberedSlot.h"
@@ -258,6 +259,55 @@ void BarrierEmitter::fenceBeforePublication(const ValueContext& shared)
     });
     if (mayRetainCell)
         m_out.fence();
+}
+
+bool BarrierEmitter::maySubscribe(const ValueContext& value) const
+{
+    // These pass if nothing has been added or changed. A compiled callee has fences of its own, and no read of a shared element rests on a test.
+    static constexpr OpcodeSet showNothingNew {
+        Opcode::ShapeTest, Opcode::HasNoExtraProperties, Opcode::HasNoFieldOutsideSlot, Opcode::IsNotFrozen, Opcode::HasLayoutPrototype, Opcode::IsPristine, Opcode::PassesStoresAbove,
+        Opcode::IsPlainInstanceOf, Opcode::CallDirect, Opcode::CallTable, Opcode::IsElementInStorage, Opcode::HasArrayElement,
+    };
+    const Opcode opcode = value.opcode();
+    const bool readsBinding = opcode == Opcode::GetModuleVariable || opcode == Opcode::GetEnvironmentField;
+    if ((!value.isShared() && !readsBinding) || resultRuleOf(opcode) == ResultRule::None || showNothingNew.contains(opcode))
+        return false;
+    // Where Link knows the one function that a place can hold, a test that it is filled is all that is left of the read.
+    if (value.isBranchCondition() || branchesOf(opcode) != Branches::No)
+        return value.isShared();
+    const Type& type = typeOf(value.id());
+    if (type.isJavaScriptValue() && !type.hasObjects())
+        return false;
+    if (value.isShared())
+        return true;
+
+    // The read of a binding that is stored once is not shared, but it can race with that store.
+    if (!(type.primitives & (Primitive::Absent | Primitive::Undefined)))
+        return false;
+    const Program& program = m_generator.program();
+    const SharingFacts& sharing = m_generator.facts().sharing();
+    if (opcode == Opcode::GetModuleVariable) {
+        VariableID variable = value->variable();
+        return variable.index() < program.variables.size() && program.at(variable).flags.contains(VariableFlags::IsImmutable) && sharing.ofVariable(variable) == Sharing::Shared;
+    }
+    FieldReference field { value->layout(), value->field() };
+    return fieldAt(program, field).flags.contains(FieldFlags::IsImmutable) && sharing.ofField(field) == Sharing::Shared;
+}
+
+// What the plan keeps in the Instance for an object (promoted captures and scopes, static fields, variables that are stored
+// before a function is used) is loaded with no address dependency on that object, and with no test that it is there.
+void BarrierEmitter::fenceAfterSubscription()
+{
+    m_out.suspendDeclaredAccesses();
+    Machine::PatchOperation* fence = m_out.patchpoint(Machine::Void);
+    fence->effects = Machine::Effects::none();
+    fence->effects.reads = Machine::HeapSet::top();
+    fence->effects.writes = Machine::HeapSet::top();
+    fence->setRunsWithoutFrame(true);
+    fence->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters&) {
+        CellLockAssembler::acquireFence(jit);
+    });
+    m_out.resumeDeclaredAccesses();
 }
 
 static bool machineOperationWritesMemory(const Machine::Operation* operation)

@@ -31,6 +31,9 @@ public:
     void fenceAfterFirstStores(ValueID allocation);
     void fenceAfterLateStores();
     void fenceBeforePublication(const ValueContext&);
+    // Whether the operation can be how this thread first learns of an object that another has made.
+    bool maySubscribe(const ValueContext&) const;
+    void fenceAfterSubscription();
     bool someWayStopsInFrontOfLaterBarrier() const;
 
 private:

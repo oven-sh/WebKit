@@ -87,9 +87,8 @@ that holds the lock of a cell X this means:
    the locks, and a synchronous collection under one is only requested.
 6. The waiters do not see a plain `WTF::Lock`. Under one, take none of these locks and allocate no cell.
 7. If it takes a lock of the engine, it takes no `CellLocker` under that one on an object which other threads can reach, unless it has
-   that already. Rule 1 rests on this, and `--validateCellLocks=1` reports it as an unlocked write. It is broken by the initializer
-   of a lazy class that makes an existing constructor a prototype, and in compiled code, which is not validated, by
-   `defineClassOfConstructorFunction()` and `takesObjectsLaidBelowPrototype()`. A thread that waits for their `TablesLocker` borrows it. X is let go then only if no other thread can give way, and the
+   that already. Rule 1 rests on this, and `--validateCellLocks=1` reports it as an unlocked write, with compiled code too. It is broken by the initializer
+   of a lazy class that makes an existing constructor a prototype. X is let go then only if no other thread can give way, and the
    cycle waits for X itself or for the thread that has lent it.
 
 Machine code (`CellLockAssembler.h`) tries the lock once, if neither bit is set, and otherwise calls C++. It checks the structure
@@ -370,6 +369,10 @@ recursion therefore tests the stack at its entry (`emitSafepointAtEntry()`).
 
 On ARM64, C++ and the interpreter fence when they have made a cell. Compiled code fences in front of a shared operation that may
 store one, and where it calls or returns to other code, so cells that stay with their thread cost nothing.
+
+A reader in C++ or the interpreter counts on the address dependency. Compiled code cannot: once it has seen an object, it loads what the plan
+keeps for that object in the `Instance`. So it has a load fence behind a shared operation that can give an object or find a place filled, behind the
+read of a binding that another thread may be initializing, and where other code calls it, returns to it or throws into it. Shared numbers and flags have none.
 
 ## Memory of a thread
 
