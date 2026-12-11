@@ -52,6 +52,10 @@ private:
         RefPtr<ThreadWaiter> waiter;
         MonotonicTime since;
     };
+    struct AsyncGrant {
+        Holder holder { nobody };
+        uint64_t threadID { 0 };
+    };
     struct Sleeper {
         Ref<ThreadWaiter> waiter;
         Holder holder;
@@ -63,6 +67,7 @@ private:
     {
     }
 
+    bool isHeldByCurrentThread(VM&);
     bool tryAcquire(Holder);
     bool tryAcquireEvenIfReserved(VM&, Holder) WTF_REQUIRES_LOCK(m_queueLock);
     void acquire(JSGlobalObject*, Holder);
@@ -77,10 +82,9 @@ private:
 
     std::atomic<Holder> m_holder { nobody };
     std::atomic<Holder> m_lastAsyncHolder { reserved };
-    // The thread that is inside the function given to asyncHold().
-    std::atomic<VM*> m_vmInAsyncHold { nullptr };
     std::atomic<bool> m_mayHaveWaiters { false };
     Lock m_queueLock;
+    AsyncGrant m_lastAsyncGrant WTF_GUARDED_BY_LOCK(m_queueLock);
     VM* m_reservedFor WTF_GUARDED_BY_LOCK(m_queueLock) { nullptr };
     // Until then the lock is not handed over again, and a reservation stands.
     MonotonicTime m_endOfHandOver WTF_GUARDED_BY_LOCK(m_queueLock);
