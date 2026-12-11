@@ -1506,6 +1506,14 @@ StubSignature signatureOfGrowLockedTable(StubKey key) { return signatureOfGrowCo
 void generateNewLockedTable(StubAssembler& jit) { generateNewCompactTable(jit); }
 void generateGrowLockedTable(StubAssembler& jit) { generateGrowCompactTable(jit); }
 
+StubSignature signatureOfTryStepSharedTable(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A1), gprOf(StubRegister::A2), gprOf(StubRegister::A3), gprOf(StubRegister::A4) }); }
+
+void generateTryStepSharedTable(StubAssembler& jit)
+{
+    jit.move(CCallHelpers::TrustedImm32(0), jit.result());
+    jit.returnToCaller();
+}
+
 void generateMapNextFrontEnd(StubAssembler& jit) { emitNextFrontEnd(jit, CompactTableOwner::Map, Entry::RawMapNext); }
 void generateSetNextFrontEnd(StubAssembler& jit) { emitNextFrontEnd(jit, CompactTableOwner::Set, Entry::RawSetNext); }
 

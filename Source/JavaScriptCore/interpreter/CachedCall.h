@@ -123,6 +123,8 @@ public:
     JSValue callWithArguments(JSGlobalObject*, JSValue thisValue, Args...);
 
 private:
+    template<typename... Args> NEVER_INLINE JSValue callWithArgumentsSlow(JSGlobalObject*, JSValue thisValue, Args...);
+
     VM& m_vm;
     VMEntryScope m_entryScope;
     ProtoCallFrame m_protoCallFrame;

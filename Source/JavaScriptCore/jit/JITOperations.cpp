@@ -105,6 +105,7 @@ ALWAYS_INLINE ICSlowPathCallFrameTracer::ICSlowPathCallFrameTracer(VM& vm, CallF
     : m_vm(vm)
 #endif
 {
+    assumeThreadsEnabledIs<false>(); // Only the JIT tiers have a PropertyInlineCache.
     UNUSED_PARAM(vm);
     UNUSED_PARAM(callFrame);
     ASSERT(callFrame);

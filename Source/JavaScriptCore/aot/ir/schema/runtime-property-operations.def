@@ -10,6 +10,7 @@ runtime FillSiteAnswers : void (JSCell* base, uint32_t key, uint32_t distanceOfS
 runtime ClaimReadGroupRow : void (EncodedJSValue base, EncodedJSValue* group, uint32_t numberOfReads) ; reads(all) writes(RuntimeState)
 runtime ReadRunningNoCode, ReadBeforeLoop, HasBeforeLoop, GetterBeforeLoop, SetterBeforeLoop : EncodedJSValue (JSCell* base, uint32_t key) ; reads(all) writes(RuntimeState)
 runtime StopAtStaleAnswer : void (EncodedJSValue receiver, EncodedJSValue answer, uint32_t key, uint32_t kindAndStub) ; reads(all) writes(RuntimeState)
+runtime CheckSharing : void (EncodedJSValue object, EncodedJSValue value, uint32_t name, uint64_t moduleAndEvent, uint64_t lineAndColumn) ; reads(all) writes(RuntimeState)
 runtime StopAtStaleMemberOfBuiltinClass : void (EncodedJSValue receiver, EncodedJSValue readInFront, uint32_t form) ; reads(all) writes(RuntimeState)
 
 runtime GetFreeName, GetFreeNameForTypeOf : EncodedJSValue (uint32_t key, SiteCache cache) ; unknownCode

@@ -92,6 +92,7 @@ public:
 
 private:
     JS_EXPORT_PRIVATE HandleSlot allocateSlow();
+    JS_EXPORT_PRIVATE HandleSlot allocateWithThreads();
     JS_EXPORT_PRIVATE void didFreeSlot(StrongBlock*, unsigned usedCount);
     void deallocateFromCurrentBlock(StrongBlock*, HandleSlot);
     void didBecomeEmpty(StrongBlock*);
@@ -151,7 +152,8 @@ inline HandleSlot StrongSet::tryAllocateFromCurrent()
 
 inline HandleSlot StrongSet::allocate()
 {
-    SharedStateLocker locker { m_threadLock };
+    if (threadsEnabled()) [[unlikely]]
+        return allocateWithThreads();
     if (HandleSlot slot = tryAllocateFromCurrent()) [[likely]]
         return slot;
     return allocateSlow();
