@@ -3023,6 +3023,62 @@ BitVector mixedClassesConstructedIn(const Program& program, const ThinSummaries&
     return constructed;
 }
 
+static bool makesBigInts(const ThinSummary& summary)
+{
+    return std::ranges::contains(summary.nodes, SummaryNode { SummaryNode::Kind::Constant, TypeArena::fromPrimitives(Primitive::BigInt).bits() })
+        || std::ranges::any_of(summary.calls, [](const SummaryCall& call) { return call.builtin == Builtins::BigInt; });
+}
+
+// Those with unproven arithmetic, and those that may get some by inlining a small callee or callback.
+BitVector functionsSpeculatingOnNumbersIn(const Program& program, const ThinSummaries& summaries, const LinkTables& linked, const LinkTables& held)
+{
+    static constexpr uint32_t mostOperations = 1000;
+    static constexpr uint32_t mostOperationsOfCaller = 150;
+    static constexpr uint32_t mostOperationsOfCallee = 40;
+    static constexpr uint32_t mostOperationsOfWrapper = 10;
+    BitVector modulesWithBigInts;
+    for (uint32_t index = 0; index < program.functions.size(); ++index) {
+        const Function& function = program.functions[index];
+        if (function.isModuleBody() && function.module && linked.functions[index].isReached && !isLibraryCode(program, function) && makesBigInts(summaries.at(FunctionID(index))))
+            modulesWithBigInts.set(function.module.index());
+    }
+    auto mayGain = [&](FunctionID id) {
+        const Function& function = program.at(id);
+        return summaries.at(id).numberOfOperations <= mostOperations && function.module && !isLibraryCode(program, function) && !modulesWithBigInts.get(function.module.index()) && (!linked.function(id).runsAtMostOnce || summaries.at(id).has(SummaryTrait::HasLoops));
+    };
+
+    BitVector functions(program.functions.size());
+    for (uint32_t index = 0; index < program.functions.size(); ++index) {
+        if (linked.functions[index].hasUnprovenArithmetic && !held.functions[index].isExpectedToComputeWithIntegers && mayGain(FunctionID(index)) && !makesBigInts(summaries.at(FunctionID(index))))
+            functions.quickSet(index);
+    }
+    auto addCallers = [&](uint32_t largestCaller, uint32_t largestCallee) {
+        const BitVector callees = functions;
+        auto bringsArithmetic = [&](FunctionID callee) { return callee && callees.quickGet(callee.index()) && summaries.at(callee).numberOfOperations <= largestCallee; };
+        for (uint32_t index = 0; index < program.functions.size(); ++index) {
+            FunctionID id(index);
+            const ThinSummary& summary = summaries.at(id);
+            auto callsArithmetic = [&](const SummaryCall& call) {
+                FunctionID callee = call.callee == SummaryCall::Callee::Binding ? call.function : linked.calleeAt(id, call.site);
+                if (!callee)
+                    callee = held.calleeAt(id, call.site);
+                // A function with types guards its own parameters: a caller that does nothing else has nothing to add.
+                if (bringsArithmetic(callee))
+                    return !program.at(callee).has(FunctionFlags::IsChecked) || summary.calls.size() > 1 || !summary.operators.isEmpty();
+                uint32_t first = call.numberOfArguments ? summary.arguments[call.firstArgument] : noSummaryNode;
+                return first != noSummaryNode && summary.nodes[first].kind == SummaryNode::Kind::Closure && bringsArithmetic(FunctionID(summary.nodes[first].first));
+            };
+            if (linked.function(id).isReached && summary.numberOfOperations <= largestCaller && mayGain(id) && std::ranges::any_of(summary.calls, callsArithmetic))
+                functions.quickSet(index);
+        }
+    };
+    if (!functions.isEmpty()) {
+        addCallers(mostOperationsOfCaller, mostOperationsOfCallee);
+        addCallers(mostOperationsOfWrapper, mostOperationsOfWrapper);
+    }
+    return functions;
+}
+
 BitVector functionsCalledByValueInLoopsIn(const Program& program, const ThinSummaries& summaries, const LinkTables& linked, BitVector& functionsInElements)
 {
     BitVector functions(program.functions.size());

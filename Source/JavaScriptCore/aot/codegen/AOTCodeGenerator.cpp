@@ -1110,6 +1110,11 @@ bool CodeGenerator::isReadByBoxedSumAlone(BlockID home, ValueID parameter) const
     return passesBox;
 }
 
+bool CodeGenerator::speculatesOnNumbers() const
+{
+    return code().function() && facts().linked().functionsSpeculatingOnNumbers.get(code().function().index());
+}
+
 bool CodeGenerator::isFunctionCalledRepeatedly() const
 {
     if (m_isFunctionCalledRepeatedly)
@@ -1128,7 +1133,7 @@ bool CodeGenerator::isFunctionCalledRepeatedly() const
         }
         return false;
     };
-    m_isFunctionCalledRepeatedly = id && (facts().linked().function(id).isIterationCallback || m_isTrapOfProxy || code().callsItself() || readsOwnName());
+    m_isFunctionCalledRepeatedly = id && (facts().linked().function(id).isIterationCallback || (speculatesOnNumbers() && !facts().runsAtMostOnce(id)) || m_isTrapOfProxy || code().callsItself() || readsOwnName());
     return *m_isFunctionCalledRepeatedly;
 }
 

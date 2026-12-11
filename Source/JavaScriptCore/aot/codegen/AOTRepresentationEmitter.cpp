@@ -209,6 +209,8 @@ void RepresentationEmitter::generate(const ValueContext& value)
     }
     Operand source = get(converted);
     bool asksForNoType = conversionAsksForNoType(value.opcode(), source.representation, value.representation());
+    // Without its type, box() takes a double for a whole number.
+    asksForNoType &= !source.is<Number>() || !generator().speculatesOnNumbers();
     define(value, convert(value, value.opcode(), source, asksForNoType ? Type() : typeOf(value.id()), value.representation()));
 }
 

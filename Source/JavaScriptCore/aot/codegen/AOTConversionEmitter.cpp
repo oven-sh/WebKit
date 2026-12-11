@@ -509,6 +509,16 @@ Boxed ConversionEmitter::boxNumber(Operand number)
     }
 #endif
 
+    if (isX86_64() && !m_boxesWholeNumber && generator().speculatesOnNumbers()) {
+        // No int32 has any of these bits of the mantissa, and most fractions have some.
+        constexpr int32_t bitsBelowInt32 = (1 << 22) - 1;
+        return selectByBranch<Boxed>(hasNoBits(low32(bitsOf(value)), bitsBelowInt32), [&] {
+            Word32 whole = truncateToWord(value);
+            return select(equal(bitsOf(toNumber(whole)), bitsOf(value)), boxInt32(whole), boxDouble(value));
+        }, [&] {
+            return boxDouble(value);
+        }, Machine::EdgeClass::Unlikely);
+    }
     Word32 low = truncateToWord(value);
     if (isARM64() && m_boxesNumbersInLoop) {
         build().statistics().count(StatisticID::NumbersBoxedByComparison);

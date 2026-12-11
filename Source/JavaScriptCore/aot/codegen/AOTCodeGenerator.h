@@ -205,6 +205,7 @@ public:
     bool runsRepeatedly(BlockID block) const { return isInLoop(block) || isFunctionCalledRepeatedly(); }
     bool isStepOfExactCounter(ValueID integer) const { return m_stepsOfExactCounters.contains(integer); }
     bool isFunctionCalledRepeatedly() const;
+    bool speculatesOnNumbers() const;
     bool isTrapOfProxy() const { return m_isTrapOfProxy; }
     bool isInRecursion(BlockID block) const { return code().callsItself() && code().at(block).frequency != BlockFrequency::Rare; }
     bool usesLoopForms(BlockID block) const { return (isInLoop(block) || isTrapOfProxy()) && code().at(block).frequency != BlockFrequency::Rare; }

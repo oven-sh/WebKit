@@ -4874,6 +4874,11 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
             if (tryLeaveInlinedHead())
                 return { };
         }
+        if (effects.mayRunOtherCode() && isInSpeculativeBody() && m_openLoops.isEmpty() && mayLeaveCopyForCall() && m_code.at(m_block).frequency == BlockFrequency::Rare) [[unlikely]] {
+            jumpTo(blockWhereCopyLeavesForCall());
+            leaveBlockPending();
+            return { };
+        }
         isIgnoredArrayStore = m_inputs.options.shouldIgnoreLoopArrayStores && draft.opcode == Opcode::PutArrayElement && !m_openLoops.isEmpty();
         if (effects.mayRunOtherCode() && !m_openLoops.isEmpty() && !isIgnoredArrayStore && exitsIterationAtEffects(draft, effects))
             return { };
@@ -5031,6 +5036,12 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
         return { };
     }
     ValueID id = m_code.append(m_block, draft, proven, hasNoEffects ? EffectTraits() : EffectTraits(effects));
+    if (EffectRule rule = effectRuleOf(draft.opcode); (rule == EffectRule::Call || rule == EffectRule::Builtin || rule == EffectRule::Inline) && wrongGuessWouldRepeatWork()) [[unlikely]] {
+        auto isNumber = [&](Reference operand) { return !operand || !operand.isRecord() || m_types.at(typeOf(operand)).hasOnlyPrimitives(Primitive::NumberLike); };
+        // A rare call of a built-in stands beside its inline form, which may take as long.
+        if (rule == EffectRule::Call ? m_code.at(m_block).frequency == BlockFrequency::Normal : !std::ranges::all_of(draft.operands(), isNumber))
+            m_state.forbidRestart();
+    }
     if (m_inputs.options.checksEffects && m_operationWritesWhatTurnHasMade && !hasNoEffects && !effects.mayBeRunAgainUnseen()) [[unlikely]]
         m_code.noteThatOperationWritesWhatTurnHasMade(id);
     if (m_inputs.options.verifiesCode) [[unlikely]]
@@ -9296,7 +9307,14 @@ template<Opcode known> bool Walker::walkThroughChainOf(const BodyValue& walked)
         if (ReadInArm taken = tryReadInArm(*this, value); taken != ReadInArm::No)
             return taken == ReadInArm::WalkedStretch;
     }
-    if ((known == Opcode::ElemGet || known == Opcode::ElemSet || allNumericOperators.contains(known)) && (m_readArm || !isInLoop()) && has(Mechanism::Guesses) && m_opensGuesses) {
+    if (known == Opcode::ElemGet && speculatesOnNumbers() && tryReadElementOrLeaveCopy(*this, value))
+        return false;
+    if ((allNumericOperators.contains(known) || allRelations.contains(known)) && !m_inBoundsPath && speculatesOnNumbers()) {
+        guardUnprovenOperands(*this, value);
+        if (m_hasFailed || isUnreachable())
+            return false;
+    }
+    if ((known == Opcode::ElemGet || known == Opcode::ElemSet || allNumericOperators.contains(known)) && (m_readArm || !isInLoop() || speculatesOnNumbers()) && has(Mechanism::Guesses) && m_opensGuesses) {
         if (ReadInArm taken = tryStraightArm(*this, value); taken != ReadInArm::No)
             return taken == ReadInArm::WalkedStretch;
     }

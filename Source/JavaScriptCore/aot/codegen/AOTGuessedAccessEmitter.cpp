@@ -650,7 +650,7 @@ void GuessedAccessEmitter::readElementOfProvenList(const ValueContext& value)
         LBasicBlock holdsUnboxed = isDeclaredToHoldNumbers || isReckonedWithInLoop ? newBlock() : nullptr;
         if (isReckonedWithInLoop)
             build().statistics().count(StatisticID::BoxedReadsWithDoublePath);
-        m_out.branch(elements.holdsBoxedElements(list).value(), normalEdge(holdsBoxed), isDeclaredToHoldNumbers ? normalEdge(holdsUnboxed) : rareEdge(holdsUnboxed ? holdsUnboxed : outOfLine));
+        m_out.branch(elements.holdsBoxedElements(list).value(), normalEdge(holdsBoxed), isDeclaredToHoldNumbers || (holdsUnboxed && generator().speculatesOnNumbers()) ? normalEdge(holdsUnboxed) : rareEdge(holdsUnboxed ? holdsUnboxed : outOfLine));
         if (holdsUnboxed) {
             m_out.appendTo(holdsUnboxed);
             continueGuessedAccessIf(m_out, elements.hasArrayStorage(list, ArrayStorage::Double), rareEdge(outOfLine));

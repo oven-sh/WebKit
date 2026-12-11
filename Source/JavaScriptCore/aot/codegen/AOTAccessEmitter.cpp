@@ -20,6 +20,7 @@
 #include "AOTElementAccessEmitter.h"
 #include "AOTFieldTable.h"
 #include "AOTGuardEmitter.h"
+#include "AOTGuessedAccessEmitter.h"
 #include "AOTIRProgram.h"
 #include "AOTInliningAcrossFiles.h"
 #include "AOTInstanceLayout.h"
@@ -2371,15 +2372,32 @@ Boxed AccessEmitter::presentElementOrElse(const ValueContext& value, ValueID obj
     bool readsBytes = mayBeTypedArray(objectOperand);
     LBasicBlock hasOtherStorage = readsArrayStorage || readsBytes ? newBlock() : outOfLine;
     Join<Boxed> join(m_out);
+    const bool readsDoubles = m_generator.speculatesOnNumbers() && emitter<GuessedAccessEmitter>().unitReckonsWithElement(value);
+    if (readsDoubles) {
+        const ArrayStorageForm& doubles = arrayStorageFormOf(ArrayStorage::Double);
+        LBasicBlock holdsDoubles = newBlock();
+        LBasicBlock holdsNoDoubles = newBlock();
+        m_out.branch(elements.hasShape(elements.indexingMode(cell, IndexingShapeMask), doubles).value(), normalEdge(holdsDoubles), normalEdge(holdsNoDoubles));
+        m_out.appendTo(holdsDoubles);
+        ArrayElements storage = elements.elementsOf(cell);
+        LengthTest test = elements.testLength(index, storage);
+        branchUnless(test.isInside, outOfLine);
+        Operand number = elements.loadRawElement(doubles, storage, test.indexInside);
+        branchUnless(logicalNot(elements.isHole(doubles, number)), outOfLine);
+        join.add(elements.boxRawElement(doubles, number));
+        m_out.appendTo(holdsNoDoubles);
+    }
     branchUnless(elements.objectHoldsBoxedElements(cell), hasOtherStorage);
     ArrayElements storage = elements.elementsOf(cell);
     LengthTest test = elements.testLength(index, storage);
     branchUnless(test.isInside, outOfLine);
     Boxed element = elements.loadBoxedElement(storage, test.indexInside);
     branchUnless(isNotEmpty(element), outOfLine);
-    if (!readsArrayStorage && !readsBytes)
+    if (!readsArrayStorage && !readsBytes && !readsDoubles)
         return element;
     join.add(element);
+    if (!readsArrayStorage && !readsBytes)
+        return join.finish();
 
     m_out.appendTo(hasOtherStorage);
     if (readsBytes) {

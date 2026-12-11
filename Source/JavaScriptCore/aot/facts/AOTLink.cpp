@@ -3864,6 +3864,39 @@ static bool returnsValueOfMemory(const ThinSummary& summary)
     return false;
 }
 
+// Sums and small steps are left out: most code has them, on lengths and positions, and their generic forms are quick for an int32.
+static bool hasUnprovenArithmetic(const LinkFlow& flow, FunctionID function)
+{
+    auto isUnproven = [&](uint32_t node) { return node != noSummaryNode && flow.typeAt(flow.nodeOf(function, node)).hasUnknownObjects; };
+    bool multiplies = false;
+    unsigned unproven = 0;
+    uint32_t lastProduct = noSummaryNode;
+    for (const SummaryOperator& operation : flow.summaries.at(function).operators) {
+        // Modular arithmetic is on integers or bigints.
+        if (operation.opcode == Opcode::Mod && lastProduct != noSummaryNode && operation.operands[0] == lastProduct)
+            return false;
+        if (operation.opcode == Opcode::Mul)
+            lastProduct = operation.result;
+        bool isProduct = operation.opcode == Opcode::Mul || operation.opcode == Opcode::Div || operation.opcode == Opcode::Pow;
+        multiplies |= isProduct;
+        if (isProduct)
+            unproven += isUnproven(operation.operands[0]) || isUnproven(operation.operands[1]);
+        else if (operation.opcode == Opcode::Sub)
+            unproven += isUnproven(operation.operands[0]) && isUnproven(operation.operands[1]);
+    }
+    return unproven >= 2 || (unproven && multiplies && flow.summaries.at(function).operators.size() >= 3);
+}
+
+static bool computesOnlyWithIntegers(const LinkFlow& flow, FunctionID function)
+{
+    auto mayBeFraction = [&](uint32_t node) { return node != noSummaryNode && (flow.typeAt(flow.nodeOf(function, node)).primitives & Primitive::FractionalNumber); };
+    return std::ranges::none_of(flow.summaries.at(function).operators, [&](const SummaryOperator& operation) {
+        if (operation.opcode == Opcode::Mul || operation.opcode == Opcode::Sub)
+            return mayBeFraction(operation.operands[0]) || mayBeFraction(operation.operands[1]);
+        return operation.opcode == Opcode::Div || operation.opcode == Opcode::Pow;
+    });
+}
+
 ALWAYS_INLINE void WriterOfLink::writeFunction(FunctionID id)
 {
     uint32_t index = id.index();
@@ -3875,6 +3908,10 @@ ALWAYS_INLINE void WriterOfLink::writeFunction(FunctionID id)
     const Function& function = m_program.at(id);
     OptionSet<LinkFlow::FoundByCalls> found = m_flow.foundByCalls(id);
     linked.isIterationCallback = found.contains(LinkFlow::FoundByCalls::IsIterationCallback);
+    if (writesWhatIsExpected())
+        linked.isExpectedToComputeWithIntegers = computesOnlyWithIntegers(m_flow, id);
+    else
+        linked.hasUnprovenArithmetic = hasUnprovenArithmetic(m_flow, id);
     linked.isRepeatedCallback = found.contains(LinkFlow::FoundByCalls::IsRepeatedCallback);
     linked.isTrapOfProxy = found.contains(LinkFlow::FoundByCalls::IsTrapOfProxy);
     linked.makesProxies = found.contains(LinkFlow::FoundByCalls::MakesProxies);

@@ -25,6 +25,11 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
+static bool mayRunOftenBehindWrongGuess(const CodeGenerator& generator)
+{
+    return generator.speculatesOnNumbers() && generator.isFunctionCalledRepeatedly();
+}
+
 static bool blockRunsSeldom(const CodeGenerator& generator, BlockID id)
 {
     return generator.code().at(id).frequency != BlockFrequency::Normal || generator.facts().runsAtMostOnce(generator.unit().function);
@@ -73,7 +78,7 @@ public:
         m_otherwise = generator().edgeTo(terminator, static_cast<uint32_t>(literals.size()));
         ValueID subject = terminator->subjectOperand();
         const bool runsSeldom = terminator.block() && blockRunsSeldom(generator(), terminator.block());
-        m_comparesNamesFirst = !runsSeldom && canCompareNamesFirst(subject, cases);
+        m_comparesNamesFirst = (!runsSeldom || mayRunOftenBehindWrongGuess(generator())) && canCompareNamesFirst(subject, cases);
         m_goesByTable = isOutsideLoops(terminator.block()) && (runsSeldom || m_comparesNamesFirst) && canSwitchByTable(cases);
         generate(subject, cases);
     }
@@ -89,7 +94,7 @@ public:
         m_otherwise = generator().edgeOutOf(chain.comparisons.last().block, 1);
         m_goesByTable = chain.goesByTable;
         ValueID subject = chain.comparisons.first().subject;
-        m_comparesNamesFirst = m_goesByTable && !blockRunsSeldom(generator(), first.block()) && canCompareNamesFirst(subject, cases);
+        m_comparesNamesFirst = m_goesByTable && (!blockRunsSeldom(generator(), first.block()) || mayRunOftenBehindWrongGuess(generator())) && canCompareNamesFirst(subject, cases);
         generate(subject, cases);
     }
 

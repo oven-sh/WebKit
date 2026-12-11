@@ -54,6 +54,7 @@ BitVector functionsCalledInLoopsIn(const LooksAtBodies&, const Program&, const T
 BitVector constructorsCalledInLoopsIn(const Program&, const ThinSummaries&, const LinkTables& linked, const LinkTables& held);
 BitVector constructorsCalledInNestedIterationsIn(const Program&, const ThinSummaries&, const LinkTables& linked, const LinkTables& held);
 BitVector mixedClassesConstructedIn(const Program&, const ThinSummaries&, const LinkTables& linked, const LinkTables& held);
+BitVector functionsSpeculatingOnNumbersIn(const Program&, const ThinSummaries&, const LinkTables& linked, const LinkTables& held);
 BitVector functionsCalledByValueInLoopsIn(const Program&, const ThinSummaries&, const LinkTables&, BitVector& functionsInElements);
 BitVector comparatorCallees(const Program&, const ThinSummaries&, const LinkTables& linked, const LinkTables& held);
 void markLiteralsStoredByCallees(ThinSummaries&, const LinkTables& linked, const LinkTables& held);

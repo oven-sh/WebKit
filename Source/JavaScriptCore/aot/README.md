@@ -17,6 +17,8 @@ This folder reads a program as IR, compiles it to machine code and writes the im
 
 A value's type is proven by its origin in the function, by a check that dominates the use, by Link, or by what a caller had proven. A TypeScript type is a speculation. It never removes a check.
 
+Once unseen code can reach an object, nothing about its fields is proven. A function that multiplies or subtracts such values (`functionsSpeculatingOnNumbersIn()`) guesses that they are numbers. If it has no loop it gets a speculative body: a copy that starts over in the ordinary body when a guess fails before its first effect.
+
 JavaScript does not go through B3 or Air: `machine/` is the back end. Only WebAssembly modules do (`image/AOTWasmModules.cpp`).
 
 The compiler takes no profile, runs none of the program's code during the build (macros are refused), keeps no cache between builds and adds no syntax.

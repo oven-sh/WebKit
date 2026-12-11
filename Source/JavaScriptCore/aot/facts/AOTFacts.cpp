@@ -1296,6 +1296,7 @@ static void fillTablesOfFieldsForFacts(Program& program, const OwnedLooksAtBodie
             if (parts.mechanisms.contains(Mechanism::Guesses))
                 parts.tables.layoutsThatStayWithCompiledCode = layoutsThatStayWithCompiledCodeForFacts(program, linked);
         },
+        [&] { linked.functionsSpeculatingOnNumbers = functionsSpeculatingOnNumbersIn(program, summaries, linked, held); },
         [&] { linked.functionsCalledByValueInLoops = functionsCalledByValueInLoopsIn(program, summaries, linked, linked.functionsInElements); },
         [&] {
             FunctionsDoneInIterations iterations = findFunctionsFinishedInIterations(program, summaries, linked, held);

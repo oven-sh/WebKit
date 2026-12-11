@@ -15754,6 +15754,13 @@ static void nameInReadArm(Walker& walker, Reference value, Reference proven)
 
 static bool isNameOfWrittenClass(Walker& walker, const BodyValue& read)
 {
+    // The speculative body was left, most likely because other objects came than those of the literal that has these names.
+    if (!walker.isInSpeculativeBody() && walker.hasSpeculativeBody()) {
+        TypeArena& types = walker.types();
+        TypeID expected = findDetailedExpectation(walker, read.objectOperand()).type;
+        if (LayoutID only = expected ? singleLayoutOf(types, types.at(types.withOnlyObjects(expected))) : LayoutID(); only && walker.program().at(only).kind == LayoutKind::Record)
+            return false;
+    }
     return walker.plan().slots().someLayoutWrittenInHasField(walker.program().at(walker.unit().function).module, read.key());
 }
 
@@ -15771,12 +15778,22 @@ static TypeID classExpectedInArm(Walker& walker, const BodyValue& read)
     return hasField ? objects : TypeID();
 }
 
+static bool isKeyOfGetterOfEngine(const Program& program, PropertyKeyID key)
+{
+    const BuiltinTable& table = program.builtins();
+    BuiltinName name = program.builtinNameOf(key);
+    return name && std::ranges::any_of(table.classesWithInstanceMember(name), [&](BuiltinClassID builtinClass) {
+        BuiltinID member = table.findForInstance(builtinClass, name).member;
+        return member && table.at(member).kind == BuiltinKind::Accessor && table.at(member).origin == BuiltinOrigin::Engine;
+    });
+}
+
 static bool isArmRead(Walker& walker, const BodyValue& operation)
 {
     const BodyIndex& index = walker.currentBodyIndex();
     if (operation.opcode() != Opcode::PropGet || operation.isFreeName() || walker.program().nameClassOf(operation.key()) == NameClass::Length || walker.program().at(operation.key()).kind != PropertyKeyKind::Text || walker.plan().slots().someLayoutHasAccessor(operation.key()))
         return false;
-    if (isNameOfWrittenClass(walker, operation) && !classExpectedInArm(walker, operation))
+    if ((isNameOfWrittenClass(walker, operation) || (walker.speculatesOnNumbers() && isKeyOfGetterOfEngine(walker.program(), operation.key()))) && !classExpectedInArm(walker, operation))
         return false;
     ValueID user = index.onlyUsingValue(operation.id());
     return !user || !callsOfValuesForGuesses.contains(index.opcodeOf(user)) || index.value(user).opcode() != Opcode::Call || index.value(user).calleeOperand() != operation.id();
@@ -15855,7 +15872,7 @@ bool isReachedByLoops(const Walker& walker)
     auto isReached = [&](FunctionID function) {
         return function && (linked.isCalledInLoops(function) || linked.functionsDoneInIterations.get(function.index()) || linked.functionsCalledByValueInLoops.get(function.index()) || linked.function(function).isIterationCallback);
     };
-    return isReached(walker.unit().function) || isReached(walker.currentFunction());
+    return isReached(walker.unit().function) || isReached(walker.currentFunction()) || (walker.speculatesOnNumbers() && (walker.isInLoop() || !walker.facts().runsAtMostOnce(walker.unit().function)));
 }
 
 static bool isArithmeticBlock(Walker& walker, const BodyIndex& index, BlockID id)
@@ -15876,14 +15893,14 @@ static bool isArithmeticBlock(Walker& walker, const BodyIndex& index, BlockID id
             operations += allNumericOperators.contains(operation.opcode()) || operation.opcode() == Opcode::PropGet || isElement;
             elementsStored += isElement && storesNumberOfAnyKind(index, operation);
         }
-        asked.isArithmetic = (products >= fewestProducts && operations >= fewestOperations) || elementsStored >= fewestElementsStored;
+        asked.isArithmetic = (products >= fewestProducts && operations >= fewestOperations) || elementsStored >= fewestElementsStored || (products && operations >= 2 && walker.speculatesOnNumbers());
     }
     return asked.isArithmetic;
 }
 
 static bool mayTakeStraightArm(Walker& walker, const BodyValue& first)
 {
-    if (walker.isInLoop())
+    if (walker.isInLoop() && (!walker.speculatesOnNumbers() || walker.mayLeaveCopyAtWrongGuess()))
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
     BlockID block = walker.inputBlockBeingWalked();
@@ -15950,11 +15967,13 @@ static Vector<uint32_t, 8> endsOfReadArm(Walker& walker, const BodyBlock& block,
     unsigned numberOfProducts = 0;
     unsigned numberOfElements = 0;
     unsigned numberOfElementsStored = 0;
+    bool multipliesTwoVariables = false;
+    auto isVariable = [&](ValueID operand) { return index.opcodeOf(operand) != Opcode::Integer && index.opcodeOf(operand) != Opcode::Double; };
     for (uint32_t place = begin, limit = limitOfStretchOfArms(walker, block); place < limit; ++place) {
         BodyValue operation = index.value(ValueID(block.firstValue().index() + place));
         if (standsInNoStretchOfGuess(index, operation))
             break;
-        if (!elementsStored.isEmpty() && !runsWithPendingStores.contains(operation.opcode()) && !constantElementIndex(index, operation)) {
+        if (!elementsStored.isEmpty() && (walker.isInLoop() || (!runsWithPendingStores.contains(operation.opcode()) && !constantElementIndex(index, operation)))) {
             ends.append(place);
             elementsStored.shrink(0);
         }
@@ -15966,6 +15985,7 @@ static Vector<uint32_t, 8> endsOfReadArm(Walker& walker, const BodyBlock& block,
         } else if (allNumericOperators.contains(operation.opcode())) {
             ++numberOfOperators;
             numberOfProducts += productOperators.contains(operation.opcode());
+            multipliesTwoVariables |= productOperators.contains(operation.opcode()) && isVariable(operation.operand(0)) && isVariable(operation.operand(1));
             end = place + 1;
         } else if (std::optional<int64_t> element = isStraight ? constantElementIndex(index, operation) : std::nullopt) {
             ValueID base = index.stripCasts(operation.objectOperand());
@@ -15981,6 +16001,10 @@ static Vector<uint32_t, 8> endsOfReadArm(Walker& walker, const BodyBlock& block,
             ++numberOfElements;
             end = place + 1;
         } else if (!isPureInArm(walker, operation)) {
+            // In a loop, guesses about calls and elements rebind their operands, which the arm as written would inherit untested.
+            static constexpr OpcodeSet accessesByName { Opcode::PropGet, Opcode::PropSet, Opcode::GetModuleVariable, Opcode::PutModuleVariable, Opcode::GetEnvironmentField, Opcode::PutEnvironmentField, Opcode::CheckInitialized };
+            if (isStraight && walker.isInLoop() && !accessesByName.contains(operation.opcode()))
+                break;
             ends.append(place + 1);
             elementsStored.shrink(0);
             if (isStraight && operation.opcode() == Opcode::PropSet && receivers.contains(index.stripCasts(operation.objectOperand())))
@@ -15991,6 +16015,10 @@ static Vector<uint32_t, 8> endsOfReadArm(Walker& walker, const BodyBlock& block,
         ends.removeLast();
     if (isStraight) {
         bool computes = numberOfProducts >= 2 && numberOfOperators >= 3 && numberOfOperators + numberOfElements + numberOfReads >= 8;
+        computes |= numberOfProducts && numberOfOperators >= 2 && (numberOfReads || numberOfProducts >= 2 || !walker.isInTrialVisit()) && walker.speculatesOnNumbers();
+        // A loop has better guesses for elements, and a product with a written number has an inline form there.
+        if (walker.isInWrittenLoop() && (numberOfElements || !multipliesTwoVariables))
+            return { };
         if (!computes && numberOfElementsStored < fewestElementsStored)
             return { };
     } else if (numberOfReads < 2 && (!numberOfReads || numberOfOperators < 2))
@@ -16324,6 +16352,146 @@ static bool everyOperandIsNumber(Walker& walker, const BodyValue& operation)
     return areNumbers;
 }
 
+// Only arithmetic may take such a value. A test for a number would tell its NaN from the undefined that it stands for.
+static bool mayBeHoleReadAsNaN(const Code& code, ValueID value)
+{
+    static constexpr size_t mostValuesFollowed = 32;
+    Vector<ValueID, 8> sources { value };
+    for (size_t place = 0; place < sources.size(); ++place) {
+        const Operation& source = code.at(sources[place]);
+        if (sources.size() > mostValuesFollowed || (source.opcode == Opcode::GetArrayElement && source.readsHoleAsNaN()))
+            return true;
+        if (valuePreservingOpcodes.contains(source.opcode))
+            sources.appendIfNotContains(source.operand(0));
+        if (source.opcode != Opcode::Parameter)
+            continue;
+        std::span<const ValueID> parameters = code.at(source.block()).parameters();
+        size_t position = std::ranges::find(parameters, sources[place]) - parameters.begin();
+        code.forEachIncomingEdgeUnsealed(source.block(), [&](const Edge& edge) {
+            if (position < edge.arguments().size() && edge.arguments()[position])
+                sources.appendIfNotContains(edge.arguments()[position]);
+        });
+    }
+    return false;
+}
+
+// A turn of a loop that can start over has guards of its own.
+static bool mayGuessNumbersInCopy(Walker& walker)
+{
+    return walker.has(Mechanism::Guesses) && walker.has(Mechanism::TypedOperations) && walker.has(Mechanism::UnboxedNumbers) && walker.opensGuesses() && walker.mayLeaveCopyAtWrongGuess() && !walker.canRestartIteration();
+}
+
+static Reference leaveCopyUnless(Walker& walker, Reference value, TypeID tested, bool goesOnWhereItHolds, Origin origin)
+{
+    Reference test = value && !walker.hasFailed() && !walker.isUnreachable() ? buildTestOfNumber(walker, value, tested, origin) : Reference();
+    if (!test)
+        return { };
+    BlockID goesOn = walker.addBlock();
+    BlockID leaves = walker.blockWhereCopyLeavesForCall();
+    walker.letGuessFailUnasked(leaves, origin);
+    walker.branch(test, goesOnWhereItHolds ? goesOn : leaves, goesOnWhereItHolds ? leaves : goesOn);
+    walker.continueIn(goesOn);
+    walker.recordSpeculation();
+    return walker.hasFailed() || walker.isUnreachable() ? Reference() : buildProofOfNumber(walker, value, test, origin, goesOnWhereItHolds);
+}
+
+static bool sumIsUsedAsNumber(const Walker& walker, ValueID sum)
+{
+    static constexpr unsigned mostSumsFollowed = 4;
+    const BodyIndex& index = walker.currentBodyIndex();
+    for (unsigned step = 0; step < mostSumsFollowed; ++step) {
+        std::optional<BodyUser> first = index.firstUser(sum);
+        if (!first || first->kind != BodyUseKind::Operand)
+            return false;
+        Opcode opcode = index.opcodeOf(first->value);
+        if (opcode != Opcode::Add && !opcodesThatStateTypes.contains(opcode))
+            return allNumericOperators.contains(opcode) || allRelations.contains(opcode) || isTakenByMathAlone(walker, sum);
+        sum = first->value;
+    }
+    return false;
+}
+
+void guardUnprovenOperands(Walker& walker, const BodyValue& operation)
+{
+    const Opcode opcode = operation.opcode();
+    if (!mayGuessNumbersInCopy(walker) || allBitwiseOperators.contains(opcode) || opcode == Opcode::ToNumber)
+        return;
+
+    TypeArena& types = walker.types();
+    const bool isRelation = allRelations.contains(opcode);
+    bool takesNumbers = opcode != Opcode::Add && !isRelation;
+    Vector<ValueID, 2> unproven;
+    for (uint32_t place = 0; place < numberOfNamedOperandsOf(opcode); ++place) {
+        Reference built = walker.referenceOf(operation.operand(place));
+        if (!built || !built.isRecord() || !types.overlap(walker.typeOf(built), TypeTable::number))
+            return;
+        if (Type type = types.at(walker.typeOf(built)); type.hasOnlyPrimitives(Primitive::NumberLike)) {
+            takesNumbers |= !type.isInteger() && (opcode != Opcode::Add || sumIsUsedAsNumber(walker, operation.id()));
+            continue;
+        }
+        if (TypeID expected = findExpectation(walker, operation.operand(place)).type; !types.isUninformative(expected)) {
+            if (!types.overlap(expected, TypeTable::number))
+                return;
+            // An integer gets a guess of its own.
+            if (types.at(types.withoutNullish(expected)).isInteger())
+                continue;
+            takesNumbers |= types.at(types.withoutNullish(expected)).isNumber();
+        }
+        unproven.append(operation.operand(place));
+    }
+    if (!takesNumbers)
+        return;
+
+    // A limit that the caller left out is compared all the same.
+    const TypeID tested = isRelation ? types.withPrimitives(TypeTable::number, Primitive::Undefined) : TypeID(TypeTable::number);
+    Origin origin = walker.originOf(operation);
+    origin.isTailCall = false;
+    for (ValueID operand : unproven) {
+        if (walker.hasFailed() || walker.isUnreachable())
+            return;
+        Reference built = walker.referenceOf(operand);
+        if (!built.isValue() || types.isSubset(walker.typeOf(built), tested) || mayBeHoleReadAsNaN(walker.code(), built.id()))
+            continue;
+        walker.count(StatisticID::UnprovenOperandsGuarded);
+        if (Reference number = leaveCopyUnless(walker, built, tested, true, origin))
+            nameInReadArm(walker, built, number);
+    }
+}
+
+// A generic read may run a getter, and behind it the copy could not be left any more.
+bool tryReadElementOrLeaveCopy(Walker& walker, const BodyValue& read)
+{
+    if (!mayGuessNumbersInCopy(walker))
+        return false;
+    TypeArena& types = walker.types();
+    Reference list = walker.referenceOf(read.objectOperand());
+    if (!list || !list.isValue() || !types.isUninformative(walker.typeOf(list)))
+        return false;
+    const BodyIndex& index = walker.currentBodyIndex();
+    Reference position = walker.referenceOf(read.propertyOperand());
+    ValueID user = index.onlyUsingValue(read.id());
+    if (!position || !position.isRecord() || !types.overlap(walker.typeOf(position), TypeTable::int32) || !user || !allNumericOperators.contains(index.opcodeOf(user)) || allBitwiseOperators.contains(index.opcodeOf(user)))
+        return false;
+    TypeID expected = findExpectation(walker, read.objectOperand()).type;
+    if (types.isUninformative(expected) || !types.isSubset(types.withoutNullish(expected), types.builtinClass(BuiltinClasses::Array)))
+        return false;
+    Origin origin = walker.originOf(read);
+    origin.isTailCall = false;
+    if (!types.at(walker.typeOf(position)).isNumber())
+        position = leaveCopyUnless(walker, position, TypeTable::int32, true, origin);
+    if (!position)
+        return true;
+    Draft lookup(Opcode::GetElementInStorageOrAbsent, origin);
+    lookup.setPositionOperand(position);
+    lookup.setObjectOperand(walker.referenceOf(read.objectOperand()));
+    lookup.setValueType(TypeTable::anythingOrAbsent);
+    walker.count(StatisticID::ReadsThatLeaveCopies);
+    const bool isNumber = index.opcodeOf(user) != Opcode::Add && index.opcodeOf(user) != Opcode::ToNumber;
+    if (Reference found = leaveCopyUnless(walker, walker.build(WTF::move(lookup)), isNumber ? TypeID(TypeTable::number) : TypeArena::fromPrimitives(Primitive::Absent), isNumber, origin))
+        walker.bind(read.id(), found);
+    return true;
+}
+
 void askOperandsInArm(Walker& walker, const BodyValue& operation)
 {
     if (!standsInReadArm(walker, operation) || walker.isUnreachable())
@@ -16344,6 +16512,8 @@ void askOperandsInArm(Walker& walker, const BodyValue& operation)
     operation.forEachOperand([&](ValueID operand, uint32_t) {
         Reference built = operand ? walker.referenceOf(operand) : Reference();
         if (!built || !built.isValue() || types.at(walker.typeOf(built)).isNumber() || isNeverType(types.intersectionOf(walker.typeOf(built), TypeTable::number)) || !mayLeaveReadArm(walker))
+            return;
+        if (walker.readArm()->isStraight && mayBeHoleReadAsNaN(walker.code(), built.id()))
             return;
         Origin origin = walker.originOf(operation);
         origin.isTailCall = false;
@@ -16693,6 +16863,9 @@ static ReadInArm storeElementInArm(Walker& walker, const BodyValue& store, int64
             return ReadInArm::Read;
     }
     arm.pendingStores.append({ list, position, value, *inside, origin });
+    // In a loop other guesses fork the stretch, and a store that waited would be built in one of their arms only.
+    if (walker.isInLoop())
+        storePendingElements(walker);
     walker.bind(store.id(), Reference());
     return ReadInArm::Read;
 }
@@ -16721,7 +16894,8 @@ ReadInArm tryStraightArm(Walker& walker, const BodyValue& operation)
     if (isOperator) {
         operation.forEachOperand([&](ValueID operand, uint32_t) {
             Reference built = operand ? walker.referenceOf(operand) : Reference();
-            takesUnknownValue |= built && built.isValue() && walker.types().isUninformative(walker.typeOf(built));
+            TypeID type = built && built.isValue() ? walker.typeOf(built) : TypeID();
+            takesUnknownValue |= type && (walker.types().isUninformative(type) || (walker.speculatesOnNumbers() && walker.types().isSubset(TypeArena::fromPrimitives(Primitive::Number | Primitive::BigInt), type)));
         });
     } else if (constantElementIndex(index, operation)) {
         Reference built = walker.referenceOf(operation.objectOperand());

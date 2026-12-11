@@ -2046,6 +2046,13 @@ static bool passesCallbackOfStub(const Walker& walker, FunctionID callee, const 
     return stubCanRunCallback(walker.program(), walker.facts(), callee, function, hasInitialValue);
 }
 
+// Nothing says that a speculative body runs often, so it inlines only up to a size.
+static bool speculativeBodyIsFull(const Walker& walker)
+{
+    static constexpr uint32_t mostValuesBuilt = 250;
+    return walker.isInSpeculativeBody() && walker.code().numberOfValues() > mostValuesBuilt;
+}
+
 static bool callAdmitsCopyAtInlining(const Walker& walker, const Draft& site, FunctionID callee, const PlaceOfCall& place, const OperandsInSightAtInlining* inSight)
 {
     auto copyPays = [&](size_t numberOfOperands) {
@@ -2055,7 +2062,7 @@ static bool callAdmitsCopyAtInlining(const Walker& walker, const Draft& site, Fu
             return false;
         if (inSight && isSecondLoopOverWhatCopyCallsAtInlining(walker, callee, place, inSight->passedOperands))
             return false;
-        if (isFetchedSoonerAsCall(walker, callee, numberOfOperands, place))
+        if (isFetchedSoonerAsCall(walker, callee, numberOfOperands, place) || speculativeBodyIsFull(walker))
             return false;
         return ((!inSight || !inSight->calleeStandsBehindBuiltin) && copyPaysAtInlining(walker, callee, numberOfOperands, place, inSight ? &inSight->passedOperands : nullptr))
             || isProfitableForPassedClosure(walker, callee, place, inSight ? &inSight->passedOperands : nullptr)
@@ -3662,8 +3669,31 @@ bool Walker::mayCopyOwnBody(AdmitsCleanups admitsCleanups)
     return true;
 }
 
+// A speculative body is walked like the turn of a loop. Until its first effect, a wrong guess starts over in the ordinary body.
+bool Walker::hasSpeculativeBody()
+{
+    static constexpr uint32_t mostValues = 400;
+    const BodyIndex* index = m_frames[0].index;
+    return index && facts().linked().functionsSpeculatingOnNumbers.get(unit().function.index()) && !index->hasLoops() && index->numberOfValues() <= mostValues && !copyWouldAskElementsApart(*index, false) && mayCopyOwnBody(AdmitsCleanups::No);
+}
+
+bool Walker::mayLeaveCopyAtWrongGuess() const
+{
+    return mayLeaveCopyForCall() && !m_frames.last().inlinedHeadBlocks && !m_readArm && !m_inBoundsPath && !standsInClosedArm() && m_code.at(m_block).frequency == BlockFrequency::Normal && !isInLoopOfBodyAtWork();
+}
+
+// Such a guess may be wrong in every call, so nothing that can take long may come before it. A loop only repeats one turn.
+bool Walker::wrongGuessWouldRepeatWork() const
+{
+    if (m_frames.size() < 2 || m_frameOfFusedChain || (!isInSpeculativeBody() && !speculatesOnNumbers()))
+        return false;
+    return mayLeaveCopyForCall() && !canRestartIteration() && std::ranges::none_of(m_frames, [](const Frame& frame) { return !!frame.inlinedHeadBlocks; });
+}
+
 bool Walker::shouldSpecializeBody()
 {
+    if (hasSpeculativeBody())
+        return true;
     const BodyIndex& index = *m_frames[0].index;
     if (index.hasLoops() || !mayCopyOwnBody(AdmitsCleanups::No))
         return false;
@@ -3685,6 +3715,10 @@ void Walker::walkOwnBody(std::span<const Reference> arguments, BlockID& fallback
     frame.references.lay(index.numberOfValues());
     frame.inlineFrame = inlineFrame;
     frame.isSpecializedBody = true;
+    if (!isVersionOfArrayKind && hasSpeculativeBody()) {
+        frame.loopDepthAtCall = 1;
+        count(StatisticID::SpeculativeBodies);
+    }
     frame.isVersionOfArrayKind = isVersionOfArrayKind;
     frame.returnsInPlaceOfUnit = true;
     frame.callsAreCountedByPlan = true;
@@ -4132,7 +4166,7 @@ bool Walker::walkInline(const BodyValue& call, FunctionID callee, std::span<cons
 
     std::optional<unsigned> thisParameter = isInLoop() && mayBeCallback(*this, callee) ? function.thisParameterIndex() : std::nullopt;
     bool callsBack = !inlinedHeadBlocks && thisParameter && *thisParameter < entryArguments.size() && callsEnclosingReceiver(callee, entryArguments[*thisParameter]);
-    if (callsBack)
+    if (callsBack || (!inlinedHeadBlocks && wrongGuessWouldRepeatWork() && facts().bodies().at(callee).hasLoops()))
         m_state.forbidRestart();
     callsBack |= isInCallbackCopy();
 
@@ -4234,7 +4268,7 @@ bool Walker::walkInline(const BodyValue& call, FunctionID callee, std::span<cons
             auto mayTakeFraction = [&] {
                 return m_types.at(tested).isInt32() && (m_types.at(typeOf(entryArguments[index])).primitives & Primitive::FractionalNumber) && onlyCalculatesInWindow(*this, callee, facts().bodies().at(callee));
             };
-            bool mayWalkFailingSideInLine = !armOfFusedChain && !keyOfCopy && isInLoop() && !inlinedHeadBlocks && !site.isTailCall && !site.resultIsReturnedAtOnce && ((!canRestartIteration() && holdsEveryOperationInEntryBlock()) || mayTakeFraction());
+            bool mayWalkFailingSideInLine = !armOfFusedChain && !keyOfCopy && isInLoop() && !inlinedHeadBlocks && !site.isTailCall && !site.resultIsReturnedAtOnce && ((!canRestartIteration() && !(isInSpeculativeBody() && mayLeaveCopyForCall()) && holdsEveryOperationInEntryBlock()) || mayTakeFraction());
             bool leavesCopyAround = !mayWalkFailingSideInLine && !whereGuardFails && mayLeaveCopyForCall();
             if (leavesCopyAround)
                 recordSpeculation();

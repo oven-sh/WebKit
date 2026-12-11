@@ -258,7 +258,19 @@ ALWAYS_INLINE_INTO_OTHER_FILES bool CastEmitter::tryBranchOnNumberAndHandItOn(co
     LBasicBlock isNotTagged = newBlock();
     LBasicBlock isDouble = newBlock();
     LValue number = m_out.phiIn(targets.taken.block(), Machine::Double);
-    m_out.branch(isNotInt32(value).value(), normalEdge(isNotTagged), normalEdge(isTagged));
+    if (generator().speculatesOnNumbers()) {
+        // Unboxed as if it were a double, any other value is a NaN.
+        LBasicBlock isOrdered = newBlock();
+        LBasicBlock isUnordered = newBlock();
+        Number unboxed = unboxDouble(value);
+        m_out.branch(equal(unboxed, unboxed).value(), normalEdge(isOrdered), unlikelyEdge(isUnordered));
+        m_out.appendTo(isOrdered);
+        m_out.upsilon(unboxed.value(), number);
+        m_out.jump(targets.taken);
+        m_out.appendTo(isUnordered);
+        m_out.branch(isNotInt32(value).value(), rareEdge(isNotTagged), normalEdge(isTagged));
+    } else
+        m_out.branch(isNotInt32(value).value(), normalEdge(isNotTagged), normalEdge(isTagged));
 
     m_out.appendTo(isTagged);
     m_out.upsilon(toNumber(unboxInt32(value)).value(), number);

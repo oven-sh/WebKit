@@ -1120,6 +1120,12 @@ public:
     bool isInlinedAtSuperCall() const;
     bool walksSpecializedBody() const { return m_frames.size() == 2 && m_frames[1].isSpecializedBody; }
     bool walksVersionOfArrayKind() const { return m_frames.size() >= 2 && m_frames[1].isVersionOfArrayKind; }
+    bool speculatesOnNumbers() const { return facts().linked().functionsSpeculatingOnNumbers.get(currentFunction().index()); }
+    bool hasSpeculativeBody();
+    bool isInSpeculativeBody() const { return m_frames.size() >= 2 && m_frames[1].isSpecializedBody && m_frames[1].loopDepthAtCall; }
+    bool isInWrittenLoop() const { return isInLoop() && (!isInSpeculativeBody() || m_frames.last().loopDepthAtCall > 1 || isInLoopOfBodyAtWork()); }
+    bool mayLeaveCopyAtWrongGuess() const;
+    bool wrongGuessWouldRepeatWork() const;
     bool isInRecursiveCopy() const { return m_frames.size() >= 2 && (m_frames.last().isSpecializedBody || m_frames.last().canCallInstead); }
     BlockID elementGuardFallback();
     bool canGuardRecursion();
@@ -5822,6 +5828,8 @@ bool readThatAsksItsSiteIsReckonedWithAsNumber(Walker&, ValueID read, const Type
 Reference guardNumericCallResult(Walker&, const BodyValue& call, Reference found, Origin);
 bool lookupInMapIsOnlyReckonedWithAsNumber(Walker&, const BodyValue& call, const TypesOfInputs&);
 bool siteMayAnswerReadWithoutOtherCode(const Walker&, const BodyValue& read);
+void guardUnprovenOperands(Walker&, const BodyValue& operation);
+bool tryReadElementOrLeaveCopy(Walker&, const BodyValue& read);
 bool canTestPresenceBeforeLoop(const Walker&, const BodyValue& question);
 bool readsNumberFromSite(Walker&, const BodyValue& read, const TypesOfInputs&);
 bool startsFirstStepOfIterator(Walker&, const BodyValue& read);

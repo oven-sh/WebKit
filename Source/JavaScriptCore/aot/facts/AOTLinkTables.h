@@ -50,6 +50,8 @@ struct LinkedFunction {
     bool ringsOfTailCallsAreListed { false };
     bool runsAtMostOnce { false };
     bool isIterationCallback { false };
+    bool hasUnprovenArithmetic { false };
+    bool isExpectedToComputeWithIntegers { false };
     bool isRepeatedCallback { false };
     bool isTrapOfProxy { false };
     bool makesProxies { false };
@@ -721,6 +723,7 @@ struct LinkTables : LinkedFirstStores {
     BitVector initializerMethods;
     BitVector variablesCutToInt32;
     BitVector functionsDoneInIterations;
+    BitVector functionsSpeculatingOnNumbers;
     BitVector functionsFinishedInNestedIterations;
     BitVector functionsReachedByRecursion;
     BitVector functionsCopiedInRecursion;

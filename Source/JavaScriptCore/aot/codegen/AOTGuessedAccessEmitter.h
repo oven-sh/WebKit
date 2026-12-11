@@ -27,6 +27,7 @@ public:
     void generateElementStore(const ValueContext&);
     void generateElementTest(const ValueContext&);
     bool tryReadNumberOfProvenList(const ValueContext&);
+    bool unitReckonsWithElement(const ValueContext& read);
 
 private:
     CellPointer receiverOrElse(const ValueContext&, Boxed object, LayoutSetID receivers, LBasicBlock failure, const FieldAccess* readBehindTest = nullptr, std::optional<CellPointer>* baseOfSlot = nullptr, bool isKnownCell = false);
@@ -38,7 +39,6 @@ private:
     Condition hasElementOfList(const ValueContext&);
     void readNumberOfProvenList(const ValueContext&);
     void storeInProvenListUnderAnyKey(const ValueContext&);
-    bool unitReckonsWithElement(const ValueContext& read);
 
     ValueID m_readContinuedByNext;
     std::optional<Join<Boxed>> m_otherAnswersOfRead;
