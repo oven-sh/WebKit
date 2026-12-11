@@ -24,9 +24,9 @@ right by default, and so that the places which do have to know can be found by a
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
   the slots of compiled objects), the store is a compare-and-swap.
 - **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
-  see, and not private fields or internal slots. It refuses objects that are used without their method table, such as functions,
-  typed arrays and promises. With compiled code, any thread can still read the prototype of an object and the length of an
-  array.
+  see, and not private fields or internal slots. A proxy gets a restricted handler instead. It refuses functions and typed arrays,
+  which are used without their method table, and classes whose casts compare the `ClassInfo`, as those of most host objects do. A store
+  under an index into an object that inherits from a restricted one is not refused: that would take `haveABadTime()`.
 - **Termination.** An embedder that stops the root VM calls `ThreadScheduler::terminateThreads()`. The watchdog and the VM's
   destructor do. A time limit (`VM::cancelTermination()`) concerns one thread, and cannot withdraw it.
 
@@ -206,8 +206,12 @@ There is one registry, and a module is evaluated by the first thread that needs 
 registry and the statuses. It is let go while JavaScript runs, so a `ModuleClaim` says who is evaluating a module, and other threads
 sleep until the claim ends. A thread does not wait, and sees the module as a cyclic import does, if
 
-- it was started while the module or one of its imports was running, or by an async function that the module awaits, or
-- the module's thread is waiting for it, through other claims and `join()`.
+- it was started while the module or one of its imports was running, or by an async function that the module awaits,
+- the module's thread is waiting for it, through other claims and `join()`, or
+- every thread of the group sleeps until another wakes it (`ThreadWaiter::sleepAndFindDeadlock()`).
+
+Nothing says which thread a pending top-level await needs. So a thread whose event loop has only imports left looks for that last
+state too (`AwaitedImports`), and then its `import()` is rejected, unless the module's own code is among those that are blocked.
 
 The loader's chains of promises advance with the event loop of the root VM, which may be in `join()`. So other threads fetch and
 parse by themselves and share only the records: the first record that is made for a key wins. `import()` settles on the thread that
@@ -249,7 +253,8 @@ A shared layout has no mark of birth and no deferred closures, and a closure tha
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
 thread's hashed table, validate a read after the load, and store under the lock. `Thread.restrict` moves every public field to the extra
-properties and restricts those. The prototype of such an object can still be asked for.
+properties and restricts those. Its structure then overrides `getPrototype` and does not count as having the prototype of its layout.
+A restricted array keeps its type, so a program that mentions `Thread.restrict` reads the length of a shared array in the general way.
 
 ## Arrays and collections in compiled code
 

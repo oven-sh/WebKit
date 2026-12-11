@@ -579,6 +579,8 @@ threadsOp(op_get_length, OpGetLength, macro (size, get, dispatch, metadata, retu
     return(t2)
 
 .mayMove:
+    # With compiled code, a restricted array keeps its type.
+    btbnz JSCell::m_flags[t0], OverridesGetPrototype, .slow
     readMovingButterfly(.slow, macro (noValue)
         loadi -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t3], t3
         bilt t3, 0, noValue

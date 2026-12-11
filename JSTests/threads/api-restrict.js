@@ -31,6 +31,9 @@ const kinds = {
     error: () => withKey(new RangeError("message")),
     arrayBuffer: () => new ArrayBuffer(8),
     dataView: () => new DataView(new ArrayBuffer(8)),
+    promise: () => Promise.resolve(1),
+    proxy: () => new Proxy({ key: 1 }, { get: (target, key, receiver) => key === "missing" ? 3 : Reflect.get(target, key, receiver) }),
+    proxyOfArray: () => new Proxy([1, 2], {}),
 };
 
 // Each of these would call a trap if the object were a Proxy.
@@ -147,6 +150,9 @@ for (const [kind, create] of Object.entries(kinds)) {
     // Another thread is refused, even where it has cached how to do the same to such an object.
     const objects = operations.map(() => Thread.restrict(create()));
     new Thread(() => operations.forEach((operation, i) => {
+        // Atomics throws a TypeError for every proxy.
+        if (kind.startsWith("proxy") && String(operation).includes("Atomics"))
+            return;
         for (const object of [create(), create(), create(), objects[i], objects[i]]) {
             let error;
             try {
@@ -244,6 +250,46 @@ for (const operation of [
     shouldBe(wins.reduce((a, b) => a + b), 300);
 }
 
+// A function can be restricted through a proxy. The traps get what they always got, and it can still be revoked.
+{
+    function target() { return new.target ?? 1; }
+    const handler = { has(object) { return this === handler && object === target; } };
+    const { proxy, revoke } = Proxy.revocable(target, handler);
+    const uses = [() => proxy() === 1, () => new proxy === proxy, () => "key" in proxy, () => Thread.restrict(proxy) === proxy];
+    for (let i = 0; i < 100; i++)
+        uses.slice(0, 3).forEach(use => use());
+    Thread.restrict(proxy);
+    for (const use of uses) {
+        assert(use());
+        shouldBeRefused(use);
+    }
+    assert(new Thread(() => "key" in new Proxy(target, handler)).join());
+    revoke();
+    shouldThrow(() => Thread.restrict(proxy)(), TypeError);
+}
+
+// Only the owner can wait for a promise. Any thread can settle it.
+asyncTest(async () => {
+    const { promise, resolve } = Promise.withResolvers();
+    Thread.restrict(promise);
+    new Thread(resolve, 1).join();
+    for (const wait of [
+        async () => await promise,
+        async () => promise,
+        async () => Promise.prototype.then.call(promise),
+        async () => Promise.prototype.catch.call(promise),
+        async () => Promise.prototype.finally.call(promise),
+        async () => (Promise.resolve(promise), 1),
+        async () => (await Promise.all([promise]))[0],
+        async () => Promise.race([promise]),
+        async () => { for await (const value of [promise]) return value; },
+        async () => (await async function* () { yield promise; }().next()).value,
+    ]) {
+        shouldBe(await wait(), 1);
+        await shouldReject(new Thread(wait).asyncJoin(), ConcurrentAccessError);
+    }
+});
+
 // What could not be enforced is not accepted.
-for (const value of [undefined, 1, "string", () => {}, new Uint8Array(1), Promise.resolve(), new Proxy({}, {}), globalThis, Object.prototype, Array.prototype, new Lock])
+for (const value of [undefined, 1, "string", () => {}, new Uint8Array(1), globalThis, Object.prototype, Array.prototype, new Lock])
     shouldThrow(() => Thread.restrict(value), TypeError);

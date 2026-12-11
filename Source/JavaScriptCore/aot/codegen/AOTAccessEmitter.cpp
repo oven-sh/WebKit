@@ -296,6 +296,13 @@ Boxed AccessEmitter::readSharedProperty(const OperationContext& context, Boxed r
     if (m_program.nameClassOf(key) != NameClass::Length)
         return readByName();
     Boxed length(callStub(context, findSharedLength(), { receiver.value() }).first);
+    if (m_facts.sharing().mayRestrictObjects()) {
+        auto found = [length] { return length; };
+        length = either<Boxed>(isNotEmpty(length), [&] {
+            Word32 flags = loadByte(unboxCell(receiver), m_heaps.JSCell_typeInfoFlags);
+            return either<Boxed>(hasNoBits(flags, OverridesGetPrototype), found, [&] { return boxedConstant(JSValue()); });
+        }, found);
+    }
     return either<Boxed>(isNotEmpty(length), [&] { return length; }, readByName);
 }
 
