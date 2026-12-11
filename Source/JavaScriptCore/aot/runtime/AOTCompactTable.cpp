@@ -221,7 +221,7 @@ void CompactTable::ensureInitialTableAllocators(VM& vm)
     for (Width key : { Width::Narrow, Width::Wide }) {
         for (Width value : growthPlanValueWidths)
             for (uint32_t capacity : { initialCapacity, maxCapacityWithTags })
-                vm.cellSpace().allocatorFor(initialSize(key, value, capacity), AllocatorForMode::EnsureAllocator);
+                vm.heap.compactTableSpace().allocatorFor(initialSize(key, value, capacity), AllocatorForMode::EnsureAllocator);
     }
 }
 
@@ -1568,9 +1568,9 @@ bool CompactTable::hasAllKeys(JSSet* set, JSSet* other, KeyPresence presence)
     return true;
 }
 
-Vector<uint32_t, 64> CompactTable::selectEntries(const CompactTable& other, KeyPresence presence) const
+CompactTable::Entries CompactTable::selectEntries(const CompactTable& other, KeyPresence presence) const
 {
-    Vector<uint32_t, 64> entries;
+    Entries entries;
     for (uint32_t entry = 0; entry < m_used; ++entry) {
         JSValue key = uncheckedKeyAt(entry);
         if (key && other.hasStoredKey(key) == (presence == KeyPresence::Present))
@@ -1927,7 +1927,7 @@ JSSet* CompactTable::tryCreateSetOfNumbers(JSGlobalObject* globalObject, JSArray
     if (!length || length > maxCapacity) [[unlikely]]
         return nullptr;
 
-    Vector<EncodedJSValue, 32> numbers(length);
+    Vector<EncodedJSValue, 32, CrashOnOverflow, 16, ValuesMalloc> numbers(length);
     switch (list->indexingType() & IndexingShapeMask) {
     case Int32Shape:
         for (unsigned i = 0; i < length; ++i) {

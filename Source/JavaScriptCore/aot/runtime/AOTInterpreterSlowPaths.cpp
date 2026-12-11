@@ -519,7 +519,7 @@ uint8_t* ObjectLiteralPlan::allocateCell(VM& vm) const
 
 std::unique_ptr<ObjectLiteralPlan> ObjectLiteralPlan::create(unsigned numberOfValues)
 {
-    std::unique_ptr<ObjectLiteralPlan> plan { new (NotNull, fastMalloc(sizeof(ObjectLiteralPlan) + numberOfValues * sizeof(uint16_t))) ObjectLiteralPlan };
+    std::unique_ptr<ObjectLiteralPlan> plan { new (NotNull, StorageMalloc::malloc(sizeof(ObjectLiteralPlan) + numberOfValues * sizeof(uint16_t))) ObjectLiteralPlan };
     plan->numberOfValues = numberOfValues;
     return plan;
 }

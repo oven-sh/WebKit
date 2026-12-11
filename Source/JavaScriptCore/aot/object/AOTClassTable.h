@@ -354,7 +354,7 @@ public:
     const uint64_t* wordsOfObjectWithoutFields(const LayoutData& layout) const
     {
         auto found = m_wordsOfObjectsWithoutFields.find(layout.index);
-        return found == m_wordsOfObjectsWithoutFields.end() ? nullptr : found->value.get();
+        return found == m_wordsOfObjectsWithoutFields.end() ? nullptr : found->value.span().data();
     }
     JSObject* prototypeForInstancesOf(VM&, JSObject* compiledCallee);
     ALWAYS_INLINE JSObject* tryReadPrototypePropertyAtRememberedPlace(JSCell* function) const
@@ -487,7 +487,7 @@ private:
     static constexpr size_t numberOfInstancesBelowObject = 16;
     static size_t indexOfInstanceBelowObject(const JSCell* newTarget) { return std::bit_cast<uintptr_t>(newTarget) >> 4 & (numberOfInstancesBelowObject - 1); }
     bool mayGainLayoutAbove(VM&, JSObject* prototype) const;
-    HashMap<uint32_t, UniqueArray<uint64_t>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_wordsOfObjectsWithoutFields;
+    HashMap<uint32_t, Vector<uint64_t, 0, CrashOnOverflow, 16, StorageMalloc>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_wordsOfObjectsWithoutFields;
     static constexpr size_t numberOfClassesOfFunctionsAsked = 64;
     mutable std::array<std::atomic<uint64_t>, numberOfClassesOfFunctionsAsked> m_classesOfFunctionsAsked { };
     State& m_state;
@@ -538,7 +538,7 @@ private:
     void updateAssignedMember(const AssignedMemberData&);
     void clearDeadAssignedMembers(VM&, CollectionScope);
     void clearAssignedMemberIfDead(VM&, uint32_t guardBit);
-    Vector<uint32_t> m_newAssignedMembers;
+    Vector<uint32_t, 0, CrashOnOverflow, 16, StorageMalloc> m_newAssignedMembers;
     HashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_definedHeirCounts;
     HashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_assignedMemberNames;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesBelowPrototypes;

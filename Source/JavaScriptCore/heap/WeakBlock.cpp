@@ -44,9 +44,9 @@ WeakBlock* WeakBlock::create(JSC::Heap& heap, CellContainer container)
 {
 #if USE(BUN_JSC_ADDITIONS)
     VM& vm = vmOfCurrentThread(heap.vm());
-    void* memory = MarkedBlockCage::keepsSpareWeakBlocks() ? vm.heap.cage().allocateWeakBlock(vm) : WeakBlockMalloc::alignedMalloc(blockSize, blockSize);
+    void* memory = MarkedBlockCage::keepsSpareWeakBlocks() ? vm.heap.cage().allocateWeakBlock(vm) : WTF_ALIGNED_MALLOC_FOR_CLASS_WITH_ALLOCATOR(WeakBlock, WeakBlockMalloc, blockSize, blockSize);
 #else
-    void* memory = WeakBlockMalloc::alignedMalloc(blockSize, blockSize);
+    void* memory = WTF_ALIGNED_MALLOC_FOR_CLASS_WITH_ALLOCATOR(WeakBlock, WeakBlockMalloc, blockSize, blockSize);
 #endif
     // blockFor() masks a slot address back to its block, so an unaligned block would silently
     // corrupt an unrelated one.
