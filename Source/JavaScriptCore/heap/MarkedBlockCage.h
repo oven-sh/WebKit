@@ -69,6 +69,7 @@ public:
     // Large enough that no address in the image of the executable that fits in 32 bits is the index of a cell or its distance from the base.
     JS_EXPORT_PRIVATE static size_t distanceOfStartFromBase();
 
+    bool alignsBeyondBlockSize() const;
     void* tryAllocateAligned(size_t alignment, size_t);
     // On the thread of the VM, where tryAllocateAligned() found no room and releaseLastReserve() has said that there is a reserve beside the range.
     void* tryAllocateAlignedFromSharedReserve(size_t alignment, size_t);
