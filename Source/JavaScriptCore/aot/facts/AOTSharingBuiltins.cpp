@@ -356,11 +356,14 @@ void RowFollower::describeIfRefused(const BuiltinParameter& parameter) const
     Node refused = flow.newNode(step);
     Node given = operand(parameter.operand);
     flow.follows(given, refused);
-    flow.watch(given, [self = *this, &parameter, refused](Object object) {
+    flow.watch(given, [self = *this, &flow, &parameter, refused, step, world](Object object) {
         const ObjectData& data = self.m_flow.at(object);
         bool isAccepted = parameter.accepted && !self.m_flow.builtins.at(parameter.accepted).isAnything() && self.match(self.m_flow.builtins.at(parameter.accepted), object) == Match::Yes;
         if (!data.isPrimitive() && data.kind != ObjectKind::Builtin && !isAccepted)
             self.m_flow.add(refused, object);
+        bool isBuiltinFunction = data.kind == ObjectKind::Builtin && std::ranges::contains(std::array { BuiltinKind::Constructor, BuiltinKind::Function, BuiltinKind::Method }, flow.builtins.at(data.builtin).kind);
+        if (data.mayBePrintedWhole() && !isBuiltinFunction && !isAccepted)
+            flow.whenFilled(flow.lossOfConstructorOf(object), [=, &flow] { flow.escape(step, flow.nodeOf(object), world); });
     });
     flow.whenFilled(refused, [=, &flow] {
         Node named = flow.join(step, { refused, flow.get(step, refused, flow.keyOf(BuiltinNames::constructor), Depth::WithoutBuiltinMembers) });
@@ -1259,7 +1262,7 @@ bool Flow::callReflectionBuiltin(BuiltinID id, BuiltinCallMode mode, const Call&
         convert(step, second);
         touch(step, first, AccessKind::Reshape);
         if (id == Builtins::ReflectDeleteProperty)
-            operandsOfDelete.append(first);
+            didDeleteFrom(first);
         return answerTarget();
     case Builtins::ObjectHasOwn.position():
     case Builtins::ObjectIsExtensible.position():
@@ -1285,12 +1288,12 @@ bool Flow::callReflectionBuiltin(BuiltinID id, BuiltinCallMode mode, const Call&
         return prototypeOf(first);
     case Builtins::ObjectSetPrototypeOf.position():
     case Builtins::ReflectSetPrototypeOf.position():
-        store(step, first, Slot::Prototype, second, AccessKind::Reshape);
+        setPrototype(step, first, second);
         return answerTarget();
     case Builtins::ObjectPrototype__proto__.position():
         if (mode == BuiltinCallMode::Get)
             return prototypeOf(self);
-        store(step, self, Slot::Prototype, select(step, first, [](auto& data) { return !data.isPrimitive(); }), AccessKind::Reshape);
+        setPrototype(step, self, select(step, first, [](auto& data) { return !data.isPrimitive(); }));
         return true;
     case Builtins::ObjectPrototypeToString.position():
         get(step, self, BuiltinNames::toStringTagSymbol);

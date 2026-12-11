@@ -45,7 +45,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
-// Any key may be undefined, null, true or false, so the compiler's sharing analysis cannot tell those names from elements. It takes the
+// Any key may be undefined, null, true, false or a BigInt, so the compiler's sharing analysis cannot tell those names from elements. It takes the
 // elements of a typed array to be numbers, and built-in prototypes to have none. An executable with threads makes that true.
 JS_EXPORT_PRIVATE bool isNameTakenForElement(PropertyName);
 JS_EXPORT_PRIVATE bool refuseNameTakenForElement(JSGlobalObject*, PropertyName);

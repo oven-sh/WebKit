@@ -552,6 +552,9 @@ bool tryDefineClassMemberWithoutTransition(JSGlobalObject* globalObject, Closure
     VM& vm = globalObject->vm();
     if (parseIndex(key))
         return false;
+    // The first evaluation of a class is in the tables before it has all its members. Other threads find it there.
+    if (threadsEnabled() && vm.group()->hasThreads()) [[unlikely]]
+        return false;
     bool isStatic = holder == &classObject;
     if (isStatic ? !canDefineStaticMemberWithoutTransition(vm, classObject, key) : holder->type() != FinalObjectType)
         return false;
@@ -565,9 +568,6 @@ bool tryDefineClassMemberWithoutTransition(JSGlobalObject* globalObject, Closure
         return false;
     bool isOwnStructure = structure->transitionKind() == TransitionKind::Unknown || structure->transitionKind() == TransitionKind::MakeListedPropertiesImmutable;
     if (!isOwnStructure || !structure->isPinnedPropertyTable() || structure->isDictionary())
-        return false;
-    // A definition goes on elsewhere after an `await` or a `yield` in a key.
-    if (threadsEnabled() && &structure->owningVM() != &vm) [[unlikely]]
         return false;
 
     bool isMarkedAsPrototype = structure->mayBePrototype();

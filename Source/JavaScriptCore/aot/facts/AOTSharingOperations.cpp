@@ -822,6 +822,9 @@ Node BodyFollower::followOperation(const BodyValue& value)
     }
     case Opcode::PropSet:
         flow.set(step, use(value.objectOperand()), flow.keyOf(value.key()), use(value.valueOperand()));
+        // A name that shares the key of elements is none of the bytes of a view.
+        if (flow.keyOf(value.key()) == Key::element())
+            flow.touch(step, flow.select(step, use(value.objectOperand()), [](auto& data) { return data.isView; }), AccessKind::Reshape);
         return { };
     case Opcode::PropDefine:
         flow.store(step, use(value.objectOperand()), flow.keyOf(value.key()), use(value.valueOperand()), AccessKind::Reshape);
@@ -832,10 +835,12 @@ Node BodyFollower::followOperation(const BodyValue& value)
     case Opcode::ElemDelete:
         flow.convert(step, use(value.propertyOperand()));
         [[fallthrough]];
-    case Opcode::PropDelete:
-        flow.operandsOfDelete.append(use(value.objectOperand()));
-        flow.touch(step, flow.operandsOfDelete.last(), AccessKind::Reshape);
+    case Opcode::PropDelete: {
+        Node object = use(value.objectOperand());
+        flow.didDeleteFrom(object);
+        flow.touch(step, object, AccessKind::Reshape);
         return flow.m_number;
+    }
     case Opcode::ElemGet:
         return flow.getByValue(step, use(value.objectOperand()), use(value.propertyOperand()));
     case Opcode::ElemSet:
