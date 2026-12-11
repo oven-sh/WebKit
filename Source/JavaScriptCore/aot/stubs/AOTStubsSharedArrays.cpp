@@ -734,6 +734,9 @@ bool needsUnsharedOperand(StubKey key, const StubOptions& options)
         return true;
     if ((family == CallWithArray || family == ConstructWithArray) && (key.form() & formBitOfSharedList))
         return false;
+    // Only then does it lock.
+    if (family == ArraySlice)
+        return options.sharesArrays && !Ownership::isOn();
     bool iteratesCollection = family == NewIterator && key != newIterator(IteratedClass::Array);
     return (options.sharesObjects && std::ranges::contains(ofObjects, family))
         || (options.sharesArrays && std::ranges::contains(ofArrays, family))

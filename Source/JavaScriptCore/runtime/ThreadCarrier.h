@@ -8,12 +8,9 @@
 #include "ModuleThreads.h"
 #include "PromisesOfTurns.h"
 #include "ThreadParker.h"
+#include "ThreadPlatform.h"
 #include "ThreadScheduler.h"
 #include <wtf/FixedVector.h>
-
-#if !OS(LINUX) || !CPU(X86_64)
-#error "ThreadCarrier switches stacks only on Linux x86-64"
-#endif
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -79,9 +76,9 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     bool hasComeBack { false };
 };
 
-struct ThreadStack {
-    uint8_t* origin { nullptr };
-    uint8_t* end { nullptr };
+struct ThreadStack : ThreadPlatform::Stack {
+    void setBounds(const Stack& bounds) { static_cast<Stack&>(*this) = bounds; }
+
     void* lastStackTop { nullptr };
     // join() runs another Thread only above this.
     void* limitOfNesting { std::bit_cast<void*>(UINTPTR_MAX) };
@@ -108,8 +105,9 @@ struct ThreadStacks {
 // A kernel thread. Between two carriers it has no thread-local variables, so it must not allocate or use a WTF::Lock.
 struct alignas(64) ThreadWorker {
     enum State : uint32_t { Busy, Spinning, Napping, Sleeping };
-    std::atomic<uint32_t> state { Busy };
+    ThreadPlatform::Futex state { Busy };
     Published<bool> hasOwnThreadPointer { true };
+    // Only where there can be lending.
     std::span<uint8_t> stack;
 };
 
@@ -171,7 +169,7 @@ public:
     void countFinishedThread() { ++m_numberOfFinishedThreads; }
     void willUseEventLoop();
     void yieldInNativeCode();
-    bool waitForEvents(int descriptor, Seconds timeout);
+    bool waitForEvents(intptr_t descriptor, Seconds timeout);
     bool hasOtherThreads() const { return m_fibers.size() > 1; }
     void setTimerOfVM(MonotonicTime);
     bool tryLeaveRejectionToMaker(JSPromise*);
@@ -271,7 +269,7 @@ private:
     bool takesThreads() const { return m_isOpen && !m_numberOfLoopUsers; }
 
     void run(VM&);
-    [[noreturn]] static void runFibers(ThreadCarrier*);
+    [[noreturn]] static void runFibers(void* carrier);
     ThreadFiber* runJob(ThreadFiber&);
     bool tryCallCompiledFunction(JSThread*, JSGlobalObject*);
     bool runFunction(JSThread*);
@@ -342,6 +340,7 @@ private:
     ThreadStack& chooseStack(bool shouldBeAlone);
     ThreadStack* tryTakeOwnStack();
     void makeResident(ThreadStack&);
+    void commit(ThreadStack&);
     void releaseStacks(size_t count);
     void copyFramesAway(ThreadStack&);
     bool tryAddSharedStack();
@@ -595,7 +594,7 @@ private:
     static constexpr uint32_t oneSpinningWorker = 4;
     alignas(64) std::atomic<uint32_t> m_lookouts { 0 };
 
-    alignas(64) std::atomic<uint32_t> m_monitorIsWoken { 0 };
+    alignas(64) ThreadPlatform::Futex m_monitorIsWoken { 0 };
     std::atomic<bool> m_monitorIsAsleep { false };
     std::atomic<MonotonicTime> m_deadlineOfMonitor { MonotonicTime::infinity() };
     std::atomic<ThreadCarrier*> m_overdueVictim { nullptr };
@@ -626,18 +625,6 @@ private:
     ThreadCarrier m_root;
 };
 
-ALWAYS_INLINE void* currentThreadPointer()
-{
-    void* pointer;
-    __asm__ volatile("movq %%fs:0, %0" : "=r"(pointer));
-    return pointer;
-}
-
-ALWAYS_INLINE void setThreadPointer(void* pointer)
-{
-    __asm__ volatile("wrfsbase %0" : : "r"(pointer) : "memory");
-}
-
 inline bool ThreadCarrier::tryEnter(ThreadWorker& worker)
 {
     uintptr_t inbox = m_inbox.load(std::memory_order_relaxed);
@@ -653,7 +640,7 @@ inline bool ThreadCarrier::tryEnter(ThreadWorker& worker)
     return true;
 }
 
-// From another stack. True if it has news already.
+// From another stack, if another worker can enter. True if it has news already.
 inline bool ThreadCarrier::leave()
 {
     return hasNews(m_inbox.fetch_add(isIdleBit));

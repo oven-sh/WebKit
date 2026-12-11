@@ -19,60 +19,18 @@
 #include "JSThread.h"
 #include "MachineStackMarker.h"
 #include "MicrotaskQueue.h"
+#include "ResourceExhaustion.h"
 #include "ThreadCarrierInlines.h"
-#include "ThreadHelpers.h"
 #include "ThreadMemory.h"
 #include "TopExceptionScope.h"
 #include "VMEntryRecord.h"
 #include "VMEntryScopeInlines.h"
-#include <sys/mman.h>
-#include <sys/uio.h>
-#include <unistd.h>
 #include <wtf/ParkingLot.h>
+#include <wtf/RAMSize.h>
 #include <wtf/SetForScope.h>
 #include <wtf/StackPointer.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-
-// Goes on at a stack pointer that an earlier call has saved. A function runs at the given one first, and returns the one to go on at.
-extern "C" void jscSwitchStacks(void** savedStackPointer, void* stackPointer, void* (*)(void*) = nullptr, void* argument = nullptr);
-extern "C" void jscBeginStack();
-
-__asm__(
-    ".text\n"
-    ".balign 64\n"
-    ".hidden jscSwitchStacks\n"
-    ".globl jscSwitchStacks\n"
-    ".type jscSwitchStacks, @function\n"
-    "jscSwitchStacks:\n"
-    "    pushq %rbp\n"
-    "    pushq %rbx\n"
-    "    pushq %r12\n"
-    "    pushq %r13\n"
-    "    pushq %r14\n"
-    "    pushq %r15\n"
-    "    movq %rsp, (%rdi)\n"
-    "    movq %rsi, %rsp\n"
-    "    testq %rdx, %rdx\n"
-    "    jz 1f\n"
-    "    xorl %ebp, %ebp\n"
-    "    movq %rcx, %rdi\n"
-    "    callq *%rdx\n"
-    "    movq %rax, %rsp\n"
-    "1:  popq %r15\n"
-    "    popq %r14\n"
-    "    popq %r13\n"
-    "    popq %r12\n"
-    "    popq %rbx\n"
-    "    popq %rbp\n"
-    "    retq\n"
-    ".size jscSwitchStacks, . - jscSwitchStacks\n"
-    ".hidden jscBeginStack\n"
-    ".globl jscBeginStack\n"
-    "jscBeginStack:\n"
-    "    movq %r12, %rdi\n"
-    "    callq *%rbx\n"
-    "    ud2\n");
 
 namespace JSC {
 
@@ -179,7 +137,7 @@ ThreadCarrier::~ThreadCarrier()
         delete fiber;
     delete m_spareFiber;
     if (!m_homeWorker.stack.empty())
-        munmap(m_homeWorker.stack.data(), m_homeWorker.stack.size());
+        ThreadPlatform::unmapStacks(m_homeWorker.stack);
 }
 
 // Fibers and their stacks.
@@ -230,7 +188,6 @@ void ThreadCarrier::attachRoot(VM& vm, VMGroupMember& member)
 
 // What one page of a page table maps. That page is only freed with all of it.
 static constexpr size_t granuleOfStacks = 2 * MB;
-static constexpr size_t sizeOfStackGuard = 64 * KB;
 
 static size_t sizeOfThreadStack()
 {
@@ -239,26 +196,25 @@ static size_t sizeOfThreadStack()
 
 ThreadStacks::~ThreadStacks()
 {
-    munmap(mapping.data(), mapping.size());
+    ThreadPlatform::unmapStacks(mapping);
 }
 
 std::unique_ptr<ThreadStacks> ThreadStacks::tryCreate(unsigned count, bool hasGuard)
 {
     size_t size = count * sizeOfThreadStack() + (count > 1 ? granuleOfStacks : 0);
-    auto* pages = static_cast<uint8_t*>(mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0));
-    if (pages == MAP_FAILED)
+    uint8_t* pages = ThreadPlatform::tryMapStacks(size).data();
+    if (!pages)
         return nullptr;
     auto result = makeUnique<ThreadStacks>();
     result->mapping = { pages, size };
     result->stacks = FixedVector<ThreadStack>(count);
-    madvise(pages, size, MADV_NOHUGEPAGE);
     // A guard takes one of vm.max_map_count, or else a page of a page table. The others have only the room below their limits.
     if (count > 1)
         pages = std::bit_cast<uint8_t*>(roundUpToMultipleOf<granuleOfStacks>(std::bit_cast<uintptr_t>(pages)));
-    else if (hasGuard && mprotect(pages, sizeOfStackGuard, PROT_NONE))
+    else if (hasGuard && !ThreadPlatform::tryGuard(ThreadPlatform::stackIn(result->mapping)))
         return nullptr;
     for (ThreadStack& stack : result->stacks) {
-        stack.end = pages + sizeOfStackGuard;
+        stack.setBounds(ThreadPlatform::stackIn({ pages, sizeOfThreadStack() }));
         pages += sizeOfThreadStack();
         // Or their first pages would all compete for one set of the TLB.
         stack.origin = pages - (std::bit_cast<uintptr_t>(pages) / sizeOfThreadStack() % 64) * 4 * KB;
@@ -272,7 +228,7 @@ std::unique_ptr<ThreadStacks> ThreadStacks::tryCreate(unsigned count, bool hasGu
 bool ThreadCarrier::tryAddSharedStack()
 {
     auto mapping = ThreadStacks::tryCreate(1, true);
-    if (!mapping)
+    if (!mapping || !ThreadPlatform::tryCommit(mapping->stacks[0]))
         return false;
     mapping->stacks[0].isShared = true;
     m_sharedStacks.append(&mapping->stacks[0]);
@@ -333,6 +289,7 @@ ALWAYS_INLINE void ThreadCarrier::copyFramesAway(ThreadStack& stack)
         fiber->copyOfFrames = static_cast<uint8_t*>(fastMalloc(size));
         fiber->capacityOfCopy = size;
     }
+    ThreadPlatform::willCopyFrames(stack, fiber->stackPointer);
     memcpy(fiber->copyOfFrames, fiber->stackPointer, size);
 #if ASSERT_ENABLED
     memset(fiber->stackPointer, 0xdb, size);
@@ -344,36 +301,37 @@ ALWAYS_INLINE void ThreadCarrier::copyFramesAway(ThreadStack& stack)
 // Of those that have had their pages for the longest.
 void ThreadCarrier::releaseStacks(size_t count)
 {
-    Vector<iovec> ranges;
+    Vector<std::span<uint8_t>> ranges;
     while (count--) {
         ThreadStack& stack = *m_residentStacks.takeFirst();
-        if (&stack == m_currentStack || (stack.occupant && stack.occupant->numberOfPins)) {
+        bool isPinned = stack.occupant && stack.occupant->numberOfPins;
+        if (&stack == m_currentStack || (isPinned && !ThreadPlatform::commitsStacks)) {
             m_residentStacks.append(&stack);
             continue;
         }
-        copyFramesAway(stack);
         stack.isResident = false;
+        if (isPinned) {
+            stack.lastStackTop = stack.occupant->stackPointer;
+            ThreadPlatform::decommitBelow(stack, stack.lastStackTop);
+            continue;
+        }
+        copyFramesAway(stack);
         stack.lastStackTop = stack.origin;
-        ranges.append({ stack.end - sizeOfStackGuard, sizeOfThreadStack() });
+        ranges.constructAndAppend(stack.end - ThreadPlatform::sizeOfStackGuard, sizeOfThreadStack());
     }
-    std::ranges::sort(ranges, { }, &iovec::iov_base);
-    size_t size = 0;
-    for (iovec range : ranges) {
-        if (size && static_cast<uint8_t*>(ranges[size - 1].iov_base) + ranges[size - 1].iov_len == range.iov_base && ranges[size - 1].iov_len < 1 * GB)
-            ranges[size - 1].iov_len += range.iov_len;
-        else
-            ranges[size++] = range;
-    }
-    // Each call interrupts the other cores. Since Linux 6.15 one can do many ranges, of less than 2 GB together.
-    constexpr int pidfdOfSelf = -10000;
-    constexpr long processMadvise = 440;
-    for (auto rest = ranges.span().first(size); !rest.empty();) {
-        long done = rest.size() > 1 ? syscall(processMadvise, pidfdOfSelf, rest.data(), std::min<size_t>(rest.size(), 256), MADV_DONTNEED, 0) : -1;
-        if (done < static_cast<long>(rest[0].iov_len))
-            madvise(rest[0].iov_base, done = rest[0].iov_len, MADV_DONTNEED);
-        for (; !rest.empty() && done >= static_cast<long>(rest[0].iov_len); rest = rest.subspan(1))
-            done -= rest[0].iov_len;
-    }
+    ThreadPlatform::releaseStacks(ranges.mutableSpan());
+}
+
+// The stacks of all carriers get an eighth of the memory.
+inline void ThreadCarrier::commit(ThreadStack& stack)
+{
+    size_t limit = std::max<size_t>(ramSize() / 8 / sizeOfThreadStack() / m_pool.carriers().size(), 4);
+    if (m_residentStacks.size() >= limit)
+        releaseStacks(m_residentStacks.size() + 1 - limit);
+    if (ThreadPlatform::tryCommit(stack))
+        return;
+    releaseStacks(m_residentStacks.size());
+    RELEASE_ASSERT_RESOURCE_AVAILABLE(ThreadPlatform::tryCommit(stack), MemoryExhaustion, "No memory for the stack of a Thread");
 }
 
 NEVER_INLINE void ThreadCarrier::makeResident(ThreadStack& stack)
@@ -388,6 +346,8 @@ NEVER_INLINE void ThreadCarrier::makeResident(ThreadStack& stack)
             m_limitOfResidentStacks = std::max(m_limitOfResidentStacks, m_residentStacks.size() + usualNumberOfResidentStacks / 4);
         }
     }
+    if constexpr (ThreadPlatform::commitsStacks)
+        commit(stack);
     stack.isResident = true;
     m_residentStacks.append(&stack);
 }
@@ -455,15 +415,7 @@ void* ThreadCarrier::putFramesInPlace(void* argument)
         carrier.m_numberOfRepeatedReturns += std::exchange(fiber.hasComeBack, true);
         return memcpy(fiber.stackPointer, fiber.copyOfFrames, stack.origin - static_cast<uint8_t*>(fiber.stackPointer));
     }
-
-    struct FirstFrame {
-        void* r15ToR13[3];
-        ThreadCarrier* r12;
-        void (*rbx)(ThreadCarrier*);
-        void* rbp;
-        void (*returnAddress)();
-    };
-    return new (NotNull, stack.origin - sizeof(FirstFrame)) FirstFrame { { }, &carrier, runFibers, nullptr, jscBeginStack };
+    return ThreadPlatform::makeFirstFrame(stack, runFibers, &carrier);
 }
 
 ALWAYS_INLINE void ThreadCarrier::switchTo(ThreadFiber& fiber, void** savedStackPointer)
@@ -475,8 +427,8 @@ ALWAYS_INLINE void ThreadCarrier::switchTo(ThreadFiber& fiber, void** savedStack
         enterStack(*fiber.stack);
     setCurrentFiber(fiber);
     bool isInPlace = fiber.stack->occupant == &fiber;
-    void* freeNativeStack = std::bit_cast<void*>(std::bit_cast<uintptr_t>(m_nativeStackPointer) & ~uintptr_t { 15 });
-    jscSwitchStacks(savedStackPointer, isInPlace ? fiber.stackPointer : freeNativeStack, isInPlace ? nullptr : putFramesInPlace, this);
+    void* stackPointer = isInPlace ? fiber.stackPointer : ThreadPlatform::stackPointerForDetour(m_nativeStackPointer);
+    ThreadPlatform::switchStacks(savedStackPointer, *fiber.stack, stackPointer, { &m_nativeStack, isInPlace ? nullptr : putFramesInPlace, this });
 }
 
 // ConservativeRoots finds the narrow references of such a cell by their distance from its header.
@@ -1051,7 +1003,7 @@ NEVER_INLINE void ThreadCarrier::idle()
     state.registerState = &registers;
     state.stackTop = currentStackPointer();
     // An embedder can pass the root VM from one native thread to another.
-    if (void* pointer = currentThreadPointer(); std::exchange(m_threadPointer, pointer) != pointer && isRoot()) [[unlikely]]
+    if (void* pointer = ThreadPlatform::currentThreadPointer(); (std::exchange(m_threadPointer, pointer) != pointer || !ThreadPlatform::mayLend) && isRoot()) [[unlikely]]
         m_nativeStack.origin = static_cast<uint8_t*>(Thread::currentSingleton().stack().origin());
     state.stackOrigin = m_currentStack->origin;
     m_member->m_threadState = m_current ? &state : nullptr;
@@ -1067,9 +1019,13 @@ NEVER_INLINE void ThreadCarrier::idle()
         ++m_counts.handOffs;
         next->m_previous = this;
         next->m_wantedThread = wanted;
-        setThreadPointer(next->m_threadPointer);
+        ThreadPlatform::setThreadPointer(next->m_threadPointer);
     }
+#if HAVE(JS_THREAD_LENDING)
     jscSwitchStacks(&m_stackPointerWhileIdle, handsOff ? next->m_stackPointerWhileIdle : std::to_address(m_worker->stack.end()), handsOff ? nullptr : ThreadCarrierPool::runWorker, this);
+#else
+    ThreadCarrierPool::runWorker(this);
+#endif
 
     // Once the joiner's carrier can be entered, only having access to the heap keeps m_wantedThread alive.
     ThreadCarrier* previous = std::exchange(m_previous, nullptr);
@@ -1910,7 +1866,7 @@ bool ThreadCarrier::takeRequestsToResume()
     return true;
 }
 
-bool ThreadCarrier::waitForEvents(int descriptor, Seconds timeout)
+bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
 {
     VM& vm = *m_vm;
     if (!m_current || !m_member->thread)
@@ -1948,7 +1904,7 @@ bool ThreadCarrier::waitForEvents(int descriptor, Seconds timeout)
             yield();
         return true;
     }
-    if (descriptor >= 0 && !ThreadHelpers::tryWatch(descriptor, mailbox))
+    if (descriptor >= 0 && !m_client->tryWatch(descriptor, mailbox))
         timeout = std::min(timeout, 1_ms);
     if (mailbox.prepareToWaitForRing(fiber)) {
         if (!timeout.isInfinity())
@@ -1974,7 +1930,7 @@ bool ThreadCarrier::waitForEvents(int descriptor, Seconds timeout)
         }
     }
     if (descriptor >= 0)
-        ThreadHelpers::stopWatching(descriptor);
+        m_client->stopWatching(descriptor);
     return true;
 }
 
@@ -2148,17 +2104,17 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::runJob(ThreadFiber& fiber)
     return nullptr;
 }
 
-void ThreadCarrier::runFibers(ThreadCarrier* carrier)
+void ThreadCarrier::runFibers(void* argument)
 {
     assumeThreadsEnabledIs<true>();
+    auto* carrier = static_cast<ThreadCarrier*>(argument);
     for (;;) {
         ThreadFiber* next = carrier->runJob(*carrier->m_current);
         if (!next)
             next = carrier->findNext();
-        void* unused;
         if (!next) {
             carrier->enterStack(carrier->m_nativeStack);
-            jscSwitchStacks(&unused, carrier->m_nativeStackPointer);
+            ThreadPlatform::switchStacks(nullptr, carrier->m_nativeStack, carrier->m_nativeStackPointer);
             RELEASE_ASSERT_NOT_REACHED();
         }
         if (!next->stack) {
@@ -2169,16 +2125,13 @@ void ThreadCarrier::runFibers(ThreadCarrier* carrier)
                 continue;
             }
         }
-        carrier->switchTo(*next, &unused);
+        carrier->switchTo(*next, nullptr);
         RELEASE_ASSERT_NOT_REACHED();
     }
 }
 
 void ThreadCarrier::run(VM& vm)
 {
-    const StackBounds& bounds = Thread::currentSingleton().stack();
-    m_nativeStack.origin = static_cast<uint8_t*>(bounds.origin());
-    m_nativeStack.end = static_cast<uint8_t*>(bounds.end());
     m_nativeStackPointer = m_nativeStack.end;
     m_currentStack = &m_nativeStack;
     m_stackBoundsOfClient = m_client->stackBoundsOfCurrentThread();
@@ -2199,7 +2152,7 @@ void ThreadCarrier::run(VM& vm)
         giveStack(*first);
         enterStack(*first->stack);
         setCurrentFiber(*first);
-        jscSwitchStacks(&m_nativeStackPointer, putFramesInPlace(this));
+        ThreadPlatform::switchStacks(&m_nativeStackPointer, *first->stack, putFramesInPlace(this));
     }
     goHome();
     m_mappings.clear();
