@@ -447,7 +447,12 @@ static void emitStringOrder(StubAssembler& jit, const BinaryRegisters& registers
     JumpList isLess;
     JumpList isEqual;
     RELEASE_ASSERT(answersInFlags(jit.key()) || left == jit.result());
-    branchOnOrderOfFlatStrings(jit, { left, right, first, second, scratch, jit.allocateScratch(StubRegister::T12), jit.allocateScratch(StubRegister::T14) }, needsLeaf, isLess, isEqual);
+    const OrderedFlatStrings strings { left, jit.clobberOperand(1), first, second, scratch, jit.allocateScratch(StubRegister::T12), jit.allocateScratch(StubRegister::T14) };
+    branchOnOrderOfFlatStrings(jit, strings, needsLeaf, isLess, isEqual);
+    returnConstantOfRelation(jit, comparison.holdsForGreater);
+    JumpList isOtherRope;
+    oneIsRope.link(&jit);
+    branchOnOrderOfSubstrings(jit, strings, isOtherRope, isLess, isEqual);
     returnConstantOfRelation(jit, comparison.holdsForGreater);
     isLess.link(&jit);
     returnConstantOfRelation(jit, comparison.holdsForLess);
@@ -465,7 +470,7 @@ static void emitStringOrder(StubAssembler& jit, const BinaryRegisters& registers
     jit.compare64(comparison.ofIntegers, GPRInfo::returnValueGPR, TrustedImm32(0), left);
     returnRelationResult(jit, left);
 
-    oneIsRope.link(&jit);
+    isOtherRope.link(&jit);
     const GPRReg order = scratch;
     RELEASE_ASSERT(right == secondArgument && noOverlap(order, left, right));
     jit.preserving({ left, right }, [&] {

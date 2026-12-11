@@ -10,6 +10,7 @@
 
 #include "AOTConstantEmitter.h"
 #include "AOTControlEmitter.h"
+#include "AOTHintEmitter.h"
 #include "AOTImageText.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTStringTable.h"
@@ -264,6 +265,7 @@ Word32 StringEmitter::orderToCharacter(const CharacterView& view, char16_t chara
 
 void StringEmitter::generateStringOrder(const ValueContext& value)
 {
+    emitter<HintEmitter>().prefetchMergedStrings(value);
     CellPointer left = in<CellPointer>(value->leftOperand());
     define(value, order(value, left, in<CellPointer>(value->rightOperand())));
 }
