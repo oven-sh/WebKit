@@ -649,7 +649,7 @@ static bool canWalkThrough(Structure* structure)
     return structure->isCompiledStructure() || (structure->prototypeQueriesAreCacheable() && !structure->typeInfo().getOwnPropertySlotIsImpure());
 }
 
-static bool findsNothingAbove(JSGlobalObject* globalObject, Structure* receiverStructure, UniquedStringImpl* uid, StoredName name)
+static ALWAYS_INLINE bool findsNothingAbove(JSGlobalObject* globalObject, Structure* receiverStructure, UniquedStringImpl* uid, StoredName name)
 {
     bool mayBeDeclared = name == StoredName::MayBeSpelledByProgram;
     if (mayBeDeclared && parseIndex(PropertyName(uid)))
@@ -680,7 +680,7 @@ static bool findsNothingAbove(JSGlobalObject* globalObject, Structure* receiverS
 bool storeCreatesOwnProperty(JSGlobalObject* globalObject, Structure* receiverStructure, JSObject* receiverOrNull, UniquedStringImpl* uid, StoredName name)
 {
     ASSERT(name == StoredName::MayBeSpelledByProgram || (!parseIndex(PropertyName(uid)) && !identifiersOfRealm(globalObject->vm(), globalObject)->numberOf(uid)));
-    if (findsNothingAbove(globalObject, receiverStructure, uid, name)) [[likely]]
+    if (JSC_CALL_WITH_COPY_FOR_THREADS(findsNothingAbove, globalObject, receiverStructure, uid, name)) [[likely]]
         return true;
     return storeThroughChain(walkChain({ globalObject, receiverStructure, receiverOrNull, ChainWalkMode::AllocatesNothing, ChainWalkUse::UsedAtOnce }, uid)) == StoreThroughChain::CreatesOwnProperty;
 }

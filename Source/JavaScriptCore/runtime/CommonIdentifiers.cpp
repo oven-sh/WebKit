@@ -56,8 +56,10 @@ CommonIdentifiers::~CommonIdentifiers() = default;
 
 void CommonIdentifiers::appendExternalName(const Identifier& publicName, const Identifier& privateName)
 {
-    EngineLocker codeLocker { EngineLock::Code };
-    m_builtinNames->appendExternalName(publicName, privateName);
+    callWithCopyForThreads([](BuiltinNames* names, const Identifier* publicName, const Identifier* privateName) ALWAYS_INLINE_LAMBDA {
+        EngineLocker codeLocker { EngineLock::Code };
+        names->appendExternalName(*publicName, *privateName);
+    }, &*m_builtinNames, &publicName, &privateName);
 }
 
 } // namespace JSC
