@@ -586,7 +586,7 @@ a collection too. Each heap scans its thread's stack, against the blocks of all 
 under way as if all its cells had been allocated since that began.
 
 Without threads, eden can be twice the old generation or more. Cells do not move, so a heap that is growing ends up with all the garbage of
-its last eden as holes. Once a thread has been started, eden is limited to an eighth of the heap (`updateLimitOfEden()`), but to no less than
+its last eden as holes. Once a thread has been started, eden is limited to an eighth of a heap that is not small (see below) (`updateLimitOfEden()`), but to no less than
 32 MB (a 32nd of a small machine's memory), than the threads' shares, than what keeps its pauses to a tenth of the running time, or than
 the last full collection freed of the old generation. Full collections, and the point where marking stops being concurrent, still go by
 the size without the limit. A full collection that is due waits for less than a whole eden, so a heap that only grows has more of them.
@@ -628,6 +628,24 @@ since the last collection, so no other thread may store a cell there, except in 
 allocated in the heap of another thread, not even there: an allocation can run finalizers.
 
 The debugger and the sampling profiler see one thread. Heap snapshots and the control flow profiler see all. There is no type profiler.
+
+## Small heaps
+
+Most of the memory of a small heap would be eden. So once a thread has been started, eden is kept small (`decideOnSmallEden()`), unless the heap
+has been above 64 MB in the last five seconds, or more than half of the last eden survived, or more than a quarter of each of the last two. It trades
+time against the memory of the process, at one percent of time in pauses for six of memory (`weightOfTime`). That overstates the time: a smaller eden
+also has fewer page faults and cache misses.
+
+- Eden is at least 1 MB for each allocating core, a quarter of the heap, and eight times what survives. Beyond that, it grows with the part of the pauses that
+  a larger eden would save: their fixed work, and marking cells that were merely in use at the time (`sampleEden()`). It goes by the median of five
+  collections, and that part stops at about the size of the rest of the process. Where the cores are busy, stops are slow and eden gets as large as that of any heap.
+- A full collection comes once the old generation has grown by half, and what it is expected to free is worth the time that the last one took.
+  It leaves unused atoms to their table, unless it was asked for.
+- Marking stays concurrent for as much allocation as with the largest eden. So a program whose collections outlast their first pause saves little memory.
+- A thread that has allocated more than its share sweeps in its epilogue, and frees the empty blocks beyond that share.
+
+Whatever the size of eden, if a compiled program has a small heap (`heapIsSmall()`) and less than 2 MB to mark for each thread that helps, no other marker is
+woken in the first pause. That may last `minimumGCPauseMS` for each of them, up to eight. What is left is marked concurrently.
 
 ## The heap of compiled code
 
