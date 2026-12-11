@@ -68,6 +68,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <wtf/SetForScope.h>
 
 namespace JSC { namespace AOT {
 
@@ -601,6 +602,61 @@ static void emitStringTrim(StubAssembler& jit, GPRReg scratch, JumpList& callsHo
 
 
 
+static constinit thread_local bool s_handlerHasSharedReceiver;
+
+// Emits nothing unless the receiver may be shared. A handler has to release it before it returns, calls or jumps to another stub.
+class LockOfReceiver {
+public:
+    enum class Purpose : bool { Read, MoveElements };
+
+    LockOfReceiver(StubAssembler& jit, Purpose purpose, GPRReg scratch, GPRReg otherScratch, JumpList& isInUse)
+        : m_jit(jit)
+        , m_purpose(purpose)
+        , m_scratch(scratch)
+    {
+        if (!isTaken())
+            return;
+        RELEASE_ASSERT(Ownership::isOn());
+        if (purpose == Purpose::Read) {
+            emitLockForReading(jit, thisGPR, scratch, otherScratch, isInUse);
+            return;
+        }
+        // Readers without the lock see no section.
+        isInUse.append(Ownership::tryEnterOrLock(jit, thisGPR, scratch, otherScratch));
+        jit.or32(CellLockAssembler::heldBit, scratch);
+        jit.store8(scratch, CellLockAssembler::addressOfLock(thisGPR));
+        Ownership::emitEndSection(jit);
+    }
+
+    bool isTaken() const { return s_handlerHasSharedReceiver; }
+
+    // Only after reading does it overwrite the scratch register.
+    void release()
+    {
+        if (!isTaken())
+            return;
+        if (m_purpose == Purpose::Read)
+            emitUnlockAfterReading(m_jit, thisGPR, m_scratch);
+        else
+            CellLockAssembler::unlockWithoutBits(m_jit, thisGPR, m_scratch);
+    }
+
+    // No code may fall through to this.
+    JumpList releaseAt(JumpList& jumps)
+    {
+        if (!isTaken())
+            return jumps;
+        jumps.link(&m_jit);
+        release();
+        return m_jit.jump();
+    }
+
+private:
+    StubAssembler& m_jit;
+    Purpose m_purpose;
+    GPRReg m_scratch;
+};
+
 static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
     constexpr GPRReg searched = argumentGPR(0);
@@ -625,6 +681,8 @@ static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     JumpList seeksTextThatIsRope;
     callsHostFunction.append(branchIfNotPristine(jit, thisGPR));
     Label start = jit.label();
+    LockOfReceiver lock(jit, LockOfReceiver::Purpose::Read, scratch, element, callsHostFunction);
+    JumpList givesUp;
     jit.load8(Address(thisGPR, JSCell::indexingTypeAndMiscOffset()), shape);
     jit.and32(TrustedImm32(IndexingShapeMask), shape);
     jit.move(TrustedImm32(0), searchedText);
@@ -632,11 +690,11 @@ static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     JumpList isReady;
     Jump isInt32 = jit.branchIfInt32(searched);
     Jump holdsNoValues = jit.branch32(CCallHelpers::NotEqual, shape, TrustedImm32(ContiguousShape));
-    callsHostFunction.append(jit.branchIfNumber(searched));
-    callsHostFunction.append(jit.branch64(CCallHelpers::Equal, searched, TrustedImm64(JSValue::ValueUndefined)));
+    givesUp.append(jit.branchIfNumber(searched));
+    givesUp.append(jit.branch64(CCallHelpers::Equal, searched, TrustedImm64(JSValue::ValueUndefined)));
     isReady.append(jit.branchIfNotCell(searched));
     jit.load8(Address(searched, JSCell::typeInfoTypeOffset()), element);
-    callsHostFunction.append(jit.branch32(CCallHelpers::Equal, element, TrustedImm32(HeapBigIntType)));
+    givesUp.append(jit.branch32(CCallHelpers::Equal, element, TrustedImm32(HeapBigIntType)));
     isReady.append(jit.branch32(CCallHelpers::NotEqual, element, TrustedImm32(StringType)));
     loadSearchedText();
     Jump seeksRope = jit.branchIfRopeStringImpl(searchedText);
@@ -655,7 +713,7 @@ static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     Label seeksWord = jit.label();
 
     jit.loadPtr(Address(thisGPR, JSObject::butterflyOffset()), cursor);
-    callsHostFunction.append(jit.branch32(CCallHelpers::Above, Address(cursor, Butterfly::offsetOfPublicLength()), TrustedImm32(mostWordsSearchedInStub)));
+    givesUp.append(jit.branch32(CCallHelpers::Above, Address(cursor, Butterfly::offsetOfPublicLength()), TrustedImm32(mostWordsSearchedInStub)));
     seeksTextAmongAnyNumber.link(&jit);
 
     const GPRReg end = flags;
@@ -682,7 +740,7 @@ static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     seeksAmongValues.link(&jit);
     const GPRReg searchedAsDouble = searchedText;
     jit.signExtend32To64(searched, text);
-    callsHostFunction.append(jit.branchTest32(CCallHelpers::Zero, text));
+    givesUp.append(jit.branchTest32(CCallHelpers::Zero, text));
     boxDouble(jit, PureDouble::convertInt64(jit, text, CCallHelpers::fpTempRegister), searchedAsDouble);
     Label nextValue = jit.label();
     jit.load64(Address(cursor), element);
@@ -721,7 +779,7 @@ static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     elementIsRope.link(&jit);
     jit.branch32(CCallHelpers::NotEqual, Address(element, JSRopeString::offsetOfLength()), searchedLength).linkTo(passOver, &jit);
     isFound.append(jit.branch64(CCallHelpers::Equal, element, searched));
-    callsHostFunction.append(jit.jump());
+    givesUp.append(jit.jump());
 
     hasSameLength.link(&jit);
     isFound.append(jit.branchPtr(CCallHelpers::Equal, text, searchedText));
@@ -731,7 +789,7 @@ static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     jit.and32(Address(searchedText, StringImpl::flagsOffset()), element);
     jit.branchTest32(CCallHelpers::NonZero, element, TrustedImm32(flagsOfUniqueTexts)).linkTo(passOver, &jit);
     jit.move(element, flags);
-    branchIfCharactersDiffer(jit, { text, searchedText, searchedLength, flags, element }, differs, callsHostFunction);
+    branchIfCharactersDiffer(jit, { text, searchedText, searchedLength, flags, element }, differs, givesUp);
     isFound.append(jit.jump());
     differs.link(&jit);
     loadSearchedText();
@@ -741,12 +799,12 @@ static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsH
 
     static_assert(!NoIndexingShape && UndecidedShape < Int32Shape && Int32Shape < DoubleShape && DoubleShape < ContiguousShape && ContiguousShape < ArrayStorageShape);
     auto leaveSparseKindsToHostFunction = [&] {
-        callsHostFunction.append(jit.branch32(CCallHelpers::Above, shape, TrustedImm32(DoubleShape)));
-        callsHostFunction.append(jit.branchTest32(CCallHelpers::Zero, shape));
+        givesUp.append(jit.branch32(CCallHelpers::Above, shape, TrustedImm32(DoubleShape)));
+        givesUp.append(jit.branchTest32(CCallHelpers::Zero, shape));
     };
     auto startAtFirstOfFew = [&] {
         jit.loadPtr(Address(thisGPR, JSObject::butterflyOffset()), cursor);
-        callsHostFunction.append(jit.branch32(CCallHelpers::Above, Address(cursor, Butterfly::offsetOfPublicLength()), TrustedImm32(mostWordsSearchedInStub)));
+        givesUp.append(jit.branch32(CCallHelpers::Above, Address(cursor, Butterfly::offsetOfPublicLength()), TrustedImm32(mostWordsSearchedInStub)));
         loadEnd();
         isAtEnd.append(jit.branchPtr(CCallHelpers::AboveOrEqual, cursor, end));
     };
@@ -796,6 +854,7 @@ static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     }
 
     seeksTextThatIsRope.link(&jit);
+    lock.release();
     flattenSubject(jit, searched, { thisGPR, calleeGPR, searched }, start);
 
     searchedIsRope.link(&jit);
@@ -821,18 +880,21 @@ static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     jit.loadPtr(Address(thisGPR, JSObject::butterflyOffset()), cursor);
     jit.jump().linkTo(seeksByCharacters, &jit);
 
+    callsHostFunction.append(lock.releaseAt(givesUp));
+    isAtEnd.link(&jit);
+    lock.release();
     if (static_cast<BoxedCallForm>(jit.key().form()) == BoxedCallForm::ArrayIncludes) {
-        isAtEnd.link(&jit);
         returnBoxedBoolean(jit, false);
         isFound.link(&jit);
+        lock.release();
         returnBoxedBoolean(jit, true);
         return;
     }
-    isAtEnd.link(&jit);
     jit.move(TrustedImm64(JSValue::encode(jsNumber(-1))), jit.result());
     jit.returnToCaller();
     isFound.link(&jit);
     jit.loadPtr(Address(thisGPR, JSObject::butterflyOffset()), element);
+    lock.release();
     jit.subPtr(element, cursor);
     jit.urshiftPtr(TrustedImm32(3), cursor);
     boxInt32(jit, cursor, jit.result());
@@ -1152,6 +1214,8 @@ static void concatPlainArrays(StubAssembler& jit, GPRReg scratch, JumpList& isLe
     copyElements(count);
     jit.loadPtr(Address(second, JSObject::butterflyOffset()), source);
     copyElements(countOfSecond);
+    if (s_handlerHasSharedReceiver)
+        Ownership::emitEndSection(jit);
     returnNewArray(jit, registers);
 }
 
@@ -1165,8 +1229,16 @@ static void emitArrayConcat(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     isOneElement.append(jit.branchIfNotCell(argument));
     isOneElement.append(jit.branchIfNotType(argument, ArrayType));
     callsHostFunction.append(branchIfNotPristine(jit, argument));
+    if (s_handlerHasSharedReceiver) {
+        jit.addPtr(TrustedImm32(Ownership::sectionUsesOtherCells), thisGPR, scratch);
+        Ownership::emitBeginSection(jit, scratch);
+        for (GPRReg array : { thisGPR, argument })
+            isOneElement.append(Ownership::branchUnlessOwned(jit, Ownership::Owned::ReadableCell, array, scratch));
+    }
     concatPlainArrays(jit, scratch, isOneElement);
     isOneElement.link(&jit);
+    if (s_handlerHasSharedReceiver)
+        Ownership::emitEndSection(jit);
     jit.move(argument, jit.reuseScratch(StubRegister::A2));
     jit.move(thisGPR, jit.reuseScratch(StubRegister::A1));
     jit.jumpToCallOfOperation(Entry::operationAOTArrayConcatGeneric);
@@ -1278,9 +1350,11 @@ static void emitArraySplice(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     };
     RELEASE_ASSERT(noOverlap(kind, from, butterfly, length, scratch, thisGPR, start, deleteCount, item, instanceGPR));
 
+    JumpList isInUse;
+    LockOfReceiver lock(jit, LockOfReceiver::Purpose::MoveElements, scratch, butterfly, isInUse);
     JumpList isLeftToOperation;
     JumpList takesOtherCount;
-    (inserts ? isLeftToOperation : takesOtherCount).append(jit.branch64(CCallHelpers::NotEqual, deleteCount, TrustedImm64(JSValue::encode(jsNumber(inserts ? 0 : 1)))));
+    (inserts || lock.isTaken() ? isLeftToOperation : takesOtherCount).append(jit.branch64(CCallHelpers::NotEqual, deleteCount, TrustedImm64(JSValue::encode(jsNumber(inserts ? 0 : 1)))));
     isLeftToOperation.append(jit.branchIfNotInt32(start));
     isLeftToOperation.append(branchIfNotPristine(jit, thisGPR));
     jit.loadPtr(Address(thisGPR, JSObject::butterflyOffset()), butterfly);
@@ -1344,6 +1418,7 @@ static void emitArraySplice(StubAssembler& jit, GPRReg scratch, JumpList& callsH
         jit.branch32(CCallHelpers::Above, length, from).linkTo(moveNext, &jit);
         comesLast.link(&jit);
         jit.store64(item, BaseIndex(butterfly, from, CCallHelpers::TimesEight));
+        lock.release();
         jit.jumpToStub(arrayLiteral(0));
     } else {
         jit.load64(BaseIndex(butterfly, from, CCallHelpers::TimesEight), scratch);
@@ -1374,9 +1449,12 @@ static void emitArraySplice(StubAssembler& jit, GPRReg scratch, JumpList& callsH
         wasLast.link(&jit);
         jit.store64(TrustedImm32(0), BaseIndex(butterfly, length, CCallHelpers::TimesEight));
         jit.store32(length, publicLength);
+        lock.release();
         jit.linkToStub(jit.branch32(CCallHelpers::Equal, kind, TrustedImm32(Int32Shape)), arrayLiteralWithInt32(1));
         jit.jumpToStub(arrayLiteral(1));
+    }
 
+    if (!takesOtherCount.empty()) {
         takesOtherCount.link(&jit);
         const NewArrayRegisters registers { kind, from, jit.reuseScratch(StubRegister::A5), scratch };
         const GPRReg target = registers.storage;
@@ -1414,6 +1492,8 @@ static void emitArraySplice(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     }
 
     isLeftToOperation.link(&jit);
+    lock.release();
+    isInUse.link(&jit);
     for (unsigned i = count; i--;)
         jit.move(argumentGPR(i), jit.reuseScratch(operands[i + 1]));
     jit.move(thisGPR, jit.reuseScratch(operands[0]));
@@ -1567,24 +1647,26 @@ static void emitArrayReverse(StubAssembler& jit, GPRReg scratch, JumpList& calls
     const GPRReg first = jit.reuseScratch(StubRegister::A3);
     const GPRReg element = jit.reuseScratch(StubRegister::A5);
     RELEASE_ASSERT(noOverlap(kind, butterfly, last, first, element, thisGPR, calleeGPR, instanceGPR));
+    LockOfReceiver lock(jit, LockOfReceiver::Purpose::MoveElements, kind, butterfly, callsHostFunction);
+    JumpList givesUp;
     jit.load8(Address(thisGPR, JSCell::indexingTypeAndMiscOffset()), kind);
     jit.and32(TrustedImm32(IndexingShapeAndWritabilityMask), kind);
     Jump holdsValues = jit.branch32(CCallHelpers::Equal, kind, TrustedImm32(ContiguousShape));
-    callsHostFunction.append(jit.branch32(CCallHelpers::NotEqual, kind, TrustedImm32(Int32Shape)));
+    givesUp.append(jit.branch32(CCallHelpers::NotEqual, kind, TrustedImm32(Int32Shape)));
     Jump holdsIntegers = jit.jump();
     holdsValues.link(&jit);
-    callsHostFunction.append(jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced))));
+    givesUp.append(jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced))));
     holdsIntegers.link(&jit);
-    callsHostFunction.append(branchIfNotPristine(jit, thisGPR));
+    givesUp.append(branchIfNotPristine(jit, thisGPR));
     jit.loadPtr(Address(thisGPR, JSObject::butterflyOffset()), butterfly);
     jit.load32(Address(butterfly, Butterfly::offsetOfPublicLength()), last);
-    callsHostFunction.append(jit.branch32(CCallHelpers::Above, last, TrustedImm32(mostValuesMovedByShiftInStub)));
+    givesUp.append(jit.branch32(CCallHelpers::Above, last, TrustedImm32(mostValuesMovedByShiftInStub)));
     Jump isEmpty = jit.branchTest32(CCallHelpers::Zero, last);
 
     jit.move(last, first);
     Label findHole = jit.label();
     jit.sub32(TrustedImm32(1), first);
-    callsHostFunction.append(jit.branchTest64(CCallHelpers::Zero, BaseIndex(butterfly, first, CCallHelpers::TimesEight)));
+    givesUp.append(jit.branchTest64(CCallHelpers::Zero, BaseIndex(butterfly, first, CCallHelpers::TimesEight)));
     jit.branchTest32(CCallHelpers::NonZero, first).linkTo(findHole, &jit);
 
     const GPRReg otherElement = kind;
@@ -1600,8 +1682,10 @@ static void emitArrayReverse(StubAssembler& jit, GPRReg scratch, JumpList& calls
     jit.branch32(CCallHelpers::Below, first, last).linkTo(swapNext, &jit);
     isAlone.link(&jit);
     isEmpty.link(&jit);
+    lock.release();
     jit.move(thisGPR, jit.result());
     jit.returnToCaller();
+    callsHostFunction.append(lock.releaseAt(givesUp));
 }
 
 static void emitArrayShift(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
@@ -1614,6 +1698,8 @@ static void emitArrayShift(StubAssembler& jit, GPRReg scratch, JumpList& callsHo
     const GPRReg index = kind;
     const GPRReg moved = jit.reuseScratch(StubRegister::A5);
     RELEASE_ASSERT(noOverlap(element, butterfly, last, kind, moved, thisGPR, calleeGPR, instanceGPR));
+    JumpList isInUse;
+    LockOfReceiver lock(jit, LockOfReceiver::Purpose::MoveElements, scratch, butterfly, isInUse);
     JumpList isLeftToOperation;
     jit.load8(Address(thisGPR, JSCell::indexingTypeAndMiscOffset()), kind);
     jit.and32(TrustedImm32(IndexingShapeAndWritabilityMask), kind);
@@ -1646,10 +1732,14 @@ static void emitArrayShift(StubAssembler& jit, GPRReg scratch, JumpList& callsHo
     isAlone.link(&jit);
     jit.store64(TrustedImm32(0), BaseIndex(butterfly, last, CCallHelpers::TimesEight));
     jit.store32(last, Address(butterfly, Butterfly::offsetOfPublicLength()));
+    lock.release();
     jit.move(element, jit.result());
     jit.returnToCaller();
 
     isLong.link(&jit);
+    // memmove() may tear an element under a reader.
+    if (lock.isTaken())
+        isLeftToOperation.append(jit.jump());
     isLeftToOperation.append(jit.branch32(CCallHelpers::AboveOrEqual, last, TrustedImm32(JSArray::shiftThreshold)));
     jit.load64(Address(butterfly), element);
     isLeftToOperation.append(jit.branchTest64(CCallHelpers::Zero, element));
@@ -1668,11 +1758,55 @@ static void emitArrayShift(StubAssembler& jit, GPRReg scratch, JumpList& callsHo
     jit.returnToCaller();
 
     isEmpty.link(&jit);
+    lock.release();
     jit.move(TrustedImm64(JSValue::encode(jsUndefined())), jit.result());
     jit.returnToCaller();
 
     isLeftToOperation.link(&jit);
+    lock.release();
+    isInUse.link(&jit);
     emitFirstCallThatFits(jit, scratch, callsHostFunction);
+}
+
+static void unshiftOntoSharedArrayWithRoom(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
+{
+    constexpr GPRReg item = argumentGPR(0);
+    const GPRReg butterfly = jit.reuseScratch(StubRegister::A1);
+    const GPRReg index = jit.reuseScratch(StubRegister::A2);
+    const GPRReg newLength = jit.reuseScratch(StubRegister::A3);
+    RELEASE_ASSERT(noOverlap(item, butterfly, index, newLength, scratch, thisGPR, calleeGPR, instanceGPR));
+
+    LockOfReceiver lock(jit, LockOfReceiver::Purpose::MoveElements, scratch, butterfly, callsHostFunction);
+    JumpList givesUp;
+    givesUp.append(branchIfNotPristine(jit, thisGPR));
+    jit.load8(Address(thisGPR, JSCell::indexingTypeAndMiscOffset()), scratch);
+    jit.and32(TrustedImm32(IndexingShapeAndWritabilityMask), scratch);
+    Jump holdsValues = jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(ContiguousShape));
+    givesUp.append(jit.branch32(CCallHelpers::NotEqual, scratch, TrustedImm32(Int32Shape)));
+    givesUp.append(jit.branchIfNotInt32(item));
+    Jump holdsIntegers = jit.jump();
+    holdsValues.link(&jit);
+    givesUp.append(jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced))));
+    givesUp.append(branchIfBarrierIsNeeded(jit, thisGPR, scratch));
+    holdsIntegers.link(&jit);
+    jit.loadPtr(Address(thisGPR, JSObject::butterflyOffset()), butterfly);
+    jit.load32(Address(butterfly, Butterfly::offsetOfPublicLength()), index);
+    givesUp.append(jit.branch32(CCallHelpers::Above, index, TrustedImm32(mostValuesMovedByShiftInStub)));
+    givesUp.append(jit.branch32(CCallHelpers::AboveOrEqual, index, Address(butterfly, Butterfly::offsetOfVectorLength())));
+
+    jit.add32(TrustedImm32(1), index, newLength);
+    Jump isEmpty = jit.branchTest32(CCallHelpers::Zero, index);
+    Label moveNext = jit.label();
+    jit.load64(BaseIndex(butterfly, index, CCallHelpers::TimesEight, -static_cast<int32_t>(sizeof(EncodedJSValue))), scratch);
+    jit.store64(scratch, BaseIndex(butterfly, index, CCallHelpers::TimesEight));
+    jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(1), index).linkTo(moveNext, &jit);
+    isEmpty.link(&jit);
+    jit.store64(item, Address(butterfly));
+    jit.store32(newLength, Address(butterfly, Butterfly::offsetOfPublicLength()));
+    lock.release();
+    boxInt32(jit, newLength, jit.result());
+    jit.returnToCaller();
+    callsHostFunction.append(lock.releaseAt(givesUp));
 }
 
 static void emitTableClear(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
@@ -2141,7 +2275,13 @@ bool receiverMayBeShared(BoxedCallForm form, const StubOptions& options)
 
 static BoxedCallForm boxedCallFormOf(TableMethod);
 
-// Any caller can get to the function itself. Operations and host functions lock their receiver, and the handlers do not.
+static bool locksReceiverItself(const BoxedCallHandler& handler)
+{
+    static constexpr std::array handlers { emitArrayConcat, emitArrayReverse, emitArraySearch, emitArrayShift, emitArraySlice, emitArraySplice };
+    return Ownership::isOn() && std::ranges::contains(handlers, handler.emit);
+}
+
+// Any caller can get to the function itself. Operations and host functions lock their receiver, and most handlers do not.
 static void emitBoxedCallHandler(StubAssembler& jit, const BoxedCallHandler& handler, GPRReg scratch, JumpList& callsHostFunction)
 {
     if (!receiverMayBeShared(handler.form, jit.options()))
@@ -2155,12 +2295,13 @@ static void emitBoxedCallHandler(StubAssembler& jit, const BoxedCallHandler& han
         jit.jumpToStub(pushToSharedArray());
         return;
     }
-    if (handler.emit == emitArraySplice && jit.key().count() < 4 && Ownership::isOn()) {
-        checkCalleeRealm(jit, scratch, callsHostFunction);
-        return callOperationOfArrayAndArguments(jit, jit.key().count() == 3 ? Entry::operationAOTArraySpliceItemGeneric : Entry::operationAOTArraySpliceGeneric);
-    }
-    if (handler.emit == emitArraySlice && Ownership::isOn())
-        return emitArraySlice(jit, scratch, callsHostFunction);
+    SetForScope isShared(s_handlerHasSharedReceiver, true);
+    if (locksReceiverItself(handler) && jit.key().count() < 4)
+        return handler.emit(jit, scratch, callsHostFunction);
+    if (handler.emit == emitArrayUnshift && jit.key().count() == 1 && Ownership::isOn())
+        return unshiftOntoSharedArrayWithRoom(jit, scratch, callsHostFunction);
+    if (handler.emit == emitArraySort && jit.key().count() == 1 && !jit.options().boxedCallsOutOfReach.get(static_cast<size_t>(handler.form)))
+        return emitEnterCompiledSort(jit, scratch, callsHostFunction);
     if (handler.calls.data() == arrayPopCalls && !jit.key().count() && Ownership::isOn()) {
         const GPRReg butterfly = jit.reuseScratch(StubRegister::A1);
         const GPRReg index = jit.reuseScratch(StubRegister::A2);

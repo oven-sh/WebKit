@@ -234,11 +234,10 @@ Integer SharedElementEmitter::appendOrElse(CellPointer array, Ownership::Owned k
     }));
 }
 
-void SharedElementEmitter::storeElementOrElse(const ValueContext& value, ValueID base, ValueID position, ValueID stored, Boxed boxed, LBasicBlock otherwise)
+void SharedElementEmitter::storeElementOrElse(const ValueContext& value, ValueID base, ValueID position, Ownership::Owned kind, LValue word, LBasicBlock otherwise)
 {
     auto [cell, index] = cellAndIndexOrElse(value, base, position, otherwise);
-    const Ownership::Owned kind = vectorThatTakes(singleElementSpan(stored));
-    inSectionOfOwner(kind, std::array { cell.value(), index.value(), boxed.value() }, otherwise, [kind, isInLoop = generator().paysForCodeInLine(value.block())](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+    inSectionOfOwner(kind, std::array { cell.value(), index.value(), word }, otherwise, [kind, isInLoop = generator().paysForCodeInLine(value.block())](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
         const GPRReg length = params[0].gpr();
         const GPRReg index = params[2].gpr();
         const GPRReg butterfly = params.gpScratch(0);
@@ -266,23 +265,65 @@ void SharedElementEmitter::storeElementOrElse(const ValueContext& value, ValueID
 
 static bool mayBeIndexOfOwnedVector(Representation representation, const Type& type)
 {
-    return representation == Representation::Int32 || representation == Representation::Int64 || (representation == Representation::JSValue && type.primitives & Primitive::Integer);
+    if (representation == Representation::JSValue || representation == Representation::Double)
+        return !!(type.primitives & Primitive::Integer);
+    return representation == Representation::Int32 || representation == Representation::Int64;
+}
+
+// The function ends its block. What follows is for a number that it has not stored, and for any other value.
+void SharedElementEmitter::tryWithRawDouble(ValueID stored, NOESCAPE const ScopedLambda<void(LValue, LBasicBlock)>& store)
+{
+    if (representationOf(stored) != Representation::Double)
+        return;
+    LBasicBlock needsBox = newBlock();
+    Number number = get(stored).as<Number>();
+    branchUnless(equal(number, number), needsBox);
+    store(m_out.bitCast(number.value(), Machine::Int64), needsBox);
+    m_out.appendTo(needsBox);
+    endSection();
 }
 
 void SharedElementEmitter::storeElement(const ValueContext& value, ValueID base, ValueID position, ValueID stored, NOESCAPE const ScopedLambda<void(Boxed)>& otherwise)
 {
-    Boxed boxed = storedValue(value, stored);
     if (!hasFormOfOwner(value) || !mayBeIndexOfOwnedVector(representationOf(position), typeOf(position)) || !typeOf(base).hasObjects())
-        return otherwise(boxed);
+        return otherwise(storedValue(value, stored));
     LBasicBlock asksStub = newBlock();
     LBasicBlock done = newBlock();
-    storeElementOrElse(value, base, position, stored, boxed, asksStub);
+    tryWithRawDouble(stored, [&](LValue word, LBasicBlock needsBox) {
+        storeElementOrElse(value, base, position, Ownership::Owned::Doubles, word, needsBox);
+        m_out.jump(done);
+    });
+    Boxed boxed = storedValue(value, stored);
+    storeElementOrElse(value, base, position, vectorThatTakes(singleElementSpan(stored)), boxed.value(), asksStub);
     m_out.jump(done);
     m_out.appendTo(asksStub);
     endSection();
     otherwise(boxed);
     m_out.jump(done);
     m_out.appendTo(done);
+}
+
+Condition SharedElementEmitter::tryStoreElement(const ValueContext& value, CellPointer array)
+{
+    Join<Condition> join(m_out);
+    const ValueID position = value->positionOperand();
+    const bool isInLine = hasFormOfOwner(value) && mayBeIndexOfOwnedVector(representationOf(position), typeOf(position));
+    if (isInLine) {
+        tryWithRawDouble(value->valueOperand(), [&](LValue word, LBasicBlock needsBox) {
+            storeElementOrElse(value, value->arrayOperand(), position, Ownership::Owned::Doubles, word, needsBox);
+            join.add(boolean(true));
+        });
+    }
+    Boxed stored = storedValue(value, value->valueOperand());
+    if (isInLine) {
+        LBasicBlock asksStub = newBlock();
+        storeElementOrElse(value, value->arrayOperand(), position, vectorThatTakes(std::array { value->valueOperand() }), stored.value(), asksStub);
+        join.add(boolean(true));
+        m_out.appendTo(asksStub);
+        endSection();
+    }
+    join.add(Condition(m_out.notZero64(callStub(value, tryPutSharedElement(), { array.value(), positionOf(value).value(), stored.value() }).first)));
+    return join.finish();
 }
 
 // The empty value where it is left to the function.
@@ -329,30 +370,45 @@ Integer SharedElementEmitter::lengthOf(const OperationContext& context, CellPoin
     return join.finish();
 }
 
+Boxed SharedElementEmitter::findLength(const OperationContext& context, Boxed receiver)
+{
+    auto askStub = [&] { return Boxed(callStub(context, findSharedLength(), { receiver.value() }).first); };
+    if (!generator().paysForCodeInLine(context.block()) || !readsInLine(context))
+        return askStub();
+    LBasicBlock asksStub = newBlock();
+    Join<Boxed> join(m_out);
+    branchUnless(isCell(receiver), asksStub);
+    join.add(boxInt32(low32(Integer(loadWithoutLock({ receiver.value() }, asksStub, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        emitLoadLengthIfSharedArray(jit, params[1].gpr(), params.gpScratch(0), params[0].gpr(), failed);
+    })))));
+    m_out.appendTo(asksStub);
+    join.add(askStub());
+    return join.finish();
+}
+
 bool SharedElementEmitter::readsElementInLine(const ValueContext& value, ValueID base, ValueID position)
 {
-    const Representation ofPosition = representationOf(position);
-    const bool mayBeIndex = ofPosition == Representation::Int32 || ofPosition == Representation::Int64 || (ofPosition == Representation::JSValue && typeOf(position).primitives & Primitive::Integer);
-    return readsInLine(value) && mayBeIndex && typeOf(base).hasObjects();
+    return readsInLine(value) && mayBeIndexOfOwnedVector(representationOf(position), typeOf(position)) && typeOf(base).hasObjects();
 }
 
 std::pair<CellPointer, Integer> SharedElementEmitter::cellAndIndexOrElse(const ValueContext& value, ValueID base, ValueID position, LBasicBlock otherwise)
 {
     Boxed object = boxedOperand(value, base);
-    Operand key = get(position);
     if (typeOf(base).primitives & Primitive::Absent)
         branchUnless(isNotEmpty(object), otherwise);
     if (typeOf(base).primitives)
         branchUnless(isCell(object), otherwise);
     Integer index;
     if (representationOf(position) == Representation::JSValue) {
-        branchUnless(isInt32(key.as<Boxed>()), otherwise);
-        index = zeroExtended(unboxInt32(key.as<Boxed>()));
-    } else if (representationOf(position) == Representation::Int64) {
-        index = key.as<Integer>();
+        Boxed key = get(position).as<Boxed>();
+        branchUnless(isInt32(key), otherwise);
+        index = zeroExtended(unboxInt32(key));
+    } else if (representationOf(position) == Representation::Int32)
+        index = zeroExtended(get(position).as<Word32>());
+    else {
+        index = representationOf(position) == Representation::Int64 ? get(position).as<Integer>() : emitter<ElementAccessEmitter>().indexOrElse(position, false, otherwise);
         branchUnless(below(index, integer(INT32_MAX)), otherwise);
-    } else
-        index = zeroExtended(key.as<Word32>());
+    }
     return { unboxCell(object), index };
 }
 
@@ -428,11 +484,50 @@ void SharedElementEmitter::generateRead(const ValueContext& value)
 void SharedElementEmitter::generateDestructuring(const ValueContext& value)
 {
     Boxed iterable = in<Boxed>(value->iterableOperand());
-    Pointer buffer = emitter<RuntimeCallEmitter>().uninitializedArgumentBuffer(value->count());
-    callVoidOperation(value, RuntimeOperation::DestructureIterable, { iterable, word32(value->count()), buffer });
+    constexpr uint32_t mostElementsInLine = 4;
+    const uint32_t count = value->count();
+    LBasicBlock done = newBlock();
+    Vector<Vector<ValueFromBlock, 2>, 8> taken(count);
+    if (value->readsListsByIndex() && count && count <= mostElementsInLine && readsInLine(value)) {
+        LBasicBlock outOfLine = newBlock();
+        branchUnless(isCell(iterable), outOfLine);
+        CellPointer list = unboxCell(iterable);
+        branchUnless(hasCellType(list, ArrayType), outOfLine);
+        branchUnless(emitter<ElementAccessEmitter>().isPristineArray(list, { PristineAspects::Storage, PristineAspects::Names }), outOfLine);
+        Vector<LValue, mostElementsInLine> loaded;
+        for (uint32_t i = 0; i < count; ++i) {
+            loaded.append(loadElementOrElse(SharedVector::Boxed, { list, integer(i) }, outOfLine, false));
+            branchUnless(isNotEmpty(Boxed(loaded.last())), outOfLine);
+        }
+        for (uint32_t i = 0; i < count; ++i)
+            taken[i].append(m_out.anchor(loaded[i]));
+        m_out.jump(done);
+        m_out.appendTo(outOfLine);
+    }
+
+    Pointer buffer = emitter<RuntimeCallEmitter>().uninitializedArgumentBuffer(count);
+    LBasicBlock isFilled = newBlock();
+    if (value->readsListsByIndex() && hasFormOfOwner(value)) {
+        LBasicBlock isOther = newBlock();
+        branchUnless(isCell(iterable), isOther);
+        branchUnless(hasCellType(unboxCell(iterable), ArrayType), isOther);
+        asOwner(unboxCell(iterable), Ownership::Owned::ReadableCell, isFilled, [&](LBasicBlock) {
+            callStub(value, destructureIterable(), { iterable.value(), m_out.constInt32(count), buffer.value() }, { .writesArgumentBuffer = true });
+        });
+        m_out.jump(isOther);
+        m_out.appendTo(isOther);
+    }
+    callVoidOperation(value, RuntimeOperation::DestructureIterable, { iterable, word32(count), buffer });
+    m_out.jump(isFilled);
+    m_out.appendTo(isFilled);
+    for (uint32_t i = 0; i < count; ++i)
+        taken[i].append(m_out.anchor(resultInBuffer(buffer, i).value()));
+    m_out.jump(done);
+
+    m_out.appendTo(done);
     Vector<Operand, 8> results;
-    for (uint32_t i = 0; i < value->count(); ++i)
-        results.append(resultInBuffer(buffer, i));
+    for (const auto& arms : taken)
+        results.append(Boxed(m_out.phi(Machine::Int64, arms)));
     defineResults(value, results.span());
 }
 
@@ -637,8 +732,10 @@ void SharedElementEmitter::generate(const ValueContext& value)
     else if (countsThatAreZero.contains(opcode))
         define(value, emitter<ConstantEmitter>().constantOf(jsNumber(0), value.representation()));
     else if (opcode == Opcode::GetContiguousIndex) {
-        Boxed element = findElementInLine(value, value->arrayOperand());
-        defineElement(value, select(isNotEmpty(element), element, undefined()));
+        defineElement(value, value->arrayOperand(), value->positionOperand(), [&] {
+            Boxed element = findElement(value, value->arrayOperand());
+            return select(isNotEmpty(element), element, undefined());
+        });
     } else if (opcode == Opcode::GetDoubleIndex) {
         Boxed element = findElementInLine(value, value->arrayOperand());
         defineElement(value, select(isNumber(element), element, boxedConstant(jsNaN())));
@@ -652,19 +749,9 @@ void SharedElementEmitter::generate(const ValueContext& value)
         storeElement(value, value->arrayOperand(), value->positionOperand(), value->valueOperand(), [&](Boxed stored) {
             callStub(value, putSharedElement(value->mode() != ECMAMode::Sloppy, sharedBaseOf(value)), { boxedOperand(value, value->arrayOperand()).value(), positionOf(value).value(), stored.value() });
         });
-    } else if (opcode == Opcode::TryPutByValDirect || opcode == Opcode::TryPutIndex) {
-        Boxed stored = storedValue(value, value->valueOperand());
-        Join<Condition> join(m_out);
-        if (ValueID position = value->positionOperand(); hasFormOfOwner(value) && mayBeIndexOfOwnedVector(representationOf(position), typeOf(position))) {
-            LBasicBlock asksStub = newBlock();
-            storeElementOrElse(value, value->arrayOperand(), position, value->valueOperand(), stored, asksStub);
-            join.add(boolean(true));
-            m_out.appendTo(asksStub);
-            endSection();
-        }
-        join.add(Condition(m_out.notZero64(callStub(value, tryPutSharedElement(), { array().value(), positionOf(value).value(), stored.value() }).first)));
-        defineAnswer(value, join.finish());
-    } else if (opcode == Opcode::HasArrayElement) {
+    } else if (opcode == Opcode::TryPutByValDirect || opcode == Opcode::TryPutIndex)
+        defineAnswer(value, tryStoreElement(value, array()));
+    else if (opcode == Opcode::HasArrayElement) {
         defineAnswer(value, either<Condition>(isNotEmpty(findElementInLine(value, value->arrayOperand())), [&] { return boolean(true); }, [&] {
             return callOperation<Condition>(value, RuntimeOperation::InByValAndCache, { boxedOperand(value, value->arrayOperand()), positionOf(value) }, { .isOnRarePath = true });
         }));
@@ -721,13 +808,18 @@ void SharedElementEmitter::generatePush(const InlineCall& call)
     if (count != 1 && !isInLine)
         return leaveToFunction(call);
     CellPointer array = cellOperand(call.receiver());
+    Join<Boxed> join(m_out);
+    if (isInLine && count == 1) {
+        tryWithRawDouble(call.argument(0), [&](LValue word, LBasicBlock needsBox) {
+            join.add(boxInt32(low32(appendOrElse(array, Ownership::Owned::Doubles, std::array { Boxed(word) }, needsBox))));
+        });
+    }
     Vector<ValueID, mostValuesInLine> arguments;
     Vector<Boxed, mostValuesInLine> values;
     for (ValueID argument : call.arguments()) {
         arguments.append(argument);
         values.append(storedValue(call.context(), argument));
     }
-    Join<Boxed> join(m_out);
     if (isInLine) {
         LBasicBlock asksStub = newBlock();
         join.add(boxInt32(low32(appendOrElse(array, vectorThatTakes(arguments.span()), values.span(), asksStub))));
@@ -752,13 +844,26 @@ bool SharedElementEmitter::tryGenerate(const InlineCall& call)
     auto receiver = [&] { return cellOperand(call.receiver()); };
     auto argument = [&](unsigned index) { return boxedOperand(context, call.argument(index)); };
     auto callWithKey = [&](TableMethod method) { return Boxed(callStub(context, methodOfSharedTable(method), { receiver().value(), argument(0).value() }).first); };
+    // The entry of the function has a stub for that.
+    auto splicesOneElement = [&] {
+        const int64_t count = call.numberOfArguments();
+        return (count == 2 || count == 3) && typeOf(call.argument(1)).isInteger() && typeOf(call.argument(1)).integers.isSubsetOf({ 3 - count, 3 - count });
+    };
     auto findWeakly = [&] { return callOperation<Boxed>(context, RuntimeOperation::FindInSharedWeakCollection, { receiver(), argument(0) }); };
 
     if (builtin == ArrayPop && call.canMiss()) {
         Boxed popped = pop(context, receiver());
         missUnless(call, isNotEmpty(popped));
         finish(call, popped);
-    } else if (builtin == ArraySplice && call.canMiss() && Ownership::isOn())
+    } else if (builtin == ArrayAt && call.canMiss() && call.numberOfArguments() && typeOf(call.argument(0)).isInteger()) {
+        Integer index = integerOperand(call.argument(0));
+        if (typeOf(call.argument(0)).integers.minimum < 0)
+            index = select(lessThan(index, 0), add(index, lengthOf(context, receiver())), index);
+        missUnless(call, below(index, integer(INT32_MAX)));
+        Boxed element(loadElementOrElse(SharedVector::Boxed, { receiver(), index }, missBlockOf(call), true));
+        missUnless(call, isNotEmpty(element));
+        finish(call, element);
+    } else if ((builtin == ArraySlice || (builtin == ArraySplice && !splicesOneElement())) && call.canMiss() && Ownership::isOn())
         return false;
     else if (isOneOf(ArrayAt, ArrayIndexOf, ArrayIncludes, ArrayConcat, ArrayShift, ArrayPop, ArraySlice, ArraySplice, ArrayUnshift, ArrayWith, ArrayToReversed, ArrayToSpliced))
         leaveToFunction(call);

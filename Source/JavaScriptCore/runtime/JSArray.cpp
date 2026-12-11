@@ -2789,6 +2789,14 @@ template JSArray* tryCloneArrayFromFast<ArrayFillMode::Undefined>(JSGlobalObject
 template JSArray* tryCloneArrayFromFast<ArrayFillMode::Empty>(JSGlobalObject*, JSValue);
 
 template<bool withThreads>
+static ALWAYS_INLINE unsigned lengthOfLockedArray(JSArray* array)
+{
+    if constexpr (withThreads)
+        return hasIndexedProperties(array->indexingType()) ? array->butterfly()->publicLength() : 0;
+    return array->length();
+}
+
+template<bool withThreads>
 static uint64_t calculateFlattenedLength(JSGlobalObject* globalObject, JSArray* sourceArray, uint64_t sourceLength, uint64_t depth)
 {
     assumeThreadsEnabledIs<withThreads>();
@@ -2833,7 +2841,7 @@ static uint64_t calculateFlattenedLength(JSGlobalObject* globalObject, JSArray* 
                 if (elementArray->holesMustForwardToPrototype()) [[unlikely]]
                     return std::numeric_limits<uint64_t>::max();
                 uint64_t newDepth = (depth == std::numeric_limits<uint64_t>::max()) ? depth : depth - 1;
-                uint64_t flatLength = calculateFlattenedLength<withThreads>(globalObject, elementArray, elementArray->length(), newDepth);
+                uint64_t flatLength = calculateFlattenedLength<withThreads>(globalObject, elementArray, lengthOfLockedArray<withThreads>(elementArray), newDepth);
                 RETURN_IF_EXCEPTION(scope, flatLength);
                 if (flatLength == std::numeric_limits<uint64_t>::max()) [[unlikely]]
                     return flatLength;
@@ -2969,7 +2977,7 @@ static uint64_t fastFlatIntoBuffer(JSGlobalObject* globalObject, T* resultBuffer
                 if (elementArray->holesMustForwardToPrototype()) [[unlikely]]
                     return std::numeric_limits<uint64_t>::max();
                 uint64_t newDepth = (depth == std::numeric_limits<uint64_t>::max()) ? depth : depth - 1;
-                resultIndex = fastFlatIntoBuffer<withThreads>(globalObject, resultBuffer, resultIndex, elementArray, elementArray->length(), newDepth, vectorLength);
+                resultIndex = fastFlatIntoBuffer<withThreads>(globalObject, resultBuffer, resultIndex, elementArray, lengthOfLockedArray<withThreads>(elementArray), newDepth, vectorLength);
                 RETURN_IF_EXCEPTION(scope, resultIndex);
                 if (resultIndex == std::numeric_limits<uint64_t>::max())
                     return std::numeric_limits<uint64_t>::max();

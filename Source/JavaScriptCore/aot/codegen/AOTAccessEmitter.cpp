@@ -304,7 +304,7 @@ Boxed AccessEmitter::readSharedProperty(const OperationContext& context, Boxed r
     };
     if (m_program.nameClassOf(key) != NameClass::Length)
         return readByName();
-    Boxed length(callStub(context, findSharedLength(), { receiver.value() }).first);
+    Boxed length = SharedElementEmitter(generator()).findLength(context, receiver);
     if (m_facts.sharing().mayRestrictObjects()) {
         auto found = [length] { return length; };
         length = either<Boxed>(isNotEmpty(length), [&] {

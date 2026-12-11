@@ -110,6 +110,9 @@ uint32_t takeFromOtherOwner(JSCell*);
 void close(JSCell*);
 void tryCloseForLoop(JSCell*);
 
+bool canFenceAllCores();
+void fenceAllCoresForLoops();
+
 // For a push that the stub could not do. Zero if the array has to be locked for it, or else the new length.
 uint32_t tryAppendWithoutLock(Instance&, JSArray*, JSValue);
 

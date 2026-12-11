@@ -361,6 +361,9 @@ An operation that the sharing analysis does not call shared has the code that it
 stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
 `AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push, pop or grow a full vector under it. The reads are in line too, except in code that is rare or runs once.
 They compare the index with the length before the second look at the header, which then vouches for both.
+Where the library tests for an element and then reads it unchecked, as `map()` and its like do, the walk makes one such read of the two, so nothing of
+the storage is kept over a callback. With [owners](#owners), the entries of `indexOf()`, `includes()`, `slice()`, `shift()`, `unshift()`, `reverse()` and `splice()` are
+stubs that lock, and that of `concat()` is one section.
 Others find keys in a `Map` or a `Set`, insert into it and step through it under the lock.
 Everything else is left to an operation or
 to the native function, which lock. The unit is compiled again closed, in generic forms, if a shared operation loads storage itself, or calls a stub or an operation for which
@@ -648,11 +651,17 @@ operations are optimized as in a program without threads, and so are shared ones
 ## Bursts
 
 The typed copy of an innermost loop that calls nothing can be a *burst* (`aot/walk/AOTBursts.h`). It has the code that it has without threads, and no poll.
-Every 2048 turns it *pauses*, and goes on in the loop's generic copy if another thread needs it to.
+Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loop's generic copy if another thread needs it to.
 
-- **Lists.** The test of a shared list's storage also shares its lock, through a slot of the thread (`LoopHolds`), and every exit empties the slots. So shape,
+- **Lists.** The test of a shared list's storage also shares its lock, through a slot of the `Instance` (`LoopHolds`), and every exit empties the slots. So shape,
   butterfly and length stay, and threads that loop over one list write to no common memory but its elements. The test fails rather than wait, and nothing
-  locks, allocates or throws while a list is held, so a burst is in no cycle of waiters. A pause ends the burst if a writer has set the held bit.
+  locks or allocates while a list is held, so a burst is in no cycle of waiters. A pause ends the burst if a writer has set the held bit.
+  A test for `null` or for a dead zone may throw if the unit has no handler for it: `operationAOTThrowAtSite()` empties the slots first.
+- **Fences.** With [owners](#owners) the loop fills its slot with a plain store. It then holds a list that has its own tag, and whoever takes that tag off
+  has to set the shared bit for it (`keepHoldWithoutTag()`). It also holds one that has the shared bit, unless it has been told to fence. A writer that finds
+  the shared bit tells all threads to, fences all cores once, and reads the slots. A thread stops fencing after 8192 holds.
+- **Rows.** A loop that takes another row in each turn holds it by the comparison that tests its kind. A row that stays the same is read in front of the
+  burst as a guess, and again once the list of rows is held.
 - **Writers.** Taking the shared bit back costs a writer up to those 2048 turns, or a time slice if the loop's thread is not running. Loops do not set the
   bit again for twenty times as long as that took, up to 100 ms, and run their generic copies meanwhile.
 - **Reads.** A shared field, variable or element that the loop does not write may be read in front of it. A pause makes those loads again, and ends the burst
@@ -662,7 +671,8 @@ Every 2048 turns it *pauses*, and goes on in the loop's generic copy if another 
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
 
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that
-burst. A burst is at most unrolled. One that has ended begins again only when its loop is next entered.
+burst. A burst is unrolled, and on x86-64 vectorized. Of the rewrites of loop nests it gets only the sums of several columns at once, which hold no list while they store.
+One that has ended begins again only when its loop is next entered.
 
 ## Which compiled programs have threads
 
