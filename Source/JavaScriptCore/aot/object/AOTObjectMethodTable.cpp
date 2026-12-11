@@ -91,7 +91,7 @@ void Object::restrictToCurrentThread(JSGlobalObject* globalObject)
     auto staysInSlot = [](const FieldData& field) {
         return !field.isPrivate() && !field.isBrand() && (!field.canLeaveSlot() || field.flags & fieldIsNeverRedefined || field.getterIsProven || field.setterIsProven);
     };
-    if (layout().impossibleMutations().containsAny({ ObjectMutation::AddProperty, ObjectMutation::RedefineProperty }) || std::ranges::any_of(layout().fields(), staysInSlot)) {
+    if (layout().impossibleMutations().containsAny({ ObjectMutation::AddProperty, ObjectMutation::RedefineProperty, ObjectMutation::ChangePrototype }) || std::ranges::any_of(layout().fields(), staysInSlot)) {
         throwTypeError(globalObject, scope, "Thread.restrict cannot restrict this kind of object"_s);
         return;
     }
@@ -109,7 +109,9 @@ void Object::restrictToCurrentThread(JSGlobalObject* globalObject)
     at<uint32_t>(offsetOfOrderWord) |= orderWordHasFieldOutsideSlot;
     setBearsMark(true);
     didChangeExtraProperties(vm);
+    setVariantOfStructure(vm, state().objects->structures.asRestricted(vm, compiledStructure()));
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Change, nullptr);
+    didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Prototype, nullptr);
     didChangeIndexedProperties(vm, *this, interceptedIndexedAccesses);
 }
 
@@ -124,6 +126,20 @@ static ALWAYS_INLINE bool refusesCurrentThread(JSGlobalObject* globalObject, con
 {
     const Object& object = *uncheckedDowncast<Object>(cell);
     return object.isRestricted() && throwIfRestrictedToOtherThread(globalObject, object);
+}
+
+const ClassInfo* Object::infoOfRestricted()
+{
+    static LazyNeverDestroyed<ClassInfo> subclass;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        MethodTable methods = s_info.methodTable;
+        methods.getPrototype = [](JSObject* object, JSGlobalObject* globalObject) {
+            return throwIfRestrictedToOtherThread(globalObject, *uncheckedDowncast<Object>(object)) ? JSValue() : object->getPrototypeDirect();
+        };
+        subclass.construct(ClassInfo { s_info.className, &s_info, nullptr, nullptr, std::nullopt, methods, s_info.staticClassSize, false, s_info.cellVisitKind });
+    });
+    return &subclass.get();
 }
 
 void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingProperty leaving, SlotExitReason reason)

@@ -254,7 +254,7 @@ JSValue PropertyCacheOfThread::get(JSGlobalObject* globalObject, JSValue base, J
     if (name == vm.propertyNames->length) {
         if (base.isString())
             return jsNumber(asString(base)->length());
-        if (isJSArray(base))
+        if (isJSArray(base) && !isRestrictedToThread(base.asCell()))
             return jsNumber(asArray(base)->length());
     }
 

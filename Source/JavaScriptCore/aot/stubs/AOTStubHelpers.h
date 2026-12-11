@@ -147,6 +147,7 @@ struct StorageGrowth {
     GPRReg storage;
     GPRReg scratch;
     std::optional<GPRReg> addedValue;
+    bool objectIsLocked { false };
 };
 void growOutOfLineStorage(StubAssembler&, const StorageGrowth&, JumpList& slowPath);
 [[nodiscard]] AssemblyHelpers::FreeListRefill createOutOfLineStorage(StubAssembler&, const StorageGrowth&, JumpList& slowPath);

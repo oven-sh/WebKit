@@ -1,4 +1,4 @@
-//@ requireOptions("--useJSThreads=1")
+//@ requireOptions("--useJSThreads=1", "--useDollarVM=1")
 load("./resources/harness.js", "caller relative");
 
 class Point {
@@ -15,7 +15,6 @@ const kinds = {
     frozen: () => Object.freeze({ key: 1, 0: 1 }),
     dictionary: () => { const object = { key: 1 }; for (let i = 0; i < 200; i++) object["p" + i] = i; delete object.p0; return object; },
     instance: () => new Point,
-    prototype: () => Object.getPrototypeOf(Object.create({ key: 1 })),
     literalArray: () => [1, 2, 3],
     doubleArray: () => withKey([1.5, 2.5]),
     stringArray: () => ["b", , "a"],
@@ -31,6 +30,9 @@ const kinds = {
     error: () => withKey(new RangeError("message")),
     arrayBuffer: () => new ArrayBuffer(8),
     dataView: () => new DataView(new ArrayBuffer(8)),
+    promise: () => Promise.resolve(1),
+    proxy: () => new Proxy({ key: 1 }, { get: (target, key, receiver) => key === "missing" ? 3 : Reflect.get(target, key, receiver) }),
+    proxyOfArray: () => new Proxy([1, 2], {}),
 };
 
 // Each of these would call a trap if the object were a Proxy.
@@ -69,6 +71,8 @@ const operations = [
     o => Object.create(o).key,
     o => Object.create(o)[0],
     o => { const child = Object.create(o); child.key = 2; return Object.keys(child); },
+    o => { const child = Object.create(o); child[0] = 2; return Object.keys(child); },
+    o => { const child = Object.setPrototypeOf([1], o); child[7] = 2; return Object.keys(child); },
     o => { const keys = []; for (const key in Object.create(o)) keys.push(key); return keys; },
     o => new Proxy(o, {}).key,
     o => { new (class extends (function () { return o; }) { field = 1; }); },
@@ -135,8 +139,8 @@ function outcome(operation, object) {
     }
 }
 
-const failures = [];
-for (const [kind, create] of Object.entries(kinds)) {
+function checkKind(kind, create) {
+    const failures = [];
     // Nothing changes for the owner.
     for (const operation of operations) {
         const expected = outcome(operation, create()), actual = outcome(operation, Thread.restrict(create()));
@@ -147,6 +151,9 @@ for (const [kind, create] of Object.entries(kinds)) {
     // Another thread is refused, even where it has cached how to do the same to such an object.
     const objects = operations.map(() => Thread.restrict(create()));
     new Thread(() => operations.forEach((operation, i) => {
+        // Atomics throws a TypeError for every proxy.
+        if (kind.startsWith("proxy") && String(operation).includes("Atomics"))
+            return;
         for (const object of [create(), create(), create(), objects[i], objects[i]]) {
             let error;
             try {
@@ -163,8 +170,10 @@ for (const [kind, create] of Object.entries(kinds)) {
         if (outcome(() => {}, objects[i]) !== untouched)
             failures.push(`${kind}: ${operation} changed the object`);
     });
+    assert(!failures.length, "\n" + failures.join("\n"));
 }
-assert(!failures.length, "\n" + failures.join("\n"));
+for (const [kind, create] of Object.entries(kinds))
+    checkKind(kind, create);
 
 const shouldBeRefused = func => shouldThrow(() => new Thread(func).join(), ConcurrentAccessError);
 
@@ -200,23 +209,6 @@ const shouldBeRefused = func => shouldThrow(() => new Thread(func).join(), Concu
     }
 }
 
-// What a thread has cached about this very object does not outlast the restriction.
-{
-    const prototype = { inherited: 1 }, child = Object.create(prototype), array = [1, 2, 3];
-    const readers = [() => prototype.inherited, () => child.inherited, () => child.missing, () => array.length, () => array[0]];
-    for (let i = 0; i < 100; i++)
-        readers.forEach(read => read());
-    shouldThrow(() => {
-        for (const value of array)
-            new Thread(() => { if (value === 1) [prototype, array].forEach(object => Thread.restrict(object)); }).join();
-    }, ConcurrentAccessError);
-    for (const read of readers) {
-        shouldThrow(read, ConcurrentAccessError);
-        // This one runs on the native thread that the owner had.
-        shouldBeRefused(read);
-    }
-}
-
 // An array can be restricted in the middle of an operation on it.
 for (const operation of [
     (array, restrict) => { for (const value of array) restrict(); },
@@ -244,6 +236,68 @@ for (const operation of [
     shouldBe(wins.reduce((a, b) => a + b), 300);
 }
 
+// A function can be restricted through a proxy. The traps get what they always got, and it can still be revoked.
+{
+    function target() { return new.target ?? 1; }
+    const handler = { has(object) { return this === handler && object === target; } };
+    const { proxy, revoke } = Proxy.revocable(target, handler);
+    const uses = [() => proxy() === 1, () => new proxy === proxy, () => "key" in proxy, () => Thread.restrict(proxy) === proxy];
+    for (let i = 0; i < 100; i++)
+        uses.slice(0, 3).forEach(use => use());
+    Thread.restrict(proxy);
+    for (const use of uses) {
+        assert(use());
+        shouldBeRefused(use);
+    }
+    assert(new Thread(() => "key" in new Proxy(target, handler)).join());
+    revoke();
+    shouldThrow(() => Thread.restrict(proxy)(), TypeError);
+}
+
+// Only the owner can wait for a promise. Any thread can settle it.
+asyncTest(async () => {
+    const { promise, resolve } = Promise.withResolvers();
+    Thread.restrict(promise);
+    new Thread(resolve, 1).join();
+    for (const wait of [
+        async () => await promise,
+        async () => promise,
+        async () => Promise.prototype.then.call(promise),
+        async () => Promise.prototype.catch.call(promise),
+        async () => Promise.prototype.finally.call(promise),
+        async () => (Promise.resolve(promise), 1),
+        async () => (await Promise.all([promise]))[0],
+        async () => Promise.race([promise]),
+        async () => { for await (const value of [promise]) return value; },
+        async () => (await async function* () { yield promise; }().next()).value,
+    ]) {
+        shouldBe(await wait(), 1);
+        await shouldReject(new Thread(wait).asyncJoin(), ConcurrentAccessError);
+    }
+});
+
 // What could not be enforced is not accepted.
-for (const value of [undefined, 1, "string", () => {}, new Uint8Array(1), Promise.resolve(), new Proxy({}, {}), globalThis, Object.prototype, Array.prototype, new Lock])
+for (const value of [undefined, 1, "string", () => {}, new Uint8Array(1), globalThis, Object.prototype, Array.prototype, new Lock])
     shouldThrow(() => Thread.restrict(value), TypeError);
+
+// The rest restricts objects that already have heirs, after which no array takes a fast path.
+assert(!$vm.isHavingABadTime(globalThis));
+
+// What a thread has cached about this very object does not outlast the restriction.
+{
+    const prototype = { inherited: 1 }, child = Object.create(prototype), array = [1, 2, 3];
+    const readers = [() => prototype.inherited, () => child.inherited, () => child.missing, () => array.length, () => array[0]];
+    for (let i = 0; i < 100; i++)
+        readers.forEach(read => read());
+    shouldThrow(() => {
+        for (const value of array)
+            new Thread(() => { if (value === 1) [array, prototype].forEach(object => Thread.restrict(object)); }).join();
+    }, ConcurrentAccessError);
+    for (const read of readers) {
+        shouldThrow(read, ConcurrentAccessError);
+        // This one runs on the native thread that the owner had.
+        shouldBeRefused(read);
+    }
+}
+
+checkKind("prototype", () => Object.getPrototypeOf(Object.create({ key: 1 })));

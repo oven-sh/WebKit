@@ -2018,7 +2018,8 @@ bool CallInWalkBuiltins::chooseForm()
         bool stubDoesSameWork = !m_walker.isInLoop() && implementation.inlineBuiltin == InlineBuiltin::ArrayAt;
         bool pushesSeveralOnce = implementation.inlineBuiltin == InlineBuiltin::ArrayPush && m_arguments.size() > 1 && !m_walker.isInRepeatedCode();
         bool needsLockOfDate = implementation.inlineBuiltin == InlineBuiltin::DateSetTime && m_walker.accessesSharedState();
-        if (stubDoesSameWork || pushesSeveralOnce || needsLockOfDate || (m_inlineForm != InlineForm::TwoWay && hostReadsMembersFirstIn(m_table, *m_overload)))
+        bool mayRefuseThread = implementation.inlineBuiltin == InlineBuiltin::GetPrototypeOf && m_inlineForm == InlineForm::Whole && m_walker.accessesSharedState() && m_walker.facts().sharing().mayRestrictObjects();
+        if (stubDoesSameWork || pushesSeveralOnce || needsLockOfDate || mayRefuseThread || (m_inlineForm != InlineForm::TwoWay && hostReadsMembersFirstIn(m_table, *m_overload)))
             m_inlineForm = InlineForm::Call;
     }
     if (m_inlineForm != InlineForm::Whole && !hasNativeEntry())

@@ -75,3 +75,23 @@ inParallel(3, thread => {
         }
     }
 });
+
+// A transfer has the length of the last resize that succeeded.
+for (let round = 0; round < 100; ++round) {
+    const buffer = new ArrayBuffer(0, { maxByteLength: 200 });
+    const [resized, transferred] = inParallel(2, thread => {
+        if (thread) {
+            while (!buffer.byteLength) { }
+            return (round & 1 ? buffer.transfer() : buffer.transferToFixedLength()).byteLength;
+        }
+        let length = 0;
+        try {
+            for (; length < 200; ++length)
+                buffer.resize(length + 1);
+        } catch (error) {
+            assert(error instanceof TypeError, String(error));
+        }
+        return length;
+    });
+    shouldBe(transferred, resized);
+}

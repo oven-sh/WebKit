@@ -1106,6 +1106,11 @@ static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& reg
     isLoaded.link(&jit);
 }
 
+void findNameOfKey(StubAssembler& jit, GPRReg key, GPRReg uid, const std::array<GPRReg, 4>& scratches, JumpList& hasNoName)
+{
+    loadNameOfKeyCell(jit, { .base = InvalidGPRReg, .key = key, .uid = uid, .structureID = scratches[0], .entry = scratches[1], .header = scratches[2], .payload = scratches[3] }, StructureIDOfBase::IsNotLoaded, hasNoName);
+}
+
 static ProbedSlot findKeyedSlot(StubAssembler& jit, SlotAccess access, const KeyedProbeRegisters& registers, StructureIDOfBase structureIDOfBase, JumpList& hasNoName, JumpList& isInNoTable)
 {
     loadNameOfKeyCell(jit, registers, structureIDOfBase, hasNoName);

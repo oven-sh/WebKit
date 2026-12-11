@@ -105,7 +105,7 @@ bool promiseSpeciesWatchpointIsValid(VM& vm, JSPromise* thisObject)
 
     ASSERT(globalObject->promiseSpeciesWatchpointSet().state() != ClearWatchpoint);
     auto* promisePrototype = globalObject->promisePrototype();
-    if (promisePrototype != structure->storedPrototype(thisObject))
+    if (promisePrototype != structure->storedPrototype(thisObject) || isRestrictedToThread(thisObject))
         return false;
 
     if (!thisObject->hasCustomProperties())

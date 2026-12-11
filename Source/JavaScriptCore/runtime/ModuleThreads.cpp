@@ -39,6 +39,10 @@ namespace ModuleThreadsInternal {
 using Record = ModuleClaim::Record;
 using Status = CyclicModuleRecord::Status;
 
+// An import is given up first, because that does not show anybody a module that is half evaluated.
+static constexpr Seconds periodOfDeadlockCheckForImports = 50_ms;
+static constexpr Seconds periodOfDeadlockCheckForClaims = 250_ms;
+
 // A thread that is blocked, for a claim or in join().
 struct Wait {
     VM* vm;
@@ -169,9 +173,13 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
         }
 
         auto awaited = std::ranges::find_if(unfinished, [&](Record* claim) {
-            return claim->owner != &vm && !wasStartedIn(vm, claim) && !waitsFor(claim->owner, vm);
+            return claim->owner != &vm && !wasStartedIn(vm, claim) && !waitsFor(claim->owner, vm) && !claim->threadsThatGaveUp.contains(JSThread::currentID(vm));
         });
         if (awaited == unfinished.end()) {
+            for (Record* claim : unfinished) {
+                if (claim->owner != &vm)
+                    claim->wasSeenByOtherThread.store(true);
+            }
             if (Record* own = unfinished.isEmpty() ? nullptr : innermostOwnedBy(vm)) {
                 for (Record* claim : unfinished)
                     own->unfinished.appendIfNotContains(claim);
@@ -182,14 +190,17 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
         Ref waiter = ThreadWaiter::createSync(vm);
         waits.append({ &vm, vm.groupMember()->thread, *awaited, waiter.ptr(), nullptr });
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+        bool isDeadlock;
         {
             DropLockForScope dropLock(locker);
-            waiter->sleep();
+            isDeadlock = waiter->sleepAndFindDeadlock(periodOfDeadlockCheckForClaims);
         }
+        bool wasStillWaiting = waits.removeFirstMatching([&](auto& wait) {
+            return wait.vm == &vm;
+        });
+        if (wasStillWaiting && isDeadlock)
+            (*awaited)->threadsThatGaveUp.append(JSThread::currentID(vm));
         if (scope.exception()) {
-            waits.removeFirstMatching([&](auto& wait) {
-                return wait.vm == &vm;
-            });
             isCyclic = true;
             return true;
         }
@@ -709,17 +720,22 @@ static CyclicModuleRecord* findResumedCompiledModule(VM& vm)
 }
 #endif
 
+// A compiled body goes on after an await without making a claim.
+void ModuleClaim::takeForResumedCompiledModule([[maybe_unused]] VM& vm)
+{
+#if ENABLE(AOT)
+    if (CyclicModuleRecord* module = findResumedCompiledModule(vm)) {
+        ModuleLocker moduleLocker;
+        take(vm, module);
+    }
+#endif
+}
+
 auto ModuleClaim::claimForNewThread(VM& vm) -> RefPtr<Record>
 {
     using namespace ModuleThreadsInternal;
-#if ENABLE(AOT)
-    // A compiled body goes on after an await without making a claim.
     ModuleClaim claimOfCompiledBody;
-    if (CyclicModuleRecord* module = findResumedCompiledModule(vm)) {
-        ModuleLocker moduleLocker;
-        claimOfCompiledBody.take(vm, module);
-    }
-#endif
+    claimOfCompiledBody.takeForResumedCompiledModule(vm);
     auto& claims = Claims::singleton();
     RefPtr<Record> innermost;
     Vector<Record*, 1> asyncClaims;
@@ -776,6 +792,7 @@ JSPromise* ModuleClaim::promiseForNewThread(VM& vm)
 ModuleClaim::JoinScope::JoinScope(VM& vm, JSThread& joined)
     : m_vm(vm)
 {
+    m_claimOfCompiledBody.takeForResumedCompiledModule(vm);
     auto& claims = ModuleThreadsInternal::Claims::singleton();
     Locker locker { claims.lock };
     claims.waits.append({ &vm, vm.groupMember()->thread, nullptr, nullptr, &joined });
@@ -884,7 +901,74 @@ void executeImportersWithThreads(JSGlobalObject* globalObject, CyclicModuleRecor
     ModuleThreadsInternal::executeReadyModulesFrom(globalObject, module);
 }
 
-JSPromise* settleOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promise, CyclicModuleRecord*)
+AwaitedImports::AwaitedImports() = default;
+AwaitedImports::~AwaitedImports() = default;
+
+Ref<AwaitedImports> AwaitedImports::add(VM& vm, Import&& import)
+{
+    RefPtr<AwaitedImports>& own = vm.groupMember()->thread->awaitedImports();
+    if (!own)
+        own = adoptRef(*new AwaitedImports);
+    Locker locker { own->m_lock };
+    own->m_imports.append(WTF::move(import));
+    return *own;
+}
+
+bool AwaitedImports::remove(JSPromise* result)
+{
+    Locker locker { m_lock };
+    if (RefPtr waiter = std::exchange(m_waiter, nullptr))
+        waiter->wake();
+    return m_imports.removeFirstMatching([&](auto& import) {
+        return import.result == result;
+    });
+}
+
+unsigned AwaitedImports::count(VM& vm)
+{
+    JSThread* thread = vm.groupMember()->thread;
+    AwaitedImports* own = thread ? thread->awaitedImports().get() : nullptr;
+    if (!own)
+        return 0;
+    Locker locker { own->m_lock };
+    own->m_imports.removeAllMatching([](auto& import) {
+        RefPtr ticket = import.ticket.get();
+        return !ticket || ticket->isCancelled();
+    });
+    return own->m_imports.size();
+}
+
+bool AwaitedImports::sleepAndFindDeadlock(VM& vm, unsigned count)
+{
+    AwaitedImports& own = *vm.groupMember()->thread->awaitedImports();
+    Ref waiter = ThreadWaiter::createSync(vm);
+    {
+        Locker locker { own.m_lock };
+        if (own.m_imports.size() != count)
+            return false;
+        own.m_waiter = waiter.ptr();
+    }
+    return waiter->sleepAndFindDeadlock(ModuleThreadsInternal::periodOfDeadlockCheckForImports);
+}
+
+void AwaitedImports::giveUpLatest(VM& vm)
+{
+    AwaitedImports& own = *vm.groupMember()->thread->awaitedImports();
+    Locker locker { own.m_lock };
+    if (own.m_imports.isEmpty())
+        return;
+    Import import = own.m_imports.takeLast();
+    locker.unlockEarly();
+    vm.deferredWorkTimer->scheduleWorkSoonIfActive(import.ticket, [&vm, result = import.result, evaluated = import.evaluated](DeferredWorkTimer::Ticket&) {
+        ModuleLocker moduleLocker;
+        if (evaluated && isCyclicAcrossThreads(vm, ModuleThreadsInternal::rootOfCycle(evaluated)))
+            result->fulfill(vm, jsUndefined());
+        else
+            result->reject(vm, createError(result->realm(), "Deadlock: the imported module cannot finish while every other thread is blocked. Use asyncJoin() instead of join()"_s));
+    });
+}
+
+JSPromise* settleOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promise, CyclicModuleRecord* evaluated)
 {
     VM& vm = globalObject->vm();
     if (promise->status() != JSPromise::Status::Pending)
@@ -899,8 +983,16 @@ JSPromise* settleOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promis
     };
     // A top-level await that never ends does not keep the process alive. Running threads do.
     auto type = vm.isThreadVM() ? DeferredWorkTimer::WorkType::ImminentlyScheduled : DeferredWorkTimer::WorkType::AtSomePoint;
-    auto ticket = vm.deferredWorkTimer->addPendingWork(type, vm, result, { promise });
-    ModuleThreadsInternal::whenSettled(globalObject, promise, [home = &vm, ticket = WTF::move(ticket), settle](JSGlobalObject* globalObject) {
+    Vector<JSCell*> cells { promise };
+    if (evaluated)
+        cells.append(evaluated);
+    auto ticket = vm.deferredWorkTimer->addPendingWork(type, vm, result, WTF::move(cells));
+    RefPtr<AwaitedImports> imports;
+    if (vm.groupMember()->thread)
+        imports = AwaitedImports::add(vm, { result, evaluated, ticket });
+    ModuleThreadsInternal::whenSettled(globalObject, promise, [home = &vm, ticket = WTF::move(ticket), imports = WTF::move(imports), result, settle](JSGlobalObject* globalObject) {
+        if (imports && !imports->remove(result))
+            return;
         bool isHome = &globalObject->vm() == home;
         if (isHome)
             settle(*home);

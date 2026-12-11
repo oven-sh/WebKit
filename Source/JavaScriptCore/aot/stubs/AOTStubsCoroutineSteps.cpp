@@ -71,6 +71,17 @@ StubSignature signatureOfStepAsyncIteratorInEngine(StubKey)
     return signatureWithResumeMode({ gprOf(StubRegister::A0), gprOf(StubRegister::A1), gprOf(StubRegister::A2), gprOf(StubRegister::T13), gprOf(StubRegister::T9) });
 }
 
+// A driver goes on in the async context of whatever ends its step. With threads a loop has to keep its own, as in the interpreter.
+// So it steps as `await generator.next()` does, but for the two ends of a step that the stub has for a driver.
+static constexpr int32_t consumerIsLoopWithThreads = 256;
+
+static Jump branchUnlessConsumerIsLoop(StubAssembler& jit, GPRReg consumer)
+{
+    if (jit.options().usesThreads)
+        return jit.branchTest32(CCallHelpers::Zero, consumer, TrustedImm32(consumerIsLoopWithThreads));
+    return jit.branchTest32(CCallHelpers::NonZero, consumer, TrustedImm32(consumerOfStepAwaitsCall));
+}
+
 void generateStepAsyncGenerator(StubAssembler& jit)
 {
     using ResumeModeOfRequest = JSAsyncGenerator::AsyncGeneratorResumeMode;
@@ -93,7 +104,14 @@ void generateStepAsyncGenerator(StubAssembler& jit)
     mayNotContinue.link(&jit);
 
     JumpList stepsInEngine;
-    Jump goesByDriver = jit.branchTest32(CCallHelpers::Zero, consumer, TrustedImm32(consumerOfStepAwaitsCall));
+    JumpList goesByDriver;
+    if (jit.options().usesThreads) {
+        Jump awaitsCall = jit.branchTest32(CCallHelpers::NonZero, consumer, TrustedImm32(consumerOfStepAwaitsCall));
+        jit.or32(TrustedImm32(consumerOfStepAwaitsCall), consumer);
+        jit.or32(TrustedImm32(consumerIsLoopWithThreads), consumer);
+        awaitsCall.link(&jit);
+    } else
+        goesByDriver.append(jit.branchTest32(CCallHelpers::Zero, consumer, TrustedImm32(consumerOfStepAwaitsCall)));
     Jump keepsNoAsyncContext = emitBranchIfTracksNoAsyncContext(jit, word);
     jit.and32(TrustedImm32(~bodyMayContinue), consumer);
     keepsNoAsyncContext.link(&jit);
@@ -266,6 +284,7 @@ void generateRunAsyncGeneratorStep(StubAssembler& jit)
     Jump isNotCell = jit.branchIfNotCell(result);
     Jump isNotSentinel = jit.branchIfNotType(result, SentinelType);
     suspendsConsumer.append(jit.branchTest32(CCallHelpers::Zero, consumer, TrustedImm32(consumerOfStepAwaitsCall)));
+    Label notesContextOfAwait = jit.label();
     jit.load64(Address(fp, StepFrame::offsetOfDriver), word);
     Jump isFrameOfFunction = jit.branchTest32(CCallHelpers::Zero, consumer, TrustedImm32(consumerIsAsyncGenerator));
     jit.load64(fieldOf(word, AsyncGeneratorField::Frame), word);
@@ -297,7 +316,7 @@ void generateRunAsyncGeneratorStep(StubAssembler& jit)
     jit.returnToCaller();
 
     hasReturned.link(&jit);
-    finishesInEngine.append(jit.branchTest32(CCallHelpers::NonZero, consumer, TrustedImm32(consumerOfStepAwaitsCall)));
+    finishesInEngine.append(branchUnlessConsumerIsLoop(jit, consumer));
     emitBranchUnlessOnlyRequestSettles(jit, generator, word, other, finishesInEngine);
     emitFinishOnlyRequest(jit, generator, static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Completed), word);
     emitNoteAwaitPassedOnStack(jit, consumer, word);
@@ -307,9 +326,12 @@ void generateRunAsyncGeneratorStep(StubAssembler& jit)
     jit.returnToCaller();
 
     finishesInEngine.link(&jit);
-    needsOperation.append(jit.branchTest32(CCallHelpers::NonZero, consumer, TrustedImm32(consumerOfStepAwaitsCall)));
+    needsOperation.append(branchUnlessConsumerIsLoop(jit, consumer));
     emitAwaitYieldedValue(jit, { generator, result, word, other }, { sent, saved, word, other }, needsOperation);
-    suspendsConsumer.append(jit.jump());
+    if (jit.options().usesThreads)
+        jit.jump().linkTo(notesContextOfAwait, &jit);
+    else
+        suspendsConsumer.append(jit.jump());
 
     needsOperation.link(&jit);
     jit.move(result, operationArgumentGPR(2));

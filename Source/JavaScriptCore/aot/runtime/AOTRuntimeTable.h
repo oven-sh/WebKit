@@ -440,6 +440,8 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(MembershipTestOperations, DefaultHasInstance) \
     v(MembershipTestOperations, HasOwnByIdAndCache) \
     v(MembershipTestOperations, HasOwnByValAndCache) \
+    v(MembershipTestOperations, HasSharedById) \
+    v(MembershipTestOperations, HasSharedByVal) \
     v(MembershipTestOperations, InByIdAndCache) \
     v(MembershipTestOperations, InByValAndCache) \
     v(MembershipTestOperations, InByValGeneric) \

@@ -4925,6 +4925,12 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
         m_block = m_hasFailed ? BlockID() : otherRow;
         return built;
     }
+    if (hasThreads()) [[unlikely]] {
+        if (Reference asked = SharedAccesses::tryHoistReadOfLateBinding(*this, draft, effects, proven))
+            return asked;
+        if (m_hasFailed || isUnreachable())
+            return { };
+    }
     if (!m_openLoops.isEmpty()) {
         if (!draft.isShared && proven && !isNeverType(proven)) {
             if (draft.opcode == Opcode::GetEnvironmentField && draft.isKnownInitialized()) {
@@ -4937,6 +4943,8 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
             static constexpr OpcodeSet neverLeaveLoops { Opcode::Narrowed, Opcode::ResultAt, Opcode::IsElementPresent, Opcode::HasStructureOfClass, Opcode::GetGlobalProperty, Opcode::GetKeyedProperty };
             bool mayLeaveLoop = !neverLeaveLoops.contains(draft.opcode) && ((!effects.mayThrow && effects.writes.isEmpty()) || mayLeaveLoopsDespiteEffects.contains(draft.opcode) || isFirstStep || (draft.opcode == Opcode::NewClosure && draft.isHeldByClosureTable()));
             std::optional<uint32_t> loop = mayLeaveLoop ? findLoopToBuildInFrontOf(draft, effects, proven) : std::nullopt;
+            if (loop && hasThreads()) [[unlikely]]
+                loop = SharedAccesses::limitHoisting(*this, draft, proven, *loop);
             if (loop && excludesInitialPrimitive(draft, proven)) {
                 std::optional<uint32_t> ofOwnFrame = findLoopThatReaderVouchesFor(draft, *loop);
                 if (ofOwnFrame != loop) {

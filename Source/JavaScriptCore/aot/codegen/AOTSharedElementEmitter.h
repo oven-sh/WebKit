@@ -32,6 +32,8 @@ public:
     };
 
     void generate(const ValueContext&);
+    // Defines the value as the element, or as what the function makes where the code in line does not find it.
+    void defineElement(const ValueContext&, ValueID base, ValueID position, NOESCAPE const ScopedLambda<Boxed()>& askStub);
     // False if the ordinary code of the built-in leaves the storage to an operation, or has nothing to do with any.
     bool tryGenerate(const InlineCall&);
 
@@ -40,6 +42,9 @@ public:
     void checkCall(const OperationContext&, StubKey, std::optional<AOT::Entry> = std::nullopt);
 
 private:
+    bool readsInLine(const OperationContext&);
+    template<typename Emit> LValue loadWithoutLock(std::initializer_list<LValue> operands, LBasicBlock otherwise, bool isRare, Emit);
+    Integer lengthOf(const OperationContext&, CellPointer array);
     Boxed positionOf(const ValueContext&);
     Boxed storedValue(const OperationContext&, ValueID);
     Boxed findElement(const ValueContext&, ValueID base);

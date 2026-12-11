@@ -48,6 +48,7 @@ struct SharingTables {
     Vector<FunctionID> onlyEntriesOfThreads;
     bool mayChangeStorageOfSharedViews { true };
     Vector<Wire::SharingRemarkRecord> remarks;
+    bool namesRestrict { false };
 };
 
 namespace SharingAnalysis {
@@ -1453,9 +1454,31 @@ std::span<const Wire::SharingRemarkRecord> SharingFacts::remarks() const
     return m_tables ? m_tables->remarks.span() : std::span<const Wire::SharingRemarkRecord>();
 }
 
+bool SharingFacts::mayRestrictObjects() const
+{
+    return m_tables && m_tables->namesRestrict;
+}
+
+// Facts::isUsedByOperation() also holds wherever there is evaluated text or a computed global.
+static bool someBodyNamesRestrict(const Facts& facts)
+{
+    const Program& program = facts.program();
+    PropertyKeyID name = program.keyOf(program.builtins().at(Builtins::ThreadRestrict).name);
+    for (uint32_t index = 0; index < program.functions.size(); ++index) {
+        const BodyIndex* body = facts.bodies().find(FunctionID(index));
+        for (uint32_t i = 0; body && i < body->numberOfValues(); ++i) {
+            BodyValue value = body->value(ValueID(i));
+            if (value.opcode() == Opcode::Builtin ? value.builtin() == Builtins::ThreadRestrict : value.opcode() == Opcode::PropGet && value.key() == name)
+                return true;
+        }
+    }
+    return false;
+}
+
 SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
 {
     auto tables = makeUnique<SharingTables>();
+    tables->namesRestrict = someBodyNamesRestrict(facts);
     bool explains = hasFlag(build.options().reports, Wire::ReportSet::Sharing);
     // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
     bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); });
