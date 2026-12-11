@@ -467,7 +467,7 @@ A new built-in needs nothing here if its row is right. One that runs a callback 
 
 ### Checking the answers
 
-An executable built with `--aot-testing=CheckSharingAtRunTime` records which threads touch each object and variable, in the program and in the library (`walk/AOTWalkSharingChecks.cpp`, `runtime/AOTSharingCheck.cpp`). Use it on a program that calls a built-in from a thread whenever you add or change a row. It prints the source positions and aborts if:
+An executable built with `--aot-testing=CheckSharingAtRunTime` records which threads touch each object and variable, in the program and in the library (`walk/AOTWalkSharingChecks.cpp`, `runtime/AOTSharingCheck.cpp`). `test/aot/check-sharing-of-built-ins.ts` in Bun runs it on calls of the built-ins: use that whenever you add or change a row. It prints the source positions and aborts if:
 
 - two threads touch the same thing after it was published, one of them writes, and one of the accesses is not `Shared`;
 - a thread other than the main one writes to what another thread has, and the write is not `Shared`;

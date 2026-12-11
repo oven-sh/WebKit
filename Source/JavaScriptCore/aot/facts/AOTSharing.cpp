@@ -1046,7 +1046,7 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
         const RuntimeFunctionData& data = builtins.at(entry.id);
         if (data.role != RuntimeFunctionRole::HostBuiltin) {
             ofBuiltins.append(entry.function);
-            if (data.implements.empty())
+            if (std::ranges::all_of(data.implements, [&](BuiltinID id) { return builtins.at(id).flags.contains(BuiltinFlag::IsCompilerHelper); }))
                 helpers.append(entry.function);
         }
         for (BuiltinID id : data.implements) {

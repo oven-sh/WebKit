@@ -23,6 +23,8 @@ public:
     {
     }
 
+    static bool areOn(const Walker& walker) { return walker.m_inputs.options.checksSharing; }
+
     void buildInFront();
     void buildBehind();
 
@@ -206,6 +208,11 @@ void SharingChecks::buildBehind()
         if (Reference value = cell(input))
             build(Kind::Hold, { }, object, value);
     }
+}
+
+bool checksSharing(const Walker& walker)
+{
+    return SharingChecks::areOn(walker);
 }
 
 void checkSharingInFrontOf(Walker& walker, const BodyValue& value)

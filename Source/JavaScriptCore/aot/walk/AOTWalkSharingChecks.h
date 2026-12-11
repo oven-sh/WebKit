@@ -11,6 +11,8 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
+bool checksSharing(const Walker&);
+
 // These build the events of AOTSharingCheck.h for an operation of the input.
 void checkSharingInFrontOf(Walker&, const BodyValue&);
 void checkSharingBehind(Walker&, const BodyValue&);

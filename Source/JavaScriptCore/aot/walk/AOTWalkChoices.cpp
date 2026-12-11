@@ -19,6 +19,7 @@
 #include "AOTSweep.h"
 #include "AOTTypeArena.h"
 #include "AOTTypeClosure.h"
+#include "AOTWalkSharingChecks.h"
 #include <algorithm>
 #include <array>
 #include <optional>
@@ -1045,7 +1046,8 @@ static void chooseEncodingOfDataInChoices(Walker& walker, Draft& data)
     data.setEncoding(DataEncoding::ReadOnlyTree);
     if (isAggregateOfDataInChoices(root)) {
         Walker::SurveyOfConstant survey = surveyDataInChoices(walker, data.data());
-        if (survey.tableOfImageHoldsIt && isLookupOnlyInChoices(walker, data)) {
+        // All threads get the same one, and only read it. The check would take that for a wrong answer about its layout.
+        if (survey.tableOfImageHoldsIt && isLookupOnlyInChoices(walker, data) && !checksSharing(walker)) {
             data.setEncoding(DataEncoding::SharedObject);
             walker.count(StatisticID::LiteralsSharedByLookups);
             return;
