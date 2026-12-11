@@ -665,6 +665,21 @@ const fuzzRaces = (() => {
         return `{ const member = x.${name}; return typeof member === "function" ? member.call(x, ${operands}) : member; }`;
     }
 
+    // Calls the function a number of times, each with a little more stack left.
+    function atEndOfStack(func)
+    {
+        let height = 0;
+        (function descend() {
+            try {
+                descend();
+            } catch { }
+            try {
+                if (++height < 120 && !(height % 3))
+                    func();
+            } catch { }
+        })();
+    }
+
     function runRound(seed, kindNames, iterations, log)
     {
         const random = randomFrom(seed);
@@ -674,7 +689,7 @@ const fuzzRaces = (() => {
         const realm = kind.needsRealm || !random(4) ? createGlobalObject() : globalThis;
         const lanes = random(3) ? undefined : kind.lanes;
         const Stamp = realm.eval(`(class extends (class { constructor(o) { return o; } }) { #a = 1; #b() { } static use(o, value) { o.#b(); o.#a = value; return #a in o && o.#a; } })`);
-        const shared = { x: undefined, y: undefined, failure: undefined };
+        const shared = { x: undefined, y: undefined, isCutShort: false, failure: undefined };
         const fail = message => shared.failure ??= message;
         let operations = [];
 
@@ -711,7 +726,7 @@ const fuzzRaces = (() => {
                     checkValue(value.value);
                 }
             };
-            const same = (a, b) => a === b || fail(`${String(a)} is not ${String(b)}`);
+            const same = (a, b) => a === b || shared.isCutShort || fail(`${String(a)} is not ${String(b)}`);
             const context = { V, P, K: () => keys[N(keys.length)], I, N, F, S, Stamp, check, same, globalNames, refuel() { fuel = 2; } };
             return context;
         }
@@ -788,6 +803,12 @@ const fuzzRaces = (() => {
             };
         }
 
+        // An operation that is cut short must leave the object usable. What the texts count is off afterwards.
+        const mayCutShort = !lanes && kindName !== "synchronization";
+        const overflowsStack = mayCutShort && !random(10);
+        const stepOfTermination = mayCutShort && globalThis.$vm && !random(8) ? random(iterations >> 2) : -1;
+        shared.isCutShort = overflowsStack || stepOfTermination >= 0;
+
         const gate = { waiting: count };
         function run(index)
         {
@@ -808,6 +829,10 @@ const fuzzRaces = (() => {
                     y = other;
                 }
                 context.refuel();
+                if (!index && i === stepOfTermination)
+                    $vm.terminateThreads();
+                if (overflowsStack && !N(30))
+                    atEndOfStack(() => operations[N(operations.length)](shared.x, shared.y, context));
                 try {
                     const checkLanes = lanes && markLane(x, index, i, N);
                     try {
@@ -826,8 +851,14 @@ const fuzzRaces = (() => {
         }
         const threads = Array.from({ length: count - 1 }, (_, index) => new Thread(run, index + 1));
         run(0);
-        for (const thread of threads)
-            thread.join();
+        for (const thread of threads) {
+            try {
+                thread.join();
+            } catch (error) {
+                if (stepOfTermination < 0)
+                    throw error;
+            }
+        }
         drainMicrotasks();
         if (shared.failure)
             throw new Error(`${shared.failure}: ${description}`);
