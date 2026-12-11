@@ -227,6 +227,15 @@ static bool putCarriedContenderLast(Walker& walker, const CallByOneRow& call, Ve
             std::swap(operands[0], operands[1]);
         if (!isCarried(operands[1].id()) || !std::ranges::all_of(operands, isInteger) || (step && !isInteger(step)))
             continue;
+        // The extremum may be all that keeps the sum exact. Any other sum goes through a double.
+        auto staysExact = [&](Reference operand) {
+            Range range = typeOfBuiltInNumberBuiltins(walker, operand).integers;
+            Range steps = typeOfBuiltInNumberBuiltins(walker, step).integers;
+            int64_t added = opcodeOfStep == Opcode::Add ? steps.minimum : -steps.minimum;
+            return range.isSubsetOf(Range::exact()) && steps.isSubsetOf(Range::exact()) && Range { range.minimum + added, range.maximum + added }.isSubsetOf(Range::exact());
+        };
+        if (step && !std::ranges::all_of(operands, staysExact))
+            continue;
         Origin origin = call.origin;
         origin.isTailCall = false;
         for (Reference& operand : operands) {

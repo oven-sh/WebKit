@@ -69,6 +69,9 @@ public:
         ensureExtensionHolds(context, cell, extensionWord, testedBits, reservedBits, OwnerBarrier::Emitted, false);
     }
 
+    bool isRotatedLoad(LValue load) const { return m_offsetsOfRotatedLoads.contains(load); }
+    LValue loadRotatedAgain(LValue);
+
 private:
     friend class SlotAccessEmitter;
 
@@ -105,6 +108,7 @@ private:
     LValue constantWithBits(LType, uint64_t bits);
 
     HashMap<LValue, LValue> m_wordsOfSlots;
+    HashMap<LValue, ptrdiff_t> m_offsetsOfRotatedLoads;
 };
 
 } } } // namespace JSC::AOT::Typed

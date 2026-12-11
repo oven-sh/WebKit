@@ -1222,16 +1222,31 @@ private:
     friend class SearchLoopEmitter;
     void tryEmitSearchLoop(BlockID header);
     struct ScanLoop {
+        BlockID header;
+        unsigned indexOfPosition { 0 };
         const Edge* backEdge { nullptr };
         ValueID string;
         Vector<ValueID, 2> bounds;
-        std::array<uint8_t, 16> ranges { }; // Pairs of a first and a last code unit, up to a zero.
+        std::array<uint8_t, 16> ranges { }; // Pairs of a first and a last code unit, up to a zero. 255 stands for all from there up.
+        bool goesOnAtSomeWideUnits { false }; // No range can hold them, so each would cost a search that skips nothing.
     };
     friend class ScanLoopFinder;
     friend class ScanLoopEmitter;
     bool findScanLoop(BlockID header);
     Operand skipTurnsOfScanLoop(const Edge&, Operand position);
     Vector<ScanLoop> m_scanLoops;
+    // Two scans that take turns over one text. The frame keeps where each of them stops among 64 code units.
+    struct ScanWindow {
+        ScanLoop words; // Entering it moves the window.
+        ScanLoop gaps;
+        BlockID loopAround; // Entering it empties the window. It may be the loop of the gaps.
+        Machine::StackSlot* slot { nullptr };
+    };
+    bool canSkipTurnsOf(BlockID header, unsigned indexOfPosition);
+    bool loopContainsBlock(BlockID header, BlockID);
+    void findScanWindows();
+    void skipTurnsByWindows(const Edge&, std::span<Operand> passed);
+    Vector<ScanWindow> m_scanWindows;
     bool carriesBesideParameters(BlockID head) const;
     friend class LinearIntegers;
     friend class SumNestFinder;

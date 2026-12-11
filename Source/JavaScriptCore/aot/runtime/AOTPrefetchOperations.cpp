@@ -85,7 +85,7 @@ static NEVER_INLINE void prefetchCharactersOfElements(State::PrefetchingLoop& ta
 {
     constexpr uint64_t distanceOfCharacters = PrefetchStep::turnsOfMergePerRequest + 8;
     constexpr uint64_t distanceOfCells = PrefetchStep::turnsOfMergePerRequest;
-    constexpr uint64_t minLength = 1024;
+    constexpr uint64_t minLength = 16384; // The strings of a shorter list stay in the cache.
     auto cellAt = [&](uint64_t index) ALWAYS_INLINE_LAMBDA {
         if (threadsEnabled()) [[unlikely]] {
             JSValue value = uncheckedDowncast<JSObject>(array)->tryGetElementWithoutLock(index).value_or(JSValue());

@@ -121,6 +121,8 @@ static void testMarkersHoldNoCell(LoadedProgram& program)
         auto checkMarker = [&](bool hasMarker, uint64_t bits, JSValue value) {
             if (!hasMarker)
                 return;
+            if (representation == SlotRepresentation::RotatedCell32)
+                bits = rotateCell32(bits);
             uint64_t slot = untouchedBits;
             writeSlotBits(representation, &slot, bits);
             AOT_TEST_CHECK(readSlotBits(representation, &slot) == bits);
