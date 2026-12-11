@@ -292,6 +292,9 @@ namespace StripedTableInternal {
 // The stamp of an entry of the base is its number.
 static constexpr uint64_t firstNewStamp = 1ull << 32;
 
+// All entries have to fit into a CompactTable again, with room for the splits that the directory is behind.
+static constexpr unsigned maxBitsOfDirectory = std::bit_width(CompactTable::maxCapacity / StripedTable::Segment::capacity) - 2;
+
 static ALWAYS_INLINE uint64_t readClock()
 {
 #if OS(LINUX) && CPU(X86_64)
@@ -486,12 +489,16 @@ ALWAYS_INLINE std::optional<bool> StripedTable::remove(const Key& key, const Mat
     }
 }
 
-// False if there is no memory, or the keys do not spread.
+// False if there is no memory. Settles a table whose keys do not spread.
 NEVER_INLINE bool StripedTable::trySplit(VM& vm, Segment* segment, uint32_t version)
 {
     Segment::Body& lower = segment->body();
     uint32_t lastPosition = lower.lastPosition.load();
-    Segment* added = lower.firstPosition == lastPosition ? nullptr : Segment::tryCreate(vm, WTF::opaque(segment->structure()), m_hasTexts);
+    if (lower.firstPosition == lastPosition) {
+        lockOwnerAndSettle();
+        return true;
+    }
+    Segment* added = Segment::tryCreate(vm, WTF::opaque(segment->structure()), m_hasTexts);
     if (!added)
         return false;
     for (unsigned offset = 0; offset < sizeof(lower); offset += Segment::cacheLine)
@@ -523,8 +530,10 @@ NEVER_INLINE bool StripedTable::trySplit(VM& vm, Segment* segment, uint32_t vers
     vm.writeBarrier(added);
     vm.writeBarrier(segment);
 
-    if (middle >> m_shift << m_shift != middle)
-        return tryGrowDirectory(vm);
+    if (middle >> m_shift << m_shift != middle) {
+        growDirectoryOrSettle(vm);
+        return true;
+    }
     for (size_t index = middle >> m_shift; index <= lastPosition >> m_shift; ++index)
         directory()[index].store(added, std::memory_order_release);
     return true;
@@ -532,8 +541,7 @@ NEVER_INLINE bool StripedTable::trySplit(VM& vm, Segment* segment, uint32_t vers
 
 StripedTable* StripedTable::tryCreate(VM& vm, Structure* structure, JSCell* owner, uint32_t usedOfBase, unsigned bits, bool hasTexts)
 {
-    // All entries have to fit into a CompactTable again, with room for the splits that the directory is behind.
-    if (static_cast<uint64_t>(Segment::capacity) << (bits + 1) > CompactTable::maxCapacity)
+    if (bits > StripedTableInternal::maxBitsOfDirectory)
         return nullptr;
     void* cell = tryAllocateCell<StripedTable>(vm, sizeof(StripedTable) + (sizeof(Segment*) << bits));
     if (!cell)
@@ -548,13 +556,16 @@ StripedTable* StripedTable::tryCreate(VM& vm, Structure* structure, JSCell* owne
     return table;
 }
 
-bool StripedTable::tryGrowDirectory(VM& vm)
+void StripedTable::growDirectoryOrSettle(VM& vm)
 {
     if (m_isGrowing.load() || m_isGrowing.exchange(true))
-        return true;
-    StripedTable* larger = tryCreate(vm, WTF::opaque(structure()), m_owner, m_usedOfBase, 33 - m_shift, m_hasTexts);
+        return;
+    const unsigned bits = 33 - m_shift;
+    if (bits > StripedTableInternal::maxBitsOfDirectory)
+        return lockOwnerAndSettle();
+    StripedTable* larger = tryCreate(vm, WTF::opaque(structure()), m_owner, m_usedOfBase, bits, m_hasTexts);
     if (!larger)
-        return false;
+        return m_isGrowing.store(false);
     larger->m_base = m_base;
     size_t numberOfSegments = 0;
     Segment* previous = nullptr;
@@ -565,14 +576,13 @@ bool StripedTable::tryGrowDirectory(VM& vm)
     }
     vm.writeBarrier(larger);
     if (numberOfSegments < directory().size() / 32)
-        return false;
+        return lockOwnerAndSettle();
     {
         Locker locker { m_base->cellLock() };
         if (m_base->status() == CompactTable::Status::Striped)
             m_base->placeOfStripes().store(larger);
     }
     vm.writeBarrier(m_base);
-    return true;
 }
 
 bool StripedTable::tryStripe(VM& vm, JSCell* owner)

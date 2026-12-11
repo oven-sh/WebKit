@@ -429,7 +429,7 @@ In a compiled program, a `Map` or a `Set` whose writers keep meeting other threa
 order, and iterators see a table that has grown. It is not striped again for twenty times as long as that took.
 
 - A *segment* has the keys of one range of hashes, and a lock that is also its version. A full one is split by the thread that needs room, so no thread ever copies the whole table.
-  The segments are a list, and the directory is only a hint into it.
+  The segments are a list, and the directory is only a hint into it. A table whose directory would get too large or too sparse is settled.
 - A lookup writes nothing but, rarely, that hint. An overwrite is a compare-and-swap of key and value together, and whoever moves or deletes an entry takes its key first.
 - An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, and everywhere but on Linux x64, stamps come from one counter.
 - Settling is done by one thread and cannot throw, so running out of memory there is fatal. Segments are not merged when they empty.

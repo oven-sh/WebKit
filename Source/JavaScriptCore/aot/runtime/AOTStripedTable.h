@@ -74,7 +74,7 @@ private:
     std::span<std::atomic<Segment*>> directory() { return unsafeMakeSpan(std::bit_cast<std::atomic<Segment*>*>(std::bit_cast<uintptr_t>(this) + sizeof(*this)), size_t { 1 } << (32 - m_shift)); }
     Segment* segmentBehind(Segment*, uint32_t position);
     bool trySplit(VM&, Segment*, uint32_t version);
-    bool tryGrowDirectory(VM&);
+    void growDirectoryOrSettle(VM&);
 
     JSCell* m_owner;
     CompactTable* m_base { nullptr }; // What the owner has for a table.
