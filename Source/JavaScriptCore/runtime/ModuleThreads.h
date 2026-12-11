@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <JavaScriptCore/DeferredWorkTimer.h>
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/ScriptFetchParameters.h>
 #include <JavaScriptCore/ThreadLocks.h>
@@ -23,6 +24,7 @@ class JSModuleLoader;
 class JSPromise;
 class JSThread;
 class ScriptFetcher;
+class ThreadWaiter;
 class VMGroup;
 
 class ModuleLocker : public EngineLocker {
@@ -53,6 +55,9 @@ public:
         RefPtr<Record> outer;
         // The claims of the modules that this one saw half evaluated. To other threads it is not finished before they are.
         Vector<Record*> unfinished;
+        // The IDs of the threads whose wait for it was a deadlock.
+        Vector<uint64_t> threadsThatGaveUp;
+        std::atomic<bool> wasSeenByOtherThread { false };
     };
 
     ModuleClaim() = default;
@@ -92,25 +97,20 @@ public:
 
     // The module is being evaluated, and this thread goes on with it as a cyclic import does.
     bool isCyclic() const { return m_isCyclic; }
+    // Another thread has done that with this evaluation.
+    bool wasSeenByOtherThread() const { return m_record->wasSeenByOtherThread.load(); }
 
     // Waits for the claims of other threads, but not for one that this thread was started in, nor for one whose thread is
-    // waiting for this thread, by claims and joins. Returns whether it waited, in which case the locks have been let go and
-    // termination may have been thrown.
+    // waiting for this thread, by claims and joins, nor once all threads are blocked. Returns whether it waited, in which case
+    // the locks have been let go and termination may have been thrown.
     JS_EXPORT_PRIVATE static bool waitFor(VM&, const void* key);
 
     // For JSThread.
     static RefPtr<Record> claimForNewThread(VM&);
-    class JoinScope {
-        WTF_MAKE_NONCOPYABLE(JoinScope);
-    public:
-        JoinScope(VM&, JSThread&);
-        ~JoinScope();
-
-    private:
-        VM& m_vm;
-    };
+    class JoinScope;
 
 private:
+    void takeForResumedCompiledModule(VM&);
     // That of the async function that is running.
     static JSPromise* promiseForNewThread(VM&);
     JS_EXPORT_PRIVATE void acquire(VM&, const void* key, UniquedStringImpl* name);
@@ -120,6 +120,47 @@ private:
 
     Record* m_record { nullptr };
     bool m_isCyclic { false };
+};
+
+class ModuleClaim::JoinScope {
+    WTF_MAKE_NONCOPYABLE(JoinScope);
+public:
+    JoinScope(VM&, JSThread&);
+    ~JoinScope();
+
+private:
+    VM& m_vm;
+    ModuleClaim m_claimOfCompiledBody;
+};
+
+// The loads and top-level awaits that a JSThread stays alive for. They may need the event loop of a thread that is joining it.
+class AwaitedImports final : public ThreadSafeRefCounted<AwaitedImports> {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(AwaitedImports);
+public:
+    ~AwaitedImports();
+
+    // For the event loop of the calling thread. Each import has one ticket, and if the loop has nothing else, it sleeps here for
+    // a short time. If that finds a deadlock and the loop still has nothing else, it gives up one. Sleeping may throw termination.
+    JS_EXPORT_PRIVATE static unsigned count(VM&);
+    JS_EXPORT_PRIVATE static bool sleepAndFindDeadlock(VM&, unsigned count);
+    JS_EXPORT_PRIVATE static void giveUpLatest(VM&);
+
+    // The ticket keeps the cells alive.
+    struct Import {
+        JSPromise* result;
+        CyclicModuleRecord* evaluated;
+        DeferredWorkTimer::WeakTicket ticket;
+    };
+    static Ref<AwaitedImports> add(VM&, Import&&);
+    // From any thread. False if it has been given up.
+    bool remove(JSPromise* result);
+
+private:
+    AwaitedImports();
+
+    Lock m_lock;
+    Vector<Import> m_imports WTF_GUARDED_BY_LOCK(m_lock);
+    RefPtr<ThreadWaiter> m_waiter WTF_GUARDED_BY_LOCK(m_lock);
 };
 
 // Follows the reactions of a promise to the top-level awaits that wait for it, until the function returns true for one.
@@ -142,7 +183,7 @@ void resumePostponedEndsOfAsyncEvaluation(JSGlobalObject*);
 void executeImportersWithThreads(JSGlobalObject*, CyclicModuleRecord*);
 
 // A promise that follows the given one, but is settled by this thread, which stays alive for it.
-JS_EXPORT_PRIVATE JSPromise* settleOnCurrentThread(JSGlobalObject*, JSPromise*);
+JS_EXPORT_PRIVATE JSPromise* settleOnCurrentThread(JSGlobalObject*, JSPromise*, CyclicModuleRecord* evaluated = nullptr);
 
 // The loader's chains of promises advance with the event loop of the root VM, which may be blocked in join(). Other threads
 // load without them, and share only the records.

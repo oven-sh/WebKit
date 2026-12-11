@@ -884,7 +884,7 @@ void executeImportersWithThreads(JSGlobalObject* globalObject, CyclicModuleRecor
     ModuleThreadsInternal::executeReadyModulesFrom(globalObject, module);
 }
 
-JSPromise* settleOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promise)
+JSPromise* settleOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promise, CyclicModuleRecord*)
 {
     VM& vm = globalObject->vm();
     if (promise->status() != JSPromise::Status::Pending)
