@@ -52,13 +52,14 @@ Outside of this section and the one above, "thread" means a carrier.
   parks goes there directly, so Threads that take turns stay on one core although they have two VMs. If it does not park, a spinning or napping
   worker finds the other. The root takes part, so its kernel thread ID can change at a blocking call. Whatever goes by the kernel's thread first calls
   `keepVMsOnTheirThreads()`, which ends lending for the group: `setuid()` and its relatives, priorities, CPU time of a thread, addons, FFI and the sampling profiler.
-  It takes `useJSThreadLending=1`, and never begins with a watchdog or with a preloaded library.
+  It is compiled out unless `ENABLE_JS_THREAD_LENDING` is defined, which no build does. It also takes `useJSThreadLending=1`, and never begins with a watchdog or with a preloaded library.
 - **Without lending** a carrier watches its inbox for 5 µs before it is idle. A joiner that cannot run its Threads invites another carrier to take them at once.
 - **Stacks.** Each fiber has addresses of its own, and about 128 of a carrier have their pages. The frames of the others are copied away, and come back to the same
   address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. Only the first 64 stacks of a carrier have
   a guard page. A collection scans a fiber if it is full or the fiber has run since it was last scanned.
   Under a limit on the address space or on data, `new Thread` maps the stack in advance, or throws `RangeError`.
   If there turns out to be no memory for a stack, a Thread that has not started fails with `RangeError`. One that has started shares a stack, or else waits and tries again every 10 ms.
+  **That wait has no end**, not even by termination, which needs the stack too. If the Threads that have the stacks are waiting for this one, they deadlock.
   `jsThreadStacksUnderLimit` and `jsThreadStacksBeforeFailure` bring about the two cases on any system.
 - **State.** What a Thread has in the VM stays there until another Thread needs the VM (`setThreadAside()`). A new member of the VM, of the `Instance` or of the
   embedder that describes a call on the stack, or that compiled code keeps across a poll, has to be added to `setRareStateAside()`.
@@ -93,7 +94,6 @@ Threads share a carrier when more than `jsThreadCarriers` are blocked, when twic
 | Parked event loops are watched by | one epoll | one epoll | one kqueue | the client (`tryWatch()`) |
 | Fence on all threads | `membarrier()` | none | none | `FlushProcessWriteBuffers()` |
 | Owner tags | x86-64, not hardened | no | no | no |
-| Lending | x86-64, no sanitizer | no | no | no |
 
 - A switch saves the callee-saved registers and nothing else, so the Threads of a carrier share the floating-point mode. Unwinding ends at the first frame of a stack.
 - Where return addresses are signed, so is the saved one, with the stack pointer. Frames that come back to the same address stay valid. Frames that moved would not.

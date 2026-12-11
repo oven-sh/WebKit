@@ -11,7 +11,8 @@
 #include <wtf/Seconds.h>
 #include <wtf/StdLibExtras.h>
 
-#if OS(LINUX) && !OS(ANDROID) && CPU(X86_64) && !ASAN_ENABLED && !TSAN_ENABLED
+// No build enables it, since the oldest supported processors lack wrfsbase.
+#if ENABLE(JS_THREAD_LENDING) && OS(LINUX) && !OS(ANDROID) && CPU(X86_64) && !ASAN_ENABLED && !TSAN_ENABLED
 #define HAVE_JS_THREAD_LENDING 1
 #endif
 
