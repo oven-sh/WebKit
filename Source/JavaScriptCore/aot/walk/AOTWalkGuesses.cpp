@@ -3406,6 +3406,11 @@ static bool isHandedToReaderOfCharactersInLoop(const Walker& walker, ValueID inp
                     kept.textsHandedOnInLoops.append(index.stripCasts(arguments[position]).index());
             });
         });
+        // What is also indexed here may as well be a list or a view that never gets to the call.
+        for (uint32_t number = 0; number < index.numberOfValues() && !kept.textsHandedOnInLoops.isEmpty(); ++number) {
+            if (ValueID value(number); !index.isParameter(value) && (index.opcodeOf(value) == Opcode::ElemGet || index.opcodeOf(value) == Opcode::ElemSet))
+                kept.textsHandedOnInLoops.removeAll(index.stripCasts(index.value(value).operand(0)).index());
+        }
         AOT::sort(kept.textsHandedOnInLoops);
     });
     return std::ranges::binary_search(kept.textsHandedOnInLoops, index.stripCasts(input).index());
