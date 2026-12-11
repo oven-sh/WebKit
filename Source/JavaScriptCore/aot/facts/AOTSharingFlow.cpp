@@ -24,10 +24,11 @@ Flow::Flow(const Facts& facts, const Limits& limits)
         m_namesOfOddPrimitives[next++] = program.strings.find(byteCast<uint8_t>(name.span()));
     if (StringID name = program.strings.find(byteCast<uint8_t>("prepareStackTrace"_span)))
         m_keyOfStackTraceHook = keyOf(name);
-    for (ObjectKind kind : { ObjectKind::Number, ObjectKind::String, ObjectKind::Symbol, ObjectKind::Unknown, ObjectKind::UnknownProperty })
+    for (ObjectKind kind : { ObjectKind::Number, ObjectKind::String, ObjectKind::OrdinaryString, ObjectKind::Symbol, ObjectKind::Unknown, ObjectKind::UnknownProperty })
         newObject(kind);
     m_number = newConstant({ numberObject });
     m_string = newConstant({ stringObject });
+    m_ordinaryString = newConstant({ ordinaryStringObject });
     m_primitives = newConstant({ numberObject, stringObject, symbolObject });
     m_unknown = newConstant({ unknownObject });
     for (Node* node : { &m_escaped, &m_exposed, &m_threads, &m_errors, &m_entriesOfThreads, &m_climbsFromUnknown, &m_leaksWayToThreads, &m_hooksStackTraces, &m_mayFindThreadUnseen, &m_threadsRunAnywhere })
@@ -43,8 +44,10 @@ Flow::Flow(const Facts& facts, const Limits& limits)
 
     for (BuiltinID prototype : std::initializer_list<BuiltinID> { Builtins::NumberPrototype, Builtins::BooleanPrototype, Builtins::BigIntPrototype })
         add(willStoreIn(numberObject, Slot::Prototype), objectOf(prototype));
-    add(willStoreIn(stringObject, Slot::Prototype), objectOf(Builtins::StringPrototype));
-    add(willStoreIn(stringObject, Key::element()), stringObject);
+    for (Object string : { stringObject, ordinaryStringObject }) {
+        add(willStoreIn(string, Slot::Prototype), objectOf(Builtins::StringPrototype));
+        add(willStoreIn(string, Key::element()), ordinaryStringObject);
+    }
     add(willStoreIn(symbolObject, Slot::Prototype), objectOf(Builtins::SymbolPrototype));
 
     for (Side side : { Side::Main, Side::Thread }) {
@@ -70,7 +73,8 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     }
     whenFilled(m_leaksWayToThreads, [this] { flow(m_climbsFromUnknown, m_mayFindThreadUnseen); });
     // Also filled by whatever spells the name.
-    flow(select({ }, storedIn(objectOf(Builtins::Error), Key::anyText()), [](auto& data) { return data.isFunction() || data.kind == ObjectKind::Unknown; }), m_hooksStackTraces);
+    for (Key key : { Key::anyText(), Key::anyOrdinaryText() })
+        flow(select({ }, storedIn(objectOf(Builtins::Error), key), [](auto& data) { return data.isFunction() || data.kind == ObjectKind::Unknown; }), m_hooksStackTraces);
     whenFilled(m_hooksStackTraces, [this] {
         flow(m_errors, m_escaped);
         watch(m_errors, [this](Object error) {
@@ -239,11 +243,11 @@ void Flow::addToSet(uint32_t index, Object object)
     if (set.index ? set.index->get(object.index()) : set.members.contains(object))
         return;
     const ObjectData& data = at(object);
-    constexpr size_t mostMembers = 512;
     constexpr size_t mostMembersIfCoarse = 8;
     set.holdsUnknown |= object == unknownObject;
-    bool isFull = set.isCoarse ? set.holdsUnknown || set.members.size() >= mostMembersIfCoarse : set.members.size() >= mostMembers;
+    bool isFull = set.isCoarse ? set.holdsUnknown || set.members.size() >= mostMembersIfCoarse : set.members.size() >= m_limits.membersOfSet;
     if (isFull && data.kind > ObjectKind::UnknownProperty && !set.isUnbounded) {
+        m_cannotFollow |= m_limits.givesUpOnFullSet && !set.isCoarse;
         add(m_escaped, object);
         addToSet(index, data.isAccessor() ? unknownProperty : unknownObject);
         return;
@@ -437,6 +441,12 @@ BuiltinName Flow::builtinNameOf(Key key) const
     return key.kind() == Key::Kind::Text ? program.builtinName(StringID(index)) : program.builtinNameOf(PropertyKeyID(index));
 }
 
+bool Flow::isNameOnObjectPrototype(Key key) const
+{
+    BuiltinName name = builtinNameOf(key);
+    return name && builtins.findOwnMember(Builtins::ObjectPrototype, name);
+}
+
 Place* Flow::findPlace(Object object, Key key)
 {
     auto found = m_places.find(wordOf(object.index(), key.bits()));
@@ -508,6 +518,13 @@ Node Flow::storedKeysOf(Object object)
     return data.storedKeys;
 }
 
+Node Flow::givenConstructorOf(Object object)
+{
+    if (!at(object).givenConstructor)
+        at(object).givenConstructor = newNode();
+    return at(object).givenConstructor;
+}
+
 static bool isLockedInPlace(const Facts& facts, BuiltinID member)
 {
     const BuiltinTable& builtins = facts.program().builtins();
@@ -568,14 +585,14 @@ bool Flow::findBuiltinMembers(Object object, Key key, Node found)
     }
     if (!listsAll && !isConstantMember(object, key)) {
         add(found, unknownProperty);
-        if (key == Key::anyText() && entry.flags.contains(BuiltinFlag::IsGlobalObject))
+        if (key.isTextWildcard() && entry.flags.contains(BuiltinFlag::IsGlobalObject))
             add(m_mayFindThreadUnseen, unknownObject);
         return true;
     }
     if (key.isWildcard()) {
         for (BuiltinID member : builtins.membersOf(holder)) {
             BuiltinName name = builtins.at(member).name;
-            if (name && keyOf(name).kind() == key.kind())
+            if (name && matches(key, keyOf(name)))
                 addBuiltinMember(member, found);
         }
     }
@@ -603,10 +620,11 @@ Node Flow::foundIn(Object object, Key key, Depth depth)
     Node& kept = place.found[static_cast<size_t>(depth)];
     if (kept)
         return kept;
-    Node found = newNode();
+    // Only a node that the program takes them into lets them escape for their number.
+    Node found = key.isWildcard() ? newUnboundedNode() : newNode();
     kept = found;
 
-    if (key == keyOf(BuiltinNames::length) && (object == stringObject || data.is(BuiltinClasses::Array))) {
+    if (key == keyOf(BuiltinNames::length) && (isString(object) || data.is(BuiltinClasses::Array))) {
         add(found, numberObject);
         return found;
     }
@@ -614,13 +632,15 @@ Node Flow::foundIn(Object object, Key key, Depth depth)
     bool isConstant = isBuiltin && isConstantMember(object, key);
     if (key.isWildcard()) {
         watch(storedKeysOf(object), [this, key, found](Object index) {
-            if (places[index.index()].key.kind() == key.kind())
+            if (matches(key, places[index.index()].key))
                 flow(places[index.index()].stored, found);
         });
     } else {
         flow(place.stored, found);
         if (key.isProperty() && !isConstant)
             flow(storedIn(object, key.wildcard()), found);
+        if (matches(Key::anyOrdinaryText(), key) && !isConstant)
+            flow(storedIn(object, Key::anyOrdinaryText()), found);
     }
     if (isBuiltin ? !isConstant : data.reach == Reach::Exposed)
         addWritesToPrototypes(object, key, found);
@@ -686,20 +706,27 @@ Vector<FunctionID> Flow::onlyEntriesOfThreads()
         else if (data.isFunction() || data.kind == ObjectKind::Builtin || object == unknownObject)
             return { };
     }
-    for (const ObjectData& data : objects) {
-        if (unknownCodeStartsThreads || (data.function && data.reach != Reach::Followed && entries.contains(data.function)))
-            return { };
-    }
-    return entries;
+    return unknownCodeStartsThreads ? Vector<FunctionID>() : entries;
 }
 
 // Nearly every large program has some way to Function or to the global object that it does not use for this.
 bool Flow::followUnseenStartsOfThreads()
 {
-    if (unknownCodeStartsThreads || objectsOf(m_mayFindThreadUnseen).empty() || (!m_spellsThread && !onlyEntriesOfThreads().isEmpty()))
+    if (unknownCodeStartsThreads || objectsOf(m_mayFindThreadUnseen).empty())
         return false;
-    didLeakBuiltin(Builtins::Thread);
-    return true;
+    Vector<FunctionID> entries = onlyEntriesOfThreads();
+    if (entries.isEmpty() || m_spellsThread) {
+        didLeakBuiltin(Builtins::Thread);
+        return true;
+    }
+    bool hasFoundMore = false;
+    for (uint32_t index = 0; index < objects.size(); ++index) {
+        if (objects[index].reach == Reach::Followed || !entries.contains(objects[index].function) || m_entriesOfUnknownCode.set(index))
+            continue;
+        hasFoundMore = true;
+        callModel(objectOf(Builtins::Thread), BuiltinCallMode::Construct, { unknownStep, { }, { nodeOf(Object(index)) }, m_unknown, nodeOf(objectOf(Builtins::Thread)), m_escaped });
+    }
+    return hasFoundMore;
 }
 
 void Flow::raiseReach(Object object, Reach reach)
@@ -797,7 +824,7 @@ void Flow::willReadByName(Node receiver, Key key)
 {
     BuiltinName name = builtinNameOf(key);
     auto isAnyOf = [&](std::initializer_list<BuiltinName> names) { return std::ranges::contains(names, name); };
-    bool climbs = key == Key::anyText() || key == Slot::Prototype || isAnyOf({ BuiltinNames::prototype, BuiltinNames::constructor, BuiltinNames::__proto__, BuiltinNames::getPrototypeOf });
+    bool climbs = key.isTextWildcard() || key == Slot::Prototype || isAnyOf({ BuiltinNames::prototype, BuiltinNames::constructor, BuiltinNames::__proto__, BuiltinNames::getPrototypeOf });
     bool findsWriter = isAnyOf({ BuiltinNames::assign, BuiltinNames::defineProperty, BuiltinNames::defineProperties, BuiltinNames::setPrototypeOf, BuiltinNames::__defineGetter__, BuiltinNames::__defineSetter__, BuiltinNames::Reflect });
     BuiltinID global = name ? builtins.findGlobal(name) : BuiltinID();
     climbs |= global && builtins.at(global).origin == BuiltinOrigin::Engine && builtins.at(global).kind != BuiltinKind::Function;
@@ -820,6 +847,7 @@ void Flow::didRunUnknownCode(Step step)
     if (std::exchange(at(step).runsUnknownCode, true))
         return;
     at(step).isPlainCall = false;
+    callersOfUnknownCode.append(step);
     add(at(step).thrown, unknownObject);
     addEdge(step, unknownCode, EdgeKind::Call);
 }
@@ -876,7 +904,7 @@ void Flow::lookUp(Step step, Node receiver, Key key, Depth depth, Node loaded, H
     watch(receiver, [=, this, handler = addHandler(WTF::move(function))](Object object) {
         if (key.isWildcard() && depth == Depth::Chain && isCoarse(step)) {
             add(m_climbsFromUnknown, unknownObject);
-            add(m_escaped, object);
+            escape(step, nodeOf(object));
             return subscribe(nodeOf(unknownProperty), handler, object);
         }
         Node found = foundIn(object, key, depth);
@@ -938,11 +966,13 @@ void Flow::store(Step step, Node base, Key key, Node value, AccessKind kind)
             return;
         }
         bool isNumeric = data.isView ? key == Key::element() : data.is(BuiltinClasses::Array) && key == keyOf(BuiltinNames::length);
-        if (isNumeric || (key == Key::anyText() && (data.isView || data.is(BuiltinClasses::Array))))
+        if (isNumeric || (key.isTextWildcard() && (data.isView || data.is(BuiltinClasses::Array))))
             convert(step, value);
         if (isNumeric)
             return;
         flow(value, willStoreIn(object, key));
+        if (key == keyOf(BuiltinNames::constructor) && !(kind == AccessKind::Hold && data.layoutOfInstances))
+            add(givenConstructorOf(object), stringObject);
         if (kind == AccessKind::Hold) {
             places[placeOf(object, key)].isThereFromBirth = true;
             return;
@@ -952,16 +982,16 @@ void Flow::store(Step step, Node base, Key key, Node value, AccessKind kind)
             BuiltinName name = builtinNameOf(key);
             BuiltinID member = name ? builtins.findForInstance(data.builtinClass, name).member : BuiltinID();
             if (kind == AccessKind::Reshape || !member || builtins.at(member).kind != BuiltinKind::Accessor)
-                add(m_escaped, object);
+                escape(step, nodeOf(object));
         }
         // set() takes its value to go to the accessor.
-        if (data.is(BuiltinClasses::ThreadLocal) && (key == Slot::Prototype || key == Key::anyText() || key == keyOf(BuiltinNames::value)))
-            add(m_escaped, object);
+        if (data.is(BuiltinClasses::ThreadLocal) && (key == Slot::Prototype || key.isTextWildcard() || key == keyOf(BuiltinNames::value)))
+            escape(step, nodeOf(object));
         // The models of their methods take these to have no functions of their own.
         if ((data.is(BuiltinClasses::RegExp) || data.is(BuiltinClasses::Promise)) && (key.isWildcard() || key == Slot::Prototype || builtinNameOf(key))) {
-            watch(value, [this, object](Object stored) {
+            watch(value, [this, step, object](Object stored) {
                 if (!at(stored).isPrimitive())
-                    add(m_escaped, object);
+                    escape(step, nodeOf(object));
             });
         }
     });
@@ -1023,7 +1053,7 @@ void Flow::set(Step step, Node base, Key key, Node value, Node receiver)
     });
 }
 
-// A proxy among the prototypes is not handed the receiver, and the second half sees that the step asks it.
+// A proxy among the prototypes is asked, but it is not handed the receiver.
 void Flow::has(Step step, Node base, Key key)
 {
     access({ step, base, key, AccessKind::Read, true, { }, { } });
@@ -1048,8 +1078,10 @@ void Flow::forEachKey(Step step, Node keys, WTF::Function<void(Key)>&& function)
         return function(at(keys).literal);
     function(Key::element());
     watch(convert(step, keys), [function = WTF::move(function)](Object primitive) {
-        if (primitive != numberObject)
-            function(primitive == stringObject ? Key::anyText() : Key::anySymbol());
+        if (isString(primitive))
+            function(primitive == stringObject ? Key::anyText() : Key::anyOrdinaryText());
+        else if (primitive == symbolObject)
+            function(Key::anySymbol());
     });
 }
 
@@ -1129,6 +1161,57 @@ Node Flow::convert(Step step, Node value)
         add(input, object);
     });
     return result;
+}
+
+// No name on Object.prototype has the text of a number, a boolean, undefined or null in it.
+Node Flow::concatenate(Step step, std::span<const Node> parts, Node otherwise)
+{
+    auto mayBePartOfName = [&](Key literal) {
+        if (literal.kind() != Key::Kind::Text || literal == Key::element())
+            return !literal;
+        auto text = program.string(StringID(literal.number() - Key::firstName));
+        return text.empty() || std::ranges::any_of(builtins.memberEntriesOf(Builtins::ObjectPrototype), [&](const Builtin& member) { return WTF::contains(builtins.textOf(member.name), text); });
+    };
+    Node result = join({ }, { otherwise });
+    at(result).isNeverNullish = true;
+    bool mayBeName = std::ranges::all_of(parts, [&](Node part) { return part && mayBePartOfName(at(part).literal); });
+    uint32_t handler = addHandler([this, result, mayBeName, partsLeft = parts.size(), seen = BitVector()](Object primitive, Object index) mutable {
+        if (!isString(primitive) || seen.set(index.index()))
+            return;
+        add(result, ordinaryStringObject);
+        if (!--partsLeft && mayBeName)
+            add(result, stringObject);
+    });
+    for (size_t index = 0; index < parts.size(); ++index) {
+        if (parts[index])
+            subscribe(convert(step, parts[index]), handler, Object(index));
+    }
+    return result;
+}
+
+// Its enumerable names.
+Node Flow::enumerate(Step step, Node object, bool inherits)
+{
+    Node names = join({ }, { m_ordinaryString });
+    Node holders = newUnboundedNode();
+    flow(object, holders);
+    watch(holders, [=, this](Object holder) {
+        if (holder == unknownObject || holder == unknownProperty || at(holder).isOfHost)
+            return add(names, stringObject);
+        if (inherits)
+            flow(storedIn(holder, Slot::Prototype), holders);
+        flow(changesByUnknownCode(holder, sideOf(step)), holders);
+        flow(givenConstructorOf(holder), names);
+        watch(foundIn(holder, Key::anyText(), Depth::OwnWithoutBuiltinMembers), [this, names](Object found) {
+            if (found == unknownProperty)
+                add(names, stringObject);
+        });
+        watch(storedKeysOf(holder), [this, names](Object place) {
+            if (Key key = places[place.index()].key; key != keyOf(BuiltinNames::constructor))
+                flow(stringOf(key), names);
+        });
+    });
+    return names;
 }
 
 Node Flow::toObject(Step step, Node value)
@@ -1218,7 +1301,7 @@ Activation Flow::activationFor(FunctionID id, Step step)
         uint64_t common = wordOf(id.index(), static_cast<uint32_t>(side));
         const BodyIndex* body = facts.bodies().find(id);
         constexpr uint64_t mostCopiedValues = 100'000;
-        if (body && m_copiedValues < mostCopiedValues && !isCoarse(id, side)) {
+        if (body && m_limits.copiesFunctions && m_copiedValues < mostCopiedValues && !isCoarse(id, side)) {
             constexpr unsigned mostCopies = 24;
             constexpr unsigned deepestCopy = 16;
             unsigned depth = 0;

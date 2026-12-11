@@ -57,15 +57,18 @@ public:
 
     static constexpr Key anyText() { return { Kind::Text, 0 }; }
     static constexpr Key anySymbol() { return { Kind::Symbol, 0 }; }
+    // Every text but the names that Object.prototype has. Those lead from any object to all of the built-ins.
+    static constexpr Key anyOrdinaryText() { return { Kind::Text, 1 }; }
     // Every name that a number, a boolean, undefined or null converts to.
-    static constexpr Key element() { return { Kind::Text, 1 }; }
-    static constexpr uint32_t firstName = 2;
+    static constexpr Key element() { return { Kind::Text, 2 }; }
+    static constexpr uint32_t firstName = 3;
 
     constexpr Kind kind() const { return static_cast<Kind>(m_bits & 7); }
     constexpr uint32_t number() const { return m_bits >> 3; }
     constexpr uint32_t bits() const { return m_bits; }
     constexpr bool isProperty() const { return kind() == Kind::Text || kind() == Kind::Symbol; }
-    constexpr bool isWildcard() const { return isProperty() && !number(); }
+    constexpr bool isWildcard() const { return isProperty() && number() <= anyOrdinaryText().number(); }
+    constexpr bool isTextWildcard() const { return kind() == Kind::Text && isWildcard(); }
     constexpr Key wildcard() const { return { kind(), 0 }; }
     constexpr explicit operator bool() const { return m_bits; }
     friend constexpr bool operator==(Key, Key) = default;
@@ -87,6 +90,7 @@ enum class Reach : uint8_t {
 enum class ObjectKind : uint8_t {
     Number, // Also a boolean or a BigInt. Undefined and null are not followed.
     String,
+    OrdinaryString, // See Key::anyOrdinaryText().
     Symbol,
     Unknown,
     UnknownProperty, // Found by a lookup where unknown code may have defined anything.
@@ -109,9 +113,11 @@ enum class ObjectKind : uint8_t {
 // The fixed objects come first, in the order of their kinds.
 inline constexpr Object numberObject { 0u };
 inline constexpr Object stringObject { 1u };
-inline constexpr Object symbolObject { 2u };
-inline constexpr Object unknownObject { 3u };
-inline constexpr Object unknownProperty { 4u };
+inline constexpr Object ordinaryStringObject { 2u };
+inline constexpr Object symbolObject { 3u };
+inline constexpr Object unknownObject { 4u };
+inline constexpr Object unknownProperty { 5u };
+constexpr bool isString(Object object) { return object == stringObject || object == ordinaryStringObject; }
 
 enum class Depth : uint8_t { OwnWithoutBuiltinMembers, Own, WithoutBuiltinMembers, Chain };
 
@@ -147,6 +153,7 @@ struct ObjectData {
     LayoutID layoutOfInstances; // Of a prototype.
     Activation coroutine;
     Node self;
+    Node givenConstructor; // Filled once the program stores under that name. A prototype has one from the start that is not enumerable.
     Node storedKeys; // Its members are indexes of places.
     std::array<Node, 2> changesByUnknownCode; // By the Side that looks. Holds unknownProperty or nothing.
     Vector<uint32_t> places;
@@ -248,6 +255,9 @@ enum class CoarseCode : uint8_t {
 
 struct Limits {
     CoarseCode coarseCode;
+    bool copiesFunctions;
+    unsigned membersOfSet; // Further objects escape.
+    bool givesUpOnFullSet;
     uint64_t work;
 };
 
@@ -264,7 +274,7 @@ public:
     bool letThreadsSeeEscapeOf(Object);
     // Threads run unknown code, or the main thread runs code of the thread side. Both return whether that is news.
     bool letThreadsRunAnywhere();
-    // Empty unless the executable can refuse to start any other function, because unknown code has none of these.
+    // The executable has to refuse to start a thread with any other function. Empty if it need not.
     Vector<FunctionID> onlyEntriesOfThreads();
 
     ObjectData& at(Object id) { return objects[id.index()]; }
@@ -298,6 +308,7 @@ public:
     Vector<Edge> edges;
     Vector<AccessData> accesses;
     Vector<Reaction> reactions;
+    Vector<Step> callersOfUnknownCode; // As they were found, so causes come before their consequences.
     Vector<Step> uncaught;
     Vector<NodeAtStep> changesOfHostState;
     Vector<NodeAtStep> changesOfStorage;
@@ -381,10 +392,14 @@ private:
     Key keyOf(StringID) const;
     Key keyNamed(ASCIILiteral) const;
     BuiltinName builtinNameOf(Key) const;
+    bool isNameOnObjectPrototype(Key) const;
+    bool matches(Key wildcard, Key key) const { return key.kind() == wildcard.kind() && !(wildcard == Key::anyOrdinaryText() && isNameOnObjectPrototype(key)); }
+    Node stringOf(Key key) { return key == Key::anyText() || isNameOnObjectPrototype(key) ? m_string : m_ordinaryString; }
     uint32_t placeOf(Object, Key);
     Node storedIn(Object object, Key key) { return places[placeOf(object, key)].stored; }
     Node willStoreIn(Object, Key);
     Node storedKeysOf(Object);
+    Node givenConstructorOf(Object);
     Node foundIn(Object, Key, Depth);
     bool findBuiltinMembers(Object, Key, Node found);
     void addBuiltinMember(BuiltinID, Node found);
@@ -421,6 +436,8 @@ private:
     void forEachOwnKey(Step, Node source, WTF::Function<void(Key)>&&);
     void copyProperties(Step, Node target, Node source, bool assigns);
     Node convert(Step, Node);
+    Node concatenate(Step, std::span<const Node> parts, Node otherwise);
+    Node enumerate(Step, Node object, bool inherits);
     Node toObject(Step, Node);
     Node elementsOf(Step, Node);
     Node drain(Step, Node iterator);
@@ -487,6 +504,7 @@ private:
     uint64_t m_copiedValues { 0 };
     bool m_cannotFollow { false };
     bool m_spellsThread { false };
+    BitVector m_entriesOfUnknownCode; // By object.
 
     SegmentedVector<Set, 1024> m_sets;
     SegmentedVector<Handler, 1024> m_handlers;
@@ -514,6 +532,7 @@ private:
 
     Node m_number;
     Node m_string;
+    Node m_ordinaryString;
     Node m_primitives;
     Node m_unknown;
     Node m_escaped;

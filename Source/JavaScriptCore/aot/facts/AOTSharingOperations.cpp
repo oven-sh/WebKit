@@ -353,11 +353,15 @@ private:
         Type type = m_program.at(proven);
         if (type.hasObjects() || !type.isJavaScriptValue() || type.isNever())
             return node;
+        if (!(type.primitives & ~(Primitive::UndefinedOrNull | Primitive::Absent)))
+            return { };
         if (type.primitives & (Primitive::Symbol | Primitive::LiteralSymbol))
             return m_flow.m_primitives;
         if (!(type.primitives & Primitive::AnyString))
             return m_flow.m_number;
-        return type.isAnyStringOrNullish() || type.isAnyString() ? m_flow.m_string : m_flow.join({ }, { m_flow.m_number, m_flow.m_string });
+        Node result = m_flow.join({ }, { type.isAnyStringOrNullish() || type.isAnyString() ? Node() : m_flow.m_number });
+        m_flow.watch(node, [&flow = m_flow, result](Object object) { flow.add(result, object == stringObject || object == unknownObject ? stringObject : ordinaryStringObject); });
+        return result;
     }
 
     Key keyOfField(LayoutID layout, uint32_t field) const
@@ -534,7 +538,7 @@ Node BodyFollower::followData(const DataNode& root)
         constexpr unsigned mostLists = 16;
         if (auto* string = std::get_if<DataNode::String>(&node->cases)) {
             flow.didSpell(flow.keyOf(string->value));
-            value = flow.m_string;
+            value = flow.stringOf(flow.keyOf(string->value));
         } else if (auto* array = std::get_if<DataNode::Array>(&node->cases)) {
             value = made.ensure(wordOf(0, key.bits()), [&] { return flow.newInstance(m_step, BuiltinClasses::Array, std::min<unsigned>(made.size(), mostLists)); }).iterator->value;
             for (const DataNode& element : array->elements)
@@ -628,10 +632,6 @@ Node BodyFollower::followOperation(const BodyValue& value)
 {
     Flow& flow = m_flow;
     Step step = m_step;
-    auto convertOperands = [&] {
-        value.forEachOperand([&](ValueID operand, uint32_t) { flow.convert(step, use(operand)); });
-    };
-
     switch (value.opcode()) {
     case Opcode::Undefined:
     case Opcode::Null:
@@ -650,17 +650,23 @@ Node BodyFollower::followOperation(const BodyValue& value)
         return literal(flow.m_number, Key::element());
     case Opcode::String:
         flow.didSpell(flow.keyOf(value.string()));
-        return literal(flow.m_string, flow.keyOf(value.string()));
+        return literal(flow.stringOf(flow.keyOf(value.string())), flow.keyOf(value.string()));
     case Opcode::StrictEq:
     case Opcode::ToBoolean:
     case Opcode::LogicalNot:
     case Opcode::TypeTest:
-    case Opcode::IsUnlockedInstance:
+    case Opcode::IsClosureOf:
+    case Opcode::IsConstructor:
+    case Opcode::HasJSType:
     case Opcode::WasLoadedSynchronously:
     case Opcode::AreLoaderFunctionsStored:
         return flow.m_number;
+    case Opcode::IsUnlockedInstance:
+    case Opcode::IsPristineArray:
+        flow.touch(step, use(value.valueOperand()), AccessKind::Read);
+        return flow.m_number;
     case Opcode::TypeOf:
-        return flow.m_string;
+        return flow.m_ordinaryString;
 
     case Opcode::Builtin: {
         BuiltinID id = value.builtin();
@@ -838,11 +844,12 @@ Node BodyFollower::followOperation(const BodyValue& value)
         flow.store(step, use(value.objectOperand()), keyOfField(value.layout(), value.field()), use(value.valueOperand()), value.opcode() == Opcode::PrivateSet ? AccessKind::Write : AccessKind::Reshape);
         return { };
 
-    case Opcode::Add: {
-        Node sum = flow.join({ }, { flow.m_number });
-        flow.at(sum).isNeverNullish = true;
-        value.forEachOperand([&](ValueID operand, uint32_t) { flow.flow(flow.convert(step, use(operand)), sum); });
-        return sum;
+    case Opcode::Add:
+    case Opcode::ToString:
+    case Opcode::Strcat: {
+        Vector<Node, 4> parts;
+        value.forEachOperand([&](ValueID operand, uint32_t) { parts.append(use(operand)); });
+        return flow.concatenate(step, parts.span(), value.opcode() == Opcode::Add ? flow.m_number : flow.m_ordinaryString);
     }
     case Opcode::Eq:
         if (!use(value.leftOperand()) || !use(value.rightOperand()))
@@ -869,12 +876,8 @@ Node BodyFollower::followOperation(const BodyValue& value)
     case Opcode::LessEq:
     case Opcode::Greater:
     case Opcode::GreaterEq:
-        convertOperands();
+        value.forEachOperand([&](ValueID operand, uint32_t) { flow.convert(step, use(operand)); });
         return flow.m_number;
-    case Opcode::ToString:
-    case Opcode::Strcat:
-        convertOperands();
-        return literal(flow.m_string, { });
     case Opcode::ToPropertyKey:
         // It is only used as a key, for which a number is as good as its text.
         return flow.convert(step, use(value.valueOperand()));
@@ -976,7 +979,7 @@ Node BodyFollower::followOperation(const BodyValue& value)
         [[fallthrough]];
     case Opcode::ForInOpen:
         flow.has(step, use(value.objectOperand()), Key::anyText());
-        return flow.m_string;
+        return value.opcode() == Opcode::ForInStep ? flow.enumerate(step, use(value.objectOperand()), true) : Node();
 
     case Opcode::Await:
         suspend();

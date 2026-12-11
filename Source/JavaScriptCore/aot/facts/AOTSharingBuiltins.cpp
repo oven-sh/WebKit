@@ -64,8 +64,8 @@ RowFollower::Match RowFollower::match(const BuiltinType& type, Object object) co
     if (data.isPrimitive()) {
         OptionSet<BuiltinPrimitive> kinds { BuiltinPrimitive::Number, BuiltinPrimitive::Boolean, BuiltinPrimitive::BigInt };
         if (object != numberObject)
-            kinds = object == stringObject ? BuiltinPrimitive::String : BuiltinPrimitive::Symbol;
-        bool isNarrower = object == stringObject ? !type.stringLiterals.empty() : type.flags.contains(BuiltinTypeFlag::HasOnlyIntegers);
+            kinds = isString(object) ? BuiltinPrimitive::String : BuiltinPrimitive::Symbol;
+        bool isNarrower = isString(object) ? !type.stringLiterals.empty() : type.flags.contains(BuiltinTypeFlag::HasOnlyIntegers);
         if (type.primitives.containsAll(kinds) && !isNarrower)
             return Match::Yes;
         return type.primitives.containsAny(kinds) || isNarrower || type.flags.contains(BuiltinTypeFlag::HasPlainData) ? Match::Maybe : Match::No;
@@ -469,7 +469,8 @@ void Flow::callBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& given)
         return;
     }
     callsOfBuiltins.append({ step, id });
-    at(step).runsLibrary |= runsStatefulLibrary(id);
+    if (runsStatefulLibrary(id) && !std::exchange(at(step).runsLibrary, true))
+        callersOfUnknownCode.append(step);
 
     Call call = given;
     if (call.newTarget) {
@@ -481,10 +482,12 @@ void Flow::callBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& given)
             Node prototypes = get(step, subclasses, BuiltinNames::prototype);
             store(step, instances, Slot::Prototype, prototypes, AccessKind::Reshape);
             watch(call.result, [=, this](Object instance) {
-                if (instance == unknownObject)
-                    flow(prototypes, m_exposed);
-                else
+                if (instance != unknownObject) {
                     at(instance).isConstructed = true;
+                    return;
+                }
+                didRunUnknownCode(step);
+                flow(prototypes, m_exposed);
             });
         });
     }
@@ -1112,15 +1115,17 @@ bool Flow::callReflectionBuiltin(BuiltinID id, BuiltinCallMode mode, const Call&
     case Builtins::ObjectValues.position():
         return answer(newArray(step, ownValues()));
     case Builtins::ObjectEntries.position():
-        return answer(newArray(step, newArray(step, join(step, { m_string, ownValues() }), 1)));
+        return answer(newArray(step, newArray(step, join(step, { enumerate(step, first, false), ownValues() }), 1)));
     case Builtins::ObjectFromEntries.position(): {
         Node object = newPlain(step);
         Node parts = get(step, iterate(step, first), Key::element());
         forEachKey(step, parts, [=, this](Key key) { store(step, object, key, parts); });
         return answer(object);
     }
-    case Builtins::ObjectGetOwnPropertyNames.position():
     case Builtins::ObjectKeys.position():
+        touch(step, first, AccessKind::Read);
+        return answer(newArray(step, enumerate(step, first, false)));
+    case Builtins::ObjectGetOwnPropertyNames.position():
         touch(step, first, AccessKind::Read);
         return answer(newArray(step, m_string));
     case Builtins::ObjectGetOwnPropertySymbols.position():
