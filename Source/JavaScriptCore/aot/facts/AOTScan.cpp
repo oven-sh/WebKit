@@ -7905,6 +7905,21 @@ void ScanOfBody::readNamesThatLoaderTakesOff(ValueID returned)
     const Module& module = m_program.at(m_function->module);
     if (module.body != m_id || module.exportRule != SyntheticExportRule::RuntimeModule || module.requireResult != RequireResult::DefaultExport)
         return;
+    BodyValue made = definitionOf(returned.index());
+    if (made && made.opcode() == Opcode::FinishObject)
+        made = definitionOf(made.operand(0).index());
+    auto valueInLiteral = [&](PropertyKeyID key) -> ValueID {
+        if (!made || made.opcode() != Opcode::NewObject || !made.layout())
+            return { };
+        std::span<const uint32_t> fields = made.as<Opcode::NewObject>().fields();
+        std::span<const ValueID> values = made.variadicOperands();
+        for (size_t place = 0; place < std::min(fields.size(), values.size()); ++place) {
+            const auto& field = m_program.at(made.layout()).fields[fields[place]];
+            if (field.key == key && field.form.isEmpty())
+                return values[place];
+        }
+        return { };
+    };
     for (const SyntheticExport& entry : module.syntheticExports) {
         if (!entry.variable)
             continue;
@@ -7912,6 +7927,10 @@ void ScanOfBody::readNamesThatLoaderTakesOff(ValueID returned)
         m_summary.namesThatLoaderTakes.append({ key ? addRead(returned, listOf(returned), *key) : 0, entry.variable });
         if (entry.name == m_program.stringOf(BuiltinNames::defaultKeyword))
             m_summary.namesThatLoaderTakes.append({ resultNode(0), entry.variable });
+        else if (ValueID value = key ? valueInLiteral(*key) : ValueID()) {
+            m_summary.namesThatLoaderTakes.last().keyInLiteral = *key;
+            flowInto(listOf(value), variableNode(entry.variable));
+        }
     }
 }
 

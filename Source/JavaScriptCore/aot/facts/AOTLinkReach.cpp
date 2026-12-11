@@ -232,6 +232,9 @@ private:
     void noteCodeOfModule(ModuleID);
     void escapeExportsOf(ModuleID);
     void findModulesWhoseValueStaysInSight();
+    BitVector findModulesLinkedBeforeProgramRuns() const;
+    void findVariablesTakenAsBorn();
+    bool letGoVariablesTakenAsBorn();
     void escapeValueOf(ModuleID);
     bool hostReadsNamesAloneOff(ModuleID) const;
     enum class HostWith : bool { Looks, Takes };
@@ -333,6 +336,7 @@ private:
     BitVector m_functionsThatWaitToBeNamed;
     BitVector m_modulesWithEscapedExports;
     BitVector m_modulesWhoseValueStaysInSight;
+    BitVector m_variablesTakenAsBorn;
     BitVector m_layoutsOfRecordsHandedOut;
     Vector<ModuleID> m_initiallyTrackedFacades;
     Vector<uint32_t, 1> m_entriesThatHandHostNothing;
@@ -1401,10 +1405,106 @@ void StateOfLinkReach::findWhatBodiesStoreFirst()
     std::ranges::stable_sort(m_flow.storesBeforeInstances, { }, &SummaryStoreOnPrototype::function);
 }
 
+// What import statements lead to from every module with which a realm can begin.
+BitVector StateOfLinkReach::findModulesLinkedBeforeProgramRuns() const
+{
+    static constexpr unsigned maxRoots = 16;
+    static constexpr OptionSet<ModuleFlags> flagsOfModulesLinkedAgain { ModuleFlags::MayBeMocked, ModuleFlags::MayBeEvicted, ModuleFlags::MayBeReevaluated, ModuleFlags::IsReloadable, ModuleFlags::IsExposedByTestRunner };
+    if (!refusedCodeOf(m_program).codeOutsideImage || m_program.admitsReplacedBuiltins || m_flow.testRuns().isTestRun())
+        return { };
+    if (std::ranges::any_of(m_program.modules, [](const Module& module) { return module.flags.containsAny(flagsOfModulesLinkedAgain); }))
+        return { };
+
+    BitVector common;
+    unsigned numberOfRoots = 0;
+    for (size_t root : modulesThatHostAsksFor(m_program)) {
+        const Module& first = m_program.modules[root];
+        if ((first.kind != ModuleKind::SourceText && first.kind != ModuleKind::CommonJs) || first.flags.contains(ModuleFlags::IsLibrary))
+            continue;
+        if (++numberOfRoots > maxRoots)
+            return { };
+        BitVector linked(m_program.modules.size());
+        Vector<ModuleID, 16> pending { ModuleID(static_cast<uint32_t>(root)) };
+        while (!pending.isEmpty()) {
+            const Module& module = m_program.at(pending.takeLast());
+            // The CommonJS files of such a graph run while it is still being loaded: see evaluateImportedCommonJSModules().
+            if (module.flags.contains(ModuleFlags::IsLoadedByLoader) || module.kind == ModuleKind::External)
+                return { };
+            if (module.kind != ModuleKind::SourceText || module.exportRule != SyntheticExportRule::None)
+                continue;
+            for (const ModuleRequest& request : module.requests) {
+                if (request.kind == ModuleRequestKind::Import && request.phase == ImportPhase::Evaluation && !linked.quickSet(request.target.index()))
+                    pending.append(request.target);
+            }
+        }
+        if (numberOfRoots == 1)
+            common = WTF::move(linked);
+        else
+            common.filter(linked);
+    }
+    return common;
+}
+
+// The loader copies the named exports of a library module once, when it links it. Before the program runs only the
+// library can have changed them, so it does not matter where the module's object goes later. The library must not
+// replace an export under a computed key while it loads: every-name-imported.mjs in oven-sh/bun checks that.
+void StateOfLinkReach::findVariablesTakenAsBorn()
+{
+    Vector<ThinSummary::NameThatLoaderTakes> names;
+    for (size_t index : findModulesLinkedBeforeProgramRuns()) {
+        const Module& module = m_program.modules[index];
+        if (!loaderFillsVariablesOffValueOf(module) || module.flags.containsAny({ ModuleFlags::IsListedInCache, ModuleFlags::IsExposedByRequireCache }) || std::ranges::any_of(module.syntheticExports, &SyntheticExport::isReplaceable))
+            continue;
+        for (const ThinSummary::NameThatLoaderTakes& name : m_flow.summaries.at(module.body).namesThatLoaderTakes)
+            names.append(name);
+    }
+    if (names.isEmpty())
+        return;
+
+    BitVector keysThatLibraryWrites;
+    for (uint32_t index = 0; index < m_program.functions.size(); ++index) {
+        if (!isLibraryCode(m_program, m_program.functions[index]))
+            continue;
+        const auto& summary = m_flow.summaries.at(FunctionID(index));
+        for (const SummaryAccess& access : summary.accesses) {
+            if (access.key && (access.kind == SummaryAccess::Kind::Store || access.kind == SummaryAccess::Kind::Define))
+                keysThatLibraryWrites.set(access.key.index());
+        }
+        for (const SummaryChange& change : summary.changes) {
+            if (change.key)
+                keysThatLibraryWrites.set(change.key.index());
+        }
+    }
+    for (const ThinSummary::NameThatLoaderTakes& name : names)
+        m_variablesTakenAsBorn.set(name.variable.index());
+    for (const ThinSummary::NameThatLoaderTakes& name : names) {
+        if (!name.keyInLiteral || keysThatLibraryWrites.get(name.keyInLiteral.index()))
+            m_variablesTakenAsBorn.clear(name.variable.index());
+    }
+}
+
+bool StateOfLinkReach::letGoVariablesTakenAsBorn()
+{
+    BitVector variables = std::exchange(m_variablesTakenAsBorn, { });
+    for (size_t index : variables) {
+        VariableID variable(static_cast<uint32_t>(index));
+        ModuleID module = m_program.at(variable).module;
+        if (!m_modulesWhoseValueStaysInSight.quickGet(module.index()))
+            escapeVariable(variable);
+        FunctionID body = m_program.at(module).body;
+        for (const ThinSummary::NameThatLoaderTakes& name : m_flow.summaries.at(body).namesThatLoaderTakes) {
+            if (name.variable == variable)
+                m_flow.addEdge(m_flow.nodeOf(body, name.read), m_flow.variable(variable));
+        }
+    }
+    return !variables.isEmpty();
+}
+
 void StateOfLinkReach::fillVariables()
 {
     LinkType absent = m_flow.fromTypeID(TypeTable::absent);
     findWhatBodiesStoreFirst();
+    findVariablesTakenAsBorn();
     const BitVector& isStoredFirst = m_flow.variablesStoredFirst;
     for (uint32_t index = 0; index < m_program.modules.size(); ++index) {
         const Module& module = m_program.modules[index];
@@ -1413,7 +1513,7 @@ void StateOfLinkReach::fillVariables()
         bool isTrackedFacade = module.kind == ModuleKind::SourceText && m_modulesWhoseValueStaysInSight.quickGet(index);
         bool isFollowedLibraryFile = loaderFillsVariablesOffValueOf(module) && m_modulesWhoseValueStaysInSight.quickGet(index);
         for (const SyntheticExport& synthetic : module.syntheticExports) {
-            if (synthetic.variable && !isTrackedFacade && !isFollowedLibraryFile)
+            if (synthetic.variable && !isTrackedFacade && !isFollowedLibraryFile && !m_variablesTakenAsBorn.get(synthetic.variable.index()))
                 escapeVariable(synthetic.variable);
         }
     }
@@ -1834,7 +1934,7 @@ void StateOfLinkReach::escapeValueOf(ModuleID id)
     }
     if (loaderFillsVariablesOffValueOf(m_program.at(id))) {
         for (const SyntheticExport& synthetic : m_program.at(id).syntheticExports) {
-            if (synthetic.variable)
+            if (synthetic.variable && !m_variablesTakenAsBorn.get(synthetic.variable.index()))
                 escapeVariable(synthetic.variable);
         }
     }
@@ -2295,7 +2395,9 @@ bool StateOfLinkReach::enterLibraryInReach()
     bool somebodyCanBeHandedSomething = m_nativeCodeMayHoldObjects || m_flow.rowPassesWhatNobodyFollows() || m_builtinsInReach.unseenCodeCanRun();
     bool promisesHaveChanged = somebodyCanBeHandedSomething && anyListenerMayReceivePromises() && m_flow.letPromisesBeHandedOut();
     bool threadsHaveEscaped = m_program.usesThreads && threadsMayFindThemselves() && m_flow.letThreadsBeHandedOut();
-    bool hasEntered = holdersThatAreWatchedHaveComeOutOfSight || !m_steps.isEmpty() || !m_stepsThatOneThreadTakes.isEmpty() || !m_functionsToBringAlive.isEmpty() || !m_membersWrittenAfterAll.isEmpty() || promisesHaveChanged || threadsHaveEscaped || entriesHaveComeToBeAskedForMore;
+    // Such code may be the first to run in another realm.
+    bool importsHaveChanged = m_builtinsInReach.unseenCodeCanRun() && letGoVariablesTakenAsBorn();
+    bool hasEntered = importsHaveChanged || holdersThatAreWatchedHaveComeOutOfSight || !m_steps.isEmpty() || !m_stepsThatOneThreadTakes.isEmpty() || !m_functionsToBringAlive.isEmpty() || !m_membersWrittenAfterAll.isEmpty() || promisesHaveChanged || threadsHaveEscaped || entriesHaveComeToBeAskedForMore;
     finish();
     return hasEntered || somethingHasLeft || m_flow.hasBuiltinsLostAtJoinsToLetGo();
 }
@@ -2349,8 +2451,10 @@ void StateOfLinkReach::bringAlive(FunctionID id)
             }
             escapeValueOf(answer.module);
         }
-        for (const ThinSummary::NameThatLoaderTakes& name : summary.namesThatLoaderTakes)
-            m_flow.addEdge(m_flow.nodeOf(id, name.read), m_flow.variable(name.variable));
+        for (const ThinSummary::NameThatLoaderTakes& name : summary.namesThatLoaderTakes) {
+            if (!m_variablesTakenAsBorn.get(name.variable.index()))
+                m_flow.addEdge(m_flow.nodeOf(id, name.read), m_flow.variable(name.variable));
+        }
         for (uint32_t read : summary.namesThatHostLooksFor)
             m_flow.addEdge(m_flow.nodeOf(id, read), m_flow.unseen());
     }
