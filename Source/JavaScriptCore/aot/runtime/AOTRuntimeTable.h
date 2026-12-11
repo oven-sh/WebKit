@@ -285,6 +285,7 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(ObjectCopyOperations, CopyDataPropertiesByFieldMap) \
     v(ObjectCopyOperations, CopyObject) \
     v(ObjectCopyOperations, CopyObjectAndDefine) \
+    v(ObjectCopyOperations, ObjectAssignToUnpublished) \
     v(ObjectCopyOperations, ObjectAssignWithoutCode) \
     v(ObjectCopyOperations, ObjectAssignWithoutGetters) \
     v(ObjectCopyOperations, TryCopyTwoObjects) \

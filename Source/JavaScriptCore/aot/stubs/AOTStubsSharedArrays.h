@@ -33,6 +33,9 @@ constexpr StubKey tryPutSharedElement() { return StubKey(StubFamily::TryPutShare
 constexpr StubKey getSharedArrayLength() { return StubKey(StubFamily::GetSharedArrayLength); }
 constexpr StubKey methodOfSharedTable(TableMethod method) { return StubKey(StubFamily::MethodOfSharedTable).withForm(static_cast<uint8_t>(method)); }
 
+// Takes the operands of StepSharedCollection, and answers whether it has read that very entry.
+constexpr StubKey tryStepSharedTable(bool isSet) { return StubKey(StubFamily::TryStepSharedTable).withForm(isSet); }
+
 // Whether its own code counts on no other thread changing one of its operands.
 bool needsUnsharedOperand(StubKey, const StubOptions&);
 bool needsUnsharedOperand(Entry, const StubOptions&);
