@@ -4595,6 +4595,8 @@ JSObject* Modules::createNamespace(ModuleID module, ModulePhase phase, bool shou
     if (hasInstances(module)) [[unlikely]] {
         ensureInstance(module);
         RETURN_IF_EXCEPTION(scope, nullptr);
+        if (JSObject* createdMeanwhile = threadsEnabled() ? namespaceIfCreated(module, phase) : nullptr)
+            return createdMeanwhile;
     }
     bool isRequired = phase == ModulePhase::Evaluation && m_modulesMarkedAsRequired.get(module.index());
     if (JSObject* ofInstance = !activeMock(module) || ofThread().moduleWhoseOwnNamespaceIsMade == module ? namespaceInInstance(module, phase) : nullptr) {
@@ -7879,11 +7881,13 @@ JSC_DEFINE_JIT_OPERATION(operationAOTImportModule, EncodedJSValue, (Instance* in
 JSC_DEFINE_JIT_OPERATION(operationAOTRequireModule, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTRequireModule);
-    // Without a referrer it stands for the call of the file's body. The code behind that reads `module.exports`, which may be a getter.
+    // Only EvaluateModule, which has no result, names no referrer.
     if (threadsEnabled()) [[unlikely]] {
         ModuleLocker moduleLocker;
-        if (Modules& modules = modulesOf(*instance); !ModuleID(referrer) && modules.data(ModuleID(module)).kind == ModuleKind::CommonJs)
-            OPERATION_RETURN(scope, JSValue::encode(modules.require(ModuleID(module), { }, Modules::RequiredBy::Referrer, nullptr, ReadsExports::No)));
+        if (Modules& modules = modulesOf(*instance); !ModuleID(referrer) && modules.data(ModuleID(module)).kind == ModuleKind::CommonJs) {
+            modules.startCommonJSForCompiledCode(ModuleID(module));
+            OPERATION_RETURN(scope, encodedJSUndefined());
+        }
     }
     OPERATION_RETURN(scope, JSValue::encode(modulesOf(*instance).require(ModuleID(module), ModuleID(referrer))));
 }
@@ -7990,7 +7994,10 @@ static bool wasPathRequiredInPlaceOfCode(const Modules& modules, ModuleID form)
 static bool isImportedEmptyFile(const Modules& modules, ModuleID form)
 {
     std::optional<ModuleID> file = fileOfForm(modules, form);
-    return file && modules.data(*file).kind == ModuleKind::SourceText && !modules.data(*file).needsEvaluation() && modules.wasImportedByStatement(*file);
+    if (!file || modules.data(*file).kind != ModuleKind::SourceText)
+        return false;
+    bool isEvaluatedOnlyToBeListed = threadsEnabled() && !modules.data(*file).bodyFunction() && modules.table().requests(*file).empty();
+    return (!modules.data(*file).needsEvaluation() || isEvaluatedOnlyToBeListed) && modules.wasImportedByStatement(*file);
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTRequireIfImported, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer))
@@ -8047,7 +8054,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTIsLinkedBelow, size_t, (Instance* 
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTMockSeenBy, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer, uint32_t reader))
 {
-    return JSValue::encode(modulesOf(*instance).mockSeenBy(ModuleID(module), ModuleID(referrer), ModuleID(reader)));
+    JSObject* mock = modulesOf(*instance).mockSeenBy(ModuleID(module), ModuleID(referrer), ModuleID(reader));
+    return JSValue::encode(mock ? JSValue(mock) : jsUndefined());
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTNamespaceSeenBy, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer, uint32_t reader))

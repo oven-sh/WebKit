@@ -845,7 +845,7 @@ private:
     bool isEdenCollectionWithEmptyEden() const { return !m_hasAllocatedSinceLastCollection && m_collectionScope && m_collectionScope.value() == CollectionScope::Eden; }
     bool canSkipMarking() const;
 
-    // In a VMGroup the collector thread conducts every phase, and the group stops and resumes the mutators for it.
+    // In a VMGroup no running mutator has the conn, and the group stops and resumes the mutators for the conductor.
     JS_EXPORT_PRIVATE void acquireAccessInGroup();
     JS_EXPORT_PRIVATE void releaseAccessInGroup();
     void setHasAccessInGroup(bool);
@@ -926,6 +926,7 @@ private:
     void removeDeadCompilerWorklistEntries() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void rememberExecutingAndCompilingCodeBlocks() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void updateOldGenerationCellBytes(size_t bytesMarked) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    void willEndMarkingInGroup() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void endMarking() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void verifyHeapAfterMarking() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void pruneDeadReferences() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);

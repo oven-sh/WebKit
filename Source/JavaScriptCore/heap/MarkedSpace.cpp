@@ -27,6 +27,7 @@
 #include "IncrementalSweeper.h"
 #include "MarkedBlockInlines.h"
 #include "MarkedSpaceInlines.h"
+#include "VMGroup.h"
 #include "WeakSetInlines.h"
 #include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
@@ -409,9 +410,12 @@ MarkedSpace& MarkedSpace::spaceForConservativeScan()
 
 void MarkedSpace::prepareForConservativeScanOfGroup()
 {
-    Locker locker { m_group->lock };
-    if (std::exchange(m_conservativeScanIsPrepared, true))
+    // The conductor comes first, alone.
+    if (m_conservativeScanIsPrepared)
         return;
+    ASSERT(heap().vm().group()->currentThreadHasStoppedOthers());
+    m_conservativeScanIsPrepared = true;
+    Locker locker { m_group->lock };
 
     auto& allocations = m_group->preciseAllocations;
     allocations.shrink(0);
