@@ -130,6 +130,13 @@ ALWAYS_INLINE void JSStringJoiner::append8Bit(const String& string)
 ALWAYS_INLINE void JSStringJoiner::appendEmptyString()
 {
     ++m_stringsCount;
+    // With threads, a long array that is mostly holes can still be a vector.
+    if (threadsEnabled() && !m_strings.isEmpty()) [[unlikely]] {
+        if (auto& last = m_strings.last(); last.m_view.view.isEmpty() && last.m_additional < UINT16_MAX) {
+            ++last.m_additional;
+            return;
+        }
+    }
     m_hasOverflowed |= !m_strings.tryAppend({ { { }, { } }, 0 });
     m_lastString = nullptr;
 }
