@@ -2935,8 +2935,15 @@ void checkGuardsThatAreRemembered(Walker& walker, std::span<const MemberConditio
 {
     if (!walker.checksProofs() || remembered.empty() || walker.isUnreachable())
         return;
+    Vector<MemberConditionRecord, 8> conditions;
+    for (const MemberConditionRecord& condition : remembered) {
+        if (walker.state().guardsHaveBegun(condition.layout) || !walker.program().at(condition.layout).has(LayoutFlags::IsConstructorFunction))
+            conditions.append(condition);
+    }
+    if (conditions.isEmpty())
+        return;
     Draft test(Opcode::AreMembersUnchanged, origin);
-    test.setConditions(remembered);
+    test.setConditions(conditions.span());
     Reference holds = walker.buildTestOfCheck(WTF::move(test));
     if (holds && holds.isValue() && !walker.isUnreachable())
         walker.checkProof(holds, TypeArena::fromPrimitives(Primitive::True), TypeTable::boolean, ProofSource::RememberedFact, origin);
