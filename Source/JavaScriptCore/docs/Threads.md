@@ -442,9 +442,12 @@ operations are optimized as in a program without threads, and so are shared ones
   operation than the one being walked, and which shared accesses took an address, a position or an older answer. If a shared access has not stood alone,
   the unit is walked again: that operation without guesses, then as written; that loop built once, then taken to do anything; at last the whole unit closed.
   `logsFaultsOfSharedAccesses` prints these. Asking `isSharedOperation()` in the optimization saves the walk, and keeps the rest of the loop fast.
-- **What the ledger does not see.** An optimization has to ask `isSharedOperation()` itself if it goes back to the source of a copy (`f(...list)`, `Object.keys()`),
-  or builds a later operation into one that can run other code. A helper of the library is compiled once, so a shared operation calls it only if it is shared too
-  (`canCallCompilerHelper()`), and otherwise goes by the protocol.
+- **Stray accesses.** The analysis speaks of an operation and its operands. A record that looks into any other object is stray: it goes back to the source of a copy
+  (`f(...list)`, `Object.keys()`), does the work of another operation, or is built for a loop or a join. So is one-thread code of the library under a shared operation. It is a
+  fault if a shared operation of the unit, in front of it or behind it, is given that object, unless the names that it touches are not raced or a burst covers it. Objects
+  are matched through joins, and by the path that they were loaded over. A closed unit that still has one fails the build. If that one is in a shared form it is
+  only late, and fails only under `--aot-check=Validate`. Not noted: tests of a shape or a kind of storage, and what a shared built-in or iteration reads in a shared form.
+  The back end, and a copy that Plan or the front end leaves out, are not checked.
 - **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second
   might find a value of another type. A loop with a shared operation is at most unrolled.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
