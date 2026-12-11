@@ -363,6 +363,15 @@ recursion therefore tests the stack at its entry (`emitSafepointAtEntry()`).
 On ARM64, C++ and the interpreter fence when they have made a cell. Compiled code fences in front of a shared operation that may
 store one, and where it calls or returns to other code, so cells that stay with their thread cost nothing.
 
+## Memory of a thread
+
+A thread's first blocks of each size come from slabs of the allocator that it shares with other threads, in whole cache lines.
+
+Half a second after it last allocated much or was left garbage, a thread that is waiting gives back what it can (`ThreadMemory`): it
+empties the caches of its `VM`, and releases their pages, the unused pages of its blocks, of its stack and of the allocator, and
+the empty pages of the tables of compiled code. It does that itself, where it could also have called JavaScript. A collection must
+not write to a cache that is all zeros, which would bring the pages back.
+
 ## The instance of compiled code
 
 Compiled code addresses everything relative to an `AOT::Instance`. Each thread has its own, a *view* of the realm's *home*

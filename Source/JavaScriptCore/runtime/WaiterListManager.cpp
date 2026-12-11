@@ -31,6 +31,7 @@
 #include "JSLock.h"
 #include "JSObjectInlines.h"
 #include "ObjectConstructor.h"
+#include "ThreadMemory.h"
 #include "VMGroup.h"
 #include "VMManager.h"
 #include "VMTrapsInlines.h"
@@ -160,6 +161,8 @@ WaiterListManager::WaitSyncResult WaiterListManager::waitSyncImpl(VM& vm, ValueT
                 // A notification in the meantime takes us off the list, and the loop tests for that (and for a
                 // termination request) under the lock again before it waits.
                 DropLockForScope dropLock { listLocker };
+                if (vm.isThreadVM())
+                    ThreadMemory::releaseInBlockingScope(vm);
                 WTF::releaseFastMallocFreeMemoryForIdleThread();
                 continue;
             }
