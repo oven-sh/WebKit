@@ -57,16 +57,24 @@ namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(BytecodeIntrinsicRegistry);
 
-#define INITIALIZE_BYTECODE_INTRINSIC_NAMES_TO_SET(name) m_bytecodeIntrinsicMap.add(vm.propertyNames->builtinNames().name##PrivateName().impl(), Entry(&BytecodeIntrinsicNode::emit_intrinsic_##name));
-#define INITIALIZE_BYTECODE_INTRINSIC_NAMES_TO_SET_FOR_LINK_TIME_CONSTANT(name, code) m_bytecodeIntrinsicMap.add(vm.propertyNames->builtinNames().name##PrivateName().impl(), JSC::LinkTimeConstant::name);
+#define INITIALIZE_BYTECODE_INTRINSIC_NAMES_TO_SET(name) { &Symbols::name##PrivateName, &BytecodeIntrinsicNode::emit_intrinsic_##name },
+#define INITIALIZE_BYTECODE_INTRINSIC_NAMES_TO_SET_FOR_LINK_TIME_CONSTANT(name, code) { &Symbols::name##PrivateName, JSC::LinkTimeConstant::name },
 
 BytecodeIntrinsicRegistry::BytecodeIntrinsicRegistry(VM& vm)
     : m_vm(vm)
     , m_bytecodeIntrinsicMap()
 {
-    JSC_COMMON_BYTECODE_INTRINSIC_FUNCTIONS_EACH_NAME(INITIALIZE_BYTECODE_INTRINSIC_NAMES_TO_SET)
-    JSC_COMMON_BYTECODE_INTRINSIC_CONSTANTS_EACH_NAME(INITIALIZE_BYTECODE_INTRINSIC_NAMES_TO_SET)
-    JSC_FOREACH_LINK_TIME_CONSTANTS(INITIALIZE_BYTECODE_INTRINSIC_NAMES_TO_SET_FOR_LINK_TIME_CONSTANT)
+    static constexpr std::pair<SymbolImpl::StaticSymbolImpl*, EmitterType> emitters[] = {
+        JSC_COMMON_BYTECODE_INTRINSIC_FUNCTIONS_EACH_NAME(INITIALIZE_BYTECODE_INTRINSIC_NAMES_TO_SET)
+        JSC_COMMON_BYTECODE_INTRINSIC_CONSTANTS_EACH_NAME(INITIALIZE_BYTECODE_INTRINSIC_NAMES_TO_SET)
+    };
+    static constexpr std::pair<SymbolImpl::StaticSymbolImpl*, LinkTimeConstant> linkTimeConstants[] = {
+        JSC_FOREACH_LINK_TIME_CONSTANTS(INITIALIZE_BYTECODE_INTRINSIC_NAMES_TO_SET_FOR_LINK_TIME_CONSTANT)
+    };
+    for (auto [name, emitter] : emitters)
+        m_bytecodeIntrinsicMap.add(&static_cast<SymbolImpl&>(*name), Entry(emitter));
+    for (auto [name, constant] : linkTimeConstants)
+        m_bytecodeIntrinsicMap.add(&static_cast<SymbolImpl&>(*name), Entry(constant));
 
     m_undefined.set(m_vm, jsUndefined());
     m_Infinity.set(m_vm, jsDoubleNumber(std::numeric_limits<double>::infinity()));

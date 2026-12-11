@@ -53,12 +53,7 @@ SymbolImpl::StaticSymbolImpl stackPrivateName { "stack", SymbolImpl::s_flagIsPri
     , m_##name##Symbol(JSC::Identifier::fromUid(vm, &static_cast<SymbolImpl&>(JSC::Symbols::name##Symbol))) \
     , m_##name##SymbolPrivateIdentifier(JSC::Identifier::fromString(vm, #name ""_s))
 
-#define INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY(name) \
-    do { \
-        SymbolImpl* symbol = &static_cast<SymbolImpl&>(JSC::Symbols::name##PrivateName); \
-        checkPublicToPrivateMapConsistency(symbol); \
-        m_privateNameSet.add(symbol); \
-    } while (0);
+#define INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY(name) &JSC::Symbols::name##PrivateName,
 
 #define INITIALIZE_WELL_KNOWN_SYMBOL_PUBLIC_TO_PRIVATE_ENTRY(name) \
     do { \
@@ -85,8 +80,15 @@ BuiltinNames::BuiltinNames(VM& vm, CommonIdentifiers* commonIdentifiers)
     // WebCore adds about 750 of them, which is what dominates the final size.
     m_privateNameSet.reserveInitialCapacity(1024);
 
-    JSC_FOREACH_BUILTIN_FUNCTION_NAME(INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY)
-    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY)
+    static constexpr SymbolImpl::StaticSymbolImpl* privateNames[] = {
+        JSC_FOREACH_BUILTIN_FUNCTION_NAME(INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY)
+        JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_PROPERTY_NAME(INITIALIZE_PUBLIC_TO_PRIVATE_ENTRY)
+    };
+    for (auto* privateName : privateNames) {
+        SymbolImpl* symbol = &static_cast<SymbolImpl&>(*privateName);
+        checkPublicToPrivateMapConsistency(symbol);
+        m_privateNameSet.add(symbol);
+    }
     JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_WELL_KNOWN_SYMBOL(INITIALIZE_WELL_KNOWN_SYMBOL_PUBLIC_TO_PRIVATE_ENTRY)
     m_privateNameSet.add(static_cast<SymbolImpl*>(m_dollarVMPrivateName.impl()));
 }
