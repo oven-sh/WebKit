@@ -689,6 +689,16 @@ struct alignas(64) CostOfUnsharing {
     std::atomic<MonotonicTime> timeWhenPaid;
 };
 
+[[maybe_unused]] static bool hasOtherOwner([[maybe_unused]] Word& word)
+{
+#if AOT_HAS_OWNERS
+    int tag = Ownership::tagOf(Ownership::cellOf(word));
+    return tag >= Ownership::FirstOwner && tag != static_cast<int>(Ownership::s_wordsOfThread->tag);
+#else
+    return false;
+#endif
+}
+
 // The entry may have a shared hold. That is given up if another thread has heldBit, since it may be waiting for this one.
 static bool tryAcquireExclusive(Entry& entry, Kind kind)
 {
@@ -703,8 +713,10 @@ static bool tryAcquireExclusive(Entry& entry, Kind kind)
             return false;
         entry.hold = outcome == Outcome::Acquired ? Hold::Bit : Hold::Borrowed;
     }
-    if (entry.isOfCell)
+    if (entry.isOfCell) {
         Ownership::close(Ownership::cellOf(word));
+        ASSERT(!hasOtherOwner(word));
+    }
     if (!(word.load(std::memory_order_relaxed) & sharedBit))
         return true;
 

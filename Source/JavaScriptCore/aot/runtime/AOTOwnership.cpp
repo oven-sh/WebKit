@@ -185,6 +185,9 @@ static uint64_t* vectorOf(Butterfly* butterfly)
 void close(JSCell* cell)
 {
     int tag = tagOf(cell);
+    // A waiter that has been handed the lock has taken no tag off.
+    if (tag >= BeingTaken)
+        takeFromOtherOwner(cell);
     if (tag < SharedRead || tag > SharedWrite || !tryChangeTag(cell, tag, Closed))
         return;
     if (!cell->heap()->mutatorShouldBeFenced())
