@@ -361,8 +361,8 @@ Boxed CallEmitter::callValue(const OperationContext& context, const ValueCall& c
     const bool comesBack = positionOf(context) == CallPosition::Ordinary || context.origin().inlineFrame;
     if (call.methodMayBeUnread) {
         RELEASE_ASSERT(call.methodOfBuiltinClass && !call.lentArguments && comesBack);
-        if (context.isShared())
-            conventionCall.stub = callSharedMethodThatMayBeUnread(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size()));
+        if (call.stubOfSharedMethod)
+            conventionCall.stub = *call.stubOfSharedMethod;
         else
             conventionCall.stub = call.receiverIsProvenOfBuiltinClass ? callMethodThatMayBeUnread(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size())) : callMethodOfAnyReceiverThatMayBeUnread(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size()));
     } else if (call.lentArguments) {
@@ -425,6 +425,8 @@ void CallEmitter::generateCall(const ValueContext& value)
         call.methodOfBuiltinClass = m_program.builtins().boxedCallStubOf(value->methodOfReceiverAsMade());
     call.receiverIsProvenOfBuiltinClass = call.methodOfBuiltinClass && isProvenReceiverOf(*call.methodOfBuiltinClass, typeOf(value->thisValueOperand()));
     call.methodMayBeUnread = emitter<AccessEmitter>().methodMayBeUnread(callee);
+    if (const auto* method = emitter<AccessEmitter>().findSharedMethodRead(callee))
+        call.stubOfSharedMethod = method->stubOfCall;
     if (value.returnCall()) {
         tailCallValue(value, call);
         return;
@@ -432,6 +434,11 @@ void CallEmitter::generateCall(const ValueContext& value)
     if (mayForwardCallToReceiver(value.value()))
         requireForwardedCallCanBeMade(value, call.callee, call.thisValue, value->isTailCall);
     auto callFunction = [&] { return callValue(value, call, { .throwSite = siteThatNamesCallee(value), .callerSuspendsAtReturn = value.isAwaitedAtOnce() }); };
+    if (call.stubOfSharedMethod && !call.methodMayBeUnread) {
+        // The toString() of a primitive.
+        defineResultOfCallByValue(value, either<Boxed>(isNotEmpty(call.callee), callFunction, [&] { return Boxed(callStub(value, *call.stubOfSharedMethod, { call.thisValue.value() }).first); }), type);
+        return;
+    }
     std::optional<TableMethod> tableMethod = value.isShared() && call.methodOfBuiltinClass && !call.methodMayBeUnread ? tableMethodOf(*call.methodOfBuiltinClass) : std::nullopt;
     if (tableMethod == TableMethod::MapGet && arguments.size() == 1 && !call.lentArguments && m_code.at(value.block()).frequency != BlockFrequency::Rare) {
         LBasicBlock isMethod = newBlock();
@@ -447,7 +454,7 @@ void CallEmitter::generateCall(const ValueContext& value)
         defineResultOfCallByValue(value, join.finish(), type);
         return;
     }
-    std::optional<Boxed> assigned = m_program.usesThreads ? SharedElementEmitter(generator()).tryAssignToNewObject(value, arguments.mutableSpan(), callFunction) : std::nullopt;
+    std::optional<Boxed> assigned = m_program.usesThreads && type.isObject() && !call.lentArguments ? SharedElementEmitter(generator()).tryAssignSourceBySource(value, singleBuiltinOf(types(), type), arguments.mutableSpan(), callFunction) : std::nullopt;
     defineResultOfCallByValue(value, assigned ? *assigned : callFunction(), type);
 }
 

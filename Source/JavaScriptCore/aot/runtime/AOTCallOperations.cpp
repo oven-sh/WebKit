@@ -238,6 +238,35 @@ static bool hasOwnKindLength(VM& vm, JSArrayBufferView* view)
     return view->getPrototypeDirect() == view->realm()->typedArrayPrototype(typedArrayType(view->type())) && view->structure()->tryMarkPristine(vm);
 }
 
+static NEVER_INLINE bool appendArrayWithThreads(JSGlobalObject* globalObject, VM& vm, MarkedArgumentBuffer& arguments, JSArray* array)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    SharedCellLocker locker { array };
+    unsigned length = array->length();
+    if (!fitsOnStack(vm, length)) [[unlikely]] {
+        throwStackOverflowError(globalObject, scope);
+        return false;
+    }
+    unsigned index = 0;
+    if (hasInt32(array->indexingType()) || hasContiguous(array->indexingType())) {
+        for (auto* elements = array->butterfly()->indexingPayload<EncodedJSValue>(); index < length; ++index) {
+            JSValue element = JSValue::decode(WTF::atomicLoad<MemoryOrder::Relaxed>(elements + index));
+            if (!element)
+                break;
+            arguments.append(element);
+        }
+    }
+    for (; index < length; ++index) {
+        arguments.append(array->getIndex(globalObject, index));
+        RETURN_IF_EXCEPTION(scope, false);
+    }
+    if (arguments.hasOverflowed()) [[unlikely]] {
+        throwOutOfMemoryError(globalObject, scope);
+        return false;
+    }
+    return true;
+}
+
 static bool appendArrayLike(JSGlobalObject* globalObject, VM& vm, MarkedArgumentBuffer& arguments, JSValue list)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -253,9 +282,11 @@ static bool appendArrayLike(JSGlobalObject* globalObject, VM& vm, MarkedArgument
         mapped = nullptr;
     JSArrayBufferView* view = numericViewOrNull(object);
     uint64_t length;
-    if (auto* array = dynamicDowncast<JSArray>(object); array && !isRestrictedToThread(array)) [[likely]]
+    if (auto* array = dynamicDowncast<JSArray>(object); array && !isRestrictedToThread(array)) [[likely]] {
+        if (threadsEnabled()) [[unlikely]]
+            RELEASE_AND_RETURN(scope, appendArrayWithThreads(globalObject, vm, arguments, array));
         length = array->length();
-    else if (mapped)
+    } else if (mapped)
         length = mapped->internalLength();
     else if (view && hasOwnKindLength(vm, view))
         length = view->isOutOfBounds() ? 0 : view->length();

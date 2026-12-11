@@ -12803,9 +12803,17 @@ NEVER_INLINE std::optional<bool> ModuleNamespace::tryGetOwnPropertySlotWithThrea
         return std::nullopt;
     slot.setIsTaintedByOpaqueObject();
     std::span<const ModuleExportData> entries = reader.exports();
-    auto entry = std::ranges::partition_point(entries, [&](const ModuleExportData& other) { return codePointCompare(StringView(*reader.nameOf(other)), StringView(*name.uid())) < 0; });
-    if (entry == entries.end() || reader.nameOf(*entry) != name.uid())
-        return false;
+    // Whoever lists the object asks for each export once or twice, in order.
+    static constinit thread_local size_t lastFound;
+    std::span nearLast = entries.subspan(std::min(lastFound, entries.size()));
+    nearLast = nearLast.first(std::min<size_t>(nearLast.size(), 2));
+    auto entry = std::ranges::find_if(nearLast, [&](const ModuleExportData& other) { return reader.nameOf(other) == name.uid(); });
+    if (entry == nearLast.end()) {
+        entry = std::ranges::partition_point(entries, [&](const ModuleExportData& other) { return codePointCompare(StringView(*reader.nameOf(other)), StringView(*name.uid())) < 0; });
+        if (entry == entries.end() || reader.nameOf(*entry) != name.uid())
+            return false;
+    }
+    lastFound = &*entry - entries.data();
     JSValue value = reader.tryRead(*entry);
     if (!value)
         return std::nullopt;

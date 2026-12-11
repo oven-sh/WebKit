@@ -20,6 +20,7 @@
 #include "AOTStubFrontEnds.h"
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
+#include "AOTStubsArrays.h"
 #include "AOTStubsBarriers.h"
 #include "AOTStubsHashTables.h"
 #include "AOTStubsOwnership.h"
@@ -29,6 +30,7 @@
 #include "AOTVector.h"
 #include "CellLockAssembler.h"
 #include "CompleteSubspace.h"
+#include "JSArrayBufferView.h"
 #include "JSArrayIterator.h"
 #include "JSMap.h"
 #include "JSMapIterator.h"
@@ -85,17 +87,17 @@ static bool hasFoundExit(const HashTableExits& exits)
 }
 
 // These hold the lock of the owner up to each of their exits.
-static bool insertsUnderLock(const StubAssembler& jit)
+static bool writesUnderLock(const StubAssembler& jit)
 {
     StubKey key = jit.key();
     if (key.family() == StubFamily::MethodOfSharedTable)
-        return static_cast<TableMethod>(key.form()) == TableMethod::MapSet || static_cast<TableMethod>(key.form()) == TableMethod::SetAdd;
+        return key != methodOfSharedTable(TableMethod::MapGet) && key != methodOfSharedTable(TableMethod::MapHas) && key != methodOfSharedTable(TableMethod::SetHas);
     return key.family() == StubFamily::NewLockedTable || key.family() == StubFamily::GrowLockedTable;
 }
 
-static void unlockAfterInsertion(StubAssembler& jit, const HashTableRegisters& registers)
+static void unlockAfterWriting(StubAssembler& jit, const HashTableRegisters& registers)
 {
-    if (insertsUnderLock(jit))
+    if (writesUnderLock(jit))
         Ownership::leaveOrUnlock(jit, registers.owner, registers.candidate);
 }
 
@@ -123,14 +125,14 @@ static void emitCallTableOperation(StubAssembler& jit, GPRReg owner, GPRReg key,
 
 static void emitCallTableOperation(StubAssembler& jit, const HashTableRegisters& registers, Entry entry, std::optional<GPRReg> value)
 {
-    unlockAfterInsertion(jit, registers);
+    unlockAfterWriting(jit, registers);
     emitCallTableOperation(jit, registers.owner, registers.key, entry, value);
 }
 
 // A remembered table is visited as a whole, so one that was given no cell is not remembered. Empty `storedValues` stands for a cell.
 static void emitBarrierAndReturnOwner(StubAssembler& jit, const HashTableRegisters& registers, GPRReg cell, std::initializer_list<GPRReg> storedValues = { })
 {
-    unlockAfterInsertion(jit, registers);
+    unlockAfterWriting(jit, registers);
     ASSERT(registers.owner != gprOf(StubRegister::T9));
     Jump needsBarrier = branchIfBarrierIsNeeded(jit, cell, registers.candidate);
     returnOwner(jit, registers);
@@ -488,9 +490,9 @@ static void emitFindSubstringInSharedTable(StubAssembler& jit, const HashTableRe
     HashTableExits byCharacters;
     emitFindLatin1CharactersInHashTable(jit, registers, length, byCharacters);
     RELEASE_ASSERT(byCharacters.foundInCompactTable.empty() && byCharacters.foundAmongWideKeys.empty());
-    (insertsUnderLock(jit) ? byCharacters.unknown : exits.absent).append(byCharacters.absent);
+    (writesUnderLock(jit) ? byCharacters.unknown : exits.absent).append(byCharacters.absent);
     emitAtExit(jit, byCharacters.foundAmongNarrowKeys, [&] {
-        if (insertsUnderLock(jit)) {
+        if (writesUnderLock(jit)) {
             restoreOperands();
             exits.foundAmongNarrowKeys.append(jit.jump());
             return;
@@ -509,13 +511,13 @@ static void emitInsert(StubAssembler& jit, const HashTableRegisters& registers, 
         value = jit.operand(2);
     HashTableExits exits;
     emitFindInHashTable(jit, registers, { .comparison = keyComparisonOf(jit), .findsInsertionPoint = true }, exits);
-    if (insertsUnderLock(jit))
+    if (writesUnderLock(jit))
         emitFindSubstringInSharedTable(jit, registers, exits, value);
     exits.foundInCompactTable.append(exits.foundAmongWideKeys);
     if (!value) {
         exits.foundInCompactTable.append(exits.foundAmongNarrowKeys);
         emitAtExit(jit, exits.foundInCompactTable, [&] {
-            unlockAfterInsertion(jit, registers);
+            unlockAfterWriting(jit, registers);
             returnOwner(jit, registers);
         });
     } else if (hasFoundExit(exits)) {
@@ -537,7 +539,7 @@ static void emitInsert(StubAssembler& jit, const HashTableRegisters& registers, 
         checkStubOperands(newCompactTable(owner), { registers.owner, registers.key, registers.hash });
         checkStubOperands(growCompactTable(owner), { registers.owner, registers.key });
     }
-    auto lockedOr = [&](StubFamily locked, StubKey plain) { return insertsUnderLock(jit) ? StubKey(locked).withForm(plain.form()) : plain; };
+    auto lockedOr = [&](StubFamily locked, StubKey plain) { return writesUnderLock(jit) ? StubKey(locked).withForm(plain.form()) : plain; };
     jit.linkToStub(exits.hasNoStorage, lockedOr(StubFamily::NewLockedTable, newCompactTable(owner)));
     jit.linkToStub(isFull, lockedOr(StubFamily::GrowLockedTable, growCompactTable(owner)));
     emitAtExit(jit, exits.unknown, [&] {
@@ -555,6 +557,7 @@ static void emitTestForKey(StubAssembler& jit, const HashTableRegisters& registe
         returnConstant(jit, jsBoolean(true));
     };
     auto returnFalse = [&] {
+        unlockAfterWriting(jit, registers);
         returnConstant(jit, jsBoolean(false));
     };
     const ScopedLambda<void()> emitFound(returnTrue);
@@ -570,11 +573,10 @@ static void emitTestForKey(StubAssembler& jit, const HashTableRegisters& registe
     exits.foundInCompactTable.append(exits.foundAmongWideKeys);
     emitAtExit(jit, exits.foundInCompactTable, [&] {
         emitAtEntry(registers, exits.unknown);
+        unlockAfterWriting(jit, registers);
         returnConstant(jit, jsBoolean(true));
     });
-    emitAtExit(jit, exits.absent, [&] {
-        returnConstant(jit, jsBoolean(false));
-    });
+    emitAtExit(jit, exits.absent, returnFalse);
     emitAtExit(jit, exits.unknown, [&] {
         emitCallTableOperation(jit, registers, operation, std::nullopt);
     });
@@ -751,8 +753,8 @@ static void emitFindInSharedTable(StubAssembler& jit, TableMethod method)
     isLeftToOperation.append(jit.branchTest32(CCallHelpers::Zero, registers.hash));
     isNotSampled.link(&jit);
 
-    JumpList isInUse = Ownership::tryEnterOrLock(jit, registers.owner, registers.hash, registers.candidate, insertsUnderLock(jit) ? Ownership::Use::Write : Ownership::Use::Read);
-    if (insertsUnderLock(jit))
+    JumpList isInUse = Ownership::tryEnterOrLock(jit, registers.owner, registers.hash, registers.candidate, writesUnderLock(jit) ? Ownership::Use::Write : Ownership::Use::Read);
+    if (writesUnderLock(jit))
         emitInsert(jit, registers, method == TableMethod::MapSet ? CompactTableOwner::Map : CompactTableOwner::Set);
     else
         find([&] { Ownership::leaveOrUnlock(jit, registers.owner, registers.candidate); });
@@ -821,6 +823,17 @@ void generateTryGetCharactersInSharedMap(StubAssembler& jit)
     jit.returnToCaller();
 }
 
+static void emitDelete(StubAssembler&, const HashTableRegisters&, CompactTableOwner);
+
+static void emitDeleteFromSharedTable(StubAssembler& jit, CompactTableOwner owner)
+{
+    const HashTableRegisters registers = HashTableRegisters::take(jit);
+    JumpList isLeftToOperation { branchIfTableIsStriped(jit, registers) };
+    isLeftToOperation.append(Ownership::tryEnterOrLock(jit, registers.owner, registers.hash, registers.candidate));
+    emitDelete(jit, registers, owner);
+    isLeftToOperation.link(&jit);
+}
+
 void generateMethodOfSharedTable(StubAssembler& jit)
 {
     const auto method = static_cast<TableMethod>(jit.key().form());
@@ -828,6 +841,8 @@ void generateMethodOfSharedTable(StubAssembler& jit)
     const GPRReg key = jit.operand(1);
     if (method != TableMethod::MapDelete && method != TableMethod::SetDelete)
         emitFindInSharedTable(jit, method);
+    else if (Ownership::isOn())
+        emitDeleteFromSharedTable(jit, method == TableMethod::MapDelete ? CompactTableOwner::Map : CompactTableOwner::Set);
     auto call = [&](Entry entry, std::optional<GPRReg> value = std::nullopt) { emitCallTableOperation(jit, owner, key, entry, value); };
     switch (method) {
     case TableMethod::MapDelete:
@@ -906,7 +921,7 @@ static void emitGet(StubAssembler& jit, const HashTableRegisters& registers)
 static void emitDelete(StubAssembler& jit, const HashTableRegisters& taken, CompactTableOwner owner)
 {
     const bool hasValues = owner == CompactTableOwner::Map;
-    emitTestForKey(jit, taken, true, hasValues ? Entry::operationAOTMapDelete : Entry::operationAOTSetDelete, [&](const HashTableRegisters& registers, JumpList& leftToOperation) {
+    emitTestForKey(jit, taken, true, writesUnderLock(jit) ? Entry::operationAOTSharedMapDelete : hasValues ? Entry::operationAOTMapDelete : Entry::operationAOTSetDelete, [&](const HashTableRegisters& registers, JumpList& leftToOperation) {
         const GPRReg fourTimesAlive = registers.hash;
         const GPRReg used = registers.candidate;
         jit.load32(Address(registers.table, CompactTable::offsetOfAliveCount()), fourTimesAlive);
@@ -1719,80 +1734,262 @@ void generateGrowLockedTable(StubAssembler& jit) { generateGrowCompactTable(jit)
 
 StubSignature signatureOfTryStepSharedTable(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A1), gprOf(StubRegister::A2), gprOf(StubRegister::A3), gprOf(StubRegister::A4) }); }
 
-void generateTryStepSharedTable(StubAssembler& jit)
-{
-    using Address = CCallHelpers::Address;
-    using BaseIndex = CCallHelpers::BaseIndex;
-    using TrustedImm32 = CCallHelpers::TrustedImm32;
-    const bool hasValues = jit.key() == tryStepSharedTable(false);
-    const GPRReg owner = jit.operand(0);
-    const GPRReg table = jit.operand(1);
-    const GPRReg results = jit.operand(3);
-    const GPRReg word = jit.result();
-    const GPRReg entry = jit.allocateScratch(StubRegister::T9);
-    const GPRReg column = jit.allocateScratch(StubRegister::T11);
-    const Address flags(table, CompactTable::offsetOfKeysShift());
-    CCallHelpers::JumpList failed;
+struct SharedTableWalk {
+    GPRReg owner;
+    GPRReg table;
+    GPRReg entry;
+    GPRReg column;
+    GPRReg word;
+    JumpList isOtherTable { };
+    JumpList wasNotWalked { };
+    JumpList isAtEnd { };
+    JumpList failed { };
+};
 
-    // This takes no lock. The entries of a table that has been walked stay where they are, and an entry that is deleted stays empty. What is read
-    // can only be garbage if the table has begun to become obsolete, and whoever does that has the owner's lock until the status says so.
-    // A stub that grows a table need not show that it has the lock, since it first sets the number of used entries to zero.
-    auto failUnlessStillLive = [&](GPRReg scratch) {
-        failed.append(jit.branch32(CCallHelpers::AboveOrEqual, entry, Address(table, CompactTable::offsetOfUsed())));
-        failed.append(CellLockAssembler::branchIfLocked(jit, owner, scratch));
+// Takes no lock. An entry of a table that has been walked stays in its place for as long as the table is live. A section that replaces the table
+// clears its counts, sets its status and then stores a pointer over them. So a count other than zero holds if the table is live afterwards.
+static void emitReadEntryOfSharedTable(StubAssembler& jit, SharedTableWalk& walk, bool hasValues, NOESCAPE const ScopedLambda<void(bool isKey)>& takeWord)
+{
+    const GPRReg table = walk.table;
+    const GPRReg column = walk.column;
+    const GPRReg word = walk.word;
+    const Address flags(table, CompactTable::offsetOfKeysShift());
+    const Address used(table, CompactTable::offsetOfUsed());
+    JumpList& failed = walk.failed;
+    auto failUnlessStillLive = [&] {
+        failed.append(CellLockAssembler::branchIfLocked(jit, walk.owner, column));
         failed.append(jit.branchTest8(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfStatus())));
     };
-    failed.append(jit.branchPtr(CCallHelpers::NotEqual, table, Address(owner, offsetOfHashTableStorage())));
+
+    walk.isOtherTable.append(jit.branchPtr(CCallHelpers::NotEqual, table, Address(walk.owner, offsetOfHashTableStorage())));
     failed.append(jit.branchIfType(table, JSCellButterflyType));
     jit.load8(flags, word);
     jit.and32(TrustedImm32(CompactTable::keysAreInImage | CompactTable::wasWalked), word, column);
-    failed.append(jit.branch32(CCallHelpers::NotEqual, column, TrustedImm32(CompactTable::wasWalked)));
+    walk.wasNotWalked.append(jit.branch32(CCallHelpers::NotEqual, column, TrustedImm32(CompactTable::wasWalked)));
     CellLockAssembler::acquireFence(jit);
-    jit.zeroExtend32ToWord(jit.operand(2), entry);
-    failUnlessStillLive(column);
-    jit.and32(TrustedImm32(CompactTable::keysShiftMask), word);
+    jit.load32(used, column);
+    Jump isUsed = jit.branch32(CCallHelpers::Below, walk.entry, column);
+    failed.append(Ownership::isOn() ? jit.branchTest32(CCallHelpers::Zero, column) : jit.jump());
+    failUnlessStillLive();
+    walk.isAtEnd.append(jit.jump());
+
+    isUsed.link(&jit);
+    failUnlessStillLive();
+    static_assert(CompactTable::keysShiftMask == 31, "a shift by 32 bits drops the other flags");
     jit.move(TrustedImm32(2), column);
-    jit.lshift64(word, column);
+    jit.lshift32(word, column);
     jit.add64(table, column);
 
-    auto copyFromColumn = [&](CCallHelpers::Jump isWide, bool isKey) {
+    auto copyFromColumn = [&](Jump isWide, bool isKey) {
         auto finish = [&](CCallHelpers::Scale scale) {
             failed.append(jit.branchTest64(CCallHelpers::Zero, word));
-            jit.store64(word, Address(results, isKey ? 0 : sizeof(EncodedJSValue)));
+            takeWord(isKey);
             if (isKey && hasValues) {
                 jit.load32(Address(table, CompactTable::offsetOfCapacity()), word);
-                // In an obsolete table that is a count, which the marker can raise.
                 CellLockAssembler::acquireFence(jit);
                 failed.append(jit.branchTest8(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfStatus())));
                 jit.getEffectiveAddress(BaseIndex(column, word, scale), column);
             }
         };
-        jit.load32(BaseIndex(column, entry, CCallHelpers::TimesFour, CompactTable::offsetOfIndex()), word);
-        CCallHelpers::Jump isImmediate = jit.branch32(CCallHelpers::Below, word, TrustedImm32(minCell32));
+        jit.load32(BaseIndex(column, walk.entry, CCallHelpers::TimesFour, CompactTable::offsetOfIndex()), word);
+        Jump isImmediate = jit.branch32(CCallHelpers::Below, word, TrustedImm32(minCell32));
         decodeCell32(jit, word, word);
         isImmediate.link(&jit);
         finish(CCallHelpers::TimesFour);
-        CCallHelpers::Jump isCopied = jit.jump();
+        Jump isCopied = jit.jump();
         isWide.link(&jit);
-        jit.load64(BaseIndex(column, entry, CCallHelpers::TimesEight, CompactTable::offsetOfIndex()), word);
+        jit.load64(BaseIndex(column, walk.entry, CCallHelpers::TimesEight, CompactTable::offsetOfIndex()), word);
         finish(CCallHelpers::TimesEight);
         isCopied.link(&jit);
     };
     copyFromColumn(jit.branchTest8(CCallHelpers::NonZero, flags, TrustedImm32(CompactTable::keysAreWide)), true);
     if (hasValues)
         copyFromColumn(jit.branchTest8(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfValueWidth()), TrustedImm32(static_cast<int32_t>(CompactTable::Width::Wide))), false);
-    failUnlessStillLive(column);
+    failed.append(jit.branch32(CCallHelpers::AboveOrEqual, walk.entry, used));
+    failUnlessStillLive();
+}
 
+// Under the lock, so that nobody is compacting the table. Falls through if it cannot.
+static void emitMarkSharedTableAsWalked(StubAssembler& jit, const SharedTableWalk& walk, Label retry)
+{
+    if (!Ownership::isOn())
+        return;
+    const Address flags(walk.table, CompactTable::offsetOfKeysShift());
+    JumpList cannot { jit.branchTest8(CCallHelpers::NonZero, flags, TrustedImm32(CompactTable::keysAreInImage)) };
+    emitLockForReading(jit, walk.owner, walk.word, walk.column, cannot);
+    Jump isReplaced = jit.branchPtr(CCallHelpers::NotEqual, walk.table, Address(walk.owner, offsetOfHashTableStorage()));
+    jit.load8(flags, walk.word);
+    jit.or32(TrustedImm32(CompactTable::wasWalked), walk.word);
+    jit.store8(walk.word, flags);
+    isReplaced.link(&jit);
+    emitUnlockAfterReading(jit, walk.owner, walk.column);
+    jit.jump().linkTo(retry, &jit);
+    cannot.link(&jit);
+}
+
+void generateTryStepSharedTable(StubAssembler& jit)
+{
+    const GPRReg results = jit.operand(3);
+    SharedTableWalk walk { jit.operand(0), jit.operand(1), jit.allocateScratch(StubRegister::T9), jit.allocateScratch(StubRegister::T11), jit.result() };
+    auto answer = [&](SharedTableStep step) {
+        jit.move(TrustedImm32(static_cast<int32_t>(step)), jit.result());
+        jit.returnToCaller();
+    };
+
+    jit.zeroExtend32ToWord(jit.operand(2), walk.entry);
+    Label retry = jit.label();
+    emitReadEntryOfSharedTable(jit, walk, jit.key() == tryStepSharedTable(false), [&](bool isKey) {
+        jit.store64(walk.word, Address(results, isKey ? 0 : sizeof(EncodedJSValue)));
+    });
     const ptrdiff_t lastStep = VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, lastSharedStep);
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), column);
-    jit.storePtr(owner, Address(column, lastStep + OBJECT_OFFSETOF(VMState::SharedStep, collection)));
-    jit.storePtr(table, Address(column, lastStep + OBJECT_OFFSETOF(VMState::SharedStep, table)));
-    jit.move(TrustedImm32(1), word);
-    jit.returnToCaller();
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), walk.column);
+    jit.storePtr(walk.owner, Address(walk.column, lastStep + OBJECT_OFFSETOF(VMState::SharedStep, collection)));
+    jit.storePtr(walk.table, Address(walk.column, lastStep + OBJECT_OFFSETOF(VMState::SharedStep, table)));
+    answer(SharedTableStep::HasThatEntry);
+
+    walk.isOtherTable.link(&jit);
+    walk.failed.append(jit.branchTestPtr(CCallHelpers::NonZero, Address(walk.owner, offsetOfHashTableStorage())));
+    walk.failed.append(jit.branchIfCell(walk.table));
+    walk.isAtEnd.link(&jit);
+    jit.store64(TrustedImm32(JSValue::ValueUndefined), Address(results));
+    jit.store64(TrustedImm32(JSValue::ValueUndefined), Address(results, sizeof(EncodedJSValue)));
+    answer(SharedTableStep::IsAtEnd);
+
+    walk.wasNotWalked.link(&jit);
+    emitMarkSharedTableAsWalked(jit, walk, retry);
+    walk.failed.link(&jit);
+    answer(SharedTableStep::Unknown);
+}
+
+StubSignature signatureOfStepSharedIterator(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A1) }); }
+
+// The iterator is locked, and what it walks is read without a lock.
+void generateStepSharedIterator(StubAssembler& jit)
+{
+    if (!Ownership::isOn())
+        return jit.breakpoint();
+    const bool goesByKind = jit.key() == stepSharedIterator();
+    const GPRReg iterator = jit.clobberOperand(0);
+    const GPRReg result = jit.result();
+    const GPRReg key = jit.allocateScratch(StubRegister::A2);
+    const GPRReg iterated = jit.allocateScratch(StubRegister::T9);
+    const GPRReg index = jit.allocateScratch(StubRegister::T10);
+    const GPRReg scratch = jit.allocateScratch(StubRegister::T11);
+    const GPRReg table = jit.allocateScratch(StubRegister::T14);
+    RELEASE_ASSERT(noOverlap(iterator, result, key, iterated, index, scratch, table));
+    auto field = [&](auto field) { return Address(iterator, JSArrayIterator::offsetOfInternalField(static_cast<unsigned>(field))); };
+    auto branchIfKind = [&](Address kind, IterationKind wanted) { return jit.branch32(CCallHelpers::Equal, kind, TrustedImm32(static_cast<int32_t>(wanted))); };
+    auto loadSentinel = [&] {
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), result);
+        jit.loadPtr(Address(result, VM::offsetOfOrderedHashTableSentinel()), result);
+    };
+    // generateNewIterator() asserts that the three classes have these in the same places.
+    const Address position = field(JSMapIterator::Field::Entry);
+    const Address storage = field(JSMapIterator::Field::Storage);
+    const LockOfOperand lock { LockOfOperand::Mode::Write, iterator };
+    JumpList returnsKey;
+    JumpList returnsPair;
+    auto advance = [&] {
+        jit.add32(TrustedImm32(1), index, scratch);
+        jit.store32(scratch, position);
+        lock.release(jit, scratch);
+    };
+
+    Label retry = jit.label();
+    JumpList callsOperation = lock.take(jit, result, scratch);
+    SharedTableWalk walk { iterated, table, index, scratch, result };
+    JumpList& failed = walk.failed;
+    jit.load32(position, index);
+    jit.loadPtr(field(JSMapIterator::Field::IteratedObject), iterated);
+    auto stepOverTable = [&](bool hasValues) {
+        jit.loadPtr(storage, table);
+        walk.isOtherTable.append(jit.branchTestPtr(CCallHelpers::Zero, table));
+        emitReadEntryOfSharedTable(jit, walk, hasValues, [&](bool isKey) {
+            if (isKey)
+                jit.move(result, key);
+        });
+        advance();
+        if (goesByKind)
+            returnsPair.append(branchIfKind(field(JSMapIterator::Field::Kind), IterationKind::Entries));
+        if (hasValues)
+            returnsKey.append(branchIfKind(field(JSMapIterator::Field::Kind), IterationKind::Keys));
+        jit.returnToCaller();
+    };
+
+    if (goesByKind) {
+        Jump walksTable = jit.branchIfNotType(iterator, JSArrayIteratorType);
+        const Address kind = field(JSArrayIterator::Field::Kind);
+        failed.append(jit.branch32(CCallHelpers::NotEqual, Address(iterator, position.offset + sizeof(int32_t)), TrustedImm32(static_cast<int32_t>(JSValue::NumberTag >> 32))));
+        failed.append(jit.branch32(CCallHelpers::AboveOrEqual, index, TrustedImm32(INT32_MAX)));
+        boxInt32(jit, index, key);
+        Jump isNoArray = jit.branchIfNotType(iterated, ArrayType);
+        failed.append(jit.branchTest8(CCallHelpers::NonZero, Address(iterated, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
+        JumpList asksLength;
+        emitLoadSharedElement(jit, SharedVector::Boxed, iterated, index, scratch, result, asksLength, asksLength);
+        asksLength.append(jit.branchTest64(CCallHelpers::Zero, result));
+        advance();
+        returnsPair.append(branchIfKind(kind, IterationKind::Entries));
+        returnsKey.append(branchIfKind(kind, IterationKind::Keys));
+        jit.returnToCaller();
+
+        // A detached view has no length, and the step throws.
+        isNoArray.link(&jit);
+        failed.append(jit.branchIfNotType(iterated, JSTypeRange { static_cast<JSType>(FirstTypedArrayType), static_cast<JSType>(LastTypedArrayTypeExcludingDataView) }));
+        failed.append(jit.branchTest8(CCallHelpers::NonZero, Address(iterated, JSArrayBufferView::offsetOfMode()), TrustedImm32(isResizableOrGrowableSharedMode)));
+        jit.loadPtr(Address(iterated, JSArrayBufferView::offsetOfLength()), result);
+        Jump hasLength = jit.branchTestPtr(CCallHelpers::NonZero, result);
+        failed.append(jit.jump());
+        asksLength.link(&jit);
+        emitLoadSharedLength(jit, iterated, scratch, result, failed);
+        hasLength.link(&jit);
+        Jump isAtEnd = jit.branch64(CCallHelpers::AboveOrEqual, index, result);
+        failed.append(branchIfKind(kind, IterationKind::Entries));
+        advance();
+        returnsKey.append(branchIfKind(kind, IterationKind::Keys));
+        jit.move(iterated, iterator);
+        checkStubOperands(getSharedElement(), { iterator, key });
+        jit.jumpToStub(getSharedElement());
+
+        isAtEnd.link(&jit);
+        jit.store32(TrustedImm32(JSArrayIterator::doneIndex), position);
+        loadSentinel();
+        lock.releaseAndReturn(jit, scratch);
+
+        walksTable.link(&jit);
+        Jump walksSet = jit.branchIfType(iterator, JSSetIteratorType);
+        stepOverTable(true);
+        walksSet.link(&jit);
+    }
+    stepOverTable(false);
+
+    if (goesByKind) {
+        returnsKey.link(&jit);
+        jit.move(key, result);
+        jit.returnToCaller();
+        returnsPair.link(&jit);
+        jit.move(key, iterator);
+        jit.move(result, key);
+        checkStubOperands(arrayLiteral(2), { iterator, key });
+        jit.jumpToStub(arrayLiteral(2));
+    }
+
+    walk.isOtherTable.link(&jit);
+    failed.append(jit.branchTestPtr(CCallHelpers::NonZero, table));
+    failed.append(jit.branchTestPtr(CCallHelpers::NonZero, Address(iterated, offsetOfHashTableStorage())));
+    walk.isAtEnd.link(&jit);
+    loadSentinel();
+    jit.storePtr(result, storage);
+    lock.releaseAndReturn(jit, scratch);
+
+    walk.wasNotWalked.link(&jit);
+    lock.release(jit, scratch);
+    emitMarkSharedTableAsWalked(jit, walk, retry);
+    callsOperation.append(jit.jump());
 
     failed.link(&jit);
-    jit.move(TrustedImm32(0), word);
-    jit.returnToCaller();
+    lock.release(jit, scratch);
+    callsOperation.link(&jit);
+    jit.callOperationAndReturn(goesByKind ? Entry::operationAOTStepSharedIterator : Entry::operationAOTNextSetElement, { .checksException = goesByKind });
 }
 
 void generateMapNextFrontEnd(StubAssembler& jit) { emitNextFrontEnd(jit, CompactTableOwner::Map, Entry::RawMapNext); }

@@ -78,7 +78,8 @@ void setIsMarking(Instance&, bool);
 
 constexpr bool mayHaveOwner(JSType type)
 {
-    return type == CompiledObjectType || type == ArrayType || type == FinalObjectType || type == JSMapType || type == JSSetType || type == JSWeakMapType || type == JSWeakSetType;
+    return type == CompiledObjectType || type == ArrayType || type == FinalObjectType || type == JSMapType || type == JSSetType || type == JSWeakMapType || type == JSWeakSetType
+        || type == JSArrayIteratorType || type == JSMapIteratorType || type == JSSetIteratorType;
 }
 
 ALWAYS_INLINE void beginSection(OwnershipWords& words, JSCell* cell)

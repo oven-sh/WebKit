@@ -96,12 +96,14 @@ constexpr StubKey createArguments() { return StubKey(StubFamily::CreateArguments
 constexpr StubKey createMappedArguments() { return StubKey(StubFamily::CreateMappedArguments); }
 constexpr StubKey arrayPush() { return StubKey(StubFamily::ArrayPush); }
 constexpr StubKey arrayPushOfKnownKind() { return StubKey(StubFamily::ArrayPushOfKnownKind); }
-constexpr StubKey appendElements() { return StubKey(StubFamily::AppendElements); }
-constexpr StubKey appendMembers() { return StubKey(StubFamily::AppendMembers); }
-constexpr StubKey appendValuesOfMap() { return StubKey(StubFamily::AppendValuesOfMap); }
+// No other thread may have the operand that is not locked.
+enum class LockedOperand : uint8_t { None, Source, Target };
+constexpr StubKey appendElements(LockedOperand locked = LockedOperand::None) { return StubKey(StubFamily::AppendElements).withForm(static_cast<uint8_t>(locked)); }
+constexpr StubKey appendMembers(LockedOperand locked = LockedOperand::None) { return StubKey(StubFamily::AppendMembers).withForm(static_cast<uint8_t>(locked)); }
+constexpr StubKey appendValuesOfMap(LockedOperand locked = LockedOperand::None) { return StubKey(StubFamily::AppendValuesOfMap).withForm(static_cast<uint8_t>(locked)); }
 constexpr StubKey listOfIterable() { return StubKey(StubFamily::ListOfIterable); }
-constexpr StubKey appendIterable() { return StubKey(StubFamily::AppendIterable); }
-constexpr StubKey destructureIterable() { return StubKey(StubFamily::DestructureIterable); }
+constexpr StubKey appendIterable(LockedOperand locked = LockedOperand::None) { return StubKey(StubFamily::AppendIterable).withForm(static_cast<uint8_t>(locked)); }
+constexpr StubKey destructureIterable(LockedOperand locked = LockedOperand::None) { return StubKey(StubFamily::DestructureIterable).withForm(static_cast<uint8_t>(locked)); }
 constexpr StubKey arrayPutAtIndex(ArrayStoredValue stored) { return StubKey(StubFamily::ArrayPutAtIndex).withForm(static_cast<uint8_t>(stored)); }
 constexpr StubKey storeWideningIntegers() { return StubKey(StubFamily::StoreWideningIntegers); }
 constexpr StubKey arrayPutAtNumber(ArrayStoredValue stored) { return StubKey(StubFamily::ArrayPutAtNumber).withForm(static_cast<uint8_t>(stored)); }

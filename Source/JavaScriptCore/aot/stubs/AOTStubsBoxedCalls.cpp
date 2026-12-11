@@ -163,7 +163,7 @@ StubSignature signatureOfWeakSetAdd(StubKey) { return receiverOperationSignature
 StubSignature signatureOfStringStartsWith(StubKey) { return receiverOperationSignature(1); }
 StubSignature signatureOfStringIndexOf(StubKey) { return receiverOperationSignature(1); }
 
-static bool isCalledByName(const StubAssembler& jit) { return jit.key().family() == StubFamily::CallMethodOfBuiltinClass || jit.key().family() == StubFamily::TryCallMethodOfBuiltinClass || jit.key().family() == StubFamily::CallMethodOfBuiltinClassWithSharedPattern || jit.key().family() == StubFamily::CallMethodThatMayBeUnread || jit.key().family() == StubFamily::CallSharedMethodThatMayBeUnread; }
+static bool isCalledByName(const StubAssembler& jit) { return jit.key().family() == StubFamily::CallMethodOfBuiltinClass || jit.key().family() == StubFamily::TryCallMethodOfBuiltinClass || jit.key().family() == StubFamily::CallMethodOfBuiltinClassWithSharedPattern || jit.key().family() == StubFamily::CallMethodThatMayBeUnread || jit.key().family() == StubFamily::CallSharedMethodThatMayBeUnread || jit.key().family() == StubFamily::CallUnreadMethodWithSharedPattern; }
 static bool receiverOfBoxedCallIsObject(BoxedCallForm);
 
 static void checkCalleeRealm(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
@@ -221,12 +221,27 @@ static void emitObjectIs(StubAssembler& jit, GPRReg scratch, JumpList& callsHost
     returnBoxedBoolean(jit, true);
 }
 
+// The code lets go of the lock itself, unless it gives up.
+static void changeCompiledObject(StubAssembler& jit, GPRReg object, GPRReg scratch, JumpList& callsHostFunction, NOESCAPE const ScopedLambda<void(const LockOfOperand&, JumpList& givesUp)>& emit)
+{
+    callsHostFunction.append(jit.branchIfNotCell(object));
+    if (!jit.options().sharesObjects)
+        return emit(LockOfOperand { LockOfOperand::Mode::None, object }, callsHostFunction);
+    if (Ownership::isOn()) {
+        const LockOfOperand lock { LockOfOperand::Mode::Write, object };
+        callsHostFunction.append(jit.branchIfNotType(object, CompiledObjectType));
+        callsHostFunction.append(lock.take(jit, jit.allocateScratch(StubRegister::T14), scratch));
+        // A restricted object has that flag.
+        JumpList givesUp { jit.branchTest8(CCallHelpers::NonZero, Address(object, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)) };
+        emit(lock, givesUp);
+        givesUp.link(&jit);
+        lock.release(jit, scratch);
+    }
+    callsHostFunction.append(jit.jump());
+}
+
 static void emitObjectFreeze(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
-    if (jit.options().sharesObjects) {
-        callsHostFunction.append(jit.jump());
-        return;
-    }
     constexpr GPRReg object = argumentGPR(0);
     constexpr LayoutData bitsThatForbid = [] {
         LayoutData bits { };
@@ -235,16 +250,27 @@ static void emitObjectFreeze(StubAssembler& jit, GPRReg scratch, JumpList& calls
         bits.marksFrozenObjects = true;
         return bits;
     }();
-    callsHostFunction.append(jit.branchIfNotCell(object));
-    callsHostFunction.append(jit.branchIfNotType(object, CompiledObjectType));
-    callsHostFunction.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(static_cast<int32_t>(orderWordHasExtraProperties | orderWordIntegrityBits))));
-    loadStructure(jit, object, scratch);
-    callsHostFunction.append(jit.branchTest32(CCallHelpers::NonZero, Address(scratch, Structure::bitFieldOffset()), TrustedImm32(Structure::s_mayBePrototypeBits)));
-    jit.loadPtr(Address(scratch, CompiledStructure::offsetOfLayout()), scratch);
-    callsHostFunction.append(jit.branchTest32(CCallHelpers::NonZero, Address(scratch), TrustedImm32(static_cast<int32_t>(bitsThatForbid.firstWord()))));
-    jit.or32(TrustedImm32(static_cast<int32_t>(orderWordIntegrityBits)), Address(object, offsetOfOrderWord));
-    jit.move(object, jit.result());
-    jit.returnToCaller();
+    changeCompiledObject(jit, object, scratch, callsHostFunction, [&](const LockOfOperand& lock, JumpList& givesUp) {
+        givesUp.append(jit.branchIfNotType(object, CompiledObjectType));
+        givesUp.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(static_cast<int32_t>(orderWordHasExtraProperties | orderWordIntegrityBits))));
+        loadStructure(jit, object, scratch);
+        givesUp.append(jit.branchTest32(CCallHelpers::NonZero, Address(scratch, Structure::bitFieldOffset()), TrustedImm32(Structure::s_mayBePrototypeBits)));
+        jit.loadPtr(Address(scratch, CompiledStructure::offsetOfLayout()), scratch);
+        givesUp.append(jit.branchTest32(CCallHelpers::NonZero, Address(scratch), TrustedImm32(static_cast<int32_t>(bitsThatForbid.firstWord()))));
+        if (jit.options().sharesObjects) {
+            // Such stores take no lock, so the other threads have to be stopped.
+            LayoutData bits { };
+            bits.hasSharedStoresInCode = true;
+            constexpr size_t offset = OBJECT_OFFSETOF(LayoutData, numberOfFields);
+            const uint32_t mask = std::bit_cast<std::array<uint32_t, sizeof(LayoutData) / sizeof(uint32_t)>>(bits)[offset / sizeof(uint32_t)];
+            RELEASE_ASSERT(mask && !(offset % sizeof(uint32_t)));
+            givesUp.append(jit.branchTest32(CCallHelpers::NonZero, Address(scratch, offset), TrustedImm32(static_cast<int32_t>(mask))));
+        }
+        jit.or32(TrustedImm32(static_cast<int32_t>(orderWordIntegrityBits)), Address(object, offsetOfOrderWord));
+        lock.release(jit, scratch);
+        jit.move(object, jit.result());
+        jit.returnToCaller();
+    });
 }
 
 static void emitObjectHasOwnProperty(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
@@ -267,16 +293,15 @@ static void emitObjectHasOwnProperty(StubAssembler& jit, GPRReg scratch, JumpLis
 
 static void emitObjectIntegrityTest(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
-    if (jit.options().sharesObjects) {
-        callsHostFunction.append(jit.jump());
-        return;
-    }
     const bool testsExtensibility = static_cast<BoxedCallForm>(jit.key().form()) == BoxedCallForm::ObjectIsExtensible;
     constexpr GPRReg object = argumentGPR(0);
     JumpList isNoObject;
     isNoObject.append(jit.branchIfNotCell(object));
     jit.load8(Address(object, JSCell::typeInfoTypeOffset()), scratch);
     isNoObject.append(jit.branch32(CCallHelpers::Below, scratch, TrustedImm32(ObjectType)));
+    // A restricted object has that flag. Each answer below rests on one load, of a bit that is never cleared.
+    if (jit.options().sharesObjects)
+        callsHostFunction.append(jit.branchTest8(CCallHelpers::NonZero, Address(object, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
     Jump isCompiledObject = jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(CompiledObjectType));
     Jump isFinalObject = jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(FinalObjectType));
     callsHostFunction.append(jit.branch32(CCallHelpers::NotEqual, scratch, TrustedImm32(ArrayType)));
@@ -900,10 +925,6 @@ static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsH
 
 static void emitObjectSetPrototypeOf(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
-    if (jit.options().sharesObjects) {
-        callsHostFunction.append(jit.jump());
-        return;
-    }
     static_assert(sizeof(PrototypeTransition) == 16 && hasOneBitSet(numberOfPrototypeTransitions));
     static_assert(indexOfPrototypeTransition(5 << prototypeTransitionHashShift, 3 << prototypeTransitionHashShift) == 6);
     constexpr GPRReg object = argumentGPR(0);
@@ -912,44 +933,46 @@ static void emitObjectSetPrototypeOf(StubAssembler& jit, GPRReg scratch, JumpLis
     const GPRReg structureID = jit.allocateScratch(StubRegister::T11);
     RELEASE_ASSERT(noOverlap(object, prototype, transition, structureID, calleeGPR, thisGPR, instanceGPR));
 
-    callsHostFunction.append(jit.branchIfNotCell(object));
-    jit.load32(Address(object, JSCell::structureIDOffset()), structureID);
-    jit.xor32(prototype, structureID, transition);
-    jit.urshift32(TrustedImm32(prototypeTransitionHashShift), transition);
-    jit.and32(TrustedImm32(numberOfPrototypeTransitions - 1), transition);
-    jit.lshift32(TrustedImm32(4), transition);
-    jit.addPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(objects.prototypeTransitions)), transition);
-    JumpList isNotInFirstHalf;
-    isNotInFirstHalf.append(jit.branch64(CCallHelpers::NotEqual, Address(transition, OBJECT_OFFSETOF(PrototypeTransition, prototype)), prototype));
-    isNotInFirstHalf.append(jit.branch32(CCallHelpers::NotEqual, Address(transition, OBJECT_OFFSETOF(PrototypeTransition, before)), structureID));
-    callsHostFunction.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(static_cast<int32_t>(orderWordIsNotExtensible))));
-    jit.load32(Address(transition, OBJECT_OFFSETOF(PrototypeTransition, after)), structureID);
-    jit.store32(structureID, Address(object, JSCell::structureIDOffset()));
-    jit.load8(Address(object, JSCell::typeInfoFlagsOffset()), structureID);
-    jit.or32(TrustedImm32(IsPristine), structureID);
-    jit.store8(structureID, Address(object, JSCell::typeInfoFlagsOffset()));
-    Jump isLinked = jit.jump();
+    changeCompiledObject(jit, object, scratch, callsHostFunction, [&](const LockOfOperand& lock, JumpList& givesUp) {
+        jit.load32(Address(object, JSCell::structureIDOffset()), structureID);
+        jit.xor32(prototype, structureID, transition);
+        jit.urshift32(TrustedImm32(prototypeTransitionHashShift), transition);
+        jit.and32(TrustedImm32(numberOfPrototypeTransitions - 1), transition);
+        jit.lshift32(TrustedImm32(4), transition);
+        jit.addPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(objects.prototypeTransitions)), transition);
+        JumpList isNotInFirstHalf;
+        isNotInFirstHalf.append(jit.branch64(CCallHelpers::NotEqual, Address(transition, OBJECT_OFFSETOF(PrototypeTransition, prototype)), prototype));
+        isNotInFirstHalf.append(jit.branch32(CCallHelpers::NotEqual, Address(transition, OBJECT_OFFSETOF(PrototypeTransition, before)), structureID));
+        givesUp.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(static_cast<int32_t>(orderWordIsNotExtensible))));
+        jit.load32(Address(transition, OBJECT_OFFSETOF(PrototypeTransition, after)), structureID);
+        jit.store32(structureID, Address(object, JSCell::structureIDOffset()));
+        jit.load8(Address(object, JSCell::typeInfoFlagsOffset()), structureID);
+        jit.or32(TrustedImm32(IsPristine), structureID);
+        jit.store8(structureID, Address(object, JSCell::typeInfoFlagsOffset()));
+        Jump isLinked = jit.jump();
 
-    isNotInFirstHalf.link(&jit);
-    jit.addPtr(TrustedImm32(numberOfPrototypeTransitions * sizeof(PrototypeTransition)), transition);
-    callsHostFunction.append(jit.branch64(CCallHelpers::NotEqual, Address(transition, OBJECT_OFFSETOF(PrototypeTransition, prototype)), prototype));
-    callsHostFunction.append(jit.branch32(CCallHelpers::NotEqual, Address(transition, OBJECT_OFFSETOF(PrototypeTransition, before)), structureID));
-    callsHostFunction.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(static_cast<int32_t>(orderWordIsNotExtensible))));
-    jit.load32(Address(transition, OBJECT_OFFSETOF(PrototypeTransition, after)), structureID);
-    jit.store32(structureID, Address(object, JSCell::structureIDOffset()));
+        isNotInFirstHalf.link(&jit);
+        jit.addPtr(TrustedImm32(numberOfPrototypeTransitions * sizeof(PrototypeTransition)), transition);
+        givesUp.append(jit.branch64(CCallHelpers::NotEqual, Address(transition, OBJECT_OFFSETOF(PrototypeTransition, prototype)), prototype));
+        givesUp.append(jit.branch32(CCallHelpers::NotEqual, Address(transition, OBJECT_OFFSETOF(PrototypeTransition, before)), structureID));
+        givesUp.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(static_cast<int32_t>(orderWordIsNotExtensible))));
+        jit.load32(Address(transition, OBJECT_OFFSETOF(PrototypeTransition, after)), structureID);
+        jit.store32(structureID, Address(object, JSCell::structureIDOffset()));
 
-    isLinked.link(&jit);
-    Jump needsBarrier = branchIfBarrierIsNeeded(jit, object, scratch);
-    jit.move(object, jit.result());
-    jit.returnToCaller();
+        isLinked.link(&jit);
+        lock.release(jit, scratch);
+        Jump needsBarrier = branchIfBarrierIsNeeded(jit, object, scratch);
+        jit.move(object, jit.result());
+        jit.returnToCaller();
 
-    needsBarrier.link(&jit);
-    jit.emitFunctionPrologue();
-    jit.move(object, gprOf(firstStubOperandRegister));
-    jit.callStub(writeBarrier());
-    jit.move(object, jit.result());
-    jit.emitFunctionEpilogue();
-    jit.ret();
+        needsBarrier.link(&jit);
+        jit.emitFunctionPrologue();
+        jit.move(object, gprOf(firstStubOperandRegister));
+        jit.callStub(writeBarrier());
+        jit.move(object, jit.result());
+        jit.emitFunctionEpilogue();
+        jit.ret();
+    });
 }
 
 static void pushSeveralOntoPlainStorageWithRoom(StubAssembler& jit, GPRReg kind, bool isShared = false)
@@ -2645,20 +2668,9 @@ void generateCallMethodThatMayBeUnread(StubAssembler& jit)
     jit.jumpToStub(callValue(count));
 }
 
-// It does not pay where emitBoxedCallHandler() often goes on to the host function.
 static bool leavesSharedMethodUnread(const BoxedCallHandler& handler, const StubOptions& options)
 {
-    if (!handler.receiverTypes || !options.usesThreads || options.checksWalk)
-        return false;
-    using Form = BoxedCallForm;
-    static constexpr std::array withOrdinaryStubs {
-        Form::StringAt, Form::StringCharAt, Form::StringCharCodeAt, Form::StringCodePointAt, Form::StringEndsWith, Form::StringIncludes,
-        Form::StringIndexOf, Form::StringLastIndexOf, Form::StringSlice, Form::StringStartsWith, Form::StringSubstring,
-        Form::WeakMapGet, Form::WeakMapHas, Form::WeakMapSet, Form::WeakSetAdd, Form::WeakSetHas,
-    };
-    if (std::ranges::contains(withOrdinaryStubs, handler.form) || tableMethodOf(handler.form) || handler.emit == emitArrayPush)
-        return true;
-    return Ownership::isOn() && (handler.emit == emitArraySlice || handler.calls.data() == arrayPopCalls);
+    return options.usesThreads && !options.checksWalk && (handler.receiverTypes || handler.receiver == ArgumentGuard::IsUntouchedRegExp);
 }
 
 StubSignature signatureOfReadSharedMethodUnlessReceiverFindsIt(StubKey key) { return signatureOf(getSharedAtSite(key.count())); }
@@ -2673,6 +2685,8 @@ void generateReadSharedMethodUnlessReceiverFindsIt(StubAssembler& jit)
             continue;
         JumpList looksUp;
         branchUnlessReceiverFindsBuiltin(jit, handler, MethodIsRead::InFrontOfTheCallUnlessReceiverFindsIt, scratch, looksUp, std::nullopt, jit.operand(0));
+        if (!handler.receiverTypes)
+            branchUnlessPasses(jit, handler.receiver, jit.operand(0), scratch, looksUp);
         jit.move(TrustedImm64(JSValue::encode(JSValue())), jit.result());
         jit.returnToCaller();
         looksUp.link(&jit);
@@ -2689,13 +2703,11 @@ void generateCallSharedMethodThatMayBeUnread(StubAssembler& jit)
         jit.linkToStub(jit.branchIfNotType(thisGPR, *handler.receiverTypes), callSharedMethodThatMayBeUnread(*next, count));
     if (!leavesSharedMethodUnread(handler, jit.options()))
         return jit.breakpoint();
-    if (!receiverMayBeShared(handler.form, jit.options()))
-        return jit.jumpToStub(callMethodThatMayBeUnread(handler.form, count));
     if (servesCallsByName(handler.form, count)) {
         const GPRReg scratch = jit.allocateScratch(StubRegister::T9);
         JumpList callsValue;
-        // What the methods of a table do does not depend on its properties.
-        if (!tableMethodOf(handler.form))
+        // What the methods of a table or a string do does not depend on its properties.
+        if (!tableMethodOf(handler.form) && receiverOfBoxedCallIsObject(handler.form))
             branchUnlessReceiverFindsBuiltin(jit, handler, MethodIsRead::InFrontOfTheCallUnlessReceiverFindsIt, scratch, callsValue);
         emitBoxedCallHandler(jit, handler, scratch, callsValue);
         if (callsValue.empty())
@@ -2731,6 +2743,25 @@ static void makePatternOfItsOwn(StubAssembler& jit, unsigned count, GPRReg name)
     Jump isMade = jit.branchTestPtr(CCallHelpers::Zero, exception);
     jit.jumpToExceptionHandler();
     isMade.link(&jit);
+}
+
+StubSignature signatureOfCallUnreadMethodWithSharedPattern(StubKey key) { return signatureOfCallMethodThatMayBeUnread(key); }
+
+void generateCallUnreadMethodWithSharedPattern(StubAssembler& jit)
+{
+    const BoxedCallHandler& handler = boxedCallHandlers[jit.key().form()];
+    const unsigned count = jit.key().count();
+    jit.linkToStub(jit.branchTest64(CCallHelpers::NonZero, calleeGPR), callValue(count));
+    if (!leavesSharedMethodUnread(handler, jit.options()) || !leavesPatternAsMade(handler.form, count))
+        return jit.breakpoint();
+    RELEASE_ASSERT(!receiverOfBoxedCallIsObject(handler.form) && !nextUnreadForm(handler.form));
+    const GPRReg scratch = jit.allocateScratch(StubRegister::T9);
+    JumpList callsValue;
+    handler.emit(jit, scratch, callsValue);
+    callsValue.link(&jit);
+    makePatternOfItsOwn(jit, count, scratch);
+    loadUnreadMethod(jit, handler, count);
+    jit.jumpToStub(callValue(count));
 }
 
 static void emitCallOfMethodOfBuiltinClass(StubAssembler& jit, bool patternIsShared)

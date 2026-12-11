@@ -18,6 +18,7 @@
 #include "AOTStubFrontEnds.h"
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
+#include "AOTStubsCallLists.h"
 #include "AOTStubsField.h"
 #include "AOTStubsOperations.h"
 #include "AOTStubsOwnership.h"
@@ -640,6 +641,18 @@ static void copyByFieldMap(StubAssembler& jit, GPRReg target, GPRReg source, GPR
         .operandOfMove = jit.reuseScratch(StubRegister::T10),
 #endif
     };
+    const Address fieldWords(target, offsetOfFirstField);
+    const Address savedWords(CCallHelpers::stackPointerRegister, -static_cast<int32_t>(MappedCopy::mostWordsSavedByStub * sizeof(uint64_t)));
+    auto copySavedWords = [&](Address from, Address to) {
+        if (!copiesSharedObject(jit))
+            return;
+        jit.load8(Address(copy, OBJECT_OFFSETOF(MappedCopy, numberOfWordsSavedByStub)), walk.bits);
+        Jump hasNone = jit.branchTest32(CCallHelpers::Zero, walk.bits);
+        emitCopyFromLastWord(jit, from, to, walk.bits, word);
+        hasNone.link(&jit);
+    };
+    copySavedWords(fieldWords, savedWords);
+
     JumpList isRefused;
     walkRun(jit, walk, MappedCopy::RunOfStub::HalfWords, isRefused);
     walkRun(jit, walk, MappedCopy::RunOfStub::NarrowedReferences, isRefused);
@@ -664,6 +677,7 @@ static void copyByFieldMap(StubAssembler& jit, GPRReg target, GPRReg source, GPR
         jit.move(TrustedImm32(0), copy);
     Jump hasCount = jit.jump();
     isRefused.link(&jit);
+    copySavedWords(savedWords, fieldWords);
     jit.move(TrustedImm32(0), count);
     hasCount.link(&jit);
 }
