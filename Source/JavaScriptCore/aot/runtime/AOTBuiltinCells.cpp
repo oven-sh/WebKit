@@ -519,14 +519,11 @@ JSCell* BuiltinCells::cellReadWithoutTest(uint32_t number)
 
 JSCell* BuiltinCells::findObject(BuiltinID id)
 {
-    auto& [recentID, recentNumber] = m_recentObjects[id.index() % m_recentObjects.size()];
-    if (recentID == id)
-        return cell(recentNumber);
+    auto& place = m_recentObjects[id.index() % m_recentObjects.size()];
+    if (RecentObject recent = place.load(std::memory_order_relaxed); recent.id == id)
+        return cell(recent.number);
     if (std::optional<uint32_t> number = numberOf(BuiltinCellKey::object(id))) {
-        if (!threadsEnabled()) {
-            recentID = id;
-            recentNumber = *number;
-        }
+        place.store({ id, *number }, std::memory_order_relaxed);
         return cell(*number);
     }
     return find(BuiltinCellKey::object(id)).value_or(nullptr);

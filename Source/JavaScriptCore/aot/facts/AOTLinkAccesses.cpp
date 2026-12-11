@@ -4722,6 +4722,11 @@ void AccessInLinkAccesses::resolveOnClasses(const LinkType& instances)
     bool isOneClass = instances.classes != LinkType::Classes::Mixed;
     BuiltinClassID builtinClass = instances.builtinClass;
     bool mayBeList = !isOneClass || builtinClass == BuiltinClasses::Array;
+
+    // These lead to Thread.current.
+    if (builtinClass == BuiltinClasses::Thread && (!isNamed() || m_nameClass == NameClass::Proto || m_access.key == m_program.keyOf(BuiltinNames::constructor)))
+        m_flow.escapeAllOf(instances);
+
     if (m_nameClass == NameClass::Proto && !isRead()) {
         forEachListOfElements(instances, [&](FlowNodeID elements) {
             m_flow.addEdge(m_flow.unseen(), elements);
@@ -5139,6 +5144,9 @@ void AccessInLinkAccesses::resolveOnBuiltin(BuiltinID builtin)
     // An accessor on Function.prototype is handed the constructor, and may read the record of the last match off it.
     if (isNamed() && (isRead() || m_access.kind == Kind::Store) && m_table.canonicalID(builtin) == m_table.canonicalID(Builtins::RegExp) && isKeyAbsentFromChain(builtin)
         && !isNameUndefinedFrom(m_table.at(m_table.canonicalID(builtin)).inheritsFrom))
+        m_flow.addEdge(m_receiver, m_flow.unseen());
+    // Or the current thread.
+    if (m_table.canonicalID(builtin) == Builtins::Thread && !(isNamed() && findOwnMember(m_program, Builtins::Thread, m_access.key)))
         m_flow.addEdge(m_receiver, m_flow.unseen());
     bool isStoredGlobalName = isNamed() && m_nameClass != NameClass::Proto && m_parts.state.globalNamesStored.get(m_access.key.index()) && m_table.canonicalID(builtin) == m_table.canonicalID(Builtins::GlobalThis) && isKeyAbsentFromChain(builtin);
     if (isRead() && isNamed()) {

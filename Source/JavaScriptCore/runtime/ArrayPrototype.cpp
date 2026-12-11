@@ -877,6 +877,7 @@ using SortJSValueVector = MarkedArgumentBufferWithSize<64>;
 struct SortEntry {
     String string;
     uint32_t index;
+    uint32_t keys { 0 }; // The buckets of radixKeysPerEntry levels. Reading a character misses the cache up to twice.
 };
 using SortEntryVector = Vector<SortEntry>;
 
@@ -885,6 +886,8 @@ enum class All8Bit : bool { No, Yes };
 static constexpr unsigned radixSortThreshold = 14;
 static constexpr unsigned maxRadixLevel = 32;
 static constexpr unsigned radixBucketCount = 257;
+static constexpr unsigned radixKeyBits = std::bit_width(radixBucketCount - 1);
+static constexpr unsigned radixKeysPerEntry = 32 / radixKeyBits;
 
 static ALWAYS_INLINE std::tuple<uint64_t, IndexingType, std::span<EncodedJSValue>> sortCompact(JSGlobalObject* globalObject, JSObject* thisObject, uint64_t length, SortJSValueVector& compactedRoot)
 {
@@ -1001,8 +1004,8 @@ static void sortBucketSort(std::span<SortEntry> entries, std::span<SortEntry> sc
         return;
     }
 
-    auto keyOf = [&](const SortEntry& entry) -> unsigned {
-        const String& string = entry.string;
+    auto keyAtLevel = [](const String& string, unsigned level) -> unsigned {
+        unsigned depth = all8Bit == All8Bit::Yes ? level : (level >> 1);
         if (depth >= string.length())
             return 0;
         if constexpr (all8Bit == All8Bit::Yes)
@@ -1011,6 +1014,18 @@ static void sortBucketSort(std::span<SortEntry> entries, std::span<SortEntry> sc
             char16_t codeUnit = string.codeUnitAt(depth);
             return ((level & 1) ? (codeUnit & 0xFF) : (codeUnit >> 8)) + 1;
         }
+    };
+
+    if (!(level % radixKeysPerEntry)) {
+        for (auto& entry : entries) {
+            uint32_t keys = 0;
+            for (unsigned i = 0; i < radixKeysPerEntry; ++i)
+                keys |= keyAtLevel(entry.string, level + i) << (i * radixKeyBits);
+            entry.keys = keys;
+        }
+    }
+    auto keyOf = [shift = level % radixKeysPerEntry * radixKeyBits](const SortEntry& entry) -> unsigned {
+        return (entry.keys >> shift) & ((1u << radixKeyBits) - 1);
     };
 
     std::array<unsigned, radixBucketCount> counts { };

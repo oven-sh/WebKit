@@ -345,7 +345,7 @@ static Reference buildArmsInWalkCopies(Walker& walker, Reference source, std::sp
         WaysOutOfOwnKeyTests waysOut { nextArmHasSameLayout ? asWritten : next, nextArmHasSameLayout ? next : asWritten, asWritten };
 
         Reference object = armInFrontHasSameLayout ? narrowedByArmInFront : source;
-        if (continueIfOwnKeys(walker, object, orders[index].keys, layoutsAreProven || armInFrontHasSameLayout, origin, waysOut)) {
+        if (continueIfOwnKeys(walker, object, orders[index].keys, layoutsAreProven || armInFrontHasSameLayout, origin, waysOut, OwnValuesAreRead::AtOnce)) {
             if (Reference built = buildArm(orders[index], object))
                 walker.jumpTo(behindCopy, singleElementSpan(built));
         }
@@ -582,7 +582,7 @@ static void walkSourceArmsInWalkCopies(Walker& walker, const SourceOfAssignmentI
         BlockID next = isLast && !source.withoutProperties ? whereTestsFail : walker.addBlock();
         WaysOutOfOwnKeyTests waysOut { hasSameLayoutAsNext ? whereTestsFail : next, hasSameLayoutAsNext ? next : whereTestsFail, whereTestsFail };
         Reference tested = hasSameLayoutAsLast ? precedingLayoutResult : source.built;
-        bool passes = continueIfOwnKeys(walker, tested, order.keys, source.layoutIsProven || hasSameLayoutAsLast, origin, waysOut);
+        bool passes = continueIfOwnKeys(walker, tested, order.keys, source.layoutIsProven || hasSameLayoutAsLast, origin, waysOut, OwnValuesAreRead::AtOnce);
         if (walker.hasFailed())
             return;
         precedingLayoutResult = tested;
@@ -1101,7 +1101,7 @@ bool fillLiteralInSight(Walker& walker, const BodyValue& firstCopy)
     if (asksTests && numberOfArms == 1) {
         for (FillOfLiteralInWalkCopies& fill : fills) {
             if (goesOn && fill.isCopy && !fill.source.isInSight)
-                goesOn = continueIfOwnKeys(walker, fill.source.built, fill.source.order().keys, fill.source.layoutIsProven, origin, asWritten);
+                goesOn = continueIfOwnKeys(walker, fill.source.built, fill.source.order().keys, fill.source.layoutIsProven, origin, asWritten, OwnValuesAreRead::AtOnce);
         }
         if (walker.hasFailed())
             return true;

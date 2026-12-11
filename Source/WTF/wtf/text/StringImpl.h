@@ -391,6 +391,8 @@ public:
     template<IsStringStorageCharacter CharacterType> std::span<const CharacterType> span() const LIFETIME_BOUND;
 
     size_t cost() const;
+    // For a caller that has a reference of its own, through which no other thread uses the string.
+    size_t costForHolder() const;
     size_t costDuringGC();
 
     NODELETE WTF_EXPORT_PRIVATE size_t sizeInBytes() const;
@@ -1237,6 +1239,19 @@ inline size_t StringImpl::cost() const
     if (!is8Bit())
         result <<= 1;
     return result;
+}
+
+ALWAYS_INLINE size_t StringImpl::costForHolder() const
+{
+    if (bufferOwnership() == BufferSubstring)
+        return substringBuffer()->cost();
+    if (mutableFlags() & s_hashFlagDidReportCost)
+        return 0;
+    if (m_refCount.load(std::memory_order_acquire) == s_refCountIncrement) [[likely]]
+        atomicStore<MemoryOrder::Relaxed>(&m_hashAndFlags, mutableFlags() | s_hashFlagDidReportCost);
+    else if (atomicExchangeOr<MemoryOrder::Relaxed>(&m_hashAndFlags, s_hashFlagDidReportCost) & s_hashFlagDidReportCost)
+        return 0;
+    return static_cast<size_t>(m_length) << !is8Bit();
 }
 
 inline size_t StringImpl::costDuringGC()

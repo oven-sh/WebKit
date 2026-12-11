@@ -1624,6 +1624,12 @@ static UniquedStringImpl* nameOfKeyOfSharedObject(JSValue property)
     return text && text->isAtom() && !parseIndex(*text) ? static_cast<UniquedStringImpl*>(text) : nullptr;
 }
 
+static ALWAYS_INLINE void resolveSubstringKeyOfSharedObject(Instance* instance, JSValue property)
+{
+    if (property.isString() && asString(property)->isSubstring())
+        instance->state->propertyCaches->tables().tryResolveToRememberedName(*static_cast<JSRopeString*>(asString(property)));
+}
+
 static bool isSharedDictionary(JSValue base)
 {
     JSObject* object = base.getObject();
@@ -1671,6 +1677,16 @@ static RegExpObject* regExpIfNamesLastIndex(VM& vm, JSValue base, UniquedStringI
     return uid == vm.propertyNames->lastIndex.impl() && base.isCell() && base.asCell()->classInfo() == RegExpObject::info() ? uncheckedDowncast<RegExpObject>(base) : nullptr;
 }
 
+static ALWAYS_INLINE PropertyWalk::SharedLookup lookUpUnlessDueForFiling(Instance* instance, JSValue base, UniquedStringImpl* uid, PropertyWalk::Prototypes prototypes = PropertyWalk::Prototypes::Search)
+{
+    if (!uid || uid->isSymbol() || !base.isCell() || (base.asCell()->type() != FinalObjectType && base.asCell()->type() != CompiledObjectType))
+        return { };
+    Structure* structure = base.asCell()->structure();
+    if (!structure->isUncacheableDictionary() && instance->state->propertyCaches->shouldFile(structure->id(), uid, SlotAccess::Read) && !findSlotOfSharedObject(instance, structure, uid, SlotAccess::Read))
+        return { };
+    return PropertyWalk::lookUpInSharedObject(*instance->state, asObject(base), uid, prototypes);
+}
+
 static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedStringImpl* uid)
 {
     VM& vm = *instance->vm;
@@ -1679,6 +1695,9 @@ static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedString
     ++instance->propertyCaches.slowPathReadCount;
     if (RegExpObject* regExp = regExpIfNamesLastIndex(vm, base, uid))
         return regExp->getLastIndex();
+    // Their locks guard nothing that is read here.
+    if (base.isCell() && (base.asCell()->type() == ProxyObjectType || (base.isObject() && isModuleNamespace(asObject(base)))) && !uid->isSymbol() && findSlotOfSharedObject(instance, base.asCell()->structure(), uid, SlotAccess::Read))
+        RELEASE_AND_RETURN(scope, asObject(base)->get(globalObject, PropertyName(uid)));
     SharedCellLocker locker { cellToLock(base) };
     flattenSharedTableThatIsOnlyRead(vm, base);
     NamedAccess access { instance, Identifier::fromUid(vm, uid), std::nullopt };
@@ -1696,7 +1715,12 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedById, EncodedJSValue, (Instance* i
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetSharedById);
     vm.didSynchronizeWithOtherThreads();
-    OPERATION_RETURN(scope, JSValue::encode(getOfSharedObject(instance, JSValue::decode(base), identifierAt(instance, key).impl())));
+    UniquedStringImpl* uid = identifierAt(instance, key).impl();
+    if (JSValue value = lookUpUnlessDueForFiling(instance, JSValue::decode(base), uid).value) {
+        ++instance->propertyCaches.slowPathReadCount;
+        OPERATION_RETURN(scope, JSValue::encode(value));
+    }
+    OPERATION_RETURN(scope, JSValue::encode(getOfSharedObject(instance, JSValue::decode(base), uid)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedProperty))
@@ -1705,14 +1729,21 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* 
     vm.didSynchronizeWithOtherThreads();
     JSValue base = JSValue::decode(encodedBase);
     JSValue property = JSValue::decode(encodedProperty);
+    resolveSubstringKeyOfSharedObject(instance, property);
+    if (JSValue value = lookUpUnlessDueForFiling(instance, base, nameOfKeyOfSharedObject(property)).value)
+        OPERATION_RETURN(scope, JSValue::encode(value));
     SharedCellLocker locker { cellToLock(base) };
-    if (property.isString() && isSharedDictionary(base)) {
+    if ((property.isString() || property.isSymbol()) && isSharedDictionary(base)) {
         if (EncodedJSValue found = operationAOTGetByValGeneric(instance, base.asCell(), property.asCell()))
             OPERATION_RETURN(scope, found);
         OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     }
-    UniquedStringImpl* uid = base.isCell() ? nameOfKeyOfSharedObject(property) : nullptr;
-    OPERATION_RETURN(scope, JSValue::encode(uid ? getOfSharedObject(instance, base, uid) : getByVal(instance, base, property)));
+    if (UniquedStringImpl* uid = base.isCell() ? nameOfKeyOfSharedObject(property) : nullptr)
+        OPERATION_RETURN(scope, JSValue::encode(getOfSharedObject(instance, base, uid)));
+    JSValue value = getByVal(instance, base, property);
+    if (UniquedStringImpl* uid = nameOfKeyOfSharedObject(property); uid && uid != vm.propertyNames->underscoreProto.impl())
+        instance->state->propertyCaches->tables().rememberNameOfText(uid);
+    OPERATION_RETURN(scope, JSValue::encode(value));
 }
 
 static void putToSharedObject(Instance* instance, JSValue base, UniquedStringImpl* uid, JSValue value, PutMode mode)
@@ -1796,7 +1827,9 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedByVal, void, (Instance* instance, 
     }
 
     CellLocker locker { cellToLock(base) };
-    if (property.isString() && isSharedDictionary(base) && operationAOTPutByValGeneric(instance, base.asCell(), property.asCell(), encodedValue) == static_cast<size_t>(LeafAnswer::Yes))
+    // That also makes a dictionary of an object whose keys do not come again.
+    bool isTable = (base.isCell() && base.asCell()->classInfo() == JSFinalObject::info()) || (property.isString() && isSharedDictionary(base));
+    if (isTable && (property.isString() || property.isSymbol()) && operationAOTPutByValGeneric(instance, base.asCell(), property.asCell(), encodedValue) == static_cast<size_t>(LeafAnswer::Yes))
         OPERATION_RETURN(scope);
     OPERATION_RETURN_IF_EXCEPTION(scope);
     UniquedStringImpl* uid = base.isObject() ? nameOfKeyOfSharedObject(property) : nullptr;
@@ -1809,6 +1842,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedByVal, void, (Instance* instance, 
 
 static bool hasOfSharedObject(Instance* instance, JSValue base, UniquedStringImpl* uid, JSValue property, bool isIn)
 {
+    if (auto found = lookUpUnlessDueForFiling(instance, base, uid, isIn ? PropertyWalk::Prototypes::Search : PropertyWalk::Prototypes::Skip); found.value)
+        return found.presence == PropertyWalk::Presence::Present;
     JSGlobalObject* globalObject = instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(*instance->vm);
     if (isIn && !base.isObject()) {
@@ -1821,6 +1856,7 @@ static bool hasOfSharedObject(Instance* instance, JSValue base, UniquedStringImp
     SharedCellLocker locker { cellToLock(object) };
     if (!uid)
         return hasByValAndCache(instance, object, property, isIn);
+    flattenSharedTableThatIsOnlyRead(*instance->vm, base);
     if (base.isObject() && !isSharedDictionary(base) && !findSlotOfSharedObject(instance, object->structure(), uid, SlotAccess::Read))
         return hasAndCache(instance, object, { uid, std::nullopt }, isIn);
     return isIn ? object->hasProperty(globalObject, PropertyName(uid)) : object->hasOwnProperty(globalObject, PropertyName(uid));

@@ -24,11 +24,14 @@
 #include "AOTMemoryLocation.h"
 #include "AOTObjectWords.h"
 #include "AOTShapeTestEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTSlotEmitter.h"
 #include "AOTStaleAnswers.h"
 #include "AOTStubsField.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyKeys.h"
 #include "AOTStubsSharedProperties.h"
+#include "AOTSweep.h"
 #include "AOTThrowEmitter.h"
 #include "AOTTypeArena.h"
 #include "GetterSetter.h"
@@ -501,6 +504,8 @@ Operand SlotAccessEmitter::readSlot(const ValueContext& value, CellPointer cell,
     if (access.slot.representation == SlotRepresentation::DeferredClosure || access.slot.holdsAccessor)
         return failRead(value, InternalErrorKind::SlotAccessNotPlaced);
 
+    if (std::optional<Operand> loaded = SharedElementEmitter(m_generator).slotLoadedByTestOf(value))
+        return inResultRepresentation(value, *loaded);
     bool mayBeAbsent = absentIsUndefined && typeOf(value.id()).primitives & Primitive::Undefined;
     auto load = [&] {
         return loadSlotOrUndefined(value, baseOfSlot(cell, access), access);
@@ -938,11 +943,73 @@ bool SlotAccessEmitter::storeMayNeedLock(const ValueContext& value, const FieldA
     });
 }
 
+static bool sharedStoreIsExpectedToCreate(const ValueContext& value)
+{
+    return value.opcode() == Opcode::PutSlotOrAdd && value->isExpectedToCreate();
+}
+
+// Goes on where it has not stored.
+void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell, const FieldAccess& access, Operand stored, const Type& storedType, LBasicBlock isStored)
+{
+    SharedElementEmitter shared(generator());
+    SlotEmitter& slots = emitter<SlotEmitter>();
+    const PlacedSlot& slot = access.slot;
+    const MemoryLocation location = locationOfSlotAccess(access);
+    if (!shared.hasFormOfOwner(value) || (slot.isOutOfLine() && access.findsOffsetByShape))
+        return;
+
+    const bool needsStorage = needsStorageFor(slot, storedType);
+    const bool overwrites = slot.isOutOfLine() && !sharedStoreIsExpectedToCreate(value) && representsAbsentAsZero(slot.representation) && needsStorage;
+    const bool mayCreate = value.opcode() == Opcode::PutSlotOrAdd && mayCreateListedField(access);
+    const uint32_t reach = mayCreate ? 128 : 0;
+    Vector<PropertyKeyID, 16> keysCreatedNearby;
+    const uint32_t here = value.id().index();
+    for (uint32_t index = here - std::min(here, reach); index < std::min<uint32_t>(here + reach, m_code.numberOfValues()); ++index) {
+        const Operation& other = operationAt(ValueID(index));
+        if (other.opcode == Opcode::PutSlotOrAdd && other.key() != access.key && underlyingCellOf(m_code, other.objectOperand()) == underlyingCellOf(m_code, value->objectOperand()))
+            keysCreatedNearby.appendIfNotContains(other.key());
+    }
+    auto testStep = [&] { return testLikeliestKeyOrderStep(cell, setOfMembersWithField(access), singleElementSpan(access.key), keysCreatedNearby.span()); };
+    const bool creates = mayCreate && testStep();
+    if (!overwrites && !creates)
+        return;
+
+    shared.asOwner(cell, Ownership::Owned::Cell, isStored, [&](LBasicBlock givesUp) {
+        LBasicBlock done = newBlock();
+        if (overwrites) {
+            LBasicBlock isEmpty = creates ? newBlock() : givesUp;
+            slots.storeIntoFilledSlot(cell, slot, location, stored, storedType, access.extensionWord, unlikelyEdge(givesUp), unlikelyEdge(isEmpty));
+            m_out.jump(done);
+            if (creates)
+                m_out.appendTo(isEmpty);
+        }
+        if (creates) {
+            KeyOrderStep step = *testStep();
+            branchUnless(step.applies, givesUp);
+            if (slot.isOutOfLine() && !needsStorage)
+                slots.storeIfExtensionHolds(cell, slot, location, stored, access.extensionWord);
+            else {
+                if (slot.isOutOfLine() && !overwrites)
+                    slots.branchUnlessExtensionHolds(cell, access.extensionWord, granuleBitOf(slot.offset), unlikelyEdge(givesUp));
+                slots.storeSlot(baseOfSlot(cell, access), slot, location, stored, extensionWordOfSlotAccess(access), storedType);
+            }
+            storeField(cell, m_heaps.AOTObject_orderWord, step.orderWordAfter);
+            m_out.jump(done);
+        }
+        m_out.appendTo(done);
+    });
+}
+
 void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPointer cell, const FieldAccess& access, Operand stored, const Type& storedType)
 {
     SlotEmitter& slots = emitter<SlotEmitter>();
     const PlacedSlot& slot = access.slot;
     LBasicBlock isStored = newBlock();
+    LBasicBlock done = newBlock();
+    const bool asksOwnerFirst = slot.isOutOfLine() || sharedStoreIsExpectedToCreate(value);
+    if (asksOwnerFirst)
+        storeAsOwner(value, cell, access, stored, storedType, done);
+
     LValue slotKey = nullptr;
     if (uint32_t lowestKey = slotKeyFor(slot.offset, slot.isOutOfLine()); lowestKey != noSlotKey && !access.findsOffsetByShape)
         slotKey = m_out.constInt64(lowestKey);
@@ -953,11 +1020,13 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
         LBasicBlock overwrites = newBlock();
         LBasicBlock creates = newBlock();
         CellPointer base = baseOfSlot(cell, access);
-        branch(slots.holdsAbsent(slots.addressOf(base, slot, locationOfSlotAccess(access)), slot.representation), { edgeToCreation(creates, value->isExpectedToCreate()), normalEdge(overwrites) });
+        branch(slots.holdsAbsent(slots.addressOf(base, slot, locationOfSlotAccess(access)), slot.representation), { edgeToCreation(creates, sharedStoreIsExpectedToCreate(value)), normalEdge(overwrites) });
         m_out.appendTo(overwrites);
         slots.storeSlot(base, slot, locationOfSlotAccess(access), stored, nullptr, storedType);
         m_out.jump(isStored);
         m_out.appendTo(creates);
+        if (!asksOwnerFirst)
+            storeAsOwner(value, cell, access, stored, storedType, done);
     }
 
     bool hasStub = slotKey && mayBeCreatedByStore(slot.representation) && stored.representation == Typed::representationOf(slot.representation);
@@ -965,6 +1034,8 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
         LValue bits = slot.representation == SlotRepresentation::Int32 ? m_out.zeroExtPtr(stored.value) : stored.value;
         StubKey stub = tryPutSharedSlotOrAdd(slot.isOutOfLine() ? PlaceOfCreatedSlot::OutOfLine : PlaceOfCreatedSlot::InCell, slot.representation);
         LValue keyForStub = needsStorageFor(slot, storedType) ? slotKey : m_out.constInt64(slotKeyFor(slot.offset, true) | sharedStoreNeedsNoStorage);
+        if (slot.isOutOfLine() && keyForStub == slotKey && value.opcode() == Opcode::PutSlotOrAdd && Ownership::isOn())
+            keyForStub = m_out.constInt64(slotKeyFor(slot.offset, true) | granuleBitsWithLaterStores(value, access) << 32);
         LBasicBlock asksRunTime = newBlock();
         branch(Condition(m_out.notZero64(callStub(value, stub, { cell.value(), bits, keyForStub }).first)), { normalEdge(isStored), rareEdge(asksRunTime) });
         m_out.appendTo(asksRunTime);
@@ -976,6 +1047,8 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
 
     m_out.appendTo(isStored);
     barrierAfterStore(value, cell, storedType);
+    m_out.jump(done);
+    m_out.appendTo(done);
 }
 
 bool SlotAccessEmitter::storesIntoLateField(const ValueContext& value, const FieldAccess& access) const
@@ -1222,7 +1295,7 @@ bool SlotAccessEmitter::mayCreateListedField(const FieldAccess& access) const
     return m_plan.slots().storeMayListKey(access);
 }
 
-static std::optional<KeyOrderContinuation> firstContinuationCreatingSlots(const Program& program, const Plan& plan, LayoutID member, std::span<const PropertyKeyID> createdKeys)
+static std::optional<KeyOrderContinuation> firstContinuationCreatingSlots(const Program& program, const Plan& plan, LayoutID member, std::span<const PropertyKeyID> createdKeys, std::span<const PropertyKeyID> keysCreatedNearby = { })
 {
     Vector<FieldIndex, 4> fields;
     for (PropertyKeyID key : createdKeys) {
@@ -1231,7 +1304,14 @@ static std::optional<KeyOrderContinuation> firstContinuationCreatingSlots(const 
             return std::nullopt;
         fields.append(*field);
     }
-    return plan.keyOrders().firstContinuationCreating(member, fields.span());
+    if (keysCreatedNearby.empty())
+        return plan.keyOrders().firstContinuationCreating(member, fields.span());
+    RELEASE_ASSERT(fields.size() == 1);
+    for (PropertyKeyID key : keysCreatedNearby) {
+        if (std::optional<FieldIndex> field = plan.slots().findField(program, member, key))
+            fields.append(*field);
+    }
+    return plan.keyOrders().continuationCreatingAmong(member, fields[0], fields.subspan(1));
 }
 
 uint64_t SlotAccessEmitter::granuleBitsWithFieldsBehind(const FieldAccess& access) const
@@ -1285,13 +1365,13 @@ uint64_t SlotAccessEmitter::granuleBitsWithLaterStores(const ValueContext& value
     return granuleBitsWithFieldsBehind(access) | stored;
 }
 
-static std::optional<KeyOrderContinuation> findSlotContinuationOfEveryMember(const Program& program, const Plan& plan, std::span<const LayoutID> members, std::span<const PropertyKeyID> createdKeys)
+static std::optional<KeyOrderContinuation> findSlotContinuationOfEveryMember(const Program& program, const Plan& plan, std::span<const LayoutID> members, std::span<const PropertyKeyID> createdKeys, std::span<const PropertyKeyID> keysCreatedNearby = { })
 {
     std::optional<KeyOrderContinuation> common;
     for (LayoutID member : members) {
         if (plan.shapes().shapesOf(member).count != 1)
             return std::nullopt;
-        std::optional<KeyOrderContinuation> continuation = firstContinuationCreatingSlots(program, plan, member, createdKeys);
+        std::optional<KeyOrderContinuation> continuation = firstContinuationCreatingSlots(program, plan, member, createdKeys, keysCreatedNearby);
         if (!continuation || (common && *common != *continuation))
             return std::nullopt;
         common = continuation;
@@ -1305,11 +1385,11 @@ Condition SlotAccessEmitter::hasOrderAndShapeWords(CellPointer cell, Word32 shap
     return equal(bitOr(bitXor(orderWord, word32(static_cast<int32_t>(words))), bitXor(shapeWord, word32(static_cast<int32_t>(words >> 32)))), word32(0));
 }
 
-std::optional<KeyOrderStep> SlotAccessEmitter::testLikeliestKeyOrderStep(CellPointer cell, LayoutSetID receivers, std::span<const PropertyKeyID> createdKeys)
+std::optional<KeyOrderStep> SlotAccessEmitter::testLikeliestKeyOrderStep(CellPointer cell, LayoutSetID receivers, std::span<const PropertyKeyID> createdKeys, std::span<const PropertyKeyID> keysCreatedNearby)
 {
     const ShapeTable& shapes = m_plan.shapes();
     std::span<const LayoutID> members = membersOf(types(), receivers);
-    if (std::optional<KeyOrderContinuation> common = findSlotContinuationOfEveryMember(m_program, m_plan, members, createdKeys))
+    if (std::optional<KeyOrderContinuation> common = findSlotContinuationOfEveryMember(m_program, m_plan, members, createdKeys, keysCreatedNearby))
         return KeyOrderStep { equal(emitter<ShapeTestEmitter>().orderWordOf(cell), static_cast<int32_t>(common->orderWordBefore)), word32(static_cast<int32_t>(common->orderWordAfter)) };
     static_assert(offsetOfShapeWord == offsetOfOrderWord + sizeof(uint32_t) && !(offsetOfOrderWord % sizeof(uint64_t)) && std::endian::native == std::endian::little);
     auto isOfProgram = [&](LayoutID member) {
@@ -1321,7 +1401,7 @@ std::optional<KeyOrderStep> SlotAccessEmitter::testLikeliestKeyOrderStep(CellPoi
     if (isLibraryCode(m_program, m_program.at(m_unit.function)))
         std::ranges::stable_partition(likeliestFirst, isOfProgram);
     for (LayoutID member : likeliestFirst) {
-        std::optional<KeyOrderContinuation> continuation = firstContinuationCreatingSlots(m_program, m_plan, member, createdKeys);
+        std::optional<KeyOrderContinuation> continuation = firstContinuationCreatingSlots(m_program, m_plan, member, createdKeys, keysCreatedNearby);
         if (!continuation)
             continue;
         uint64_t wordsBefore = static_cast<uint64_t>(AOT::shapeWordOf(shapes.generalShapeOf(member))) << 32 | continuation->orderWordBefore;

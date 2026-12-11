@@ -149,6 +149,7 @@
 #include "SymbolTableInlines.h"
 #include "TerminationDeadline.h"
 #include "TestRunnerUtils.h"
+#include "ThreadCarrier.h"
 #include "ThreadMemory.h"
 #include "ThreadScheduler.h"
 #include "ThunkGenerators.h"
@@ -1034,6 +1035,8 @@ NEVER_INLINE SamplingProfiler& VM::ensureSamplingProfiler(Ref<Stopwatch>&& stopw
 {
     JSC_REMOVABLE_DEFINITION(Profilers, &VM::ensureSamplingProfiler);
     if (!m_samplingProfiler) {
+        if (m_groupMember && m_groupMember->carrier)
+            m_groupMember->carrier->stopLending();
         lazyInitialize(m_samplingProfiler, adoptRef(*new SamplingProfiler(*this, WTF::move(stopwatch))));
         requestEntryScopeService(EntryScopeService::SamplingProfiler);
     }
@@ -2710,6 +2713,10 @@ void VM::reconcileWeakReferencesAtGCEnd()
     if (m_retainedStrings)
         m_retainedStrings->removeDeadOwners(heap);
     if (m_hasOwnLastIndices) {
+        for (auto& place : m_groupMember->ownLastIndices.recent) {
+            if (place.regExp != place.noRegExp && !heap.isMarked(std::bit_cast<const JSCell*>(place.regExp)))
+                place = { };
+        }
         m_groupMember->ownLastIndices.values.removeIf([&](auto& entry) {
             return !heap.isMarked(entry.key);
         });

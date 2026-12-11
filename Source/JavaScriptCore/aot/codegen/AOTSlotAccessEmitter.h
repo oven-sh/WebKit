@@ -62,6 +62,7 @@ public:
     bool tryPutSlotOrAddByStub(const ValueContext&, CellPointer, const FieldAccess&, Operand stored);
     // The filled slots in the cell of a shared object are overwritten without its lock.
     bool storeMayNeedLock(const ValueContext&, const FieldAccess&);
+    void storeAsOwner(const ValueContext&, CellPointer, const FieldAccess&, Operand stored, const Type& storedType, LBasicBlock isStored);
     void storeInSharedObject(const ValueContext&, CellPointer, const FieldAccess&, Operand stored, const Type& storedType);
     bool storesIntoLateField(const ValueContext&, const FieldAccess&) const;
     void storeIntoLateField(const ValueContext&, CellPointer, const FieldAccess&, const MemoryLocation&, Operand, const Type& storedType, NOESCAPE const ScopedLambda<void()>& askBeforeCreation);
@@ -69,7 +70,7 @@ public:
     uint64_t granuleBitsWithLaterStores(const ValueContext&, const FieldAccess&) const;
     void markCellIfMarkerReplacesRawValue(CellPointer, const FieldAccess&, ValueID stored);
     void askObjectWhatStandsInWayOfStore(const ValueContext&, CellPointer);
-    std::optional<KeyOrderStep> testLikeliestKeyOrderStep(CellPointer, LayoutSetID receivers, std::span<const PropertyKeyID> createdKeys);
+    std::optional<KeyOrderStep> testLikeliestKeyOrderStep(CellPointer, LayoutSetID receivers, std::span<const PropertyKeyID> createdKeys, std::span<const PropertyKeyID> keysCreatedNearby = { });
     Condition hasOrderAndShapeWords(CellPointer, Word32 shapeWord, uint64_t words);
     std::optional<KeyOrderStep> testNextKeyOrderStep(CellPointer, LayoutSetID receivers, std::span<const PropertyKeyID> createdKeys);
     void takeKeyOrderStepOr(CellPointer, const std::optional<KeyOrderStep>&, NOESCAPE const Invocable<void()> auto& otherwise);

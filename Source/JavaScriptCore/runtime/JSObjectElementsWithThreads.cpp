@@ -6,6 +6,7 @@
 #include "config.h"
 #include "JSObject.h"
 
+#include "AOTOwnership.h"
 #include "JSCInlines.h"
 #include "PropertyNameArray.h"
 
@@ -115,8 +116,22 @@ unsigned JSObject::getArrayLengthWithThreads() const
         return 0;
     if (const Butterfly* butterfly = header.tryLoadButterfly()) [[likely]]
         return loadPublicLength(butterfly);
-    SharedCellLocker locker { this };
+    AOT::Ownership::OneElementLocker locker { this };
     return butterfly()->publicLength();
+}
+
+size_t JSObject::tryCopyContiguousElementsWithoutLock(size_t start, std::span<EncodedJSValue> copy) const
+{
+    ElementsHeader header(this);
+    const Butterfly* butterfly = header.shape() == ContiguousShape ? header.tryLoadButterfly() : nullptr;
+    size_t length = butterfly ? loadPublicLength(butterfly) : 0;
+    if (start >= length)
+        return 0;
+    WTF::loadLoadFence();
+    size_t count = std::min(copy.size(), length - start);
+    for (size_t i = 0; i < count; ++i)
+        copy[i] = WTF::atomicLoad<MemoryOrder::Relaxed>(std::bit_cast<EncodedJSValue*>(butterfly) + start + i);
+    return header.isCurrent() ? count : 0;
 }
 
 std::optional<JSValue> JSObject::tryGetElementWithoutLock(unsigned index) const
@@ -130,13 +145,13 @@ JSValue JSObject::tryGetIndexQuicklyWithThreads(unsigned index, ArrayProfile* ar
         return canGetIndexQuicklyForTypedArray(index) ? getIndexQuicklyForTypedArray(index, arrayProfile) : JSValue();
     if (auto element = tryLoadElement(this, index)) [[likely]]
         return *element;
-    SharedCellLocker locker { this };
+    AOT::Ownership::OneElementLocker locker { this };
     return tryGetIndexQuicklyImpl(index, arrayProfile);
 }
 
 bool JSObject::tryOverwriteElement(VM& vm, unsigned index, JSValue value)
 {
-    SharedCellLocker locker { this };
+    AOT::Ownership::OneElementLocker locker { this };
     IndexingType mode = indexingMode();
     if (!hasIndexedProperties(mode) || isCopyOnWrite(mode) || ThreadLocks::isBorrowedForReading(ThreadLocks::wordOf(this)))
         return false;

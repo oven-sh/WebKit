@@ -152,6 +152,7 @@ static constexpr RepresentationRule representationRuleOf(Opcode opcode)
     case Opcode::PrivateGet: case Opcode::PrivateSet: case Opcode::PrivateHas:
 
     case Opcode::InitializeBuiltin: case Opcode::NativeBinding: case Opcode::LinkTimeConstant: case Opcode::RequireBuiltinModule:
+    case Opcode::BeginHold: case Opcode::AcquireLock: case Opcode::EndHold:
     case Opcode::IsConstructor: case Opcode::ReadsIteratorOfListUnseen: case Opcode::ReleaseList: case Opcode::ArraySpeciesCreate: case Opcode::GetByValWithThis: case Opcode::GetOwnProperty: case Opcode::ToLength:
     case Opcode::HasJSType: case Opcode::FindsDeclaredMember: case Opcode::FindsNoMember: case Opcode::IsPlainInstanceOf: case Opcode::IsPlainHeirOf: case Opcode::IsAsBorn: case Opcode::IsAsBornExceptForAddedNames: case Opcode::IsPrototypeChainPlain: case Opcode::GetInternalField: case Opcode::PutInternalField: case Opcode::ThrowNewError:
     case Opcode::IsPristineArray: case Opcode::ArrayStorageKind: case Opcode::HasContiguousIndex: case Opcode::GetContiguousIndex: case Opcode::GetDoubleIndex: case Opcode::PutContiguousIndex: case Opcode::PutDoubleIndex:
@@ -162,7 +163,7 @@ static constexpr RepresentationRule representationRuleOf(Opcode opcode)
     case Opcode::StringIndexOfLiteral: case Opcode::StringIndexOfCharacter: case Opcode::StringLastIndexOfLiteral:
     case Opcode::BeginBurst: case Opcode::BurstGoesOn: case Opcode::HoldListForBurst: case Opcode::EndBurst:
     case Opcode::StringRangeEqualsLiteral: case Opcode::StringRangeToNumber: case Opcode::StringRangeParseInt: case Opcode::GuessFailsUnasked: case Opcode::BeginEffectsCheck:
-    case Opcode::FindStringRangeInMap: case Opcode::FindKeyInMap: case Opcode::GetValueAtPlaceInMap: case Opcode::CollectionColumns: case Opcode::GetMapValueByTag: case Opcode::HasKeyByTag: case Opcode::GetMapValueByStringTag: case Opcode::HasStringKeyByTag: case Opcode::MovesOfEntriesInCollections: case Opcode::TryPutValueAtPlaceInMap:
+    case Opcode::GetSharedMapValueByStringRange: case Opcode::FindStringRangeInMap: case Opcode::FindKeyInMap: case Opcode::GetValueAtPlaceInMap: case Opcode::CollectionColumns: case Opcode::GetMapValueByTag: case Opcode::HasKeyByTag: case Opcode::GetMapValueByStringTag: case Opcode::HasStringKeyByTag: case Opcode::MovesOfEntriesInCollections: case Opcode::TryPutValueAtPlaceInMap:
     case Opcode::StringBuilderBegin: case Opcode::StringBuilderAppend: case Opcode::StringBuilderLength: case Opcode::StringBuilderToString: case Opcode::StringBuilderFinish:
     case Opcode::StringBuilderDiscard: case Opcode::StringBuilderCheckpoint: case Opcode::StringBuilderRollBack:
     case Opcode::StringBuilderAppendConstant: case Opcode::StringBuilderAppendInteger: case Opcode::StringBuilderAppendString: case Opcode::StringBuilderAppendStringRange:

@@ -27,10 +27,13 @@ namespace JSC {
 
 class JSArray;
 class JSMap;
+class JSRopeString;
 class JSSet;
 
 namespace AOT {
 
+class StripedTable;
+struct Instance;
 struct State;
 struct TableInImage;
 
@@ -53,6 +56,7 @@ public:
         Live,
         Replaced,
         Cleared,
+        Striped, // It passes for a table in the image, and a StripedTable has the entries. It will be Replaced.
     };
 
     enum class SlotKind : uint8_t {
@@ -168,6 +172,8 @@ public:
     static JSSet* tryCreateSetOfIdentities(JSGlobalObject*, std::span<const WriteBarrier<Unknown>> values);
     static JSMap* tryCreateMapOfStringKeys(JSGlobalObject*, JSArray* pairs);
     static CompactTable* tableOf(JSObject* owner);
+    // If the tag of the owner allows it. The value is empty for a key that is absent.
+    static std::optional<JSValue> tryFindSubstringWithoutLock(Instance&, JSObject* owner, const JSRopeString&);
     static bool tryClearInPlace(JSObject* owner);
     static CompactTable* createInImage(VM&, State&, const TableInImage&);
     static JSSet* createSetInImage(JSGlobalObject*, State&, const TableInImage&);
@@ -181,6 +187,20 @@ public:
         return *at<JSCell*>(offsetOfUsed());
     }
     bool isLive() const { return m_status == Status::Live; }
+
+    std::atomic<StripedTable*>& placeOfStripes() const { return *at<std::atomic<StripedTable*>>(offsetOfIndex() + maxCapacityWithTags); }
+    // Needs no lock.
+    ALWAYS_INLINE StripedTable* stripes() const
+    {
+        auto isStriped = [&] { return at<std::atomic<Status>>(offsetOfStatus())->load(std::memory_order_acquire) == Status::Striped; };
+        if (!isStriped())
+            return nullptr;
+        StripedTable* stripes = placeOfStripes().load(std::memory_order_acquire);
+        return isStriped() ? stripes : nullptr;
+    }
+    void becomeStriped(VM&, JSObject* owner, StripedTable*);
+    void replaceStripes(VM&, JSObject* owner, size_t count, std::span<const uint32_t> deletedEntries, NOESCAPE const ScopedLambda<std::pair<JSValue, JSValue>(uint32_t)>& entryAt);
+
     bool isInImage() const
     {
         RELEASE_ASSERT(isLive());
@@ -361,6 +381,7 @@ public:
         return found ? Lookup { QuickLookup::Found, *found } : Lookup { QuickLookup::Absent, 0 };
     }
 
+    JSValue tryGetValueUnder(StringView) const;
     template<typename CharacterType> int64_t placeOfValueUnder(std::span<const CharacterType>) const;
 
     static constexpr uint32_t probeStartFor(unsigned indexBits, unsigned hash)
@@ -731,6 +752,8 @@ ALWAYS_INLINE void CompactTable::visitFields(CompactTable* table, Visitor& visit
         table->skipObsoleteSuccessors();
         if (JSCell* next = table->successor())
             visitor.appendUnbarriered(next);
+        else
+            visitor.appendUnbarriered(std::bit_cast<JSCell*>(table->stripes()));
         return;
     }
     if (table->isInImage())

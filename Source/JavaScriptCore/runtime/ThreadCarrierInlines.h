@@ -1,0 +1,181 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include "InternalFieldTuple.h"
+#include "JSCInlines.h"
+#include "JSPromise.h"
+#include "JSThread.h"
+#include "StackAlignment.h"
+#include "ThreadCarrier.h"
+#include "VMEntryRecord.h"
+#include <wtf/OSAllocator.h>
+
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+
+namespace JSC {
+
+// A thread is refused while the process can still allocate, and start the collector's threads.
+bool tryWhileLeavingRoom(NOESCAPE const Invocable<bool()> auto& map)
+{
+    constexpr size_t size = 128 * MB;
+    void* room = OSAllocator::tryReserveAndCommit(size);
+    if (!room)
+        return false;
+    bool didMap = map();
+    OSAllocator::releaseDecommitted(room, size, 0);
+    return didMap;
+}
+
+ALWAYS_INLINE void UnstartedThreads::add(JSThread* thread, unsigned indexOfCarrier)
+{
+    uint32_t end = m_end;
+    if (end - m_oldest == m_capacity) [[unlikely]]
+        grow();
+    // Whoever sees the index has to find it in the list of carriers.
+    thread->m_indexOfQueue.store(indexOfCarrier, std::memory_order_release);
+    thread->m_positionInQueue.store(end, std::memory_order_relaxed);
+    slot(end) = thread;
+    m_end = end + 1;
+}
+
+// vmEntryRecord() without a call.
+ALWAYS_INLINE VMEntryRecord* ThreadCarrier::recordOf(EntryFrame* frame)
+{
+    auto* record = std::bit_cast<VMEntryRecord*>(std::bit_cast<uintptr_t>(frame) - roundUpToMultipleOf<stackAlignmentBytes()>(sizeof(VMEntryRecord)));
+    ASSERT(record == vmEntryRecord(frame));
+    return record;
+}
+
+// Whether an async function or a module may have been resumed below the caller.
+ALWAYS_INLINE bool ThreadCarrier::isInResumedCode() const
+{
+    for (EntryFrame* frame = m_vm->topEntryFrame; frame; frame = recordOf(frame)->prevTopEntryFrame()) {
+        if (recordOf(frame)->m_context) [[unlikely]]
+            return true;
+    }
+    return false;
+}
+
+ALWAYS_INLINE ModuleClaim::Record* ThreadCarrier::claimForNewThread()
+{
+    if (!isInResumedCode()) [[likely]] {
+        if (!modules.numberOfClaims)
+            return m_member->thread ? m_member->thread->moduleClaim() : nullptr;
+        if (modules.isCached && !modules.resumedModule && modules.threadID == m_member->threadID) [[likely]]
+            return modules.claimForNewThread;
+    }
+    return ModuleClaim::claimForNewThread(*m_vm);
+}
+
+ALWAYS_INLINE bool ThreadCarrier::tryStart(JSThread* thread)
+{
+    if (m_pool.m_hasLimitOnMemory && !m_pool.tryReserveStack()) [[unlikely]]
+        return false;
+    // Any other carrier has a Thread that keeps the pool active.
+    ++m_numberOfStartedThreads;
+    if (isRoot())
+        WTF::storeLoadFence();
+    if (!m_pool.m_isActive.load() || m_pool.isTerminating()) [[unlikely]] {
+        --m_numberOfStartedThreads;
+        if (!m_pool.tryActivate(*this, thread->realm()))
+            return false;
+    }
+    m_unstarted.add(thread, m_index);
+    m_pool.ensureLookout();
+    return true;
+}
+
+ALWAYS_INLINE JSThread::JSThread(VM& vm, Structure* structure, uint64_t id)
+    : Base(vm, structure)
+    , m_id(id)
+{
+}
+
+ALWAYS_INLINE JSThread* JSThread::create(VM& vm, Structure* structure, const ArgList& functionAndArguments)
+{
+    size_t numberOfArguments = functionAndArguments.size() - 1;
+    JSCell* list = numberOfArguments > numberOfInlineArguments ? createListOfArguments(vm, functionAndArguments) : nullptr;
+    ModuleClaim::Record* claim = ThreadCarrier::of(vm).claimForNewThread();
+
+    VMGroupMember& member = *vm.groupMember();
+    auto* thread = new (NotNull, allocateCell<JSThread>(vm)) JSThread(vm, structure, member.carrier->takeThreadID());
+    // The next atomic instruction waits for the stores to the cell.
+    __builtin_prefetch(std::bit_cast<uint8_t*>(thread) + 1024, 1);
+    __builtin_prefetch(std::bit_cast<uint8_t*>(thread) + 1088, 1);
+    thread->m_values[0].setWithoutWriteBarrier(functionAndArguments.at(0));
+    thread->m_values[1].setWithoutWriteBarrier(vm.isAsyncContextTrackingEnabled() ? structure->realm()->asyncContextData()->getInternalField(0) : jsUndefined());
+    if (list)
+        thread->m_values[2].setWithoutWriteBarrier(list);
+    else {
+        for (unsigned i = 0; i < numberOfArguments; ++i)
+            thread->m_values[2 + i].setWithoutWriteBarrier(functionAndArguments.at(i + 1));
+    }
+    thread->m_numberOfArguments = std::min<size_t>(numberOfArguments, numberOfInlineArguments + 1);
+    thread->m_starter.setWithoutWriteBarrier(member.thread);
+    thread->m_moduleClaim = claim;
+    thread->finishCreation(vm);
+    return thread;
+}
+
+ALWAYS_INLINE auto JSThread::takeValues() -> Values
+{
+    Values values;
+    for (size_t i = 0; i < values.size(); ++i) {
+        values[i] = JSValue::encode(m_values[i].get());
+        m_values[i].clear();
+    }
+    m_isRunning.store(true, std::memory_order_release);
+    return values;
+}
+
+ALWAYS_INLINE void JSThread::didReturn(VM& vm, JSValue value)
+{
+    result().set(vm, this, value);
+    if (auto* promise = dynamicDowncast<JSPromise>(value)) [[unlikely]]
+        keepPromiseForJoiner(vm, promise);
+}
+
+ALWAYS_INLINE void JSThread::didFinish(VM& vm, Ending ending)
+{
+    m_ending = ending == Ending::Completed && !result() ? Ending::Terminated : ending;
+    mapOfLocals().clear();
+    // Or a chain of threads that each start the next would stay alive. A promise can still be rejected.
+    if (auto* promise = result() ? dynamicDowncast<JSPromise>(result().get()) : nullptr; !promise || promise->status() != JSPromise::Status::Pending)
+        m_starter.clear();
+    ThreadCarrier::of(vm).countFinishedThread();
+    uintptr_t state = m_state.exchange(isFinishedBit);
+    if (state & hasMailboxBit) [[unlikely]]
+        closeMailbox(vm);
+    if (auto* joiner = std::bit_cast<ThreadParker*>(state & ~hasMailboxBit))
+        joiner->unpark(&vm);
+}
+
+ALWAYS_INLINE JSValue JSThread::join(JSGlobalObject* globalObject, VM& vm)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    if (!isFinished()) {
+        ThreadCarrier& carrier = ThreadCarrier::of(vm);
+        JSThread* joiner = vm.groupMember()->thread;
+        if (!joiner || joiner == this || m_isStandIn || carrier.isInResumedCode() || ThreadCarrier::numberOfWaitsForModules.load()) [[unlikely]]
+            RELEASE_AND_RETURN(scope, joinSlow(globalObject));
+        m_hasJoiner.store(true, std::memory_order_release);
+        joiner->setJoined(this);
+        carrier.join(this);
+        joiner->setJoined(nullptr);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    JSValue value = result().get();
+    if (m_ending != Ending::Completed || m_didThrow || dynamicDowncast<JSPromise>(value)) [[unlikely]]
+        RELEASE_AND_RETURN(scope, joinSlow(globalObject));
+    vm.didSynchronizeWithOtherThreads();
+    vm.didReachSynchronizationPoint();
+    return value;
+}
+
+} // namespace JSC
+
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_END

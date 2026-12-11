@@ -176,13 +176,14 @@ static bool closuresAreExpectedToStayAsMade(const Program& program, const LinkTa
     return function.kind != FunctionKind::Plain || function.has(FunctionFlags::IsAsync) || !function.constructedClass;
 }
 
-Vector<ClosureForm> chooseClosureForms(const Program&, const Facts&);
-Vector<ClosureForm> chooseClosureForms(const Program& program, const Facts& facts)
+Vector<ClosureForm> chooseClosureForms(const Program&, const Facts&, bool checksSharing);
+Vector<ClosureForm> chooseClosureForms(const Program& program, const Facts& facts, bool checksSharing)
 {
     const LinkTables& linked = facts.linked();
     return Vector<ClosureForm>(program.functions.size(), [&](size_t index) {
-        // The word that a caller loads becomes the butterfly when a slim closure gets a property.
-        if (facts.sharing().ofClosures(FunctionID(index)) != Sharing::Confined)
+        // The word that a caller loads becomes the butterfly when a slim closure gets a property. See SlimClosure::becomeReified().
+        // SharingCheck takes a slim closure for one that the analysis has called Confined.
+        if (facts.sharing().ofClosures(FunctionID(index)) != Sharing::Confined && !(isX86_64() && facts.hasOneInstance() && !checksSharing))
             return ClosureForm::Full;
         return closuresOfFunctionMayBeSlim(program.functions[index]) && closuresAreExpectedToStayAsMade(program, linked, FunctionID(index)) ? ClosureForm::Slim : ClosureForm::Full;
     });

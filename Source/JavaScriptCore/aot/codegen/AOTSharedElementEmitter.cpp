@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTArrayBuiltinEmitter.h"
 #include "AOTBuiltinCallEmitter.h"
 #include "AOTBurstEmitter.h"
 #include "AOTClosuresLent.h"
@@ -16,13 +17,19 @@
 #include "AOTElementAccessEmitter.h"
 #include "AOTInlineCall.h"
 #include "AOTRuntimeCallEmitter.h"
+#include "AOTSharedFields.h"
 #include "AOTStubCatalog.h"
 #include "AOTStubDescriptor.h"
+#include "AOTStubsArrays.h"
 #include "AOTStubsCollections.h"
+#include "AOTStubsOwnership.h"
+#include "AOTStubsRegExp.h"
 #include "AOTStubsSharedArrays.h"
 #include "AOTStubsSharedProperties.h"
 #include "AOTSweep.h"
 #include "AllowMacroScratchRegisterUsage.h"
+#include "RegExpObject.h"
+#include "VMGroup.h"
 #include <wtf/text/MakeString.h>
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -75,7 +82,7 @@ void SharedElementEmitter::defineElement(const ValueContext& value, Boxed elemen
 
 bool SharedElementEmitter::readsInLine(const OperationContext& context)
 {
-    return generator().paysForCodeInLine(context.block()) && m_code.at(context.block()).frequency != BlockFrequency::Rare;
+    return (generator().paysForCodeInLine(context.block()) || !m_facts.isTakenToRunOnce(m_unit.function)) && m_code.at(context.block()).frequency != BlockFrequency::Rare;
 }
 
 // One patch, so that the back end can neither merge nor reorder its loads.
@@ -114,6 +121,244 @@ LValue SharedElementEmitter::loadWithoutLock(std::initializer_list<LValue> opera
     return load;
 }
 
+static constinit thread_local bool s_isGeneratingSection;
+
+bool SharedElementEmitter::hasFormOfOwner(const OperationContext& context)
+{
+    return Ownership::isOn() && m_code.at(context.block()).frequency != BlockFrequency::Rare;
+}
+
+// The function finds the array behind the result, and ends the section unless it fails.
+template<typename Emit>
+LValue SharedElementEmitter::inSectionOfOwner(Ownership::Owned kind, std::span<const LValue> operands, LBasicBlock otherwise, Emit emit)
+{
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    LBasicBlock passed = newBlock();
+    Machine::PatchOperation* section = m_out.patchpoint(Machine::Int64);
+    section->effects = Machine::Effects::forCall();
+    section->effects.exitsSideways = false;
+    section->effects.mayCollect = false;
+    section->effects.terminal = true;
+    // The section of asOwner() goes on behind this, where a frame that is set up late would poll.
+    const bool endsHere = kind != Ownership::Owned::Cell && kind != Ownership::Owned::ReadableCell;
+    section->setRunsWithoutFrame(endsHere);
+    for (LValue operand : operands)
+        section->appendSomeRegister(operand);
+    section->clobber(RegisterSet::macroClobberedGPRs());
+    section->numGPScratchRegisters = endsHere;
+    section->resultConstraints = { Machine::ValueRep::SomeEarlyRegister };
+    m_out.m_block->setSuccessors(normalEdge(passed), unlikelyEdge(otherwise));
+    section->setGenerator([kind, emit](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        AllowMacroScratchRegisterUsage allowScratch(jit);
+        Ownership::emitBeginSection(jit, params[1].gpr());
+        CCallHelpers::JumpList failed = Ownership::branchUnlessOwned(jit, kind, params[1].gpr(), params[0].gpr());
+        emit(jit, params, failed);
+        CCallHelpers::JumpList done;
+        if (!params.fallsThroughToSuccessor(0))
+            done.append(jit.jump());
+        params.addLatePath([done, failed, passed = params.successorLabels()[0], otherwise = params.successorLabels()[1]](CCallHelpers& jit) {
+            done.linkTo(*passed, &jit);
+            failed.linkTo(*otherwise, &jit);
+        });
+    });
+    m_out.appendToContinuation(passed);
+    m_out.forgetLoadsFrom(m_heaps.root);
+    return section;
+}
+
+void SharedElementEmitter::endSection()
+{
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    Machine::PatchOperation* end = m_out.patchpoint(Machine::Void);
+    end->effects = Machine::Effects::forCall();
+    end->effects.exitsSideways = false;
+    end->effects.mayCollect = false;
+    end->setRunsWithoutFrame(true);
+    end->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters&) { Ownership::emitEndSection(jit); });
+    m_out.forgetLoadsFrom(m_heaps.root);
+}
+
+void SharedElementEmitter::asOwner(CellPointer cell, Ownership::Owned kind, LBasicBlock done, NOESCAPE const ScopedLambda<void(LBasicBlock)>& generate, std::optional<CellPointer> alsoOwned)
+{
+    LBasicBlock givesUp = newBlock();
+    Vector<LValue, 2> cells { cell.value() };
+    if (alsoOwned)
+        cells.append(alsoOwned->value());
+    inSectionOfOwner(kind, cells.span(), givesUp, [hasSecond = !!alsoOwned](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        if (!hasSecond)
+            return;
+        jit.addPtr(CCallHelpers::TrustedImm32(Ownership::sectionUsesOtherCells), params[1].gpr(), params[0].gpr());
+        Ownership::emitBeginSection(jit, params[0].gpr());
+        failed.append(Ownership::branchUnlessOwned(jit, Ownership::Owned::Cell, params[2].gpr(), params[0].gpr()));
+    });
+    {
+        SetForScope isInSection(s_isGeneratingSection, true);
+        generate(givesUp);
+    }
+    endSection();
+    m_out.jump(done);
+    m_out.appendTo(givesUp);
+    endSection();
+}
+
+Ownership::Owned SharedElementEmitter::vectorThatTakes(std::span<const ValueID> stored)
+{
+    return std::ranges::all_of(stored, [&](ValueID id) { return typeOf(id).primitives & Primitive::Integer; }) ? Ownership::Owned::Int32OrContiguous : Ownership::Owned::Contiguous;
+}
+
+// With what branchUnlessOwned() has left of the header.
+static void requireThatOwnedVectorTakes(CCallHelpers& jit, Ownership::Owned kind, const Machine::PatchParameters& params, unsigned firstValue, CCallHelpers::JumpList& failed)
+{
+    if (kind != Ownership::Owned::Int32OrContiguous)
+        return;
+    CCallHelpers::Jump takesAnyValue = jit.branchTest32(CCallHelpers::NonZero, params[0].gpr(), CCallHelpers::TrustedImm32(ContiguousShape - Int32Shape));
+    for (unsigned index = firstValue; index < params.size(); ++index)
+        failed.append(jit.branch64(CCallHelpers::Below, params[index].gpr(), CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(numberTag))));
+    takesAnyValue.link(&jit);
+}
+
+Integer SharedElementEmitter::appendOrElse(CellPointer array, Ownership::Owned kind, std::span<const Boxed> values, LBasicBlock otherwise)
+{
+    Vector<LValue, 5> operands { array.value() };
+    for (Boxed value : values)
+        operands.append(value.value());
+    return Integer(inSectionOfOwner(kind, operands.span(), otherwise, [kind, count = static_cast<int32_t>(values.size())](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        const GPRReg length = params[0].gpr();
+        const GPRReg butterfly = params.gpScratch(0);
+        requireThatOwnedVectorTakes(jit, kind, params, 2, failed);
+        jit.loadPtr(CCallHelpers::Address(params[1].gpr(), JSObject::butterflyOffset()), butterfly);
+        jit.load32(CCallHelpers::Address(butterfly, Butterfly::offsetOfPublicLength()), length);
+        jit.add32(CCallHelpers::TrustedImm32(count), length);
+        failed.append(jit.branch32(CCallHelpers::Above, length, CCallHelpers::Address(butterfly, Butterfly::offsetOfVectorLength())));
+        for (int32_t index = 0; index < count; ++index)
+            jit.store64(params[2 + index].gpr(), CCallHelpers::BaseIndex(butterfly, length, CCallHelpers::TimesEight, 8 * (index - count)));
+        jit.store32(length, CCallHelpers::Address(butterfly, Butterfly::offsetOfPublicLength()));
+        Ownership::emitEndSection(jit);
+    }));
+}
+
+void SharedElementEmitter::storeElementOrElse(const ValueContext& value, ValueID base, ValueID position, Ownership::Owned kind, LValue word, LBasicBlock otherwise)
+{
+    auto [cell, index] = cellAndIndexOrElse(value, base, position, otherwise);
+    inSectionOfOwner(kind, std::array { cell.value(), index.value(), word }, otherwise, [kind, isInLoop = generator().paysForCodeInLine(value.block())](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        const GPRReg length = params[0].gpr();
+        const GPRReg index = params[2].gpr();
+        const GPRReg butterfly = params.gpScratch(0);
+        CCallHelpers::JumpList isNotOwned = isInLoop ? std::exchange(failed, { }) : CCallHelpers::JumpList();
+        requireThatOwnedVectorTakes(jit, kind, params, 3, failed);
+        jit.loadPtr(CCallHelpers::Address(params[1].gpr(), JSObject::butterflyOffset()), butterfly);
+        failed.append(jit.branch32(CCallHelpers::AboveOrEqual, index, CCallHelpers::Address(butterfly, Butterfly::offsetOfVectorLength())));
+        jit.store64(params[3].gpr(), CCallHelpers::BaseIndex(butterfly, index, CCallHelpers::TimesEight));
+        CCallHelpers::Jump isInside = jit.branch32(CCallHelpers::Below, index, CCallHelpers::Address(butterfly, Butterfly::offsetOfPublicLength()));
+        jit.add32(CCallHelpers::TrustedImm32(1), index, length);
+        jit.store32(length, CCallHelpers::Address(butterfly, Butterfly::offsetOfPublicLength()));
+        if (isInLoop) {
+            CCallHelpers::Jump isAppended = jit.jump();
+            isNotOwned.link(&jit);
+            failed.append(Ownership::loadButterflyIfWrittenByAll(jit, kind, params[1].gpr(), length, butterfly));
+            requireThatOwnedVectorTakes(jit, kind, params, 3, failed);
+            failed.append(jit.branch32(CCallHelpers::AboveOrEqual, index, CCallHelpers::Address(butterfly, Butterfly::offsetOfPublicLength())));
+            jit.store64(params[3].gpr(), CCallHelpers::BaseIndex(butterfly, index, CCallHelpers::TimesEight));
+            isAppended.link(&jit);
+        }
+        isInside.link(&jit);
+        Ownership::emitEndSection(jit);
+    });
+}
+
+static bool mayBeIndexOfOwnedVector(Representation representation, const Type& type)
+{
+    if (representation == Representation::JSValue || representation == Representation::Double)
+        return !!(type.primitives & Primitive::Integer);
+    return representation == Representation::Int32 || representation == Representation::Int64;
+}
+
+// The function ends its block. What follows is for a number that it has not stored, and for any other value.
+void SharedElementEmitter::tryWithRawDouble(ValueID stored, NOESCAPE const ScopedLambda<void(LValue, LBasicBlock)>& store)
+{
+    if (representationOf(stored) != Representation::Double)
+        return;
+    LBasicBlock needsBox = newBlock();
+    Number number = get(stored).as<Number>();
+    branchUnless(equal(number, number), needsBox);
+    store(m_out.bitCast(number.value(), Machine::Int64), needsBox);
+    m_out.appendTo(needsBox);
+    endSection();
+}
+
+void SharedElementEmitter::storeElement(const ValueContext& value, ValueID base, ValueID position, ValueID stored, NOESCAPE const ScopedLambda<void(Boxed)>& otherwise)
+{
+    if (!hasFormOfOwner(value) || !mayBeIndexOfOwnedVector(representationOf(position), typeOf(position)) || !typeOf(base).hasObjects())
+        return otherwise(storedValue(value, stored));
+    LBasicBlock asksStub = newBlock();
+    LBasicBlock done = newBlock();
+    tryWithRawDouble(stored, [&](LValue word, LBasicBlock needsBox) {
+        storeElementOrElse(value, base, position, Ownership::Owned::Doubles, word, needsBox);
+        m_out.jump(done);
+    });
+    Boxed boxed = storedValue(value, stored);
+    storeElementOrElse(value, base, position, vectorThatTakes(singleElementSpan(stored)), boxed.value(), asksStub);
+    m_out.jump(done);
+    m_out.appendTo(asksStub);
+    endSection();
+    otherwise(boxed);
+    m_out.jump(done);
+    m_out.appendTo(done);
+}
+
+Condition SharedElementEmitter::tryStoreElement(const ValueContext& value, CellPointer array)
+{
+    Join<Condition> join(m_out);
+    const ValueID position = value->positionOperand();
+    const bool isInLine = hasFormOfOwner(value) && mayBeIndexOfOwnedVector(representationOf(position), typeOf(position));
+    if (isInLine) {
+        tryWithRawDouble(value->valueOperand(), [&](LValue word, LBasicBlock needsBox) {
+            storeElementOrElse(value, value->arrayOperand(), position, Ownership::Owned::Doubles, word, needsBox);
+            join.add(boolean(true));
+        });
+    }
+    Boxed stored = storedValue(value, value->valueOperand());
+    if (isInLine) {
+        LBasicBlock asksStub = newBlock();
+        storeElementOrElse(value, value->arrayOperand(), position, vectorThatTakes(std::array { value->valueOperand() }), stored.value(), asksStub);
+        join.add(boolean(true));
+        m_out.appendTo(asksStub);
+        endSection();
+    }
+    join.add(Condition(m_out.notZero64(callStub(value, tryPutSharedElement(), { array.value(), positionOf(value).value(), stored.value() }).first)));
+    return join.finish();
+}
+
+// The empty value where it is left to the function.
+Boxed SharedElementEmitter::pop(const OperationContext& context, CellPointer array)
+{
+    auto askStub = [&] { return Boxed(callStub(context, popFromSharedArray(), { array.value() }).first); };
+    if (!hasFormOfOwner(context))
+        return askStub();
+    LBasicBlock asksStub = newBlock();
+    Join<Boxed> join(m_out);
+    join.add(Boxed(inSectionOfOwner(Ownership::Owned::Int32OrContiguous, std::array { array.value() }, asksStub, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        Ownership::emitPop(jit, params[1].gpr(), params.gpScratch(0), jit.scratchRegister(), params[0].gpr(), failed);
+    })));
+    m_out.appendTo(asksStub);
+    endSection();
+    join.add(askStub());
+    return join.finish();
+}
+
+Boxed SharedElementEmitter::remove(const OperationContext& context, CellPointer collection, Boxed key, bool isMap)
+{
+    LBasicBlock done = newBlock();
+    Vector<ValueFromBlock, 2> answers;
+    auto ask = [&](StubKey stub) { answers.append(m_out.anchor(callStub(context, stub, { collection.value(), key.value() }).first)); };
+    if (hasFormOfOwner(context))
+        asOwner(collection, Ownership::Owned::Cell, done, [&](LBasicBlock) { ask(isMap ? mapDelete(KeyComparison::AnyValue) : setDelete(KeyComparison::AnyValue)); });
+    ask(methodOfSharedTable(isMap ? TableMethod::MapDelete : TableMethod::SetDelete));
+    m_out.jump(done);
+    m_out.appendTo(done);
+    return Boxed(m_out.phi(Machine::Int64, answers));
+}
+
 Integer SharedElementEmitter::lengthOf(const OperationContext& context, CellPointer array)
 {
     if (!readsInLine(context))
@@ -128,30 +373,45 @@ Integer SharedElementEmitter::lengthOf(const OperationContext& context, CellPoin
     return join.finish();
 }
 
+Boxed SharedElementEmitter::findLength(const OperationContext& context, Boxed receiver)
+{
+    auto askStub = [&] { return Boxed(callStub(context, findSharedLength(), { receiver.value() }).first); };
+    if (!generator().paysForCodeInLine(context.block()) || !readsInLine(context))
+        return askStub();
+    LBasicBlock asksStub = newBlock();
+    Join<Boxed> join(m_out);
+    branchUnless(isCell(receiver), asksStub);
+    join.add(boxInt32(low32(Integer(loadWithoutLock({ receiver.value() }, asksStub, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        emitLoadLengthIfSharedArray(jit, params[1].gpr(), params.gpScratch(0), params[0].gpr(), failed);
+    })))));
+    m_out.appendTo(asksStub);
+    join.add(askStub());
+    return join.finish();
+}
+
 bool SharedElementEmitter::readsElementInLine(const ValueContext& value, ValueID base, ValueID position)
 {
-    const Representation ofPosition = representationOf(position);
-    const bool mayBeIndex = ofPosition == Representation::Int32 || ofPosition == Representation::Int64 || (ofPosition == Representation::JSValue && typeOf(position).primitives & Primitive::Integer);
-    return readsInLine(value) && mayBeIndex && typeOf(base).hasObjects();
+    return readsInLine(value) && mayBeIndexOfOwnedVector(representationOf(position), typeOf(position)) && typeOf(base).hasObjects();
 }
 
 std::pair<CellPointer, Integer> SharedElementEmitter::cellAndIndexOrElse(const ValueContext& value, ValueID base, ValueID position, LBasicBlock otherwise)
 {
     Boxed object = boxedOperand(value, base);
-    Operand key = get(position);
     if (typeOf(base).primitives & Primitive::Absent)
         branchUnless(isNotEmpty(object), otherwise);
     if (typeOf(base).primitives)
         branchUnless(isCell(object), otherwise);
     Integer index;
     if (representationOf(position) == Representation::JSValue) {
-        branchUnless(isInt32(key.as<Boxed>()), otherwise);
-        index = zeroExtended(unboxInt32(key.as<Boxed>()));
-    } else if (representationOf(position) == Representation::Int64) {
-        index = key.as<Integer>();
+        Boxed key = get(position).as<Boxed>();
+        branchUnless(isInt32(key), otherwise);
+        index = zeroExtended(unboxInt32(key));
+    } else if (representationOf(position) == Representation::Int32)
+        index = zeroExtended(get(position).as<Word32>());
+    else {
+        index = representationOf(position) == Representation::Int64 ? get(position).as<Integer>() : emitter<ElementAccessEmitter>().indexOrElse(position, false, otherwise);
         branchUnless(below(index, integer(INT32_MAX)), otherwise);
-    } else
-        index = zeroExtended(key.as<Word32>());
+    }
     return { unboxCell(object), index };
 }
 
@@ -200,7 +460,7 @@ void SharedElementEmitter::defineElement(const ValueContext& value, ValueID base
         }
         m_out.appendTo(otherwise);
     };
-    const bool readsDoublesLast = representation == Representation::JSValue && type.primitives & Primitive::Integer;
+    const bool readsDoublesLast = generator().paysForCodeInLine(value.block()) && representation == Representation::JSValue && type.primitives & Primitive::Integer;
     if (representation == Representation::Double || representation == Representation::OptionalDouble)
         read(SharedVector::Doubles, newBlock());
     read(SharedVector::Boxed, readsDoublesLast ? newBlock() : asksStub);
@@ -227,11 +487,50 @@ void SharedElementEmitter::generateRead(const ValueContext& value)
 void SharedElementEmitter::generateDestructuring(const ValueContext& value)
 {
     Boxed iterable = in<Boxed>(value->iterableOperand());
-    Pointer buffer = emitter<RuntimeCallEmitter>().uninitializedArgumentBuffer(value->count());
-    callVoidOperation(value, RuntimeOperation::DestructureIterable, { iterable, word32(value->count()), buffer });
+    constexpr uint32_t mostElementsInLine = 4;
+    const uint32_t count = value->count();
+    LBasicBlock done = newBlock();
+    Vector<Vector<ValueFromBlock, 2>, 8> taken(count);
+    if (value->readsListsByIndex() && count && count <= mostElementsInLine && readsInLine(value)) {
+        LBasicBlock outOfLine = newBlock();
+        branchUnless(isCell(iterable), outOfLine);
+        CellPointer list = unboxCell(iterable);
+        branchUnless(hasCellType(list, ArrayType), outOfLine);
+        branchUnless(emitter<ElementAccessEmitter>().isPristineArray(list, { PristineAspects::Storage, PristineAspects::Names }), outOfLine);
+        Vector<LValue, mostElementsInLine> loaded;
+        for (uint32_t i = 0; i < count; ++i) {
+            loaded.append(loadElementOrElse(SharedVector::Boxed, { list, integer(i) }, outOfLine, false));
+            branchUnless(isNotEmpty(Boxed(loaded.last())), outOfLine);
+        }
+        for (uint32_t i = 0; i < count; ++i)
+            taken[i].append(m_out.anchor(loaded[i]));
+        m_out.jump(done);
+        m_out.appendTo(outOfLine);
+    }
+
+    Pointer buffer = emitter<RuntimeCallEmitter>().uninitializedArgumentBuffer(count);
+    LBasicBlock isFilled = newBlock();
+    if (value->readsListsByIndex() && hasFormOfOwner(value)) {
+        LBasicBlock isOther = newBlock();
+        branchUnless(isCell(iterable), isOther);
+        branchUnless(hasCellType(unboxCell(iterable), ArrayType), isOther);
+        asOwner(unboxCell(iterable), Ownership::Owned::ReadableCell, isFilled, [&](LBasicBlock) {
+            callStub(value, destructureIterable(), { iterable.value(), m_out.constInt32(count), buffer.value() }, { .writesArgumentBuffer = true });
+        });
+        m_out.jump(isOther);
+        m_out.appendTo(isOther);
+    }
+    callVoidOperation(value, RuntimeOperation::DestructureIterable, { iterable, word32(count), buffer });
+    m_out.jump(isFilled);
+    m_out.appendTo(isFilled);
+    for (uint32_t i = 0; i < count; ++i)
+        taken[i].append(m_out.anchor(resultInBuffer(buffer, i).value()));
+    m_out.jump(done);
+
+    m_out.appendTo(done);
     Vector<Operand, 8> results;
-    for (uint32_t i = 0; i < value->count(); ++i)
-        results.append(resultInBuffer(buffer, i));
+    for (const auto& arms : taken)
+        results.append(Boxed(m_out.phi(Machine::Int64, arms)));
     defineResults(value, results.span());
 }
 
@@ -257,6 +556,23 @@ bool SharedElementEmitter::sharesRegExpMadeBy(const OperationContext& context) c
     return m_facts.sharing().sharesRegExpMadeAt(m_code.inlineFrames()[origin.inlineFrame].callee, origin.position);
 }
 
+Boxed SharedElementEmitter::loadRecentLastIndexOrElse(Boxed receiver, LBasicBlock otherwise)
+{
+    return Boxed(loadWithoutLock({ receiver.value() }, otherwise, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        failed.append(findRecentLastIndex(jit, params[1].gpr(), params[0].gpr()));
+        loadRecentLastIndex(jit, params[0].gpr(), params[0].gpr());
+    }));
+}
+
+void SharedElementEmitter::storeRecentLastIndexOrElse(Boxed receiver, Boxed number, LBasicBlock otherwise)
+{
+    LValue store = loadWithoutLock({ receiver.value(), number.value() }, otherwise, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        failed.append(findRecentLastIndex(jit, params[1].gpr(), params[0].gpr()));
+        storeRecentLastIndex(jit, params[1].gpr(), params[0].gpr(), params[2].gpr());
+    });
+    m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
+}
+
 CellPointer SharedElementEmitter::markRegExpIfShared(const OperationContext& context, CellPointer created)
 {
     return sharesRegExpMadeBy(context) ? callWithoutSite<CellPointer>(RuntimeOperation::MarkRegExpAsShared, { created }) : created;
@@ -278,6 +594,21 @@ void SharedElementEmitter::didReachSynchronizationPoint()
     m_out.appendTo(done);
 }
 
+void SharedElementEmitter::didSynchronizeWithOtherThreads()
+{
+    didReachSynchronizationPoint();
+    LBasicBlock hasChanges = newBlock();
+    LBasicBlock done = newBlock();
+    loadWithoutLock({ vm().value() }, hasChanges, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        failed.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(params[1].gpr(), VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasPostedChainChanges))));
+    });
+    m_out.jump(done);
+    m_out.appendTo(hasChanges);
+    callWithoutSite<Condition>(RuntimeOperation::TakePostedChainChanges, { }, { .isOnRarePath = true });
+    m_out.jump(done);
+    m_out.appendTo(done);
+}
+
 std::optional<Boxed> SharedElementEmitter::tryCallAtomics(const ValueContext& value, BuiltinID builtin, std::span<const Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction)
 {
     const std::array<std::pair<BuiltinID, AtomicOnField>, 6> operations { {
@@ -293,18 +624,10 @@ std::optional<Boxed> SharedElementEmitter::tryCallAtomics(const ValueContext& va
     for (Boxed argument : arguments)
         operands.append(argument.value());
     LBasicBlock callsFunction = newBlock();
-    LBasicBlock hasChanges = newBlock();
     Join<Boxed> join(m_out);
     Boxed answer(emitter<RuntimeCallEmitter>().callStub(value, tryAtomicOnField(found->second), operands.span()).first);
     branchUnless(isNotEmpty(answer), callsFunction);
-    didReachSynchronizationPoint();
-    // VM::didSynchronizeWithOtherThreads().
-    loadWithoutLock({ vm().value() }, hasChanges, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-        failed.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(params[1].gpr(), VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasPostedChainChanges))));
-    });
-    join.add(answer);
-    m_out.appendTo(hasChanges);
-    callWithoutSite<Condition>(RuntimeOperation::TakePostedChainChanges, { }, { .isOnRarePath = true });
+    didSynchronizeWithOtherThreads();
     join.add(answer);
     m_out.appendTo(callsFunction);
     join.add(callFunction());
@@ -392,6 +715,35 @@ void SharedElementEmitter::generate(const ValueContext& value)
 
     if (hints.contains(opcode))
         return;
+
+    LBasicBlock done = nullptr;
+    if (hasFormOfOwner(value)) {
+        using enum Ownership::Owned;
+        if (opcode == Opcode::SetArrayLength) {
+            Integer length = integerOperand(value->lengthOperand());
+            CellPointer list = array();
+            asOwner(list, Cell, done = newBlock(), [&](LBasicBlock) { callStub(value, setArrayLength(value->mode() == ECMAMode::Sloppy), { list.value(), length.value() }); });
+        } else if (opcode == Opcode::AppendElements) {
+            CellPointer source = in<CellPointer>(value->sourceOperand());
+            CellPointer list = array();
+            asOwner(source, ReadableCell, done = newBlock(), [&](LBasicBlock) { callStub(value, appendElements(), { list.value(), source.value() }); }, list);
+        } else if (opcode == Opcode::AppendIterable) {
+            // The list is a literal that is still being filled.
+            Boxed iterable = in<Boxed>(value->iterableOperand());
+            CellPointer list = array();
+            LBasicBlock isOther = newBlock();
+            branchUnless(isCell(iterable), isOther);
+            asOwner(unboxCell(iterable), ReadableCell, done = newBlock(), [&](LBasicBlock) { callStub(value, appendIterable(), { list.value(), iterable.value() }); });
+            m_out.jump(isOther);
+            m_out.appendTo(isOther);
+        } else if (opcode == Opcode::AppendElement) {
+            LBasicBlock asksStub = newBlock();
+            appendOrElse(array(), vectorThatTakes(std::array { value->valueOperand() }), std::array { storedValue(value, value->valueOperand()) }, asksStub);
+            m_out.jump(done = newBlock());
+            m_out.appendTo(asksStub);
+            endSection();
+        }
+    }
     // The list that was to take the copies is a new one.
     if (opcode == Opcode::TryCopyFilledElements)
         elements.setPublicLength(elements.elementsOf(array()), integer(0));
@@ -400,8 +752,10 @@ void SharedElementEmitter::generate(const ValueContext& value)
     else if (countsThatAreZero.contains(opcode))
         define(value, emitter<ConstantEmitter>().constantOf(jsNumber(0), value.representation()));
     else if (opcode == Opcode::GetContiguousIndex) {
-        Boxed element = findElementInLine(value, value->arrayOperand());
-        defineElement(value, select(isNotEmpty(element), element, undefined()));
+        defineElement(value, value->arrayOperand(), value->positionOperand(), [&] {
+            Boxed element = findElement(value, value->arrayOperand());
+            return select(isNotEmpty(element), element, undefined());
+        });
     } else if (opcode == Opcode::GetDoubleIndex) {
         Boxed element = findElementInLine(value, value->arrayOperand());
         defineElement(value, select(isNumber(element), element, boxedConstant(jsNaN())));
@@ -411,10 +765,12 @@ void SharedElementEmitter::generate(const ValueContext& value)
         callVoidOperation(value, value->mode() == ECMAMode::Sloppy ? RuntimeOperation::SetArrayLengthInSloppyCode : RuntimeOperation::SetArrayLength, { array(), low32(integerOperand(value->lengthOperand())) });
     else if (opcode == Opcode::GetArrayElement)
         generateRead(value);
-    else if (opcode == Opcode::PutArrayElement)
-        callStub(value, putSharedElement(value->mode() != ECMAMode::Sloppy, sharedBaseOf(value)), { boxedOperand(value, value->arrayOperand()).value(), positionOf(value).value(), storedValue(value, value->valueOperand()).value() });
-    else if (opcode == Opcode::TryPutByValDirect || opcode == Opcode::TryPutIndex)
-        defineAnswer(value, Condition(m_out.notZero64(callStub(value, tryPutSharedElement(), { array().value(), positionOf(value).value(), storedValue(value, value->valueOperand()).value() }).first)));
+    else if (opcode == Opcode::PutArrayElement) {
+        storeElement(value, value->arrayOperand(), value->positionOperand(), value->valueOperand(), [&](Boxed stored) {
+            callStub(value, putSharedElement(value->mode() != ECMAMode::Sloppy, sharedBaseOf(value)), { boxedOperand(value, value->arrayOperand()).value(), positionOf(value).value(), stored.value() });
+        });
+    } else if (opcode == Opcode::TryPutByValDirect || opcode == Opcode::TryPutIndex)
+        defineAnswer(value, tryStoreElement(value, array()));
     else if (opcode == Opcode::HasArrayElement) {
         defineAnswer(value, either<Condition>(isNotEmpty(findElementInLine(value, value->arrayOperand())), [&] { return boolean(true); }, [&] {
             return callOperation<Condition>(value, RuntimeOperation::InByValAndCache, { boxedOperand(value, value->arrayOperand()), positionOf(value) }, { .isOnRarePath = true });
@@ -443,6 +799,10 @@ void SharedElementEmitter::generate(const ValueContext& value)
         RELEASE_ASSERT(opcode == Opcode::MapNext || opcode == Opcode::SetNext);
         generateStep(value);
     }
+    if (done) {
+        m_out.jump(done);
+        m_out.appendTo(done);
+    }
 }
 
 void SharedElementEmitter::leaveToFunction(const InlineCall& call)
@@ -462,12 +822,37 @@ void SharedElementEmitter::leaveToFunction(const InlineCall& call)
 
 void SharedElementEmitter::generatePush(const InlineCall& call)
 {
-    if (call.numberOfArguments() != 1)
+    constexpr unsigned mostValuesInLine = 4;
+    const unsigned count = call.numberOfArguments();
+    const bool isInLine = hasFormOfOwner(call.context()) && count && count <= (call.canMiss() ? mostValuesInLine : 1);
+    if (count != 1 && !isInLine)
         return leaveToFunction(call);
     CellPointer array = cellOperand(call.receiver());
-    if (call.canMiss())
-        missUnless(call, belowOrEqual(emitter<ElementAccessEmitter>().indexingMode(array, IndexingShapeMask), word32(ContiguousShape)));
-    finish(call, Boxed(callStub(call.context(), pushToSharedArray(), { array.value(), storedValue(call.context(), call.argument(0)).value() }).first));
+    Join<Boxed> join(m_out);
+    if (isInLine && count == 1) {
+        tryWithRawDouble(call.argument(0), [&](LValue word, LBasicBlock needsBox) {
+            join.add(boxInt32(low32(appendOrElse(array, Ownership::Owned::Doubles, std::array { Boxed(word) }, needsBox))));
+        });
+    }
+    Vector<ValueID, mostValuesInLine> arguments;
+    Vector<Boxed, mostValuesInLine> values;
+    for (ValueID argument : call.arguments()) {
+        arguments.append(argument);
+        values.append(storedValue(call.context(), argument));
+    }
+    if (isInLine) {
+        LBasicBlock asksStub = newBlock();
+        join.add(boxInt32(low32(appendOrElse(array, vectorThatTakes(arguments.span()), values.span(), asksStub))));
+        m_out.appendTo(asksStub);
+        endSection();
+    }
+    if (count == 1) {
+        if (call.canMiss())
+            missUnless(call, belowOrEqual(emitter<ElementAccessEmitter>().indexingMode(array, IndexingShapeMask), word32(ContiguousShape)));
+        join.add(Boxed(callStub(call.context(), pushToSharedArray(), { array.value(), values[0].value() }).first));
+    } else
+        m_out.jump(missBlockOf(call));
+    finish(call, join.finish());
 }
 
 bool SharedElementEmitter::tryGenerate(const InlineCall& call)
@@ -479,13 +864,28 @@ bool SharedElementEmitter::tryGenerate(const InlineCall& call)
     auto receiver = [&] { return cellOperand(call.receiver()); };
     auto argument = [&](unsigned index) { return boxedOperand(context, call.argument(index)); };
     auto callWithKey = [&](TableMethod method) { return Boxed(callStub(context, methodOfSharedTable(method), { receiver().value(), argument(0).value() }).first); };
+    // The entry of the function has a stub for that.
+    auto splicesOneElement = [&] {
+        const int64_t count = call.numberOfArguments();
+        return (count == 2 || count == 3) && typeOf(call.argument(1)).isInteger() && typeOf(call.argument(1)).integers.isSubsetOf({ 3 - count, 3 - count });
+    };
     auto findWeakly = [&] { return callOperation<Boxed>(context, RuntimeOperation::FindInSharedWeakCollection, { receiver(), argument(0) }); };
 
     if (builtin == ArrayPop && call.canMiss()) {
-        Boxed popped(callStub(context, popFromSharedArray(), { receiver().value() }).first);
+        Boxed popped = pop(context, receiver());
         missUnless(call, isNotEmpty(popped));
         finish(call, popped);
-    } else if (isOneOf(ArrayAt, ArrayIndexOf, ArrayIncludes, ArrayConcat, ArrayShift, ArrayPop, ArraySlice, ArraySplice, ArrayUnshift, ArrayWith, ArrayToReversed, ArrayToSpliced))
+    } else if (builtin == ArrayAt && call.canMiss() && call.numberOfArguments() && typeOf(call.argument(0)).isInteger()) {
+        Integer index = integerOperand(call.argument(0));
+        if (typeOf(call.argument(0)).integers.minimum < 0)
+            index = select(lessThan(index, 0), add(index, lengthOf(context, receiver())), index);
+        missUnless(call, below(index, integer(INT32_MAX)));
+        Boxed element(loadElementOrElse(SharedVector::Boxed, { receiver(), index }, missBlockOf(call), true));
+        missUnless(call, isNotEmpty(element));
+        finish(call, element);
+    } else if ((builtin == ArraySlice || (builtin == ArraySplice && !splicesOneElement())) && call.canMiss() && Ownership::isOn())
+        return false;
+    else if (isOneOf(ArrayAt, ArrayIndexOf, ArrayIncludes, ArrayConcat, ArrayShift, ArrayPop, ArraySlice, ArraySplice, ArrayUnshift, ArrayWith, ArrayToReversed, ArrayToSpliced))
         leaveToFunction(call);
     else if (builtin == ArrayPush)
         generatePush(call);
@@ -496,7 +896,7 @@ bool SharedElementEmitter::tryGenerate(const InlineCall& call)
     else if (isOneOf(MapHas, SetHas))
         finish(call, unboxBoolean(callWithKey(TableMethod::MapHas)));
     else if (isOneOf(MapDelete, SetDelete))
-        finish(call, unboxBoolean(callWithKey(builtin == MapDelete ? TableMethod::MapDelete : TableMethod::SetDelete)));
+        finish(call, unboxBoolean(remove(context, receiver(), argument(0), builtin == MapDelete)));
     else if (builtin == MapSet) {
         callStub(context, methodOfSharedTable(TableMethod::MapSet), { receiver().value(), argument(0).value(), argument(1).value() });
         finish(call, receiver());
@@ -545,9 +945,56 @@ void SharedElementEmitter::checkLoads(const OperationContext& context, unsigned 
     }
 }
 
+ValueID SharedElementEmitter::testInFrontOfSlotRead(ValueID id) const
+{
+    const Operation& read = m_code.at(id);
+    ValueID test = read.opcode == Opcode::GetSlot && !testsItsOwnGuess(read) ? testOfSlotThatLeadsTo(m_code, read.block(), read.objectOperand(), read.key()) : ValueID();
+    if (!test || (read.isShared() && !m_code.at(test).isShared()) || (read.holdsDeclaredType() && !m_code.at(test).holdsDeclaredType()))
+        return { };
+    auto matters = [&](ValueID other) { return other == id || other == test || !m_code.at(other).traits().isPure(); };
+    auto backwards = m_code.valuesOf(m_code.blockOf(test)) | std::views::reverse;
+    return *std::ranges::find_if(m_code.valuesOf(read.block()), matters) == id && *std::ranges::find_if(backwards, matters) == test ? test : ValueID();
+}
+
+bool SharedElementEmitter::loadsSlotOnce(const ValueContext& value)
+{
+    if (!generator().procedure().loadsMayRace() || (value.opcode() != Opcode::GetSlot && value.opcode() != Opcode::IsSlotFilled))
+        return false;
+    return value->holdsDeclaredType() && isSharedInSomeReceiver(m_program, m_facts, m_plan, membersOf(types(), value->receivers()), value->key());
+}
+
+void SharedElementEmitter::keepSlotLoadedByTest(const ValueContext& test, Operand loaded)
+{
+    generator().m_slotsLoadedByTests.append({ test.id(), loaded });
+}
+
+std::optional<Operand> SharedElementEmitter::slotLoadedByTestOf(const ValueContext& read)
+{
+    ValueID test = loadsSlotOnce(read) ? testInFrontOfSlotRead(read.id()) : ValueID();
+    const auto& loaded = generator().m_slotsLoadedByTests;
+    size_t index = test ? loaded.reverseFindIf([&](const auto& entry) { return entry.first == test; }) : notFound;
+    return index == notFound ? std::nullopt : std::optional(loaded[index].second);
+}
+
+void SharedElementEmitter::checkSlotIsLoadedOnce(const ValueContext& value, unsigned firstMachineOperation)
+{
+    if (!loadsSlotOnce(value))
+        return;
+    const Machine::Procedure& proc = generator().procedure();
+    const Machine::HeapIndex slot = m_heaps.at(m_program, MemoryLocation::objectField(value->key())).index();
+    unsigned numberOfLoads = 0;
+    for (unsigned index = firstMachineOperation; index < proc.numberOfOperations(); ++index) {
+        const Machine::Operation* load = proc.operationAt(index);
+        numberOfLoads += load && Machine::isLoad(load->opcode()) && load->heap() == slot;
+    }
+    bool tests = value.opcode() == Opcode::IsSlotFilled || testsItsOwnGuess(m_code.at(value.id()));
+    if (tests ? numberOfLoads > 1 : numberOfLoads || !slotLoadedByTestOf(value))
+        reportUnsafeSharedAccess(generator(), value, "an earlier test of its slot"_s);
+}
+
 void SharedElementEmitter::checkCall(const OperationContext& context, StubKey key, std::optional<AOT::Entry> operation)
 {
-    if (operation == AOT::Entry::operationAOTConvertToDoubleStorage)
+    if (operation == AOT::Entry::operationAOTConvertToDoubleStorage || (s_isGeneratingSection && !operation))
         return;
     const StubCatalog& catalog = inputs().stubCatalog;
     if (operation ? needsUnsharedOperand(*operation, catalog.options()) : catalog.summaryOf(key).needsUnsharedOperand)

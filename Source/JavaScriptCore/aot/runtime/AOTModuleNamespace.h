@@ -117,6 +117,7 @@ private:
 
     // Locked until the end of the expression.
     Modules& modules(const EngineLocker& = EngineLocker(EngineLock::Modules)) const;
+    const Modules& modulesWithoutLock() const; // For the image's tables, and for what takes the lock itself.
     std::span<const ModuleExportData> exports() const;
     bool isHiddenExport(unsigned index) const;
     void didChangeMock();

@@ -36,6 +36,7 @@
 #include "CodeBlock.h"
 #include "CodeBlockSetInlines.h"
 #include "CollectingScope.h"
+#include "CollectionPacer.h"
 #include "CompleteSubspaceInlines.h"
 #include "CollectorInlines.h"
 #include "ConservativeRoots.h"
@@ -429,6 +430,9 @@ Heap::Heap(VM& vm, HeapType heapType)
     // When memory is critical, allow allocating 25% of the amount above the critical threshold before collecting.
     size_t memoryAboveCriticalThreshold = static_cast<size_t>(static_cast<double>(m_ramSize) * (1.0 - Options::criticalGCMemoryThreshold()));
     m_maxEdenSizeWhenCritical = memoryAboveCriticalThreshold / 4;
+
+    if (Options::useCollectionPacer() && Options::runsCompiledImage() && Options::useGenerationalGC() && !VM::isInMiniMode() && m_localCollector && !threadsEnabled())
+        m_collector->m_pacer = makeUnique<CollectionPacer>(m_minBytesPerCycle / 2);
 
     m_validatesCellVisits = Options::verifyGC();
 }
@@ -1611,7 +1615,11 @@ void Heap::addToRememberedSet(const JSCell* constCell)
     // race with the collector here. If we win then this is accurate because the object _will_
     // get scanned again. If we lose then someone else will barrier the object again. That would
     // be unfortunate but not the end of the world.
-    cell->setCellState(CellState::PossiblyGrey);
+    if (threadsEnabled() && !m_mutatorShouldBeFenced) [[unlikely]] {
+        // Another thread may have remembered it and then tagged it.
+        cell->atomicCompareExchangeCellStateStrong(CellState::PossiblyBlack, CellState::PossiblyGrey);
+    } else
+        cell->setCellState(CellState::PossiblyGrey);
     m_mutatorMarkStack->append(cell);
 }
 
@@ -2912,6 +2920,9 @@ void Heap::willStartCollection(CollectionScope scope)
         m_bytesAllocatedBeforeLastEdenCollect = totalBytesAllocatedThisCycle();
     }
 
+    if (CollectionPacer* pacer = m_collector->pacer())
+        pacer->willCollect(bytesAllocated);
+
     if (m_edenActivityCallback)
         m_edenActivityCallback->willCollect();
 
@@ -3068,6 +3079,18 @@ void Heap::updateAllocationLimits()
             ASSERT(currentHeapSize >= m_sizeAfterLastFullCollect);
             m_fullActivityCallback->didAllocate(*this, currentHeapSize - m_sizeAfterLastFullCollect);
         }
+    }
+
+    if (CollectionPacer* pacer = m_collector->pacer()) {
+        pacer->didCollect({
+            .scope = *m_collectionScope,
+            .bytesAllocated = totalBytesAllocatedThisCycle(),
+            .cellBytes = cellBytes,
+            .heapSize = currentHeapSize,
+            .maxHeapSize = m_maxHeapSize,
+            .fullCollectionIsDue = m_shouldDoFullCollection,
+        });
+        m_shouldDoFullCollection |= pacer->fullCollectionIsWorthwhile();
     }
 
     m_sizeAfterLastCollect = currentHeapSize;
@@ -3575,8 +3598,14 @@ ALWAYS_INLINE void Heap::collectIfNecessaryOrDeferImpl(GCDeferralContext* deferr
         }
 #endif
 
-        if (bytesAllocatedThisCycle <= bytesAllowedThisCycle)
-            return false;
+        if (bytesAllocatedThisCycle <= bytesAllowedThisCycle) {
+            // While memory is critical every collection is a full one, which the pacer does not plan for.
+            CollectionPacer* pacer = m_collector->pacer();
+            if (!pacer || isCritical || !pacer->shouldCollect(bytesAllocatedThisCycle - m_lastOversizedAllocationThisCycle))
+                return false;
+            dataLogLnIf(logRequestGC, "Requesting GC early, bytes allocated this cycle: ", bytesAllocatedThisCycle);
+            return true;
+        }
 
         // We don't want to GC if the last oversized allocation makes up too much of the memory allocated this cycle since it's likely
         //  that object is still live and doesn't give us much indication about how much memory we could actually reclaim. That said,

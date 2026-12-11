@@ -14,6 +14,7 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsCallLists.h"
 #include "AOTStubsCollections.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyExtraProperties.h"
 #include "Butterfly.h"
 #include "CellLockAssembler.h"
@@ -23,6 +24,8 @@
 #include "VM.h"
 
 namespace JSC { namespace AOT {
+
+static void lockSharedArrayForReading(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch, CCallHelpers::JumpList& isHeld, CCallHelpers::Label afterChangeOfTag);
 
 namespace SharedArrayStubs {
 
@@ -59,7 +62,7 @@ static Jump loadButterflyWithoutLock(CCallHelpers& jit, GPRReg cell, IndexingTyp
 {
     jit.load32(Address(cell, JSCell::indexingTypeAndMiscOffset()), header);
     jit.add32(TrustedImm32(-firstShape), header, butterfly);
-    Jump failed = jit.branchTest32(CCallHelpers::NonZero, butterfly, TrustedImm32(ThreadLocks::heldBit | elementsMayMoveBit | (IndexingShapeMask & ~furtherBits)));
+    Jump failed = jit.branchTest32(CCallHelpers::NonZero, butterfly, TrustedImm32(ThreadLocks::heldBit | elementsMayMoveBit | (firstShape & IsArray) | (IndexingShapeMask & ~furtherBits)));
     CellLockAssembler::acquireFence(jit);
     jit.loadPtr(Address(cell, JSObject::butterflyOffset()), butterfly);
     return failed;
@@ -102,6 +105,20 @@ static void returnElementUnlessHole(StubAssembler& jit, GPRReg header, GPRReg sc
 
     holdsDoubles.link(&jit);
     returnDoubleUnlessHole(jit, isHole);
+}
+
+// Falls through for any other cell. The code does not.
+static void inArrayOfAll(StubAssembler& jit, GPRReg array, GPRReg header, GPRReg butterfly, JumpList& failed, NOESCAPE const Invocable<void(JumpList&)> auto& emit)
+{
+    if (!Ownership::isOn())
+        return;
+    JumpList isOther = Ownership::tryEnterArrayOfAll(jit, array, header, butterfly);
+    JumpList failedInSection;
+    emit(failedInSection);
+    failedInSection.link(&jit);
+    Ownership::emitEndSection(jit);
+    failed.append(jit.jump());
+    isOther.link(&jit);
 }
 
 struct FailedRead {
@@ -149,7 +166,15 @@ static FailedRead returnElement(StubAssembler& jit)
     failed.isAbsent.append(jit.branch32(CCallHelpers::AboveOrEqual, key, result));
 
     needsLock.link(&jit);
-    emitLockForReading(jit, base, result, butterfly, failed.isUnknown);
+    CCallHelpers::Label looksAtTag = jit.label();
+    inArrayOfAll(jit, base, header, butterfly, failed.isAbsent, [&](JumpList& isOutside) {
+        isOutside.append(jit.branch32(CCallHelpers::AboveOrEqual, key, Address(butterfly, Butterfly::offsetOfPublicLength())));
+        jit.zeroExtend32ToWord(key, result);
+        jit.load64(BaseIndex(butterfly, result, CCallHelpers::TimesEight), result);
+        Ownership::emitEndSection(jit);
+        returnElementUnlessHole(jit, header, butterfly, failed.isAbsent);
+    });
+    lockSharedArrayForReading(jit, base, result, butterfly, failed.isUnknown, looksAtTag);
     jit.load32(Address(base, JSCell::indexingTypeAndMiscOffset()), header);
     Jump hasOtherShape = branchIfShapeIsNotIn(jit, header, IndexingShapeMask, UndecidedShape, butterfly);
     Jump isUndecided = jit.branchTest32(CCallHelpers::Zero, butterfly);
@@ -231,7 +256,13 @@ static void generateGet(StubAssembler& jit)
     failed.isAbsent.link(&jit);
     jit.and32(TrustedImm32(pristineArray), failed.header);
     slowPath.append(jit.branch32(CCallHelpers::NotEqual, failed.header, TrustedImm32(pristineArray)));
-    slowPath.append(jit.branchTest32(CCallHelpers::Signed, jit.operand(1)));
+    Jump isIndex = jit.branchTest32(CCallHelpers::PositiveOrZero, jit.operand(1));
+    const GPRReg structure = failed.header;
+    slowPath.append(jit.branchIfNotType(jit.operand(0), ArrayType));
+    loadStructure(jit, jit.operand(0), structure);
+    slowPath.append(jit.branchTest32(CCallHelpers::Zero, Address(structure, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasPristineElementsBits)));
+    branchIfHasNamesOrIsNotOfThisRealm(jit, structure, slowPath);
+    isIndex.link(&jit);
     returnImmediate(jit, jsUndefined());
 
     failed.hasNoVector.link(&jit);
@@ -281,12 +312,8 @@ static void loadWritableButterfly(StubAssembler& jit, GPRReg cell, const StoreRe
     jit.loadPtr(Address(cell, JSObject::butterflyOffset()), registers.butterfly);
 }
 
-static void storeElement(StubAssembler& jit, GPRReg value, const StoreRegisters& registers, JumpList& failed)
+static void loadNumberForDoubleVector(StubAssembler& jit, GPRReg value, const StoreRegisters& registers, JumpList& failed)
 {
-    BaseIndex place(registers.butterfly, registers.index, CCallHelpers::TimesEight);
-    Jump holdsValues = jit.branch32(CCallHelpers::Equal, registers.scratch, TrustedImm32(ContiguousShape - Int32Shape));
-    Jump holdsIntegers = jit.branchTest32(CCallHelpers::Zero, registers.scratch);
-
     failed.append(jit.branchIfNotNumber(value));
     Jump isInt32 = jit.branchIfInt32(value);
     unboxDouble(jit, value, registers.scratch, registers.number);
@@ -295,6 +322,15 @@ static void storeElement(StubAssembler& jit, GPRReg value, const StoreRegisters&
     isInt32.link(&jit);
     jit.convertInt32ToDouble(value, registers.number);
     isDouble.link(&jit);
+}
+
+static void storeElement(StubAssembler& jit, GPRReg value, const StoreRegisters& registers, JumpList& failed)
+{
+    BaseIndex place(registers.butterfly, registers.index, CCallHelpers::TimesEight);
+    Jump holdsValues = jit.branch32(CCallHelpers::Equal, registers.scratch, TrustedImm32(ContiguousShape - Int32Shape));
+    Jump holdsIntegers = jit.branchTest32(CCallHelpers::Zero, registers.scratch);
+
+    loadNumberForDoubleVector(jit, value, registers, failed);
     jit.storeDouble(registers.number, place);
     Jump isStored = jit.jump();
 
@@ -325,7 +361,12 @@ static void retryWithOtherVector(StubAssembler& jit, GPRReg array, GPRReg value,
     jit.load32(Address(instanceGPR, Instance::offsetOfNewArrayHeader(ArrayWithContiguous)), registers.scratch);
     cannot.append(jit.branchTest32(CCallHelpers::Zero, registers.scratch));
     jit.store32(registers.scratch, Address(array, JSCell::structureIDOffset()));
-    jit.move(TrustedImm32(ArrayWithContiguous), registers.bits);
+    if (Ownership::isOn()) {
+        jit.load8(CellLockAssembler::addressOfLock(array), registers.bits);
+        jit.xor32(TrustedImm32(Int32Shape ^ ContiguousShape), registers.bits);
+        jit.store8(registers.bits, CellLockAssembler::addressOfLock(array));
+    } else
+        jit.move(TrustedImm32(ArrayWithContiguous), registers.bits);
     jit.jump().linkTo(retry, &jit);
 
     isNumber.link(&jit);
@@ -366,8 +407,19 @@ static void generatePut(StubAssembler& jit)
     slowPath.append(jit.branchIfNotInt32(key));
     Jump hasNoVector = branchIfHasNoVector(jit, base);
     jit.zeroExtend32ToWord(key, registers.index);
+    CCallHelpers::Label looksAtTag = jit.label();
+    inArrayOfAll(jit, base, registers.bits, registers.butterfly, slowPath, [&](JumpList& failed) {
+        failed.append(jit.branch32(CCallHelpers::AboveOrEqual, registers.index, length));
+        jit.and32(TrustedImm32(IndexingShapeMask), registers.bits, registers.scratch);
+        jit.sub32(TrustedImm32(Int32Shape), registers.scratch);
+        storeElement(jit, value, registers, failed);
+        Ownership::emitEndSection(jit);
+        if (onlyTries)
+            jit.move(TrustedImm32(1), jit.result());
+        jit.returnToCaller();
+    });
 
-    JumpList isInUse = CellLockAssembler::tryLock(jit, base, registers.bits, registers.scratch);
+    JumpList isInUse = Ownership::tryEnterOrLock(jit, base, registers.bits, registers.scratch, Ownership::Use::StoreElement, looksAtTag);
     JumpList failedWithLock;
     JumpList doesNotFit;
     CCallHelpers::Label hasLock = jit.label();
@@ -375,7 +427,7 @@ static void generatePut(StubAssembler& jit)
     Jump isOutside = jit.branch32(CCallHelpers::AboveOrEqual, registers.index, length);
     storeElement(jit, value, registers, doesNotFit);
     CCallHelpers::Label unlock = jit.label();
-    CellLockAssembler::unlock(jit, base, registers.bits, registers.scratch);
+    Ownership::leaveOrUnlock(jit, base, registers.bits, registers.scratch);
     CCallHelpers::Label barrier = jit.label();
     if (onlyTries)
         jit.move(TrustedImm32(1), jit.result());
@@ -390,7 +442,7 @@ static void generatePut(StubAssembler& jit)
     if (!onlyTries)
         retryWithOtherVector(jit, base, value, registers, hasLock);
     failedWithLock.link(&jit);
-    CellLockAssembler::unlock(jit, base, registers.bits, registers.scratch);
+    Ownership::leaveOrUnlock(jit, base, registers.bits, registers.scratch);
     slowPath.append(jit.jump());
 
     // Threads that only overwrite elements share the lock, and so do not write to the header.
@@ -429,21 +481,54 @@ static void generatePush(StubAssembler& jit)
     const GPRReg value = jit.operand(1);
     const StoreRegisters registers(jit, jit.result());
 
-    JumpList slowPath = CellLockAssembler::tryLock(jit, array, registers.bits, registers.scratch);
+    JumpList slowPath;
+    CCallHelpers::Label looksAtTag = jit.label();
+#if AOT_HAS_OWNERS
+    inArrayOfAll(jit, array, registers.bits, registers.butterfly, slowPath, [&](JumpList& failed) {
+        // Whoever fills the first hole has appended, and any thread moves the length past it.
+        const Address length(registers.butterfly, Butterfly::offsetOfPublicLength());
+        jit.and32(TrustedImm32(IndexingShapeMask), registers.bits);
+        const GPRReg word = registers.scratch;
+        const GPRReg hole = registers.bits;
+        Jump holdsNoDoubles = jit.branch32(CCallHelpers::NotEqual, registers.bits, TrustedImm32(DoubleShape));
+        loadNumberForDoubleVector(jit, value, registers, failed);
+        jit.moveDoubleTo64(registers.number, word);
+        jit.move(CCallHelpers::TrustedImm64(std::bit_cast<int64_t>(PNaN)), hole);
+        Jump hasWords = jit.jump();
+        holdsNoDoubles.link(&jit);
+        Jump takesAnyValue = jit.branch32(CCallHelpers::Equal, registers.bits, TrustedImm32(ContiguousShape));
+        failed.append(jit.branch32(CCallHelpers::NotEqual, registers.bits, TrustedImm32(Int32Shape)));
+        failed.append(jit.branchIfNotInt32(value));
+        takesAnyValue.link(&jit);
+        jit.move(value, word);
+        jit.move(TrustedImm32(0), hole);
+        hasWords.link(&jit);
+        jit.load32(length, registers.index);
+        failed.append(jit.branch32(CCallHelpers::AboveOrEqual, registers.index, Address(registers.butterfly, Butterfly::offsetOfVectorLength())));
+        failed.append(jit.branchAtomicStrongCAS64(CCallHelpers::Failure, hole, word, BaseIndex(registers.butterfly, registers.index, CCallHelpers::TimesEight)));
+        jit.move(registers.index, registers.bits);
+        jit.add32(TrustedImm32(1), registers.index);
+        jit.atomicStrongCAS32(registers.bits, registers.index, length);
+        Ownership::emitEndSection(jit);
+        boxInt32(jit, registers.index, jit.result());
+        jit.returnToCaller();
+    });
+#endif
+    slowPath.append(Ownership::tryEnterOrLock(jit, array, registers.bits, registers.scratch, Ownership::Use::StoreElement, looksAtTag));
     JumpList failedWithLock;
     JumpList doesNotFit;
     CCallHelpers::Label hasLock = jit.label();
     loadWritableButterfly(jit, array, registers, failedWithLock);
     jit.load32(Address(registers.butterfly, Butterfly::offsetOfPublicLength()), registers.index);
     appendElement(jit, value, registers, doesNotFit);
-    CellLockAssembler::unlock(jit, array, registers.bits, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
     boxInt32(jit, registers.index, jit.result());
     emitElementBarrierAndReturn(jit, array, value);
 
     doesNotFit.link(&jit);
     retryWithOtherVector(jit, array, value, registers, hasLock);
     failedWithLock.link(&jit);
-    CellLockAssembler::unlock(jit, array, registers.bits, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
     slowPath.link(&jit);
     jit.callOperationAndReturn(Entry::operationAOTArrayPush, slowPathReturning(OperationCall::Returns::Value));
 }
@@ -457,7 +542,7 @@ static void generatePop(StubAssembler& jit)
     const Address length(registers.butterfly, Butterfly::offsetOfPublicLength());
     const BaseIndex place(registers.butterfly, registers.index, CCallHelpers::TimesEight);
 
-    JumpList failed = CellLockAssembler::tryLock(jit, array, registers.bits, registers.scratch);
+    JumpList failed = Ownership::tryEnterOrLock(jit, array, registers.bits, registers.scratch);
     JumpList failedWithLock;
     loadWritableButterfly(jit, array, registers, failedWithLock);
     jit.load32(length, registers.index);
@@ -476,25 +561,24 @@ static void generatePop(StubAssembler& jit)
     hasHole.link(&jit);
     jit.store64(registers.scratch, place);
     jit.store32(registers.index, length);
-    CellLockAssembler::unlock(jit, array, registers.bits, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
     jit.move(registers.bits, registers.index);
     jit.move(element, jit.result());
     returnElementUnlessHole(jit, registers.index, registers.scratch, failed);
 
     isEmpty.link(&jit);
-    CellLockAssembler::unlock(jit, array, registers.bits, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
     returnImmediate(jit, jsUndefined());
 
     failedWithLock.link(&jit);
-    CellLockAssembler::unlock(jit, array, registers.bits, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
     failed.link(&jit);
     returnImmediate(jit, JSValue());
 }
 
 // Leaves it in the register of the result.
-static void loadLength(StubAssembler& jit, GPRReg array, const ScopedLambda<void()>& returnLength, JumpList& failed)
+static void loadLength(StubAssembler& jit, GPRReg array, GPRReg header, const ScopedLambda<void()>& returnLength, JumpList& failed)
 {
-    const GPRReg header = jit.allocateScratch(StubRegister::T9);
     const GPRReg length = jit.result();
 
     JumpList needsLock;
@@ -503,7 +587,13 @@ static void loadLength(StubAssembler& jit, GPRReg array, const ScopedLambda<void
 
     needsLock.link(&jit);
     failed.append(branchIfHasNoVector(jit, array));
-    emitLockForReading(jit, array, length, header, failed);
+    CCallHelpers::Label looksAtTag = jit.label();
+    inArrayOfAll(jit, array, header, length, failed, [&](JumpList&) {
+        jit.load32(Address(length, Butterfly::offsetOfPublicLength()), length);
+        Ownership::emitEndSection(jit);
+        returnLength();
+    });
+    lockSharedArrayForReading(jit, array, length, header, failed, looksAtTag);
     jit.loadPtr(Address(array, JSObject::butterflyOffset()), length);
     jit.load32(Address(length, Butterfly::offsetOfPublicLength()), length);
     emitUnlockAfterReading(jit, array, header);
@@ -514,7 +604,7 @@ static void loadLength(StubAssembler& jit, GPRReg array, const ScopedLambda<void
 static void generateLength(StubAssembler& jit)
 {
     JumpList slowPath;
-    loadLength(jit, jit.operand(0), [&] { jit.returnToCaller(); }, slowPath);
+    loadLength(jit, jit.operand(0), jit.allocateScratch(StubRegister::T9), [&] { jit.returnToCaller(); }, slowPath);
     slowPath.link(&jit);
     jit.callOperationAndReturn(Entry::operationAOTLengthOfSharedArray, slowPathThatOnlyReads);
 }
@@ -530,8 +620,14 @@ static void generateFindLength(StubAssembler& jit)
 
     JumpList failed;
     failed.append(jit.branchIfNotCell(base));
-    Jump isNoArray = jit.branchIfNotType(base, JSTypeRange { ArrayType, DerivedArrayType });
-    loadLength(jit, base, returnLength, failed);
+    const GPRReg header = jit.allocateScratch(StubRegister::T9);
+    JumpList isNoPlainArray;
+    emitLoadLengthIfSharedArray(jit, base, header, length, isNoPlainArray);
+    returnLength();
+    isNoPlainArray.link(&jit);
+    Jump isNoArray = jit.branchTest32(CCallHelpers::Zero, header, TrustedImm32(IsArray));
+    failed.append(jit.branchIfNotType(base, JSTypeRange { ArrayType, DerivedArrayType }));
+    loadLength(jit, base, header, returnLength, failed);
 
     isNoArray.link(&jit);
     Jump isNoString = jit.branchIfNotString(base);
@@ -579,10 +675,22 @@ void emitLoadSharedLength(CCallHelpers& jit, GPRReg cell, GPRReg header, GPRReg 
     failed.append(SharedArrayStubs::branchIfHeaderChanged(jit, cell, header));
 }
 
+void emitLoadLengthIfSharedArray(CCallHelpers& jit, GPRReg cell, GPRReg header, GPRReg result, CCallHelpers::JumpList& failed)
+{
+    failed.append(SharedArrayStubs::loadButterflyWithoutLock(jit, cell, ArrayWithUndecided, ContiguousShape - UndecidedShape, header, result));
+    jit.load32(CCallHelpers::Address(result, Butterfly::offsetOfPublicLength()), result);
+    failed.append(SharedArrayStubs::branchIfHeaderChanged(jit, cell, header));
+}
+
 void emitLockForReading(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scratch, CCallHelpers::JumpList& isHeld)
 {
+    lockSharedArrayForReading(jit, cell, bits, scratch, isHeld, { });
+}
+
+static void lockSharedArrayForReading(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scratch, CCallHelpers::JumpList& isHeld, CCallHelpers::Label afterChangeOfTag)
+{
     CCallHelpers::JumpList hasLock;
-    CCallHelpers::JumpList isInUse = CellLockAssembler::tryLock(jit, cell, bits, scratch);
+    CCallHelpers::JumpList isInUse = Ownership::tryEnterOrLock(jit, cell, bits, scratch, afterChangeOfTag.isSet() ? Ownership::Use::ReadElement : Ownership::Use::Read, afterChangeOfTag);
     hasLock.append(jit.jump());
 
     isInUse.link(&jit);
@@ -598,6 +706,13 @@ void emitLockForReading(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scr
 
 void emitUnlockAfterReading(StubAssembler& jit, GPRReg cell, GPRReg scratch)
 {
+    CCallHelpers::JumpList hasLeft;
+    if (Ownership::isOn()) {
+        CCallHelpers::Jump hasLock = jit.branchTestPtr(CCallHelpers::Zero, AOT_OWNERSHIP_WORD(section));
+        Ownership::emitEndSection(jit);
+        hasLeft.append(jit.jump());
+        hasLock.link(&jit);
+    }
     SharedArrayStubs::loadSlotOfThread(jit, scratch);
     CCallHelpers::Jump holdsBit = jit.branchTestPtr(CCallHelpers::Zero, CCallHelpers::Address(scratch));
     CellLockAssembler::unlockShared(jit, scratch);
@@ -605,6 +720,7 @@ void emitUnlockAfterReading(StubAssembler& jit, GPRReg cell, GPRReg scratch)
     holdsBit.link(&jit);
     CellLockAssembler::unlockWithoutBits(jit, cell, scratch);
     isUnlocked.link(&jit);
+    hasLeft.link(&jit);
 }
 
 StubSignature signatureOfGetSharedElement(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A1), gprOf(StubRegister::A2) }); }
@@ -637,15 +753,15 @@ bool needsUnsharedOperand(StubKey key, const StubOptions& options)
         CopyObjectFrontEnd, AssignToNewObjectFrontEnd, CopyAllDataProperties,
     };
     static constexpr std::array ofArrays {
-        NewArrayOfList, ArraySlice, ArrayPush, ArrayPushOfKnownKind, AppendElements, ListOfIterable, AppendIterable, DestructureIterable,
+        NewArrayOfList, ArrayPush, ArrayPushOfKnownKind, AppendElements, ListOfIterable, AppendIterable, DestructureIterable,
         ArrayPutAtIndex, StoreWideningIntegers, ArrayPutAtNumber, ReserveArrayCapacity, SetArrayLength, ArrayGetAtIndex, ArrayGetAtNumber,
         ArrayIndexOfString, ArrayIndexOfValue, NewTypedArrayOfArray, ShiftFewElements, ShiftArrayStart, CallWithArray, CallWithWordsAndArray,
         ConstructWithArray, GetLengthAtSite, GetLengthRunningNoCode, LengthIs, ReadLengthAtSite, SearchArray, FilterArray, MapArrayToTest, FoldArray,
         MapArrayToField, MapArrayToNumber, CallCompiledMethodOfArray, CallCompiledMethodOfArrayLending,
     };
     static constexpr std::array ofCollections {
-        AppendMembers, AppendValuesOfMap, MapGet, FindKeyInMap, FindCharactersInMap, MapHas, MapSet, SetAdd, MapDelete, SetDelete, WeakMapSet,
-        WeakSetAdd, WeakMapGet, WeakMapHas, WeakSetHas, MapNextFrontEnd, SetNextFrontEnd, NextSetElement, GetSizeOfTable, ReadSizeOfTableAtSite,
+        AppendMembers, AppendValuesOfMap, MapGet, FindKeyInMap, FindCharactersInMap, MapHas, MapSet, SetAdd, MapDelete, SetDelete,
+        MapNextFrontEnd, SetNextFrontEnd, NextSetElement, GetSizeOfTable, ReadSizeOfTableAtSite,
     };
     static constexpr std::array ofBoxedCalls { CallMethodOfBuiltinClass, TryCallMethodOfBuiltinClass, CallMethodOfBuiltinClassByValue, CallMethodThatMayBeUnread };
     StubFamily family = key.family();
@@ -653,6 +769,9 @@ bool needsUnsharedOperand(StubKey key, const StubOptions& options)
         return true;
     if ((family == CallWithArray || family == ConstructWithArray) && (key.form() & formBitOfSharedList))
         return false;
+    // Only then does it lock.
+    if (family == ArraySlice)
+        return options.sharesArrays && !Ownership::isOn();
     bool iteratesCollection = family == NewIterator && key != newIterator(IteratedClass::Array);
     return (options.sharesObjects && std::ranges::contains(ofObjects, family))
         || (options.sharesArrays && std::ranges::contains(ofArrays, family))
@@ -663,9 +782,9 @@ bool needsUnsharedOperand(Entry entry, const StubOptions& options)
 {
     using enum RuntimeOperation;
     static constexpr std::array ofArrays {
-        ArraySplice, ArraySpliceDiscarding, ArraySpliceGeneric, ArraySpliceItemGeneric, ArraySpliceTwoItemsGeneric, ArrayUnshift, ArrayUnshiftGeneric,
-        ArrayUnshiftTwo, ArrayUnshiftThree, ArrayUnshiftFour, ArrayPushTwo, ArrayPushThree, ArrayPushFour, ArrayConcatGeneric, ArraySortInDefaultOrder,
-        ArrayIndexOfDouble, ArrayIndexOfInt32, ArrayIndexOfString, ArraySlice, ArrayCopy, ArrayPutAtIndex, ArrayPutAtIndexInSloppyCode,
+        ArraySpliceTwoItemsGeneric, ArrayUnshift, ArrayUnshiftGeneric,
+        ArrayUnshiftTwo, ArrayUnshiftThree, ArrayUnshiftFour, ArrayPushTwo, ArrayPushThree, ArrayPushFour, ArraySortInDefaultOrder,
+        ArrayIndexOfDouble, ArrayIndexOfInt32, ArrayIndexOfString, ArrayPutAtIndex, ArrayPutAtIndexInSloppyCode,
         ArrayPutNumberAtIndex, ArrayPutAtNumber, ShiftArrayStart, SortNumbers, SortByKeys, NewArrayOfList, ReserveArrayCapacity, GrowFilledArray,
         ConvertToDoubleStorage, CopyElements, CopyElementsDown, CountCopyableElements, CopyCountedElements, FillElements, PrefetchElements,
     };

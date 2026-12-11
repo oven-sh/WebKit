@@ -80,12 +80,69 @@ static ALWAYS_INLINE void prefetchFields(const JSCell* cell, std::span<const Pre
     }
 }
 
+// Each call opens the strings whose cells an earlier call has asked for.
+template<bool withThreads>
+static NEVER_INLINE void prefetchCharactersOfElements(State::PrefetchingLoop& tag, JSCell* array, uint64_t position, uint32_t request)
+{
+    constexpr uint64_t distanceOfCharacters = PrefetchStep::turnsOfMergePerRequest + 8;
+    constexpr uint64_t distanceOfCells = PrefetchStep::turnsOfMergePerRequest;
+    constexpr uint64_t minLength = 16384; // The strings of a shorter list stay in the cache.
+    std::array<EncodedJSValue, withThreads ? distanceOfCharacters + distanceOfCells : 0> copy;
+    uint64_t startOfCopy = 0;
+    size_t sizeOfCopy = 0;
+    auto willRead = [&](uint64_t start, size_t count) ALWAYS_INLINE_LAMBDA {
+        if constexpr (withThreads) {
+            startOfCopy = start;
+            sizeOfCopy = uncheckedDowncast<JSObject>(array)->tryCopyContiguousElementsWithoutLock(start, std::span { copy }.first(count));
+        }
+        return start;
+    };
+    auto cellAt = [&](uint64_t index) ALWAYS_INLINE_LAMBDA {
+        if constexpr (withThreads) {
+            JSValue value = index - startOfCopy < sizeOfCopy ? JSValue::decode(copy[index - startOfCopy]) : JSValue();
+            return value && value.isCell() ? value.asCell() : noCell();
+        } else
+            return elementAt(array, index);
+    };
+    if (array->type() != ArrayType || position > std::numeric_limits<int32_t>::max() || !cellAt(willRead(std::max(position, minLength), 1))->isString())
+        return;
+    uint64_t end = position + distanceOfCharacters;
+    bool goesOn = tag.array == array && tag.request == request && tag.nextPosition - position <= distanceOfCharacters;
+    uint64_t start = goesOn ? tag.nextPosition : position;
+    for (uint64_t index = willRead(start, end - start + distanceOfCells); index < end; ++index) {
+        __builtin_prefetch(cellAt(index + distanceOfCells));
+        const JSCell* cell = cellAt(index);
+        if (!cell->isString())
+            continue;
+        auto* string = static_cast<const JSString*>(cell);
+        if (!string->isSubstring()) {
+            prefetchLines(string->tryGetValueImpl(), 1);
+            continue;
+        }
+        auto* substring = static_cast<const JSRopeString*>(string);
+        const StringImpl* base = substring->substringBase()->tryGetValueImpl();
+        size_t offset = substring->substringOffset();
+        auto* characters = base->is8Bit() ? reinterpret_cast<const uint8_t*>(base->span8().data() + offset) : reinterpret_cast<const uint8_t*>(base->span16().data() + offset);
+        __builtin_prefetch(characters);
+        __builtin_prefetch(characters + bytesPerCacheLine / 2);
+    }
+    tag = { array, request, end };
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPrefetchElements, uint64_t, (JSCell* array, uint64_t position, uint32_t request, void* pointer))
 {
     using Rows = State::PrefetchedRows;
     Instance* instance = static_cast<Instance*>(pointer);
     State& state = *instance->state;
     const auto& requested = requestAt<PrefetchRequest>(instance, request);
+    if (PrefetchStep first = requested.steps[0].step; first.kind == PrefetchStep::Kind::Characters) {
+        State::PrefetchingLoop& tag = state.prefetchingLoops[first.slotOrCount];
+        if (threadsEnabled()) [[unlikely]]
+            prefetchCharactersOfElements<true>(tag, array, position, request);
+        else
+            prefetchCharactersOfElements<false>(tag, array, position, request);
+        return 0;
+    }
     unsigned loop = request / sizeof(uint32_t) % State::maxPrefetchingLoops;
     State::PrefetchingLoop& tag = state.prefetchingLoops[loop];
     if (!state.prefetchedRows) [[unlikely]]
@@ -110,6 +167,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPrefetchElements, uint64_t, (JSCel
             current += step.slotOrCount;
             break;
         case PrefetchStep::Kind::Field:
+        case PrefetchStep::Kind::Characters:
             RELEASE_ASSERT_NOT_REACHED();
         case PrefetchStep::Kind::Row:
             row = rows[(position + step.linesOrDistance) % PrefetchStep::maxRows].data();

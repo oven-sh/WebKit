@@ -70,6 +70,8 @@ public:
     }
 
 private:
+    friend class SlotAccessEmitter;
+
     enum class AbsentReadsAs : uint8_t { Absent, Undefined };
 
     Operand loadOutOfLine(CellPointer, const PlacedSlot&, const MemoryLocation&, const PlacedSlot& extensionWord, bool absentReadsAsUndefined = false);

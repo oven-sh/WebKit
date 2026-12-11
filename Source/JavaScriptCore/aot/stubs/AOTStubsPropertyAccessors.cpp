@@ -103,6 +103,9 @@ static void enterGetterAndReturn(StubAssembler& jit, GPRReg receiver, GPRReg get
     };
     JumpList isNotCommonCase;
     JumpList isNotSlim;
+    const bool mayBeReifiedMeanwhile = jit.options().usesThreads && jit.options().hasOneInstance;
+    if (mayBeReifiedMeanwhile)
+        jit.load32(Address(getter, offsetOfSlimClosureWord), scratch);
     if (jit.options().hasOneInstance)
         isNotSlim.append(branchIfTopByteRefusesCall(offsetOfSlimClosureWord));
     else {
@@ -110,7 +113,8 @@ static void enterGetterAndReturn(StubAssembler& jit, GPRReg receiver, GPRReg get
         isNotSlim.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(slimClosureHeaders[0]))));
         isNotCommonCase.append(branchIfTopByteRefusesCall(offsetOfSlimClosureWord));
     }
-    jit.load32(Address(getter, offsetOfSlimClosureWord), scratch);
+    if (!mayBeReifiedMeanwhile)
+        jit.load32(Address(getter, offsetOfSlimClosureWord), scratch);
 
     Label hasOffsetOfCode = jit.label();
     isNotCommonCase.append(jit.branchPtr(CCallHelpers::Below, sp, StubAssembler::trapAwareSoftStackLimitWord()));

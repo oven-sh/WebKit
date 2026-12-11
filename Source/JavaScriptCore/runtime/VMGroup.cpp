@@ -6,6 +6,8 @@
 #include "config.h"
 #include "VMGroup.h"
 
+#include "AOTInstanceViews.h"
+#include "AOTOwnership.h"
 #include "CodeBlock.h"
 #include "Collector.h"
 #include "ConservativeRoots.h"
@@ -16,6 +18,7 @@
 #include "LLIntThreads.h"
 #include "LoopHolds.h"
 #include "MachineStackMarker.h"
+#include "ThreadCarrier.h"
 #include "ThreadMemory.h"
 #include "ThreadScheduler.h"
 #include <wtf/NumberOfCores.h>
@@ -44,6 +47,7 @@ VM* VMGroup::currentVM()
 
 VM* VMGroup::exchangeCurrentVM(VM* vm)
 {
+    AOT::Ownership::forgetWordsOfThread();
     return std::exchange(s_currentVM, vm);
 }
 
@@ -55,8 +59,22 @@ void VMGroup::setOriginOfCurrentStack(void* origin)
 VM& vmOfCurrentThreadSlow(VM& vm)
 {
     VM* current = s_currentVM;
+    // The root is the usual argument, and its thread keeps writing next to its group().
+    if (current && &current->rootVM() == &vm) [[likely]]
+        return *current;
     return current && (current == &vm || current->group() == vm.group()) ? *current : vm;
 }
+
+#if ENABLE(AOT)
+AOT::Instance* JSGlobalObject::aotInstanceOfCurrentThreadSlow(AOT::Instance* instance)
+{
+    if (VM* current = s_currentVM; current && instance) [[likely]] {
+        if (AOT::Instance* only = current->aotState().onlyInstance; only && only->globalObject == instance->globalObject) [[likely]]
+            return only;
+    }
+    return AOT::findInstanceOfCurrentThread(instance);
+}
+#endif
 
 extern "C" VM* SYSV_ABI llint_current_vm() REFERENCED_FROM_ASM WTF_INTERNAL;
 extern "C" VM* SYSV_ABI llint_current_vm()
@@ -82,6 +100,8 @@ VMGroupMember::VMGroupMember(VM& vm, Ref<VMGroup>&& group)
     , m_group(WTF::move(group))
 {
     m_group->add(*this);
+    if (!m_index)
+        m_group->scheduler().pool().root().attachRoot(vm, *this);
 }
 
 VMGroupMember::~VMGroupMember()
@@ -206,6 +226,8 @@ uint8_t VMGroup::whatMayBeDoneHere(VM& vm, WhileBlocked whileBlocked)
 void VMGroup::didStop(VMGroupMember& member, uint8_t stopped)
 {
     ASSERT(member.m_isRunning);
+    if (member.carrier)
+        member.carrier->willStop();
     member.m_isRunning = false;
     member.m_vm.heap.setHasAccessInGroup(false);
     if (member.m_state.exchangeOr(stopped) & stopperIsParked) {
@@ -330,6 +352,8 @@ void VMGroup::releaseAccess(VM& vm)
     if (rootMustConduct()) [[unlikely]]
         stopForCollectionIfNecessary(vm);
     VMGroupMember& member = *vm.groupMember();
+    if (member.carrier)
+        member.carrier->willBlock();
     uint8_t stopped = whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything);
     if (stopped & stoppedForCollection) {
         callWithCurrentThreadState([&](CurrentThreadState& state) {
@@ -383,6 +407,8 @@ void VMGroup::forEachStackOfStoppedThread(VM& vm, const ScopedLambda<void(void* 
         scanCopy(member.m_copyOfStack);
     for (auto& entry : member.m_stacksOfOtherNativeThreads)
         scanCopy(entry.second);
+    if (member.carrier)
+        member.carrier->scanOtherStacks(function);
 }
 
 void VMGroup::runEpilogueIfPossible(VM& vm)
@@ -406,7 +432,7 @@ bool VMGroup::stopAtPoll(VM& vm)
     if (isHeld(member.m_state.load() | stopped))
         stopWhileWanted(vm, stopped);
     stopForCollectionIfNecessary(vm);
-    return vm.didSynchronizeWithOtherThreads() && !(member.m_state.load() & wantedBits);
+    return vm.didSynchronizeWithOtherThreads() && !(member.m_state.load() & wantedBits) && !ThreadCarrier::shouldTrapAgain(vm);
 }
 
 void VMGroup::stopForCollectionIfNecessary(VM& vm)
@@ -755,7 +781,7 @@ void VMGroup::updateLimitOfEden(double costOfPausesInBytes)
         m_oldBytesFreedByLastFullCollection = sizeBefore - std::min(sizeBefore, size);
     else
         m_costOfEdenPausesInBytes = (3 * m_costOfEdenPausesInBytes + std::min<double>(costOfPausesInBytes, size)) / 4;
-    size_t smallestLimit = std::min<size_t>(512 * MB, rootHeap.memoryLimitForGrowth() / 32);
+    size_t smallestLimit = std::min<size_t>(32 * MB, rootHeap.memoryLimitForGrowth() / 32);
     // Where cells die old, the heap has that much room anyway, and a smaller eden would only promote more of them.
     m_limitOfEden = std::max({ smallestLimit, m_bytesForThreads, m_oldBytesFreedByLastFullCollection, static_cast<size_t>(std::max(size * partOfHeap, m_costOfEdenPausesInBytes * runningTimePerPausedTime)) });
 }
@@ -981,10 +1007,6 @@ void VMGroup::resumeAfterPause(bool endsCollection)
         return;
 
     ParkingLot::unparkAll(&m_numberOfCollections);
-    for (VMGroupMember* member : withNewGarbage) {
-        Locker locker { member->parkingLock };
-        member->parkingCondition.notifyAll();
-    }
     if (!withNewGarbage.isEmpty())
         m_scheduler->didLeaveGarbage();
     if (sharedAtomStringTable)
@@ -1104,6 +1126,11 @@ static VMGroup::LazyInitialization* findLazyInitialization(VMGroup& group, uintp
 
 static thread_local VMGroup::LazyInitialization* s_innermostLazyInitialization;
 
+auto VMGroup::innermostLazyInitialization() -> LazyInitialization*&
+{
+    return s_innermostLazyInitialization;
+}
+
 uintptr_t valueSetByInitializerOnCurrentThread(const uintptr_t& property)
 {
     for (auto* initialization = s_innermostLazyInitialization; initialization; initialization = initialization->outer) {
@@ -1123,10 +1150,14 @@ uintptr_t initializeLazyPropertyOnce(VM& vm, const JSCell* owner, uintptr_t& pro
     // Another thread's initialization can be seen only while its initializer runs JavaScript or has lent the lock.
     while (auto* initialization = findLazyInitialization(group, &property)) {
         for (auto* awaited = initialization; awaited; awaited = findLazyInitialization(group, awaited->vm->groupMember()->awaitedLazyProperty)) {
+            if (awaited->threadID != awaited->vm->groupMember()->threadID)
+                break;
             if (awaited->vm == &vm)
                 return initialization->value;
         }
         SetForScope awaiting { vm.groupMember()->awaitedLazyProperty, &property };
+        if (vm.groupMember()->thread)
+            ThreadCarrier::of(vm).yieldInNativeCode();
         BlockingScope blocking;
         sleep(100_us);
     }
@@ -1134,7 +1165,7 @@ uintptr_t initializeLazyPropertyOnce(VM& vm, const JSCell* owner, uintptr_t& pro
         return property;
 
     DeferTerminationForAWhile deferTermination { vm };
-    VMGroup::LazyInitialization initialization { &property, &vm, 0, s_innermostLazyInitialization };
+    VMGroup::LazyInitialization initialization { &property, &vm, vm.groupMember()->threadID, 0, s_innermostLazyInitialization };
     SetForScope innermost { s_innermostLazyInitialization, &initialization };
     group.lazyInitializations.append(&initialization);
     WTF::atomicStore<MemoryOrder::Relaxed>(&property, property | initializingTag);
@@ -1170,6 +1201,8 @@ void BlockingScope::run(WhileBlocked whileBlocked, const ScopedLambda<void()>& f
     group.requestCollectionIfDue(*vm);
     if (group.rootMustConduct() && whileBlocked == WhileBlocked::ChangeAnything) [[unlikely]]
         group.stopForCollectionIfNecessary(*vm);
+    if (ThreadCarrier* carrier = vm->groupMember()->carrier; carrier && whileBlocked == WhileBlocked::ChangeAnything)
+        carrier->willBlock();
     group.whileStopped(*vm, group.whatMayBeDoneHere(*vm, whileBlocked), function);
     group.didBlock(*vm);
     if (whileBlocked == WhileBlocked::ChangeAnything)

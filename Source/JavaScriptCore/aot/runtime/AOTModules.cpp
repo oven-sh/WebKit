@@ -47,6 +47,7 @@
 #include "GlobalObjectMethodTable.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
+#include "ThreadCarrier.h"
 #include "JSMicrotask.h"
 #include "JSModuleLoader.h"
 #include "JSModuleNamespaceObject.h"
@@ -268,12 +269,26 @@ Modules::OfThread& Modules::ofThreadSlow() const
     unsigned index = m_instance.vm->groupMember()->index();
     if (!index)
         return m_ofRootThread;
+    ThreadCarrier::of(*m_instance.vm).modules.wasEverUsed = true;
     ModuleLocker moduleLocker;
     while (m_ofOtherThreads.size() < index) {
         Locker locker { m_state.caches->lock() };
         m_ofOtherThreads.append(makeUnique<OfThread>());
     }
     return *m_ofOtherThreads[index - 1];
+}
+
+void Modules::setStateOfThreadAside(const ScopedLambda<void()>& function)
+{
+    EnsureStillAliveScope keepsRequirer { ofThread().hostRequestRequirerObject };
+    auto other = makeUnique<OfThread>();
+    auto swap = [&] {
+        Locker locker { m_state.caches->lock() };
+        std::swap(other, m_ofOtherThreads[m_instance.vm->groupMember()->index() - 1]);
+    };
+    swap();
+    function();
+    swap();
 }
 
 std::unique_ptr<ModuleClaim> Modules::claimEvaluation(ModuleID module)
@@ -12345,9 +12360,14 @@ Modules& ModuleNamespace::modules(const EngineLocker& locker) const
     return modulesOf(*realm()->aotInstance(), locker);
 }
 
+ALWAYS_INLINE const Modules& ModuleNamespace::modulesWithoutLock() const
+{
+    return *realm()->aotInstance()->state->modules;
+}
+
 std::span<const ModuleExportData> ModuleNamespace::exports() const
 {
-    return modules().table().exports(m_module);
+    return modulesWithoutLock().table().exports(m_module);
 }
 
 void ModuleNamespace::setKeepsToModule(bool keepsToModule)
@@ -12512,11 +12532,13 @@ AbstractModuleRecord* ModuleNamespace::recordForResolution()
 
 bool ModuleNamespace::keepsToModule() const
 {
-    return m_keepsToModule || modules().isBypassingMocks();
+    return m_keepsToModule || modulesWithoutLock().isBypassingMocks();
 }
 
 JSObject* ModuleNamespace::activeMock() const
 {
+    if (!threadsEnabled() && !m_mockOfView && !modulesWithoutLock().hasAnyActiveMock()) [[likely]]
+        return nullptr;
     if (m_belongsToInstance || modules().isBypassingMocks()) [[unlikely]]
         return nullptr;
     if (JSObject* ofView = m_mockOfView.get()) [[unlikely]]

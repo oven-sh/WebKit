@@ -353,7 +353,10 @@ Boxed CallEmitter::callValue(const OperationContext& context, const ValueCall& c
     const bool comesBack = positionOf(context) == CallPosition::Ordinary || context.origin().inlineFrame;
     if (call.methodMayBeUnread) {
         RELEASE_ASSERT(call.methodOfBuiltinClass && !call.lentArguments && comesBack);
-        conventionCall.stub = call.receiverIsProvenOfBuiltinClass ? callMethodThatMayBeUnread(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size())) : callMethodOfAnyReceiverThatMayBeUnread(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size()));
+        if (context.isShared())
+            conventionCall.stub = callSharedMethodThatMayBeUnread(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size()));
+        else
+            conventionCall.stub = call.receiverIsProvenOfBuiltinClass ? callMethodThatMayBeUnread(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size())) : callMethodOfAnyReceiverThatMayBeUnread(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size()));
     } else if (call.lentArguments) {
         RELEASE_ASSERT(values.size() <= numberOfArgumentGPRs && !(call.lentArguments >> values.size()));
         conventionCall.stub = callValueLending(static_cast<unsigned>(values.size()), call.lentArguments, positionOf(context));

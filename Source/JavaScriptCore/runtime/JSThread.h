@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include <JavaScriptCore/JSDestructibleObject.h>
+#include <JavaScriptCore/JSObject.h>
 #include <JavaScriptCore/ModuleThreads.h>
 #include <JavaScriptCore/ThreadScheduler.h>
 
@@ -15,71 +15,148 @@ class Exception;
 class JSCellButterfly;
 class JSWeakMap;
 
-class JSThread final : public JSDestructibleObject {
+// What a Thread has only if it is needed, and only until it ends. It is all the event loop that most Threads ever get.
+class ThreadMailbox final : public ThreadSafeRefCounted<ThreadMailbox> {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ThreadMailbox);
 public:
-    using Base = JSDestructibleObject;
+    // From any thread.
+    bool wake(ThreadWaiter&);
+    void ring();
+    // The caller sees to the write barrier of the Thread.
+    void addTask(JSCell*);
+
+    // For its own thread.
+    void add(ThreadWaiter&);
+    // False if there was none.
+    bool runTask(VM&);
+    enum class Wait : uint8_t { NothingLeft, HasTask, WillUnpark };
+    Wait prepareToWait(ThreadParker&);
+    // False if it has been rung since the last call.
+    bool prepareToWaitForRing(ThreadParker&);
+    // False if it has been unparked, or is about to be.
+    bool cancelWait();
+    void takeTickets();
+    // While its thread waits in a way that ring() does not end.
+    void setVMToPostTo(VM*);
+
+    void* eventLoop { nullptr };
+
+private:
+    friend class JSThread;
+
+    void didGetTask(Locker<Lock>&, VM* waker);
+
+    Lock m_lock;
+    ThreadParker* m_sleeper { nullptr };
+    VM* m_vmInEventLoop { nullptr };
+    bool m_wasRung { false };
+    // Each has a reference.
+    DoublyLinkedList<ThreadWaiter> m_waiters;
+    DoublyLinkedList<ThreadWaiter> m_wokenWaiters;
+    // Threads that have failed, promises that others have rejected, and registries that have something to clean up.
+    Deque<JSCell*> m_tasks;
+    // Under the lock of the JSThread.
+    Vector<Ref<ThreadWaiter>, 1> m_joiners;
+    RefPtr<AwaitedImports> m_awaitedImports;
+};
+
+class JSThread final : public JSNonFinalObject {
+public:
+    using Base = JSNonFinalObject;
 
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* subspaceFor(VM& vm) { return &vm.destructibleObjectSpace(); }
+    static CompleteSubspace* subspaceFor(VM& vm) { return &vm.cellSpace(); }
 
     DECLARE_EXPORT_INFO;
     DECLARE_VISIT_CHILDREN;
-    static void destroy(JSCell*);
 
     // The first value is the function.
-    static JSThread* create(VM&, Structure*, const ArgList& functionAndArguments);
+    inline static JSThread* create(VM&, Structure*, const ArgList& functionAndArguments);
     // Thread.current in a realm that has not started the calling thread. On the main thread that is every realm.
     static JSThread* createStandIn(JSGlobalObject*);
-    JS_EXPORT_PRIVATE static uint64_t currentID(VM&);
+    static uint64_t currentID(VM& vm) { return vm.groupMember()->threadID; }
 
     uint64_t id() const { return m_id; }
-    uint64_t starterID() const { return m_starterID; }
     // That of the module whose evaluation started the thread.
-    ModuleClaim::Record* moduleClaim() const { return m_moduleClaim.get(); }
+    ModuleClaim::Record* moduleClaim() const { return m_moduleClaim; }
+    // The thread whose join() this one is in.
+    JSThread* joined() const { return m_isRunning.load(std::memory_order_acquire) ? std::bit_cast<JSThread*>(JSValue::encode(m_values[3].get())) : nullptr; }
+    // Its stack keeps the other alive.
+    void setJoined(JSThread* thread) { m_values[3].setWithoutWriteBarrier(thread); }
 
-    JSValue join(JSGlobalObject*);
+    inline JSValue join(JSGlobalObject*, VM&);
     JSPromise* asyncJoin(JSGlobalObject*);
 
     // On its own thread.
     JSWeakMap* locals(VM&);
-    RefPtr<AwaitedImports>& awaitedImports() { return m_awaitedImports; }
+    ThreadMailbox* mailbox() const { return m_mailbox.load(std::memory_order_acquire); }
+    ThreadMailbox& ensureMailbox();
+    RefPtr<AwaitedImports>& awaitedImports() { return ensureMailbox().m_awaitedImports; }
+    bool usesEventLoop() const { return m_usesEventLoop; }
     void callFunction(VM&);
     enum class Ending : uint8_t { Completed, Terminated, NeverStarted };
-    // Needs no access to the heap.
-    void didFinish(Ending);
+    inline void didFinish(VM&, Ending);
 
-    // For a thread that has failed. False if somebody has joined it, or handles the rejection.
+    // For a thread that has failed. False if its starter has ended or is the root.
+    bool tryLeaveFailureToStarter(VM&);
+    // False if somebody has joined it, or handles the rejection.
     bool tryMakeFailureUncaught();
     void addJoiner(Ref<ThreadWaiter>&&);
     Exception* uncaughtException(VM&);
 
 private:
-    JSThread(VM&, Structure*, uint64_t id);
+    friend class ThreadCarrier;
+    friend class UnstartedThreads;
 
+    inline JSThread(VM&, Structure*, uint64_t id);
+    static JSCell* createListOfArguments(VM&, const ArgList&);
+
+    bool isFinished() const { return m_state.load() & isFinishedBit; }
+    ThreadMailbox* mailboxUnlessFinished() WTF_REQUIRES_LOCK(m_lock);
+    void closeMailbox(VM&);
+    JSValue joinSlow(JSGlobalObject*);
+    void didThrow(VM&);
     void keepPromiseForJoiner(VM&, JSPromise*);
     void didReject(VM&, JSValue reason);
     void didFail(VM&, Exception*);
-    JSObject* errorOfJoining(JSGlobalObject*);
+    JSObject* errorOfJoining(JSGlobalObject*, VM&);
     // Empty if the function has returned.
-    JSValue thrownValue(JSGlobalObject*);
+    JSValue thrownValue(JSGlobalObject*, VM&);
+
+    // Until it starts these are the function, the async context, and the arguments or else a list of them.
+    static constexpr unsigned numberOfInlineArguments = 3;
+    WriteBarrier<Unknown>& result() { return m_values[0]; }
+    WriteBarrier<Unknown>& exception() { return m_values[1]; }
+    WriteBarrier<Unknown>& mapOfLocals() { return m_values[2]; }
+
+    using Values = std::array<EncodedJSValue, 2 + numberOfInlineArguments>;
+    inline Values takeValues();
+    inline void didReturn(VM&, JSValue);
+
+    // The rest of m_state is the ThreadParker of a joiner.
+    static constexpr uintptr_t isFinishedBit = 1;
+    static constexpr uintptr_t hasMailboxBit = 2;
+    static constexpr uint32_t notQueued = UINT16_MAX;
 
     const uint64_t m_id;
-    const uint64_t m_starterID;
-    RefPtr<ModuleClaim::Record> m_moduleClaim;
-    RefPtr<AwaitedImports> m_awaitedImports;
-    WriteBarrier<JSCellButterfly> m_functionAndArguments;
-    WriteBarrier<Unknown> m_asyncContext;
-    WriteBarrier<Unknown> m_result;
-    WriteBarrier<Exception> m_exception;
-    WriteBarrier<JSWeakMap> m_locals;
+    std::atomic<uintptr_t> m_state { 0 };
+    std::array<WriteBarrier<Unknown>, 2 + numberOfInlineArguments> m_values;
+    WriteBarrier<JSThread> m_starter;
+    ModuleClaim::Record* m_moduleClaim { nullptr };
+    std::atomic<ThreadMailbox*> m_mailbox { nullptr };
+    // Hints. The queue has the last word.
+    std::atomic<uint32_t> m_positionInQueue { 0 };
+    std::atomic<uint16_t> m_indexOfQueue { notQueued };
+    uint8_t m_numberOfArguments { 0 };
     bool m_isStandIn { false };
-    bool m_didThrow { false };
+    bool m_didThrow : 1 { false };
+    bool m_isOnVMOfJoiner : 1 { false };
+    bool m_usesEventLoop { false };
     Ending m_ending { Ending::Completed };
+    std::atomic<bool> m_isRunning { false };
     std::atomic<bool> m_hasJoiner { false };
     std::atomic<bool> m_hasAsyncJoiner { false };
-    std::atomic<bool> m_isFinished { false };
     Lock m_lock;
-    ThreadWaiterQueue m_joiners WTF_GUARDED_BY_LOCK(m_lock);
 };
 
 // Throws if the embedder does not let this thread block.

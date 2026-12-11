@@ -62,6 +62,7 @@ aot/codegen/AOTStringBuilderEmitter.cpp
 aot/codegen/AOTStringBuilderPartEmitter.cpp
 aot/codegen/AOTStringBuiltinEmitter.cpp
 aot/codegen/AOTStringEmitterRanges.cpp
+aot/codegen/AOTSynchronizationEmitter.cpp
 aot/codegen/AOTVectorOutput.cpp
 aot/driver/AOTCodeReports.cpp
 aot/driver/AOTDriver.cpp

@@ -20,6 +20,7 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsField.h"
 #include "AOTStubsOperations.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyExtraProperties.h"
 #include "AOTVector.h"
 #include "Allocator.h"
@@ -64,6 +65,35 @@ StubSignature signatureOfAssignToNewObjectFrontEnd(StubKey key)
     return signatureOfCopyObjectFrontEnd(key);
 }
 
+// The stubs for shared objects hold the source while they read it. The target is theirs alone.
+static bool copiesSharedObject(const StubAssembler& jit)
+{
+    return jit.key().family() == StubFamily::CallForSharedObject;
+}
+
+[[nodiscard]] static JumpList tryHoldSourceOfCopy(StubAssembler& jit, GPRReg source, GPRReg bits, GPRReg scratch)
+{
+    if (!copiesSharedObject(jit))
+        return { };
+    Jump isCompiled = jit.branchIfType(source, CompiledObjectType);
+    JumpList failed { jit.branchIfNotType(source, FinalObjectType) };
+    isCompiled.link(&jit);
+    failed.append(Ownership::tryEnterOrLock(jit, source, bits, scratch, Ownership::Use::Read));
+    return failed;
+}
+
+static void letGoOfSourceOfCopy(StubAssembler& jit, GPRReg source, GPRReg scratch)
+{
+    if (copiesSharedObject(jit))
+        Ownership::leaveOrUnlock(jit, source, scratch);
+}
+
+static void tagHeaderOfCopy(StubAssembler& jit, GPRReg header)
+{
+    if (jit.options().sharesObjects && Ownership::isOn())
+        jit.xor64(AOT_OWNERSHIP_WORD(bitsOfBirth), header);
+}
+
 enum class ObjectIsCopiedBy : bool { Definitions, Stores };
 
 static void generateFrontEndOfObjectCopy(StubAssembler& jit, ObjectIsCopiedBy copiedBy)
@@ -84,6 +114,7 @@ static void generateFrontEndOfObjectCopy(StubAssembler& jit, ObjectIsCopiedBy co
     RELEASE_ASSERT(secondScratchOfChunk == InvalidGPRReg || noOverlap(secondScratchOfChunk, source, excludedRun, count, kept, copy, word, size, structure, instanceGPR));
     JumpList callsOperation;
     JumpList callsOperationWithoutExclusions;
+    JumpList isNotHeld;
 
     constexpr int32_t wordSize = sizeof(uint64_t);
     constexpr int32_t chunkSize = 2 * wordSize;
@@ -110,8 +141,10 @@ static void generateFrontEndOfObjectCopy(StubAssembler& jit, ObjectIsCopiedBy co
         jit.store64(word, Address(copy, wordSize));
         if (isRecord)
             jit.store32(shapeWord, Address(copy, offsetOfShapeWord));
+        tagHeaderOfCopy(jit, header);
         jit.store64(header, Address(copy));
         finish();
+        letGoOfSourceOfCopy(jit, source, word);
         fenceAfterAllocation(jit);
         jit.returnToCaller();
     };
@@ -186,11 +219,12 @@ static void generateFrontEndOfObjectCopy(StubAssembler& jit, ObjectIsCopiedBy co
     if (copiedBy == ObjectIsCopiedBy::Stores) {
         jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.objectPrototype)), structure);
         loadStructure(jit, structure, structure);
-        callsOperation.append(jit.branchTest32(CCallHelpers::NonZero, Address(structure, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasReadOnlyOrGetterSetterPropertiesExcludingProtoBits)));
+        isNotHeld.append(jit.branchTest32(CCallHelpers::NonZero, Address(structure, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasReadOnlyOrGetterSetterPropertiesExcludingProtoBits)));
     }
     Jump isNotCell = jit.branchIfNotCell(source);
     jit.move(count, word);
-    callsOperation.append(jit.branchOr32(CCallHelpers::NonZero, excludedRun, word));
+    isNotHeld.append(jit.branchOr32(CCallHelpers::NonZero, excludedRun, word));
+    isNotHeld.append(tryHoldSourceOfCopy(jit, source, copy, word));
     JumpList isNotCompiledObject = branchIfNotCompiledObjectOfThisImage(jit, source);
     callsOperation.append(branchIfCellBearsMark(jit, source));
 
@@ -409,8 +443,8 @@ static void generateFrontEndOfObjectCopy(StubAssembler& jit, ObjectIsCopiedBy co
     isNotCell.link(&jit);
     constexpr unsigned kind = static_cast<unsigned>(InlineAllocation::DefaultFinalObject);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.inlineAllocations[kind].allocator)), allocator);
-    callsOperation.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
-    allocateCell(jit, copy, allocator, word, callsOperation);
+    isNotHeld.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
+    allocateCell(jit, copy, allocator, word, isNotHeld);
     jit.load64(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.inlineAllocations[kind].header)), word);
     jit.store64(word, Address(copy));
     for (size_t offset = wordSize; offset < JSFinalObject::allocationSize(JSFinalObject::defaultInlineCapacity); offset += wordSize)
@@ -422,6 +456,8 @@ static void generateFrontEndOfObjectCopy(StubAssembler& jit, ObjectIsCopiedBy co
     jit.move(TrustedImm32(0), excludedRun);
     jit.move(TrustedImm32(0), count);
     callsOperation.link(&jit);
+    letGoOfSourceOfCopy(jit, source, word);
+    isNotHeld.link(&jit);
     jit.jumpToCallOfOperation(copiedBy == ObjectIsCopiedBy::Stores ? Entry::operationAOTAssignToNewObject : Entry::operationAOTCopyObject);
 }
 
@@ -624,6 +660,8 @@ static void copyByFieldMap(StubAssembler& jit, GPRReg target, GPRReg source, GPR
 
     makesNoMoves.link(&jit);
     keepsNoCopyOfSource.append(jit.branch32(CCallHelpers::NotEqual, word, Address(copy, OBJECT_OFFSETOF(MappedCopy, structureOfSource))));
+    if (copiesSharedObject(jit))
+        jit.move(TrustedImm32(0), copy);
     Jump hasCount = jit.jump();
     isRefused.link(&jit);
     jit.move(TrustedImm32(0), count);
@@ -991,6 +1029,53 @@ PreludeExit emitCopyDataPropertiesPrelude(StubAssembler& jit)
     return PreludeExit::CallsOperation;
 }
 
+void emitCopyDataPropertiesOfSharedObject(StubAssembler& jit)
+{
+    constexpr GPRReg target = operationArgumentGPR(1);
+    constexpr GPRReg source = operationArgumentGPR(2);
+    constexpr GPRReg excludedRun = operationArgumentGPR(3);
+    constexpr GPRReg count = operationArgumentGPR(4);
+    constexpr GPRReg excludedKeys = operationArgumentGPR(5);
+    const GPRReg word = jit.allocateScratch(StubRegister::R0);
+    const GPRReg orderWord = jit.allocateScratch(StubRegister::T9);
+    const GPRReg structure = jit.allocateScratch(StubRegister::T12);
+    const ChunkCopy copy { target, source, excludedRun, count, structure, word, orderWord };
+    jit.recordClobbers(RegisterSet(excludedRun, count, excludedKeys));
+    constexpr OperationCall call { .returns = OperationCall::Returns::Void };
+    JumpList isCopied;
+    JumpList callsOperation;
+
+    Jump isNotCell = jit.branchIfNotCell(source);
+    JumpList isNotHeld = tryHoldSourceOfCopy(jit, source, word, orderWord);
+    jit.load32(Address(target, JSCell::structureIDOffset()), structure);
+    JumpList isNotCopiedByChunks { jit.branch32(CCallHelpers::NotEqual, structure, Address(source, JSCell::structureIDOffset())) };
+    JumpList hasOtherLayout;
+    copyByChunks(jit, copy, isNotCopiedByChunks, hasOtherLayout);
+    Label returns = jit.label();
+    letGoOfSourceOfCopy(jit, source, word);
+    isNotCell.link(&jit);
+    jit.returnToCaller();
+
+    hasOtherLayout.link(&jit);
+    copyByChunksWithExtension(jit, copy, isNotCopiedByChunks);
+    isCopied.append(jit.jump());
+
+    isNotCopiedByChunks.link(&jit);
+    jit.load32(Address(target, JSCell::structureIDOffset()), structure);
+    copyByFieldMap(jit, target, source, excludedRun, count, excludedKeys, structure, word, orderWord, callsOperation, callsOperation, [&] {
+        isCopied.append(jit.jump());
+    });
+    isCopied.linkTo(returns, &jit);
+    jit.move(word, count);
+    letGoOfSourceOfCopy(jit, source, word);
+    jit.callOperationAndReturn(Entry::operationAOTCopySharedDataPropertiesByFieldMap, call);
+
+    callsOperation.link(&jit);
+    letGoOfSourceOfCopy(jit, source, word);
+    isNotHeld.link(&jit);
+    jit.callOperationAndReturn(Entry::operationAOTCopyDataProperties, call);
+}
+
 StubSignature signatureOfCopyObjectAndDefineFrontEnd(StubKey)
 {
     return operationFrontEndSignature(4);
@@ -1020,7 +1105,8 @@ void generateCopyObjectAndDefineFrontEnd(StubAssembler& jit)
     static_assert(sizeof(NameInCopy) == sizeof(EncodedJSValue) && MarkedSpace::sizeStep == 2 * sizeof(Allocator) && sizeof(IndexingHeader) == sizeof(EncodedJSValue));
     static_assert(hasOneBitSet(numberOfPlacesOfCopiesWithNames));
 
-    callsOperation.append(jit.branchIfNotCell(source));
+    JumpList isNotHeld { jit.branchIfNotCell(source) };
+    isNotHeld.append(tryHoldSourceOfCopy(jit, source, copy, scratch));
     jit.load32(Address(source, JSCell::structureIDOffset()), scratch);
     jit.urshift32(scratch, TrustedImm32(copyWithNamesHashShift), record);
     jit.add32(firstName, record);
@@ -1089,7 +1175,9 @@ void generateCopyObjectAndDefineFrontEnd(StubAssembler& jit)
     hasNoInlineStorage.link(&jit);
     jit.storePtr(butterfly, Address(copy, JSObject::butterflyOffset()));
     jit.load64(Address(record, OBJECT_OFFSETOF(CopyWithNames, header)), scratch);
+    tagHeaderOfCopy(jit, scratch);
     jit.store64(scratch, Address(copy));
+    letGoOfSourceOfCopy(jit, source, scratch);
 
     jit.load16(Address(record, OBJECT_OFFSETOF(CopyWithNames, count)), count);
     jit.getEffectiveAddress(BaseIndex(list, count, CCallHelpers::TimesEight, wordSize), list);
@@ -1106,13 +1194,18 @@ void generateCopyObjectAndDefineFrontEnd(StubAssembler& jit)
     isStored.link(&jit);
     jit.branchTest32(CCallHelpers::NonZero, count).linkTo(storeNextValue, &jit);
     fenceAfterAllocation(jit);
-    jit.move(TrustedImm32(0), jit.secondResult());
+    if (!copiesSharedObject(jit))
+        jit.move(TrustedImm32(0), jit.secondResult());
     jit.returnToCaller();
 
     callsOperationWithList.link(&jit);
     jit.load32(Address(list), count);
     jit.load32(Address(list, wordSize), firstName);
     callsOperation.link(&jit);
+    letGoOfSourceOfCopy(jit, source, scratch);
+    isNotHeld.link(&jit);
+    if (copiesSharedObject(jit))
+        return jit.callOperationAndReturn(Entry::RawCopyObjectAndDefine, { });
     jit.tailCallOperation(Entry::RawCopyObjectAndDefine, OperationCall::FirstArgument::Instance);
 }
 

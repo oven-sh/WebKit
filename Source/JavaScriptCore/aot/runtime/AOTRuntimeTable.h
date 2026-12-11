@@ -33,7 +33,8 @@ enum class LeafPresence : size_t { TakeSlowPath, Absent, Inherited, Own };
     reserved(operationArrayIncludesValueInt32OrContiguous) \
     v(operationAOTLookupExceptionHandler) \
     v(operationAOTBytesAllocatedAtPrologueCheck) \
-    v(operationAOTCopyDataPropertiesByFieldMap)
+    v(operationAOTCopyDataPropertiesByFieldMap) \
+    v(operationAOTCopySharedDataPropertiesByFieldMap)
 
 #define FOR_EACH_AOT_THUNK(v) \
     v(HandleException)
@@ -285,6 +286,7 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(ObjectCopyOperations, CopyDataProperties) \
     v(ObjectCopyOperations, CopyDataPropertiesByFieldMap) \
     v(ObjectCopyOperations, CopyObject) \
+    v(ObjectCopyOperations, CopySharedDataPropertiesByFieldMap) \
     v(ObjectCopyOperations, CopyObjectAndDefine) \
     v(ObjectCopyOperations, ObjectAssignToUnpublished) \
     v(ObjectCopyOperations, ObjectAssignWithoutCode) \
@@ -544,6 +546,7 @@ static_assert(isOperation(Entry::operationArrayIndexOfValueInt32OrContiguous) &&
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationAOTLookupExceptionHandler, UGPRPair, (VM*, Instance*));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationAOTBytesAllocatedAtPrologueCheck, UGPRPair, (Instance*, const void* returnAddress));
 JSC_DECLARE_JIT_OPERATION(operationAOTCopyDataPropertiesByFieldMap, void, (Instance*, JSCell* target, EncodedJSValue source, uint32_t excludedRun, uint32_t count, const EncodedJSValue* excludedKeys));
+JSC_DECLARE_JIT_OPERATION(operationAOTCopySharedDataPropertiesByFieldMap, void, (Instance*, JSCell* target, EncodedJSValue source, uint32_t excludedRun, const void* copyLeftUnfinished));
 
 class RuntimeTable {
     WTF_MAKE_TZONE_ALLOCATED(RuntimeTable);

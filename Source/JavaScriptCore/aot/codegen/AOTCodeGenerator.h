@@ -135,6 +135,7 @@ public:
     bool restartsUnrolledIteration(BlockID target) const { return leavesTurnLaidOut(target) && !(m_blockLeavingLoop && m_exitsOfUnrolledLoop.contains(target)); }
     bool isInLoop(BlockID block) const { return code().at(block).isInLoop; }
     bool mayStayRope(ValueID flatString) const { return m_ropeTolerantStrings.contains(flatString); }
+    bool isReadInPlace(ValueID flatString) const { return m_stringsReadInPlace.get(flatString.index()); }
     struct CarriedSubstring {
         ValueID string;
         BlockID head;
@@ -639,6 +640,7 @@ private:
         BlockID preheader;
         RowCount asked;
         unsigned count { 0 };
+        std::optional<uint8_t> slotHeld; // In a burst. Other threads may replace a row, so none is counted.
         bool precedesOther { false };
         size_t numberOfSharedNames { 0 };
         LBasicBlock checked { nullptr };
@@ -729,6 +731,7 @@ private:
     Vector<std::pair<ValueID, LValue>, 2> m_keysOfCheckedTables;
     void noteIndexOfKey(ValueID);
     void findRopeTolerantStrings();
+    void findStringsReadInPlace();
     void findLoopCarriedNumbers();
     void findCarriedSubstrings();
     bool canCarrySubstring(BlockID head, size_t place, Vector<CarriedSubstring, 4>&);
@@ -739,6 +742,7 @@ private:
     IndexMap m_firstLoopCarriedNumbers;
     HashMap<uint32_t, LValue, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_phisOfLoopCarriedNumbers;
     Vector<ValueID, 4> m_ropeTolerantStrings;
+    BitVector m_stringsReadInPlace;
     Vector<LoopCarriedString, 4> m_loopCarriedStrings;
 public:
 private:
@@ -1012,6 +1016,7 @@ private:
         Vector<BoundAskedInFront, 2> boundsAskedInFront;
         Vector<ValueID, 2> relationsAskedInFront;
         uint8_t rowCountsAsked { 0 };
+        bool holdsRows { false };
         Vector<ValueID, 2> lengthsHeldAgainstBound;
         Vector<SteppedIndex, 2> steppedIndexes;
         unsigned numberOfOperations { 0 };
@@ -1111,6 +1116,8 @@ private:
     };
     friend class WideLoopFinder;
     static unsigned lanesOfVector(WideLanes);
+    bool isBurst(const CountedLoop& loop) const { return loop.poll && opcodeOf(loop.poll) == Opcode::BurstGoesOn; }
+    bool mayUseVectors(const CountedLoop& loop) const { return !loop.rowCountsAsked && (isBurst(loop) ? isX86_64() && !loop.holdsRows : !loopHoldsSharedOperation(m_order[loop.positionOfHead])); }
     std::optional<WideLoop> findWideLoop(const CountedLoop&) const;
     void layOutWide(const CountedLoop&, WideLoop&);
     void emitWideOperation(WideLoop&, size_t place, unsigned group);
@@ -1125,6 +1132,7 @@ private:
     LValue loadWords(TypedPointer, TypedArrayType, unsigned lanes);
     ElementIndex elementIndexOf(ValueID position) const;
     friend class BurstEmitter;
+    friend class SharedElementEmitter;
     friend class LaneFinder;
     std::optional<LanePlan> findLanes(const CountedLoop&) const;
     void layOutLanes(const CountedLoop&, LanePlan&);
@@ -1485,8 +1493,8 @@ private:
     BitVector m_blocksWithOtherJumps;
     BitVector m_blocksWithSharedOperations;
     BitVector m_headsOfLoopsWithSharedOperations;
-    Machine::StackSlot* m_turnsLeftInBurst { nullptr };
     Vector<std::pair<ValueID, LValue>> m_loadsInFrontOfBursts; // Null for one that cannot be made again.
+    Vector<std::pair<ValueID, Operand>> m_slotsLoadedByTests;
     std::unique_ptr<CheckedRows> m_rows;
     RowGuard* m_guardChecked { nullptr };
     Machine::StackSlot* m_slotOfTiles { nullptr };

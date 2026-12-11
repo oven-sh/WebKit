@@ -26,9 +26,39 @@
 #include "config.h"
 #include "JSOrderedHashTable.h"
 
+#include "AOTStripedTable.h"
 #include "JSCInlines.h"
+#include <wtf/Scope.h>
 
 namespace JSC {
+
+// One step on one key: in the stripes, if the table has any and they answer, and otherwise under the lock.
+template<typename InStripes, typename UnderLock>
+static ALWAYS_INLINE auto stepOnSharedTable(VM& vm, JSCell* owner, ThreadLocks::Kind kind, [[maybe_unused]] const InStripes& inStripes, const UnderLock& underLock) -> decltype(underLock())
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    for (;;) {
+#if ENABLE(AOT)
+        AOT::StripedTable* stripes = vm.hasCompiledCode() ? AOT::StripedTable::findOrStripe(vm, owner, kind == ThreadLocks::Kind::Cell) : nullptr;
+        if (stripes) {
+            auto answer = inStripes(*stripes);
+            RETURN_IF_EXCEPTION(scope, { });
+            if (answer)
+                return *answer;
+        }
+#endif
+        ThreadLocks::lockTableAsItIs(owner, kind);
+        auto unlock = makeScopeExit([owner] { ThreadLocks::unlock(ThreadLocks::wordOf(owner)); });
+#if ENABLE(AOT)
+        // Those who were waiting for the lock while the table was striped do not undo that.
+        if (stripes)
+            AOT::StripedTable::settle(owner);
+        else if (AOT::StripedTable::of(owner))
+            continue;
+#endif
+        RELEASE_AND_RETURN(scope, underLock());
+    }
+}
 
 template<typename Traits>
 template<typename Visitor>
@@ -56,11 +86,12 @@ NEVER_INLINE JSValue JSOrderedHashTable<Traits>::findWithThreads(JSGlobalObject*
 
 #if ENABLE(AOT)
     if (hasCompactStorage()) {
-        SharedCellLocker threadLocker { this };
         scope.release();
-        if constexpr (Traits::hasValueData)
-            return AOT::CompactStorage::find(globalObject, storage(), key);
-        return AOT::CompactStorage::has(globalObject, storage(), key) ? key : JSValue();
+        return stepOnSharedTable(vm, this, ThreadLocks::Kind::SharedCell, [&](auto& stripes) { return stripes.tryFind(globalObject, key); }, [&] {
+            if constexpr (Traits::hasValueData)
+                return AOT::CompactStorage::find(globalObject, storage(), key);
+            return AOT::CompactStorage::has(globalObject, storage(), key) ? key : JSValue();
+        });
     }
 #endif
 
@@ -110,15 +141,36 @@ NEVER_INLINE JSValue JSOrderedHashTable<Traits>::findWithThreads(JSGlobalObject*
 template<typename Traits>
 NEVER_INLINE void JSOrderedHashTable<Traits>::addWithThreads(JSGlobalObject* globalObject, JSValue key, JSValue value)
 {
-    CellLocker threadLocker { this };
-    addWithoutLocking(globalObject, key, value);
+    auto inStripes = [&]<typename Stripes>(Stripes& stripes) { return stripes.tryAdd(globalObject, key, Traits::hasValueData ? value : jsUndefined(), Stripes::IfPresent::Replace); };
+    stepOnSharedTable(globalObject->vm(), this, ThreadLocks::Kind::Cell, inStripes, [&] {
+        addWithoutLocking(globalObject, key, value);
+        return value;
+    });
+}
+
+template<typename Traits>
+NEVER_INLINE JSValue JSOrderedHashTable<Traits>::findOrAddWithThreads(JSGlobalObject* globalObject, JSValue key, JSValue value)
+{
+    VM& vm = globalObject->vm();
+    auto inStripes = [&]<typename Stripes>(Stripes& stripes) { return stripes.tryAdd(globalObject, key, value, Stripes::IfPresent::Keep); };
+    return stepOnSharedTable(vm, this, ThreadLocks::Kind::Cell, inStripes, [&] -> JSValue {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        JSValue found = findWithThreads(globalObject, key);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (found)
+            return found;
+        scope.release();
+        addWithoutLocking(globalObject, key, value);
+        return value;
+    });
 }
 
 template<typename Traits>
 NEVER_INLINE bool JSOrderedHashTable<Traits>::removeWithThreads(JSGlobalObject* globalObject, JSValue key)
 {
-    CellLocker threadLocker { this };
-    return removeWithoutLocking(globalObject, key);
+    return stepOnSharedTable(globalObject->vm(), this, ThreadLocks::Kind::Cell, [&](auto& stripes) { return stripes.tryRemove(globalObject, key); }, [&] {
+        return removeWithoutLocking(globalObject, key);
+    });
 }
 
 template class JSOrderedHashTable<MapTraits>;

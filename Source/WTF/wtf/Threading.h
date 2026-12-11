@@ -260,6 +260,15 @@ public:
 
     static void initializePlatformThreading();
 
+    // For a thread that goes on to run on another stack, all of which is committed.
+    void setStack(void* origin, void* end)
+    {
+        m_stack = StackBounds(origin, end);
+#if OS(WINDOWS)
+        m_lowestPreCommittedStackAddress = end;
+#endif
+    }
+
     const StackBounds& stack() const LIFETIME_BOUND
     {
         return m_stack;

@@ -1202,6 +1202,8 @@ private:
     void tellWhatIterationCallsAbove(BuiltinClassID, bool followsWhatIsMade);
     void tellWhatIterationCalls(const LinkType& iterable);
     void addResult(RowCall&);
+    SiteID siteMadeByRowOfThread(const RowCall&);
+    bool applyRowThatJoinsThread(RowCall&);
 
     ValuesAtOperandInLinkCalls valuesAt(const RowCall&, BuiltinOperand);
     Values valuesHandedOn(RowCall&, BuiltinOperand);
@@ -3083,7 +3085,9 @@ void CallInLinkCalls::callMemberOfClass(const LinkType& instances)
         return ReceiverOfUnseenCode::UnseenObjectItself;
     };
     NameClass nameClass = m_flow.nameClassOf(m_call.key);
-    if (nameClass == NameClass::Proto || mayBeElementKey(nameClass) || m_builtins.at(builtinClass).isPrimitiveWrapper || !m_builtins.hasLockedPrototypeChain(builtinClass)) {
+    // Thread.prototype is not locked. findOnce() takes a member of it for constant until it is seen to be written.
+    bool chainIsFollowed = m_builtins.hasLockedPrototypeChain(builtinClass) || builtinClass == BuiltinClasses::Thread;
+    if (nameClass == NameClass::Proto || mayBeElementKey(nameClass) || m_builtins.at(builtinClass).isPrimitiveWrapper || !chainIsFollowed) {
         callUnseen(UnknownIs::InSight, letInstancesMeetUnseen());
         return;
     }
@@ -5043,6 +5047,43 @@ ALWAYS_INLINE void CallInLinkCalls::addFit(const LinkType& type, const Source* s
     }
 }
 
+// The rows of Thread allow for Thread.current, a second way to the object. Until LinkFlow::letThreadsBeHandedOut() there is none: a Thread is
+// a site like any other, and its value is what its function returns.
+static bool startsThreadForLinkCalls(const BuiltinOverload& row)
+{
+    return row.builtin == Builtins::Thread && row.mode == BuiltinCallMode::Construct;
+}
+
+SiteID CallInLinkCalls::siteMadeByRowOfThread(const RowCall& call)
+{
+    const BuiltinTypePart& part = m_builtins.at(call.row->result.type).parts[0];
+    return siteOf(part, part.builtinClass, call.builtin, false);
+}
+
+bool CallInLinkCalls::applyRowThatJoinsThread(RowCall& call)
+{
+    if (call.builtin != Builtins::ThreadPrototypeJoin && call.builtin != Builtins::ThreadPrototypeAsyncJoin)
+        return false;
+    Values returned;
+    forEachType(valuesAt(call, BuiltinOperand::receiver()), [&](const LinkType& thread, const Source* source) {
+        if (thread.classes != LinkType::Classes::None)
+            add(returned, m_flow.contentsOf(thread, ContentsSlot::Value), beyond(source));
+        if (thread.objects != LinkType::Objects::None || thread.functions != LinkType::Functions::None || thread.hasUnknownObjects || thread.builtin)
+            add(returned, LinkType::anything());
+    });
+    if (call.builtin == Builtins::ThreadPrototypeJoin) {
+        add(call.result, returned);
+        return true;
+    }
+    SiteID promise = siteMadeByRowOfThread(call);
+    for (BuiltinSlotID id : m_builtins.at(BuiltinClassID(BuiltinClasses::Promise)).slots) {
+        SlotOfContents slot = m_flow.slotOf(id);
+        storeInContents(promise, slot, isValueOfPromise(BuiltinClasses::Promise, slot) ? returned : valuesOfType(call, m_builtins.at(id).holds));
+    }
+    add(call.result, m_flow.typeOf(promise));
+    return true;
+}
+
 void CallInLinkCalls::applyRow(RowCall& call)
 {
     const BuiltinOverload& row = *call.row;
@@ -5055,6 +5096,8 @@ void CallInLinkCalls::applyRow(RowCall& call)
     else if (row.throws() || (m_program.usesThreads && m_builtins.hostGuardsOperandsOf(row)))
         throwError();
 
+    if (applyRowThatJoinsThread(call))
+        return;
     if (row.receiver)
         applyParameter(call, *row.receiver);
     for (const BuiltinParameter& parameter : row.parameters) {
@@ -5073,7 +5116,10 @@ void CallInLinkCalls::applyRow(RowCall& call)
     if (passed.list && !m_builtins.parameterFor(row, BuiltinOperand::argument(BuiltinOperand::maxArgumentIndex)))
         escape(*passed.list);
 
-    addResult(call);
+    if (startsThreadForLinkCalls(row))
+        add(call.result, m_flow.typeOf(siteMadeByRowOfThread(call)));
+    else
+        addResult(call);
     for (const BuiltinTransfer& transfer : row.flow.transfers) {
         if (isTakenApart(call, transfer.from.operand))
             continue;
@@ -5308,7 +5354,10 @@ void CallInLinkCalls::applyCallback(RowCall& call, const BuiltinCallback& callba
         add(call.result, answers);
         break;
     case BuiltinCallbackResultUse::Escapes:
-        escape(answers);
+        if (call.row && startsThreadForLinkCalls(*call.row))
+            storeInContents(siteMadeByRowOfThread(call), ContentsSlot::Value, answers);
+        else
+            escape(answers);
         break;
     case BuiltinCallbackResultUse::Converted: {
         Questions conversion;

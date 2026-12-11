@@ -16,6 +16,7 @@
 #include "AOTStubsCallLists.h"
 #include "AOTStubsCalls.h"
 #include "AOTStubsExceptions.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyKeys.h"
 #include "CellLockAssembler.h"
 #include "FunctionRareData.h"
@@ -159,7 +160,7 @@ static void pushManyWithinCapacity(StubAssembler& jit, const CallRegisters& regi
     isLeftToHostFunction.append(jit.branchIfNotType(thisGPR, ArrayType));
     JumpList doesNotFit;
     if (locks)
-        isLeftToHostFunction.append(CellLockAssembler::tryLock(jit, thisGPR, kind, length));
+        isLeftToHostFunction.append(Ownership::tryEnterOrLock(jit, thisGPR, kind, length));
     else
         jit.load8(Address(thisGPR, JSCell::indexingTypeAndMiscOffset()), kind);
     jit.and32(TrustedImm32(IndexingShapeAndWritabilityMask), kind);
@@ -191,12 +192,12 @@ static void pushManyWithinCapacity(StubAssembler& jit, const CallRegisters& regi
         jit.storeFence();
     jit.store32(length, Address(butterfly, Butterfly::offsetOfPublicLength()));
     if (locks)
-        CellLockAssembler::unlockWithoutBits(jit, thisGPR, kind);
+        Ownership::leaveOrUnlock(jit, thisGPR, kind);
     boxInt32(jit, length, jit.result());
     jit.returnToCaller();
     doesNotFit.link(&jit);
     if (locks)
-        CellLockAssembler::unlockWithoutBits(jit, thisGPR, kind);
+        Ownership::leaveOrUnlock(jit, thisGPR, kind);
     isLeftToHostFunction.link(&jit);
 }
 

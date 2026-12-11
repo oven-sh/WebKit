@@ -280,6 +280,8 @@ struct KeyOrderTable::StorageOfOrders : public ThreadSafeRefCounted<KeyOrderTabl
         , layouts(pages)
         , continuations(pages)
     {
+        if (threadsEnabled())
+            addedOrdersByShape = static_cast<AddedOrder***>(pages.allocate((tables.numberOfShapes + 1) * sizeof(AddedOrder**)));
     }
 
     std::span<const uint16_t> entriesOf(const LayoutData& layout, const OrdersOfLayout& orders, uint32_t order) const
@@ -354,6 +356,7 @@ struct KeyOrderTable::StorageOfOrders : public ThreadSafeRefCounted<KeyOrderTabl
         order->capacity = static_cast<uint16_t>(capacity);
         order->largestEntry = entries.empty() ? 0 : std::ranges::max(entries);
         memcpySpan(std::span { order->data(), entries.size() }, entries);
+        publicationFence();
         return order;
     }
 
@@ -369,6 +372,10 @@ struct KeyOrderTable::StorageOfOrders : public ThreadSafeRefCounted<KeyOrderTabl
         }
         orders.addedOrders[index] = createOrder(entries, entries.size());
         ++orders.numberOfAddedOrders;
+        if (threadsEnabled()) [[unlikely]] {
+            RELEASE_ASSERT(orders.shape <= tables.numberOfShapes);
+            WTF::atomicStore<MemoryOrder::Release>(addedOrdersByShape + orders.shape, orders.addedOrders);
+        }
     }
 
     void append(AddedOrder*& order, std::span<const uint16_t> entries)
@@ -382,6 +389,7 @@ struct KeyOrderTable::StorageOfOrders : public ThreadSafeRefCounted<KeyOrderTabl
                 order = createOrder(order->entries(), std::max<size_t>(length, std::min<size_t>(order->length * 2, maxFieldsInOrder)));
         }
         memcpySpan(std::span { order->data() + order->length, entries.size() }, entries);
+        publicationFence();
         order->length = static_cast<uint16_t>(length);
         for (uint16_t entry : entries)
             order->largestEntry = std::max(order->largestEntry, entry);
@@ -405,6 +413,8 @@ struct KeyOrderTable::StorageOfOrders : public ThreadSafeRefCounted<KeyOrderTabl
     FlatTable<OrdersOfLayout> layouts;
     OrdersOfLayout* ordersAskedForLast { nullptr };
     FlatTable<ContinuationInOtherOrder> continuations;
+    // With threads. Read without the lock, by a thread that has got the number of an order from an order word.
+    AddedOrder*** addedOrdersByShape { nullptr };
 };
 
 struct KeyOrderTable::Storage {
@@ -524,6 +534,12 @@ std::span<const uint16_t> KeyOrderTable::entriesInOrder(const LayoutData& layout
     ASSERT(order != orderStoredOutOfLine);
     if (order < layout.numberOfOrders)
         return m_tables.keyOrder(layout, order).entries();
+    // Other processors would need a fence in front of each store of an order word.
+    if (isX86() && threadsEnabled()) [[unlikely]] {
+        subscriptionFence();
+        if (AddedOrder** added = WTF::atomicLoad<MemoryOrder::Acquire>(m_orders->addedOrdersByShape + layout.shape)) [[likely]]
+            return WTF::atomicLoad<MemoryOrder::Acquire>(added + (order - layout.numberOfOrders))->entries();
+    }
     SharedStateReadLocker locker { m_orders->lock };
     return m_orders->entriesOf(layout, m_orders->ordersToRead(layout), order);
 }

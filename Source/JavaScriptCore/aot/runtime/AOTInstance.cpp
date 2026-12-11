@@ -43,6 +43,7 @@
 #include "AOTObjectModel.h"
 #include "AOTOperationData.h"
 #include "AOTOperationScope.h"
+#include "AOTOwnership.h"
 #include "AOTPoisonedCell.h"
 #include "AOTPrefixCode.h"
 #include "AOTProgramIdentifiers.h"
@@ -347,12 +348,12 @@ static void fillArrayHeaders(Instance& instance, JSGlobalObject* realm)
     if (realm->isHavingABadTime())
         return;
     InstancePrefix& prefix = instance.prefix();
-    prefix.newArrayWithInt32Header = cellHeaderFor(realm->arrayStructureForIndexingTypeDuringAllocation(ArrayWithInt32));
-    prefix.newArrayWithDoubleHeader = cellHeaderFor(realm->arrayStructureForIndexingTypeDuringAllocation(ArrayWithDouble));
-    prefix.newArrayWithContiguousHeader = cellHeaderFor(realm->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous));
-    instance.allocation.newCopyOnWriteArrayHeaders[0] = cellHeaderFor(realm->arrayStructureForIndexingTypeDuringAllocation(CopyOnWriteArrayWithInt32));
-    instance.allocation.newCopyOnWriteArrayHeaders[1] = cellHeaderFor(realm->arrayStructureForIndexingTypeDuringAllocation(CopyOnWriteArrayWithDouble));
-    prefix.newCopyOnWriteArrayWithContiguousHeader = cellHeaderFor(realm->arrayStructureForIndexingTypeDuringAllocation(CopyOnWriteArrayWithContiguous));
+    prefix.newArrayWithInt32Header = cellHeaderFor(realm->arrayStructureForIndexingTypeDuringAllocation(ArrayWithInt32)) ^ instance.ownership.bitsOfBirth;
+    prefix.newArrayWithDoubleHeader = cellHeaderFor(realm->arrayStructureForIndexingTypeDuringAllocation(ArrayWithDouble)) ^ instance.ownership.bitsOfBirth;
+    prefix.newArrayWithContiguousHeader = cellHeaderFor(realm->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous)) ^ instance.ownership.bitsOfBirth;
+    instance.allocation.newCopyOnWriteArrayHeaders[0] = cellHeaderFor(realm->arrayStructureForIndexingTypeDuringAllocation(CopyOnWriteArrayWithInt32)) ^ instance.ownership.bitsOfBirth;
+    instance.allocation.newCopyOnWriteArrayHeaders[1] = cellHeaderFor(realm->arrayStructureForIndexingTypeDuringAllocation(CopyOnWriteArrayWithDouble)) ^ instance.ownership.bitsOfBirth;
+    prefix.newCopyOnWriteArrayWithContiguousHeader = cellHeaderFor(realm->arrayStructureForIndexingTypeDuringAllocation(CopyOnWriteArrayWithContiguous)) ^ instance.ownership.bitsOfBirth;
 }
 
 static void fillRealmWords(Instance& instance, VM& vm, JSGlobalObject* realm, Instance* home)
@@ -635,6 +636,8 @@ Instance* Instance::create(JSGlobalObject* realm)
     Instance* instance = Instance::of(realm);
     RELEASE_ASSERT(!instance->state);
 
+    if (threadsEnabled()) [[unlikely]]
+        Ownership::didCreateInstance(*instance);
     instance->captureCellHeaders();
     finishInstanceOrView(vm, instance, nullptr);
     releaseUnusedPagesOfThread();
@@ -648,6 +651,7 @@ Instance* Instance::createView(VM& vm, Instance& home)
     destroyDeadInstances(vm);
     Instance* view = reserveInstanceOrView(vm, home.globalObject, identifiersOf(home), &home);
     ViewCreationScope creation { *view };
+    Ownership::didCreateInstance(*view);
     captureHeadersAndAllocators(*view);
     view->realm.emptyArgumentList = home.realm.emptyArgumentList;
     finishInstanceOrView(vm, view, &home);
@@ -681,6 +685,8 @@ void VMState::lendTablesOfLivingInstances()
 
 void Instance::destroy(Instance* instance)
 {
+    if (threadsEnabled()) [[unlikely]]
+        Ownership::willDestroyInstance(*instance);
     VM& vm = *instance->vm;
     VMState& vmState = vm.aotState();
     {

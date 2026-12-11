@@ -302,9 +302,17 @@ Boxed AccessEmitter::readSharedProperty(const OperationContext& context, Boxed r
         bool asksShapeFirst = m_plan.slots().someLayoutWrittenInHasField(m_program.at(m_unit.function).module, key);
         return Boxed(callStub(context, stub == findSharedById() ? findSharedAtSite(asksShapeFirst) : getSharedAtSite(asksShapeFirst), { receiver.value() }, { .numberedImmediate = *answers }).first);
     };
+    if (m_program.nameClassOf(key) == NameClass::LastIndex) {
+        Join<Boxed> join(m_out);
+        LBasicBlock isNotRecent = newBlock();
+        join.add(SharedElementEmitter(m_generator).loadRecentLastIndexOrElse(receiver, isNotRecent));
+        m_out.appendTo(isNotRecent);
+        join.add(readByName());
+        return join.finish();
+    }
     if (m_program.nameClassOf(key) != NameClass::Length)
         return readByName();
-    Boxed length(callStub(context, findSharedLength(), { receiver.value() }).first);
+    Boxed length = SharedElementEmitter(generator()).findLength(context, receiver);
     if (m_facts.sharing().mayRestrictObjects()) {
         auto found = [length] { return length; };
         length = either<Boxed>(isNotEmpty(length), [&] {
@@ -1944,7 +1952,8 @@ void AccessEmitter::generatePropGet(const ValueContext& value)
     }
     if (value->isShared()) {
         m_out.noteForm(Form::Closed, StateOfKnowledge::Always);
-        define(value, getById(value, in<Boxed>(value->objectOperand()), value->key()));
+        std::optional<Boxed> method = lookWhetherReceiverIsAsMadeInPlaceOfRead(value);
+        define(value, method ? *method : getById(value, in<Boxed>(value->objectOperand()), value->key()));
         return;
     }
     if (value.isBranchCondition()) {
@@ -2001,17 +2010,21 @@ ALWAYS_INLINE_INTO_OTHER_FILES std::optional<Boxed> AccessEmitter::lookWhetherRe
         const Operation& operation = operationAt(id);
         return operation.opcode == Opcode::Box ? operation.operand(0) : id;
     };
-    if (call.opcode != Opcode::Call || call.isShared() || !call.methodOfReceiverAsMade())
+    if (call.opcode != Opcode::Call || !call.methodOfReceiverAsMade())
         return std::nullopt;
-    if (call.methodIsNamedByKeyAlone() && (liesInThread(key) || isNameOfWrittenMethod(key)))
+    // Other code has stubs that read and call at once.
+    const bool isShared = read->isShared();
+    if (isShared != call.isShared() || (isShared && m_program.admitsReplacedBuiltins))
+        return std::nullopt;
+    if (call.methodIsNamedByKeyAlone() && (liesInThread(key) || (!isShared && isNameOfWrittenMethod(key))))
         return std::nullopt;
     const Terminator& terminator = m_code.at(m_code.blockOf(onlyUser)).terminator;
     const bool endsUnit = terminator.kind == TerminatorKind::ReturnCall && terminator.callOperand() == onlyUser;
     if (call.isTailCall != endsUnit && !call.inlineFrame)
         return std::nullopt;
-    if (call.methodIsNamedByKeyAlone() && !endsUnit)
+    if (call.methodIsNamedByKeyAlone() && !endsUnit && !isShared)
         return std::nullopt;
-    if (endsUnit && !call.methodIsNamedByKeyAlone()) {
+    if (endsUnit && !call.methodIsNamedByKeyAlone() && !isShared) {
         bool operandsMayBeSeen = m_code.blockOf(onlyUser) != read.block() || std::ranges::any_of(read.operationsBehind(), [&](ValueID id) {
             const Operation& operation = operationAt(id);
             return operation.opcode != Opcode::Box && !operation.traits().isPure();
@@ -2031,6 +2044,14 @@ ALWAYS_INLINE_INTO_OTHER_FILES std::optional<Boxed> AccessEmitter::lookWhetherRe
         return std::nullopt;
     if (calls.mayForwardCallToReceiver(call) || argumentsLentBy(m_code, call))
         return std::nullopt;
+    if (isShared) {
+        std::optional<NumberedImmediate> answers = comesAgain(read) && m_code.at(read.block()).frequency != BlockFrequency::Rare ? answersAtSite(read, key, SiteUse::Read) : std::nullopt;
+        if (!answers)
+            return std::nullopt;
+        m_methodsThatMayBeUnread.set(read.id().index());
+        StubKey looks = readSharedMethodUnlessReceiverFindsIt(*boxedCall, m_plan.slots().someLayoutWrittenInHasField(m_program.at(m_unit.function).module, key));
+        return Boxed(callStub(read, looks, { in<Boxed>(read->objectOperand()).value() }, { .numberedImmediate = *answers }).first);
+    }
     std::optional<NumberedImmediate> answers = answersOfKeyThatIsNoSymbolOfRealm(read, key, SiteUse::Read);
     if (!answers)
         return std::nullopt;
@@ -2271,8 +2292,24 @@ void AccessEmitter::generatePropSet(const ValueContext& value)
     }
     Boxed object = in<Boxed>(value->objectOperand());
     PutMode mode = putModeOf(value->mode());
+    LBasicBlock done = nullptr;
+    if (value.isShared() && mode != PutMode::Define && m_program.nameClassOf(value->key()) == NameClass::LastIndex) {
+        done = newBlock();
+        LBasicBlock storesNumber = newBlock();
+        LBasicBlock isNotRecent = newBlock();
+        Boxed stored = in<Boxed>(value->valueOperand());
+        m_out.branch(isNumber(stored).value(), normalEdge(storesNumber), unlikelyEdge(isNotRecent));
+        m_out.appendTo(storesNumber);
+        SharedElementEmitter(m_generator).storeRecentLastIndexOrElse(object, stored, isNotRecent);
+        m_out.jump(done);
+        m_out.appendTo(isNotRecent);
+    }
     if (!storeLastIndexInLine(value, object, mode))
         putNamedProperty(value, object, mode);
+    if (done) {
+        m_out.jump(done);
+        m_out.appendTo(done);
+    }
 }
 
 void AccessEmitter::generatePropDefine(const ValueContext& value)
@@ -2731,7 +2768,9 @@ void AccessEmitter::generateElemSet(const ValueContext& value)
 {
     if (value->isShared()) {
         StubKey stub = typeOf(value->propertyOperand()).isNumber() ? putSharedElement(value->mode() == ECMAMode::Strict) : putSharedByVal(putModeOf(value->mode()));
-        callStub(value, stub, { in<Boxed>(value->objectOperand()).value(), boxedKeyOf(value).value(), in<Boxed>(value->valueOperand()).value() });
+        SharedElementEmitter(generator()).storeElement(value, value->objectOperand(), value->propertyOperand(), value->valueOperand(), [&](Boxed stored) {
+            callStub(value, stub, { in<Boxed>(value->objectOperand()).value(), boxedKeyOf(value).value(), stored.value() });
+        });
         return;
     }
     Boxed object = in<Boxed>(value->objectOperand());
@@ -2820,6 +2859,8 @@ void AccessEmitter::generateElemDefine(const ValueContext& value)
     Boxed object = boxCell(in<CellPointer>(value->objectOperand()));
     Boxed key = in<Boxed>(value->propertyOperand());
     Boxed stored = in<Boxed>(value->valueOperand());
+    if (value->isShared())
+        return SharedElementEmitter(generator()).storeElement(value, value->objectOperand(), value->propertyOperand(), value->valueOperand(), [&](Boxed) { putByVal(value, object, key, stored, PutMode::Define); });
     putByVal(value, object, key, stored, PutMode::Define);
     emitter<SlotAccessEmitter>().noteComputedKey(value->objectOperand());
 }

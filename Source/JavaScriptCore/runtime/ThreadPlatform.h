@@ -1,0 +1,167 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include <atomic>
+#include <span>
+#include <wtf/Forward.h>
+#include <wtf/Seconds.h>
+#include <wtf/StdLibExtras.h>
+
+#if OS(LINUX) && !OS(ANDROID) && CPU(X86_64) && !ASAN_ENABLED && !TSAN_ENABLED
+#define HAVE_JS_THREAD_LENDING 1
+#endif
+
+extern "C" void SYSV_ABI jscSwitchStacks(void** savedStackPointer, void* stackPointer, void* (SYSV_ABI *)(void*), void* argument);
+
+// All that threads need to know of the processor and the system. See "Platforms" in docs/Threads.md.
+namespace JSC::ThreadPlatform {
+
+// Stacks.
+
+constexpr size_t sizeOfStackGuard = 64 * KB;
+
+struct Stack {
+    uint8_t* origin { nullptr };
+    uint8_t* end { nullptr };
+#if OS(WINDOWS)
+    uint8_t* endOfReservation { nullptr };
+#endif
+};
+
+// Before the thread makes its VM.
+Stack adoptNativeStack();
+// One of those in a mapping. It begins with the room for its guard.
+Stack stackIn(std::span<uint8_t>);
+
+std::span<uint8_t> tryMapStacks(size_t);
+void unmapStacks(std::span<uint8_t>);
+bool tryGuard(const Stack&);
+// Their frames are lost. Each begins with the room for its guard, and they may be put in another order.
+void releaseStacks(std::span<std::span<uint8_t>>);
+bool hasLimitOnData();
+
+#if OS(WINDOWS)
+// Generated code does not probe its frames, so a stack that is entered is committed in full. That counts as memory in use.
+constexpr bool commitsStacks = true;
+bool tryCommit(const Stack&);
+void decommitBelow(const Stack&, void* stackPointer);
+#else
+constexpr bool commitsStacks = false;
+inline bool tryCommit(const Stack&) { return true; }
+inline void decommitBelow(const Stack&, void*) { }
+#endif
+
+// What a saved stack pointer points to.
+struct SavedRegisters {
+#if CPU(X86_64)
+#if OS(WINDOWS)
+    void* padding;
+#endif
+    void* general[5]; // r15 to r12, and rbx.
+    void*& instance() { return general[15 - 13]; }
+#elif CPU(ARM64)
+    void* general[10]; // x19 to x28.
+    double floatingPoint[8];
+    void*& instance() { return general[26 - 19]; }
+#else
+#error "Threads switch stacks only on x86-64 and ARM64"
+#endif
+    void* framePointer;
+    void* returnAddress;
+};
+
+// Gives a stack pointer to go on at. The function does not return.
+void* makeFirstFrame(const Stack&, void (*function)(void*), void* argument);
+
+// Runs at the stack pointer that is switched to, which lies in this stack, and returns the one to go on at.
+struct Detour {
+    const Stack* stack { nullptr };
+    void* (*function)(void*) { nullptr };
+    void* argument { nullptr };
+};
+
+ALWAYS_INLINE void* stackPointerForDetour(void* savedStackPointer)
+{
+    return std::bit_cast<void*>(std::bit_cast<uintptr_t>(savedStackPointer) & ~uintptr_t { 15 });
+}
+
+// Without a place for the stack pointer it does not return.
+#if OS(WINDOWS) || ASAN_ENABLED
+void switchStacks(void** savedStackPointer, const Stack& destination, void* stackPointer, Detour = { });
+#else
+ALWAYS_INLINE void switchStacks(void** savedStackPointer, const Stack&, void* stackPointer, Detour detour = { })
+{
+    void* unused;
+    jscSwitchStacks(savedStackPointer ? savedStackPointer : &unused, stackPointer, detour.function, detour.argument);
+}
+#endif
+
+// In front of copying the frames away from a stack that is not running.
+#if ASAN_ENABLED
+void willCopyFrames(const Stack&, void* stackPointer);
+#else
+inline void willCopyFrames(const Stack&, void*) { }
+#endif
+
+// Waiting.
+
+// For one waiter, which can wake up for no reason. With lending it uses no thread-local variable, not even errno.
+class Futex : public std::atomic<uint32_t> {
+public:
+    explicit Futex(uint32_t value)
+        : std::atomic<uint32_t>(value)
+    {
+    }
+
+    void sleepIf(uint32_t expected, Seconds timeout);
+    void wake();
+
+#if OS(WINDOWS)
+    ~Futex();
+
+private:
+    std::atomic<void*> m_event { nullptr };
+    void* m_timer { nullptr };
+#endif
+};
+
+// Android ends a process that makes a system call which its filter does not know.
+#if (OS(LINUX) && !OS(ANDROID)) || OS(WINDOWS)
+constexpr bool mayFenceAllThreads = true;
+#else
+constexpr bool mayFenceAllThreads = false;
+#endif
+
+// As if every thread had made a full fence. It interrupts their cores, and to prepare for it takes milliseconds.
+bool tryPrepareToFenceAllThreads();
+bool tryFenceAllThreads();
+
+// Lending.
+
+#if HAVE(JS_THREAD_LENDING)
+constexpr bool mayLend = true;
+bool canLend();
+
+ALWAYS_INLINE void* currentThreadPointer()
+{
+    void* pointer;
+    __asm__ volatile("movq %%fs:0, %0" : "=r"(pointer));
+    return pointer;
+}
+
+ALWAYS_INLINE void setThreadPointer(void* pointer)
+{
+    __asm__ volatile("wrfsbase %0" : : "r"(pointer) : "memory");
+}
+#else
+constexpr bool mayLend = false;
+inline bool canLend() { return false; }
+inline void* currentThreadPointer() { return nullptr; }
+inline void setThreadPointer(void*) { }
+#endif
+
+} // namespace JSC::ThreadPlatform

@@ -582,13 +582,13 @@ static ALWAYS_INLINE uint64_t loadSlotBits(unsigned width, const void* slot)
 {
     switch (width) {
     case 1:
-        return *static_cast<const uint8_t*>(slot);
+        return *static_cast<const volatile uint8_t*>(slot);
     case 2:
-        return *static_cast<const uint16_t*>(slot);
+        return *static_cast<const volatile uint16_t*>(slot);
     case 4:
-        return *static_cast<const uint32_t*>(slot);
+        return *static_cast<const volatile uint32_t*>(slot);
     case 8:
-        return *static_cast<const uint64_t*>(slot);
+        return *static_cast<const volatile uint64_t*>(slot);
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
@@ -810,9 +810,6 @@ static std::optional<AssignmentSource> assignmentSourceFor(JSObject* source, std
     compiledSource->finishFillingExtraProperties(compiledSource->vm());
     uint32_t orderWord = compiledSource->orderWord();
     if (isOrderStoredOutOfLine(orderWord))
-        return std::nullopt;
-    // A plan looks at a slot before it moves what is in it.
-    if (threadsEnabled() && compiledSource->layout().hasSharedStoresInCode) [[unlikely]]
         return std::nullopt;
     return AssignmentSource { source, compiledSource, compiledSource->extraProperties(), orderWord, excludedNames, defines, compiledSource->extension(), &compiledSource->instance() };
 }
@@ -1802,6 +1799,79 @@ bool tryDefineFieldsLeavingElementsOut(VM& vm, Object& target, Object& source)
 bool tryAssignFieldsLeavingElementsOut(VM& vm, Object& target, Object& source)
 {
     return tryCopyFieldsLeavingElementsOut<false>(vm, target, source);
+}
+
+// Threads that read without the lock see the stores in their order, and no slot is emptied.
+bool tryAssignPropertiesToOpenObject(VM& vm, Object& target, JSObject* source)
+{
+    if (!isX86() || source == &target)
+        return false;
+    CellLocker targetLocker { &target };
+    if (target.orderWord() & (orderWordIntegrityBits | orderWordHasFieldOutsideSlot) || target.isRestricted() || target.mayBePrototype())
+        return false;
+    JSObject* extra = extraPropertiesIfCreated(target);
+    if (!extra && target.hasExtraProperties())
+        return false;
+    CellLocker extraLocker { extra };
+    SharedCellLocker sourceLocker { cellToLock(source) };
+    std::optional<AssignmentSource> assignmentSource = assignmentSourceFor(source, { }, false);
+    if (!assignmentSource)
+        return false;
+    State& state = target.state();
+    Vector<const FieldData*, 16> fields;
+    Vector<UniquedStringImpl*, 16> names;
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> values;
+    DeferGC deferGC(vm);
+    AssignmentPlan& plan = *state.objects->caches->assignmentPlans.planFor(vm, &target, extra, *assignmentSource);
+    if (!plan.isUsable || plan.storesNameAfterSymbol)
+        return false;
+
+    // A run stores the fields in their order, but the extra properties before them and the order word behind them.
+    uint32_t orderWordBefore = target.orderWord();
+    auto isOverwritten = [&](const AssignmentPlan::FieldStore& store) { return target.isInSlot(*store.to); };
+    bool runsInOrder = plan.fieldStores.isEmpty() || (plan.extraPropertyStores.isEmpty() && std::ranges::all_of(plan.fieldStores, isOverwritten));
+    if (runsInOrder) {
+        FieldStoreRun run(vm, target, state, plan, extra);
+        if (!(plan.orderWordBeforeRun == orderWordBefore ? run.tryRunAsBefore(*assignmentSource) : run.tryRunListingOnce(*assignmentSource)))
+            return false;
+        if (!target.hasOutOfLineKeyOrder()) {
+            plan.orderWordBeforeRun = orderWordBefore;
+            plan.orderWordAfterRun = target.orderWord();
+        }
+        didChangeOwnProperties(vm, target, VM::StructureChainIntegrityEvent::Add, nullptr);
+        return true;
+    }
+
+    for (uint16_t number : plan.storesInSourceOrder) {
+        size_t index = number & ~AssignmentPlan::isExtraPropertyStore;
+        bool isExtra = number & AssignmentPlan::isExtraPropertyStore;
+        JSValue value = isExtra ? assignmentSource->read(plan.extraPropertyStores[index]) : assignmentSource->read(plan.fieldStores[index]);
+        if (!value)
+            return false;
+        const FieldData* field = isExtra ? nullptr : plan.fieldStores[index].to;
+        if (field) {
+            std::optional<AcceptedValue> accepted = state.objects->layouts.accept(*field, value);
+            if (uint64_t bits = 0; !plan.fieldStores[index].isDirect || !accepted || !tryWriteSlot(state.instance, field->slot.representation(), &bits, accepted->value()))
+                return false;
+        }
+        fields.append(field);
+        names.append(isExtra ? plan.extraPropertyStores[index].name : nullptr);
+        values.append(JSValue::encode(value));
+    }
+    for (size_t index = 0; index < fields.size();) {
+        if (const FieldData* field = fields[index]) {
+            JSValue value = JSValue::decode(values[index++]);
+            if (!(target.readInline(*field) ? target.tryStore(vm, *field, value) : tryCreateField(vm, state, target, *field, value)))
+                return false;
+            continue;
+        }
+        size_t first = index;
+        while (index < fields.size() && !fields[index])
+            ++index;
+        if (!storePropertiesInOrder(vm, target, names.mutableSpan().subspan(first, index - first), values.span().subspan(first, index - first)))
+            return false;
+    }
+    return true;
 }
 
 bool tryAssignPropertiesOf(VM& vm, Object& target, JSObject* source)

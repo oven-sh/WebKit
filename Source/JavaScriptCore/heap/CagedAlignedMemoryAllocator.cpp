@@ -6,6 +6,7 @@
 #include "config.h"
 #include "CagedAlignedMemoryAllocator.h"
 
+#include "BlockChunks.h"
 #include "AOTRuntimeHooks.h"
 #include "FastMallocAlignedMemoryAllocator.h"
 #include "Options.h"
@@ -174,7 +175,7 @@ private:
 
 CagedAlignedMemoryAllocator::CagedAlignedMemoryAllocator(MarkedBlockCage* cageOfRootVM)
     : m_cage(cageOfRootVM)
-    , m_isOfThreadVM(cageOfRootVM)
+    , m_chunksOfThread(cageOfRootVM ? makeUnique<BlockChunks>(m_cage) : nullptr)
 {
 }
 
@@ -192,7 +193,12 @@ void CagedAlignedMemoryAllocator::releaseRetiredMemory()
 void* CagedAlignedMemoryAllocator::tryAllocateBlockToFill()
 {
     // A helper for each of the threads would only take their cores.
-    bool mayStartThread = !m_isOfThreadVM;
+    if (m_chunksOfThread) [[unlikely]] {
+        constexpr unsigned blocksOfSmallHeap = 16;
+        void* block = ++m_numberOfBlocksToFillRequested > blocksOfSmallHeap ? m_chunksOfThread->tryAllocate() : nullptr;
+        return block ? block : tryAllocateAlignedMemory(MarkedBlock::blockSize, MarkedBlock::blockSize);
+    }
+    bool mayStartThread = true;
 #if ENABLE(AOT)
     mayStartThread &= !AOT::RuntimeHooks::isInNoHelperThreadsScope();
 #endif
@@ -217,8 +223,16 @@ void* CagedAlignedMemoryAllocator::tryAllocateAlignedMemory(size_t alignment, si
     return tryDomainAlignedMalloc(MallocDomain::CellBlocks, alignment, size);
 }
 
+void CagedAlignedMemoryAllocator::decommitFreeBlocks()
+{
+    if (m_chunksOfThread)
+        m_chunksOfThread->decommitFreeBlocks();
+}
+
 void CagedAlignedMemoryAllocator::freeAlignedMemory(void* basePtr)
 {
+    if (m_chunksOfThread && m_chunksOfThread->tryFree(basePtr)) [[unlikely]]
+        return;
     if (m_cage.contains(basePtr))
         m_cage.free(basePtr);
     else

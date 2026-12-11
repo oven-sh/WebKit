@@ -594,6 +594,7 @@ void MarkedBlock::Handle::didRemoveFromDirectory()
     
     m_index = std::numeric_limits<unsigned>::max();
     m_directory = nullptr;
+    m_hasNotedNeedsDestruction.store(false, std::memory_order_relaxed);
     blockHeader().m_subspace = nullptr;
 }
 

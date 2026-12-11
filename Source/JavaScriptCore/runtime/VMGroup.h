@@ -21,9 +21,10 @@ namespace JSC {
 
 class Heap;
 class JSThread;
+class ThreadCarrier;
 class ThreadMemory;
+class ThreadParker;
 class ThreadScheduler;
-class ThreadWaiter;
 class VM;
 class VMGroup;
 struct CurrentThreadState;
@@ -56,6 +57,11 @@ public:
 
     // Null in the root VM, and between two threads.
     JSThread* thread { nullptr };
+    uint64_t threadID { 0 };
+    ThreadParker* parker { nullptr };
+    // Null while the VM of a carrier is being made.
+    ThreadCarrier* carrier { nullptr };
+    unsigned numberOfMovableCalls { 0 };
     // Null in the root VM.
     std::unique_ptr<ThreadRealmState> realmState;
     // Null in the root VM.
@@ -65,12 +71,7 @@ public:
     // Set for good by ThreadScheduler::terminateThreads().
     std::atomic<bool> isTerminated { false };
 
-    // What the thread sleeps on in a ThreadWaiter.
-    Lock parkingLock;
-    Condition parkingCondition;
-    // Under parkingLock, while only another thread of the group can make this one go on.
-    ThreadWaiter* waiterForOtherThreads { nullptr };
-    // Set, with parkingCondition notified, when a collection has left dead cells in this VM's heap. Only its own thread can
+    // Set when a collection has left dead cells in this VM's heap. Only its own thread can
     // destroy them, so one that sleeps for long calls VMGroup::sweepWhileIdle().
     bool hasGarbage() const { return m_hasGarbage.load(std::memory_order_relaxed); }
     static constexpr Seconds sleepBeforeSweeping = 50_ms;
@@ -85,6 +86,8 @@ public:
             return m_targets;
         }
 
+    bool isEmpty() const { return m_targets.isEmpty(); }
+
     private:
         HashSet<JSCell*> m_targets;
         uintptr_t m_weakRefVersion { 0 };
@@ -93,6 +96,23 @@ public:
 
     // What this thread has stored in the lastIndex of each RegExpObject since VM::didReachSynchronizationPoint(). The keys are weak.
     struct OwnLastIndices {
+        // These come before the map, and hold numbers. Compiled code reads and overwrites the value of one that it finds.
+        struct Recent {
+            static constexpr uintptr_t noRegExp = 1;
+            uintptr_t regExp { noRegExp };
+            EncodedJSValue value { 0 };
+        };
+        static constexpr unsigned numberOfRecent = 32;
+        static constexpr unsigned shiftOfAddress = 1;
+        static constexpr unsigned maskOfOffset = (numberOfRecent - 1) * sizeof(Recent);
+        Recent& placeOf(const JSCell* regExp) { return recent[(std::bit_cast<uintptr_t>(regExp) >> shiftOfAddress & maskOfOffset) / sizeof(Recent)]; }
+        void moveToMap(Recent& place)
+        {
+            if (place.regExp != Recent::noRegExp)
+                values.set(std::bit_cast<const JSCell*>(std::exchange(place.regExp, Recent::noRegExp)), place.value);
+        }
+
+        std::array<Recent, numberOfRecent> recent;
         HashMap<const JSCell*, EncodedJSValue> values;
         bool mayHoldCells { false };
     };
@@ -110,6 +130,7 @@ public:
 
 private:
     friend class BlockingScope;
+    friend class ThreadCarrier;
     friend class VMGroup;
 
     VM& m_vm;
@@ -223,10 +244,12 @@ public:
     struct LazyInitialization {
         uintptr_t* property;
         VM* vm;
+        uint64_t threadID;
         uintptr_t value;
         LazyInitialization* outer;
     };
     Vector<LazyInitialization*> lazyInitializations;
+    static LazyInitialization*& innermostLazyInitialization();
 
     // For VMTraps. False if the thread has to try again at its next poll.
     bool stopAtPoll(VM&);
@@ -244,6 +267,7 @@ public:
 
 private:
     friend class BlockingScope;
+    friend class ThreadCarrier;
     friend class StopOtherThreadsScope;
     friend class VMGroupMember;
 

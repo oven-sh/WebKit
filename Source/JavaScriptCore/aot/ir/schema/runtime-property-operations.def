@@ -76,12 +76,22 @@ runtime MapNext, SetNext : UGPRPair (JSCell* collection, EncodedJSValue table, u
 runtime StepSharedCollection : UGPRPair (JSCell* collection, EncodedJSValue table, uint32_t entry, EncodedJSValue* results) ; reads(all) writes(CollectionStorage, AllocatorState, RuntimeState)
 runtime StepSharedIterator : EncodedJSValue (EncodedJSValue iterator) ; unknownCode
 runtime TableOfSharedCollection : EncodedJSValue (JSCell* collection) ; reads(all)
-runtime TryHoldListForBurst : size_t (JSCell* list, uint32_t slot) ; reads(all) writes(RuntimeState)
+runtime TryHoldListForBurst : size_t (JSCell* list, uint32_t slot, uint32_t request) ; reads(all) writes(RuntimeState)
 runtime PauseBurst : size_t (uint32_t mayStop) ; reads(all) writes(AllocatorState, RuntimeState) collects
 runtime LengthOfSharedArray, SizeOfSharedCollection : size_t (JSCell* owner) ; reads(all)
 runtime FindSharedElement : EncodedJSValue (EncodedJSValue base, EncodedJSValue position) ; reads(all)
 runtime FindInSharedWeakCollection : EncodedJSValue (JSCell* collection, EncodedJSValue lookupKey) ; reads(all)
+runtime TryGetCharactersInLockedMap, TryGetCharactersInStripedMap : EncodedJSValue (JSCell* map, const Latin1Character* characters, uint32_t length, uint32_t is8Bit) ; reads(CollectionStorage, CollectionEntries, StringStorage) ; leaf
+runtime SharedMapGetStringRange : EncodedJSValue (JSCell* collection, JSCell* string, uint32_t start, uint32_t end) ; RuntimeCreatesString
 runtime SharedMapGet, SharedMapHas : EncodedJSValue (JSCell* collection, EncodedJSValue lookupKey) ; RuntimeCreatesString
+runtime SharedMapSet : EncodedJSValue (JSCell* map, EncodedJSValue lookupKey, EncodedJSValue value) ; reads(all) writes(CollectionStorage, CollectionEntries, StringStorage, AllocatorState, RuntimeState) throws collects
+runtime SharedSetAdd, SharedMapDelete : EncodedJSValue (JSCell* collection, EncodedJSValue lookupKey) ; reads(all) writes(CollectionStorage, CollectionEntries, StringStorage, AllocatorState, RuntimeState) throws collects
+runtime AcquireLock : void (EncodedJSValue lock, EncodedJSValue isCallable) ; unknownCode
+runtime DidReleaseLock : size_t (JSCell* lock) ; reads(all) writes(RuntimeState)
+runtime WaitOnCondition : void (JSCell* condition, JSCell* lock) ; unknownCode
+runtime NotifyCondition : size_t (JSCell* condition, uint32_t count) ; reads(all) writes(RuntimeState)
+runtime BackOff : size_t () ; reads(all) writes(RuntimeState)
+runtime GetThreadLocal : EncodedJSValue (JSCell* local) ; reads(all) writes(AllocatorState, RuntimeState) collects
 runtime TryNewSetFromIterable, TryNewMapFromEntries : JSCell* (EncodedJSValue iterable) ; reads(all) writes(CollectionStorage, CollectionEntries, StringStorage, AllocatorState, RuntimeState) throws collects
 
 runtime GetSharedById : EncodedJSValue (EncodedJSValue base, uint32_t key) ; unknownCode

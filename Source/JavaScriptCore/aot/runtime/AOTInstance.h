@@ -40,6 +40,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC {
 
 struct ClassInfo;
+class LoopHolds;
 class MarkStackArray;
 class MicrotaskQueue;
 class StoredCellLog;
@@ -338,7 +339,34 @@ struct ThreadWords {
     InternalFieldTuple* asyncContextData;
     RegExpGlobalData* regExpGlobalData;
     WeakRandom* weakRandom;
+    void* recentLastIndices;
     uint32_t indexInGroup;
+};
+
+// AOTOwnership.h. All zero in a program without threads.
+struct OwnershipWords {
+    // The cell that the thread is using without its lock.
+    JSCell* section;
+    // What the second half of a header is compared with. No cell matches once the watchpoint has fired, or while the collector marks.
+    uint32_t owned;
+    uint32_t ownedInt32;
+    uint32_t ownedDouble;
+    uint32_t ownedContiguous;
+    uint32_t sharedRead;
+    uint32_t sharedWrite;
+    uint32_t tag;
+    int32_t locksUntilReview;
+    uint32_t random;
+    uint32_t sectionsAreFenced;
+    uint64_t bitsOfBirth;
+    void (*review)();
+    LoopHolds* loopHolds;
+    int32_t turnsLeftInBurst;
+    uint32_t pausesOfBurst;
+    uint64_t counters[14];
+    // Where a stub keeps operands that it has no register for, as long as it has its cell. The collector does not look here.
+    uint64_t operandsSetAside[2];
+    int32_t substringHitsUntilOneIsResolved;
 };
 
 struct Instance : InstanceHeader {
@@ -351,7 +379,8 @@ struct Instance : InstanceHeader {
     uintptr_t pollIsDue;
     const Image* program;
     ThreadWords thread;
-    uint8_t unusedBelowWordsWrittenOnce[InstanceLayout::offsetOfWordsWrittenOnce - (sizeof(InstanceHeader) + sizeof(State*) + sizeof(uintptr_t) + sizeof(const Image*) + sizeof(ThreadWords) FOR_EACH_AOT_INSTANCE_PART_BY_KIND(AOT_ADD_SIZE_OF_INSTANCE_PART, AOT_SKIP_INSTANCE_PART))];
+    OwnershipWords ownership;
+    uint8_t unusedBelowWordsWrittenOnce[InstanceLayout::offsetOfWordsWrittenOnce - (sizeof(InstanceHeader) + sizeof(State*) + sizeof(uintptr_t) + sizeof(const Image*) + sizeof(ThreadWords) + sizeof(OwnershipWords) FOR_EACH_AOT_INSTANCE_PART_BY_KIND(AOT_ADD_SIZE_OF_INSTANCE_PART, AOT_SKIP_INSTANCE_PART))];
     void** runtimeTable;
     SlotHandlers handlers;
     FOR_EACH_AOT_INSTANCE_PART_BY_KIND(AOT_SKIP_INSTANCE_PART, AOT_DECLARE_INSTANCE_PART)
@@ -363,6 +392,7 @@ struct Instance : InstanceHeader {
     uintptr_t pollIsDue;
     const Image* program;
     ThreadWords thread;
+    OwnershipWords ownership;
 #endif
 #undef AOT_DECLARE_INSTANCE_PART
 

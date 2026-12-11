@@ -13,6 +13,10 @@ namespace JSC { namespace AOT {
 
 enum class SharedVector : bool;
 
+namespace Ownership {
+enum class Owned : uint8_t;
+}
+
 namespace Typed {
 
 // Operations on arrays and collections that another thread may change at any moment. Each finds out for itself what it needs to know about the storage.
@@ -40,6 +44,19 @@ public:
     void defineElement(const ValueContext&, ValueID base, ValueID position, NOESCAPE const ScopedLambda<Boxed()>& askStub);
     // False if the ordinary code of the built-in leaves the storage to an operation, or has nothing to do with any.
     bool tryGenerate(const InlineCall&);
+    // These run no other code.
+    Boxed findElementInLine(const ValueContext&, ValueID base);
+    Integer lengthOf(const OperationContext&, CellPointer array);
+    Boxed findLength(const OperationContext&, Boxed receiver);
+    Condition tryStoreElement(const ValueContext&, CellPointer array);
+
+    // The test whose load a GetSlot can share, because nothing comes between the two.
+    ValueID testInFrontOfSlotRead(ValueID read) const;
+    // Another thread may store undefined in a slot that has been found to hold its declared type. So the test loads it for the read.
+    bool loadsSlotOnce(const ValueContext& testOrRead);
+    void keepSlotLoadedByTest(const ValueContext& test, Operand);
+    std::optional<Operand> slotLoadedByTestOf(const ValueContext& read);
+    void checkSlotIsLoadedOnce(const ValueContext& testOrRead, unsigned firstMachineOperation);
 
     // These fail the build unless the code of a shared operation is safe in what it does with arrays and collections.
     void checkLoads(const OperationContext&, unsigned firstMachineOperation);
@@ -53,19 +70,35 @@ public:
     std::optional<Boxed> tryCallAtomics(const ValueContext&, BuiltinID, std::span<const Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction);
     // That of the VM.
     void didReachSynchronizationPoint();
+    // Also a synchronization point.
+    void didSynchronizeWithOtherThreads();
 
     bool sharesRegExpMadeBy(const OperationContext&) const;
     CellPointer markRegExpIfShared(const OperationContext&, CellPointer created);
+    Boxed loadRecentLastIndexOrElse(Boxed receiver, LBasicBlock otherwise);
+    void storeRecentLastIndexOrElse(Boxed receiver, Boxed number, LBasicBlock otherwise);
+
+// AOTStubsOwnership.h. Each goes on in a new block if the cell is not the thread's, and has ended the section by then.
+    bool hasFormOfOwner(const OperationContext&);
+    void asOwner(CellPointer, Ownership::Owned, LBasicBlock done, NOESCAPE const ScopedLambda<void(LBasicBlock givesUp)>&, std::optional<CellPointer> alsoOwned = std::nullopt);
+    void storeElement(const ValueContext&, ValueID base, ValueID position, ValueID stored, NOESCAPE const ScopedLambda<void(Boxed)>& otherwise);
 
 private:
+    template<typename Emit> LValue inSectionOfOwner(Ownership::Owned, std::span<const LValue> arrayAndOperands, LBasicBlock otherwise, Emit);
+    void endSection();
+    Ownership::Owned vectorThatTakes(std::span<const ValueID>);
+    Integer appendOrElse(CellPointer array, Ownership::Owned, std::span<const Boxed>, LBasicBlock otherwise);
+    void storeElementOrElse(const ValueContext&, ValueID base, ValueID position, Ownership::Owned, LValue word, LBasicBlock otherwise);
+    void tryWithRawDouble(ValueID stored, NOESCAPE const ScopedLambda<void(LValue word, LBasicBlock needsBox)>&);
+    Boxed pop(const OperationContext&, CellPointer array);
+    Boxed remove(const OperationContext&, CellPointer collection, Boxed key, bool isMap);
+
     bool readsInLine(const OperationContext&);
     bool readsElementInLine(const ValueContext&, ValueID base, ValueID position);
     std::pair<CellPointer, Integer> cellAndIndexOrElse(const ValueContext&, ValueID base, ValueID position, LBasicBlock otherwise);
     LValue loadElementOrElse(SharedVector, std::pair<CellPointer, Integer>, LBasicBlock otherwise, bool isRare);
-    Boxed findElementInLine(const ValueContext&, ValueID base);
     Boxed tableOf(const ValueContext&);
     template<typename Emit> LValue loadWithoutLock(std::initializer_list<LValue> operands, LBasicBlock otherwise, bool isRare, Emit);
-    Integer lengthOf(const OperationContext&, CellPointer array);
     Boxed positionOf(const ValueContext&);
     Boxed storedValue(const OperationContext&, ValueID);
     Boxed findElement(const ValueContext&, ValueID base);

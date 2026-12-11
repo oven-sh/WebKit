@@ -31,6 +31,7 @@ constexpr StubKey pushToSharedArray() { return StubKey(StubFamily::PushToSharedA
 constexpr StubKey popFromSharedArray() { return StubKey(StubFamily::PopFromSharedArray); }
 constexpr StubKey tryPutSharedElement() { return StubKey(StubFamily::TryPutSharedElement); }
 constexpr StubKey getSharedArrayLength() { return StubKey(StubFamily::GetSharedArrayLength); }
+constexpr StubKey tryGetCharactersInSharedMap(bool is8Bit) { return StubKey(StubFamily::TryGetCharactersInSharedMap).withForm(!is8Bit); }
 constexpr StubKey methodOfSharedTable(TableMethod method) { return StubKey(StubFamily::MethodOfSharedTable).withForm(static_cast<uint8_t>(method)); }
 
 // Takes the operands of StepSharedCollection, and answers whether it has read that very entry.
@@ -44,6 +45,7 @@ bool receiverMayBeShared(BoxedCallForm, const StubOptions&);
 // Reads without the lock, for stubs and for code in line. The cell is that of any value. The element may be a hole, which says nothing.
 enum class SharedVector : bool { Boxed, Doubles };
 void emitLoadSharedElement(CCallHelpers&, SharedVector, GPRReg cell, GPRReg zeroExtendedIndex, GPRReg header, GPRReg result, CCallHelpers::JumpList& hasOtherKind, CCallHelpers::JumpList& failed);
+void emitLoadLengthIfSharedArray(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg result, CCallHelpers::JumpList& failed);
 void emitLoadSharedLength(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg result, CCallHelpers::JumpList& failed);
 
 // Takes the lock in whichever way it can be had at once. Leaves the indexing byte in `bits`.

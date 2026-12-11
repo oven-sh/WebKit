@@ -7,8 +7,10 @@
 
 #include <JavaScriptCore/DeferredWorkTimer.h>
 #include <JavaScriptCore/SlotVisitorMacros.h>
+#include <JavaScriptCore/ThreadParker.h>
 #include <JavaScriptCore/VMGroup.h>
 #include <wtf/Deque.h>
+#include <wtf/DoublyLinkedList.h>
 #include <wtf/HashMap.h>
 #include <wtf/Threading.h>
 
@@ -16,10 +18,12 @@ namespace JSC {
 
 class Exception;
 class JSPromise;
+class ThreadCarrierPool;
+class ThreadMailbox;
 
 // A thread's wait for something that another thread does. Either the thread sleeps, or it has a promise that keeps its event
 // loop alive. Whoever takes a waiter out of its queue wakes it.
-class ThreadWaiter final : public ThreadSafeRefCounted<ThreadWaiter> {
+class ThreadWaiter final : public ThreadSafeRefCounted<ThreadWaiter>, public DoublyLinkedListNode<ThreadWaiter> {
     WTF_MAKE_TZONE_ALLOCATED(ThreadWaiter);
 public:
     static Ref<ThreadWaiter> createSync(VM& vm) { return adoptRef(*new ThreadWaiter(vm)); }
@@ -28,11 +32,13 @@ public:
     using Continuation = Function<void(JSGlobalObject*, JSPromise*)>;
     static Ref<ThreadWaiter> createAsync(VM&, JSPromise*, Vector<JSCell*>&&, Continuation&&);
 
+    ~ThreadWaiter();
+
     VM& vm() const { return m_vm; }
     // False if nothing is going to come of it, because the thread has been terminated or the realm is gone.
     bool wake();
 
-    enum class Result : uint8_t { Woken, TimedOut, Terminated };
+    using Result = ThreadParker::Result;
     // With Terminated, and only then, an exception has been thrown.
     Result sleep(MonotonicTime deadline = MonotonicTime::infinity());
     // Sleeps for at most that long. True if it has not been woken and never will be, because every thread of the group is
@@ -40,16 +46,25 @@ public:
     bool sleepAndFindDeadlock(Seconds);
 
 private:
-    friend class ThreadScheduler;
+    friend class JSThread;
+    friend class ThreadMailbox;
+    friend class WTF::DoublyLinkedListNode<ThreadWaiter>;
 
-    explicit ThreadWaiter(VM& vm)
-        : m_vm(vm)
-    {
-    }
+    explicit ThreadWaiter(VM&);
+    void takeTicket();
+    bool scheduleContinuation();
 
+    enum class State : uint8_t { Awake, Sleeping, Woken };
+    std::atomic<State> m_state { State::Awake };
+    bool m_isInMailbox { false };
     VM& m_vm;
-    std::atomic<bool> m_isWoken { false };
-    bool m_looksForDeadlock { false };
+    ThreadParker* m_parker { nullptr };
+    // It is in the mailbox of a Thread that has no event loop, or else it has a ticket.
+    RefPtr<ThreadMailbox> m_mailbox;
+    ThreadWaiter* m_prev { nullptr };
+    ThreadWaiter* m_next { nullptr };
+    JSPromise* m_promise { nullptr };
+    Vector<JSCell*> m_cells;
     DeferredWorkTimer::WeakTicket m_ticket;
     Continuation m_continuation;
 };
@@ -65,8 +80,7 @@ private:
     Deque<Ref<ThreadWaiter>> m_waiters;
 };
 
-// Runs the JSThreads of a VMGroup. A native thread keeps its VM for good, because the VM's heap has cells that outlive the
-// JSThread and that have to be destroyed on that thread. Between two JSThreads it sleeps, and sweeps after full collections.
+// Runs the JSThreads of a VMGroup, many on each ThreadCarrier.
 class ThreadScheduler {
     WTF_MAKE_NONCOPYABLE(ThreadScheduler);
     WTF_MAKE_TZONE_ALLOCATED(ThreadScheduler);
@@ -77,7 +91,7 @@ public:
     public:
         virtual ~Client() = default;
 
-        // All of a native thread's life happens inside this call. It has no VM yet. If the body is not called, join() throws.
+        // All of a native thread's life happens inside this call. It has no VM yet. It need not call the body.
         virtual void runNativeThread(const ScopedLambda<void()>& body) { body(); }
         virtual void didCreateVM(VM&, JSGlobalObject*) { }
         virtual void willDestroyVM(VM&) { }
@@ -88,18 +102,45 @@ public:
         virtual void willActAsCollector() { }
         virtual void didActAsCollector() { }
 
-        // On the thread that calls `new Thread`. Each call is followed by one of didFinishThread().
-        virtual void willStartThread(VM&, JSGlobalObject*) { }
-        // Calls the thread's function, and returns when nothing keeps the thread alive or it has been terminated.
-        JS_EXPORT_PRIVATE virtual void runThread(VM&, JSGlobalObject*, const ScopedLambda<void()>& callFunction);
-        // Gets the root VM, without its lock, for a thread whose body was not called.
-        virtual void didFinishThread(VM&) { }
-        // On any thread, for the VM of another. runThread() has to notice even if it is waiting for events.
+        // On the thread that calls `new Thread` while there is none. Each call is followed by one of didFinishThreads().
+        virtual void willStartThreads(VM&, JSGlobalObject*) { }
+        // On any thread.
+        virtual void didFinishThreads() { }
+
+        // The client's own copy, which is kept up to date when the stack changes.
+        virtual StackBounds* stackBoundsOfCurrentThread() { return nullptr; }
+        virtual void willRunThread(VM&) { }
+        struct State {
+            // Changes when script starts something that needs the event loop, or that has to be closed when its Thread ends.
+            uint64_t ofEventLoop;
+            // Apart from microtasks.
+            bool needsCheckpoint;
+        };
+        JS_EXPORT_PRIVATE virtual State state(VM&);
+        // Ends a turn of a Thread outside the event loop. A termination may be pending.
+        JS_EXPORT_PRIVATE virtual void performCheckpoint(VM&);
+        // What has been started so far is the current Thread's. A client that returns something keeps that apart from what other Threads
+        // start, waits only in waitForEvents(), and wakes the Thread with ring(). Otherwise the Threads of a VM have one loop.
+        virtual void* claimEventLoop(VM&, ThreadMailbox&) { return nullptr; }
+        // Whether the current Thread has something that another might wait for without parking. Its time slice is longer then.
+        virtual bool holdsForeignLock(VM&) { return false; }
+        // Null stands for one that nobody has claimed, as the current one is again after runEventLoop().
+        virtual void switchToEventLoop(VM&, void*) { }
+        // Rings once when there is an event. A client that has these can give waitForEvents() a pointer in place of a descriptor.
+        JS_EXPORT_PRIVATE virtual bool tryWatch(intptr_t descriptor, ThreadMailbox&);
+        JS_EXPORT_PRIVATE virtual void stopWatching(intptr_t descriptor);
+        // Returns when nothing keeps the loop alive or the VM has been terminated.
+        JS_EXPORT_PRIVATE virtual void runEventLoop(VM&);
+        // Calls the function, in which other Threads use the VM. Such calls need not return in order. The frames may be moved
+        // meanwhile, and the values that are given to `keep` stay alive.
+        virtual void setThreadAside(VM&, const ScopedLambda<void(JSValue)>& /* keep */, const ScopedLambda<void()>& function) { function(); }
+        JS_EXPORT_PRIVATE virtual void didTerminateThread(VM&);
+        // On any thread, for the VM of another. runEventLoop() has to notice even if it is waiting for events.
         JS_EXPORT_PRIVATE virtual void didRequestTermination(VM&);
         // For a client that calls resumeThread().
         virtual JSGlobalObject* realmToResumeIn(VM&) { return nullptr; }
-        // On any thread, for any VM. Its event loop has to call checkFailedThread() in a task, and to stay alive for that.
-        JS_EXPORT_PRIVATE virtual void scheduleCheckOfFailedThread(VM&);
+        // On any thread, for any VM. Its event loop has to call the function in a task, and to stay alive for that.
+        JS_EXPORT_PRIVATE virtual void postTask(VM&, void (*)(VM&));
         // On the root VM's thread.
         JS_EXPORT_PRIVATE virtual void reportUncaughtException(JSGlobalObject*, Exception*);
     };
@@ -111,30 +152,49 @@ public:
     void setClient(std::unique_ptr<Client>&& client) { m_client = WTF::move(client); }
     Client& client() const { return *m_client; }
 
-    uint64_t takeThreadID() { return ++m_lastThreadID; }
-    bool tryStart(VM&, JSThread*);
-    // From any thread, for a VM that has been given a task after its JSThread ended. It gets one whose function does nothing.
-    // Each call is followed by one of Client::didFinishThread(), unless the threads are shut down first.
+    ThreadCarrierPool& pool() const { return *m_pool; }
+
+    // From any thread, for a VM that has been given a task while no Thread runs its event loop.
+    // Each call is followed by one of Client::didFinishThreads(), unless the threads are shut down first.
     JS_EXPORT_PRIVATE void resumeThread(VM&);
+    // For what Client::state() does not show.
+    JS_EXPORT_PRIVATE static void willUseEventLoop(VM&);
+    // True if another Thread of the VM may have made it in a turn that has not ended. The rejection is tracked again there, after that turn.
+    JS_EXPORT_PRIVATE static bool tryLeaveRejectionToMaker(VM&, JSPromise*);
+    // Parks until the descriptor, unless it is -1, can be read, or until ring(), resumeThread() or a termination, which is not thrown.
+    // False if the caller keeps no Thread waiting, and had better block on the descriptor itself.
+    JS_EXPORT_PRIVATE static bool waitForEvents(VM&, intptr_t descriptor, Seconds timeout);
+    // From any thread. Ends the current or the next waitForEvents().
+    JS_EXPORT_PRIVATE static void ring(ThreadMailbox&);
+    JS_EXPORT_PRIVATE static bool hasOtherThreads(VM&);
+    // In front of waitForEvents(), for a timer that any event loop of the VM can fire. It ends one wait. False if it is left to the caller.
+    JS_EXPORT_PRIVATE static bool trySetTimerOfVM(VM&, Seconds);
+    // In Client::setThreadAside(), for a Thread that join() runs no other on. By then it gets the VM back, and looks for a termination.
+    JS_EXPORT_PRIVATE static void stayAsideUntil(VM&, MonotonicTime, const ScopedLambda<void()>&);
+    // Parks while a thread without a VM calls the function. False if there is no such thread.
+    JS_EXPORT_PRIVATE static bool tryRunElsewhere(VM&, const ScopedLambda<void()>&);
+    // From now on each VM of the group runs on the native thread that made it. Like a call to JavaScript.
+    JS_EXPORT_PRIVATE static void keepVMsOnTheirThreads(VM&);
+    // Lets the other Threads of the VM run. May throw termination.
+    JS_EXPORT_PRIVATE static void sleep(VM&, Seconds);
 
     // The failure is an uncaught exception, unless the thread has been joined when its starter's event loop comes to it.
     void threadDidFail(JSThread*);
-    // False if there was none for this VM.
+    void checkFailure(VM&, JSThread*);
+    void leaveFailureToRoot(JSThread*, bool isUncaught);
+    // On the root VM's thread. False if there was none.
     JS_EXPORT_PRIVATE bool checkFailedThread(VM&);
     // For Client::reportUncaughtException(), if nothing handles the failure. May throw termination.
     JS_EXPORT_PRIVATE void willPrintFatalError(VM&);
 
     // From any thread. The running threads end as soon as they can, and no other starts until they have.
     JS_EXPORT_PRIVATE void terminateThreads();
-    bool isTerminating() const { return m_isTerminating.load(); }
     // On the root VM's thread, which checks failed threads meanwhile. False if that VM has been asked to terminate.
     JS_EXPORT_PRIVATE bool waitUntilNoThreadRuns();
 
     // On the root VM's thread. Terminates the threads and returns when each has been through Client::willDestroyVM().
     // The root VM's destructor does it too.
     JS_EXPORT_PRIVATE void shutDownThreads();
-
-    bool areOtherThreadsBlocked(VM&);
 
     void didLeaveGarbage();
     void destroyThreads();
@@ -149,43 +209,17 @@ public:
     DECLARE_VISIT_AGGREGATE;
 
 private:
-    struct Runner;
-    void run(Runner&);
-    void resume(Runner&, VM&);
-    void runJob(Runner&, VM&, JSThread*);
-    void didFailToRun(Runner&);
-    void waitUntilFewRunnersAreStarting();
-    void retire(Runner&);
-    void didFinishJob(VM&);
-    bool hasRunnerWithJob() const;
-
     struct Failure {
         JSThread* thread;
-        VM* checker;
         bool isUncaught;
     };
-    VM& addFailure(JSThread*, bool isUncaught);
 
     VMGroup& m_group;
     std::unique_ptr<Client> m_client;
-    std::atomic<uint64_t> m_lastThreadID { 0 };
-    std::atomic<bool> m_isTerminating { false };
+    const std::unique_ptr<ThreadCarrierPool> m_pool;
 
-    // Never held by a thread that is stopped for a collection.
     Lock m_lock;
-    Condition m_runnerDidChangeState;
-    Vector<std::unique_ptr<Runner>> m_runners;
-    Vector<Runner*> m_idleRunners;
-    unsigned m_numberOfRunningThreads { 0 };
-    // A terminated thread leaves its event loop as it was, so its runner gets no other job.
-    unsigned m_numberOfRetiredRunners { 0 };
-    std::atomic<unsigned> m_numberOfStartingRunners { 0 };
-    bool m_isShuttingDown { false };
-    enum class Teardown : uint8_t { None, Clients, VMs };
-    Teardown m_teardown { Teardown::None };
-    unsigned m_numberOfRunnersReadyForDestruction { 0 };
-    ThreadWaiterQueue m_waitersForAllThreads;
-    Deque<Failure> m_failures;
+    Deque<Failure> m_failures WTF_GUARDED_BY_LOCK(m_lock);
     JSThread* m_reportedThread { nullptr }; // Only for the root VM's thread.
 
     struct PropertyWaiters {

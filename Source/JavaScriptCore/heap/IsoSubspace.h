@@ -54,6 +54,8 @@ public:
 
     void* tryAllocateLowerTierPrecise(size_t cellSize);
     void destroyLowerTierPreciseFreeList();
+    // Before the first allocation.
+    void useOnlyBlocks() { m_remainingLowerTierPreciseCount = 0; }
 
     void sweep();
 

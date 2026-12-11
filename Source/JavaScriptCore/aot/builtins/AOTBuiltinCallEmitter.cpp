@@ -35,6 +35,7 @@
 #include "AOTStubsCompiledMethods.h"
 #include "AOTStubsPrimitiveFastPaths.h"
 #include "AOTSweep.h"
+#include "AOTSynchronizationEmitter.h"
 #include "AOTTypeArena.h"
 #include "AOTTypeRelations.h"
 #include "AOTVector.h"
@@ -216,6 +217,8 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
         failBuiltinOperationWithZero(generator(), value, InternalErrorKind::RequiredPassLeftOperation);
         return;
     }
+    if (m_program.usesThreads && SynchronizationEmitter(generator()).tryGenerateCall(value))
+        return;
     ValueID receiver = value->receiverOperand();
     std::span<const ValueID> arguments = value->argumentsOperands();
 
@@ -313,7 +316,7 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
         }
         bool storesUnderObject = builtin == Builtins::WeakMapPrototypeSet && overload.mode == BuiltinCallMode::Call && receiver && arguments.size() == 2 && generator().usesLoopForms(value.block())
             && types().isSubset(typeIDOf(receiver), types().builtinClass(BuiltinClasses::WeakMap)) && types().isSubset(typeIDOf(arguments[0]), TypeTable::object);
-        if (storesUnderObject && !value->isShared()) {
+        if (storesUnderObject) {
             callStub(value, weakMapSet(), { boxedReceiver->value(), boxedArguments[0].value(), boxedArguments[1].value() }, { .calledBuiltin = builtin });
             defineAs(value, *boxedReceiver, typeOf(value.id()));
             return;

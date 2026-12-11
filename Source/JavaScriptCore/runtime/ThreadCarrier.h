@@ -1,0 +1,669 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include "ModuleThreads.h"
+#include "PromisesOfTurns.h"
+#include "ThreadParker.h"
+#include "ThreadPlatform.h"
+#include "ThreadScheduler.h"
+#include <wtf/FixedVector.h>
+
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+
+namespace JSC {
+
+// See "Scheduling" in docs/Threads.md.
+
+class ThreadCarrierPool;
+struct ThreadStack;
+struct VMEntryRecord;
+
+namespace AOT {
+struct Instance;
+}
+
+// Has one writer at a time, and readers that can do with an old value.
+// A load must not pass an earlier sequentially consistent store, as one that only acquires can on ARM64.
+template<typename T>
+class Published {
+public:
+    Published(T value = { })
+        : m_value(value)
+    {
+    }
+    operator T() const { return get(); }
+    T get() const { return m_value.load(); }
+    void operator=(T value) { m_value.store(value, std::memory_order_release); }
+    void operator++() { *this = get() + 1; }
+    void operator--() { *this = get() - 1; }
+
+private:
+    std::atomic<T> m_value;
+};
+
+// A Thread that has started, with those that it is running inside join(). Only its carrier uses anything but nextInInbox.
+struct alignas(16) ThreadFiber final : ThreadParker {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(ThreadFiber);
+
+    explicit ThreadFiber(ThreadCarrier& carrier)
+        : carrier(carrier)
+    {
+    }
+
+    // What it begins with when it gets a stack.
+    enum class Job : uint8_t { CallFunction, FinishTurn, TakeMail };
+    static constexpr uint32_t noTimer = UINT32_MAX;
+
+    ThreadCarrier& carrier;
+    ThreadFiber* nextInInbox { nullptr };
+    ThreadFiber* nextReady { nullptr };
+    ThreadStack* stack { nullptr };
+    void* stackPointer { nullptr };
+    JSThread* threadOfJob { nullptr };
+    uint8_t* copyOfFrames { nullptr };
+    // Scanned like its frames.
+    Vector<uint64_t, 0, CrashOnOverflow, 1> wordsSetAside;
+    uint32_t capacityOfCopy { 0 };
+    uint32_t index { 0 };
+    uint32_t indexOfTimer { noTimer };
+    uint16_t numberOfPins { 0 };
+    Job job { Job::CallFunction };
+    bool isParked { false };
+    bool isWoken { false };
+    bool hasComeBack { false };
+};
+
+struct ThreadStack : ThreadPlatform::Stack {
+    void setBounds(const Stack& bounds) { static_cast<Stack&>(*this) = bounds; }
+
+    void* lastStackTop { nullptr };
+    // join() runs another Thread only above this.
+    void* limitOfNesting { std::bit_cast<void*>(UINTPTR_MAX) };
+    void* softLimit { nullptr };
+    void* limit { nullptr };
+    size_t reservedZoneOfLimits { 0 };
+    // The others that have started here have a copy of their frames.
+    ThreadFiber* occupant { nullptr };
+    unsigned numberOfFibers { 0 };
+    bool isShared { false };
+    bool isResident { true };
+    Vector<ThreadFiber*> waitingForPinnedOccupant;
+};
+
+struct ThreadStacks {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(ThreadStacks);
+    static std::unique_ptr<ThreadStacks> tryCreate(unsigned count, bool hasGuard);
+    ~ThreadStacks();
+
+    std::span<uint8_t> mapping;
+    FixedVector<ThreadStack> stacks;
+};
+
+// A kernel thread. Between two carriers it has no thread-local variables, so it must not allocate or use a WTF::Lock.
+struct alignas(64) ThreadWorker {
+    enum State : uint32_t { Busy, Spinning, Napping, Sleeping };
+    ThreadPlatform::Futex state { Busy };
+    Published<bool> hasOwnThreadPointer { true };
+    // Only where there can be lending.
+    std::span<uint8_t> stack;
+};
+
+// Only the owner adds, without the lock. Whoever takes a thread out has access to the heap, and runs it.
+class UnstartedThreads {
+public:
+    ~UnstartedThreads() { fastFree(m_slots); }
+
+    uint32_t size() const
+    {
+        uint32_t oldest = m_oldest;
+        return std::max<int32_t>(m_end - oldest, 0);
+    }
+    uint32_t positionOfOldest() const { return m_oldest; }
+    uint32_t timesEmptied() const { return m_timesEmptied; }
+
+    inline void add(JSThread*, unsigned indexOfCarrier);
+    bool tryTake(JSThread*, bool isOwner);
+    JSThread* takeNewest();
+    size_t takeOldest(std::span<JSThread*>);
+    void scan(bool all, const ScopedLambda<void(void*, void*)>&);
+
+private:
+    JSThread*& slot(uint32_t position) { return m_slots[position & (m_capacity - 1)]; }
+    void lock();
+    void trimAndUnlock(bool isOwner);
+    void grow();
+
+    JSThread** m_slots { nullptr };
+    uint32_t m_capacity { 0 };
+    Published<uint32_t> m_oldest;
+    Published<uint32_t> m_end;
+    uint32_t m_endOfScanned { 0 };
+    Published<uint32_t> m_timesEmptied;
+    std::atomic<bool> m_isLocked { false };
+};
+
+// A VM with the thread-local variables of the native thread that made it. The root's runs no Thread but its own.
+class alignas(64) ThreadCarrier {
+    WTF_MAKE_NONCOPYABLE(ThreadCarrier);
+public:
+    ThreadCarrier(ThreadCarrierPool&, unsigned index);
+    ~ThreadCarrier();
+
+    static ThreadCarrier& of(VM& vm) { return *vm.groupMember()->carrier; }
+    void attachRoot(VM&, VMGroupMember&);
+
+    uint64_t takeThreadID();
+    inline bool tryStart(JSThread*);
+    // Runs the thread on this core if it has not started. Returns when it has finished, or throws termination.
+    void join(JSThread*);
+    // The carrier keeps its kernel thread, but is not going to use the core.
+    void willBlock();
+    // For whatever finds a thread by its kernel ID. Like a call to JavaScript.
+    void stopLending();
+    // The last that was found among those that the compiler has seen to be started.
+    uint32_t checkedFunction { UINT32_MAX };
+    // Before its joiners hear of it, so that they can start another thread after a termination.
+    void countFinishedThread() { ++m_numberOfFinishedThreads; }
+    void willUseEventLoop();
+    void yieldInNativeCode();
+    bool waitForEvents(intptr_t descriptor, Seconds timeout);
+    bool hasOtherThreads() const { return m_fibers.size() > 1; }
+    void setTimerOfVM(MonotonicTime);
+    bool tryLeaveRejectionToMaker(JSPromise*);
+    void willStop()
+    {
+        if (m_member->thread)
+            m_promises.chargeSlow(m_member->thread);
+    }
+    void stayAsideUntil(MonotonicTime, const ScopedLambda<void()>&);
+    // These go by the low bits of a Thread's ID. The second is called in a pause, and gives null once the Thread has ended.
+    void willMakeFinalizationRegistry();
+    ThreadMailbox* mailboxForCleanup(uint32_t threadID) { return m_mailboxesForCleanup.get(uint64_t { threadID } + 1); }
+    // Not even a termination ends it.
+    void waitForUnpark();
+    // The Thread goes on to use the RegExp statics of another realm.
+    void didLeaveRealm(JSGlobalObject*);
+
+    // At a poll of JavaScript code.
+    static void preemptIfRequested(VM& vm)
+    {
+        if (threadsEnabled() && wantsPreemption(vm)) [[unlikely]]
+            of(vm).preempt();
+    }
+    static bool wantsPreemption(VM& vm) { return vm.groupMember()->carrier && (of(vm).m_requests.load(std::memory_order_relaxed) & Preempt); }
+    // Native code takes traps too, and must not swallow that of a preemption.
+    static bool shouldTrapAgain(VM& vm) { return wantsPreemption(vm) && (++of(vm).m_trapsWithoutPreemption % 64); }
+
+    enum Request : uint32_t {
+        CheckTimers = 1 << 0,
+        Interrupt = 1 << 1,
+        Tidy = 1 << 2,
+        Preempt = 1 << 3,
+        StartOverdue = 1 << 4,
+        Resume = 1 << 5,
+        FailUnstarted = 1 << 6,
+        End = 1 << 7,
+    };
+    // From any thread.
+    void request(uint32_t);
+    void requestResume();
+
+    // In a pause. Leaves out the stack that the carrier has stopped on.
+    void scanOtherStacks(const ScopedLambda<void(void*, void*)>&);
+
+    // For a wait in native code whose frames others may know of.
+    class PinScope {
+    public:
+        explicit PinScope(VM& vm)
+            : m_count(vm.groupMember()->numberOfMovableCalls)
+        {
+            m_count += more;
+        }
+        ~PinScope() { m_count -= more; }
+
+    private:
+        static constexpr unsigned more = 1 << 24;
+        unsigned& m_count;
+    };
+
+    // Those that can end although every thread of the group is waiting.
+    Published<int> numberOfOpenWaits;
+
+    // For ModuleClaim.
+    static inline constinit std::atomic<unsigned> numberOfWaitsForModules;
+    inline bool isInResumedCode() const;
+    inline ModuleClaim::Record* claimForNewThread();
+    struct {
+        unsigned numberOfClaims { 0 };
+        bool wasEverUsed { false };
+        bool isCached { false };
+        uint64_t threadID { 0 };
+        uintptr_t job { 0 };
+        JSCell* resumedModule { nullptr };
+        ModuleClaim::Record* claimForNewThread { nullptr };
+        Published<JSThread*> joinedByRoot;
+    } modules;
+
+private:
+    friend class ThreadCarrierPool;
+    friend class ThreadParker;
+
+    // m_inbox is a list of fibers that have been unparked, and these.
+    static constexpr uintptr_t isIdleBit = 1;
+    static constexpr uintptr_t isSignalledBit = 2;
+    // Nobody is about to come here by itself.
+    static constexpr uintptr_t isUrgentBit = 4;
+    static constexpr uintptr_t isInEventLoopBit = 8;
+    static constexpr uintptr_t inboxBits = 15;
+    static bool hasNews(uintptr_t inbox) { return inbox & ~(isIdleBit | isInEventLoopBit); }
+
+    bool isRoot() const { return !m_index; }
+    bool isInBlockingCall() const
+    {
+        uint8_t state = m_member->m_state.load();
+        return (state & VMGroup::stoppedForAnyChange) && !(state & (VMGroup::wantedBits | VMGroup::waitsToRun));
+    }
+    bool takesThreads() const { return m_isOpen && !m_numberOfLoopUsers; }
+
+    void run(VM&);
+    [[noreturn]] static void runFibers(void* carrier);
+    ThreadFiber* runJob(ThreadFiber&);
+    bool tryCallCompiledFunction(JSThread*, JSGlobalObject*);
+    bool runFunction(JSThread*);
+    JSThread* takeThreadForSameFiber();
+    void waitUntilFinished(JSThread*);
+    void runNested(JSThread*);
+    bool runTurns(ThreadFiber&, JSThread*);
+    void runEventLoop(JSThread*);
+    void runOwnEventLoop(JSThread*);
+    void switchToEventLoopOf(JSThread*);
+    bool takeRequestsToResume();
+    void finish(JSThread*);
+    void setCurrentThread(JSThread*);
+    void failUnstarted();
+
+    ThreadParker::Result park(ThreadFiber&, MonotonicTime);
+    ThreadParker::Result parkSlow(ThreadFiber&, MonotonicTime);
+    void suspend(ThreadFiber&);
+    void switchThreads(ThreadFiber& next);
+    void yield();
+    void willGoOnInEventLoop();
+    void retryWaitersForStack();
+    ThreadCarrier* findHelper();
+    void inviteHelper();
+    JSThread* acceptInvitation();
+    bool spinForNews();
+    void preempt();
+    void didUnpark(ThreadFiber&);
+    void makeReady(ThreadFiber&);
+    void takeInbox();
+    void takeNews(uintptr_t);
+    ThreadFiber* takeReady();
+    ThreadFiber* findNext();
+    ThreadFiber* findNewThread();
+    bool mayRun(JSThread*);
+    ThreadFiber* fiberForNewThread(JSThread*);
+    ThreadFiber* handleRequests();
+    ThreadFiber* resumeForLateTasks();
+    JSThread* steal(ThreadCarrier&, bool onlyOne);
+    JSThread* stealUpTo(ThreadCarrier&, size_t, bool runsOldestLast = false);
+    void tidy();
+
+    void idle();
+    bool tryEnter(ThreadWorker&);
+    bool leave();
+    void handOffTo(ThreadCarrier&);
+    void hurry();
+    void ringEventLoop();
+    void goHome();
+
+    static inline VMEntryRecord* recordOf(EntryFrame*);
+    unsigned numberOfEntriesIntoVM() const;
+    bool hasNativeFrames() const;
+    bool hasRareState() const;
+    bool hasRegExpStatics() const;
+    bool lookAtHost();
+    template<typename Function> void setThreadAside(bool hostHasState, const Function&);
+    void setRareStateAside(const ScopedLambda<void()>&);
+    // Without a fiber they are dropped.
+    void setRegExpStaticsAside(ThreadFiber*);
+    void takeBackRegExpStatics(ThreadFiber&);
+
+    ThreadFiber& createFiber(ThreadFiber::Job, JSThread*);
+    void destroyFiber(ThreadFiber&);
+    void forgetScanOf(ThreadFiber&);
+    void setCurrentFiber(ThreadFiber&);
+    void leaveStack(ThreadFiber&);
+    void giveStack(ThreadFiber&);
+    bool tryPrepareStack(ThreadFiber&);
+    void didFindNoStack(ThreadFiber&);
+    void finishTurnOfNested(JSThread*);
+    ThreadStack* tryChooseStack(ThreadFiber::Job, bool mayShare = true);
+    ThreadStack* tryTakeOwnStack(bool isForNewThread);
+    void makeResident(ThreadStack&);
+    bool tryCommit(ThreadStack&, bool isForNewThread);
+    void releaseStacks(size_t count);
+    void copyFramesAway(ThreadStack&);
+    bool tryAddSharedStack();
+    void enterStack(ThreadStack&);
+    void switchTo(ThreadFiber&, void** savedStackPointer);
+    static void* putFramesInPlace(void* carrier);
+
+    struct Timer {
+        MonotonicTime deadline;
+        ThreadFiber* fiber;
+    };
+    void addTimer(ThreadFiber&, MonotonicTime);
+    void removeTimer(ThreadFiber&);
+    void checkTimersBy(MonotonicTime);
+    void placeTimer(uint32_t, Timer);
+
+    // For whoever is running the carrier.
+    ThreadCarrierPool& m_pool;
+    const unsigned m_index;
+    VM* m_vm { nullptr };
+    VMGroupMember* m_member { nullptr };
+    ThreadScheduler::Client* m_client { nullptr };
+    ThreadFiber* m_current { nullptr };
+    ThreadStack* m_currentStack { nullptr };
+    Published<ThreadFiber*> m_firstReady;
+    ThreadFiber* m_lastReady { nullptr };
+    ThreadFiber* m_spareFiber { nullptr };
+    ThreadCarrier* m_handOff { nullptr };
+    ThreadCarrier* m_lastHelper { nullptr };
+    VMEntryScope* m_entryScope { nullptr };
+    const void* m_closureEntrypoint { nullptr };
+    const void* m_slimClosureEntrypoint { nullptr };
+    unsigned m_threadsBeforeHandOff { 0 };
+    // Without lending: whether it has taken the Threads of a joiner, and whether it has asked another carrier to take its own.
+    bool m_isHelping { false };
+    bool m_hasInvited { false };
+    bool m_wasLastBatchShort { false };
+    MonotonicTime m_startOfBatch;
+    uint8_t m_spinsToSkip { 0 };
+    uint8_t m_failedSpins { 0 };
+    JSThread* m_threadForHandOff { nullptr };
+    uint64_t m_nextThreadID { 0 };
+    uint64_t m_endOfThreadIDs { 0 };
+    uint64_t m_stateOfEventLoop { 0 };
+    unsigned m_numberOfOwnLoops { 0 };
+    unsigned m_quotaOfFibers { 0 };
+    Published<unsigned> m_numberOfFibersWithFrames;
+    Published<unsigned> m_fibersOfLastHelper;
+    unsigned m_trapsWithoutPreemption { 0 };
+    unsigned m_preemptionsPutOff { 0 };
+    bool m_isPreempting { false };
+    bool m_isEnding { false };
+    Published<bool> m_mayHaveThreads;
+    Published<uint32_t> m_numberOfSwitches;
+    Published<uint64_t> m_numberOfFinishedThreads;
+    Published<MonotonicTime> m_timeToTidy;
+    PromisesOfTurns m_promises;
+
+    // Set by whoever enters it.
+    ThreadWorker* m_worker { &m_homeWorker };
+    ThreadCarrier* m_previous { nullptr };
+    ThreadCarrier* m_victim { nullptr };
+    JSThread* m_wantedThread { nullptr };
+    uintptr_t m_newsAtEntry { 0 };
+    void* m_stackPointerWhileIdle { nullptr };
+    void* m_threadPointer { nullptr };
+
+    // Those that have not run since the collector scanned them are first.
+    Vector<ThreadFiber*> m_fibers;
+    unsigned m_numberOfScannedFibers { 0 };
+    uint32_t m_versionOfLastScan { 0 };
+    Vector<CodeBlock*> m_codeBlocksOfScannedFibers;
+    Vector<std::unique_ptr<ThreadStacks>> m_mappings;
+    ThreadStack* m_preparedStack { nullptr };
+    Vector<ThreadFiber*> m_waitingForMemory;
+    Vector<ThreadStack*> m_sharedStacks;
+    // These two have the stacks that are never shared.
+    Vector<ThreadStack*> m_freeStacks;
+    Deque<ThreadStack*> m_residentStacks;
+    static constexpr size_t usualNumberOfResidentStacks = 128;
+    size_t m_limitOfResidentStacks { usualNumberOfResidentStacks };
+    unsigned m_numberOfRepeatedReturns { 0 };
+    MonotonicTime m_timeOfLastRelease;
+    unsigned m_nextSharedStack { 0 };
+    ThreadStack m_nativeStack;
+    void* m_nativeStackPointer { nullptr };
+    StackBounds* m_stackBoundsOfClient { nullptr };
+    Vector<Timer> m_timers;
+    Vector<Weak<JSGlobalObject>> m_earlierRealms;
+    HashMap<uint64_t, ThreadMailbox*> m_mailboxesForCleanup;
+
+    void* m_eventLoop { nullptr };
+    ThreadParker* m_firstWaiterForEvents { nullptr };
+    MonotonicTime m_timerOfVM { MonotonicTime::infinity() };
+    bool m_hasTimerOfVMFired { false };
+    // Its only Thread blocks in its event loop.
+    bool m_isDedicated { false };
+
+    // For a client that has one loop for all.
+    ThreadFiber* m_fiberInEventLoop { nullptr };
+    Vector<ThreadFiber*> m_guestsOfEventLoop;
+    unsigned m_numberOfLoopUsersInScript { 0 };
+    bool m_eventLoopWaitsForUsers { false };
+
+    struct {
+        uint64_t nested, stolen, handOffs, switches, copies, bytesCopied, preemptions, waitsForPinned, eventLoops, guests;
+    } m_counts { };
+
+    alignas(64) std::atomic<uintptr_t> m_inbox { 0 };
+    ThreadCarrierPool* const m_poolForWakers { &m_pool };
+    std::atomic<uint32_t> m_requests { 0 };
+    Published<uint32_t> m_numberOfEntries;
+    Published<unsigned> m_numberOfFibers;
+    Published<unsigned> m_numberOfLoopUsers;
+    Published<bool> m_isOpen;
+    Published<bool> m_isStuck;
+    Published<bool> m_isAway;
+    std::atomic<bool> m_didRingEventLoop { false };
+    std::atomic<ThreadCarrier*> m_inviter { nullptr };
+    std::atomic<unsigned> m_requestsToResume { 0 };
+    std::atomic<MonotonicTime> m_earliestDeadline { MonotonicTime::infinity() };
+
+    alignas(64) UnstartedThreads m_unstarted;
+    Published<uint64_t> m_numberOfStartedThreads;
+
+    // When a count was first seen to have its value. Racing observers can only get the time wrong.
+    struct Sighting {
+        Seconds age(uint32_t count, MonotonicTime now)
+        {
+            if (m_count != count) {
+                m_time = now;
+                m_count = count;
+            }
+            return now - m_time.get();
+        }
+        void forget() { m_count = UINT64_MAX; }
+
+        Published<uint64_t> m_count { UINT64_MAX };
+        Published<MonotonicTime> m_time;
+    };
+    alignas(64) Sighting m_sightingOfNews;
+    Sighting m_sightingOfUnstarted;
+
+    // The monitor's.
+    alignas(64) Sighting m_sightingOfOldest;
+    Sighting m_sightingOfWaiting;
+    Sighting m_sightingOfBlocked;
+    Sighting m_sightingOfIdle;
+
+    // Under the pool's lock.
+    RefPtr<Thread> m_nativeThread;
+    JSGlobalObject* m_realmToStartIn { nullptr };
+    bool m_hasVM { false };
+
+    ThreadWorker m_homeWorker;
+};
+
+class alignas(64) ThreadCarrierPool {
+    WTF_MAKE_NONCOPYABLE(ThreadCarrierPool);
+public:
+    ThreadCarrierPool(VMGroup&, ThreadScheduler&);
+    ~ThreadCarrierPool();
+
+    ThreadCarrier& root() { return m_root; }
+    bool isTerminating() const { return m_isTerminating.load(); }
+    void terminateThreads();
+    // False if no thread is left.
+    bool addWaiterForAllThreads(ThreadWaiter&);
+    void wakeWaitersForAllThreads();
+    bool areOtherThreadsBlocked(ThreadCarrier&);
+    void wakeMonitorIfAsleep();
+    void shutDown();
+    void destroyVMs();
+    void waitForDestroyedVMs();
+    void forEachRealm(const ScopedLambda<void(JSGlobalObject*)>&);
+
+private:
+    friend class ThreadCarrier;
+    friend class ThreadParker;
+
+    std::span<ThreadCarrier* const> carriers() const
+    {
+        size_t size = m_numberOfCarriers;
+        return { m_carriers.get(), size };
+    }
+
+    struct Survey {
+        // Idle, with news.
+        ThreadCarrier* due { nullptr };
+        unsigned numberWithNews { 0 };
+        bool rootHasNews { false };
+        ThreadCarrier* victim { nullptr };
+        size_t numberOfUnstarted { 0 };
+        // Idle, and with the fewest fibers.
+        ThreadCarrier* host { nullptr };
+        unsigned fewestFibers { UINT_MAX };
+        unsigned numberOfOpen { 0 };
+        unsigned numberOfEmpty { 0 };
+        unsigned numberOfRunning { 0 };
+        uint64_t activity { 0 };
+    };
+    Survey survey(ThreadCarrier& first, MonotonicTime);
+    bool isFull(const Survey& survey) const { return survey.numberOfOpen >= m_targetSize || m_cannotGrow; }
+    bool canHost(const Survey&) const;
+    bool hasFreeCore(const Survey&) const;
+    size_t numberOfWorkersNeeded(const Survey&) const;
+
+    static void* runWorker(void* carrier);
+    ThreadCarrier& findCarrier(ThreadWorker&, ThreadCarrier& last);
+    ThreadCarrier* tryEnterAny(ThreadWorker&, ThreadCarrier& home, const Survey&);
+    bool tryWake(ThreadWorker&);
+    bool tryWakeWorker();
+    void wakeWorkerFor(ThreadCarrier&);
+    void ensureLookout()
+    {
+        if (!m_lookouts.load()) [[unlikely]]
+            addLookout();
+    }
+    void addLookout();
+
+    bool tryReserveStack();
+    std::unique_ptr<ThreadStacks> takeReservedStack();
+    bool tryActivate(ThreadCarrier&, JSGlobalObject*);
+    bool tryAddCarrier(uint32_t requests = 0);
+    void runNativeThread(ThreadCarrier&, const ScopedLambda<void(VM&, JSGlobalObject*)>& didCreateVM);
+    uint64_t numberOfLiveThreads() const;
+
+    void wakeMonitor();
+    void runMonitor();
+    bool watch(ThreadCarrier&, MonotonicTime now, MonotonicTime& next);
+    void startOverdueThreads(const Survey&, MonotonicTime);
+    void deactivateIfNoThreadIsLeft();
+
+    VMGroup& m_group;
+    ThreadScheduler& m_scheduler;
+    ThreadCarrier* m_onlyRoot { &m_root };
+    Published<ThreadCarrier**> m_carriers { &m_onlyRoot };
+    Published<unsigned> m_numberOfCarriers { 1 };
+    bool m_hasLimitOnMemory { false };
+    unsigned m_targetSize { 0 };
+    unsigned m_numberOfCores { 0 };
+    Published<void*> m_threadPointerOfMonitor;
+    std::atomic<bool> m_hasMonitor { false };
+    std::atomic<bool> m_lends { false };
+    // The root's event loop is being kept alive.
+    std::atomic<bool> m_isActive { false };
+    std::atomic<bool> m_isTerminating { false };
+    Published<bool> m_cannotGrow;
+    std::atomic<bool> m_mayTryAgainAtOnce { false };
+
+    // Work that is left for later needs somebody who is going to look for it.
+    static constexpr uint32_t workerNapsBit = 1;
+    static constexpr uint32_t monitorLooksBit = 2;
+    static constexpr uint32_t oneSpinningWorker = 4;
+    alignas(64) std::atomic<uint32_t> m_lookouts { 0 };
+
+    alignas(64) ThreadPlatform::Futex m_monitorIsWoken { 0 };
+    std::atomic<bool> m_monitorIsAsleep { false };
+    std::atomic<MonotonicTime> m_deadlineOfMonitor { MonotonicTime::infinity() };
+    std::atomic<ThreadCarrier*> m_overdueVictim { nullptr };
+    std::atomic<uint64_t> m_nextThreadID { 1 };
+    std::atomic<unsigned> m_numberOfDedicatedCarriers { 0 };
+    MonotonicTime m_timeOfLastOverdueStart;
+    MonotonicTime m_timeToTryGrowing;
+    ThreadCarrier::Sighting m_sightingOfFinished;
+    unsigned m_numberOfOverdueStarts { 1 };
+
+    // Never held by a thread that is stopped for a collection.
+    Lock m_lock;
+    Condition m_didChangeState;
+    RefPtr<Thread> m_monitor;
+    Vector<FixedVector<ThreadCarrier*>> m_listsOfCarriers;
+    Vector<std::unique_ptr<ThreadStacks>> m_reservedStacks;
+    JSGlobalObject* m_realm { nullptr };
+    AOT::Instance* m_instanceOfRealm { nullptr };
+    Published<unsigned> m_numberOfStartingCarriers;
+    unsigned m_numberOfRetiredCarriers { 0 };
+    unsigned m_numberOfEndedCarriers { 0 };
+    bool m_mayLend { true };
+    bool m_isGettingHome { false };
+    bool m_isShuttingDown { false };
+    bool m_destroysVMs { false };
+    ThreadWaiterQueue m_waitersForAllThreads;
+
+    ThreadCarrier m_root;
+};
+
+inline bool ThreadCarrier::tryEnter(ThreadWorker& worker)
+{
+    uintptr_t inbox = m_inbox.load(std::memory_order_relaxed);
+    do {
+        if (!(inbox & isIdleBit))
+            return false;
+    } while (!m_inbox.compare_exchange_weak(inbox, inbox & isInEventLoopBit));
+    m_newsAtEntry = inbox;
+    m_worker = &worker;
+    m_isAway = &worker != &m_homeWorker;
+    worker.hasOwnThreadPointer = !m_isAway;
+    ++m_numberOfEntries;
+    return true;
+}
+
+// From another stack, if another worker can enter. True if it has news already.
+inline bool ThreadCarrier::leave()
+{
+    return hasNews(m_inbox.fetch_add(isIdleBit));
+}
+
+ALWAYS_INLINE uint64_t ThreadCarrier::takeThreadID()
+{
+    if (m_nextThreadID == m_endOfThreadIDs) [[unlikely]] {
+        uint64_t count = std::min<uint64_t>(m_numberOfStartedThreads / 64 + 1, 4096);
+        m_nextThreadID = m_pool.m_nextThreadID.fetch_add(count);
+        m_endOfThreadIDs = m_nextThreadID + count;
+    }
+    return m_nextThreadID++;
+}
+
+} // namespace JSC
+
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
