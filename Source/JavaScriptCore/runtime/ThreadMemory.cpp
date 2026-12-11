@@ -143,13 +143,14 @@ static void releaseCachesOfIdleThread(VM& vm)
     // These members share pages, and there are only caches in between.
     constexpr size_t begin = OBJECT_OFFSETOF(VM, numericStrings);
     constexpr size_t end = OBJECT_OFFSETOF(VM, stringReplaceCache) + sizeof(vm.stringReplaceCache);
+    static_assert(end - begin < sizeof(vm.numericStrings) + sizeof(vm.keyAtomStringCache) + sizeof(vm.nonLatin1SingleCharacterStringCache) + sizeof(vm.stringReplaceCache) + 64);
     ThreadMemory::releasePagesOfZeros(asMutableByteSpan(vm).subspan(begin, end - begin));
 }
 
 // A sweep does this only after a full collection. That is enough for a large heap, but each size of cell has a block of its own.
 static void releaseUnusedPagesOfSmallHeap(JSC::Heap& heap)
 {
-    if (heap.collectionScope() || heap.objectSpace().capacity() > 4 * MB)
+    if (heap.objectSpace().capacity() > 4 * MB)
         return;
     HeapIterationScope stopAllocating { heap };
     heap.objectSpace().forEachBlock([](MarkedBlock::Handle* block) {
@@ -245,6 +246,8 @@ void ThreadMemory::release()
     m_timedSleepsLeft = 0;
     if (!m_vm.group()->mayBeCollectedHere(m_vm))
         return;
+    if (m_vm.heap.collectionScope())
+        return scheduleRelease();
 
     releaseCachesOfIdleThread(m_vm);
     releaseUnusedPagesOfSmallHeap(m_vm.heap);
