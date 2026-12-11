@@ -294,8 +294,10 @@ static TypeID onlyClassCreatedInCallees(const Walker& walker, FunctionID functio
     LayoutID only;
     bool someIsMadeNowhere = false;
     for (LayoutID layout : membersOf(types, expected)) {
-        if (!walker.plan().isInUse(layout))
+        if (!walker.plan().isInUse(layout)) {
+            someIsMadeNowhere = true;
             continue;
+        }
         if (walker.program().at(layout).kind != LayoutKind::Instance || layout.index() >= held.layouts.size())
             return written;
         bool isMade = held.layouts[layout.index()].isMadeInSight;
@@ -18039,6 +18041,17 @@ static Vector<TypeID, mostMembersToldApartInFrontOfLoop> membersOfSetForGuesses(
     }
     std::span<const ClassPart> classes = types.at(type.classes);
     std::span<const LayoutID> layouts = types.listOf(type.layouts);
+    Vector<LayoutID, 16> layoutsMade;
+    if (classes.size() + layouts.size() > mostMembersToldApartInFrontOfLoop) {
+        const LinkTables& held = walker.facts().held();
+        for (LayoutID layout : layouts) {
+            bool isInstance = walker.program().at(layout).kind == LayoutKind::Instance && layout.index() < held.layouts.size();
+            if (!isInstance || (walker.plan().isInUse(layout) && held.layouts[layout.index()].isMadeInSight))
+                layoutsMade.append(layout);
+        }
+        if (!layoutsMade.isEmpty())
+            layouts = layoutsMade.span();
+    }
     if (classes.size() + layouts.size() < 2 || classes.size() + layouts.size() > mostMembersToldApartInFrontOfLoop)
         return { };
     Vector<TypeID, mostMembersToldApartInFrontOfLoop> members;
