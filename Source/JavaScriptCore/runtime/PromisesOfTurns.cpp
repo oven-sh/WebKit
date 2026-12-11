@@ -73,6 +73,7 @@ void PromisesOfTurns::didGarbageCollect(CollectionScope scope)
     m_ranges.removeIf([&](auto& entry) {
         Ranges survivors;
         auto keep = [&](MarkedBlock* block, uintptr_t begin, uintptr_t end) {
+            begin = std::max(begin, std::bit_cast<uintptr_t>(block->handle().start()));
             for (uintptr_t cell = begin; cell < end; cell += MarkedBlock::atomSize) {
                 if (!block->isMarked(m_space->markingVersion(), std::bit_cast<void*>(cell)))
                     continue;

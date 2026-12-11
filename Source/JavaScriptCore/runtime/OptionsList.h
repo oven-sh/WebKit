@@ -534,7 +534,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, jsThreadStacksPerCarrier, 0, Normal, "stacks that the Threads of one VM take turns on, which is faster but can deadlock. With 0 each has its own addresses."_s) \
     v(Unsigned, jsThreadTimeSlice, 2000, Normal, "microseconds for which a Thread may keep another of its VM waiting"_s) \
     v(Unsigned, jsThreadStealDelay, 5, Normal, "microseconds for which new Threads are left to the carrier that made them"_s) \
-    v(Bool, useJSThreadLending, true, Normal, "A kernel thread whose VM has to wait goes on with another VM."_s) \
+    v(Bool, useJSThreadLending, false, Normal, "A kernel thread whose VM has to wait goes on with another VM."_s) \
     v(Bool, useJSThreadInlineJoin, true, Normal, "join() runs a Thread that has not started."_s) \
     v(Bool, logJSThreadScheduler, false, Normal, "Print what the scheduler has done whenever no Thread is left."_s) \
     v(Bool, gcAtEnd, false, Normal, "If true, the jsc CLI will do a GC before exiting"_s) \
