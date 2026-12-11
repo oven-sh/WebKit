@@ -12,6 +12,7 @@
 #include "AOTConvention.h"
 #include "AOTHeapHooks.h"
 #include "AOTInstance.h"
+#include "AOTOwnership.h"
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
 #include "Butterfly.h"
@@ -63,7 +64,13 @@ static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scra
     jit.addPtr(TrustedImm32(1), Address(scratch, MutatorMarkStackLayout::offsetOfTopInSegment));
 #endif
     jit.storePtr(owner, BaseIndex(scratch, top, CCallHelpers::TimesEight, MutatorMarkStackLayout::offsetOfFirstCellInSegment));
-    jit.store8(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), Address(owner, JSCell::cellStateOffset()));
+    if (jit.options().usesThreads && Ownership::isOn()) {
+        // Another thread may have remembered it and then tagged it.
+        jit.move(TrustedImm32(static_cast<int32_t>(CellState::PossiblyBlack)), scratch);
+        jit.move(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), top);
+        jit.atomicStrongCAS8(scratch, top, Address(owner, JSCell::cellStateOffset()));
+    } else
+        jit.store8(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), Address(owner, JSCell::cellStateOffset()));
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.barriersExecuted)), scratch);
     jit.addPtr(TrustedImm32(1), Address(scratch));
     jit.returnToCaller();

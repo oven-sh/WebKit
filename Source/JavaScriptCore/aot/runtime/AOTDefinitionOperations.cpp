@@ -285,7 +285,7 @@ static bool tryDefineNameOfFunction(JSGlobalObject* globalObject, JSObject* func
         }
     } else {
         if (function->type() == SlimClosureType)
-            uncheckedDowncast<SlimClosure>(function)->reify(vm);
+            SlimClosure::from(function)->reify(vm);
         else if (function->type() != SlimClosureWithPropertiesType)
             return false;
         Structure* structure = function->structure();
@@ -343,7 +343,7 @@ static bool tryDefineWithoutDescriptor(JSGlobalObject* globalObject, JSObject* o
         return false;
     Object* compiled = compiledObjectOrNull(object);
     if (object->type() == SlimClosureType && !parseIndex(name) && ReifiedSlimClosure::hasOrdinaryDefineOwnProperty(vm, name))
-        uncheckedDowncast<SlimClosure>(object)->reify(vm);
+        SlimClosure::from(object)->reify(vm);
     Structure* structure = object->structure();
     if (!compiled && !canSkipDefineOwnProperty(vm, object, structure, name))
         return false;

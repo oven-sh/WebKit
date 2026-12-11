@@ -83,6 +83,8 @@ export default b.declarations(
     },
   }),
 
+  b.instancesWithoutOwnNames("Thread"),
+
   threadClass("Lock", {
     instanceCppClass: synchronizationClass("JSThreadLock"),
     types: [b.exactType("Lock")],

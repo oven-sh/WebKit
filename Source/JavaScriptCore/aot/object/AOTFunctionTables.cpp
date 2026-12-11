@@ -375,7 +375,7 @@ std::optional<uint32_t> closureNumberOf(const JSCell* cell)
 {
     switch (cell->type()) {
     case SlimClosureType:
-        return uncheckedDowncast<SlimClosure>(cell)->closureNumber();
+        return SlimClosure::from(cell)->closureNumber();
     case SlimClosureWithPropertiesType:
         return uncheckedDowncast<ReifiedSlimClosure>(cell)->closureNumber();
     case CompiledClosureType:
@@ -522,7 +522,7 @@ bool reifyProperties(VM& vm, JSObject* object)
 {
     if (object->type() != SlimClosureType)
         return false;
-    uncheckedDowncast<SlimClosure>(object)->reify(vm);
+    SlimClosure::from(object)->reify(vm);
     return true;
 }
 

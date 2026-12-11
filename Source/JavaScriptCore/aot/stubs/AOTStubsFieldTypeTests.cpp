@@ -108,6 +108,10 @@ void branchUnlessTypeAccepts(StubAssembler& jit, const TypeTestRegisters& r, Jum
         const GPRReg word = r.secondScratch;
 
         leaveCellOfOtherRealmToRunTime();
+        if (jit.bindingPolicy().hasSlimObjects) {
+            testFailed.append(branchIfNotCompiledObject(jit, r.value));
+            cannot.append(branchIfSlimObject(jit, r.value));
+        }
         loadShapeTest(shapeTest);
         loadShapeWord(jit, r.value, indexFromLast);
         jit.add32(Address(shapeTest, ShapeTestData::offsetOfLast()), indexFromLast);
@@ -203,6 +207,8 @@ void branchUnlessTypeAccepts(StubAssembler& jit, const TypeTestRegisters& r, Jum
             Jump hasUpperHalf = jit.jump();
             isSlimClosure.link(&jit);
             jit.load32(Address(r.value, offsetOfSlimClosureWord + sizeof(uint32_t)), function);
+            if (jit.options().usesThreads)
+                cannot.append(jit.branchTest32(CCallHelpers::Zero, function, TrustedImm32(closureWordMarker)));
             hasUpperHalf.link(&jit);
             jit.and32(TrustedImm32(ClosureWord::functionMask), function);
             isAccepted.append(jit.branch32(CCallHelpers::Equal, function, Address(cellTest, RuntimeCellTest::offsetOfOperand())));

@@ -6,6 +6,7 @@
 #include "config.h"
 #include "VMGroup.h"
 
+#include "AOTOwnership.h"
 #include "CodeBlock.h"
 #include "Collector.h"
 #include "ConservativeRoots.h"
@@ -45,6 +46,7 @@ VM* VMGroup::currentVM()
 
 VM* VMGroup::exchangeCurrentVM(VM* vm)
 {
+    AOT::Ownership::forgetWordsOfThread();
     return std::exchange(s_currentVM, vm);
 }
 
@@ -56,7 +58,8 @@ void VMGroup::setOriginOfCurrentStack(void* origin)
 VM& vmOfCurrentThreadSlow(VM& vm)
 {
     VM* current = s_currentVM;
-    return current && (current == &vm || current->group() == vm.group()) ? *current : vm;
+    // The root is the usual argument, and its thread keeps writing next to its group().
+    return current && (current == &vm || &current->rootVM() == &vm || current->group() == vm.group()) ? *current : vm;
 }
 
 extern "C" VM* SYSV_ABI llint_current_vm() REFERENCED_FROM_ASM WTF_INTERNAL;

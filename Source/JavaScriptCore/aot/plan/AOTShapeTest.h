@@ -131,6 +131,7 @@ struct ShapeTableParts {
     Vector<PlacedShape> shapes;
     Vector<ShapeRange> shapesOfLayout;
     uint32_t firstEnvironmentShape { 0 };
+    bool hasTestsOfBlocks { true };
 };
 
 struct ShapeTestsOfSets {
@@ -159,6 +160,13 @@ public:
 
     uint32_t numberOfShapes() const { return m_parts.shapes.isEmpty() ? 0 : m_parts.shapes.size() - 1; }
     uint32_t firstEnvironmentShape() const { return m_parts.firstEnvironmentShape; }
+    // They do not look at the bit that tells the field of a slim object from a shape word.
+    void forgoTestsOfBlocks()
+    {
+        m_parts.hasTestsOfBlocks = false;
+        m_testsOfSets = makeUniqueWithoutFastMallocCheck<ShapeTestsOfSets>();
+    }
+    bool hasTestsOfBlocks() const { return m_parts.hasTestsOfBlocks; }
     const PlacedShape& shape(uint32_t number) const { return m_parts.shapes[number]; }
     bool isAssigned(uint32_t number) const { return number < m_parts.shapes.size() && m_parts.shapes[number].layout; }
 

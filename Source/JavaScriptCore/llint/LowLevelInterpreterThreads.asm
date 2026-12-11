@@ -38,8 +38,14 @@ end
 # The byte has to be what is in t0, without the lock's bits. That stays there for unlockCell().
 macro tryLockCell(cell, scratch, slow)
     if X86_64
+        # Only C++ locks a cell whose tag is AOT::Ownership::SharedRead or above.
+        loadi JSCell::m_indexingTypeAndMisc[cell], scratch
+        biaeq scratch, 0x05000000, slow
+        andi ~0xff, scratch
+        ori scratch, t0
         leai CellIsLocked[t0], scratch
-        batomicweakcasb t0, scratch, JSCell::m_indexingTypeAndMisc[cell], slow
+        batomicweakcasi t0, scratch, JSCell::m_indexingTypeAndMisc[cell], slow
+        andi 0xff, t0
     else
         addp JSCell::m_indexingTypeAndMisc, cell, t9
         loadlinkacqb [t9], scratch

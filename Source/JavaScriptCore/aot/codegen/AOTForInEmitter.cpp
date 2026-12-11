@@ -69,7 +69,7 @@ std::array<Operand, 2> ForInEmitter::openEnumerator(const ValueContext& value, b
     m_out.appendTo(isCompiledObject);
     const Machine::AbstractHeap& published = m_heaps.entire(AbstractHeap::RuntimeState);
     Word32 structureID = loadStructureID(cell);
-    Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOf(cell);
+    Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOfAnyCell(cell);
     Integer index = zeroExtended(bitAnd(add(shiftRightUnsigned(structureID, enumeratorHashShift), orderWord), numberOfCachedEnumerators - 1));
     LValue entry = offsetBy(loadImmutablePointer(AOT_INSTANCE_OFFSET(objects.enumerators)), index, 4).value();
     takeForInSlowPathUnless(m_out, equal(Word32(m_out.load32(m_out.address(published, entry, OBJECT_OFFSETOF(EnumeratorCacheEntry, structureID)))), structureID), slowPath);

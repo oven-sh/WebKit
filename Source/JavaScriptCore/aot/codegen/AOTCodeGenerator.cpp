@@ -124,6 +124,7 @@ GenerationResult CodeGenerator::run()
     m_regionsAtHeads.shrink(0);
     m_carriedSubstrings.shrink(0);
     m_hasKeysAskedTwice = false;
+    m_scanLoops.shrink(0);
     orderBlocks();
     createBlocks();
     if (m_usesThreads) [[unlikely]]
@@ -141,6 +142,7 @@ GenerationResult CodeGenerator::run()
     if (code().hasLoops() && code().opcodesOfValues().contains(Opcode::HasArrayStorage) && !code().bursts())
         findKindsTried();
     findRopeTolerantStrings();
+    findStringsReadInPlace();
     findLoopCarriedNumbers();
     findLoopCarriedTables();
     findCarriedListStorages();
@@ -174,7 +176,7 @@ GenerationResult CodeGenerator::run()
         if (!m_loopExits.isEmpty()) [[unlikely]]
             enterScopeOfLoopExit(id);
         const Block& block = code().at(id);
-        if (block.isLoopHead && !carriesBesideParameters(id) && (!m_carriesSums || !carriesSum(id)) && (!m_keepsValuesInHeapFrame || emitter<SavedFrameEmitter>().liesInLoopInsideStretch(id))) {
+        if (block.isLoopHead && !carriesBesideParameters(id) && (!m_carriesSums || !carriesSum(id)) && (!m_keepsValuesInHeapFrame || emitter<SavedFrameEmitter>().liesInLoopInsideStretch(id)) && !findScanLoop(id)) {
             const bool mayRewrite = !loopHoldsSharedOperation(id);
             if (std::optional<LoopDistribution> distribution = mayRewrite && code().opcodesOfValues().contains(Opcode::PutTypedArrayElement) ? findLoopDistribution(position) : std::nullopt) [[unlikely]] {
                 distributeLoop(*distribution);
@@ -817,6 +819,7 @@ void CodeGenerator::findSharedOperations()
     m_headsOfLoopsWithSharedOperations.clearAll();
     m_turnsLeftInBurst = nullptr;
     m_loadsInFrontOfBursts.shrink(0);
+    m_slotsLoadedByTests.shrink(0);
     for (BlockID id : m_order) {
         const Block& block = code().at(id);
         if (block.terminator.isShared()) {
@@ -2114,6 +2117,35 @@ void CodeGenerator::findRopeTolerantStrings()
                 m_loopCarriedStrings.append({ string, head, m_out.phiIn(blockFor(head), machineTypeOf(Pointer::representation)), m_out.phiIn(blockFor(head), machineTypeOf(Word32::representation)) });
         }
     }
+}
+
+void CodeGenerator::findStringsReadInPlace()
+{
+    m_stringsReadInPlace.clearAll();
+    if (m_keepsValuesInHeapFrame || !code().opcodesOfValues().contains(Opcode::FlattenString))
+        return;
+    Vector<ValueID, 8> readOtherwise;
+    auto noteOtherRead = [&](ValueID value) {
+        if (value && opcodeOf(value) == Opcode::FlattenString)
+            readOtherwise.append(value);
+    };
+    for (BlockID id : m_order) {
+        for (ValueID value : code().valuesOf(id)) {
+            const Operation& operation = code().at(value);
+            if (operation.opcode == Opcode::FlattenString && !code().isConstant(operation.stringOperand()))
+                m_stringsReadInPlace.set(value.index());
+            if (operation.opcode != Opcode::GetStringCodeUnit && operation.opcode != Opcode::GetStringLength)
+                operation.forEachChild(noteOtherRead);
+        }
+        const Terminator& terminator = code().at(id).terminator;
+        terminator.forEachChild(noteOtherRead);
+        for (uint32_t edge = 0; edge < terminator.numberOfEdges; ++edge)
+            std::ranges::for_each(code().at(terminator.edge(edge)).arguments(), noteOtherRead);
+        if (EdgeID handler = code().handlerOf(id))
+            std::ranges::for_each(code().at(handler).arguments(), noteOtherRead);
+    }
+    for (ValueID string : readOtherwise)
+        m_stringsReadInPlace.clear(string.index());
 }
 
 void CodeGenerator::findLoopCarriedNumbers()
@@ -7004,10 +7036,18 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
         if (isBurst) [[unlikely]] {
             ValueContext guard(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), nullptr);
             SetForScope<const OperationContext*> whileAsking(m_operation, &guard);
+            // Behind the last stretch only a few turns are left, and a short loop would pause each time that it runs.
+            LBasicBlock anotherFollows = m_out.newBlock();
+            LBasicBlock goesOn = m_out.newBlock();
+            ScopeFork fork = m_out.forkScope();
+            m_out.branch(holdsOf(counterBehindTurns, lastStart), unlikelyEdge(anotherFollows), normalEdge(goesOn));
+            m_out.appendToArm(anotherFollows, fork);
             BurstEmitter(*this).askBetweenStretches(guard, blockHandingOver(comesBack ? phisIntoWritten : phisOfRest, comesBack ? intoWritten : headOfRest, [&](size_t index) {
                 const SumOfIntegers* sum = sumAt(index);
                 return sum ? m_out.doubleAdd(sum->base, m_out.intToDouble(sum->added)) : forWrittenLoop(index, wordCutAtExit(valuesBehindTurns[index]));
             }));
+            m_out.jump(goesOn);
+            m_out.appendToJoin(goesOn, fork);
         } else
             generateValue(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), false, { });
         m_valuesLeftOutOfTurnsLaidOut = WTF::move(leftOut);
@@ -7826,6 +7866,8 @@ void CodeGenerator::passArguments(const Edge& edge, std::span<const ValueID> par
         else
             passed.append(declaredResults[index - arguments.size()]);
     }
+    if (!m_scanLoops.isEmpty()) [[unlikely]]
+        passed[0] = skipTurnsOfScanLoop(edge, passed[0]);
     Vector<LValue, 4> lengthsOfSubstrings;
     for (const CarriedSubstring& carried : m_carriedSubstrings) {
         if (carried.block != edge.to)

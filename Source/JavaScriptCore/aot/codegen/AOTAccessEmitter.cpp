@@ -31,6 +31,7 @@
 #include "AOTResultRules.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTRuntimeWords.h"
+#include "AOTShapeTestEmitter.h"
 #include "AOTSharedElementEmitter.h"
 #include "AOTSlotAccessEmitter.h"
 #include "AOTSlotEmitter.h"
@@ -850,7 +851,7 @@ void AccessEmitter::generateGetKeyedPropertyAddress(const ValueContext& value)
             {
                 Machine::DeclaredAccessesSuspension suspension(m_out);
                 LValue upperByte = m_out.load8ZeroExt32(m_out.address(m_heaps.root, unboxCell(object).value(), offsetOfShapeWord + 3));
-                m_out.branch(m_out.testIsZero32(upperByte, m_out.constInt32(static_cast<int32_t>(compiledObjectShapeBit >> 24))), normalEdge(isNotCompiled), unlikelyEdge(isSkipped));
+                m_out.branch(emitter<ShapeTestEmitter>().isNoTopByteOfShapeWord(Word32(upperByte)).value(), normalEdge(isNotCompiled), unlikelyEdge(isSkipped));
             }
             m_out.appendTo(isSkipped);
             addresses.add(Integer(m_out.constInt64(0)));
@@ -2111,7 +2112,7 @@ void AccessEmitter::checkStoreSiteInline(Boxed receiver, Pointer site, const Sha
             goOnIf(isPresentCell, shapes.asksStub);
         }
         if (shapes.asksTableOfFields)
-            goOnIf(Condition(m_out.testIsZero32(m_out.load8ZeroExt32(m_out.address(m_heaps.root, object.value(), offsetOfShapeWord + 3)), m_out.constInt32(static_cast<int32_t>(compiledObjectShapeBit >> 24)))), shapes.asksStub);
+            goOnIf(emitter<ShapeTestEmitter>().isNoTopByteOfShapeWord(Word32(m_out.load8ZeroExt32(m_out.address(m_heaps.root, object.value(), offsetOfShapeWord + 3)))), shapes.asksStub);
         goOnIf(equal(Word32(m_out.load32(partOfSlot(Slot::offsetOfStructureID()))), loadStructureID(object)), shapes.hasOtherStructure);
     };
     Word32 kindAndFlags(m_out.load16ZeroExt32(partOfSlot(Slot::offsetOfKind())));
@@ -2731,7 +2732,9 @@ void AccessEmitter::generateElemSet(const ValueContext& value)
 {
     if (value->isShared()) {
         StubKey stub = typeOf(value->propertyOperand()).isNumber() ? putSharedElement(value->mode() == ECMAMode::Strict) : putSharedByVal(putModeOf(value->mode()));
-        callStub(value, stub, { in<Boxed>(value->objectOperand()).value(), boxedKeyOf(value).value(), in<Boxed>(value->valueOperand()).value() });
+        SharedElementEmitter(generator()).storeElement(value, value->objectOperand(), value->propertyOperand(), value->valueOperand(), [&](Boxed stored) {
+            callStub(value, stub, { in<Boxed>(value->objectOperand()).value(), boxedKeyOf(value).value(), stored.value() });
+        });
         return;
     }
     Boxed object = in<Boxed>(value->objectOperand());
@@ -2820,6 +2823,8 @@ void AccessEmitter::generateElemDefine(const ValueContext& value)
     Boxed object = boxCell(in<CellPointer>(value->objectOperand()));
     Boxed key = in<Boxed>(value->propertyOperand());
     Boxed stored = in<Boxed>(value->valueOperand());
+    if (value->isShared())
+        return SharedElementEmitter(generator()).storeElement(value, value->objectOperand(), value->propertyOperand(), value->valueOperand(), [&](Boxed) { putByVal(value, object, key, stored, PutMode::Define); });
     putByVal(value, object, key, stored, PutMode::Define);
     emitter<SlotAccessEmitter>().noteComputedKey(value->objectOperand());
 }

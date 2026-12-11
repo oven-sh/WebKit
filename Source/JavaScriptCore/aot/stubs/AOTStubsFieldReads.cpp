@@ -184,10 +184,12 @@ void readFieldAndReturn(StubAssembler& jit, const FieldReadRegisters& r, FieldRe
             exits.isAbsent.append(jit.branchTest64(CCallHelpers::Zero, r.value));
         returnValue();
     };
-    auto readReference = [&](const SlotTraits& traits) {
+    auto readReference = [&](const SlotTraits& traits, bool isRotated = false) {
         RELEASE_ASSERT(traits.hasAbsent && markersAreEncodedValues(traits));
 
         loadBits(traits.width);
+        if (isRotated)
+            jit.rotateRight32(TrustedImm32(32 - rotationOfCell32), r.value);
         Jump notCell = jit.branch32(CCallHelpers::Below, r.value, TrustedImm32(minCell32));
         decodeCell32(jit, r.value, r.result);
         jit.returnToCaller();
@@ -260,7 +262,7 @@ void readFieldAndReturn(StubAssembler& jit, const FieldReadRegisters& r, FieldRe
             return;
         case SlotValueKind::Cell:
             if (traits.isNarrowReference)
-                readReference(traits);
+                readReference(traits, representation == SlotRepresentation::RotatedCell32);
             else
                 readEncodedValue(traits);
             return;
@@ -573,6 +575,7 @@ void generatePrivateGet(StubAssembler& jit)
         const GPRReg extraProperties = T10;
         const GPRReg hiddenWordOffset = T11;
         const FPRReg instance = number;
+        goesToRunTime.append(branchIfSlimObject(jit, object));
         goesToRunTime.append(jit.branchTest32(CCallHelpers::Zero, Address(object, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)));
         loadStructure(jit, object, T12);
         loadExtraPropertiesByStructure(jit, object, T12, hiddenWordOffset, extraProperties, goesToRunTime);
@@ -650,6 +653,7 @@ static void loadHolderOfNamesWithoutField(StubAssembler& jit, GPRReg object, GPR
 {
     jit.move(object, holder);
     Jump isNotCompiledObject = jit.branchIfNotType(object, CompiledObjectType);
+    hasNone.append(branchIfSlimObject(jit, object));
     hasNone.append(jit.branchTest32(CCallHelpers::Zero, Address(object, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)));
     loadStructure(jit, object, structure);
     loadExtraPropertiesByStructure(jit, object, structure, hiddenWordOffset, holder, hasNone);
@@ -744,6 +748,7 @@ PreludeExit emitPrivateHasPrelude(StubAssembler& jit)
     JumpList callsOperation;
     callsOperation.append(jit.branchIfNotCell(object));
     JumpList isNotCompiledObject = branchIfNotCompiledObject(jit, object);
+    callsOperation.append(branchIfSlimObject(jit, object));
     callsOperation.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)));
     loadStructure(jit, object, layouts);
     if (!jit.options().hasOneInstance) {
@@ -939,6 +944,7 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
         jit.loadPtr(Address(storage, CompiledStructure::offsetOfSuccessorByPrivateName()), successor);
         callsOperation.append(jit.branchTestPtr(CCallHelpers::Zero, successor));
         callsOperation.append(branchIfBarrierIsNeeded(jit, object, place));
+        callsOperation.append(branchIfSlimObject(jit, object));
         Jump hasNoExtraProperties = jit.branchTest32(CCallHelpers::Zero, Address(object, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties));
 
         jit.load32(Address(successor, CompiledStructure::offsetOfExtraPropertiesSlot()), place);

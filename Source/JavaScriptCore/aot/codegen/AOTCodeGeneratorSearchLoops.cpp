@@ -13,6 +13,7 @@
 #include "AOTImageText.h"
 #include "AOTOperationContext.h"
 #include "AOTOperationEmitter.h"
+#include "AOTStringEmitter.h"
 #include "JSString.h"
 #include <algorithm>
 #include <ranges>
@@ -378,6 +379,300 @@ void CodeGenerator::tryEmitSearchLoop(BlockID header)
     }
     m_out.jump(normalEdge(writtenHeader));
     m_blocks[header.index()] = writtenHeader;
+}
+
+// `while (i < end && isLetter(text.charCodeAt(i))) i++;` It runs one turn on paper for each code unit, to learn for which of them a turn only steps the position.
+class ScanLoopFinder {
+public:
+    ScanLoopFinder(CodeGenerator& generator, BlockID header)
+        : m_generator(generator)
+        , m_code(generator.code())
+        , m_header(header)
+    {
+    }
+
+    std::optional<CodeGenerator::ScanLoop> find();
+
+private:
+    // The position is taken to be in [0, bound) for every bound that it is compared with.
+    enum class Kind : uint8_t { Unknown, Number, Position, NextPosition, Invariant };
+    struct Known {
+        Kind kind { Kind::Unknown };
+        int64_t number { 0 };
+        ValueID invariant { };
+    };
+
+    Known knownOf(ValueID) const;
+    Known evaluate(const Operation&, int64_t unit);
+    const Edge* findNextEdge(const Terminator&) const;
+    bool turnOnlySteps(int64_t unit);
+
+    CodeGenerator& m_generator;
+    const Code& m_code;
+    BlockID m_header;
+    Vector<std::pair<ValueID, Known>, 32> m_known;
+    CodeGenerator::ScanLoop m_found;
+};
+
+ScanLoopFinder::Known ScanLoopFinder::knownOf(ValueID value) const
+{
+    if (!value)
+        return { };
+    if (const Operation& operation = m_code.at(value); m_code.isConstant(value)) {
+        if (operation.opcode == Opcode::Boolean)
+            return { Kind::Number, operation.boolean() };
+        return operation.opcode == Opcode::Integer && isRepresentableAs<int32_t>(operation.integer()) ? Known { Kind::Number, operation.integer() } : Known();
+    }
+    for (const auto& [defined, known] : m_known | std::views::reverse) {
+        if (defined == value)
+            return known;
+    }
+    return m_generator.m_values[value.index()] && m_generator.blockDominates(m_code.blockOf(value), m_header) ? Known { Kind::Invariant, 0, value } : Known();
+}
+
+ScanLoopFinder::Known ScanLoopFinder::evaluate(const Operation& operation, int64_t unit)
+{
+    static constexpr OpcodeSet names { Opcode::Narrowed, Opcode::WidenInteger, Opcode::NarrowInteger };
+    static constexpr OpcodeSet operators = allRelations | allEqualities | OpcodeSet { Opcode::BitOr, Opcode::BitAnd, Opcode::URShift, Opcode::Add, Opcode::Sub, Opcode::Increment };
+    Opcode opcode = operation.opcode;
+    if (names.contains(opcode))
+        return knownOf(operation.operand(0));
+    if (opcode == Opcode::LogicalNot || (opcode == Opcode::ToNumber && operation.form() == OperatorForm::Booleans)) {
+        Known truth = knownOf(operation.operand(0));
+        return truth.kind == Kind::Number ? Known { Kind::Number, opcode == Opcode::LogicalNot ? !truth.number : truth.number } : Known();
+    }
+    if (opcode == Opcode::GetStringCodeUnit) {
+        ValueID string = operation.stringOperand();
+        if (knownOf(string).invariant != string || m_code.at(string).opcode != Opcode::FlattenString || m_generator.mayStayRope(string))
+            return { };
+        if (knownOf(operation.positionOperand()).kind != Kind::Position || (m_found.string && m_found.string != string))
+            return { };
+        m_found.string = string;
+        return { Kind::Number, unit };
+    }
+    if (!operators.contains(opcode) || operation.form() != OperatorForm::Integers)
+        return { };
+
+    Known left = knownOf(operation.operand(0));
+    Known right = opcode == Opcode::Increment ? Known { Kind::Number, 1 } : knownOf(operation.operand(1));
+    if (right.kind == Kind::Position && (opcode == Opcode::LessEq || opcode == Opcode::Greater)) {
+        std::swap(left, right);
+        opcode = opcode == Opcode::LessEq ? Opcode::GreaterEq : Opcode::Less;
+    }
+    const bool adds = opcode == Opcode::Add || opcode == Opcode::Increment;
+    if (left.kind == Kind::Position) {
+        const bool isOrder = opcode == Opcode::Less || opcode == Opcode::GreaterEq;
+        if (right.kind == Kind::Invariant && isOrder) {
+            ValueID bound = right.invariant;
+            if (m_code.at(bound).opcode == Opcode::WidenInteger && knownOf(m_code.at(bound).operand(0)).kind == Kind::Invariant)
+                bound = m_code.at(bound).operand(0);
+            m_found.bounds.appendIfNotContains(bound);
+            return { Kind::Number, opcode == Opcode::Less };
+        }
+        if (right.kind != Kind::Number)
+            return { };
+        if (!right.number && isOrder)
+            return { Kind::Number, opcode == Opcode::GreaterEq };
+        if (!right.number && (adds || opcode == Opcode::URShift))
+            return left;
+        return adds && right.number == 1 ? Known { Kind::NextPosition } : Known();
+    }
+    if (left.kind != Kind::Number || right.kind != Kind::Number)
+        return { };
+    const int64_t a = left.number;
+    const int64_t b = right.number;
+    const std::pair<Opcode, int64_t> results[] {
+        { Opcode::Less, a < b }, { Opcode::LessEq, a <= b }, { Opcode::Greater, a > b }, { Opcode::GreaterEq, a >= b }, { Opcode::StrictEq, a == b }, { Opcode::Eq, a == b },
+        { Opcode::BitOr, a | b }, { Opcode::BitAnd, a & b }, { Opcode::URShift, static_cast<uint32_t>(a) >> (b & 31) }, { Opcode::Add, a + b }, { Opcode::Sub, a - b },
+    };
+    for (auto [computes, result] : results) {
+        if (computes == opcode && isRepresentableAs<int32_t>(result))
+            return { Kind::Number, result };
+    }
+    return { };
+}
+
+const Edge* ScanLoopFinder::findNextEdge(const Terminator& terminator) const
+{
+    if (terminator.kind == TerminatorKind::Jump)
+        return &m_code.at(terminator.next());
+    Known condition = terminator.kind == TerminatorKind::Branch ? knownOf(terminator.conditionOperand()) : Known();
+    return condition.kind == Kind::Number ? &m_code.at(condition.number ? terminator.taken() : terminator.notTaken()) : nullptr;
+}
+
+bool ScanLoopFinder::turnOnlySteps(int64_t unit)
+{
+    constexpr unsigned mostBlocks = 48;
+    constexpr size_t mostValues = 64;
+    m_known.shrink(0);
+    m_known.append({ m_code.at(m_header).parameters()[0], { Kind::Position } });
+    BlockID id = m_header;
+    for (unsigned count = 0; count < mostBlocks; ++count) {
+        const Block& block = m_code.at(id);
+        if (block.frequency == BlockFrequency::Rare || block.subject || (count && block.isLoopHead))
+            return false;
+        for (ValueID value : m_code.valuesOf(block)) {
+            const Operation& operation = m_code.at(value);
+            if (operation.opcode == Opcode::CheckProof || (operation.opcode == Opcode::LoopHint && !operation.throwsOwedError()))
+                continue;
+            Known known = evaluate(operation, unit);
+            if (known.kind == Kind::Unknown || m_known.size() > mostValues)
+                return false;
+            m_known.append({ value, known });
+        }
+        const Edge* edge = findNextEdge(block.terminator);
+        if (!edge || edge->arguments().size() != m_code.at(edge->to).parameters().size())
+            return false;
+        if (edge->to == m_header) {
+            if (knownOf(edge->arguments()[0]).kind != Kind::NextPosition || !m_generator.blockDominates(m_header, id))
+                return false;
+            if (!m_found.backEdge)
+                m_found.backEdge = edge;
+            return true;
+        }
+        id = edge->to;
+        for (size_t index = 0; index < edge->arguments().size(); ++index)
+            m_known.append({ m_code.at(id).parameters()[index], knownOf(edge->arguments()[index]) });
+    }
+    return false;
+}
+
+std::optional<CodeGenerator::ScanLoop> ScanLoopFinder::find()
+{
+    // Runs of blanks or digits are too short, and so is most text that is checked from its start.
+    constexpr unsigned fewestMembers = 26;
+    bool startsAtConstant = false;
+    m_code.forEachIncomingEdgeUnsealed(m_header, [&](const Edge& edge) {
+        startsAtConstant |= m_code.isReached(edge.from) && (edge.arguments().empty() || !edge.arguments()[0] || m_code.isConstant(edge.arguments()[0]));
+    });
+    if (startsAtConstant || !turnOnlySteps('e') || !m_found.string)
+        return std::nullopt;
+
+    // 0 ends the list of ranges, and 0 and 255 are what wider code units saturate to.
+    unsigned numberOfMembers = 0;
+    size_t end = 0;
+    for (uint8_t unit = 1; unit < 255; ++unit) {
+        if (!turnOnlySteps(unit))
+            continue;
+        if (!end || m_found.ranges[end - 1] != unit - 1) {
+            if (end == m_found.ranges.size())
+                break;
+            m_found.ranges[end] = unit;
+            end += 2;
+        }
+        m_found.ranges[end - 1] = unit;
+        ++numberOfMembers;
+    }
+    if (numberOfMembers < fewestMembers || m_found.ranges[end - 1] < 'z')
+        return std::nullopt;
+    return WTF::move(m_found);
+}
+
+bool CodeGenerator::findScanLoop(BlockID header)
+{
+    std::span<const ValueID> parameters = code().at(header).parameters();
+    if (!isX86_64() || parameters.size() != 1 || !code().opcodesOfValues().contains(Opcode::FlattenString) || m_keepsValuesInHeapFrame || m_checksEffects)
+        return false;
+    Representation carried = carriedRepresentationOf(parameters[0]);
+    if (!m_values[parameters[0].index()] || isCarriedBoxed(parameters[0]) || (carried != Representation::Int32 && carried != Representation::Int64))
+        return false;
+    std::optional<ScanLoop> loop = ScanLoopFinder(*this, header).find();
+    if (loop)
+        m_scanLoops.append(WTF::move(*loop));
+    return !!loop;
+}
+
+class ScanLoopEmitter final : public OperationEmitter {
+public:
+    explicit ScanLoopEmitter(CodeGenerator& generator)
+        : OperationEmitter(generator)
+    {
+    }
+
+    Operand skipTurns(const OperationContext&, const CodeGenerator::ScanLoop&, Operand position);
+
+private:
+    static constexpr int32_t unitsPerStep = 16;
+
+    LValue countUnitsInRanges(Pointer units, Pointer ranges, bool is8Bit);
+};
+
+LValue ScanLoopEmitter::countUnitsInRanges(Pointer units, Pointer ranges, bool is8Bit)
+{
+#if CPU(X86_64)
+    Machine::PatchOperation* count = m_out.patchpoint(Machine::Int32);
+    count->appendSomeRegister(units.value());
+    count->appendSomeRegister(ranges.value());
+    count->resultConstraints = { Machine::ValueRep::reg(X86Registers::ecx) };
+    count->numFPScratchRegisters = 1;
+    count->effects = Machine::Effects::none();
+    count->effects.reads = Machine::HeapSet::top();
+    count->setRunsWithoutFrame(true);
+    count->setGenerator([is8Bit](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        constexpr uint8_t firstByteOutsideRanges = 0x14;
+        const FPRReg text = params.fpScratch(0);
+        const FPRReg other = MacroAssembler::fpTempRegister;
+        jit.loadVector(CCallHelpers::Address(params[1].gpr()), text);
+        if (!is8Bit) {
+            jit.loadVector(CCallHelpers::Address(params[1].gpr(), unitsPerStep), other);
+            jit.m_assembler.packuswb_rr(other, text);
+        }
+        jit.loadVector(CCallHelpers::Address(params[2].gpr()), other);
+        jit.m_assembler.pcmpistri_i8rr(firstByteOutsideRanges, text, other);
+    });
+    return count;
+#else
+    UNUSED_PARAM(units);
+    UNUSED_PARAM(ranges);
+    UNUSED_PARAM(is8Bit);
+    RELEASE_ASSERT_NOT_REACHED();
+#endif
+}
+
+Operand ScanLoopEmitter::skipTurns(const OperationContext& context, const CodeGenerator::ScanLoop& loop, Operand passed)
+{
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    StringEmitter& strings = emitter<StringEmitter>();
+    const CharacterView view = strings.viewOf(context, loop.string);
+    const bool isWord = passed.is<Word32>();
+    const Integer position = isWord ? zeroExtended(passed.as<Word32>()) : passed.as<Integer>();
+    LBasicBlock skipsNothing = newBlock();
+    LBasicBlock continuation = newBlock();
+    ScopeFork fork = m_out.forkScope();
+
+    if (!isWord && typeOf(loop.backEdge->arguments()[0]).integers.minimum < 0)
+        strings.continueIf(greaterThanOrEqual(position, integer(0)), unlikelyEdge(skipsNothing));
+    const Integer end = add(position, integer(unitsPerStep));
+    bool isBoundedByLength = false;
+    for (ValueID bound : loop.bounds) {
+        const bool isLength = opcodeOf(bound) == Opcode::GetStringLength;
+        isBoundedByLength |= isLength && (operationAt(bound).stringOperand() == loop.string || operationAt(bound).stringOperand() == operationAt(loop.string).stringOperand());
+        strings.continueIf(lessThanOrEqual(end, isLength ? zeroExtended(strings.word32Of(bound)) : integerOf(bound)), unlikelyEdge(skipsNothing));
+    }
+    if (!isBoundedByLength)
+        strings.continueIf(lessThanOrEqual(end, zeroExtended(view.length)), unlikelyEdge(skipsNothing));
+
+    const Pointer ranges(m_out.relocatable(SymbolSpace::Constant, m_out.addConstantData(loop.ranges, ConstantKind::Unlabeled)));
+    const Word32 count = strings.selectByWidth<Word32>(view.is8Bit, [&](bool is8Bit) {
+        return Word32(countUnitsInRanges(offsetBy(view.characters, position, !is8Bit), ranges, is8Bit));
+    });
+    ensureStillAliveHere(view.owner);
+    ValueFromBlock skipped = m_out.anchor(m_out.add(passed.value, isWord ? count.value() : zeroExtended(count).value()));
+    m_out.jump(continuation);
+
+    m_out.appendTo(skipsNothing);
+    ValueFromBlock unchanged = m_out.anchor(passed.value);
+    m_out.jump(continuation);
+
+    m_out.appendToJoin(continuation, fork);
+    passed.value = m_out.phi(passed.value->type(), skipped, unchanged);
+    return passed;
+}
+
+Operand CodeGenerator::skipTurnsOfScanLoop(const Edge& edge, Operand position)
+{
+    const ScanLoop* loop = std::ranges::find(m_scanLoops, &edge, &ScanLoop::backEdge);
+    return loop == m_scanLoops.end() || m_headOfTurnsLaidOut ? position : ScanLoopEmitter(*this).skipTurns(*m_operation, *loop, position);
 }
 
 } } } // namespace JSC::AOT::Typed

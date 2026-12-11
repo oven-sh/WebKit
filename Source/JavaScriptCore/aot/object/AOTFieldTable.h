@@ -106,6 +106,7 @@ struct FieldTableEntry {
         case SlotRepresentation::Int8:
         case SlotRepresentation::Uint16:
         case SlotRepresentation::Int16:
+        case SlotRepresentation::RotatedCell32:
             return otherField;
         }
         RELEASE_ASSERT_NOT_REACHED();
@@ -182,6 +183,7 @@ private:
         case SlotRepresentation::Int8:
         case SlotRepresentation::Uint16:
         case SlotRepresentation::Int16:
+        case SlotRepresentation::RotatedCell32:
         case SlotRepresentation::DeferredClosure:
             return false;
         }

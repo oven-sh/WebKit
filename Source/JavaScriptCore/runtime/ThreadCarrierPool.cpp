@@ -14,11 +14,6 @@
 #include "JSThread.h"
 #include "MarkedBlockCage.h"
 #include "ThreadMemory.h"
-#include <linux/futex.h>
-#include <sys/auxv.h>
-#include <sys/mman.h>
-#include <sys/resource.h>
-#include <sys/syscall.h>
 #include <wtf/NumberOfCores.h>
 #include <wtf/OSAllocator.h>
 #include <wtf/Scope.h>
@@ -31,16 +26,6 @@ namespace JSC {
 // How long a carrier with news is left to the one that woke it, which may be about to park.
 static constexpr Seconds timeForHandOff = 1_us;
 static constexpr Seconds timeToSpin = 40_us;
-
-// Without errno, which a worker does not have.
-static void futex(std::atomic<uint32_t>& word, int operation, uint32_t value, Seconds timeout = Seconds::infinity())
-{
-    int64_t nanoseconds = std::clamp(timeout, 0_s, 3600_s).nanoseconds();
-    timespec time { nanoseconds / 1'000'000'000, nanoseconds % 1'000'000'000 };
-    timespec* pointer = timeout.isInfinity() ? nullptr : &time;
-    long number = SYS_futex;
-    __asm__ volatile("movq %4, %%r10\nsyscall" : "+a"(number) : "D"(&word), "S"(operation), "d"(value), "r"(pointer) : "rcx", "r10", "r11", "memory");
-}
 
 ThreadCarrierPool::ThreadCarrierPool(VMGroup& group, ThreadScheduler& scheduler)
     : m_group(group)
@@ -128,7 +113,7 @@ bool ThreadCarrierPool::tryWake(ThreadWorker& worker)
             wakeMonitor();
         return false;
     }
-    futex(worker.state, FUTEX_WAKE_PRIVATE, 1);
+    worker.state.wake();
     return true;
 }
 
@@ -249,7 +234,7 @@ ThreadCarrier& ThreadCarrierPool::findCarrier(ThreadWorker& worker, ThreadCarrie
             if (isLast && m_isActive.load() && !numberOfLiveThreads())
                 wakeMonitor();
             nap = std::clamp(nap * 1.25, 20_us, 200_us);
-            futex(worker.state, FUTEX_WAIT_PRIVATE, state, naps ? nap : Seconds::infinity());
+            worker.state.sleepIf(state, naps ? nap : Seconds::infinity());
         }
         bool wasWoken = !worker.state.compare_exchange_strong(state, ThreadWorker::Spinning);
         if (wasWoken)
@@ -262,7 +247,7 @@ ThreadCarrier& ThreadCarrierPool::findCarrier(ThreadWorker& worker, ThreadCarrie
     }
 }
 
-// On the worker's own stack. Returns where the next carrier goes on.
+// On the worker's own stack, if it has one. Returns where the next carrier goes on.
 void* ThreadCarrierPool::runWorker(void* argument)
 {
     auto& last = *static_cast<ThreadCarrier*>(argument);
@@ -272,15 +257,15 @@ void* ThreadCarrierPool::runWorker(void* argument)
     bool lends = pool.m_lends.load();
     if (lends || &worker != &last.m_homeWorker) {
         worker.hasOwnThreadPointer = false;
-        setThreadPointer(pool.m_threadPointerOfMonitor);
+        ThreadPlatform::setThreadPointer(pool.m_threadPointerOfMonitor);
     }
     bool hasNews = last.leave();
     bool stays = hasNews && (lends || &worker == &last.m_homeWorker) && last.tryEnter(worker);
     if (hasNews && !stays)
         last.hurry();
     ThreadCarrier& next = stays ? last : pool.findCarrier(worker, last);
-    if (currentThreadPointer() != next.m_threadPointer)
-        setThreadPointer(next.m_threadPointer);
+    if (ThreadPlatform::currentThreadPointer() != next.m_threadPointer)
+        ThreadPlatform::setThreadPointer(next.m_threadPointer);
     return next.m_stackPointerWhileIdle;
 }
 
@@ -384,13 +369,10 @@ static bool tryGiveStack(ThreadWorker& worker)
 {
     // Signal handlers run on it.
     constexpr size_t size = 256 * KB;
-    if (!worker.stack.empty())
+    if (!ThreadPlatform::mayLend || !worker.stack.empty())
         return true;
-    void* pages = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
-    if (pages == MAP_FAILED)
-        return false;
-    worker.stack = { static_cast<uint8_t*>(pages), size };
-    return true;
+    worker.stack = ThreadPlatform::tryMapStacks(size);
+    return !worker.stack.empty();
 }
 
 bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
@@ -410,6 +392,7 @@ bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
 
     auto entry = [this, room, carrier = carrier.get(), startedByRoot = m_root.m_numberOfStartedThreads.get()] {
         ThreadMemory::didStartNativeThread();
+        carrier->m_nativeStack.setBounds(ThreadPlatform::adoptNativeStack());
         bool didRun = false;
         m_scheduler.client().runNativeThread([&] {
             didRun = true;
@@ -571,8 +554,7 @@ bool ThreadCarrierPool::tryActivate(ThreadCarrier& starter, JSGlobalObject* real
     }
     if (!m_monitor) {
         m_root.m_client = &m_scheduler.client();
-        rlimit limitOfData;
-        m_hasLimitOnMemory = hasAddressSpaceLimit() || (!getrlimit(RLIMIT_DATA, &limitOfData) && limitOfData.rlim_cur != RLIM_INFINITY);
+        m_hasLimitOnMemory = hasAddressSpaceLimit() || ThreadPlatform::hasLimitOnData();
         m_numberOfCores = WTF::numberOfProcessorCores();
         m_targetSize = std::min(Options::jsThreadCarriers() ?: m_numberOfCores, Options::maxJSThreads());
         if (!tryGiveStack(m_root.m_homeWorker) || !(m_monitor = Thread::tryCreate("JS Monitor"_s, [this] { runMonitor(); })))
@@ -626,7 +608,7 @@ void ThreadCarrierPool::deactivateIfNoThreadIsLeft()
 void ThreadCarrierPool::wakeMonitor()
 {
     if (!m_monitorIsWoken.load() && !m_monitorIsWoken.exchange(1))
-        futex(m_monitorIsWoken, FUTEX_WAKE_PRIVATE, 1);
+        m_monitorIsWoken.wake();
 }
 
 void ThreadCarrierPool::wakeMonitorIfAsleep()
@@ -741,23 +723,12 @@ void ThreadCarrierPool::startOverdueThreads(const Survey& survey, MonotonicTime 
     m_numberOfOverdueStarts = std::min(2 * m_numberOfOverdueStarts, limit);
 }
 
-// Such a library may go by the kernel's thread, as an allocator does that uses restartable sequences.
-static bool hasPreloadedLibrary()
-{
-    auto isSet = [](const char* name) {
-        const char* value = getenv(name);
-        return value && *value;
-    };
-    return isSet("LD_PRELOAD") || isSet("LD_AUDIT") || !access("/etc/ld.so.preload", F_OK);
-}
-
 void ThreadCarrierPool::runMonitor()
 {
     Locker locker { m_lock };
-    constexpr unsigned long hasFSGSBase = 2;
-    m_threadPointerOfMonitor = currentThreadPointer();
+    m_threadPointerOfMonitor = ThreadPlatform::currentThreadPointer();
     // A watchdog goes by the CPU time of the kernel thread.
-    m_lends.store(Options::useJSThreadLending() && (getauxval(AT_HWCAP2) & hasFSGSBase) && m_mayLend && !m_group.rootVM().watchdog() && !hasPreloadedLibrary() && !m_isShuttingDown);
+    m_lends.store(Options::useJSThreadLending() && m_mayLend && !m_group.rootVM().watchdog() && ThreadPlatform::canLend() && !m_isShuttingDown);
 
     uint64_t activity = 0;
     for (bool wasBusy = true; m_hasMonitor.load();) {
@@ -821,7 +792,7 @@ void ThreadCarrierPool::runMonitor()
             next = std::min(next, now + Seconds::fromMicroseconds(Options::jsThreadTimeSlice()));
         m_deadlineOfMonitor.store(next);
         DropLockForScope dropLock { locker };
-        futex(m_monitorIsWoken, FUTEX_WAIT_PRIVATE, 0, next - MonotonicTime::now());
+        m_monitorIsWoken.sleepIf(0, next - MonotonicTime::now());
     }
 }
 

@@ -55,6 +55,13 @@ static constexpr unsigned structureIDPlaceShift = 7;
 static constexpr uint32_t offsetOfOrderWord = 8;
 static constexpr uint32_t offsetOfFirstField = 16;
 
+// A slim object has fields in the place of the order and shape words: see "Slim objects" in README.md. Every shape word and every closure
+// word has this bit, and the field at offsetOfShapeWord never has.
+static constexpr uint32_t bitThatSlimObjectsLack = closureWordMarker;
+static constexpr ptrdiff_t offsetOfTopByteOfShapeWord = offsetOfShapeWord + 3;
+static constexpr uint32_t offsetOfFirstFieldOfSlimObject = offsetOfOrderWord;
+static constexpr uint32_t maxFieldsOfSlimObject = 16;
+
 static constexpr uint8_t frameCellState = UINT8_MAX;
 
 static constexpr uint32_t shapeWordOf(uint32_t shape) { return 0 - shape; }

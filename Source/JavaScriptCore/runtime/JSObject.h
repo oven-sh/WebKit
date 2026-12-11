@@ -506,6 +506,9 @@ public:
         return b;
     }
 
+    // The empty value if there is no such element. Nothing if it takes the lock to tell.
+    std::optional<JSValue> tryGetElementWithoutLock(unsigned) const;
+
     ConstPropertyStorage outOfLineStorage() const { return butterfly()->propertyStorage(); }
     PropertyStorage outOfLineStorage() { return butterfly()->propertyStorage(); }
 
@@ -836,8 +839,6 @@ protected:
     JS_EXPORT_PRIVATE bool putDirectIndexWithThreads(JSGlobalObject*, unsigned, JSValue, unsigned attributes, PutDirectIndexMode);
     bool tryPrepareToMoveHeaderWithThreads(VM&);
     void getDenseIndicesWithThreads(JSGlobalObject*, PropertyNameArrayBuilder&, DontEnumPropertiesMode);
-    // The empty value if there is no such element. Nothing if it takes the lock to tell.
-    std::optional<JSValue> tryGetElementWithoutLock(unsigned) const;
     JSValue tryGetIndexQuicklyImpl(unsigned, ArrayProfile*) const; // Defined in JSObjectInlines.h
     bool trySetIndexQuicklyImpl(VM&, unsigned, JSValue, ArrayProfile*); // Defined in JSObjectInlines.h
     bool putDirectIndexImpl(JSGlobalObject*, unsigned, JSValue, unsigned attributes, PutDirectIndexMode); // Defined in JSObjectInlines.h

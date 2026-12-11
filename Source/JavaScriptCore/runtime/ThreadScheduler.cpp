@@ -115,6 +115,16 @@ auto ThreadScheduler::Client::state(VM& vm) -> State
     return { vm.deferredWorkTimer->numberOfPendingTickets(), false };
 }
 
+bool ThreadScheduler::Client::tryWatch(intptr_t descriptor, ThreadMailbox& mailbox)
+{
+    return ThreadHelpers::tryWatch(descriptor, mailbox);
+}
+
+void ThreadScheduler::Client::stopWatching(intptr_t descriptor)
+{
+    ThreadHelpers::stopWatching(descriptor);
+}
+
 void ThreadScheduler::Client::performCheckpoint(VM& vm)
 {
     if (!vm.hasPendingTermination())
@@ -183,7 +193,7 @@ bool ThreadScheduler::tryLeaveRejectionToMaker(VM& vm, JSPromise* promise)
     return ThreadCarrier::of(vm).tryLeaveRejectionToMaker(promise);
 }
 
-bool ThreadScheduler::waitForEvents(VM& vm, int descriptor, Seconds timeout)
+bool ThreadScheduler::waitForEvents(VM& vm, intptr_t descriptor, Seconds timeout)
 {
     return ThreadCarrier::of(vm).waitForEvents(descriptor, timeout);
 }

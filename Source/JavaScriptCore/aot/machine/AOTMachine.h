@@ -394,6 +394,7 @@ public:
         ASSERT(m_opcode == SlotBase);
         return m_payload.slot;
     }
+    static uint64_t payloadOf(CodeSymbol symbol) { return static_cast<uint64_t>(symbol.space) << 48 | static_cast<uint64_t>(symbol.entry) << 32 | symbol.index; }
     CodeSymbol symbol() const
     {
         ASSERT(namesSymbol(m_opcode));

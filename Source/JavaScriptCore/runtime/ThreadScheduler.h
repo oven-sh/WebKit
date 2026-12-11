@@ -126,6 +126,9 @@ public:
         virtual bool holdsForeignLock(VM&) { return false; }
         // Null stands for one that nobody has claimed, as the current one is again after runEventLoop().
         virtual void switchToEventLoop(VM&, void*) { }
+        // Rings once when there is an event. A client that has these can give waitForEvents() a pointer in place of a descriptor.
+        JS_EXPORT_PRIVATE virtual bool tryWatch(intptr_t descriptor, ThreadMailbox&);
+        JS_EXPORT_PRIVATE virtual void stopWatching(intptr_t descriptor);
         // Returns when nothing keeps the loop alive or the VM has been terminated.
         JS_EXPORT_PRIVATE virtual void runEventLoop(VM&);
         // Calls the function, in which other Threads use the VM. Such calls need not return in order. The frames may be moved
@@ -160,7 +163,7 @@ public:
     JS_EXPORT_PRIVATE static bool tryLeaveRejectionToMaker(VM&, JSPromise*);
     // Parks until the descriptor, unless it is -1, can be read, or until ring(), resumeThread() or a termination, which is not thrown.
     // False if the caller keeps no Thread waiting, and had better block on the descriptor itself.
-    JS_EXPORT_PRIVATE static bool waitForEvents(VM&, int descriptor, Seconds timeout);
+    JS_EXPORT_PRIVATE static bool waitForEvents(VM&, intptr_t descriptor, Seconds timeout);
     // From any thread. Ends the current or the next waitForEvents().
     JS_EXPORT_PRIVATE static void ring(ThreadMailbox&);
     JS_EXPORT_PRIVATE static bool hasOtherThreads(VM&);

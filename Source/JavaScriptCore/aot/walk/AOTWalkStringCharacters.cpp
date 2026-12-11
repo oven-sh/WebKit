@@ -144,7 +144,7 @@ private:
     {
         Reference place = placeInStringRead(position);
         Walker::SpecializedPreheaderScope preheaderScope(m_walker, m_isReadInFront);
-        Reference flat = m_isInsideByItsCounter && !m_startOfPiece ? flatStringForReaderOfCharacters(m_walker, m_stringRead, m_origin, true) : Reference();
+        Reference flat = (m_isInsideByItsCounter || (m_isInsideByTestOfBody && m_walker.isInLoop())) && !m_startOfPiece ? flatStringForReaderOfCharacters(m_walker, m_stringRead, m_origin, true) : Reference();
         return buildCodeUnitOfString(m_walker, flat ? flat : m_stringRead, place, m_origin);
     }
 
@@ -206,6 +206,7 @@ private:
     bool m_isOutsideAtFirst { false };
     bool m_isReadInFront { false };
     bool m_isInsideByItsCounter { false };
+    bool m_isInsideByTestOfBody { false };
 };
 
 } // anonymous namespace
@@ -436,7 +437,8 @@ bool BuilderOfCharacterRead::build(Reference position)
 
     bool isInside = type.integers.minimum >= 0 && (isBelowLength || nameProvesPositionBelowLengthForStrings(m_walker, position, m_string));
     bool mayAskBody = !isInside && m_method != CharacterReadInWalkStrings::At && type.integers.minimum >= 0 && readsTextAsWritten();
-    isInside = isInside || (mayAskBody && testOfBodyHoldsPositionOfCharacterReadBelowLength(m_walker, m_value));
+    m_isInsideByTestOfBody = mayAskBody && testOfBodyHoldsPositionOfCharacterReadBelowLength(m_walker, m_value);
+    isInside = isInside || m_isInsideByTestOfBody;
     m_isInsideByItsCounter = !isInside && mayAskBody
         && (readsCharacterUnderLoweredCounter(m_walker, m_value) || (m_walker.isInLoop() && readsCharacterBeforeTestedNumber(m_walker, m_value)));
     isInside = isInside || m_isInsideByItsCounter;

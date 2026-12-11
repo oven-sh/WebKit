@@ -13,6 +13,10 @@ namespace JSC { namespace AOT {
 
 enum class SharedVector : bool;
 
+namespace Ownership {
+enum class Owned : uint8_t;
+}
+
 namespace Typed {
 
 // Operations on arrays and collections that another thread may change at any moment. Each finds out for itself what it needs to know about the storage.
@@ -41,6 +45,14 @@ public:
     // False if the ordinary code of the built-in leaves the storage to an operation, or has nothing to do with any.
     bool tryGenerate(const InlineCall&);
 
+    // The test whose load a GetSlot can share, because nothing comes between the two.
+    ValueID testInFrontOfSlotRead(ValueID read) const;
+    // Another thread may store undefined in a slot that has been found to hold its declared type. So the test loads it for the read.
+    bool loadsSlotOnce(const ValueContext& testOrRead);
+    void keepSlotLoadedByTest(const ValueContext& test, Operand);
+    std::optional<Operand> slotLoadedByTestOf(const ValueContext& read);
+    void checkSlotIsLoadedOnce(const ValueContext& testOrRead, unsigned firstMachineOperation);
+
     // These fail the build unless the code of a shared operation is safe in what it does with arrays and collections.
     void checkLoads(const OperationContext&, unsigned firstMachineOperation);
     void checkCall(const OperationContext&, StubKey, std::optional<AOT::Entry> = std::nullopt);
@@ -59,7 +71,20 @@ public:
     bool sharesRegExpMadeBy(const OperationContext&) const;
     CellPointer markRegExpIfShared(const OperationContext&, CellPointer created);
 
+// AOTStubsOwnership.h. Each goes on in a new block if the cell is not the thread's, and has ended the section by then.
+    bool hasFormOfOwner(const OperationContext&);
+    void asOwner(CellPointer, Ownership::Owned, LBasicBlock done, NOESCAPE const ScopedLambda<void(LBasicBlock givesUp)>&, std::optional<CellPointer> alsoOwned = std::nullopt);
+    void storeElement(const ValueContext&, ValueID base, ValueID position, ValueID stored, NOESCAPE const ScopedLambda<void(Boxed)>& otherwise);
+
 private:
+    template<typename Emit> LValue inSectionOfOwner(Ownership::Owned, std::span<const LValue> arrayAndOperands, LBasicBlock otherwise, Emit);
+    void endSection();
+    Ownership::Owned vectorThatTakes(std::span<const ValueID>);
+    Integer appendOrElse(CellPointer array, Ownership::Owned, std::span<const Boxed>, LBasicBlock otherwise);
+    void storeElementOrElse(const ValueContext&, ValueID base, ValueID position, ValueID stored, Boxed, LBasicBlock otherwise);
+    Boxed pop(const OperationContext&, CellPointer array);
+    Boxed remove(const OperationContext&, CellPointer collection, Boxed key, bool isMap);
+
     bool readsInLine(const OperationContext&);
     bool readsElementInLine(const ValueContext&, ValueID base, ValueID position);
     std::pair<CellPointer, Integer> cellAndIndexOrElse(const ValueContext&, ValueID base, ValueID position, LBasicBlock otherwise);

@@ -14,6 +14,7 @@
 #include "AOTLinkTables.h"
 #include "AOTNameClass.h"
 #include "AOTRepresentationRules.h"
+#include "AOTSharedFields.h"
 #include "AOTSlotRepresentation.h"
 #include "AOTSweep.h"
 #include "AOTThinSummary.h"
@@ -85,6 +86,7 @@ struct FieldOfTypedAccess {
     bool markAnswersForValue { true };
     // What a look at the slot has found says nothing about the next load.
     bool isOverwrittenByOtherThreads { false };
+    bool mayLieOutOfLine { false };
     bool liesInFormWithMarks { true };
     bool liesInFormOfNumbersOrBooleans { true };
     bool liesInOptionalBoolean { true };
@@ -635,6 +637,7 @@ static FieldOfTypedAccess describeFieldAnewForTypedAccess(Walker& walker, const 
         field.isFilledAtEveryRead &= cell.isFilledAtEveryRead;
         field.markAnswersForSlot &= slot.isFilledAtBirth;
         field.markAnswersForValue &= walker.plan().layout(member).holdsRawValueFromBirth(*index);
+        field.mayLieOutOfLine |= slot.isOutOfLine();
         field.isOverwrittenByOtherThreads |= walker.facts().sharing().ofField({ member, *index }) == Sharing::Shared;
         field.isOfBirth &= cell.isOfBirth || (recordOrNull && recordOrNull->flags.contains(FieldFlags::IsInherited) && cellOfFieldForTypedAccess(link, declarationOf(program, reference)).isOfBirth);
         field.isFilledByConstructors = field.isFilledByConstructors && field.isOfBirth && (cell.isOfBirth || constructorMayCallBaseConstructor(walker, member));
@@ -1475,7 +1478,7 @@ static bool lookAsksForValueOfWrittenTypeInTypedAccess(const FieldOfTypedAccess&
         return false;
     if (field.markAnswersForValue && field.markAnswersForSlot)
         return true;
-    if (!field.isRequired || field.isOverwrittenByOtherThreads)
+    if (!field.isRequired || (field.isOverwrittenByOtherThreads && field.mayLieOutOfLine))
         return false;
     return field.isWrittenWithoutUndefinedAndNull || (field.liesInFormOfNumbersOrBooleans && !field.liesInOptionalBoolean);
 }
@@ -3888,7 +3891,7 @@ void Walker::checkFactsRememberedOfCell(Reference object, Origin origin, OptionS
     std::optional<uint32_t> orderWord = m_state.orderWordOf(object);
     TypeID type = typeOf(object);
     LayoutID layout = orderWord && type ? singleLayoutOf(m_types, m_types.at(type)) : LayoutID();
-    if (!layout || *orderWord & ~orderAndCountMask || isOrderStoredOutOfLine(*orderWord))
+    if (!layout || plan().layout(layout).isSlim || *orderWord & ~orderAndCountMask || isOrderStoredOutOfLine(*orderWord))
         return;
     const KeyOrders& orders = plan().keyOrders();
     uint32_t count = countOf(*orderWord);
@@ -5960,6 +5963,9 @@ Reference readSlotFoundFilled(Walker& walker, const BodyValue& access, Reference
         FieldOfTypedAccess raw = describeFieldOfTypedAccess(walker, *receivers, key, { }, true);
         read.setHoldsDeclaredType(raw.coverage == CoverageOfTypedAccess::EveryReceiver && raw.liesInOneSlot && raw.markAnswersForSlot && raw.markAnswersForValue);
     }
+    // Another thread may store undefined, so the type holds only of the word that the test has loaded.
+    if (read.holdsDeclaredType() && isSharedInSomeReceiver(walker.program(), walker.facts(), walker.plan(), receivers->members.span(), key))
+        read.setHoldsDeclaredType(!isStoredInLoop && !walker.isUnreachable() && object.isValue() && testOfSlotThatLeadsTo(walker.code(), walker.currentBlock(), object.id(), key));
     Reference held;
     if (isStoredInLoop && read.opcode == Opcode::GetSlot && !read.holdsDeclaredType()) {
         read.setLevel(KnowledgeLevel::Proven);

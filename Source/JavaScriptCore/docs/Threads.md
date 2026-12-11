@@ -333,7 +333,9 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 
 Redefining a field of a shared layout always stops the others, and so does a store that breaks its declared type. `--logGC=1` prints each stop.
 
-A shared layout has no mark of birth and no deferred closures, and a closure that threads may share is not slim.
+A shared layout has no mark of birth and no deferred closures. A closure that threads may share is slim only on x86-64, in a program with one
+instance. Its first property replaces its header and its word in one step, while others may be calling it. So code either goes from the word to the
+type, or tests the word that it uses (`loadWordOfClosureFoundSlim()`, `SlimClosure::from()`).
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
 thread's hashed table, validate a read after the load, and store under the lock. They also create fields, add properties and grow storage there,
@@ -346,7 +348,7 @@ A restricted array keeps its type, so a program that mentions `Thread.restrict` 
 
 An operation that the sharing analysis does not call shared has the code that it has without threads, and takes no lock. A shared one
 stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
-`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push, pop or grow a full vector under it. In loops the reads are in line.
+`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push, pop or grow a full vector under it. The reads are in line too, except in code that is rare or runs once.
 They compare the index with the length before the second look at the header, which then vouches for both.
 Others find keys in a `Map` or a `Set`, insert into it and step through it under the lock.
 Everything else is left to an operation or
@@ -355,6 +357,34 @@ to the native function, which lock. The unit is compiled again closed, in generi
 
 Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an accessor, a `constructor`, another
 prototype or a restriction while the other threads are stopped. A restricted array keeps its cell type there, and any thread can read its `length`.
+
+## Owners
+
+A prototype for compiled code on Linux x86-64 (`aot/runtime/AOTOwnership.h`), after Filip Pizlo's "Concurrent JavaScript: It can work!".
+An object, an array or a collection has a *tag* in its cell state, which lets threads use it without its lock.
+
+| Tag | Without the lock |
+| --- | --- |
+| That of a VM | Its thread does what the stubs otherwise lock for. Compiled code makes cells with it |
+| `SharedRead` | Any thread does what the stubs otherwise share the lock for, such as finding a key in a `Map` |
+| `SharedWrite` | Any thread reads and overwrites the elements of an array, and appends within its vector by a compare-and-swap |
+
+- **Sections.** The thread stores the cell in a word of its `Instance`, with no fence, compares the header with another word there, does its work and
+  clears the first word. A tagged cell is not black, so that one comparison stands for the tag, the lock, the shape and the write barrier.
+  A section has no poll, waits for nothing, and ends where an operation is called.
+- **Readers** that take no lock test no tag and change none. They do not see a section, so it stores a value before the length, the order word or the
+  structure that tells of it, and moves nothing. Conversions to and from doubles, `shift()`, `splice()` and deletions of properties still set the held bit.
+- **Lockers** first take the tag off, fence all cores (`membarrier()`), and wait until no section names the cell. So code that holds a lock needs to know
+  nothing of tags. A lock bit is set only by a compare-and-swap of the four bytes that include the tag, or by the owner in a section.
+- **Watchpoints** are data, since nothing can be compiled again: the words that headers are compared with. Each VM has one for its own cells, and
+  one is for the two shared tags. When the fences have used up their share of the time, the words are changed so that no cell matches. The threads
+  then lock, and a tag is taken off with no fence. They are changed back within 60 ms of use.
+- **The collector** drops the tag when it visits a cell, and no cell matches while it marks. A sample of the locks that stubs take gives a tag again:
+  the VM's own to a cell of its heap that no other thread has been seen to lock, and otherwise a shared one. That remembers the cell.
+- **Bursts** go on while other threads append to a `SharedWrite` array, if they rest on one load of its length. Such a loop sees the new length within
+  about a million turns, after which it runs its generic copy. To grow the vector is to lock the array.
+
+The first 92 VMs get a tag. The others lock, and so do all if the system refuses `membarrier()`.
 
 ## Striped tables
 
@@ -570,6 +600,7 @@ operations are optimized as in a program without threads, and so are shared ones
   last. Modules that may run again are instantiated under one `ModuleClaim`.
 - **Walk** (`aot/walk/AOTWalkSharing.h`). Around a shared operation the state forgets what it touches, and the loops around count that as written. Its stores
   are not undone for an iteration to run again. What is built for it says `isShared()`. It asks the guards of classes again, even if its holder is new.
+  Only a store that directly follows a store to a slot of the same object keeps that one's tests (`isInRunOfStores()`).
 - **The ledger.** Many optimizations look ahead in the input, and a new one need not know of threads to be safe. The walk notes what is built for another
   operation than the one being walked, and which shared accesses took an address, a position or an older answer. If a shared access has not stood alone,
   the unit is walked again: that operation without guesses, then as written; that loop built once, then taken to do anything; at last the whole unit closed.
@@ -586,7 +617,8 @@ operations are optimized as in a program without threads, and so are shared ones
   - A stray access in a shared form, which corrupts nothing but may be late or torn: under a shared built-in or iteration, on the rest list of a callee if that list
     is shared, and in a closed unit unless the build has `--aot-check=Validate`.
 - **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second
-  might find a value of another type. A loop with a shared operation is at most unrolled.
+  might find a value of another type. A loop with a shared operation is at most unrolled. A test that a slot holds its declared type loads the
+  slot for the read behind it (`loadsSlotOnce()`), and the unit is compiled closed if anything comes between the two.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
   Variables that hold views of one buffer share a mirror only if they are `Confined`.
@@ -694,6 +726,8 @@ A value of either world may be a method or a constant that all threads have. So 
 The analysis needs Link's facts, so a rule of the scan or of Link that rests on nothing else running between two operations cannot ask it. Such a rule does not test `usesThreads`. It ends its condition with `assumeNoRace(program, function, { operations })` or `assumeMainThreadOnly(program, function)` (`aot/facts/AOTRaceAssumptions.h`), which say yes and keep a record. If the analysis then calls a recorded operation `Shared`, `computeFacts` runs the scan, Link and the analysis again, and the answer is no for all that an earlier round called `Shared`. After three such rounds, or once the analysis gives up, it is no for everything. The statistics of those phases add up over the rounds. Whatever else a round leaves in the `Program` must be harmless to the next, or be undone there.
 
 This is not circular: up to the first race that breaks an assumption, Link's facts hold, so the analysis sees both sides of that race. So name an operation for every place that another thread would have to touch to break the rule, and keep `usesThreads` if there is none, or if the rule itself would hide one side from the analysis.
+
+Link follows what the function of a `Thread` returns to `join()` and `asyncJoin()`, so a result keeps its proven types and its small layout. `Thread.current` is a second way to the same object. If the program reads it, or unseen code can run, every `Thread` escapes with its result (`threadsMayFindThemselves()`). The program counts as reading it once it loses sight of the global object, of `Thread` or of its prototype, or may ask a `Thread` for its constructor.
 
 ### Where it could be more precise
 

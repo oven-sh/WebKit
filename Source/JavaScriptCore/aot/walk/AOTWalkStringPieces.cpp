@@ -743,6 +743,22 @@ static bool buildLookupAtPlaceThatTestFound(Walker& walker, const CallByOneRow& 
     return true;
 }
 
+// The usual arm searches by the range. This one must not be what keeps the piece from being dropped, or moved to where it is stored.
+void cutKeyAgainInRareLookup(Walker& walker, Draft& call)
+{
+    const Code& code = walker.code();
+    if (walker.isUnreachable() || !walker.has(Mechanism::Folding) || code.at(walker.currentBlock()).frequency != BlockFrequency::Rare || call.argumentsOperands().size() != 1)
+        return;
+    Reference key = rootForStrings(walker, call.argumentsOperands()[0]);
+    if (!key.isValue() || code.at(key.id()).opcode != Opcode::Substring)
+        return;
+    if (const Block& cut = code.at(code.blockOf(key.id())); !cut.isInLoop || cut.frequency == BlockFrequency::Rare)
+        return;
+    std::optional<PieceOfString> piece = pieceInSight(walker, key);
+    if (Reference again = piece ? buildPieceOfString(walker, piece->string, piece->start, piece->end, code.at(key.id()).origin()) : Reference())
+        call.setArgumentsOperands(singleElementSpan(again));
+}
+
 bool buildLookupOfPieceInMap(Walker& walker, const CallByOneRow& call)
 {
     if (walker.accessesShared(AbstractHeap::CollectionStorage))

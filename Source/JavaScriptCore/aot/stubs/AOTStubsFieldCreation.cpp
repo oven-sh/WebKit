@@ -18,6 +18,7 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsAllocation.h"
 #include "AOTStubsBarriers.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyExtraProperties.h"
 #include "CellLockAssembler.h"
 
@@ -775,7 +776,7 @@ void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
     const GPRReg copy = jit.allocateScratch(StubRegister::T14);
     const Address orderWord(object, offsetOfOrderWord);
 
-    JumpList failed = CellLockAssembler::tryLock(jit, object, bits, scratch);
+    JumpList failed = Ownership::tryEnterOrLock(jit, object, bits, scratch);
     JumpList failedWithLock;
     JumpList hasNoStorage;
     Label locatesSlot = jit.label();
@@ -790,7 +791,7 @@ void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
     Jump isAbsent = branchIfBitsEqual(jit, width, words, bitsBeforeCreation(representation));
     storeInSlotOfCreatedField(jit, representation, Address(address), entry);
     Label isStored = jit.label();
-    CellLockAssembler::unlock(jit, object, bits, scratch);
+    Ownership::leaveOrUnlock(jit, object, bits, scratch);
     jit.move(TrustedImm32(1), jit.result());
     jit.returnToCaller();
 
@@ -816,7 +817,7 @@ void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
     }
 
     failedWithLock.link(&jit);
-    CellLockAssembler::unlock(jit, object, bits, scratch);
+    Ownership::leaveOrUnlock(jit, object, bits, scratch);
     failed.link(&jit);
     jit.move(TrustedImm32(0), jit.result());
     jit.returnToCaller();
