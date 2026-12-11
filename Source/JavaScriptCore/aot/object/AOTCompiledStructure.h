@@ -9,6 +9,7 @@
 
 #include <JavaScriptCore/AOTSlotRepresentation.h>
 #include <JavaScriptCore/Structure.h>
+#include <JavaScriptCore/ThreadLocks.h>
 #include <JavaScriptCore/WriteBarrier.h>
 #include <bit>
 #include <optional>
@@ -253,6 +254,7 @@ public:
         auto* structure = const_cast<CompiledStructure*>(this);
         structure->m_listedFields = listed.fields;
         structure->m_listedSize = static_cast<uint16_t>(listed.size);
+        publicationFence();
         structure->m_listedOrderAndCount = listed.orderAndCount;
     }
 
