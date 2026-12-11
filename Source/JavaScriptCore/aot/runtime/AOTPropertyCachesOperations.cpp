@@ -1630,11 +1630,18 @@ static ALWAYS_INLINE void resolveSubstringKeyOfSharedObject(Instance* instance, 
         instance->state->propertyCaches->tables().tryResolveToRememberedName(*static_cast<JSRopeString*>(asString(property)));
 }
 
-// After an access that may have made an atom of the key. The stubs then find the name by its text.
-static void rememberNameOfKeyOfSharedObject(Instance* instance, JSValue property)
+// A text that is no atom is the name of no property. One that comes again is made an atom, so that the stubs find it.
+static bool keyIsNameOfNothingIn(Instance* instance, JSValue base, JSValue property)
 {
-    if (UniquedStringImpl* uid = property.isString() ? nameOfKeyOfSharedObject(property) : nullptr; uid && uid != instance->vm->propertyNames->underscoreProto.impl())
-        instance->state->propertyCaches->tables().rememberNameOfText(uid);
+    resolveSubstringKeyOfSharedObject(instance, property);
+    if (!base.isObject() || !property.isString() || atomOfKey(property))
+        return false;
+    JSCell* key = property.asCell();
+    const JSCell*& lastKeyWithoutAtom = instance->state->propertyCaches->tables().lastKeyWithoutAtomLike(key);
+    if (nameOfKeyForLeaf(instance, key, lastKeyWithoutAtom == key ? KeyAtomization::Atomize : KeyAtomization::OnlyExisting).kind != KeyNameKind::HasNoAtom)
+        return false;
+    lastKeyWithoutAtom = key;
+    return hasOnlyOrdinaryLookupsOnChain(asObject(base));
 }
 
 static bool isSharedDictionary(JSValue base)
@@ -1689,8 +1696,11 @@ static ALWAYS_INLINE PropertyWalk::SharedLookup lookUpUnlessDueForFiling(Instanc
     if (!uid || uid->isSymbol() || !base.isCell() || (base.asCell()->type() != FinalObjectType && base.asCell()->type() != CompiledObjectType))
         return { };
     Structure* structure = base.asCell()->structure();
-    if (!structure->isUncacheableDictionary() && instance->state->propertyCaches->shouldFile(structure->id(), uid, SlotAccess::Read) && !findSlotOfSharedObject(instance, structure, uid, SlotAccess::Read))
+    if (!structure->isUncacheableDictionary() && instance->state->propertyCaches->shouldFile(structure->id(), uid, SlotAccess::Read) && !findSlotOfSharedObject(instance, structure, uid, SlotAccess::Read)) {
+        // What files it asks again.
+        instance->propertyCaches.missIsDueForFiling = true;
         return { };
+    }
     return PropertyWalk::lookUpInSharedObject(*instance->state, asObject(base), uid, prototypes);
 }
 
@@ -1736,7 +1746,10 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* 
     vm.didSynchronizeWithOtherThreads();
     JSValue base = JSValue::decode(encodedBase);
     JSValue property = JSValue::decode(encodedProperty);
-    resolveSubstringKeyOfSharedObject(instance, property);
+    bool isAbsent = keyIsNameOfNothingIn(instance, base, property);
+    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    if (isAbsent)
+        OPERATION_RETURN(scope, JSValue::encode(jsUndefined()));
     if (JSValue value = lookUpUnlessDueForFiling(instance, base, nameOfKeyOfSharedObject(property)).value)
         OPERATION_RETURN(scope, JSValue::encode(value));
     SharedCellLocker locker { cellToLock(base) };
@@ -1748,7 +1761,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* 
     if (UniquedStringImpl* uid = base.isUndefinedOrNull() ? nullptr : nameOfKeyOfSharedObject(property))
         OPERATION_RETURN(scope, JSValue::encode(getOfSharedObject(instance, base, uid)));
     JSValue value = getByVal(instance, base, property);
-    rememberNameOfKeyOfSharedObject(instance, property);
+    if (UniquedStringImpl* uid = nameOfKeyOfSharedObject(property); uid && uid != vm.propertyNames->underscoreProto.impl())
+        instance->state->propertyCaches->tables().rememberNameOfText(uid);
     OPERATION_RETURN(scope, JSValue::encode(value));
 }
 
@@ -1834,7 +1848,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedByVal, void, (Instance* instance, 
 
     CellLocker locker { cellToLock(base) };
     // That also makes a dictionary of an object whose keys do not come again.
-    bool isTable = (base.isCell() && base.asCell()->classInfo() == JSFinalObject::info()) || (property.isString() && isSharedDictionary(base));
+    Object* compiled = property.isString() ? compiledObjectOrNull(base) : nullptr;
+    bool isTable = compiled ? !(compiled->orderWord() & orderWordHasFieldOutsideSlot) : base.isCell() && base.asCell()->classInfo() == JSFinalObject::info();
     if (isTable && (property.isString() || property.isSymbol()) && operationAOTPutByValGeneric(instance, base.asCell(), property.asCell(), encodedValue) == static_cast<size_t>(LeafAnswer::Yes))
         OPERATION_RETURN(scope);
     OPERATION_RETURN_IF_EXCEPTION(scope);
@@ -1880,12 +1895,9 @@ JSC_DEFINE_JIT_OPERATION(operationAOTHasSharedByVal, size_t, (Instance* instance
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTHasSharedByVal);
     vm.didSynchronizeWithOtherThreads();
     JSValue property = JSValue::decode(encodedProperty);
-    resolveSubstringKeyOfSharedObject(instance, property);
-    UniquedStringImpl* uid = nameOfKeyOfSharedObject(property);
-    bool result = hasOfSharedObject(instance, JSValue::decode(base), uid, property, isIn);
-    if (!uid)
-        rememberNameOfKeyOfSharedObject(instance, property);
-    OPERATION_RETURN(scope, result);
+    bool isAbsent = keyIsNameOfNothingIn(instance, JSValue::decode(base), property);
+    OPERATION_RETURN_IF_EXCEPTION(scope, false);
+    OPERATION_RETURN(scope, !isAbsent && hasOfSharedObject(instance, JSValue::decode(base), nameOfKeyOfSharedObject(property), property, isIn));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTReflectSetOfShared, size_t, (Instance* instance, EncodedJSValue encodedTarget, EncodedJSValue property, EncodedJSValue value, EncodedJSValue receiver))

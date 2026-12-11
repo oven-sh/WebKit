@@ -107,17 +107,6 @@ static bool hasStoreArm(SlotHandlerTableTraits traits, Slot::Kind kind)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-struct ClosureAdditionRegisters {
-    GPRReg closure;
-    GPRReg name;
-    GPRReg value;
-    GPRReg addition;
-    GPRReg storage;
-    GPRReg allocator;
-    GPRReg scratch;
-    FPRReg pair;
-};
-
 #if CPU(X86_64)
 // As SlimClosure::becomeReified(). A call is no access to the sharing analysis, so other threads may be calling a closure whose stores are not Shared.
 [[nodiscard]] static CCallHelpers::Jump tryReplaceHeaderAndWordOfClosure(StubAssembler& jit, const ClosureAdditionRegisters& r)
@@ -199,7 +188,7 @@ static void addFirstPropertyOfClosureAndReturn(StubAssembler& jit, const Closure
     emitLateRefill(jit, refill, cannot);
 }
 
-static void addFirstPropertyOfClosureAndReturn(StubAssembler& jit, const ClosureAdditionRegisters& r, SlotOrigin origin, JumpList& cannot)
+void addFirstPropertyOfClosureAndReturn(StubAssembler& jit, const ClosureAdditionRegisters& r, SlotOrigin origin, JumpList& cannot)
 {
     static_assert(SlimClosure::offsetOfWord() == JSObject::butterflyOffset() && hasOneBitSet(ClosureAddition::numberOfPlaces));
     const GPRReg upperHalfOfWord = r.allocator;

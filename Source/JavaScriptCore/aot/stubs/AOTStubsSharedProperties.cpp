@@ -225,9 +225,11 @@ private:
         return isIndex;
     }
 
-    // Goes on behind the code for a key whose name has no slot.
-    void linkKeysWithoutSlot(JumpList& hasNoSlot, JumpList& keyIsNoCell)
+    // Goes on with a name that has no slot. The text of an index becomes a key that is no cell.
+    void linkNamesWithoutSlot(JumpList& hasNoSlot, JumpList& keyIsNoCell)
     {
+        if (namedBy == NamedBy::Number)
+            return hasNoSlot.link(&jit);
         keyHasNoName.link(&jit);
         keyIsNoCell.append(replaceTextOfIndex());
         slowPath.append(jit.jump());
@@ -235,7 +237,14 @@ private:
         keyIsNoCell.append(replaceTextOfIndex());
     }
 
-    void storeAsOwner(PutMode, GPRReg value);
+    // Where the arms of these kinds have the object.
+    struct StoresInSection {
+        JumpList field;
+        JumpList fieldCreation;
+        JumpList transition;
+        JumpList extraPropertyAddition;
+    };
+    StoresInSection storeAsOwner(PutMode, GPRReg value);
 
     // For a FieldOrInheritedAccessor that keeps the order word of an object without the field.
     Jump branchUnlessOrderLeavesFieldOut()
@@ -309,8 +318,22 @@ private:
         return field;
     }
 
-    // Under the lock. Leaves the holder of an own data property of a dictionary in T14, and its offset in the register of the header.
-    void locateInDictionary(SlotAccess access, JumpList& findsNothing)
+    // For the name in T10 and the structure in the register of the header, which then has the offset and the attributes.
+    void searchPropertyTable(JumpList& isAbsent, JumpList& isUnknown)
+    {
+        findInPropertyTable(jit, { receiver, name, T10, T14, header, T11, payload, IndexRegisterOfObjectLookup(jit) }, isAbsent, isUnknown);
+    }
+
+    // Some of the accesses that find no slot go to the operation, which files one. Leaves the name in T10.
+    void countMiss()
+    {
+        jit.moveDoubleTo64(nameOfKey, T10);
+        jit.load32(Address(receiver, JSCell::structureIDOffset()), T11);
+        countMissOfPair(jit, T11, T10, header, slowPath);
+    }
+
+    // Under the lock. Leaves the holder of an own data property that is no field in T14, and its offset in the register of the header.
+    void locateInPropertyTable(SlotAccess access, JumpList& isAbsent, JumpList& findsNothing)
     {
         const GPRReg object = T14;
         const GPRReg structureAndEntry = header;
@@ -333,32 +356,35 @@ private:
         findsNothing.append(jit.branchIfNotType(object, FinalObjectType));
         findsNothing.append(jit.branchTest8(CCallHelpers::NonZero, Address(object, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetOwnPropertySlot)));
         loadStructureOf(object);
-        findsNothing.append(jit.branchTest32(CCallHelpers::Zero, Address(structureAndEntry, Structure::bitFieldOffset()), TrustedImm32(Structure::s_dictionaryKindBits)));
-        findInPropertyTable(jit, { receiver, name, T10, object, structureAndEntry, T11, payload, jit.reuseScratch(StubRegister::T9) }, findsNothing, findsNothing);
+        searchPropertyTable(isAbsent, findsNothing);
         findsNothing.append(jit.branchTest32(CCallHelpers::NonZero, structureAndEntry, TrustedImm32(stores ? UINT8_MAX : static_cast<int32_t>(PropertyAttribute::AccessorOrCustomAccessorOrValue))));
         jit.urshift32(TrustedImm32(8), structureAndEntry);
     }
 
-    // Leaves the value in T10, or else the empty value.
+    // Leaves in T10 the value, or isNotInTable, or the empty value if it cannot tell.
+    static constexpr int32_t isNotInTable = JSValue::ValueDeleted;
     void searchDictionary()
     {
+        JumpList isAbsent;
         JumpList findsNothing;
-        locateInDictionary(SlotAccess::Read, findsNothing);
+        locateInPropertyTable(SlotAccess::Read, isAbsent, findsNothing);
         jit.loadProperty(T14, header, T10);
-        Jump isLoaded = jit.jump();
+        JumpList isLoaded { jit.jump() };
+        isAbsent.link(&jit);
+        jit.move(TrustedImm32(isNotInTable), T10);
+        isLoaded.append(jit.jump());
         findsNothing.link(&jit);
         jit.move(TrustedImm32(0), T10);
         isLoaded.link(&jit);
     }
 
     // The slow path of a reader that finds the lock taken makes it a shared one.
-    void loadValueInDictionaryIntoT10()
+    void loadValueInDictionaryIntoT10(JumpList& isAbsent)
     {
         auto loadSlotOfThread = [&] {
             jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), T11);
             jit.loadPtr(Address(T11, VM::offsetOfSlotOfMachineCode()), T11);
         };
-        slowPath.append(jit.branchIfNotObject(receiver));
         JumpList isInUse = Ownership::tryEnterOrLock(jit, receiver, T14, T11, Ownership::Use::Read);
         searchDictionary();
         Ownership::leaveOrUnlock(jit, receiver, T11);
@@ -376,7 +402,10 @@ private:
         CellLockAssembler::unlockShared(jit, T11);
         isUnlocked.link(&jit);
         slowPath.append(jit.branchTest64(CCallHelpers::Zero, T10));
+        isAbsent.append(jit.branch64(CCallHelpers::Equal, T10, TrustedImm32(isNotInTable)));
     }
+
+    void lookInObjects(ObjectLookupQuestion, FPRReg object, FPRReg structureOfHolder, JumpList& isAbsent);
 
     void returnWord(auto word)
     {
@@ -409,6 +438,102 @@ private:
     JumpList slowPath;
     JumpList keyHasNoName;
 };
+
+// lookUpInSharedObject(), for a name that is no field. Falls through if it finds a property, and a read then has the value in T10.
+void Access::lookInObjects(ObjectLookupQuestion question, FPRReg object, FPRReg structureOfHolder, JumpList& isAbsent)
+{
+    const GPRReg uid = T10;
+    const GPRReg holder = T14;
+    const GPRReg structure = header;
+    const Address flags(holder, JSCell::typeInfoFlagsOffset());
+    const Address bitsOfStructure(structure, Structure::bitFieldOffset());
+    slowPath.append(jit.branchIfNotObject(receiver));
+    if (namedBy == NamedBy::Number) {
+        loadNameIntoT10();
+        jit.move64ToDouble(uid, nameOfKey);
+    }
+    countMiss();
+    // The rest counts on the order of loads.
+    if (!isX86_64())
+        return loadValueInDictionaryIntoT10(slowPath);
+
+    JumpList climbs;
+    slowPath.append(jit.branchTest32(CCallHelpers::Zero, Address(uid, StringImpl::lengthMemoryOffset())));
+    jit.move(receiver, holder);
+    Label asksObject = jit.label();
+    jit.move64ToDouble(holder, object);
+    Jump isOrdinary = jit.branchTest8(CCallHelpers::Zero, flags, TrustedImm32(OverridesGetOwnPropertySlot | OverridesGetPrototype | HasStaticPropertyTable));
+    slowPath.append(jit.branchTest8(CCallHelpers::NonZero, flags, TrustedImm32(OverridesGetPrototype)));
+    slowPath.append(jit.branchTest32(CCallHelpers::NonZero, Address(uid, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIsSymbol())));
+    slowPath.append(branchIfNotCompiledObjectOfThisImage(jit, holder));
+    JumpList isNoField;
+    locateFieldOfObject(jit, { .receiver = receiver, .name = T11, .uid = uid, .object = holder, .structure = InvalidGPRReg, .size = InvalidGPRReg, .vector = payload, .index = header }, ObjectLookupName::IsGivenByUID, isNoField, slowPath);
+    slowPath.append(jit.jump());
+    isNoField.link(&jit);
+    climbs.append(jit.branchTest32(CCallHelpers::Zero, Address(holder, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)));
+    loadStructure(jit, holder, structure);
+    loadExtraPropertiesByStructure(jit, holder, structure, T11, payload, slowPath);
+    slowPath.append(CellLockAssembler::branchIfLocked(jit, holder, T11));
+    loadStructure(jit, holder, T11);
+    slowPath.append(jit.branchPtr(CCallHelpers::NotEqual, T11, structure));
+    jit.move(payload, holder);
+    slowPath.append(jit.branchIfNotType(holder, FinalObjectType));
+
+    isOrdinary.link(&jit);
+    jit.load32(Address(holder, JSCell::structureIDOffset()), structure);
+    // That of extra properties can be, since the lock that is held is not theirs.
+    slowPath.append(jit.branchTest32(CCallHelpers::NonZero, structure, TrustedImm32(StructureID::nukedStructureIDBit)));
+    jit.move64ToDouble(structure, structureOfHolder);
+    Jump hasNoElements = jit.branchTest8(CCallHelpers::Zero, Address(holder, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(IndexingShapeMask));
+    jit.loadPtr(Address(uid, StringImpl::dataOffset()), T11);
+    jit.load8(Address(T11), T11);
+    jit.sub32(TrustedImm32('0'), T11);
+    slowPath.append(jit.branch32(CCallHelpers::BelowOrEqual, T11, TrustedImm32(9)));
+    hasNoElements.link(&jit);
+    decodeStructureID(jit, structure);
+    Jump isDictionary = jit.branchTest32(CCallHelpers::NonZero, bitsOfStructure, TrustedImm32(Structure::s_dictionaryKindBits));
+
+    auto validate = [&] {
+        jit.moveDoubleTo64(object, payload);
+        slowPath.append(CellLockAssembler::branchIfLocked(jit, payload, T11));
+        jit.moveDoubleTo64(structureOfHolder, T11);
+        slowPath.append(jit.branch32(CCallHelpers::NotEqual, T11, Address(holder, JSCell::structureIDOffset())));
+    };
+    JumpList isNotListed;
+    searchPropertyTable(isNotListed, slowPath);
+    if (question == ObjectLookupQuestion::Read) {
+        slowPath.append(jit.branchTest32(CCallHelpers::NonZero, header, TrustedImm32(static_cast<int32_t>(PropertyAttribute::AccessorOrCustomAccessorOrValue))));
+        jit.urshift32(TrustedImm32(8), header);
+        jit.loadProperty(holder, header, T10);
+        slowPath.append(jit.branchTest64(CCallHelpers::Zero, T10));
+    }
+    validate();
+    JumpList isFound { jit.jump() };
+
+    isDictionary.link(&jit);
+    jit.moveDoubleTo64(object, payload);
+    slowPath.append(jit.branchPtr(CCallHelpers::NotEqual, payload, receiver));
+    JumpList isNotInDictionary;
+    loadValueInDictionaryIntoT10(isNotInDictionary);
+    isFound.append(jit.jump());
+    isNotInDictionary.link(&jit);
+    jit.moveDoubleTo64(nameOfKey, uid);
+    jit.move(receiver, holder);
+    climbs.append(jit.jump());
+
+    isNotListed.link(&jit);
+    validate();
+    jit.move(payload, holder);
+    climbs.link(&jit);
+    if (question != ObjectLookupQuestion::HasOwn) {
+        loadStructure(jit, holder, structure);
+        jit.load64(Address(structure, Structure::prototypeOffset()), holder);
+        slowPath.append(jit.branchTest64(CCallHelpers::Zero, holder));
+        jit.branchIfCell(holder).linkTo(asksObject, &jit);
+    }
+    isAbsent.append(jit.jump());
+    isFound.link(&jit);
+}
 
 void Access::read(RunsCode runsCode)
 {
@@ -505,6 +630,12 @@ void Access::read(RunsCode runsCode)
         slowPath.append(jit.branch32(CCallHelpers::Equal, T10, TrustedImm32(countsAreListed)));
         returnInt32InT10();
     });
+    if (!jit.options().useWideReferences) {
+        armFor({ Slot::Kind::ClosureName }, [&](const CachedSlot&) {
+            loadNumberOfFunctionIntoT11();
+            returnCachedNameOfFunction(jit, T11, T10, T14, slowPath);
+        });
+    }
     armFor({ Slot::Kind::Variable }, [&](const CachedSlot& slot) {
         const FieldAddressRegisters variable { .object = header, .slotData = payload, .extensionWordOffset = T11, .address = T11, .representation = T14 };
         FieldReadExits exits;
@@ -583,12 +714,12 @@ void Access::read(RunsCode runsCode)
     slowPath.append(jit.branchIfNotBoolean(receiver, T10));
     readAbovePrimitive(AOT_INSTANCE_OFFSET(propertyCaches.booleanStructureID));
 
-    if (namedBy == NamedBy::Key) {
-        linkKeysWithoutSlot(hasNoSlot, keyIsNoCell);
-        loadValueInDictionaryIntoT10();
-        returnWord(T10);
-    } else
-        hasNoSlot.link(&jit);
+    linkNamesWithoutSlot(hasNoSlot, keyIsNoCell);
+    JumpList isAbsent;
+    lookInObjects(ObjectLookupQuestion::Read, number, numberScratch, isAbsent);
+    returnWord(T10);
+    isAbsent.link(&jit);
+    returnWord(TrustedImm64(JSValue::ValueUndefined));
 
     slowPath.link(&jit);
     if (runsCode == RunsCode::Yes) {
@@ -611,8 +742,9 @@ void Access::read(RunsCode runsCode)
 }
 
 // The commonest stores, with no lock and no barrier. Falls through with the slot as it was.
-void Access::storeAsOwner(PutMode mode, GPRReg value)
+Access::StoresInSection Access::storeAsOwner(PutMode mode, GPRReg value)
 {
+    StoresInSection others;
     const Address orderWord(receiver, offsetOfOrderWord);
     auto leave = [&] {
         Ownership::emitEndSection(jit);
@@ -636,12 +768,13 @@ void Access::storeAsOwner(PutMode mode, GPRReg value)
         leave();
     };
     armFor({ Slot::Kind::FieldCreation }, [&](const CachedSlot& slot) {
-        otherwise.append(slot.branchUnlessFlag(jit, Slot::remembersOrder));
-        otherwise.append(slot.branchIfFlag(jit, Slot::isOutOfLine));
+        JumpList& isOther = jit.options().hasOneInstance ? others.fieldCreation : otherwise;
+        isOther.append(slot.branchUnlessFlag(jit, Slot::remembersOrder));
+        isOther.append(slot.branchIfFlag(jit, Slot::isOutOfLine));
         jit.and32(TrustedImm32(SlotData::maxOffset), payload, T11);
         Jump isFilled = jit.branchTest64(CCallHelpers::NonZero, word);
         slot.loadSecondPayloadWord(jit, T14);
-        otherwise.append(jit.branch32(CCallHelpers::NotEqual, orderWord, T14));
+        isOther.append(jit.branch32(CCallHelpers::NotEqual, orderWord, T14));
         jit.store64(value, word);
         slot.loadHiddenWordOffset(jit, T11);
         jit.add32(TrustedImm32(1 << orderWordCountShift), T14);
@@ -652,8 +785,9 @@ void Access::storeAsOwner(PutMode mode, GPRReg value)
         isFilled.link(&jit);
         overwriteField();
     });
+    others.extraPropertyAddition.append(jit.branch32(CCallHelpers::Equal, T10, TrustedImm32(static_cast<uint8_t>(Slot::Kind::ExtraPropertyAddition))));
     armFor({ Slot::Kind::Field }, [&](const CachedSlot& slot) {
-        otherwise.append(slot.branchUnlessFlag(jit, Slot::fieldTakesAnyValue));
+        (jit.options().hasOneInstance ? others.field : otherwise).append(slot.branchUnlessFlag(jit, Slot::fieldTakesAnyValue));
         jit.and32(TrustedImm32(SlotData::maxOffset), payload, T11);
         otherwise.append(jit.branchTest64(CCallHelpers::Zero, word));
         overwriteField();
@@ -663,7 +797,7 @@ void Access::storeAsOwner(PutMode mode, GPRReg value)
         leave();
     });
     armFor({ Slot::Kind::Transition }, [&](const CachedSlot& slot) {
-        otherwise.append(slot.branchIfFlag(jit, Slot::growsStorage));
+        others.transition.append(slot.branchIfFlag(jit, Slot::growsStorage));
         storeOwnWord(slot);
         jit.store32(payload, Address(receiver, JSCell::structureIDOffset()));
         leave();
@@ -682,6 +816,7 @@ void Access::storeAsOwner(PutMode mode, GPRReg value)
     });
     otherwise.link(&jit);
     Ownership::emitEndSection(jit);
+    return others;
 }
 
 void Access::store(PutMode mode)
@@ -730,8 +865,7 @@ void Access::store(PutMode mode)
         findSlot(accessFor(mode), Address(receiver, JSCell::structureIDOffset()), hasNoSlot);
     }
     Label hasSlot = jit.label();
-    if (Ownership::isOn())
-        storeAsOwner(mode, value);
+    StoresInSection inSection = Ownership::isOn() ? storeAsOwner(mode, value) : StoresInSection();
 
     armFor({ Slot::Kind::Value }, [&](const CachedSlot& slot) {
         lock();
@@ -761,6 +895,7 @@ void Access::store(PutMode mode)
             slowPath.append(branchIfNotOfThisRealm(jit, T11));
         }
         lock();
+        (slot.kind() == Slot::Kind::Field ? inSection.field : inSection.fieldCreation).link(&jit);
         failedWithLock.append(jit.branchTest32(CCallHelpers::NonZero, orderWord, TrustedImm32(integrityBitsBlockingStore(operationFor(mode)))));
         Label locates = jit.label();
         JumpList hasNoStorage;
@@ -808,6 +943,7 @@ void Access::store(PutMode mode)
         const ExtraPropertyRegisters registers { .object = receiver, .extraProperties = T10, .wordIndex = T11, .scratch = T14, .objectIsLocked = true };
         ExtraPropertyAdditionExits exits;
         lock();
+        inSection.extraPropertyAddition.link(&jit);
         addExtraProperty(jit, slot, registers, value, exits);
         failedWithLock.append(exits.isNotExtensible);
         failedWithLock.append(exits.cannot);
@@ -823,6 +959,7 @@ void Access::store(PutMode mode)
     });
     armFor({ Slot::Kind::Transition }, [&](const CachedSlot& slot) {
         lock();
+        inSection.transition.link(&jit);
         Jump growsStorage = slot.branchIfFlag(jit, Slot::growsStorage);
         slot.loadOwnWordIndex(jit, T11);
         storeAtWordInT11(slot, receiver);
@@ -897,6 +1034,12 @@ void Access::store(PutMode mode)
         unlock();
         returnAfterStoring(jit, T10, value);
     });
+    // That takes one atomic step, which fails if the closure is locked or has got a property.
+    if (isX86_64()) {
+        armFor({ Slot::closureAddition }, [&](const CachedSlot&) {
+            addFirstPropertyOfClosureAndReturn(jit, { .closure = receiver, .name = name, .value = value, .addition = T10, .storage = spare, .allocator = T11, .scratch = T14, .pair = number }, namedBy == NamedBy::Key ? SlotOrigin::ByVal : SlotOrigin::ById, slowPath);
+        });
+    }
     if (mode != PutMode::Define) {
         Jump callsSetter;
         armFor({ Slot::Kind::FieldOrInheritedAccessor }, [&](const CachedSlot& slot) {
@@ -938,11 +1081,12 @@ void Access::store(PutMode mode)
     }
 
     if (namedBy == NamedBy::Key) {
-        linkKeysWithoutSlot(hasNoSlot, keyIsNoCell);
+        linkNamesWithoutSlot(hasNoSlot, keyIsNoCell);
         slowPath.append(jit.branchIfNotObject(receiver));
         slowPath.append(jit.branchIfNotString(name));
+        countMiss();
         slowPath.append(Ownership::tryEnterOrLock(jit, receiver, spare, T10));
-        locateInDictionary(accessFor(mode), failedWithLock);
+        locateInPropertyTable(accessFor(mode), failedWithLock, failedWithLock);
         jit.storeProperty(value, T14, header, T10);
         unlock();
         returnAfterStoring(jit, T14, value);
@@ -1013,12 +1157,12 @@ void Access::test(PresenceQuestion question)
         slowPath.append(jit.jump());
     });
 
-    if (namedBy == NamedBy::Key) {
-        hasNoSlot.append(jit.jump());
-        linkKeysWithoutSlot(hasNoSlot, keyIsNoCell);
-        loadValueInDictionaryIntoT10();
-        isPresent.append(jit.jump());
+    hasNoSlot.append(jit.jump());
+    linkNamesWithoutSlot(hasNoSlot, keyIsNoCell);
+    lookInObjects(question == PresenceQuestion::In ? ObjectLookupQuestion::In : ObjectLookupQuestion::HasOwn, jit.allocateScratch(FPRInfo::fpRegT0), jit.allocateScratch(FPRInfo::fpRegT1), isAbsent);
+    isPresent.append(jit.jump());
 
+    if (namedBy == NamedBy::Key) {
         keyIsNoCell.link(&jit);
         slowPath.append(jit.branchIfNotInt32(name));
         JumpList looksAgain;
@@ -1036,8 +1180,7 @@ void Access::test(PresenceQuestion question)
         if (question == PresenceQuestion::In)
             emitRequireNoElementsAbove(jit, receiver, T10, T11, slowPath);
         isAbsent.append(jit.jump());
-    } else
-        hasNoSlot.link(&jit);
+    }
 
     slowPath.link(&jit);
     OperationCall call { .secondArgumentIn = receiver, .thirdArgumentIn = name };
