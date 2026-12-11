@@ -89,7 +89,7 @@ public:
     using Object = HashMap<RefPtr<UniquedStringImpl>, Entry, IdentifierRepHash>;
     using Array = Vector<Entry>;
     struct Entry {
-        JSValue value;
+        unsigned value { 0 }; // Where record() put it.
         WTF::Range<unsigned> range;
         Variant<std::monostate, Object, Array> properties;
     };
@@ -98,11 +98,13 @@ public:
 
     const Entry& root() const LIFETIME_BOUND { return m_root; }
 
-    JSValue record(JSValue value)
+    unsigned record(JSValue value)
     {
         m_values.appendWithCrashOnOverflow(value);
-        return value;
+        return m_values.size() - 1;
     }
+
+    JSValue valueOf(const Entry& entry) const { return m_values.at(entry.value); }
 
     void setRoot(Entry root)
     {

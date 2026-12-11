@@ -94,7 +94,7 @@ void JSWebAssemblyMemory::associateArrayBuffer(JSGlobalObject* globalObject, boo
         ASSERT(data);
         if (shouldBeFixedLength) {
             auto destructor = createSharedTask<void(void*)>([protectedHandle = WTF::move(protectedHandle)] (void*) { });
-            m_buffer = ArrayBuffer::createFromBytes({ static_cast<const uint8_t*>(data), size }, WTF::move(destructor));
+            m_buffer = ArrayBuffer::createFromBytesInPlace({ static_cast<const uint8_t*>(data), size }, WTF::move(destructor));
         } else {
             // The buffer must not advertise a length this platform could never grow the memory to, so the
             // ceiling is what can be allocated rather than what the address type may declare.
@@ -173,7 +173,7 @@ JSArrayBuffer* JSWebAssemblyMemory::buffer(JSGlobalObject* globalObject)
         size_t size = m_memory->size();
         ASSERT(memory);
         auto destructor = createSharedTask<void(void*)>([protectedHandle = WTF::move(protectedHandle)] (void*) { });
-        m_buffer = ArrayBuffer::createFromBytes({ static_cast<const uint8_t*>(memory), size }, WTF::move(destructor));
+        m_buffer = ArrayBuffer::createFromBytesInPlace({ static_cast<const uint8_t*>(memory), size }, WTF::move(destructor));
         m_buffer->makeWasmMemory();
         if (m_memory->sharingMode() == MemorySharingMode::Shared)
             m_buffer->makeShared();

@@ -1247,6 +1247,9 @@ public:
 
     // AlignedMemoryAllocators
     std::unique_ptr<FastMallocAlignedMemoryAllocator> fastMallocAllocator;
+#if BUSE(HARDENED_MALLOC)
+    std::unique_ptr<FastMallocAlignedMemoryAllocator> fastMallocCellAllocator;
+#endif
     std::unique_ptr<GigacageAlignedMemoryAllocator> primitiveGigacageAllocator;
     std::unique_ptr<StructureAlignedMemoryAllocator> structureAllocator;
     std::unique_ptr<CagedAlignedMemoryAllocator> cagedAllocator;
@@ -1276,6 +1279,23 @@ public:
     
     // Whenever possible, use subspaceFor<CellType>(vm) to get one of these subspaces.
     CompleteSubspace cellSpace;
+#if BUSE(HARDENED_MALLOC)
+    CompleteSubspace arrayWithStorageCellSpace;
+    CompleteSubspace bigIntCellSpace;
+    CompleteSubspace savedFrameCellSpace;
+    CompleteSubspace compactTableCellSpace;
+
+    // Each of these kinds of cells lies apart from the other cells.
+    CompleteSubspace& arrayWithStorageSpace() LIFETIME_BOUND { return arrayWithStorageCellSpace; }
+    CompleteSubspace& bigIntSpace() LIFETIME_BOUND { return bigIntCellSpace; }
+    CompleteSubspace& savedFrameSpace() LIFETIME_BOUND { return savedFrameCellSpace; }
+    CompleteSubspace& compactTableSpace() LIFETIME_BOUND { return compactTableCellSpace; }
+#else
+    CompleteSubspace& arrayWithStorageSpace() LIFETIME_BOUND { return cellSpace; }
+    CompleteSubspace& bigIntSpace() LIFETIME_BOUND { return cellSpace; }
+    CompleteSubspace& savedFrameSpace() LIFETIME_BOUND { return cellSpace; }
+    CompleteSubspace& compactTableSpace() LIFETIME_BOUND { return cellSpace; }
+#endif
     CompleteSubspace destructibleObjectSpace;
 
 #define DECLARE_ISO_SUBSPACE(name, heapCellType, type) \
