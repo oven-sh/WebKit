@@ -17,6 +17,9 @@ constexpr StubKey getSharedByVal() { return StubKey(StubFamily::GetSharedByVal);
 // The empty value says nothing.
 constexpr StubKey findSharedById() { return StubKey(StubFamily::FindSharedById); }
 constexpr StubKey findSharedByVal() { return StubKey(StubFamily::FindSharedByVal); }
+// These ask the answers of a site for SiteUse::Read, and then go on by name.
+constexpr StubKey getSharedAtSite(bool asksShapeFirst) { return StubKey(StubFamily::GetSharedAtSite).withForm(asksShapeFirst); }
+constexpr StubKey findSharedAtSite(bool asksShapeFirst) { return StubKey(StubFamily::FindSharedAtSite).withForm(asksShapeFirst); }
 constexpr StubKey putSharedById(PutMode mode) { return StubKey(StubFamily::PutSharedById).withForm(static_cast<uint8_t>(mode)); }
 constexpr StubKey putSharedByVal(PutMode mode) { return StubKey(StubFamily::PutSharedByVal).withForm(static_cast<uint8_t>(mode)); }
 // Leaves the barrier to its caller.
@@ -34,6 +37,9 @@ constexpr StubKey callForSharedObject(OperationOnSharedObject operation) { retur
 
 // The one of the above that does the same with the same operands, or else the given stub.
 StubKey stubForSharedReceiver(StubKey);
+
+// This thread may have seen a change of a prototype that its caches do not know of yet.
+CCallHelpers::Jump branchIfChainChangesArePosted(StubAssembler&, GPRReg scratch);
 
 } } // namespace JSC::AOT
 
