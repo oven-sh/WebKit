@@ -633,7 +633,7 @@ public:
         Locker locker { m_lock };
         if (slots <= m_capacity.load())
             return true;
-        const uint64_t capacity = roundUpToMultipleOf<2>(slots + slots / 2);
+        const uint64_t capacity = std::max<uint64_t>(roundUpToMultipleOf<2>(slots + slots / 2), smallestCapacity);
         if (m_isUsed || capacity > CompactTable::maxCapacity || !m_memory.tryGrow(vm.heap, sizeFor(capacity)))
             return false;
         m_capacity.store(capacity);
@@ -643,14 +643,13 @@ public:
     // With wide columns, and too large to need an allocator or a sweep. Only its header is initialized.
     CompactTable* createTable(VM& vm, uint32_t count)
     {
-        constexpr uint32_t smallest = 1024;
-        static_assert(smallest * sizeof(EncodedJSValue) > MarkedSpace::largeCutoff && smallest <= StripedTableInternal::numberOfParts * Segment::capacity * 3 / 2);
+        static_assert(smallestCapacity * sizeof(EncodedJSValue) > MarkedSpace::largeCutoff);
         {
             Locker locker { m_lock };
             m_isUsed = true;
         }
         RELEASE_ASSERT(count <= m_capacity.load());
-        const uint32_t capacity = std::clamp<uint32_t>(roundUpToMultipleOf<2>(count + count / 8), smallest, m_capacity.load());
+        const uint32_t capacity = std::clamp<uint32_t>(roundUpToMultipleOf<2>(count + count / 8), smallestCapacity, m_capacity.load());
         auto* table = new (NotNull, m_memory.allocate([&] { return allocateCell<CompactTable>(vm, sizeFor(capacity)); })) CompactTable(vm, CompactTable::structureOf(vm));
         table->m_capacity = capacity;
         table->m_indexBits = CompactTable::markedIndexBits(CompactTable::indexBitsFor(capacity));
@@ -662,6 +661,7 @@ public:
 
 private:
     using Width = CompactTable::Width;
+    static constexpr uint32_t smallestCapacity = MarkedBlock::blockSize / 2 / sizeof(EncodedJSValue);
     size_t sizeFor(uint32_t capacity) const { return CompactTable::allocationSize(capacity, Width::Wide, m_valueWidth); }
 
     std::atomic<uint32_t> m_numberOfSegments { 0 };
