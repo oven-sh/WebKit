@@ -909,6 +909,9 @@ bool SharedAccessScope::meetsOtherThreads(const Draft& draft, const Effects& eff
         static constexpr OpcodeSet readSecondList { Opcode::AppendElements, Opcode::AppendMembers, Opcode::AppendValuesOfMap, Opcode::AppendSpread, Opcode::AppendIterable, Opcode::TryCopyFilledElements, Opcode::TryPutElements, Opcode::CopyElements, Opcode::CopyElementsDown, Opcode::CountCopyableElements };
         if (draft.numberOfOperands() && operandKindOf(draft.opcode, 0) == OperandKind::Array && !readSecondList.contains(draft.opcode) && !effects.mayRunOtherCode() && isUnpublishedForSharedAccess(walker, draft.operand(0)))
             return false;
+        // The prototypes of an unpublished object are shared all the same, and the stubs for one thread search them without a lock.
+        if (m_isShared && (input.opcode() == Opcode::PropGet || input.opcode() == Opcode::ElemGet) && isUnpublishedForSharedAccess(walker, holderOfSharedAccess(walker, input)))
+            heaps.add(AbstractHeap::NamedProperties);
         break;
     }
     return touch(effects, heaps);
