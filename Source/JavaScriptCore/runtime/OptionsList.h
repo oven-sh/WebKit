@@ -543,6 +543,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, useJSThreadCoreChanges, true, Normal, "On Linux, the native thread of a VM leaves a core that another is using."_s) \
     v(Bool, useJSThreadMigration, false, Normal, "A Thread that waits in compiled code may go on with another VM, and on another stack."_s) \
     v(Bool, jsThreadsMoveAtEveryWait, false, Normal, "For tests of useJSThreadMigration."_s) \
+    v(Unsigned, jsThreadsPreemptAtPolls, 0, Normal, "For tests. After a wait or a time slice, the Threads of a VM take turns at every poll, up to so many times."_s) \
     v(Bool, logJSThreadScheduler, false, Normal, "Print what the scheduler has done whenever no Thread is left."_s) \
     v(Bool, gcAtEnd, false, Normal, "If true, the jsc CLI will do a GC before exiting"_s) \
     v(Bool, forceGCSlowPaths, false, Normal, "If true, we will force all JIT fast allocations down their slow paths."_s) \

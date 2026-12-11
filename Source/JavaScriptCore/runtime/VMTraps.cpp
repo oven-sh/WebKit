@@ -503,6 +503,9 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
 
         case NeedWatchdogCheck:
             ASSERT(vm.watchdog());
+            // The Threads that have entered the VM are parked. The first to go on starts it again.
+            if (vm.isThreadVM() && !vm.entryScope && vm.watchdog()->isActive())
+                vm.watchdog()->exitedVM();
             if (!vm.watchdog()->isActive() || !vm.watchdog()->shouldTerminate(vm.entryScope->globalObject())) [[likely]]
                 continue;
             if (vm.group() && !vm.isThreadVM())
