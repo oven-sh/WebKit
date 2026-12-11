@@ -334,7 +334,7 @@ void Classifier::findModulesThatStartAlone(const BitVector& maySpawn)
     if (m_program.entries.size() > 1 && maySpawn.get(m_flow.unknownCode.index()))
         return;
     for (size_t index : alone) {
-        if (Activation body = m_flow.bodiesOfModules[index])
+        if (Activation body = m_flow.bodiesOfModules[index]; body && !mayRunAgain(m_program.modules[index]))
             m_startsAlone.set(body.index());
     }
 }
