@@ -17,6 +17,7 @@
 #include <linux/futex.h>
 #include <sys/auxv.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <wtf/NumberOfCores.h>
 #include <wtf/OSAllocator.h>
@@ -99,6 +100,11 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
 bool ThreadCarrierPool::canHost(const Survey& survey) const
 {
     return survey.host && (!survey.fewestFibers || isFull(survey)) && survey.numberOfRunning < m_numberOfCores;
+}
+
+bool ThreadCarrierPool::hasFreeCore(const Survey& survey) const
+{
+    return survey.numberOfRunning + !m_root.isInBlockingCall() < m_numberOfCores;
 }
 
 size_t ThreadCarrierPool::numberOfWorkersNeeded(const Survey& survey) const
@@ -212,7 +218,7 @@ ThreadCarrier& ThreadCarrierPool::findCarrier(ThreadWorker& worker, ThreadCarrie
                 }
                 return *carrier;
             }
-            if (now - start >= patience)
+            if (now - start >= patience || (!hasFreeCore(found) && !(found.numberOfUnstarted && !found.victim && canHost(found) && now - start < timeToSpin / 4)))
                 break;
             // Each look takes cache lines away from the carriers that are running.
             MonotonicTime next = now + std::clamp((now - start) / 4, 0.25_us, 4_us) * std::min<uint32_t>(m_lookouts.load() / oneSpinningWorker, 4);
@@ -223,7 +229,12 @@ ThreadCarrier& ThreadCarrierPool::findCarrier(ThreadWorker& worker, ThreadCarrie
 
         // While carriers hand off to each other, one worker keeps looking now and then, or each of them would have to wake one.
         bool isBusy = std::exchange(activity, found.activity) != found.activity || found.numberWithNews || found.numberOfUnstarted;
-        bool naps = isBusy && !(m_lookouts.fetch_or(workerNapsBit) & workerNapsBit);
+        bool leavesItToMonitor = isBusy && !hasFreeCore(found);
+        if (leavesItToMonitor) {
+            m_lookouts |= monitorLooksBit;
+            wakeMonitorIfAsleep();
+        }
+        bool naps = isBusy && !leavesItToMonitor && !(m_lookouts.fetch_or(workerNapsBit) & workerNapsBit);
         uint32_t state = naps ? ThreadWorker::Napping : ThreadWorker::Sleeping;
         worker.state.store(state);
         bool isLast = !(m_lookouts -= oneSpinningWorker);
@@ -381,7 +392,7 @@ bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
     assertIsHeld(m_lock);
     VM& rootVM = m_group.rootVM();
     unsigned index = m_numberOfCarriers;
-    if (!m_realm || index - m_numberOfRetiredCarriers > Options::maxJSThreads() || !cageHasRoomForThread(rootVM, false))
+    if (!m_realm || index >= UINT16_MAX || index - m_numberOfRetiredCarriers > Options::maxJSThreads() || !cageHasRoomForThread(rootVM, false))
         return false;
     std::unique_ptr<ThreadCarrier> carrier { new ThreadCarrier(*this, index) };
     RoomForVMOfThread room { m_instanceOfRealm };
@@ -496,6 +507,18 @@ uint64_t ThreadCarrierPool::numberOfLiveThreads() const
     return count;
 }
 
+// A Thread cannot fail to park, so it is refused while there is still room for the frames of all that have yet to.
+NEVER_INLINE bool ThreadCarrierPool::hasRoomForMoreThreads()
+{
+    if (!m_hasLimitOnMemory || numberOfLiveThreads() < startsBetweenLooksForRoom / 2)
+        return true;
+    size_t size = 64 * MB + survey(m_root, MonotonicTime::now()).numberOfUnstarted * 4 * KB;
+    void* room = OSAllocator::tryReserveAndCommit(size);
+    if (room)
+        OSAllocator::releaseDecommitted(room, size, 0);
+    return room;
+}
+
 // Counts a new thread, unless it returns false.
 bool ThreadCarrierPool::tryActivate(ThreadCarrier& starter, JSGlobalObject* realm)
 {
@@ -524,6 +547,8 @@ bool ThreadCarrierPool::tryActivate(ThreadCarrier& starter, JSGlobalObject* real
     }
     if (!m_monitor) {
         m_root.m_client = &m_scheduler.client();
+        rlimit limitOfData;
+        m_hasLimitOnMemory = hasAddressSpaceLimit() || (!getrlimit(RLIMIT_DATA, &limitOfData) && limitOfData.rlim_cur != RLIM_INFINITY);
         m_numberOfCores = WTF::numberOfProcessorCores();
         m_targetSize = std::min(Options::jsThreadCarriers() ?: m_numberOfCores, Options::maxJSThreads());
         if (!tryGiveStack(m_root.m_homeWorker) || !(m_monitor = Thread::tryCreate("JS Monitor"_s, [this] { runMonitor(); })))
@@ -611,6 +636,16 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
         carrier.request(ThreadCarrier::Tidy);
         return true;
     }
+    if (carrier.m_isAway && !m_lends.load() && !m_isShuttingDown) [[unlikely]] {
+        carrier.m_requests.fetch_or(ThreadCarrier::Preempt);
+        carrier.m_vm->traps().fireTrap(VMTraps::NeedSafepoint);
+        if (inbox & ThreadCarrier::isInEventLoopBit) {
+            carrier.m_client->postTask(*carrier.m_vm, [](VM& vm) {
+                ThreadCarrier::of(vm).goHome();
+            });
+        }
+        return true;
+    }
     if (carrier.isRoot())
         return false;
 
@@ -686,12 +721,8 @@ void ThreadCarrierPool::runMonitor()
     Locker locker { m_lock };
     constexpr unsigned long hasFSGSBase = 2;
     m_threadPointerOfMonitor = currentThreadPointer();
-    // Both find a thread by its kernel ID.
-    bool isObserved = m_group.rootVM().watchdog();
-#if ENABLE(SAMPLING_PROFILER)
-    isObserved |= !!m_group.rootVM().samplingProfiler();
-#endif
-    m_lends.store(Options::useJSThreadLending() && (getauxval(AT_HWCAP2) & hasFSGSBase) && !isObserved && !m_isShuttingDown);
+    // A watchdog goes by the CPU time of the kernel thread.
+    m_lends.store(Options::useJSThreadLending() && (getauxval(AT_HWCAP2) & hasFSGSBase) && m_mayLend && !m_group.rootVM().watchdog() && !m_isShuttingDown);
 
     uint64_t activity = 0;
     for (bool wasBusy = true; m_hasMonitor.load();) {
@@ -711,7 +742,7 @@ void ThreadCarrierPool::runMonitor()
         isBusy |= std::exchange(activity, found.activity) != found.activity || found.numberWithNews || found.numberOfUnstarted;
         if (found.due)
             found.due->hurry();
-        else if (numberOfWorkersNeeded(found) && m_lookouts.load() < oneSpinningWorker)
+        else if ((numberOfWorkersNeeded(found) && m_lookouts.load() < oneSpinningWorker) || (m_lookouts.load() == monitorLooksBit && hasFreeCore(found)))
             tryWakeWorker();
         if (found.numberWithNews || found.numberOfUnstarted)
             next = std::min(next, now + (!found.numberOfUnstarted || found.victim || isFull(found) || found.numberOfEmpty ? 1_ms : 20_us));
@@ -821,10 +852,7 @@ void ThreadCarrierPool::shutDown()
     if (!m_monitor)
         return;
     m_root.failUnstarted();
-    {
-        SuspendLocksScope suspendLocks;
-        m_root.goHome();
-    }
+    m_root.goHome();
 
     BlockingScope blocking;
     {

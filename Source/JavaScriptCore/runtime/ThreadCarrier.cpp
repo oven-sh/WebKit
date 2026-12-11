@@ -6,10 +6,12 @@
 #include "config.h"
 #include "ThreadCarrier.h"
 
+#include "AOTCompiledCall.h"
 #include "AOTInstance.h"
 #include "AOTInstanceViews.h"
 #include "AOTModules.h"
 #include "AOTState.h"
+#include "AOTStubEntrypoints.h"
 #include "CodeBlockSetInlines.h"
 #include "FunctionPrototype.h"
 #include "InternalFieldTuple.h"
@@ -17,9 +19,11 @@
 #include "JSThread.h"
 #include "MachineStackMarker.h"
 #include "MicrotaskQueue.h"
+#include "ThreadCarrierInlines.h"
 #include "ThreadMemory.h"
+#include "TopExceptionScope.h"
 #include "VMEntryRecord.h"
-#include "VMEntryScope.h"
+#include "VMEntryScopeInlines.h"
 #include <sys/mman.h>
 #include <wtf/ParkingLot.h>
 #include <wtf/SetForScope.h>
@@ -117,17 +121,6 @@ NEVER_INLINE void UnstartedThreads::grow()
     fastFree(slots);
 }
 
-ALWAYS_INLINE void UnstartedThreads::add(JSThread* thread, unsigned indexOfCarrier)
-{
-    uint32_t end = m_end;
-    if (end - m_oldest == m_capacity) [[unlikely]]
-        grow();
-    thread->m_indexOfQueue.store(indexOfCarrier, std::memory_order_relaxed);
-    thread->m_positionInQueue.store(end, std::memory_order_relaxed);
-    slot(end) = thread;
-    m_end = end + 1;
-}
-
 ALWAYS_INLINE bool UnstartedThreads::tryTake(JSThread* thread, bool isOwner)
 {
     uint32_t position = thread->m_positionInQueue.load(std::memory_order_relaxed);
@@ -149,7 +142,7 @@ JSThread* UnstartedThreads::takeNewest()
     return thread;
 }
 
-size_t UnstartedThreads::takeOldest(std::span<JSThread*> threads)
+ALWAYS_INLINE size_t UnstartedThreads::takeOldest(std::span<JSThread*> threads)
 {
     size_t count = 0;
     lock();
@@ -255,6 +248,8 @@ std::unique_ptr<ThreadStack> ThreadCarrier::tryCreateStack()
     stack->origin = pages + size;
     stack->end = pages + guardSize;
     stack->lastStackTop = stack->origin;
+    if (Options::useJSThreadInlineJoin())
+        stack->limitOfNesting = stack->origin - std::min<size_t>(stackForNestedThreads, Options::maxPerThreadStackUsage() / 16);
     return stack;
 }
 
@@ -275,7 +270,7 @@ NEVER_INLINE ThreadStack& ThreadCarrier::chooseStack(bool mustBeAlone)
         if (!stack->numberOfFibers)
             return *stack;
     }
-    if (m_sharedStacks.size() < Options::jsThreadStacksPerCarrier() && tryAddSharedStack())
+    if (m_sharedStacks.size() < Options::jsThreadStacksPerCarrier() && !m_pool.m_hasLimitOnMemory && tryAddSharedStack())
         return *m_sharedStacks.last();
     if (!mustBeAlone && m_currentStack->isShared && !m_currentStack->occupant)
         return *m_currentStack;
@@ -319,12 +314,21 @@ void ThreadCarrier::enterStack(ThreadStack& stack)
     VM& vm = *m_vm;
     m_currentStack->lastStackTop = std::exchange(vm.m_lastStackTop, stack.lastStackTop);
     m_currentStack = &stack;
-    Thread& thread = Thread::currentSingleton();
+    Thread& thread = *m_nativeThread;
     thread.setStack(stack.origin, stack.end);
     thread.setSavedLastStackTop(stack.lastStackTop);
     if (m_stackBoundsOfClient)
         *m_stackBoundsOfClient = thread.stack();
-    vm.setStackPointerAtVMEntry(stack.origin);
+    if (stack.reservedZoneOfLimits != vm.m_currentSoftReservedZoneSize) [[unlikely]] {
+        vm.setStackPointerAtVMEntry(stack.origin);
+        stack.reservedZoneOfLimits = vm.m_currentSoftReservedZoneSize;
+        stack.softLimit = vm.softStackLimit();
+        stack.limit = vm.m_stackLimit;
+        return;
+    }
+    vm.m_stackPointerAtVMEntry = stack.origin;
+    vm.m_stackLimit = stack.limit;
+    vm.traps().setStackSoftLimit(stack.softLimit);
 }
 
 // On the native stack.
@@ -379,6 +383,16 @@ ALWAYS_INLINE void ThreadCarrier::switchTo(ThreadFiber& fiber, void** savedStack
     jscSwitchStacks(savedStackPointer, isInPlace ? fiber.stackPointer : freeNativeStack, isInPlace ? nullptr : putFramesInPlace, this);
 }
 
+// ConservativeRoots finds the narrow references of such a cell by their distance from its header.
+static ALWAYS_INLINE bool mayBeHeaderOfCellInFrame([[maybe_unused]] uint64_t word)
+{
+#if ENABLE(AOT)
+    return (word & 0xff00ff0000000000ull) == (static_cast<uint64_t>(AOT::frameCellState) << 56 | static_cast<uint64_t>(CompiledObjectType) << 40);
+#else
+    return false;
+#endif
+}
+
 void ThreadCarrier::scanOtherStacks(const ScopedLambda<void(void*, void*)>& function)
 {
     // What a scan has marked stays marked until the next full collection begins.
@@ -392,18 +406,45 @@ void ThreadCarrier::scanOtherStacks(const ScopedLambda<void(void*, void*)>& func
     if (isRoot())
         return;
 
+    // Most words of a copy are the same as in the one before.
+    Vector<uint64_t> words;
+    std::span<uint64_t> previous;
+    auto flush = [&] {
+        if (!words.isEmpty())
+            function(words.begin(), words.end());
+        words.shrink(0);
+    };
+    auto scanCopy = [&](std::span<uint64_t> copy, ThreadStack& stack) {
+        size_t size = words.size();
+        words.grow(size + copy.size());
+        uint64_t* next = words.begin() + size;
+        bool hasCell = false;
+        for (size_t i = 0; i < copy.size(); ++i) {
+            uint64_t word = copy[i];
+            hasCell |= mayBeHeaderOfCellInFrame(word);
+            *next = word;
+            next += (i >= previous.size() || word != previous[i]) & (word - std::bit_cast<uintptr_t>(stack.mapping.data()) > stack.mapping.size()) & (word >= 64 * KB);
+        }
+        words.shrink(hasCell ? size : next - words.begin());
+        if (hasCell)
+            function(copy.data(), std::to_address(copy.end()));
+        previous = copy;
+        if (words.size() > 1024)
+            flush();
+    };
     for (ThreadFiber* fiber : m_fibers.subspan(all ? 0 : m_numberOfScannedFibers)) {
         if (!fiber->wordsSetAside.isEmpty())
             function(fiber->wordsSetAside.begin(), fiber->wordsSetAside.end());
         if (fiber == m_current)
             continue;
         if (!fiber->stack)
-            function(&fiber->threadOfJob, &fiber->threadOfJob + 1);
+            words.append(std::bit_cast<uint64_t>(fiber->threadOfJob));
         else if (fiber->stack->occupant == fiber)
             function(fiber->stackPointer, fiber->stack->origin);
         else
-            function(fiber->copyOfFrames, fiber->copyOfFrames + (fiber->stack->origin - static_cast<uint8_t*>(fiber->stackPointer)));
+            scanCopy({ std::bit_cast<uint64_t*>(fiber->copyOfFrames), (fiber->stack->origin - static_cast<uint8_t*>(fiber->stackPointer)) / sizeof(uint64_t) }, *fiber->stack);
     }
+    flush();
     m_numberOfScannedFibers = m_fibers.size();
     if (m_current)
         setCurrentFiber(*m_current);
@@ -428,37 +469,37 @@ ALWAYS_INLINE void ThreadCarrier::setCurrentThread(JSThread* thread)
     m_member->threadID = thread ? thread->id() : 0;
 }
 
-ALWAYS_INLINE static unsigned numberOfEntriesIntoVM(VM& vm)
+ALWAYS_INLINE unsigned ThreadCarrier::numberOfEntriesIntoVM() const
 {
     unsigned count = 0;
-    for (EntryFrame* frame = vm.topEntryFrame; frame; frame = vmEntryRecord(frame)->prevTopEntryFrame())
+    for (EntryFrame* frame = m_vm->topEntryFrame; frame; frame = recordOf(frame)->prevTopEntryFrame())
         ++count;
     return count;
 }
 
 ALWAYS_INLINE bool ThreadCarrier::hasNativeFrames() const
 {
-    return numberOfEntriesIntoVM(*m_vm) != m_member->numberOfMovableCalls;
+    return numberOfEntriesIntoVM() != m_member->numberOfMovableCalls;
 }
 
 ALWAYS_INLINE bool ThreadCarrier::hasRegExpStatics() const
 {
     RegExpGlobalData& data = *m_member->realmState->lastRegExpGlobalData;
-    return data.cachedResult().m_lastRegExp || data.cachedResult().m_state != RegExpCachedResult::State::Lazy || data.multiline();
+    return data.cachedResult().m_lastRegExp || data.cachedResult().m_state != RegExpCachedResult::State::Lazy || data.multiline() || !m_earlierRealms.isEmpty();
 }
 
 // All that can be there when JavaScript has called a function, and no native code is below it.
 ALWAYS_INLINE bool ThreadCarrier::hasRareState() const
 {
     VM& vm = *m_vm;
-    bool result = m_isPreempting || !vm.m_defaultMicrotaskQueue->isEmpty() || vm.hasOwnLastIndices() || hasRegExpStatics() || !m_member->keptWeakRefTargets.isEmpty()
-        || !vm.m_aboutToBeNotifiedRejectedPromises.isEmpty() || vm.stringRecursionCheckFirstObject || vm.topJSPIContext || modules.numberOfClaims;
+    if (m_isPreempting || !vm.m_defaultMicrotaskQueue->isEmpty() || vm.hasOwnLastIndices() || hasRegExpStatics() || !m_member->keptWeakRefTargets.isEmpty()
+        || !vm.m_aboutToBeNotifiedRejectedPromises.isEmpty() || vm.stringRecursionCheckFirstObject || vm.topJSPIContext || modules.numberOfClaims) [[unlikely]]
+        return true;
 #if ENABLE(AOT)
-    result |= !!vm.aotState().parentOfSuperCall;
-    for (AOT::Instance* instance : vm.aotState().instances)
-        result |= instance->coroutines.stepInProgress || instance->coroutines.resumableFrame;
+    if (auto& instances = vm.aotState().instances; !instances.isEmpty())
+        return instances.size() > 1 || instances[0]->coroutines.stepInProgress || instances[0]->coroutines.resumableFrame || vm.aotState().parentOfSuperCall;
 #endif
-    return result;
+    return false;
 }
 
 namespace {
@@ -529,17 +570,42 @@ private:
 
 } // anonymous namespace
 
-NEVER_INLINE void ThreadCarrier::setRegExpStaticsAside(ThreadFiber& fiber)
+void ThreadCarrier::didLeaveRealm(JSGlobalObject* realm)
 {
-    WordsSetAside words { fiber };
+    m_earlierRealms.removeAllMatching([](auto& each) {
+        return !each;
+    });
+    if (!m_earlierRealms.containsIf([&](auto& each) { return each.get() == realm; }))
+        m_earlierRealms.append(realm);
+}
+
+NEVER_INLINE void ThreadCarrier::setRegExpStaticsAside(ThreadFiber* fiber)
+{
+    if (fiber)
+        WordsSetAside { *fiber }.push(0);
     if (!hasRegExpStatics())
-        return words.push(0);
-    JSGlobalObject* realm = m_member->realmState->realmOfLastRegExpGlobalData;
-    RegExpGlobalData& data = *m_member->realmState->lastRegExpGlobalData;
-    words.push({ std::bit_cast<uint8_t*>(&data.cachedResult()), sizeof(RegExpCachedResult) });
-    words.push(data.multiline());
-    words.push(std::bit_cast<uint64_t>(realm));
-    data.reset(*m_vm, realm);
+        return;
+    ThreadRealmState& state = *m_member->realmState;
+    auto take = [&](JSGlobalObject* realm) {
+        RegExpGlobalData& data = state.regExpGlobalDataIn(realm);
+        if (fiber) {
+            WordsSetAside words { *fiber };
+            words.push({ std::bit_cast<uint8_t*>(&data.cachedResult()), sizeof(RegExpCachedResult) });
+            words.push(data.multiline());
+            words.push(std::bit_cast<uint64_t>(realm));
+        }
+        data.reset(*m_vm, realm);
+    };
+    take(state.realmOfLastRegExpGlobalData);
+    if (m_earlierRealms.isEmpty()) [[likely]]
+        return;
+    for (auto& realm : std::exchange(m_earlierRealms, { })) {
+        if (realm)
+            take(realm.get());
+    }
+    // Compiled code goes to those of its realm without telling the state.
+    state.regExpGlobalDataIn(m_member->thread->realm());
+    m_earlierRealms.clear();
 }
 
 NEVER_INLINE void ThreadCarrier::takeBackRegExpStatics(ThreadFiber& fiber)
@@ -569,6 +635,7 @@ NEVER_INLINE void ThreadCarrier::takeBackRegExpStatics(ThreadFiber& fiber)
     WTF::storeStoreFence();
     result.m_state = saved.m_state;
     m_vm->writeBarrier(realm);
+    takeBackRegExpStatics(fiber);
 }
 
 NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& function)
@@ -632,7 +699,7 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         bool hadOwnLastIndices = vm.hasOwnLastIndices();
         bool changesQueueing = hadOwnLastIndices || vm.m_synchronousModuleQueue;
         intptr_t lockCount = std::exchange(vm.apiLock().m_lockCount, 1);
-        setRegExpStaticsAside(fiber);
+        setRegExpStaticsAside(&fiber);
         words.take(fieldsOfVM());
 #if ENABLE(AOT)
         words.take(fieldsOfCompiledCode());
@@ -700,7 +767,7 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
 template<typename Function>
 ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Function& function)
 {
-    auto swapCommonState = [&]() ALWAYS_INLINE_LAMBDA {
+    auto swapCommonState = [this, function]() ALWAYS_INLINE_LAMBDA {
         VM& vm = *m_vm;
         JSThread* thread = m_member->thread;
         SetForScope topCallFrame { vm.topCallFrame, nullptr };
@@ -726,9 +793,10 @@ ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Functi
         vm.aotState().instanceOfRecentRun.entryFrame = nullptr;
 #endif
     };
-    if (hostHasState || hasRareState() || hasNativeFrames()) [[unlikely]]
-        setRareStateAside(swapCommonState);
-    else
+    if (hostHasState || hasRareState() || hasNativeFrames()) [[unlikely]] {
+        auto copy = swapCommonState;
+        setRareStateAside(copy);
+    } else
         swapCommonState();
     // Each Thread uses up the request.
     if (m_member->isTerminated.load()) [[unlikely]]
@@ -851,17 +919,22 @@ NEVER_INLINE void ThreadCarrier::idle()
         group.requestCollectionIfDue(vm);
     if (m_fibers.isEmpty())
         m_mayHaveThreads = false;
+    m_threadsBeforeHandOff = 0;
 
     CurrentThreadState state;
     ALLOCATE_AND_GET_REGISTER_STATE(registers);
     state.registerState = &registers;
     state.stackTop = currentStackPointer();
-    state.stackOrigin = isRoot() ? Thread::currentSingleton().stack().origin() : m_currentStack->origin;
+    // An embedder can pass the root VM from one native thread to another.
+    if (void* pointer = currentThreadPointer(); std::exchange(m_threadPointer, pointer) != pointer && isRoot()) [[unlikely]]
+        m_nativeStack.origin = static_cast<uint8_t*>(Thread::currentSingleton().stack().origin());
+    state.stackOrigin = m_currentStack->origin;
     m_member->m_threadState = m_current ? &state : nullptr;
     m_member->m_copyOfStackIsLive.store(false, std::memory_order_relaxed);
-    group.didStop(*m_member, group.whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything));
+    ASSERT(!ThreadLocks::holdsAny());
+    bool isPlain = vm.heap.mutatorState() == MutatorState::Running && !vm.heap.isDeferred() && !vm.heap.objectSpace().isIterating();
+    group.didStop(*m_member, isPlain ? VMGroup::stoppedBits : group.whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything));
 
-    m_threadPointer = currentThreadPointer();
     ThreadCarrier* next = std::exchange(m_handOff, nullptr);
     JSThread* wanted = std::exchange(m_threadForHandOff, nullptr);
     bool handsOff = next && m_pool.m_lends.load(std::memory_order_relaxed) && next->tryEnter(*m_worker);
@@ -886,13 +959,14 @@ NEVER_INLINE void ThreadCarrier::idle()
 void ThreadCarrier::goHome()
 {
     ASSERT(!m_pool.m_lends.load());
+    SuspendLocksScope suspendLocks;
     while (m_worker != &m_homeWorker) {
         m_inbox.fetch_or(isSignalledBit);
         idle();
     }
 }
 
-JSThread* ThreadCarrier::steal(ThreadCarrier& victim, bool onlyOne)
+NEVER_INLINE JSThread* ThreadCarrier::steal(ThreadCarrier& victim, bool onlyOne)
 {
     // In a recursion the oldest thread stands for half of the work, and there are few.
     std::array<JSThread*, 128> threads;
@@ -907,16 +981,18 @@ JSThread* ThreadCarrier::steal(ThreadCarrier& victim, bool onlyOne)
 }
 
 // m_mayHaveThreads was set before the thread was taken, so either this carrier sees a termination or that sees this carrier.
+ALWAYS_INLINE bool ThreadCarrier::mayRun(JSThread* thread)
+{
+    if (!m_member->isTerminated.load() || m_pool.isTerminating()) [[likely]]
+        return true;
+    m_unstarted.add(thread, m_index);
+    m_pool.ensureLookout();
+    return false;
+}
+
 ALWAYS_INLINE ThreadFiber* ThreadCarrier::fiberForNewThread(JSThread* thread)
 {
-    if (!thread)
-        return nullptr;
-    if (m_member->isTerminated.load() && !m_pool.isTerminating()) [[unlikely]] {
-        m_unstarted.add(thread, m_index);
-        m_pool.ensureLookout();
-        return nullptr;
-    }
-    return &createFiber(Job::CallFunction, thread);
+    return thread && mayRun(thread) ? &createFiber(Job::CallFunction, thread) : nullptr;
 }
 
 NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
@@ -930,8 +1006,10 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
     m_mayHaveThreads = true;
     if (wanted) {
         uint32_t index = wanted->m_indexOfQueue.load(std::memory_order_relaxed);
-        if (index != JSThread::notQueued && m_pool.carriers()[index]->m_unstarted.tryTake(wanted, index == m_index))
+        if (index != JSThread::notQueued && m_pool.carriers()[index]->m_unstarted.tryTake(wanted, index == m_index)) {
+            m_threadsBeforeHandOff = 256;
             return fiberForNewThread(wanted);
+        }
     }
     if (victim && victim != this) {
         if (JSThread* thread = steal(*victim, false))
@@ -1126,7 +1204,7 @@ void ThreadCarrier::removeTimer(ThreadFiber& fiber)
 
 NEVER_INLINE void ThreadCarrier::switchThreads(ThreadFiber& next)
 {
-    setThreadAside(lookAtHost(), [&]() ALWAYS_INLINE_LAMBDA {
+    setThreadAside(lookAtHost(), [this, &next]() ALWAYS_INLINE_LAMBDA {
         switchTo(next, &m_current->stackPointer);
     });
 }
@@ -1200,6 +1278,7 @@ NEVER_INLINE ParkResult ThreadCarrier::parkSlow(ThreadFiber& fiber, MonotonicTim
 
 auto ThreadParker::park(VM&, MonotonicTime deadline) -> Result
 {
+    assumeThreadsEnabledIs<true>();
     auto& fiber = static_cast<ThreadFiber&>(*this);
     return fiber.carrier.park(fiber, deadline);
 }
@@ -1271,12 +1350,14 @@ NEVER_INLINE void ThreadCarrier::preempt()
 {
     VM& vm = *m_vm;
     m_requests.fetch_and(~Preempt);
+    if (!m_pool.m_lends.load() && !ThreadLocks::holdsAny())
+        goHome();
     if (!m_current || !m_member->thread || vm.exceptionForInspection() || vm.hasPendingTermination() || vm.traps().isDeferringTermination() || vm.traps().m_trapsDeferred
         || vm.traps().needsOutOfMemoryError() || !m_pool.m_group.mayBeCollectedHere(vm) || m_pool.m_group.currentThreadHasStoppedOthers())
         return;
     // Native code that calls the library may not expect any other script. One entry is that of a microtask or a task.
     constexpr unsigned patienceWithNativeCode = 20;
-    if (numberOfEntriesIntoVM(vm) > m_member->numberOfMovableCalls + (m_current->job != Job::CallFunction) && ++m_preemptionsPutOff < patienceWithNativeCode)
+    if (numberOfEntriesIntoVM() > m_member->numberOfMovableCalls + (m_current->job != Job::CallFunction) && ++m_preemptionsPutOff < patienceWithNativeCode)
         return;
 #if ENABLE(AOT)
     for (AOT::Instance* instance : vm.aotState().instances) {
@@ -1293,22 +1374,6 @@ NEVER_INLINE void ThreadCarrier::preempt()
 }
 
 // Running Threads.
-
-bool ThreadCarrier::tryStart(JSThread* thread)
-{
-    // Any other carrier has a Thread that keeps the pool active.
-    ++m_numberOfStartedThreads;
-    if (isRoot())
-        WTF::storeLoadFence();
-    if (!m_pool.m_isActive.load() || m_pool.isTerminating()) [[unlikely]] {
-        --m_numberOfStartedThreads;
-        if (!m_pool.tryActivate(*this, thread->realm()))
-            return false;
-    }
-    m_unstarted.add(thread, m_index);
-    m_pool.ensureLookout();
-    return true;
-}
 
 void ThreadCarrier::failUnstarted()
 {
@@ -1330,6 +1395,8 @@ void ThreadCarrier::failUnstarted()
             thread->didFinish(*m_vm, isTerminating ? JSThread::Ending::Terminated : JSThread::Ending::NeverStarted);
         }
     }
+    if (isRoot())
+        m_pool.m_cannotGrow = false;
 }
 
 ALWAYS_INLINE void ThreadCarrier::finish(JSThread* thread)
@@ -1337,13 +1404,60 @@ ALWAYS_INLINE void ThreadCarrier::finish(JSThread* thread)
     VM& vm = *m_vm;
     ThreadRealmState& state = *m_member->realmState;
     if (hasRegExpStatics())
-        state.lastRegExpGlobalData->reset(vm, state.realmOfLastRegExpGlobalData);
+        setRegExpStaticsAside(nullptr);
     state.asyncContextData->putInternalField(vm, 0, jsUndefined());
     state.asyncContextData->putInternalField(vm, 1, jsUndefined());
     vm.finalizeSynchronousJSExecution();
     vm.clearLastException();
+    if (!m_member->keptWeakRefTargets.isEmpty()) [[unlikely]]
+        m_member->keptWeakRefTargets.ofJob(vm.currentWeakRefVersion());
     setCurrentThread(nullptr);
     thread->didFinish(vm, m_pool.isTerminating() ? JSThread::Ending::Terminated : JSThread::Ending::Completed);
+}
+
+// JSThread::callFunction() for the usual case.
+ALWAYS_INLINE bool ThreadCarrier::tryCallCompiledFunction([[maybe_unused]] JSThread* thread, [[maybe_unused]] JSGlobalObject* realm)
+{
+#if ENABLE(AOT)
+    VM& vm = *m_vm;
+    JSObject* function = asObject(thread->m_values[0].get());
+    const void* entrypoint = m_slimClosureEntrypoint;
+    if (function->type() == CompiledClosureType && !(uncheckedDowncast<AOT::Closure>(function)->entry() >> AOT::ClosureWord::isNotCallableBit))
+        entrypoint = m_closureEntrypoint;
+    else if (function->type() != SlimClosureType)
+        return false;
+    unsigned count = thread->m_numberOfArguments;
+    if (count > JSThread::numberOfInlineArguments || realm != m_entryScope->globalObject() || !thread->m_values[1].get().isUndefined() || vm.hasAnyEntryScopeServiceRequest()) [[unlikely]]
+        return false;
+
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    vm.didSynchronizeWithOtherThreads();
+    auto values = thread->takeValues();
+    ASSERT(!ThreadLocks::holdsAny());
+    auto call = [&](auto entry, auto... arguments) ALWAYS_INLINE_LAMBDA {
+        return JSValue::decode(entry(const_cast<void*>(entrypoint), &vm, nullptr, function, jsUndefined(), nullptr, JSValue::decode(arguments)...));
+    };
+    vm.entryScope = m_entryScope;
+    ++vm.m_outermostEntryCount;
+    m_member->numberOfMovableCalls = 1;
+    JSValue value = !count ? call(vmEntryToJavaScriptWith0Arguments)
+        : count == 1 ? call(vmEntryToJavaScriptWith1Arguments, values[2])
+        : count == 2 ? call(vmEntryToJavaScriptWith2Arguments, values[2], values[3])
+        : call(vmEntryToJavaScriptWith3Arguments, values[2], values[3], values[4]);
+    m_member->numberOfMovableCalls = 0;
+    vm.didEnterVM = true;
+    vm.entryScope = nullptr;
+    if (vm.m_entryScopeServicesRawBits) [[unlikely]]
+        vm.executeEntryScopeServicesOnExit();
+    if (scope.exception()) [[unlikely]]
+        thread->didThrow(vm);
+    else
+        thread->didReturn(vm, value);
+    m_member->realmState->asyncContextData->putInternalField(vm, 0, jsUndefined());
+    return true;
+#else
+    return false;
+#endif
 }
 
 // False if the Thread has more to do. Its state is still in the VM then.
@@ -1356,16 +1470,18 @@ ALWAYS_INLINE bool ThreadCarrier::runFunction(JSThread* thread)
         thread->result().clear();
         return false;
     }
-    if (JSGlobalObject* realm = thread->realm(); realm != m_member->realmState->realmOfLastRegExpGlobalData) [[unlikely]] {
+    JSGlobalObject* realm = thread->realm();
+    if (realm != m_member->realmState->realmOfLastRegExpGlobalData) [[unlikely]] {
 #if ENABLE(AOT)
         AOT::ensureViewForCurrentThread(realm);
 #endif
         m_member->realmState->reset(realm);
     }
     m_client->willRunThread(vm);
-    thread->callFunction(vm);
+    if (!tryCallCompiledFunction(thread, realm))
+        thread->callFunction(vm);
     if (lookAtHost() || thread->m_usesEventLoop || thread->mailbox() || !vm.m_defaultMicrotaskQueue->isEmpty() || !vm.m_aboutToBeNotifiedRejectedPromises.isEmpty()
-        || m_member->realmState->asyncContextData->getInternalField(1).isCell() || vm.hasPendingTermination() || m_requestsToResume.load(std::memory_order_relaxed)) [[unlikely]]
+        || m_member->realmState->asyncContextData->getInternalField(1).isCell() || vm.hasPendingTermination() || (m_requestsToResume.load(std::memory_order_relaxed) && !thread->m_isOnVMOfJoiner)) [[unlikely]]
         return false;
     finish(thread);
     return true;
@@ -1374,6 +1490,7 @@ ALWAYS_INLINE bool ThreadCarrier::runFunction(JSThread* thread)
 ALWAYS_INLINE void ThreadCarrier::runNested(JSThread* thread)
 {
     ++m_counts.nested;
+    thread->m_isOnVMOfJoiner = true;
     if (runFunction(thread)) [[likely]]
         return;
     makeReady(*m_current);
@@ -1388,32 +1505,72 @@ NEVER_INLINE ThreadCarrier* ThreadCarrier::findHelper()
     return m_lastHelper;
 }
 
-void ThreadCarrier::helpWith(JSThread* thread)
+void ThreadCarrier::join(JSThread* thread)
 {
+    assumeThreadsEnabledIs<true>();
+    m_vm->didReachSynchronizationPoint();
     uint32_t index = thread->m_indexOfQueue.load(std::memory_order_relaxed);
-    if (index == JSThread::notQueued || !Options::useJSThreadInlineJoin())
-        return;
-    if (!isRoot() && static_cast<uint8_t*>(currentStackPointer()) > m_currentStack->origin - std::min<size_t>(stackForNestedThreads, Options::maxPerThreadStackUsage() / 16)) {
+    if (index != JSThread::notQueued && currentStackPointer() > m_currentStack->limitOfNesting) [[likely]] {
         bool hostHasState = lookAtHost();
-        if (takesThreads()) [[likely]] {
-            if (!(index == m_index ? m_unstarted.tryTake(thread, true) : m_pool.carriers()[index]->m_unstarted.tryTake(thread, false)))
-                return;
-            SuspendLocksScope suspendLocks;
-            return setThreadAside(hostHasState, [&]() ALWAYS_INLINE_LAMBDA {
+        if (takesThreads() && (index == m_index ? m_unstarted.tryTake(thread, true) : m_pool.carriers()[index]->m_unstarted.tryTake(thread, false))) [[likely]] {
+            ASSERT(!ThreadLocks::holdsAny());
+            setThreadAside(hostHasState, [this, thread]() ALWAYS_INLINE_LAMBDA {
                 runNested(thread);
             });
+            if (thread->isFinished()) [[likely]]
+                return;
         }
     }
+    waitUntilFinished(thread);
+}
 
-    if (!m_pool.m_lends.load(std::memory_order_relaxed))
+NEVER_INLINE void ThreadCarrier::waitUntilFinished(JSThread* thread)
+{
+    ThreadFiber& fiber = *m_current;
+    uintptr_t state = thread->m_state.load() & JSThread::hasMailboxBit;
+    if (!thread->m_state.compare_exchange_strong(state, state | std::bit_cast<uintptr_t>(static_cast<ThreadParker*>(&fiber)))) [[unlikely]] {
+        Ref waiter = ThreadWaiter::createSync(*m_vm);
+        thread->addJoiner(waiter.copyRef());
+        waiter->sleep();
         return;
-    ThreadCarrier* helper = m_lastHelper;
-    if (!helper || helper->m_inbox.load(std::memory_order_relaxed) != isIdleBit || helper->m_numberOfFibers > m_fibersOfLastHelper || !helper->takesThreads()) [[unlikely]]
-        helper = findHelper();
-    if (!helper)
-        return;
-    handOffTo(*helper);
-    m_threadForHandOff = thread;
+    }
+    if (thread->m_indexOfQueue.load(std::memory_order_relaxed) != JSThread::notQueued && m_pool.m_lends.load(std::memory_order_relaxed)) {
+        ThreadCarrier* helper = m_lastHelper;
+        if (!helper || helper->m_inbox.load(std::memory_order_relaxed) != isIdleBit || helper->m_numberOfFibers > m_fibersOfLastHelper || !helper->takesThreads()) [[unlikely]]
+            helper = findHelper();
+        if (helper) {
+            handOffTo(*helper);
+            m_threadForHandOff = thread;
+        }
+    }
+    ParkResult result = park(fiber, MonotonicTime::infinity());
+    m_threadForHandOff = nullptr;
+    if (result != ParkResult::Woken && (thread->m_state.fetch_and(JSThread::isFinishedBit | JSThread::hasMailboxBit) & JSThread::isFinishedBit))
+        fiber.consumeUnpark(*m_vm);
+}
+
+void ThreadCarrier::willBlock()
+{
+    if (ThreadCarrier* other = std::exchange(m_handOff, nullptr))
+        other->hurry();
+    if (m_unstarted.size() && m_pool.m_lookouts.load() < ThreadCarrierPool::oneSpinningWorker && m_pool.canHost(m_pool.survey(*this, MonotonicTime::now())))
+        m_pool.tryWakeWorker();
+}
+
+void ThreadCarrier::stopLending()
+{
+    {
+        Locker locker { m_pool.m_lock };
+        m_pool.m_mayLend = false;
+        m_pool.m_lends.store(false);
+    }
+    m_pool.wakeMonitor();
+    if (m_pool.m_root.m_isAway) {
+        m_client->postTask(m_pool.m_group.rootVM(), [](VM& vm) {
+            of(vm).goHome();
+        });
+    }
+    goHome();
 }
 
 void ThreadCarrier::ringEventLoop()
@@ -1464,8 +1621,6 @@ void ThreadCarrier::runEventLoop(JSThread* thread)
         ++m_counts.eventLoops;
         m_fiberInEventLoop = &fiber;
         m_inbox.fetch_or(isInEventLoopBit);
-        if (ThreadCarrier* other = std::exchange(m_handOff, nullptr))
-            other->hurry();
         if (m_fibers.size() > 1)
             yieldInNativeCode();
         unsigned requestsToResume = m_requestsToResume.exchange(0);
@@ -1531,7 +1686,7 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
         if (wait == ThreadMailbox::Wait::HasTask)
             continue;
         if (hasRegExpStatics() || context->getInternalField(1).isCell()) {
-            setRegExpStaticsAside(fiber);
+            setRegExpStaticsAside(&fiber);
             words.push(JSValue::encode(context->getInternalField(1)));
         }
         context->putInternalField(vm, 0, jsUndefined());
@@ -1549,11 +1704,32 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
     return true;
 }
 
+// A joiner that has lent its core usually joins its other Threads next, so those go first. If they take long, a worker finds it.
+ALWAYS_INLINE JSThread* ThreadCarrier::takeThreadForSameFiber()
+{
+    if (m_firstReady || m_inbox.load(std::memory_order_relaxed) || m_requests.load(std::memory_order_relaxed) || !takesThreads() || m_fibers.size() > m_quotaOfFibers + 1
+        || !m_currentStack->waitingForPinnedOccupant.isEmpty())
+        return nullptr;
+    JSThread* thread = nullptr;
+    if (m_handOff && !m_threadsBeforeHandOff--) {
+        m_threadsBeforeHandOff = 0;
+        return nullptr;
+    }
+    if (m_unstarted.size())
+        thread = m_unstarted.takeNewest();
+    else if (m_handOff && m_handOff->m_unstarted.size() && (m_handOff->m_inbox.load(std::memory_order_relaxed) & isIdleBit))
+        m_handOff->m_unstarted.takeOldest({ &thread, 1 });
+    ++m_numberOfSwitches;
+    return thread && mayRun(thread) ? thread : nullptr;
+}
+
 // Returns the fiber if it has to go on at once, on another stack.
 ALWAYS_INLINE ThreadFiber* ThreadCarrier::runJob(ThreadFiber& fiber)
 {
     JSThread* thread = fiber.threadOfJob;
-    bool isFinished = fiber.job == Job::CallFunction && runFunction(thread);
+    bool isFinished = false;
+    while (fiber.job == Job::CallFunction && (isFinished = runFunction(thread)) && (thread = takeThreadForSameFiber()))
+        fiber.threadOfJob = thread;
     if (!isFinished) {
         if (fiber.job == Job::CallFunction)
             fiber.job = Job::FinishTurn;
@@ -1577,6 +1753,7 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::runJob(ThreadFiber& fiber)
 
 void ThreadCarrier::runFibers(ThreadCarrier* carrier)
 {
+    assumeThreadsEnabledIs<true>();
     for (;;) {
         ThreadFiber* next = carrier->runJob(*carrier->m_current);
         if (!next)
@@ -1609,6 +1786,17 @@ void ThreadCarrier::run(VM& vm)
     m_currentStack = &m_nativeStack;
     m_stackBoundsOfClient = m_client->stackBoundsOfCurrentThread();
     m_stateOfEventLoop = m_client->state(vm).ofEventLoop;
+    // Threads borrow this. It is only used for one whose realm is at that address, so that need not stay alive.
+    VMEntryScope entryScope { vm, m_member->realmState->realmOfLastRegExpGlobalData };
+    m_entryScope = std::exchange(vm.entryScope, nullptr);
+    if (vm.hasAnyEntryScopeServiceRequest())
+        vm.executeEntryScopeServicesOnExit();
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode()) {
+        m_closureEntrypoint = AOT::closureEntrypoint().taggedPtr();
+        m_slimClosureEntrypoint = AOT::slimClosureEntrypoint().taggedPtr();
+    }
+#endif
     if (ThreadFiber* first = findNext()) {
         VMGroup::setOriginOfCurrentStack(nullptr);
         giveStack(*first);
@@ -1619,6 +1807,7 @@ void ThreadCarrier::run(VM& vm)
     goHome();
     m_sharedStacks.clear();
     m_freeStacks.clear();
+    m_earlierRealms.clear();
 }
 
 } // namespace JSC

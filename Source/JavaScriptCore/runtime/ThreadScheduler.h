@@ -149,6 +149,8 @@ public:
     JS_EXPORT_PRIVATE void resumeThread(VM&);
     // For what Client::state() does not show.
     JS_EXPORT_PRIVATE static void willUseEventLoop(VM&);
+    // The current Thread has borrowed the VM from its joiner, and leaves it the tasks that are posted to the VM.
+    JS_EXPORT_PRIVATE static bool leavesTasksToJoiner(VM&);
     // Lets the other Threads of the VM run. May throw termination.
     JS_EXPORT_PRIVATE static void sleep(VM&, Seconds);
 

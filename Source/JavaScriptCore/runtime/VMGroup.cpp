@@ -333,6 +333,8 @@ void VMGroup::releaseAccess(VM& vm)
     if (rootMustConduct()) [[unlikely]]
         stopForCollectionIfNecessary(vm);
     VMGroupMember& member = *vm.groupMember();
+    if (member.carrier)
+        member.carrier->willBlock();
     uint8_t stopped = whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything);
     if (stopped & stoppedForCollection) {
         callWithCurrentThreadState([&](CurrentThreadState& state) {
@@ -1180,6 +1182,8 @@ void BlockingScope::run(WhileBlocked whileBlocked, const ScopedLambda<void()>& f
     group.requestCollectionIfDue(*vm);
     if (group.rootMustConduct() && whileBlocked == WhileBlocked::ChangeAnything) [[unlikely]]
         group.stopForCollectionIfNecessary(*vm);
+    if (ThreadCarrier* carrier = vm->groupMember()->carrier; carrier && whileBlocked == WhileBlocked::ChangeAnything)
+        carrier->willBlock();
     group.whileStopped(*vm, group.whatMayBeDoneHere(*vm, whileBlocked), function);
     group.didBlock(*vm);
     if (whileBlocked == WhileBlocked::ChangeAnything)

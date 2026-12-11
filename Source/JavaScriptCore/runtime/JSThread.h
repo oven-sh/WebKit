@@ -61,7 +61,7 @@ public:
     DECLARE_VISIT_CHILDREN;
 
     // The first value is the function.
-    static JSThread* create(VM&, Structure*, const ArgList& functionAndArguments);
+    inline static JSThread* create(VM&, Structure*, const ArgList& functionAndArguments);
     // Thread.current in a realm that has not started the calling thread. On the main thread that is every realm.
     static JSThread* createStandIn(JSGlobalObject*);
     static uint64_t currentID(VM& vm) { return vm.groupMember()->threadID; }
@@ -69,11 +69,12 @@ public:
     uint64_t id() const { return m_id; }
     // That of the module whose evaluation started the thread.
     ModuleClaim::Record* moduleClaim() const { return m_moduleClaim; }
-    // The thread whose join() this one is in, and which its stack keeps alive.
-    JSThread* joined() const { return m_joined.load(std::memory_order_acquire); }
-    void setJoined(JSThread* thread) { m_joined.store(thread, std::memory_order_release); }
+    // The thread whose join() this one is in.
+    JSThread* joined() const { return m_isRunning.load(std::memory_order_acquire) ? std::bit_cast<JSThread*>(JSValue::encode(m_values[3].get())) : nullptr; }
+    // Its stack keeps the other alive.
+    void setJoined(JSThread* thread) { m_values[3].setWithoutWriteBarrier(thread); }
 
-    JSValue join(JSGlobalObject*);
+    inline JSValue join(JSGlobalObject*, VM&);
     JSPromise* asyncJoin(JSGlobalObject*);
 
     // On its own thread.
@@ -82,9 +83,10 @@ public:
     ThreadMailbox& ensureMailbox();
     RefPtr<AwaitedImports>& awaitedImports() { return ensureMailbox().m_awaitedImports; }
     bool usesEventLoop() const { return m_usesEventLoop; }
+    bool isOnVMOfJoiner() const { return m_isOnVMOfJoiner; }
     void callFunction(VM&);
     enum class Ending : uint8_t { Completed, Terminated, NeverStarted };
-    void didFinish(VM&, Ending);
+    inline void didFinish(VM&, Ending);
 
     // For a thread that has failed. False if its starter has ended or is the root.
     bool tryLeaveFailureToStarter(VM&);
@@ -97,12 +99,14 @@ private:
     friend class ThreadCarrier;
     friend class UnstartedThreads;
 
-    JSThread(VM&, Structure*, uint64_t id);
+    inline JSThread(VM&, Structure*, uint64_t id);
+    static JSCell* createListOfArguments(VM&, const ArgList&);
 
     bool isFinished() const { return m_state.load() & isFinishedBit; }
     ThreadMailbox* mailboxUnlessFinished() WTF_REQUIRES_LOCK(m_lock);
     void closeMailbox(VM&);
-    void waitUntilFinished(VM&);
+    JSValue joinSlow(JSGlobalObject*);
+    void didThrow(VM&);
     void keepPromiseForJoiner(VM&, JSPromise*);
     void didReject(VM&, JSValue reason);
     void didFail(VM&, Exception*);
@@ -116,26 +120,31 @@ private:
     WriteBarrier<Unknown>& exception() { return m_values[1]; }
     WriteBarrier<Unknown>& mapOfLocals() { return m_values[2]; }
 
+    using Values = std::array<EncodedJSValue, 2 + numberOfInlineArguments>;
+    inline Values takeValues();
+    inline void didReturn(VM&, JSValue);
+
     // The rest of m_state is the ThreadParker of a joiner.
     static constexpr uintptr_t isFinishedBit = 1;
     static constexpr uintptr_t hasMailboxBit = 2;
-    static constexpr uint32_t notQueued = UINT32_MAX;
+    static constexpr uint32_t notQueued = UINT16_MAX;
 
     const uint64_t m_id;
     std::atomic<uintptr_t> m_state { 0 };
     std::array<WriteBarrier<Unknown>, 2 + numberOfInlineArguments> m_values;
     WriteBarrier<JSThread> m_starter;
     ModuleClaim::Record* m_moduleClaim { nullptr };
-    std::atomic<JSThread*> m_joined { nullptr };
     std::atomic<ThreadMailbox*> m_mailbox { nullptr };
     // Hints. The queue has the last word.
-    std::atomic<uint32_t> m_indexOfQueue { notQueued };
     std::atomic<uint32_t> m_positionInQueue { 0 };
+    std::atomic<uint16_t> m_indexOfQueue { notQueued };
     uint8_t m_numberOfArguments { 0 };
     bool m_isStandIn { false };
-    bool m_didThrow { false };
+    bool m_didThrow : 1 { false };
+    bool m_isOnVMOfJoiner : 1 { false };
     bool m_usesEventLoop { false };
     Ending m_ending { Ending::Completed };
+    std::atomic<bool> m_isRunning { false };
     std::atomic<bool> m_hasJoiner { false };
     std::atomic<bool> m_hasAsyncJoiner { false };
     Lock m_lock;

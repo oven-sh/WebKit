@@ -6,7 +6,6 @@
 #include "config.h"
 #include "JSThread.h"
 
-#include "AOTCompiledCall.h"
 #include "AsyncContextSwapScope.h"
 #include "FunctionPrototype.h"
 #include "GlobalObjectMethodTable.h"
@@ -15,7 +14,7 @@
 #include "JSNativeStdFunction.h"
 #include "JSPromise.h"
 #include "JSWeakMapInlines.h"
-#include "ThreadCarrier.h"
+#include "ThreadCarrierInlines.h"
 #include "TopExceptionScope.h"
 #include "TypedArrayController.h"
 #include "VMEntryScopeInlines.h"
@@ -177,38 +176,12 @@ void ThreadMailbox::leaveEventLoop()
     m_vmInEventLoop = nullptr;
 }
 
-ALWAYS_INLINE JSThread::JSThread(VM& vm, Structure* structure, uint64_t id)
-    : Base(vm, structure)
-    , m_id(id)
+JSCell* JSThread::createListOfArguments(VM& vm, const ArgList& functionAndArguments)
 {
-}
-
-JSThread* JSThread::create(VM& vm, Structure* structure, const ArgList& functionAndArguments)
-{
-    size_t numberOfArguments = functionAndArguments.size() - 1;
-    JSCellButterfly* list = nullptr;
-    if (numberOfArguments > numberOfInlineArguments) [[unlikely]] {
-        list = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, numberOfArguments);
-        for (unsigned i = 0; i < numberOfArguments; ++i)
-            list->setIndex(vm, i, functionAndArguments.at(i + 1));
-    }
-    ModuleClaim::Record* claim = ModuleClaim::claimForNewThread(vm);
-
-    VMGroupMember& member = *vm.groupMember();
-    auto* thread = new (NotNull, allocateCell<JSThread>(vm)) JSThread(vm, structure, member.carrier->takeThreadID());
-    thread->m_values[0].setWithoutWriteBarrier(functionAndArguments.at(0));
-    thread->m_values[1].setWithoutWriteBarrier(vm.isAsyncContextTrackingEnabled() ? structure->realm()->asyncContextData()->getInternalField(0) : jsUndefined());
-    if (list)
-        thread->m_values[2].setWithoutWriteBarrier(list);
-    else {
-        for (unsigned i = 0; i < numberOfArguments; ++i)
-            thread->m_values[2 + i].setWithoutWriteBarrier(functionAndArguments.at(i + 1));
-    }
-    thread->m_numberOfArguments = std::min<size_t>(numberOfArguments, numberOfInlineArguments + 1);
-    thread->m_starter.setWithoutWriteBarrier(member.thread);
-    thread->m_moduleClaim = claim;
-    thread->finishCreation(vm);
-    return thread;
+    auto* list = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, functionAndArguments.size() - 1);
+    for (unsigned i = 0; i < list->length(); ++i)
+        list->setIndex(vm, i, functionAndArguments.at(i + 1));
+    return list;
 }
 
 JSThread* JSThread::createStandIn(JSGlobalObject* globalObject)
@@ -345,11 +318,7 @@ void JSThread::callFunction(VM& vm)
 
     vm.didSynchronizeWithOtherThreads();
     vm.didReachSynchronizationPoint();
-    std::array<EncodedJSValue, 2 + numberOfInlineArguments> values;
-    for (size_t i = 0; i < values.size(); ++i) {
-        values[i] = JSValue::encode(m_values[i].get());
-        m_values[i].clear();
-    }
+    Values values = takeValues();
     JSObject* function = asObject(JSValue::decode(values[0]));
     ArgList arguments { &values[2], m_numberOfArguments };
     if (m_numberOfArguments > numberOfInlineArguments) [[unlikely]] {
@@ -362,23 +331,22 @@ void JSThread::callFunction(VM& vm)
     {
         VMEntryScope entryScope { vm, globalObject };
         MovableCallScope movable { vm };
-#if ENABLE(AOT)
-        if (auto callData = AOT::compiledCallDataOf(function); callData.type == CallData::Type::Compiled)
-            value = AOT::callCompiledCode(vm, function, callData, jsUndefined(), nullptr, arguments);
-        else
-#endif
-            value = call(globalObject, function, JSC::getCallData(function), jsUndefined(), arguments);
+        value = call(globalObject, function, JSC::getCallData(function), jsUndefined(), arguments);
     }
-    if (Exception* exception = scope.exception()) {
-        if (!scope.clearExceptionExceptTermination())
-            return;
-        m_didThrow = true;
-        result().set(vm, this, exception->value());
-        return didFail(vm, exception);
-    }
-    result().set(vm, this, value);
-    if (auto* promise = dynamicDowncast<JSPromise>(value))
-        keepPromiseForJoiner(vm, promise);
+    if (scope.exception())
+        return didThrow(vm);
+    didReturn(vm, value);
+}
+
+void JSThread::didThrow(VM& vm)
+{
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    Exception* exception = scope.exception();
+    if (!scope.clearExceptionExceptTermination())
+        return;
+    m_didThrow = true;
+    result().set(vm, this, exception->value());
+    didFail(vm, exception);
 }
 
 bool JSThread::tryMakeFailureUncaught()
@@ -400,21 +368,6 @@ Exception* JSThread::uncaughtException(VM& vm)
     vm.didSynchronizeWithOtherThreads();
     vm.didReachSynchronizationPoint();
     return exception() ? uncheckedDowncast<Exception>(exception().get()) : Exception::create(vm, thrownValue(realm(), vm), Exception::StackCaptureAction::DoNotCaptureStack);
-}
-
-void JSThread::didFinish(VM& vm, Ending ending)
-{
-    m_ending = ending == Ending::Completed && !result() ? Ending::Terminated : ending;
-    mapOfLocals().clear();
-    // Or a chain of threads that each start the next would stay alive. A promise can still be rejected.
-    if (auto* promise = result() ? dynamicDowncast<JSPromise>(result().get()) : nullptr; !promise || promise->status() != JSPromise::Status::Pending)
-        m_starter.clear();
-    ThreadCarrier::of(vm).countFinishedThread();
-    uintptr_t state = m_state.exchange(isFinishedBit);
-    if (state & hasMailboxBit) [[unlikely]]
-        closeMailbox(vm);
-    if (auto* joiner = std::bit_cast<ThreadParker*>(state & ~hasMailboxBit))
-        joiner->unpark(&vm);
 }
 
 NEVER_INLINE void JSThread::closeMailbox(VM& vm)
@@ -459,21 +412,7 @@ ALWAYS_INLINE JSObject* JSThread::errorOfJoining(JSGlobalObject* globalObject, V
     return nullptr;
 }
 
-ALWAYS_INLINE void JSThread::waitUntilFinished(VM& vm)
-{
-    ThreadParker& parker = ThreadParker::current(vm);
-    uintptr_t state = m_state.load() & hasMailboxBit;
-    if (!m_state.compare_exchange_strong(state, state | std::bit_cast<uintptr_t>(&parker))) [[unlikely]] {
-        Ref waiter = ThreadWaiter::createSync(vm);
-        addJoiner(waiter.copyRef());
-        waiter->sleep();
-        return;
-    }
-    if (parker.park(vm) != ThreadParker::Result::Woken && (m_state.fetch_and(isFinishedBit | hasMailboxBit) & isFinishedBit))
-        parker.consumeUnpark(vm);
-}
-
-JSValue JSThread::join(JSGlobalObject* globalObject)
+JSValue JSThread::joinSlow(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -489,11 +428,7 @@ JSValue JSThread::join(JSGlobalObject* globalObject)
     m_hasJoiner.store(true, std::memory_order_release);
     if (!isFinished()) {
         ModuleClaim::JoinScope joinScope { vm, *this };
-        vm.didReachSynchronizationPoint();
-        ThreadCarrier::of(vm).helpWith(this);
-        if (!isFinished())
-            waitUntilFinished(vm);
-        ThreadCarrier::of(vm).didJoin();
+        ThreadCarrier::of(vm).join(this);
         RETURN_IF_EXCEPTION(scope, { });
     }
     if (JSValue thrown = thrownValue(globalObject, vm)) {

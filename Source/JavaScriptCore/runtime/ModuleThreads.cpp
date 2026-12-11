@@ -59,8 +59,6 @@ struct Wait {
     RefPtr<ThreadWaiter> waiter;
 };
 
-static constinit std::atomic<unsigned> s_numberOfWaits;
-
 struct PostponedEnd {
     VMGroup* group;
     CyclicModuleRecord* module;
@@ -243,14 +241,14 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
 
         Ref waiter = ThreadWaiter::createSync(vm);
         waits.append({ ownerFor(vm), *awaited, waiter.ptr() });
-        ++s_numberOfWaits;
+        ++ThreadCarrier::numberOfWaitsForModules;
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         bool isDeadlock;
         {
             DropLockForScope dropLock(locker);
             isDeadlock = waiter->sleepAndFindDeadlock(periodOfDeadlockCheckForClaims);
         }
-        --s_numberOfWaits;
+        --ThreadCarrier::numberOfWaitsForModules;
         bool wasStillWaiting = waits.removeFirstMatching([&](auto& wait) {
             return wait.owner == ownerFor(vm);
         });
@@ -938,7 +936,7 @@ ModuleClaim::JoinScope::JoinScope(VM& vm, JSThread& joined)
         m_claimOfCompiledBody.takeForResumedCompiledModule(vm);
     setJoinedThread(vm, &joined);
     // One that begins to wait just now finds the cycle when it next looks for a deadlock.
-    if (!ModuleThreadsInternal::s_numberOfWaits.load()) [[likely]]
+    if (!ThreadCarrier::numberOfWaitsForModules.load()) [[likely]]
         return;
     auto& claims = ModuleThreadsInternal::Claims::singleton();
     Locker locker { claims.lock };

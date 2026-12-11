@@ -24,7 +24,7 @@
 #include "JSThread.h"
 #include "ObjectConstructor.h"
 #include "RegExpGlobalDataInlines.h"
-#include "ThreadCarrier.h"
+#include "ThreadCarrierInlines.h"
 #include "ThreadSynchronization.h"
 #include <wtf/RunLoop.h>
 #include <wtf/Scope.h>
@@ -45,6 +45,8 @@ ThreadRealmState::ThreadRealmState(JSGlobalObject* globalObject)
 
 void ThreadRealmState::findRegExpGlobalData(JSGlobalObject* realm)
 {
+    if (realmOfLastRegExpGlobalData)
+        ThreadCarrier::of(realm->vm()).didLeaveRealm(realmOfLastRegExpGlobalData);
     lastRegExpGlobalData = &realm->m_regExpGlobalDataOfThreads.ensure(realm->vm(), realm);
     realmOfLastRegExpGlobalData = realm;
 }
@@ -116,19 +118,23 @@ static EncodedJSValue constructWithoutArguments(JSGlobalObject* globalObject, Ca
 
 DEFINE_THREAD_FUNCTION(constructThread)
 {
+    assumeThreadsEnabledIs<true>();
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (!callFrame->argument(0).isCallable())
         return throwVMTypeError(globalObject, scope, "Thread constructor requires a function"_s);
 #if ENABLE(AOT)
-    if (const AOT::Image* image = AOT::Image::current()) {
+    const AOT::Image* image = AOT::Image::current();
+    auto function = image ? AOT::functionOf(callFrame->uncheckedArgument(0).asCell()) : std::nullopt;
+    if (image && (!function || function->index() != ThreadCarrier::of(vm).checkedFunction)) [[unlikely]] {
         auto entries = image->programTables().onlyEntriesOfThreads();
-        auto function = AOT::functionOf(callFrame->argument(0).asCell());
         if (!entries.empty() && !(function && std::ranges::binary_search(entries, function->index())))
             return throwVMTypeError(globalObject, scope, "Cannot start a thread here, because the build did not see this use of Thread. Pass Thread to this code from code that is compiled"_s);
+        if (function)
+            ThreadCarrier::of(vm).checkedFunction = function->index();
     }
 #endif
-    Structure* structure = structureForNewTarget(globalObject, callFrame, ThreadClass::Thread);
+    Structure* structure = callFrame->newTarget() == callFrame->jsCallee() ? globalObject->threadClassStructure(ThreadClass::Thread) : structureForNewTarget(globalObject, callFrame, ThreadClass::Thread);
     RETURN_IF_EXCEPTION(scope, { });
     JSThread* thread = JSThread::create(vm, structure, ArgList(callFrame));
 #if ENABLE(AOT)
@@ -179,8 +185,9 @@ DEFINE_THREAD_FUNCTION(threadConstructorFuncRestrict)
 
 DEFINE_THREAD_FUNCTION(threadProtoFuncJoin)
 {
+    assumeThreadsEnabledIs<true>();
     BEGIN_THREAD_METHOD(JSThread, thread, "Thread.prototype.join");
-    RELEASE_AND_RETURN(scope, JSValue::encode(thread->join(globalObject)));
+    RELEASE_AND_RETURN(scope, JSValue::encode(thread->join(globalObject, vm)));
 }
 
 DEFINE_THREAD_FUNCTION(threadProtoFuncAsyncJoin)

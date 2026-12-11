@@ -177,6 +177,12 @@ void ThreadScheduler::willUseEventLoop(VM& vm)
     ThreadCarrier::of(vm).willUseEventLoop();
 }
 
+bool ThreadScheduler::leavesTasksToJoiner(VM& vm)
+{
+    JSThread* thread = vm.groupMember()->thread;
+    return thread && thread->isOnVMOfJoiner() && !thread->usesEventLoop();
+}
+
 void ThreadScheduler::sleep(VM& vm, Seconds duration)
 {
     ThreadParker::current(vm).park(vm, MonotonicTime::now() + duration);
