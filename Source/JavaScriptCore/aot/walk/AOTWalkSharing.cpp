@@ -2145,6 +2145,31 @@ bool isSharedValue(const Walker& walker, ValueID input)
     return walker.hasThreads() && walker.facts().sharing().ofValue(walker.currentFunction(), walker.currentBodyIndex(), input) == Sharing::Shared && !SharedAccessScope::isInBuiltinCalledForOneThread(walker);
 }
 
+ValueID testThatLeadsToCurrentBlock(Walker& walker)
+{
+    const Code& code = walker.code();
+    ValueID test;
+    unsigned numberOfEdges = 0;
+    code.forEachIncomingEdgeUnsealed(walker.currentBlock(), [&](const Edge& edge) {
+        const Terminator& end = code.at(edge.from).terminator;
+        test = !numberOfEdges++ && end.kind == TerminatorKind::Branch && &edge == &code.at(end.taken()) ? end.conditionOperand() : ValueID();
+    });
+    return code.at(walker.currentBlock()).isLoopHead ? ValueID() : test;
+}
+
+bool wasJustFoundPristine(Walker& walker, Reference list)
+{
+    const Code& code = walker.code();
+    ValueID test = list && list.isValue() ? testThatLeadsToCurrentBlock(walker) : ValueID();
+    if (!test || code.at(test).opcode != Opcode::IsPristine || !code.at(test).aspects().contains(PristineAspects::Storage) || underlyingCellOf(code, code.at(test).operand(0)) != underlyingCellOf(code, list.id()))
+        return false;
+    for (ValueID id = code.lastOperationOf(walker.currentBlock()); id; id = code.at(id).previous) {
+        if (code.at(id).traits().mayRunOtherCode() || code.at(id).traits().mayWriteObservableState())
+            return false;
+    }
+    return true;
+}
+
 bool loopAccessesSharedState(const Walker& walker, BlockID inputHead)
 {
     const BodyIndex& index = walker.currentBodyIndex();

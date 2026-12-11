@@ -81,6 +81,8 @@ static_assert(StubWords::numberOfBoxedCallEntries < hasNoBoxedCallEntry);
 constexpr int32_t offsetOfBoxedCallTable = Instance::offsetOfBoxedCalls();
 constexpr StubRegister boxedCallEntryRegister = StubRegister::T9;
 constexpr int32_t mostValuesMovedByShiftInStub = 16;
+// The operation would take the lock again, and cannot use memmove() either.
+constexpr int32_t mostSharedValuesMovedInStub = 64;
 constexpr int32_t mostValuesMovedBySpliceInStub = 256;
 constexpr int32_t mostWordsSearchedInStub = 64;
 
@@ -1736,7 +1738,7 @@ static void emitArrayShift(StubAssembler& jit, GPRReg scratch, JumpList& callsHo
     jit.load32(Address(butterfly, Butterfly::offsetOfPublicLength()), last);
     Jump isEmpty = jit.branchTest32(CCallHelpers::Zero, last);
     jit.sub32(TrustedImm32(1), last);
-    Jump isLong = jit.branch32(CCallHelpers::Above, last, TrustedImm32(mostValuesMovedByShiftInStub));
+    Jump isLong = jit.branch32(CCallHelpers::Above, last, TrustedImm32(lock.isTaken() ? mostSharedValuesMovedInStub : mostValuesMovedByShiftInStub));
     jit.load64(Address(butterfly), element);
     isLeftToOperation.append(jit.branchTest64(CCallHelpers::Zero, element));
     Jump isAlone = jit.branchTest32(CCallHelpers::Zero, last);
@@ -1800,24 +1802,31 @@ static void unshiftOntoSharedArrayWithRoom(StubAssembler& jit, GPRReg scratch, J
     const GPRReg butterfly = jit.reuseScratch(StubRegister::A1);
     const GPRReg index = jit.reuseScratch(StubRegister::A2);
     const GPRReg newLength = jit.reuseScratch(StubRegister::A3);
-    RELEASE_ASSERT(noOverlap(item, butterfly, index, newLength, scratch, thisGPR, calleeGPR, instanceGPR));
+    const GPRReg word = jit.reuseScratch(StubRegister::A5);
+    RELEASE_ASSERT(noOverlap(item, word, butterfly, index, newLength, scratch, thisGPR, calleeGPR, instanceGPR));
 
     LockOfReceiver lock(jit, LockOfReceiver::Purpose::MoveElements, scratch, butterfly, callsHostFunction);
     JumpList givesUp;
+    jit.move(item, word);
     givesUp.append(branchIfNotPristine(jit, thisGPR));
     jit.load8(Address(thisGPR, JSCell::indexingTypeAndMiscOffset()), scratch);
     jit.and32(TrustedImm32(IndexingShapeAndWritabilityMask), scratch);
     Jump holdsValues = jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(ContiguousShape));
-    givesUp.append(jit.branch32(CCallHelpers::NotEqual, scratch, TrustedImm32(Int32Shape)));
+    Jump holdsIntegers = jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(Int32Shape));
+    givesUp.append(jit.branch32(CCallHelpers::NotEqual, scratch, TrustedImm32(DoubleShape)));
+    Ownership::unboxForVectorOfDoubles(jit, { }, item, scratch, givesUp);
+    jit.moveDoubleTo64(CCallHelpers::fpTempRegister, word);
+    JumpList holdsNumbers { jit.jump() };
+    holdsIntegers.link(&jit);
     givesUp.append(jit.branchIfNotInt32(item));
-    Jump holdsIntegers = jit.jump();
+    holdsNumbers.append(jit.jump());
     holdsValues.link(&jit);
     givesUp.append(jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced))));
     givesUp.append(branchIfBarrierIsNeeded(jit, thisGPR, scratch));
-    holdsIntegers.link(&jit);
+    holdsNumbers.link(&jit);
     jit.loadPtr(Address(thisGPR, JSObject::butterflyOffset()), butterfly);
     jit.load32(Address(butterfly, Butterfly::offsetOfPublicLength()), index);
-    givesUp.append(jit.branch32(CCallHelpers::Above, index, TrustedImm32(mostValuesMovedByShiftInStub)));
+    givesUp.append(jit.branch32(CCallHelpers::Above, index, TrustedImm32(mostSharedValuesMovedInStub)));
     givesUp.append(jit.branch32(CCallHelpers::AboveOrEqual, index, Address(butterfly, Butterfly::offsetOfVectorLength())));
 
     jit.add32(TrustedImm32(1), index, newLength);
@@ -1827,7 +1836,7 @@ static void unshiftOntoSharedArrayWithRoom(StubAssembler& jit, GPRReg scratch, J
     jit.store64(scratch, BaseIndex(butterfly, index, CCallHelpers::TimesEight));
     jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(1), index).linkTo(moveNext, &jit);
     isEmpty.link(&jit);
-    jit.store64(item, Address(butterfly));
+    jit.store64(word, Address(butterfly));
     jit.store32(newLength, Address(butterfly, Butterfly::offsetOfPublicLength()));
     lock.release();
     boxInt32(jit, newLength, jit.result());

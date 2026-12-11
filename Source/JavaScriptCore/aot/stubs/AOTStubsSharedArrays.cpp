@@ -568,10 +568,13 @@ static void generatePush(StubAssembler& jit)
     if (Ownership::isOn()) {
         constexpr Ownership::VectorsToTry vectors { Ownership::Owned::Int32OrContiguous };
         Ownership::emitBeginSection(jit, array);
-        JumpList failed = Ownership::branchUnlessOwned(jit, vectors.first, array, jit.result());
-        Ownership::emitAppend(jit, vectors, array, singleElementSpan(value), registers.butterfly, jit.result(), failed);
+        JumpList isOther = Ownership::branchUnlessOwned(jit, vectors.first, array, jit.result());
+        JumpList failed;
+        CCallHelpers::Label isStored = Ownership::emitAppend(jit, vectors, array, singleElementSpan(value), registers.butterfly, jit.result(), failed);
         boxInt32(jit, jit.result(), jit.result());
         jit.returnToCaller();
+        isOther.link(&jit);
+        Ownership::emitAppendToDoubles(jit, vectors, array, value, registers.butterfly, jit.result(), isStored, failed);
         failed.link(&jit);
         Ownership::emitEndSection(jit);
     }

@@ -171,6 +171,8 @@ static JSCell* tryNewSetFromIterable(JSGlobalObject* globalObject, Structure* st
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (!JSSet::isAddFastAndNonObservable(structure))
         return nullptr;
+    if (threadsEnabled() && isJSArray(iterable)) [[unlikely]]
+        iterable = copyIfOtherThreadsRead(globalObject, asArray(iterable));
     CellLocker locker { objectToLock(iterable) };
     if (JSArray* list = asContiguousArray(iterable, 1); list && list->isIteratorProtocolFastAndNonObservable()) {
         const Butterfly* butterfly = list->butterfly();

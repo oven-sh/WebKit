@@ -2396,7 +2396,14 @@ static bool buildGuardedReadOfSharedList(Walker& walker, const BodyValue& value)
     std::optional<Opcode> ofTest = asked && asked.isValue() ? std::optional(walker.code().at(asked.id()).opcode) : std::nullopt;
     if (ofTest == Opcode::HasContiguousIndex || ofTest == Opcode::IsElementPresent)
         return false;
-    if (ofTest == Opcode::TypeTest && walker.findTestPassedOnPath(asked)) {
+    if (ofTest == Opcode::TypeTest && testThatLeadsToCurrentBlock(walker) != asked.id()) {
+        Draft again(Opcode::GetContiguousIndex, origin);
+        again.setArrayOperand(list);
+        again.setPositionOperand(position);
+        walker.bind(value.id(), walker.build(WTF::move(again)));
+        return true;
+    }
+    if (ofTest == Opcode::TypeTest) {
         Draft found(Opcode::Narrowed, origin);
         found.setValueOperand(Reference::value(walker.code().at(asked.id()).valueOperand()));
         found.setTestOperand(asked);
