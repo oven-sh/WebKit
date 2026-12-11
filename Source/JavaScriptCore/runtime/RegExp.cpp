@@ -1302,7 +1302,8 @@ String RegExp::escapedPattern() const
         return m_patternString;
 #endif
     String source = escapedPattern(m_patternString);
-    if (source.impl() == m_patternString.impl())
+    // Its byte has other bits, which the owning thread changes.
+    if (source.impl() == m_patternString.impl() && isOfCurrentThread())
         m_sourceIsKnownToBePattern = true;
     return source;
 }
