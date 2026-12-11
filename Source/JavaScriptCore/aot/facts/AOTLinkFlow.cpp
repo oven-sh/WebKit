@@ -6713,6 +6713,15 @@ bool LinkFlow::mayBeOnClosuresOf(FunctionID function, PropertyKeyID key) const
     return false;
 }
 
+bool LinkFlow::entersBuiltinBesidesCallAndApply(const CalleesOfCall& callees) const
+{
+    const BuiltinTable& table = program.builtins();
+    return std::ranges::any_of(callees.builtins(), [&](BuiltinID entered) {
+        BuiltinID builtin = table.canonicalID(entered);
+        return builtin != table.canonicalID(Builtins::FunctionPrototypeApply) && builtin != table.canonicalID(Builtins::FunctionPrototypeCall);
+    });
+}
+
 FlowNodeID LinkFlow::laidOnClosuresOf(FunctionID function, PropertyKeyID key)
 {
     FlowNodeID underKey = foundBesideFieldsUnder(key);

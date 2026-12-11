@@ -2737,12 +2737,7 @@ private:
         if (call == summary.calls.end() || call->site != site || call->callee != SummaryCall::Callee::Name || call->isConstruction || call->isMadeByProtocol || !call->receiver || call->receiver == noSummaryNode)
             return { };
         const LinkFlow::CalleesOfCall& callees = m_flow.calleesOfCallsAsSettled()[m_flow.firstCallOfFunction[caller.index()] + (call - summary.calls.begin())];
-        const BuiltinTable& table = m_program.builtins();
-        bool entersOthers = std::ranges::any_of(callees.builtins(), [&](BuiltinID entered) {
-            BuiltinID builtin = table.canonicalID(entered);
-            return builtin != table.canonicalID(Builtins::FunctionPrototypeApply) && builtin != table.canonicalID(Builtins::FunctionPrototypeCall);
-        });
-        if (entersOthers || callees.mayEnterUnseen || callees.mayEnterLost || !callees.shared().isEmpty() || callees.listed().size() > 1)
+        if (m_flow.entersBuiltinBesidesCallAndApply(callees) || callees.mayEnterUnseen || callees.mayEnterLost || !callees.shared().isEmpty() || callees.listed().size() > 1)
             return { };
         isUnknownYet = callees.listed().isEmpty();
         if (isUnknownYet || callees.builtins().isEmpty())

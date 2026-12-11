@@ -4038,7 +4038,7 @@ FunctionID WriterOfLink::onlyForwardedCallee(FunctionID caller, const SummaryCal
         return { };
     if (call.key != m_program.keyOf(BuiltinNames::call) && call.key != m_program.keyOf(BuiltinNames::apply))
         return { };
-    if (callees.listed().size() != 1 || !callees.shared().isEmpty())
+    if (callees.listed().size() != 1 || !callees.shared().isEmpty() || m_flow.entersBuiltinBesidesCallAndApply(callees))
         return { };
     FunctionID callee = callees.listed()[0];
     LinkType closuresOfCallee;
