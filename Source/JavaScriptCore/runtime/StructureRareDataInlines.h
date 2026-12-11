@@ -179,9 +179,9 @@ inline ImmutablePropertyNames* StructureRareData::immutablePropertyNames() const
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-inline String StructureRareData::sourceConstructorName() const
+inline StringImpl* StructureRareData::sourceConstructorName() const
 {
-    return m_specialPropertyCache ? m_specialPropertyCache->m_sourceConstructorName : String();
+    return m_specialPropertyCache ? m_specialPropertyCache->m_sourceConstructorName.impl() : nullptr;
 }
 #endif
 

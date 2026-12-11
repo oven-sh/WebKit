@@ -41,6 +41,7 @@ using AOT::didRejectWrite;
 using AOT::isReportedAsReadOnly;
 using AOT::lockedObjectErrorMessage;
 using AOT::reflectThrowsOnLockedProperty;
+using AOT::replacedPrototypeOfClass;
 using AOT::takePreallocatedStaticProperty;
 
 void willInitializeRealm(JSGlobalObject*);

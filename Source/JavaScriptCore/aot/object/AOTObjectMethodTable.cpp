@@ -1013,6 +1013,17 @@ void Object::setPrototypeAtCreation(VM& vm, JSValue prototype)
     setVariantOfStructure(vm, state().objects->structures.withPrototype(vm, compiledStructure(), prototype));
 }
 
+JSObject* replacedPrototypeOfClass(JSObject* cell)
+{
+    Object* object = uncheckedDowncast<Object>(cell);
+    State& state = object->state();
+    const LayoutData& layout = object->layout();
+    if (!layout.isClass() || !state.tables.offsetOfClass(layout.index))
+        return nullptr;
+    JSObject* prototype = state.objects->classes.classPrototypeIfExists(layout);
+    return JSValue(prototype) == object->getPrototypeDirect() ? nullptr : prototype;
+}
+
 bool Object::setPrototype(JSObject* cell, JSGlobalObject* globalObject, JSValue prototype, bool shouldThrow)
 {
     Object* object = uncheckedDowncast<Object>(cell);

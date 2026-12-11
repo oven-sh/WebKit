@@ -37,6 +37,8 @@ JS_EXPORT_PRIVATE void setRejectedChangeListener(RejectedChangeListener);
 void notifyRejectedChangeListener(JSGlobalObject*, const String& refusal);
 void didRejectWrite(JSGlobalObject*, JSObject*, UniquedStringImpl* keyOrNull, RejectedWrite);
 String lockedObjectErrorMessage(JSGlobalObject*, JSObject*, UniquedStringImpl* key, RejectedWrite);
+// The prototype of the class that made a compiled object, if the object has another one now.
+JSObject* replacedPrototypeOfClass(JSObject*);
 JS_EXPORT_PRIVATE String rejectedSpyMessage(JSGlobalObject*, JSObject*, UniquedStringImpl* key);
 JS_EXPORT_PRIVATE bool rejectsOwnPropertyOnLibraryFunction(JSObject*, UniquedStringImpl* key);
 JS_EXPORT_PRIVATE bool isMemberUnlockedForTests(JSObject*, UniquedStringImpl* key);

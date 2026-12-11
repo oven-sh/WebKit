@@ -111,7 +111,7 @@ public:
     inline ImmutablePropertyNames* immutablePropertyNames() const; // Defined in StructureRareDataInlines.h
     void setImmutablePropertyNames(ImmutablePropertyNames&);
 #if USE(BUN_JSC_ADDITIONS)
-    inline String sourceConstructorName() const; // Defined in StructureRareDataInlines.h
+    inline StringImpl* sourceConstructorName() const; // Defined in StructureRareDataInlines.h
     void setSourceConstructorName(String&&);
 #endif
 

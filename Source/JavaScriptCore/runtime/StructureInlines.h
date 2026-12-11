@@ -483,6 +483,10 @@ inline void Structure::pin(const AbstractLocker&, VM& vm, PropertyTable* table)
 {
     setIsPinnedPropertyTable(true);
     setPropertyTable(vm, table);
+#if USE(BUN_JSC_ADDITIONS)
+    if (previousID())
+        keepSourceConstructorName(vm);
+#endif
     clearPreviousID();
     m_transitionPropertyName = nullptr;
 }
