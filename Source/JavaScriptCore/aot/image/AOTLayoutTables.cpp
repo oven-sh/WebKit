@@ -5,6 +5,7 @@
 
 #include "config.h"
 #include "AOTTableParts.h"
+#include "AOTSharedFields.h"
 #include "AOTStartOrder.h"
 
 #if ENABLE(AOT)
@@ -344,6 +345,8 @@ static FieldsOfLayoutRecord collectFieldsOfLayoutRecord(const TableEncoder& enco
         bool rawSlotTakesUndefinedAndNull = slot.typeOfRawValue && slot.type && !(Typed::Primitive::UndefinedOrNull & ~program.at(slot.type).primitives);
         data.slotHoldsUndefinedAndNull = (facts.facts.contains(Typed::FieldFact::SlotHoldsUndefinedAndNull) || rawSlotTakesUndefinedAndNull) && !slot.provenType;
         data.flags = flagsOfFieldInLayoutRecord(field, facts, slot);
+        if (!data.isHeldFilled && !data.isFilledAtBirth && traitsOf(slot.representation).hasAbsent && Typed::isSharedAndDeletedInSight(program, encoder.facts, { id, index }))
+            data.flags |= fieldDeferredClosureCapturesObject;
         if (slot.holdsAccessor && field.key && Typed::takesAccessorsOfLibraryAlone(program, encoder.plan.slots(), id, field.key))
             data.flags |= fieldTakesAccessorsOfLibraryAlone;
         data.slot = slot.data();

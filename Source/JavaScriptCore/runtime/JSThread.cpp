@@ -83,7 +83,6 @@ JSThread* JSThread::create(VM& vm, Structure* structure, const ArgList& function
     thread->finishCreation(vm);
     thread->m_functionAndArguments.set(vm, thread, values);
     thread->m_moduleClaim = ModuleClaim::claimForNewThread(vm);
-    thread->m_promiseOfStarter.setMayBeNull(vm, thread, ModuleClaim::promiseForNewThread(vm));
 #if USE(BUN_JSC_ADDITIONS)
     thread->m_asyncContext.set(vm, thread, structure->realm()->asyncContextData()->getInternalField(0));
 #endif
@@ -111,7 +110,6 @@ void JSThread::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     auto* thread = uncheckedDowncast<JSThread>(cell);
     ASSERT_GC_OBJECT_INHERITS(thread, info());
     Base::visitChildren(thread, visitor);
-    visitor.append(thread->m_promiseOfStarter);
     visitor.append(thread->m_functionAndArguments);
     visitor.append(thread->m_asyncContext);
     visitor.append(thread->m_result);
@@ -179,7 +177,6 @@ void JSThread::didFinish(Ending ending)
 {
     m_ending = ending == Ending::Completed && !m_result ? Ending::Terminated : ending;
     m_locals.clear();
-    m_promiseOfStarter.clear();
     Locker locker { m_lock };
     m_isFinished.store(true);
     m_joiners.wake();
