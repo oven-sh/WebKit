@@ -152,9 +152,17 @@ JSC_DEFINE_HOST_FUNCTION(pinballHandlerRejectWithThreads, (JSGlobalObject* globa
     return resumeOnOwnThread(globalObject, callFrame, pinballHandlerRejectFunction);
 }
 
+static NEVER_INLINE JSFunctionWithFields* createFulfillHandlerWithThreads(VM& vm, JSGlobalObject* globalObject, PinballCompletion* pinballCompletion)
+{
+    pinballCompletion->setOwnerThread(ThreadScheduler::becomeOwner(vm));
+    return createHandler(vm, globalObject, pinballCompletion, pinballHandlerFulfillWithThreads, "<pinball fulfill handler>"_s);
+}
+
 JSFunctionWithFields* createPinballCompletionFulfillHandler(VM& vm, JSGlobalObject* globalObject, PinballCompletion* pinballCompletion)
 {
-    return createHandler(vm, globalObject, pinballCompletion, threadsEnabled() ? pinballHandlerFulfillWithThreads : pinballHandlerFulfillFunction, "<pinball fulfill handler>"_s);
+    if (threadsEnabled()) [[unlikely]]
+        return createFulfillHandlerWithThreads(vm, globalObject, pinballCompletion);
+    return createHandler(vm, globalObject, pinballCompletion, pinballHandlerFulfillFunction, "<pinball fulfill handler>"_s);
 }
 
 JSFunctionWithFields* createPinballCompletionRejectHandler(VM& vm, JSGlobalObject* globalObject, PinballCompletion* pinballCompletion)

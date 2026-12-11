@@ -66,7 +66,8 @@ Outside of this section and the one above, "thread" means a carrier.
   For a task whose Thread has ended it asks for a new one on the same VM (`requestThread()`).
 - **System calls** that can wait for another Thread are made by a helper if the carrier has other Threads (`tryRunElsewhere()`).
 - **FFI.** With its first call a Thread reserves its carrier, out of the same number as those that block on their descriptor. One that cannot, or that shares its carrier,
-  gets a helper for the rest of its life, which makes its calls and hands the callbacks back (`FFI::CallsOfThread`).
+  gets a helper for the rest of its life, which makes its calls and hands the callbacks back (`FFI::CallsOfThread`). A call that takes or returns a `JSValue` needs the VM,
+  so the carrier makes it, with its own `errno` and thread-local variables. While a Thread that is alone on its carrier is in a native call, `requestThread()` waits for that to return.
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
   waited long although every core is busy, first on spare carriers.
@@ -95,12 +96,13 @@ Compiled code on Linux x86-64 only (`ThreadMigration.cpp`, with `useJSThreadMigr
 Threads share a carrier when more than `jsThreadCarriers` are blocked, when twice as many compute, or when `join()` runs one.
 To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsThreadTimeSlice=50 --jsThreadsPreemptAtPolls=1000`.
 
-- A WebAssembly instance, table or unshared memory can be used by all Threads of its carrier, where any other gets `ConcurrentAccessError`.
+- In the shell, a Thread that uses the event loop can use the WebAssembly objects of all Threads of its carrier, whose callbacks it may have to run.
 - A task for the thread that made a cell goes to any event loop of that cell's VM, unless the embedder has noted the Thread.
 - An unhandled rejection waits for a Thread that may have made the promise in its current turn (`PromisesOfTurns`). That can be one that has not, and
   that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.
 - Native code that neither parks nor polls keeps the others waiting: one search of a regular expression, or an FFI call that is given a `JSValue` or the memory of WebAssembly.
-  If it waits for one of them, it waits in vain.
+  If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second. In Bun that is one in a transaction,
+  where the busy handler of SQLite cannot park: with a shared cache, or with the library of macOS.
 - With `jsThreadStacksPerCarrier`, or when no other stack can be had for a later turn, fibers take turns on the same addresses. One whose frames have been copied
   cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
 
@@ -392,7 +394,8 @@ type, or tests the word that it uses (`loadWordOfClosureFoundSlim()`, `SlimClosu
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
 thread's hashed table, validate a read after the load, and store under the lock. They also create fields, add properties and grow storage there,
-as long as the allocator has room. A read first asks the answers of its site (`GetSharedAtSite`). Behind them, C++ finds a data property without the lock
+as long as the allocator has room. A read first asks the answers of its site (`GetSharedAtSite`). That of a built-in method which is called next looks at the header
+of the receiver before that: a string, or a pristine array or collection, has the method of its class. Behind the answers, C++ finds a data property without the lock
 in the same way (`lookUpInSharedObject()`). `Object.assign()` stores in the order of the source, unless its target has just been made and given to nothing else. `Thread.restrict` moves every public field to the extra
 properties and restricts those. Its structure then overrides `getPrototype` and does not count as having the prototype of its layout.
 A restricted array keeps its type, so a program that mentions `Thread.restrict` reads the length of a shared array in the general way.
@@ -449,7 +452,7 @@ In a compiled program, a `Map` or a `Set` whose writers keep meeting other threa
 order, and iterators see a table that has grown. So does whoever gets the lock back after a call to JavaScript or a wait. It is not striped again for twenty times as much work as that took.
 
 - A *segment* has the keys of one range of hashes, and a lock that is also its version. A full one is split by the thread that needs room, so no thread ever copies the whole table.
-  The segments are a list, and the directory is only a hint into it.
+  The segments are a list, and the directory is only a hint into it. A table whose directory cannot grow or would get too sparse is settled.
 - A lookup writes nothing but, rarely, that hint. An overwrite is a compare-and-swap of key and value together, and whoever moves or deletes an entry takes its key first.
 - An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, and everywhere but on Linux x64, stamps come from one counter.
 - Settling can neither throw nor collect. So a striped table keeps addresses in the cage, without pages, for an ordinary table with all of its slots (`LargeCellReserve`). If those cannot grow it is settled,
@@ -458,6 +461,7 @@ order, and iterators see a table that has grown. So does whoever gets the lock b
 - A table that has string keys when it is striped keeps 16 bytes beside each key: the characters of a short Latin-1 string, or else the hash. A lookup of a short string then does not touch the stored one.
   For that, a table of 8192 entries or more is also striped without contention, once a thread of another VM than its own has sought two and a half short strings for each entry. That waits for
   the thread's next write, since a table that is only read may have readers which were compiled for one thread. It is off with `useJSThreadMigration`, where the VM does not tell whose table it is.
+- Contention is recorded by address, so it counts only between two collections.
 - To machine code a striped table passes for a table in the image, which it leaves to the runtime in a program with threads. So code that is wrongly taken to be unshared
   gets the right answer or traps. `--contendedWritesToStripeMap=1` stripes every table that the runtime writes to, which tests that.
 
@@ -486,6 +490,7 @@ Why the protocols above hold on ARM64. These are arguments: an emulator on x86 c
   cache entry, by an address dependency. An inherited getter is other code, so the stub has a load fence before it calls one.
   `lookUpInSharedObject()` loads the lock and the structure apart, so it can see a structure that a locker has just stored. There is a store fence between the storage and that structure, and a load fence behind it.
 - **Loops that hold a list by its tag, or with no fence, need owner tags** (`canFenceAllCores()`), so they are x86 only.
+- **The length and offset of a view** that cannot be resized change only with the other threads stopped, so a stub reads them as plain words.
 - **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
 - **Copies in line, `Object.assign()` by a plan to a shared target, and added key orders without their lock are x86 only.**
@@ -732,6 +737,7 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   the shared bit tells all threads to, fences all cores once, and reads the slots. A thread stops fencing after 8192 holds.
 - **Rows.** A loop that takes another row in each turn holds it by the comparison that tests its kind. A row that stays the same is read in front of the
   burst as a guess, and again once the list of rows is held.
+- **Callbacks and strings.** The inlined loops of `reduce()`, `map()` and the like are bursts too. A string is read only if it is flat: a rope goes to the generic copy.
 - **Writers.** Taking the shared bit back costs a writer the wait for the next pause, or a time slice if the loop's thread is not running. Loops do not set the
   bit again for twenty times as long as that took, up to 100 ms, and run their generic copies meanwhile.
 - **Reads.** A shared field, variable or element that the loop does not write may be read in front of it. A pause makes those loads again, and ends the burst

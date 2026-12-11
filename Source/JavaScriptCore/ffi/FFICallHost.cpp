@@ -111,8 +111,8 @@ public:
             SetForScope keepResults { s_resultOfLastCallback, &m_resultOfLastCallback };
             invoke();
         };
-        auto* calls = m_whileBlocked == WhileBlocked::ChangeAnything ? CallsOfThread::current() : nullptr;
-        if (!calls || !calls->tryCallOnHelper(call))
+        auto* calls = CallsOfThread::current();
+        if (!calls || !calls->tryCallOnHelper(m_whileBlocked, call))
             BlockingScope::run(m_whileBlocked, call);
     }
 
@@ -124,6 +124,14 @@ private:
 };
 
 } // namespace
+
+void callWithThreads(CallFrame* callFrame, const ScopedLambda<void()>& invoke)
+{
+    CallWithThreads call;
+    for (unsigned i = 0; i < callFrame->argumentCount(); ++i)
+        call.willPass(Type::Pointer, callFrame->uncheckedArgument(i));
+    call.run(Type::Void, invoke);
+}
 
 template<typename Call>
 static ALWAYS_INLINE EncodedJSValue ffiCall(JSGlobalObject* globalObject, CallFrame* callFrame)

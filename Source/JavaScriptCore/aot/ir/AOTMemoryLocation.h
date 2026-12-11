@@ -297,6 +297,7 @@ private:
     constexpr bool hasMasksOf(const LocationMasks& other) const
     {
         uint64_t difference = 0;
+#pragma clang loop unroll(full)
         for (unsigned index = 0; index < numberOfIndexedHeaps; ++index)
             difference |= m_masks[index] ^ other.m_masks[index];
         return !difference;
