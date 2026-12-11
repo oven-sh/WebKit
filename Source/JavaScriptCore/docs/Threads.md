@@ -349,4 +349,15 @@ To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot
 
 ## Without threads
 
-Code that runs finds out about the option through `threadsEnabled()`, or through a locker, and in no other way.
+Ahead-of-time compiled code has no test of the option. The compiler and the stub generators ask `usesThreads`, and for a
+program without threads they emit the instructions that they would if threads did not exist. The entries of the table of built-ins
+that are marked `NeedsThreads` are absent then, so a walk over the whole table has to ask `isAbsentWithoutThreads()`.
+
+The C++ runtime is the same for both, and does test it: through `threadsEnabled()` or a locker, and in no other way. A test,
+or a call of `vm()`, is two instructions, and a locker up to seven. `threadsEnabled()` is a constant to the C++ compiler, so below
+one test the others fold away. On a hot path:
+
+- Test once and leave: `if (threadsEnabled()) [[unlikely]] return fooWithThreads();`. In `threadsEnabled() && x` and
+  `threadsEnabled() ? x : y` the compiler takes both sides to be equally likely.
+- Or compile the function twice, with `JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS` or `assumeThreadsEnabledIs()`.
+- Ask for `vm()` where it is needed, or pass it on. The compiler neither moves the call into a slow path nor merges two of them.

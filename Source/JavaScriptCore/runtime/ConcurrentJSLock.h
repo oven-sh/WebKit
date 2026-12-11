@@ -122,7 +122,7 @@ public:
     {
     }
 
-    ~GCSafeConcurrentJSLocker()
+    ALWAYS_INLINE ~GCSafeConcurrentJSLocker()
     {
         // We have to unlock early due to the destruction order of base
         // vs. derived classes. If we didn't, then we would destroy the 
