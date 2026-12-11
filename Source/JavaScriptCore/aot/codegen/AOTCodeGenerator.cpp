@@ -8095,6 +8095,9 @@ void CodeGenerator::fail(const OperationContext& context, InternalErrorKind kind
     if (m_hasFailed)
         return;
     m_hasFailed = true;
+    // CompileWorker::compile() then walks the unit closed, which builds only the generic forms.
+    if (context.isShared() && code().has(Mechanism::TypedOperations, facts()))
+        return;
     Subject subject = subjectOf(context);
     ASCIILiteral operation = nameOfGeneratedOperation(context);
     String ending = detail;
