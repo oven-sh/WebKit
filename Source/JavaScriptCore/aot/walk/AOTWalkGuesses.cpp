@@ -590,19 +590,39 @@ static TypeID classStoredUnderName(Walker& walker, const BodyValue& read, TypeID
     return types.withPrimitives(types.builtinClass(BuiltinClassID((stored->value & 0xffff) - 1)), Primitive::UndefinedOrNull);
 }
 
+static TypeID expectedTypedArray(TypeArena& types, uint32_t made)
+{
+    TypeID typedArray = types.builtinClass(BuiltinClassID((made & 0xffff) - 1));
+    if (typedArray == types.builtinClass(BuiltinClasses::Uint8Array))
+        typedArray = types.unionOf(types.builtinClass(BuiltinClasses::Buffer), typedArray);
+    return types.withPrimitives(typedArray, Primitive::UndefinedOrNull);
+}
+
+static TypeID typedArrayOfListUnderName(Walker& walker, const BodyValue& read)
+{
+    const LinkTables& held = walker.facts().held();
+    ModuleID module = walker.program().at(walker.currentFunction()).module;
+    if (held.typedArraysInListsUnderNames.isEmpty() || !module)
+        return { };
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID list = index.stripCasts(read.objectOperand());
+    if (!list || index.isParameter(list) || index.opcodeOf(list) != Opcode::PropGet || index.value(list).isFreeName() || liesInThread(index.value(list).key()))
+        return { };
+    auto stored = held.typedArraysInListsUnderNames.find(LinkTables::moduleAndName(module, index.value(list).key()));
+    return stored == held.typedArraysInListsUnderNames.end() ? TypeID() : expectedTypedArray(walker.types(), stored->value);
+}
+
 static TypeID typedArrayByNameForGuesses(Walker& walker, const BodyValue& read)
 {
     const LinkTables& held = walker.facts().held();
+    if (read.opcode() == Opcode::ElemGet)
+        return typedArrayOfListUnderName(walker, read);
     if (held.typedArraysHeldUnderNames.isEmpty() || read.opcode() != Opcode::PropGet || read.isFreeName() || liesInThread(read.key()) || !walker.currentBodyIndex().hasLoops())
         return { };
     auto stored = held.typedArraysHeldUnderNames.find(read.key().bits());
     if (stored == held.typedArraysHeldUnderNames.end())
         return { };
-    TypeArena& types = walker.types();
-    TypeID typedArray = types.builtinClass(BuiltinClassID((stored->value & 0xffff) - 1));
-    if (typedArray == types.builtinClass(BuiltinClasses::Uint8Array))
-        typedArray = types.unionOf(types.builtinClass(BuiltinClasses::Buffer), typedArray);
-    return types.withPrimitives(typedArray, Primitive::UndefinedOrNull);
+    return expectedTypedArray(walker.types(), stored->value);
 }
 
 static DetailedExpectation classesStoredInsteadOfInferred(Walker& walker, const BodyValue& read, TypeID receiver, DetailedExpectation inferred)
@@ -847,6 +867,14 @@ struct BodySpeculationCache final : KeptWithBodyIndex {
         BodyValue read = index.value(ValueID(root));
         return static_cast<uint64_t>(rootOf(read.operand(0).index())) << 32 | rootOf(read.propertyOperand().index());
     }
+    Vector<uint64_t> rowsWithNamesInLoops;
+    Vector<uint32_t> endsOfNamesOfRows;
+    Vector<PropertyKeyID> namesOfRows;
+    std::span<const PropertyKeyID> namesOfRow(size_t row) const
+    {
+        uint32_t first = row ? endsOfNamesOfRows[row - 1] : 0;
+        return namesOfRows.span().subspan(first, endsOfNamesOfRows[row] - first);
+    }
     Vector<uint32_t> rootsFromInFrontThatLoopsReckonWith;
     Vector<uint32_t> rootsMadeInTurnsThatLoopsReckonWith;
     Vector<uint32_t> rootsThatOperatorsOutsideLoopsReckonWith;
@@ -854,6 +882,7 @@ struct BodySpeculationCache final : KeptWithBodyIndex {
     Vector<uint32_t> rootsFromInFrontThatLoopsMakeWholeNumbersOf;
     static constexpr uint32_t arrayMadeHere = UINT32_MAX - 1;
     Vector<uint64_t> layoutsPutIntoListsMadeHere;
+    static constexpr size_t mostClassesExpectedOfList = 4;
     Vector<uint64_t> literalsMadeHere;
     Vector<uint32_t> loopsWithElementArithmetic;
     Vector<uint32_t> loopsWithElementComparisons;
@@ -1170,6 +1199,34 @@ static std::array<PropertyKeyID, 3> keysOfSlicingMethods(const Program& program)
     return { program.keyOf(BuiltinNames::slice), program.keyOf(BuiltinNames::substring), program.keyOf(BuiltinNames::substr) };
 }
 
+static void collectNamesOfRowsInLoops(const BodyIndex& index, BodySpeculationCache& kept)
+{
+    Vector<std::pair<uint64_t, uint32_t>> rootsOfRows;
+    uint32_t rootSeenLast = UINT32_MAX;
+    for (uint32_t root : kept.rootsAskedForNames) {
+        if (root == rootSeenLast)
+            continue;
+        rootSeenLast = root;
+        if (std::optional<uint64_t> row = kept.holderAndKeyOfRow(index, root); row && index.loopOf(index.blockOf(ValueID(root))))
+            rootsOfRows.append({ *row, root });
+    }
+    std::ranges::sort(rootsOfRows);
+    Vector<PropertyKeyID> names;
+    for (size_t first = 0, end = 0; first < rootsOfRows.size(); first = end) {
+        for (; end < rootsOfRows.size() && rootsOfRows[end].first == rootsOfRows[first].first; ++end) { }
+        if (end - first < 2)
+            continue;
+        names.shrink(0);
+        for (size_t place = first; place < end; ++place)
+            names.append(kept.ownNamesOf(rootsOfRows[place].second));
+        std::ranges::sort(names, { }, &PropertyKeyID::index);
+        names.shrink(std::ranges::unique(names).begin() - names.begin());
+        kept.rowsWithNamesInLoops.append(rootsOfRows[first].first);
+        kept.namesOfRows.append(names.span());
+        kept.endsOfNamesOfRows.append(kept.namesOfRows.size());
+    }
+}
+
 template<bool hasLoops>
 static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodySpeculationCache& kept)
 {
@@ -1240,6 +1297,7 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
         }
         return made.opcode() == Opcode::NewArray || (made.opcode() == Opcode::Data && walker.program().at(made.as<Opcode::Data>().data()).root.tryAs<DataNode::Array>());
     };
+    Vector<uint64_t> classesPutIntoLists;
     auto putIntoList = [&](ValueID list, ValueID element) {
         ValueID made = list ? ValueID(roots[list.index()]) : ValueID();
         if (!made || index.isParameter(made) || !makersOfLists.contains(index.opcodeOf(made)))
@@ -1252,7 +1310,14 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
         }
         if (object && !index.isParameter(object) && index.opcodeOf(object) == Opcode::NewObject)
             layout = index.value(object).layout();
-        else if (const auto* record = object && !index.isParameter(object) && index.opcodeOf(object) == Opcode::Data ? walker.program().at(index.value(object).as<Opcode::Data>().data()).root.tryAs<DataNode::Object>() : nullptr)
+        else if (object && !index.isParameter(object) && index.opcodeOf(object) == Opcode::Construct && !index.value(object).as<Opcode::Construct>().newTargetOperand()) {
+            FunctionID constructor = walker.facts().linked().calleeAt(walker.currentFunction(), object);
+            LayoutID constructed = constructor ? walker.program().at(constructor).constructedClass : LayoutID();
+            if (constructed && walker.plan().isInUse(constructed)) {
+                classesPutIntoLists.append(static_cast<uint64_t>(made.index()) << 32 | constructed.index());
+                return;
+            }
+        } else if (const auto* record = object && !index.isParameter(object) && index.opcodeOf(object) == Opcode::Data ? walker.program().at(index.value(object).as<Opcode::Data>().data()).root.tryAs<DataNode::Object>() : nullptr)
             layout = record->layout;
         kept.layoutsPutIntoListsMadeHere.append(static_cast<uint64_t>(made.index()) << 32 | (layout ? layout.index() : UINT32_MAX));
     };
@@ -1595,6 +1660,15 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
     sortWithoutRepeats(uses);
     std::ranges::sort(kept.rootsThatOperatorsOutsideLoopsReckonWith);
     if constexpr (hasLoops) {
+        sortWithoutRepeats(classesPutIntoLists);
+        for (size_t first = 0, end = 0; first < classesPutIntoLists.size(); first = end) {
+            uint64_t list = classesPutIntoLists[first] >> 32;
+            for (; end < classesPutIntoLists.size() && classesPutIntoLists[end] >> 32 == list; ++end) { }
+            if (end - first <= BodySpeculationCache::mostClassesExpectedOfList)
+                kept.layoutsPutIntoListsMadeHere.append(classesPutIntoLists.span().subspan(first, end - first));
+            else
+                kept.layoutsPutIntoListsMadeHere.append(list << 32 | UINT32_MAX);
+        }
         sortWithoutRepeats(kept.layoutsPutIntoListsMadeHere);
         sortWithoutRepeats(kept.literalsMadeHere);
         std::ranges::sort(kept.rootsWhoseElementsAreAskedInLoops);
@@ -1756,6 +1830,8 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
             kept.rowsReckonedWithAtWrittenPlacesInLoops.append(*row);
     }
     std::ranges::sort(kept.rowsReckonedWithAtWrittenPlacesInLoops);
+    if constexpr (hasLoops)
+        collectNamesOfRowsInLoops(index, kept);
     auto mark = [&](uint32_t root) {
         kept.rootsOfValuesWithMarks[root] |= BodySpeculationCache::markOfRootThatTextSpeaksOf;
     };
@@ -2253,17 +2329,23 @@ uint32_t Walker::numberOfListOfNames(std::span<const PropertyKeyID> names)
     return numbers.last();
 }
 
-std::optional<uint32_t> Walker::numberOfLongListOfNamesUsedOff(ValueID value, std::span<const PropertyKeyID> names)
+static constexpr size_t namesGoneThroughAtEveryAsk = 16;
+
+std::optional<uint32_t> Walker::numberOfLongListOfNames(uint32_t key, std::span<const PropertyKeyID> names)
 {
-    static constexpr size_t namesGoneThroughAtEveryAsk = 16;
     if (names.size() <= namesGoneThroughAtEveryAsk) [[likely]]
         return std::nullopt;
-    Frame& frame = m_frames.last();
-    const BodySpeculationCache& kept = usesOfValues(*this, *frame.index);
-    auto added = frame.numbersOfLongListsOfNamesOfRoots.add(kept.rootOf(value.index()), 0);
+    auto added = m_frames.last().numbersOfLongListsOfNamesOfRoots.add(key, 0);
     if (added.isNewEntry)
         added.iterator->value = numberOfListOfNames(names);
     return added.iterator->value;
+}
+
+std::optional<uint32_t> Walker::numberOfLongListOfNamesUsedOff(ValueID value, std::span<const PropertyKeyID> names)
+{
+    if (names.size() <= namesGoneThroughAtEveryAsk) [[likely]]
+        return std::nullopt;
+    return numberOfLongListOfNames(usesOfValues(*this, *m_frames.last().index).rootOf(value.index()), names);
 }
 
 bool Walker::everyNameOfLongListIsPlainFieldOf(uint32_t numberOfList, LayoutID layout, NOESCAPE const ScopedLambda<bool()>& ask)
@@ -2541,6 +2623,26 @@ static TypeID layoutsPutIntoListMadeHereThatHandsOutForGuesses(Walker& walker, V
     return layouts;
 }
 
+static TypeID typeOfPoppedElementForGuesses(Walker& walker, const BodyValue& call)
+{
+    if (call.opcode() != Opcode::Call || !walker.isInLoop() || call.as<Opcode::Call>().calleeKey() != walker.program().keyOf(BuiltinNames::pop))
+        return { };
+    ValueID list = call.as<Opcode::Call>().thisValueOperand();
+    const BodySpeculationCache& kept = usesOfValues(walker, walker.currentBodyIndex());
+    if (!list || kept.rootsOfValuesWithMarks.isEmpty())
+        return { };
+    auto puts = std::ranges::equal_range(kept.layoutsPutIntoListsMadeHere, static_cast<uint64_t>(kept.rootOf(list.index())), { }, [](uint64_t listed) { return listed >> 32; });
+    if (puts.empty() || puts.size() > BodySpeculationCache::mostClassesExpectedOfList || static_cast<uint32_t>(puts.back()) >= BodySpeculationCache::arrayMadeHere)
+        return { };
+    TypeArena& types = walker.types();
+    TypeID layouts;
+    for (uint64_t listed : puts) {
+        TypeID layout = types.forLayout(LayoutID(static_cast<uint32_t>(listed)));
+        layouts = layouts ? types.unionOf(layouts, layout) : layout;
+    }
+    return layouts;
+}
+
 static TypeID withoutLayoutsThatStayWithCompiledCodeForGuesses(Walker& walker, ValueID expecting, ValueID value, TypeID expected, NOESCAPE const Invocable<TypeID()> auto& seenToArrive)
 {
     static constexpr UnknownSeeds seedsOfUnseenCode { UnknownSeed::UndescribedNativeResult, UnknownSeed::ContentsOfEscapedObject, UnknownSeed::UnseenCode, UnknownSeed::DataFromOutside, UnknownSeed::ObjectWithoutLayout };
@@ -2792,6 +2894,25 @@ static DetailedExpectation expectationByNamesUsedForGuesses(Walker& walker, Valu
     return found;
 }
 
+struct NamesOfRow {
+    uint32_t row { 0 };
+    std::span<const PropertyKeyID> names;
+};
+
+static NamesOfRow namesUsedOffSameRowInLoops(Walker& walker, ValueID read)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    const BodySpeculationCache& kept = usesOfValues(walker, index);
+    std::optional<uint64_t> row = kept.rowsWithNamesInLoops.isEmpty() ? std::nullopt : kept.holderAndKeyOfRow(index, kept.rootOf(read.index()));
+    if (!row)
+        return { };
+    auto found = std::ranges::lower_bound(kept.rowsWithNamesInLoops, *row);
+    if (found == kept.rowsWithNamesInLoops.end() || *found != *row)
+        return { };
+    uint32_t number = found - kept.rowsWithNamesInLoops.begin();
+    return { number, kept.namesOfRow(number) };
+}
+
 static DetailedExpectation expectationOfClassesByNames(Walker& walker, ValueID input, PropertyKeyID firstUsed)
 {
     const LayoutsByNames& layouts = walker.facts().layoutsByNames();
@@ -2825,6 +2946,16 @@ static DetailedExpectation expectationOfClassesByNames(Walker& walker, ValueID i
             numberOfLongList = std::nullopt;
             names = namesUsedElsewhere.span();
             only = walker.onlyLayoutInSightWithAllNames(names, true);
+        }
+    }
+    if (ValueID read = index.stripCasts(input); !only && isInLoop && !names.empty() && read && !index.isParameter(read) && index.opcodeOf(read) == Opcode::ElemGet) {
+        if (NamesOfRow ofRow = namesUsedOffSameRowInLoops(walker, read); ofRow.names.size() > names.size()) {
+            std::optional<uint32_t> numberOfList = walker.numberOfLongListOfNames(index.numberOfValues() + ofRow.row, ofRow.names);
+            only = walker.onlyLayoutInSightWithAllNames(ofRow.names, true, { }, numberOfList);
+            if (only) {
+                names = ofRow.names;
+                numberOfLongList = numberOfList;
+            }
         }
     }
     bool lacksSomeName = !only && isLongList;
@@ -5280,6 +5411,8 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
             expectation = { typeHeldOfResultOfCallForGuesses(walker, definition), true, true };
         if (types.isUninformative(expectation.type))
             expectation = { typeThatMapIsExpectedToGive(walker, definition), true, true };
+        if (types.isUninformative(expectation.type))
+            expectation = { typeOfPoppedElementForGuesses(walker, definition), false };
         if (types.isUninformative(expectation.type))
             expectation = { typeExpectedOfResultOfCall(walker, definition), false };
     } else if (opcode == Opcode::CallDirect)
@@ -10610,6 +10743,29 @@ static ALWAYS_INLINE bool askGuardOfNameReadOffConstructorFunction(Walker& walke
 
 static constexpr uint32_t mostOperationsOfForwardedCallInArms = 6;
 
+static bool mayReadForwarderOffClosureInLoop(Walker& walker, const BodyValue& read, Reference function)
+{
+    if (!walker.isInLoop() || !walker.has(Mechanism::Guesses) || !walker.opensGuesses() || !function.isValue() || walker.facts().layoutsByNames().isNameOfSomeLayout(read.key()))
+        return false;
+    TypeArena& types = walker.types();
+    TypeID proven = walker.typeOf(function);
+    if (types.isSubset(proven, TypeTable::function) || !types.overlap(proven, TypeTable::function))
+        return false;
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID holding = index.stripCasts(read.objectOperand());
+    if (!holding || index.isParameter(holding))
+        return false;
+    BodyValue source = index.value(holding);
+    bool isFieldOfLayout = source.opcode() == Opcode::PropGet && !source.isFreeName() && walker.facts().layoutsByNames().isNameOfSomeLayout(source.key());
+    if (!isFieldOfLayout && source.opcode() != Opcode::ElemGet)
+        return false;
+    ValueID call = index.onlyUsingValue(read.id());
+    if (!call || index.opcodeOf(call) != Opcode::Call)
+        return false;
+    auto forwarded = index.value(call).as<Opcode::Call>();
+    return forwarded.calleeOperand() == read.id() && forwarded.thisValueOperand() == read.objectOperand();
+}
+
 static bool checkClosureOfForwardedCall(Walker& walker, const BodyValue& read)
 {
     if (read.isFreeName() || (read.key() != walker.program().keyOf(BuiltinNames::call) && read.key() != walker.program().keyOf(BuiltinNames::apply)))
@@ -10618,7 +10774,7 @@ static bool checkClosureOfForwardedCall(Walker& walker, const BodyValue& read)
         return false;
     Reference function = walker.referenceOf(read.objectOperand());
     TypeID proven = function && function.isRecord() ? walker.typeOf(function) : TypeID();
-    if (!proven || !functionOfForwardedCall(walker, read, proven) || !typeOfFunctionReadOffFunctionPrototype(walker, read.key()))
+    if (!proven || (!functionOfForwardedCall(walker, read, proven) && !mayReadForwarderOffClosureInLoop(walker, read, function)) || !typeOfFunctionReadOffFunctionPrototype(walker, read.key()))
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
     BodyBlock block = index.block(index.blockOf(read.id()));

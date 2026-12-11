@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <type_traits>
 #include <utility>
 #include <wtf/Lock.h>
 #include <wtf/Locker.h>
@@ -51,6 +52,56 @@ constexpr auto codeByPreviousByte = [] {
 constexpr size_t sizeOfIndexFor(uint32_t count) { return (count + CodedTexts::textsInGroup - 1) / CodedTexts::textsInGroup * sizeof(uint32_t); }
 constexpr size_t maxSharedPrefixLength = std::numeric_limits<uint8_t>::max();
 
+const uint8_t* beginOfGroup(std::span<const uint8_t> bytes, uint32_t count, uint32_t group)
+{
+    const uint8_t* index = TextCodes::endOfCodes(bytes.data());
+    uint32_t place;
+    memcpy(&place, index + group * sizeof(place), sizeof(place));
+    return index + sizeOfIndexFor(count) + place;
+}
+
+class TextInRoom {
+public:
+    explicit TextInRoom(std::span<uint8_t> room)
+        : m_room(room)
+    {
+    }
+
+    size_t size() const { return m_size; }
+    bool isEmpty() const { return !m_size; }
+    uint8_t last() const { return m_room[m_size - 1]; }
+    void shrink(size_t size) { m_size = size; }
+    bool tryAppend(uint8_t byte)
+    {
+        if (m_size == m_room.size())
+            return false;
+        m_room[m_size++] = byte;
+        return true;
+    }
+
+private:
+    std::span<uint8_t> m_room;
+    size_t m_size { 0 };
+};
+
+template<typename Text>
+bool readText(const uint8_t* codes, PrefixCodeReader& reader, Text& text, bool isFirstOfGroup)
+{
+    text.shrink(isFirstOfGroup ? 0 : std::min<size_t>(reader.read(TextCodes::code(codes, prefixLengthCode)), text.size()));
+    uint8_t previousByte = text.isEmpty() ? 0 : text.last();
+    for (;;) {
+        unsigned byte = reader.read(TextCodes::code(codes, codeByPreviousByte[previousByte]));
+        if (!byte || byte == PrefixCode::endOfStream)
+            return true;
+        previousByte = static_cast<uint8_t>(byte);
+        if constexpr (std::is_same_v<Text, TextInRoom>) {
+            if (!text.tryAppend(previousByte))
+                return false;
+        } else
+            text.append(previousByte);
+    }
+}
+
 } // anonymous namespace
 
 bool CodedTexts::canHold(std::span<const uint8_t> text)
@@ -76,24 +127,25 @@ std::span<const uint8_t> CodedTexts::Cursor::at(uint32_t number)
     RELEASE_ASSERT(number < m_texts.m_count);
     const uint8_t* codes = m_texts.m_bytes.data();
     if (!m_reader || number + 1 < m_next || number / textsInGroup != (m_next - 1) / textsInGroup) {
-        const uint8_t* index = TextCodes::endOfCodes(codes);
-        uint32_t place;
-        memcpy(&place, index + number / textsInGroup * sizeof(place), sizeof(place));
-        m_reader.emplace(index + sizeOfIndexFor(m_texts.m_count) + place, codes + m_texts.m_bytes.size());
+        m_reader.emplace(beginOfGroup(m_texts.m_bytes, m_texts.m_count, number / textsInGroup), codes + m_texts.m_bytes.size());
         m_next = number - number % textsInGroup;
     }
-    for (; m_next <= number; ++m_next) {
-        m_text.shrink(m_next % textsInGroup ? std::min<size_t>(m_reader->read(TextCodes::code(codes, prefixLengthCode)), m_text.size()) : 0);
-        uint8_t previousByte = m_text.isEmpty() ? 0 : m_text.last();
-        for (;;) {
-            unsigned byte = m_reader->read(TextCodes::code(codes, codeByPreviousByte[previousByte]));
-            if (!byte || byte == PrefixCode::endOfStream)
-                break;
-            previousByte = static_cast<uint8_t>(byte);
-            m_text.append(previousByte);
-        }
-    }
+    for (; m_next <= number; ++m_next)
+        readText(codes, *m_reader, m_text, !(m_next % textsInGroup));
     return m_text.span();
+}
+
+std::optional<std::span<const uint8_t>> CodedTexts::tryRead(uint32_t number, std::span<uint8_t> room) const
+{
+    RELEASE_ASSERT(number < m_count);
+    const uint8_t* codes = m_bytes.data();
+    PrefixCodeReader reader(beginOfGroup(m_bytes, m_count, number / textsInGroup), codes + m_bytes.size());
+    TextInRoom text(room);
+    for (uint32_t next = number - number % textsInGroup; next <= number; ++next) {
+        if (!readText(codes, reader, text, !(next % textsInGroup)))
+            return std::nullopt;
+    }
+    return room.first(text.size());
 }
 
 std::span<const uint8_t> CodedTexts::bytesOfGroup(uint32_t group) const

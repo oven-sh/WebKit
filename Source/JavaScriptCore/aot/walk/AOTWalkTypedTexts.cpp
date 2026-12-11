@@ -73,6 +73,8 @@ static UseOfTextAsKey parameterKeyUse(Walker& walker, const BodyValue& user, Val
         return UseOfTextAsKey::NotKnown;
     FunctionID callee = walker.facts().linked().calleeAt(walker.currentFunction(), user.id());
     if (!callee)
+        callee = walker.facts().held().calleeAt(walker.currentFunction(), user.id());
+    if (!callee)
         return UseOfTextAsKey::NotKnown;
     const ThinSummary& summary = walker.facts().summaries().at(callee);
     if (!(summary.entryParametersReadAsNames | summary.entryParametersReadAsKeys))
