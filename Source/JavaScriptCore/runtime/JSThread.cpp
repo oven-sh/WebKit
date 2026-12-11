@@ -425,6 +425,8 @@ NEVER_INLINE void JSThread::closeMailbox(VM& vm)
     for (auto& joiner : std::exchange(mailbox->m_joiners, { }))
         joiner->wake();
     // They are left by a termination.
+    for (auto& answer : AwaitedAnswer::allOf(mailbox))
+        answer->tryEnd();
     Locker mailboxLocker { mailbox->m_lock };
     while (ThreadWaiter* waiter = mailbox->m_waiters.removeHead() ?: mailbox->m_wokenWaiters.removeHead()) {
         waiter->m_isInMailbox = false;
