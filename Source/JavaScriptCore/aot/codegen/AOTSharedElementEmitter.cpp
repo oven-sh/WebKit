@@ -612,7 +612,7 @@ void SharedElementEmitter::generateDestructuring(const ValueContext& value)
     }
 
     Pointer buffer = emitter<RuntimeCallEmitter>().uninitializedArgumentBuffer(count);
-    if (value->readsListsByIndex() && Ownership::isOn())
+    if (value->readsListsByIndex())
         callStub(value, destructureIterable(LockedOperand::Source), { iterable.value(), m_out.constInt32(count), buffer.value() }, { .writesArgumentBuffer = true });
     else
         callVoidOperation(value, RuntimeOperation::DestructureIterable, { iterable, word32(count), buffer });
@@ -890,11 +890,12 @@ void SharedElementEmitter::generateStep(const ValueContext& value)
     std::array<Operand, 4> arguments { owner, table, entry, buffer };
     LBasicBlock callsOperation = newBlock();
     LBasicBlock hasStepped = newBlock();
-    Integer answer(callStub(value, tryStepSharedTable(value.opcode() != Opcode::MapNext), { owner.value(), table.value(), entry.value(), buffer.value() }).first);
+    StubCallResult stepByStub = callStub(value, tryStepSharedTable(value.opcode() != Opcode::MapNext), { owner.value(), table.value(), entry.value(), buffer.value() });
+    Integer answer(stepByStub.first);
     static_assert(!static_cast<int>(SharedTableStep::Unknown));
     branchUnless(isNotZero(answer), callsOperation);
     auto hasEntryByStub = m_out.anchor(equal(answer, integer(static_cast<int>(SharedTableStep::HasThatEntry))).value());
-    auto entryByStub = m_out.anchor(entry.value());
+    auto entryByStub = m_out.anchor(m_out.castToInt32(stepByStub.second));
     m_out.jump(hasStepped);
 
     m_out.appendTo(callsOperation);
@@ -913,7 +914,7 @@ void SharedElementEmitter::generateStep(const ValueContext& value)
 bool SharedElementEmitter::tryAppendUnderOneLock(const ValueContext& value)
 {
     const Opcode opcode = value.opcode();
-    if (!Ownership::isOn() || !appendsOfSharedSources.contains(opcode))
+    if (!appendsOfSharedSources.contains(opcode))
         return false;
     const ValueID target = value->arrayOperand();
     const bool isIterable = opcode == Opcode::AppendIterable;
@@ -1020,10 +1021,8 @@ void SharedElementEmitter::generate(const ValueContext& value)
         generateDestructuring(value);
     else if (opcode == Opcode::CollectionTable)
         define(value, tableOf(value));
-    else if (opcode == Opcode::NextSetElement && Ownership::isOn())
-        define(value, Boxed(callStub(value, nextSharedSetElement(), { in<Boxed>(value->iteratorOperand()).value() }).first));
     else if (opcode == Opcode::NextSetElement)
-        define(value, callOperation<Boxed>(value, RuntimeOperation::NextSetElement, { in<Boxed>(value->iteratorOperand()) }));
+        define(value, Boxed(callStub(value, nextSharedSetElement(), { in<Boxed>(value->iteratorOperand()).value() }).first));
     else {
         RELEASE_ASSERT(opcode == Opcode::MapNext || opcode == Opcode::SetNext);
         generateStep(value);

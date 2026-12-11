@@ -227,16 +227,14 @@ static void changeCompiledObject(StubAssembler& jit, GPRReg object, GPRReg scrat
     callsHostFunction.append(jit.branchIfNotCell(object));
     if (!jit.options().sharesObjects)
         return emit(LockOfOperand { LockOfOperand::Mode::None, object }, callsHostFunction);
-    if (Ownership::isOn()) {
-        const LockOfOperand lock { LockOfOperand::Mode::Write, object };
-        callsHostFunction.append(jit.branchIfNotType(object, CompiledObjectType));
-        callsHostFunction.append(lock.take(jit, jit.allocateScratch(StubRegister::T14), scratch));
-        // A restricted object has that flag.
-        JumpList givesUp { jit.branchTest8(CCallHelpers::NonZero, Address(object, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)) };
-        emit(lock, givesUp);
-        givesUp.link(&jit);
-        lock.release(jit, scratch);
-    }
+    const LockOfOperand lock { LockOfOperand::Mode::Write, object };
+    callsHostFunction.append(jit.branchIfNotType(object, CompiledObjectType));
+    callsHostFunction.append(lock.take(jit, jit.allocateScratch(StubRegister::T14), scratch));
+    // A restricted object has that flag.
+    JumpList givesUp { jit.branchTest8(CCallHelpers::NonZero, Address(object, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)) };
+    emit(lock, givesUp);
+    givesUp.link(&jit);
+    lock.release(jit, scratch);
     callsHostFunction.append(jit.jump());
 }
 

@@ -119,7 +119,7 @@ static void returnUnlessOperationRemembers(StubAssembler& jit, GPRReg owner, GPR
 
 static void rememberOwnerAndReturn(StubAssembler& jit, GPRReg owner)
 {
-    if (jit.key().family() == StubFamily::ReflectSet) {
+    if (jit.key().family() == StubFamily::ReflectSet || jit.key().family() == StubFamily::PutSharedForReceiver) {
         jit.callOperationAndReturn(Entry::operationAOTBarrierSlow, { .returns = Returns::Void, .saves = Saves::CallerSavedRegisters, .checksException = false, .secondArgumentIn = owner }, [&] {
             jit.move(TrustedImm32(1), jit.result());
         });

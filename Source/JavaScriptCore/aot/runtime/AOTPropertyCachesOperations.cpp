@@ -621,6 +621,8 @@ static JSValue getByVal(Instance* instance, JSValue base, JSValue property)
             JSObject* object = asObject(base);
             if (JSValue result = object->tryGetIndexQuickly(*index))
                 return result;
+            if (object->type() == ProxyObjectType && *index < NumericStrings::cacheSize)
+                vm.numericStrings.addJSString(vm, static_cast<int>(*index));
             if (threadsEnabled()) [[unlikely]]
                 RELEASE_AND_RETURN(scope, base.get(globalObject, *index));
             Structure* structure = object->structure();
@@ -628,8 +630,6 @@ static JSValue getByVal(Instance* instance, JSValue base, JSValue property)
                 return jsUndefined();
             if (isPlainObjectBelowNoIndexedProperties(structure))
                 return jsUndefined();
-            if (object->type() == ProxyObjectType && *index < NumericStrings::cacheSize)
-                vm.numericStrings.addJSString(vm, static_cast<int>(*index));
         }
         RELEASE_AND_RETURN(scope, base.get(globalObject, *index));
     }
@@ -723,7 +723,8 @@ static void cacheForwardingHandler(Instance* instance, JSObject* handler)
         const Slot* slot = instance->state->propertyCaches->findByKey(structure, name->impl(), SlotAccess::Read);
         if (!slot || handler->structure() != structure)
             return;
-        if (slot->kind != Slot::Kind::Absent && (slot->kind != Slot::Kind::Field || !(slot->has(Slot::absentIsUndefined) || slot->has(Slot::emptySlotMayBeUndefined))))
+        // Another thread fills a field before the order word tells of it.
+        if (slot->kind != Slot::Kind::Absent && (threadsEnabled() || slot->kind != Slot::Kind::Field || !(slot->has(Slot::absentIsUndefined) || slot->has(Slot::emptySlotMayBeUndefined))))
             return;
     }
     ForwardingProxyHandlers::Entry& entry = instance->propertyCaches.forwardingProxyHandlers.entries[ForwardingProxyHandlers::offsetFor(structure->id().bits()) >> ForwardingProxyHandlers::sizeShift];
@@ -1902,6 +1903,27 @@ JSC_DEFINE_JIT_OPERATION(operationAOTHasSharedByVal, size_t, (Instance* instance
     OPERATION_RETURN(scope, !isAbsent && hasOfSharedObject(instance, JSValue::decode(base), nameOfKeyOfSharedObject(property), property, isIn));
 }
 
+// Files what PutSharedForReceiver asks for. The lock keeps the property writable, since a store to no prototype stops no threads.
+static bool tryReplaceForReflectSet(Instance* instance, JSObject* target, JSValue property, const Identifier& name, JSValue value, JSValue receiver)
+{
+    auto scope = DECLARE_THROW_SCOPE(*instance->vm);
+    if (!nameOfKeyOfSharedObject(property) || (target->type() != FinalObjectType && target->type() != CompiledObjectType))
+        return false;
+    {
+        CellLocker locker { cellToLock(target) };
+        bool isOrdinary = !target->mayBePrototype() && isOrdinaryReflectSet(instance->globalObject, target, receiver, name);
+        RETURN_IF_EXCEPTION(scope, false);
+        if (!isOrdinary)
+            return false;
+        putToSharedObject(instance, target, name.impl(), value, PutMode::Strict);
+        RETURN_IF_EXCEPTION(scope, false);
+    }
+    scope.release();
+    if (JSObject* handler = receiver != JSValue(target) ? uncheckedDowncast<ProxyObject>(receiver.asCell())->handler().getObject() : nullptr)
+        cacheForwardingHandler(instance, handler);
+    return true;
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTReflectSetOfShared, size_t, (Instance* instance, EncodedJSValue encodedTarget, EncodedJSValue property, EncodedJSValue value, EncodedJSValue receiver))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTReflectSetOfShared);
@@ -1914,6 +1936,10 @@ JSC_DEFINE_JIT_OPERATION(operationAOTReflectSetOfShared, size_t, (Instance* inst
     OPERATION_RETURN_IF_EXCEPTION(scope, false);
     if (receiver == encodedTarget && parseIndex(name) && target->structure()->hasImmutableIndexedProperties())
         OPERATION_RETURN(scope, false);
+    bool isReplaced = tryReplaceForReflectSet(instance, target, JSValue::decode(property), name, JSValue::decode(value), JSValue::decode(receiver));
+    OPERATION_RETURN_IF_EXCEPTION(scope, false);
+    if (isReplaced)
+        OPERATION_RETURN(scope, true);
     PutPropertySlot slot(JSValue::decode(receiver), false, PutPropertySlot::ReflectSet);
     OPERATION_RETURN(scope, target->methodTable()->put(target, globalObject, name, JSValue::decode(value), slot));
 }

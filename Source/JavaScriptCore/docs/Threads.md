@@ -256,6 +256,10 @@ primitive values. It tests the lock, the structure and the order word before and
 A proxy has no state to lock but its handler, which is read once since it can be revoked. Code that takes several steps on one locks the object
 behind it (`targetToLock()`). Otherwise a store, which asks for the property and then defines only its value, would bring back a
 deleted property as read-only and permanent. A `defineProperty` or `getOwnPropertyDescriptor` trap lets other threads in between those steps.
+A stub reads a trap as it does any shared property. It tests the target after the call and without the lock: what binds a trap's answer is never
+undone, so a target that shows none of it had none when the trap returned. `Reflect.set()` is a store under the lock of the target if its receiver is
+that, or a proxy of it whose handler lacks those two traps by its structure. `new Map(pairs)` copies the keys and values first, and fills its table with no lock.
+
 
 ## Strings and symbols
 
@@ -334,8 +338,11 @@ thread that puts a request into its empty queue, and the others only add to the 
 Compiled code changes promises in stubs. These take the lock only in a program in which some promise can be shared, and go to C++
 when it is not free. A compiled async function has no promise until one is needed. Another thread can resume and end it before its
 caller has awaited it, so what comes after it is set under the lock of its `SavedFrame`. The frame is copied to the stack of the thread
-that resumes it, and keeps nothing that it has loaded from the `Instance`. A step of a generator that can be shared claims it, and a
-step of such an async generator is answered with a promise. The other steps are what they are without threads.
+that resumes it, and keeps nothing that it has loaded from the `Instance`. A step of a generator that can be shared claims it.
+A step of such an async generator puts its request into the empty queue under the lock, and runs the body on the consumer's stack. If the body yields or returns
+and no other request has come, the stub takes the request out under the lock. Otherwise a promise replaces the driver before the body waits for anything
+that another thread could settle. A step over a sync iterator also makes a promise only if it has to wait. The other steps are what they are without threads.
+
 
 ## Modules
 
@@ -409,7 +416,7 @@ as long as the allocator has room. A read first asks the answers of its site (`G
 of the receiver before that: a primitive, or a pristine instance of a built-in class, has the method of its class, and the call goes straight to its stub. Behind the answers, C++ finds a data property without the lock
 in the same way (`lookUpInSharedObject()`). `Object.assign()` stores in the order of the source, unless its target has just been made and only been filled (`isUnpublishedAt()`).
 A plan stores the extra properties first. Until it has stored the fields too, the target has the structure that does not name them, so their readers wait for the lock.
-The stubs of `Object.freeze()`, `Object.setPrototypeOf()` and stores to private names lock. `Thread.restrict` moves every public field to the extra
+The stubs of `Object.freeze()`, `Object.setPrototypeOf()` and stores to and definitions of private names lock. `Thread.restrict` moves every public field to the extra
 properties and restricts those. Its structure then overrides `getPrototype` and does not count as having the prototype of its layout.
 A restricted array keeps its type, so a program that mentions `Thread.restrict` reads the length of a shared array in the general way.
 
@@ -524,8 +531,9 @@ Why the protocols above hold on ARM64. These are arguments: an emulator on x86 c
 - **The `RegExp` of another thread** has its code of the image before it is published, and keeps it. Its atom is stored once, behind a fence, and reached by an address dependency. Its minimum size is zero or right.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
 - **Copies in line, `Object.assign()` by a plan to a shared target, and added key orders without their lock are x86 only.**
-- **Stubs with a `LockOfOperand`** make the accesses of the C++ that they replace, under the same lock, and run the barrier after it. But for those of `apply()` and `new`, they are only used with owners.
-  So are the stubs that delete a key, step an iterator or find the end of a table. The last loads the count, the lock and the status in that order. C++ replaces a table with the held bit set, and a section
+- **Stubs with a `LockOfOperand`** make the accesses of the C++ that they replace, under the same lock, and run the barrier after it.  The definition of a private name
+  fences before each store of a structure or an order word, and after it has found its record in the class token.
+  A step that finds the end of a table or a deleted entry loads the count, the lock and the status in that order. C++ replaces a table with the held bit set, and a section
   stores a count of zero, the status and then a pointer in place of the count. So a count other than zero, of a table that is unlocked and live afterwards, was true when it was loaded.
 - **A substring as a key** is read through words that never change, and its characters through pointers loaded from them. The table is locked meanwhile, or striped.
 - **Striped tables.** A segment is a sequence lock. The writer has a store fence behind taking it, fills an entry with a release and lets go with one. The reader acquires the version and has a load fence before

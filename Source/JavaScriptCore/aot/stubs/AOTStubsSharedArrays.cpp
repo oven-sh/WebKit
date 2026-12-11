@@ -17,6 +17,7 @@
 #include "AOTStubsCollections.h"
 #include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyExtraProperties.h"
+#include "AOTStubsSharedProperties.h"
 #include "Butterfly.h"
 #include "CellLockAssembler.h"
 #include "DirectArguments.h"
@@ -333,6 +334,8 @@ static void generateGet(StubAssembler& jit)
         failed.isUnknown.link(&jit);
     }
     slowPath.link(&jit);
+    if (takesViews(jit))
+        jumpThroughSharedProxyAtIndex(jit, TrapOfProxy::Get);
     jit.callOperationAndReturn(Entry::operationAOTGetByVal, slowPathReturning(OperationCall::Returns::Value));
 }
 
@@ -550,7 +553,10 @@ static void generatePut(StubAssembler& jit)
         }
     }
     slowPath.link(&jit);
-    jit.move(TrustedImm32(jit.key().form() < putSharedElement(false).form()), jit.reuseScratch(StubRegister::A4));
+    const bool isStrict = jit.key().form() < putSharedElement(false).form();
+    if (takesViews(jit))
+        jumpThroughSharedProxyAtIndex(jit, TrapOfProxy::Set, isStrict);
+    jit.move(TrustedImm32(isStrict), jit.reuseScratch(StubRegister::A4));
     jit.callOperationAndReturn(Entry::operationAOTPutByVal, slowPathReturning(OperationCall::Returns::Void));
 }
 

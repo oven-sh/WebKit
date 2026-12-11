@@ -46,7 +46,7 @@ enum class RunsCode : bool { No, Yes };
 static StubSignature signatureFor(NamedBy namedBy, unsigned numberOfOperands, bool hasResult)
 {
     StubSignature signature = hasResult ? StubSignature::withGPRResult({ }) : StubSignature::withoutResult({ });
-    constexpr std::array registers { firstStubOperandRegister, StubRegister::A1, StubRegister::A2 };
+    constexpr std::array registers { firstStubOperandRegister, StubRegister::A1, StubRegister::A2, StubRegister::T9 };
     for (StubRegister operand : std::span { registers }.first(numberOfOperands))
         signature.addOperand(gprOf(operand));
     if (namedBy == NamedBy::Number)
@@ -78,6 +78,25 @@ public:
     void test(PresenceQuestion);
 
 private:
+    // As in Reflect.get() and Reflect.set(), the last operand is what an accessor is called with.
+    bool hasOtherThis() const { return jit.key().family() == StubFamily::GetSharedForReceiver || jit.key().family() == StubFamily::PutSharedForReceiver; }
+
+    void armForProxy(TrapOfProxy trap, GPRReg value = InvalidGPRReg, bool isStrict = false)
+    {
+        armFor({ Slot::Kind::Uncacheable }, [&](const CachedSlot&) {
+            JumpList isNoProxy;
+            loadProxySlotKey(jit, SlotForm::Slot, header, payload, isNoProxy);
+            if (trap == TrapOfProxy::Set) {
+                jit.move(value, T10);
+                jit.move(TrustedImm32(isStrict), T14);
+                checkStubOperands(throughSharedProxy(trap), { receiver, payload, T10, T14 });
+            } else
+                checkStubOperands(throughSharedProxy(trap), { receiver, payload, header });
+            jit.jumpToStub(throughSharedProxy(trap));
+            isNoProxy.link(&jit);
+        });
+    }
+
     void loadNameIntoT10()
     {
         if (namedBy == NamedBy::Number)
@@ -552,6 +571,10 @@ void Access::read(RunsCode runsCode)
         exits.isAbsent.link(&jit);
     };
 
+    if (hasOtherThis()) {
+        slowPath.append(jit.branchIfNotCell(receiver));
+        slowPath.append(jit.branchIfNotObject(receiver));
+    }
     JumpList keyIsNoCell;
     if (namedBy == NamedBy::Key)
         keyIsNoCell.append(jit.branchIfNotCell(name));
@@ -588,6 +611,8 @@ void Access::read(RunsCode runsCode)
         filePlace(slot);
         returnWord(TrustedImm64(JSValue::ValueUndefined));
     });
+    if (runsCode == RunsCode::Yes && !hasOtherThis())
+        armForProxy(TrapOfProxy::Get);
     armFor({ Slot::Kind::ExtraProperty }, [&](const CachedSlot& slot) {
         filePlace(slot);
         loadExtraPropertyIntoT10(slot);
@@ -652,19 +677,21 @@ void Access::read(RunsCode runsCode)
         slowPath.append(exits.cannot);
     });
     // These words change only with the other threads stopped.
-    armFor({ Slot::Kind::TypedArrayLength }, [&](const CachedSlot& slot) {
-        slowPath.append(jit.branchTest8(CCallHelpers::NonZero, Address(receiver, JSArrayBufferView::offsetOfMode()), TrustedImm32(resizabilityAndAutoLengthMask)));
-        Jump readsByteOffset = slot.branchIfFlag(jit, Slot::readsByteOffset);
-        jit.load64(Address(receiver, JSArrayBufferView::offsetOfLength()), T10);
-        Label hasWord = jit.label();
-        slowPath.append(jit.branch64(CCallHelpers::Above, T10, TrustedImm32(std::numeric_limits<int32_t>::max())));
-        boxInt32(jit, T10, receiver);
-        jit.returnToCaller();
-        readsByteOffset.link(&jit);
-        jit.load64(Address(receiver, JSArrayBufferView::offsetOfByteOffset()), T10);
-        jit.jump().linkTo(hasWord, &jit);
-    });
-    if (runsCode == RunsCode::Yes) {
+    if (!hasOtherThis()) {
+        armFor({ Slot::Kind::TypedArrayLength }, [&](const CachedSlot& slot) {
+            slowPath.append(jit.branchTest8(CCallHelpers::NonZero, Address(receiver, JSArrayBufferView::offsetOfMode()), TrustedImm32(resizabilityAndAutoLengthMask)));
+            Jump readsByteOffset = slot.branchIfFlag(jit, Slot::readsByteOffset);
+            jit.load64(Address(receiver, JSArrayBufferView::offsetOfLength()), T10);
+            Label hasWord = jit.label();
+            slowPath.append(jit.branch64(CCallHelpers::Above, T10, TrustedImm32(std::numeric_limits<int32_t>::max())));
+            boxInt32(jit, T10, receiver);
+            jit.returnToCaller();
+            readsByteOffset.link(&jit);
+            jit.load64(Address(receiver, JSArrayBufferView::offsetOfByteOffset()), T10);
+            jit.jump().linkTo(hasWord, &jit);
+        });
+    }
+    if (runsCode == RunsCode::Yes && !hasOtherThis()) {
         armFor({ Slot::fieldOfGetter }, [&](const CachedSlot& slot) {
             returnFieldUnlessAbsent(slot);
             slowPath.append(jit.jump());
@@ -674,6 +701,8 @@ void Access::read(RunsCode runsCode)
             loadNameIntoT10();
             callCustomGetterAndReturn(jit, receiver, payload, T10, namedBy == NamedBy::Key ? std::optional(name) : std::nullopt);
         });
+    }
+    if (runsCode == RunsCode::Yes) {
         JumpList callsGetter;
         armFor({ Slot::Kind::Getter }, [&](const CachedSlot& slot) {
             loadPropertyIntoT10(slot);
@@ -695,6 +724,8 @@ void Access::read(RunsCode runsCode)
             loadGetterSetterInField(jit, field.address, field.representation, T10, slowPath);
             callsGetter.link(&jit);
             branchUnlessAccessorPair(jit, T10, slowPath);
+            if (hasOtherThis())
+                return callGetterAndReturn(jit, jit.operand(2), T10, slowPath);
             checkStubOperands(callGetterOfAnswer(CallerFrame::HasFrame), { receiver, T10 });
             jit.jumpToStub(callGetterOfAnswer(CallerFrame::HasFrame));
         });
@@ -725,6 +756,18 @@ void Access::read(RunsCode runsCode)
     returnWord(T10);
     isAbsent.link(&jit);
     returnWord(TrustedImm64(JSValue::ValueUndefined));
+
+    if (hasOtherThis()) {
+        keyIsNoCell.link(&jit);
+        slowPath.append(jit.branchIfNotInt32(name));
+        jit.zeroExtend32ToWord(name, T11);
+        emitLoadSharedElement(jit, SharedVector::Boxed, receiver, T11, header, T10, slowPath, slowPath);
+        slowPath.append(jit.branchTest64(CCallHelpers::Zero, T10));
+        returnWord(T10);
+        slowPath.link(&jit);
+        jit.callOperationAndReturn(Entry::operationAOTSuperGet, { .saves = OperationCall::Saves::CallerSavedRegisters, .secondArgumentIn = receiver, .thirdArgumentIn = name, .fourthArgumentIn = jit.operand(2) });
+        return;
+    }
 
     slowPath.link(&jit);
     if (runsCode == RunsCode::Yes) {
@@ -828,7 +871,7 @@ void Access::store(PutMode mode)
 {
     const GPRReg value = jit.operand(namedBy == NamedBy::Number ? 1 : 2);
     const bool hasSite = jit.key().family() == StubFamily::PutSharedAtSite;
-    const GPRReg spare = hasSite ? jit.clobberOperand(2) : jit.allocateScratch(namedBy == NamedBy::Number ? StubRegister::A2 : StubRegister::T9);
+    const GPRReg spare = hasSite ? jit.clobberOperand(2) : hasOtherThis() ? jit.clobberOperand(3) : jit.allocateScratch(namedBy == NamedBy::Number ? StubRegister::A2 : StubRegister::T9);
     const FPRReg number = jit.allocateScratch(FPRInfo::fpRegT0);
     const FPRReg saved = jit.allocateScratch(FPRInfo::fpRegT1);
     const Address orderWord(receiver, offsetOfOrderWord);
@@ -847,6 +890,13 @@ void Access::store(PutMode mode)
         isInCell.link(&jit);
         jit.store64(value, BaseIndex(T14, T11, CCallHelpers::TimesEight));
     };
+
+    const FPRReg otherThis = hasOtherThis() ? jit.allocateScratch(FPRInfo::fpRegT2) : InvalidFPRReg;
+    if (hasOtherThis()) {
+        RELEASE_ASSERT(jit.result() == receiver);
+        jit.move64ToDouble(spare, otherThis);
+        branchUnlessReceiverDefinesInTarget(jit, receiver, spare, { payload, T10, T11, T14 }, slowPath);
+    }
 
     JumpList keyIsNoCell;
     if (namedBy == NamedBy::Key)
@@ -1040,12 +1090,13 @@ void Access::store(PutMode mode)
         returnAfterStoring(jit, T10, value);
     });
     // That takes one atomic step, which fails if the closure is locked or has got a property.
-    if (isX86_64()) {
+    if (isX86_64() && !hasOtherThis()) {
         armFor({ Slot::closureAddition }, [&](const CachedSlot&) {
             addFirstPropertyOfClosureAndReturn(jit, { .closure = receiver, .name = name, .value = value, .addition = T10, .storage = spare, .allocator = T11, .scratch = T14, .pair = number }, namedBy == NamedBy::Key ? SlotOrigin::ByVal : SlotOrigin::ById, slowPath);
         });
     }
-    if (mode != PutMode::Define) {
+    if (mode != PutMode::Define && !hasOtherThis()) {
+        armForProxy(TrapOfProxy::Set, value, mode == PutMode::Strict);
         Jump callsSetter;
         armFor({ Slot::Kind::FieldOrInheritedAccessor }, [&](const CachedSlot& slot) {
             JumpList isAbsent;
@@ -1098,7 +1149,9 @@ void Access::store(PutMode mode)
     } else
         slowPath.append(hasNoSlot);
 
-    if (namedBy == NamedBy::Key && mode != PutMode::Define) {
+    if (hasOtherThis())
+        slowPath.append(keyIsNoCell);
+    else if (namedBy == NamedBy::Key && mode != PutMode::Define) {
         keyIsNoCell.link(&jit);
         jumpToStubForElements(putSharedElement(mode == PutMode::Strict), 3);
     } else if (namedBy == NamedBy::Key && Ownership::isOn()) {
@@ -1119,6 +1172,11 @@ void Access::store(PutMode mode)
     failedWithLock.link(&jit);
     unlock();
     slowPath.link(&jit);
+    if (hasOtherThis()) {
+        jit.moveDoubleTo64(otherThis, jit.reuseScratch(StubRegister::A4));
+        jit.callOperationAndReturn(Entry::operationAOTReflectSetOfShared, { .saves = OperationCall::Saves::CallerSavedRegisters, .secondArgumentIn = receiver, .thirdArgumentIn = name, .fourthArgumentIn = value });
+        return;
+    }
     OperationCall call { .returns = OperationCall::Returns::Void, .saves = OperationCall::Saves::CallerSavedRegisters, .secondArgumentIn = receiver, .thirdArgumentIn = name, .fourthArgumentIn = value };
     call.constantArguments[0] = OperationCall::ConstantArgument { operationArgumentGPR(4), static_cast<uint32_t>(mode) };
     jit.callOperationAndReturn(namedBy == NamedBy::Number ? Entry::operationAOTPutSharedById : Entry::operationAOTPutSharedByVal, call);
@@ -1162,6 +1220,8 @@ void Access::test(PresenceQuestion question)
         slowPath.append(jit.jump());
     });
 
+    if (question == PresenceQuestion::In)
+        armForProxy(TrapOfProxy::Has);
     hasNoSlot.append(jit.jump());
     linkNamesWithoutSlot(hasNoSlot, keyIsNoCell);
     lookInObjects(question == PresenceQuestion::In ? ObjectLookupQuestion::In : ObjectLookupQuestion::HasOwn, jit.allocateScratch(FPRInfo::fpRegT0), jit.allocateScratch(FPRInfo::fpRegT1), isAbsent);
@@ -1188,6 +1248,8 @@ void Access::test(PresenceQuestion question)
     }
 
     slowPath.link(&jit);
+    if (namedBy == NamedBy::Key && question == PresenceQuestion::In)
+        jumpThroughSharedProxyAtIndex(jit, TrapOfProxy::Has);
     OperationCall call { .secondArgumentIn = receiver, .thirdArgumentIn = name };
     if (jit.key() != hasOwnSharedByValBoxed())
         call.saves = OperationCall::Saves::CallerSavedRegisters;
@@ -1226,10 +1288,6 @@ static CalledOperation operationCalledBy(StubKey key)
         return { Entry::operationAOTDeleteByVal, 2 };
     case OperationOnSharedObject::DeleteByValSloppy:
         return { Entry::operationAOTDeleteByValSloppy, 2 };
-    case OperationOnSharedObject::SuperGet:
-        return { Entry::operationAOTSuperGet, 3 };
-    case OperationOnSharedObject::ReflectSet:
-        return { Entry::operationAOTReflectSetOfShared, 4 };
     case OperationOnSharedObject::CopyObject:
         return { Entry::operationAOTCopyObject, 4 };
     case OperationOnSharedObject::AssignToNewObject:
@@ -1248,6 +1306,8 @@ static CalledOperation operationCalledBy(StubKey key)
 
 StubSignature signatureOfGetSharedById(StubKey) { return SharedProperties::signatureFor(SharedProperties::NamedBy::Number, 1, true); }
 StubSignature signatureOfGetSharedByVal(StubKey) { return SharedProperties::signatureFor(SharedProperties::NamedBy::Key, 2, true); }
+StubSignature signatureOfGetSharedForReceiver(StubKey) { return SharedProperties::signatureFor(SharedProperties::NamedBy::Key, 3, true); }
+StubSignature signatureOfPutSharedForReceiver(StubKey) { return SharedProperties::signatureFor(SharedProperties::NamedBy::Key, 4, true); }
 StubSignature signatureOfFindSharedById(StubKey key) { return signatureOfGetSharedById(key); }
 StubSignature signatureOfFindSharedByVal(StubKey key) { return signatureOfGetSharedByVal(key); }
 StubSignature signatureOfHasSharedById(StubKey key) { return signatureOfGetSharedById(key); }
@@ -1259,6 +1319,9 @@ StubSignature signatureOfPutSharedByVal(StubKey) { return SharedProperties::sign
 
 void generateGetSharedById(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Number, &SharedProperties::Access::read, SharedProperties::RunsCode::Yes); }
 void generateGetSharedByVal(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Key, &SharedProperties::Access::read, SharedProperties::RunsCode::Yes); }
+void generateGetSharedForReceiver(StubAssembler& jit) { generateGetSharedByVal(jit); }
+// Where it has stored, it returns the target, which is not zero.
+void generatePutSharedForReceiver(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Key, &SharedProperties::Access::store, PutMode::Strict); }
 void generateFindSharedById(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Number, &SharedProperties::Access::read, SharedProperties::RunsCode::No); }
 void generateFindSharedByVal(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Key, &SharedProperties::Access::read, SharedProperties::RunsCode::No); }
 void generateHasSharedById(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Number, &SharedProperties::Access::test, static_cast<PresenceQuestion>(jit.key().form())); }
@@ -1363,6 +1426,30 @@ void generateTryAtomicOnField(StubAssembler& jit)
     jit.returnToCaller();
 }
 
+void jumpThroughSharedProxyAtIndex(StubAssembler& jit, TrapOfProxy trap, bool isStrict)
+{
+    const GPRReg text = jit.reuseScratch(StubRegister::T11);
+    const GPRReg scratch = jit.reuseScratch(StubRegister::T10);
+    const StubSignature signature = signatureOf(throughSharedProxy(trap));
+    auto pass = [&](auto word, unsigned index) {
+        if constexpr (std::is_same_v<decltype(word), GPRReg>) {
+            if (word == signature.operands[index].gpr())
+                return;
+        }
+        jit.recordClobbers(RegisterSet { signature.operands[index].gpr() });
+        jit.move(word, signature.operands[index].gpr());
+    };
+    CCallHelpers::JumpList isOther;
+    loadTextOfIndexForTrap(jit, jit.operand(0), jit.operand(1), text, scratch, text, isOther);
+    if (trap == TrapOfProxy::Set)
+        pass(jit.operand(2), 2);
+    pass(jit.operand(0), 0);
+    pass(text, 1);
+    pass(CCallHelpers::TrustedImm32(isStrict), trap == TrapOfProxy::Set ? 3 : 2);
+    jit.jumpToStub(throughSharedProxy(trap));
+    isOther.link(&jit);
+}
+
 StubSignature signatureOfCallForSharedObject(StubKey key)
 {
     const SharedProperties::CalledOperation operation = SharedProperties::operationCalledBy(key);
@@ -1424,9 +1511,9 @@ StubKey stubForSharedReceiver(StubKey key)
     if (isOf(DeleteByValCached))
         return callForSharedObject(isStrict ? Operation::DeleteByVal : Operation::DeleteByValSloppy);
     if (isOf(GetSuperByVal))
-        return callForSharedObject(Operation::SuperGet);
+        return StubKey(GetSharedForReceiver);
     if (isOf(ReflectSet))
-        return callForSharedObject(Operation::ReflectSet);
+        return StubKey(PutSharedForReceiver);
     if (isOf(CopyObjectFrontEnd))
         return callForSharedObject(Operation::CopyObject);
     if (isOf(AssignToNewObjectFrontEnd))

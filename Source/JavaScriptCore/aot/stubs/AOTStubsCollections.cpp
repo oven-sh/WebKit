@@ -841,7 +841,7 @@ void generateMethodOfSharedTable(StubAssembler& jit)
     const GPRReg key = jit.operand(1);
     if (method != TableMethod::MapDelete && method != TableMethod::SetDelete)
         emitFindInSharedTable(jit, method);
-    else if (Ownership::isOn())
+    else
         emitDeleteFromSharedTable(jit, method == TableMethod::MapDelete ? CompactTableOwner::Map : CompactTableOwner::Set);
     auto call = [&](Entry entry, std::optional<GPRReg> value = std::nullopt) { emitCallTableOperation(jit, owner, key, entry, value); };
     switch (method) {
@@ -1732,7 +1732,14 @@ StubSignature signatureOfGrowLockedTable(StubKey key) { return signatureOfGrowCo
 void generateNewLockedTable(StubAssembler& jit) { generateNewCompactTable(jit); }
 void generateGrowLockedTable(StubAssembler& jit) { generateGrowCompactTable(jit); }
 
-StubSignature signatureOfTryStepSharedTable(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A1), gprOf(StubRegister::A2), gprOf(StubRegister::A3), gprOf(StubRegister::A4) }); }
+// The second result is the entry.
+StubSignature signatureOfTryStepSharedTable(StubKey)
+{
+    StubSignature signature = StubSignature::withGPRResult({ gprOf(StubRegister::A1), gprOf(StubRegister::A2), gprOf(StubRegister::A3), gprOf(StubRegister::A4) });
+    signature.result = StubResult::TwoGPRs;
+    signature.secondResult = gprOf(StubRegister::T9);
+    return signature;
+}
 
 struct SharedTableWalk {
     GPRReg owner;
@@ -1743,6 +1750,7 @@ struct SharedTableWalk {
     JumpList isOtherTable { };
     JumpList wasNotWalked { };
     JumpList isAtEnd { };
+    JumpList isDeleted { };
     JumpList failed { };
 };
 
@@ -1769,7 +1777,7 @@ static void emitReadEntryOfSharedTable(StubAssembler& jit, SharedTableWalk& walk
     CellLockAssembler::acquireFence(jit);
     jit.load32(used, column);
     Jump isUsed = jit.branch32(CCallHelpers::Below, walk.entry, column);
-    failed.append(Ownership::isOn() ? jit.branchTest32(CCallHelpers::Zero, column) : jit.jump());
+    failed.append(jit.branchTest32(CCallHelpers::Zero, column));
     failUnlessStillLive();
     walk.isAtEnd.append(jit.jump());
 
@@ -1782,7 +1790,7 @@ static void emitReadEntryOfSharedTable(StubAssembler& jit, SharedTableWalk& walk
 
     auto copyFromColumn = [&](Jump isWide, bool isKey) {
         auto finish = [&](CCallHelpers::Scale scale) {
-            failed.append(jit.branchTest64(CCallHelpers::Zero, word));
+            (isKey ? walk.isDeleted : failed).append(jit.branchTest64(CCallHelpers::Zero, word));
             takeWord(isKey);
             if (isKey && hasValues) {
                 jit.load32(Address(table, CompactTable::offsetOfCapacity()), word);
@@ -1809,11 +1817,18 @@ static void emitReadEntryOfSharedTable(StubAssembler& jit, SharedTableWalk& walk
     failUnlessStillLive();
 }
 
+// The read that follows finds out whether the table was still live. C++ is faster over a long run.
+static void emitPassOverDeletedEntry(StubAssembler& jit, SharedTableWalk& walk, Label reads)
+{
+    std::exchange(walk.isDeleted, { }).link(&jit);
+    jit.add32(TrustedImm32(1), walk.entry);
+    jit.branchTest32(CCallHelpers::NonZero, walk.entry, TrustedImm32(7)).linkTo(reads, &jit);
+    walk.failed.append(jit.jump());
+}
+
 // Under the lock, so that nobody is compacting the table. Falls through if it cannot.
 static void emitMarkSharedTableAsWalked(StubAssembler& jit, const SharedTableWalk& walk, Label retry)
 {
-    if (!Ownership::isOn())
-        return;
     const Address flags(walk.table, CompactTable::offsetOfKeysShift());
     JumpList cannot { jit.branchTest8(CCallHelpers::NonZero, flags, TrustedImm32(CompactTable::keysAreInImage)) };
     emitLockForReading(jit, walk.owner, walk.word, walk.column, cannot);
@@ -1830,7 +1845,7 @@ static void emitMarkSharedTableAsWalked(StubAssembler& jit, const SharedTableWal
 void generateTryStepSharedTable(StubAssembler& jit)
 {
     const GPRReg results = jit.operand(3);
-    SharedTableWalk walk { jit.operand(0), jit.operand(1), jit.allocateScratch(StubRegister::T9), jit.allocateScratch(StubRegister::T11), jit.result() };
+    SharedTableWalk walk { jit.operand(0), jit.operand(1), jit.secondResult(), jit.allocateScratch(StubRegister::T11), jit.result() };
     auto answer = [&](SharedTableStep step) {
         jit.move(TrustedImm32(static_cast<int32_t>(step)), jit.result());
         jit.returnToCaller();
@@ -1846,6 +1861,7 @@ void generateTryStepSharedTable(StubAssembler& jit)
     jit.storePtr(walk.owner, Address(walk.column, lastStep + OBJECT_OFFSETOF(VMState::SharedStep, collection)));
     jit.storePtr(walk.table, Address(walk.column, lastStep + OBJECT_OFFSETOF(VMState::SharedStep, table)));
     answer(SharedTableStep::HasThatEntry);
+    emitPassOverDeletedEntry(jit, walk, retry);
 
     walk.isOtherTable.link(&jit);
     walk.failed.append(jit.branchTestPtr(CCallHelpers::NonZero, Address(walk.owner, offsetOfHashTableStorage())));
@@ -1866,7 +1882,7 @@ StubSignature signatureOfStepSharedIterator(StubKey) { return StubSignature::wit
 // The iterator is locked, and what it walks is read without a lock.
 void generateStepSharedIterator(StubAssembler& jit)
 {
-    if (!Ownership::isOn())
+    if (!jit.options().usesThreads)
         return jit.breakpoint();
     const bool goesByKind = jit.key() == stepSharedIterator();
     const GPRReg iterator = jit.clobberOperand(0);
@@ -1904,6 +1920,7 @@ void generateStepSharedIterator(StubAssembler& jit)
     auto stepOverTable = [&](bool hasValues) {
         jit.loadPtr(storage, table);
         walk.isOtherTable.append(jit.branchTestPtr(CCallHelpers::Zero, table));
+        Label reads = jit.label();
         emitReadEntryOfSharedTable(jit, walk, hasValues, [&](bool isKey) {
             if (isKey)
                 jit.move(result, key);
@@ -1914,6 +1931,7 @@ void generateStepSharedIterator(StubAssembler& jit)
         if (hasValues)
             returnsKey.append(branchIfKind(field(JSMapIterator::Field::Kind), IterationKind::Keys));
         jit.returnToCaller();
+        emitPassOverDeletedEntry(jit, walk, reads);
     };
 
     if (goesByKind) {

@@ -108,7 +108,7 @@ void ExpandedIterationEmitter::generateReserveTableCapacity(const ValueContext& 
 void ExpandedIterationEmitter::generateStepSharedIterator(const ValueContext& value)
 {
     Boxed iterator = in<Boxed>(value->iteratorOperand());
-    define(value, Ownership::isOn() ? Boxed(callStub(value, stepSharedIterator(), { iterator.value() }).first) : callOperation<Boxed>(value, RuntimeOperation::StepSharedIterator, { iterator }));
+    define(value, Boxed(callStub(value, stepSharedIterator(), { iterator.value() }).first));
 }
 
 void ExpandedIterationEmitter::generateNextSetElement(const ValueContext& value)
