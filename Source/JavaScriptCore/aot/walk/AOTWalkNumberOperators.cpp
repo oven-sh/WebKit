@@ -894,23 +894,38 @@ static bool buildRelationWithNumberRoundedInFrontOfLoop(Walker& walker, const Bo
     return false;
 }
 
+static constexpr int64_t greatestOfSteppedCounter = std::numeric_limits<int32_t>::max();
+
+static std::optional<int64_t> writtenIntegerOfSteppedCounter(const BodyIndex& index, ValueID value)
+{
+    value = index.stripCasts(value);
+    if (!value || index.isParameter(value) || index.opcodeOf(value) != Opcode::Integer)
+        return std::nullopt;
+    int64_t integer = index.value(value).as<Opcode::Integer>().integer();
+    return std::abs(integer) <= greatestOfSteppedCounter ? std::optional(integer) : std::nullopt;
+}
+
+static ValueID addendOfCounter(const BodyIndex& index, ValueID sum, ValueID counter)
+{
+    sum = index.stripCasts(sum);
+    if (!sum || index.isParameter(sum) || index.opcodeOf(sum) != Opcode::Add)
+        return { };
+    for (uint32_t side : { 0u, 1u }) {
+        if (index.stripCasts(index.value(sum).operand(side)) == counter)
+            return index.value(sum).operand(1 - side);
+    }
+    return { };
+}
+
 int64_t tightenBoundOfSteppedCounter(Walker& walker, const BodyIndex& index, Opcode relation, ValueID counter, int64_t bound)
 {
-    constexpr int64_t greatest = std::numeric_limits<int32_t>::max();
-    if ((relation != Opcode::Less && relation != Opcode::LessEq) || !counter || !index.isParameter(counter) || std::abs(bound) > greatest)
+    if ((relation != Opcode::Less && relation != Opcode::LessEq) || !counter || !index.isParameter(counter) || std::abs(bound) > greatestOfSteppedCounter)
         return bound;
     BlockID head = index.blockOf(counter);
     LoopID loop = index.loopOf(head);
     if (!loop || index.loop(loop).head != head)
         return bound;
     uint32_t place = counter.index() - index.block(head).firstParameter().index();
-    auto writtenInteger = [&](ValueID value) -> std::optional<int64_t> {
-        value = index.stripCasts(value);
-        if (!value || index.isParameter(value) || index.opcodeOf(value) != Opcode::Integer)
-            return std::nullopt;
-        int64_t integer = index.value(value).as<Opcode::Integer>().integer();
-        return std::abs(integer) <= greatest ? std::optional(integer) : std::nullopt;
-    };
     std::optional<int64_t> start;
     std::optional<int64_t> step;
     for (const BodyIncomingEdge& edge : walker.incomingEdgesOf(index, head)) {
@@ -921,9 +936,9 @@ int64_t tightenBoundOfSteppedCounter(Walker& walker, const BodyIndex& index, Opc
         std::optional<int64_t>& known = index.isInLoop(edge.from, loop) ? step : start;
         std::optional<int64_t> found;
         if (&known == &start)
-            found = writtenInteger(passed);
-        else if (index.opcodeOf(passed) == Opcode::Add && index.stripCasts(index.value(passed).operand(0)) == counter)
-            found = writtenInteger(index.value(passed).operand(1));
+            found = writtenIntegerOfSteppedCounter(index, passed);
+        else if (ValueID addend = addendOfCounter(index, passed, counter))
+            found = writtenIntegerOfSteppedCounter(index, addend);
         if (!found || known.value_or(*found) != *found)
             return bound;
         known = found;
@@ -934,13 +949,17 @@ int64_t tightenBoundOfSteppedCounter(Walker& walker, const BodyIndex& index, Opc
     return *start + (last - *start) / *step * *step + (relation == Opcode::Less);
 }
 
-static bool loopStoresBeyondCounter(const BodyIndex& index, ValueID counter)
+static bool loopReachesBeyondCounter(const BodyIndex& index, ValueID counter)
 {
+    static constexpr OpcodeSet accesses { Opcode::ElemGet, Opcode::ElemSet };
     LoopID loop = index.loopOf(index.blockOf(counter));
     return loop && std::ranges::any_of(index.membersOf(loop), [&](BlockID member) {
         return std::ranges::any_of(index.block(member).values(), [&](BodyValue operation) {
-            ValueID key = operation.opcode() == Opcode::ElemSet ? index.stripCasts(operation.propertyOperand()) : ValueID();
-            return key && !index.isParameter(key) && index.opcodeOf(key) == Opcode::Add && index.stripCasts(index.value(key).operand(0)) == counter;
+            ValueID addend = accesses.contains(operation.opcode()) ? addendOfCounter(index, operation.propertyOperand(), counter) : ValueID();
+            if (!addend)
+                return false;
+            std::optional<int64_t> added = writtenIntegerOfSteppedCounter(index, addend);
+            return !added || *added > 0;
         });
     });
 }
@@ -953,7 +972,7 @@ static bool buildRelationOfSteppedCounter(Walker& walker, const BodyValue& relat
     ValueID counter = index.stripCasts(operands[0].written);
     std::optional<int64_t> bound = integerKnownInNumberForms(walker, operands[1].reference);
     int64_t tight = bound ? tightenBoundOfSteppedCounter(walker, index, relation.opcode(), counter, *bound) : 0;
-    if (!bound || tight == *bound || !loopStoresBeyondCounter(index, counter))
+    if (!bound || tight == *bound || !loopReachesBeyondCounter(index, counter))
         return false;
     Draft lesser(Opcode::Integer, originInFrontOfNumberOperator(walker, relation));
     lesser.setInteger(tight);
