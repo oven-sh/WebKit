@@ -886,7 +886,7 @@ uintptr_t initializeLazyPropertyOnce(VM& vm, const JSCell* owner, uintptr_t& pro
     VMGroup& group = *vm.group();
     EngineLocker locker { EngineLock::Code };
 
-    // Another thread's initialization can be seen only while its initializer runs JavaScript.
+    // Another thread's initialization can be seen only while its initializer runs JavaScript or has lent the lock.
     while (auto* initialization = findLazyInitialization(group, &property)) {
         for (auto* awaited = initialization; awaited; awaited = findLazyInitialization(group, awaited->vm->groupMember()->awaitedLazyProperty)) {
             if (awaited->vm == &vm)
