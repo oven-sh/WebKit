@@ -35,9 +35,18 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(ThreadMemory);
 
 static constexpr Seconds idleTimeBeforeRelease = 500_ms;
 
-static bool bytesAreAllZero(std::span<const uint8_t> bytes)
+SUPPRESS_ASAN static bool bytesAreAllZero(std::span<const uint8_t> bytes)
 {
+#if ASAN_ENABLED
+    // The unused inline capacity of a Vector is poisoned, and memcmp() is checked whoever calls it.
+    for (const uint8_t& byte : bytes) {
+        if (byte)
+            return false;
+    }
+    return true;
+#else
     return bytes.empty() || (!bytes[0] && equalSpans(bytes.first(bytes.size() - 1), bytes.subspan(1)));
+#endif
 }
 
 static std::span<uint8_t> wholePagesAmong(std::span<uint8_t> bytes)
