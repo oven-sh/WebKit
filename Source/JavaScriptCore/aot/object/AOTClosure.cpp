@@ -311,6 +311,12 @@ JSC_DEFINE_CUSTOM_GETTER(closurePrototypeProperty, (JSGlobalObject* globalObject
         auto* closure = uncheckedDowncast<SlimClosure>(cell);
         return JSValue::encode(closure->canConstruct() ? closure->get(globalObject, name) : jsUndefined());
     }
+    if (threadsEnabled()) [[unlikely]] {
+        // Each look at its properties would take its lock.
+        auto* closure = uncheckedDowncast<Closure>(cell);
+        if (!closure->kind().isConstructor && !FunctionTables::hasPrototypePropertyAtCreation(closure->kind()) && closure->hasStructureOfNewClosure(globalObject->vm()))
+            return JSValue::encode(jsUndefined());
+    }
     JSValue prototype = uncheckedDowncast<Closure>(cell)->prototypeProperty(globalObject->vm());
     return JSValue::encode(prototype ? prototype : jsUndefined());
 }

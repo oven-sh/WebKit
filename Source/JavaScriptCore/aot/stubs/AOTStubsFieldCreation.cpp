@@ -777,11 +777,14 @@ void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
 
     JumpList failed = CellLockAssembler::tryLock(jit, object, bits, scratch);
     JumpList failedWithLock;
+    JumpList hasNoStorage;
+    Label locatesSlot = jit.label();
     if (placeOfSlotCreatedBy(jit.key()) == PlaceOfCreatedSlot::InCell)
         jit.addPtr(object, slotKey, address);
     else {
         loadExtensionWordOffset(jit, object, address);
-        computeFieldAddress(jit, { .object = object, .slotData = slotKey, .extensionWordOffset = address, .address = address, .representation = words }, true, failedWithLock, nullptr, representation);
+        computeFieldAddress(jit, { .object = object, .slotData = slotKey, .extensionWordOffset = address, .address = address, .representation = words }, true, hasNoStorage, nullptr, representation);
+        jit.and32(TrustedImm32(slotKeyMask), slotKey);
     }
     loadSlotBits(jit, width, Address(address), words);
     Jump isAbsent = branchIfBitsEqual(jit, width, words, bitsBeforeCreation(representation));
@@ -798,6 +801,19 @@ void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
     jit.storeFence();
     jit.store32(words, orderWord);
     jit.jump().linkTo(isStored, &jit);
+
+    if (!hasNoStorage.empty()) {
+        hasNoStorage.link(&jit);
+        Jump needsNone = jit.branchTest32(CCallHelpers::NonZero, slotKey, TrustedImm32(sharedStoreNeedsNoStorage));
+        addGranuleToLockedObject(jit, object, slotKey, entry, failedWithLock);
+        jit.jump().linkTo(locatesSlot, &jit);
+
+        needsNone.link(&jit);
+        jit.and32(TrustedImm32(slotKeyMask), slotKey);
+        loadOrderWordAfterCreation(jit, { object, slotKey, entry, words, scratch }, copy, failedWithLock);
+        jit.store32(words, orderWord);
+        jit.jump().linkTo(isStored, &jit);
+    }
 
     failedWithLock.link(&jit);
     CellLockAssembler::unlock(jit, object, bits, scratch);
