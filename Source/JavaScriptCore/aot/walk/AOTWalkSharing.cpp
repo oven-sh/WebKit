@@ -243,9 +243,16 @@ static bool decidesEndOfLoopForSharedAccess(const BodyIndex& index, ValueID read
     BodyTerminator end = index.terminator(block);
     if (!loop || end.kind() != TerminatorKind::Branch || (index.isInLoop(end.taken().block(), loop) && index.isInLoop(end.notTaken().block(), loop)))
         return false;
-    while (read && read != end.operand(0) && index.blockOf(read) == block)
-        read = index.onlyUsingValue(read);
-    return read == end.operand(0);
+    BitVector followsFromRead;
+    followsFromRead.set(0);
+    auto follows = [&](ValueID value) { return value && value.index() >= read.index() && followsFromRead.get(value.index() - read.index()); };
+    for (uint32_t next = read.index() + 1; next < index.block(block).endOfValues().index(); ++next) {
+        index.value(ValueID(next)).forEachOperand([&](ValueID operand, uint32_t) {
+            if (follows(operand))
+                followsFromRead.set(next - read.index());
+        });
+    }
+    return follows(end.operand(0));
 }
 
 // The elements of a view are as those of a SharedArrayBuffer, and loops over them keep their code. But a loop that
@@ -544,7 +551,7 @@ void SharedAccessScope::willBuild(Draft& draft, const Effects& effects)
         return;
     AbstractHeapSet heaps = walker.m_sharing.heaps;
 
-    if (effects.reads.contains(AbstractHeap::TypedArrayElements))
+    if (effects.reads.contains(AbstractHeap::TypedArrayElements) && !effects.mayRunOtherCode())
         keepAwaitedReadOfViewInLoop(walker, m_value->id(), draft.operands());
     if (draft.opcode == Opcode::AreMembersUnchanged || draft.opcode == Opcode::GetAssignedMember) {
         draft.isShared = m_mayReadMember;
