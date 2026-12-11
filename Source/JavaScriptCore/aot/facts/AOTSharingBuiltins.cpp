@@ -17,10 +17,11 @@ namespace JSC { namespace AOT { namespace Typed { namespace SharingAnalysis {
 
 class RowFollower {
 public:
-    RowFollower(Flow& flow, BuiltinID builtin, const Call& call)
+    RowFollower(Flow& flow, BuiltinID builtin, const Call& call, Object world)
         : m_flow(flow)
         , m_builtin(builtin)
         , m_call(call)
+        , m_world(world)
     {
     }
 
@@ -36,11 +37,13 @@ private:
     void describeIfRefused(const BuiltinParameter&) const;
     void inspect(Node, const BuiltinParameter&, const BuiltinOverload&) const;
     Node make(BuiltinTypeID, unsigned depth = 0) const;
+    Node makeUnknown() const;
     Node makeInstance(const BuiltinTypePart&, BuiltinFreshness, unsigned depth) const;
 
     Flow& m_flow;
     BuiltinID m_builtin;
     Call m_call;
+    Object m_world;
 };
 
 Node RowFollower::operand(BuiltinOperand operand) const
@@ -70,7 +73,7 @@ RowFollower::Match RowFollower::match(const BuiltinType& type, Object object) co
             return Match::Yes;
         return type.primitives.containsAny(kinds) || isNarrower || type.flags.contains(BuiltinTypeFlag::HasPlainData) ? Match::Maybe : Match::No;
     }
-    if (object == unknownObject)
+    if (m_flow.isUnknown(object))
         return Match::Maybe;
     if (type.flags.contains(BuiltinTypeFlag::HasAnyObject) || (data.isFunction() && type.flags.contains(BuiltinTypeFlag::HasAnyFunction)))
         return Match::Yes;
@@ -99,20 +102,32 @@ void RowFollower::dispatch(BuiltinDispatchTarget target) const
         return;
     const BuiltinDispatchNode& node = flow.builtins.at(target.node);
     Node tested = operand(node.operand);
-    RELEASE_ASSERT(node.branches.size() <= 64);
-    auto take = [self = *this, &node](uint64_t& taken, auto&& matchOf) {
+    // Each branch gets only the objects that may take it.
+    auto take = [self = *this, &node, tested](Vector<Node>& taken, Object object, auto&& matchOf) {
+        Flow& flow = self.m_flow;
         for (size_t i = 0; i < node.branches.size(); ++i) {
             const BuiltinDispatchBranch& branch = node.branches[i];
-            Match match = branch.tested && i + 1 < node.branches.size() ? matchOf(self.m_flow.builtins.at(branch.tested)) : Match::Yes;
-            if (match != Match::No && !(std::exchange(taken, taken | 1ull << i) >> i & 1))
-                self.dispatch(branch.target);
+            Match match = branch.tested && i + 1 < node.branches.size() ? matchOf(flow.builtins.at(branch.tested)) : Match::Yes;
+            if (match == Match::No)
+                continue;
+            if (!taken[i]) {
+                taken[i] = flow.newNode(self.m_call.step);
+                flow.at(taken[i]).isNeverNullish = tested && flow.at(tested).isNeverNullish;
+                flow.follows(tested, taken[i]);
+                RowFollower narrowed = self;
+                if (node.operand.kind() == BuiltinOperand::Kind::Argument && node.operand.argumentIndex() < self.m_call.arguments.size())
+                    narrowed.m_call.arguments[node.operand.argumentIndex()] = taken[i];
+                narrowed.dispatch(branch.target);
+            }
+            if (object)
+                flow.add(taken[i], object);
             if (match == Match::Yes)
                 return;
         }
     };
-    uint64_t taken = 0;
+    Vector<Node> taken(node.branches.size());
     auto takeFor = [&](BuiltinPrimitive primitive) {
-        take(taken, [&](const BuiltinType& type) {
+        take(taken, Object(), [&](const BuiltinType& type) {
             if (type.primitives.contains(primitive) || (type.isAnything() && primitive != BuiltinPrimitive::NotPassed))
                 return Match::Yes;
             return primitive == BuiltinPrimitive::NotPassed && (type.isAnything() || type.primitives.contains(BuiltinPrimitive::Undefined)) ? Match::Maybe : Match::No;
@@ -127,7 +142,7 @@ void RowFollower::dispatch(BuiltinDispatchTarget target) const
             takeFor(BuiltinPrimitive::Null);
     }
     flow.watch(tested, [self = *this, take, taken](Object object) mutable {
-        take(taken, [&](const BuiltinType& type) { return self.match(type, object); });
+        take(taken, object, [&](const BuiltinType& type) { return self.match(type, object); });
     });
 }
 
@@ -147,20 +162,36 @@ void Flow::addPrimitivesOf(const BuiltinType& type, Node node)
         add(node, symbolObject);
 }
 
+// An operand may keep it for native code, and hand it out again in the other world or on another thread.
+Node RowFollower::makeUnknown() const
+{
+    Flow& flow = m_flow;
+    Step step = m_call.step;
+    if (flow.tellsLibraryApart()) {
+        flow.escape(step, flow.select(step, m_call.thisValue, [](auto& data) { return (data.kind == ObjectKind::Instance && !data.isView) || data.kind == ObjectKind::Unknown; }), m_world);
+        flow.escape(step, flow.select(step, flow.argumentsFrom(m_call, 0), [](auto& data) { return (data.kind == ObjectKind::Instance && data.isOfHost) || (data.kind == ObjectKind::Unknown && !data.entry); }), m_world);
+    }
+    return flow.valueOf(m_world);
+}
+
 Node RowFollower::makeInstance(const BuiltinTypePart& part, BuiltinFreshness freshness, unsigned depth) const
 {
     Flow& flow = m_flow;
     Step step = m_call.step;
+    Object world = m_world;
     const BuiltinTable& builtins = flow.builtins;
     BuiltinClassID id = part.builtinClass;
     const BuiltinClass& builtinClass = builtins.at(id);
     auto contentsOf = [&](BuiltinSlotID slot) {
         auto found = std::ranges::find(part.contents, slot, &BuiltinSlotContents::slot);
-        return found == part.contents.end() ? flow.m_unknown : make(found->type, depth + 1);
+        // A reason that is not new comes from an operand that has escaped.
+        if (slot == BuiltinSlots::PromiseReason && (found == part.contents.end() || flow.typeOf(found->type).isAnything()))
+            return flow.valueOf(world);
+        return found == part.contents.end() ? makeUnknown() : make(found->type, depth + 1);
     };
     // One that is merely unaliased has properties that the table does not list.
     if (freshness != BuiltinFreshness::Yes && !builtins.isSameOrSubclassOf(id, BuiltinClasses::TypedArray))
-        return flow.m_unknown;
+        return makeUnknown();
     if (id == BuiltinClasses::Array)
         return flow.newArray(step, contentsOf(BuiltinSlots::ArrayElement), depth);
     if (id == BuiltinClasses::Promise) {
@@ -169,15 +200,27 @@ Node RowFollower::makeInstance(const BuiltinTypePart& part, BuiltinFreshness fre
         // Another thread could make a stream or a socket settle it.
         flow.watch(flow.join(step, { m_call.thisValue, flow.argumentsFrom(m_call, 0) }), [&flow, object](Object operand) {
             flow.at(object).isSettledByHost |= !flow.at(operand).isPrimitive() && flow.at(operand).kind != ObjectKind::Builtin;
+            flow.watch(flow.isUnknown(operand) ? flow.foundIn(operand, { }, Depth::Own) : flow.changesByUnknownCode(operand, Side::Main), [&flow, object](Object property) {
+                flow.at(object).isSettledByLocalCode |= property == localProperty;
+            });
         });
         flow.initialize(step, promise, Slot::Value, contentsOf(BuiltinSlots::PromiseValue));
         flow.reject(step, promise, contentsOf(BuiltinSlots::PromiseReason));
         return promise;
     }
+    // It may wrap what an operand has thrown.
+    if (depth && (id == BuiltinClasses::Error || id == BuiltinClasses::RangeError || id == BuiltinClasses::TypeError))
+        return flow.at(step).thrown;
+    if (builtins.has(BuiltinMark::HoldsOnlyPrimitives, builtinClass.prototype) && builtins.at(m_builtin).kind != BuiltinKind::Constructor) {
+        Node instance = flow.newInstance(step, id);
+        for (BuiltinName name : builtinClass.namesDefinedOnNewInstances)
+            flow.initialize(step, instance, flow.keyOf(name), flow.join({ }, { flow.m_string, flow.m_number }));
+        return instance;
+    }
     bool isView = builtins.isSameOrSubclassOf(id, BuiltinClasses::TypedArray);
     bool holdsNoObjects = isView || builtinClass.slots.empty() || std::ranges::contains(std::initializer_list<BuiltinClassID> { BuiltinClasses::ArrayBuffer, BuiltinClasses::SharedArrayBuffer, BuiltinClasses::DataView, BuiltinClasses::Date }, id);
     if (!holdsNoObjects || !builtinClass.namesDefinedOnNewInstances.empty() || !builtinClass.prototype || builtinClass.hasClosureInstances || id == BuiltinClasses::Object || builtins.isSameOrSubclassOf(id, BuiltinClasses::Error))
-        return flow.m_unknown;
+        return makeUnknown();
     Node result = flow.join(step, { flow.newInstance(step, id) });
     if (!part.isOfClassItself && builtins.hasClassBelow(id)) {
         for (unsigned index = 0; index < builtins.classCount(); ++index) {
@@ -194,16 +237,17 @@ Node RowFollower::make(BuiltinTypeID id, unsigned depth) const
 {
     Flow& flow = m_flow;
     Step step = m_call.step;
+    Object world = m_world;
     if (!id || flow.builtins.at(id).isAnything() || depth > 4)
-        return flow.m_unknown;
+        return makeUnknown();
     const BuiltinType& type = flow.builtins.at(id);
     Node result = flow.newNode(step);
     flow.addPrimitivesOf(type, result);
     bool isFresh = type.freshness == BuiltinFreshness::Yes || type.freshness == BuiltinFreshness::Unaliased;
     if (type.flags.containsAny({ BuiltinTypeFlag::HasAnyObject, BuiltinTypeFlag::HasAnyFunction }))
-        flow.add(result, unknownObject);
+        flow.flow(makeUnknown(), result);
     if (type.flags.contains(BuiltinTypeFlag::HasPlainData))
-        flow.flow(isFresh || std::ranges::any_of(flow.builtins.overloadsOf(m_builtin), &BuiltinOverload::hasTypedResult) ? flow.newPlainData(step) : flow.m_unknown, result);
+        flow.flow(isFresh || std::ranges::any_of(flow.builtins.overloadsOf(m_builtin), &BuiltinOverload::hasTypedResult) ? flow.newPlainData(step) : makeUnknown(), result);
     for (const BuiltinTypePart& part : type.parts) {
         if (part.kind == BuiltinTypePartKind::Operand)
             flow.flow(operand(*part.operand), result);
@@ -211,12 +255,18 @@ Node RowFollower::make(BuiltinTypeID id, unsigned depth) const
             flow.add(result, flow.objectOf(part.builtin));
         else if (part.kind == BuiltinTypePartKind::Instance && isFresh )
             flow.flow(makeInstance(part, type.freshness, depth), result);
-        else if (part.kind == BuiltinTypePartKind::Slot && !flow.typeOf(flow.builtins.at(part.slot).holds).mayBeObject())
+        else if (part.kind == BuiltinTypePartKind::Layout && type.freshness == BuiltinFreshness::Yes) {
+            const BuiltinLayout& layout = flow.builtins.at(part.layout);
+            Node record = layout.isTuple ? flow.newArray(step, { }, depth) : flow.newPlain(step, depth);
+            for (const BuiltinLayoutField& field : layout.fields)
+                flow.initialize(step, record, layout.isTuple ? Key::element() : flow.keyOf(field.name), make(field.type, depth + 1));
+            flow.flow(record, result);
+        } else if (part.kind == BuiltinTypePartKind::Slot && !flow.typeOf(flow.builtins.at(part.slot).holds).mayBeObject())
             flow.addPrimitivesOf(flow.typeOf(flow.builtins.at(part.slot).holds), result);
         else {
             if (part.operand)
-                flow.escape(step, operand(*part.operand));
-            flow.add(result, unknownObject);
+                flow.escape(step, operand(*part.operand), world);
+            flow.flow(makeUnknown(), result);
         }
     }
     return result;
@@ -226,7 +276,10 @@ void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const B
 {
     Flow& flow = m_flow;
     Step step = m_call.step;
+    Object world = m_world;
     Protocols protocols = parameter.protocols;
+    BuiltinID holder = flow.builtins.at(m_builtin).holder;
+    bool fillsOnlyViews = holder && flow.builtins.has(BuiltinMark::FillsOnlyViews, holder);
     bool goesDeep = parameter.uses.containsAny({ OperandUse::AppliesTransitively, OperandUse::AppliesToContents }) || parameter.conversion == BuiltinConversion::Dictionary;
     Node reached = flow.join(step, { given });
     Node objects = flow.select(step, reached, [](auto& data) { return !data.isPrimitive(); });
@@ -242,7 +295,7 @@ void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const B
         };
         flow.touch(step, objects, AccessKind::Read);
         if (parameter.uses.contains(OperandUse::WritesContents))
-            flow.touch(step, objects, AccessKind::Write);
+            flow.touch(step, fillsOnlyViews ? flow.select(step, objects, [](auto& data) { return data.kind != ObjectKind::Plain; }) : objects, AccessKind::Write);
         if (overload.effects.writes.contains(AbstractHeap::ExternalState) && !goesDeep)
             flow.changesOfHostState.append({ step, objects });
         if (overload.effects.writes.contains(AbstractHeap::TypedArrayStorage))
@@ -265,11 +318,11 @@ void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const B
         for (BuiltinName name : parameter.convertedMembers)
             flow.convert(step, flow.get(step, objects, name));
         for (BuiltinName name : parameter.calledMembers) {
-            Call call = flow.newCall(step, objects, { }, flow.m_unknown);
+            Call call = flow.newCall(step, objects, { }, flow.valueOf(world));
             flow.callMethod(flow.get(step, objects, name), flow.keyOf(name), call);
             reach(call.result);
             if (flow.typeOf(overload.result.type).isAnything())
-                flow.escape(step, call.result);
+                flow.escape(step, call.result, world);
         }
         if (goesDeep || parameter.uses.contains(OperandUse::ReadsContents)) {
             Node instances = flow.select(step, objects, [](auto& data) { return data.kind == ObjectKind::Instance && !data.isView; });
@@ -289,6 +342,7 @@ void RowFollower::describeIfRefused(const BuiltinParameter& parameter) const
         return;
     Flow& flow = m_flow;
     Step step = m_call.step;
+    Object world = m_world;
     Node refused = flow.newNode(step);
     Node given = operand(parameter.operand);
     flow.follows(given, refused);
@@ -301,7 +355,7 @@ void RowFollower::describeIfRefused(const BuiltinParameter& parameter) const
     flow.whenFilled(refused, [=, &flow] {
         Node named = flow.join(step, { refused, flow.get(step, refused, flow.keyOf(BuiltinNames::constructor), Depth::WithoutBuiltinMembers) });
         flow.convert(step, flow.get(step, named, flow.keyOf(BuiltinNames::name), Depth::WithoutBuiltinMembers));
-        flow.whenFilled(flow.get(step, refused, Key::anySymbol(), Depth::WithoutBuiltinMembers), [=, &flow] { flow.escape(step, refused); });
+        flow.whenFilled(flow.get(step, refused, Key::anySymbol(), Depth::WithoutBuiltinMembers), [=, &flow] { flow.escape(step, refused, world); });
     });
 }
 
@@ -330,8 +384,9 @@ void RowFollower::apply(const BuiltinOverload& overload) const
 {
     Flow& flow = m_flow;
     Step step = m_call.step;
+    Object world = m_world;
     if (overload.isUndeclared() || overload.resultIsDeclaredOnly())
-        return flow.callUnknown(m_call);
+        return flow.callUnknown(m_call, world);
     Node result = make(overload.result.type);
     flow.flow(result, m_call.result);
     for (const BuiltinResultProperty& property : overload.result.properties)
@@ -343,14 +398,14 @@ void RowFollower::apply(const BuiltinOverload& overload) const
     if (applyTimer(overload, result))
         return;
     // A host that runs or keeps code may hand it any of its own objects that take part in the call.
-    auto letHostObjectsGo = [&flow, step, all = flow.join(step, { result, m_call.thisValue, flow.argumentsFrom(m_call, 0) })] {
-        flow.didRunUnknownCode(step);
-        flow.escape(step, flow.select(step, all, [](auto& data) { return data.isOfHost && data.isMadeByProgram(); }));
+    auto letHostObjectsGo = [&flow, step, world, all = flow.join(step, { result, m_call.thisValue, flow.argumentsFrom(m_call, 0) })] {
+        flow.didRunUnknownCode(step, world);
+        flow.escape(step, flow.select(step, all, [](auto& data) { return data.isOfHost && data.isMadeByProgram(); }), world);
     };
     if (!overload.flow.handlerCalls.empty() || (overload.effects.capability == BuiltinCapability::JS && !overload.flags.contains(BuiltinOverloadFlag::RunsOnlyOperandCode)))
         letHostObjectsGo();
     if (!overload.flow.callbacks.empty())
-        flow.escape(step, result);
+        flow.escape(step, result, world);
 
     auto isOfBytes = [](const ObjectData& data) { return data.isView || data.is(BuiltinClasses::DataView) || data.is(BuiltinClasses::ArrayBuffer) || data.is(BuiltinClasses::SharedArrayBuffer); };
     const BuiltinType* resultType = overload.result.type ? &flow.builtins.at(overload.result.type) : nullptr;
@@ -362,10 +417,10 @@ void RowFollower::apply(const BuiltinOverload& overload) const
     for (const BuiltinTransfer& transfer : overload.flow.transfers) {
         bool isToResult = transfer.to.kind == BuiltinPlaceKind::ResultSlot || transfer.to.kind == BuiltinPlaceKind::ResultField || transfer.from.kind == BuiltinPlaceKind::Result;
         if (Node target = transfer.to.operand ? operand(*transfer.to.operand) : isToResult ? result : Node())
-            flow.escape(step, flow.select(step, target, [=](auto& data) { return !isOfBytes(data) && !data.is(BuiltinClasses::Date); }));
+            flow.escape(step, flow.select(step, target, [=](auto& data) { return !isOfBytes(data) && !data.is(BuiltinClasses::Date); }), world);
     }
     for (const BuiltinPropertyAction& action : overload.flow.propertyActions)
-        flow.escape(step, operand(action.object));
+        flow.escape(step, operand(action.object), world);
 
     auto applyTo = [&](const BuiltinParameter& parameter) {
         Node node = operand(parameter.operand);
@@ -386,17 +441,17 @@ void RowFollower::apply(const BuiltinOverload& overload) const
         if (!isKept && makesView && uses == OperandUse::Retains) {
             Node bytes = flow.select(step, accepted, [=](auto& data) { return isOfBytes(data) || data.kind == ObjectKind::Unknown; });
             flow.initialize(step, result, Slot::Buffer, flow.join(step, { flow.select(step, bytes, [](auto& data) { return !data.isView; }), flow.load(step, bytes, Slot::Buffer, AccessKind::Hold) }));
-            return flow.escape(step, flow.select(step, accepted, [=](auto& data) { return !isOfBytes(data); }));
+            return flow.escape(step, flow.select(step, accepted, [=](auto& data) { return !isOfBytes(data); }), world);
         }
         if (isKept || uses) {
             flow.whenFilled(flow.select(step, accepted, [](auto& data) { return !data.isPrimitive(); }), letHostObjectsGo);
-            return flow.escape(step, accepted);
+            return flow.escape(step, accepted, world);
         }
         inspect(accepted, parameter, overload);
         // The result may be, or lead to, what the operand keeps for native code.
         flow.watch(result, [=, &flow](Object object) {
-            if (object == unknownObject)
-                flow.escape(step, flow.join(step, { flow.load(step, flow.select(step, accepted, [](auto& data) { return data.isOfHost; }), Slot::Target, AccessKind::Hold), flow.load(step, accepted, Slot::Buffer, AccessKind::Hold) }));
+            if (flow.isUnknown(object))
+                flow.escape(step, flow.join(step, { flow.load(step, flow.select(step, accepted, [](auto& data) { return data.isOfHost; }), Slot::Target, AccessKind::Hold), flow.load(step, accepted, Slot::Buffer, AccessKind::Hold) }), world);
         });
     };
     if (overload.receiver)
@@ -444,8 +499,10 @@ Vector<FunctionID> Flow::functionsBehind(BuiltinID id) const
     return functions;
 }
 
-void Flow::didRunLibrary(Step step)
+void Flow::didRunLibrary(Step step, BuiltinID id)
 {
+    if (tellsLibraryApart())
+        return didRunUnknownCode(step, confinementOf(id) == Confinement::KeepsForAll ? worldOf(step) : worldOf(step, id));
     if (!std::exchange(at(step).runsLibrary, true))
         callersOfUnknownCode.append(step);
 }
@@ -482,17 +539,21 @@ void Flow::callBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& given)
 {
     Step step = given.step;
     const Builtin& entry = builtins.at(id);
-    std::optional<BuiltinDispatchTarget> dispatch = builtins.dispatchOf(id, mode);
-    if (!dispatch) {
+    if (tellsLibraryApart() && entry.origin == BuiltinOrigin::Host && callByMarks(id, mode, given))
+        return;
+    // All threads get the same from a property of a built-in object.
+    bool isOfOneObject = !isObjectKind(entry.kind) && (!entry.holder || builtins.at(entry.holder).kind != BuiltinKind::Prototype);
+    Object world = isOfOneObject ? unknownObject : worldOf(step, id);
+    if (!builtins.dispatchOf(id, mode)) {
         bool isCallable = entry.kind == BuiltinKind::Constructor || entry.kind == BuiltinKind::Function || entry.kind == BuiltinKind::Method;
         if (mode == BuiltinCallMode::Get || (entry.origin == BuiltinOrigin::Host && (isCallable || entry.kind == BuiltinKind::Accessor)) || (isCallable && !entry.overloadCount))
-            callUnknown(given);
+            callUnknown(given, world);
         return;
     }
     callsOfBuiltins.append({ step, id });
     m_cannotFollow |= builtins.has(BuiltinMark::ExposesNativeRoots, id);
     if (runsStatefulLibrary(id))
-        didRunLibrary(step);
+        didRunLibrary(step, id);
 
     Call call = given;
     if (call.newTarget) {
@@ -504,12 +565,12 @@ void Flow::callBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& given)
             Node prototypes = get(step, subclasses, BuiltinNames::prototype);
             store(step, instances, Slot::Prototype, prototypes, AccessKind::Reshape);
             watch(call.result, [=, this](Object instance) {
-                if (instance != unknownObject) {
+                if (!isUnknown(instance)) {
                     at(instance).isConstructed = true;
                     return;
                 }
-                didRunUnknownCode(step);
-                flow(prototypes, m_exposed);
+                didRunUnknownCode(step, worldOf(step, instance));
+                flow(prototypes, worldOf(step, instance) == localObject ? m_locallyExposed : m_exposed);
             });
         });
     }
@@ -523,7 +584,15 @@ void Flow::callBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& given)
         return;
     if (builtins.letsInUnseenCodeWhenCalled(id) && facts.unseenCodeCanRun())
         return callUnknown(call);
-    RowFollower(*this, id, call).dispatch(*dispatch);
+    followRows(id, mode, call, world);
+}
+
+void Flow::followRows(BuiltinID id, BuiltinCallMode mode, const Call& call, Object world)
+{
+    if (std::optional<BuiltinDispatchTarget> dispatch = builtins.dispatchOf(id, mode))
+        RowFollower(*this, id, call, world).dispatch(*dispatch);
+    else
+        callUnknown(call, world);
 }
 
 Node Flow::argumentsFrom(const Call& call, size_t first)
@@ -539,9 +608,9 @@ void Flow::callUnknownUnlessPristine(const Call& call, BuiltinClassID builtinCla
 {
     watch(call.thisValue, [=, this](Object object) {
         if (at(object).is(builtinClass))
-            whenFilled(changesByUnknownCode(object, sideOf(call.step)), [=, this] { callUnknown(call); });
+            watch(changesByUnknownCode(object, sideOf(call.step)), [=, this](Object property) { callUnknown(call, worldOf(call.step, property)); });
         else if (!at(object).isPrimitive())
-            callUnknown(call);
+            callUnknown(call, worldOf(call.step, object));
     });
 }
 
@@ -566,8 +635,8 @@ Node Flow::newListLike(Step step, Node list, bool isView, bool asksSpecies)
     Node result = newNode(step);
     if (isView) {
         watch(list, [=, this](Object object) {
-            if (object == unknownObject)
-                add(result, object);
+            if (isUnknown(object))
+                add(result, worldOf(step, object));
             else if (at(object).isView) {
                 add(result, allocateInstance(step, at(object).builtinClass));
                 if (BuiltinClassID plain = builtins.typedArrayClassOf(at(object).builtinClass))
@@ -1038,7 +1107,11 @@ Node Flow::describe(Step step, Node base, Key key, Depth depth)
     willReadByName(base, key, values);
     willTakeByName(base, key);
     access({ step, base, key, AccessKind::Read, depth != Depth::Own, values, { } });
-    lookUp(step, base, key, depth, values, [=, this](Object found, Object) {
+    lookUp(step, base, key, depth, values, [=, this](Object found, Object object) {
+        if (at(object).entry) {
+            add(m_escaped, object);
+            found = unknownProperty;
+        }
         if (!at(found).isAccessor())
             add(values, found);
         else if (at(found).isMadeByProgram())
@@ -1049,8 +1122,12 @@ Node Flow::describe(Step step, Node base, Key key, Depth depth)
             at(function).builtin = at(found).builtin;
             add(functions, function);
         } else {
-            add(values, unknownObject);
-            add(functions, unknownObject);
+            Object world = isUnknownProperty(found) ? worldOf(step, found) : unknownObject;
+            didReadUnknown(world, key);
+            add(values, world);
+            add(functions, world);
+            if (at(found).isOfHost)
+                raise(m_leaksHost);
             if (at(found).builtin == Builtins::ThreadCurrent)
                 add(m_escaped, objectOf(Builtins::Thread));
         }
@@ -1136,8 +1213,10 @@ bool Flow::callReflectionBuiltin(BuiltinID id, BuiltinCallMode mode, const Call&
         return answer(descriptors);
     }
     case Builtins::ObjectValues.position():
+        willTakeEveryProperty(first);
         return answer(newArray(step, ownValues()));
     case Builtins::ObjectEntries.position():
+        willTakeEveryProperty(first);
         return answer(newArray(step, newArray(step, join(step, { enumerate(step, first, false), ownValues() }), 1)));
     case Builtins::ObjectFromEntries.position(): {
         Node object = newPlain(step);
@@ -1355,7 +1434,7 @@ bool Flow::callPromiseBuiltin(BuiltinID id, const Call& call)
     Node first = call.argument(0);
     auto newPromise = [&] {
         if (builtins.at(id).holder == Builtins::Promise)
-            whenFilled(select(step, call.thisValue, [](auto& data) { return data.builtin != Builtins::Promise; }), [=, this] { callUnknown(call); });
+            whenFilled(select(step, call.thisValue, [](auto& data) { return data.builtin != Builtins::Promise; }), [=, this] { callUnknown(call, worldOf(step)); });
         Node promise = newInstance(step, BuiltinClasses::Promise);
         if (id != Builtins::PromiseWithResolvers)
             flow(promise, call.result);
@@ -1408,7 +1487,7 @@ bool Flow::callPromiseBuiltin(BuiltinID id, const Call& call)
     case Builtins::PromiseRace.position(): {
         Node promise = newPromise();
         rejectOnThrow(promise);
-        whenFilled(select(step, get(step, call.thisValue, BuiltinNames::resolve), [](auto& data) { return data.builtin != Builtins::PromiseResolve; }), [=, this] { callUnknown(call); });
+        whenFilled(select(step, get(step, call.thisValue, BuiltinNames::resolve), [](auto& data) { return data.builtin != Builtins::PromiseResolve; }), [=, this] { callUnknown(call, worldOf(step)); });
         Step job = jobOf(step);
         Node others = newNode(step);
         Node inputs = thenablesIn(step, iterate(step, first), others);
@@ -1488,15 +1567,27 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         flow(result, willStoreIn(outcome, Slot::Value));
         flow(at(job).thrown, willStoreIn(outcome, Slot::Reason));
         // The listeners get it on the main thread. If this thread has jobs left by then, those count as running unknown code.
-        if (mayListenForUncaught)
-            flow(at(job).thrown, m_escaped);
+        handToListeners(Side::Thread, at(job).thrown);
+        flow(m_hasListeners, m_runsLocalCode);
         // Without one the main thread prints it, while those jobs may run.
         Step report = jobOf(job);
         Node promise = select(job, result, [](auto& data) { return data.is(BuiltinClasses::Promise); });
         Node failure = join(job, { at(job).thrown, load(job, promise, Slot::Reason, AccessKind::Hold) });
         // One object stands for all errors of the engine, in every catch block. It is left out, or all of those would be shared.
         Node ofEngine = m_errorsOfEngine[static_cast<size_t>(Side::Thread)];
-        Node ofProgram = select(job, failure, [=, this](auto& data) { return &data != &at(objectsOf(ofEngine)[0]); });
+        // So is the Local object, for the errors of the library. What callbacks throw comes back in its place, as do errors that it was given.
+        whenFilled(select({ }, failure, [this](auto& data) { return &data == &at(localObject); }), [=, this] {
+            flow(at(localStep).thrown, failure);
+            flow(select({ }, m_local, [](auto& data) { return data.isError; }), failure);
+        });
+        Node ofProgram = newNode(job);
+        watch(failure, [=, this](Object object) {
+            // Every `using` may make one of these around an error of the library.
+            if (tellsLibraryApart() && at(object).is(BuiltinClasses::SuppressedError))
+                watch(storedKeysOf(object), [=, this](Object place) { flow(places[place.index()].stored, failure); });
+            else if (object != objectsOf(ofEngine)[0] && object != localObject)
+                add(ofProgram, object);
+        });
         store(report, stale(frameOf(at(job).activation)), Slot::Reason, stale(ofProgram), AccessKind::Hold);
         return answer(thread);
     }
@@ -1520,8 +1611,12 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         Step job = jobOf(step);
         Node promise = keepFor(job, newInstance(step, BuiltinClasses::Promise));
         Node outcome = load(job, keepFor(job, self), Slot::Target, AccessKind::Hold);
-        resolve(job, promise, load(job, outcome, Slot::Value, AccessKind::Hold));
-        reject(job, promise, load(job, outcome, Slot::Reason, AccessKind::Hold));
+        // It is settled on this thread, whichever settles a promise that the function has returned.
+        Node values = newNode(job);
+        Node adopted = thenablesIn(job, load(job, outcome, Slot::Value, AccessKind::Hold), values);
+        touch(job, adopted, AccessKind::Write);
+        store(job, promise, Slot::Value, join(job, { values, load(job, adopted, Slot::Value) }));
+        reject(job, promise, join(job, { load(job, outcome, Slot::Reason, AccessKind::Hold), load(job, adopted, Slot::Reason) }));
         return answer(promise);
     }
     case Builtins::Condition.position():
