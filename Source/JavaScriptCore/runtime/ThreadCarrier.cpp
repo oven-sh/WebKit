@@ -242,7 +242,7 @@ ThreadStacks::~ThreadStacks()
     munmap(mapping.data(), mapping.size());
 }
 
-std::unique_ptr<ThreadStacks> ThreadStacks::tryCreate(unsigned count)
+std::unique_ptr<ThreadStacks> ThreadStacks::tryCreate(unsigned count, bool hasGuard)
 {
     size_t size = count * sizeOfThreadStack() + (count > 1 ? granuleOfStacks : 0);
     auto* pages = static_cast<uint8_t*>(mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0));
@@ -255,7 +255,7 @@ std::unique_ptr<ThreadStacks> ThreadStacks::tryCreate(unsigned count)
     // A guard takes one of vm.max_map_count, or else a page of a page table. The others have only the room below their limits.
     if (count > 1)
         pages = std::bit_cast<uint8_t*>(roundUpToMultipleOf<granuleOfStacks>(std::bit_cast<uintptr_t>(pages)));
-    else if (mprotect(pages, sizeOfStackGuard, PROT_NONE))
+    else if (hasGuard && mprotect(pages, sizeOfStackGuard, PROT_NONE))
         return nullptr;
     for (ThreadStack& stack : result->stacks) {
         stack.end = pages + sizeOfStackGuard;
@@ -271,7 +271,7 @@ std::unique_ptr<ThreadStacks> ThreadStacks::tryCreate(unsigned count)
 
 bool ThreadCarrier::tryAddSharedStack()
 {
-    auto mapping = ThreadStacks::tryCreate(1);
+    auto mapping = ThreadStacks::tryCreate(1, true);
     if (!mapping)
         return false;
     mapping->stacks[0].isShared = true;
@@ -284,7 +284,8 @@ ThreadStack* ThreadCarrier::tryTakeOwnStack()
 {
     if (m_freeStacks.isEmpty()) {
         constexpr unsigned numberOfGuardedStacks = 64;
-        auto mapping = ThreadStacks::tryCreate(m_mappings.size() < numberOfGuardedStacks || m_pool.m_hasLimitOnMemory ? 1 : 256);
+        bool hasGuard = m_mappings.size() < numberOfGuardedStacks;
+        auto mapping = m_pool.m_hasLimitOnMemory ? m_pool.takeReservedStack() : ThreadStacks::tryCreate(hasGuard ? 1 : 256, hasGuard);
         if (!mapping)
             return nullptr;
         for (ThreadStack& stack : mapping->stacks) {
@@ -314,7 +315,7 @@ NEVER_INLINE ThreadStack& ThreadCarrier::chooseStack(bool shouldBeAlone)
         }
         return nullptr;
     };
-    bool prefersSharing = !shouldBeAlone && (Options::jsThreadStacksPerCarrier() || m_pool.m_hasLimitOnMemory);
+    bool prefersSharing = !shouldBeAlone && Options::jsThreadStacksPerCarrier();
     ThreadStack* stack = prefersSharing ? tryShare() ?: tryTakeOwnStack() : tryTakeOwnStack() ?: tryShare();
     RELEASE_ASSERT(stack);
     return *stack;
@@ -885,6 +886,7 @@ ALWAYS_INLINE void ThreadCarrier::setThreadAside(bool hostHasState, const Functi
     auto swapCommonState = [this, function]() ALWAYS_INLINE_LAMBDA {
         VM& vm = *m_vm;
         JSThread* thread = m_member->thread;
+        m_promises.charge(thread);
         SetForScope topCallFrame { vm.topCallFrame, nullptr };
         SetForScope topEntryFrame { vm.topEntryFrame, nullptr };
         SetForScope entryScope { vm.entryScope, nullptr };
@@ -1042,6 +1044,7 @@ NEVER_INLINE void ThreadCarrier::idle()
     if (m_fibers.isEmpty())
         m_mayHaveThreads = false;
     m_threadsBeforeHandOff = 0;
+    m_isHelping = false;
 
     CurrentThreadState state;
     ALLOCATE_AND_GET_REGISTER_STATE(registers);
@@ -1091,15 +1094,28 @@ void ThreadCarrier::goHome()
 NEVER_INLINE JSThread* ThreadCarrier::steal(ThreadCarrier& victim, bool onlyOne)
 {
     // In a recursion the oldest thread stands for half of the work, and there are few.
-    std::array<JSThread*, 128> threads;
     size_t size = victim.m_unstarted.size();
-    size_t count = victim.m_unstarted.takeOldest(std::span { threads }.first(onlyOne || size < 64 ? 1 : std::min(size / 4, threads.size())));
-    if (!count)
+    return stealUpTo(victim, onlyOne || size < 64 ? 1 : size / 4);
+}
+
+JSThread* ThreadCarrier::stealUpTo(ThreadCarrier& victim, size_t limit, bool runsOldestLast)
+{
+    std::array<JSThread*, 128> room;
+    auto threads = std::span { room }.first(victim.m_unstarted.takeOldest(std::span { room }.first(std::min(limit, room.size()))));
+    if (threads.empty())
         return nullptr;
-    m_counts.stolen += count;
-    while (--count)
-        m_unstarted.add(threads[count], m_index);
-    return threads[0];
+    m_counts.stolen += threads.size();
+    for (JSThread* thread : threads) {
+        __builtin_prefetch(thread, 1);
+        __builtin_prefetch(std::bit_cast<uint8_t*>(thread) + sizeof(JSThread) - 1, 1);
+    }
+    for (JSThread* thread : threads)
+        __builtin_prefetch(thread->m_values[0].get().asCell());
+    if (!runsOldestLast)
+        std::ranges::reverse(threads);
+    for (JSThread* thread : threads.first(threads.size() - 1))
+        m_unstarted.add(thread, m_index);
+    return threads.back();
 }
 
 // m_mayHaveThreads was set before the thread was taken, so either this carrier sees a termination or that sees this carrier.
@@ -1115,6 +1131,54 @@ ALWAYS_INLINE bool ThreadCarrier::mayRun(JSThread* thread)
 ALWAYS_INLINE ThreadFiber* ThreadCarrier::fiberForNewThread(JSThread* thread)
 {
     return thread && mayRun(thread) ? &createFiber(Job::CallFunction, thread) : nullptr;
+}
+
+// The joiner is going to wait for its other Threads next. If they take long, they are stolen from here.
+ALWAYS_INLINE JSThread* ThreadCarrier::acceptInvitation()
+{
+    constexpr Seconds timeOfShortBatch = 20_us;
+    if (m_startOfBatch)
+        m_wasLastBatchShort = MonotonicTime::now() - std::exchange(m_startOfBatch, { }) < timeOfShortBatch && !m_unstarted.size();
+    if (!m_inviter.load(std::memory_order_relaxed))
+        return nullptr;
+    ThreadCarrier& inviter = *m_inviter.exchange(nullptr);
+    if (!m_fibers.isEmpty() && m_fibers.size() > inviter.m_fibersOfLastHelper)
+        return nullptr;
+    m_isHelping = true;
+    // The joiner is then woken once, and not for each Thread.
+    JSThread* thread = stealUpTo(inviter, SIZE_MAX, m_wasLastBatchShort);
+    if (m_unstarted.size()) {
+        m_startOfBatch = MonotonicTime::now();
+        m_pool.ensureLookout();
+    }
+    return thread;
+}
+
+// Without lending. Whoever has news for a carrier that is not idle only has to write them to its inbox.
+NEVER_INLINE bool ThreadCarrier::spinForNews()
+{
+    constexpr Seconds patience = 5_us;
+    if (m_pool.m_numberOfCores < 2 || (!std::exchange(m_hasInvited, false) && m_unstarted.size()))
+        return false;
+    if (m_spinsToSkip) {
+        --m_spinsToSkip;
+        return false;
+    }
+    for (MonotonicTime end; ;) {
+        for (unsigned looks = 32; looks--; spinLoopPause(1)) {
+            if (hasNews(m_inbox.load(std::memory_order_relaxed))) {
+                m_failedSpins = 0;
+                return true;
+            }
+        }
+        if (MonotonicTime now = MonotonicTime::now(); !end)
+            end = now + patience;
+        else if (now >= end)
+            break;
+    }
+    m_spinsToSkip = (1 << m_failedSpins) - 1;
+    m_failedSpins += m_failedSpins < 5;
+    return false;
 }
 
 NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
@@ -1133,6 +1197,11 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
             return fiberForNewThread(wanted);
         }
     }
+    if (JSThread* thread = acceptInvitation())
+        return fiberForNewThread(thread);
+    // The next invitation usually comes sooner than a survey would end.
+    if (m_isHelping && !victim && !m_unstarted.size())
+        return nullptr;
     if (victim && victim != this) {
         if (JSThread* thread = steal(*victim, false))
             return fiberForNewThread(thread);
@@ -1183,6 +1252,8 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
                 return fiber;
         }
         m_wantedThread = nullptr;
+        if (!m_pool.m_lends.load(std::memory_order_relaxed) && spinForNews())
+            continue;
         idle();
     }
 }
@@ -1198,9 +1269,17 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
             if (fiber.isParked)
                 makeReady(fiber);
         }
-        if (!m_timers.isEmpty()) {
-            m_earliestDeadline.store(m_timers[0].deadline);
-            if (m_timers[0].deadline < m_pool.m_deadlineOfMonitor.load())
+        if (m_timerOfVM <= now) {
+            auto* waiter = static_cast<ThreadFiber*>(m_firstWaiterForEvents);
+            if (waiter && waiter->isParked)
+                makeReady(*waiter);
+            // That one can end or block before it looks at the timers.
+            m_timerOfVM = waiter ? now + 1_ms : MonotonicTime::infinity();
+            m_hasTimerOfVMFired = true;
+        }
+        if (MonotonicTime next = m_timers.isEmpty() ? m_timerOfVM : std::min(m_timerOfVM, m_timers[0].deadline); !next.isInfinity()) {
+            m_earliestDeadline.store(next);
+            if (next < m_pool.m_deadlineOfMonitor.load())
                 m_pool.wakeMonitor();
         }
     }
@@ -1269,7 +1348,7 @@ void ThreadCarrier::tidy()
         return;
     releaseStacks(m_residentStacks.size());
     m_limitOfResidentStacks = m_residentStacks.size() + usualNumberOfResidentStacks;
-    if (!m_numberOfFibersWithFrames) {
+    if (m_pool.m_hasLimitOnMemory ? m_fibers.isEmpty() : !m_numberOfFibersWithFrames) {
         m_freeStacks.clear();
         m_mappings.removeAllMatching([&](auto& mapping) {
             if (mapping->stacks[0].isShared)
@@ -1318,6 +1397,17 @@ void ThreadCarrier::addTimer(ThreadFiber& fiber, MonotonicTime deadline)
 {
     m_timers.grow(m_timers.size() + 1);
     placeTimer(m_timers.size() - 1, { deadline, &fiber });
+    checkTimersBy(deadline);
+}
+
+void ThreadCarrier::setTimerOfVM(MonotonicTime deadline)
+{
+    m_hasTimerOfVMFired = false;
+    checkTimersBy(m_timerOfVM = deadline);
+}
+
+void ThreadCarrier::checkTimersBy(MonotonicTime deadline)
+{
     if (deadline >= m_earliestDeadline.load())
         return;
     m_earliestDeadline.store(deadline);
@@ -1345,6 +1435,16 @@ void ThreadCarrier::stayAsideUntil(MonotonicTime time, const ScopedLambda<void()
     addTimer(fiber, time);
     function();
     removeTimer(fiber);
+}
+
+bool ThreadCarrier::tryLeaveRejectionToMaker(JSPromise* promise)
+{
+    JSThread* maker = m_promises.findOtherThatMayHaveMade(promise, m_member->thread);
+    if (!maker)
+        return false;
+    maker->ensureMailbox().addTask(promise);
+    m_vm->writeBarrier(maker);
+    return true;
 }
 
 void ThreadCarrier::willMakeFinalizationRegistry()
@@ -1551,8 +1651,10 @@ void ThreadCarrier::failUnstarted()
             thread->didFinish(*m_vm, isTerminating ? JSThread::Ending::Terminated : JSThread::Ending::NeverStarted);
         }
     }
-    if (isRoot())
+    if (isRoot()) {
+        m_pool.m_mayTryAgainAtOnce.store(true);
         m_pool.m_cannotGrow = false;
+    }
 }
 
 ALWAYS_INLINE void ThreadCarrier::finish(JSThread* thread)
@@ -1567,6 +1669,7 @@ ALWAYS_INLINE void ThreadCarrier::finish(JSThread* thread)
     vm.clearLastException();
     if (!m_member->keptWeakRefTargets.isEmpty()) [[unlikely]]
         m_member->keptWeakRefTargets.ofJob(vm.currentWeakRefVersion());
+    m_promises.didEndTurn(thread);
     setCurrentThread(nullptr);
     thread->didFinish(vm, m_pool.isTerminating() ? JSThread::Ending::Terminated : JSThread::Ending::Completed);
 }
@@ -1661,6 +1764,23 @@ NEVER_INLINE ThreadCarrier* ThreadCarrier::findHelper()
     return m_lastHelper;
 }
 
+ALWAYS_INLINE void ThreadCarrier::inviteHelper()
+{
+    auto invite = [&](ThreadCarrier& helper) {
+        m_hasInvited = true;
+        helper.m_inviter.store(this, std::memory_order_release);
+        return helper.m_inbox.fetch_or(isSignalledBit | isUrgentBit) & isIdleBit;
+    };
+    // One that is not idle may only just have finished the last Thread. If it is busy for longer, stealing goes as usual.
+    ThreadCarrier* helper = m_lastHelper;
+    if (helper)
+        __builtin_prefetch(&helper->m_inbox, 1);
+    if (!helper || !helper->takesThreads() || helper->m_inviter.load(std::memory_order_relaxed) || helper->m_numberOfFibers > m_fibersOfLastHelper + !(helper->m_inbox.load(std::memory_order_relaxed) & isIdleBit))
+        helper = findHelper();
+    if (helper && invite(*helper))
+        m_pool.wakeWorkerFor(*helper);
+}
+
 void ThreadCarrier::join(JSThread* thread)
 {
     assumeThreadsEnabledIs<true>();
@@ -1683,6 +1803,7 @@ void ThreadCarrier::join(JSThread* thread)
 NEVER_INLINE void ThreadCarrier::waitUntilFinished(JSThread* thread)
 {
     ThreadFiber& fiber = *m_current;
+    bool isOwn = thread->m_indexOfQueue.load(std::memory_order_relaxed) == m_index;
     uintptr_t state = thread->m_state.load() & JSThread::hasMailboxBit;
     if (!thread->m_state.compare_exchange_strong(state, state | std::bit_cast<uintptr_t>(static_cast<ThreadParker*>(&fiber)))) [[unlikely]] {
         Ref waiter = ThreadWaiter::createSync(*m_vm);
@@ -1698,7 +1819,8 @@ NEVER_INLINE void ThreadCarrier::waitUntilFinished(JSThread* thread)
             handOffTo(*helper);
             m_threadForHandOff = thread;
         }
-    }
+    } else if (isOwn && (isRoot() || m_eventLoop))
+        inviteHelper();
     ParkResult result = park(fiber, MonotonicTime::infinity());
     m_threadForHandOff = nullptr;
     if (result != ParkResult::Woken && (thread->m_state.fetch_and(JSThread::isFinishedBit | JSThread::hasMailboxBit) & JSThread::isFinishedBit))
@@ -1797,8 +1919,11 @@ bool ThreadCarrier::waitForEvents(int descriptor, Seconds timeout)
     ThreadMailbox& mailbox = m_member->thread->ensureMailbox();
     bool isBetweenTurns = !vm.entryScope;
     if (isBetweenTurns) {
+        if (timeout && m_hasTimerOfVMFired)
+            m_timerOfVM = MonotonicTime::infinity();
         while (mailbox.runTask(vm))
             timeout = 0_s;
+        m_promises.didEndTurn(m_member->thread);
         if (takeRequestsToResume())
             timeout = 0_s;
     }
@@ -1931,6 +2056,7 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
         return vm.hasPendingTermination() || vm.executionForbidden() || m_member->isTerminated.load();
     };
     for (;;) {
+        m_promises.didEndTurn(thread);
         lookAtHost();
         if (m_requestsToResume.load() && m_fibers.size() == 1)
             willUseEventLoop();

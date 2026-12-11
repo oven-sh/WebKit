@@ -156,14 +156,16 @@ public:
     JS_EXPORT_PRIVATE void resumeThread(VM&);
     // For what Client::state() does not show.
     JS_EXPORT_PRIVATE static void willUseEventLoop(VM&);
-    // The current Thread has borrowed the VM from its joiner, and leaves it the tasks that are posted to the VM.
-    JS_EXPORT_PRIVATE static bool leavesTasksToJoiner(VM&);
+    // True if another Thread of the VM may have made it in a turn that has not ended. The rejection is tracked again there, after that turn.
+    JS_EXPORT_PRIVATE static bool tryLeaveRejectionToMaker(VM&, JSPromise*);
     // Parks until the descriptor, unless it is -1, can be read, or until ring(), resumeThread() or a termination, which is not thrown.
     // False if the caller keeps no Thread waiting, and had better block on the descriptor itself.
     JS_EXPORT_PRIVATE static bool waitForEvents(VM&, int descriptor, Seconds timeout);
     // From any thread. Ends the current or the next waitForEvents().
     JS_EXPORT_PRIVATE static void ring(ThreadMailbox&);
     JS_EXPORT_PRIVATE static bool hasOtherThreads(VM&);
+    // In front of waitForEvents(), for a timer that any event loop of the VM can fire. It ends one wait. False if it is left to the caller.
+    JS_EXPORT_PRIVATE static bool trySetTimerOfVM(VM&, Seconds);
     // In Client::setThreadAside(), for a Thread that join() runs no other on. By then it gets the VM back, and looks for a termination.
     JS_EXPORT_PRIVATE static void stayAsideUntil(VM&, MonotonicTime, const ScopedLambda<void()>&);
     // Parks while a thread without a VM calls the function. False if there is no such thread.

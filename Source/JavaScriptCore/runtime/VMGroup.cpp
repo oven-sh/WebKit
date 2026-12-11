@@ -209,6 +209,8 @@ uint8_t VMGroup::whatMayBeDoneHere(VM& vm, WhileBlocked whileBlocked)
 void VMGroup::didStop(VMGroupMember& member, uint8_t stopped)
 {
     ASSERT(member.m_isRunning);
+    if (member.carrier)
+        member.carrier->willStop();
     member.m_isRunning = false;
     member.m_vm.heap.setHasAccessInGroup(false);
     if (member.m_state.exchangeOr(stopped) & stopperIsParked) {
