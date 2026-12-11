@@ -1,0 +1,77 @@
+# Out of an async function, and as they are. What comes from outside has a text like everything else.
+# const one = new Decimal("1"); async function total() { return one.add(one); } sink(async () => (await total()).toString(), async () => (await one).toString(), async x => (await x).toString());
+# JSC-OPTIONS: --useDecimal=1
+# RUN(HELD): link calls held mechanisms=all
+# HELD-NOT: decimals
+# HELD: call f1 v6 meets decimals alone
+# HELD-NEXT: call f2 v4 meets decimals alone
+# HELD-NEXT: call f3 v4 meets decimals alone
+# HELD-NOT: decimals
+# RUN(OLDEST): link calls held oldest-first mechanisms=all
+# OLDEST-NOT: decimals
+# OLDEST: call f1 v6 meets decimals alone
+# OLDEST-NEXT: call f2 v4 meets decimals alone
+# OLDEST-NEXT: call f3 v4 meets decimals alone
+# OLDEST-NOT: decimals
+# RUN(SCATTERED): link calls held scattered mechanisms=all
+# SCATTERED-NOT: decimals
+# SCATTERED: call f1 v6 meets decimals alone
+# SCATTERED-NEXT: call f2 v4 meets decimals alone
+# SCATTERED-NEXT: call f3 v4 meets decimals alone
+# SCATTERED-NOT: decimals
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+variable g0 name="total" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable] place=1
+variable g1 name="one" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=2
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="Decimal" [isFreeName]
+    v2 = String string="1"
+    v3 = Construct v1, -, v2 calleeName="Decimal"
+    PutModuleVariable v3 variable=g1
+    v5 = Builtin builtin=GlobalThis
+    v6 = PropGet v5 key="sink" [isFreeName]
+    v7 = NewClosure function=f2
+    v8 = NewClosure function=f3
+    v9 = NewClosure function=f4
+    v10 = Call v6, -, v7, v8, v9 calleeName="sink"
+    v11 = Undefined
+    Return v11
+}
+function f1 name="total" module=m0 flags=[IsAsync, HasThis, HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = GetModuleVariable variable=g1
+    v2 = CheckInitialized v1 name="one"
+    v3 = PropGet v2 key="add"
+    v4 = GetModuleVariable variable=g1
+    v5 = CheckInitialized v4 name="one"
+    v6 = Call v3, v2, v5 calleeKey="add" calleeName="one.add"
+    Return v6
+}
+function f2 module=m0 kind=Arrow flags=[IsAsync] syntax=[HasLiveAwait] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g0
+    v1 = Call v0 calleeName="total"
+    v2 = Await v1
+    v3 = PropGet v2 key="toString"
+    v4 = Call v3, v2 calleeKey="toString" calleeName="toString"
+    Return v4
+}
+function f3 module=m0 kind=Arrow flags=[IsAsync] syntax=[HasLiveAwait] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g1
+    v1 = CheckInitialized v0 name="one"
+    v2 = Await v1
+    v3 = PropGet v2 key="toString"
+    v4 = Call v3, v2 calleeKey="toString" calleeName="(await one).toString"
+    Return v4
+}
+function f4 module=m0 kind=Arrow flags=[IsAsync] length=1 syntax=[HasLiveAwait] thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Await v0, v0
+    v2 = PropGet v1 key="toString"
+    v3 = Call v2, v1 calleeKey="toString" calleeName="(await x).toString"
+    Return v3
+}

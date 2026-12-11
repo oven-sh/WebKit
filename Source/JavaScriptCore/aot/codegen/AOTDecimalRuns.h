@@ -69,7 +69,7 @@ struct DecimalCall {
     ValueID options { };
     ValueID modeInOptions { };
 
-    bool givesDecimal() const { return operation <= DecimalOperation::Scale10; }
+    bool givesDecimal() const { return JSC::givesDecimal(operation); }
     bool givesBoolean() const { return operation >= DecimalOperation::Equals && operation <= DecimalOperation::IsFinite; }
 };
 
@@ -97,13 +97,14 @@ private:
     Type typeOf(ValueID value) const { return m_types.at(m_code.at(value).type); }
     bool mayBeDecimal(ValueID value) const { return typeOf(value).anyObject; }
     StringID textOf(PropertyKeyID) const;
-    std::optional<DecimalOperation> operationNamed(PropertyKeyID) const;
     bool findOptionsOfToFixed(ValueID argument, DecimalCall&) const;
     ValueID callOfMethodReadAt(ValueID) const;
     bool readsConstructor(ValueID) const;
     bool isLiteral(ValueID) const;
     bool mayConstructDecimal(ValueID) const;
     Evidence evidenceOf(ValueID call, const DecimalCall&) const;
+    // In a block that is taken to be rare: the walk has guessed the objects that have the name.
+    bool isLeftOverByGuess(const Operation& call) const;
     bool mayBeMadeTwice(const Operation&) const;
     bool mayBeMadeAhead(const Operation&) const;
     void noteReads(DecimalRun&, const ReusedDecimals&) const;
@@ -119,6 +120,7 @@ private:
     const TypeArena& m_types;
     mutable Vector<uint32_t> m_classes;
     Vector<Evidence> m_evidence;
+    BitVector m_blocksWithCallsLeftOverByGuess;
 };
 
 } } } // namespace JSC::AOT::Typed

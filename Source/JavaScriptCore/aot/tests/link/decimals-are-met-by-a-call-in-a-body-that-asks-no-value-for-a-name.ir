@@ -1,0 +1,37 @@
+# The method is read as a free name, and the call has no key, so the walk finds no use of a name.
+# function never(x) { return x.add(x); } sink(() => never(new Decimal("1.5")), never);
+# JSC-OPTIONS: --useDecimal=1
+# RUN(LINK): link calls held mechanisms=all
+# LINK: call f1 v2 meets decimals alone
+# RUN(WALK): walk f1
+# WALK: meetsDecimalsAlone
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+variable g0 name="never" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable] place=1
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="sink" [isFreeName]
+    v2 = NewClosure function=f2
+    v3 = GetModuleVariable variable=g0
+    v4 = Call v1, -, v2, v3 calleeName="sink"
+    v5 = Undefined
+    Return v5
+}
+function f1 name="never" module=m0 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="add" [isFreeName]
+    v2 = Call v1, v0, v0 calleeName="add"
+    ReturnCall v2
+}
+function f2 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g0
+    v1 = Builtin builtin=GlobalThis
+    v2 = PropGet v1 key="Decimal" [isFreeName]
+    v3 = String string="1.5"
+    v4 = Construct v2, -, v3 calleeName="Decimal"
+    v5 = Call v0, -, v4 calleeName="never"
+    ReturnCall v5
+}

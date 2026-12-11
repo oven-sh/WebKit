@@ -154,6 +154,8 @@ public:
     {
         return expectsDecimals && at(id).kind == PropertyKeyKind::Text && at(id).text == namesOfDecimals().constructor;
     }
+    std::optional<DecimalOperation> decimalOperationNamed(PropertyKeyID) const;
+    bool decimalsAnswerTo(PropertyKeyID) const;
     PropertyKeyID keyOfWordOnWhatSeesAccesses() const { return m_derivedTables.keyOfWordOnWhatSeesAccesses; }
     ALWAYS_INLINE BuiltinName builtinNameOf(PropertyKeyID id) const
     {

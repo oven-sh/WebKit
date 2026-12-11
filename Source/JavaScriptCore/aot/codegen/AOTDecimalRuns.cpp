@@ -35,6 +35,8 @@ DecimalRuns::DecimalRuns(const Program& program, const Plan& plan, const Facts& 
         for (ValueID value : code.valuesOf(block)) {
             if (std::optional<DecimalCall> call = callAt(value)) {
                 found.append({ call->receiver, evidenceOf(value, *call) });
+                if (isLeftOverByGuess(code.at(value)))
+                    m_blocksWithCallsLeftOverByGuess.set(number);
                 if (call->otherDecimal)
                     alike.append({ call->receiver, call->otherDecimal });
                 if (call->givesDecimal())
@@ -99,18 +101,6 @@ StringID DecimalRuns::textOf(PropertyKeyID key) const
     return m_program.at(key).text;
 }
 
-std::optional<DecimalOperation> DecimalRuns::operationNamed(PropertyKeyID key) const
-{
-    StringID text = textOf(key);
-    if (!text)
-        return std::nullopt;
-    auto& methods = m_program.namesOfDecimals().methods;
-    auto found = std::ranges::find(methods, text);
-    if (found == methods.end())
-        return std::nullopt;
-    return static_cast<DecimalOperation>(found - methods.begin());
-}
-
 bool DecimalRuns::findOptionsOfToFixed(ValueID argument, DecimalCall& call) const
 {
     const Operation& box = m_code.at(argument);
@@ -144,7 +134,7 @@ std::optional<DecimalCall> DecimalRuns::callAt(ValueID value) const
     const Operation& operation = m_code.at(value);
     if (operation.opcode != Opcode::Call || !operation.thisValueOperand() || operation.representation != Representation::JSValue || !typeOf(value).isAnything())
         return std::nullopt;
-    std::optional<DecimalOperation> named = operationNamed(operation.calleeKey());
+    std::optional<DecimalOperation> named = m_program.decimalOperationNamed(operation.calleeKey());
     if (!named || !mayBeDecimal(operation.thisValueOperand()) || argumentsLentBy(m_code, operation))
         return std::nullopt;
 
@@ -303,18 +293,23 @@ bool DecimalRuns::mayConstructDecimal(ValueID value) const
 
 auto DecimalRuns::evidenceOf(ValueID value, const DecimalCall& call) const -> Evidence
 {
+    // What does not read the result means another method: add() of a Set.
+    if (!m_code.useCountOf(value))
+        return Evidence::None;
     const Operation& operation = m_code.at(value);
     PropertyKeyID key = operation.calleeKey();
     const Operation& callee = m_code.at(operation.calleeOperand());
     bool isNameOfWrittenMethod = m_facts.linked().keysOfMembers[static_cast<size_t>(ClassSide::Prototype)].get(key.index()) || m_plan.slots().someLayoutHasField(key);
-    if (isNameOfWrittenMethod && !(callee.opcode == Opcode::PropGet && callee.receiverIsNoObjectOfCompiledCode()))
-        return Evidence::None;
-    // What does not read the result means another method: add() of a Set.
-    if (!m_code.useCountOf(value))
-        return Evidence::None;
+    if (isNameOfWrittenMethod && !operation.meetsDecimalsAlone() && !(callee.opcode == Opcode::PropGet && callee.receiverIsNoObjectOfCompiledCode()))
+        return operation.mayMeetDecimals() ? Evidence::Weak : Evidence::None;
     // Of buffers, and of numbers.
     bool otherClassesAnswer = call.operation == DecimalOperation::Equals || call.operation == DecimalOperation::Compare || (call.operation >= DecimalOperation::ToString && !call.options);
     return otherClassesAnswer ? Evidence::Weak : Evidence::Strong;
+}
+
+bool DecimalRuns::isLeftOverByGuess(const Operation& call) const
+{
+    return (call.mayMeetDecimals() || call.meetsDecimalsAlone()) && m_facts.layoutsByNames().isNameOfSomeLayout(call.calleeKey());
 }
 
 bool DecimalRuns::isLikelyDecimal(ValueID value) const
@@ -364,7 +359,7 @@ bool DecimalRuns::mayBeMadeAhead(const Operation& operation) const
 std::optional<DecimalRun> DecimalRuns::find(BlockID block, std::span<const ValueID> values, ValueID returnedCall, const ReusedDecimals& reused) const
 {
     using Step = DecimalRun::Step;
-    if (m_evidence.isEmpty())
+    if (m_evidence.isEmpty() || (m_code.at(block).frequency == BlockFrequency::Rare && !m_blocksWithCallsLeftOverByGuess.get(block.index())))
         return std::nullopt;
 
     DecimalRun run;

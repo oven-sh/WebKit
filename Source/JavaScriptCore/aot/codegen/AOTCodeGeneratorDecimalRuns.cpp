@@ -15,9 +15,9 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
-bool CodeGenerator::mayComputeWithDecimals(BlockID id) const
+bool CodeGenerator::mayComputeWithDecimals() const
 {
-    return code().at(id).frequency != BlockFrequency::Rare && !m_keepsValuesInHeapFrame && !m_checksEffects && !m_interleaving && !m_headOfTurnsLaidOut && !m_rotatingIteration && !m_rows && !m_lanes;
+    return !m_keepsValuesInHeapFrame && !m_checksEffects && !m_interleaving && !m_headOfTurnsLaidOut && !m_rotatingIteration && !m_rows && !m_lanes;
 }
 
 void CodeGenerator::findReusedDecimals()
@@ -73,8 +73,14 @@ void CodeGenerator::letGoOfDecimalsReadBy(ValueID reader)
     });
 }
 
-void CodeGenerator::letGoOfDecimalsReadAtEndOf(const Block& block, size_t numberOfValuesLeftToTerminator)
+void CodeGenerator::finishWithDecimalsAheadOfTerminator(BlockID id, size_t numberOfValuesLeftToTerminator)
 {
+    const Block& block = code().at(id);
+    // What stands between the read of the method and its call may have ended the run.
+    if (block.terminator.kind == TerminatorKind::ReturnCall && mayComputeWithDecimals() && emitter<DecimalEmitter>().blockThatRunReturnedFrom() != id)
+        beginDecimalRun(id, { }, 0);
+    if (!m_reusedDecimals || m_hasFailed)
+        return;
     for (ValueID value : code().valuesOf(block).last(numberOfValuesLeftToTerminator))
         letGoOfDecimalsReadBy(value);
     block.terminator.forEachChild([&](ValueID operand) {
@@ -90,7 +96,7 @@ void CodeGenerator::forgetDecimalsLetGo()
 size_t CodeGenerator::beginDecimalRun(BlockID block, std::span<const ValueID> values, size_t first)
 {
     using Step = DecimalRun::Step;
-    if (!mayComputeWithDecimals(block))
+    if (!mayComputeWithDecimals())
         return notFound;
     DecimalEmitter& decimals = emitter<DecimalEmitter>();
     std::optional<DecimalRun> run = decimals.findRun(block, values.subspan(first));
@@ -137,6 +143,7 @@ size_t CodeGenerator::beginDecimalRun(BlockID block, std::span<const ValueID> va
     }
 
     if (run->endsInReturnedCall) {
+        decimals.blockThatRunReturnedFrom() = block;
         generateFor(run->parts.last().value, [&](const ValueContext& context) {
             Operand result = get(context.id());
             emitter<CallEmitter>().returnValues(singleElementSpan(result));

@@ -32,6 +32,7 @@ public:
         Vector<std::pair<ValueID, ValueFromBlock>, 4> results;
     };
     RunAsWritten& runAsWritten() LIFETIME_BOUND { return m_runAsWritten; }
+    BlockID& blockThatRunReturnedFrom() LIFETIME_BOUND { return m_blockThatRunReturnedFrom; }
 
     const ReusedDecimals& findReusedDecimals(std::span<const BlockID> order, const ScopedLambda<bool(BlockID home, BlockID user)>& dominates) LIFETIME_BOUND;
     void beginWithoutReusedObjects();
@@ -111,6 +112,7 @@ private:
     Vector<KnownDecimal, 8> m_decimals;
     Vector<std::pair<ValueID, Condition>, 2> m_truths;
     RunAsWritten m_runAsWritten;
+    BlockID m_blockThatRunReturnedFrom;
     Vector<ValueID, 2> m_letGoForRestOfBlock;
 };
 
