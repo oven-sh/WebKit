@@ -1177,7 +1177,7 @@ private:
         subscriptionFence();
         return result;
     }
-    JS_EXPORT_PRIVATE std::tuple<PropertyOffset, unsigned> getFromDictionaryWithLock(UniquedStringImpl*) const;
+    JS_EXPORT_PRIVATE NEVER_INLINE std::tuple<PropertyOffset, unsigned> getFromDictionaryWithLock(UniquedStringImpl*) const;
 
     void clearPreviousID()
     {

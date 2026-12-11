@@ -249,11 +249,13 @@ const FieldData* RuntimeLayoutTable::field(VM& vm, const LayoutData& layout, Uni
 NEVER_INLINE const FieldData* RuntimeLayoutTable::fieldSlow(VM& vm, const LayoutData& layout, UniquedStringImpl* name)
 {
     AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(layouts, fieldSlow(vm, layout, name));
-    CachedField& cached = placeOfCachedField(layout.shape, name);
-    if (cached.shape == layout.shape && cached.name == name) [[likely]]
-        return cached.field;
+    if (threadsEnabled()) [[unlikely]] {
+        if (const CachedField& cached = placeOfCachedField(layout.shape, name); cached.shape == layout.shape && cached.name == name)
+            return cached.field;
+    }
     if (!name->isSymbol() && !identifiersOf(m_state.instance).numberOf(name))
         return nullptr;
+    CachedField& cached = placeOfCachedField(layout.shape, name);
     const FieldData* found = findField(vm, layout, name);
     ASSERT(!found || !parseIndex(PropertyName(name)));
     name->ref();

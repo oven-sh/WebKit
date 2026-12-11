@@ -540,6 +540,7 @@ export interface ModelBuiltin {
   flags: readonly BuiltinFlag[];
   marks: readonly BuiltinMark[];
   loadsMachineCodeAs: ModelBuiltin | null;
+  effectsLike: ModelBuiltin | null;
   holder: ModelBuiltin | null;
   name: ModelName;
   prototype: ModelPrototype;

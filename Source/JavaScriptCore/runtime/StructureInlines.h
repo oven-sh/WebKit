@@ -209,7 +209,7 @@ inline void Structure::didCachePropertyReplacement(VM& vm, PropertyOffset offset
     firePropertyReplacementWatchpointSet(vm, offset, "Did cache property replacement");
 }
 
-inline WatchpointSet* Structure::propertyReplacementWatchpointSet(PropertyOffset offset)
+ALWAYS_INLINE WatchpointSet* Structure::propertyReplacementWatchpointSet(PropertyOffset offset)
 {
     ConcurrentJSLocker locker(m_lock);
     StructureRareData* rareData = tryRareData();

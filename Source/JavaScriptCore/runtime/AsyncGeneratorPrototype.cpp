@@ -64,7 +64,7 @@ JSValue asyncGeneratorNext(JSGlobalObject* globalObject, JSAsyncGenerator* gener
 
     // 5. Let state be gen.[[AsyncGeneratorState]].
     CellLocker threadLocker { generator };
-    int32_t state = generator->stateForRequest();
+    int32_t state = generator->stateForRequest(vm);
     // 6. If state is completed, then
     if (state == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Completed)) {
         // 6.a. Let iteratorResult be CreateIteratorResultObject(undefined, true).
@@ -128,7 +128,7 @@ JSC_DEFINE_HOST_FUNCTION(asyncGeneratorPrototypeReturn, (JSGlobalObject* globalO
     // 6. Perform AsyncGeneratorEnqueue(gen, completion, promiseCapability).
     // 7. Let state be gen.[[AsyncGeneratorState]].
     CellLocker threadLocker { generator };
-    int32_t state = generator->stateForRequest();
+    int32_t state = generator->stateForRequest(vm);
     generator->enqueue(vm, callFrame->argument(0), static_cast<int32_t>(JSGenerator::ResumeMode::ReturnMode), promise);
     threadLocker.unlockEarly();
 
@@ -168,7 +168,7 @@ JSC_DEFINE_HOST_FUNCTION(asyncGeneratorPrototypeThrow, (JSGlobalObject* globalOb
 
     JSValue exception = callFrame->argument(0);
     CellLocker threadLocker { generator };
-    int32_t state = generator->stateForRequest();
+    int32_t state = generator->stateForRequest(vm);
     // 5. Let state be gen.[[AsyncGeneratorState]].
     // 6. If state is suspended-start, then
     if (state == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Init)) {

@@ -859,7 +859,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNewSettledResult, JSCell*, (Instan
     DeferTerminationForAWhile deferTermination(vm);
     JSValue settled = JSValue::decode(value);
     bool isRejected = static_cast<JSPromise::Status>(status) == JSPromise::Status::Rejected;
-    RELEASE_AND_RETURN(scope, newCellForCompiledCode(vm, isRejected ? createPromiseAllSettledRejectedResult(globalObject, settled) : createPromiseAllSettledFulfilledResult(globalObject, settled)));
+    RELEASE_AND_RETURN(scope, newCellForCompiledCode(vm, isRejected ? createPromiseAllSettledRejectedResult(vm, globalObject, settled) : createPromiseAllSettledFulfilledResult(vm, globalObject, settled)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTCreatePromise, JSCell*, (Instance* instance, EncodedJSValue constructor))

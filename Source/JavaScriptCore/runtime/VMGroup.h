@@ -5,8 +5,10 @@
 
 #pragma once
 
+#include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/ThreadLocks.h>
 #include <wtf/Condition.h>
+#include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/Lock.h>
 #include <wtf/ScopedLambda.h>
@@ -88,6 +90,13 @@ public:
         uintptr_t m_weakRefVersion { 0 };
     };
     KeptWeakRefTargets keptWeakRefTargets;
+
+    // What this thread has stored in the lastIndex of each RegExpObject since VM::didReachSynchronizationPoint(). The keys are weak.
+    struct OwnLastIndices {
+        HashMap<const JSCell*, EncodedJSValue> values;
+        bool mayHoldCells { false };
+    };
+    OwnLastIndices ownLastIndices;
 
     // For Symbol.for, by the hash of the key. The registry keeps them alive.
     std::array<WTF::SymbolImpl*, 64> recentRegisteredSymbols { };

@@ -218,6 +218,7 @@ ALWAYS_INLINE std::pair<JSGlobalObject*, bool> MicrotaskQueue::drainImpl(JSGloba
     MicrotaskCallCache microtaskCallCache { MicrotaskCallCache::Owner::JobLoop };
 
     while (!m_queue.isEmpty()) {
+        vm.didReachSynchronizationPoint();
         auto& front = m_queue.front();
 
         if (!front.isJSMicrotaskDispatcher()) [[likely]] {

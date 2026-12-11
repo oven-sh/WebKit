@@ -508,6 +508,7 @@ struct Builtin {
     BuiltinID inheritsFrom { };
     BuiltinClassID instanceClass { };
     BuiltinID sameObjectAs { };
+    BuiltinID effectsLike { };
     BuiltinID firstMember { };
     uint16_t memberCount { 0 };
     BuiltinOverloadID firstOverload { };
@@ -768,8 +769,22 @@ enum class BuiltinMark : uint8_t {
     IsReportedAsReadOnly,
     NeedsThreads,
     AppliesMethodDecorators,
+    // Only the sharing analysis reads these. generator/vocabulary.ts says what they promise.
+    StaysOnCallingThread,
+    ReachesOtherThreads,
+    KeepsOperandsForAllThreads,
+    OnlyForwardsToNativeCode,
+    LeadsToCommonObject,
+    NamesCommonObject,
+    WritesToOperands,
+    CopiesWhatIsWritten,
+    ConvertsWhatIsStored,
+    FillsOnlyViews,
+    HoldsOnlyPrimitives,
+    IsPrimitive,
+    IsListOfStrings,
 };
-static_assert(static_cast<unsigned>(BuiltinMark::AppliesMethodDecorators) < 64);
+static_assert(static_cast<unsigned>(BuiltinMark::IsListOfStrings) < 64);
 constexpr uint64_t bitOfMark(BuiltinMark mark) { return 1ull << static_cast<unsigned>(mark); }
 
 struct BuiltinMarkedEntry {
