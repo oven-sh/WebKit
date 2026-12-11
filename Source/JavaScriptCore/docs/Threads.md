@@ -383,3 +383,13 @@ To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot
 ## Without threads
 
 Code that runs finds out about the option through `threadsEnabled()`, or through a locker, and in no other way.
+
+## Finding races
+
+`JSTests/threads/resources/race-fuzzer.js` races random operations on the same objects, and looks for lost writes and stale values
+as well as crashes. A new fast path or kind of cell gets a line in it. Run it in a build with assertions, with the collector's stress
+options and with `--validateCellLocks=2`. `--sleepAroundThreadLocks=20` makes threads sleep between one locker and the next, which is
+where a test and the access that relies on it come apart.
+
+ThreadSanitizer does not see the interpreter or the fences, so it reports every object that is published by a plain store and every
+read that is validated afterwards. The reports to look at are those of two writes, and of a write that comes after the read.

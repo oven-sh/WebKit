@@ -805,7 +805,8 @@ const fuzzRaces = (() => {
 
         // An operation that is cut short must leave the object usable. What the texts count is off afterwards.
         const mayCutShort = !lanes && kindName !== "synchronization";
-        const overflowsStack = mayCutShort && !random(10);
+        // Nothing can catch what a microtask throws.
+        const overflowsStack = mayCutShort && !random(10) && !description.includes("drainMicrotasks");
         const stepOfTermination = mayCutShort && globalThis.$vm && !random(8) ? random(iterations >> 2) : -1;
         shared.isCutShort = overflowsStack || stepOfTermination >= 0;
 
