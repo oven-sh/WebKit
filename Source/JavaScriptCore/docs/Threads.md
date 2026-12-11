@@ -368,7 +368,8 @@ Redefining a field of a shared layout always stops the others, and so does a sto
 
 A shared layout has no mark of birth and no deferred closures. A closure that threads may share is slim only on x86-64, in a program with one
 instance. Its first property replaces its header and its word in one step, while others may be calling it. So code either goes from the word to the
-type, or tests the word that it uses (`loadWordOfClosureFoundSlim()`, `SlimClosure::from()`).
+type, or tests the word that it uses (`loadWordOfClosureFoundSlim()`, `SlimClosure::from()`). The analysis takes a call for no access to the closure,
+so that one step is needed for stores that are not `Shared` too.
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
 thread's hashed table, validate a read after the load, and store under the lock. They also create fields, add properties and grow storage there,
@@ -413,13 +414,14 @@ An object, an array or a collection has a *tag* in its cell state, which lets th
   structure that tells of it, and moves nothing. Conversions to and from doubles, `shift()`, `splice()` and deletions of properties still set the held bit.
 - **Lockers** first take the tag off, fence all cores (`membarrier()`), and wait until no section names the cell. So code that holds a lock needs to know
   nothing of tags. A lock bit is set only by a compare-and-swap of the four bytes that include the tag, or by the owner in a section.
+  A writer that is handed the lock takes the tag off then. A shared tag is gone before its last section is, and until then only the held bit tells.
 - **Watchpoints** are data, since nothing can be compiled again: the words that headers are compared with. Each VM has one for its own cells, and
   one is for the two shared tags. When the fences have used up their share of the time, the words are changed so that no cell matches. The threads
-  then lock, and a tag is taken off with no fence. They are changed back within 60 ms of use.
+  then lock, and a tag is taken off with no fence. Each thread changes its own back, within 60 ms of use.
 - **The collector** drops the tag when it visits a cell, and no cell matches while it marks. A sample of the locks that stubs take gives a tag again:
   the VM's own to a cell of its heap that no other thread has been seen to lock, and otherwise a shared one. That remembers the cell.
 - **Bursts** go on while other threads append to a `SharedWrite` array, if they rest on one load of its length. Such a loop sees the new length within
-  about a million turns, after which it runs its generic copy. To grow the vector is to lock the array.
+  about a million turns, after which it runs its generic copy. That holds if a reader or the collector has dropped the tag meanwhile. To grow the vector is to lock the array.
 
 The first 92 VMs get a tag. The others lock, and so do all if the system refuses `membarrier()`.
 
