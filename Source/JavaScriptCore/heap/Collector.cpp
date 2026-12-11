@@ -638,9 +638,17 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
             if (helpers > 7 && threadsEnabled())
                 helpers = std::max<size_t>(7, helpers / 8);
             std::get<ParallelHelperClient>(m_helperClient).pool().ensureThreads(std::clamp<size_t>(helpers, 1, maxHelpers));
-            // They have the cores of the stopped threads that do not help, and the roots of each to visit.
-            if (m_group && (m_group->numberOfThreadsThatWereRunning() >= m_helpingThreads->size() + 4 || m_heaps.size() >= m_helpingThreads->size() + 32))
-                startHelpers();
+            if (m_group) {
+                size_t expectedBytes = m_group->bytesMarkedByLastEden() + (scope == CollectionScope::Full ? m_rootHeapOfGroup->m_sizeAfterLastFullCollect : 0);
+                size_t helpingThreads = m_helpingThreads->size();
+                // They have the cores of the stopped threads that do not help, and the roots of each to visit.
+                if (m_heaps.size() >= helpingThreads + 32)
+                    startHelpers();
+                else if (m_group->heapIsSmall() && expectedBytes < helpingThreads * 2 * MB)
+                    m_helpingThreads->markAlone();
+                else if ((!m_group->heapIsSmall() || expectedBytes >= MB / 2) && m_group->numberOfThreadsThatWereRunning() >= helpingThreads + 4)
+                    startHelpers();
+            }
         }
     } else
         startHelpers();
@@ -1183,6 +1191,8 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
         if (suspendedBefore) {
             if (m_pauseTriesToFinish)
                 m_timeSpentTryingToFinish += MonotonicTime::now() - m_stopTime;
+            if (m_nextPhase == CollectorPhase::Concurrent)
+                m_helpingThreads->willMarkConcurrently();
             m_helpingThreads->largeWeakMaps().clear();
             resumeThePeriphery(conn);
             m_currentPhase.store(m_nextPhase, std::memory_order_relaxed);

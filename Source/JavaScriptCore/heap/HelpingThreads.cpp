@@ -75,6 +75,7 @@ void HelpingThreads::didStopThreads(bool beginsCollection)
     m_threads.shrink(0);
     m_otherHeaps.shrink(0);
     m_indices.clearAll();
+    m_marksAlone = false;
 
     auto offersHelp = [](Heap* heap) {
         return heap->vm().groupMember()->offersHelpInPause.load(std::memory_order_relaxed);
@@ -97,6 +98,26 @@ void HelpingThreads::didStopThreads(bool beginsCollection)
         m_indices.set(member->index());
         m_threads.append({ this, member, heap, visitors[size()].get() });
     }
+}
+
+void HelpingThreads::markAlone()
+{
+    m_marksAlone = true;
+    m_collector.m_hasStartedHelpers.store(true);
+    m_collector.m_earliestEndOfPause = std::max(m_collector.m_earliestEndOfPause, latestEndOfPause());
+}
+
+void HelpingThreads::willMarkConcurrently()
+{
+    if (!std::exchange(m_marksAlone, false))
+        return;
+    m_collector.m_hasStartedHelpers.store(false);
+    m_collector.startHelpers();
+}
+
+MonotonicTime HelpingThreads::latestEndOfPause() const
+{
+    return m_collector.m_stopTime + Seconds::fromMilliseconds(Options::minimumGCPauseMS()) * std::min<size_t>(size(), 8);
 }
 
 void HelpingThreads::run(const Task& task, const ScopedLambda<void()>& meanwhile)
@@ -182,9 +203,9 @@ bool HelpingThreads::executeConstraints(SlotVisitor& mainVisitor)
         return constraints.executeConvergence(mainVisitor);
 
     // The more threads allocate, the less concurrent marking can keep up, so the pause goes on while most of them are marking.
-    Seconds minimumPause = Seconds::fromMilliseconds(Options::minimumGCPauseMS());
-    MonotonicTime endForFew = MonotonicTime::now() + minimumPause;
-    MonotonicTime endForMost = m_collector.m_stopTime + minimumPause * std::min<size_t>(size(), 8);
+    Seconds slice = m_marksAlone ? 50_us : Seconds::fromMilliseconds(Options::minimumGCPauseMS());
+    MonotonicTime endForFew = MonotonicTime::now() + slice;
+    MonotonicTime endForMost = latestEndOfPause();
 
     unsigned iteration = constraints.iteration();
     std::atomic<bool> didVisitSomething { false };
@@ -199,7 +220,7 @@ bool HelpingThreads::executeConstraints(SlotVisitor& mainVisitor)
         ParallelModeEnabler enabler(visitor);
         visitor.drainWithoutDonating(endForFew);
         while (!visitor.isEmpty() && 2 * m_numberOfUnfinishedTasks.load(std::memory_order_relaxed) > size() && MonotonicTime::now() < endForMost)
-            visitor.drainWithoutDonating(MonotonicTime::now() + minimumPause);
+            visitor.drainWithoutDonating(MonotonicTime::now() + slice);
         visitor.donateAll();
     }, [&] {
         converged = constraints.executeConvergenceExceptForThreads(mainVisitor, m_indices);
@@ -211,7 +232,7 @@ void HelpingThreads::drainInParallel(SlotVisitor& mainVisitor, MonotonicTime tim
 {
     if (size()) {
         // A short stack is only shared once the helpers have been started, and can lead to any number of cells.
-        mainVisitor.drainWithoutDonating(std::min(timeout, MonotonicTime::now() + 100_us));
+        mainVisitor.drainWithoutDonating(std::min(timeout, MonotonicTime::now() + (m_marksAlone ? 10_us : 100_us)));
         if (!mainVisitor.isEmpty()) {
             m_collector.startHelpers();
             // If none may be started, the stopped threads stand for them.
@@ -223,9 +244,15 @@ void HelpingThreads::drainInParallel(SlotVisitor& mainVisitor, MonotonicTime tim
         return;
     }
 
+    auto othersMayBeMarking = [&] {
+        if (!m_collector.m_markingMutex.tryLock())
+            return true;
+        Locker locker { AdoptLock, m_collector.m_markingMutex };
+        return !!m_collector.m_numberOfActiveParallelMarkers;
+    };
     std::atomic<bool> isDone { false };
     run([&](Heap&, SlotVisitor& visitor) {
-        constexpr Seconds longestWaitForWork = 200_us;
+        Seconds longestWaitForWork = m_marksAlone ? 1_ms : 200_us;
         ParallelModeEnabler enabler(visitor);
         MonotonicTime lastWork = MonotonicTime::now();
         while (!isDone.load(std::memory_order_relaxed) && MonotonicTime::now() < std::min(timeout, lastWork + longestWaitForWork)) {
@@ -235,6 +262,16 @@ void HelpingThreads::drainInParallel(SlotVisitor& mainVisitor, MonotonicTime tim
                 spinLoopPause(64);
         }
     }, [&] {
+        if (m_marksAlone) {
+            mainVisitor.donateAndDrain(timeout);
+            while (mainVisitor.isEmpty() && MonotonicTime::now() < timeout) {
+                if (mainVisitor.tryDrainSomeFromShared(timeout))
+                    continue;
+                if (!othersMayBeMarking())
+                    break;
+                spinLoopPause(64);
+            }
+        }
         mainVisitor.drainInParallel(timeout);
         isDone.store(true, std::memory_order_relaxed);
     });

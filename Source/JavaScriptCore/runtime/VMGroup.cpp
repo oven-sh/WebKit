@@ -26,12 +26,18 @@
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/AtomStringTable.h>
 
+#if OS(LINUX)
+#include <sched.h>
+#endif
+
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(VMGroup);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(VMGroupMember);
+
+static constexpr size_t largestSmallHeap = 64 * MB;
 
 static constinit thread_local VM* s_currentVM;
 static constinit thread_local void* s_originOfStack;
@@ -285,11 +291,23 @@ void VMGroup::noteLengthOfStop(Seconds length)
     m_recentSlowStops.store(std::clamp(m_recentSlowStops.load() + change, 0, 24));
 }
 
-// This does not yield: on a busy machine, that would cost the thread its time slice in every pause.
+// Linux often wakes two threads on one core while another is idle. The pause would wait for the second until the first gives up.
+static void spinInPause([[maybe_unused]] MonotonicTime now, [[maybe_unused]] MonotonicTime& lastYield)
+{
+#if OS(LINUX)
+    if (now - lastYield > 30_us) {
+        sched_yield();
+        lastYield = MonotonicTime::now();
+    }
+#endif
+    spinLoopPause(4);
+}
+
 void VMGroup::helpWithPause(VMGroupMember& member)
 {
     constexpr Seconds longestWaitForTask = 1_ms;
-    MonotonicTime deadline = MonotonicTime::now() + longestQuickStop;
+    MonotonicTime lastYield = MonotonicTime::now();
+    MonotonicTime deadline = lastYield + longestQuickStop;
     for (;;) {
         uint8_t state = member.m_state.load();
         if (!(state & wantedForCollection) || !(state & stoppedForCollection))
@@ -298,8 +316,8 @@ void VMGroup::helpWithPause(VMGroupMember& member)
             member.m_state.compareExchangeWeak(state, state | waitsToRun);
         else if (HelpingThread::runTaskIfAny(member))
             deadline = MonotonicTime::now() + longestWaitForTask;
-        else if (MonotonicTime::now() < deadline)
-            spinLoopPause(4);
+        else if (MonotonicTime now = MonotonicTime::now(); now < deadline)
+            spinInPause(now, lastYield);
         else
             break;
     }
@@ -478,6 +496,7 @@ void VMGroup::sweepWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
         stopAtPoll(vm);
     } while (sweeper.sweepAndFreeNextBlock(vm));
     sweeper.stopSweeping();
+    member.m_timeToRestartSweeper = { };
     vm.heap.releaseMemoryOfIdleThread();
     if (member.memory)
         member.memory->scheduleRelease();
@@ -749,6 +768,20 @@ size_t VMGroup::numberOfThreadsThatWereRunning() const
     });
 }
 
+bool VMGroup::heapIsSmall() const
+{
+    return m_hasThreads && m_rootVM.heap.m_sizeAfterLastFullCollect <= largestSmallHeap && m_rootVM.heap.m_sizeAfterLastCollect <= 2 * largestSmallHeap;
+}
+
+void VMGroup::noteSurvivors()
+{
+    if (m_rootVM.heap.lastCollectionScope() == CollectionScope::Eden) {
+        m_bytesMarkedByLastEden = 0;
+        for (VMGroupMember* member : m_members)
+            m_bytesMarkedByLastEden += member->m_vm.heap.m_oldGenerationCellBytes - member->m_sizeAfterLastCollection;
+    }
+}
+
 // A pause stops every thread and has some work for every heap. The threads get to allocate as much between two collections as
 // makes the pauses a small part of the time, up to a limit for each of them.
 void VMGroup::updateBytesForThreads(double costOfPausesInBytes)
@@ -1015,6 +1048,7 @@ void VMGroup::resumeAfterPause(bool endsCollection)
 
 void VMGroup::didFinishCollection(Members& withNewGarbage)
 {
+    noteSurvivors();
     AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_rootVM.atomStringTable());
     for (VMGroupMember* member : m_members) {
         VM& vm = member->m_vm;
@@ -1027,12 +1061,17 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
         mayHaveGarbage |= Options::runsCompiledImage();
 #endif
 
+        // The sweeper's timer is set for much later, and setting it again can wake an event loop.
+        bool restartsSweeper = mayHaveGarbage && (!m_hasThreads || m_startOfPause >= member->m_timeToRestartSweeper);
+        if (restartsSweeper)
+            member->m_timeToRestartSweeper = m_startOfPause + 10_ms;
+
         {
             SetForScope actAsVM { s_currentVM, &vm };
             heap.setHasAccessInGroup(true);
             {
                 DeferGCForAWhile deferGC(vm);
-                heap.runCollectionEpilogueWithThreadsStopped(mayHaveGarbage);
+                heap.runCollectionEpilogueWithThreadsStopped(restartsSweeper);
             }
             heap.setHasAccessInGroup(false);
         }
@@ -1070,6 +1109,15 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
     m_bytesAllocatedWhileOverdue.store(0);
     m_didRequestCollection.store(false);
     m_numberOfCollections.exchangeAdd(1);
+}
+
+// That takes a system call, which is a large part of a short pause.
+bool VMGroup::takeTurnToMeasureFootprint()
+{
+    if (m_hasThreads && m_startOfPause < m_timeToMeasureFootprint)
+        return false;
+    m_timeToMeasureFootprint = m_startOfPause + 10_ms;
+    return true;
 }
 
 void VMGroup::willDestroyAllVMs()
