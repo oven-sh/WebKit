@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTSweep.h"
 #include <wtf/HashMap.h>
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -115,11 +116,10 @@ public:
                     candidate->blocksThatLetGo.set(id.index());
                 }
             });
-            m_code.forEachEdgeOf(id, [&](EdgeID, const Edge& edge) {
-                bool isTakenByValuesOnly = block.terminator.kind == TerminatorKind::Jump && edge.to != m_code.at(block.terminator.next()).to;
+            m_code.forEachEdgeOf(id, [&](EdgeID way, const Edge& edge) {
                 for (ValueID argument : edge.arguments()) {
                     if (Candidate* candidate = find(argument))
-                        noteRead(*candidate, id, isTakenByValuesOnly ? values.size() : behindAllValues);
+                        noteRead(*candidate, id, lastPositionThatTakes(id, way));
                 }
             });
             if (Candidate* candidate = find(block.subject))
@@ -178,7 +178,13 @@ private:
         return *root;
     }
 
-    // What a handler reads is alive up to the end of the blocks that lead to it.
+    uint32_t lastPositionThatTakes(BlockID from, EdgeID way) const
+    {
+        const Terminator& terminator = m_code.at(from).terminator;
+        bool isTakenByValuesOnly = way == m_code.handlerOf(from) && terminator.kind == TerminatorKind::Jump && !sweptTerminatorMayThrowToHandler(m_code, terminator);
+        return isTakenByValuesOnly ? m_code.valuesOf(from).size() : behindAllValues;
+    }
+
     void noteRead(Candidate& candidate, BlockID block, uint32_t position)
     {
         candidate.reads.append({ block, position });
@@ -188,7 +194,10 @@ private:
             if (reached == candidate.home || candidate.isAliveAtHead.set(reached.index()))
                 continue;
             for (auto [predecessor, way] : m_waysIn[reached.index()]) {
-                candidate.isAliveAtEnd.set(predecessor.index());
+                if (uint32_t last = lastPositionThatTakes(predecessor, way); last != behindAllValues)
+                    candidate.reads.append({ predecessor, last });
+                else
+                    candidate.isAliveAtEnd.set(predecessor.index());
                 pending.append(predecessor);
             }
         }
