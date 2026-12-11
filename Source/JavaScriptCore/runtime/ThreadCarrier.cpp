@@ -1914,6 +1914,22 @@ NEVER_INLINE void ThreadCarrier::willGoOnInEventLoop()
         ringEventLoop();
 }
 
+bool ThreadCarrier::tryReserve()
+{
+    if (hasOtherThreads() || (!m_isDedicated && m_pool.m_numberOfDedicatedCarriers.load() >= std::min(m_pool.m_targetSize, Options::jsThreadSpareCarriers())))
+        return false;
+    ++m_pool.m_numberOfDedicatedCarriers;
+    ++m_numberOfLoopUsers;
+    return true;
+}
+
+void ThreadCarrier::endReservation()
+{
+    --m_numberOfLoopUsers;
+    --m_pool.m_numberOfDedicatedCarriers;
+    m_pool.wakeMonitorIfAsleep();
+}
+
 void ThreadCarrier::waitForUnpark()
 {
     ThreadFiber& fiber = *m_current;

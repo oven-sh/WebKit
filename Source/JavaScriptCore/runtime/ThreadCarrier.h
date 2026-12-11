@@ -173,6 +173,9 @@ public:
     void yieldInNativeCode();
     bool waitForEvents(int descriptor, Seconds timeout);
     bool hasOtherThreads() const { return m_fibers.size() > 1; }
+    // It takes no further Threads meanwhile.
+    bool tryReserve();
+    void endReservation();
     void setTimerOfVM(MonotonicTime);
     bool tryLeaveRejectionToMaker(JSPromise*);
     void willStop()

@@ -41,6 +41,12 @@ public:
 
     void* eventLoop { nullptr };
 
+    // It is destroyed on the Thread's carrier.
+    struct Attachment {
+        virtual ~Attachment() = default;
+    };
+    std::unique_ptr<Attachment> nativeCalls;
+
 private:
     friend class JSThread;
 

@@ -28,6 +28,7 @@
 
 #if ENABLE(FFI)
 
+#include "FFICallsOfThread.h"
 #include "FFIConversions.h"
 #include "JSCJSValueInlines.h"
 #include "JSFFICallback.h"
@@ -87,6 +88,8 @@ void FFIContext::setThreadsafeDispatch(ThreadsafeDispatchFunction fn)
 
 StringArena& FFIContext::arenaOfCurrentThread()
 {
+    if (auto* calls = CallsOfThread::current())
+        return calls->arena();
     static LazyNeverDestroyed<ThreadSpecific<StringArena>> arenas;
     static std::once_flag onceKey;
     std::call_once(onceKey, [] {
