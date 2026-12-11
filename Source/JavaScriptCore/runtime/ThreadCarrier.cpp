@@ -816,7 +816,8 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
     auto fieldsOfCompiledCode = [&]() ALWAYS_INLINE_LAMBDA {
         return std::tie(compiled.parentOfSuperCall, compiled.newTargetOfSuperCall, compiled.classPrototypeBeingDefined, compiled.unobservedClassHolder, compiled.modulesWithEagerLoads,
             compiled.classCalledWithoutNew, compiled.stackPointerOfImport, compiled.importFrameInLoader, compiled.requesterRejectsUncompiledCode, compiled.isResolvingImportCall,
-            compiled.isResolvingImportCallWithoutAttributes, compiled.requireRunsMocks, compiled.lastSharedStep.collection, compiled.lastSharedStep.table, vm.m_suspendedSynchronousModuleQueue);
+            compiled.isResolvingImportCallWithoutAttributes, compiled.requireRunsMocks, compiled.lastSharedStep.collection, compiled.lastSharedStep.table, vm.m_suspendedSynchronousModuleQueue,
+            compiled.exceptionCatcherStackPointer);
     };
     auto fieldsOf = [](AOT::CoroutineWords& steps, AOT::ExceptionWords& exceptions) ALWAYS_INLINE_LAMBDA {
         return std::tie(steps.waiterToResume, steps.lastPromiseResolvedWithSettled, steps.waiterResolution, steps.waiterAsyncContext, steps.delegatedResult, steps.stepInProgress,
@@ -863,6 +864,8 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         words.take(fieldsOfCompiledCode());
         size_t numberOfInstances = compiled.instances.size();
         for (AOT::Instance* instance : compiled.instances) {
+            // The loop that fills it polls.
+            instance->arrays.sortKeys = nullptr;
             words.take(fieldsOf(instance->coroutines, instance->runtime.exceptions));
             words.push(std::bit_cast<uint64_t>(instance));
         }
