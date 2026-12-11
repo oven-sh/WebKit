@@ -24,8 +24,8 @@
 
 #include "JSCJSValueInlines.h"
 #include "RetainedStrings.h"
+#include "ThreadMemory.h"
 #include "VMGroup.h"
-#include <wtf/OSAllocator.h>
 
 #include "AOTRemovableFeature.h"
 #include "BaselineJITCode.h"
@@ -314,7 +314,7 @@ Heap::Heap(VM& vm, HeapType heapType)
     , m_machineThreads(makeUnique<MachineThreads>())
     , m_localCollector(Options::useGlobalGC() || vm.isThreadVM() ? nullptr : makeUnique<Collector>())
     , m_collector(m_localCollector ? m_localCollector.get() : vm.isThreadVM() ? vm.rootVM().heap.m_collector : &Collector::globalCollector())
-    , m_mutatorSlotVisitor(makeUnique<SlotVisitor>(*m_collector, "M"_s))
+    , m_mutatorSlotVisitor(vm.isThreadVM() ? nullptr : makeUnique<SlotVisitor>(*m_collector, "M"_s))
     , m_mutatorMarkStack(makeUnique<MarkStackArray>())
     , m_strongSet(vm)
     , m_codeBlocks(makeUnique<CodeBlockSet>())
@@ -1073,7 +1073,7 @@ void Heap::removeDeadHeapSnapshotNodes(HeapProfiler& heapProfiler)
 void Heap::rememberExecutingAndCompilingCodeBlocks()
 {
     ASSERT(isInPhase(CollectorPhase::End));
-    iterateExecutingAndCompilingCodeBlocks(*m_mutatorSlotVisitor,
+    iterateExecutingAndCompilingCodeBlocks(*rootHeap().m_mutatorSlotVisitor,
         [&] (CodeBlock* codeBlock) {
             writeBarrier(codeBlock);
         });
@@ -2521,40 +2521,6 @@ void Heap::clearMutatorWaiting()
     }
 }
 
-static bool bytesAreAllZero(std::span<const uint8_t> bytes)
-{
-    return !bytes[0] && equalSpans(bytes.first(bytes.size() - 1), bytes.subspan(1));
-}
-
-// They keep their contents or become zeros.
-static void releasePagesUntilNextUse(void* begin, size_t size)
-{
-#if OS(LINUX)
-    OSAllocator::decommit(begin, size);
-#else
-    OSAllocator::hintMemoryNotNeededSoon(begin, size);
-#endif
-}
-
-// Most threads never use these. A page of zeros takes no memory until it is written to.
-void Heap::releaseUnusedPagesOfCaches()
-{
-    auto release = [](std::span<uint8_t> bytes) {
-        uintptr_t address = std::bit_cast<uintptr_t>(bytes.data());
-        size_t begin = roundUpToMultipleOf(pageSize(), address) - address;
-        while (begin + pageSize() <= bytes.size()) {
-            size_t end = begin;
-            while (end + pageSize() <= bytes.size() && bytesAreAllZero(bytes.subspan(end, pageSize())))
-                end += pageSize();
-            if (end > begin)
-                releasePagesUntilNextUse(&bytes[begin], end - begin);
-            begin = end + pageSize();
-        }
-    };
-    release(asMutableByteSpan(vm().numericStrings));
-    release(asMutableByteSpan(vm().jsonCache()));
-}
-
 void Heap::sweepAndClearCachesInEpilogue()
 {
     {
@@ -2567,24 +2533,28 @@ void Heap::sweepAndClearCachesInEpilogue()
     Wasm::TypeInformation::cleanupIfRequested();
 #endif
     
-    if (HasOwnPropertyCache* cache = vm().hasOwnPropertyCache())
+    bool usesStringCaches = !vm().isThreadVM() || !ThreadMemory::stringCachesAreReleased(vm());
+    if (HasOwnPropertyCache* cache = vm().hasOwnPropertyCache(); cache && usesStringCaches)
         cache->clear();
     if (auto* cache = vm().megamorphicCache())
         cache->age(m_lastCollectionScope && m_lastCollectionScope.value() == CollectionScope::Full ? CollectionScope::Full : CollectionScope::Eden);
 
-    bool usesJSONCache = !vm().isThreadVM() || !bytesAreAllZero(asByteSpan(vm().jsonCache()));
+    bool usesJSONCache = !vm().isThreadVM() || !ThreadMemory::jsonCacheIsReleased(vm());
     if (m_lastCollectionScope && m_lastCollectionScope.value() == CollectionScope::Full) {
         if (usesJSONCache)
             vm().jsonCache().clearStrings();
         // Compiled code reads these tables itself. They have a fixed size, so what they keep is bounded.
         if (!Options::runsCompiledImage())
             vm().numericStrings.clearOnGarbageCollection();
-        vm().stringReplaceCache.clear();
+        if (usesStringCaches)
+            vm().stringReplaceCache.clear();
     }
-    vm().keyAtomStringCache.clear();
-    vm().nonLatin1SingleCharacterStringCache.clear();
-    if (auto* cache = vm().stringSplitCache())
-        cache->clear();
+    if (usesStringCaches) {
+        vm().keyAtomStringCache.clear();
+        vm().nonLatin1SingleCharacterStringCache.clear();
+        if (auto* cache = vm().stringSplitCache())
+            cache->clear();
+    }
     if (usesJSONCache)
         vm().jsonCache().clearJSStrings();
 
@@ -2718,15 +2688,6 @@ void Heap::releaseMemoryOfIdleThread()
     {
         DeferGCForAWhile deferGC(vm());
         sweepSynchronously();
-    }
-    if (vm().isThreadVM()) {
-        releaseUnusedPagesOfCaches();
-        sanitizeStackForVM(vm());
-        constexpr size_t marginOfStack = 8 * KB;
-        uintptr_t begin = roundUpToMultipleOf(pageSize(), std::bit_cast<uintptr_t>(vm().stackLimit()));
-        uintptr_t end = (std::bit_cast<uintptr_t>(currentStackPointer()) - marginOfStack) & ~(pageSize() - 1);
-        if (begin < end)
-            releasePagesUntilNextUse(std::bit_cast<void*>(begin), end - begin);
     }
 #if USE(MIMALLOC)
     bmalloc::api::scavengeThisThread(/* force */ false);

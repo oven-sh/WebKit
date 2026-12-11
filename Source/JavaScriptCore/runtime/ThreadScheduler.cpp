@@ -15,6 +15,7 @@
 #include "JSPromise.h"
 #include "JSThread.h"
 #include "MarkedBlockCage.h"
+#include "ThreadMemory.h"
 #include "TopExceptionScope.h"
 #include "VMEntryScope.h"
 #include <wtf/OSAllocator.h>
@@ -52,6 +53,32 @@ bool ThreadWaiter::wake()
     return true;
 }
 
+// True if the thread has slept for so long that it should tidyUpWhileIdle() before it sleeps on.
+static bool sleepUntilWokenOrIdle(VMGroupMember& member, Condition& condition, Lock& lock, MonotonicTime deadline, NOESCAPE const Invocable<bool()> auto& shouldWake) WTF_REQUIRES_LOCK(lock)
+{
+    if (!member.hasGarbage()) {
+        MonotonicTime timeToRelease = member.memory ? member.memory->willSleep() : MonotonicTime::infinity();
+        bool wasWoken = condition.waitUntil(lock, std::min(deadline, timeToRelease), [&] {
+            return shouldWake() || member.hasGarbage();
+        });
+        if (!wasWoken)
+            return timeToRelease < deadline;
+    }
+    if (shouldWake())
+        return false;
+    MonotonicTime timeToSweep = MonotonicTime::now() + VMGroupMember::sleepBeforeSweeping;
+    return !condition.waitUntil(lock, std::min(deadline, timeToSweep), shouldWake) && timeToSweep < deadline;
+}
+
+static void tidyUpWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
+{
+    VMGroupMember& member = *vm.groupMember();
+    if (member.hasGarbage())
+        member.group().sweepWhileIdle(vm, hasOtherWork);
+    else if (member.memory && !hasOtherWork())
+        member.memory->release();
+}
+
 auto ThreadWaiter::sleep(MonotonicTime deadline) -> Result
 {
     auto scope = DECLARE_THROW_SCOPE(m_vm);
@@ -64,17 +91,13 @@ auto ThreadWaiter::sleep(MonotonicTime deadline) -> Result
         return m_isWoken.load() || isInterrupted() || member.isTerminated.load();
     };
     for (;;) {
-        bool shouldSweep = false;
+        bool isIdle = false;
         BlockingScope::run(WhileBlocked::ChangeAnything, [&] {
             Locker locker { member.parkingLock };
-            member.parkingCondition.waitUntil(member.parkingLock, deadline, [&] {
-                return shouldWake() || member.hasGarbage();
-            });
-            MonotonicTime timeToSweep = MonotonicTime::now() + VMGroupMember::sleepBeforeSweeping;
-            shouldSweep = !member.parkingCondition.waitUntil(member.parkingLock, std::min(deadline, timeToSweep), shouldWake) && timeToSweep < deadline;
+            isIdle = sleepUntilWokenOrIdle(member, member.parkingCondition, member.parkingLock, deadline, shouldWake);
         });
-        if (shouldSweep) {
-            member.group().sweepWhileIdle(m_vm, [&] {
+        if (isIdle) {
+            tidyUpWhileIdle(m_vm, [&] {
                 return shouldWake() || MonotonicTime::now() >= deadline;
             });
         }
@@ -284,6 +307,7 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
                 return false;
             auto runner = makeUnique<Runner>();
             auto entry = [this, room, runner = runner.get()] {
+                ThreadMemory::didStartNativeThread();
                 bool didRun = false;
                 m_client->runNativeThread([&] {
                     didRun = true;
@@ -334,6 +358,7 @@ NEVER_INLINE void ThreadScheduler::run(Runner& runner)
             vm.groupMember()->realmState = makeUnique<ThreadRealmState>(globalObject);
             m_client->didCreateVM(vm, globalObject);
             RoomForVMOfThread::didCreateVM(vm, globalObject);
+            vm.groupMember()->memory = makeUnique<ThreadMemory>(vm);
         }
         runner.vm = &vm;
     }
@@ -347,9 +372,7 @@ NEVER_INLINE void ThreadScheduler::run(Runner& runner)
         bool hasJob;
         {
             Locker locker { m_lock };
-            while (!hasWork() && !vm.groupMember()->hasGarbage())
-                runner.hasWork.wait(m_lock);
-            runner.hasWork.waitFor(m_lock, VMGroupMember::sleepBeforeSweeping, hasWork);
+            sleepUntilWokenOrIdle(*vm.groupMember(), runner.hasWork, m_lock, MonotonicTime::infinity(), hasWork);
             if (m_teardown != Teardown::None)
                 break;
             hasJob = runner.job;
@@ -360,7 +383,7 @@ NEVER_INLINE void ThreadScheduler::run(Runner& runner)
         else if (runner.requestsToResume)
             resume(runner, vm);
         else {
-            m_group.sweepWhileIdle(vm, [&] {
+            tidyUpWhileIdle(vm, [&] {
                 Locker locker { m_lock };
                 return hasWork();
             });
@@ -369,6 +392,7 @@ NEVER_INLINE void ThreadScheduler::run(Runner& runner)
 
     {
         JSLockHolder apiLocker(vm);
+        vm.groupMember()->memory = nullptr;
         m_client->willDestroyVM(vm);
     }
     {

@@ -77,12 +77,15 @@ static constexpr CurrentThread noCurrentThread { s_noEntries + 1, s_noEntries + 
 static constinit thread_local CurrentThread s_current = noCurrentThread;
 static constinit std::atomic<ThreadRecord*> s_firstRecord;
 static constinit std::atomic<unsigned> s_numberOfRecords;
+static constinit std::atomic<unsigned> s_numberOfFreeRecords;
 
 static ThreadRecord& takeRecord()
 {
-    for (ThreadRecord* record = s_firstRecord.load(); record; record = record->next) {
-        if (!record->isInUse.load() && !record->isInUse.exchange(true))
+    for (ThreadRecord* record = s_firstRecord.load(); record && s_numberOfFreeRecords.load(); record = record->next) {
+        if (!record->isInUse.load() && !record->isInUse.exchange(true)) {
+            --s_numberOfFreeRecords;
             return *record;
+        }
     }
     auto* record = new (NotNull, fastAlignedMalloc(alignof(ThreadRecord), sizeof(ThreadRecord))) ThreadRecord;
     record->entries.fill({ }, 32);
@@ -101,6 +104,7 @@ static ThreadRecord& currentRecord()
         ~Returner()
         {
             s_current = noCurrentThread;
+            ++s_numberOfFreeRecords;
             record->isInUse.store(false);
         }
 
