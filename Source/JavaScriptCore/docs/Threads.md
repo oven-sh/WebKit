@@ -615,6 +615,8 @@ The analysis needs Link's facts, so a rule of the scan or of Link that rests on 
 
 This is not circular: up to the first race that breaks an assumption, Link's facts hold, so the analysis sees both sides of that race. So name an operation for every place that another thread would have to touch to break the rule, and keep `usesThreads` if there is none, or if the rule itself would hide one side from the analysis.
 
+Link follows what the function of a `Thread` returns to `join()` and `asyncJoin()`, so a result keeps its proven types and its small layout. `Thread.current` is a second way to the same object. If the program reads it, or unseen code can run, every `Thread` escapes with its result (`threadsMayFindThemselves()`).
+
 ### Where it could be more precise
 
 - Unknown code is all or nothing, and so is local code. One use of an unknown value on a thread makes all that has escaped `Shared`, on the main thread too. One stream that two threads use does the same for all that threads hand to the library.

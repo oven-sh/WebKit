@@ -3414,6 +3414,7 @@ static ALWAYS_INLINE FieldsWrittenBySlot writeFieldsBySlotInline(Latin1Character
         case AOT::SlotRepresentation::Int8:
         case AOT::SlotRepresentation::Uint16:
         case AOT::SlotRepresentation::Int16:
+        case AOT::SlotRepresentation::RotatedCell32:
         case AOT::SlotRepresentation::Uint32:
         case AOT::SlotRepresentation::Float:
         case AOT::SlotRepresentation::DeferredClosure:

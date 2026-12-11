@@ -220,7 +220,7 @@ static NEVER_INLINE bool deleteAndFile(Instance* instance, JSObject* object, Pro
 
 static uint64_t orderAndShapeWordsOf(const Object& object)
 {
-    return WTF::unalignedLoad<uint64_t>(reinterpret_cast<const uint8_t*>(&object) + offsetOfOrderWord);
+    return object.orderAndShapeWordsWithMark();
 }
 
 static void recordOrderAfterRemoval(Instance& instance, Object& object, UniquedStringImpl* uid, StructureID structureBefore, uint64_t wordsBefore)

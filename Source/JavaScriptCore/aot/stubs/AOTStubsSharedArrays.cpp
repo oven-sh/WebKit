@@ -191,6 +191,7 @@ static void returnElementOfCompiledObject(StubAssembler& jit, JumpList& slowPath
     const GPRReg scratch = jit.reuseScratch(StubRegister::T9);
     const GPRReg storage = jit.reuseScratch(StubRegister::T10);
     Jump isOtherCell = jit.branchIfNotType(base, CompiledObjectType);
+    slowPath.append(branchIfSlimObject(jit, base));
     emitLockForReading(jit, base, result, scratch, slowPath);
     JumpList findsNothing;
     // A restricted object has the second bit.

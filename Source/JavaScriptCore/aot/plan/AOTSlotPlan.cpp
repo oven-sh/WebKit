@@ -298,6 +298,8 @@ FieldAccess SlotPlan::fieldAccessOfLayouts(const Program& program, PropertyKeyID
             lowest = index;
     }
 
+    if (slotsOfMembers.size() > 1 && someIsSlim(access.membersWithField.span()))
+        hasOneLocation = everySlotLiesInCellInOneForm = false;
     access.coverage = coversEveryMember ? FieldAccess::Coverage::EveryMember : FieldAccess::Coverage::SomeMembers;
     bool everyObjectAskedHasSlot = !isStore || coversEveryMember;
     access.findsOffsetByShape = !hasOneLocation && everySlotLiesInCellInOneForm && everyObjectAskedHasSlot;
@@ -331,7 +333,7 @@ std::optional<uint32_t> SlotPlan::recordOfStoredField(const Program& program, Pr
     for (LayoutID member : receivers) {
         if (!hasDirectInstances(member))
             continue;
-        if (!holdsCompiledObjects(member))
+        if (!holdsCompiledObjects(member) || layout(member).isSlim)
             return std::nullopt;
         std::optional<FieldIndex> field = findField(program, member, key);
         if (!field)

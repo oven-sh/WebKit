@@ -9177,6 +9177,18 @@ void LinkFlow::fillSiteJustMade(SiteID site)
         arrive(contents(site, SlotOfContents::underUnknownNames()), LinkType::anything());
 }
 
+bool LinkFlow::letThreadsBeHandedOut()
+{
+    bool someHasEscaped = false;
+    for (uint32_t index = 0; index < m_sites.size(); ++index) {
+        if (m_sites[index].builtinClass != BuiltinClasses::Thread || hasEscaped(SiteID(index)))
+            continue;
+        escape(SiteID(index));
+        someHasEscaped = true;
+    }
+    return someHasEscaped;
+}
+
 bool LinkFlow::letPromisesBeHandedOut()
 {
     if (std::exchange(m_promisesMayBeHandedOut, true))

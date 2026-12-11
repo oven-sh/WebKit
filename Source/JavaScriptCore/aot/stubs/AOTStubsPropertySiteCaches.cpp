@@ -434,7 +434,7 @@ static void emitLengthAtSite(StubAssembler& jit, std::optional<int32_t> asked, L
     };
 
     goesOn.append(jit.branchIfNotCell(receiver));
-    goesOn.append(jit.branchTest8(CCallHelpers::NonZero, Address(receiver, offsetOfShapeWord + 3), TrustedImm32(compiledObjectShapeBit >> 24)));
+    goesOn.append(branchIfHasShapeWord(jit, receiver));
     jit.load8(Address(receiver, JSCell::indexingTypeAndMiscOffset()), scratch);
     jit.sub32(TrustedImm32(ArrayWithUndecided), scratch);
     Jump hasOtherStorage = jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(bitsThatNoListWithPlainStorageHas));
@@ -1077,11 +1077,6 @@ static void jumpToHandlerOfAnswer(StubAssembler& jit, AnswerHandlerTable table, 
 #endif
 }
 
-static Jump branchUnlessCompiledObject(StubAssembler& jit, GPRReg cell)
-{
-    return jit.branchTest8(CCallHelpers::Zero, Address(cell, offsetOfShapeWord + 3), TrustedImm32(compiledObjectShapeBit >> 24));
-}
-
 static void answerWhereSlotIsEmpty(const ReadAtSiteInWork& read, GPRReg place, GPRReg key, GPRReg operand, [[maybe_unused]] GPRReg keyOfAnswer, JumpList& slotIsEmpty, JumpList& findsNothing, JumpList& isNotAsked)
 {
     StubAssembler& jit = read.jit;
@@ -1350,7 +1345,7 @@ void generateReadAnswerAtSite(StubAssembler& jit)
 
     if (!slotOfAnyObjectIsEmpty.empty()) {
         slotOfAnyObjectIsEmpty.link(&jit);
-        isNotAsked.append(branchUnlessCompiledObject(jit, receiver));
+        isNotAsked.append(branchUnlessHasShapeWord(jit, receiver));
     }
     if (!slotIsEmpty.empty() || !slotOfAnyObjectIsEmpty.empty()) {
         JumpList findsNothing;
@@ -1524,7 +1519,7 @@ static void emitReadAtSite(StubAssembler& jit, bool asksTruth, bool asksShapeFir
 
     if (!slotOfAnyObjectIsEmpty.empty()) {
         slotOfAnyObjectIsEmpty.link(&jit);
-        isNotAsked.append(branchUnlessCompiledObject(jit, receiver));
+        isNotAsked.append(branchUnlessHasShapeWord(jit, receiver));
     }
     if (asksShape || use == SiteUse::ReadUnderNameOfField)
         answerWhereSlotIsEmpty(read, place, key, operand, keyOfAnswer, slotIsEmpty, findsNothing, isNotAsked);

@@ -49,17 +49,22 @@ public:
     Word32 shapeWordWithMarkOf(CellPointer);
     Word32 shapeWordOf(CellPointer, LayoutSetID possible);
     bool mayBearMark(LayoutSetID);
+    bool includesSlimLayout(LayoutSetID) const;
+    Word32 shapeWordOfCellThatMayBeSlim(CellPointer, bool keepsMark);
+    Condition isShapeWord(Word32);
+    Condition isNoTopByteOfShapeWord(Word32);
     struct IndexByShape {
         Integer index;
         int32_t offset { 0 };
     };
-    IndexByShape indexByShapeOf(CellPointer);
+    IndexByShape indexByShapeOf(CellPointer, LayoutSetID possible);
     bool paysForMark(LayoutSetID tested, const Type& known);
     Condition bearsMark(CellPointer);
     Condition bearsNoMark(CellPointer);
     void setMark(CellPointer);
     void clearMark(CellPointer);
-    Word32 orderWordOf(CellPointer);
+    // Among several layouts, a slim object counts as having its order out of line.
+    Word32 orderWordOf(CellPointer, LayoutSetID possible);
     Word32 orderWordOfAnyCell(CellPointer);
 
     Condition hasShapeIn(CellPointer, LayoutSetID tested, const Type& known, MarkedObjects = MarkedObjects::Pass);
