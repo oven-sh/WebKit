@@ -141,7 +141,8 @@ static void generateEvaluateModule(StraightEmitter& emitter, const BodyValue& va
 
     ModuleSitePlan site = evaluation.siteOf(emitter.function(), value.id(), module);
     if (site.asksLoader) {
-        mentionRequireEdgeInStraightForm(emitter, value.referrer(), module, target.path);
+        if (!ModuleEvaluationPlan::hasStartInRunTime(emitter.program(), module))
+            mentionRequireEdgeInStraightForm(emitter, value.referrer(), module, target.path);
         CCallHelpers::Jump hasRun;
         if (!emitter.plan().importsWhatMayBeMocked(module))
             hasRun = jit.branch8(CCallHelpers::Equal, loadAddressOfModuleStatusInStraightForm(emitter, module), storedStatusInStraightForm(StoredModuleStatus::Evaluated));

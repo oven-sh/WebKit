@@ -341,7 +341,8 @@ void ModuleEmitter::generateEnterBodyThatRunsOnce(const ValueContext& value)
 void ModuleEmitter::generateEvaluateRequiredModule(const ValueContext& value)
 {
     ModuleID module = value->module();
-    mentionRequireEdge(value);
+    if (!ModuleEvaluationPlan::hasStartInRunTime(m_program, module))
+        mentionRequireEdge(value);
     auto askRunTime = [&](const CallOptions& options) {
         callOperation<Boxed>(value, RuntimeOperation::RequireModule, { moduleIndex(module), moduleIndex(ModuleID()) }, options);
     };
