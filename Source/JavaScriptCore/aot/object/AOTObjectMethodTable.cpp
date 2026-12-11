@@ -1625,7 +1625,7 @@ bool Object::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned ind
     return ordinarySet(globalObject, uncheckedDowncast<Object>(cell), Identifier::from(globalObject->vm(), index), value, slot);
 }
 
-ALWAYS_INLINE bool Object::deletePropertyImpl(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, DeletePropertySlot& slot)
+bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, DeletePropertySlot& slot)
 {
     CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
     if (refusesCurrentThread(globalObject, cell)) [[unlikely]]
@@ -1687,11 +1687,6 @@ ALWAYS_INLINE bool Object::deletePropertyImpl(JSCell* cell, JSGlobalObject* glob
     isDeleted = extra->methodTable()->deleteProperty(extra, globalObject, name, slot);
     scope.release();
     return isDeleted;
-}
-
-bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, DeletePropertySlot& slot)
-{
-    return JSC_CALL_WITH_COPY_FOR_THREADS(deletePropertyImpl, cell, globalObject, name, std::ref(slot));
 }
 
 bool Object::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned index)
