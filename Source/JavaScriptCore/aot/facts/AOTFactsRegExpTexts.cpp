@@ -1475,7 +1475,7 @@ JSValue RehearsalOfRegExpTexts::call(JSValue callee, JSValue thisValue, std::spa
     JSGlobalObject* realm = m_realm.get();
     if (JSObject* original = originalOf(callee))
         callee = original;
-    if (JSObject* original = originalOf(thisValue); original && original->isConstructor() && !callee.inherits<JSNativeStdFunction>() && !m_handsOnItsReceiver.contains(callee.asCell()))
+    if (JSObject* original = originalOf(thisValue); original && original->isConstructor() && callee.isCell() && !callee.inherits<JSNativeStdFunction>() && !m_handsOnItsReceiver.contains(callee.asCell()))
         thisValue = original;
     if (!isKnown(callee) || !callee.isCell() || m_functionsThatAskTheWorld.contains(callee.asCell())) {
         noteHandedToCodeThatNobodyKnows(arguments);
