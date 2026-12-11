@@ -59,7 +59,7 @@ ALWAYS_INLINE ModuleClaim::Record* ThreadCarrier::claimForNewThread()
 
 ALWAYS_INLINE bool ThreadCarrier::tryStart(JSThread* thread)
 {
-    if (m_numberOfStartedThreads % ThreadCarrierPool::startsBetweenLooksForRoom == ThreadCarrierPool::startsBetweenLooksForRoom - 1 && !m_pool.hasRoomForMoreThreads()) [[unlikely]]
+    if (m_pool.m_hasLimitOnMemory && !m_pool.tryReserveStack()) [[unlikely]]
         return false;
     // Any other carrier has a Thread that keeps the pool active.
     ++m_numberOfStartedThreads;

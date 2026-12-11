@@ -186,7 +186,7 @@ void JSFinalizationRegistry::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionSc
     if (m_threadID) [[unlikely]] {
         if (ThreadMailbox* mailbox = ThreadCarrier::of(vm).mailboxForCleanup(m_threadID)) {
             if ((readiedCell || deadCount(locker)) && !std::exchange(m_hasAlreadyScheduledWork, true))
-                mailbox->addCleanup(this);
+                mailbox->addTask(this);
             return;
         }
         m_threadID = 0;

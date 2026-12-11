@@ -52,10 +52,12 @@ Only Linux x86-64 has this so far. Outside of this section and the one above, "t
   parks goes there directly, so Threads that take turns stay on one core although they have two VMs. If it does not park, a spinning or napping
   worker finds the other. The root takes part, so its kernel thread ID can change at a blocking call. Whatever goes by the kernel's thread first calls
   `keepVMsOnTheirThreads()`, which ends lending for the group: `setuid()` and its relatives, priorities, CPU time of a thread, addons, FFI and the sampling profiler.
-  It never begins with a watchdog, with a preloaded library or with `useJSThreadLending=0`.
+  It takes `useJSThreadLending=1`, and never begins with a watchdog or with a preloaded library.
+- **Without lending** a carrier watches its inbox for 5 µs before it is idle. A joiner that cannot run its Threads invites another carrier to take them at once.
 - **Stacks.** Each fiber has addresses of its own, and about 128 of a carrier have their pages. The frames of the others are copied away, and come back to the same
   address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. Only the first 64 stacks of a carrier have
   a guard page. A collection scans a fiber if it is full or the fiber has run since it was last scanned.
+  Under a limit on the address space or on data, `new Thread` maps the stack in advance, or throws `RangeError`.
 - **State.** What a Thread has in the VM stays there until another Thread needs the VM (`setThreadAside()`). A new member of the VM, of the `Instance` or of the
   embedder that describes a call on the stack, or that compiled code keeps across a poll, has to be added to `setRareStateAside()`.
 - **Turns.** After its function, a Thread runs its microtasks and the tasks of its `ThreadMailbox`. Between two turns it has no frames.
@@ -72,10 +74,12 @@ Only Linux x86-64 has this so far. Outside of this section and the one above, "t
 Threads share a carrier when more than `jsThreadCarriers` are blocked, when twice as many compute, or when `join()` runs one.
 
 - What belongs to a VM, as a WebAssembly instance or a host object does, can be used by all Threads of its carrier, where any other gets `ConcurrentAccessError`.
-- A task for the thread that made a cell goes to any event loop of that cell's VM.
+- A task for the thread that made a cell goes to any event loop of that cell's VM, unless the embedder has noted the Thread.
+- An unhandled rejection waits for a Thread that may have made the promise in its current turn (`PromisesOfTurns`). That can be one that has not, and
+  that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.
 - Native code that neither parks nor polls keeps the others waiting: an FFI call, one search of a regular expression, a query or the busy handler of SQLite.
   If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second.
-- With `jsThreadStacksPerCarrier`, or under a limit on the address space or on data, fibers take turns on the same addresses. One whose frames have been copied
+- With `jsThreadStacksPerCarrier`, or when no other stack can be mapped, fibers take turns on the same addresses. One whose frames have been copied
   cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
 
 ## A thread is a VM
