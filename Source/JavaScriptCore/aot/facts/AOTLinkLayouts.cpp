@@ -9764,7 +9764,8 @@ void WriterOfLinkLayouts::writeLayouts()
         linked.isAllocated = mayBeAllocated(id);
         const Layout& layout = m_program.at(id);
         bool isOfClass = layout.kind == LayoutKind::Instance && layout.constructor && !layout.isDerived() && isClassConstructorOf(m_program.at(layout.constructor).kind);
-        linked.isMadeInSight = !isOfClass || m_flow.constructedClasses.get(index);
+        bool isOfClassLeftOut = layout.kind == LayoutKind::Instance && layout.base && !layout.constructor && !layout.isDerived();
+        linked.isMadeInSight = isOfClass ? m_flow.constructedClasses.get(index) : !isOfClassLeftOut;
         linked.hasLockableInstances = m_flow.hasLockableInstances(id);
         linked.possibleChanges = LinkedLayout { }.possibleChanges;
         linked.listsEveryMemberAbove = !m_flow.namesMayBeIncomplete(id, ClassSide::Prototype);
