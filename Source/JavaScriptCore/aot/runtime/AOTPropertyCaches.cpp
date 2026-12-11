@@ -803,6 +803,12 @@ HashedSlotTable::HashedSlotTable(VM& vm, CacheRegistry& registry, const CustomAc
     , m_entries(static_cast<Entry*>(reservePagesOfTable(vm, sizeOfReservation(m_maxNumberOfEntries))))
     , m_writtenRegions(asByteSpan(allEntries()), regionShift)
 {
+#if OS(WINDOWS)
+    // Windows charges for pages that are committed and never touched. grow() commits them again.
+    size_t sizeInUse = allEntries().size_bytes();
+    ASSERT(!(sizeInUse % pageSize()));
+    OSAllocator::decommit(reinterpret_cast<uint8_t*>(m_entries) + sizeInUse, sizeOfReservation(m_maxNumberOfEntries) - sizeInUse);
+#endif
     registry.add(CacheKind::WeakByKey, "HashedSlotTable"_s, *this);
 }
 
@@ -902,6 +908,9 @@ HashedSlotTable::SetResult HashedSlotTable::set(UniquedStringImpl* uid, SlotAcce
 void HashedSlotTable::grow()
 {
     std::span<Entry> lowerHalf = allEntries();
+#if OS(WINDOWS)
+    OSAllocator::commit(lowerHalf.data() + lowerHalf.size(), lowerHalf.size_bytes(), true, false);
+#endif
     [[maybe_unused]] bool fillsEveryPage = m_numberOfFilledEntries >= m_numberOfEntries / 2;
     m_numberOfEntries *= 2;
     m_writtenRegions.didMoveTable(asByteSpan(allEntries()));
