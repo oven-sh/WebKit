@@ -229,7 +229,6 @@ void generateAppendElements(StubAssembler& jit)
     Jump copiesValues = jit.branch32(CCallHelpers::Equal, kind, TrustedImm32(ContiguousShape));
     slowPath.append(jit.branch32(CCallHelpers::NotEqual, kind, TrustedImm32(Int32Shape)));
     copiesValues.link(&jit);
-    jit.store32(newLength, lengthOfTarget);
     Jump valuesAreCopied = copyPairsUpToHole();
     forEachElement([&] {
         jit.load64(read, element);
@@ -239,6 +238,7 @@ void generateAppendElements(StubAssembler& jit)
         jit.store64(element, written);
     });
     valuesAreCopied.link(&jit);
+    jit.store32(newLength, lengthOfTarget);
     Jump holdsNoCells = jit.branch32(CCallHelpers::Equal, kind, TrustedImm32(Int32Shape));
     Jump needsBarrier = branchIfBarrierIsNeeded(jit, array, kind);
     holdsNoCells.link(&jit);
@@ -266,7 +266,6 @@ void generateAppendElements(StubAssembler& jit)
     jit.jumpToStub(writeBarrier());
 
     boxesDoubles.link(&jit);
-    jit.store32(newLength, lengthOfTarget);
     forEachElement([&] {
         JumpList isNotInt32;
         jit.loadDouble(read, number);
@@ -284,7 +283,7 @@ void generateAppendElements(StubAssembler& jit)
         isBoxedDouble.link(&jit);
         jit.store64(element, written);
     });
-    jit.returnToCaller();
+    setLengthAndReturn();
 
     targetHoldsInt32.link(&jit);
     loadKindOfSource();

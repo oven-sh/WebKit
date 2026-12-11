@@ -69,6 +69,7 @@ class alignas(slotVisitorAlignment) SlotVisitor final : public AbstractSlotVisit
     friend class Heap;
     friend class CellVisitValidator;
     friend class FastMarkAppender;
+    friend class SoloMarker;
 
 public:
     class ReferrerContext {

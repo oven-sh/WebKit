@@ -450,7 +450,7 @@ Object Flow::newClosure(FunctionID id, Activation maker)
 
 Key Flow::keyOf(StringID text) const
 {
-    if (mayBeElementKey(program.nameClass(text)) || std::ranges::contains(m_namesOfOddPrimitives, text))
+    if (mayBeElementKey(program.nameClass(text)) || std::ranges::contains(m_namesOfOddPrimitives, text) || isTextOfLargeInteger(byteCast<Latin1Character>(program.strings[text])))
         return Key::element();
     return { Key::Kind::Text, Key::firstName + text.index() };
 }
@@ -514,6 +514,7 @@ uint32_t Flow::placeOf(Object object, Key key)
         bool isGenerator = function.has(FunctionFlags::IsGenerator);
         if (isGenerator || (function.kind == FunctionKind::Plain && !function.has(FunctionFlags::IsAsync))) {
             Object prototype = newObject(ObjectKind::Plain);
+            at(prototype).isFirstPrototypeOfFunction = true;
             at(prototype).side = data.side;
             at(prototype).layoutOfInstances = function.constructedClass;
             BuiltinID parent = Builtins::ObjectPrototype;
@@ -561,6 +562,44 @@ Node Flow::givenConstructorOf(Object object)
     if (!at(object).givenConstructor)
         at(object).givenConstructor = newNode();
     return at(object).givenConstructor;
+}
+
+Node Flow::lossOfConstructorOf(Object object)
+{
+    if (Node known = at(object).lossOfConstructor)
+        return known;
+    Node node = newNode();
+    at(object).lossOfConstructor = node;
+    if (!at(object).beginsWithConstructor())
+        add(node, stringObject);
+    else if (!at(object).layoutOfInstances && !(at(object).kind == ObjectKind::Builtin && builtins.findOwnMember(at(object).builtin, BuiltinNames::constructor)))
+        watch(storedIn(object, Slot::Prototype), [this, node](Object prototype) { flow(lossOfConstructorOf(prototype), node); });
+    return node;
+}
+
+void Flow::mayLoseConstructor(Object object)
+{
+    if (at(object).beginsWithConstructor() && !(at(object).kind == ObjectKind::Builtin && isConstantMember(object, keyOf(BuiltinNames::constructor))))
+        add(lossOfConstructorOf(object), stringObject);
+}
+
+void Flow::setPrototype(Step step, Node base, Node prototype)
+{
+    store(step, base, Slot::Prototype, prototype, AccessKind::Reshape);
+    // It may be null, which is not followed.
+    watch(base, [this](Object object) {
+        if (!at(object).layoutOfInstances)
+            mayLoseConstructor(object);
+    });
+}
+
+void Flow::didDeleteFrom(Node base)
+{
+    operandsOfDelete.append(base);
+    watch(base, [this](Object object) {
+        if (at(object).kind != ObjectKind::Instance)
+            mayLoseConstructor(object);
+    });
 }
 
 static bool isLockedInPlace(const Facts& facts, BuiltinID member)
@@ -1254,6 +1293,8 @@ void Flow::store(Step step, Node base, Key key, Node value, AccessKind kind)
         flow(value, willStoreIn(object, key));
         if (key == keyOf(BuiltinNames::constructor) && !(kind == AccessKind::Hold && data.layoutOfInstances))
             add(givenConstructorOf(object), stringObject);
+        if (kind != AccessKind::Hold && (key == Key::anyText() || key == keyOf(BuiltinNames::constructor)))
+            mayLoseConstructor(object);
         if (kind == AccessKind::Hold) {
             places[placeOf(object, key)].isThereFromBirth = true;
             return;
@@ -1514,6 +1555,7 @@ Node Flow::toObject(Step step, Node value)
             return;
         constexpr uint32_t tag = 102;
         Object wrapper = allocate(step, ObjectKind::Plain, { }, tag);
+        at(wrapper).isWrapper = true;
         flow(storedIn(object, Slot::Prototype), willStoreIn(wrapper, Slot::Prototype));
         if (isString(object))
             add(willStoreIn(wrapper, Key::element()), ordinaryStringObject);

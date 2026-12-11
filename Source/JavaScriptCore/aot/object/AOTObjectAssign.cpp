@@ -1036,6 +1036,18 @@ static bool tryDescribeNewExtension(VM& vm, MappedCopy& copy, const Object& targ
     return true;
 }
 
+// The stub lets go of a shared source when it gives up, and cannot put back what it has overwritten. The copy would mix the keys of two moments.
+static bool stubMayOverwriteInVain(const MappedCopy& copy)
+{
+    using Kind = MappedCopy::MoveKind;
+    static constexpr std::array refuseSomeValues {
+        Kind::Int32AsOptionalInt32, Kind::NarrowWideReference, Kind::BoxedOptionalInt32, Kind::OptionalInt32AsDouble,
+        Kind::OptionalInt64UnlessMarker, Kind::OptionalDoubleUnlessMarker, Kind::OptionalBooleanUnlessMarker, Kind::JSValueUnlessMarker,
+    };
+    return copy.moves.containsIf([](const MappedCopy::Move& move) { return move.overwritesField; })
+        && copy.moves.containsIf([](const MappedCopy::Move& move) { return std::ranges::contains(refuseSomeValues, move.kind); });
+}
+
 static bool takesNoFrame(VM& vm, MappedCopy& copy, const Object& target, const Object& source)
 {
     for (const MappedCopy::Move& move : copy.moves) {
@@ -1051,7 +1063,8 @@ static bool takesNoFrame(VM& vm, MappedCopy& copy, const Object& target, const O
         return false;
     copy.structureOfTarget = target.structureID();
     copy.structureOfSource = source.structureID();
-    describeMovesForStub(copy);
+    if (!source.mayBeShared() || !stubMayOverwriteInVain(copy))
+        describeMovesForStub(copy);
     return true;
 }
 

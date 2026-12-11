@@ -966,16 +966,10 @@ static void emitFindSubstringByItsCharacters(StubAssembler& jit, const HashTable
     isOther.append(jit.branchIfNotString(registers.key));
     jit.loadPtr(Address(registers.key, JSString::offsetOfValue()), characters);
     isOther.append(jit.branchTestPtr(CCallHelpers::Zero, characters, TrustedImm32(JSRopeString::isSubstringInPointer)));
-    if (!jit.options().usesThreads) {
-        isOther.append(jit.branchTestPtr(CCallHelpers::NonZero, characters, TrustedImm32(UsesOfSubstringAsKey::two)));
-        jit.add64(TrustedImm32(UsesOfSubstringAsKey::one), characters);
-        jit.store64(characters, Address(registers.key, JSRopeString::offsetOfFiber0()));
-    } else {
-        // Its uses cannot be counted with a plain store.
-        constexpr int32_t maxLengthHashedAgain = 48;
-        isOther.append(jit.branch32(CCallHelpers::Above, Address(registers.key, JSRopeString::offsetOfLength()), TrustedImm32(maxLengthHashedAgain)));
-        isOther.append(branchIfSurvivedCollection(jit, registers.key));
-    }
+    // Its uses cannot be counted with a plain store.
+    constexpr int32_t maxLengthHashedAgain = 48;
+    isOther.append(jit.branch32(CCallHelpers::Above, Address(registers.key, JSRopeString::offsetOfLength()), TrustedImm32(maxLengthHashedAgain)));
+    isOther.append(branchIfSurvivedCollection(jit, registers.key));
     load8BitCharactersOfSubstring(jit, registers.key, characters, length, isOther);
     jit.load32(Address(registers.key, JSRopeString::offsetOfLength()), length);
     jit.move(characters, jit.clobberOperand(1));
@@ -999,7 +993,7 @@ void generateFindKeyInMap(StubAssembler& jit)
         jit.returnToCaller();
     });
     emitAtExit(jit, exits.unknown, [&] {
-        if (keyComparisonOf(jit) != KeyComparison::Bits && !jit.options().useWideReferences)
+        if (jit.options().usesThreads && keyComparisonOf(jit) != KeyComparison::Bits && !jit.options().useWideReferences)
             emitFindSubstringByItsCharacters(jit, registers);
         jit.move(TrustedImm64(placeInMapThatIsNotTold), jit.result());
         jit.returnToCaller();

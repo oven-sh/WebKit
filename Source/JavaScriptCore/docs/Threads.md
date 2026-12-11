@@ -55,6 +55,7 @@ Outside of this section and the one above, "thread" means a carrier.
   only 8192 beyond the first 64 of each carrier). A collection scans a fiber if it is full or the fiber has run since it was last scanned.
   Under a limit on the address space or on data, `new Thread` maps the stack in advance, or throws `RangeError`.
   If there turns out to be no memory for a stack, a Thread that has not started fails with `RangeError`. One that has started shares a stack, or else waits and tries again every 10 ms.
+  **That wait has no end**, not even by termination, which needs the stack too. If the Threads that have the stacks are waiting for this one, they deadlock.
   `jsThreadStacksUnderLimit` and `jsThreadStacksBeforeFailure` bring about the two cases on any system.
 - **State.** What a Thread has in the VM stays there until another Thread needs the VM (`setThreadAside()`). A new member of the VM, of the `Instance` or of the
   embedder that describes a call on the stack, or that compiled code keeps across a poll, has to be added to `setRareStateAside()`.
@@ -383,14 +384,16 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 - A shared field that may be deleted is accessed by name, and the fields of a shared layout that may be frozen are stored by name.
 - A `delete x.name` of an unknown `x` counts for every field of that name. A freeze of an unknown object, or a computed delete, counts for the
   literals that have escaped, but not for instances.
-- A slot of a shared layout is held only to a type that is declared or proven. Declared types stay, because a slot without one is not narrow.
+- A slot of a shared layout is held only to a type that is proven, so every value fits. The price is that a slot without a type is not narrow.
 - An object of a `ReadOnly` layout is changed only while one thread has it.
 
-Redefining a field of a shared layout always stops the others, and so does a store that breaks its declared type. `--logGC=1` prints each stop.
+These still stop the others once for each object that may be shared: redefining a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
+or a new prototype for it; a new prototype or an own `constructor` for an array; freezing or recompiling a global RegExp; transferring or resizing a buffer; `Thread.restrict()`. `--logGC=1` prints each stop.
 
 A shared layout has no mark of birth and no deferred closures. A closure that threads may share is slim only on x86-64, in a program with one
 instance. Its first property replaces its header and its word in one step, while others may be calling it. So code either goes from the word to the
-type, or tests the word that it uses (`loadWordOfClosureFoundSlim()`, `SlimClosure::from()`).
+type, or tests the word that it uses (`loadWordOfClosureFoundSlim()`, `SlimClosure::from()`). The analysis takes a call for no access to the closure,
+so that one step is needed for stores that are not `Shared` too.
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
 thread's hashed table, validate a read after the load, and store under the lock. They also create fields, add properties and grow storage there,
@@ -435,13 +438,14 @@ An object, an array or a collection has a *tag* in its cell state, which lets th
   structure that tells of it, and moves nothing. Conversions to and from doubles, `shift()`, `splice()` and deletions of properties still set the held bit.
 - **Lockers** first take the tag off, fence all cores (`membarrier()`), and wait until no section names the cell. So code that holds a lock needs to know
   nothing of tags. A lock bit is set only by a compare-and-swap of the four bytes that include the tag, or by the owner in a section.
+  A writer that is handed the lock takes the tag off then. A shared tag is gone before its last section is, and until then only the held bit tells.
 - **Watchpoints** are data, since nothing can be compiled again: the words that headers are compared with. Each VM has one for its own cells, and
   one is for the two shared tags. When the fences have used up their share of the time, the words are changed so that no cell matches. The threads
-  then lock, and a tag is taken off with no fence. They are changed back within 60 ms of use.
+  then lock, and a tag is taken off with no fence. Each thread changes its own back, within 60 ms of use.
 - **The collector** drops the tag when it visits a cell, and no cell matches while it marks. A sample of the locks that stubs take gives a tag again:
   the VM's own to a cell of its heap that no other thread has been seen to lock, and otherwise a shared one. That remembers the cell.
 - **Bursts** go on while other threads append to a `SharedWrite` array, if they rest on one load of its length. Such a loop sees the new length within
-  about a million turns, after which it runs its generic copy. To grow the vector is to lock the array.
+  about a million turns, after which it runs its generic copy. That holds if a reader or the collector has dropped the tag meanwhile. To grow the vector is to lock the array.
 
 The first 92 VMs get a tag. The others lock, and so do all if the system refuses `membarrier()`.
 
@@ -489,7 +493,8 @@ Why the protocols above hold on ARM64. These are arguments: an emulator on x86 c
   one of its stores sees a changed header or a finished write. A slot that is loaded once for a test and a use has the load fence on the edges of the test. An inherited value is reached through the
   cache entry, by an address dependency. An inherited getter is other code, so the stub has a load fence before it calls one.
   `lookUpInSharedObject()` loads the lock and the structure apart, so it can see a structure that a locker has just stored. There is a store fence between the storage and that structure, and a load fence behind it.
-- **Loops that hold a list by its tag, or with no fence, need owner tags** (`canFenceAllCores()`), so they are x86 only.
+- **Loops that hold a list by its tag, or with no fence, need owner tags** (`canFenceAllCores()`), so they are x86 only. So are the array stubs that lock, and vectorized bursts.
+  On ARM64 a loop fills its slot with `stlr` and looks at the lock with `ldar`, while a writer sets the held bit and reads the slots with sequential consistency. Emptying or reusing a slot is a release.
 - **The length and offset of a view** that cannot be resized change only with the other threads stopped, so a stub reads them as plain words.
 - **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
@@ -588,7 +593,7 @@ a collection too. Each heap scans its thread's stack, against the blocks of all 
 under way as if all its cells had been allocated since that began.
 
 Without threads, eden can be twice the old generation or more. Cells do not move, so a heap that is growing ends up with all the garbage of
-its last eden as holes. Once a thread has been started, eden is limited to an eighth of the heap (`updateLimitOfEden()`), but to no less than
+its last eden as holes. Once a thread has been started, eden is limited to an eighth of a heap that is not small (see below) (`updateLimitOfEden()`), but to no less than
 32 MB (a 32nd of a small machine's memory), than the threads' shares, than what keeps its pauses to a tenth of the running time, or than
 the last full collection freed of the old generation. Full collections, and the point where marking stops being concurrent, still go by
 the size without the limit. A full collection that is due waits for less than a whole eden, so a heap that only grows has more of them.
@@ -630,6 +635,24 @@ since the last collection, so no other thread may store a cell there, except in 
 allocated in the heap of another thread, not even there: an allocation can run finalizers.
 
 The debugger and the sampling profiler see one thread. Heap snapshots and the control flow profiler see all. There is no type profiler.
+
+## Small heaps
+
+Most of the memory of a small heap would be eden. So once a thread has been started, eden is kept small (`decideOnSmallEden()`), unless the heap
+has been above 64 MB in the last five seconds, or more than half of the last eden survived, or more than a quarter of each of the last two. It trades
+time against the memory of the process, at one percent of time in pauses for six of memory (`weightOfTime`). That overstates the time: a smaller eden
+also has fewer page faults and cache misses.
+
+- Eden is at least 1 MB for each allocating core, a quarter of the heap, and eight times what survives. Beyond that, it grows with the part of the pauses that
+  a larger eden would save: their fixed work, and marking cells that were merely in use at the time (`sampleEden()`). It goes by the median of five
+  collections, and that part stops at about the size of the rest of the process. Where the cores are busy, stops are slow and eden gets as large as that of any heap.
+- A full collection comes once the old generation has grown by half, and what it is expected to free is worth the time that the last one took.
+  It leaves unused atoms to their table, unless it was asked for.
+- Marking stays concurrent for as much allocation as with the largest eden. So a program whose collections outlast their first pause saves little memory.
+- A thread that has allocated more than its share sweeps in its epilogue, and frees the empty blocks beyond that share.
+
+Whatever the size of eden, if a compiled program has a small heap (`heapIsSmall()`) and less than 2 MB to mark for each thread that helps, no other marker is
+woken in the first pause. That may last `minimumGCPauseMS` for each of them, up to eight. What is left is marked concurrently.
 
 ## The heap of compiled code
 
@@ -782,7 +805,7 @@ The library counts as writing to those that the program may hand it, under the k
 
 An error that nothing handles is read, with all that it leads to, on the thread that prints it, and its getters run there.
 
-The names `undefined`, `null`, `true` and `false` share the key of elements, because any computed key may be one of them. So an executable with threads refuses them on built-in prototypes, and refuses to store an object, a string or a symbol under them in a typed array.
+The names `undefined`, `null`, `true` and `false`, and the integers that only a BigInt can spell, share the key of elements, because any computed key may be one of them. So an executable with threads refuses them on built-in prototypes, and refuses to store an object, a string or a symbol under them in a typed array.
 
 A new built-in needs nothing here if its row is right. One that runs a callback on another thread than its caller's has to say that it keeps the callback. A new member of something that is marked `StaysOnCallingThread` needs a mark of its own if it keeps anything for the whole process.
 
