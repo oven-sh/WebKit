@@ -1109,8 +1109,8 @@ public:
     ALWAYS_INLINE bool didSynchronizeWithOtherThreads()
     {
 #if ENABLE(AOT)
-        if (threadsEnabled() && aotState().hasPostedChainChanges.load()) [[unlikely]]
-            return aotState().tryTakePostedChainChanges();
+        if (threadsEnabled()) [[unlikely]]
+            return !aotState().hasPostedChainChanges.load() || aotState().tryTakePostedChainChanges();
 #endif
         return true;
     }
@@ -1512,6 +1512,7 @@ private:
 
     void callPromiseRejectionCallback(Strong<JSPromise>&);
     void didExhaustMicrotaskQueue();
+    void drainMicrotasksImpl();
 
 #if ENABLE(GC_VALIDATION)
     const ClassInfo* m_initializingObjectClass { nullptr };

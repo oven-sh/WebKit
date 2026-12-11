@@ -61,6 +61,12 @@ public:
     // assumes that you've alraedy visited roots and drained from there.
     bool executeConvergence(SlotVisitor&);
 
+    // For HelpingThreads. The first leaves the concurrent constraints of some threads, by VMGroupMember::index(), to the second,
+    // which can run at the same time and is given what iteration() was before.
+    bool executeConvergenceExceptForThreads(SlotVisitor&, const BitVector&);
+    void executeConstraintsOfThread(Heap&, unsigned iteration, SlotVisitor&);
+    unsigned iteration() const { return m_iteration; }
+
     // This function is only used by the verifier GC via Heap::verifyGC().
     // Hence, we only need the AbstractSlotVisitor version.
 
@@ -79,6 +85,8 @@ private:
     Vector<MarkingConstraint*> m_ordered;
     Vector<MarkingConstraint*> m_outgrowths;
     Vector<ConstraintOfThreads*> m_constraintsOfThreads;
+    Vector<Vector<MarkingConstraint*>> m_concurrentConstraintsByThread;
+    const BitVector* m_threadsLeftOut { nullptr };
     unsigned m_iteration { 1 };
 };
 
