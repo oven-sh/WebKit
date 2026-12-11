@@ -338,19 +338,27 @@ bool SharedElementEmitter::isFirstUseOfNewObject(const Code& code, ValueID use, 
     return false;
 }
 
-std::optional<Boxed> SharedElementEmitter::tryAssignToNewObject(const ValueContext& call, std::span<const Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction)
+std::optional<Boxed> SharedElementEmitter::tryAssignToNewObject(const ValueContext& call, std::span<Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction)
 {
     const Type callee = typeOf(call->calleeOperand());
     const BuiltinID builtin = callee.isObject() ? singleBuiltinOf(types(), callee) : BuiltinID();
     if (!builtin || m_program.builtins().canonicalID(builtin) != Builtins::ObjectAssign || arguments.size() < 2 || argumentsLentBy(m_code, call.value()) || !isFirstUseOfNewObject(m_code, call.id(), call->argumentsOperands()[0]))
         return std::nullopt;
-    // No code has run where the operation gives up, so the function can start over.
-    LBasicBlock callsFunction = newBlock();
     Join<Boxed> join(m_out);
-    for (Boxed source : arguments.subspan(1))
-        branchUnless(callOperation<Condition>(call, RuntimeOperation::ObjectAssignToUnpublished, { unboxCell(arguments[0]), source }, { .calledBuiltin = Builtins::ObjectAssign }), callsFunction);
+    Join<Word32> givesUpAt(m_out);
+    for (unsigned index = 1; index < arguments.size(); ++index) {
+        LBasicBlock isCopied = newBlock();
+        LBasicBlock givesUp = newBlock();
+        branch(callOperation<Condition>(call, RuntimeOperation::ObjectAssignToUnpublished, { unboxCell(arguments[0]), arguments[index] }, { .calledBuiltin = Builtins::ObjectAssign }), { normalEdge(isCopied), unlikelyEdge(givesUp) });
+        m_out.appendTo(givesUp);
+        givesUpAt.add(word32(index));
+        m_out.appendTo(isCopied);
+    }
     join.add(arguments[0]);
-    m_out.appendTo(callsFunction);
+    // No code has run, so the function can start over. But a source that has been copied may have other keys by now.
+    Word32 firstLeft = givesUpAt.finish();
+    for (unsigned index = 1; call.isShared() && index + 1 < arguments.size(); ++index)
+        arguments[index] = select(belowOrEqual(firstLeft, word32(index)), arguments[index], undefined());
     join.add(callFunction());
     return join.finish();
 }
