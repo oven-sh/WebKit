@@ -67,8 +67,6 @@ public:
     // MarkingConstraintSet::executeConvergence(). Each thread goes on to mark from its own roots for a while.
     bool executeConvergence(SlotVisitor&);
     void drainInParallel(SlotVisitor&, MonotonicTime timeout);
-    // For any marker.
-    bool areDraining() const { return m_areDraining.load(std::memory_order_relaxed); }
 
 private:
     friend struct HelpingThread;
@@ -83,7 +81,6 @@ private:
     BitVector m_indices;
     Vector<Heap*> m_otherHeaps;
     const Task* m_task { nullptr };
-    std::atomic<bool> m_areDraining { false };
     [[maybe_unused]] std::array<uint8_t, 64> m_padding;
     std::atomic<size_t> m_numberOfUnfinishedTasks { 0 };
 };

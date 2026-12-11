@@ -249,6 +249,21 @@ void VMGroup::whileStopped(VM& vm, uint8_t stopped, const ScopedLambda<void()>& 
 
 static constexpr Seconds longestQuickStop = 500_us;
 
+// A slow stop has usually waited for a thread that has no core. A thread that spins then keeps a core from it, and uses up its own
+// time slice. This goes up with each slow stop and down with each other one. It is about the machine, so all groups share it.
+static constinit std::atomic<int> s_recentSlowStops;
+
+static bool coresAreBusy()
+{
+    return s_recentSlowStops.load(std::memory_order_relaxed) >= 8;
+}
+
+static void noteLengthOfStop(Seconds length)
+{
+    int change = length > 2 * longestQuickStop ? 4 : -1;
+    s_recentSlowStops.store(std::clamp(s_recentSlowStops.load(std::memory_order_relaxed) + change, 0, 24), std::memory_order_relaxed);
+}
+
 // This does not yield: on a busy machine, that would cost the thread its time slice in every pause.
 void VMGroup::helpWithPause(VMGroupMember& member)
 {
@@ -280,7 +295,8 @@ static bool canActAsCollector(VM& vm)
 void VMGroup::stopWhileWanted(VM& vm, uint8_t stopped)
 {
     VMGroupMember& member = *vm.groupMember();
-    bool helps = m_eachThreadHasCore.load(std::memory_order_relaxed) && Options::numberOfGCMarkers() > 1 && Options::useParallelMarkingConstraintSolver() && canActAsCollector(vm);
+    bool helps = m_eachThreadHasCore.load(std::memory_order_relaxed) && !coresAreBusy()
+        && Options::numberOfGCMarkers() > 1 && Options::useParallelMarkingConstraintSolver() && canActAsCollector(vm);
     member.offersHelpInPause.store(helps, std::memory_order_relaxed);
     sanitizeStackForVM(vm);
     whileStopped(vm, stopped, [&] {
@@ -725,7 +741,7 @@ void VMGroup::updateSharesOfEden()
     double total = 1;
     for (VMGroupMember* member : m_members)
         total += member->m_averageBytesPerCycle;
-    double smallestPart = m_eachThreadHasCore.load(std::memory_order_relaxed) ? 1.0 / std::max<size_t>(numberOfAllocatingCores(), 1) : 1;
+    double smallestPart = m_eachThreadHasCore.load(std::memory_order_relaxed) && !coresAreBusy() ? 1.0 / std::max<size_t>(numberOfAllocatingCores(), 1) : 1;
     for (VMGroupMember* member : m_members)
         member->m_shareOfEden = 1.25 * m_bytesForThreads * std::max(smallestPart, member->m_averageBytesPerCycle / total);
 }
@@ -756,7 +772,7 @@ void VMGroup::startCollection(VM& vm)
 {
     if (m_isBeingDestroyed)
         return;
-    if (!canActAsCollector(vm))
+    if (coresAreBusy() || !canActAsCollector(vm))
         return requestCollection(vm);
     if (m_didRequestCollection.exchange(true) || !vm.heap.collector().requestCollectionToConduct())
         return;
@@ -875,6 +891,7 @@ MonotonicTime VMGroup::stopForPause()
         before = MonotonicTime::now();
         stopThreads(wantedForCollection, nullptr, m_stoppedByCollector);
     }
+    noteLengthOfStop(MonotonicTime::now() - before);
     m_startOfPause = std::max(before, MonotonicTime::now() - patienceOfStoppedThreads);
     m_collectorWaitsForStragglers.store(false);
     s_stoppedGroup = this;

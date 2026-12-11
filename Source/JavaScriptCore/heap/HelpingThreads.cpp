@@ -169,17 +169,23 @@ bool HelpingThreads::executeConvergence(SlotVisitor& mainVisitor)
 
 void HelpingThreads::drainInParallel(SlotVisitor& mainVisitor, MonotonicTime timeout)
 {
+    if (size()) {
+        // A short stack is only shared once the helpers have been started, and can lead to any number of cells.
+        mainVisitor.drainWithoutDonating(std::min(timeout, MonotonicTime::now() + 100_us));
+        if (!mainVisitor.isEmpty())
+            m_collector.startHelpers();
+    }
     if (!size() || mainVisitor.didReachTermination()) {
         mainVisitor.drainInParallel(timeout);
         return;
     }
 
-    m_areDraining.store(true, std::memory_order_relaxed);
+    std::atomic<bool> isDone { false };
     run([&](Heap&, SlotVisitor& visitor) {
         constexpr Seconds longestWaitForWork = 200_us;
         ParallelModeEnabler enabler(visitor);
         MonotonicTime lastWork = MonotonicTime::now();
-        while (areDraining() && MonotonicTime::now() < std::min(timeout, lastWork + longestWaitForWork)) {
+        while (!isDone.load(std::memory_order_relaxed) && MonotonicTime::now() < std::min(timeout, lastWork + longestWaitForWork)) {
             if (visitor.tryDrainSomeFromShared(timeout))
                 lastWork = MonotonicTime::now();
             else
@@ -187,7 +193,7 @@ void HelpingThreads::drainInParallel(SlotVisitor& mainVisitor, MonotonicTime tim
         }
     }, [&] {
         mainVisitor.drainInParallel(timeout);
-        m_areDraining.store(false, std::memory_order_relaxed);
+        isDone.store(true, std::memory_order_relaxed);
     });
 }
 

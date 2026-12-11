@@ -34,7 +34,6 @@
 #include "GCSegmentedArrayInlines.h"
 #include "HeapAnalyzer.h"
 #include "HeapCellInlines.h"
-#include "HelpingThreads.h"
 #include "InlineCellVisits.h"
 #include "IntegrityInlines.h"
 #include "JSArray.h"
@@ -547,13 +546,15 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
         return;
 
     constexpr size_t minCellsPerHelper = 512;
-    bool isForHelpers = from.size() >= minCellsPerHelper || collector().hasStartedHelpers();
-    if (!isForHelpers && !(collector().m_helpingThreads && collector().m_helpingThreads->areDraining()))
+    if (from.size() < minCellsPerHelper && !collector().hasStartedHelpers())
         return;
 
     // If there's already some shared work queued up, be conservative and assume
     // that donating more is not profitable.
     if (to.size())
+        return;
+
+    if (!m_donatesWhileDraining) [[unlikely]]
         return;
 
     // If we're contending on the lock, be conservative and assume that another
@@ -567,8 +568,7 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
 
     collector().recallHelpers(locker);
     if (Collector::startsHelpersLazily()) {
-        if (isForHelpers)
-            collector().startHelpers();
+        collector().startHelpers();
         collector().m_markingConditionVariable.notifyOne();
         return;
     }
@@ -731,8 +731,7 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
         if (status == IterationStatus::Continue)
             break;
 
-        if (m_donatesWhileDraining)
-            donateKnownParallel();
+        donateKnownParallel();
     }
 }
 
