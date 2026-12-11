@@ -1150,6 +1150,7 @@ private:
     bool rowsMayBeTakenAtTheirWord(BuiltinID);
     void describeWhatRowRefuses(const RowCall&, const BuiltinOverload&);
     bool someRowInFrontTakesAllThatRowTakes(const RowCall&, const BuiltinOverload&);
+    bool rowOfAtomicsNeverReturns(const RowCall&, const BuiltinOverload&);
     void applyOperandsBesideRefused(RowCall&, const BuiltinOverload&);
     Fit fitOf(const RowCall&, const BuiltinOverload&);
     BuiltinClassID classBelowPrototype(BuiltinID canonicalPrototype);
@@ -4246,12 +4247,17 @@ ValuesInLinkCalls CallInLinkCalls::callBuiltin(BuiltinID builtin, const Passed& 
         taken.resultIsUnknown = row.hasTypedResult();
         if (m_builtins.at(call.builtin).overloadCount > 1)
             m_flow.note(LinkFlow::Note::RowApplied, m_builtins.at(call.builtin).firstOverload.index() + static_cast<uint32_t>(&row - m_builtins.overloadsOf(call.builtin).data()), call.builtin.index());
+        std::optional<Values> resultOfOtherRows;
+        if (m_program.usesThreads && rowOfAtomicsNeverReturns(taken, row)) [[unlikely]]
+            resultOfOtherRows = taken.result;
         if (fit.mayBeInsideInSight) [[likely]]
             applyRow(taken);
         else {
             SetForScope rowFitsByEscapeAlone(m_rowFitsByEscapeAlone, true);
             applyRow(taken);
         }
+        if (resultOfOtherRows) [[unlikely]]
+            taken.result = WTF::move(*resultOfOtherRows);
         enterCodeBehindRow(taken);
         if (!fit.mayBeOutside)
             return WTF::move(taken.result);
@@ -4661,6 +4667,26 @@ bool CallInLinkCalls::someRowInFrontTakesAllThatRowTakes(const RowCall& call, co
             return true;
     }
     return false;
+}
+
+// The object of Atomics.add(next, "i", 1) escapes, so it may be a BigInt64Array. A result that may be a BigInt is no index, and
+// all that is in a list escapes when the list is read under it.
+bool CallInLinkCalls::rowOfAtomicsNeverReturns(const RowCall& call, const BuiltinOverload& row)
+{
+    if (call.passed.list || !m_builtins.isUnder(call.builtin, Builtins::Atomics))
+        return false;
+    return someRowInFrontTakesAllThatRowTakes(call, row) || std::ranges::any_of(row.parameters, [&](const BuiltinParameter& parameter) {
+        if (parameter.conversion != BuiltinConversion::ToBigInt)
+            return false;
+        bool isNumber = true;
+        forEachType(valuesAt(call, parameter.operand), [&](LinkType type, const Source*) {
+            isNumber &= !(type.primitives & ~LinkType::closed(Primitive::Number));
+            type.primitives = 0;
+            type.escapeOnlyPrimitives = 0;
+            isNumber &= type.isNever();
+        });
+        return isNumber;
+    });
 }
 
 void CallInLinkCalls::applyOperandsBesideRefused(RowCall& call, const BuiltinOverload& row)
