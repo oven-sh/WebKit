@@ -1109,7 +1109,7 @@ void ThreadLocks::setSuspendedAside(void (*function)(const void*), const void* a
     Vector<Entry> entries { std::span { first, std::exchange(s_current.top, first) } };
     function(argument);
     for (Entry& entry : entries)
-        push(entry.word, entry.kind) = entry;
+        push(entry.word, entry.kind, entry.isOfCell) = entry;
 }
 
 void ThreadLocks::resume(unsigned)
