@@ -277,3 +277,5 @@ runtime ImportDynamic : EncodedJSValue (EncodedJSValue specifier, EncodedJSValue
 runtime RequireDynamic : EncodedJSValue (EncodedJSValue specifier, uint32_t referrer) ; unknownCode
 runtime RequireDynamicWithRequirer : EncodedJSValue (EncodedJSValue specifier, uint32_t referrer, EncodedJSValue requirerObject) ; unknownCode
 runtime ResolveDynamic : EncodedJSValue (EncodedJSValue specifier, uint32_t referrer, uint32_t isURL, uint32_t isForRequire) ; unknownCode
+runtime InstantiateModules : void (EncodedJSValue instantiation) ; unknownCode
+runtime StoreFirstObject : void (uint64_t place, EncodedJSValue object) ; reads(ModuleVariables, EnvironmentFields) writes(ModuleVariables, EnvironmentFields)

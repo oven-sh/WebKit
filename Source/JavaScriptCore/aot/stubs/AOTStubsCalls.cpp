@@ -1373,6 +1373,9 @@ void generateCallEngineCallee(StubAssembler& jit)
     Label callsTarget = jit.label();
     jit.call(frame, JSEntryPtrTag);
     Label returnSite = jit.bindReturnLabel(StubFrameKind::EngineCallee);
+    // See BarrierEmitter::fenceAfterSubscription(). Other code counts on address dependencies.
+    if (jit.options().usesThreads)
+        CellLockAssembler::acquireFence(jit);
     jit.addOutOfLinePart([=](StubAssembler& jit) {
         needsTrampoline.link(&jit);
         emitStoreCodeOwner(jit, word);

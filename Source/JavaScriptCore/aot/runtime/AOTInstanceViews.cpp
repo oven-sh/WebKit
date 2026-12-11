@@ -326,7 +326,7 @@ void releaseMemoryOfIdleViews(VM& vm)
     }
 }
 
-static NEVER_INLINE Instance* findOrCreateInstanceOfVM(VM& vm, Instance* instance)
+static JSC_THREADS_CALL Instance* findOrCreateInstanceOfVM(VM& vm, Instance* instance)
 {
     for (Instance* own : vm.aotState().instances) {
         if (own->globalObject == instance->globalObject)
@@ -355,13 +355,16 @@ void ensureViewForCurrentThread(JSGlobalObject* realm)
     RELEASE_ASSERT(!instance || instance->vm == &realm->vm());
 }
 
+// Objects come into compiled code through these two, as exceptions and as arguments. See BarrierEmitter::fenceAfterSubscription().
 VM* JIT_OPERATION_ATTRIBUTES findVMOfCurrentThread(VM* vm)
 {
+    subscriptionFence();
     return &vmOfCurrentThreadSlow(*vm);
 }
 
 Instance* JIT_OPERATION_ATTRIBUTES findInstanceToEnter(JSCell* callee)
 {
+    subscriptionFence();
     Instance* home = callee->structure()->realm()->aotHomeInstance();
     VM& vm = vmOfCurrentThreadSlow(*home->vm);
     Instance* instance = instanceOfVM(vm, home);

@@ -13,7 +13,17 @@ const kept = inParallel(3, () => {
 });
 gc();
 
-for (const statistics of [memoryUsageStatistics(), new Thread(memoryUsageStatistics).join()]) {
+// objectCount counts marks, so it is too low while a full collection is under way, which can be at any time with --collectContinuously.
+function settledStatistics()
+{
+    for (const deadline = Date.now() + 30000; ;) {
+        const statistics = memoryUsageStatistics();
+        if (statistics.objectCount >= before.objectCount + 3000 || Date.now() > deadline)
+            return statistics;
+    }
+}
+
+for (const statistics of [settledStatistics(), new Thread(settledStatistics).join()]) {
     assert(statistics.objectTypeCounts.Date >= 3000);
     assert(statistics.objectCount >= before.objectCount + 3000);
     shouldBe(statistics.globalObjectCount, before.globalObjectCount);

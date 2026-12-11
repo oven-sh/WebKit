@@ -416,7 +416,8 @@ static void findViewsOfOneBuffer(const Program& program, const Facts& facts, Vec
     Vector<uint32_t> views;
     for (uint32_t index = 0; index < variables.size(); ++index) {
         ModuleID module = program.variables[index].module;
-        if (!variables[index].hasViewMirror || !module)
+        // A store to one of these variables changes the words by which the others are read.
+        if (!variables[index].hasViewMirror || !module || facts.sharing().ofVariable(VariableID(index)) != Sharing::Confined)
             continue;
         views.append(index);
         if (modulesWithViews.quickSet(module.index()))

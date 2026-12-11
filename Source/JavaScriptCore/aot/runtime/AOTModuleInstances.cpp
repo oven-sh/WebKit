@@ -70,11 +70,15 @@ void Modules::callInstanceAllocator(ModuleID module)
 
 Environment* Modules::ensureInstance(ModuleID module)
 {
+    if (threadsEnabled() && hasInstances(module)) [[unlikely]]
+        ModuleClaim::waitFor(*m_instance.vm, &keyOfClaimOnInstantiation);
     if (Environment* current = currentInstance(module))
         return current;
     if (!hasInstances(module))
         return nullptr;
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    ModuleClaim claim(*m_instance.vm, &keyOfClaimOnInstantiation);
+    RETURN_IF_EXCEPTION(scope, nullptr);
     ASSERT(!m_linkedInstances.get(module.index()));
     didChangeLinkState();
     if (lastInstance(module)) {
@@ -3749,6 +3753,16 @@ JSC_DEFINE_JIT_OPERATION(operationAOTInstanceImportMeta, EncodedJSValue, (Instan
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTInstanceImportMeta);
     OPERATION_RETURN(scope, JSValue::encode(modulesOf(*instance).instanceImportMeta(ModuleID(module), uncheckedDowncast<Environment>(moduleInstance))));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTInstantiateModules, void, (Instance* instance, EncodedJSValue instantiation))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTInstantiateModules);
+    ModuleLocker moduleLocker;
+    ModuleClaim claim(vm, &Modules::keyOfClaimOnInstantiation);
+    OPERATION_RETURN_IF_EXCEPTION(scope);
+    callCompiledCode(globalObject, JSValue::decode(instantiation).asCell(), jsUndefined(), ArgList());
+    OPERATION_RETURN(scope);
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTLinkedMock, EncodedJSValue, (Instance* instance, EncodedJSValue word))

@@ -59,7 +59,7 @@ static void raise(Sharing& sharing, Sharing other) { sharing = std::max(sharing,
 using Events = uint64_t;
 static constexpr Events allEvents = std::numeric_limits<Events>::max();
 static constexpr Events eventOfUnknownCode = 1;
-static constexpr Events endOfThread = 2; // No step has it, so it is only in the age of a reference that may be of any age.
+static constexpr Events endOfThread = 2; // Or of its function. No step has it, so it is only in the age of a reference that may be of any age.
 
 // There is one main thread, and any number of others.
 enum class Use : uint8_t { MainReads = 1 << 0, MainWrites = 1 << 1, ThreadReads = 1 << 2, ThreadWrites = 1 << 3 };
@@ -686,8 +686,8 @@ void Classifier::ageUses()
     for (uint32_t index = 0; index < m_flow.nodes.size(); ++index) {
         Node node(index);
         const NodeData& data = m_flow.at(node);
-        if (data.isStale)
-            age(node, allEvents);
+        if (data.isStale || data.isPrinted)
+            age(node, data.isStale ? allEvents : ~endOfThread);
         if (!data.step || m_ages[index] == allEvents || !m_flow.holdsObjectsOfProgram(node))
             continue;
         const StepData& step = m_flow.at(data.step);
@@ -766,6 +766,10 @@ bool Classifier::findWhatIsPublished()
             publish(edge.from, m_flow.at(edge.to).frame);
         }
     }
+    for (auto [step, node] : m_flow.failuresOfThreads) {
+        for (Object object : m_flow.objectsOf(node))
+            publish(object, endOfThread, step);
+    }
     do {
         m_hasChanged = false;
         findWhatRunsOffMainThread();
@@ -831,7 +835,9 @@ bool Classifier::revealEscapesToThreads(unsigned round)
         return m_flow.letThreadsSeeEveryEscape() || hasRevealed;
 
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
-        if (m_flow.objects[index].reach == Reach::Escaped && m_objects[index].publishedBy & ~endOfThread)
+        // A getter can let the failure of a thread escape when that is printed, and the thread may have jobs left.
+        Events unseen = m_flow.objects[index].escapesDirectly && !m_flow.mayListenForUncaught ? 0 : endOfThread;
+        if (m_flow.objects[index].reach == Reach::Escaped && m_objects[index].publishedBy & ~unseen)
             hasRevealed |= m_flow.letThreadsSeeEscapeOf(Object(index));
     }
     constexpr unsigned mostRounds = 2;
@@ -1035,6 +1041,16 @@ void Classifier::findRaces()
 
 // The answers.
 
+// For what mayBeSteppedByRunTime() refuses. The other helpers of iterations are called by the walk, which can do without them.
+static BuiltinID helperThatRunTimeIteratesWith(const BodyValue& value)
+{
+    if (value.opcode() == Opcode::AppendSpread)
+        return Builtins::CompilerHelpersAppendIterable;
+    if (value.opcode() == Opcode::IteratorOpen && value.as<Opcode::IteratorOpen>().isDestructuring())
+        return Builtins::CompilerHelpersTakeFromIterable;
+    return { };
+}
+
 // The library is unknown code, but for the functions behind a built-in, which touch what the call of the built-in does.
 void Classifier::fillLibrary(SharingTables& tables, Sharing most)
 {
@@ -1046,8 +1062,7 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
         const RuntimeFunctionData& data = builtins.at(entry.id);
         if (data.role != RuntimeFunctionRole::HostBuiltin) {
             ofBuiltins.append(entry.function);
-            auto isHelper = [&](BuiltinID id) { return builtins.at(id).flags.contains(BuiltinFlag::IsCompilerHelper); };
-            if (data.implements.empty() || std::ranges::any_of(data.implements, isHelper))
+            if (data.implements.empty())
                 helpers.append(entry.function);
         }
         for (BuiltinID id : data.implements) {
@@ -1067,9 +1082,22 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
                 worklist.append(entry.function);
         }
     }
-    // The walk and the run time pick helpers by themselves.
+    // The walk picks these by itself. Of %CompilerHelpers% it asks canCallCompilerHelper(), or they are behind the built-in that they stand for.
     if (most == Sharing::Shared)
         worklist.appendVector(helpers);
+    for (uint32_t index = 0; index < m_steps.size(); ++index) {
+        const StepData& step = m_flow.steps[index];
+        if (!step.isOperation || m_steps[index].sharing != Sharing::Shared)
+            continue;
+        const ActivationData& activation = m_flow.at(step.activation);
+        BodyValue value = m_flow.facts.bodies().at(activation.function).value(ValueID(step.position));
+        auto isSteppedByRunTime = [&](Object object) {
+            const BuiltinClassID classes[] { BuiltinClasses::Array, BuiltinClasses::Map, BuiltinClasses::Set, BuiltinClasses::ArrayIterator, BuiltinClasses::MapIterator, BuiltinClasses::SetIterator };
+            return isString(object) || std::ranges::contains(classes, m_flow.at(object).builtinClass);
+        };
+        if (BuiltinID helper = helperThatRunTimeIteratesWith(value); helper && !std::ranges::all_of(m_flow.objectsOf(activation.values[value.iterableOperand().index()]), isSteppedByRunTime))
+            worklist.appendVector(m_flow.functionsBehind(helper));
+    }
     BitVector shared;
     while (!worklist.isEmpty()) {
         FunctionID function = worklist.takeLast();
@@ -1083,6 +1111,8 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
                 worklist.appendVector(m_flow.functionsBehind(builtins.canonicalID(value.builtin())));
             else if (value.opcode() == Opcode::PropGet)
                 worklist.appendVector(functionsByText.get(m_program.at(value.key()).text.bits()));
+            else if (BuiltinID helper = helperThatRunTimeIteratesWith(value))
+                worklist.appendVector(m_flow.functionsBehind(helper));
         }
     }
 
@@ -1488,7 +1518,7 @@ SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
     bool explains = hasFlag(build.options().reports, Wire::ReportSet::Sharing);
     // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
     bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); });
-    if (namesThreads && !hasFlag(build.options().testing, Wire::TestingSwitch::ShareEverything)) {
+    if (namesThreads && !hasFlag(build.options().sharingSwitches, Wire::SharingSwitch::ShareEverything)) {
         if (SharingAnalysis::analyze(facts, explains, *tables))
             return SharingFacts(WTF::move(tables));
     }

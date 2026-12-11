@@ -13,6 +13,7 @@
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
 #include "AOTVMState.h"
+#include "CellLockAssembler.h"
 #include "FunctionRareData.h"
 #include "InternalFunction.h"
 #include "InternalFunctionAllocationProfile.h"
@@ -122,6 +123,8 @@ static void callConstructorAndReturn(StubAssembler& jit, ConstructSyntax syntax,
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), scratch);
     jit.storePtr(callFrameArgument, Address(scratch, VM::offsetOfTopCallFrame()));
     jit.call(function, HostFunctionPtrTag);
+    if (jit.options().usesThreads)
+        CellLockAssembler::acquireFence(jit);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), exception);
     if (syntax == ConstructSyntax::SuperCall)
         jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), Address(exception, offsetOfNewTargetOfSuperCall));

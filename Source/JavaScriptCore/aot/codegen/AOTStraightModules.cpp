@@ -20,7 +20,7 @@ OpcodeSet StraightEmitter::opcodesOfModules()
 {
     return {
         Opcode::ModuleNamespace, Opcode::ImportModule, Opcode::RequireModule, Opcode::EvaluateModule, Opcode::RecordRequire,
-        Opcode::WasLoadedSynchronously, Opcode::SeesMockOf, Opcode::IsLinkedBelow, Opcode::MockSeenBy, Opcode::NamespaceSeenBy, Opcode::InstanceNamespace, Opcode::InstanceImportMeta, Opcode::OriginalArgument, Opcode::LinkedMock, Opcode::KeepsOriginalNames, Opcode::HasNameInMock, Opcode::AreLoaderFunctionsStored, Opcode::CountExecution,
+        Opcode::WasLoadedSynchronously, Opcode::SeesMockOf, Opcode::IsLinkedBelow, Opcode::MockSeenBy, Opcode::NamespaceSeenBy, Opcode::InstanceNamespace, Opcode::InstanceImportMeta, Opcode::OriginalArgument, Opcode::LinkedMock, Opcode::KeepsOriginalNames, Opcode::HasNameInMock, Opcode::InstantiateModules, Opcode::AreLoaderFunctionsStored, Opcode::CountExecution,
         Opcode::ResolveModule, Opcode::ThrowModuleFailure, Opcode::ImportDynamic, Opcode::RequireDynamic, Opcode::ResolveDynamic
     };
 }
@@ -257,6 +257,9 @@ void StraightEmitter::generateModule(const BodyValue& value)
     case Opcode::AreLoaderFunctionsStored:
         callOperation(value, RuntimeOperation::AreLoaderFunctionsStored, { });
         defineBoolean(value);
+        return;
+    case Opcode::InstantiateModules:
+        callOperation(value, RuntimeOperation::InstantiateModules, { value.instantiationOperand() });
         return;
     case Opcode::CountExecution:
         callOperation(value, RuntimeOperation::CountExecution, { moduleIndexArgument(value.module()), stringNumberInStraightModule(*this, value.description()), StraightArgument::word(value.counter()) });
