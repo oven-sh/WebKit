@@ -12,10 +12,23 @@
 #include "StackAlignment.h"
 #include "ThreadCarrier.h"
 #include "VMEntryRecord.h"
+#include <wtf/OSAllocator.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
+
+// A thread is refused while the process can still allocate, and start the collector's threads.
+bool tryWhileLeavingRoom(NOESCAPE const Invocable<bool()> auto& map)
+{
+    constexpr size_t size = 128 * MB;
+    void* room = OSAllocator::tryReserveAndCommit(size);
+    if (!room)
+        return false;
+    bool didMap = map();
+    OSAllocator::releaseDecommitted(room, size, 0);
+    return didMap;
+}
 
 ALWAYS_INLINE void UnstartedThreads::add(JSThread* thread, unsigned indexOfCarrier)
 {
