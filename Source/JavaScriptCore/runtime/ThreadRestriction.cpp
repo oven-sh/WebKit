@@ -13,10 +13,13 @@
 #include "JSCInlines.h"
 #include "JSDataView.h"
 #include "JSMap.h"
+#include "JSPromise.h"
 #include "JSSet.h"
 #include "JSThread.h"
 #include "JSWeakMap.h"
 #include "JSWeakSet.h"
+#include "ObjectConstructor.h"
+#include "ProxyObject.h"
 #include "RegExpObject.h"
 #include "VMGroup.h"
 #include <wtf/NeverDestroyed.h>
@@ -76,11 +79,6 @@ template<auto method, typename Key>
 static bool checkedLookup(JSObject* object, JSGlobalObject* globalObject, Key key, PropertySlot& slot)
 {
     slot.disableCaching();
-    if constexpr (std::same_as<Key, PropertyName>) {
-        // Nothing else can make this read throw, so compiled code is not ready for it.
-        if (object->type() == ArrayType && key == globalObject->vm().propertyNames->length)
-            return JSArray::getOwnPropertySlot(object, globalObject, key, slot);
-    }
     if (slot.isVMInquiry() && !isOnOwningThread(globalObject->vm(), object)) {
         slot.setIsTaintedByOpaqueObject();
         return false;
@@ -129,10 +127,34 @@ static const ClassInfo* findSubclass(const ClassInfo* base)
     return nullptr;
 }
 
+// Every operation on a proxy starts by looking for a trap. So it gets a restricted handler that has none, and a copy of itself as the target.
+static void restrictProxy(JSGlobalObject* globalObject, ProxyObject* proxy)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSObject* handler = proxy->handler().getObject();
+    if (!handler)
+        return;
+    if (isRestrictedToThread(handler))
+        RELEASE_AND_RETURN(scope, handler->restrictToCurrentThread(globalObject));
+
+    ProxyObject* copy = ProxyObject::create(proxy->realm(), proxy->target(), handler);
+    RETURN_IF_EXCEPTION(scope, void());
+    JSObject* guard = constructEmptyObject(vm, globalObject->nullPrototypeObjectStructure());
+    guard->restrictToCurrentThread(globalObject);
+    RETURN_IF_EXCEPTION(scope, void());
+    proxy->internalField(ProxyObject::Field::Handler).set(vm, proxy, guard);
+    proxy->internalField(ProxyObject::Field::Target).set(vm, proxy, copy);
+}
+
 } // namespace ThreadRestriction
 
 bool isClassOfRestrictedObjects(const ClassInfo* classInfo)
 {
+#if ENABLE(AOT)
+    if (classInfo->parentClass == AOT::Object::info())
+        return true;
+#endif
     return classInfo->methodTable.put == ThreadRestriction::put;
 }
 
@@ -154,6 +176,8 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (auto* proxy = dynamicDowncast<ProxyObject>(this))
+        RELEASE_AND_RETURN(scope, vm.group()->runWithOtherThreadsStopped(vm, [&] { ThreadRestriction::restrictProxy(globalObject, proxy); }));
     if (otherThreadsMayTakeForPristineArray(vm, this))
         RELEASE_AND_RETURN(scope, vm.group()->runWithOtherThreadsStopped(vm, [&] { restrictToCurrentThread(globalObject); }));
 
@@ -173,8 +197,8 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
     if (hasFrozenElementsInPlace())
         moveFrozenElementsToSparseMap(vm);
 
-    // Not functions, typed arrays or promises: calls, elements and `await` do not go through the method table.
-    const ClassInfo* subclass = ThreadRestriction::findSubclass<JSFinalObject, JSArray, JSMap, JSSet, JSWeakMap, JSWeakSet, DateInstance, RegExpObject, ErrorInstance, JSArrayBuffer, JSDataView>(classInfo());
+    // Not functions or typed arrays: calls and elements do not go through the method table.
+    const ClassInfo* subclass = ThreadRestriction::findSubclass<JSFinalObject, JSArray, JSMap, JSSet, JSWeakMap, JSWeakSet, DateInstance, RegExpObject, ErrorInstance, JSArrayBuffer, JSDataView, JSPromise>(classInfo());
     if (!subclass || structure()->mayHaveImmutableProperties()) {
         throwTypeError(globalObject, scope, "Thread.restrict cannot restrict this kind of object"_s);
         return;
@@ -191,6 +215,9 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
     setStructure(vm, Structure::restrictToThreadTransition(vm, oldStructure, subclass, typeInfo, &deferred));
     if (mayBePrototype())
         vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Prototype, this);
+
+    // Otherwise a store under an index does not look at the prototypes.
+    notifyPresenceOfIndexedAccessors(vm);
 }
 
 } // namespace JSC

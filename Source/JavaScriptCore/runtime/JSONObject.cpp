@@ -2817,7 +2817,7 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendArray(JSArray& ar
                 recordFailure("hasPolyProto"_s);
                 return;
             }
-            if (structure.storedPrototype() != m_globalObject.arrayPrototype()) [[unlikely]] {
+            if (structure.storedPrototype() != m_globalObject.arrayPrototype() || isRestrictedToThread(&array)) [[unlikely]] {
                 recordFailure("non-standard array prototype"_s);
                 return;
             }

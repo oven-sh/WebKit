@@ -1127,6 +1127,7 @@ private:
 
 #if ASSERT_ENABLED
     JS_EXPORT_PRIVATE void checkConsistency();
+    JS_EXPORT_PRIVATE bool currentThreadMayAddInPlace(VM&) const;
 #else
     ALWAYS_INLINE void checkConsistency() { }
 #endif

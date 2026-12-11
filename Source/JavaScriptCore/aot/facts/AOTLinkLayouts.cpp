@@ -7439,7 +7439,7 @@ void WriterOfLinkLayouts::lookAtInitializer(FunctionID id)
         else if (value.opcode() == Opcode::PropDefine && holders.contains(value.as<Opcode::PropDefine>().objectOperand())) {
             auto define = value.as<Opcode::PropDefine>();
             FieldOfInitializer field;
-            field.isDefinedFirst = !mayHaveRunOtherCode;
+            field.isDefinedFirst = !mayHaveRunOtherCode && !(othersMayNameClass && m_program.usesThreads);
             auto number = std::ranges::lower_bound(numbers, define.valueOperand(), { }, &std::pair<ValueID, double>::first);
             if (number != numbers.end() && number->first == define.valueOperand())
                 field.number = number->second;

@@ -263,15 +263,16 @@ void readFieldByTable(StubAssembler& jit, const FieldTableProbe& probe, GPRReg r
     const GPRReg word = probe.table;
     JumpList slotIsEmpty;
     JumpList slotIsSilent;
+    const bool testsInMemory = isX86_64() && !probe.loadsSlotOnce;
     auto readValue = [&](auto slot, JumpList& isEmpty) {
-#if CPU(X86_64)
-        isEmpty.append(jit.branchTest64(CCallHelpers::Zero, slot));
-        jit.load64(slot, result);
-#else
-        jit.load64(slot, word);
-        isEmpty.append(jit.branchTest64(CCallHelpers::Zero, word));
-        jit.move(word, result);
-#endif
+        if (testsInMemory) {
+            isEmpty.append(jit.branchTest64(CCallHelpers::Zero, slot));
+            jit.load64(slot, result);
+        } else {
+            jit.load64(slot, word);
+            isEmpty.append(jit.branchTest64(CCallHelpers::Zero, word));
+            jit.move(word, result);
+        }
         finish();
     };
 
@@ -307,15 +308,15 @@ void readFieldByTable(StubAssembler& jit, const FieldTableProbe& probe, GPRReg r
     isNotInlineValue.link(&jit);
     BaseIndex narrowSlot(probe.receiver, operand, CCallHelpers::TimesFour);
     Jump isNotInt32 = branchUnlessFormIs(Form::InlineInt32);
-#if CPU(X86_64)
-    slotIsSilent.append(jit.branch32(CCallHelpers::LessThan, narrowSlot, TrustedImm32(minInlineInt32)));
-    jit.load32(narrowSlot, result);
-    jit.or64(numberTag, result);
-#else
-    jit.load32(narrowSlot, word);
-    slotIsSilent.append(jit.branch32(CCallHelpers::LessThan, word, TrustedImm32(minInlineInt32)));
-    boxInt32(jit, word, result);
-#endif
+    if (testsInMemory) {
+        slotIsSilent.append(jit.branch32(CCallHelpers::LessThan, narrowSlot, TrustedImm32(minInlineInt32)));
+        jit.load32(narrowSlot, result);
+        jit.or64(numberTag, result);
+    } else {
+        jit.load32(narrowSlot, word);
+        slotIsSilent.append(jit.branch32(CCallHelpers::LessThan, word, TrustedImm32(minInlineInt32)));
+        boxInt32(jit, word, result);
+    }
     finish();
 
     isNotInt32.link(&jit);

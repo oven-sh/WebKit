@@ -24,9 +24,9 @@ right by default, and so that the places which do have to know can be found by a
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
   the slots of compiled objects), the store is a compare-and-swap.
 - **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
-  see, and not private fields or internal slots. It refuses objects that are used without their method table, such as functions,
-  typed arrays and promises. With compiled code, any thread can still read the prototype of an object and the length of an
-  array.
+  see, and not private fields or internal slots. A proxy gets a restricted handler instead. It refuses functions and typed arrays,
+  which are used without their method table, and classes whose casts compare the `ClassInfo`, as those of most host objects do. A restricted
+  object counts as having indexed accessors, so restricting one that is already a prototype means `haveABadTime()`.
 - **Termination.** An embedder that stops the root VM calls `ThreadScheduler::terminateThreads()`. The watchdog and the VM's
   destructor do. A time limit (`VM::cancelTermination()`) concerns one thread, and cannot withdraw it.
 
@@ -87,7 +87,8 @@ that holds the lock of a cell X this means:
 6. The waiters do not see a plain `WTF::Lock`. Under one, take none of these locks and allocate no cell.
 7. If it takes a lock of the engine, it takes no `CellLocker` under that one on an object which other threads can reach, unless it has
    that already. Rule 1 rests on this, and `--validateCellLocks=1` reports it as an unlocked write. It is broken by the initializer
-   of a lazy class that makes an existing constructor a prototype. X is let go then only if no other thread can give way, and the
+   of a lazy class that makes an existing constructor a prototype, and in compiled code, which is not validated, by
+   `defineClassOfConstructorFunction()` and `takesObjectsLaidBelowPrototype()`. A thread that waits for their `TablesLocker` borrows it. X is let go then only if no other thread can give way, and the
    cycle waits for X itself or for the thread that has lent it.
 
 Machine code (`CellLockAssembler.h`) tries the lock once, if neither bit is set, and otherwise calls C++. It checks the structure
@@ -188,7 +189,8 @@ A promise changes under its lock. Whoever settles it, or adds a reaction when it
 microtask queue. A fulfilled promise is read without the lock. Combinators count their elements atomically.
 
 An async function has saved its frame when its reaction is added, so any thread can resume it. The driver of a `for await` is
-queued before that, so with threads the loop awaits a promise instead.
+queued before that, so with threads the loop awaits a promise instead. It then goes on in the async context of its own `await`, which a driver
+does not. So compiled code with threads steps a confined generator as it does for `await generator.next()`.
 
 The state of a generator does not say who may resume it, because a `yield` stores it before it saves the frame. A generator is
 resumed by the thread that exchanges its body for null, and is "executing" to the others. An async generator is resumed by the
@@ -206,8 +208,12 @@ There is one registry, and a module is evaluated by the first thread that needs 
 registry and the statuses. It is let go while JavaScript runs, so a `ModuleClaim` says who is evaluating a module, and other threads
 sleep until the claim ends. A thread does not wait, and sees the module as a cyclic import does, if
 
-- it was started while the module or one of its imports was running, or by an async function that the module awaits, or
-- the module's thread is waiting for it, through other claims and `join()`.
+- it was started while the module or one of its imports was running, or by an async function that the module awaits,
+- the module's thread is waiting for it, through other claims and `join()`, or
+- every thread of the group sleeps until another wakes it (`ThreadWaiter::sleepAndFindDeadlock()`).
+
+Nothing says which thread a pending top-level await needs. So a thread whose event loop has only imports left looks for that last
+state too (`AwaitedImports`), and then its `import()` is rejected, unless the module's own code is among those that are blocked.
 
 The loader's chains of promises advance with the event loop of the root VM, which may be in `join()`. So other threads fetch and
 parse by themselves and share only the records: the first record that is made for a key wins. `import()` settles on the thread that
@@ -249,7 +255,8 @@ A shared layout has no mark of birth and no deferred closures, and a closure tha
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
 thread's hashed table, validate a read after the load, and store under the lock. `Thread.restrict` moves every public field to the extra
-properties and restricts those. The prototype of such an object can still be asked for.
+properties and restricts those. Its structure then overrides `getPrototype` and does not count as having the prototype of its layout.
+A restricted array keeps its type, so a program that mentions `Thread.restrict` reads the length of a shared array in the general way.
 
 ## Arrays and collections in compiled code
 
@@ -257,7 +264,7 @@ An operation that the sharing analysis does not call shared has the code that it
 stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
 `AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push or pop under it. Another finds keys in a `Map` or a `Set` under it.
 Everything else is left to an operation or
-to the native function, which lock. The build fails if a shared operation loads storage itself, or calls a stub or an operation for which
+to the native function, which lock. The unit is compiled again closed, in generic forms, if a shared operation loads storage itself, or calls a stub or an operation for which
 `needsUnsharedOperand()` is true. The entry of a built-in function has no caller to ask, so it is the safe one if any array or collection is shared.
 
 Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an accessor, a `constructor`, another
@@ -421,7 +428,11 @@ operations are optimized as in a program without threads.
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
 - **Link and Plan.** What holds of every store, or of an object until it first escapes, holds with threads. What rests on nothing else running in between does
   not, and the ledger does not see it. So what is shared has no stable field, mirror, deferred definition, scalarized parameter or list freed by a
-  store, and a program with threads has no version before evaluation and no callback that is taken to run once because its wrapper tests a flag.
+  store, and a program with threads has no version before evaluation and no callback that is taken to run once because its wrapper tests a flag. Link runs before
+  the analysis, so there an object or a class has escaped at the store that publishes it, not at the next call: fields, static fields and a `prototype`
+  that come after that store are not taken to be there.
+- **First stores.** A binding that is stored once stays as it is when it has been found filled. Until then another thread may fill it, so its read leaves a
+  loop only behind a test. A promoted scope is read without the closure that leads to it, so its reads leave only the loops of functions that have the scope.
 
 ## Which compiled programs have threads
 
@@ -480,7 +491,7 @@ one test the others fold away. On a hot path:
 
 - Test once and leave: `if (threadsEnabled()) [[unlikely]] return fooWithThreads();`. In `threadsEnabled() && x` and
   `threadsEnabled() ? x : y` the compiler takes both sides to be equally likely.
-- Or compile the function twice, with `JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS` or `assumeThreadsEnabledIs()`.
+- Or compile the function twice, with `JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS`, `JSC_CALL_WITH_COPY_FOR_THREADS` or `assumeThreadsEnabledIs()`.
 - Ask for `vm()` where it is needed, or pass it on. The compiler neither moves the call into a slow path nor merges two of them.
 - Capture by value in a lambda that only threads reach. `[&]` keeps the variables in memory on every path.
 

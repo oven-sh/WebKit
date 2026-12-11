@@ -31,6 +31,7 @@
 #include "JSArrayBufferPrototypeInlines.h"
 #include "JSCInlines.h"
 #include "WasmThreads.h"
+#include "VMGroup.h"
 #include <wtf/text/MakeString.h>
 
 #if ENABLE(WEBASSEMBLY)
@@ -425,6 +426,15 @@ static JSArrayBuffer* arrayBufferProtoFuncTransferImpl(JSGlobalObject* globalObj
 
     size_t newByteLength = 0;
     if (newLengthValue.isUndefined()) {
+        // So that no resize() comes between reading the length and detaching.
+        if (threadsEnabled() && thisObject->isResizableOrGrowableShared() && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers()) [[unlikely]] {
+            JSArrayBuffer* result = nullptr;
+            scope.release();
+            vm.group()->runWithOtherThreadsStopped(vm, [&] {
+                result = arrayBufferProtoFuncTransferImpl(globalObject, thisObject, newLengthValue, mode);
+            });
+            return result;
+        }
         if (!thisObject->impl()->isDetached())
             newByteLength = thisObject->impl()->byteLength();
     } else {

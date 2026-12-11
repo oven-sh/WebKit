@@ -17,6 +17,7 @@ struct ExtraPropertyRegisters {
     GPRReg extraProperties;
     GPRReg wordIndex;
     GPRReg scratch;
+    bool objectIsLocked { false }; // An addition that succeeds unlocks it.
 };
 
 struct ExtraPropertyGrowthRegisters {

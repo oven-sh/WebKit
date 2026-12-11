@@ -38,3 +38,21 @@ race(3000, () => {
         assert(error instanceof TypeError);
     }
 });
+
+// A thread that walks a cycle of prototypes can be stopped.
+for (const walk of [
+    object => Object.prototype.__lookupGetter__.call(object, "key"),
+    object => Object.prototype.__lookupSetter__.call(object, 0),
+    object => Array.prototype.isPrototypeOf(object),
+    object => object instanceof Array,
+]) {
+    const target = {}, proxy = new Proxy(target, {}), isWalking = new Latch;
+    Object.setPrototypeOf(target, proxy);
+    const thread = new Thread(() => (isWalking.open(), walk(proxy)));
+    isWalking.wait();
+    for (let i = 0; i < 100; ++i)
+        new ArrayBuffer(8).transfer();
+    fullGC();
+    Object.setPrototypeOf(target, null);
+    assert(!thread.join());
+}

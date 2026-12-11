@@ -1680,6 +1680,13 @@ JSValue ProxyObject::performGetPrototype(JSGlobalObject* globalObject)
         return { };
     }
 
+    // A chain with a proxy can be a cycle. Whoever walks it is ready for a trap, and so for other threads to change anything.
+    if (threadsEnabled() && vm.traps().needHandling(VMTraps::NeedSafepoint)) [[unlikely]] {
+        SuspendLocksScope suspendLocks;
+        vm.traps().handleTraps(VMTraps::NeedSafepoint);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+
     JSValue handlerValue = this->handler();
     if (handlerValue.isNull()) {
         throwTypeError(globalObject, scope, s_proxyAlreadyRevokedErrorMessage);

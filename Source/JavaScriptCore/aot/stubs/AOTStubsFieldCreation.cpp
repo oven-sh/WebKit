@@ -714,6 +714,45 @@ void generatePutSlotOrAdd(StubAssembler& jit)
     createGranuleOfField(jit, registers, ways, FirstExtension::IsAllocatedInLine);
 }
 
+void loadOrderWordAfterCreation(StubAssembler& jit, const KeyOrderRegisters& r, GPRReg copy, JumpList& isUnknown)
+{
+    constexpr GPRReg stackPointer = CCallHelpers::stackPointerRegister;
+    const Address orderWord(r.object, offsetOfOrderWord);
+    JumpList isOtherRun;
+    branchUnlessLatestRun(jit, r, KeyOrderRunKind::OfOrder, isOtherRun);
+    isOtherRun.append(jit.branch64(CCallHelpers::NotEqual, memberOfLatestRun(r.entry, KeyOrderRun::offsetOfSlotKeys()), r.slotKey));
+    jit.load32(memberOfLatestRun(r.entry, KeyOrderRun::offsetOfOrderAndCountAfter()), r.words);
+    Jump isRemembered = jit.jump();
+
+    isOtherRun.link(&jit);
+    isUnknown.append(jit.branchTest32(CCallHelpers::NonZero, orderWord, TrustedImm32(~(orderAndCountMask | orderWordHasExtraProperties))));
+    Jump hasNoExtraProperties = jit.branchTest32(CCallHelpers::Zero, orderWord, TrustedImm32(orderWordHasExtraProperties));
+    loadStructure(jit, r.object, r.scratch);
+    jit.load16(Address(r.scratch, CompiledStructure::offsetOfNumberOfExtraKeys()), r.scratch);
+    isUnknown.append(jit.branch32(CCallHelpers::Equal, r.scratch, TrustedImm32(CompiledStructure::unknownNumberOfExtraKeys)));
+    hasNoExtraProperties.link(&jit);
+
+    // The step reads no more of such an object than its first words, so it can be made on a copy of those.
+    static_assert(!(offsetOfFirstField % stackAlignmentBytes()));
+    jit.subPtr(TrustedImm32(offsetOfFirstField), stackPointer);
+    jit.move(stackPointer, copy);
+    for (uint32_t offset : { 0u, offsetOfOrderWord }) {
+        jit.load64(Address(r.object, offset), r.words);
+        jit.store64(r.words, Address(copy, offset));
+    }
+    JumpList hasNoTransition;
+    listCreatedField(jit, { copy, r.slotKey, r.entry, r.words, r.scratch }, hasNoTransition);
+    jit.load32(Address(copy, offsetOfOrderWord), r.words);
+    jit.addPtr(TrustedImm32(offsetOfFirstField), stackPointer);
+    Jump isFound = jit.jump();
+
+    hasNoTransition.link(&jit);
+    jit.addPtr(TrustedImm32(offsetOfFirstField), stackPointer);
+    isUnknown.append(jit.jump());
+    isRemembered.link(&jit);
+    isFound.link(&jit);
+}
+
 StubSignature signatureOfTryPutSharedSlotOrAdd(StubKey key)
 {
     StubSignature signature = signatureOfPutSlotOrAddAtKeyInRegister(putSlotOrAddAtKeyInRegister(representationStoredBy(key)));
@@ -724,7 +763,6 @@ StubSignature signatureOfTryPutSharedSlotOrAdd(StubKey key)
 
 void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
 {
-    constexpr GPRReg stackPointer = CCallHelpers::stackPointerRegister;
     const SlotRepresentation representation = representationStoredBy(jit.key());
     const unsigned width = widthOf(representation);
     const GPRReg object = jit.operand(0);
@@ -755,25 +793,12 @@ void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
 
     // The value has to be there before the order word lists it, and cannot be taken back. So the step is made on a copy of the object's first words.
     isAbsent.link(&jit);
-    failedWithLock.append(jit.branchTest32(CCallHelpers::NonZero, orderWord, TrustedImm32(~orderAndCountMask)));
-    static_assert(!(offsetOfFirstField % stackAlignmentBytes()));
-    jit.subPtr(TrustedImm32(offsetOfFirstField), stackPointer);
-    jit.move(stackPointer, copy);
-    for (uint32_t offset : { 0u, offsetOfOrderWord }) {
-        jit.load64(Address(object, offset), words);
-        jit.store64(words, Address(copy, offset));
-    }
-    JumpList hasNoTransition;
-    listCreatedField(jit, { copy, slotKey, entry, words, scratch }, hasNoTransition);
-    jit.load32(Address(copy, offsetOfOrderWord), words);
-    jit.addPtr(TrustedImm32(offsetOfFirstField), stackPointer);
+    loadOrderWordAfterCreation(jit, { object, slotKey, entry, words, scratch }, copy, failedWithLock);
     storeInSlotOfCreatedField(jit, representation, Address(address), entry);
     jit.storeFence();
     jit.store32(words, orderWord);
     jit.jump().linkTo(isStored, &jit);
 
-    hasNoTransition.link(&jit);
-    jit.addPtr(TrustedImm32(offsetOfFirstField), stackPointer);
     failedWithLock.link(&jit);
     CellLockAssembler::unlock(jit, object, bits, scratch);
     failed.link(&jit);

@@ -36,6 +36,11 @@ public:
     static void willBuild(Walker&, TerminatorDraft&, const Effects&);
     static void didBuild(Walker&, const Draft&, const Effects&);
 
+    // Another thread may do a first store while this one is in a loop. Gives the read if it has left the loops behind a test for that store.
+    static Reference tryHoistReadOfLateBinding(Walker&, Draft&, const Effects&, TypeID proven);
+    // The outermost loop, no further out than the one given, in front of which the draft reads what it would read where it stands.
+    static std::optional<uint32_t> limitHoisting(Walker&, const Draft&, TypeID proven, uint32_t loop);
+
     static bool mayTryLoop(Walker&, BlockID inputHead);
     static bool mayBuildLoopSeveralTimes(Walker&, BlockID inputHead);
 
