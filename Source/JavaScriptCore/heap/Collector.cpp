@@ -1156,7 +1156,7 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
             m_helpingThreads->didStopThreads(m_nextPhase == CollectorPhase::Begin);
             stopThePeriphery(conn);
             // Marking that takes less time than it would to stop the threads again is done now.
-            m_earliestEndOfPause = m_stopTime + std::min(m_stopTime - before, 10_ms);
+            m_earliestEndOfPause = m_stopTime + std::min(m_stopTime - before, 10_ms) + m_group->timeToFinishMarkingInPause();
         }
     } else if (suspendedBefore != suspendedAfter) {
         if (suspendedBefore) {
@@ -1431,7 +1431,7 @@ SUPPRESS_NODELETE size_t Collector::totalBytesAllocatedThisCycle()
 SUPPRESS_NODELETE size_t Collector::totalMaxEdenSize()
 {
     if (m_group)
-        return m_group->bytesAllowedPerCycle();
+        return m_group->bytesAllowedWithoutLimitOfEden();
     size_t result = 0;
     forEachHeap([&](Heap& heap) {
         result += heap.effectiveMaxEdenSize();
