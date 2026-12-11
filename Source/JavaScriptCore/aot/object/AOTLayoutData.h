@@ -48,6 +48,8 @@ static constexpr uint16_t fieldTakesAccessorsOfLibraryAlone = 1u << 2;
 static constexpr uint16_t fieldIsNeverStoredWithOtherType = 1u << 3;
 static constexpr uint16_t fieldMayExistWithoutStorage = 1u << 4;
 static constexpr uint16_t fieldDeferredClosureCapturesObject = 1u << 5;
+// In a layout that may be shared, which defers no closure. See isSharedAndDeletedInSight().
+static constexpr uint16_t fieldIsDeletedUnderLock = fieldDeferredClosureCapturesObject;
 static constexpr uint16_t fieldIsPrivate = 1u << 6;
 static constexpr uint16_t fieldIsBrand = 1u << 7;
 static constexpr uint16_t fieldDeferredClosureCapturesEnvironment = 1u << 8;
@@ -142,6 +144,8 @@ struct alignas(64) FieldReturn {
     uint32_t name;
     PropertyOffset offset;
     uint16_t offsetOfExtraPropertiesWord;
+    bool leavesNoFieldOutsideSlot;
+    bool clearsMark;
 };
 static_assert(sizeof(FieldReturn) == 1u << FieldReturn::sizeShift && std::is_trivially_copyable_v<FieldReturn> && !offsetof(FieldReturn, markedCopyOfField));
 
@@ -330,6 +334,7 @@ struct LayoutData {
     uint16_t numberOfFields;
     uint16_t numberOfFieldOperands : 14;
     uint16_t mayBeShared : 1;
+    // Its filled slots can be overwritten while another thread holds the lock.
     uint16_t hasSharedStoresInCode : 1;
     uint32_t numberOfOrders;
     int32_t referencesOffset;

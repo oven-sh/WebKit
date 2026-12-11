@@ -74,6 +74,10 @@ static ALWAYS_INLINE bool runsInSynchronousModuleQueue(VM& vm, InternalMicrotask
 
 JSPromise* JSPromise::create(VM& vm, Structure* structure)
 {
+#if ENABLE(AOT)
+    // Where this is inlined, the caller's StructureID is decoded before the allocation. See find-structures-decoded-behind-calls.py.
+    structure = WTF::opaque(structure);
+#endif
     JSPromise* promise = new (NotNull, allocateCell<JSPromise>(vm)) JSPromise(vm, structure);
     promise->finishCreation(vm);
     return promise;
@@ -222,7 +226,9 @@ ALWAYS_INLINE bool JSPromise::trySetFirstResolvingFunctionCalled()
 // Reacting to a fulfilled promise changes nothing in it, so any number of threads can await a cached one.
 static ALWAYS_INLINE JSCell* cellToLockForReaction(JSPromise* promise)
 {
-    return threadsEnabled() && promise->status() != JSPromise::Status::Fulfilled ? promise : nullptr;
+    if (threadsEnabled()) [[unlikely]]
+        return promise->status() != JSPromise::Status::Fulfilled ? promise : nullptr;
+    return nullptr;
 }
 
 // A locker in the function itself would cost it its tail calls with the option off.

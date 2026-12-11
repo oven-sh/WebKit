@@ -237,6 +237,9 @@ bool GenericArgumentsImpl<Type>::defineOwnProperty(JSObject* object, JSGlobalObj
         RETURN_IF_EXCEPTION(scope, false);
     } else if (std::optional<uint32_t> optionalIndex = parseIndex(ident)) {
         DeferTerminationForAWhile deferTermination(vm);
+        // Before anything is read, because other threads get at a prototype until they are stopped for a bad time.
+        if (threadsEnabled() && thisObject->mayBePrototype() && descriptor.attributes() & (PropertyAttribute::ReadOnly | PropertyAttribute::Accessor)) [[unlikely]]
+            thisObject->notifyPresenceOfIndexedAccessors(vm);
         uint32_t index = optionalIndex.value();
         bool isMapped = thisObject->isMappedArgument(index);
         PropertyDescriptor newDescriptor = descriptor;

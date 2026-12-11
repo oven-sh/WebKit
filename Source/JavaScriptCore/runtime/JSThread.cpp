@@ -7,6 +7,7 @@
 #include "JSThread.h"
 
 #include "AsyncContextSwapScope.h"
+#include "FunctionPrototype.h"
 #include "GlobalObjectMethodTable.h"
 #include "JSCInlines.h"
 #include "JSCellButterfly.h"
@@ -65,6 +66,7 @@ void resolveOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promise, JS
 JSThread::JSThread(VM& vm, Structure* structure, uint64_t id)
     : Base(vm, structure)
     , m_id(id)
+    , m_starterID(currentID(vm))
 {
 }
 
@@ -83,7 +85,6 @@ JSThread* JSThread::create(VM& vm, Structure* structure, const ArgList& function
     thread->finishCreation(vm);
     thread->m_functionAndArguments.set(vm, thread, values);
     thread->m_moduleClaim = ModuleClaim::claimForNewThread(vm);
-    thread->m_promiseOfStarter.setMayBeNull(vm, thread, ModuleClaim::promiseForNewThread(vm));
 #if USE(BUN_JSC_ADDITIONS)
     thread->m_asyncContext.set(vm, thread, structure->realm()->asyncContextData()->getInternalField(0));
 #endif
@@ -111,10 +112,10 @@ void JSThread::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     auto* thread = uncheckedDowncast<JSThread>(cell);
     ASSERT_GC_OBJECT_INHERITS(thread, info());
     Base::visitChildren(thread, visitor);
-    visitor.append(thread->m_promiseOfStarter);
     visitor.append(thread->m_functionAndArguments);
     visitor.append(thread->m_asyncContext);
     visitor.append(thread->m_result);
+    visitor.append(thread->m_exception);
     visitor.append(thread->m_locals);
 }
 
@@ -127,12 +128,41 @@ JSWeakMap* JSThread::locals(VM& vm)
     return m_locals.get();
 }
 
-// Nobody can handle the rejection of a thread's promise before join() has returned it, so it is not reported until then.
-static void keepPromiseForJoiner(JSPromise* promise)
+// Nobody can handle the rejection of a thread's promise before join() has returned it, so until then it is a failure of the thread.
+void JSThread::keepPromiseForJoiner(VM& vm, JSPromise* promise)
 {
+    auto* onRejected = JSNativeStdFunction::create(vm, realm(), 1, emptyString(), [this](JSGlobalObject* globalObject, CallFrame* callFrame) {
+        didReject(globalObject->vm(), callFrame->argument(0));
+        return encodedJSUndefined();
+    }, this);
     CellLocker locker { promise };
-    if (!promise->isHandled())
-        promise->setFlags(promise->flags() | JSPromise::isKeptForJoinerFlag);
+    if (promise->isHandled() || promise->status() == JSPromise::Status::Fulfilled)
+        return;
+    promise->setFlags(promise->flags() | JSPromise::isKeptForJoinerFlag);
+    if (promise->status() == JSPromise::Status::Rejected) {
+        locker.unlockEarly();
+        return didReject(vm, promise->result());
+    }
+    // With two handlers it is not an inline reaction, which an unhandled promise cannot have.
+    promise->performPromiseThen(vm, realm(), realm()->functionPrototype(), onRejected, JSPromise::create(vm, realm()->promiseStructure()));
+    promise->setFlags(promise->flags() & ~JSPromise::isHandledFlag);
+}
+
+void JSThread::didReject(VM& vm, JSValue reason)
+{
+    Exception* exception = Exception::create(vm, reason, Exception::StackCaptureAction::DoNotCaptureStack);
+#if USE(BUN_JSC_ADDITIONS)
+    exception->setAsyncContext(vm, AsyncContextSwapScope::current(vm, realm()));
+#endif
+    didFail(vm, exception);
+}
+
+void JSThread::didFail(VM& vm, Exception* exception)
+{
+    if (m_hasJoiner.load())
+        return;
+    m_exception.set(vm, this, exception);
+    vm.group()->scheduler().threadDidFail(this);
 }
 
 static void givePromiseToJoiner(JSPromise* promise)
@@ -169,17 +199,38 @@ void JSThread::callFunction(VM& vm)
         if (!scope.clearExceptionExceptTermination())
             return;
         m_didThrow = true;
-        result = exception->value();
-    } else if (auto* promise = dynamicDowncast<JSPromise>(result))
-        keepPromiseForJoiner(promise);
+        m_result.set(vm, this, exception->value());
+        return didFail(vm, exception);
+    }
     m_result.set(vm, this, result);
+    if (auto* promise = dynamicDowncast<JSPromise>(result))
+        keepPromiseForJoiner(vm, promise);
+}
+
+bool JSThread::tryMakeFailureUncaught()
+{
+    if (m_hasJoiner.load())
+        return false;
+    if (m_didThrow || !m_result)
+        return true;
+    auto* promise = uncheckedDowncast<JSPromise>(m_result.get());
+    CellLocker locker { promise };
+    if ((promise->flags() & (JSPromise::isHandledFlag | JSPromise::isKeptForJoinerFlag)) != JSPromise::isKeptForJoinerFlag)
+        return false;
+    promise->markAsHandled();
+    return true;
+}
+
+Exception* JSThread::uncaughtException(VM& vm)
+{
+    vm.didSynchronizeWithOtherThreads();
+    return m_exception ? m_exception.get() : Exception::create(vm, thrownValue(realm()), Exception::StackCaptureAction::DoNotCaptureStack);
 }
 
 void JSThread::didFinish(Ending ending)
 {
     m_ending = ending == Ending::Completed && !m_result ? Ending::Terminated : ending;
     m_locals.clear();
-    m_promiseOfStarter.clear();
     Locker locker { m_lock };
     m_isFinished.store(true);
     m_joiners.wake();
@@ -221,6 +272,9 @@ JSValue JSThread::join(JSGlobalObject* globalObject)
     if (!m_isFinished.load()) {
         checkThreadMayBlock(globalObject, "Thread.prototype.join"_s);
         RETURN_IF_EXCEPTION(scope, { });
+    }
+    m_hasJoiner.store(true);
+    if (!m_isFinished.load()) {
         ModuleClaim::JoinScope joinScope { vm, *this };
         Ref waiter = ThreadWaiter::createSync(vm);
         addJoiner(waiter.copyRef());
@@ -261,6 +315,7 @@ JSPromise* JSThread::asyncJoin(JSGlobalObject* globalObject)
         else
             resolveOnCurrentThread(globalObject, promise, m_result.get(), this);
     };
+    m_hasJoiner.store(true);
     m_hasAsyncJoiner.store(true);
     if (m_isFinished.load())
         settle(globalObject, promise);

@@ -492,6 +492,7 @@ bool instanceOfAndCache(Instance* instance, JSValue value, JSValue constructorVa
     }
 
     JSObject* constructor = asObject(constructorValue);
+    SharedCellLocker locker { cellToLock(constructorValue) };
     const Identifier& hasInstanceSymbol = vm.propertyNames->hasInstanceSymbol;
     createStaticsOnChain(vm, constructor, hasInstanceSymbol.impl());
     Structure* structureBefore = WTF::opaque(constructor->structure());
@@ -1621,13 +1622,12 @@ static UniquedStringImpl* nameOfKeyOfSharedObject(JSValue property)
     return text && text->isAtom() && !parseIndex(*text) ? static_cast<UniquedStringImpl*>(text) : nullptr;
 }
 
-// The object whose property table has the names of a dictionary. No slot is filed for one.
-static JSObject* dictionaryOfSharedObject(JSValue base)
+static bool isSharedDictionary(JSValue base)
 {
     JSObject* object = base.getObject();
     if (Object* compiled = compiledObjectOrNull(object))
         object = compiled->orderWord() & orderWordHasFieldOutsideSlot ? nullptr : extraPropertiesIfCreated(*compiled);
-    return object && object->classInfo() == JSFinalObject::info() && object->structure()->isDictionary() ? object : nullptr;
+    return object && object->classInfo() == JSFinalObject::info() && object->structure()->isDictionary();
 }
 
 static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedStringImpl* uid)
@@ -1637,13 +1637,6 @@ static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedString
     auto scope = DECLARE_THROW_SCOPE(vm);
     ++instance->propertyCaches.slowPathReadCount;
     SharedCellLocker locker { cellToLock(base) };
-    if (JSObject* dictionary = dictionaryOfSharedObject(base)) {
-        unsigned attributes;
-        PropertyOffset offset = dictionary->structure()->get(vm, uid, attributes);
-        if (isValidOffset(offset) && !(attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue))
-            return dictionary->getDirect(offset);
-    }
-
     NamedAccess access { instance, Identifier::fromUid(vm, uid), std::nullopt };
     if (base.isUndefinedOrNull()) [[unlikely]] {
         throwException(globalObject, scope, createNotAnObjectError(globalObject, base, access.ident));
@@ -1658,14 +1651,21 @@ static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedString
 JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedById, EncodedJSValue, (Instance* instance, EncodedJSValue base, uint32_t key))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetSharedById);
+    vm.didSynchronizeWithOtherThreads();
     OPERATION_RETURN(scope, JSValue::encode(getOfSharedObject(instance, JSValue::decode(base), identifierAt(instance, key).impl())));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedProperty))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetSharedByVal);
+    vm.didSynchronizeWithOtherThreads();
     JSValue base = JSValue::decode(encodedBase);
     JSValue property = JSValue::decode(encodedProperty);
+    SharedCellLocker locker { cellToLock(base) };
+    if (property.isString() && isSharedDictionary(base)) {
+        if (EncodedJSValue found = operationAOTGetByValGeneric(instance, base.asCell(), property.asCell()))
+            OPERATION_RETURN(scope, found);
+    }
     UniquedStringImpl* uid = base.isCell() ? nameOfKeyOfSharedObject(property) : nullptr;
     OPERATION_RETURN(scope, JSValue::encode(uid ? getOfSharedObject(instance, base, uid) : getByVal(instance, base, property)));
 }
@@ -1681,18 +1681,32 @@ static void putToSharedObject(Instance* instance, JSValue base, UniquedStringImp
         return;
     }
     scope.release();
+    if (mode != PutMode::Define && tryReplaceGlobalProperty(instance, vm, base, uid, value))
+        return;
     CellLocker locker { cellToLock(base) };
     LookByName look(vm, base, uid);
     const Slot* filed = base.isObject() ? findSlotOfSharedObject(instance, base.asCell()->structure(), uid, accessFor(mode)) : nullptr;
     if (base.isObject() && (!filed || base.asCell()->type() == SlimClosureType))
         return putAndCache(access, base.asCell(), value, mode);
 
+    const Slot::Kind kind = filed ? filed->kind : Slot::Kind::Empty;
+    if (kind == Slot::Kind::FieldCreation && !uid->isSymbol()) {
+        Object& object = *compiledObjectOrNull(base);
+        State& state = object.state();
+        const FieldData* field = object.fieldNamed(state, uid);
+        if (field && !object.isInSlot(*field) && canCreateFieldInSlot(vm, object, *field) && tryCreateField(vm, state, object, *field, value))
+            return;
+    } else if (kind == Slot::Kind::ExtraPropertyAddition) {
+        using enum Object::ExtraPropertyStoreFlag;
+        auto stored = compiledObjectOrNull(base)->tryStoreExtraProperty(vm, uid, value, { IsKnownNotToBeField, IsDefinition, NamesExtraPropertiesStructure });
+        if (stored.kind != Object::ExtraPropertyStore::NotHandled)
+            return;
+    }
     PutPropertySlot slot(base, mode != PutMode::Sloppy, PutPropertySlot::PutById);
     if (mode == PutMode::Define && base.isObject())
         defineDataProperty(instance, asObject(base), access.ident, value, slot);
     else if (Object* object = compiledObjectOrNull(base)) {
-        bool chainLetsStoresPass = filed->kind == Slot::Kind::FieldCreation;
-        Object::putWithKnownField(object, globalObject, access.ident, value, slot, object->fieldNamed(object->state(), access.ident), chainLetsStoresPass);
+        Object::putWithKnownField(object, globalObject, access.ident, value, slot, object->fieldNamed(object->state(), access.ident));
         Object::ensureStructureForExtraPropertiesIfNeeded(vm, object);
     } else
         base.putInline(globalObject, access.ident, value, slot);
@@ -1701,6 +1715,7 @@ static void putToSharedObject(Instance* instance, JSValue base, UniquedStringImp
 JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedById, void, (Instance* instance, EncodedJSValue base, uint32_t key, EncodedJSValue value, uint32_t putMode))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTPutSharedById);
+    vm.didSynchronizeWithOtherThreads();
     putToSharedObject(instance, JSValue::decode(base), identifierAt(instance, key).impl(), JSValue::decode(value), static_cast<PutMode>(putMode));
     OPERATION_RETURN(scope);
 }
@@ -1708,6 +1723,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedById, void, (Instance* instance, E
 JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedByVal, void, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedProperty, EncodedJSValue encodedValue, uint32_t putMode))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTPutSharedByVal);
+    vm.didSynchronizeWithOtherThreads();
     JSValue base = JSValue::decode(encodedBase);
     JSValue property = JSValue::decode(encodedProperty);
     JSValue value = JSValue::decode(encodedValue);
@@ -1724,6 +1740,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedByVal, void, (Instance* instance, 
     }
 
     CellLocker locker { cellToLock(base) };
+    if (property.isString() && isSharedDictionary(base) && operationAOTPutByValGeneric(instance, base.asCell(), property.asCell(), encodedValue) == static_cast<size_t>(LeafAnswer::Yes))
+        OPERATION_RETURN(scope);
     UniquedStringImpl* uid = base.isObject() ? nameOfKeyOfSharedObject(property) : nullptr;
     if (uid && findSlotOfSharedObject(instance, base.asCell()->structure(), uid, SlotAccess::Store))
         putToSharedObject(instance, base, uid, value, mode);
@@ -1746,7 +1764,7 @@ static bool hasOfSharedObject(Instance* instance, JSValue base, UniquedStringImp
     SharedCellLocker locker { cellToLock(object) };
     if (!uid)
         return hasByValAndCache(instance, object, property, isIn);
-    if (base.isObject() && !dictionaryOfSharedObject(base) && !findSlotOfSharedObject(instance, object->structure(), uid, SlotAccess::Read))
+    if (base.isObject() && !isSharedDictionary(base) && !findSlotOfSharedObject(instance, object->structure(), uid, SlotAccess::Read))
         return hasAndCache(instance, object, { uid, std::nullopt }, isIn);
     return isIn ? object->hasProperty(globalObject, PropertyName(uid)) : object->hasOwnProperty(globalObject, PropertyName(uid));
 }
@@ -1754,12 +1772,14 @@ static bool hasOfSharedObject(Instance* instance, JSValue base, UniquedStringImp
 JSC_DEFINE_JIT_OPERATION(operationAOTHasSharedById, size_t, (Instance* instance, EncodedJSValue base, uint32_t key, uint32_t isIn))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTHasSharedById);
+    vm.didSynchronizeWithOtherThreads();
     OPERATION_RETURN(scope, hasOfSharedObject(instance, JSValue::decode(base), identifierAt(instance, key).impl(), { }, isIn));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTHasSharedByVal, size_t, (Instance* instance, EncodedJSValue base, EncodedJSValue encodedProperty, uint32_t isIn))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTHasSharedByVal);
+    vm.didSynchronizeWithOtherThreads();
     JSValue property = JSValue::decode(encodedProperty);
     OPERATION_RETURN(scope, hasOfSharedObject(instance, JSValue::decode(base), nameOfKeyOfSharedObject(property), property, isIn));
 }

@@ -8,6 +8,7 @@
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/ScriptFetchParameters.h>
 #include <JavaScriptCore/ThreadLocks.h>
+#include <wtf/ScopedLambda.h>
 #include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/text/UniquedStringImpl.h>
 
@@ -99,7 +100,6 @@ public:
 
     // For JSThread.
     static RefPtr<Record> claimForNewThread(VM&);
-    static JSPromise* promiseForNewThread(VM&);
     class JoinScope {
         WTF_MAKE_NONCOPYABLE(JoinScope);
     public:
@@ -111,6 +111,8 @@ public:
     };
 
 private:
+    // That of the async function that is running.
+    static JSPromise* promiseForNewThread(VM&);
     JS_EXPORT_PRIVATE void acquire(VM&, const void* key, UniquedStringImpl* name);
     JS_EXPORT_PRIVATE void takeSlow(VM&, CyclicModuleRecord*);
     JS_EXPORT_PRIVATE void releaseSlow();
@@ -119,6 +121,9 @@ private:
     Record* m_record { nullptr };
     bool m_isCyclic { false };
 };
+
+// Follows the reactions of a promise to the top-level awaits that wait for it, until the function returns true for one.
+bool anyModuleAwaits(JSPromise*, const ScopedLambda<bool(AbstractModuleRecord*)>&);
 
 // The rest is for threadsEnabled() only, under a ModuleLocker.
 

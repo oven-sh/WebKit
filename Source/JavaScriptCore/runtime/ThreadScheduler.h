@@ -14,6 +14,7 @@
 
 namespace JSC {
 
+class Exception;
 class JSPromise;
 
 // A thread's wait for something that another thread does. Either the thread sleeps, or it has a promise that keeps its event
@@ -74,6 +75,8 @@ public:
         virtual void runNativeThread(const ScopedLambda<void()>& body) { body(); }
         virtual void didCreateVM(VM&, JSGlobalObject*) { }
         virtual void willDestroyVM(VM&) { }
+        // It may be waiting in the middle of a call to JavaScript.
+        virtual void releaseMemoryOfIdleThread(VM&) { }
 
         // On the thread that calls `new Thread`. Each call is followed by one of didFinishThread().
         virtual void willStartThread(VM&, JSGlobalObject*) { }
@@ -85,6 +88,10 @@ public:
         JS_EXPORT_PRIVATE virtual void didRequestTermination(VM&);
         // For a client that calls resumeThread().
         virtual JSGlobalObject* realmToResumeIn(VM&) { return nullptr; }
+        // On any thread, for any VM. Its event loop has to call checkFailedThread() in a task, and to stay alive for that.
+        JS_EXPORT_PRIVATE virtual void scheduleCheckOfFailedThread(VM&);
+        // On the root VM's thread.
+        JS_EXPORT_PRIVATE virtual void reportUncaughtException(JSGlobalObject*, Exception*);
     };
 
     explicit ThreadScheduler(VMGroup&);
@@ -92,6 +99,7 @@ public:
 
     // Before the first thread starts.
     void setClient(std::unique_ptr<Client>&& client) { m_client = WTF::move(client); }
+    Client& client() const { return *m_client; }
 
     uint64_t takeThreadID() { return ++m_lastThreadID; }
     bool tryStart(VM&, JSThread*);
@@ -99,10 +107,15 @@ public:
     // Each call is followed by one of Client::didFinishThread(), unless the threads are shut down first.
     JS_EXPORT_PRIVATE void resumeThread(VM&);
 
+    // The failure is an uncaught exception, unless the thread has been joined when its starter's event loop comes to it.
+    void threadDidFail(JSThread*);
+    // False if there was none for this VM.
+    JS_EXPORT_PRIVATE bool checkFailedThread(VM&);
+
     // From any thread. The running threads end as soon as they can, and no other starts until they have.
     JS_EXPORT_PRIVATE void terminateThreads();
     bool isTerminating() const { return m_isTerminating.load(); }
-    // On the root VM's thread. False if that VM has been asked to terminate.
+    // On the root VM's thread, which checks failed threads meanwhile. False if that VM has been asked to terminate.
     JS_EXPORT_PRIVATE bool waitUntilNoThreadRuns();
 
     // On the root VM's thread. Terminates the threads and returns when each has been through Client::willDestroyVM().
@@ -131,6 +144,13 @@ private:
     void didFinishJob(VM&);
     bool hasRunnerWithJob() const;
 
+    struct Failure {
+        JSThread* thread;
+        VM* checker;
+        bool isUncaught;
+    };
+    VM& addFailure(JSThread*, bool isUncaught);
+
     VMGroup& m_group;
     std::unique_ptr<Client> m_client;
     std::atomic<uint64_t> m_lastThreadID { 0 };
@@ -149,6 +169,7 @@ private:
     Teardown m_teardown { Teardown::None };
     unsigned m_numberOfRunnersReadyForDestruction { 0 };
     ThreadWaiterQueue m_waitersForAllThreads;
+    Deque<Failure> m_failures;
 
     struct PropertyWaiters {
         // So that a notify that nobody waits for writes nothing here. Waiting and notifying are ordered by the object's lock.

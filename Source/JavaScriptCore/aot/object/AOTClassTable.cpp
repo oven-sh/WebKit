@@ -418,7 +418,10 @@ void ClassTable::rememberClassConstructedBy(FunctionID function, const LayoutDat
 {
     uint32_t offset = m_tables.offsetOf(&classLayout);
     ASSERT(offset == findOffsetOfClassConstructedBy(m_tables, function));
-    m_classesOfFunctionsAsked[function.index() % numberOfClassesOfFunctionsAsked].store(static_cast<uint64_t>(function.index()) << 32 | isAnswered | offset, std::memory_order_relaxed);
+    std::atomic<uint64_t>& place = m_classesOfFunctionsAsked[function.index() % numberOfClassesOfFunctionsAsked];
+    uint64_t answer = static_cast<uint64_t>(function.index()) << 32 | isAnswered | offset;
+    if (place.load(std::memory_order_relaxed) != answer)
+        place.store(answer, std::memory_order_relaxed);
 }
 
 const LayoutData* ClassTable::classConstructedBy(FunctionID function) const
@@ -698,16 +701,17 @@ bool ClassTable::rememberStructureOfInstances(VM& vm, JSCell* cell, const Layout
     RELEASE_ASSERT(offsetOfProperties);
     size_t numberOfFields = m_tables.at<PropertiesOfHeirsData>(offsetOfProperties)->numberOfNames;
     RELEASE_ASSERT(!(offsetOfStructures % alignof(StructuresOfHeir)) && offsetOfStructures + StructuresOfHeir::sizeWithDisplacementsOfFields(numberOfFields) <= m_tables.instanceSizes.sizeOfStatics);
-    auto& structures = *reinterpret_cast<StructuresOfHeir*>(caches().instance.statics() + offsetOfStructures);
-    SharedCellLocker threadLocker { cell->isObject() ? cell : nullptr };
+    SharedCellLocker threadLocker { objectToLock(cell) };
+    Caches& caches = this->caches();
+    auto& structures = *reinterpret_cast<StructuresOfHeir*>(caches.instance.statics() + offsetOfStructures);
     uint32_t structureID = cell->structureID().bits();
-    VerdictOnStructureOfHeir& verdict = caches().newestVerdictsOnStructuresOfHeirs[indexOfVerdictOnStructureOfHeir(structureID, offsetOfStructures)];
+    VerdictOnStructureOfHeir& verdict = caches.newestVerdictsOnStructuresOfHeirs[indexOfVerdictOnStructureOfHeir(structureID, offsetOfStructures)];
     if (verdict.speaksOf(structureID, offsetOfStructures)) {
         structures.layAtBack(structureID, verdict.passes());
         return verdict.passes();
     }
     uint64_t keyOfVerdict = static_cast<uint64_t>(structureID) << 32 | offsetOfStructures;
-    if (auto earlier = caches().verdictsOnStructuresOfHeirs.find(keyOfVerdict); earlier != caches().verdictsOnStructuresOfHeirs.end()) {
+    if (auto earlier = caches.verdictsOnStructuresOfHeirs.find(keyOfVerdict); earlier != caches.verdictsOnStructuresOfHeirs.end()) {
         verdict = { structureID, static_cast<uint32_t>(*earlier) };
         structures.layAtBack(structureID, verdict.passes());
         return verdict.passes();
@@ -715,9 +719,9 @@ bool ClassTable::rememberStructureOfInstances(VM& vm, JSCell* cell, const Layout
     countEvent(vm, RuntimeCounterID::BuiltinSubclassStructuresExamined);
     bool tells = structureTellsInstancesOf(classLayout, cell, structures.displacementsOfFields(numberOfFields));
     verdict = { structureID, offsetOfStructures | (tells ? VerdictOnStructureOfHeir::passesBit : 0) };
-    caches().verdictsOnStructuresOfHeirs.add(keyOfVerdict | (tells ? VerdictOnStructureOfHeir::passesBit : 0));
+    caches.verdictsOnStructuresOfHeirs.add(keyOfVerdict | (tells ? VerdictOnStructureOfHeir::passesBit : 0));
     if (structures.holdsNoStructure())
-        caches().offsetsOfStructuresOfHeirsInUse.append(offsetOfStructures);
+        caches.offsetsOfStructuresOfHeirsInUse.append(offsetOfStructures);
     structures.layInFront(structureID, tells);
     return tells;
 }
@@ -1797,13 +1801,14 @@ bool ClassTable::tryDefineAgainWithKeptStructures(JSGlobalObject* globalObject, 
 
 Closure* ClassTable::defineClassWhereItIsEvaluated(JSGlobalObject* globalObject, Closure* allocated, const LayoutData& classLayout, JSValue parent, JSValue prototypeParent)
 {
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     DefinitionScope definitionScope(*this, classLayout);
     FunctionID constructor = functionOfOwnClosure(*allocated);
     JSCell* registered = m_state.objects->closures.closureIfCreated(constructor);
     auto* only = hasOneClassObject(classLayout) ? dynamicDowncast<Closure>(registered) : nullptr;
     Closure* classObject = only ? only : allocated;
     defineClass(globalObject, classObject, classLayout, parent, prototypeParent, constructor, registered);
-    return classObject;
+    return scope.exception() ? nullptr : classObject;
 }
 
 void ClassTable::defineClass(JSGlobalObject* globalObject, Closure* classObject, const LayoutData& classLayout, JSValue parent, JSValue prototypeParent)

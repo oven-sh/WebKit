@@ -254,7 +254,11 @@ static ALWAYS_INLINE void forEachInFastArray(JSGlobalObject* globalObject, JSVal
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     for (unsigned index = 0; index < array->length(); ++index) {
-        JSValue nextValue = array->getIndex(globalObject, index);
+        JSValue nextValue;
+        if (!threadsEnabled() && (hasContiguous(array->indexingType()) || hasInt32(array->indexingType()))) [[likely]]
+            nextValue = array->butterfly()->contiguous().at(array, index).get();
+        if (!nextValue)
+            nextValue = array->getIndex(globalObject, index);
         RETURN_IF_EXCEPTION(scope, void());
         callback(vm, globalObject, nextValue);
         if (scope.exception()) [[unlikely]] {

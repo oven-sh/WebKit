@@ -1270,6 +1270,11 @@ void Modules::forgetMockThatWaits(ModuleID module)
 bool Modules::runPendingMockSlow(ModuleID module)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    // A load that begins while a factory runs is taken for the factory's own, so other threads wait.
+    bool wasPending = m_modulesWithPendingMock.get(module.index());
+    ModuleClaim claim { *m_instance.vm, &m_modulesWithRunningFactory };
+    if (threadsEnabled() && (scope.exception() || (wasPending && !m_modulesWithPendingMock.get(module.index())))) [[unlikely]]
+        return false;
     MockDoor door(this, module, "runMock"_s);
     if (isMockLingering(module)) {
         removeLingeringMock(module);
@@ -2836,6 +2841,10 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
 {
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (threadsEnabled() && m_mockOperations) [[unlikely]] {
+        ModuleClaim::waitFor(*m_instance.vm, &m_modulesWithRunningFactory);
+        RETURN_IF_EXCEPTION(scope, false);
+    }
     if (!m_linksOfLoadsThatMayFail.isEmpty()) [[unlikely]]
         meetLinksOfLoadsThatMayFail(root);
     bool isRequireBlocked = false;
@@ -2912,6 +2921,7 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
     bool hasEvaluatedCommonJSModules = false;
     bool hasPendingFactory = isRequireBlocked;
     BitVector reached(m_table.size());
+    BitVector calledAfterMocksBelow(m_table.size());
     bool isBreadthFirst = isRequired || ofThread().evaluatesSynchronously;
     struct FailedRequest {
         ModuleID mocked;
@@ -2937,6 +2947,7 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
         if (work.isEmpty()) {
             hasCalledOrdinaryFactories = true;
             reached.clearAll();
+            calledAfterMocksBelow.clearAll();
             work.append({ root, ModuleID() });
         }
         auto [module, importer, depth] = isBreadthFirst ? work.takeFirst() : work.takeLast();
@@ -2966,6 +2977,22 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
             isPutAside = !hasCalledOrdinaryFactories || *endsBeforeLink;
             hasPutMockAside |= isPutAside && !*endsBeforeLink;
         }
+        if (runsMock && !isPutAside && !isBreadthFirst && isImportedByStatement && m_mocksRetriedAfterFailure.get(module.index()) && !calledAfterMocksBelow.quickSet(module.index())) {
+            // `bun test` loads the original before it calls a factory that asks for it, so the factories of what is mocked below the original have been called.
+            BitVector below = importClosureOfOriginal(module);
+            Vector<ModuleID, 2> mocksBelow;
+            for (size_t mocked : m_modulesWithPendingMock) {
+                if (below.get(mocked) && m_mocksRetriedAfterFailure.get(mocked) && !reached.quickGet(mocked) && !calledAfterMocksBelow.quickGet(mocked))
+                    mocksBelow.append(ModuleID(mocked));
+            }
+            if (!mocksBelow.isEmpty()) {
+                reached.quickClear(module.index());
+                work.append({ module, importer, depth });
+                for (ModuleID mocked : mocksBelow)
+                    work.append({ mocked, module, depth + 1 });
+                continue;
+            }
+        }
         if (runsMock && !isPutAside) {
             if (walksInFrontOfMocks && isImportedByStatement && !hasEvaluatedCommonJSModules) [[unlikely]] {
                 hasEvaluatedCommonJSModules = true;
@@ -2981,6 +3008,7 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
                 }
                 if (*hasRun) {
                     reached.clearAll();
+                    calledAfterMocksBelow.clearAll();
                     work.clear();
                     work.append({ root, ModuleID() });
                     continue;

@@ -9,6 +9,7 @@
 
 #include <JavaScriptCore/AOTSlotRepresentation.h>
 #include <JavaScriptCore/Structure.h>
+#include <JavaScriptCore/ThreadLocks.h>
 #include <JavaScriptCore/WriteBarrier.h>
 #include <bit>
 #include <optional>
@@ -64,6 +65,7 @@ public:
         bool reportsReplacements { false };
         bool hasExtraProperties { false };
         bool hasSpareWord { false };
+        bool isRestricted { false };
         Structure* extraPropertiesStructure { nullptr };
         JSObject* heldExtraProperties { nullptr };
         std::optional<std::span<const uint16_t>> outOfLineKeyOrder;
@@ -113,7 +115,11 @@ public:
         return named && !named->isDictionary();
     }
     uint16_t extraPropertiesCellSize() const { return hasExtraProperties() ? m_extraKeysAndCellSize.extraPropertiesCellSize : 0; }
-    void setSuccessorByPrivateName(VM& vm, CompiledStructure* successor) { m_successorByPrivateName.set(vm, this, successor); }
+    void setSuccessorByPrivateName(VM& vm, CompiledStructure* successor)
+    {
+        if (m_successorByPrivateName.get() != successor)
+            m_successorByPrivateName.set(vm, this, successor);
+    }
     const uint64_t* wordsOfObjectWithoutFields() const { return m_wordsOfObjectWithoutFields; }
     void setWordsOfObjectWithoutFields(const uint64_t* words) { m_wordsOfObjectWithoutFields = words; }
     JSObject* heldExtraProperties() const
@@ -249,6 +255,7 @@ public:
         auto* structure = const_cast<CompiledStructure*>(this);
         structure->m_listedFields = listed.fields;
         structure->m_listedSize = static_cast<uint16_t>(listed.size);
+        publicationFence();
         structure->m_listedOrderAndCount = listed.orderAndCount;
     }
 

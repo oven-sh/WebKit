@@ -6,6 +6,7 @@
 #include "config.h"
 #include "ThreadLocks.h"
 
+#include "CellLockValidation.h"
 #include "JSCInlines.h"
 #include "VMGroup.h"
 #include <thread>
@@ -43,6 +44,7 @@ struct Entry {
     uint8_t slot { 0 };
 
     bool keepsOthersOut() const { return hold == Hold::Bit || hold == Hold::Borrowed; }
+    bool isOfEngine() const { return kind == Kind::Engine || kind == Kind::Group; }
 };
 
 // The list of these only grows. That of a thread which has ended goes to the next one.
@@ -59,6 +61,8 @@ struct alignas(128) ThreadRecord {
     alignas(64) ThreadRecord* next { nullptr };
     std::atomic<bool> isInUse { true };
     Vector<Entry> entries;
+    // What the thread has had to give up for the lock that it is taking. It only grows, so two threads cannot take turns for ever.
+    Vector<Word*> wordsInTheWay;
 };
 
 struct CurrentThread {
@@ -150,11 +154,17 @@ static bool hasExclusiveEntryOf(std::span<Entry> entries, Word& word)
     });
 }
 
+// Whoever took these did not choose what is locked inside them, and counts on keeping them.
+static std::span<Entry> entriesUpToLastOfEngine(std::span<Entry> entries)
+{
+    while (!entries.empty() && !entries.back().isOfEngine())
+        dropLast(entries);
+    return entries;
+}
+
 static bool areAllOfCells(std::span<Entry> entries)
 {
-    return std::ranges::none_of(entries, [](auto& entry) {
-        return entry.kind == Kind::Engine || entry.kind == Kind::Group;
-    });
+    return entriesUpToLastOfEngine(entries).empty();
 }
 
 static ALWAYS_INLINE bool trySetHeldBit(Word& word, uint8_t bits)
@@ -388,10 +398,22 @@ private:
         BorrowEarlierGroupLock,
         BorrowGroupLock,
         BorrowState,
-        BackOffFromEngine,
+        BackOffInsideEngine,
+        BackOffFromCellAroundEngine,
     };
 
-    static WayOut wayOut(Waiter& waiter, Waiter& blocker)
+    bool isInTheWay(Waiter& holder, Entry& entry, const Waiters& cycle) const
+    {
+        return entry.hold != Hold::None && cycle.containsIf([&](Waiter* other) {
+            if (!other->numberOfBorrowers)
+                return &other->word() == entry.word;
+            return m_loans.containsIf([&](auto& loan) {
+                return loan.borrower == holder.thread && loan.lender == other && loan.word == entry.word;
+            });
+        });
+    }
+
+    WayOut wayOut(Waiter& waiter, Waiter& blocker, const Waiters& cycle) const
     {
         // What is locked inside a lock of the engine is not up to whoever locked the cell around it.
         if (waiter.kind == Kind::SharedCell || waiter.isCollector)
@@ -403,10 +425,15 @@ private:
         }
         if (waiter.kind == Kind::Engine)
             return blocker.kind == Kind::Group ? WayOut::BorrowStateAtGroupLock : WayOut::BorrowState;
-        return areAllOfCells(waiter.entries) ? WayOut::BackOffFromCells : WayOut::BackOffFromEngine;
+        if (areAllOfCells(waiter.entries))
+            return WayOut::BackOffFromCells;
+        bool losesOuterCell = std::ranges::any_of(entriesUpToLastOfEngine(waiter.entries), [&](auto& entry) {
+            return !entry.isOfEngine() && isInTheWay(waiter, entry, cycle);
+        });
+        return losesOuterCell ? WayOut::BackOffFromCellAroundEngine : WayOut::BackOffInsideEngine;
     }
 
-    // A thread that wants to change a cell backs off: it lets go of everything and starts again. Any other borrows: it goes
+    // A thread that wants to change a cell backs off: it lets go of its cells and starts again. Any other borrows: it goes
     // ahead without the lock, and the holders stay where they are until it unlocks.
     std::optional<Outcome> tryBreakDeadlock(Waiter& self)
     {
@@ -440,7 +467,7 @@ private:
                 continue;
             WayOut way { };
             for (Waiter* blocker : blockers[i])
-                way = std::max(way, wayOut(*cycle[i], *blocker));
+                way = std::max(way, wayOut(*cycle[i], *blocker, cycle));
             if (!best || way < bestWay) {
                 best = cycle[i];
                 bestWay = way;
@@ -450,8 +477,14 @@ private:
             best->condition.notifyOne();
             return std::nullopt;
         }
-        if (self.wantsToChangeCell())
+        if (self.wantsToChangeCell()) {
+            self.thread->wordsInTheWay.appendIfNotContains(&self.word());
+            for (Entry& entry : entriesUpToLastOfEngine(self.entries)) {
+                if (isInTheWay(self, entry, cycle))
+                    self.thread->wordsInTheWay.appendIfNotContains(entry.word);
+            }
             return Outcome::MustBackOff;
+        }
 
         for (Waiter* lender : blockers.first()) {
             ++lender->numberOfBorrowers;
@@ -562,10 +595,29 @@ static void releaseAll()
         release(*entry);
 }
 
+static void backOff(Entry& wanted, Kind kind)
+{
+    auto entries = entriesBelow(s_current.top);
+    size_t numberOfOuterEntries = entriesUpToLastOfEngine(entries).size();
+    do {
+        for (size_t i = entries.size(); i--;) {
+            if (i >= numberOfOuterEntries || s_current.record->wordsInTheWay.contains(entries[i].word))
+                release(entries[i]);
+        }
+        // The others have got past the deadlock when the lock can be had.
+    } while (!tryAcquireExclusive(wanted, kind));
+    release(wanted);
+}
+
 // That entry and those above it.
 static void acquireFrom(Entry* entry, const JSCell* cell)
 {
+    s_current.record->wordsInTheWay.shrink(0);
     while (entry != s_current.top) {
+        if (entry->hold != Hold::None) {
+            ++entry;
+            continue;
+        }
         Word& word = *entry->word;
         // A recursion can have many entries, and none of them holds a word that has neither bit.
         auto outerEntries = word.load(std::memory_order_relaxed) & lockBits ? entriesBelow(entry) : std::span<Entry> { };
@@ -574,10 +626,7 @@ static void acquireFrom(Entry* entry, const JSCell* cell)
             if (!outermost)
                 acquireShared(*entry, cell);
         } else if (!hasExclusiveEntryOf(outerEntries, word) && !tryAcquireExclusive(outermost ? *outermost : *entry, entry->kind)) {
-            // The others have got past the deadlock when the lock can be had.
-            releaseAll();
-            tryAcquireExclusive(outermost ? *outermost : *entry, entry->kind);
-            releaseAll();
+            backOff(outermost ? *outermost : *entry, entry->kind);
             entry = entriesBelow(entry).data();
             continue;
         }
@@ -697,11 +746,22 @@ static ALWAYS_INLINE void sleepForTesting()
 #endif
 }
 
+// Between a cell's lock and this one lies a lock of the engine, so the object has to be new or locked already: rule 7.
+static ALWAYS_INLINE void validateOrder(Word& word, Kind kind)
+{
+    if (!ASSERT_ENABLED || !Options::validateCellLocks() || kind != Kind::Cell)
+        return;
+    auto* cell = std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(&word) - ThreadLocks::offsetOfWordInCell);
+    if (cell->isObject() && !std::ranges::all_of(entriesUpToLastOfEngine(activeEntries()), &Entry::isOfEngine))
+        CellLockValidation::willWrite(cell);
+}
+
 } // namespace ThreadLocksInternal
 
 void ThreadLocks::lock(Word& word, Kind kind)
 {
     ThreadLocksInternal::sleepForTesting();
+    ThreadLocksInternal::validateOrder(word, kind);
     ThreadLocksInternal::lock(word, kind);
 }
 

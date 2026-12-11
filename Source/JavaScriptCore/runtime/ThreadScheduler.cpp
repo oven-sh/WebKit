@@ -10,12 +10,16 @@
 #include "AOTModuleHost.h"
 #include "AddressSpaceBudget.h"
 #include "FunctionPrototype.h"
+#include "GlobalObjectMethodTable.h"
 #include "JSCInlines.h"
 #include "JSPromise.h"
 #include "JSThread.h"
+#include "MarkedBlockCage.h"
 #include "TopExceptionScope.h"
 #include "VMEntryScope.h"
+#include <wtf/OSAllocator.h>
 #include <wtf/RunLoop.h>
+#include <wtf/StackPointer.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC {
@@ -130,6 +134,20 @@ void ThreadScheduler::Client::didRequestTermination(VM& vm)
     });
 }
 
+void ThreadScheduler::Client::scheduleCheckOfFailedThread(VM& vm)
+{
+    vm.runLoop().dispatch([apiLock = Ref { vm.apiLock() }] {
+        Locker locker { apiLock.get() };
+        if (RefPtr vm = apiLock->vm())
+            vm->group()->scheduler().checkFailedThread(*vm);
+    });
+}
+
+void ThreadScheduler::Client::reportUncaughtException(JSGlobalObject* globalObject, Exception* exception)
+{
+    globalObject->globalObjectMethodTable()->reportUncaughtExceptionAtEventLoop(globalObject, exception);
+}
+
 struct ThreadScheduler::Runner {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Runner);
 
@@ -150,20 +168,53 @@ ThreadScheduler::~ThreadScheduler() = default;
 
 namespace {
 
-// A VM cannot fail to be made. So under a limit on address space a compiled program asks for the room first.
+// A thread is refused while the process can still allocate, and start the collector's threads.
+static bool tryWhileLeavingRoom(NOESCAPE const Invocable<bool()> auto& map)
+{
+    constexpr size_t size = 128 * MB;
+    void* room = OSAllocator::tryReserveAndCommit(size);
+    if (!room)
+        return false;
+    bool didMap = map();
+    OSAllocator::releaseDecommitted(room, size, 0);
+    return didMap;
+}
+
+// A VM cannot fail to be made. So what it needs for compiled code is mapped first, by the thread that can throw.
 class RoomForVMOfThread {
 public:
 #if ENABLE(AOT)
-    bool tryReserve(VM& vm)
+    explicit RoomForVMOfThread(JSGlobalObject* realm)
+        : m_instance(realm->aotTableInstance())
     {
-        constexpr bool leavesRoomForEachStartingThread = true;
-        if (vm.hasCompiledCode())
-            m_pages = AOT::tryReservePagesForNewThread(leavesRoomForEachStartingThread);
-        return !m_pages.isRefused;
     }
 
-    void release() const { AOT::releasePagesForNewThread(m_pages.pages); }
-    void adopt() const { AOT::adoptPagesForNewThread(m_pages.pages); }
+    bool tryReserve(VM& vm, unsigned numberOfVMs)
+    {
+        if (!vm.hasCompiledCode())
+            return tryWhileLeavingRoom([] { return true; });
+        constexpr bool leavesRoomForEachStartingThread = true;
+        m_pages = AOT::tryReservePagesForNewThread(leavesRoomForEachStartingThread);
+        auto map = [&] {
+            return m_mappings.tryMap(vm, m_instance, !m_pages.pages) && AOT::tryReserveStructureRows(numberOfVMs);
+        };
+        if (!m_pages.isRefused && (m_pages.pages ? map() : tryWhileLeavingRoom(map)))
+            return true;
+        release();
+        return false;
+    }
+
+    void release() const
+    {
+        AOT::releasePagesForNewThread(m_pages.pages);
+        m_mappings.release();
+    }
+
+    void adopt() const
+    {
+        AOT::adoptPagesForNewThread(m_pages.pages);
+        m_mappings.adopt();
+    }
 
     static void didCreateVM(VM& vm, JSGlobalObject* realm)
     {
@@ -175,9 +226,12 @@ public:
     }
 
 private:
+    AOT::Instance* m_instance;
     AOT::PagesForNewThread m_pages;
+    AOT::MappingsForNewThread m_mappings;
 #else
-    bool tryReserve(VM&) { return true; }
+    explicit RoomForVMOfThread(JSGlobalObject*) { }
+    bool tryReserve(VM&, unsigned) { return tryWhileLeavingRoom([] { return true; }); }
     void release() const { }
     void adopt() const { }
     static void didCreateVM(VM&, JSGlobalObject*) { }
@@ -186,14 +240,37 @@ private:
 
 } // anonymous namespace
 
+// A new heap takes a block for each kind of cell before its thread can be given an error.
+static bool cageHasRoomForThread(VM& vm)
+{
+    if (!MarkedBlockCage::isRequired())
+        return true;
+    MarkedBlockCage& cage = vm.heap.cage();
+    if (static_cast<uint64_t>(cage.usedIndices().count) << MarkedBlockCage::shift < g_jscConfig.markedBlockCageSize / 2)
+        return true;
+    auto hasRoom = [&] {
+        std::array<void*, 128> blocks;
+        size_t count = 0;
+        while (count < blocks.size() && (blocks[count] = cage.tryAllocateAligned(MarkedBlock::blockSize, MarkedBlock::blockSize)))
+            ++count;
+        for (void* block : std::span { blocks }.first(count))
+            cage.free(block);
+        return count == blocks.size();
+    };
+    return hasRoom() || (vm.heap.tryCollectForExhaustedCage(nullptr, nullptr) && hasRoom());
+}
+
 bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
 {
+    if (!cageHasRoomForThread(vm))
+        return false;
     if (!m_group.hasThreads()) {
         vm.ensureTerminationException();
         m_group.willStartFirstThread();
     }
     m_client->willStartThread(vm, thread->realm());
 
+    RoomForVMOfThread room { thread->realm() };
     auto handOver = [&] {
         Locker locker { m_lock };
         if (isTerminating())
@@ -201,8 +278,9 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
         if (m_idleRunners.isEmpty()) {
             if (m_runners.size() - m_numberOfRetiredRunners >= Options::maxJSThreads())
                 return false;
-            RoomForVMOfThread room;
-            if (!room.tryReserve(vm))
+            // With the root and the new one. So far only the runners that failed to run are ready for destruction.
+            unsigned numberOfVMs = m_runners.size() - m_numberOfRunnersReadyForDestruction + 2;
+            if (!room.tryReserve(vm, numberOfVMs))
                 return false;
             auto runner = makeUnique<Runner>();
             auto entry = [this, room, runner = runner.get()] {
@@ -210,7 +288,10 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
                 m_client->runNativeThread([&] {
                     didRun = true;
                     room.adopt();
+                    // Not the frame address of run(), which on Windows is below its variables.
+                    VMGroup::setOriginOfCurrentStack(currentStackPointer());
                     run(*runner);
+                    VMGroup::setOriginOfCurrentStack(nullptr);
                 });
                 if (!didRun) {
                     room.release();
@@ -238,9 +319,8 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
     return false;
 }
 
-void ThreadScheduler::run(Runner& runner)
+NEVER_INLINE void ThreadScheduler::run(Runner& runner)
 {
-    VMGroup::setOriginOfCurrentStack(__builtin_frame_address(0));
     AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_group.rootVM().atomStringTable());
     RefPtr<VM> protectedVM = VM::createForThread(m_group);
     VM& vm = *protectedVM;
@@ -356,6 +436,7 @@ NEVER_INLINE void ThreadScheduler::runJob(Runner& runner, VM& vm, JSThread* thre
 
     // Before the joiners hear of it, so that they can start another thread, and get this runner for it.
     bool wasTerminated;
+    unsigned numberOfChecksLeft = 0;
     {
         Locker locker { m_lock };
         wasTerminated = isTerminating();
@@ -367,21 +448,83 @@ NEVER_INLINE void ThreadScheduler::runJob(Runner& runner, VM& vm, JSThread* thre
             runner.job = nullptr;
             m_idleRunners.append(&runner);
         }
+        for (auto& failure : m_failures) {
+            if (failure.checker != &vm)
+                continue;
+            failure.checker = &m_group.rootVM();
+            m_waitersForAllThreads.wake();
+            ++numberOfChecksLeft;
+        }
     }
     thread->didFinish(wasTerminated ? JSThread::Ending::Terminated : JSThread::Ending::Completed);
     member.thread = nullptr;
+    while (numberOfChecksLeft--)
+        m_client->scheduleCheckOfFailedThread(m_group.rootVM());
     didFinishJob(vm);
+}
+
+VM& ThreadScheduler::addFailure(JSThread* thread, bool isUncaught)
+{
+    auto starter = isUncaught || !thread->starterID() ? m_runners.end() : std::ranges::find_if(m_runners, [&](auto& runner) {
+        return runner->job && runner->job->id() == thread->starterID();
+    });
+    VM& checker = starter == m_runners.end() ? m_group.rootVM() : *(*starter)->vm;
+    m_failures.append({ thread, &checker, isUncaught });
+    m_waitersForAllThreads.wake();
+    return checker;
+}
+
+void ThreadScheduler::threadDidFail(JSThread* thread)
+{
+    Locker locker { m_lock };
+    if (isTerminating())
+        return;
+    VM& checker = addFailure(thread, false);
+    locker.unlockEarly();
+    m_client->scheduleCheckOfFailedThread(checker);
+}
+
+bool ThreadScheduler::checkFailedThread(VM& vm)
+{
+    Failure failure;
+    {
+        Locker locker { m_lock };
+        auto found = m_failures.findIf([&](auto& each) {
+            return each.checker == &vm;
+        });
+        if (found == m_failures.end())
+            return false;
+        failure = *found;
+        m_failures.remove(found);
+    }
+    if (vm.hasPendingTermination() || vm.executionForbidden())
+        return true;
+    if (!failure.isUncaught && !failure.thread->tryMakeFailureUncaught())
+        return true;
+    if (!vm.isThreadVM()) {
+        m_client->reportUncaughtException(failure.thread->realm(), failure.thread->uncaughtException(vm));
+        return true;
+    }
+    {
+        Locker locker { m_lock };
+        addFailure(failure.thread, true);
+    }
+    m_client->scheduleCheckOfFailedThread(m_group.rootVM());
+    return true;
 }
 
 void ThreadScheduler::didFailToRun(Runner& runner)
 {
+    VM* checker;
     {
         Locker locker { m_lock };
         // First, because nothing but being the job keeps it alive.
         runner.job->didFinish(JSThread::Ending::NeverStarted);
+        checker = &addFailure(runner.job, false);
         retire(runner);
         ++m_numberOfRunnersReadyForDestruction;
     }
+    m_client->scheduleCheckOfFailedThread(*checker);
     didFinishJob(m_group.rootVM());
 }
 
@@ -426,18 +569,22 @@ void ThreadScheduler::terminateThreads()
 bool ThreadScheduler::waitUntilNoThreadRuns()
 {
     VM& vm = m_group.rootVM();
-    if (vm.hasPendingTermination() || vm.executionForbidden())
-        return false;
-    Ref waiter = ThreadWaiter::createSync(vm);
-    {
-        Locker locker { m_lock };
-        if (!m_numberOfRunningThreads)
-            return true;
-        m_waitersForAllThreads.append(waiter.copyRef());
-    }
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    waiter->sleep();
-    return !scope.exception();
+    while (!scope.exception() && !vm.hasPendingTermination() && !vm.executionForbidden()) {
+        if (checkFailedThread(vm))
+            continue;
+        Ref waiter = ThreadWaiter::createSync(vm);
+        {
+            Locker locker { m_lock };
+            if (m_failures.containsIf([&](auto& each) { return each.checker == &vm; }))
+                continue;
+            if (!m_numberOfRunningThreads)
+                return true;
+            m_waitersForAllThreads.append(waiter.copyRef());
+        }
+        waiter->sleep();
+    }
+    return false;
 }
 
 void ThreadScheduler::didLeaveGarbage()
@@ -530,6 +677,8 @@ void ThreadScheduler::visitAggregateImpl(Visitor& visitor)
     Locker locker { m_lock };
     for (auto& runner : m_runners)
         visitor.appendUnbarriered(runner->job);
+    for (auto& failure : m_failures)
+        visitor.appendUnbarriered(failure.thread);
 }
 
 DEFINE_VISIT_AGGREGATE(ThreadScheduler);

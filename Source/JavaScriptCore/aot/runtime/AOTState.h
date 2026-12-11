@@ -312,7 +312,8 @@ ALWAYS_INLINE Instance& instanceOfCurrentThread(Instance& instance)
     return *JSGlobalObject::aotInstanceOfCurrentThread(&instance);
 }
 
-// The home first. Views are added under EngineLock::Code, and live as long as the home.
+// The home first. Views are added under EngineLock::Code, and live as long as the home. Unless its thread is stopped, store
+// nothing but zeros in the tables of a view: releaseMemoryOfIdleViews() may be giving their empty pages back.
 template<typename Functor>
 void forEachThreadState(State& state, const Functor& functor)
 {

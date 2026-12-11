@@ -183,6 +183,7 @@ const fuzzRaces = (() => {
         x.map(F).take(3).toArray()
         (function* () { yield* x; })().next()`;
 
+    // A Proxy refuses new prototypes, because a cycle through one is allowed and makes some built-in functions loop.
     const kinds = {
         object: {
             lanes: "key",
@@ -200,7 +201,7 @@ const fuzzRaces = (() => {
                 new Stamp({ })
                 JSON.parse('{"a":1,"b":[1,2],"c":"x"}')
                 new String("abc")
-                new Proxy({ a: 1 }, { })`,
+                new Proxy({ a: 1 }, { setPrototypeOf: () => false })`,
             operations: onProperties,
         },
         array: {
@@ -508,7 +509,7 @@ const fuzzRaces = (() => {
                 new DisposableStack
                 new AsyncDisposableStack
                 new ThreadLocal
-                { const { proxy, revoke } = Proxy.revocable({ a: 1, b: () => revoke() }, { get: Reflect.get, has: F }); return proxy; }
+                { const { proxy, revoke } = Proxy.revocable({ a: 1, b: () => revoke() }, { get: Reflect.get, has: F, setPrototypeOf: () => false }); return proxy; }
                 new Intl.Collator
                 new Intl.DateTimeFormat("en", { dateStyle: "full" })
                 new Intl.DisplayNames("en", { type: "language" })
@@ -665,6 +666,21 @@ const fuzzRaces = (() => {
         return `{ const member = x.${name}; return typeof member === "function" ? member.call(x, ${operands}) : member; }`;
     }
 
+    // Calls the function a number of times, each with a little more stack left.
+    function atEndOfStack(func)
+    {
+        let height = 0;
+        (function descend() {
+            try {
+                descend();
+            } catch { }
+            try {
+                if (++height < 120 && !(height % 3))
+                    func();
+            } catch { }
+        })();
+    }
+
     function runRound(seed, kindNames, iterations, log)
     {
         const random = randomFrom(seed);
@@ -674,7 +690,7 @@ const fuzzRaces = (() => {
         const realm = kind.needsRealm || !random(4) ? createGlobalObject() : globalThis;
         const lanes = random(3) ? undefined : kind.lanes;
         const Stamp = realm.eval(`(class extends (class { constructor(o) { return o; } }) { #a = 1; #b() { } static use(o, value) { o.#b(); o.#a = value; return #a in o && o.#a; } })`);
-        const shared = { x: undefined, y: undefined, failure: undefined };
+        const shared = { x: undefined, y: undefined, isCutShort: false, failure: undefined };
         const fail = message => shared.failure ??= message;
         let operations = [];
 
@@ -711,7 +727,7 @@ const fuzzRaces = (() => {
                     checkValue(value.value);
                 }
             };
-            const same = (a, b) => a === b || fail(`${String(a)} is not ${String(b)}`);
+            const same = (a, b) => a === b || shared.isCutShort || fail(`${String(a)} is not ${String(b)}`);
             const context = { V, P, K: () => keys[N(keys.length)], I, N, F, S, Stamp, check, same, globalNames, refuel() { fuel = 2; } };
             return context;
         }
@@ -749,26 +765,57 @@ const fuzzRaces = (() => {
             texts.push(pick(onEverything));
         operations = texts.map(text => compile(realm, text));
         const lifetime = pick([2, 4, 12, 40]);
-        const description = `seed ${seed}, ${kindName}${lanes ? ", lanes" : ""}${realm === globalThis ? "" : ", new realm"}: ${makerText}\n${texts.map(text => `    ${text}`).join("\n")}`;
-        log(description);
 
-        function laneFor(index)
-        {
+        // Only one thread stores into a lane. Each mark says which one, and is greater than the one before.
+        const count = 2 + random(3);
+        const laneOfMark = value => typeof value === "number" && value >= 1e6 ? Math.floor(value / 1e6) - 1 : undefined;
+        const loadText = pick(["x@", "x@", "x@", "Object.create(x)@", "Object.getOwnPropertyDescriptor(x, key)?.value", "({ ...x })@", "Object.fromEntries(Object.entries(x))@"]);
+        const storeText = pick(["x@ = mark", "x@ = mark", "Object.assign(x, { [key]: mark })", "Object.defineProperty(x, key, { value: mark, writable: true, enumerable: true, configurable: true })"]);
+        const laneOf = Array.from({ length: lanes ? count : 0 }, (_, index) => {
             if (lanes === "entry") {
                 const key = { };
-                return [(x, n) => x.set ? x.set(key, n) : n & 1 ? x.add(key) : x.delete(key), (x, n) => x.set ? x.get(key) === n : x.has(key) === !!(n & 1)];
+                return { store: (x, mark) => x.set ? x.set(key, mark) : x.add(key), remove: x => x.delete(key), load: (x, mark) => x.set ? x.get(key) : x.has(key) ? mark : undefined };
             }
-            const place = lanes === "key" ? `x.lane${index}` : `x[${index + 4}]`;
-            return lanes ? realm.eval(`[(x, n) => ${place} = n, (x, n) => ${place} === n]`) : [() => { }, () => true];
+            const [key, place] = lanes === "key" ? [`lane${index}`, `.lane${index}`] : [index + 4, `[${index + 4}]`];
+            return realm.eval(`key => ({ store: (x, mark) => ${storeText}, remove: x => delete x@, load: x => ${loadText} })`.replaceAll("@", place))(key);
+        });
+        const removesMarks = !random(2);
+        const description = `seed ${seed}, ${kindName}${lanes ? `, lanes (${storeText}, ${loadText})` : ""}${realm === globalThis ? "" : ", new realm"}: ${makerText}\n${texts.map(text => `    ${text}`).join("\n")}`;
+        log(description);
+
+        // Returns what checks the lanes after an operation.
+        function markLane(x, index, step, N)
+        {
+            const mark = removesMarks && !N(3) ? undefined : (index + 1) * 1e6 + step;
+            if (mark)
+                laneOf[index].store(x, mark);
+            else
+                laneOf[index].remove(x);
+            const other = N(count);
+            const before = laneOf[other].load(x);
+            return () => {
+                if (laneOf[index].load(x, mark ?? 0) !== mark)
+                    fail("a write was lost");
+                const after = laneOf[other].load(x);
+                if ((laneOfMark(after) ?? other) !== other || laneOfMark(x.a) !== undefined)
+                    fail("got the value of another property");
+                if (laneOfMark(before) === other && (after === undefined ? !removesMarks : !(after >= before)))
+                    fail("an old value came back");
+            };
         }
 
-        const count = 2 + random(3);
+        // An operation that is cut short must leave the object usable. What the texts count is off afterwards.
+        const mayCutShort = !lanes && kindName !== "synchronization";
+        // Nothing can catch what a microtask throws.
+        const overflowsStack = mayCutShort && !random(10) && !description.includes("drainMicrotasks");
+        const stepOfTermination = mayCutShort && globalThis.$vm && !random(8) ? random(iterations >> 2) : -1;
+        shared.isCutShort = overflowsStack || stepOfTermination >= 0;
+
         const gate = { waiting: count };
         function run(index)
         {
             const N = randomFrom(seed * 8 + index + 1);
             const context = contextFor(N);
-            const [store, isStored] = laneFor(index);
             if (Atomics.sub(gate, "waiting", 1) === 1)
                 Atomics.notify(gate, "waiting");
             for (let waiting; waiting = Atomics.load(gate, "waiting");)
@@ -784,12 +831,18 @@ const fuzzRaces = (() => {
                     y = other;
                 }
                 context.refuel();
-                store(x, i & 15);
+                if (!index && i === stepOfTermination)
+                    $vm.terminateThreads();
+                if (overflowsStack && !N(30))
+                    atEndOfStack(() => operations[N(operations.length)](shared.x, shared.y, context));
                 try {
-                    context.check(operations[N(operations.length)](x, y, context));
+                    const checkLanes = lanes && markLane(x, index, i, N);
+                    try {
+                        context.check(operations[N(operations.length)](x, y, context));
+                    } finally {
+                        checkLanes?.();
+                    }
                 } catch { }
-                if (!isStored(x, i & 15))
-                    fail("a write was lost");
                 try {
                     if (!N(lifetime)) {
                         shared.x = make(context);
@@ -800,8 +853,14 @@ const fuzzRaces = (() => {
         }
         const threads = Array.from({ length: count - 1 }, (_, index) => new Thread(run, index + 1));
         run(0);
-        for (const thread of threads)
-            thread.join();
+        for (const thread of threads) {
+            try {
+                thread.join();
+            } catch (error) {
+                if (stepOfTermination < 0)
+                    throw error;
+            }
+        }
         drainMicrotasks();
         if (shared.failure)
             throw new Error(`${shared.failure}: ${description}`);

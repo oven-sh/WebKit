@@ -222,19 +222,7 @@ void AllocationEmitter::clearBirthMark(CellPointer cell, const Type& type)
 
 void AllocationEmitter::generateFinishBirth(const ValueContext& value)
 {
-    CellPointer cell = in<CellPointer>(value->objectOperand());
-    Type type = typeOf(value->objectOperand());
-    auto isShared = [&](LayoutID member) { return m_facts.sharing().ofLayout(member) == Sharing::Shared; };
-    if (!m_program.usesThreads || (type.hasOnlyLayouts() && std::ranges::none_of(membersOf(types(), type.layouts), isShared))) {
-        clearBirthMark(cell, type);
-        return;
-    }
-    // Another thread may have taken a field away since it was stored.
-    LBasicBlock done = newBlock();
-    branchUnless(hasNoBits(loadByte(cell, m_heaps.JSCell_typeInfoFlags), TypeInfoPerCellBit), done);
-    clearBirthMark(cell, type);
-    m_out.jump(done);
-    m_out.appendTo(done);
+    clearBirthMark(in<CellPointer>(value->objectOperand()), typeOf(value->objectOperand()));
 }
 
 namespace {

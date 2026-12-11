@@ -150,7 +150,6 @@ static JSArray* tryListOwnKeys(JSGlobalObject* globalObject, Object& compiled, O
 JSC_DEFINE_JIT_OPERATION(operationAOTOwnPropertyKeys, JSCell*, (Instance* instance, EncodedJSValue encodedValue, uint32_t encodedKind))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTOwnPropertyKeys);
-    SharedCellLocker locker { cellToLock(JSValue::decode(encodedValue)) };
     JSValue value = JSValue::decode(encodedValue);
     OwnKeysKind kind = static_cast<OwnKeysKind>(encodedKind);
     JSObject* object;
@@ -176,6 +175,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTOwnPropertyKeys, JSCell*, (Instance* instan
     }
     if (object->structure()->isDictionary()) [[unlikely]]
         flattenForListing(vm, object);
+    SharedCellLocker locker { cellToLock(object) };
     Object* compiled = instance->state->objects->layouts.compiledObject(object);
     if (compiled && !globalObject->isHavingABadTime()) {
         if (JSArray* keys = tryListOwnKeys(globalObject, *compiled, kind))
@@ -707,7 +707,7 @@ static void storeOwnPropertyFields(EncodedJSValue* results, const OwnPropertyFie
 
 static bool hasOrdinaryOwnProperties(JSObject* object)
 {
-    return object->type() == FinalObjectType || object->inherits<Object>();
+    return object->type() == FinalObjectType || object->classInfo() == Object::info();
 }
 
 static bool mayChangeDescriptors(VM& vm, JSObject* objectPrototype)

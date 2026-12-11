@@ -175,13 +175,22 @@ void JSThreadLock::wakeWaiters()
     m_mayHaveWaiters.store(!m_sleepers.isEmpty());
 }
 
+// An asynchronous hold counts, because what ends it is waiting for this thread's event loop.
+bool JSThreadLock::isHeldByCurrentThread(VM& vm)
+{
+    if (Holder holder = m_holder.load(); !isAsync(holder))
+        return holder == holderFor(vm);
+    Locker locker { m_queueLock };
+    return m_holder.load() == m_lastAsyncGrant.holder && m_lastAsyncGrant.threadID == JSThread::currentID(vm);
+}
+
 JSValue JSThreadLock::hold(JSGlobalObject* globalObject, JSValue function, const CallData& callData)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Holder holder = holderFor(vm);
     if (!tryAcquire(holder)) {
-        if (m_holder.load() == holder || m_vmInAsyncHold.load() == &vm) {
+        if (isHeldByCurrentThread(vm)) {
             throwException(globalObject, scope, createError(globalObject, "Lock is not recursive"_s));
             return { };
         }
@@ -257,6 +266,7 @@ void JSThreadLock::takeTurn(JSGlobalObject* globalObject)
         auto& requests = m_asyncQueues[index].requests;
         if (tryAcquireEvenIfReserved(vm, requests.first().holder)) {
             granted = requests.takeFirst();
+            m_lastAsyncGrant = { granted->holder, JSThread::currentID(vm) };
             m_asyncQueues[index].since = MonotonicTime::now();
         }
         if (requests.isEmpty())
@@ -291,11 +301,7 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
 #if USE(BUN_JSC_ADDITIONS)
     AsyncContextSwapScope asyncContextScope(vm, globalObject, request.asyncContext);
 #endif
-    m_vmInAsyncHold.store(&vm);
     JSValue result = call(globalObject, request.function, JSC::getCallData(request.function), jsUndefined(), ArgList { });
-    VM* self = &vm;
-    m_vmInAsyncHold.compare_exchange_strong(self, nullptr);
-
     if (Exception* exception = scope.exception()) {
         release(holder);
         if (scope.clearExceptionExceptTermination())
@@ -337,7 +343,6 @@ void JSThreadCondition::wait(JSGlobalObject* globalObject, JSThreadLock* lock)
         Locker locker { m_lock };
         m_waiters.append(waiter.copyRef());
     }
-    VM* vmInAsyncHold = lock->m_vmInAsyncHold.exchange(nullptr);
     lock->release(holder);
     waiter->sleep();
     if (!scope.exception())
@@ -349,8 +354,10 @@ void JSThreadCondition::wait(JSGlobalObject* globalObject, JSThreadLock* lock)
         return;
     }
     vm.didSynchronizeWithOtherThreads();
-    if (vmInAsyncHold == &vm)
-        lock->m_vmInAsyncHold.store(&vm);
+    if (JSThreadLock::isAsync(holder)) {
+        Locker locker { lock->m_queueLock };
+        lock->m_lastAsyncGrant = { holder, JSThread::currentID(vm) };
+    }
 }
 
 JSPromise* JSThreadCondition::asyncWait(JSGlobalObject* globalObject, JSThreadLock* lock)
@@ -373,7 +380,6 @@ JSPromise* JSThreadCondition::asyncWait(JSGlobalObject* globalObject, JSThreadLo
         Locker locker { m_lock };
         m_waiters.append(WTF::move(waiter));
     }
-    lock->m_vmInAsyncHold.store(nullptr);
     lock->release(holder);
     return promise;
 }

@@ -41,7 +41,7 @@ static constexpr OperationCall slowPathThatOnlyReads { .saves = OperationCall::S
 
 static Jump branchIfHeaderChanged(StubAssembler& jit, GPRReg cell, GPRReg header)
 {
-    jit.loadFence();
+    CellLockAssembler::acquireFence(jit);
     return jit.branch32(CCallHelpers::NotEqual, header, Address(cell, JSCell::indexingTypeAndMiscOffset()));
 }
 
@@ -58,7 +58,7 @@ static void loadButterflyWithoutLock(StubAssembler& jit, GPRReg cell, IndexingTy
     jit.load32(Address(cell, JSCell::indexingTypeAndMiscOffset()), header);
     failed.append(jit.branchTest32(CCallHelpers::NonZero, header, TrustedImm32(ThreadLocks::heldBit | elementsMayMoveBit)));
     failed.append(branchIfShapeIsNotIn(jit, header, IndexingShapeMask, firstShape, butterfly));
-    jit.loadFence();
+    CellLockAssembler::acquireFence(jit);
     jit.loadPtr(Address(cell, JSObject::butterflyOffset()), butterfly);
     failed.append(branchIfHeaderChanged(jit, cell, header));
 }
@@ -133,6 +133,7 @@ static FailedRead returnElement(StubAssembler& jit)
     failed.isAbsent.append(jit.branch32(CCallHelpers::AboveOrEqual, key, result));
     loadElement();
     needsLock.append(branchIfHeaderChanged(jit, base, header));
+    CellLockAssembler::acquireFence(jit);
     // A hole may have been there only while another thread had the lock.
     returnElementUnlessHole(jit, header, butterfly, needsLock);
 
@@ -534,7 +535,7 @@ bool needsUnsharedOperand(StubKey key, const StubOptions& options)
         ArrayPutAtIndex, StoreWideningIntegers, ArrayPutAtNumber, ReserveArrayCapacity, SetArrayLength, ArrayGetAtIndex, ArrayGetAtNumber,
         ArrayIndexOfString, ArrayIndexOfValue, NewTypedArrayOfArray, ShiftFewElements, ShiftArrayStart, CallWithArray, CallWithWordsAndArray,
         ConstructWithArray, GetLengthAtSite, GetLengthRunningNoCode, LengthIs, ReadLengthAtSite, SearchArray, FilterArray, MapArrayToTest, FoldArray,
-        MapArrayToField, MapArrayToNumber,
+        MapArrayToField, MapArrayToNumber, CallCompiledMethodOfArray, CallCompiledMethodOfArrayLending,
     };
     static constexpr std::array ofCollections {
         AppendMembers, AppendValuesOfMap, MapGet, FindKeyInMap, FindCharactersInMap, MapHas, MapSet, SetAdd, MapDelete, SetDelete, WeakMapSet,

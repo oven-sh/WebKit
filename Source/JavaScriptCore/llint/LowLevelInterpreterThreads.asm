@@ -75,7 +75,8 @@ macro writeBarrierAndDispatch(dispatch)
     jmp .done
 end
 
-# The value has been loaded from where that structure has it.
+# The value has been loaded from where that structure has it. It may have been made under the lock, so what it points to is read
+# after the header.
 macro validateProperty(cell, structureID, value, slow)
     btqz value, slow
     dependOn(value, cell)
@@ -83,6 +84,7 @@ macro validateProperty(cell, structureID, value, slow)
         loadq [cell], t9
         btqnz t9, CellIsLocked * 0x100000000, slow
         bineq t9, structureID, slow
+        dependOn(t9, value)
     else
         # The lock first: a writer that has come and gone by then has left its structure.
         btbnz JSCell::m_indexingTypeAndMisc[cell], CellIsLocked, slow
@@ -158,6 +160,7 @@ macro loadElementWithThreads(slow)
     btqz t3, slow
     dependOn(t3, t0)
     checkIndexingType(t0, t2, t5, slow)
+    dependOn(t5, t3)
 end
 
 # A butterfly whose header moves is read under the lock. The cell is in t0, and t1 is kept. `read` gets the butterfly in t3 and
@@ -472,6 +475,11 @@ unaryNumberOpWithThreads(negate, OpNegate, macro (return, slow)
     return(t0)
 end)
 
+# VM::mutatorFence(). C++ counts on it when it stores a value where threads read without a lock.
+macro fenceAfterAllocationWithThreads(scratch)
+    threadsStoreFence()
+end
+
 # JSFinalObject::create() with the structure in t2. The allocator in a constructor's profile may be another thread's.
 macro createObjectWithThreads(return, slow)
     loadb (constexpr (Structure::inlineCapacityOffset()))[t2], t5
@@ -491,7 +499,7 @@ macro createObjectWithThreads(return, slow)
     storeq 0, JSObjectWithButterfly::m_butterfly[t0, t5, 8]
     subi 1, t5
     bigteq t5, 0, .clearPropertyOrButterfly
-    fenceAfterAllocation(t3)
+    fenceAfterAllocationWithThreads(t3)
     return(t0)
 end
 
@@ -521,7 +529,7 @@ threadsOp(op_create_this, OpCreateThis, macro (size, get, dispatch, metadata, re
 end)
 
 threadsOp(op_create_lexical_environment, OpCreateLexicalEnvironment, macro (size, get, dispatch, metadata, return)
-    createLexicalEnvironment(size, get, return, macro (space, hasNone)
+    createLexicalEnvironment(size, get, return, fenceAfterAllocationWithThreads, macro (space, hasNone)
         loadCurrentVM(space)
         addp VMCellSpace, space
     end)

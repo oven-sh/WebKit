@@ -11,6 +11,7 @@
 
 namespace JSC {
 
+class Exception;
 class JSCellButterfly;
 class JSWeakMap;
 
@@ -32,10 +33,9 @@ public:
     JS_EXPORT_PRIVATE static uint64_t currentID(VM&);
 
     uint64_t id() const { return m_id; }
+    uint64_t starterID() const { return m_starterID; }
     // That of the module whose evaluation started the thread.
     ModuleClaim::Record* moduleClaim() const { return m_moduleClaim.get(); }
-    // That of the async function that started the thread. A top-level await can be waiting for it.
-    JSPromise* promiseOfStarter() const { return m_promiseOfStarter.get(); }
 
     JSValue join(JSGlobalObject*);
     JSPromise* asyncJoin(JSGlobalObject*);
@@ -47,24 +47,33 @@ public:
     // Needs no access to the heap.
     void didFinish(Ending);
 
+    // For a thread that has failed. False if somebody has joined it, or handles the rejection.
+    bool tryMakeFailureUncaught();
+    Exception* uncaughtException(VM&);
+
 private:
     JSThread(VM&, Structure*, uint64_t id);
 
+    void keepPromiseForJoiner(VM&, JSPromise*);
+    void didReject(VM&, JSValue reason);
+    void didFail(VM&, Exception*);
     void addJoiner(Ref<ThreadWaiter>&&);
     JSObject* errorOfJoining(JSGlobalObject*);
     // Empty if the function has returned.
     JSValue thrownValue(JSGlobalObject*);
 
     const uint64_t m_id;
+    const uint64_t m_starterID;
     RefPtr<ModuleClaim::Record> m_moduleClaim;
-    WriteBarrier<JSPromise> m_promiseOfStarter;
     WriteBarrier<JSCellButterfly> m_functionAndArguments;
     WriteBarrier<Unknown> m_asyncContext;
     WriteBarrier<Unknown> m_result;
+    WriteBarrier<Exception> m_exception;
     WriteBarrier<JSWeakMap> m_locals;
     bool m_isStandIn { false };
     bool m_didThrow { false };
     Ending m_ending { Ending::Completed };
+    std::atomic<bool> m_hasJoiner { false };
     std::atomic<bool> m_hasAsyncJoiner { false };
     std::atomic<bool> m_isFinished { false };
     Lock m_lock;

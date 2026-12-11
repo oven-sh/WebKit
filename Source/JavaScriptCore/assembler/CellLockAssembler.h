@@ -72,13 +72,21 @@ inline void unlockWithoutBits(MacroAssembler& jit, RegisterID cell, [[maybe_unus
 #endif
 }
 
+// Between the steps of a read without the lock.
+inline void acquireFence([[maybe_unused]] MacroAssembler& jit)
+{
+#if CPU(ARM64)
+    jit.acquireFence();
+#endif
+}
+
 // After a load without the lock, and before the structure or the indexing byte is checked again.
 [[nodiscard]] inline MacroAssembler::Jump branchIfLocked(MacroAssembler& jit, RegisterID cell, [[maybe_unused]] RegisterID scratch)
 {
 #if CPU(X86_64)
     return jit.branchTest8(MacroAssembler::NonZero, addressOfLock(cell), heldBit);
 #else
-    jit.loadFence();
+    jit.acquireFence();
     jit.addPtr(MacroAssembler::TrustedImm32(ThreadLocks::offsetOfWordInCell), cell, scratch);
     jit.loadAcq8(MacroAssembler::Address(scratch), scratch);
     return jit.branchTest32(MacroAssembler::NonZero, scratch, heldBit);

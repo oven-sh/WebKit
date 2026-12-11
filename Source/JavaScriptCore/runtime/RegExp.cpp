@@ -39,6 +39,7 @@
 #include <wtf/Assertions.h>
 #include <wtf/Atomics.h>
 #include <wtf/DataLog.h>
+#include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
 
 #include "AOTRegExpInProcessLoader.h"
@@ -791,6 +792,7 @@ NEVER_INLINE int RegExp::matchWhileOthersCollect(JSGlobalObject* globalObject, V
     while ((m_state == JITCode || m_state == ByteCode) && !hasValidAtom()) {
         int position;
         BlockingScope::run(WhileBlocked::Collect, [&] {
+            SetForScope forSamplingProfiler(vm.m_executingRegExp, this);
             position = matchInline<Yarr::MatchFrom::CompilerThread>(nullptr, vm, s, startOffset, ovector);
         });
         if (position != static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure) || m_regExpBytecode)
@@ -916,6 +918,7 @@ NEVER_INLINE MatchResult RegExp::matchWhileOthersCollect(JSGlobalObject* globalO
     while ((m_state == JITCode || m_state == ByteCode) && !hasValidAtom()) {
         MatchResult result;
         BlockingScope::run(WhileBlocked::Collect, [&] {
+            SetForScope forSamplingProfiler(vm.m_executingRegExp, this);
             result = matchInline<Yarr::MatchFrom::CompilerThread>(nullptr, vm, s, startOffset);
         });
         if (result.start != static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure) || m_regExpBytecode)
@@ -1302,7 +1305,8 @@ String RegExp::escapedPattern() const
         return m_patternString;
 #endif
     String source = escapedPattern(m_patternString);
-    if (source.impl() == m_patternString.impl())
+    // Its byte has other bits, which the owning thread changes.
+    if (source.impl() == m_patternString.impl() && isOfCurrentThread())
         m_sourceIsKnownToBePattern = true;
     return source;
 }

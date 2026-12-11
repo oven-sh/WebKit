@@ -35,6 +35,7 @@
 #include "GetterSetter.h"
 #include "JSCInlines.h"
 #include "ObjectConstructor.h"
+#include "ThreadRestriction.h"
 #include "TopExceptionScope.h"
 #include <algorithm>
 #include <optional>
@@ -77,8 +78,7 @@ struct OrderedKey {
 static bool extraPropertiesAreWalkedDirectly(JSObject* extra, Elements elements)
 {
     Structure* structure = extra->structure();
-    return extra->type() == FinalObjectType
-        && (elements == Elements::Skip ? !extra->canHaveExistingOwnIndexedGetterSetterProperties() : !JSC::hasIndexedProperties(extra->indexingType()))
+    return extra->type() == FinalObjectType && !isRestrictedToThread(extra) && (elements == Elements::Skip ? !extra->canHaveExistingOwnIndexedGetterSetterProperties() : !JSC::hasIndexedProperties(extra->indexingType()))
         && !structure->hasAnyKindOfGetterSetterProperties()
         && !extra->hasNonReifiedStaticProperties();
 }
@@ -1348,7 +1348,6 @@ bool tryAssignThroughCaches(JSGlobalObject* globalObject, JSObject* target, JSOb
 
 void didBecomePrototype(VM& vm, JSObject* object)
 {
-    CellLocker locker { cellToLock(object) };
     Object* typed = uncheckedDowncast<Object>(object);
     if (typed->structure()->mayBePrototype())
         return;
