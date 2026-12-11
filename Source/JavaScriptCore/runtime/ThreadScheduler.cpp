@@ -9,6 +9,7 @@
 #include "AOTImage.h"
 #include "AOTInstanceViews.h"
 #include "AOTModuleHost.h"
+#include "AOTProgramTables.h"
 #include "AddressSpaceBudget.h"
 #include "FunctionPrototype.h"
 #include "GlobalObjectMethodTable.h"
@@ -573,11 +574,12 @@ bool ThreadScheduler::checkFailedThread(VM& vm)
     return true;
 }
 
-// An error of the library can lead to any object that the thread has handed to it, and compiled code writes those without a lock.
+// An error of the library can lead to any object that the thread has handed to it. Under TellLibraryApart those are written without a lock.
 void ThreadScheduler::willPrintFatalError([[maybe_unused]] VM& vm)
 {
 #if ENABLE(AOT)
-    if (vm.isThreadVM() || !m_reportedThread || !AOT::Image::current())
+    auto* image = AOT::Image::current();
+    if (vm.isThreadVM() || !m_reportedThread || !image || !(image->programTables().flags & AOT::ProgramTables::endsThreadsBeforeFatalError))
         return;
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto outlasts = [&](Seconds time) {

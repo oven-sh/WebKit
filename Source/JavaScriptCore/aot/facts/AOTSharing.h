@@ -108,6 +108,8 @@ public:
 
     // The analysis did not run or did not finish, so the answers rest on no fact of Link.
     bool sharesEverything() const;
+    // The answers are those of the second attempt, which count on ThreadScheduler::willPrintFatalError().
+    bool tellsLibraryApart() const;
 
     // The answers hold only if the executable refuses to start a thread with any other function. Empty if it need not.
     std::span<const FunctionID> onlyEntriesOfThreads() const;

@@ -52,6 +52,7 @@ struct SharingTables {
     bool mayChangeStorageOfSharedViews { true };
     Vector<Wire::SharingRemarkRecord> remarks;
     bool namesRestrict { false };
+    bool tellsLibraryApart { false };
     BitVector layoutsFrozen;
     BitVector layoutsLosingAnyKey;
     HashSet<uint64_t> deletedKeysOfLayouts;
@@ -1466,6 +1467,7 @@ void Classifier::fill(SharingTables& tables)
 {
     tables.mayChangeStorageOfSharedViews = m_mayChangeStorage;
     tables.onlyEntriesOfThreads = m_flow.onlyEntriesOfThreads();
+    tables.tellsLibraryApart = m_flow.tellsLibraryApart();
     tables.functions.grow(m_program.functions.size());
     tables.layouts.grow(m_program.layouts.size());
     tables.kinds.fill(m_library, numberOfSharedKinds);
@@ -1659,7 +1661,7 @@ static Attempt analyze(const Facts& facts, const Limits& limits, bool explains, 
 }
 
 // Each attempt is cheaper and less precise than the one before. A unit of work takes some 15 ns.
-static bool analyze(const Facts& facts, bool explains, SharingTables& tables)
+static bool analyze(const Facts& facts, Wire::SharingSwitch switches, bool explains, SharingTables& tables)
 {
     uint64_t size = 0;
     for (uint32_t index = 0; index < facts.program().functions.size(); ++index) {
@@ -1682,7 +1684,7 @@ static bool analyze(const Facts& facts, bool explains, SharingTables& tables)
         SharingTables second = tables;
         Attempt attempt = analyze(facts, limits, explains, tables);
         limits.tellsLibraryApart = true;
-        if (attempt == Attempt::SharesUnknown && analyze(facts, limits, explains, second) == Attempt::Succeeded)
+        if (attempt == Attempt::SharesUnknown && hasFlag(switches, Wire::SharingSwitch::TellLibraryApart) && analyze(facts, limits, explains, second) == Attempt::Succeeded)
             tables = WTF::move(second);
         return attempt != Attempt::Failed;
     });
@@ -1792,6 +1794,11 @@ bool SharingFacts::isNeverCalled(FunctionID function) const
 {
     auto* row = m_tables ? m_tables->find(function) : nullptr;
     return row && row->isNeverCalled;
+}
+
+bool SharingFacts::tellsLibraryApart() const
+{
+    return m_tables && m_tables->tellsLibraryApart;
 }
 
 bool SharingFacts::sharesEverything() const
@@ -1951,7 +1958,7 @@ SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
     bool explains = hasFlag(build.options().reports, Wire::ReportSet::Sharing);
     // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
     bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); });
-    bool isAnalyzed = namesThreads && !hasFlag(build.options().sharingSwitches, Wire::SharingSwitch::ShareEverything) && SharingAnalysis::analyze(facts, explains, *tables);
+    bool isAnalyzed = namesThreads && !hasFlag(build.options().sharingSwitches, Wire::SharingSwitch::ShareEverything) && SharingAnalysis::analyze(facts, build.options().sharingSwitches, explains, *tables);
     expectReshapingsForSharing(facts, *tables);
     if (explains && !isAnalyzed) {
         Wire::SharingRemarkRecord record;
