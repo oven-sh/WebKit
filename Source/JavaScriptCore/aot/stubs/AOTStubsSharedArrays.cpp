@@ -361,9 +361,12 @@ static void retryWithOtherVector(StubAssembler& jit, GPRReg array, GPRReg value,
     jit.load32(Address(instanceGPR, Instance::offsetOfNewArrayHeader(ArrayWithContiguous)), registers.scratch);
     cannot.append(jit.branchTest32(CCallHelpers::Zero, registers.scratch));
     jit.store32(registers.scratch, Address(array, JSCell::structureIDOffset()));
-    jit.load8(CellLockAssembler::addressOfLock(array), registers.bits);
-    jit.xor32(TrustedImm32(Int32Shape ^ ContiguousShape), registers.bits);
-    jit.store8(registers.bits, CellLockAssembler::addressOfLock(array));
+    if (Ownership::isOn()) {
+        jit.load8(CellLockAssembler::addressOfLock(array), registers.bits);
+        jit.xor32(TrustedImm32(Int32Shape ^ ContiguousShape), registers.bits);
+        jit.store8(registers.bits, CellLockAssembler::addressOfLock(array));
+    } else
+        jit.move(TrustedImm32(ArrayWithContiguous), registers.bits);
     jit.jump().linkTo(retry, &jit);
 
     isNumber.link(&jit);
@@ -424,7 +427,7 @@ static void generatePut(StubAssembler& jit)
     Jump isOutside = jit.branch32(CCallHelpers::AboveOrEqual, registers.index, length);
     storeElement(jit, value, registers, doesNotFit);
     CCallHelpers::Label unlock = jit.label();
-    Ownership::leaveOrUnlock(jit, base, registers.scratch);
+    Ownership::leaveOrUnlock(jit, base, registers.bits, registers.scratch);
     CCallHelpers::Label barrier = jit.label();
     if (onlyTries)
         jit.move(TrustedImm32(1), jit.result());
@@ -439,7 +442,7 @@ static void generatePut(StubAssembler& jit)
     if (!onlyTries)
         retryWithOtherVector(jit, base, value, registers, hasLock);
     failedWithLock.link(&jit);
-    Ownership::leaveOrUnlock(jit, base, registers.scratch);
+    Ownership::leaveOrUnlock(jit, base, registers.bits, registers.scratch);
     slowPath.append(jit.jump());
 
     // Threads that only overwrite elements share the lock, and so do not write to the header.
@@ -518,14 +521,14 @@ static void generatePush(StubAssembler& jit)
     loadWritableButterfly(jit, array, registers, failedWithLock);
     jit.load32(Address(registers.butterfly, Butterfly::offsetOfPublicLength()), registers.index);
     appendElement(jit, value, registers, doesNotFit);
-    Ownership::leaveOrUnlock(jit, array, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
     boxInt32(jit, registers.index, jit.result());
     emitElementBarrierAndReturn(jit, array, value);
 
     doesNotFit.link(&jit);
     retryWithOtherVector(jit, array, value, registers, hasLock);
     failedWithLock.link(&jit);
-    Ownership::leaveOrUnlock(jit, array, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
     slowPath.link(&jit);
     jit.callOperationAndReturn(Entry::operationAOTArrayPush, slowPathReturning(OperationCall::Returns::Value));
 }
@@ -558,17 +561,17 @@ static void generatePop(StubAssembler& jit)
     hasHole.link(&jit);
     jit.store64(registers.scratch, place);
     jit.store32(registers.index, length);
-    Ownership::leaveOrUnlock(jit, array, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
     jit.move(registers.bits, registers.index);
     jit.move(element, jit.result());
     returnElementUnlessHole(jit, registers.index, registers.scratch, failed);
 
     isEmpty.link(&jit);
-    Ownership::leaveOrUnlock(jit, array, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
     returnImmediate(jit, jsUndefined());
 
     failedWithLock.link(&jit);
-    Ownership::leaveOrUnlock(jit, array, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
     failed.link(&jit);
     returnImmediate(jit, JSValue());
 }
@@ -766,6 +769,9 @@ bool needsUnsharedOperand(StubKey key, const StubOptions& options)
         return true;
     if ((family == CallWithArray || family == ConstructWithArray) && (key.form() & formBitOfSharedList))
         return false;
+    // Only then does it lock.
+    if (family == ArraySlice)
+        return options.sharesArrays && !Ownership::isOn();
     bool iteratesCollection = family == NewIterator && key != newIterator(IteratedClass::Array);
     return (options.sharesObjects && std::ranges::contains(ofObjects, family))
         || (options.sharesArrays && std::ranges::contains(ofArrays, family))

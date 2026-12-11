@@ -196,10 +196,11 @@ static ALWAYS_INLINE bool trySetHeldBit(Word& word, uint8_t bits)
 }
 
 // Fails for a cell whose tag asks for more than that.
-static ALWAYS_INLINE bool trySetHeldBitOfCell(Word& word, uint8_t bits, Ownership::Tag firstInTheWay)
+static ALWAYS_INLINE bool trySetHeldBitOfCell(Word& word, uint8_t bits, [[maybe_unused]] Ownership::Tag firstInTheWay)
 {
-    if (!AOT_HAS_OWNERS)
-        return trySetHeldBit(word, bits);
+#if !AOT_HAS_OWNERS
+    return trySetHeldBit(word, bits);
+#else
     int tag = Ownership::tagOf(Ownership::cellOf(word));
     if (tag >= firstInTheWay) {
         AOT::OwnershipWords& words = *Ownership::s_wordsOfThread;
@@ -217,6 +218,7 @@ static ALWAYS_INLINE bool trySetHeldBitOfCell(Word& word, uint8_t bits, Ownershi
     // In pieces, since a load of the whole would wait for the store of the last unlock.
     uint32_t header = bits | WTF::unalignedLoad<uint16_t>(&word + 1) << 8 | static_cast<uint32_t>(tag) << Ownership::tagShift;
     return Ownership::headerOf(word).compare_exchange_strong(header, header | heldBit);
+#endif
 }
 
 static bool trySetBit(Word& word, uint8_t bits, uint8_t bit, bool isOfCell)
@@ -240,7 +242,7 @@ static bool trySetHeldBit(Word& word, Kind kind)
 
 static ALWAYS_INLINE bool isWrittenByAll(const Entry& entry)
 {
-    int tag = entry.isOfCell ? Ownership::tagOf(Ownership::cellOf(*entry.word)) : 0;
+    int tag = Ownership::isOn() && entry.isOfCell ? Ownership::tagOf(Ownership::cellOf(*entry.word)) : 0;
     return Ownership::isWrittenByAll(tag) && !Ownership::s_lockerLetsOthersAppend;
 }
 
