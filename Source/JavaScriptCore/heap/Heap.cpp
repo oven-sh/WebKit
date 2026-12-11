@@ -563,7 +563,9 @@ void Heap::assertIsExclusiveAccessHolder() const
 
 void Heap::assertIsExclusiveAccessHolderOrConductorWithWorldStopped() const
 {
-    if (worldIsStopped())
+    if (m_isCollectingLocally)
+        ASSERT(currentThreadAcquiredAccess());
+    else if (worldIsStopped())
         ASSERT(m_collector->currentThreadIsConductor());
     else
         assertIsExclusiveAccessHolder();
@@ -3366,15 +3368,25 @@ void Heap::forEachCodeBlockIgnoringJITPlansImpl(const AbstractLocker& locker, NO
     return m_codeBlocks->iterate(locker, func);
 }
 
+uint32_t Heap::numberOfLocalCollectionsInGroup() const
+{
+    return m_collector->m_numberOfLocalCollections.load();
+}
+
+LocalCollector* Heap::localCollectorUnlessSuspended() const
+{
+    return m_collector->m_collectionsLeftOfSuspension ? nullptr : m_threadLocalCollector.get();
+}
+
 void pinForLocalCollectorSlow(VM& vm, HeapCell* cell)
 {
-    if (auto* collector = vmOfCurrentThread(vm).heap.localCollector(); collector && cell)
+    if (auto* collector = vmOfCurrentThread(vm).heap.m_threadLocalCollector.get(); collector && cell)
         collector->pin(static_cast<JSCell*>(cell));
 }
 
 void Heap::writeBarrierSlowPath(const JSCell* from)
 {
-    if (m_threadLocalCollector && m_threadLocalCollector->didStore(from, nullptr)) [[unlikely]]
+    if (auto* local = localCollector(); local && local->didStore(from, nullptr)) [[unlikely]]
         return;
     if (mutatorShouldBeFenced()) [[unlikely]] {
         // In this case, the barrierThreshold is the tautological threshold, so from could still be
@@ -3389,7 +3401,7 @@ void Heap::writeBarrierSlowPath(const JSCell* from)
 
 void Heap::writeBarrierSlowPath(const JSCell* from, JSCell* to)
 {
-    if (m_threadLocalCollector && m_threadLocalCollector->didStore(from, to)) [[unlikely]]
+    if (auto* local = localCollector(); local && local->didStore(from, to)) [[unlikely]]
         return;
     if (m_storedCellLog && !mutatorShouldBeFenced() && m_storedCellLog->tryRemember(from, to))
         return;
@@ -3733,7 +3745,7 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
                 visitor.append(conservativeRoots);
                 if (threadsEnabled()) [[unlikely]] {
                     for (const JSString* string : m_stringsFoundOnStack)
-                        visitor.appendUnbarriered(RetainedStrings::formerSubstringBase(*this, string));
+                        visitor.appendUnbarriered(RetainedStrings::formerSubstringBase(m_objectSpace.spaceForConservativeScan().blocksForConservativeScan(), string));
                 }
                 if (auto* verifierVisitor = m_collector->m_verifierSlotVisitor.get()) [[unlikely]] {
                     Locker locker { verifierLock };

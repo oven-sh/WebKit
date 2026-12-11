@@ -39,7 +39,7 @@ void RetainedStrings::removeDeadOwners(JSC::Heap& heap)
     m_numberOfOldEntries = kept;
 }
 
-JSString* RetainedStrings::formerSubstringBase(JSC::Heap& heap, const JSString* string)
+JSString* RetainedStrings::formerSubstringBase(const MarkedBlockSet& blocks, const JSString* string)
 {
     if (string->isRope() || string->cellSize() < sizeof(JSRopeString))
         return nullptr;
@@ -49,7 +49,7 @@ JSString* RetainedStrings::formerSubstringBase(JSC::Heap& heap, const JSString* 
     MarkedBlock* block = MarkedBlock::blockFor(candidate);
     if (!block)
         return nullptr;
-    if (!heap.objectSpace().spaceForConservativeScan().blocksForConservativeScan().set().contains(block))
+    if (!blocks.set().contains(block))
         return nullptr;
     JSC::Heap& owner = block->vm().heap;
     Subspace* subspace = block->handle().subspace();

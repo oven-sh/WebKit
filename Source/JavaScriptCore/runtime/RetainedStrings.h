@@ -14,6 +14,7 @@ namespace JSC {
 
 class Heap;
 class JSString;
+class MarkedBlockSet;
 
 // With useJSThreads. StringImpls that a thread keeps alive for as long as a JSString that does not point to them. Code that
 // runs no JavaScript takes the characters of a live JSString to stay where they are, whatever other threads do with it.
@@ -32,7 +33,7 @@ public:
     void releaseUnused() { m_unused.clear(); }
 
     // A substring on a stack keeps its base alive even when it has been resolved, because there can be a view of it.
-    static JSString* formerSubstringBase(Heap&, const JSString* stringOnStack);
+    static JSString* formerSubstringBase(const MarkedBlockSet&, const JSString* stringOnStack);
 
 private:
     struct Entry {

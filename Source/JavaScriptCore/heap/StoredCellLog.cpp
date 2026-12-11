@@ -76,9 +76,11 @@ bool StoredCellLog::tryGrow()
 void StoredCellLog::visitAndReset(SlotVisitor& visitor)
 {
 #if ASSERT_ENABLED
-    visitor.collector().forEachHeap([](JSC::Heap& heap) {
-        ASSERT(heap.worldIsStopped());
-    });
+    if (!visitor.isLocal()) {
+        visitor.collector().forEachHeap([](JSC::Heap& heap) {
+            ASSERT(heap.worldIsStopped());
+        });
+    }
 #endif
 
     Locker locker { m_lock };

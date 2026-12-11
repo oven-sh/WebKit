@@ -95,6 +95,12 @@ void setBarrierThreshold(Instance& instance, unsigned threshold)
     instance.barrierHeaderThreshold = (static_cast<uint64_t>(threshold) + 1) << 8 * JSCell::cellStateOffset();
 }
 
+// Without one, the stubs of the barrier leave everything to the operations.
+static void updateMutatorMarkStack(VM& vm, Instance& instance)
+{
+    instance.heap.mutatorMarkStack = vm.heap.localCollector() ? nullptr : &HeapUtil::mutatorMarkStack(vm.heap);
+}
+
 void initializeCollectorWords(VM& vm, Instance& instance)
 {
     setBarrierThreshold(instance, vm.heap.barrierThreshold());
@@ -105,9 +111,7 @@ void initializeCollectorWords(VM& vm, Instance& instance)
     instance.heap.barriersExecuted = &HeapUtil::barriersExecuted(vm.heap);
     auto* headSegmentWord = std::bit_cast<MutatorMarkStackLayout::Segment**>(std::bit_cast<uint8_t*>(instance.heap.mutatorMarkStack) + MutatorMarkStackLayout::offsetOfHeadSegment());
     RELEASE_ASSERT(*headSegmentWord == MutatorMarkStackLayout::headSegmentOf(*instance.heap.mutatorMarkStack));
-    // So the stubs of the barrier leave everything to the operations.
-    if (vm.heap.localCollector())
-        instance.heap.mutatorMarkStack = nullptr;
+    updateMutatorMarkStack(vm, instance);
 }
 
 namespace HeapHooks {
@@ -165,6 +169,7 @@ void didChangeBarrierThreshold(VM& vm, unsigned threshold, bool mutatorShouldBeF
     Locker locker { state.instancesLock };
     for (Instance* instance : state.instances) {
         setBarrierThreshold(*instance, threshold);
+        updateMutatorMarkStack(vm, *instance);
         instance->mutatorShouldBeFenced = mutatorShouldBeFenced;
     }
 }

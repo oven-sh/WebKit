@@ -239,7 +239,7 @@ protected:
 
     MarkingConstraint* m_currentConstraint { nullptr };
     SUPPRESS_FORWARD_DECL_MEMBER MarkingConstraintSolver* m_currentSolver { nullptr }; // MarkingConstraintSolver is not refcounted
-    ConcurrentPtrHashSet& m_opaqueRoots;
+    ConcurrentPtrHashSet* m_opaqueRoots;
 
     RootMarkReason m_rootMarkReason { RootMarkReason::None };
     bool m_suppressVerifier { false };

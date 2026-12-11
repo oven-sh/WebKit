@@ -208,10 +208,10 @@ void JSThread::callFunction(VM& vm)
         m_result.set(vm, this, exception->value());
         return didFail(vm, exception);
     }
-    if (auto* local = vm.heap.localCollector()) {
+    if (vm.heap.localCollector())
         vm.group()->stopForCollectionIfNecessary(vm);
+    if (auto* local = vm.heap.localCollector())
         local->didFinishThread(result);
-    }
     m_result.set(vm, this, result);
     if (auto* promise = dynamicDowncast<JSPromise>(result))
         keepPromiseForJoiner(vm, promise);

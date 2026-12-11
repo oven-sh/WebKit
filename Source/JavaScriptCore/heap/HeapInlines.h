@@ -294,7 +294,7 @@ inline SlotVisitor& Heap::collectorSlotVisitor()
 
 inline bool Heap::isInPhase(CollectorPhase phase) const
 {
-    return m_collector->m_currentPhase == phase;
+    return m_isCollectingLocally ? phase == CollectorPhase::End : m_collector->m_currentPhase == phase;
 }
 
 namespace GCClient {

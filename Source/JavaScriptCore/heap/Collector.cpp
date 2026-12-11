@@ -1091,6 +1091,8 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
             assertIsConductorWithWorldStopped(conn);
             heap.willEndMarkingInGroup();
         });
+        if (m_rootHeapOfGroup->m_threadLocalCollector)
+            m_rootHeapOfGroup->m_threadLocalCollector->suspendOrResume();
         forEachHeap([&](Heap& heap) {
             assertIsConductorWithWorldStopped(conn);
             heap.endMarking();
@@ -1423,11 +1425,13 @@ void Collector::assertIsCollectorThread() const
 
 void Collector::assertIsConductorOrHelper() const
 {
-    ASSERT(currentThreadIsConductor() || Thread::currentSingleton().gcThreadType() == GCThreadType::Helper);
+    ASSERT(LocalCollector::isCollectingOnCurrentThread() || currentThreadIsConductor() || Thread::currentSingleton().gcThreadType() == GCThreadType::Helper);
 }
 
 void Collector::assertIsMarkerWithWorldStopped() const
 {
+    if (LocalCollector::isCollectingOnCurrentThread())
+        return;
     ASSERT(m_worldIsStopped);
     assertIsConductorOrHelper();
 }

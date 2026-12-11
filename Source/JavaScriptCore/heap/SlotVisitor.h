@@ -211,6 +211,9 @@ public:
     HeapVersion versionOfFullVisit() const { return m_markingVersion ^ m_saltOfLocalCollection; }
     bool isLocal() const { return m_saltOfLocalCollection; }
     void willCollectLocally() { m_saltOfLocalCollection = (m_saltOfLocalCollection + (1 << 16)) | 1u << 31; }
+    // The set to look in. The collector's gets the new roots too.
+    void useOpaqueRoots(ConcurrentPtrHashSet&);
+    void didAddOpaqueRoot(void*) final;
 
     bool defersRootRegions() const;
     void deferRootRegion(const DeferredRootRegion&);

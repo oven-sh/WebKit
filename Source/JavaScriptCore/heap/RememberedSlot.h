@@ -218,9 +218,11 @@ void RememberedSlotSet::forEachRegionToVisit(Visitor& visitor, const Functor& fu
 {
     if constexpr (std::is_same_v<Visitor, SlotVisitor>) {
 #if ASSERT_ENABLED
-        visitor.collector().forEachHeap([](auto& heap) {
-            ASSERT(heap.worldIsStopped());
-        });
+        if (!visitor.isLocal()) {
+            visitor.collector().forEachHeap([](auto& heap) {
+                ASSERT(heap.worldIsStopped());
+            });
+        }
 #endif
         Selection selection = Selection::Written;
         if (visitor.collectionScope() == CollectionScope::Full && m_lastFullVisitVersion != visitor.versionOfFullVisit()) {

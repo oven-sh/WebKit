@@ -13,6 +13,7 @@
 #include "Collector.h"
 #include "ConservativeRoots.h"
 #include "ErrorInstance.h"
+#include "InlineCellVisits.h"
 #include "JSArrayBuffer.h"
 #include "JSArrayBufferViewInlines.h"
 #include "JSCInlines.h"
@@ -39,6 +40,13 @@ using SharedBits = MarkedBlock::Handle::SharedBits;
 
 // Marking more than this would keep a global pause waiting.
 static constexpr size_t maxOldLocalBytes = 32 * MB;
+
+static thread_local bool s_isCollecting;
+
+bool LocalCollector::isCollectingOnCurrentThread()
+{
+    return s_isCollecting;
+}
 
 static SharedBits& ensureSharedBits(MarkedBlock::Handle& handle)
 {
@@ -86,11 +94,8 @@ public:
 
     void appendUnbarriered(JSCell* cell) final
     {
-        if (!cell || !share(cell))
-            return;
-        m_pending.append(cell);
-        mayHaveSharedWeakKey |= m_owner.m_filterOfWeakKeys.get(indexInFilter(cell));
-        hasSharedPrototype |= cell->isObject() && cell->structureID().decontaminate().decode()->mayBePrototype();
+        if (cell && share(cell))
+            m_pending.append(cell);
     }
 
     void visitAgain(const JSCell* cell)
@@ -140,15 +145,30 @@ public:
     bool drain(size_t limit = std::numeric_limits<size_t>::max())
     {
         SetForScope isFirstVisit { m_isFirstVisit, true };
+        Appender appender(*this);
+        bool hasWeakEntries = !m_owner.m_weakEntries.isEmpty();
         for (; limit && !m_pending.isEmpty(); --limit) {
             JSCell* cell = m_pending.takeLast();
             // So that stores into it take the slow path of the barrier. While the marker runs, they all do.
-            if (!m_owner.m_heap.objectSpace().isMarking())
+            if (appender.marks())
                 cell->setCellState(CellState::PossiblyBlack);
+            if (hasWeakEntries)
+                mayHaveSharedWeakKey |= m_owner.m_filterOfWeakKeys.get(indexInFilter(cell));
+            Structure* structure = cell->structureID().decontaminate().decode();
+            hasSharedPrototype |= structure->mayBePrototype();
+            if (tryVisitInline<CellVisitPlacement::InLoop>(appender, cell, structure, structure->cellVisitKind())) [[likely]]
+                continue;
             visitAgain(cell);
             visitWeakEdges(cell);
         }
         return m_pending.isEmpty();
+    }
+
+    void appendAll(std::span<JSCell* const> cells)
+    {
+        Appender appender(*this);
+        for (JSCell* cell : cells)
+            appender.appendUnbarriered(cell);
     }
 
     Vector<JSCell*> takePending() { return std::exchange(m_pending, { }); }
@@ -176,7 +196,99 @@ public:
     bool isVerifying { false };
 
 private:
-    bool share(HeapCell* cell)
+    // For the inline visits. Only its own VM has a local cell, and so only that writes the bits of its block.
+    class Appender {
+    public:
+        explicit Appender(Publisher& publisher)
+            : m_publisher(publisher)
+            , m_vm(publisher.m_owner.m_heap.vm())
+            , m_markingVersion(m_vm.heap.objectSpace().markingVersion())
+            , m_marks(!m_vm.heap.objectSpace().isMarking())
+        {
+        }
+
+        ~Appender() { m_publisher.didShare(m_bytes, m_newlyMarkedBytes); }
+
+        template<typename T, typename Traits>
+        ALWAYS_INLINE void append(const WriteBarrierBase<T, Traits>& slot) { appendUnbarriered(slot.get()); }
+
+        ALWAYS_INLINE void appendValues(const WriteBarrierBase<Unknown>* barriers, size_t count)
+        {
+            for (size_t i = 0; i < count; ++i)
+                append(barriers[i]);
+        }
+
+        ALWAYS_INLINE void appendUnbarriered(JSValue value)
+        {
+            if (value.isCell())
+                appendUnbarriered(value.asCell());
+        }
+
+        ALWAYS_INLINE void appendUnbarriered(JSCell* cell)
+        {
+            if (cell && share(cell))
+                m_publisher.m_pending.append(cell);
+        }
+
+        ALWAYS_INLINE void appendStructure(Structure* structure)
+        {
+            if (std::exchange(m_lastStructure, structure) != structure)
+                appendUnbarriered(structure);
+        }
+
+        ALWAYS_INLINE void appendValuesHidden(const WriteBarrierBase<Unknown>* barriers, size_t count) { appendValues(barriers, count); }
+        ALWAYS_INLINE void markAuxiliary(const void* base) { share(static_cast<HeapCell*>(const_cast<void*>(base))); }
+        void reportExtraMemoryVisited(size_t size) { m_publisher.reportExtraMemoryVisited(size); }
+        void didRace(JSCell* cell, const char*) { m_publisher.m_pending.append(cell); }
+        void setCurrentCell(const JSCell*) { }
+        CollectionScope collectionScope() const { return CollectionScope::Eden; }
+        HeapVersion markingVersion() const { return m_markingVersion; }
+        bool mutatorsAreStopped() const { return false; }
+        bool isAnalyzingHeap() const { return false; }
+        bool marks() const { return m_marks; }
+
+    private:
+        ALWAYS_INLINE bool share(HeapCell* cell)
+        {
+            if (cell->isPreciseAllocation()) [[unlikely]]
+                return m_publisher.share(cell);
+            MarkedBlock& block = cell->markedBlock();
+            size_t atom = block.candidateAtomNumber(cell);
+            SharedBits* bits = block.handle().sharedBits.load(std::memory_order_acquire);
+            if (bits && bits->get(atom))
+                return false;
+            if (!bits || &block.vm() != &m_vm) [[unlikely]]
+                return m_publisher.share(cell);
+            size_t size = block.cellSizeInHeader();
+            m_bytes += size;
+            if (m_marks) {
+                block.aboutToMark(m_markingVersion, cell);
+                if (!block.header().m_marks.testAndSet(atom)) {
+                    block.noteMarked();
+                    m_newlyMarkedBytes += size;
+                }
+            }
+            bits->set(atom);
+            return true;
+        }
+
+        Publisher& m_publisher;
+        VM& m_vm;
+        const HeapVersion m_markingVersion;
+        const bool m_marks;
+        Structure* m_lastStructure { nullptr };
+        size_t m_bytes { 0 };
+        size_t m_newlyMarkedBytes { 0 };
+    };
+
+    void didShare(size_t bytes, size_t newlyMarkedBytes)
+    {
+        m_owner.m_bytesGivenUp += bytes;
+        m_owner.m_heap.m_oldGenerationCellBytes += newlyMarkedBytes;
+        m_owner.m_oldLocalBytes -= std::min(m_owner.m_oldLocalBytes, bytes - newlyMarkedBytes);
+    }
+
+    NEVER_INLINE bool share(HeapCell* cell)
     {
         if (isShared(cell))
             return false;
@@ -184,12 +296,10 @@ private:
             dataLogLn("Local collection: a shared ", m_current->className(), " has a local ", isJSCellKind(cell->cellKind()) ? static_cast<JSCell*>(cell)->className() : "storage"_s);
         // A cell that the global marker finds marked is not visited. It marks all that survive.
         MarkedSpace& space = m_owner.m_heap.objectSpace();
-        if (!space.isMarking() && !Heap::testAndSetMarked(space.markingVersion(), cell)) {
+        bool isNewlyMarked = !space.isMarking() && !Heap::testAndSetMarked(space.markingVersion(), cell);
+        if (isNewlyMarked)
             cell->cellContainer().noteMarked();
-            m_owner.m_heap.m_oldGenerationCellBytes += cell->cellSize();
-        } else
-            m_owner.m_oldLocalBytes -= std::min(m_owner.m_oldLocalBytes, cell->cellSize());
-        m_owner.m_bytesGivenUp += cell->cellSize();
+        didShare(cell->cellSize(), isNewlyMarked ? cell->cellSize() : 0);
         if (cell->isPreciseAllocation())
             cell->preciseAllocation().m_isShared = true;
         else
@@ -217,7 +327,7 @@ LocalCollector::~LocalCollector() = default;
 
 void LocalCollector::publish(JSCell* cell)
 {
-    m_publisher->appendUnbarriered(cell);
+    m_storedCells.append(cell);
     finishPublishing();
 }
 
@@ -226,7 +336,7 @@ void LocalCollector::pin(JSCell* cell)
     // The caches of the interpreter are not handled.
     if (cell->type() == CodeBlockType)
         m_isLeftToGlobalCollector = true;
-    else if (!isShared(cell)) {
+    else if (m_heap.localCollector() && !isShared(cell)) {
         m_pinned.append(cell);
         m_bytesGivenUp += cell->cellSize();
     }
@@ -259,8 +369,7 @@ void LocalCollector::finishPublishing()
 {
     Publisher& publisher = *m_publisher;
     do {
-        for (JSCell* cell : m_storedCells)
-            publisher.appendUnbarriered(cell);
+        publisher.appendAll(m_storedCells.span());
         m_storedCells.shrink(0);
         publisher.drain();
         if (std::exchange(publisher.mayHaveSharedWeakKey, false)) {
@@ -355,11 +464,22 @@ void LocalCollector::shareAllMarkedCells()
 {
     m_heap.objectSpace().forEachBlock([&](MarkedBlock::Handle* handle) {
         if (!handle->block().areMarksStale() && !handle->block().marks().isEmpty())
-            ensureSharedBits(*handle).merge(handle->block().marks());
+            ensureSharedBits(*handle) = handle->block().marks();
+        else
+            fastFree(handle->sharedBits.exchange(nullptr));
     });
     for (PreciseAllocation* allocation : m_heap.objectSpace().preciseAllocations())
         allocation->m_isShared = allocation->isMarked();
-    m_bytesGivenUp += std::exchange(m_oldLocalBytes, 0);
+    m_bytesGivenUp += m_oldLocalBytes;
+    forgetLocalCells();
+}
+
+void LocalCollector::forgetLocalCells()
+{
+    m_storedCells.clear();
+    m_ownersOfUnknownStores.clear();
+    m_realmWithUnknownStores = nullptr;
+    m_oldLocalBytes = 0;
     m_limitOfOldLocalBytes = m_nurserySize / 2;
     m_weakEntries.clear();
     m_pinned.clear();
@@ -430,6 +550,8 @@ void LocalCollector::unmarkLocalCells()
     m_heap.m_oldGenerationCellBytes = sharedBytes;
     m_heap.m_extraMemorySize = 0;
     m_oldLocalBytes = 0;
+    m_opaqueRoots.clear();
+    m_visitor->useOpaqueRoots(m_opaqueRoots);
 }
 
 NEVER_INLINE void LocalCollector::markRoots(CurrentThreadState& state)
@@ -443,19 +565,19 @@ NEVER_INLINE void LocalCollector::markRoots(CurrentThreadState& state)
     ConservativeRoots roots(m_heap, ConservativeRoots::OnlyThisHeap);
     roots.add(state.registerState, std::bit_cast<uintptr_t*>(state.registerState) + sizeof(RegisterState) / sizeof(uintptr_t), *m_heap.m_jitStubRoutines, *m_heap.m_codeBlocks);
     roots.add(state.stackTop, state.stackOrigin, *m_heap.m_jitStubRoutines, *m_heap.m_codeBlocks);
+    Vector<JSCell*> otherRoots;
+    for (const JSString* string : m_heap.m_stringsFoundOnStack)
+        otherRoots.append(RetainedStrings::formerSubstringBase(m_heap.objectSpace().blocks(), string));
     // Their destructors unlink things that threads share.
-    Vector<JSCell*> cellsOfEngine;
     for (IsoSubspace* space : { &m_heap.functionExecutableSpaceAndSet.space, &m_heap.unlinkedFunctionExecutableSpaceAndSet.space, &m_heap.symbolTableSpace, m_heap.m_functionRareDataSpace.get() }) {
         if (space)
-            space->forEachLiveCell([&](HeapCell* cell, HeapCell::Kind) { cellsOfEngine.append(static_cast<JSCell*>(cell)); });
+            space->forEachLiveCell([&](HeapCell* cell, HeapCell::Kind) { otherRoots.append(static_cast<JSCell*>(cell)); });
     }
     if (isFull)
         unmarkLocalCells();
 
     visitor.append(roots);
-    for (const JSString* string : m_heap.m_stringsFoundOnStack)
-        visitor.appendUnbarriered(RetainedStrings::formerSubstringBase(m_heap, string));
-    for (auto* cells : { &cellsOfEngine, &m_pinned }) {
+    for (auto* cells : { &otherRoots, &m_pinned }) {
         for (JSCell* cell : *cells)
             visitor.appendUnbarriered(cell);
     }
@@ -565,11 +687,15 @@ void LocalCollector::collect(CollectionScope scope)
     bool isFull = scope == CollectionScope::Full;
     sanitizeStackForVM(vm);
     CollectingScope collectingScope(m_heap);
+    SetForScope isCollecting { s_isCollecting, true };
+    SetForScope isCollectingLocally { m_heap.m_isCollectingLocally, true };
     publishRootsOfRealm();
 
     m_heap.m_collectionScope = scope;
     m_heap.m_hasAllocatedSinceLastCollection = true;
     m_heap.m_mutatorExecutionVersion++;
+    m_heap.m_numberOfLocalCollections++;
+    m_heap.collector().m_numberOfLocalCollections++;
     m_heap.m_worldIsStopped = true;
     space.stopAllocating();
     space.m_preciseAllocationsOffsetForThisCollection = isFull ? 0 : space.m_preciseAllocationsNurseryOffset;
@@ -666,11 +792,19 @@ void LocalCollector::willBeginGlobalCollection()
         });
     }
     // It is all marked, so an eden collection would free none of it.
-    m_heap.m_shouldDoFullCollection |= givenUp > m_heap.vm().group()->bytesAllowedPerCycle() / 2;
+    if (!m_heap.collector().m_publishedCellsSurvive)
+        m_heap.m_shouldDoFullCollection |= givenUp > m_heap.vm().group()->bytesAllowedPerCycle() / 2;
 }
 
 void LocalCollector::didFinishGlobalMarking()
 {
+    m_visitor->useOpaqueRoots(m_heap.collector().m_opaqueRoots);
+    if (unsigned collectionsLeft = m_heap.collector().m_collectionsLeftOfSuspension) {
+        if (collectionsLeft == 1)
+            shareAllMarkedCells();
+        return;
+    }
+
     auto isDead = [&](const JSCell* cell) { return cell && !m_heap.isMarked(cell); };
     m_storedCells.removeAllMatching(isDead);
     m_ownersOfUnknownStores.removeIf(isDead);
@@ -684,28 +818,72 @@ void LocalCollector::didFinishGlobalMarking()
         return isDead(pair.key);
     });
 
-    size_t localBytes = 0;
-    m_heap.objectSpace().forEachBlock([&](MarkedBlock::Handle* handle) {
-        MarkedBlock& block = handle->block();
-        size_t count = block.markCount();
-        if (SharedBits* bits = handle->sharedBits.load()) {
-            bits->filter(block.marks());
-            size_t shared = count ? bits->count() : 0;
-            count -= shared;
-            if (!shared)
-                fastFree(handle->sharedBits.exchange(nullptr));
-        }
-        localBytes += count * handle->cellSize();
+    MarkedSpace& space = m_heap.objectSpace();
+    bool isFull = m_heap.m_collectionScope == CollectionScope::Full;
+    size_t sharedBytesBefore = 0;
+    size_t sharedBytes = 0;
+    space.forEachDirectory([&](BlockDirectory& directory) {
+        auto unshareDeadCells = [&](size_t index) {
+            MarkedBlock::Handle& handle = *directory.m_blocks[index].first;
+            SharedBits* bits = handle.sharedBits.load();
+            if (!bits)
+                return;
+            sharedBytesBefore += bits->count() * handle.cellSize();
+            size_t count = 0;
+            if (directory.isMarkingNotEmpty(index)) {
+                bits->filter(handle.block().marks());
+                count = bits->count();
+            }
+            sharedBytes += count * handle.cellSize();
+            if (!count)
+                fastFree(handle.sharedBits.exchange(nullptr));
+        };
+        if (isFull)
+            directory.liveBits().forEachSetBit(unshareDeadCells);
+        else
+            directory.edenBits().forEachSetBit(unshareDeadCells);
+        return IterationStatus::Continue;
     });
-    for (PreciseAllocation* allocation : m_heap.objectSpace().preciseAllocations()) {
+    for (PreciseAllocation* allocation : space.preciseAllocations()) {
+        sharedBytesBefore += allocation->m_isShared ? allocation->cellSize() : 0;
         allocation->m_isShared &= allocation->isMarked();
-        localBytes += allocation->isMarked() && !allocation->m_isShared ? allocation->cellSize() : 0;
+        sharedBytes += allocation->m_isShared ? allocation->cellSize() : 0;
     }
-    m_oldLocalBytes = localBytes;
-    if (m_heap.m_collectionScope == CollectionScope::Full)
+    size_t marked = m_heap.m_bytesMarkedThisCycle.loadRelaxed();
+    if (isFull) {
+        m_oldLocalBytes = marked - std::min(marked, sharedBytes);
         m_limitOfOldLocalBytes = m_oldLocalBytes + std::max(m_oldLocalBytes, m_nurserySize / 2);
+    } else
+        m_oldLocalBytes += marked;
+    m_bytesPublishedInVain = std::min(m_bytesGivenUp, sharedBytesBefore - sharedBytes);
     m_startOfNursery = 0;
-    m_bytesGivenUp = 0;
+    m_bytesGivenUpSinceFullCollection += std::exchange(m_bytesGivenUp, 0);
+}
+
+// Publishing a cell costs as much as marking it, and makes it old. That is no loss if it survives. If many do not, the global
+// collector is faster alone.
+void LocalCollector::suspendOrResume()
+{
+    Collector& collector = m_heap.collector();
+    if (collector.m_collectionsLeftOfSuspension) {
+        collector.m_didJustResumeLocalCollection = !--collector.m_collectionsLeftOfSuspension;
+        return;
+    }
+    VMGroup& group = *m_heap.vm().group();
+    size_t allocated = group.sumOverHeaps([](Heap& heap) { return heap.totalBytesAllocatedThisCycle(); });
+    size_t inVain = group.sumOverHeaps([](Heap& heap) { return heap.m_threadLocalCollector->m_bytesPublishedInVain; });
+    if (m_heap.m_collectionScope == CollectionScope::Full) {
+        size_t givenUp = group.sumOverHeaps([](Heap& heap) { return std::exchange(heap.m_threadLocalCollector->m_bytesGivenUpSinceFullCollection, 0); });
+        collector.m_publishedCellsSurvive = givenUp > group.bytesAllowedPerCycle() / 2 && inVain < givenUp / 8;
+    }
+    bool didJustResume = std::exchange(collector.m_didJustResumeLocalCollection, false);
+    if (inVain <= std::max(allocated / 4, m_nurserySize))
+        return;
+    collector.m_collectionsLeftOfSuspension = didJustResume ? 64 : 16;
+    m_heap.forEachHeapOfGroup([](Heap& heap) {
+        heap.m_threadLocalCollector->forgetLocalCells();
+    });
+    dataLogLnIf(Options::logLocalCollection(), "[Local collection is suspended: ", inVain / KB, " of ", allocated / KB, " kb were published and have died]");
 }
 
 } // namespace JSC

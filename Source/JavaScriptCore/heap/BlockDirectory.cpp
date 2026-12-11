@@ -31,6 +31,7 @@
 #include "Collector.h"
 #include "Heap.h"
 #include "HeapInlines.h"
+#include "LocalCollector.h"
 #include "MarkedBlockCage.h"
 #include "MarkedSpaceInlines.h"
 #include "StructureAlignedMemoryAllocator.h"
@@ -585,7 +586,7 @@ void BlockDirectory::assertWorldIsStopped() const WTF_IGNORES_THREAD_SAFETY_ANAL
 {
     // Bulk rewrites happen in Begin and End, where the conductor runs alone.
     ASSERT(markedSpace().heap().worldIsStopped());
-    ASSERT(markedSpace().heap().currentThreadIsConductor());
+    ASSERT(LocalCollector::isCollectingOnCurrentThread() || markedSpace().heap().currentThreadIsConductor());
     ASSERT(inUseBitsView().isEmpty());
 }
 #endif

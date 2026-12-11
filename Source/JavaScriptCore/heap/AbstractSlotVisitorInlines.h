@@ -109,7 +109,7 @@ inline AbstractSlotVisitor::ReferrerContext::~ReferrerContext()
 inline AbstractSlotVisitor::AbstractSlotVisitor(Collector& collector, ASCIICString codeName, ConcurrentPtrHashSet& opaqueRoots)
     : m_collector(collector)
     , m_codeName(WTF::move(codeName))
-    , m_opaqueRoots(opaqueRoots)
+    , m_opaqueRoots(&opaqueRoots)
 {
 }
 
@@ -119,7 +119,7 @@ inline bool AbstractSlotVisitor::addOpaqueRoot(void* ptr)
         return false;
     if (m_ignoreNewOpaqueRoots)
         return false;
-    if (!m_opaqueRoots.add(ptr))
+    if (!m_opaqueRoots->add(ptr))
         return false;
     if (m_needsExtraOpaqueRootHandling) [[unlikely]]
         didAddOpaqueRoot(ptr);
@@ -129,7 +129,7 @@ inline bool AbstractSlotVisitor::addOpaqueRoot(void* ptr)
 
 inline bool AbstractSlotVisitor::containsOpaqueRoot(void* ptr) const
 {
-    bool found = m_opaqueRoots.contains(ptr);
+    bool found = m_opaqueRoots->contains(ptr);
     if (found && m_needsExtraOpaqueRootHandling) [[unlikely]] {
         auto* nonConstThis = const_cast<AbstractSlotVisitor*>(this);
         nonConstThis->didFindOpaqueRoot(ptr);

@@ -123,6 +123,17 @@ void SlotVisitor::startDrainingInBatches()
         m_drainMode = DrainMode::Batches;
 }
 
+void SlotVisitor::useOpaqueRoots(ConcurrentPtrHashSet& roots)
+{
+    m_opaqueRoots = &roots;
+    m_needsExtraOpaqueRootHandling = &roots != &collector().m_opaqueRoots;
+}
+
+void SlotVisitor::didAddOpaqueRoot(void* root)
+{
+    collector().m_opaqueRoots.add(root);
+}
+
 void SlotVisitor::reset()
 {
     Base::reset();

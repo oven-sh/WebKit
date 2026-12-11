@@ -375,7 +375,7 @@ inline void MarkedBlock::setupTestForDumpInfoAndCrash() { }
 // Resets the marks for this collection without losing the survivors they may still record.
 void MarkedBlock::resetStaleMarks(HeapVersion markingVersion, HeapCell* cell)
 {
-    ASSERT(vm().heap.objectSpace().isMarking());
+    ASSERT(vm().heap.objectSpace().isMarking() || vm().heap.localCollector());
     setupTestForDumpInfoAndCrash();
 
     Locker locker { header().m_lock };

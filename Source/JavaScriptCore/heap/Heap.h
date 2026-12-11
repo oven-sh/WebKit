@@ -778,8 +778,16 @@ public:
     uint64_t mutatorExecutionVersion() const { return m_mutatorExecutionVersion; }
 
     
-    LocalCollector* localCollector() const { return m_threadLocalCollector.get(); }
+    // Null while all cells count as shared. That changes only at the end of a global collection.
+    LocalCollector* localCollector() const { return m_threadLocalCollector ? localCollectorUnlessSuspended() : nullptr; }
+    bool isCollectingLocally() const { return m_isCollectingLocally; }
+    // Another one after each collection that has stopped this VM.
+    uint32_t collectionVersion() const { return m_objectSpace.newlyAllocatedVersion() + m_numberOfLocalCollections; }
+    // Until there is another one, no VM of the group makes a cell at the address of another.
+    uint32_t addressVersion() const { return m_objectSpace.newlyAllocatedVersion() + (m_threadLocalCollector ? numberOfLocalCollectionsInGroup() : 0); }
+    JS_EXPORT_PRIVATE uint32_t numberOfLocalCollectionsInGroup() const;
     void clearStringCachesInGroup();
+    JS_EXPORT_PRIVATE LocalCollector* localCollectorUnlessSuspended() const;
     JS_EXPORT_PRIVATE void addMarkingConstraint(std::unique_ptr<MarkingConstraint>);
     
     HeapVerifier* verifier() const LIFETIME_BOUND { return m_verifier.get(); }
@@ -811,6 +819,7 @@ public:
 private:
     friend class AllocatingScope;
     friend class LocalCollector;
+    friend void pinForLocalCollectorSlow(VM&, HeapCell*);
     friend class CollectingScope;
     friend class Collector;
     friend class DeferGC;
@@ -1091,6 +1100,8 @@ private:
     std::unique_ptr<MarkStackArray> m_mutatorMarkStack;
     std::unique_ptr<StoredCellLog> m_storedCellLog;
     std::unique_ptr<LocalCollector> m_threadLocalCollector;
+    uint32_t m_numberOfLocalCollections { 0 };
+    bool m_isCollectingLocally { false };
     
     StrongSet m_strongSet;
     std::unique_ptr<CodeBlockSet> m_codeBlocks;

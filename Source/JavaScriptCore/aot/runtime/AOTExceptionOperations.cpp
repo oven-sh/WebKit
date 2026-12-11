@@ -468,7 +468,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTCheckFreshResult, void, (Instance*
     JSCell* cell = result.asCell();
     VM& vm = *instance->vm;
     Heap& heap = vm.heap;
-    uint64_t collections = heap.objectSpace().newlyAllocatedVersion();
+    uint64_t collections = heap.collectionVersion();
     struct FreshResults {
         HashSet<JSCell*> cells;
         std::optional<VMIdentifier> vm;
@@ -809,7 +809,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStopAtFalseEffects, void, (Instanc
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTCollectionsForEffectsNet, uint64_t, (uint64_t vm))
 {
-    return reinterpret_cast<VM*>(vm)->heap.objectSpace().newlyAllocatedVersion();
+    return reinterpret_cast<VM*>(vm)->heap.collectionVersion();
 }
 
 static thread_local uint64_t t_restOfLastDigestForEffectsNet;

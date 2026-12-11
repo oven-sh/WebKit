@@ -8,6 +8,7 @@
 #include "CollectionScope.h"
 #include "JSCJSValue.h"
 #include <wtf/BitSet.h>
+#include <wtf/ConcurrentPtrHashSet.h>
 #include <wtf/HashMap.h>
 #include <wtf/HashSet.h>
 #include <wtf/Seconds.h>
@@ -31,6 +32,7 @@ public:
     explicit LocalCollector(Heap&);
     ~LocalCollector();
 
+    static bool isCollectingOnCurrentThread();
     static bool isShared(const HeapCell*);
     // Shares the cell and all that it reaches. It neither allocates cells nor stops, and the caller may hold any lock
     // but the cellLock() of a local cell.
@@ -53,6 +55,7 @@ public:
 
     void willBeginGlobalCollection();
     void didFinishGlobalMarking();
+    void suspendOrResume();
 
 private:
     class Publisher;
@@ -71,6 +74,7 @@ private:
     void finishMarking();
     void removeDeadWeakEntries();
     void shareAllMarkedCells();
+    void forgetLocalCells();
     void publishRootsOfRealm();
     void finishPublishing();
     void noteWeakEntry(JSCell* table, JSCell* key, JSValue);
@@ -82,6 +86,8 @@ private:
     const std::unique_ptr<SlotVisitor> m_visitor;
     Vector<MarkingConstraint*> m_constraints;
     Vector<std::unique_ptr<MarkingConstraint>> m_coreConstraints;
+    // Those of the local cells, from a local full collection until the next global collection.
+    ConcurrentPtrHashSet m_opaqueRoots;
 
     Vector<JSCell*> m_pinned;
     size_t m_numberOfExaminedPins { 0 };
@@ -99,6 +105,8 @@ private:
     size_t m_oldLocalBytes { 0 };
     size_t m_limitOfOldLocalBytes;
     size_t m_bytesGivenUp { 0 };
+    size_t m_bytesGivenUpSinceFullCollection { 0 };
+    size_t m_bytesPublishedInVain { 0 };
     bool m_isLeftToGlobalCollector { false };
 };
 
