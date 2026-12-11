@@ -806,7 +806,7 @@ bool ThreadLocks::holdsAny()
     return ThreadLocksInternal::s_current.top[-1].word;
 }
 
-bool ThreadLocks::holds(Word& word)
+NEVER_INLINE bool ThreadLocks::holds(Word& word)
 {
     return outermostEntryOf(ThreadLocksInternal::activeEntries(), word);
 }
