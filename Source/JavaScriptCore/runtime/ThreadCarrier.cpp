@@ -410,6 +410,8 @@ NEVER_INLINE void ThreadCarrier::didFindNoStack(ThreadFiber& fiber)
         return checkTimersBy(MonotonicTime::now() + 10_ms);
     }
     JSThread* thread = fiber.threadOfJob;
+    // The client would keep its mailbox. resumeForLateTasks() only claims an event loop when no stack is in use.
+    RELEASE_ASSERT(!thread->m_usesEventLoop);
     forgetScanOf(fiber);
     destroyFiber(fiber);
     thread->result().clear();
