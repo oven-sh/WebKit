@@ -56,6 +56,8 @@ public:
     // Returns what resume() takes, or zero if nothing was held.
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static unsigned suspend();
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static void resume(unsigned);
+    // Calls the function as a thread that has no suspended locks. Such calls need not return in order.
+    static void setSuspendedAside(void (*)(const void*), const void*);
 
     // True if a thread that is stuck has lent this one its lock, and counts on the cell staying as it is.
     JS_EXPORT_PRIVATE static bool isBorrowedForReading(Word&);

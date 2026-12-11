@@ -63,7 +63,7 @@ bool JSThreadLock::tryAcquireEvenIfReserved(VM& vm, Holder holder)
 {
     if (m_holder.load() != reserved)
         return tryAcquire(holder);
-    if (m_reservedFor != &vm && MonotonicTime::now() < m_endOfHandOver)
+    if (m_reservedFor != JSThread::currentID(vm) && MonotonicTime::now() < m_endOfHandOver)
         return false;
     m_holder.store(holder);
     return true;
@@ -78,6 +78,8 @@ void JSThreadLock::acquire(JSGlobalObject* globalObject, Holder holder, Monotoni
         for (unsigned round = 0; round < 16; ++round) {
             if (m_holder.load(std::memory_order_relaxed) == nobody && tryAcquire(holder))
                 return;
+            if (!ThreadParker::shouldSpin(vm))
+                break;
             spinLoopPause(std::min(4u << round, 64u));
         }
 
@@ -144,7 +146,7 @@ bool JSThreadLock::release(Holder holder)
 bool JSThreadLock::releaseToWaiters(Holder holder)
 {
     Holder next = nobody;
-    VM* reservedFor = nullptr;
+    uint64_t reservedFor = 0;
     MonotonicTime now = MonotonicTime::now();
     if (now >= m_endOfHandOver) {
         MonotonicTime oldest = now - timeUntilThreadLockIsFair;
@@ -158,7 +160,7 @@ bool JSThreadLock::releaseToWaiters(Holder holder)
             if (queue.waiter && queue.since < oldest) {
                 oldest = queue.since;
                 next = reserved;
-                reservedFor = queue.vm;
+                reservedFor = queue.threadID;
             }
         }
     }
@@ -225,6 +227,7 @@ JSValue JSThreadLock::hold(JSGlobalObject* globalObject, JSValue function, const
     scope.release();
     vm.didSynchronizeWithOtherThreads();
     vm.didReachSynchronizationPoint();
+    MovableCallScope movable { vm };
     JSValue result = call(globalObject, function, callData, jsUndefined(), ArgList { });
     release(holder);
     vm.didReachSynchronizationPoint();
@@ -243,50 +246,51 @@ JSPromise* JSThreadLock::asyncHold(JSGlobalObject* globalObject, JSValue functio
     return promise;
 }
 
-size_t JSThreadLock::indexOfQueue(VM& vm)
+size_t JSThreadLock::indexOfQueue(uint64_t threadID)
 {
     return m_asyncQueues.findIf([&](auto& queue) {
-        return queue.vm == &vm;
+        return queue.threadID == threadID;
     });
 }
 
 void JSThreadLock::enqueue(VM& vm, const AsyncRequest& request)
 {
+    uint64_t threadID = JSThread::currentID(vm);
     bool isFirst;
     {
         Locker locker { m_queueLock };
-        isFirst = indexOfQueue(vm) == notFound;
+        isFirst = indexOfQueue(threadID) == notFound;
         if (isFirst)
-            m_asyncQueues.append({ &vm, { }, nullptr, MonotonicTime::now() });
-        m_asyncQueues[indexOfQueue(vm)].requests.append(request);
+            m_asyncQueues.append({ threadID, { }, nullptr, MonotonicTime::now() });
+        m_asyncQueues[indexOfQueue(threadID)].requests.append(request);
     }
     vm.writeBarrier(this);
     if (isFirst)
-        awaitTurn(vm, request.promise);
+        awaitTurn(vm, threadID, request.promise);
 }
 
-void JSThreadLock::awaitTurn(VM& vm, JSPromise* promise)
+void JSThreadLock::awaitTurn(VM& vm, uint64_t threadID, JSPromise* promise)
 {
-    Ref waiter = ThreadWaiter::createAsync(vm, promise, { this }, [this](JSGlobalObject* globalObject, JSPromise*) {
-        takeTurn(globalObject);
+    Ref waiter = ThreadWaiter::createAsync(vm, promise, { this }, [this, threadID](JSGlobalObject* globalObject, JSPromise*) {
+        takeTurn(globalObject, threadID);
     });
     Locker locker { m_queueLock };
     m_mayHaveWaiters.store(true);
     // Nothing announces the end of a reservation.
     if (Holder holder = m_holder.load(); holder != nobody && holder != reserved)
-        m_asyncQueues[indexOfQueue(vm)].waiter = WTF::move(waiter);
+        m_asyncQueues[indexOfQueue(threadID)].waiter = WTF::move(waiter);
     else
         waiter->wake();
 }
 
-void JSThreadLock::takeTurn(JSGlobalObject* globalObject)
+void JSThreadLock::takeTurn(JSGlobalObject* globalObject, uint64_t threadID)
 {
     VM& vm = globalObject->vm();
     std::optional<AsyncRequest> granted;
     JSPromise* next = nullptr;
     {
         Locker locker { m_queueLock };
-        size_t index = indexOfQueue(vm);
+        size_t index = indexOfQueue(threadID);
         auto& requests = m_asyncQueues[index].requests;
         if (tryAcquireEvenIfReserved(vm, requests.first().holder)) {
             granted = requests.takeFirst();
@@ -299,7 +303,7 @@ void JSThreadLock::takeTurn(JSGlobalObject* globalObject)
             next = requests.first().promise;
     }
     if (next)
-        awaitTurn(vm, next);
+        awaitTurn(vm, threadID, next);
     if (granted)
         didAcquireAsync(globalObject, *granted);
 }

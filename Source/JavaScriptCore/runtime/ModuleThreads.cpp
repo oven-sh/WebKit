@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 #include "AOTAsyncResumption.h"
 #include "AOTModuleRecord.h"
+#include "ThreadCarrier.h"
 #endif
 #include "CyclicModuleRecord.h"
 #include "ErrorInstance.h"
@@ -44,13 +45,21 @@ static constexpr Seconds periodOfDeadlockCheckForImports = 50_ms;
 static constexpr Seconds periodOfDeadlockCheckForClaims = 250_ms;
 
 // A thread that is blocked, for a claim or in join().
+static const void* ownerFor(VM& vm)
+{
+    if (!vm.isThreadVM())
+        return &vm;
+    RELEASE_ASSERT(vm.groupMember()->thread);
+    return vm.groupMember()->thread;
+}
+
 struct Wait {
-    VM* vm;
-    JSThread* thread;
+    const void* owner;
     Record* claim;
     RefPtr<ThreadWaiter> waiter;
-    JSThread* joined;
 };
+
+static constinit std::atomic<unsigned> s_numberOfWaits;
 
 struct PostponedEnd {
     VMGroup* group;
@@ -73,16 +82,18 @@ struct Claims {
     }
 
     Record* innermostOwnedBy(VM&);
-    bool waitsFor(VM* first, VM& last);
+    bool waitsFor(const void* first, VM& last);
     void wake(Record*);
     bool waitFor(VM&, const void* key, Locker<Lock>&, bool& isCyclic);
     Record* add(VM&, const void* key, UniquedStringImpl* name);
+    Record* keep(VM&, Record*);
 
     Lock lock;
     // In the order in which they were made.
     Vector<Ref<Record>> records;
     Vector<Wait> waits;
     Vector<PostponedEnd> postponedEnds;
+    Vector<Ref<Record>> kept;
 };
 
 static Record* claimThatStartedThread(VM& vm)
@@ -123,7 +134,7 @@ static void noteAsyncOrdersUpFrom(Record& claim, AbstractModuleRecord* module)
 }
 
 // Otherwise every member of a large cycle would list most of the others. Read the list with appendUnfinishedOfEndedClaim().
-static void leaveOuterClaimsToInnermost(Record& ended, VM* owner)
+static void leaveOuterClaimsToInnermost(Record& ended, const void* owner)
 {
     if (ended.unfinished.size() < 2)
         return;
@@ -154,7 +165,7 @@ static void appendUnfinishedOfEndedClaim(VM& vm, const Record& ended, Vector<Rec
     HashSet<Record*> seen;
     for (size_t index = first; index < unfinished.size(); ++index) {
         Record* claim = unfinished[index];
-        if (claim->owner == &vm)
+        if (claim->owner == ownerFor(vm))
             continue;
         for (Record* outer : claim->unfinished) {
             if (outer->owner == claim->owner && seen.add(outer).isNewEntry)
@@ -168,23 +179,23 @@ static void appendUnfinishedOfEndedClaim(VM& vm, const Record& ended, Vector<Rec
 Record* Claims::innermostOwnedBy(VM& vm)
 {
     for (auto& record : records | std::views::reverse) {
-        if (record->owner == &vm)
+        if (record->owner == ownerFor(vm))
             return record.ptr();
     }
     return nullptr;
 }
 
-bool Claims::waitsFor(VM* first, VM& last)
+bool Claims::waitsFor(const void* first, VM& last)
 {
-    auto waitOf = [&](VM* vm) {
-        return std::ranges::find(waits, vm, &Wait::vm);
-    };
-    auto wait = waitOf(first);
-    // Threads can join each other in a circle.
-    for (size_t steps = waits.size(); steps-- && wait != waits.end();) {
-        if (wait->claim ? wait->claim->owner == &last : wait->joined == last.groupMember()->thread)
+    HashSet<const void*> seen;
+    VM& root = last.rootVM();
+    for (const void* each = first; each && seen.add(each).isNewEntry;) {
+        if (auto wait = std::ranges::find(waits, each, &Wait::owner); wait != waits.end())
+            each = wait->claim->owner;
+        else
+            each = each == &root ? ThreadCarrier::of(root).modules.joinedByRoot.get() : static_cast<const JSThread*>(each)->joined();
+        if (each == ownerFor(last))
             return true;
-        wait = wait->claim ? waitOf(wait->claim->owner) : std::ranges::find(waits, wait->joined, &Wait::thread);
     }
     return false;
 }
@@ -193,7 +204,7 @@ bool Claims::waitsFor(VM* first, VM& last)
 void Claims::wake(Record* claim)
 {
     waits.removeAllMatching([&](Wait& wait) {
-        if (!wait.claim || (claim && wait.claim != claim))
+        if (claim && wait.claim != claim)
             return false;
         wait.waiter->wake();
         return true;
@@ -216,11 +227,11 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
         }
 
         auto awaited = std::ranges::find_if(unfinished, [&](Record* claim) {
-            return claim->owner != &vm && !wasStartedIn(vm, claim) && !waitsFor(claim->owner, vm) && !claim->threadsThatGaveUp.contains(JSThread::currentID(vm));
+            return claim->owner != ownerFor(vm) && !wasStartedIn(vm, claim) && !waitsFor(claim->owner, vm) && !claim->threadsThatGaveUp.contains(JSThread::currentID(vm));
         });
         if (awaited == unfinished.end()) {
             for (Record* claim : unfinished) {
-                if (claim->owner != &vm)
+                if (claim->owner != ownerFor(vm))
                     claim->wasSeenByOtherThread.store(true);
             }
             if (Record* own = unfinished.isEmpty() ? nullptr : innermostOwnedBy(vm)) {
@@ -231,15 +242,17 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
         }
 
         Ref waiter = ThreadWaiter::createSync(vm);
-        waits.append({ &vm, vm.groupMember()->thread, *awaited, waiter.ptr(), nullptr });
+        waits.append({ ownerFor(vm), *awaited, waiter.ptr() });
+        ++s_numberOfWaits;
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         bool isDeadlock;
         {
             DropLockForScope dropLock(locker);
             isDeadlock = waiter->sleepAndFindDeadlock(periodOfDeadlockCheckForClaims);
         }
+        --s_numberOfWaits;
         bool wasStillWaiting = waits.removeFirstMatching([&](auto& wait) {
-            return wait.vm == &vm;
+            return wait.owner == ownerFor(vm);
         });
         if (wasStillWaiting && isDeadlock)
             (*awaited)->threadsThatGaveUp.append(JSThread::currentID(vm));
@@ -250,13 +263,34 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
     }
 }
 
+// A claim that has ended is only asked for its orders, so one is kept for all that are alike.
+Record* Claims::keep(VM& vm, Record* record)
+{
+    if (!record || record->isKept)
+        return record;
+    if (!record->owner) {
+        Record* outer = keep(vm, record->outer.get());
+        for (auto& each : kept | std::views::reverse) {
+            if (!each->owner && each->group == vm.group() && each->outer == outer && each->asyncOrders == record->asyncOrders)
+                return each.ptr();
+        }
+        record->outer = outer;
+    }
+    record->group = vm.group();
+    record->isKept = true;
+    kept.append(*record);
+    return record;
+}
+
 Record* Claims::add(VM& vm, const void* key, UniquedStringImpl* name)
 {
+    ++ThreadCarrier::of(vm).modules.numberOfClaims;
+    ThreadCarrier::of(vm).modules.isCached = false;
     Ref record = adoptRef(*new Record);
     record->group = vm.group();
     record->key = key;
     record->name = name;
-    record->owner = &vm;
+    record->owner = ownerFor(vm);
     record->outer = innermostOwnedBy(vm);
     if (!record->outer)
         record->outer = claimThatStartedThread(vm);
@@ -343,7 +377,7 @@ static Vector<CyclicModuleRecord*, 16> modulesClaimedByOtherThreads(VM& vm, Incl
     Locker locker { claims.lock };
     Vector<CyclicModuleRecord*, 16> modules;
     for (auto& record : claims.records) {
-        if (record->module && record->owner != &vm && record->group == vm.group() && (includeStarters == IncludeStarters::Yes || !wasStartedIn(vm, record.ptr())))
+        if (record->module && record->owner != ownerFor(vm) && record->group == vm.group() && (includeStarters == IncludeStarters::Yes || !wasStartedIn(vm, record.ptr())))
             modules.append(record->module);
     }
     return modules;
@@ -708,10 +742,13 @@ void ModuleClaim::takeSlow(VM& vm, CyclicModuleRecord* module)
 
 void ModuleClaim::releaseSlow()
 {
+    auto& own = ThreadCarrier::of(*VMGroup::currentVM()).modules;
+    --own.numberOfClaims;
+    own.isCached = false;
     Ref ended = *std::exchange(m_record, nullptr);
     auto& claims = ModuleThreadsInternal::Claims::singleton();
     Locker locker { claims.lock };
-    VM* owner = std::exchange(ended->owner, nullptr);
+    const void* owner = std::exchange(ended->owner, nullptr);
     ModuleThreadsInternal::noteAsyncOrder(ended, std::exchange(ended->module, nullptr));
     ended->unfinished.removeFirst(ended.ptr());
     ModuleThreadsInternal::leaveOuterClaimsToInnermost(ended, owner);
@@ -775,7 +812,53 @@ void ModuleClaim::takeForResumedCompiledModule([[maybe_unused]] VM& vm)
 #endif
 }
 
-auto ModuleClaim::claimForNewThread(VM& vm) -> RefPtr<Record>
+ALWAYS_INLINE JSCell* ModuleClaim::resumedModuleBody(VM& vm, bool& isInAsyncFunction)
+{
+    for (EntryFrame* frame = vm.topEntryFrame; frame; frame = vmEntryRecord(frame)->prevTopEntryFrame()) {
+        JSCell* context = vmEntryRecord(frame)->m_context;
+        if (!context) [[likely]]
+            continue;
+#if ENABLE(AOT)
+        if (AOT::isSuspendedModuleBody(vm, context))
+            return context;
+#endif
+        isInAsyncFunction = true;
+    }
+    return nullptr;
+}
+
+auto ModuleClaim::claimForNewThread(VM& vm) -> Record*
+{
+    using namespace ModuleThreadsInternal;
+    auto& own = ThreadCarrier::of(vm).modules;
+    bool isInAsyncFunction = false;
+    JSCell* body = resumedModuleBody(vm, isInAsyncFunction);
+    Record* claim = claimThatStartedThread(vm);
+    if (body || own.numberOfClaims) {
+        if (!own.isCached || own.threadID != JSThread::currentID(vm) || own.resumedModule != body || own.job != vm.currentWeakRefVersion()) [[unlikely]] {
+            RefPtr innermost = innermostClaim(vm);
+            Locker locker { Claims::singleton().lock };
+            own.claimForNewThread = Claims::singleton().keep(vm, innermost.get());
+            own.isCached = true;
+            own.threadID = JSThread::currentID(vm);
+            own.resumedModule = body;
+            own.job = vm.currentWeakRefVersion();
+        }
+        claim = own.claimForNewThread;
+    }
+    return isInAsyncFunction ? addAwaitingModules(vm, claim) : claim;
+}
+
+void ModuleClaim::releaseKeptClaims(VMGroup& group)
+{
+    auto& claims = ModuleThreadsInternal::Claims::singleton();
+    Locker locker { claims.lock };
+    claims.kept.removeAllMatching([&](auto& record) {
+        return record->group == &group;
+    });
+}
+
+NEVER_INLINE auto ModuleClaim::innermostClaim(VM& vm) -> RefPtr<Record>
 {
     using namespace ModuleThreadsInternal;
     ModuleClaim claimOfCompiledBody;
@@ -786,7 +869,7 @@ auto ModuleClaim::claimForNewThread(VM& vm) -> RefPtr<Record>
     {
         Locker locker { claims.lock };
         innermost = claims.innermostOwnedBy(vm);
-        for (Record* each = innermost.get(); each && each->owner == &vm; each = each->outer.get()) {
+        for (Record* each = innermost.get(); each && each->owner == ownerFor(vm); each = each->outer.get()) {
             if (each->asyncOrders.size() == 1)
                 asyncClaims.append(each);
         }
@@ -798,6 +881,12 @@ auto ModuleClaim::claimForNewThread(VM& vm) -> RefPtr<Record>
     }
     if (!innermost)
         innermost = claimThatStartedThread(vm);
+    return innermost;
+}
+
+NEVER_INLINE auto ModuleClaim::addAwaitingModules(VM& vm, Record* innermost) -> Record*
+{
+    using namespace ModuleThreadsInternal;
 
     // An async function that a module awaits is a part of its evaluation, though it runs outside of its claims.
     MarkedArgumentBuffer awaiting;
@@ -810,11 +899,12 @@ auto ModuleClaim::claimForNewThread(VM& vm) -> RefPtr<Record>
     if (awaiting.isEmpty())
         return innermost;
     Ref ended = adoptRef(*new Record());
-    ended->outer = WTF::move(innermost);
+    ended->outer = innermost;
     ModuleLocker moduleLocker;
     for (size_t i = 0; i < awaiting.size(); ++i)
         noteAsyncOrdersUpFrom(ended, uncheckedDowncast<AbstractModuleRecord>(awaiting.at(i)));
-    return ended;
+    Locker locker { Claims::singleton().lock };
+    return Claims::singleton().keep(vm, ended.ptr());
 }
 
 JSPromise* ModuleClaim::promiseForNewThread(VM& vm)
@@ -833,24 +923,31 @@ JSPromise* ModuleClaim::promiseForNewThread(VM& vm)
     return nullptr;
 }
 
+static ALWAYS_INLINE void setJoinedThread(VM& vm, JSThread* joined)
+{
+    if (JSThread* thread = vm.groupMember()->thread)
+        thread->setJoined(joined);
+    else
+        ThreadCarrier::of(vm).modules.joinedByRoot = joined;
+}
+
 ModuleClaim::JoinScope::JoinScope(VM& vm, JSThread& joined)
     : m_vm(vm)
 {
-    m_claimOfCompiledBody.takeForResumedCompiledModule(vm);
+    if (bool isInAsyncFunction; resumedModuleBody(vm, isInAsyncFunction)) [[unlikely]]
+        m_claimOfCompiledBody.takeForResumedCompiledModule(vm);
+    setJoinedThread(vm, &joined);
+    // One that begins to wait just now finds the cycle when it next looks for a deadlock.
+    if (!ModuleThreadsInternal::s_numberOfWaits.load()) [[likely]]
+        return;
     auto& claims = ModuleThreadsInternal::Claims::singleton();
     Locker locker { claims.lock };
-    claims.waits.append({ &vm, vm.groupMember()->thread, nullptr, nullptr, &joined });
-    // This can have closed a cycle.
     claims.wake(nullptr);
 }
 
 ModuleClaim::JoinScope::~JoinScope()
 {
-    auto& claims = ModuleThreadsInternal::Claims::singleton();
-    Locker locker { claims.lock };
-    claims.waits.removeFirstMatching([&](auto& wait) {
-        return wait.vm == &m_vm;
-    });
+    setJoinedThread(m_vm, nullptr);
 }
 
 void letOtherThreadsUseModules(VM& vm)

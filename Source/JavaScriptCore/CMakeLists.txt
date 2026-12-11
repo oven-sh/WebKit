@@ -1869,6 +1869,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/ThreadLocks.h
     runtime/ThreadMemory.h
     runtime/ThreadRestriction.h
+    runtime/ThreadParker.h
     runtime/ThreadScheduler.h
     runtime/ThreadSynchronization.h
     runtime/ThreadsEnabled.h

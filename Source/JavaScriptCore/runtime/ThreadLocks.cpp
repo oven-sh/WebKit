@@ -963,6 +963,17 @@ unsigned ThreadLocks::suspend()
     return ThreadLocksInternal::suspendSlow();
 }
 
+void ThreadLocks::setSuspendedAside(void (*function)(const void*), const void* argument)
+{
+    using namespace ThreadLocksInternal;
+    ASSERT(!holdsAny());
+    Entry* first = currentRecord().entries.begin() + 1;
+    Vector<Entry> entries { std::span { first, std::exchange(s_current.top, first) } };
+    function(argument);
+    for (Entry& entry : entries)
+        push(entry.word, entry.kind) = entry;
+}
+
 void ThreadLocks::resume(unsigned)
 {
     ThreadLocksInternal::resume();

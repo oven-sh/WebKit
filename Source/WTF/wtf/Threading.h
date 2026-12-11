@@ -260,6 +260,9 @@ public:
 
     static void initializePlatformThreading();
 
+    // For a thread that goes on to run on another stack.
+    void setStack(void* origin, void* end) { m_stack = StackBounds(origin, end); }
+
     const StackBounds& stack() const LIFETIME_BOUND
     {
         return m_stack;

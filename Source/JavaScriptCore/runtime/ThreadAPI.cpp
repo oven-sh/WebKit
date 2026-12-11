@@ -24,6 +24,7 @@
 #include "JSThread.h"
 #include "ObjectConstructor.h"
 #include "RegExpGlobalDataInlines.h"
+#include "ThreadCarrier.h"
 #include "ThreadSynchronization.h"
 #include <wtf/RunLoop.h>
 #include <wtf/Scope.h>
@@ -135,7 +136,7 @@ DEFINE_THREAD_FUNCTION(constructThread)
         check->willStartThread(vm, ArgList(callFrame));
 #endif
     vm.didReachSynchronizationPoint();
-    bool didStart = vm.group()->scheduler().tryStart(vm, thread);
+    bool didStart = ThreadCarrier::of(vm).tryStart(thread);
     RETURN_IF_EXCEPTION(scope, { });
     if (!didStart)
         return throwVMRangeError(globalObject, scope, "Cannot start another thread"_s);
@@ -587,6 +588,8 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& prop
         bool didFire { false };
     };
     auto state = Box<Timeout>::create();
+    if (!timeout.isInfinity())
+        ThreadScheduler::willUseEventLoop(vm);
     JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
     Ref waiter = ThreadWaiter::createAsync(vm, promise, property.cells(), [state](JSGlobalObject* globalObject, JSPromise* promise) {
         VM& vm = globalObject->vm();

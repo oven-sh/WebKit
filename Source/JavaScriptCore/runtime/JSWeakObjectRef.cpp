@@ -39,6 +39,8 @@ void JSWeakObjectRef::finishCreation(VM& vm, JSCell* value)
     m_lastAccessVersion = vm.currentWeakRefVersion();
     m_value.set(vm, this, value);
     Base::finishCreation(vm);
+    if (threadsEnabled()) [[unlikely]]
+        derefWithThreads(vm);
 }
 
 template<typename Visitor>
@@ -59,7 +61,8 @@ DEFINE_VISIT_CHILDREN(JSWeakObjectRef);
 
 NEVER_INLINE JSCell* JSWeakObjectRef::derefWithThreads(VM& vm)
 {
-    if (&vm == &owningVM())
+    // The version of any other VM also ends with the jobs of its other Threads.
+    if (&vm == &owningVM() && !vm.isThreadVM())
         return derefOnOwningThread(vm);
     if (m_value)
         vm.groupMember()->keptWeakRefTargets.ofJob(vm.currentWeakRefVersion()).add(m_value.get());

@@ -33,7 +33,7 @@ private:
 
     // Even for hold(), where it names the thread. Odd for asyncHold(), where it names the call.
     using Holder = uint64_t;
-    static Holder holderFor(VM& vm) { return (vm.groupMember()->index() + 1) * 2; }
+    static Holder holderFor(VM& vm) { return (vm.groupMember()->threadID + 1) * 2; }
     static constexpr Holder nobody = 0;
     static constexpr Holder reserved = 1;
     static bool isAsync(Holder holder) { return (holder & 1) && holder != reserved; }
@@ -47,7 +47,7 @@ private:
     };
     // The requests of one thread, in order. The waiter is null from when it is woken until its task has run.
     struct AsyncQueue {
-        VM* vm;
+        uint64_t threadID;
         Deque<AsyncRequest> requests;
         RefPtr<ThreadWaiter> waiter;
         MonotonicTime since;
@@ -76,10 +76,10 @@ private:
     bool wakeWaiters(Holder toRelease = nobody);
     void addSleeper(ThreadWaiter&, Holder, MonotonicTime since) WTF_REQUIRES_LOCK(m_queueLock);
     bool didSleep(ThreadWaiter&, Holder, bool givesUp, MonotonicTime& since);
-    size_t indexOfQueue(VM&) WTF_REQUIRES_LOCK(m_queueLock);
+    size_t indexOfQueue(uint64_t threadID) WTF_REQUIRES_LOCK(m_queueLock);
     void enqueue(VM&, const AsyncRequest&);
-    void awaitTurn(VM&, JSPromise*);
-    void takeTurn(JSGlobalObject*);
+    void awaitTurn(VM&, uint64_t threadID, JSPromise*);
+    void takeTurn(JSGlobalObject*, uint64_t threadID);
     void didAcquireAsync(JSGlobalObject*, const AsyncRequest&);
 
     std::atomic<Holder> m_holder { nobody };
@@ -87,7 +87,7 @@ private:
     std::atomic<bool> m_mayHaveWaiters { false };
     Lock m_queueLock;
     AsyncGrant m_lastAsyncGrant WTF_GUARDED_BY_LOCK(m_queueLock);
-    VM* m_reservedFor WTF_GUARDED_BY_LOCK(m_queueLock) { nullptr };
+    uint64_t m_reservedFor WTF_GUARDED_BY_LOCK(m_queueLock) { 0 };
     // Until then the lock is not handed over again, and a reservation stands.
     MonotonicTime m_endOfHandOver WTF_GUARDED_BY_LOCK(m_queueLock);
     // The one that has waited longest is first.

@@ -1710,6 +1710,7 @@ private:
 #if USE(BUN_JSC_ADDITIONS)
     friend class FFI::CallbackEntryScope;
 #endif
+    friend class ThreadCarrier;
     friend class VMTraps;
     friend class VMEntryScope;
 };

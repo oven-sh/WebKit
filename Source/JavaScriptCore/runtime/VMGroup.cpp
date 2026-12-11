@@ -16,6 +16,7 @@
 #include "LLIntThreads.h"
 #include "LoopHolds.h"
 #include "MachineStackMarker.h"
+#include "ThreadCarrier.h"
 #include "ThreadMemory.h"
 #include "ThreadScheduler.h"
 #include <wtf/NumberOfCores.h>
@@ -82,6 +83,8 @@ VMGroupMember::VMGroupMember(VM& vm, Ref<VMGroup>&& group)
     , m_group(WTF::move(group))
 {
     m_group->add(*this);
+    if (!m_index)
+        m_group->scheduler().pool().root().attachRoot(vm, *this);
 }
 
 VMGroupMember::~VMGroupMember()
@@ -383,6 +386,8 @@ void VMGroup::forEachStackOfStoppedThread(VM& vm, const ScopedLambda<void(void* 
         scanCopy(member.m_copyOfStack);
     for (auto& entry : member.m_stacksOfOtherNativeThreads)
         scanCopy(entry.second);
+    if (member.carrier)
+        member.carrier->scanOtherStacks(function);
 }
 
 void VMGroup::runEpilogueIfPossible(VM& vm)
@@ -406,7 +411,7 @@ bool VMGroup::stopAtPoll(VM& vm)
     if (isHeld(member.m_state.load() | stopped))
         stopWhileWanted(vm, stopped);
     stopForCollectionIfNecessary(vm);
-    return vm.didSynchronizeWithOtherThreads() && !(member.m_state.load() & wantedBits);
+    return vm.didSynchronizeWithOtherThreads() && !(member.m_state.load() & wantedBits) && !ThreadCarrier::shouldTrapAgain(vm);
 }
 
 void VMGroup::stopForCollectionIfNecessary(VM& vm)
@@ -981,10 +986,6 @@ void VMGroup::resumeAfterPause(bool endsCollection)
         return;
 
     ParkingLot::unparkAll(&m_numberOfCollections);
-    for (VMGroupMember* member : withNewGarbage) {
-        Locker locker { member->parkingLock };
-        member->parkingCondition.notifyAll();
-    }
     if (!withNewGarbage.isEmpty())
         m_scheduler->didLeaveGarbage();
     if (sharedAtomStringTable)
@@ -1104,6 +1105,11 @@ static VMGroup::LazyInitialization* findLazyInitialization(VMGroup& group, uintp
 
 static thread_local VMGroup::LazyInitialization* s_innermostLazyInitialization;
 
+auto VMGroup::innermostLazyInitialization() -> LazyInitialization*&
+{
+    return s_innermostLazyInitialization;
+}
+
 uintptr_t valueSetByInitializerOnCurrentThread(const uintptr_t& property)
 {
     for (auto* initialization = s_innermostLazyInitialization; initialization; initialization = initialization->outer) {
@@ -1123,10 +1129,14 @@ uintptr_t initializeLazyPropertyOnce(VM& vm, const JSCell* owner, uintptr_t& pro
     // Another thread's initialization can be seen only while its initializer runs JavaScript or has lent the lock.
     while (auto* initialization = findLazyInitialization(group, &property)) {
         for (auto* awaited = initialization; awaited; awaited = findLazyInitialization(group, awaited->vm->groupMember()->awaitedLazyProperty)) {
+            if (awaited->threadID != awaited->vm->groupMember()->threadID)
+                break;
             if (awaited->vm == &vm)
                 return initialization->value;
         }
         SetForScope awaiting { vm.groupMember()->awaitedLazyProperty, &property };
+        if (vm.groupMember()->thread)
+            ThreadCarrier::of(vm).yieldInNativeCode();
         BlockingScope blocking;
         sleep(100_us);
     }
@@ -1134,7 +1144,7 @@ uintptr_t initializeLazyPropertyOnce(VM& vm, const JSCell* owner, uintptr_t& pro
         return property;
 
     DeferTerminationForAWhile deferTermination { vm };
-    VMGroup::LazyInitialization initialization { &property, &vm, 0, s_innermostLazyInitialization };
+    VMGroup::LazyInitialization initialization { &property, &vm, vm.groupMember()->threadID, 0, s_innermostLazyInitialization };
     SetForScope innermost { s_innermostLazyInitialization, &initialization };
     group.lazyInitializations.append(&initialization);
     WTF::atomicStore<MemoryOrder::Relaxed>(&property, property | initializingTag);

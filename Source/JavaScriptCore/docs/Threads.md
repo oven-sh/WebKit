@@ -15,10 +15,9 @@ right by default, and so that the places which do have to know can be found by a
   embedder supplies that loop. What the function throws, or rejects with, is for whoever joins. The failure also posts a check to the
   event loop of the thread that started it, or of the root if that one has ended. If nobody has called `join()` or `asyncJoin()` by then,
   it is an uncaught exception of the root VM (`ThreadScheduler::threadDidFail()`), which waits for the root's event loop.
-  The starting thread maps what a new VM needs, so that
-  `new Thread` can throw a `RangeError`.
-- **Waiting.** Every wait is a `ThreadWaiter`. A blocking one sleeps as stopped, and a termination interrupts it. An asynchronous
-  one is a `DeferredWorkTimer` ticket of the thread that asked, so it keeps that thread alive and settles there.
+  `new Thread` throws a `RangeError` if there can be no carrier at all.
+- **Waiting.** A blocking wait is `ThreadParker::park()`, and a termination interrupts it. An asynchronous one is a `ThreadWaiter`,
+  in the mailbox or with a `DeferredWorkTimer` ticket of the thread that asked, so it keeps that thread alive and settles there.
 - **`Lock`.** `asyncHold()` takes the lock in a task of its own thread, never on behalf of a thread that is busy or blocked.
   `asyncHold(fn)` keeps it until what `fn` returns has settled. A waiter that has been losing for a millisecond gets the next turn.
   `hold()` throws while an `asyncHold()` of the same thread has the lock, and only that thread can give it up in a `Condition`.
@@ -31,6 +30,46 @@ right by default, and so that the places which do have to know can be found by a
   object counts as having indexed accessors, so restricting one that is already a prototype means `haveABadTime()`.
 - **Termination.** An embedder that stops the root VM calls `ThreadScheduler::terminateThreads()`. The watchdog and the VM's
   destructor do. A time limit (`VM::cancelTermination()`) concerns one thread, and cannot withdraw it.
+
+## Scheduling
+
+Only Linux x86-64 has this so far. Outside of this section and the one above, "thread" means a carrier.
+
+| | What it is | Made when |
+| --- | --- | --- |
+| `JSThread` | A cell, and a slot in the `UnstartedThreads` of its starter's carrier | `new Thread` |
+| `ThreadFiber` | Frames that can be parked. It never leaves its carrier, because frames point to the VM and the `Instance` | A carrier takes a Thread |
+| `ThreadCarrier` | A VM, with the thread-local variables of the native thread that made it | A Thread waits and no carrier is empty |
+| `ThreadWorker` | A kernel thread | With each carrier |
+
+- **Starting.** `join()` calls a Thread that has not started, on the joiner's stack. Other carriers steal from a queue that has not been empty for
+  `jsThreadStealDelay`. The root's carrier runs no Thread.
+- **Spreading.** Threads that block at once may all have work later, and cannot move then. So a carrier with a blocked Thread takes another only
+  when there are `jsThreadCarriers`, and if no idle one has far fewer.
+- **Lending.** Any worker can enter an idle carrier, by loading its thread pointer and its stack pointer. A carrier that wakes an idle one and then
+  parks goes there directly, so Threads that take turns stay on one core although they have two VMs. If it does not park, a spinning or napping
+  worker finds the other. The root takes part, so its kernel thread ID can change at a blocking call. `useJSThreadLending=0` turns this off.
+- **Stacks.** The fibers of a carrier take turns on `jsThreadStacksPerCarrier` stacks. Frames are copied away when another fiber needs their stack,
+  and come back to the same address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`.
+  With 0 stacks nothing is copied. A collection scans a fiber if it is full or the fiber has run since it was last scanned.
+- **State.** What a Thread has in the VM stays there until another Thread needs the VM (`setThreadAside()`). A new member of the VM, of the `Instance` or of the
+  embedder that describes a call on the stack, or that compiled code keeps across a poll, has to be added to `setRareStateAside()`.
+- **Turns.** After its function, a Thread runs its microtasks and the tasks of its `ThreadMailbox`, on a stack that it has to itself. Between two turns it has
+  no frames. A Thread that changes `Client::state()`, by a timer or by I/O, runs the event loop of its carrier, which takes no new Thread until that is over.
+- **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
+  It preempts, at a poll of JavaScript code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
+  waited long although every core is busy, first on spare carriers.
+
+### What Threads of one carrier still share
+
+These need more blocked Threads than `jsThreadCarriers`.
+
+- If several of them use the event loop, the first runs all their callbacks as its own, only while none of the others is in a turn, and they end together.
+- One that is in a system call, in WebAssembly or in other native code keeps the others waiting.
+- A fiber whose frames have been copied cannot go on while a pinned one is on its stack. If that one is waiting for it, they deadlock.
+
+A Thread that `join()` runs is on the joiner's carrier however few there are. What belongs to a VM, as a WebAssembly instance or a host object
+does, can be used by all Threads of its carrier. A `FinalizationRegistry` goes to the root if another Thread has its VM at a collection.
 
 ## A thread is a VM
 
