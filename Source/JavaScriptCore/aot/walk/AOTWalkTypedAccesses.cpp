@@ -921,8 +921,16 @@ static bool emptySlotTakesPrimitiveAbove(const Walker& walker, const ReceiversOf
         return false;
     const Program& program = walker.program();
     const LinkTables& link = linkTablesForTypedAccesses(walker);
+    const SlotPlan& slots = walker.plan().slots();
     return std::ranges::all_of(receivers.members, [&](LayoutID member) {
-        return !!typeOfPrimitivesAboveObjectsOf(program, link, const_cast<Walker&>(walker).types(), member, key);
+        TypeArena& types = const_cast<Walker&>(walker).types();
+        TypeID above = typeOfPrimitivesAboveObjectsOf(program, link, types, member, key);
+        if (!above)
+            return false;
+        std::optional<FieldIndex> index = slots.findField(program, member, key);
+        SlotRepresentation form = index ? slots.slot(member, *index).representation : SlotRepresentation::JSValue;
+        bool holdsOnlyCells = form != SlotRepresentation::JSValue && traitsOf(form).holdsCell;
+        return !holdsOnlyCells || !(types.at(above).primitives & Primitive::Number);
     });
 }
 
