@@ -714,7 +714,7 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
     MicrotaskQueue& queue = vm.m_defaultMicrotaskQueue.get();
     auto fieldsOfVM = [&]() ALWAYS_INLINE_LAMBDA {
         return std::tie(vm.m_lastException, vm.topJSPIContext, vm.stringRecursionCheckFirstObject, vm.m_drainMicrotaskDelayScopeCount, vm.m_synchronousModuleQueue,
-            vm.m_suspendedSynchronousModuleQueue, vm.allowLazyMaterializationOfImmutablePropertiesCount, vm.traps().m_deferTerminationCount, vm.traps().m_suspendedTerminationException,
+            vm.allowLazyMaterializationOfImmutablePropertiesCount, vm.traps().m_deferTerminationCount, vm.traps().m_suspendedTerminationException,
             queue.m_isPerformingMicrotaskCheckpoint, m_member->awaitedLazyProperty, VMGroup::innermostLazyInitialization(), modules.numberOfClaims);
     };
 #if ENABLE(AOT)
@@ -722,7 +722,7 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
     auto fieldsOfCompiledCode = [&]() ALWAYS_INLINE_LAMBDA {
         return std::tie(compiled.parentOfSuperCall, compiled.newTargetOfSuperCall, compiled.classPrototypeBeingDefined, compiled.unobservedClassHolder, compiled.modulesWithEagerLoads,
             compiled.classCalledWithoutNew, compiled.stackPointerOfImport, compiled.importFrameInLoader, compiled.requesterRejectsUncompiledCode, compiled.isResolvingImportCall,
-            compiled.isResolvingImportCallWithoutAttributes, compiled.requireRunsMocks, compiled.lastSharedStep.collection, compiled.lastSharedStep.table);
+            compiled.isResolvingImportCallWithoutAttributes, compiled.requireRunsMocks, compiled.lastSharedStep.collection, compiled.lastSharedStep.table, vm.m_suspendedSynchronousModuleQueue);
     };
     auto fieldsOf = [](AOT::CoroutineWords& steps, AOT::ExceptionWords& exceptions) ALWAYS_INLINE_LAMBDA {
         return std::tie(steps.waiterToResume, steps.lastPromiseResolvedWithSettled, steps.waiterResolution, steps.waiterAsyncContext, steps.delegatedResult, steps.stepInProgress,
@@ -931,7 +931,7 @@ ALWAYS_INLINE void ThreadCarrier::takeNews(uintptr_t inbox)
 
 ALWAYS_INLINE void ThreadCarrier::takeInbox()
 {
-    if (uintptr_t inbox = m_inbox.load(std::memory_order_relaxed); hasNews(inbox))
+    if (uintptr_t inbox = m_inbox.load(); hasNews(inbox))
         takeNews(m_inbox.exchange(inbox & isInEventLoopBit));
 }
 
@@ -1147,7 +1147,7 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
         return nullptr;
     m_mayHaveThreads = true;
     if (wanted) {
-        uint32_t index = wanted->m_indexOfQueue.load(std::memory_order_relaxed);
+        uint32_t index = wanted->m_indexOfQueue.load(std::memory_order_acquire);
         if (index != JSThread::notQueued && m_pool.carriers()[index]->m_unstarted.tryTake(wanted, index == m_index)) {
             m_threadsBeforeHandOff = 256;
             return fiberForNewThread(wanted);
@@ -1741,7 +1741,7 @@ void ThreadCarrier::join(JSThread* thread)
 {
     assumeThreadsEnabledIs<true>();
     m_vm->didReachSynchronizationPoint();
-    uint32_t index = thread->m_indexOfQueue.load(std::memory_order_relaxed);
+    uint32_t index = thread->m_indexOfQueue.load(std::memory_order_acquire);
     if (index != JSThread::notQueued && currentStackPointer() > m_currentStack->limitOfNesting) [[likely]] {
         bool hostHasState = lookAtHost();
         if (takesThreads() && !m_eventLoop && (index == m_index ? m_unstarted.tryTake(thread, true) : m_pool.carriers()[index]->m_unstarted.tryTake(thread, false))) [[likely]] {

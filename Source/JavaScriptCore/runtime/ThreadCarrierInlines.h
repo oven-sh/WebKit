@@ -22,7 +22,8 @@ ALWAYS_INLINE void UnstartedThreads::add(JSThread* thread, unsigned indexOfCarri
     uint32_t end = m_end;
     if (end - m_oldest == m_capacity) [[unlikely]]
         grow();
-    thread->m_indexOfQueue.store(indexOfCarrier, std::memory_order_relaxed);
+    // Whoever sees the index has to find it in the list of carriers.
+    thread->m_indexOfQueue.store(indexOfCarrier, std::memory_order_release);
     thread->m_positionInQueue.store(end, std::memory_order_relaxed);
     slot(end) = thread;
     m_end = end + 1;

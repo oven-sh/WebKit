@@ -166,6 +166,13 @@ void leaveOrUnlock(StubAssembler& jit, GPRReg cell, GPRReg scratch)
     });
 }
 
+void leaveOrUnlock(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scratch)
+{
+    if (!isOn())
+        return CellLockAssembler::unlock(jit, cell, bits, scratch);
+    leaveOrUnlock(jit, cell, scratch);
+}
+
 JumpList tryEnterArrayOfAll(StubAssembler& jit, GPRReg array, GPRReg header, GPRReg butterfly)
 {
     JumpList isOther;

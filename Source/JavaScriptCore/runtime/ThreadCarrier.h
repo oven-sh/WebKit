@@ -27,6 +27,7 @@ struct Instance;
 }
 
 // Has one writer at a time, and readers that can do with an old value.
+// A load must not pass an earlier sequentially consistent store, as one that only acquires can on ARM64.
 template<typename T>
 class Published {
 public:
@@ -35,7 +36,7 @@ public:
     {
     }
     operator T() const { return get(); }
-    T get() const { return m_value.load(std::memory_order_acquire); }
+    T get() const { return m_value.load(); }
     void operator=(T value) { m_value.store(value, std::memory_order_release); }
     void operator++() { *this = get() + 1; }
     void operator--() { *this = get() - 1; }
