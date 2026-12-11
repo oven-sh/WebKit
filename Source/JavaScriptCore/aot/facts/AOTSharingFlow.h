@@ -496,6 +496,8 @@ private:
     void callUnknownUnlessPristine(const Call&, BuiltinClassID);
     const BuiltinType& typeOf(BuiltinTypeID) const;
     void addPrimitivesOf(const BuiltinType&, Node);
+    void didRunLibrary(Step);
+    bool isMadeByLibrary(BuiltinID) const;
     bool runsStatefulLibrary(BuiltinID);
 
     Limits m_limits;

@@ -1117,6 +1117,9 @@ void Classifier::fill(SharingTables& tables)
     for (uint32_t index = 0; index < m_program.variables.size(); ++index) {
         Object object = m_flow.variables[index];
         tables.variables.append(object ? sharingOfObject(object) : m_unknown);
+        // The functions behind built-ins find each other there, on any thread.
+        if (!m_program.at(m_program.variables[index].module).body)
+            raise(tables.variables.last(), Sharing::ReadOnly);
     }
 
     for (uint32_t index = 0; index < m_objects.size(); ++index) {

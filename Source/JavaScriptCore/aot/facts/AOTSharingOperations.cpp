@@ -671,6 +671,8 @@ Node BodyFollower::followOperation(const BodyValue& value)
     case Opcode::Builtin: {
         BuiltinID id = value.builtin();
         const Builtin& entry = flow.builtins.at(id);
+        if (flow.isMadeByLibrary(id))
+            flow.didRunLibrary(step);
         if (isObjectKind(entry.kind))
             return flow.nodeOf(flow.objectOf(id));
         if (BuiltinName name = entry.kind == BuiltinKind::Constant ? flow.builtins.nameOfSymbol(id) : BuiltinName())

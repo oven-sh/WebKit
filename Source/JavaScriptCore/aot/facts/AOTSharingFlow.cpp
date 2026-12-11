@@ -1002,6 +1002,8 @@ Node Flow::get(Step step, Node base, Key key, Depth depth, Node receiver)
     Node result = newNode(step);
     access({ step, base, key, AccessKind::Read, depth > Depth::Own, result, { } });
     lookUp(step, base, key, depth, result, [=, this, callGetter = Handler()](Object found, Object object) mutable {
+        if (at(found).isOfHost && at(object).kind == ObjectKind::Builtin && isMadeByLibrary(at(found).builtin))
+            didRunLibrary(step);
         if (!at(found).isAccessor())
             return add(result, found);
         if (at(found).kind == ObjectKind::Setter)

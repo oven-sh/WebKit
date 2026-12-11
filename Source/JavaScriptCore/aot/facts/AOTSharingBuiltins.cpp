@@ -439,10 +439,26 @@ Vector<FunctionID> Flow::functionsBehind(BuiltinID id) const
     return functions;
 }
 
+void Flow::didRunLibrary(Step step)
+{
+    if (!std::exchange(at(step).runsLibrary, true))
+        callersOfUnknownCode.append(step);
+}
+
+// It, or what holds it, comes out of a module that is loaded when it is first read.
+bool Flow::isMadeByLibrary(BuiltinID id) const
+{
+    for (; id && builtins.at(id).origin == BuiltinOrigin::Host; id = builtins.at(id).holder) {
+        if (std::ranges::any_of(builtins.moduleLoadsOf(id), [](auto& load) { return !load.condition; }))
+            return true;
+    }
+    return false;
+}
+
 bool Flow::runsStatefulLibrary(BuiltinID id)
 {
     return m_runsStatefulLibrary.ensure(id.index(), [&] {
-        if (!builtins.moduleLoadsOf(id).empty())
+        if (!builtins.moduleLoadsOf(id).empty() || isMadeByLibrary(id))
             return true;
         Vector<FunctionID> worklist = functionsBehind(id);
         SetOfWords seen;
@@ -469,8 +485,8 @@ void Flow::callBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& given)
         return;
     }
     callsOfBuiltins.append({ step, id });
-    if (runsStatefulLibrary(id) && !std::exchange(at(step).runsLibrary, true))
-        callersOfUnknownCode.append(step);
+    if (runsStatefulLibrary(id))
+        didRunLibrary(step);
 
     Call call = given;
     if (call.newTarget) {
