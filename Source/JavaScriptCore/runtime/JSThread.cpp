@@ -118,6 +118,8 @@ bool ThreadMailbox::runTask(VM& vm)
         locker.unlockEarly();
         if (auto* failed = dynamicDowncast<JSThread>(task))
             vm.group()->scheduler().checkFailure(vm, failed);
+        else if (auto* promise = dynamicDowncast<JSPromise>(task))
+            promise->realm()->globalObjectMethodTable()->promiseRejectionTracker(promise->realm(), promise, JSPromiseRejectionOperation::Reject);
         else
             uncheckedDowncast<JSFinalizationRegistry>(task)->runCleanupAsTaskOfThread(vm);
         return true;
@@ -181,10 +183,10 @@ void ThreadMailbox::setVMToPostTo(VM* vm)
         didGetTask(locker, VMGroup::currentVM());
 }
 
-void ThreadMailbox::addCleanup(JSFinalizationRegistry* registry)
+void ThreadMailbox::addTask(JSCell* task)
 {
     Locker locker { m_lock };
-    m_tasks.append(registry);
+    m_tasks.append(task);
     didGetTask(locker, nullptr);
 }
 

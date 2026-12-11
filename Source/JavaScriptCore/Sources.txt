@@ -1121,6 +1121,7 @@ runtime/PrelinkedModuleGraph.cpp
 runtime/PrivateFieldPutKind.cpp
 runtime/ProfilerSupport.cpp
 runtime/ProgramExecutable.cpp
+runtime/PromisesOfTurns.cpp @no-unify
 runtime/PropertyDescriptor.cpp
 runtime/PropertySlot.cpp
 runtime/PropertyTable.cpp

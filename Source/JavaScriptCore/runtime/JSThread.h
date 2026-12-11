@@ -11,7 +11,6 @@
 
 namespace JSC {
 
-class JSFinalizationRegistry;
 class Exception;
 class JSCellButterfly;
 class JSWeakMap;
@@ -23,8 +22,8 @@ public:
     // From any thread.
     bool wake(ThreadWaiter&);
     void ring();
-    // In a pause, after marking.
-    void addCleanup(JSFinalizationRegistry*);
+    // The caller sees to the write barrier of the Thread.
+    void addTask(JSCell*);
 
     // For its own thread.
     void add(ThreadWaiter&);
@@ -54,7 +53,7 @@ private:
     // Each has a reference.
     DoublyLinkedList<ThreadWaiter> m_waiters;
     DoublyLinkedList<ThreadWaiter> m_wokenWaiters;
-    // Threads that have failed, and registries that have something to clean up.
+    // Threads that have failed, promises that others have rejected, and registries that have something to clean up.
     Deque<JSCell*> m_tasks;
     // Under the lock of the JSThread.
     Vector<Ref<ThreadWaiter>, 1> m_joiners;
@@ -94,7 +93,6 @@ public:
     ThreadMailbox& ensureMailbox();
     RefPtr<AwaitedImports>& awaitedImports() { return ensureMailbox().m_awaitedImports; }
     bool usesEventLoop() const { return m_usesEventLoop; }
-    bool isOnVMOfJoiner() const { return m_isOnVMOfJoiner; }
     void callFunction(VM&);
     enum class Ending : uint8_t { Completed, Terminated, NeverStarted };
     inline void didFinish(VM&, Ending);

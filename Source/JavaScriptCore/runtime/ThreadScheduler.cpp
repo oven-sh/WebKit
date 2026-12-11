@@ -178,10 +178,9 @@ void ThreadScheduler::willUseEventLoop(VM& vm)
     ThreadCarrier::of(vm).willUseEventLoop();
 }
 
-bool ThreadScheduler::leavesTasksToJoiner(VM& vm)
+bool ThreadScheduler::tryLeaveRejectionToMaker(VM& vm, JSPromise* promise)
 {
-    JSThread* thread = vm.groupMember()->thread;
-    return thread && thread->isOnVMOfJoiner() && !thread->usesEventLoop();
+    return ThreadCarrier::of(vm).tryLeaveRejectionToMaker(promise);
 }
 
 bool ThreadScheduler::waitForEvents(VM& vm, int descriptor, Seconds timeout)
@@ -197,6 +196,14 @@ void ThreadScheduler::ring(ThreadMailbox& mailbox)
 bool ThreadScheduler::hasOtherThreads(VM& vm)
 {
     return ThreadCarrier::of(vm).hasOtherThreads();
+}
+
+bool ThreadScheduler::trySetTimerOfVM(VM& vm, Seconds timeout)
+{
+    if (vm.entryScope || !hasOtherThreads(vm))
+        return false;
+    ThreadCarrier::of(vm).setTimerOfVM(MonotonicTime::now() + timeout);
+    return true;
 }
 
 void ThreadScheduler::stayAsideUntil(VM& vm, MonotonicTime time, const ScopedLambda<void()>& function)
