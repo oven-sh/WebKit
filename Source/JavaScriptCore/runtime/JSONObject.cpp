@@ -78,10 +78,11 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
-static NEVER_INLINE String syntaxErrorMessage(auto& jsonParser, StringView source)
+static NEVER_INLINE JSObject* createJSONSyntaxError(JSGlobalObject* globalObject, auto& jsonParser, StringView source)
 {
-    String message = usesV8ErrorMessages() ? jsonSyntaxErrorMessageOfV8(source) : String();
-    return message.isNull() ? jsonParser.getErrorMessage() : message;
+    if (String message = usesV8ErrorMessages() ? jsonSyntaxErrorMessageOfV8(source) : String(); !message.isNull())
+        return createErrorWithV8Message(globalObject, ErrorType::SyntaxError, message);
+    return createSyntaxError(globalObject, jsonParser.getErrorMessage());
 }
 
 STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(JSONObject);
@@ -4322,7 +4323,7 @@ static NEVER_INLINE JSValue jsonParseSlow(JSGlobalObject* globalObject, JSString
         EXCEPTION_ASSERT(!scope.exception() || !unfiltered);
         if (!unfiltered) {
             RETURN_IF_EXCEPTION(scope, { });
-            throwSyntaxError(globalObject, scope, syntaxErrorMessage(jsonParser, view));
+            throwException(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, view));
             return { };
         }
     } else {
@@ -4331,7 +4332,7 @@ static NEVER_INLINE JSValue jsonParseSlow(JSGlobalObject* globalObject, JSString
         EXCEPTION_ASSERT(!scope.exception() || !unfiltered);
         if (!unfiltered) {
             RETURN_IF_EXCEPTION(scope, { });
-            throwSyntaxError(globalObject, scope, syntaxErrorMessage(jsonParser, view));
+            throwException(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, view));
             return { };
         }
     }
@@ -4371,7 +4372,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, Call
         EXCEPTION_ASSERT(!scope.exception() || !unfiltered);
         if (!unfiltered) {
             RETURN_IF_EXCEPTION(scope, { });
-            return throwVMError(globalObject, scope, createSyntaxError(globalObject, syntaxErrorMessage(jsonParser, view.data)));
+            return throwVMError(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, view.data));
         }
         return JSValue::encode(unfiltered);
     }
@@ -4381,7 +4382,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, Call
     EXCEPTION_ASSERT(!scope.exception() || !unfiltered);
     if (!unfiltered) {
         RETURN_IF_EXCEPTION(scope, { });
-        return throwVMError(globalObject, scope, createSyntaxError(globalObject, syntaxErrorMessage(jsonParser, view.data)));
+        return throwVMError(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, view.data));
     }
     return JSValue::encode(unfiltered);
 }
@@ -4450,7 +4451,7 @@ JSValue JSONParseWithException(JSGlobalObject* globalObject, StringView json)
         JSValue result = jsonParser.tryLiteralParse();
         RETURN_IF_EXCEPTION(scope, { });
         if (!result)
-            throwSyntaxError(globalObject, scope, syntaxErrorMessage(jsonParser, json));
+            throwException(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, json));
         return result;
     }
 
@@ -4458,7 +4459,7 @@ JSValue JSONParseWithException(JSGlobalObject* globalObject, StringView json)
     JSValue result = jsonParser.tryLiteralParse();
     RETURN_IF_EXCEPTION(scope, { });
     if (!result)
-        throwSyntaxError(globalObject, scope, syntaxErrorMessage(jsonParser, json));
+        throwException(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, json));
     return result;
 }
 
@@ -4518,7 +4519,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncRawJSON, (JSGlobalObject* globalObject, Ca
             result = jsonParser.tryLiteralParsePrimitiveValue();
             RETURN_IF_EXCEPTION(scope, { });
             if (!result) [[unlikely]] {
-                throwSyntaxError(globalObject, scope, syntaxErrorMessage(jsonParser, view.data));
+                throwException(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, view.data));
                 return { };
             }
         } else {
@@ -4526,7 +4527,7 @@ JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncRawJSON, (JSGlobalObject* globalObject, Ca
             result = jsonParser.tryLiteralParsePrimitiveValue();
             RETURN_IF_EXCEPTION(scope, { });
             if (!result) [[unlikely]] {
-                throwSyntaxError(globalObject, scope, syntaxErrorMessage(jsonParser, view.data));
+                throwException(globalObject, scope, createJSONSyntaxError(globalObject, jsonParser, view.data));
                 return { };
             }
         }

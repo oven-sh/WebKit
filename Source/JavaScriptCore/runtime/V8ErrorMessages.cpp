@@ -468,32 +468,57 @@ static String expand(JSGlobalObject* globalObject, StringView text, const Captur
     return builder.hasOverflowed() ? String() : builder.toString();
 }
 
-static ALWAYS_INLINE bool endsMayMatch(std::span<const Latin1Character> pattern, StringView text)
-{
-    return (pattern.front() == '%' || pattern.front() == text[0])
-        && (pattern.back() == '%' || pattern.back() == text[text.length() - 1]);
-}
-
 static bool isPartOfName(char16_t character)
 {
     return isASCIIAlphanumeric(character) || character == '.' || character == '%';
 }
 
-static String applyRules(JSGlobalObject* globalObject, std::span<const Rule> rules, StringView message, unsigned lengthToSkip = 0, bool startsWithName = false)
+// By the first character of a message, modulo 32, a bit for each rule that may match it.
+using RuleIndex = std::array<std::array<uint64_t, 2>, 32>;
+
+static constexpr RuleIndex indexRules(std::span<const Rule> rules)
 {
-    Captures captures;
-    for (const auto& rule : rules) {
-        captures.shrink(0);
-        if (!message.isEmpty() && !endsMayMatch(rule.jsc.span8(), message)) {
-            ASSERT(!matches(rule.jsc, message, captures));
-            continue;
+    RuleIndex index { };
+    for (size_t i = 0; i < rules.size(); i++) {
+        char first = *rules[i].jsc.characters();
+        for (unsigned character = 0; character < index.size(); character++) {
+            if (first == '%' || static_cast<unsigned>(first) % index.size() == character)
+                index[character][i / 64] |= 1ULL << (i % 64);
         }
-        if (!matches(rule.jsc, message, captures, lengthToSkip))
-            continue;
-        if (!startsWithName || rule.jsc.span8().front() != '%' || captures[0].containsOnly<isPartOfName>())
-            return expand(globalObject, rule.v8, captures);
+    }
+    return index;
+}
+
+static String applyRules(JSGlobalObject* globalObject, std::span<const Rule> rules, const RuleIndex& index, StringView message, unsigned lengthToSkip, bool startsWithName)
+{
+    if (message.isEmpty())
+        return { };
+    char16_t first = message[0];
+    char16_t last = message[message.length() - 1];
+    Captures captures;
+    const auto& candidates = index[first % index.size()];
+    for (size_t word = 0; word < candidates.size(); word++) {
+        for (uint64_t bits = candidates[word]; bits; bits &= bits - 1) {
+            const Rule& rule = rules[word * 64 + std::countr_zero(bits)];
+            auto pattern = rule.jsc.span8();
+            if (pattern.back() != last && pattern.back() != '%')
+                continue;
+            captures.shrink(0);
+            if (!matches(rule.jsc, message, captures, lengthToSkip))
+                continue;
+            if (!startsWithName || pattern.front() != '%' || captures[0].containsOnly<isPartOfName>())
+                return expand(globalObject, rule.v8, captures);
+        }
     }
     return { };
+}
+
+template<const auto& rules>
+static String applyRules(JSGlobalObject* globalObject, StringView message, unsigned lengthToSkip = 0, bool startsWithName = false)
+{
+    static_assert(std::size(rules) <= 128);
+    static constexpr RuleIndex index = indexRules(rules);
+    return applyRules(globalObject, rules, index, message, lengthToSkip, startsWithName);
 }
 
 static StringView lastPrivateName(StringView source, bool& isWrite)
@@ -511,7 +536,8 @@ static StringView lastPrivateName(StringView source, bool& isWrite)
 static String messageThatDependsOnBuiltin(JSGlobalObject* globalObject, StringView message)
 {
     VM& vm = globalObject->vm();
-    CallFrame* callFrame = frameOfRunningBuiltin(vm);
+    bool isAboutLength = message == "Out of memory"_s || message.startsWith("length "_s) || message.startsWith("Length "_s);
+    CallFrame* callFrame = isAboutLength ? frameOfRunningBuiltin(vm) : nullptr;
     String name = callFrame ? nameOfCallee(vm, callFrame) : String();
     bool makesBuffer = name.endsWith("ArrayBuffer"_s);
     bool makesTypedArray = name.endsWith("Array"_s) && name != "Array"_s;
@@ -527,10 +553,10 @@ static String messageThatDependsOnBuiltin(JSGlobalObject* globalObject, StringVi
     }
     if (message == "Length out of range of buffer"_s && makesTypedArray)
         return expand(globalObject, callFrame->argument(2).isUndefined() ? "Start offset $1 is outside the bounds of the buffer"_s : "Invalid typed array length: $2"_s, { });
-    Captures captures;
-    if (matches("undefined is not an object%"_s, message, captures) || matches("null is not an object%"_s, message, captures))
+    if (message.startsWith("undefined is not an object"_s) || message.startsWith("null is not an object"_s))
         return "Cannot convert undefined or null to object"_s;
-    if (matches("Cannot access invalid private field (evaluating '%')"_s, message, captures)) {
+    Captures captures;
+    if (message.endsWith(')') && matches("Cannot access invalid private field (evaluating '%')"_s, message, captures)) {
         bool isWrite = false;
         StringView member = lastPrivateName(captures[0], isWrite);
         if (!member.isEmpty())
@@ -650,13 +676,13 @@ JSObject* rewordAsV8(JSGlobalObject* globalObject, JSObject* error, std::optiona
     ErrorType type = uncheckedDowncast<ErrorInstance>(error)->errorType();
     unsigned lengthOfValue = descriptionOfValue && message.startsWith(*descriptionOfValue) ? descriptionOfValue->length() : 0;
     if (reworded.isNull() && descriptionOfValue)
-        reworded = applyRules(globalObject, valueRules, message, lengthOfValue);
+        reworded = applyRules<valueRules>(globalObject, message, lengthOfValue);
     if (reworded.isNull() && !lengthOfValue)
-        reworded = applyRules(globalObject, runtimeRules, message, 0, true);
+        reworded = applyRules<runtimeRules>(globalObject, message, 0, true);
     if (reworded.isNull() && type == ErrorType::Error)
-        reworded = applyRules(globalObject, trapRules, message);
+        reworded = applyRules<trapRules>(globalObject, message);
     if (reworded.isNull() && type == ErrorType::SyntaxError && !message.contains("JSON"_s))
-        reworded = applyRules(globalObject, syntaxRules, message, 0, !message.startsWith("Unexpected "_s));
+        reworded = applyRules<syntaxRules>(globalObject, message, 0, !message.startsWith("Unexpected "_s));
     if (!reworded.isNull())
         setMessage(vm, error, reworded);
     return error;
@@ -689,7 +715,7 @@ String regExpErrorMessageOfV8(ASCIILiteral message, StringView pattern, StringVi
     StringView reason = StringView(message).substring(prefix.length());
     if (reason == "invalid flags"_s)
         return message;
-    String reworded = applyRules(nullptr, regExpRules, reason);
+    String reworded = applyRules<regExpRules>(nullptr, reason);
     String result = tryMakeString(prefix, '/', pattern, '/', flags, ": "_s, reworded.isNull() ? reason : StringView(reworded));
     return result.isNull() ? String(message) : result;
 }

@@ -268,6 +268,40 @@ JSC_FOR_EACH_INTERNAL_MICROTASK(JSC_DECLARE_INTERNAL_MICROTASK_JOB)
 #endif
 #endif
 
+#if USE(BUN_JSC_ADDITIONS)
+NEVER_INLINE void JSPromise::callHook(VM& vm, VM::PromiseHook which, JSPromise* parent)
+{
+    JSObject* hook = vm.promiseHook(which);
+    if (hook->realmMayBeNull() != realm() || vm.hasExceptionsAfterHandlingTraps())
+        return;
+
+    // The overflow is for the script that used up the stack to catch.
+    constexpr size_t stackOfHook = 32 * KB;
+    if (static_cast<uint8_t*>(currentStackPointer()) - stackOfHook < static_cast<uint8_t*>(vm.softStackLimit())) [[unlikely]]
+        return;
+
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    JSGlobalObject* globalObject = realm();
+    JSValue parentInRealm = parent && parent->realm() == globalObject ? JSValue(parent) : jsUndefined();
+    unsigned argumentCount = which == VM::PromiseHook::Init ? 2 : 1;
+    // The cache takes neither a host function nor one with more parameters than it gets, and each miss would link an entry again.
+    auto* function = hook->type() == JSFunctionType ? uncheckedDowncast<JSFunction>(hook) : nullptr;
+    CodeBlock* codeBlock = function && !function->isHostFunction() ? function->jsExecutable()->codeBlockForCall() : nullptr;
+    if (!codeBlock || codeBlock->numParameters() > 1 + argumentCount || !vm.entryScope || vm.disallowVMEntryCount) [[unlikely]] {
+        auto arguments = WTF::toArray<EncodedJSValue>({ JSValue::encode(this), JSValue::encode(parentInRealm) });
+        call(globalObject, hook, JSC::getCallData(hook), jsUndefined(), ArgList { arguments.data(), argumentCount });
+    } else if (which == VM::PromiseHook::Init)
+        callMicrotask(globalObject, hook, jsUndefined(), nullptr, "hook is not a function"_s, &vm.syncResumeCallCache(), JSValue(this), parentInRealm);
+    else
+        callMicrotask(globalObject, hook, jsUndefined(), nullptr, "hook is not a function"_s, &vm.syncResumeCallCache(), JSValue(this));
+    vm.didEnterVM = true;
+    if (auto* exception = scope.exception(); exception && scope.clearExceptionExceptTermination()) [[unlikely]] {
+        reportErrorOfMicrotask(globalObject, exception);
+        scope.clearExceptionExceptTermination();
+    }
+}
+#endif
+
 // The before and after hooks (VM::setPromiseHooks()) of a job. The job may set the hooks or take them away.
 class PromiseJobHooksScope {
     WTF_MAKE_NONCOPYABLE(PromiseJobHooksScope);
@@ -2382,7 +2416,7 @@ IGNORE_WARNINGS_END
 // Bun: asyncContext is the job's argument2, the async context that was active where the job was queued.
 static NEVER_INLINE void promiseResolveThenableJobFastGeneric(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSPromise* promiseToResolve, JSValue asyncContext)
 {
-    if (!promiseSpeciesWatchpointIsValid(vm, promise)) [[unlikely]]
+    if (!promiseSpeciesWatchpointIsValid(vm, promise) || vm.hasPromiseHooks()) [[unlikely]]
         return promiseResolveThenableJobFastSlow(globalObject, promise, promiseToResolve);
 
 #if USE(BUN_JSC_ADDITIONS)
@@ -2411,7 +2445,7 @@ static void runPromiseResolveThenableJobFast(JSGlobalObject* globalObject, VM& v
     auto* promiseToResolve = uncheckedDowncast<JSPromise>(argument1);
 #endif
 
-    if (promise->structureID() == globalObject->promiseStructure()->id() && globalObject->promiseSpeciesWatchpointSet().state() == IsWatched && !globalObject->vm().hasPromiseHooks() && promise->status() == JSPromise::Status::Fulfilled) [[likely]] {
+    if (promise->structureID() == globalObject->promiseStructure()->id() && globalObject->promiseSpeciesWatchpointSet().state() == IsWatched && !vm.hasPromiseHooks() && promise->status() == JSPromise::Status::Fulfilled) [[likely]] {
         globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), promiseToResolve, promise->settlementValue(), jsUndefined());
         return;
     }
@@ -2427,7 +2461,7 @@ static void runPromiseResolveThenableJobWithInternalMicrotaskFast(JSGlobalObject
 
 #if USE(BUN_JSC_ADDITIONS)
     // argument2 is the async context captured for `task`, if any.
-    if (!promiseSpeciesWatchpointIsValid(vm, promise)) [[unlikely]]
+    if (!promiseSpeciesWatchpointIsValid(vm, promise) || vm.hasPromiseHooks()) [[unlikely]]
         return promiseResolveThenableJobWithInternalMicrotaskFastSlow(globalObject, promise, task, context, argument2);
 
     promise->performPromiseThenWithInternalMicrotask(vm, task, nullptr, context, argument2);
@@ -2504,7 +2538,9 @@ static NEVER_INLINE void settleAfterPromiseReactionWithHooks(JSGlobalObject* glo
 }
 #endif
 
-static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask task, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache* microtaskCallCache)
+// A VM without job observers has a copy of its own, in which nothing of theirs is kept across the call of the handler.
+template<bool hasJobObservers>
+static NEVER_INLINE void promiseReactionJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask task, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache* microtaskCallCache)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue promiseOrCapability = argument0;
@@ -2517,7 +2553,7 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
     // resolvePromise/rejectPromise so thenables returned from the handler
     // capture the correct async context, and restores on every return.
     JSValue userContext;
-    JSValue asyncContext;
+    [[maybe_unused]] JSValue asyncContext;
     if (payload & promiseReactionJobAsyncContextFlag)
         asyncContext = argument3;
     else {
@@ -2535,7 +2571,7 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
     UNUSED_PARAM(task);
 #endif
     AsyncContextSwapScope asyncContextScope(vm, AsyncContextSwapScope::DoNotEnter);
-    if (vm.hasJobObservers()) {
+    if constexpr (hasJobObservers) {
         if (vm.isAsyncContextTrackingEnabled())
             asyncContextScope.enter(globalObject, asyncContext);
         if (vm.hasPromiseHooks()) [[unlikely]] {
@@ -2640,6 +2676,23 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
     call(globalObject, resolve, jsUndefined(), ArgList { arguments.data(), arguments.size() }, "resolve is not a function"_s);
 }
 
+#if ENABLE(AOT) && OS(WINDOWS) && COMPILER(CLANG)
+// As LEAVE_FOR_COMPILED_JOB: MUST_TAIL_CALL is empty on Windows, and the frame has to end here there too.
+#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB [[clang::musttail]] return
+#elif USE(BUN_JSC_ADDITIONS)
+#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB MUST_TAIL_CALL return
+#else
+// A job has the fourth argument in its signature and the dispatcher has not, so this is no tail call.
+#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB return
+#endif
+
+static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask task, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache* microtaskCallCache)
+{
+    if (vm.hasJobObservers())
+        JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB promiseReactionJob<true>(globalObject, vm, task, payload, argument0, argument1, argument2, argument3, microtaskCallCache);
+    JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB promiseReactionJob<false>(globalObject, vm, task, payload, argument0, argument1, argument2, argument3, microtaskCallCache);
+}
+
 static void runInvokeFunctionJob(JSGlobalObject* globalObject, VM&, InternalMicrotask, uint8_t, JSValue argument0, JSValue, JSValue, JSValue, MicrotaskCallCache* microtaskCallCache)
 {
     JSValue handler = argument0;
@@ -2649,12 +2702,14 @@ static void runInvokeFunctionJob(JSGlobalObject* globalObject, VM&, InternalMicr
 static void runAsyncFunctionResume(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache* microtaskCallCache)
 {
     JSValue resolution = argument1;
-#if USE(BUN_JSC_ADDITIONS)
-    AsyncContextSwapScope asyncContextScope(vm, globalObject, argument3);
-#endif
     auto* generator = uncheckedDowncast<JSAsyncFunctionGenerator>(argument2);
     JSGlobalObject* generatorGlobalObject = generator->realm();
     JSGenerator::ResumeMode resumeMode = resumeModeForStatus(static_cast<JSPromise::Status>(payload));
+#if USE(BUN_JSC_ADDITIONS)
+    if (!vm.isAsyncContextTrackingEnabled())
+        return asyncFunctionGeneratorBodyCall(generatorGlobalObject, vm, generator, resolution, resumeMode, microtaskCallCache);
+    AsyncContextSwapScope asyncContextScope(vm, globalObject, argument3);
+#endif
     asyncFunctionGeneratorBodyCall(generatorGlobalObject, vm, generator, resolution, resumeMode, microtaskCallCache);
 }
 
@@ -2849,7 +2904,7 @@ static void runBunInvokeJobWithArguments(JSGlobalObject* globalObject, VM& vm, I
     call(globalObject, job, jsUndefined(), args, "job is not a function"_s);
 }
 
-static void runPromiseHookAwaitJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
+static void runPromiseHookAwaitJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache* microtaskCallCache)
 {
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     auto* promise = uncheckedDowncast<JSPromise>(argument0);
@@ -2860,7 +2915,8 @@ static void runPromiseHookAwaitJob(JSGlobalObject* globalObject, VM& vm, Interna
     PromiseJobHooksScope hooksScope(vm, promise);
     if (scope.exception()) [[unlikely]]
         return;
-    runInternalMicrotask(globalObject, vm, task, payload, jsUndefined(), argument1, context, asyncContext);
+    // Compiled code takes the cache of the job loop to mean that the job ends with it, and this one goes on.
+    runInternalMicrotask(globalObject, vm, task, payload, jsUndefined(), argument1, context, asyncContext, vm.hasCompiledCode() ? nullptr : microtaskCallCache);
     if (!scope.exception()) [[likely]]
         promise->fulfill(vm, jsUndefined());
 }
@@ -2870,16 +2926,6 @@ static void runPromiseHookSettledJob(JSGlobalObject* globalObject, VM& vm, Inter
     AsyncContextSwapScope asyncContextScope(vm, globalObject, argument1);
     uncheckedDowncast<JSPromise>(argument0)->runHook(vm, VM::PromiseHook::Settled);
 }
-#endif
-
-#if ENABLE(AOT) && OS(WINDOWS) && COMPILER(CLANG)
-// As LEAVE_FOR_COMPILED_JOB: MUST_TAIL_CALL is empty on Windows, and the frame has to end here there too.
-#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB [[clang::musttail]] return
-#elif USE(BUN_JSC_ADDITIONS)
-#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB MUST_TAIL_CALL return
-#else
-// A job has the fourth argument in its signature and the dispatcher has not, so this is no tail call.
-#define JSC_LEAVE_FOR_INTERNAL_MICROTASK_JOB return
 #endif
 
 #if USE(BUN_JSC_ADDITIONS)

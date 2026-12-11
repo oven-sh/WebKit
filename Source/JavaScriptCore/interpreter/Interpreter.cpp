@@ -54,6 +54,7 @@
 #include "DirectEvalCodeCacheInlines.h"
 #include "DirectEvalExecutable.h"
 #include "EvalCodeBlock.h"
+#include "EvalOrigin.h"
 #include "ExecutableBaseInlines.h"
 #include "FrameTracers.h"
 #include "GlobalObjectMethodTable.h"
@@ -920,6 +921,28 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
     }
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+// The host takes longer to describe a place than a short eval takes to run.
+struct LastEvalSite final : SideDataRepository::SideData {
+    SourceID source { 0 };
+    unsigned offset { 0 };
+    String name;
+    String origin;
+};
+
+static LastEvalSite& lastEvalSite(VM& vm)
+{
+    static uint8_t key;
+    return vm.ensureSideData<LastEvalSite>(&key, [] { return makeUnique<LastEvalSite>(); });
+}
+
+void forgetLastEvalOrigin(VM& vm)
+{
+    if (Options::useReceiverInStackTrace())
+        lastEvalSite(vm).source = 0;
+}
+#endif
+
 SourceCode Interpreter::withEvalOrigin([[maybe_unused]] JSGlobalObject* globalObject, SourceCode&& source)
 {
 #if USE(BUN_JSC_ADDITIONS)
@@ -931,19 +954,28 @@ SourceCode Interpreter::withEvalOrigin([[maybe_unused]] JSGlobalObject* globalOb
     auto hasCode = [](const StackFrame& frame) { return !!frame.codeBlock(); };
     StackFrameFilter filter = hasCode;
     getStackTrace(globalObject, caller, 0, 1, nullptr, nullptr, nullptr, &filter);
-    source.provider()->setEvalOrigin("eval at <anonymous> (unknown source)"_s);
+    String origin;
     // The filter hears of the frames on the stack only.
-    if (caller.isEmpty() || caller[0].isAsyncFrame() || !caller[0].codeBlock())
-        return source;
-    String name = caller[0].codeBlock()->codeType() == FunctionCode ? caller[0].functionName(vm) : String();
-    String location = caller[0].codeBlock()->source().provider()->evalOrigin();
-    if (location.isNull()) {
-        LineColumn position;
-        vm.onComputeErrorInfo()(vm, caller, position.line, position.column, location);
-        location = tryMakeString(location, ':', position.line, ':', position.column);
+    if (!caller.isEmpty() && !caller[0].isAsyncFrame() && caller[0].codeBlock()) {
+        String name = caller[0].codeBlock()->codeType() == FunctionCode ? caller[0].functionName(vm) : String();
+        SourceProvider* provider = caller[0].codeBlock()->source().provider();
+        unsigned offset = caller[0].hasBytecodeIndex() ? caller[0].codeBlock()->expressionInfoForBytecodeIndex(caller[0].bytecodeIndex()).divot : 0;
+        LastEvalSite& last = lastEvalSite(vm);
+        if (last.source != provider->asID() || last.offset != offset || last.name != name) {
+            String location = provider->evalOrigin();
+            if (location.isNull()) {
+                LineColumn position;
+                vm.onComputeErrorInfo()(vm, caller, position.line, position.column, location);
+                location = tryMakeString(location, ':', position.line, ':', position.column);
+            }
+            last.source = provider->asID();
+            last.offset = offset;
+            last.name = name;
+            last.origin = tryMakeString("eval at "_s, name.isEmpty() ? "<anonymous>"_s : name, " ("_s, location, ')');
+        }
+        origin = last.origin;
     }
-    if (String origin = tryMakeString("eval at "_s, name.isEmpty() ? "<anonymous>"_s : name, " ("_s, location, ')'); !origin.isNull())
-        source.provider()->setEvalOrigin(WTF::move(origin));
+    source.provider()->setEvalOrigin(origin.isNull() ? String { "eval at <anonymous> (unknown source)"_s } : WTF::move(origin));
 #endif
     return source;
 }
@@ -1040,6 +1072,9 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
     }
 #endif
 
+    // A Vector starts with 16 elements, and the usual limit is 10.
+    results.reserveCapacity(std::min<size_t>(maxStackSize, 16));
+
     bool foundCaller = !caller;
     JSAsyncFunctionGenerator* asyncStackTraceOriginGenerator = nullptr;
     size_t asyncStackTraceInsertPos = 0;
@@ -1067,12 +1102,9 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
     };
 
     auto appendIfWanted = [&]([[maybe_unused]] StackVisitor& visitor, auto&&... arguments) ALWAYS_INLINE_LAMBDA {
-        if (!filter) [[likely]]
-            results.constructAndAppend(arguments...);
-        else if (StackFrame frame(arguments...); (*filter)(frame))
-            results.append(WTF::move(frame));
-        else
-            return;
+        results.constructAndAppend(arguments...);
+        if (filter && !(*filter)(results.last())) [[unlikely]]
+            return results.removeLast();
 #if USE(BUN_JSC_ADDITIONS)
         if (Options::useReceiverInStackTrace() && !visitor->isNativeCalleeFrame()) [[unlikely]]
             results.last().setThisValue(vm, owner, receiverOfFrame(visitor));

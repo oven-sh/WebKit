@@ -55,7 +55,9 @@ public:
     }
 
     JS_EXPORT_PRIVATE static JSPromise* create(VM&, Structure*);
-    // These may run script: the init hook (VM::setPromiseHooks()).
+    // For a caller that has seen that there are no promise hooks (VM::setPromiseHooks()).
+    static JSPromise* createWithoutHooks(VM&, Structure*);
+    // These may run script: the init hook.
     static JSPromise* createForScript(VM&, Structure*, JSPromise* parent = nullptr);
     static JSPromise* createToBeSettledByScript(VM&, Structure*, JSPromise* parent = nullptr);
     static JSPromise* createWithInitialValues(VM&, Structure*);
@@ -141,7 +143,11 @@ public:
         SettledInPlace = 0b1010000000000000,
     };
     HookState hookState() const { return static_cast<HookState>(flags() & hookStateMask); }
-    void runHook(VM&, VM::PromiseHook, JSPromise* parent = nullptr);
+    void runHook(VM& vm, VM::PromiseHook which, JSPromise* parent = nullptr)
+    {
+        if (vm.promiseHook(which))
+            callHook(vm, which, parent);
+    }
     void willRunJobWithHooks(VM&);
     // The job of an await and its async context, out of the context of its PromiseHookAwaitJob, which becomes that of the job.
     static std::pair<InternalMicrotask, JSValue> unwrapHookedAwait(JSValue& context);
@@ -150,7 +156,7 @@ public:
     ALWAYS_INLINE void willBeSettledByScript(VM& vm)
     {
 #if USE(BUN_JSC_ADDITIONS)
-        if (vm.hasPromiseHooks()) [[unlikely]]
+        if (vm.hasPromiseHooks() && hookState() != HookState::SettledInPlace) [[unlikely]]
             showToHooks(vm, HookState::SettledInPlace);
 #else
         UNUSED_PARAM(vm);
@@ -326,11 +332,12 @@ private:
     void fulfillPromiseWithCell(VM&, JSCell*);
 #if USE(BUN_JSC_ADDITIONS)
     void setHookState(HookState state) { setFlags((flags() & ~hookStateMask) | static_cast<uint16_t>(state)); }
+    static JSPromise* createWithHooks(VM&, Structure*, HookState, JSPromise* parent = nullptr);
+    void callHook(VM&, VM::PromiseHook, JSPromise* parent); // In JSMicrotask.cpp.
     void showToHooks(VM&, HookState, JSPromise* parent = nullptr);
     void settleWithHooks(VM&, Status, JSValue);
     static void awaitWithHooks(JSGlobalObject*, VM&, JSValue resolution, InternalMicrotask, JSValue context, JSValue asyncContext);
 #endif
-    template<typename Functor> static JSPromise* create(VM&, Structure*, const Functor& didCreateWithHooks);
     static void triggerPromiseReactions(VM&, JSGlobalObject*, JSPromise::Status, JSPromiseReaction* head, JSValue argument);
 
     InternalMicrotask inlineReactionMicrotask() const
@@ -342,6 +349,24 @@ private:
     CompactPointerTuple<JSCell*, uint16_t> m_packed;
     WriteBarrier<Unknown> m_slot;
 };
+
+ALWAYS_INLINE JSPromise* JSPromise::createForScript(VM& vm, Structure* structure, [[maybe_unused]] JSPromise* parent)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    if (vm.hasPromiseHooks()) [[unlikely]]
+        return createWithHooks(vm, structure, HookState::SettledInJob, parent);
+#endif
+    return createWithoutHooks(vm, structure);
+}
+
+ALWAYS_INLINE JSPromise* JSPromise::createToBeSettledByScript(VM& vm, Structure* structure, [[maybe_unused]] JSPromise* parent)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    if (vm.hasPromiseHooks()) [[unlikely]]
+        return createWithHooks(vm, structure, HookState::SettledInPlace, parent);
+#endif
+    return createWithoutHooks(vm, structure);
+}
 
 static constexpr PropertyOffset promiseCapabilityResolvePropertyOffset = 0;
 static constexpr PropertyOffset promiseCapabilityRejectPropertyOffset = 1;

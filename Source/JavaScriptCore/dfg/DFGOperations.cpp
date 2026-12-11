@@ -466,7 +466,7 @@ JSC_DEFINE_JIT_OPERATION(operationNewResolvedPromise, JSCell*, (JSGlobalObject* 
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
-    auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    auto* promise = JSPromise::createWithoutHooks(vm, globalObject->promiseStructure());
     promise->resolve(globalObject, vm, JSValue::decode(encodedValue));
     OPERATION_RETURN(scope, promise);
 }

@@ -61,7 +61,6 @@ aot/driver/AOTDriver.cpp
 aot/driver/AOTExplainRecords.cpp
 aot/driver/AOTResultSections.cpp
 aot/facts/AOTFactFaults.cpp
-aot/facts/AOTFactsRegExpTexts.cpp
 aot/facts/AOTLinkTables.cpp
 aot/facts/AOTLinkTestRuns.cpp
 aot/facts/AOTTestRunsOfProgram.cpp

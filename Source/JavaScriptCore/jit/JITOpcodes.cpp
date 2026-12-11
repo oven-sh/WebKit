@@ -1388,12 +1388,18 @@ void JIT::emit_op_enter(const JSInstruction*)
             branchPtr(LessThan, scratch2GPR, scratch1GPR).linkTo(initLoop, this);
         }
 #else
-        addPtr(TrustedImm32((base + localsToInit) * sizeof(Register)), GPRInfo::callFrameRegister, scratch1GPR);
-        addPtr(TrustedImm32(base * sizeof(Register)), GPRInfo::callFrameRegister, scratch2GPR);
-        auto initLoop = label();
-        storeValue(scratch3GPR, Address(scratch2GPR));
-        addPtr(TrustedImm32(sizeof(Register)), scratch2GPR);
-        branchPtr(LessThan, scratch2GPR, scratch1GPR).linkTo(initLoop, this);
+        if (localsToInit <= 5) {
+            // No longer than the loop.
+            for (unsigned index = 0; index < localsToInit; ++index)
+                storeValue(scratch3GPR, Address(GPRInfo::callFrameRegister, (base + static_cast<int32_t>(index)) * static_cast<int32_t>(sizeof(Register))));
+        } else {
+            addPtr(TrustedImm32((base + localsToInit) * sizeof(Register)), GPRInfo::callFrameRegister, scratch1GPR);
+            addPtr(TrustedImm32(base * sizeof(Register)), GPRInfo::callFrameRegister, scratch2GPR);
+            auto initLoop = label();
+            storeValue(scratch3GPR, Address(scratch2GPR));
+            addPtr(TrustedImm32(sizeof(Register)), scratch2GPR);
+            branchPtr(LessThan, scratch2GPR, scratch1GPR).linkTo(initLoop, this);
+        }
 #endif
     }
 
