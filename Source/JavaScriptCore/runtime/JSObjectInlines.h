@@ -412,7 +412,7 @@ inline bool JSObject::mayInterceptIndexedAccesses()
     return structure()->mayInterceptIndexedAccesses();
 }
 
-inline void JSObject::putDirectWithoutTransition(VM& vm, PropertyName propertyName, JSValue value, unsigned attributes)
+ALWAYS_INLINE void JSObject::putDirectWithoutTransitionImpl(VM& vm, PropertyName propertyName, JSValue value, unsigned attributes)
 {
     CellLocker threadLocker { this };
     ASSERT(!value.isGetterSetter() && !(attributes & PropertyAttribute::Accessor));
@@ -425,6 +425,11 @@ inline void JSObject::putDirectWithoutTransition(VM& vm, PropertyName propertyNa
     putDirectOffset(vm, offset, value);
     if (attributes & PropertyAttribute::ReadOnly)
         structure->setContainsReadOnlyProperties();
+}
+
+inline void JSObject::putDirectWithoutTransition(VM& vm, PropertyName propertyName, JSValue value, unsigned attributes)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(putDirectWithoutTransitionImpl, std::ref(vm), propertyName, value, attributes);
 }
 
 ALWAYS_INLINE PropertyOffset JSObject::prepareToPutDirectWithoutTransition(VM& vm, PropertyName propertyName, unsigned attributes, StructureID structureID, Structure* structure)

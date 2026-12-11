@@ -14,6 +14,7 @@
 #include "AOTArrayIntrinsicEmitter.h"
 #include "AOTBindingEmitter.h"
 #include "AOTBuiltinCallEmitter.h"
+#include "AOTBurstEmitter.h"
 #include "AOTCallEmitter.h"
 #include "AOTCastEmitter.h"
 #include "AOTClassEmitter.h"
@@ -92,6 +93,8 @@ const CodeGenerator::TerminatorDispatchers& CodeGenerator::terminatorDispatchers
 
 void CodeGenerator::dispatchShared(const ValueContext& value)
 {
+    if (const Bursts::Part* part = BurstEmitter::partOf(code(), value.id()))
+        return BurstEmitter(*this).generateAccess(value, *part);
     forgetLoadsAtSharedOperation();
     unsigned first = m_proc.numberOfOperations();
     if (SharedElementEmitter::opcodes.contains(value.opcode()))

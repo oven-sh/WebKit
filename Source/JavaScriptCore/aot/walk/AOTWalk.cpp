@@ -4640,6 +4640,8 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
     if (isUnreachable())
         return { };
     RELEASE_ASSERT(!m_hasFailed);
+    if (draft.opcode == Opcode::GetArrayLength && hasThreads()) [[unlikely]]
+        SharedAccesses::holdListForItsLength(*this, draft.arrayOperand());
     if (accessesSharedState() && !foundByCaller) [[unlikely]] {
         if (Reference answer = SharedAccesses::simplifyAccessToElements(*this, draft))
             return answer;
@@ -9030,6 +9032,8 @@ void Walker::walkBlock(BlockID inputBlock, bool isWalkedOnPaths)
         }
     }
 
+    if (hasThreads()) [[unlikely]]
+        SharedAccesses::beginBlock(*this, inputBlock);
     if (!m_versionedLoops.isEmpty() && !m_frames[frameIndex].firstOperationToWalk)
         readElementsAhead(inputBlock);
 

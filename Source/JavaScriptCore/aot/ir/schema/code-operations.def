@@ -16,3 +16,7 @@ engine operation CheckInlineeFallback (beginning: Convertible/inspects) -> none 
 engine operation CheckReloadBypass (beginning: Convertible/inspects) -> none ; writes(ExternalState) ; form = Open
 engine operation AskObjectAgain (object: Convertible/inspects, answered?: Convertible/inspects, onlyWhere?: Convertible/inspects, key: PropertyKey, function?: Function(Closure)) [| engine answerIsMethod functionIsGetter asksChainAbovePrototype] -> none ; reads(ShapeWords, OrderWords, NamedProperties, ObjectFields, PrototypeLinks, RuntimeState) writes(RuntimeState) ; form = Open
 engine operation CheckSharing (object?: Convertible/inspects, value?: Convertible/inspects, key?: PropertyKey, sharingEvent: UInt32, sharingName: UInt32, sharingModule: UInt32, sharingPosition: UInt32) -> none ; reads(ShapeWords, OrderWords, NamedProperties, ObjectFields, PrototypeLinks, RuntimeState) writes(RuntimeState) ; form = Open
+engine operation BeginBurst () -> none ; UsesRuntime ; form = Open
+engine operation BurstGoesOn () -> natural(boolean) ; UsesRuntime collects ; branches = May ; form = Open
+engine operation HoldListForBurst (array: Array/inspects) -> natural(boolean) ; reads(ArrayStorage) ; branches = May ; form = Open
+engine operation EndBurst () -> none ; UsesRuntime ; form = Open

@@ -4199,9 +4199,12 @@ private:
     bool m_isConvertingBeforeUnrolledLoop { false };
     bool m_isConvertingTerm { false };
     bool m_iterationRunsAgainBehindGrowth { false };
+    void noteWritesOfTurnsForBursts(const Effects&);
     NEVER_INLINE void recordTrialEffectsSlow(const Effects& effects)
     {
         if (!effects.mayRunOtherCode()) {
+            if (hasThreads()) [[unlikely]]
+                noteWritesOfTurnsForBursts(effects);
             TrialVisit& innermost = m_trialVisits.last();
             innermost.done.merge(effects);
             (m_iterationRunsAgainBehindGrowth ? innermost.writtenBeforeIterationRunsAgain : innermost.writtenWithoutOtherCode).merge(effects.writes);

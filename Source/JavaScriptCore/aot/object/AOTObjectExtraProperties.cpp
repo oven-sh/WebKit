@@ -979,7 +979,7 @@ bool Object::ensureStructureForExtraPropertiesIfNeeded(VM& vm, JSCell* cell)
     return cell->structure() != structure;
 }
 
-Object::ExtraPropertyStoreResult Object::tryStoreExtraProperty(VM& vm, PropertyName name, JSValue value, OptionSet<ExtraPropertyStoreFlag> flags)
+ALWAYS_INLINE Object::ExtraPropertyStoreResult Object::tryStoreExtraPropertyImpl(VM& vm, PropertyName name, JSValue value, OptionSet<ExtraPropertyStoreFlag> flags)
 {
     CellLocker locker { cellToLock() };
     if (isRestricted()) [[unlikely]]
@@ -1028,6 +1028,11 @@ Object::ExtraPropertyStoreResult Object::tryStoreExtraProperty(VM& vm, PropertyN
         didChangeExtraProperties(vm);
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Add, name.uid());
     return { ExtraPropertyStore::Added, slot.cachedOffset() };
+}
+
+Object::ExtraPropertyStoreResult Object::tryStoreExtraProperty(VM& vm, PropertyName name, JSValue value, OptionSet<ExtraPropertyStoreFlag> flags)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(tryStoreExtraPropertyImpl, std::ref(vm), name, value, flags);
 }
 
 bool Object::mayAddExtraProperty(VM& vm, PropertyName name, bool isSpelledByProgram)

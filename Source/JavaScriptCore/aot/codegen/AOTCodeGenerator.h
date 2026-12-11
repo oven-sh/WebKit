@@ -1123,6 +1123,7 @@ private:
     void requireWholeNumber(LValue number, ValueID parameter, LBasicBlock otherwise, double largest = 0x1p52);
     LValue loadWords(TypedPointer, TypedArrayType, unsigned lanes);
     ElementIndex elementIndexOf(ValueID position) const;
+    friend class BurstEmitter;
     friend class LaneFinder;
     std::optional<LanePlan> findLanes(const CountedLoop&) const;
     void layOutLanes(const CountedLoop&, LanePlan&);
@@ -1483,6 +1484,8 @@ private:
     BitVector m_blocksWithOtherJumps;
     BitVector m_blocksWithSharedOperations;
     BitVector m_headsOfLoopsWithSharedOperations;
+    Machine::StackSlot* m_turnsLeftInBurst { nullptr };
+    Vector<std::pair<ValueID, LValue>> m_loadsInFrontOfBursts; // Null for one that cannot be made again.
     std::unique_ptr<CheckedRows> m_rows;
     RowGuard* m_guardChecked { nullptr };
     Machine::StackSlot* m_slotOfTiles { nullptr };
