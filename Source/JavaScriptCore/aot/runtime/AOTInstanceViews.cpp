@@ -27,7 +27,8 @@
 #endif
 
 #if OS(DARWIN)
-#include <wtf/spi/cocoa/MachVMSPI.h>
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
 #endif
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN

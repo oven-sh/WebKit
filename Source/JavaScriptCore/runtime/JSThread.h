@@ -34,8 +34,6 @@ public:
     uint64_t id() const { return m_id; }
     // That of the module whose evaluation started the thread.
     ModuleClaim::Record* moduleClaim() const { return m_moduleClaim.get(); }
-    // That of the async function that started the thread. A top-level await can be waiting for it.
-    JSPromise* promiseOfStarter() const { return m_promiseOfStarter.get(); }
 
     JSValue join(JSGlobalObject*);
     JSPromise* asyncJoin(JSGlobalObject*);
@@ -57,7 +55,6 @@ private:
 
     const uint64_t m_id;
     RefPtr<ModuleClaim::Record> m_moduleClaim;
-    WriteBarrier<JSPromise> m_promiseOfStarter;
     WriteBarrier<JSCellButterfly> m_functionAndArguments;
     WriteBarrier<Unknown> m_asyncContext;
     WriteBarrier<Unknown> m_result;
