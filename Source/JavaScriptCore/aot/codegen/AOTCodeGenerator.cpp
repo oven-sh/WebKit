@@ -6726,8 +6726,9 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
     });
     m_optionalNumbersLeaveAtHoles = loop.holesLeaveTurns && (!loop.carriesJoinedValue || onlyComparesInt32s);
     m_asksElementsBehindTurns = loop.holesLeaveTurns && !loop.storesIntoLists && std::ranges::all_of(turn, [&](BlockID block) {
-        return code().at(block).terminator.kind == TerminatorKind::Jump && std::ranges::all_of(code().valuesOf(block), [&](ValueID read) {
-            return opcodeOf(read) != Opcode::GetArrayElement || !code().at(read).readsHoleAsNaN() || isTermOfSumOfElements(read);
+        return code().at(block).terminator.kind == TerminatorKind::Jump && std::ranges::all_of(code().valuesOf(block), [&](ValueID value) {
+            bool mayWriteOverBigInt = BigIntValues::isArithmetic(code().at(value)) && typeOf(value).primitives & Primitive::BigInt;
+            return !mayWriteOverBigInt && (opcodeOf(value) != Opcode::GetArrayElement || !code().at(value).readsHoleAsNaN() || isTermOfSumOfElements(value));
         });
     });
     if (!loop.listsAskedForKind.isEmpty())
