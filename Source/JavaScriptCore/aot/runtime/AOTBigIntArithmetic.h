@@ -50,7 +50,7 @@ public:
 
         ALWAYS_INLINE JSBigInt* tryMake(unsigned length, bool sign) const
         {
-            Allocator allocator = m_vm.cellSpace().allocatorFor(WTF::roundUpToMultipleOf<JSBigInt::atomSize>(JSBigInt::allocationSize(length)), AllocatorForMode::AllocatorIfExists);
+            Allocator allocator = m_vm.heap.bigIntSpace().allocatorFor(WTF::roundUpToMultipleOf<JSBigInt::atomSize>(JSBigInt::allocationSize(length)), AllocatorForMode::AllocatorIfExists);
             if (!allocator) [[unlikely]]
                 return nullptr;
             auto* freeList = std::bit_cast<FreeList*>(std::bit_cast<char*>(allocator.localAllocator()) + LocalAllocator::offsetOfFreeList());

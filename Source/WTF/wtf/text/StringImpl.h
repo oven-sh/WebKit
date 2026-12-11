@@ -178,7 +178,20 @@ protected:
 // Or we could say that "const" doesn't make sense at all and use "StringImpl&" and "StringImpl*" everywhere.
 // Right now we use a mix of both, which makes code more confusing and has no benefit.
 
+#if BUSE(HARDENED_MALLOC)
+// StringImplMalloc allocates characters by themselves: the buffer of a string that owns one. They lie among the bytes of ArrayBuffers.
+// StringImplHeaderMalloc allocates a StringImpl with its characters behind it, and nothing else, from a heap that keeps its pages: where one started, only
+// another one of its size class starts. (Up to the size that mi_heap_new_typed is for.)
+// StringImplOnlyMalloc allocates a StringImpl without characters. Some have pointers behind the header (substrings, external strings, symbols): those do not
+// come to lie where the characters of another string were, or the other way around.
+using StringImplMalloc = DomainMalloc<MallocDomain::PrimitiveBytes>;
+using StringImplHeaderMalloc = DomainMalloc<MallocDomain::Strings>;
+using StringImplOnlyMalloc = DomainMalloc<MallocDomain::StringHeaders>;
+#else
 DECLARE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER(StringImpl);
+using StringImplHeaderMalloc = StringImplMalloc;
+using StringImplOnlyMalloc = StringImplMalloc;
+#endif
 
 // An allocator other than StringImplMalloc whose buffers StringImplMalloc::free frees, so that
 // StringImpl adopts them without copying.
@@ -190,7 +203,19 @@ concept FreeableByStringImplMalloc = requires
 
 class StringImpl : private StringImplShape, public NoVirtualDestructorBase {
     WTF_MAKE_NONCOPYABLE(StringImpl);
+#if BUSE(HARDENED_MALLOC)
+public:
+    WTF_ALLOW_COMPACT_POINTERS_IMPL;
+    void* operator new(size_t, void* p) { return p; }
+    void* operator new(size_t size) { return StringImplOnlyMalloc::malloc(size); }
+    void operator delete(void* p) { StringImplHeaderMalloc::free(p); }
+    void* operator new(size_t, NotNullTag, void* location) { return location; }
+    static void freeAfterDestruction(void* p) { StringImplHeaderMalloc::free(p); }
+    using WTFIsFastMallocAllocated = int;
+private:
+#else
     WTF_DEPRECATED_MAKE_FAST_COMPACT_ALLOCATED_WITH_HEAP_IDENTIFIER(StringImpl, StringImpl);
+#endif
 
     friend class AtomStringImpl;
     friend class JSC::LLInt::Data;
@@ -1138,7 +1163,7 @@ ALWAYS_INLINE Ref<StringImpl> StringImpl::createSubstringSharingImpl(StringImpl&
     SUPPRESS_UNCOUNTED_LOCAL auto* ownerRep = ((rep.bufferOwnership() == BufferSubstring) ? rep.substringBuffer() : &rep);
 
     // We allocate a buffer that contains both the StringImpl struct as well as the pointer to the owner string.
-    SUPPRESS_UNCOUNTED_LOCAL auto* stringImpl = static_cast<StringImpl*>(StringImplMalloc::malloc(substringSize));
+    SUPPRESS_UNCOUNTED_LOCAL auto* stringImpl = static_cast<StringImpl*>(StringImplOnlyMalloc::malloc(substringSize));
     if (rep.is8Bit())
         return adoptRef(*new (NotNull, stringImpl) StringImpl(rep.span8().subspan(offset, length), *ownerRep));
     return adoptRef(*new (NotNull, stringImpl) StringImpl(rep.span16().subspan(offset, length), *ownerRep));
@@ -1155,7 +1180,7 @@ template<IsStringStorageCharacter CharacterType> ALWAYS_INLINE RefPtr<StringImpl
         output = { };
         return nullptr;
     }
-    SUPPRESS_UNCOUNTED_LOCAL StringImpl* result = (StringImpl*)StringImplMalloc::tryMalloc(allocationSize<CharacterType>(length));
+    SUPPRESS_UNCOUNTED_LOCAL StringImpl* result = (StringImpl*)StringImplHeaderMalloc::tryMalloc(allocationSize<CharacterType>(length));
     if (!result) [[unlikely]] {
         output = { };
         return nullptr;
@@ -1380,7 +1405,7 @@ template<typename CharacterType> inline Ref<StringImpl> StringImpl::createUninit
     if (!isValidLength<CharacterType>(length))
         CRASH();
 
-    SUPPRESS_UNCOUNTED_LOCAL StringImpl* string = static_cast<StringImpl*>(StringImplMalloc::malloc(allocationSize<CharacterType>(length)));
+    SUPPRESS_UNCOUNTED_LOCAL StringImpl* string = static_cast<StringImpl*>(StringImplHeaderMalloc::malloc(allocationSize<CharacterType>(length)));
     data = unsafeMakeSpan(string->tailPointer<CharacterType>(), length);
     return constructInternal<CharacterType>(*string, length);
 }

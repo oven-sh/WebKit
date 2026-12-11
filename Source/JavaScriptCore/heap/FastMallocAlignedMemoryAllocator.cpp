@@ -30,6 +30,7 @@
 #include "MarkedBlock.h"
 #include "Options.h"
 #include "VM.h"
+#include <array>
 #include <mutex>
 #include <wtf/FastMalloc.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -106,11 +107,21 @@ namespace {
 // Lets a test drive the exhaustion path without running the machine out of memory.
 std::atomic<bool> s_allocationFailsForTesting { false };
 
-void* tryAllocateBlock()
+// The supply has a queue for each domain that a FastMallocAlignedMemoryAllocator can have. Without
+// domains every block is as good as any other, and one queue serves all the allocators.
+#if BUSE(HARDENED_MALLOC)
+constexpr std::array domainsOfWarmUpQueues { MallocDomain::AuxiliaryBlocks, MallocDomain::CellBlocks };
+size_t indexOfWarmUpQueue(MallocDomain domain) { return domain == MallocDomain::CellBlocks; }
+#else
+constexpr std::array domainsOfWarmUpQueues { MallocDomain::AuxiliaryBlocks };
+size_t indexOfWarmUpQueue(MallocDomain) { return 0; }
+#endif
+
+void* tryAllocateBlock(MallocDomain domain)
 {
     if (s_allocationFailsForTesting.load(std::memory_order_relaxed)) [[unlikely]]
         return nullptr;
-    return tryFastCompactAlignedMalloc(MarkedBlock::blockSize, MarkedBlock::blockSize);
+    return tryDomainAlignedMalloc(domain, MarkedBlock::blockSize, MarkedBlock::blockSize);
 }
 
 // The first store into a freshly allocated MarkedBlock takes a write fault, and a heap that is
@@ -122,6 +133,9 @@ void* tryAllocateBlock()
 // per millisecond and a depth that grows in proportion to observed demand arrives too late to help.
 // Warming a page is not free even when it is handed back promptly, so the supply is given up once an
 // interval passes with no demand at all.
+//
+// A block only ever goes to an allocator of the domain it was allocated in. So there is a queue per
+// domain, each as deep as the one queue would be, and the one helper fills them all.
 class WarmUpBlockProvider {
 public:
     enum class Phase : uint8_t { Stopped, Armed, StandingDown };
@@ -143,16 +157,18 @@ public:
         return provider;
     }
 
-    void* tryTake()
+    void* tryTake(MallocDomain domain)
     {
         Locker locker { *m_lock };
-        void* result = m_blocks.isEmpty() ? nullptr : m_blocks.takeLast();
-        m_demandSinceRefill = true;
-        m_demandSinceIdleCheck = true;
+        Queue& queue = m_queues[indexOfWarmUpQueue(domain)];
+        void* result = queue.blocks.isEmpty() ? nullptr : queue.blocks.takeLast();
+        queue.isInUse = true;
+        queue.demandSinceRefill = true;
+        queue.demandSinceIdleCheck = true;
         // A miss means the mutator is about to take the very fault this exists to avoid, and it is
         // also the only thing that brings the helper back once it has shut itself down. While it is
         // standing down, a notify would only postpone the timeout that lifts the stand-down.
-        if ((!result || isRunningLow()) && m_phase != Phase::StandingDown)
+        if ((!result || isRunningLow(queue)) && m_phase != Phase::StandingDown)
             m_condition->notifyOne(locker);
         return result;
     }
@@ -160,7 +176,10 @@ public:
     unsigned blockCountForTesting()
     {
         Locker locker { *m_lock };
-        return static_cast<unsigned>(m_blocks.size());
+        size_t count = 0;
+        for (auto& queue : m_queues)
+            count += queue.blocks.size();
+        return static_cast<unsigned>(count);
     }
 
 private:
@@ -197,21 +216,33 @@ private:
                 return PollResult::Wait;
             // Topping the supply back up while demand is still arriving keeps it near its full depth
             // on a ramp, rather than letting it drain to the watermark first.
-            if (m_provider.m_demandSinceRefill || m_provider.isRunningLow())
-                return PollResult::Work;
+            for (auto& queue : m_provider.m_queues) {
+                if (queue.demandSinceRefill || m_provider.isRunningLow(queue))
+                    return PollResult::Work;
+            }
             return PollResult::Wait;
         }
 
         WorkResult work() final
         {
-            m_provider.refill();
+            for (MallocDomain domain : domainsOfWarmUpQueues)
+                m_provider.refill(domain);
             return WorkResult::Continue;
         }
 
         bool shouldSleep(const AbstractLocker&) final
         {
             assertIsHeld(*m_provider.m_lock);
-            if (!std::exchange(m_provider.m_demandSinceIdleCheck, false))
+            // (Nobody woke the helper for a while, but a queue may have been asked without running low. One that nobody asked is given up, even if the
+            // helper stays for another one. While another one keeps waking the helper, it is not.)
+            bool hadDemand = false;
+            for (auto& queue : m_provider.m_queues) {
+                if (std::exchange(queue.demandSinceIdleCheck, false))
+                    hadDemand = true;
+                else
+                    m_provider.release(queue);
+            }
+            if (!hadDemand)
                 return true;
             m_provider.m_phase = Phase::Armed;
             return false;
@@ -220,19 +251,35 @@ private:
         void threadIsStopping(const AbstractLocker&) final
         {
             assertIsHeld(*m_provider.m_lock);
-            // fastFree does not reach back into this lock, so it is safe to call with it held.
             m_provider.m_phase = Phase::Stopped;
-            for (void* block : std::exchange(m_provider.m_blocks, { }))
-                fastFree(block);
+            for (auto& queue : m_provider.m_queues)
+                m_provider.release(queue);
         }
 
     private:
         WarmUpBlockProvider& m_provider;
     };
 
-    size_t targetDepth() WTF_REQUIRES_LOCK(*m_lock) { return m_phase == Phase::Armed ? Options::warmUpMarkedBlockCount() : 0; }
+    struct Queue {
+        Vector<void*, 32> blocks;
+        // Nothing is kept for an allocator that does not ask. That of cells never does where they
+        // live in a cage.
+        bool isInUse { false };
+        bool demandSinceRefill { false };
+        bool demandSinceIdleCheck { false };
+    };
 
-    bool isRunningLow() WTF_REQUIRES_LOCK(*m_lock) { return m_blocks.size() * 4 < targetDepth(); }
+    size_t targetDepth(const Queue& queue) WTF_REQUIRES_LOCK(*m_lock) { return m_phase == Phase::Armed && queue.isInUse ? Options::warmUpMarkedBlockCount() : 0; }
+
+    bool isRunningLow(const Queue& queue) WTF_REQUIRES_LOCK(*m_lock) { return queue.blocks.size() * 4 < targetDepth(queue); }
+
+    void release(Queue& queue) WTF_REQUIRES_LOCK(*m_lock)
+    {
+        queue.isInUse = false;
+        // fastFree does not reach back into this lock, so it is safe to call with it held.
+        for (void* block : std::exchange(queue.blocks, { }))
+            fastFree(block);
+    }
 
     static void makeResident(void* block)
     {
@@ -245,20 +292,21 @@ private:
             bytes[offset] = 0;
     }
 
-    void refill()
+    void refill(MallocDomain domain)
     {
         size_t want;
         {
             Locker locker { *m_lock };
-            m_demandSinceRefill = false;
-            size_t target = targetDepth();
-            want = target > m_blocks.size() ? target - m_blocks.size() : 0;
+            Queue& queue = m_queues[indexOfWarmUpQueue(domain)];
+            queue.demandSinceRefill = false;
+            size_t target = targetDepth(queue);
+            want = target > queue.blocks.size() ? target - queue.blocks.size() : 0;
         }
 
         Vector<void*, 32> staging;
         bool exhausted = false;
         for (size_t i = 0; i < want; ++i) {
-            void* block = tryAllocateBlock();
+            void* block = tryAllocateBlock(domain);
             if (!block) {
                 exhausted = true;
                 break;
@@ -268,7 +316,7 @@ private:
         }
 
         Locker locker { *m_lock };
-        m_blocks.appendVector(WTF::move(staging));
+        m_queues[indexOfWarmUpQueue(domain)].blocks.appendVector(WTF::move(staging));
         if (exhausted)
             m_phase = Phase::StandingDown;
     }
@@ -276,10 +324,8 @@ private:
     const Box<Lock> m_lock;
     const Ref<AutomaticThreadCondition> m_condition;
     const Ref<WarmUpThread> m_thread;
-    Vector<void*, 32> m_blocks WTF_GUARDED_BY_LOCK(*m_lock);
+    std::array<Queue, domainsOfWarmUpQueues.size()> m_queues WTF_GUARDED_BY_LOCK(*m_lock);
     Phase m_phase WTF_GUARDED_BY_LOCK(*m_lock) { Phase::Stopped };
-    bool m_demandSinceRefill WTF_GUARDED_BY_LOCK(*m_lock) { false };
-    bool m_demandSinceIdleCheck WTF_GUARDED_BY_LOCK(*m_lock) { false };
 };
 
 } // anonymous namespace
@@ -333,9 +379,11 @@ void setWarmUpMarkedBlockAllocationShouldFailForTesting(bool) { }
 
 #endif
 
-FastMallocAlignedMemoryAllocator::FastMallocAlignedMemoryAllocator()
+FastMallocAlignedMemoryAllocator::FastMallocAlignedMemoryAllocator(Purpose purpose)
+    : m_domainOfBlocks(purpose == Purpose::Cells ? MallocDomain::CellBlocks : MallocDomain::AuxiliaryBlocks)
+    , m_domainOfLargeCells(purpose == Purpose::Cells ? MallocDomain::CellPrecise : MallocDomain::AuxiliaryPrecise)
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
-    : m_heap("WebKit FastMallocAlignedMemoryAllocator")
+    , m_heap("WebKit FastMallocAlignedMemoryAllocator")
 #endif
 {
 }
@@ -371,11 +419,11 @@ void* FastMallocAlignedMemoryAllocator::tryAllocateAlignedMemory(size_t alignmen
     // MarkedBlock::tryCreate is the only caller today and always asks for a block-shaped region.
     // The guard keeps a future caller of some other size from being handed a block.
     if (alignment == MarkedBlock::blockSize && size == MarkedBlock::blockSize && mayStartThread && warmUpMarkedBlocksIsEnabled() && isPastWarmUpStartThreshold()) {
-        if (void* block = WarmUpBlockProvider::singleton().tryTake())
+        if (void* block = WarmUpBlockProvider::singleton().tryTake(m_domainOfBlocks))
             return block;
     }
 
-    return tryFastCompactAlignedMalloc(alignment, size);
+    return tryDomainAlignedMalloc(m_domainOfBlocks, alignment, size);
 #endif
 }
 
@@ -404,7 +452,7 @@ void* FastMallocAlignedMemoryAllocator::tryAllocateMemory(size_t size)
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.malloc(size);
 #else
-    return FastCompactMalloc::tryMalloc(size);
+    return tryDomainMalloc(m_domainOfLargeCells, size);
 #endif
 }
 
@@ -422,7 +470,7 @@ void* FastMallocAlignedMemoryAllocator::tryReallocateMemory(void* pointer, size_
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.realloc(pointer, size);
 #else
-    return FastCompactMalloc::tryRealloc(pointer, size);
+    return tryDomainRealloc(m_domainOfLargeCells, pointer, size);
 #endif
 }
 

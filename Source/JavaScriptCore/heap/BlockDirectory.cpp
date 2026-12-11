@@ -28,6 +28,7 @@
 
 #include "AlignedMemoryAllocator.h"
 #include "BlockDirectoryInlines.h"
+#include "CagedAlignedMemoryAllocator.h"
 #include "Collector.h"
 #include "Heap.h"
 #include "HeapInlines.h"
@@ -141,6 +142,39 @@ MarkedBlock::Handle* BlockDirectory::findBlockForAllocation(LocalAllocator& allo
     }
 }
 
+#if BUSE(HARDENED_MALLOC)
+// The classes whose blocks have a list of their own. (An IsoSubspace has the name of its class.)
+static bool cellsHoldChosenWords(Subspace& subspace)
+{
+    if (!subspace.isIsoSubspace())
+        return true;
+    static constexpr ASCIILiteral names[] = { "DateInstance"_s, "NumberObject"_s, "TemporalDuration"_s, "TemporalInstant"_s, "TemporalPlainDate"_s, "TemporalPlainDateTime"_s, "TemporalPlainTime"_s, "TemporalZonedDateTime"_s, "RegExpObject"_s, "JSBoundFunction"_s, "JSPromise"_s, "Exception"_s };
+    return std::ranges::any_of(names, [&](ASCIILiteral name) {
+        return equalSpans(subspace.name().span(), name.span());
+    });
+}
+
+RetiredBlocks& BlockDirectory::retiredBlocks()
+{
+    markedSpace().heap().assertIsAccessHolder();
+    if (!m_retiredBlocksOfKind)
+        m_retiredBlocksOfKind = cellsHoldChosenWords(*subspace()) ? &m_retiredBlocks : &markedSpace().heap().cagedAllocator->retiredBlocksOfIsoSubspaces();
+    return *m_retiredBlocksOfKind;
+}
+
+void BlockDirectory::retire(void* blockSpace)
+{
+    retiredBlocks().add(blockSpace);
+}
+
+void BlockDirectory::releaseRetiredMemory()
+{
+    m_retiredBlocks.removeAll([&](void* blockSpace) {
+        subspace()->alignedMemoryAllocator()->freeAlignedMemory(blockSpace);
+    });
+}
+#endif
+
 MarkedBlock::Handle* BlockDirectory::tryAllocateBlock(JSC::Heap& heap)
 {
     bool hasBlocks = m_blocks.size() > m_freeBlockIndices.size();
@@ -148,8 +182,18 @@ MarkedBlock::Handle* BlockDirectory::tryAllocateBlock(JSC::Heap& heap)
     // didAddBlock() and addBlock(), where it may not. A block that they have no room for is not made.
     bool hasRoomForBlock = !MarkedBlockCage::isRequired() || heap.cage().willAddBlock(heap.vm(), *this);
     MarkedBlock::Handle* handle = nullptr;
-    if (hasRoomForBlock) [[likely]]
-        handle = MarkedBlock::tryCreate(heap, subspace()->alignedMemoryAllocator(), hasBlocks ? MarkedBlock::IsFirstInDirectory::No : MarkedBlock::IsFirstInDirectory::Yes);
+    if (hasRoomForBlock) [[likely]] {
+        void* blockSpace = nullptr;
+#if BUSE(HARDENED_MALLOC)
+        if (subspace()->alignedMemoryAllocator() == heap.cagedAllocator.get())
+            blockSpace = retiredBlocks().tryTake();
+#endif
+        handle = MarkedBlock::tryCreate(heap, subspace()->alignedMemoryAllocator(), hasBlocks ? MarkedBlock::IsFirstInDirectory::No : MarkedBlock::IsFirstInDirectory::Yes, blockSpace);
+#if BUSE(HARDENED_MALLOC)
+        if (!handle && blockSpace) [[unlikely]]
+            retiredBlocks().add(blockSpace);
+#endif
+    }
     if (!handle) {
         if (MarkedBlockCage::isRequired()) {
             // Where the set or the list has no room, the heap of Structures is not what is full.

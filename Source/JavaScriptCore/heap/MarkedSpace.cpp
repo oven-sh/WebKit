@@ -220,7 +220,22 @@ void MarkedSpace::freeMemory()
             static_cast<IsoSubspace&>(subspace).destroyLowerTierPreciseFreeList();
         return IterationStatus::Continue;
     });
+#if BUSE(HARDENED_MALLOC)
+    releaseRetiredMemory();
+#endif
 }
+
+#if BUSE(HARDENED_MALLOC)
+void MarkedSpace::releaseRetiredMemory()
+{
+    forEachSubspace([&](Subspace& subspace) {
+        subspace.releaseRetiredMemory();
+        return IterationStatus::Continue;
+    });
+    if (heap().cagedAllocator)
+        heap().cagedAllocator->releaseRetiredMemory();
+}
+#endif
 
 void MarkedSpace::lastChanceToFinalize()
 {
