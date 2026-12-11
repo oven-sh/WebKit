@@ -316,8 +316,17 @@ static ALWAYS_INLINE std::atomic<uint16_t>& requestsToBeWoken(Word& word)
 // C++. An unlock can overwrite the bit, which is harmless: no slot is taken while heldBit is set.
 static void keepMachineCodeOut(Word& word)
 {
-    for (unsigned round = 1; round <= 16 && (word.fetch_or(sharedBit) & lockBits) == heldBit; ++round)
+    for (unsigned round = 1; round <= 16; ++round) {
+        uint32_t header = Ownership::headerOf(word).load();
+        do {
+            // Its owner may be in a section, and with the bit a reader would take a slot without waiting for that.
+            if (Ownership::tagIn(header) >= Ownership::BeingTaken)
+                return;
+        } while (!Ownership::headerOf(word).compare_exchange_weak(header, header | sharedBit));
+        if ((header & lockBits) != heldBit)
+            return;
         spinLoopPause(round);
+    }
 }
 
 class WaitingRoom {
@@ -362,7 +371,7 @@ public:
             }
             waiter.condition.waitFor(m_lock, timeout);
             timeout = std::min(timeout * 1.5, 1_ms);
-            if (waiter.asksToBeWoken && (waiter.kind == Kind::Cell || waiter.kind == Kind::SharedCell))
+            if (waiter.asksToBeWoken && waiter.entry.isOfCell && waiter.kind != Kind::CellForCollector)
                 keepMachineCodeOut(waiter.word());
         }
         setAsksToBeWoken(waiter, false);

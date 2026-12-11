@@ -8,6 +8,7 @@
 #if ENABLE(AOT)
 
 #include "AOTFacts.h"
+#include <algorithm>
 #include "AOTLinkTables.h"
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -36,7 +37,7 @@ inline bool sharedAccessGoesByName(const Program& program, const auto& facts, Fi
     return (isStore && !isPrivate && facts.sharing().expectsFreezing(field.layout)) || isSharedAndDeletedInSight(program, facts, field, key);
 }
 
-inline bool isSharedInSomeReceiver(const Program& program, const auto& facts, const Plan& plan, std::span<const LayoutID> receivers, PropertyKeyID key)
+inline bool isSharedInSomeReceiver(const Program& program, const auto& facts, const auto& plan, std::span<const LayoutID> receivers, PropertyKeyID key)
 {
     return facts.sharing().hasThreads() && std::ranges::any_of(receivers, [&](LayoutID layout) {
         std::optional<FieldIndex> field = plan.slots().findField(program, layout, key);

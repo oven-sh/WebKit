@@ -14,6 +14,7 @@
 #include "AOTLinkTables.h"
 #include "AOTNameClass.h"
 #include "AOTRepresentationRules.h"
+#include "AOTSharedFields.h"
 #include "AOTSlotRepresentation.h"
 #include "AOTSweep.h"
 #include "AOTThinSummary.h"
