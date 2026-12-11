@@ -201,6 +201,10 @@ before it uses the element. It has to be the same each time, unlocked, and of an
 see the keys of one moment unless they run a getter or a trap. `for`-`in` lists the object's own keys that way, and then each prototype's. The
 list is cached only if the prototypes have the same structures before and after.
 
+The stubs of compiled code that copy an object hold it likewise, or are in a section. A filled slot can be overwritten meanwhile, so they and the
+plans of `AOTObjectAssign.cpp` load each once. A copy in line takes no lock. Its source has passed one test of the whole order word, which lists
+every field of the layout, and none of those is accessed by name. So it has these keys until the next poll.
+
 `JSON.stringify()` is no snapshot. Its fast path shares the locks of the objects that it is inside of, so another thread that uses
 one of those may wait for as long as that object is being written.
 
@@ -231,6 +235,10 @@ lock, so threads that use the same names write to no common memory.
 The lock of a `Map`, `Set`, `WeakMap` or `WeakSet` guards its table, and the obsolete tables that iterators still point to. An
 iterator is locked before its collection. Each step of an iteration shares the lock and writes nothing to the table, so another
 thread's changes look like those of the loop's body. `get()` and `has()` of an ordinary `Map` or `Set` take no lock.
+
+Nor do those of a `WeakMap` or `WeakSet`. An entry gets its value before its key, and is not used again once it is deleted. A rehash changes a
+version before and after it moves anything, which a reader compares at each bucket. Until the next pause of the collector the capacity only grows
+and outgrown buffers stay, so a reader that loads the capacity first stays inside its buffer.
 
 Compiled code finds a short substring by its characters, and `map.get(text.slice(a, b))` makes no string. The stub returns the value, since a
 place in the table means nothing once it has let go. A substring cannot count its own hits, so a thread resolves the key of one hit in 127.
@@ -342,8 +350,8 @@ type, or tests the word that it uses (`loadWordOfClosureFoundSlim()`, `SlimClosu
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
 thread's hashed table, validate a read after the load, and store under the lock. They also create fields, add properties and grow storage there,
-as long as the allocator has room. A read first asks the answers of its site (`GetSharedAtSite`). `Object.assign()` copies in bulk only into an object
-that has just been made and given to nothing else. `Thread.restrict` moves every public field to the extra
+as long as the allocator has room. A read first asks the answers of its site (`GetSharedAtSite`). Behind them, C++ finds a data property without the lock
+in the same way (`lookUpInSharedObject()`). `Object.assign()` stores in the order of the source, unless its target has just been made and given to nothing else. `Thread.restrict` moves every public field to the extra
 properties and restricts those. Its structure then overrides `getPrototype` and does not count as having the prototype of its layout.
 A restricted array keeps its type, so a program that mentions `Thread.restrict` reads the length of a shared array in the general way.
 

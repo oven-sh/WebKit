@@ -39,7 +39,7 @@ public:
     {
         if (threadsEnabled()) [[unlikely]] {
             m_word = &TablesLocker::wordOf(owner);
-            ThreadLocks::lockShared(*m_word, nullptr);
+            ThreadLocks::lockShared(*m_word);
         }
     }
 };

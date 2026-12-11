@@ -148,7 +148,11 @@ private:
         JSObject* member;
     };
     Vector<MemberMadeAhead> m_membersMadeAhead;
-    std::array<std::pair<BuiltinID, uint32_t>, 16> m_recentObjects { };
+    struct alignas(uint64_t) RecentObject {
+        BuiltinID id;
+        uint32_t number { 0 };
+    };
+    std::array<std::atomic<RecentObject>, 16> m_recentObjects { };
     struct AwaitedConstructor {
         JSObject* prototype;
         BuiltinID constructor;

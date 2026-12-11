@@ -6,6 +6,7 @@
 #include "config.h"
 #include "VMGroup.h"
 
+#include "AOTInstanceViews.h"
 #include "AOTOwnership.h"
 #include "CodeBlock.h"
 #include "Collector.h"
@@ -59,8 +60,21 @@ VM& vmOfCurrentThreadSlow(VM& vm)
 {
     VM* current = s_currentVM;
     // The root is the usual argument, and its thread keeps writing next to its group().
-    return current && (current == &vm || &current->rootVM() == &vm || current->group() == vm.group()) ? *current : vm;
+    if (current && &current->rootVM() == &vm) [[likely]]
+        return *current;
+    return current && (current == &vm || current->group() == vm.group()) ? *current : vm;
 }
+
+#if ENABLE(AOT)
+AOT::Instance* JSGlobalObject::aotInstanceOfCurrentThreadSlow(AOT::Instance* instance)
+{
+    if (VM* current = s_currentVM; current && instance) [[likely]] {
+        if (AOT::Instance* only = current->aotState().onlyInstance; only && only->globalObject == instance->globalObject) [[likely]]
+            return only;
+    }
+    return AOT::findInstanceOfCurrentThread(instance);
+}
+#endif
 
 extern "C" VM* SYSV_ABI llint_current_vm() REFERENCED_FROM_ASM WTF_INTERNAL;
 extern "C" VM* SYSV_ABI llint_current_vm()

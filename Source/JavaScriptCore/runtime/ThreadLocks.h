@@ -46,7 +46,10 @@ public:
 
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static void lock(Word&, Kind);
     JS_EXPORT_PRIVATE static bool tryLock(Word&, Kind);
-    JS_EXPORT_PRIVATE JSC_THREADS_CALL static void lockShared(Word&, const JSCell*);
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL static void lockCell(Word&);
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL static void lockCellShared(Word&);
+    // Not of a cell.
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL static void lockShared(Word&);
     // The others leave no Map or Set striped (AOTStripedTable.h). This one does.
     static void lockTableAsItIs(const JSCell*, Kind);
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static void unlock(Word&);
@@ -54,6 +57,8 @@ public:
     JS_EXPORT_PRIVATE static bool holdsAny();
     JS_EXPORT_PRIVATE static bool holds(Word&);
     JS_EXPORT_PRIVATE static bool holdsExclusively(Word&);
+    // Null unless the last lock that the thread has taken, of those that it holds, is a cell's.
+    static JSCell* innermostCell();
 
     // Returns what resume() takes, or zero if nothing was held.
     JS_EXPORT_PRIVATE JSC_THREADS_CALL static unsigned suspend();
@@ -96,7 +101,7 @@ public:
             if (!cell)
                 return;
             m_word = &ThreadLocks::wordOf(cell);
-            ThreadLocks::lock(*m_word, ThreadLocks::Kind::Cell);
+            ThreadLocks::lockCell(*m_word);
         }
     }
 };
@@ -112,7 +117,7 @@ public:
             if (!cell)
                 return;
             m_word = &ThreadLocks::wordOf(cell);
-            ThreadLocks::lockShared(*m_word, cell);
+            ThreadLocks::lockCellShared(*m_word);
         }
     }
 };
@@ -145,7 +150,7 @@ public:
     {
         if (threadsEnabled()) [[unlikely]] {
             m_word = &lock.word();
-            ThreadLocks::lockShared(*m_word, nullptr);
+            ThreadLocks::lockShared(*m_word);
         }
     }
 };

@@ -1107,6 +1107,24 @@ void VMPropertyCaches::rememberNameOfText(UniquedStringImpl* uid)
     rememberNameOfText({ first, last, length, uid });
 }
 
+void VMPropertyCaches::tryResolveToRememberedName(const JSRopeString& substring)
+{
+    uint32_t length = substring.length();
+    const StringImpl& base = *substring.substringBase()->tryGetValueImpl();
+    if (!base.is8Bit() || length < NameOfText::minLength || length > NameOfText::maxLength)
+        return;
+    const Latin1Character* characters = base.span8().data() + substring.substringOffset();
+    auto endsAs = [&]<typename Word>(Word) {
+        return std::pair<uint64_t, uint64_t> { WTF::unalignedLoad<Word>(characters), WTF::unalignedLoad<Word>(characters + length - sizeof(Word)) };
+    };
+    unsigned width = NameOfText::widthOfWordFor(length);
+    auto [first, last] = width == 8 ? endsAs(uint64_t()) : width == 4 ? endsAs(uint32_t()) : endsAs(uint16_t());
+    for (const NameOfText& name : std::span { m_namesOfTexts }.subspan(NameOfText::firstIndexFor(first, last, length), 2)) {
+        if (name.first == first && name.last == last && name.length == length)
+            return substring.resolveBySharing(*name.uid);
+    }
+}
+
 void VMPropertyCaches::rememberNameOfText(const NameOfText& name)
 {
     size_t indexOfPair = NameOfText::hashOf(name.first, name.last, name.length) >> NameOfText::pairShift;

@@ -16,6 +16,7 @@
 #include "AOTLimits.h"
 #include "AOTOperationData.h"
 #include "AOTOperationScope.h"
+#include "AOTOwnership.h"
 #include "AOTProgramStrings.h"
 #include "AOTRuntimeFunctions.h"
 #include "AOTRuntimeTable.h"
@@ -2210,7 +2211,7 @@ static NEVER_INLINE CompactTable::Lookup tryFindPartsQuickly(VM& vm, CompactTabl
             StringImpl::copyCharacters(copy, text);
     }
     if (impl) {
-        size_t cost = impl->cost();
+        size_t cost = impl->costForHolder();
         rope->resolveBySharing(*impl);
         vm.heap.reportExtraMemoryAllocated(rope, cost);
     }
@@ -2294,6 +2295,29 @@ static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES
         OPERATION_RETURN(scope, JSValue::encode(found ? table->valueAt(*found) : jsUndefined()));
     else
         OPERATION_RETURN(scope, JSValue::encode(jsBoolean(!!found)));
+}
+
+std::optional<JSValue> CompactTable::tryFindSubstringWithoutLock(Instance& instance, JSObject* owner, const JSRopeString& key)
+{
+    assumeThreadsEnabledIs<true>();
+    if (key.length() > maxLengthHashedAgain || instance.ownership.substringHitsUntilOneIsResolved <= 0)
+        return std::nullopt;
+    --instance.ownership.substringHitsUntilOneIsResolved;
+    auto find = [&]<typename CharacterType>(std::span<const CharacterType> base) ALWAYS_INLINE_LAMBDA -> std::optional<JSValue> {
+        if (!Ownership::tryBeginSectionToRead(instance.ownership, owner))
+            return std::nullopt;
+        std::optional<JSValue> result;
+        if (CompactTable* table = tableOf(owner); table && table->isLive() && !table->isInImage()) [[likely]] {
+            auto text = base.subspan(key.substringOffset(), key.length());
+            auto lookup = table->tryFindCharactersQuickly(text, StringHasher::computeHashAndMaskTop8Bits(text));
+            if (lookup.result != QuickLookup::Unknown)
+                result = lookup.result == QuickLookup::Found ? table->valueAt(lookup.entry) : JSValue();
+        }
+        Ownership::endSection(instance.ownership);
+        return result;
+    };
+    const StringImpl* base = key.substringBase()->tryGetValueImpl();
+    return base->is8Bit() ? find(base->span8()) : find(base->span16());
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTMapGet, EncodedJSValue, (Instance* instance, JSCell* map, EncodedJSValue lookupKey))

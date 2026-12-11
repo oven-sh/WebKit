@@ -484,12 +484,12 @@ void attachThreadToSharedParts(State& view)
     view.instance.modules.evaluatingMark = static_cast<uint32_t>(StoredModuleStatus::Evaluating);
 }
 
-} // namespace AOT
-
-AOT::Instance* JSGlobalObject::aotInstanceOfCurrentThreadSlow(AOT::Instance* instance)
+Instance* findInstanceOfCurrentThread(Instance* instance)
 {
-    return instance ? AOT::instanceOfVM(vmOfCurrentThreadSlow(*instance->vm), instance) : nullptr;
+    return instance ? instanceOfVM(vmOfCurrentThreadSlow(*instance->vm), instance) : nullptr;
 }
+
+} // namespace AOT
 
 } // namespace JSC
 

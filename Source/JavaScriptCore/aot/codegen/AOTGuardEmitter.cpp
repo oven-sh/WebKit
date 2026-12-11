@@ -278,7 +278,8 @@ void GuardEmitter::generateHasNoFieldOutsideSlot(const ValueContext& value)
 
 void GuardEmitter::generateHasKeyOrder(const ValueContext& value)
 {
-    if (value->isShared()) {
+    // The walk asks for the whole word where the answer stays true for long enough.
+    if (value->isShared() && !value->hasNoFlags()) {
         defineTest(value, boolean(false));
         return;
     }

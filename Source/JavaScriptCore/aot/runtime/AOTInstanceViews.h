@@ -53,6 +53,7 @@ void releaseMemoryOfIdleViews(VM&);
 
 // Before a thread runs anything. What reports a change to compiled code looks only at the instances of its own VM.
 void ensureViewForCurrentThread(JSGlobalObject*);
+JSC_THREADS_CALL Instance* findInstanceOfCurrentThread(Instance*);
 
 // For stubs that start out with a cell, which leads to the VM of the thread that allocated it.
 VM* JIT_OPERATION_ATTRIBUTES findVMOfCurrentThread(VM*);

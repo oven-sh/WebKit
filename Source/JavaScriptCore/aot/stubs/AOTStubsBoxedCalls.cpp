@@ -2135,7 +2135,8 @@ bool receiverMayBeShared(BoxedCallForm form, const StubOptions& options)
     if (!handler.receiverTypes)
         return false;
     JSType type = handler.receiverTypes->first;
-    if (type == JSMapType || type == JSSetType || type == JSWeakMapType || type == JSWeakSetType)
+    // The stubs for weak tables are safe wherever any collection is shared.
+    if (type == JSMapType || type == JSSetType || ((type == JSWeakMapType || type == JSWeakSetType) && handler.emit != emitJumpToTarget))
         return options.sharesCollections;
     return type == ArrayType && options.sharesArrays;
 }
@@ -2508,11 +2509,12 @@ static bool leavesSharedMethodUnread(const BoxedCallHandler& handler, const Stub
     if (!handler.receiverTypes || !options.usesThreads || options.checksWalk)
         return false;
     using Form = BoxedCallForm;
-    static constexpr std::array ofStrings {
+    static constexpr std::array withOrdinaryStubs {
         Form::StringAt, Form::StringCharAt, Form::StringCharCodeAt, Form::StringCodePointAt, Form::StringEndsWith, Form::StringIncludes,
         Form::StringIndexOf, Form::StringLastIndexOf, Form::StringSlice, Form::StringStartsWith, Form::StringSubstring,
+        Form::WeakMapGet, Form::WeakMapHas, Form::WeakMapSet, Form::WeakSetAdd, Form::WeakSetHas,
     };
-    if (std::ranges::contains(ofStrings, handler.form) || tableMethodOf(handler.form) || handler.emit == emitArrayPush)
+    if (std::ranges::contains(withOrdinaryStubs, handler.form) || tableMethodOf(handler.form) || handler.emit == emitArrayPush)
         return true;
     return Ownership::isOn() && (handler.emit == emitArraySlice || handler.calls.data() == arrayPopCalls);
 }
@@ -2796,6 +2798,16 @@ static void emitAddToWeakTable(StubAssembler& jit, bool isMap)
     const GPRReg bucket = jit.allocateScratch(StubRegister::A5);
     jit.move(jit.operand(0), map);
     const GPRReg hash = thisGPR == gprOf(StubRegister::Operation) ? jit.clobberOperand(0) : jit.allocateScratch(StubRegister::Operation);
+    const bool isShared = jit.options().sharesCollections;
+    JumpList isLocked;
+    if (isShared) {
+        isLocked = Ownership::tryEnterOrLock(jit, map, hash, other);
+        jit.storeFence();
+    }
+    auto unlock = [&] {
+        if (isShared)
+            Ownership::leaveOrUnlock(jit, map, other);
+    };
     emitHashOfBits(jit, key, hash, other, bucket);
     jit.loadPtr(Address(map, JSWeakMap::offsetOfBuffer()), buffer);
     jit.load32(Address(map, JSWeakMap::offsetOfCapacity()), mask);
@@ -2817,10 +2829,13 @@ static void emitAddToWeakTable(StubAssembler& jit, bool isMap)
     jit.add32(TrustedImm32(1), other);
     jit.lshift32(TrustedImm32(1), other);
     Jump hasNoRoom = jit.branch32(CCallHelpers::Above, other, mask);
-    jit.storePtr(key, BaseIndex(buffer, bucket, CCallHelpers::TimesEight, MapBucket::offsetOfKey()));
     if (isMap)
         jit.store64(value, BaseIndex(buffer, bucket, CCallHelpers::TimesEight, MapBucket::offsetOfValue()));
+    if (isMap && isShared)
+        jit.storeFence();
+    jit.storePtr(key, BaseIndex(buffer, bucket, CCallHelpers::TimesEight, MapBucket::offsetOfKey()));
     jit.store32(hash, Address(map, JSWeakMap::offsetOfKeyCount()));
+    unlock();
     JumpList needsBarrier;
     needsBarrier.append(branchIfBarrierIsNeeded(jit, map, other));
     Label returnsTable = jit.label();
@@ -2828,8 +2843,10 @@ static void emitAddToWeakTable(StubAssembler& jit, bool isMap)
     jit.returnToCaller();
 
     found.link(&jit);
-    if (isMap) {
+    if (isMap)
         jit.store64(value, BaseIndex(buffer, bucket, CCallHelpers::TimesEight, MapBucket::offsetOfValue()));
+    unlock();
+    if (isMap) {
         jit.branchIfNotCell(value).linkTo(returnsTable, &jit);
         needsBarrier.append(branchIfBarrierIsNeeded(jit, map, other));
     }
@@ -2844,6 +2861,8 @@ static void emitAddToWeakTable(StubAssembler& jit, bool isMap)
     jit.ret();
 
     hasNoRoom.link(&jit);
+    unlock();
+    isLocked.link(&jit);
     if (isMap)
         jit.move(jit.clobberOperand(2), operationArgumentGPR(3));
     jit.move(jit.clobberOperand(1), operationArgumentGPR(2));

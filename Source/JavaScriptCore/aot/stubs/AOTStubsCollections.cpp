@@ -600,6 +600,46 @@ static void emitLookupInWeakTable(StubAssembler& jit, WeakTableLookup lookup)
     const GPRReg mask = registers.keys;
     const GPRReg bucket = registers.table;
     const bool isMap = lookup != WeakTableLookup::SetHas;
+    if (jit.options().sharesCollections) {
+        // As WeakMapImpl::findWithThreads(). It may spin, since the version is odd only for as long as a copy takes.
+        static_assert(JSWeakMap::offsetOfVersion() == JSWeakSet::offsetOfVersion());
+        const GPRReg version = registers.entry;
+        JumpList isAbsent { jit.branchIfNotCell(key) };
+        Label retry = jit.label();
+        emitHashOfBits(jit, key, hash, other, bucket);
+        jit.load64(Address(table, JSWeakMap::offsetOfVersion()), version);
+        jit.loadFence();
+        jit.load32(Address(table, JSWeakMap::offsetOfCapacity()), mask);
+        jit.loadFence();
+        jit.loadPtr(Address(table, JSWeakMap::offsetOfBuffer()), buffer);
+        jit.and64(TrustedImm32(~static_cast<int32_t>(JSWeakMap::versionBitOfRehash)), version);
+        jit.sub32(TrustedImm32(1), mask);
+        Label probe = jit.label();
+        jit.and32(mask, hash);
+        if (isMap)
+            jit.lshift32(hash, TrustedImm32(1), bucket);
+        jit.loadPtr(BaseIndex(buffer, isMap ? bucket : hash, CCallHelpers::TimesEight, MapBucket::offsetOfKey()), other);
+        jit.loadFence();
+        if (lookup == WeakTableLookup::MapGet) {
+            jit.load64(BaseIndex(buffer, bucket, CCallHelpers::TimesEight, MapBucket::offsetOfValue()), bucket);
+            jit.loadFence();
+        }
+        jit.branch64(CCallHelpers::NotEqual, version, Address(table, JSWeakMap::offsetOfVersion())).linkTo(retry, &jit);
+        Jump isFound = jit.branchPtr(CCallHelpers::Equal, other, key);
+        jit.add32(TrustedImm32(1), hash);
+        jit.branchTestPtr(CCallHelpers::NonZero, other).linkTo(probe, &jit);
+        isAbsent.link(&jit);
+        Label wasDeleted = jit.label();
+        returnConstant(jit, lookup == WeakTableLookup::MapGet ? jsUndefined() : jsBoolean(false));
+        isFound.link(&jit);
+        if (lookup != WeakTableLookup::MapGet)
+            return returnConstant(jit, jsBoolean(true));
+        jit.branchTest64(CCallHelpers::Zero, bucket).linkTo(wasDeleted, &jit);
+        jit.move(bucket, result);
+        jit.returnToCaller();
+        return;
+    }
+
     Jump notCell = jit.branchIfNotCell(key);
     emitHashOfBits(jit, key, hash, other, bucket);
     jit.loadPtr(Address(table, JSWeakMap::offsetOfBuffer()), buffer);
@@ -1755,9 +1795,12 @@ static void emitNewHashTable(StubAssembler& jit, Entry slowPath)
     const AssemblyHelpers::FreeListRefill refill = allocateCellWithLateRefill(jit, result, allocator, scratch, slowCases);
     jit.load64(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.inlineAllocations[kind].header)), scratch);
     jit.store64(scratch, Address(result));
-    for (unsigned word = 1; word < sizeof(Cell) / sizeof(uint64_t); ++word)
-        jit.store64(TrustedImm32(0), Address(result, word * sizeof(uint64_t)));
-    if constexpr (allocation == InlineAllocation::WeakMap || allocation == InlineAllocation::WeakSet) {
+    constexpr bool isWeak = allocation == InlineAllocation::WeakMap || allocation == InlineAllocation::WeakSet;
+    for (unsigned word = 1; word < sizeof(Cell) / sizeof(uint64_t); ++word) {
+        if (!isWeak || word != JSWeakMap::offsetOfVersion() / sizeof(uint64_t) || jit.options().usesThreads)
+            jit.store64(TrustedImm32(0), Address(result, word * sizeof(uint64_t)));
+    }
+    if constexpr (isWeak) {
         static_assert(JSWeakMap::offsetOfInlineStorage() == JSWeakSet::offsetOfInlineStorage() && JSWeakMap::offsetOfBuffer() == JSWeakSet::offsetOfBuffer() && JSWeakMap::offsetOfCapacity() == JSWeakSet::offsetOfCapacity());
         jit.addPtr(TrustedImm32(JSWeakMap::offsetOfInlineStorage()), result, scratch);
         jit.storePtr(scratch, Address(result, JSWeakMap::offsetOfBuffer()));

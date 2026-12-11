@@ -27,11 +27,13 @@ namespace JSC {
 
 class JSArray;
 class JSMap;
+class JSRopeString;
 class JSSet;
 
 namespace AOT {
 
 class StripedTable;
+struct Instance;
 struct State;
 struct TableInImage;
 
@@ -170,6 +172,8 @@ public:
     static JSSet* tryCreateSetOfIdentities(JSGlobalObject*, std::span<const WriteBarrier<Unknown>> values);
     static JSMap* tryCreateMapOfStringKeys(JSGlobalObject*, JSArray* pairs);
     static CompactTable* tableOf(JSObject* owner);
+    // If the tag of the owner allows it. The value is empty for a key that is absent.
+    static std::optional<JSValue> tryFindSubstringWithoutLock(Instance&, JSObject* owner, const JSRopeString&);
     static bool tryClearInPlace(JSObject* owner);
     static CompactTable* createInImage(VM&, State&, const TableInImage&);
     static JSSet* createSetInImage(JSGlobalObject*, State&, const TableInImage&);

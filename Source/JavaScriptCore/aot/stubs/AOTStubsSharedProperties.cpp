@@ -15,6 +15,7 @@
 #include "AOTStubsBarriers.h"
 #include "AOTStubsField.h"
 #include "AOTStubsKeyed.h"
+#include "AOTStubsObjectCopy.h"
 #include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyAccessors.h"
 #include "AOTStubsPropertyExtraProperties.h"
@@ -840,6 +841,16 @@ void generateCallForSharedObject(StubAssembler& jit)
     if (jit.key() == callForSharedObject(OperationOnSharedObject::CopyAllDataProperties)) {
         for (StubRegister exclusion : { StubRegister::A3, StubRegister::A4, StubRegister::A5 })
             jit.move(CCallHelpers::TrustedImm32(0), jit.allocateScratch(exclusion));
+    }
+    if (Ownership::isOn()) {
+        if (operation.entry == Entry::operationAOTCopyDataProperties)
+            return emitCopyDataPropertiesOfSharedObject(jit);
+        if (operation.entry == Entry::operationAOTCopyObject)
+            return generateCopyObjectFrontEnd(jit);
+        if (operation.entry == Entry::operationAOTAssignToNewObject)
+            return generateAssignToNewObjectFrontEnd(jit);
+        if (operation.entry == Entry::RawCopyObjectAndDefine)
+            return generateCopyObjectAndDefineFrontEnd(jit);
     }
     jit.callOperationAndReturn(operation.entry, { .returns = operation.hasResult ? OperationCall::Returns::Value : OperationCall::Returns::Void });
 }
