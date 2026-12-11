@@ -846,7 +846,7 @@ LLINT_SLOW_PATH_DECL(slow_path_new_reg_exp)
     auto bytecode = pc->as<OpNewRegExp>();
     RegExp* regExp = uncheckedDowncast<RegExp>(getOperand(callFrame, bytecode.m_regexp));
     static constexpr bool areLegacyFeaturesEnabled = true;
-    LLINT_RETURN(RegExpObject::create(vm, globalObject->regExpStructure(), regExp, areLegacyFeaturesEnabled));
+    LLINT_RETURN(RegExpObject::create(vm, globalObject->regExpStructure(), regExp, areLegacyFeaturesEnabled)->markAsSharedByThreads());
 }
 
 LLINT_SLOW_PATH_DECL(slow_path_new_reg_exp_shared)

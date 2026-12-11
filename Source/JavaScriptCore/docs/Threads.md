@@ -184,6 +184,26 @@ thread's changes look like those of the loop's body. `get()` and `has()` of an o
 A `WeakRef` has room for the job of one thread, the one that made it. Any other thread keeps the targets it has read in a set of its
 own until its job ends. A `FinalizationRegistry` calls back on the thread that made it, and on the main thread once that has ended.
 
+## The `lastIndex` of a RegExp
+
+Libraries keep `/g` and `/y` RegExps in module variables and use `lastIndex` as an argument and a result of `exec()`. So between two
+*synchronization points* a thread reads what it has stored there, whatever other threads store. A store goes to the object and to a table of the
+thread (`VMGroupMember::ownLastIndices`), a read asks the table first, and `VM::didReachSynchronizationPoint()` empties it. A program in which
+those points order the accesses cannot tell. A value for each thread would not do, since an `await` can move a loop to another thread.
+
+- The points are the start of a job, the return to the event loop, `Lock`, `Condition`, `Atomics`, `new Thread`, `join()`, and a request to an async generator.
+  Settling a promise shows a thread nothing new, so that counts where the settlement is seen: in the job, or in the embedder's `peek()`.
+- Nothing else is one: no lock of the engine, collection, module load or step of a generator. Nor is what the engine cannot see, such as an atomic of
+  WebAssembly or a pipe. A thread that hands a RegExp over and takes it back by such means alone still reads its own value.
+- A thread that has stored nothing reads the object. So a loop that assumes that it starts at 0 still races. Preventing that would take holding stores
+  back until the next release, and a release that the engine does not see would then lose them.
+- The keys of the table are weak and its values strong. Making the property read-only fixes it for all threads, at what the thread that does so sees.
+
+Only a RegExp that `isSharedByThreads()` from its birth uses the table: in the interpreter all that the program makes, and in compiled code those that the
+analysis calls `Shared` (`sharesRegExpMadeAt()`). To machine code its `lastIndex` looks read-only, which sends every store to C++ and costs other RegExps no test.
+So it is never a *private* `HeldRegExp`, for which that test is left out. A shared read calls C++ too. A compiled match that does not use the value only tests
+that the word in the object is a number, so in a race it may skip a `valueOf()`. While the table has entries `awaitMustSuspend` is set, so the next job starts in C++.
+
 ## Promises and generators
 
 A promise changes under its lock. Whoever settles it, or adds a reaction when it is settled, puts the jobs into its own
