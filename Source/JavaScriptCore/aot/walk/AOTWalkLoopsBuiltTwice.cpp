@@ -4101,7 +4101,10 @@ void Walker::noteValuesThatHandlersOutsideLoopRead(BlockID inputHead)
     LoopID loop = index.loopOf(inputHead);
     Frame::DuplicatedValues& listed = frame.ensureDuplicatedValues();
     listed.cleanupsWalkedBesideCopiesOfLoops.removeAllMatching([&](const std::pair<LoopID, BlockID>& walked) {
-        return !frame.loopsBeingVersioned.contains(walked.first);
+        bool isReversionable = std::ranges::any_of(m_reversionableLoops, [&](const auto& reversionable) {
+            return reversionable.first == m_frames.size() - 1 && reversionable.second == walked.first;
+        });
+        return !isReversionable && !frame.loopsBeingVersioned.contains(walked.first);
     });
     listed.valuesBoxedOnEdgesIntoHandlers.removeAllMatching([&](const std::pair<BlockID, ValueID>& boxed) {
         return frame.blocks[boxed.first.index()].isEntered;
