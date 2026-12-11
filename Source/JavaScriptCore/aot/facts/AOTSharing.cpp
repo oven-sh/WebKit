@@ -121,11 +121,12 @@ private:
         Events publishedBy { 0 };
         Step firstPublisher;
         Step writer;
+        Step settlerOffMainThread;
         Uses all;
         Uses ofStorage; // The writes that may move or add properties.
         Uses ofAnyName;
         bool isUsedByThreads { false };
-        bool isSettledByThreads { false };
+        bool mayLoseFields { false };
         bool isAlwaysShared { false };
         std::optional<Vector<Object>> prototypes;
     };
@@ -162,6 +163,7 @@ private:
     void includeWhatFollows(Region&, Step);
     void close(Region&);
     BitVector findWhatMaySpawn(Activation leftOut);
+    bool mayEnterItself(Activation);
     BitVector modulesEvaluatedBefore(ModuleID) const;
     void findModulesThatStartAlone(const BitVector& maySpawn);
     void findWhatRunsBesideThreads();
@@ -299,6 +301,20 @@ BitVector Classifier::findWhatMaySpawn(Activation leftOut)
     return result;
 }
 
+bool Classifier::mayEnterItself(Activation activation)
+{
+    BitVector callers;
+    Vector<Activation> worklist { activation };
+    while (!worklist.isEmpty()) {
+        for (uint32_t index : m_edgesTo[worklist.takeLast().index()]) {
+            Activation caller = m_flow.at(m_flow.edges[index].from).activation;
+            if (!callers.set(caller.index()))
+                worklist.append(caller);
+        }
+    }
+    return callers.get(activation.index());
+}
+
 // It has the module itself only if that is part of a cycle.
 BitVector Classifier::modulesEvaluatedBefore(ModuleID id) const
 {
@@ -374,7 +390,7 @@ void Classifier::findWhatRunsBesideThreads()
             return false;
         --searchesLeft;
         BitVector others = findWhatMaySpawn(activation);
-        return std::ranges::none_of(roots, [&](Activation root) { return others.get(root.index()); });
+        return !mayEnterItself(activation) && std::ranges::none_of(roots, [&](Activation root) { return others.get(root.index()); });
     };
     for (uint32_t index = 0; index < m_flow.activations.size(); ++index) {
         const ActivationData& data = m_flow.activations[index];
@@ -409,6 +425,12 @@ void Classifier::findWhatRunsOffMainThread()
             if (m_offMainThread.contains(step) && (m_flow.mayListenForUncaught || m_flow.hooksStackTraces()))
                 threadRunsUnknownCode(step);
         }
+        // Whatever waits for an escaped promise by way of the Unknown object runs where that is settled.
+        for (uint32_t index = 0; index < m_objects.size(); ++index) {
+            const ObjectData& data = m_flow.objects[index];
+            if (data.is(BuiltinClasses::Promise) && data.reach != Reach::Followed && m_objects[index].publishedBy && m_objects[index].settlerOffMainThread)
+                threadRunsUnknownCode(m_objects[index].settlerOffMainThread);
+        }
         // What the host keeps for such an object may be run or settled by whichever thread uses it.
         for (auto [step, node] : m_flow.changesOfHostState) {
             if (std::ranges::any_of(m_flow.objectsOf(node), [&](Object object) { return m_flow.at(object).isOfHost && at(object).publishedBy && at(object).isUsedByThreads; }))
@@ -426,7 +448,8 @@ void Classifier::findWhatRunsOffMainThread()
         m_flow.spend(m_flow.objectsOf(access.base).size());
         for (Object object : m_flow.objectsOf(access.base)) {
             at(object).isUsedByThreads = true;
-            at(object).isSettledByThreads |= access.kind == AccessKind::Write && (access.key == Slot::Value || access.key == Slot::Reason);
+            if (access.kind == AccessKind::Write && (access.key == Slot::Value || access.key == Slot::Reason))
+                m_hasChanged |= !std::exchange(at(object).settlerOffMainThread, access.step);
         }
     }
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
@@ -446,7 +469,7 @@ void Classifier::findMigrations()
             const ObjectData& data = m_flow.at(promise);
             if (threadsRunUnknownCode() && (promise == unknownObject || data.reach != Reach::Followed || data.isSettledByHost))
                 return true;
-            return promise != unknownObject && at(promise).publishedBy && (at(promise).isSettledByThreads || m_offMainThread.contains(step));
+            return promise != unknownObject && at(promise).publishedBy && (at(promise).settlerOffMainThread || m_offMainThread.contains(step));
         });
         if (!migrates)
             continue;
@@ -465,7 +488,7 @@ void Classifier::findMigrations()
         if (!m_program.at(function).isModuleBody())
             continue;
         // The modules that wait for it go on where it ends, and so does an import() of any of them.
-        if (m_flow.importsModulesLater)
+        if (m_flow.importsModulesLater || m_flow.facts.unseenCodeCanRun())
             threadRunsUnknownCode(step);
         if (m_program.entries.size() == 1 && m_flow.bodiesOfModules[m_program.entries[0].module.index()] == continuation)
             continue;
@@ -740,6 +763,10 @@ bool Classifier::findWhatIsPublished()
                     publish(content, allEvents, { });
             }
         }
+        for (Object strings : m_flow.templateObjects.values()) {
+            if (at(strings).isUsedByThreads)
+                publish(strings, allEvents, { });
+        }
         for (const AccessData& access : m_flow.accesses) {
             bool isOfPublished = false;
             bool passesOn = false;
@@ -822,7 +849,7 @@ Classifier::Effect Classifier::effectOf(const AccessData& access, Object object)
     if (data.kind == ObjectKind::Variable || data.kind == ObjectKind::Environment)
         return { true, true };
     Place* place = data.layout && key && !key.isWildcard() && key != Key::element() ? m_flow.findPlace(object, key) : nullptr;
-    return { true, place && place->isThereFromBirth };
+    return { true, place && place->isThereFromBirth && !at(object).mayLoseFields };
 }
 
 template<typename Direct, typename Inherited>
@@ -885,6 +912,11 @@ void Classifier::findRaces()
             at(object).isAlwaysShared |= m_flow.at(object).isMadeByProgram();
     }
 
+    for (Node node : m_flow.operandsOfDelete) {
+        for (Object object : m_flow.objectsOf(node))
+            at(object).mayLoseFields = true;
+    }
+
     auto isOfAnyName = [](Key key) { return !key || key.isWildcard(); };
     auto note = [&](Object object, Key key, bool isOnThread, Effect effect) {
         Uses uses = isOnThread ? Use::ThreadReads : Use::MainReads;
@@ -909,7 +941,6 @@ void Classifier::findRaces()
     });
 
     m_unknown = threadsRunUnknownCode() ? Sharing::Shared : Sharing::Confined;
-    bool writesToPrototypes = m_flow.unknownCodeWritesToPrototypes();
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
         Object object(index);
         const ObjectData& data = m_flow.at(object);
@@ -917,7 +948,7 @@ void Classifier::findRaces()
         if (data.reach == Reach::Followed && !isBuiltin)
             continue;
         if (isPublished(object)) {
-            bool writes = data.reach == Reach::Escaped || (isBuiltin ? threadsRunUnknownCode() && writesToPrototypes : writesToPrototypes && data.kind != ObjectKind::Variable);
+            bool writes = data.reach == Reach::Escaped || ((isBuiltin ? threadsRunUnknownCode() : data.kind != ObjectKind::Variable) && m_flow.mayBeWrittenAsUnknown(object));
             note(object, { }, threadsRunUnknownCode(), { writes, false });
         }
         if (m_unknown != Sharing::Shared && sharingOfObject(object) == Sharing::Shared) {
@@ -949,6 +980,13 @@ void Classifier::findRaces()
         else
             judge(access.step, prototype, at(prototype).isAlwaysShared ? Sharing::Shared : sharingOfName(prototype, access.key));
     });
+    // A step of an async generator that begins before the first thread can end on another.
+    for (const AccessData& access : m_flow.accesses) {
+        for (Object object : access.key == Slot::Sent ? m_flow.objectsOf(access.base) : std::span<const Object>()) {
+            if (m_flow.at(object).is(BuiltinClasses::AsyncGenerator) && sharingOfObject(object) == Sharing::Shared)
+                judge(access.step, object, Sharing::Shared);
+        }
+    }
     for (auto [step, node] : m_flow.operandsOfAtomics) {
         for (Object object : m_flow.objectsOf(node)) {
             if (m_flow.at(object).isMadeByProgram() && !m_flow.at(object).isView)

@@ -306,6 +306,14 @@ private:
         if (!id)
             return { };
         id = originOf(id);
+        if (!m_body.isParameter(id) && m_body.opcodeOf(id) == Opcode::PropGet && !m_takenReads.set(id.index()))
+            m_flow.willTakeByName(valueOf(originOf(m_body.value(id).objectOperand())), m_flow.keyOf(m_body.value(id).key()));
+        return useAsCallee(id);
+    }
+
+    Node useAsCallee(ValueID id)
+    {
+        id = originOf(id);
         Node node = m_flow.alias(valueOf(id), m_step);
         if (node)
             m_flow.at(node).usedValue = id;
@@ -392,6 +400,7 @@ private:
     const BodyIndex& m_body;
     Vector<Step> m_stepsOfValues;
     Vector<Node> m_caught;
+    BitVector m_takenReads;
     Node m_uncaught;
     Node m_generator;
     Node m_promise;
@@ -430,6 +439,16 @@ void BodyFollower::enter()
         flow.at(generator).coroutine = m_id;
         Node born = flow.born(m_step, generator);
         flow.initialize(m_step, born, Slot::Prototype, flow.load(m_step, m_activation.callee, flow.keyOf(BuiltinNames::prototype), AccessKind::Hold));
+        // That makes the property if it is not there yet, which matters only to a function that has others.
+        Node withProperties = flow.newNode(m_step);
+        flow.follows(m_activation.callee, withProperties);
+        flow.watch(m_activation.callee, [&flow, withProperties](Object closure) {
+            flow.watch(flow.storedKeysOf(closure), [&flow, withProperties, closure](Object place) {
+                if (Key key = flow.places[place.index()].key; key.isProperty() && key != flow.keyOf(BuiltinNames::prototype))
+                    flow.add(withProperties, closure);
+            });
+        });
+        flow.initialize(m_step, born, Slot::Prototype, flow.load(m_step, withProperties, flow.keyOf(BuiltinNames::prototype)));
         flow.initialize(m_step, born, Slot::Target, m_promise);
         m_generator = flow.keepFor(m_step, born);
     }
@@ -570,7 +589,7 @@ Node BodyFollower::followCall(const BodyValue& value, ValueID calleeValue, bool 
 {
     Flow& flow = m_flow;
     flow.at(m_step).isPlainCall = true;
-    Node callee = use(calleeValue);
+    Node callee = constructs ? use(calleeValue) : useAsCallee(calleeValue);
     Call call = flow.newCall(m_step, constructs ? Node() : use(value.thisValueOperand()), { });
     call.isOfOperation = true;
     if (takesList)
@@ -737,8 +756,9 @@ Node BodyFollower::followOperation(const BodyValue& value)
     case Opcode::NewRegExp:
         return flow.newInstance(step, BuiltinClasses::RegExp);
     case Opcode::NewTemplateObject: {
-        // All threads get the same one, but it is frozen.
-        Node strings = flow.newArray(step, flow.m_string);
+        // It is frozen, but it can still be given private fields.
+        Node strings = flow.nodeOf(flow.templateObjects.ensure(wordOf(m_activation.function.index(), value.id().index()), [&] { return flow.allocateInstance(step, BuiltinClasses::Array); }).iterator->value);
+        flow.initialize(step, strings, Key::element(), flow.m_string);
         flow.initialize(step, strings, flow.keyOf(BuiltinNames::raw), strings);
         return strings;
     }
@@ -768,8 +788,9 @@ Node BodyFollower::followOperation(const BodyValue& value)
 
     case Opcode::PropGet: {
         Node object = use(value.objectOperand());
-        flow.willReadByName(object, flow.keyOf(value.key()));
-        return flow.get(step, object, flow.keyOf(value.key()));
+        Node result = flow.get(step, object, flow.keyOf(value.key()));
+        flow.willReadByName(object, flow.keyOf(value.key()), result);
+        return result;
     }
     case Opcode::PropSet:
         flow.set(step, use(value.objectOperand()), flow.keyOf(value.key()), use(value.valueOperand()));
@@ -784,7 +805,8 @@ Node BodyFollower::followOperation(const BodyValue& value)
         flow.convert(step, use(value.propertyOperand()));
         [[fallthrough]];
     case Opcode::PropDelete:
-        flow.touch(step, use(value.objectOperand()), AccessKind::Reshape);
+        flow.operandsOfDelete.append(use(value.objectOperand()));
+        flow.touch(step, flow.operandsOfDelete.last(), AccessKind::Reshape);
         return flow.m_number;
     case Opcode::ElemGet:
         return flow.getByValue(step, use(value.objectOperand()), use(value.propertyOperand()));

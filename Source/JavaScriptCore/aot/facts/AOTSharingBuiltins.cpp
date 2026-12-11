@@ -230,6 +230,9 @@ void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const B
     bool goesDeep = parameter.uses.containsAny({ OperandUse::AppliesTransitively, OperandUse::AppliesToContents }) || parameter.conversion == BuiltinConversion::Dictionary;
     Node reached = flow.join(step, { given });
     Node objects = flow.select(step, reached, [](auto& data) { return !data.isPrimitive(); });
+    // A BigInt is asked too.
+    if (protocols.contains(Protocol::ToJSON))
+        flow.flow(flow.invoke(step, flow.select(step, reached, [](auto& data) { return data.kind == ObjectKind::Number; }), BuiltinNames::toJSON, { flow.m_string }), reached);
     flow.whenFilled(objects, [=, &flow, &parameter, &overload] {
         auto reach = [&](Node contents) {
             if (goesDeep)
@@ -265,6 +268,8 @@ void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const B
             Call call = flow.newCall(step, objects, { }, flow.m_unknown);
             flow.callMethod(flow.get(step, objects, name), flow.keyOf(name), call);
             reach(call.result);
+            if (flow.typeOf(overload.result.type).isAnything())
+                flow.escape(step, call.result);
         }
         if (goesDeep || parameter.uses.contains(OperandUse::ReadsContents)) {
             Node instances = flow.select(step, objects, [](auto& data) { return data.kind == ObjectKind::Instance && !data.isView; });
@@ -485,6 +490,7 @@ void Flow::callBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& given)
         return;
     }
     callsOfBuiltins.append({ step, id });
+    m_cannotFollow |= builtins.has(BuiltinMark::ExposesNativeRoots, id);
     if (runsStatefulLibrary(id))
         didRunLibrary(step);
 
@@ -1029,7 +1035,8 @@ Node Flow::describe(Step step, Node base, Key key, Depth depth)
     Node descriptor = newPlain(step, tag);
     Node values = newNode(step);
     Node functions = newNode(step);
-    willReadByName(base, key);
+    willReadByName(base, key, values);
+    willTakeByName(base, key);
     access({ step, base, key, AccessKind::Read, depth != Depth::Own, values, { } });
     lookUp(step, base, key, depth, values, [=, this](Object found, Object) {
         if (!at(found).isAccessor())
@@ -1081,7 +1088,7 @@ bool Flow::callReflectionBuiltin(BuiltinID id, BuiltinCallMode mode, const Call&
         return answer(target);
     };
     auto prototypeOf = [&](Node object) {
-        willReadByName(object, Slot::Prototype);
+        willReadByName(object, Slot::Prototype, call.result);
         return answer(load(step, object, Slot::Prototype));
     };
     auto ownValues = [&] {
@@ -1155,6 +1162,8 @@ bool Flow::callReflectionBuiltin(BuiltinID id, BuiltinCallMode mode, const Call&
     case Builtins::ReflectPreventExtensions.position():
         convert(step, second);
         touch(step, first, AccessKind::Reshape);
+        if (id == Builtins::ReflectDeleteProperty)
+            operandsOfDelete.append(first);
         return answerTarget();
     case Builtins::ObjectHasOwn.position():
     case Builtins::ObjectIsExtensible.position():
@@ -1373,6 +1382,8 @@ bool Flow::callPromiseBuiltin(BuiltinID id, const Call& call)
         initialize(step, record, keyNamed("promise"_s), promise);
         initialize(step, record, keyOf(BuiltinNames::resolve), newResolver(ObjectKind::ResolveFunction, promise));
         initialize(step, record, keyOf(BuiltinNames::reject), newResolver(ObjectKind::RejectFunction, promise));
+        // Whoever rejects it, that is reported on this thread.
+        reportUncaught(step, { });
         flow(record, call.result);
         return true;
     }
@@ -1475,6 +1486,9 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         // These are not accesses. Nobody sees the outcome before the thread has ended.
         flow(stale(this->call(keepFor(job, first), entry)), willStoreIn(outcome, Slot::Value));
         flow(at(job).thrown, willStoreIn(outcome, Slot::Reason));
+        // The listeners get it on the main thread. If this thread has jobs left by then, those count as running unknown code.
+        if (mayListenForUncaught)
+            flow(at(job).thrown, m_escaped);
         return answer(thread);
     }
     case Builtins::ThreadCurrent.position():
