@@ -250,12 +250,14 @@ Compiled code reads single words of these tables without the lock. No stub fills
 - Classes stay lazy until the first thread starts. Then those that have been evaluated get all their members, and a later one gets
   them before it is entered in the tables.
 - Static fields stay in variables. They move to properties with the other threads stopped, so each store tests its variable.
+- A global is read at its place without a lock, and stored there under the lock of the global object.
 
 Property caches belong to one thread, and test nothing above the receiver (`aot/runtime/AOTChainReliance.h`).
 
 - A new value in a prototype is seen at once, because caches load it from its place.
 - Any other change of a prototype is posted to the threads that have looked at it. They drop what depends on it at their next poll,
-  and in `VM::didSynchronizeWithOtherThreads()`, which follows locks, atomics, joins and waits. Until then they see it as it was.
+  and in `VM::didSynchronizeWithOtherThreads()`, which follows locks, atomics, joins and waits, and precedes a shared access by name.
+  Until then they see it as it was.
 - If another thread has looked at a prototype, deleting its property or turning it into or from an accessor stops the other threads.
   So it does on the global object.
 

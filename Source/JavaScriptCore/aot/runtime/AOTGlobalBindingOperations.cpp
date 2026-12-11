@@ -493,9 +493,6 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetGlobalObjectBinding, EncodedJSValue, (In
 
 static bool tryReplaceAndFileLocation(const BindingAccess& access, JSValue value)
 {
-    // A store without the global object's lock is lost if another thread is moving its properties to more storage.
-    if (threadsEnabled()) [[unlikely]]
-        return false;
     VM& vm = access.vm;
     JSGlobalObject* globalObject = access.globalObject;
     if (globalObject->methodTable()->put != JSGlobalObject::info()->methodTable.put || !canCachePropertiesOf(globalObject))
@@ -516,6 +513,7 @@ static bool tryReplaceAndFileLocation(const BindingAccess& access, JSValue value
 
 static ALWAYS_INLINE void setGlobalBinding(Instance* instance, uint32_t number, JSValue value, bool isStrict)
 {
+    CellLocker threadLocker { instance->globalObject };
     if (tryStoreAtFiledLocation(instance, number, true, value))
         return;
     BindingAccess access = bindingAccess(instance, number);
@@ -528,6 +526,7 @@ static ALWAYS_INLINE void setGlobalBinding(Instance* instance, uint32_t number, 
 
 static ALWAYS_INLINE void setGlobalObjectBinding(Instance* instance, uint32_t number, JSValue value, bool isStrict)
 {
+    CellLocker threadLocker { instance->globalObject };
     if (tryStoreAtFiledLocation(instance, number, false, value))
         return;
     BindingAccess access = bindingAccess(instance, number);
@@ -663,6 +662,7 @@ void GlobalBindings::fileLocation(uint32_t number, Structure* structure, int64_t
 
 void GlobalBindings::didFileStore(uint32_t number)
 {
+    TablesLocker tablesLocker { m_state };
     RELEASE_ASSERT(!at(number).constant);
     m_isStoredThrough.set(number);
     m_identifiersStoredThrough.add(identifierNumberOf(number));
