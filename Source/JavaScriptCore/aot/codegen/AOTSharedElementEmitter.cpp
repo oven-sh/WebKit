@@ -10,6 +10,7 @@
 
 #include "AOTBuiltinCallEmitter.h"
 #include "AOTBurstEmitter.h"
+#include "AOTClosuresLent.h"
 #include "AOTConstantEmitter.h"
 #include "AOTConversionEmitter.h"
 #include "AOTElementAccessEmitter.h"
@@ -19,6 +20,8 @@
 #include "AOTStubDescriptor.h"
 #include "AOTStubsCollections.h"
 #include "AOTStubsSharedArrays.h"
+#include "AOTStubsSharedProperties.h"
+#include "AOTSweep.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include <wtf/text/MakeString.h>
 
@@ -125,38 +128,68 @@ Integer SharedElementEmitter::lengthOf(const OperationContext& context, CellPoin
     return join.finish();
 }
 
+bool SharedElementEmitter::readsElementInLine(const ValueContext& value, ValueID base, ValueID position)
+{
+    const Representation ofPosition = representationOf(position);
+    const bool mayBeIndex = ofPosition == Representation::Int32 || ofPosition == Representation::Int64 || (ofPosition == Representation::JSValue && typeOf(position).primitives & Primitive::Integer);
+    return readsInLine(value) && mayBeIndex && typeOf(base).hasObjects();
+}
+
+std::pair<CellPointer, Integer> SharedElementEmitter::cellAndIndexOrElse(const ValueContext& value, ValueID base, ValueID position, LBasicBlock otherwise)
+{
+    Boxed object = boxedOperand(value, base);
+    Operand key = get(position);
+    if (typeOf(base).primitives & Primitive::Absent)
+        branchUnless(isNotEmpty(object), otherwise);
+    if (typeOf(base).primitives)
+        branchUnless(isCell(object), otherwise);
+    Integer index;
+    if (representationOf(position) == Representation::JSValue) {
+        branchUnless(isInt32(key.as<Boxed>()), otherwise);
+        index = zeroExtended(unboxInt32(key.as<Boxed>()));
+    } else if (representationOf(position) == Representation::Int64) {
+        index = key.as<Integer>();
+        branchUnless(below(index, integer(INT32_MAX)), otherwise);
+    } else
+        index = zeroExtended(key.as<Word32>());
+    return { unboxCell(object), index };
+}
+
+LValue SharedElementEmitter::loadElementOrElse(SharedVector elements, std::pair<CellPointer, Integer> place, LBasicBlock otherwise, bool isRare)
+{
+    return loadWithoutLock({ place.first.value(), place.second.value() }, otherwise, isRare, [elements](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        emitLoadSharedElement(jit, elements, params[1].gpr(), params[2].gpr(), params.gpScratch(0), params[0].gpr(), failed, failed);
+    });
+}
+
+Boxed SharedElementEmitter::findElementInLine(const ValueContext& value, ValueID base)
+{
+    if (!readsElementInLine(value, base, value->positionOperand()))
+        return findElement(value, base);
+    LBasicBlock asksStub = newBlock();
+    Join<Boxed> join(m_out);
+    Boxed element(loadElementOrElse(SharedVector::Boxed, cellAndIndexOrElse(value, base, value->positionOperand(), asksStub), asksStub, false));
+    branchUnless(isNotEmpty(element), asksStub);
+    join.add(element);
+    m_out.appendTo(asksStub);
+    join.add(findElement(value, base));
+    return join.finish();
+}
+
 void SharedElementEmitter::defineElement(const ValueContext& value, ValueID base, ValueID position, NOESCAPE const ScopedLambda<Boxed()>& askStub)
 {
     const Representation representation = value.representation();
-    const Representation ofPosition = representationOf(position);
-    const bool mayBeIndex = ofPosition == Representation::Int32 || ofPosition == Representation::Int64 || (ofPosition == Representation::JSValue && typeOf(position).primitives & Primitive::Integer);
-    if (!readsInLine(value) || !mayBeIndex || !typeOf(base).hasObjects() || representation == Representation::Void)
+    if (!readsElementInLine(value, base, position) || representation == Representation::Void)
         return defineElement(value, askStub());
 
     ConversionEmitter& conversions = emitter<ConversionEmitter>();
     const Type type = typeOf(value.id());
     LBasicBlock asksStub = newBlock();
-    Boxed object = boxedOperand(value, base);
-    Operand key = get(position);
-    if (typeOf(base).primitives & Primitive::Absent)
-        branchUnless(isNotEmpty(object), asksStub);
-    if (typeOf(base).primitives)
-        branchUnless(isCell(object), asksStub);
-    Integer index;
-    if (ofPosition == Representation::JSValue) {
-        branchUnless(isInt32(key.as<Boxed>()), asksStub);
-        index = zeroExtended(unboxInt32(key.as<Boxed>()));
-    } else if (ofPosition == Representation::Int64) {
-        index = key.as<Integer>();
-        branchUnless(below(index, integer(INT32_MAX)), asksStub);
-    } else
-        index = zeroExtended(key.as<Word32>());
+    const auto place = cellAndIndexOrElse(value, base, position, asksStub);
 
     OperandJoin join(m_out, representation);
     auto read = [&](SharedVector elements, LBasicBlock otherwise) {
-        LValue word = loadWithoutLock({ unboxCell(object).value(), index.value() }, otherwise, otherwise == asksStub, [elements](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-            emitLoadSharedElement(jit, elements, params[1].gpr(), params[2].gpr(), params.gpScratch(0), params[0].gpr(), failed, failed);
-        });
+        LValue word = loadElementOrElse(elements, place, otherwise, otherwise == asksStub);
         if (elements == SharedVector::Boxed) {
             branchUnless(isNotEmpty(Boxed(word)), asksStub);
             join.add(conversions.unbox(Boxed(word), type, representation));
@@ -202,6 +235,98 @@ void SharedElementEmitter::generateDestructuring(const ValueContext& value)
     defineResults(value, results.span());
 }
 
+Boxed SharedElementEmitter::tableOf(const ValueContext& value)
+{
+    CellPointer collection = in<CellPointer>(value->collectionOperand());
+    LBasicBlock callsOperation = newBlock();
+    Join<Boxed> join(m_out);
+    join.add(Boxed(loadWithoutLock({ vm().value(), collection.value() }, callsOperation, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        CCallHelpers::Address lastStep(params[1].gpr(), VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, lastSharedStep));
+        failed.append(jit.branchPtr(CCallHelpers::NotEqual, params[2].gpr(), lastStep.withOffset(OBJECT_OFFSETOF(VMState::SharedStep, collection))));
+        jit.loadPtr(lastStep.withOffset(OBJECT_OFFSETOF(VMState::SharedStep, table)), params[0].gpr());
+        failed.append(jit.branchTestPtr(CCallHelpers::Zero, params[0].gpr()));
+    })));
+    m_out.appendTo(callsOperation);
+    join.add(callOperation<Boxed>(value, RuntimeOperation::TableOfSharedCollection, { collection }));
+    return join.finish();
+}
+
+std::optional<Boxed> SharedElementEmitter::tryCallAtomics(const ValueContext& value, BuiltinID builtin, std::span<const Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction)
+{
+    const std::array<std::pair<BuiltinID, AtomicOnField>, 6> operations { {
+        { Builtins::AtomicsLoad, AtomicOnField::Load }, { Builtins::AtomicsStore, AtomicOnField::Store },
+        { Builtins::AtomicsExchange, AtomicOnField::Exchange }, { Builtins::AtomicsCompareExchange, AtomicOnField::CompareExchange },
+        { Builtins::AtomicsAdd, AtomicOnField::Add }, { Builtins::AtomicsSub, AtomicOnField::Sub },
+    } };
+    auto found = std::ranges::find(operations, builtin, &std::pair<BuiltinID, AtomicOnField>::first);
+    if (found == operations.end() || arguments.size() != numberOfArgumentsOf(found->second) || typeOf(value->argumentsOperands()[1]).isNumber())
+        return std::nullopt;
+
+    Vector<LValue, 4> operands;
+    for (Boxed argument : arguments)
+        operands.append(argument.value());
+    LBasicBlock callsFunction = newBlock();
+    LBasicBlock hasChanges = newBlock();
+    Join<Boxed> join(m_out);
+    Boxed answer(emitter<RuntimeCallEmitter>().callStub(value, tryAtomicOnField(found->second), operands.span()).first);
+    branchUnless(isNotEmpty(answer), callsFunction);
+    // VM::didSynchronizeWithOtherThreads().
+    loadWithoutLock({ vm().value() }, hasChanges, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        failed.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(params[1].gpr(), VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasPostedChainChanges))));
+    });
+    join.add(answer);
+    m_out.appendTo(hasChanges);
+    callWithoutSite<Condition>(RuntimeOperation::TakePostedChainChanges, { }, { .isOnRarePath = true });
+    join.add(answer);
+    m_out.appendTo(callsFunction);
+    join.add(callFunction());
+    return join.finish();
+}
+
+bool SharedElementEmitter::isFirstUseOfNewObject(const Code& code, ValueID use, ValueID operand)
+{
+    const ValueID object = underlyingCellOf(code, operand);
+    if (!use || code.at(object).opcode != Opcode::NewObject)
+        return false;
+    BlockID block = code.blockOf(use);
+    std::span<const ValueID> values = code.valuesOf(block);
+    values = values.first(std::ranges::find(values, use) - values.begin());
+    constexpr unsigned mostBlocks = 8;
+    for (unsigned count = 0; count < mostBlocks; ++count) {
+        for (ValueID earlier : values | std::views::reverse) {
+            if (earlier == object)
+                return true;
+            bool takesObject = false;
+            code.at(earlier).forEachChild([&](ValueID child) { takesObject |= underlyingCellOf(code, child) == object; });
+            if (takesObject && underlyingCellOf(code, earlier) != object)
+                return false;
+        }
+        const Block& current = code.at(block);
+        if (current.isEntry || current.isHandlerBlock() || !current.parameters().empty() || !current.firstEdgeIn() || code.at(current.firstEdgeIn()).nextInto())
+            return false;
+        block = code.at(current.firstEdgeIn()).from;
+        values = code.valuesOf(block);
+    }
+    return false;
+}
+
+std::optional<Boxed> SharedElementEmitter::tryAssignToNewObject(const ValueContext& call, std::span<const Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction)
+{
+    const Type callee = typeOf(call->calleeOperand());
+    const BuiltinID builtin = callee.isObject() ? singleBuiltinOf(types(), callee) : BuiltinID();
+    if (!builtin || m_program.builtins().canonicalID(builtin) != Builtins::ObjectAssign || arguments.size() < 2 || argumentsLentBy(m_code, call.value()) || !isFirstUseOfNewObject(m_code, call.id(), call->argumentsOperands()[0]))
+        return std::nullopt;
+    // No code has run where the operation gives up, so the function can start over.
+    LBasicBlock callsFunction = newBlock();
+    Join<Boxed> join(m_out);
+    for (Boxed source : arguments.subspan(1))
+        branchUnless(callOperation<Condition>(call, RuntimeOperation::ObjectAssignToUnpublished, { unboxCell(arguments[0]), source }, { .calledBuiltin = Builtins::ObjectAssign }), callsFunction);
+    join.add(arguments[0]);
+    m_out.appendTo(callsFunction);
+    join.add(callFunction());
+    return join.finish();
+}
+
 void SharedElementEmitter::generateStep(const ValueContext& value)
 {
     RuntimeCallEmitter& calls = emitter<RuntimeCallEmitter>();
@@ -210,8 +335,21 @@ void SharedElementEmitter::generateStep(const ValueContext& value)
     Word32 entry = low32(integerOperand(value->entryOperand()));
     Pointer buffer = calls.uninitializedArgumentBuffer(2);
     std::array<Operand, 4> arguments { owner, table, entry, buffer };
+    LBasicBlock callsOperation = newBlock();
+    LBasicBlock hasStepped = newBlock();
+    branchUnless(Condition(m_out.notZero64(callStub(value, tryStepSharedTable(value.opcode() != Opcode::MapNext), { owner.value(), table.value(), entry.value(), buffer.value() }).first)), callsOperation);
+    auto hasEntryByStub = m_out.anchor(boolean(true).value());
+    auto entryByStub = m_out.anchor(entry.value());
+    m_out.jump(hasStepped);
+
+    m_out.appendTo(callsOperation);
     StubCallResult step = calls.callOperationReturningPair(value, RuntimeOperation::StepSharedCollection, arguments);
-    Vector<Operand, 4> results { Condition(m_out.notZero64(step.first)), Word32(m_out.castToInt32(step.second)), resultInBuffer(buffer, 0) };
+    auto hasEntryByOperation = m_out.anchor(m_out.notZero64(step.first));
+    auto entryByOperation = m_out.anchor(m_out.castToInt32(step.second));
+    m_out.jump(hasStepped);
+
+    m_out.appendTo(hasStepped);
+    Vector<Operand, 4> results { Condition(m_out.phi(Machine::Int32, hasEntryByStub, hasEntryByOperation)), Word32(m_out.phi(Machine::Int32, entryByStub, entryByOperation)), resultInBuffer(buffer, 0) };
     if (value.opcode() == Opcode::MapNext)
         results.append(resultInBuffer(buffer, 1));
     defineResults(value, results.span());
@@ -234,10 +372,10 @@ void SharedElementEmitter::generate(const ValueContext& value)
     else if (countsThatAreZero.contains(opcode))
         define(value, emitter<ConstantEmitter>().constantOf(jsNumber(0), value.representation()));
     else if (opcode == Opcode::GetContiguousIndex) {
-        Boxed element = findElement(value, value->arrayOperand());
+        Boxed element = findElementInLine(value, value->arrayOperand());
         defineElement(value, select(isNotEmpty(element), element, undefined()));
     } else if (opcode == Opcode::GetDoubleIndex) {
-        Boxed element = findElement(value, value->arrayOperand());
+        Boxed element = findElementInLine(value, value->arrayOperand());
         defineElement(value, select(isNumber(element), element, boxedConstant(jsNaN())));
     } else if (opcode == Opcode::GetArrayLength)
         define(value, lengthOf(value, array()));
@@ -250,11 +388,11 @@ void SharedElementEmitter::generate(const ValueContext& value)
     else if (opcode == Opcode::TryPutByValDirect || opcode == Opcode::TryPutIndex)
         defineAnswer(value, Condition(m_out.notZero64(callStub(value, tryPutSharedElement(), { array().value(), positionOf(value).value(), storedValue(value, value->valueOperand()).value() }).first)));
     else if (opcode == Opcode::HasArrayElement) {
-        defineAnswer(value, either<Condition>(isNotEmpty(findElement(value, value->arrayOperand())), [&] { return boolean(true); }, [&] {
+        defineAnswer(value, either<Condition>(isNotEmpty(findElementInLine(value, value->arrayOperand())), [&] { return boolean(true); }, [&] {
             return callOperation<Condition>(value, RuntimeOperation::InByValAndCache, { boxedOperand(value, value->arrayOperand()), positionOf(value) }, { .isOnRarePath = true });
         }));
     } else if (opcode == Opcode::IsElementInStorage)
-        defineAnswer(value, isNotEmpty(findElement(value, value->objectOperand())));
+        defineAnswer(value, isNotEmpty(findElementInLine(value, value->objectOperand())));
     else if (opcode == Opcode::GetElementInStorageOrAbsent)
         defineElement(value, value->objectOperand(), value->positionOperand(), [&] { return findElement(value, value->objectOperand()); });
     else if (opcode == Opcode::AppendElement)
@@ -270,7 +408,7 @@ void SharedElementEmitter::generate(const ValueContext& value)
     else if (opcode == Opcode::DestructureIterable)
         generateDestructuring(value);
     else if (opcode == Opcode::CollectionTable)
-        define(value, callOperation<Boxed>(value, RuntimeOperation::TableOfSharedCollection, { in<CellPointer>(value->collectionOperand()) }));
+        define(value, tableOf(value));
     else if (opcode == Opcode::NextSetElement)
         define(value, callOperation<Boxed>(value, RuntimeOperation::NextSetElement, { in<Boxed>(value->iteratorOperand()) }));
     else {

@@ -3373,6 +3373,9 @@ NEVER_INLINE void CodeGenerator::dispatchWatched(const ValueContext& context)
     } else
         dispatch(context);
 
+    if (m_fencesPublication && !m_hasFailed && currentBlockIsOpen() && emitter<BarrierEmitter>().maySubscribe(context))
+        emitter<BarrierEmitter>().fenceAfterSubscription();
+
     m_mayPublishNewCells = userMayPublishIt;
     if (userMayPublishIt && !m_hasFailed && currentBlockIsOpen() && effectsOf(context).mayCollect)
         m_out.fence();
@@ -3703,8 +3706,18 @@ void CodeGenerator::generateBranchCondition(const TerminatorContext& terminator,
         condition = read;
     ValueContext context(terminator.block(), condition, code().at(condition), handlerOf(terminator.block()));
     context.m_branchTargets = targets;
+    const bool fencesEdges = m_fencesPublication && emitter<BarrierEmitter>().maySubscribe(context);
+    if (fencesEdges) [[unlikely]]
+        context.m_branchTargets = BranchTargets { { m_out.newBlock(), targets.taken.edgeClass() }, { m_out.newBlock(), targets.notTaken.edgeClass() } };
     generate(context);
     RELEASE_ASSERT(m_hasFailed || !currentBlockIsOpen());
+    if (!fencesEdges || m_hasFailed) [[likely]]
+        return;
+    for (auto [fenced, target] : { std::pair { context.branchTargets().taken, targets.taken }, std::pair { context.branchTargets().notTaken, targets.notTaken } }) {
+        m_out.appendTo(fenced.block());
+        emitter<BarrierEmitter>().fenceAfterSubscription();
+        m_out.jump(target.block());
+    }
 }
 
 NEVER_INLINE ValueID CodeGenerator::readLeftToBranchOnItsTruthSlow(BlockID id, std::span<const ValueID> values, ValueID test)
@@ -3733,7 +3746,7 @@ std::optional<CodeGenerator::WaysOfTruth> CodeGenerator::waysOfTruthOf(const Val
     BlockID id = read.block();
     const Block& block = code().at(id);
     std::span<const ValueID> behind = read.operationsBehind();
-    if (block.isInLoop || m_headOfTurnsLaidOut || behind.size() != 1)
+    if (block.isInLoop || m_headOfTurnsLaidOut || behind.size() != 1 || (m_fencesPublication && read.isShared()))
         return std::nullopt;
     static constexpr OpcodeSet tests { Opcode::ToBoolean, Opcode::TypeTest };
     auto testOfEnd = [&](BlockID tested, const Block& ended) -> const Operation* {

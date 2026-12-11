@@ -26,6 +26,7 @@
 #include "AOTOperationData.h"
 #include "AOTRegExpFlags.h"
 #include "AOTRuntimeCallEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStringEmitter.h"
 #include "AOTStubsAllocation.h"
 #include "AOTStubsArrays.h"
@@ -301,6 +302,13 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
                 return callBuiltinFunction(value, id, boxedReceiver, boxedArguments.span(), expected.result == HostResult::String ? &expected : nullptr);
             }));
         };
+        if (m_program.usesThreads && overload.mode == BuiltinCallMode::Call) {
+            auto callNative = [&] { return callBuiltinFunction(value, id, boxedReceiver, boxedArguments.span()); };
+            if (std::optional<Boxed> answer = SharedElementEmitter(generator()).tryCallAtomics(value, builtin, boxedArguments.span(), callNative)) {
+                defineResult(*answer);
+                return;
+            }
+        }
         bool storesUnderObject = builtin == Builtins::WeakMapPrototypeSet && overload.mode == BuiltinCallMode::Call && receiver && arguments.size() == 2 && generator().usesLoopForms(value.block())
             && types().isSubset(typeIDOf(receiver), types().builtinClass(BuiltinClasses::WeakMap)) && types().isSubset(typeIDOf(arguments[0]), TypeTable::object);
         if (storesUnderObject && !value->isShared()) {

@@ -111,6 +111,10 @@ void LazyClassStructure::Initializer::setConstructor(JSObject* constructor)
     
     this->constructor = constructor;
 
+    // The initializer of a class that extends this one must not have to lock it (lock rule 7).
+    if (threadsEnabled()) [[unlikely]]
+        constructor->didBecomePrototype(vm);
+
     prototype->putDirectWithoutTransition(vm, vm.propertyNames->constructor, constructor, static_cast<unsigned>(PropertyAttribute::DontEnum));
     classStructure.m_constructor.set(vm, global, constructor);
 

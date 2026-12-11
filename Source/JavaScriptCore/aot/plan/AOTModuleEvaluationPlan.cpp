@@ -1384,6 +1384,12 @@ bool ModuleEvaluationPlan::beginAsksRunTime(const Program& program, ModuleID mod
     return !program.sourceStamps.isEmpty() && !program.at(module).flags.containsAny({ ModuleFlags::IsLibrary, ModuleFlags::MayBeEvicted });
 }
 
+// See Modules::startCommonJSForCompiledCode(). Like a compiled start, it is not told who asks.
+bool ModuleEvaluationPlan::hasStartInRunTime(const Program& program, ModuleID module)
+{
+    return program.usesThreads && program.at(module).kind == ModuleKind::CommonJs;
+}
+
 bool ModuleEvaluationPlan::finishLeavesStatusInRecord(const Program& program, ModuleID module) const
 {
     OptionSet<ModuleFlags> flags = program.at(module).flags;

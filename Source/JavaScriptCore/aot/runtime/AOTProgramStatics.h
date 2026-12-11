@@ -49,7 +49,6 @@ public:
         uint32_t plannedLogElementSize;
     };
     std::span<VariableWithViewMirror> viewMirrorVariables(const StaticsRange&);
-    void refreshViewMirrors();
     void didWriteVariable(uint32_t offset);
     void didMoveStorageOf(JSCell* view);
     void didStoreRootInStatics(uint32_t offset) { m_slots.record(m_instance.statics() + offset); }

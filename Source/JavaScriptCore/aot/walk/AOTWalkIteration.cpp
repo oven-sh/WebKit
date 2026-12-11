@@ -3451,6 +3451,9 @@ private:
 
     void stepInWayBesideIndex(const Walker::IndexedIteration& iteration, BlockID after)
     {
+        IterationHelper helper = iteration.stepsMatches ? IterationHelper::StepMatchesInWay : IterationHelper::StepIteratorInWay;
+        if (m_walker.accessesSharedState() && !findHelper(helper))
+            return;
         BlockID byCall = addBlock();
         BlockID throughTable = addBlock();
         BlockID notThroughTable = addBlock();
@@ -3474,7 +3477,7 @@ private:
         continueIn(byHelper);
         if (iteration.stepsMatches)
             m_walker.count(StatisticID::MatchIterationsStepped);
-        jumpTo(stepped, { callHelper(findHelper(iteration.stepsMatches ? IterationHelper::StepMatchesInWay : IterationHelper::StepIteratorInWay), { iteration.iterator, iteration.wayToStep }) });
+        jumpTo(stepped, { callHelper(findHelper(helper), { iteration.iterator, iteration.wayToStep }) });
         continueIn(stepped);
         Draft isClosed = draft(Opcode::IsCollectionIteratorClosedMark);
         isClosed.setTableOperand(stepValue);
@@ -5485,6 +5488,8 @@ bool openLoopOverIteratorThatEngineMakesOfItsOpcodes(Walker& walker, const BodyV
         return false;
     ValueID openID = onlyTakerBehindCasts(index, callID);
     if (!openID || index.isParameter(openID) || index.blockOf(openID) != block.id() || index.opcodeOf(openID) != Opcode::IteratorOpen)
+        return false;
+    if (isSharedOperation(walker, openID) && !walker.accessesSharedState())
         return false;
     for (uint32_t number = callID.index() + 1; number < openID.index(); ++number) {
         if (!opcodesThatStateTypes.contains(index.opcodeOf(ValueID(number))))

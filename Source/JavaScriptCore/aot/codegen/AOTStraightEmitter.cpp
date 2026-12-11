@@ -24,6 +24,7 @@
 #include "AOTStubsValues.h"
 #include "AOTThrowEmitter.h"
 #include "AllowMacroScratchRegisterUsage.h"
+#include "CellLockAssembler.h"
 #include "JSCJSValueInlines.h"
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -1530,8 +1531,12 @@ void StraightEmitter::generateBlock(BodyBlock block)
     }
     for (BodyValue value : block.values()) {
         isEnteredAtYield &= value.opcode() != Opcode::Yield;
-        if (value.id() != m_returnedCall && !isEnteredAtYield)
+        if (value.id() != m_returnedCall && !isEnteredAtYield) {
             generateOperation(value);
+            // See BarrierEmitter::fenceAfterSubscription().
+            if (!isX86_64() && resultRuleOf(value.opcode()) != ResultRule::None && isShared(value))
+                CellLockAssembler::acquireFence(*m_jit);
+        }
         if (m_hasFailed)
             return;
         giveBackSlotsReadLastAt(value.id().index());

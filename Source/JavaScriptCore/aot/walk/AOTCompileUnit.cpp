@@ -82,7 +82,7 @@ WalkOptions walkOptionsOf(const BuildContext& build)
         .forcesStraightCompilation = AOT::hasFlag(options.testing, Wire::TestingSwitch::ForceStraightCompilation),
         .checksEffects = AOT::hasFlag(options.testing, Wire::TestingSwitch::CheckEffectsAtRunTime),
         .checksWalk = AOT::hasFlag(options.testing, Wire::TestingSwitch::CheckWalkAtRunTime),
-        .checksSharing = AOT::hasFlag(options.testing, Wire::TestingSwitch::CheckSharingAtRunTime),
+        .checksSharing = AOT::hasFlag(options.sharingSwitches, Wire::SharingSwitch::CheckSharingAtRunTime),
         .shouldReportNoAccessAsShared = AOT::hasFlag(options.injectedFaults, Wire::FaultInjection::ReportNoAccessAsShared),
         .replaysFinalLoopVisits = options.replaysFinalLoopVisits,
         .repeatsFittingLoopVisits = options.repeatsFittingLoopVisits,

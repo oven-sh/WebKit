@@ -26,6 +26,7 @@
 #include "config.h"
 #include "JSArrayBufferView.h"
 
+#include "AOTImage.h"
 #include "AOTRuntimeHooks.h"
 #include "GenericTypedArrayViewInlines.h"
 #include "JSCInlines.h"
@@ -256,6 +257,23 @@ JSArrayBuffer* JSArrayBufferView::possiblySharedJSBuffer(JSGlobalObject* globalO
         return vm.m_typedArrayController->toJS(globalObject, this->realm(), *buffer);
     scope.throwException(globalObject, createOutOfMemoryError(globalObject));
     return nullptr;
+}
+
+bool isNameTakenForElement([[maybe_unused]] PropertyName propertyName)
+{
+#if ENABLE(AOT)
+    StringView name(propertyName.publicName());
+    return threadsEnabled() && AOT::Image::current() && (name == "undefined"_s || name == "null"_s || name == "true"_s || name == "false"_s);
+#else
+    return false;
+#endif
+}
+
+bool refuseNameTakenForElement(JSGlobalObject* globalObject, PropertyName propertyName)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    throwTypeError(globalObject, scope, makeString("A typed array can only hold a number under the name '"_s, StringView(propertyName.publicName()), "' in an executable that uses threads"_s));
+    return false;
 }
 
 void JSArrayBufferView::didMoveStorage()

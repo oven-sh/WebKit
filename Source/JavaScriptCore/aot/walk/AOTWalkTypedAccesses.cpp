@@ -4712,7 +4712,8 @@ bool callThroughSuperBehindGuards(Walker& walker, const BodyValue& superBase)
     for (uint32_t place = begin; place < end; ++place)
         walker.bind(ValueID(first + place), Reference());
     walker.walkStretch(inputBlock, begin + 1, placeOfRead);
-    if (walker.checksProofs() && !walker.hasFailed() && !walker.isUnreachable()) {
+    // Behind the guard another thread may have changed what a shared read finds.
+    if (walker.checksProofs() && !isSharedOperation(walker, read) && !walker.hasFailed() && !walker.isUnreachable()) {
         WalkState believed = walker.state();
         Reference baseAsWritten = walker.buildTestOfCheck(walker.draftOf(superBase));
         if (baseAsWritten && !walker.isUnreachable()) {

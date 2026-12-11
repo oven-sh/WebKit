@@ -3418,8 +3418,14 @@ void CallInLinkCalls::noteCustomInstanceOf()
     const LinkFlow::InstanceOfGuardedReads* reads = m_flow.instanceOfGuardedReads(m_caller);
     if (!reads)
         return;
-    for (auto [test, access] : std::ranges::equal_range(reads->accessesByTest, m_call.site, { }, &std::pair<ValueID, uint32_t>::first))
-        m_flow.arrive(nodeAt(m_summary.accesses[access].value), primitivesForLinkCalls(Primitive::Undefined));
+    for (auto [test, access] : std::ranges::equal_range(reads->accessesByTest, m_call.site, { }, &std::pair<ValueID, uint32_t>::first)) {
+        const SummaryAccess& read = m_summary.accesses[access];
+        m_flow.arrive(nodeAt(read.value), primitivesForLinkCalls(Primitive::Undefined));
+        // Through a family the guarded read has taken the listed fields alone: see findGuardedFamilyPropertyRead().
+        watch(nodeAt(read.subject), 0);
+        if (LinkType subject = heldAt(nodeAt(read.subject)); read.key && subject.objects == LinkType::Objects::Family)
+            m_flow.addEdge(m_flow.fieldReadThrough(subject.family, read.key), nodeAt(read.value), TypeTable::anything);
+    }
 }
 
 void CallInLinkCalls::enter(FunctionID callee, const Passed& passed)
