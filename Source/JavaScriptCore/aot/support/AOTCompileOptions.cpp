@@ -183,7 +183,10 @@ private:
     void readTesting(CompileOptions& options)
     {
         options.testing = m_wire.testing;
+        options.sharingSwitches = m_wire.sharingSwitches;
         options.injectedFaults = m_wire.injectedFaults;
+        if (m_wire.reserved)
+            reportInvalid(m_wire.reserved);
         options.recorded.verifiesFastPathAnswers = hasFlag(m_wire.testing, TestingSwitch::CheckWalkAtRunTime);
         if (m_wire.understatedEffects && !hasFlag(m_wire.testing, TestingSwitch::UnderstateEffects))
             reportInvalid(m_wire.understatedEffects);

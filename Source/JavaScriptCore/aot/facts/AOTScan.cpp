@@ -7439,6 +7439,11 @@ void ScanOfBody::listStoresBehindMember(const StoreOfPrototypeInScan& candidate,
 
     uint32_t closure = m_roots[stored.index()];
     auto holdsRead = [&](std::span<const BodyValue> stretch, ValueID read) { return !stretch.empty() && read.index() >= stretch.front().id().index() && read.index() <= stretch.back().id().index(); };
+    // A read from in front of the store has found what the path led to then.
+    for (ValueID read : path.reads) {
+        if (!holdsRead(values.subspan(placeOfStore), read) && !holder.reads.contains(read))
+            return;
+    }
     auto leavesPathAlone = [&](std::span<const BodyValue> stretch, ValueID callThatMakes) {
         for (const BodyValue& value : stretch) {
             bool usesClosure = false;
@@ -9153,7 +9158,7 @@ std::optional<Vector<ValueID, 2>> ScanOfBody::findLaterStores(uint32_t root, con
                 if (!operand || m_roots[operand.index()] != root)
                     return;
                 bool isNamedStore = value.opcode() == Opcode::PropSet && value.key() && !value.isFreeName();
-                if (isNamedStore && m_roots[value.objectOperand().index()] != root) {
+                if (isNamedStore && operand == value.valueOperand()) {
                     if (stores->isEmpty() || stores->last() != value.id())
                         stores->append(value.id());
                     return;

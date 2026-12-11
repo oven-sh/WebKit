@@ -26,6 +26,7 @@
 #include "GlobalObjectMethodTable.h"
 #include "ImmutablePropertyNames.h"
 #include "JSCInlines.h"
+#include "JSGenericTypedArrayViewInlines.h"
 #include "JSIteratorHelperPrototype.h"
 #include "JSIteratorPrototype.h"
 #include "Lookup.h"
@@ -987,6 +988,8 @@ public:
         if (m_membersWrittenBefore.contains(uid))
             return false;
         const BuiltinTable& table = BuiltinTable::singleton();
+        if (threadsEnabled() && table.closesIndexKeys(m_holder) && isNameTakenForElement(uid)) [[unlikely]]
+            return true;
         BuiltinName name = table.nameOf(vm(), uid);
         if (table.at(m_holder).flags.contains(BuiltinFlag::IsLockedObject)) {
             if (!uid->isSymbol() || static_cast<SymbolImpl*>(uid)->isPrivate())

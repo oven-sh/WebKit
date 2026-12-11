@@ -700,7 +700,7 @@ void Structure::setPristineBits(PristineBits bits)
     setHasPristineElements(bits.hasPristineElements);
 }
 
-void Structure::inheritPristineBits(VM& vm, Structure* previous)
+ALWAYS_INLINE void Structure::inheritPristineBits(VM& vm, Structure* previous)
 {
     if (!vm.mayHaveUncacheableTransitions())
         return;
@@ -2044,7 +2044,7 @@ void Structure::allocateRareData(VM& vm)
     ASSERT(hasRareData());
 }
 
-WatchpointSet* Structure::ensurePropertyReplacementWatchpointSet(VM& vm, PropertyOffset offset)
+ALWAYS_INLINE WatchpointSet* Structure::ensurePropertyReplacementWatchpointSetImpl(VM& vm, PropertyOffset offset)
 {
     ASSERT(!isUncacheableDictionary());
 
@@ -2073,6 +2073,11 @@ WatchpointSet* Structure::ensurePropertyReplacementWatchpointSet(VM& vm, Propert
 #endif
     }
     return result.iterator->value.get();
+}
+
+WatchpointSet* Structure::ensurePropertyReplacementWatchpointSet(VM& vm, PropertyOffset offset)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(ensurePropertyReplacementWatchpointSetImpl, std::ref(vm), offset);
 }
 
 WatchpointSet* Structure::firePropertyReplacementWatchpointSet(VM& vm, PropertyOffset offset, const char* reason)

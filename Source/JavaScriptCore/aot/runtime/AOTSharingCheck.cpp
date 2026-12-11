@@ -18,6 +18,7 @@
 #include "JSSetInlines.h"
 #include "JSThread.h"
 #include "RegExpObject.h"
+#include "TopExceptionScope.h"
 #include "VMGroup.h"
 #include <wtf/NeverDestroyed.h>
 #include <wtf/text/MakeString.h>
@@ -165,6 +166,14 @@ static bool isIterator(JSCell* cell)
     return std::ranges::contains(std::initializer_list<JSType> { JSGeneratorType, JSAsyncGeneratorType, JSArrayIteratorType, JSMapIteratorType, JSSetIteratorType, JSStringIteratorType }, cell->type());
 }
 
+static bool inquire(JSObject* object, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
+{
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(globalObject->vm());
+    bool isFound = object->methodTable()->getOwnPropertySlot(object, globalObject, name, slot);
+    scope.assertNoExceptionExceptTermination();
+    return isFound;
+}
+
 // For the built-ins whose work compiled code may do by itself.
 static std::optional<Effect> effectOfMethod(JSObject* receiver, UniquedStringImpl* uid)
 {
@@ -181,7 +190,7 @@ static std::optional<Effect> effectOfMethod(JSObject* receiver, UniquedStringImp
             return false;
         // What the program assigns there is enumerable.
         PropertySlot slot(actual, PropertySlot::InternalMethodType::VMInquiry, &realm->vm());
-        return asObject(actual)->methodTable()->getOwnPropertySlot(asObject(actual), realm, uid, slot) && slot.isValue() && slot.attributes() & PropertyAttribute::DontEnum && !isAnyOf(name, { "length"_s, "constructor"_s });
+        return inquire(asObject(actual), realm, uid, slot) && slot.isValue() && slot.attributes() & PropertyAttribute::DontEnum && !isAnyOf(name, { "length"_s, "constructor"_s });
     };
     if (!realm)
         return std::nullopt;
@@ -397,7 +406,7 @@ void Checker::check(Instance& instance, SharingEvent event, JSValue subject, JSV
     bool isByte = access.key == anyElement && isTypedArrayType(cell->type());
     auto find = [&](JSObject* object) -> std::optional<bool> {
         PropertySlot slot(object, PropertySlot::InternalMethodType::VMInquiry, &vm);
-        if (!uid || access.key == anyElement || !object->methodTable()->getOwnPropertySlot(object, instance.globalObject, uid.get(), slot))
+        if (!uid || access.key == anyElement || !inquire(object, instance.globalObject, uid.get(), slot))
             return std::nullopt;
         return slot.isValue();
     };

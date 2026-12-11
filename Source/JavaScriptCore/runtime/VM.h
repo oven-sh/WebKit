@@ -406,6 +406,7 @@ public:
         ClearScratchBuffers = 1 << 3,
         FirePrimitiveGigacageEnabled = 1 << 4,
         PopListeners = 1 << 5,
+        ForgetOwnLastIndices = 1 << 6,
     };
 
     // FIXME rdar://161576886
@@ -1109,11 +1110,22 @@ public:
     ALWAYS_INLINE bool didSynchronizeWithOtherThreads()
     {
 #if ENABLE(AOT)
-        if (threadsEnabled() && aotState().hasPostedChainChanges.load()) [[unlikely]]
-            return aotState().tryTakePostedChainChanges();
+        if (threadsEnabled()) [[unlikely]]
+            return !aotState().hasPostedChainChanges.load() || aotState().tryTakePostedChainChanges();
 #endif
         return true;
     }
+
+    // Only where the program itself synchronizes. The engine calls the one above for its own reasons too.
+    ALWAYS_INLINE void didReachSynchronizationPoint()
+    {
+        if (threadsEnabled()) [[unlikely]] {
+            if (m_hasOwnLastIndices)
+                setHasOwnLastIndices(false);
+        }
+    }
+    bool hasOwnLastIndices() const { return m_hasOwnLastIndices; }
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL void setHasOwnLastIndices(bool);
 
 #if ENABLE(REGEXP_TRACING)
     using RTTraceList = ListHashSet<RegExp*>;
@@ -1590,6 +1602,7 @@ private:
 
     WTF::Function<void(VM&)> m_microtaskTickCallback;
     std::atomic<bool> m_isMicrotaskTickCallbackRequested { false };
+    bool m_hasOwnLastIndices { false };
 #if USE(BUN_JSC_ADDITIONS)
     bool m_hostObservesMicrotaskBoundaries { false };
     ErrorInfoFunction m_onComputeErrorInfo;

@@ -3,7 +3,7 @@ enum LayoutKind (| engine isEnvironmentKind: Bool, canHaveExtraKeys: Bool, isObj
     | engine Closure(true, false, false) CoroutineFrame(true, false, false) BuiltinResult(false, false, true) ModuleNamespace(false, false, false)
 }
 flags LayoutFlags { HasHeritage IsConstructorFunction HasMembersWithoutLayout IsTypeParameter IsNeverAllocated IsWrittenUnderDictionaryType IsOfCreatedObject | engine IsDerived }
-flags FieldFlags { IsRequired IsMethod IsPrivate IsImmutable IsBrand IsHidden IsNeverWritten MayBeDefinedAbove IsBrandOfMethods WasRequiredAndRead IsReplaceable | engine IsInherited IsAddedLate IsRemovedAsUnread IsEnforced IsRequiredUntilDeleted }
+flags FieldFlags { IsRequired IsMethod IsPrivate IsImmutable IsBrand IsHidden IsNeverWritten MayBeDefinedAbove IsBrandOfMethods WasRequiredAndRead IsReplaceable KeepsFirstObject | engine IsInherited IsAddedLate IsRemovedAsUnread IsEnforced IsRequiredUntilDeleted }
 flags FieldForm { IsReadOnly IsNotEnumerable IsNotConfigurable IsAccessor }
 enum MethodKind { Method Getter Setter }
 enum ClassSide { Prototype Static }
@@ -20,7 +20,7 @@ record Layout wire extendedEngine {
 }
 
 enum VariableInitialization { Uninitialized Undefined Function }
-flags VariableFlags { IsImmutable IsReplaceable HoldsMock OriginalMayRun HoldsInstance GuardsInstance AllocatesInstance HasSeveralInstances MarksEvaluation }
+flags VariableFlags { IsImmutable IsReplaceable HoldsMock OriginalMayRun HoldsInstance GuardsInstance AllocatesInstance HasSeveralInstances MarksEvaluation KeepsFirstObject }
 record Variable wire {
     name: String? module: Module(Referrer) declared: DeclaredType initialization: VariableInitialization function: Function(Closure)? owner: Layout?
     flags: VariableFlags place: UInt32?

@@ -295,6 +295,8 @@ struct CompileInputs {
 
 WalkNotes notesOfSweptCode(TypeReader, const Code&, bool notesResolvedOperations, bool explainsOperations);
 
+struct SharingLedger;
+
 class CompileWorker {
     WTF_MAKE_NONCOPYABLE(CompileWorker);
 public:
@@ -306,7 +308,7 @@ public:
 
     std::optional<CompiledCode> compile(CodeUnit);
     bool walkAndSweep(CodeUnit);
-    bool walkAndSweep(CodeUnit, WalkMode);
+    bool walkAndSweep(CodeUnit, WalkMode, std::shared_ptr<SharingLedger> = nullptr);
 
     bool compile(CodeUnit unit, Vector<CompiledCode, 2>& finished) { return append(compile(unit), finished); }
 

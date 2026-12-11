@@ -212,6 +212,7 @@ void Flow::followModules()
             flow(at(body).thrown, m_escaped);
         else
             handToListeners(Side::Main, at(body).thrown);
+        mayPrintLater(unknownStep, at(body).thrown);
     }
 }
 

@@ -631,7 +631,7 @@ void MarkedSpace::addActiveWeakSet(WeakSet* weakSet)
     m_newActiveWeakSets.append(weakSet);
 }
 
-void MarkedSpace::didAddBlock(MarkedBlock::Handle* block)
+ALWAYS_INLINE void MarkedSpace::didAddBlockImpl(MarkedBlock::Handle* block)
 {
     // WARNING: This function is called before block is fully initialized. The block will not know
     // its cellSize() or attributes(). The latter implies that you can't ask things like
@@ -645,7 +645,12 @@ void MarkedSpace::didAddBlock(MarkedBlock::Handle* block)
     }
 }
 
-void MarkedSpace::didAllocateInBlock(MarkedBlock::Handle* block)
+void MarkedSpace::didAddBlock(MarkedBlock::Handle* block)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(didAddBlockImpl, block);
+}
+
+ALWAYS_INLINE void MarkedSpace::didAllocateInBlockImpl(MarkedBlock::Handle* block)
 {
     std::optional<Locker<Lock>> locker;
     if (threadsEnabled()) [[unlikely]]
@@ -654,6 +659,11 @@ void MarkedSpace::didAllocateInBlock(MarkedBlock::Handle* block)
         block->weakSet().remove();
         m_newActiveWeakSets.append(&block->weakSet());
     }
+}
+
+void MarkedSpace::didAllocateInBlock(MarkedBlock::Handle* block)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(didAllocateInBlockImpl, block);
 }
 
 void MarkedSpace::snapshotUnswept()

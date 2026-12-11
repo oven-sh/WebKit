@@ -32,9 +32,9 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     m_primitives = newConstant({ numberObject, stringObject, symbolObject });
     m_unknown = newConstant({ unknownObject });
     m_localValue = newConstant({ localObject });
-    for (Node* node : { &m_escaped, &m_exposed, &m_threads, &m_errors, &m_entriesOfThreads, &m_climbsFromUnknown, &m_leaksWayToThreads, &m_hooksStackTraces, &m_mayFindThreadUnseen, &m_threadsRunAnywhere })
+    for (Node* node : { &m_escaped, &m_exposed, &m_threads, &m_errors, &m_entriesOfThreads, &m_climbsFromUnknown, &m_takesAnyNameFromUnknown, &m_leaksWayToThreads, &m_hooksStackTraces, &m_threadsChangeErrorsOfEngine, &m_mayFindThreadUnseen, &m_threadsRunAnywhere })
         *node = newUnboundedNode();
-    for (Object* object : { &m_writesToUnknown, &m_writesToPrototypes, &m_takenFromUnknown, &m_aboveUnknown })
+    for (Object* object : { &m_writesToUnknown, &m_writesToPrototypes, &m_writesOfLibrary, &m_takenFromUnknown, &m_aboveUnknown, &m_maybeAboveUnknown })
         *object = newObject(ObjectKind::Plain);
     variables.grow(program.variables.size());
     bodiesOfModules.grow(program.modules.size());
@@ -92,6 +92,8 @@ Flow::Flow(const Facts& facts, const Limits& limits)
         const BuiltinUseRecord* use = findFactRow(facts.builtinUses(), entry.builtin.index(), &BuiltinUseRecord::builtin);
         mayListenForUncaught |= use && hasFlag(use->uses, BuiltinUse::Called);
     }
+    // With --unhandled-rejections the library warns of them.
+    bool warnsOfRejections =  std::ranges::any_of(program.builtinsUsedAtStart, [&](auto& use) { return builtins.tokenOf(use.builtin) == "WarningsOfRejections"_s; });
     whenFilled(m_climbsFromUnknown, [this] {
         watch(storedKeysOf(m_writesToUnknown), [this](Object place) { add(willStoreIn(m_writesToPrototypes, places[place.index()].key), unknownProperty); });
     });
@@ -106,8 +108,10 @@ Flow::Flow(const Facts& facts, const Limits& limits)
                 letThreadsSeeEscapeOf(error);
         });
     });
-    mayListenForUncaught |= facts.unseenCodeCanRun();
+    mayListenForUncaught |= warnsOfRejections || facts.unseenCodeCanRun();
     prepareLocalCode();
+    if (warnsOfRejections)
+        raise(m_hasListeners);
     if (facts.unseenCodeCanRun()) {
         add(m_hooksStackTraces, unknownObject);
         add(m_climbsFromUnknown, unknownObject);
@@ -116,6 +120,7 @@ Flow::Flow(const Facts& facts, const Limits& limits)
         if (std::ranges::any_of(facts.unseenCode(), [](auto& record) { return record.cause == UnseenCodeCause::ImportsUncompiledModule || record.cause == UnseenCodeCause::OptionAdmitsCode || record.cause == UnseenCodeCause::LoadsCodeByName; }))
             add(m_escaped, objectOf(Builtins::Thread));
     }
+    findWritesOfLibrary();
     followModules();
 }
 
@@ -642,8 +647,14 @@ void Flow::addWritesToPrototypes(Object object, Key key, Node found)
         return;
     auto addWrites = [=, this](Object writes) { flow(key == Slot::Prototype ? storedIn(writes, Key::anyText()) : foundIn(writes, key, Depth::Own), found); };
     addWrites(m_writesToPrototypes);
-    if (at(object).kind != ObjectKind::Plain && objectsOf(m_climbsFromUnknown).empty())
-        whenFilled(passesForUnknown(object), [=, this] { addWrites(m_writesToUnknown); });
+    if (at(object).kind == ObjectKind::Plain)
+        return;
+    watch(passesForUnknown(object), [=, this](Object world) {
+        addWrites(m_writesToUnknown);
+        // whenLibraryMayWriteTo() decides that for a callback.
+        if (world != localObject)
+            addWrites(m_writesOfLibrary);
+    });
 }
 
 Node Flow::foundIn(Object object, Key key, Depth depth)
@@ -656,7 +667,7 @@ Node Flow::foundIn(Object object, Key key, Depth depth)
     if (data.entry)
         return nodeOf(libraryProperty);
     Place& place = places[placeOf(object, key)];
-    if ((!key.isProperty() && key != Slot::Prototype && key.kind() != Key::Kind::Private) || (data.isView && key == Key::element()))
+    if (!key.isProperty() && key != Slot::Prototype && key.kind() != Key::Kind::Private)
         return place.stored;
     Node& kept = place.found[static_cast<size_t>(depth)];
     if (kept)
@@ -670,7 +681,8 @@ Node Flow::foundIn(Object object, Key key, Depth depth)
         return found;
     }
     bool isBuiltin = data.kind == ObjectKind::Builtin;
-    bool isConstant = isBuiltin && isConstantMember(object, key);
+    // See isNameTakenForElement(). A view can still inherit under those names.
+    bool isConstant = isBuiltin ? isConstantMember(object, key) : data.isView && key == Key::element();
     if (key.isWildcard()) {
         watch(storedKeysOf(object), [this, key, found](Object index) {
             if (matches(key, places[index.index()].key))
@@ -735,7 +747,7 @@ Node Flow::passesForUnknown(Object object)
 
 bool Flow::mayBeWrittenAsUnknown(Object object)
 {
-    return m_hasWrittenToUnknown && (!objectsOf(m_climbsFromUnknown).empty() || !objectsOf(at(object).passesForUnknown).empty());
+    return (m_hasWrittenToUnknown && !objectsOf(m_climbsFromUnknown).empty()) || !objectsOf(at(object).passesForUnknown).empty();
 }
 
 // A new prototype is as good as a write under every key.
@@ -813,6 +825,13 @@ bool Flow::followUnseenStartsOfThreads()
 
 void Flow::raiseReach(Object object, Reach reach)
 {
+    if (object == m_maybeAboveUnknown) {
+        if (reach != Reach::Escaped)
+            return;
+        watch(storedKeysOf(m_writesOfLibrary), [this](Object place) { didWriteToUnknown(places[place.index()].key); });
+        raise(m_storesObjectInUnknown);
+        return;
+    }
     if (object == m_aboveUnknown) {
         if (reach == Reach::Escaped)
             didWriteToUnknown(Slot::Prototype);
@@ -903,6 +922,17 @@ void Flow::leakContents(Object object, const Place& place, Object world)
                 return add(escaped, content);
             add(exposed, content);
             flow(isTaken, passesForUnknown(content));
+            // Unknown code asks a class for its species or its name, and so hands it to the getter.
+            if (at(object).kind == ObjectKind::Closure && at(content).isAccessor()) {
+                watch(storedIn(content, Slot::Target), [=, this](Object getter) {
+                    if (at(getter).function && !program.at(at(getter).function).thisParameterIndex())
+                        return;
+                    if (isLocal)
+                        raiseLocalReach(object, Reach::Escaped);
+                    else
+                        add(m_escaped, object);
+                });
+            }
         });
     }
 }
@@ -911,6 +941,41 @@ static bool writesAnyProperty(BuiltinID id)
 {
     return std::ranges::contains(std::initializer_list<BuiltinID> { Builtins::ObjectAssign, Builtins::ObjectDefineProperty, Builtins::ObjectDefineProperties, Builtins::ObjectSetPrototypeOf,
         Builtins::Reflect, Builtins::ReflectSet, Builtins::ReflectDefineProperty, Builtins::ReflectSetPrototypeOf }, id);
+}
+
+// The library climbs to prototypes only to read them. But it writes to its operands, which the program may have taken from there.
+void Flow::findWritesOfLibrary()
+{
+    auto writes = [&](Key key) { add(willStoreIn(m_writesOfLibrary, key), unknownProperty); };
+    // By the methods of arrays.
+    writes(Key::element());
+    bool writesAnyName = false;
+    for (uint32_t index = 0; index < program.functions.size(); ++index) {
+        FunctionID id(index);
+        const BodyIndex* body = facts.bodies().find(id);
+        if (!body || !isOfLibrary(id) || !facts.mayBeReached(id) || !program.at(program.at(id).module).body)
+            continue;
+        spend(writesAnyName ? 0 : body->numberOfValues());
+        for (uint32_t number = 0; number < body->numberOfValues(); ++number) {
+            BodyValue value = body->value(ValueID(number));
+            Opcode opcode = value.opcode();
+            auto isNamed = [&](std::initializer_list<BuiltinName> names) { return std::ranges::contains(names, builtinNameOf(keyOf(value.key()))); };
+            if (opcode == Opcode::ElemSet || opcode == Opcode::ElemDefine || (opcode == Opcode::Builtin && writesAnyProperty(value.builtin()))
+                || (opcode == Opcode::PropGet && isNamed({ BuiltinNames::assign, BuiltinNames::defineProperty, BuiltinNames::defineProperties, BuiltinNames::setPrototypeOf }))) {
+                writes(Key::anyText());
+                writes(Key::anySymbol());
+                if (!tellsLibraryApart())
+                    return;
+                writesAnyName = true;
+            }
+            if (opcode != Opcode::PropSet && opcode != Opcode::PropDefine)
+                continue;
+            if (opcode == Opcode::PropSet)
+                m_namesWrittenByLibrary.add(keyOf(value.key()).bits());
+            if (!writesAnyName)
+                writes(keyOf(value.key()));
+        }
+    }
 }
 
 void Flow::didLeakBuiltin(BuiltinID id)
@@ -974,8 +1039,8 @@ void Flow::whenInheritsFromUnknown(Node receiver, WTF::Function<void()>&& functi
 // For a read whose result the program does more with than call it.
 void Flow::willTakeByName(Node receiver, Key key)
 {
-    Node taken = willStoreIn(m_takenFromUnknown, key);
-    if (objectsOf(taken).empty() && (objectsOf(m_climbsFromUnknown).empty() || (tellsLibraryApart() && objectsOf(m_hooksLibrary).empty())))
+    Node taken = key.isTextWildcard() ? m_takesAnyNameFromUnknown : willStoreIn(m_takenFromUnknown, key);
+    if (objectsOf(taken).empty())
         watch(receiver, [this, taken](Object object) { flow(inheritsFromUnknown(object), taken); });
 }
 
@@ -992,8 +1057,8 @@ void Flow::willReadByName(Node receiver, Key key, Node result)
     if (!climbs && !findsWriter)
         return;
     whenInheritsFromUnknown(receiver, [=, this] {
-        if (findsHolder)
-            add(result, m_aboveUnknown);
+        if (findsHolder || key.isTextWildcard())
+            add(result, findsHolder ? m_aboveUnknown : m_maybeAboveUnknown);
         if (climbs)
             add(m_climbsFromUnknown, unknownObject);
         if (findsWriter)
@@ -1063,6 +1128,7 @@ void Flow::handToListeners(Side side, Node thrown)
 void Flow::reportUncaught(Step step, Node thrown)
 {
     handToListeners(sideOf(step), thrown);
+    mayPrintLater(step, thrown);
     uncaught.append(step);
     if (mayListenForUncaught && worldOf(step) == localObject)
         whenFilled(m_hasListeners, [=, this] { didRunUnknownCode(step, localObject); });
@@ -1095,6 +1161,11 @@ void Flow::access(const AccessData& data)
         } else if (at(object).isError && kind != AccessKind::Hold && (!key || key.isProperty())) {
             // It gets its stack when it is first asked about its properties.
             whenFilled(m_hooksStackTraces, [this, step] { didRunUnknownCode(step); });
+            auto isAddedLate = [&] {
+                return key.isTextWildcard() || std::ranges::any_of(std::array { "stack"_s, "line"_s, "column"_s, "sourceURL"_s, "originalLine"_s, "originalColumn"_s }, [&](ASCIILiteral name) { return key == keyNamed(name); });
+            };
+            if (sideOf(step) == Side::Thread && nodeOf(object) == errorOfEngine(step) && (kind != AccessKind::Read || isAddedLate()))
+                add(m_threadsChangeErrorsOfEngine, unknownObject);
         }
     });
 }
@@ -1109,6 +1180,9 @@ void Flow::lookUp(Step step, Node receiver, Key key, Depth depth, Node loaded, H
         }
         if (at(object).entry)
             return subscribe(memberOfLibrary(object, key), handler, object);
+        // The library keeps objects for all threads in its prototypes, and under its own symbols.
+        if (loaded && depth == Depth::Chain && tellsLibraryApart() && (object == m_aboveUnknown ? key.isProperty() && key != keyOf(BuiltinNames::name) : isUnknown(object) && key == Key::anySymbol()))
+            add(loaded, m_maybeAboveUnknown);
         if (key.isWildcard() && depth == Depth::Chain && isCoarse(step)) {
             add(m_climbsFromUnknown, unknownObject);
             escape(step, nodeOf(object));
@@ -1117,8 +1191,12 @@ void Flow::lookUp(Step step, Node receiver, Key key, Depth depth, Node loaded, H
         Node found = foundIn(object, key, depth);
         follows(found, loaded);
         subscribe(found, handler, object);
-        if (at(object).kind >= ObjectKind::Variable && !(at(object).isView && key == Key::element()))
-            subscribe(changesByUnknownCode(object, sideOf(step)), handler, object);
+        auto seeChanges = [=, this] { subscribe(changesByUnknownCode(object, sideOf(step)), handler, object); };
+        // Only a new prototype brings a view anything but numbers there.
+        if (at(object).isView && key == Key::element())
+            whenFilled(storedIn(m_writesToUnknown, Key::anyText()), seeChanges);
+        else if (at(object).kind >= ObjectKind::Variable)
+            seeChanges();
     });
 }
 
@@ -1168,7 +1246,7 @@ void Flow::store(Step step, Node base, Key key, Node value, AccessKind kind)
         access({ step, select(step, value, [](auto& data) { return data.isMadeByProgram() ? !data.layoutOfInstances : data.kind == ObjectKind::Unknown; }), key, AccessKind::Read, false, { }, { } });
     watch(base, [=, this](Object object) {
         const ObjectData& data = at(object);
-        if (data.isPrimitive() || object == m_aboveUnknown || (data.kind == ObjectKind::Builtin && isConstantMember(object, key)))
+        if (data.isPrimitive() || object == m_aboveUnknown || object == m_maybeAboveUnknown || (data.kind == ObjectKind::Builtin && isConstantMember(object, key)))
             return;
         if (data.entry)
             return storeInLibrary(step, object, key, value);
@@ -1324,7 +1402,9 @@ void Flow::forEachOwnKey(Step step, Node source, WTF::Function<void(Key)>&& func
         subscribe(storedKeysOf(object), handler, object);
         subscribe(changesByUnknownCode(object, sideOf(step)), handler, unknownObject);
         if (at(object).kind == ObjectKind::Builtin || at(object).kind == ObjectKind::Closure || at(object).kind == ObjectKind::Plain) {
-            whenFilled(storedKeysOf(m_writesToUnknown), [=, this] {
+            Node isWritten = join({ }, { passesForUnknown(object) });
+            whenFilled(storedKeysOf(m_writesToUnknown), [this, isWritten] { add(isWritten, unknownObject); });
+            whenFilled(isWritten, [=, this] {
                 for (Key key : { Key::anyText(), Key::anySymbol() })
                     subscribe(select(step, foundIn(object, key, Depth::Own), [](auto& data) { return data.kind == ObjectKind::UnknownProperty; }), handler, unknownObject);
             });
@@ -1665,7 +1745,7 @@ void Flow::callClosure(Object closure, Node calleeNode, const Call& call)
             raise(m_mayHoldGlobalObject);
     }
     if (auto index = function.newTargetParameterIndex())
-        flow(isByUnknownCode ? valueOf(worldOf(call.step)) : call.newTarget, callee.values[*index]);
+        flow(isByUnknownCode ? join({ }, { valueOf(worldOf(call.step)), nodeOf(closure) }) : call.newTarget, callee.values[*index]);
     unsigned count = function.numberOfPositionalParameters();
     for (unsigned i = 0; i < count; ++i)
         flow(call.argument(i), callee.values[function.firstParameterIndex() + i]);
@@ -1740,8 +1820,37 @@ void Flow::callModel(Object callee, BuiltinCallMode mode, const Call& given)
 }
 
 // The callee was read from call.thisValue under the key.
+// The receiver may be a prototype, or another object of the library that all threads have, and the method may keep something in it.
+void Flow::willCallMethodOfCommonObject(Object receiver, Key key)
+{
+    const ObjectData& data = at(receiver);
+    BuiltinName name = builtinNameOf(key);
+    auto isMemberOf = [&](BuiltinID holder) { return name && name != BuiltinNames::constructor && builtins.findOwnMember(holder, name); };
+    if (std::ranges::any_of(std::initializer_list<BuiltinID> { Builtins::FunctionPrototype, Builtins::NumberPrototype, Builtins::ObjectPrototype, Builtins::StringPrototype }, isMemberOf))
+        return;
+    if (data.entry) {
+        // Without `new`, a constructor fills the module or the class that it was found on.
+        auto text = key.kind() == Key::Kind::Text && key.number() >= Key::firstName ? program.string(StringID(key.number() - Key::firstName)) : std::span<const uint8_t>();
+        bool mayConstruct = (!text.empty() && isASCIIUpper(text[0])) || key == keyNamed("init"_s) || key == keyNamed("super_"_s);
+        if (mayConstruct || (data.part == PartOfEntry::Other && confinementOf(data.entry) != Confinement::KeepsForAll))
+            raise(m_patchesModules);
+        return;
+    }
+    if (!isMemberOf(Builtins::ArrayPrototype))
+        add(m_escaped, m_maybeAboveUnknown);
+    else if (std::ranges::contains(std::initializer_list<BuiltinName> { BuiltinNames::fill, BuiltinNames::push, BuiltinNames::splice, BuiltinNames::unshift }, name)) {
+        didWriteToUnknown(Key::element());
+        didWriteToUnknown(keyOf(BuiltinNames::length));
+        raise(m_storesObjectInUnknown);
+    }
+}
+
 void Flow::callMethod(Node callee, Key key, const Call& call)
 {
+    watch(call.thisValue, [this, key](Object receiver) {
+        if (receiver == m_aboveUnknown || receiver == m_maybeAboveUnknown || at(receiver).entry)
+            willCallMethodOfCommonObject(receiver, key);
+    });
     Handler callFound = groupReceivers(call.step, call.thisValue, [this, callee, key, call](Object found, Node group) {
         Call narrowed = call;
         narrowed.thisValue = at(found).entry ? select(call.step, group, [](auto& data) { return !data.entry || data.part == PartOfEntry::Prototype; }) : group;
@@ -1854,6 +1963,82 @@ void Flow::reject(Step step, Node promise, Node reason)
         raise(m_hooksLibrary);
         threadsMayMeetInLocalCode = true;
     });
+}
+
+// The host prints an error that nothing handles, while the other threads go on. If there may be a listener, it has escaped instead.
+
+void Flow::mayPrintLater(Step step, Node values)
+{
+    if (!followsPrinting())
+        return;
+    watch(values, [this, step](Object object) {
+        if (isUnknown(object) || (at(object).isMadeByProgram() && !at(object).isAccessor()))
+            addEdge(step, at(printerOf(object, step)).activation, EdgeKind::Later);
+    });
+}
+
+// Each object has a job of its own, so that a thread is taken to read only what its own errors lead to.
+Step Flow::printerOf(Object object, Step creator)
+{
+    if (Step known = m_printers.get(object.index()))
+        return known;
+    const ObjectData& data = at(object);
+    Step step = newStep(newActivation({ }, isUnknown(object) && object != unknownObject ? Side::Thread : data.side, creator), { }, 0, newUnboundedNode());
+    m_printers.add(object.index(), step);
+    if (isUnknown(object)) {
+        if (object == unknownObject)
+            callersOfUnknownCode.append(step);
+        else
+            didRunUnknownCode(step, localObject);
+        return step;
+    }
+
+    Node shown = at(step).thrown;
+    mayPrintLater(step, shown);
+    watch(changesByUnknownCode(object, data.side), [=, this](Object property) { add(shown, worldOf(step, property)); });
+    Node printed = born(step, object);
+    at(printed).isPrinted = true;
+    access({ step, printed, { }, AccessKind::Read, true, { }, { } });
+    watch(storedKeysOf(object), [=, this](Object index) {
+        const Place& place = places[index.index()];
+        if (place.key.isProperty() || place.key == Slot::MapKey || place.key == Slot::Value)
+            flow(place.stored, shown);
+    });
+
+    Node self = nodeOf(object);
+    for (Key key : { Key::anyText(), Key::anySymbol() }) {
+        watch(foundIn(object, key, Depth::WithoutBuiltinMembers), [=, this](Object found) {
+            if (at(found).kind == ObjectKind::Getter)
+                callModel(found, BuiltinCallMode::Get, { step, self, { }, { }, { }, shown });
+        });
+    }
+    // These are converted, and they are the only ones for which a getter of a prototype runs, if unknown code has defined one.
+    auto ask = [&](Key key) {
+        Node found = stale(foundIn(object, key, std::ranges::contains(m_errorsOfEngine, self) ? Depth::OwnWithoutBuiltinMembers : Depth::WithoutBuiltinMembers));
+        convert(step, select(step, found, [](auto& data) { return !data.isAccessor(); }));
+        watch(found, [=, this](Object accessor) {
+            if (isUnknownProperty(accessor))
+                add(shown, worldOf(step, accessor));
+            else if (at(accessor).kind == ObjectKind::Getter)
+                convert(step, get(step, self, key));
+        });
+    };
+    ask(keyOf(BuiltinNames::message));
+    if (!data.isError) {
+        for (Key key : { keyOf(BuiltinNames::name), keyNamed("sourceURL"_s), keyNamed("line"_s), keyOf(BuiltinNames::toStringTagSymbol), keyOf(BuiltinNames::size) })
+            ask(key);
+    }
+
+    auto isAnyOf = [&](std::initializer_list<BuiltinClassID> classes) { return std::ranges::contains(classes, data.builtinClass); };
+    if (isAnyOf({ BuiltinClasses::Map, BuiltinClasses::Set, BuiltinClasses::MapIterator, BuiltinClasses::SetIterator }))
+        flow(iterate(step, self), shown);
+    else if (data.is(BuiltinClasses::AggregateError))
+        flow(iterate(step, get(step, printed, BuiltinNames::errors)), shown);
+    else if (data.isOfHost || isAnyOf({ BuiltinClasses::Date, BuiltinClasses::RegExp, BuiltinClasses::String, BuiltinClasses::Number, BuiltinClasses::Boolean })) {
+        flow(invoke(step, self, BuiltinNames::toJSON), shown);
+        convert(step, self);
+    }
+    return step;
 }
 
 } } } } // namespace JSC::AOT::Typed::SharingAnalysis

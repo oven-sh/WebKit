@@ -352,7 +352,9 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
             pass(module);
         if (moduleStatus != ModuleStatus::Linked)
             return false;
-        if (!frames.isEmpty() && status(module) == ModuleStatus::Linked && passImporterEnteredAboveMock(module, root, context.stack)) [[unlikely]]
+        // Without threads such an import is entered by the loop below, which does not pass it.
+        bool isHereForItsClaim = claim && !frames.isEmpty() && !frames.last().evaluationList && !runsBesideMock && storedStatus(module) < StoredModuleStatus::InRecord && moduleData.kind == ModuleKind::SourceText && moduleData.isSimple() && !moduleData.hasDeferredRequest();
+        if (!frames.isEmpty() && !isHereForItsClaim && status(module) == ModuleStatus::Linked && passImporterEnteredAboveMock(module, root, context.stack)) [[unlikely]]
             return false;
         if (isMocked(module) && !runsBesideMock && !isPatchedByMock(module)) [[unlikely]] {
             setStatus(module, ModuleStatus::Evaluated);
@@ -5346,6 +5348,60 @@ ModuleID Modules::formThatRequireFinds(ModuleID target, bool& answersNamespace)
     return target;
 }
 
+void Modules::didRequireOnThisThread(ModuleID module)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    waitForOtherThreads(module);
+    RETURN_IF_EXCEPTION(scope, void());
+    if (storedStatus(module) == StoredModuleStatus::Evaluated)
+        unsafeMakeSpan(instance().modules.status, m_table.size())[module.index()] = static_cast<uint8_t>(StoredModuleStatus::Evaluated);
+}
+
+// In place of the start that the file has without threads. The code behind it reads `module.exports`, which may be a getter.
+void Modules::startCommonJSForCompiledCode(ModuleID file)
+{
+    VM& vm = *m_instance.vm;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    if (!isTestRun()) {
+        scope.release();
+        require(file, ModuleID(), RequiredBy::Referrer, nullptr, ReadsExports::No);
+        return;
+    }
+
+    // The facade of an imported file starts it too, and mocks tell that from a require().
+    ModuleClaim::waitFor(vm, &m_modulesWithRunningFactory);
+    RETURN_IF_EXCEPTION(scope, void());
+    std::unique_ptr<ModuleClaim> claim = claimEvaluation(file);
+    RETURN_IF_EXCEPTION(scope, void());
+    StoredModuleStatus stored = storedStatus(file);
+    bool begins = stored <= StoredModuleStatus::InRecord;
+    if (begins && (stored == StoredModuleStatus::InRecord || (m_table.hasSourceStamps() && !data(file).isOfLibrary() && !data(file).mayBeEvicted()))) {
+        begins = beginModuleInRecord(file);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+    if (begins) {
+        setStoredStatus(file, StoredModuleStatus::Evaluating);
+        if (std::optional<FunctionID> body = data(file).bodyFunction())
+            enterBody(file, *body);
+        // A record that was made meanwhile has taken the status over.
+        bool isEvaluating = status(file) == ModuleStatus::Evaluating;
+        if (Exception* exception = scope.exception()) [[unlikely]] {
+            if (isEvaluating)
+                didThrowInBody(file, exception->value());
+            return;
+        }
+        if (isEvaluating || storedStatus(file) != StoredModuleStatus::InRecord)
+            setStatus(file, ModuleStatus::Evaluated);
+        if (claim->wasSeenByOtherThread()) {
+            takeExportsAnew(moduleWithExportsOf(file));
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+    }
+    claim->finish(vm);
+    RETURN_IF_EXCEPTION(scope, void());
+    RELEASE_AND_RETURN(scope, didRequireOnThisThread(file));
+}
+
 JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy requiredBy, JSObject* staleRequirerObject, ReadsExports readsExports, JSObject* createdRequirerObject)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -5357,10 +5413,8 @@ JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy required
     JSValue required = requireAndKeepEntry(target, referrer, requiredBy, staleRequirerObject, readsExports, createdRequirerObject);
     RETURN_IF_EXCEPTION(scope, required);
     if (threadsEnabled()) [[unlikely]] {
-        waitForOtherThreads(target);
+        didRequireOnThisThread(target);
         RETURN_IF_EXCEPTION(scope, { });
-        if (storedStatus(target) == StoredModuleStatus::Evaluated)
-            unsafeMakeSpan(instance().modules.status, m_table.size())[target.index()] = static_cast<uint8_t>(StoredModuleStatus::Evaluated);
     }
     if (ofThread().requireWithDeletedEntry && ofThread().requireWithDeletedEntry == target && activeMock(target)) [[unlikely]] {
         didRemoveActiveMockEntry(target);
@@ -6114,6 +6168,15 @@ void Modules::evaluateCommonJS(ModuleID module)
     }
     if (m_mocks && isFileRequestedByOwnFactory(module)) [[unlikely]]
         m_filesEvaluatedByOwnFactory.set(module.index());
+    // The build can make an entry point import CommonJS files. Without threads its start runs them.
+    if (claim) [[unlikely]] {
+        for (const ModuleRequestData& request : m_table.requests(module)) {
+            if (request.isRequire || data(request.targetModule()).kind != ModuleKind::CommonJs)
+                continue;
+            evaluateCommonJS(request.targetModule());
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+    }
 
     // A thread that has imported the running file got the exports that it had so far. Who imports it later gets them all.
     auto completeExports = [&] {

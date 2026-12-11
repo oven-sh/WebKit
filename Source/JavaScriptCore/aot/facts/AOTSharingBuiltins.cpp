@@ -379,6 +379,10 @@ bool RowFollower::applyTimer(const BuiltinOverload& overload, Node result) const
     Node arguments = passed == BuiltinPlaceKind::Operand ? operand(*callback.spreadArguments.operand) : Node();
     flow.convert(m_call.step, m_call.argument(1));
     flow.store(m_call.step, result, Slot::Target, flow.join(m_call.step, { function, arguments }));
+    Node timer = flow.select(m_call.step, result, [](auto& data) { return data.isMadeByProgram(); });
+    flow.timers.append({ m_call.step, timer });
+    // Whoever has it can give it another function.
+    flow.get(job, flow.keepFor(job, timer), Key::anyText(), Depth::OwnWithoutBuiltinMembers);
     flow.call(flow.keepFor(job, function), flow.newCall(job, flow.keepFor(job, result), { }, flow.keepFor(job, arguments)));
     flow.reportUncaught(job, flow.at(job).thrown);
     return true;
@@ -1440,6 +1444,7 @@ bool Flow::callPromiseBuiltin(BuiltinID id, const Call& call)
         if (builtins.at(id).holder == Builtins::Promise)
             whenFilled(select(step, call.thisValue, [](auto& data) { return data.builtin != Builtins::Promise; }), [=, this] { callUnknown(call, worldOf(step)); });
         Node promise = newInstance(step, BuiltinClasses::Promise);
+        mayPrintLater(step, load(step, promise, Slot::Reason, AccessKind::Hold));
         if (id != Builtins::PromiseWithResolvers)
             flow(promise, call.result);
         return promise;
@@ -1574,10 +1579,9 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         handToListeners(Side::Thread, at(job).thrown);
         flow(m_hasListeners, m_runsLocalCode);
         // Without one the main thread prints it, while those jobs may run.
-        Step report = jobOf(job);
         Node promise = select(job, result, [](auto& data) { return data.is(BuiltinClasses::Promise); });
         Node failure = join(job, { at(job).thrown, load(job, promise, Slot::Reason, AccessKind::Hold) });
-        // One object stands for all errors of the engine, in every catch block. It is left out, or all of those would be shared.
+        // One object stands for all errors of the engine, in every catch block. It is left out if it can be, or all of those would be shared.
         Node ofEngine = m_errorsOfEngine[static_cast<size_t>(Side::Thread)];
         // So is the Local object, for the errors of the library. What callbacks throw comes back in its place, as do errors that it was given.
         whenFilled(select({ }, failure, [this](auto& data) { return &data == &at(localObject); }), [=, this] {
@@ -1592,7 +1596,9 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
             else if (object != objectsOf(ofEngine)[0] && object != localObject)
                 add(ofProgram, object);
         });
-        store(report, stale(frameOf(at(job).activation)), Slot::Reason, stale(ofProgram), AccessKind::Hold);
+        whenFilled(m_threadsChangeErrorsOfEngine, [=, this] { flow(ofEngine, ofProgram); });
+        failuresOfThreads.append({ job, ofProgram });
+        mayPrintLater(unknownStep, failure);
         return answer(thread);
     }
     case Builtins::ThreadCurrent.position():

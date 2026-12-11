@@ -209,7 +209,7 @@ inline void Structure::didCachePropertyReplacement(VM& vm, PropertyOffset offset
     firePropertyReplacementWatchpointSet(vm, offset, "Did cache property replacement");
 }
 
-inline WatchpointSet* Structure::propertyReplacementWatchpointSet(PropertyOffset offset)
+ALWAYS_INLINE WatchpointSet* Structure::propertyReplacementWatchpointSet(PropertyOffset offset)
 {
     ConcurrentJSLocker locker(m_lock);
     StructureRareData* rareData = tryRareData();
@@ -272,7 +272,7 @@ ALWAYS_INLINE void Structure::didAddProperty(VM& vm, PropertyName propertyName, 
 }
 
 template<Structure::ShouldPin shouldPin, typename Func>
-inline PropertyOffset Structure::add(VM& vm, PropertyName propertyName, unsigned attributes, NOESCAPE const Func& func)
+ALWAYS_INLINE PropertyOffset Structure::addImpl(VM& vm, PropertyName propertyName, unsigned attributes, NOESCAPE const Func& func)
 {
     ASSERT(!isCompilationThread());
     PropertyTable* table = ensurePropertyTable(vm);
@@ -309,6 +309,12 @@ inline PropertyOffset Structure::add(VM& vm, PropertyName propertyName, unsigned
 
     checkConsistency();
     return newOffset;
+}
+
+template<Structure::ShouldPin shouldPin, typename Func>
+inline PropertyOffset Structure::add(VM& vm, PropertyName propertyName, unsigned attributes, NOESCAPE const Func& func)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(template addImpl<shouldPin>, std::ref(vm), propertyName, attributes, std::cref(func));
 }
 
 template<Structure::ShouldPin shouldPin, typename Func>

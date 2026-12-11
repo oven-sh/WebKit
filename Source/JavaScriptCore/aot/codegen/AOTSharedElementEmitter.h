@@ -9,7 +9,11 @@
 
 #include "AOTBuiltinFamilyEmitter.h"
 
-namespace JSC { namespace AOT { namespace Typed {
+namespace JSC { namespace AOT {
+
+enum class SharedVector : bool;
+
+namespace Typed {
 
 // Operations on arrays and collections that another thread may change at any moment. Each finds out for itself what it needs to know about the storage.
 class SharedElementEmitter final : public BuiltinFamilyEmitter {
@@ -41,8 +45,25 @@ public:
     void checkLoads(const OperationContext&, unsigned firstMachineOperation);
     void checkCall(const OperationContext&, StubKey, std::optional<AOT::Entry> = std::nullopt);
 
+    // Whether every way to `use` has just made the object, and has given it to nothing else.
+    static bool isFirstUseOfNewObject(const Code&, ValueID use, ValueID object);
+    // Nothing unless it is a call of Object.assign() with such a target.
+    std::optional<Boxed> tryAssignToNewObject(const ValueContext& call, std::span<const Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction);
+    // For the forms of Atomics that take an object and a key. Nothing if it has no stub for that call.
+    std::optional<Boxed> tryCallAtomics(const ValueContext&, BuiltinID, std::span<const Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction);
+    // That of the VM.
+    void didReachSynchronizationPoint();
+
+    bool sharesRegExpMadeBy(const OperationContext&) const;
+    CellPointer markRegExpIfShared(const OperationContext&, CellPointer created);
+
 private:
     bool readsInLine(const OperationContext&);
+    bool readsElementInLine(const ValueContext&, ValueID base, ValueID position);
+    std::pair<CellPointer, Integer> cellAndIndexOrElse(const ValueContext&, ValueID base, ValueID position, LBasicBlock otherwise);
+    LValue loadElementOrElse(SharedVector, std::pair<CellPointer, Integer>, LBasicBlock otherwise, bool isRare);
+    Boxed findElementInLine(const ValueContext&, ValueID base);
+    Boxed tableOf(const ValueContext&);
     template<typename Emit> LValue loadWithoutLock(std::initializer_list<LValue> operands, LBasicBlock otherwise, bool isRare, Emit);
     Integer lengthOf(const OperationContext&, CellPointer array);
     Boxed positionOf(const ValueContext&);

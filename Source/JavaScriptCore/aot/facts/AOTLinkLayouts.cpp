@@ -608,8 +608,21 @@ static bool layWhatIsWrittenOnOneClosureInLinkLayouts(LinkFlow& flow, const Obse
         return false;
     if (!halvesInSightTakeNoReceiverInLinkLayouts(flow, change))
         return false;
-    if (change.setterInSight)
-        flow.addEdge(flow.laidOnClosuresOf(subject.function, change.key), flow.unseen());
+    if (!change.setterInSight)
+        return true;
+    auto handToSetter = [&](FunctionID holder) {
+        if (holder && flow.followsNamesOnClosuresOf(holder, change.key))
+            flow.addEdge(flow.laidOnClosuresOf(holder, change.key), flow.unseen());
+    };
+    handToSetter(subject.function);
+    // The functions below may inherit the setter, and a helper may copy the names of those above through it.
+    if (LayoutID made = flow.layoutOfConstructorFunction(subject.function)) {
+        for (LayoutID below : flow.program.layoutsExpectedBelow(made))
+            handToSetter(flow.program.at(below).constructor);
+        size_t stepsLeft = flow.program.layouts.size();
+        for (LayoutID above = flow.program.at(made).base; above && stepsLeft--; above = flow.program.at(above).base)
+            handToSetter(flow.program.at(above).constructor);
+    }
     return true;
 }
 

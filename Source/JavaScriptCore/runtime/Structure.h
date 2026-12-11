@@ -1116,7 +1116,10 @@ private:
     enum class ShouldPin : bool { No, Yes };
     template<ShouldPin, typename Func>
     PropertyOffset add(VM&, PropertyName, unsigned attributes, NOESCAPE const Func&);
+    template<ShouldPin, typename Func>
+    ALWAYS_INLINE PropertyOffset addImpl(VM&, PropertyName, unsigned attributes, NOESCAPE const Func&);
     PropertyOffset add(VM&, PropertyName, unsigned attributes);
+    WatchpointSet* ensurePropertyReplacementWatchpointSetImpl(VM&, PropertyOffset);
     void didAddProperty(VM&, PropertyName, unsigned attributes);
     template<ShouldPin, typename Func>
     PropertyOffset remove(VM&, PropertyName, NOESCAPE const Func&);
@@ -1174,7 +1177,7 @@ private:
         subscriptionFence();
         return result;
     }
-    JS_EXPORT_PRIVATE std::tuple<PropertyOffset, unsigned> getFromDictionaryWithLock(UniquedStringImpl*) const;
+    JS_EXPORT_PRIVATE NEVER_INLINE std::tuple<PropertyOffset, unsigned> getFromDictionaryWithLock(UniquedStringImpl*) const;
 
     void clearPreviousID()
     {

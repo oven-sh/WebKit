@@ -13,6 +13,7 @@
 #include "AOTAccessEmitter.h"
 #include "AOTArrayStorageForms.h"
 #include "AOTBarrierEmitter.h"
+#include "AOTBurstEmitter.h"
 #include "AOTCallEmitter.h"
 #include "AOTCallingConventions.h"
 #include "AOTCodeRecords.h"
@@ -137,7 +138,7 @@ GenerationResult CodeGenerator::run()
 
     if (code().hasLoops() && code().opcodesOfValues().contains(Opcode::IsElementPresent) && code().opcodesOfValues().contains(Opcode::IsPristine))
         findRowGuards();
-    if (code().hasLoops() && code().opcodesOfValues().contains(Opcode::HasArrayStorage))
+    if (code().hasLoops() && code().opcodesOfValues().contains(Opcode::HasArrayStorage) && !code().bursts())
         findKindsTried();
     findRopeTolerantStrings();
     findLoopCarriedNumbers();
@@ -814,6 +815,8 @@ void CodeGenerator::findSharedOperations()
 {
     m_blocksWithSharedOperations.clearAll();
     m_headsOfLoopsWithSharedOperations.clearAll();
+    m_turnsLeftInBurst = nullptr;
+    m_loadsInFrontOfBursts.shrink(0);
     for (BlockID id : m_order) {
         const Block& block = code().at(id);
         if (block.terminator.isShared()) {
@@ -1310,7 +1313,7 @@ ValueID CodeGenerator::findNextHeaderTest(ValueID test, Opcode opcode) const
     if (m_singlePredecessors[to.index()] != id || !next.parameters().empty() || next.isLoopHead || next.isEntry || next.isHandlerBlock())
         return { };
     ValueID later = testReadByBranchAlone(to, next.terminator);
-    if (!later || opcodeOf(later) != opcode)
+    if (!later || opcodeOf(later) != opcode || (opcode == Opcode::HasArrayStorage && code().at(later).isShared()))
         return { };
     ValueID array = withoutNames(code().at(test).operand(0));
     bool onlyNames = std::ranges::all_of(code().valuesOf(to), [&](ValueID value) {
@@ -1709,7 +1712,8 @@ void CodeGenerator::findRowGuards()
             continue;
         for (RowKind kind : { RowKind::Numbers, RowKind::Doubles, RowKind::Any }) {
             std::optional<RowGuard> guard = findRowGuardAt(id, kind);
-            if (!guard || isReadAfterRejoin(*guard))
+            auto meetsThreads = [&](BlockID checking) { return m_blocksWithSharedOperations.get(checking.index()); };
+            if (!guard || isReadAfterRejoin(*guard) || meetsThreads(id) || guard->checkBlocks.containsIf(meetsThreads))
                 continue;
             if (!m_rows)
                 m_rows = std::make_unique<CheckedRows>();
@@ -3369,6 +3373,9 @@ NEVER_INLINE void CodeGenerator::dispatchWatched(const ValueContext& context)
     } else
         dispatch(context);
 
+    if (m_fencesPublication && !m_hasFailed && currentBlockIsOpen() && emitter<BarrierEmitter>().maySubscribe(context))
+        emitter<BarrierEmitter>().fenceAfterSubscription();
+
     m_mayPublishNewCells = userMayPublishIt;
     if (userMayPublishIt && !m_hasFailed && currentBlockIsOpen() && effectsOf(context).mayCollect)
         m_out.fence();
@@ -3699,8 +3706,18 @@ void CodeGenerator::generateBranchCondition(const TerminatorContext& terminator,
         condition = read;
     ValueContext context(terminator.block(), condition, code().at(condition), handlerOf(terminator.block()));
     context.m_branchTargets = targets;
+    const bool fencesEdges = m_fencesPublication && emitter<BarrierEmitter>().maySubscribe(context);
+    if (fencesEdges) [[unlikely]]
+        context.m_branchTargets = BranchTargets { { m_out.newBlock(), targets.taken.edgeClass() }, { m_out.newBlock(), targets.notTaken.edgeClass() } };
     generate(context);
     RELEASE_ASSERT(m_hasFailed || !currentBlockIsOpen());
+    if (!fencesEdges || m_hasFailed) [[likely]]
+        return;
+    for (auto [fenced, target] : { std::pair { context.branchTargets().taken, targets.taken }, std::pair { context.branchTargets().notTaken, targets.notTaken } }) {
+        m_out.appendTo(fenced.block());
+        emitter<BarrierEmitter>().fenceAfterSubscription();
+        m_out.jump(target.block());
+    }
 }
 
 NEVER_INLINE ValueID CodeGenerator::readLeftToBranchOnItsTruthSlow(BlockID id, std::span<const ValueID> values, ValueID test)
@@ -3729,7 +3746,7 @@ std::optional<CodeGenerator::WaysOfTruth> CodeGenerator::waysOfTruthOf(const Val
     BlockID id = read.block();
     const Block& block = code().at(id);
     std::span<const ValueID> behind = read.operationsBehind();
-    if (block.isInLoop || m_headOfTurnsLaidOut || behind.size() != 1)
+    if (block.isInLoop || m_headOfTurnsLaidOut || behind.size() != 1 || (m_fencesPublication && read.isShared()))
         return std::nullopt;
     static constexpr OpcodeSet tests { Opcode::ToBoolean, Opcode::TypeTest };
     auto testOfEnd = [&](BlockID tested, const Block& ended) -> const Operation* {
@@ -4475,7 +4492,14 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
         const RowGuard* checkingGuard = findCheckingGuard(id);
         for (ValueID value : code().valuesOf(id)) {
             const Operation& operation = code().at(value);
-            if (operation.isShared()) [[unlikely]] {
+            if (const Bursts::Part* part = BurstEmitter::partOf(code(), value)) [[unlikely]] {
+                if (operation.opcode == Opcode::BurstGoesOn && (!loop.poll || loop.poll == value)) {
+                    loop.poll = value;
+                    continue;
+                }
+                if (part->slotTaken || loop.storesAheadOfTests || operation.opcode == Opcode::PutModuleVariable || operation.opcode == Opcode::PutEnvironmentField)
+                    return false;
+            } else if (operation.isShared()) [[unlikely]] {
                 // Each turn that is laid out makes these where they stand.
                 static constexpr OpcodeSet accessesOfSlots { Opcode::ShapeTest, Opcode::IsSlotFilled, Opcode::GetSlot, Opcode::PutSlot };
                 if (operation.opcode == Opcode::GetModuleVariable || operation.opcode == Opcode::GetEnvironmentField)
@@ -6025,6 +6049,8 @@ Range CodeGenerator::boundsOnEntry(const CountedLoop& loop, Range bounds, Range 
 
 void CodeGenerator::emitFirstConditions(CountedLoop& loop)
 {
+    if (loop.poll && opcodeOf(loop.poll) == Opcode::BurstGoesOn)
+        return;
     BlockID head = m_order[loop.positionOfHead];
     const Terminator& end = code().at(loop.asking).terminator;
     if (!loop.bound || loop.testsAtEnd || !m_exitsOfUnrolledLoop.contains(code().at(end.notTaken()).to))
@@ -6405,14 +6431,16 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
         }
         return nullptr;
     };
-    bool pollsBetweenStretches = loop.poll && loop.mostTurns > turnsBetweenPolls;
+    const bool isBurst = loop.poll && opcodeOf(loop.poll) == Opcode::BurstGoesOn;
+    const int32_t turnsInStretch = isBurst ? BurstEmitter::turnsBetweenPauses : turnsBetweenPolls;
+    bool pollsBetweenStretches = loop.poll && loop.mostTurns > turnsInStretch;
     bool countsUp = loop.step > 0;
     auto holdsOf = [&](LValue counter, LValue limit) {
         return askCounter(loop.relation, counter, limit);
     };
     LValue endOfStretch = pollsBetweenStretches ? m_out.phiIn(turns, phisOfEntry[indexOfCounter]->type()) : nullptr;
     auto endOfStretchFrom = [&](LValue counter, LValue lastStart) {
-        LValue behindStretch = m_out.add(counter, m_out.constantOfType(counter->type(), turnsBetweenPolls * loop.step));
+        LValue behindStretch = m_out.add(counter, m_out.constantOfType(counter->type(), turnsInStretch * loop.step));
         return m_out.select(countsUp ? m_out.lessThan(behindStretch, lastStart) : m_out.greaterThan(behindStretch, lastStart), behindStretch, lastStart);
     };
 
@@ -6662,7 +6690,7 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
     leavesTurnsLaidOut = true;
     if (comesBack || (headOfRest != writtenHead && !noTurnComesToNextFront))
         m_unrolledLoopBlocks = collectLoopBlocks(loop);
-    if (loop.poll && code().blockOf(loop.poll) != head)
+    if (loop.poll && code().blockOf(loop.poll) != head && !isBurst)
         m_valuesLeftOutOfTurnsLaidOut.append(loop.poll);
     for (const LoopCarriedValueStore& store : loop.loopCarriedValueStores) {
         if (store.box)
@@ -6973,7 +7001,15 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
             storeLoopCarriedValue(store, sum ? m_out.doubleAdd(sum->base, m_out.intToDouble(sum->added)) : forWrittenLoop(store.indexOfParameter, valuesBehindTurns[store.indexOfParameter]));
         }
         Vector<ValueID, 4> leftOut = std::exchange(m_valuesLeftOutOfTurnsLaidOut, { });
-        generateValue(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), false, { });
+        if (isBurst) [[unlikely]] {
+            ValueContext guard(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), nullptr);
+            SetForScope<const OperationContext*> whileAsking(m_operation, &guard);
+            BurstEmitter(*this).askBetweenStretches(guard, blockHandingOver(comesBack ? phisIntoWritten : phisOfRest, comesBack ? intoWritten : headOfRest, [&](size_t index) {
+                const SumOfIntegers* sum = sumAt(index);
+                return sum ? m_out.doubleAdd(sum->base, m_out.intToDouble(sum->added)) : forWrittenLoop(index, wordCutAtExit(valuesBehindTurns[index]));
+            }));
+        } else
+            generateValue(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), false, { });
         m_valuesLeftOutOfTurnsLaidOut = WTF::move(leftOut);
         m_out.setOrigin(Machine::Origin());
     }

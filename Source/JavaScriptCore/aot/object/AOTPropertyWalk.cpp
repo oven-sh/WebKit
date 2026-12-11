@@ -1003,7 +1003,7 @@ bool ordinaryGetOwnPropertySlot(JSGlobalObject* globalObject, JSObject* object, 
     return JSObject::getOwnPropertySlot(object, globalObject, name, slot);
 }
 
-Presence tryGetOwnValue(JSObject* object, UniquedStringImpl* name, JSValue& value)
+static ALWAYS_INLINE Presence tryGetOwnValueImpl(JSObject* object, UniquedStringImpl* name, JSValue& value)
 {
     SharedCellLocker locker { cellToLock(object) };
     ASSERT(isCompiledObject(object));
@@ -1019,6 +1019,11 @@ Presence tryGetOwnValue(JSObject* object, UniquedStringImpl* name, JSValue& valu
             return Presence::Present;
     }
     return typed.hasExtraProperties() ? Presence::Unknown : Presence::Absent;
+}
+
+Presence tryGetOwnValue(JSObject* object, UniquedStringImpl* name, JSValue& value)
+{
+    return JSC_CALL_WITH_COPY_FOR_THREADS(tryGetOwnValueImpl, object, name, std::ref(value));
 }
 
 static void findDescriptorFields(VM& vm, RuntimeLayoutTable& layouts, const LayoutData& layout, DescriptorFields& found)

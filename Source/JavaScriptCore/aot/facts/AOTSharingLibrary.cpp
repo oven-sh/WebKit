@@ -46,7 +46,7 @@ void Flow::prepareLocalCode()
             return lose();
         whenLibraryMayWriteTo(object, WTF::move(lose));
         add(m_exposed, object);
-        raise(passesForUnknown(object));
+        add(passesForUnknown(object), localObject);
         whenFilled(m_runsLocalCode, [this, object] {
             keptByLibrary.append(object);
             add(m_locallyExposed, object);
@@ -77,7 +77,7 @@ void Flow::prepareLocalCode()
         for (BuiltinID member : builtins.membersOf(Builtins::GlobalThis)) {
             const Builtin& entry = builtins.at(member);
             if (entry.kind == BuiltinKind::Namespace && entry.name)
-                whenFilled(foundIn(m_takenFromUnknown, keyOf(entry.name), Depth::Own), [this, member] { mayHoldAsUnknown(builtins.canonicalID(member)); });
+                whenFilled(join({ }, { foundIn(m_takenFromUnknown, keyOf(entry.name), Depth::Own), m_takesAnyNameFromUnknown }), [this, member] { mayHoldAsUnknown(builtins.canonicalID(member)); });
         }
     });
     for (const BuiltinUseRecord& use : facts.builtinUses()) {
@@ -92,7 +92,7 @@ void Flow::prepareLocalCode()
     }
     for (const BuiltinMarkedEntry& entry : builtins.marked(BuiltinMark::NamesCommonObject)) {
         Key key = keyOf(builtins.at(entry.builtin).name);
-        Node isNamed = join({ }, { foundIn(m_takenFromUnknown, key, Depth::Own), storedIn(m_writesToUnknown, key), m_copiesFromUnknown });
+        Node isNamed = join({ }, { foundIn(m_takenFromUnknown, key, Depth::Own), m_takesAnyNameFromUnknown, storedIn(m_writesToUnknown, key), m_copiesFromUnknown });
         flow(isNamed, m_holdsObjectOfLibrary);
         whenBothFilled(m_mayReachCommonObject, isNamed, [this] { raise(m_hooksLibrary); });
     }
@@ -156,7 +156,7 @@ void Flow::handToLocalCode(Object object)
 {
     if (at(object).kind != ObjectKind::Closure || at(object).side != Side::Main)
         return raiseLocalReach(object, Reach::Escaped);
-    raise(passesForUnknown(object));
+    add(passesForUnknown(object), localObject);
     raiseLocalReach(object, Reach::Exposed);
     whenLibraryMayWriteTo(object, [this, object] { raiseLocalReach(object, Reach::Escaped); });
 }
@@ -171,6 +171,15 @@ void Flow::whenLibraryMayWriteTo(Object closure, WTF::Function<void()>&& functio
             whenFilled(select({ }, place.stored, [](auto& data) { return !data.isPrimitive() && (data.kind != ObjectKind::Builtin || data.isOfHost); }), [this, reasons] { raise(reasons); });
     });
     whenFilled(reasons, WTF::move(function));
+}
+
+// Where it expects an object it seldom refuses a function.
+bool Flow::libraryMayAddToFunction(Key key)
+{
+    BuiltinName name = builtinNameOf(key);
+    if (name == BuiltinNames::prototype || (name && builtins.findOwnMember(Builtins::FunctionPrototype, name)))
+        return false;
+    return key.isWildcard() || m_namesWrittenByLibrary.contains(key.bits());
 }
 
 // A function that is not followed is called on something that it was not found on.
@@ -229,7 +238,7 @@ void Flow::raiseLocalReach(Object object, Reach reach)
     ObjectData& data = at(object);
     if (object == unknownObject || object == unknownProperty || data.is(BuiltinClasses::Thread) || data.is(BuiltinClasses::ThreadLocal))
         return raise(m_hooksLibrary);
-    if (object == m_aboveUnknown || data.entry)
+    if (object == m_aboveUnknown || object == m_maybeAboveUnknown || data.entry)
         return raiseReach(object, reach);
     if (data.kind == ObjectKind::Builtin && reach == Reach::Escaped) {
         didLeakBuiltin(data.builtin);
@@ -508,7 +517,7 @@ void Flow::didLoseValueOfLibrary(Object object, Reach reach)
         return;
     // It may be a built-in under another name.
     raise(m_climbsFromUnknown);
-    if (part == PartOfEntry::Prototype)
+    if (part == PartOfEntry::Prototype || part == PartOfEntry::Other)
         raise(m_hooksLibrary);
     flow(m_storesObjectInUnknown, patchesOf(entry));
     if (!isModule) {

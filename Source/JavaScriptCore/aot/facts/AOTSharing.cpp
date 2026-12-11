@@ -27,6 +27,7 @@ struct SharingTables {
     struct OfFunction {
         const BodyIndex* body { nullptr };
         Vector<OfValue> values; // Empty if the body was not followed.
+        Vector<uint32_t> positionsOfSharedRegExps; // Sorted.
         Sharing operations { Sharing::Confined };
         Sharing call { Sharing::Confined };
         Sharing closures { Sharing::Confined };
@@ -51,6 +52,8 @@ struct SharingTables {
     bool mayChangeStorageOfSharedViews { true };
     Vector<Wire::SharingRemarkRecord> remarks;
     bool namesRestrict { false };
+    BitVector keysDeletedByProgram;
+    BitVector keysDeletedByLibrary;
 };
 
 namespace SharingAnalysis {
@@ -61,7 +64,7 @@ static void raise(Sharing& sharing, Sharing other) { sharing = std::max(sharing,
 using Events = uint64_t;
 static constexpr Events allEvents = std::numeric_limits<Events>::max();
 static constexpr Events eventOfUnknownCode = 1;
-static constexpr Events endOfThread = 2; // No step has it, so it is only in the age of a reference that may be of any age.
+static constexpr Events endOfThread = 2; // Or of its function. No step has it, so it is only in the age of a reference that may be of any age.
 
 // There is one main thread, and any number of others.
 enum class Use : uint8_t { MainReads = 1 << 0, MainWrites = 1 << 1, ThreadReads = 1 << 2, ThreadWrites = 1 << 3 };
@@ -185,6 +188,7 @@ private:
     bool mayEscapeOnlyAsResult(Object);
     void publish(Object, Events, Step);
     void publish(Step, Node);
+    void publishTimersInResults();
     void publishContents();
     void findEventsOfCalls();
     Vector<Events> eventsOnWaysFromDominators(Activation, const Vector<Events>& ofBlocks);
@@ -666,6 +670,38 @@ void Classifier::publishContents()
     }
 }
 
+// refresh() wakes the thread of a timer, so joining that thread does not take over what the timer has.
+void Classifier::publishTimersInResults()
+{
+    if (std::ranges::none_of(m_flow.timers, [&](auto timer) { return m_flow.sideOf(timer.step) == Side::Thread; }))
+        return;
+    BitVector reached;
+    Vector<Object> pending;
+    auto reach = [&](Node node) {
+        for (Object object : m_flow.objectsOf(node)) {
+            if (m_flow.at(object).isMadeByProgram() && !reached.set(object.index()))
+                pending.append(object);
+        }
+    };
+    for (uint32_t index = 0; index < m_objects.size(); ++index) {
+        if (m_flow.objects[index].kind == ObjectKind::Outcome)
+            pending.append(Object(index));
+    }
+    while (!pending.isEmpty()) {
+        const ObjectData& data = m_flow.at(pending.takeLast());
+        for (uint32_t place : data.places)
+            reach(m_flow.places[place].stored);
+        if (data.kind == ObjectKind::Frame)
+            std::ranges::for_each(m_flow.at(data.coroutine).values, reach);
+    }
+    for (auto [step, node] : m_flow.timers) {
+        for (Object timer : m_flow.objectsOf(node)) {
+            if (m_flow.sideOf(step) == Side::Thread && reached.get(timer.index()))
+                publish(timer, allEvents, step);
+        }
+    }
+}
+
 void Classifier::findEventsOfCalls()
 {
     Vector<Activation> worklist;
@@ -745,8 +781,8 @@ void Classifier::ageUses()
     for (uint32_t index = 0; index < m_flow.nodes.size(); ++index) {
         Node node(index);
         const NodeData& data = m_flow.at(node);
-        if (data.isStale)
-            age(node, allEvents);
+        if (data.isStale || data.isPrinted)
+            age(node, data.isStale ? allEvents : ~endOfThread);
         if (!data.step || m_ages[index] == allEvents || !m_flow.holdsObjectsOfProgram(node))
             continue;
         const StepData& step = m_flow.at(data.step);
@@ -825,6 +861,11 @@ bool Classifier::findWhatIsPublished()
             publish(edge.from, m_flow.at(edge.to).frame);
         }
     }
+    for (auto [step, node] : m_flow.failuresOfThreads) {
+        for (Object object : m_flow.objectsOf(node))
+            publish(object, endOfThread, step);
+    }
+    publishTimersInResults();
     do {
         m_hasChanged = false;
         findWhatRunsOffMainThread();
@@ -897,7 +938,9 @@ bool Classifier::revealEscapesToThreads(unsigned round)
         return m_flow.letThreadsSeeEveryEscape() || hasRevealed;
 
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
-        if (m_flow.objects[index].reach == Reach::Escaped && m_objects[index].publishedBy & ~endOfThread)
+        // A getter can let the failure of a thread escape when that is printed, and the thread may have jobs left.
+        Events unseen = m_flow.objects[index].escapesDirectly && m_flow.followsPrinting() ? 0 : endOfThread;
+        if (m_flow.objects[index].reach == Reach::Escaped && m_objects[index].publishedBy & ~unseen)
             hasRevealed |= m_flow.letThreadsSeeEscapeOf(Object(index));
     }
     constexpr unsigned mostRounds = 2;
@@ -1040,6 +1083,12 @@ void Classifier::findRaces()
         note(prototype, access.key, m_offMainThread.contains(access.step), { false, true });
     });
 
+    // The flow has no value for what the library leaves in a callback.
+    for (const AccessData& access : m_flow.accesses) {
+        if (threadsRunLocalCode() && access.loaded && access.key && access.key.isProperty() && m_flow.libraryMayAddToFunction(access.key))
+            writesToLibrary |= std::ranges::any_of(m_flow.objectsOf(access.base), [&](Object object) { return m_flow.at(object).localReach == Reach::Exposed && std::ranges::contains(m_flow.objectsOf(m_flow.at(object).passesForUnknown), localObject); });
+    }
+
     bool writesToLocal = !writtenAsLocal.isEmpty();
     bool writesToUnknown = !writtenAsUnknown.isEmpty();
     // Both worlds have the prototypes and the other common objects of the library.
@@ -1108,7 +1157,7 @@ void Classifier::findRaces()
         }
         const OfObject& state = at(object);
         // Local code may be the first to ask a function for its prototype.
-        if (const ObjectData& data = m_flow.at(object); data.kind == ObjectKind::Closure && data.localReach == Reach::Exposed && !m_flow.objectsOf(data.passesForUnknown).empty() && (!access.key || access.key.isProperty()))
+        if (const ObjectData& data = m_flow.at(object); data.kind == ObjectKind::Closure && data.localReach == Reach::Exposed && m_flow.mayBeHeldAsUnknown(object) && (!access.key || access.key.isProperty()))
             return judge(access.step, object, Sharing::Shared);
         // The host adds to its own objects on any thread.
         if (state.isAlwaysShared || (m_flow.at(object).kind == ObjectKind::Builtin && m_flow.at(object).isOfHost && state.isUsedByThreads && m_flow.at(access.step).runsUnknownCode))
@@ -1162,6 +1211,16 @@ void Classifier::findRaces()
 
 // The answers.
 
+// For what mayBeSteppedByRunTime() refuses. The other helpers of iterations are called by the walk, which can do without them.
+static BuiltinID helperThatRunTimeIteratesWith(const BodyValue& value)
+{
+    if (value.opcode() == Opcode::AppendSpread)
+        return Builtins::CompilerHelpersAppendIterable;
+    if (value.opcode() == Opcode::IteratorOpen && value.as<Opcode::IteratorOpen>().isDestructuring())
+        return Builtins::CompilerHelpersTakeFromIterable;
+    return { };
+}
+
 // The library is unknown code, but for the functions behind a built-in, which touch what the call of the built-in does.
 void Classifier::fillLibrary(SharingTables& tables, Sharing most)
 {
@@ -1173,8 +1232,7 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
         const RuntimeFunctionData& data = builtins.at(entry.id);
         if (data.role != RuntimeFunctionRole::HostBuiltin) {
             ofBuiltins.append(entry.function);
-            auto isHelper = [&](BuiltinID id) { return builtins.at(id).flags.contains(BuiltinFlag::IsCompilerHelper); };
-            if (data.implements.empty() || std::ranges::any_of(data.implements, isHelper))
+            if (data.implements.empty())
                 helpers.append(entry.function);
         }
         for (BuiltinID id : data.implements) {
@@ -1194,9 +1252,22 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
                 worklist.append(entry.function);
         }
     }
-    // The walk and the run time pick helpers by themselves.
+    // The walk picks these by itself. Of %CompilerHelpers% it asks canCallCompilerHelper(), or they are behind the built-in that they stand for.
     if (most == Sharing::Shared)
         worklist.appendVector(helpers);
+    for (uint32_t index = 0; index < m_steps.size(); ++index) {
+        const StepData& step = m_flow.steps[index];
+        if (!step.isOperation || m_steps[index].sharing != Sharing::Shared)
+            continue;
+        const ActivationData& activation = m_flow.at(step.activation);
+        BodyValue value = m_flow.facts.bodies().at(activation.function).value(ValueID(step.position));
+        auto isSteppedByRunTime = [&](Object object) {
+            const BuiltinClassID classes[] { BuiltinClasses::Array, BuiltinClasses::Map, BuiltinClasses::Set, BuiltinClasses::ArrayIterator, BuiltinClasses::MapIterator, BuiltinClasses::SetIterator };
+            return isString(object) || std::ranges::contains(classes, m_flow.at(object).builtinClass);
+        };
+        if (BuiltinID helper = helperThatRunTimeIteratesWith(value); helper && !std::ranges::all_of(m_flow.objectsOf(activation.values[value.iterableOperand().index()]), isSteppedByRunTime))
+            worklist.appendVector(m_flow.functionsBehind(helper));
+    }
     BitVector shared;
     while (!worklist.isEmpty()) {
         FunctionID function = worklist.takeLast();
@@ -1210,6 +1281,8 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
                 worklist.appendVector(m_flow.functionsBehind(builtins.canonicalID(value.builtin())));
             else if (value.opcode() == Opcode::PropGet)
                 worklist.appendVector(functionsByText.get(m_program.at(value.key()).text.bits()));
+            else if (BuiltinID helper = helperThatRunTimeIteratesWith(value))
+                worklist.appendVector(m_flow.functionsBehind(helper));
         }
     }
 
@@ -1318,6 +1391,7 @@ void Classifier::fill(SharingTables& tables)
                 tables.kinds[static_cast<size_t>(kind)] = sharing;
         };
         raiseKind(SharedKind::Promise, { BuiltinClasses::Promise, BuiltinClasses::AsyncGenerator });
+        raiseKind(SharedKind::RegExp, { BuiltinClasses::RegExp });
         raiseKind(SharedKind::Generator, { BuiltinClasses::Generator });
         raiseKind(SharedKind::AsyncGenerator, { BuiltinClasses::AsyncGenerator });
         raiseKind(SharedKind::Array, { BuiltinClasses::Array, BuiltinClasses::Arguments, BuiltinClasses::ArrayIterator });
@@ -1386,6 +1460,12 @@ void Classifier::fill(SharingTables& tables)
         }
     }
     for (SharingTables::OfFunction& row : tables.functions) {
+        static constexpr OpcodeSet mayMakeRegExp { Opcode::NewRegExp, Opcode::Call, Opcode::CallList, Opcode::Construct, Opcode::ConstructList };
+        for (uint32_t index = 0; index < row.values.size(); ++index) {
+            if (ValueID id(index); row.values[index].value == Sharing::Shared && !row.body->isParameter(id) && mayMakeRegExp.contains(row.body->opcodeOf(id)))
+                row.positionsOfSharedRegExps.append(row.body->value(id).position());
+        }
+        std::ranges::sort(row.positionsOfSharedRegExps);
         if (!row.body) {
             row.operations = row.call = Sharing::Shared;
             row.mayRunOffMainThread = true;
@@ -1595,6 +1675,14 @@ Sharing SharingFacts::lookUpKind(SharedKind kind) const
     return m_tables->kinds.isEmpty() ? Sharing::Shared : m_tables->kinds[static_cast<size_t>(kind)];
 }
 
+bool SharingFacts::sharesRegExpMadeAt(FunctionID function, uint32_t position) const
+{
+    if (ofKind(SharedKind::RegExp) != Sharing::Shared)
+        return false;
+    auto* row = m_tables->find(function);
+    return !row || !row->body || std::ranges::binary_search(row->positionsOfSharedRegExps, position);
+}
+
 bool SharingFacts::lookUpMayChangeStorageOfSharedViews() const
 {
     return m_tables->mayChangeStorageOfSharedViews;
@@ -1653,14 +1741,34 @@ static bool someBodyNamesRestrict(const Facts& facts)
     return false;
 }
 
+bool SharingFacts::isNamedByDeletion(PropertyKeyID key, bool isOfLibrary) const
+{
+    return m_tables && key && (m_tables->keysDeletedByProgram.get(key.index()) || (isOfLibrary && m_tables->keysDeletedByLibrary.get(key.index())));
+}
+
+static void collectDeletedKeysForSharing(const Facts& facts, SharingTables& tables)
+{
+    const Program& program = facts.program();
+    for (uint32_t index = 0; index < facts.linked().functions.size(); ++index) {
+        FunctionID function(index);
+        if (!facts.linked().functions[index].isReached)
+            continue;
+        for (const SummaryChange& change : facts.summaries().at(function).changes) {
+            if (change.kind == SummaryChange::Kind::Deletes && change.key)
+                (isLibraryCode(program, program.at(function)) ? tables.keysDeletedByLibrary : tables.keysDeletedByProgram).set(change.key.index());
+        }
+    }
+}
+
 SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
 {
     auto tables = makeUnique<SharingTables>();
     tables->namesRestrict = someBodyNamesRestrict(facts);
+    collectDeletedKeysForSharing(facts, *tables);
     bool explains = hasFlag(build.options().reports, Wire::ReportSet::Sharing);
     // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
     bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); });
-    if (namesThreads && !hasFlag(build.options().testing, Wire::TestingSwitch::ShareEverything)) {
+    if (namesThreads && !hasFlag(build.options().sharingSwitches, Wire::SharingSwitch::ShareEverything)) {
         if (SharingAnalysis::analyze(facts, explains, *tables))
             return SharingFacts(WTF::move(tables));
     }

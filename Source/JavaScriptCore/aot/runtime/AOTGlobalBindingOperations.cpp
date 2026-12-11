@@ -243,6 +243,14 @@ JSC_DEFINE_JIT_OPERATION(operationAOTSetFreeNameSloppy, void, (Instance* instanc
     OPERATION_RETURN(scope);
 }
 
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStoreFirstObject, void, (Instance*, uint64_t place, EncodedJSValue object))
+{
+    auto* word = std::bit_cast<EncodedJSValue*>(place);
+    EncodedJSValue found = WTF::atomicLoad(word);
+    if (JSValue held = JSValue::decode(found); !held || !held.isCell())
+        WTF::atomicCompareExchangeStrong(word, found, object);
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTCheckEvaluation, void, (Instance* instance))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTCheckEvaluation);

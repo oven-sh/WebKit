@@ -166,7 +166,7 @@ struct ObjectData {
     Node self;
     Node givenConstructor; // Filled once the program stores under that name. A prototype has one from the start that is not enumerable.
     Node storedKeys; // Its members are indexes of places.
-    Node passesForUnknown; // Filled if the program may hold it as the Unknown object, though it has not escaped and nothing climbs.
+    Node passesForUnknown; // Filled if the program may hold it as the Unknown object, though it has not escaped. Unknown code may be handed it then.
     Node inheritsFromUnknown;
     std::array<Node, 2> changesByUnknownCode; // By the Side that looks. Holds unknownProperty and localProperty at most.
     Vector<uint32_t> places;
@@ -180,6 +180,7 @@ struct NodeData {
     Key literal;
     bool isNeverNullish { false };
     bool isStale { false }; // Anything may have happened since its objects were made.
+    bool isPrinted { false }; // Stale, but the failure of a thread brings its objects only to other native code.
     bool outlastsStep { false };
 };
 
@@ -305,10 +306,14 @@ public:
     bool tellsLibraryApart() const { return m_limits.tellsLibraryApart; }
     bool isUnknown(Object object) { return at(object).kind == ObjectKind::Unknown; }
     bool isUnknownProperty(Object object) { return at(object).kind == ObjectKind::UnknownProperty; }
+    // Otherwise whatever may be printed has escaped to the listeners.
+    bool followsPrinting() const { return !mayListenForUncaught || tellsLibraryApart(); }
+    bool mayBeHeldAsUnknown(Object object) { return !objectsOf(at(object).passesForUnknown).empty() || !objectsOf(m_takesAnyNameFromUnknown).empty(); }
     bool hasListeners() { return !objectsOf(m_hasListeners).empty(); }
     bool holdsObjectOfLibrary() { return !objectsOf(m_holdsObjectOfLibrary).empty(); }
     bool runsCodeWhenRead(Object);
     Vector<BuiltinID> membersToLock();
+    bool libraryMayAddToFunction(Key);
     bool mayOverlap(Key, Key); // No key stands for all.
     Key keyOf(PropertyKeyID) const;
     Key keyOf(BuiltinName name) const { return keyOf(program.keyOf(name)); }
@@ -335,6 +340,8 @@ public:
     Vector<Reaction> reactions;
     Vector<Step> callersOfUnknownCode; // As they were found, so causes come before their consequences.
     Vector<Step> uncaught;
+    Vector<NodeAtStep> failuresOfThreads;
+    Vector<NodeAtStep> timers;
     Vector<NodeAtStep> changesOfHostState;
     Vector<NodeAtStep> changesOfStorage;
     Vector<Node> restricted;
@@ -458,6 +465,7 @@ private:
     void willReadByName(Node receiver, Key, Node result);
     void willTakeByName(Node receiver, Key);
     void didWriteToUnknown(Key);
+    void findWritesOfLibrary();
     void didRunUnknownCode(Step, Object world = unknownObject);
     Node valueOf(Object world) { return world == localObject ? m_localValue : m_unknown; }
     Node sinkOf(Step step, Object world) { return world == localObject ? m_local : sideOf(step) == Side::Main ? m_escapedIndirectly : m_escaped; }
@@ -465,7 +473,10 @@ private:
     void callUnknown(const Call&, Object world = unknownObject);
     void reportUncaught(Step, Node);
     void callUnknownProperty(Object, Call);
+    void willCallMethodOfCommonObject(Object receiver, Key);
     void handToListeners(Side, Node);
+    void mayPrintLater(Step, Node);
+    Step printerOf(Object, Step creator);
 
     // Properties.
     void access(const AccessData&);
@@ -605,6 +616,7 @@ private:
     MapOfWords<Activation> m_commonActivations;
     MapOfWords<unsigned> m_numberOfCopies;
     MapOfWords<Step> m_jobs;
+    MapOfWords<Step> m_printers;
     MapOfWords<std::pair<Node, Node>> m_conversions;
     MapOfWords<Vector<Call, 1>> m_nestedCalls;
     MapOfWords<bool> m_runsStatefulLibrary;
@@ -615,6 +627,7 @@ private:
     BitVector m_entriesOfModules;
     BitVector m_lockableModules;
     SetOfWords m_edges;
+    SetOfWords m_namesWrittenByLibrary;
     Vector<uint16_t> m_positionsOfBuiltins; // In Builtins, by BuiltinID.
     BitVector m_modulesThatNameThread;
     BitVector m_exposedModules;
@@ -642,9 +655,11 @@ private:
     std::array<Node, 2> m_errorsOfEngine; // By Side.
     Object m_writesToUnknown; // Has unknownProperty under the keys that the program writes on the Unknown object.
     Object m_writesToPrototypes; // Has unknownProperty under the keys that unknown code may write on Exposed and built-in objects.
+    Object m_writesOfLibrary; // The same for the keys that unknown code may write on what it is handed.
     Object m_takenFromUnknown; // Has something under the keys that the program reads of the Unknown object, and not just for a call.
     Object m_aboveUnknown; // Goes with each prototype or constructor that is read of the Unknown object, to tell if unknown code gets one.
     Object m_spelledInStrings; // Has something under the names of built-ins that the program has as strings.
+    Object m_maybeAboveUnknown; // Likewise with what is read of it under a computed name.
     Object m_writesToLibrary; // Has something under the keys where the program stores objects in values of the library.
     Object m_writesToBuiltins; // Has unknownProperty under the keys where it stores objects in built-ins that those may be, or inherit from.
     Object m_readFromUnknown; // These two have something under the keys that are read in their world.
@@ -654,6 +669,7 @@ private:
     Node m_climbsFromUnknown;
     Node m_leaksWayToThreads;
     Node m_hooksStackTraces;
+    Node m_threadsChangeErrorsOfEngine; // Or read what is added to them when they are printed.
     Node m_mayFindThreadUnseen;
     Node m_threadsRunAnywhere;
     Node m_runsLocalCode;
@@ -669,6 +685,7 @@ private:
     Node m_copiesFromUnknown;
     Node m_hooksLoader;
     Node m_usesInstanceWithoutRow;
+    Node m_takesAnyNameFromUnknown;
     Node m_libraryWritesToOperands;
 };
 

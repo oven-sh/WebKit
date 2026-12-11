@@ -26,7 +26,7 @@ static constexpr uint8_t leavesOwedErrorMarkOfSweep = static_cast<uint8_t>(Sweep
 static constexpr uint8_t pollsForNothingMarkOfSweep = static_cast<uint8_t>(SweepMark::PollsForNothing);
 static_assert(!OptionSet<SweepMark> { SweepMark::IsNeeded, SweepMark::ReleasesOperand, SweepMark::LaterBarrierCovers, SweepMark::LeavesOwedError, SweepMark::PollsForNothing, SweepMark::LaterFenceCovers, SweepMark::OwnerIsYoung }.containsAny(OptionSet<SweepMark>::fromRaw(passedByMarkOfSweep)));
 
-static constexpr OpcodeSet operationsThatSweepNeverDrops { Opcode::LoopHint, Opcode::CountExecution, Opcode::CheckProof, Opcode::EndCellLifetime, Opcode::ReleaseList, Opcode::PrefetchElements, Opcode::AskObjectAgain, Opcode::CheckSharing, Opcode::EnterBodyThatRunsOnce, Opcode::CallBuiltin };
+static constexpr OpcodeSet operationsThatSweepNeverDrops { Opcode::LoopHint, Opcode::BeginBurst, Opcode::BurstGoesOn, Opcode::EndBurst, Opcode::CountExecution, Opcode::CheckProof, Opcode::EndCellLifetime, Opcode::ReleaseList, Opcode::PrefetchElements, Opcode::AskObjectAgain, Opcode::CheckSharing, Opcode::EnterBodyThatRunsOnce, Opcode::CallBuiltin };
 
 static constexpr OpcodeSet operationsThatSweepKeepsForTheirOperand { Opcode::MarkEnvironmentEscaped, Opcode::ReleaseEnvironment, Opcode::ReleaseArray };
 static_assert(OperandIndex::ReleaseArray::array == OperandIndex::ReleaseEnvironment::environment);
@@ -1073,6 +1073,7 @@ void Sweep::putOperationsNeededLateInOrder()
     AOT::sort(m_operationsNeededLate, { }, [](const OperationInBlock& late) {
         return std::tuple(late.block, late.operation);
     });
+    BitVector isInOrder;
     for (size_t first = 0, end = 0; first < m_operationsNeededLate.size(); first = end) {
         BlockID id = m_operationsNeededLate[first].block;
         while (end < m_operationsNeededLate.size() && m_operationsNeededLate[end].block == id)
@@ -1089,6 +1090,17 @@ void Sweep::putOperationsNeededLateInOrder()
         for (size_t index = firstInOrder; index < order.size(); ++index) {
             bool takesEarly = early < endOfEarly && (late == end || order[early] < m_operationsNeededLate[late].operation);
             order[index] = takesEarly ? order[early++] : m_operationsNeededLate[late++].operation;
+        }
+        // What Code::prepend() has added has a higher number than the operations behind it.
+        if (code.bursts()) [[unlikely]] {
+            for (ValueID value : order.subspan(firstInOrder))
+                isInOrder.set(value.index());
+            size_t index = order.size();
+            for (ValueID value = block.m_last; value; value = code.at(value).previous) {
+                if (isInOrder.get(value.index()))
+                    order[--index] = value;
+            }
+            RELEASE_ASSERT(index == firstInOrder);
         }
         block.m_firstInOrder = firstInOrder;
         block.m_numberInOrder = numberInOrder;
