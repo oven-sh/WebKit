@@ -390,7 +390,7 @@ under way as if all its cells had been allocated since that began.
 
 Without threads, eden can be twice the old generation or more. Cells do not move, so a heap that is growing ends up with all the garbage of
 its last eden as holes. Once a thread has been started, eden is limited to an eighth of the heap (`updateLimitOfEden()`), but to no less than
-512 MB (a 32nd of a small machine's memory), than the threads' shares, than what keeps its pauses to a tenth of the running time, or than
+32 MB (a 32nd of a small machine's memory), than the threads' shares, than what keeps its pauses to a tenth of the running time, or than
 the last full collection freed of the old generation. Full collections, and the point where marking stops being concurrent, still go by
 the size without the limit. A full collection that is due waits for less than a whole eden, so a heap that only grows has more of them.
 
