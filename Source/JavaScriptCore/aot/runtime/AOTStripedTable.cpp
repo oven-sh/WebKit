@@ -16,6 +16,7 @@
 #include "JSCInlines.h"
 #include "JSMapInlines.h"
 #include "JSSetInlines.h"
+#include "JSThread.h"
 #include "LargeCellReserve.h"
 #include <numeric>
 #include <wtf/MallocSpan.h>
@@ -404,7 +405,8 @@ struct alignas(64) Contention {
 
     Lock lock;
     JSCell* owner { nullptr };
-    VM* firstThread { nullptr };
+    VM* firstVM { nullptr };
+    uint64_t firstThread { 0 };
     bool hasSecondThread { false };
     uint32_t writes { 0 };
     std::atomic<double> endOfPause { 0 };
@@ -431,6 +433,9 @@ struct SampledStrings {
     {
         // The period varies, so that a loop of reads and writes is sampled at both.
         countdown = 255 - ++jitter % 23;
+        // If Threads move, a table of another VM may be this Thread's alone. Code for one thread is slow with stripes.
+        if (Options::useJSThreadMigration())
+            return;
         auto* collection = static_cast<JSOrderedHashTable<MapTraits>*>(sampled);
         if (key->length() > StripedTable::Text::maxLength || !collection->hasCompactStorage() || Thread::currentSingleton().stack().contains(sampled) || &sampled->owningVM() == &vm)
             return;
@@ -837,11 +842,12 @@ NEVER_INLINE void StripedTable::noteContention(VM& vm, JSCell* owner, unsigned w
         if (contention.writes)
             return;
         contention.owner = owner;
-        contention.firstThread = &vm;
+        contention.firstVM = &vm;
+        contention.firstThread = JSThread::currentID(vm);
         contention.hasSecondThread = false;
     }
-    // A thread that reads the table of another sets the shared bit even if it is alone.
-    contention.hasSecondThread |= isHeld || contention.firstThread != &vm;
+    // A thread that reads the table of another sets the shared bit even if it is alone. So does one that has moved away from the VM of its own table.
+    contention.hasSecondThread |= isHeld || (contention.firstVM != &vm && contention.firstThread != JSThread::currentID(vm));
     if (!writes || (contention.writes += writes) < Options::contendedWritesToStripeMap() || !contention.hasSecondThread || of(owner))
         return;
     contention.owner = nullptr;
