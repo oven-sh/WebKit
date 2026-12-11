@@ -1209,7 +1209,7 @@ void readRowArraysInPreheader(Walker& walker, BlockID inputHead)
         if (access.opcode() != Opcode::ElemGet && access.opcode() != Opcode::ElemSet && !readsLength)
             return { };
         ValueID row = valueThatEntersLoopInListReadsInLoops(index, access.objectOperand(), firstValueOfLoop);
-        return row && row.index() >= firstValueOfLoop && !index.isParameter(row) && index.opcodeOf(row) == Opcode::ElemGet && index.loopOf(index.blockOf(row)) == loop && !isSharedOperation(walker, row) && !isSharedOperation(walker, access.id()) ? row : ValueID();
+        return row && row.index() >= firstValueOfLoop && !index.isParameter(row) && index.opcodeOf(row) == Opcode::ElemGet && index.loopOf(index.blockOf(row)) == loop && (isInBurst(walker) || (!isSharedOperation(walker, row) && !isSharedOperation(walker, access.id()))) ? row : ValueID();
     };
     bool storesElements = false;
     bool preservesHolders = std::ranges::all_of(index.membersOf(loop), [&](BlockID member) {
@@ -8034,27 +8034,35 @@ void buildTestsOfListsReadInLoop(Walker& walker, BlockID inputHead, std::span<co
         }
         if (classOfView && isAskedOfCell && (isToldByItsStructure || aspects.contains(PristineAspects::Storage)))
             noteKnown(walker, KnownNote::ViewOverMemoryThatNoOtherThreadGrows, list.name, { }, 0, LocationMasks(), 1);
-        if (hasOneFallback && !classOfView && !isConvertedInPreheader(list)) {
+        if (hasOneFallback && !classOfView && !isConvertedInPreheader(list) && !isInBurstOverLists(walker)) {
             if (!checkStorage(list))
                 return;
             listsChecked.quickSet(&list - found.lists.begin());
         }
     }
+    auto convertLists = [&] {
+        for (const HoistedArrayGuard& list : found.lists) {
+            if (!isConvertedInPreheader(list))
+                continue;
+            Draft convert(Opcode::ConvertToDoubleStorage, origin);
+            walker.chooseConservativeFields(convert);
+            convert.setArrayOperand(list.name);
+            walker.buildConversionBeforeLoop(WTF::move(convert), inputHead);
+            walker.count(StatisticID::ArraysConvertedToDoubleStorage);
+        }
+    };
+    // A burst holds a list from the test of its storage on, and can take no lock then.
+    const bool convertsFirst = isInBurstOverLists(walker);
+    if (convertsFirst)
+        convertLists();
     for (HoistedArrayGuard& list : found.lists) {
         if (!isConvertedInPreheader(list) && !listsChecked.quickGet(&list - found.lists.begin()) && !checkStorage(list))
             return;
     }
     if (skippedGuard && !genericStart && !continueIfGuardPasses(walker, walker.build(WTF::move(*skippedGuard)), genericStart))
         return;
-    for (const HoistedArrayGuard& list : found.lists) {
-        if (!isConvertedInPreheader(list))
-            continue;
-        Draft convert(Opcode::ConvertToDoubleStorage, origin);
-        walker.chooseConservativeFields(convert);
-        convert.setArrayOperand(list.name);
-        walker.buildConversionBeforeLoop(WTF::move(convert), inputHead);
-        walker.count(StatisticID::ArraysConvertedToDoubleStorage);
-    }
+    if (!convertsFirst)
+        convertLists();
     for (const HoistedArrayGuard& list : found.lists) {
         std::optional<uint64_t> fills = list.isWritable || isConvertedInPreheader(list) ? findKnown(walker, KnownNote::LoopAppendsToLiteral, list.name, { }, inputHead.index()) : std::nullopt;
         std::optional<uint64_t> wouldFill = fills && *fills >> 32 == walker.currentFunction().index() ? findKnown(walker, KnownNote::CapacityForRemainingIterations, list.name, { }, inputHead.index()) : std::nullopt;
