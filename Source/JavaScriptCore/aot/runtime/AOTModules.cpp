@@ -4595,6 +4595,8 @@ JSObject* Modules::createNamespace(ModuleID module, ModulePhase phase, bool shou
     if (hasInstances(module)) [[unlikely]] {
         ensureInstance(module);
         RETURN_IF_EXCEPTION(scope, nullptr);
+        if (JSObject* createdMeanwhile = threadsEnabled() ? namespaceIfCreated(module, phase) : nullptr)
+            return createdMeanwhile;
     }
     bool isRequired = phase == ModulePhase::Evaluation && m_modulesMarkedAsRequired.get(module.index());
     if (JSObject* ofInstance = !activeMock(module) || ofThread().moduleWhoseOwnNamespaceIsMade == module ? namespaceInInstance(module, phase) : nullptr) {
@@ -8047,7 +8049,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTIsLinkedBelow, size_t, (Instance* 
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTMockSeenBy, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer, uint32_t reader))
 {
-    return JSValue::encode(modulesOf(*instance).mockSeenBy(ModuleID(module), ModuleID(referrer), ModuleID(reader)));
+    JSObject* mock = modulesOf(*instance).mockSeenBy(ModuleID(module), ModuleID(referrer), ModuleID(reader));
+    return JSValue::encode(mock ? JSValue(mock) : jsUndefined());
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTNamespaceSeenBy, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer, uint32_t reader))
