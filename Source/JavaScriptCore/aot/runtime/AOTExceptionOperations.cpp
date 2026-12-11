@@ -32,6 +32,7 @@
 #include "AOTObjectModel.h"
 #include "AOTOperationData.h"
 #include "AOTOperationScope.h"
+#include "AOTOwnership.h"
 #include "AOTPoisonedCell.h"
 #include "AOTPrimitives.h"
 #include "AOTProgramStrings.h"
@@ -487,7 +488,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTCheckFreshResult, void, (Instance*
         finding = "the result is the first argument"_s;
     else if (!returned.cells.add(cell).isNewEntry)
         finding = "an earlier call that is also declared fresh returned the same object"_s;
-    else if (collections == collectionsBefore && !heap.collectionScope() && cell->cellState() != CellState::DefinitelyWhite)
+    else if (collections == collectionsBefore && !heap.collectionScope() && cell->cellState() != CellState::DefinitelyWhite && (Ownership::tagOf(cell) < Ownership::Unowned || heap.isMarked(cell)))
         finding = "the result survived a collection that ended before the call"_s;
     if (finding.isNull())
         return;

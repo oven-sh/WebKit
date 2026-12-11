@@ -942,6 +942,11 @@ bool SlotAccessEmitter::storeMayNeedLock(const ValueContext& value, const FieldA
     });
 }
 
+static bool sharedStoreIsExpectedToCreate(const ValueContext& value)
+{
+    return value.opcode() == Opcode::PutSlotOrAdd && value->isExpectedToCreate();
+}
+
 // Goes on where it has not stored.
 void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell, const FieldAccess& access, Operand stored, const Type& storedType, LBasicBlock isStored)
 {
@@ -953,7 +958,7 @@ void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell
         return;
 
     const bool needsStorage = needsStorageFor(slot, storedType);
-    const bool overwrites = slot.isOutOfLine() && !value->isExpectedToCreate() && representsAbsentAsZero(slot.representation) && needsStorage;
+    const bool overwrites = slot.isOutOfLine() && !sharedStoreIsExpectedToCreate(value) && representsAbsentAsZero(slot.representation) && needsStorage;
     auto testStep = [&] { return testLikeliestKeyOrderStep(cell, setOfMembersWithField(access), singleElementSpan(access.key)); };
     const bool creates = value.opcode() == Opcode::PutSlotOrAdd && mayCreateListedField(access) && testStep();
     if (!overwrites && !creates)
@@ -991,7 +996,7 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
     const PlacedSlot& slot = access.slot;
     LBasicBlock isStored = newBlock();
     LBasicBlock done = newBlock();
-    const bool asksOwnerFirst = slot.isOutOfLine() || value->isExpectedToCreate();
+    const bool asksOwnerFirst = slot.isOutOfLine() || sharedStoreIsExpectedToCreate(value);
     if (asksOwnerFirst)
         storeAsOwner(value, cell, access, stored, storedType, done);
 
@@ -1005,7 +1010,7 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
         LBasicBlock overwrites = newBlock();
         LBasicBlock creates = newBlock();
         CellPointer base = baseOfSlot(cell, access);
-        branch(slots.holdsAbsent(slots.addressOf(base, slot, locationOfSlotAccess(access)), slot.representation), { edgeToCreation(creates, value->isExpectedToCreate()), normalEdge(overwrites) });
+        branch(slots.holdsAbsent(slots.addressOf(base, slot, locationOfSlotAccess(access)), slot.representation), { edgeToCreation(creates, sharedStoreIsExpectedToCreate(value)), normalEdge(overwrites) });
         m_out.appendTo(overwrites);
         slots.storeSlot(base, slot, locationOfSlotAccess(access), stored, nullptr, storedType);
         m_out.jump(isStored);

@@ -1749,7 +1749,7 @@ static PlannedLayout planLayoutForSlotPlan(const Program& program, const Facts& 
 
 MentionedKeys findMentionedKeys(const Program&, const Facts&, const ParallelLoops&);
 void planKeys(const Program&, const MentionedKeys&, BuildContext&, SlotPlanParts&);
-Vector<ClosureForm> chooseClosureForms(const Program&, const Facts&);
+Vector<ClosureForm> chooseClosureForms(const Program&, const Facts&, bool checksSharing);
 BitVector findFunctionsWhoseClosuresGetOnlyListedNames(const Program&, const LinkTables&);
 BitVector findFunctionsWhosePrototypePropertyStaysAsMade(const Program&, const LinkTables&);
 
@@ -1975,7 +1975,7 @@ SlotPlanParts computeSlotPlanParts(Program& program, const Facts& facts, BuildCo
         },
         [&] { environmentsHandedBack = findEnvironmentsHandedBack(program, facts, build); },
         [&] {
-            parts.closureForms = chooseClosureForms(program, facts);
+            parts.closureForms = chooseClosureForms(program, facts, AOT::hasFlag(build.options().sharingSwitches, Wire::SharingSwitch::CheckSharingAtRunTime));
             parts.functionsWhoseClosuresGetOnlyListedNames = findFunctionsWhoseClosuresGetOnlyListedNames(program, facts.linked());
             parts.functionsWhosePrototypePropertyStaysAsMade = findFunctionsWhosePrototypePropertyStaysAsMade(program, facts.linked());
         },

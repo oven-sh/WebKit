@@ -647,10 +647,10 @@ void generateThroughProxy(StubAssembler& jit)
         isClosure.link(&jit);
         loadOperandsOfTrap();
         if (entersClosure) {
-        if (jit.options().usesThreads)
-            jit.callStub(callValueCell(operations.numberOfArguments));
-        else
-            enterClosure(offsetOfSlimClosureWord);
+            if (jit.options().usesThreads)
+                jit.callStub(callValueCell(operations.numberOfArguments));
+            else
+                enterClosure(offsetOfSlimClosureWord);
             hasCalled.link(&jit);
         } else
             jit.callStub(callValueCell(operations.numberOfArguments));
