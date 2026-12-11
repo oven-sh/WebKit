@@ -239,20 +239,21 @@ const FieldData* RuntimeLayoutTable::field(VM& vm, const LayoutData& layout, Uni
 {
     if (name->isSymbol() && !layout.hasFieldsWithSymbolKeys && !static_cast<SymbolImpl*>(name)->isPrivate())
         return nullptr;
-    if (!threadsEnabled()) [[likely]] {
-        if (const CachedField& cached = placeOfCachedField(layout.shape, name); cached.shape == layout.shape && cached.name == name) [[likely]]
-            return cached.field;
-    }
+    if (threadsEnabled()) [[unlikely]]
+        return m_state.ofCurrentThread().objects->layouts.fieldOnOwnThread(vm, layout, name);
+    return fieldOnOwnThread(vm, layout, name);
+}
+
+const FieldData* RuntimeLayoutTable::fieldOnOwnThread(VM& vm, const LayoutData& layout, UniquedStringImpl* name)
+{
+    ASSERT(&m_state == &m_state.ofCurrentThread());
+    if (const CachedField& cached = placeOfCachedField(layout.shape, name); cached.shape == layout.shape && cached.name == name) [[likely]]
+        return cached.field;
     return fieldSlow(vm, layout, name);
 }
 
 NEVER_INLINE const FieldData* RuntimeLayoutTable::fieldSlow(VM& vm, const LayoutData& layout, UniquedStringImpl* name)
 {
-    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(layouts, fieldSlow(vm, layout, name));
-    if (threadsEnabled()) [[unlikely]] {
-        if (const CachedField& cached = placeOfCachedField(layout.shape, name); cached.shape == layout.shape && cached.name == name)
-            return cached.field;
-    }
     if (!name->isSymbol() && !identifiersOf(m_state.instance).numberOf(name))
         return nullptr;
     CachedField& cached = placeOfCachedField(layout.shape, name);

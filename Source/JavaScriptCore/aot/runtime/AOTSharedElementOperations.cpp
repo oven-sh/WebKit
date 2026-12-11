@@ -61,11 +61,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTFindInSharedWeakCollection, Encode
     if (!key.isCell())
         return encodedJSValue();
     if (collection->type() == JSWeakSetType)
-        return uncheckedDowncast<JSWeakSet>(collection)->has(key.asCell()) ? lookupKey : encodedJSValue();
-    auto* map = cellArgument<JSWeakMap>(collection, Entry::operationAOTFindInSharedWeakCollection);
-    SharedCellLocker locker { map };
-    JSValue value = map->get(key.asCell());
-    return !value.isUndefined() || map->has(key.asCell()) ? JSValue::encode(value) : encodedJSValue();
+        return JSValue::encode(uncheckedDowncast<JSWeakSet>(collection)->findWithThreads(key.asCell()));
+    return JSValue::encode(cellArgument<JSWeakMap>(collection, Entry::operationAOTFindInSharedWeakCollection)->findWithThreads(key.asCell()));
 }
 
 // Threads that step one iterator of the engine get each value once. The mark of a closed iterator stands for the end.

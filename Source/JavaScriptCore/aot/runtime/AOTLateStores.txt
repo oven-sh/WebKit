@@ -14,6 +14,7 @@ late store | object/AOTMappedCopyInlines.h | storeBitsOfWidth | 3 | the helper i
 late store | object/AOTMappedCopyInlines.h | tryCopyByFieldMapWithoutFrame | 7 | it goes on only where the state of the target lies above the instance's threshold, which no state does while the collector marks, and nothing in it can stop for the collector
 late store | object/AOTObjectAssign.cpp | FieldStoreRun::tryStoreEveryProperty | 2 | one into words of the stack; one into the target, whose barrier both callers run where a cell was stored
 late store | object/AOTObjectAssign.cpp | storeNewExtraPropertiesFromOrdinaryObject | 1 | a new object, filled in front of setExtraProperties(), which begins with the fence
+late store | object/AOTObjectAssign.cpp | tryAssignPropertiesToOpenObject | 1 | it writes to a word on the stack, to find out whether the slot can hold the value
 late store | object/AOTObjectAssign.cpp | tryCopyFollowingPlan | 8 | the test at its head, as in tryCopyByFieldMapWithoutFrame(): it goes on only where the state of the target lies above the instance's threshold, which no state does while the collector marks, and nothing in it can stop for the collector
 late store | object/AOTObjectAssign.cpp | tryFillEmptySlotsAsBefore | 2 | the return between takes back what was stored; the way on has the target's barrier where cells may be stored
 late store | object/AOTObjectAssign.cpp | tryReadInOtherWay | 1 | a word of the stack

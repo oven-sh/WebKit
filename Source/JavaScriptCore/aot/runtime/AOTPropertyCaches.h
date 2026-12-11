@@ -433,6 +433,7 @@ public:
     bool mayObjectPrototypeStopStore(uint32_t identifierNumber) const { return m_objectPrototypeStoreStoppers[identifierNumber / 64] >> identifierNumber % 64 & 1; }
     const AbsenceFilter& absenceFilterFor(StructureID id) const { return m_absenceFilters[AbsenceFilter::indexFor(id.bits())]; }
     void rememberNameOfText(UniquedStringImpl*);
+    void tryResolveToRememberedName(const JSRopeString& substring);
     void rememberNameOfWideText(UniquedStringImpl*);
     const JSCell*& lastKeyWithoutAtomLike(const JSCell* key) { return m_tables.keysThatCameWithoutAtom[std::bit_cast<uintptr_t>(key) / MarkedBlock::atomSize % std::tuple_size_v<decltype(Tables::keysThatCameWithoutAtom)>]; }
 

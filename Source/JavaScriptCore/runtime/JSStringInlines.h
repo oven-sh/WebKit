@@ -437,7 +437,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
     }
     ASSERT(cursor == buffer.data() + buffer.size());
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
-    size_t cost = impl->cost();
+    size_t cost = impl->costForHolder();
     convertToNonRope(String { impl.releaseNonNull() });
     vm.heap.reportExtraMemoryAllocated(this, cost);
     return true;

@@ -921,8 +921,111 @@ bool keepsSymbolsInExtraProperties(JSObject* object, JSObject*& extraProperties)
     return true;
 }
 
+// The lock first: a writer that has come and gone by then has left its structure.
+static ALWAYS_INLINE Structure* structureOfUnlockedObject(const JSObject* object)
+{
+    WTF::loadLoadFence();
+    if (ThreadLocks::wordOf(object).load(std::memory_order_acquire) & ThreadLocks::heldBit) [[unlikely]]
+        return nullptr;
+    Structure* structure = object->structure();
+    WTF::loadLoadFence();
+    return structure;
+}
+
+static ALWAYS_INLINE SharedLookup lookUpInStorage(JSObject* holder, Structure* structure, UniquedStringImpl* name)
+{
+    unsigned attributes;
+    std::optional<PropertyOffset> offset = structure->getWithoutMaterializing(name, attributes);
+    if (!offset || attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue)
+        return { };
+    if (!isValidOffset(*offset))
+        return { jsUndefined(), Presence::Absent };
+    JSValue value = isInlineOffset(*offset) ? holder->inlineStorageUnsafe()[offsetInInlineStorage(*offset)].get() : holder->butterflyWithoutLock()->propertyStorage()[offsetInOutOfLineStorage(*offset)].get();
+    return { value, value ? Presence::Present : Presence::Unknown };
+}
+
+static NEVER_INLINE SharedLookup lookUpInSharedDictionary(JSObject* object, JSObject* holder, Structure* structure, UniquedStringImpl* name)
+{
+    SharedCellLocker locker { object };
+    return holder->structure() == structure ? lookUpInStorage(holder, structure, name) : SharedLookup { };
+}
+
+static ALWAYS_INLINE SharedLookup lookUpInSharedHolder(JSObject* object, JSObject* holder, Structure* structure, UniquedStringImpl* name)
+{
+    if (structure->typeInfo().overridesGetOwnPropertySlot() || TypeInfo::hasStaticPropertyTable(holder->inlineTypeFlags()) || structure->isCompiledStructure())
+        return { };
+    if (structure->isDictionary()) [[unlikely]]
+        return lookUpInSharedDictionary(object, holder, structure, name);
+    WTF::loadLoadFence();
+    return lookUpInStorage(holder, structure, name);
+}
+
+// The answer counts if the object is unlocked afterwards, and has that structure.
+static ALWAYS_INLINE SharedLookup lookUpInSharedCompiledObject(State& state, Object& object, Structure* structure, uint32_t orderWord, UniquedStringImpl* name)
+{
+    if (structure->realm() != state.instance.globalObject || orderWord & orderWordHasFieldOutsideSlot)
+        return { };
+    const LayoutData& layout = object.layout();
+    if (const FieldData* field = state.objects->layouts.fieldOnOwnThread(*state.instance.vm, layout, name)) {
+        SlotRepresentation representation = field->slot.representation();
+        if (field->isAccessor() || field->isPrivate() || representation == SlotRepresentation::DeferredClosure || isListedOnlyByKeyOrder(representation))
+            return { };
+        const void* slot = object.slotOf(*field);
+        if (JSValue value = slot ? readSlot(representation, slot, state.instance) : JSValue())
+            return { value, Presence::Present };
+        if (field->flags & fieldMayExistWithoutStorage) {
+            if (isOrderStoredOutOfLine(orderWord))
+                return { };
+            auto keys = state.objects->keyOrders.entriesListedBy(layout, orderWord);
+            if (WTF::find16(keys.data(), layout.indexOf(*field), keys.size()))
+                return { };
+        }
+    }
+    if (!(orderWord & orderWordHasExtraProperties))
+        return { jsUndefined(), Presence::Absent };
+    std::optional<SlotData> word = static_cast<CompiledStructure*>(structure)->extraPropertiesSlot();
+    JSValue cell = word ? readSlot(word->representation(), &object.at<uint8_t>(word->offset), state.instance) : JSValue();
+    if (!cell || structureOfUnlockedObject(&object) != structure || cell.asCell()->type() != FinalObjectType)
+        return { };
+    JSObject* extra = asObject(cell);
+    Structure* structureOfExtra = structureOfUnlockedObject(extra);
+    if (!structureOfExtra)
+        return { };
+    SharedLookup found = lookUpInSharedHolder(&object, extra, structureOfExtra, name);
+    return structureOfUnlockedObject(&object) && structureOfUnlockedObject(extra) == structureOfExtra ? found : SharedLookup { };
+}
+
+SharedLookup lookUpInSharedObject(State& state, JSObject* object, UniquedStringImpl* name, Prototypes prototypes)
+{
+    assumeThreadsEnabledIs<true>();
+    ASSERT(&state == &state.ofCurrentThread());
+    if (name->isSymbol() || parseIndex(*name))
+        return { };
+    for (;;) {
+        Structure* structure = structureOfUnlockedObject(object);
+        if (!structure || structure->typeInfo().overridesGetPrototype() || structure->hasPolyProto())
+            return { };
+        Object* compiled = compiledObjectOrNull(object);
+        uint32_t orderWord = compiled ? compiled->orderWord() : 0;
+        WTF::loadLoadFence();
+        SharedLookup found = compiled ? lookUpInSharedCompiledObject(state, *compiled, structure, orderWord, name) : lookUpInSharedHolder(object, object, structure, name);
+        if (structureOfUnlockedObject(object) != structure || (compiled && compiled->orderWord() != orderWord))
+            return { };
+        if (found.presence != Presence::Absent || prototypes == Prototypes::Skip)
+            return found;
+        object = structure->storedPrototypeObject();
+        if (!object)
+            return found;
+    }
+}
+
 Presence hasOwnProperty(JSObject* object, UniquedStringImpl* name)
 {
+    if (threadsEnabled()) [[unlikely]] {
+        Object* typed = compiledObjectOrNull(object);
+        if (Presence presence = typed ? lookUpInSharedObject(typed->state(), object, name, Prototypes::Skip).presence : Presence::Unknown; presence != Presence::Unknown)
+            return presence;
+    }
     SharedCellLocker locker { cellToLock(object) };
     if (PropertyName(name).isPrivateName())
         return Presence::Unknown;
@@ -1295,8 +1398,10 @@ static ALWAYS_INLINE bool tryAssignInBulk(VM& vm, JSObject* compiledTarget, JSOb
 
 bool tryAssign(VM& vm, JSObject* compiledTarget, JSObject* source, bool& goesOnKeyByKey)
 {
-    if (takesPropertiesOneByOne(vm, compiledTarget)) [[unlikely]]
-        return false;
+    if (takesPropertiesOneByOne(vm, compiledTarget)) [[unlikely]] {
+        Object& target = *uncheckedDowncast<Object>(compiledTarget);
+        return !isAskedByCodeThatInspectorBrought(vm, target) && tryAssignPropertiesToOpenObject(vm, target, source);
+    }
     return tryAssignInBulk(vm, compiledTarget, source, goesOnKeyByKey);
 }
 

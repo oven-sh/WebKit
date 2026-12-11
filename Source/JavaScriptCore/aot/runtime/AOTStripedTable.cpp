@@ -806,7 +806,7 @@ std::optional<bool> StripedTable::tryRemove(JSGlobalObject* globalObject, JSValu
 
 namespace StripedTableInternal {
 
-static ALWAYS_INLINE JSValue findInSharedTable(JSGlobalObject* globalObject, JSCell* owner, JSValue key)
+static ALWAYS_INLINE JSValue findInSharedTable(Instance& instance, JSGlobalObject* globalObject, JSCell* owner, JSValue key)
 {
     if (StripedTable* table = StripedTable::of(owner)) [[likely]] {
         auto place = withSimpleKey<StripedTable::Place>(*table, key, [table](const auto& hashed, const auto& matches) ALWAYS_INLINE_LAMBDA {
@@ -814,6 +814,9 @@ static ALWAYS_INLINE JSValue findInSharedTable(JSGlobalObject* globalObject, JSC
         });
         if (place.segment) [[likely]]
             return JSValue::decode(place.value);
+    } else if (key.isString() && asString(key)->isSubstring()) {
+        if (auto found = CompactTable::tryFindSubstringWithoutLock(instance, asObject(owner), *static_cast<JSRopeString*>(asString(key))))
+            return *found;
     }
     return StripedTable::findIn(globalObject, owner, key);
 }
@@ -831,14 +834,14 @@ static ALWAYS_INLINE bool tryAddSimpleKey(VM& vm, JSCell* owner, JSValue key, JS
 JSC_DEFINE_JIT_OPERATION(operationAOTSharedMapGet, EncodedJSValue, (Instance* instance, JSCell* map, EncodedJSValue lookupKey))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTSharedMapGet);
-    JSValue value = StripedTableInternal::findInSharedTable(globalObject, map, JSValue::decode(lookupKey));
+    JSValue value = StripedTableInternal::findInSharedTable(*instance, globalObject, map, JSValue::decode(lookupKey));
     OPERATION_RETURN(scope, JSValue::encode(value ? value : jsUndefined()));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTSharedMapHas, EncodedJSValue, (Instance* instance, JSCell* collection, EncodedJSValue lookupKey))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTSharedMapHas);
-    OPERATION_RETURN(scope, JSValue::encode(jsBoolean(!!StripedTableInternal::findInSharedTable(globalObject, collection, JSValue::decode(lookupKey)))));
+    OPERATION_RETURN(scope, JSValue::encode(jsBoolean(!!StripedTableInternal::findInSharedTable(*instance, globalObject, collection, JSValue::decode(lookupKey)))));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTSharedMapSet, EncodedJSValue, (Instance* instance, JSCell* map, EncodedJSValue lookupKey, EncodedJSValue value))

@@ -20,6 +20,7 @@ static_assert(exists(copyObjectFrontEnd()) && descriptorOf(StubFamily::CopyObjec
 static_assert(exists(assignToNewObjectFrontEnd()) && descriptorOf(StubFamily::AssignToNewObjectFrontEnd).linkage == StubLinkage::CalledByCode);
 
 PreludeExit emitCopyDataPropertiesPrelude(StubAssembler&);
+void emitCopyDataPropertiesOfSharedObject(StubAssembler&);
 
 } } // namespace JSC::AOT
 
