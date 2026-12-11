@@ -197,6 +197,7 @@ static bool engineHonorsTestingSwitch(Wire::TestingSwitch testingSwitch)
     case Wire::TestingSwitch::OverstateTypedArrayLength:
     case Wire::TestingSwitch::CheckDictionaryReadProofs:
     case Wire::TestingSwitch::ShareEverything:
+    case Wire::TestingSwitch::CheckSharingAtRunTime:
         return true;
     }
     RELEASE_ASSERT_NOT_REACHED();

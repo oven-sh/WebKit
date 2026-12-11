@@ -648,6 +648,21 @@ void generateHasSharedByVal(StubAssembler& jit) { SharedProperties::generate(jit
 void generatePutSharedById(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Number, &SharedProperties::Access::store, static_cast<PutMode>(jit.key().form())); }
 void generatePutSharedByVal(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Key, &SharedProperties::Access::store, static_cast<PutMode>(jit.key().form())); }
 
+StubSignature signatureOfTryAtomicOnField(StubKey key)
+{
+    StubSignature signature = StubSignature::withGPRResult({ });
+    constexpr std::array registers { StubRegister::A1, StubRegister::A2, StubRegister::A3, StubRegister::A4 };
+    for (StubRegister operand : std::span { registers }.first(numberOfArgumentsOf(static_cast<AtomicOnField>(key.form()))))
+        signature.addOperand(gprOf(operand));
+    return signature;
+}
+
+void generateTryAtomicOnField(StubAssembler& jit)
+{
+    jit.move(CCallHelpers::TrustedImm32(0), jit.result());
+    jit.returnToCaller();
+}
+
 StubSignature signatureOfCallForSharedObject(StubKey key)
 {
     const SharedProperties::CalledOperation operation = SharedProperties::operationCalledBy(key);
