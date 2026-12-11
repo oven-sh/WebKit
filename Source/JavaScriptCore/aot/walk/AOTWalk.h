@@ -5738,6 +5738,7 @@ bool isConstantOfFile(const Program&, const Plan&, const Code&, ValueID object);
 struct FilledSlot {
     FieldReference place;
     LayoutSetID receivers;
+    bool isFilledByEveryConstruction { true };
 };
 std::optional<FilledSlot> findFilledSlot(Walker&, TypeID typeOfObject, PropertyKeyID);
 std::optional<FilledSlot> findFilledSlotOf(Walker&, Reference object, PropertyKeyID);

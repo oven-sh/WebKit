@@ -1541,7 +1541,7 @@ std::optional<FilledSlot> findFilledSlot(Walker& walker, TypeID typeOfObject, Pr
         return std::nullopt;
     if (!field.isFilledAtEveryRead || !field.isMovedOutByNoStore)
         return std::nullopt;
-    return FilledSlot { field.place, receivers->set };
+    return FilledSlot { field.place, receivers->set, field.isFilledByEveryConstruction };
 }
 
 std::optional<FilledSlot> findPermanentlyFilledSlot(Walker& walker, TypeID typeOfObject, PropertyKeyID key, bool everyStoreFits)
@@ -1557,10 +1557,19 @@ std::optional<FilledSlot> findPermanentlyFilledSlot(Walker& walker, TypeID typeO
     return FilledSlot { field.place, receivers->set };
 }
 
+static bool isMadeInSight(const Code& code, Reference object)
+{
+    static constexpr OpcodeSet calls { Opcode::Construct, Opcode::CallDirect, Opcode::Call };
+    if (!object.isValue() || code.isConstant(object.id()))
+        return false;
+    ValueID cell = underlyingCellOf(code, object.id());
+    return !code.isConstant(cell) && (allocatesNewCell(code.at(cell)) || calls.contains(code.at(cell).opcode));
+}
+
 std::optional<FilledSlot> findFilledSlotOf(Walker& walker, Reference object, PropertyKeyID key)
 {
     TypeID typeOfObject = walker.typeOf(object);
-    if (std::optional<FilledSlot> filled = findFilledSlot(walker, typeOfObject, key))
+    if (std::optional<FilledSlot> filled = findFilledSlot(walker, typeOfObject, key); filled && (filled->isFilledByEveryConstruction || !isMadeInSight(walker.code(), object)))
         return filled;
     return findKnown(walker, KnownNote::FilledSlot, object, { }, key.bits()) ? findPermanentlyFilledSlot(walker, typeOfObject, key) : std::nullopt;
 }
