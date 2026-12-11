@@ -45,6 +45,7 @@ private:
     RelocationRecorder m_relocations;
     CodeRecords m_records;
     StackCheckState m_stackChecks;
+    Vector<const Machine::Operation*> m_valuesOfProgram;
     StraightEmitter* m_straightEmitter { nullptr };
     Machine::Procedure m_procedure;
 };

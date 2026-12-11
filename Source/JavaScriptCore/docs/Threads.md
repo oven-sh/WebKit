@@ -40,23 +40,19 @@ Outside of this section and the one above, "thread" means a carrier.
 | | What it is | Made when |
 | --- | --- | --- |
 | `JSThread` | A cell, and a slot in the `UnstartedThreads` of its starter's carrier | `new Thread` |
-| `ThreadFiber` | Frames that can be parked. It never leaves its carrier, because frames point to the VM and the `Instance` | A carrier takes a Thread |
-| `ThreadCarrier` | A VM, with the thread-local variables of the native thread that made it | A Thread waits and no carrier is empty |
-| `ThreadWorker` | A kernel thread | With each carrier |
+| `ThreadFiber` | Frames that can be parked. Only some can leave their carrier ("Moving Threads") | A carrier takes a Thread |
+| `ThreadCarrier` | A VM and its native thread | A Thread waits and no carrier is empty |
 
 - **Starting.** `join()` calls a Thread that has not started, on the joiner's stack. Other carriers steal from a queue that has not been empty for
   `jsThreadStealDelay`. The root's carrier runs no Thread.
-- **Spreading.** Threads that block at once may all have work later, and cannot move then. So a carrier with a blocked Thread takes another only
+- **Spreading.** Threads that block at once may all have work later, and not all can move then. So a carrier with a blocked Thread takes another only
   when there are `jsThreadCarriers`, and if no idle one has far fewer.
-- **Lending.** Any worker can enter an idle carrier, by loading its thread pointer and its stack pointer. A carrier that wakes an idle one and then
-  parks goes there directly, so Threads that take turns stay on one core although they have two VMs. If it does not park, a spinning or napping
-  worker finds the other. The root takes part, so its kernel thread ID can change at a blocking call. Whatever goes by the kernel's thread first calls
-  `keepVMsOnTheirThreads()`, which ends lending for the group: `setuid()` and its relatives, priorities, CPU time of a thread, addons, FFI and the sampling profiler.
-  It takes `useJSThreadLending=1`, and never begins with a watchdog or with a preloaded library.
-- **Without lending** a carrier watches its inbox for 5 µs before it is idle. A joiner that cannot run its Threads invites another carrier to take them at once.
+- **Waiting.** A carrier watches its inbox for 5 µs before it is idle. A joiner that cannot run its Threads invites another carrier to take them at once.
+- **Cores.** While none is free, a sleeping carrier is not woken until its waker runs out of work, for 500 µs, or at worst until the monitor's next look.
+  On Linux a carrier that finds itself on the core of another moves, by narrowing its affinity for a moment (`useJSThreadCoreChanges`). Never under a seccomp filter.
 - **Stacks.** Each fiber has addresses of its own, and about 128 of a carrier have their pages. The frames of the others are copied away, and come back to the same
-  address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. Only the first 64 stacks of a carrier have
-  a guard page. A collection scans a fiber if it is full or the fiber has run since it was last scanned.
+  address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. A stack has a guard while it has its pages (before Linux 6.13,
+  only 8192 beyond the first 64 of each carrier). A collection scans a fiber if it is full or the fiber has run since it was last scanned.
   Under a limit on the address space or on data, `new Thread` maps the stack in advance, or throws `RangeError`.
   If there turns out to be no memory for a stack, a Thread that has not started fails with `RangeError`. One that has started shares a stack, or else waits and tries again every 10 ms.
   `jsThreadStacksUnderLimit` and `jsThreadStacksBeforeFailure` bring about the two cases on any system.
@@ -66,21 +62,44 @@ Outside of this section and the one above, "thread" means a carrier.
 - **Event loops.** A Thread that changes `Client::state()`, by a timer or by I/O, claims an event loop, which the client puts in the VM whenever that Thread runs.
   The loop parks in `waitForEvents()`, and one native thread watches the descriptors of all. Up to `jsThreadCarriers` Threads that are alone on their carrier
   block on their descriptor themselves, and keep the carrier. The shell has one loop for all Threads of a VM, and the first runs the callbacks of the others.
+- **Owners.** A heap only tells the VM of a cell. An embedder that has to know the Thread has it put behind the cells of its own subspaces (`stampCells()`).
+  For a task whose Thread has ended it asks for a new one on the same VM (`requestThread()`).
 - **System calls** that can wait for another Thread are made by a helper if the carrier has other Threads (`tryRunElsewhere()`).
+- **FFI.** With its first call a Thread reserves its carrier, out of the same number as those that block on their descriptor. One that cannot, or that shares its carrier,
+  gets a helper for the rest of its life, which makes its calls and hands the callbacks back (`FFI::CallsOfThread`).
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
   waited long although every core is busy, first on spare carriers.
+
+### Moving Threads
+
+Compiled code on Linux x86-64 only (`ThreadMigration.cpp`, with `useJSThreadMigration=1`), and not under a limit on memory. A Thread that cannot move stays, which is always correct.
+
+- **Where.** In `join()`, `Condition.prototype.wait()`, an inlined `hold()`, and `Atomics.wait()` on a property without a timeout. These park in a `ThreadWait`, which has
+  no frame of C++. All frames from there to the Thread's function have to be of compiled functions that do not suspend. A preempted Thread cannot move, nor one that `join()` is running.
+- **To another VM.** In a program with threads, what belongs to one VM is loaded again behind each call. `frameMayChangeVM()` checks the finished procedure for that.
+  So a move only changes the `Instance` register, the adapter's frame and the `VMEntryRecord`. The function returns to `returnFromMovedFunction()`.
+- **To another stack.** If no frame uses its own address as a value (`frameMayChangeAddress()`), a parked Thread is only a copy of its frames and has no stack.
+  `attachFrames()` adjusts the frame pointers and the `CompiledHold`s. Any other Thread takes its stack along, which goes back to the lender afterwards.
+- **What keeps a Thread.** A mailbox or an event loop, a promise made in the current turn, and `keepCurrentThreadOnVM()`. **Whatever makes an object that only
+  one VM can use has to call that.** So does what goes by the native thread: FFI, priorities, its CPU time.
+- **Caches.** An object that only one Thread uses can now be changed from two VMs. A cache or a count of the VM that relies on seeing each change has to be reset in `changeVM()`.
+- **Stealing.** Only its own carrier lets go of a fiber (`tryLetGoOf()`). It does so for the next 256 once an idle worker has
+  seen one wait. A released fiber is woken onto its last carrier, and another claims it only while that is busy. A trap is the last resort, because it changes the protection of a page.
+- **Following.** A Thread that runs briefly, and that another carrier keeps waking, goes there. Each time it is stolen it waits twice as long before it does so again.
+
+`jsThreadsMoveAtEveryWait` is for tests, and `logJSThreadScheduler` counts the moves.
 
 ### What Threads of one carrier still share
 
 Threads share a carrier when more than `jsThreadCarriers` are blocked, when twice as many compute, or when `join()` runs one.
 
-- What belongs to a VM, as a WebAssembly instance or a host object does, can be used by all Threads of its carrier, where any other gets `ConcurrentAccessError`.
+- A WebAssembly instance, table or unshared memory can be used by all Threads of its carrier, where any other gets `ConcurrentAccessError`.
 - A task for the thread that made a cell goes to any event loop of that cell's VM, unless the embedder has noted the Thread.
 - An unhandled rejection waits for a Thread that may have made the promise in its current turn (`PromisesOfTurns`). That can be one that has not, and
   that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.
-- Native code that neither parks nor polls keeps the others waiting: an FFI call, one search of a regular expression, a query or the busy handler of SQLite.
-  If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second.
+- Native code that neither parks nor polls keeps the others waiting: one search of a regular expression, or an FFI call that is given a `JSValue` or the memory of WebAssembly.
+  If it waits for one of them, it waits in vain.
 - With `jsThreadStacksPerCarrier`, or when no other stack can be had for a later turn, fibers take turns on the same addresses. One whose frames have been copied
   cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
 
@@ -93,7 +112,7 @@ Threads share a carrier when more than `jsThreadCarriers` are blocked, when twic
 | Parked event loops are watched by | one epoll | one epoll | one kqueue | the client (`tryWatch()`) |
 | Fence on all threads | `membarrier()` | none | none | `FlushProcessWriteBuffers()` |
 | Owner tags | x86-64, not hardened | no | no | no |
-| Lending | x86-64, no sanitizer | no | no | no |
+| Moving Threads | x86-64, no sanitizer | no | no | no |
 
 - A switch saves the callee-saved registers and nothing else, so the Threads of a carrier share the floating-point mode. Unwinding ends at the first frame of a stack.
 - Where return addresses are signed, so is the saved one, with the stack pointer. Frames that come back to the same address stay valid. Frames that moved would not.
@@ -388,7 +407,7 @@ They compare the index with the length before the second look at the header, whi
 Where the library tests for an element and then reads it unchecked, as `map()` and its like do, the walk makes one such read of the two, so nothing of
 the storage is kept over a callback. With [owners](#owners), the entries of `indexOf()`, `includes()`, `slice()`, `shift()`, `unshift()`, `reverse()` and `splice()` are
 stubs that lock, and that of `concat()` is one section.
-Others find keys in a `Map` or a `Set`, insert into it and step through it under the lock.
+Others find keys in a `Map` or a `Set` and insert into it under the lock. A step through one takes no lock, and looks afterwards whether the table is unlocked and live.
 Everything else is left to an operation or
 to the native function, which lock. The unit is compiled again closed, in generic forms, if a shared operation loads storage itself, or calls a stub or an operation for which
 `needsUnsharedOperand()` is true. The entry of a built-in function has no caller to ask, so it is the safe one if any array or collection is shared.
@@ -429,14 +448,18 @@ The first 92 VMs get a tag. The others lock, and so do all if the system refuses
 
 In a compiled program, a `Map` or a `Set` whose writers keep meeting other threads at its lock moves its entries to a `StripedTable`. Only `get()`, `has()`, `set()`, `add()`,
 `delete()`, `getOrInsert()` and compiled reads of `size` know of that. **Whoever else takes the owner's lock *settles* it** (`didLockCell()`): the entries go back into an ordinary table, in
-order, and iterators see a table that has grown. It is not striped again for twenty times as long as that took.
+order, and iterators see a table that has grown. So does whoever gets the lock back after a call to JavaScript or a wait. It is not striped again for twenty times as much work as that took.
 
 - A *segment* has the keys of one range of hashes, and a lock that is also its version. A full one is split by the thread that needs room, so no thread ever copies the whole table.
   The segments are a list, and the directory is only a hint into it.
 - A lookup writes nothing but, rarely, that hint. An overwrite is a compare-and-swap of key and value together, and whoever moves or deletes an entry takes its key first.
 - An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, and everywhere but on Linux x64, stamps come from one counter.
-- Settling is done by one thread and cannot throw, so running out of memory there is fatal. Segments are not merged when they empty.
+- Settling can neither throw nor collect. So a striped table keeps addresses in the cage, without pages, for an ordinary table with all of its slots (`LargeCellReserve`). If those cannot grow it is settled,
+  and the ordinary table throws. The sort does without its buffers if `malloc` has none. What is still fatal is a `malloc` that has no room for the heap's list of large cells or for the helpers' task.
+- A table of 2048 segments or more is settled with up to 15 helper threads, which have no VM. Segments are not merged when they empty.
 - A table that has string keys when it is striped keeps 16 bytes beside each key: the characters of a short Latin-1 string, or else the hash. A lookup of a short string then does not touch the stored one.
+  For that, a table of 8192 entries or more is also striped without contention, once a thread of another VM than its own has sought two and a half short strings for each entry. That waits for
+  the thread's next write, since a table that is only read may have readers which were compiled for one thread. It is off with `useJSThreadMigration`, where the VM does not tell whose table it is.
 - To machine code a striped table passes for a table in the image, which it leaves to the runtime in a program with threads. So code that is wrongly taken to be unshared
   gets the right answer or traps. `--contendedWritesToStripeMap=1` stripes every table that the runtime writes to, which tests that.
 

@@ -14,6 +14,7 @@ namespace JSC {
 class Exception;
 class JSCellButterfly;
 class JSWeakMap;
+struct ThreadWait;
 
 // What a Thread has only if it is needed, and only until it ends. It is all the event loop that most Threads ever get.
 class ThreadMailbox final : public ThreadSafeRefCounted<ThreadMailbox> {
@@ -40,6 +41,12 @@ public:
     void setVMToPostTo(VM*);
 
     void* eventLoop { nullptr };
+
+    // It is destroyed on the Thread's carrier.
+    struct Attachment {
+        virtual ~Attachment() = default;
+    };
+    std::unique_ptr<Attachment> nativeCalls;
 
 private:
     friend class JSThread;
@@ -84,7 +91,7 @@ public:
     // Its stack keeps the other alive.
     void setJoined(JSThread* thread) { m_values[3].setWithoutWriteBarrier(thread); }
 
-    inline JSValue join(JSGlobalObject*, VM&);
+    inline JSValue join(JSGlobalObject*, VM&, ThreadWait&);
     JSPromise* asyncJoin(JSGlobalObject*);
 
     // On its own thread.
@@ -93,6 +100,7 @@ public:
     ThreadMailbox& ensureMailbox();
     RefPtr<AwaitedImports>& awaitedImports() { return ensureMailbox().m_awaitedImports; }
     bool usesEventLoop() const { return m_usesEventLoop; }
+    void keepOnVM() { m_staysOnVM = true; }
     void callFunction(VM&);
     enum class Ending : uint8_t { Completed, Terminated, NeverStarted };
     inline void didFinish(VM&, Ending);
@@ -114,6 +122,7 @@ private:
     bool isFinished() const { return m_state.load() & isFinishedBit; }
     ThreadMailbox* mailboxUnlessFinished() WTF_REQUIRES_LOCK(m_lock);
     void closeMailbox(VM&);
+    inline JSValue resultOfJoin(JSGlobalObject*, VM&);
     JSValue joinSlow(JSGlobalObject*);
     void didThrow(VM&);
     void keepPromiseForJoiner(VM&, JSPromise*);
@@ -128,6 +137,13 @@ private:
     WriteBarrier<Unknown>& result() { return m_values[0]; }
     WriteBarrier<Unknown>& exception() { return m_values[1]; }
     WriteBarrier<Unknown>& mapOfLocals() { return m_values[2]; }
+
+    void forgetStarter()
+    {
+        m_values[1].setUndefined();
+        m_starter.clear();
+        m_moduleClaim = nullptr;
+    }
 
     using Values = std::array<EncodedJSValue, 2 + numberOfInlineArguments>;
     inline Values takeValues();
@@ -151,6 +167,7 @@ private:
     bool m_isStandIn { false };
     bool m_didThrow : 1 { false };
     bool m_isOnVMOfJoiner : 1 { false };
+    bool m_staysOnVM { false };
     bool m_usesEventLoop { false };
     Ending m_ending { Ending::Completed };
     std::atomic<bool> m_isRunning { false };

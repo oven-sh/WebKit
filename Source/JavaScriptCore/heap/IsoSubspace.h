@@ -57,6 +57,12 @@ public:
     // Before the first allocation.
     void useOnlyBlocks() { m_remainingLowerTierPreciseCount = 0; }
 
+    // For GCClient::IsoSubspace::stampCells(), this is added to the size of the cells.
+    static constexpr size_t roomForStamp = MarkedBlock::atomSize;
+    static std::atomic<uint64_t>& stampOf(const void* cell, size_t cellSize) { return *std::bit_cast<std::atomic<uint64_t>*>(std::bit_cast<uintptr_t>(cell) + cellSize - roomForStamp); }
+    // Null if its subspace has none.
+    static inline std::atomic<uint64_t>* stampOf(const HeapCell*);
+
     void sweep();
 
     template<typename Func> void forEachLowerTierPreciseFreeListedPreciseAllocation(NOESCAPE const Func&);
@@ -72,6 +78,7 @@ private:
     BlockDirectory m_directory;
     SentinelLinkedList<PreciseAllocation, BasicRawSentinelNode<PreciseAllocation>> m_lowerTierPreciseFreeList;
     SentinelLinkedList<IsoCellSet, BasicRawSentinelNode<IsoCellSet>> m_cellSets;
+    bool m_hasStamps { false };
 };
 
 
@@ -85,6 +92,10 @@ public:
     JS_EXPORT_PRIVATE ~IsoSubspace() = default;
 
     size_t cellSize() { return m_localAllocator.cellSize(); }
+
+    // Before the first allocation. Each one takes the slow path from then on, and puts what the function returns behind the cell.
+    // The function must not allocate a cell.
+    JS_EXPORT_PRIVATE void stampCells(uint64_t (*)(VM&));
 
     Allocator allocatorFor(size_t, AllocatorForMode);
 

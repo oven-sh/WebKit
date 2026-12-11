@@ -9,6 +9,7 @@
 
 #include "JSCellInlines.h"
 #include "ThreadAPI.h"
+#include "ThreadScheduler.h"
 #include "ThrowScope.h"
 
 namespace JSC::Wasm {
@@ -19,6 +20,12 @@ namespace JSC::Wasm {
 ALWAYS_INLINE bool belongsToAnotherThread(VM& vm, const JSCell* cell)
 {
     return threadsEnabled() && &cell->owningVM() != &vm;
+}
+
+ALWAYS_INLINE void willBelongToCurrentThread(VM& vm)
+{
+    if (threadsEnabled()) [[unlikely]]
+        ThreadScheduler::keepCurrentThreadOnVM(vm);
 }
 
 inline Exception* throwBelongsToAnotherThread(JSGlobalObject* globalObject, ThrowScope& scope)

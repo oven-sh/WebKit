@@ -28,6 +28,11 @@ bool tryWatch(int, ThreadMailbox&)
     return false;
 }
 
+bool tryWatch(int, Function<void()>&&)
+{
+    return false;
+}
+
 void stopWatching(int)
 {
 }
@@ -61,7 +66,11 @@ static bool tryAskForOneEvent(int queue, int descriptor)
 
 static constinit Lock s_lockOfWatcher;
 static constinit int s_queue = -1;
-static LazyNeverDestroyed<Vector<ThreadMailbox*>> s_mailboxByDescriptor;
+struct Watcher {
+    ThreadMailbox* mailbox { nullptr };
+    Function<void()> function;
+};
+static LazyNeverDestroyed<Vector<Watcher>> s_watcherByDescriptor;
 
 [[noreturn]] static void watch(int queue)
 {
@@ -69,13 +78,18 @@ static LazyNeverDestroyed<Vector<ThreadMailbox*>> s_mailboxByDescriptor;
         int count = takeEvents(queue, events);
         for (int i = 0; i < count; ++i) {
             Locker locker { s_lockOfWatcher };
-            if (ThreadMailbox* mailbox = s_mailboxByDescriptor.get()[descriptorOf(events[i])])
-                mailbox->ring();
+            Watcher& watcher = s_watcherByDescriptor.get()[descriptorOf(events[i])];
+            if (watcher.mailbox)
+                watcher.mailbox->ring();
+            else if (auto function = std::exchange(watcher.function, nullptr)) {
+                locker.unlockEarly();
+                function();
+            }
         }
     }
 }
 
-bool tryWatch(int descriptor, ThreadMailbox& mailbox)
+static bool tryAddWatcher(int descriptor, Watcher&& watcher)
 {
     Locker locker { s_lockOfWatcher };
     if (s_queue < 0) {
@@ -88,26 +102,37 @@ bool tryWatch(int descriptor, ThreadMailbox& mailbox)
             return false;
         }
         thread->detach();
-        s_mailboxByDescriptor.construct();
+        s_watcherByDescriptor.construct();
         s_queue = queue;
     }
-    while (s_mailboxByDescriptor->size() <= static_cast<size_t>(descriptor))
-        s_mailboxByDescriptor->append(nullptr);
-    s_mailboxByDescriptor.get()[descriptor] = &mailbox;
+    while (s_watcherByDescriptor->size() <= static_cast<size_t>(descriptor))
+        s_watcherByDescriptor->append({ });
+    s_watcherByDescriptor.get()[descriptor] = WTF::move(watcher);
     locker.unlockEarly();
     return tryAskForOneEvent(s_queue, descriptor);
+}
+
+bool tryWatch(int descriptor, ThreadMailbox& mailbox)
+{
+    return tryAddWatcher(descriptor, { &mailbox, nullptr });
+}
+
+bool tryWatch(int descriptor, Function<void()>&& function)
+{
+    return tryAddWatcher(descriptor, { nullptr, WTF::move(function) });
 }
 
 void stopWatching(int descriptor)
 {
     Locker locker { s_lockOfWatcher };
-    if (s_queue >= 0 && static_cast<size_t>(descriptor) < s_mailboxByDescriptor->size())
-        s_mailboxByDescriptor.get()[descriptor] = nullptr;
+    if (s_queue >= 0 && static_cast<size_t>(descriptor) < s_watcherByDescriptor->size())
+        s_watcherByDescriptor.get()[descriptor] = { };
 }
 
 #endif // OS(WINDOWS)
 
-bool tryRun(Function<void()>&& function)
+template<Stack stack>
+static bool tryRunInPool(Function<void()>&& function)
 {
     static constinit Lock lock;
     static Condition hasWork;
@@ -115,6 +140,7 @@ bool tryRun(Function<void()>&& function)
     Locker locker { lock };
     static NeverDestroyed<Deque<Function<void()>>> functions;
     if (numberOfFreeThreads == functions->size()) {
+        auto size = stack == Stack::Small ? StackAllocationSpecification { } : StackAllocationSpecification::RequestSize(roundUpToMultipleOf<MB>(Options::maxPerThreadStackUsage() + 1 * MB));
         RefPtr thread = Thread::tryCreate("JS Blocking"_s, [] {
             Locker locker { lock };
             for (; hasWork.waitFor(lock, 5_s, [] { return !functions->isEmpty(); }); ++numberOfFreeThreads) {
@@ -124,7 +150,7 @@ bool tryRun(Function<void()>&& function)
                 function();
             }
             --numberOfFreeThreads;
-        });
+        }, ThreadType::Unknown, Thread::defaultQOS, Thread::defaultSchedulingPolicy, size);
         if (!thread)
             return false;
         thread->detach();
@@ -133,6 +159,11 @@ bool tryRun(Function<void()>&& function)
     functions->append(WTF::move(function));
     hasWork.notifyOne();
     return true;
+}
+
+bool tryRun(Function<void()>&& function, Stack stack)
+{
+    return stack == Stack::Small ? tryRunInPool<Stack::Small>(WTF::move(function)) : tryRunInPool<Stack::AsOfThread>(WTF::move(function));
 }
 
 } // namespace JSC::ThreadHelpers

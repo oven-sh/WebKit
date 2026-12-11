@@ -1562,7 +1562,9 @@ bool AccessEmitter::lookVouchesForPropertyOfHeir(const ValueContext& value) cons
 
 TypedPointer AccessEmitter::locationOfPropertyOfHeir(const ValueContext& value, CellPointer object)
 {
-    Word32 learned(m_out.load32(emitter<GuardEmitter>().subclassStructuresWord(m_heaps.AOTInstance_fieldsFilledOnce, value->layout(), StructuresOfHeir::offsetOfDisplacementOfField(value->field()))));
+    // Each thread learns its own.
+    const Machine::AbstractHeap& heap = m_out.procedure().traits().mayMoveAtCalls ? m_heaps.collectorState : m_heaps.AOTInstance_fieldsFilledOnce;
+    Word32 learned(m_out.load32(emitter<GuardEmitter>().subclassStructuresWord(heap, value->layout(), StructuresOfHeir::offsetOfDisplacementOfField(value->field()))));
     if (AOT::hasFlag(build().options().testing, Wire::TestingSwitch::CheckProofsAtRunTime))
         emitter<ThrowEmitter>().requireOrCrash(value, notEqual(learned, word32(0)), std::nullopt, ProofSource::RememberedFact);
     Pointer butterfly = loadField<Pointer>(object, m_heaps.JSObject_butterfly);

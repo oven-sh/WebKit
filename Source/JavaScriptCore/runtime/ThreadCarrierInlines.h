@@ -11,6 +11,7 @@
 #include "JSThread.h"
 #include "StackAlignment.h"
 #include "ThreadCarrier.h"
+#include "ThreadWait.h"
 #include "VMEntryRecord.h"
 #include <wtf/OSAllocator.h>
 
@@ -40,6 +41,79 @@ ALWAYS_INLINE void UnstartedThreads::add(JSThread* thread, unsigned indexOfCarri
     thread->m_positionInQueue.store(end, std::memory_order_relaxed);
     slot(end) = thread;
     m_end = end + 1;
+}
+
+ALWAYS_INLINE void ReleasedFibers::lock()
+{
+    for (unsigned spins = 0; isLocked.exchange(true);) {
+        while (isLocked.load(std::memory_order_relaxed))
+            ++spins < 200 ? spinLoopPause(1) : Thread::yield();
+    }
+}
+
+ALWAYS_INLINE void ThreadCarrier::addFiber(ThreadFiber& fiber)
+{
+    fiber.index = m_fibers.size();
+    m_fibers.append(&fiber);
+    ++m_numberOfFibers;
+}
+
+ALWAYS_INLINE void ThreadCarrier::removeFiber(ThreadFiber& fiber)
+{
+    ThreadFiber* last = m_fibers.takeLast();
+    if (last != &fiber) {
+        last->index = fiber.index;
+        m_fibers[fiber.index] = last;
+    }
+    --m_numberOfFibers;
+}
+
+ALWAYS_INLINE void ThreadCarrier::willNeedScan(ThreadFiber& fiber)
+{
+    if (fiber.index < m_numberOfScannedFibers) [[unlikely]] {
+        ThreadFiber& other = *m_fibers[--m_numberOfScannedFibers];
+        std::swap(m_fibers[fiber.index], m_fibers[other.index]);
+        std::swap(fiber.index, other.index);
+    }
+}
+
+ALWAYS_INLINE void ThreadCarrier::makeReady(ThreadFiber& fiber)
+{
+    fiber.isParked = false;
+    fiber.nextReady = nullptr;
+    if (m_firstReady)
+        m_lastReady->nextReady = &fiber;
+    else
+        m_firstReady = &fiber;
+    m_lastReady = &fiber;
+}
+
+ALWAYS_INLINE void ThreadCarrier::didUnpark(ThreadFiber& fiber)
+{
+    ASSERT(!fiber.isWoken);
+    if (fiber.isReleased && tryOffer(fiber, this)) [[unlikely]]
+        return;
+    fiber.isWoken = true;
+    if (fiber.isParked)
+        makeReady(fiber);
+}
+
+ALWAYS_INLINE void ThreadCarrier::takeNews(uintptr_t inbox)
+{
+    ThreadFiber* oldest = nullptr;
+    for (auto* fiber = std::bit_cast<ThreadFiber*>(inbox & ~inboxBits); fiber;)
+        oldest = std::exchange(fiber, std::exchange(fiber->nextInInbox, oldest));
+    while (oldest) {
+        ThreadFiber& fiber = *std::exchange(oldest, oldest->nextInInbox);
+        fiber.isOfferedToWaker |= !(++fiber.wakesFromElsewhere % wakesBetweenOffers) || fiber.wakerHasFollowed;
+        didUnpark(fiber);
+    }
+}
+
+ALWAYS_INLINE void ThreadCarrier::takeInbox()
+{
+    if (uintptr_t inbox = m_inbox.load(); hasNews(inbox))
+        takeNews(m_inbox.exchange(inbox & isInEventLoopBit));
 }
 
 // vmEntryRecord() without a call.
@@ -154,7 +228,7 @@ ALWAYS_INLINE void JSThread::didFinish(VM& vm, Ending ending)
         joiner->unpark(&vm);
 }
 
-ALWAYS_INLINE JSValue JSThread::join(JSGlobalObject* globalObject, VM& vm)
+ALWAYS_INLINE JSValue JSThread::join(JSGlobalObject* globalObject, VM& vm, ThreadWait& wait)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (!isFinished()) {
@@ -164,13 +238,22 @@ ALWAYS_INLINE JSValue JSThread::join(JSGlobalObject* globalObject, VM& vm)
             RELEASE_AND_RETURN(scope, joinSlow(globalObject));
         m_hasJoiner.store(true, std::memory_order_release);
         joiner->setJoined(this);
-        carrier.join(this);
+        carrier.join(this, &wait);
+        if (wait.continuation) {
+            wait.cells[1] = globalObject;
+            RELEASE_AND_RETURN(scope, { });
+        }
         joiner->setJoined(nullptr);
         RETURN_IF_EXCEPTION(scope, { });
     }
+    RELEASE_AND_RETURN(scope, resultOfJoin(globalObject, vm));
+}
+
+ALWAYS_INLINE JSValue JSThread::resultOfJoin(JSGlobalObject* globalObject, VM& vm)
+{
     JSValue value = result().get();
     if (m_ending != Ending::Completed || m_didThrow || dynamicDowncast<JSPromise>(value)) [[unlikely]]
-        RELEASE_AND_RETURN(scope, joinSlow(globalObject));
+        return joinSlow(globalObject);
     vm.didSynchronizeWithOtherThreads();
     vm.didReachSynchronizationPoint();
     return value;

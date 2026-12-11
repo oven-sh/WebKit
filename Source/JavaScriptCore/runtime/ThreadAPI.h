@@ -47,5 +47,6 @@ JS_EXPORT_PRIVATE Exception* throwConcurrentAccessError(JSGlobalObject*, ThrowSc
 // Atomics.<operation>(object, key, ...) for an object that is no typed array.
 enum class PropertyAtomic : uint8_t { Add, And, CompareExchange, Exchange, Load, Notify, Or, Store, Sub, Wait, WaitAsync, Xor };
 EncodedJSValue performPropertyAtomic(JSGlobalObject*, CallFrame*, PropertyAtomic);
+JSC_DECLARE_HOST_FUNCTION(atomicsWaitOnProperty);
 
 } // namespace JSC
