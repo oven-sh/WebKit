@@ -128,6 +128,7 @@ public:
     static void makePhiOfTruncationBehindJoin(Block* join, Operation* truncation);
     static void passJoinBy(Block* from, Block* target, Operation* phi, Operation* value);
     static void passTestToJoin(Block* from, Block* join, const Operation* phi, bool isInverted);
+    static void passStepToJoin(Block* from, Block* join, const Operation* phi, Operation* base, Opcode step, bool stepsWhenTrue);
     static void passDifferenceToJoin(Block* from, Block* join, const Operation* phi, const Operation* difference, Operation* zero, bool isZeroWhenTrue);
     static void passChosenNumberToJoin(Block* from, Block* join, const Operation* phi, Opcode relation, Operation* whenTrue, Operation* whenFalse);
     static void passNumberToJoin(Block* from, Block* join, const Operation* phi, NOESCAPE const ScopedLambda<Operation*(Operation* test)>& makeNumber);

@@ -366,6 +366,8 @@ private:
     static bool passesNumberOfTest(const Block* way);
     void passTestToJoin(Block* from);
     static bool choosesNumber(const Operation* branch);
+    static ALWAYS_INLINE bool ordersTwoVariables(const Block*);
+    void passStepToJoin(Block* from);
     static ALWAYS_INLINE bool mayChooseDifference(const Block*);
     void passDifferenceToJoin(Block* from, NumbersCarriedByLoops&);
     void passChosenNumberToJoin(Block* from, NumbersCarriedByLoops&);
@@ -403,6 +405,7 @@ private:
     ArenaVector<Block*> m_blocksMaybePassingTests;
     ArenaVector<Block*> m_blocksComparingNumbers;
     ArenaVector<Block*> m_blocksChoosingDifferences;
+    ArenaVector<Block*> m_blocksOrderingVariables;
     ArenaVector<TestOfBlock> m_testsOfBlocks;
     ArenaVector<Answer> m_answersOnWay;
     ArenaVector<uint32_t> m_depthsOfAnswers;
@@ -2157,6 +2160,65 @@ void JumpThreader::passDifferenceToJoin(Block* from, NumbersCarriedByLoops& carr
     Order::passDifferenceToJoin(from, join, chosen, difference, const_cast<Operation*>(isZeroWhenTrue ? whenTrue : whenFalse), isZeroWhenTrue);
 }
 
+ALWAYS_INLINE bool JumpThreader::ordersTwoVariables(const Block* block)
+{
+    const Operation* test = block->last()->child(0);
+    if (!isComparison(test->opcode()) || test->opcode() == Equal || test->opcode() == NotEqual || test->child(0)->isConstant() || test->child(1)->isConstant())
+        return false;
+    return block->successor(0).edgeClass() == EdgeClass::Normal && block->successor(1).edgeClass() == EdgeClass::Normal;
+}
+
+// The last test of `if (... && a < b) i++`, which picks the child in a heap and is mispredicted half of the time.
+void JumpThreader::passStepToJoin(Block* from)
+{
+    static constexpr uint32_t mostOperations = 6;
+    if (from->isEmpty() || from->last()->opcode() != Branch || from->numSuccessors() != 2 || !ordersTwoVariables(from))
+        return;
+    auto targetBehind = [](const Block* way) -> Block* {
+        if (way->isEmpty() || way->size() > mostOperations || way->last()->opcode() != Jump || !way->phis().empty() || way->isLandingPad() || way->isEntry())
+            return nullptr;
+        bool onlyAdds = std::ranges::all_of(way->operations(), [&](const Operation* operation) {
+            return operation == way->last() || (!operation->mustStay() && operation->useCount() <= (operation->opcode() == Add || operation->opcode() == Trunc));
+        });
+        return onlyAdds ? way->successor(0).block() : nullptr;
+    };
+    Block* taken = from->successor(0).block();
+    Block* notTaken = from->successor(1).block();
+    Block* join = targetBehind(notTaken) == taken ? taken : targetBehind(taken);
+    if (!join || join == from || taken == notTaken || join->isLandingPad() || (notTaken != join && targetBehind(notTaken) != join))
+        return;
+
+    auto isOfWay = [&](const Operation* number) { return number->owner() != join && (number->owner() == taken || number->owner() == notTaken); };
+    const Operation* stepped = nullptr;
+    std::array<const Operation*, 2> passed { };
+    for (const Operation* phi : join->phis()) {
+        const Operation* whenTrue = incomingValue(phi, taken == join ? from : taken);
+        const Operation* whenFalse = incomingValue(phi, notTaken == join ? from : notTaken);
+        if (!whenTrue || !whenFalse || (whenTrue != whenFalse && (stepped || !phi->type().isInt())))
+            return;
+        if (whenTrue != whenFalse) {
+            stepped = phi;
+            passed = { whenFalse, whenTrue };
+        }
+    }
+    if (!stepped)
+        return;
+
+    auto split = [](const Operation* number) {
+        uint64_t offset = 0;
+        for (; number->opcode() == Trunc || (number->opcode() == Add && number->child(1)->hasInt()); number = number->child(0))
+            offset += number->opcode() == Add ? number->child(1)->asInt() : 0;
+        return std::pair { number, offset };
+    };
+    for (bool stepsWhenTrue : { true, false }) {
+        const Operation* base = passed[!stepsWhenTrue];
+        auto [root, distance] = split(passed[stepsWhenTrue]);
+        distance = root == split(base).first ? distance - split(base).second : 0;
+        if ((distance == 1 || distance == UINT64_MAX) && !isOfWay(base) && base->type() == stepped->type() && (stepsWhenTrue || from->last()->child(0)->child(0)->type().isInt()))
+            return Order::passStepToJoin(from, join, stepped, const_cast<Operation*>(base), distance == 1 ? Add : Sub, stepsWhenTrue);
+    }
+}
+
 void JumpThreader::run()
 {
     uint32_t numberOfBlocks = m_proc.numberOfBlocks();
@@ -2198,6 +2260,8 @@ void JumpThreader::run()
                     m_blocksComparingNumbers.append(m_arena, block);
                 else if (mayChooseDifference(block)) [[unlikely]]
                     m_blocksChoosingDifferences.append(m_arena, block);
+                if (ordersTwoVariables(block))
+                    m_blocksOrderingVariables.append(m_arena, block);
             }
         } else if (opcode != Switch)
             continue;
@@ -2252,6 +2316,8 @@ void JumpThreader::run()
         for (Block* block : m_blocksChoosingDifferences)
             passDifferenceToJoin(block, carried);
     }
+    for (Block* block : m_blocksOrderingVariables)
+        passStepToJoin(block);
     enterLoopsPastDecidedTests();
 }
 

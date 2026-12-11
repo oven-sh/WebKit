@@ -223,6 +223,21 @@ void Order::passChosenNumberToJoin(Block* from, Block* join, const Operation* ph
     }));
 }
 
+void Order::passStepToJoin(Block* from, Block* join, const Operation* phi, Operation* base, Opcode step, bool stepsWhenTrue)
+{
+    passNumberToJoin(from, join, phi, scopedLambda<Operation*(Operation*)>([&](Operation* test) {
+        auto make = [&](Opcode opcode, Type type, std::initializer_list<Operation*> children) {
+            Operation* made = appendTo(from, from->m_operations, opcode, type, test->origin());
+            made->m_auxiliary = 0;
+            for (Operation* child : children)
+                made->m_children[made->m_auxiliary++] = child;
+            return made;
+        };
+        Operation* truth = make(stepsWhenTrue ? test->opcode() : invertedComparison(test->opcode()), Int32, { test->m_children[0], test->m_children[1] });
+        return make(step, phi->type(), { base, phi->type() == Int64 ? make(ZExt32, Int64, { truth }) : truth });
+    }));
+}
+
 void Order::passDifferenceToJoin(Block* from, Block* join, const Operation* phi, const Operation* difference, Operation* zero, bool isZeroWhenTrue)
 {
     RELEASE_ASSERT(phi->type() == Int32 && zero->isInt32(0));
@@ -288,7 +303,7 @@ void Order::passNumberToJoin(Block* from, Block* join, const Operation* phi, NOE
     }
     from->setSuccessors(Edge(join));
     for (Block* left : ways) {
-        if (left != join)
+        if (left != join && !left->m_numberOfIncomingEdges)
             letGoOfBlockThatNothingLeadsTo(left);
     }
 }
