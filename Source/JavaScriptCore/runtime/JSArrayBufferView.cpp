@@ -35,6 +35,7 @@
 #include "TypedArrayController.h"
 #include "TypedArrays.h"
 #include <wtf/FastMalloc.h>
+#include <wtf/text/MakeString.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 

@@ -8,6 +8,7 @@
 #if ENABLE(AOT)
 
 #include "AOTStubsPropertyKeys.h"
+#include "CCallHelpers.h"
 
 namespace JSC { namespace AOT {
 
