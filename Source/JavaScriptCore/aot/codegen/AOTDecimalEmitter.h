@@ -36,10 +36,12 @@ public:
 
     const ReusedDecimals& findReusedDecimals(std::span<const BlockID> order, const ScopedLambda<bool(BlockID home, BlockID user)>& dominates) LIFETIME_BOUND;
     void beginWithoutReusedObjects();
-    // Without a branch, so that it can stand wherever a value is read.
-    void letGo(ValueID);
+    // Without a branch it is a call, which can stand wherever a value is read.
+    enum class MayBranch : bool { No, Yes };
+    void letGo(unsigned object, MayBranch);
+    void letGoOfAllAheadOf(ValueID suspension, MayBranch);
     // In front of an operation of the block, so for the rest of it.
-    Vector<ValueID, 2>& letGoForRestOfBlock() LIFETIME_BOUND { return m_letGoForRestOfBlock; }
+    BitVector& objectsLetGoForRestOfBlock() LIFETIME_BOUND { return m_objectsLetGoForRestOfBlock; }
 
 private:
     struct FastPathGenerator {
@@ -113,7 +115,7 @@ private:
     Vector<std::pair<ValueID, Condition>, 2> m_truths;
     RunAsWritten m_runAsWritten;
     BlockID m_blockThatRunReturnedFrom;
-    Vector<ValueID, 2> m_letGoForRestOfBlock;
+    BitVector m_objectsLetGoForRestOfBlock;
 };
 
 } } } // namespace JSC::AOT::Typed

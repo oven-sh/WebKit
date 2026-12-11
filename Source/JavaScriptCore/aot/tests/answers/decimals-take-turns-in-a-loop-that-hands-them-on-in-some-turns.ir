@@ -1,0 +1,136 @@
+# The loop gives the object up without a call: to a function, in front of a new start, and to another variable. What has many zeros, none, 65 bits or no digits comes out as it is written.
+# function handed(start, next, when, take) { let total = start; for (let x; x = next();) { total = total.add(x); if (when()) take(total, total); } take(total); } function grouped(start, next, when, take) { let total = start; for (let x; x = next();) { if (when()) { take(total); total = start; } total = total.add(x); } take(total); } function noted(start, next, when, take) { let total = start, mark = start; for (let x; x = next();) { total = total.add(x); if (when()) mark = total; } take(mark); take(total); } sink(handed, grouped, noted, new Decimal(0));
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalsReused >= 3
+# RUN(CALL): emit f1
+# CALL: Load({{*}}offset = 16, reusedDecimals)
+# CALL: Store({{*}}offset = 24, reusedDecimals)
+# CALL-NOT: offset = 16, reusedDecimals)
+# RUN(START): emit f2
+# START: Load({{*}}offset = 16, reusedDecimals)
+# START: Store({{*}}offset = 24, reusedDecimals)
+# START-NOT: offset = 16, reusedDecimals)
+# RUN(JUMP): emit f3
+# JUMP: Load({{*}}offset = 16, reusedDecimals)
+# JUMP: Store({{*}}offset = 24, reusedDecimals)
+# JUMP-NOT: offset = 16, reusedDecimals)
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (f, g, h, zero) => { const amounts = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) amounts.push(new Decimal(text)); const fresh = [], pause = async () => { await null; fullGC(); for (let i = 0; i < 3000; i++) fresh.push(new Decimal(fresh.length)); }, show = async f => { const seen = [], ids = new Map, texts = []; await f(seen); for (const x of seen) { if (!ids.has(x)) ids.set(x, ids.size); texts.push(ids.get(x) + ":" + x.toString()); } let spoiled = 0; for (let i = 0; i < fresh.length; i++) spoiled += fresh[i].toString() !== String(i); print(texts.join(" ") + " spoiled " + spoiled); }; const drive = (f, start, texts, turns) => show(seen => { let i = 0, k = 0; f(start, () => i < texts.length ? new Decimal(texts[i++]) : null, () => turns >> k++ & 1, value => { seen.push(value); }); }); const texts = ["0.125", "0.875", "9", "0.5", "-10.5", "0.001", "184467440737095516160", "NaN"]; await drive(f, zero, texts, 255); await drive(f, zero, texts.slice(0, 5), 10); await drive(g, zero, texts.slice(0, 5), 21); await drive(g, amounts[1], ["0.25", "0.25"], 3); await drive(h, zero, texts.slice(0, 4), 2); await drive(h, zero, texts.slice(0, 3), 7); await drive(h, zero, texts.slice(0, 2), 0); class Other extends Decimal { add() { return amounts[2]; } } await drive(f, new Other(1), ["0.5", "0.5"], 3); };
+# CHECK: 0:0.125 1:1 2:10 3:10.5 4:0 5:0.001 6:184467440737095516160.001 7:NaN 7:NaN spoiled 0
+# CHECK-NEXT: 0:1 1:10.5 2:0 spoiled 0
+# CHECK-NEXT: 0:0 1:1 2:9.5 3:-10.5 spoiled 0
+# CHECK-NEXT: 0:0.75 1:1 2:1 spoiled 0
+# CHECK-NEXT: 0:1 1:10.5 spoiled 0
+# CHECK-NEXT: 0:10 0:10 spoiled 0
+# CHECK-NEXT: 0:0 1:1 spoiled 0
+# CHECK-NEXT: 0:1.5 1:2 1:2 spoiled 0
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]}
+    v2 = NewClosure function=f2
+    v3 = Convert v2 declared={type=f2 flags=[IsFromCompiler]}
+    v4 = NewClosure function=f3
+    v5 = Convert v4 declared={type=f3 flags=[IsFromCompiler]}
+    v6 = Builtin builtin=GlobalThis
+    v7 = PropGet v6 key="sink" [isFreeName]
+    v8 = Builtin builtin=GlobalThis
+    v9 = PropGet v8 key="Decimal" [isFreeName]
+    v10 = Integer
+    v11 = Construct v9, -, v10 calleeName="Decimal"
+    v12 = Call v7, -, v1, v3, v5, v11 calleeName="sink"
+    v13 = Undefined
+    Return v13
+}
+function f1 name="handed" module=m0 flags=[HasExplicitName] length=4 thisType={type=anything} parameters=[{type=anything}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|function, v2: undefined|null|function, v3: undefined|null|function):
+    v4 = Convert v0 declared={type=anything flags=[IsExpected]}
+    v5 = Undefined
+    Jump -> next b1(v4)
+  b1(v6):
+    LoopHint
+    v8 = Call v1 calleeName="next"
+    v9 = ToBoolean v8
+    Branch v9 -> taken b2(| 0), notTaken b6(| 0)
+  b2(v10):
+    v11 = NarrowByTest v8, v10
+    v12 = PropGet v6 key="add"
+    v13 = Call v12, v6, v11 calleeKey="add" calleeName="total.add"
+    v14 = Convert v13 declared={type=anything flags=[IsExpected]}
+    v15 = Call v2 calleeName="when"
+    v16 = ToBoolean v15
+    Branch v16 -> taken b3(| 0), notTaken b4(| 0)
+  b3(v17):
+    v18 = Call v3, -, v14, v14 calleeName="take"
+    Jump -> next b5()
+  b4(v19):
+    Jump -> next b5()
+  b5():
+    Jump -> next b1(v14)
+  b6(v20):
+    v21 = Call v3, -, v6 calleeName="take"
+    v22 = Undefined
+    Return v22
+}
+function f2 name="grouped" module=m0 flags=[HasExplicitName] length=4 thisType={type=anything} parameters=[{type=anything}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|function, v2: undefined|null|function, v3: undefined|null|function):
+    v4 = Convert v0 declared={type=anything flags=[IsExpected]}
+    v5 = Undefined
+    Jump -> next b1(v4)
+  b1(v6):
+    LoopHint
+    v8 = Call v1 calleeName="next"
+    v9 = ToBoolean v8
+    Branch v9 -> taken b2(| 0), notTaken b5(| 0)
+  b2(v10):
+    v11 = NarrowByTest v8, v10
+    v12 = Call v2 calleeName="when"
+    v13 = ToBoolean v12
+    Branch v13 -> taken b3(| 0), notTaken b4(v6)
+  b3(v14):
+    v15 = Call v3, -, v6 calleeName="take"
+    v16 = Convert v0 declared={type=anything flags=[IsExpected]}
+    Jump -> next b4(v16)
+  b4(v17):
+    v18 = PropGet v17 key="add"
+    v19 = Call v18, v17, v11 calleeKey="add" calleeName="total.add"
+    v20 = Convert v19 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v20)
+  b5(v21):
+    v22 = Call v3, -, v6 calleeName="take"
+    v23 = Undefined
+    Return v23
+}
+function f3 name="noted" module=m0 flags=[HasExplicitName] length=4 thisType={type=anything} parameters=[{type=anything}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|function, v2: undefined|null|function, v3: undefined|null|function):
+    v4 = Convert v0 declared={type=anything flags=[IsExpected]}
+    v5 = Undefined
+    Jump -> next b1(v4, v0)
+  b1(v6, v7):
+    LoopHint
+    v9 = Call v1 calleeName="next"
+    v10 = ToBoolean v9
+    Branch v10 -> taken b2(| 0), notTaken b6(| 0)
+  b2(v11):
+    v12 = NarrowByTest v9, v11
+    v13 = PropGet v6 key="add"
+    v14 = Call v13, v6, v12 calleeKey="add" calleeName="total.add"
+    v15 = Convert v14 declared={type=anything flags=[IsExpected]}
+    v16 = Call v2 calleeName="when"
+    v17 = ToBoolean v16
+    Branch v17 -> taken b3(| 0), notTaken b4(| 0)
+  b3(v18):
+    Jump -> next b5(v15)
+  b4(v19):
+    Jump -> next b5(v7)
+  b5(v20):
+    Jump -> next b1(v15, v20)
+  b6(v21):
+    v22 = Call v3, -, v7 calleeName="take"
+    v23 = Call v3, -, v6 calleeName="take"
+    v24 = Undefined
+    Return v24
+}

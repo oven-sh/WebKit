@@ -1,0 +1,85 @@
+# The callee looks for the suspension right behind the call.
+# async function known(pause) { await pause(); } async function byName(step, more, pause) { let total = new Decimal(0); while (more()) total = total.add(step); await known(pause); return total; } async function byValue(step, more, pause) { let total = new Decimal(0); while (more()) total = total.add(step); await pause(); return total; } sink(byName, byValue);
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalsReused >= 2
+# RUN(NAME): emit f2:CoroutineBody
+# NAME: Reads:{RuntimeState}
+# NAME: NeedsFrameRecord, generator
+# NAME-NEXT: IsSuspension
+# RUN(VALUE): emit f3:CoroutineBody
+# VALUE: Reads:{RuntimeState}
+# VALUE: NeedsFrameRecord, generator
+# VALUE-NEXT: IsSuspension
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (f, g) => { const amounts = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) amounts.push(new Decimal(text)); const fresh = [], pause = async () => { await null; fullGC(); for (let i = 0; i < 3000; i++) fresh.push(new Decimal(fresh.length)); }, show = async f => { const seen = [], ids = new Map, texts = []; await f(seen); for (const x of seen) { if (!ids.has(x)) ids.set(x, ids.size); texts.push(ids.get(x) + ":" + x.toString()); } let spoiled = 0; for (let i = 0; i < fresh.length; i++) spoiled += fresh[i].toString() !== String(i); print(texts.join(" ") + " spoiled " + spoiled); }; let turns = 0; const more = () => ++turns % 5; await show(async seen => { seen.push(await f(amounts[0], more, pause), await g(amounts[2], more, pause)); }); };
+# CHECK: 0:1 1:6 spoiled 0
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+variable g0 name="known" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable] place=1
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f2
+    v1 = Convert v0 declared={type=f2 flags=[IsFromCompiler]}
+    v2 = NewClosure function=f3
+    v3 = Convert v2 declared={type=f3 flags=[IsFromCompiler]}
+    v4 = Builtin builtin=GlobalThis
+    v5 = PropGet v4 key="sink" [isFreeName]
+    v6 = Call v5, -, v1, v3 calleeName="sink"
+    v7 = Undefined
+    Return v7
+}
+function f1 name="known" module=m0 flags=[IsAsync, HasThis, HasExplicitName] length=1 syntax=[HasLiveAwait] thisType={type=anything} parameters=[{type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything, v1: undefined|null|function):
+    v2 = Call v1 calleeName="pause"
+    v3 = Await v2, v1, v0
+    v4 = Undefined
+    Return v4
+}
+function f2 name="byName" module=m0 flags=[IsAsync, HasThis, HasExplicitName] length=3 syntax=[HasLiveAwait] thisType={type=anything} parameters=[{type=anything}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything, v2: undefined|null|function, v3: undefined|null|function):
+    v4 = Builtin builtin=GlobalThis
+    v5 = PropGet v4 key="Decimal" [isFreeName]
+    v6 = Integer
+    v7 = Construct v5, -, v6 calleeName="Decimal"
+    v8 = Convert v7 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v8)
+  b1(v9):
+    LoopHint
+    v11 = Call v2 calleeName="more"
+    v12 = ToBoolean v11
+    Branch v12 -> taken b2(| 0), notTaken b3(| 0)
+  b2(v13):
+    v14 = PropGet v9 key="add"
+    v15 = Call v14, v9, v1 calleeKey="add" calleeName="total.add"
+    v16 = Convert v15 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v16)
+  b3(v17):
+    v18 = GetModuleVariable variable=g0
+    v19 = Call v18, -, v3 calleeName="known"
+    v20 = Await v19, v1, v2, v3, v0
+    Return v9
+}
+function f3 name="byValue" module=m0 flags=[IsAsync, HasThis, HasExplicitName] length=3 syntax=[HasLiveAwait] thisType={type=anything} parameters=[{type=anything}, {type=undefined|null|function flags=[IsExpected]}, {type=undefined|null|function flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything, v2: undefined|null|function, v3: undefined|null|function):
+    v4 = Builtin builtin=GlobalThis
+    v5 = PropGet v4 key="Decimal" [isFreeName]
+    v6 = Integer
+    v7 = Construct v5, -, v6 calleeName="Decimal"
+    v8 = Convert v7 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v8)
+  b1(v9):
+    LoopHint
+    v11 = Call v2 calleeName="more"
+    v12 = ToBoolean v11
+    Branch v12 -> taken b2(| 0), notTaken b3(| 0)
+  b2(v13):
+    v14 = PropGet v9 key="add"
+    v15 = Call v14, v9, v1 calleeKey="add" calleeName="total.add"
+    v16 = Convert v15 declared={type=anything flags=[IsExpected]}
+    Jump -> next b1(v16)
+  b3(v17):
+    v18 = Call v3 calleeName="pause"
+    v19 = Await v18, v1, v2, v3, v0
+    Return v9
+}

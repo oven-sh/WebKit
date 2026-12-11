@@ -82,15 +82,62 @@ TypedPointer DecimalEmitter::wordOfReusedObject(CellPointer cell, ptrdiff_t offs
 
 void DecimalEmitter::beginWithoutReusedObjects()
 {
-    for (unsigned object = 0; object < m_reused.numberOfObjects(); ++object)
+    for (unsigned object = 0; object < m_reused.numberOfObjects(); ++object) {
         m_out.store64(m_out.int64Zero, wordThatNamesObjectOf(object));
+        m_objectsLetGoForRestOfBlock.set(object);
+    }
 }
 
-void DecimalEmitter::letGo(ValueID value)
+void DecimalEmitter::letGo(unsigned object, MayBranch mayBranch)
 {
     Machine::DeclaredAccessesSuspension suspension(m_out);
-    std::array<Operand, 2> arguments { Pointer(m_out.valueOf(wordThatNamesObjectOf(m_reused.objectOf(value)))), generator().getReusedDecimal(value) };
-    callLeaf(RuntimeOperation::LetGoOfReusedDecimal, arguments, Representation::Void);
+    TypedPointer name = wordThatNamesObjectOf(object);
+    if (mayBranch == MayBranch::No) {
+        Operand address = Pointer(m_out.valueOf(name));
+        callLeaf(RuntimeOperation::LetGoOfReusedDecimal, singleElementSpan(address), Representation::Void);
+        return;
+    }
+
+    LBasicBlock done = m_fastPathGenerator.newBlock();
+    Boxed named(m_out.load64(name));
+    LBasicBlock namesOne = m_fastPathGenerator.newBlock();
+    m_fastPathGenerator.branch(isNotEmpty(named).value(), namesOne, done);
+
+    m_fastPathGenerator.appendTo(namesOne);
+    m_out.store64(m_out.int64Zero, name);
+    CellPointer cell = unboxCell(named);
+    LValue low = m_out.load64(wordOfReusedObject(cell, DecimalObject::offsetOfLow()));
+    Condition hasNoZeroAtEnd(m_fastPaths.isNoMultipleOf10(low));
+    LBasicBlock mayEndInZero = m_fastPathGenerator.newBlock();
+    branchUnless(hasNoZeroAtEnd, mayEndInZero);
+    m_out.jump(done);
+
+    m_fastPathGenerator.appendTo(mayEndInZero);
+    Words words = m_fastPaths.withoutTrailingZeros({ low, m_out.load64(wordOfReusedObject(cell, DecimalObject::offsetOfUpper())) });
+    m_out.store64(words.low, wordOfReusedObject(cell, DecimalObject::offsetOfLow()));
+    m_out.store64(words.upper, wordOfReusedObject(cell, DecimalObject::offsetOfUpper()));
+    m_out.jump(done);
+    m_fastPathGenerator.appendTo(done);
+}
+
+void DecimalEmitter::letGoOfAllAheadOf(ValueID suspension, MayBranch mayBranch)
+{
+    Machine::DeclaredAccessesSuspension withoutDeclarations(m_out);
+    BitVector haveValues;
+    auto noteAlive = [&](ValueID value) {
+        if (m_reused.contains(value))
+            haveValues.set(m_reused.objectOf(value));
+    };
+    std::ranges::for_each(m_code.liveAt(suspension), noteAlive);
+    operationAt(suspension).forEachChild(noteAlive);
+    for (unsigned object = 0; object < m_reused.numberOfObjects(); ++object) {
+        if (m_objectsLetGoForRestOfBlock.set(object))
+            continue;
+        if (haveValues.get(object))
+            letGo(object, mayBranch);
+        else
+            m_out.store64(m_out.int64Zero, wordThatNamesObjectOf(object));
+    }
 }
 
 void DecimalEmitter::beginRun(const DecimalRun& run, BlockID block, LBasicBlock asWritten)
@@ -131,9 +178,7 @@ auto DecimalEmitter::decimalIn(ValueID value) -> KnownDecimal
         return *known;
 
     bool isReused = m_reused.contains(origin);
-    if (isReused)
-        value = origin;
-    Boxed word = isReused ? generator().getReusedDecimal(value) : boxed(value);
+    Boxed word = isReused && value == origin ? generator().getReusedDecimal(value) : boxed(value);
     if (uint16_t primitives = typeOf(value).primitives)
         leaveUnless(isCellAmong(word, primitives));
     CellPointer cell = unboxCell(word);
@@ -570,6 +615,7 @@ void DecimalEmitter::makeObject(const ValueContext& context)
     ScopeFork scope = m_out.forkScope();
     Join<Boxed> join(m_out);
     unsigned object = m_reused.objectOf(context.id());
+    m_objectsLetGoForRestOfBlock.clear(object);
     Boxed reused(m_out.load64(wordThatNamesObjectOf(object)));
     branchUnless(isNotEmpty(reused), hasNone);
     m_out.store64(words.low, wordOfReusedObject(unboxCell(reused), DecimalObject::offsetOfLow()));

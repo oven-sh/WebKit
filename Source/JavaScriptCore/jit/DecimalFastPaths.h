@@ -208,6 +208,8 @@ public:
         return { phi(strippedLow, sameLow), phi(strippedUpper, sameUpper) };
     }
 
+    Value isNoMultipleOf10(Value integer) { return out().above(rotateRightByOne(out().mul(constant(Decimal128::inverseOf5), integer)), constant(Decimal128::greatestTenth)); }
+
     Words abs(Words x) { return { x.low, out().bitAnd(x.upper, constant(~Decimal128::signBit)) }; }
     Words negate(Words x) { return { x.low, out().select(isNaN(x), x.upper, out().bitXor(x.upper, constant(Decimal128::signBit))) }; }
 

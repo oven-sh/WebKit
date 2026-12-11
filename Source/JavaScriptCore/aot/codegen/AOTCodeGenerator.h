@@ -318,6 +318,9 @@ public:
     LValue wordOf(ValueID id) const { return m_values[id.index()]; }
     void nameAgain(ValueID id, LValue lowered) { m_values[id.index()] = lowered; }
     bool keepsValuesInHeapFrame() const { return m_keepsValuesInHeapFrame; }
+    // The collector finds what a saved frame refers to by its map, which lacks the words that name reused objects.
+    bool mayNameReusedDecimals();
+    void resumeWithoutReusedDecimals();
     bool checksEffects() const { return m_checksEffects; }
     bool callsEndVectors() const;
     void noteCopiesOfBigInts()
@@ -1171,11 +1174,14 @@ private:
     void endDecimalRun();
     void findReusedDecimals();
     bool isReusedDecimal(ValueID) const;
-    bool handsOnReusedDecimal(ValueID argument, ValueID parameter) const;
-    void letGoOfDecimal(ValueID);
-    void letGoOfDecimalForRestOfBlock(ValueID operand);
+    Operand getReusedDecimalToPass(const Edge&, ValueID argument, ValueID parameter);
+    void letGoOfDecimal(ValueID, bool inLine = false);
+    bool letsGoOfDecimalsInLine(BlockID);
+    void letGoOfDecimalForRestOfBlock(BlockID, ValueID operand);
     // The reader may be made later than it stands, when the object has the next value.
     void letGoOfDecimalsReadBy(ValueID reader);
+    void letGoOfDecimalsAheadOf(std::span<const ValueID> values, size_t index);
+    void letGoOfDecimalsAheadOfSuspension(ValueID);
     void finishWithDecimalsAheadOfTerminator(BlockID, size_t numberOfValuesLeftToTerminator);
     void forgetDecimalsLetGo();
     const ReusedDecimals* m_reusedDecimals { nullptr };

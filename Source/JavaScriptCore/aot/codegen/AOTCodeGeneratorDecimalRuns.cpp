@@ -10,6 +10,7 @@
 
 #include "AOTCallEmitter.h"
 #include "AOTDecimalEmitter.h"
+#include "AOTSavedFrameEmitter.h"
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 
@@ -17,13 +18,13 @@ namespace JSC { namespace AOT { namespace Typed {
 
 bool CodeGenerator::mayComputeWithDecimals() const
 {
-    return !m_keepsValuesInHeapFrame && !m_checksEffects && !m_interleaving && !m_headOfTurnsLaidOut && !m_rotatingIteration && !m_rows && !m_lanes;
+    return !m_checksEffects && !m_interleaving && !m_headOfTurnsLaidOut && !m_rotatingIteration && !m_rows && !m_lanes;
 }
 
 void CodeGenerator::findReusedDecimals()
 {
     m_reusedDecimals = nullptr;
-    if (!code().hasLoops() || code().hasSuspensions() || m_keepsValuesInHeapFrame || m_checksEffects || m_rows || build().options().admitsUnseenCode())
+    if (!code().hasLoops() || m_checksEffects || m_rows || build().options().admitsUnseenCode())
         return;
     const ReusedDecimals& reused = emitter<DecimalEmitter>().findReusedDecimals(order(), scopedLambda<bool(BlockID, BlockID)>([&](BlockID home, BlockID user) {
         return dominates(home, user);
@@ -36,8 +37,16 @@ void CodeGenerator::findReusedDecimals()
 
 Boxed CodeGenerator::getReusedDecimal(ValueID value)
 {
-    SetForScope withoutLettingGo(m_watchesReads, false);
+    SetForScope withoutLettingGo(m_reusedDecimals, nullptr);
     return get(value).as<Boxed>();
+}
+
+Operand CodeGenerator::getReusedDecimalToPass(const Edge& edge, ValueID argument, ValueID parameter)
+{
+    if (!m_reusedDecimals->shareObject(argument, parameter))
+        letGoOfDecimal(argument, !m_isPassingHandlerArguments && letsGoOfDecimalsInLine(edge.from) && letsGoOfDecimalsInLine(edge.to));
+    SetForScope withoutLettingGo(m_reusedDecimals, nullptr);
+    return getIn(argument, carriedRepresentationOf(parameter));
 }
 
 bool CodeGenerator::isReusedDecimal(ValueID value) const
@@ -45,32 +54,63 @@ bool CodeGenerator::isReusedDecimal(ValueID value) const
     return m_reusedDecimals->contains(value);
 }
 
-bool CodeGenerator::handsOnReusedDecimal(ValueID argument, ValueID parameter) const
-{
-    return m_reusedDecimals->shareObject(argument, parameter);
-}
-
-void CodeGenerator::letGoOfDecimal(ValueID value)
+void CodeGenerator::letGoOfDecimal(ValueID value, bool inLine)
 {
     DecimalEmitter& decimals = emitter<DecimalEmitter>();
+    unsigned object = m_reusedDecimals->objectOf(value);
     // A landing pad serves the whole block.
-    if (m_isPassingHandlerArguments || !decimals.letGoForRestOfBlock().contains(value))
-        decimals.letGo(value);
+    if (m_isPassingHandlerArguments || !decimals.objectsLetGoForRestOfBlock().get(object))
+        decimals.letGo(object, static_cast<DecimalEmitter::MayBranch>(inLine));
 }
 
-void CodeGenerator::letGoOfDecimalForRestOfBlock(ValueID operand)
+bool CodeGenerator::letsGoOfDecimalsInLine(BlockID block)
+{
+    return isInLoop(block) && code().at(block).frequency == BlockFrequency::Normal && mayComputeWithDecimals() && !emitter<DecimalEmitter>().runAsWritten().continuation;
+}
+
+void CodeGenerator::letGoOfDecimalForRestOfBlock(BlockID block, ValueID operand)
 {
     if (!isReusedDecimal(operand))
         return;
-    letGoOfDecimal(operand);
-    emitter<DecimalEmitter>().letGoForRestOfBlock().appendIfNotContains(operand);
+    DecimalEmitter& decimals = emitter<DecimalEmitter>();
+    if (unsigned object = m_reusedDecimals->objectOf(operand); !decimals.objectsLetGoForRestOfBlock().set(object))
+        decimals.letGo(object, static_cast<DecimalEmitter::MayBranch>(letsGoOfDecimalsInLine(block)));
 }
 
 void CodeGenerator::letGoOfDecimalsReadBy(ValueID reader)
 {
     code().at(reader).forEachChild([&](ValueID operand) {
-        letGoOfDecimalForRestOfBlock(operand);
+        letGoOfDecimalForRestOfBlock(code().blockOf(reader), operand);
     });
+}
+
+void CodeGenerator::letGoOfDecimalsAheadOf(std::span<const ValueID> values, size_t index)
+{
+    const Operation& operation = code().at(values[index]);
+    if (operation.traits().maySuspend()) {
+        letGoOfDecimalsAheadOfSuspension(values[index]);
+        return;
+    }
+    letGoOfDecimalsReadBy(values[index]);
+    // A callee looks for the suspension right behind its call.
+    if (isAwaitedAtOnce(operation, values, index))
+        letGoOfDecimalsAheadOfSuspension(values[index + 1]);
+}
+
+void CodeGenerator::letGoOfDecimalsAheadOfSuspension(ValueID suspension)
+{
+    emitter<DecimalEmitter>().letGoOfAllAheadOf(suspension, static_cast<DecimalEmitter::MayBranch>(letsGoOfDecimalsInLine(code().blockOf(suspension))));
+}
+
+bool CodeGenerator::mayNameReusedDecimals()
+{
+    return m_reusedDecimals && emitter<DecimalEmitter>().objectsLetGoForRestOfBlock().bitCount() != m_reusedDecimals->numberOfObjects();
+}
+
+void CodeGenerator::resumeWithoutReusedDecimals()
+{
+    if (m_reusedDecimals)
+        emitter<DecimalEmitter>().beginWithoutReusedObjects();
 }
 
 void CodeGenerator::finishWithDecimalsAheadOfTerminator(BlockID id, size_t numberOfValuesLeftToTerminator)
@@ -84,13 +124,13 @@ void CodeGenerator::finishWithDecimalsAheadOfTerminator(BlockID id, size_t numbe
     for (ValueID value : code().valuesOf(block).last(numberOfValuesLeftToTerminator))
         letGoOfDecimalsReadBy(value);
     block.terminator.forEachChild([&](ValueID operand) {
-        letGoOfDecimalForRestOfBlock(operand);
+        letGoOfDecimalForRestOfBlock(id, operand);
     });
 }
 
 void CodeGenerator::forgetDecimalsLetGo()
 {
-    emitter<DecimalEmitter>().letGoForRestOfBlock().shrink(0);
+    emitter<DecimalEmitter>().objectsLetGoForRestOfBlock().clearAll();
 }
 
 size_t CodeGenerator::beginDecimalRun(BlockID block, std::span<const ValueID> values, size_t first)
@@ -107,6 +147,8 @@ size_t CodeGenerator::beginDecimalRun(BlockID block, std::span<const ValueID> va
     DecimalEmitter::RunAsWritten& end = decimals.runAsWritten();
     end = { };
     for (const DecimalRun::Part& part : run->parts) {
+        if (m_keepsValuesInHeapFrame)
+            emitter<SavedFrameEmitter>().nameHeapFrameInFrontOfFork(block, part.value);
         if (part.step != Step::IsMadeAhead)
             continue;
         end.madeAhead.append(part.value);
@@ -124,7 +166,7 @@ size_t CodeGenerator::beginDecimalRun(BlockID block, std::span<const ValueID> va
     m_isAheadOfWhatMayThrow = false;
     LBasicBlock asWritten = m_out.newBlock();
     ScopeFork scope = m_out.forkScope();
-    size_t numberLetGo = decimals.letGoForRestOfBlock().size();
+    BitVector objectsLetGoInFront = decimals.objectsLetGoForRestOfBlock();
     decimals.beginRun(*run, block, asWritten);
     auto endRun = makeScopeExit([&] { decimals.endRun(); });
     for (const DecimalRun::Part& part : run->parts) {
@@ -138,8 +180,13 @@ size_t CodeGenerator::beginDecimalRun(BlockID block, std::span<const ValueID> va
             generateFor(part.value, [&](const ValueContext& context) { decimals.generate(context, part); });
     }
     for (const DecimalRun::Part& part : run->parts) {
-        if (part.isReadBehindRun)
-            generateFor(part.value, [&](const ValueContext& context) { decimals.makeObject(context); });
+        if (!part.isReadBehindRun)
+            continue;
+        generateFor(part.value, [&](const ValueContext& context) {
+            decimals.makeObject(context);
+            if (m_keepsValuesInHeapFrame && part.step < Step::IsReadThrough)
+                emitter<SavedFrameEmitter>().keepInHeapFrame(context);
+        });
     }
 
     if (run->endsInReturnedCall) {
@@ -160,7 +207,7 @@ size_t CodeGenerator::beginDecimalRun(BlockID block, std::span<const ValueID> va
     }
     if (end.continuation)
         m_out.jump(normalEdge(end.continuation));
-    decimals.letGoForRestOfBlock().shrink(numberLetGo);
+    decimals.objectsLetGoForRestOfBlock() = WTF::move(objectsLetGoInFront);
     m_out.appendToJoin(asWritten, scope);
     return first + run->parts.size() - run->endsInReturnedCall;
 }

@@ -100,6 +100,7 @@ static void emitSiteWordMove(CCallHelpers& jit, UseOfCallResult use, uint64_t wo
 
 StubCallResult SavedFrameEmitter::suspend(const ValueContext& value, StubKey key, std::initializer_list<LValue> operands, ValueID driverID, RunsCodeOfAwaited runsCodeOfAwaited)
 {
+    RELEASE_ASSERT(!generator().mayNameReusedDecimals());
     const StubCatalog& catalog = inputs().stubCatalog;
     const StubSummary& summary = catalog.summaryOf(key);
     const StubSignature& signature = summary.signature;
@@ -213,6 +214,7 @@ StubCallResult SavedFrameEmitter::suspend(const ValueContext& value, StubKey key
         LValue word = m_out.argumentRegister(entry.operands[1]);
         LValue sent = m_out.argumentRegister(entry.operands[2]);
         m_out.storePtr(frame, m_out.address(m_heaps.frameSlots, m_out.slotBase(m_slotOfHeapFrame)));
+        generator().resumeWithoutReusedDecimals();
         m_out.branch(m_out.testNonZero64(word, m_out.constInt64(1 << SavedFrame::throwsIntoAwaitShift)), unlikelyEdge(throws), normalEdge(takes));
 
         m_out.appendTo(throws);
@@ -2617,6 +2619,7 @@ void SavedFrameEmitter::makeHeapFrame(const ValueContext& firstYield, CellPointe
 
 void SavedFrameEmitter::yieldOutOfHeapFrame(const ValueContext& value)
 {
+    RELEASE_ASSERT(!generator().mayNameReusedDecimals());
     const StubSignature& signature = inputs().stubCatalog.summaryOf(enterGeneratorFrame()).signature;
     RELEASE_ASSERT(signature.numberOfOperands == 3);
     CellPointer generatorCell = in<CellPointer>(value->generatorOperand());
@@ -2645,6 +2648,7 @@ void SavedFrameEmitter::yieldOutOfHeapFrame(const ValueContext& value)
     LValue mode = m_out.argumentRegister(signature.operands[1]);
     LValue sent = m_out.argumentRegister(signature.operands[2]);
     m_out.storePtr(frame, m_out.address(m_heaps.frameSlots, m_out.slotBase(m_slotOfHeapFrame)));
+    generator().resumeWithoutReusedDecimals();
     defineValueAndWord(value, { sent, mode });
     beginStretchOfHeapFrame(value.block(), frame);
     if (readBackOutOfHeapFrame(value.block(), value.id()))
