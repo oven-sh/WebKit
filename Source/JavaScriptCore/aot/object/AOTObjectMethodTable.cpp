@@ -214,7 +214,8 @@ bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
         if (back.leavesNoFieldOutsideSlot)
             didMoveEveryFieldBackToSlot();
     });
-    back.leavesNoFieldOutsideSlot = !hasFieldOutsideSlot(vm, *this);
+    // An accessor of the library comes back with whatever halves it was given, and only the flag tells that they were replaced.
+    back.leavesNoFieldOutsideSlot = std::ranges::none_of(layout().fields(), &FieldData::takesAccessorsOfLibraryAlone) && !hasFieldOutsideSlot(vm, *this);
     if (!isUndone)
         return true;
     if (attributes || field.isPrivate() || field.isAccessor() || structure()->mayBePrototype() || orderWord() != back.orderWord)

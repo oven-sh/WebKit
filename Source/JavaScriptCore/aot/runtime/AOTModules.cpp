@@ -4950,7 +4950,7 @@ static constexpr InternalMicrotask jobsOfImportOfEvaluatedModule[] = {
 
 static constexpr size_t numberOfJobsBehindEvaluation = std::size(jobsOfImportOfEvaluatedModule) - 2;
 
-static void queueStepOfImport(JSPromise* importPromise, JSValue module, uint8_t stepsLeft, JSValue asyncContext, JSValue error = { })
+static void queueStepOfImport(JSPromise* importPromise, JSValue module, uint8_t stepsLeft, JSValue asyncContext, JSValue error)
 {
     JSGlobalObject* realm = importPromise->realm();
     realm->queueMicrotask(realm->vm(), InternalMicrotask::CompiledModuleImportStep, stepsLeft, importPromise, module, error, asyncContext);
@@ -6451,7 +6451,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
                     return promise;
                 }
                 noteImportInFlight(promise, module);
-                queueStepOfImport(promise, moduleForJob(module), std::size(jobsOfImportOfEvaluatedModule), asyncContextForImport());
+                queueStepOfImport(promise, moduleForJob(module), std::size(jobsOfImportOfEvaluatedModule), asyncContextForImport(), JSValue());
                 return promise;
             }
         }

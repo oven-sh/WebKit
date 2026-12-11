@@ -1089,6 +1089,13 @@ String Structure::sourceConstructorName() const
     return String();
 }
 
+// Pinning cuts the chain of transitions along which sourceConstructorName() looks.
+static void keepSourceConstructorName(VM& vm, Structure* structure, Structure* pinnedTransition)
+{
+    if (String name = structure->sourceConstructorName(); !name.isEmpty())
+        pinnedTransition->ensureRareData(vm)->setSourceConstructorName(WTF::move(name));
+}
+
 static String computeSourceConstructorName(VM& vm, Structure* oldStructure)
 {
     if (oldStructure->typeInfo().type() != FinalObjectType)
@@ -1288,11 +1295,7 @@ Structure* Structure::toDictionaryTransition(VM& vm, Structure* structure, Dicti
     transition->setDictionaryKind(kind);
     transition->setHasBeenDictionary(true);
 #if USE(BUN_JSC_ADDITIONS)
-    {
-        String sourceName = structure->sourceConstructorName();
-        if (!sourceName.isEmpty())
-            transition->ensureRareData(vm)->setSourceConstructorName(WTF::move(sourceName));
-    }
+    keepSourceConstructorName(vm, structure, transition);
 #endif
     WTF::storeStoreFence();
     
@@ -1469,6 +1472,9 @@ Structure* Structure::nonPropertyTransitionSlow(VM& vm, Structure* structure, Tr
     if (structure->isDictionary() || (transitionKind == TransitionKind::BecomePrototype && structure->isPinnedPropertyTable() && Options::runsCompiledImage())) {
         PropertyTable* table = transition->ensurePropertyTable(vm);
         transition->pin(Locker { transition->m_lock }, vm, table);
+#if USE(BUN_JSC_ADDITIONS)
+        keepSourceConstructorName(vm, structure, transition);
+#endif
     }
     WTF::storeStoreFence();
     if (!structure->isDictionary()) {
@@ -1501,6 +1507,9 @@ Structure* Structure::makeListedPropertiesImmutableTransition(VM& vm, Structure*
     if (structure->isDictionary() || structure->isPinnedPropertyTable()) {
         PropertyTable* table = transition->ensurePropertyTable(vm);
         transition->pin(Locker { transition->m_lock }, vm, table);
+#if USE(BUN_JSC_ADDITIONS)
+        keepSourceConstructorName(vm, structure, transition);
+#endif
     }
     WTF::storeStoreFence();
 
@@ -2609,6 +2618,9 @@ Structure* Structure::setBrandTransition(VM& vm, Structure* structure, Symbol* b
     if (structure->isDictionary()) {
         PropertyTable* table = transition->ensurePropertyTable(vm);
         transition->pin(Locker { transition->m_lock }, vm, table);
+#if USE(BUN_JSC_ADDITIONS)
+        keepSourceConstructorName(vm, structure, transition);
+#endif
     } else {
         Locker locker { structure->m_lock };
         structure->m_transitionTable.add(vm, structure, transition);
