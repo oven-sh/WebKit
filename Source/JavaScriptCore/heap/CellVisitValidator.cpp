@@ -121,6 +121,9 @@ void describeClass(const void* reference)
 
 } // anonymous namespace
 
+#if COMPILER(CLANG)
+__attribute__((minsize))
+#endif
 void CellVisitValidator::validate(SlotVisitor& visitor, const JSCell* cell)
 {
     if (!visitor.m_mutatorsAreStopped || visitor.m_isAnalyzingHeap)
