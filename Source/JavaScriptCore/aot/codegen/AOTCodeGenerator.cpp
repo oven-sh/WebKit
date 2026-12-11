@@ -125,6 +125,7 @@ GenerationResult CodeGenerator::run()
     m_carriedSubstrings.shrink(0);
     m_hasKeysAskedTwice = false;
     m_scanLoops.shrink(0);
+    m_scanWindows.shrink(0);
     orderBlocks();
     createBlocks();
     if (m_usesThreads) [[unlikely]]
@@ -163,6 +164,8 @@ GenerationResult CodeGenerator::run()
         emitter<OperatorEmitter>().bigIntValues();
     if (!m_checksEffects && BigIntValues::mayGoAroundLoops(code(), order()))
         emitter<OperatorEmitter>().bigIntValues();
+    if (code().opcodesOfValues().contains(Opcode::FlattenString)) [[unlikely]]
+        findScanWindows();
     emitter<EntryEmitter>().generateEntries();
     for (size_t position = 0; position < m_order.size(); ++position) {
         if (m_hasFailed)
@@ -7867,6 +7870,8 @@ void CodeGenerator::passArguments(const Edge& edge, std::span<const ValueID> par
     }
     if (!m_scanLoops.isEmpty()) [[unlikely]]
         passed[0] = skipTurnsOfScanLoop(edge, passed[0]);
+    if (!m_scanWindows.isEmpty()) [[unlikely]]
+        skipTurnsByWindows(edge, passed.mutableSpan());
     Vector<LValue, 4> lengthsOfSubstrings;
     for (const CarriedSubstring& carried : m_carriedSubstrings) {
         if (carried.block != edge.to)
