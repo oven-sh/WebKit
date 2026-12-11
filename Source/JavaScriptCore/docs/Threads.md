@@ -291,6 +291,21 @@ allocated in the heap of another thread, not even there: an allocation can run f
 
 The debugger and the sampling profiler see one thread. Heap snapshots and the control flow profiler see all. There is no type profiler.
 
+## The heap of compiled code
+
+All heaps of a group take their blocks from one cage, so a narrow reference means the same on every thread. Allocators, the
+remembered set and the `StoredCellLog` are per thread. Nothing that threads share may hold a `LocalAllocator`.
+
+When the cage is full, each thread that needs a block gets a share of one reserve and its own `RangeError`. The collection
+before that frees the empty blocks of every heap, since their threads may be blocked.
+
+Compiled code stops for other threads in loops, where it enters a function, and (for a collection only) in allocations. It does
+not at the poll behind an operation or at a late frame setup, of which the optimizer knows nothing. A function that may be part of a
+recursion therefore tests the stack at its entry (`emitSafepointAtEntry()`).
+
+On ARM64, C++ and the interpreter fence when they have made a cell. Compiled code fences in front of a shared operation that may
+store one, and where it calls or returns to other code, so cells that stay with their thread cost nothing.
+
 ## The instance of compiled code
 
 Compiled code addresses everything relative to an `AOT::Instance`. Each thread has its own, a *view* of the realm's *home*
