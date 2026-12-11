@@ -169,7 +169,7 @@ public:
     JS_EXPORT_PRIVATE static void willUseEventLoop(VM&);
     // True if another Thread of the VM may have made it in a turn that has not ended. The rejection is tracked again there, after that turn.
     JS_EXPORT_PRIVATE static bool tryLeaveRejectionToMaker(VM&, JSPromise*);
-    // The current Thread has something that belongs to the VM.
+    // The current Thread has something that belongs to the VM, or to its native thread.
     JS_EXPORT_PRIVATE static void keepCurrentThreadOnVM(VM&);
     // Parks until the descriptor, unless it is -1, can be read, or until ring(), resumeThread() or a termination, which is not thrown.
     // False if the caller keeps no Thread waiting, and had better block on the descriptor itself.
@@ -183,8 +183,6 @@ public:
     JS_EXPORT_PRIVATE static void stayAsideUntil(VM&, MonotonicTime, const ScopedLambda<void()>&);
     // Parks while a thread without a VM calls the function. False if there is no such thread.
     JS_EXPORT_PRIVATE static bool tryRunElsewhere(VM&, const ScopedLambda<void()>&);
-    // From now on each VM of the group runs on the native thread that made it. Like a call to JavaScript.
-    JS_EXPORT_PRIVATE static void keepVMsOnTheirThreads(VM&);
     // Lets the other Threads of the VM run. May throw termination.
     JS_EXPORT_PRIVATE static void sleep(VM&, Seconds);
 

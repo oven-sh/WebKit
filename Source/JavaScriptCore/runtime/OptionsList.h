@@ -537,7 +537,6 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, jsThreadStacksBeforeFailure, 0, Normal, "For tests: without warning, a carrier that has memory for this many stacks gets no more."_s) \
     v(Unsigned, jsThreadTimeSlice, 2000, Normal, "microseconds for which a Thread may keep another of its VM waiting"_s) \
     v(Unsigned, jsThreadStealDelay, 5, Normal, "microseconds for which new Threads are left to the carrier that made them"_s) \
-    v(Bool, useJSThreadLending, false, Normal, "A kernel thread whose VM has to wait goes on with another VM."_s) \
     v(Bool, useJSThreadInlineJoin, true, Normal, "join() runs a Thread that has not started."_s) \
     v(Bool, useJSThreadMigration, false, Normal, "A Thread that waits in compiled code may go on with another VM, and on another stack."_s) \
     v(Bool, jsThreadsMoveAtEveryWait, false, Normal, "For tests of useJSThreadMigration."_s) \

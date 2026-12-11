@@ -28,4 +28,12 @@ if (platformSupportsSamplingProfiler()) {
         Atomics.store(state, "stop", true);
     }
     others.forEach(thread => thread.join());
+
+    // It holds locks that a collection needs until it has suspended this thread, which has to be possible in join().
+    new Thread(() => {
+        for (let i = 0; i < 5; ++i) {
+            Atomics.wait(state, "stop", true, 10);
+            fullGC();
+        }
+    }).join();
 }

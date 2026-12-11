@@ -114,6 +114,31 @@ ALWAYS_INLINE void ThreadCarrier::ParkedFrames::leaveCaller() const
 #endif
 }
 
+#if HAVE(JS_THREAD_MIGRATION)
+// Frames can keep these: see isWordOfEveryThread().
+static void checkWordsOfEveryThread(const AOT::Instance& a, const AOT::Instance& b)
+{
+#define CHECK_IS_SAME(member) RELEASE_ASSERT(!memcmp(&a.member, &b.member, sizeof(a.member)))
+    CHECK_IS_SAME(globalObject);
+    CHECK_IS_SAME(typeStrings);
+    CHECK_IS_SAME(closureCells);
+    CHECK_IS_SAME(image.data);
+    CHECK_IS_SAME(image.code);
+    CHECK_IS_SAME(numbers.hashSecrets);
+    CHECK_IS_SAME(functionTables.closureWords);
+    CHECK_IS_SAME(closures.executables);
+    CHECK_IS_SAME(classes.classPrototypes);
+    CHECK_IS_SAME(builtins.hostValues);
+    CHECK_IS_SAME(realm.emptyArgumentList);
+    CHECK_IS_SAME(realm.objectPrototype);
+    CHECK_IS_SAME(runtime.constants.keyCells);
+    CHECK_IS_SAME(runtime.constants.wideKeyCells);
+    CHECK_IS_SAME(runtime.constants.wideStringCells);
+    CHECK_IS_SAME(runtime.constants.bigIntCells);
+#undef CHECK_IS_SAME
+}
+#endif
+
 void ThreadCarrier::ParkedFrames::changeVM([[maybe_unused]] ThreadCarrier& carrier) const
 {
 #if HAVE(JS_THREAD_MIGRATION)
@@ -125,6 +150,16 @@ void ThreadCarrier::ParkedFrames::changeVM([[maybe_unused]] ThreadCarrier& carri
     auto& inRegister = at<ThreadPlatform::SavedRegisters>(m_begin).instance();
     auto& inAdapter = at<AOT::Instance*>(adapter, AOT::AdapterFrame::offsetOfInstance);
     RELEASE_ASSERT(inRegister == inAdapter && instance->vm == carrier.m_vm);
+    ASSERT(!at<EntryFrame*>(recordOf(wait().topEntryFrame), OBJECT_OFFSETOF(VMEntryRecord, m_prevTopEntryFrame)));
+    if (Options::jsThreadsMoveAtEveryWait()) [[unlikely]] {
+        AOT::Instance* last = inAdapter;
+        checkWordsOfEveryThread(*last, *instance);
+        // Any other copy has to be dead.
+        for (void*& word : std::span { &at<void*>(m_begin), size() / sizeof(void*) }) {
+            if (word == last || word == last->vm)
+                word = std::bit_cast<void*>(uintptr_t { 0xdead } << 48);
+        }
+    }
     inRegister = inAdapter = instance;
     at<VM*>(recordOf(wait().topEntryFrame), OBJECT_OFFSETOF(VMEntryRecord, m_vm)) = carrier.m_vm;
     wait().entryScope = carrier.m_entryScope;
@@ -156,7 +191,7 @@ bool ThreadCarrier::tryPassStackOn(ThreadFiber& current, ThreadFiber& next)
     frames.leaveCaller();
     current.sizeOfDetachedFrames = frames.size();
     next.stack = std::exchange(current.stack, nullptr);
-    if (!m_preparedStack->isShared)
+    if (!m_preparedStack->isShared && m_preparedStack != m_currentStack)
         m_freeStacks.append(m_preparedStack);
     if (!next.wait) {
         next.stackPointer = nullptr;
@@ -309,7 +344,8 @@ void ThreadCarrier::takeBackStacks()
 // From here on another VM may use whatever its frames, its wordsSetAside and its JSThread lead to.
 bool ThreadCarrier::tryLetGoOf(ThreadFiber& fiber)
 {
-    if (!fiber.wait || &fiber == m_current || !(fiber.isWoken || fiber.isParked) || m_member->isTerminated.load() || m_pool.m_keepsThreadsOnVMs)
+    ASSERT(m_pool.m_group.isRunning(*m_vm));
+    if (!fiber.wait || &fiber == m_current || !(fiber.isWoken || fiber.isParked) || m_member->isTerminated.load())
         return false;
     ParkedFrames frames { fiber };
     JSThread* thread = frames.wait().thread;
@@ -408,7 +444,7 @@ NEVER_INLINE bool ThreadCarrier::tryOffer(ThreadFiber& fiber, ThreadCarrier* wak
     // As soon as the lock is free, the Thread can end, and its group after it.
     if (isOfPool)
         locker.unlockEarly();
-    uintptr_t inbox = m_inbox.fetch_or(isSignalledBit | isUrgentBit);
+    uintptr_t inbox = m_inbox.fetch_or(isSignalledBit);
     if (inbox & isIdleBit)
         pool.wakeWorkerFor(*this);
     else
@@ -421,6 +457,7 @@ NEVER_INLINE bool ThreadCarrier::tryOffer(ThreadFiber& fiber, ThreadCarrier* wak
 // For a fiber that is woken, so that no unpark() can be on the way, and has no place.
 void ThreadCarrier::handOver(ThreadFiber& fiber, ThreadCarrier& taker)
 {
+    ASSERT(m_pool.m_group.isRunning(*m_vm));
     Locker locker { taker.m_released };
     if (m_pool.isTerminating() || !taker.m_isOpen) [[unlikely]] {
         locker.unlockEarly();
@@ -444,6 +481,7 @@ bool ThreadCarrier::tryGive(ThreadFiber& fiber, ThreadCarrier& taker)
 
 ThreadFiber* ThreadCarrier::claimOffer(ThreadCarrier& giver)
 {
+    ASSERT(m_pool.m_group.isRunning(*m_vm));
     if (!giver.m_released.numberOfOffers)
         return nullptr;
     m_mayHaveThreads = true;

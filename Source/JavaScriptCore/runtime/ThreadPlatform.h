@@ -11,11 +11,8 @@
 #include <wtf/Seconds.h>
 #include <wtf/StdLibExtras.h>
 
-#if OS(LINUX) && !OS(ANDROID) && CPU(X86_64) && !ASAN_ENABLED && !TSAN_ENABLED
-#define HAVE_JS_THREAD_LENDING 1
-#if ENABLE(AOT)
+#if OS(LINUX) && !OS(ANDROID) && CPU(X86_64) && !ASAN_ENABLED && !TSAN_ENABLED && ENABLE(AOT)
 #define HAVE_JS_THREAD_MIGRATION 1
-#endif
 #endif
 
 extern "C" void SYSV_ABI jscSwitchStacks(void** savedStackPointer, void* stackPointer, void* (SYSV_ABI *)(void*), void* argument);
@@ -123,7 +120,7 @@ inline void willCopyFrames(const Stack&, void*) { }
 
 // Waiting.
 
-// For one waiter, which can wake up for no reason. With lending it uses no thread-local variable, not even errno.
+// For one waiter, which can wake up for no reason.
 class Futex : public std::atomic<uint32_t> {
 public:
     explicit Futex(uint32_t value)
@@ -160,30 +157,6 @@ bool tryFenceAllThreads();
 constexpr bool mayMoveThreads = true;
 #else
 constexpr bool mayMoveThreads = false;
-#endif
-
-// Lending.
-
-#if HAVE(JS_THREAD_LENDING)
-constexpr bool mayLend = true;
-bool canLend();
-
-ALWAYS_INLINE void* currentThreadPointer()
-{
-    void* pointer;
-    __asm__ volatile("movq %%fs:0, %0" : "=r"(pointer));
-    return pointer;
-}
-
-ALWAYS_INLINE void setThreadPointer(void* pointer)
-{
-    __asm__ volatile("wrfsbase %0" : : "r"(pointer) : "memory");
-}
-#else
-constexpr bool mayLend = false;
-inline bool canLend() { return false; }
-inline void* currentThreadPointer() { return nullptr; }
-inline void setThreadPointer(void*) { }
 #endif
 
 } // namespace JSC::ThreadPlatform

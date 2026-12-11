@@ -120,6 +120,7 @@ CallsOfThread::CallsOfThread(VM& vm)
     : m_vm(vm)
     , m_hasReservedCarrier(ThreadCarrier::of(vm).tryReserve())
 {
+    ThreadScheduler::keepCurrentThreadOnVM(vm);
 }
 
 CallsOfThread::~CallsOfThread()

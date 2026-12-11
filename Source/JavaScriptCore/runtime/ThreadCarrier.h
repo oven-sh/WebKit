@@ -131,13 +131,10 @@ struct ThreadStacks {
     FixedVector<ThreadStack> stacks;
 };
 
-// A kernel thread. Between two carriers it has no thread-local variables, so it must not allocate or use a WTF::Lock.
+// The native thread of a carrier, as those see it who have work for an idle one.
 struct alignas(64) ThreadWorker {
     enum State : uint32_t { Busy, Spinning, Napping, Sleeping };
     ThreadPlatform::Futex state { Busy };
-    Published<bool> hasOwnThreadPointer { true };
-    // Only where there can be lending.
-    std::span<uint8_t> stack;
 };
 
 // Fibers that need nothing of their carrier any more. Once one is woken it is on offer, and any carrier with access to the heap may claim it.
@@ -215,8 +212,6 @@ public:
     void join(JSThread*, ThreadWait* = nullptr);
     // The carrier keeps its kernel thread, but is not going to use the core.
     void willBlock();
-    // For whatever finds a thread by its kernel ID. Like a call to JavaScript.
-    void stopLending();
     // The last that was found among those that the compiler has seen to be started.
     uint32_t checkedFunction { UINT32_MAX };
     // Before its joiners hear of it, so that they can start another thread after a termination.
@@ -316,10 +311,8 @@ private:
     // m_inbox is a list of fibers that have been unparked, and these.
     static constexpr uintptr_t isIdleBit = 1;
     static constexpr uintptr_t isSignalledBit = 2;
-    // Nobody is about to come here by itself.
-    static constexpr uintptr_t isUrgentBit = 4;
-    static constexpr uintptr_t isInEventLoopBit = 8;
-    static constexpr uintptr_t inboxBits = 15;
+    static constexpr uintptr_t isInEventLoopBit = 4;
+    static constexpr uintptr_t inboxBits = 7;
     static bool hasNews(uintptr_t inbox) { return inbox & ~(isIdleBit | isInEventLoopBit); }
 
     bool isRoot() const { return !m_index; }
@@ -426,12 +419,12 @@ private:
     void endTimedRun(ThreadFiber&);
 
     void idle();
-    bool tryEnter(ThreadWorker&);
-    bool leave();
-    void handOffTo(ThreadCarrier&);
-    void hurry();
+    void endIdling()
+    {
+        m_inbox.fetch_sub(isIdleBit);
+        ++m_numberOfEntries;
+    }
     void ringEventLoop();
-    void goHome();
 
     static inline VMEntryRecord* recordOf(EntryFrame*);
     unsigned numberOfEntriesIntoVM() const;
@@ -496,20 +489,17 @@ private:
     ThreadStack* m_stackToReturn { nullptr };
     unsigned m_numberOfLentStacks { 0 };
     ThreadFiber* m_spareFiber { nullptr };
-    ThreadCarrier* m_handOff { nullptr };
     ThreadCarrier* m_lastHelper { nullptr };
     VMEntryScope* m_entryScope { nullptr };
     const void* m_closureEntrypoint { nullptr };
     const void* m_slimClosureEntrypoint { nullptr };
-    unsigned m_threadsBeforeHandOff { 0 };
-    // Without lending: whether it has taken the Threads of a joiner, and whether it has asked another carrier to take its own.
+    // Whether it has taken the Threads of a joiner, and whether it has asked another carrier to take its own.
     bool m_isHelping { false };
     bool m_hasInvited { false };
     bool m_wasLastBatchShort { false };
     MonotonicTime m_startOfBatch;
     uint8_t m_spinsToSkip { 0 };
     uint8_t m_failedSpins { 0 };
-    JSThread* m_threadForHandOff { nullptr };
     uint64_t m_nextThreadID { 0 };
     uint64_t m_endOfThreadIDs { 0 };
     uint64_t m_stateOfEventLoop { 0 };
@@ -527,14 +517,8 @@ private:
     Published<MonotonicTime> m_timeToTidy;
     PromisesOfTurns m_promises;
 
-    // Set by whoever enters it.
-    ThreadWorker* m_worker { &m_homeWorker };
-    ThreadCarrier* m_previous { nullptr };
+    // What it has found while it was idle.
     ThreadCarrier* m_victim { nullptr };
-    JSThread* m_wantedThread { nullptr };
-    uintptr_t m_newsAtEntry { 0 };
-    void* m_stackPointerWhileIdle { nullptr };
-    void* m_threadPointer { nullptr };
 
     // Those that have not run since the collector scanned them are first.
     Vector<ThreadFiber*> m_fibers;
@@ -574,7 +558,7 @@ private:
     bool m_eventLoopWaitsForUsers { false };
 
     struct {
-        uint64_t nested, stolen, handOffs, switches, copies, bytesCopied, preemptions, waitsForPinned, eventLoops, guests, moves;
+        uint64_t nested, stolen, switches, copies, bytesCopied, preemptions, waitsForPinned, eventLoops, guests, moves;
     } m_counts { };
 
     alignas(64) std::atomic<uintptr_t> m_inbox { 0 };
@@ -585,7 +569,6 @@ private:
     Published<unsigned> m_numberOfLoopUsers;
     Published<bool> m_isOpen;
     Published<bool> m_isStuck;
-    Published<bool> m_isAway;
     std::atomic<bool> m_didRingEventLoop { false };
     std::atomic<ThreadCarrier*> m_inviter { nullptr };
     std::atomic<unsigned> m_requestsToResume { 0 };
@@ -613,8 +596,7 @@ private:
         Published<uint64_t> m_count { UINT64_MAX };
         Published<MonotonicTime> m_time;
     };
-    alignas(64) Sighting m_sightingOfNews;
-    Sighting m_sightingOfUnstarted;
+    alignas(64) Sighting m_sightingOfUnstarted;
     Sighting m_sightingOfReady;
     alignas(64) Sighting m_sightingOfOffers;
     Sighting m_sightingOfRun;
@@ -632,7 +614,7 @@ private:
     JSGlobalObject* m_realmToStartIn { nullptr };
     bool m_hasVM { false };
 
-    ThreadWorker m_homeWorker;
+    ThreadWorker m_worker;
 };
 
 class alignas(64) ThreadCarrierPool {
@@ -666,7 +648,6 @@ private:
 
     struct Survey {
         // Idle, with news.
-        ThreadCarrier* due { nullptr };
         unsigned numberWithNews { 0 };
         bool rootHasNews { false };
         ThreadCarrier* victim { nullptr };
@@ -691,13 +672,12 @@ private:
     bool hasFreeCore(const Survey&) const;
     size_t numberOfWorkersNeeded(const Survey&) const;
 
-    static void* runWorker(void* carrier);
-    ThreadCarrier& findCarrier(ThreadWorker&, ThreadCarrier& last);
-    ThreadCarrier* tryEnterAny(ThreadWorker&, ThreadCarrier& home, const Survey&);
+    void waitForWork(ThreadCarrier&);
+    bool hasWorkFor(ThreadCarrier&, const Survey&);
     bool askBusyCarriersToShare(MonotonicTime);
     bool tryWake(ThreadWorker&);
     bool tryWakeWorker();
-    void wakeWorkerFor(ThreadCarrier&);
+    void wakeWorkerFor(ThreadCarrier& carrier) { tryWake(carrier.m_worker); }
     void ensureLookout()
     {
         if (!m_lookouts.load()) [[unlikely]]
@@ -726,13 +706,9 @@ private:
     Published<unsigned> m_numberOfCarriers { 1 };
     bool m_hasLimitOnMemory { false };
     bool m_movesThreads { false };
-    // They can still move to another stack.
-    Published<bool> m_keepsThreadsOnVMs;
     unsigned m_targetSize { 0 };
     unsigned m_numberOfCores { 0 };
-    Published<void*> m_threadPointerOfMonitor;
     std::atomic<bool> m_hasMonitor { false };
-    std::atomic<bool> m_lends { false };
     // The root's event loop is being kept alive.
     std::atomic<bool> m_isActive { false };
     std::atomic<bool> m_isTerminating { false };
@@ -767,35 +743,12 @@ private:
     Published<unsigned> m_numberOfStartingCarriers;
     unsigned m_numberOfRetiredCarriers { 0 };
     unsigned m_numberOfEndedCarriers { 0 };
-    bool m_mayLend { true };
-    bool m_isGettingHome { false };
     bool m_isShuttingDown { false };
     bool m_destroysVMs { false };
     ThreadWaiterQueue m_waitersForAllThreads;
 
     ThreadCarrier m_root;
 };
-
-inline bool ThreadCarrier::tryEnter(ThreadWorker& worker)
-{
-    uintptr_t inbox = m_inbox.load(std::memory_order_relaxed);
-    do {
-        if (!(inbox & isIdleBit))
-            return false;
-    } while (!m_inbox.compare_exchange_weak(inbox, inbox & isInEventLoopBit));
-    m_newsAtEntry = inbox;
-    m_worker = &worker;
-    m_isAway = &worker != &m_homeWorker;
-    worker.hasOwnThreadPointer = !m_isAway;
-    ++m_numberOfEntries;
-    return true;
-}
-
-// From another stack, if another worker can enter. True if it has news already.
-inline bool ThreadCarrier::leave()
-{
-    return hasNews(m_inbox.fetch_add(isIdleBit));
-}
 
 ALWAYS_INLINE uint64_t ThreadCarrier::takeThreadID()
 {

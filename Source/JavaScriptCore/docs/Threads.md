@@ -41,19 +41,13 @@ Outside of this section and the one above, "thread" means a carrier.
 | --- | --- | --- |
 | `JSThread` | A cell, and a slot in the `UnstartedThreads` of its starter's carrier | `new Thread` |
 | `ThreadFiber` | Frames that can be parked. Only some can leave their carrier ("Moving Threads") | A carrier takes a Thread |
-| `ThreadCarrier` | A VM, with the thread-local variables of the native thread that made it | A Thread waits and no carrier is empty |
-| `ThreadWorker` | A kernel thread | With each carrier |
+| `ThreadCarrier` | A VM and its native thread | A Thread waits and no carrier is empty |
 
 - **Starting.** `join()` calls a Thread that has not started, on the joiner's stack. Other carriers steal from a queue that has not been empty for
   `jsThreadStealDelay`. The root's carrier runs no Thread.
 - **Spreading.** Threads that block at once may all have work later, and not all can move then. So a carrier with a blocked Thread takes another only
   when there are `jsThreadCarriers`, and if no idle one has far fewer.
-- **Lending.** Any worker can enter an idle carrier, by loading its thread pointer and its stack pointer. A carrier that wakes an idle one and then
-  parks goes there directly, so Threads that take turns stay on one core although they have two VMs. If it does not park, a spinning or napping
-  worker finds the other. The root takes part, so its kernel thread ID can change at a blocking call. Whatever goes by the kernel's thread first calls
-  `keepVMsOnTheirThreads()`, which ends lending for the group: `setuid()` and its relatives, priorities, CPU time of a thread, addons, FFI and the sampling profiler.
-  It takes `useJSThreadLending=1`, and never begins with a watchdog or with a preloaded library.
-- **Without lending** a carrier watches its inbox for 5 µs before it is idle. A joiner that cannot run its Threads invites another carrier to take them at once.
+- **Waiting.** A carrier watches its inbox for 5 µs before it is idle. A joiner that cannot run its Threads invites another carrier to take them at once.
 - **Stacks.** Each fiber has addresses of its own, and about 128 of a carrier have their pages. The frames of the others are copied away, and come back to the same
   address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. A stack has a guard while it has its pages (before Linux 6.13,
   only 8192 beyond the first 64 of each carrier). A collection scans a fiber if it is full or the fiber has run since it was last scanned.
@@ -86,7 +80,7 @@ Compiled code on Linux x86-64 only (`ThreadMigration.cpp`, with `useJSThreadMigr
 - **To another stack.** If no frame uses its own address as a value (`frameMayChangeAddress()`), a parked Thread is only a copy of its frames and has no stack.
   `attachFrames()` adjusts the frame pointers and the `CompiledHold`s. Any other Thread takes its stack along, which goes back to the lender afterwards.
 - **What keeps a Thread.** A mailbox or an event loop, a promise made in the current turn, and `keepCurrentThreadOnVM()`. **Whatever makes an object that only
-  one VM can use has to call that.** After `keepVMsOnTheirThreads()` no Thread changes its VM.
+  one VM can use has to call that.** So does what goes by the native thread: FFI, priorities, its CPU time.
 - **Caches.** An object that only one Thread uses can now be changed from two VMs. A cache or a count of the VM that relies on seeing each change has to be reset in `changeVM()`.
 - **Stealing.** Only its own carrier lets go of a fiber (`tryLetGoOf()`). It does so for the next 256 once an idle worker has
   seen one wait. A released fiber is woken onto its last carrier, and another claims it only while that is busy. A trap is the last resort, because it changes the protection of a page.
@@ -116,7 +110,7 @@ Threads share a carrier when more than `jsThreadCarriers` are blocked, when twic
 | Parked event loops are watched by | one epoll | one epoll | one kqueue | the client (`tryWatch()`) |
 | Fence on all threads | `membarrier()` | none | none | `FlushProcessWriteBuffers()` |
 | Owner tags | x86-64, not hardened | no | no | no |
-| Lending | x86-64, no sanitizer | no | no | no |
+| Moving Threads | x86-64, no sanitizer | no | no | no |
 
 - A switch saves the callee-saved registers and nothing else, so the Threads of a carrier share the floating-point mode. Unwinding ends at the first frame of a stack.
 - Where return addresses are signed, so is the saved one, with the stack pointer. Frames that come back to the same address stay valid. Frames that moved would not.

@@ -21,7 +21,6 @@
 #endif
 
 #if OS(LINUX)
-#include <sys/auxv.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #elif OS(DARWIN)
@@ -495,12 +494,7 @@ static int64_t nanosecondsToSleep(Seconds timeout)
 
 static void futex(void* word, int operation, uint32_t value, timespec* timeout)
 {
-#if HAVE(JS_THREAD_LENDING)
-    long number = SYS_futex;
-    __asm__ volatile("movq %4, %%r10\nsyscall" : "+a"(number) : "D"(word), "S"(operation), "d"(value), "r"(timeout) : "rcx", "r10", "r11", "memory");
-#else
     syscall(SYS_futex, word, operation, value, timeout);
-#endif
 }
 
 void Futex::sleepIf(uint32_t expected, Seconds timeout)
@@ -611,19 +605,6 @@ bool tryFenceAllThreads()
     return false;
 #endif
 }
-
-#if HAVE(JS_THREAD_LENDING)
-bool canLend()
-{
-    auto isSet = [](const char* name) {
-        const char* value = getenv(name);
-        return value && *value;
-    };
-    constexpr unsigned long hasFSGSBase = 2;
-    // A preloaded library may go by the kernel's thread, as an allocator does that uses restartable sequences.
-    return (getauxval(AT_HWCAP2) & hasFSGSBase) && !isSet("LD_PRELOAD") && !isSet("LD_AUDIT") && access("/etc/ld.so.preload", F_OK);
-}
-#endif
 
 } // namespace JSC::ThreadPlatform
 

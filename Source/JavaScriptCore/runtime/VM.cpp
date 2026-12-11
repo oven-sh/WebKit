@@ -1035,8 +1035,8 @@ NEVER_INLINE SamplingProfiler& VM::ensureSamplingProfiler(Ref<Stopwatch>&& stopw
 {
     JSC_REMOVABLE_DEFINITION(Profilers, &VM::ensureSamplingProfiler);
     if (!m_samplingProfiler) {
-        if (m_groupMember && m_groupMember->carrier)
-            m_groupMember->carrier->stopLending();
+        if (isThreadVM())
+            ThreadScheduler::keepCurrentThreadOnVM(*this);
         lazyInitialize(m_samplingProfiler, adoptRef(*new SamplingProfiler(*this, WTF::move(stopwatch))));
         requestEntryScopeService(EntryScopeService::SamplingProfiler);
     }
