@@ -1220,6 +1220,17 @@ private:
     friend class SearchLoopFinder;
     friend class SearchLoopEmitter;
     void tryEmitSearchLoop(BlockID header);
+    struct ScanLoop {
+        const Edge* backEdge { nullptr };
+        ValueID string;
+        Vector<ValueID, 2> bounds;
+        std::array<uint8_t, 16> ranges { }; // Pairs of a first and a last code unit, up to a zero.
+    };
+    friend class ScanLoopFinder;
+    friend class ScanLoopEmitter;
+    bool findScanLoop(BlockID header);
+    Operand skipTurnsOfScanLoop(const Edge&, Operand position);
+    Vector<ScanLoop> m_scanLoops;
     bool carriesBesideParameters(BlockID head) const;
     friend class LinearIntegers;
     friend class SumNestFinder;

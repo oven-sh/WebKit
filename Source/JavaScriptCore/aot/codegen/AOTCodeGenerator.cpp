@@ -124,6 +124,7 @@ GenerationResult CodeGenerator::run()
     m_regionsAtHeads.shrink(0);
     m_carriedSubstrings.shrink(0);
     m_hasKeysAskedTwice = false;
+    m_scanLoops.shrink(0);
     orderBlocks();
     createBlocks();
     if (m_usesThreads) [[unlikely]]
@@ -175,7 +176,7 @@ GenerationResult CodeGenerator::run()
         if (!m_loopExits.isEmpty()) [[unlikely]]
             enterScopeOfLoopExit(id);
         const Block& block = code().at(id);
-        if (block.isLoopHead && !carriesBesideParameters(id) && (!m_carriesSums || !carriesSum(id)) && (!m_keepsValuesInHeapFrame || emitter<SavedFrameEmitter>().liesInLoopInsideStretch(id))) {
+        if (block.isLoopHead && !carriesBesideParameters(id) && (!m_carriesSums || !carriesSum(id)) && (!m_keepsValuesInHeapFrame || emitter<SavedFrameEmitter>().liesInLoopInsideStretch(id)) && !findScanLoop(id)) {
             const bool mayRewrite = !loopHoldsSharedOperation(id);
             if (std::optional<LoopDistribution> distribution = mayRewrite && code().opcodesOfValues().contains(Opcode::PutTypedArrayElement) ? findLoopDistribution(position) : std::nullopt) [[unlikely]] {
                 distributeLoop(*distribution);
@@ -7856,6 +7857,8 @@ void CodeGenerator::passArguments(const Edge& edge, std::span<const ValueID> par
         else
             passed.append(declaredResults[index - arguments.size()]);
     }
+    if (!m_scanLoops.isEmpty()) [[unlikely]]
+        passed[0] = skipTurnsOfScanLoop(edge, passed[0]);
     Vector<LValue, 4> lengthsOfSubstrings;
     for (const CarriedSubstring& carried : m_carriedSubstrings) {
         if (carried.block != edge.to)
