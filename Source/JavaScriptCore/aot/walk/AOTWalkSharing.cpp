@@ -60,6 +60,9 @@ static constexpr OpcodeSet testsOfSharedShapes {
 static bool isNeverSharedAccess(const Draft& draft)
 {
     static constexpr OpcodeSet opcodes { Opcode::CallDirect, Opcode::FinishBirth, Opcode::TryFinishBirth, Opcode::ReleaseArray, Opcode::EndCellLifetime, Opcode::CheckSharing };
+    // A record list has one owner, which is checked, or else nothing in it changes but its count.
+    if (familyOf(draft.opcode) == OperationFamily::RecordList)
+        return (draft.opcode != Opcode::CountRecords && draft.opcode != Opcode::AppendRecord) || !draft.mayBeShared();
     return opcodes.contains(draft.opcode) || (draft.opcode == Opcode::ShapeTest && !draft.rejectsMarkedObjects());
 }
 
