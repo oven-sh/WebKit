@@ -50,7 +50,8 @@ public:
     Word32 shapeWordOf(CellPointer, LayoutSetID possible);
     bool mayBearMark(LayoutSetID);
     bool includesSlimLayout(LayoutSetID) const;
-    Word32 shapeWordOfCellThatMayBeSlim(CellPointer, bool keepsMark);
+    Word32 shapeWordOfCellThatMayBeSlim(CellPointer, bool keepsMark, std::optional<Word32> structureID = { });
+    template<typename T> T askCellThatMayBeSlim(CellPointer, LayoutSetID tested, bool keepsMark, NOESCAPE const auto& ofShapeWord);
     Condition isShapeWord(Word32);
     Condition isNoTopByteOfShapeWord(Word32);
     struct IndexByShape {

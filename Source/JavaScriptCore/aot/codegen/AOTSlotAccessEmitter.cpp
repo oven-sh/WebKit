@@ -11,6 +11,7 @@
 #include "AOTAccessEmitter.h"
 #include "AOTAccessPlan.h"
 #include "AOTBarrierEmitter.h"
+#include "AOTBodyIndex.h"
 #include "AOTCellAllocationEmitter.h"
 #include "AOTCellFormat.h"
 #include "AOTCompiledStructure.h"
@@ -24,13 +25,16 @@
 #include "AOTMemoryLocation.h"
 #include "AOTObjectWords.h"
 #include "AOTShapeTestEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTSlotEmitter.h"
 #include "AOTStaleAnswers.h"
 #include "AOTStubsField.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyKeys.h"
 #include "AOTStubsSharedProperties.h"
 #include "AOTThrowEmitter.h"
 #include "AOTTypeArena.h"
+#include "CCallHelpers.h"
 #include "GetterSetter.h"
 #include "JSCJSValueInlines.h"
 #include "JSGlobalObject.h"
@@ -501,6 +505,8 @@ Operand SlotAccessEmitter::readSlot(const ValueContext& value, CellPointer cell,
     if (access.slot.representation == SlotRepresentation::DeferredClosure || access.slot.holdsAccessor)
         return failRead(value, InternalErrorKind::SlotAccessNotPlaced);
 
+    if (std::optional<Operand> loaded = SharedElementEmitter(m_generator).slotLoadedByTestOf(value))
+        return inResultRepresentation(value, *loaded);
     bool mayBeAbsent = absentIsUndefined && typeOf(value.id()).primitives & Primitive::Undefined;
     auto load = [&] {
         return loadSlotOrUndefined(value, baseOfSlot(cell, access), access);
@@ -560,6 +566,43 @@ bool SlotAccessEmitter::readsNarrowInteger(const Operation& read) const
     return slotAccessFindsSlot(access) && access.slot.representation == SlotRepresentation::OptionalInt32 && !access.slot.isOutOfLine();
 }
 
+#if CPU(X86_64)
+// A search may have two such calls too, but makes only one of them.
+static bool callsItselfTwice(const Facts& facts, FunctionID function)
+{
+    constexpr uint32_t mostValuesOfSmallFunction = 200;
+    const BodyIndex& body = facts.bodies().at(function);
+    if (body.numberOfValues() > mostValuesOfSmallFunction)
+        return false;
+    Vector<BlockID, 4> blocksOfCalls;
+    for (BlockID block : body.blocksInDominatorOrder()) {
+        for (BodyValue call : body.block(block).values()) {
+            if (call.opcode() == Opcode::CallDirect ? call.function() != function : call.opcode() != Opcode::Call || facts.linked().calleeAt(function, call.id()) != function)
+                continue;
+            if (blocksOfCalls.containsIf([&](BlockID earlier) { return body.dominates(earlier, block); }))
+                return true;
+            blocksOfCalls.append(block);
+        }
+    }
+    return false;
+}
+
+// Children are allocated before their parent, so a walk over a whole tree moves forward through memory, but in steps back and forth that
+// the processor does not follow.
+static void prefetchAheadOfNode(Output& out, CellPointer node)
+{
+    static constexpr int32_t distance = 2048;
+    Machine::PatchOperation* prefetch = out.patchpoint(Machine::Void);
+    prefetch->effects = Machine::Effects::none();
+    prefetch->effects.writesLocalState = true;
+    prefetch->appendSomeRegister(node.value());
+    prefetch->setRunsWithoutFrame(true);
+    prefetch->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        jit.prefetch(CCallHelpers::Address(params[0].gpr(), distance));
+    });
+}
+#endif
+
 void SlotAccessEmitter::generateGetSlot(const ValueContext& value)
 {
     if (GuessedAccessEmitter::testsForItself(value)) {
@@ -571,6 +614,10 @@ void SlotAccessEmitter::generateGetSlot(const ValueContext& value)
     FieldAccess access = fieldAccessOf(value, false);
     loadFieldsTogether(value, object, access);
     Operand read = readSlot(value, object, access, false);
+#if CPU(X86_64)
+    if (access.slot.representation == SlotRepresentation::RotatedCell32 && generator().isInRecursion(value.block()) && callsItselfTwice(m_facts, m_unit.function))
+        prefetchAheadOfNode(m_out, object);
+#endif
     ValueID onlyUser = m_code.onlyUserOf(value.id());
     define(value, read.representation == Representation::Int64 ? noteIntegerAddedToInSlot(m_out, read, typeOf(value.id()), firstNewOperation, onlyUser && allSums.contains(opcodeOf(onlyUser))) : read);
     askObjectAgainWhatReadAnswered(value, object, read, false);
@@ -938,11 +985,64 @@ bool SlotAccessEmitter::storeMayNeedLock(const ValueContext& value, const FieldA
     });
 }
 
+static bool sharedStoreIsExpectedToCreate(const ValueContext& value)
+{
+    return value.opcode() == Opcode::PutSlotOrAdd && value->isExpectedToCreate();
+}
+
+// Goes on where it has not stored.
+void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell, const FieldAccess& access, Operand stored, const Type& storedType, LBasicBlock isStored)
+{
+    SharedElementEmitter shared(generator());
+    SlotEmitter& slots = emitter<SlotEmitter>();
+    const PlacedSlot& slot = access.slot;
+    const MemoryLocation location = locationOfSlotAccess(access);
+    if (!shared.hasFormOfOwner(value) || (slot.isOutOfLine() && access.findsOffsetByShape))
+        return;
+
+    const bool needsStorage = needsStorageFor(slot, storedType);
+    const bool overwrites = slot.isOutOfLine() && !sharedStoreIsExpectedToCreate(value) && representsAbsentAsZero(slot.representation) && needsStorage;
+    auto testStep = [&] { return testLikeliestKeyOrderStep(cell, setOfMembersWithField(access), singleElementSpan(access.key)); };
+    const bool creates = value.opcode() == Opcode::PutSlotOrAdd && mayCreateListedField(access) && testStep();
+    if (!overwrites && !creates)
+        return;
+
+    shared.asOwner(cell, Ownership::Owned::Cell, isStored, [&](LBasicBlock givesUp) {
+        LBasicBlock done = newBlock();
+        if (overwrites) {
+            LBasicBlock isEmpty = creates ? newBlock() : givesUp;
+            slots.storeIntoFilledSlot(cell, slot, location, stored, storedType, access.extensionWord, unlikelyEdge(givesUp), unlikelyEdge(isEmpty));
+            m_out.jump(done);
+            if (creates)
+                m_out.appendTo(isEmpty);
+        }
+        if (creates) {
+            KeyOrderStep step = *testStep();
+            branchUnless(step.applies, givesUp);
+            if (slot.isOutOfLine() && !needsStorage)
+                slots.storeIfExtensionHolds(cell, slot, location, stored, access.extensionWord);
+            else {
+                if (slot.isOutOfLine() && !overwrites)
+                    slots.branchUnlessExtensionHolds(cell, access.extensionWord, granuleBitOf(slot.offset), unlikelyEdge(givesUp));
+                slots.storeSlot(baseOfSlot(cell, access), slot, location, stored, extensionWordOfSlotAccess(access), storedType);
+            }
+            storeField(cell, m_heaps.AOTObject_orderWord, step.orderWordAfter);
+            m_out.jump(done);
+        }
+        m_out.appendTo(done);
+    });
+}
+
 void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPointer cell, const FieldAccess& access, Operand stored, const Type& storedType)
 {
     SlotEmitter& slots = emitter<SlotEmitter>();
     const PlacedSlot& slot = access.slot;
     LBasicBlock isStored = newBlock();
+    LBasicBlock done = newBlock();
+    const bool asksOwnerFirst = slot.isOutOfLine() || sharedStoreIsExpectedToCreate(value);
+    if (asksOwnerFirst)
+        storeAsOwner(value, cell, access, stored, storedType, done);
+
     LValue slotKey = nullptr;
     if (uint32_t lowestKey = slotKeyFor(slot.offset, slot.isOutOfLine()); lowestKey != noSlotKey && !access.findsOffsetByShape)
         slotKey = m_out.constInt64(lowestKey);
@@ -953,11 +1053,13 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
         LBasicBlock overwrites = newBlock();
         LBasicBlock creates = newBlock();
         CellPointer base = baseOfSlot(cell, access);
-        branch(slots.holdsAbsent(slots.addressOf(base, slot, locationOfSlotAccess(access)), slot.representation), { edgeToCreation(creates, value->isExpectedToCreate()), normalEdge(overwrites) });
+        branch(slots.holdsAbsent(slots.addressOf(base, slot, locationOfSlotAccess(access)), slot.representation), { edgeToCreation(creates, sharedStoreIsExpectedToCreate(value)), normalEdge(overwrites) });
         m_out.appendTo(overwrites);
         slots.storeSlot(base, slot, locationOfSlotAccess(access), stored, nullptr, storedType);
         m_out.jump(isStored);
         m_out.appendTo(creates);
+        if (!asksOwnerFirst)
+            storeAsOwner(value, cell, access, stored, storedType, done);
     }
 
     bool hasStub = slotKey && mayBeCreatedByStore(slot.representation) && stored.representation == Typed::representationOf(slot.representation);
@@ -965,6 +1067,8 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
         LValue bits = slot.representation == SlotRepresentation::Int32 ? m_out.zeroExtPtr(stored.value) : stored.value;
         StubKey stub = tryPutSharedSlotOrAdd(slot.isOutOfLine() ? PlaceOfCreatedSlot::OutOfLine : PlaceOfCreatedSlot::InCell, slot.representation);
         LValue keyForStub = needsStorageFor(slot, storedType) ? slotKey : m_out.constInt64(slotKeyFor(slot.offset, true) | sharedStoreNeedsNoStorage);
+        if (slot.isOutOfLine() && keyForStub == slotKey && value.opcode() == Opcode::PutSlotOrAdd && Ownership::isOn())
+            keyForStub = m_out.constInt64(slotKeyFor(slot.offset, true) | granuleBitsWithLaterStores(value, access) << 32);
         LBasicBlock asksRunTime = newBlock();
         branch(Condition(m_out.notZero64(callStub(value, stub, { cell.value(), bits, keyForStub }).first)), { normalEdge(isStored), rareEdge(asksRunTime) });
         m_out.appendTo(asksRunTime);
@@ -976,6 +1080,8 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
 
     m_out.appendTo(isStored);
     barrierAfterStore(value, cell, storedType);
+    m_out.jump(done);
+    m_out.appendTo(done);
 }
 
 bool SlotAccessEmitter::storesIntoLateField(const ValueContext& value, const FieldAccess& access) const

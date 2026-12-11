@@ -410,11 +410,22 @@ void generateClosureOfTable(StubAssembler& jit)
     jit.callOperationAndReturn(Entry::operationAOTSingletonClosure, { .saves = Saves::CallerSavedRegisters, .checksException = false, .secondArgumentIn = function });
 }
 
+void loadWordOfClosureFoundSlim(StubAssembler& jit, GPRReg closure, GPRReg word)
+{
+    if (jit.options().usesThreads)
+        loadSlimClosureWord(jit, closure, word);
+    else
+        jit.load64(Address(closure, offsetOfSlimClosureWord), word);
+}
+
 void loadSlimClosureWord(StubAssembler& jit, GPRReg closure, GPRReg word)
 {
     ASSERT(noOverlap(closure, word, instanceGPR));
     jit.load64(Address(closure, offsetOfSlimClosureWord), word);
     Jump isSlimClosure = jit.branchIfType(closure, SlimClosureType);
+    // Another thread may have reified it since.
+    if (jit.options().usesThreads)
+        jit.loadPtr(Address(closure, JSObject::butterflyOffset()), word);
     jit.load32(Address(word, ReifiedSlimClosure::offsetOfFunctionIndexInButterfly()), word);
     jit.lshift64(TrustedImm32(3), word);
     jit.add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(functionTables.closureWords)), word);

@@ -777,6 +777,9 @@ Condition SlotEmitter::holdsDeclaredType(CellPointer cell, const PlacedSlot& slo
     if (slot.representation == SlotRepresentation::OptionalDouble) {
         static_assert(undefinedDouble < nullDouble && nullDouble < absentDouble && !(absentDouble >> 63));
         static_assert(std::bit_cast<uint64_t>(PNaN) < undefinedDouble && !(undefinedDouble & UINT32_MAX));
+        // The read has to share this load.
+        if (m_out.procedure().loadsMayRace())
+            return lessThan(Integer(m_out.bitCast(m_out.loadDouble(pointer), Machine::Int64)), integer(undefinedDouble));
         TypedPointer upperHalf = m_out.address(m_heaps.at(m_program, location), cell.value(), slot.offset + sizeof(uint32_t));
         return lessThan(Word32(m_out.load32(upperHalf)), static_cast<int32_t>(undefinedDouble >> 32));
     }

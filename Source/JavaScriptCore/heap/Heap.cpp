@@ -388,7 +388,10 @@ Heap::Heap(VM& vm, HeapType heapType)
     , webAssemblyTagHeapCellType(IsoHeapCellType::Args<JSWebAssemblyTag>())
 #endif
     // AlignedMemoryAllocators
-    , fastMallocAllocator(makeUnique<FastMallocAlignedMemoryAllocator>())
+    , fastMallocAllocator(makeUnique<FastMallocAlignedMemoryAllocator>(FastMallocAlignedMemoryAllocator::Purpose::Auxiliary))
+#if BUSE(HARDENED_MALLOC)
+    , fastMallocCellAllocator(makeUnique<FastMallocAlignedMemoryAllocator>(FastMallocAlignedMemoryAllocator::Purpose::Cells))
+#endif
     , primitiveGigacageAllocator(makeUnique<GigacageAlignedMemoryAllocator>(Gigacage::Primitive))
     , structureAllocator(makeUnique<StructureAlignedMemoryAllocator>())
     , cagedAllocator(MarkedBlockCage::isEnabled() ? makeUnique<CagedAlignedMemoryAllocator>(vm.isThreadVM() ? &vm.rootVM().heap.cage() : nullptr) : nullptr)
@@ -398,6 +401,12 @@ Heap::Heap(VM& vm, HeapType heapType)
     , auxiliarySpace("Auxiliary"_s, *this, auxiliaryHeapCellType, fastMallocAllocator.get()) // Hash:0x96255ba1
     , immutableButterflyAuxiliarySpace("ImmutableButterfly JSCellWithIndexingHeader"_s, *this, immutableButterflyHeapCellType, cellAllocator()) // Hash:0xaadcb3c1
     , cellSpace("JSCell"_s, *this, cellHeapCellType, cellAllocator()) // Hash:0xadfb5a79
+#if BUSE(HARDENED_MALLOC)
+    , arrayWithStorageCellSpace("JSArray with storage"_s, *this, cellHeapCellType, cellAllocator())
+    , bigIntCellSpace("JSBigInt"_s, *this, cellHeapCellType, cellAllocator())
+    , savedFrameCellSpace("AOT SavedFrame"_s, *this, cellHeapCellType, cellAllocator())
+    , compactTableCellSpace("AOT CompactTable"_s, *this, cellHeapCellType, cellAllocator())
+#endif
     , destructibleObjectSpace("JSDestructibleObject"_s, *this, destructibleObjectHeapCellType, cellAllocator()) // Hash:0x4f5ed7a9
     FOR_EACH_JSC_COMMON_ISO_SUBSPACE(INIT_SERVER_ISO_SUBSPACE)
     FOR_EACH_JSC_STATIC_STRUCTURE_ISO_SUBSPACE(INIT_SERVER_STRUCTURE_ISO_SUBSPACE)
@@ -461,7 +470,13 @@ MarkedBlockCage& Heap::cage()
 
 AlignedMemoryAllocator* Heap::cellAllocator()
 {
-    return MarkedBlockCage::isEnabled() ? static_cast<AlignedMemoryAllocator*>(cagedAllocator.get()) : fastMallocAllocator.get();
+    if (MarkedBlockCage::isEnabled())
+        return cagedAllocator.get();
+#if BUSE(HARDENED_MALLOC)
+    return fastMallocCellAllocator.get();
+#else
+    return fastMallocAllocator.get(); // Directories of one allocator take each other's empty blocks.
+#endif
 }
 
 void Heap::dumpHeapStatisticsAtVMDestruction()
@@ -1600,7 +1615,11 @@ void Heap::addToRememberedSet(const JSCell* constCell)
     // race with the collector here. If we win then this is accurate because the object _will_
     // get scanned again. If we lose then someone else will barrier the object again. That would
     // be unfortunate but not the end of the world.
-    cell->setCellState(CellState::PossiblyGrey);
+    if (threadsEnabled() && !m_mutatorShouldBeFenced) [[unlikely]] {
+        // Another thread may have remembered it and then tagged it.
+        cell->atomicCompareExchangeCellStateStrong(CellState::PossiblyBlack, CellState::PossiblyGrey);
+    } else
+        cell->setCellState(CellState::PossiblyGrey);
     m_mutatorMarkStack->append(cell);
 }
 
@@ -3404,6 +3423,10 @@ StoredCellLog& Heap::storedCellLog()
 
 bool Heap::isOutsideCage(AlignedMemoryAllocator* allocator) const
 {
+#if BUSE(HARDENED_MALLOC)
+    if (allocator == fastMallocCellAllocator.get())
+        return true;
+#endif
     return allocator == fastMallocAllocator.get() || allocator == primitiveGigacageAllocator.get();
 }
 

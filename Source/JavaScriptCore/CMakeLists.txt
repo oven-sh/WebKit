@@ -982,6 +982,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     heap/PreventCollectionScope.h
     heap/RegisterState.h
     heap/ReleaseHeapAccessScope.h
+    heap/RetiredCellMemory.h
     heap/RememberedSlot.h
     heap/RootMarkReason.h
     heap/RunningScope.h
@@ -1869,8 +1870,10 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/ThreadLocks.h
     runtime/ThreadMemory.h
     runtime/ThreadRestriction.h
+    runtime/ThreadParker.h
     runtime/ThreadScheduler.h
     runtime/ThreadSynchronization.h
+    runtime/ThreadSynchronizationState.h
     runtime/ThreadsEnabled.h
     runtime/ThrowScope.h
     runtime/ToNativeFromValue.h

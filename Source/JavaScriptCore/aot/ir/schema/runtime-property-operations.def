@@ -82,6 +82,14 @@ runtime LengthOfSharedArray, SizeOfSharedCollection : size_t (JSCell* owner) ; r
 runtime FindSharedElement : EncodedJSValue (EncodedJSValue base, EncodedJSValue position) ; reads(all)
 runtime FindInSharedWeakCollection : EncodedJSValue (JSCell* collection, EncodedJSValue lookupKey) ; reads(all)
 runtime SharedMapGet, SharedMapHas : EncodedJSValue (JSCell* collection, EncodedJSValue lookupKey) ; RuntimeCreatesString
+runtime SharedMapSet : EncodedJSValue (JSCell* map, EncodedJSValue lookupKey, EncodedJSValue value) ; reads(all) writes(CollectionStorage, CollectionEntries, StringStorage, AllocatorState, RuntimeState) throws collects
+runtime SharedSetAdd, SharedMapDelete : EncodedJSValue (JSCell* collection, EncodedJSValue lookupKey) ; reads(all) writes(CollectionStorage, CollectionEntries, StringStorage, AllocatorState, RuntimeState) throws collects
+runtime AcquireLock : void (EncodedJSValue lock, EncodedJSValue isCallable) ; unknownCode
+runtime DidReleaseLock : size_t (JSCell* lock) ; reads(all) writes(RuntimeState)
+runtime WaitOnCondition : void (JSCell* condition, JSCell* lock) ; unknownCode
+runtime NotifyCondition : size_t (JSCell* condition, uint32_t count) ; reads(all) writes(RuntimeState)
+runtime BackOff : size_t () ; reads(all) writes(RuntimeState)
+runtime GetThreadLocal : EncodedJSValue (JSCell* local) ; reads(all) writes(AllocatorState, RuntimeState) collects
 runtime TryNewSetFromIterable, TryNewMapFromEntries : JSCell* (EncodedJSValue iterable) ; reads(all) writes(CollectionStorage, CollectionEntries, StringStorage, AllocatorState, RuntimeState) throws collects
 
 runtime GetSharedById : EncodedJSValue (EncodedJSValue base, uint32_t key) ; unknownCode

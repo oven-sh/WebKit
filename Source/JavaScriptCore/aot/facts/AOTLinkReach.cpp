@@ -2394,7 +2394,7 @@ bool StateOfLinkReach::enterLibraryInReach()
     handOutRecordsOfInternalFiles();
     bool somebodyCanBeHandedSomething = m_nativeCodeMayHoldObjects || m_flow.rowPassesWhatNobodyFollows() || m_builtinsInReach.unseenCodeCanRun();
     bool promisesHaveChanged = somebodyCanBeHandedSomething && anyListenerMayReceivePromises() && m_flow.letPromisesBeHandedOut();
-    bool threadsHaveEscaped = m_program.usesThreads && threadsMayFindThemselves() && m_flow.letThreadsBeHandedOut();
+    bool threadsHaveEscaped = m_program.usesThreads && m_flow.letThreadsBeHandedOut(threadsMayFindThemselves());
     // Such code may be the first to run in another realm.
     bool importsHaveChanged = m_builtinsInReach.unseenCodeCanRun() && letGoVariablesTakenAsBorn();
     bool hasEntered = importsHaveChanged || holdersThatAreWatchedHaveComeOutOfSight || !m_steps.isEmpty() || !m_stepsThatOneThreadTakes.isEmpty() || !m_functionsToBringAlive.isEmpty() || !m_membersWrittenAfterAll.isEmpty() || promisesHaveChanged || threadsHaveEscaped || entriesHaveComeToBeAskedForMore;

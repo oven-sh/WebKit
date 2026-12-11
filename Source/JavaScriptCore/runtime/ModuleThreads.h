@@ -46,7 +46,7 @@ public:
         const void* key;
         RefPtr<UniquedStringImpl> name;
         // These two are null once the claim has ended.
-        VM* owner;
+        const void* owner;
         CyclicModuleRecord* module { nullptr };
         // An asynchronous evaluation outlasts its claims. These are the [[AsyncEvaluationOrder]] of the module and, once a
         // thread has been started in the claim, those of the importers that led to it.
@@ -58,6 +58,8 @@ public:
         // The IDs of the threads whose wait for it was a deadlock.
         Vector<uint64_t> threadsThatGaveUp;
         std::atomic<bool> wasSeenByOtherThread { false };
+        // It lives as long as its group, so the threads that were started in it count no references.
+        bool isKept { false };
     };
 
     ModuleClaim() = default;
@@ -106,13 +108,17 @@ public:
     JS_EXPORT_PRIVATE static bool waitFor(VM&, const void* key);
 
     // For JSThread.
-    static RefPtr<Record> claimForNewThread(VM&);
+    static Record* claimForNewThread(VM&);
+    static void releaseKeptClaims(VMGroup&);
     class JoinScope;
 
 private:
     void takeForResumedCompiledModule(VM&);
     // That of the async function that is running.
     static JSPromise* promiseForNewThread(VM&);
+    static JSCell* resumedModuleBody(VM&, bool& isInAsyncFunction);
+    static RefPtr<Record> innermostClaim(VM&);
+    static Record* addAwaitingModules(VM&, Record*);
     JS_EXPORT_PRIVATE void acquire(VM&, const void* key, UniquedStringImpl* name);
     JS_EXPORT_PRIVATE void takeSlow(VM&, CyclicModuleRecord*);
     JS_EXPORT_PRIVATE void releaseSlow();

@@ -207,6 +207,8 @@ void branchUnlessTypeAccepts(StubAssembler& jit, const TypeTestRegisters& r, Jum
             Jump hasUpperHalf = jit.jump();
             isSlimClosure.link(&jit);
             jit.load32(Address(r.value, offsetOfSlimClosureWord + sizeof(uint32_t)), function);
+            if (jit.options().usesThreads)
+                cannot.append(jit.branchTest32(CCallHelpers::Zero, function, TrustedImm32(closureWordMarker)));
             hasUpperHalf.link(&jit);
             jit.and32(TrustedImm32(ClosureWord::functionMask), function);
             isAccepted.append(jit.branch32(CCallHelpers::Equal, function, Address(cellTest, RuntimeCellTest::offsetOfOperand())));

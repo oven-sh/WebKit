@@ -69,7 +69,7 @@ A compiled object starts with 16 bytes: the cell's header, the order word and th
 
 Tests for a shape or a closure read byte 12 of any cell. The field that lies there is a `RotatedCell32`: a narrow reference, rotated so that a bit that is always clear falls on one that every shape word and closure word has (`bitThatSlimObjectsLack`). Its other bits can be anything, the sign too.
 
-- C++ gets the words from `Object::orderWord()` and `Object::shapeWord()`. An emitter tells `ShapeTestEmitter` which layouts are possible.
+- C++ gets the words from `Object::orderWord()` and `Object::shapeWord()`. An emitter tells `ShapeTestEmitter` which layouts are possible. Its test for one slim layout compares the `StructureID` with the layout's usual one, and goes through the `Structure` if that differs.
 - A stub asks `branchIfHasShapeWord()`, or follows a test for `CompiledObjectType` with `branchIfSlimObject()`. In an image without slim layouts these cost nothing.
 - A cache by `Structure` must not lead a slim object to code that reads its order word. No store or deletion of an own property is cached.
 - The allocator writes the two words into every object. The code behind it stores over them.

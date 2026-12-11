@@ -179,6 +179,7 @@ private:
     bool makesConstantCell(std::span<const ValueID> operands) const;
     bool mayWaitOrLeave(const Operation&) const;
     bool readSamePlace(const Operation&, const Operation&) const;
+    bool believesOneLengthOf(ValueID list) const;
     void followHolds();
     void followAccessOfList(ValueID, Holds&, uint8_t& takenByBranch);
     BitVector blocksReachedFrom(BlockID, const BitVector& among) const;
@@ -417,6 +418,29 @@ void BurstChecker::findWhatIsWatched(ValueID guard)
     partOf(guard).watched = WTF::move(watched);
 }
 
+// What it has found out about one load of a length would be believed of another.
+bool BurstChecker::believesOneLengthOf(ValueID list) const
+{
+    unsigned lengths = 0;
+    unsigned testsOfBounds = 0;
+    for (size_t block : m_burst.blocks) {
+        for (ValueID id : m_code.isReached(BlockID(block)) ? valuesOf(BlockID(block)) : std::span<const ValueID>()) {
+            const Operation& access = m_code.at(id);
+            if (!Bursts::accessesOfHeldLists.contains(access.opcode) || rootOf(access.operand(0)) != list)
+                continue;
+            lengths += access.opcode == Opcode::GetArrayLength;
+            // It is given the length.
+            if (access.numberOfVariadicOperands())
+                continue;
+            if (access.opcode == Opcode::GetArrayElement)
+                testsOfBounds += !access.isInBounds() && !access.isPresent();
+            else if (access.opcode == Opcode::PutArrayElement || access.opcode == Opcode::IsElementPresent)
+                testsOfBounds += !access.isInBounds();
+        }
+    }
+    return !lengths || lengths + testsOfBounds == 1;
+}
+
 String BurstChecker::findFault()
 {
     if (m_code.isReached(m_begin) && m_burst.blocks.get(m_begin.index()))
@@ -435,6 +459,7 @@ String BurstChecker::findFault()
             if (!m_fault.isNull())
                 return m_fault;
             if (const Bursts::Part* part = m_bursts.find(id); part && part->slotTaken) {
+                partOf(id).listMayGrow = believesOneLengthOf(m_lists[*part->slotTaken]);
                 for (auto [one, other] : m_burst.listsThatMustDiffer) {
                     ValueID list = m_lists[*part->slotTaken];
                     if (size_t slot = one == list ? m_lists.find(other) : other == list ? m_lists.find(one) : notFound; slot != notFound)

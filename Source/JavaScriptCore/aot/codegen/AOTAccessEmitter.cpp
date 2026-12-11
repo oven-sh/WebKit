@@ -2732,7 +2732,9 @@ void AccessEmitter::generateElemSet(const ValueContext& value)
 {
     if (value->isShared()) {
         StubKey stub = typeOf(value->propertyOperand()).isNumber() ? putSharedElement(value->mode() == ECMAMode::Strict) : putSharedByVal(putModeOf(value->mode()));
-        callStub(value, stub, { in<Boxed>(value->objectOperand()).value(), boxedKeyOf(value).value(), in<Boxed>(value->valueOperand()).value() });
+        SharedElementEmitter(generator()).storeElement(value, value->objectOperand(), value->propertyOperand(), value->valueOperand(), [&](Boxed stored) {
+            callStub(value, stub, { in<Boxed>(value->objectOperand()).value(), boxedKeyOf(value).value(), stored.value() });
+        });
         return;
     }
     Boxed object = in<Boxed>(value->objectOperand());
@@ -2821,6 +2823,8 @@ void AccessEmitter::generateElemDefine(const ValueContext& value)
     Boxed object = boxCell(in<CellPointer>(value->objectOperand()));
     Boxed key = in<Boxed>(value->propertyOperand());
     Boxed stored = in<Boxed>(value->valueOperand());
+    if (value->isShared())
+        return SharedElementEmitter(generator()).storeElement(value, value->objectOperand(), value->propertyOperand(), value->valueOperand(), [&](Boxed) { putByVal(value, object, key, stored, PutMode::Define); });
     putByVal(value, object, key, stored, PutMode::Define);
     emitter<SlotAccessEmitter>().noteComputedKey(value->objectOperand());
 }

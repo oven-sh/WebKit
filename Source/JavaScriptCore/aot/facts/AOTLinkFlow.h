@@ -1519,7 +1519,7 @@ public:
     void noteListenerMayReceivePromises() { raise(m_listenerMayReceivePromises); }
     bool listenerMayReceivePromises() const { return m_listenerMayReceivePromises; }
     bool letPromisesBeHandedOut();
-    bool letThreadsBeHandedOut();
+    bool letThreadsBeHandedOut(bool all);
     void noteLossOf(BuiltinID builtin) const
     {
         if (builtin)

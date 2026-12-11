@@ -36,6 +36,7 @@
 #include "LLIntPCRanges.h"
 #include "MachineContext.h"
 #include "MacroAssemblerCodeRef.h"
+#include "ThreadCarrier.h"
 #include "ThreadScheduler.h"
 #include "VMEntryScopeInlines.h"
 #include "VMGroup.h"
@@ -419,10 +420,8 @@ CONCURRENT_SAFE void VMTraps::requestThreadStopIfNeeded(Locker<Lock>& locker)
 
 CONCURRENT_SAFE void VMTraps::notifySyncWaiterOfTermination()
 {
-    if (VMGroupMember* member = vm().groupMember()) {
-        Locker locker { member->parkingLock };
-        member->parkingCondition.notifyAll();
-    }
+    if (VMGroupMember* member = vm().groupMember(); member && member->carrier)
+        member->carrier->request(ThreadCarrier::Interrupt);
     vm().syncWaiter()->notifyOfTerminationRequest();
 }
 

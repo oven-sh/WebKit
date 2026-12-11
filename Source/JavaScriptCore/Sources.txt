@@ -636,6 +636,7 @@ heap/RememberedSlotSet.cpp @no-unify
 heap/ReservedRangeHeap.cpp @no-unify
 heap/RootMarkReason.cpp
 heap/SimpleMarkingConstraint.cpp
+heap/RetiredCellMemory.cpp
 heap/SlotVisitor.cpp
 heap/SpaceTimeMutatorScheduler.cpp
 heap/StochasticSpaceTimeMutatorScheduler.cpp
@@ -1213,6 +1214,8 @@ runtime/TemporalZonedDateTimeConstructor.cpp
 runtime/TemporalZonedDateTimePrototype.cpp
 runtime/TestRunnerUtils.cpp
 runtime/ThreadAPI.cpp
+runtime/ThreadCarrier.cpp @no-unify
+runtime/ThreadCarrierPool.cpp @no-unify
 runtime/ThreadLocks.cpp
 runtime/ThreadMemory.cpp
 runtime/ThreadRestriction.cpp

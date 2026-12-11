@@ -1343,7 +1343,7 @@ const FieldData* findFieldReadByGetter(const Object& object, JSObject* getter, U
         return nullptr;
     FunctionID function;
     if (getter->type() == SlimClosureType)
-        function = uncheckedDowncast<SlimClosure>(static_cast<JSCell*>(getter))->function();
+        function = SlimClosure::from(static_cast<JSCell*>(getter))->function();
     else if (isCompiledClosure(getter))
         function = uncheckedDowncast<Closure>(getter)->function();
     else

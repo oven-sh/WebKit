@@ -21,6 +21,7 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsBarriers.h"
 #include "AOTStubsHashTables.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsSharedArrays.h"
 #include "AOTStubsStrings.h"
 #include "AOTTrailingZeros.h"
@@ -94,7 +95,7 @@ static bool insertsUnderLock(const StubAssembler& jit)
 static void unlockAfterInsertion(StubAssembler& jit, const HashTableRegisters& registers)
 {
     if (insertsUnderLock(jit))
-        CellLockAssembler::unlockWithoutBits(jit, registers.owner, registers.candidate);
+        Ownership::leaveOrUnlock(jit, registers.owner, registers.candidate);
 }
 
 static void returnConstant(StubAssembler& jit, JSValue value)
@@ -634,11 +635,18 @@ static void emitFindInSharedTable(StubAssembler& jit, TableMethod method)
         isLeftToOperation.append(jit.jump());
     };
 
-    JumpList isInUse = CellLockAssembler::tryLock(jit, registers.owner, registers.hash, registers.candidate);
+    // This only keeps threads off the lock of a striped table. The search would leave it to the operation too.
+    jit.loadPtr(Address(registers.owner, offsetOfHashTableStorage()), registers.candidate);
+    Jump hasNoStorage = jit.branchTestPtr(CCallHelpers::Zero, registers.candidate);
+    static_assert(!static_cast<uint8_t>(CompactTable::Status::Live));
+    isLeftToOperation.append(jit.branchTest8(CCallHelpers::NonZero, Address(registers.candidate, CompactTable::offsetOfStatus())));
+    hasNoStorage.link(&jit);
+
+    JumpList isInUse = Ownership::tryEnterOrLock(jit, registers.owner, registers.hash, registers.candidate, insertsUnderLock(jit) ? Ownership::Use::Write : Ownership::Use::Read);
     if (insertsUnderLock(jit))
         emitInsert(jit, registers, method == TableMethod::MapSet ? CompactTableOwner::Map : CompactTableOwner::Set);
     else
-        find([&] { CellLockAssembler::unlockWithoutBits(jit, registers.owner, registers.candidate); });
+        find([&] { Ownership::leaveOrUnlock(jit, registers.owner, registers.candidate); });
 
     isInUse.link(&jit);
     if (method != TableMethod::MapSet) {
@@ -658,18 +666,17 @@ void generateMethodOfSharedTable(StubAssembler& jit)
     auto call = [&](Entry entry, std::optional<GPRReg> value = std::nullopt) { emitCallTableOperation(jit, owner, key, entry, value); };
     switch (method) {
     case TableMethod::MapDelete:
-        return call(Entry::operationAOTMapDelete);
+    case TableMethod::SetDelete:
+        return call(Entry::operationAOTSharedMapDelete);
     case TableMethod::MapGet:
         return call(Entry::operationAOTSharedMapGet);
     case TableMethod::MapHas:
     case TableMethod::SetHas:
         return call(Entry::operationAOTSharedMapHas);
     case TableMethod::MapSet:
-        return call(Entry::operationAOTMapSet, jit.operand(2));
+        return call(Entry::operationAOTSharedMapSet, jit.operand(2));
     case TableMethod::SetAdd:
-        return call(Entry::operationAOTSetAdd);
-    case TableMethod::SetDelete:
-        return call(Entry::operationAOTSetDelete);
+        return call(Entry::operationAOTSharedSetAdd);
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
@@ -899,7 +906,7 @@ static void emitCreateTableWithEntry(StubAssembler& jit, const HashTableRegister
     const GPRReg scratch = registers.keys;
     RELEASE_ASSERT(!(size % sizeof(uint64_t)) && value.has_value() == (valueWidth != CompactTable::Width::None));
 
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), allocator);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.compactTableSpace)), allocator);
     jit.loadPtr(Address(allocator, CompleteSubspace::offsetOfAllocatorForSizeStep() + MarkedSpace::sizeClassToIndex(size) * sizeof(Allocator)), allocator);
     slowPath.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
     allocateCell(jit, table, allocator, scratch, slowPath);
@@ -1067,7 +1074,7 @@ void generateGrowCompactTable(StubAssembler& jit)
         jit.load64(BaseIndex(growthPlan, count, CCallHelpers::TimesFour), growthPlan);
 
         jit.urshift64(growthPlan, TrustedImm32(CompactTable::sizeStepShiftOfGrowthPlan), allocator);
-        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), end);
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.compactTableSpace)), end);
         jit.loadPtr(BaseIndex(end, allocator, CCallHelpers::TimesEight, CompleteSubspace::offsetOfAllocatorForSizeStep()), allocator);
         givesUp.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
         refill = allocateCellWithLateRefill(jit, larger, allocator, end, givesUp);

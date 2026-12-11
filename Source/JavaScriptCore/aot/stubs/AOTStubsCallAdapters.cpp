@@ -226,7 +226,12 @@ static void emitLoadArgumentRegisters(StubAssembler& jit, Address arguments)
     call.passesFewer.append(jit.branch32(CCallHelpers::Below, countGPR, numberOfParameters));
     emitLoadArgumentRegisters(jit, arguments);
 
-    if (entryWithLoadedArguments)
+    if (entryWithLoadedArguments && jit.options().usesThreads) {
+        Jump hasWord = jit.jump();
+        jit.bindEntry(*entryWithLoadedArguments);
+        loadWordOfClosureFoundSlim(jit, calleeGPR, word);
+        hasWord.link(&jit);
+    } else if (entryWithLoadedArguments)
         jit.bindEntry(*entryWithLoadedArguments);
     call.ready = jit.label();
     call.stackMayNotFit = jit.branchPtr(CCallHelpers::Below, sp, trapAwareSoftStackLimit());

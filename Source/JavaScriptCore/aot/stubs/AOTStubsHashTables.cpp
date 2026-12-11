@@ -12,6 +12,7 @@
 #include "AOTInstance.h"
 #include "AOTSlotRepresentation.h"
 #include "AOTStubsCollections.h"
+#include "AOTStubsSharedArrays.h"
 #include "AOTTrailingZeros.h"
 #include "AOTVector.h"
 #include "JSMap.h"
@@ -575,6 +576,17 @@ static void emitLoadHomeSlot(StubAssembler& jit, const HashTableRegisters& regis
     const GPRReg slot = registers.cursor;
     jit.sub32(registers.keys, TrustedImm32(1), slot);
     jit.and32(registers.hash, slot);
+#if CPU(X86_64)
+    // The next atomic waits for the store of the entry's number, so that miss has to overlap with the tag's.
+    if (jit.key() == methodOfSharedTable(TableMethod::MapSet) || jit.key() == methodOfSharedTable(TableMethod::SetAdd)) {
+        const OwnedScratchRegister ownedScratch(jit);
+        const GPRReg number = ownedScratch;
+        jit.getEffectiveAddress(BaseIndex(slot, slot, CCallHelpers::TimesTwo), number);
+        jit.add64(registers.keys, number);
+        jit.add64(registers.table, number);
+        jit.prefetch(Address(number, CompactTable::offsetOfIndex()));
+    }
+#endif
 }
 
 static void emitLoadKeysBehindSlots(StubAssembler& jit, const HashTableRegisters& registers, CCallHelpers::Scale bytesOfSlot)
@@ -828,7 +840,7 @@ static void emitSearchCompactTable(StubAssembler& jit, const HashTableRegisters&
 
     Label hugeTable = jit.label();
     if (isInImage)
-        isInImage->append(jit.branchTest8(CCallHelpers::NonZero, Address(registers.table, CompactTable::offsetOfKeysShift()), TrustedImm32(CompactTable::keysAreInImage)));
+        (jit.options().usesThreads ? exits.unknown : *isInImage).append(jit.branchTest8(CCallHelpers::NonZero, Address(registers.table, CompactTable::offsetOfKeysShift()), TrustedImm32(CompactTable::keysAreInImage)));
     if (entryOfHugeTable) {
         *entryOfHugeTable = jit.label();
         jit.load8(indexBits, cursor);
@@ -900,7 +912,7 @@ static void emitFindStringInCompactTable(StubAssembler& jit, const HashTableRegi
     emitSearchCompactTable(jit, registers, narrowSearch, exits, &entryOfHugeNarrowTable);
     JumpList needsCharacters = narrowSearch.needsCharacters;
 
-    const bool searchesTablesInImage = lookup.searchesTablesInImage && !lookup.findsInsertionPoint;
+    const bool searchesTablesInImage = lookup.searchesTablesInImage && !lookup.findsInsertionPoint && !jit.options().usesThreads;
     JumpList isInImage;
     if (lookup.comparison == KeyComparison::String) {
         if (searchesTablesInImage) {

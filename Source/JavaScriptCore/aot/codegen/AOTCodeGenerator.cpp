@@ -822,6 +822,7 @@ void CodeGenerator::findSharedOperations()
     m_headsOfLoopsWithSharedOperations.clearAll();
     m_turnsLeftInBurst = nullptr;
     m_loadsInFrontOfBursts.shrink(0);
+    m_slotsLoadedByTests.shrink(0);
     for (BlockID id : m_order) {
         const Block& block = code().at(id);
         if (block.terminator.isShared()) {

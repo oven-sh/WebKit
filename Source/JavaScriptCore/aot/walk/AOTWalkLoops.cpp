@@ -827,7 +827,7 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
     macro(m_listsOfMembersByTag) macro(m_membersByTagOfSets) macro(m_types) macro(m_roundsKept) macro(m_listsOfNames) macro(m_numbersOfListsOfNames) \
     macro(m_functionsInReachOfUnit) macro(m_surveysOfConstants) macro(m_constantsThatListFieldsHeldFilled) macro(m_positionsOfSlowBody) macro(m_noTextWasEvaluated) macro(m_expectsNamesDefinedAbove) macro(m_positionsKnowingNothing) \
     macro(m_heldPositions) macro(m_valuesReadBehindLoopFoundLast) macro(m_accessesOfSlotsInLoopListedLast) macro(m_accessesOfScopesByFunctions) macro(m_isArrayIteratorProtocolIntact) macro(m_objectPrototypeMayGainName) macro(m_keptByTypedAccesses) \
-    macro(m_keptByScalarReplacement) macro(m_keptByUnionTableCalls) macro(m_keptByCopiesOwnKeys) macro(m_keptByPlainInstances) macro(m_keptByInstanceOf) macro(m_keptByInlining) macro(m_keptByPositionsInTexts) macro(m_keptForInt32Promises) macro(m_stepsOfHeadParameters) macro(m_liveness) macro(m_callsListedOfFunction) \
+    macro(m_keptByScalarReplacement) macro(m_keptBySharing) macro(m_keptByUnionTableCalls) macro(m_keptByCopiesOwnKeys) macro(m_keptByPlainInstances) macro(m_keptByInstanceOf) macro(m_keptByInlining) macro(m_keptByPositionsInTexts) macro(m_keptForInt32Promises) macro(m_stepsOfHeadParameters) macro(m_liveness) macro(m_callsListedOfFunction) \
     macro(m_sidesOfChoicesThatArriveAtBlocks) macro(m_questionsAskedByCallsOfEntryBlocks) macro(m_namesGatheredForRoots) macro(m_rootsWhoseNamesOthersHave) macro(m_prefetchesOfReads) macro(m_framesOfCalledBuiltins)
 
 #define FOR_EACH_FIELD_OF_WALKER_KEYED_BY_RECORDS_OR_BLOCKS_OF_CODE(macro) \

@@ -169,7 +169,7 @@ static NEVER_INLINE const BuiltinOverload* unpackOverloads(std::span<const Built
     Locker locker { lock };
     if (const BuiltinOverload* overloads = unpackedOverloads.load(std::memory_order_relaxed))
         return overloads;
-    auto* overloads = static_cast<BuiltinOverload*>(fastMalloc(packedOverloads.size() * sizeof(BuiltinOverload)));
+    auto* overloads = static_cast<BuiltinOverload*>(StorageMalloc::malloc(packedOverloads.size() * sizeof(BuiltinOverload)));
     for (size_t index = 0; index < packedOverloads.size(); ++index) {
         const BuiltinPackedOverload& packed = packedOverloads[index];
         new (NotNull, &overloads[index]) BuiltinOverload {

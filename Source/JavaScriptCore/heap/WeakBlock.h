@@ -30,8 +30,8 @@
 #include <JavaScriptCore/ThreadsEnabled.h>
 #include <JavaScriptCore/WeakHandleOwner.h>
 #include <wtf/Atomics.h>
-#include <wtf/DebugHeap.h>
 #include <wtf/DoublyLinkedList.h>
+#include <wtf/FastMalloc.h>
 #include <wtf/Lock.h>
 #include <wtf/Locker.h>
 #include <wtf/MathExtras.h>

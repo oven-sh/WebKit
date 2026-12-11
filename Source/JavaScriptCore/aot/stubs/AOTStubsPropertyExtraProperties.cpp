@@ -14,6 +14,7 @@
 #include "AOTPropertyCachesFront.h"
 #include "AOTSlotRepresentation.h"
 #include "AOTStubsBarriers.h"
+#include "AOTStubsOwnership.h"
 #include "Allocator.h"
 #include "CellLockAssembler.h"
 #include "CompleteSubspace.h"
@@ -189,7 +190,7 @@ static void storeNewStructureID(StubAssembler& jit, const CachedSlot& slot, GPRR
 static void finishAdditionOfExtraProperty(StubAssembler& jit, const ExtraPropertyRegisters& r, std::optional<GPRReg> extraProperties)
 {
     if (r.objectIsLocked)
-        CellLockAssembler::unlockWithoutBits(jit, r.object, r.scratch);
+        Ownership::leaveOrUnlock(jit, r.object, r.scratch);
     returnAfterAddingExtraProperty(jit, r.object, extraProperties, r.scratch);
 }
 

@@ -368,6 +368,7 @@ private:
     friend class LLIntOffsetsExtractor;
     friend class SignalSender;
     friend class DeferTraps;
+    friend class ThreadCarrier;
     friend class VMManager;
 };
 

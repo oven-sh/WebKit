@@ -6,7 +6,9 @@
 #include "config.h"
 #include "ThreadLocks.h"
 
+#include "AOTOwnership.h"
 #include "AOTSharingCheck.h"
+#include "AOTStripedTable.h"
 #include "CellLockOrderValidation.h"
 #include "JSCInlines.h"
 #include "LoopHolds.h"
@@ -27,6 +29,8 @@ static_assert(ThreadLocks::offsetOfWordInCell == JSCell::indexingTypeAndMiscOffs
 
 namespace ThreadLocksInternal {
 
+namespace Ownership = AOT::Ownership;
+
 using Kind = ThreadLocks::Kind;
 using Slot = ThreadLocks::Slot;
 using Word = ThreadLocks::Word;
@@ -42,8 +46,10 @@ struct Entry {
     Word* word;
     Kind kind;
     Hold hold;
+    bool isOfCell { false };
     bool hasLoans { false };
     uint8_t slot { 0 };
+    bool isOfTable { false };
 
     bool keepsOthersOut() const { return hold == Hold::Bit || hold == Hold::Borrowed; }
     bool isOfEngine() const { return kind == Kind::Engine || kind == Kind::Group; }
@@ -133,7 +139,7 @@ static ThreadRecord& currentRecord()
     return *record;
 }
 
-static Entry& push(Word* word, Kind kind)
+static Entry& push(Word* word, Kind kind, bool isOfCell)
 {
     auto& entries = currentRecord().entries;
     if (s_current.top == s_current.limit) [[unlikely]] {
@@ -142,7 +148,7 @@ static Entry& push(Word* word, Kind kind)
         s_current.top = entries.begin() + size;
         s_current.limit = entries.end();
     }
-    return *s_current.top++ = { word, kind, Hold::None };
+    return *s_current.top++ = { word, kind, Hold::None, isOfCell };
 }
 
 static std::span<Entry> entriesBelow(Entry* end)
@@ -191,10 +197,53 @@ static ALWAYS_INLINE bool trySetHeldBit(Word& word, uint8_t bits)
     return true;
 }
 
-static bool trySetHeldBit(Word& word)
+// Fails for a cell whose tag asks for more than that.
+static ALWAYS_INLINE bool trySetHeldBitOfCell(Word& word, uint8_t bits, Ownership::Tag firstInTheWay)
+{
+    if (!AOT_HAS_OWNERS)
+        return trySetHeldBit(word, bits);
+    int tag = Ownership::tagOf(Ownership::cellOf(word));
+    if (tag >= firstInTheWay) {
+        AOT::OwnershipWords& words = *Ownership::s_wordsOfThread;
+        if (tag != static_cast<int>(words.tag))
+            return false;
+        Ownership::beginSection(words, Ownership::cellOf(word));
+        bool isOwned = Ownership::tagOf(Ownership::cellOf(word)) == Ownership::tagIn(WTF::atomicLoad<MemoryOrder::Relaxed>(&words.owned)) && word.load(std::memory_order_relaxed) == bits;
+        if (isOwned) [[likely]]
+            word.store(bits | heldBit, std::memory_order_relaxed);
+        Ownership::endSection(words);
+        WTF::compilerFence();
+        if (isOwned) [[likely]]
+            return true;
+    }
+    // In pieces, since a load of the whole would wait for the store of the last unlock.
+    uint32_t header = bits | WTF::unalignedLoad<uint16_t>(&word + 1) << 8 | static_cast<uint32_t>(tag) << Ownership::tagShift;
+    return Ownership::headerOf(word).compare_exchange_strong(header, header | heldBit);
+}
+
+static bool trySetBit(Word& word, uint8_t bits, uint8_t bit, bool isOfCell)
+{
+    if (!isOfCell || !AOT_HAS_OWNERS)
+        return bit == heldBit ? trySetHeldBit(word, bits) : word.compare_exchange_strong(bits, bits | bit);
+    for (;;) {
+        uint32_t header = Ownership::takeFromOtherOwner(Ownership::cellOf(word));
+        if (static_cast<uint8_t>(header) != bits)
+            return false;
+        if (Ownership::headerOf(word).compare_exchange_strong(header, header | bit))
+            return true;
+    }
+}
+
+static bool trySetHeldBit(Word& word, Kind kind)
 {
     uint8_t bits = word.load(std::memory_order_relaxed);
-    return !(bits & heldBit) && trySetHeldBit(word, bits);
+    return !(bits & heldBit) && trySetBit(word, bits, heldBit, kind <= Kind::Cell);
+}
+
+static ALWAYS_INLINE bool isWrittenByAll(const Entry& entry)
+{
+    int tag = entry.isOfCell ? Ownership::tagOf(Ownership::cellOf(*entry.word)) : 0;
+    return Ownership::isWrittenByAll(tag) && !Ownership::s_lockerLetsOthersAppend;
 }
 
 static ALWAYS_INLINE bool tryTakeSlot(Word& word, Entry& entry)
@@ -204,7 +253,7 @@ static ALWAYS_INLINE bool tryTakeSlot(Word& word, Entry& entry)
         if (slots[i].load(std::memory_order_relaxed))
             continue;
         slots[i].store(&word);
-        if ((word.load() & lockBits) != sharedBit) [[unlikely]] {
+        if ((word.load() & lockBits) != sharedBit || isWrittenByAll(entry)) [[unlikely]] {
             slots[i].store(nullptr, std::memory_order_release);
             return false;
         }
@@ -265,6 +314,23 @@ static ALWAYS_INLINE std::atomic<uint16_t>& requestsToBeWoken(Word& word)
     return s_requestsToBeWoken[(std::bit_cast<uintptr_t>(&word) >> 4) % s_requestsToBeWoken.size()];
 }
 
+// Machine code never hands a lock over, so a loop in it could keep a sleeping thread out for good. It leaves a lock with sharedBit to
+// C++. An unlock can overwrite the bit, which is harmless: no slot is taken while heldBit is set.
+static void keepMachineCodeOut(Word& word)
+{
+    for (unsigned round = 1; round <= 16; ++round) {
+        uint32_t header = Ownership::headerOf(word).load();
+        do {
+            // Its owner may be in a section, and with the bit a reader would take a slot without waiting for that.
+            if (Ownership::tagIn(header) >= Ownership::BeingTaken)
+                return;
+        } while (!Ownership::headerOf(word).compare_exchange_weak(header, header | sharedBit));
+        if ((header & lockBits) != heldBit)
+            return;
+        spinLoopPause(round);
+    }
+}
+
 class WaitingRoom {
 public:
     static WaitingRoom& singleton()
@@ -307,6 +373,8 @@ public:
             }
             waiter.condition.waitFor(m_lock, timeout);
             timeout = std::min(timeout * 1.5, 1_ms);
+            if (waiter.asksToBeWoken && waiter.entry.isOfCell && waiter.kind != Kind::CellForCollector)
+                keepMachineCodeOut(waiter.word());
         }
         setAsksToBeWoken(waiter, false);
         m_waiters.remove(&waiter);
@@ -561,12 +629,12 @@ static void acquireShared(Entry& entry, const JSCell* cell)
             // The period varies, so that a loop over a few cells gets to each of them.
             static constinit thread_local uint8_t jitter;
             s_current.sharedLocksUntilSample = 128 + 8 * s_numberOfRecords.load(std::memory_order_relaxed) + (++jitter % 23);
-            if ((failures || !cell || !isCellOfCurrentThread(cell)) && word.compare_exchange_strong(bits, bits | sharedBit))
+            if ((failures || !cell || !isCellOfCurrentThread(cell)) && trySetBit(word, bits, sharedBit, entry.isOfCell))
                 bits |= sharedBit;
         }
         if ((bits & lockBits) == sharedBit && tryTakeSlot(word, entry))
             return true;
-        if (!(bits & heldBit) && trySetHeldBit(word, bits)) {
+        if (!(bits & heldBit) && trySetBit(word, bits, heldBit, entry.isOfCell)) {
             entry.hold = Hold::Bit;
             return true;
         }
@@ -575,6 +643,8 @@ static void acquireShared(Entry& entry, const JSCell* cell)
     });
     if (outcome == Outcome::Borrowed)
         entry.hold = Hold::Borrowed;
+    if (isWrittenByAll(entry))
+        Ownership::close(Ownership::cellOf(word));
 }
 
 // Loops do not set sharedBit where taking it back has been costing more than a small part of the time: not on a word whose writers
@@ -613,15 +683,17 @@ static bool tryAcquireExclusive(Entry& entry, Kind kind)
 {
     Word& word = *entry.word;
     if (entry.hold != Hold::Bit) {
-        bool hasBit = trySetHeldBit(word);
+        bool hasBit = trySetHeldBit(word, kind);
         release(entry);
         Outcome outcome = hasBit ? Outcome::Acquired : waitFor(entry, kind, Awaited::HeldBit, [&] {
-            return trySetHeldBit(word);
+            return trySetHeldBit(word, kind);
         });
         if (outcome == Outcome::MustBackOff)
             return false;
         entry.hold = outcome == Outcome::Acquired ? Hold::Bit : Hold::Borrowed;
     }
+    if (entry.isOfCell)
+        Ownership::close(Ownership::cellOf(word));
     if (!(word.load(std::memory_order_relaxed) & sharedBit))
         return true;
 
@@ -658,8 +730,43 @@ static void backOff(Entry& wanted, Kind kind)
 }
 
 // That entry and those above it.
+static std::span<Entry> activeEntries()
+{
+    return entriesBelow(s_current.top);
+}
+
+static JSCell* cellOf(Word& word)
+{
+    return std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(&word) - ThreadLocks::offsetOfWordInCell);
+}
+
+// To settle takes a lock, which can move the entries.
+static NEVER_INLINE void settleTables()
+{
+#if ENABLE(AOT)
+    for (size_t index = 0; index < activeEntries().size(); ++index) {
+        if (activeEntries()[index].isOfTable)
+            AOT::StripedTable::settle(cellOf(*activeEntries()[index].word));
+    }
+#endif
+}
+
+static ALWAYS_INLINE void didLockCell(JSCell* cell)
+{
+#if ENABLE(AOT)
+    if (cell->type() == JSMapType || cell->type() == JSSetType) [[unlikely]] {
+        s_current.top[-1].isOfTable = true;
+        if (AOT::StripedTable::of(cell)) [[unlikely]]
+            AOT::StripedTable::settle(cell);
+    }
+#else
+    UNUSED_PARAM(cell);
+#endif
+}
+
 static void acquireFrom(Entry* entry, const JSCell* cell)
 {
+    bool hasLetGo = false;
     ASSERT(threadsEnabled());
     s_current.record->wordsInTheWay.shrink(0);
     while (entry != s_current.top) {
@@ -676,22 +783,25 @@ static void acquireFrom(Entry* entry, const JSCell* cell)
                 acquireShared(*entry, cell);
         } else if (!hasExclusiveEntryOf(outerEntries, word) && !tryAcquireExclusive(outermost ? *outermost : *entry, entry->kind)) {
             backOff(outermost ? *outermost : *entry, entry->kind);
+            hasLetGo = true;
             entry = entriesBelow(entry).data();
             continue;
         }
         ++entry;
     }
+    if (hasLetGo)
+        settleTables();
 }
 
 // With the convention of their callers, which then save few registers.
 static JSC_THREADS_CALL void lockSlow(Word& word, Kind kind)
 {
-    acquireFrom(&push(&word, kind), nullptr);
+    acquireFrom(&push(&word, kind, kind <= Kind::Cell), nullptr);
 }
 
 static JSC_THREADS_CALL void lockSharedSlow(Word& word, const JSCell* cell)
 {
-    acquireFrom(&push(&word, Kind::SharedCell), cell);
+    acquireFrom(&push(&word, Kind::SharedCell, cell), cell);
 }
 
 static JSC_THREADS_CALL void unlockSlow(Word& word)
@@ -706,7 +816,7 @@ static JSC_THREADS_CALL void unlockSlow(Word& word)
 static JSC_THREADS_CALL unsigned suspendSlow()
 {
     releaseAll();
-    push(nullptr, Kind::Cell);
+    push(nullptr, Kind::Cell, false);
     return 1;
 }
 
@@ -716,10 +826,11 @@ static ALWAYS_INLINE void lock(Word& word, Kind kind)
     if (top == s_current.limit) [[unlikely]]
         return lockSlow(word, kind);
     uint8_t bits = word.load(std::memory_order_relaxed);
-    if (!(bits & lockBits) && trySetHeldBit(word, bits)) [[likely]]
-        *top = { &word, kind, Hold::Bit };
+    bool isOfCell = kind <= Kind::Cell;
+    if (!(bits & lockBits) && (isOfCell ? trySetHeldBitOfCell(word, bits, Ownership::SharedRead) : trySetHeldBit(word, bits))) [[likely]]
+        *top = { &word, kind, Hold::Bit, isOfCell };
     else if (top[-1].word == &word && top[-1].kind != Kind::SharedCell)
-        *top = { &word, kind, Hold::None };
+        *top = { &word, kind, Hold::None, isOfCell };
     else
         return lockSlow(word, kind);
     s_current.top = top + 1;
@@ -732,11 +843,11 @@ static ALWAYS_INLINE void lockShared(Word& word, const JSCell* cell)
         return lockSharedSlow(word, cell);
     uint8_t bits = word.load(std::memory_order_relaxed);
     if (!(bits & lockBits)) {
-        if (--s_current.sharedLocksUntilSample < 0 || !trySetHeldBit(word, bits)) [[unlikely]]
+        if (--s_current.sharedLocksUntilSample < 0 || !(cell ? trySetHeldBitOfCell(word, bits, Ownership::SharedWrite) : trySetHeldBit(word, bits))) [[unlikely]]
             return lockSharedSlow(word, cell);
-        *top = { &word, Kind::SharedCell, Hold::Bit };
+        *top = { &word, Kind::SharedCell, Hold::Bit, !!cell };
     } else {
-        *top = { &word, Kind::SharedCell, Hold::None };
+        *top = { &word, Kind::SharedCell, Hold::None, !!cell };
         Entry* outer = top - 1;
         while (outer->word && outer->word != &word)
             --outer;
@@ -762,18 +873,15 @@ static ALWAYS_INLINE void unlock(Word& word)
 
 static bool tryLock(Word& word, Kind kind)
 {
-    if (!trySetHeldBit(word))
+    if (!trySetHeldBit(word, kind))
         return false;
+    if (kind <= Kind::Cell)
+        Ownership::close(Ownership::cellOf(word));
     bool hasReaders = (word.load(std::memory_order_relaxed) & sharedBit) && nextRecordWithSlotFor(s_firstRecord.load(), word);
     word.fetch_and(static_cast<uint8_t>(hasReaders ? ~heldBit : ~sharedBit));
     if (!hasReaders)
-        push(&word, kind).hold = Hold::Bit;
+        push(&word, kind, kind <= Kind::Cell).hold = Hold::Bit;
     return !hasReaders;
-}
-
-static std::span<Entry> activeEntries()
-{
-    return entriesBelow(s_current.top);
 }
 
 static void resume()
@@ -781,6 +889,7 @@ static void resume()
     ASSERT(activeEntries().empty());
     --s_current.top;
     acquireFrom(activeEntries().data(), nullptr);
+    settleTables();
 }
 
 static ALWAYS_INLINE void sleepForTesting()
@@ -800,7 +909,7 @@ static ALWAYS_INLINE void tellSharingCheck([[maybe_unused]] Word& word, [[maybe_
 {
 #if ASSERT_ENABLED && ENABLE(AOT)
     if (auto* check = AOT::SharingCheck::ifRunning()) [[unlikely]]
-        functor(*check, std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(&word) - ThreadLocks::offsetOfWordInCell));
+        functor(*check, cellOf(word));
 #endif
 }
 
@@ -835,6 +944,11 @@ bool LoopHolds::tryHold(const JSCell* cell, unsigned index)
 {
     using namespace ThreadLocksInternal;
     ASSERT(!ThreadLocks::holdsAny());
+    // From a loop that needs the length to stay, for the next time.
+    if (index == numberOfSlots) {
+        Ownership::tryCloseForLoop(const_cast<JSCell*>(cell));
+        return false;
+    }
     Word& word = ThreadLocks::wordOf(cell);
     ThreadLocks::Slot& slot = slotsOfLoopHolds()[index];
     slot.store(nullptr, std::memory_order_release);
@@ -850,7 +964,7 @@ bool LoopHolds::tryHold(const JSCell* cell, unsigned index)
             spinLoopPause(std::min(1u << round, 64u));
             continue;
         }
-        if (!(bits & sharedBit) && !word.compare_exchange_strong(bits, bits | sharedBit))
+        if (!(bits & sharedBit) && !trySetBit(word, bits, sharedBit, true))
             continue;
         slot.store(&word);
         if ((word.load() & lockBits) == sharedBit)
@@ -862,6 +976,12 @@ bool LoopHolds::tryHold(const JSCell* cell, unsigned index)
 
 bool LoopHolds::isAnyWanted()
 {
+    // Nobody asks for the lock to append to such a list, and the loop may be waiting for its length.
+    static constinit thread_local unsigned pauses;
+    constexpr unsigned pausesPerLookAtLengths = 512;
+    auto mayHaveGrown = [](ThreadLocks::Word* held) { return held && AOT::Ownership::isWrittenByAll(AOT::Ownership::tagOf(AOT::Ownership::cellOf(*held))); };
+    if (!(++pauses % pausesPerLookAtLengths) && std::ranges::any_of(slotsOfLoopHolds(), mayHaveGrown))
+        return true;
     return std::ranges::any_of(slotsOfLoopHolds(), [](ThreadLocks::Word* held) { return held && (held->load(std::memory_order_relaxed) & ThreadLocks::heldBit); });
 }
 
@@ -904,8 +1024,10 @@ void ThreadLocks::lock(Word& word, Kind kind)
     ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::validateOrder(word, kind);
     ThreadLocksInternal::lock(word, kind);
-    if (kind == Kind::Cell)
-        ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* cell) { check.didLock(cell); });
+    if (kind != Kind::Cell)
+        return;
+    ThreadLocksInternal::didLockCell(ThreadLocksInternal::cellOf(word));
+    ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* cell) { check.didLock(cell); });
 }
 
 bool ThreadLocks::tryLock(Word& word, Kind kind)
@@ -919,8 +1041,24 @@ void ThreadLocks::lockShared(Word& word, const JSCell* cell)
     ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::validateOrder(word, Kind::SharedCell);
     ThreadLocksInternal::lockShared(word, cell);
-    if (cell)
-        ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* locked) { check.didLockShared(locked); });
+    if (!cell)
+        return;
+    ThreadLocksInternal::didLockCell(ThreadLocksInternal::cellOf(word));
+    ThreadLocksInternal::tellSharingCheck(word, [](auto& check, JSCell* locked) { check.didLockShared(locked); });
+}
+
+void ThreadLocks::lockTableAsItIs(const JSCell* cell, Kind kind)
+{
+    ASSERT(!isInLoopWithHolds());
+    Word& word = wordOf(cell);
+    ThreadLocksInternal::sleepForTesting();
+    ThreadLocksInternal::validateOrder(word, kind);
+    if (kind == Kind::Cell)
+        ThreadLocksInternal::lock(word, kind);
+    else
+        ThreadLocksInternal::lockShared(word, cell);
+    ThreadLocksInternal::s_current.top[-1].isOfTable = true;
+    ThreadLocksInternal::tellSharingCheck(word, [kind](auto& check, JSCell* locked) { kind == Kind::Cell ? check.didLock(locked) : check.didLockShared(locked); });
 }
 
 void ThreadLocks::unlock(Word& word)
@@ -961,6 +1099,17 @@ unsigned ThreadLocks::suspend()
     if (!ThreadLocksInternal::s_current.top[-1].word) [[likely]]
         return 0;
     return ThreadLocksInternal::suspendSlow();
+}
+
+void ThreadLocks::setSuspendedAside(void (*function)(const void*), const void* argument)
+{
+    using namespace ThreadLocksInternal;
+    ASSERT(!holdsAny());
+    Entry* first = currentRecord().entries.begin() + 1;
+    Vector<Entry> entries { std::span { first, std::exchange(s_current.top, first) } };
+    function(argument);
+    for (Entry& entry : entries)
+        push(entry.word, entry.kind, entry.isOfCell) = entry;
 }
 
 void ThreadLocks::resume(unsigned)

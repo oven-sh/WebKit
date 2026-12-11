@@ -8,9 +8,8 @@
 #if ENABLE(AOT)
 
 #include "AOTFacts.h"
-#include "AOTLinkTables.h"
-#include "AOTPlan.h"
 #include <algorithm>
+#include "AOTLinkTables.h"
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -32,15 +31,31 @@ inline bool isSharedAndDeletedInSight(const Program& program, const auto& facts,
 }
 
 // They also have to be stopped to freeze an object that they store to in line. So where that is expected, the stores go by name.
-inline bool sharedAccessGoesByName(const Program& program, const auto& facts, const Plan& plan, std::span<const LayoutID> receivers, PropertyKeyID key, bool isStore)
+inline bool sharedAccessGoesByName(const Program& program, const auto& facts, FieldReference field, PropertyKeyID key, bool isStore)
 {
-    return std::ranges::any_of(receivers, [&](LayoutID layout) {
+    bool isPrivate = field.field < program.at(field.layout).fields.size() && fieldAt(program, field).flags.contains(FieldFlags::IsPrivate);
+    return (isStore && !isPrivate && facts.sharing().expectsFreezing(field.layout)) || isSharedAndDeletedInSight(program, facts, field, key);
+}
+
+inline bool isSharedInSomeReceiver(const Program& program, const auto& facts, const auto& plan, std::span<const LayoutID> receivers, PropertyKeyID key)
+{
+    return facts.sharing().hasThreads() && std::ranges::any_of(receivers, [&](LayoutID layout) {
         std::optional<FieldIndex> field = plan.slots().findField(program, layout, key);
-        if (!field)
-            return false;
-        bool isPrivate = *field < program.at(layout).fields.size() && fieldAt(program, { layout, *field }).flags.contains(FieldFlags::IsPrivate);
-        return (isStore && !isPrivate && facts.sharing().expectsFreezing(layout)) || isSharedAndDeletedInSight(program, facts, { layout, *field }, key);
+        return field && facts.sharing().ofField({ layout, *field }) == Sharing::Shared;
     });
+}
+
+// The IsSlotFilled of that slot, if passing it is the only way into the block.
+inline ValueID testOfSlotThatLeadsTo(const auto& code, BlockID block, ValueID object, PropertyKeyID key)
+{
+    auto edge = code.at(block).firstEdgeIn();
+    if (!edge || code.at(edge).nextInto())
+        return { };
+    const auto& end = code.at(code.at(edge).from).terminator;
+    if (end.kind != TerminatorKind::Branch || end.taken() != edge || code.isConstant(end.conditionOperand()) || code.blockOf(end.conditionOperand()) != code.at(edge).from)
+        return { };
+    const auto& test = code.at(end.conditionOperand());
+    return test.opcode == Opcode::IsSlotFilled && test.key() == key && underlyingCellOf(code, test.objectOperand()) == underlyingCellOf(code, object) ? end.conditionOperand() : ValueID();
 }
 
 } } } // namespace JSC::AOT::Typed

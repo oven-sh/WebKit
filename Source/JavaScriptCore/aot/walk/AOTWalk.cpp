@@ -781,6 +781,7 @@ Walker::Walker(const WalkInputs& inputs, TypeArena& types, Arrivals& arrivals, K
     , gettersExpectedInFunction(kept.gettersExpectedInFunction)
     , m_keptByGeneratorsInLoops(kept.keptByGeneratorsInLoops)
     , m_keptByTypedAccesses(kept.keptByTypedAccesses)
+    , m_keptBySharing(kept.keptBySharing)
     , m_keptByUnionTableCalls(kept.keptByUnionTableCalls)
     , m_keptByCopiesOwnKeys(kept.keptByCopiesOwnKeys)
     , m_keptByPlainInstances(kept.keptByPlainInstances)

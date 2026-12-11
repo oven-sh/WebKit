@@ -15,6 +15,7 @@
 #include "AOTStubsBarriers.h"
 #include "AOTStubsField.h"
 #include "AOTStubsKeyed.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyAccessors.h"
 #include "AOTStubsPropertyExtraProperties.h"
 #include "AOTStubsPropertyProbes.h"
@@ -205,9 +206,9 @@ private:
             jit.loadPtr(Address(T11, VM::offsetOfSlotOfMachineCode()), T11);
         };
         slowPath.append(jit.branchIfNotObject(receiver));
-        JumpList isInUse = CellLockAssembler::tryLock(jit, receiver, T14, T11);
+        JumpList isInUse = Ownership::tryEnterOrLock(jit, receiver, T14, T11, Ownership::Use::Read);
         searchDictionary();
-        CellLockAssembler::unlockWithoutBits(jit, receiver, T11);
+        Ownership::leaveOrUnlock(jit, receiver, T11);
         Jump isUnlocked = jit.jump();
 
         isInUse.link(&jit);
@@ -391,11 +392,11 @@ void Access::store(PutMode mode)
     const Address orderWord(receiver, offsetOfOrderWord);
     JumpList failedWithLock;
     auto lock = [&] {
-        slowPath.append(CellLockAssembler::tryLock(jit, receiver, spare, T10));
+        slowPath.append(Ownership::tryEnterOrLock(jit, receiver, spare, T10));
         failedWithLock.append(branchIfStructureChanged());
     };
     auto unlock = [&] {
-        CellLockAssembler::unlockWithoutBits(jit, receiver, T11);
+        Ownership::leaveOrUnlock(jit, receiver, T11);
     };
     auto storeAtWordInT11 = [&](const CachedSlot& slot, GPRReg owner) {
         jit.move(owner, T14);
@@ -584,7 +585,7 @@ void Access::store(PutMode mode)
     if (namedBy == NamedBy::Key) {
         slowPath.append(jit.branchIfNotObject(receiver));
         slowPath.append(jit.branchIfNotString(name));
-        slowPath.append(CellLockAssembler::tryLock(jit, receiver, spare, T10));
+        slowPath.append(Ownership::tryEnterOrLock(jit, receiver, spare, T10));
         locateInDictionary(accessFor(mode), failedWithLock);
         jit.storeProperty(value, T14, header, T10);
         unlock();
@@ -595,6 +596,18 @@ void Access::store(PutMode mode)
     if (keyIsNoCell.isSet() && mode != PutMode::Define) {
         keyIsNoCell.link(&jit);
         jumpToStubForElements(putSharedElement(mode == PutMode::Strict), 3);
+    } else if (keyIsNoCell.isSet() && Ownership::isOn()) {
+        // In the writable vector of a pristine array, to define an element is to store it.
+        keyIsNoCell.link(&jit);
+        slowPath.append(jit.branchIfNotInt32(name));
+        slowPath.append(jit.branchTest32(CCallHelpers::Signed, name));
+        slowPath.append(jit.branchIfNotType(receiver, ArrayType));
+        slowPath.append(jit.branchTest8(CCallHelpers::Zero, Address(receiver, JSCell::typeInfoFlagsOffset()), TrustedImm32(IsPristine)));
+        jit.load8(Address(receiver, JSCell::indexingTypeAndMiscOffset()), T10);
+        jit.and32(TrustedImm32(IndexingShapeAndWritabilityMask), T10);
+        jit.sub32(TrustedImm32(Int32Shape), T10);
+        slowPath.append(jit.branch32(CCallHelpers::Above, T10, TrustedImm32(ContiguousShape - Int32Shape)));
+        jumpToStubForElements(putSharedElement(true), 3);
     } else if (keyIsNoCell.isSet())
         slowPath.append(keyIsNoCell);
 

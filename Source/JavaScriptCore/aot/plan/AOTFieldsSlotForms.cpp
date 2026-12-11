@@ -639,7 +639,9 @@ private:
     std::optional<SlimLayout> tryLayOut(LayoutID) const;
     static void place(SlimLayout&);
     BitVector findLayoutsWithRelatives() const;
+    void forEachTypeHeldByObjects(NOESCAPE const auto& functor) const;
     BitVector findLayoutsHeldByObjects() const;
+    BitVector findLayoutsMixedWithOthers() const;
     bool createsFieldsInOrder(const BodyIndex&, ValueID object, LayoutID, std::span<const uint32_t> initialFields) const;
     void removeThoseCreatedOutOfOrder(Vector<SlimLayout>&) const;
 
@@ -766,22 +768,40 @@ auto ChooserOfSlimLayouts::tryLayOut(LayoutID id) const -> std::optional<SlimLay
     return slim;
 }
 
-// Layouts that agree on their slots with others, or on the Structure of their objects.
+// A derived class keeps the slots of its base. Members of a family agree on theirs too, but that is only of use where they meet.
 BitVector ChooserOfSlimLayouts::findLayoutsWithRelatives() const
 {
     GroupsOfLayoutsForFields groups = groupLayoutsForFields(m_program, m_facts.families());
     BitVector groupsInUse;
     BitVector groupsOfSeveral;
+    BitVector layouts;
     for (uint32_t index : groups.layouts) {
         if (!m_parts.layoutsNeverAllocated.get(index) && groupsInUse.set(groups.groupOf[index]))
             groupsOfSeveral.set(groups.groupOf[index]);
+        if (LayoutID base = writtenBaseOf(m_program.layouts[index])) {
+            layouts.set(index);
+            layouts.set(base.index());
+        }
     }
-    BitVector layouts;
     for (uint32_t index : groups.layouts) {
-        if (groupsOfSeveral.get(groups.groupOf[index]))
+        if (groupsOfSeveral.get(groups.groupOf[index]) && (index >= m_linked.layouts.size() || m_linked.layouts[index].isKnownByFamily))
             layouts.set(index);
     }
     return layouts;
+}
+
+void ChooserOfSlimLayouts::forEachTypeHeldByObjects(NOESCAPE const auto& functor) const
+{
+    for (uint32_t index = 0; index < m_linked.layouts.size(); ++index) {
+        if (!hasCellsForFields(m_parts, LayoutID(index)))
+            continue;
+        for (FieldIndex field = 0; field < m_program.layouts[index].fields.size(); ++field)
+            functor(m_linked.provenOfField({ LayoutID(index), field }));
+    }
+    for (const LinkedResultOfRead& read : m_linked.resultsOfReadsByKey)
+        functor(read.proven);
+    for (const LinkedContentsAtOperation& contents : m_linked.contentsAtOperations)
+        functor(contents.value);
 }
 
 // The others are few at a time, and with a narrow reference in them they could not lie in a frame.
@@ -793,16 +813,29 @@ BitVector ChooserOfSlimLayouts::findLayoutsHeldByObjects() const
         if (set && holdsOneMember(set))
             m_program.at(set).forEach([&](LayoutID member) { layouts.set(member.index()); });
     };
-    for (uint32_t index = 0; index < m_linked.layouts.size(); ++index) {
-        if (!hasCellsForFields(m_parts, LayoutID(index)))
-            continue;
-        for (FieldIndex field = 0; field < m_program.layouts[index].fields.size(); ++field)
-            add(m_linked.provenOfField({ LayoutID(index), field }));
+    forEachTypeHeldByObjects(add);
+    return layouts;
+}
+
+// The members of a union are told apart by their shape words, and have their tag in one place.
+BitVector ChooserOfSlimLayouts::findLayoutsMixedWithOthers() const
+{
+    BitVector layouts;
+    HashSet<uint64_t> setsSeen;
+    auto add = [&](TypeID id) {
+        LayoutSetID set = id ? m_program.at(id).layouts : LayoutSetID();
+        if (set && !holdsOneMember(set) && setsSeen.add(static_cast<uint64_t>(set.index()) + 1).isNewEntry)
+            m_program.at(set).forEach([&](LayoutID member) { layouts.set(member.index()); });
+    };
+    forEachTypeHeldByObjects(add);
+    for (const LinkedFunction& function : m_linked.functions)
+        add(function.result);
+    for (const LinkedParameter& parameter : m_linked.parameters.span())
+        add(parameter.proven);
+    for (std::span<const LinkedCell> cells : { m_linked.variables.span(), m_linked.captures.span() }) {
+        for (const LinkedCell& cell : cells)
+            add(cell.proven);
     }
-    for (const LinkedResultOfRead& read : m_linked.resultsOfReadsByKey)
-        add(read.proven);
-    for (const LinkedContentsAtOperation& contents : m_linked.contentsAtOperations)
-        add(contents.value);
     return layouts;
 }
 
@@ -907,8 +940,9 @@ void ChooserOfSlimLayouts::run()
         return;
     BitVector haveRelatives = findLayoutsWithRelatives();
     BitVector areHeldByObjects = findLayoutsHeldByObjects();
+    BitVector areMixed = findLayoutsMixedWithOthers();
     chosen.removeAllMatching([&](const SlimLayout& slim) {
-        return haveRelatives.get(slim.id.index()) || (!m_ignoresCosts && !areHeldByObjects.get(slim.id.index()));
+        return haveRelatives.get(slim.id.index()) || (!m_ignoresCosts && (!areHeldByObjects.get(slim.id.index()) || areMixed.get(slim.id.index())));
     });
     if (chosen.isEmpty())
         return;

@@ -53,6 +53,17 @@ class QueuedTask;
 class TopExceptionScope;
 class VM;
 
+} // namespace JSC
+
+namespace WTF {
+// (A task is not a JSValue throughout, so the queue does not share memory with other storage of JSValues.)
+template<> struct AllocatorOfElements<JSC::QueuedTask> {
+    using Type = MicrotasksMalloc;
+};
+}
+
+namespace JSC {
+
 class MicrotaskDispatcher : public RefCounted<MicrotaskDispatcher> {
     WTF_MAKE_COMPACT_TZONE_ALLOCATED(MicrotaskDispatcher);
 public:
@@ -255,6 +266,7 @@ private:
 class MicrotaskQueue : public BasicRawSentinelNode<MicrotaskQueue>, public RefCounted<MicrotaskQueue> {
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(MicrotaskQueue, JS_EXPORT_PRIVATE);
     WTF_MAKE_NONCOPYABLE(MicrotaskQueue);
+    friend class ThreadCarrier;
 public:
     JS_EXPORT_PRIVATE static Ref<MicrotaskQueue> create(VM&);
     JS_EXPORT_PRIVATE virtual ~MicrotaskQueue();
