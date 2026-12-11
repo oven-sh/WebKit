@@ -97,7 +97,7 @@ const CodeGenerator::OperationDispatchers& CodeGenerator::operationDispatchersWi
         OperationDispatchers result { };
         result.fill([](CodeGenerator& generator, const ValueContext& value) {
             unsigned first = generator.m_proc.numberOfOperations();
-            if (value->isShared())
+            if (value->hasSharedMark())
                 generator.dispatchShared(value);
             else
                 operationDispatchers()[static_cast<size_t>(value.opcode())](generator, value);

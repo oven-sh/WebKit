@@ -148,6 +148,11 @@ static bool planPreparedProgram(PreparedProgram& prepared, BuildContext& build)
             options.sharesArrays = facts.sharing().ofKind(Typed::SharedKind::Array) == Typed::Sharing::Shared;
             options.sharesCollections = facts.sharing().ofKind(Typed::SharedKind::Collection) == Typed::Sharing::Shared;
             options.sharesObjects = facts.sharing().ofKind(Typed::SharedKind::Object) == Typed::Sharing::Shared;
+            // The handler enters that function with any array.
+            for (const auto& entry : program.runtimeFunctions) {
+                if (options.sharesArrays && entry.function && std::ranges::contains(program.builtins().at(entry.id).implements, program.builtins().canonicalID(Builtins::ArrayPrototypeSort)) && facts.sharing().ofFunction(entry.function) != Typed::Sharing::Shared)
+                    options.boxedCallsOutOfReach.set(static_cast<size_t>(BuiltinBoxedStub::ArraySort));
+            }
             prepared.stubCatalog = makeUniqueWithoutFastMallocCheck<const StubCatalog>(options);
         },
         [&] {

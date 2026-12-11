@@ -840,6 +840,10 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         for (JSCell* target : weakRefTargets)
             keep(target);
         auto lastIndices = std::exchange(m_member->ownLastIndices, { });
+        for (auto& place : lastIndices.recent) {
+            if (place.regExp != place.noRegExp)
+                keep(std::bit_cast<const JSCell*>(place.regExp));
+        }
         for (auto& [regExp, value] : lastIndices.values) {
             keep(regExp);
             keep(JSValue::decode(value));

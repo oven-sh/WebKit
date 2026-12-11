@@ -6757,7 +6757,7 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
         if (!built)
             return;
         // A shared test answers no, and each shared store asks for itself.
-        if (!built.isValue() || !walker.code().at(built.id()).isShared()) {
+        if (!built.isValue() || !walker.code().at(built.id()).hasSharedMark()) {
             continueIfCheckPasses(built);
             walker.state().noteOrderWord(object, unorderedOrderWord);
         } else

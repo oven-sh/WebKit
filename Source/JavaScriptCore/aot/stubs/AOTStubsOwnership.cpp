@@ -71,7 +71,7 @@ JumpList loadButterflyIfWrittenByAll(CCallHelpers& jit, Owned kind, GPRReg array
     JumpList failed;
     jit.load32(CellLockAssembler::addressOfLock(array), scratch);
     jit.sub32(AOT_OWNERSHIP_WORD(sharedWrite), scratch);
-    jit.sub32(TrustedImm32(takesInt32 ? Int32Shape : ContiguousShape), scratch);
+    jit.sub32(TrustedImm32(takesInt32 ? Int32Shape : kind == Owned::Doubles ? DoubleShape : ContiguousShape), scratch);
     failed.append(jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(tagMask | (IndexingShapeMask & ~(takesInt32 ? ContiguousShape - Int32Shape : 0)))));
     jit.loadPtr(Address(array, JSObject::butterflyOffset()), butterfly);
     return failed;
