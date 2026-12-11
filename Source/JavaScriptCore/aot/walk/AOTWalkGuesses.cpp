@@ -23904,6 +23904,9 @@ TypeID carriedTypeByRows(Walker& walker, BlockID inputHead, uint32_t position, T
         if (!index.isParameter(value)) {
             BodyValue operation = index.value(value);
             Opcode opcode = operation.opcode();
+            // As for a loop that is written here: only the walk can tell what it brings.
+            if (FunctionID callee = opcode == Opcode::Call && startsAtInteger ? walker.facts().linked().calleeAt(walker.currentFunction(), value) : FunctionID())
+                isLost |= canInlineSingleCallLoop(walker, callee, { walker.currentFunction(), true, &index, value }, nullptr);
             Source handedOn = Source::None;
             auto typeOfOperand = [&](ValueID operand) {
                 Carried carried = self(self, operand);
