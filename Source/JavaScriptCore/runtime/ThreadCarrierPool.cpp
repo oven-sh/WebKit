@@ -759,8 +759,11 @@ void ThreadCarrierPool::runMonitor()
             constexpr unsigned maxStartingCarriers = 12;
             // The Thread that was waiting when its queue was read can be the one that keeps a carrier busy now, or that one can just have ended.
             if (!isFull(found)) {
-                for (ThreadCarrier* carrier : carriers())
-                    found.numberOfEmpty += carrier->takesThreads() && carrier->m_numberOfFibers == 1 && !__atomic_load_n(&carrier->m_member->threadID, __ATOMIC_RELAXED);
+                for (ThreadCarrier* carrier : carriers()) {
+                    // The fiber of an idle carrier is parked. The carrier has no current Thread either if another has ended there since.
+                    bool isIdle = carrier->m_inbox.load() & ThreadCarrier::isIdleBit;
+                    found.numberOfEmpty += !isIdle && carrier->takesThreads() && carrier->m_numberOfFibers == 1 && !__atomic_load_n(&carrier->m_member->threadID, __ATOMIC_RELAXED);
+                }
                 if (Survey again = survey(m_root, now); !again.victim || again.numberOfEmpty > found.numberOfEmpty)
                     found.numberOfUnstarted = 0;
             }
