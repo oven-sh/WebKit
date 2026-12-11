@@ -2978,7 +2978,7 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
             isPutAside = !hasCalledOrdinaryFactories || endsBeforeLink;
             hasPutMockAside |= isPutAside && !endsBeforeLink;
         }
-        if (runsMock && !isPutAside && !isBreadthFirst && isImportedByStatement && m_mocksRetriedAfterFailure.get(module.index()) && !calledAfterMocksBelow.quickSet(module.index())) {
+        if (runsMock && !isPutAside && !isBreadthFirst && m_mocksRetriedAfterFailure.get(module.index()) && !calledAfterMocksBelow.quickSet(module.index())) {
             // `bun test` loads the original before it calls a factory that asks for it, so the factories of what is mocked below the original have been called.
             // Not through a module that this walk has come to: `bun test` is loading it already.
             BitVector below(m_table.size());
@@ -2998,7 +2998,11 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
                 if (below.get(mocked) && m_mocksRetriedAfterFailure.get(mocked) && !reached.quickGet(mocked) && !calledAfterMocksBelow.quickGet(mocked))
                     mocksBelow.append(ModuleID(mocked));
             }
-            if (!mocksBelow.isEmpty()) {
+            if (!mocksBelow.isEmpty() && !hasCalledOrdinaryFactories) {
+                calledAfterMocksBelow.quickClear(module.index());
+                isPutAside = true;
+                hasPutMockAside = true;
+            } else if (!mocksBelow.isEmpty()) {
                 reached.quickClear(module.index());
                 work.append({ module, importer, depth });
                 for (ModuleID mocked : mocksBelow)
