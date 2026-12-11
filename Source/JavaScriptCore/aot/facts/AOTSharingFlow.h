@@ -576,6 +576,7 @@ void Flow::whenFilled(Node node, Functor&& functor)
     });
 }
 
+inline bool mayRunAgain(const Module& module) { return module.flags.containsAny({ ModuleFlags::MayBeEvicted, ModuleFlags::MayBeReevaluated }); }
 inline bool isEvaluatedBefore(const ModuleRequest& request) { return request.kind == ModuleRequestKind::Import && request.phase == ImportPhase::Evaluation; }
 
 // The functions of the library that a function of it names. False if it also uses a module or a variable.
