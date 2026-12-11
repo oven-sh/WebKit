@@ -595,9 +595,9 @@ MarkedBlockCage::~MarkedBlockCage()
         returnRangeToPool(*m_range);
 }
 
-bool MarkedBlockCage::canAlignBeyondBlock() const
+bool MarkedBlockCage::alignsBeyondBlockSize() const
 {
-    return m_range && m_range->canAlignBeyondGranule();
+    return m_range && m_range->alignsBeyondBlockSize();
 }
 
 void* MarkedBlockCage::tryAllocateAligned(size_t alignment, size_t size)

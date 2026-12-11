@@ -627,6 +627,10 @@ private:
 class alignas(64) ThreadCarrierPool {
     WTF_MAKE_NONCOPYABLE(ThreadCarrierPool);
 public:
+    // From the same allocator as its owner, whose memory LeakSanitizer does not scan.
+    void* operator new(size_t size, std::align_val_t alignment) { return fastAlignedMalloc(static_cast<size_t>(alignment), size); }
+    void operator delete(void* pool) { fastFree(pool); }
+
     ThreadCarrierPool(VMGroup&, ThreadScheduler&);
     ~ThreadCarrierPool();
 
