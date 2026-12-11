@@ -222,6 +222,7 @@ public:
     void disarmMemberGuards(const LayoutData&);
     bool addsStaticUnobserved(VM&, const Closure& classObject, const LayoutData&, Structure* before, UniquedStringImpl*) const;
     bool sharesStructureOfRootClasses(Structure*) const;
+    void willReplaceMember(const LayoutData&, ClassSide, UniquedStringImpl*);
     void didChangeMember(const LayoutData&, ClassSide, UniquedStringImpl*);
     void noteReplacedMember(VM&, const LayoutData&, ClassSide, JSObject* holder, UniquedStringImpl*);
     void updateAssignedMembers(const LayoutData&, ClassSide);

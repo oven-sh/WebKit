@@ -998,6 +998,8 @@ ALWAYS_INLINE Object::ExtraPropertyStoreResult Object::tryStoreExtraPropertyImpl
     if (isValidOffset(offset)) {
         if (attributes & (PropertyAttribute::ReadOnly | PropertyAttribute::AccessorOrCustomAccessorOrValue) || (isDefinition && attributes))
             return { };
+        if (threadsEnabled() && compiledStructure().reportsReplacements()) [[unlikely]]
+            willReplaceOwnProperty(vm, *this, name);
         extra->putDirectOffset(vm, offset, value);
         if (structure()->mayBePrototype() && compiledStructure().reportsReplacements()) [[unlikely]] {
             countEvent(vm, RuntimeCounterID::ValuesReplacedOnCompiledPrototypes);
