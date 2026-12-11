@@ -7005,10 +7005,18 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
         if (isBurst) [[unlikely]] {
             ValueContext guard(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), nullptr);
             SetForScope<const OperationContext*> whileAsking(m_operation, &guard);
+            // Behind the last stretch only a few turns are left, and a short loop would pause each time that it runs.
+            LBasicBlock anotherFollows = m_out.newBlock();
+            LBasicBlock goesOn = m_out.newBlock();
+            ScopeFork fork = m_out.forkScope();
+            m_out.branch(holdsOf(counterBehindTurns, lastStart), unlikelyEdge(anotherFollows), normalEdge(goesOn));
+            m_out.appendToArm(anotherFollows, fork);
             BurstEmitter(*this).askBetweenStretches(guard, blockHandingOver(comesBack ? phisIntoWritten : phisOfRest, comesBack ? intoWritten : headOfRest, [&](size_t index) {
                 const SumOfIntegers* sum = sumAt(index);
                 return sum ? m_out.doubleAdd(sum->base, m_out.intToDouble(sum->added)) : forWrittenLoop(index, wordCutAtExit(valuesBehindTurns[index]));
             }));
+            m_out.jump(goesOn);
+            m_out.appendToJoin(goesOn, fork);
         } else
             generateValue(code().blockOf(loop.poll), loop.poll, code().at(loop.poll), false, { });
         m_valuesLeftOutOfTurnsLaidOut = WTF::move(leftOut);

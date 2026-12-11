@@ -214,6 +214,8 @@ bool BurstChecker::isBrief(const Operation& operation) const
     EffectTraits traits = operation.traits();
     if (traits.mayRunOtherCode() || traits.mayBeTerminated() || operation.opcode == Opcode::CallDirect || operation.opcode == Opcode::CallBuiltin)
         return false;
+    if (operation.opcode == Opcode::GetStringCodeUnit)
+        return m_types.at(m_code.at(operation.stringOperand()).type).isOpaque(OpaqueKind::FlatString);
     return traits.isPure() || (others | Bursts::hints | Bursts::accessesOfHeldLists).contains(operation.opcode);
 }
 

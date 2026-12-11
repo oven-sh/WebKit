@@ -1016,6 +1016,15 @@ Integer ElementAccessEmitter::indexInsideLength(ValueID position, PositionUses u
                 return Integer(wide);
         }
     }
+    // A constant beside the counter of a turn that is laid out, which is held as a wide sum.
+    if (word->opcode() == Machine::Add && word->child(0)->opcode() == Machine::Trunc && word->child(1)->hasInt32()) {
+        LValue wide = word->child(0)->child(0);
+        auto isSmall = [](LValue constant) { return constant->hasInt() && isInBounds<int16_t>(constant->asInt()); };
+        if (isSmall(word->child(1)) && wide->opcode() == Machine::Add && isSmall(wide->child(1)) && wide->child(0)->has(Machine::OperationFlag::ExtendsWordThatIsNotNegative)) {
+            build().statistics().count(StatisticID::ConstantsFoldedIntoElementAddresses);
+            return Integer(m_out.add(wide->child(0), m_out.constInt64(wide->child(1)->asInt() + word->child(1)->asInt())));
+        }
+    }
     if (std::optional<Integer> index = uses == PositionUses::OneOrSharedIndex ? indexAboveSharedIndex(position) : std::nullopt)
         return *index;
     std::optional<IndexBesideConstant> index = indexBesideConstant(position, word, uses);
