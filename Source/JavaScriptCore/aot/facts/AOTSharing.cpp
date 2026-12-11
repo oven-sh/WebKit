@@ -59,7 +59,7 @@ static void raise(Sharing& sharing, Sharing other) { sharing = std::max(sharing,
 using Events = uint64_t;
 static constexpr Events allEvents = std::numeric_limits<Events>::max();
 static constexpr Events eventOfUnknownCode = 1;
-static constexpr Events endOfThread = 2; // No step has it, so it is only in the age of a reference that may be of any age.
+static constexpr Events endOfThread = 2; // Or of its function. No step has it, so it is only in the age of a reference that may be of any age.
 
 // There is one main thread, and any number of others.
 enum class Use : uint8_t { MainReads = 1 << 0, MainWrites = 1 << 1, ThreadReads = 1 << 2, ThreadWrites = 1 << 3 };
@@ -686,8 +686,8 @@ void Classifier::ageUses()
     for (uint32_t index = 0; index < m_flow.nodes.size(); ++index) {
         Node node(index);
         const NodeData& data = m_flow.at(node);
-        if (data.isStale)
-            age(node, allEvents);
+        if (data.isStale || data.isPrinted)
+            age(node, data.isStale ? allEvents : ~endOfThread);
         if (!data.step || m_ages[index] == allEvents || !m_flow.holdsObjectsOfProgram(node))
             continue;
         const StepData& step = m_flow.at(data.step);
@@ -766,6 +766,10 @@ bool Classifier::findWhatIsPublished()
             publish(edge.from, m_flow.at(edge.to).frame);
         }
     }
+    for (auto [step, node] : m_flow.failuresOfThreads) {
+        for (Object object : m_flow.objectsOf(node))
+            publish(object, endOfThread, step);
+    }
     do {
         m_hasChanged = false;
         findWhatRunsOffMainThread();
@@ -831,7 +835,9 @@ bool Classifier::revealEscapesToThreads(unsigned round)
         return m_flow.letThreadsSeeEveryEscape() || hasRevealed;
 
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
-        if (m_flow.objects[index].reach == Reach::Escaped && m_objects[index].publishedBy & ~endOfThread)
+        // A getter can let the failure of a thread escape when that is printed, and the thread may have jobs left.
+        Events unseen = m_flow.objects[index].escapesDirectly && !m_flow.mayListenForUncaught ? 0 : endOfThread;
+        if (m_flow.objects[index].reach == Reach::Escaped && m_objects[index].publishedBy & ~unseen)
             hasRevealed |= m_flow.letThreadsSeeEscapeOf(Object(index));
     }
     constexpr unsigned mostRounds = 2;
