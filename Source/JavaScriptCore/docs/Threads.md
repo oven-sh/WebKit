@@ -88,9 +88,9 @@ that holds the lock of a cell X this means:
    the locks, and a synchronous collection under one is only requested.
 6. The waiters do not see a plain `WTF::Lock`. Under one, take none of these locks and allocate no cell.
 7. If it takes a lock of the engine, it takes no `CellLocker` under that one on an object which other threads can reach, unless it has
-   that already. Rule 1 rests on this, and `--validateCellLocks=1` reports it as an unlocked write, with compiled code too. It is broken by the initializer
-   of a lazy class that makes an existing constructor a prototype. X is let go then only if no other thread can give way, and the
-   cycle waits for X itself or for the thread that has lent it.
+   that already. Rule 1 rests on this, and `--validateCellLocks=1` reports it as an unlocked write, with compiled code too. So the constructor
+   of a lazy class is a prototype from its birth, for the initializers of the classes that extend it. Code that breaks the rule lets go of X only
+   if no other thread can give way, and the cycle waits for X itself or for the thread that has lent it.
 
 Machine code (`CellLockAssembler.h`) tries the lock once, if neither bit is set, and otherwise calls C++. It checks the structure
 and loads the butterfly after it has the lock, makes no call and takes no second lock while it holds it, and runs the write barrier
@@ -468,11 +468,11 @@ Nearly every large program has a way to `Function` or to a computed global, and 
 
 The prototypes of an escaped object, and their methods, have not escaped themselves. They count as written only by what the program does with a prototype or a method that it takes from the Unknown object. A thread that settles an escaped promise runs unknown code.
 
-Three things are not followed, and are not safe beside other threads:
+The library counts as writing to those that the program may hand it, under the keys that its reached code stores to. Where it climbs to a prototype by itself it must only read.
 
-- What the host reads and calls while it prints an error that nothing handles, or warns of one under `--unhandled-rejections`.
-- What the library writes to a prototype or a method that has not escaped, unless the program hands it a prototype or a constructor that it has read by name.
-- An object that is stored in a typed array under `undefined`, `null`, `true` or `false`.
+An error that nothing handles is read, with all that it leads to, on the thread that prints it, and its getters run there.
+
+The names `undefined`, `null`, `true` and `false` share the key of elements, because any computed key may be one of them. So an executable with threads refuses them on built-in prototypes, and refuses to store an object, a string or a symbol under them in a typed array.
 
 A new built-in needs nothing here if its row is right. One that runs a callback on another thread than its caller's has to say that it keeps the callback.
 
