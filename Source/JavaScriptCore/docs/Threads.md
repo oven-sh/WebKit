@@ -12,11 +12,15 @@ right by default, and so that the places which do have to know can be found by a
 `JSTests/threads/api-*.js` test it. To run all of that directory: `run-jsc-stress-tests --jsc <jsc> JSTests/threads.yaml`.
 
 - **`Thread`.** It ends when its function has returned and its event loop has nothing left. `ThreadScheduler::Client` is how an
-  embedder supplies that loop. What the function throws, or rejects with, is for whoever joins, and is not reported if nobody does.
+  embedder supplies that loop. What the function throws, or rejects with, is for whoever joins. The failure also posts a check to the
+  event loop of the thread that started it, or of the root if that one has ended. If nobody has called `join()` or `asyncJoin()` by then,
+  it is an uncaught exception of the root VM (`ThreadScheduler::threadDidFail()`). The starting thread maps what a new VM needs, so that
+  `new Thread` can throw a `RangeError`.
 - **Waiting.** Every wait is a `ThreadWaiter`. A blocking one sleeps as stopped, and a termination interrupts it. An asynchronous
   one is a `DeferredWorkTimer` ticket of the thread that asked, so it keeps that thread alive and settles there.
 - **`Lock`.** `asyncHold()` takes the lock in a task of its own thread, never on behalf of a thread that is busy or blocked.
   `asyncHold(fn)` keeps it until what `fn` returns has settled. A waiter that has been losing for a millisecond gets the next turn.
+  `hold()` throws while an `asyncHold()` of the same thread has the lock.
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
   the slots of compiled objects), the store is a compare-and-swap.
 - **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would

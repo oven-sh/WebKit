@@ -32,7 +32,6 @@
 #include "AOTModuleMicrotasks.h"
 #include "AOTModuleRecord.h"
 #include "AOTReactionChain.h"
-#include "VMGroup.h"
 #endif
 #include "AggregateError.h"
 #include "BuiltinNames.h"
@@ -74,6 +73,7 @@
 #include "ScriptFetcher.h"
 #include "ThrowScope.h"
 #include "TopExceptionScope.h"
+#include "VMGroup.h"
 #include "VMTrapsInlines.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "AsyncContextSwapScope.h"
