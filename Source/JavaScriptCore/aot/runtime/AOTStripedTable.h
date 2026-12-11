@@ -54,6 +54,8 @@ public:
     class Segment;
     struct Key;
     struct Place;
+    struct Text;
+    bool hasTexts() const { return m_hasTexts; }
     template<typename Matches> Place find(const Key&, const Matches&);
     template<typename Matches> JSValue add(VM&, const Key&, const Matches&, JSValue, IfPresent);
     template<typename Matches> std::optional<bool> remove(const Key&, const Matches&);
@@ -64,8 +66,8 @@ private:
     {
     }
 
-    static StripedTable* tryCreate(VM&, Structure*, JSCell* owner, uint32_t usedOfBase, unsigned bits);
-    static void noteContention(VM&, JSCell* owner);
+    static StripedTable* tryCreate(VM&, Structure*, JSCell* owner, uint32_t usedOfBase, unsigned bits, bool hasTexts);
+    static void noteContention(VM&, JSCell* owner, bool writes, bool isHeld);
     static bool tryStripe(VM&, JSCell* owner);
     static void pauseAfterWork(JSCell* owner, MonotonicTime start);
 
@@ -78,6 +80,7 @@ private:
     CompactTable* m_base { nullptr }; // What the owner has for a table.
     uint32_t m_usedOfBase;
     uint8_t m_shift;
+    bool m_hasTexts;
     std::atomic<bool> m_isGrowing { false };
     std::atomic<uint8_t> m_timesCounted { 0 };
 };

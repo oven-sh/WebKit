@@ -28,6 +28,40 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC { namespace AOT {
 
+// Stands beside each key in a table that had strings when it was striped, and saves a lookup the cache misses for the string and its characters.
+// It is the characters and the length of a short Latin-1 string, the hash of any other string, and zero for other keys.
+struct StripedTable::Text {
+    static constexpr unsigned maxLength = 15;
+
+    static ALWAYS_INLINE Text ofShort(std::span<const Latin1Character> characters)
+    {
+        const size_t length = characters.size();
+        const Latin1Character* data = characters.data();
+        Text text { 0, (0x80 | static_cast<uint64_t>(length)) << 56 };
+        // Lengths vary too much for a branch on them.
+        if (!ASAN_ENABLED && isX86_64() && length && (std::bit_cast<uintptr_t>(data) & 4095) <= 4096 - sizeof(Text)) [[likely]] {
+            static constexpr uint64_t masks[] { ~0ull, ~0ull, 0, 0 };
+            const char* mask = std::bit_cast<const char*>(&masks[2]) - length;
+            text.low = WTF::unalignedLoad<uint64_t>(data) & WTF::unalignedLoad<uint64_t>(mask);
+            text.high |= WTF::unalignedLoad<uint64_t>(data + 8) & WTF::unalignedLoad<uint64_t>(mask + 8);
+        } else if (length >= 8) {
+            text.low = WTF::unalignedLoad<uint64_t>(data);
+            text.high |= WTF::unalignedLoad<uint64_t>(data + length - 8) >> 8 >> 8 * (maxLength - length);
+        } else {
+            for (size_t index = 0; index < length; ++index)
+                text.low |= static_cast<uint64_t>(data[index]) << 8 * index;
+        }
+        return text;
+    }
+
+    static Text ofHash(unsigned hash) { return { hash, 1 }; }
+    bool isWholeString() const { return high >> 63; }
+    friend bool operator==(Text a, Text b) { return !((a.low ^ b.low) | (a.high ^ b.high)); }
+
+    uint64_t low { 0 };
+    uint64_t high { 0 };
+};
+
 // The entries whose positions lie in one range. A full segment gives the upper half of its range to a new one, which follows it in a list.
 class StripedTable::Segment final : public JSCell {
 public:
@@ -109,8 +143,12 @@ public:
             return true;
         }
 
-        void fill(unsigned slot, uint8_t tag, EncodedJSValue key, EncodedJSValue value, uint64_t stamp)
+        Text* texts() { return std::bit_cast<Text*>(this + 1); }
+
+        ALWAYS_INLINE void fill(unsigned slot, uint8_t tag, EncodedJSValue key, Text text, EncodedJSValue value, uint64_t stamp)
         {
+            if (hasTexts)
+                texts()[slot] = text;
             stamps[slot] = stamp;
             pairs[slot].value.store(value, std::memory_order_release);
             pairs[slot].key.store(key, std::memory_order_release);
@@ -126,6 +164,7 @@ public:
         std::atomic<uint32_t> version;
         uint32_t firstPosition;
         std::atomic<uint32_t> lastPosition;
+        bool hasTexts;
         alignas(16) uint8_t tags[48];
         Pair pairs[capacity];
         uint64_t stamps[capacity];
@@ -135,13 +174,14 @@ public:
 
     Body& body() { return *std::bit_cast<Body*>(roundUpToMultipleOf<cacheLine>(std::bit_cast<uintptr_t>(this + 1))); }
 
-    static Segment* tryCreate(VM& vm, Structure* structure)
+    static Segment* tryCreate(VM& vm, Structure* structure, bool hasTexts)
     {
-        void* cell = tryAllocateCell<Segment>(vm, cacheLine + sizeof(Body));
+        void* cell = tryAllocateCell<Segment>(vm, cacheLine + sizeof(Body) + hasTexts * capacity * sizeof(Text));
         if (!cell)
             return nullptr;
         auto* segment = new (NotNull, cell) Segment(vm, structure);
         memset(static_cast<void*>(&segment->body()), 0, offsetof(Body, stamps));
+        segment->body().hasTexts = hasTexts;
         segment->finishCreation(vm);
         return segment;
     }
@@ -196,14 +236,45 @@ struct StripedTable::Key {
         tag = std::max<uint8_t>(static_cast<uint8_t>(product >> 64), 1);
     }
 
-    static Key ofStored(JSValue value)
+    ALWAYS_INLINE Key(JSValue value, Text text)
+        : Key(value, fold(fold(text.low) ^ text.high))
+    {
+        this->text = text;
+    }
+
+    static ALWAYS_INLINE uint64_t fold(uint64_t word)
+    {
+        UInt128 product = static_cast<UInt128>(word) * CompactTable::keyMultiplier;
+        return static_cast<uint64_t>(product) ^ static_cast<uint64_t>(product >> 64);
+    }
+
+    static ALWAYS_INLINE Key ofString(JSString* string, StringView view, bool hasTexts)
+    {
+        if (hasTexts && view.length() <= Text::maxLength) {
+            if (view.is8Bit())
+                return { string, Text::ofShort(view.span8()) };
+            std::array<Latin1Character, sizeof(Text)> narrow { };
+            char16_t allBits = 0;
+            for (unsigned index = 0; char16_t character : view.span16()) {
+                narrow[index++] = character;
+                allBits |= character;
+            }
+            if (isLatin1(allBits))
+                return { string, Text::ofShort(std::span { narrow }.first(view.length())) };
+        }
+        const StringImpl* impl = string->tryGetValueImpl();
+        return { string, Text::ofHash(impl ? impl->hash() : view.is8Bit() ? StringHasher::computeHashAndMaskTop8Bits(view.span8()) : StringHasher::computeHashAndMaskTop8Bits(view.span16())) };
+    }
+
+    static ALWAYS_INLINE Key ofStored(JSValue value, bool hasTexts)
     {
         if (value.isString())
-            return { value, asString(value)->tryGetValueImpl()->hash() };
+            return ofString(asString(value), *asString(value)->tryGetValueImpl(), hasTexts);
         return { value, value.isHeapBigInt() ? jsMapHash(value.asHeapBigInt()) : static_cast<uint64_t>(JSValue::encode(value)) };
     }
 
     JSValue value;
+    Text text;
     uint32_t position;
     uint8_t tag;
 };
@@ -262,56 +333,55 @@ struct alignas(64) Contention {
 
     Lock lock;
     JSCell* owner { nullptr };
+    VM* firstThread { nullptr };
+    bool hasSecondThread { false };
     uint32_t writes { 0 };
     std::atomic<double> endOfPause { 0 };
 };
 
-static ALWAYS_INLINE bool isUsedByAnotherThread(JSCell* owner)
+template<typename Functor>
+static ALWAYS_INLINE auto withStringKey(StripedTable& table, JSString* key, StringView view, const Functor& functor)
 {
-    return ThreadLocks::wordOf(owner).load(std::memory_order_relaxed) & (ThreadLocks::heldBit | ThreadLocks::sharedBit);
-}
-
-static ALWAYS_INLINE const StringImpl* stringWithHash(JSValue stored, unsigned hash)
-{
-    const StringImpl* impl = stored && stored.isString() ? asString(stored)->tryGetValueImpl() : nullptr;
-    return impl && impl->hash() == hash ? impl : nullptr;
-}
-
-// Calls the functor with the key and a test of stored keys, if that needs no call. Otherwise gives no answer.
-template<typename Result, typename Functor>
-static ALWAYS_INLINE Result withSimpleKey(JSValue key, const Functor& functor)
-{
-    if (key.isCell() ? !key.isString() && !key.isHeapBigInt() : !key.isDouble())
-        return functor(StripedTable::Key(key, JSValue::encode(key)), [key](JSValue stored) ALWAYS_INLINE_LAMBDA { return stored == key; });
-    const StringImpl* impl = key.isString() ? asString(key)->tryGetValueImpl() : nullptr;
-    if (!impl || !impl->hasHash() || !impl->is8Bit())
-        return { };
-    return functor(StripedTable::Key(key, impl->existingHash()), [key, impl](JSValue stored) ALWAYS_INLINE_LAMBDA {
-        if (stored == key)
+    return functor(StripedTable::Key::ofString(key, view, table.hasTexts()), [key, view](JSValue stored) ALWAYS_INLINE_LAMBDA {
+        if (stored == JSValue(key))
             return true;
         const StringImpl* other = stored && stored.isString() ? asString(stored)->tryGetValueImpl() : nullptr;
-        return other && CompactTable::equalsCharacters(*other, impl->span8());
+        return other && (view.is8Bit() ? CompactTable::equalsCharacters(*other, view.span8()) : CompactTable::equalsCharacters(*other, view.span16()));
     });
 }
 
+// Calls the functor with the key and a test of stored keys, if that cannot throw. Otherwise gives no answer.
 template<typename Result, typename Functor>
-static ALWAYS_INLINE Result withAnyKey(JSGlobalObject* globalObject, JSValue key, const Functor& functor)
+static ALWAYS_INLINE Result withSimpleKey(StripedTable& table, JSValue key, const Functor& functor)
+{
+    if (key.isCell() ? !key.isString() && !key.isHeapBigInt() : !key.isDouble())
+        return functor(StripedTable::Key(key, JSValue::encode(key)), [key](JSValue stored) ALWAYS_INLINE_LAMBDA { return stored == key; });
+    if (!key.isString())
+        return { };
+    StringView view;
+    if (const StringImpl* impl = asString(key)->tryGetValueImpl())
+        view = *impl;
+    else if (asString(key)->isSubstring()) {
+        auto* rope = static_cast<JSRopeString*>(asString(key));
+        view = StringView(*rope->substringBase()->tryGetValueImpl()).substring(rope->substringOffset(), rope->length());
+    } else
+        return { };
+    return withStringKey(table, asString(key), view, functor);
+}
+
+template<typename Result, typename Functor>
+static ALWAYS_INLINE Result withAnyKey(JSGlobalObject* globalObject, StripedTable& table, JSValue key, const Functor& functor)
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     if (!key.isString()) {
         key = normalizeMapKey(key);
-        RELEASE_AND_RETURN(scope, functor(StripedTable::Key::ofStored(key), [key](JSValue stored) {
+        RELEASE_AND_RETURN(scope, functor(StripedTable::Key::ofStored(key, false), [key](JSValue stored) {
             return stored == key || (key.isHeapBigInt() && stored && stored.isHeapBigInt() && JSBigInt::equals(key.asHeapBigInt(), stored.asHeapBigInt()));
         }));
     }
     auto view = asString(key)->view(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
-    const StringImpl* impl = asString(key)->tryGetValueImpl();
-    unsigned hash = impl ? impl->hash() : view->is8Bit() ? StringHasher::computeHashAndMaskTop8Bits(view->span8()) : StringHasher::computeHashAndMaskTop8Bits(view->span16());
-    RELEASE_AND_RETURN(scope, functor(StripedTable::Key(key, hash), [&](JSValue stored) {
-        const StringImpl* other = stringWithHash(stored, hash);
-        return other && (view->is8Bit() ? CompactTable::equalsCharacters(*other, view->span8()) : CompactTable::equalsCharacters(*other, view->span16()));
-    }));
+    RELEASE_AND_RETURN(scope, withStringKey(table, asString(key), view, functor));
 }
 
 } // namespace StripedTableInternal
@@ -336,8 +406,11 @@ ALWAYS_INLINE auto StripedTable::find(const Key& key, const Matches& matches) ->
         for (; slots; slots &= slots - 1) {
             unsigned slot = std::countr_zero(slots);
             EncodedJSValue stored = body.pairs[slot].key.load(std::memory_order_acquire);
-            if (!matches(JSValue::decode(stored))) [[unlikely]]
+            if (key.text.high && m_hasTexts && (!stored || body.texts()[slot] != key.text)) [[unlikely]]
                 continue;
+            if (!key.text.isWholeString() && !matches(JSValue::decode(stored))) [[unlikely]]
+                continue;
+            WTF::loadLoadFence();
             // A slot is filled or emptied at most once in a version, so this need not wait for the lock.
             EncodedJSValue value = body.pairs[slot].value.load(std::memory_order_acquire);
             if (value && body.version.load(std::memory_order_relaxed) == version) [[likely]]
@@ -382,7 +455,7 @@ ALWAYS_INLINE JSValue StripedTable::add(VM& vm, const Key& key, const Matches& m
             __builtin_prefetch(&body.stamps[slot], 1);
             if (!body.tryLock(place.version)) [[unlikely]]
                 continue;
-            body.fill(slot, key.tag, JSValue::encode(key.value), JSValue::encode(value), StripedTableInternal::takeStamp());
+            body.fill(slot, key.tag, JSValue::encode(key.value), key.text, JSValue::encode(value), StripedTableInternal::takeStamp());
             body.unlock();
             vm.writeBarrier(place.segment, key.value);
         }
@@ -417,7 +490,7 @@ NEVER_INLINE bool StripedTable::trySplit(VM& vm, Segment* segment, uint32_t vers
 {
     Segment::Body& lower = segment->body();
     uint32_t lastPosition = lower.lastPosition.load();
-    Segment* added = lower.firstPosition == lastPosition ? nullptr : Segment::tryCreate(vm, segment->structure());
+    Segment* added = lower.firstPosition == lastPosition ? nullptr : Segment::tryCreate(vm, segment->structure(), m_hasTexts);
     if (!added)
         return false;
     for (unsigned offset = 0; offset < sizeof(lower); offset += Segment::cacheLine)
@@ -430,12 +503,16 @@ NEVER_INLINE bool StripedTable::trySplit(VM& vm, Segment* segment, uint32_t vers
     upper.firstPosition = middle;
     upper.lastPosition.store(lastPosition, std::memory_order_relaxed);
     uint64_t moved = 0;
-    for (unsigned slot = 0; slot < Segment::capacity; ++slot)
-        moved |= static_cast<uint64_t>(Key::ofStored(JSValue::decode(lower.pairs[slot].key.load(std::memory_order_relaxed))).position >= middle) << slot;
+    auto textAt = [&](unsigned slot) { return m_hasTexts ? lower.texts()[slot] : Text { }; };
+    for (unsigned slot = 0; slot < Segment::capacity; ++slot) {
+        JSValue stored = JSValue::decode(lower.pairs[slot].key.load(std::memory_order_relaxed));
+        Key key = textAt(slot).high ? Key(stored, textAt(slot)) : Key::ofStored(stored, false);
+        moved |= static_cast<uint64_t>(key.position >= middle) << slot;
+    }
     for (unsigned count = 0; moved; moved &= moved - 1) {
         unsigned slot = std::countr_zero(moved);
         EncodedJSValue key = lower.pairs[slot].takeKey();
-        upper.fill(count++, lower.tags[slot], key, lower.pairs[slot].value.load(), lower.stamps[slot]);
+        upper.fill(count++, lower.tags[slot], key, textAt(slot), lower.pairs[slot].value.load(), lower.stamps[slot]);
         lower.empty(slot);
     }
     added->next.store(segment->next.load(), std::memory_order_relaxed);
@@ -452,7 +529,7 @@ NEVER_INLINE bool StripedTable::trySplit(VM& vm, Segment* segment, uint32_t vers
     return true;
 }
 
-StripedTable* StripedTable::tryCreate(VM& vm, Structure* structure, JSCell* owner, uint32_t usedOfBase, unsigned bits)
+StripedTable* StripedTable::tryCreate(VM& vm, Structure* structure, JSCell* owner, uint32_t usedOfBase, unsigned bits, bool hasTexts)
 {
     // All entries have to fit into a CompactTable again, with room for the splits that the directory is behind.
     if (static_cast<uint64_t>(Segment::capacity) << (bits + 1) > CompactTable::maxCapacity)
@@ -464,6 +541,7 @@ StripedTable* StripedTable::tryCreate(VM& vm, Structure* structure, JSCell* owne
     table->m_owner = owner;
     table->m_usedOfBase = usedOfBase;
     table->m_shift = 32 - bits;
+    table->m_hasTexts = hasTexts;
     memset(static_cast<void*>(table->directory().data()), 0, table->directory().size_bytes());
     table->finishCreation(vm);
     return table;
@@ -473,7 +551,7 @@ bool StripedTable::tryGrowDirectory(VM& vm)
 {
     if (m_isGrowing.load() || m_isGrowing.exchange(true))
         return true;
-    StripedTable* larger = tryCreate(vm, structure(), m_owner, m_usedOfBase, 33 - m_shift);
+    StripedTable* larger = tryCreate(vm, structure(), m_owner, m_usedOfBase, 33 - m_shift, m_hasTexts);
     if (!larger)
         return false;
     larger->m_base = m_base;
@@ -508,12 +586,18 @@ bool StripedTable::tryStripe(VM& vm, JSCell* owner)
     auto structureFor = [&](const ClassInfo* info) { return Structure::create(vm, nullptr, jsNull(), TypeInfo(CellType, StructureFlags), info); };
     const unsigned bits = std::bit_width(std::max(base->size() / (Segment::capacity * 7 / 8), 15u));
     Structure* structureOfSegments = structureFor(Segment::info());
-    StripedTable* table = tryCreate(vm, structureFor(info()), owner, base->size(), bits);
+    bool hasTexts = false;
+    for (uint32_t entry = base->used(), seen = 0; entry-- && seen < 8;) {
+        JSValue key = base->uncheckedKeyAt(entry);
+        hasTexts |= key && key.isString();
+        seen += !!key;
+    }
+    StripedTable* table = tryCreate(vm, structureFor(info()), owner, base->size(), bits, hasTexts);
     if (!table)
         return false;
     Segment* next = nullptr;
     for (uint32_t index = 1u << bits; index--;) {
-        Segment* segment = Segment::tryCreate(vm, structureOfSegments);
+        Segment* segment = Segment::tryCreate(vm, structureOfSegments, hasTexts);
         if (!segment)
             return false;
         segment->body().firstPosition = index << table->m_shift;
@@ -528,11 +612,11 @@ bool StripedTable::tryStripe(VM& vm, JSCell* owner)
         JSValue stored = base->uncheckedKeyAt(entry);
         if (!stored)
             continue;
-        Key key = Key::ofStored(stored);
+        Key key = Key::ofStored(stored, hasTexts);
         for (;;) {
             Place place = table->find(key, [](JSValue) { return false; });
             if (uint64_t free = place.segment->body().freeSlots()) {
-                place.segment->body().fill(std::countr_zero(free), key.tag, JSValue::encode(stored), JSValue::encode(base->hasValues() ? base->valueAt(entry) : jsUndefined()), stamp++);
+                place.segment->body().fill(std::countr_zero(free), key.tag, JSValue::encode(stored), key.text, JSValue::encode(base->hasValues() ? base->valueAt(entry) : jsUndefined()), stamp++);
                 break;
             }
             const uint32_t range = place.segment->body().lastPosition.load() - place.segment->body().firstPosition;
@@ -545,7 +629,7 @@ bool StripedTable::tryStripe(VM& vm, JSCell* owner)
     return of(owner);
 }
 
-NEVER_INLINE void StripedTable::noteContention(VM& vm, JSCell* owner)
+NEVER_INLINE void StripedTable::noteContention(VM& vm, JSCell* owner, bool writes, bool isHeld)
 {
     auto& contention = StripedTableInternal::Contention::of(owner);
     if (ThreadLocks::holdsAny() || !Options::contendedWritesToStripeMap())
@@ -560,8 +644,12 @@ NEVER_INLINE void StripedTable::noteContention(VM& vm, JSCell* owner)
         if (contention.writes)
             return;
         contention.owner = owner;
+        contention.firstThread = &vm;
+        contention.hasSecondThread = false;
     }
-    if (++contention.writes < Options::contendedWritesToStripeMap() || of(owner))
+    // A thread that reads the table of another sets the shared bit even if it is alone.
+    contention.hasSecondThread |= isHeld || contention.firstThread != &vm;
+    if (!writes || ++contention.writes < Options::contendedWritesToStripeMap() || !contention.hasSecondThread || of(owner))
         return;
     contention.owner = nullptr;
     contention.writes = 0;
@@ -668,10 +756,12 @@ StripedTable* StripedTable::findOrStripe(VM& vm, JSCell* owner, bool writes)
 {
     if (StripedTable* table = of(owner))
         return table;
+    const uint8_t bits = ThreadLocks::wordOf(owner).load(std::memory_order_relaxed);
     // Tests ask for one write, which then need not be contended.
-    if (!writes || (!StripedTableInternal::isUsedByAnotherThread(owner) && Options::contendedWritesToStripeMap() != 1))
+    const bool isHeld = (bits & ThreadLocks::heldBit) || Options::contendedWritesToStripeMap() == 1;
+    if (!isHeld && !(writes && (bits & ThreadLocks::sharedBit)))
         return nullptr;
-    noteContention(vm, owner);
+    noteContention(vm, owner, writes, isHeld);
     return of(owner);
 }
 
@@ -682,7 +772,7 @@ JSValue StripedTable::findIn(JSGlobalObject* globalObject, JSCell* owner, JSValu
 
 std::optional<JSValue> StripedTable::tryFind(JSGlobalObject* globalObject, JSValue key)
 {
-    return StripedTableInternal::withAnyKey<std::optional<JSValue>>(globalObject, key, [&](const Key& hashed, const auto& matches) {
+    return StripedTableInternal::withAnyKey<std::optional<JSValue>>(globalObject, *this, key, [&](const Key& hashed, const auto& matches) {
         Place place = find(hashed, matches);
         return place.segment ? std::optional { JSValue::decode(place.value) } : std::nullopt;
     });
@@ -694,7 +784,7 @@ std::optional<JSValue> StripedTable::tryAdd(JSGlobalObject* globalObject, JSValu
     auto scope = DECLARE_THROW_SCOPE(vm);
     for (;;) {
         bool isRope = key.isString() && asString(key)->isRope();
-        JSValue result = StripedTableInternal::withAnyKey<JSValue>(globalObject, key, [&](const Key& hashed, const auto& matches) {
+        JSValue result = StripedTableInternal::withAnyKey<JSValue>(globalObject, *this, key, [&](const Key& hashed, const auto& matches) {
             return add(vm, hashed, matches, value, ifPresent);
         });
         RETURN_IF_EXCEPTION(scope, { });
@@ -709,7 +799,7 @@ std::optional<JSValue> StripedTable::tryAdd(JSGlobalObject* globalObject, JSValu
 
 std::optional<bool> StripedTable::tryRemove(JSGlobalObject* globalObject, JSValue key)
 {
-    return StripedTableInternal::withAnyKey<std::optional<bool>>(globalObject, key, [&](const Key& hashed, const auto& matches) {
+    return StripedTableInternal::withAnyKey<std::optional<bool>>(globalObject, *this, key, [&](const Key& hashed, const auto& matches) {
         return remove(hashed, matches);
     });
 }
@@ -719,7 +809,7 @@ namespace StripedTableInternal {
 static ALWAYS_INLINE JSValue findInSharedTable(JSGlobalObject* globalObject, JSCell* owner, JSValue key)
 {
     if (StripedTable* table = StripedTable::of(owner)) [[likely]] {
-        auto place = withSimpleKey<StripedTable::Place>(key, [table](const auto& hashed, const auto& matches) ALWAYS_INLINE_LAMBDA {
+        auto place = withSimpleKey<StripedTable::Place>(*table, key, [table](const auto& hashed, const auto& matches) ALWAYS_INLINE_LAMBDA {
             return table->find(hashed, matches);
         });
         if (place.segment) [[likely]]
@@ -731,7 +821,7 @@ static ALWAYS_INLINE JSValue findInSharedTable(JSGlobalObject* globalObject, JSC
 static ALWAYS_INLINE bool tryAddSimpleKey(VM& vm, JSCell* owner, JSValue key, JSValue value)
 {
     StripedTable* table = StripedTable::of(owner);
-    return table && withSimpleKey<JSValue>(key, [&](const auto& hashed, const auto& matches) ALWAYS_INLINE_LAMBDA {
+    return table && withSimpleKey<JSValue>(*table, key, [&](const auto& hashed, const auto& matches) ALWAYS_INLINE_LAMBDA {
         return table->add(vm, hashed, matches, value, StripedTable::IfPresent::Replace);
     });
 }
@@ -773,7 +863,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTSharedMapDelete, EncodedJSValue, (Instance*
     JSValue key = JSValue::decode(lookupKey);
     std::optional<bool> wasPresent;
     if (StripedTable* table = StripedTable::of(collection)) {
-        wasPresent = StripedTableInternal::withSimpleKey<std::optional<bool>>(key, [table](const auto& hashed, const auto& matches) ALWAYS_INLINE_LAMBDA {
+        wasPresent = StripedTableInternal::withSimpleKey<std::optional<bool>>(*table, key, [table](const auto& hashed, const auto& matches) ALWAYS_INLINE_LAMBDA {
             return table->remove(hashed, matches);
         });
     }

@@ -697,6 +697,9 @@ void CompactTable::replaceStripes(VM& vm, JSObject* owner, size_t count, std::sp
     zeroIndexAndColumnsOfLargeTable({ table->at<uint8_t>(offsetOfIndex()), size - offsetOfIndex() }, table->offsetOfKeys() - offsetOfIndex());
     for (uint32_t entry = 0; entry < count; ++entry) {
         auto [key, value] = entryAt(entry);
+        // Stripes do without the hash of a short string.
+        if (key.isString())
+            hashOfStoredKey(key);
         table->setKey(entry, key);
         table->setValue(entry, value);
     }

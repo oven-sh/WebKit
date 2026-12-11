@@ -318,12 +318,14 @@ order, and iterators see a table that has grown. It is not striped again for twe
 - A lookup writes nothing but, rarely, that hint. An overwrite is a compare-and-swap of key and value together, and whoever moves or deletes an entry takes its key first.
 - An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, and everywhere but on Linux x64, stamps come from one counter.
 - Settling is done by one thread and cannot throw, so running out of memory there is fatal. Segments are not merged when they empty.
+- A table that has string keys when it is striped keeps 16 bytes beside each key: the characters of a short Latin-1 string, or else the hash. A lookup of a short string then does not touch the stored one.
 - To machine code a striped table passes for a table in the image, which it leaves to the runtime in a program with threads. So code that is wrongly taken to be unshared
   gets the right answer or traps. `--contendedWritesToStripeMap=1` stripes every table that the runtime writes to, which tests that.
 
 ## `Lock` in compiled code
 
 `hold()` is a function of the prelude, which the walk copies into the caller together with its callback. The methods of `Lock`, `Condition` and `ThreadLocal` are constants unless the program writes them.
+Where the receiver is not proven, the names `hold`, `wait`, `notify` and `notifyAll` open a guess at the callee.
 
 Each hold has a `CompiledHold` in its frame. They are chained from the VM, so that a termination can end them, and so that `asyncWait()` can say that one has lost its lock.
 
