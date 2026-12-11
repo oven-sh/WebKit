@@ -416,6 +416,7 @@ In a compiled program, a collection that expects to visit `minBytesToMarkInBatch
 of them, and marks their children afterwards (`BatchMarkAppender`), so that its cache misses overlap. `verifyGC` checks the result of
 such a collection, but not each visit. Where `numberOfGCMarkers` defaults to eight (not on Apple silicon), it is raised to half of the
 cores, up to 16. Whatever it is, markers beyond the eighth are only started when there is a gigabyte to visit.
+Batches are on by default only on x86-64. Other CPUs use them if `minBytesToMarkInBatches` is 0, as it is in the tests.
 
 A `WeakMap` with 256 buckets or more is scanned once in a pause, in pieces that the markers share (`LargeWeakMaps`). Later rounds
 and the end of the collection only look at the entries whose keys were not marked then.
