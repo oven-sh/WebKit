@@ -266,8 +266,10 @@ void* ThreadCarrierPool::runWorker(void* argument)
     ThreadWorker& worker = *last.m_worker;
     // A signal handler writes errno, which the monitor does not read.
     bool lends = pool.m_lends.load();
-    if (lends || &worker != &last.m_homeWorker)
+    if (lends || &worker != &last.m_homeWorker) {
+        worker.hasOwnThreadPointer = false;
         setThreadPointer(pool.m_threadPointerOfMonitor);
+    }
     bool hasNews = last.leave();
     bool stays = hasNews && (lends || &worker == &last.m_homeWorker) && last.tryEnter(worker);
     if (hasNews && !stays)
@@ -402,7 +404,7 @@ bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
     carrier->m_realmToStartIn = m_realm;
     carrier->m_requests.store(requests);
 
-    auto entry = [this, room, carrier = carrier.get()] {
+    auto entry = [this, room, carrier = carrier.get(), startedByRoot = m_root.m_numberOfStartedThreads.get()] {
         ThreadMemory::didStartNativeThread();
         bool didRun = false;
         m_scheduler.client().runNativeThread([&] {
@@ -420,7 +422,8 @@ bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
         Locker locker { m_lock };
         carrier->m_realmToStartIn = nullptr;
         m_timeToTryGrowing = MonotonicTime::now() + 100_ms;
-        m_cannotGrow = true;
+        // A Thread is not failed for what was missing before it was made.
+        m_cannotGrow = m_root.m_numberOfStartedThreads == startedByRoot || !m_mayTryAgainAtOnce.exchange(false);
         --m_numberOfStartingCarriers;
         ++m_numberOfRetiredCarriers;
         ++m_numberOfEndedCarriers;
@@ -458,6 +461,7 @@ NEVER_INLINE void ThreadCarrierPool::runNativeThread(ThreadCarrier& carrier, con
         carrier.m_vm = &vm;
         carrier.m_member = &member;
         member.carrier = &carrier;
+        carrier.m_promises.attach(vm);
         JSGlobalObject* realm = carrier.m_realmToStartIn;
         member.realmState = makeUnique<ThreadRealmState>(realm);
         carrier.m_client->didCreateVM(vm, realm);
@@ -478,6 +482,7 @@ NEVER_INLINE void ThreadCarrierPool::runNativeThread(ThreadCarrier& carrier, con
 
         carrier.run(vm);
 
+        carrier.m_promises.detach(vm);
         member.memory = nullptr;
         carrier.m_client->willDestroyVM(vm);
     }
@@ -507,16 +512,31 @@ uint64_t ThreadCarrierPool::numberOfLiveThreads() const
     return count;
 }
 
-// A Thread cannot fail to park, so it is refused while there is still room for the frames of all that have yet to.
-NEVER_INLINE bool ThreadCarrierPool::hasRoomForMoreThreads()
+// A Thread cannot fail to park. So under a limit on memory it is refused unless there is a stack for each that has none.
+NEVER_INLINE bool ThreadCarrierPool::tryReserveStack()
 {
-    if (!m_hasLimitOnMemory || numberOfLiveThreads() < startsBetweenLooksForRoom / 2)
-        return true;
-    size_t size = 64 * MB + survey(m_root, MonotonicTime::now()).numberOfUnstarted * 4 * KB;
-    void* room = OSAllocator::tryReserveAndCommit(size);
-    if (room)
-        OSAllocator::releaseDecommitted(room, size, 0);
-    return room;
+    constexpr int64_t numberOfGuardedStacks = 1024;
+    Locker locker { m_lock };
+    int64_t live = numberOfLiveThreads();
+    // A carrier comes with a stack.
+    int64_t needed = live ? live + 1 : 0;
+    for (ThreadCarrier* carrier : carriers())
+        needed -= carrier->m_numberOfFibersWithFrames;
+    auto map = [&] {
+        auto stack = ThreadStacks::tryCreate(1, live < numberOfGuardedStacks);
+        return stack && m_reservedStacks.tryAppend(WTF::move(stack));
+    };
+    while (static_cast<int64_t>(m_reservedStacks.size()) < needed) {
+        if (!tryWhileLeavingRoom(map))
+            return false;
+    }
+    return true;
+}
+
+std::unique_ptr<ThreadStacks> ThreadCarrierPool::takeReservedStack()
+{
+    Locker locker { m_lock };
+    return m_reservedStacks.isEmpty() ? ThreadStacks::tryCreate(1, true) : m_reservedStacks.takeLast();
 }
 
 // Counts a new thread, unless it returns false.
@@ -578,6 +598,7 @@ void ThreadCarrierPool::deactivateIfNoThreadIsLeft()
     if (numberOfLiveThreads())
         return m_isActive.store(true);
     m_realm = nullptr;
+    m_reservedStacks.clear();
     m_isTerminating.store(m_isShuttingDown);
     if (Options::logJSThreadScheduler()) [[unlikely]] {
         using Counts = decltype(ThreadCarrier::m_counts);
@@ -716,13 +737,23 @@ void ThreadCarrierPool::startOverdueThreads(const Survey& survey, MonotonicTime 
     m_numberOfOverdueStarts = std::min(2 * m_numberOfOverdueStarts, limit);
 }
 
+// Such a library may go by the kernel's thread, as an allocator does that uses restartable sequences.
+static bool hasPreloadedLibrary()
+{
+    auto isSet = [](const char* name) {
+        const char* value = getenv(name);
+        return value && *value;
+    };
+    return isSet("LD_PRELOAD") || isSet("LD_AUDIT") || !access("/etc/ld.so.preload", F_OK);
+}
+
 void ThreadCarrierPool::runMonitor()
 {
     Locker locker { m_lock };
     constexpr unsigned long hasFSGSBase = 2;
     m_threadPointerOfMonitor = currentThreadPointer();
     // A watchdog goes by the CPU time of the kernel thread.
-    m_lends.store(Options::useJSThreadLending() && (getauxval(AT_HWCAP2) & hasFSGSBase) && m_mayLend && !m_group.rootVM().watchdog() && !m_isShuttingDown);
+    m_lends.store(Options::useJSThreadLending() && (getauxval(AT_HWCAP2) & hasFSGSBase) && m_mayLend && !m_group.rootVM().watchdog() && !hasPreloadedLibrary() && !m_isShuttingDown);
 
     uint64_t activity = 0;
     for (bool wasBusy = true; m_hasMonitor.load();) {
@@ -757,6 +788,13 @@ void ThreadCarrierPool::runMonitor()
         } else if (found.victim) {
             // A native thread allocates its VM some time after room has been found for it. That room is enough for only so many.
             constexpr unsigned maxStartingCarriers = 12;
+            // The Thread that was waiting when its queue was read can be the one that keeps a carrier busy now, or that one can just have ended.
+            if (!isFull(found)) {
+                for (ThreadCarrier* carrier : carriers())
+                    found.numberOfEmpty += carrier->takesThreads() && carrier->m_numberOfFibers == 1 && !__atomic_load_n(&carrier->m_member->threadID, __ATOMIC_RELAXED);
+                if (Survey again = survey(m_root, now); !again.victim || again.numberOfEmpty > found.numberOfEmpty)
+                    found.numberOfUnstarted = 0;
+            }
             for (unsigned starting = m_numberOfStartingCarriers; !m_cannotGrow && starting < maxStartingCarriers && found.numberOfOpen + starting < m_targetSize && found.numberOfEmpty + starting < found.numberOfUnstarted; ++starting) {
                 m_cannotGrow = !tryAddCarrier();
                 m_timeToTryGrowing = now + 100_ms;
