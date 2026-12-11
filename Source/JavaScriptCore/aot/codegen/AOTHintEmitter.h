@@ -39,6 +39,7 @@ public:
     void noteThatCellIsLent(const ValueContext& made, CellPointer);
     void crashIfLifetimeEnded(const OperationContext&, CellPointer);
     void pollWhereNoFrameIsSetUp(const OperationContext&);
+    void prefetchMergedStrings(const ValueContext& comparison);
 
 private:
     void emitPoll(const ValueContext&);
