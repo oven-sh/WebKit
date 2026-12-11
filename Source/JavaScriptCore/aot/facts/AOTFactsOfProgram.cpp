@@ -633,7 +633,7 @@ static constexpr OpcodeSet storesUnderConstantKeysInProgramFacts { Opcode::PropS
 static constexpr OpcodeSet accessesUnderComputedKeysInProgramFacts { Opcode::ElemGet, Opcode::ElemSet };
 static constexpr OpcodeSet readsOfVariablesInProgramFacts { Opcode::CheckInitialized, Opcode::GetModuleVariable, Opcode::GetEnvironmentField };
 static constexpr OpcodeSet operatorsOnNumbersAloneInProgramFacts = operatorsOfKinds({ OperatorKind::Multiplicative }) | allRelations | OpcodeSet { Opcode::Sub, Opcode::Increment, Opcode::Decrement };
-static constexpr OpcodeSet operationsThatTellOfNumbersInProgramFacts = allBitwiseOperators | operatorsOnNumbersAloneInProgramFacts | storesUnderConstantKeysInProgramFacts | accessesUnderComputedKeysInProgramFacts | OpcodeSet { Opcode::Call, Opcode::NewObject, Opcode::PutModuleVariable };
+static constexpr OpcodeSet operationsThatTellOfNumbersInProgramFacts = allBitwiseOperators | operatorsOnNumbersAloneInProgramFacts | storesUnderConstantKeysInProgramFacts | accessesUnderComputedKeysInProgramFacts | OpcodeSet { Opcode::ElemDefine, Opcode::Call, Opcode::NewObject, Opcode::PutModuleVariable };
 struct StepOfLookInProgramFacts {
     static constexpr uint16_t isText = 1u << 0;
     static constexpr uint16_t isData = 1u << 1;
@@ -2391,6 +2391,10 @@ void BodyLookOfProgramFacts::noteWhatIsToldOfNumbers(const BodyValue& value)
             noteReadUsedForArithmetic(operand);
         });
         return;
+    }
+    if (opcode == Opcode::ElemSet || opcode == Opcode::ElemDefine) {
+        if (PropertyKeyID symbol = provenSymbolAt(m_program, m_summaries, m_id, m_index, value.operand(1)))
+            notePositionStoredUnder(value.operand(0), symbol, value.operand(2));
     }
     if (accessesUnderComputedKeysInProgramFacts.contains(opcode)) {
         noteReadUsedAsInteger(value.operand(1));
