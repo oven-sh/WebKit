@@ -3,7 +3,7 @@ load("./resources/harness.js", "caller relative");
 load("./resources/publication-routes.js", "caller relative");
 
 // FIXME: The publisher does not follow these weak references.
-const knownHoles = ["bufferOfView", "viewOfBuffer", "errorFrames"];
+const knownHoles = ["errorFrames"];
 
 asyncTestStart(1);
 (async () => {

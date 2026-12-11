@@ -40,6 +40,7 @@
 #include "JSWebAssemblyModule.h"
 #include "JSWebAssemblyStruct.h"
 #include "JSWebAssemblyTag.h"
+#include "Publication.h"
 #include "WasmCodeInImage.h"
 #include "Register.h"
 #include "VMTrapsInlines.h"
@@ -751,10 +752,12 @@ void JSWebAssemblyInstance::copyElementSegment(JSWebAssemblyArray* array, const 
     ASSERT((srcOffset + length) <= segment.length());
 
     auto set = [&](size_t index, uint64_t value) {
+        if (array->elementsAreRefTypes())
+            Publication::willStore(*m_vm, array, JSValue::decode(value));
         publicationFence();
         values[index] = value;
         if (array->elementsAreRefTypes())
-            m_vm->writeBarrier(array);
+            m_vm->heap.writeBarrierWithoutPublication(array);
     };
 
     for (uint32_t i = 0; i < length; i++) {

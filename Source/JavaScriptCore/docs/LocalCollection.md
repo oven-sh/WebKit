@@ -45,9 +45,8 @@ cells from it. At its end the shared bits of dead cells are cleared.
 ## What is missing
 
 - `publish()` follows edges that should be roots of a VM: the values of `ThreadLocal`s and the tickets of a `DeferredWorkTimer`.
-- WebAssembly stores into its objects without the barrier.
-- Handles (`Strong`, `Weak`), tasks and native objects that carry a cell to another thread do not publish it.
-- The weak tables of a home, the frames of an error and the wrapper of an `ArrayBuffer` can refer to local cells.
+- A bare pointer to a cell in native memory does not publish it.
+- The weak tables of a home and the frames of an error can refer to local cells.
 - The root's VM, and a VM that has run the interpreter, do not collect locally.
 - Shared cells are born old. Many short-lived ones beside a large heap need a global eden collection that goes back to the marks of the
   last global collection, and so a remembered set that local collections do not empty.

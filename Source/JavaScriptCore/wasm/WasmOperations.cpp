@@ -27,6 +27,7 @@
 #include "WasmOperations.h"
 #include "DeferGC.h"
 #include "ObjectAllocationProfile.h"
+#include "Publication.h"
 
 #if ENABLE(WEBASSEMBLY)
 
@@ -1482,7 +1483,12 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWasmWriteBarrierSlowPath, void, (JSCe
     ASSERT(cell);
     ASSERT(vmPointer);
     VM& vm = *vmPointer;
-    vm.writeBarrierSlowPath(cell);
+    vm.heap.rememberSlowPath(cell);
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWasmPublish, void, (JSWebAssemblyInstance* instance, JSCell* owner, EncodedJSValue value))
+{
+    Publication::willStore(instance->vm(), owner, JSValue::decode(value));
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPopcount32, UCPUStrictInt32, (int32_t value))

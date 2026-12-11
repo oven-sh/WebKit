@@ -92,6 +92,7 @@ JSC_DECLARE_JIT_OPERATION(operationIterateResults, void, (JSWebAssemblyInstance*
 JSC_DECLARE_JIT_OPERATION(operationAllocateResultsArray, JSArray*, (JSWebAssemblyInstance*, const RTT*, IndexingType, JSValue*));
 
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationWasmWriteBarrierSlowPath, void, (JSCell*, VM*));
+JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationWasmPublish, void, (JSWebAssemblyInstance*, JSCell* owner, EncodedJSValue));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationPopcount32, UCPUStrictInt32, (int32_t));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationPopcount64, uint64_t, (int64_t));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationGrowMemory, int64_t, (JSWebAssemblyInstance*, int64_t, uint8_t));

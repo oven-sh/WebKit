@@ -712,7 +712,9 @@ void LocalCollector::didFinishGlobalMarking()
     ownersToScan.removeAllMatching([&](auto& entry) { return isDead(entry.first); });
     m_privateVariables.removeIf([&](auto& entry) { return isDead(entry.key); });
     m_publisher->wordsOfFunctions.clear();
-    if (m_pinned.removeAllMatching(isDead))
+    // Before the first thread, each handle of a cell pins it again.
+    HashSet<JSCell*> pinned;
+    if (m_pinned.removeAllMatching([&](JSCell* cell) { return isDead(cell) || !pinned.add(cell).isNewEntry; }))
         m_numberOfExaminedPins = 0;
     m_weakEntries.removeIf([&](auto& pair) {
         // A dead value has been replaced, and the new one has an entry of its own.

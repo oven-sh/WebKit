@@ -26,6 +26,7 @@
 #include "config.h"
 #include "WasmOMGIRGenerator.h"
 #include "B3Opcode.h"
+#include "Publication.h"
 
 #if ENABLE(WEBASSEMBLY_OMGJIT)
 
@@ -977,6 +978,7 @@ private:
     bool usesThreads() const { return m_context.codeForImage ? m_context.codeForImage->usesThreads : threadsEnabled(); }
     void emitPoll();
     void emitPublicationFence(StorageType);
+    void emitPublication(StorageType, Value* ownerUnlessGlobal, Value* stored);
     void emitCheckThreadOfCallee(Value* calleeInstance);
 
     void emitExceptionCheck(CCallHelpers&, Origin, ExceptionType);
@@ -3308,7 +3310,7 @@ auto OMGIRGenerator::getGlobal(uint32_t index, ExpressionType& result) -> Partia
 
 auto OMGIRGenerator::setGlobal(uint32_t index, ExpressionType value) -> PartialResult
 {
-    emitPublicationFence(StorageType(m_info.globals[index].type));
+    emitPublication(StorageType(m_info.globals[index].type), nullptr, get(value));
     const Wasm::GlobalInformation& global = m_info.globals[index];
     ASSERT(toB3Type(global.type) == value.type());
     TRACE_VALUE(global.type, get(value), "set_global ", index);
@@ -3366,6 +3368,32 @@ auto OMGIRGenerator::setGlobal(uint32_t index, ExpressionType value) -> PartialR
     }
     }
     return { };
+}
+
+// See BBQJIT::emitPublication().
+void OMGIRGenerator::emitPublication(StorageType type, Value* owner, Value* stored)
+{
+    emitPublicationFence(type);
+    if (!Publication::isTracked() || !isRefType(type.unpacked()))
+        return;
+
+    BasicBlock* continuation = m_proc.addBlock();
+    auto skipIf = [&](B3::Opcode comparison, Value* left, Value* right, FrequencyClass otherwise) {
+        BasicBlock* next = m_proc.addBlock();
+        m_currentBlock->setSuccessors(FrequentedBlock(continuation), FrequentedBlock(next, otherwise));
+        m_currentBlock->appendNew<Value>(m_proc, B3::Branch, origin(), m_currentBlock->appendNew<Value>(m_proc, comparison, origin(), left, right));
+        m_currentBlock = next;
+    };
+    if (owner) {
+        skipIf(Equal, owner, constant(Int64, JSValue::ValueNull), FrequencyClass::Normal);
+        Value* state = m_currentBlock->appendNew<MemoryValue>(m_proc, Load8Z, Int32, origin(), owner, safeCast<int32_t>(JSCell::cellStateOffset()));
+        m_heaps.decorateMemory(&m_heaps.JSCell_cellState, state);
+        skipIf(Above, state, constant(Int32, sharedThreshold), FrequencyClass::Rare);
+    }
+    callWasmOperation(m_currentBlock, B3::Void, operationWasmPublish, instanceValue(), owner ? owner : constant(Int64, 0), stored);
+    m_currentBlock->setSuccessors(continuation);
+    m_currentBlock->appendNew<Value>(m_proc, Jump, origin());
+    m_currentBlock = continuation;
 }
 
 inline void OMGIRGenerator::emitWriteBarrierForJSWrapper()
@@ -4850,7 +4878,7 @@ void OMGIRGenerator::emitArraySetUnchecked(TypeSignatureIndex typeIndex, Value* 
 
 auto OMGIRGenerator::addArraySet(TypeSignatureIndex typeIndex, TypedExpression arrayref, ExpressionType index, ExpressionType value) -> PartialResult
 {
-    emitPublicationFence(getArrayRTT(typeIndex)->elementType().type);
+    emitPublication(getArrayRTT(typeIndex)->elementType().type, get(arrayref), get(value));
 #if ASSERT_ENABLED
     const RTT* arrayType = getArrayRTT(typeIndex);
     UNUSED_VARIABLE(arrayType);
@@ -4903,7 +4931,7 @@ void OMGIRGenerator::emitArrayFillRange(StorageType elementType, Value* array, V
 
 auto OMGIRGenerator::addArrayFill(TypeSignatureIndex typeIndex, TypedExpression arrayref, ExpressionType offset, ExpressionType value, ExpressionType size) -> PartialResult
 {
-    emitPublicationFence(getArrayRTT(typeIndex)->elementType().type);
+    emitPublication(getArrayRTT(typeIndex)->elementType().type, get(arrayref), get(value));
     StorageType elementType;
     getArrayElementType(typeIndex, elementType);
 
@@ -4933,7 +4961,7 @@ auto OMGIRGenerator::addArrayFill(TypeSignatureIndex typeIndex, TypedExpression 
 
 auto OMGIRGenerator::addArrayCopy(TypeSignatureIndex dstTypeIndex, TypedExpression dst, ExpressionType dstOffset, TypeSignatureIndex srcTypeIndex, TypedExpression src, ExpressionType srcOffset, ExpressionType size) -> PartialResult
 {
-    emitPublicationFence(getArrayRTT(dstTypeIndex)->elementType().type);
+    emitPublication(getArrayRTT(dstTypeIndex)->elementType().type, get(dst), get(src));
     StorageType elementType;
     getArrayElementType(dstTypeIndex, elementType);
     size_t elementSize = elementType.elementSize();
@@ -5128,7 +5156,7 @@ auto OMGIRGenerator::addStructGet(ExtGCOpType structGetKind, TypedExpression str
 
 auto OMGIRGenerator::addStructSet(TypedExpression structReference, const RTT& rtt, uint32_t fieldIndex, ExpressionType value) -> PartialResult
 {
-    emitPublicationFence(rtt.field(fieldIndex).type);
+    emitPublication(rtt.field(fieldIndex).type, get(structReference), get(value));
     Value* structValue = get(structReference);
     Value* valueValue = get(value);
 

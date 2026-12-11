@@ -889,7 +889,7 @@ LLINT_SLOW_PATH_DECL(slow_path_save_generator_locals)
         environment->variableAt(offset).setWithoutWriteBarrier(jsUndefined());
     });
     if (storedCell && threadsEnabled()) [[unlikely]]
-        Publication::didSaveFrame(vm, environment);
+        Publication::didFill(vm, environment);
     if (storedCell)
         vm.heap.writeBarrierWithoutPublication(environment);
     LLINT_END();

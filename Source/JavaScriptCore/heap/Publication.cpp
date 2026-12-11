@@ -241,10 +241,22 @@ void willStoreSlow(VM& vm, const JSCell* owner, JSCell* value, const void* slot)
     local->publish(value);
 }
 
-void didSaveFrame(VM& vm, const JSCell* frame)
+bool isTracked()
 {
-    if (LocalCollector* local = vm.heap.localCollector(); local && publishesWhatItHolds(frame))
-        local->publishChildren(frame, false);
+    return threadsEnabled() && Options::useGC() && (Options::trackPublication() || Options::verifyPublication() || (Options::useUnsoundLocalCollection() && Options::runsCompiledImage()));
+}
+
+// A pin waits for the first thread, and leaves a Structure local for as long as its prototype is.
+void willHoldInHandle(VM& vm, JSValue value)
+{
+    if (vm.heap.localCollector() && value && value.isCell() && !isShared(value.asCell()))
+        pinForLocalCollectorSlow(vm, value.asCell());
+}
+
+void didFill(VM& vm, const JSCell* cell)
+{
+    if (LocalCollector* local = vm.heap.localCollector(); local && publishesWhatItHolds(cell))
+        local->publishChildren(cell, false);
 }
 
 static bool isLockedByThisThread(const JSCell* cell)

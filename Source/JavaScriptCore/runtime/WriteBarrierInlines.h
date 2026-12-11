@@ -86,8 +86,12 @@ inline void WriteBarrierStructureID::setEarlyValue(VM& vm, const JSCell* owner, 
         m_structureID = { };
         return;
     }
+    if (owner && isWithinThreshold(owner->cellState(), vm.heap.barrierThreshold())) [[unlikely]] {
+        Publication::willStoreCell(vm, owner, reinterpret_cast<JSCell*>(value));
+        m_structureID = StructureID::encode(value);
+        return vm.heap.rememberSlowPath(owner);
+    }
     m_structureID = StructureID::encode(value);
-    vm.writeBarrier(owner, reinterpret_cast<JSCell*>(value));
 }
 
 inline bool WriteBarrierBase<Unknown, RawValueTraits<Unknown>>::isObject() const

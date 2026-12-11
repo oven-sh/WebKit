@@ -2319,6 +2319,7 @@ private:
     bool usesThreads() const;
     void emitPoll();
     void emitPublicationFence(StorageType);
+    void emitPublication(StorageType, Value ownerUnlessGlobal, Value stored);
     void emitCheckThreadOfCallee(GPRReg importableFunction);
     void emitSwitchToInstanceOf(GPRReg importableFunction);
     void emitStoreImportRecordOfTableEntry(unsigned tableIndex, GPRReg index, GPRReg importableFunction, GPRReg scratch);
