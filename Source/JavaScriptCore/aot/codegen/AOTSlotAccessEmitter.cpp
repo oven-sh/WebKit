@@ -223,6 +223,7 @@ LValue appendDistanceOfShape(Output& out, const Machine::AbstractHeap& tables, L
 
 SlotAccessEmitter::~SlotAccessEmitter()
 {
+    RELEASE_ASSERT(m_storesLeftToNext.isEmpty() || m_generator.hasFailed());
     constexpr size_t numberOfForms = 4;
     static_assert(!static_cast<size_t>(DistanceForm::Comparisons) && static_cast<size_t>(DistanceForm::FlatTable) == 1 && static_cast<size_t>(DistanceForm::HashedTable) == 2 && static_cast<size_t>(DistanceForm::PagedTable) == 3);
     static constexpr StatisticID sites[numberOfForms] { StatisticID::OffsetsFoundByComparisons, StatisticID::OffsetsFoundInFlatTables, StatisticID::OffsetsFoundInHashedTables, StatisticID::OffsetsFoundInPagedTables };
@@ -948,6 +949,19 @@ static bool sharedStoreIsExpectedToCreate(const ValueContext& value)
     return value.opcode() == Opcode::PutSlotOrAdd && value->isExpectedToCreate();
 }
 
+static Vector<PropertyKeyID, 16> keysCreatedNear(const Code& code, const ValueContext& store, std::span<const PropertyKeyID> except)
+{
+    constexpr uint32_t reach = 128;
+    Vector<PropertyKeyID, 16> keys;
+    const uint32_t here = store.id().index();
+    for (uint32_t index = here - std::min(here, reach); index < std::min<uint32_t>(here + reach, code.numberOfValues()); ++index) {
+        const Operation& other = code.at(ValueID(index));
+        if (other.opcode == Opcode::PutSlotOrAdd && !std::ranges::contains(except, other.key()) && underlyingCellOf(code, other.objectOperand()) == underlyingCellOf(code, store->objectOperand()))
+            keys.appendIfNotContains(other.key());
+    }
+    return keys;
+}
+
 // Goes on where it has not stored.
 void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell, const FieldAccess& access, Operand stored, const Type& storedType, LBasicBlock isStored)
 {
@@ -961,14 +975,9 @@ void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell
     const bool needsStorage = needsStorageFor(slot, storedType);
     const bool overwrites = slot.isOutOfLine() && !sharedStoreIsExpectedToCreate(value) && representsAbsentAsZero(slot.representation) && needsStorage;
     const bool mayCreate = value.opcode() == Opcode::PutSlotOrAdd && mayCreateListedField(access);
-    const uint32_t reach = mayCreate ? 128 : 0;
     Vector<PropertyKeyID, 16> keysCreatedNearby;
-    const uint32_t here = value.id().index();
-    for (uint32_t index = here - std::min(here, reach); index < std::min<uint32_t>(here + reach, m_code.numberOfValues()); ++index) {
-        const Operation& other = operationAt(ValueID(index));
-        if (other.opcode == Opcode::PutSlotOrAdd && other.key() != access.key && underlyingCellOf(m_code, other.objectOperand()) == underlyingCellOf(m_code, value->objectOperand()))
-            keysCreatedNearby.appendIfNotContains(other.key());
-    }
+    if (mayCreate)
+        keysCreatedNearby = keysCreatedNear(m_code, value, singleElementSpan(access.key));
     auto testStep = [&] { return testLikeliestKeyOrderStep(cell, setOfMembersWithField(access), singleElementSpan(access.key), keysCreatedNearby.span()); };
     const bool creates = mayCreate && testStep();
     if (!overwrites && !creates)
@@ -1000,14 +1009,14 @@ void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell
     });
 }
 
-void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPointer cell, const FieldAccess& access, Operand stored, const Type& storedType)
+void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPointer cell, const FieldAccess& access, Operand stored, const Type& storedType, bool asksOwner)
 {
     SlotEmitter& slots = emitter<SlotEmitter>();
     const PlacedSlot& slot = access.slot;
     LBasicBlock isStored = newBlock();
     LBasicBlock done = newBlock();
     const bool asksOwnerFirst = slot.isOutOfLine() || sharedStoreIsExpectedToCreate(value);
-    if (asksOwnerFirst)
+    if (asksOwner && asksOwnerFirst)
         storeAsOwner(value, cell, access, stored, storedType, done);
 
     LValue slotKey = nullptr;
@@ -1025,7 +1034,7 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
         slots.storeSlot(base, slot, locationOfSlotAccess(access), stored, nullptr, storedType);
         m_out.jump(isStored);
         m_out.appendTo(creates);
-        if (!asksOwnerFirst)
+        if (asksOwner && !asksOwnerFirst)
             storeAsOwner(value, cell, access, stored, storedType, done);
     }
 
@@ -1047,6 +1056,57 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
 
     m_out.appendTo(isStored);
     barrierAfterStore(value, cell, storedType);
+    m_out.jump(done);
+    m_out.appendTo(done);
+}
+
+// The stores of a constructor share one section if nothing but the boxing of their values stands between them.
+bool SlotAccessEmitter::isLeftToNextSharedStore(const ValueContext& value) const
+{
+    if (!Ownership::isOn() || m_generator.isLayingOutTurns() || m_generator.keepsValuesInHeapFrame() || m_generator.checksEffects() || m_code.at(value.block()).frequency == BlockFrequency::Rare)
+        return false;
+    auto createsFieldInCell = [&](const Operation& store) {
+        if (store.opcode != Opcode::PutSlotOrAdd || !store.isShared() || !store.isExpectedToCreate() || testsItsOwnGuess(store) || store.traits().mayThrow() || m_generator.isDeferredClosure(store.valueOperand()))
+            return false;
+        FieldAccess access = fieldAccessFor(store.key(), store.receivers(), true);
+        return slotAccessFindsSlotInEveryReceiver(access) && mayCreateListedField(access) && access.slot.storage == SlotStorage::Inline && !access.findsOffsetByShape && access.slot.representation != SlotRepresentation::DeferredClosure;
+    };
+    auto behind = std::ranges::find_if(value.operationsBehind(), [&](ValueID other) { return opcodeOf(other) != Opcode::Box || !operationAt(other).traits().isPure(); });
+    if (behind == value.operationsBehind().end())
+        return false;
+    const Operation& next = operationAt(*behind);
+    if (!createsFieldInCell(value.value()) || !createsFieldInCell(next) || next.objectOperand() != value->objectOperand() || next.receivers() != value->receivers())
+        return false;
+    return next.key() != value->key() && std::ranges::none_of(m_storesLeftToNext, [&](ValueID store) { return operationAt(store).key() == next.key(); });
+}
+
+void SlotAccessEmitter::createSharedFields(const ValueContext& last, CellPointer cell)
+{
+    Vector<ValueID> stores = std::exchange(m_storesLeftToNext, { });
+    stores.append(last.id());
+    RELEASE_ASSERT(m_code.blockOf(stores[0]) == last.block() && operationAt(stores[0]).objectOperand() == last->objectOperand());
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    Vector<PropertyKeyID> keys = stores.map([&](ValueID store) { return operationAt(store).key(); });
+    Vector<Operand> values = stores.map([&](ValueID store) { return get(operationAt(store).valueOperand()); });
+    Vector<PropertyKeyID, 16> keysCreatedNearby = keysCreatedNear(m_code, last, keys.span());
+    auto testStep = [&] { return testLikeliestKeyOrderStep(cell, setOfMembersWithField(fieldAccessOf(last, true)), keys.span(), keysCreatedNearby.span()); };
+    const bool hasStep = !!testStep();
+    LBasicBlock done = newBlock();
+    if (hasStep) {
+        SharedElementEmitter(generator()).asOwner(cell, Ownership::Owned::Cell, done, [&](LBasicBlock givesUp) {
+            KeyOrderStep step = *testStep();
+            branchUnless(step.applies, givesUp);
+            for (size_t index = 0; index < stores.size(); ++index) {
+                FieldAccess access = fieldAccessFor(keys[index], last->receivers(), true);
+                emitter<SlotEmitter>().storeSlot(cell, access.slot, locationOfSlotAccess(access), values[index], nullptr, typeOf(operationAt(stores[index]).valueOperand()));
+            }
+            storeField(cell, m_heaps.AOTObject_orderWord, step.orderWordAfter);
+        });
+    }
+    for (size_t index = 0; index < stores.size(); ++index) {
+        const ValueContext store = last.contextOf(stores[index], operationAt(stores[index]));
+        storeInSharedObject(store, cell, fieldAccessOf(store, true), values[index], typeOf(store->valueOperand()), !hasStep);
+    }
     m_out.jump(done);
     m_out.appendTo(done);
 }
@@ -1121,9 +1181,16 @@ void SlotAccessEmitter::generatePutSlotOrAdd(const ValueContext& value)
     askObjectWhatStandsInWayOfStore(value, cell);
     markCellIfMarkerReplacesRawValue(cell, access, stored);
     if (storeMayNeedLock(value, access)) {
-        storeInSharedObject(value, cell, access, get(stored), typeOf(stored));
+        if (isLeftToNextSharedStore(value)) {
+            m_storesLeftToNext.append(value.id());
+            m_generator.noteThatOwnerIsRememberedBehind(value.id());
+        } else if (!m_storesLeftToNext.isEmpty())
+            createSharedFields(value, cell);
+        else
+            storeInSharedObject(value, cell, access, get(stored), typeOf(stored));
         return;
     }
+
     BlockFrequency frequency = generator().code().at(value.block()).frequency;
     Place coldPlace = frequency == BlockFrequency::Rare ? Place::RareBlock : frequency == BlockFrequency::Unlikely ? Place::UnlikelyBlock : Place::Anywhere;
     StateOfKnowledge slotState = access.slot.isOutOfLine() ? StateOfKnowledge::FieldInExtension : StateOfKnowledge::Always;
@@ -1306,12 +1373,22 @@ static std::optional<KeyOrderContinuation> firstContinuationCreatingSlots(const 
     }
     if (keysCreatedNearby.empty())
         return plan.keyOrders().firstContinuationCreating(member, fields.span());
-    RELEASE_ASSERT(fields.size() == 1);
     for (PropertyKeyID key : keysCreatedNearby) {
         if (std::optional<FieldIndex> field = plan.slots().findField(program, member, key))
             fields.append(*field);
     }
-    return plan.keyOrders().continuationCreatingAmong(member, fields[0], fields.subspan(1));
+    std::optional<KeyOrderContinuation> whole;
+    for (size_t index = 0; index < createdKeys.size(); ++index) {
+        std::swap(fields[0], fields[index]);
+        std::optional<KeyOrderContinuation> step = plan.keyOrders().continuationCreatingAmong(member, fields[0], fields.subspan(1));
+        if (!step || (whole && whole->orderWordAfter != step->orderWordBefore))
+            return std::nullopt;
+        if (whole)
+            whole->orderWordAfter = step->orderWordAfter;
+        else
+            whole = step;
+    }
+    return whole;
 }
 
 uint64_t SlotAccessEmitter::granuleBitsWithFieldsBehind(const FieldAccess& access) const
