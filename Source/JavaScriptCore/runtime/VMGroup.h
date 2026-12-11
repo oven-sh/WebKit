@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <JavaScriptCore/CollectionScope.h>
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/ThreadLocks.h>
 #include <wtf/Condition.h>
@@ -235,7 +236,7 @@ public:
     MonotonicTime stopForPause();
     void resumeAfterPause(bool endsCollection);
     size_t numberOfThreadsThatWereRunning() const;
-    size_t bytesMarkedByLastEden() const { return m_bytesMarkedByLastEden; }
+    size_t bytesExpectedToBeMarked(CollectionScope) const;
     bool heapIsSmall() const;
     void sampleEden();
     size_t bytesAllowedPerCycle() const { return m_bytesAllowed.load(std::memory_order_relaxed); }
@@ -305,6 +306,7 @@ private:
     void didBlock(VM&);
     void stopWhileWanted(VM&, uint8_t stopped);
     void helpWithPause(VMGroupMember&);
+    Seconds longestQuickStop() const;
     bool coresAreBusy() const;
     void noteLengthOfStop(Seconds);
     void startCollection(VM&);
@@ -346,6 +348,7 @@ private:
     std::atomic<bool> m_rootMustConduct { false };
     std::atomic<bool> m_collectorWaitsForStragglers { false };
     std::atomic<bool> m_eachThreadHasCore { true };
+    std::atomic<int> m_numberOfCoresToStop { 0 };
     // Goes up with each slow stop and down with each other one. Only the conductor writes it.
     std::atomic<int> m_recentSlowStops { 0 };
     Atomic<unsigned> m_numberOfCollections { 0 };

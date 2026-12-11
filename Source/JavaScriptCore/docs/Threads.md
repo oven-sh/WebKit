@@ -621,6 +621,7 @@ Batches are on by default only on x86-64. Other CPUs use them if `minBytesToMark
 A `WeakMap` with 256 buckets or more is scanned once in a pause, in pieces that the markers share (`LargeWeakMaps`). Later rounds
 and the end of the collection only look at the entries whose keys were not marked then.
 
+With more than eight running threads and a core for each, the limits for a quick stop, for a helper's wait and for a slow stop grow in proportion, to four times as long (`longestQuickStop()`).
 While stops keep taking more than a millisecond, the cores are taken to be busy (`coresAreBusy()`): no thread conducts or helps,
 and any thread may use all of eden. That ends after at most 17 quick stops in a row. A straggler has the same effect.
 
@@ -648,8 +649,9 @@ also has fewer page faults and cache misses.
   That does not hold after an eden collection in which most survived, also one before the first thread: the heap would grow to a multiple of what is marked meanwhile.
 - A thread that has allocated more than its share sweeps in its epilogue, and frees the empty blocks beyond that share.
 
-Whatever the size of eden, if a compiled program has a small heap (`heapIsSmall()`) and less than 2 MB to mark for each thread that helps, no other marker is
-woken in the first pause. That may last `minimumGCPauseMS` for each of them, up to eight. If they have more than half of the cores, it may last 16 times as long, up to 4 ms, where that is longer. What is left is marked concurrently.
+Whatever the size of eden, if a compiled program has a small heap (`heapIsSmall()`) and less than 6 MB to mark for each thread that helps, no other marker is
+woken in the first pause. That may last `minimumGCPauseMS` for each of them, up to eight. If they have more than half of the cores, it may last 16 times `minimumGCPauseMS`, up to 4 ms, where that is longer. What is left is marked concurrently.
+What a full collection has to mark includes as much of what was promoted as survived the last one (`bytesExpectedToBeMarked()`).
 
 ## The heap of compiled code
 
