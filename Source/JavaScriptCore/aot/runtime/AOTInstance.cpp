@@ -105,6 +105,7 @@
 #include "SubspaceInlines.h"
 #include "Symbol.h"
 #include "VM.h"
+#include "VMManager.h"
 #include "VMTrapsInlines.h"
 #include "WebAssemblyFunction.h"
 #include <algorithm>
@@ -138,6 +139,7 @@
 
 #if USE(MIMALLOC)
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+#include <bmalloc/MimallocDomains.h>
 #include <bmalloc/mimalloc.h>
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 #endif
@@ -332,6 +334,9 @@ static void fillAllocationSpaces(Instance& instance, VM& vm)
     instance.allocation.auxiliarySpace = &vm.auxiliarySpace();
     instance.allocation.cagedAuxiliarySpace = vm.heap.cagedAuxiliarySpace<SubspaceAccess::OnMainThread>();
     instance.allocation.cellSpace = &vm.cellSpace();
+    instance.allocation.arrayWithStorageSpace = &vm.heap.arrayWithStorageSpace();
+    instance.allocation.savedFrameSpace = &vm.heap.savedFrameSpace();
+    instance.allocation.compactTableSpace = &vm.heap.compactTableSpace();
     instance.allocation.primitiveAuxiliarySpace = &vm.primitiveGigacageAuxiliarySpace();
     instance.allocation.compactTableHeader = cellHeaderFor(vm.aotState().runtimeTable->compactTableStructure());
     instance.allocation.textBufferStructureID = vm.aotState().runtimeTable->textBufferStructure()->id().bits();
@@ -529,7 +534,7 @@ void Instance::findShortArrayAllocators()
         size_t cellSize = sizeOfArrayWithStorage(2 * i + 1);
         static_assert(sizeOfArrayWithStorage(2 * ShortArrayWords::numberOfAllocators - 1) <= MarkedSpace::largeCutoff);
         RELEASE_ASSERT(ShortArrayWords::indexOfAllocator(2 * i + 1) == i && !(cellSize % MarkedSpace::sizeStep));
-        LocalAllocator* allocator = hasHeaders ? vm->cellSpace().allocatorFor(cellSize, AllocatorForMode::AllocatorIfExists).localAllocator() : nullptr;
+        LocalAllocator* allocator = hasHeaders ? vm->heap.arrayWithStorageSpace().allocatorFor(cellSize, AllocatorForMode::AllocatorIfExists).localAllocator() : nullptr;
         shortArrays.allocators[i] = allocator ? static_cast<void*>(allocator) : exhausted;
     }
 }
@@ -1307,7 +1312,11 @@ static constexpr unsigned guardPagesOnEachEnd = 0;
 #if ENABLE(AOT_GUARDED_PAGES) && OS(LINUX) && CPU(ADDRESS64)
 static void* tryReserveGuardedPagesAtRandomAddress(size_t bytes, OSAllocator::Usage usage)
 {
+#if BUSE(HARDENED_MALLOC)
+    static constexpr uintptr_t lowestRandomAddress = ReservedRangeHeap::lowestRandomAddress;
+#else
     static constexpr uintptr_t lowestRandomAddress = 64 * GB;
+#endif
     static constexpr uintptr_t highestRandomAddress = 124 * 1024 * GB;
     static constexpr unsigned maxDraws = 16;
     if (bytes >= highestRandomAddress - lowestRandomAddress)
@@ -1394,7 +1403,23 @@ static size_t sizeOfPagesThatStartingThreadsWillMap(const Image& image, unsigned
 
 static bool tryEnsureRoomInAllocator(unsigned numberOfThreads, size_t sizeToLeaveFree)
 {
-#if USE(MIMALLOC)
+#if BUSE(HARDENED_MALLOC)
+    // A thread has a page for each heap and size that it uses. Those are mapped four at a time, so one thread in four maps for the next three.
+    static constexpr size_t sizeOfPagesOfThread = 16 * MB;
+    // One that takes the place of a thread that has ended finds them mapped, or takes them from the room that is kept for small blocks.
+    static std::atomic<unsigned> mostVMs;
+    unsigned numberOfVMs = VMManager::info().numberOfVMs;
+    for (unsigned most = mostVMs; most < numberOfVMs && !mostVMs.compare_exchange_weak(most, numberOfVMs);) { }
+    size_t sizeMappedAhead = numberOfVMs + numberOfThreads > mostVMs ? 32 * MB : 0;
+    auto hasRoom = [&] {
+        return numberOfThreads * sizeOfPagesOfThread + sizeMappedAhead + sizeToLeaveFree <= std::min(addressSpaceLeft(), bmalloc::MimallocDomains::room());
+    };
+    if (hasRoom())
+        return true;
+    // What threads that have ended gave back stays mapped until it is purged.
+    mi_collect(true);
+    return hasRoom();
+#elif USE(MIMALLOC)
     struct Pages {
         size_t size;
         unsigned count;
@@ -1479,6 +1504,13 @@ PagesForNewThread tryReservePagesForNewThread(bool threadsAreEnding)
     size_t sizeToLeaveFree = sizeToLeaveFreeForThread;
     if (threadsAreEnding)
         sizeToLeaveFree = numberOfThreads * sizeToLeaveFreeForThread + ReservedRangeHeap::addressSpaceToGrow();
+#if BUSE(HARDENED_MALLOC)
+    // The cage does not give back what it would grow by for a thread that is then refused.
+    if (!tryEnsureRoomInAllocator(numberOfThreads, sizeToLeaveFree + numberOfThreads * sizeOfPagesAtStart(*image))) {
+        --s_numberOfThreadsStarting;
+        return { nullptr, true };
+    }
+#endif
     void* pages = tryReservePagesForTables(*image, numberOfThreads, sizeToLeaveFree);
     if (!pages) {
         --s_numberOfThreadsStarting;

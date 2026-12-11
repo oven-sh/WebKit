@@ -28,6 +28,7 @@
 
 #include "AlignedMemoryAllocator.h"
 #include "AllocatingScope.h"
+#include "CagedAlignedMemoryAllocator.h"
 #include "CompleteSubspace.h"
 #include "FreeListInlines.h"
 #include "GCDeferralContext.h"
@@ -263,8 +264,12 @@ void* LocalAllocator::tryAllocateWithoutCollecting(size_t cellSize)
             return result;
     }
     
+    bool mayStealBlock = Options::stealEmptyBlocksFromOtherAllocators();
+#if BUSE(HARDENED_MALLOC)
+    mayStealBlock &= m_directory->subspace()->alignedMemoryAllocator() != m_directory->markedSpace().heap().cagedAllocator.get(); // RetiredCellMemory.h
+#endif
     // A block that the list of this directory has no room for is not taken from another directory.
-    if (Options::stealEmptyBlocksFromOtherAllocators() && (!MarkedBlockCage::isRequired() || MarkedBlockCage::willStealBlock(*m_directory))) {
+    if (mayStealBlock && (!MarkedBlockCage::isRequired() || MarkedBlockCage::willStealBlock(*m_directory))) {
         AlignedMemoryAllocator* allocator = m_directory->m_subspace->alignedMemoryAllocator();
         if (MarkedBlock::Handle* block = allocator->findEmptyBlockToSteal()) {
             RELEASE_ASSERT(block->alignedMemoryAllocator() == allocator);

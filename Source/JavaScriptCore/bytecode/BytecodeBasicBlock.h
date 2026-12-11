@@ -49,6 +49,9 @@ class BytecodeBasicBlock {
     friend class BytecodeGraph;
 public:
     using BasicBlockVector = Vector<BytecodeBasicBlock, 0, UnsafeVectorOverflow, 16, BytecodeBasicBlockMalloc>;
+    // (Part of the block, so they name the allocator of blocks.)
+    using DeltaVector = Vector<uint8_t, 0, CrashOnOverflow, 16, BytecodeBasicBlockMalloc>;
+    using SuccessorVector = Vector<unsigned, 0, CrashOnOverflow, 16, BytecodeBasicBlockMalloc>;
     using InstructionType = BaseInstruction<OpcodeTraits>;
     using InstructionStreamType = InstructionStream<InstructionType>;
     static_assert(maxBytecodeStructLength <= UINT8_MAX);
@@ -64,8 +67,8 @@ public:
     unsigned leaderOffset() const { return m_leaderOffset; }
     unsigned totalLength() const { return m_totalLength; }
 
-    const Vector<uint8_t>& delta() const LIFETIME_BOUND { return m_delta; }
-    const Vector<unsigned>& successors() const LIFETIME_BOUND { return m_successors; }
+    const DeltaVector& delta() const LIFETIME_BOUND { return m_delta; }
+    const SuccessorVector& successors() const LIFETIME_BOUND { return m_successors; }
 
     FastBitVector& in() LIFETIME_BOUND { return m_in; }
     FastBitVector& out() LIFETIME_BOUND { return m_out; }
@@ -92,8 +95,8 @@ private:
     unsigned m_totalLength;
     unsigned m_index;
 
-    Vector<uint8_t> m_delta;
-    Vector<unsigned> m_successors;
+    DeltaVector m_delta;
+    SuccessorVector m_successors;
 
     FastBitVector m_in;
     FastBitVector m_out;

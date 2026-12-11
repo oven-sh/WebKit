@@ -698,6 +698,13 @@ void MarkedBlockCage::free(void* pointer)
         m_range->free(pointer);
 }
 
+#if BUSE(HARDENED_MALLOC)
+bool MarkedBlockCage::isInSharedReserve(const void* pointer)
+{
+    return s_sharedLargeCellReserve.contains(pointer);
+}
+#endif
+
 size_t MarkedBlockCage::reserveSize() const
 {
     return m_reserve.size() * reserveChunkSize;
@@ -854,7 +861,7 @@ static NEVER_INLINE void prepareToCopyWordsOfStack()
     const StackBounds& bounds = Thread::currentSingleton().stack();
     s_originOfStack = static_cast<uintptr_t*>(bounds.origin());
     s_endOfStack = static_cast<uintptr_t*>(bounds.end());
-    s_copiedWords = static_cast<uintptr_t*>(fastMalloc(numberOfWordsCopied * sizeof(uintptr_t)));
+    s_copiedWords = static_cast<uintptr_t*>(StorageMalloc::malloc(numberOfWordsCopied * sizeof(uintptr_t)));
 }
 
 #if ASAN_ENABLED
@@ -1343,7 +1350,7 @@ bool MarkedBlockCage::keepsSpareWeakBlocks()
 bool MarkedBlockCage::tryFillSpareWeakBlocks()
 {
     while (m_spareWeakBlocks.size() < numberOfSpareWeakBlocks) {
-        void* block = WeakBlockMalloc::tryAlignedMalloc(WeakBlock::blockSize, WeakBlock::blockSize);
+        void* block = WTF_TRY_ALIGNED_MALLOC_FOR_CLASS_WITH_ALLOCATOR(WeakBlock, WeakBlockMalloc, WeakBlock::blockSize, WeakBlock::blockSize);
         if (!block)
             return false;
         m_spareWeakBlocks.append(block);

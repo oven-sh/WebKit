@@ -946,9 +946,9 @@ auto RobinHoodHashTable<Key, Value, Extractor, HashFunctions, Traits, KeyTraits,
     // would use a template member function with explicit specializations here, but
     // gcc doesn't appear to support that
     if constexpr (Traits::emptyValueIsZero)
-        return reinterpret_cast_ptr<ValueType*>(static_cast<char*>(HashTableMalloc::zeroedMalloc(size * sizeof(ValueType))));
+        return reinterpret_cast_ptr<ValueType*>(static_cast<char*>(MallocForHashTable<HashTableMalloc>::zeroedMalloc(size * sizeof(ValueType))));
 
-    ValueType* result = reinterpret_cast_ptr<ValueType*>(static_cast<char*>(HashTableMalloc::malloc(size * sizeof(ValueType))));
+    ValueType* result = reinterpret_cast_ptr<ValueType*>(static_cast<char*>(MallocForHashTable<HashTableMalloc>::malloc(size * sizeof(ValueType))));
     for (unsigned i = 0; i < size; i++)
         initializeBucket(result[i]);
     return result;
