@@ -240,6 +240,11 @@ void ObjectBuiltinEmitter::generateCallObjectConstructor(const InlineCall& call)
 
 void ObjectBuiltinEmitter::generateObjectAssign(const InlineCall& call)
 {
+    // A miss at a later source would copy the earlier ones again, and other threads can tell.
+    if (call.context().isShared() && call.arguments().size() > 2) {
+        m_out.jump(missBlockOf(call));
+        return;
+    }
     ValueID target = call.argument(0);
     CellPointer object = objectOrMiss(call, target);
     const bool isUnpublished = m_program.usesThreads && SharedElementEmitter::isFirstUseOfNewObject(m_code, call.context().valueID(), target);

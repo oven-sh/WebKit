@@ -65,6 +65,7 @@ class MarkedBlock {
     WTF_MAKE_NONCOPYABLE(MarkedBlock);
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(MarkedBlock, MarkedBlock);
     friend class LLIntOffsetsExtractor;
+    friend class SoloMarker;
     friend struct VerifyMarked;
 
 public:
@@ -301,6 +302,7 @@ public:
     private:
         friend class LLIntOffsetsExtractor;
         friend class MarkedBlock;
+        friend class SoloMarker;
         
         Handle& m_handle;
         // m_vm must remain a pointer (instead of a reference) because JSCLLIntOffsetsExtractor

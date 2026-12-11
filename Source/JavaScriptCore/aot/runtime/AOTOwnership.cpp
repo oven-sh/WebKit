@@ -71,12 +71,17 @@ void forgetWordsOfThread()
     s_wordsOfThread = &s_wordsOfNoThread;
 }
 
-static void updateWords(Carrier& carrier)
+// Machine code loads a header before the word that it compares it with, and the cell may have been taken in between. So a word begins
+// to match only by the hand of its own thread, or while that is stopped.
+enum class MayBeginToMatch : bool { No, Yes };
+
+static void updateWords(Carrier& carrier, MayBeginToMatch mayBeginToMatch = MayBeginToMatch::Yes)
 {
     OwnershipWords& words = carrier.instance->ownership;
     auto expect = [&](uint32_t& word, const DataWatchpoint& watchpoint, uint32_t tag, IndexingType shape = NoIndexingShape) {
         bool isSet = !carrier.isMarking && !watchpoint.hasFired && words.tag != NoTag;
-        WTF::atomicStore<MemoryOrder::Relaxed>(&word, (isSet ? tag : NoTag) << tagShift | shape);
+        if (!isSet || mayBeginToMatch == MayBeginToMatch::Yes)
+            WTF::atomicStore<MemoryOrder::Relaxed>(&word, (isSet ? tag : NoTag) << tagShift | shape);
     };
     expect(words.owned, carrier.ownersAreAlone, words.tag);
     expect(words.ownedInt32, carrier.ownersAreAlone, words.tag, Int32Shape);
@@ -86,12 +91,12 @@ static void updateWords(Carrier& carrier)
     expect(words.sharedWrite, s_openCellsStayOpen, SharedWrite);
 }
 
-static void updateWords(std::span<Carrier> carriers)
+static void clearWordsThatHaveFired(std::span<Carrier> carriers)
 {
     Locker locker { s_lock };
     for (Carrier& carrier : carriers) {
         if (carrier.instance)
-            updateWords(carrier);
+            updateWords(carrier, MayBeginToMatch::No);
     }
 }
 
@@ -115,7 +120,7 @@ static void waitUntilSeen(DataWatchpoint& watchpoint, std::span<Carrier> carrier
             MonotonicTime start = MonotonicTime::now();
             if (watchpoint.isInDebt(start)) {
                 watchpoint.hasFired = true;
-                updateWords(carriers);
+                clearWordsThatHaveFired(carriers);
             }
             RELEASE_ASSERT(ThreadPlatform::tryFenceAllThreads());
             watchpoint.charge(start);
@@ -134,14 +139,27 @@ static void waitUntilSeen(DataWatchpoint& watchpoint, std::span<Carrier> carrier
     }
 }
 
-static void setAgainIfPaid(DataWatchpoint& watchpoint, std::span<Carrier> carriers)
+static void setAgainIfPaid(DataWatchpoint& watchpoint)
 {
     if (!watchpoint.hasFired || !watchpoint.maySetAgain())
         return;
     Locker locker { watchpoint.lock };
     watchpoint.isQuiet = false;
     watchpoint.hasFired = false;
-    updateWords(carriers);
+}
+
+static void catchUpWithWatchpoints(OwnershipWords& words)
+{
+    if (words.tag == NoTag)
+        return;
+    Carrier& carrier = s_carriers[words.tag];
+    auto isBehind = [](uint32_t& word, const DataWatchpoint& watchpoint) {
+        return WTF::atomicLoad<MemoryOrder::Relaxed>(&word) >> tagShift == NoTag && !watchpoint.hasFired;
+    };
+    if (carrier.isMarking || (!isBehind(words.owned, carrier.ownersAreAlone) && !isBehind(words.sharedWrite, s_openCellsStayOpen)))
+        return;
+    Locker locker { s_lock };
+    updateWords(carrier);
 }
 
 static bool tryChangeTag(JSCell* cell, int from, int to)
@@ -185,10 +203,15 @@ static uint64_t* vectorOf(Butterfly* butterfly)
 void close(JSCell* cell)
 {
     int tag = tagOf(cell);
+    // A waiter that has been handed the lock has taken no tag off.
+    if (tag >= BeingTaken)
+        takeFromOtherOwner(cell);
     if (tag < SharedRead || tag > SharedWrite || !tryChangeTag(cell, tag, Closed))
         return;
     if (!cell->heap()->mutatorShouldBeFenced())
         waitUntilSeen(s_openCellsStayOpen, s_carriers, cell);
+    if (isWrittenByAll(tag) && ThreadLocks::wordOf(cell).load() & ThreadLocks::sharedBit)
+        LoopHolds::tellHoldersThatListMayHaveGrown(cell);
 }
 
 void tryCloseForLoop(JSCell* cell)
@@ -251,11 +274,12 @@ extern "C" void SYSV_ABI aotReviewOwnership(Instance* instance, uintptr_t cellAn
     JSCell* cell = std::bit_cast<JSCell*>(cellAndUse & ~static_cast<uintptr_t>(7));
     Use use = static_cast<Use>(cellAndUse & 7);
     s_wordsOfThread = &words;
+    if (words.locksUntilReview < 0 && words.tag != NoTag) {
+        setAgainIfPaid(s_carriers[words.tag].ownersAreAlone);
+        setAgainIfPaid(s_openCellsStayOpen);
+    }
+    catchUpWithWatchpoints(words);
     if (words.locksUntilReview < 0) {
-        if (words.tag != NoTag) {
-            setAgainIfPaid(s_carriers[words.tag].ownersAreAlone, singleElementSpan(s_carriers[words.tag]));
-            setAgainIfPaid(s_openCellsStayOpen, s_carriers);
-        }
         words.random = words.random * 1664525 + 1013904223;
         words.locksUntilReview = 1 + (words.random >> (tryTag(*instance, cell, use) ? 26 : 23));
         return;
@@ -317,7 +341,8 @@ uint32_t tryAppendWithoutLock(Instance& instance, JSArray* array, JSValue value)
     if (ThreadLocks::holdsAny())
         return 0;
     if (ThreadLocks::wordOf(array).load() & ThreadLocks::sharedBit) {
-        setAgainIfPaid(s_openCellsStayOpen, s_carriers);
+        setAgainIfPaid(s_openCellsStayOpen);
+        catchUpWithWatchpoints(words);
         words.random = words.random * 1664525 + 1013904223;
         tryTag(instance, array, Use::StoreElement);
     }

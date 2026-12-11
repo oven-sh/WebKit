@@ -639,6 +639,7 @@ heap/RootMarkReason.cpp
 heap/SimpleMarkingConstraint.cpp
 heap/RetiredCellMemory.cpp
 heap/SlotVisitor.cpp
+heap/SoloMarker.cpp @no-unify
 heap/SpaceTimeMutatorScheduler.cpp
 heap/StochasticSpaceTimeMutatorScheduler.cpp
 heap/StopIfNecessaryTimer.cpp

@@ -61,6 +61,10 @@ Whole programs need the front end, so they are in oven-sh/bun, under `test/aot`.
 
 No lane is built with `-DENABLE_AOT=0`, and Bun does not build against it. For a build that is, what the rest of JavaScriptCore calls outside `ENABLE(AOT)` has to be in `JavaScriptCore_AOT_SOURCES_WITHOUT_AOT` (`AOT.cmake`).
 
+## Collection
+
+While no other thread marks or mutates, as on one core, `SoloMarker` marks without atomic instructions and fences. It visits a compiled object from a plan that it makes of the layout, so a new place for a reference has to be known to `SoloMarker::makePlan()` as well as to `Object::visitFields()`. `verifyGC` checks it only together with `verifySoloMarking`.
+
 ## Signed return addresses
 
 With `ENABLE(RETURN_ADDRESS_SIGNING)` (ARM64 Linux, on with `BUN_HARDENED`) an image signs the addresses that its code returns to or resumes at. There is no option: such an engine writes no other images, and the description of the run time makes it refuse them. Every instruction is a hint, so an image still runs on a processor without pointer authentication, unprotected.

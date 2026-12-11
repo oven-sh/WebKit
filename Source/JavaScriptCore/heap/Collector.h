@@ -130,6 +130,9 @@ public:
     NODELETE size_t totalBytesAllocatedThisCycle();
     NODELETE size_t totalMaxEdenSize();
 
+    // Whether no other thread marks or mutates. That lasts until the visitor donates, or its thread is done draining.
+    bool marksAlone(const SlotVisitor&);
+
     bool hasStartedHelpers() const { return m_hasStartedHelpers.load(std::memory_order_relaxed); }
     // Between the two calls, a collection that starts its helpers lazily starts none: the thread that conducts it marks alone.
     void willCollectWithoutHelpers() { m_collectionsWithoutHelpers.fetch_add(1, std::memory_order_relaxed); }

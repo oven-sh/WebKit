@@ -118,6 +118,46 @@ struct ClosureAdditionRegisters {
     FPRReg pair;
 };
 
+#if CPU(X86_64)
+// As SlimClosure::becomeReified(). A call is no access to the sharing analysis, so other threads may be calling a closure whose stores are not Shared.
+[[nodiscard]] static CCallHelpers::Jump tryReplaceHeaderAndWordOfClosure(StubAssembler& jit, const ClosureAdditionRegisters& r)
+{
+    constexpr GPRReg oldHeader = X86Registers::eax;
+    constexpr GPRReg oldWord = X86Registers::edx;
+    constexpr GPRReg newHeader = X86Registers::ebx;
+    constexpr GPRReg newWord = X86Registers::ecx;
+    constexpr GPRReg closure = X86Registers::esi;
+    constexpr GPRReg addition = X86Registers::edi;
+    constexpr GPRReg part = oldWord;
+    constexpr std::array saved { oldHeader, oldWord, newHeader, newWord, closure, addition };
+    constexpr std::array<uint8_t, 5> lockCmpxchg16bAtClosure { 0xf0, 0x48, 0x0f, 0xc7, 0x08 | closure };
+    constexpr uint64_t bitsOfStructure = UINT32_MAX;
+    constexpr uint64_t bitsOfLock = static_cast<uint64_t>(ThreadLocks::heldBit | ThreadLocks::sharedBit) << 8 * ThreadLocks::offsetOfWordInCell;
+    constexpr int32_t shiftOfType = 8 * JSCell::typeInfoTypeOffset();
+
+    for (GPRReg reg : saved)
+        jit.push(reg);
+    jit.shuffleRegisters<GPRReg, 3>({ r.closure, r.storage, r.addition }, { closure, newWord, addition });
+    jit.move(CCallHelpers::TrustedImm64(~(bitsOfStructure | bitsOfLock)), oldHeader);
+    jit.and64(Address(closure), oldHeader);
+    jit.move(CCallHelpers::TrustedImm64(~(uint64_t { UINT16_MAX } << shiftOfType)), newHeader);
+    jit.and64(oldHeader, newHeader);
+    jit.load32(Address(addition, OBJECT_OFFSETOF(ClosureAddition, structureBefore)), part);
+    jit.or64(part, oldHeader);
+    jit.load32(Address(addition, OBJECT_OFFSETOF(ClosureAddition, structureAfter)), part);
+    jit.or64(part, newHeader);
+    jit.load16(Address(addition, OBJECT_OFFSETOF(ClosureAddition, typeAndFlagsAfter)), part);
+    jit.lshift64(TrustedImm32(shiftOfType), part);
+    jit.or64(part, newHeader);
+    jit.load64(Address(closure, SlimClosure::offsetOfWord()), oldWord);
+    for (uint8_t byte : lockCmpxchg16bAtClosure)
+        jit.m_assembler.buffer().putByte(static_cast<int8_t>(byte));
+    for (GPRReg reg : saved | std::views::reverse)
+        jit.pop(reg);
+    return jit.branchOnFlags(CCallHelpers::NotEqual);
+}
+#endif
+
 static void addFirstPropertyOfClosureAndReturn(StubAssembler& jit, const ClosureAdditionRegisters& r, unsigned capacity, JumpList& cannot)
 {
     constexpr unsigned sizeOfPair = 2 * sizeof(EncodedJSValue);
@@ -140,6 +180,13 @@ static void addFirstPropertyOfClosureAndReturn(StubAssembler& jit, const Closure
     jit.addPtr(TrustedImm32(storageSize + sizeof(IndexingHeader)), r.storage);
 
     static_assert(JSCell::typeInfoFlagsOffset() == JSCell::typeInfoTypeOffset() + 1);
+#if CPU(X86_64)
+    if (jit.options().usesThreads) {
+        cannot.append(tryReplaceHeaderAndWordOfClosure(jit, r));
+        jit.jumpToStub(writeBarrier());
+        return emitLateRefill(jit, refill, cannot);
+    }
+#endif
     jit.load32(Address(r.addition, OBJECT_OFFSETOF(ClosureAddition, structureAfter)), r.scratch);
     jit.or32(TrustedImm32(StructureID::nukedStructureIDBit), Address(r.closure, JSCell::structureIDOffset()));
     jit.storeFence();

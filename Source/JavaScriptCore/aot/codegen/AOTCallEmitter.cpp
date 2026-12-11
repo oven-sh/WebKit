@@ -447,7 +447,7 @@ void CallEmitter::generateCall(const ValueContext& value)
         defineResultOfCallByValue(value, join.finish(), type);
         return;
     }
-    std::optional<Boxed> assigned = m_program.usesThreads ? SharedElementEmitter(generator()).tryAssignToNewObject(value, arguments.span(), callFunction) : std::nullopt;
+    std::optional<Boxed> assigned = m_program.usesThreads ? SharedElementEmitter(generator()).tryAssignToNewObject(value, arguments.mutableSpan(), callFunction) : std::nullopt;
     defineResultOfCallByValue(value, assigned ? *assigned : callFunction(), type);
 }
 

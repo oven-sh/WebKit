@@ -12421,7 +12421,8 @@ void ModuleNamespace::setHiddenExports(VM& vm, JSCellButterfly* hidden)
 
 bool ModuleNamespace::isHiddenExport(unsigned index) const
 {
-    if (exports()[index].isHiddenUntilInitialized && modules().isNameOfReleasedLoad(m_module, index, boundModuleInstance())) [[unlikely]]
+    const ModuleExportData& entry = exports()[index];
+    if (entry.isHiddenUntilInitialized && modules().isNameOfReleasedLoad(m_module, index, boundModuleInstance())) [[unlikely]]
         return false;
     if (m_hasHiddenExports) [[unlikely]] {
         unsigned first = 0;
@@ -12436,11 +12437,11 @@ bool ModuleNamespace::isHiddenExport(unsigned index) const
             else
                 end = middle;
         }
-        return exports()[index].isHiddenUntilInitialized && modules().isLeftOut(m_module, index, Modules::TablesBehindStars::MayLackName);
+        return entry.isHiddenUntilInitialized && modules().isLeftOut(m_module, index, Modules::TablesBehindStars::MayLackName);
     }
     if (keepsToModule()) [[unlikely]]
         return modules().isHiddenInModuleItself(m_module, index);
-    return (exports()[index].isFromStarExport && modules().isExportAmbiguous(m_module, index)) || modules().isLeftOut(m_module, index, Modules::TablesBehindStars::MayLackName);
+    return (entry.isFromStarExport && modules().isExportAmbiguous(m_module, index)) || modules().isLeftOut(m_module, index, Modules::TablesBehindStars::MayLackName);
 }
 
 void ModuleNamespace::ensureOwnStructure(VM& vm)

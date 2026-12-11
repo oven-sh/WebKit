@@ -41,7 +41,10 @@ public:
     void releaseAll();
     bool holdsAny() const;
     bool isAnyWanted() const;
-    bool mayAnyHaveGrown() const;
+    // The loop has to end if so.
+    bool mayAnyHaveGrown();
+    // For a thread that has set heldBit and taken the tag off which told of that.
+    static void tellHoldersThatListMayHaveGrown(JSCell*);
 
     // Other threads can take the locks away meanwhile. False if one has, or if one has stopped the others to make any change.
     bool stopAtSafepoint(VM&);
@@ -69,6 +72,7 @@ private:
 
     alignas(64) std::atomic<int32_t> m_limitWithoutFence { fences };
     std::atomic<bool> m_isInUse { true };
+    std::atomic<bool> m_someListWasWrittenByAll { false };
     LoopHolds* m_next { nullptr };
 };
 
