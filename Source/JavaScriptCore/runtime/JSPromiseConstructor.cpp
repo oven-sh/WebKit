@@ -1266,7 +1266,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledFulfillFunction, (JSGlobalObject* glob
     JSValue value = callFrame->argument(0);
     uint64_t index = context->index();
 
-    JSObject* resultObject = createPromiseAllSettledFulfilledResult(globalObject, value);
+    JSObject* resultObject = createPromiseAllSettledFulfilledResult(vm, globalObject, value);
 
     values->putDirectIndex(globalObject, index, resultObject);
     RETURN_IF_EXCEPTION(scope, { });
@@ -1305,7 +1305,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledRejectFunction, (JSGlobalObject* globa
     JSValue reason = callFrame->argument(0);
     uint64_t index = context->index();
 
-    JSObject* resultObject = createPromiseAllSettledRejectedResult(globalObject, reason);
+    JSObject* resultObject = createPromiseAllSettledRejectedResult(vm, globalObject, reason);
 
     values->putDirectIndex(globalObject, index, resultObject);
     RETURN_IF_EXCEPTION(scope, { });
@@ -1345,7 +1345,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledSlowFulfillFunction, (JSGlobalObject* 
     JSValue value = callFrame->argument(0);
     uint64_t index = context->index();
 
-    JSObject* resultObject = createPromiseAllSettledFulfilledResult(globalObject, value);
+    JSObject* resultObject = createPromiseAllSettledFulfilledResult(vm, globalObject, value);
 
     values->putDirectIndex(globalObject, index, resultObject);
     RETURN_IF_EXCEPTION(scope, { });
@@ -1385,7 +1385,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledSlowRejectFunction, (JSGlobalObject* g
     JSValue reason = callFrame->argument(0);
     uint64_t index = context->index();
 
-    JSObject* resultObject = createPromiseAllSettledRejectedResult(globalObject, reason);
+    JSObject* resultObject = createPromiseAllSettledRejectedResult(vm, globalObject, reason);
     RETURN_IF_EXCEPTION(scope, { });
 
     values->putDirectIndex(globalObject, index, resultObject);
@@ -1428,18 +1428,16 @@ Structure* createPromiseAllSettledRejectedResultStructure(VM& vm, JSGlobalObject
     return structure;
 }
 
-JSObject* createPromiseAllSettledFulfilledResult(JSGlobalObject* globalObject, JSValue value)
+JSObject* createPromiseAllSettledFulfilledResult(VM& vm, JSGlobalObject* globalObject, JSValue value)
 {
-    VM& vm = globalObject->vm();
     JSObject* resultObject = constructEmptyObject(vm, globalObject->promiseAllSettledFulfilledResultStructure());
     resultObject->putDirectOffset(vm, promiseAllSettledStatusPropertyOffset, vm.smallStrings.fulfilledString());
     resultObject->putDirectOffset(vm, promiseAllSettledValuePropertyOffset, value);
     return resultObject;
 }
 
-JSObject* createPromiseAllSettledRejectedResult(JSGlobalObject* globalObject, JSValue reason)
+JSObject* createPromiseAllSettledRejectedResult(VM& vm, JSGlobalObject* globalObject, JSValue reason)
 {
-    VM& vm = globalObject->vm();
     JSObject* resultObject = constructEmptyObject(vm, globalObject->promiseAllSettledRejectedResultStructure());
     resultObject->putDirectOffset(vm, promiseAllSettledStatusPropertyOffset, vm.smallStrings.rejectedString());
     resultObject->putDirectOffset(vm, promiseAllSettledReasonPropertyOffset, reason);

@@ -1512,7 +1512,6 @@ private:
 
     void callPromiseRejectionCallback(Strong<JSPromise>&);
     void didExhaustMicrotaskQueue();
-    void drainMicrotasksImpl();
 
 #if ENABLE(GC_VALIDATION)
     const ClassInfo* m_initializingObjectClass { nullptr };
