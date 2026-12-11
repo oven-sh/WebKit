@@ -947,12 +947,13 @@ void Flow::findWritesOfLibrary()
     auto writes = [&](Key key) { add(willStoreIn(m_writesOfLibrary, key), unknownProperty); };
     // By the methods of arrays.
     writes(Key::element());
+    bool writesAnyName = false;
     for (uint32_t index = 0; index < program.functions.size(); ++index) {
         FunctionID id(index);
         const BodyIndex* body = facts.bodies().find(id);
         if (!body || !isOfLibrary(id) || !facts.mayBeReached(id) || !program.at(program.at(id).module).body)
             continue;
-        spend(body->numberOfValues());
+        spend(writesAnyName ? 0 : body->numberOfValues());
         for (uint32_t number = 0; number < body->numberOfValues(); ++number) {
             BodyValue value = body->value(ValueID(number));
             Opcode opcode = value.opcode();
@@ -960,9 +961,16 @@ void Flow::findWritesOfLibrary()
             if (opcode == Opcode::ElemSet || opcode == Opcode::ElemDefine || (opcode == Opcode::Builtin && writesAnyProperty(value.builtin()))
                 || (opcode == Opcode::PropGet && isNamed({ BuiltinNames::assign, BuiltinNames::defineProperty, BuiltinNames::defineProperties, BuiltinNames::setPrototypeOf }))) {
                 writes(Key::anyText());
-                return writes(Key::anySymbol());
+                writes(Key::anySymbol());
+                if (!tellsLibraryApart())
+                    return;
+                writesAnyName = true;
             }
-            if (opcode == Opcode::PropSet || opcode == Opcode::PropDefine)
+            if (opcode != Opcode::PropSet && opcode != Opcode::PropDefine)
+                continue;
+            if (opcode == Opcode::PropSet)
+                m_namesWrittenByLibrary.add(keyOf(value.key()).bits());
+            if (!writesAnyName)
                 writes(keyOf(value.key()));
         }
     }
@@ -1153,6 +1161,9 @@ void Flow::lookUp(Step step, Node receiver, Key key, Depth depth, Node loaded, H
     watch(receiver, [=, this, handler = addHandler(WTF::move(function))](Object object) {
         if (at(object).entry)
             return subscribe(memberOfLibrary(object, key), handler, object);
+        // The library keeps objects for all threads in its prototypes, and under its own symbols.
+        if (loaded && depth == Depth::Chain && tellsLibraryApart() && (object == m_aboveUnknown ? key.isProperty() && key != keyOf(BuiltinNames::name) : isUnknown(object) && key == Key::anySymbol()))
+            add(loaded, m_maybeAboveUnknown);
         if (key.isWildcard() && depth == Depth::Chain && isCoarse(step)) {
             add(m_climbsFromUnknown, unknownObject);
             escape(step, nodeOf(object));
@@ -1790,8 +1801,37 @@ void Flow::callModel(Object callee, BuiltinCallMode mode, const Call& given)
 }
 
 // The callee was read from call.thisValue under the key.
+// The receiver may be a prototype, or another object of the library that all threads have, and the method may keep something in it.
+void Flow::willCallMethodOfCommonObject(Object receiver, Key key)
+{
+    const ObjectData& data = at(receiver);
+    BuiltinName name = builtinNameOf(key);
+    auto isMemberOf = [&](BuiltinID holder) { return name && name != BuiltinNames::constructor && builtins.findOwnMember(holder, name); };
+    if (std::ranges::any_of(std::initializer_list<BuiltinID> { Builtins::FunctionPrototype, Builtins::NumberPrototype, Builtins::ObjectPrototype, Builtins::StringPrototype }, isMemberOf))
+        return;
+    if (data.entry) {
+        // Without `new`, a constructor fills the module or the class that it was found on.
+        auto text = key.kind() == Key::Kind::Text && key.number() >= Key::firstName ? program.string(StringID(key.number() - Key::firstName)) : std::span<const uint8_t>();
+        bool mayConstruct = (!text.empty() && isASCIIUpper(text[0])) || key == keyNamed("init"_s) || key == keyNamed("super_"_s);
+        if (mayConstruct || (data.part == PartOfEntry::Other && confinementOf(data.entry) != Confinement::KeepsForAll))
+            raise(m_patchesModules);
+        return;
+    }
+    if (!isMemberOf(Builtins::ArrayPrototype))
+        add(m_escaped, m_maybeAboveUnknown);
+    else if (std::ranges::contains(std::initializer_list<BuiltinName> { BuiltinNames::fill, BuiltinNames::push, BuiltinNames::splice, BuiltinNames::unshift }, name)) {
+        didWriteToUnknown(Key::element());
+        didWriteToUnknown(keyOf(BuiltinNames::length));
+        raise(m_storesObjectInUnknown);
+    }
+}
+
 void Flow::callMethod(Node callee, Key key, const Call& call)
 {
+    watch(call.thisValue, [this, key](Object receiver) {
+        if (receiver == m_aboveUnknown || receiver == m_maybeAboveUnknown || at(receiver).entry)
+            willCallMethodOfCommonObject(receiver, key);
+    });
     Handler callFound = groupReceivers(call.step, call.thisValue, [this, callee, key, call](Object found, Node group) {
         Call narrowed = call;
         narrowed.thisValue = at(found).entry ? select(call.step, group, [](auto& data) { return !data.entry || data.part == PartOfEntry::Prototype; }) : group;

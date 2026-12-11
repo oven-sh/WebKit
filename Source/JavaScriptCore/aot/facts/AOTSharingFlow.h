@@ -312,6 +312,7 @@ public:
     bool hasListeners() { return !objectsOf(m_hasListeners).empty(); }
     bool holdsObjectOfLibrary() { return !objectsOf(m_holdsObjectOfLibrary).empty(); }
     bool runsCodeWhenRead(Object);
+    bool libraryMayAddToFunction(Key);
     bool mayOverlap(Key, Key); // No key stands for all.
     Key keyOf(PropertyKeyID) const;
     Key keyOf(BuiltinName name) const { return keyOf(program.keyOf(name)); }
@@ -469,6 +470,7 @@ private:
     void callUnknown(const Call&, Object world = unknownObject);
     void reportUncaught(Step, Node);
     void callUnknownProperty(Object, Call);
+    void willCallMethodOfCommonObject(Object receiver, Key);
     void handToListeners(Side, Node);
     void mayPrintLater(Step, Node);
     Step printerOf(Object, Step creator);
@@ -614,6 +616,7 @@ private:
     MapOfWords<Node> m_patches;
     BitVector m_entriesOfModules;
     SetOfWords m_edges;
+    SetOfWords m_namesWrittenByLibrary;
     Vector<uint16_t> m_positionsOfBuiltins; // In Builtins, by BuiltinID.
     BitVector m_modulesThatNameThread;
     BitVector m_exposedModules;

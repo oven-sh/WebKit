@@ -168,6 +168,15 @@ void Flow::whenLibraryMayWriteTo(Object closure, WTF::Function<void()>&& functio
     whenFilled(reasons, WTF::move(function));
 }
 
+// Where it expects an object it seldom refuses a function.
+bool Flow::libraryMayAddToFunction(Key key)
+{
+    BuiltinName name = builtinNameOf(key);
+    if (name == BuiltinNames::prototype || (name && builtins.findOwnMember(Builtins::FunctionPrototype, name)))
+        return false;
+    return key.isWildcard() || m_namesWrittenByLibrary.contains(key.bits());
+}
+
 // A function that is not followed is called on something that it was not found on.
 void Flow::didBorrowMethodFor(Node receiver)
 {
@@ -415,7 +424,7 @@ void Flow::didLoseValueOfLibrary(Object object, Reach reach)
         return;
     // It may be a built-in under another name.
     raise(m_climbsFromUnknown);
-    if (part == PartOfEntry::Prototype)
+    if (part == PartOfEntry::Prototype || part == PartOfEntry::Other)
         raise(m_hooksLibrary);
     flow(m_storesObjectInUnknown, patchesOf(entry));
     if (!isModule) {

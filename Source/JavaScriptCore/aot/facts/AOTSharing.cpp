@@ -1045,6 +1045,12 @@ void Classifier::findRaces()
         note(prototype, access.key, m_offMainThread.contains(access.step), { false, true });
     });
 
+    // The flow has no value for what the library leaves in a callback.
+    for (const AccessData& access : m_flow.accesses) {
+        if (threadsRunLocalCode() && access.loaded && access.key && access.key.isProperty() && m_flow.libraryMayAddToFunction(access.key))
+            writesToLibrary |= std::ranges::any_of(m_flow.objectsOf(access.base), [&](Object object) { return m_flow.at(object).localReach == Reach::Exposed && std::ranges::contains(m_flow.objectsOf(m_flow.at(object).passesForUnknown), localObject); });
+    }
+
     bool writesToLocal = !writtenAsLocal.isEmpty();
     bool writesToUnknown = !writtenAsUnknown.isEmpty();
     // Both worlds have the prototypes and the other common objects of the library.
