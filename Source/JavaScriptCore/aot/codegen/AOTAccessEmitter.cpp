@@ -1945,7 +1945,8 @@ void AccessEmitter::generatePropGet(const ValueContext& value)
     }
     if (value->isShared()) {
         m_out.noteForm(Form::Closed, StateOfKnowledge::Always);
-        define(value, getById(value, in<Boxed>(value->objectOperand()), value->key()));
+        std::optional<Boxed> method = lookWhetherReceiverIsAsMadeInPlaceOfRead(value);
+        define(value, method ? *method : getById(value, in<Boxed>(value->objectOperand()), value->key()));
         return;
     }
     if (value.isBranchCondition()) {
@@ -2002,17 +2003,21 @@ ALWAYS_INLINE_INTO_OTHER_FILES std::optional<Boxed> AccessEmitter::lookWhetherRe
         const Operation& operation = operationAt(id);
         return operation.opcode == Opcode::Box ? operation.operand(0) : id;
     };
-    if (call.opcode != Opcode::Call || call.isShared() || !call.methodOfReceiverAsMade())
+    if (call.opcode != Opcode::Call || !call.methodOfReceiverAsMade())
         return std::nullopt;
-    if (call.methodIsNamedByKeyAlone() && (liesInThread(key) || isNameOfWrittenMethod(key)))
+    // Other code has stubs that read and call at once.
+    const bool isShared = read->isShared();
+    if (isShared != call.isShared() || (isShared && m_program.admitsReplacedBuiltins))
+        return std::nullopt;
+    if (call.methodIsNamedByKeyAlone() && (liesInThread(key) || (!isShared && isNameOfWrittenMethod(key))))
         return std::nullopt;
     const Terminator& terminator = m_code.at(m_code.blockOf(onlyUser)).terminator;
     const bool endsUnit = terminator.kind == TerminatorKind::ReturnCall && terminator.callOperand() == onlyUser;
     if (call.isTailCall != endsUnit && !call.inlineFrame)
         return std::nullopt;
-    if (call.methodIsNamedByKeyAlone() && !endsUnit)
+    if (call.methodIsNamedByKeyAlone() && !endsUnit && !isShared)
         return std::nullopt;
-    if (endsUnit && !call.methodIsNamedByKeyAlone()) {
+    if (endsUnit && !call.methodIsNamedByKeyAlone() && !isShared) {
         bool operandsMayBeSeen = m_code.blockOf(onlyUser) != read.block() || std::ranges::any_of(read.operationsBehind(), [&](ValueID id) {
             const Operation& operation = operationAt(id);
             return operation.opcode != Opcode::Box && !operation.traits().isPure();
@@ -2032,6 +2037,14 @@ ALWAYS_INLINE_INTO_OTHER_FILES std::optional<Boxed> AccessEmitter::lookWhetherRe
         return std::nullopt;
     if (calls.mayForwardCallToReceiver(call) || argumentsLentBy(m_code, call))
         return std::nullopt;
+    if (isShared) {
+        std::optional<NumberedImmediate> answers = comesAgain(read) && m_code.at(read.block()).frequency != BlockFrequency::Rare ? answersAtSite(read, key, SiteUse::Read) : std::nullopt;
+        if (!answers)
+            return std::nullopt;
+        m_methodsThatMayBeUnread.set(read.id().index());
+        StubKey looks = readSharedMethodUnlessReceiverFindsIt(*boxedCall, m_plan.slots().someLayoutWrittenInHasField(m_program.at(m_unit.function).module, key));
+        return Boxed(callStub(read, looks, { in<Boxed>(read->objectOperand()).value() }, { .numberedImmediate = *answers }).first);
+    }
     std::optional<NumberedImmediate> answers = answersOfKeyThatIsNoSymbolOfRealm(read, key, SiteUse::Read);
     if (!answers)
         return std::nullopt;

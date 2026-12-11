@@ -375,7 +375,15 @@ void CallEmitter::tailCallValue(const ValueContext& value, const ValueCall& call
     Vector<LValue, 8> values;
     for (Boxed argument : call.arguments)
         values.append(argument.value());
-    if (call.methodMayBeUnread) {
+    if (call.methodMayBeUnread && value.isShared()) {
+        LBasicBlock wasRead = newBlock();
+        LBasicBlock isUnread = newBlock();
+        branch(isNotEmpty(call.callee), { normalEdge(wasRead), normalEdge(isUnread) });
+        m_out.appendTo(isUnread);
+        ConventionCall unread { .stub = callSharedMethodThatMayBeUnread(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size())), .callee = call.callee.value(), .thisValue = call.thisValue.value(), .arguments = values.span() };
+        emitTailCall(value, CallTarget::stub(unread.stub, std::nullopt), placeConventionArguments(unread));
+        m_out.appendTo(wasRead);
+    } else if (call.methodMayBeUnread) {
         RELEASE_ASSERT(call.methodOfBuiltinClass && !mayForwardCallToReceiver(value.value()));
         LBasicBlock wasRead = newBlock();
         LBasicBlock leaves = newBlock();

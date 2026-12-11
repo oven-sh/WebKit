@@ -33,7 +33,7 @@ namespace JSC { namespace AOT {
 static void checkRealmOfCalleeInBoxedCallsOfLanguage(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
     StubFamily family = jit.key().family();
-    if (family == StubFamily::CallMethodOfBuiltinClass || family == StubFamily::TryCallMethodOfBuiltinClass || family == StubFamily::CallMethodThatMayBeUnread)
+    if (family == StubFamily::CallMethodOfBuiltinClass || family == StubFamily::TryCallMethodOfBuiltinClass || family == StubFamily::CallMethodThatMayBeUnread || family == StubFamily::CallSharedMethodThatMayBeUnread)
         return;
     JumpList isOfThisInstance;
     if (jit.key().family() == StubFamily::CallBoxedBuiltin)

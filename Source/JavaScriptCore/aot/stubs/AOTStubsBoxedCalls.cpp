@@ -38,6 +38,7 @@
 #include "AOTStubsPropertyKeys.h"
 #include "AOTStubsRegExp.h"
 #include "AOTStubsSharedArrays.h"
+#include "AOTStubsSharedProperties.h"
 #include "AOTStubsStrings.h"
 #include "AOTVector.h"
 #include "CellLockAssembler.h"
@@ -161,7 +162,7 @@ StubSignature signatureOfWeakSetAdd(StubKey) { return receiverOperationSignature
 StubSignature signatureOfStringStartsWith(StubKey) { return receiverOperationSignature(1); }
 StubSignature signatureOfStringIndexOf(StubKey) { return receiverOperationSignature(1); }
 
-static bool isCalledByName(const StubAssembler& jit) { return jit.key().family() == StubFamily::CallMethodOfBuiltinClass || jit.key().family() == StubFamily::TryCallMethodOfBuiltinClass || jit.key().family() == StubFamily::CallMethodOfBuiltinClassWithSharedPattern || jit.key().family() == StubFamily::CallMethodThatMayBeUnread; }
+static bool isCalledByName(const StubAssembler& jit) { return jit.key().family() == StubFamily::CallMethodOfBuiltinClass || jit.key().family() == StubFamily::TryCallMethodOfBuiltinClass || jit.key().family() == StubFamily::CallMethodOfBuiltinClassWithSharedPattern || jit.key().family() == StubFamily::CallMethodThatMayBeUnread || jit.key().family() == StubFamily::CallSharedMethodThatMayBeUnread; }
 static bool receiverOfBoxedCallIsObject(BoxedCallForm);
 
 static void checkCalleeRealm(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
@@ -2441,6 +2442,23 @@ StubSignature signatureOfCallMethodThatMayBeUnread(StubKey key) { return signatu
 StubSignature signatureOfCallMethodOfAnyReceiverThatMayBeUnread(StubKey key) { return signatureOf(callValue(key.count())).withoutHead(); }
 StubSignature signatureOfCallMethodThatMayBeUnreadInTailPosition(StubKey key) { return signatureOf(callValue(key.count())).withoutHead(); }
 
+static void loadUnreadMethod(StubAssembler& jit, const BoxedCallHandler& handler, unsigned count)
+{
+    BuiltinID method = BuiltinTable::singleton().methodCalledBy(handler.form);
+    RELEASE_ASSERT(method);
+    Vector<GPRReg, 6> preserved { thisGPR };
+    for (unsigned index = 0; index < count; ++index)
+        preserved.append(argumentGPR(index));
+    jit.emitFunctionPrologue();
+    jit.preserving(preserved.span(), [&] {
+        jit.move(TrustedImm32(static_cast<int32_t>(method.index())), operationArgumentGPR(1));
+        jit.move(instanceGPR, operationArgumentGPR(0));
+        jit.callOperation(Entry::operationAOTMethodCalledBoxed, jit.reuseScratch(StubRegister::Operation));
+        jit.move(GPRInfo::returnValueGPR, calleeGPR);
+    });
+    jit.emitFunctionEpilogue();
+}
+
 void generateCallMethodThatMayBeUnread(StubAssembler& jit)
 {
     const BoxedCallHandler& handler = boxedCallHandlers[jit.key().form()];
@@ -2479,20 +2497,76 @@ void generateCallMethodThatMayBeUnread(StubAssembler& jit)
     Jump isRead = jit.branchTest64(CCallHelpers::NonZero, calleeGPR);
     if (std::optional<BoxedCallForm> next = nextUnreadForm(handler.form))
         jit.linkToStub(jit.branchIfNotType(thisGPR, *handler.receiverTypes), callMethodThatMayBeUnread(*next, count));
-    BuiltinID method = BuiltinTable::singleton().methodCalledBy(handler.form);
-    RELEASE_ASSERT(method);
-    Vector<GPRReg, 6> preserved { thisGPR };
-    for (unsigned index = 0; index < count; ++index)
-        preserved.append(argumentGPR(index));
-    jit.emitFunctionPrologue();
-    jit.preserving(preserved.span(), [&] {
-        jit.move(TrustedImm32(static_cast<int32_t>(method.index())), operationArgumentGPR(1));
-        jit.move(instanceGPR, operationArgumentGPR(0));
-        jit.callOperation(Entry::operationAOTMethodCalledBoxed, jit.reuseScratch(StubRegister::Operation));
-        jit.move(GPRInfo::returnValueGPR, calleeGPR);
-    });
-    jit.emitFunctionEpilogue();
+    loadUnreadMethod(jit, handler, count);
     isRead.link(&jit);
+    jit.jumpToStub(callValue(count));
+}
+
+// It does not pay where emitBoxedCallHandler() often goes on to the host function.
+static bool leavesSharedMethodUnread(const BoxedCallHandler& handler, const StubOptions& options)
+{
+    if (!handler.receiverTypes || !options.usesThreads || options.checksWalk)
+        return false;
+    using Form = BoxedCallForm;
+    static constexpr std::array ofStrings {
+        Form::StringAt, Form::StringCharAt, Form::StringCharCodeAt, Form::StringCodePointAt, Form::StringEndsWith, Form::StringIncludes,
+        Form::StringIndexOf, Form::StringLastIndexOf, Form::StringSlice, Form::StringStartsWith, Form::StringSubstring,
+    };
+    if (std::ranges::contains(ofStrings, handler.form) || tableMethodOf(handler.form) || handler.emit == emitArrayPush)
+        return true;
+    return Ownership::isOn() && (handler.emit == emitArraySlice || handler.calls.data() == arrayPopCalls);
+}
+
+static void branchUnlessSharedReceiverFindsBuiltin(StubAssembler& jit, const BoxedCallHandler& handler, GPRReg receiver, GPRReg scratch, JumpList& looksUp)
+{
+    branchUnlessReceiverFindsBuiltin(jit, handler, MethodIsRead::InFrontOfTheCallUnlessReceiverFindsIt, scratch, looksUp, std::nullopt, receiver);
+    // Thread.restrict() sets this.
+    if (receiverOfBoxedCallIsObject(handler.form))
+        looksUp.append(jit.branchTest8(CCallHelpers::NonZero, Address(receiver, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
+}
+
+StubSignature signatureOfReadSharedMethodUnlessReceiverFindsIt(StubKey key) { return signatureOf(getSharedAtSite(key.count())); }
+StubSignature signatureOfCallSharedMethodThatMayBeUnread(StubKey key) { return signatureOfCallMethodThatMayBeUnread(key); }
+
+void generateReadSharedMethodUnlessReceiverFindsIt(StubAssembler& jit)
+{
+    const GPRReg scratch = jit.allocateScratch(StubRegister::T11);
+    for (std::optional form = static_cast<BoxedCallForm>(jit.key().form()); form; form = nextUnreadForm(*form)) {
+        const BoxedCallHandler& handler = boxedCallHandlers[static_cast<unsigned>(*form)];
+        if (!leavesSharedMethodUnread(handler, jit.options()))
+            continue;
+        JumpList looksUp;
+        branchUnlessSharedReceiverFindsBuiltin(jit, handler, jit.operand(0), scratch, looksUp);
+        jit.move(TrustedImm64(JSValue::encode(JSValue())), jit.result());
+        jit.returnToCaller();
+        looksUp.link(&jit);
+    }
+    jit.jumpToStub(getSharedAtSite(jit.key().count()));
+}
+
+void generateCallSharedMethodThatMayBeUnread(StubAssembler& jit)
+{
+    const BoxedCallHandler& handler = boxedCallHandlers[jit.key().form()];
+    const unsigned count = jit.key().count();
+    jit.linkToStub(jit.branchTest64(CCallHelpers::NonZero, calleeGPR), callValue(count));
+    if (std::optional<BoxedCallForm> next = nextUnreadForm(handler.form))
+        jit.linkToStub(jit.branchIfNotType(thisGPR, *handler.receiverTypes), callSharedMethodThatMayBeUnread(*next, count));
+    if (!leavesSharedMethodUnread(handler, jit.options()))
+        return jit.breakpoint();
+    if (!receiverMayBeShared(handler.form, jit.options()))
+        return jit.jumpToStub(callMethodThatMayBeUnread(handler.form, count));
+    if (servesCallsByName(handler.form, count)) {
+        const GPRReg scratch = jit.allocateScratch(StubRegister::T9);
+        JumpList callsValue;
+        // What the methods of a table do does not depend on its properties.
+        if (!tableMethodOf(handler.form))
+            branchUnlessSharedReceiverFindsBuiltin(jit, handler, thisGPR, scratch, callsValue);
+        emitBoxedCallHandler(jit, handler, scratch, callsValue);
+        if (callsValue.empty())
+            return;
+        callsValue.link(&jit);
+    }
+    loadUnreadMethod(jit, handler, count);
     jit.jumpToStub(callValue(count));
 }
 
