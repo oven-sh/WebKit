@@ -576,11 +576,27 @@ bool OperatorEmitter::speaksForNumber(ValueID operand, unsigned depth)
     return made.opcode == Opcode::Add && (speaksForNumber(made.operand(0), depth - 1) || speaksForNumber(made.operand(1), depth - 1));
 }
 
+bool OperatorEmitter::runsRepeatedlyInPlace(const ValueContext& value)
+{
+    return (generator().isInLoop(value.block()) || m_facts.linked().functionsCalledInLoopsOfOwnFile.get(m_unit.function.index())) && !standsInRareBlock(value);
+}
+
+bool OperatorEmitter::isKeyOfExpectedView(ValueID sum)
+{
+    if (m_code.useCountOf(sum) != 1)
+        return false;
+    ValueID user = m_code.onlyUserOf(sum);
+    if (!user || (m_code.at(user).opcode != Opcode::ElemGet && m_code.at(user).opcode != Opcode::ElemSet))
+        return false;
+    const Operation& access = m_code.at(user);
+    return access.propertyOperand() == sum && access.expectedElements() != ExpectedElements::Anything && access.expectedElements() != ExpectedElements::Characters;
+}
+
 static constexpr int64_t greatestMultiplierInPlace = 1 << 20;
 
 bool OperatorEmitter::multipliesInt32InPlace(const ValueContext& value)
 {
-    if ((!generator().isInLoop(value.block()) && !m_facts.linked().functionsCalledInLoopsOfOwnFile.get(m_unit.function.index())) || standsInRareBlock(value))
+    if (!runsRepeatedlyInPlace(value))
         return false;
     const Type& left = typeOf(value->leftOperand());
     const Type& right = typeOf(value->rightOperand());
@@ -596,6 +612,8 @@ bool OperatorEmitter::sumsInt32sInPlace(const ValueContext& value, ArithmeticOpe
         return multipliesInt32InPlace(value);
     if (op != ArithmeticOperator::Add && op != ArithmeticOperator::Sub)
         return false;
+    if (op == ArithmeticOperator::Add && runsRepeatedlyInPlace(value) && isKeyOfExpectedView(value.id()))
+        return typeOf(value->leftOperand()).primitives & Primitive::Integer && typeOf(value->rightOperand()).primitives & Primitive::Integer;
     bool runsRepeatedly = generator().isInLoop(value.block()) || m_facts.linked().functionsReachedByRecursion.get(m_unit.function.index())
         || (op == ArithmeticOperator::Sub && m_facts.linked().functionsCalledInLoopsOfOwnFile.get(m_unit.function.index()));
     if (!runsRepeatedly || standsInRareBlock(value))
@@ -632,6 +650,24 @@ Boxed OperatorEmitter::sumOfAnyValues(const ValueContext& value, ArithmeticOpera
 
     m_out.appendToArm(otherCase, fork);
     join.add(arithmeticOnBoxedOperands(value, op, left, right));
+    return join.finishBehind(fork);
+}
+
+Boxed OperatorEmitter::stepOfAnyValue(const ValueContext& value, UnaryOperator op, Boxed operand)
+{
+    LBasicBlock int32Case = newBlock();
+    LBasicBlock otherCase = newBlock();
+    Join<Boxed> join(m_out);
+    Condition holdsInt32 = isInt32(operand);
+    ScopeFork fork = m_out.forkScope();
+    m_out.branch(holdsInt32.value(), normalEdge(int32Case), unlikelyEdge(otherCase));
+
+    m_out.appendToArm(int32Case, fork);
+    Integer stepped = add(signExtended(int32InBox(operand)), integer(op == UnaryOperator::Increment ? 1 : -1));
+    join.add(emitter<ConversionEmitter>().boxInteger(stepped, { static_cast<int64_t>(INT32_MIN) - 1, static_cast<int64_t>(INT32_MAX) + 1 }));
+
+    m_out.appendToArm(otherCase, fork);
+    join.add(Boxed(callStub(value, unaryOperation(traitsOfUnaryOperator(op).stub), { operand.value() }).first));
     return join.finishBehind(fork);
 }
 
@@ -741,6 +777,8 @@ Operand OperatorEmitter::unaryResult(const ValueContext& value, UnaryOperator op
     switch (value->form()) {
     case OperatorForm::Generic:
         m_out.noteForm(Form::Closed, StateOfKnowledge::Generic);
+        if ((op == UnaryOperator::Increment || op == UnaryOperator::Decrement) && typeOf(operand).primitives & Primitive::Integer && runsRepeatedlyInPlace(value))
+            return stepOfAnyValue(value, op, in<Boxed>(operand));
         return Boxed(callStub(value, unaryOperation(traitsOfUnaryOperator(op).stub), { in<Boxed>(operand).value() }).first);
     case OperatorForm::Integers:
         m_out.noteForm(Form::Open, StateOfKnowledge::Integers);
