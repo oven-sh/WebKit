@@ -293,14 +293,15 @@ Boxed AccessEmitter::readWithInlineSiteCheck(const ValueContext& read, Boxed rec
 Boxed AccessEmitter::readSharedProperty(const OperationContext& context, Boxed receiver, PropertyKeyID key, StubKey stub)
 {
     auto readByName = [&] {
-        const Block& block = m_code.at(context.block());
-        bool hasSite = !isSymbolOfRealm(key) && comesAgain(context) && (block.frequency != BlockFrequency::Rare || block.keepsSitesThoughRare);
+        // Also where that is rare, since the stub behind the site does not ask the front table.
+        bool hasSite = !isSymbolOfRealm(key) && comesAgain(context);
         // The answer for a RegExp would be the word in its cell, and not what this thread has stored.
         hasSite &= m_program.nameClassOf(key) != NameClass::LastIndex;
         std::optional<NumberedImmediate> answers = hasSite ? answersAtSite(context, key, SiteUse::Read) : std::nullopt;
         if (!answers)
             return Boxed(callStub(context, stub, { receiver.value() }, { .numberedImmediate = NumberedImmediate { mentionOfName(key) } }).first);
-        bool asksShapeFirst = m_plan.slots().someLayoutWrittenInHasField(m_program.at(m_unit.function).module, key);
+        const Operation* read = context.valueID() ? &m_code.at(context.valueID()) : nullptr;
+        bool asksShapeFirst = m_plan.slots().someLayoutWrittenInHasField(m_program.at(m_unit.function).module, key) && !(read && read->opcode == Opcode::PropGet && read->receiverIsNoObjectOfCompiledCode());
         return Boxed(callStub(context, stub == findSharedById() ? findSharedAtSite(asksShapeFirst) : getSharedAtSite(asksShapeFirst), { receiver.value() }, { .numberedImmediate = *answers }).first);
     };
     if (m_program.nameClassOf(key) == NameClass::LastIndex) {
@@ -473,6 +474,10 @@ void AccessEmitter::putById(const OperationContext& context, Boxed receiver, Pro
         return;
     }
     CallOptions options { .numberedImmediate = NumberedImmediate { mentionOfName(key) } };
+    if (site && context.isShared()) {
+        callStub(context, putSharedAtSite(mode), { receiver.value(), value.value(), site->value() }, options);
+        return;
+    }
     bool isInRareLoop = !comesAgain(context) && m_code.at(context.block()).isInRareLoop;
     if (isInRareLoop)
         build().statistics().count(StatisticID::RareLoopStoresCached);
@@ -2270,11 +2275,7 @@ void AccessEmitter::putNamedProperty(const ValueContext& value, Boxed object, Pu
         return;
     }
     std::optional<Pointer> site = value.opcode() == Opcode::PropSet ? siteOfStore(value, key, accessFor(mode)) : std::nullopt;
-    if (site && value->isShared()) {
-        callStub(value, putSharedAtSite(mode), { object.value(), stored.value(), site->value() }, { .numberedImmediate = NumberedImmediate { mentionOfName(key) } });
-        return;
-    }
-    if (site && storeAskingSiteInLine(value, object, stored, mode, *site))
+    if (site && !value->isShared() && storeAskingSiteInLine(value, object, stored, mode, *site))
         return;
     putById(value, object, key, stored, mode, site);
 }
