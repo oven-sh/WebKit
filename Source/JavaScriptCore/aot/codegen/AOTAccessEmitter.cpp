@@ -37,6 +37,7 @@
 #include "AOTSlotEmitter.h"
 #include "AOTState.h"
 #include "AOTStubCalls.h"
+#include "AOTStubsArithmetic.h"
 #include "AOTStubsBoxedCalls.h"
 #include "AOTStubsCompiledMethods.h"
 #include "AOTStubsElements.h"
@@ -1960,6 +1961,24 @@ Boxed AccessEmitter::readSharedMethodOrProperty(const ValueContext& read)
     if (!onlyUser || m_code.at(read.block()).frequency == BlockFrequency::Rare || m_program.admitsReplacedBuiltins || !hasOneInstance() || m_facts.sharing().mayRestrictObjects())
         return readByName();
     const Operation& call = operationAt(onlyUser);
+    auto inFrontOfBox = [&](ValueID id) { return id && operationAt(id).opcode == Opcode::Box ? operationAt(id).operand(0) : id; };
+    bool callsToString = read->key() == m_program.keyOf(BuiltinNames::toString) && call.opcode == Opcode::Call && call.calleeOperand() == read.id() && call.argumentsOperands().empty()
+        && inFrontOfBox(call.thisValueOperand()) == inFrontOfBox(read->objectOperand()) && typeOf(read->objectOperand()).primitives & (Primitive::Number | Primitive::AnyString);
+    if (callsToString && !call.isTailCall && m_code.at(m_code.blockOf(onlyUser)).terminator.kind != TerminatorKind::ReturnCall && !emitter<CallEmitter>().mayForwardCallToReceiver(call)) {
+        noteSharedMethodRead({ read.id(), { }, unaryOperation(UnaryOperationForm::ToString) });
+        LBasicBlock isNoCell = newBlock();
+        LBasicBlock looksUp = newBlock();
+        Join<Boxed> join(m_out);
+        branchUnless(isCell(receiver), isNoCell);
+        branchUnless(hasCellType(unboxCell(receiver), StringType), looksUp);
+        join.add(boxedConstant(JSValue()));
+        m_out.appendTo(isNoCell);
+        branchUnless(logicalNot(isUndefinedOrNull(receiver, typeOf(read->objectOperand()).primitives)), looksUp);
+        join.add(boxedConstant(JSValue()));
+        m_out.appendTo(looksUp);
+        join.add(readByName());
+        return join.finish();
+    }
     if (call.opcode != Opcode::Call || call.calleeOperand() != read.id() || call.calleeKey() != read->key() || !call.methodOfReceiverAsMade())
         return readByName();
     const BuiltinID method = call.methodOfReceiverAsMade();
@@ -2031,8 +2050,18 @@ void AccessEmitter::generatePropGet(const ValueContext& value)
     define(value, getNamedProperty(value));
 }
 
+void AccessEmitter::noteSharedMethodRead(const SharedMethodRead& method)
+{
+    m_sharedMethodReads.append(method);
+    m_valuesOfSharedMethodReads.set(method.read.index());
+    if (method.pattern)
+        m_valuesOfSharedMethodReads.set(method.pattern.index());
+}
+
 const AccessEmitter::SharedMethodRead* AccessEmitter::findSharedMethodRead(ValueID readOrPattern) const
 {
+    if (!m_valuesOfSharedMethodReads.get(readOrPattern.index()))
+        return nullptr;
     size_t index = m_sharedMethodReads.reverseFindIf([&](const SharedMethodRead& method) { return method.read == readOrPattern || method.pattern == readOrPattern; });
     return index == notFound ? nullptr : &m_sharedMethodReads[index];
 }
@@ -2098,7 +2127,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES std::optional<Boxed> AccessEmitter::lookWhetherRe
         if (!answers)
             return std::nullopt;
         m_methodsThatMayBeUnread.set(read.id().index());
-        m_sharedMethodReads.append({ read.id(), pattern, stubOfCall });
+        noteSharedMethodRead({ read.id(), pattern, stubOfCall });
         StubKey looks = readSharedMethodUnlessReceiverFindsIt(*boxedCall, m_plan.slots().someLayoutWrittenInHasField(m_program.at(m_unit.function).module, key));
         return Boxed(callStub(read, looks, { in<Boxed>(read->objectOperand()).value() }, { .numberedImmediate = *answers }).first);
     }

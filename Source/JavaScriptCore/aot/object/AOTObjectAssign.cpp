@@ -26,6 +26,7 @@
 #include "ObjectConstructorInlines.h"
 #include <algorithm>
 #include <wtf/BitVector.h>
+#include <wtf/SetForScope.h>
 
 namespace JSC { namespace AOT {
 
@@ -435,12 +436,10 @@ public:
     bool tryRunAsBefore(const AssignmentSource&);
     bool tryRunListingOnce(const AssignmentSource&);
     size_t emptySlotsFilled() const { return m_emptySlotsFilled; }
-    void storeFieldsInFrontOfExtraProperties(uint16_t count) { m_fieldsInFront = count; }
 
 private:
     enum class CountEmptySlots : bool { No, Yes };
     template<CountEmptySlots> bool tryStoreEveryProperty(const AssignmentSource&);
-    bool tryStoreAroundExtraProperties(const AssignmentSource&, const uint64_t* bits);
     bool acceptsObject(AssignmentPlan::FieldStore&, JSObject*);
     bool isAccepted(AssignmentPlan::FieldStore&, JSValue);
 
@@ -450,7 +449,6 @@ private:
     AssignmentPlan& m_plan;
     JSObject* m_extra;
     bool m_didStoreCell { false };
-    uint16_t m_fieldsInFront { 0 };
     size_t m_emptySlotsFilled { 0 };
 };
 
@@ -603,24 +601,6 @@ static ALWAYS_INLINE void* slotIn(const Object& object, Extension* extensionOrNu
     return extensionOrNull ? extensionOrNull->slotOrNull(field.slot.offset) : nullptr;
 }
 
-// It stores all or nothing, since the source is read again if it fails.
-NEVER_INLINE bool FieldStoreRun::tryStoreAroundExtraProperties(const AssignmentSource& source, const uint64_t* bits)
-{
-    if (m_plan.granuleBitsFilled)
-        m_target.ensureExtensionGranules(m_vm, m_plan.granuleBitsFilled);
-    if (m_target.structureID() != m_plan.target || !hasEveryExtraPropertyOfPlan(m_plan, source))
-        return false;
-    unsigned numberStored = 0;
-    for (const AssignmentPlan::FieldStore& store : m_plan.fieldStores) {
-        storeBitsOfWidth(store.width, static_cast<uint8_t*>(slotIn(m_target, store.to->isOutOfLine() ? m_target.extension() : nullptr, *store.to)), *bits++);
-        WTF::compilerFence();
-        if (++numberStored == m_fieldsInFront)
-            RELEASE_ASSERT(storeExtraProperties(m_vm, m_target, m_plan, m_extra, source));
-    }
-    m_vm.writeBarrier(&m_target);
-    return true;
-}
-
 template<FieldStoreRun::CountEmptySlots countEmptySlots>
 ALWAYS_INLINE bool FieldStoreRun::tryStoreEveryProperty(const AssignmentSource& source)
 {
@@ -689,12 +669,8 @@ ALWAYS_INLINE bool FieldStoreRun::tryStoreEveryProperty(const AssignmentSource& 
             return false;
         m_didStoreCell |= store.holdsCell && value.isCell();
     }
-    if (!m_plan.extraPropertyStores.isEmpty()) {
-        if (m_fieldsInFront) [[unlikely]]
-            return tryStoreAroundExtraProperties(source, bitsOfRun);
-        if (!storeExtraProperties(m_vm, m_target, m_plan, m_extra, source))
-            return false;
-    }
+    if (!m_plan.extraPropertyStores.isEmpty() && !storeExtraProperties(m_vm, m_target, m_plan, m_extra, source))
+        return false;
     Extension* targetExtension = nullptr;
     if (m_plan.granuleBitsFilled) {
         m_target.ensureExtensionGranules(m_vm, m_plan.granuleBitsFilled);
@@ -1844,21 +1820,6 @@ bool tryAssignFieldsLeavingElementsOut(VM& vm, Object& target, Object& source)
     return tryCopyFieldsLeavingElementsOut<false>(vm, target, source);
 }
 
-// The value of an extra property cannot be read while its object is locked. But new names can be seen, and they all appear at once.
-static std::optional<uint16_t> countFieldsInFrontOfAllNewNames(const AssignmentPlan& plan)
-{
-    std::optional<uint16_t> inFront;
-    uint16_t count = 0;
-    for (uint16_t number : plan.storesInSourceOrder) {
-        if (!(number & AssignmentPlan::isExtraPropertyStore)) {
-            if (number != count++)
-                return std::nullopt;
-        } else if (plan.extraPropertyStores[number & ~AssignmentPlan::isExtraPropertyStore].addsName && std::exchange(inFront, count).value_or(count) != count)
-            return std::nullopt;
-    }
-    return inFront.value_or(0);
-}
-
 // Threads that read without the lock see the stores in their order, and no slot is emptied.
 bool tryAssignPropertiesToOpenObject(VM& vm, Object& target, JSObject* source)
 {
@@ -1876,58 +1837,28 @@ bool tryAssignPropertiesToOpenObject(VM& vm, Object& target, JSObject* source)
     if (!assignmentSource)
         return false;
     State& state = target.state();
-    Vector<const FieldData*, 16> fields;
-    Vector<UniquedStringImpl*, 16> names;
-    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> values;
     DeferGC deferGC(vm);
     AssignmentPlan& plan = *state.objects->caches->assignmentPlans.planFor(vm, &target, extra, *assignmentSource);
     if (!plan.isUsable || plan.storesNameAfterSymbol)
         return false;
 
-    // A run stores the fields in their order, but the extra properties before them and the order word behind them.
+    // The run stores all or nothing: the extra properties, and then the fields in their order. A reader of the former waits for the lock,
+    // unless it finds their names in the structure of the target. So that tells of them last.
+    CompiledStructure* withNames = plan.targetAfter;
+    bool hidesNames = !plan.fieldStores.isEmpty() && withNames && withNames != target.structure();
+    SetForScope withoutNames(plan.targetAfter, hidesNames ? state.objects->structures.withExtraProperties(vm, target.compiledStructure(), nullptr) : withNames);
     uint32_t orderWordBefore = target.orderWord();
-    if (std::optional<uint16_t> fieldsInFront = countFieldsInFrontOfAllNewNames(plan)) {
-        FieldStoreRun run(vm, target, state, plan, extra);
-        run.storeFieldsInFrontOfExtraProperties(*fieldsInFront);
-        if (!(plan.orderWordBeforeRun == orderWordBefore ? run.tryRunAsBefore(*assignmentSource) : run.tryRunListingOnce(*assignmentSource)))
-            return false;
-        if (!target.hasOutOfLineKeyOrder()) {
-            plan.orderWordBeforeRun = orderWordBefore;
-            plan.orderWordAfterRun = target.orderWord();
-        }
-        didChangeOwnProperties(vm, target, VM::StructureChainIntegrityEvent::Add, nullptr);
-        return true;
+    FieldStoreRun run(vm, target, state, plan, extra);
+    if (!(plan.orderWordBeforeRun == orderWordBefore ? run.tryRunAsBefore(*assignmentSource) : run.tryRunListingOnce(*assignmentSource)))
+        return false;
+    WTF::storeStoreFence();
+    if (hidesNames && target.structure() == plan.targetAfter)
+        target.setVariantOfStructure(vm, withNames);
+    if (!target.hasOutOfLineKeyOrder()) {
+        plan.orderWordBeforeRun = orderWordBefore;
+        plan.orderWordAfterRun = target.orderWord();
     }
-
-    for (uint16_t number : plan.storesInSourceOrder) {
-        size_t index = number & ~AssignmentPlan::isExtraPropertyStore;
-        bool isExtra = number & AssignmentPlan::isExtraPropertyStore;
-        JSValue value = isExtra ? assignmentSource->read(plan.extraPropertyStores[index]) : assignmentSource->read(plan.fieldStores[index]);
-        if (!value)
-            return false;
-        const FieldData* field = isExtra ? nullptr : plan.fieldStores[index].to;
-        if (field) {
-            std::optional<AcceptedValue> accepted = state.objects->layouts.accept(*field, value);
-            if (uint64_t bits = 0; !plan.fieldStores[index].isDirect || !accepted || !tryWriteSlot(state.instance, field->slot.representation(), &bits, accepted->value()))
-                return false;
-        }
-        fields.append(field);
-        names.append(isExtra ? plan.extraPropertyStores[index].name : nullptr);
-        values.append(JSValue::encode(value));
-    }
-    for (size_t index = 0; index < fields.size();) {
-        if (const FieldData* field = fields[index]) {
-            JSValue value = JSValue::decode(values[index++]);
-            if (!(target.readInline(*field) ? target.tryStore(vm, *field, value) : tryCreateField(vm, state, target, *field, value)))
-                return false;
-            continue;
-        }
-        size_t first = index;
-        while (index < fields.size() && !fields[index])
-            ++index;
-        if (!storePropertiesInOrder(vm, target, names.mutableSpan().subspan(first, index - first), values.span().subspan(first, index - first)))
-            return false;
-    }
+    didChangeOwnProperties(vm, target, VM::StructureChainIntegrityEvent::Add, nullptr);
     return true;
 }
 

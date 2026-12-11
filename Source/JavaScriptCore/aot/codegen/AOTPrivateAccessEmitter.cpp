@@ -11,10 +11,8 @@
 #include "AOTClassToken.h"
 #include "AOTIRProgram.h"
 #include "AOTLayout.h"
-#include "AOTSharedElementEmitter.h"
 #include "AOTSlotAccessEmitter.h"
 #include "AOTSlotEmitter.h"
-#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyKeys.h"
 #include "JSCJSValueInlines.h"
 #include "JSCellButterfly.h"
@@ -207,8 +205,7 @@ void PrivateAccessEmitter::generatePrivateSet(const ValueContext& value)
 void PrivateAccessEmitter::generatePrivateDefine(const ValueContext& value)
 {
     std::optional<SlotsOfProvenReceiver> slots = findSlotsOfProvenReceiver(value, true);
-    SharedElementEmitter shared(generator());
-    if (!slots || (value->isShared() && !shared.hasFormOfOwner(value))) {
+    if (!slots || value->isShared()) {
         storePrivateField(value, RuntimeOperation::PrivateDefine);
         return;
     }
@@ -217,35 +214,13 @@ void PrivateAccessEmitter::generatePrivateDefine(const ValueContext& value)
     CellPointer object = unboxCell(in<Boxed>(value->objectOperand()));
     CellPointer token = in<CellPointer>(value->tokenOperand());
     Boxed stored = in<Boxed>(value->valueOperand());
-    SlotAccessEmitter& slotAccesses = emitter<SlotAccessEmitter>();
-    auto emptySlotOrElse = [&](LBasicBlock otherwise) {
-        bool isBrand = slots->name.key == slots->brand.key;
-        TypedPointer slot = isBrand ? addressOfSlot(object, slots->name) : slotOfNameIfEvaluationMadeObject(*slots, object, token, otherwise);
-        branchUnless(Condition(m_out.isNull(m_out.load64(slot))), otherwise);
-        return slot;
-    };
-    if (value->isShared()) {
-        LBasicBlock isDefined = newBlock();
-        shared.asOwner(object, Ownership::Owned::Cell, isDefined, [&](LBasicBlock givesUp) {
-            TypedPointer slot = emptySlotOrElse(givesUp);
-            std::optional<KeyOrderStep> step;
-            if (slotAccesses.mayCreateListedField(slots->name)) {
-                step = slotAccesses.testLikeliestKeyOrderStep(object, typeOf(value->objectOperand()).layouts, singleElementSpan(slots->name.key));
-                branchUnless(step ? step->applies : boolean(false), givesUp);
-            }
-            m_out.store64(stored.value(), slot);
-            if (step)
-                storeField(object, m_heaps.AOTObject_orderWord, step->orderWordAfter);
-        });
-        storePrivateField(value, RuntimeOperation::PrivateDefine);
-        m_out.jump(isDefined);
-        m_out.appendTo(isDefined);
-        return;
-    }
     LBasicBlock asksRunTime = newBlock();
     LBasicBlock continuation = newBlock();
     ScopeFork fork = m_out.forkScope();
-    TypedPointer slot = emptySlotOrElse(asksRunTime);
+    bool isBrand = slots->name.key == slots->brand.key;
+    TypedPointer slot = isBrand ? addressOfSlot(object, slots->name) : slotOfNameIfEvaluationMadeObject(*slots, object, token, asksRunTime);
+    branchUnless(Condition(m_out.isNull(m_out.load64(slot))), asksRunTime);
+    SlotAccessEmitter& slotAccesses = emitter<SlotAccessEmitter>();
     if (slotAccesses.mayCreateListedField(slots->name)) {
         slotAccesses.listCreatedFields(object, typeOf(value->objectOperand()).layouts, singleElementSpan(slots->name.key), true, [&] {
             slotAccesses.didCreateField(value, object, slots->name);

@@ -312,7 +312,7 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
             SharedElementEmitter shared(generator());
         std::optional<Boxed> answer = shared.tryCallAtomics(value, builtin, boxedArguments.span(), callNative);
         if (!answer)
-            answer = shared.tryAssignToNewObject(value, builtin, boxedArguments.mutableSpan(), callNative);
+            answer = shared.tryAssignSourceBySource(value, builtin, boxedArguments.mutableSpan(), callNative);
         if (answer) {
                 defineResult(*answer);
                 return;

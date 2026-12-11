@@ -712,16 +712,20 @@ bool SharedElementEmitter::isUnpublishedAt(const OperationContext& use, ValueID 
     return false;
 }
 
-std::optional<Boxed> SharedElementEmitter::tryAssignToNewObject(const ValueContext& call, BuiltinID builtin, std::span<Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction)
+std::optional<Boxed> SharedElementEmitter::tryAssignSourceBySource(const ValueContext& call, BuiltinID builtin, std::span<Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction)
 {
-    if (!builtin || m_program.builtins().canonicalID(builtin) != Builtins::ObjectAssign || arguments.size() < 2 || !isUnpublishedAt(call, call->argumentsOperands()[0]))
+    if (!builtin || m_program.builtins().canonicalID(builtin) != Builtins::ObjectAssign || arguments.size() < 2)
+        return std::nullopt;
+    const ValueID target = call->argumentsOperands()[0];
+    const bool isUnpublished = isUnpublishedAt(call, target);
+    if (!isUnpublished && !(call.isShared() && arguments.size() > 2 && typeOf(target).isObject()))
         return std::nullopt;
     Join<Boxed> join(m_out);
     Join<Word32> givesUpAt(m_out);
     for (unsigned index = 1; index < arguments.size(); ++index) {
         LBasicBlock isCopied = newBlock();
         LBasicBlock givesUp = newBlock();
-        branch(callOperation<Condition>(call, RuntimeOperation::ObjectAssignToUnpublished, { unboxCell(arguments[0]), arguments[index] }, { .calledBuiltin = Builtins::ObjectAssign }), { normalEdge(isCopied), unlikelyEdge(givesUp) });
+        branch(callOperation<Condition>(call, isUnpublished ? RuntimeOperation::ObjectAssignToUnpublished : RuntimeOperation::ObjectAssignWithoutGetters, { unboxCell(arguments[0]), arguments[index] }, { .calledBuiltin = Builtins::ObjectAssign }), { normalEdge(isCopied), unlikelyEdge(givesUp) });
         m_out.appendTo(givesUp);
         givesUpAt.add(word32(index));
         m_out.appendTo(isCopied);
