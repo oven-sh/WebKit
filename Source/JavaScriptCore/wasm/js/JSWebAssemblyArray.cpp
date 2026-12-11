@@ -35,6 +35,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "JSCInlines.h"
 #include "JSWebAssemblyArrayInlines.h"
 #include "JSWebAssemblyInstance.h"
+#include "Publication.h"
 #include "TypeError.h"
 #include "WasmFormat.h"
 #include "WasmTypeDefinition.h"
@@ -74,8 +75,9 @@ void JSWebAssemblyArray::fill(VM& vm, uint32_t offset, uint64_t value, uint32_t 
 {
     // Handle ref types separately to ensure write barriers are in effect.
     if (elementsAreRefTypes()) {
+        Publication::willStore(vm, this, JSValue::decode(value));
         gcSafeMemfill(span<uint64_t>().subspan(offset, size).data(), value, static_cast<size_t>(size) * sizeof(uint64_t));
-        vm.writeBarrier(this);
+        vm.heap.writeBarrierWithoutPublication(this);
         return;
     }
 
@@ -94,8 +96,9 @@ void JSWebAssemblyArray::copy(VM& vm, JSWebAssemblyArray& dst, uint32_t dstOffse
 {
     // Handle ref types separately to ensure write barriers are in effect.
     if (elementsAreRefTypes()) {
+        Publication::willStore(vm, &dst, this);
         gcSafeMemmove(dst.span<uint64_t>().subspan(dstOffset).data(), span<uint64_t>().subspan(srcOffset).data(), size * sizeof(JSValue));
-        vm.writeBarrier(&dst);
+        vm.heap.writeBarrierWithoutPublication(&dst);
         return;
     }
 

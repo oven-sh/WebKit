@@ -92,9 +92,6 @@ WTF::Vector<std::unique_ptr<MarkingConstraint>> createMarkingConstraints(VM& vm)
 void setBarrierThreshold(Instance& instance, unsigned threshold)
 {
     static_assert(JSCell::cellStateOffset() == sizeof(uint64_t) - 1 && std::endian::native == std::endian::little);
-    // Compiled code has a test of its own in front of the store.
-    if (threshold == sharedThreshold)
-        threshold = blackThreshold;
     instance.barrierThreshold = threshold;
     instance.barrierHeaderThreshold = (static_cast<uint64_t>(threshold) + 1) << 8 * JSCell::cellStateOffset();
 }
@@ -228,6 +225,11 @@ void visitRootsOfViews(VM& vm, SlotVisitor& visitor, bool isFirstVisit)
         if (isFirstVisit)
             instance->globalObject->regExpGlobalData().visitAggregate(visitor);
     }
+}
+
+bool programPublishesEveryStore(VM& vm)
+{
+    return vm.aotState().image->programTables().flags & ProgramTables::publishesEveryStore;
 }
 
 void willWorkOnThisThread(VM& vm)

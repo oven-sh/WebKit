@@ -194,6 +194,11 @@ void BarrierEmitter::elementBarrierAfterStore(const ValueContext& store, CellPoi
     m_out.branch(isBeyondThreshold.value(), normalEdge(continuation), rareEdge(slowPath));
     m_out.appendToArm(slowPath, fork);
     for (Boxed value : stored) {
+        // An old value can be local.
+        if (m_generator.program().usesThreads && Options::usePublicationBarrier()) {
+            callBarrierStub(store, rememberElement(), { array.value(), value.value() }, { .isOnRarePath = true });
+            continue;
+        }
         LBasicBlock remembers = newBlock();
         LBasicBlock next = newBlock();
         LBasicBlock nothingMarks = newBlock();

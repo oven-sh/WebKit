@@ -151,9 +151,11 @@ void JSWebAssemblyArray::setWithoutWriteBarrier(uint32_t index, uint64_t value)
 
 void JSWebAssemblyArray::set(VM& vm, uint32_t index, uint64_t value)
 {
+    if (threadsEnabled() && elementsAreRefTypes() && JSValue::decode(value).isCell()) [[unlikely]]
+        Publication::willStoreCell(vm, this, std::bit_cast<JSCell*>(value));
     setWithoutWriteBarrier(index, value);
     if (elementsAreRefTypes())
-        vm.writeBarrier(this);
+        vm.heap.writeBarrierWithoutPublication(this);
 }
 
 void JSWebAssemblyArray::set(VM&, uint32_t index, v128_t value)

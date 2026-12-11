@@ -25,6 +25,7 @@
 
 #include "config.h"
 #include "WasmBBQJIT.h"
+#include "Publication.h"
 #include "WasmBBQJIT64.h"
 
 #if ENABLE(WEBASSEMBLY_BBQJIT)
@@ -1081,6 +1082,35 @@ void BBQJIT::emitWriteBarrier(GPRReg cellGPR)
     } });
 }
 
+// A global counts as shared, and a copy into a shared array publishes its whole source.
+void BBQJIT::emitPublication(StorageType type, Value owner, Value stored)
+{
+    emitPublicationFence(type);
+    if (!Publication::isTracked() || !isRefType(type.unpacked()) || stored.isConst() || owner.isConst())
+        return;
+
+    Location storedLocation = loadIfNecessary(stored);
+    ScratchScope<0, 0> keepsStored(*this, storedLocation);
+    GPRReg storedGPR = storedLocation.asGPR();
+    GPRReg ownerGPR = owner.isNone() ? InvalidGPRReg : loadIfNecessary(owner).asGPR();
+    JumpList slowPath;
+    if (owner.isNone())
+        slowPath.append(m_jit.jump());
+    else {
+        auto isNull = m_jit.branch64(RelationalCondition::Equal, ownerGPR, TrustedImm32(JSValue::ValueNull));
+        slowPath.append(m_jit.branch8(RelationalCondition::BelowOrEqual, Address(ownerGPR, JSCell::cellStateOffset()), TrustedImm32(sharedThreshold)));
+        isNull.link(&m_jit);
+    }
+    m_slowPaths.append({ origin(), WTF::move(slowPath), m_jit.label(), copyBindings(), [ownerGPR, storedGPR](BBQJIT&, CCallHelpers& jit) {
+        jit.prepareWasmCallOperation(GPRInfo::wasmContextInstancePointer);
+        if (ownerGPR == InvalidGPRReg)
+            jit.setupArguments<decltype(operationWasmPublish)>(GPRInfo::wasmContextInstancePointer, TrustedImmPtr(nullptr), storedGPR);
+        else
+            jit.setupArguments<decltype(operationWasmPublish)>(GPRInfo::wasmContextInstancePointer, ownerGPR, storedGPR);
+        callOperation(jit, operationWasmPublish);
+    } });
+}
+
 void BBQJIT::emitMutatorFence()
 {
     if (isX86_64())
@@ -1677,7 +1707,7 @@ void BBQJIT::pushArrayNewFromSegment(ArraySegmentOperation operation, TypeSignat
 
 [[nodiscard]] PartialResult BBQJIT::addArrayCopy(TypeSignatureIndex dstTypeIndex, TypedExpression typedDst, ExpressionType dstOffset, TypeSignatureIndex srcTypeIndex, TypedExpression typedSrc, ExpressionType srcOffset, ExpressionType size)
 {
-    emitPublicationFence(getArrayElementType(dstTypeIndex));
+    emitPublication(getArrayElementType(dstTypeIndex), typedDst.value(), typedSrc.value());
     auto dst = typedDst.value();
     auto src = typedSrc.value();
     if (dst.isConst() || src.isConst()) {

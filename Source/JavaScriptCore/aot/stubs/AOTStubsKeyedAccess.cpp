@@ -21,6 +21,7 @@
 #include "AOTStubsPropertyAccessors.h"
 #include "AOTStubsPropertyExtraProperties.h"
 #include "AOTStubsPropertyProbes.h"
+#include "AOTStubsPublication.h"
 #include "AOTStubsStrings.h"
 #include "Butterfly.h"
 #include "IndexingType.h"
@@ -2470,6 +2471,7 @@ void generateReflectSet(StubAssembler& jit)
 
     asksOperation.append(jit.branchIfNotCell(key));
     asksOperation.append(jit.branchIfNotCell(base));
+    asksOperation.append(branchIfPublished(jit, base));
     Jump targetReceives = jit.branch64(CCallHelpers::Equal, base, receiver);
     asksOperation.append(jit.branchIfNotCell(receiver));
     asksOperation.append(jit.branchIfNotType(receiver, ProxyObjectType));

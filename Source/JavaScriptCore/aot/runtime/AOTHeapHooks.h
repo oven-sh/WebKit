@@ -42,6 +42,7 @@ bool canFinalizeInParallel(VM&);
 // For LocalCollector.
 void visitRootsOfHomes(VM&, AbstractSlotVisitor&);
 void visitRootsOfViews(VM&, SlotVisitor&, bool isFirstVisit);
+bool programPublishesEveryStore(VM&);
 void willWorkOnThisThread(VM&);
 void didChangeBarrierThreshold(VM&, unsigned threshold, bool mutatorShouldBeFenced);
 void willAnalyzeHeap(VM&);

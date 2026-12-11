@@ -18,8 +18,11 @@ out of the graph before the publisher has seen it. A shared owner is still remem
 | C++ that has only a barrier behind its store | `Publication::didStore()`. Without a value it scans the owner, before its lock is let go. That is in time only while readers heed the lock |
 | The interpreter | `publishBeforeStore` |
 | Compiled code | A test in front of each operation that `retains` an operand in another, shared or not (`AOTPublishedOperands.h`) |
-| Stubs that lock or that add storage | `branchIfPublished()` leaves a shared cell to C++ |
-| A coroutine | `didSaveFrame()`, before another thread can resume it |
+| Stubs | Those that leave a cell to C++ if it needs a barrier do so for a shared one. Others ask `branchIfPublished()` |
+| Built-ins that the analysis calls `Confined` | Their holder can be shared all the same. No other thread reads it, so the barrier of an array publishes behind the store |
+| A coroutine | `didFill()`, before another thread can resume it |
+| WebAssembly | `emitPublication()`. A global counts as shared |
+| `Strong`, `Weak` and `protect()` | `willHoldInHandle()` (`publishFromHandles`). An embedder's own handles do the same, unless they are known to stay on their thread |
 | Module variables and the tables of a home | They count as shared from the start of the first thread |
 
 In the interpreter, publishing a closure shares its scopes but only the variables that its text names. The others stay private until a closure that names them is

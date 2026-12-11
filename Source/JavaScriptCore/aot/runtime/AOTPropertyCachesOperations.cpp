@@ -32,6 +32,7 @@
 #include "Lookup.h"
 #include "NumericStrings.h"
 #include "ProxyObject.h"
+#include "Publication.h"
 #include "RegExpObject.h"
 
 namespace JSC { namespace AOT {
@@ -735,6 +736,9 @@ static void cacheForwardingHandler(Instance* instance, JSObject* handler)
 JSC_DEFINE_JIT_OPERATION(operationAOTReflectSet, size_t, (Instance* instance, EncodedJSValue encodedTarget, EncodedJSValue encodedProperty, EncodedJSValue encodedValue, EncodedJSValue encodedReceiver))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTReflectSet);
+    // The stub may make the store.
+    if (JSValue target = JSValue::decode(encodedTarget); threadsEnabled() && target.isCell()) [[unlikely]]
+        Publication::willStore(vm, target.asCell(), JSValue::decode(encodedValue));
     CellLocker locker { cellToLock(JSValue::decode(encodedTarget)) };
     JSValue value = JSValue::decode(encodedTarget);
     JSValue property = JSValue::decode(encodedProperty);

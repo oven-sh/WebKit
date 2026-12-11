@@ -569,7 +569,8 @@ void LocalCollector::willStartThread(JSThread* thread)
 {
     VM& vm = m_heap.vm();
     AbstractSlotVisitor& publisher = *m_publisher;
-    if (!vm.isThreadVM() && !std::exchange(m_hasPublishedRoots, true)) {
+    bool isFirst = !vm.isThreadVM() && !std::exchange(m_hasPublishedRoots, true);
+    if (isFirst) {
         SetForScope isPublishing { m_isPublishing, true };
         vm.smallStrings.visitStrongReferences(publisher);
         vm.visitAggregate(publisher);
@@ -577,6 +578,8 @@ void LocalCollector::willStartThread(JSThread* thread)
             AOT::HeapHooks::visitRootsOfHomes(vm, publisher);
     }
     publish(thread);
+    if (isFirst)
+        m_bytesGivenUp = 0;
 }
 
 void LocalCollector::addTicket(DeferredWorkTimer::Ticket& ticket)
@@ -621,7 +624,7 @@ void LocalCollector::forgetLocalCells()
 bool LocalCollector::canCollect() const
 {
     VM& vm = m_heap.vm();
-    if (!Options::useUnsoundLocalCollection() || !vm.isThreadVM() || !vm.hasCompiledCode())
+    if (!Options::useUnsoundLocalCollection() || !vm.isThreadVM() || !vm.hasCompiledCode() || !AOT::HeapHooks::programPublishesEveryStore(vm))
         return false;
     // These have weak references that only a global collection prunes.
     if (m_isLeftToGlobalCollector || m_heap.m_webAssemblyInstanceSpace || AOT::SharingCheck::ifRunning())
@@ -636,9 +639,7 @@ size_t LocalCollector::bytesInNursery() const
 
 size_t LocalCollector::bytesForGlobalCollector() const
 {
-    if (!m_heap.vm().isThreadVM())
-        return bytesInNursery();
-    return m_bytesGivenUp + (canCollect() ? 0 : bytesInNursery());
+    return canCollect() ? m_bytesGivenUp : std::min(m_bytesGivenUp, m_startOfNursery) + bytesInNursery();
 }
 
 bool LocalCollector::hasWork() const
@@ -916,10 +917,12 @@ void LocalCollector::collect(CollectionScope scope)
         m_limitOfOldLocalBytes = m_oldLocalBytes + std::max(m_oldLocalBytes, m_nurserySize / 2);
     else if (m_oldLocalBytes >= maxOldLocalBytes)
         m_bytesGivenUp += survived;
-    else if (survived > bytesInNursery() * 3 / 4) {
+    else if (survived > bytesInNursery() / 4 && m_oldLocalBytes > maxOldLocalBytes / 4) {
         // It is building something.
         m_limitOfOldLocalBytes += survived;
-    }
+        m_bytesGivenUp += survived;
+    } else if (survived > bytesInNursery() * 3 / 4)
+        m_limitOfOldLocalBytes += survived;
     m_startOfNursery = m_heap.totalBytesAllocatedThisCycle();
     dataLogLnIf(Options::logLocalCollection(), "[Local ", scope, " of thread ", vm.groupMember()->index(), ": ", (MonotonicTime::now() - start).milliseconds(), " ms, survived ", survived / KB, " kb, old ", m_oldLocalBytes / KB, " kb, given up ", m_bytesGivenUp / KB, " kb, pinned ", m_pinned.size(), "]");
 }
@@ -934,8 +937,7 @@ void LocalCollector::willBeginGlobalCollection()
         givenUp += heap.vm().isThreadVM() ? heap.m_threadLocalCollector->m_bytesGivenUp : 0;
     });
     // It is all marked, so an eden collection would free none of it.
-    if (!m_heap.collector().m_publishedCellsSurvive)
-        m_heap.m_shouldDoFullCollection |= givenUp > m_heap.vm().group()->bytesAllowedPerCycle() / 2;
+    m_heap.m_shouldDoFullCollection |= givenUp > m_heap.vm().group()->bytesAllowedPerCycle() / 2;
 }
 
 void LocalCollector::didFinishGlobalMarking()
@@ -954,7 +956,9 @@ void LocalCollector::didFinishGlobalMarking()
     m_publisher->wordsOfFunctions.clear();
     m_tickets.removeAllMatching([](auto& ticket) { return !ticket.get(); });
     m_numberOfOldTickets = m_tickets.size();
-    if (m_pinned.removeAllMatching(isDead))
+    // Before the first thread, each handle of a cell pins it again.
+    HashSet<JSCell*> pinned;
+    if (m_pinned.removeAllMatching([&](JSCell* cell) { return isDead(cell) || !pinned.add(cell).isNewEntry; }))
         m_numberOfExaminedPins = 0;
     m_weakEntries.removeIf([&](auto& pair) {
         // A dead value has been replaced, and the new one has an entry of its own.
@@ -964,7 +968,6 @@ void LocalCollector::didFinishGlobalMarking()
 
     MarkedSpace& space = m_heap.objectSpace();
     bool isFull = m_heap.m_collectionScope == CollectionScope::Full;
-    size_t sharedBytesBefore = 0;
     size_t sharedBytes = 0;
     space.forEachDirectory([&](BlockDirectory& directory) {
         auto unshareDeadCells = [&](size_t index) {
@@ -972,7 +975,6 @@ void LocalCollector::didFinishGlobalMarking()
             SharedBits* bits = handle.sharedBits.load();
             if (!bits)
                 return;
-            sharedBytesBefore += bits->count() * handle.cellSize();
             size_t count = 0;
             if (directory.isMarkingNotEmpty(index)) {
                 bits->filter(handle.block().marks());
@@ -989,7 +991,6 @@ void LocalCollector::didFinishGlobalMarking()
         return IterationStatus::Continue;
     });
     for (PreciseAllocation* allocation : space.preciseAllocations()) {
-        sharedBytesBefore += allocation->m_isShared ? allocation->cellSize() : 0;
         allocation->m_isShared &= allocation->isMarked();
         sharedBytes += allocation->m_isShared ? allocation->cellSize() : 0;
     }
@@ -999,13 +1000,10 @@ void LocalCollector::didFinishGlobalMarking()
         m_limitOfOldLocalBytes = m_oldLocalBytes + std::max(m_oldLocalBytes, m_nurserySize / 2);
     } else
         m_oldLocalBytes += marked;
-    m_bytesPublishedInVain = std::min(m_bytesGivenUp, sharedBytesBefore - sharedBytes);
     m_startOfNursery = 0;
-    m_bytesGivenUpSinceFullCollection += std::exchange(m_bytesGivenUp, 0);
+    m_bytesGivenUpInLastCycle = std::exchange(m_bytesGivenUp, 0);
 }
 
-// Publishing a cell costs as much as marking it, and makes it old. That is no loss if it survives. If many do not, the global
-// collector is faster alone.
 void LocalCollector::suspendOrResume()
 {
     Collector& collector = m_heap.collector();
@@ -1015,19 +1013,15 @@ void LocalCollector::suspendOrResume()
     }
     VMGroup& group = *m_heap.vm().group();
     size_t allocated = group.sumOverHeaps([](Heap& heap) { return heap.totalBytesAllocatedThisCycle(); });
-    size_t inVain = group.sumOverHeaps([](Heap& heap) { return heap.m_threadLocalCollector->m_bytesPublishedInVain; });
-    if (m_heap.m_collectionScope == CollectionScope::Full) {
-        size_t givenUp = group.sumOverHeaps([](Heap& heap) { return std::exchange(heap.m_threadLocalCollector->m_bytesGivenUpSinceFullCollection, 0); });
-        collector.m_publishedCellsSurvive = givenUp > group.bytesAllowedPerCycle() / 2 && inVain < givenUp / 8;
-    }
+    size_t givenUp = group.sumOverHeaps([](Heap& heap) { return heap.m_threadLocalCollector->m_bytesGivenUpInLastCycle; });
     bool didJustResume = std::exchange(collector.m_didJustResumeLocalCollection, false);
-    if (inVain <= std::max(allocated / 4, m_nurserySize) || !Options::useSuspensionOfLocalCollection() || !Options::useUnsoundLocalCollection())
+    if (!group.hasThreads() || givenUp <= std::max(allocated / 4, m_nurserySize) || !Options::useSuspensionOfLocalCollection() || !Options::useUnsoundLocalCollection())
         return;
     collector.m_collectionsLeftOfSuspension = didJustResume ? 64 : 16;
     m_heap.forEachHeapOfGroup([](Heap& heap) {
         heap.m_threadLocalCollector->forgetLocalCells();
     });
-    dataLogLnIf(Options::logLocalCollection(), "[Local collection is suspended: ", inVain / KB, " of ", allocated / KB, " kb were published and have died]");
+    dataLogLnIf(Options::logLocalCollection(), "[Local collection is suspended: ", givenUp / KB, " of ", allocated / KB, " kb were given up]");
 }
 
 } // namespace JSC

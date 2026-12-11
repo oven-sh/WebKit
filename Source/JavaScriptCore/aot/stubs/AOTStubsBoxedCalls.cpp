@@ -851,6 +851,7 @@ static void emitObjectSetPrototypeOf(StubAssembler& jit, GPRReg scratch, JumpLis
     RELEASE_ASSERT(noOverlap(object, prototype, transition, structureID, calleeGPR, thisGPR, instanceGPR));
 
     callsHostFunction.append(jit.branchIfNotCell(object));
+    callsHostFunction.append(branchIfPublished(jit, object));
     jit.load32(Address(object, JSCell::structureIDOffset()), structureID);
     jit.xor32(prototype, structureID, transition);
     jit.urshift32(TrustedImm32(prototypeTransitionHashShift), transition);
@@ -2698,6 +2699,7 @@ static void emitAddToWeakTable(StubAssembler& jit, bool isMap)
     const GPRReg bucket = jit.allocateScratch(StubRegister::A5);
     jit.move(jit.operand(0), map);
     const GPRReg hash = thisGPR == gprOf(StubRegister::Operation) ? jit.clobberOperand(0) : jit.allocateScratch(StubRegister::Operation);
+    JumpList isPublished = branchIfPublished(jit, map);
     emitHashOfBits(jit, key, hash, other, bucket);
     jit.loadPtr(Address(map, JSWeakMap::offsetOfBuffer()), buffer);
     jit.load32(Address(map, JSWeakMap::offsetOfCapacity()), mask);
@@ -2745,6 +2747,7 @@ static void emitAddToWeakTable(StubAssembler& jit, bool isMap)
     jit.emitFunctionEpilogue();
     jit.ret();
 
+    isPublished.link(&jit);
     hasNoRoom.link(&jit);
     if (isMap)
         jit.move(jit.clobberOperand(2), operationArgumentGPR(3));

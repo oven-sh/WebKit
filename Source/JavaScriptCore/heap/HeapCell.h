@@ -114,8 +114,12 @@ inline bool mayHaveIndexingHeader(HeapCell::Kind kind)
 }
 
 class JSCell;
+class JSValue;
 
 namespace Publication {
+
+// Nothing says which threads get to native memory, so a handle publishes what it is given.
+JS_EXPORT_PRIVATE void willHoldInHandle(VM&, JSValue);
 
 // Before a store that does not go through WriteBarrier::set(). A null owner is a root that all threads use. See Publication.h.
 JS_EXPORT_PRIVATE void willStoreSlow(VM&, const JSCell* owner, JSCell*, const void* slot = nullptr);

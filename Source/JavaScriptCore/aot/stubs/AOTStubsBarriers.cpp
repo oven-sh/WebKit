@@ -49,6 +49,70 @@ Jump branchIfOwnerIsInFrame(StubAssembler& jit, GPRReg scratch)
 }
 
 // Does what Heap::addToRememberedSet() does for a black owner while no collector runs concurrently. Falls through when the segment is full, which the operation handles.
+// LocalCollector::isShared(). Its callers have no register to spare.
+static Jump branchOnSharedBit(StubAssembler& jit, CCallHelpers::ResultCondition condition, GPRReg cell)
+{
+#if CPU(X86_64)
+    constexpr GPRReg word = CCallHelpers::s_scratchRegister;
+    JumpList hasWord;
+    Jump isInBlock = jit.branchTest32(CCallHelpers::Zero, cell, TrustedImm32(PreciseAllocation::halfAlignment));
+    jit.load8(Address(cell, LocalCollector::offsetOfIsSharedFromPreciseCell()), word);
+    hasWord.append(jit.jump());
+
+    isInBlock.link(&jit);
+    jit.move(cell, word);
+    jit.and64(TrustedImm32(-static_cast<int32_t>(MarkedBlock::blockSize)), word);
+    jit.loadPtr(Address(word, LocalCollector::offsetOfHandleInBlock()), word);
+    jit.loadPtr(Address(word, LocalCollector::offsetOfSharedBitsInHandle()), word);
+    hasWord.append(jit.branchTestPtr(CCallHelpers::Zero, word));
+    jit.preserving({ cell }, [&] {
+        jit.and32(TrustedImm32(MarkedBlock::blockSize - 1), cell);
+        jit.urshift32(TrustedImm32(10), cell);
+        jit.load64(BaseIndex(word, cell, CCallHelpers::TimesEight), word);
+    });
+    jit.rotateRight64(TrustedImm32(4), cell);
+    jit.urshift64(cell, word);
+    jit.rotateRight64(TrustedImm32(60), cell);
+
+    hasWord.link(&jit);
+    return jit.branchTest32(condition, word, TrustedImm32(1));
+#else
+    // Either branch leads to C++, which asks again.
+    UNUSED_PARAM(condition);
+    UNUSED_PARAM(cell);
+    return jit.jump();
+#endif
+}
+
+static Jump branchIfKnownToBeLocal(StubAssembler& jit, GPRReg cell)
+{
+    return jit.branchTest8(CCallHelpers::NonZero, Address(cell, JSCell::cellStateOffset()), TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite)));
+}
+
+JumpList branchIfPublished(StubAssembler& jit, GPRReg cell)
+{
+    if (!jit.options().usesThreads || !Options::usePublicationBarrier())
+        return { };
+    Jump isLocal = branchIfKnownToBeLocal(jit, cell);
+    Jump isShared = branchOnSharedBit(jit, CCallHelpers::NonZero, cell);
+    isLocal.link(&jit);
+    return isShared;
+}
+
+// Nothing is marking. A grey cell is within sharedThreshold, and has been remembered.
+static void returnIfGrey(StubAssembler& jit, GPRReg owner)
+{
+    if (!jit.options().usesThreads)
+        return;
+    const Address state(owner, JSCell::cellStateOffset());
+    Jump isBlack = jit.branchTest8(CCallHelpers::Zero, state);
+    Jump isShared = branchOnSharedBit(jit, CCallHelpers::NonZero, owner);
+    jit.store8(TrustedImm32(static_cast<int32_t>(CellState::LocalGrey)), state);
+    isShared.link(&jit);
+    jit.returnToCaller();
+    isBlack.link(&jit);
+}
+
 static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scratch)
 {
 #if CPU(X86_64)
@@ -102,14 +166,23 @@ static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scra
 
 static void returnUnlessOperationRemembers(StubAssembler& jit, GPRReg owner, GPRReg scratch)
 {
+    // A confined operation can have copied elements into it.
+    JumpList isPublishedArray;
+    if (jit.options().usesThreads) {
+        Jump isNoArray = jit.branchIfNotType(owner, ArrayType);
+        isPublishedArray = branchIfPublished(jit, owner);
+        isNoArray.link(&jit);
+    }
     Jump isNotFenced = jit.branchTest8(CCallHelpers::Zero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
     jit.memoryFence();
     Jump isBlack = jit.barrierBranchWithoutFence(owner, true);
     jit.returnToCaller();
 
     isNotFenced.link(&jit);
+    returnIfGrey(jit, owner);
     returnIfMarkStackTakes(jit, owner, scratch);
     isBlack.link(&jit);
+    isPublishedArray.link(&jit);
 }
 
 static void rememberOwnerAndReturn(StubAssembler& jit, GPRReg owner)
@@ -166,56 +239,6 @@ void returnAfterAddingExtraProperty(StubAssembler& jit, GPRReg object, std::opti
     jit.jumpToStub(writeBarrier());
 }
 
-// LocalCollector::isShared(). Its callers have no register to spare.
-static Jump branchOnSharedBit(StubAssembler& jit, CCallHelpers::ResultCondition condition, GPRReg cell)
-{
-#if CPU(X86_64)
-    constexpr GPRReg word = CCallHelpers::s_scratchRegister;
-    JumpList hasWord;
-    Jump isInBlock = jit.branchTest32(CCallHelpers::Zero, cell, TrustedImm32(PreciseAllocation::halfAlignment));
-    jit.load8(Address(cell, LocalCollector::offsetOfIsSharedFromPreciseCell()), word);
-    hasWord.append(jit.jump());
-
-    isInBlock.link(&jit);
-    jit.move(cell, word);
-    jit.and64(TrustedImm32(-static_cast<int32_t>(MarkedBlock::blockSize)), word);
-    jit.loadPtr(Address(word, LocalCollector::offsetOfHandleInBlock()), word);
-    jit.loadPtr(Address(word, LocalCollector::offsetOfSharedBitsInHandle()), word);
-    hasWord.append(jit.branchTestPtr(CCallHelpers::Zero, word));
-    jit.preserving({ cell }, [&] {
-        jit.and32(TrustedImm32(MarkedBlock::blockSize - 1), cell);
-        jit.urshift32(TrustedImm32(10), cell);
-        jit.load64(BaseIndex(word, cell, CCallHelpers::TimesEight), word);
-    });
-    jit.rotateRight64(TrustedImm32(4), cell);
-    jit.urshift64(cell, word);
-    jit.rotateRight64(TrustedImm32(60), cell);
-
-    hasWord.link(&jit);
-    return jit.branchTest32(condition, word, TrustedImm32(1));
-#else
-    // Either branch leads to C++, which asks again.
-    UNUSED_PARAM(condition);
-    UNUSED_PARAM(cell);
-    return jit.jump();
-#endif
-}
-
-static Jump branchIfKnownToBeLocal(StubAssembler& jit, GPRReg cell)
-{
-    return jit.branchTest8(CCallHelpers::NonZero, Address(cell, JSCell::cellStateOffset()), TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite)));
-}
-
-JumpList branchIfPublished(StubAssembler& jit, GPRReg cell)
-{
-    if (!jit.options().usesThreads || !Options::usePublicationBarrier())
-        return { };
-    Jump isLocal = branchIfKnownToBeLocal(jit, cell);
-    Jump isShared = branchOnSharedBit(jit, CCallHelpers::NonZero, cell);
-    isLocal.link(&jit);
-    return isShared;
-}
-
 StubSignature signatureOfPublish(StubKey)
 {
     return StubSignature::withoutResult({ gprOf(StubRegister::T9), gprOf(StubRegister::T11) });
@@ -268,7 +291,18 @@ void generateRememberElement(StubAssembler& jit)
     JumpList slowPath;
     JumpList done;
 
+    // What is confined has no other reader, so it is in time to publish behind the store.
+    if (JumpList isPublished = branchIfPublished(jit, array); !isPublished.empty()) {
+        JumpList needsNothing = jit.jump();
+        isPublished.link(&jit);
+        needsNothing.append(jit.branchIfNotCell(value));
+        needsNothing.append(jit.branchTest64(CCallHelpers::Zero, value));
+        slowPath.append(branchOnSharedBit(jit, CCallHelpers::Zero, value));
+        needsNothing.link(&jit);
+    }
+
     Jump isFenced = jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
+    returnIfGrey(jit, array);
     jit.loadPtr(Address(array, JSObject::butterflyOffset()), scratch);
     Jump isTooShortForLog = jit.branch32(CCallHelpers::Below, Address(scratch, Butterfly::offsetOfVectorLength()), TrustedImm32(StoredCellLog::minVectorLengthOfOwner));
     done.append(jit.branchIfNotCell(value));

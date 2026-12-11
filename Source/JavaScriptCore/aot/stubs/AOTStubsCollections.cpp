@@ -447,6 +447,8 @@ static void emitInsert(StubAssembler& jit, const HashTableRegisters& registers, 
     if (owner == CompactTableOwner::Map)
         value = jit.operand(2);
     HashTableExits exits;
+    if (!insertsUnderLock(jit))
+        exits.unknown.append(branchIfPublished(jit, registers.owner));
     emitFindInHashTable(jit, registers, { .comparison = keyComparisonOf(jit), .findsInsertionPoint = true }, exits);
     exits.foundInCompactTable.append(exits.foundAmongWideKeys);
     if (!value) {

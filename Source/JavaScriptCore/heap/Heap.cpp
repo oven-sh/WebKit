@@ -425,8 +425,7 @@ Heap::Heap(VM& vm, HeapType heapType)
 
     m_validatesCellVisits = Options::verifyGC();
 
-    bool tracksPublication = Options::trackPublication() || Options::verifyPublication() || (Options::useUnsoundLocalCollection() && Options::runsCompiledImage());
-    if (threadsEnabled() && tracksPublication && Options::useGC()) [[unlikely]] {
+    if (Publication::isTracked()) [[unlikely]] {
         m_threadLocalCollector = makeUnique<LocalCollector>(*this);
         m_barrierThreshold = std::max(m_barrierThreshold, sharedThreshold);
     }
@@ -766,6 +765,8 @@ void Heap::protect(JSValue k)
 
     Heap& heap = vm().rootVM().heap;
     ASSERT(isCollectedWith(k.asCell()->heap()));
+    if (threadsEnabled()) [[unlikely]]
+        Publication::willHoldInHandle(vm(), k);
     SharedStateLocker locker { heap.m_threadLock };
     heap.m_protectedValues.add(k.asCell());
 }

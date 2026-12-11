@@ -27,6 +27,7 @@
 #include "WeakSet.h"
 
 #include "Heap.h"
+#include "JSArrayBuffer.h"
 #include "VM.h"
 #include "WeakSetInlines.h"
 
@@ -213,6 +214,9 @@ WeakImpl* WeakSet::allocateOnAnyThread(JSValue value, WeakHandleOwner* owner, vo
     WeakSet& set = container.weakSet();
     JSC::Heap& heap = *set.heap();
     value.asCell()->vm().heap.didAllocate(sizeof(WeakImpl));
+    // The first handle of a wrapper is that in its ArrayBuffer, which can be local.
+    if (value.asCell()->type() != ArrayBufferType || uncheckedDowncast<JSArrayBuffer>(value.asCell())->impl()->m_wrapper)
+        Publication::willHoldInHandle(value.asCell()->vm(), value);
 
     Locker locker { heap.weakBlockLock() };
     while (!set.m_currentBlock || !set.m_currentBlock->hasFreeCell()) {

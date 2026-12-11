@@ -139,8 +139,7 @@ private:
     size_t m_oldLocalBytes { 0 };
     size_t m_limitOfOldLocalBytes;
     size_t m_bytesGivenUp { 0 };
-    size_t m_bytesGivenUpSinceFullCollection { 0 };
-    size_t m_bytesPublishedInVain { 0 };
+    size_t m_bytesGivenUpInLastCycle { 0 };
     bool m_isLeftToGlobalCollector { false };
 };
 

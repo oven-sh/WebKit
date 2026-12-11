@@ -31,8 +31,8 @@ cells from it. At its end the shared bits of dead cells are cleared.
 
 ## Suspension
 
-Publishing a cell costs as much as marking it, and makes it old. If a global collection finds that more than a quarter of what was
-allocated has been published and has died, the group does without both the barrier and local collections for 16 global collections, or 64
+A thread publishes and marks by itself, while the global collector has helpers. If more than a quarter of what was allocated in a cycle
+has been published or has gone on surviving, the group does without both the barrier and local collections for 16 global collections, or 64
 if it has just resumed. `Heap::localCollector()` is null meanwhile and there are no shared bits. The last of those collections shares all
 that it has marked.
 
@@ -56,8 +56,7 @@ state at birth, or `useSuspensionOfLocalCollection` off.
 
 ## What is missing
 
-- The stubs for operations that the compiler has found confined do not publish, though their holder can be shared at run time.
-- WebAssembly stores into its objects without the barrier.
-- Handles (`Strong`, `Weak`), tasks, the tables of modules and native objects that carry a cell to another thread do not publish it.
+- Operations that the compiler finds confined are not known to publish, so a program has to be compiled with `--aot-testing=ShareEverything`.
+- A bare pointer to a cell in native memory does not publish it.
 - The root's VM, and a VM that has run the interpreter or WebAssembly, do not collect locally.
 - A barrier without a value scans a shared owner, so a loop of bulk stores into a long shared array is quadratic.

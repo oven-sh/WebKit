@@ -17,7 +17,6 @@
 #include "AOTStubsCalls.h"
 #include "AOTStubsExceptions.h"
 #include "AOTStubsPropertyKeys.h"
-#include "AOTStubsPublication.h"
 #include "CellLockAssembler.h"
 #include "FunctionRareData.h"
 #include "InternalFunction.h"
@@ -158,7 +157,6 @@ static void pushManyWithinCapacity(StubAssembler& jit, const CallRegisters& regi
     isLeftToHostFunction.append(jit.branchPtr(CCallHelpers::NotEqual, kind, Address(instanceGPR, AOT_INSTANCE_OFFSET(stubs.arrayPush))));
     isLeftToHostFunction.append(jit.branchIfNotCell(thisGPR));
     isLeftToHostFunction.append(jit.branchIfNotType(thisGPR, ArrayType));
-    isLeftToHostFunction.append(branchIfPublished(jit, thisGPR));
     JumpList doesNotFit;
     if (locks)
         isLeftToHostFunction.append(CellLockAssembler::tryLock(jit, thisGPR, kind, length));

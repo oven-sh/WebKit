@@ -30,6 +30,7 @@
 #include "ExpressionInfoInlines.h"
 #include "InstructionStream.h"
 #include "JSCJSValueInlines.h"
+#include "Publication.h"
 #include "StrongInlines.h"
 #include "UnlinkedMetadataTableInlines.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -99,7 +100,9 @@ bool UnlinkedCodeBlockGenerator::finalize(std::unique_ptr<JSInstructionStream> i
         if (Options::returnEarlyFromInfiniteLoopsForFuzzing()) [[unlikely]]
             m_codeBlock->initializeLoopHintExecutionCounter();
     }
-    m_vm.writeBarrier(m_codeBlock.get());
+    if (threadsEnabled()) [[unlikely]]
+        Publication::didFill(m_vm, m_codeBlock.get());
+    m_vm.heap.writeBarrierWithoutPublication(m_codeBlock.get());
     m_vm.heap.reportExtraMemoryAllocated(m_codeBlock.get(), m_codeBlock->m_instructions->sizeInBytes() + m_codeBlock->metadataSizeInBytes());
     return metadataOK;
 }

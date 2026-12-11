@@ -315,7 +315,6 @@ private:
     // See LocalCollector::suspendOrResume().
     unsigned m_collectionsLeftOfSuspension { 0 };
     bool m_didJustResumeLocalCollection { false };
-    bool m_publishedCellsSurvive { false };
     std::atomic<uint32_t> m_numberOfLocalCollections { 0 };
     std::unique_ptr<HelpingThreads> m_helpingThreads;
     MonotonicTime m_earliestEndOfPause;
