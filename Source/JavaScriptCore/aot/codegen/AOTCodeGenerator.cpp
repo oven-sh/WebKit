@@ -2156,6 +2156,14 @@ void CodeGenerator::findStringsReadInPlace()
         if (EdgeID handler = code().handlerOf(id))
             std::ranges::for_each(code().at(handler).arguments(), noteOtherRead);
     }
+    // Code that opens several strings tends to compare them, with more than one pass over each, and is short of registers.
+    ValueID source;
+    for (size_t index : m_stringsReadInPlace) {
+        ValueID string = code().at(ValueID(static_cast<uint32_t>(index))).stringOperand();
+        if (source && source != string)
+            return m_stringsReadInPlace.clearAll();
+        source = string;
+    }
     for (ValueID string : readOtherwise)
         m_stringsReadInPlace.clear(string.index());
 }
