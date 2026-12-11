@@ -1035,6 +1035,16 @@ void Classifier::findRaces()
 
 // The answers.
 
+// For what mayBeSteppedByRunTime() refuses. The other helpers of iterations are called by the walk, which can do without them.
+static BuiltinID helperThatRunTimeIteratesWith(const BodyValue& value)
+{
+    if (value.opcode() == Opcode::AppendSpread)
+        return Builtins::CompilerHelpersAppendIterable;
+    if (value.opcode() == Opcode::IteratorOpen && value.as<Opcode::IteratorOpen>().isDestructuring())
+        return Builtins::CompilerHelpersTakeFromIterable;
+    return { };
+}
+
 // The library is unknown code, but for the functions behind a built-in, which touch what the call of the built-in does.
 void Classifier::fillLibrary(SharingTables& tables, Sharing most)
 {
@@ -1069,6 +1079,19 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
     // The walk picks helpers by itself.
     if (most == Sharing::Shared)
         worklist.appendVector(helpers);
+    for (uint32_t index = 0; index < m_steps.size(); ++index) {
+        const StepData& step = m_flow.steps[index];
+        if (!step.isOperation || m_steps[index].sharing != Sharing::Shared)
+            continue;
+        const ActivationData& activation = m_flow.at(step.activation);
+        BodyValue value = m_flow.facts.bodies().at(activation.function).value(ValueID(step.position));
+        auto isSteppedByRunTime = [&](Object object) {
+            const BuiltinClassID classes[] { BuiltinClasses::Array, BuiltinClasses::Map, BuiltinClasses::Set, BuiltinClasses::ArrayIterator, BuiltinClasses::MapIterator, BuiltinClasses::SetIterator };
+            return isString(object) || std::ranges::contains(classes, m_flow.at(object).builtinClass);
+        };
+        if (BuiltinID helper = helperThatRunTimeIteratesWith(value); helper && !std::ranges::all_of(m_flow.objectsOf(activation.values[value.iterableOperand().index()]), isSteppedByRunTime))
+            worklist.appendVector(m_flow.functionsBehind(helper));
+    }
     BitVector shared;
     while (!worklist.isEmpty()) {
         FunctionID function = worklist.takeLast();
@@ -1082,6 +1105,8 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
                 worklist.appendVector(m_flow.functionsBehind(builtins.canonicalID(value.builtin())));
             else if (value.opcode() == Opcode::PropGet)
                 worklist.appendVector(functionsByText.get(m_program.at(value.key()).text.bits()));
+            else if (BuiltinID helper = helperThatRunTimeIteratesWith(value))
+                worklist.appendVector(m_flow.functionsBehind(helper));
         }
     }
 

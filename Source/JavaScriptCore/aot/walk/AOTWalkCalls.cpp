@@ -25,6 +25,7 @@
 #include "AOTWalkScalarReplacement.h"
 #include "AOTWalkBirths.h"
 #include "AOTTypeRelations.h"
+#include "AOTWalkSharing.h"
 #include <algorithm>
 #include <optional>
 #include <span>
@@ -790,6 +791,8 @@ bool canCallCompilerHelper(Walker& walker, FunctionID helper)
     const LinkTables& link = walker.facts().linked();
     if (!helper || helper.index() >= link.functions.size() || !walker.has(Mechanism::DirectCalls) || !link.function(helper).isReached || link.function(helper).everyCallerIsKnown)
         return false;
+    if (walker.accessesSharedState() && walker.facts().sharing().ofFunction(helper) != Sharing::Shared)
+        return false;
     const Function& callee = walker.program().at(helper);
     if (!bodyRunsWhenCalledInWalkCalls(callee.kind) || !callee.captures.isEmpty() || callee.has(FunctionFlags::TakesCallee))
         return false;
@@ -1495,12 +1498,16 @@ static bool listIsMadeForCallAloneInWalkCalls(const BodyIndex& index, ValueID li
     return appends + 1 == mentions;
 }
 
-static ValueID findListSpreadBehindArgumentsInWalkCalls(const BodyIndex& index, ValueID list, ValueID call)
+static ValueID findListSpreadBehindArgumentsInWalkCalls(const Walker& walker, ValueID list, ValueID call)
 {
+    const BodyIndex& index = walker.currentBodyIndex();
     if (!listIsMadeForCallAloneInWalkCalls(index, list, call) || index.useCount(list) != 2)
         return { };
     ValueID spread(call.index() - 1);
     if (index.isParameter(spread) || index.blockOf(spread) != index.blockOf(call) || index.opcodeOf(spread) != Opcode::AppendSpread || index.value(spread).operand(0) != list)
+        return { };
+    // The call is compiled for the copy, which no other thread has.
+    if (isSharedOperation(walker, spread))
         return { };
     return index.value(spread).as<Opcode::AppendSpread>().iterableOperand();
 }
@@ -1532,7 +1539,7 @@ static Reference findSpreadCopySource(Walker& walker, const BodyValue& call, Ref
 {
     const BodyIndex& index = walker.currentBodyIndex();
     ValueID list = call.listOperand();
-    if (!findListSpreadBehindArgumentsInWalkCalls(index, list, call.id()) || index.value(list).as<Opcode::NewArray>().elementsOperands().empty() != (written == WrittenInFrontOfListInWalkCalls::Nothing))
+    if (!findListSpreadBehindArgumentsInWalkCalls(walker, list, call.id()) || index.value(list).as<Opcode::NewArray>().elementsOperands().empty() != (written == WrittenInFrontOfListInWalkCalls::Nothing))
         return { };
     const Code& code = walker.code();
     ValueID last = findLastOperationThatIsObservedInWalkCalls(code, walker.currentBlock());
@@ -1565,7 +1572,7 @@ static std::optional<Vector<Reference, 8>> elementsOfRestList(Walker& walker, co
 {
     const BodyIndex& index = walker.currentBodyIndex();
     const Code& code = walker.code();
-    ValueID spreadList = findListSpreadBehindArgumentsInWalkCalls(index, call.listOperand(), call.id());
+    ValueID spreadList = findListSpreadBehindArgumentsInWalkCalls(walker, call.listOperand(), call.id());
     const Function& function = walker.program().at(walker.currentFunction());
     std::optional<uint32_t> entryParameter = spreadList && index.isParameter(spreadList) ? index.block(entryBlock).indexOfParameter(spreadList) : std::nullopt;
     bool isRestParameter = entryParameter && function.entryParameterKind(*entryParameter) == EntryParameter::Parameter && *entryParameter - function.firstParameterIndex() >= function.numberOfPositionalParameters();
@@ -1650,7 +1657,7 @@ bool hasKnownSpreadElements(Walker& walker, const BodyValue& call, ValueID befor
     if (call.opcode() != Opcode::CallList)
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
-    ValueID spreadList = findListSpreadBehindArgumentsInWalkCalls(index, call.as<Opcode::CallList>().listOperand(), call.id());
+    ValueID spreadList = findListSpreadBehindArgumentsInWalkCalls(walker, call.as<Opcode::CallList>().listOperand(), call.id());
     if (!spreadList || (!index.isParameter(spreadList) && spreadList.index() >= before.index()))
         return false;
     Reference spread = walker.referenceOf(spreadList);
@@ -1664,7 +1671,7 @@ bool listSpreadBehindArgumentsIsRestListOf(Walker& walker, const BodyValue& call
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
     ValueID list = call.as<Opcode::CallList>().listOperand();
-    ValueID spreadList = findListSpreadBehindArgumentsInWalkCalls(index, list, call.id());
+    ValueID spreadList = findListSpreadBehindArgumentsInWalkCalls(walker, list, call.id());
     if (!spreadList || index.value(list).as<Opcode::NewArray>().elementsOperands().size() != callee.numberOfPositionalParameters())
         return false;
     return spreadAppendsElementsOfListAsMade(walker, spreadList);
@@ -1699,7 +1706,7 @@ static bool walkCallListInWalkCalls(Walker& walker, const BodyValue& call)
         request.arguments = elements.span();
     } else {
         if (listSpreadBehindArgumentsIsRestListOf(walker, call, request.callee)) {
-            ValueID spreadList = findListSpreadBehindArgumentsInWalkCalls(index, list, call.id());
+            ValueID spreadList = findListSpreadBehindArgumentsInWalkCalls(walker, list, call.id());
             for (ValueID element : index.value(list).as<Opcode::NewArray>().elementsOperands()) {
                 Reference reference = walker.referenceOf(element);
                 if (!reference)
