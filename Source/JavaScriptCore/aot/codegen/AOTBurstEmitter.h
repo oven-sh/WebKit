@@ -27,6 +27,7 @@ public:
 
     void setTurnsLeft(int32_t, bool clearsPauses = false);
     void checkCall(const OperationContext&, std::optional<AOT::Entry>, bool mayCollect);
+    void generateBegin(const ValueContext&);
     void generateGuard(const ValueContext&);
     void generateEnd(const ValueContext&);
     void generateAccess(const ValueContext&, const Bursts::Part&);
@@ -40,6 +41,8 @@ private:
     Machine::PatchOperation* patchOfCounter();
     Machine::PatchOperation* barrier(LType);
     void pause(const ValueContext& guard, bool mayStop, BlockEdge ended);
+    LValue lookUp(ValueID);
+    LValue lastAnswerOf(ValueID lookup);
     void tryHoldInLine(CellPointer list, const Bursts::Part&, LBasicBlock otherwise);
     LValue isWorthAskingToHold(CellPointer list, const Bursts::Part&);
     void hold(const ValueContext&, const Bursts::Part&, BlockEdge failed);

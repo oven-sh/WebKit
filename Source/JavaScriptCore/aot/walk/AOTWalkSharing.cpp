@@ -160,6 +160,7 @@ struct SharingLedger {
     HashSet<std::pair<SharingSite, uint64_t>> sharedLists;
     unsigned numberOfTestsOfFirstStores { 0 };
     bool readsForGuess { false };
+    bool readsMethodForLook { false };
     bool hasSharedOperands { false };
 
     HashMap<SharingSite, SharingRestraint> restraints;
@@ -579,6 +580,7 @@ private:
     Vector<Operand, 6> m_operands;
     LocationMasks m_touched;
     uint32_t m_firstRecord;
+    unsigned m_numberOfOwnArms { 0 };
     SharingRestraint m_restraint;
     bool m_isShared { false };
     bool m_hasStored { false };
@@ -586,6 +588,8 @@ private:
     bool m_hasEnteredCallee { false };
     bool m_hasTestedShape { false };
     bool m_mayReadMember { false };
+    // The rest of the operation counts on the guards that it asked for that read, so they are forgotten only behind it.
+    bool m_hasReadMemberForLook { false };
 };
 
 bool SharedAccessScope::isInBuiltinCalledForOneThread(const Walker& walker)
@@ -692,8 +696,12 @@ bool SharedAccessScope::walk(const BodyValue& value)
         m_outer->m_wasWalkedInArms = true;
         m_hasTestedShape = m_outer->m_hasTestedShape;
         m_firstRecord = m_outer->m_firstRecord;
+        m_hasReadMemberForLook = m_outer->m_hasReadMemberForLook;
+        m_numberOfOwnArms = m_outer->m_numberOfOwnArms + 1;
     } else if (m_outer && m_outer->m_numberOfFrames < m_numberOfFrames)
         m_outer->m_hasEnteredCallee = true;
+    if (!standsInOwnArm && m_outer && m_outer->m_hasReadMemberForLook)
+        forgetGuardsOfPublishedClasses(walker);
 
     bool isTakenAsShared = m_restraint >= SharingRestraint::TakenAsShared;
     m_isShared = isTakenAsShared || isSharedOperation(walker, value.id());
@@ -746,7 +754,9 @@ bool SharedAccessScope::walk(const BodyValue& value)
     bool hasWalkedArms = false;
     {
         std::optional<SetForScope<bool>> withoutGuesses;
-        if (m_restraint >= SharingRestraint::WithoutGuesses)
+        // A look that forgets what it has itself shown would be opened again in its own arm, as deep as the walk can nest.
+        static constexpr unsigned mostOwnArms = 12;
+        if (m_restraint >= SharingRestraint::WithoutGuesses || m_numberOfOwnArms >= mostOwnArms)
             withoutGuesses.emplace(walker.m_opensGuesses, false);
         if (isLeftAsWritten)
             walker.copy(value);
@@ -773,10 +783,10 @@ void SharedAccessScope::finish()
         LocationMasks interference = interferenceAtSharedAccess(walker, value, UseOfInterference::Loops);
         recordInterference(walker, interference);
         m_touched.merge(interference);
-        if (m_heapsLeftToBurst && withoutWhatBurstHoists(walker, interference).isEmpty())
-            m_firstRecord = burstWhoseTurnsAreWalked(walker)->begin.index();
-
         Reference answer = cellOfSharedAccess(walker, walker.referenceOf(value.id()));
+        bool isDataProperty = answer && answer.isValue() && Bursts::looksUpDataProperty(walker.program(), walker.code().at(answer.id()));
+        if (m_heapsLeftToBurst && withoutWhatBurstHoists(walker, isDataProperty ? interference.without(heapsOfSharedBuiltins) : interference).isEmpty())
+            m_firstRecord = burstWhoseTurnsAreWalked(walker)->begin.index();
         static constexpr OpcodeSet answersOfLink { Opcode::NewClosure, Opcode::GetBuiltinValue };
         bool isOlder = answer && answer.isValue() && resultRuleOf(value.opcode()) != ResultRule::None && answer.id().index() < m_firstRecord && !walker.code().isConstant(answer.id()) && !answersOfLink.contains(walker.code().at(answer.id()).opcode);
         if (isOlder && m_heapsLeftToBurst && burstWhoseTurnsAreWalked(walker)->confirmedGuesses.contains(answer))
@@ -789,7 +799,7 @@ void SharedAccessScope::finish()
         forget(m_touched);
     }
 
-    if (Reference answer = m_heapsLeftToBurst && resultRuleOf(value.opcode()) != ResultRule::None ? walker.referenceOf(value.id()) : Reference(); answer && mayBeObjectForSharedAccess(walker, answer))
+    if (Reference answer = m_heapsLeftToBurst && resultRuleOf(value.opcode()) != ResultRule::None ? walker.referenceOf(value.id()) : Reference(); m_hasReadMemberForLook || (answer && mayBeObjectForSharedAccess(walker, answer)))
         forgetGuardsOfPublishedClasses(walker);
     if (m_hasStored)
         walker.state().forbidRestart();
@@ -1041,10 +1051,13 @@ void SharedAccessScope::forgetGuardsOfPublishedClasses(Walker& walker)
 
 void SharedAccessScope::didBuild(Walker& walker, const Draft& draft, const Effects& effects)
 {
-    if (mayReceiveObject(walker, draft, effects) || (draft.opcode == Opcode::GetArrayElement && isInBurstOverLists(walker) && !isNumericStorage(draft.arrayStorage())))
-        forgetGuardsOfPublishedClasses(walker);
-
     SharedAccessScope* scope = current(walker);
+    if (mayReceiveObject(walker, draft, effects) || (draft.opcode == Opcode::GetArrayElement && isInBurstOverLists(walker) && !isNumericStorage(draft.arrayStorage()))) {
+        if (scope && scope->m_value && (draft.opcode == Opcode::GetAssignedMember || walker.m_sharing.ledger->readsMethodForLook))
+            scope->m_hasReadMemberForLook = true;
+        else
+            forgetGuardsOfPublishedClasses(walker);
+    }
     Entry entry { .kind = Entry::Kind::Fault, .opcode = draft.opcode, .record = ValueID(walker.code().numberOfValues() - 1) };
     bool isShared = draft.isShared || (scope && scope->isLeftToBurst(draft, effects) && scope->meetsOtherThreads(draft, effects));
     bool reliesOnBurst = isShared && burstWhoseTurnsAreWalked(walker) && !effects.mayRunOtherCode();
@@ -1634,6 +1647,12 @@ Reference SharedAccesses::readForGuessOfBurst(Walker& walker, const ScopedLambda
 {
     SetForScope readsForGuess(walker.m_sharing.ledger->readsForGuess, true);
     return read();
+}
+
+Reference SharedAccesses::readMethodForLook(Walker& walker, Draft&& read, const Effects& effects)
+{
+    SetForScope readsMethod(walker.m_sharing.ledger->readsMethodForLook, true);
+    return walker.build(WTF::move(read), &effects);
 }
 
 void SharedAccesses::didConfirmGuessOfBurst(Walker& walker, Reference guessed)

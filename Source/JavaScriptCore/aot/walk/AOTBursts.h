@@ -28,6 +28,8 @@ public:
     // For a shared list these have no code while any list is held.
     static constexpr OpcodeSet hints { Opcode::ConvertToDoubleStorage, Opcode::PrefetchElements };
 
+    static bool looksUpDataProperty(const Program&, const Operation&);
+
     struct Part {
         std::optional<uint8_t> slotTaken; // By a test, which fails if it cannot.
         uint16_t slotsOfOtherLists { 0 }; // It also fails if one of these has the same list.
@@ -36,6 +38,8 @@ public:
         bool isWatched { false };
         uint8_t numberOfSlots { 0 }; // Of an EndBurst.
         Vector<ValueID> watched; // Of a BurstGoesOn: what was read in front of the loop, and other threads may write.
+        Vector<ValueID> lookups; // Of a BeginBurst: they are made there, since they may lock.
+        bool isMadeAtBegin { false };
     };
     // A shared operation that has one gets the code that it has without threads.
     const Part* find(ValueID) const;

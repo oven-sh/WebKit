@@ -32,6 +32,8 @@ public:
     static Reference simplifyAccessToElements(Walker&, Draft&);
     // For a list that the walk has made to keep state in.
     static Reference buildAccessToPrivateList(Walker&, Draft&&);
+    // The guards that the look has asked hold until the operation being walked is over.
+    static Reference readMethodForLook(Walker&, Draft&&, const Effects&);
     static void willBuild(Walker&, Draft&, const Effects&);
     static void willBuild(Walker&, TerminatorDraft&, const Effects&);
     static void didBuild(Walker&, const Draft&, const Effects&);

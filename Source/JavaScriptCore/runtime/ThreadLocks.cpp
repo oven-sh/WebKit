@@ -10,6 +10,7 @@
 #include "AOTSharingCheck.h"
 #include "AOTStripedTable.h"
 #include "CellLockOrderValidation.h"
+#include "EnsureStillAliveHere.h"
 #include "JSCInlines.h"
 #include "LoopHolds.h"
 #include "VMGroup.h"
@@ -1024,17 +1025,13 @@ void LoopHolds::giveBack()
     m_isInUse = false;
 }
 
-bool LoopHolds::tryHold(JSCell* cell, unsigned index, Request request)
+bool LoopHolds::tryHold(JSCell* cell, unsigned index, OptionSet<Request> request)
 {
     using namespace ThreadLocksInternal;
     ASSERT(!ThreadLocks::holdsAny());
     Word& word = ThreadLocks::wordOf(cell);
     Slot& slot = m_slots[index];
     slot.store(nullptr, std::memory_order_release);
-    if (request == Request::StableLength) {
-        Ownership::tryCloseForLoop(cell);
-        return false;
-    }
     if (m_fencesLeft < 0) {
         m_fencesLeft = fencesWorthFencingAllCores;
         if (int32_t expected = fences; Ownership::canFenceAllCores())
@@ -1056,8 +1053,14 @@ bool LoopHolds::tryHold(JSCell* cell, unsigned index, Request request)
             continue;
         slot.store(cell);
         if ((word.load() & lockBits) == sharedBit) {
+            // In this order: a list that another thread is closing has lost its tag before the last append is over.
+            if (Ownership::isOn() && request.contains(Request::StableLength) && (Ownership::isWrittenByAll(Ownership::tagOf(cell)) || word.load() & heldBit)) {
+                slot.store(nullptr, std::memory_order_release);
+                Ownership::tryCloseForLoop(cell);
+                return false;
+            }
             // One loop over a short list does not pay for this call, so only those that are looped over often get the bit.
-            if (!wasShared && request == Request::List && hasIndexedProperties(cell->indexingType()) && asObject(cell)->butterflyWithoutLock()->publicLength() < shortestListNeverRefused)
+            if (!wasShared && !request.contains(Request::Row) && hasIndexedProperties(cell->indexingType()) && asObject(cell)->butterflyWithoutLock()->publicLength() < shortestListNeverRefused)
                 m_refusalsOfShortLists = 16 + ++m_jitter % 23;
             return true;
         }
@@ -1099,7 +1102,7 @@ void LoopHolds::tellHoldersThatListMayHaveGrown(JSCell* cell)
 
 void LoopHolds::keepHoldWithoutTag(JSCell* cell)
 {
-    if (cell->type() == ArrayType && std::ranges::any_of(m_slots, [&](JSCell* held) { return held == cell; }))
+    if (cell->type() == ArrayType && std::ranges::any_of(m_slots, [&](JSCell* held) { return revocableHoldOf(held) == revocableHoldOf(cell); }))
         ThreadLocks::wordOf(cell).fetch_or(ThreadLocks::sharedBit);
 }
 
@@ -1150,6 +1153,26 @@ void LoopHolds::didStopOtherThreads()
     ++s_numberOfStopsForAnyChange;
 }
 
+void LoopHolds::lend()
+{
+    ASSERT(!m_numberOfListsLent);
+    for (Slot& slot : m_slots) {
+        if (JSCell* cell = slot.load(std::memory_order_relaxed)) {
+            slot.store(revocableHoldOf(cell));
+            ++m_numberOfListsLent;
+        }
+    }
+}
+
+bool LoopHolds::takeBack()
+{
+    for (Slot& slot : m_slots) {
+        if (JSCell* lent = slot.load())
+            m_numberOfListsLent -= slot.compare_exchange_strong(lent, std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(lent) - 1));
+    }
+    return !std::exchange(m_numberOfListsLent, 0);
+}
+
 bool LoopHolds::stopAtSafepoint(VM& vm)
 {
     // The collector drops the tags.
@@ -1165,22 +1188,15 @@ bool LoopHolds::stopAtSafepoint(VM& vm)
         if (held && !(ThreadLocks::wordOf(held).load() & ThreadLocks::sharedBit))
             ThreadLocks::wordOf(held).fetch_or(ThreadLocks::sharedBit);
     }
-    for (unsigned i = 0; i < numberOfSlots; ++i) {
-        if (JSCell* cell = cells[i])
-            m_slots[i].store(revocableHoldOf(cell));
-    }
+    lend();
 
     uint64_t numberOfStops = s_numberOfStopsForAnyChange.load();
     vm.traps().handleTraps(VMTraps::NeedSafepoint);
     bool nothingHasChanged = numberOfStops == s_numberOfStopsForAnyChange.load();
 
-    for (unsigned i = 0; i < numberOfSlots; ++i) {
-        if (JSCell* cell = cells[i]) {
-            JSCell* expected = revocableHoldOf(cell);
-            nothingHasChanged &= m_slots[i].compare_exchange_strong(expected, cell);
-        }
-    }
-    return nothingHasChanged;
+    for (JSCell* cell : cells)
+        ensureStillAliveHere(cell);
+    return takeBack() && nothingHasChanged;
 }
 
 void ThreadLocks::lockCell(Word& word)

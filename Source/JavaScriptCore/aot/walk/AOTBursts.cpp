@@ -22,6 +22,11 @@ auto Bursts::find(ValueID id) const -> const Part*
     return found == m_parts.end() ? nullptr : &found->value;
 }
 
+bool Bursts::looksUpDataProperty(const Program& program, const Operation& read)
+{
+    return read.opcode == Opcode::GetValueAtSiteOrAbsent && program.nameClassOf(read.key()) != NameClass::Length && program.nameClassOf(read.key()) != NameClass::LastIndex;
+}
+
 void Bursts::noteAccess(ValueID id, const LocationMasks& reads, const LocationMasks& writes)
 {
     m_accesses.set(id.index(), Access { reads, writes });
@@ -83,6 +88,32 @@ void Bursts::addEnds(Code& code, Burst& burst)
 
 static constexpr OpcodeSet readsForUndoingInBursts { Opcode::GetOwnDoubleIndex, Opcode::GetOwnInt32Index, Opcode::GetElementWord };
 
+// Only the low half of the distance counts, since a sum may have been cut to 32 bits.
+static bool positionsDifferForBursts(const Code& code, const Operation& one, const Operation& other)
+{
+    static constexpr OpcodeSet havePositions { Opcode::GetArrayElement, Opcode::IsElementPresent, Opcode::PutContiguousIndex, Opcode::PutDoubleIndex };
+    if (!havePositions.contains(one.opcode) || !havePositions.contains(other.opcode))
+        return false;
+    auto split = [&](ValueID id) -> std::pair<ValueID, uint32_t> {
+        static constexpr OpcodeSet steps { Opcode::Increment, Opcode::Decrement };
+        static constexpr OpcodeSet sums { Opcode::Add, Opcode::Sub };
+        for (uint32_t offset = 0;; id = code.at(id).operand(0)) {
+            id = code.valueBehindNames<valuePreservingOpcodes>(id);
+            const Operation& term = code.at(id);
+            if (term.opcode == Opcode::Integer)
+                return { ValueID(), offset + static_cast<uint32_t>(term.integer()) };
+            bool addsConstant = steps.contains(term.opcode) || (sums.contains(term.opcode) && code.at(term.operand(1)).opcode == Opcode::Integer);
+            if (!addsConstant || term.form() != OperatorForm::Integers)
+                return { id, offset };
+            uint32_t step = steps.contains(term.opcode) ? 1 : static_cast<uint32_t>(code.at(term.operand(1)).integer());
+            offset += term.opcode == Opcode::Add || term.opcode == Opcode::Increment ? step : -step;
+        }
+    };
+    auto [first, firstOffset] = split(one.positionOperand());
+    auto [second, secondOffset] = split(other.positionOperand());
+    return first == second && firstOffset != secondOffset;
+}
+
 // Another thread may see a store, so none is undone. It is made behind the last test that can restart the turn instead.
 bool Bursts::delayUndoableStores(Code& code, Burst& burst)
 {
@@ -131,7 +162,7 @@ bool Bursts::delayUndoableStores(Code& code, Burst& burst)
         for (ValueID read : accesses) {
             // What is read only to be put back is dropped with the undoing store.
             bool isForUndoing = burst.undoingStores.containsIf([&](ValueID undo) { return code.at(undo).valueOperand() == read; }) && readsForUndoingInBursts.contains(code.at(read).opcode);
-            if (read.index() < store.index() || !m_accesses.get(read.index()).writes.isEmpty() || isForUndoing)
+            if (read.index() < store.index() || !m_accesses.get(read.index()).writes.isEmpty() || isForUndoing || positionsDifferForBursts(code, code.at(read), code.at(store)))
                 continue;
             if (!code.at(read).hasSharedMark() || listOf(read) == listOf(store))
                 return false;
@@ -158,6 +189,7 @@ public:
         , m_code(code)
         , m_burst(burst)
         , m_begin(code.blockOf(burst.begin))
+        , m_listsThatMustDiffer(burst.listsThatMustDiffer)
     {
     }
 
@@ -183,6 +215,7 @@ private:
     bool readSamePlace(const Operation&, const Operation&) const;
     bool believesOneLengthOf(ValueID list) const;
     void followHolds();
+    void followLookup(ValueID, Holds);
     void followAccessOfList(ValueID, Holds&, uint16_t& takenByBranch);
     BitVector blocksReachedFrom(BlockID, const BitVector& among) const;
     void findWhatIsWatched(ValueID guard);
@@ -195,6 +228,8 @@ private:
     const Bursts::Burst& m_burst;
     BlockID m_begin;
     Vector<ValueID> m_lists; // By slot.
+    Vector<std::pair<ValueID, ValueID>> m_listsThatMustDiffer;
+    Vector<ValueID> m_lookups;
     String m_fault;
 };
 
@@ -307,6 +342,19 @@ void BurstChecker::followAccessOfList(ValueID id, Holds& holds, uint16_t& takenB
     takenByBranch = 1 << slot;
 }
 
+void BurstChecker::followLookup(ValueID id, Holds holds)
+{
+    m_lookups.appendIfNotContains(id);
+    if (!holds.perhapsAny)
+        return;
+    ValueID holder = rootOf(m_code.at(id).objectOperand());
+    Representation form = m_code.at(holder).representation;
+    if (m_code.isConstant(holder) || Bursts::contains(m_code, m_burst, holder) || (form != Representation::JSValue && form != Representation::Cell) || (m_types.at(m_code.at(holder).type).primitives & Primitive::Absent))
+        return fail(id, "may lock while a list is held"_s);
+    partOf(id).isMadeAtBegin = true;
+    partOf(m_burst.begin).lookups.appendIfNotContains(id);
+}
+
 void BurstChecker::followHolds()
 {
     Bursts::ByIndex<Holds> atStart;
@@ -321,6 +369,10 @@ void BurstChecker::followHolds()
             const Operation& operation = m_code.at(id);
             if (canLeaveRopeAlone(operation)) {
                 partOf(id);
+                continue;
+            }
+            if (operation.hasSharedMark() && Bursts::looksUpDataProperty(m_program, operation)) {
+                followLookup(id, holds);
                 continue;
             }
             if (!isBrief(operation))
@@ -378,7 +430,7 @@ BitVector BurstChecker::blocksReachedFrom(BlockID from, const BitVector& among) 
 
 bool BurstChecker::readSamePlace(const Operation& one, const Operation& other) const
 {
-    static constexpr OpcodeSet readsOfSlots { Opcode::GetSlot, Opcode::GetSlotOrUndefined };
+    static constexpr OpcodeSet readsOfSlots { Opcode::GetSlot, Opcode::GetSlotOrUndefined, Opcode::GetValueAtSiteOrAbsent };
     static constexpr OpcodeSet readsOfElements { Opcode::GetArrayElement, Opcode::GetOwnDoubleIndex, Opcode::GetOwnInt32Index };
     auto areBoth = [&](OpcodeSet opcodes) { return opcodes.contains(one.opcode) && opcodes.contains(other.opcode); };
     auto haveSameOperand = [&](unsigned index) {
@@ -433,14 +485,20 @@ void BurstChecker::findWhatIsWatched(ValueID guard)
             return fail(id, "holds another row in each turn only to read it"_s);
     }
 
-    auto mayBeTakenForSameList = [&](ValueID store, ValueID read) {
-        return m_code.at(read).opcode != Opcode::GetArrayElement || m_code.at(read).arrayStorage() != ArrayStorage::Contiguous || rootOf(m_code.at(store).operand(0)) == rootOf(m_code.at(read).operand(0));
-    };
+    auto listOf = [&](ValueID access) { return Bursts::accessesOfHeldLists.contains(m_code.at(access).opcode) ? rootOf(m_code.at(access).operand(0)) : ValueID(); };
     for (ValueID read : watched) {
         // The turns would carry their own value, and miss it when another thread puts the first one back.
-        auto storesToSameList = [&](ValueID store) { return accessOf(store).writes.contains(AbstractHeap::Elements) && mayBeTakenForSameList(store, read); };
-        if (accessOf(read).reads.overlaps(written.without({ AbstractHeap::Elements })) || (accessOf(read).reads.overlaps(written) && shared.containsIf(storesToSameList)))
+        if (accessOf(read).reads.overlaps(written.without({ AbstractHeap::Elements })))
             return fail(read, "reads in front what the turns write"_s);
+        for (ValueID store : accessOf(read).reads.overlaps(written) ? shared.span() : std::span<const ValueID>()) {
+            if (!accessOf(store).writes.contains(AbstractHeap::Elements))
+                continue;
+            if (!listOf(read) || !listOf(store) || listOf(read) == listOf(store))
+                return fail(read, "reads in front what the turns write"_s);
+            bool readsRow = m_code.at(read).opcode == Opcode::GetArrayElement && m_code.at(read).arrayStorage() == ArrayStorage::Contiguous;
+            if (!readsRow)
+                m_listsThatMustDiffer.append({ listOf(read), listOf(store) });
+        }
         // What the front has found out about one would be believed of the other.
         if (shared.containsIf([&](ValueID other) { return other != read && readSamePlace(m_code.at(read), m_code.at(other)); }))
             return fail(read, "is read a second time"_s);
@@ -485,18 +543,13 @@ String BurstChecker::findFault()
         partOf(end).numberOfSlots = m_lists.size();
 
     BitVector withoutGuard = m_burst.blocks;
+    Vector<ValueID> testsThatHold;
     for (size_t block : m_burst.blocks) {
         for (ValueID id : m_code.isReached(BlockID(block)) ? valuesOf(BlockID(block)) : std::span<const ValueID>()) {
             if (!m_fault.isNull())
                 return m_fault;
-            if (const Bursts::Part* part = m_bursts.find(id); part && part->slotTaken) {
-                partOf(id).listMayGrow = believesOneLengthOf(m_lists[*part->slotTaken]);
-                for (auto [one, other] : m_burst.listsThatMustDiffer) {
-                    ValueID list = m_lists[*part->slotTaken];
-                    if (size_t slot = one == list ? m_lists.find(other) : other == list ? m_lists.find(one) : notFound; slot != notFound)
-                        partOf(id).slotsOfOtherLists |= 1 << slot;
-                }
-            }
+            if (const Bursts::Part* part = m_bursts.find(id); part && part->slotTaken)
+                testsThatHold.append(id);
             if (m_code.at(id).opcode != Opcode::BurstGoesOn)
                 continue;
             const Terminator& end = m_code.at(BlockID(block)).terminator;
@@ -505,6 +558,19 @@ String BurstChecker::findFault()
             withoutGuard.clear(block);
             findWhatIsWatched(id);
         }
+    }
+    for (ValueID test : testsThatHold) {
+        Bursts::Part& part = partOf(test);
+        ValueID list = m_lists[*part.slotTaken];
+        part.listMayGrow = believesOneLengthOf(list);
+        for (auto [one, other] : m_listsThatMustDiffer) {
+            if (size_t slot = one == list ? m_lists.find(other) : other == list ? m_lists.find(one) : notFound; slot != notFound)
+                part.slotsOfOtherLists |= 1 << slot;
+        }
+    }
+    for (ValueID lookup : m_lookups) {
+        if (m_fault.isNull() && (!partOf(lookup).isWatched || partOf(lookup).isInTurn))
+            fail(lookup, "is not in front of the loop"_s);
     }
     for (size_t block : withoutGuard) {
         if (m_code.isReached(BlockID(block)) && m_code.at(BlockID(block)).isLoopHead && blocksReachedFrom(BlockID(block), withoutGuard).get(block))
