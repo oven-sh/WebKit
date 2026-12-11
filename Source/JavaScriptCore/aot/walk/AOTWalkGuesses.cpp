@@ -2415,7 +2415,7 @@ LayoutID Walker::onlyLayoutInSightWithAllNames(std::span<const PropertyKeyID> na
         LayoutID found;
         bool areSeveral = false;
         auto take = [&](LayoutID layout) {
-            if (layout == beside || (asksInstancesAlone && !layouts.isInstance(layout)))
+            if (layout == beside || !plan().isAllocatable(layout) || (asksInstancesAlone && !layouts.isInstance(layout)))
                 return;
             if (!found || givesWayTo(found, layout))
                 found = layout;
@@ -2455,7 +2455,7 @@ LayoutID Walker::onlyLayoutInSightWithAllNames(std::span<const PropertyKeyID> na
     auto findInImporters = [&]() -> std::optional<LayoutID> {
         LayoutID found;
         for (uint32_t layout : holders) {
-            if (LayoutID(layout) == beside || !layouts.mayHaveAll(layout, filter) || !layouts.hasAll(layout, names))
+            if (LayoutID(layout) == beside || !plan().isAllocatable(LayoutID(layout)) || !layouts.mayHaveAll(layout, filter) || !layouts.hasAll(layout, names))
                 continue;
             if (found || !layouts.isWrittenInImporterOf(own, layout))
                 return std::nullopt;
