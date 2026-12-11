@@ -2222,6 +2222,36 @@ static void testInstanceOfRemembersOrdinaryConstructors()
     }
 
     {
+        uint32_t otherID = PropertyReads::structureID;
+        do {
+            otherID += 16;
+        } while (PlaceOfOrdinaryConstructor::indexFor(otherID) != PlaceOfOrdinaryConstructor::indexFor(PropertyReads::structureID));
+        FakeHolder otherConstructor;
+        otherConstructor.setHeader(otherID, JSFunctionType);
+        otherConstructor.at<uint8_t>(JSCell::typeInfoFlagsOffset()) = ImplementsDefaultHasInstance;
+        otherConstructor.property(FakeHolder::inlineOffset) = otherPrototypeObject.address();
+        forgetPlaces();
+        reads.clear();
+        for (StructureID each : { id, std::bit_cast<StructureID>(otherID) }) {
+            reads.fileBesideOthers(Slot::createInStorage(each, Slot::Kind::Value, Slot::dependsOnChain, cellAt(functionPrototype.address()), FakeHolder::inlineOffset), words.hasInstanceUID);
+            reads.fileBesideOthers(Slot::createInStorage(each, Slot::Kind::Value, Slot::isOwn, nullptr, FakeHolder::inlineOffset), words.prototypeUID);
+        }
+        auto askBoth = [&] {
+            StubRun run = ask(value.address());
+            StubRun runOfOther = runner.run(instanceOf(InstanceOfOperand::Constructor), { value.address(), otherConstructor.address() });
+            return !run.calledOperation && run.result == 1 && !runOfOther.calledOperation && !runOfOther.result;
+        };
+        uint64_t prototypeOfValues = std::exchange(structureOfValues.at<uint64_t>(Structure::prototypeOffset()), objectPrototype.address());
+        constructor.property(FakeHolder::inlineOffset) = objectPrototype.address();
+        AOT_TEST_CHECK(askBoth());
+        reads.clear();
+        AOT_TEST_CHECK(askBoth() && askBoth());
+        structureOfValues.at<uint64_t>(Structure::prototypeOffset()) = prototypeOfValues;
+        constructor.property(FakeHolder::inlineOffset) = prototypeObject.address();
+        forgetPlaces();
+    }
+
+    {
         std::span filters = instance.prototypeChainFilters();
         struct {
             FakeObject<sizeof(Structure)> ofValues;

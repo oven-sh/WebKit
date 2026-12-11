@@ -149,8 +149,14 @@ bool isAddressRandomizationDisabled()
 {
     using AddressRandomization = Config::AddressRandomization;
     if (g_wtfConfig.addressRandomization == AddressRandomization::NotAsked) {
-        int persona = personality(0xffffffff);
-        g_wtfConfig.addressRandomization = persona != -1 && persona & ADDR_NO_RANDOMIZE ? AddressRandomization::Disabled : AddressRandomization::Enabled;
+        // Some seccomp filters kill a process that calls personality().
+        unsigned long persona = 0;
+        if (FILE* file = fopen("/proc/self/personality", "r")) {
+            if (fscanf(file, "%lx", &persona) != 1)
+                persona = 0;
+            fclose(file);
+        }
+        g_wtfConfig.addressRandomization = persona & ADDR_NO_RANDOMIZE ? AddressRandomization::Disabled : AddressRandomization::Enabled;
     }
     return g_wtfConfig.addressRandomization == AddressRandomization::Disabled;
 }
