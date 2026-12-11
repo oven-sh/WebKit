@@ -135,11 +135,13 @@ LValue SharedElementEmitter::inSectionOfOwner(Ownership::Owned kind, std::span<c
     section->effects.exitsSideways = false;
     section->effects.mayCollect = false;
     section->effects.terminal = true;
-    section->setRunsWithoutFrame(true);
+    // The section of asOwner() goes on behind this, where a frame that is set up late would poll.
+    const bool endsHere = kind != Ownership::Owned::Cell && kind != Ownership::Owned::ReadableCell;
+    section->setRunsWithoutFrame(endsHere);
     for (LValue operand : operands)
         section->appendSomeRegister(operand);
     section->clobber(RegisterSet::macroClobberedGPRs());
-    section->numGPScratchRegisters = kind != Ownership::Owned::Cell && kind != Ownership::Owned::ReadableCell;
+    section->numGPScratchRegisters = endsHere;
     section->resultConstraints = { Machine::ValueRep::SomeEarlyRegister };
     m_out.m_block->setSuccessors(normalEdge(passed), unlikelyEdge(otherwise));
     section->setGenerator([kind, emit](CCallHelpers& jit, const Machine::PatchParameters& params) {
