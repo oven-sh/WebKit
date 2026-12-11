@@ -379,6 +379,7 @@ private:
     // For pacing a small heap.
     MonotonicTime m_endOfLastFullCollection { m_endOfLastCollection };
     Seconds m_lengthOfFullCollection;
+    size_t m_mostBytesForThreads { 0 };
     size_t m_bytesMarkedByLastEden { 0 };
     size_t m_bytesPromotedSinceFullCollection { 0 };
     double m_partOfPromotedThatDies { 1 };

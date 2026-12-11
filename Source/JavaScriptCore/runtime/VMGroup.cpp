@@ -926,6 +926,7 @@ void VMGroup::updateBytesForThreads(double costOfPausesInBytes)
     // The first gets no more than makes up for the second heap that its pauses have to look at.
     if (cores)
         limit += std::min<size_t>(limitPerThread, 4 * MB) + (cores - 1) * limitPerThread;
+    m_mostBytesForThreads = limit;
 
     double wanted = costOfPausesInBytes * runningTimePerPausedTime;
     if (heapIsSmall()) {
@@ -1004,9 +1005,10 @@ void VMGroup::updateBytesAllowedPerCycle()
         rootHeap.m_shouldDoFullCollection |= fullCollectionOfSmallHeapIsDue();
         if (rootHeap.m_shouldDoFullCollection)
             allowed = std::min(allowed, m_limitOfEden / 2);
-        size_t alive = rootHeap.m_sizeAfterLastFullCollect;
-        m_bytesAllowedWithoutLimitOfEden.store(std::min(bytesAllowedWithoutLimitOfEden(), std::max(m_limitOfEden, alive)));
-        m_bytesAllowedWithoutThreads.store(std::max(smallestEden, alive / 4));
+        m_bytesAllowedWithoutThreads.store(std::max(smallestEden, rootHeap.m_sizeAfterLastFullCollect / 4));
+        // Marking stays concurrent for as long as it would with the largest eden.
+        SetForScope keepDecision { rootHeap.m_shouldDoFullCollection, false };
+        m_bytesAllowedWithoutLimitOfEden.store(rootHeap.bytesAllowedPerCycleOfGroup(std::max(m_mostBytesForThreads, m_bytesForThreads)));
     }
     m_bytesAllowed.store(allowed);
     m_bytesWhenPauseIsOverdue.store(allowed + allowed / 8);
@@ -1178,7 +1180,7 @@ MonotonicTime VMGroup::stopForPause()
 // eden is far past its limit. Once they are not much longer than the pauses have been, one longer pause is cheaper than more of both.
 Seconds VMGroup::timeToFinishMarkingInPause() const
 {
-    if (!m_lengthOfEarlierPauses || bytesAllowedPerCycle() == bytesAllowedWithoutLimitOfEden())
+    if (!m_lengthOfEarlierPauses || heapIsSmall() || bytesAllowedPerCycle() == bytesAllowedWithoutLimitOfEden())
         return 0_s;
     Seconds budget = *m_lengthOfEarlierPauses * 2;
     return m_startOfPause - m_endOfLastPause < budget ? budget : 0_s;

@@ -564,7 +564,7 @@ That overstates the time: a smaller eden also has fewer page faults and cache mi
   collections. Where the cores are busy, stops are slow and eden gets as large as that of any heap.
 - A full collection comes once the old generation has grown by half, and what it is expected to free is worth the time that the last one took.
   It leaves unused atoms to their table, unless it was asked for.
-- Marking stops being concurrent at `concurrentGCMaxHeadroom` times the larger of eden and what is alive.
+- Marking stays concurrent for as much allocation as with the largest eden. So a program whose collections outlast their first pause saves little memory.
 - In a compiled program, if there is less than 2 MB to mark for each thread that helps, no other marker is woken in the first pause. That may last
   `minimumGCPauseMS` for each of them, up to eight. What is left is marked concurrently.
 - A thread that has allocated more than its share sweeps in its epilogue, and frees the empty blocks beyond that share.
