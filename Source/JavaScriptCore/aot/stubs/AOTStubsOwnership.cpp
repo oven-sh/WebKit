@@ -91,6 +91,32 @@ void emitPop(CCallHelpers& jit, GPRReg array, GPRReg butterfly, GPRReg index, GP
     emitEndSection(jit);
 }
 
+#if AOT_HAS_OWNERS
+// Jumps if it has given the tag of this thread to a young cell of its heap, which C++ has made without one. No lock bit means that nobody holds it.
+static Jump adopt(StubAssembler& jit, GPRReg cell, GPRReg header, GPRReg scratch)
+{
+    constexpr int32_t white = static_cast<int32_t>(CellState::DefinitelyWhite) << tagShift;
+    JumpList cannot;
+    JumpList hasType { jit.branchIfType(cell, ArrayType) };
+    hasType.append(jit.branchIfType(cell, FinalObjectType));
+    cannot.append(jit.branchIfNotType(cell, CompiledObjectType));
+    hasType.link(&jit);
+    cannot.append(jit.branchTestPtr(CCallHelpers::NonZero, cell, TrustedImm32(PreciseAllocation::halfAlignment)));
+    jit.and64(TrustedImm32(static_cast<int32_t>(MarkedBlock::blockMask)), cell, scratch);
+    jit.loadPtr(Address(scratch, MarkedBlock::offsetOfHeader + MarkedBlock::Header::offsetOfVM()), scratch);
+    cannot.append(jit.branchPtr(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(vm))));
+    jit.load32(AOT_OWNERSHIP_WORD(owned), scratch);
+    cannot.append(jit.branchTest32(CCallHelpers::Signed, scratch));
+    jit.load32(CellLockAssembler::addressOfLock(cell), header);
+    jit.and32(TrustedImm32(~(tagMask | lockBits)), header);
+    jit.or32(header, scratch);
+    jit.or32(TrustedImm32(white), header);
+    Jump isAdopted = jit.branchAtomicStrongCAS32(CCallHelpers::Success, header, scratch, CellLockAssembler::addressOfLock(cell));
+    cannot.link(&jit);
+    return isAdopted;
+}
+#endif
+
 JumpList tryEnterOrLock(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scratch, Use use, Label afterChangeOfTag)
 {
 #if !AOT_HAS_OWNERS
@@ -121,6 +147,8 @@ JumpList tryEnterOrLock(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scr
             isNotReadByAll.link(&jit);
         }
         emitEndSection(jit);
+        Jump mayBeAdopted = jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite) << tagShift));
+        Label isNotAdopted = jit.label();
         JumpList reviews;
         reviews.append(jit.branchAdd32(CCallHelpers::Signed, TrustedImm32(-1), AOT_OWNERSHIP_WORD(locksUntilReview)));
         Jump mayBeInTheWay = jit.branch32(CCallHelpers::GreaterThanOrEqual, scratch, TrustedImm32((onlyReads(use) ? SharedWrite : SharedRead) << tagShift));
@@ -140,6 +168,12 @@ JumpList tryEnterOrLock(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scr
         reviews.append(jit.branch32(CCallHelpers::NotEqual, scratch, AOT_OWNERSHIP_WORD(tag)));
         jit.lshift32(TrustedImm32(tagShift), scratch);
         jit.jump().linkTo(locks, &jit);
+
+        mayBeAdopted.link(&jit);
+        adopt(jit, cell, bits, scratch).linkTo(retry, &jit);
+        jit.move(TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite) << tagShift), scratch);
+        jit.load8(lock, bits);
+        jit.jump().linkTo(isNotAdopted, &jit);
 
         reviews.link(&jit);
         jit.addPtr(TrustedImm32(static_cast<int32_t>(use)), cell, scratch);
@@ -171,6 +205,13 @@ void leaveOrUnlock(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scratch)
     if (!isOn())
         return CellLockAssembler::unlock(jit, cell, bits, scratch);
     leaveOrUnlock(jit, cell, scratch);
+}
+
+void askForTag(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scratch, Use use)
+{
+    JumpList isInUse = tryEnterOrLock(jit, cell, bits, scratch, use);
+    leaveOrUnlock(jit, cell, scratch);
+    isInUse.link(&jit);
 }
 
 JumpList tryEnterArrayOfAll(StubAssembler& jit, GPRReg array, GPRReg header, GPRReg butterfly)
