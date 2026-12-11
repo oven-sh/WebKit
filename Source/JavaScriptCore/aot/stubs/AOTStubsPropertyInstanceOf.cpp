@@ -206,6 +206,10 @@ void generateInstanceOf(StubAssembler& jit)
     const CachedSlot valueSlot(SlotForm::Slot, Slot::Kind::Value, probe.header, probe.payload);
     const BaseIndex headerAtPlace(instanceGPR, place, CCallHelpers::TimesEight, static_cast<int32_t>(Instance::offsetOfHeadersOfPrototypeSlotsOfOrdinaryConstructors));
     JumpList miss;
+    auto goToOtherWay = [&] {
+        static_assert(PlaceOfOrdinaryConstructor::otherWayOf(0) == 1 && PlaceOfOrdinaryConstructor::otherWayOf(1) == 0);
+        jit.xor32(TrustedImm32(1), place);
+    };
 
     struct SlotRead {
         GPRReg result;
@@ -221,7 +225,14 @@ void generateInstanceOf(StubAssembler& jit)
         if (remembersOwnSlot) {
             Jump isInherited = valueSlot.branchUnlessFlag(jit, Slot::isOwn);
             jit.or64(TrustedImm32(PlaceOfOrdinaryConstructor::walksChainFirst), probe.header);
+            const GPRReg headerBefore = probe.structureID;
+            jit.load64(headerAtPlace, headerBefore);
             jit.store64(probe.header, headerAtPlace);
+            Jump placeWasEmpty = jit.branchTest64(CCallHelpers::Zero, headerBefore);
+            goToOtherWay();
+            jit.store64(headerBefore, headerAtPlace);
+            goToOtherWay();
+            placeWasEmpty.link(&jit);
             isInherited.link(&jit);
         }
         read.isDone = jit.label();
@@ -246,6 +257,7 @@ void generateInstanceOf(StubAssembler& jit)
     jit.load64(headerAtPlace, probe.header);
     const GPRReg difference = probe.structureID;
     Jump asksNoFilter = jit.branchSub32(CCallHelpers::NonZero, probe.header, difference);
+    Label asksFilter = jit.label();
     JumpList walksChain;
     {
         JumpList notInstance;
@@ -352,6 +364,7 @@ void generateInstanceOf(StubAssembler& jit)
 
     asksNoFilter.link(&jit);
     Jump isNotRemembered = jit.branch32(CCallHelpers::NotEqual, difference, TrustedImm32(-PlaceOfOrdinaryConstructor::walksChainFirst));
+    Label walksChainFirst = jit.label();
     notInstance.append(jit.branchIfNotCell(value));
     loadOwnValueBySlot(jit, valueSlot, constructor, probe.structureID, probe.header, prototype);
     Label hasReadPrototype = jit.label();
@@ -365,6 +378,12 @@ void generateInstanceOf(StubAssembler& jit)
     });
 
     isNotRemembered.link(&jit);
+    goToOtherWay();
+    jit.load64(headerAtPlace, probe.header);
+    jit.load32(Address(constructor, JSCell::structureIDOffset()), difference);
+    jit.branchSub32(CCallHelpers::Zero, probe.header, difference).linkTo(asksFilter, &jit);
+    jit.branch32(CCallHelpers::Equal, difference, TrustedImm32(-PlaceOfOrdinaryConstructor::walksChainFirst)).linkTo(walksChainFirst, &jit);
+    goToOtherWay();
     miss.append(jit.branchIfNotObject(constructor));
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.hasInstanceUID)), probe.uid);
     SlotRead methodRead = readFromConstructor(method, false);

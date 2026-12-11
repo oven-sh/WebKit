@@ -6258,6 +6258,10 @@ static ExpectedElements elementsExpectedByTypedElements(TypedArrayType typedArra
         return ExpectedElements::Uint8Array;
     if (typedArrayType == TypeFloat64)
         return ExpectedElements::Float64Array;
+    if (typedArrayType == TypeUint16)
+        return ExpectedElements::Uint16Array;
+    if (typedArrayType == TypeFloat32)
+        return ExpectedElements::Float32Array;
     return ExpectedElements::Anything;
 }
 

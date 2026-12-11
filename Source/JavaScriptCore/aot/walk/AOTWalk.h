@@ -323,7 +323,7 @@ struct ListBehindParametersOfArguments {
     Reference list;
     uint32_t firstPosition { 0 };
 };
-inline constexpr uint32_t mostParametersOfArgumentsAskedOneByOne = 4;
+inline constexpr uint32_t mostParametersOfArgumentsAskedOneByOne = 8;
 bool positionsOfFreshArgumentsAreInSight(Walker&, Reference arguments, int64_t lowest);
 std::optional<ListBehindParametersOfArguments> listBehindParametersOfFreshArguments(Walker&, Reference arguments, bool forItsOwnElementsAlone = false);
 Reference listStandingForFreshArguments(Walker&, Reference arguments);
@@ -1904,6 +1904,7 @@ public:
     std::optional<uint32_t> roundKept(RoundKeptByWalker, LayoutSetID, uint32_t second) const;
     void keepRound(RoundKeptByWalker, LayoutSetID, uint32_t second, uint32_t answer);
     uint32_t numberOfListOfNames(std::span<const PropertyKeyID>);
+    std::optional<uint32_t> numberOfLongListOfNames(uint32_t key, std::span<const PropertyKeyID>);
     std::optional<uint32_t> numberOfLongListOfNamesUsedOff(ValueID, std::span<const PropertyKeyID>);
     bool everyNameOfLongListIsPlainFieldOf(uint32_t numberOfList, LayoutID, NOESCAPE const ScopedLambda<bool()>& ask);
     std::span<const LayoutID> fewInstancesInSightWithAllNames(std::span<const PropertyKeyID>);
