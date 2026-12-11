@@ -139,13 +139,14 @@ __asm__(
     "mov x9, sp\n"
     "str x9, [x0]\n"
     "mov sp, x1\n"
+    UNWIND(".cfi_remember_state\n.cfi_undefined x30", "")
     "cbz x2, 1f\n"
-    "add x29, sp, #144\n"
+    "mov x29, #0\n"
     "mov x0, x3\n"
     "blr x2\n"
     "mov sp, x0\n"
     "1:\n"
-    UNWIND("", ".seh_startepilogue")
+    UNWIND(".cfi_restore_state", ".seh_startepilogue")
     FOR_EACH_PAIR(RESTORE)
     "add sp, sp, #160\n"
     UNWIND(".cfi_def_cfa_offset 0\n.cfi_restore x30", ".seh_stackalloc 160\n.seh_endepilogue")

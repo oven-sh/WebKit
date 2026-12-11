@@ -61,7 +61,13 @@ void enterThreadWait();
 
 #if HAVE(JS_THREAD_MIGRATION)
 #define JSC_WAITING_FUNCTION __attribute__((naked, noinline))
+#if CPU(X86_64)
 #define JSC_WAIT(begin, ...) __asm__("leaq %P0(%%rip), %%r11\njmp %P1" : : "X"(begin), "X"(JSC::enterThreadWait))
+#elif OS(DARWIN)
+#define JSC_WAIT(begin, ...) __asm__("adrp x9, %0@PAGE\nadd x9, x9, %0@PAGEOFF\nb %1" : : "S"(begin), "S"(JSC::enterThreadWait))
+#else
+#define JSC_WAIT(begin, ...) __asm__("adrp x9, %0\nadd x9, x9, :lo12:%0\nb %1" : : "S"(begin), "S"(JSC::enterThreadWait))
+#endif
 #else
 #define JSC_WAITING_FUNCTION NEVER_INLINE
 #define JSC_WAIT(begin, ...) \

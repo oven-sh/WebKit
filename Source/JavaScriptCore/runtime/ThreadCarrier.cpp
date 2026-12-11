@@ -25,6 +25,7 @@
 #include "TopExceptionScope.h"
 #include "VMEntryRecord.h"
 #include "VMEntryScopeInlines.h"
+#include <wtf/InlineASM.h>
 #include <wtf/ParkingLot.h>
 #include <wtf/RAMSize.h>
 #include <wtf/SetForScope.h>
@@ -1660,6 +1661,7 @@ uintptr_t ThreadCarrier::didWait(ThreadWait& wait)
 JSC_WAITING_FUNCTION void enterThreadWait()
 {
     __asm__(
+#if CPU(X86_64)
         "    pushq %%rbp\n"
         "    movq %%rsp, %%rbp\n"
         "    subq %[size], %%rsp\n"
@@ -1683,6 +1685,32 @@ JSC_WAITING_FUNCTION void enterThreadWait()
         "    jne 0b\n"
         "2:  leave\n"
         "    retq\n"
+#else
+        "    stp x29, x30, [sp, #-16]!\n"
+        "    mov x29, sp\n"
+        "    sub sp, sp, #%c[size]\n"
+        "    str xzr, [sp, #%c[continuation]]\n"
+        "    mov x3, sp\n"
+        "    blr x9\n"
+        "    ldr x9, [sp, #%c[continuation]]\n"
+        "    cbz x9, 2f\n"
+        "0:  mov x0, sp\n"
+        "    bl %[willWait]\n"
+        "    cbz x0, 1f\n"
+        "    mov x2, x1\n"
+        "    mov x1, x0\n"
+        "    ldr x0, [sp, #%c[parker]]\n"
+        "    ldr x3, [x0, #%c[carrier]]\n"
+        "    add x0, x0, #%c[stackPointer]\n"
+        "    bl " SYMBOL_STRING(jscSwitchStacks) "\n"
+        "1:  mov x0, sp\n"
+        "    bl %[didWait]\n"
+        "    ldr x9, [sp, #%c[continuation]]\n"
+        "    cbnz x9, 0b\n"
+        "2:  mov sp, x29\n"
+        "    ldp x29, x30, [sp], #16\n"
+        "    ret\n"
+#endif
         :
         : [size] "i"(sizeof(ThreadWait)), [continuation] "i"(OBJECT_OFFSETOF(ThreadWait, continuation)), [parker] "i"(OBJECT_OFFSETOF(ThreadWait, parker)), [carrier] "i"(OBJECT_OFFSETOF(ThreadFiber, carrier)),
         [stackPointer] "i"(OBJECT_OFFSETOF(ThreadFiber, stackPointer)), [willWait] "X"(ThreadCarrier::willWait), [didWait] "X"(ThreadCarrier::didWait));
