@@ -435,6 +435,14 @@ A program that takes too much work is followed again more coarsely, and in the e
 
 Nearly every large program has a way to `Function` or to a computed global, and so to `Thread`. The analysis does not take that for a start of a thread, unless the program spells the name in a string or lets the constructor escape. Instead the image lists the functions that the program was seen to start, and `new Thread` refuses any other.
 
+The prototypes of an escaped object, and their methods, have not escaped themselves. They count as written only by what the program does with a prototype or a method that it takes from the Unknown object. A thread that settles an escaped promise runs unknown code.
+
+Three things are not followed, and are not safe beside other threads:
+
+- What the host reads and calls while it prints an error that nothing handles.
+- What the library writes to a prototype or a method that has not escaped, unless the program hands it a prototype or a constructor that it has read by name.
+- An object that is stored in a typed array under `undefined`, `null`, `true` or `false`.
+
 A new built-in needs nothing here if its row is right. One that runs a callback on another thread than its caller's has to say that it keeps the callback.
 
 ## Without threads

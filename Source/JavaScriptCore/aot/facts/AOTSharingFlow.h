@@ -82,7 +82,7 @@ enum class Side : uint8_t { Main, Thread };
 
 enum class Reach : uint8_t {
     Followed,
-    // Unknown code reads and calls it. It is written there only by a program that climbs to prototypes from the Unknown object.
+    // Unknown code reads and calls it. It is written there only by a program that takes prototypes or methods from the Unknown object.
     Exposed,
     Escaped,
 };
@@ -156,6 +156,8 @@ struct ObjectData {
     Node self;
     Node givenConstructor; // Filled once the program stores under that name. A prototype has one from the start that is not enumerable.
     Node storedKeys; // Its members are indexes of places.
+    Node passesForUnknown; // Filled if the program may hold it as the Unknown object, though it has not escaped and nothing climbs.
+    Node inheritsFromUnknown;
     std::array<Node, 2> changesByUnknownCode; // By the Side that looks. Holds unknownProperty or nothing.
     Vector<uint32_t> places;
 };
@@ -293,7 +295,8 @@ public:
     bool hooksStackTraces() { return !objectsOf(m_hooksStackTraces).empty(); }
     bool isOfLibrary(FunctionID) const;
     bool isConstantMember(Object, Key);
-    bool unknownCodeWritesToPrototypes() { return !objectsOf(storedKeysOf(m_writesToPrototypes)).empty(); }
+    // For one that is built in or Exposed.
+    bool mayBeWrittenAsUnknown(Object);
     FunctionID functionOf(RuntimeFunctionID) const;
     Vector<FunctionID> functionsBehind(BuiltinID) const;
 
@@ -315,9 +318,11 @@ public:
     Vector<NodeAtStep> changesOfHostState;
     Vector<NodeAtStep> changesOfStorage;
     Vector<Node> restricted;
+    Vector<Node> operandsOfDelete;
     Vector<NodeAtStep> operandsOfAtomics;
     Vector<std::pair<Step, BuiltinID>> callsOfBuiltins;
     Vector<Object> variables;
+    MapOfWords<Object> templateObjects; // By function and operation. Every thread gets the same one.
     Vector<Activation> bodiesOfModules;
     BitVector modulesOfStartUp;
     Activation unknownCode;
@@ -408,6 +413,8 @@ private:
     void addBuiltinMember(BuiltinID, Node found);
     void addWritesToPrototypes(Object, Key, Node found);
     Node changesByUnknownCode(Object, Side);
+    Node passesForUnknown(Object);
+    Node inheritsFromUnknown(Object);
 
     // Unknown code.
     void raiseReach(Object, Reach);
@@ -415,7 +422,10 @@ private:
     void didLeakBuiltin(BuiltinID);
     void didSpell(Key);
     bool followUnseenStartsOfThreads();
-    void willReadByName(Node receiver, Key);
+    void whenInheritsFromUnknown(Node receiver, WTF::Function<void()>&&);
+    void willReadByName(Node receiver, Key, Node result);
+    void willTakeByName(Node receiver, Key);
+    void didWriteToUnknown(Key);
     void didRunUnknownCode(Step);
     Node sinkOf(Step step) { return sideOf(step) == Side::Main ? m_escapedIndirectly : m_escaped; }
     void escape(Step, Node);
@@ -509,6 +519,7 @@ private:
     uint64_t m_copiedValues { 0 };
     bool m_cannotFollow { false };
     bool m_spellsThread { false };
+    bool m_hasWrittenToUnknown { false };
     BitVector m_entriesOfUnknownCode; // By object.
 
     SegmentedVector<Set, 1024> m_sets;
@@ -549,7 +560,10 @@ private:
     Node m_entriesOfThreads;
     Node m_errors;
     std::array<Node, 2> m_errorsOfEngine; // By Side.
+    Object m_writesToUnknown; // Has unknownProperty under the keys that the program writes on the Unknown object.
     Object m_writesToPrototypes; // Has unknownProperty under the keys that unknown code may write on Exposed and built-in objects.
+    Object m_takenFromUnknown; // Has something under the keys that the program reads of the Unknown object, and not just for a call.
+    Object m_aboveUnknown; // Goes with each prototype or constructor that is read of the Unknown object, to tell if unknown code gets one.
 
     // These are filled when what they are named for is found.
     Node m_climbsFromUnknown;
