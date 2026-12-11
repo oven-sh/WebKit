@@ -84,6 +84,8 @@ public:
     void storeElement(const ValueContext&, ValueID base, ValueID position, ValueID stored, NOESCAPE const ScopedLambda<void(Boxed)>& otherwise);
 
 private:
+    ValueID receiverThatAloneGetsPattern(ValueID) const;
+    void askForTagOf(const OperationContext&, CellPointer, bool writes);
     template<typename Emit> LValue inSectionOfOwner(Ownership::Owned, std::span<const LValue> arrayAndOperands, LBasicBlock otherwise, Emit);
     void endSection();
     Ownership::Owned vectorThatTakes(std::span<const ValueID>);

@@ -106,7 +106,7 @@ bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue
         auto& own = vm.groupMember()->ownLastIndices;
         auto& place = own.placeOf(this);
         // A restricted one has another ClassInfo.
-        bool mayBeRecent = lastIndex.isNumber() && storedRegExp()->globalOrSticky() && classInfo() == info();
+        bool mayBeRecent = lastIndex.isNumber() && classInfo() == info();
         if (mayBeRecent != (place.regExp == std::bit_cast<uintptr_t>(this)))
             own.moveToMap(place);
         if (mayBeRecent) [[likely]] {

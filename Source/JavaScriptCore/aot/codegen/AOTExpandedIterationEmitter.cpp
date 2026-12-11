@@ -17,6 +17,7 @@
 #include "AOTStubsArrays.h"
 #include "AOTStubsCollections.h"
 #include "AOTStubsPropertyKeys.h"
+#include "AOTStubsSharedArrays.h"
 #include "AOTVector.h"
 #include "Butterfly.h"
 #include "JSArrayBufferView.h"
@@ -105,7 +106,9 @@ void ExpandedIterationEmitter::generateReserveTableCapacity(const ValueContext& 
 
 void ExpandedIterationEmitter::generateStepSharedIterator(const ValueContext& value)
 {
-    define(value, callOperation<Boxed>(value, RuntimeOperation::StepSharedIterator, { in<Boxed>(value->iteratorOperand()) }));
+    Boxed iterator = in<Boxed>(value->iteratorOperand());
+    Boxed element(callStub(value, tryStepSharedArrayIterator(), { iterator.value() }).first);
+    define(value, either<Boxed>(isNotEmpty(element), [&] { return element; }, [&] { return callOperation<Boxed>(value, RuntimeOperation::StepSharedIterator, { iterator }); }));
 }
 
 void ExpandedIterationEmitter::generateNextSetElement(const ValueContext& value)

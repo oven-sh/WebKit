@@ -16,6 +16,7 @@
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
 #include "AOTStubsArrays.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyExtraProperties.h"
 #include "AOTStubsPropertyKeys.h"
 #include "AOTStubsPropertyProbes.h"
@@ -1176,28 +1177,24 @@ void emitStoreElementOfViewAndReturn(StubAssembler& jit, GPRReg value, GPRReg sc
     storeTypedArrayElementAndReturn(jit, reuseElementRegisters(jit), value, scratch, slowPath, slowPath);
 }
 
-void generateStoreElementOfCompiledObject(StubAssembler& jit)
+static void storeElementOfCompiledObjectAndReturn(StubAssembler& jit, GPRReg structure, GPRReg scratch, bool isInSection, JumpList& slow)
 {
     static_assert(areDistinctOnEveryISA(StubRegister::R0, StubRegister::A1, StubRegister::A2, StubRegister::T9, StubRegister::T11, StubRegister::T12, StubRegister::T13, StubRegister::A3, StubRegister::A4));
     static_assert(sizeof(PrototypeTransition) == 16 && hasOneBitSet(numberOfPrototypeTransitions) && MarkedSpace::sizeStep == 2 * sizeof(Allocator) && sizeof(IndexingHeader) == sizeof(EncodedJSValue));
     constexpr size_t sizeOfExtraProperties = JSObject::offsetOfInlineStorage() + extraPropertiesInlineCapacity * sizeof(EncodedJSValue);
     static_assert(!(sizeOfExtraProperties % MarkedSpace::sizeStep));
-    const PutMode mode = static_cast<PutMode>(jit.key().form());
     const GPRReg base = jit.clobberOperand(0);
     const GPRReg key = jit.clobberOperand(1);
     const GPRReg value = jit.operand(2);
-    const GPRReg extraProperties = jit.allocateScratch(StubRegister::T11);
-    const GPRReg index = jit.allocateScratch(StubRegister::T12);
-    const GPRReg butterfly = jit.allocateScratch(StubRegister::T13);
-    const GPRReg structure = jit.allocateScratch(StubRegister::A3);
-    const GPRReg scratch = jit.allocateScratch(StubRegister::A4);
-    const GPRReg transition = jit.allocateScratch(StubRegister::T9);
+    const GPRReg extraProperties = jit.reuseScratch(StubRegister::T11);
+    const GPRReg index = jit.reuseScratch(StubRegister::T12);
+    const GPRReg butterfly = jit.reuseScratch(StubRegister::T13);
+    const GPRReg transition = jit.reuseScratch(StubRegister::T9);
     const GPRReg hiddenWordOffset = butterfly;
     const GPRReg shape = butterfly;
     const BaseIndex element(butterfly, index, CCallHelpers::TimesEight);
     const Address orderWord(base, offsetOfOrderWord);
     const Address publicLength(butterfly, Butterfly::offsetOfPublicLength());
-    JumpList slow;
 
     Jump hasNoExtraProperties = jit.branchTest32(CCallHelpers::Zero, orderWord, TrustedImm32(orderWordHasExtraProperties));
     loadStructure(jit, base, structure);
@@ -1214,6 +1211,8 @@ void generateStoreElementOfCompiledObject(StubAssembler& jit)
     Jump isHole = jit.branchTest64(CCallHelpers::Zero, element);
     Label storeValue = jit.label();
     jit.store64(value, element);
+    if (isInSection)
+        Ownership::emitEndSection(jit);
     jit.move(extraProperties, base);
     returnAfterStoring(jit, base, value);
 
@@ -1317,7 +1316,26 @@ void generateStoreElementOfCompiledObject(StubAssembler& jit)
     }
     jit.or32(TrustedImm32(orderWordHasExtraProperties), orderWord);
     jit.store32(structureID, Address(base, JSCell::structureIDOffset()));
+    if (isInSection)
+        Ownership::emitEndSection(jit);
     jit.returnToCaller();
+}
+
+void emitStoreElementOfOwnedCompiledObjectAndReturn(StubAssembler& jit, JumpList& givesUp)
+{
+    storeElementOfCompiledObjectAndReturn(jit, jit.reuseScratch(StubRegister::R0), jit.reuseScratch(StubRegister::T10), true, givesUp);
+}
+
+void generateStoreElementOfCompiledObject(StubAssembler& jit)
+{
+    const PutMode mode = static_cast<PutMode>(jit.key().form());
+    const GPRReg base = jit.operand(0);
+    const GPRReg key = jit.operand(1);
+    const GPRReg value = jit.operand(2);
+    const GPRReg structure = jit.allocateScratch(StubRegister::A3);
+    const GPRReg scratch = jit.allocateScratch(StubRegister::A4);
+    JumpList slow;
+    storeElementOfCompiledObjectAndReturn(jit, structure, scratch, false, slow);
 
     slow.link(&jit);
     if (mode == PutMode::Define) {

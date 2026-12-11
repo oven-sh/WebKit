@@ -37,6 +37,12 @@ constexpr StubKey methodOfSharedTable(TableMethod method) { return StubKey(StubF
 // Takes the operands of StepSharedCollection, and answers whether it has read that very entry.
 constexpr StubKey tryStepSharedTable(bool isSet) { return StubKey(StubFamily::TryStepSharedTable).withForm(isSet); }
 
+// The boxed size of a pristine Map or Set, and the next value of an iterator over an array. The empty value says nothing.
+constexpr StubKey findSharedSize() { return StubKey(StubFamily::FindSharedSize); }
+constexpr StubKey tryStepSharedArrayIterator() { return StubKey(StubFamily::TryStepSharedArrayIterator); }
+// Ownership::askForTag(), for any cell.
+constexpr StubKey askForTag(bool writes) { return StubKey(StubFamily::AskForTag).withForm(writes); }
+
 // Whether its own code counts on no other thread changing one of its operands.
 bool needsUnsharedOperand(StubKey, const StubOptions&);
 bool needsUnsharedOperand(Entry, const StubOptions&);
@@ -52,9 +58,22 @@ void emitLoadSharedLength(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg resu
 void emitLockForReading(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch, CCallHelpers::JumpList& isHeld);
 void emitUnlockAfterReading(StubAssembler&, GPRReg cell, GPRReg scratch);
 
+// For a cell and a boxed int32, which both stay. Falls through with the word of a data property. That of a vector of doubles is not boxed.
+struct SharedElementSearch {
+    GPRReg base;
+    GPRReg key;
+    GPRReg word;
+    std::array<GPRReg, 4> scratches;
+};
+void emitFindOwnSharedElement(StubAssembler&, const SharedElementSearch&, CCallHelpers::JumpList& isDouble, CCallHelpers::JumpList& isAbsent, CCallHelpers::JumpList& isUnknown);
+// Falls through if none of the prototypes of the object has any element.
+void emitRequireNoElementsAbove(StubAssembler&, GPRReg object, GPRReg above, GPRReg scratch, CCallHelpers::JumpList& isUnknown);
+
 // The first operand is a cell and the second an int32. They are as they were where these give up. fpRegT0, and for a read fpRegT1, are the caller's to allocate.
 void emitReturnElementOfViewOrString(StubAssembler&, CCallHelpers::JumpList& slowPath);
 void emitStoreElementOfViewAndReturn(StubAssembler&, GPRReg value, GPRReg scratch, CCallHelpers::JumpList& slowPath);
+// Likewise, in a section for the object, which it ends unless it gives up.
+void emitStoreElementOfOwnedCompiledObjectAndReturn(StubAssembler&, CCallHelpers::JumpList& givesUp);
 
 } } // namespace JSC::AOT
 

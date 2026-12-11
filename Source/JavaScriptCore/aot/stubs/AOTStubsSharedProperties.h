@@ -23,6 +23,8 @@ constexpr StubKey getSharedAtSite(bool asksShapeFirst) { return StubKey(StubFami
 constexpr StubKey findSharedAtSite(bool asksShapeFirst) { return StubKey(StubFamily::FindSharedAtSite).withForm(asksShapeFirst); }
 constexpr StubKey putSharedById(PutMode mode) { return StubKey(StubFamily::PutSharedById).withForm(static_cast<uint8_t>(mode)); }
 constexpr StubKey putSharedByVal(PutMode mode) { return StubKey(StubFamily::PutSharedByVal).withForm(static_cast<uint8_t>(mode)); }
+constexpr StubKey putSharedAtSite(PutMode mode) { return StubKey(StubFamily::PutSharedAtSite).withForm(static_cast<uint8_t>(mode)); }
+constexpr StubKey hasSharedByVal(PresenceQuestion question) { return StubKey(StubFamily::HasSharedByVal).withForm(static_cast<uint8_t>(question)); }
 // Leaves the barrier to its caller.
 constexpr StubKey tryPutSharedSlotOrAdd(PlaceOfCreatedSlot place, SlotRepresentation representation)
 {

@@ -201,6 +201,21 @@ void SharedElementEmitter::asOwner(CellPointer cell, Ownership::Owned kind, LBas
     endSection();
 }
 
+void SharedElementEmitter::askForTagOf(const OperationContext& context, CellPointer cell, bool writes)
+{
+    LBasicBlock asks = newBlock();
+    LBasicBlock done = newBlock();
+    loadWithoutLock({ cell.value() }, asks, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        jit.load8(CCallHelpers::Address(params[1].gpr(), JSCell::cellStateOffset()), params[0].gpr());
+        failed.append(jit.branch32(CCallHelpers::NotEqual, params[0].gpr(), AOT_OWNERSHIP_WORD(tag)));
+    });
+    m_out.jump(done);
+    m_out.appendTo(asks);
+    callStub(context, askForTag(writes), { cell.value() }, { .isOnRarePath = true });
+    m_out.jump(done);
+    m_out.appendTo(done);
+}
+
 Ownership::Owned SharedElementEmitter::vectorThatTakes(std::span<const ValueID> stored)
 {
     return std::ranges::all_of(stored, [&](ValueID id) { return typeOf(id).primitives & Primitive::Integer; }) ? Ownership::Owned::Int32OrContiguous : Ownership::Owned::Contiguous;
@@ -514,6 +529,7 @@ void SharedElementEmitter::generateDestructuring(const ValueContext& value)
         LBasicBlock isOther = newBlock();
         branchUnless(isCell(iterable), isOther);
         branchUnless(hasCellType(unboxCell(iterable), ArrayType), isOther);
+        askForTagOf(value, unboxCell(iterable), false);
         asOwner(unboxCell(iterable), Ownership::Owned::ReadableCell, isFilled, [&](LBasicBlock) {
             callStub(value, destructureIterable(), { iterable.value(), m_out.constInt32(count), buffer.value() }, { .writesArgumentBuffer = true });
         });
@@ -568,14 +584,58 @@ void SharedElementEmitter::storeRecentLastIndexOrElse(Boxed receiver, Boxed numb
 {
     LValue store = loadWithoutLock({ receiver.value(), number.value() }, otherwise, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
         failed.append(findRecentLastIndex(jit, params[1].gpr(), params[0].gpr()));
+        // The property of any other RegExp is made read-only under its lock alone, so the object is left as it is.
+        const GPRReg regExp = params.gpScratch(0);
+        jit.loadPtr(CCallHelpers::Address(params[1].gpr(), RegExpObject::offsetOfRegExpAndFlags()), regExp);
+        jit.and64(CCallHelpers::TrustedImm32(static_cast<int32_t>(RegExpObject::regExpMask)), regExp);
+        CCallHelpers::Jump usesLastIndex = jit.branchTest16(CCallHelpers::NonZero, CCallHelpers::Address(regExp, RegExp::offsetOfFlags()), CCallHelpers::TrustedImm32(OptionSet<Yarr::Flags> { Yarr::Flags::Global, Yarr::Flags::Sticky }.toRaw()));
+        failed.append(jit.branch64(CCallHelpers::NotEqual, CCallHelpers::Address(params[1].gpr(), RegExpObject::offsetOfLastIndex()), params[2].gpr()));
+        loadRecentLastIndex(jit, params[0].gpr(), regExp);
+        failed.append(jit.branch64(CCallHelpers::NotEqual, regExp, params[2].gpr()));
+        CCallHelpers::Jump isThere = jit.jump();
+        usesLastIndex.link(&jit);
         storeRecentLastIndex(jit, params[1].gpr(), params[0].gpr(), params[2].gpr());
+        isThere.link(&jit);
     });
     m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
 }
 
 CellPointer SharedElementEmitter::markRegExpIfShared(const OperationContext& context, CellPointer created)
 {
-    return sharesRegExpMadeBy(context) ? callWithoutSite<CellPointer>(RuntimeOperation::MarkRegExpAsShared, { created }) : created;
+    if (!sharesRegExpMadeBy(context))
+        return created;
+    auto mark = [&] { return callWithoutSite<CellPointer>(RuntimeOperation::MarkRegExpAsShared, { created }); };
+    ValueID receiver = context.valueID() ? receiverThatAloneGetsPattern(context.valueID()) : ValueID();
+    if (!receiver)
+        return mark();
+    Boxed text = in<Boxed>(receiver);
+    LBasicBlock isNoString = newBlock();
+    Join<CellPointer> join(m_out);
+    branchUnless(isCell(text), isNoString);
+    branchUnless(hasCellType(unboxCell(text), StringType), isNoString);
+    join.add(created);
+    m_out.appendTo(isNoString);
+    join.add(mark());
+    return join.finish();
+}
+
+// The `text` of `text.replace(/a/g, b)` and its like. If that is a string, the program never sees the RegExp.
+ValueID SharedElementEmitter::receiverThatAloneGetsPattern(ValueID made) const
+{
+    ValueID boxed = operationAt(made).opcode == Opcode::NewRegExp && !m_program.admitsReplacedBuiltins ? m_code.onlyUserOf(made) : ValueID();
+    ValueID user = boxed && operationAt(boxed).opcode == Opcode::Box ? m_code.onlyUserOf(boxed) : ValueID();
+    if (!user || operationAt(user).opcode != Opcode::Call)
+        return { };
+    const Operation& call = operationAt(user);
+    std::span<const ValueID> arguments = call.argumentsOperands();
+    std::optional<BuiltinBoxedStub> method = call.methodOfReceiverAsMade() ? m_program.builtins().boxedCallStubOf(call.methodOfReceiverAsMade()) : std::nullopt;
+    if (!method || !leavesPatternAsMade(*method, arguments.size()) || arguments[0] != boxed || std::ranges::contains(arguments.subspan(1), boxed) || call.thisValueOperand() == boxed)
+        return { };
+    const Operation& read = operationAt(call.calleeOperand());
+    if (read.opcode != Opcode::PropGet || read.isFreeName() || read.key() != call.calleeKey() || m_code.blockOf(call.calleeOperand()) != m_code.blockOf(made))
+        return { };
+    std::span<const ValueID> values = m_code.valuesOf(m_code.blockOf(made));
+    return std::ranges::find(values, call.calleeOperand()) < std::ranges::find(values, made) ? read.objectOperand() : ValueID();
 }
 
 void SharedElementEmitter::didReachSynchronizationPoint()
@@ -730,10 +790,13 @@ void SharedElementEmitter::generate(const ValueContext& value)
         if (opcode == Opcode::SetArrayLength) {
             Integer length = integerOperand(value->lengthOperand());
             CellPointer list = array();
+            askForTagOf(value, list, true);
             asOwner(list, Cell, done = newBlock(), [&](LBasicBlock) { callStub(value, setArrayLength(value->mode() == ECMAMode::Sloppy), { list.value(), length.value() }); });
         } else if (opcode == Opcode::AppendElements) {
             CellPointer source = in<CellPointer>(value->sourceOperand());
             CellPointer list = array();
+            askForTagOf(value, source, false);
+            askForTagOf(value, list, true);
             asOwner(source, ReadableCell, done = newBlock(), [&](LBasicBlock) { callStub(value, appendElements(), { list.value(), source.value() }); }, list);
         } else if (opcode == Opcode::AppendIterable) {
             // The list is a literal that is still being filled.
@@ -741,6 +804,7 @@ void SharedElementEmitter::generate(const ValueContext& value)
             CellPointer list = array();
             LBasicBlock isOther = newBlock();
             branchUnless(isCell(iterable), isOther);
+            askForTagOf(value, unboxCell(iterable), false);
             asOwner(unboxCell(iterable), ReadableCell, done = newBlock(), [&](LBasicBlock) { callStub(value, appendIterable(), { list.value(), iterable.value() }); });
             m_out.jump(isOther);
             m_out.appendTo(isOther);
@@ -784,7 +848,7 @@ void SharedElementEmitter::generate(const ValueContext& value)
         defineAnswer(value, tryStoreElement(value, array()));
     else if (opcode == Opcode::HasArrayElement) {
         defineAnswer(value, either<Condition>(isNotEmpty(findElementInLine(value, value->arrayOperand())), [&] { return boolean(true); }, [&] {
-            return callOperation<Condition>(value, RuntimeOperation::InByValAndCache, { boxedOperand(value, value->arrayOperand()), positionOf(value) }, { .isOnRarePath = true });
+            return Condition(m_out.castToInt32(callStub(value, hasSharedByVal(PresenceQuestion::In), { boxedOperand(value, value->arrayOperand()).value(), positionOf(value).value() }, { .isOnRarePath = true }).first));
         }));
     } else if (opcode == Opcode::IsElementInStorage)
         defineAnswer(value, isNotEmpty(findElementInLine(value, value->objectOperand())));
@@ -914,9 +978,13 @@ bool SharedElementEmitter::tryGenerate(const InlineCall& call)
     } else if (builtin == SetAdd) {
         callWithKey(TableMethod::SetAdd);
         finish(call, receiver());
-    } else if (isOneOf(MapSize, SetSize))
-        finish(call, callOperation<Integer>(context, RuntimeOperation::SizeOfSharedCollection, { receiver() }), Range::length());
-    else if (isOneOf(MapClear, SetClear)) {
+    } else if (isOneOf(MapSize, SetSize)) {
+        CellPointer table = receiver();
+        Boxed size(callStub(context, findSharedSize(), { table.value() }).first);
+        finish(call, either<Integer>(isNotEmpty(size), [&] { return zeroExtended(unboxInt32(size)); }, [&] {
+            return callOperation<Integer>(context, RuntimeOperation::SizeOfSharedCollection, { table }, { .isOnRarePath = true });
+        }), Range::length());
+    } else if (isOneOf(MapClear, SetClear)) {
         callVoidOperation(context, builtin == MapClear ? RuntimeOperation::MapClear : RuntimeOperation::SetClear, { receiver() });
         finishWithUndefined(call);
     } else if (isOneOf(MapIterator, SetIterator))

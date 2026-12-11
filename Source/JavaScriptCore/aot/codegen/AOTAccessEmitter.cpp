@@ -40,6 +40,7 @@
 #include "AOTStubsCompiledMethods.h"
 #include "AOTStubsElements.h"
 #include "AOTStubsGlobalBindings.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyKeys.h"
 #include "AOTStubsSharedArrays.h"
 #include "AOTStubsSharedProperties.h"
@@ -80,7 +81,7 @@ std::optional<Pointer> AccessEmitter::siteOf(const OperationContext& context, Pr
 
 std::optional<Pointer> AccessEmitter::siteOfStore(const OperationContext& context, PropertyKeyID key, SlotAccess access)
 {
-    if (context.isShared())
+    if (context.isShared() && (!Ownership::isOn() || m_code.at(context.valueID()).opcode != Opcode::PropSet))
         return std::nullopt;
     if (isSymbolOfRealm(key) || !comesAgain(context))
         return std::nullopt;
@@ -309,6 +310,10 @@ Boxed AccessEmitter::readSharedProperty(const OperationContext& context, Boxed r
         m_out.appendTo(isNotRecent);
         join.add(readByName());
         return join.finish();
+    }
+    if (namesSizeOfTables(m_program, m_facts, key) && !m_facts.sharing().mayRestrictObjects()) {
+        Boxed size(callStub(context, findSharedSize(), { receiver.value() }).first);
+        return either<Boxed>(isNotEmpty(size), [&] { return size; }, readByName);
     }
     if (m_program.nameClassOf(key) != NameClass::Length)
         return readByName();
@@ -2265,6 +2270,10 @@ void AccessEmitter::putNamedProperty(const ValueContext& value, Boxed object, Pu
         return;
     }
     std::optional<Pointer> site = value.opcode() == Opcode::PropSet ? siteOfStore(value, key, accessFor(mode)) : std::nullopt;
+    if (site && value->isShared()) {
+        callStub(value, putSharedAtSite(mode), { object.value(), stored.value(), site->value() }, { .numberedImmediate = NumberedImmediate { mentionOfName(key) } });
+        return;
+    }
     if (site && storeAskingSiteInLine(value, object, stored, mode, *site))
         return;
     putById(value, object, key, stored, mode, site);
