@@ -36,6 +36,7 @@
 #include "AOTVMState.h"
 #include "AbstractSlotVisitorInlines.h"
 #include "AsyncContextSwapScope.h"
+#include "CellLockValidation.h"
 #include "DeferGCInlines.h"
 #include "DeferTermination.h"
 #include "DeferredWorkTimer.h"
@@ -4420,6 +4421,8 @@ JSValue Modules::capturedValue(ModuleID module, const Identifier& name, MockMode
     JSValue filledMeanwhile = storedValue(realm, captured, name);
     if (filledMeanwhile != JSValue(captured))
         return filledMeanwhile;
+    // Only the holder of ModuleLocker writes to it, so no writer waits for another (lock rule 7).
+    UnlockedCellAccessScope onlyWriter;
     captured->putDirectMayBeIndex(realm, name, value);
     RETURN_IF_EXCEPTION(scope, { });
     return value;
@@ -12665,6 +12668,8 @@ JSValue ModuleNamespace::readDynamicExport(JSGlobalObject* globalObject, Propert
     JSValue made = modules().capturedValue(m_module, identifier, keepsToModule() ? Modules::MockMode::Bypass : Modules::MockMode::Use);
     RETURN_IF_EXCEPTION(scope, { });
     if (made) {
+        // As in Modules::capturedValue().
+        UnlockedCellAccessScope onlyWriter;
         m_capturedValues->putDirectMayBeIndex(globalObject, identifier, made);
         RETURN_IF_EXCEPTION(scope, { });
     }

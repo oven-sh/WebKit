@@ -841,36 +841,47 @@ JSObject* ClassTable::defineClassOfConstructorFunction(VM& vm, const LayoutData&
     auto* classObject = dynamicDowncast<Closure>(m_state.objects->closures.closureIfCreated(FunctionID(classLayout.classData().classConstructor)));
     if (!classObject)
         return nullptr;
-    CellLocker classObjectLocker { classObject };
-    JSValue stored = classObject->prototypeProperty(vm);
-    JSObject* prototype = stored && stored.isObject() ? asObject(stored) : nullptr;
-    CellLocker prototypeLocker { prototype };
-    TablesLocker tablesLocker { m_state };
-    if (threadsEnabled()) [[unlikely]] {
-        if (JSObject* defined = classPrototypeIfExists(classLayout); defined || m_constructorFunctionsWithoutClass.contains(classLayout.index))
-            return defined;
-        if (classObject->prototypeProperty(vm) != stored)
-            prototype = nullptr;
-    }
-    ClassSide sideOfOtherClass;
-    if (!prototype || (prototype->type() != FinalObjectType && !isCompiledObject(prototype)) || classHeldBy(prototype, sideOfOtherClass)) {
-        m_constructorFunctionsWithoutClass.add(classLayout.index);
-        disarmMemberGuards(classLayout);
-        return nullptr;
+
+    // Defining another class locks its function and prototype, so that is not done under the locks of this one (lock rule 7).
+    const LayoutData* base = assumedBaseOf(classLayout);
+    if (base && threadsEnabled()) [[unlikely]]
+        classPrototypeOfInstances(vm, *base);
+    JSObject* prototype;
+    {
+        CellLocker classObjectLocker { classObject };
+        JSValue stored = classObject->prototypeProperty(vm);
+        prototype = stored && stored.isObject() ? asObject(stored) : nullptr;
+        CellLocker prototypeLocker { prototype };
+        TablesLocker tablesLocker { m_state };
+        if (threadsEnabled()) [[unlikely]] {
+            if (JSObject* defined = classPrototypeIfExists(classLayout); defined || m_constructorFunctionsWithoutClass.contains(classLayout.index))
+                return defined;
+            if (classObject->prototypeProperty(vm) != stored)
+                prototype = nullptr;
+        }
+        ClassSide sideOfOtherClass;
+        if (!prototype || (prototype->type() != FinalObjectType && !isCompiledObject(prototype)) || classHeldBy(prototype, sideOfOtherClass)) {
+            m_constructorFunctionsWithoutClass.add(classLayout.index);
+            disarmMemberGuards(classLayout);
+            return nullptr;
+        }
+
+        SetForScope isDefiningClassOfConstructorFunction(m_isDefiningClassOfConstructorFunction, true);
+        registerClassPrototype(classLayout, prototype);
+        prototype->structure()->dropTransitionChain(vm);
+        if (base && !threadsEnabled())
+            classPrototypeOfInstances(vm, *base);
+        armMemberGuards(vm, classLayout, ClassSide::Prototype, prototype);
+        armMemberGuards(vm, classLayout, ClassSide::Static, classObject);
+        checkParentOfPrototypeObject(classLayout, prototype);
+        updateAssignedMembersOfHeirs(classLayout);
     }
 
-    const bool isOutermost = !m_isDefiningClassOfConstructorFunction;
-    SetForScope isDefiningClassOfConstructorFunction(m_isDefiningClassOfConstructorFunction, true);
-    registerClassPrototype(classLayout, prototype);
-    prototype->structure()->dropTransitionChain(vm);
-    if (const LayoutData* base = assumedBaseOf(classLayout))
-        classPrototypeOfInstances(vm, *base);
-    armMemberGuards(vm, classLayout, ClassSide::Prototype, prototype);
-    armMemberGuards(vm, classLayout, ClassSide::Static, classObject);
-    checkParentOfPrototypeObject(classLayout, prototype);
-    updateAssignedMembersOfHeirs(classLayout);
-    if (isOutermost)
+    TablesLocker tablesLocker { m_state };
+    if (!m_isDefiningClassOfConstructorFunction) {
+        SetForScope isDefiningClassOfConstructorFunction(m_isDefiningClassOfConstructorFunction, true);
         defineLinkedSubclasses(vm, classLayout);
+    }
     return prototype;
 }
 

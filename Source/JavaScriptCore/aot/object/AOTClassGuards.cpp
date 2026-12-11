@@ -34,6 +34,7 @@
 #include "AOTSort.h"
 #include "AOTState.h"
 #include "AOTVMState.h"
+#include "CellLockValidation.h"
 #include "FunctionPrototype.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
@@ -2407,6 +2408,22 @@ void ClassTable::didChangeInstancePrototype(VM& vm, const LayoutData& instanceLa
     }
 }
 
+// The caller may have locked the instance before the tables, so this does not wait to change another cell (lock rule 7).
+static bool tryFlattenObjectBelowPrototype(VM& vm, JSObject* object)
+{
+    Object* compiled = compiledObjectOrNull(object);
+    JSObject* listed = compiled ? extraPropertiesIfCreated(*compiled) : object;
+    if (!listed || !listed->structure()->isDictionary())
+        return true;
+    if (!ThreadLocks::tryLock(ThreadLocks::wordOf(object), ThreadLocks::Kind::Cell))
+        return false;
+    // Extra properties are reached only through their holder.
+    UnlockedCellAccessScope isUnderLockOfHolder;
+    bool isFlat = (compiled ? !listed->structure()->isUncacheableDictionary() : object->type() == FinalObjectType) && flattenOnce(vm, listed);
+    ThreadLocks::unlock(ThreadLocks::wordOf(object));
+    return isFlat;
+}
+
 bool ClassTable::takesObjectsLaidBelowPrototype(VM& vm, const LayoutData& instanceLayout, JSObject* firstAbove)
 {
     if (!instanceLayout.isClass() || !m_state.chainDependents)
@@ -2421,16 +2438,19 @@ bool ClassTable::takesObjectsLaidBelowPrototype(VM& vm, const LayoutData& instan
     JSGlobalObject* realm = m_state.instance.globalObject;
     firstAbove->didBecomePrototype(vm);
     ChainObjects between;
+    auto flatten = [&](JSObject* listed) { return threadsEnabled() || flattenOnce(vm, listed); };
     for (JSObject* object = firstAbove; object != holder; object = object->getPrototypeDirect().getObject()) {
-        CellLocker threadLocker { object };
+        if (threadsEnabled() && object && !tryFlattenObjectBelowPrototype(vm, object)) [[unlikely]]
+            return false;
+        SharedCellLocker threadLocker { object };
         if (Object* compiled = object ? compiledObjectOrNull(object) : nullptr) {
             JSObject* extra = extraPropertiesIfCreated(*compiled);
-            if (compiled->isInFrame() || compiled->structure()->realm() != realm || !compiled->structure()->mayBePrototype() || (extra && (extra->structure()->isUncacheableDictionary() || !flattenOnce(vm, extra) || extra->structure()->isDictionary())))
+            if (compiled->isInFrame() || compiled->structure()->realm() != realm || !compiled->structure()->mayBePrototype() || (extra && (extra->structure()->isUncacheableDictionary() || !flatten(extra) || extra->structure()->isDictionary())))
                 return false;
             between.append(object);
             continue;
         }
-        if (!object || object->type() != FinalObjectType || !flattenOnce(vm, object))
+        if (!object || object->type() != FinalObjectType || !flatten(object))
             return false;
         Structure* structure = object->structure();
         if (structure->realm() != realm || structure->isDictionary() || structure->hasPolyProto() || !structure->mayBePrototype() || hasIndexedProperties(structure->indexingType()))
