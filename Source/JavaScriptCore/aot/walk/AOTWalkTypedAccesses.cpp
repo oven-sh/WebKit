@@ -7288,16 +7288,23 @@ void Walker::finishBirthWhereLiteralEnds(const BodyValue& end)
     if (walker.state().cellFacts(object).contains(CellFact::BearsNoMark))
         return;
     const Code& code = walker.code();
-    bool isDefinedByLongWaySomewhere = false;
-    for (uint32_t built = object.id().index() + 1; built < code.numberOfValues() && !isDefinedByLongWaySomewhere; ++built)
-        isDefinedByLongWaySomewhere = code.at(ValueID(built)).opcode == Opcode::PropDefine && code.at(ValueID(built)).objectOperand() == object.id();
-    if (!isDefinedByLongWaySomewhere)
-        return;
     std::optional<ReceiversOfTypedAccess> receivers = findReceiversOfTypedAccess(walker, walker.typeOf(object));
     if (!receivers || receivers->members.size() != 1)
         return;
     LayoutID layout = receivers->members[0];
     const Plan& plan = walker.plan();
+    auto definesFieldOfBirth = [&](const Operation& definition) {
+        static constexpr OpcodeSet definitions { Opcode::PropDefine, Opcode::PutSlotOrAdd };
+        if (!definitions.contains(definition.opcode) || definition.objectOperand() != object.id())
+            return false;
+        std::optional<FieldIndex> field = plan.slots().findField(walker.program(), layout, definition.key());
+        return definition.opcode == Opcode::PropDefine || (field && plan.slot(layout, *field).isFilledAtBirth);
+    };
+    bool isFilledBehindAllocation = false;
+    for (uint32_t built = object.id().index() + 1; built < code.numberOfValues() && !isFilledBehindAllocation; ++built)
+        isFilledBehindAllocation = definesFieldOfBirth(code.at(ValueID(built)));
+    if (!isFilledBehindAllocation)
+        return;
     uint32_t numberOfFields = plan.layout(layout).numberOfFields();
     BitVector isOfBirth(numberOfFields);
     size_t numberOfBirth = 0;
