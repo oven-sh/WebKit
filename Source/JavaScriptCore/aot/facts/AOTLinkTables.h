@@ -436,6 +436,16 @@ struct LinkedVariableStoredFirst {
     friend constexpr auto operator<=>(const LinkedVariableStoredFirst&, const LinkedVariableStoredFirst&) = default;
 };
 
+// A place that freezes, seals or deletes from objects.
+struct LinkedReshaping {
+    FunctionID function;
+    ValueID site;
+    PropertyKeyID deletedKey; // None if it is computed.
+    bool deletes { false };
+    bool takesUnknownObjects { false };
+    Vector<LayoutID> layouts;
+};
+
 struct LinkedMethodStoredFirst {
     FunctionID holder;
     PropertyKeyID key;
@@ -804,6 +814,7 @@ struct LinkTables : LinkedFirstStores {
     BitVector appendedFieldsThatTypeOfThisRequires;
     BitVector appendedFieldsLaidLate;
     BitVector recordsThatSpreadsFill;
+    Vector<LinkedReshaping> reshapings; // Only in a program with threads.
     BitVector keysAppendedByHeldAloneLaidLate;
     BitVector appendedFieldsThatTakeWordLeftInCell;
     BitVector layoutsFillingLateFieldsTogether;

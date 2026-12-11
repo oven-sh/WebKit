@@ -240,6 +240,10 @@ void loadOrderAfterRememberedCreation(StubAssembler&, const KeyOrderRegisters&, 
 enum class FirstExtension : bool { IsLeftToStub, IsAllocatedInLine };
 void createGranuleOfField(StubAssembler&, const FieldStoreRegisters&, const WaysToFieldInExtension&, FirstExtension = FirstExtension::IsLeftToStub);
 void allocateFirstExtensionWithOneGranule(StubAssembler&, GPRReg object, GPRReg granuleBit, GPRReg extensionAndGranule, GPRReg scratch, GPRReg secondScratch, Label hasGranule, JumpList& isLeftToStub);
+// Other threads read an extension without the lock, so it is replaced by a copy. Runs no barrier, and gives up where one is needed.
+void addGranuleToLockedObject(StubAssembler&, GPRReg object, GPRReg slotData, GPRReg scratch, JumpList& cannot);
+// In the slot key that TryPutSharedSlotOrAdd is given: the value is undefined, and the field may exist without storage.
+inline constexpr uint32_t sharedStoreNeedsNoStorage = 1u << bitsPerSlotKey;
 PreludeExit emitPrivateDefinePrelude(StubAssembler&);
 PreludeExit emitPrivateHasPrelude(StubAssembler&);
 PreludeExit emitPrivateSetPrelude(StubAssembler&);

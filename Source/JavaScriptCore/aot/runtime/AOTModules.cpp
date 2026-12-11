@@ -5865,7 +5865,7 @@ std::optional<ModuleID> Modules::findFormThatStatementLoaded(const Identifier& k
         if (data(importer).kind != ModuleKind::SourceText || standsForWholeModule(importer))
             continue;
         for (const ModuleRequestData& request : m_table.imports(importer)) {
-            if (forms.contains(request.targetModule()) && wasImporterLoaded(importer))
+            if (forms.contains(request.targetModule()) && !onlyRunsDataFileEarly(request) && wasImporterLoaded(importer))
                 return request.targetModule();
         }
     }
@@ -12735,8 +12735,79 @@ void ModuleNamespace::refuseToShowExport(PropertyName name)
     modules().refuseToHandOutExportOf(m_module, StringView(name.publicName()));
 }
 
+// Shares the lock of the modules, so it reads only what changes nothing: the variables of a module that has been evaluated.
+class ModuleNamespace::SharedReader {
+public:
+    SharedReader(VM& vm, const ModuleNamespace& object)
+        : m_locker(vm.group()->engineLock(EngineLock::Modules))
+        , m_object(object)
+        , m_instance(*object.realm()->aotInstance())
+        , m_modules(*m_instance.state->modules)
+    {
+    }
+
+    bool canRead() const
+    {
+        return !m_object.m_isDeferred && !m_object.m_hasInstances && !m_object.m_dynamicExportNames && !m_object.m_hasHiddenExports && !m_object.m_mockOfView && !m_object.m_keepsToModule
+            && !m_modules.someMockIsSeen() && !m_modules.isMocked(m_object.m_module) && m_modules.status(m_object.m_module) == ModuleStatus::Evaluated;
+    }
+
+    std::span<const ModuleExportData> exports() const { return m_modules.table().exports(m_object.m_module); }
+    UniquedStringImpl* nameOf(const ModuleExportData& entry) const { return identifiersOf(m_instance).uid(entry.name); }
+
+    JSValue tryRead(const ModuleExportData& entry) const
+    {
+        if (entry.kind() != ModuleExportKind::Variable || entry.staysIn || entry.isHiddenUntilInitialized || entry.isFromStarExport)
+            return { };
+        if (m_modules.isLeftOut(m_object.m_module, static_cast<unsigned>(&entry - exports().data()), Modules::TablesBehindStars::MayLackName))
+            return { };
+        return ProgramStatics::readVariableWithoutAllocating(m_instance, entry.variable);
+    }
+
+private:
+    SharedStateReadLocker m_locker;
+    const ModuleNamespace& m_object;
+    const Instance& m_instance;
+    const Modules& m_modules;
+};
+
+NEVER_INLINE std::optional<bool> ModuleNamespace::tryGetOwnPropertySlotWithThreads(VM& vm, PropertyName name, PropertySlot& slot)
+{
+    if (slot.isVMInquiry() || name.isSymbol() || name == vm.propertyNames->__esModule)
+        return std::nullopt;
+    SharedReader reader(vm, *this);
+    if (!reader.canRead())
+        return std::nullopt;
+    slot.setIsTaintedByOpaqueObject();
+    std::span<const ModuleExportData> entries = reader.exports();
+    auto entry = std::ranges::partition_point(entries, [&](const ModuleExportData& other) { return codePointCompare(StringView(*reader.nameOf(other)), StringView(*name.uid())) < 0; });
+    if (entry == entries.end() || reader.nameOf(*entry) != name.uid())
+        return false;
+    JSValue value = reader.tryRead(*entry);
+    if (!value)
+        return std::nullopt;
+    slot.setValue(this, static_cast<unsigned>(PropertyAttribute::DontDelete), value);
+    return true;
+}
+
+NEVER_INLINE bool ModuleNamespace::tryGetOwnPropertyNamesWithThreads(VM& vm, PropertyNameArrayBuilder& names, DontEnumPropertiesMode mode)
+{
+    SharedReader reader(vm, *this);
+    if (!reader.canRead() || isValidOffset(structure()->maxOffset()) || !std::ranges::all_of(reader.exports(), [&](const ModuleExportData& entry) { return !!reader.tryRead(entry); }))
+        return false;
+    for (const ModuleExportData& entry : reader.exports())
+        names.add(reader.nameOf(entry));
+    if (names.includeSymbolProperties() && mode == DontEnumPropertiesMode::Include)
+        names.add(vm.propertyNames->toStringTagSymbol);
+    return true;
+}
+
 bool ModuleNamespace::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
 {
+    if (threadsEnabled()) [[unlikely]] {
+        if (std::optional<bool> isFound = uncheckedDowncast<ModuleNamespace>(object)->tryGetOwnPropertySlotWithThreads(globalObject->vm(), name, slot))
+            return *isFound;
+    }
     ModuleLocker moduleLocker;
     using InternalMethodType = PropertySlot::InternalMethodType;
     VM& vm = globalObject->vm();
@@ -12794,6 +12865,10 @@ bool ModuleNamespace::getOwnPropertySlotByIndex(JSObject* object, JSGlobalObject
 
 void ModuleNamespace::getOwnPropertyNames(JSObject* object, JSGlobalObject* globalObject, PropertyNameArrayBuilder& names, DontEnumPropertiesMode mode)
 {
+    if (threadsEnabled()) [[unlikely]] {
+        if (uncheckedDowncast<ModuleNamespace>(object)->tryGetOwnPropertyNamesWithThreads(globalObject->vm(), names, mode))
+            return;
+    }
     ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

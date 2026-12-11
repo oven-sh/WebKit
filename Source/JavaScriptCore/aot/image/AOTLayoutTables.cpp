@@ -347,6 +347,8 @@ static FieldsOfLayoutRecord collectFieldsOfLayoutRecord(const TableEncoder& enco
         data.flags = flagsOfFieldInLayoutRecord(field, facts, slot);
         if (!data.isHeldFilled && !data.isFilledAtBirth && traitsOf(slot.representation).hasAbsent && Typed::isSharedAndDeletedInSight(program, encoder.facts, { id, index }, field.key))
             data.flags |= fieldIsDeletedUnderLock;
+        if (encoder.facts.sharing().ofLayout(id) == Typed::Sharing::ReadOnly)
+            data.flags |= fieldIsOnlyReadWhileShared;
         if (slot.holdsAccessor && field.key && Typed::takesAccessorsOfLibraryAlone(program, encoder.plan.slots(), id, field.key))
             data.flags |= fieldTakesAccessorsOfLibraryAlone;
         data.slot = slot.data();
@@ -741,6 +743,8 @@ static uint32_t appendObjectLayoutRecord(TableEncoder& encoder, LayoutID id, con
         const auto& known = encoder.facts.linked().field({ id, field });
         record.hasSharedStoresInCode |= known.isStoredInto && known.isWrittenAfterConstruction && encoder.facts.sharing().ofField({ id, field }) == Typed::Sharing::Shared;
     }
+    if (encoder.facts.sharing().expectsFreezing(id))
+        record.hasSharedStoresInCode = false;
     record.shape = shapeNumber;
     record.numberOfOrders = parts.numberOfKeyOrders;
     record.referencesOffset = distanceFromLayoutRecord(offset, referencesOffset);

@@ -294,6 +294,8 @@ Boxed AccessEmitter::readSharedProperty(const OperationContext& context, Boxed r
     auto readByName = [&] {
         const Block& block = m_code.at(context.block());
         bool hasSite = !isSymbolOfRealm(key) && comesAgain(context) && (block.frequency != BlockFrequency::Rare || block.keepsSitesThoughRare);
+        // The answer for a RegExp would be the word in its cell, and not what this thread has stored.
+        hasSite &= m_program.nameClassOf(key) != NameClass::LastIndex;
         std::optional<NumberedImmediate> answers = hasSite ? answersAtSite(context, key, SiteUse::Read) : std::nullopt;
         if (!answers)
             return Boxed(callStub(context, stub, { receiver.value() }, { .numberedImmediate = NumberedImmediate { mentionOfName(key) } }).first);

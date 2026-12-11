@@ -7,7 +7,6 @@
 
 #if ENABLE(AOT)
 
-#include "AOTEnforcedFields.h"
 #include "AOTFacts.h"
 #include "AOTLinkTables.h"
 #include "AOTPlan.h"
@@ -24,20 +23,23 @@ inline bool isSharedAndDeletedInSight(const Program& program, const auto& facts,
     const LinkedLayout& layout = facts.linked().layout(field.layout);
     if (!layout.possibleChanges.contains(LayoutChange::LosesProperty))
         return false;
-    // Link does not say what a deletion from an unknown object may hit.
-    bool isNamed = facts.sharing().isNamedByDeletion(key, isLibraryLayout(program, field.layout));
+    bool isExpected = facts.sharing().expectsDeletion(field.layout, key);
     if (field.field >= program.at(field.layout).fields.size())
-        return isNamed || !layout.reachesUnseenCode;
+        return isExpected || !layout.reachesUnseenCode;
     if (fieldAt(program, field).flags.containsAny({ FieldFlags::IsPrivate, FieldFlags::IsHidden }))
         return false;
-    return facts.linked().field(field).isDeletedByName || (!layout.losesNamedFieldsAlone && (isNamed || !layout.reachesUnseenCode || layout.isFilledUnderComputedKeys));
+    return facts.linked().field(field).isDeletedByName || (!layout.losesNamedFieldsAlone && (isExpected || !layout.reachesUnseenCode || layout.isFilledUnderComputedKeys));
 }
 
-inline bool isSharedAndDeletedInSight(const Program& program, const auto& facts, const Plan& plan, std::span<const LayoutID> receivers, PropertyKeyID key)
+// They also have to be stopped to freeze an object that they store to in line. So where that is expected, the stores go by name.
+inline bool sharedAccessGoesByName(const Program& program, const auto& facts, const Plan& plan, std::span<const LayoutID> receivers, PropertyKeyID key, bool isStore)
 {
     return std::ranges::any_of(receivers, [&](LayoutID layout) {
         std::optional<FieldIndex> field = plan.slots().findField(program, layout, key);
-        return field && isSharedAndDeletedInSight(program, facts, { layout, *field }, key);
+        if (!field)
+            return false;
+        bool isPrivate = *field < program.at(layout).fields.size() && fieldAt(program, { layout, *field }).flags.contains(FieldFlags::IsPrivate);
+        return (isStore && !isPrivate && facts.sharing().expectsFreezing(layout)) || isSharedAndDeletedInSight(program, facts, { layout, *field }, key);
     });
 }
 

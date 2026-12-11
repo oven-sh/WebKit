@@ -115,7 +115,7 @@ private:
         return WorkResult::Continue;
     }
 
-    // A group cannot collect without this thread, and the program may use up all that the system allows.
+    // A group with threads cannot collect without this one, and the program may use up all that the system allows.
     bool shouldSleep(const AbstractLocker&) final { return !m_collector.m_group; }
 
     void threadDidStart() final
@@ -334,8 +334,22 @@ GCRequest::Ticket Collector::requestCollection(Heap& requester, GCRequest reques
     m_lastGrantedTicket++;
     // A mutator that has the conn serves the request at its next poll, and otherwise the collector thread does.
     if (!anyMutatorHasConnWithLock())
-        m_threadCondition->notifyOne(locker);
+        handWorkToThread(locker);
     return m_lastGrantedTicket;
+}
+
+bool Collector::handWorkToThread(const AbstractLocker& locker)
+{
+#if ENABLE(AOT)
+    if (m_group) {
+        bool hasThread = m_thread->tryEnsureUnderlyingThread(locker);
+        m_group->setRootMustConduct(!hasThread && hasWorkWithLock());
+        if (!hasThread)
+            return false;
+    }
+#endif
+    m_threadCondition->notifyOne(locker);
+    return true;
 }
 
 void Collector::didRelinquishConn()
@@ -400,7 +414,7 @@ bool Collector::requestCollectionToConduct()
     if (wasIdle)
         m_stoppedThreadConducts = true;
     else
-        m_threadCondition->notifyOne(locker);
+        handWorkToThread(locker);
     return wasIdle;
 }
 
@@ -420,7 +434,31 @@ void Collector::collectInStoppedThread(Heap& conductor)
     Locker locker { *m_threadLock };
     m_stoppedThreadConducts = false;
     if (hasWorkWithLock())
-        m_threadCondition->notifyOne(locker);
+        handWorkToThread(locker);
+}
+
+void Collector::collectWithoutThread(Heap& conductor)
+{
+    {
+        Locker locker { *m_threadLock };
+        m_group->setRootMustConduct(false);
+        if (m_threadIsWorking)
+            return;
+        m_stoppedThreadConducts = true;
+    }
+    {
+        ActAsCollectorScope scope(*this, GCThreadType::Main);
+        checkIsConductor(GCConductor::Collector);
+        m_helpingThreads->setHeapOfConductor(&conductor);
+        for (RunCurrentPhaseResult result; (result = runCurrentPhase(GCConductor::Collector, nullptr)) != RunCurrentPhaseResult::Finished;)
+            RELEASE_ASSERT(result == RunCurrentPhaseResult::Continue);
+        m_helpingThreads->setHeapOfConductor(nullptr);
+    }
+
+    Locker locker { *m_threadLock };
+    m_stoppedThreadConducts = false;
+    if (hasWorkWithLock())
+        handWorkToThread(locker);
 }
 
 bool Collector::tryEnsureThreadForWork()
@@ -1248,7 +1286,7 @@ auto Collector::requestMembershipChange(MembershipChange&& change) -> Membership
     m_hasQueuedRequest.store(true, std::memory_order_relaxed);
     // A mutator that has the conn applies the change at its next poll, and otherwise the collector thread does.
     if (!anyMutatorHasConnWithLock())
-        m_threadCondition->notifyOne(locker);
+        handWorkToThread(locker);
     return ticket;
 }
 

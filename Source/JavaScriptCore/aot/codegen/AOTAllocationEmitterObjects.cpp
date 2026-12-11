@@ -16,6 +16,7 @@
 #include "AOTIRProgram.h"
 #include "AOTNumbering.h"
 #include "AOTRegExpFlags.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStubsArrays.h"
 #include "AOTStubsRegExp.h"
 
@@ -47,7 +48,8 @@ void AllocationEmitter::generateNewRegExp(const ValueContext& value)
 
     Word32 record = numberOf(m_mentions.regExp(pattern, flags));
     LValue sharedObject = m_out.load64(instanceWord(m_heaps.entire(AbstractHeap::AllocatorState), sharedCell));
-    define(value, CellPointer(callStub(value, newRegExpLiteral(), { record.value(), word32(flags.toRaw()).value(), numberOf(sharedCell).value(), sharedObject }).first));
+    CellPointer created(callStub(value, newRegExpLiteral(), { record.value(), word32(flags.toRaw()).value(), numberOf(sharedCell).value(), sharedObject }).first);
+    define(value, SharedElementEmitter(m_generator).markRegExpIfShared(value, created));
 }
 
 void AllocationEmitter::generateNewTemplateObject(const ValueContext& value)

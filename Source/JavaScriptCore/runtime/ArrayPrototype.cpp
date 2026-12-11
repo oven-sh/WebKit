@@ -614,6 +614,20 @@ JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncPush, (JSGlobalObje
         array->pushInline(globalObject, callFrame->uncheckedArgument(0));
         return JSValue::encode(jsNumber(array->length()));
     }
+
+    if (arrayToLock(thisValue) && asArray(thisValue)->indexingMode() == ArrayWithContiguous) [[unlikely]] {
+        JSArray* array = asArray(thisValue);
+        Butterfly* butterfly = array->butterfly();
+        unsigned length = butterfly->publicLength();
+        if (callFrame->argumentCount() <= butterfly->vectorLength() - length) {
+            for (unsigned n = 0; n < callFrame->argumentCount(); ++n)
+                butterfly->contiguous().at(array, length++).setWithoutWriteBarrier(callFrame->uncheckedArgument(n));
+            publicationFence();
+            butterfly->setPublicLength(length);
+            vm.writeBarrier(array);
+            return JSValue::encode(jsNumber(length));
+        }
+    }
     
     JSObject* thisObj = thisValue.toObject(globalObject);
     EXCEPTION_ASSERT(!!scope.exception() == !thisObj);

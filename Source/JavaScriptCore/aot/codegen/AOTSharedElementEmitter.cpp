@@ -251,6 +251,33 @@ Boxed SharedElementEmitter::tableOf(const ValueContext& value)
     return join.finish();
 }
 
+bool SharedElementEmitter::sharesRegExpMadeBy(const OperationContext& context) const
+{
+    Origin origin = context.origin();
+    return m_facts.sharing().sharesRegExpMadeAt(m_code.inlineFrames()[origin.inlineFrame].callee, origin.position);
+}
+
+CellPointer SharedElementEmitter::markRegExpIfShared(const OperationContext& context, CellPointer created)
+{
+    return sharesRegExpMadeBy(context) ? callWithoutSite<CellPointer>(RuntimeOperation::MarkRegExpAsShared, { created }) : created;
+}
+
+void SharedElementEmitter::didReachSynchronizationPoint()
+{
+    if (m_facts.sharing().ofKind(SharedKind::RegExp) != Sharing::Shared)
+        return;
+    LBasicBlock forgets = newBlock();
+    LBasicBlock done = newBlock();
+    loadWithoutLock({ vm().value() }, forgets, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        failed.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(params[1].gpr(), VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasOwnLastIndices))));
+    });
+    m_out.jump(done);
+    m_out.appendTo(forgets);
+    callWithoutSite<Condition>(RuntimeOperation::ForgetOwnLastIndices, { }, { .isOnRarePath = true });
+    m_out.jump(done);
+    m_out.appendTo(done);
+}
+
 std::optional<Boxed> SharedElementEmitter::tryCallAtomics(const ValueContext& value, BuiltinID builtin, std::span<const Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction)
 {
     const std::array<std::pair<BuiltinID, AtomicOnField>, 6> operations { {
@@ -270,6 +297,7 @@ std::optional<Boxed> SharedElementEmitter::tryCallAtomics(const ValueContext& va
     Join<Boxed> join(m_out);
     Boxed answer(emitter<RuntimeCallEmitter>().callStub(value, tryAtomicOnField(found->second), operands.span()).first);
     branchUnless(isNotEmpty(answer), callsFunction);
+    didReachSynchronizationPoint();
     // VM::didSynchronizeWithOtherThreads().
     loadWithoutLock({ vm().value() }, hasChanges, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
         failed.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(params[1].gpr(), VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasPostedChainChanges))));
