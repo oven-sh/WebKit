@@ -113,7 +113,7 @@ void ObjectBuiltinEmitter::generateSetPrototypeOf(const InlineCall& call)
     CellPointer object = objectOrMiss(call, argument);
     Boxed prototype = boxedOperand(call.context(), call.argument(1));
     Word32 structureID = emitter<AccessEmitter>().findPrototypeTransition(object, prototype, missBlockOf(call));
-    missUnless(call, hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(object), orderWordIsNotExtensible));
+    missUnless(call, hasNoBits(emitter<ShapeTestEmitter>().orderWordOfAnyCell(object), orderWordIsNotExtensible));
     emitter<AccessEmitter>().storeStructureAfterPrototypeTransition(object, structureID);
     emitter<BarrierEmitter>().barrier(call.context(), object);
     switch (call.parameter<PrototypeChange>(0)) {

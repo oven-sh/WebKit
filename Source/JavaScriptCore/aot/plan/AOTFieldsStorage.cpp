@@ -1008,6 +1008,7 @@ static bool isNarrowFormForFieldsStorage(SlotRepresentation representation)
     case SlotRepresentation::OptionalInt32:
     case SlotRepresentation::Cell32:
     case SlotRepresentation::OptionalCell32:
+    case SlotRepresentation::RotatedCell32:
         return true;
     default:
         return false;

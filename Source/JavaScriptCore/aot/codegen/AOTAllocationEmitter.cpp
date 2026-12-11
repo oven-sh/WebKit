@@ -91,6 +91,7 @@ CellPointer AllocationEmitter::allocateFrameCell(const ValueContext& value, cons
         m_out.noteForm(Form::Open, StateOfKnowledge::CellInFrameFilledOnce);
         return cellAllocation.allocateInFrame(value, layout.size);
     }
+    RELEASE_ASSERT(!layout.isSlim);
     if (initializesFrameObjectInStub(value, allocation.placed.layout))
         return CellPointer(callStub(value, initializeObjectInFrame(), { m_out.wideNumber(allocation.mention), cellAllocation.allocateInFrame(value, layout.size).value() }).first);
 
@@ -222,6 +223,10 @@ void AllocationEmitter::clearBirthMark(CellPointer cell, const Type& type)
 
 void AllocationEmitter::generateFinishBirth(const ValueContext& value)
 {
+    if (emitter<ShapeTestEmitter>().includesSlimLayout(typeOf(value->objectOperand()).layouts)) {
+        generateTryFinishBirth(value);
+        return;
+    }
     clearBirthMark(in<CellPointer>(value->objectOperand()), typeOf(value->objectOperand()));
 }
 
@@ -354,7 +359,7 @@ void AllocationEmitter::generateTryFinishBirth(const ValueContext& value)
     for (const BirthFieldToCheck& checked : fields)
         fieldsOfBirth.append(checked.field);
     std::optional<uint32_t> orderWordOfFinishedObject = membersOf(types(), provenLayouts).size() == 1 && fieldsOfBirth.size() > 1 ? m_plan.keyOrders().findOrderWordOfShortestBeginningThatLists(layout, fieldsOfBirth.span()) : std::nullopt;
-    Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOf(cell);
+    Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOfAnyCell(cell);
     if (orderWordOfFinishedObject) {
         LBasicBlock listsThemAll = newBlock();
         LBasicBlock listsOtherwise = newBlock();
@@ -395,7 +400,7 @@ ZeroedBy AllocationEmitter::whoZeroesBodyOfFreshCell(const ValueContext& value, 
 {
     LayoutID layout = allocation.placed.layout;
     const SlotPlan& plan = m_plan.slots();
-    if (storage != AllocationStorage::Heap || plan.layout(layout).cellsAreHandedBack)
+    if (storage != AllocationStorage::Heap || plan.layout(layout).cellsAreHandedBack || plan.layout(layout).isSlim)
         return ZeroedBy::Nobody;
 
     unsigned storesOfZero = 0;
@@ -595,7 +600,7 @@ void AllocationEmitter::storeEmptySlots(CellPointer cell, LayoutID layout, std::
     SlotEmitter& slots = emitter<SlotEmitter>();
     const PlannedLayout& planned = m_plan.layout(layout);
     auto isStored = [&](const PlacedSlot& slot) {
-        return zeroedBy == ZeroedBy::Nobody || !isZeroWhileEmpty(slot.representation);
+        return zeroedBy == ZeroedBy::Nobody || !isZeroWhileEmpty(slot.representation) || (planned.isSlim && slot.offset < offsetOfFirstField);
     };
     auto liesInWord = [&](const PlacedSlot& slot) {
         size_t width = widthOf(slot.representation);
@@ -707,7 +712,7 @@ CellPointer AllocationEmitter::allocateInstance(const ValueContext& value, const
 {
     LayoutID layout = allocation.placed.layout;
     auto [cell, isCellOfAllocation] = emitter<CellAllocationEmitter>().allocateInstance(value, allocation, in<CellPointer>(prototype));
-    if (!wordsOfEmptyObject(layout).isEmpty()) {
+    if (m_plan.layout(layout).isSlim || !wordsOfEmptyObject(layout).isEmpty()) {
         LBasicBlock fill = newBlock();
         LBasicBlock isWhole = newBlock();
         m_out.branch(isCellOfAllocation.value(), normalEdge(fill), normalEdge(isWhole));

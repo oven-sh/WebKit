@@ -1126,7 +1126,7 @@ static bool makesObjectsWithBirthsInPlan(const Program& program, const LinkTable
 {
     LayoutKind kind = program.layouts[layout].kind;
     bool isRecordThatStaysAsBorn = kind == LayoutKind::Record && !held.layouts[layout].isDefinedOnByDescriptorsThatLayValuesAlone && !held.layouts[layout].possibleChanges.containsAny({ LayoutChange::LosesProperty, LayoutChange::GetsAccessor });
-    return (kind == LayoutKind::Instance || isRecordThatStaysAsBorn) && slots.layouts[layout].holdsCompiledObjects() && !slots.layoutsNeverAllocated.get(layout);
+    return (kind == LayoutKind::Instance || isRecordThatStaysAsBorn) && slots.layouts[layout].holdsCompiledObjects() && !slots.layouts[layout].isSlim && !slots.layoutsNeverAllocated.get(layout);
 }
 
 static bool isFilledByInitializersAloneInPlan(const Program& program, const LinkTables& held, LayoutID id)
@@ -1317,6 +1317,7 @@ std::unique_ptr<Plan> planProgram(Program& program, const Facts& facts, BuildCon
         slots.classCreation = WTF::move(classCreation);
         build.statistics().count(StatisticID::EnvironmentsPromotedToVariables, parts.promotedEnvironments.layouts.size());
         build.statistics().count(StatisticID::PermanentClassCapturesPromoted, parts.promotedEnvironments.numberOfCapturesOfClassesStoredForGood);
+        chooseSlimLayouts(program, facts, build, parts.keyOrders, slots);
         holdDoorsToProofsInSlotPlan(program, facts, build.parallelLoops(), slots);
         appendPromotedVariables(parts.promotedEnvironments, slots);
         markSlotsFilledAtBirthInPlan(program, facts, build.parallelLoops(), build.statistics(), slots);
@@ -1368,6 +1369,8 @@ std::unique_ptr<Plan> planProgram(Program& program, const Facts& facts, BuildCon
     if (!finish("plan: slots, key orders beside conventions, stack tests, shapes"_s))
         return nullptr;
 
+    if (parts.slots.hasSlimLayouts())
+        parts.shapes.forgoTestsOfBlocks();
     parts.conventions.setRemovedCaptures(program, parts.promotedEnvironments);
     addClosureCellsOfFunctionsWithoutCapturesLeft(program, parts);
     std::unique_ptr<Plan> plan = makeUnique<Plan>(WTF::move(parts));
@@ -1773,7 +1776,7 @@ void CheckerOfPlan::checkLayout(LayoutID id)
 
     bool isEnvironment = planned.storage == LayoutStorage::Environment;
     expect(!(planned.size % 8), RuleOfPlan::CellSize, id);
-    checkArea(id, planned, SlotStorage::Inline, isEnvironment ? offsetOfFirstEnvironmentVariable : offsetOfFirstField, planned.size, RuleOfPlan::SlotOutsideCell);
+    checkArea(id, planned, SlotStorage::Inline, isEnvironment ? offsetOfFirstEnvironmentVariable : planned.isSlim ? offsetOfFirstFieldOfSlimObject : offsetOfFirstField, planned.size, RuleOfPlan::SlotOutsideCell);
     checkArea(id, planned, SlotStorage::OutOfLine, offsetOfFirstExtensionSlot, std::min(planned.extensionSize, maxExtensionSize), RuleOfPlan::SlotOutsideExtension);
 
     if (!m_plan.isAllocatable(id) || !(planned.holdsCompiledObjects() || isEnvironment))

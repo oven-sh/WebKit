@@ -118,6 +118,11 @@ Jump branchIfCellBearsMark(StubAssembler&, GPRReg cell);
 Jump branchUnlessCellBearsMark(StubAssembler&, GPRReg cell);
 JumpList branchIfNotCompiledObjectOfThisImage(StubAssembler&, GPRReg cell);
 inline JumpList branchIfNotCompiledObject(StubAssembler& jit, GPRReg cell) { return branchIfNotCompiledObjectOfThisImage(jit, cell); }
+// Of any cell. A slim object has no shape word.
+Jump branchIfHasShapeWord(StubAssembler&, GPRReg cell);
+Jump branchUnlessHasShapeWord(StubAssembler&, GPRReg cell);
+// Goes between a test of the cell's type and a use of its order or shape word.
+JumpList branchIfSlimObject(StubAssembler&, GPRReg compiledObject);
 void loadCellVM(StubAssembler&, GPRReg cellAndResult);
 Jump branchIfNotOfThisRealm(StubAssembler&, GPRReg structure);
 void branchIfHasNamesOrIsNotOfThisRealm(StubAssembler&, GPRReg structure, JumpList&);

@@ -170,6 +170,7 @@ private:
         jit.moveDoubleTo64(nameOfKey, T10);
         jit.move(receiver, object);
         Jump isOrdinary = jit.branchIfNotType(receiver, CompiledObjectType);
+        findsNothing.append(branchIfSlimObject(jit, receiver));
         findsNothing.append(jit.branchTest32(CCallHelpers::Zero, Address(receiver, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)));
         if (stores)
             findsNothing.append(jit.branchTest32(CCallHelpers::NonZero, Address(receiver, offsetOfOrderWord), TrustedImm32(orderWordHasFieldOutsideSlot | orderWordIntegrityBits)));

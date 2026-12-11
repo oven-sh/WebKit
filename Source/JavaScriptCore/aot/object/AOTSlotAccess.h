@@ -52,6 +52,8 @@ inline bool slotHoldsMarker(SlotRepresentation representation, const void* slot)
 {
     SlotTraits traits = traitsOf(representation);
     uint64_t bits = readSlotBits(representation, slot);
+    if (representation == SlotRepresentation::RotatedCell32)
+        bits = unrotateCell32(static_cast<uint32_t>(bits));
     return (traits.hasAbsent && bits == traits.absentBits) || (traits.hasUndefined && bits == traits.undefinedBits) || (traits.hasNull && bits == traits.nullBits);
 }
 

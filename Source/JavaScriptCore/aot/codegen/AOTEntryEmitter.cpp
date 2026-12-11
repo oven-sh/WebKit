@@ -372,7 +372,7 @@ static std::optional<QuestionOfEntry> findSimpleQuestionOfEntry(const CodeGenera
             ShapeTest shapes = inputs.plan.shapes().testOf(test.layouts, members);
             if (shapes.form == ShapeTestForm::NeverPasses)
                 break;
-            if (test.asksForInstance || question.shapeWord || shapes.form != ShapeTestForm::OneShape)
+            if (test.asksForInstance || question.shapeWord || shapes.form != ShapeTestForm::OneShape || inputs.plan.slots().someIsSlim(members))
                 return std::nullopt;
             question.shapeWord = AOT::shapeWordOf(shapes.first);
             question.shapeMayBearMark = std::ranges::any_of(members, [&](LayoutID member) {

@@ -35,6 +35,7 @@ using HeapList = Vector<const Machine::AbstractHeap*, 16>;
 #define FOR_EACH_AOT_FIELD_HEAP_UNDER_ROOT(v) \
     v(AOTInstance_vm, AOT_INSTANCE_OFFSET(vm), Immutable) \
     v(AOTCompiledStructure_flags, CompiledStructure::offsetOfFlags(), FilledOnce) \
+    v(AOTCompiledStructure_layout, CompiledStructure::offsetOfLayout(), Immutable) \
     v(AOTInstance_fixedFields, 0, ImmutablePermanentCell) \
     v(AOTInstance_fieldsFilledOnce, 0, FilledOnce) \
     v(AOTClosure_entry, offsetOfClosureEntry, Immutable) \
