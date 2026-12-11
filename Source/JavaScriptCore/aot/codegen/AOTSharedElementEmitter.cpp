@@ -18,6 +18,7 @@
 #include "AOTStubDescriptor.h"
 #include "AOTStubsCollections.h"
 #include "AOTStubsSharedArrays.h"
+#include "AllowMacroScratchRegisterUsage.h"
 #include <wtf/text/MakeString.h>
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -68,6 +69,113 @@ void SharedElementEmitter::defineElement(const ValueContext& value, Boxed elemen
     define(value, emitter<ConversionEmitter>().unbox(element, typeOf(value.id()), value.representation()));
 }
 
+bool SharedElementEmitter::readsInLine(const OperationContext& context)
+{
+    return generator().paysForCodeInLine(context.block()) && m_code.at(context.block()).frequency != BlockFrequency::Rare;
+}
+
+// One patch, so that the back end can neither merge nor reorder its loads.
+template<typename Emit>
+LValue SharedElementEmitter::loadWithoutLock(std::initializer_list<LValue> operands, LBasicBlock otherwise, bool isRare, Emit emit)
+{
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    LBasicBlock isLoaded = newBlock();
+    Machine::PatchOperation* load = m_out.patchpoint(Machine::Int64);
+    load->effects = Machine::Effects::none();
+    load->effects.terminal = true;
+    m_heaps.decoratePatchpointRead(&m_heaps.root, load);
+    load->setRunsWithoutFrame(true);
+    for (LValue operand : operands)
+        load->appendSomeRegister(operand);
+    load->numGPScratchRegisters = 1;
+    load->resultConstraints = { Machine::ValueRep::SomeEarlyRegister };
+    if (!isX86_64())
+        load->clobber(RegisterSet::macroClobberedGPRs());
+    m_out.m_block->setSuccessors(normalEdge(isLoaded), isRare ? rareEdge(otherwise) : normalEdge(otherwise));
+    load->setGenerator([emit](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        std::optional<AllowMacroScratchRegisterUsage> allowScratch;
+        if (!isX86_64())
+            allowScratch.emplace(jit);
+        CCallHelpers::JumpList failed;
+        emit(jit, params, failed);
+        CCallHelpers::JumpList done;
+        if (!params.fallsThroughToSuccessor(0))
+            done.append(jit.jump());
+        params.addLatePath([done, failed, isLoaded = params.successorLabels()[0], otherwise = params.successorLabels()[1]](CCallHelpers& jit) {
+            done.linkTo(*isLoaded, &jit);
+            failed.linkTo(*otherwise, &jit);
+        });
+    });
+    m_out.appendToContinuation(isLoaded);
+    return load;
+}
+
+Integer SharedElementEmitter::lengthOf(const OperationContext& context, CellPointer array)
+{
+    if (!readsInLine(context))
+        return Integer(callStub(context, getSharedArrayLength(), { array.value() }).first);
+    LBasicBlock asksStub = newBlock();
+    Join<Integer> join(m_out);
+    join.add(Integer(loadWithoutLock({ array.value() }, asksStub, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        emitLoadSharedLength(jit, params[1].gpr(), params.gpScratch(0), params[0].gpr(), failed);
+    })));
+    m_out.appendTo(asksStub);
+    join.add(Integer(callStub(context, getSharedArrayLength(), { array.value() }, { .isOnRarePath = true }).first));
+    return join.finish();
+}
+
+void SharedElementEmitter::defineElement(const ValueContext& value, ValueID base, ValueID position, NOESCAPE const ScopedLambda<Boxed()>& askStub)
+{
+    const Representation representation = value.representation();
+    const Representation ofPosition = representationOf(position);
+    const bool mayBeIndex = ofPosition == Representation::Int32 || ofPosition == Representation::Int64 || (ofPosition == Representation::JSValue && typeOf(position).primitives & Primitive::Integer);
+    if (!readsInLine(value) || !mayBeIndex || !typeOf(base).hasObjects() || representation == Representation::Void)
+        return defineElement(value, askStub());
+
+    ConversionEmitter& conversions = emitter<ConversionEmitter>();
+    const Type type = typeOf(value.id());
+    LBasicBlock asksStub = newBlock();
+    Boxed object = boxedOperand(value, base);
+    Operand key = get(position);
+    if (typeOf(base).primitives & Primitive::Absent)
+        branchUnless(isNotEmpty(object), asksStub);
+    if (typeOf(base).primitives)
+        branchUnless(isCell(object), asksStub);
+    Integer index;
+    if (ofPosition == Representation::JSValue) {
+        branchUnless(isInt32(key.as<Boxed>()), asksStub);
+        index = zeroExtended(unboxInt32(key.as<Boxed>()));
+    } else if (ofPosition == Representation::Int64) {
+        index = key.as<Integer>();
+        branchUnless(below(index, integer(INT32_MAX)), asksStub);
+    } else
+        index = zeroExtended(key.as<Word32>());
+
+    OperandJoin join(m_out, representation);
+    auto read = [&](SharedVector elements, LBasicBlock otherwise) {
+        LValue word = loadWithoutLock({ unboxCell(object).value(), index.value() }, otherwise, otherwise == asksStub, [elements](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+            emitLoadSharedElement(jit, elements, params[1].gpr(), params[2].gpr(), params.gpScratch(0), params[0].gpr(), failed, failed);
+        });
+        if (elements == SharedVector::Boxed) {
+            branchUnless(isNotEmpty(Boxed(word)), asksStub);
+            join.add(conversions.unbox(Boxed(word), type, representation));
+        } else {
+            Number element(m_out.bitCast(word, Machine::Double));
+            branchUnless(equal(element, element), asksStub);
+            join.add(representation == Representation::JSValue ? Operand(conversions.boxNumber(element)) : Operand(representation, element.value()));
+        }
+        m_out.appendTo(otherwise);
+    };
+    const bool readsDoublesLast = representation == Representation::JSValue && type.primitives & Primitive::Integer;
+    if (representation == Representation::Double || representation == Representation::OptionalDouble)
+        read(SharedVector::Doubles, newBlock());
+    read(SharedVector::Boxed, readsDoublesLast ? newBlock() : asksStub);
+    if (readsDoublesLast)
+        read(SharedVector::Doubles, asksStub);
+    join.add(conversions.unbox(askStub(), type, representation));
+    define(value, join.finish());
+}
+
 void SharedElementEmitter::generateRead(const ValueContext& value)
 {
     // The type of the result rests on each of these.
@@ -77,7 +185,9 @@ void SharedElementEmitter::generateRead(const ValueContext& value)
         return;
     }
     generator().forgetBoxed(value.id());
-    defineElement(value, Boxed(callStub(value, getSharedElement(sharedBaseOf(value)), { boxedOperand(value, value->arrayOperand()).value(), positionOf(value).value() }).first));
+    defineElement(value, value->arrayOperand(), value->positionOperand(), [&] {
+        return Boxed(callStub(value, getSharedElement(sharedBaseOf(value)), { boxedOperand(value, value->arrayOperand()).value(), positionOf(value).value() }).first);
+    });
 }
 
 void SharedElementEmitter::generateDestructuring(const ValueContext& value)
@@ -129,7 +239,7 @@ void SharedElementEmitter::generate(const ValueContext& value)
         Boxed element = findElement(value, value->arrayOperand());
         defineElement(value, select(isNumber(element), element, boxedConstant(jsNaN())));
     } else if (opcode == Opcode::GetArrayLength)
-        define(value, Integer(callStub(value, getSharedArrayLength(), { array().value() }).first));
+        define(value, lengthOf(value, array()));
     else if (opcode == Opcode::SetArrayLength)
         callVoidOperation(value, value->mode() == ECMAMode::Sloppy ? RuntimeOperation::SetArrayLengthInSloppyCode : RuntimeOperation::SetArrayLength, { array(), low32(integerOperand(value->lengthOperand())) });
     else if (opcode == Opcode::GetArrayElement)
@@ -145,7 +255,7 @@ void SharedElementEmitter::generate(const ValueContext& value)
     } else if (opcode == Opcode::IsElementInStorage)
         defineAnswer(value, isNotEmpty(findElement(value, value->objectOperand())));
     else if (opcode == Opcode::GetElementInStorageOrAbsent)
-        define(value, findElement(value, value->objectOperand()));
+        defineElement(value, value->objectOperand(), value->positionOperand(), [&] { return findElement(value, value->objectOperand()); });
     else if (opcode == Opcode::AppendElement)
         callStub(value, pushToSharedArray(), { array().value(), storedValue(value, value->valueOperand()).value() });
     else if (opcode == Opcode::AppendElements)
@@ -213,7 +323,7 @@ bool SharedElementEmitter::tryGenerate(const InlineCall& call)
     else if (builtin == ArrayPush)
         generatePush(call);
     else if (builtin == ArrayLength)
-        finish(call, Integer(callStub(context, getSharedArrayLength(), { receiver().value() }).first), Range::uint32());
+        finish(call, lengthOf(context, receiver()), Range::uint32());
     else if (builtin == MapGet)
         finish(call, callWithKey(TableMethod::MapGet));
     else if (isOneOf(MapHas, SetHas))

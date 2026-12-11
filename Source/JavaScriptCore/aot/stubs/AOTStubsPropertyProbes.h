@@ -171,6 +171,7 @@ struct FieldTableProbe {
     JumpList* hasFormAndOperand { nullptr };
     bool receiverIsCompiledObject { false };
     bool waysOnwardAreCalls { false };
+    bool loadsSlotOnce { false };
 };
 
 void readFieldByTable(StubAssembler&, const FieldTableProbe&, GPRReg result, JumpList& otherwise, const ScopedLambda<void()>& finish, const ScopedLambda<void()>* finishWhereAbsent = nullptr);

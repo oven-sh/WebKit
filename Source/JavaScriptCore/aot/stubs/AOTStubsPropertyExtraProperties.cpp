@@ -15,6 +15,7 @@
 #include "AOTSlotRepresentation.h"
 #include "AOTStubsBarriers.h"
 #include "Allocator.h"
+#include "CellLockAssembler.h"
 #include "CompleteSubspace.h"
 #include "JSObject.h"
 #include "MarkedSpace.h"
@@ -185,6 +186,13 @@ static void storeNewStructureID(StubAssembler& jit, const CachedSlot& slot, GPRR
     jit.store32(scratch, Address(object, JSCell::structureIDOffset()));
 }
 
+static void finishAdditionOfExtraProperty(StubAssembler& jit, const ExtraPropertyRegisters& r, std::optional<GPRReg> extraProperties)
+{
+    if (r.objectIsLocked)
+        CellLockAssembler::unlockWithoutBits(jit, r.object, r.scratch);
+    returnAfterAddingExtraProperty(jit, r.object, extraProperties, r.scratch);
+}
+
 static void addToExtraProperties(StubAssembler& jit, const CachedSlot& slot, const ExtraPropertyRegisters& r, GPRReg value, ExtraPropertyAdditionExits& exits)
 {
     static_assert(!static_cast<unsigned>(CellState::PossiblyBlack));
@@ -196,6 +204,8 @@ static void addToExtraProperties(StubAssembler& jit, const CachedSlot& slot, con
     jit.load32(Address(r.scratch, CompiledStructure::offsetOfExtraPropertiesStructureID()), r.scratch);
     loadWordIndex(jit, slot, r.wordIndex);
     auto storeStructureIDs = [&] {
+        if (r.objectIsLocked)
+            jit.storeFence();
         jit.store32(r.scratch, Address(r.extraProperties, JSCell::structureIDOffset()));
         storeNewStructureID(jit, slot, r.object, r.scratch);
     };
@@ -203,14 +213,21 @@ static void addToExtraProperties(StubAssembler& jit, const CachedSlot& slot, con
     jit.store64(value, BaseIndex(r.extraProperties, r.wordIndex, CCallHelpers::TimesEight));
     storeStructureIDs();
     Label isAdded = jit.label();
-    returnAfterAddingExtraProperty(jit, r.object, r.extraProperties, r.scratch);
+    finishAdditionOfExtraProperty(jit, r, r.extraProperties);
 
     isOutOfLine.link(&jit);
     exits.growsStorage.append(slot.branchIfFlag(jit, Slot::growsStorage));
     exits.cannot.append(jit.branchTestPtr(CCallHelpers::Zero, butterfly));
-    storeStructureIDs();
-    jit.loadPtr(butterfly, r.scratch);
-    jit.store64(value, BaseIndex(r.scratch, r.wordIndex, CCallHelpers::TimesEight));
+    if (r.objectIsLocked) {
+        jit.lshift64(TrustedImm32(3), r.wordIndex);
+        jit.add64(butterfly, r.wordIndex);
+        jit.store64(value, Address(r.wordIndex));
+        storeStructureIDs();
+    } else {
+        storeStructureIDs();
+        jit.loadPtr(butterfly, r.scratch);
+        jit.store64(value, BaseIndex(r.scratch, r.wordIndex, CCallHelpers::TimesEight));
+    }
     jit.jump().linkTo(isAdded, &jit);
 }
 
@@ -262,7 +279,7 @@ static void createExtraProperties(StubAssembler& jit, const CachedSlot& slot, co
     fenceAfterAllocation(jit);
     jit.or32(TrustedImm32(orderWordHasExtraProperties), Address(r.object, offsetOfOrderWord));
     storeNewStructureID(jit, slot, r.object, r.scratch);
-    returnAfterAddingExtraProperty(jit, r.object, std::nullopt, r.scratch);
+    finishAdditionOfExtraProperty(jit, r, std::nullopt);
 }
 
 void addExtraPropertyInNewStorage(StubAssembler& jit, const CachedSlot& slot, const ExtraPropertyGrowthRegisters& growth, GPRReg value, JumpList& cannot)
@@ -290,7 +307,7 @@ void addExtraPropertyInNewStorage(StubAssembler& jit, const CachedSlot& slot, co
         .addedValue = value,
     }, cannot);
     storeNewStructureID(jit, slot, r.object, r.scratch);
-    returnAfterAddingExtraProperty(jit, r.object, r.extraProperties, r.scratch);
+    finishAdditionOfExtraProperty(jit, r, r.extraProperties);
 }
 
 void addExtraProperty(StubAssembler& jit, const CachedSlot& slot, const ExtraPropertyRegisters& r, GPRReg value, ExtraPropertyAdditionExits& exits)
