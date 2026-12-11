@@ -162,7 +162,7 @@ static void emitDelegatedCallMark(CCallHelpers& jit)
 
 Machine::PatchOperation* CallEmitter::emitCall(const OperationContext& context, const CallTarget& target, const PlacedArguments& placed, std::span<const ArgumentLocation> results, const CallOptions& options, const AnswersOfCalledStub* answersOfCalledStub)
 {
-    if (context.isShared() && target.kind == TargetKind::Stub) [[unlikely]]
+    if (context.hasSharedMark() && target.kind == TargetKind::Stub) [[unlikely]]
         SharedElementEmitter(generator()).checkCall(context, target.calledStub);
     RuntimeCallEmitter& calls = emitter<RuntimeCallEmitter>();
     static const RegisterSet registersClobberedByCalls = calls.registersClobberedByCalls();

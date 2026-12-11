@@ -2924,7 +2924,7 @@ void Walker::checkThatMemoryAnswersAsBelieved(Reference believed, Draft&& readAg
 void Walker::checkThatValuesAreTheSame(Reference found, Reference believed, Origin origin)
 {
     // Another thread may have stored in between.
-    if (found && found.isRecord() && m_code.at(underlyingCellOf(m_code, found.id())).isShared()) {
+    if (found && found.isRecord() && m_code.at(underlyingCellOf(m_code, found.id())).hasSharedMark()) {
         ++m_untestableProofCount;
         return;
     }

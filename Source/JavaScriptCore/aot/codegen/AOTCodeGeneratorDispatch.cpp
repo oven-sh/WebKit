@@ -96,7 +96,7 @@ const CodeGenerator::OperationDispatchers& CodeGenerator::operationDispatchersWi
     static constexpr OperationDispatchers dispatchers = [] {
         OperationDispatchers result { };
         result.fill([](CodeGenerator& generator, const ValueContext& value) {
-            if (value->isShared())
+            if (value->hasSharedMark())
                 return generator.dispatchShared(value);
             operationDispatchers()[static_cast<size_t>(value.opcode())](generator, value);
         });

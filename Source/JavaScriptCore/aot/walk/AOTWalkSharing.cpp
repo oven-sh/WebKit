@@ -13,6 +13,7 @@
 #include "AOTBuiltinTypes.h"
 #include "AOTBursts.h"
 #include "AOTDeclaredFunctionsInScopes.h"
+#include "AOTEffectsDeclared.h"
 #include "AOTFacts.h"
 #include "AOTIRProgram.h"
 #include "AOTLinkTables.h"
@@ -57,10 +58,17 @@ static constexpr OpcodeSet testsOfSharedShapes {
 };
 
 // An object keeps its layout, a callee answers for itself, the end of a birth goes by the layout, and what dies has never escaped.
-static bool isNeverSharedAccess(const Draft& draft)
+static bool isNeverSharedAccess(const auto& draft)
 {
     static constexpr OpcodeSet opcodes { Opcode::CallDirect, Opcode::FinishBirth, Opcode::TryFinishBirth, Opcode::ReleaseArray, Opcode::EndCellLifetime, Opcode::CheckSharing };
     return opcodes.contains(draft.opcode) || (draft.opcode == Opcode::ShapeTest && !draft.rejectsMarkedObjects());
+}
+
+bool Operation::canBeShared() const
+{
+    static constexpr AbstractHeapSet heaps = heapsOfSharedObjects | heapsOfSharedVariables | AbstractHeapSet { AbstractHeap::TypedArrayStorage, AbstractHeap::MemberGuards };
+    const Effects& bound = declaredBoundInTable(opcode);
+    return !isNeverSharedAccess(*this) && (bound.reads.containsAny(heaps) || bound.writes.containsAny(heaps) || operandsMayRunCode(opcode));
 }
 
 // An operation of the input, or the head of a loop. Zero is neither.
@@ -1380,7 +1388,7 @@ private:
     bool isLeftToBurst(const Entry& access) const
     {
         auto delaysStore = [&](const auto& closed) { return closed.second.undoingStores.contains(access.record); };
-        return access.beginOfBurst && access.record && (m_code.at(access.record).isShared() || SharedAccesses::ledgerOf(m_walker)->closedBursts.containsIf(delaysStore));
+        return access.beginOfBurst && access.record && (m_code.at(access.record).hasSharedMark() || SharedAccesses::ledgerOf(m_walker)->closedBursts.containsIf(delaysStore));
     }
 
     bool isFault(const Entry& access)

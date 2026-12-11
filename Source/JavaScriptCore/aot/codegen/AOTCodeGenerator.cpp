@@ -825,7 +825,7 @@ void CodeGenerator::findSharedOperations()
         }
         for (ValueID value : code().valuesOf(block)) {
             const Operation& operation = code().at(value);
-            if (!operation.isShared())
+            if (!operation.hasSharedMark())
                 continue;
             m_proc.noteThatLoadsMayRace();
             // Nothing is moved or kept across a rare call in any program.
@@ -3352,7 +3352,7 @@ NEVER_INLINE void CodeGenerator::dispatchWatched(const ValueContext& context)
 
     // An operand whose code is left to its user is made behind the user's fence.
     const bool userMayPublishIt = m_mayPublishNewCells;
-    if (fencesPublication() && context->isShared()) {
+    if (fencesPublication() && context->hasSharedMark()) {
         m_mayPublishNewCells = true;
         emitter<BarrierEmitter>().fenceBeforePublication(context);
     }
@@ -3722,7 +3722,7 @@ void CodeGenerator::generateBranchCondition(const TerminatorContext& terminator,
 
 NEVER_INLINE ValueID CodeGenerator::readLeftToBranchOnItsTruthSlow(BlockID id, std::span<const ValueID> values, ValueID test)
 {
-    if (code().handlerOf(id) || (m_usesThreads && code().at(values[values.size() - 2]).isShared()))
+    if (code().handlerOf(id) || (m_usesThreads && code().at(values[values.size() - 2]).hasSharedMark()))
         return { };
     const Operation& asked = code().at(test);
     ValueID read = values[values.size() - 2];
@@ -3746,7 +3746,7 @@ std::optional<CodeGenerator::WaysOfTruth> CodeGenerator::waysOfTruthOf(const Val
     BlockID id = read.block();
     const Block& block = code().at(id);
     std::span<const ValueID> behind = read.operationsBehind();
-    if (block.isInLoop || m_headOfTurnsLaidOut || behind.size() != 1 || (fencesPublication() && read.isShared()))
+    if (block.isInLoop || m_headOfTurnsLaidOut || behind.size() != 1 || (fencesPublication() && read.hasSharedMark()))
         return std::nullopt;
     static constexpr OpcodeSet tests { Opcode::ToBoolean, Opcode::TypeTest };
     auto testOfEnd = [&](BlockID tested, const Block& ended) -> const Operation* {
@@ -4499,7 +4499,7 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
                 }
                 if (part->slotTaken || loop.storesAheadOfTests || operation.opcode == Opcode::PutModuleVariable || operation.opcode == Opcode::PutEnvironmentField)
                     return false;
-            } else if (operation.isShared()) [[unlikely]] {
+            } else if (operation.hasSharedMark()) [[unlikely]] {
                 // Each turn that is laid out makes these where they stand.
                 static constexpr OpcodeSet accessesOfSlots { Opcode::ShapeTest, Opcode::IsSlotFilled, Opcode::GetSlot, Opcode::PutSlot };
                 if (operation.opcode == Opcode::GetModuleVariable || operation.opcode == Opcode::GetEnvironmentField)
@@ -8132,7 +8132,7 @@ void CodeGenerator::fail(const OperationContext& context, InternalErrorKind kind
         return;
     m_hasFailed = true;
     // CompileWorker::compile() then walks the unit closed, which builds only the generic forms.
-    if (context.isShared() && code().has(Mechanism::TypedOperations, facts()))
+    if (context.hasSharedMark() && code().has(Mechanism::TypedOperations, facts()))
         return;
     Subject subject = subjectOf(context);
     ASCIILiteral operation = nameOfGeneratedOperation(context);

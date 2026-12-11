@@ -822,7 +822,7 @@ private:
     static const OperationDispatchers& operationDispatchersWithThreads();
     void dispatch(const ValueContext& value)
     {
-        ASSERT(!value->isShared() || &m_operationDispatchers == &operationDispatchersWithThreads());
+        ASSERT(!value->hasSharedMark() || &m_operationDispatchers == &operationDispatchersWithThreads());
         m_operationDispatchers[static_cast<size_t>(value.opcode())](*this, value);
     }
     void dispatchShared(const ValueContext&);

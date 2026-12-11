@@ -678,7 +678,7 @@ public:
         for (; m_next != store; m_next = code.at(m_next).previous) {
             const Operation& operation = code.at(m_next);
             // A shared store may hand the object to another thread.
-            bool mayExit = operation.traits().mayExitSideways() || operation.traits().mayCollect() || operation.isShared();
+            bool mayExit = operation.traits().mayExitSideways() || operation.traits().mayCollect() || operation.hasSharedMark();
             if (operation.opcode == Opcode::PutSlot && !mayExit) {
                 ++m_numberPassed;
                 continue;
@@ -867,7 +867,7 @@ bool Sweep::isOverwrittenUnread(ValueID store, const Operation& operation, SlotS
 {
     if (m_sweepsAgainBehindMovedBirths)
         return std::ranges::binary_search(m_overwrittenStores, store.index(), { }, &ValueID::index);
-    if (operation.traits().mayExitSideways() || operation.traits().mayCollect() || operation.isShared())
+    if (operation.traits().mayExitSideways() || operation.traits().mayCollect() || operation.hasSharedMark())
         return false;
     const Code& code = *m_code;
     uint32_t laterStore = stores.noteStore(store, underlyingCellOf(code, operation.objectOperand()), operation.key());
