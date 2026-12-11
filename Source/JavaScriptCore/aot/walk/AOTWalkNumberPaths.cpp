@@ -859,6 +859,8 @@ bool buildOperatorBesideOneNumberOfItsOpcodes(Walker& walker, const BodyValue& v
     if (form == OperatorForm::NumberAndValue && draft.opcode == Opcode::Sub && keepsDifferenceBoxed(walker, value, draft)) [[unlikely]]
         form = OperatorForm::Generic;
     draft.setForm(form);
+    if (sumStaysBoxed(walker, value, draft))
+        draft.representation = Representation::JSValue;
     Origin origin = draft.origin();
     walker.bind(value.id(), boxNumberIfNeeded(walker, walker.build(WTF::move(draft)), origin));
     return true;

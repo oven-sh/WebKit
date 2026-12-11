@@ -360,6 +360,13 @@ struct ObjectHandedToBlockInScan {
     SetsOfFillsInScan::Set fills { SetsOfFillsInScan::empty };
 };
 
+struct EntryParameterHandedToBlockInScan {
+    uint32_t position { 0 };
+    uint32_t entryParameter { 0 };
+    uint32_t value { 0 };
+    uint32_t next { 0 };
+};
+
 struct BlockThatTookObjectInScan {
     uint32_t block { 0 };
     uint32_t root { 0 };
@@ -1529,6 +1536,7 @@ private:
     bool hasFilledInFrontOfEveryLeaving(uint32_t root, PropertyKeyID);
     void giveUp(uint32_t root);
     void noteBlockTookObject(uint32_t block, uint32_t root);
+    void noteEntryParameterHandedToBlock(uint32_t entryParameter, uint32_t block, uint32_t position);
     void handToBlock(ValueID, uint32_t from, uint32_t block, uint32_t position, KindOfEdgeInScan);
     void takeObjectsHandedTo(const BodyBlock&);
     void carryFillsOver(uint32_t from, uint32_t to);
@@ -1854,7 +1862,10 @@ private:
     Vector<SetsOfFillsInScan::Set> m_fillsAtBlocks;
     Vector<FillInScan, 16> m_fillsOfObjectAsked;
     Vector<uint32_t> m_numberOfEdgesInto;
+    Vector<uint32_t> m_firstEntryParameterHandedTo;
+    Vector<EntryParameterHandedToBlockInScan> m_entryParametersHanded;
     Vector<ObjectHandedToBlockInScan> m_objectsHandedToBlocks;
+    static constexpr uint32_t mostParametersReadAsKeys = 16;
     Vector<BlockThatTookObjectInScan> m_blocksThatTookObjects;
     bool m_followsSomeEnvironment { false };
     bool m_hasGivenUpEnvironments { false };
@@ -3961,6 +3972,8 @@ void ScanOfBody::readBody()
     m_answerTestedForObject = { };
     m_fillsAtBlocks.fill(noFillsYet, body.numberOfBlocks());
     m_numberOfEdgesInto.fill(0, body.numberOfBlocks());
+    m_firstEntryParameterHandedTo.fill(0, body.numberOfBlocks());
+    m_entryParametersHanded.shrink(0);
     m_exclusions.shrink(0);
     m_someEntryCarries = false;
     m_parameterTests.shrink(0);
@@ -4020,6 +4033,12 @@ ALWAYS_INLINE BodyBlock ScanOfBody::readBlock(const BodyBlock& block)
             noteSetOfLayoutsWritten(type);
         if (block.id() == entryBlock)
             readEntryParameter(position);
+    }
+
+    for (uint32_t place = m_firstEntryParameterHandedTo[number]; place; place = m_entryParametersHanded[place - 1].next) {
+        EntryParameterHandedToBlockInScan& handed = m_entryParametersHanded[place - 1];
+        if (handed.position < block.numberOfParameters())
+            handed.value = block.parameter(handed.position).index();
     }
 
     if (m_answerTestedForObject.blockWhereItIsObject == number && m_answerTestedForObject.position < block.numberOfParameters())
@@ -5968,10 +5987,24 @@ void ScanOfBody::giveUp(uint32_t root)
     m_firstLeft[root] = 0;
 }
 
+void ScanOfBody::noteEntryParameterHandedToBlock(uint32_t entryParameter, uint32_t block, uint32_t position)
+{
+    uint32_t& first = m_firstEntryParameterHandedTo[block];
+    for (uint32_t place = first; place; place = m_entryParametersHanded[place - 1].next) {
+        const EntryParameterHandedToBlockInScan& handed = m_entryParametersHanded[place - 1];
+        if (handed.position == position && handed.entryParameter == entryParameter)
+            return;
+    }
+    m_entryParametersHanded.append(EntryParameterHandedToBlockInScan { position, entryParameter, 0, first });
+    first = static_cast<uint32_t>(m_entryParametersHanded.size());
+}
+
 void ScanOfBody::handToBlock(ValueID value, uint32_t from, uint32_t block, uint32_t position, KindOfEdgeInScan kind)
 {
     noteUseByBodyOfModule(value);
     uint32_t root = m_roots[value.index()];
+    if (root < std::min<uint32_t>(m_function->numberOfEntryParameters(), mostParametersReadAsKeys) && block > from && kind == KindOfEdgeInScan::Plain)
+        noteEntryParameterHandedToBlock(root, block, position);
     if (!m_resultsOfParent.isEmpty() && m_resultsOfParent.contains(root)) [[unlikely]] {
         if (block > from && kind == KindOfEdgeInScan::Plain)
             m_resultsOfParentHanded.append({ block, position });
@@ -8194,9 +8227,19 @@ SummaryCall* ScanOfBody::findCallThatMade(ValueID value)
 
 void ScanOfBody::noteIfParameterIsReadAsKey(ValueID key, uint16_t& parameters)
 {
-    uint32_t entryParameter = m_roots[key.index()];
-    if (entryParameter < std::min<uint32_t>(m_function->numberOfEntryParameters(), 16))
-        parameters |= 1u << entryParameter;
+    uint32_t root = m_roots[key.index()];
+    uint32_t numberOfEntryParameters = std::min<uint32_t>(m_function->numberOfEntryParameters(), mostParametersReadAsKeys);
+    if (root < numberOfEntryParameters) {
+        parameters |= 1u << root;
+        return;
+    }
+    if (m_entryParametersHanded.isEmpty())
+        return;
+    for (uint32_t place = m_firstEntryParameterHandedTo[m_blocks[root]]; place; place = m_entryParametersHanded[place - 1].next) {
+        const EntryParameterHandedToBlockInScan& handed = m_entryParametersHanded[place - 1];
+        if (handed.value == root)
+            parameters |= 1u << handed.entryParameter;
+    }
 }
 
 void ScanOfBody::noteResultReadAsKey(SummaryCall& call)
@@ -10490,7 +10533,11 @@ void ScanOfBody::listNamesSpelled()
     const BuiltinTable& builtins = m_program.builtins();
     PropertyKeyID definesGetter = m_program.keyOf(builtins.at(builtins.canonicalID(Builtins::ObjectPrototype__defineGetter__)).name);
     PropertyKeyID definesSetter = m_program.keyOf(builtins.at(builtins.canonicalID(Builtins::ObjectPrototype__defineSetter__)).name);
+    PropertyKeyID keyOfCall = m_program.keyOf(BuiltinNames::call);
+    PropertyKeyID keyOfApply = m_program.keyOf(BuiltinNames::apply);
     for (const SummaryCall& call : m_summary.calls) {
+        if (call.continuesConstruction || (call.key && (call.key == keyOfCall || call.key == keyOfApply)))
+            m_summary.traits.add(SummaryTrait::MayCallBaseConstructor);
         if (call.callee == SummaryCall::Callee::Name && call.key) {
             m_summary.namesCalled.append(call.key);
             if (call.key == definesGetter || call.key == definesSetter)
