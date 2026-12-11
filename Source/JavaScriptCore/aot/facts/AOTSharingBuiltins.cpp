@@ -726,7 +726,7 @@ bool Flow::callListBuiltin(BuiltinID id, const Call& call)
     case Builtins::ArrayPrototypeToString.position():
         answer(invoke(step, self, BuiltinNames::join));
         get(step, self, BuiltinNames::toStringTagSymbol);
-        return answer(m_string);
+        return answer(m_ordinaryString);
     case Builtins::ArrayPrototypeSlice.position():
     case Builtins::TypedArrayPrototypeSlice.position():
         convertArguments(0, 2);
@@ -1173,7 +1173,7 @@ bool Flow::callReflectionBuiltin(BuiltinID id, BuiltinCallMode mode, const Call&
         return true;
     case Builtins::ObjectPrototypeToString.position():
         get(step, self, BuiltinNames::toStringTagSymbol);
-        return answer(m_string);
+        return answer(m_ordinaryString);
     case Builtins::ObjectPrototypeToLocaleString.position():
         return answer(invoke(step, self, BuiltinNames::toString));
     case Builtins::ObjectPrototypeValueOf.position():

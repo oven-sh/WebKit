@@ -498,7 +498,6 @@ private:
     void addPrimitivesOf(const BuiltinType&, Node);
     bool runsStatefulLibrary(BuiltinID);
 
-    public: // DBG
     Limits m_limits;
     uint64_t m_work { 0 };
     uint64_t m_copiedValues { 0 };

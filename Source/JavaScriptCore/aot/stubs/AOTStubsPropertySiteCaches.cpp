@@ -2283,8 +2283,11 @@ static void emitCallMethodAtSite(StubAssembler& jit, unsigned lentArguments, Nam
     hasForm.append(jit.branch32(CCallHelpers::Above, Address(calleeGPR, GetterSetter::offsetOfReturnedCapture() + sizeof(uint32_t)), TrustedImm32((1 << 24) - 1)));
     jit.loadPtr(Address(calleeGPR, GetterSetter::offsetOfReturnedCapture()), key);
     // Another thread may have just filled the word.
-    if (jit.options().usesThreads)
-        hasForm.append(jit.branchTest64(CCallHelpers::NonZero, key, TrustedImm64(-(1ll << ReturnedCaptureData::formShift))));
+    if (jit.options().usesThreads) {
+        jit.rotateRight64(TrustedImm32(ReturnedCaptureData::formShift), key);
+        hasForm.append(jit.branchTest32(CCallHelpers::NonZero, key, TrustedImm32(0xff)));
+        jit.rotateRight64(TrustedImm32(64 - ReturnedCaptureData::formShift), key);
+    }
     Jump isUnknown = jit.branchTestPtr(CCallHelpers::Zero, key);
     jit.load64(Address(key), key);
     Jump isEmpty = jit.branchTest64(CCallHelpers::Zero, key);

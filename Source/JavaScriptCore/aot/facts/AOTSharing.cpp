@@ -10,7 +10,6 @@
 
 #include "AOTBuildContext.h"
 #include "AOTSharingFlow.h"
-#include <wtf/Scope.h> // DBG
 
 // The second half of the sharing analysis: where and when the steps of a Flow run, and which of their accesses can race.
 
@@ -1259,19 +1258,15 @@ void Classifier::explain(SharingTables& tables)
 
 static bool analyze(const Facts& facts, const Limits& limits, bool explains, SharingTables& tables)
 {
-    auto t0 = MonotonicTime::now(); // DBG
     Flow flow(facts, limits);
-    auto dbg = makeScopeExit([&] { if (getenv("SHDBG")) dataLogLn("DBG end work=", flow.m_work, " cannot=", flow.m_cannotFollow, " above=", flow.unknownCodeWritesToPrototypes(), " unseen=", facts.unseenCodeCanRun(), " nodes=", flow.nodes.size(), " t=", (MonotonicTime::now() - t0).milliseconds()); }); // DBG
     while (flow.solve()) {
         Classifier classifier(flow);
-        if (getenv("SHDBG")) dataLogLn("DBG solved work=", flow.m_work, " objects=", flow.objects.size(), " nodes=", flow.nodes.size(), " acts=", flow.activations.size(), " t=", (MonotonicTime::now() - t0).milliseconds()); // DBG
         if (!classifier.findWhatIsPublished())
             return false;
         if (classifier.revealEscapesToThreads())
             continue;
         classifier.findRaces();
         classifier.fill(tables);
-        if (getenv("SHDBG")) { unsigned n[3] { }; for (auto& r : tables.functions) for (auto v : r.values) ++n[(int)v.operation]; dataLogLn("DBG ops ", n[0], " ", n[1], " ", n[2]); for (unsigned i = 0; i < tables.functions.size(); ++i) { auto& f = flow.program.functions[i]; if (!tables.functions[i].body && !flow.isOfLibrary(FunctionID(i)) && facts.mayBeReached(FunctionID(i)) && facts.bodies().has(FunctionID(i))) dataLogLn("DBG unfollowed ", String::fromUTF8(flow.program.string(flow.program.at(f.module).displayPath)), " ", f.sourceRange.start, " ", f.sourceRange.end, " ", nameOf(f.kind)); } MapOfWords<unsigned> m; for (auto& a : flow.activations) if (a.function) for (Step s : a.steps) if (flow.at(s).isOperation) { auto v = facts.bodies().at(a.function).value(ValueID(flow.at(s).position)); if (v.opcode() != Opcode::PropGet || !v.hasPosition() || !flow.program.at(v.key()).text) continue; auto& k = m.add(wordOf(v.key().index(), v.position()), 0).iterator->value; for (Object o : flow.objectsOf(a.values[v.objectOperand().index()])) { auto& d = flow.at(o); k |= o == unknownObject ? 255 : isString(o) ? 2 : o == symbolObject ? 4 : d.isPrimitive() ? 1 : d.isFunction() ? 8 : d.is(BuiltinClasses::Array) ? 16 : d.kind == ObjectKind::Builtin ? 56 : 32; } } for (auto& e : m) dataLogLn("DBG recv ", String::fromUTF8(flow.program.string(flow.program.at(PropertyKeyID((uint32_t)(e.key >> 32))).text)), " ", (uint32_t)e.key, " ", e.value); } // DBG
         if (explains)
             classifier.explain(tables);
         return true;
@@ -1294,8 +1289,8 @@ static bool analyze(const Facts& facts, bool explains, SharingTables& tables)
         { .coarseCode = CoarseCode::None, .copiesFunctions = true, .membersOfSet = 512, .givesUpOnFullSet = true, .work = work },
         { .coarseCode = CoarseCode::None, .copiesFunctions = false, .membersOfSet = 512, .givesUpOnFullSet = true, .work = work },
         { .coarseCode = CoarseCode::FarFromThreads, .copiesFunctions = true, .membersOfSet = 256, .givesUpOnFullSet = false, .work = work },
-        { .coarseCode = CoarseCode::FarFromThreads, .copiesFunctions = true, .membersOfSet = 48, .givesUpOnFullSet = false, .work = work },
-        { .coarseCode = CoarseCode::All, .copiesFunctions = false, .membersOfSet = 48, .givesUpOnFullSet = false, .work = 2 * work },
+        { .coarseCode = CoarseCode::FarFromThreads, .copiesFunctions = false, .membersOfSet = 32, .givesUpOnFullSet = false, .work = work },
+        { .coarseCode = CoarseCode::All, .copiesFunctions = false, .membersOfSet = 32, .givesUpOnFullSet = false, .work = 2 * work },
     };
     return std::ranges::any_of(attempts, [&](const Limits& limits) {
         return (limits.coarseCode != CoarseCode::None || size <= largestFollowedInFull) && analyze(facts, limits, explains, tables);
@@ -1388,13 +1383,11 @@ bool SharingFacts::lookUpMayChangeStorageOfSharedViews() const
     return m_tables->mayChangeStorageOfSharedViews;
 }
 
-#if 0 // DBG
 std::span<const FunctionID> SharingFacts::onlyEntriesOfThreads() const
 {
     return m_tables ? m_tables->onlyEntriesOfThreads.span() : std::span<const FunctionID>();
 }
 
-#endif // DBG
 std::span<const Wire::SharingRemarkRecord> SharingFacts::remarks() const
 {
     return m_tables ? m_tables->remarks.span() : std::span<const Wire::SharingRemarkRecord>();
@@ -1406,7 +1399,6 @@ SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
     bool explains = hasFlag(build.options().reports, Wire::ReportSet::Sharing);
     // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
     bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); });
-    namesThreads |= !!getenv("SHDBG"); // DBG
     if (namesThreads && !hasFlag(build.options().testing, Wire::TestingSwitch::ShareEverything)) {
         if (SharingAnalysis::analyze(facts, explains, *tables))
             return SharingFacts(WTF::move(tables));

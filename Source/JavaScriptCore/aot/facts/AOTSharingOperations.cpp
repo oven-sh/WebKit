@@ -1026,7 +1026,6 @@ Node BodyFollower::followOperation(const BodyValue& value)
         return followUnknownOperation(value);
 
     default:
-        if (getenv("SHDBG")) dataLogLn("DBG op ", nameOf(value.opcode())); // DBG
         return followUnknownOperation(value);
     }
 }
