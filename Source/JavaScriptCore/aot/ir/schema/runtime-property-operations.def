@@ -79,6 +79,7 @@ runtime TableOfSharedCollection : EncodedJSValue (JSCell* collection) ; reads(al
 runtime TryHoldListForBurst : size_t (JSCell* list, uint32_t slot, uint32_t request) ; reads(all) writes(RuntimeState)
 runtime PauseBurst : size_t (uint32_t mayStop) ; reads(all) writes(AllocatorState, RuntimeState) collects
 runtime LengthOfSharedArray, SizeOfSharedCollection : size_t (JSCell* owner) ; reads(all)
+runtime TryCopyFilledSharedElements, TryPutSharedElements : size_t (JSCell* array, JSCell* source, uint32_t count) ; reads(all) writes(ArrayStorage, Elements)
 runtime FindSharedElement : EncodedJSValue (EncodedJSValue base, EncodedJSValue position) ; reads(all)
 runtime FindInSharedWeakCollection : EncodedJSValue (JSCell* collection, EncodedJSValue lookupKey) ; reads(all)
 runtime TryGetCharactersInLockedMap, TryGetCharactersInStripedMap : EncodedJSValue (JSCell* map, const Latin1Character* characters, uint32_t length, uint32_t is8Bit) ; reads(CollectionStorage, CollectionEntries, StringStorage) ; leaf
