@@ -147,7 +147,8 @@ struct EffectsOfEveryOperation {
     size_t numberOfRows { 0 };
 };
 
-constexpr auto effectsOfEveryOperationWithRoomForAll = [] {
+// Apart from the search for equal rows: together they exceed the compiler's limit on the steps of one constant expression.
+constexpr auto effectsOfEveryOperationByOpcode = [] {
     EffectsOfEveryOperation<numberOfOpcodes> result;
     for (Opcode opcode : allMembersOf<Opcode>) {
         BuilderOfEffectsOfEveryOperation builder;
@@ -160,16 +161,25 @@ constexpr auto effectsOfEveryOperationWithRoomForAll = [] {
             effects.writes.remove(AbstractHeapSet { AbstractHeap::Elements });
             effects.writes.add(AbstractHeap::Elements, written);
         }
+        result.rows[static_cast<unsigned>(opcode)] = effects;
+        result.opcodes.add(opcode);
+        if (builder.namesOnlyEntireHeaps())
+            result.opcodesNamingOnlyEntireHeaps.add(opcode);
+    }
+    return result;
+}();
+
+constexpr auto effectsOfEveryOperationWithRoomForAll = [] {
+    auto result = effectsOfEveryOperationByOpcode;
+    result.opcodes.forEach([&](Opcode opcode) {
+        const Effects& effects = effectsOfEveryOperationByOpcode.rows[static_cast<unsigned>(opcode)];
         size_t row = 0;
         while (row < result.numberOfRows && result.rows[row] != effects)
             ++row;
         if (row == result.numberOfRows)
             result.rows[result.numberOfRows++] = effects;
         result.rowOf[static_cast<unsigned>(opcode)] = static_cast<uint8_t>(row);
-        result.opcodes.add(opcode);
-        if (builder.namesOnlyEntireHeaps())
-            result.opcodesNamingOnlyEntireHeaps.add(opcode);
-    }
+    });
     return result;
 }();
 static_assert(effectsOfEveryOperationWithRoomForAll.numberOfRows && effectsOfEveryOperationWithRoomForAll.numberOfRows <= 256);

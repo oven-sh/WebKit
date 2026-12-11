@@ -59,6 +59,7 @@
 #include "JSMap.h"
 #include "JSPromise.h"
 #include "JSSet.h"
+#include "LoopHolds.h"
 #include "MarkedBlockCage.h"
 #include "OwedOutOfMemoryError.h"
 #include "RegExpObject.h"
@@ -130,6 +131,22 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPollBeforeEntering, void, (Instance* instan
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTPollBeforeEntering);
     pollInCallStub(vm, globalObject, scope, callerStackPointer, callFrame);
     OPERATION_RETURN(scope);
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryHoldListForBurst, size_t, (Instance*, JSCell* list, uint32_t slot))
+{
+    return LoopHolds::tryHold(list, slot);
+}
+
+// Whether the burst goes on. What may throw or run code is left to the poll of the loop's generic copy.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPauseBurst, size_t, (Instance* instance, uint32_t mayStop))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTPauseBurst);
+    if (LoopHolds::isAnyWanted() || vm.traps().needHandling(VMTraps::AsyncEvents & ~VMTraps::NeedSafepoint) || vm.hasTerminationRequest() || vm.traps().needsOutOfMemoryError() || vm.aotState().hasPostedChainChanges.load())
+        return false;
+    bool goesOn = !vm.traps().needHandling(VMTraps::NeedSafepoint) || (mayStop && LoopHolds::stopAtSafepoint(vm));
+    scope.assertNoException();
+    return goesOn;
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTPollSlow, void, (Instance* instance))

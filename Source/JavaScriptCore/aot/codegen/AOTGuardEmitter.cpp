@@ -916,8 +916,20 @@ void GuardEmitter::defineWhetherObjectIsPlainInstance(const ValueContext& value)
             continueIf(isZero(Word32(m_out.load32(m_out.baseIndex(*row->words.heap(), row->words.base(), zeroExtended(*placeInRow).value(), ScaleFour, row->words.offset())))));
         else if (!value->conditions().isEmpty() && !AOT::hasFlag(build().options().testing, Wire::TestingSwitch::AssumeGuardsAndFacts))
             continueIf(areMembersUnchanged(value->conditions()));
-        if (value->isAskedWhetherAsBorn())
+        if (value->isAskedWhetherAsBorn()) {
             continueIf(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), orderWordIntegrityBits | orderWordHasFieldOutsideSlot | (value->mayHoldAddedNames() ? 0 : orderWordHasExtraProperties)));
+            // A deletion does not mark an object of a shared layout.
+            LayoutID layout = membersOf(types(), value->receivers())[0];
+            if (m_facts.sharing().ofLayout(layout) == Sharing::Shared) {
+                // What fills or empties a slot writes OrderWords, which this operation declares.
+                Machine::DeclaredAccessesSuspension suspension(m_out);
+                for (FieldIndex field = 0; field < m_program.at(layout).fields.size(); ++field) {
+                    const PlacedSlot& slot = m_plan.slot(layout, field);
+                    if (m_facts.held().field({ layout, field }).isOfBirth && slot.storage == SlotStorage::Inline && canLeaveSlot(slot.representation))
+                        continueIf(emitter<SlotEmitter>().isFilled(cell, cell, slot, MemoryLocation::objectField(m_program.at(layout).fields[field].key)));
+                }
+            }
+        }
         if (value->isBornWithoutPrototype()) {
             continueIf(hasNoBits(loadByte(cell, m_heaps.JSCell_typeInfoFlags), TypeInfoPerCellBit));
             branch(equal(boxedConstant(jsNull()), loadField<Boxed>(loadStructure(cell), m_heaps.Structure_prototype)), targets);

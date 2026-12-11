@@ -252,6 +252,8 @@ order word, the extension and the extra properties. A field is created value fir
 What would break a test that code has just made is done with the other threads stopped, if the layout may be shared: emptying a slot (a delete,
 a redefinition, a value that the slot cannot hold), freezing or sealing an object that shared code stores to, and changing the prototype of a
 prototype. A shared field that the program is seen to delete is accessed by name instead, and its deletion stops nobody (`AOTSharedFields.h`).
+A `delete x.name` of an unknown `x` counts for every field of that name. A slot of such a layout is held only to a type that is declared or proven, never to
+a guessed one. `--logGC=1` prints each stop that is left.
 A shared layout has no mark of birth and no deferred closures, and a closure that threads may share is not slim.
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
@@ -342,15 +344,34 @@ A thread says what may be done while it is stopped, and it is held only by whoev
 "Any change" is `runWithOtherThreadsStopped()`, for the few changes that cannot be made under one cell's lock (detaching an
 `ArrayBuffer`, `haveABadTime()`) and for walks of the heaps.
 
+A trap in compiled code changes the protection of the thread's poll page, which interrupts every core of the process. So for a
+pause, a thread that has just been allocating gets up to 200 microseconds to stop by itself, when it needs its next block.
+
 A thread in native code that does not say so is a straggler. It may be waiting for another thread, so only whoever
 wants the stop waits for it: the others are let go, the stragglers are gathered first, and the stop is tried again. Nothing is collected meanwhile. Threads
 that allocate are slowed down more and more, and a synchronous collection gives up after three seconds. "Any change" never gives up.
 
 ## Collection
 
-The collector thread conducts every phase. The root's heap decides when, from what all heaps have allocated, and answers for all
-of them when asked for a size. Each heap scans its thread's stack, against the blocks of all heaps. A new VM joins a collection that is
+The root's heap decides when to collect, from what all heaps have allocated, and answers for all of them when asked for a size.
+Each allocating thread adds a share to eden. No heap can use the blocks of another, so a thread that is well past its share starts
+a collection too. Each heap scans its thread's stack, against the blocks of all heaps. A new VM joins a collection that is
 under way as if all its cells had been allocated since that began.
+
+The thread whose allocation starts a collection stops itself and conducts the first pause, which usually is the only one. The
+collector thread conducts everything else: concurrent marking and the pauses after it, collections that were asked for, and a
+stop that takes more than half a millisecond, because a straggler may be waiting for the thread.
+
+If there is a core for each, the threads that a pause interrupts spin and work for the conductor (`HelpingThreads`). Each runs the
+concurrent constraints of its own heap, marks from there, takes part in what marking is left, and resets its own allocators and
+the caches that are only zeroed. One that gets no task sleeps within a millisecond, and the conductor does its part. Weak tables
+and the epilogue are still done by the conductor, heap after heap. A thread that conducts or helps is a thread of the collector and
+has no current VM (`ActAsCollectorScope`). The embedder sets its own thread-local VM aside too (`willActAsCollector()`), so that
+callbacks find what they would on the collector thread. Only `JSLock` itself still names the thread as its owner. A thread near
+the end of its stack neither conducts nor helps.
+
+While stops keep taking more than a millisecond, the cores are taken to be busy (`coresAreBusy()`): no thread conducts or helps,
+and any thread may use all of eden. That ends after at most 17 quick stops in a row.
 
 Destructors and weak finalizers run on the thread of the cell's heap, while the others run. The exceptions run in the last pause,
 because they unlink things that threads share: structures, code blocks, executables, symbol tables, and the rare data of structures and functions. A thread
@@ -410,10 +431,11 @@ A deferred module, and what a module requires behind a top-level await, count as
 
 An operation that the analysis calls `Sharing::Shared` is compiled like a relaxed atomic: it loads or stores where the program does, once, and nothing is
 known of its place before or after. So `while (!ctl.stop)` sees the write, and no proof about a shared object is older than the last poll. All other
-operations are optimized as in a program without threads.
+operations are optimized as in a program without threads, and so are shared ones in a burst (below).
 
-- **Front end.** It runs before the analysis, and nothing checks the variables that it invents. With threads it fills none by a test and a store at first use
-  (a declared function that closures look at is made when its scope is entered), and a declaration that it splits stores the variable last.
+- **Front end.** It runs before the analysis, and nothing checks the variables that it invents. One that it fills at first use has `KeepsFirstObject`:
+  a shared store to it is a compare-and-swap, any other a plain store, and the code reads the place back. A declaration that it splits stores the variable
+  last. Modules that may run again are instantiated under one `ModuleClaim`.
 - **Walk** (`aot/walk/AOTWalkSharing.h`). Around a shared operation the state forgets what it touches, and the loops around count that as written. Its stores
   are not undone for an iteration to run again. What is built for it says `isShared()`. It asks the guards of classes again, even if its holder is new.
 - **The ledger.** Many optimizations look ahead in the input, and a new one need not know of threads to be safe. The walk notes what is built for another
@@ -439,6 +461,25 @@ operations are optimized as in a program without threads.
   threads use are asked again behind each shared operation or call by which an object can arrive.
 - **First stores.** A binding that is stored once stays as it is when it has been found filled. Until then another thread may fill it, so its read leaves a
   loop only behind a test. A promoted scope is read without the closure that leads to it, so its reads leave only the loops of functions that have the scope.
+
+## Bursts
+
+The typed copy of an innermost loop that calls nothing can be a *burst* (`aot/walk/AOTBursts.h`). It has the code that it has without threads, and no poll.
+Every 2048 turns it *pauses*, and goes on in the loop's generic copy if another thread needs it to.
+
+- **Lists.** The test of a shared list's storage also shares its lock, through a slot of the thread (`LoopHolds`), and every exit empties the slots. So shape,
+  butterfly and length stay, and threads that loop over one list write to no common memory but its elements. The test fails rather than wait, and nothing
+  locks, allocates or throws while a list is held, so a burst is in no cycle of waiters. A pause ends the burst if a writer has set the held bit.
+- **Writers.** Taking the shared bit back costs a writer up to those 2048 turns, or a time slice if the loop's thread is not running. Loops do not set the
+  bit again for twenty times as long as that took, up to 100 ms, and run their generic copies meanwhile.
+- **Reads.** A shared field, variable or element that the loop does not write may be read in front of it. A pause makes those loads again, and ends the burst
+  if one differs or cannot be made. So a loop sees a lasting write within 2048 turns. It can miss a value that comes and goes in between.
+- **Stores** are made in their turn and never undone. One that the walk would undo is made behind the turn's last test instead, and the lists that are read in
+  between must then be other lists.
+- **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
+
+The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that
+burst. A burst is at most unrolled. One that has ended begins again only when its loop is next entered.
 
 ## Which compiled programs have threads
 
