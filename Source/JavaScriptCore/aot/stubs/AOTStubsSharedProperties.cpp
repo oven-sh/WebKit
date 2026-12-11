@@ -82,7 +82,7 @@ private:
     void findSlot(SlotAccess access, JumpList* hasNoSlot = nullptr)
     {
         loadNameIntoT10();
-        leaveIfChainChangesArePosted();
+        slowPath.append(branchIfChainChangesArePosted(jit, T14));
         findHashedSlot(jit, access, { .structureID = T11, .uid = T10, .entry = T14, .header = header, .payload = payload, .scratch = payload, .kind = T10 }, hasNoSlot ? *hasNoSlot : slowPath);
     }
 
@@ -91,13 +91,6 @@ private:
         slowPath.append(jit.branchIfNotCell(receiver));
         jit.load32(Address(receiver, JSCell::structureIDOffset()), T11);
         findSlot(access, hasNoSlot);
-    }
-
-    // This thread may have seen a change of a prototype that its slots do not know of yet.
-    void leaveIfChainChangesArePosted()
-    {
-        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), T14);
-        slowPath.append(jit.branchTest8(CCallHelpers::NonZero, Address(T14, VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasPostedChainChanges))));
     }
 
     // The code of an arm does not fall through.
@@ -580,6 +573,12 @@ void generateCallForSharedObject(StubAssembler& jit)
             jit.move(CCallHelpers::TrustedImm32(0), jit.allocateScratch(exclusion));
     }
     jit.callOperationAndReturn(operation.entry, { .returns = operation.hasResult ? OperationCall::Returns::Value : OperationCall::Returns::Void });
+}
+
+CCallHelpers::Jump branchIfChainChangesArePosted(StubAssembler& jit, GPRReg scratch)
+{
+    jit.loadPtr(CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), scratch);
+    return jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(scratch, VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, hasPostedChainChanges)));
 }
 
 StubKey stubForSharedReceiver(StubKey key)

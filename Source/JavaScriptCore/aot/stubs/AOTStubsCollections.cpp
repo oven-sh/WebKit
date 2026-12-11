@@ -80,6 +80,18 @@ static bool hasFoundExit(const HashTableExits& exits)
     return !exits.foundInCompactTable.empty() || !exits.foundAmongNarrowKeys.empty() || !exits.foundAmongWideKeys.empty();
 }
 
+// These hold the lock of the owner up to each of their exits.
+static bool insertsUnderLock(const StubAssembler& jit)
+{
+    return jit.key().family() == StubFamily::NewLockedTable || jit.key().family() == StubFamily::GrowLockedTable;
+}
+
+static void unlockAfterInsertion(StubAssembler& jit, const HashTableRegisters& registers)
+{
+    if (insertsUnderLock(jit))
+        CellLockAssembler::unlockWithoutBits(jit, registers.owner, registers.candidate);
+}
+
 static void returnConstant(StubAssembler& jit, JSValue value)
 {
     jit.move(TrustedImm64(JSValue::encode(value)), jit.result());
@@ -104,11 +116,13 @@ static void emitCallTableOperation(StubAssembler& jit, GPRReg owner, GPRReg key,
 
 static void emitCallTableOperation(StubAssembler& jit, const HashTableRegisters& registers, Entry entry, std::optional<GPRReg> value)
 {
+    unlockAfterInsertion(jit, registers);
     emitCallTableOperation(jit, registers.owner, registers.key, entry, value);
 }
 
 static void emitBarrierAndReturnOwner(StubAssembler& jit, const HashTableRegisters& registers, GPRReg cell)
 {
+    unlockAfterInsertion(jit, registers);
     ASSERT(registers.owner != gprOf(StubRegister::T9));
     Jump needsBarrier = branchIfBarrierIsNeeded(jit, cell, registers.candidate);
     returnOwner(jit, registers);
@@ -1478,6 +1492,11 @@ void generateNextSetElement(StubAssembler& jit)
     callsOperation.link(&jit);
     jit.callOperationAndReturn(Entry::operationAOTNextSetElement, { .saves = OperationCall::Saves::CallerSavedRegisters, .checksException = false });
 }
+
+StubSignature signatureOfNewLockedTable(StubKey key) { return signatureOfNewCompactTable(key); }
+StubSignature signatureOfGrowLockedTable(StubKey key) { return signatureOfGrowCompactTable(key); }
+void generateNewLockedTable(StubAssembler& jit) { generateNewCompactTable(jit); }
+void generateGrowLockedTable(StubAssembler& jit) { generateGrowCompactTable(jit); }
 
 void generateMapNextFrontEnd(StubAssembler& jit) { emitNextFrontEnd(jit, CompactTableOwner::Map, Entry::RawMapNext); }
 void generateSetNextFrontEnd(StubAssembler& jit) { emitNextFrontEnd(jit, CompactTableOwner::Set, Entry::RawSetNext); }
