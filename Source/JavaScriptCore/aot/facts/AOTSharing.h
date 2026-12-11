@@ -88,6 +88,8 @@ public:
 
     // The program names Thread.restrict. Only then does a shared read of an array's length, or of a compiled object's prototype, have to be ready to throw.
     bool mayRestrictObjects() const;
+    // Code that is reached deletes a property of this name from some object. The library is taken to do that only to its own.
+    bool isNamedByDeletion(PropertyKeyID, bool isOfLibrary) const;
 
     // Also if only the part behind an await or a yield may.
     bool mayRunOffMainThread(FunctionID function) const { return m_tables && lookUpMayRunOffMainThread(function); }

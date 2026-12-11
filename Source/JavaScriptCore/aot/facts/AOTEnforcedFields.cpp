@@ -13,6 +13,7 @@
 #include "AOTIRProgram.h"
 #include "AOTLinkTables.h"
 #include "AOTResultRules.h"
+#include "AOTSharing.h"
 #include "MarkedSpace.h"
 #include <algorithm>
 #include <span>
@@ -469,7 +470,7 @@ static bool holdsPositions(const Program& program, const LinkTables& linked, con
     return isPosition || linked.fieldsReadAsIntegers.names(program, declaration.layout, key) || linked.fieldsStoredCounts.names(program, declaration.layout, key);
 }
 
-EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& linked, const LinkTables& held, const Families& families, const FamiliesOfInstances& familiesOfInstances, WrittenTypesOfFamilies& writtenInFamilies, TypeArena& types, FieldReference reference)
+EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& linked, const LinkTables& held, const Families& families, const FamiliesOfInstances& familiesOfInstances, WrittenTypesOfFamilies& writtenInFamilies, TypeArena& types, FieldReference reference, const SharingFacts& sharing)
 {
     if (!slotsOfLayoutMayBeHeldToTypes(program, familiesOfInstances, reference.layout))
         return { };
@@ -510,6 +511,10 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
             }
         }
     }
+
+    // A store that a guess turns away empties the slot. On a layout that threads may share that stops them all, for each object.
+    bool mayGuess = sharing.ofLayout(declaration.layout) == Sharing::Confined;
+    bool isDeclared = written && written != TypeTable::anything;
 
     if (!isAppended && !moreIsStoredThanIsSeen && (!written || written == TypeTable::anything)) {
         bool isFilledOnceByDefinition = fieldAt(program, declaration).form.containsAll({ FieldForm::IsReadOnly, FieldForm::IsNotConfigurable });
@@ -554,6 +559,8 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
         Type words = types.at(type);
         bool holdsFractionsOrWideIntegers = words.primitives & Primitive::Double || !words.integers.isSubsetOf(Range::int32());
         answer.isInt32ByGuess = !moreIsStoredThanIsSeen && words.isNumberOrNullish() && holdsFractionsOrWideIntegers && numberIsInt32ByGuessInEnforcedFields(program, linked, held, families, types, declaration);
+        if (answer.isInt32ByGuess && !mayGuess)
+            answer.isInt32ByGuess = !isAppended && fieldAt(program, declaration).declared.has(PositionFlags::IsInt32Promise);
         if (answer.isInt32ByGuess && program.at(reference.layout).kind == LayoutKind::Record && !familiesOfInstances.sharesFamilyWithInstance(reference.layout))
             return { };
         type = widenedToAllThatFormHoldsInEnforcedFields(types, type, answer.isInt32ByGuess);
@@ -568,6 +575,9 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
     }
 
     if (!type)
+        return { };
+
+    if (!isDeclared && !mayGuess && !everyStoreIsProvenToFitInEnforcedFields(linked, types, declaration, types.withPrimitives(type, Primitive::UndefinedOrNull | Primitive::Absent)))
         return { };
 
     if (!isAppended && !fieldAt(program, declaration).form.isEmpty() && types.at(type).hasOnlyPrimitives(rawValuesInEnforcedFields | Primitive::UndefinedOrNull))

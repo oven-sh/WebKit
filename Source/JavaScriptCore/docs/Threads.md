@@ -252,6 +252,8 @@ order word, the extension and the extra properties. A field is created value fir
 What would break a test that code has just made is done with the other threads stopped, if the layout may be shared: emptying a slot (a delete,
 a redefinition, a value that the slot cannot hold), freezing or sealing an object that shared code stores to, and changing the prototype of a
 prototype. A shared field that the program is seen to delete is accessed by name instead, and its deletion stops nobody (`AOTSharedFields.h`).
+A `delete x.name` of an unknown `x` counts for every field of that name. A slot of such a layout is held only to a type that is declared or proven, never to
+a guessed one. `--logGC=1` prints each stop that is left.
 A shared layout has no mark of birth and no deferred closures, and a closure that threads may share is not slim.
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
