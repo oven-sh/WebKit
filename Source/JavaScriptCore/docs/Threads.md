@@ -79,8 +79,8 @@ Threads share a carrier when more than `jsThreadCarriers` are blocked, when twic
 - A task for the thread that made a cell goes to any event loop of that cell's VM, unless the embedder has noted the Thread.
 - An unhandled rejection waits for a Thread that may have made the promise in its current turn (`PromisesOfTurns`). That can be one that has not, and
   that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.
-- Native code that neither parks nor polls keeps the others waiting: an FFI call, one search of a regular expression, a query or the busy handler of SQLite.
-  If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second.
+- Native code that neither parks nor polls keeps the others waiting: an FFI call, or one search of a regular expression.
+  If it waits for one of them, it waits in vain.
 - With `jsThreadStacksPerCarrier`, or when no other stack can be mapped, fibers take turns on the same addresses. One whose frames have been copied
   cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
 
