@@ -744,12 +744,15 @@ void SharedElementEmitter::generate(const ValueContext& value)
             endSection();
         }
     }
-    // The list that was to take the copies is a new one.
+    // The list that is to take the copies is a new one, whose elements may not have been cleared. The collector can see it while this thread waits for the lock.
     if (opcode == Opcode::TryCopyFilledElements)
         elements.setPublicLength(elements.elementsOf(array()), integer(0));
     if (testsThatFail.contains(opcode))
         defineAnswer(value, boolean(false));
-    else if (countsThatAreZero.contains(opcode))
+    else if (opcode == Opcode::TryCopyFilledElements || opcode == Opcode::TryPutElements) {
+        auto operation = opcode == Opcode::TryPutElements ? RuntimeOperation::TryPutSharedElements : RuntimeOperation::TryCopyFilledSharedElements;
+        defineAnswer(value, callOperation<Condition>(value, operation, { array(), in<CellPointer>(value->sourceOperand()), low32(integerOperand(value->countOperand())) }));
+    } else if (countsThatAreZero.contains(opcode))
         define(value, emitter<ConstantEmitter>().constantOf(jsNumber(0), value.representation()));
     else if (opcode == Opcode::GetContiguousIndex) {
         defineElement(value, value->arrayOperand(), value->positionOperand(), [&] {

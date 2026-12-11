@@ -120,6 +120,7 @@ v(FindSharedById, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Neve
 v(FindSharedByVal, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, FindSharedByVal)
 v(HasSharedById, CalledByCode, (In, HasOwn), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, HasSharedById)
 v(HasSharedByVal, CalledByCode, (In, HasOwn), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, HasSharedByVal)
+v(HasOwnSharedByValBoxed, InternalEntry, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, HasOwnSharedByValBoxed)
 v(PutSharedById, CalledByCode, (Strict, Sloppy, Define), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PutSharedById)
 v(PutSharedByVal, CalledByCode, (Strict, Sloppy, Define), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PutSharedByVal)
 v(TryPutSharedSlotOrAdd, CalledByCode, (InCell, OutOfLine), FormAxis | CountAxis, 0, 6, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, TryPutSharedSlotOrAdd)

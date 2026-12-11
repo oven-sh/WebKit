@@ -249,11 +249,8 @@ static void emitObjectFreeze(StubAssembler& jit, GPRReg scratch, JumpList& calls
 
 static void emitObjectHasOwnProperty(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
-    if (jit.options().sharesObjects) {
-        callsHostFunction.append(jit.jump());
-        return;
-    }
-    const StubSignature target = signatureOf(hasOwnByValCachedBoxed());
+    const StubKey test = jit.options().sharesObjects ? hasOwnSharedByValBoxed() : hasOwnByValCachedBoxed();
+    const StubSignature target = signatureOf(test);
     const GPRReg base = target.operands[0].gpr();
     const GPRReg key = target.operands[1].gpr();
     callsHostFunction.append(jit.branchIfNotCell(thisGPR));
@@ -265,7 +262,7 @@ static void emitObjectHasOwnProperty(StubAssembler& jit, GPRReg scratch, JumpLis
     jit.clobberRegister(base);
     jit.clobberRegister(key);
     jit.shuffleRegisters<GPRReg, 2>({ thisGPR, argumentGPR(0) }, { base, key });
-    jit.jumpToStub(hasOwnByValCachedBoxed());
+    jit.jumpToStub(test);
 }
 
 static void emitObjectIntegrityTest(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)

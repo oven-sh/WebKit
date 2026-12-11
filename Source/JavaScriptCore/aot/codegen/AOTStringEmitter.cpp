@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBurstEmitter.h"
 #include "AOTConstantEmitter.h"
 #include "AOTConversionEmitter.h"
 #include "AOTElementAccessEmitter.h"
@@ -846,7 +847,11 @@ void StringEmitter::generateFlattenString(const ValueContext& value)
         m_out.branch(in<Condition>(isRead).value(), normalEdge(mayBeRead), normalEdge(isNotRead));
         m_out.appendTo(mayBeRead);
     }
-    if (isReadInPlace) {
+    if (BurstEmitter::partOf(m_code, value.id())) [[unlikely]] {
+        // Never taken: see BurstChecker::canLeaveRopeAlone().
+        CellPointer empty = emptyString();
+        join(empty, implOf(empty));
+    } else if (isReadInPlace) {
         Word32 length = loadField<Word32>(string, m_heaps.JSRopeString_length);
         StubCallResult found = callStub(value, ownerOfCharacters(), { string.value() });
         join(CellPointer(found.first), implOf(CellPointer(found.first)), std::pair { Pointer(found.second), length });
@@ -875,6 +880,8 @@ void StringEmitter::generateFlattenString(const ValueContext& value)
 void StringEmitter::generateTryResolveRope(const ValueContext& value)
 {
     CellPointer string = in<CellPointer>(value->stringOperand());
+    if (BurstEmitter::partOf(m_code, value.id())) [[unlikely]]
+        return defineTest(value, Condition(m_out.isZero32(isRopeString(string).value())));
     LBasicBlock isFlat = newBlock();
     LBasicBlock isRope = newBlock();
     LBasicBlock continuation = newBlock();

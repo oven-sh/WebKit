@@ -40,6 +40,7 @@ enum class OperationOnSharedObject : uint8_t {
     CopyObject, AssignToNewObject, CopyObjectAndDefine, CopyAllDataProperties, CopyDataProperties,
 };
 constexpr StubKey callForSharedObject(OperationOnSharedObject operation) { return StubKey(StubFamily::CallForSharedObject).withForm(static_cast<uint8_t>(operation)); }
+constexpr StubKey hasOwnSharedByValBoxed() { return StubKey(StubFamily::HasOwnSharedByValBoxed); }
 
 // The one of the above that does the same with the same operands, or else the given stub.
 StubKey stubForSharedReceiver(StubKey);

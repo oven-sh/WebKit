@@ -701,11 +701,12 @@ bool SharedAccessScope::walk(const BodyValue& value)
         LocationMasks interference = interferenceAtSharedAccess(walker, value);
         sharing.heaps = interference.heaps();
         static constexpr OpcodeSet storesByName { Opcode::PutModuleVariable, Opcode::PutEnvironmentField, Opcode::PropSet, Opcode::PrivateSet };
-        static constexpr OpcodeSet accessesInBursts { Opcode::GetModuleVariable, Opcode::GetEnvironmentField, Opcode::PropGet, Opcode::PrivateGet, Opcode::ElemGet, Opcode::ElemSet, Opcode::IteratorResume };
+        static constexpr OpcodeSet accessesInBursts { Opcode::GetModuleVariable, Opcode::GetEnvironmentField, Opcode::PropGet, Opcode::PrivateGet, Opcode::ElemGet, Opcode::ElemSet };
+        static constexpr OpcodeSet stepsInBursts { Opcode::IteratorResume, Opcode::HasContiguousIndex, Opcode::GetOwnContiguousIndex, Opcode::TryPutByValDirect };
         if (storesByName.contains(value.opcode()))
             forEachLoopAround(walker, [&](SharingLedger::Loop& loop) { loop.stored.merge(interference.restrictedTo(heapsOfSharedNames)); });
-        else if (accessesInBursts.contains(value.opcode())) {
-            LocationMasks own = interference.restrictedTo(accessesUnderComputedKeys.contains(value.opcode()) || value.opcode() == Opcode::IteratorResume ? heapsOfSharedLists : heapsOfSharedNames | heapsOfSharedLists);
+        else if ((accessesInBursts | stepsInBursts).contains(value.opcode())) {
+            LocationMasks own = interference.restrictedTo((accessesUnderComputedKeys | stepsInBursts).contains(value.opcode()) ? heapsOfSharedLists : heapsOfSharedNames | heapsOfSharedLists);
             forEachLoopAround(walker, [&](SharingLedger::Loop& loop) { loop.touched.merge(own); });
             if (burstWhoseTurnsAreWalked(walker) && !isTakenAsShared && withoutWhatBurstHoists(walker, own).isEmpty())
                 m_heapsLeftToBurst = std::exchange(sharing.heaps, { });

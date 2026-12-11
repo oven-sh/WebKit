@@ -390,31 +390,60 @@ bool Options::isAvailable(Options::ID id, Options::Availability availability)
     return false;
 }
 
-#if !PLATFORM(COCOA)
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-template<typename T>
-bool overrideOptionWithHeuristic(T& variable, Options::ID id, const char* name, Options::Availability availability)
+static bool parseOptionIfAvailable(Options::ID id, const char* string)
 {
-    bool available = (availability == Options::Availability::Normal)
-        || Options::isAvailable(id, availability);
-
-    const char* stringValue = getenv(name);
-    if (!stringValue)
+    auto& option = OptionsHelper::g_constMetaData[id];
+    if (option.availability != Options::Availability::Normal && !Options::isAvailable(id, option.availability))
         return false;
-    
-    if (available) {
-        std::optional<T> value = parse<T>(stringValue);
-        if (value) {
-            variable = value.value();
-            return true;
-        }
+
+    auto store = [&]<typename T>(std::optional<T> value) {
+        if (value)
+            *static_cast<T*>(OptionsHelper::addressOfOption(id)) = *value;
+        return !!value;
+    };
+    switch (option.type) {
+    case Options::Type::Bool:
+        return store(parse<OptionsStorage::Bool>(string));
+    case Options::Type::Unsigned:
+        return store(parse<OptionsStorage::Unsigned>(string));
+    case Options::Type::Double:
+        return store(parse<OptionsStorage::Double>(string));
+    case Options::Type::Int32:
+        return store(parse<OptionsStorage::Int32>(string));
+    case Options::Type::Size:
+        return store(parse<OptionsStorage::Size>(string));
+    case Options::Type::OptionRange:
+        return store(parse<OptionsStorage::OptionRange>(string));
+    case Options::Type::OptionString:
+        return store(parse<OptionsStorage::OptionString>(string));
+    case Options::Type::GCLogLevel:
+        return store(parse<OptionsStorage::GCLogLevel>(string));
+    case Options::Type::OSLogType:
+        return store(parse<OptionsStorage::OSLogType>(string));
     }
-    
-    fprintf(stderr, "WARNING: failed to parse %s=%s\n", name, stringValue);
-    return false;
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+
+#if !PLATFORM(COCOA)
+
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+
+static void overrideOptionsWithHeuristics()
+{
+    constexpr auto prefix = "JSC_"_s;
+    Vector<char, 128> name(prefix.span());
+    for (size_t id = 0; id < NumberOfOptions; ++id) {
+        name.shrink(prefix.length());
+        name.append(OptionsHelper::g_constMetaData[id].name.spanIncludingNullTerminator());
+        const char* stringValue = getenv(name.span().data());
+        if (stringValue && !parseOptionIfAvailable(static_cast<Options::ID>(id), stringValue))
+            fprintf(stderr, "WARNING: failed to parse %s=%s\n", name.span().data(), stringValue);
+    }
+}
 
 bool Options::overrideAliasedOptionWithHeuristic(const char* name)
 {
@@ -1180,10 +1209,7 @@ void Options::initializeWithOptionsCustomization(NOESCAPE const ScopedLambda<voi
 #endif // PLATFORM(COCOA) || OS(LINUX)
 
 #if !PLATFORM(COCOA)
-#define OVERRIDE_OPTION_WITH_HEURISTICS(type_, name_, defaultValue_, availability_, description_) \
-                overrideOptionWithHeuristic(name_(), name_##ID, "JSC_" #name_, Availability::availability_);
-                FOR_EACH_JSC_OPTION(OVERRIDE_OPTION_WITH_HEURISTICS)
-#undef OVERRIDE_OPTION_WITH_HEURISTICS
+                overrideOptionsWithHeuristics();
 
 #define OVERRIDE_ALIASED_OPTION_WITH_HEURISTICS(aliasedName_, unaliasedName_, equivalence_) \
                 overrideAliasedOptionWithHeuristic("JSC_" #aliasedName_);
@@ -1342,25 +1368,18 @@ bool Options::setOptionWithoutAlias(const char* arg, bool verify)
 
     // For each option, check if the specified arg is a match. If so, set the arg
     // if the value makes sense. Otherwise, move on to checking the next option.
-#define SET_OPTION_IF_MATCH(type_, name_, defaultValue_, availability_, description_) \
-    if (strlen(#name_) == static_cast<size_t>(equalStr - arg)      \
-        && !strncasecmp(arg, #name_, equalStr - arg)) {            \
-        if (Availability::availability_ != Availability::Normal    \
-            && !isAvailable(name_##ID, Availability::availability_)) \
-            return false;                                          \
-        std::optional<OptionsStorage::type_> value;                \
-        value = parse<OptionsStorage::type_>(valueStr);            \
-        if (value) {                                               \
-            OptionsHelper::setWasOverridden(name_##ID);            \
-            name_() = value.value();                               \
-            if (verify) notifyOptionsChanged();                    \
-            return true;                                           \
-        }                                                          \
-        return false;                                              \
+    for (size_t index = 0; index < NumberOfOptions; ++index) {
+        ASCIILiteral name = OptionsHelper::g_constMetaData[index].name;
+        if (name.length() != static_cast<size_t>(equalStr - arg) || strncasecmp(arg, name.characters(), name.length()))
+            continue;
+        auto id = static_cast<ID>(index);
+        if (!parseOptionIfAvailable(id, valueStr))
+            return false;
+        OptionsHelper::setWasOverridden(id);
+        if (verify)
+            notifyOptionsChanged();
+        return true;
     }
-
-    FOR_EACH_JSC_OPTION(SET_OPTION_IF_MATCH)
-#undef SET_OPTION_IF_MATCH
 
     return false; // No option matched.
 }
