@@ -552,6 +552,11 @@ bool RTT::emitJSToWasmICEntrypoint(CCallHelpers& jit, const RegisterAtOffsetList
         jit.loadPtr(MacroAssembler::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfSoftStackLimit()), stackLimitGPR);
         slowPath.append(jit.branchPtr(CCallHelpers::LessThanOrEqual, MacroAssembler::stackPointerRegister, stackLimitGPR));
     }
+    if (usesThreads) {
+        // Another VM can change stacks between the two loads, and the caller's can lie between those.
+        jit.addPtr(MacroAssembler::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfMaxStackUsage()), stackLimitGPR);
+        slowPath.append(jit.branchPtr(CCallHelpers::Above, GPRInfo::callFrameRegister, stackLimitGPR));
+    }
     // Don't store the Wasm::Callee until after our stack check.
     jit.storeWasmCalleeToCalleeCallFrame(scratchGPR);
 

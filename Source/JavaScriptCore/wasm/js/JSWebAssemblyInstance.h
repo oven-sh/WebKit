@@ -198,6 +198,7 @@ public:
     static constexpr ptrdiff_t offsetOfImageCodePointers() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_imageCodePointers); }
     static constexpr ptrdiff_t offsetOfModuleRecord() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_moduleRecord); }
 
+    static constexpr ptrdiff_t offsetOfMaxStackUsage() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_maxStackUsage); }
     static constexpr ptrdiff_t offsetOfSoftStackLimit() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_stackMirror) + StackManager::Mirror::offsetOfSoftStackLimit(); }
     static constexpr ptrdiff_t offsetOfTrapAwareSoftStackLimit() { return OBJECT_OFFSETOF(JSWebAssemblyInstance, m_stackMirror) + StackManager::Mirror::offsetOfTrapAwareSoftStackLimit(); }
 
