@@ -61,6 +61,7 @@ namespace JSC {
 
 namespace CollectorInternal {
 static constexpr bool verbose = false;
+static constexpr Seconds longVisit = 200_us;
 } // namespace CollectorInternal
 
 namespace {
@@ -877,6 +878,7 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 
     dataLogIf(Options::logGC(), visitor.collectorMarkStack().size(), "+", mutatorMarkStacksSize() + visitor.mutatorMarkStack().size(), " ");
 
+    const MonotonicTime startOfDraining = MonotonicTime::now();
     const MonotonicTime deadline = std::max(m_scheduler->timeToResume(), m_earliestEndOfPause);
     {
         ParallelModeEnabler enabler(visitor);
@@ -885,6 +887,9 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
         else
             visitor.drainInParallel(deadline);
     }
+    // A pause that ends on time has met no such cell, and is no reason for the next to be longer.
+    if (MonotonicTime now = MonotonicTime::now(); now > std::max(deadline, startOfDraining) + CollectorInternal::longVisit)
+        m_longestPauseOfCollection = std::max(m_longestPauseOfCollection, now - m_stopTime);
 
     m_scheduler->synchronousDrainingDidStall();
 
@@ -904,9 +909,6 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
         return true;
 
     m_scheduler->willResume();
-    // A pause that ends on time has met no such cell, and is no reason for the next to be longer.
-    if (MonotonicTime now = MonotonicTime::now(); now > deadline + 200_us)
-        m_longestPauseOfCollection = std::max(m_longestPauseOfCollection, now - m_stopTime);
 
     if (Options::logGC()) [[unlikely]] {
         double thisPauseMS = (MonotonicTime::now() - m_stopTime).milliseconds();
@@ -1216,7 +1218,11 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
             // End sets the epilogue bit just before resuming into NotRunning, and nothing else sets it during a collection.
             RELEASE_ASSERT(heap().needCollectionEpilogue() == (m_currentPhase == CollectorPhase::End));
 
+            // This waits for each helper to be through with the cell that it is visiting.
+            MonotonicTime before = MonotonicTime::now();
             resumeThePeriphery(conn);
+            if (MonotonicTime now = MonotonicTime::now(); now > before + CollectorInternal::longVisit)
+                m_longestPauseOfCollection = std::max(m_longestPauseOfCollection, now - m_stopTime);
             if (conn == GCConductor::Collector)
                 heap().resumeTheMutator();
             else {
