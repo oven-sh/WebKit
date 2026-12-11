@@ -618,6 +618,7 @@ heap/IsoSubspace.cpp
 heap/JITStubRoutineSet.cpp
 heap/MarkedBlockCage.cpp @no-unify
 heap/PreciseAllocation.cpp
+heap/LargeWeakMaps.cpp @no-unify
 heap/LocalAllocator.cpp
 heap/MachineStackMarker.cpp
 heap/MarkStack.cpp

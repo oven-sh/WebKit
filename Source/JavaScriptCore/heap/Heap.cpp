@@ -59,6 +59,7 @@
 #include "JSCJSValueInlines.h"
 #include "HeapSubspaceTypes.h"
 #include "HeapVerifier.h"
+#include "HelpingThreads.h"
 #include "IncrementalSweeper.h"
 #include "Interpreter.h"
 #include "IsoCellSetInlines.h"
@@ -843,6 +844,15 @@ void Heap::reconcileWeakReferencesInMarkedCells(CellSet& cellSet, CollectionScop
         });
 }
 
+static NEVER_INLINE void reconcileWeakMapsInGroup(VM& vm, IsoSubspace& space, LargeWeakMaps& largeMaps, CollectionScope scope)
+{
+    space.forEachMarkedCell([&](HeapCell* cell, HeapCell::Kind) {
+        auto* map = static_cast<JSWeakMap*>(cell);
+        if (!largeMaps.tryReconcile(map))
+            map->reconcileWeakReferencesAtGCEnd(vm, scope);
+    });
+}
+
 // Weak reference reconciliation: settle every untraced pointer against the liveness that
 // marking just established. Must run after marking, because isMarked() only means "dead"
 // once the closure is complete, and before sweeping, because a dying referent may still
@@ -852,7 +862,8 @@ void Heap::reconcileWeakReferencesAtGCEnd()
     CollectionScope collectionScope = this->collectionScope().value_or(CollectionScope::Full);
 
 #if ENABLE(AOT)
-    if (vm().hasCompiledCode())
+    // See Collector::endCollectionInEachHeap().
+    if (vm().hasCompiledCode() && !(threadsEnabled() && AOT::HeapHooks::canFinalizeInParallel(vm())))
         AOT::HeapHooks::finalize(vm(), collectionScope);
 #endif
 
@@ -890,8 +901,12 @@ void Heap::reconcileWeakReferencesAtGCEnd()
     reconcileWeakReferencesInMarkedCells<UnlinkedFunctionExecutable>(unlinkedFunctionExecutableSpaceAndSet.set, collectionScope);
     if (m_weakSetSpace)
         reconcileWeakReferencesInMarkedCells<JSWeakSet>(*m_weakSetSpace, collectionScope);
-    if (m_weakMapSpace)
-        reconcileWeakReferencesInMarkedCells<JSWeakMap>(*m_weakMapSpace, collectionScope);
+    if (m_weakMapSpace) {
+        if (threadsEnabled()) [[unlikely]]
+            reconcileWeakMapsInGroup(vm(), *m_weakMapSpace, m_collector->m_helpingThreads->largeWeakMaps(), collectionScope);
+        else
+            reconcileWeakReferencesInMarkedCells<JSWeakMap>(*m_weakMapSpace, collectionScope);
+    }
     if (m_weakObjectRefSpace)
         reconcileWeakReferencesInMarkedCells<JSWeakObjectRef>(*m_weakObjectRefSpace, collectionScope);
     if (m_errorInstanceSpace)
@@ -3848,7 +3863,15 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
             }
             if (m_weakMapSpace) {
                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::WeakMapSpace);
-                add(*m_weakMapSpace);
+                if (threadsEnabled() && !m_collector->isMarkingForGCVerifier()) [[unlikely]] {
+                    RefPtr<SharedTask<void(decltype(visitor)&)>> task = m_weakMapSpace->template forEachMarkedCellInParallel<decltype(visitor)>(
+                        [callOutputConstraint, largeMaps = &m_collector->m_helpingThreads->largeWeakMaps()] (auto& visitor, HeapCell* cell, HeapCell::Kind kind) {
+                            if (!largeMaps->tryAdd(static_cast<JSWeakMap*>(cell)))
+                                callOutputConstraint(visitor, cell, kind);
+                        });
+                    visitor.addParallelConstraintTask(WTF::move(task));
+                } else
+                    add(*m_weakMapSpace);
             }
             if (!m_arrayBuffersWithDataInHeap.isEmpty()) {
                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::Output);
