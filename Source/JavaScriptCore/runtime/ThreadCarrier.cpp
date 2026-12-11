@@ -2143,13 +2143,13 @@ bool ThreadCarrier::tryReserve()
     if (hasOtherThreads() || (!m_isDedicated && m_pool.m_numberOfDedicatedCarriers.load() >= std::min(m_pool.m_targetSize, Options::jsThreadSpareCarriers())))
         return false;
     ++m_pool.m_numberOfDedicatedCarriers;
-    ++m_numberOfLoopUsers;
+    ++m_numberOfReservations;
     return true;
 }
 
 void ThreadCarrier::endReservation()
 {
-    --m_numberOfLoopUsers;
+    --m_numberOfReservations;
     --m_pool.m_numberOfDedicatedCarriers;
     m_pool.wakeMonitorIfAsleep();
 }
