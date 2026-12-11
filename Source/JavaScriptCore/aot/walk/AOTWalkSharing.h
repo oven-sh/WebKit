@@ -44,8 +44,17 @@ public:
     static bool mayTryLoop(Walker&, BlockID inputHead);
     static bool mayBuildLoopSeveralTimes(Walker&, BlockID inputHead);
 
+    // AOTBursts.h. The first stands in for Walker::tryVersionLoop(), which it calls, unless it gives nothing.
+    static std::optional<bool> tryVersionLoopAsBurst(Walker&, BlockID inputHead, const LoopPreview&, std::span<const Reference> entering);
+    static bool burstPaysByItself(Walker&);
+    static void beginFrontOfBurst(Walker&);
+    static void walkTypedCopyOfLoop(Walker&, BlockID inputHead, std::span<const Reference> entering);
+    static void beginBlock(Walker&, BlockID input);
+    static void holdListForItsLength(Walker&, Reference list);
+
     // Null if the walk stands. Otherwise the next walker of the unit is given the result.
     static std::shared_ptr<SharingLedger> ledgerForNextWalk(Walker&, WalkMode&);
+    static std::shared_ptr<SharingLedger> ledgerForNextWalkBehindSweep(Walker&);
 };
 
 // Stands around reads that only ask whether a binding, or a field that is held filled, has had its first store. No thread
@@ -60,6 +69,11 @@ private:
     SharingLedger* m_ledger;
 };
 
+// Whether the front or a turn of a burst is being built.
+bool isInBurst(const Walker&);
+// Then no access may call the runtime or append.
+bool isInBurstOverLists(const Walker&);
+
 // For what looks ahead in the input, and acts before the operations that it has found are walked.
 bool isSharedOperation(const Walker&, ValueID input);
 bool isSharedValue(const Walker&, ValueID input);
@@ -67,6 +81,7 @@ bool isSharedValue(const Walker&, ValueID input);
 bool accessesSharedContentsOf(Walker&, Reference);
 bool mayBeChangedByAnotherThread(Walker&, const BodyValue& read);
 bool readsSharedVariable(Walker&, const BodyValue&);
+bool mustReadBindingInEachTurn(const Walker&, VariableID, FieldReference otherwise);
 bool callAccessesSharedState(const Walker&, FunctionID callee);
 // Whether the function being walked, or one that it calls, may meet other threads at the field.
 bool mayMeetThreadsAtSlot(Walker&, std::span<const LayoutID> receivers, PropertyKeyID);

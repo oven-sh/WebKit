@@ -9,6 +9,7 @@
 #include "AOTSharingCheck.h"
 #include "CellLockOrderValidation.h"
 #include "JSCInlines.h"
+#include "LoopHolds.h"
 #include "VMGroup.h"
 #include <thread>
 #include <wtf/Condition.h>
@@ -48,22 +49,31 @@ struct Entry {
     bool isOfEngine() const { return kind == Kind::Engine || kind == Kind::Group; }
 };
 
+// What a slot of LoopHolds has while its thread is stopped. Whoever wants the lock takes it out.
+static Word* revocable(Word* word)
+{
+    return std::bit_cast<Word*>(std::bit_cast<uintptr_t>(word) | 1);
+}
+
 // The list of these only grows. That of a thread which has ended goes to the next one.
 struct alignas(128) ThreadRecord {
-    bool hasSlotFor(Word& word) const
+    bool keepsSlotFor(Word& word)
     {
         return std::ranges::any_of(slots, [&](auto& slot) {
-            return slot.load() == &word;
+            Word* held = slot.load();
+            return held == &word || (held == revocable(&word) && !slot.compare_exchange_strong(held, nullptr));
         });
     }
 
-    static constexpr unsigned numberOfSlotsOfLockers = 6;
+    static constexpr unsigned numberOfSlotsOfLockers = LoopHolds::numberOfSlots;
     Slot slots[numberOfSlotsOfLockers + 1] { };
+    uint32_t refusalsOfLoopHolds { 0 };
     alignas(64) ThreadRecord* next { nullptr };
     std::atomic<bool> isInUse { true };
     Vector<Entry> entries;
     // What the thread has had to give up for the lock that it is taking. It only grows, so two threads cannot take turns for ever.
     Vector<Word*> wordsInTheWay;
+    MonotonicTime timeWhenUnsharingIsPaid;
 };
 
 struct CurrentThread {
@@ -207,7 +217,7 @@ static ALWAYS_INLINE bool tryTakeSlot(Word& word, Entry& entry)
 
 static ThreadRecord* nextRecordWithSlotFor(ThreadRecord* record, Word& word)
 {
-    while (record && !record->hasSlotFor(word))
+    while (record && !record->keepsSlotFor(word))
         record = record->next;
     return record;
 }
@@ -567,6 +577,37 @@ static void acquireShared(Entry& entry, const JSCell* cell)
         entry.hold = Hold::Borrowed;
 }
 
+// Loops do not set sharedBit where taking it back has been costing more than a small part of the time: not on a word whose writers
+// have waited, and not in a thread that keeps taking it back itself. A race only loses a charge.
+struct alignas(64) CostOfUnsharing {
+    static void charge(Word& word, MonotonicTime start)
+    {
+        MonotonicTime now = MonotonicTime::now();
+        auto add = [&](MonotonicTime paid, Seconds cost) { return std::min(std::max(paid, now - 1_ms) + cost * 20, now + 100_ms); };
+        constexpr Seconds costOfSlowPaths = 0.5_us;
+        CostOfUnsharing& cost = of(word);
+        MonotonicTime paid = cost.word.exchange(&word) == &word ? cost.timeWhenPaid.load() : MonotonicTime();
+        cost.timeWhenPaid.store(add(paid, now - start + costOfSlowPaths), std::memory_order_relaxed);
+        s_current.record->timeWhenUnsharingIsPaid = add(s_current.record->timeWhenUnsharingIsPaid, costOfSlowPaths);
+    }
+
+    static bool isOwed(Word& word)
+    {
+        CostOfUnsharing& cost = of(word);
+        MonotonicTime now = MonotonicTime::now();
+        return now < s_current.record->timeWhenUnsharingIsPaid || (cost.word.load() == &word && now < cost.timeWhenPaid.load());
+    }
+
+    static CostOfUnsharing& of(Word& word)
+    {
+        static constinit std::array<CostOfUnsharing, 64> table { };
+        return table[PtrHash<Word*>::hash(&word) % table.size()];
+    }
+
+    std::atomic<Word*> word;
+    std::atomic<MonotonicTime> timeWhenPaid;
+};
+
 // The entry may have a shared hold. That is given up if another thread has heldBit, since it may be waiting for this one.
 static bool tryAcquireExclusive(Entry& entry, Kind kind)
 {
@@ -584,11 +625,13 @@ static bool tryAcquireExclusive(Entry& entry, Kind kind)
     if (!(word.load(std::memory_order_relaxed) & sharedBit))
         return true;
 
+    MonotonicTime start = MonotonicTime::now();
     ThreadRecord* reader = s_firstRecord.load();
     Outcome outcome = waitFor(entry, kind, Awaited::EmptySlots, [&] {
         reader = nextRecordWithSlotFor(reader, word);
         return !reader;
     });
+    CostOfUnsharing::charge(word, start);
     if (outcome == Outcome::Acquired)
         word.fetch_and(static_cast<uint8_t>(~sharedBit));
     return outcome != Outcome::MustBackOff;
@@ -776,8 +819,87 @@ static ALWAYS_INLINE void validateOrder([[maybe_unused]] Word& word, [[maybe_unu
 
 } // namespace ThreadLocksInternal
 
+static std::span<ThreadLocks::Slot> slotsOfLoopHolds()
+{
+    return std::span { ThreadLocksInternal::currentRecord().slots }.first(LoopHolds::numberOfSlots);
+}
+
+[[maybe_unused]] static bool isInLoopWithHolds()
+{
+    ThreadLocks::Word* first = ThreadLocks::holdsAny() ? nullptr : slotsOfLoopHolds()[0].load(std::memory_order_relaxed);
+    return first && first != ThreadLocksInternal::revocable(first);
+}
+
+bool LoopHolds::tryHold(const JSCell* cell, unsigned index)
+{
+    using namespace ThreadLocksInternal;
+    ASSERT(!ThreadLocks::holdsAny());
+    Word& word = ThreadLocks::wordOf(cell);
+    ThreadLocks::Slot& slot = slotsOfLoopHolds()[index];
+    slot.store(nullptr, std::memory_order_release);
+    if (CostOfUnsharing::isOwed(word)) {
+        static_assert(OBJECT_OFFSETOF(ThreadRecord, refusalsOfLoopHolds) == numberOfSlots * sizeof(slot) + offsetOfRefusalsFromSlotOfMachineCode);
+        s_current.record->refusalsOfLoopHolds = 32;
+        return false;
+    }
+    // The holder may be waiting for another slot of this thread, so this gives up soon.
+    for (unsigned round = 0; round < 10; ++round) {
+        uint8_t bits = word.load(std::memory_order_relaxed);
+        if (bits & heldBit) {
+            spinLoopPause(std::min(1u << round, 64u));
+            continue;
+        }
+        if (!(bits & sharedBit) && !word.compare_exchange_strong(bits, bits | sharedBit))
+            continue;
+        slot.store(&word);
+        if ((word.load() & lockBits) == sharedBit)
+            return true;
+        slot.store(nullptr, std::memory_order_release);
+    }
+    return false;
+}
+
+bool LoopHolds::isAnyWanted()
+{
+    return std::ranges::any_of(slotsOfLoopHolds(), [](ThreadLocks::Word* held) { return held && (held->load(std::memory_order_relaxed) & ThreadLocks::heldBit); });
+}
+
+static constinit std::atomic<uint64_t> s_numberOfStopsForAnyChange;
+
+void LoopHolds::didStopOtherThreads()
+{
+    ++s_numberOfStopsForAnyChange;
+}
+
+bool LoopHolds::stopAtSafepoint(VM& vm)
+{
+    using namespace ThreadLocksInternal;
+    auto slots = slotsOfLoopHolds();
+    // The loop may have kept only the storage, and isAnyWanted() reads the cell.
+    JSCell* volatile cells[numberOfSlots] { };
+    for (unsigned i = 0; i < numberOfSlots; ++i) {
+        if (Word* held = slots[i].load(std::memory_order_relaxed)) {
+            cells[i] = std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(held) - ThreadLocks::offsetOfWordInCell);
+            slots[i].store(revocable(held));
+        }
+    }
+
+    uint64_t numberOfStops = s_numberOfStopsForAnyChange.load();
+    vm.traps().handleTraps(VMTraps::NeedSafepoint);
+    bool nothingHasChanged = numberOfStops == s_numberOfStopsForAnyChange.load();
+
+    for (unsigned i = 0; i < numberOfSlots; ++i) {
+        if (JSCell* cell = cells[i]) {
+            Word* expected = revocable(&ThreadLocks::wordOf(cell));
+            nothingHasChanged &= slots[i].compare_exchange_strong(expected, &ThreadLocks::wordOf(cell));
+        }
+    }
+    return nothingHasChanged;
+}
+
 void ThreadLocks::lock(Word& word, Kind kind)
 {
+    ASSERT(!isInLoopWithHolds());
     ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::validateOrder(word, kind);
     ThreadLocksInternal::lock(word, kind);
@@ -792,6 +914,7 @@ bool ThreadLocks::tryLock(Word& word, Kind kind)
 
 void ThreadLocks::lockShared(Word& word, const JSCell* cell)
 {
+    ASSERT(!isInLoopWithHolds());
     ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::validateOrder(word, Kind::SharedCell);
     ThreadLocksInternal::lockShared(word, cell);

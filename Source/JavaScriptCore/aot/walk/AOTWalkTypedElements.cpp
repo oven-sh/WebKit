@@ -2093,7 +2093,7 @@ static std::optional<HoistedArrayGuard> findHoistedGuardOfArray(const AccessOfTy
 
 static bool isSharedAccessOfTypedElements(const AccessOfTypedElements& access)
 {
-    return access.isOnlyAskedAbout ? isSharedOperation(access.walker, access.value.id()) : accessesSharedContentsOf(access.walker, access.base);
+    return access.isOnlyAskedAbout ? isSharedOperation(access.walker, access.value.id()) && !isInBurst(access.walker) : accessesSharedContentsOf(access.walker, access.base);
 }
 
 static bool buildSharedArrayReadOfTypedElements(const AccessOfTypedElements& access)
@@ -2197,6 +2197,16 @@ static bool buildArrayReadOfTypedElements(const AccessOfTypedElements& access)
     std::optional<PassedTest> inside = walker.findWhatHoldsPositionInsideList(access.base, access.key);
     if (!inside && tested && access.typeOfKey.isInteger())
         inside = walker.findWhatHoldsPositionBelowRoomOfView(access.base, access.key);
+    if (!inside && tested && !tested->onlyHoldsRows && !presentAtHead && isInBurstOverLists(walker) && access.typeOfKey.isInteger() && !isArrayIndexInTypedElements(access.typeOfKey) && canGuardAccess(access)) [[unlikely]] {
+        AccessOfTypedElements bounded = access;
+        if (access.typeOfKey.integers.minimum < 0 && access.typeOfKey.integers.maximum <= MAX_ARRAY_INDEX) {
+            if (narrowKeyToIndex(bounded))
+                return buildArrayReadOfTypedElements(bounded);
+        } else
+            inside = guardKeyBelowLength(bounded);
+        if (walker.isUnreachable() || walker.hasFailed())
+            return true;
+    }
     if (inside)
         read.setIsInBounds(*inside);
     bool isOfEitherNumericStorage = tested && !tested->onlyHoldsRows && tested->storage == ArrayStorage::Double && tested->admitsInt32Storage && !tested->written;
@@ -3678,7 +3688,7 @@ static bool buildStoreBehindRowOfTypedElements(const AccessOfTypedElements& acce
 
     if (!access.isOnlyAskedAbout && !isPush && access.typeOfKey.isInteger())
         walker.noteLoweredCounter(access.value);
-    bool mayAppend = access.isPushAtLength || (!isPush && mayAppendToLiteral(access, *tested));
+    bool mayAppend = access.isPushAtLength || (!isPush && !isInBurstOverLists(walker) && mayAppendToLiteral(access, *tested));
     if (!access.isOnlyAskedAbout && rowAsksForWritableList && !isPush && !mayAppend && !notedCounterPosition(access, KnownNote::LoopAppendsToLiteral, tested->name))
         hoistArrayBoundsCheck(access);
     std::optional<PassedTest> inside = access.isOnlyAskedAbout ? std::nullopt : walker.findWhatHoldsPositionInsideList(access.base, access.key);
