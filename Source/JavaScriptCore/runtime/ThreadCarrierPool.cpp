@@ -783,7 +783,7 @@ void ThreadCarrierPool::runMonitor()
         if (isBusy)
             m_monitorIsAsleep.store(false);
         if (std::exchange(wasBusy, isBusy) || isBusy)
-            next = std::min(next, now + Seconds::fromMicroseconds(Options::jsThreadTimeSlice()));
+            next = std::min(next, now + std::min(2_ms, Seconds::fromMicroseconds(Options::jsThreadTimeSlice())));
         m_deadlineOfMonitor.store(next);
         DropLockForScope dropLock { locker };
         m_monitorIsWoken.sleepIf(0, next - MonotonicTime::now());
