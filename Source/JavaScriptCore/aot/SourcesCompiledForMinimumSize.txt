@@ -170,6 +170,7 @@ aot/walk/AOTWalkLoopsOverGenerators.cpp
 aot/walk/AOTWalkMergedObjects.cpp
 aot/walk/AOTWalkNotes.cpp
 aot/walk/AOTWalkSharing.cpp
+aot/walk/AOTWalkSharingChecks.cpp
 aot/walk/AOTWalkStringFoldsByEngine.cpp
 aot/walk/AOTWalkStringRanges.cpp
 aot/walk/AOTWalkStringURLs.cpp
