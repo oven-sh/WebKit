@@ -1310,9 +1310,10 @@ std::optional<uint32_t> CompactTable::findInImage(JSGlobalObject* globalObject, 
     return entries.find(image, StringView { impl }, impl.hash());
 }
 
+static constexpr unsigned maxLengthHashedAgain = 48;
+
 static bool keepsHashInsteadOfCharacters(const JSRopeString* substring, unsigned hash)
 {
-    static constexpr unsigned maxLengthHashedAgain = 48;
     return substring->length() <= maxLengthHashedAgain && !(substring->hashOfSubstring() & CompactTable::secondSubstringHit) && !canPassShapeTest(hash);
 }
 
@@ -1483,7 +1484,8 @@ std::optional<uint32_t> CompactTable::findString(JSGlobalObject* globalObject, J
     if (key->isSubstring()) {
         auto characters = key->view(globalObject);
         auto entry = characters->is8Bit() ? findCharacters(characters->span8()) : findCharacters(characters->span16());
-        if (entry)
+        // Threads that look up the same words would all be writing to the reference counts of those keys.
+        if (entry && (!threadsEnabled() || key->length() > maxLengthHashedAgain))
             tryShareCharactersOfEqual(uncheckedDowncast<JSRopeString>(key), *const_cast<StringImpl*>(asString(uncheckedKeyAt(*entry))->tryGetValueImpl()));
         return entry;
     }
