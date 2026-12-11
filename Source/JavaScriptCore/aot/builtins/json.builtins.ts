@@ -49,7 +49,7 @@ export default b.declarations(
           capability: "js",
           throws: b.propagated,
           runsOnlyOperandCode: true,
-          uses: { value: serialized, space: [b.runs("ToPrimitive")] },
+          uses: { value: [...serialized, b.membersOnlyInspected], space: [b.runs("ToPrimitive")] },
           boxedCallStub: "JSONStringify",
           implementation: b.hostCall,
         },

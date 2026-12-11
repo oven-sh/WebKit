@@ -1,6 +1,6 @@
 # If the walk of JSON.stringify asked only its operand, the `toJSON` of a class whose object lies two levels down, which no call names, would be left out of the executable, and what it does to `this` would be seen by nobody
-# class P { constructor(v) { this.x = v; }  toJSON() { this.x = 1; return 0; } }  JSON.stringify([{ inner: new P("a") }]);
-# The object that answers to `toJSON` is handed to code of the program by native code: it escapes, and the method is reached. What holds it is only read and keeps all that is known.
+# class P { constructor(v) { this.x = v; }  toJSON() { this.x = 1; return this; } }  JSON.stringify([{ inner: new P("a") }]);
+# The object that answers to `toJSON` is handed to code of the program by native code, which gets it back: it escapes, and the method is reached. What holds it is only read and keeps all that is known.
 # RUN: link functions fields layouts mechanisms=all
 # CHECK: function f2
 # CHECK-NOT: unreached
@@ -40,6 +40,5 @@ function f2 name="toJSON" module=m0 kind=Method flags=[HasThis, HasExplicitName]
   b0(v0: anything):
     v1 = Integer integer=1
     PropSet v0, v1 key="x"
-    v3 = Integer integer=0
-    Return v3
+    Return v0
 }
