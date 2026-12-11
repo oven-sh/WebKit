@@ -916,6 +916,24 @@ static ALWAYS_INLINE bool tryShareCharactersOfEqual(JSRopeString* piece, StringI
     return true;
 }
 
+// A key that shared the characters of a long text would keep all of it alive, and every hit would miss the cache there.
+template<typename CharacterType>
+static Ref<StringImpl> makeCharactersOfKey(StringImpl& base, unsigned offset, std::span<const CharacterType> characters, unsigned hash)
+{
+    static constexpr size_t maxLengthOfCopiedKey = 128;
+    if (characters.size() == base.length())
+        return base;
+    if (characters.size() > maxLengthOfCopiedKey)
+        return StringImpl::createSubstringSharingImpl(base, offset, characters.size(), hash);
+    if constexpr (std::is_same_v<CharacterType, Latin1Character>)
+        return StringImpl::create(characters, hash);
+    else {
+        Ref copy = StringImpl::create8BitIfPossible(characters);
+        copy->hash();
+        return copy;
+    }
+}
+
 ALWAYS_INLINE_INTO_OTHER_FILES void CompactTable::resolveSubstringKey(JSRopeString* key) const
 {
     StringImpl& base = *key->substringBase()->tryGetValueImpl();
@@ -927,7 +945,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void CompactTable::resolveSubstringKey(JSRopeStri
             if (tryShareCharactersOfEqual(key, *asString(uncheckedKeyAt(lookup.entry))->tryGetValueImpl()))
                 return;
         }
-        key->resolveBySharing(length == base.length() ? base : StringImpl::createSubstringSharingImpl(base, offset, length, hash).get());
+        key->resolveBySharing(makeCharactersOfKey(base, offset, characters, hash).get());
     };
     if (base.is8Bit())
         resolve(base.span8().subspan(offset, length));
@@ -2115,7 +2133,7 @@ static ALWAYS_INLINE CompactTable::QuickLookup tryFindSubstringQuickly(JSObject*
             else
                 recordSubstringHit(rope);
         } else if (lookup.result == QuickLookup::Absent && !keepsHash) {
-            rope->resolveBySharing(StringImpl::createSubstringSharingImpl(const_cast<StringImpl&>(*baseImpl), offset, length, hash).get());
+            rope->resolveBySharing(makeCharactersOfKey(const_cast<StringImpl&>(*baseImpl), offset, text, hash).get());
         }
         return lookup.result;
     };
