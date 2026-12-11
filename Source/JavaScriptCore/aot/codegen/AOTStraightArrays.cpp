@@ -43,7 +43,7 @@ static void generateNewArrayWithHoles(StraightEmitter& emitter, const BodyValue&
         if (std::ranges::binary_search(holes, index))
             emitter.callOperation(value, RuntimeOperation::AppendHole, { value.id() });
         else
-            emitter.callStub(value, arrayPush(), { value.id(), elements[element++] });
+            emitter.callStub(value, emitter.isShared(value) ? pushToSharedArray() : arrayPush(), { value.id(), elements[element++] });
     }
 }
 

@@ -7876,6 +7876,11 @@ JSC_DEFINE_JIT_OPERATION(operationAOTImportModule, EncodedJSValue, (Instance* in
 JSC_DEFINE_JIT_OPERATION(operationAOTRequireModule, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTRequireModule);
+    // Without a referrer it stands for the call of the file's body. The code behind that reads `module.exports`, which may be a getter.
+    if (threadsEnabled()) [[unlikely]] {
+        if (Modules& modules = modulesOf(*instance); !ModuleID(referrer) && modules.data(ModuleID(module)).kind == ModuleKind::CommonJs)
+            OPERATION_RETURN(scope, JSValue::encode(modules.require(ModuleID(module), { }, Modules::RequiredBy::Referrer, nullptr, ReadsExports::No)));
+    }
     OPERATION_RETURN(scope, JSValue::encode(modulesOf(*instance).require(ModuleID(module), ModuleID(referrer))));
 }
 
@@ -9772,7 +9777,7 @@ JSC_DEFINE_HOST_FUNCTION(importBehindFactories, (JSGlobalObject* realm, CallFram
     std::optional<int64_t> referrerAsyncOrder = order.isUndefined() ? std::nullopt : std::optional(static_cast<int64_t>(order.asNumber()));
     auto caller = deferredCall->getIndexQuickly(2).asBoolean() ? Modules::ImportCaller::Host : Modules::ImportCaller::CompiledCode;
     SetForScope wasHeldForBody(modulesOf(realm)->ofThread().wasHeldForBody, deferredCall->getIndexQuickly(6).asBoolean());
-    return JSValue::encode(modulesOf(realm)->startImport(module, referrerAsyncOrder, caller, static_cast<Modules::ImportSourceState>(deferredCall->getIndexQuickly(3).asUInt32()), nullptr, deferredCall->getIndexQuickly(4)));
+    return JSValue::encode(modulesOf(realm)->startImport(module, referrerAsyncOrder, caller, static_cast<Modules::ImportSourceState>(deferredCall->getIndexQuickly(3).asUInt32()), nullptr, deferredCall->tryGetIndexQuickly(4u)));
 }
 
 JSC_DEFINE_HOST_FUNCTION(rejectImportAfterBody, (JSGlobalObject* realm, CallFrame* callFrame))
@@ -9790,7 +9795,7 @@ JSC_DEFINE_HOST_FUNCTION(importByKeyBehindFactories, (JSGlobalObject* realm, Cal
     JSArray* deferredCall = asArray(callFrame->argument(1));
     ModuleID referrer(deferredCall->getIndexQuickly(1).asUInt32());
     Identifier key = Identifier::fromString(realm->vm(), asString(deferredCall->getIndexQuickly(0))->tryGetValue());
-    return JSValue::encode(modulesOf(realm)->importUncompiled(key, referrer, nullptr, deferredCall->getIndexQuickly(2)));
+    return JSValue::encode(modulesOf(realm)->importUncompiled(key, referrer, nullptr, deferredCall->tryGetIndexQuickly(2u)));
 }
 
 JSC_DEFINE_HOST_FUNCTION(didFetchFactoryChainImport, (JSGlobalObject* realm, CallFrame* callFrame))
