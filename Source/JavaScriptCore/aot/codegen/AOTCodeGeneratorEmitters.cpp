@@ -86,8 +86,8 @@ CodeGenerator::CodeGenerator(const FunctionInputs& inputs, Machine::Procedure& p
     , m_records(records)
     , m_mentions(records.mentions)
     , m_typing { inputs.program.program, inputs.types, PositionTypes::knowingNothing() }
-    , m_operationDispatchers(operationDispatchers())
-    , m_terminatorDispatchers(terminatorDispatchers())
+    , m_operationDispatchers(inputs.build.options().usesThreads() ? operationDispatchersWithThreads() : operationDispatchers())
+    , m_terminatorDispatchers(inputs.build.options().usesThreads() ? terminatorDispatchersWithThreads() : terminatorDispatchers())
     , m_out(proc)
     , m_checksAllocation(proc.traits().checksAllocation)
     , m_checksEffects(AOT::hasFlag(inputs.build.options().testing, Wire::TestingSwitch::CheckEffectsAtRunTime))
@@ -100,9 +100,9 @@ CodeGenerator::CodeGenerator(const FunctionInputs& inputs, Machine::Procedure& p
         m_out.noteFormsIn(records.formsSaid);
     }
     m_notesForms = records.formsSaid.areNoted();
-    m_fencesPublication = !isX86_64() && build().options().usesThreads();
-    m_watchesOperations = m_notesForms || m_checksAllocation || m_checksEffects || m_fencesPublication;
-    if (build().options().recorded.validates && !build().options().usesThreads()) [[unlikely]] {
+    m_usesThreads = build().options().usesThreads();
+    m_watchesOperations = m_notesForms || m_checksAllocation || m_checksEffects || fencesPublication();
+    if (build().options().recorded.validates && !m_usesThreads) [[unlikely]] {
         m_out.verifyReusedLoads({ heaps().collectorState.index(), heaps().entire(AbstractHeap::TypedArrayElements).index() }, [this](LValue readSameBits) {
             static constexpr OperationCall stop { .returns = OperationCall::Returns::Void, .saves = OperationCall::Saves::CallerSavedRegisters };
             Origin origin = m_operation ? m_operation->origin() : Origin();

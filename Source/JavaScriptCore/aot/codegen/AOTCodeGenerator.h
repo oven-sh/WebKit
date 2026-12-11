@@ -819,14 +819,15 @@ private:
     }
     void declareAccessesSlow(const OperationContext&);
     static const OperationDispatchers& operationDispatchers();
+    static const OperationDispatchers& operationDispatchersWithThreads();
     void dispatch(const ValueContext& value)
     {
-        if (value->isShared()) [[unlikely]]
-            return dispatchShared(value);
+        ASSERT(!value->isShared() || &m_operationDispatchers == &operationDispatchersWithThreads());
         m_operationDispatchers[static_cast<size_t>(value.opcode())](*this, value);
     }
     void dispatchShared(const ValueContext&);
     void dispatchShared(const TerminatorContext&);
+    bool fencesPublication() const { return !isX86_64() && m_usesThreads; }
     void forgetLoadsAtSharedOperation();
     void findSharedOperations();
     // Such a loop is at most unrolled.
@@ -834,10 +835,10 @@ private:
     void dispatchWatched(const ValueContext&);
     template<Opcode> void dispatchOperation(const ValueContext&);
     static const TerminatorDispatchers& terminatorDispatchers();
+    static const TerminatorDispatchers& terminatorDispatchersWithThreads();
     void dispatch(const TerminatorContext& terminator)
     {
-        if (terminator->isShared()) [[unlikely]]
-            return dispatchShared(terminator);
+        ASSERT(!terminator->isShared() || &m_terminatorDispatchers == &terminatorDispatchersWithThreads());
         m_terminatorDispatchers[static_cast<size_t>(terminator.kind())](*this, terminator);
     }
     template<TerminatorKind> void dispatchTerminator(const TerminatorContext&);
@@ -1470,7 +1471,7 @@ private:
     const bool m_checksEffects;
     const uint32_t m_understatedEffects;
     bool m_watchesOperations { false };
-    bool m_fencesPublication { false };
+    bool m_usesThreads { false };
     bool m_mayPublishNewCells { false };
     bool m_notesForms { false };
     bool m_keepsValuesInHeapFrame { false };

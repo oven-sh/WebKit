@@ -133,7 +133,12 @@ void SharingChecks::accessVariable(Kind kind, Place place, ValueID stored)
 void SharingChecks::buildInFront()
 {
     const BodyValue& value = m_value;
-    if (value.id() == m_index.block(BlockID(0u)).firstValue())
+    // The first value is a handler's if the blocks before it are empty, and nothing may come between a handler and what it catches.
+    static constexpr OpcodeSet catches { Opcode::CatchValue, Opcode::CatchException };
+    ValueID first = m_index.block(BlockID(0u)).firstValue();
+    while (first.index() <= value.id().index() && !m_index.isParameter(first) && catches.contains(m_index.opcodeOf(first)))
+        first = ValueID(first.index() + 1);
+    if (value.id() == first)
         build(Kind::Run, { }, { });
 
     switch (Opcode opcode = value.opcode()) {

@@ -57,9 +57,8 @@ JSValue call(JSGlobalObject* globalObject, JSValue functionObject, JSValue thisV
     RELEASE_AND_RETURN(scope, call(globalObject, functionObject, callData, thisValue, args));
 }
 
-JSValue call(JSGlobalObject* globalObject, JSValue functionObject, const CallData& callData, JSValue thisValue, const ArgList& args)
+static ALWAYS_INLINE JSValue callInVM(VM& vm, JSValue functionObject, const CallData& callData, JSValue thisValue, const ArgList& args)
 {
-    VM& vm = globalObject->vm();
     ASSERT_WITH_MESSAGE(callData.type == CallData::Type::JS || callData.type == CallData::Type::Native || callData.type == CallData::Type::Compiled, "Expected object to be callable but received %d", static_cast<int>(callData.type));
     ASSERT_WITH_MESSAGE(!thisValue.isEmpty(), "Expected thisValue to be non-empty. Use jsUndefined() if you meant to use undefined.");
 #if ASSERT_ENABLED
@@ -70,6 +69,11 @@ JSValue call(JSGlobalObject* globalObject, JSValue functionObject, const CallDat
     }
 #endif
     return vm.interpreter.executeCall(asObject(functionObject), callData, thisValue, nullptr, args);
+}
+
+JSValue call(JSGlobalObject* globalObject, JSValue functionObject, const CallData& callData, JSValue thisValue, const ArgList& args)
+{
+    return callInVM(globalObject->vm(), functionObject, callData, thisValue, args);
 }
 
 JSValue call(JSGlobalObject* globalObject, JSValue functionObject, const CallData& callData, JSValue thisValue, const ArgList& args, NakedPtr<Exception>& returnedException)
@@ -95,7 +99,7 @@ JSValue profiledCall(JSGlobalObject* globalObject, ProfilingReason reason, JSVal
 {
     VM& vm = globalObject->vm();
     ScriptProfilingScope profilingScope(vm.deprecatedVMEntryGlobalObject(globalObject), reason);
-    return call(globalObject, functionObject, callData, thisValue, args);
+    return callInVM(vm, functionObject, callData, thisValue, args);
 }
 
 JSValue profiledCall(JSGlobalObject* globalObject, ProfilingReason reason, JSValue functionObject, const CallData& callData, JSValue thisValue, const ArgList& args, NakedPtr<Exception>& returnedException)

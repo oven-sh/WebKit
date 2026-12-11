@@ -272,7 +272,7 @@ void BurstEmitter::generateAccess(const ValueContext& value, const Bursts::Part&
     const Machine::Procedure& proc = m_out.procedure();
     unsigned first = proc.numberOfOperations();
     LBasicBlock firstBlock = m_out.m_block;
-    generator().m_operationDispatchers[static_cast<size_t>(value.opcode())](generator(), value);
+    CodeGenerator::operationDispatchers()[static_cast<size_t>(value.opcode())](generator(), value);
 
     for (unsigned index = first; part.isWatched && index < proc.numberOfOperations(); ++index) {
         LValue load = proc.operationAt(index);

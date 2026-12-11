@@ -319,7 +319,17 @@ void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const B
             flow.convert(step, flow.get(step, objects, name));
         for (BuiltinName name : parameter.calledMembers) {
             Call call = flow.newCall(step, objects, { }, flow.valueOf(world));
-            flow.callMethod(flow.get(step, objects, name), flow.keyOf(name), call);
+            Node methods = flow.get(step, objects, name);
+            flow.callMethod(methods, flow.keyOf(name), call);
+            // The host evaluates a module of the library for the arguments of such a method (util.inspect.custom).
+            if (std::ranges::contains(flow.builtins.namesOfHostMethodsCallingStartupLoads(), name)) {
+                Node called = flow.select(step, methods, [&flow](auto& data) {
+                    if (data.kind == ObjectKind::Builtin)
+                        return !flow.builtins.has(BuiltinMark::IsCalledWithoutStartupLoads, data.builtin);
+                    return data.isFunction();
+                });
+                flow.whenFilled(called, [=, &flow] { flow.didRunLibrary(step); });
+            }
             reach(call.result);
             if (flow.typeOf(overload.result.type).isAnything())
                 flow.escape(step, call.result, world);
@@ -506,7 +516,7 @@ Vector<FunctionID> Flow::functionsBehind(BuiltinID id) const
 void Flow::didRunLibrary(Step step, BuiltinID id)
 {
     if (tellsLibraryApart())
-        return didRunUnknownCode(step, confinementOf(id) == Confinement::KeepsForAll ? worldOf(step) : worldOf(step, id));
+        return didRunUnknownCode(step, !id || confinementOf(id) == Confinement::KeepsForAll ? worldOf(step) : worldOf(step, id));
     if (!std::exchange(at(step).runsLibrary, true))
         callersOfUnknownCode.append(step);
 }
@@ -1116,6 +1126,9 @@ Node Flow::describe(Step step, Node base, Key key, Depth depth)
             add(m_escaped, object);
             found = unknownProperty;
         }
+        // A lazy member is made for its descriptor.
+        if (at(object).mayHaveLazyMembers || (depth == Depth::Chain && (found == unknownProperty || (at(found).isOfHost && !at(found).isMadeByProgram()))))
+            didRunLibrary(step);
         if (!at(found).isAccessor())
             add(values, found);
         else if (at(found).isMadeByProgram())
@@ -1174,7 +1187,7 @@ bool Flow::callReflectionBuiltin(BuiltinID id, BuiltinCallMode mode, const Call&
     };
     auto ownValues = [&] {
         Node values = get(step, first, Key::anyText(), Depth::OwnWithoutBuiltinMembers);
-        flow(get(step, select(step, first, [](auto& data) { return data.kind == ObjectKind::Builtin && data.isOfHost; }), Key::anyText(), Depth::Own), values);
+        flow(get(step, select(step, first, [](auto& data) { return data.hasMembersOfHost(); }), Key::anyText(), Depth::Own), values);
         return values;
     };
 
@@ -1670,8 +1683,11 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         else
             convert(step, operands);
         operandsOfAtomics.append({ step, first });
+        // The table has some data properties of the host's as accessors, which load() passes over.
+        Node ofHost = select(step, first, [](auto& data) { return data.hasMembersOfHost(); });
         forEachKey(step, call.argument(1), [=, this](Key key) {
             Node old = load(step, first, key);
+            whenFilled(ofHost, [=, this] { flow(get(step, ofHost, key, Depth::Own), old); });
             if (stores || id == Builtins::AtomicsLoad)
                 flow(old, call.result);
             if (writes)
