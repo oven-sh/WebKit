@@ -1058,7 +1058,7 @@ static void allocateNewArrayStorage(StubAssembler& jit, const NewArrayRegisters&
     fails.append(jit.branch32(CCallHelpers::Above, scratch, TrustedImm32(maxLengthForElementwiseCopy)));
     fails.append(jit.branch32(CCallHelpers::Below, scratch, TrustedImm32(2)));
     fails.append(branchIfHavingABadTime(jit));
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), allocator);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.arrayWithStorageSpace)), allocator);
     jit.urshift32(TrustedImm32(1), scratch);
     jit.loadPtr(BaseIndex(allocator, scratch, CCallHelpers::TimesEight, CompleteSubspace::offsetOfAllocatorForSizeStep() + 2 * sizeof(Allocator)), allocator);
     fails.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));

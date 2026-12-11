@@ -267,6 +267,14 @@ static ALWAYS_INLINE std::atomic<uint16_t>& requestsToBeWoken(Word& word)
     return s_requestsToBeWoken[(std::bit_cast<uintptr_t>(&word) >> 4) % s_requestsToBeWoken.size()];
 }
 
+// Machine code never hands a lock over, so a loop in it could keep a sleeping thread out for good. It leaves a lock with sharedBit to
+// C++. An unlock can overwrite the bit, which is harmless: no slot is taken while heldBit is set.
+static void keepMachineCodeOut(Word& word)
+{
+    for (unsigned round = 1; round <= 16 && (word.fetch_or(sharedBit) & lockBits) == heldBit; ++round)
+        spinLoopPause(round);
+}
+
 class WaitingRoom {
 public:
     static WaitingRoom& singleton()
@@ -309,6 +317,8 @@ public:
             }
             waiter.condition.waitFor(m_lock, timeout);
             timeout = std::min(timeout * 1.5, 1_ms);
+            if (waiter.asksToBeWoken && (waiter.kind == Kind::Cell || waiter.kind == Kind::SharedCell))
+                keepMachineCodeOut(waiter.word());
         }
         setAsksToBeWoken(waiter, false);
         m_waiters.remove(&waiter);

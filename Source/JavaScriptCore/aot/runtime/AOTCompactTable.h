@@ -42,7 +42,7 @@ public:
     static constexpr DestructionMode needsDestruction = DoesNotNeedDestruction;
 
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* subspaceFor(VM& vm) { return &vm.cellSpace(); }
+    static CompleteSubspace* subspaceFor(VM& vm) { return &vm.heap.compactTableSpace(); }
 
     enum class Width : uint8_t {
         None = 0,
@@ -651,7 +651,8 @@ private:
     std::optional<uint32_t> findString(JSGlobalObject*, JSString*) const;
     std::optional<uint32_t> findOtherKey(JSGlobalObject*, JSValue normalizedKey) const;
     bool hasStoredKey(JSValue) const;
-    Vector<uint32_t, 64> selectEntries(const CompactTable& other, KeyPresence) const;
+    using Entries = Vector<uint32_t, 64, CrashOnOverflow, 16, StorageMalloc>;
+    Entries selectEntries(const CompactTable& other, KeyPresence) const;
     static JSSet* tryCreateSetOfEntries(JSGlobalObject*, const CompactTable&, std::span<const uint32_t>, const CompactTable& second, std::span<const uint32_t> entriesOfSecond);
     std::optional<uint32_t> findInImage(JSGlobalObject*, JSString*) const;
     JS_EXPORT_PRIVATE JSValue valueInImage(uint32_t entry) const;

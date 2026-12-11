@@ -253,7 +253,7 @@ private:
     {
         size_t size = std::max(count + count / 2, m_nextChunkSize);
         m_nextChunkSize = size * 2;
-        m_next = static_cast<Interval*>(fastMalloc(size * sizeof(Interval)));
+        m_next = static_cast<Interval*>(StorageMalloc::malloc(size * sizeof(Interval)));
         m_end = m_next + size;
         m_chunks.append(m_next);
     }

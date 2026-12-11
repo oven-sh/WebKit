@@ -124,4 +124,13 @@ private:
     WriteBarrier<JSObject> m_constructor;
 };
 
+// With threads, the constructor of a lazy class is marked as a prototype at its birth, so that the initializer of a class that
+// extends it does not have to lock it (lock rule 7). Compiled code still has to know whether anything inherits from it.
+namespace LazyConstructors {
+JS_EXPORT_PRIVATE void markAsPrototype(VM&, JSObject*);
+// These take any object, and no lock of a cell.
+JS_EXPORT_PRIVATE void didGetHeir(JSObject*);
+bool isMarkedWithoutHeir(JSObject*);
+}
+
 } // namespace JSC

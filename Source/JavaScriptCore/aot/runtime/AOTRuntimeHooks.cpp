@@ -110,7 +110,7 @@ bool definesInheritedValue(JSObject* function, PropertyName name, const Property
     JSValue value = descriptor.value();
     if (!value || !isFunctionType(function->type()) || function->inherits<FunctionPrototype>())
         return false;
-    if (function->mayBePrototype()) {
+    if (function->mayBePrototype() && !(threadsEnabled() && LazyConstructors::isMarkedWithoutHeir(function))) {
         unsigned attributes = descriptor.attributes();
         if (!descriptor.writablePresent() && !isValidOffset(function->structure()->get(function->vm(), name, attributes)))
             attributes = descriptor.attributes();

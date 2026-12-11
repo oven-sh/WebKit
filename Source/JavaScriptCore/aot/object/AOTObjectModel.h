@@ -242,10 +242,10 @@ private:
     RememberedSlotSet m_writtenStructures;
     RememberedSlotSet m_writtenRecords;
     BitVector m_shapesThatLiveWhilePrototypesLive;
-    Vector<uint32_t> m_listOfShapesThatLiveWhilePrototypesLive;
-    Vector<uint32_t> m_shapesGivenStructuresSinceCollection;
+    Vector<uint32_t, 0, CrashOnOverflow, 16, StorageMalloc> m_listOfShapesThatLiveWhilePrototypesLive;
+    Vector<uint32_t, 0, CrashOnOverflow, 16, StorageMalloc> m_shapesGivenStructuresSinceCollection;
     BitVector m_weakShapes;
-    Vector<uint32_t> m_listOfWeakShapes;
+    Vector<uint32_t, 0, CrashOnOverflow, 16, StorageMalloc> m_listOfWeakShapes;
     BitVector m_allocationsThatMadeObjects;
     BitVector m_shapesWithGrownCells;
     HashMap<AllocationSiteRecord*, std::unique_ptr<GrownCells>> m_grownCells;

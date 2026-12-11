@@ -197,7 +197,7 @@ public:
 
 private:
     Vector<Pointer, 0, UnsafeVectorOverflow> m_vector;
-    Vector<size_t, 0, UnsafeVectorOverflow> m_indexFreeList;
+    Vector<size_t, 0, UnsafeVectorOverflow, 16, StorageMalloc> m_indexFreeList;
 };
 
 } } // namespace JSC::B3

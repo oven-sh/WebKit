@@ -216,7 +216,7 @@ static void growBuffer(size_t size, void** buffer, size_t* capacity)
         fastFree(*buffer);
 
     *capacity = WTF::roundUpToMultipleOf(WTF::pageSize(), size * 2);
-    *buffer = fastMalloc(*capacity);
+    *buffer = StorageMalloc::malloc(*capacity);
 }
 
 void MachineThreads::gatherConservativeRoots(ConservativeRoots& conservativeRoots, JITStubRoutineSet& jitStubRoutines, CodeBlockSet& codeBlocks, CurrentThreadState* conductingMutatorState, Thread* conductorThread)

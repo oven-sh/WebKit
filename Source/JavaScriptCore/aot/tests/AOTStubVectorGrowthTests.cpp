@@ -535,13 +535,13 @@ static void testHeapFrameIsBornWithEveryWordZeroAndNothingWrittenBesideIt()
     constexpr size_t numberOfSizeSteps = roomSize / MarkedSpace::sizeStep + 1;
     StubRunner runner;
     FakeObject<roomSize> room;
-    FakeObject<CompleteSubspace::offsetOfAllocatorForSizeStep() + numberOfSizeSteps * sizeof(void*)> cellSpace;
-    runner.instance().allocation.cellSpace = cellSpace.bytes.data();
+    FakeObject<CompleteSubspace::offsetOfAllocatorForSizeStep() + numberOfSizeSteps * sizeof(void*)> frameSpace;
+    runner.instance().allocation.savedFrameSpace = frameSpace.bytes.data();
     runner.instance().coroutines.savedFrameHeader = header;
     for (uint32_t numberOfWords = 1; numberOfWords <= 21; ++numberOfWords) {
         const size_t cellSize = roundUpToMultipleOf<MarkedSpace::sizeStep>(SavedFrame::allocationSize(numberOfWords));
         AOT_TEST_CHECK(margin + cellSize + margin <= roomSize);
-        void*& allocatorOfSize = cellSpace.at<void*>(CompleteSubspace::offsetOfAllocatorForSizeStep() + cellSize / MarkedSpace::sizeStep * sizeof(void*));
+        void*& allocatorOfSize = frameSpace.at<void*>(CompleteSubspace::offsetOfAllocatorForSizeStep() + cellSize / MarkedSpace::sizeStep * sizeof(void*));
         FakeAllocator allocator { static_cast<uint32_t>(cellSize) };
         room.bytes.fill(byteNobodyWrote);
         allocator.makeRoomAt(room.address() + margin, cellSize);
@@ -571,8 +571,8 @@ static void testReleasedHeapFrameIsReused()
     constexpr size_t cellSize = roundUpToMultipleOf<MarkedSpace::sizeStep>(SavedFrame::allocationSize(numberOfWords));
     constexpr size_t numberOfSizeSteps = cellSize / MarkedSpace::sizeStep + 1;
     StubRunner runner;
-    FakeObject<CompleteSubspace::offsetOfAllocatorForSizeStep() + numberOfSizeSteps * sizeof(void*)> cellSpace;
-    runner.instance().allocation.cellSpace = cellSpace.bytes.data();
+    FakeObject<CompleteSubspace::offsetOfAllocatorForSizeStep() + numberOfSizeSteps * sizeof(void*)> frameSpace;
+    runner.instance().allocation.savedFrameSpace = frameSpace.bytes.data();
     runner.instance().coroutines.savedFrameHeader = header;
     auto run = [&](uint64_t capacity, bool collectorMarks) {
         FakeObject<cellSize> released;
@@ -686,8 +686,8 @@ static void checkListMappedToFields(StubRunner& runner, FieldMap map, bool reads
     instance.globalObject = std::bit_cast<JSGlobalObject*>(static_cast<uintptr_t>(realm.address()));
     instance.prefix().newArrayWithInt32Header = headerOf(integers, stateOfNewCell);
     instance.prefix().newArrayWithContiguousHeader = headerOf(values, stateOfNewCell);
-    FakeObject<CompleteSubspace::offsetOfAllocatorForSizeStep() + (maxHoleArrayCapacity + 1) * sizeof(void*)> cellSpaceWithoutAllocators;
-    instance.allocation.cellSpace = cellSpaceWithoutAllocators.bytes.data();
+    FakeObject<CompleteSubspace::offsetOfAllocatorForSizeStep() + (maxHoleArrayCapacity + 1) * sizeof(void*)> arraySpaceWithoutAllocators;
+    instance.allocation.arrayWithStorageSpace = arraySpaceWithoutAllocators.bytes.data();
 
     uint8_t* bytesOfInstance = reinterpret_cast<uint8_t*>(&instance);
     *reinterpret_cast<uint16_t*>(bytesOfInstance + distance) = indexOfAnswers;
@@ -776,7 +776,7 @@ public:
         prefix.newArrayWithInt32Header = int32StructureID;
         prefix.newArrayWithDoubleHeader = doubleStructureID;
         prefix.newArrayWithContiguousHeader = contiguousStructureID;
-        runner.instance().allocation.cellSpace = m_cellSpace.bytes.data();
+        runner.instance().allocation.arrayWithStorageSpace = m_arraySpace.bytes.data();
         runner.recordCallsOf(Entry::operationAOTNewArrayOfList);
         runner.setResultOfRecordedOperation(answerOfOperation);
     }
@@ -798,16 +798,16 @@ public:
         room.bytes.fill(0xab);
         if (sizeStep < numberOfSizeSteps) {
             allocator.makeRoomAt(room.address(), cellSize);
-            m_cellSpace.at<void*>(CompleteSubspace::offsetOfAllocatorForSizeStep() + sizeStep * sizeof(void*)) = &allocator;
+            m_arraySpace.at<void*>(CompleteSubspace::offsetOfAllocatorForSizeStep() + sizeStep * sizeof(void*)) = &allocator;
         }
         uint64_t given = list.address();
         prepare(list, allocator, given);
         if (sizeStep < numberOfSizeSteps && !allocator.intervalEnd() && !allocator.intervalStart())
-            m_cellSpace.at<void*>(CompleteSubspace::offsetOfAllocatorForSizeStep() + sizeStep * sizeof(void*)) = m_leavesAllocatorIn ? &allocator : nullptr;
+            m_arraySpace.at<void*>(CompleteSubspace::offsetOfAllocatorForSizeStep() + sizeStep * sizeof(void*)) = m_leavesAllocatorIn ? &allocator : nullptr;
 
         Born born { runner.run(newArrayOfList(namesValues), { given, roomBehind }), capacity, sizeStep < numberOfSizeSteps && allocator.intervalStart() != room.address() };
         if (sizeStep < numberOfSizeSteps)
-            m_cellSpace.at<void*>(CompleteSubspace::offsetOfAllocatorForSizeStep() + sizeStep * sizeof(void*)) = nullptr;
+            m_arraySpace.at<void*>(CompleteSubspace::offsetOfAllocatorForSizeStep() + sizeStep * sizeof(void*)) = nullptr;
         AOT_TEST_CHECK(m_given.publicLength == words.size() && std::ranges::equal(words, std::span { m_given.elements }.first(words.size())));
         return born;
     }
@@ -870,7 +870,7 @@ private:
     static constexpr size_t numberOfSizeSteps = roomSize / MarkedSpace::sizeStep + 1;
 
     FakeVector<longest> m_given;
-    FakeObject<CompleteSubspace::offsetOfAllocatorForSizeStep() + numberOfSizeSteps * sizeof(void*)> m_cellSpace;
+    FakeObject<CompleteSubspace::offsetOfAllocatorForSizeStep() + numberOfSizeSteps * sizeof(void*)> m_arraySpace;
     bool m_leavesAllocatorIn { false };
 };
 

@@ -13730,6 +13730,26 @@ static bool callGetterByClass(Walker& walker, const BodyValue& read, bool isGues
     return true;
 }
 
+// Such a look holds for one access. Each later one opens a guess of its own, whose closed arm is the rest of the stretch.
+static uint32_t limitOfStretchBehindLookAtSharedObject(Walker& walker, const BodyBlock& block, uint32_t begin, uint32_t limit)
+{
+    static constexpr unsigned mostSharedAccesses = 16;
+    static constexpr unsigned mostSharedAccessesUpToCall = 64;
+    const BodyIndex& index = walker.currentBodyIndex();
+    unsigned numberOfAccesses = 0;
+    uint32_t lastAwaitedCall = 0;
+    for (uint32_t place = begin; place < limit; ++place) {
+        ValueID id(block.firstValue().index() + place);
+        if (!accessesToSlotsForGuesses.contains(index.opcodeOf(id)))
+            continue;
+        if (isSharedOperation(walker, id) && ++numberOfAccesses > (id.index() < lastAwaitedCall ? mostSharedAccessesUpToCall : mostSharedAccesses))
+            return place;
+        if (ValueID call = isMethodCalleeRead(index, index.value(id)) ? onlyUserBehindWhatWireExpectsForGuesses(index, id) : ValueID(); call && block.holds(call))
+            lastAwaitedCall = std::max(lastAwaitedCall, call.index());
+    }
+    return limit;
+}
+
 static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValue& operation, bool shouldSpeculateSoleHolder)
 {
     Opcode opcode = operation.opcode();
@@ -13815,6 +13835,8 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
         return walker.isUnreachable() || walker.hasFailed() || buildTypedOperation(walker, operation) ? GuessOpened::AsOneOperation : GuessOpened::None;
     bool lacksOnlyFilledSlot = provenForm == TypedForm::BuiltBehindFilledSlot || provenForm == TypedForm::BuiltBehindEmptySlot || provenForm == TypedForm::BuiltOnObjectAsMade
         || provenForm == TypedForm::BuiltBehindLookAtCell || provenForm == TypedForm::BuiltBehindFilledSlotAndLookAtCell || (askedOfStoredValue && provenForm == TypedForm::Built);
+    if (lacksOnlyFilledSlot && walker.accessesSharedState() && isSharedOperation(walker, operation.id())) [[unlikely]]
+        limit = limitOfStretchBehindLookAtSharedObject(walker, block, begin, limit);
 
     if (opcode == Opcode::PropGet && !shouldSpeculateSoleHolder && mayHaveTypedForm && provenForm == TypedForm::None && walker.has(Mechanism::TypedOperations) && isFollowedByPresenceTest(walker, index, operation)) {
         Type proven = walker.types().at(walker.types().withoutNullish(provenOfObject));

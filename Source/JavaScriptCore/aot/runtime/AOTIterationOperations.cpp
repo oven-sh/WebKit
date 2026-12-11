@@ -866,7 +866,7 @@ static bool tryAppendNumbersOfView(JSGlobalObject* globalObject, JSArray* target
         copyNumbersOfView(view, target->butterfly()->indexingPayload<EncodedJSValue>() + start, length);
         return true;
     }
-    Vector<EncodedJSValue, 64> values;
+    Vector<EncodedJSValue, 64, CrashOnOverflow, 16, ValuesMalloc> values;
     if (!values.tryReserveInitialCapacity(length))
         return false;
     values.grow(length);
