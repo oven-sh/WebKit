@@ -400,7 +400,7 @@ An operation that the sharing analysis does not call shared has the code that it
 stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
 `AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push, pop or grow a full vector under it. The reads are in line too, except in code that is rare or runs once.
 They compare the index with the length before the second look at the header, which then vouches for both.
-Others find keys in a `Map` or a `Set`, insert into it and step through it under the lock.
+Others find keys in a `Map` or a `Set` and insert into it under the lock. A step through one takes no lock, and looks afterwards whether the table is unlocked and live.
 Everything else is left to an operation or
 to the native function, which lock. The unit is compiled again closed, in generic forms, if a shared operation loads storage itself, or calls a stub or an operation for which
 `needsUnsharedOperand()` is true. The entry of a built-in function has no caller to ask, so it is the safe one if any array or collection is shared.
@@ -440,14 +440,18 @@ The first 92 VMs get a tag. The others lock, and so do all if the system refuses
 
 In a compiled program, a `Map` or a `Set` whose writers keep meeting other threads at its lock moves its entries to a `StripedTable`. Only `get()`, `has()`, `set()`, `add()`,
 `delete()`, `getOrInsert()` and compiled reads of `size` know of that. **Whoever else takes the owner's lock *settles* it** (`didLockCell()`): the entries go back into an ordinary table, in
-order, and iterators see a table that has grown. It is not striped again for twenty times as long as that took.
+order, and iterators see a table that has grown. So does whoever gets the lock back after a call to JavaScript or a wait. It is not striped again for twenty times as much work as that took.
 
 - A *segment* has the keys of one range of hashes, and a lock that is also its version. A full one is split by the thread that needs room, so no thread ever copies the whole table.
   The segments are a list, and the directory is only a hint into it.
 - A lookup writes nothing but, rarely, that hint. An overwrite is a compare-and-swap of key and value together, and whoever moves or deletes an entry takes its key first.
 - An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, and everywhere but on Linux x64, stamps come from one counter.
-- Settling is done by one thread and cannot throw, so running out of memory there is fatal. Segments are not merged when they empty.
+- Settling can neither throw nor collect. So a striped table keeps addresses in the cage, without pages, for an ordinary table with all of its slots (`LargeCellReserve`). If those cannot grow it is settled,
+  and the ordinary table throws. The sort does without its buffers if `malloc` has none. What is still fatal is a `malloc` that has no room for the heap's list of large cells or for the helpers' task.
+- A table of 2048 segments or more is settled with up to 15 helper threads, which have no VM. Segments are not merged when they empty.
 - A table that has string keys when it is striped keeps 16 bytes beside each key: the characters of a short Latin-1 string, or else the hash. A lookup of a short string then does not touch the stored one.
+  For that, a table of 8192 entries or more is also striped without contention, once a thread of another VM than its own has sought two and a half short strings for each entry. That waits for
+  the thread's next write, since a table that is only read may have readers which were compiled for one thread. It is off with `useJSThreadMigration`, where the VM does not tell whose table it is.
 - To machine code a striped table passes for a table in the image, which it leaves to the runtime in a program with threads. So code that is wrongly taken to be unshared
   gets the right answer or traps. `--contendedWritesToStripeMap=1` stripes every table that the runtime writes to, which tests that.
 

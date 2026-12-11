@@ -16,6 +16,7 @@
 #include "AOTPropertyCachesWords.h"
 #include "AOTRuntimeTable.h"
 #include "AOTSlotRepresentation.h"
+#include "AOTStripedTable.h"
 #include "AOTStubFrontEnds.h"
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
@@ -681,6 +682,7 @@ StubSignature signatureOfSetDelete(StubKey) { return signatureOfLookup(); }
 StubSignature signatureOfMapSet(StubKey) { return StubSignature::withGPRResult({ ownerOfHashTableGPR, argumentGPR(0), argumentGPR(1) }); }
 
 // This only keeps threads off the lock of a striped table. The search would leave it to the operation too.
+// Leaves the storage, or null, in the register of the candidate.
 static Jump branchIfTableIsStriped(StubAssembler& jit, const HashTableRegisters& registers)
 {
     jit.loadPtr(Address(registers.owner, offsetOfHashTableStorage()), registers.candidate);
@@ -735,6 +737,19 @@ static void emitFindInSharedTable(StubAssembler& jit, TableMethod method)
     };
 
     isLeftToOperation.append(branchIfTableIsStriped(jit, registers));
+    JumpList isNotSampled;
+    isNotSampled.append(jit.branchIfNotCell(registers.key));
+    isNotSampled.append(jit.branchTestPtr(CCallHelpers::Zero, registers.candidate));
+    isNotSampled.append(jit.branch32(CCallHelpers::Below, Address(registers.candidate, CompactTable::offsetOfAliveCount()), TrustedImm32(StripedTable::fewestEntriesToSample)));
+    isNotSampled.append(jit.branchIfNotString(registers.key));
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), registers.candidate);
+    jit.loadPtr(Address(registers.candidate, VM::offsetOfSlotOfMachineCode()), registers.candidate);
+    const Address countdown(registers.candidate, StripedTable::offsetOfCountdownFromSlot);
+    jit.load8(countdown, registers.hash);
+    jit.sub32(TrustedImm32(1), registers.hash);
+    jit.store8(registers.hash, countdown);
+    isLeftToOperation.append(jit.branchTest32(CCallHelpers::Zero, registers.hash));
+    isNotSampled.link(&jit);
 
     JumpList isInUse = Ownership::tryEnterOrLock(jit, registers.owner, registers.hash, registers.candidate, insertsUnderLock(jit) ? Ownership::Use::Write : Ownership::Use::Read);
     if (insertsUnderLock(jit))
@@ -1724,16 +1739,23 @@ void generateTryStepSharedTable(StubAssembler& jit)
     const GPRReg column = jit.allocateScratch(StubRegister::T11);
     const Address flags(table, CompactTable::offsetOfKeysShift());
     CCallHelpers::JumpList failed;
-    CCallHelpers::JumpList failedWithLock;
 
-    emitLockForReading(jit, owner, word, column, failed);
-    failedWithLock.append(jit.branchPtr(CCallHelpers::NotEqual, table, Address(owner, offsetOfHashTableStorage())));
-    failedWithLock.append(jit.branchIfType(table, JSCellButterflyType));
+    // This takes no lock. The entries of a table that has been walked stay where they are, and an entry that is deleted stays empty. What is read
+    // can only be garbage if the table has begun to become obsolete, and whoever does that has the owner's lock until the status says so.
+    // A stub that grows a table need not show that it has the lock, since it first sets the number of used entries to zero.
+    auto failUnlessStillLive = [&](GPRReg scratch) {
+        failed.append(jit.branch32(CCallHelpers::AboveOrEqual, entry, Address(table, CompactTable::offsetOfUsed())));
+        failed.append(CellLockAssembler::branchIfLocked(jit, owner, scratch));
+        failed.append(jit.branchTest8(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfStatus())));
+    };
+    failed.append(jit.branchPtr(CCallHelpers::NotEqual, table, Address(owner, offsetOfHashTableStorage())));
+    failed.append(jit.branchIfType(table, JSCellButterflyType));
     jit.load8(flags, word);
     jit.and32(TrustedImm32(CompactTable::keysAreInImage | CompactTable::wasWalked), word, column);
-    failedWithLock.append(jit.branch32(CCallHelpers::NotEqual, column, TrustedImm32(CompactTable::wasWalked)));
+    failed.append(jit.branch32(CCallHelpers::NotEqual, column, TrustedImm32(CompactTable::wasWalked)));
+    CellLockAssembler::acquireFence(jit);
     jit.zeroExtend32ToWord(jit.operand(2), entry);
-    failedWithLock.append(jit.branch32(CCallHelpers::AboveOrEqual, entry, Address(table, CompactTable::offsetOfUsed())));
+    failUnlessStillLive(column);
     jit.and32(TrustedImm32(CompactTable::keysShiftMask), word);
     jit.move(TrustedImm32(2), column);
     jit.lshift64(word, column);
@@ -1741,8 +1763,7 @@ void generateTryStepSharedTable(StubAssembler& jit)
 
     auto copyFromColumn = [&](CCallHelpers::Jump isWide, bool isKey) {
         auto finish = [&](CCallHelpers::Scale scale) {
-            if (isKey)
-                failedWithLock.append(jit.branchTest64(CCallHelpers::Zero, word));
+            failed.append(jit.branchTest64(CCallHelpers::Zero, word));
             jit.store64(word, Address(results, isKey ? 0 : sizeof(EncodedJSValue)));
             if (isKey && hasValues) {
                 jit.load32(Address(table, CompactTable::offsetOfCapacity()), word);
@@ -1763,7 +1784,7 @@ void generateTryStepSharedTable(StubAssembler& jit)
     copyFromColumn(jit.branchTest8(CCallHelpers::NonZero, flags, TrustedImm32(CompactTable::keysAreWide)), true);
     if (hasValues)
         copyFromColumn(jit.branchTest8(CCallHelpers::NonZero, Address(table, CompactTable::offsetOfValueWidth()), TrustedImm32(static_cast<int32_t>(CompactTable::Width::Wide))), false);
-    emitUnlockAfterReading(jit, owner, column);
+    failUnlessStillLive(column);
 
     const ptrdiff_t lastStep = VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, lastSharedStep);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), column);
@@ -1772,8 +1793,6 @@ void generateTryStepSharedTable(StubAssembler& jit)
     jit.move(TrustedImm32(1), word);
     jit.returnToCaller();
 
-    failedWithLock.link(&jit);
-    emitUnlockAfterReading(jit, owner, column);
     failed.link(&jit);
     jit.move(TrustedImm32(0), word);
     jit.returnToCaller();

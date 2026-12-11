@@ -30,10 +30,16 @@
 #include "IsoCellSetInlines.h"
 #include "JSCInlines.h"
 #include "CagedAlignedMemoryAllocator.h"
+#include "LargeCellReserve.h"
 #include "MarkedBlockCage.h"
 #include "Scribble.h"
 #include "SubspaceInlines.h"
 #include "WeakSetInlines.h"
+#include <wtf/PageBlock.h>
+
+#if OS(LINUX)
+#include <sys/mman.h>
+#endif
 
 namespace JSC {
 
@@ -86,6 +92,41 @@ static bool memoryStaysWithCellKind(JSC::Heap& heap, Subspace& subspace)
 }
 #endif
 
+LargeCellReserve::LargeCellReserve(JSC::Heap& heap)
+    : m_allocator(*heap.cellAllocator())
+{
+}
+
+bool LargeCellReserve::tryGrow(JSC::Heap& heap, size_t cellSize)
+{
+    size_t size = PreciseAllocation::headerSize() + roundUpToMultipleOf<MarkedSpace::sizeStep>(cellSize) + PreciseAllocation::halfAlignment + PreciseAllocation::cacheLineAdjustment;
+#if BUSE(HARDENED_MALLOC)
+    size = RetiredLargeCells::roundUp(size);
+#endif
+    void* memory = heap.cellAllocator()->tryAllocateMemory(size);
+    if (!memory)
+        return false;
+#if OS(LINUX)
+    if (size >= 1 * MB)
+        madvise(std::bit_cast<void*>(roundUpToMultipleOf(pageSize(), std::bit_cast<uintptr_t>(memory))), (size & ~(pageSize() - 1)) - pageSize(), MADV_DONTNEED);
+#endif
+    release();
+    m_memory = memory;
+    m_size = size;
+    return true;
+}
+
+NEVER_INLINE void* LargeCellReserve::tryTakeOffered(size_t size)
+{
+    return s_offered && size <= s_offered->m_size ? std::exchange(s_offered->m_memory, nullptr) : nullptr;
+}
+
+void LargeCellReserve::release()
+{
+    if (m_memory)
+        m_allocator.freeMemory(std::exchange(m_memory, nullptr));
+}
+
 PreciseAllocation* PreciseAllocation::tryCreate(JSC::Heap& heap, size_t size, Subspace* subspace, unsigned indexInSpace)
 {
     if constexpr (validateDFGDoesGC)
@@ -104,8 +145,11 @@ PreciseAllocation* PreciseAllocation::tryCreate(JSC::Heap& heap, size_t size, Su
     // We must use tryAllocateMemory instead of tryAllocateAlignedMemory since we want to use "realloc" feature.
     if (!space)
         space = subspace->alignedMemoryAllocator()->tryAllocateMemory(adjustedAlignmentAllocationSize);
-    if (!space)
-        return nullptr;
+    if (!space) [[unlikely]] {
+        space = LargeCellReserve::tryTakeOffered(adjustedAlignmentAllocationSize);
+        if (!space)
+            return nullptr;
+    }
 
     unsigned adjustment = halfAlignment;
     space = std::bit_cast<void*>(std::bit_cast<uintptr_t>(space) + halfAlignment);

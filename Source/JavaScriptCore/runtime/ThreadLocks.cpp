@@ -76,6 +76,7 @@ struct alignas(128) ThreadRecord {
     static constexpr unsigned numberOfSlotsOfLockers = LoopHolds::numberOfSlots;
     Slot slots[numberOfSlotsOfLockers + 1] { };
     uint32_t refusalsOfLoopHolds { 0 };
+    uint8_t keysUntilSample { 0 };
     alignas(64) ThreadRecord* next { nullptr };
     std::atomic<bool> isInUse { true };
     Vector<Entry> entries;
@@ -1148,6 +1149,10 @@ bool ThreadLocks::isBorrowedForReading(Word& word)
 
 auto ThreadLocks::slotOfMachineCode() -> Slot*
 {
+#if ENABLE(AOT)
+    using Record = ThreadLocksInternal::ThreadRecord;
+    static_assert(OBJECT_OFFSETOF(Record, keysUntilSample) == OBJECT_OFFSETOF(Record, slots) + Record::numberOfSlotsOfLockers * sizeof(Slot) + AOT::StripedTable::offsetOfCountdownFromSlot);
+#endif
     return &ThreadLocksInternal::currentRecord().slots[ThreadLocksInternal::ThreadRecord::numberOfSlotsOfLockers];
 }
 
