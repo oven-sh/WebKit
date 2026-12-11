@@ -2351,7 +2351,6 @@ static std::optional<GuardedReadInListReadsInLoops> findGuardedReadInListReadsIn
 }
 
 // Another thread may change the list between the library's test and its read. So the test reads the element, and the read takes that.
-// The test fails for undefined too, which leaves it to the library's plain way.
 static bool buildGuardedReadOfSharedList(Walker& walker, const BodyValue& value)
 {
     static constexpr OpcodeSet otherUncheckedAccesses {
@@ -2375,20 +2374,20 @@ static bool buildGuardedReadOfSharedList(Walker& walker, const BodyValue& value)
     Origin origin = walker.originOf(value);
     origin.isTailCall = false;
     Reference list = walker.referenceOf(value.arrayOperand());
-    auto buildRead = [&](Draft&& read) {
-        read.setArrayOperand(list);
-        read.setPositionOperand(walker.referenceOf(value.positionOperand()));
-        return walker.build(WTF::move(read));
-    };
+    Reference position = walker.referenceOf(value.positionOperand());
     if (value.id() == guarded->test) {
         if (!accessesSharedContentsOf(walker, list))
             return false;
-        Reference element = buildRead(Draft(Opcode::GetContiguousIndex, origin));
+        Draft lookup(Opcode::GetElementInStorageOrAbsent, origin);
+        lookup.setObjectOperand(list);
+        lookup.setPositionOperand(position);
+        lookup.setValueType(TypeTable::anythingOrAbsent);
+        Reference element = walker.build(WTF::move(lookup));
         if (!element || walker.isUnreachable())
             return true;
         Draft isFound(Opcode::TypeTest, origin);
         isFound.setValueOperand(element);
-        isFound.setTestedType(walker.types().withoutPrimitives(TypeTable::anything, Primitive::Undefined));
+        isFound.setTestedType(TypeTable::anything);
         walker.bind(value.id(), walker.build(WTF::move(isFound)));
         return true;
     }
@@ -2397,15 +2396,22 @@ static bool buildGuardedReadOfSharedList(Walker& walker, const BodyValue& value)
     std::optional<Opcode> ofTest = asked && asked.isValue() ? std::optional(walker.code().at(asked.id()).opcode) : std::nullopt;
     if (ofTest == Opcode::HasContiguousIndex || ofTest == Opcode::IsElementPresent)
         return false;
-    if (ofTest == Opcode::TypeTest) {
-        walker.bind(value.id(), Reference::value(walker.code().at(asked.id()).valueOperand()));
+    if (ofTest == Opcode::TypeTest && walker.findTestPassedOnPath(asked)) {
+        Draft found(Opcode::Narrowed, origin);
+        found.setValueOperand(Reference::value(walker.code().at(asked.id()).valueOperand()));
+        found.setTestOperand(asked);
+        found.setOperandIndex(OperandIndex::TypeTest::value);
+        found.setIsOnTakenEdge(true);
+        walker.bind(value.id(), walker.build(WTF::move(found)));
         return true;
     }
     Draft read(Opcode::GetArrayElement, origin);
     walker.chooseConservativeFields(read);
     read.setKeyIsIntegral(true);
     read.setLevel(KnowledgeLevel::Proven);
-    walker.bind(value.id(), buildRead(WTF::move(read)));
+    read.setArrayOperand(list);
+    read.setPositionOperand(position);
+    walker.bind(value.id(), walker.build(WTF::move(read)));
     return true;
 }
 
