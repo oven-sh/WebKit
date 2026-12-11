@@ -7,6 +7,7 @@
 
 #include <JavaScriptCore/JSExportMacros.h>
 #include <JavaScriptCore/Options.h>
+#include <functional>
 
 // For what is called only if threadsEnabled(), so that the call costs its caller no registers.
 #if COMPILER(CLANG) && (CPU(X86_64) || CPU(ARM64)) && !OS(WINDOWS)
@@ -45,6 +46,28 @@ ALWAYS_INLINE void assumeThreadsEnabledIs()
     __builtin_assume(g_threadsEnabled == value);
 #endif
 }
+
+template<typename Function, typename... Arguments>
+NEVER_INLINE auto callCopyForThreads(Arguments... arguments)
+{
+    assumeThreadsEnabledIs<true>();
+    return Function()(arguments...);
+}
+
+// Calls a lambda that captures nothing, compiled once for each value. The caller is left with one test. Pass references with std::ref().
+template<typename Function, typename... Arguments>
+ALWAYS_INLINE auto callWithCopyForThreads(Function function, Arguments... arguments)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return callCopyForThreads<Function>(arguments...);
+    return function(arguments...);
+}
+
+#define JSC_CALL_WITH_COPY_FOR_THREADS(function, ...) \
+    JSC::callWithCopyForThreads([](auto... arguments) ALWAYS_INLINE_LAMBDA { return function(arguments...); }, __VA_ARGS__)
+
+#define JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(member, ...) \
+    JSC::callWithCopyForThreads([](auto* self, auto... arguments) ALWAYS_INLINE_LAMBDA { return self->member(arguments...); }, this __VA_OPT__(,) __VA_ARGS__)
 
 // JSC_DEFINE_HOST_FUNCTION for a short, hot function that has several tests or lockers. It is left with one test.
 #define JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(name, parameters) \

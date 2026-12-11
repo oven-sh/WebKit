@@ -70,11 +70,10 @@ bool JSThreadLock::tryAcquireEvenIfReserved(VM& vm, Holder holder)
 }
 
 // Has the lock unless it throws.
-void JSThreadLock::acquire(JSGlobalObject* globalObject, Holder holder)
+void JSThreadLock::acquire(JSGlobalObject* globalObject, Holder holder, MonotonicTime since)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    MonotonicTime since;
     for (;;) {
         for (unsigned round = 0; round < 16; ++round) {
             if (m_holder.load(std::memory_order_relaxed) == nobody && tryAcquire(holder))
@@ -93,42 +92,52 @@ void JSThreadLock::acquire(JSGlobalObject* globalObject, Holder holder)
                 return;
             if (m_holder.load() == reserved)
                 deadline = m_endOfHandOver;
-            size_t index = std::ranges::upper_bound(m_sleepers, since, { }, &Sleeper::since) - m_sleepers.begin();
-            m_sleepers.insert(index, Sleeper { waiter.copyRef(), holder, since });
+            addSleeper(waiter, holder, since);
         }
 
         auto result = waiter->sleep(deadline);
-        EXCEPTION_ASSERT(!!scope.exception() == (result == ThreadWaiter::Result::Terminated));
-        if (result != ThreadWaiter::Result::Woken) {
-            Locker locker { m_queueLock };
-            m_sleepers.removeFirstMatching([&](auto& sleeper) {
-                return sleeper.waiter.ptr() == waiter.ptr();
-            });
-            if (scope.exception()) {
-                // Passes on the lock or the wake-up, if it was given either.
-                if (!releaseToWaiters(holder))
-                    wakeWaiters();
-                return;
-            }
-        }
-        if (m_holder.load() == holder)
+        EXCEPTION_ASSERT_UNUSED(result, !!scope.exception() == (result == ThreadWaiter::Result::Terminated));
+        if (didSleep(waiter, holder, !!scope.exception(), since))
             return;
     }
+}
+
+void JSThreadLock::addSleeper(ThreadWaiter& waiter, Holder holder, MonotonicTime since)
+{
+    size_t index = std::ranges::upper_bound(m_sleepers, since, { }, &Sleeper::since) - m_sleepers.begin();
+    m_sleepers.insert(index, Sleeper { waiter, holder, since });
+}
+
+// False if it has yet to take the lock.
+bool JSThreadLock::didSleep(ThreadWaiter& waiter, Holder holder, bool givesUp, MonotonicTime& since)
+{
+    {
+        Locker locker { m_queueLock };
+        if (m_wakingSleeper && m_wakingSleeper->waiter.ptr() == &waiter) {
+            since = std::exchange(m_wakingSleeper, std::nullopt)->since;
+            if (!m_sleepers.isEmpty())
+                m_mayHaveWaiters.store(true);
+        } else {
+            m_sleepers.removeFirstMatching([&](auto& sleeper) {
+                return sleeper.waiter.ptr() == &waiter;
+            });
+        }
+    }
+    // Passes on the lock or the wake-up, if it was given either.
+    if (givesUp && !wakeWaiters(holder))
+        wakeWaiters();
+    return givesUp || m_holder.load() == holder;
 }
 
 // False if somebody else has the lock, or nobody: Condition.prototype.asyncWait can have ended the hold.
 bool JSThreadLock::release(Holder holder)
 {
-    if (m_mayHaveWaiters.load(std::memory_order_relaxed)) {
-        Locker locker { m_queueLock };
-        return releaseToWaiters(holder);
-    }
+    if (m_mayHaveWaiters.load(std::memory_order_relaxed))
+        return wakeWaiters(holder);
     if (!m_holder.compare_exchange_strong(holder, nobody))
         return false;
-    if (m_mayHaveWaiters.load()) {
-        Locker locker { m_queueLock };
+    if (m_mayHaveWaiters.load())
         wakeWaiters();
-    }
     return true;
 }
 
@@ -139,7 +148,9 @@ bool JSThreadLock::releaseToWaiters(Holder holder)
     MonotonicTime now = MonotonicTime::now();
     if (now >= m_endOfHandOver) {
         MonotonicTime oldest = now - timeUntilThreadLockIsFair;
-        if (!m_sleepers.isEmpty() && m_sleepers.first().since < oldest) {
+        if (m_wakingSleeper)
+            oldest = std::min(oldest, m_wakingSleeper->since);
+        else if (!m_sleepers.isEmpty() && m_sleepers.first().since < oldest) {
             oldest = m_sleepers.first().since;
             next = m_sleepers.first().holder;
         }
@@ -158,21 +169,32 @@ bool JSThreadLock::releaseToWaiters(Holder holder)
         m_reservedFor = reservedFor;
         m_endOfHandOver = now + timeUntilThreadLockIsFair;
     }
-    wakeWaiters();
     return true;
 }
 
-void JSThreadLock::wakeWaiters()
+// False if that holder does not have the lock.
+bool JSThreadLock::wakeWaiters(Holder toRelease)
 {
-    if (!m_sleepers.isEmpty()) {
-        m_sleepers.first().waiter->wake();
-        m_sleepers.removeAt(0);
+    RefPtr<ThreadWaiter> sleeper;
+    {
+        Locker locker { m_queueLock };
+        if (toRelease != nobody && !releaseToWaiters(toRelease))
+            return false;
+        if (!m_wakingSleeper && !m_sleepers.isEmpty()) {
+            m_wakingSleeper = WTF::move(m_sleepers.first());
+            sleeper = m_wakingSleeper->waiter.ptr();
+            m_sleepers.removeAt(0);
+        }
+        for (auto& queue : m_asyncQueues) {
+            if (RefPtr waiter = std::exchange(queue.waiter, nullptr))
+                waiter->wake();
+        }
+        m_mayHaveWaiters.store(false);
     }
-    for (auto& queue : m_asyncQueues) {
-        if (RefPtr waiter = std::exchange(queue.waiter, nullptr))
-            waiter->wake();
-    }
-    m_mayHaveWaiters.store(!m_sleepers.isEmpty());
+    // This takes longer than others spin, and the next holder may need m_queueLock to let go.
+    if (sleeper)
+        sleeper->wake();
+    return true;
 }
 
 // An asynchronous hold counts, because what ends it is waiting for this thread's event loop.
@@ -341,16 +363,23 @@ void JSThreadCondition::wait(JSGlobalObject* globalObject, JSThreadLock* lock)
     Ref waiter = ThreadWaiter::createSync(vm);
     {
         Locker locker { m_lock };
-        m_waiters.append(waiter.copyRef());
+        m_waiters.append({ waiter.copyRef(), JSThreadLock::isAsync(holder) ? nullptr : lock, holder });
     }
     lock->release(holder);
     waiter->sleep();
-    if (!scope.exception())
-        lock->acquire(globalObject, holder);
+    bool wasNotified = true;
     if (scope.exception()) [[unlikely]] {
         Locker locker { m_lock };
-        if (!m_waiters.remove(waiter))
-            m_waiters.wake(1);
+        wasNotified = !m_waiters.removeFirstMatching([&](auto& each) {
+            return each.waiter.ptr() == waiter.ptr();
+        });
+    }
+    MonotonicTime since;
+    if (JSThreadLock::isAsync(holder) ? !scope.exception() : !lock->didSleep(waiter, holder, !!scope.exception(), since))
+        lock->acquire(globalObject, holder, since);
+    if (scope.exception()) [[unlikely]] {
+        if (wasNotified)
+            notify(1);
         return;
     }
     vm.didSynchronizeWithOtherThreads();
@@ -378,7 +407,7 @@ JSPromise* JSThreadCondition::asyncWait(JSGlobalObject* globalObject, JSThreadLo
     });
     {
         Locker locker { m_lock };
-        m_waiters.append(WTF::move(waiter));
+        m_waiters.append({ WTF::move(waiter) });
     }
     lock->release(holder);
     return promise;
@@ -386,8 +415,23 @@ JSPromise* JSThreadCondition::asyncWait(JSGlobalObject* globalObject, JSThreadLo
 
 unsigned JSThreadCondition::notify(unsigned count)
 {
+    auto notifier = JSThreadLock::holderFor(vm());
+    unsigned notified = 0;
     Locker locker { m_lock };
-    return m_waiters.wake(count);
+    while (notified < count && !m_waiters.isEmpty()) {
+        Waiter next = m_waiters.takeFirst();
+        JSThreadLock* lock = next.lock;
+        if (!lock || lock->m_holder.load() != notifier || next.waiter->vm().groupMember()->isTerminated.load()) {
+            notified += next.waiter->wake();
+            continue;
+        }
+        // It would only wake up to wait for this thread.
+        Locker queueLocker { lock->m_queueLock };
+        lock->m_mayHaveWaiters.store(true);
+        lock->addSleeper(next.waiter, next.holder, MonotonicTime::now());
+        ++notified;
+    }
+    return notified;
 }
 
 JSThreadLocal* JSThreadLocal::create(VM& vm, Structure* structure)

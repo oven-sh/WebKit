@@ -3819,7 +3819,8 @@ static bool isAbsentFromObjectPrototypeInScan(const Program&, PropertyKeyID);
 
 bool ScanOfBody::staysUnseenInVariable(const BodyValue& store, ValueID stored)
 {
-    if (store.opcode() != Opcode::PutModuleVariable || m_blockBeingReadHasHandler)
+    // Another thread reads the variable without any call from here.
+    if (store.opcode() != Opcode::PutModuleVariable || m_blockBeingReadHasHandler || m_program.usesThreads)
         return false;
     uint32_t root = m_roots[stored.index()];
     if (!(m_uses[root] & isFollowedWhileMade) || m_blocks[root] != m_blockBeingRead || m_firstLeft[root] < m_position)
@@ -10439,7 +10440,8 @@ void ScanOfBody::finish()
         listFirstStoresAndUses();
     if (m_readsPrototypeOfClosure || !m_storesOfPrototypes.isEmpty())
         listStoresBeforeInstances();
-    if (!m_storesOfPrototypes.isEmpty())
+    // Another thread can construct a member before the next statement has given it its prototype.
+    if (!m_storesOfPrototypes.isEmpty() && !m_program.usesThreads)
         listStoresBehindMembers();
     if (m_listsDefinitions)
         listDefinitions();

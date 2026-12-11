@@ -232,6 +232,8 @@ void branchUnlessTypeAccepts(StubAssembler&, const TypeTestRegisters&, JumpList&
 void storeField(StubAssembler&, const FieldStoreRegisters&, FieldStoreEnd, FieldTypeTest, JumpList* stored, FieldStoreExits&, const ScopedLambda<void(GPRReg classOfSlot)>* rememberStore = nullptr);
 void appendFieldToKeyOrder(StubAssembler&, const KeyOrderRegisters&, JumpList& hasNoTransition, std::optional<FieldOfLayout> known = std::nullopt);
 void listCreatedField(StubAssembler&, const KeyOrderRegisters&, JumpList& hasNoTransition, std::optional<FieldOfLayout> known = std::nullopt);
+// Into `words`, and leaves the object as it is: a shared one gets the value before its order word lists it, and that cannot be taken back.
+void loadOrderWordAfterCreation(StubAssembler&, const KeyOrderRegisters&, GPRReg spare, CCallHelpers::JumpList& isUnknown);
 enum class CreationChecksChain : bool { No, Yes };
 void listCreatedFieldAndReturn(StubAssembler&, const KeyOrderRegisters&, GPRReg value, std::optional<FieldOfLayout> known = std::nullopt, CreationChecksChain = CreationChecksChain::No);
 void loadOrderAfterRememberedCreation(StubAssembler&, const KeyOrderRegisters&, JumpList& isNotRemembered);

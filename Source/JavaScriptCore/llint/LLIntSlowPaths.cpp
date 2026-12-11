@@ -90,6 +90,11 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC { namespace LLInt {
 
+#define LLINT_SLOW_PATH_WITH_COPY_FOR_THREADS(name) \
+    static ALWAYS_INLINE UGPRPair name##_body(CallFrame*, const JSInstruction*); \
+    LLINT_SLOW_PATH_DECL(name) { return JSC_CALL_WITH_COPY_FOR_THREADS(name##_body, callFrame, pc); } \
+    static ALWAYS_INLINE UGPRPair name##_body(CallFrame* callFrame, const JSInstruction* pc)
+
 #define LLINT_BEGIN_NO_SET_PC() \
     CodeBlock* codeBlock = callFrame->codeBlock(); \
     JSGlobalObject* globalObject = codeBlock->globalObject(); \
@@ -1494,7 +1499,7 @@ static bool chainHasNoSetEffect(StructureChain* chain, UniquedStringImpl* uid, V
     return true;
 }
 
-LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
+LLINT_SLOW_PATH_WITH_COPY_FOR_THREADS(slow_path_put_by_id)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpPutById>();
@@ -1705,7 +1710,7 @@ static ALWAYS_INLINE JSValue getByVal(VM& vm, JSGlobalObject* globalObject, Code
     return baseValue.get(globalObject, property);
 }
 
-LLINT_SLOW_PATH_DECL(slow_path_get_by_val)
+LLINT_SLOW_PATH_WITH_COPY_FOR_THREADS(slow_path_get_by_val)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpGetByVal>();
@@ -1773,7 +1778,7 @@ LLINT_SLOW_PATH_DECL(slow_path_get_private_name)
     LLINT_RETURN_PROFILED(slot.getValue(globalObject, property));
 }
 
-LLINT_SLOW_PATH_DECL(slow_path_put_by_val)
+LLINT_SLOW_PATH_WITH_COPY_FOR_THREADS(slow_path_put_by_val)
 {
     LLINT_BEGIN();
     

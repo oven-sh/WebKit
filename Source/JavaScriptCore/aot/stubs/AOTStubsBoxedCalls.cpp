@@ -39,6 +39,7 @@
 #include "AOTStubsSharedArrays.h"
 #include "AOTStubsStrings.h"
 #include "AOTVector.h"
+#include "CellLockAssembler.h"
 #include "DateInstance.h"
 #include "IndexingType.h"
 #include "JSArray.h"
@@ -888,7 +889,7 @@ static void emitObjectSetPrototypeOf(StubAssembler& jit, GPRReg scratch, JumpLis
     jit.ret();
 }
 
-static void pushSeveralOntoPlainStorageWithRoom(StubAssembler& jit, GPRReg kind)
+static void pushSeveralOntoPlainStorageWithRoom(StubAssembler& jit, GPRReg kind, bool isShared = false)
 {
     const unsigned count = jit.key().count();
     const GPRReg butterfly = jit.allocateScratch(StubRegister::T11);
@@ -896,7 +897,11 @@ static void pushSeveralOntoPlainStorageWithRoom(StubAssembler& jit, GPRReg kind)
     RELEASE_ASSERT(noOverlap(kind, butterfly, length, thisGPR, calleeGPR, instanceGPR));
     RELEASE_ASSERT(noOverlap(butterfly, length, argumentGPR(0), argumentGPR(1), argumentGPR(2), argumentGPR(3)));
     JumpList isLeftToOperation;
-    jit.load8(Address(thisGPR, JSCell::indexingTypeAndMiscOffset()), kind);
+    JumpList isInUse;
+    if (isShared)
+        isInUse = CellLockAssembler::tryLock(jit, thisGPR, kind, length);
+    else
+        jit.load8(Address(thisGPR, JSCell::indexingTypeAndMiscOffset()), kind);
     jit.and32(TrustedImm32(IndexingShapeAndWritabilityMask), kind);
     Jump holdsValues = jit.branch32(CCallHelpers::Equal, kind, TrustedImm32(ContiguousShape));
     isLeftToOperation.append(jit.branch32(CCallHelpers::NotEqual, kind, TrustedImm32(Int32Shape)));
@@ -909,7 +914,11 @@ static void pushSeveralOntoPlainStorageWithRoom(StubAssembler& jit, GPRReg kind)
     isLeftToOperation.append(jit.branch32(CCallHelpers::Above, length, Address(butterfly, Butterfly::offsetOfVectorLength())));
     for (unsigned i = 0; i < count; ++i)
         jit.store64(argumentGPR(i), BaseIndex(butterfly, length, CCallHelpers::TimesEight, (static_cast<int32_t>(i) - static_cast<int32_t>(count)) * static_cast<int32_t>(sizeof(EncodedJSValue))));
+    if (isShared)
+        jit.storeFence();
     jit.store32(length, Address(butterfly, Butterfly::offsetOfPublicLength()));
+    if (isShared)
+        CellLockAssembler::unlockWithoutBits(jit, thisGPR, kind);
     boxInt32(jit, length, jit.result());
     jit.returnToCaller();
 
@@ -922,6 +931,9 @@ static void pushSeveralOntoPlainStorageWithRoom(StubAssembler& jit, GPRReg kind)
     isLeftToOperation.append(branchIfBarrierIsNeeded(jit, thisGPR, kind));
     jit.jump().linkTo(store, &jit);
     isLeftToOperation.link(&jit);
+    if (isShared)
+        CellLockAssembler::unlockWithoutBits(jit, thisGPR, kind);
+    isInUse.link(&jit);
 }
 
 static void pushOntoPlainStorageWithRoom(StubAssembler& jit, GPRReg kind)
@@ -2127,6 +2139,8 @@ static void emitBoxedCallHandler(StubAssembler& jit, const BoxedCallHandler& han
 {
     if (!receiverMayBeShared(handler.form, jit.options()))
         return handler.emit(jit, scratch, callsHostFunction);
+    if (handler.emit == emitArrayPush && pushesSeveralValues(jit.key().count()))
+        pushSeveralOntoPlainStorageWithRoom(jit, scratch, true);
     if (handler.emit == emitArrayPush && jit.key().count() == 1) {
         checkCalleeRealm(jit, scratch, callsHostFunction);
         jit.move(argumentGPR(0), jit.reuseScratch(StubRegister::A2));
