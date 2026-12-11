@@ -2517,14 +2517,6 @@ static bool leavesSharedMethodUnread(const BoxedCallHandler& handler, const Stub
     return Ownership::isOn() && (handler.emit == emitArraySlice || handler.calls.data() == arrayPopCalls);
 }
 
-static void branchUnlessSharedReceiverFindsBuiltin(StubAssembler& jit, const BoxedCallHandler& handler, GPRReg receiver, GPRReg scratch, JumpList& looksUp)
-{
-    branchUnlessReceiverFindsBuiltin(jit, handler, MethodIsRead::InFrontOfTheCallUnlessReceiverFindsIt, scratch, looksUp, std::nullopt, receiver);
-    // Thread.restrict() sets this.
-    if (receiverOfBoxedCallIsObject(handler.form))
-        looksUp.append(jit.branchTest8(CCallHelpers::NonZero, Address(receiver, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
-}
-
 StubSignature signatureOfReadSharedMethodUnlessReceiverFindsIt(StubKey key) { return signatureOf(getSharedAtSite(key.count())); }
 StubSignature signatureOfCallSharedMethodThatMayBeUnread(StubKey key) { return signatureOfCallMethodThatMayBeUnread(key); }
 
@@ -2536,7 +2528,7 @@ void generateReadSharedMethodUnlessReceiverFindsIt(StubAssembler& jit)
         if (!leavesSharedMethodUnread(handler, jit.options()))
             continue;
         JumpList looksUp;
-        branchUnlessSharedReceiverFindsBuiltin(jit, handler, jit.operand(0), scratch, looksUp);
+        branchUnlessReceiverFindsBuiltin(jit, handler, MethodIsRead::InFrontOfTheCallUnlessReceiverFindsIt, scratch, looksUp, std::nullopt, jit.operand(0));
         jit.move(TrustedImm64(JSValue::encode(JSValue())), jit.result());
         jit.returnToCaller();
         looksUp.link(&jit);
@@ -2560,7 +2552,7 @@ void generateCallSharedMethodThatMayBeUnread(StubAssembler& jit)
         JumpList callsValue;
         // What the methods of a table do does not depend on its properties.
         if (!tableMethodOf(handler.form))
-            branchUnlessSharedReceiverFindsBuiltin(jit, handler, thisGPR, scratch, callsValue);
+            branchUnlessReceiverFindsBuiltin(jit, handler, MethodIsRead::InFrontOfTheCallUnlessReceiverFindsIt, scratch, callsValue);
         emitBoxedCallHandler(jit, handler, scratch, callsValue);
         if (callsValue.empty())
             return;
