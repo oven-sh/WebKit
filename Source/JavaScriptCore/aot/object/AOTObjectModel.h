@@ -127,6 +127,7 @@ public:
 
     CompiledStructure* withPrototype(VM&, const CompiledStructure&, JSValue prototype);
     CompiledStructure* asPrototype(VM&, const CompiledStructure&);
+    CompiledStructure* asRestricted(VM&, const CompiledStructure&);
     CompiledStructure* withReportedReplacements(VM&, const CompiledStructure&);
     CompiledStructure* withExtraProperties(VM&, const CompiledStructure&, Structure* extraPropertiesStructureOrNull);
     CompiledStructure* existingWithExtraProperties(const CompiledStructure&, Structure& extraPropertiesStructure);

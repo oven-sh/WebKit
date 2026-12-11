@@ -707,7 +707,7 @@ static void storeOwnPropertyFields(EncodedJSValue* results, const OwnPropertyFie
 
 static bool hasOrdinaryOwnProperties(JSObject* object)
 {
-    return object->type() == FinalObjectType || object->inherits<Object>();
+    return object->type() == FinalObjectType || object->classInfo() == Object::info();
 }
 
 static bool mayChangeDescriptors(VM& vm, JSObject* objectPrototype)

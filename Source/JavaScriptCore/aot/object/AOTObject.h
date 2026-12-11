@@ -109,7 +109,8 @@ private:
 
 inline bool CompiledStructure::hasSpareWord() const { return m_extraPropertiesSlot.offset && !m_layout->hasExtraPropertiesSlot; }
 
-class Object final : public JSObject {
+// Not final, because a restricted one has the ClassInfo of a subclass.
+class Object : public JSObject {
 public:
     using Base = JSObject;
     static constexpr unsigned StructureFlags = Base::StructureFlags | OverridesGetOwnPropertySlot | OverridesGetOwnPropertyNames | OverridesPut | OverridesIsExtensible | InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero | ProhibitsPropertyCaching | GetOwnPropertySlotIsImpureForPropertyAbsence;
@@ -147,6 +148,7 @@ public:
     static bool otherThreadsMayRun(VM&);
     bool extraPropertiesAreRestricted() const;
     void restrictToCurrentThread(JSGlobalObject*);
+    static const ClassInfo* infoOfRestricted();
     // For an operation that finds that it has to empty the slot. The object can change while the threads stop.
     bool startOverWithOtherThreadsStopped(VM&, const FieldData&, const ScopedLambda<bool()>& operation);
     VM& vm() const;

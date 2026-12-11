@@ -21,6 +21,7 @@ class Heap;
 class JSThread;
 class ThreadMemory;
 class ThreadScheduler;
+class ThreadWaiter;
 class VM;
 class VMGroup;
 struct CurrentThreadState;
@@ -64,6 +65,8 @@ public:
     // What the thread sleeps on in a ThreadWaiter.
     Lock parkingLock;
     Condition parkingCondition;
+    // Under parkingLock, while only another thread of the group can make this one go on.
+    ThreadWaiter* waiterForOtherThreads { nullptr };
     // Set, with parkingCondition notified, when a collection has left dead cells in this VM's heap. Only its own thread can
     // destroy them, so one that sleeps for long calls VMGroup::sweepWhileIdle().
     bool hasGarbage() const { return m_hasGarbage.load(std::memory_order_relaxed); }

@@ -65,6 +65,7 @@ public:
         bool reportsReplacements { false };
         bool hasExtraProperties { false };
         bool hasSpareWord { false };
+        bool isRestricted { false };
         Structure* extraPropertiesStructure { nullptr };
         JSObject* heldExtraProperties { nullptr };
         std::optional<std::span<const uint16_t>> outOfLineKeyOrder;
