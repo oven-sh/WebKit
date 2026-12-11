@@ -28,6 +28,7 @@ namespace JSC { namespace AOT {
 using Saves = OperationCall::Saves;
 
 static constexpr int32_t maxLengthComparedWithoutCall = 32;
+static constexpr int32_t maxLengthOfSubstringsOrderedWithoutCall = 256;
 
 static StubSignature signatureOfCharactersInPlace()
 {
@@ -860,6 +861,47 @@ void branchOnOrderOfFlatStrings(StubAssembler& jit, const OrderedFlatStrings& st
     isLess.append(jit.branch64(CCallHelpers::Below, firstWord, secondWord));
 }
 
+void branchOnOrderOfSubstrings(StubAssembler& jit, const OrderedFlatStrings& strings, JumpList& isOther, JumpList& isLess, JumpList& isEqual)
+{
+    auto [first, second, firstBytes, secondBytes, length, firstWord, secondWord] = strings;
+    RELEASE_ASSERT(noOverlap(first, second, firstBytes, secondBytes, length, firstWord, secondWord));
+
+    Jump firstIsFlat = jit.branchIfNotRopeStringImpl(firstBytes);
+    load8BitCharactersOfSubstring(jit, first, firstBytes, firstWord, isOther);
+    jit.load32(Address(first, JSRopeString::offsetOfLength()), firstWord);
+    Jump secondIsFlat = jit.branchIfNotRopeStringImpl(secondBytes);
+    Label secondIsRope = jit.label();
+    load8BitCharactersOfSubstring(jit, second, secondBytes, secondWord, isOther);
+    jit.load32(Address(second, JSRopeString::offsetOfLength()), secondWord);
+
+    Label bothAreOpen = jit.label();
+    jit.moveConditionally32(CCallHelpers::Above, firstWord, secondWord, secondWord, firstWord, length);
+    isOther.append(jit.branch32(CCallHelpers::Above, length, TrustedImm32(maxLengthOfSubstringsOrderedWithoutCall)));
+    const GPRReg differenceOfLengths = second;
+    jit.sub32(firstWord, secondWord, differenceOfLengths);
+    JumpList differ;
+    branchIfBytesDiffer(jit, { firstBytes, secondBytes, length, firstWord, secondWord }, differ);
+    isEqual.append(jit.branchTest32(CCallHelpers::Zero, differenceOfLengths));
+    isLess.append(jit.branchTest32(CCallHelpers::Signed, differenceOfLengths));
+    Jump isGreater = jit.jump();
+
+    auto openFlatString = [&](Jump isFlat, GPRReg impl, GPRReg size, Label next) {
+        isFlat.link(&jit);
+        isOther.append(jit.branchTest32(CCallHelpers::Zero, Address(impl, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
+        jit.load32(Address(impl, StringImpl::lengthMemoryOffset()), size);
+        jit.loadPtr(Address(impl, StringImpl::dataOffset()), impl);
+        jit.jump().linkTo(next, &jit);
+    };
+    openFlatString(firstIsFlat, firstBytes, firstWord, secondIsRope);
+    openFlatString(secondIsFlat, secondBytes, secondWord, bothAreOpen);
+
+    differ.link(&jit);
+    jit.byteSwap64(firstWord);
+    jit.byteSwap64(secondWord);
+    isLess.append(jit.branch64(CCallHelpers::Below, firstWord, secondWord));
+    isGreater.link(&jit);
+}
+
 void generateCompareStrings(StubAssembler& jit)
 {
     const GPRReg first = jit.operand(0);
@@ -881,6 +923,11 @@ void generateCompareStrings(StubAssembler& jit)
     branchOnOrderOfFlatStrings(jit, { first, second, firstFiber, secondFiber, result, scratch, word }, needsLeaf, isLess, isEqual);
     returnResult(jit, TrustedImm32(1));
 
+    JumpList needsOperation;
+    oneIsRope.link(&jit);
+    branchOnOrderOfSubstrings(jit, { first, jit.clobberOperand(1), firstFiber, secondFiber, result, scratch, word }, needsOperation, isLess, isEqual);
+    returnResult(jit, TrustedImm32(1));
+
     isLess.link(&jit);
     returnResult(jit, TrustedImm64(-1));
 
@@ -890,7 +937,7 @@ void generateCompareStrings(StubAssembler& jit)
     needsLeaf.link(&jit);
     compareImplsAndReturn(jit, Entry::operationAOTCompareStringImpls, firstFiber, secondFiber);
 
-    oneIsRope.link(&jit);
+    needsOperation.link(&jit);
     jit.callOperationAndReturn(Entry::operationAOTCompareStrings, { .saves = Saves::CallerSavedRegisters, .secondArgumentIn = first, .thirdArgumentIn = second });
 }
 

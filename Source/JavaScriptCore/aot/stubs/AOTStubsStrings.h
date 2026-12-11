@@ -157,6 +157,8 @@ struct OrderedFlatStrings {
     GPRReg secondWord;
 };
 void branchOnOrderOfFlatStrings(StubAssembler&, const OrderedFlatStrings&, MacroAssembler::JumpList& needsLeaf, MacroAssembler::JumpList& isLess, MacroAssembler::JumpList& isEqual);
+// For two strings of which at least one is a rope. It keeps `second` only where it leaves by isOther, and falls through if `first` is greater.
+void branchOnOrderOfSubstrings(StubAssembler&, const OrderedFlatStrings&, MacroAssembler::JumpList& isOther, MacroAssembler::JumpList& isLess, MacroAssembler::JumpList& isEqual);
 PreludeExit emitToLowerCasePrelude(StubAssembler&);
 PreludeExit emitToUpperCasePrelude(StubAssembler&);
 PreludeExit emitStringLocaleComparePrelude(StubAssembler&);
