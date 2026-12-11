@@ -1085,9 +1085,9 @@ void SlotAccessEmitter::createSharedFields(const ValueContext& last, CellPointer
     Vector<ValueID> stores = std::exchange(m_storesLeftToNext, { });
     stores.append(last.id());
     RELEASE_ASSERT(m_code.blockOf(stores[0]) == last.block() && operationAt(stores[0]).objectOperand() == last->objectOperand());
-    Machine::DeclaredAccessesSuspension suspension(m_out);
     Vector<PropertyKeyID> keys = stores.map([&](ValueID store) { return operationAt(store).key(); });
     Vector<Operand> values = stores.map([&](ValueID store) { return get(operationAt(store).valueOperand()); });
+    Machine::DeclaredAccessesSuspension suspension(m_out);
     Vector<PropertyKeyID, 16> keysCreatedNearby = keysCreatedNear(m_code, last, keys.span());
     auto testStep = [&] { return testLikeliestKeyOrderStep(cell, setOfMembersWithField(fieldAccessOf(last, true)), keys.span(), keysCreatedNearby.span()); };
     const bool hasStep = !!testStep();
