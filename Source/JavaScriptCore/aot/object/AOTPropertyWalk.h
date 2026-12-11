@@ -107,6 +107,7 @@ void setIntegrity(VM&, JSObject*, Integrity);
 bool tryFreezeFields(VM&, JSObject*);
 Presence testIntegrity(JSObject*, Integrity);
 bool tryAssign(VM&, JSObject* compiledTarget, JSObject* source);
+bool tryAssignToUnpublished(VM&, JSObject* compiledTarget, JSObject* source);
 bool tryAssignCallingGetters(JSGlobalObject*, JSObject* target, JSObject* source);
 bool tryAssignThroughCaches(JSGlobalObject*, JSObject* target, JSObject* source);
 bool wouldPerformFastPut(VM&, JSObject* target);

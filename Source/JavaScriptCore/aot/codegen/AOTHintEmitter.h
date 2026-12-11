@@ -29,6 +29,7 @@ public:
     void generateCheckInlineeFallback(const ValueContext&);
     void generateCheckReloadBypass(const ValueContext&);
     void generateAskObjectAgain(const ValueContext&);
+    void generateCheckSharing(const ValueContext&);
     bool shouldEmitLifetimeEnds();
     void emitLifetimeEnd(const OperationContext&, ValueID cell);
     void noteThatCellIsLent(const ValueContext& made, CellPointer);

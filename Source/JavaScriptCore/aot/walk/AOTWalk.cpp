@@ -56,6 +56,7 @@
 #include "AOTWalkBirths.h"
 #include "AOTWalkMergedObjects.h"
 #include "AOTWalkSharing.h"
+#include "AOTWalkSharingChecks.h"
 #include "AOTWalkStrings.h"
 #include "AOTWalkWrittenDescriptors.h"
 #include <algorithm>
@@ -9257,7 +9258,11 @@ void Walker::walkStretch(BlockID inputBlock, uint32_t begin, uint32_t end)
         else if (Reference held = m_hoistedRows.isEmpty() ? Reference() : findHoistedFieldInCopy(*this, ValueID(firstValue + place)))
             bind(ValueID(firstValue + place), held);
         else if (place >= m_frames[frameIndex].walkedUpTo) {
+            if (m_inputs.options.checksSharing) [[unlikely]]
+                checkSharingInFrontOf(*this, index.value(ValueID(firstValue + place)));
             [[clang::always_inline]] walkOperation(index.value(ValueID(firstValue + place)));
+            if (m_inputs.options.checksSharing && frameIndex + 1 == m_frames.size()) [[unlikely]]
+                checkSharingBehind(*this, index.value(ValueID(firstValue + place)));
             if (m_inputs.options.verifiesCode && index.opcodeOf(ValueID(firstValue + place)) == Opcode::ElemGet) [[unlikely]]
                 holdReadToRecordMadeForIt(frameIndex, ValueID(firstValue + place));
         }
@@ -9608,6 +9613,11 @@ static bool readsHoleAsNaNInWalk(const Code& code, Reference element)
 
 bool Walker::checkWhatIsRememberedOf(const BodyValue& read)
 {
+    // A second read may find what another thread has stored. The ledger sees to it that the first is not an older answer.
+    if (mayBeChangedByAnotherThread(*this, read)) {
+        ++m_untestableProofCount;
+        return false;
+    }
     if ((isInLoop() || guardedReadArray()) && ((read.opcode() == Opcode::ElemGet && findHoistedArrayGuard(*this, read)) || readsLengthOfViewTestedInFrontOfLoop(*this, read))) {
         ++m_untestableProofCount;
         return false;

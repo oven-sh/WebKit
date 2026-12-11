@@ -118,6 +118,8 @@ struct WalkOptions {
     bool forcesStraightCompilation { false };
     bool checksEffects { false };
     bool checksWalk { false };
+    bool checksSharing { false };
+    bool shouldReportNoAccessAsShared { false };
     bool replaysFinalLoopVisits { false };
     bool repeatsFittingLoopVisits { false };
     bool shouldDisableLaterUnitSpeculation { false };

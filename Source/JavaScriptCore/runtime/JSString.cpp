@@ -716,6 +716,22 @@ void JSRopeString::iterRopeSlowCase(jsstring_iterator* iter) const
 #endif
 
 
+NEVER_INLINE AtomStringImpl& JSString::atomizeForIdentifier(JSGlobalObject* globalObject) const
+{
+    VM& vm = globalObject->vm();
+    if (threadsEnabled()) [[unlikely]]
+        return *atomizeWithThreads(vm, false);
+    if (vm.lastAtomizedIdentifierStringImpl.ptr() != valueInternal().impl()) {
+        vm.lastAtomizedIdentifierStringImpl = *valueInternal().impl();
+        vm.lastAtomizedIdentifierAtomStringImpl = AtomStringImpl::add(valueInternal().impl()).releaseNonNull();
+        // It is possible that AtomStringImpl::add converts existing valueInternal()'s StringImpl to AtomicStringImpl,
+        // thus we need to recheck atomicity status here.
+        if (!existingAtomOrNull())
+            swapToAtomString(vm, RefPtr { vm.lastAtomizedIdentifierAtomStringImpl.ptr() });
+    }
+    return vm.lastAtomizedIdentifierAtomStringImpl.get();
+}
+
 } // namespace JSC
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
