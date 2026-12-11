@@ -6022,7 +6022,11 @@ bool replaceIteration(Walker& walker, const BodyValue& value)
     } else {
         RELEASE_ASSERT(opcode == Opcode::AppendSpread);
         BuilderOfIteration builder(walker, written.origin(), IteratorKind::Sync, WordingOfIteration::Spread);
-        builder.appendAll(written.arrayOperand(), written.iterableOperand());
+        // The run time copies a list under one lock.
+        if (walker.accessesSharedState())
+            builder.appendAllOutOfLine(written.arrayOperand(), written.iterableOperand());
+        else
+            builder.appendAll(written.arrayOperand(), written.iterableOperand());
     }
 
     if (FunctionID listed = walker.facts().linked().calleeAt(walker.currentFunction(), value.id()))
