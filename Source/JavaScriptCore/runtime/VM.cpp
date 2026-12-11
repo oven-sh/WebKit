@@ -2149,6 +2149,25 @@ void VM::promiseRejected(JSPromise* promise)
     m_aboutToBeNotifiedRejectedPromises.constructAndAppend(*this, promise);
 }
 
+static NEVER_INLINE void performMicrotaskCheckpointWithThreads(VM& vm, MicrotaskQueue& queue, VMEntryScope* entryScope)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    bool trackedAsyncContexts = vm.isAsyncContextTrackingEnabled();
+#endif
+    queue.performMicrotaskCheckpoint</* useCallOnEachMicrotask */ true>(vm,
+        [&](JSGlobalObject*, JSGlobalObject* nextGlobalObject) {
+            if (entryScope && nextGlobalObject)
+                entryScope->setGlobalObject(nextGlobalObject);
+        });
+#if USE(BUN_JSC_ADDITIONS)
+    // Another thread can turn tracking on in the middle of a job, which then does not put back the context that it found.
+    if (trackedAsyncContexts != vm.isAsyncContextTrackingEnabled() && vm.group()->hasThreads() && entryScope) [[unlikely]] {
+        if (JSGlobalObject* globalObject = entryScope->globalObject(); globalObject && globalObject->asyncContextData())
+            globalObject->asyncContextData()->putInternalField(vm, 0, jsUndefined());
+    }
+#endif
+}
+
 void VM::drainMicrotasks()
 {
     didSynchronizeWithOtherThreads();
@@ -2169,21 +2188,15 @@ void VM::drainMicrotasks()
         if (!m_defaultMicrotaskQueue->isEmpty())
             entryScope.emplace(*this, nullptr);
         while (true) {
-#if USE(BUN_JSC_ADDITIONS)
-            bool trackedAsyncContexts = m_asyncContextTrackingEnabled;
-#endif
-            m_defaultMicrotaskQueue->performMicrotaskCheckpoint</* useCallOnEachMicrotask */ true>(*this,
-                [&](JSGlobalObject*, JSGlobalObject* nextGlobalObject) {
-                    if (entryScope && nextGlobalObject)
-                        entryScope->setGlobalObject(nextGlobalObject);
-                });
-#if USE(BUN_JSC_ADDITIONS)
-            // Another thread can turn tracking on in the middle of a job, which then does not put back the context that it found.
-            if (trackedAsyncContexts != m_asyncContextTrackingEnabled && m_group && m_group->hasThreads() && entryScope) [[unlikely]] {
-                if (JSGlobalObject* globalObject = entryScope->globalObject(); globalObject && globalObject->asyncContextData())
-                    globalObject->asyncContextData()->putInternalField(*this, 0, jsUndefined());
+            if (threadsEnabled()) [[unlikely]]
+                performMicrotaskCheckpointWithThreads(*this, m_defaultMicrotaskQueue.get(), entryScope ? &*entryScope : nullptr);
+            else {
+                m_defaultMicrotaskQueue->performMicrotaskCheckpoint</* useCallOnEachMicrotask */ true>(*this,
+                    [&](JSGlobalObject*, JSGlobalObject* nextGlobalObject) {
+                        if (entryScope && nextGlobalObject)
+                            entryScope->setGlobalObject(nextGlobalObject);
+                    });
             }
-#endif
             if (hasPendingTerminationException()) [[unlikely]]
                 return;
             didExhaustMicrotaskQueue();

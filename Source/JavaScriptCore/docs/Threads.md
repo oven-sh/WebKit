@@ -558,6 +558,9 @@ one test the others fold away. On a hot path:
 - Ask for `vm()` where it is needed, or pass it on. The compiler neither moves the call into a slow path nor merges two of them.
 - Capture by value in a lambda that only threads reach. `[&]` keeps the variables in memory on every path.
 
+Bun's `--trim` takes the larger functions that only threads reach out of a program without threads. They are listed by name under
+`feature Threads` in its `src/trim/features/engine.def`. A call of one of them without the option crashes there, and nowhere else.
+
 ## Finding races
 
 `JSTests/threads/resources/race-fuzzer.js` races random operations on the same objects, and looks for lost writes and stale values

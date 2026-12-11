@@ -660,6 +660,7 @@ static void backOff(Entry& wanted, Kind kind)
 // That entry and those above it.
 static void acquireFrom(Entry* entry, const JSCell* cell)
 {
+    ASSERT(threadsEnabled());
     s_current.record->wordsInTheWay.shrink(0);
     while (entry != s_current.top) {
         if (entry->hold != Hold::None) {
