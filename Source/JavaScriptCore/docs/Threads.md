@@ -441,6 +441,7 @@ one test the others fold away. On a hot path:
   `threadsEnabled() ? x : y` the compiler takes both sides to be equally likely.
 - Or compile the function twice, with `JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS` or `assumeThreadsEnabledIs()`.
 - Ask for `vm()` where it is needed, or pass it on. The compiler neither moves the call into a slow path nor merges two of them.
+- Capture by value in a lambda that only threads reach. `[&]` keeps the variables in memory on every path.
 
 ## Finding races
 
