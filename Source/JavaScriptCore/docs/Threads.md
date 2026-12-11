@@ -396,7 +396,8 @@ thread, `new Thread()` throws, and the root conducts whole collections where it 
 If there is a core for each, the threads that a pause interrupts spin and work for the conductor (`HelpingThreads`). Each runs the
 concurrent constraints of its own heap, marks from there, takes part in what marking is left, and resets its own allocators and
 the caches of its view, which therefore must not count on being alone in `removeDeadEntries()` or `clear()`.
-One that gets no task sleeps within a millisecond, and the conductor does its part. The other weak tables
+One that gets no task sleeps within a millisecond, and the conductor does its part. In a compiled program with a heap of four times
+`minBytesToMarkInBatches`, idle markers share that work if three or more heaps have no thread awake. The other weak tables
 and the epilogue are still done by the conductor, heap after heap. A thread that conducts or helps is a thread of the collector and
 has no current VM (`ActAsCollectorScope`), except that of the heap whose caches it finalizes.
 The embedder sets its own thread-local VM aside too (`willActAsCollector()`), so that
