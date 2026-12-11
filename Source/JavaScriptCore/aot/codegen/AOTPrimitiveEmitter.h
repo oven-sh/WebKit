@@ -36,7 +36,9 @@ protected:
         , m_wordsOfInt32Elements(generator.pinned().wordsOfInt32Elements)
         , m_narrowWordsOfIntegers(generator.pinned().narrowWordsOfIntegers)
         , m_owesFenceBehindStores(generator.owesFenceBehindStores())
+#if !CPU(X86_64)
         , m_mayPublishNewCells(generator.mayPublishNewCells())
+#endif
     {
     }
 
@@ -276,7 +278,11 @@ protected:
     HashMap<LValue, LValue>& m_wordsOfInt32Elements;
     HashMap<LValue, LValue>& m_narrowWordsOfIntegers;
     bool& m_owesFenceBehindStores;
+#if CPU(X86_64)
+    static constexpr bool m_mayPublishNewCells = false;
+#else
     const bool& m_mayPublishNewCells;
+#endif
 
 private:
     Word32 loadCellType(CellPointer cell) { return Word32(m_out.load8ZeroExt32(cell.value(), m_heaps.JSCell_typeInfoType)); }

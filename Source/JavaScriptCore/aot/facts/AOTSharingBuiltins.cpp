@@ -385,6 +385,10 @@ bool RowFollower::applyTimer(const BuiltinOverload& overload, Node result) const
     Node arguments = passed == BuiltinPlaceKind::Operand ? operand(*callback.spreadArguments.operand) : Node();
     flow.convert(m_call.step, m_call.argument(1));
     flow.store(m_call.step, result, Slot::Target, flow.join(m_call.step, { function, arguments }));
+    Node timer = flow.select(m_call.step, result, [](auto& data) { return data.isMadeByProgram(); });
+    flow.timers.append({ m_call.step, timer });
+    // Whoever has it can give it another function.
+    flow.get(job, flow.keepFor(job, timer), Key::anyText(), Depth::OwnWithoutBuiltinMembers);
     flow.call(flow.keepFor(job, function), flow.newCall(job, flow.keepFor(job, result), { }, flow.keepFor(job, arguments)));
     flow.reportUncaught(job, flow.at(job).thrown);
     return true;
@@ -1589,6 +1593,7 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         // One object stands for all errors of the engine, in every catch block. It is left out if it can be, or all of those would be shared.
         Node ofEngine = m_errorsOfEngine[static_cast<size_t>(Side::Thread)];
         // So is the Local object, for the errors of the library. What callbacks throw comes back in its place, as do errors that it was given.
+        // ThreadScheduler::willPrintFatalError() protects whatever else it leads to.
         whenFilled(select({ }, failure, [this](auto& data) { return &data == &at(localObject); }), [=, this] {
             flow(at(localStep).thrown, failure);
             flow(select({ }, m_local, [](auto& data) { return data.isError; }), failure);

@@ -1,3 +1,9 @@
+aot/codegen/AOTCollectionIntrinsicEmitter.cpp
+aot/codegen/AOTElementAccessEmitter.cpp
+aot/codegen/AOTOperatorEmitter.cpp
+aot/codegen/AOTStringEmitter.cpp
+aot/codegen/AOTStringEmitterComparisons.cpp
+aot/facts/AOTRaceAssumptions.cpp
 aot/facts/AOTSharing.cpp
 aot/facts/AOTSharingFlow.cpp
 aot/stubs/AOTStubAssemblerOperationCalls.cpp

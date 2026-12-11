@@ -6,8 +6,10 @@
 #include "config.h"
 #include "ThreadScheduler.h"
 
+#include "AOTImage.h"
 #include "AOTInstanceViews.h"
 #include "AOTModuleHost.h"
+#include "AOTProgramTables.h"
 #include "AddressSpaceBudget.h"
 #include "FunctionPrototype.h"
 #include "GlobalObjectMethodTable.h"
@@ -559,6 +561,8 @@ bool ThreadScheduler::checkFailedThread(VM& vm)
     if (!failure.isUncaught && !failure.thread->tryMakeFailureUncaught())
         return true;
     if (!vm.isThreadVM()) {
+        EnsureStillAliveScope keepsThread { failure.thread };
+        SetForScope reportedThread { m_reportedThread, failure.thread };
         m_client->reportUncaughtException(failure.thread->realm(), failure.thread->uncaughtException(vm));
         return true;
     }
@@ -568,6 +572,30 @@ bool ThreadScheduler::checkFailedThread(VM& vm)
     }
     m_client->scheduleCheckOfFailedThread(m_group.rootVM());
     return true;
+}
+
+// An error of the library can lead to any object that the thread has handed to it. Under TellLibraryApart those are written without a lock.
+void ThreadScheduler::willPrintFatalError([[maybe_unused]] VM& vm)
+{
+#if ENABLE(AOT)
+    auto* image = AOT::Image::current();
+    if (vm.isThreadVM() || !m_reportedThread || !image || !(image->programTables().flags & AOT::ProgramTables::endsThreadsBeforeFatalError))
+        return;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto outlasts = [&](Seconds time) {
+        Ref waiter = ThreadWaiter::createSync(vm);
+        m_reportedThread->addJoiner(waiter.copyRef());
+        return waiter->sleep(MonotonicTime::now() + time) == ThreadWaiter::Result::TimedOut;
+    };
+    bool goesOn = outlasts(100_ms);
+    RETURN_IF_EXCEPTION(scope, void());
+    if (!goesOn)
+        return;
+    terminateThreads();
+    scope.release();
+    // A thread that is stuck in a system call must not hide the error.
+    outlasts(5_s);
+#endif
 }
 
 void ThreadScheduler::didFailToRun(Runner& runner)

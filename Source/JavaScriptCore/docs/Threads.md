@@ -389,6 +389,12 @@ Each allocating thread adds a share to eden. No heap can use the blocks of anoth
 a collection too. Each heap scans its thread's stack, against the blocks of all heaps. A new VM joins a collection that is
 under way as if all its cells had been allocated since that began.
 
+Without threads, eden can be twice the old generation or more. Cells do not move, so a heap that is growing ends up with all the garbage of
+its last eden as holes. Once a thread has been started, eden is limited to an eighth of the heap (`updateLimitOfEden()`), but to no less than
+512 MB (a 32nd of a small machine's memory), than the threads' shares, than what keeps its pauses to a tenth of the running time, or than
+the last full collection freed of the old generation. The limit adds eden collections only: full collections, and the point where
+marking stops being concurrent, still go by the size without it.
+
 The thread whose allocation starts a collection stops itself and conducts the first pause, which usually is the only one. The
 collector thread conducts everything else: concurrent marking and the pauses after it, collections that were asked for, and a
 stop that takes more than half a millisecond, because a straggler may be waiting for the thread. While the system refuses the collector
@@ -538,7 +544,7 @@ To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot
 
 `Classifier` then asks three things of each access. It can race only if all three allow it.
 
-- **Where does it run?** Off the main thread if `new Thread` leads to it, or if it follows a reaction to a promise that another thread may settle. Unknown code is one function for this purpose: once a thread runs any of it, all that has escaped is `Shared`. The next section is about keeping the library out of that.
+- **Where does it run?** Off the main thread if `new Thread` leads to it, or if it follows a reaction to a promise that another thread may settle. Unknown code is one function for this purpose: once a thread runs any of it, all that has escaped is `Shared`. By default that includes the library: see the next section.
 - **When?** What runs before the first thread can start races with nothing. Nothing is known about when a thread ends, but for its result.
 - **Is the object published yet?** Each step that hands objects to another thread is an event, an object has the events that can publish it, and a reference has the events that may have happened since its object was made. So the code that fills an object and then publishes it stays as it is.
 
@@ -560,7 +566,11 @@ A new built-in needs nothing here if its row is right. One that runs a callback 
 
 ### The library on other threads
 
-A program whose Unknown object comes out `Shared` is followed once more, with `Limits::tellsLibraryApart` (`AOTSharingLibrary.cpp`). The first answer stands unless the second finds that no thread runs unknown code. In the second the library's own code and objects are all `Shared`, and the program's objects only if they can get from one thread to another.
+By default a `node:` module, `setTimeout`, `setInterval`, `process.nextTick` or `fetch` on a thread is unknown code. One such call makes the whole library and all that has escaped `Shared`, on the main thread too. What has not escaped keeps its code. Of twelve small kernels (Linux x64, with assertions) eight took the same time for it, three 1.35 to 1.7 times as long, and one 16 times: `push` and `pop` on arrays that the main thread had emitted.
+
+The rest of this section holds only with `--aot-testing=TellLibraryApart`, which avoids that cost. It is off because it trusts some forty modules, and a VM between two threads, to keep nothing that the marks do not tell of. Each review has found more such ways, and a missed one corrupts the heap.
+
+With it, a program whose Unknown object comes out `Shared` is followed once more, with `Limits::tellsLibraryApart` (`AOTSharingLibrary.cpp`). The first answer stands unless the second finds that no thread runs unknown code. In the second the library's own code and objects are all `Shared`, and the program's objects only if they can get from one thread to another.
 
 The table of built-ins says what each API does. An entry without a mark is unknown code, unless it has one of the three about threads from its holder.
 
@@ -579,6 +589,10 @@ The table of built-ins says what each API does. An entry without a mark is unkno
 What rows cannot describe, such as a stream, is *local code* when a thread calls it. That is a second unknown code, whose Local object stands for other objects on each thread. It is `Shared` only if it is published, or if something that has escaped to it is. On the main thread the library is still unknown code.
 
 The two become one again, and the attempt is dropped, if the program may have put an object where the library finds it on any thread: by a store to a module, a prototype or another object of the library, by letting one of those escape, or by a store of an object to the Unknown object when that may be one of them. A function that is seen to be stored there is followed as local code instead.
+
+So they do if a method is called on a prototype or on a member of an export, or a constructor as a method of its module. A thread that fails with the Local object does not publish it: without a listener the threads are terminated before the error is printed (`ProgramTables::endsThreadsBeforeFatalError`, set only if the second answer stands), and a listener publishes it anyway.
+
+Local code can run after its thread has been joined, because a handle wakes the VM or the next thread gets it. So a part of a thread's result is published if local code has it, or if a callback or a reaction that local code leads to uses it.
 
 A value of either world may be a method or a constant that all threads have. So beside local code every store to an unknown value is `Shared`, and so is every read of one under a key that another thread may write in that way.
 
@@ -629,6 +643,9 @@ one test the others fold away. On a hot path:
   Measure it: a helper that was inlined for having one caller now has two.
 - Ask for `vm()` where it is needed, or pass it on. The compiler neither moves the call into a slow path nor merges two of them.
 - Capture by value in a lambda that only threads reach. `[&]` keeps the variables in memory on every path.
+
+Bun's `--trim` takes the larger functions that only threads reach out of a program without threads. They are listed by name under
+`feature Threads` in its `src/trim/features/engine.def`. A call of one of them without the option crashes there, and nowhere else.
 
 ## Finding races
 

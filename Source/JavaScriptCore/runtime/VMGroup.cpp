@@ -112,6 +112,8 @@ bool VMGroup::tryPrepareForFirstThread()
     m_rootVM.createCellsThatThreadsShare();
     m_sharedAtomStringTable->willBeUsedInParallel();
     m_hasThreads = true;
+    if (!m_rootVM.heap.objectSpace().isMarking())
+        updateBytesAllowedPerCycle();
     return true;
 }
 
@@ -725,7 +727,7 @@ size_t VMGroup::numberOfThreadsThatWereRunning() const
 
 // A pause stops every thread and has some work for every heap. The threads get to allocate as much between two collections as
 // makes the pauses a small part of the time, up to a limit for each of them.
-void VMGroup::updateBytesForThreads()
+void VMGroup::updateBytesForThreads(double costOfPausesInBytes)
 {
     constexpr double runningTimePerPausedTime = 30;
     constexpr size_t limitPerHeap = 256 * KB;
@@ -737,11 +739,27 @@ void VMGroup::updateBytesForThreads()
     if (cores)
         limit += std::min<size_t>(limitPerThread, 4 * MB) + (cores - 1) * limitPerThread;
 
-    MonotonicTime now = MonotonicTime::now();
-    Seconds paused = m_lengthOfEarlierPauses.value_or(0_s) + (now - m_startOfPause);
-    Seconds running = std::max(now - std::exchange(m_endOfLastCollection, now) - paused, 1_us);
-    double wanted = bytesAllocatedThisCycle() * runningTimePerPausedTime * (paused / running);
+    double wanted = costOfPausesInBytes * runningTimePerPausedTime;
     m_bytesForThreads = std::min((3 * m_bytesForThreads + std::min(wanted, limit)) / 4, limit);
+}
+
+// Heap lets eden grow to a multiple of the old generation. Cells do not move, so what dies there stays resident as holes between
+// the survivors. Those are marked once however often eden is collected, so a smaller one costs little more than its pauses.
+void VMGroup::updateLimitOfEden(double costOfPausesInBytes)
+{
+    constexpr double runningTimePerPausedTime = 10;
+    constexpr double partOfHeap = 0.125;
+
+    JSC::Heap& rootHeap = m_rootVM.heap;
+    size_t size = rootHeap.m_sizeAfterLastCollect;
+    size_t sizeBefore = std::exchange(m_sizeAfterLastCollection, size);
+    if (rootHeap.lastCollectionScope() == CollectionScope::Full)
+        m_oldBytesFreedByLastFullCollection = sizeBefore - std::min(sizeBefore, size);
+    else
+        m_costOfEdenPausesInBytes = (3 * m_costOfEdenPausesInBytes + std::min<double>(costOfPausesInBytes, size)) / 4;
+    size_t smallestLimit = std::min<size_t>(512 * MB, rootHeap.memoryLimitForGrowth() / 32);
+    // Where cells die old, the heap has that much room anyway, and a smaller eden would only promote more of them.
+    m_limitOfEden = std::max({ smallestLimit, m_bytesForThreads, m_oldBytesFreedByLastFullCollection, static_cast<size_t>(std::max(size * partOfHeap, m_costOfEdenPausesInBytes * runningTimePerPausedTime)) });
 }
 
 // No heap can use the blocks of another, so a thread that gets ahead of the rest for a moment does not get all that they leave.
@@ -757,9 +775,18 @@ void VMGroup::updateSharesOfEden()
 
 void VMGroup::updateBytesAllowedPerCycle()
 {
-    size_t allowed = m_rootVM.heap.bytesAllowedPerCycleOfGroup(m_bytesForThreads);
+    JSC::Heap& rootHeap = m_rootVM.heap;
+    size_t allowed = rootHeap.bytesAllowedPerCycleOfGroup(m_bytesForThreads);
+    m_bytesAllowedWithoutLimitOfEden.store(allowed);
+    if (allowed > m_limitOfEden && m_hasThreads && Options::useGenerationalGC() && !VM::isInMiniMode()) {
+        // Heap asks for a full collection once it has little room left, which can be after every eden. That waits for the room to be used up.
+        if (rootHeap.m_sizeAfterLastCollect - rootHeap.m_sizeAfterLastFullCollect + m_limitOfEden < allowed)
+            rootHeap.m_shouldDoFullCollection = false;
+        // The threads allocate about an eden while a full collection marks.
+        allowed = rootHeap.m_shouldDoFullCollection ? m_limitOfEden / 4 : m_limitOfEden;
+    }
     m_bytesAllowed.store(allowed);
-    m_bytesAllowedWithoutThreads.store(m_rootVM.heap.bytesAllowedPerCycleOfGroup(0));
+    m_bytesAllowedWithoutThreads.store(rootHeap.bytesAllowedPerCycleOfGroup(0));
     m_bytesWhenPauseIsOverdue.store(allowed + allowed / 8);
 }
 
@@ -841,7 +868,7 @@ void VMGroup::paceAllocation(VM& vm)
     size_t bytes = std::exchange(vm.groupMember()->m_bytesNotPaced, 0);
     if (!bytes || !collectorWaitsForStragglers())
         return;
-    size_t unit = std::max(bytesAllowedPerCycle(), std::min<size_t>(vm.heap.memoryLimitForGrowth() / 64, 256 * MB));
+    size_t unit = std::max(bytesAllowedWithoutLimitOfEden(), std::min<size_t>(vm.heap.memoryLimitForGrowth() / 64, 256 * MB));
     double excess = static_cast<double>(m_bytesAllocatedWhileOverdue.fetch_add(bytes, std::memory_order_relaxed) + bytes) / unit;
     Seconds delay = std::min(100_us * excess * excess * excess * bytes / MB, 1_s);
     if (delay < 50_us)
@@ -924,6 +951,16 @@ MonotonicTime VMGroup::stopForPause()
     return before;
 }
 
+// Each concurrent phase visits again the large tables that the threads wrote to during the one before, so the phases can go on until
+// eden is far past its limit. Once they are not much longer than the pauses have been, one longer pause is cheaper than more of both.
+Seconds VMGroup::timeToFinishMarkingInPause() const
+{
+    if (!m_lengthOfEarlierPauses || bytesAllowedPerCycle() == bytesAllowedWithoutLimitOfEden())
+        return 0_s;
+    Seconds budget = *m_lengthOfEarlierPauses * 2;
+    return m_startOfPause - m_endOfLastPause < budget ? budget : 0_s;
+}
+
 void VMGroup::resumeAfterPause(bool endsCollection)
 {
     for (VMGroupMember* member : m_members)
@@ -932,9 +969,10 @@ void VMGroup::resumeAfterPause(bool endsCollection)
     if (endsCollection)
         didFinishCollection(withNewGarbage);
     else {
+        m_endOfLastPause = MonotonicTime::now();
         if (!m_lengthOfEarlierPauses)
-            m_bytesWhenPauseIsOverdue.store(std::max(bytesAllocatedThisCycle(), bytesAllowedPerCycle()) * (Options::concurrentGCMaxHeadroom() + 0.125));
-        m_lengthOfEarlierPauses = m_lengthOfEarlierPauses.value_or(0_s) + (MonotonicTime::now() - m_startOfPause);
+            m_bytesWhenPauseIsOverdue.store(std::max(bytesAllocatedThisCycle(), bytesAllowedWithoutLimitOfEden()) * (Options::concurrentGCMaxHeadroom() + 0.125));
+        m_lengthOfEarlierPauses = m_lengthOfEarlierPauses.value_or(0_s) + (m_endOfLastPause - m_startOfPause);
     }
     // Null while the root VM is being made.
     AtomStringTable* sharedAtomStringTable = m_sharedAtomStringTable;
@@ -997,7 +1035,13 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
     }
     Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
 
-    updateBytesForThreads();
+    MonotonicTime now = MonotonicTime::now();
+    Seconds paused = m_lengthOfEarlierPauses.value_or(0_s) + (now - m_startOfPause);
+    Seconds running = std::max(now - std::exchange(m_endOfLastCollection, now) - paused, 1_us);
+    // What the threads would have allocated in that time.
+    double costOfPausesInBytes = bytesAllocatedThisCycle() * (paused / running);
+    updateBytesForThreads(costOfPausesInBytes);
+    updateLimitOfEden(costOfPausesInBytes);
     updateSharesOfEden();
     updateBytesAllowedPerCycle();
     m_lengthOfEarlierPauses = std::nullopt;
