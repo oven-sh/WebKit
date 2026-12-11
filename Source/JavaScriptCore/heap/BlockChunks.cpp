@@ -29,7 +29,7 @@ bool BlockChunks::tryAddChunk()
 {
 #if OS(LINUX)
     // Nothing else can use the room in a chunk, so they are only for a cage with plenty of it.
-    if (m_cage.size() < 4 * GB || s_bytesInChunks.load() >= m_cage.size() / 4 || hasAddressSpaceLimit() || pageSize() > MarkedBlock::blockSize)
+    if (m_cage.size() < 4 * GB || s_bytesInChunks.load() >= m_cage.size() / 4 || hasAddressSpaceLimit() || pageSize() > MarkedBlock::blockSize || !m_cage.canAlignBeyondBlock())
         return false;
     auto start = std::bit_cast<uintptr_t>(m_cage.tryAllocateAligned(chunkSize, chunkSize));
     if (!start)
