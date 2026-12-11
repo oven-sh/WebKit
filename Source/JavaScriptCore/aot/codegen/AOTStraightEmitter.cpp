@@ -985,6 +985,8 @@ void StraightEmitter::callStub(const BodyValue& value, StubKey key, std::initial
 {
     if (isShared(value)) [[unlikely]]
         key = stubForSharedReceiver(key);
+    if (isShared(value) && catalog().summaryOf(key).needsUnsharedOperand) [[unlikely]]
+        fail(value);
     StraightCallOptions withOpcode = options;
     callStub(options.origin.value_or(value.origin()), key, std::span<const StraightArgument>(arguments.begin(), arguments.size()), withOpcode);
 }
@@ -1072,6 +1074,8 @@ void StraightEmitter::callOperation(Origin origin, RuntimeOperation operation, s
 
 void StraightEmitter::callByConvention(const BodyValue& value, StubKey stub, std::span<const StraightArgument> stubOperands, std::optional<StraightArgument> callee, std::optional<StraightArgument> thisValue, std::span<const ValueID> arguments, const StraightCallOptions& options)
 {
+    if (isShared(value) && catalog().summaryOf(stub).needsUnsharedOperand) [[unlikely]]
+        fail(value);
     AllowMacroScratchRegisterUsage allowScratch(*m_jit);
     const StubSignature& signature = m_inputs.stubCatalog.summaryOf(stub).signature;
     RELEASE_ASSERT(signature.usesCallConvention && stubOperands.size() == signature.numberOfOperands);

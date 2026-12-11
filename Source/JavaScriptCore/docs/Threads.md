@@ -255,7 +255,8 @@ properties and restricts those. The prototype of such an object can still be ask
 
 An operation that the sharing analysis does not call shared has the code that it has without threads, and takes no lock. A shared one
 stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
-`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store or push under it. Everything else is left to an operation or
+`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push or pop under it. Another finds keys in a `Map` or a `Set` under it.
+Everything else is left to an operation or
 to the native function, which lock. The build fails if a shared operation loads storage itself, or calls a stub or an operation for which
 `needsUnsharedOperand()` is true. The entry of a built-in function has no caller to ask, so it is the safe one if any array or collection is shared.
 
