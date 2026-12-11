@@ -1141,14 +1141,20 @@ ValueID findUpdatedKey(Walker& walker, const BodyIndex& index, ValueID key)
     return updated ? updated : key;
 }
 
-static ValueID findViewWhoseLengthIsRead(Walker& walker, const BodyIndex& index, uint32_t firstValueOfLoop, ValueID read, NOESCAPE const ScopedLambda<TypeID(ValueID)>& typeInFront)
+static ValueID findInvariantWhoseLengthIsRead(Walker& walker, const BodyIndex& index, uint32_t firstValueOfLoop, ValueID read)
 {
     if (!read || read.index() < firstValueOfLoop || index.isParameter(read) || index.opcodeOf(read) != Opcode::PropGet || index.value(read).isFreeName() || index.value(read).key() != walker.program().keyOf(BuiltinNames::length))
         return { };
-    ValueID view = index.value(read).objectOperand();
-    if (view.index() >= firstValueOfLoop)
-        view = index.stripCasts(view);
-    return view.index() < firstValueOfLoop && isViewOfNumbersReadInLine(walker, typeInFront(view)) ? view : ValueID();
+    ValueID holder = index.value(read).objectOperand();
+    if (holder.index() >= firstValueOfLoop)
+        holder = index.stripCasts(holder);
+    return holder.index() < firstValueOfLoop ? holder : ValueID();
+}
+
+static ValueID findViewWhoseLengthIsRead(Walker& walker, const BodyIndex& index, uint32_t firstValueOfLoop, ValueID read, NOESCAPE const ScopedLambda<TypeID(ValueID)>& typeInFront)
+{
+    ValueID view = findInvariantWhoseLengthIsRead(walker, index, firstValueOfLoop, read);
+    return view && isViewOfNumbersReadInLine(walker, typeInFront(view)) ? view : ValueID();
 }
 
 AccessesNearCounter findAccessesNearCounter(Walker& walker, BlockID inputHead, NOESCAPE const ScopedLambda<TypeID(uint32_t position)>& typeThatEnters, NOESCAPE const ScopedLambda<TypeID(ValueID)>& typeInFront)
@@ -1321,7 +1327,11 @@ CounterHeldBelowRoomOfViews findCounterHeldBelowRoomOfViews(Walker& walker, Bloc
     BodyValue relation = index.value(asked);
     ValueID counter = parameterOfHeadNamedInCountersOfLoops(index, relation.operand(0), inputHead);
     found.viewWhoseLengthIsBound = findViewWhoseLengthIsRead(walker, index, firstValueOfLoop, index.stripCasts(relation.operand(1)), typeInFront);
-    bool isHoistedBound = found.viewWhoseLengthIsBound || rangeOfIntegerFromInFront(relation.operand(1)) || integerInFront(relation.operand(1));
+    if (ValueID text = findInvariantWhoseLengthIsRead(walker, index, firstValueOfLoop, index.stripCasts(relation.operand(1)))) {
+        if (TypeID type = typeInFront(text); type && walker.types().at(type).isAnyString())
+            found.textWhoseLengthIsBound = text;
+    }
+    bool isHoistedBound = found.viewWhoseLengthIsBound || found.textWhoseLengthIsBound || rangeOfIntegerFromInFront(relation.operand(1)) || integerInFront(relation.operand(1));
     found.isBoundByVariable = !isHoistedBound && asked == relationBoundByVariable;
     isHoistedBound |= found.isBoundByVariable;
     if (!counter || (!isHoistedBound && !findInvariantViewElement(walker, inputHead, relation.operand(1), ofTurns, typeInFront, typeOfNameInFront, found)))

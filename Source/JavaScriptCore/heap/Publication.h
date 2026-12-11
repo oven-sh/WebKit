@@ -22,10 +22,16 @@ bool isTracked();
 // These allocate no cell, do not poll and run no JavaScript.
 ALWAYS_INLINE void willStore(VM& vm, const JSCell* owner, JSValue value)
 {
-    if (threadsEnabled() && value && value.isCell()) [[unlikely]]
+    if (hasLocalStates() && value && value.isCell()) [[unlikely]]
         willStoreSlow(vm, owner, value.asCell());
 }
 
+JS_EXPORT_PRIVATE void willStoreAllSlow(VM&, const JSCell* owner, std::span<const EncodedJSValue>);
+ALWAYS_INLINE void willStoreAll(VM& vm, const JSCell* owner, std::span<const EncodedJSValue> values)
+{
+    if (hasLocalStates()) [[unlikely]]
+        willStoreAllSlow(vm, owner, values);
+}
 ALWAYS_INLINE void publish(VM& vm, JSValue value) { willStore(vm, nullptr, value); }
 
 // After stores into a cell that may be shared but that no other thread reads yet, such as the frame of a running generator.

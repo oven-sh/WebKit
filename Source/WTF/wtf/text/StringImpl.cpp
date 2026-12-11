@@ -117,7 +117,9 @@ void StringStats::printStats()
 }
 #endif
 
+#if !BUSE(HARDENED_MALLOC)
 DEFINE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER(StringImpl);
+#endif
 
 StringImpl::StaticStringImpl StringImpl::s_emptyAtomString("", StringImpl::StringAtom);
 
@@ -206,7 +208,7 @@ NEVER_INLINE void StringImpl::destroy(StringImpl* stringImpl)
     std::atomic_thread_fence(std::memory_order_acquire);
 #endif
     stringImpl->~StringImpl();
-    StringImplMalloc::free(stringImpl);
+    StringImplHeaderMalloc::free(stringImpl);
 }
 
 Ref<StringImpl> StringImpl::createWithoutCopyingNonEmpty(std::span<const char16_t> characters)
@@ -257,9 +259,9 @@ template<typename CharacterType> inline std::expected<Ref<StringImpl>, UTF8Conve
 
     originalString->~StringImpl();
     SUPPRESS_UNCOUNTED_LOCAL auto* rawPointer = &originalString.leakRef();
-    SUPPRESS_UNCOUNTED_LOCAL auto* string = static_cast<StringImpl*>(StringImplMalloc::tryRealloc(rawPointer, allocationSize<CharacterType>(length)));
+    SUPPRESS_UNCOUNTED_LOCAL auto* string = static_cast<StringImpl*>(StringImplHeaderMalloc::tryRealloc(rawPointer, allocationSize<CharacterType>(length)));
     if (!string) {
-        StringImplMalloc::free(rawPointer);
+        StringImplHeaderMalloc::free(rawPointer);
         return makeUnexpected(UTF8ConversionError::OutOfMemory);
     }
 

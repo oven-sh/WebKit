@@ -10,6 +10,7 @@
 
 #include "CellLockOrderValidation.h"
 #include "JSCInlines.h"
+#include "LocalCollector.h"
 #include "VMGroup.h"
 #include <wtf/Hasher.h>
 #include <wtf/NeverDestroyed.h>
@@ -104,7 +105,11 @@ static ALWAYS_INLINE void reportIfUnlocked(const JSCell* cell, Access access)
 NEVER_INLINE void willAccessSlow(const JSCell* cell, Access access)
 {
     // Compiled code allocates by itself, and takes no lock where the compiler has proven that none is needed.
-    if (VM* vm = VMGroup::currentVM(); vm && !vm->hasCompiledCode())
+    VM* vm = VMGroup::currentVM();
+    if (!vm || vm->hasCompiledCode())
+        return;
+    // Publishing reads cells as a marker does.
+    if (auto* local = vm->heap.localCollector(); !local || !local->isPublishing())
         reportIfUnlocked(cell, access);
 }
 

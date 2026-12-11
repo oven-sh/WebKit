@@ -32,6 +32,7 @@ StubOptions StubOptions::from(const RecordedOptions& recorded, const Typed::Prog
         .checksWalk = checksWalk,
         .methodsOfBuiltinsMayBeReplaced = program.admitsReplacedBuiltins,
         .usesThreads = recorded.usesThreads(),
+        .publishesCells = program.publishesCells,
         .isPositionIndependent = recorded.form() == ImageForm::PositionIndependent,
         .maxNameInFieldTable = RowDisplacementTable::maxColumn,
         .targetFeatures = CPUFeatureSet::fromBits(static_cast<uint32_t>(recorded.targetFeatures)),

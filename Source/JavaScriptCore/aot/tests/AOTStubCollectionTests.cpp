@@ -245,7 +245,7 @@ struct Collections {
         : runner(options)
     {
         runner.instance().cellCageBase = heap.cageBase();
-        runner.instance().allocation.cellSpace = m_cellSpace.bytes.data();
+        runner.instance().allocation.compactTableSpace = m_tableSpace.bytes.data();
         runner.instance().allocation.compactTableHeader = headerOfCreatedTables;
         runner.install(Entry::operationAOTStringImplsAreEqual, operationAOTStringImplsAreEqual);
         runner.install(Entry::operationAOTHashStringImpl, operationAOTHashStringImpl);
@@ -255,7 +255,7 @@ struct Collections {
     {
         size_t index = MarkedSpace::sizeClassToIndex(cellSize);
         AOT_TEST_CHECK(index < numberOfSizeSteps);
-        m_cellSpace.at<void*>(CompleteSubspace::offsetOfAllocatorForSizeStep() + index * sizeof(void*)) = allocator;
+        m_tableSpace.at<void*>(CompleteSubspace::offsetOfAllocatorForSizeStep() + index * sizeof(void*)) = allocator;
     }
 
     uint64_t createOwner(JSType type, uint64_t storage)
@@ -276,7 +276,7 @@ struct Collections {
 private:
     static constexpr size_t numberOfSizeSteps = 128;
 
-    FakeObject<CompleteSubspace::offsetOfAllocatorForSizeStep() + numberOfSizeSteps * sizeof(void*)> m_cellSpace;
+    FakeObject<CompleteSubspace::offsetOfAllocatorForSizeStep() + numberOfSizeSteps * sizeof(void*)> m_tableSpace;
 };
 
 struct StringKey {
@@ -633,8 +633,12 @@ static void testMapSetBarrier()
     table.setCellState(CellState::PossiblyBlack);
     collections.runner.recordCallsOf(Entry::operationAOTBarrierSlow);
     StubRun run = collections.runner.run(mapSet(KeyComparison::Bits), { map, key, bitsOf(jsNull()) });
-    AOT_TEST_CHECK(run.numberOfRecordedCalls == 1 && run.recordedArguments[0] == table.address() && run.result == map);
+    AOT_TEST_CHECK(!run.numberOfRecordedCalls && run.result == map);
     AOT_TEST_CHECK(table.valueAt(0) == bitsOf(jsNull()));
+
+    run = collections.runner.run(mapSet(KeyComparison::Bits), { map, key, value });
+    AOT_TEST_CHECK(run.numberOfRecordedCalls == 1 && run.recordedArguments[0] == table.address() && run.result == map);
+    AOT_TEST_CHECK(table.valueAt(0) == value);
 }
 
 static StubRun runInsertion(Collections& collections, StubKey stub, uint64_t owner, uint64_t key, std::optional<uint64_t> value)
@@ -803,6 +807,29 @@ static void testAppendBarrier()
     StubRun run = collections.runner.run(setAdd(KeyComparison::Bits), { set, key });
     AOT_TEST_CHECK(run.numberOfRecordedCalls == 1 && run.recordedArguments[0] == table.address() && run.result == set);
     AOT_TEST_CHECK(table.used() == 1 && table.keyAt(0) == key);
+}
+
+static void testAppendBarrierOnlyForCells()
+{
+    for (Width keyWidth : { Width::Narrow, Width::Wide }) {
+        for (Width valueWidth : { Width::None, Width::Narrow, Width::Wide }) {
+            for (unsigned cells = 0; cells < (valueWidth == Width::None ? 2 : 4); ++cells) {
+                Collections collections;
+                auto cellOrNull = [&](bool isCell) { return isCell ? collections.heap.createCell(FinalObjectType) : bitsOf(jsNull()); };
+                uint64_t key = cellOrNull(cells & 1);
+                std::optional<uint64_t> value;
+                if (valueWidth != Width::None)
+                    value = cellOrNull(cells & 2);
+                FakeTable table(collections.heap, 4, keyWidth, valueWidth);
+                uint64_t owner = collections.createOwner(value ? JSMapType : JSSetType, table.address());
+                table.setCellState(CellState::PossiblyBlack);
+                collections.runner.recordCallsOf(Entry::operationAOTBarrierSlow);
+                StubRun run = runInsertion(collections, insertionStub(KeyComparison::Bits, value.has_value()), owner, key, value);
+                AOT_TEST_CHECK(run.numberOfRecordedCalls == (cells ? 1u : 0u) && run.result == owner);
+                AOT_TEST_CHECK(table.used() == 1 && table.keyAt(0) == key);
+            }
+        }
+    }
 }
 
 static uint64_t& storageOf(uint64_t owner)
@@ -1294,6 +1321,7 @@ std::span<const NativeTest> stubCollectionTests()
         { "stubs/collections/appended-entries"_s, ImageTests::whenExecutable<testAppendedEntries> },
         { "stubs/collections/entries-wider-than-columns"_s, ImageTests::whenExecutable<testEntriesWiderThanColumns> },
         { "stubs/collections/append-barrier"_s, ImageTests::whenExecutable<testAppendBarrier> },
+        { "stubs/collections/append-barrier-only-for-cells"_s, ImageTests::whenExecutable<testAppendBarrierOnlyForCells> },
         { "stubs/collections/created-tables"_s, ImageTests::whenExecutable<testCreatedTables> },
         { "stubs/collections/tables-not-created-by-stubs"_s, ImageTests::whenExecutable<testTablesNotCreatedByStubs> },
         { "stubs/collections/created-table-barrier"_s, ImageTests::whenExecutable<testCreatedTableBarrier> },

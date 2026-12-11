@@ -3414,6 +3414,7 @@ static ALWAYS_INLINE FieldsWrittenBySlot writeFieldsBySlotInline(Latin1Character
         case AOT::SlotRepresentation::Int8:
         case AOT::SlotRepresentation::Uint16:
         case AOT::SlotRepresentation::Int16:
+        case AOT::SlotRepresentation::RotatedCell32:
         case AOT::SlotRepresentation::Uint32:
         case AOT::SlotRepresentation::Float:
         case AOT::SlotRepresentation::DeferredClosure:
@@ -4397,7 +4398,7 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
                             inValueRange = nullptr;
                         else {
                             inValueRange = &arrayRangeVector[index];
-                            bool isSameValue = sameValue(m_globalObject, inValueRange->value, inValue);
+                            bool isSameValue = sameValue(m_globalObject, m_sourceRanges->valueOf(*inValueRange), inValue);
                             RETURN_IF_EXCEPTION(scope, { });
                             if (!isSameValue)
                                 inValueRange = nullptr;
@@ -4472,7 +4473,7 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
                         auto iterator = std::get<JSONRanges::Object>(last->properties).find(properties[index].impl());
                         if (iterator != std::get<JSONRanges::Object>(last->properties).end()) {
                             inValueRange = &iterator->value;
-                            bool isSameValue = sameValue(m_globalObject, inValueRange->value, inValue);
+                            bool isSameValue = sameValue(m_globalObject, m_sourceRanges->valueOf(*inValueRange), inValue);
                             RETURN_IF_EXCEPTION(scope, { });
                             if (!isSameValue)
                                 inValueRange = nullptr;
@@ -4518,7 +4519,7 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
             stateUnknown:
             case StateUnknown: {
                 if (inValueRange) {
-                    bool isSameValue = sameValue(m_globalObject, inValueRange->value, inValue);
+                    bool isSameValue = sameValue(m_globalObject, m_sourceRanges->valueOf(*inValueRange), inValue);
                     RETURN_IF_EXCEPTION(scope, { });
                     if (!isSameValue)
                         inValueRange = nullptr;

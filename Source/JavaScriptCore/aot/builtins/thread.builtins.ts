@@ -45,6 +45,9 @@ const threadClass = (name: string, options: b.ClassOptions) => {
       ...Object.keys(options.static ?? {}),
       ...Object.keys(proto).map(member => `prototype.${member}`),
     ].flatMap(member => b.extend(`${name}.${member}`, { marks: ["NeedsThreads"] })),
+    ...(options.lockedMembers ? ["constructor", ...Object.keys(options.proto!)] : []).flatMap(member =>
+      b.extend(`${name}.prototype.${member}`, { mutability: "ConstantUnlessWritten" }),
+    ),
   ];
 };
 
@@ -80,8 +83,12 @@ export default b.declarations(
     },
   }),
 
+  b.instancesWithoutOwnNames("Thread"),
+
   threadClass("Lock", {
     instanceCppClass: synchronizationClass("JSThreadLock"),
+    types: [b.exactType("Lock")],
+    lockedMembers: ["prototype"],
     construct: withoutArguments("Lock"),
     proto: {
       hold: {
@@ -89,6 +96,7 @@ export default b.declarations(
         args: { function: b.callable },
         returns: b.callbackResult("function"),
         uses: { this: b.inspected, function: [b.called({ ...callback, times: "Once", result: "Returned" })] },
+        implementation: b.compiled("prelude/threads", "hold"),
       },
       asyncHold: {
         ...synchronizes,
@@ -101,6 +109,8 @@ export default b.declarations(
 
   threadClass("Condition", {
     instanceCppClass: synchronizationClass("JSThreadCondition"),
+    types: [b.exactType("Condition")],
+    lockedMembers: ["prototype"],
     construct: withoutArguments("Condition"),
     proto: {
       wait: { ...synchronizes, args: { lock: b.instance("Lock") }, uses: { this: b.inspected, lock: b.inspected } },
@@ -117,13 +127,14 @@ export default b.declarations(
 
   threadClass("ThreadLocal", {
     instanceCppClass: synchronizationClass("JSThreadLocal"),
+    lockedMembers: ["prototype"],
     construct: withoutArguments("ThreadLocal"),
     proto: {
       value: {
         getter: b.any,
         capability: "js",
         uses: { this: b.inspected },
-        implementation: b.generic,
+        implementation: b.hostCall,
         setter: {
           value: b.any,
           capability: "js",
@@ -133,6 +144,8 @@ export default b.declarations(
       },
     },
   }),
+
+  b.instancesWithoutOwnNames("Lock", "Condition", "ThreadLocal"),
 
   threadClass("ConcurrentAccessError", {
     extends: "Error",

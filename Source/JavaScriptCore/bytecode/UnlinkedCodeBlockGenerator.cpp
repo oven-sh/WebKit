@@ -100,7 +100,7 @@ bool UnlinkedCodeBlockGenerator::finalize(std::unique_ptr<JSInstructionStream> i
         if (Options::returnEarlyFromInfiniteLoopsForFuzzing()) [[unlikely]]
             m_codeBlock->initializeLoopHintExecutionCounter();
     }
-    if (threadsEnabled()) [[unlikely]]
+    if (hasLocalStates()) [[unlikely]]
         Publication::didFill(m_vm, m_codeBlock.get());
     m_vm.heap.writeBarrierWithoutPublication(m_codeBlock.get());
     m_vm.heap.reportExtraMemoryAllocated(m_codeBlock.get(), m_codeBlock->m_instructions->sizeInBytes() + m_codeBlock->metadataSizeInBytes());

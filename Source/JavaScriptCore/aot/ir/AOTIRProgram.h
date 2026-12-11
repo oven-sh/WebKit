@@ -113,6 +113,7 @@ public:
     Wire::ExcludedCode excludedCode { };
     bool admitsReplacedBuiltins { false };
     bool usesThreads { false };
+    bool publishesCells { false };
     bool shouldAssumeNullishHostResults { false };
     uint16_t builtinInjectedAsMinimumInteger { 0 };
     uint16_t builtinInjectedAsNull { 0 };

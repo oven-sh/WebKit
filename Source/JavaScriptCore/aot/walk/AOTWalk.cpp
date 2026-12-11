@@ -781,6 +781,7 @@ Walker::Walker(const WalkInputs& inputs, TypeArena& types, Arrivals& arrivals, K
     , gettersExpectedInFunction(kept.gettersExpectedInFunction)
     , m_keptByGeneratorsInLoops(kept.keptByGeneratorsInLoops)
     , m_keptByTypedAccesses(kept.keptByTypedAccesses)
+    , m_keptBySharing(kept.keptBySharing)
     , m_keptByUnionTableCalls(kept.keptByUnionTableCalls)
     , m_keptByCopiesOwnKeys(kept.keptByCopiesOwnKeys)
     , m_keptByPlainInstances(kept.keptByPlainInstances)
@@ -5342,8 +5343,11 @@ bool Walker::copy(const BodyValue& value)
             if (read.opcode == Opcode::PropGet && !read.isFreeName() && read.objectOperand() == draft.thisValueOperand().id())
                 draft.setCalleeKey(read.key());
         }
-        if (draft.opcode == Opcode::Call && has(Mechanism::BuiltinCalls))
+        if (draft.opcode == Opcode::Call && has(Mechanism::BuiltinCalls)) {
             nameMethodOfReceiverAsMade(*this, value, draft);
+            if (draft.methodOfReceiverAsMade() == Builtins::MapPrototypeGet)
+                cutKeyAgainInRareLookup(*this, draft);
+        }
         if ((draft.opcode == Opcode::CallList || draft.opcode == Opcode::ConstructList || draft.opcode == Opcode::SuperConstructList) && has(Mechanism::EscapeAnalysis))
             elideSpreadCopy(*this, value, draft);
         if (draft.opcode == Opcode::StrictEq && has(Mechanism::Guesses) && m_opensGuesses)

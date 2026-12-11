@@ -1591,7 +1591,7 @@ void StraightEmitter::generateOperation(const BodyValue& value)
         checkEscapingScopeSlots(value.id().index(), false);
         checkStoredValueProofs(value);
     }
-    if (Options::usePublicationBarrier() && program().usesThreads) [[unlikely]] {
+    if (program().publishesCells) [[unlikely]] {
         forEachOperandToPublish(value.opcode(), value, plan(), [&](ValueID owner, ValueID stored) {
             if (constantOf(stored))
                 return;

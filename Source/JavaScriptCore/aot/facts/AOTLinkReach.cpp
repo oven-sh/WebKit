@@ -189,6 +189,7 @@ public:
     void makeSourceOfFamily(FamilyID, FlowNodeID);
     bool enterLibraryInReach();
     bool anyListenerMayReceivePromises();
+    bool threadsMayFindThemselves();
     void stopUnlessRecordsHandedOutFrozenStayAsBorn();
     bool somebodyCanClimbToWhatIsLaidAbovePrototype();
     BuiltinsInReach& builtinsInReach() { return m_builtinsInReach; }
@@ -2139,6 +2140,13 @@ bool StateOfLinkReach::somebodyCanClimbToWhatIsLaidAbovePrototype()
     });
 }
 
+bool StateOfLinkReach::threadsMayFindThemselves()
+{
+    if (m_builtinsInReach.unseenCodeCanRun() || m_builtinsInReach.loaderOfMachineCodeIsInUse() || m_flow.testRuns().isTestRun())
+        return true;
+    return m_builtinsInReach.isOutOfSight(Builtins::Thread) || m_builtinsInReach.isInReach(Builtins::ThreadCurrent);
+}
+
 bool StateOfLinkReach::anyListenerMayReceivePromises()
 {
     if (m_builtinsInReach.unseenCodeCanRun() || m_builtinsInReach.loaderOfMachineCodeIsInUse() || m_flow.testRuns().isTestRun())
@@ -2286,7 +2294,8 @@ bool StateOfLinkReach::enterLibraryInReach()
     handOutRecordsOfInternalFiles();
     bool somebodyCanBeHandedSomething = m_nativeCodeMayHoldObjects || m_flow.rowPassesWhatNobodyFollows() || m_builtinsInReach.unseenCodeCanRun();
     bool promisesHaveChanged = somebodyCanBeHandedSomething && anyListenerMayReceivePromises() && m_flow.letPromisesBeHandedOut();
-    bool hasEntered = holdersThatAreWatchedHaveComeOutOfSight || !m_steps.isEmpty() || !m_stepsThatOneThreadTakes.isEmpty() || !m_functionsToBringAlive.isEmpty() || !m_membersWrittenAfterAll.isEmpty() || promisesHaveChanged || entriesHaveComeToBeAskedForMore;
+    bool threadsHaveEscaped = m_program.usesThreads && m_flow.letThreadsBeHandedOut(threadsMayFindThemselves());
+    bool hasEntered = holdersThatAreWatchedHaveComeOutOfSight || !m_steps.isEmpty() || !m_stepsThatOneThreadTakes.isEmpty() || !m_functionsToBringAlive.isEmpty() || !m_membersWrittenAfterAll.isEmpty() || promisesHaveChanged || threadsHaveEscaped || entriesHaveComeToBeAskedForMore;
     finish();
     return hasEntered || somethingHasLeft || m_flow.hasBuiltinsLostAtJoinsToLetGo();
 }

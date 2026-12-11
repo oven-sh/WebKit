@@ -112,9 +112,8 @@ void LazyClassStructure::Initializer::setConstructor(JSObject* constructor)
     
     this->constructor = constructor;
 
-    // The initializer of a class that extends this one must not have to lock it (lock rule 7).
     if (threadsEnabled()) [[unlikely]]
-        constructor->didBecomePrototype(vm);
+        LazyConstructors::markAsPrototype(vm, constructor);
 
     prototype->putDirectWithoutTransition(vm, vm.propertyNames->constructor, constructor, static_cast<unsigned>(PropertyAttribute::DontEnum));
     classStructure.m_constructor.set(vm, global, constructor);
@@ -139,6 +138,51 @@ void LazyClassStructure::dump(PrintStream& out) const
 {
     out.print("<structure = ", m_structure, ", constructor = ", RawPointer(m_constructor.get()), ">");
 }
+
+namespace LazyConstructors {
+
+static constinit Lock s_lock;
+
+// The entry of a dead constructor is true of whatever takes its place too, until that gets an heir.
+static HashSet<JSObject*>& withoutHeirs() WTF_REQUIRES_LOCK(s_lock)
+{
+    static NeverDestroyed<HashSet<JSObject*>> constructors;
+    return constructors;
+}
+
+void markAsPrototype(VM& vm, JSObject* constructor)
+{
+    if (constructor->mayBePrototype())
+        return;
+    constructor->didBecomePrototype(vm);
+    if (!Options::runsCompiledImage())
+        return;
+    Locker locker { s_lock };
+    withoutHeirs().add(constructor);
+}
+
+static bool mayBeListed(JSObject* function)
+{
+    return Options::runsCompiledImage() && (function->type() == InternalFunctionType || function->type() == JSFunctionType);
+}
+
+void didGetHeir(JSObject* function)
+{
+    if (!mayBeListed(function))
+        return;
+    Locker locker { s_lock };
+    withoutHeirs().remove(function);
+}
+
+bool isMarkedWithoutHeir(JSObject* function)
+{
+    if (!mayBeListed(function))
+        return false;
+    Locker locker { s_lock };
+    return withoutHeirs().contains(function);
+}
+
+} // namespace LazyConstructors
 
 } // namespace JSC
 

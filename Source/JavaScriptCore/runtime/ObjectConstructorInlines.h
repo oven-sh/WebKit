@@ -213,6 +213,7 @@ ALWAYS_INLINE bool objectCloneFast(VM& vm, JSFinalObject* target, JSObject* sour
     }
 
     dataLogLnIf(verbose, "Use fast cloning!");
+    Publication::willStoreCell(vm, target, source);
 
     bool canCopyInlineStorage = source->hasInlineStorage();
 

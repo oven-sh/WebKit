@@ -45,6 +45,7 @@ struct StubOptions {
     bool checksWalk { false };
     bool methodsOfBuiltinsMayBeReplaced { false };
     bool usesThreads { false };
+    bool publishesCells { false };
     // A stub that is entered with any receiver has to expect one that other threads change.
     bool sharesArrays { false };
     bool sharesCollections { false };
@@ -62,6 +63,7 @@ struct StubOptions {
 
 struct StubPolicy {
     bool shapesFitHalfword { true };
+    bool hasSlimObjects { false };
 };
 
 struct StubSummary {

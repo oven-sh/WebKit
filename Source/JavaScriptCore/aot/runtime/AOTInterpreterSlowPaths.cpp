@@ -361,6 +361,7 @@ std::optional<PropertyOffset> fieldOffsetForSiteCache(JSGlobalObject* globalObje
     case SlotRepresentation::Int8:
     case SlotRepresentation::Uint16:
     case SlotRepresentation::Int16:
+    case SlotRepresentation::RotatedCell32:
         return invalidOffset;
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -519,7 +520,7 @@ uint8_t* ObjectLiteralPlan::allocateCell(VM& vm) const
 
 std::unique_ptr<ObjectLiteralPlan> ObjectLiteralPlan::create(unsigned numberOfValues)
 {
-    std::unique_ptr<ObjectLiteralPlan> plan { new (NotNull, fastMalloc(sizeof(ObjectLiteralPlan) + numberOfValues * sizeof(uint16_t))) ObjectLiteralPlan };
+    std::unique_ptr<ObjectLiteralPlan> plan { new (NotNull, StorageMalloc::malloc(sizeof(ObjectLiteralPlan) + numberOfValues * sizeof(uint16_t))) ObjectLiteralPlan };
     plan->numberOfValues = numberOfValues;
     return plan;
 }

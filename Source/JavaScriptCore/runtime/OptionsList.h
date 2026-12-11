@@ -307,7 +307,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Double, gcIncrementMaxBytes, 100000, Normal, nullptr) \
     v(Double, gcIncrementScale, 0, Normal, nullptr) \
     v(Bool, useWarmUpMarkedBlocks, true, Normal, "hand MarkedBlock allocation pages that a helper thread already made resident"_s) \
-    v(Unsigned, warmUpMarkedBlockCount, 32, Normal, "how many MarkedBlocks the helper thread keeps ready with their pages already resident; 0 turns it off"_s) \
+    v(Unsigned, warmUpMarkedBlockCount, 32, Normal, "how many MarkedBlocks the helper thread keeps ready with their pages already resident, of each kind where the allocator keeps cells and their storage apart; 0 turns it off"_s) \
     v(Unsigned, warmUpMarkedBlockStartAfterBlocks, 64, Normal, "how many MarkedBlocks the process allocates before the helper thread starts; a program that stops before that never creates it"_s) \
     v(Double, warmUpMarkedBlockIdleTimeout, 10, Normal, "seconds without a MarkedBlock request before the helper thread releases its blocks; it shuts down once that time also passes without a buffer prefault request"_s) \
     v(Bool, scribbleFreeCells, false, Normal, nullptr) \
@@ -519,9 +519,11 @@ bool hasCapacityToUseLargeGigacage();
     \
     v(GCLogLevel, logGC, GCLogging::None, Normal, "debugging option to log GC activity (0 = None, 1 = Basic, 2 = Verbose)"_s) \
     v(Bool, useGC, true, Normal, nullptr) \
+    v(Unsigned, contendedWritesToStripeMap, 32, Normal, "In a compiled program, a Map or a Set is striped when this many writes have met another thread. 0 for never."_s) \
+    v(Unsigned, pauseFactorAfterSettlingMap, 20, Normal, "A Map or a Set is not striped again for this many times as long as it took to put its entries back in order."_s) \
+    v(Bool, useClockToOrderMapEntries, true, Normal, "If false, threads that add to a striped Map or Set take numbers from one counter, as they do where the clock is coarse."_s) \
     v(Unsigned, sleepAroundThreadLocks, 0, Normal, "With useJSThreads and assertions, a thread sleeps before one in this many locks and after as many unlocks, which makes races likely."_s) \
     v(Unsigned, validateCellLocks, 0, Normal, "With useJSThreads and assertions, 1 logs and 2 crashes on a use of an object's storage without its lock."_s) \
-    v(Bool, usePublicationBarrier, true, Normal, "Compiles a program with threads so that it can publish cells. Off is for measuring what that costs."_s) \
     v(Bool, trackPublication, false, Normal, "With useJSThreads, publishes cells even if no thread collects locally."_s) \
     v(Bool, publishFromHandles, true, Normal, "A native handle publishes its cell. Off is unsound, and for measuring what that costs."_s) \
     v(Unsigned, verifyPublication, 0, Normal, "1 logs and 2 crashes on a cell that another thread can reach and that has not been published."_s) \
@@ -535,7 +537,15 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, logLocalCollection, false, Normal, nullptr) \
     v(Unsigned, minBytesToMarkInBatches, 128 * MB, Normal, "a compiled program with threads marks in batches if a collection expects to visit this much"_s) \
     v(Unsigned, maxEdenSizePerJSThread, 32 * MB, Normal, "most bytes that each allocating thread adds to what is allocated between two collections"_s) \
-    v(Unsigned, maxJSThreads, 4096, Normal, "threads that can be running at once in one VMGroup"_s) \
+    v(Unsigned, maxJSThreads, 4096, Normal, "most native threads that carry the Threads of one VMGroup"_s) \
+    v(Unsigned, jsThreadCarriers, 0, Normal, "Threads that wait share a VM once there are this many. 0 is one for each core."_s) \
+    v(Unsigned, jsThreadSpareCarriers, UINT_MAX, Normal, "further VMs for Threads that have waited long for their start, at most jsThreadCarriers"_s) \
+    v(Unsigned, jsThreadStacksPerCarrier, 4, Normal, "stacks that the Threads of one VM take turns on"_s) \
+    v(Unsigned, jsThreadTimeSlice, 2000, Normal, "microseconds for which a Thread may keep another of its VM waiting"_s) \
+    v(Unsigned, jsThreadStealDelay, 5, Normal, "microseconds for which new Threads are left to the carrier that made them"_s) \
+    v(Bool, useJSThreadLending, true, Normal, "A kernel thread whose VM has to wait goes on with another VM."_s) \
+    v(Bool, useJSThreadInlineJoin, true, Normal, "join() runs a Thread that has not started."_s) \
+    v(Bool, logJSThreadScheduler, false, Normal, "Print what the scheduler has done whenever no Thread is left."_s) \
     v(Bool, gcAtEnd, false, Normal, "If true, the jsc CLI will do a GC before exiting"_s) \
     v(Bool, forceGCSlowPaths, false, Normal, "If true, we will force all JIT fast allocations down their slow paths."_s) \
     v(Bool, forceDidDeferGCWork, false, Normal, "If true, we will force all DeferGC destructions to perform a GC."_s) \

@@ -298,9 +298,10 @@ ALWAYS_INLINE void JSArray::pushInline(JSGlobalObject* globalObject, JSValue val
         unsigned length = butterfly->publicLength();
         ASSERT(length <= butterfly->vectorLength());
         if (length < butterfly->vectorLength()) {
-            butterfly->contiguous().at(this, length).setWithoutWriteBarrier(value);
-            butterfly->setPublicLength(length + 1);
-            vm.writeBarrier(this, value);
+            vm.heap.storeWithBarrier(this, value, [=, this]() ALWAYS_INLINE_LAMBDA {
+                butterfly->contiguous().at(this, length).setWithoutWriteBarrier(value);
+                butterfly->setPublicLength(length + 1);
+            });
             return;
         }
 

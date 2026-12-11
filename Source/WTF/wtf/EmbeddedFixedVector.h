@@ -36,7 +36,7 @@
 
 namespace WTF {
 
-DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(EmbeddedFixedVector);
+DECLARE_BUFFER_ALLOCATOR_WITH_HEAP_IDENTIFIER(EmbeddedFixedVector);
 
 template<typename T, typename Malloc = EmbeddedFixedVectorMalloc>
 class EmbeddedFixedVector final : public TrailingArray<EmbeddedFixedVector<T, Malloc>, T> {
@@ -48,33 +48,33 @@ public:
 
     static UniqueRef<EmbeddedFixedVector> create(unsigned size)
     {
-        return UniqueRef { *new (NotNull, Malloc::malloc(Base::allocationSize(size))) EmbeddedFixedVector(size) };
+        return UniqueRef { *new (NotNull, allocate(Base::allocationSize(size))) EmbeddedFixedVector(size) };
     }
 
     static UniqueRef<EmbeddedFixedVector> create(std::initializer_list<T> initializerList)
     {
-        return UniqueRef { *new (NotNull, Malloc::malloc(Base::allocationSize(initializerList.size()))) EmbeddedFixedVector(initializerList) };
+        return UniqueRef { *new (NotNull, allocate(Base::allocationSize(initializerList.size()))) EmbeddedFixedVector(initializerList) };
     }
 
     template<typename U, size_t Extent>
     static UniqueRef<EmbeddedFixedVector> create(std::span<U, Extent> span)
     {
         unsigned size = Checked<uint32_t> { span.size() };
-        return UniqueRef { *new (NotNull, Malloc::malloc(Base::allocationSize(size))) EmbeddedFixedVector(span) };
+        return UniqueRef { *new (NotNull, allocate(Base::allocationSize(size))) EmbeddedFixedVector(span) };
     }
 
     template<typename InputIterator>
     static UniqueRef<EmbeddedFixedVector> create(InputIterator first, InputIterator last)
     {
         unsigned size = Checked<uint32_t> { std::distance(first, last) };
-        return UniqueRef { *new (NotNull, Malloc::malloc(Base::allocationSize(size))) EmbeddedFixedVector(size, first, last) };
+        return UniqueRef { *new (NotNull, allocate(Base::allocationSize(size))) EmbeddedFixedVector(size, first, last) };
     }
 
     template<size_t inlineCapacity, typename OverflowHandler, size_t minCapacity, typename VectorMalloc>
     static UniqueRef<EmbeddedFixedVector> createFromVector(const Vector<T, inlineCapacity, OverflowHandler, minCapacity, VectorMalloc>& other)
     {
         unsigned size = Checked<uint32_t> { other.size() }.value();
-        return UniqueRef { *new (NotNull, Malloc::malloc(Base::allocationSize(size))) EmbeddedFixedVector(size, other.begin(), other.end()) };
+        return UniqueRef { *new (NotNull, allocate(Base::allocationSize(size))) EmbeddedFixedVector(size, other.begin(), other.end()) };
     }
 
     template<size_t inlineCapacity, typename OverflowHandler, size_t minCapacity, typename VectorMalloc>
@@ -82,30 +82,30 @@ public:
     {
         auto container = WTF::move(other);
         unsigned size = Checked<uint32_t> { container.size() }.value();
-        return UniqueRef { *new (NotNull, Malloc::malloc(Base::allocationSize(size))) EmbeddedFixedVector(size, std::move_iterator { container.begin() }, std::move_iterator { container.end() }) };
+        return UniqueRef { *new (NotNull, allocate(Base::allocationSize(size))) EmbeddedFixedVector(size, std::move_iterator { container.begin() }, std::move_iterator { container.end() }) };
     }
 
     static UniqueRef<EmbeddedFixedVector> createFilled(unsigned size, const T& value)
     {
-        return UniqueRef { *new (NotNull, Malloc::malloc(Base::allocationSize(size))) EmbeddedFixedVector(FillWith { }, size, value) };
+        return UniqueRef { *new (NotNull, allocate(Base::allocationSize(size))) EmbeddedFixedVector(FillWith { }, size, value) };
     }
 
     template<typename... Args>
     static UniqueRef<EmbeddedFixedVector> createWithSizeAndConstructorArguments(unsigned size, Args&&... args)
     {
-        return UniqueRef { *new (NotNull, Malloc::malloc(Base::allocationSize(size))) EmbeddedFixedVector(size, std::forward<Args>(args)...) };
+        return UniqueRef { *new (NotNull, allocate(Base::allocationSize(size))) EmbeddedFixedVector(size, std::forward<Args>(args)...) };
     }
 
     template<std::invocable<size_t> Generator>
     static UniqueRef<EmbeddedFixedVector> createWithSizeFromGenerator(unsigned size, NOESCAPE const Generator& generator)
     {
-        return UniqueRef { *new (NotNull, Malloc::malloc(Base::allocationSize(size))) EmbeddedFixedVector(size, generator) };
+        return UniqueRef { *new (NotNull, allocate(Base::allocationSize(size))) EmbeddedFixedVector(size, generator) };
     }
 
     template<std::invocable<size_t> FailableGenerator>
     static std::unique_ptr<EmbeddedFixedVector> createWithSizeFromFailableGenerator(unsigned size, NOESCAPE const FailableGenerator& generator)
     {
-        auto result = std::unique_ptr<EmbeddedFixedVector> { new (NotNull, Malloc::malloc(Base::allocationSize(size))) EmbeddedFixedVector(typename Base::Failable { }, size, generator) };
+        auto result = std::unique_ptr<EmbeddedFixedVector> { new (NotNull, allocate(Base::allocationSize(size))) EmbeddedFixedVector(typename Base::Failable { }, size, generator) };
         if (result->size() != size)
             return nullptr;
         return result;
@@ -114,7 +114,7 @@ public:
     template<typename SizedRange, typename Mapper>
     static UniqueRef<EmbeddedFixedVector> map(unsigned size, SizedRange&& range, NOESCAPE const Mapper& mapper)
     {
-        return UniqueRef { *new (NotNull, Malloc::malloc(Base::allocationSize(size))) EmbeddedFixedVector(size, std::forward<SizedRange>(range), mapper) };
+        return UniqueRef { *new (NotNull, allocate(Base::allocationSize(size))) EmbeddedFixedVector(size, std::forward<SizedRange>(range), mapper) };
     }
 
     UniqueRef<EmbeddedFixedVector> clone() const
@@ -134,6 +134,19 @@ public:
     }
 
 private:
+    static void* allocate(size_t size)
+    {
+        // One of plain numbers is a table that the engine makes once and relies on, with its length in front. One of anything else but JSValues may hold pointers, as an object does.
+        if constexpr (isPlainNumbers<T>)
+            return MallocForTables<Malloc>::malloc(size);
+#if BUSE(HARDENED_MALLOC)
+        else if constexpr (std::is_same_v<MallocForElements<T, Malloc>, ValuesMalloc>)
+            return FixedValuesMalloc::malloc(size);
+#endif
+        else
+            return WTF_MALLOC_FOR_CLASS_WITH_ALLOCATOR(EmbeddedFixedVector, Malloc, size);
+    }
+
     explicit EmbeddedFixedVector(unsigned size)
         : Base(size)
     {

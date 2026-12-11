@@ -370,8 +370,9 @@ static PropertyAnswer classifyFieldRead(const ReadQuery& query, Object& object, 
     if (isAccessor && representation != SlotRepresentation::JSValue && representation != SlotRepresentation::Cell && representation != SlotRepresentation::Cell32 && representation != SlotRepresentation::OptionalCell32)
         return PropertyAnswer::uncacheable(SlotAccess::Read);
     PropertyAnswer answer { .kind = isAccessor ? PropertyAnswerKind::FieldAccessor : PropertyAnswerKind::Field, .isOwn = true, .field = &field };
-    if (!field.canLeaveSlot())
+    if (!field.canLeaveSlot() || object.isSlim())
         return answer;
+
     bool mayExistWithoutStorage = field.flags & fieldMayExistWithoutStorage;
     bool canNameHolder = !isPreparedBeforeLookups(query.globalObject->vm(), query.uid);
     ExtraPropertyLookupResult amongExtraProperties = lookUpExtraProperty(query.globalObject->vm(), object.compiledStructure(), query.uid, query.mode).result;
@@ -1072,7 +1073,7 @@ static PropertyAnswer classifyExtraPropertyAddition(const StoreQuery& query, Obj
     if (!extraPropertiesAfter || (before->hasExtraProperties() && !extraPropertiesBefore) || extraPropertiesAfter->previousID() != (extraPropertiesBefore ? extraPropertiesBefore : Instance::of(before->realm())->realm.emptyExtraPropertiesStructure))
         return uncacheableOnce(access);
     OutOfLineStorageChange storageChange = OutOfLineStorageChange::Stays;
-    if (!before->hasExtraProperties() && (lookup.offset || extraPropertiesAfter->typeInfoBlob() != JSFinalObject::defaultTypeInfoBlob()))
+    if (!before->hasExtraProperties() && (lookup.offset || !TypeInfoBlob::differOnlyInCellState(extraPropertiesAfter->typeInfoBlob(), JSFinalObject::defaultTypeInfoBlob())))
         storageChange = OutOfLineStorageChange::Unsupported;
     else if (before->hasExtraProperties() && !isInlineOffset(lookup.offset))
         storageChange = outOfLineStorageChange(extraPropertiesBefore, extraPropertiesAfter, lookup.offset);
@@ -1098,6 +1099,9 @@ PropertyAnswer classifyCompiledObjectStore(const StoreQuery& query, Object& obje
     SlotAccess access = accessFor(query.mode);
     if (isNeverCachedName(vm, query.uid) || !isCompiledObject(&object))
         return uncacheableOnce(access);
+    // The stubs that store read the order word.
+    if (object.isSlim())
+        return PropertyAnswer::uncacheable(access);
     if (const FieldData* field = object.fieldNamed(object.state(), query.uid))
         return classifyFieldStore(query, object, *field);
     ExtraPropertyLookup lookup = lookUpExtraProperty(vm, object.compiledStructure(), query.uid, ChainWalkMode::MayAllocate);
@@ -1125,7 +1129,7 @@ static PropertyAnswer classifyCompiledObjectDeletion(const DeletionQuery& query)
     constexpr SlotAccess access = SlotAccess::Delete;
     VM& vm = query.globalObject->vm();
     const CompiledStructure* before = compiledObjectStructureOrNull(query.structureBefore);
-    if (!before || !isCompiledObject(query.base))
+    if (!before || !isCompiledObject(query.base) || uncheckedDowncast<Object>(query.base)->isSlim())
         return PropertyAnswer::uncacheable(access);
     Object& object = *uncheckedDowncast<Object>(query.base);
     if (const FieldData* field = object.fieldNamed(object.state(), query.uid))
@@ -1339,7 +1343,7 @@ const FieldData* findFieldReadByGetter(const Object& object, JSObject* getter, U
         return nullptr;
     FunctionID function;
     if (getter->type() == SlimClosureType)
-        function = uncheckedDowncast<SlimClosure>(static_cast<JSCell*>(getter))->function();
+        function = SlimClosure::from(static_cast<JSCell*>(getter))->function();
     else if (isCompiledClosure(getter))
         function = uncheckedDowncast<Closure>(getter)->function();
     else

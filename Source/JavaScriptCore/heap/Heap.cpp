@@ -37,6 +37,7 @@
 #include "CodeBlock.h"
 #include "CodeBlockSetInlines.h"
 #include "CollectingScope.h"
+#include "CollectionPacer.h"
 #include "CompleteSubspaceInlines.h"
 #include "CollectorInlines.h"
 #include "ConservativeRoots.h"
@@ -389,7 +390,10 @@ Heap::Heap(VM& vm, HeapType heapType)
     , webAssemblyTagHeapCellType(IsoHeapCellType::Args<JSWebAssemblyTag>())
 #endif
     // AlignedMemoryAllocators
-    , fastMallocAllocator(makeUnique<FastMallocAlignedMemoryAllocator>())
+    , fastMallocAllocator(makeUnique<FastMallocAlignedMemoryAllocator>(FastMallocAlignedMemoryAllocator::Purpose::Auxiliary))
+#if BUSE(HARDENED_MALLOC)
+    , fastMallocCellAllocator(makeUnique<FastMallocAlignedMemoryAllocator>(FastMallocAlignedMemoryAllocator::Purpose::Cells))
+#endif
     , primitiveGigacageAllocator(makeUnique<GigacageAlignedMemoryAllocator>(Gigacage::Primitive))
     , structureAllocator(makeUnique<StructureAlignedMemoryAllocator>())
     , cagedAllocator(MarkedBlockCage::isEnabled() ? makeUnique<CagedAlignedMemoryAllocator>(vm.isThreadVM() ? &vm.rootVM().heap.cage() : nullptr) : nullptr)
@@ -399,6 +403,12 @@ Heap::Heap(VM& vm, HeapType heapType)
     , auxiliarySpace("Auxiliary"_s, *this, auxiliaryHeapCellType, fastMallocAllocator.get()) // Hash:0x96255ba1
     , immutableButterflyAuxiliarySpace("ImmutableButterfly JSCellWithIndexingHeader"_s, *this, immutableButterflyHeapCellType, cellAllocator()) // Hash:0xaadcb3c1
     , cellSpace("JSCell"_s, *this, cellHeapCellType, cellAllocator()) // Hash:0xadfb5a79
+#if BUSE(HARDENED_MALLOC)
+    , arrayWithStorageCellSpace("JSArray with storage"_s, *this, cellHeapCellType, cellAllocator())
+    , bigIntCellSpace("JSBigInt"_s, *this, cellHeapCellType, cellAllocator())
+    , savedFrameCellSpace("AOT SavedFrame"_s, *this, cellHeapCellType, cellAllocator())
+    , compactTableCellSpace("AOT CompactTable"_s, *this, cellHeapCellType, cellAllocator())
+#endif
     , destructibleObjectSpace("JSDestructibleObject"_s, *this, destructibleObjectHeapCellType, cellAllocator()) // Hash:0x4f5ed7a9
     FOR_EACH_JSC_COMMON_ISO_SUBSPACE(INIT_SERVER_ISO_SUBSPACE)
     FOR_EACH_JSC_STATIC_STRUCTURE_ISO_SUBSPACE(INIT_SERVER_STRUCTURE_ISO_SUBSPACE)
@@ -423,11 +433,16 @@ Heap::Heap(VM& vm, HeapType heapType)
     size_t memoryAboveCriticalThreshold = static_cast<size_t>(static_cast<double>(m_ramSize) * (1.0 - Options::criticalGCMemoryThreshold()));
     m_maxEdenSizeWhenCritical = memoryAboveCriticalThreshold / 4;
 
+    if (Options::runsCompiledImage() && Options::useGenerationalGC() && !VM::isInMiniMode() && m_localCollector && !threadsEnabled())
+        m_collector->m_pacer = makeUnique<CollectionPacer>(m_minBytesPerCycle / 2);
+
     m_validatesCellVisits = Options::verifyGC();
 
     if (Publication::isTracked()) [[unlikely]] {
         m_threadLocalCollector = makeUnique<LocalCollector>(*this);
-        m_barrierThreshold = std::max(m_barrierThreshold, sharedThreshold);
+        m_barrierThreshold = m_mutatorShouldBeFenced ? tautologicalThresholdWithLocalStates : localCollector() ? sharedThreshold : blackThreshold;
+        if (g_stateOfNewCells != CellState::LocalWhite)
+            g_stateOfNewCells = CellState::LocalWhite;
     }
 }
 
@@ -464,7 +479,13 @@ MarkedBlockCage& Heap::cage()
 
 AlignedMemoryAllocator* Heap::cellAllocator()
 {
-    return MarkedBlockCage::isEnabled() ? static_cast<AlignedMemoryAllocator*>(cagedAllocator.get()) : fastMallocAllocator.get();
+    if (MarkedBlockCage::isEnabled())
+        return cagedAllocator.get();
+#if BUSE(HARDENED_MALLOC)
+    return fastMallocCellAllocator.get();
+#else
+    return fastMallocAllocator.get(); // Directories of one allocator take each other's empty blocks.
+#endif
 }
 
 void Heap::dumpHeapStatisticsAtVMDestruction()
@@ -765,7 +786,7 @@ void Heap::protect(JSValue k)
 
     Heap& heap = vm().rootVM().heap;
     ASSERT(isCollectedWith(k.asCell()->heap()));
-    if (threadsEnabled()) [[unlikely]]
+    if (hasLocalStates()) [[unlikely]]
         Publication::willHoldInHandle(vm(), k);
     SharedStateLocker locker { heap.m_threadLock };
     heap.m_protectedValues.add(k.asCell());
@@ -1596,7 +1617,7 @@ void Heap::addToRememberedSet(const JSCell* constCell)
             
             RELEASE_ASSERT(m_collectionScope && m_collectionScope.value() == CollectionScope::Full);
             
-            if (cell->atomicCompareExchangeCellStateStrong(CellState::PossiblyBlack, m_threadLocalCollector ? CellState::PossiblyGrey : CellState::DefinitelyWhite) == CellState::PossiblyBlack) {
+            if (cell->atomicCompareExchangeCellStateStrong(CellState::PossiblyBlack, CellState::DefinitelyWhite) == CellState::PossiblyBlack) {
                 // Now we protect against this race:
                 //
                 //     1) Object starts out black + unmarked.
@@ -1636,7 +1657,11 @@ void Heap::addToRememberedSet(const JSCell* constCell)
     // race with the collector here. If we win then this is accurate because the object _will_
     // get scanned again. If we lose then someone else will barrier the object again. That would
     // be unfortunate but not the end of the world.
-    cell->setCellState(CellState::PossiblyGrey);
+    if (threadsEnabled() && !m_mutatorShouldBeFenced) [[unlikely]] {
+        // Another thread may have remembered it and then tagged it.
+        cell->atomicCompareExchangeCellStateStrong(CellState::PossiblyBlack, CellState::PossiblyGrey);
+    } else
+        cell->setCellState(CellState::PossiblyGrey);
     m_mutatorMarkStack->append(cell);
 }
 
@@ -2937,6 +2962,9 @@ void Heap::willStartCollection(CollectionScope scope)
         m_bytesAllocatedBeforeLastEdenCollect = totalBytesAllocatedThisCycle();
     }
 
+    if (CollectionPacer* pacer = m_collector->pacer())
+        pacer->willCollect(bytesAllocated);
+
     if (m_edenActivityCallback)
         m_edenActivityCallback->willCollect();
 
@@ -3098,6 +3126,18 @@ void Heap::updateAllocationLimits()
             ASSERT(currentHeapSize >= m_sizeAfterLastFullCollect);
             m_fullActivityCallback->didAllocate(*this, currentHeapSize - m_sizeAfterLastFullCollect);
         }
+    }
+
+    if (CollectionPacer* pacer = m_collector->pacer()) {
+        pacer->didCollect({
+            .scope = *m_collectionScope,
+            .bytesAllocated = totalBytesAllocatedThisCycle(),
+            .cellBytes = cellBytes,
+            .heapSize = currentHeapSize,
+            .maxHeapSize = m_maxHeapSize,
+            .fullCollectionIsDue = m_shouldDoFullCollection,
+        });
+        m_shouldDoFullCollection |= pacer->fullCollectionIsWorthwhile();
     }
 
     m_sizeAfterLastCollect = currentHeapSize;
@@ -3433,8 +3473,8 @@ void Heap::rememberSlowPath(const JSCell* from, JSCell* to)
             return;
         addToRememberedSet(from);
     }
-    if (m_threadLocalCollector && from->cellState() == CellState::PossiblyGrey && !LocalCollector::isShared(from)) [[unlikely]]
-        from->setCellState(CellState::LocalGrey);
+    if (localCollector() && isWithinThreshold(from->cellState(), sharedThreshold) && !LocalCollector::isShared(from)) [[unlikely]]
+        from->setCellState(from->cellState() == CellState::DefinitelyWhite ? CellState::LocalWhite : CellState::LocalGrey);
 }
 
 NEVER_INLINE void Heap::writeBarrierSlowPath(const JSCell* from)
@@ -3451,12 +3491,18 @@ NEVER_INLINE void Heap::writeBarrierSlowPath(const JSCell* from, JSCell* to)
     rememberSlowPath(from, to);
 }
 
+void Heap::publishBeforeStore(const JSCell* from, JSCell* to)
+{
+    Publication::willStoreSlow(vm(), from, to);
+}
+
 void Heap::storeSlowPath(const JSCell* from, JSCell* to, void* slot)
 {
-    if (m_threadLocalCollector) [[unlikely]]
+    if (m_threadLocalCollector && to) [[unlikely]]
         Publication::willStoreSlow(vm(), from, to, slot);
     __atomic_store_n(static_cast<JSCell**>(slot), to, __ATOMIC_RELAXED);
-    rememberSlowPath(from, to);
+    if (to)
+        rememberSlowPath(from, to);
 }
 
 StoredCellLog& Heap::storedCellLog()
@@ -3468,6 +3514,10 @@ StoredCellLog& Heap::storedCellLog()
 
 bool Heap::isOutsideCage(AlignedMemoryAllocator* allocator) const
 {
+#if BUSE(HARDENED_MALLOC)
+    if (allocator == fastMallocCellAllocator.get())
+        return true;
+#endif
     return allocator == fastMallocAllocator.get() || allocator == primitiveGigacageAllocator.get();
 }
 
@@ -3639,8 +3689,14 @@ ALWAYS_INLINE void Heap::collectIfNecessaryOrDeferImpl(GCDeferralContext* deferr
         }
 #endif
 
-        if (bytesAllocatedThisCycle <= bytesAllowedThisCycle)
-            return false;
+        if (bytesAllocatedThisCycle <= bytesAllowedThisCycle) {
+            // While memory is critical every collection is a full one, which the pacer does not plan for.
+            CollectionPacer* pacer = m_collector->pacer();
+            if (!pacer || isCritical || !pacer->shouldCollect(bytesAllocatedThisCycle - m_lastOversizedAllocationThisCycle))
+                return false;
+            dataLogLnIf(logRequestGC, "Requesting GC early, bytes allocated this cycle: ", bytesAllocatedThisCycle);
+            return true;
+        }
 
         // We don't want to GC if the last oversized allocation makes up too much of the memory allocated this cycle since it's likely
         //  that object is still live and doesn't give us much indication about how much memory we could actually reclaim. That said,
@@ -4147,7 +4203,9 @@ void Heap::setMutatorShouldBeFenced(bool value)
 {
     m_concurrentReaderCount.exchangeAdd(value - m_mutatorShouldBeFenced);
     m_mutatorShouldBeFenced = value;
-    m_barrierThreshold = value ? tautologicalThreshold : localCollector() ? sharedThreshold : blackThreshold;
+    m_barrierThreshold = value ? tautologicalThreshold : blackThreshold;
+    if (m_threadLocalCollector) [[unlikely]]
+        m_barrierThreshold = value ? tautologicalThresholdWithLocalStates : localCollector() ? sharedThreshold : blackThreshold;
 #if ENABLE(AOT)
     if (vm().hasCompiledCode())
         AOT::HeapHooks::didChangeBarrierThreshold(vm(), m_barrierThreshold, value);

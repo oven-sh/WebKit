@@ -31,7 +31,9 @@
 #include "JSLock.h"
 #include "JSObjectInlines.h"
 #include "ObjectConstructor.h"
+#include "ThreadCarrier.h"
 #include "ThreadMemory.h"
+#include "TopExceptionScope.h"
 #include "VMGroup.h"
 #include "VMManager.h"
 #include "VMTrapsInlines.h"
@@ -121,12 +123,43 @@ WaiterListManager& WaiterListManager::singleton()
 }
 
 template <typename ValueType>
+static NEVER_INLINE WaiterListManager::WaitSyncResult parkInWaiterList(VM& vm, WaiterList& list, ValueType* ptr, ValueType expectedValue, Seconds timeout)
+{
+    using enum WaiterListManager::WaitSyncResult;
+    Ref waiter = adoptRef(*new Waiter(&vm));
+    waiter->parker = &ThreadParker::current(vm);
+    Locker locker { list.lock };
+    if (WTF::atomicLoad(ptr) != expectedValue)
+        return NotEqual;
+    list.addLast(locker, waiter);
+    ThreadParker::Result result;
+    {
+        DropLockForScope dropLock { locker };
+        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+        ++ThreadCarrier::of(vm).numberOfOpenWaits;
+        result = waiter->parker->park(vm, MonotonicTime::timePointFromNow(timeout));
+        --ThreadCarrier::of(vm).numberOfOpenWaits;
+        EXCEPTION_ASSERT_UNUSED(scope, !!scope.exception() == (result == ThreadParker::Result::Terminated));
+    }
+    bool wasNotified = !waiter->isOnList();
+    if (!wasNotified)
+        list.findAndRemove(locker, waiter);
+    else if (result != ThreadParker::Result::Woken)
+        waiter->parker->consumeUnpark(vm);
+    return result == ThreadParker::Result::Terminated ? Terminated : wasNotified ? OK : TimedOut;
+}
+
+template <typename ValueType>
 WaiterListManager::WaitSyncResult WaiterListManager::waitSyncImpl(VM& vm, ValueType* ptr, ValueType expectedValue, Seconds timeout)
 {
     dataLogLnIf(WaiterListsManagerInternal::verbose, "<WaiterListManager> <Thread:", Thread::currentSingleton(), "> waitSyncImpl starts totalWaiterCount=", totalWaiterCount());
 
-    if (threadsEnabled() && WTF::atomicLoad(ptr) != expectedValue)
-        return WaitSyncResult::NotEqual;
+    if (threadsEnabled()) [[unlikely]] {
+        if (WTF::atomicLoad(ptr) != expectedValue)
+            return WaitSyncResult::NotEqual;
+        if (vm.group()->hasThreads() && !vm.traps().isDeferringTermination())
+            return parkInWaiterList(vm, findOrCreateList(ptr), ptr, expectedValue, timeout);
+    }
 
     Ref<Waiter> syncWaiter = vm.syncWaiter();
     Ref<WaiterList> list = findOrCreateList(ptr);
@@ -311,6 +344,8 @@ void WaiterListManager::notifyWaiterImpl(const AbstractLocker& listLocker, Ref<W
         return;
     }
 
+    if (waiter->parker)
+        return waiter->parker->unpark(VMGroup::currentVM());
     waiter->condition().notifyOne();
 }
 

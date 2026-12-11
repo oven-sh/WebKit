@@ -71,7 +71,7 @@ inline JSCell::JSCell(VM&, Structure* structure)
     : JSCell(CreatingWellDefinedBuiltinCell, structure->id(), structure->typeInfoBlob())
 {
     ASSERT(!isCompilationThread());
-    ASSERT(m_cellState == CellState::DefinitelyWhite);
+    ASSERT(m_cellState == g_stateOfNewCells);
 
     // Note that in the constructor initializer list above, we are only using values
     // inside structure but not necessarily the structure pointer itself. All these
@@ -271,20 +271,21 @@ ALWAYS_INLINE void JSCell::setStructure(VM& vm, Structure* structure)
     ASSERT(!this->structure()
         || this->structure()->transitionWatchpointSetHasBeenInvalidated()
         || structure->id().decode() == structure);
-    m_structureID = structure->id();
-    m_flags = TypeInfo::mergeInlineTypeFlags(structure->typeInfo().inlineTypeFlags(), m_flags);
-    m_type = structure->typeInfo().type();
-    IndexingType newIndexingType = structure->indexingModeIncludingHistory();
-    if (m_indexingTypeAndMisc != newIndexingType) {
-        ASSERT(!(newIndexingType & ~AllArrayTypesAndHistory));
-        for (;;) {
-            IndexingType oldValue = m_indexingTypeAndMisc;
-            IndexingType newValue = (oldValue & ~AllArrayTypesAndHistory) | structure->indexingModeIncludingHistory();
-            if (WTF::atomicCompareExchangeWeakRelaxed(&m_indexingTypeAndMisc, oldValue, newValue))
-                break;
+    vm.heap.storeWithBarrier(this, structure, [=, this]() ALWAYS_INLINE_LAMBDA {
+        m_structureID = structure->id();
+        m_flags = TypeInfo::mergeInlineTypeFlags(structure->typeInfo().inlineTypeFlags(), m_flags);
+        m_type = structure->typeInfo().type();
+        IndexingType newIndexingType = structure->indexingModeIncludingHistory();
+        if (m_indexingTypeAndMisc != newIndexingType) {
+            ASSERT(!(newIndexingType & ~AllArrayTypesAndHistory));
+            for (;;) {
+                IndexingType oldValue = m_indexingTypeAndMisc;
+                IndexingType newValue = (oldValue & ~AllArrayTypesAndHistory) | structure->indexingModeIncludingHistory();
+                if (WTF::atomicCompareExchangeWeakRelaxed(&m_indexingTypeAndMisc, oldValue, newValue))
+                    break;
+            }
         }
-    }
-    vm.writeBarrier(this, structure);
+    });
 }
 
 inline const MethodTable* JSCell::methodTable() const

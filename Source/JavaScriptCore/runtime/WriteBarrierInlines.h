@@ -60,7 +60,7 @@ inline void WriteBarrierBase<T, Traits>::setEarlyValue(VM& vm, const JSCell* own
 inline void WriteBarrierBase<Unknown, RawValueTraits<Unknown>>::set(VM& vm, const JSCell* owner, JSValue value)
 {
     ASSERT(!Options::useConcurrentJIT() || !isCompilationThread());
-    if (value.isCell() && owner && value && isWithinThreshold(owner->cellState(), vm.heap.barrierThreshold())) [[unlikely]]
+    if (value.isCell() && owner && isWithinThreshold(owner->cellState(), vm.heap.barrierThreshold())) [[unlikely]]
         return vm.heap.storeSlowPath(owner, value.asCell(), &m_value);
     updateEncodedJSValueConcurrent(m_value, JSValue::encode(value));
 }

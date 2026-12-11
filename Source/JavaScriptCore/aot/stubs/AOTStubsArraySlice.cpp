@@ -9,9 +9,11 @@
 #if ENABLE(AOT)
 
 #include "AOTInstance.h"
+#include "AOTOwnership.h"
 #include "AOTRuntimeTable.h"
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
+#include "AOTStubsSharedArrays.h"
 #include "Butterfly.h"
 #include "ClonedArguments.h"
 #include "CompleteSubspace.h"
@@ -208,6 +210,10 @@ void generateArraySlice(StubAssembler& jit)
     static_assert(sizeOfArrayWithStorage(maxLengthForElementwiseCopy | 1, propertyRoomOfArray) <= MarkedSpace::largeCutoff && sizeof(JSArray) == MarkedSpace::sizeStep && !(propertyRoomOfArray % MarkedSpace::sizeStep));
 
     JumpList slowPath;
+    JumpList isHeld;
+    const bool locks = jit.options().sharesArrays && Ownership::isOn();
+    if (locks)
+        emitLockForReading(jit, array, result, scratch, isHeld);
     loadPristineArrayKind(jit, array, relativeShape, IndexingShapeMask);
     jit.sub32(TrustedImm32(Int32Shape), relativeShape);
     slowPath.append(jit.branch32(CCallHelpers::Above, relativeShape, TrustedImm32(ContiguousShape - Int32Shape)));
@@ -232,7 +238,7 @@ void generateArraySlice(StubAssembler& jit)
         hasReleasedCopy = jit.branchTestPtr(CCallHelpers::NonZero, storage);
     }
     Label isNotServed = jit.label();
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), storageAllocator);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.arrayWithStorageSpace)), storageAllocator);
     Jump isOne = jit.branch32(CCallHelpers::Equal, count, TrustedImm32(1));
 
     jit.urshift32(count, TrustedImm32(1), scratch);
@@ -269,6 +275,8 @@ void generateArraySlice(StubAssembler& jit)
     jit.addPtr(TrustedImm32(sizeof(IndexingHeader)), storage);
     storeHeaderAndButterfly(jit, scratch, storage, result);
     fenceAfterAllocation(jit);
+    if (locks)
+        emitUnlockAfterReading(jit, array, scratch);
     jit.returnToCaller();
 
     isOne.link(&jit);
@@ -338,6 +346,9 @@ void generateArraySlice(StubAssembler& jit)
     }
 
     slowPath.link(&jit);
+    if (locks)
+        emitUnlockAfterReading(jit, array, scratch);
+    isHeld.link(&jit);
     jit.callOperationAndReturn(isWhole ? Entry::operationAOTArrayCopy : Entry::operationAOTArraySlice, {
         .returns = OperationCall::Returns::Value,
         .saves = OperationCall::Saves::CallerSavedRegisters,
@@ -514,7 +525,7 @@ void generateCreateMappedArguments(StubAssembler& jit)
 
     jit.add32(TrustedImm32(wordsInFrontOfSlots + 1), capacity, scratch);
     jit.urshift32(TrustedImm32(1), scratch);
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), allocator);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.arrayWithStorageSpace)), allocator);
     jit.loadPtr(BaseIndex(allocator, scratch, CCallHelpers::TimesEight, CompleteSubspace::offsetOfAllocatorForSizeStep()), allocator);
     slowPath.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
     allocateCell(jit, result, allocator, scratch, slowPath);

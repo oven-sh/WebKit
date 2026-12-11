@@ -31,6 +31,7 @@ class JSSet;
 
 namespace AOT {
 
+class StripedTable;
 struct State;
 struct TableInImage;
 
@@ -41,7 +42,7 @@ public:
     static constexpr DestructionMode needsDestruction = DoesNotNeedDestruction;
 
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* subspaceFor(VM& vm) { return &vm.cellSpace(); }
+    static CompleteSubspace* subspaceFor(VM& vm) { return &vm.heap.compactTableSpace(); }
 
     enum class Width : uint8_t {
         None = 0,
@@ -53,6 +54,7 @@ public:
         Live,
         Replaced,
         Cleared,
+        Striped, // It passes for a table in the image, and a StripedTable has the entries. It will be Replaced.
     };
 
     enum class SlotKind : uint8_t {
@@ -181,6 +183,20 @@ public:
         return *at<JSCell*>(offsetOfUsed());
     }
     bool isLive() const { return m_status == Status::Live; }
+
+    std::atomic<StripedTable*>& placeOfStripes() const { return *at<std::atomic<StripedTable*>>(offsetOfIndex() + maxCapacityWithTags); }
+    // Needs no lock.
+    ALWAYS_INLINE StripedTable* stripes() const
+    {
+        auto isStriped = [&] { return at<std::atomic<Status>>(offsetOfStatus())->load(std::memory_order_acquire) == Status::Striped; };
+        if (!isStriped())
+            return nullptr;
+        StripedTable* stripes = placeOfStripes().load(std::memory_order_acquire);
+        return isStriped() ? stripes : nullptr;
+    }
+    void becomeStriped(VM&, JSObject* owner, StripedTable*);
+    void replaceStripes(VM&, JSObject* owner, size_t count, std::span<const uint32_t> deletedEntries, NOESCAPE const ScopedLambda<std::pair<JSValue, JSValue>(uint32_t)>& entryAt);
+
     bool isInImage() const
     {
         RELEASE_ASSERT(isLive());
@@ -635,7 +651,8 @@ private:
     std::optional<uint32_t> findString(JSGlobalObject*, JSString*) const;
     std::optional<uint32_t> findOtherKey(JSGlobalObject*, JSValue normalizedKey) const;
     bool hasStoredKey(JSValue) const;
-    Vector<uint32_t, 64> selectEntries(const CompactTable& other, KeyPresence) const;
+    using Entries = Vector<uint32_t, 64, CrashOnOverflow, 16, StorageMalloc>;
+    Entries selectEntries(const CompactTable& other, KeyPresence) const;
     static JSSet* tryCreateSetOfEntries(JSGlobalObject*, const CompactTable&, std::span<const uint32_t>, const CompactTable& second, std::span<const uint32_t> entriesOfSecond);
     std::optional<uint32_t> findInImage(JSGlobalObject*, JSString*) const;
     JS_EXPORT_PRIVATE JSValue valueInImage(uint32_t entry) const;
@@ -730,6 +747,8 @@ ALWAYS_INLINE void CompactTable::visitFields(CompactTable* table, Visitor& visit
         table->skipObsoleteSuccessors();
         if (JSCell* next = table->successor())
             visitor.appendUnbarriered(next);
+        else
+            visitor.appendUnbarriered(std::bit_cast<JSCell*>(table->stripes()));
         return;
     }
     if (table->isInImage())

@@ -288,9 +288,9 @@ public:
     void setPackedCell(VM& vm, uint16_t newFlags, JSCell* cell)
     {
         publicationFence();
-        m_packed = CompactPointerTuple<JSCell*, uint16_t> { cell, newFlags };
-        if (cell)
-            vm.writeBarrier(this, cell);
+        vm.heap.storeWithBarrier(this, cell, [=, this]() ALWAYS_INLINE_LAMBDA {
+            m_packed = CompactPointerTuple<JSCell*, uint16_t> { cell, newFlags };
+        });
     }
     void setSlot(VM& vm, JSValue value) { m_slot.set(vm, this, value); }
     void clearSlot() { m_slot.clear(); }

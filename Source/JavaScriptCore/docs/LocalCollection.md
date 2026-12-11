@@ -56,7 +56,8 @@ state at birth, or `useSuspensionOfLocalCollection` off.
 
 ## What is missing
 
-- Operations that the compiler finds confined are not known to publish, so a program has to be compiled with `--aot-testing=ShareEverything`.
+- Operations that the compiler finds confined are not known to publish, so a program has to be compiled with `--aot-testing=PublishCells`, which finds none.
 - A bare pointer to a cell in native memory does not publish it.
 - The root's VM, and a VM that has run the interpreter or WebAssembly, do not collect locally.
-- A barrier without a value scans a shared owner, so a loop of bulk stores into a long shared array is quadratic.
+- A barrier without a value scans a shared owner. The stores that the verifier has seen to need that publish first, but others may remain.
+- A Thread without an event loop publishes the frame that awaits `asyncJoin()` or `waitAsync()`.

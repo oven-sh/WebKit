@@ -32,6 +32,7 @@
 #include "AOTObjectModel.h"
 #include "AOTOperationData.h"
 #include "AOTOperationScope.h"
+#include "AOTOwnership.h"
 #include "AOTPoisonedCell.h"
 #include "AOTPrimitives.h"
 #include "AOTProgramStrings.h"
@@ -56,6 +57,7 @@
 #include "JSArrayBuffer.h"
 #include "JSCInlines.h"
 #include "LocalCollector.h"
+#include "ThreadCarrier.h"
 #include "JSInternalFieldObjectImpl.h"
 #include "JSMap.h"
 #include "JSPromise.h"
@@ -102,6 +104,7 @@ static void pollInCallStub(VM& vm, JSGlobalObject* globalObject, ThrowScope& sco
 {
     if (std::bit_cast<uintptr_t>(callerStackPointer) & pollBeforeEnteringIsSafepoint) {
         callerStackPointer = std::bit_cast<void*>(std::bit_cast<uintptr_t>(callerStackPointer) - pollBeforeEnteringIsSafepoint);
+        ThreadCarrier::preemptIfRequested(vm);
         vm.traps().handleTrapsIfNeeded(VMTraps::NeedSafepoint);
         RETURN_IF_EXCEPTION(scope, void());
     }
@@ -143,7 +146,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryHoldListForBurst, size_t, (Inst
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPauseBurst, size_t, (Instance* instance, uint32_t mayStop))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTPauseBurst);
-    if (LoopHolds::isAnyWanted() || vm.traps().needHandling(VMTraps::AsyncEvents & ~VMTraps::NeedSafepoint) || vm.hasTerminationRequest() || vm.traps().needsOutOfMemoryError() || vm.aotState().hasPostedChainChanges.load())
+    if (LoopHolds::isAnyWanted() || ThreadCarrier::wantsPreemption(vm) || vm.traps().needHandling(VMTraps::AsyncEvents & ~VMTraps::NeedSafepoint) || vm.hasTerminationRequest() || vm.traps().needsOutOfMemoryError() || vm.aotState().hasPostedChainChanges.load())
         return false;
     bool goesOn = !vm.traps().needHandling(VMTraps::NeedSafepoint) || (mayStop && LoopHolds::stopAtSafepoint(vm));
     scope.assertNoException();
@@ -154,6 +157,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPollSlow, void, (Instance* instance))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTPollSlow);
     bool leavesOwedError = std::exchange(instance->runtime.exceptions.pollLeavesOwedError, 0);
+    ThreadCarrier::preemptIfRequested(vm);
     vm.traps().handleTraps(VMTraps::AsyncEvents);
     OPERATION_RETURN_IF_EXCEPTION(scope);
     vm.throwTerminationExceptionIfNeeded();
@@ -166,6 +170,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPollSlow, void, (Instance* instance))
 JSC_DEFINE_JIT_OPERATION(operationAOTPollAtPrologue, void*, (Instance* instance, uint8_t* returnAddress))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTPollAtPrologue);
+    ThreadCarrier::preemptIfRequested(vm);
     vm.traps().handleTrapsIfNeeded(VMTraps::NeedSafepoint);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     {
@@ -488,7 +493,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTCheckFreshResult, void, (Instance*
         finding = "the result is the first argument"_s;
     else if (!returned.cells.add(cell).isNewEntry)
         finding = "an earlier call that is also declared fresh returned the same object"_s;
-    else if (collections == collectionsBefore && !heap.collectionScope() && cell->cellState() != CellState::DefinitelyWhite && !(heap.localCollector() && LocalCollector::isShared(cell)))
+    else if (collections == collectionsBefore && !heap.collectionScope() && cell->cellState() != CellState::DefinitelyWhite
+        && ((Ownership::tagOf(cell) < Ownership::Unowned && !hasLocalStates()) || heap.isMarked(cell)) && !(heap.localCollector() && LocalCollector::isShared(cell)))
         finding = "the result survived a collection that ended before the call"_s;
     if (finding.isNull())
         return;

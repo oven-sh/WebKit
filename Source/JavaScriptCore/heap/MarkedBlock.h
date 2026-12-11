@@ -266,6 +266,7 @@ public:
             
         CellAttributes m_attributes;
         bool m_isFreeListed { false };
+        std::atomic<bool> m_hasNotedNeedsDestruction { false }; // Implies the directory's destructible bit, which takes a lock to reach.
         uint16_t m_decommittedPages { 0 }; // bit i set: OS page i of the block is decommitted
         uint16_t m_zeroPagesDuringSweep { 0 }; // The pages that were decommitted, and so all zero, when the sweep in progress began.
         HeapVersion m_markingVersionAtLastSweep; // A full collection is what moves MarkedSpace::markingVersion() on.
@@ -412,7 +413,8 @@ public:
     static_assert(endAtom - firstPayloadRegionAtom == numberOfPayloadAtoms);
 
     enum class IsFirstInDirectory : bool { No, Yes };
-    static MarkedBlock::Handle* tryCreate(Heap&, AlignedMemoryAllocator*, IsFirstInDirectory);
+    // Where there is no blockSpace, the allocator is asked for it.
+    static MarkedBlock::Handle* tryCreate(Heap&, AlignedMemoryAllocator*, IsFirstInDirectory, void* blockSpace = nullptr);
         
     Handle& handle();
     const Handle& handle() const;

@@ -6,6 +6,7 @@
 #include "config.h"
 #include "JSObject.h"
 
+#include "AOTOwnership.h"
 #include "JSCInlines.h"
 #include "PropertyNameArray.h"
 #include "Publication.h"
@@ -116,7 +117,7 @@ unsigned JSObject::getArrayLengthWithThreads() const
         return 0;
     if (const Butterfly* butterfly = header.tryLoadButterfly()) [[likely]]
         return loadPublicLength(butterfly);
-    SharedCellLocker locker { this };
+    AOT::Ownership::OneElementLocker locker { this };
     return butterfly()->publicLength();
 }
 
@@ -131,13 +132,13 @@ JSValue JSObject::tryGetIndexQuicklyWithThreads(unsigned index, ArrayProfile* ar
         return canGetIndexQuicklyForTypedArray(index) ? getIndexQuicklyForTypedArray(index, arrayProfile) : JSValue();
     if (auto element = tryLoadElement(this, index)) [[likely]]
         return *element;
-    SharedCellLocker locker { this };
+    AOT::Ownership::OneElementLocker locker { this };
     return tryGetIndexQuicklyImpl(index, arrayProfile);
 }
 
 bool JSObject::tryOverwriteElement(VM& vm, unsigned index, JSValue value)
 {
-    SharedCellLocker locker { this };
+    AOT::Ownership::OneElementLocker locker { this };
     IndexingType mode = indexingMode();
     if (!hasIndexedProperties(mode) || isCopyOnWrite(mode) || ThreadLocks::isBorrowedForReading(ThreadLocks::wordOf(this)))
         return false;

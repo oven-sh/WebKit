@@ -48,7 +48,6 @@ Jump branchIfOwnerIsInFrame(StubAssembler& jit, GPRReg scratch)
 #endif
 }
 
-// Does what Heap::addToRememberedSet() does for a black owner while no collector runs concurrently. Falls through when the segment is full, which the operation handles.
 // LocalCollector::isShared(). Its callers have no register to spare.
 static Jump branchOnSharedBit(StubAssembler& jit, CCallHelpers::ResultCondition condition, GPRReg cell)
 {
@@ -86,12 +85,12 @@ static Jump branchOnSharedBit(StubAssembler& jit, CCallHelpers::ResultCondition 
 
 static Jump branchIfKnownToBeLocal(StubAssembler& jit, GPRReg cell)
 {
-    return jit.branchTest8(CCallHelpers::NonZero, Address(cell, JSCell::cellStateOffset()), TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite)));
+    return jit.branch8(CCallHelpers::Above, Address(cell, JSCell::cellStateOffset()), TrustedImm32(sharedThreshold));
 }
 
 JumpList branchIfPublished(StubAssembler& jit, GPRReg cell)
 {
-    if (!jit.options().usesThreads || !Options::usePublicationBarrier())
+    if (!jit.options().publishesCells)
         return { };
     Jump isLocal = branchIfKnownToBeLocal(jit, cell);
     Jump isShared = branchOnSharedBit(jit, CCallHelpers::NonZero, cell);
@@ -99,20 +98,40 @@ JumpList branchIfPublished(StubAssembler& jit, GPRReg cell)
     return isShared;
 }
 
+JumpList branchUnlessWhite(StubAssembler& jit, GPRReg cell)
+{
+    const Address state(cell, JSCell::cellStateOffset());
+    JumpList isWhite;
+    if (jit.options().publishesCells)
+        isWhite.append(jit.branch8(CCallHelpers::Equal, state, TrustedImm32(static_cast<int8_t>(CellState::LocalWhite))));
+    Jump isOther = jit.branch8(CCallHelpers::NotEqual, state, TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite)));
+    isWhite.link(&jit);
+    return isOther;
+}
+
+// For a cell that is not black and has no shared bit. That proves nothing while publication is suspended.
+static void noteThatCellIsLocal(StubAssembler& jit, GPRReg cell)
+{
+    Jump isUnknown = jit.branch32(CCallHelpers::NotEqual, Address(instanceGPR, AOT_INSTANCE_OFFSET(barrierThreshold)), TrustedImm32(sharedThreshold));
+    jit.store8(TrustedImm32(static_cast<int8_t>(CellState::LocalGrey)), Address(cell, JSCell::cellStateOffset()));
+    isUnknown.link(&jit);
+}
+
 // Nothing is marking. A grey cell is within sharedThreshold, and has been remembered.
 static void returnIfGrey(StubAssembler& jit, GPRReg owner)
 {
-    if (!jit.options().usesThreads)
+    if (!jit.options().publishesCells)
         return;
     const Address state(owner, JSCell::cellStateOffset());
     Jump isBlack = jit.branchTest8(CCallHelpers::Zero, state);
     Jump isShared = branchOnSharedBit(jit, CCallHelpers::NonZero, owner);
-    jit.store8(TrustedImm32(static_cast<int32_t>(CellState::LocalGrey)), state);
+    noteThatCellIsLocal(jit, owner);
     isShared.link(&jit);
     jit.returnToCaller();
     isBlack.link(&jit);
 }
 
+// Does what Heap::addToRememberedSet() does for a black owner while no collector runs concurrently. Falls through when the segment is full, which the operation handles.
 static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scratch)
 {
 #if CPU(X86_64)
@@ -129,7 +148,13 @@ static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scra
     jit.addPtr(TrustedImm32(1), Address(scratch, MutatorMarkStackLayout::offsetOfTopInSegment));
 #endif
     jit.storePtr(owner, BaseIndex(scratch, top, CCallHelpers::TimesEight, MutatorMarkStackLayout::offsetOfFirstCellInSegment));
-    jit.store8(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), Address(owner, JSCell::cellStateOffset()));
+    if (jit.options().usesThreads) {
+        // Another thread may have remembered it and then tagged it.
+        jit.move(TrustedImm32(static_cast<int32_t>(CellState::PossiblyBlack)), scratch);
+        jit.move(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), top);
+        jit.atomicStrongCAS8(scratch, top, Address(owner, JSCell::cellStateOffset()));
+    } else
+        jit.store8(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), Address(owner, JSCell::cellStateOffset()));
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.barriersExecuted)), scratch);
     jit.addPtr(TrustedImm32(1), Address(scratch));
     jit.returnToCaller();
@@ -166,9 +191,9 @@ static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scra
 
 static void returnUnlessOperationRemembers(StubAssembler& jit, GPRReg owner, GPRReg scratch)
 {
-    // A confined operation can have copied elements into it.
+    // An operation that fills a new array can have copied elements into it, and a frame that holds that can be shared.
     JumpList isPublishedArray;
-    if (jit.options().usesThreads) {
+    if (jit.options().publishesCells) {
         Jump isNoArray = jit.branchIfNotType(owner, ArrayType);
         isPublishedArray = branchIfPublished(jit, owner);
         isNoArray.link(&jit);
@@ -259,8 +284,7 @@ void generatePublish(StubAssembler& jit)
     done.append(branchIfKnownToBeLocal(jit, owner));
     ownerIsShared.append(branchOnSharedBit(jit, CCallHelpers::NonZero, owner));
     done.append(jit.branchTest8(CCallHelpers::Zero, state));
-    done.append(jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced))));
-    jit.store8(TrustedImm32(static_cast<int32_t>(CellState::LocalGrey)), state);
+    noteThatCellIsLocal(jit, owner);
     jit.returnToCaller();
 
     ownerIsShared.link(&jit);
@@ -291,7 +315,7 @@ void generateRememberElement(StubAssembler& jit)
     JumpList slowPath;
     JumpList done;
 
-    // What is confined has no other reader, so it is in time to publish behind the store.
+    // This finds a local value only if the test in front of the store is missing, which the verifier then reports.
     if (JumpList isPublished = branchIfPublished(jit, array); !isPublished.empty()) {
         JumpList needsNothing = jit.jump();
         isPublished.link(&jit);

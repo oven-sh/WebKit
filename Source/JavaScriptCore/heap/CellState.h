@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <JavaScriptCore/JSExportMacros.h>
 namespace JSC {
 
 // The CellState of a cell is a kind of hint about what the state of the cell is.
@@ -35,20 +36,25 @@ enum class CellState : uint8_t {
     PossiblyBlack = 0,
     
     // The object is in eden. During GC, this means that the object has not been marked yet.
-    DefinitelyWhite = 2,
+    DefinitelyWhite = 1,
 
     // This sorta means that the object is grey - i.e. it will be scanned. Or it could be white
     // during a full collection if its mark bit is clear. That would happen if it had been black,
     // got barriered, and we did a full collection.
-    PossiblyGrey = 1,
+    PossiblyGrey = 2,
 
-    // PossiblyGrey, and known not to be shared. See Publication.h.
-    LocalGrey = 3,
+    // Only while publication is tracked. To AOT::Ownership these are negative, and so no tag. See docs/Publication.md.
+    LocalWhite = 0x81,
+    LocalGrey = 0x82,
 };
 
 static constexpr unsigned blackThreshold = 0; // x <= blackThreshold means x is PossiblyOldOrBlack.
-static constexpr unsigned sharedThreshold = 1; // x <= sharedThreshold means that the cell may be black or shared.
+static constexpr unsigned sharedThreshold = 8; // x <= sharedThreshold means that the cell may be black or shared.
 static constexpr unsigned tautologicalThreshold = 100; // x <= tautologicalThreshold is always true.
+static constexpr unsigned tautologicalThresholdWithLocalStates = 0xfd;
+
+extern "C" JS_EXPORT_PRIVATE CellState g_stateOfNewCells;
+inline bool hasLocalStates() { return g_stateOfNewCells != CellState::DefinitelyWhite; }
 
 inline bool isWithinThreshold(CellState cellState, unsigned threshold)
 {

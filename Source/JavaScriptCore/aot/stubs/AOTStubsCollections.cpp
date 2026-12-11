@@ -13,6 +13,7 @@
 #include "AOTInstance.h"
 #include "AOTInstanceLayout.h"
 #include "AOTOperationData.h"
+#include "AOTPropertyCachesWords.h"
 #include "AOTRuntimeTable.h"
 #include "AOTSlotRepresentation.h"
 #include "AOTStubFrontEnds.h"
@@ -20,8 +21,10 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsBarriers.h"
 #include "AOTStubsHashTables.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPublication.h"
 #include "AOTStubsSharedArrays.h"
+#include "AOTStubsStrings.h"
 #include "AOTTrailingZeros.h"
 #include "AOTVector.h"
 #include "CellLockAssembler.h"
@@ -93,7 +96,7 @@ static bool insertsUnderLock(const StubAssembler& jit)
 static void unlockAfterInsertion(StubAssembler& jit, const HashTableRegisters& registers)
 {
     if (insertsUnderLock(jit))
-        CellLockAssembler::unlockWithoutBits(jit, registers.owner, registers.candidate);
+        Ownership::leaveOrUnlock(jit, registers.owner, registers.candidate);
 }
 
 static void returnConstant(StubAssembler& jit, JSValue value)
@@ -124,7 +127,8 @@ static void emitCallTableOperation(StubAssembler& jit, const HashTableRegisters&
     emitCallTableOperation(jit, registers.owner, registers.key, entry, value);
 }
 
-static void emitBarrierAndReturnOwner(StubAssembler& jit, const HashTableRegisters& registers, GPRReg cell)
+// A remembered table is visited as a whole, so one that was given no cell is not remembered. Empty `storedValues` stands for a cell.
+static void emitBarrierAndReturnOwner(StubAssembler& jit, const HashTableRegisters& registers, GPRReg cell, std::initializer_list<GPRReg> storedValues = { })
 {
     unlockAfterInsertion(jit, registers);
     ASSERT(registers.owner != gprOf(StubRegister::T9));
@@ -132,6 +136,13 @@ static void emitBarrierAndReturnOwner(StubAssembler& jit, const HashTableRegiste
     returnOwner(jit, registers);
 
     needsBarrier.link(&jit);
+    if (storedValues.size()) {
+        JumpList storedCell;
+        for (GPRReg value : storedValues)
+            storedCell.append(jit.branchIfCell(value));
+        returnOwner(jit, registers);
+        storedCell.link(&jit);
+    }
     jit.emitFunctionPrologue();
     jit.move(cell, gprOf(firstStubOperandRegister));
     jit.callStub(writeBarrier());
@@ -415,7 +426,12 @@ static void emitAppendToCompactTable(StubAssembler& jit, const HashTableRegister
         jit.add32(TrustedImm32(1), entry);
         jit.store32(entry, Address(table, CompactTable::offsetOfUsed()));
         jit.add32(TrustedImm32(1), Address(table, CompactTable::offsetOfAliveCount()));
-        emitBarrierAndReturnOwner(jit, registers, table);
+        if (keyIsString)
+            emitBarrierAndReturnOwner(jit, registers, table);
+        else if (value)
+            emitBarrierAndReturnOwner(jit, registers, table, { registers.key, *value });
+        else
+            emitBarrierAndReturnOwner(jit, registers, table, { registers.key });
     };
     if (insertionPoints.amongTags.empty())
         return;
@@ -461,7 +477,7 @@ static void emitInsert(StubAssembler& jit, const HashTableRegisters& registers, 
         const bool everyoneKnowsTheWidth = exits.foundInCompactTable.empty();
         exits.foundInCompactTable.link(&jit);
         emitStoreValueOfCompactTable(jit, registers, *value, &exits.unknown, &exits.foundAmongNarrowKeys, everyoneKnowsTheWidth);
-        emitBarrierAndReturnOwner(jit, registers, registers.table);
+        emitBarrierAndReturnOwner(jit, registers, registers.table, { *value });
     }
 
     RELEASE_ASSERT(exits.absent.empty());
@@ -624,11 +640,18 @@ static void emitFindInSharedTable(StubAssembler& jit, TableMethod method)
 
     if (method == TableMethod::MapSet || method == TableMethod::SetAdd)
         isLeftToOperation.append(branchIfPublished(jit, registers.owner));
-    JumpList isInUse = CellLockAssembler::tryLock(jit, registers.owner, registers.hash, registers.candidate);
+    // This only keeps threads off the lock of a striped table. The search would leave it to the operation too.
+    jit.loadPtr(Address(registers.owner, offsetOfHashTableStorage()), registers.candidate);
+    Jump hasNoStorage = jit.branchTestPtr(CCallHelpers::Zero, registers.candidate);
+    static_assert(!static_cast<uint8_t>(CompactTable::Status::Live));
+    isLeftToOperation.append(jit.branchTest8(CCallHelpers::NonZero, Address(registers.candidate, CompactTable::offsetOfStatus())));
+    hasNoStorage.link(&jit);
+
+    JumpList isInUse = Ownership::tryEnterOrLock(jit, registers.owner, registers.hash, registers.candidate, insertsUnderLock(jit) ? Ownership::Use::Write : Ownership::Use::Read);
     if (insertsUnderLock(jit))
         emitInsert(jit, registers, method == TableMethod::MapSet ? CompactTableOwner::Map : CompactTableOwner::Set);
     else
-        find([&] { CellLockAssembler::unlockWithoutBits(jit, registers.owner, registers.candidate); });
+        find([&] { Ownership::leaveOrUnlock(jit, registers.owner, registers.candidate); });
 
     isInUse.link(&jit);
     if (method != TableMethod::MapSet) {
@@ -648,18 +671,17 @@ void generateMethodOfSharedTable(StubAssembler& jit)
     auto call = [&](Entry entry, std::optional<GPRReg> value = std::nullopt) { emitCallTableOperation(jit, owner, key, entry, value); };
     switch (method) {
     case TableMethod::MapDelete:
-        return call(Entry::operationAOTMapDelete);
+    case TableMethod::SetDelete:
+        return call(Entry::operationAOTSharedMapDelete);
     case TableMethod::MapGet:
         return call(Entry::operationAOTSharedMapGet);
     case TableMethod::MapHas:
     case TableMethod::SetHas:
         return call(Entry::operationAOTSharedMapHas);
     case TableMethod::MapSet:
-        return call(Entry::operationAOTMapSet, jit.operand(2));
+        return call(Entry::operationAOTSharedMapSet, jit.operand(2));
     case TableMethod::SetAdd:
-        return call(Entry::operationAOTSetAdd);
-    case TableMethod::SetDelete:
-        return call(Entry::operationAOTSetDelete);
+        return call(Entry::operationAOTSharedSetAdd);
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
@@ -773,6 +795,29 @@ static void emitReturnPlaceOfEntry(StubAssembler& jit, const HashTableRegisters&
     jit.returnToCaller();
 }
 
+// Falls through for any other key, and for a substring that keeps coming back: that one is better resolved, so that it keeps its hash.
+static void emitFindSubstringByItsCharacters(StubAssembler& jit, const HashTableRegisters& registers)
+{
+    const GPRReg characters = registers.candidate;
+    const GPRReg length = jit.clobberRegister(argumentGPR(1));
+    RELEASE_ASSERT(noOverlap(registers.owner, registers.key, characters, length));
+    JumpList isOther;
+    isOther.append(jit.branchIfNotCell(registers.key));
+    isOther.append(jit.branchIfNotString(registers.key));
+    jit.loadPtr(Address(registers.key, JSString::offsetOfValue()), characters);
+    isOther.append(jit.branchTestPtr(CCallHelpers::Zero, characters, TrustedImm32(JSRopeString::isSubstringInPointer)));
+    if (!jit.options().usesThreads) {
+        isOther.append(jit.branchTestPtr(CCallHelpers::NonZero, characters, TrustedImm32(UsesOfSubstringAsKey::two)));
+        jit.add64(TrustedImm32(UsesOfSubstringAsKey::one), characters);
+        jit.store64(characters, Address(registers.key, JSRopeString::offsetOfFiber0()));
+    }
+    load8BitCharactersOfSubstring(jit, registers.key, characters, length, isOther);
+    jit.load32(Address(registers.key, JSRopeString::offsetOfLength()), length);
+    jit.move(characters, jit.clobberOperand(1));
+    jit.jumpToStub(findCharactersInMap());
+    isOther.link(&jit);
+}
+
 void generateFindKeyInMap(StubAssembler& jit)
 {
     const HashTableRegisters registers = HashTableRegisters::take(jit);
@@ -789,6 +834,8 @@ void generateFindKeyInMap(StubAssembler& jit)
         jit.returnToCaller();
     });
     emitAtExit(jit, exits.unknown, [&] {
+        if (keyComparisonOf(jit) != KeyComparison::Bits && !jit.options().useWideReferences)
+            emitFindSubstringByItsCharacters(jit, registers);
         jit.move(TrustedImm64(placeInMapThatIsNotTold), jit.result());
         jit.returnToCaller();
     });
@@ -859,7 +906,7 @@ static void emitCreateTableWithEntry(StubAssembler& jit, const HashTableRegister
     const GPRReg scratch = registers.keys;
     RELEASE_ASSERT(!(size % sizeof(uint64_t)) && value.has_value() == (valueWidth != CompactTable::Width::None));
 
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), allocator);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.compactTableSpace)), allocator);
     jit.loadPtr(Address(allocator, CompleteSubspace::offsetOfAllocatorForSizeStep() + MarkedSpace::sizeClassToIndex(size) * sizeof(Allocator)), allocator);
     slowPath.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
     allocateCell(jit, table, allocator, scratch, slowPath);
@@ -1027,7 +1074,7 @@ void generateGrowCompactTable(StubAssembler& jit)
         jit.load64(BaseIndex(growthPlan, count, CCallHelpers::TimesFour), growthPlan);
 
         jit.urshift64(growthPlan, TrustedImm32(CompactTable::sizeStepShiftOfGrowthPlan), allocator);
-        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), end);
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.compactTableSpace)), end);
         jit.loadPtr(BaseIndex(end, allocator, CCallHelpers::TimesEight, CompleteSubspace::offsetOfAllocatorForSizeStep()), allocator);
         givesUp.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
         refill = allocateCellWithLateRefill(jit, larger, allocator, end, givesUp);

@@ -101,7 +101,6 @@
 #include "JSSourceCodeInlines.h"
 #include "JSTemplateObjectDescriptorInlines.h"
 #include "JSThread.h"
-#include "JSWeakMap.h"
 #include "JSToWasm.h"
 #include "LLIntData.h"
 #include "LLIntExceptions.h"
@@ -150,6 +149,7 @@
 #include "SymbolTableInlines.h"
 #include "TerminationDeadline.h"
 #include "TestRunnerUtils.h"
+#include "ThreadCarrier.h"
 #include "ThreadMemory.h"
 #include "ThreadScheduler.h"
 #include "ThunkGenerators.h"
@@ -1035,6 +1035,8 @@ NEVER_INLINE SamplingProfiler& VM::ensureSamplingProfiler(Ref<Stopwatch>&& stopw
 {
     JSC_REMOVABLE_DEFINITION(Profilers, &VM::ensureSamplingProfiler);
     if (!m_samplingProfiler) {
+        if (m_groupMember && m_groupMember->carrier)
+            m_groupMember->carrier->stopLending();
         lazyInitialize(m_samplingProfiler, adoptRef(*new SamplingProfiler(*this, WTF::move(stopwatch))));
         requestEntryScopeService(EntryScopeService::SamplingProfiler);
     }
@@ -2727,8 +2729,6 @@ void VM::visitAggregateImpl(Visitor& visitor)
 {
     if (m_group) {
         visitor.appendUnbarriered(m_groupMember->thread);
-        if (m_groupMember->thread)
-            visitor.appendUnbarriered(m_groupMember->thread->localsIfAny());
         for (JSCell* target : m_groupMember->keptWeakRefTargets.ofJob(m_currentWeakRefVersion))
             visitor.appendUnbarriered(target);
         if (auto& own = m_groupMember->ownLastIndices; own.mayHoldCells) {

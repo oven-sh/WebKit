@@ -31,6 +31,7 @@
 #include <JavaScriptCore/JSExportMacros.h>
 #include <JavaScriptCore/LocalAllocator.h>
 #include <JavaScriptCore/MarkedBlock.h>
+#include <JavaScriptCore/RetiredCellMemory.h>
 #include <wtf/Atomics.h>
 #include <wtf/DataLog.h>
 #include <wtf/DebugHeap.h>
@@ -209,6 +210,12 @@ public:
 
     MarkedBlock::Handle* findEmptyBlockToSteal();
 
+#if BUSE(HARDENED_MALLOC)
+    // For the memory of a block of this directory that is gone.
+    void retire(void* blockSpace);
+    void releaseRetiredMemory();
+#endif
+
     // Call while holding the block's inUse bit; this releases it.
     void releaseAndNoteIfStealable(unsigned index) WTF_REQUIRES_SHARED_LOCK(m_bitvectorLock);
 
@@ -228,6 +235,9 @@ public:
     void dumpBits(PrintStream& = WTF::dataFile()) WTF_REQUIRES_SHARED_LOCK(m_bitvectorLock);
 
 private:
+#if BUSE(HARDENED_MALLOC)
+    RetiredBlocks& retiredBlocks();
+#endif
     friend class AlignedMemoryAllocator;
     friend class CompleteSubspace;
     friend class IsoCellSet;
@@ -242,7 +252,7 @@ private:
     // The MarkedBlock is stored next to its Handle so that we can prefetch its header without chasing through
     // the Handle first. MarkedBlocks are often cold when first accessed so this can accelerate sweeping.
     Vector<std::pair<MarkedBlock::Handle*, MarkedBlock*>> m_blocks;
-    Vector<unsigned> m_freeBlockIndices;
+    Vector<unsigned, 0, CrashOnOverflow, 16, StorageMalloc> m_freeBlockIndices;
 
     // How the bits are synchronized:
     //
@@ -266,6 +276,10 @@ private:
     MutateGrowLock m_bitvectorLock;
     NO_UNIQUE_ADDRESS BlockOwnership m_blockOwnership;
     Lock m_localAllocatorsLock;
+#if BUSE(HARDENED_MALLOC)
+    RetiredBlocks m_retiredBlocks;
+    RetiredBlocks* m_retiredBlocksOfKind { nullptr };
+#endif
     CellAttributes m_attributes;
 
     unsigned m_cellSize;

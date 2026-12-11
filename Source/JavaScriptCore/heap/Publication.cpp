@@ -25,12 +25,13 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
+constinit CellState g_stateOfNewCells = CellState::DefinitelyWhite;
 constinit thread_local bool Publication::hasOwnersToScan;
 static constinit thread_local const char* s_nameOfTable;
 static constinit thread_local Heap* s_heapOfWeakTable;
 
 static bool isShared(const HeapCell* cell) { return LocalCollector::isShared(cell); }
-static bool isInFrame(const JSCell* cell) { return !isWithinThreshold(cell->cellState(), tautologicalThreshold); }
+static bool isInFrame(const JSCell* cell) { return !isWithinThreshold(cell->cellState(), tautologicalThresholdWithLocalStates); }
 
 static ASCIILiteral classOf(const HeapCell* cell)
 {
@@ -242,6 +243,14 @@ void willStoreSlow(VM& vm, const JSCell* owner, JSCell* value, const void* slot)
     local->publish(value);
 }
 
+void willStoreAllSlow(VM& vm, const JSCell* owner, std::span<const EncodedJSValue> values)
+{
+    if (!publishesWhatItHolds(owner))
+        return;
+    for (EncodedJSValue value : values)
+        willStore(vm, owner, JSValue::decode(value));
+}
+
 bool isTracked()
 {
     return threadsEnabled() && Options::useGC() && (Options::trackPublication() || Options::verifyPublication() || (Options::useUnsoundLocalCollection() && Options::runsCompiledImage()));
@@ -267,7 +276,7 @@ static bool isLockedByThisThread(const JSCell* cell)
 
 static void reportLate(const JSCell* owner, void* caller)
 {
-    if (Options::verifyPublication() == 1 || (Options::verifyPublication() && !isLockedByThisThread(owner)))
+    if (Options::verifyPublication())
         reportViolation(isLockedByThisThread(owner) ? "late, locked: " : "late: ", classOf(owner), " at ", RawPointer(caller));
 }
 

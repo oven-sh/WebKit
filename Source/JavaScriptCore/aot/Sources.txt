@@ -363,6 +363,7 @@ aot/runtime/AOTModuleTable.cpp
 aot/runtime/AOTModules.cpp
 aot/runtime/AOTObjectCopyOperations.cpp
 aot/runtime/AOTOperatorOperations.cpp
+aot/runtime/AOTOwnership.cpp
 aot/runtime/AOTPoisonedCell.cpp
 aot/runtime/AOTPrefetchOperations.cpp
 aot/runtime/AOTProgramIdentifiers.cpp
@@ -391,6 +392,7 @@ aot/runtime/AOTStraightOperatorOperations.cpp
 aot/runtime/AOTStraightTypeTestsOperations.cpp
 aot/runtime/AOTStringBuilderStorage.cpp
 aot/runtime/AOTStringOperations.cpp
+aot/runtime/AOTStripedTable.cpp
 aot/runtime/AOTTestRunFactories.cpp
 aot/runtime/AOTTestRunImportTurns.cpp
 aot/runtime/AOTTestRunMockStates.cpp
@@ -404,6 +406,7 @@ aot/stubs/AOTStubBodyConvention.cpp
 aot/stubs/AOTStubCalls.cpp
 aot/stubs/AOTStubCatalog.cpp
 aot/stubs/AOTStubEntrypoints.cpp
+aot/stubs/AOTStubsOwnership.cpp
 aot/support/AOTCurrentWork.cpp
 aot/support/AOTDiagnostics.cpp
 aot/support/AOTPhaseTimes.cpp

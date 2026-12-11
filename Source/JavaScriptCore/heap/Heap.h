@@ -392,6 +392,31 @@ public:
     JS_EXPORT_PRIVATE void writeBarrierSlowPath(const JSCell* from, JSCell* to);
     // In place of a store and its barrier, since publication has to come first.
     JS_EXPORT_PRIVATE void storeSlowPath(const JSCell* from, JSCell* to, void* slot);
+    // The same, for a store that has several steps. It should capture by value.
+    template<typename Cell, typename Store>
+    ALWAYS_INLINE void storeWithBarrier(const Cell* from, JSValue to, const Store& store)
+    {
+        if (!to.isCell() || !isWithinThreshold(from->cellState(), barrierThreshold())) [[likely]]
+            return store();
+        storeWithBarrierSlow(from, to.asCell(), Store(store));
+    }
+    template<typename Cell, typename Store>
+    ALWAYS_INLINE void storeWithBarrier(const Cell* from, JSCell* toOrNull, const Store& store)
+    {
+        if (!isWithinThreshold(from->cellState(), barrierThreshold())) [[likely]]
+            return store();
+        storeWithBarrierSlow(from, toOrNull, Store(store));
+    }
+    template<typename Store>
+    NEVER_INLINE void storeWithBarrierSlow(const JSCell* from, JSCell* toOrNull, Store store)
+    {
+        if (m_threadLocalCollector && toOrNull) [[unlikely]]
+            publishBeforeStore(from, toOrNull);
+        store();
+        if (toOrNull)
+            rememberSlowPath(from, toOrNull);
+    }
+    JS_EXPORT_PRIVATE void publishBeforeStore(const JSCell* from, JSCell* to);
     // For what has been published already, or is kept in the cell for this thread alone.
     void writeBarrierWithoutPublication(const JSCell* from);
     JS_EXPORT_PRIVATE void rememberSlowPath(const JSCell* from, JSCell* to = nullptr);
@@ -525,6 +550,8 @@ public:
     void completeAllJITPlans();
 
     void reportBytesMarked(size_t bytes) { m_bytesMarkedThisCycle.exchangeAdd<MemoryOrder::Relaxed>(bytes); }
+    // Not while marking. No eden collection marks such a cell again, so none would count what it has gained.
+    void didGrowOldCell(size_t bytes) { m_oldGenerationCellBytes += bytes; }
 
     // Note that:
     // 1. Use this API to report non-GC memory referenced by GC objects. Be sure to
@@ -1312,6 +1339,9 @@ public:
 
     // AlignedMemoryAllocators
     std::unique_ptr<FastMallocAlignedMemoryAllocator> fastMallocAllocator;
+#if BUSE(HARDENED_MALLOC)
+    std::unique_ptr<FastMallocAlignedMemoryAllocator> fastMallocCellAllocator;
+#endif
     std::unique_ptr<GigacageAlignedMemoryAllocator> primitiveGigacageAllocator;
     std::unique_ptr<StructureAlignedMemoryAllocator> structureAllocator;
     std::unique_ptr<CagedAlignedMemoryAllocator> cagedAllocator;
@@ -1341,6 +1371,23 @@ public:
     
     // Whenever possible, use subspaceFor<CellType>(vm) to get one of these subspaces.
     CompleteSubspace cellSpace;
+#if BUSE(HARDENED_MALLOC)
+    CompleteSubspace arrayWithStorageCellSpace;
+    CompleteSubspace bigIntCellSpace;
+    CompleteSubspace savedFrameCellSpace;
+    CompleteSubspace compactTableCellSpace;
+
+    // Each of these kinds of cells lies apart from the other cells.
+    CompleteSubspace& arrayWithStorageSpace() LIFETIME_BOUND { return arrayWithStorageCellSpace; }
+    CompleteSubspace& bigIntSpace() LIFETIME_BOUND { return bigIntCellSpace; }
+    CompleteSubspace& savedFrameSpace() LIFETIME_BOUND { return savedFrameCellSpace; }
+    CompleteSubspace& compactTableSpace() LIFETIME_BOUND { return compactTableCellSpace; }
+#else
+    CompleteSubspace& arrayWithStorageSpace() LIFETIME_BOUND { return cellSpace; }
+    CompleteSubspace& bigIntSpace() LIFETIME_BOUND { return cellSpace; }
+    CompleteSubspace& savedFrameSpace() LIFETIME_BOUND { return cellSpace; }
+    CompleteSubspace& compactTableSpace() LIFETIME_BOUND { return cellSpace; }
+#endif
     CompleteSubspace destructibleObjectSpace;
 
 #define DECLARE_ISO_SUBSPACE(name, heapCellType, type) \

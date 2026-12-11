@@ -251,7 +251,7 @@ Object* Object::tryCreateCopyOfFields(VM& vm, const Object& source)
 {
     const CompiledStructure& structure = source.compiledStructure();
     const LayoutData& layout = source.layout();
-    if (layout.kind() != LayoutKind::Record || source.hasKeyOrderOfItsOwn() || structure.mayBePrototype())
+    if (layout.kind() != LayoutKind::Record || source.isSlim() || source.hasKeyOrderOfItsOwn() || structure.mayBePrototype())
         return nullptr;
     if (source.hasFlagsInOrderWord() || !structure.flags().contains(CompiledStructure::Flag::HasOnlyFieldsBelowObjectPrototype)) [[unlikely]]
         return tryCreateCopyOfFieldsAndExtraProperties(vm, source);
@@ -269,7 +269,7 @@ static ALWAYS_INLINE bool holdsKeyOrderFor(const CompiledStructure& ordered, con
 
 ALWAYS_INLINE_INTO_OTHER_FILES bool Object::tryCopyWordsOfSameLayout(VM& vm, const Object& source)
 {
-    if (shapeWord() != source.shapeWord() || this == &source || orderWord() != unorderedOrderWord)
+    if (isSlim() || shapeWord() != source.shapeWord() || this == &source || orderWord() != unorderedOrderWord)
         return false;
     uint32_t orderWordOfSource = source.orderWord();
     if (orderWordOfSource & ~(orderAndCountMask | orderWordIntegrityBits))
@@ -316,7 +316,7 @@ bool Object::tryCopyFieldsOf(VM& vm, const Object& source)
 {
     if (tryCopyWordsOfSameLayout(vm, source)) [[likely]]
         return true;
-    if (this == &source || &source.state() != &state() || layout().kind() != LayoutKind::Record || hasFlagsInOrderWord())
+    if (this == &source || isSlim() || &source.state() != &state() || layout().kind() != LayoutKind::Record || hasFlagsInOrderWord())
         return false;
     if (hasOutOfLineKeyOrder() || source.hasOutOfLineKeyOrder())
         return false;
@@ -352,7 +352,7 @@ bool Object::tryDefineFields(VM& vm, std::span<UniquedStringImpl* const> names, 
     State& state = this->state();
     RuntimeLayoutTable& layouts = state.objects->layouts;
     Vector<const FieldData*, 16> fields;
-    Vector<std::optional<AcceptedValue>, 16> acceptedValues;
+    Vector<std::optional<AcceptedValue>, 16, CrashOnOverflow, 16, ValuesMalloc> acceptedValues;
     bool someLeaveSlots = false;
     uint64_t granuleBits = 0;
     for (size_t i = 0; i < names.size(); ++i) {
@@ -691,7 +691,7 @@ bool FieldStoreRun::tryRunAsBefore(const AssignmentSource& source)
     ASSERT(m_plan.orderWordBeforeRun == m_target.orderWord());
     if (!tryStoreEveryProperty<CountEmptySlots::No>(source)) [[unlikely]]
         return false;
-    m_target.at<uint32_t>(offsetOfOrderWord) = m_plan.orderWordAfterRun;
+    m_target.setOrderWord(m_plan.orderWordAfterRun);
     if (m_didStoreCell)
         m_vm.writeBarrier(&m_target);
     return true;
@@ -793,7 +793,7 @@ static bool tryFillEmptySlotsAsBefore(VM& vm, Object& target, State& state, cons
         }
         return false;
     }
-    target.at<uint32_t>(offsetOfOrderWord) = plan.orderWordAfterFillingAll;
+    target.setOrderWord(plan.orderWordAfterFillingAll);
     if (plan.mayStoreCells)
         vm.writeBarrier(&target);
     return true;
@@ -1227,7 +1227,7 @@ static ALWAYS_INLINE RepeatedCopy tryCopyByFieldMap(VM& vm, State& state, Object
         storeBitsOfWidth(move.widthInTarget, (move.writesExtension ? reinterpret_cast<uint8_t*>(extensionOfTarget) : cellOfTarget) + move.to, *value++);
     if (newExtension)
         target.setExtension(vm, newExtension);
-    target.at<uint32_t>(offsetOfOrderWord) = copy.orderWordAfter;
+    target.setOrderWord(copy.orderWordAfter);
     if (copy.mayStoreCells)
         vm.writeBarrier(&target);
     didChangeOwnProperties(vm, target, VM::StructureChainIntegrityEvent::Add, nullptr);
@@ -1764,7 +1764,7 @@ bool tryAssignOrdinaryObjectAsBefore(VM& vm, State& state, Object& target, JSObj
     if (plan->fieldStores.isEmpty() && !plan->extraPropertyStores.isEmpty()) {
         if (!storeNewExtraPropertiesFromOrdinaryObject(vm, target, *plan, source))
             return false;
-        target.at<uint32_t>(offsetOfOrderWord) = plan->orderWordAfterRun;
+        target.setOrderWord(plan->orderWordAfterRun);
     } else {
         AssignmentSource assignmentSource { source, nullptr, source, 0, { }, false };
         FieldStoreRun run(vm, target, state, *plan, nullptr);
@@ -1852,7 +1852,7 @@ static bool tryCopyByPlan(VM& vm, State& state, JSObject* target, JSObject* sour
     AssignmentPlan* plan = state.objects->caches->assignmentPlans.planFromSecondCopyOn(vm, target, nullptr, *assignmentSource);
     if (!plan || !plan->isUsable || (!defines && plan->storesNameAfterSymbol))
         return false;
-    Vector<EncodedJSValue, 16> values;
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> values;
     for (auto& store : plan->extraPropertyStores) {
         JSValue value = assignmentSource->read(store);
         if (!value)
@@ -1923,18 +1923,20 @@ static NEVER_INLINE bool storePropertiesOfPlanOneByOne(VM& vm, Object& target, S
     struct Property {
         const FieldData* field;
         UniquedStringImpl* name;
-        JSValue value;
     };
+    // Their values are in an array of their own, which comes from another allocator.
     Vector<Property, 16> properties;
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> values;
     for (uint16_t number : plan.storesInSourceOrder) {
         size_t index = number & ~AssignmentPlan::isExtraPropertyStore;
         if (number & AssignmentPlan::isExtraPropertyStore)
-            properties.append({ nullptr, plan.extraPropertyStores[index].name, source.read(plan.extraPropertyStores[index]) });
+            properties.append({ nullptr, plan.extraPropertyStores[index].name });
         else
-            properties.append({ plan.fieldStores[index].to, nullptr, source.read(plan.fieldStores[index]) });
+            properties.append({ plan.fieldStores[index].to, nullptr });
+        values.append(JSValue::encode(number & AssignmentPlan::isExtraPropertyStore ? source.read(plan.extraPropertyStores[index]) : source.read(plan.fieldStores[index])));
     }
     Vector<UniquedStringImpl*, 16> namesToDefine;
-    Vector<EncodedJSValue, 16> valuesToDefine;
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> valuesToDefine;
     auto defineWhatWaits = [&] {
         if (namesToDefine.isEmpty())
             return;
@@ -1943,26 +1945,28 @@ static NEVER_INLINE bool storePropertiesOfPlanOneByOne(VM& vm, Object& target, S
         namesToDefine.shrink(0);
         valuesToDefine.shrink(0);
     };
-    Vector<const Property*, 4> valuesThatLeaveTheirSlots;
-    for (const Property& property : properties) {
-        if (!property.value)
+    Vector<size_t, 4> valuesThatLeaveTheirSlots;
+    for (size_t i = 0; i < properties.size(); ++i) {
+        const Property& property = properties[i];
+        JSValue value = JSValue::decode(values[i]);
+        if (!value)
             continue;
         if (!property.field) {
             namesToDefine.append(property.name);
-            valuesToDefine.append(JSValue::encode(property.value));
+            valuesToDefine.append(values[i]);
             continue;
         }
         defineWhatWaits();
         const FieldData& field = *property.field;
-        if (target.readInline(field) ? target.tryStore(vm, field, property.value) : tryCreateField(vm, state, target, field, property.value))
+        if (target.readInline(field) ? target.tryStore(vm, field, value) : tryCreateField(vm, state, target, field, value))
             continue;
         if (!target.isInKeyOrder(state, field))
             target.didCreateField(state, field, false);
-        valuesThatLeaveTheirSlots.append(&property);
+        valuesThatLeaveTheirSlots.append(i);
     }
     defineWhatWaits();
-    for (const Property* property : valuesThatLeaveTheirSlots)
-        target.moveFieldToExtraProperties(vm, *property->field, { property->value, 0 }, SlotExitReason::StoreOfOtherType);
+    for (size_t i : valuesThatLeaveTheirSlots)
+        target.moveFieldToExtraProperties(vm, *properties[i].field, { JSValue::decode(values[i]), 0 }, SlotExitReason::StoreOfOtherType);
     return valuesThatLeaveTheirSlots.isEmpty();
 }
 

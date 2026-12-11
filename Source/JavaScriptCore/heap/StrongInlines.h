@@ -38,7 +38,7 @@ template <typename T, ShouldStrongDestructorGrabLock shouldStrongDestructorGrabL
 inline Strong<T, shouldStrongDestructorGrabLock>::Strong(VM& vm, ExternalType value)
     : Handle<T>(vm.heap.strongSet()->allocate())
 {
-    if (threadsEnabled()) [[unlikely]]
+    if (hasLocalStates()) [[unlikely]]
         Publication::willHoldInHandle(vm, HandleTypes<T>::toJSValue(value));
     set(value);
 }
@@ -47,7 +47,7 @@ template <typename T, ShouldStrongDestructorGrabLock shouldStrongDestructorGrabL
 inline Strong<T, shouldStrongDestructorGrabLock>::Strong(VM& vm, Handle<T> handle)
     : Handle<T>(vm.heap.strongSet()->allocate())
 {
-    if (threadsEnabled()) [[unlikely]]
+    if (hasLocalStates()) [[unlikely]]
         Publication::willHoldInHandle(vm, HandleTypes<T>::toJSValue(handle.get()));
     set(handle.get());
 }
@@ -57,7 +57,7 @@ inline void Strong<T, shouldStrongDestructorGrabLock>::set(VM& vm, ExternalType 
 {
     if (!slot())
         setSlot(vm.heap.strongSet()->allocate());
-    if (threadsEnabled()) [[unlikely]]
+    if (hasLocalStates()) [[unlikely]]
         Publication::willHoldInHandle(vm, HandleTypes<T>::toJSValue(value));
     set(value);
 }

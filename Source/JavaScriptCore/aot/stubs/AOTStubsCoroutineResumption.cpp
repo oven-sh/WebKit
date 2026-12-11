@@ -16,6 +16,7 @@
 #include "AOTStubsCallAdapters.h"
 #include "AOTStubsCalls.h"
 #include "AOTStubsExceptions.h"
+#include "AOTStubsPublication.h"
 #include "CallFrame.h"
 #include "EntryFrame.h"
 #include "StackAlignment.h"
@@ -79,7 +80,7 @@ static void emitReleaseHeapFrame(StubAssembler& jit, GPRReg frame, GPRReg scratc
 {
     JumpList isLeftToCollector;
     isLeftToCollector.append(jit.branchTest8(CCallHelpers::Zero, Address(frame, SavedFrame::offsetOfNumberOfSavedRegisterPairs()), TrustedImm32(SavedFrame::liesOnHeapBit)));
-    isLeftToCollector.append(jit.branch8(CCallHelpers::NotEqual, Address(frame, JSCell::cellStateOffset()), TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite))));
+    isLeftToCollector.append(branchUnlessWhite(jit, frame));
     isLeftToCollector.append(jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced))));
     jit.load32(Address(frame, SavedFrame::offsetOfCapacityOfHeapFrame()), scratch);
     jit.and32(TrustedImm32(numberOfReleasedHeapFrames - 1), scratch);

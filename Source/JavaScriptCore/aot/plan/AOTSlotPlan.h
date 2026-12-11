@@ -130,6 +130,7 @@ struct PlannedLayout {
     bool marksFrozenObjects { false };
     bool marksOtherPrototypes { false };
     bool cellsAreHandedBack { false };
+    bool isSlim { false };
     uint16_t numberOfRecordFields { 0 };
     uint32_t size { 0 };
     uint32_t extensionSize { 0 };
@@ -373,6 +374,7 @@ struct SlotPlanParts {
     BitVector keysWithColumn;
     BitVector keysOfSlotsThatHoldMarks;
     BitVector keysOfAccessors;
+    bool hasSlimLayouts { false };
 };
 
 struct FieldAccessesOfSets {
@@ -432,6 +434,11 @@ public:
 
     const PlannedLayout& layout(LayoutID id) const { return id.index() < m_parts.layouts.size() ? m_parts.layouts[id.index()] : m_unplannedLayout; }
     bool holdsCompiledObjects(LayoutID id) const { return layout(id).holdsCompiledObjects(); }
+    bool hasSlimLayouts() const { return m_parts.hasSlimLayouts; }
+    bool someIsSlim(std::span<const LayoutID> layouts) const
+    {
+        return hasSlimLayouts() && std::ranges::any_of(layouts, [&](LayoutID id) { return layout(id).isSlim; });
+    }
     bool isNeverAllocated(LayoutID id) const { return m_parts.layoutsNeverAllocated.get(id.index()); }
     bool hasDirectInstances(LayoutID id) const { return !m_parts.layoutsWithoutDirectInstances.get(id.index()); }
     bool someLayoutInUseHoldsOtherThanCompiledObjects(uint32_t wordOfLayouts, uint64_t layoutsInWord) const { return wordOfLayouts >= m_layoutsInUseThatHoldOtherThanCompiledObjects.size() || (m_layoutsInUseThatHoldOtherThanCompiledObjects[wordOfLayouts] & layoutsInWord); }
@@ -465,7 +472,7 @@ public:
     JS_EXPORT_PRIVATE FieldAccess fieldAccess(const Program&, PropertyKeyID, LayoutSetID, std::span<const LayoutID> members, bool isStore) const;
     bool storeMayListKey(const FieldAccess& access) const
     {
-        return mayBeCreatedByStore(access.slot.representation) && !access.membersWithField.isEmpty();
+        return mayBeCreatedByStore(access.slot.representation) && !access.membersWithField.isEmpty() && !layout(access.membersWithField[0]).isSlim;
     }
     JS_EXPORT_PRIVATE std::optional<uint32_t> recordOfStoredField(const Program&, PropertyKeyID, std::span<const LayoutID> receivers) const;
     JS_EXPORT_PRIVATE StoredFieldForm formOfStoredField(const Program&, PropertyKeyID, std::span<const LayoutID> receivers) const;

@@ -28,6 +28,9 @@
 
 #include "AlignedMemoryAllocator.h"
 #include "AllocatingScope.h"
+#include "CagedAlignedMemoryAllocator.h"
+#include "CollectionPacer.h"
+#include "Collector.h"
 #include "CompleteSubspace.h"
 #include "FreeListInlines.h"
 #include "GCDeferralContext.h"
@@ -139,6 +142,8 @@ void* LocalAllocator::allocateSlowCase(JSC::Heap& heap, size_t cellSize, GCDefer
 
     ASSERT(!m_directory->markedSpace().isIterating());
     heap.didAllocate(m_freeList.originalSize());
+    if (CollectionPacer* pacer = heap.collector().pacer(); pacer && m_currentBlock && !heap.objectSpace().isMarking())
+        pacer->didFillBlock(*m_currentBlock, m_freeList.originalSize());
 
     didConsumeFreeList();
 
@@ -263,8 +268,12 @@ void* LocalAllocator::tryAllocateWithoutCollecting(size_t cellSize)
             return result;
     }
     
+    bool mayStealBlock = Options::stealEmptyBlocksFromOtherAllocators();
+#if BUSE(HARDENED_MALLOC)
+    mayStealBlock &= m_directory->subspace()->alignedMemoryAllocator() != m_directory->markedSpace().heap().cagedAllocator.get(); // RetiredCellMemory.h
+#endif
     // A block that the list of this directory has no room for is not taken from another directory.
-    if (Options::stealEmptyBlocksFromOtherAllocators() && (!MarkedBlockCage::isRequired() || MarkedBlockCage::willStealBlock(*m_directory))) {
+    if (mayStealBlock && (!MarkedBlockCage::isRequired() || MarkedBlockCage::willStealBlock(*m_directory))) {
         AlignedMemoryAllocator* allocator = m_directory->m_subspace->alignedMemoryAllocator();
         if (MarkedBlock::Handle* block = allocator->findEmptyBlockToSteal()) {
             RELEASE_ASSERT(block->alignedMemoryAllocator() == allocator);

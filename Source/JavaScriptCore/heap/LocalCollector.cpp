@@ -32,6 +32,7 @@
 #include "RetainedStrings.h"
 #include "SubspaceInlines.h"
 #include "SweepingScope.h"
+#include "ThreadCarrier.h"
 #include "VMGroup.h"
 #include "WeakMapImplInlines.h"
 
@@ -114,6 +115,7 @@ public:
     {
         SetForScope races { m_mayRace, mayRace };
         SetForScope skips { m_skipsRootsOfThreads, true };
+        SetForScope scope { m_scopeOfScannedClosure, cell->type() == JSFunctionType && !Options::runsCompiledImage() ? uncheckedDowncast<JSFunction>(const_cast<JSCell*>(cell))->scopeUnchecked() : nullptr };
         m_didRace = false;
         visitChildren(const_cast<JSCell*>(cell));
         if (!mayRace)
@@ -162,11 +164,10 @@ public:
     void visitWeakEdges(JSCell* cell)
     {
         withWeakTable(cell, [&](auto& table) {
-            SharedCellLocker locker { cell };
-            table.forEach([&](JSCell* key, JSValue value) {
-                m_owner.noteWeakEntry(cell, key, value);
-                return std::decay_t<decltype(table)>::IterationState::Continue;
-            });
+            for (auto& bucket : table.bucketsInPause()) {
+                if (!bucket.isEmpty() && !bucket.isDeleted())
+                    m_owner.noteWeakEntry(cell, bucket.key(), bucket.value());
+            }
         });
         if (cell->type() == ObjectType && cell->classInfo() == JSWeakObjectRef::info())
             appendUnbarriered(uncheckedDowncast<JSWeakObjectRef>(cell)->m_value.get());
@@ -253,7 +254,7 @@ private:
     {
         if (!m_owner.m_heap.objectSpace().isMarking())
             cell->setCellState(CellState::PossiblyBlack);
-        else if (CellState state = cell->cellState(); !isWithinThreshold(state, sharedThreshold))
+        else if (CellState state = cell->cellState(); state == CellState::DefinitelyWhite || !isWithinThreshold(state, sharedThreshold))
             cell->atomicCompareExchangeCellStateStrong(state, CellState::PossiblyGrey);
     }
 
@@ -565,21 +566,19 @@ bool LocalCollector::isPrivateVariable(const JSCell* scope, const void* slot) co
     return m_privateVariables.find(scope)->value.get(static_cast<const WriteBarrierBase<Unknown>*>(slot) - variables);
 }
 
-void LocalCollector::willStartThread(JSThread* thread)
+void LocalCollector::willStartFirstThread(JSGlobalObject* realm)
 {
     VM& vm = m_heap.vm();
     AbstractSlotVisitor& publisher = *m_publisher;
-    bool isFirst = !vm.isThreadVM() && !std::exchange(m_hasPublishedRoots, true);
-    if (isFirst) {
+    {
         SetForScope isPublishing { m_isPublishing, true };
         vm.smallStrings.visitStrongReferences(publisher);
         vm.visitAggregate(publisher);
         if (vm.hasCompiledCode())
             AOT::HeapHooks::visitRootsOfHomes(vm, publisher);
     }
-    publish(thread);
-    if (isFirst)
-        m_bytesGivenUp = 0;
+    publish(realm);
+    m_bytesGivenUp = 0;
 }
 
 void LocalCollector::addTicket(DeferredWorkTimer::Ticket& ticket)
@@ -605,6 +604,7 @@ void LocalCollector::forgetLocalCells()
     ownersToScan.clear();
     m_privateVariables.clear();
     m_tickets.clear();
+    m_threadsWithLocals.clear();
     m_numberOfOldTickets = 0;
     // So compiled code finds nothing to publish.
     m_heap.objectSpace().forEachBlock([](MarkedBlock::Handle* handle) {
@@ -624,7 +624,7 @@ void LocalCollector::forgetLocalCells()
 bool LocalCollector::canCollect() const
 {
     VM& vm = m_heap.vm();
-    if (!Options::useUnsoundLocalCollection() || !vm.isThreadVM() || !vm.hasCompiledCode() || !AOT::HeapHooks::programPublishesEveryStore(vm))
+    if (!Options::useUnsoundLocalCollection() || !vm.isThreadVM() || !vm.hasCompiledCode() || !vm.groupMember()->carrier)
         return false;
     // These have weak references that only a global collection prunes.
     if (m_isLeftToGlobalCollector || m_heap.m_webAssemblyInstanceSpace || AOT::SharingCheck::ifRunning())
@@ -704,6 +704,9 @@ NEVER_INLINE void LocalCollector::markRoots(CurrentThreadState& state)
     ConservativeRoots roots(m_heap, ConservativeRoots::OnlyThisHeap);
     roots.add(state.registerState, std::bit_cast<uintptr_t*>(state.registerState) + sizeof(RegisterState) / sizeof(uintptr_t), *m_heap.m_jitStubRoutines, *m_heap.m_codeBlocks);
     roots.add(state.stackTop, state.stackOrigin, *m_heap.m_jitStubRoutines, *m_heap.m_codeBlocks);
+    vm.groupMember()->carrier->scanOtherStacks([&](void* begin, void* end) {
+        roots.add(begin, end, *m_heap.m_jitStubRoutines, *m_heap.m_codeBlocks);
+    });
     Vector<JSCell*> otherRoots;
     for (const JSString* string : m_heap.m_stringsFoundOnStack)
         otherRoots.append(RetainedStrings::formerSubstringBase(m_heap.objectSpace().blocks(), string));
@@ -720,6 +723,10 @@ NEVER_INLINE void LocalCollector::markRoots(CurrentThreadState& state)
         for (JSCell* cell : *cells)
             visitor.appendUnbarriered(cell);
     }
+    m_threadsWithLocals.removeAllMatching([&](JSThread* thread) {
+        visitor.appendUnbarriered(thread->localsIfAny());
+        return !thread->localsIfAny();
+    });
     m_tickets.removeAllMatching([&](auto& weakTicket) {
         RefPtr ticket = weakTicket.get();
         if (!ticket || ticket->isCancelled())
@@ -951,6 +958,7 @@ void LocalCollector::didFinishGlobalMarking()
 
     auto isDead = [&](const JSCell* cell) { return cell && !m_heap.isMarked(cell); };
     m_storedCells.removeAllMatching(isDead);
+    m_threadsWithLocals.removeAllMatching(isDead);
     ownersToScan.removeAllMatching([&](auto& entry) { return isDead(entry.first); });
     m_privateVariables.removeIf([&](auto& entry) { return isDead(entry.key); });
     m_publisher->wordsOfFunctions.clear();

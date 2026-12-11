@@ -38,8 +38,14 @@ end
 # The byte has to be what is in t0, without the lock's bits. That stays there for unlockCell().
 macro tryLockCell(cell, scratch, slow)
     if X86_64
+        # Only C++ locks a cell whose tag is AOT::Ownership::SharedRead or above.
+        loadi JSCell::m_indexingTypeAndMisc[cell], scratch
+        biaeq scratch, 0x05000000, slow
+        andi ~0xff, scratch
+        ori scratch, t0
         leai CellIsLocked[t0], scratch
-        batomicweakcasb t0, scratch, JSCell::m_indexingTypeAndMisc[cell], slow
+        batomicweakcasi t0, scratch, JSCell::m_indexingTypeAndMisc[cell], slow
+        andi 0xff, t0
     else
         addp JSCell::m_indexingTypeAndMisc, cell, t9
         loadlinkacqb [t9], scratch
@@ -232,9 +238,10 @@ end
 
 # At the start of a handler that may store m_value into that operand. loadSite() puts the third argument into a2.
 macro publishBeforeStore(size, get, owner, loadSite)
+    loadCurrentVM(t1)
+    btpz (constexpr (VM::offsetOfLocalCollector()))[t1], .needsNothing
     get(owner, t0)
     loadConstantOrVariableCell(size, t0, t3, .needsNothing)
-    loadCurrentVM(t1)
     loadb JSCell::m_cellState[t3], t0
     bia t0, (constexpr (VM::offsetOfHeapBarrierThreshold()))[t1], .needsNothing
     loadSite()
@@ -1074,6 +1081,8 @@ _llint_threads_array_push_thunk:
     encodeElement(t5, .threadsPushHostFunction)
     andq t7, t2
     btqnz t2, .threadsPushPublishesNothing
+    leap _g_stateOfNewCells, t1
+    bbeq [t1], constexpr CellState::DefinitelyWhite, .threadsPushPublishesNothing
     bbbeq JSCell::m_cellState[t3], constexpr sharedThreshold, .threadsPushHostFunction
 .threadsPushPublishesNothing:
     tryLockCell(t3, t1, .threadsPushHostFunction)

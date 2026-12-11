@@ -221,6 +221,8 @@ public:
     enum class MockMode : bool { Use, Bypass };
     JSValue readExport(ModuleID, unsigned index, MockMode = MockMode::Use, Environment* instance = nullptr);
     JSValue readOffNamespaceThatListsName(ModuleID reader, JSObject* namespaceOfReader, JSObject* lister, const Identifier&);
+    // Calls the function as a thread that is loading nothing. Such calls need not return in order.
+    void setStateOfThreadAside(const ScopedLambda<void()>&);
     bool isBypassingMocks() const { return ofThread().isBypassingMocks; }
     JSValue readExportIfInitialized(ModuleID, unsigned index, Environment* instance = nullptr) const;
     bool isExportAmbiguous(ModuleID, unsigned index) const;

@@ -17,7 +17,7 @@ const asksWhetherTryFailed = /!\s*tryWriteSlot\s*\(/;
 const copies = /\b(?:std::copy_n|std::ranges::copy|memcpy|memcpySpan|gcSafeMemcpy|gcSafeMemcpySpan|gcSafeMemmove)\s*\(/;
 const namesWordsThatMayBeCells = /indexingPayload|butterfly|propertyStorage|inlineStorage|WriteBarrier|JSValue|uint64_t/;
 const ordersOrRemembers =
-  /\bmutatorFence\b|\bstoreStoreFence\b|\bstoreLoadFence\b|\bwriteBarrier\b|\bfinishCreation\b|\bcreateWithButterfly|\.set\(vm\b|\bsetIndex\(vm\b|\bputDirect|\binitializeIndex\b|\bdidStoreRootInStatics\b/;
+  /\bmutatorFence\b|\bstoreStoreFence\b|\bstoreLoadFence\b|\bwriteBarrier(WithoutPublication)?\b|\bfinishCreation\b|\bcreateWithButterfly|\.set\(vm\b|\bsetIndex\(vm\b|\bputDirect|\binitializeIndex\b|\bdidStoreRootInStatics\b/;
 const leaves = /\breturn\b|\bOPERATION_RETURN\(|\bRELEASE_AND_RETURN\b/;
 const storesIntoOwnField = /\bsetWithoutWriteBarrier\s*\(|^\s*m_\w+(?:\[[^\]]*\])?\s*=[^=]/;
 const ordersBehindFinishCreation = /\.set\(|\bwriteBarrier\b|\bmutatorFence\b/;

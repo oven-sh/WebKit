@@ -264,7 +264,7 @@ void CallEmitter::callThroughMethodTable(const ValueContext& value, uint32_t pla
     }
 
     m_out.clearDeclaredAccesses();
-    ShapeTestEmitter::IndexByShape row = shapes.indexByShapeOf(receiver);
+    ShapeTestEmitter::IndexByShape row = shapes.indexByShapeOf(receiver, typeOf(receiverAndArguments[0]).layouts);
     TypedPointer wordOfSelector = instanceWord(m_heaps.AOTInstance_classGuards, m_mentions.add(NumberSpace::MethodSelector, placeOfSelector));
     Word32 codeOffset(m_out.load32(m_out.baseIndex(*wordOfSelector.heap(), wordOfSelector.base(), row.index.value(), ScaleFour, wordOfSelector.offset() + row.offset)));
     Pointer entry = offsetBy(loadImmutablePointer(AOT_INSTANCE_OFFSET(image.code)), zeroExtended(codeOffset), WTF::fastLog2(static_cast<unsigned>(codeOffsetUnit)));

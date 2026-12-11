@@ -18,6 +18,7 @@
 #include "AOTObjectWords.h"
 #include "AOTOperationArguments.h"
 #include "AOTOperationScope.h"
+#include "AOTOwnership.h"
 #include "AOTRuntimeFunctions.h"
 #include "AOTRuntimeTable.h"
 #include "AOTState.h"
@@ -46,7 +47,7 @@ namespace JSC { namespace AOT {
 
 static NEVER_INLINE bool appendBoxedDoubles(JSGlobalObject* globalObject, VM& vm, JSArray* target, const double* numbers, unsigned length)
 {
-    Vector<EncodedJSValue, 16> boxed;
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> boxed;
     if (!boxed.tryReserveInitialCapacity(length)) [[unlikely]]
         return false;
     boxed.grow(length);
@@ -160,9 +161,11 @@ static NEVER_INLINE bool tryAppendArrayWithHoles(JSGlobalObject* globalObject, V
         JSValue value = source->butterfly()->contiguous().data()[i].get();
         return value ? value : jsUndefined();
     };
+    if (hasContiguous(type))
+        Publication::willStoreAll(vm, target, { std::bit_cast<const EncodedJSValue*>(source->butterfly()->contiguous().data()), length });
     if (tryFillEmptyTarget(vm, target, length, valueAt))
         return true;
-    Vector<EncodedJSValue, 16> values;
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> values;
     if (!values.tryReserveInitialCapacity(length)) [[unlikely]]
         return false;
     values.grow(length);
@@ -887,7 +890,7 @@ JSArray* tryCreateArrayWithStorage(VM& vm, Structure* structure, unsigned public
     size_t size = sizeof(JSArray) + propertyRoom + Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue));
     if (size > MarkedSpace::largeCutoff)
         return nullptr;
-    char* cell = static_cast<char*>(vm.cellSpace().allocate(vm, size, nullptr, AllocationFailureMode::Assert));
+    char* cell = static_cast<char*>(vm.heap.arrayWithStorageSpace().allocate(vm, size, nullptr, AllocationFailureMode::Assert));
     std::fill_n(std::bit_cast<uint64_t*>(cell + sizeof(JSArray)), propertyRoom / sizeof(uint64_t), 0);
     Butterfly* butterfly = Butterfly::fromBase(cell + sizeof(JSArray) + propertyRoom, 0, 0);
     butterfly->setVectorLength(vectorLength);
@@ -1125,11 +1128,16 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayPush, EncodedJSValue, (Instance* insta
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayPush);
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayPush);
+    if (threadsEnabled()) [[unlikely]] {
+        if (uint32_t length = Ownership::tryAppendWithoutLock(*instance, array, JSValue::decode(value)))
+            OPERATION_RETURN(scope, JSValue::encode(jsNumber(length)));
+    }
     OPERATION_RETURN(scope, pushToArray(instance, array, JSValue::decode(value)));
 }
 
 static JSArray* tryFastSlice(VM& vm, JSGlobalObject* globalObject, JSArray* array, int64_t from, int64_t to)
 {
+    SharedCellLocker locker { array };
     if (!array->isPristine() || globalObject->isHavingABadTime())
         return nullptr;
     IndexingType shape = array->indexingType() & IndexingShapeMask;
@@ -1143,7 +1151,7 @@ static JSArray* tryFastSlice(VM& vm, JSGlobalObject* globalObject, JSArray* arra
         return JSArray::fastSlice(globalObject, array, from, count);
     unsigned vectorLength = static_cast<unsigned>(count) | 1;
     auto hasCellsFor = [&](unsigned propertyRoom) {
-        Allocator allocator = vm.cellSpace().allocatorFor(sizeOfArrayWithStorage(vectorLength, propertyRoom), AllocatorForMode::AllocatorIfExists);
+        Allocator allocator = vm.heap.arrayWithStorageSpace().allocatorFor(sizeOfArrayWithStorage(vectorLength, propertyRoom), AllocatorForMode::AllocatorIfExists);
         return allocator && !std::bit_cast<FreeList*>(std::bit_cast<char*>(allocator.localAllocator()) + LocalAllocator::offsetOfFreeList())->allocationWillFail();
     };
     unsigned propertyRoom = hasCellsFor(0) && !hasCellsFor(propertyRoomOfArray) ? propertyRoomOfArray : 0;

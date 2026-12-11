@@ -33,6 +33,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #if ENABLE(AOT)
 #include <JavaScriptCore/AOTVMState.h>
 #include <JavaScriptCore/ThreadLocks.h>
+#include <JavaScriptCore/ThreadSynchronizationState.h>
 #endif
 #include <JavaScriptCore/ArrayConventions.h>
 #include <JavaScriptCore/ConcurrentJSLock.h>
@@ -924,6 +925,11 @@ public:
         return OBJECT_OFFSETOF(VM, encodedHostCallReturnValue);
     }
 
+    static constexpr ptrdiff_t offsetOfLocalCollector()
+    {
+        return OBJECT_OFFSETOF(VM, heap) + OBJECT_OFFSETOF(Heap, m_threadLocalCollector);
+    }
+
     static constexpr ptrdiff_t offsetOfHeapBarrierThreshold()
     {
         return OBJECT_OFFSETOF(VM, heap) + OBJECT_OFFSETOF(Heap, m_barrierThreshold);
@@ -1124,6 +1130,8 @@ public:
                 setHasOwnLastIndices(false);
         }
     }
+    ThreadSynchronizationState& synchronizationState() LIFETIME_BOUND { return m_synchronizationState; }
+    static constexpr ptrdiff_t offsetOfSynchronizationState() { return OBJECT_OFFSETOF(VM, m_synchronizationState); }
     bool hasOwnLastIndices() const { return m_hasOwnLastIndices; }
     JS_EXPORT_PRIVATE JSC_THREADS_CALL void setHasOwnLastIndices(bool);
 
@@ -1603,6 +1611,7 @@ private:
     WTF::Function<void(VM&)> m_microtaskTickCallback;
     std::atomic<bool> m_isMicrotaskTickCallbackRequested { false };
     bool m_hasOwnLastIndices { false };
+    ThreadSynchronizationState m_synchronizationState;
 #if USE(BUN_JSC_ADDITIONS)
     bool m_hostObservesMicrotaskBoundaries { false };
     ErrorInfoFunction m_onComputeErrorInfo;
@@ -1710,6 +1719,7 @@ private:
 #if USE(BUN_JSC_ADDITIONS)
     friend class FFI::CallbackEntryScope;
 #endif
+    friend class ThreadCarrier;
     friend class VMTraps;
     friend class VMEntryScope;
 };

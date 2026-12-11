@@ -34,6 +34,8 @@
 #include "VMGroup.h"
 #include <bit>
 #include <wtf/DataLog.h>
+#include <wtf/NeverDestroyed.h>
+#include <wtf/UniqueArray.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -55,16 +57,56 @@ Object* Object::create(VM& vm, Structure* structure, const LayoutData& layout, s
     Object* object = new (NotNull, allocateCell<Object>(vm, size)) Object(vm, structure);
     zeroSpan(std::span { reinterpret_cast<uint8_t*>(object) + sizeof(JSCell), size - sizeof(JSCell) });
     bool isBornUnfinished = false;
+    bool isSlim = false;
     for (const FieldData& field : layout.fields()) {
         if (!field.isOutOfLine() && bitsBeforeCreation(field.slot.representation()))
             object->clear(field);
         isBornUnfinished |= field.isFilledAtBirth;
+        isSlim |= field.slot.representation() == SlotRepresentation::RotatedCell32;
     }
-    object->at<uint32_t>(offsetOfOrderWord) = orderWord;
-    object->at<uint32_t>(offsetOfShapeWord) = shapeWordOf(layout.shape);
-    object->setIsInBirth(isBornUnfinished);
+    if (!isSlim) [[likely]] {
+        object->at<uint32_t>(offsetOfOrderWord) = orderWord;
+        object->at<uint32_t>(offsetOfShapeWord) = shapeWordOf(layout.shape);
+        object->setIsInBirth(isBornUnfinished);
+    }
     object->JSCell::finishCreation(vm);
     return object;
+}
+
+static_assert(rotateCell32(1) == bitThatSlimObjectsLack && canRotateCell32(MarkedBlock::atomSize >> cell32Shift));
+// The allocator leaves the two words in a slim cell, and the collector may see it before compiled code has stored over them.
+static_assert(orderWordOf(0, maxFieldsOfSlimObject) < minCell32);
+
+// Link has proven that the program does not change the keys of a slim object. If something does, the order word is kept by the address of
+// the cell, and its per-cell bit says so. A new cell at that address starts without the bit, so nothing has to be removed.
+static uint32_t& changedOrderWordOfSlimObject(const Object& object)
+{
+    static Lock lock;
+    static LazyNeverDestroyed<HashMap<const MarkedBlock*, UniqueArray<uint32_t>>> wordsOfBlocks;
+    static bool hasWords;
+    const MarkedBlock* block = MarkedBlock::blockFor(&object);
+    Locker locker { lock };
+    if (!std::exchange(hasWords, true))
+        wordsOfBlocks.construct();
+    auto& words = wordsOfBlocks->ensure(block, [] { return makeUniqueArray<uint32_t>(MarkedBlock::atomsPerBlock); }).iterator->value;
+    return words[std::bit_cast<uintptr_t>(&object) % MarkedBlock::blockSize / MarkedBlock::atomSize];
+}
+
+PRESERVE_MOST uint32_t Object::orderWordOfSlimObject() const
+{
+    if (!perCellBit()) [[likely]]
+        return orderWordOf(0, layout().numberOfFields);
+    subscriptionFence();
+    return changedOrderWordOfSlimObject(*this);
+}
+
+PRESERVE_MOST void Object::setOrderWordOfSlimObject(uint32_t word)
+{
+    if (word == orderWordOfSlimObject())
+        return;
+    changedOrderWordOfSlimObject(*this) = word;
+    publicationFence();
+    setPerCellBit(true);
 }
 
 Instance& Object::instance() const

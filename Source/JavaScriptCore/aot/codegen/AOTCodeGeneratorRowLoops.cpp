@@ -3559,7 +3559,7 @@ void ArrayAllocationLoopEmitter::emit(LValue first, LBasicBlock written, LValue 
     constexpr ptrdiff_t offsetOfAllocators = CompleteSubspace::offsetOfAllocatorForSizeStep() + sizeof(Allocator);
     LValue sizeStep = m_out.lShr(m_out.add(capacity, 1), 1);
     const Machine::AbstractHeap& allocators = m_generator.heaps().entire(AbstractHeap::AllocatorState);
-    LValue allocator = m_out.load64(m_out.baseIndex(allocators, loadInstanceWord(AOT_INSTANCE_OFFSET(allocation.cellSpace)), sizeStep, ScaleEight, offsetOfAllocators));
+    LValue allocator = m_out.load64(m_out.baseIndex(allocators, loadInstanceWord(AOT_INSTANCE_OFFSET(allocation.arrayWithStorageSpace)), sizeStep, ScaleEight, offsetOfAllocators));
     leaveUnless(m_out.notZero64(allocator));
     if (m_generator.m_rows)
         m_generator.zeroRowCounts();

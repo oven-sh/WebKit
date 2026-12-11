@@ -179,7 +179,15 @@ static void generateFrontEndOfObjectCopy(StubAssembler& jit, ObjectIsCopiedBy co
         }
         jit.lshift64(TrustedImm32(8), header);
         jit.urshift64(TrustedImm32(8), header);
-        jit.move(TrustedImm64(static_cast<int64_t>(static_cast<uint64_t>(CellState::DefinitelyWhite) << 56)), word);
+        if (jit.options().publishesCells) {
+            jit.load8(Address(instanceGPR, AOT_INSTANCE_PREFIX_OFFSET(newArrayWithContiguousHeader) + JSCell::cellStateOffset()), word);
+            // A realm that is having a bad time has no such header.
+            Jump hasState = jit.branchTest32(CCallHelpers::NonZero, word);
+            jit.move(TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite)), word);
+            hasState.link(&jit);
+            jit.lshift64(TrustedImm32(56), word);
+        } else
+            jit.move(TrustedImm64(static_cast<int64_t>(static_cast<uint64_t>(CellState::DefinitelyWhite) << 56)), word);
         jit.or64(word, header);
     };
 
@@ -192,6 +200,7 @@ static void generateFrontEndOfObjectCopy(StubAssembler& jit, ObjectIsCopiedBy co
     jit.move(count, word);
     callsOperation.append(jit.branchOr32(CCallHelpers::NonZero, excludedRun, word));
     JumpList isNotCompiledObject = branchIfNotCompiledObjectOfThisImage(jit, source);
+    callsOperation.append(branchIfSlimObject(jit, source));
     callsOperation.append(branchIfCellBearsMark(jit, source));
 
     static_assert(CompiledStructure::offsetOfFurtherFlags() == CompiledStructure::offsetOfFlags() + 1);
@@ -694,6 +703,7 @@ static void copyByChunks(StubAssembler& jit, const ChunkCopy& copy, JumpList& ca
 {
     const auto [target, source, excludedRun, count, structure, word, orderWord] = copy;
     callsOperation.append(branchIfNotCompiledObjectOfThisImage(jit, target));
+    callsOperation.append(branchIfSlimObject(jit, target));
     jit.move(count, word);
     callsOperation.append(jit.branchOr32(CCallHelpers::NonZero, excludedRun, word));
     loadShapeWord(jit, target, word);
@@ -735,7 +745,9 @@ static void copyByChunksWithStructure(StubAssembler& jit, const ChunkCopy& copy,
     const GPRReg structureOfSource = word;
     const GPRReg scratch = orderWord;
     callsOperation.append(branchIfNotCompiledObjectOfThisImage(jit, target));
+    callsOperation.append(branchIfSlimObject(jit, target));
     callsOperation.append(jit.branchIfNotType(source, CompiledObjectType));
+    callsOperation.append(branchIfSlimObject(jit, source));
     jit.move(count, word);
     callsOperation.append(jit.branchOr32(CCallHelpers::NonZero, excludedRun, word));
     callsOperation.append(jit.branch32(CCallHelpers::NotEqual, Address(target, offsetOfOrderWord), TrustedImm32(unorderedOrderWord)));

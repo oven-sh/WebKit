@@ -67,6 +67,7 @@ void JSObject::moveFrozenElementsToSparseMap(VM& vm)
     RELEASE_ASSERT(array->inSparseIndexingMode());
     array->didBecomePrototype(vm);
     if (array != this) [[unlikely]] {
+        Publication::willStoreCell(vm, this, array);
         setButterfly(vm, array->butterfly());
         setStructure(vm, array->structure());
     }
@@ -96,6 +97,7 @@ bool JSObject::tryFreezeArrayInPlace(VM& vm)
     Structure* oldStructure = oldStructureID.decode();
     oldStructure->didTransitionFromThisStructureWithoutFiringWatchpoint();
     oldStructure->fireStructureTransitionWatchpoint(nullptr);
+    Publication::willStoreCell(vm, this, copyOnWriteButterfly);
     if (copyOnWriteButterfly)
         nukeStructureAndSetButterfly(vm, oldStructureID, copyOnWriteButterfly->toButterfly());
     setStructure(vm, newStructure);

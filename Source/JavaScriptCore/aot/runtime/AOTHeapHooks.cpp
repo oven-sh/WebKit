@@ -16,6 +16,7 @@
 #include "AOTImage.h"
 #include "AOTInstance.h"
 #include "AOTObject.h"
+#include "AOTOwnership.h"
 #include "AOTSharingCheck.h"
 #include "AOTState.h"
 #include "AOTUnwinding.h"
@@ -42,6 +43,7 @@ extern "C" void Bun__didFinishFirstCollectionOfCompiledProgram();
 #include <wtf/Locker.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/WTFProcess.h>
 #include <wtf/text/WTFString.h>
 
 namespace JSC { namespace AOT {
@@ -93,11 +95,17 @@ void setBarrierThreshold(Instance& instance, unsigned threshold)
 {
     static_assert(JSCell::cellStateOffset() == sizeof(uint64_t) - 1 && std::endian::native == std::endian::little);
     instance.barrierThreshold = threshold;
+    if (threadsEnabled()) [[unlikely]]
+        Ownership::setIsMarking(instance, threshold > sharedThreshold);
     instance.barrierHeaderThreshold = (static_cast<uint64_t>(threshold) + 1) << 8 * JSCell::cellStateOffset();
 }
 
 void initializeCollectorWords(VM& vm, Instance& instance)
 {
+    if (vm.heap.localCollectorEvenIfSuspended() && !(vm.aotState().image->programTables().flags & ProgramTables::publishesEveryStore)) [[unlikely]] {
+        dataLogLn("Publication can only be tracked in a program that is compiled with --aot-testing=PublishCells");
+        exitProcess(EXIT_FAILURE);
+    }
     setBarrierThreshold(instance, vm.heap.barrierThreshold());
     instance.mutatorShouldBeFenced = vm.heap.mutatorShouldBeFenced();
     instance.cellCageBase = vm.heap.cage().base();
@@ -225,11 +233,6 @@ void visitRootsOfViews(VM& vm, SlotVisitor& visitor, bool isFirstVisit)
         if (isFirstVisit)
             instance->globalObject->regExpGlobalData().visitAggregate(visitor);
     }
-}
-
-bool programPublishesEveryStore(VM& vm)
-{
-    return vm.aotState().image->programTables().flags & ProgramTables::publishesEveryStore;
 }
 
 void willWorkOnThisThread(VM& vm)

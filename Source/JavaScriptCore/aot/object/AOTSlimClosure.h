@@ -41,6 +41,14 @@ public:
     static SlimClosure* create(VM&, Structure*, FunctionID, std::span<const uint64_t> captures = { }, unsigned numberOfReferences = 0);
     static SlimClosure* createForCompiledCode(VM&, Structure*, size_t allocationSize);
 
+    // For a cell that has been found to be one. Another thread may reify it at any time, which the members allow for.
+    static SlimClosure* from(JSCell* cell)
+    {
+        ASSERT(cell->type() == SlimClosureType || (threadsEnabled() && isSlimClosureType(cell->type())));
+        return static_cast<SlimClosure*>(cell);
+    }
+    static const SlimClosure* from(const JSCell* cell) { return from(const_cast<JSCell*>(cell)); }
+
     static constexpr ptrdiff_t offsetOfWord() { return OBJECT_OFFSETOF(SlimClosure, m_word); }
     static constexpr ptrdiff_t offsetOfCaptures() { return sizeof(SlimClosure); }
     static constexpr size_t allocationSize(unsigned numberOfCaptures) { return sizeof(SlimClosure) + numberOfCaptures * sizeof(uint64_t); }
@@ -66,8 +74,8 @@ public:
     static bool setPrototype(JSObject*, JSGlobalObject*, JSValue, bool shouldThrowIfCantSet);
 
     uint32_t upperHalfOfWord() const { return static_cast<uint32_t>(m_word >> 32); }
-    uint32_t closureNumber() const { return ClosureWord::closureNumberOf(m_word); }
-    FunctionID function() const { return functionOfClosureWord(m_word); }
+    inline uint32_t closureNumber() const;
+    FunctionID function() const { return closureFunctionWithNumber(closureNumber()); }
     FunctionKindData kind() const { return kindOfClosureNumber(closureNumber()); }
     bool canConstruct() const { return FunctionTables::canConstruct(kind()); }
     std::span<const uint64_t> captures() const { return { reinterpret_cast<const uint64_t*>(this + 1), captureCountsOfClosureNumber(closureNumber()).captures }; }
@@ -146,6 +154,14 @@ public:
 private:
     ReifiedSlimClosure() = delete;
 };
+
+inline uint32_t SlimClosure::closureNumber() const
+{
+    uint64_t word = *static_cast<const volatile uint64_t*>(&m_word);
+    if (!(word >> ClosureWord::isClosureWordBit) && word) [[unlikely]]
+        return *std::bit_cast<const uint32_t*>(static_cast<uintptr_t>(word + ReifiedSlimClosure::offsetOfFunctionIndexInButterfly()));
+    return ClosureWord::closureNumberOf(word);
+}
 
 JSC_DECLARE_CUSTOM_GETTER(createPrototypeProperty);
 

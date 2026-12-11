@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "CellState.h"
 #include "DestructionMode.h"
 #include "EnsureStillAliveHere.h"
 #include "ThreadsEnabled.h"
@@ -125,7 +126,7 @@ JS_EXPORT_PRIVATE void willHoldInHandle(VM&, JSValue);
 JS_EXPORT_PRIVATE void willStoreSlow(VM&, const JSCell* owner, JSCell*, const void* slot = nullptr);
 ALWAYS_INLINE void willStoreCell(VM& vm, const JSCell* owner, JSCell* value)
 {
-    if (threadsEnabled() && value) [[unlikely]]
+    if (hasLocalStates() && value) [[unlikely]]
         willStoreSlow(vm, owner, value);
 }
 
@@ -136,7 +137,7 @@ JS_EXPORT_PRIVATE void verifyWeakReference(const HeapCell*);
 JS_EXPORT_PRIVATE void pinForLocalCollectorSlow(VM&, HeapCell*);
 ALWAYS_INLINE void pinForLocalCollector(VM& vm, HeapCell* cell)
 {
-    if (threadsEnabled()) [[unlikely]]
+    if (hasLocalStates()) [[unlikely]]
         pinForLocalCollectorSlow(vm, cell);
 }
 

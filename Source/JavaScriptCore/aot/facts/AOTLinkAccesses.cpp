@@ -4722,6 +4722,11 @@ void AccessInLinkAccesses::resolveOnClasses(const LinkType& instances)
     bool isOneClass = instances.classes != LinkType::Classes::Mixed;
     BuiltinClassID builtinClass = instances.builtinClass;
     bool mayBeList = !isOneClass || builtinClass == BuiltinClasses::Array;
+
+    // These lead to Thread.current.
+    if (builtinClass == BuiltinClasses::Thread && (!isNamed() || m_nameClass == NameClass::Proto || m_access.key == m_program.keyOf(BuiltinNames::constructor)))
+        m_flow.escapeAllOf(instances);
+
     if (m_nameClass == NameClass::Proto && !isRead()) {
         forEachListOfElements(instances, [&](FlowNodeID elements) {
             m_flow.addEdge(m_flow.unseen(), elements);

@@ -21,9 +21,10 @@ namespace JSC {
 
 class Heap;
 class JSThread;
+class ThreadCarrier;
 class ThreadMemory;
+class ThreadParker;
 class ThreadScheduler;
-class ThreadWaiter;
 class VM;
 class VMGroup;
 struct CurrentThreadState;
@@ -56,6 +57,11 @@ public:
 
     // Null in the root VM, and between two threads.
     JSThread* thread { nullptr };
+    uint64_t threadID { 0 };
+    ThreadParker* parker { nullptr };
+    // Null while the VM of a carrier is being made.
+    ThreadCarrier* carrier { nullptr };
+    unsigned numberOfMovableCalls { 0 };
     // Null in the root VM.
     std::unique_ptr<ThreadRealmState> realmState;
     // Null in the root VM.
@@ -65,12 +71,7 @@ public:
     // Set for good by ThreadScheduler::terminateThreads().
     std::atomic<bool> isTerminated { false };
 
-    // What the thread sleeps on in a ThreadWaiter.
-    Lock parkingLock;
-    Condition parkingCondition;
-    // Under parkingLock, while only another thread of the group can make this one go on.
-    ThreadWaiter* waiterForOtherThreads { nullptr };
-    // Set, with parkingCondition notified, when a collection has left dead cells in this VM's heap. Only its own thread can
+    // Set when a collection has left dead cells in this VM's heap. Only its own thread can
     // destroy them, so one that sleeps for long calls VMGroup::sweepWhileIdle().
     bool hasGarbage() const { return m_hasGarbage.load(std::memory_order_relaxed); }
     static constexpr Seconds sleepBeforeSweeping = 50_ms;
@@ -84,6 +85,8 @@ public:
                 m_targets.clear();
             return m_targets;
         }
+
+    bool isEmpty() const { return m_targets.isEmpty(); }
 
     private:
         HashSet<JSCell*> m_targets;
@@ -110,6 +113,7 @@ public:
 
 private:
     friend class BlockingScope;
+    friend class ThreadCarrier;
     friend class VMGroup;
 
     VM& m_vm;
@@ -224,10 +228,12 @@ public:
     struct LazyInitialization {
         uintptr_t* property;
         VM* vm;
+        uint64_t threadID;
         uintptr_t value;
         LazyInitialization* outer;
     };
     Vector<LazyInitialization*> lazyInitializations;
+    static LazyInitialization*& innermostLazyInitialization();
 
     // For VMTraps. False if the thread has to try again at its next poll.
     bool stopAtPoll(VM&);
@@ -245,6 +251,7 @@ public:
 
 private:
     friend class BlockingScope;
+    friend class ThreadCarrier;
     friend class StopOtherThreadsScope;
     friend class VMGroupMember;
 

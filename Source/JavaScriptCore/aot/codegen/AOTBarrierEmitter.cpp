@@ -195,7 +195,7 @@ void BarrierEmitter::elementBarrierAfterStore(const ValueContext& store, CellPoi
     m_out.appendToArm(slowPath, fork);
     for (Boxed value : stored) {
         // An old value can be local.
-        if (m_generator.program().usesThreads && Options::usePublicationBarrier()) {
+        if (m_generator.program().publishesCells) {
             callBarrierStub(store, rememberElement(), { array.value(), value.value() }, { .isOnRarePath = true });
             continue;
         }
@@ -305,8 +305,9 @@ void BarrierEmitter::publishUnlessOwnerIsLocal(const OperationContext& context, 
         m_out.appendToArm(hasCell, fork);
     }
     LValue state = m_out.load8ZeroExt32(m_out.address(m_heaps.collectorState, owner, JSCell::cellStateOffset()));
+    LValue threshold = m_out.load32(instanceField(m_heaps.collectorState, AOT_INSTANCE_OFFSET(barrierThreshold)));
     ScopeFork forkOfCell = m_out.forkScope();
-    m_out.branch(m_out.above(state, m_out.constInt32(sharedThreshold)), normalEdge(continuation), rareEdge(slowPath));
+    m_out.branch(m_out.above(state, threshold), normalEdge(continuation), rareEdge(slowPath));
     m_out.appendToArm(slowPath, forkOfCell);
     callBarrierStub(context, publish(), { owner, value() }, { .isOnRarePath = true });
     m_out.jump(continuation);

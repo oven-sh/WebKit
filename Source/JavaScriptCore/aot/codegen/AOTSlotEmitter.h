@@ -70,6 +70,8 @@ public:
     }
 
 private:
+    friend class SlotAccessEmitter;
+
     enum class AbsentReadsAs : uint8_t { Absent, Undefined };
 
     Operand loadOutOfLine(CellPointer, const PlacedSlot&, const MemoryLocation&, const PlacedSlot& extensionWord, bool absentReadsAsUndefined = false);
@@ -97,6 +99,8 @@ private:
     OptionalInteger widenOptionalInt32(Word32, AbsentReadsAs);
 
     LValue loadBits(TypedPointer, SlotRepresentation);
+    LValue loadRotated(TypedPointer);
+    void storeRotated(TypedPointer, LValue word);
     void storeBits(TypedPointer, SlotRepresentation, LValue);
     LValue constantWithBits(LType, uint64_t bits);
 

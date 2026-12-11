@@ -42,7 +42,7 @@ public:
         u.fields.indexingModeIncludingHistory = indexingModeIncludingHistory;
         u.fields.type = typeInfo.type();
         u.fields.inlineTypeFlags = typeInfo.inlineTypeFlags();
-        u.fields.defaultCellState = CellState::DefinitelyWhite;
+        u.fields.defaultCellState = g_stateOfNewCells;
     }
 
     void operator=(const TypeInfoBlob& other) { u.word = other.u.word; }
@@ -54,6 +54,8 @@ public:
     
     TypeInfo typeInfo(TypeInfo::OutOfLineTypeFlags outOfLineTypeFlags) const { return TypeInfo(type(), inlineTypeFlags(), outOfLineTypeFlags); }
     CellState defaultCellState() const { return u.fields.defaultCellState; }
+
+    static constexpr bool differOnlyInCellState(uint32_t a, uint32_t b) { return !((a ^ b) << 8); }
 
     static constexpr uint32_t typeInfoBlob(IndexingType indexingModeIncludingHistory, JSType type, TypeInfo::InlineTypeFlags inlineTypeFlags)
     {

@@ -163,6 +163,8 @@ private:
     std::atomic<bool> m_hasOwnerThread { false };
     bool m_shouldReleaseHeapAccess;
     RefPtr<Thread> m_ownerThread;
+    friend class ThreadCarrier;
+
     intptr_t m_lockCount;
     unsigned m_lockDropDepth;
     uint32_t m_lastOwnerThread { 0 };

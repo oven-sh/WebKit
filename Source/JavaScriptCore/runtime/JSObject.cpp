@@ -1050,10 +1050,11 @@ bool JSObject::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned p
         Butterfly* butterfly = thisObject->butterfly();
         if (propertyName >= butterfly->vectorLength())
             break;
-        butterfly->contiguous().at(thisObject, propertyName).setWithoutWriteBarrier(value);
-        if (propertyName >= butterfly->publicLength())
-            butterfly->setPublicLength(propertyName + 1);
-        vm.writeBarrier(thisObject, value);
+        vm.heap.storeWithBarrier(thisObject, value, [=]() ALWAYS_INLINE_LAMBDA {
+            butterfly->contiguous().at(thisObject, propertyName).setWithoutWriteBarrier(value);
+            if (propertyName >= butterfly->publicLength())
+                butterfly->setPublicLength(propertyName + 1);
+        });
         return true;
     }
         

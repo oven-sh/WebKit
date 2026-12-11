@@ -33,6 +33,7 @@
 #include "JSCInlines.h"
 #include "JSInternalFieldObjectImplInlines.h"
 #include "JSThread.h"
+#include "Publication.h"
 
 namespace JSC {
 
@@ -235,6 +236,7 @@ void JSFinalizationRegistry::registerTarget(VM& vm, JSCell* target, JSValue hold
 {
     pinForLocalCollector(vm, target);
     pinForLocalCollector(vm, token.isCell() ? token.asCell() : nullptr);
+    Publication::willStore(vm, this, holdings);
     Locker locker { cellLock() };
     Registration registration;
     registration.target = target;
@@ -246,7 +248,7 @@ void JSFinalizationRegistry::registerTarget(VM& vm, JSCell* target, JSValue hold
         auto result = m_liveRegistrations.add(token.asCell(), LiveRegistrations());
         result.iterator->value.append(WTF::move(registration));
     }
-    vm.writeBarrier(this);
+    vm.heap.writeBarrierWithoutPublication(this);
 }
 
 bool JSFinalizationRegistry::unregister(VM&, JSCell* token)
@@ -268,9 +270,9 @@ size_t JSFinalizationRegistry::liveCount(const Locker<JSCellLock>&)
     return count;
 }
 
-Vector<JSFinalizationRegistry::LiveRegistration> JSFinalizationRegistry::liveRegistrations(const Locker<JSCellLock>&) const
+auto JSFinalizationRegistry::liveRegistrations(const Locker<JSCellLock>&) const -> CopiedLiveRegistrations
 {
-    Vector<LiveRegistration> liveRegistrations;
+    CopiedLiveRegistrations liveRegistrations;
 
     for (const auto& registration : m_noUnregistrationLive)
         liveRegistrations.append({ registration.target, registration.holdings.get() });
@@ -292,9 +294,9 @@ size_t JSFinalizationRegistry::deadCount(const Locker<JSCellLock>&)
     return count;
 }
 
-Vector<JSFinalizationRegistry::DeadRegistration> JSFinalizationRegistry::deadRegistrations(const Locker<JSCellLock>&) const
+auto JSFinalizationRegistry::deadRegistrations(const Locker<JSCellLock>&) const -> CopiedDeadRegistrations
 {
-    Vector<DeadRegistration> deadRegistrations;
+    CopiedDeadRegistrations deadRegistrations;
 
     for (const auto& heldValue : m_noUnregistrationDead)
         deadRegistrations.append({ heldValue.get() });

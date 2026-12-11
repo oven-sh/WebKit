@@ -1791,13 +1791,14 @@ ALWAYS_INLINE bool JSObject::trySetIndexQuicklyImpl(VM& vm, unsigned i, JSValue 
     case ALL_WRITABLE_CONTIGUOUS_INDEXING_TYPES: {
         if (i >= butterfly->vectorLength())
             return false;
-        butterfly->contiguous().at(this, i).setWithoutWriteBarrier(v);
-        if (i >= butterfly->publicLength()) {
-            butterfly->setPublicLength(i + 1);
-            if (arrayProfile)
-                arrayProfile->setMayStoreHole();
-        }
-        vm.writeBarrier(this, v);
+        vm.heap.storeWithBarrier(this, v, [=, this]() ALWAYS_INLINE_LAMBDA {
+            butterfly->contiguous().at(this, i).setWithoutWriteBarrier(v);
+            if (i >= butterfly->publicLength()) {
+                butterfly->setPublicLength(i + 1);
+                if (arrayProfile)
+                    arrayProfile->setMayStoreHole();
+            }
+        });
         return true;
     }
     case ALL_WRITABLE_DOUBLE_INDEXING_TYPES: {
@@ -1862,10 +1863,11 @@ inline void JSObject::setIndexQuickly(VM& vm, unsigned i, JSValue v)
     }
     case ALL_CONTIGUOUS_INDEXING_TYPES: {
         ASSERT(i < butterfly->vectorLength());
-        butterfly->contiguous().at(this, i).setWithoutWriteBarrier(v);
-        if (i >= butterfly->publicLength())
-            butterfly->setPublicLength(i + 1);
-        vm.writeBarrier(this, v);
+        vm.heap.storeWithBarrier(this, v, [=, this]() ALWAYS_INLINE_LAMBDA {
+            butterfly->contiguous().at(this, i).setWithoutWriteBarrier(v);
+            if (i >= butterfly->publicLength())
+                butterfly->setPublicLength(i + 1);
+        });
         break;
     }
     case ALL_DOUBLE_INDEXING_TYPES: {

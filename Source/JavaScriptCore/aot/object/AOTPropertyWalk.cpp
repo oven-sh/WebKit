@@ -1335,7 +1335,7 @@ bool tryAssignThroughCaches(JSGlobalObject* globalObject, JSObject* target, JSOb
         return RefPtr { name };
     });
     if (target->type() == SlimClosureType && !names.isEmpty())
-        uncheckedDowncast<SlimClosure>(target)->reify(vm);
+        SlimClosure::from(target)->reify(vm);
     bool mayHaveRunCode = false;
     for (bool takesSymbols : { false, true }) {
         for (size_t index = 0; index < names.size(); ++index) {

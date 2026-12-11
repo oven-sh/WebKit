@@ -22,9 +22,11 @@
 #include "JSCInlines.h"
 #include "JSPromise.h"
 #include "JSThread.h"
+#include "LocalCollector.h"
 #include "ObjectConstructor.h"
 #include "Publication.h"
 #include "RegExpGlobalDataInlines.h"
+#include "ThreadCarrierInlines.h"
 #include "ThreadSynchronization.h"
 #include <wtf/RunLoop.h>
 #include <wtf/Scope.h>
@@ -45,6 +47,8 @@ ThreadRealmState::ThreadRealmState(JSGlobalObject* globalObject)
 
 void ThreadRealmState::findRegExpGlobalData(JSGlobalObject* realm)
 {
+    if (realmOfLastRegExpGlobalData)
+        ThreadCarrier::of(realm->vm()).didLeaveRealm(realmOfLastRegExpGlobalData);
     lastRegExpGlobalData = &realm->m_regExpGlobalDataOfThreads.ensure(realm->vm(), realm);
     realmOfLastRegExpGlobalData = realm;
 }
@@ -116,27 +120,33 @@ static EncodedJSValue constructWithoutArguments(JSGlobalObject* globalObject, Ca
 
 DEFINE_THREAD_FUNCTION(constructThread)
 {
+    assumeThreadsEnabledIs<true>();
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (!callFrame->argument(0).isCallable())
         return throwVMTypeError(globalObject, scope, "Thread constructor requires a function"_s);
 #if ENABLE(AOT)
-    if (const AOT::Image* image = AOT::Image::current()) {
+    const AOT::Image* image = AOT::Image::current();
+    auto function = image ? AOT::functionOf(callFrame->uncheckedArgument(0).asCell()) : std::nullopt;
+    if (image && (!function || function->index() != ThreadCarrier::of(vm).checkedFunction)) [[unlikely]] {
         auto entries = image->programTables().onlyEntriesOfThreads();
-        auto function = AOT::functionOf(callFrame->argument(0).asCell());
         if (!entries.empty() && !(function && std::ranges::binary_search(entries, function->index())))
             return throwVMTypeError(globalObject, scope, "Cannot start a thread here, because the build did not see this use of Thread. Pass Thread to this code from code that is compiled"_s);
+        if (function)
+            ThreadCarrier::of(vm).checkedFunction = function->index();
     }
 #endif
-    Structure* structure = structureForNewTarget(globalObject, callFrame, ThreadClass::Thread);
+    Structure* structure = callFrame->newTarget() == callFrame->jsCallee() ? globalObject->threadClassStructure(ThreadClass::Thread) : structureForNewTarget(globalObject, callFrame, ThreadClass::Thread);
     RETURN_IF_EXCEPTION(scope, { });
     JSThread* thread = JSThread::create(vm, structure, ArgList(callFrame));
 #if ENABLE(AOT)
     if (auto* check = AOT::SharingCheck::ifRunning()) [[unlikely]]
         check->willStartThread(vm, ArgList(callFrame));
 #endif
+    if (auto* local = vm.heap.localCollector()) [[unlikely]]
+        local->publish(thread);
     vm.didReachSynchronizationPoint();
-    bool didStart = vm.group()->scheduler().tryStart(vm, thread);
+    bool didStart = ThreadCarrier::of(vm).tryStart(thread);
     RETURN_IF_EXCEPTION(scope, { });
     if (!didStart)
         return throwVMRangeError(globalObject, scope, "Cannot start another thread"_s);
@@ -179,8 +189,9 @@ DEFINE_THREAD_FUNCTION(threadConstructorFuncRestrict)
 
 DEFINE_THREAD_FUNCTION(threadProtoFuncJoin)
 {
+    assumeThreadsEnabledIs<true>();
     BEGIN_THREAD_METHOD(JSThread, thread, "Thread.prototype.join");
-    RELEASE_AND_RETURN(scope, JSValue::encode(thread->join(globalObject)));
+    RELEASE_AND_RETURN(scope, JSValue::encode(thread->join(globalObject, vm)));
 }
 
 DEFINE_THREAD_FUNCTION(threadProtoFuncAsyncJoin)
@@ -247,13 +258,13 @@ DEFINE_THREAD_FUNCTION(threadConditionProtoFuncAsyncWait)
 DEFINE_THREAD_FUNCTION(threadConditionProtoFuncNotify)
 {
     BEGIN_THREAD_METHOD(JSThreadCondition, condition, "Condition.prototype.notify");
-    return JSValue::encode(jsNumber(condition->notify(1)));
+    return JSValue::encode(jsNumber(condition->notify(vm, 1)));
 }
 
 DEFINE_THREAD_FUNCTION(threadConditionProtoFuncNotifyAll)
 {
     BEGIN_THREAD_METHOD(JSThreadCondition, condition, "Condition.prototype.notifyAll");
-    return JSValue::encode(jsNumber(condition->notify(UINT_MAX)));
+    return JSValue::encode(jsNumber(condition->notify(vm, UINT_MAX)));
 }
 
 DEFINE_THREAD_FUNCTION(constructThreadLocal)
@@ -354,6 +365,7 @@ void installThreadAPI(VM& vm, JSGlobalObject* globalObject)
     beginClass(ThreadClass::Lock, JSThreadLock::info(), 0, constructThreadLock);
     method(prototype, "hold"_s, 1, threadLockProtoFuncHold);
     method(prototype, "asyncHold"_s, 0, threadLockProtoFuncAsyncHold);
+    globalObject->m_threadClassStructures[static_cast<unsigned>(ThreadClass::LockWaiters)].set(vm, globalObject, JSThreadLock::createStructureOfWaiters(vm, globalObject));
 
     beginClass(ThreadClass::Condition, JSThreadCondition::info(), 0, constructThreadCondition);
     method(prototype, "wait"_s, 1, threadConditionProtoFuncWait);
@@ -589,6 +601,8 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& prop
         bool didFire { false };
     };
     auto state = Box<Timeout>::create();
+    if (!timeout.isInfinity())
+        ThreadScheduler::willUseEventLoop(vm);
     JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
     Ref waiter = ThreadWaiter::createAsync(vm, promise, property.cells(), [state](JSGlobalObject* globalObject, JSPromise* promise) {
         VM& vm = globalObject->vm();

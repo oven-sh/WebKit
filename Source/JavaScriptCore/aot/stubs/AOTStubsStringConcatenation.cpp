@@ -15,6 +15,7 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsArithmetic.h"
 #include "AOTStubsConstants.h"
+#include "AOTStubsPublication.h"
 #include "AOTVector.h"
 #include "JSString.h"
 #include <limits>
@@ -288,7 +289,7 @@ static void loadFiberOfRope(StubAssembler& jit, GPRReg string, unsigned fiber, G
         jit.add32(lengthOfRope, lengthOfPieces);
     other.append(jit.branch32(CCallHelpers::GreaterThan, lengthOfPieces, room));
     Jump lastPieceIsSubstring = jit.branchTestPtr(CCallHelpers::NonZero, valueOfRope, TrustedImm32(JSRopeString::isSubstringInPointer));
-    slow.append(jit.branch8(CCallHelpers::NotEqual, Address(lastPiece, JSCell::cellStateOffset()), TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite))));
+    slow.append(branchUnlessWhite(jit, lastPiece));
     for (unsigned fiber = 0; fiber < JSRopeString::s_maxInternalRopeLength; ++fiber) {
         const GPRReg impl = rope;
         Jump isAbsent;

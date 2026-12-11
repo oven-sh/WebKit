@@ -827,7 +827,7 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
     macro(m_listsOfMembersByTag) macro(m_membersByTagOfSets) macro(m_types) macro(m_roundsKept) macro(m_listsOfNames) macro(m_numbersOfListsOfNames) \
     macro(m_functionsInReachOfUnit) macro(m_surveysOfConstants) macro(m_constantsThatListFieldsHeldFilled) macro(m_positionsOfSlowBody) macro(m_noTextWasEvaluated) macro(m_expectsNamesDefinedAbove) macro(m_positionsKnowingNothing) \
     macro(m_heldPositions) macro(m_valuesReadBehindLoopFoundLast) macro(m_accessesOfSlotsInLoopListedLast) macro(m_accessesOfScopesByFunctions) macro(m_isArrayIteratorProtocolIntact) macro(m_objectPrototypeMayGainName) macro(m_keptByTypedAccesses) \
-    macro(m_keptByScalarReplacement) macro(m_keptByUnionTableCalls) macro(m_keptByCopiesOwnKeys) macro(m_keptByPlainInstances) macro(m_keptByInstanceOf) macro(m_keptByInlining) macro(m_keptByPositionsInTexts) macro(m_keptForInt32Promises) macro(m_stepsOfHeadParameters) macro(m_liveness) macro(m_callsListedOfFunction) \
+    macro(m_keptByScalarReplacement) macro(m_keptBySharing) macro(m_keptByUnionTableCalls) macro(m_keptByCopiesOwnKeys) macro(m_keptByPlainInstances) macro(m_keptByInstanceOf) macro(m_keptByInlining) macro(m_keptByPositionsInTexts) macro(m_keptForInt32Promises) macro(m_stepsOfHeadParameters) macro(m_liveness) macro(m_callsListedOfFunction) \
     macro(m_sidesOfChoicesThatArriveAtBlocks) macro(m_questionsAskedByCallsOfEntryBlocks) macro(m_namesGatheredForRoots) macro(m_rootsWhoseNamesOthersHave) macro(m_prefetchesOfReads) macro(m_framesOfCalledBuiltins)
 
 #define FOR_EACH_FIELD_OF_WALKER_KEYED_BY_RECORDS_OR_BLOCKS_OF_CODE(macro) \
@@ -1475,6 +1475,14 @@ TypeID Walker::climbLadderOfLoop(LoopSummary& summary, size_t parameter, TypeID 
     TypeID united = m_types.unionOf(assumed, found);
     const TrialVisit& trialVisit = m_trialVisits.last();
     TypeID top = m_inheritedSummaryHeader == trialVisit.inputHead && m_inheritedSummaryFrame == trialVisit.frameIndex && &m_loopSummaries[trialVisit.summaryIndex] == &summary && parameter < m_inheritedParameterTypes.size() ? m_inheritedParameterTypes[parameter] : TypeID();
+    // What comes out of views starts from zero up. The first signed element must not cost it its integer form.
+    if (top && parameter < 64 && (m_inheritedOverreadWidenedParameters >> parameter & 1) && m_types.at(assumed).isInteger() && m_types.at(united).isInteger()) {
+        for (int64_t least : { int64_t { 0 }, Range::int32().minimum, Range::aroundEveryFraction().minimum }) {
+            TypeID wider = m_types.unionOf(assumed, m_types.intersectionOf(m_types.integer(Range { least, Range::aroundEveryFraction().maximum }), top));
+            if (!m_types.isSubset(wider, assumed) && m_types.isSubset(united, wider))
+                return wider;
+        }
+    }
     uint8_t rung = isFirstInTry || !summary.rungs[parameter] ? summary.rungs[parameter] : summary.rungs[parameter] - 1;
     for (;; ++rung) {
         TypeID wider;
@@ -1701,7 +1709,7 @@ LoopPreview Walker::makePreviewFromSummary(BlockID inputHead, std::span<const Ty
                         if (broughtRound->hasCarriedDivisor)
                             count(StatisticID::CarriedDivisorsKeptIntegral);
                     } else if (comesOutOfElementsOutsideViews)
-                        summary.types[parameter] = m_types.unionOf(m_types.integer(Range { 0, Range::aroundEveryFraction().maximum }), entering);
+                        summary.types[parameter] = m_types.unionOf(m_types.intersectionOf(m_types.integer(Range { 0, Range::aroundEveryFraction().maximum }), m_inheritedParameterTypes[parameter]), entering);
                     else if (std::optional<Range> meeting = findRangeOfMeetingBound(*this, inputHead, parameter, entryTypes)) {
                         summary.types[parameter] = m_types.unionOf(m_types.integer(*meeting), entering);
                         isMeetingBound = isTypedBuildOfPurchase;
@@ -2643,7 +2651,7 @@ uint64_t Walker::findOverreadWidenedParameters(const TrialVisit& trialVisit, con
     for (size_t parameter = 0; parameter < trialVisit.valuesThatCameRound.size() && parameter < summary.types.size() && parameter < trialVisit.entered.size() && parameter < 64; ++parameter) {
         TypeID held = summary.types[parameter];
         TypeID entered = trialVisit.entered[parameter];
-        if (!held || !entered || !m_types.at(entered).isInteger() || !m_types.at(held).isNumber() || m_types.at(held).isInteger())
+        if (!held || !entered || !m_types.at(entered).isInteger() || !m_types.at(held).hasOnlyPrimitives(Primitive::Number | Primitive::Undefined) || m_types.at(held).isInteger())
             continue;
         ValuesReached carried;
         ValuesReached summed;
@@ -2670,7 +2678,8 @@ uint64_t Walker::findOverreadWidenedParameters(const TrialVisit& trialVisit, con
                 isFollowed &= !record.isInsideView() && m_types.at(elementTypeOf(record.typedArrayType())).isInteger();
             } else if (record.opcode == Opcode::Parameter && record.block() == head) {
                 size_t place = std::ranges::find(own, id) - own.begin();
-                isFollowed &= !isSummed && place < trialVisit.valuesThatCameRound.size() && place < trialVisit.entered.size() && trialVisit.entered[place] && m_types.at(trialVisit.entered[place]).isInteger();
+                auto isElement = [&](ValueID value) { return behindNames(value) && m_code.at(behindNames(value)).opcode == Opcode::GetTypedArrayElement; };
+                isFollowed &= place < trialVisit.valuesThatCameRound.size() && (!isSummed || std::ranges::all_of(trialVisit.valuesThatCameRound[place], isElement)) && place < trialVisit.entered.size() && trialVisit.entered[place] && m_types.at(trialVisit.entered[place]).isInteger();
                 for (size_t value = 0; isFollowed && value < trialVisit.valuesThatCameRound[place].size(); ++value)
                     add(into, trialVisit.valuesThatCameRound[place][value]);
             } else if (record.opcode == Opcode::Parameter && id.index() >= trialVisit.firstRecord && !m_code.at(record.block()).isLoopHead && !m_code.at(record.block()).isHandlerBlock()) {

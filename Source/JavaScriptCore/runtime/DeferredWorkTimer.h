@@ -92,6 +92,7 @@ public:
     void cancelPendingWork(VM&) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
 
     NODELETE JS_EXPORT_PRIVATE bool hasAnyPendingWork() const;
+    size_t numberOfPendingTickets() const { return m_pendingTickets.size(); }
     NODELETE JS_EXPORT_PRIVATE bool hasImminentlyScheduledWork() const;
     NODELETE bool hasPendingWork(Ticket&);
     bool hasDependencyInPendingWork(Ticket&, JSCell* dependency);

@@ -132,7 +132,7 @@ public:
 private:
     ExternOrAnyRefTable(uint32_t initial, std::optional<uint64_t> maximum, Type wasmType, Wasm::AddressType);
 
-    MallocPtr<WriteBarrier<Unknown>, VMMalloc> m_jsValues;
+    MallocPtr<WriteBarrier<Unknown>, ValuesMalloc> m_jsValues;
 };
 
 class FuncRefTable final : public Table {

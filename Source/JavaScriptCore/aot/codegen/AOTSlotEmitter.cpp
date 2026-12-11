@@ -22,6 +22,7 @@
 #include "AOTStubsPropertyKeys.h"
 #include "AOTThrowEmitter.h"
 #include "AOTTypeArena.h"
+#include "CCallHelpers.h"
 #include <bit>
 #include <optional>
 #include <wtf/MathExtras.h>
@@ -59,8 +60,48 @@ LValue SlotEmitter::constantWithBits(LType type, uint64_t bits)
     return m_out.constDouble(std::bit_cast<double>(bits));
 }
 
+// The rotated word never becomes a value: the back end could keep it across a collection, which would not take it for a reference.
+static Machine::PatchOperation* accessToRotatedSlot(Output& out, LType type, TypedPointer pointer)
+{
+    Machine::PatchOperation* access = out.patchpoint(type);
+    access->effects = Machine::Effects::none();
+    access->setRunsWithoutFrame(true);
+    access->appendSomeRegister(pointer.base());
+    return access;
+}
+
+LValue SlotEmitter::loadRotated(TypedPointer pointer)
+{
+    Machine::PatchOperation* load = accessToRotatedSlot(m_out, Machine::Int32, pointer);
+    load->effects.controlDependent = true;
+    m_heaps.decoratePatchpointRead(pointer.heap(), load);
+    load->setGenerator([offset = static_cast<int32_t>(pointer.offset())](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        jit.load32(CCallHelpers::Address(params[1].gpr(), offset), params[0].gpr());
+        jit.rotateRight32(CCallHelpers::TrustedImm32(32 - rotationOfCell32), params[0].gpr());
+    });
+    return load;
+}
+
+void SlotEmitter::storeRotated(TypedPointer pointer, LValue word)
+{
+    if (word->hasInt32()) {
+        m_out.store32(m_out.constInt32(static_cast<int32_t>(rotateCell32(word->asInt32()))), pointer);
+        return;
+    }
+    Machine::PatchOperation* store = accessToRotatedSlot(m_out, Machine::Void, pointer);
+    m_heaps.decoratePatchpointWrite(pointer.heap(), store);
+    store->appendSomeRegister(word);
+    store->numGPScratchRegisters = 1;
+    store->setGenerator([offset = static_cast<int32_t>(pointer.offset())](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        jit.rotateRight32(params[1].gpr(), CCallHelpers::TrustedImm32(rotationOfCell32), params.gpScratch(0));
+        jit.store32(params.gpScratch(0), CCallHelpers::Address(params[0].gpr(), offset));
+    });
+}
+
 ALWAYS_INLINE_INTO_OTHER_FILES LValue SlotEmitter::loadBits(TypedPointer pointer, SlotRepresentation slot)
 {
+    if (slot == SlotRepresentation::RotatedCell32) [[unlikely]]
+        return loadRotated(pointer);
     switch (widthOf(slot)) {
     case 1:
         return m_out.load8ZeroExt32(pointer);
@@ -76,6 +117,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES LValue SlotEmitter::loadBits(TypedPointer pointer
 
 void SlotEmitter::storeBits(TypedPointer pointer, SlotRepresentation slot, LValue bits)
 {
+    if (slot == SlotRepresentation::RotatedCell32) [[unlikely]]
+        return storeRotated(pointer, bits);
     switch (widthOf(slot)) {
     case 1:
         m_out.store32As8(bits, pointer);
@@ -135,6 +178,7 @@ Operand SlotEmitter::loadWithoutMarkers(TypedPointer pointer, SlotRepresentation
     case SlotRepresentation::Cell:
     case SlotRepresentation::Cell32:
     case SlotRepresentation::OptionalCell32:
+    case SlotRepresentation::RotatedCell32:
     case SlotRepresentation::Int32:
     case SlotRepresentation::Uint32:
     case SlotRepresentation::Int64:
@@ -683,6 +727,7 @@ Condition SlotEmitter::isNoMarker(Operand loaded, SlotRepresentation slot)
     case SlotRepresentation::OptionalBoolean:
         return isBoolean(loaded.as<Boxed>());
     case SlotRepresentation::OptionalCell32:
+    case SlotRepresentation::RotatedCell32:
         return above(loaded.as<NarrowReference>(), NarrowReference(m_out.constInt32(undefinedCell32)));
     case SlotRepresentation::JSValue:
         return Condition(m_out.testNonZero64(loaded.value, m_out.constInt64(~bitsOfBoxedMarkers)));
@@ -726,6 +771,9 @@ Condition SlotEmitter::holdsDeclaredType(CellPointer cell, const PlacedSlot& slo
     if (slot.representation == SlotRepresentation::OptionalDouble) {
         static_assert(undefinedDouble < nullDouble && nullDouble < absentDouble && !(absentDouble >> 63));
         static_assert(std::bit_cast<uint64_t>(PNaN) < undefinedDouble && !(undefinedDouble & UINT32_MAX));
+        // The read has to share this load.
+        if (m_out.procedure().loadsMayRace())
+            return lessThan(Integer(m_out.bitCast(m_out.loadDouble(pointer), Machine::Int64)), integer(undefinedDouble));
         TypedPointer upperHalf = m_out.address(m_heaps.at(m_program, location), cell.value(), slot.offset + sizeof(uint32_t));
         return lessThan(Word32(m_out.load32(upperHalf)), static_cast<int32_t>(undefinedDouble >> 32));
     }

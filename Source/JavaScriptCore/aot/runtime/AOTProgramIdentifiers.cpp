@@ -42,7 +42,7 @@ static constexpr uint32_t minNumberOfSymbolPlaces = 64;
 static ProgramSymbols createSymbols(uint32_t numberOfPlaces)
 {
     ASSERT(hasOneBitSet(numberOfPlaces));
-    auto* entries = static_cast<ProgramSymbol*>(fastZeroedMalloc(ProgramSymbols::numberOfEntriesFor(numberOfPlaces) * sizeof(ProgramSymbol)));
+    auto* entries = static_cast<ProgramSymbol*>(StorageMalloc::zeroedMalloc(ProgramSymbols::numberOfEntriesFor(numberOfPlaces) * sizeof(ProgramSymbol)));
     return { entries, numberOfPlaces - 1, 0 };
 }
 

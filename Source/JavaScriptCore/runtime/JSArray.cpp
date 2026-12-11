@@ -30,6 +30,7 @@
 #include "JSCInlines.h"
 #include "JSObjectVisitInlines.h"
 #include "PropertyNameArray.h"
+#include "Publication.h"
 #include "ResourceExhaustion.h"
 #include "ScopedArguments.h"
 #include "StringRecursionChecker.h"
@@ -661,13 +662,14 @@ bool JSArray::fastFill(VM& vm, unsigned startIndex, unsigned endIndex, JSValue v
         auto* data = butterfly()->contiguous().data();
         auto pattern = std::bit_cast<const WriteBarrier<Unknown>>(JSValue::encode(value));
         fillWholeElements(data + startIndex, endIndex - startIndex, pattern);
-        vm.writeBarrier(this);
+        vm.heap.writeBarrierWithoutPublication(this);
     } else {
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=283786
+        Publication::willStore(vm, this, value);
         auto contiguousStorage = butterfly()->contiguous();
         for (unsigned i = startIndex; i < endIndex; ++i)
             contiguousStorage.at(this, i).setWithoutWriteBarrier(value);
-        vm.writeBarrier(this);
+        vm.heap.writeBarrierWithoutPublication(this);
     }
 
     return true;
@@ -996,7 +998,7 @@ bool JSArray::fastCopyWithin(JSGlobalObject* globalObject, uint64_t from64, uint
         else {
             ASSERT(type == ArrayWithContiguous);
             gcSafeMemmove(destination.data(), source.data(), count * sizeof(JSValue));
-            vm.writeBarrier(this);
+            vm.heap.writeBarrierWithoutPublication(this);
         }
         return true;
     }
@@ -1024,7 +1026,7 @@ bool JSArray::fastCopyWithin(JSGlobalObject* globalObject, uint64_t from64, uint
 
         auto vector = this->butterfly()->arrayStorage()->m_vector;
         gcSafeMemmove(vector + to, vector + from, count * sizeof(JSValue));
-        vm.writeBarrier(this);
+        vm.heap.writeBarrierWithoutPublication(this);
 
         return true;
     }
@@ -1199,8 +1201,9 @@ bool JSArray::fastSplice(JSGlobalObject* globalObject, uint64_t length, uint64_t
     } else if (type == ArrayWithInt32)
         copyWholeElements(butterfly->contiguous().data() + start, std::bit_cast<const WriteBarrier<Unknown>*>(items.data()), items.size());
     else {
+        Publication::willStoreAll(vm, this, items);
         gcSafeMemcpy(butterfly->contiguous().data() + start, std::bit_cast<const WriteBarrier<Unknown>*>(items.data()), sizeof(JSValue) * items.size());
-        vm.writeBarrier(this);
+        vm.heap.writeBarrierWithoutPublication(this);
     }
     return true;
 }
@@ -1332,8 +1335,9 @@ bool JSArray::appendMemcpy(JSGlobalObject* globalObject, VM& vm, unsigned startI
     } else if (type == ArrayWithInt32)
         copyWholeElements(butterfly()->contiguous().data() + startIndex, std::bit_cast<const WriteBarrier<Unknown>*>(values.data()), values.size());
     else {
+        Publication::willStoreAll(vm, this, values);
         gcSafeMemcpy(butterfly()->contiguous().data() + startIndex, std::bit_cast<const WriteBarrier<Unknown>*>(values.data()), sizeof(JSValue) * values.size());
-        vm.writeBarrier(this);
+        vm.heap.writeBarrierWithoutPublication(this);
     }
 
     return true;
@@ -1449,8 +1453,9 @@ bool JSArray::appendMemcpy(JSGlobalObject* globalObject, VM& vm, unsigned startI
     } else if (type == ArrayWithInt32)
         copyWholeElements(butterfly()->contiguous().data() + startIndex, otherArray->butterfly()->contiguous().data(), otherLength);
     else {
+        Publication::willStoreAll(vm, this, { std::bit_cast<const EncodedJSValue*>(otherArray->butterfly()->contiguous().data()), otherLength });
         gcSafeMemcpy(butterfly()->contiguous().data() + startIndex, otherArray->butterfly()->contiguous().data(), sizeof(JSValue) * otherLength);
-        vm.writeBarrier(this);
+        vm.heap.writeBarrierWithoutPublication(this);
     }
 
     return true;
@@ -1787,10 +1792,11 @@ JSValue JSArray::fastUnshift(VM& vm, JSValue value)
             else
                 gcSafeMemmove(destination.data(), source.data(), sizeof(JSValue) * length);
         }
+        Publication::willStore(vm, this, value);
         butterfly->contiguous().at(this, 0).setWithoutWriteBarrier(value);
         butterfly->setPublicLength(length + 1);
         if (indexingType == ArrayWithContiguous)
-            vm.writeBarrier(this);
+            vm.heap.writeBarrierWithoutPublication(this);
         return jsNumber(length + 1);
     }
 

@@ -82,6 +82,7 @@
 #include "ShadowChicken.h"
 #include "SuperSampler.h"
 #include "SymbolTableInlines.h"
+#include "ThreadCarrier.h"
 #include "VMInlines.h"
 #include "VMTrapsInlines.h"
 #include <wtf/NeverDestroyed.h>
@@ -3093,6 +3094,7 @@ LLINT_SLOW_PATH_DECL(slow_path_handle_traps)
 {
     LLINT_BEGIN_NO_SET_PC();
     ASSERT(vm.traps().needHandling(VMTraps::AsyncEvents));
+    ThreadCarrier::preemptIfRequested(vm);
     vm.traps().handleTraps(VMTraps::AsyncEvents);
     UNUSED_PARAM(pc);
     LLINT_RETURN_TWO(throwScope.exception(), globalObject);

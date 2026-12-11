@@ -45,6 +45,7 @@ public:
     void willAddWeakEntry(JSCell* table, JSCell* key, JSValue);
     // What it depends on is a root of this VM, though the realm has the ticket.
     void addTicket(DeferredWorkTimer::Ticket&);
+    void addThreadWithLocals(JSThread* thread) { m_threadsWithLocals.append(thread); }
     void leaveToGlobalCollector() { m_isLeftToGlobalCollector = true; }
     void addConstraint(MarkingConstraint& constraint) { m_constraints.append(&constraint); }
 
@@ -75,7 +76,7 @@ public:
         return static_cast<ptrdiff_t>(OBJECT_OFFSETOF(PreciseAllocation, m_isShared)) - static_cast<ptrdiff_t>(PreciseAllocation::headerSize());
     }
 
-    void willStartThread(JSThread*);
+    void willStartFirstThread(JSGlobalObject*);
 
     // Of what the VM has allocated since the last global collection, what only the next one can free.
     size_t bytesForGlobalCollector() const;
@@ -123,6 +124,7 @@ private:
     size_t m_numberOfExaminedPins { 0 };
     Vector<ThreadSafeWeakPtr<DeferredWorkTimer::Ticket>> m_tickets;
     size_t m_numberOfOldTickets { 0 };
+    Vector<JSThread*> m_threadsWithLocals;
     // The entries of shared WeakMaps and WeakSets whose keys are local to this VM.
     HashMap<JSCell*, Vector<WeakEntry>> m_weakEntries;
     WTF::BitSet<1 << 16> m_filterOfWeakKeys;
@@ -132,7 +134,6 @@ private:
     Vector<const JSCell*> m_rememberedSharedCells;
     HashMap<const JSCell*, BitVector> m_privateVariables;
     bool m_isPublishing { false };
-    bool m_hasPublishedRoots { false };
 
     size_t m_nurserySize;
     size_t m_startOfNursery { 0 };

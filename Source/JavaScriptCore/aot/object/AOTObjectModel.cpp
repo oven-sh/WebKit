@@ -715,6 +715,7 @@ StructureTable::StructureTable(State& state)
     m_shapesWithGrownCells.ensureSize(m_tables.firstEnvironmentShape);
     static_assert(OBJECT_OFFSETOF(AllocatorWithoutRoom, freeList) == LocalAllocator::offsetOfFreeList());
     *state.instance.objects.emptyAllocationSite() = emptyAllocationSiteRecord();
+    state.instance.objects.usualStructureIDs = m_structures;
     state.caches->add(CacheKind::StrongRoots, "structures of layouts"_s, *this, RootVolatility::GreyedByExecution);
     state.caches->add(CacheKind::WeakByKey, "structures of layouts that have ended"_s, *this);
     state.caches->add(CacheKind::StrongRoots, "variants of the structures of layouts"_s, *m_variants);
@@ -945,6 +946,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES CompiledStructure* StructureTable::create(VM& vm,
     }
     if (JSObject* object = variant.prototype.getObject(); object && !object->structure()->mayBePrototype())
         object->didBecomePrototype(vm);
+    else if (object && threadsEnabled())
+        LazyConstructors::didGetHeir(object);
     countEvent(vm, RuntimeCounterID::CompiledStructuresCreated);
     ++m_numberOfStructuresMade;
     RELEASE_ASSERT(!variant.hasSpareWord || !layout.hasExtraPropertiesSlot);
@@ -1506,7 +1509,7 @@ AllocationSiteRecord& StructureTable::fillAllocationSite(VM& vm, uint32_t number
     if (kind == AllocatedCellKind::Object && allocation.size() <= MarkedSpace::preciseCutoff)
         m_state.instance.objects.cellAllocators[roundUpToMultipleOf<MarkedSpace::sizeStep>(allocation.size()) / MarkedSpace::sizeStep] = allocator;
     record = AllocationSiteRecord {
-        .header = kind == AllocatedCellKind::Environment ? Environment::headerFor(structure, allocation.shape) : cellHeaderFor(structure),
+        .header = kind == AllocatedCellKind::Environment ? Environment::headerFor(structure, allocation.shape) : cellHeaderFor(structure) ^ (kind == AllocatedCellKind::Object ? m_state.instance.ownership.bitsOfBirth : 0),
         .orderAndShapeWords = orderAndShapeWordsFor(allocation, kind == AllocatedCellKind::Object && marksInstances(m_tables, allocation.shape, structure)),
         .allocator = kind == AllocatedCellKind::Object && m_shapesWithGrownCells.quickGet(allocation.shape) ? grownCellAllocator(record) : allocator ? allocator : &m_allocatorWithoutRoom,
         .prototype = kind == AllocatedCellKind::Object && !m_tables.layoutForShape(allocation.shape).impossibleMutations().contains(ObjectMutation::ConstructDirectly) ? static_cast<uint64_t>(JSValue::encode(structure->storedPrototype())) : 0,
@@ -1527,7 +1530,7 @@ void StructureTable::predictStructure(VM& vm, uint32_t number, CompiledStructure
     AllocationSiteRecord* record = m_state.instance.objects.allocationSite(number);
     if (!usual || !record || !usual->hasOtherPrototype() || structureIDOf(number) != usual->id())
         return;
-    record->header = cellHeaderFor(structure);
+    record->header = cellHeaderFor(structure) ^ m_state.instance.ownership.bitsOfBirth;
     record->orderAndShapeWords = orderAndShapeWordsFor(allocation, marksInstances(m_tables, allocation.shape, structure));
     record->prototype = static_cast<uint64_t>(JSValue::encode(structure->storedPrototype()));
     if (auto grown = m_grownCells.find(record); grown != m_grownCells.end())
@@ -1660,13 +1663,13 @@ JSCell* StructureTable::allocateAsCompiledCodeDoes(VM& vm, uint32_t number)
             LocalAllocator* allocator = vm.cellSpace().allocatorFor(size, AllocatorForMode::EnsureAllocator).localAllocator();
             auto grown = site && site->header == record.header && allocator ? m_grownCells.find(site) : m_grownCells.end();
             if (grown != m_grownCells.end()) {
-                grown->value->record = { cellHeaderFor(structureOfCell), record.orderAndShapeWords, nullptr, record.prototype };
+                grown->value->record = { cellHeaderFor(structureOfCell) ^ m_state.instance.ownership.bitsOfBirth, record.orderAndShapeWords, nullptr, record.prototype };
                 grown->value->allocatorAndMark = std::bit_cast<uintptr_t>(allocator) | GrownCells::isArmed;
             }
         }
     }
     auto* words = static_cast<uint64_t*>(vm.cellSpace().allocate(vm, size, nullptr, AllocationFailureMode::Assert));
-    words[0] = structureOfCell == structure ? record.header : cellHeaderFor(structureOfCell);
+    words[0] = structureOfCell == structure ? record.header : cellHeaderFor(structureOfCell) ^ m_state.instance.ownership.bitsOfBirth;
     words[1] = record.orderAndShapeWords;
     zeroSpan(std::span { reinterpret_cast<uint8_t*>(words + 2), size - 2 * sizeof(uint64_t) });
     ensureStillAliveHere(structure);

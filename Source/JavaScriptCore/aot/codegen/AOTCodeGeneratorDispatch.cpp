@@ -96,9 +96,12 @@ const CodeGenerator::OperationDispatchers& CodeGenerator::operationDispatchersWi
     static constexpr OperationDispatchers dispatchers = [] {
         OperationDispatchers result { };
         result.fill([](CodeGenerator& generator, const ValueContext& value) {
+            unsigned first = generator.m_proc.numberOfOperations();
             if (value->isShared())
-                return generator.dispatchShared(value);
-            operationDispatchers()[static_cast<size_t>(value.opcode())](generator, value);
+                generator.dispatchShared(value);
+            else
+                operationDispatchers()[static_cast<size_t>(value.opcode())](generator, value);
+            SharedElementEmitter(generator).checkSlotIsLoadedOnce(value, first);
         });
         return result;
     }();
@@ -123,7 +126,8 @@ void CodeGenerator::dispatchShared(const ValueContext& value)
 {
     if (const Bursts::Part* part = BurstEmitter::partOf(code(), value.id()))
         return BurstEmitter(*this).generateAccess(value, *part);
-    forgetLoadsAtSharedOperation();
+    if (!SharedElementEmitter(*this).testInFrontOfSlotRead(value.id()))
+        forgetLoadsAtSharedOperation();
     unsigned first = m_proc.numberOfOperations();
     if (SharedElementEmitter::opcodes.contains(value.opcode()))
         SharedElementEmitter(*this).generate(value);

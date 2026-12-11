@@ -215,7 +215,7 @@ static ALWAYS_INLINE void writePieces(StringImpl& buffer, uint32_t position, std
 static ALWAYS_INLINE void resolveLastingPieces(std::span<JSString* const> pieces)
 {
     for (JSString* piece : pieces) {
-        if (piece->isNonSubstringRope() && piece->cellState() != CellState::DefinitelyWhite && piece->length() <= maxLengthOfPieceWrittenByStub) [[unlikely]]
+        if (piece->isNonSubstringRope() && piece->cellState() != CellState::DefinitelyWhite && piece->cellState() != CellState::LocalWhite && piece->length() <= maxLengthOfPieceWrittenByStub) [[unlikely]]
             uncheckedDowncast<JSRopeString>(piece)->resolveRopeWithoutGC();
     }
 }

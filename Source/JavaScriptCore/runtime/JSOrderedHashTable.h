@@ -97,6 +97,7 @@ public:
     JS_EXPORT_PRIVATE JSValue findWithThreads(JSGlobalObject*, JSValue key);
     JS_EXPORT_PRIVATE void addWithThreads(JSGlobalObject*, JSValue key, JSValue value);
     JS_EXPORT_PRIVATE bool removeWithThreads(JSGlobalObject*, JSValue key);
+    JS_EXPORT_PRIVATE JSValue findOrAddWithThreads(JSGlobalObject*, JSValue key, JSValue value);
 
     ALWAYS_INLINE bool has(JSGlobalObject* globalObject, JSValue key)
     {
@@ -326,7 +327,7 @@ public:
         return Helper::get(storageRef(), keyIndex + 1);
     }
 
-    template<typename GetValueFunctor>
+    template<bool functorRunsCode = true, typename GetValueFunctor>
     ALWAYS_INLINE JSValue getOrInsert(JSGlobalObject* globalObject, JSValue key, NOESCAPE const GetValueFunctor& getValueFunctor)
     {
         VM& vm = getVM(globalObject);
@@ -338,9 +339,15 @@ public:
             RETURN_IF_EXCEPTION(scope, { });
             if (value)
                 return value;
+            value = getValueFunctor();
+            RETURN_IF_EXCEPTION(scope, { });
+            scope.release();
+            if (!functorRunsCode)
+                return findOrAddWithThreads(globalObject, key, value);
+            addWithThreads(globalObject, key, value);
+            return value;
         }
 
-        CellLocker threadLocker { this };
         materializeIfNeeded(globalObject);
         RETURN_IF_EXCEPTION(scope, { });
 
