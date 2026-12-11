@@ -77,6 +77,8 @@ private:
     using Task = ScopedLambda<void(Heap&, SlotVisitor&)>;
 
     void run(const Task&, const ScopedLambda<void()>& meanwhile);
+    bool needsMarkersForHeaps() const;
+    void runOnIdleMarkers(const ScopedLambda<void()>&);
     bool executeConstraints(SlotVisitor&);
     bool visitLargeWeakMaps(SlotVisitor&);
 

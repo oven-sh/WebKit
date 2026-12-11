@@ -6,7 +6,9 @@
 #include "config.h"
 #include "HelpingThreads.h"
 
+#include "AddressSpaceBudget.h"
 #include "Collector.h"
+#include "HeapHelperPool.h"
 #include "JSCInlines.h"
 #include "MarkingConstraintSet.h"
 #include "ThreadScheduler.h"
@@ -14,6 +16,11 @@
 #include "VisitCounter.h"
 #include <wtf/NumberOfCores.h>
 #include <wtf/TZoneMallocInlines.h>
+
+#if ENABLE(AOT)
+#include "AOTHeapHooks.h"
+#include "AOTRuntimeHooks.h"
+#endif
 
 namespace JSC {
 
@@ -123,8 +130,57 @@ void HelpingThreads::run(const Task& task, const ScopedLambda<void()>& meanwhile
     }
 }
 
+// In a long pause the threads go to sleep. Waking the markers only pays if the heaps are large.
+bool HelpingThreads::needsMarkersForHeaps() const
+{
+    size_t bytes = m_collector.heap().sizeAfterLastCollection();
+    if (!Collector::startsHelpersLazily() || bytes / 4 < Options::minBytesToMarkInBatches() || !Options::useParallelMarkingConstraintSolver())
+        return false;
+    // As in Collector::startHelpers().
+#if ENABLE(AOT)
+    if (AOT::RuntimeHooks::isInNoHelperThreadsScope())
+        return false;
+#endif
+    if (hasAddressSpaceLimit() || m_collector.m_collectionsWithoutHelpers.load(std::memory_order_relaxed))
+        return false;
+    size_t awake = std::ranges::count_if(m_threads, [&](const HelpingThread& thread) {
+        return thread.heap == m_heapOfConductor || thread.member->offersHelpInPause.load(std::memory_order_relaxed);
+    });
+    return m_collector.m_heaps.size() >= awake + 3;
+}
+
+// And on this thread. A marker that has not started when that returns is not waited for.
+void HelpingThreads::runOnIdleMarkers(const ScopedLambda<void()>& function)
+{
+    auto runAsCollector = [&] {
+        ActAsCollectorScope scope(m_collector, GCThreadType::Helper);
+#if ENABLE(AOT)
+        AOT::HeapHooks::willWorkOnThisThread(m_collector.heap().vm());
+#endif
+        function();
+    };
+    if (m_collector.hasStartedHelpers() && !m_collector.m_parallelMarkersShouldExit)
+        m_collector.runFunctionInParallel([&](SlotVisitor&) { runAsCollector(); });
+    else
+        ParallelHelperClient { &heapHelperPool() }.runFunctionInParallel(runAsCollector);
+}
+
 void HelpingThreads::forEachHeapInParallel(const ScopedLambda<void(Heap&)>& step)
 {
+    if (needsMarkersForHeaps()) {
+        std::atomic<size_t> next { 0 };
+        auto takeHeaps = [&] {
+            for (size_t index; (index = next++) < size() + m_otherHeaps.size();)
+                step(index < size() ? *m_threads[index].heap : *m_otherHeaps[index - size()]);
+        };
+        run([&](Heap&, SlotVisitor&) {
+            takeHeaps();
+        }, [&] {
+            runOnIdleMarkers(takeHeaps);
+        });
+        return;
+    }
+
     run([&](Heap& heap, SlotVisitor&) {
         step(heap);
     }, [&] {
