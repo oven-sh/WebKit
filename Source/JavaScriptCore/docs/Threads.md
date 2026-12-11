@@ -452,11 +452,11 @@ Nearly every large program has a way to `Function` or to a computed global, and 
 
 The prototypes of an escaped object, and their methods, have not escaped themselves. They count as written only by what the program does with a prototype or a method that it takes from the Unknown object. A thread that settles an escaped promise runs unknown code.
 
-Three things are not followed, and are not safe beside other threads:
+The library counts as writing to those that the program may hand it, under the keys that its reached code stores to. Where it climbs to a prototype by itself it must only read.
 
-- What the host reads and calls while it prints an error that nothing handles, or warns of one under `--unhandled-rejections`.
-- What the library writes to a prototype or a method that has not escaped, unless the program hands it a prototype or a constructor that it has read by name.
-- An object that is stored in a typed array under `undefined`, `null`, `true` or `false`.
+An error that nothing handles is read, with all that it leads to, on the thread that prints it, and its getters run there.
+
+The names `undefined`, `null`, `true` and `false` share the key of elements, because any computed key may be one of them. So an executable with threads refuses them on built-in prototypes, and refuses to store an object, a string or a symbol under them in a typed array.
 
 A new built-in needs nothing here if its row is right. One that runs a callback on another thread than its caller's has to say that it keeps the callback.
 

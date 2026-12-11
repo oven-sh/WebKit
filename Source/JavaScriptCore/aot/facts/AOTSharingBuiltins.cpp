@@ -1357,6 +1357,7 @@ bool Flow::callPromiseBuiltin(BuiltinID id, const Call& call)
         if (builtins.at(id).holder == Builtins::Promise)
             whenFilled(select(step, call.thisValue, [](auto& data) { return data.builtin != Builtins::Promise; }), [=, this] { callUnknown(call); });
         Node promise = newInstance(step, BuiltinClasses::Promise);
+        mayPrintLater(step, load(step, promise, Slot::Reason, AccessKind::Hold));
         if (id != Builtins::PromiseWithResolvers)
             flow(promise, call.result);
         return promise;
@@ -1491,13 +1492,14 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         if (mayListenForUncaught)
             flow(at(job).thrown, m_escaped);
         // Without one the main thread prints it, while those jobs may run.
-        Step report = jobOf(job);
         Node promise = select(job, result, [](auto& data) { return data.is(BuiltinClasses::Promise); });
         Node failure = join(job, { at(job).thrown, load(job, promise, Slot::Reason, AccessKind::Hold) });
-        // One object stands for all errors of the engine, in every catch block. It is left out, or all of those would be shared.
+        // One object stands for all errors of the engine, in every catch block. It is left out if it can be, or all of those would be shared.
         Node ofEngine = m_errorsOfEngine[static_cast<size_t>(Side::Thread)];
         Node ofProgram = select(job, failure, [=, this](auto& data) { return &data != &at(objectsOf(ofEngine)[0]); });
-        store(report, stale(frameOf(at(job).activation)), Slot::Reason, stale(ofProgram), AccessKind::Hold);
+        whenFilled(m_threadsChangeErrorsOfEngine, [=, this] { flow(ofEngine, ofProgram); });
+        failuresOfThreads.append({ job, ofProgram });
+        mayPrintLater(unknownStep, failure);
         return answer(thread);
     }
     case Builtins::ThreadCurrent.position():
