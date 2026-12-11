@@ -18093,6 +18093,32 @@ Vector<HoistedSpeculation, 4> findHoistedSpeculations(Walker& walker, BlockID in
             }
         }
     }
+    // A burst is left at a key that is no integer, and the number of a thread's share of the work is seldom known to be one.
+    for (BlockID member : isInBurstOverLists(walker) ? index.membersOf(loop) : std::span<const BlockID>()) {
+        Vector<ValueID, 8> terms;
+        for (BodyValue access : index.block(member).values()) {
+            if (access.opcode() == Opcode::ElemGet || access.opcode() == Opcode::ElemSet)
+                terms.appendIfNotContains(access.propertyOperand());
+        }
+        for (size_t place = 0; place < terms.size(); ++place) {
+            static constexpr OpcodeSet sumsAndProducts { Opcode::Add, Opcode::Sub, Opcode::Mul };
+            ValueID term = valueBehindCastsOfLoopForGuesses(index, terms[place], firstValueOfLoop);
+            if (term && term.index() >= firstValueOfLoop && !index.isParameter(term) && sumsAndProducts.contains(index.opcodeOf(term)))
+                index.value(term).forEachOperand([&](ValueID operand, uint32_t) { terms.appendIfNotContains(operand); });
+            Reference value = term && term.index() < firstValueOfLoop ? walker.referenceOf(term) : Reference();
+            if (!value || !value.isValue() || !walker.typeOf(value))
+                continue;
+            size_t asked = guesses.findIf([&](const HoistedSpeculation& guess) { return guess.value == value; });
+            TypeID known = asked == notFound ? walker.typeOf(value) : guesses[asked].tested;
+            const TypeID tested = TypeTable::int32;
+            if (!known || !types.at(known).isNumber() || types.at(known).isInteger() || !types.overlap(known, tested))
+                continue;
+            if (asked == notFound)
+                guesses.append(HoistedSpeculation { value, tested, { }, { } });
+            else
+                guesses[asked].tested = tested;
+        }
+    }
     for (const Walker::FieldArrayRead& read : walker.fieldArrayReads()) {
         TypeID known = walker.typeOf(read.holder);
         TypeID objects = types.withoutNullish(known);

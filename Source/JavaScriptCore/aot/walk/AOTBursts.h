@@ -30,7 +30,7 @@ public:
 
     struct Part {
         std::optional<uint8_t> slotTaken; // By a test, which fails if it cannot.
-        uint8_t slotsOfOtherLists { 0 }; // It also fails if one of these has the same list.
+        uint16_t slotsOfOtherLists { 0 }; // It also fails if one of these has the same list.
         bool listMayGrow { false }; // The burst stays right if another thread appends within the vector.
         bool isInTurn { false };
         bool isWatched { false };

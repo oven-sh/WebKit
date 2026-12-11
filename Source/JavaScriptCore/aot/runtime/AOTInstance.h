@@ -40,6 +40,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC {
 
 struct ClassInfo;
+class LoopHolds;
 class MarkStackArray;
 class MicrotaskQueue;
 class StoredCellLog;
@@ -358,7 +359,10 @@ struct OwnershipWords {
     uint32_t sectionsAreFenced;
     uint64_t bitsOfBirth;
     void (*review)();
-    uint64_t counters[16];
+    LoopHolds* loopHolds;
+    int32_t turnsLeftInBurst;
+    uint32_t pausesOfBurst;
+    uint64_t counters[14];
 };
 
 struct Instance : InstanceHeader {

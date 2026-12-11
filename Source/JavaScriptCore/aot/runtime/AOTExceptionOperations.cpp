@@ -136,18 +136,24 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPollBeforeEntering, void, (Instance* instan
     OPERATION_RETURN(scope);
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryHoldListForBurst, size_t, (Instance*, JSCell* list, uint32_t slot))
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryHoldListForBurst, size_t, (Instance* instance, JSCell* list, uint32_t slot, uint32_t request))
 {
-    return LoopHolds::tryHold(list, slot);
+    Ownership::s_wordsOfThread = &instance->ownership;
+    return instance->ownership.loopHolds->tryHold(list, slot, static_cast<LoopHolds::Request>(request));
 }
 
 // Whether the burst goes on. What may throw or run code is left to the poll of the loop's generic copy.
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPauseBurst, size_t, (Instance* instance, uint32_t mayStop))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTPauseBurst);
-    if (LoopHolds::isAnyWanted() || ThreadCarrier::wantsPreemption(vm) || vm.traps().needHandling(VMTraps::AsyncEvents & ~VMTraps::NeedSafepoint) || vm.hasTerminationRequest() || vm.traps().needsOutOfMemoryError() || vm.aotState().hasPostedChainChanges.load())
+    LoopHolds& holds = *instance->ownership.loopHolds;
+    // Nobody asks for the lock to append to such a list, and the loop may be waiting for its length.
+    constexpr uint32_t mostPausesWithOneLength = 512;
+    if (++instance->ownership.pausesOfBurst >= mostPausesWithOneLength && holds.mayAnyHaveGrown())
         return false;
-    bool goesOn = !vm.traps().needHandling(VMTraps::NeedSafepoint) || (mayStop && LoopHolds::stopAtSafepoint(vm));
+    if (holds.isAnyWanted() || ThreadCarrier::wantsPreemption(vm) || vm.traps().needHandling(VMTraps::AsyncEvents & ~VMTraps::NeedSafepoint) || vm.hasTerminationRequest() || vm.traps().needsOutOfMemoryError() || vm.aotState().hasPostedChainChanges.load())
+        return false;
+    bool goesOn = !vm.traps().needHandling(VMTraps::NeedSafepoint) || (mayStop && holds.stopAtSafepoint(vm));
     scope.assertNoException();
     return goesOn;
 }
@@ -1253,6 +1259,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStopUnlessValueHasType, void, (Ins
 
 JSC_DEFINE_JIT_OPERATION(operationAOTThrowAtSite, void, (Instance* instance, const uint64_t* registers, const uint32_t* site, uint32_t source))
 {
+    if (threadsEnabled()) [[unlikely]]
+        instance->ownership.loopHolds->releaseAll();
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTThrowAtSite);
     site = removeReturnAddressSignature(site);
     if (static_cast<ThrowSiteSource>(source) == ThrowSiteSource::FaultSite)

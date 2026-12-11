@@ -50,6 +50,9 @@ public:
     static void beginFrontOfBurst(Walker&);
     static void walkTypedCopyOfLoop(Walker&, BlockID inputHead, std::span<const Reference> entering);
     static void beginBlock(Walker&, BlockID input);
+    // For reads that stand alone, and whose answer counts only where a burst has made them again and got the same.
+    static Reference readForGuessOfBurst(Walker&, const ScopedLambda<Reference()>&);
+    static void didConfirmGuessOfBurst(Walker&, Reference);
     static void holdListForItsLength(Walker&, Reference list);
 
     // Null if the walk stands. Otherwise the next walker of the unit is given the result.
@@ -86,6 +89,7 @@ bool callAccessesSharedState(const Walker&, FunctionID callee);
 // Whether the function being walked, or one that it calls, may meet other threads at the field.
 bool mayMeetThreadsAtSlot(Walker&, std::span<const LayoutID> receivers, PropertyKeyID);
 bool sharedAccessGoesByName(Walker&, std::span<const LayoutID> receivers, PropertyKeyID, bool isStore);
+bool mayGuessSharedField(Walker&, const BodyValue& read, Reference object);
 // By what the visits of the loops around have shown so far.
 bool wasAccessedAsSharedList(Walker&, Reference list);
 bool loopAccessesSharedState(const Walker&, BlockID inputHead);
