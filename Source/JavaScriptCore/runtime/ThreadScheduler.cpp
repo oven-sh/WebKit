@@ -291,8 +291,25 @@ static bool cageHasRoomForThread(VM& vm)
     return hasRoom() || (vm.heap.tryCollectForExhaustedCage(nullptr, nullptr) && hasRoom());
 }
 
+// A native thread allocates its VM some time after tryStart() has found room for it. That room is enough for only so many.
+void ThreadScheduler::waitUntilFewRunnersAreStarting()
+{
+    auto areFew = [&] {
+        constexpr unsigned maxStartingRunners = 12;
+        return m_numberOfStartingRunners.load() < maxStartingRunners;
+    };
+    if (areFew())
+        return;
+    BlockingScope::run(WhileBlocked::Collect, [&] {
+        Locker locker { m_lock };
+        // They could be held by a thread that needs this one to stop at a poll.
+        m_runnerDidChangeState.waitFor(m_lock, 1_s, areFew);
+    });
+}
+
 bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
 {
+    waitUntilFewRunnersAreStarting();
     if (!cageHasRoomForThread(vm))
         return false;
     if (!m_group.hasThreads()) {
@@ -336,6 +353,7 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
                 room.release();
                 return false;
             }
+            ++m_numberOfStartingRunners;
             m_idleRunners.append(runner.get());
             m_runners.append(WTF::move(runner));
         }
@@ -369,6 +387,8 @@ NEVER_INLINE void ThreadScheduler::run(Runner& runner)
             vm.groupMember()->memory = makeUnique<ThreadMemory>(vm);
         }
         runner.vm = &vm;
+        --m_numberOfStartingRunners;
+        m_runnerDidChangeState.notifyAll();
     }
 
     auto hasWork = [&] {
@@ -551,6 +571,8 @@ void ThreadScheduler::didFailToRun(Runner& runner)
     {
         Locker locker { m_lock };
         // First, because nothing but being the job keeps it alive.
+        --m_numberOfStartingRunners;
+        m_runnerDidChangeState.notifyAll();
         runner.job->didFinish(JSThread::Ending::NeverStarted);
         checker = &addFailure(runner.job, false);
         retire(runner);
