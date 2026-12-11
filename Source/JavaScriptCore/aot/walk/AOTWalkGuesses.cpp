@@ -16149,6 +16149,9 @@ ReadInArm tryReadInArm(Walker& walker, const BodyValue& read)
 
 static ReadInArm openReadArm(Walker& walker, const BodyValue& read, bool isStraight)
 {
+    // Such a stretch rebinds a row behind a test of its identity, which the arm as written would not have passed.
+    if (walker.standsInStretchWithArmsAsWritten())
+        return ReadInArm::No;
     if ((walker.readArm() && walker.readArm()->frameIndex == walker.currentFrameIndex()) || walker.isNestedTooDeeply())
         return ReadInArm::No;
     const BodyIndex& index = walker.currentBodyIndex();
