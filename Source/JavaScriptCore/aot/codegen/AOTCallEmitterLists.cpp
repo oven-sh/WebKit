@@ -65,13 +65,19 @@ void CallEmitter::callWithLiteralAndList(const ValueContext& value, Boxed callee
     for (ValueID element : literal.elementsOperands())
         words.append(emitter<ConversionEmitter>().box(value, get(element), typeOf(element)).value());
     LValue list = operationAt(append).opcode == Opcode::AppendElements ? in<CellPointer>(operationAt(append).sourceOperand()).value() : generator().wordOf(value->listOperand());
+    const bool isShared = operationAt(append).isShared();
     ConventionCall call {
-        .stub = callWithWordsAndArray(words.size(), positionOf(value)),
+        .stub = words.isEmpty() ? callWithArray(positionOf(value), isShared) : callWithWordsAndArray(words.size(), positionOf(value), isShared),
         .stubOperands = singleElementSpan(list),
         .callee = callee.value(),
         .thisValue = thisValue.value(),
         .arguments = words.span(),
     };
+    if (value.returnCall()) {
+        requireCallableBeforeTailCall(value, callee, thisValue, boxCell(CellPointer(list)));
+        tailCallByConvention(value, call);
+        return;
+    }
     if (mayForwardCallToReceiver(value.value()))
         requireForwardedCallCanBeMade(value, callee, thisValue, value->isTailCall);
     build().statistics().count(StatisticID::ListCallsWithoutLists);

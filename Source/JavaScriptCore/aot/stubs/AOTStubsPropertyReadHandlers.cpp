@@ -95,6 +95,18 @@ static bool hasReadArm(SlotHandlerTableTraits traits, Slot::Kind kind)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
+void returnCachedNameOfFunction(StubAssembler& jit, GPRReg number, GPRReg cached, GPRReg scratch, JumpList& isNotCached)
+{
+    jit.and32(TrustedImm32(ConstantCellWords::numberOfCachedFunctionNames - 1), number, scratch);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.constants.functionNameCache)), cached);
+    jit.load64(BaseIndex(cached, scratch, CCallHelpers::TimesEight), cached);
+    jit.add32(TrustedImm32(1), number);
+    isNotCached.append(jit.branch32(CCallHelpers::NotEqual, cached, number));
+    jit.urshift64(TrustedImm32(32), cached);
+    decodeCell32(jit, cached, jit.result());
+    jit.returnToCaller();
+}
+
 void generateReadSlot(StubAssembler& jit)
 {
     if (!isInHandlerTable(jit.key())) {
@@ -471,14 +483,7 @@ void generateReadSlot(StubAssembler& jit)
                 loadWordOfClosureFoundSlim(jit, R0, number);
                 hasWord.link(&jit);
                 extractBits(jit, number, ClosureWord::functionShift, ClosureWord::numberOfFunctionBits, number);
-                jit.and32(TrustedImm32(ConstantCellWords::numberOfCachedFunctionNames - 1), number, T14);
-                jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.constants.functionNameCache)), cached);
-                jit.load64(BaseIndex(cached, T14, CCallHelpers::TimesEight), cached);
-                jit.add32(TrustedImm32(1), number);
-                miss.append(jit.branch32(CCallHelpers::NotEqual, cached, number));
-                jit.urshift64(TrustedImm32(32), cached);
-                decodeCell32(jit, cached, R0);
-                jit.returnToCaller();
+                returnCachedNameOfFunction(jit, number, cached, T14, miss);
                 return;
             }
             miss.append(jit.jump());

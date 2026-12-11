@@ -19,6 +19,7 @@
 #include "LLIntThreads.h"
 #include "LoopHolds.h"
 #include "MachineStackMarker.h"
+#include "OwnLastIndices.h"
 #include "ThreadCarrier.h"
 #include "ThreadMemory.h"
 #include "ThreadScheduler.h"
@@ -111,7 +112,8 @@ extern "C" CodeBlock* SYSV_ABI llint_code_block_of_current_thread(CallFrame* cal
 }
 
 VMGroupMember::VMGroupMember(VM& vm, Ref<VMGroup>&& group)
-    : m_vm(vm)
+    : ownLastIndices(makeUnique<OwnLastIndices>())
+    , m_vm(vm)
     , m_group(WTF::move(group))
 {
     m_group->add(*this);

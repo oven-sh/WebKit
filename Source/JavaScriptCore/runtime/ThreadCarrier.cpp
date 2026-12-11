@@ -19,6 +19,7 @@
 #include "JSThread.h"
 #include "MachineStackMarker.h"
 #include "MicrotaskQueue.h"
+#include "OwnLastIndices.h"
 #include "ThreadCarrierInlines.h"
 #include "ThreadMemory.h"
 #include "ThreadWait.h"
@@ -839,12 +840,10 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         auto weakRefTargets = std::exchange(m_member->keptWeakRefTargets.ofJob(vm.currentWeakRefVersion()), { });
         for (JSCell* target : weakRefTargets)
             keep(target);
-        auto lastIndices = std::exchange(m_member->ownLastIndices, { });
-        for (auto& place : lastIndices.recent) {
-            if (place.regExp != place.noRegExp)
-                keep(std::bit_cast<const JSCell*>(place.regExp));
-        }
-        for (auto& [regExp, value] : lastIndices.values) {
+        auto lastIndices = m_member->ownLastIndices->setAside();
+        for (auto& place : lastIndices.recent)
+            keep(place.regExp());
+        for (auto& [regExp, value] : lastIndices.others) {
             keep(regExp);
             keep(JSValue::decode(value));
         }
@@ -907,7 +906,7 @@ NEVER_INLINE void ThreadCarrier::setRareStateAside(const ScopedLambda<void()>& f
         words.putBack(fieldsOfVM());
         takeBackRegExpStatics(fiber);
         vm.apiLock().m_lockCount = lockCount;
-        m_member->ownLastIndices = WTF::move(lastIndices);
+        m_member->ownLastIndices->takeBack(WTF::move(lastIndices));
         if (changesQueueing)
             vm.setHasOwnLastIndices(hadOwnLastIndices);
         m_member->keptWeakRefTargets.ofJob(vm.currentWeakRefVersion()) = WTF::move(weakRefTargets);

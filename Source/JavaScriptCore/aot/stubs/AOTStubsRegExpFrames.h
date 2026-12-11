@@ -159,7 +159,7 @@ inline void storeEndOfMatchInLastIndex(StubAssembler& jit, GPRReg regExpObject, 
     jit.store64(scratch, Address(regExpObject, RegExpObject::offsetOfLastIndex()));
 }
 
-inline void loadRegExp(StubAssembler& jit, GPRReg regExpObject, GPRReg regExp)
+inline void loadRegExp(CCallHelpers& jit, GPRReg regExpObject, GPRReg regExp)
 {
     jit.load64(Address(regExpObject, RegExpObject::offsetOfRegExpAndFlags()), regExp);
     jit.and64(TrustedImm32(static_cast<int32_t>(RegExpObject::regExpMask)), regExp);

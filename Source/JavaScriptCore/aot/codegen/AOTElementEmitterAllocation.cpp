@@ -14,6 +14,7 @@
 #include "AOTConversionEmitter.h"
 #include "AOTDiagnostics.h"
 #include "AOTElementAccessEmitter.h"
+#include "AOTOwnership.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTSweep.h"
 #include "AOTTypeArena.h"
@@ -391,7 +392,7 @@ bool ArrayAllocationEmitter::isLeftToListCall(BlockID block, ValueID literal, co
     if (m_code.useCountOf(literal) != 2 || operation.storage() != AllocationStorage::Heap || generator().keepsValuesInHeapFrame())
         return false;
     const size_t numberOfWords = operation.elementsOperands().size();
-    if (!numberOfWords || numberOfWords >= numberOfArgumentGPRs || !operation.holes().empty())
+    if ((!numberOfWords && !m_program.usesThreads) || numberOfWords >= numberOfArgumentGPRs || !operation.holes().empty())
         return false;
     ValueID append;
     ValueID call;
@@ -401,10 +402,13 @@ bool ArrayAllocationEmitter::isLeftToListCall(BlockID block, ValueID literal, co
         else if (operationAt(user).opcode == Opcode::CallList)
             call = user;
     }
-    if (!append || !call || operationAt(append).isShared() || operationAt(call).isShared() || operationAt(append).arrayOperand() != literal || operationAt(append).operand(1) == literal)
+    if (!append || !call || operationAt(append).arrayOperand() != literal || operationAt(append).operand(1) == literal)
         return false;
     const Operation& listCall = operationAt(call);
-    if (listCall.listOperand() != literal || listCall.calleeOperand() == literal || listCall.thisValueOperand() == literal || isCallThatReturns(block, call))
+    // The walk leaves out the copy of a list that stands alone, unless that is shared. Here the stub of the call takes the lock in place of the spread.
+    if (operationAt(append).isShared() ? !Ownership::isOn() : !numberOfWords || listCall.isShared())
+        return false;
+    if (listCall.listOperand() != literal || listCall.calleeOperand() == literal || listCall.thisValueOperand() == literal || (numberOfWords && isCallThatReturns(block, call)))
         return false;
     ValueID before = listCall.previous;
     while (before && changesOfForm.contains(operationAt(before).opcode))

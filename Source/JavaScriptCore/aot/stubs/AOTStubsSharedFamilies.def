@@ -22,4 +22,4 @@ v(TryAtomicOnField, CalledByCode, (Load, Store, Exchange, CompareExchange, Add, 
 v(AskForTag, CalledByCode, (ToRead, ToWrite), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, AskForTag)
 v(PutSharedAtSite, CalledByCode, (Strict, Sloppy), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PutSharedAtSite)
 v(FindSharedSize, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, FindSharedSize)
-v(TryStepSharedArrayIterator, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, TryStepSharedArrayIterator)
+v(StepSharedIterator, CalledByCode, (ByKind, ToSetElement), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, StepSharedIterator)

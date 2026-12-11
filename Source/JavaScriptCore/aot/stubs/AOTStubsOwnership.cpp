@@ -150,6 +150,9 @@ static Jump adopt(StubAssembler& jit, GPRReg cell, GPRReg header, GPRReg scratch
     JumpList cannot;
     JumpList hasType { jit.branchIfType(cell, ArrayType) };
     hasType.append(jit.branchIfType(cell, FinalObjectType));
+    hasType.append(jit.branchIfType(cell, JSArrayIteratorType));
+    hasType.append(jit.branchIfType(cell, JSTypeRange { JSMapIteratorType, JSSetIteratorType }));
+    hasType.append(jit.branchIfType(cell, JSTypeRange { JSMapType, JSWeakSetType }));
     cannot.append(jit.branchIfNotType(cell, CompiledObjectType));
     hasType.link(&jit);
     cannot.append(jit.branchTestPtr(CCallHelpers::NonZero, cell, TrustedImm32(PreciseAllocation::halfAlignment)));

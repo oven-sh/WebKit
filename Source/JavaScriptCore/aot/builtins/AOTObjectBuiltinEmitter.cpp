@@ -247,7 +247,7 @@ void ObjectBuiltinEmitter::generateObjectAssign(const InlineCall& call)
     }
     ValueID target = call.argument(0);
     CellPointer object = objectOrMiss(call, target);
-    const bool isUnpublished = m_program.usesThreads && SharedElementEmitter::isFirstUseOfNewObject(m_code, call.context().valueID(), target);
+    const bool isUnpublished = m_program.usesThreads && SharedElementEmitter(m_generator).isUnpublishedAt(call.context(), target);
     for (unsigned index = 1; index < call.arguments().size(); ++index) {
         bool isLastSource = index + 1 == call.arguments().size();
         RuntimeOperation operation = isUnpublished ? RuntimeOperation::ObjectAssignToUnpublished : isLastSource ? RuntimeOperation::ObjectAssignWithoutCode : RuntimeOperation::ObjectAssignWithoutGetters;

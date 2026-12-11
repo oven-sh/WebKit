@@ -92,6 +92,8 @@ public:
     const TerminatorContext* returnCall() const { return m_returnCall; }
     bool isAwaitedAtOnce() const { return m_isAwaitedAtOnce; }
     std::span<const ValueID> operationsBehind() const { return m_operationsBehind; }
+    // For an operation of the same block that has been left to this one, and cannot throw.
+    ValueContext contextOf(ValueID id, const Operation& value) const { return ValueContext(block(), id, value, nullptr); }
 
 private:
     friend class CodeGenerator;

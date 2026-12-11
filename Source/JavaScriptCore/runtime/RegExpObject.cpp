@@ -21,6 +21,7 @@
 #include "config.h"
 #include "RegExpObject.h"
 
+#include "OwnLastIndices.h"
 #include "RegExpObjectInlines.h"
 #include "VMGroup.h"
 
@@ -79,52 +80,91 @@ void RegExpObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
 DEFINE_VISIT_CHILDREN(RegExpObject);
 
+JSValue OwnLastIndices::getFromMap(const JSCell* regExp) const
+{
+    return JSValue::decode(m_others.get(regExp));
+}
+
+NEVER_INLINE void OwnLastIndices::setInMap(const JSCell* regExp, JSValue value)
+{
+    removeRecent(regExp);
+    m_others.set(regExp, JSValue::encode(value));
+    m_mayHoldCells |= value.isCell();
+}
+
+void OwnLastIndices::clear()
+{
+    for (uint8_t index : usedIndices())
+        m_recent[index].key = Recent::neverUsed;
+    m_numberOfUsedIndices = 0;
+    m_mayHoldCells = false;
+    m_others.clear();
+}
+
+auto OwnLastIndices::setAside() -> SetAside
+{
+    SetAside entries { { }, std::exchange(m_others, { }), m_mayHoldCells };
+    for (uint8_t index : usedIndices()) {
+        if (m_recent[index].regExp())
+            entries.recent.append(m_recent[index]);
+    }
+    clear();
+    return entries;
+}
+
+void OwnLastIndices::takeBack(SetAside&& entries)
+{
+    clear();
+    m_others = WTF::move(entries.others);
+    m_mayHoldCells = entries.mayHoldCells;
+    for (auto& place : entries.recent)
+        setRecent(place.regExp(), JSValue::decode(place.value));
+}
+
 // Then it is made read-only with the other threads stopped.
 static ALWAYS_INLINE bool lastIndexIsStoredWithoutLock(VM& vm, const RegExpObject& object)
 {
-    return vm.hasCompiledCode() && object.isSharedByThreads() && (object.storedRegExp()->globalOrSticky() || object.realm()->regExpRecompiledWatchpointSet().hasBeenInvalidated());
+    return vm.hasCompiledCode() && object.isSharedByThreads() && object.storedRegExp()->globalOrSticky();
 }
 
 bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue lastIndex, bool shouldThrow)
 {
+    assumeThreadsEnabledIs<true>();
     VM& vm = globalObject->vm();
     // match() and replace() store the zero that is there. Threads that call them with one RegExp do not write to it.
     if (!lastIndexIsWritable() || m_lastIndex.get() != lastIndex) {
-        // It only has to keep out a thread that makes the property read-only.
-        SharedCellLocker threadLocker { lastIndexIsStoredWithoutLock(vm, *this) ? nullptr : this };
-        if (!lastIndexIsWritable()) {
+        // It only has to keep out a thread that makes the property read-only. In a compiled program no other thread is given one that is not marked.
+        const bool needsLock = isSharedByThreads() ? !lastIndexIsStoredWithoutLock(vm, *this) : !vm.hasCompiledCode();
+        SharedCellLocker threadLocker { needsLock ? this : nullptr };
+        if (!lastIndexIsWritable()) [[unlikely]] {
             auto scope = DECLARE_THROW_SCOPE(vm);
             return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
         }
         publicationFence();
         m_lastIndex.set(vm, this, lastIndex);
     }
-
-    if (isSharedByThreads() && vm.group() && vm.group()->hasThreads()) {
-        if (!vm.hasOwnLastIndices())
-            vm.setHasOwnLastIndices(true);
-        auto& own = vm.groupMember()->ownLastIndices;
-        auto& place = own.placeOf(this);
-        // A restricted one has another ClassInfo.
-        bool mayBeRecent = lastIndex.isNumber() && classInfo() == info();
-        if (mayBeRecent != (place.regExp == std::bit_cast<uintptr_t>(this)))
-            own.moveToMap(place);
-        if (mayBeRecent) [[likely]] {
-            place = { std::bit_cast<uintptr_t>(this), JSValue::encode(lastIndex) };
+    if (!isSharedByThreads())
+        return true;
+    if (!vm.hasOwnLastIndices()) [[unlikely]] {
+        if (!vm.group() || !vm.group()->hasThreads())
             return true;
-        }
-        own.values.set(this, JSValue::encode(lastIndex));
-        own.mayHoldCells |= lastIndex.isCell();
+        vm.setHasOwnLastIndices(true);
     }
+    OwnLastIndices& own = *vm.groupMember()->ownLastIndices;
+    if (!lastIndex.isNumber()) [[unlikely]]
+        own.setInMap(this, lastIndex);
+    else if (auto* place = own.findRecent(this)) [[likely]]
+        place->value = JSValue::encode(lastIndex);
+    else
+        own.setRecent(this, lastIndex);
     return true;
 }
 
 JSValue RegExpObject::lastIndexOfCurrentThread() const
 {
+    assumeThreadsEnabledIs<true>();
     if (VM& vm = this->vm(); vm.hasOwnLastIndices()) {
-        if (auto& place = vm.groupMember()->ownLastIndices.placeOf(this); place.regExp == std::bit_cast<uintptr_t>(this)) [[likely]]
-            return JSValue::decode(place.value);
-        if (JSValue own = JSValue::decode(vm.groupMember()->ownLastIndices.values.get(this)))
+        if (JSValue own = vm.groupMember()->ownLastIndices->get(this))
             return own;
     }
     return m_lastIndex.get();

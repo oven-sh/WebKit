@@ -63,10 +63,10 @@ public:
     void checkLoads(const OperationContext&, unsigned firstMachineOperation);
     void checkCall(const OperationContext&, StubKey, std::optional<AOT::Entry> = std::nullopt);
 
-    // Whether every way to `use` has just made the object, and has given it to nothing else.
-    static bool isFirstUseOfNewObject(const Code&, ValueID use, ValueID object);
-    // Nothing unless it is a call of Object.assign() with such a target. It changes the arguments to those that are left for the function.
-    std::optional<Boxed> tryAssignToNewObject(const ValueContext& call, std::span<Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction);
+    // Whether every way here has just made the object, and has done no more than fill it.
+    bool isUnpublishedAt(const OperationContext&, ValueID object) const;
+    // Nothing unless it is a call of Object.assign() with such a target, or a shared one with several sources. It changes the arguments to those that are left for the function.
+    std::optional<Boxed> tryAssignSourceBySource(const ValueContext& call, BuiltinID called, std::span<Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction);
     // For the forms of Atomics that take an object and a key. Nothing if it has no stub for that call.
     std::optional<Boxed> tryCallAtomics(const ValueContext&, BuiltinID, std::span<const Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction);
     // That of the VM.
@@ -75,9 +75,13 @@ public:
     void didSynchronizeWithOtherThreads();
 
     bool sharesRegExpMadeBy(const OperationContext&) const;
+    // For a RegExp that the program has not been given.
+    void setRegExpIsShared(CellPointer unseen, bool);
     CellPointer markRegExpIfShared(const OperationContext&, CellPointer created);
     Boxed loadRecentLastIndexOrElse(Boxed receiver, LBasicBlock otherwise);
     void storeRecentLastIndexOrElse(Boxed receiver, Boxed number, LBasicBlock otherwise);
+    Boxed loadLastIndexForMatchOrElse(CellPointer regExpObject, LBasicBlock otherwise);
+    void storeLastIndexBehindMatch(CellPointer regExpObject, Boxed number);
 
     // AOTStubsOwnership.h. Each goes on in a new block if the cell is not the thread's, and has ended the section by then.
     bool hasFormOfOwner(const OperationContext&);
@@ -96,7 +100,6 @@ private:
     void storeElementOrElse(const ValueContext&, ValueID base, ValueID position, VectorsToTry, LValue word, LBasicBlock otherwise);
     void tryWithRawDouble(ValueID stored, NOESCAPE const ScopedLambda<void(LValue word, LBasicBlock needsBox)>&);
     Boxed pop(const OperationContext&, CellPointer array);
-    Boxed remove(const OperationContext&, CellPointer collection, Boxed key, bool isMap);
 
     bool readsInLine(const OperationContext&);
     bool readsElementInLine(const ValueContext&, ValueID base, ValueID position);
@@ -114,6 +117,7 @@ private:
     void generateLength(const ValueContext&);
     void generateRead(const ValueContext&);
     void generateStep(const ValueContext&);
+    bool tryAppendUnderOneLock(const ValueContext&);
     void generateDestructuring(const ValueContext&);
     void generatePush(const InlineCall&);
     void leaveToFunction(const InlineCall&);
