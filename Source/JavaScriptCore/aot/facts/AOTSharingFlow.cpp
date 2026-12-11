@@ -8,6 +8,8 @@
 
 #if ENABLE(AOT)
 
+#include "PropertyName.h"
+
 namespace JSC { namespace AOT { namespace Typed { namespace SharingAnalysis {
 
 Flow::Flow(const Facts& facts, const Limits& limits)
