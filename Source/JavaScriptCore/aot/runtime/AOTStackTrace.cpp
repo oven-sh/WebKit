@@ -1418,7 +1418,7 @@ static ALWAYS_INLINE SuspendedAsyncFunction describeSuspendedAsyncFunction(Saved
 {
     if (saved->kind() != CoroutineKind::AsyncFunction)
         return { };
-    CellLocker locker { saved };
+    SharedCellLocker locker { saved };
     switch (saved->continuation()) {
     case SavedFrame::Continuation::None:
         return { saved, nullptr, nullptr };
@@ -1582,7 +1582,7 @@ JSCell* appendDirectAsyncCallers(VM& vm, JSCell*, WTF::Vector<StackFrame>& resul
             // The elements of a combinator share its promise. The caller keeps the list of the promises it has followed.
             if (current.coroutine->continuation() == SavedFrame::Continuation::CombinatorElement)
                 return current.coroutine;
-            CellLocker locker { current.promise };
+            SharedCellLocker locker { current.promise };
             uint16_t flags = current.promise->flags();
             bool isAwaitedByCompiledCode = (flags & mask) == isAwaitedWith(InternalMicrotask::CompiledAsyncFunctionResume) || (flags & mask) == isAwaitedWith(InternalMicrotask::CompiledModuleBodyResume);
             if (!isAwaitedByCompiledCode || results.size() >= maxStackSize) {

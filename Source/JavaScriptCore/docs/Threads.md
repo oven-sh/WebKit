@@ -88,9 +88,9 @@ that holds the lock of a cell X this means:
    the locks, and a synchronous collection under one is only requested.
 6. The waiters do not see a plain `WTF::Lock`. Under one, take none of these locks and allocate no cell.
 7. If it takes a lock of the engine, it takes no `CellLocker` under that one on an object which other threads can reach, unless it has
-   that already. Rule 1 rests on this, and `--validateCellLocks=1` reports it as an unlocked write, with compiled code too. It is broken by the initializer
-   of a lazy class that makes an existing constructor a prototype. X is let go then only if no other thread can give way, and the
-   cycle waits for X itself or for the thread that has lent it.
+   that already. Rule 1 rests on this, and `--validateCellLocks=1` reports it as an unlocked write, with compiled code too. So the constructor
+   of a lazy class is a prototype from its birth, for the initializers of the classes that extend it. Code that breaks the rule lets go of X only
+   if no other thread can give way, and the cycle waits for X itself or for the thread that has lent it.
 
 Machine code (`CellLockAssembler.h`) tries the lock once, if neither bit is set, and otherwise calls C++. It checks the structure
 and loads the butterfly after it has the lock, makes no call and takes no second lock while it holds it, and runs the write barrier
