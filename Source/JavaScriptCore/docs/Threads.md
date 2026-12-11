@@ -432,7 +432,8 @@ order, and iterators see a table that has grown. It is not striped again for twe
   The segments are a list, and the directory is only a hint into it. A table whose directory would get too large or too sparse is settled.
 - A lookup writes nothing but, rarely, that hint. An overwrite is a compare-and-swap of key and value together, and whoever moves or deletes an entry takes its key first.
 - An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, and everywhere but on Linux x64, stamps come from one counter.
-- Settling is done by one thread and cannot throw, so running out of memory there is fatal. Segments are not merged when they empty.
+- Settling is done by one thread and cannot throw, so running out of memory there is fatal. Therefore nothing is striped under a limit on the address space or in a cage of less than 4 GB,
+  and an insertion that fills the cage gets its `RangeError` with the table still striped. Segments are not merged when they empty.
 - A table that has string keys when it is striped keeps 16 bytes beside each key: the characters of a short Latin-1 string, or else the hash. A lookup of a short string then does not touch the stored one.
 - To machine code a striped table passes for a table in the image, which it leaves to the runtime in a program with threads. So code that is wrongly taken to be unshared
   gets the right answer or traps. `--contendedWritesToStripeMap=1` stripes every table that the runtime writes to, which tests that.

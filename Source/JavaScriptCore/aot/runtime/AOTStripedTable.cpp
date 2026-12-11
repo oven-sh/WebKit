@@ -12,6 +12,7 @@
 #include "AOTOperationArguments.h"
 #include "AOTOperationScope.h"
 #include "AOTSchemaRuntimeOperations.h"
+#include "AddressSpaceBudget.h"
 #include "HashMapHelper.h"
 #include "JSCInlines.h"
 #include "JSMapInlines.h"
@@ -174,9 +175,10 @@ public:
 
     Body& body() { return *std::bit_cast<Body*>(roundUpToMultipleOf<cacheLine>(std::bit_cast<uintptr_t>(this + 1))); }
 
-    static Segment* tryCreate(VM& vm, Structure* structure, bool hasTexts)
+    static Segment* tryCreate(VM& vm, Structure* structure, bool hasTexts, AllocationFailureMode failureMode = AllocationFailureMode::ReturnNull)
     {
-        void* cell = tryAllocateCell<Segment>(vm, cacheLine + sizeof(Body) + hasTexts * capacity * sizeof(Text));
+        const size_t size = cacheLine + sizeof(Body) + hasTexts * capacity * sizeof(Text);
+        void* cell = failureMode == AllocationFailureMode::Assert ? allocateCell<Segment>(vm, size) : tryAllocateCell<Segment>(vm, size);
         if (!cell)
             return nullptr;
         auto* segment = new (NotNull, cell) Segment(vm, structure);
@@ -489,7 +491,7 @@ ALWAYS_INLINE std::optional<bool> StripedTable::remove(const Key& key, const Mat
     }
 }
 
-// False if there is no memory. Settles a table whose keys do not spread.
+// False if there is no memory for a table that is still being made. Settles a table whose keys do not spread.
 NEVER_INLINE bool StripedTable::trySplit(VM& vm, Segment* segment, uint32_t version)
 {
     Segment::Body& lower = segment->body();
@@ -498,7 +500,8 @@ NEVER_INLINE bool StripedTable::trySplit(VM& vm, Segment* segment, uint32_t vers
         lockOwnerAndSettle();
         return true;
     }
-    Segment* added = Segment::tryCreate(vm, WTF::opaque(segment->structure()), m_hasTexts);
+    // To give up would mean to settle, which takes far more. The reserve of the cage gives the thread its RangeError instead.
+    Segment* added = Segment::tryCreate(vm, WTF::opaque(segment->structure()), m_hasTexts, m_base ? AllocationFailureMode::Assert : AllocationFailureMode::ReturnNull);
     if (!added)
         return false;
     for (unsigned offset = 0; offset < sizeof(lower); offset += Segment::cacheLine)
@@ -587,6 +590,11 @@ void StripedTable::growDirectoryOrSettle(VM& vm)
 
 bool StripedTable::tryStripe(VM& vm, JSCell* owner)
 {
+    // Settling needs memory and cannot throw, so it is not for a program that can expect to run out.
+    const bool isShortOfRoom = hasAddressSpaceLimit() || (MarkedBlockCage::isRequired() && vm.heap.cage().size() < 4 * GB);
+    if (isShortOfRoom && Options::contendedWritesToStripeMap() != 1)
+        return false;
+
     CellLocker locker { owner };
     if (!static_cast<JSOrderedHashTable<MapTraits>*>(owner)->hasCompactStorage())
         return false;
