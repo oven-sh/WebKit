@@ -361,6 +361,7 @@ private:
     JSThread* acceptInvitation();
     bool spinForNews();
     void preempt();
+    void preemptAtNextPoll();
     inline void didUnpark(ThreadFiber&);
     inline void makeReady(ThreadFiber&);
     inline void takeInbox();

@@ -36,6 +36,7 @@
 #include "FFIStubs.h"
 #include "JSCInlines.h"
 #include "Options.h"
+#include "FFICallsOfThread.h"
 #include <wtf/DataLog.h>
 #include <wtf/RawPointer.h>
 #include <wtf/text/MakeString.h>
@@ -193,6 +194,8 @@ const char* JSFFICallback::setReturnCString(const UTF8CString& string)
         CellLocker threadLocker { this };
         Vector<char> characters(byteCast<char>(string.span()));
         characters.append('\0');
+        if (auto* calls = FFI::CallsOfThread::current())
+            return calls->keepReturnedCString(this, WTF::move(characters));
         return m_returnCStringOfEachThread.set(&vm(), WTF::move(characters)).iterator->value.begin();
     }
     m_returnCString.clear();
