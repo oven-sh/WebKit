@@ -321,9 +321,14 @@ static bool fieldIsNamedWhereGuessesOpenInEnforcedFields(FieldReference)
     return true;
 }
 
+static bool reachesUnseenCodeInEnforcedFields(const LinkTables& linked, LayoutID layout)
+{
+    return layout.index() >= linked.layouts.size() || linked.layouts[layout.index()].reachesUnseenCode;
+}
+
 static bool everyStoreIsProvenToFitInEnforcedFields(const LinkTables& linked, TypeArena& types, FieldReference field, TypeID type)
 {
-    bool reachesUnseenCode = field.layout.index() >= linked.layouts.size() || linked.layouts[field.layout.index()].reachesUnseenCode;
+    bool reachesUnseenCode = reachesUnseenCodeInEnforcedFields(linked, field.layout);
     TypeID proven = linked.provenOfField(field);
     return !reachesUnseenCode && proven && types.isSubset(proven, type);
 }
@@ -389,6 +394,12 @@ TypeID WrittenTypesOfFamilies::find(LayoutID layout, PropertyKeyID key)
     return isNeverType(written.united) ? TypeID() : written.united;
 }
 
+static bool seesStoresOfValuesInEnforcedFields(const LinkTables& held, TypeArena& types, FieldReference field)
+{
+    const LinkedCell* seen = held.findCellOfField(field);
+    return seen && seen->proven && !isNeverType(types.withoutPrimitives(seen->proven, Primitive::UndefinedOrNull | Primitive::Absent));
+}
+
 static bool holdsSeenStores(const LinkTables& held, TypeArena& types, FieldReference field, TypeID type, bool isExpectedOfUnknownValues)
 {
     const LinkedCell* seen = held.findCellOfField(field);
@@ -437,7 +448,7 @@ static TypeID valuesMadeByConstructor(const Program& program, TypeArena& types, 
 static bool mayBeStoredOtherObjects(const Program& program, const LinkTables& linked, TypeArena& types, FieldReference declaration, TypeID type)
 {
     PropertyKeyID key = program.at(declaration.layout).fields[declaration.field].key;
-    bool reachesUnseenCode = declaration.layout.index() >= linked.layouts.size() || linked.layouts[declaration.layout.index()].reachesUnseenCode;
+    bool reachesUnseenCode = reachesUnseenCodeInEnforcedFields(linked, declaration.layout);
     bool holdsObjectsOrStrings = types.at(type).layouts || types.at(type).primitives & Primitive::AnyString;
     return key && reachesUnseenCode && holdsObjectsOrStrings && linked.fieldsStoredUntypedValues.names(program, declaration.layout, key);
 }
@@ -504,7 +515,10 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
             TypeID ofOthers = writtenInFamilies.find(declaration.layout, record.key);
             TypeID inWords = ofOthers ? typeInWordsOfTestsInEnforcedFields(families, types, ofOthers) : TypeID();
             TypeID expected = inWords && isOnlyExpected && record.declared.written() ? typeInWordsOfTestsInEnforcedFields(families, types, record.declared.written()) : TypeID();
-            if (inWords && (!isOnlyExpected || (expected && types.isSubset(expected, inWords))) && holdsSeenStores(held, types, declaration, inWords, isOnlyExpected)) {
+            // Where the layout goes out of sight, a second reading that sees no value stored says nothing of what is.
+            bool reachesUnseenCode = reachesUnseenCodeInEnforcedFields(linked, reference.layout) || reachesUnseenCodeInEnforcedFields(linked, declaration.layout);
+            bool storesAreSeen = isOnlyExpected || !reachesUnseenCode || seesStoresOfValuesInEnforcedFields(held, types, declaration);
+            if (inWords && storesAreSeen && (!isOnlyExpected || (expected && types.isSubset(expected, inWords))) && holdsSeenStores(held, types, declaration, inWords, isOnlyExpected)) {
                 written = isOnlyExpected ? record.declared.written() : ofOthers;
                 source = SourceOfSlotType::WrittenInFamily;
             }
