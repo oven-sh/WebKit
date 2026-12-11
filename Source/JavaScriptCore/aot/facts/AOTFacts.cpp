@@ -1533,7 +1533,7 @@ static std::unique_ptr<LinkFlow> fillBeforeEvaluation(Program& program, const Bo
 // The Link of a test run opens names in the program for good. The other conditions only save a round whose analysis would give up.
 static bool mayMakeRaceAssumptions(const Program& program, const BuildContext& build)
 {
-    return !program.admitsReplacedBuiltins && !program.testsReplaceBuiltins() && !program.admitsInspector && program.moduleInstances.isEmpty() && !hasFlag(build.options().testing, Wire::TestingSwitch::ShareEverything);
+    return !program.admitsReplacedBuiltins && !program.testsReplaceBuiltins() && !program.admitsInspector && program.moduleInstances.isEmpty() && !hasFlag(build.options().sharingSwitches, Wire::SharingSwitch::ShareEverything);
 }
 
 static std::unique_ptr<Facts> scanAndLinkForFacts(Program&, BuildContext&, const FactsRequest&, Facts::Parts, StepTimes&);
