@@ -252,7 +252,7 @@ void willStoreAllSlow(VM& vm, const JSCell* owner, std::span<const EncodedJSValu
         willStore(vm, owner, JSValue::decode(value));
 }
 
-bool isTracked()
+bool isAskedFor()
 {
     return threadsEnabled() && Options::useGC() && (Options::trackPublication() || Options::verifyPublication() || (Options::useUnsoundLocalCollection() && Options::runsCompiledImage()));
 }

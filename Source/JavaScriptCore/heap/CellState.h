@@ -54,7 +54,8 @@ static constexpr unsigned tautologicalThreshold = 100; // x <= tautologicalThres
 static constexpr unsigned tautologicalThresholdWithLocalStates = 0xfd;
 
 extern "C" JS_EXPORT_PRIVATE CellState g_stateOfNewCells;
-inline bool hasLocalStates() { return g_stateOfNewCells != CellState::DefinitelyWhite; }
+inline constexpr bool isBuiltWithLocalCollection = ENABLE_LOCAL_COLLECTION;
+inline bool hasLocalStates() { return isBuiltWithLocalCollection && g_stateOfNewCells != CellState::DefinitelyWhite; }
 
 inline bool isWithinThreshold(CellState cellState, unsigned threshold)
 {

@@ -1,7 +1,7 @@
 # The publication barrier
 
 **A prototype, run on x86-64 Linux only.** It keeps the invariant of `LocalCollection.md`: no shared cell, and no other VM, refers to a local cell.
-It is on with `useUnsoundLocalCollection`, and without local collections with `trackPublication` or `verifyPublication`, which also work in the interpreter.
+In a build with `ENABLE_LOCAL_COLLECTION`, it is on with `useUnsoundLocalCollection`, and without local collections with `trackPublication` or `verifyPublication`, which also work in the interpreter.
 A compiled program has the barrier only with `--aot-testing=PublishCells`, which also turns the sharing analysis off, or with `PublishCellsWithAnalysis`.
 
 ## The test

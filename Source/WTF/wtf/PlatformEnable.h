@@ -823,6 +823,11 @@
 #endif
 #endif
 
+/* A prototype. See JavaScriptCore/docs/LocalCollection.md. */
+#if !defined(ENABLE_LOCAL_COLLECTION)
+#define ENABLE_LOCAL_COLLECTION ASSERT_ENABLED
+#endif
+
 #if !defined(ENABLE_AOT_POSITION_INDEPENDENT_IMAGE)
 #if OS(DARWIN) || OS(WINDOWS)
 #define ENABLE_AOT_POSITION_INDEPENDENT_IMAGE 1

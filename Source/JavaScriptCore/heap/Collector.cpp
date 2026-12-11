@@ -1109,7 +1109,7 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
             assertIsConductorWithWorldStopped(conn);
             heap.willEndMarkingInGroup();
         });
-        if (m_rootHeapOfGroup->m_threadLocalCollector)
+        if (m_rootHeapOfGroup->localCollectorEvenIfSuspended())
             m_rootHeapOfGroup->m_threadLocalCollector->suspendOrResume();
         forEachHeap([&](Heap& heap) {
             assertIsConductorWithWorldStopped(conn);

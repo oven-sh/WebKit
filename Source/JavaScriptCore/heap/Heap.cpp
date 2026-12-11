@@ -142,6 +142,7 @@
 #include <wtf/SystemTracing.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
+#include <wtf/WTFProcess.h>
 #include "InternalFieldTuple.h"
 
 #if USE(BUN_JSC_ADDITIONS)
@@ -438,6 +439,10 @@ Heap::Heap(VM& vm, HeapType heapType)
 
     m_validatesCellVisits = Options::verifyGC();
 
+    if (!isBuiltWithLocalCollection && Publication::isAskedFor()) [[unlikely]] {
+        dataLogLn("Publication can only be tracked in a build with ENABLE_LOCAL_COLLECTION. Unset useUnsoundLocalCollection, trackPublication and verifyPublication.");
+        exitProcess(EXIT_FAILURE);
+    }
     if (Publication::isTracked()) [[unlikely]] {
         m_threadLocalCollector = makeUnique<LocalCollector>(*this);
         m_barrierThreshold = m_mutatorShouldBeFenced ? tautologicalThresholdWithLocalStates : localCollector() ? sharedThreshold : blackThreshold;
@@ -587,7 +592,7 @@ void Heap::assertIsExclusiveAccessHolder() const
 
 void Heap::assertIsExclusiveAccessHolderOrConductorWithWorldStopped() const
 {
-    if (m_isCollectingLocally)
+    if (isCollectingLocally())
         ASSERT(currentThreadAcquiredAccess());
     else if (worldIsStopped())
         ASSERT(m_collector->currentThreadIsConductor());
@@ -1161,7 +1166,7 @@ void Heap::updateOldGenerationCellBytes(size_t bytesMarked)
 // The parts of endMarking(), pruneDeadReferences() and the epilogue that the heaps of a group can do at the same time.
 void Heap::willEndMarkingInGroup()
 {
-    if (m_threadLocalCollector)
+    if (localCollectorEvenIfSuspended())
         m_threadLocalCollector->didFinishGlobalMarking();
     ASSERT(m_objectSpace.isMarking());
     m_objectSpace.endMarking();
@@ -3016,7 +3021,7 @@ void Heap::reconcileWeakGCHashTables()
 void Heap::sweepArrayBuffers()
 {
     m_arrayBuffersWithDataInHeap.removeAllMatching([&](auto& buffer) {
-        return (!m_isCollectingLocally || buffer->isLocal()) && !dataOfArrayBufferIsReachable(buffer.get(), *this);
+        return (!isCollectingLocally() || buffer->isLocal()) && !dataOfArrayBufferIsReachable(buffer.get(), *this);
     }, firstArrayBufferWithDataToMark());
     m_numberOfOldArrayBuffersWithDataInHeap = m_arrayBuffersWithDataInHeap.size();
 
@@ -3111,7 +3116,7 @@ void Heap::updateAllocationLimits()
         dataLogLnIf(verbose, "Full: bytesAbandonedSinceLastFullCollect = ", 0);
     } else {
         // Local full collections may have freed old cells.
-        if (m_threadLocalCollector) [[unlikely]] {
+        if (localCollectorEvenIfSuspended()) [[unlikely]] {
             m_sizeAfterLastCollect = std::min(m_sizeAfterLastCollect, currentHeapSize);
             m_sizeAfterLastFullCollect = std::min(m_sizeAfterLastFullCollect, currentHeapSize);
         }
@@ -3504,7 +3509,7 @@ void Heap::publishBeforeStore(const JSCell* from, JSCell* to)
 
 void Heap::storeSlowPath(const JSCell* from, JSCell* to, void* slot)
 {
-    if (m_threadLocalCollector && to) [[unlikely]]
+    if (localCollectorEvenIfSuspended() && to) [[unlikely]]
         Publication::willStoreSlow(vm(), from, to, slot);
     __atomic_store_n(static_cast<JSCell**>(slot), to, __ATOMIC_RELAXED);
     if (to)
@@ -3853,7 +3858,7 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
 
                 gatherStackRoots(conservativeRoots);
                 gatherVMRoots(conservativeRoots);
-                if (Options::verifyPublication()) [[unlikely]]
+                if (isBuiltWithLocalCollection && Options::verifyPublication()) [[unlikely]]
                     Publication::verifyStack(*this, conservativeRoots);
 
                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::ConservativeScan);
@@ -3952,7 +3957,7 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
             m_collector->assertIsMarkerWithWorldStopped();
             SetRootMarkReasonScope rootScope(visitor, RootMarkReason::StrongHandles);
             m_strongSet.visitAggregate(visitor);
-            if (threadsEnabled() && !m_isCollectingLocally && !visitor.collector().isMarkingForGCVerifier()) [[unlikely]] {
+            if (threadsEnabled() && !isCollectingLocally() && !visitor.collector().isMarkingForGCVerifier()) [[unlikely]] {
                 // Only a thread that runs changes what a VM refers to, so once in a pause is enough.
                 if (threadHasSleptThroughEden() || std::exchange(lastVersion, m_collector->m_phaseVersion) == m_collector->m_phaseVersion)
                     return;
@@ -4141,7 +4146,7 @@ void Heap::addMarkingConstraint(std::unique_ptr<MarkingConstraint> constraint)
         return;
     ASSERT(!m_isShuttingDown);
     assertIsAccessHolder();
-    if (m_threadLocalCollector)
+    if (localCollectorEvenIfSuspended())
         m_threadLocalCollector->addConstraint(*constraint);
     auto ticket = m_collector->requestMembershipChange({ Collector::MembershipChange::Kind::AddConstraint, this, WTF::move(constraint) });
     // In a group it is added at the next pause, which no collection can end without.
@@ -4214,7 +4219,7 @@ void Heap::setMutatorShouldBeFenced(bool value)
     m_concurrentReaderCount.exchangeAdd(value - m_mutatorShouldBeFenced);
     m_mutatorShouldBeFenced = value;
     m_barrierThreshold = value ? tautologicalThreshold : blackThreshold;
-    if (m_threadLocalCollector) [[unlikely]]
+    if (localCollectorEvenIfSuspended()) [[unlikely]]
         m_barrierThreshold = value ? tautologicalThresholdWithLocalStates : localCollector() ? sharedThreshold : blackThreshold;
 #if ENABLE(AOT)
     if (vm().hasCompiledCode())

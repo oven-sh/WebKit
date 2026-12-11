@@ -17,7 +17,8 @@ class ConservativeRoots;
 // that it leads to, for good. This is the barrier that sees to it, and its verifier. See docs/Publication.md.
 namespace Publication {
 
-bool isTracked();
+bool isAskedFor();
+inline bool isTracked() { return isBuiltWithLocalCollection && isAskedFor(); }
 
 // These allocate no cell, do not poll and run no JavaScript.
 ALWAYS_INLINE void willStore(VM& vm, const JSCell* owner, JSValue value)

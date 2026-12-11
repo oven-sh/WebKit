@@ -65,7 +65,7 @@ ALWAYS_INLINE bool Heap::isMarked(const void* rawCell)
     // The marking version must come from the cell's own heap's object space.
     ASSERT(isCollectedWith(cell->heap()));
 #if ASSERT_ENABLED
-    if (Options::verifyPublication()) [[unlikely]]
+    if (isBuiltWithLocalCollection && Options::verifyPublication()) [[unlikely]]
         Publication::verifyWeakReference(cell);
 #endif
     if (cell->isPreciseAllocation())
@@ -304,7 +304,7 @@ inline SlotVisitor& Heap::collectorSlotVisitor()
 
 inline bool Heap::isInPhase(CollectorPhase phase) const
 {
-    return m_isCollectingLocally ? phase == CollectorPhase::End : m_collector->m_currentPhase == phase;
+    return isCollectingLocally() ? phase == CollectorPhase::End : m_collector->m_currentPhase == phase;
 }
 
 namespace GCClient {

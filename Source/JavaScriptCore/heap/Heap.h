@@ -410,7 +410,7 @@ public:
     template<typename Store>
     NEVER_INLINE void storeWithBarrierSlow(const JSCell* from, JSCell* toOrNull, Store store)
     {
-        if (m_threadLocalCollector && toOrNull) [[unlikely]]
+        if (localCollectorEvenIfSuspended() && toOrNull) [[unlikely]]
             publishBeforeStore(from, toOrNull);
         store();
         if (toOrNull)
@@ -812,13 +812,13 @@ public:
 
     
     // Null while all cells count as shared. That changes only at the end of a global collection.
-    LocalCollector* localCollector() const { return m_threadLocalCollector ? localCollectorUnlessSuspended() : nullptr; }
-    LocalCollector* localCollectorEvenIfSuspended() const { return m_threadLocalCollector.get(); }
-    bool isCollectingLocally() const { return m_isCollectingLocally; }
+    LocalCollector* localCollector() const { return localCollectorEvenIfSuspended() ? localCollectorUnlessSuspended() : nullptr; }
+    LocalCollector* localCollectorEvenIfSuspended() const { return isBuiltWithLocalCollection ? m_threadLocalCollector.get() : nullptr; }
+    bool isCollectingLocally() const { return isBuiltWithLocalCollection && m_isCollectingLocally; }
     // Another one after each collection that has stopped this VM.
     uint32_t collectionVersion() const { return m_objectSpace.newlyAllocatedVersion() + m_numberOfLocalCollections; }
     // Until there is another one, no VM of the group makes a cell at the address of another.
-    uint32_t addressVersion() const { return m_objectSpace.newlyAllocatedVersion() + (m_threadLocalCollector ? numberOfLocalCollectionsInGroup() : 0); }
+    uint32_t addressVersion() const { return m_objectSpace.newlyAllocatedVersion() + (localCollectorEvenIfSuspended() ? numberOfLocalCollectionsInGroup() : 0); }
     JS_EXPORT_PRIVATE uint32_t numberOfLocalCollectionsInGroup() const;
     void clearStringCachesInGroup();
     JS_EXPORT_PRIVATE LocalCollector* localCollectorUnlessSuspended() const;
