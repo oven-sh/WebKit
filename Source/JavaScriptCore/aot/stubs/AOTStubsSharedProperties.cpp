@@ -463,8 +463,11 @@ void Access::test(PresenceQuestion question)
         isAbsent.append(jit.jump());
     });
     armFor({ Slot::Kind::Value, Slot::Kind::Getter }, [&](const CachedSlot& slot) {
-        if (question == PresenceQuestion::HasOwn)
+        if (question == PresenceQuestion::HasOwn) {
+            // Its own properties are filed with the global object as their holder.
+            slowPath.append(jit.branchIfType(receiver, GlobalProxyType));
             isAbsent.append(slot.branchUnlessFlag(jit, Slot::isOwn));
+        }
         isPresent.append(jit.jump());
     });
     armFor({ Slot::Kind::ExtraProperty, Slot::Kind::ExtraGetter }, [&](const CachedSlot&) {

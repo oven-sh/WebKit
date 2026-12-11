@@ -9,11 +9,17 @@
 #if ENABLE(AOT)
 
 #include "AOTBuiltinModules.h"
+#include "AOTClassTable.h"
 #include "AOTHeapCacheRegistry.h"
+#include "AOTKeyOrderTable.h"
 #include "AOTObjectModel.h"
+#include "AOTObjectModelCaches.h"
+#include "AOTPropertyCaches.h"
+#include "AOTPropertyCachesStringKeys.h"
 #include "AOTVMState.h"
 #include "AbstractSlotVisitorInlines.h"
 #include "JSCInlines.h"
+#include "ThreadMemory.h"
 #include "VMGroup.h"
 #include <wtf/OSAllocator.h>
 #include <wtf/PageBlock.h>
@@ -23,6 +29,7 @@
 #else
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #endif
 
@@ -72,7 +79,7 @@ static Vector<RegionOfInstance, 5> regionsOfInstance(const ProgramTables& tables
     return regions;
 }
 
-#if !OS(LINUX) && !OS(DARWIN)
+#if !OS(DARWIN)
 #if OS(WINDOWS)
 using FileOfSharedRegions = HANDLE;
 #else
@@ -145,6 +152,43 @@ static void unmapRegionsOfInstance(std::span<const RegionOfInstance> regions, In
 
 #else
 
+#if OS(LINUX)
+// With an old size of zero, mremap() maps the same pages once more, and no descriptor has to stay open. Emulators refuse it.
+static bool canMapPagesAgainWithoutFile()
+{
+    static bool result;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        void* page = mmap(nullptr, pageSize(), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if (page == MAP_FAILED)
+            return;
+        void* again = mremap(page, 0, pageSize(), MREMAP_MAYMOVE);
+        result = again != MAP_FAILED;
+        if (result)
+            munmap(again, pageSize());
+        munmap(page, pageSize());
+    });
+    return result;
+}
+#endif
+
+#if !OS(DARWIN)
+static int ensureFileOfHome(Instance* home, size_t size)
+{
+    Locker locker { s_filesOfHomesLock };
+    return filesOfHomes().ensure(home, [&] {
+#if OS(LINUX)
+        constexpr unsigned closesOnExec = 1; // MFD_CLOEXEC. Not every libc has it, or the function.
+        int file = syscall(SYS_memfd_create, "JSC instance", closesOnExec);
+#else
+        int file = shm_open(SHM_ANON, O_RDWR | O_CLOEXEC, 0600);
+#endif
+        RELEASE_ASSERT(file >= 0 && !ftruncate(file, size), errno);
+        return file;
+    }).iterator->value;
+}
+#endif
+
 static Instance* tryMapRegionsOfInstance(std::span<const RegionOfInstance> regions, Instance* home)
 {
     ptrdiff_t begin = regions.front().begin;
@@ -155,26 +199,31 @@ static Instance* tryMapRegionsOfInstance(std::span<const RegionOfInstance> regio
     auto* instance = reinterpret_cast<Instance*>(base - begin);
 #if OS(LINUX)
     madvise(base, size, MADV_NOHUGEPAGE);
-#elif !OS(DARWIN)
-    Locker locker { s_filesOfHomesLock };
-    if (!home) {
-        int file = shm_open(SHM_ANON, O_RDWR | O_CLOEXEC, 0600);
-        RELEASE_ASSERT(file >= 0 && !ftruncate(file, size), errno);
-        filesOfHomes().add(instance, file);
-    }
 #endif
 
     for (const RegionOfInstance& region : regions) {
         if (!region.isShared)
             continue;
         uint8_t* address = region.in(instance);
+        // Not the region itself: the attempt can have left a hole there, which another thread may have mapped by now.
+        auto unmapTheRest = [&] {
+            if (address != base)
+                munmap(base, address - base);
+            if (region.end != regions.back().end)
+                munmap(address + region.size(), regions.back().end - region.end);
+            return nullptr;
+        };
 #if OS(LINUX)
-        // With an old size of zero, mremap() maps the same pages once more.
-        void* result = home
-            ? mremap(region.in(home), 0, region.size(), MREMAP_MAYMOVE | MREMAP_FIXED, address)
-            : mmap(address, region.size(), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-        bool isMapped = result == address;
-#elif OS(DARWIN)
+        if (canMapPagesAgainWithoutFile()) {
+            void* result = home
+                ? mremap(region.in(home), 0, region.size(), MREMAP_MAYMOVE | MREMAP_FIXED, address)
+                : mmap(address, region.size(), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+            if (result != address)
+                return unmapTheRest();
+            continue;
+        }
+#endif
+#if OS(DARWIN)
         if (!home)
             continue;
         auto target = std::bit_cast<mach_vm_address_t>(address);
@@ -182,26 +231,20 @@ static Instance* tryMapRegionsOfInstance(std::span<const RegionOfInstance> regio
         vm_prot_t maximumProtection;
         constexpr bool copies = false;
         kern_return_t result = mach_vm_remap(mach_task_self(), &target, region.size(), 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(), std::bit_cast<mach_vm_address_t>(region.in(home)), copies, &protection, &maximumProtection, VM_INHERIT_NONE);
-        bool isMapped = result == KERN_SUCCESS;
+        if (result != KERN_SUCCESS)
+            return unmapTheRest();
 #else
-        void* result = mmap(address, region.size(), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, filesOfHomes().get(home ? home : instance), region.begin - begin);
-        bool isMapped = result == address;
+        void* result = mmap(address, region.size(), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, ensureFileOfHome(home ? home : instance, size), region.begin - begin);
+        if (result != address)
+            return unmapTheRest();
 #endif
-        if (isMapped)
-            continue;
-        // The attempt can have left a hole, which another thread may have mapped by now.
-        if (address != base)
-            munmap(base, address - base);
-        if (region.end != regions.back().end)
-            munmap(address + region.size(), regions.back().end - region.end);
-        return nullptr;
     }
     return instance;
 }
 
 static void unmapRegionsOfInstance(std::span<const RegionOfInstance> regions, Instance* instance)
 {
-#if !OS(LINUX) && !OS(DARWIN)
+#if !OS(DARWIN)
     Locker locker { s_filesOfHomesLock };
     if (std::optional<int> file = filesOfHomes().takeOptional(instance))
         close(*file);
@@ -263,6 +306,24 @@ void removeFromListOfViews(State& state)
     while (previous->nextView != &state)
         previous = previous->nextView;
     previous->nextView = state.nextView.load();
+}
+
+void releaseMemoryOfIdleViews(VM& vm)
+{
+    for (Instance* instance : vm.aotState().instances) {
+        State& view = *instance->state;
+        if (!view.isView())
+            continue;
+        if (auto* caches = view.propertyCaches.getIfCreated())
+            ThreadMemory::zeroAndReleasePages(caches->missCounters());
+        if (auto* keys = view.stringKeys.getIfCreated())
+            std::ranges::for_each(keys->tables(), ThreadMemory::releasePagesOfZeros);
+        for (auto [pages, size] : view.pages.ranges())
+            ThreadMemory::releasePagesOfZeros({ static_cast<uint8_t*>(pages), size });
+        ThreadMemory::releasePagesOfZeros(asMutableByteSpan(*view.objects->caches));
+        ThreadMemory::releasePagesOfZeros(asMutableByteSpan(*view.objects->classCachesOfView));
+        ThreadMemory::releasePagesOfZeros(asMutableByteSpan(view.objects->keyOrders));
+    }
 }
 
 static NEVER_INLINE Instance* findOrCreateInstanceOfVM(VM& vm, Instance* instance)

@@ -59,3 +59,7 @@ Vector<.*(appendSlowCase|expandCapacity)
 ^vmOfCurrentThreadSlow$
 ^ThreadLocks(Internal)?::(lock|lockShared|unlock)(Slow)?$
 ^EngineLocker::lock$
+^valueSetByInitializerOnCurrentThread$
+# Instance::createView() defers collections.
+^JSGlobalObject::aotInstanceOfCurrentThreadSlow$
+^AOT::ClassTable::cachesOfCurrentThread$

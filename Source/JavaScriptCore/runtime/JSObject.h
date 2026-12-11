@@ -916,6 +916,10 @@ private:
         
     template<PutMode>
     ASCIILiteral putDirectInternal(VM&, PropertyName, JSValue, unsigned attr, PutPropertySlot&);
+    template<PutMode>
+    ALWAYS_INLINE ASCIILiteral putDirectInternalImpl(VM&, PropertyName, JSValue, unsigned attr, PutPropertySlot&);
+    template<PutMode>
+    NEVER_INLINE ASCIILiteral putDirectInternalWithThreads(VM&, PropertyName, JSValue, unsigned attr, PutPropertySlot&);
     void setStructureForAddedProperty(VM&, Structure* previous, Structure* next, PropertyOffset, PutPropertySlot&);
 #if ENABLE(AOT)
     bool hasPrivateBrandAsField(VM&, JSValue brand) const;
@@ -1196,7 +1200,9 @@ inline bool JSObject::isWithScope() const
 // For a CellLocker.
 ALWAYS_INLINE JSCell* objectToLock(JSValue value)
 {
-    return threadsEnabled() && value.isCell() && value.asCell()->isObject() ? value.asCell() : nullptr;
+    if (threadsEnabled()) [[unlikely]]
+        return value.isCell() && value.asCell()->isObject() ? value.asCell() : nullptr;
+    return nullptr;
 }
 
 inline JSObject* asObject(JSCell* cell)

@@ -239,7 +239,16 @@ const FieldData* RuntimeLayoutTable::field(VM& vm, const LayoutData& layout, Uni
 {
     if (name->isSymbol() && !layout.hasFieldsWithSymbolKeys && !static_cast<SymbolImpl*>(name)->isPrivate())
         return nullptr;
-    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(layouts, field(vm, layout, name));
+    if (!threadsEnabled()) [[likely]] {
+        if (const CachedField& cached = placeOfCachedField(layout.shape, name); cached.shape == layout.shape && cached.name == name) [[likely]]
+            return cached.field;
+    }
+    return fieldSlow(vm, layout, name);
+}
+
+NEVER_INLINE const FieldData* RuntimeLayoutTable::fieldSlow(VM& vm, const LayoutData& layout, UniquedStringImpl* name)
+{
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(layouts, fieldSlow(vm, layout, name));
     CachedField& cached = placeOfCachedField(layout.shape, name);
     if (cached.shape == layout.shape && cached.name == name) [[likely]]
         return cached.field;

@@ -135,7 +135,12 @@ public:
 
     // Compiled code reads and overwrites the filled slots of a shared object without its lock, so a filled slot is emptied only while the
     // other threads are stopped. The lock guards the rest: empty slots, the extension, the order word and the extra properties.
-    ALWAYS_INLINE bool mayBeShared() const { return threadsEnabled() && layout().mayBeShared && !isInFrame(); }
+    ALWAYS_INLINE bool mayBeShared() const
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return layout().mayBeShared && !isInFrame();
+        return false;
+    }
     ALWAYS_INLINE const JSCell* cellToLock() const { return mayBeShared() ? this : nullptr; }
     ALWAYS_INLINE bool isOpenToRunningThreads(VM& vm) const { return mayBeShared() && otherThreadsMayRun(vm); }
     ALWAYS_INLINE bool isRestricted() const { return threadsEnabled() && hasExtraProperties() && extraPropertiesAreRestricted(); }
@@ -508,9 +513,12 @@ ALWAYS_INLINE JSValue Object::readInline(const FieldData& field) const
 ALWAYS_INLINE std::optional<std::span<const FieldAsProperty>> Object::fieldsInKeyOrder() const
 {
     static_assert(CompiledStructure::ListedFields::noOrderWord & orderWordIntegrityBits);
-    const CompiledStructure::ListedFields& listed = compiledStructure().listedFields();
-    if ((orderWord() & ~orderWordIntegrityBits) == listed.orderAndCount) [[likely]]
+    const CompiledStructure& structure = compiledStructure();
+    if ((orderWord() & ~orderWordIntegrityBits) == structure.listedFields().orderAndCount) [[likely]] {
+        subscriptionFence();
+        CompiledStructure::ListedFields listed = structure.listedFields();
         return std::span { listed.fields, listed.size };
+    }
     return fieldsInKeyOrderSlow();
 }
 

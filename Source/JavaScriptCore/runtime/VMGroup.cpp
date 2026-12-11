@@ -14,6 +14,7 @@
 #include "JSCInlines.h"
 #include "LLIntThreads.h"
 #include "MachineStackMarker.h"
+#include "ThreadMemory.h"
 #include "ThreadScheduler.h"
 #include <wtf/NumberOfCores.h>
 #include <wtf/ParkingLot.h>
@@ -329,6 +330,8 @@ void VMGroup::runEpilogueIfPossible(VM& vm)
     if (!member.m_needsEpilogue || !whatMayBeDoneHere(vm, WhileBlocked::Collect)) [[likely]]
         return;
     member.m_needsEpilogue = false;
+    if (member.memory && member.hasGarbage())
+        member.memory->scheduleRelease();
     bool shouldShrink = std::exchange(member.m_shouldShrink, false);
     if (shouldShrink)
         member.m_hasGarbage.store(false);
@@ -385,6 +388,8 @@ void VMGroup::sweepWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
     } while (sweeper.sweepAndFreeNextBlock(vm));
     sweeper.stopSweeping();
     vm.heap.releaseMemoryOfIdleThread();
+    if (member.memory)
+        member.memory->scheduleRelease();
 }
 
 // The side of whoever stops the threads.
@@ -645,6 +650,8 @@ bool VMGroup::reportAllocation(VM& vm)
     size_t bytes = vm.heap.totalBytesAllocatedThisCycle() - member.m_bytesReported;
     if (allowed && bytes >= std::min<size_t>(64 * KB, allowed / 8) && member.m_isRunning && !m_isBeingDestroyed) {
         member.m_bytesReported += bytes;
+        if (member.memory)
+            member.memory->postponeRelease();
         size_t total = m_bytesAllocated.fetch_add(bytes, std::memory_order_relaxed) + bytes;
         if (total > allowed && !m_didRequestCollection.load(std::memory_order_relaxed) && !m_didRequestCollection.exchange(true)) {
             Collector& collector = vm.heap.collector();

@@ -183,6 +183,7 @@ const fuzzRaces = (() => {
         x.map(F).take(3).toArray()
         (function* () { yield* x; })().next()`;
 
+    // A Proxy refuses new prototypes, because a cycle through one is allowed and makes some built-in functions loop.
     const kinds = {
         object: {
             lanes: "key",
@@ -200,7 +201,7 @@ const fuzzRaces = (() => {
                 new Stamp({ })
                 JSON.parse('{"a":1,"b":[1,2],"c":"x"}')
                 new String("abc")
-                new Proxy({ a: 1 }, { })`,
+                new Proxy({ a: 1 }, { setPrototypeOf: () => false })`,
             operations: onProperties,
         },
         array: {
@@ -508,7 +509,7 @@ const fuzzRaces = (() => {
                 new DisposableStack
                 new AsyncDisposableStack
                 new ThreadLocal
-                { const { proxy, revoke } = Proxy.revocable({ a: 1, b: () => revoke() }, { get: Reflect.get, has: F }); return proxy; }
+                { const { proxy, revoke } = Proxy.revocable({ a: 1, b: () => revoke() }, { get: Reflect.get, has: F, setPrototypeOf: () => false }); return proxy; }
                 new Intl.Collator
                 new Intl.DateTimeFormat("en", { dateStyle: "full" })
                 new Intl.DisplayNames("en", { type: "language" })
@@ -805,7 +806,8 @@ const fuzzRaces = (() => {
 
         // An operation that is cut short must leave the object usable. What the texts count is off afterwards.
         const mayCutShort = !lanes && kindName !== "synchronization";
-        const overflowsStack = mayCutShort && !random(10);
+        // Nothing can catch what a microtask throws.
+        const overflowsStack = mayCutShort && !random(10) && !description.includes("drainMicrotasks");
         const stepOfTermination = mayCutShort && globalThis.$vm && !random(8) ? random(iterations >> 2) : -1;
         shared.isCutShort = overflowsStack || stepOfTermination >= 0;
 

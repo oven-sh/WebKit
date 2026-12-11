@@ -88,6 +88,7 @@ bool tryReplaceGlobalProperty(Instance* instance, VM& vm, JSValue base, UniquedS
     JSGlobalObject* target = instance->globalObject;
     if (base != JSValue(target->globalThis()) || base.asCell()->type() != GlobalProxyType)
         return false;
+    CellLocker locker { target };
     Structure* structure = target->structure();
     PropertyCaches& caches = *instance->state->propertyCaches;
     const Slot* filed = caches.findByKey(structure, uid, SlotAccess::Store);

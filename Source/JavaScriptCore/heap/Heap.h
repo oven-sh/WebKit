@@ -858,8 +858,13 @@ private:
     size_t bytesAllowedPerCycleOfGroup(size_t bytesForThreads);
     size_t ownExtraMemorySize();
     // The root VM's heap decides for the group when to collect, and keeps the statistics of all.
-    JS_EXPORT_PRIVATE Heap& rootHeapSlow() const;
-    Heap& rootHeap() const { return threadsEnabled() ? rootHeapSlow() : const_cast<Heap&>(*this); }
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL PURE_FUNCTION Heap& rootHeapSlow() const;
+    Heap& rootHeap() const
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return rootHeapSlow();
+        return const_cast<Heap&>(*this);
+    }
     // Then whatever only its own thread changes is as the last collection left it, and refers to no young cell.
     bool threadHasSleptThroughEden() const;
 
