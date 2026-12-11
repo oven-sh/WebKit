@@ -649,10 +649,11 @@ also has fewer page faults and cache misses.
 - A full collection comes once the old generation has grown by half, and what it is expected to free is worth the time that the last one took.
   It leaves unused atoms to their table, unless it was asked for.
 - Marking stays concurrent for as much allocation as with the largest eden. So a program whose collections outlast their first pause saves little memory.
+  That does not hold after an eden collection in which most survived, also one before the first thread: the heap would grow to a multiple of what is marked meanwhile.
 - A thread that has allocated more than its share sweeps in its epilogue, and frees the empty blocks beyond that share.
 
 Whatever the size of eden, if a compiled program has a small heap (`heapIsSmall()`) and less than 2 MB to mark for each thread that helps, no other marker is
-woken in the first pause. That may last `minimumGCPauseMS` for each of them, up to eight. What is left is marked concurrently.
+woken in the first pause. That may last `minimumGCPauseMS` for each of them, up to eight. If they have more than half of the cores, it may last 16 times as long, up to 4 ms, where that is longer. What is left is marked concurrently.
 
 ## The heap of compiled code
 
