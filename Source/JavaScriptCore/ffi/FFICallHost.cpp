@@ -111,8 +111,8 @@ public:
             SetForScope keepResults { s_resultOfLastCallback, &m_resultOfLastCallback };
             invoke();
         };
-        auto* calls = m_whileBlocked == WhileBlocked::ChangeAnything ? CallsOfThread::current() : nullptr;
-        if (!calls || !calls->tryCallOnHelper(call))
+        auto* calls = CallsOfThread::current();
+        if (!calls || !calls->tryCallOnHelper(m_whileBlocked, call))
             BlockingScope::run(m_whileBlocked, call);
     }
 

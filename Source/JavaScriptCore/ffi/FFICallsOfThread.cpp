@@ -39,10 +39,10 @@ public:
 
     ~Helper() { --s_count; }
 
-    void call(Side side, const ScopedLambda<void()>& function)
+    void call(Side side, const ScopedLambda<void()>& function, WhileBlocked whileBlocked = WhileBlocked::ChangeAnything)
     {
         endTurn(side, &function);
-        serve(side);
+        serve(side, whileBlocked);
     }
 
     void dismiss() { endTurn(OfThread, nullptr); }
@@ -54,9 +54,9 @@ private:
         ++s_count;
     }
 
-    void serve(Side side)
+    void serve(Side side, WhileBlocked whileBlocked = WhileBlocked::ChangeAnything)
     {
-        for (waitForTurn(side); m_request; waitForTurn(side)) {
+        for (waitForTurn(side, whileBlocked); m_request; waitForTurn(side, whileBlocked)) {
             (*m_request)();
             endTurn(side, nullptr);
         }
@@ -67,24 +67,26 @@ private:
         m_request = request;
         if (!(m_turn.exchange(!side) & otherSleepsBit))
             return;
-        if (side == OfThread)
-            m_semaphore.signal();
+        if (side == OfThread || !m_parker)
+            m_semaphores[!side].signal();
         else
             m_parker->unpark(nullptr);
     }
 
-    void waitForTurn(Side side)
+    void waitForTurn(Side side, WhileBlocked whileBlocked)
     {
         // Longer than it takes to wake the other side, or each would always find the other asleep.
         Seconds timeToSpin = WTF::numberOfProcessorCores() > 1 ? 50_us : 0_us;
         uint8_t turnOfOther = !side;
         for (auto end = MonotonicTime::now() + timeToSpin; m_turn.load() == turnOfOther && MonotonicTime::now() < end;) { }
         if (side == OfThread)
-            m_parker = &ThreadParker::current(m_vm);
+            m_parker = whileBlocked == WhileBlocked::ChangeAnything ? &ThreadParker::current(m_vm) : nullptr;
         if (!m_turn.compare_exchange_strong(turnOfOther, turnOfOther | otherSleepsBit))
             return;
         if (side == OfHelper)
-            return m_semaphore.wait();
+            return m_semaphores[side].wait();
+        if (!m_parker)
+            return BlockingScope::run(whileBlocked, [&] { m_semaphores[side].wait(); });
         ThreadCarrier& carrier = ThreadCarrier::of(m_vm);
         // A callback has thrown it, and the native function goes on.
         SuspendExceptionScope suspendException { m_vm };
@@ -101,7 +103,7 @@ private:
     // Null says that the innermost call has returned.
     const ScopedLambda<void()>* m_request { nullptr };
     ThreadParker* m_parker { nullptr };
-    BinarySemaphore m_semaphore;
+    std::array<BinarySemaphore, 2> m_semaphores;
 };
 
 CallsOfThread* CallsOfThread::current()
@@ -131,12 +133,12 @@ CallsOfThread::~CallsOfThread()
         ThreadCarrier::of(m_vm).endReservation();
 }
 
-bool CallsOfThread::tryCallOnHelper(const ScopedLambda<void()>& function)
+bool CallsOfThread::tryCallOnHelper(WhileBlocked whileBlocked, const ScopedLambda<void()>& function)
 {
     if (!m_helper && (m_hasReservedCarrier || !(m_helper = Helper::tryCreate(m_vm))))
         return false;
     ThreadCarrier::PinScope pin { m_vm };
-    m_helper->call(Helper::OfThread, function);
+    m_helper->call(Helper::OfThread, function, whileBlocked);
     m_vm.didSynchronizeWithOtherThreads();
     return true;
 }
