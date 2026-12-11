@@ -38,6 +38,9 @@ std::optional<uint32_t> indexOfKey(JSValue key);
 std::optional<Identifier> nameForKeyedCache(JSGlobalObject*, JSValue key);
 std::optional<Identifier> nameOfShortArray(Instance*, JSValue key);
 Identifier toPropertyKey(Instance*, JSValue key);
+inline bool isNegativeInt32(JSValue key) { return key.isInt32() && key.asInt32() < 0; }
+JSValue tryGetAtNegativeIndex(Instance*, JSValue base, int32_t index);
+bool tryReplaceAtNegativeIndex(Instance*, JSValue base, int32_t index, JSValue);
 UniquedStringImpl* atomOfKey(JSValue key);
 UniquedStringImpl* uidOfKey(JSCell* key);
 std::optional<UniquedStringImpl*> findNameEqualToLongString(JSValue base, JSValue key, bool checksPrototypes = true);

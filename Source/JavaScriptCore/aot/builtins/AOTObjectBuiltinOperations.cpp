@@ -12,6 +12,8 @@
 #include "AOTBuiltinFamilyState.h"
 #include "AOTBuiltinOperationSupport.h"
 #include "AOTInstance.h"
+#include "AOTModuleNamespace.h"
+#include "AOTModules.h"
 #include "AOTNativeHelpers.h"
 #include "AOTObject.h"
 #include "AOTObjectInternal.h"
@@ -407,6 +409,35 @@ static NEVER_INLINE JSArray* tryListCallingGetters(JSGlobalObject* globalObject,
     return array;
 }
 
+static NEVER_INLINE JSArray* tryListExports(JSGlobalObject* globalObject, ModuleNamespace* moduleNamespace, OwnPropertyList list)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    Modules& modules = modulesOf(*moduleNamespace->realm()->aotInstance());
+    if (modules.someMockIsSeen() || moduleNamespace->keepsToModule() || globalObject->isHavingABadTime())
+        return nullptr;
+    // Any other export may lead to a getter, which a listing has to run twice.
+    std::span<const ModuleExportData> exports = modules.table().exports(moduleNamespace->module());
+    for (unsigned index = 0; index < exports.size(); ++index) {
+        if (exports[index].kind() != ModuleExportKind::Variable || modules.isLinkedReexport(moduleNamespace->module(), index))
+            return nullptr;
+    }
+    Vector<UniquedStringImpl*, 8> names;
+    MarkedArgumentBuffer values;
+    bool didReadExports = moduleNamespace->tryReadExports(globalObject, names, values);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    if (!didReadExports)
+        return nullptr;
+    auto valueAt = [&](unsigned index) { return values.at(index); };
+    if (list == OwnPropertyList::Values)
+        return tryCreateValuesArray(globalObject, values.size(), valueAt);
+    MarkedArgumentBuffer keys;
+    for (UniquedStringImpl* name : names)
+        keys.appendWithCrashOnOverflow(jsOwnedStringKeepingImpl(vm, *name));
+    auto keyAt = [&](unsigned index) { return keys.at(index); };
+    return list == OwnPropertyList::FlatEntries ? tryCreateFlatEntriesArray(globalObject, values.size(), keyAt, valueAt) : tryCreateEntriesArray(globalObject, values.size(), keyAt, valueAt);
+}
+
 static JSValue listOwnProperties(Instance* instance, JSValue value, OwnPropertyList list)
 {
     JSGlobalObject* globalObject = instance->globalObject;
@@ -421,6 +452,12 @@ static JSValue listOwnProperties(Instance* instance, JSValue value, OwnPropertyL
             if (array)
                 return array;
         }
+    }
+    if (auto* moduleNamespace = dynamicDowncast<ModuleNamespace>(value)) {
+        JSArray* array = tryListExports(globalObject, moduleNamespace, list);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (array)
+            return array;
     }
     JSValue listed;
     if (value.isUndefinedOrNull() && list != OwnPropertyList::FlatEntries) {

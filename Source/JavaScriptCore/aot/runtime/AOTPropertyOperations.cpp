@@ -473,8 +473,9 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNewDictionary, JSCell*, (Instance*
     OPERATION_RETURN(scope, constructEmptyObject(vm, structure));
 }
 
-static void putToArray(JSGlobalObject* globalObject, JSArray* array, JSValue key, JSValue value, ECMAMode mode = ECMAMode::strict())
+static void putToArray(Instance* instance, JSArray* array, JSValue key, JSValue value, ECMAMode mode = ECMAMode::strict())
 {
+    JSGlobalObject* globalObject = instance->globalObject;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (std::optional<uint32_t> index = key.tryGetAsUint32Index()) {
@@ -486,7 +487,9 @@ static void putToArray(JSGlobalObject* globalObject, JSArray* array, JSValue key
         array->methodTable()->putByIndex(array, globalObject, *index, value, mode.isStrict());
         return;
     }
-    auto name = key.toPropertyKey(globalObject);
+    if (isNegativeInt32(key) && tryReplaceAtNegativeIndex(instance, array, key.asInt32(), value))
+        return;
+    auto name = toPropertyKey(instance, key);
     RETURN_IF_EXCEPTION(scope, void());
     PutPropertySlot slot(array, mode.isStrict());
     scope.release();
@@ -497,7 +500,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayPutAtIndex, void, (Instance* instance,
 {
     constexpr Entry entry = Entry::operationAOTArrayPutAtIndex;
     AOT_OPERATION_BEGIN(instance, entry);
-    putToArray(globalObject, cellArgument<JSArray>(array, entry), jsNumber(static_cast<double>(static_cast<int64_t>(position))), JSValue::decode(value));
+    putToArray(instance, cellArgument<JSArray>(array, entry), jsNumber(static_cast<int64_t>(position)), JSValue::decode(value));
     OPERATION_RETURN(scope);
 }
 
@@ -505,7 +508,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayPutAtIndexInSloppyCode, void, (Instanc
 {
     constexpr Entry entry = Entry::operationAOTArrayPutAtIndexInSloppyCode;
     AOT_OPERATION_BEGIN(instance, entry);
-    putToArray(globalObject, cellArgument<JSArray>(array, entry), jsNumber(static_cast<double>(static_cast<int64_t>(position))), JSValue::decode(value), ECMAMode::sloppy());
+    putToArray(instance, cellArgument<JSArray>(array, entry), jsNumber(static_cast<int64_t>(position)), JSValue::decode(value), ECMAMode::sloppy());
     OPERATION_RETURN(scope);
 }
 
@@ -516,7 +519,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayPutNumberAtIndex, void, (Instance* ins
     JSArray* array = cellArgument<JSArray>(cell, entry);
     if (JSValue number = JSValue::decode(value); number.isNumber() && !std::isnan(number.asNumber()) && hasInt32(array->indexingType()))
         array->tryMakeWritableDouble(vm);
-    putToArray(globalObject, array, jsNumber(static_cast<double>(static_cast<int64_t>(position))), JSValue::decode(value));
+    putToArray(instance, array, jsNumber(static_cast<int64_t>(position)), JSValue::decode(value));
     OPERATION_RETURN(scope);
 }
 
@@ -524,7 +527,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayPutAtNumber, void, (Instance* instance
 {
     constexpr Entry entry = Entry::operationAOTArrayPutAtNumber;
     AOT_OPERATION_BEGIN(instance, entry);
-    putToArray(globalObject, cellArgument<JSArray>(array, entry), jsNumber(purifyNaN(position)), JSValue::decode(value));
+    putToArray(instance, cellArgument<JSArray>(array, entry), jsNumber(purifyNaN(position)), JSValue::decode(value));
     OPERATION_RETURN(scope);
 }
 

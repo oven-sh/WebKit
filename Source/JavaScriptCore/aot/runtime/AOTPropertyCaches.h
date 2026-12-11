@@ -553,6 +553,7 @@ public:
         static_assert(ShortArrayName::numberOfPlaces == 1 << 6);
         return m_shortArrayNames[(elements * 0x9e3779b97f4a7c15) >> 58];
     }
+    Vector<AtomString>& namesOfNegativeIndices() { return m_namesOfNegativeIndices; }
     void remember(const FieldReturn& back) { placeOfReturn(back.structureBefore, back.name) = back; }
     ProxyHandlerTraps& proxyHandlerTraps(StructureID handler) { return m_proxyHandlerTraps[(handler.bits() >> structureIDPlaceShift) % ProxyHandlerTraps::numberOfPlaces]; }
     const FieldReturn* findFieldReturn(StructureID structureID, uint32_t name)
@@ -693,6 +694,7 @@ private:
     std::array<AddedExtraProperty, AddedExtraProperty::numberOfPlaces> m_addedExtraProperties { };
     AddedExtraPropertiesBesideTable m_addedExtraPropertiesBesideTable;
     std::array<ShortArrayName, ShortArrayName::numberOfPlaces> m_shortArrayNames { };
+    Vector<AtomString> m_namesOfNegativeIndices;
     std::atomic<bool> m_shouldForgetMisses { false };
 };
 

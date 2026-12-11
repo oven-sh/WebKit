@@ -910,8 +910,63 @@ std::optional<Identifier> nameOfShortArray(Instance* instance, JSValue key)
     return Identifier::fromUid(*instance->vm, place.name.get());
 }
 
+static constexpr int32_t lowestIndexWhoseNameIsKept = -8192;
+
+static Identifier keepNameOfNegativeIndex(Instance* instance, int32_t index)
+{
+    Vector<AtomString>& names = instance->state->propertyCaches->namesOfNegativeIndices();
+    unsigned place = ~index;
+    if (place >= names.size())
+        names.grow(place + 1);
+    if (names[place].isNull())
+        names[place] = AtomString::number(index);
+    return Identifier::fromString(*instance->vm, names[place]);
+}
+
+static ALWAYS_INLINE JSObject* arrayOrFinalObject(JSValue value)
+{
+    return value.isCell() && (value.asCell()->type() == ArrayType || value.asCell()->type() == FinalObjectType) ? asObject(value) : nullptr;
+}
+
+static ALWAYS_INLINE PropertyOffset offsetOfPlainValueAtNegativeIndex(Instance* instance, Structure* structure, int32_t index)
+{
+    const Vector<AtomString>& names = instance->state->propertyCaches->namesOfNegativeIndices();
+    unsigned place = ~index;
+    if (place >= names.size() || names[place].isNull() || structure->isCompiledStructure() || hidesObjectsAbove(structure))
+        return invalidOffset;
+    unsigned attributes = 0;
+    PropertyOffset offset = structure->get(*instance->vm, PropertyName(names[place].impl()), attributes);
+    return attributes ? invalidOffset : offset;
+}
+
+JSValue tryGetAtNegativeIndex(Instance* instance, JSValue base, int32_t index)
+{
+    JSObject* object = arrayOrFinalObject(base);
+    if (!object)
+        return { };
+    PropertyOffset offset = offsetOfPlainValueAtNegativeIndex(instance, object->structure(), index);
+    return isValidOffset(offset) ? object->getDirect(offset) : JSValue();
+}
+
+bool tryReplaceAtNegativeIndex(Instance* instance, JSValue base, int32_t index, JSValue value)
+{
+    JSObject* object = arrayOrFinalObject(base);
+    if (!object)
+        return false;
+    Structure* structure = object->structure();
+    if (structure->mayBePrototype() || structure->mayHaveImmutableProperties() || structure->isWatchingReplacement())
+        return false;
+    PropertyOffset offset = offsetOfPlainValueAtNegativeIndex(instance, structure, index);
+    if (!isValidOffset(offset))
+        return false;
+    object->putDirectOffset(*instance->vm, offset, value);
+    return true;
+}
+
 Identifier toPropertyKey(Instance* instance, JSValue key)
 {
+    if (isNegativeInt32(key) && key.asInt32() >= lowestIndexWhoseNameIsKept)
+        return keepNameOfNegativeIndex(instance, key.asInt32());
     if (std::optional<Identifier> name = nameOfShortArray(instance, key))
         return WTF::move(*name);
     auto scope = DECLARE_THROW_SCOPE(*instance->vm);

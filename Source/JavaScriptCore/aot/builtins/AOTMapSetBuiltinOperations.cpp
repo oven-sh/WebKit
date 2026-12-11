@@ -209,9 +209,12 @@ static JSCell* tryNewMapFromPairs(JSGlobalObject* globalObject, Structure* struc
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    JSArray* list = asContiguousArray(iterable, 1);
+    bool isEmpty = isJSArray(iterable) && !asArray(iterable)->length();
+    JSArray* list = isEmpty ? asArray(iterable) : asContiguousArray(iterable, 1);
     if (!list || !list->isIteratorProtocolFastAndNonObservable() || !JSMap::isSetFastAndNonObservable(structure))
         return nullptr;
+    if (isEmpty)
+        return JSMap::create(vm, structure);
     if (structure == globalObject->mapStructure()) {
         JSMap* map = CompactTable::tryCreateMapOfStringKeys(globalObject, list);
         RETURN_IF_EXCEPTION(scope, nullptr);
@@ -270,6 +273,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewSetFromIterable, JSCell*, (Instance* ins
     }
     if (set)
         OPERATION_RETURN(scope, set);
+    if (iterable.isUndefinedOrNull())
+        OPERATION_RETURN(scope, JSSet::create(vm, globalObject->setStructure()));
     JSValue constructed = constructInEngine(instance, Builtins::Set, iterable);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     OPERATION_RETURN(scope, constructed.asCell());
@@ -287,6 +292,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewMapFromEntries, JSCell*, (Instance* inst
     }
     if (map)
         OPERATION_RETURN(scope, map);
+    if (iterable.isUndefinedOrNull())
+        OPERATION_RETURN(scope, JSMap::create(vm, globalObject->mapStructure()));
     JSValue constructed = constructInEngine(instance, Builtins::Map, iterable);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     OPERATION_RETURN(scope, constructed.asCell());

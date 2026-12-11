@@ -624,6 +624,8 @@ static JSValue getByVal(Instance* instance, JSValue base, JSValue property)
         }
         RELEASE_AND_RETURN(scope, base.get(globalObject, *index));
     }
+    if (JSValue value = isNegativeInt32(property) ? tryGetAtNegativeIndex(instance, base, property.asInt32()) : JSValue())
+        return value;
     auto key = toPropertyKey(instance, property);
     RETURN_IF_EXCEPTION(scope, { });
     RELEASE_AND_RETURN(scope, base.get(globalObject, key));
@@ -645,7 +647,9 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetByValOfPlainList, EncodedJSValue, (Insta
     if (std::optional<uint32_t> index = indexOfKey(property))
         isFound = list->getPropertySlot(globalObject, *index, slot);
     else {
-        auto key = property.toPropertyKey(globalObject);
+        if (JSValue value = isNegativeInt32(property) ? tryGetAtNegativeIndex(instance, list, property.asInt32()) : JSValue())
+            OPERATION_RETURN(scope, JSValue::encode(value));
+        auto key = toPropertyKey(instance, property);
         RETURN_IF_EXCEPTION(scope, { });
         isFound = list->getPropertySlot(globalObject, key, slot);
     }
@@ -959,6 +963,8 @@ static void putByVal(Instance* instance, JSValue base, JSValue property, JSValue
             base.putByIndex(globalObject, *index, value, isStrict);
         return;
     }
+    if (isNegativeInt32(property) && tryReplaceAtNegativeIndex(instance, base, property.asInt32(), value))
+        return;
     auto key = toPropertyKey(instance, property);
     RETURN_IF_EXCEPTION(scope, void());
     if (base.isCell() && base.asCell()->type() == SlimClosureType && !parseIndex(*key.impl())) {
