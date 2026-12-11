@@ -141,6 +141,7 @@ GenerationResult CodeGenerator::run()
     if (code().hasLoops() && code().opcodesOfValues().contains(Opcode::HasArrayStorage) && !code().bursts())
         findKindsTried();
     findRopeTolerantStrings();
+    findStringsReadInPlace();
     findLoopCarriedNumbers();
     findLoopCarriedTables();
     findCarriedListStorages();
@@ -2114,6 +2115,35 @@ void CodeGenerator::findRopeTolerantStrings()
                 m_loopCarriedStrings.append({ string, head, m_out.phiIn(blockFor(head), machineTypeOf(Pointer::representation)), m_out.phiIn(blockFor(head), machineTypeOf(Word32::representation)) });
         }
     }
+}
+
+void CodeGenerator::findStringsReadInPlace()
+{
+    m_stringsReadInPlace.clearAll();
+    if (m_keepsValuesInHeapFrame || !code().opcodesOfValues().contains(Opcode::FlattenString))
+        return;
+    Vector<ValueID, 8> readOtherwise;
+    auto noteOtherRead = [&](ValueID value) {
+        if (value && opcodeOf(value) == Opcode::FlattenString)
+            readOtherwise.append(value);
+    };
+    for (BlockID id : m_order) {
+        for (ValueID value : code().valuesOf(id)) {
+            const Operation& operation = code().at(value);
+            if (operation.opcode == Opcode::FlattenString && !code().isConstant(operation.stringOperand()))
+                m_stringsReadInPlace.set(value.index());
+            if (operation.opcode != Opcode::GetStringCodeUnit && operation.opcode != Opcode::GetStringLength)
+                operation.forEachChild(noteOtherRead);
+        }
+        const Terminator& terminator = code().at(id).terminator;
+        terminator.forEachChild(noteOtherRead);
+        for (uint32_t edge = 0; edge < terminator.numberOfEdges; ++edge)
+            std::ranges::for_each(code().at(terminator.edge(edge)).arguments(), noteOtherRead);
+        if (EdgeID handler = code().handlerOf(id))
+            std::ranges::for_each(code().at(handler).arguments(), noteOtherRead);
+    }
+    for (ValueID string : readOtherwise)
+        m_stringsReadInPlace.clear(string.index());
 }
 
 void CodeGenerator::findLoopCarriedNumbers()

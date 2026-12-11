@@ -54,6 +54,7 @@ StubSignature signatureOfRopeCharactersAroundRange(StubKey)
 }
 StubSignature signatureOfSubstringCharacters(StubKey) { return signatureOfCharactersAndImpl(); }
 StubSignature signatureOfFlattenString(StubKey) { return signatureOfCharactersInPlace(); }
+StubSignature signatureOfOwnerOfCharacters(StubKey) { return signatureOfCharactersAndImpl(); }
 StubSignature signatureOfStringCodeUnitAt(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::T12), gprOf(StubRegister::T11) }); }
 StubSignature signatureOfStringsAreEqual(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::T11), gprOf(StubRegister::T12) }); }
 StubSignature signatureOfDistinctStringsAreEqual(StubKey key) { return signatureOfStringsAreEqual(key); }
@@ -469,6 +470,36 @@ void generateFlattenString(StubAssembler& jit)
 
     isRope.link(&jit);
     jit.callOperationAndReturn(Entry::operationAOTFlatten, { .saves = Saves::CallerSavedRegisters, .secondArgumentIn = string, .valueDestination = fiber });
+}
+
+// Answers with a flat string that holds the characters, and with their address. A long substring is resolved: it is likely to be opened again and again.
+void generateOwnerOfCharacters(StubAssembler& jit)
+{
+    constexpr int32_t maxLengthReadInPlace = 48;
+    const GPRReg string = jit.operand(0);
+    const GPRReg characters = jit.secondResult();
+    const GPRReg impl = jit.allocateScratch(StubRegister::T13);
+    RELEASE_ASSERT(string == jit.result() && noOverlap(string, characters, impl));
+
+    JumpList resolves;
+    resolves.append(jit.branchTest8(CCallHelpers::Zero, Address(string, JSRopeString::offsetOfFiber0()), TrustedImm32(JSRopeString::isSubstringInPointer)));
+    resolves.append(jit.branch32(CCallHelpers::Above, Address(string, JSRopeString::offsetOfLength()), TrustedImm32(maxLengthReadInPlace)));
+    loadSubstringBaseAndOffset(jit, string, impl, characters);
+    jit.move(impl, string);
+    jit.loadPtr(Address(string, JSString::offsetOfValue()), impl);
+    Jump isWide = jit.branchTest32(CCallHelpers::Zero, Address(impl, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit()));
+    Label isInBytes = jit.label();
+    jit.addPtr(Address(impl, StringImpl::dataOffset()), characters);
+    jit.returnToCaller();
+
+    isWide.link(&jit);
+    jit.lshift64(TrustedImm32(1), characters);
+    jit.jump().linkTo(isInBytes, &jit);
+
+    resolves.link(&jit);
+    jit.callOperationAndReturn(Entry::operationAOTFlatten, { .saves = Saves::CallerSavedRegisters, .secondArgumentIn = string, .valueDestination = characters }, [&] {
+        jit.loadPtr(Address(characters, StringImpl::dataOffset()), characters);
+    });
 }
 
 void generateStringCodeUnitAt(StubAssembler& jit)

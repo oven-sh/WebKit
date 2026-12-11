@@ -135,6 +135,7 @@ public:
     bool restartsUnrolledIteration(BlockID target) const { return leavesTurnLaidOut(target) && !(m_blockLeavingLoop && m_exitsOfUnrolledLoop.contains(target)); }
     bool isInLoop(BlockID block) const { return code().at(block).isInLoop; }
     bool mayStayRope(ValueID flatString) const { return m_ropeTolerantStrings.contains(flatString); }
+    bool isReadInPlace(ValueID flatString) const { return m_stringsReadInPlace.get(flatString.index()); }
     struct CarriedSubstring {
         ValueID string;
         BlockID head;
@@ -729,6 +730,7 @@ private:
     Vector<std::pair<ValueID, LValue>, 2> m_keysOfCheckedTables;
     void noteIndexOfKey(ValueID);
     void findRopeTolerantStrings();
+    void findStringsReadInPlace();
     void findLoopCarriedNumbers();
     void findCarriedSubstrings();
     bool canCarrySubstring(BlockID head, size_t place, Vector<CarriedSubstring, 4>&);
@@ -739,6 +741,7 @@ private:
     IndexMap m_firstLoopCarriedNumbers;
     HashMap<uint32_t, LValue, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_phisOfLoopCarriedNumbers;
     Vector<ValueID, 4> m_ropeTolerantStrings;
+    BitVector m_stringsReadInPlace;
     Vector<LoopCarriedString, 4> m_loopCarriedStrings;
 public:
 private:
