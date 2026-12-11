@@ -11,8 +11,10 @@
 #include "AOTInstance.h"
 #include "AOTRuntimeTable.h"
 #include "AOTStubHelpers.h"
+#include "AOTStubProgramTables.h"
 #include "AOTStubRegisters.h"
 #include "AOTStubsBarriers.h"
+#include "AOTStubsClosures.h"
 #include "AOTStubsField.h"
 #include "AOTStubsKeyed.h"
 #include "AOTStubsObjectCopy.h"
@@ -52,6 +54,10 @@ static StubSignature signatureFor(NamedBy namedBy, unsigned numberOfOperands, bo
     return signature;
 }
 
+// What is added to the StructureID in a KeyedValuePlace for reads. The ordinary stubs add less, so neither kind trusts the places of the other.
+enum class PlaceForm : uint8_t { WordInCell = 8, WordInCellOrUndefined, Absent, WordInStorage, ExtraProperty };
+static_assert(KeyedValuePlace::fieldInExtensionBits < static_cast<uint8_t>(PlaceForm::WordInCell) && static_cast<uint8_t>(PlaceForm::ExtraProperty) < MarkedBlock::atomSize);
+
 class Access {
 public:
     Access(StubAssembler& jit, NamedBy namedBy)
@@ -88,7 +94,7 @@ private:
     void findSlot(SlotAccess access, Address structureID, JumpList& hasNoSlot)
     {
         if (namedBy == NamedBy::Key) {
-            findNameOfKey(jit, name, T10, { T11, T14, header, payload }, slowPath);
+            findNameOfKey(jit, name, T10, { T11, T14, header, payload }, keyHasNoName);
             jit.move64ToDouble(T10, nameOfKey);
         } else
             loadNameIntoT10();
@@ -97,10 +103,157 @@ private:
         findHashedSlot(jit, access, { .structureID = T11, .uid = T10, .entry = T14, .header = header, .payload = payload, .scratch = payload, .kind = T10 }, hasNoSlot);
     }
 
-    void findSlotOfCell(SlotAccess access, JumpList& hasNoSlot)
+    // The places count on the order of loads.
+    bool usesPlaces() const { return namedBy == NamedBy::Key && isX86_64(); }
+
+    static BaseIndex inPlace(GPRReg place, ptrdiff_t offset) { return BaseIndex(instanceGPR, place, CCallHelpers::TimesOne, InstanceLayout::offsetOfKeyedValuePlaces + KeyedValuePlace::offsetOfFirst(SlotAccess::Read) + offset); }
+
+    void locatePlaceIntoT14()
     {
-        slowPath.append(jit.branchIfNotCell(receiver));
-        findSlot(access, Address(receiver, JSCell::structureIDOffset()), hasNoSlot);
+        jit.add32(name, header, T14);
+        jit.and32(TrustedImm32(KeyedValuePlace::offsetMask), T14);
+    }
+
+    // With the operand in T11. It goes under the structure of the slot, which the receiver may no longer have.
+    void filePlace(PlaceForm form)
+    {
+        locatePlaceIntoT14();
+        jit.storePtr(name, inPlace(T14, OBJECT_OFFSETOF(KeyedValuePlace, key)));
+        jit.store32(T11, inPlace(T14, OBJECT_OFFSETOF(KeyedValuePlace, wordIndex)));
+        jit.add32(TrustedImm32(static_cast<uint8_t>(form)), header, T11);
+        jit.store32(T11, inPlace(T14, OBJECT_OFFSETOF(KeyedValuePlace, structureID)));
+        if (form == PlaceForm::Absent || form == PlaceForm::WordInCellOrUndefined)
+            jit.store8(TrustedImm32(1), Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.placesSayAbsence)));
+    }
+
+    // Of an own value, a field, an extra property or an absence.
+    void filePlace(const CachedSlot& slot)
+    {
+        if (!usesPlaces())
+            return;
+        JumpList done;
+        if (slot.kind() == Slot::Kind::Absent)
+            filePlace(PlaceForm::Absent);
+        else if (slot.kind() == Slot::Kind::ExtraProperty) {
+            slot.loadSecondPayloadWord(jit, T11);
+            jit.signExtend16To32(T11, T14);
+            done.append(jit.branch32(CCallHelpers::NotEqual, T11, T14));
+            jit.lshift32(TrustedImm32(16), T11);
+            slot.loadHiddenWordOffset(jit, T14);
+            jit.or32(T14, T11);
+            filePlace(PlaceForm::ExtraProperty);
+        } else {
+            const bool isField = slot.kind() == Slot::Kind::Field;
+            if (isField) {
+                done.append(slot.branchIfFlag(jit, Slot::isOutOfLine));
+                done.append(jit.branch32(CCallHelpers::Above, payload, TrustedImm32(SlotData::create(SlotData::maxOffset, representationsReadAsEncodedValues.back()).encoded())));
+                jit.and32(TrustedImm32(SlotData::maxOffset), payload, T11);
+            } else {
+                slot.loadOwnWordIndex(jit, T11);
+                jit.lshift32(TrustedImm32(3), T11);
+            }
+            Jump isPlain = slot.branchUnlessFlag(jit, isField ? Slot::absentIsUndefined : Slot::isOutOfLine);
+            filePlace(isField ? PlaceForm::WordInCellOrUndefined : PlaceForm::WordInStorage);
+            done.append(jit.jump());
+            isPlain.link(&jit);
+            filePlace(PlaceForm::WordInCell);
+        }
+        done.link(&jit);
+    }
+
+    // Falls through unless a place answers. An own value is in T10, validated as one from a slot is.
+    void askPlace(NOESCAPE const Invocable<void()> auto& returnOwnValue, NOESCAPE const Invocable<void()> auto& returnAbsence)
+    {
+        if (!usesPlaces())
+            return;
+        const GPRReg form = T11;
+        const GPRReg operand = payload;
+        JumpList missed;
+        auto branchUnlessForm = [&](PlaceForm expected) { return jit.branch32(CCallHelpers::NotEqual, form, TrustedImm32(static_cast<uint8_t>(expected) - static_cast<uint8_t>(PlaceForm::WordInCell))); };
+        auto returnWordAt = [&](BaseIndex word) {
+            jit.load64(word, T10);
+            missed.append(CellLockAssembler::branchIfLocked(jit, receiver, T14));
+            missed.append(branchIfStructureChanged());
+            Jump isEmpty = jit.branchTest64(CCallHelpers::Zero, T10);
+            returnOwnValue();
+            return isEmpty;
+        };
+        jit.load32(Address(receiver, JSCell::structureIDOffset()), header);
+        locatePlaceIntoT14();
+        missed.append(jit.branchPtr(CCallHelpers::NotEqual, inPlace(T14, OBJECT_OFFSETOF(KeyedValuePlace, key)), name));
+        jit.load32(inPlace(T14, OBJECT_OFFSETOF(KeyedValuePlace, structureID)), form);
+        jit.load32SignedExtendTo64(inPlace(T14, OBJECT_OFFSETOF(KeyedValuePlace, wordIndex)), operand);
+        jit.sub32(header, form);
+        jit.sub32(TrustedImm32(static_cast<uint8_t>(PlaceForm::WordInCell)), form);
+        Jump isNotInCell = jit.branch32(CCallHelpers::Above, form, TrustedImm32(1));
+        returnWordAt(BaseIndex(receiver, operand, CCallHelpers::TimesOne)).link(&jit);
+        missed.append(branchUnlessForm(PlaceForm::WordInCellOrUndefined));
+        Label isAbsent = jit.label();
+        missed.append(branchIfChainChangesArePosted(jit, T14));
+        returnAbsence();
+
+        isNotInCell.link(&jit);
+        Jump isNotInStorage = branchUnlessForm(PlaceForm::WordInStorage);
+        jit.loadPtr(Address(receiver, JSObject::butterflyOffset()), T10);
+        missed.append(returnWordAt(BaseIndex(T10, operand, CCallHelpers::TimesOne)));
+
+        isNotInStorage.link(&jit);
+        Jump isNoExtraProperty = branchUnlessForm(PlaceForm::ExtraProperty);
+        jit.zeroExtend16To32(operand, T14);
+        loadExtraProperties(jit, receiver, T14, T10, missed);
+        jit.rshift64(TrustedImm32(16), operand);
+        Jump isInCellOfExtraProperties = jit.branchTest64(CCallHelpers::PositiveOrZero, operand);
+        jit.loadPtr(Address(T10, JSObject::butterflyOffset()), T10);
+        isInCellOfExtraProperties.link(&jit);
+        missed.append(returnWordAt(BaseIndex(T10, operand, CCallHelpers::TimesEight)));
+
+        isNoExtraProperty.link(&jit);
+        missed.append(branchUnlessForm(PlaceForm::Absent));
+        jit.jump().linkTo(isAbsent, &jit);
+        missed.link(&jit);
+    }
+
+    // For a key that has no slot. Jumps with the index in the place of the key if that is the text of one.
+    Jump replaceTextOfIndex()
+    {
+        JumpList isNoIndex { jit.branchIfNotCell(receiver) };
+        findIndexOfKey(jit, receiver, name, { T10, T11, T14, header, payload }, isNoIndex);
+        jit.recordClobbers(RegisterSet { name });
+        boxInt32(jit, T14, name);
+        Jump isIndex = jit.jump();
+        isNoIndex.link(&jit);
+        return isIndex;
+    }
+
+    // Goes on behind the code for a key whose name has no slot.
+    void linkKeysWithoutSlot(JumpList& hasNoSlot, JumpList& keyIsNoCell)
+    {
+        keyHasNoName.link(&jit);
+        keyIsNoCell.append(replaceTextOfIndex());
+        slowPath.append(jit.jump());
+        hasNoSlot.link(&jit);
+        keyIsNoCell.append(replaceTextOfIndex());
+    }
+
+    void storeAsOwner(PutMode, GPRReg value);
+
+    // For a FieldOrInheritedAccessor that keeps the order word of an object without the field.
+    Jump branchUnlessOrderLeavesFieldOut()
+    {
+        jit.load32(Address(receiver, offsetOfOrderWord), T11);
+        jit.and32(TrustedImm32(static_cast<int32_t>(orderAndCountMask | orderWordHasFieldOutsideSlot)), T11);
+        return jit.branch32(CCallHelpers::NotEqual, T11, payload);
+    }
+
+    void loadNumberOfFunctionIntoT11()
+    {
+        Jump isSlim = jit.branchIfNotType(receiver, CompiledClosureType);
+        jit.load64(Address(receiver, offsetOfClosureEntry), T11);
+        Jump hasWord = jit.jump();
+        isSlim.link(&jit);
+        loadWordOfClosureFoundSlim(jit, receiver, T11);
+        hasWord.link(&jit);
+        extractBits(jit, T11, ClosureWord::functionShift, ClosureWord::numberOfFunctionBits, T11);
     }
 
     // The code of an arm does not fall through.
@@ -144,7 +297,7 @@ private:
     {
         const FieldAddressRegisters field { .object = receiver, .slotData = payload, .extensionWordOffset = T11, .address = T11, .representation = T14 };
         Jump isInCell = slot.branchUnlessFlag(jit, Slot::isOutOfLine);
-        if (slot.kind() == Slot::Kind::FieldOrInherited)
+        if (slot.kind() == Slot::Kind::FieldOrInherited || slot.kind() == Slot::Kind::FieldOrInheritedAccessor)
             loadExtensionWordOffset(jit, receiver, field.extensionWordOffset);
         else
             slot.loadHiddenWordOffset(jit, field.extensionWordOffset);
@@ -254,6 +407,7 @@ private:
     const GPRReg T11;
     const GPRReg T14;
     JumpList slowPath;
+    JumpList keyHasNoName;
 };
 
 void Access::read(RunsCode runsCode)
@@ -268,9 +422,13 @@ void Access::read(RunsCode runsCode)
         exits.isAbsent.link(&jit);
     };
 
-    Jump keyIsNoCell = namedBy == NamedBy::Key ? jit.branchIfNotCell(name) : Jump();
+    JumpList keyIsNoCell;
+    if (namedBy == NamedBy::Key)
+        keyIsNoCell.append(jit.branchIfNotCell(name));
+    Label keyIsCell = jit.label();
     Jump receiverIsNoCell = jit.branchIfNotCell(receiver);
     Label asksCell = jit.label();
+    askPlace([&] { returnWord(T10); }, [&] { returnWord(TrustedImm64(JSValue::ValueUndefined)); });
     if (namedBy == NamedBy::Number && jit.options().hasOneInstance) {
         JumpList isNoFilledField;
         returnFieldByTable(jit, { .receiver = receiver, .name = name, .index = T14, .table = header, .nameHasColumn = false, .receiverIsCell = true, .loadsSlotOnce = true }, isNoFilledField);
@@ -284,20 +442,24 @@ void Access::read(RunsCode runsCode)
         loadValueBySlot(jit, slot, receiver, T10, T11, receiver);
         jit.returnToCaller();
         isOwn.link(&jit);
+        filePlace(slot);
         loadPropertyIntoT10(slot);
         returnWord(T10);
     });
     armFor({ Slot::Kind::Field }, [&](const CachedSlot& slot) {
+        filePlace(slot);
         returnFieldUnlessAbsent(slot);
         Jump isUndefined = slot.branchIfFlag(jit, Slot::emptySlotMayBeUndefined);
         slowPath.append(slot.branchUnlessFlag(jit, Slot::absentIsUndefined));
         isUndefined.link(&jit);
         returnWord(TrustedImm64(JSValue::ValueUndefined));
     });
-    armFor({ Slot::Kind::Absent }, [&](const CachedSlot&) {
+    armFor({ Slot::Kind::Absent }, [&](const CachedSlot& slot) {
+        filePlace(slot);
         returnWord(TrustedImm64(JSValue::ValueUndefined));
     });
     armFor({ Slot::Kind::ExtraProperty }, [&](const CachedSlot& slot) {
+        filePlace(slot);
         loadExtraPropertyIntoT10(slot);
         returnWord(T10);
     });
@@ -308,14 +470,41 @@ void Access::read(RunsCode runsCode)
     armFor({ Slot::Kind::Constant }, [&](const CachedSlot&) {
         returnWord(payload);
     });
+    JumpList inheritsGetter;
     armFor({ Slot::Kind::FieldOrInherited }, [&](const CachedSlot& slot) {
         returnFieldUnlessAbsent(slot);
-        slowPath.append(slot.branchIfFlag(jit, Slot::inheritsGetter));
+        (runsCode == RunsCode::Yes ? inheritsGetter : slowPath).append(slot.branchIfFlag(jit, Slot::inheritsGetter));
         slowPath.append(slot.branchIfFlag(jit, Slot::emptySlotMayBeUndefined));
         loadInheritedValueBySlot(jit, slot, T10, T11, receiver);
         jit.returnToCaller();
     });
 
+    armFor({ Slot::Kind::FieldOrInheritedField }, [&](const CachedSlot& slot) {
+        returnFieldUnlessAbsent(slot);
+        slot.loadHolder(jit, receiver);
+        jit.jump().linkTo(asksCell, &jit);
+    });
+    auto returnInt32InT10 = [&] {
+        boxInt32(jit, T10, receiver);
+        jit.returnToCaller();
+    };
+    armFor({ Slot::Kind::ArrayLength }, [&](const CachedSlot& slot) {
+        slowPath.append(slot.branchIfFlag(jit, Slot::isLastIndexOfRegExp));
+        emitLoadLengthIfSharedArray(jit, receiver, T11, T10, slowPath);
+        returnInt32InT10();
+    });
+    armFor({ Slot::Kind::StringLength }, [&](const CachedSlot&) {
+        jit.loadPtr(Address(receiver, JSString::offsetOfValue()), T11);
+        loadStringLength(jit, receiver, T11, T10);
+        returnInt32InT10();
+    });
+    armFor({ Slot::Kind::ClosureLength }, [&](const CachedSlot&) {
+        loadNumberOfFunctionIntoT11();
+        loadAddressOfClosureFacts(jit, T11, T10);
+        jit.load8(Address(T10, OBJECT_OFFSETOF(ClosureFacts, length)), T10);
+        slowPath.append(jit.branch32(CCallHelpers::Equal, T10, TrustedImm32(countsAreListed)));
+        returnInt32InT10();
+    });
     armFor({ Slot::Kind::Variable }, [&](const CachedSlot& slot) {
         const FieldAddressRegisters variable { .object = header, .slotData = payload, .extensionWordOffset = T11, .address = T11, .representation = T14 };
         FieldReadExits exits;
@@ -354,6 +543,13 @@ void Access::read(RunsCode runsCode)
             loadPropertyIntoT10(slot);
             callsGetter.append(jit.jump());
         });
+        armFor({ Slot::Kind::FieldOrInheritedAccessor }, [&](const CachedSlot& slot) {
+            slowPath.append(branchUnlessOrderLeavesFieldOut());
+            inheritsGetter.link(&jit);
+            loadInheritedValueBySlot(jit, slot, T10, T11, T10);
+            CellLockAssembler::acquireFence(jit);
+            callsGetter.append(jit.jump());
+        });
         armFor({ Slot::Kind::ExtraGetter }, [&](const CachedSlot& slot) {
             loadExtraPropertyIntoT10(slot);
             callsGetter.append(jit.jump());
@@ -367,21 +563,32 @@ void Access::read(RunsCode runsCode)
             jit.jumpToStub(callGetterOfAnswer(CallerFrame::HasFrame));
         });
     }
-    hasNoSlot.link(&jit);
+    hasNoSlot.append(jit.jump());
+
+    receiverIsNoCell.link(&jit);
+    auto readAbovePrimitive = [&](ptrdiff_t offsetOfStructureID) {
+        findSlot(SlotAccess::Read, Address(instanceGPR, offsetOfStructureID), slowPath);
+        armFor({ Slot::Kind::Value }, [&](const CachedSlot& slot) {
+            loadValueBySlot(jit, slot, receiver, T10, T11, receiver);
+            jit.returnToCaller();
+        });
+        armFor({ Slot::Kind::Absent }, [&](const CachedSlot&) {
+            returnWord(TrustedImm64(JSValue::ValueUndefined));
+        });
+        slowPath.append(jit.jump());
+    };
+    Jump isNoNumber = jit.branchIfNotNumber(receiver);
+    readAbovePrimitive(AOT_INSTANCE_OFFSET(propertyCaches.numberStructureID));
+    isNoNumber.link(&jit);
+    slowPath.append(jit.branchIfNotBoolean(receiver, T10));
+    readAbovePrimitive(AOT_INSTANCE_OFFSET(propertyCaches.booleanStructureID));
+
     if (namedBy == NamedBy::Key) {
+        linkKeysWithoutSlot(hasNoSlot, keyIsNoCell);
         loadValueInDictionaryIntoT10();
         returnWord(T10);
     } else
-        slowPath.append(jit.jump());
-
-    // A method of a number.
-    receiverIsNoCell.link(&jit);
-    slowPath.append(jit.branchIfNotNumber(receiver));
-    findSlot(SlotAccess::Read, Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.numberStructureID)), slowPath);
-    armFor({ Slot::Kind::Value }, [&](const CachedSlot& slot) {
-        loadValueBySlot(jit, slot, receiver, T10, T11, receiver);
-        jit.returnToCaller();
-    });
+        hasNoSlot.link(&jit);
 
     slowPath.link(&jit);
     if (runsCode == RunsCode::Yes) {
@@ -390,16 +597,98 @@ void Access::read(RunsCode runsCode)
     } else
         returnWord(TrustedImm64(JSValue::encode(JSValue())));
 
-    if (keyIsNoCell.isSet()) {
+    if (namedBy == NamedBy::Key) {
         keyIsNoCell.link(&jit);
+        JumpList namesElement { jit.branch64(CCallHelpers::AboveOrEqual, name, TrustedImm32(RealmWords::numberOfImmediates)) };
+        namesElement.append(jit.branchIfNotCell(receiver));
+        jit.loadPtr(BaseIndex(instanceGPR, name, CCallHelpers::TimesEight, AOT_INSTANCE_OFFSET(realm.stringsOfImmediates)), T10);
+        namesElement.append(jit.branchTestPtr(CCallHelpers::Zero, T10));
+        jit.move(T10, name);
+        jit.jump().linkTo(keyIsCell, &jit);
+        namesElement.link(&jit);
         jumpToStubForElements(runsCode == RunsCode::Yes ? getSharedElement() : findSharedElement(), 2);
     }
+}
+
+// The commonest stores, with no lock and no barrier. Falls through with the slot as it was.
+void Access::storeAsOwner(PutMode mode, GPRReg value)
+{
+    const Address orderWord(receiver, offsetOfOrderWord);
+    auto leave = [&] {
+        Ownership::emitEndSection(jit);
+        jit.returnToCaller();
+    };
+    Ownership::emitBeginSection(jit, receiver);
+    JumpList otherwise = Ownership::branchUnlessOwned(jit, Ownership::Owned::Cell, receiver, T11);
+    otherwise.append(branchIfStructureChanged());
+    auto storeOwnWord = [&](const CachedSlot& slot) {
+        slot.loadOwnWordIndex(jit, T11);
+        jit.move(receiver, T14);
+        Jump isInCell = slot.branchUnlessFlag(jit, Slot::isOutOfLine);
+        jit.loadPtr(Address(receiver, JSObject::butterflyOffset()), T14);
+        isInCell.link(&jit);
+        jit.store64(value, BaseIndex(T14, T11, CCallHelpers::TimesEight));
+    };
+    const BaseIndex word(receiver, T11, CCallHelpers::TimesOne);
+    auto overwriteField = [&] {
+        otherwise.append(jit.branchTest32(CCallHelpers::NonZero, orderWord, TrustedImm32(integrityBitsBlockingStore(operationFor(mode)))));
+        jit.store64(value, word);
+        leave();
+    };
+    armFor({ Slot::Kind::FieldCreation }, [&](const CachedSlot& slot) {
+        otherwise.append(slot.branchUnlessFlag(jit, Slot::remembersOrder));
+        otherwise.append(slot.branchIfFlag(jit, Slot::isOutOfLine));
+        jit.and32(TrustedImm32(SlotData::maxOffset), payload, T11);
+        Jump isFilled = jit.branchTest64(CCallHelpers::NonZero, word);
+        slot.loadSecondPayloadWord(jit, T14);
+        otherwise.append(jit.branch32(CCallHelpers::NotEqual, orderWord, T14));
+        jit.store64(value, word);
+        slot.loadHiddenWordOffset(jit, T11);
+        jit.add32(TrustedImm32(1 << orderWordCountShift), T14);
+        jit.and32(TrustedImm32(static_cast<int32_t>(~orderWordOrderMask)), T14);
+        jit.or32(T11, T14);
+        jit.store32(T14, orderWord);
+        leave();
+        isFilled.link(&jit);
+        overwriteField();
+    });
+    armFor({ Slot::Kind::Field }, [&](const CachedSlot& slot) {
+        otherwise.append(slot.branchUnlessFlag(jit, Slot::fieldTakesAnyValue));
+        jit.and32(TrustedImm32(SlotData::maxOffset), payload, T11);
+        otherwise.append(jit.branchTest64(CCallHelpers::Zero, word));
+        overwriteField();
+    });
+    armFor({ Slot::Kind::Value }, [&](const CachedSlot& slot) {
+        storeOwnWord(slot);
+        leave();
+    });
+    armFor({ Slot::Kind::Transition }, [&](const CachedSlot& slot) {
+        otherwise.append(slot.branchIfFlag(jit, Slot::growsStorage));
+        storeOwnWord(slot);
+        jit.store32(payload, Address(receiver, JSCell::structureIDOffset()));
+        leave();
+    });
+    armFor({ Slot::Kind::ExtraProperty }, [&](const CachedSlot& slot) {
+        slot.loadHiddenWordOffset(jit, T11);
+        loadExtraProperties(jit, receiver, T11, T14, otherwise);
+        jit.rshift64(TrustedImm32(32), payload);
+        jit.move(T14, T10);
+        Jump isInCell = slot.branchUnlessFlag(jit, Slot::isOutOfLine);
+        jit.loadPtr(Address(T10, JSObject::butterflyOffset()), T14);
+        isInCell.link(&jit);
+        jit.store64(value, BaseIndex(T14, payload, CCallHelpers::TimesEight));
+        Ownership::emitEndSection(jit);
+        returnAfterStoring(jit, T10, value);
+    });
+    otherwise.link(&jit);
+    Ownership::emitEndSection(jit);
 }
 
 void Access::store(PutMode mode)
 {
     const GPRReg value = jit.operand(namedBy == NamedBy::Number ? 1 : 2);
-    const GPRReg spare = jit.allocateScratch(namedBy == NamedBy::Number ? StubRegister::A2 : StubRegister::T9);
+    const bool hasSite = jit.key().family() == StubFamily::PutSharedAtSite;
+    const GPRReg spare = hasSite ? jit.clobberOperand(2) : jit.allocateScratch(namedBy == NamedBy::Number ? StubRegister::A2 : StubRegister::T9);
     const FPRReg number = jit.allocateScratch(FPRInfo::fpRegT0);
     const FPRReg saved = jit.allocateScratch(FPRInfo::fpRegT1);
     const Address orderWord(receiver, offsetOfOrderWord);
@@ -419,12 +708,30 @@ void Access::store(PutMode mode)
         jit.store64(value, BaseIndex(T14, T11, CCallHelpers::TimesEight));
     };
 
-    Jump keyIsNoCell = namedBy == NamedBy::Key ? jit.branchIfNotCell(name) : Jump();
+    JumpList keyIsNoCell;
+    if (namedBy == NamedBy::Key)
+        keyIsNoCell.append(jit.branchIfNotCell(name));
     JumpList hasNoSlot;
     slowPath.append(jit.branchIfNotCell(receiver));
-    if (namedBy == NamedBy::Number && jit.options().hasOneInstance && Ownership::isOn())
-        storeFieldByTableAsOwner(jit, { .receiver = receiver, .name = name, .index = T14, .table = header, .nameHasColumn = false, .receiverIsCell = true }, value, T10, operationFor(mode));
-    findSlot(accessFor(mode), Address(receiver, JSCell::structureIDOffset()), hasNoSlot);
+    auto askTableOfFields = [&] {
+        if (namedBy == NamedBy::Number && jit.options().hasOneInstance && Ownership::isOn())
+            storeFieldByTableAsOwner(jit, { .receiver = receiver, .name = name, .index = T14, .table = header, .nameHasColumn = false, .receiverIsCell = true }, value, T10, operationFor(mode));
+    };
+    Jump siteHasOtherStructure;
+    if (hasSite) {
+        const GPRReg site = spare;
+        jit.load64(Address(site), header);
+        siteHasOtherStructure = branchIfStructureChanged();
+        jit.load64(Address(site, Slot::offsetOfPayload()), payload);
+        jit.load8(Address(site, Slot::offsetOfKind()), T10);
+        slowPath.append(branchIfChainChangesArePosted(jit, T14));
+    } else {
+        askTableOfFields();
+        findSlot(accessFor(mode), Address(receiver, JSCell::structureIDOffset()), hasNoSlot);
+    }
+    Label hasSlot = jit.label();
+    if (Ownership::isOn())
+        storeAsOwner(mode, value);
 
     armFor({ Slot::Kind::Value }, [&](const CachedSlot& slot) {
         lock();
@@ -591,14 +898,47 @@ void Access::store(PutMode mode)
         returnAfterStoring(jit, T10, value);
     });
     if (mode != PutMode::Define) {
+        Jump callsSetter;
+        armFor({ Slot::Kind::FieldOrInheritedAccessor }, [&](const CachedSlot& slot) {
+            JumpList isAbsent;
+            Jump keepsOrderWord = slot.branchIfFlag(jit, Slot::emptySlotMayBeUndefined);
+            branchOnFieldPresence(jit, locateField(slot, isAbsent), T10, slowPath, isAbsent, slowPath);
+            keepsOrderWord.link(&jit);
+            slowPath.append(branchUnlessOrderLeavesFieldOut());
+            isAbsent.link(&jit);
+            loadInheritedValueBySlot(jit, slot, T10, T11, T10);
+            CellLockAssembler::acquireFence(jit);
+            callsSetter = jit.jump();
+        });
         armFor({ Slot::Kind::Setter }, [&](const CachedSlot& slot) {
             loadPropertyIntoT10(slot);
+            callsSetter.link(&jit);
             branchUnlessAccessorPair(jit, T10, slowPath);
             callSetterAndReturn(jit, receiver, value, T10, slowPath);
         });
     }
-    hasNoSlot.link(&jit);
+    hasNoSlot.append(jit.jump());
+
+    if (hasSite) {
+        const GPRReg site = spare;
+        siteHasOtherStructure.link(&jit);
+        askTableOfFields();
+        JumpList isDue;
+        Jump isEmpty = jit.branchTest64(CCallHelpers::Zero, Address(site));
+        countSiteCacheMiss(jit, site, T10, isDue);
+        Label asksTable = jit.label();
+        findSlot(accessFor(mode), Address(receiver, JSCell::structureIDOffset()), hasNoSlot);
+        jit.jump().linkTo(hasSlot, &jit);
+        isEmpty.link(&jit);
+        countMissOfEmptySite(jit, site, T10, isDue);
+        jit.jump().linkTo(asksTable, &jit);
+        isDue.link(&jit);
+        refillSiteCache(jit, receiver, name, site, accessFor(mode));
+        jit.jump().linkTo(asksTable, &jit);
+    }
+
     if (namedBy == NamedBy::Key) {
+        linkKeysWithoutSlot(hasNoSlot, keyIsNoCell);
         slowPath.append(jit.branchIfNotObject(receiver));
         slowPath.append(jit.branchIfNotString(name));
         slowPath.append(Ownership::tryEnterOrLock(jit, receiver, spare, T10));
@@ -607,12 +947,12 @@ void Access::store(PutMode mode)
         unlock();
         returnAfterStoring(jit, T14, value);
     } else
-        slowPath.append(jit.jump());
+        slowPath.append(hasNoSlot);
 
-    if (keyIsNoCell.isSet() && mode != PutMode::Define) {
+    if (namedBy == NamedBy::Key && mode != PutMode::Define) {
         keyIsNoCell.link(&jit);
         jumpToStubForElements(putSharedElement(mode == PutMode::Strict), 3);
-    } else if (keyIsNoCell.isSet() && Ownership::isOn()) {
+    } else if (namedBy == NamedBy::Key && Ownership::isOn()) {
         // In the writable vector of a pristine array, to define an element is to store it.
         keyIsNoCell.link(&jit);
         slowPath.append(jit.branchIfNotInt32(name));
@@ -624,7 +964,7 @@ void Access::store(PutMode mode)
         jit.sub32(TrustedImm32(Int32Shape), T10);
         slowPath.append(jit.branch32(CCallHelpers::Above, T10, TrustedImm32(ContiguousShape - Int32Shape)));
         jumpToStubForElements(putSharedElement(true), 3);
-    } else if (keyIsNoCell.isSet())
+    } else if (namedBy == NamedBy::Key)
         slowPath.append(keyIsNoCell);
 
     failedWithLock.link(&jit);
@@ -639,13 +979,17 @@ void Access::test(PresenceQuestion question)
 {
     JumpList isPresent;
     JumpList isAbsent;
-    if (namedBy == NamedBy::Key)
-        slowPath.append(jit.branchIfNotCell(name));
-    JumpList hasNoSlot;
-    findSlotOfCell(SlotAccess::Read, hasNoSlot);
+    slowPath.append(jit.branchIfNotCell(receiver));
     slowPath.append(jit.branchIfNotObject(receiver));
+    JumpList keyIsNoCell;
+    if (namedBy == NamedBy::Key)
+        keyIsNoCell.append(jit.branchIfNotCell(name));
+    askPlace([&] { returnWord(TrustedImm32(1)); }, [&] { returnWord(TrustedImm32(0)); });
+    JumpList hasNoSlot;
+    findSlot(SlotAccess::Read, Address(receiver, JSCell::structureIDOffset()), hasNoSlot);
 
-    armFor({ Slot::Kind::Absent }, [&](const CachedSlot&) {
+    armFor({ Slot::Kind::Absent }, [&](const CachedSlot& slot) {
+        filePlace(slot);
         isAbsent.append(jit.jump());
     });
     armFor({ Slot::Kind::Value, Slot::Kind::Getter }, [&](const CachedSlot& slot) {
@@ -656,10 +1000,11 @@ void Access::test(PresenceQuestion question)
         }
         isPresent.append(jit.jump());
     });
-    armFor({ Slot::Kind::ExtraProperty, Slot::Kind::ExtraGetter }, [&](const CachedSlot&) {
+    armFor({ Slot::Kind::ExtraProperty, Slot::Kind::ExtraGetter, Slot::Kind::ArrayLength }, [&](const CachedSlot&) {
         isPresent.append(jit.jump());
     });
     armFor({ Slot::Kind::Field }, [&](const CachedSlot& slot) {
+        filePlace(slot);
         JumpList isEmpty;
         branchOnFieldPresence(jit, locateField(slot, slowPath), T10, isPresent, isEmpty, slowPath);
         isEmpty.link(&jit);
@@ -668,11 +1013,31 @@ void Access::test(PresenceQuestion question)
         slowPath.append(jit.jump());
     });
 
-    hasNoSlot.link(&jit);
     if (namedBy == NamedBy::Key) {
+        hasNoSlot.append(jit.jump());
+        linkKeysWithoutSlot(hasNoSlot, keyIsNoCell);
         loadValueInDictionaryIntoT10();
         isPresent.append(jit.jump());
-    }
+
+        keyIsNoCell.link(&jit);
+        slowPath.append(jit.branchIfNotInt32(name));
+        JumpList looksAgain;
+        jit.zeroExtend32ToWord(name, T11);
+        emitLoadSharedElement(jit, SharedVector::Boxed, receiver, T11, header, T10, looksAgain, looksAgain);
+        isPresent.append(jit.branchTest64(CCallHelpers::NonZero, T10));
+        looksAgain.link(&jit);
+        JumpList isDouble;
+        JumpList isNotOwn;
+        emitFindOwnSharedElement(jit, { receiver, name, T10, { T11, T14, header, payload } }, isDouble, isNotOwn, slowPath);
+        isPresent.append(jit.jump());
+        isDouble.link(&jit);
+        isPresent.append(jit.branch64(CCallHelpers::NotEqual, T10, TrustedImm64(std::bit_cast<int64_t>(PNaN))));
+        isNotOwn.link(&jit);
+        if (question == PresenceQuestion::In)
+            emitRequireNoElementsAbove(jit, receiver, T10, T11, slowPath);
+        isAbsent.append(jit.jump());
+    } else
+        hasNoSlot.link(&jit);
 
     slowPath.link(&jit);
     OperationCall call { .secondArgumentIn = receiver, .thirdArgumentIn = name };
@@ -741,6 +1106,7 @@ StubSignature signatureOfHasSharedById(StubKey key) { return signatureOfGetShare
 StubSignature signatureOfHasSharedByVal(StubKey key) { return signatureOfGetSharedByVal(key); }
 StubSignature signatureOfHasOwnSharedByValBoxed(StubKey key) { return signatureOfGetSharedByVal(key); }
 StubSignature signatureOfPutSharedById(StubKey) { return SharedProperties::signatureFor(SharedProperties::NamedBy::Number, 2, false); }
+StubSignature signatureOfPutSharedAtSite(StubKey) { return SharedProperties::signatureFor(SharedProperties::NamedBy::Number, 3, false); }
 StubSignature signatureOfPutSharedByVal(StubKey) { return SharedProperties::signatureFor(SharedProperties::NamedBy::Key, 3, false); }
 
 void generateGetSharedById(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Number, &SharedProperties::Access::read, SharedProperties::RunsCode::Yes); }
@@ -757,6 +1123,7 @@ void generateHasOwnSharedByValBoxed(StubAssembler& jit)
 }
 
 void generatePutSharedById(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Number, &SharedProperties::Access::store, static_cast<PutMode>(jit.key().form())); }
+void generatePutSharedAtSite(StubAssembler& jit) { generatePutSharedById(jit); }
 void generatePutSharedByVal(StubAssembler& jit) { SharedProperties::generate(jit, SharedProperties::NamedBy::Key, &SharedProperties::Access::store, static_cast<PutMode>(jit.key().form())); }
 
 StubSignature signatureOfTryAtomicOnField(StubKey key)

@@ -1227,6 +1227,12 @@ static void emitArrayConcat(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     isOneElement.append(jit.branchIfNotType(argument, ArrayType));
     callsHostFunction.append(branchIfNotPristine(jit, argument));
     if (s_handlerHasSharedReceiver) {
+        for (GPRReg array : { thisGPR, argument }) {
+            jit.load8(Address(array, JSCell::cellStateOffset()), scratch);
+            Jump hasTag = jit.branch32(CCallHelpers::Equal, scratch, AOT_OWNERSHIP_WORD(tag));
+            Ownership::askForTag(jit, array, jit.reuseScratch(StubRegister::A2), scratch, Ownership::Use::Read);
+            hasTag.link(&jit);
+        }
         jit.addPtr(TrustedImm32(Ownership::sectionUsesOtherCells), thisGPR, scratch);
         Ownership::emitBeginSection(jit, scratch);
         for (GPRReg array : { thisGPR, argument })
@@ -3098,6 +3104,52 @@ static void returnSizeOfTableOrGoOnIn(StubAssembler& jit, StubKey readOfAnyName)
 
 StubSignature signatureOfGetSizeOfTable(StubKey) { return signatureOf(getById()); }
 StubSignature signatureOfReadSizeOfTableAtSite(StubKey) { return signatureOf(readAtSite(ReceiverAtSite::IsAnyValue)); }
+
+StubSignature signatureOfFindSharedSize(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A1) }); }
+
+void generateFindSharedSize(StubAssembler& jit)
+{
+    const GPRReg receiver = jit.operand(0);
+    const GPRReg size = jit.result();
+    const GPRReg scratch = jit.allocateScratch(StubRegister::T11);
+    JumpList isTable;
+    for (BoxedCallForm form : { BoxedCallForm::MapSize, BoxedCallForm::SetSize }) {
+        if (jit.options().checksWalk)
+            break;
+        JumpList isOfOtherKind;
+        branchUnlessReceiverFindsBuiltin(jit, boxedCallHandlers[static_cast<size_t>(form)], MethodIsRead::AtTheCall, scratch, isOfOtherKind, std::nullopt, receiver);
+        isTable.append(jit.jump());
+        isOfOtherKind.link(&jit);
+    }
+    JumpList failed { jit.jump() };
+
+    // A striped table is not locked, since that counts as a meeting of threads.
+    auto loadTable = [&](JumpList& isEmpty, JumpList& isOther) {
+        jit.loadPtr(Address(receiver, offsetOfHashTableStorage()), size);
+        isEmpty.append(jit.branchTestPtr(CCallHelpers::Zero, size));
+        isOther.append(jit.branchIfType(size, JSCellButterflyType));
+        isOther.append(jit.branchTest8(CCallHelpers::NonZero, Address(size, CompactTable::offsetOfStatus())));
+    };
+    isTable.link(&jit);
+    JumpList locks;
+    loadTable(locks, failed);
+    locks.link(&jit);
+    emitLockForReading(jit, receiver, size, scratch, failed);
+    JumpList hasSize;
+    JumpList failedWithLock;
+    loadTable(hasSize, failedWithLock);
+    jit.load32(Address(size, CompactTable::offsetOfAliveCount()), size);
+    hasSize.link(&jit);
+    emitUnlockAfterReading(jit, receiver, scratch);
+    boxInt32(jit, size, size);
+    jit.returnToCaller();
+
+    failedWithLock.link(&jit);
+    emitUnlockAfterReading(jit, receiver, scratch);
+    failed.link(&jit);
+    jit.move(TrustedImm32(0), size);
+    jit.returnToCaller();
+}
 
 void generateGetSizeOfTable(StubAssembler& jit)
 {

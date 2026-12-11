@@ -74,6 +74,8 @@ public:
     void didSynchronizeWithOtherThreads();
 
     bool sharesRegExpMadeBy(const OperationContext&) const;
+    // For a RegExp that the program has not been given.
+    void setRegExpIsShared(CellPointer unseen, bool);
     CellPointer markRegExpIfShared(const OperationContext&, CellPointer created);
     Boxed loadRecentLastIndexOrElse(Boxed receiver, LBasicBlock otherwise);
     void storeRecentLastIndexOrElse(Boxed receiver, Boxed number, LBasicBlock otherwise);
@@ -86,6 +88,8 @@ public:
     void storeElement(const ValueContext&, ValueID base, ValueID position, ValueID stored, NOESCAPE const ScopedLambda<void(Boxed)>& otherwise);
 
 private:
+    ValueID receiverThatAloneGetsPattern(ValueID) const;
+    void askForTagOf(const OperationContext&, CellPointer, bool writes);
     template<typename Emit> LValue inSectionOfOwner(Ownership::Owned, std::span<const LValue> arrayAndOperands, LBasicBlock otherwise, Emit);
     void endSection();
     Ownership::Owned vectorThatTakes(std::span<const ValueID>);

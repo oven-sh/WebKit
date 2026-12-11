@@ -37,6 +37,9 @@ void leaveOrUnlock(StubAssembler&, GPRReg cell, GPRReg scratch);
 // With the indexing byte, less the bits of the lock, ARM64 needs no full fence.
 void leaveOrUnlock(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch);
 
+// In front of a section that has no form with a lock. It is by trying to lock a cell that a stub gives it a tag.
+void askForTag(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch, Use);
+
 // For a SharedWrite array. Any other jumps, and is in no section.
 [[nodiscard]] CCallHelpers::JumpList tryEnterArrayOfAll(StubAssembler&, GPRReg array, GPRReg header, GPRReg butterfly);
 

@@ -1630,6 +1630,13 @@ static ALWAYS_INLINE void resolveSubstringKeyOfSharedObject(Instance* instance, 
         instance->state->propertyCaches->tables().tryResolveToRememberedName(*static_cast<JSRopeString*>(asString(property)));
 }
 
+// After an access that may have made an atom of the key. The stubs then find the name by its text.
+static void rememberNameOfKeyOfSharedObject(Instance* instance, JSValue property)
+{
+    if (UniquedStringImpl* uid = property.isString() ? nameOfKeyOfSharedObject(property) : nullptr; uid && uid != instance->vm->propertyNames->underscoreProto.impl())
+        instance->state->propertyCaches->tables().rememberNameOfText(uid);
+}
+
 static bool isSharedDictionary(JSValue base)
 {
     JSObject* object = base.getObject();
@@ -1738,11 +1745,10 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* 
             OPERATION_RETURN(scope, found);
         OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     }
-    if (UniquedStringImpl* uid = base.isCell() ? nameOfKeyOfSharedObject(property) : nullptr)
+    if (UniquedStringImpl* uid = base.isUndefinedOrNull() ? nullptr : nameOfKeyOfSharedObject(property))
         OPERATION_RETURN(scope, JSValue::encode(getOfSharedObject(instance, base, uid)));
     JSValue value = getByVal(instance, base, property);
-    if (UniquedStringImpl* uid = nameOfKeyOfSharedObject(property); uid && uid != vm.propertyNames->underscoreProto.impl())
-        instance->state->propertyCaches->tables().rememberNameOfText(uid);
+    rememberNameOfKeyOfSharedObject(instance, property);
     OPERATION_RETURN(scope, JSValue::encode(value));
 }
 
@@ -1874,7 +1880,12 @@ JSC_DEFINE_JIT_OPERATION(operationAOTHasSharedByVal, size_t, (Instance* instance
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTHasSharedByVal);
     vm.didSynchronizeWithOtherThreads();
     JSValue property = JSValue::decode(encodedProperty);
-    OPERATION_RETURN(scope, hasOfSharedObject(instance, JSValue::decode(base), nameOfKeyOfSharedObject(property), property, isIn));
+    resolveSubstringKeyOfSharedObject(instance, property);
+    UniquedStringImpl* uid = nameOfKeyOfSharedObject(property);
+    bool result = hasOfSharedObject(instance, JSValue::decode(base), uid, property, isIn);
+    if (!uid)
+        rememberNameOfKeyOfSharedObject(instance, property);
+    OPERATION_RETURN(scope, result);
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTReflectSetOfShared, size_t, (Instance* instance, EncodedJSValue encodedTarget, EncodedJSValue property, EncodedJSValue value, EncodedJSValue receiver))

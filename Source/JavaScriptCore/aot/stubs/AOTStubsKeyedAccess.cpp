@@ -1111,6 +1111,11 @@ void findNameOfKey(StubAssembler& jit, GPRReg key, GPRReg uid, const std::array<
     loadNameOfKeyCell(jit, { .base = InvalidGPRReg, .key = key, .uid = uid, .structureID = scratches[0], .entry = scratches[1], .header = scratches[2], .payload = scratches[3] }, StructureIDOfBase::IsNotLoaded, hasNoName);
 }
 
+void findIndexOfKey(StubAssembler& jit, GPRReg base, GPRReg key, const std::array<GPRReg, 5>& scratches, JumpList& isNoIndex)
+{
+    loadIndexOfText(jit, { .base = base, .key = key, .uid = scratches[0], .structureID = scratches[1], .entry = scratches[2], .header = scratches[3], .payload = scratches[4] }, isNoIndex, ElementUnderText::MayBeAdded);
+}
+
 static ProbedSlot findKeyedSlot(StubAssembler& jit, SlotAccess access, const KeyedProbeRegisters& registers, StructureIDOfBase structureIDOfBase, JumpList& hasNoName, JumpList& isInNoTable)
 {
     loadNameOfKeyCell(jit, registers, structureIDOfBase, hasNoName);
