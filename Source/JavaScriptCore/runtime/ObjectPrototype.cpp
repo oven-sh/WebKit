@@ -105,7 +105,6 @@ JSC_DEFINE_HOST_FUNCTION(objectProtoFuncValueOf, (JSGlobalObject* globalObject, 
 
 bool objectPrototypeHasOwnProperty(JSGlobalObject* globalObject, JSObject* thisObject, PropertyName propertyName)
 {
-    SharedCellLocker threadLocker { thisObject };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 #if ENABLE(AOT)
@@ -124,12 +123,14 @@ bool objectPrototypeHasOwnProperty(JSGlobalObject* globalObject, JSObject* thisO
     HasOwnPropertyCache& hasOwnPropertyCache = vm.ensureHasOwnPropertyCache();
     if (std::optional<bool> result = hasOwnPropertyCache.get(structure, propertyName)) {
 #if ASSERT_ENABLED
-        ASSERT(*result == thisObject->hasOwnProperty(globalObject, propertyName) || vm.hasPendingTerminationException());
+        SharedCellLocker threadLocker { thisObject };
+        ASSERT(thisObject->structure() != structure || *result == thisObject->hasOwnProperty(globalObject, propertyName) || vm.hasPendingTerminationException());
         RETURN_IF_EXCEPTION(scope, false);
 #endif
         return *result;
     }
 
+    SharedCellLocker threadLocker { thisObject };
     PropertySlot slot(thisObject, PropertySlot::InternalMethodType::GetOwnProperty);
     bool result = thisObject->hasOwnProperty(globalObject, propertyName, slot);
     RETURN_IF_EXCEPTION(scope, false);
