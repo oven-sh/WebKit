@@ -1266,7 +1266,8 @@ void SharedAccessScope::noteStrayAccess(Walker& walker, const Draft& draft, cons
     if (walker.m_sharing.ledger->numberOfTestsOfFirstStores || testsOfSharedShapes.contains(draft.opcode) || (draft.opcode == Opcode::HasArrayStorage && effects.writes.isEmpty()))
         return;
     // A result that is returned field by field has never escaped.
-    if (const ScalarizedResult* result = draft.opcode == Opcode::GetSlot && draft.standsForNoValueOfInput ? walker.plan().conventions().findScalarizedResult(walker.unit().function) : nullptr; result && std::ranges::contains(membersOf(walker.types(), draft.receivers()), result->layout))
+    bool readsSlot = draft.opcode == Opcode::GetSlot || draft.opcode == Opcode::IsSlotFilled;
+    if (const ScalarizedResult* result = readsSlot && draft.standsForNoValueOfInput ? walker.plan().conventions().findScalarizedResult(walker.unit().function) : nullptr; result && std::ranges::contains(membersOf(walker.types(), draft.receivers()), result->layout))
         return;
     Entry entry { .kind = Entry::Kind::StrayAccess, .opcode = draft.opcode, .isSharedForm = draft.isShared, .locations = locationsOfStrayAccess(effects, heapsOfSharedObjects | heapsOfSharedViews(walker)) };
     entry.record = ValueID(walker.code().numberOfValues() - 1);

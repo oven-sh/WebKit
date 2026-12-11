@@ -2129,6 +2129,7 @@ void Walker::checkProofThatSlotIsFilled(const Draft& read)
     test.setReceivers(read.receivers());
     test.setLevel(read.level());
     test.setHoldsDeclaredType(read.opcode == Opcode::GetSlot && (read.holdsDeclaredType() || givesRawWord));
+    test.standsForNoValueOfInput = read.standsForNoValueOfInput;
     Reference isFilled = buildTestOfCheck(WTF::move(test));
     if (isFilled && isFilled.isValue() && !isUnreachable())
         checkProof(isFilled, TypeArena::fromPrimitives(Primitive::True), TypeTable::boolean, ProofSource::Field, read.origin());
