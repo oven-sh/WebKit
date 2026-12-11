@@ -417,6 +417,9 @@ operations are optimized as in a program without threads.
   operation than the one being walked, and which shared accesses took an address, a position or an older answer. If a shared access has not stood alone,
   the unit is walked again: that operation without guesses, then as written; that loop built once, then taken to do anything; at last the whole unit closed.
   `logsFaultsOfSharedAccesses` prints these. Asking `isSharedOperation()` in the optimization saves the walk, and keeps the rest of the loop fast.
+- **What the ledger does not see.** An optimization has to ask `isSharedOperation()` itself if it goes back to the source of a copy (`f(...list)`, `Object.keys()`),
+  or builds a later operation into one that can run other code. A helper of the library is compiled once, so a shared operation calls it only if it is shared too
+  (`canCallCompilerHelper()`), and otherwise goes by the protocol.
 - **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second
   might find a value of another type. A loop with a shared operation is at most unrolled.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
