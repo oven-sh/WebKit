@@ -1666,6 +1666,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* 
     if (property.isString() && isSharedDictionary(base)) {
         if (EncodedJSValue found = operationAOTGetByValGeneric(instance, base.asCell(), property.asCell()))
             OPERATION_RETURN(scope, found);
+        OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     }
     UniquedStringImpl* uid = base.isCell() ? nameOfKeyOfSharedObject(property) : nullptr;
     OPERATION_RETURN(scope, JSValue::encode(uid ? getOfSharedObject(instance, base, uid) : getByVal(instance, base, property)));
@@ -1743,6 +1744,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedByVal, void, (Instance* instance, 
     CellLocker locker { cellToLock(base) };
     if (property.isString() && isSharedDictionary(base) && operationAOTPutByValGeneric(instance, base.asCell(), property.asCell(), encodedValue) == static_cast<size_t>(LeafAnswer::Yes))
         OPERATION_RETURN(scope);
+    OPERATION_RETURN_IF_EXCEPTION(scope);
     UniquedStringImpl* uid = base.isObject() ? nameOfKeyOfSharedObject(property) : nullptr;
     if (uid && findSlotOfSharedObject(instance, base.asCell()->structure(), uid, SlotAccess::Store))
         putToSharedObject(instance, base, uid, value, mode);

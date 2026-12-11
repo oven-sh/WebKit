@@ -12,6 +12,7 @@
 #include "AOTSavedCodeAddresses.h"
 #include "AOTStubFrames.h"
 #include "AOTStubsExceptions.h"
+#include "AOTStubsSharedArrays.h"
 #include "Butterfly.h"
 #include "CallFrame.h"
 #include "Interpreter.h"
@@ -317,8 +318,32 @@ void generateCallWithArray(StubAssembler& jit)
     };
 
     jit.move(list, preservedList);
+    if (jit.key().form() & formBitOfSharedList) {
+        JumpList failedWithLock;
+        emitLockForReading(jit, preservedList, mode, storage, isReadByOperation);
+        failedWithLock.append(branchIfNotPristine(jit, preservedList));
+        jit.sub32(TrustedImm32(Int32Shape), mode);
+        failedWithLock.append(jit.branchTest32(CCallHelpers::NonZero, mode, TrustedImm32(IndexingShapeMask & ~(ContiguousShape - Int32Shape))));
+        jit.loadPtr(Address(preservedList, JSObject::butterflyOffset()), storage);
+        jit.load32(Address(storage, Butterfly::offsetOfPublicLength()), countGPR);
+        failedWithLock.append(jit.branch32(CCallHelpers::Above, countGPR, TrustedImm32(numberOfArgumentGPRs)));
+        JumpList areLoaded;
+        for (unsigned i = 0; i < numberOfArgumentGPRs; ++i)
+            jit.move(TrustedImm64(JSValue::ValueUndefined), argumentGPR(i));
+        for (unsigned i = 0; i < numberOfArgumentGPRs; ++i) {
+            areLoaded.append(jit.branch32(CCallHelpers::BelowOrEqual, countGPR, TrustedImm32(i)));
+            loadElement(Address(storage, i * sizeof(EncodedJSValue)), false, argumentGPR(i));
+        }
+        areLoaded.link(&jit);
+        emitUnlockAfterReading(jit, preservedList, storage);
+        jit.jumpToStub(callValueWithCount(jit.callPosition()));
+
+        failedWithLock.link(&jit);
+        emitUnlockAfterReading(jit, preservedList, storage);
+        isReadByOperation.append(jit.jump());
+    }
     jit.load8(Address(list, JSCell::indexingTypeAndMiscOffset()), mode);
-    isReadByOperation.append(jit.key().form() & formBitOfSharedList ? jit.jump() : branchIfNotPristine(jit, list));
+    isReadByOperation.append(branchIfNotPristine(jit, list));
     jit.loadPtr(Address(list, JSObject::butterflyOffset()), storage);
     jit.load32(Address(storage, Butterfly::offsetOfPublicLength()), countGPR);
     Jump exceedsArgumentRegisters = jit.branch32(CCallHelpers::Above, countGPR, TrustedImm32(numberOfArgumentGPRs));

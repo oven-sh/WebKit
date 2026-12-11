@@ -63,7 +63,7 @@ static StubSignature signatureOfLookup()
 
 static KeyComparison keyComparisonOf(const StubAssembler& jit)
 {
-    return keyComparisonOf(jit.key());
+    return jit.key().family() == StubFamily::MethodOfSharedTable ? KeyComparison::AnyValue : keyComparisonOf(jit.key());
 }
 
 template<typename Functor>
@@ -83,7 +83,10 @@ static bool hasFoundExit(const HashTableExits& exits)
 // These hold the lock of the owner up to each of their exits.
 static bool insertsUnderLock(const StubAssembler& jit)
 {
-    return jit.key().family() == StubFamily::NewLockedTable || jit.key().family() == StubFamily::GrowLockedTable;
+    StubKey key = jit.key();
+    if (key.family() == StubFamily::MethodOfSharedTable)
+        return static_cast<TableMethod>(key.form()) == TableMethod::MapSet || static_cast<TableMethod>(key.form()) == TableMethod::SetAdd;
+    return key.family() == StubFamily::NewLockedTable || key.family() == StubFamily::GrowLockedTable;
 }
 
 static void unlockAfterInsertion(StubAssembler& jit, const HashTableRegisters& registers)
@@ -448,6 +451,7 @@ static void emitInsert(StubAssembler& jit, const HashTableRegisters& registers, 
     if (!value) {
         exits.foundInCompactTable.append(exits.foundAmongNarrowKeys);
         emitAtExit(jit, exits.foundInCompactTable, [&] {
+            unlockAfterInsertion(jit, registers);
             returnOwner(jit, registers);
         });
     } else if (hasFoundExit(exits)) {
@@ -469,8 +473,9 @@ static void emitInsert(StubAssembler& jit, const HashTableRegisters& registers, 
         checkStubOperands(newCompactTable(owner), { registers.owner, registers.key, registers.hash });
         checkStubOperands(growCompactTable(owner), { registers.owner, registers.key });
     }
-    jit.linkToStub(exits.hasNoStorage, newCompactTable(owner));
-    jit.linkToStub(isFull, growCompactTable(owner));
+    auto lockedOr = [&](StubFamily locked, StubKey plain) { return insertsUnderLock(jit) ? StubKey(locked).withForm(plain.form()) : plain; };
+    jit.linkToStub(exits.hasNoStorage, lockedOr(StubFamily::NewLockedTable, newCompactTable(owner)));
+    jit.linkToStub(isFull, lockedOr(StubFamily::GrowLockedTable, growCompactTable(owner)));
     emitAtExit(jit, exits.unknown, [&] {
         emitCallTableOperation(jit, registers, value ? Entry::operationAOTMapSet : Entry::operationAOTSetAdd, value);
     });
@@ -577,52 +582,55 @@ StubSignature signatureOfMethodOfSharedTable(StubKey key)
     return key == methodOfSharedTable(TableMethod::MapSet) ? signatureOfMapSet(key) : StubSignature::withGPRResult({ ownerOfHashTableGPR, argumentGPR(0) });
 }
 
-// Falls through, without the lock, where an entry comes or goes and where the lock or the answer cannot be had at once.
+// Falls through, without the lock, where the lock or the answer cannot be had at once.
 static void emitFindInSharedTable(StubAssembler& jit, TableMethod method)
 {
     const HashTableRegisters registers = HashTableRegisters::take(jit);
-    auto unlock = [&] { emitUnlockAfterReading(jit, registers.owner, registers.candidate); };
-    auto unlockAndReturn = [&](JSValue answer) {
+    JumpList isLeftToOperation;
+    auto find = [&](const auto& unlock) {
+        auto unlockAndReturn = [&](JSValue answer) {
+            unlock();
+            returnConstant(jit, answer);
+        };
+        HashTableExits exits;
+        emitFindInHashTable(jit, registers, { .comparison = KeyComparison::AnyValue }, exits);
+        RELEASE_ASSERT(exits.foundInImage.empty() && exits.hasNoStorage.empty());
+        if (method == TableMethod::MapGet && hasFoundExit(exits)) {
+            JumpList valueIsWide;
+            emitLoadValueOfCompactTable(jit, registers, exits, valueIsWide, [&] {
+                unlock();
+                jit.returnToCaller();
+            });
+        } else if (hasFoundExit(exits)) {
+            exits.foundInCompactTable.link(&jit);
+            exits.foundAmongNarrowKeys.link(&jit);
+            exits.foundAmongWideKeys.link(&jit);
+            if (method == TableMethod::SetAdd) {
+                unlock();
+                returnOwner(jit, registers);
+            } else
+                unlockAndReturn(jsBoolean(true));
+        }
+        exits.absent.link(&jit);
+        if (method != TableMethod::SetAdd)
+            unlockAndReturn(method == TableMethod::MapGet ? jsUndefined() : jsBoolean(false));
+        exits.unknown.link(&jit);
         unlock();
-        returnConstant(jit, answer);
+        isLeftToOperation.append(jit.jump());
     };
 
-    JumpList isHeld;
-    if (method == TableMethod::MapSet)
-        isHeld = CellLockAssembler::tryLock(jit, registers.owner, registers.hash, registers.candidate);
+    JumpList isInUse = CellLockAssembler::tryLock(jit, registers.owner, registers.hash, registers.candidate);
+    if (insertsUnderLock(jit))
+        emitInsert(jit, registers, method == TableMethod::MapSet ? CompactTableOwner::Map : CompactTableOwner::Set);
     else
-        emitLockForReading(jit, registers.owner, registers.hash, registers.candidate, isHeld);
+        find([&] { CellLockAssembler::unlockWithoutBits(jit, registers.owner, registers.candidate); });
 
-    HashTableExits exits;
-    emitFindInHashTable(jit, registers, { .comparison = KeyComparison::AnyValue }, exits);
-    RELEASE_ASSERT(exits.foundInImage.empty() && exits.hasNoStorage.empty());
-    if (method == TableMethod::MapGet && hasFoundExit(exits)) {
-        JumpList valueIsWide;
-        emitLoadValueOfCompactTable(jit, registers, exits, valueIsWide, [&] {
-            unlock();
-            jit.returnToCaller();
-        });
-    } else if (hasFoundExit(exits)) {
-        exits.foundInCompactTable.link(&jit);
-        exits.foundAmongNarrowKeys.link(&jit);
-        exits.foundAmongWideKeys.link(&jit);
-        if (method == TableMethod::MapSet) {
-            emitStoreValueOfCompactTable(jit, registers, jit.operand(2), &exits.unknown);
-            unlock();
-            emitBarrierAndReturnOwner(jit, registers, registers.table);
-        } else if (method == TableMethod::SetAdd) {
-            unlock();
-            returnOwner(jit, registers);
-        } else
-            unlockAndReturn(jsBoolean(true));
+    isInUse.link(&jit);
+    if (method != TableMethod::MapSet) {
+        emitLockForReading(jit, registers.owner, registers.hash, registers.candidate, isLeftToOperation);
+        find([&] { emitUnlockAfterReading(jit, registers.owner, registers.candidate); });
     }
-
-    exits.absent.link(&jit);
-    if (method != TableMethod::MapSet && method != TableMethod::SetAdd)
-        unlockAndReturn(method == TableMethod::MapGet ? jsUndefined() : jsBoolean(false));
-    exits.unknown.link(&jit);
-    unlock();
-    isHeld.link(&jit);
+    isLeftToOperation.link(&jit);
 }
 
 void generateMethodOfSharedTable(StubAssembler& jit)

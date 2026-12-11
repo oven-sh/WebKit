@@ -660,7 +660,7 @@ bool setterThatIgnoresPrototypeProperties(JSGlobalObject* globalObject, JSValue 
 // https://tc39.es/ecma262/#sec-ordinaryset
 bool JSObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
-    return putInlineForJSObject(cell, globalObject, propertyName, value, slot);
+    return JSC_CALL_WITH_COPY_FOR_THREADS(putInlineForJSObject, cell, globalObject, propertyName, value, std::ref(slot));
 }
 
 // As a definition compares the two: an equal string in another cell and a number in another form are the value that is held.
@@ -738,7 +738,7 @@ static StoreToLockedProto classifyStoreToLockedProto(VM& vm, JSObject* object, P
     }
 }
 
-bool JSObject::putInlineSlow(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
+ALWAYS_INLINE bool JSObject::putInlineSlowImpl(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
     CellLocker threadLocker { receiverToLock(slot, this) };
     ASSERT(!parseIndex(propertyName));
@@ -868,6 +868,11 @@ bool JSObject::putInlineSlow(JSGlobalObject* globalObject, PropertyName property
     if (isThisValueAltered(slot, this)) [[unlikely]]
         return definePropertyOnReceiver(globalObject, propertyName, value, slot);
     return putInlineFast(globalObject, propertyName, value, slot);
+}
+
+bool JSObject::putInlineSlow(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(putInlineSlowImpl, globalObject, propertyName, value, std::ref(slot));
 }
 
 bool JSObject::mightBeSpecialProperty(VM& vm, JSType type, UniquedStringImpl* uid)
@@ -2631,8 +2636,10 @@ static ALWAYS_INLINE bool isReadInPlaceByOtherThreads(VM& vm, JSObject* object)
 #endif
 
 // ECMA 8.6.2.5
-bool JSObject::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, DeletePropertySlot& slot)
+template<bool withThreads>
+NEVER_INLINE bool JSObject::deletePropertyImpl(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, DeletePropertySlot& slot)
 {
+    assumeThreadsEnabledIs<withThreads>();
     CellLocker threadLocker { cell };
     ASSERT(!cell->structure()->isCompiledStructure());
     JSObject* thisObject = uncheckedDowncast<JSObject>(cell);
@@ -2723,6 +2730,13 @@ bool JSObject::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Proper
         slot.setConfigurableMiss();
 
     return true;
+}
+
+bool JSObject::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, DeletePropertySlot& slot)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return deletePropertyImpl<true>(cell, globalObject, propertyName, slot);
+    return deletePropertyImpl<false>(cell, globalObject, propertyName, slot);
 }
 
 // The DeleteByVal IC inlines this for FinalObjectType and ArrayType. A subclass of JSArray that overrides it must use DerivedArrayType.
@@ -3877,6 +3891,11 @@ bool JSObject::attemptToInterceptPutByIndexOnHoleForPrototype(JSGlobalObject* gl
         // (b) that property is declared as ReadOnly or Accessor.
         
         SharedCellLocker threadLocker { current };
+        // Any method throws for another thread, which must not get to a setter.
+        if (isRestrictedToThread(current)) [[unlikely]] {
+            current->getPrototype(globalObject);
+            RETURN_IF_EXCEPTION(scope, false);
+        }
         ArrayStorage* storage = current->arrayStorageOrNull();
 #if ENABLE(AOT)
         if (AOT::PropertyWalk::isCompiledObject(current)) [[unlikely]] {

@@ -339,18 +339,26 @@ static std::span<const Latin1Character> functionSourceBytes(FunctionID function)
     return { tables.at<Latin1Character>(sources.sourceOffset) + entry->start, entry->end - entry->start };
 }
 
+static void rememberSourceText(VM& vm, FunctionID function, JSString* text)
+{
+    Weak<JSString> weak(text);
+    TablesLocker tablesLocker { vm };
+    FunctionTables::of(vm).sourceTexts.add(function, Weak<JSString>()).iterator->value.swap(weak);
+}
+
 JSString* functionSourceText(VM& vm, FunctionID function)
 {
     FunctionTables::SourceTextMap& answered = FunctionTables::of(vm).sourceTexts;
-    if (auto found = answered.find(function); found != answered.end()) {
-        if (JSString* text = found->value.get())
+    {
+        TablesReadLocker tablesLocker { vm };
+        if (JSString* text = answered.get(function))
             return text;
     }
     std::span bytes = functionSourceBytes(function);
     if (!bytes.data())
         return nullptr;
     JSString* text = charactersAreAllASCII(bytes) ? jsOwnedStringKeepingImpl(vm, String { StringImpl::createWithoutCopying(bytes) }) : jsString(vm, String::fromUTF8ReplacingInvalidSequences(bytes));
-    answered.set(function, Weak<JSString>(text));
+    rememberSourceText(vm, function, text);
     return text;
 }
 
@@ -444,7 +452,7 @@ JSValue sourceText(JSGlobalObject* globalObject, JSObject* callee)
         made = jsMakeNontrivialString(globalObject, async, kindData.isGenerator ? "function* "_s : "function "_s, name, "() { [native code] }"_s);
     RETURN_IF_EXCEPTION(scope, { });
     if (isProgramFunction)
-        FunctionTables::of(globalObject->vm()).sourceTexts.set(function, Weak<JSString>(asString(made)));
+        rememberSourceText(globalObject->vm(), function, asString(made));
     return made;
 }
 
@@ -453,6 +461,7 @@ JSString* functionStringIfCreated(VM& vm, JSObject* callee)
     FunctionID function = checkedFunctionOf(callee);
     if (functionKindData(function).isInRuntimeModule)
         return nullptr;
+    TablesReadLocker tablesLocker { vm };
     const FunctionTables::SourceTextMap& answered = FunctionTables::of(vm).sourceTexts;
     auto found = answered.find(function);
     return found == answered.end() ? nullptr : found->value.get();

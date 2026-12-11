@@ -43,6 +43,8 @@ const ClassInfo Object::s_info = { "Object"_s, &Base::s_info, nullptr, nullptr, 
 CompiledStructure* Object::createStructure(VM& vm, const CompiledStructure::ObjectParameters& parameters)
 {
     unsigned flags = parameters.hasOtherPrototype ? StructureFlags | IsPristine : StructureFlags;
+    if (parameters.isRestricted) [[unlikely]]
+        return CompiledStructure::createForObject(vm, TypeInfo(CompiledObjectType, flags | OverridesGetPrototype), infoOfRestricted(), parameters);
     return CompiledStructure::createForObject(vm, TypeInfo(CompiledObjectType, flags), info(), parameters);
 }
 

@@ -1526,6 +1526,15 @@ std::optional<CompiledCode> CompileWorker::compile(CodeUnit unit)
         m_roomsOfSweep = makeUniqueWithoutFastMallocCheck<RoomsOfSweep>();
     }
     CompiledCode code = generateCode(CodeGenerationWorker { m_build, m_types, *m_arena }, m_inputs.generation, swept, m_totals);
+    // The emitter has no thread-safe code for the form that the walk has chosen for a shared operation.
+    if (!code.unit && !m_build.diagnostics().hasErrors()) [[unlikely]] {
+        if (!walkAndSweep(unit, WalkMode::Closed))
+            return std::nullopt;
+        ASSERT(&m_walker->code() == &swept);
+        slices = m_walker->foldedSliceCount();
+        counts = Vector<Walker::CountOfUnit, 4>(m_walker->countsOfUnit());
+        code = generateCode(CodeGenerationWorker { m_build, m_types, *m_arena }, m_inputs.generation, swept, m_totals);
+    }
     std::optional<uint64_t> instructionsAfterEncoding = instructionsOfCompileThreadSoFar(m_build);
     if (instructionsAtStart && instructionsAfterSweep && instructionsAfterEncoding) {
         m_instructionsOfSteps.walkAndSweep += *instructionsAfterSweep - *instructionsAtStart;

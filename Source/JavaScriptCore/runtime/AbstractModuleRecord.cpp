@@ -1967,7 +1967,7 @@ JSPromise* AbstractModuleRecord::evaluate(JSGlobalObject* globalObject)
         if (auto* promise = dynamicDowncast<JSPromise>(value)) {
             // Another thread can be the one to finish the evaluation. What asked for it goes on here.
             if (threadsEnabled() && vm.group()->hasThreads() && !vm.synchronousModuleQueue() && !vm.hasPendingTerminationException()) [[unlikely]]
-                return settleOnCurrentThread(globalObject, promise);
+                return settleOnCurrentThread(globalObject, promise, dynamicDowncast<CyclicModuleRecord>(this));
             return promise;
         }
         auto* promise = JSPromise::create(vm, globalObject->promiseStructure());

@@ -65,20 +65,23 @@ bool JSDisposableStack::disposed()
 
 DEFINE_VISIT_CHILDREN(JSDisposableStack);
 
-static std::optional<EncodedJSValue> withLockedDisposableStack(JSValue stack, NOESCAPE const auto& functor)
+static EncodedJSValue withLockedDisposableStack(JSValue value, JSValue resultIfNoStack, NOESCAPE const auto& functor)
 {
-    auto* asyncStack = dynamicDowncast<JSAsyncDisposableStack>(stack);
-    auto* syncStack = dynamicDowncast<JSDisposableStack>(stack);
-    if (!asyncStack && !syncStack) [[unlikely]]
-        return std::nullopt;
-    CellLocker threadLocker { stack.asCell() };
-    return asyncStack ? functor(*asyncStack) : functor(*syncStack);
+    auto locked = [&](auto* stack) {
+        CellLocker threadLocker { stack };
+        return functor(*stack);
+    };
+    if (auto* stack = dynamicDowncast<JSAsyncDisposableStack>(value))
+        return locked(stack);
+    if (auto* stack = dynamicDowncast<JSDisposableStack>(value))
+        return locked(stack);
+    return JSValue::encode(resultIfNoStack);
 }
 
 JSC_DEFINE_HOST_FUNCTION(disposableStackPrivateFuncAppend, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
-    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-    auto result = withLockedDisposableStack(callFrame->argument(0), [&]<typename Stack>(Stack& stack) {
+    return withLockedDisposableStack(callFrame->argument(0), jsUndefined(), [&]<typename Stack>(Stack& stack) {
+        auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
         JSArray* resources = asArray(stack.internalField(Stack::Field::Capability).get());
         CellLocker resourcesLocker { resources };
         if (stack.disposed())
@@ -87,17 +90,16 @@ JSC_DEFINE_HOST_FUNCTION(disposableStackPrivateFuncAppend, (JSGlobalObject* glob
         resources->putDirectIndex(globalObject, resources->length(), callFrame->argument(1));
         return encodedJSUndefined();
     });
-    return result ? *result : throwVMTypeError(globalObject, scope);
 }
 
 // Marks the stack as disposed. Its resources go to the one caller that gets true.
 JSC_DEFINE_HOST_FUNCTION(disposableStackPrivateFuncTryClaim, (JSGlobalObject*, CallFrame* callFrame))
 {
-    return withLockedDisposableStack(callFrame->argument(0), []<typename Stack>(Stack& stack) {
+    return withLockedDisposableStack(callFrame->argument(0), jsBoolean(false), []<typename Stack>(Stack& stack) {
         bool wasPending = !stack.disposed();
         stack.internalField(Stack::Field::State).setWithoutWriteBarrier(jsNumber(static_cast<int32_t>(Stack::State::Disposed)));
         return JSValue::encode(jsBoolean(wasPending));
-    }).value_or(JSValue::encode(jsBoolean(false)));
+    });
 }
 
 } // namespace JSC

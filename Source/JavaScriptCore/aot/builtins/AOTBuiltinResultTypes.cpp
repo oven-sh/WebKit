@@ -317,7 +317,14 @@ static TypeID computeResultOfReachableOverloads(const BuiltinTypeContext& contex
         return types.anything(UnknownSeed::UndescribedNativeResult);
 
     TypeID result = TypeTable::never;
+    auto convertsNumberToBigInt = [&](const BuiltinParameter& parameter) {
+        TypeID operand = parameter.conversion == BuiltinConversion::ToBigInt && parameter.operand.kind() == BuiltinOperand::Kind::Argument ? passed.at(parameter.operand) : TypeID();
+        return operand && types.at(operand).isNumber();
+    };
+    bool takesProperties = std::ranges::any_of(reached, [&](BuiltinOverloadID id) { return table.at(id).flags.contains(BuiltinOverloadFlag::NeedsThreads); });
     for (BuiltinOverloadID id : reached) {
+        if (takesProperties && std::ranges::any_of(table.at(id).parameters, convertsNumberToBigInt))
+            continue;
         BuiltinOperandTypes operands = operandTypesInsideParametersOf(context, id, passed);
         result = types.unionOf(result, resultTypeOfWholeBuiltinCall(context, id, &operands));
     }

@@ -13,6 +13,8 @@
 namespace JSC { namespace AOT {
 
 void loadNameOfKey(StubAssembler&, GPRReg key, GPRReg uid, GPRReg scratch, JumpList& hasNoName);
+// Also of a short text that is no atom, if this thread remembers its name.
+void findNameOfKey(StubAssembler&, GPRReg key, GPRReg uid, const std::array<GPRReg, 4>& scratches, CCallHelpers::JumpList& hasNoName);
 void findNameOfText(StubAssembler&, GPRReg characters, GPRReg length, GPRReg first, GPRReg last, GPRReg uid, JumpList& isNotFound);
 void callLeafLookup(StubAssembler&, Entry, GPRReg second, std::optional<GPRReg> value, GPRReg baseAfterCall, const RegisterSet& lostAnyway = { });
 void returnValueOfKeyByPlace(StubAssembler&, GPRReg base, GPRReg key, const std::array<GPRReg, 4>& scratches, FPRReg number, FPRReg numberScratch, JumpList& isNotAnswered);

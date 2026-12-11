@@ -2774,6 +2774,12 @@ void Structure::checkOffsetConsistency() const
 }
 
 #if ASSERT_ENABLED
+// Readers take no lock for a structure that is not a dictionary. Whether one that this thread made has been published is not known.
+bool Structure::currentThreadMayAddInPlace(VM& vm) const
+{
+    return !threadsEnabled() || isDictionary() || &owningVM() == &vm || vm.group()->currentThreadHasStoppedOthers();
+}
+
 void Structure::checkConsistency()
 {
     checkOffsetConsistency();

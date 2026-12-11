@@ -937,8 +937,12 @@ static void emitClassifyOtherKeys(StubAssembler& jit, const HashTableRegisters& 
     notCell.link(&jit);
     isComparedByBits.append(jit.branchIfNotNumber(key));
     isComparedByBits.append(jit.branchIfInt32(key));
-    const FPRReg number = jit.allocateScratch(FPRInfo::argumentFPR0);
-    const FPRReg rounded = jit.allocateScratch(FPRInfo::argumentFPR1);
+    constexpr FPRReg number = FPRInfo::argumentFPR0;
+    constexpr FPRReg rounded = FPRInfo::argumentFPR1;
+    RegisterSet clobbered;
+    for (FPRReg reg : { number, rounded })
+        clobbered.add(reg, IgnoreVectors);
+    jit.recordClobbers(clobbered);
     unboxDouble(jit, key, registers.entry, number);
     jit.truncateDoubleToInt32(number, registers.entry);
     jit.convertInt32ToDouble(registers.entry, rounded);

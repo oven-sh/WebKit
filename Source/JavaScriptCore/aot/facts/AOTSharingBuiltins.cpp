@@ -1484,11 +1484,20 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         for (size_t i = 1; i < call.arguments.size(); ++i)
             entry.arguments.append(keepFor(job, call.arguments[i]));
         // These are not accesses. Nobody sees the outcome before the thread has ended.
-        flow(stale(this->call(keepFor(job, first), entry)), willStoreIn(outcome, Slot::Value));
+        Node result = stale(this->call(keepFor(job, first), entry));
+        flow(result, willStoreIn(outcome, Slot::Value));
         flow(at(job).thrown, willStoreIn(outcome, Slot::Reason));
         // The listeners get it on the main thread. If this thread has jobs left by then, those count as running unknown code.
         if (mayListenForUncaught)
             flow(at(job).thrown, m_escaped);
+        // Without one the main thread prints it, while those jobs may run.
+        Step report = jobOf(job);
+        Node promise = select(job, result, [](auto& data) { return data.is(BuiltinClasses::Promise); });
+        Node failure = join(job, { at(job).thrown, load(job, promise, Slot::Reason, AccessKind::Hold) });
+        // One object stands for all errors of the engine, in every catch block. It is left out, or all of those would be shared.
+        Node ofEngine = m_errorsOfEngine[static_cast<size_t>(Side::Thread)];
+        Node ofProgram = select(job, failure, [=, this](auto& data) { return &data != &at(objectsOf(ofEngine)[0]); });
+        store(report, stale(frameOf(at(job).activation)), Slot::Reason, stale(ofProgram), AccessKind::Hold);
         return answer(thread);
     }
     case Builtins::ThreadCurrent.position():

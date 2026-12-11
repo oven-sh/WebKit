@@ -506,6 +506,8 @@ static void buildThreadedArrayStep(BuilderOfReplacements& builder, const BodyVal
 static bool stepsSharedIteratorForReplacement(Walker& walker, const BodyValue& step)
 {
     static constexpr OpcodeSet steps { Opcode::StepArrayIterator, Opcode::StepMapIterator, Opcode::StepSetIterator };
+    if (step.opcode() == Opcode::StepArrayIterator && isSharedOperation(walker, step.id()) && walker.facts().sharing().mayRestrictObjects())
+        return true;
     return steps.contains(step.opcode()) && isSharedValue(walker, step.operand(0)) && accessesSharedContentsOf(walker, walker.referenceOf(step.operand(0)));
 }
 

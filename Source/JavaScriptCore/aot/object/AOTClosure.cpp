@@ -51,6 +51,7 @@
 #include "PropertyDescriptor.h"
 #include "PropertyNameArray.h"
 #include "StructureCreateInlines.h"
+#include "VMGroup.h"
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/StdLibExtras.h>
@@ -558,6 +559,9 @@ bool tryDefineClassMemberWithoutTransition(JSGlobalObject* globalObject, Closure
         return false;
     bool isOwnStructure = structure->transitionKind() == TransitionKind::Unknown || structure->transitionKind() == TransitionKind::MakeListedPropertiesImmutable;
     if (!isOwnStructure || !structure->isPinnedPropertyTable() || structure->isDictionary())
+        return false;
+    // A definition goes on elsewhere after an `await` or a `yield` in a key.
+    if (threadsEnabled() && &structure->owningVM() != &vm) [[unlikely]]
         return false;
 
     bool isMarkedAsPrototype = structure->mayBePrototype();
