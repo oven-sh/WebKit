@@ -748,6 +748,8 @@ public:
     bool getNonIndexPropertySlot(JSGlobalObject*, PropertyName, PropertySlot&);
 
     JS_EXPORT_PRIVATE NEVER_INLINE bool putInlineSlow(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
+    bool putInlineSlowImpl(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
+    template<bool withThreads> static bool deletePropertyImpl(JSCell*, JSGlobalObject*, PropertyName, DeletePropertySlot&);
     JS_EXPORT_PRIVATE NEVER_INLINE bool putInlineFastReplacingStaticPropertyIfNeeded(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
     bool putInlineFast(JSGlobalObject*, PropertyName, JSValue, PutPropertySlot&);
 

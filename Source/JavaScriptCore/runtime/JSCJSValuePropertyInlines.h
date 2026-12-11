@@ -72,7 +72,7 @@ ALWAYS_INLINE typename std::invoke_result<CallbackWhenNoException, bool, Propert
 }
 
 template<bool debugLLIntGetById>
-ALWAYS_INLINE bool JSValue::getPropertySlot(JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot) const
+ALWAYS_INLINE bool JSValue::getPropertySlotImpl(JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot) const
 {
     auto scope = DECLARE_THROW_SCOPE(getVM(globalObject));
     // If this is a primitive, we'll need to synthesize the prototype -
@@ -93,6 +93,12 @@ ALWAYS_INLINE bool JSValue::getPropertySlot(JSGlobalObject* globalObject, Proper
         object = asObject(asCell());
 
     RELEASE_AND_RETURN(scope, (object->getPropertySlot<false, debugLLIntGetById>(globalObject, propertyName, slot)));
+}
+
+template<bool debugLLIntGetById>
+ALWAYS_INLINE bool JSValue::getPropertySlot(JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot) const
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(template getPropertySlotImpl<debugLLIntGetById>, globalObject, propertyName, std::ref(slot));
 }
 
 ALWAYS_INLINE bool JSValue::getOwnPropertySlot(JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot) const

@@ -35,6 +35,7 @@
 #include "PropertyInlineCacheSummary.h"
 #include "RegisterSet.h"
 #include "Structure.h"
+#include "ThreadsEnabled.h"
 #include <wtf/Lock.h>
 #include <wtf/TZoneMalloc.h>
 
@@ -245,7 +246,12 @@ public:
 
     InlineCacheHandler* firstHandler() const { return m_handler.get(); }
 
-    JSGlobalObject* globalObject() const { return m_globalObject; }
+    JSGlobalObject* globalObject() const
+    {
+        // Only JIT code has these caches, and each of their slow paths begins here.
+        assumeThreadsEnabledIs<false>();
+        return m_globalObject;
+    }
 
     inline ScalarRegisterSet usedRegisters() const;
 
