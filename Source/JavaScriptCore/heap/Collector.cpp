@@ -645,6 +645,7 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
 
     m_constraintSet->didStartMarking();
 
+    m_longestPauseOfCollection = 0_s;
     m_scheduler->beginCollection();
     if (Options::logGC()) [[unlikely]]
         m_scheduler->log();
@@ -858,6 +859,11 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 
         m_scheduler->didExecuteConstraints();
 
+        // A cell that takes longer to visit than a pause lasts, and that the mutator keeps storing to, would otherwise be visited
+        // over and over until the headroom is used up.
+        if (Options::runsCompiledImage() && !m_group)
+            m_earliestEndOfPause = m_stopTime + m_longestPauseOfCollection * 2;
+
         if (Options::runsCompiledImage()) {
             Locker locker { m_markingMutex };
             if (!m_deferredRootRegions.isEmpty()) {
@@ -874,7 +880,7 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
         if (m_group)
             m_helpingThreads->drainInParallel(visitor, std::max(m_scheduler->timeToResume(), m_earliestEndOfPause));
         else
-            visitor.drainInParallel(m_scheduler->timeToResume());
+            visitor.drainInParallel(std::max(m_scheduler->timeToResume(), m_earliestEndOfPause));
     }
 
     m_scheduler->synchronousDrainingDidStall();
@@ -895,6 +901,7 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
         return true;
 
     m_scheduler->willResume();
+    m_longestPauseOfCollection = std::max(m_longestPauseOfCollection, MonotonicTime::now() - m_stopTime);
 
     if (Options::logGC()) [[unlikely]] {
         double thisPauseMS = (MonotonicTime::now() - m_stopTime).milliseconds();
