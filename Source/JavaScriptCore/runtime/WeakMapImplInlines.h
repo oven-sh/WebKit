@@ -138,6 +138,21 @@ void WeakMapImpl<WeakMapBucket>::reconcileWeakReferencesAtGCEnd(VM& vm, Collecti
         --m_keyCount;
     }
 
+    shrinkAndReportBufferAtGCEnd();
+}
+
+template<typename WeakMapBucket>
+void WeakMapImpl<WeakMapBucket>::didDeleteDeadBuckets(uint32_t count)
+{
+    RELEASE_ASSERT(m_keyCount >= count);
+    m_keyCount -= count;
+    m_deleteCount += count;
+    shrinkAndReportBufferAtGCEnd();
+}
+
+template<typename WeakMapBucket>
+ALWAYS_INLINE void WeakMapImpl<WeakMapBucket>::shrinkAndReportBufferAtGCEnd()
+{
     if (shouldShrink())
         rehash(RehashMode::RemoveBatching);
 

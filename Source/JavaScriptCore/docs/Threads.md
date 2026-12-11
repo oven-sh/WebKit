@@ -382,7 +382,9 @@ that allocate are slowed down more and more, and a synchronous collection gives 
 ## Collection
 
 The root's heap decides when to collect, from what all heaps have allocated, and answers for all of them when asked for a size.
-Each allocating thread adds a share to eden. No heap can use the blocks of another, so a thread that is well past its share starts
+Each allocating thread adds a share to eden, as large as keeps pauses at 3% of the time, up to `maxEdenSizePerJSThread`
+and four times the smallest size of the root's heap (4 MB with `--smol`).
+No heap can use the blocks of another, so a thread that is well past its share starts
 a collection too. Each heap scans its thread's stack, against the blocks of all heaps. A new VM joins a collection that is
 under way as if all its cells had been allocated since that began.
 
@@ -399,14 +401,27 @@ thread, `new Thread()` throws, and the root conducts whole collections where it 
 
 If there is a core for each, the threads that a pause interrupts spin and work for the conductor (`HelpingThreads`). Each runs the
 concurrent constraints of its own heap, marks from there, takes part in what marking is left, and resets its own allocators and
-the caches that are only zeroed. One that gets no task sleeps within a millisecond, and the conductor does its part. Weak tables
+the caches of its view, which therefore must not count on being alone in `removeDeadEntries()` or `clear()`.
+One that gets no task sleeps within a millisecond, and the conductor does its part. The other weak tables
 and the epilogue are still done by the conductor, heap after heap. A thread that conducts or helps is a thread of the collector and
-has no current VM (`ActAsCollectorScope`). The embedder sets its own thread-local VM aside too (`willActAsCollector()`), so that
+has no current VM (`ActAsCollectorScope`), except that of the heap whose caches it finalizes.
+The embedder sets its own thread-local VM aside too (`willActAsCollector()`), so that
 callbacks find what they would on the collector thread. Only `JSLock` itself still names the thread as its owner. A thread near
 the end of its stack neither conducts nor helps.
 
+A pause that follows a concurrent phase which ran out of work may mark for twice as long as all such pauses before it took together,
+so a collection ends however fast the threads dirty their tables.
+
+In a compiled program, a collection that expects to visit `minBytesToMarkInBatches` takes 64 cells at a time, with one fence for all
+of them, and marks their children afterwards (`BatchMarkAppender`), so that its cache misses overlap. `verifyGC` checks the result of
+such a collection, but not each visit. Where `numberOfGCMarkers` defaults to eight (not on Apple silicon), it is raised to half of the
+cores, up to 16. Whatever it is, markers beyond the eighth are only started when there is a gigabyte to visit.
+
+A `WeakMap` with 256 buckets or more is scanned once in a pause, in pieces that the markers share (`LargeWeakMaps`). Later rounds
+and the end of the collection only look at the entries whose keys were not marked then.
+
 While stops keep taking more than a millisecond, the cores are taken to be busy (`coresAreBusy()`): no thread conducts or helps,
-and any thread may use all of eden. That ends after at most 17 quick stops in a row.
+and any thread may use all of eden. That ends after at most 17 quick stops in a row. A straggler has the same effect.
 
 Destructors and weak finalizers run on the thread of the cell's heap, while the others run. The exceptions run in the last pause,
 because they unlink things that threads share: structures, code blocks, executables, symbol tables, and the rare data of structures and functions. A thread

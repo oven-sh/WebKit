@@ -116,6 +116,16 @@ void zeroCachesBeforeFinalize(VM& vm, CollectionScope scope)
     }
 }
 
+// What threads share is in the registry of a home. A view has what its thread also changes while the others run.
+bool canFinalizeInParallel(VM& vm)
+{
+    if (!vm.isThreadVM() || !vm.hasCompiledCode() || SharingCheck::ifRunning() || !vm.aotState().realmsWithBorrowedTables.isEmpty())
+        return false;
+    return std::ranges::all_of(vm.aotState().instances, [&](Instance* instance) {
+        return instance->state->isView() && instance->state->home.instance.vm == &vm.rootVM();
+    });
+}
+
 void finalize(VM& vm, CollectionScope scope)
 {
     if (auto* check = SharingCheck::ifRunning()) [[unlikely]]
