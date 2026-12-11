@@ -113,7 +113,11 @@ public:
         return named && !named->isDictionary();
     }
     uint16_t extraPropertiesCellSize() const { return hasExtraProperties() ? m_extraKeysAndCellSize.extraPropertiesCellSize : 0; }
-    void setSuccessorByPrivateName(VM& vm, CompiledStructure* successor) { m_successorByPrivateName.set(vm, this, successor); }
+    void setSuccessorByPrivateName(VM& vm, CompiledStructure* successor)
+    {
+        if (m_successorByPrivateName.get() != successor)
+            m_successorByPrivateName.set(vm, this, successor);
+    }
     const uint64_t* wordsOfObjectWithoutFields() const { return m_wordsOfObjectWithoutFields; }
     void setWordsOfObjectWithoutFields(const uint64_t* words) { m_wordsOfObjectWithoutFields = words; }
     JSObject* heldExtraProperties() const

@@ -38,6 +38,7 @@
 #include "ObjectAllocationProfileInlines.h"
 #include "ObjectConstructor.h"
 #include "ObjectConstructorInlines.h"
+#include "ProxyObject.h"
 #include <algorithm>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -502,6 +503,7 @@ static void copyDataPropertiesByAnyWay(Instance* instance, JSGlobalObject* globa
             RELEASE_AND_RETURN(scope, defineCopiedProperties());
     }
     countEvent(vm, RuntimeCounterID::CopiesByOrdinaryLookups);
+    SharedCellLocker locker { cellToLock(targetToLock(from)) };
     PropertyNameArrayBuilder names(vm, PropertyNameMode::StringsAndSymbols, PrivateSymbolMode::Exclude);
     from->methodTable()->getOwnPropertyNames(from, globalObject, names, DontEnumPropertiesMode::Include);
     RETURN_IF_EXCEPTION(scope, void());
