@@ -2646,6 +2646,7 @@ private:
     friend class KnownThreading;
     friend class SharedAccessScope;
     friend class SharedAccesses;
+    friend class SharingChecks;
 
     static constexpr uint32_t noOpenEdge = UINT32_MAX;
 
