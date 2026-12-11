@@ -76,7 +76,8 @@ inline Vector<StubOptions> stubOptionVariants()
         variants.append(options);
     }
     variants.append(StubOptions { .targetFeatures = CPUFeatureSet::buildTarget() });
-    variants.append(StubOptions { .usesThreads = true, .sharesPromises = true, .sharesAsyncGenerators = true, .sharesGenerators = true });
+    variants.append(StubOptions { .usesThreads = true });
+    variants.append(StubOptions { .usesThreads = true, .sharesArrays = true, .sharesCollections = true, .sharesObjects = true, .sharesPromises = true, .sharesAsyncGenerators = true, .sharesGenerators = true });
     StubOptions holdsNoBuiltin;
     holdsNoBuiltin.boxedCallsOutOfReach.setAll();
     variants.append(holdsNoBuiltin);
