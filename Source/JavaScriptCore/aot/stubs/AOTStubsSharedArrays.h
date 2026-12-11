@@ -34,12 +34,15 @@ constexpr StubKey getSharedArrayLength() { return StubKey(StubFamily::GetSharedA
 constexpr StubKey tryGetCharactersInSharedMap(bool is8Bit) { return StubKey(StubFamily::TryGetCharactersInSharedMap).withForm(!is8Bit); }
 constexpr StubKey methodOfSharedTable(TableMethod method) { return StubKey(StubFamily::MethodOfSharedTable).withForm(static_cast<uint8_t>(method)); }
 
-// Takes the operands of StepSharedCollection, and answers whether it has read that very entry.
+// Takes the operands of StepSharedCollection.
+enum class SharedTableStep : uint8_t { Unknown, HasThatEntry, IsAtEnd };
 constexpr StubKey tryStepSharedTable(bool isSet) { return StubKey(StubFamily::TryStepSharedTable).withForm(isSet); }
 
-// The boxed size of a pristine Map or Set, and the next value of an iterator over an array. The empty value says nothing.
+// The boxed size of a pristine Map or Set. The empty value says nothing.
 constexpr StubKey findSharedSize() { return StubKey(StubFamily::FindSharedSize); }
-constexpr StubKey tryStepSharedArrayIterator() { return StubKey(StubFamily::TryStepSharedArrayIterator); }
+// The operations StepSharedIterator and NextSetElement. Only with owners.
+constexpr StubKey stepSharedIterator() { return StubKey(StubFamily::StepSharedIterator); }
+constexpr StubKey nextSharedSetElement() { return StubKey(StubFamily::StepSharedIterator).withForm(1); }
 // Ownership::askForTag(), for any cell.
 constexpr StubKey askForTag(bool writes) { return StubKey(StubFamily::AskForTag).withForm(writes); }
 
@@ -57,6 +60,19 @@ void emitLoadSharedLength(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg resu
 // Takes the lock in whichever way it can be had at once. Leaves the indexing byte in `bits`.
 void emitLockForReading(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch, CCallHelpers::JumpList& isHeld);
 void emitUnlockAfterReading(StubAssembler&, GPRReg cell, GPRReg scratch);
+
+// Makes the shared form of a stub out of the code for one thread, which has to load each element once. With Mode::None it emits nothing.
+struct LockOfOperand {
+    enum class Mode : uint8_t { None, Read, Write };
+    static LockOfOperand toReadIf(bool isShared, GPRReg cell) { return { isShared ? Mode::Read : Mode::None, cell }; }
+
+    [[nodiscard]] CCallHelpers::JumpList take(StubAssembler&, GPRReg bits, GPRReg scratch) const;
+    void release(StubAssembler&, GPRReg scratch) const;
+    void releaseAndReturn(StubAssembler&, GPRReg scratch) const;
+
+    Mode mode;
+    GPRReg cell;
+};
 
 // For a cell and a boxed int32, which both stay. Falls through with the word of a data property. That of a vector of doubles is not boxed.
 struct SharedElementSearch {

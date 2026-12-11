@@ -309,7 +309,11 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
         };
         if (m_program.usesThreads && overload.mode == BuiltinCallMode::Call) {
             auto callNative = [&] { return callBuiltinFunction(value, id, boxedReceiver, boxedArguments.span()); };
-            if (std::optional<Boxed> answer = SharedElementEmitter(generator()).tryCallAtomics(value, builtin, boxedArguments.span(), callNative)) {
+            SharedElementEmitter shared(generator());
+        std::optional<Boxed> answer = shared.tryCallAtomics(value, builtin, boxedArguments.span(), callNative);
+        if (!answer)
+            answer = shared.tryAssignToNewObject(value, builtin, boxedArguments.mutableSpan(), callNative);
+        if (answer) {
                 defineResult(*answer);
                 return;
             }

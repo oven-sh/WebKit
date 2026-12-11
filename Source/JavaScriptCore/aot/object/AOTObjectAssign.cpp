@@ -435,10 +435,12 @@ public:
     bool tryRunAsBefore(const AssignmentSource&);
     bool tryRunListingOnce(const AssignmentSource&);
     size_t emptySlotsFilled() const { return m_emptySlotsFilled; }
+    void storeFieldsInFrontOfExtraProperties(uint16_t count) { m_fieldsInFront = count; }
 
 private:
     enum class CountEmptySlots : bool { No, Yes };
     template<CountEmptySlots> bool tryStoreEveryProperty(const AssignmentSource&);
+    bool tryStoreAroundExtraProperties(const AssignmentSource&, const uint64_t* bits);
     bool acceptsObject(AssignmentPlan::FieldStore&, JSObject*);
     bool isAccepted(AssignmentPlan::FieldStore&, JSValue);
 
@@ -448,6 +450,7 @@ private:
     AssignmentPlan& m_plan;
     JSObject* m_extra;
     bool m_didStoreCell { false };
+    uint16_t m_fieldsInFront { 0 };
     size_t m_emptySlotsFilled { 0 };
 };
 
@@ -600,6 +603,24 @@ static ALWAYS_INLINE void* slotIn(const Object& object, Extension* extensionOrNu
     return extensionOrNull ? extensionOrNull->slotOrNull(field.slot.offset) : nullptr;
 }
 
+// It stores all or nothing, since the source is read again if it fails.
+NEVER_INLINE bool FieldStoreRun::tryStoreAroundExtraProperties(const AssignmentSource& source, const uint64_t* bits)
+{
+    if (m_plan.granuleBitsFilled)
+        m_target.ensureExtensionGranules(m_vm, m_plan.granuleBitsFilled);
+    if (m_target.structureID() != m_plan.target || !hasEveryExtraPropertyOfPlan(m_plan, source))
+        return false;
+    unsigned numberStored = 0;
+    for (const AssignmentPlan::FieldStore& store : m_plan.fieldStores) {
+        storeBitsOfWidth(store.width, static_cast<uint8_t*>(slotIn(m_target, store.to->isOutOfLine() ? m_target.extension() : nullptr, *store.to)), *bits++);
+        WTF::compilerFence();
+        if (++numberStored == m_fieldsInFront)
+            RELEASE_ASSERT(storeExtraProperties(m_vm, m_target, m_plan, m_extra, source));
+    }
+    m_vm.writeBarrier(&m_target);
+    return true;
+}
+
 template<FieldStoreRun::CountEmptySlots countEmptySlots>
 ALWAYS_INLINE bool FieldStoreRun::tryStoreEveryProperty(const AssignmentSource& source)
 {
@@ -668,8 +689,12 @@ ALWAYS_INLINE bool FieldStoreRun::tryStoreEveryProperty(const AssignmentSource& 
             return false;
         m_didStoreCell |= store.holdsCell && value.isCell();
     }
-    if (!m_plan.extraPropertyStores.isEmpty() && !storeExtraProperties(m_vm, m_target, m_plan, m_extra, source))
-        return false;
+    if (!m_plan.extraPropertyStores.isEmpty()) {
+        if (m_fieldsInFront) [[unlikely]]
+            return tryStoreAroundExtraProperties(source, bitsOfRun);
+        if (!storeExtraProperties(m_vm, m_target, m_plan, m_extra, source))
+            return false;
+    }
     Extension* targetExtension = nullptr;
     if (m_plan.granuleBitsFilled) {
         m_target.ensureExtensionGranules(m_vm, m_plan.granuleBitsFilled);
@@ -1036,7 +1061,7 @@ static bool tryDescribeNewExtension(VM& vm, MappedCopy& copy, const Object& targ
     return true;
 }
 
-// The stub lets go of a shared source when it gives up, and cannot put back what it has overwritten. The copy would mix the keys of two moments.
+// The stub lets go of a shared source when it gives up. Unless it puts back what it has overwritten, the copy mixes the keys of two moments.
 static bool stubMayOverwriteInVain(const MappedCopy& copy)
 {
     using Kind = MappedCopy::MoveKind;
@@ -1063,8 +1088,13 @@ static bool takesNoFrame(VM& vm, MappedCopy& copy, const Object& target, const O
         return false;
     copy.structureOfTarget = target.structureID();
     copy.structureOfSource = source.structureID();
-    if (!source.mayBeShared() || !stubMayOverwriteInVain(copy))
-        describeMovesForStub(copy);
+    if (source.mayBeShared() && stubMayOverwriteInVain(copy)) {
+        size_t numberOfWords = sizeOfFieldWords(target.layout()) / sizeof(uint64_t);
+        if (numberOfWords > MappedCopy::mostWordsSavedByStub)
+            return true;
+        copy.numberOfWordsSavedByStub = numberOfWords;
+    }
+    describeMovesForStub(copy);
     return true;
 }
 
@@ -1814,6 +1844,21 @@ bool tryAssignFieldsLeavingElementsOut(VM& vm, Object& target, Object& source)
     return tryCopyFieldsLeavingElementsOut<false>(vm, target, source);
 }
 
+// The value of an extra property cannot be read while its object is locked. But new names can be seen, and they all appear at once.
+static std::optional<uint16_t> countFieldsInFrontOfAllNewNames(const AssignmentPlan& plan)
+{
+    std::optional<uint16_t> inFront;
+    uint16_t count = 0;
+    for (uint16_t number : plan.storesInSourceOrder) {
+        if (!(number & AssignmentPlan::isExtraPropertyStore)) {
+            if (number != count++)
+                return std::nullopt;
+        } else if (plan.extraPropertyStores[number & ~AssignmentPlan::isExtraPropertyStore].addsName && std::exchange(inFront, count).value_or(count) != count)
+            return std::nullopt;
+    }
+    return inFront.value_or(0);
+}
+
 // Threads that read without the lock see the stores in their order, and no slot is emptied.
 bool tryAssignPropertiesToOpenObject(VM& vm, Object& target, JSObject* source)
 {
@@ -1841,10 +1886,9 @@ bool tryAssignPropertiesToOpenObject(VM& vm, Object& target, JSObject* source)
 
     // A run stores the fields in their order, but the extra properties before them and the order word behind them.
     uint32_t orderWordBefore = target.orderWord();
-    auto isOverwritten = [&](const AssignmentPlan::FieldStore& store) { return target.isInSlot(*store.to); };
-    bool runsInOrder = plan.fieldStores.isEmpty() || (plan.extraPropertyStores.isEmpty() && std::ranges::all_of(plan.fieldStores, isOverwritten));
-    if (runsInOrder) {
+    if (std::optional<uint16_t> fieldsInFront = countFieldsInFrontOfAllNewNames(plan)) {
         FieldStoreRun run(vm, target, state, plan, extra);
+        run.storeFieldsInFrontOfExtraProperties(*fieldsInFront);
         if (!(plan.orderWordBeforeRun == orderWordBefore ? run.tryRunAsBefore(*assignmentSource) : run.tryRunListingOnce(*assignmentSource)))
             return false;
         if (!target.hasOutOfLineKeyOrder()) {

@@ -575,7 +575,7 @@ static ALWAYS_INLINE OperationReturnType<size_t> assignSource(Instance* instance
     JSObject* from = asObject(source);
     constexpr bool isUnpublished = entry == Entry::operationAOTObjectAssignToUnpublished;
     if (!isUnpublished && takesPropertiesOneByOne(vm, object)) [[unlikely]]
-        OPERATION_RETURN(scope, false);
+        OPERATION_RETURN(scope, PropertyWalk::tryAssign(vm, object, from));
     CellLocker targetLocker { cellToLock(object) };
     SharedCellLocker sourceLocker { cellToLock(from) };
     if (!mayCallGetters && isCompiledObject(from) && PropertyWalk::hasGetterToCall(from))

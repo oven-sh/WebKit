@@ -700,41 +700,6 @@ static void generateFindLength(StubAssembler& jit)
     returnImmediate(jit, JSValue());
 }
 
-// The iterator is locked, and the list is read without its lock. The end is left to the operation.
-static void generateStepOfIterator(StubAssembler& jit)
-{
-    const GPRReg iterator = jit.operand(0);
-    const GPRReg result = jit.result();
-    const GPRReg header = jit.allocateScratch(StubRegister::T9);
-    const GPRReg list = jit.allocateScratch(StubRegister::T10);
-    const GPRReg index = jit.allocateScratch(StubRegister::T11);
-    auto field = [&](JSArrayIterator::Field field) { return Address(iterator, JSArrayIterator::offsetOfInternalField(static_cast<unsigned>(field))); };
-    JumpList failed { jit.branchIfNotType(iterator, JSArrayIteratorType) };
-    failed.append(jit.branch32(CCallHelpers::NotEqual, field(JSArrayIterator::Field::Kind), TrustedImm32(static_cast<int32_t>(IterationKind::Values))));
-    failed.append(Ownership::tryEnterOrLock(jit, iterator, result, header));
-    JumpList failedWithLock;
-    jit.load64(field(JSArrayIterator::Field::Index), index);
-    failedWithLock.append(jit.branchIfNotInt32(index));
-    failedWithLock.append(jit.branchTest32(CCallHelpers::Signed, index));
-    jit.zeroExtend32ToWord(index, index);
-    jit.load64(field(JSArrayIterator::Field::IteratedObject), list);
-    failedWithLock.append(jit.branchIfNotCell(list));
-    failedWithLock.append(jit.branchIfNotType(list, ArrayType));
-    failedWithLock.append(jit.branchTest8(CCallHelpers::NonZero, Address(list, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
-    emitLoadSharedElement(jit, SharedVector::Boxed, list, index, header, result, failedWithLock, failedWithLock);
-    failedWithLock.append(jit.branchTest64(CCallHelpers::Zero, result));
-    jit.add32(TrustedImm32(1), index);
-    boxInt32(jit, index, index);
-    jit.store64(index, field(JSArrayIterator::Field::Index));
-    Ownership::leaveOrUnlock(jit, iterator, header);
-    jit.returnToCaller();
-
-    failedWithLock.link(&jit);
-    Ownership::leaveOrUnlock(jit, iterator, header);
-    failed.link(&jit);
-    returnImmediate(jit, JSValue());
-}
-
 } // namespace SharedArrayStubs
 
 void emitFindOwnSharedElement(StubAssembler& jit, const SharedElementSearch& search, CCallHelpers::JumpList& isDouble, CCallHelpers::JumpList& isAbsent, CCallHelpers::JumpList& isUnknown)
@@ -915,6 +880,30 @@ void emitUnlockAfterReading(StubAssembler& jit, GPRReg cell, GPRReg scratch)
     hasLeft.link(&jit);
 }
 
+CCallHelpers::JumpList LockOfOperand::take(StubAssembler& jit, GPRReg bits, GPRReg scratch) const
+{
+    CCallHelpers::JumpList isInUse;
+    if (mode == Mode::Read)
+        emitLockForReading(jit, cell, bits, scratch, isInUse);
+    else if (mode == Mode::Write)
+        isInUse = Ownership::tryEnterOrLock(jit, cell, bits, scratch);
+    return isInUse;
+}
+
+void LockOfOperand::release(StubAssembler& jit, GPRReg scratch) const
+{
+    if (mode == Mode::Read)
+        emitUnlockAfterReading(jit, cell, scratch);
+    else if (mode == Mode::Write)
+        Ownership::leaveOrUnlock(jit, cell, scratch);
+}
+
+void LockOfOperand::releaseAndReturn(StubAssembler& jit, GPRReg scratch) const
+{
+    release(jit, scratch);
+    jit.returnToCaller();
+}
+
 StubSignature signatureOfGetSharedElement(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A1), gprOf(StubRegister::A2) }); }
 StubSignature signatureOfFindSharedElement(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A1), gprOf(StubRegister::A2) }); }
 StubSignature signatureOfPutSharedElement(StubKey) { return StubSignature::withoutResult({ gprOf(StubRegister::A1), gprOf(StubRegister::A2), gprOf(StubRegister::A3) }); }
@@ -923,7 +912,6 @@ StubSignature signatureOfPopFromSharedArray(StubKey) { return StubSignature::wit
 StubSignature signatureOfTryPutSharedElement(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A1), gprOf(StubRegister::A2), gprOf(StubRegister::A3) }); }
 StubSignature signatureOfGetSharedArrayLength(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A1) }); }
 StubSignature signatureOfFindSharedLength(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A1) }); }
-StubSignature signatureOfTryStepSharedArrayIterator(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::A1) }); }
 StubSignature signatureOfAskForTag(StubKey) { return StubSignature::withoutResult({ gprOf(StubRegister::A1) }); }
 
 void generateGetSharedElement(StubAssembler& jit) { SharedArrayStubs::generateGet(jit); }
@@ -934,7 +922,6 @@ void generatePushToSharedArray(StubAssembler& jit) { SharedArrayStubs::generateP
 void generatePopFromSharedArray(StubAssembler& jit) { SharedArrayStubs::generatePop(jit); }
 void generateTryPutSharedElement(StubAssembler& jit) { SharedArrayStubs::generatePut(jit); }
 void generateGetSharedArrayLength(StubAssembler& jit) { SharedArrayStubs::generateLength(jit); }
-void generateTryStepSharedArrayIterator(StubAssembler& jit) { SharedArrayStubs::generateStepOfIterator(jit); }
 
 void generateAskForTag(StubAssembler& jit)
 {
@@ -959,7 +946,7 @@ bool needsUnsharedOperand(StubKey key, const StubOptions& options)
         CopyObjectFrontEnd, AssignToNewObjectFrontEnd, CopyAllDataProperties,
     };
     static constexpr std::array ofArrays {
-        NewArrayOfList, ArrayPush, ArrayPushOfKnownKind, AppendElements, ListOfIterable, AppendIterable, DestructureIterable,
+        NewArrayOfList, ArrayPush, ArrayPushOfKnownKind, AppendElements, AppendIterable, DestructureIterable,
         ArrayPutAtIndex, StoreWideningIntegers, ArrayPutAtNumber, ReserveArrayCapacity, SetArrayLength, ArrayGetAtIndex, ArrayGetAtNumber,
         ArrayIndexOfString, ArrayIndexOfValue, NewTypedArrayOfArray, ShiftFewElements, ShiftArrayStart, CallWithArray, CallWithWordsAndArray,
         ConstructWithArray, GetLengthAtSite, GetLengthRunningNoCode, LengthIs, ReadLengthAtSite, SearchArray, FilterArray, MapArrayToTest, FoldArray,
@@ -973,15 +960,17 @@ bool needsUnsharedOperand(StubKey key, const StubOptions& options)
     StubFamily family = key.family();
     if (std::ranges::contains(ofBoxedCalls, family) && receiverMayBeShared(static_cast<BoxedCallForm>(key.form()), options))
         return true;
-    if ((family == CallWithArray || family == ConstructWithArray) && (key.form() & formBitOfSharedList))
+    if ((family == CallWithArray || family == CallWithWordsAndArray || family == ConstructWithArray) && (key.form() & formBitOfSharedList))
+        return false;
+    static constexpr std::array withFormsThatLock { AppendElements, AppendIterable, AppendMembers, AppendValuesOfMap, DestructureIterable };
+    if (std::ranges::contains(withFormsThatLock, family) && key.form())
         return false;
     // Only then does it lock.
     if (family == ArraySlice)
         return options.sharesArrays && !Ownership::isOn();
-    bool iteratesCollection = family == NewIterator && key != newIterator(IteratedClass::Array);
     return (options.sharesObjects && std::ranges::contains(ofObjects, family))
         || (options.sharesArrays && std::ranges::contains(ofArrays, family))
-        || (options.sharesCollections && (iteratesCollection || std::ranges::contains(ofCollections, family)));
+        || (options.sharesCollections && std::ranges::contains(ofCollections, family));
 }
 
 bool needsUnsharedOperand(Entry entry, const StubOptions& options)

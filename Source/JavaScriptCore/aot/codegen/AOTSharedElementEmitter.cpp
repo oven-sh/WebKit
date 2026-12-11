@@ -15,6 +15,7 @@
 #include "AOTConstantEmitter.h"
 #include "AOTConversionEmitter.h"
 #include "AOTElementAccessEmitter.h"
+#include "AOTElementEmitterAllocation.h"
 #include "AOTInlineCall.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTSharedFields.h"
@@ -361,19 +362,6 @@ Boxed SharedElementEmitter::pop(const OperationContext& context, CellPointer arr
     return join.finish();
 }
 
-Boxed SharedElementEmitter::remove(const OperationContext& context, CellPointer collection, Boxed key, bool isMap)
-{
-    LBasicBlock done = newBlock();
-    Vector<ValueFromBlock, 2> answers;
-    auto ask = [&](StubKey stub) { answers.append(m_out.anchor(callStub(context, stub, { collection.value(), key.value() }).first)); };
-    if (hasFormOfOwner(context))
-        asOwner(collection, Ownership::Owned::Cell, done, [&](LBasicBlock) { ask(isMap ? mapDelete(KeyComparison::AnyValue) : setDelete(KeyComparison::AnyValue)); });
-    ask(methodOfSharedTable(isMap ? TableMethod::MapDelete : TableMethod::SetDelete));
-    m_out.jump(done);
-    m_out.appendTo(done);
-    return Boxed(m_out.phi(Machine::Int64, answers));
-}
-
 Integer SharedElementEmitter::lengthOf(const OperationContext& context, CellPointer array)
 {
     if (!readsInLine(context))
@@ -524,21 +512,10 @@ void SharedElementEmitter::generateDestructuring(const ValueContext& value)
     }
 
     Pointer buffer = emitter<RuntimeCallEmitter>().uninitializedArgumentBuffer(count);
-    LBasicBlock isFilled = newBlock();
-    if (value->readsListsByIndex() && hasFormOfOwner(value)) {
-        LBasicBlock isOther = newBlock();
-        branchUnless(isCell(iterable), isOther);
-        branchUnless(hasCellType(unboxCell(iterable), ArrayType), isOther);
-        askForTagOf(value, unboxCell(iterable), false);
-        asOwner(unboxCell(iterable), Ownership::Owned::ReadableCell, isFilled, [&](LBasicBlock) {
-            callStub(value, destructureIterable(), { iterable.value(), m_out.constInt32(count), buffer.value() }, { .writesArgumentBuffer = true });
-        });
-        m_out.jump(isOther);
-        m_out.appendTo(isOther);
-    }
-    callVoidOperation(value, RuntimeOperation::DestructureIterable, { iterable, word32(count), buffer });
-    m_out.jump(isFilled);
-    m_out.appendTo(isFilled);
+    if (value->readsListsByIndex() && Ownership::isOn())
+        callStub(value, destructureIterable(LockedOperand::Source), { iterable.value(), m_out.constInt32(count), buffer.value() }, { .writesArgumentBuffer = true });
+    else
+        callVoidOperation(value, RuntimeOperation::DestructureIterable, { iterable, word32(count), buffer });
     for (uint32_t i = 0; i < count; ++i)
         taken[i].append(m_out.anchor(resultInBuffer(buffer, i).value()));
     m_out.jump(done);
@@ -694,38 +671,50 @@ std::optional<Boxed> SharedElementEmitter::tryCallAtomics(const ValueContext& va
     return join.finish();
 }
 
-bool SharedElementEmitter::isFirstUseOfNewObject(const Code& code, ValueID use, ValueID operand)
+static constexpr OpcodeSet appendsOfSharedSources { Opcode::AppendElements, Opcode::AppendIterable, Opcode::AppendMembers, Opcode::AppendValuesOfMap };
+
+bool SharedElementEmitter::isUnpublishedAt(const OperationContext& use, ValueID operand) const
 {
-    const ValueID object = underlyingCellOf(code, operand);
-    if (!use || code.at(object).opcode != Opcode::NewObject)
+    static constexpr OpcodeSet makers { Opcode::NewObject, Opcode::NewDictionary, Opcode::NewArray };
+    static constexpr OpcodeSet keepFirstOperand = appendsOfSharedSources | OpcodeSet { Opcode::AppendElement, Opcode::AppendHole, Opcode::GetArrayLength, Opcode::CopyDataProperties };
+    const ValueID object = underlyingCellOf(m_code, operand);
+    if (!makers.contains(operationAt(object).opcode))
         return false;
-    BlockID block = code.blockOf(use);
-    std::span<const ValueID> values = code.valuesOf(block);
-    values = values.first(std::ranges::find(values, use) - values.begin());
+    auto countUsesBy = [&](const Instruction& user) {
+        unsigned count = 0;
+        user.forEachChild([&](ValueID child) { count += underlyingCellOf(m_code, child) == object; });
+        return count;
+    };
+
+    BlockID block = use.valueID() ? m_code.blockOf(use.valueID()) : use.block();
+    std::span<const ValueID> values = m_code.valuesOf(block);
+    values = values.first(std::ranges::find(values, use.valueID()) - values.begin());
     constexpr unsigned mostBlocks = 8;
     for (unsigned count = 0; count < mostBlocks; ++count) {
-        for (ValueID earlier : values | std::views::reverse) {
-            if (earlier == object)
+        for (ValueID id : values | std::views::reverse) {
+            if (id == object)
                 return true;
-            bool takesObject = false;
-            code.at(earlier).forEachChild([&](ValueID child) { takesObject |= underlyingCellOf(code, child) == object; });
-            if (takesObject && underlyingCellOf(code, earlier) != object)
+            const Operation& earlier = operationAt(id);
+            const unsigned harmlessUses = keepFirstOperand.contains(earlier.opcode) && underlyingCellOf(m_code, earlier.operand(0)) == object;
+            if (countUsesBy(earlier) > harmlessUses && underlyingCellOf(m_code, id) != object)
                 return false;
         }
-        const Block& current = code.at(block);
-        if (current.isEntry || current.isHandlerBlock() || !current.parameters().empty() || !current.firstEdgeIn() || code.at(current.firstEdgeIn()).nextInto())
+        const Block& current = m_code.at(block);
+        if (current.isEntry || current.isHandlerBlock() || !current.parameters().empty() || !current.firstEdgeIn() || m_code.at(current.firstEdgeIn()).nextInto())
             return false;
-        block = code.at(current.firstEdgeIn()).from;
-        values = code.valuesOf(block);
+        block = m_code.at(current.firstEdgeIn()).from;
+        // A call in line that has missed has handed out nothing.
+        const Terminator& terminator = m_code.at(block).terminator;
+        if (countUsesBy(terminator) && (terminator.kind != TerminatorKind::TryCallInline || terminator.edge(0) == current.firstEdgeIn()))
+            return false;
+        values = m_code.valuesOf(block);
     }
     return false;
 }
 
-std::optional<Boxed> SharedElementEmitter::tryAssignToNewObject(const ValueContext& call, std::span<Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction)
+std::optional<Boxed> SharedElementEmitter::tryAssignToNewObject(const ValueContext& call, BuiltinID builtin, std::span<Boxed> arguments, NOESCAPE const ScopedLambda<Boxed()>& callFunction)
 {
-    const Type callee = typeOf(call->calleeOperand());
-    const BuiltinID builtin = callee.isObject() ? singleBuiltinOf(types(), callee) : BuiltinID();
-    if (!builtin || m_program.builtins().canonicalID(builtin) != Builtins::ObjectAssign || arguments.size() < 2 || argumentsLentBy(m_code, call.value()) || !isFirstUseOfNewObject(m_code, call.id(), call->argumentsOperands()[0]))
+    if (!builtin || m_program.builtins().canonicalID(builtin) != Builtins::ObjectAssign || arguments.size() < 2 || !isUnpublishedAt(call, call->argumentsOperands()[0]))
         return std::nullopt;
     Join<Boxed> join(m_out);
     Join<Word32> givesUpAt(m_out);
@@ -756,8 +745,10 @@ void SharedElementEmitter::generateStep(const ValueContext& value)
     std::array<Operand, 4> arguments { owner, table, entry, buffer };
     LBasicBlock callsOperation = newBlock();
     LBasicBlock hasStepped = newBlock();
-    branchUnless(Condition(m_out.notZero64(callStub(value, tryStepSharedTable(value.opcode() != Opcode::MapNext), { owner.value(), table.value(), entry.value(), buffer.value() }).first)), callsOperation);
-    auto hasEntryByStub = m_out.anchor(boolean(true).value());
+    Integer answer(callStub(value, tryStepSharedTable(value.opcode() != Opcode::MapNext), { owner.value(), table.value(), entry.value(), buffer.value() }).first);
+    static_assert(!static_cast<int>(SharedTableStep::Unknown));
+    branchUnless(isNotZero(answer), callsOperation);
+    auto hasEntryByStub = m_out.anchor(equal(answer, integer(static_cast<int>(SharedTableStep::HasThatEntry))).value());
     auto entryByStub = m_out.anchor(entry.value());
     m_out.jump(hasStepped);
 
@@ -774,6 +765,32 @@ void SharedElementEmitter::generateStep(const ValueContext& value)
     defineResults(value, results.span());
 }
 
+bool SharedElementEmitter::tryAppendUnderOneLock(const ValueContext& value)
+{
+    const Opcode opcode = value.opcode();
+    if (!Ownership::isOn() || !appendsOfSharedSources.contains(opcode))
+        return false;
+    const ValueID target = value->arrayOperand();
+    const bool isIterable = opcode == Opcode::AppendIterable;
+    auto source = [&] { return isIterable ? in<Boxed>(value->iterableOperand()).value() : in<CellPointer>(value->sourceOperand()).value(); };
+    if (const Operation& literal = operationAt(target); literal.opcode == Opcode::NewArray && ArrayAllocationEmitter(generator()).isLeftToListCall(value.block(), target, literal)) {
+        if (isIterable)
+            generator().nameAgain(target, callStub(value, listOfIterable(), { source() }).first);
+        return true;
+    }
+
+    // An iterable is only appended to a literal that is still being filled.
+    LockedOperand locked = LockedOperand::Source;
+    if (!isIterable && !isUnpublishedAt(value, target)) {
+        if (opcode != Opcode::AppendElements || !isUnpublishedAt(value, value->sourceOperand()))
+            return false;
+        locked = LockedOperand::Target;
+    }
+    StubKey stub = isIterable ? appendIterable(locked) : opcode == Opcode::AppendElements ? appendElements(locked) : opcode == Opcode::AppendMembers ? appendMembers(locked) : appendValuesOfMap(locked);
+    callStub(value, stub, { in<CellPointer>(target).value(), source() });
+    return true;
+}
+
 void SharedElementEmitter::generate(const ValueContext& value)
 {
     const Opcode opcode = value.opcode();
@@ -781,7 +798,7 @@ void SharedElementEmitter::generate(const ValueContext& value)
     auto array = [&] { return in<CellPointer>(value->arrayOperand()); };
     auto appendSource = [&](RuntimeOperation operation) { callVoidOperation(value, operation, { array(), in<CellPointer>(value->sourceOperand()) }); };
 
-    if (hints.contains(opcode))
+    if (hints.contains(opcode) || tryAppendUnderOneLock(value))
         return;
 
     LBasicBlock done = nullptr;
@@ -798,16 +815,6 @@ void SharedElementEmitter::generate(const ValueContext& value)
             askForTagOf(value, source, false);
             askForTagOf(value, list, true);
             asOwner(source, ReadableCell, done = newBlock(), [&](LBasicBlock) { callStub(value, appendElements(), { list.value(), source.value() }); }, list);
-        } else if (opcode == Opcode::AppendIterable) {
-            // The list is a literal that is still being filled.
-            Boxed iterable = in<Boxed>(value->iterableOperand());
-            CellPointer list = array();
-            LBasicBlock isOther = newBlock();
-            branchUnless(isCell(iterable), isOther);
-            askForTagOf(value, unboxCell(iterable), false);
-            asOwner(unboxCell(iterable), ReadableCell, done = newBlock(), [&](LBasicBlock) { callStub(value, appendIterable(), { list.value(), iterable.value() }); });
-            m_out.jump(isOther);
-            m_out.appendTo(isOther);
         } else if (opcode == Opcode::AppendElement) {
             LBasicBlock asksStub = newBlock();
             appendOrElse(array(), vectorThatTakes(std::array { value->valueOperand() }), std::array { storedValue(value, value->valueOperand()) }, asksStub);
@@ -868,6 +875,8 @@ void SharedElementEmitter::generate(const ValueContext& value)
         generateDestructuring(value);
     else if (opcode == Opcode::CollectionTable)
         define(value, tableOf(value));
+    else if (opcode == Opcode::NextSetElement && Ownership::isOn())
+        define(value, Boxed(callStub(value, nextSharedSetElement(), { in<Boxed>(value->iteratorOperand()).value() }).first));
     else if (opcode == Opcode::NextSetElement)
         define(value, callOperation<Boxed>(value, RuntimeOperation::NextSetElement, { in<Boxed>(value->iteratorOperand()) }));
     else {
@@ -971,7 +980,7 @@ bool SharedElementEmitter::tryGenerate(const InlineCall& call)
     else if (isOneOf(MapHas, SetHas))
         finish(call, unboxBoolean(callWithKey(TableMethod::MapHas)));
     else if (isOneOf(MapDelete, SetDelete))
-        finish(call, unboxBoolean(remove(context, receiver(), argument(0), builtin == MapDelete)));
+        finish(call, unboxBoolean(callWithKey(builtin == MapDelete ? TableMethod::MapDelete : TableMethod::SetDelete)));
     else if (builtin == MapSet) {
         callStub(context, methodOfSharedTable(TableMethod::MapSet), { receiver().value(), argument(0).value(), argument(1).value() });
         finish(call, receiver());
@@ -987,9 +996,7 @@ bool SharedElementEmitter::tryGenerate(const InlineCall& call)
     } else if (isOneOf(MapClear, SetClear)) {
         callVoidOperation(context, builtin == MapClear ? RuntimeOperation::MapClear : RuntimeOperation::SetClear, { receiver() });
         finishWithUndefined(call);
-    } else if (isOneOf(MapIterator, SetIterator))
-        finish(call, callOperation<CellPointer>(context, builtin == MapIterator ? RuntimeOperation::NewMapIterator : RuntimeOperation::NewSetIterator, { receiver(), word32(call.parameterWord(0)) }));
-    else if (builtin == WeakMapGet) {
+    } else if (builtin == WeakMapGet) {
         Boxed found = findWeakly();
         finish(call, select(isNotEmpty(found), found, undefined()));
     } else if (isOneOf(WeakMapHas, WeakSetHas))

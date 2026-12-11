@@ -13,6 +13,7 @@
 #include "AOTElementEmitterAllocation.h"
 #include "AOTForInEmitter.h"
 #include "AOTGuardEmitter.h"
+#include "AOTOwnership.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTStubsArrays.h"
 #include "AOTStubsCollections.h"
@@ -107,8 +108,7 @@ void ExpandedIterationEmitter::generateReserveTableCapacity(const ValueContext& 
 void ExpandedIterationEmitter::generateStepSharedIterator(const ValueContext& value)
 {
     Boxed iterator = in<Boxed>(value->iteratorOperand());
-    Boxed element(callStub(value, tryStepSharedArrayIterator(), { iterator.value() }).first);
-    define(value, either<Boxed>(isNotEmpty(element), [&] { return element; }, [&] { return callOperation<Boxed>(value, RuntimeOperation::StepSharedIterator, { iterator }); }));
+    define(value, Ownership::isOn() ? Boxed(callStub(value, stepSharedIterator(), { iterator.value() }).first) : callOperation<Boxed>(value, RuntimeOperation::StepSharedIterator, { iterator }));
 }
 
 void ExpandedIterationEmitter::generateNextSetElement(const ValueContext& value)

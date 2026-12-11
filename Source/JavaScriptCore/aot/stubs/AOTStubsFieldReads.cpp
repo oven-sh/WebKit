@@ -14,11 +14,13 @@
 #include "AOTCompiledStructure.h"
 #include "AOTInstance.h"
 #include "AOTLayoutData.h"
+#include "AOTOwnership.h"
 #include "AOTRuntimeTable.h"
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
 #include "AOTStubsBarriers.h"
 #include "AOTStubsPropertyExtraProperties.h"
+#include "AOTStubsSharedArrays.h"
 #include "AOTVector.h"
 #include "Allocator.h"
 #include "Butterfly.h"
@@ -658,7 +660,8 @@ static void loadHolderOfNamesWithoutField(StubAssembler& jit, GPRReg object, GPR
 
 PreludeExit emitPrivateSetPrelude(StubAssembler& jit)
 {
-    if (jit.options().sharesObjects)
+    const bool isShared = jit.options().sharesObjects;
+    if (isShared && !Ownership::isOn())
         return PreludeExit::CallsOperation;
     if (!canHavePreludeWithScratches(jit))
         return PreludeExit::CallsOperation;
@@ -679,16 +682,22 @@ PreludeExit emitPrivateSetPrelude(StubAssembler& jit)
 
     return emitPreludeWithScratches(jit, { StubRegister::T13, StubRegister::T11, StubRegister::T12, firstStubOperandRegister }, [&](JumpList& callsOperation) {
         callsOperation.append(jit.branchIfNotCell(object));
-        loadHolderOfNamesWithoutField(jit, object, owner, storage, location, callsOperation);
+        // It covers the extra properties too.
+        const LockOfOperand lock { isShared ? LockOfOperand::Mode::Write : LockOfOperand::Mode::None, object };
+        if (isShared)
+            callsOperation.append(jit.branchIfNotObject(object));
+        callsOperation.append(lock.take(jit, owner, storage));
+        JumpList givesUp;
+        loadHolderOfNamesWithoutField(jit, object, owner, storage, location, givesUp);
 
         jit.load64(slotOfButterfly(token, ClassToken::knownStructuresSlot), records);
-        callsOperation.append(jit.branchTest64(CCallHelpers::Zero, records));
+        givesUp.append(jit.branchTest64(CCallHelpers::Zero, records));
         jit.zeroExtend32ToWord(field, location);
         jit.lshift64(TrustedImm32(shiftOfRecordsOfField), location);
         jit.addPtr(location, records);
         jit.load32(Address(owner, JSCell::structureIDOffset()), storage);
         Jump isFirst = jit.branch32(CCallHelpers::Equal, storage, slotOfButterfly(records, ClassToken::StructureNumber));
-        callsOperation.append(jit.branch32(CCallHelpers::NotEqual, storage, slotOfButterfly(records, ClassToken::slotsPerRecord + ClassToken::StructureNumber)));
+        givesUp.append(jit.branch32(CCallHelpers::NotEqual, storage, slotOfButterfly(records, ClassToken::slotsPerRecord + ClassToken::StructureNumber)));
         jit.addPtr(TrustedImm32(bytesOfRecord), records);
         isFirst.link(&jit);
         if (jit.options().usesThreads)
@@ -697,10 +706,10 @@ PreludeExit emitPrivateSetPrelude(StubAssembler& jit)
         jit.load32(slotOfButterfly(records, ClassToken::LocationOfBrand), location);
         Jump needsNoBrand = jit.branchTest32(CCallHelpers::Zero, location);
         loadAtLocation(jit, owner, location, storage, location);
-        callsOperation.append(jit.branch64(CCallHelpers::NotEqual, location, token));
+        givesUp.append(jit.branch64(CCallHelpers::NotEqual, location, token));
         needsNoBrand.link(&jit);
         if (!leavesThroughBarrier)
-            callsOperation.append(branchIfBarrierIsNeeded(jit, owner, storage));
+            givesUp.append(branchIfBarrierIsNeeded(jit, owner, storage));
 
         jit.load32(slotOfButterfly(records, ClassToken::LocationOfValue), location);
         jit.signExtend32ToPtr(location, location);
@@ -709,6 +718,14 @@ PreludeExit emitPrivateSetPrelude(StubAssembler& jit)
         jit.loadPtr(Address(owner, JSObject::butterflyOffset()), storage);
         isInObject.link(&jit);
         jit.store64(value, BaseIndex(storage, location, CCallHelpers::TimesOne));
+        if (!isShared)
+            return callsOperation.append(givesUp);
+        lock.release(jit, storage);
+        Jump isStored = jit.jump();
+        givesUp.link(&jit);
+        lock.release(jit, storage);
+        callsOperation.append(jit.jump());
+        isStored.link(&jit);
     }, [&] {
         jit.jumpToStub(writeBarrier());
     });

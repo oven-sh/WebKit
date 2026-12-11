@@ -25,6 +25,7 @@
 #include "AOTInstanceLayout.h"
 #include "AOTNameClass.h"
 #include "AOTOperatorEmitter.h"
+#include "AOTOwnership.h"
 #include "AOTPropertyCachesFront.h"
 #include "AOTPropertyCachesWords.h"
 #include "AOTResolvedCallEmitter.h"
@@ -2030,6 +2031,12 @@ void AccessEmitter::generatePropGet(const ValueContext& value)
     define(value, getNamedProperty(value));
 }
 
+const AccessEmitter::SharedMethodRead* AccessEmitter::findSharedMethodRead(ValueID readOrPattern) const
+{
+    size_t index = m_sharedMethodReads.reverseFindIf([&](const SharedMethodRead& method) { return method.read == readOrPattern || method.pattern == readOrPattern; });
+    return index == notFound ? nullptr : &m_sharedMethodReads[index];
+}
+
 bool AccessEmitter::isNameOfWrittenMethod(PropertyKeyID key) const
 {
     return m_facts.linked().keysOfMembers[static_cast<size_t>(ClassSide::Prototype)].get(key.index()) || m_plan.slots().someLayoutHasField(key);
@@ -2049,8 +2056,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES std::optional<Boxed> AccessEmitter::lookWhetherRe
     if (call.opcode != Opcode::Call || !call.methodOfReceiverAsMade())
         return std::nullopt;
     // Other code has stubs that read and call at once.
-    const bool isShared = read->isShared();
-    if (isShared != call.isShared() || (isShared && m_program.admitsReplacedBuiltins))
+    const bool isShared = read->isShared() || call.isShared();
+    if (isShared && m_program.admitsReplacedBuiltins)
         return std::nullopt;
     if (call.methodIsNamedByKeyAlone() && (liesInThread(key) || (!isShared && isNameOfWrittenMethod(key))))
         return std::nullopt;
@@ -2073,18 +2080,25 @@ ALWAYS_INLINE_INTO_OTHER_FILES std::optional<Boxed> AccessEmitter::lookWhetherRe
     CallEmitter& calls = emitter<CallEmitter>();
     const unsigned count = static_cast<unsigned>(call.argumentsOperands().size());
     std::optional<BuiltinBoxedStub> boxedCall = m_program.builtins().boxedCallStubOf(call.methodOfReceiverAsMade());
-    if (!boxedCall || !servesCallsByName(*boxedCall, count) || !cellTypesOfReceiversOf(*boxedCall))
+    if (!boxedCall || !servesCallsByName(*boxedCall, count) || (!isShared && !cellTypesOfReceiversOf(*boxedCall)))
         return std::nullopt;
     const bool receiverIsProven = calls.isProvenReceiverOf(*boxedCall, typeOf(read->objectOperand()));
-    if (receiverIsProven && !looksWhetherReceiverIsAsMade(*boxedCall))
+    if (!isShared && receiverIsProven && !looksWhetherReceiverIsAsMade(*boxedCall))
         return std::nullopt;
     if (calls.mayForwardCallToReceiver(call) || argumentsLentBy(m_code, call))
         return std::nullopt;
     if (isShared) {
+        ValueID pattern = findPatternLeftToCall(read);
+        if (pattern && (call.thisValueOperand() == call.argumentsOperands()[0] || std::ranges::contains(call.argumentsOperands().subspan(1), call.argumentsOperands()[0])))
+            pattern = { };
+        const StubKey stubOfCall = pattern ? callUnreadMethodWithSharedPattern(*boxedCall, count) : callSharedMethodThatMayBeUnread(*boxedCall, count);
+        if (inputs().stubCatalog.summaryOf(stubOfCall).needsUnsharedOperand)
+            return std::nullopt;
         std::optional<NumberedImmediate> answers = comesAgain(read) && m_code.at(read.block()).frequency != BlockFrequency::Rare ? answersAtSite(read, key, SiteUse::Read) : std::nullopt;
         if (!answers)
             return std::nullopt;
         m_methodsThatMayBeUnread.set(read.id().index());
+        m_sharedMethodReads.append({ read.id(), pattern, stubOfCall });
         StubKey looks = readSharedMethodUnlessReceiverFindsIt(*boxedCall, m_plan.slots().someLayoutWrittenInHasField(m_program.at(m_unit.function).module, key));
         return Boxed(callStub(read, looks, { in<Boxed>(read->objectOperand()).value() }, { .numberedImmediate = *answers }).first);
     }
