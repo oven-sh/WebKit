@@ -1638,7 +1638,7 @@ bool Walker::isCarriedFieldOfDoubles(Reference value) const
 
 void Walker::requestCarriedField(Reference object, PropertyKeyID key, Reference before, VariableID staticField, Reference stored)
 {
-    if (accessesSharedState())
+    if (accessesSharedState() || isInBurst(*this))
         return;
     if (!before || !before.isValue() || m_code.isConstant(before.id()) || m_isBuildingInPlace || isUnderHandler() || hasStringsInBuilders() || !has(Mechanism::LoopInvariants) || !has(Mechanism::Folding))
         return;
@@ -2343,6 +2343,8 @@ std::optional<Walker::CarriedUpdate> Walker::findCarriedUpdate(ValueID read, Val
 
 void Walker::carryUpdate(ValueID read, ValueID store, Reference array, Reference key, Reference bits)
 {
+    if (isInBurst(*this))
+        return;
     if (!array || !array.isValue() || !key || !key.isValue() || !bits || !bits.isValue() || hasFailed() || isUnreachable())
         return;
     if (representationOf(key) != Representation::Int32 || representationOf(bits) != Representation::Int32)
@@ -2402,6 +2404,7 @@ void Walker::carryReadElement(const BodyValue& read, Reference array, Reference 
 
 void Walker::carryElement(const RecurringAccess& access, const BodyValue& store, Reference array, Reference stored, bool mayRequest)
 {
+    mayRequest &= !isInBurst(*this);
     const ElementRecurrences& recurrences = elementRecurrences();
     const RecurringAccess* recurrence = &access;
     std::span<const RecurringAccess> reads = std::ranges::equal_range(recurrences.reads, keyOfRecurrence(*recurrence), { }, keyOfRecurrence);

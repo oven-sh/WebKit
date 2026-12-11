@@ -345,7 +345,7 @@ static FieldsOfLayoutRecord collectFieldsOfLayoutRecord(const TableEncoder& enco
         bool rawSlotTakesUndefinedAndNull = slot.typeOfRawValue && slot.type && !(Typed::Primitive::UndefinedOrNull & ~program.at(slot.type).primitives);
         data.slotHoldsUndefinedAndNull = (facts.facts.contains(Typed::FieldFact::SlotHoldsUndefinedAndNull) || rawSlotTakesUndefinedAndNull) && !slot.provenType;
         data.flags = flagsOfFieldInLayoutRecord(field, facts, slot);
-        if (!data.isHeldFilled && !data.isFilledAtBirth && traitsOf(slot.representation).hasAbsent && Typed::isSharedAndDeletedInSight(program, encoder.facts, { id, index }))
+        if (!data.isHeldFilled && !data.isFilledAtBirth && traitsOf(slot.representation).hasAbsent && Typed::isSharedAndDeletedInSight(program, encoder.facts, { id, index }, field.key))
             data.flags |= fieldIsDeletedUnderLock;
         if (slot.holdsAccessor && field.key && Typed::takesAccessorsOfLibraryAlone(program, encoder.plan.slots(), id, field.key))
             data.flags |= fieldTakesAccessorsOfLibraryAlone;

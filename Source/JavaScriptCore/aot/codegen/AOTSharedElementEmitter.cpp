@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 
 #include "AOTBuiltinCallEmitter.h"
+#include "AOTBurstEmitter.h"
 #include "AOTClosuresLent.h"
 #include "AOTConstantEmitter.h"
 #include "AOTConversionEmitter.h"
@@ -518,6 +519,8 @@ void SharedElementEmitter::checkLoads(const OperationContext& context, unsigned 
 
 void SharedElementEmitter::checkCall(const OperationContext& context, StubKey key, std::optional<AOT::Entry> operation)
 {
+    if (operation == AOT::Entry::operationAOTConvertToDoubleStorage)
+        return;
     const StubCatalog& catalog = inputs().stubCatalog;
     if (operation ? needsUnsharedOperand(*operation, catalog.options()) : catalog.summaryOf(key).needsUnsharedOperand)
         reportUnsafeSharedAccess(generator(), context, operation ? nameOf(*operation) : descriptorOf(key.family()).name);
