@@ -15,6 +15,7 @@
 #include "AOTStubsBarriers.h"
 #include "AOTStubsField.h"
 #include "AOTStubsKeyed.h"
+#include "AOTStubsObjectCopy.h"
 #include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyAccessors.h"
 #include "AOTStubsPropertyExtraProperties.h"
@@ -170,7 +171,6 @@ private:
         jit.moveDoubleTo64(nameOfKey, T10);
         jit.move(receiver, object);
         Jump isOrdinary = jit.branchIfNotType(receiver, CompiledObjectType);
-        findsNothing.append(branchIfSlimObject(jit, receiver));
         findsNothing.append(jit.branchTest32(CCallHelpers::Zero, Address(receiver, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)));
         if (stores)
             findsNothing.append(jit.branchTest32(CCallHelpers::NonZero, Address(receiver, offsetOfOrderWord), TrustedImm32(orderWordHasFieldOutsideSlot | orderWordIntegrityBits)));
@@ -408,7 +408,10 @@ void Access::store(PutMode mode)
 
     Jump keyIsNoCell = namedBy == NamedBy::Key ? jit.branchIfNotCell(name) : Jump();
     JumpList hasNoSlot;
-    findSlotOfCell(accessFor(mode), hasNoSlot);
+    slowPath.append(jit.branchIfNotCell(receiver));
+    if (namedBy == NamedBy::Number && jit.options().hasOneInstance && Ownership::isOn())
+        storeFieldByTableAsOwner(jit, { .receiver = receiver, .name = name, .index = T14, .table = header, .nameHasColumn = false, .receiverIsCell = true }, value, T10, operationFor(mode));
+    findSlot(accessFor(mode), Address(receiver, JSCell::structureIDOffset()), hasNoSlot);
 
     armFor({ Slot::Kind::Value }, [&](const CachedSlot& slot) {
         lock();
@@ -837,6 +840,16 @@ void generateCallForSharedObject(StubAssembler& jit)
     if (jit.key() == callForSharedObject(OperationOnSharedObject::CopyAllDataProperties)) {
         for (StubRegister exclusion : { StubRegister::A3, StubRegister::A4, StubRegister::A5 })
             jit.move(CCallHelpers::TrustedImm32(0), jit.allocateScratch(exclusion));
+    }
+    if (Ownership::isOn()) {
+        if (operation.entry == Entry::operationAOTCopyDataProperties)
+            return emitCopyDataPropertiesOfSharedObject(jit);
+        if (operation.entry == Entry::operationAOTCopyObject)
+            return generateCopyObjectFrontEnd(jit);
+        if (operation.entry == Entry::operationAOTAssignToNewObject)
+            return generateAssignToNewObjectFrontEnd(jit);
+        if (operation.entry == Entry::RawCopyObjectAndDefine)
+            return generateCopyObjectAndDefineFrontEnd(jit);
     }
     jit.callOperationAndReturn(operation.entry, { .returns = operation.hasResult ? OperationCall::Returns::Value : OperationCall::Returns::Void });
 }

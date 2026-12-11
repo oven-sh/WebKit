@@ -56,6 +56,7 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
         result.activity += carrier.m_numberOfEntries + carrier.m_numberOfStartedThreads;
         if (isWanted) {
             ++result.numberWithNews;
+            result.rootHasNews |= !index;
             if (!result.due && ((inbox & ThreadCarrier::isUrgentBit) || carrier.m_sightingOfNews.age(carrier.m_numberOfEntries, now) >= timeForHandOff))
                 result.due = &carrier;
         }
@@ -89,7 +90,10 @@ bool ThreadCarrierPool::canHost(const Survey& survey) const
 
 bool ThreadCarrierPool::hasFreeCore(const Survey& survey) const
 {
-    return survey.numberOfRunning + !m_root.isInBlockingCall() < m_numberOfCores;
+    // Without lending, a carrier with news is waiting for a core for its own worker.
+    bool rootRuns = !m_root.isInBlockingCall();
+    unsigned waiting = m_lends.load() ? 0 : survey.numberWithNews - (rootRuns && survey.rootHasNews);
+    return survey.numberOfRunning + rootRuns + waiting < m_numberOfCores;
 }
 
 size_t ThreadCarrierPool::numberOfWorkersNeeded(const Survey& survey) const

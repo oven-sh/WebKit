@@ -690,6 +690,8 @@ struct ThinSummary : SummaryWithoutLists {
     struct NameThatLoaderTakes {
         uint32_t read { 0 };
         VariableID variable;
+        // If the module's value is a literal with this key: what the literal holds there flows into the variable too.
+        PropertyKeyID keyInLiteral { };
     };
 
     struct Inspection {

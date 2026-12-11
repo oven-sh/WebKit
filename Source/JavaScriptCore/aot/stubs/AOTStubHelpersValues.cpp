@@ -399,30 +399,6 @@ JumpList branchIfNotCompiledObjectOfThisImage(StubAssembler& jit, GPRReg cell)
     return isNot;
 }
 
-static_assert(shapeWordOf(maxNumberOfShapes) >> 24 == UINT8_MAX);
-
-Jump branchIfHasShapeWord(StubAssembler& jit, GPRReg cell)
-{
-    if (jit.bindingPolicy().hasSlimObjects)
-        return jit.branch8(CCallHelpers::Equal, Address(cell, offsetOfTopByteOfShapeWord), TrustedImm32(-1));
-    return jit.branchTest8(CCallHelpers::NonZero, Address(cell, offsetOfTopByteOfShapeWord), TrustedImm32(compiledObjectShapeBit >> 24));
-}
-
-Jump branchUnlessHasShapeWord(StubAssembler& jit, GPRReg cell)
-{
-    if (jit.bindingPolicy().hasSlimObjects)
-        return jit.branch8(CCallHelpers::NotEqual, Address(cell, offsetOfTopByteOfShapeWord), TrustedImm32(-1));
-    return jit.branchTest8(CCallHelpers::Zero, Address(cell, offsetOfTopByteOfShapeWord), TrustedImm32(compiledObjectShapeBit >> 24));
-}
-
-JumpList branchIfSlimObject(StubAssembler& jit, GPRReg compiledObject)
-{
-    JumpList isSlim;
-    if (jit.bindingPolicy().hasSlimObjects)
-        isSlim.append(jit.branchTest8(CCallHelpers::Zero, Address(compiledObject, offsetOfTopByteOfShapeWord), TrustedImm32(bitThatSlimObjectsLack >> 24)));
-    return isSlim;
-}
-
 void loadCellVM(StubAssembler& jit, GPRReg cellAndResult)
 {
     Jump isPreciseAllocation = jit.branchTestPtr(CCallHelpers::NonZero, cellAndResult, TrustedImm32(PreciseAllocation::halfAlignment));

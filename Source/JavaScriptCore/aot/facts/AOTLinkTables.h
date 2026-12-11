@@ -151,9 +151,6 @@ struct LinkedLayout {
     bool prototypesGetUnknownNames { true };
     bool hasConstructorFunctionInRow { true };
     bool isFilledUnderComputedKeys { false };
-    // Hints: its objects were joined with others until Link no longer told them apart, or something goes through their keys or values.
-    bool isKnownByFamily { true };
-    bool isListed { true };
     bool isExtendedAlone { true };
     bool instancesAreLaidAsPrototypes { false };
     bool onlyOwnObjectsStandBelowPrototype { false };

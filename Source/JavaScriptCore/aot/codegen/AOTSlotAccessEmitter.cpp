@@ -11,7 +11,6 @@
 #include "AOTAccessEmitter.h"
 #include "AOTAccessPlan.h"
 #include "AOTBarrierEmitter.h"
-#include "AOTBodyIndex.h"
 #include "AOTCellAllocationEmitter.h"
 #include "AOTCellFormat.h"
 #include "AOTCompiledStructure.h"
@@ -32,9 +31,9 @@
 #include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyKeys.h"
 #include "AOTStubsSharedProperties.h"
+#include "AOTSweep.h"
 #include "AOTThrowEmitter.h"
 #include "AOTTypeArena.h"
-#include "CCallHelpers.h"
 #include "GetterSetter.h"
 #include "JSCJSValueInlines.h"
 #include "JSGlobalObject.h"
@@ -566,43 +565,6 @@ bool SlotAccessEmitter::readsNarrowInteger(const Operation& read) const
     return slotAccessFindsSlot(access) && access.slot.representation == SlotRepresentation::OptionalInt32 && !access.slot.isOutOfLine();
 }
 
-#if CPU(X86_64)
-// A search may have two such calls too, but makes only one of them.
-static bool callsItselfTwice(const Facts& facts, FunctionID function)
-{
-    constexpr uint32_t mostValuesOfSmallFunction = 200;
-    const BodyIndex& body = facts.bodies().at(function);
-    if (body.numberOfValues() > mostValuesOfSmallFunction)
-        return false;
-    Vector<BlockID, 4> blocksOfCalls;
-    for (BlockID block : body.blocksInDominatorOrder()) {
-        for (BodyValue call : body.block(block).values()) {
-            if (call.opcode() == Opcode::CallDirect ? call.function() != function : call.opcode() != Opcode::Call || facts.linked().calleeAt(function, call.id()) != function)
-                continue;
-            if (blocksOfCalls.containsIf([&](BlockID earlier) { return body.dominates(earlier, block); }))
-                return true;
-            blocksOfCalls.append(block);
-        }
-    }
-    return false;
-}
-
-// Children are allocated before their parent, so a walk over a whole tree moves forward through memory, but in steps back and forth that
-// the processor does not follow.
-static void prefetchAheadOfNode(Output& out, CellPointer node)
-{
-    static constexpr int32_t distance = 2048;
-    Machine::PatchOperation* prefetch = out.patchpoint(Machine::Void);
-    prefetch->effects = Machine::Effects::none();
-    prefetch->effects.writesLocalState = true;
-    prefetch->appendSomeRegister(node.value());
-    prefetch->setRunsWithoutFrame(true);
-    prefetch->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
-        jit.prefetch(CCallHelpers::Address(params[0].gpr(), distance));
-    });
-}
-#endif
-
 void SlotAccessEmitter::generateGetSlot(const ValueContext& value)
 {
     if (GuessedAccessEmitter::testsForItself(value)) {
@@ -614,10 +576,6 @@ void SlotAccessEmitter::generateGetSlot(const ValueContext& value)
     FieldAccess access = fieldAccessOf(value, false);
     loadFieldsTogether(value, object, access);
     Operand read = readSlot(value, object, access, false);
-#if CPU(X86_64)
-    if (access.slot.representation == SlotRepresentation::RotatedCell32 && generator().isInRecursion(value.block()) && callsItselfTwice(m_facts, m_unit.function))
-        prefetchAheadOfNode(m_out, object);
-#endif
     ValueID onlyUser = m_code.onlyUserOf(value.id());
     define(value, read.representation == Representation::Int64 ? noteIntegerAddedToInSlot(m_out, read, typeOf(value.id()), firstNewOperation, onlyUser && allSums.contains(opcodeOf(onlyUser))) : read);
     askObjectAgainWhatReadAnswered(value, object, read, false);
@@ -837,7 +795,7 @@ Operand SlotAccessEmitter::loadDeferringSlotOrFieldOutsideIt(const ValueContext&
         return either<Boxed>(isZero(Word32(word.value())), [&] {
             return decodeWordOfDeferringSlot(value, compress(makeDeferredClosure(value, cell, access))).as<Boxed>();
         }, [&] {
-            return either<Boxed>(hasNoBits(emitter<ShapeTestEmitter>().orderWordOfAnyCell(cell), orderWordHasFieldOutsideSlot), [&] {
+            return either<Boxed>(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), orderWordHasFieldOutsideSlot), [&] {
                 return undefined();
             }, [&] {
                 return callOperation<Boxed>(value, RuntimeOperation::GetFieldOutsideSlot, { cell, identifierNumber(access.key) }, { .isOnRarePath = true });
@@ -1002,8 +960,17 @@ void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell
 
     const bool needsStorage = needsStorageFor(slot, storedType);
     const bool overwrites = slot.isOutOfLine() && !sharedStoreIsExpectedToCreate(value) && representsAbsentAsZero(slot.representation) && needsStorage;
-    auto testStep = [&] { return testLikeliestKeyOrderStep(cell, setOfMembersWithField(access), singleElementSpan(access.key)); };
-    const bool creates = value.opcode() == Opcode::PutSlotOrAdd && mayCreateListedField(access) && testStep();
+    const bool mayCreate = value.opcode() == Opcode::PutSlotOrAdd && mayCreateListedField(access);
+    const uint32_t reach = mayCreate ? 128 : 0;
+    Vector<PropertyKeyID, 16> keysCreatedNearby;
+    const uint32_t here = value.id().index();
+    for (uint32_t index = here - std::min(here, reach); index < std::min<uint32_t>(here + reach, m_code.numberOfValues()); ++index) {
+        const Operation& other = operationAt(ValueID(index));
+        if (other.opcode == Opcode::PutSlotOrAdd && other.key() != access.key && underlyingCellOf(m_code, other.objectOperand()) == underlyingCellOf(m_code, value->objectOperand()))
+            keysCreatedNearby.appendIfNotContains(other.key());
+    }
+    auto testStep = [&] { return testLikeliestKeyOrderStep(cell, setOfMembersWithField(access), singleElementSpan(access.key), keysCreatedNearby.span()); };
+    const bool creates = mayCreate && testStep();
     if (!overwrites && !creates)
         return;
 
@@ -1180,8 +1147,6 @@ void SlotAccessEmitter::generatePutSlotOrAdd(const ValueContext& value)
     };
     if (!mayCreateListedField(access)) {
         store();
-        if (ValueID allocation = generator().takeAllocationFilledBy(value.id()))
-            emitter<BarrierEmitter>().fenceAfterFirstStores(allocation);
         return;
     }
 
@@ -1287,14 +1252,14 @@ SlotAccessEmitter::CreationByDefinition SlotAccessEmitter::tryCreateFieldByDefin
     bool listsKey = mayCreateListedField(*access);
     std::optional<KeyOrderStep> step;
     auto hasNoFlags = [&] {
-        return hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell, setOfMembersWithField(*access)), ~orderAndCountMask);
+        return hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), ~orderAndCountMask);
     };
     if (!orderWordAfter) {
         if (listsKey)
             step = testLikeliestKeyOrderStep(cell, setOfMembersWithField(*access), singleElementSpan(key));
         goOnIf(hasNoFlags());
         if (listsKey)
-            goOnIf(notEqual(bitAnd(emitter<ShapeTestEmitter>().orderWordOfAnyCell(cell), orderWordOrderMask), orderStoredOutOfLine));
+            goOnIf(notEqual(bitAnd(emitter<ShapeTestEmitter>().orderWordOf(cell), orderWordOrderMask), orderStoredOutOfLine));
     }
     auto isNoPrototype = [&] {
         return hasNoBits(loadField<Word32>(loadStructure(cell), m_heaps.Structure_bitField), Structure::s_mayBePrototypeBits);
@@ -1312,7 +1277,7 @@ SlotAccessEmitter::CreationByDefinition SlotAccessEmitter::tryCreateFieldByDefin
     Type storedType = stored ? typeOf(stored) : types().at(TypeTable::object);
     Operand operand = stored ? get(stored) : Operand(newGetterSetter(definition, definition->getterOperand(), definition->setterOperand()));
     operand = emitter<ConversionEmitter>().inRepresentation(definition, operand, storedType, Typed::representationOf(access->slot.representation));
-    if (orderWordAfter && !m_plan.slots().someIsSlim(access->membersWithField.span()))
+    if (orderWordAfter)
         storeField(cell, m_heaps.AOTObject_orderWord, word32(static_cast<int32_t>(orderWordAfter->value())));
     else if (listsKey) {
         takeKeyOrderStepOr(cell, step, [&] {
@@ -1330,7 +1295,7 @@ bool SlotAccessEmitter::mayCreateListedField(const FieldAccess& access) const
     return m_plan.slots().storeMayListKey(access);
 }
 
-static std::optional<KeyOrderContinuation> firstContinuationCreatingSlots(const Program& program, const Plan& plan, LayoutID member, std::span<const PropertyKeyID> createdKeys)
+static std::optional<KeyOrderContinuation> firstContinuationCreatingSlots(const Program& program, const Plan& plan, LayoutID member, std::span<const PropertyKeyID> createdKeys, std::span<const PropertyKeyID> keysCreatedNearby = { })
 {
     Vector<FieldIndex, 4> fields;
     for (PropertyKeyID key : createdKeys) {
@@ -1339,7 +1304,14 @@ static std::optional<KeyOrderContinuation> firstContinuationCreatingSlots(const 
             return std::nullopt;
         fields.append(*field);
     }
-    return plan.keyOrders().firstContinuationCreating(member, fields.span());
+    if (keysCreatedNearby.empty())
+        return plan.keyOrders().firstContinuationCreating(member, fields.span());
+    RELEASE_ASSERT(fields.size() == 1);
+    for (PropertyKeyID key : keysCreatedNearby) {
+        if (std::optional<FieldIndex> field = plan.slots().findField(program, member, key))
+            fields.append(*field);
+    }
+    return plan.keyOrders().continuationCreatingAmong(member, fields[0], fields.subspan(1));
 }
 
 uint64_t SlotAccessEmitter::granuleBitsWithFieldsBehind(const FieldAccess& access) const
@@ -1393,13 +1365,13 @@ uint64_t SlotAccessEmitter::granuleBitsWithLaterStores(const ValueContext& value
     return granuleBitsWithFieldsBehind(access) | stored;
 }
 
-static std::optional<KeyOrderContinuation> findSlotContinuationOfEveryMember(const Program& program, const Plan& plan, std::span<const LayoutID> members, std::span<const PropertyKeyID> createdKeys)
+static std::optional<KeyOrderContinuation> findSlotContinuationOfEveryMember(const Program& program, const Plan& plan, std::span<const LayoutID> members, std::span<const PropertyKeyID> createdKeys, std::span<const PropertyKeyID> keysCreatedNearby = { })
 {
     std::optional<KeyOrderContinuation> common;
     for (LayoutID member : members) {
         if (plan.shapes().shapesOf(member).count != 1)
             return std::nullopt;
-        std::optional<KeyOrderContinuation> continuation = firstContinuationCreatingSlots(program, plan, member, createdKeys);
+        std::optional<KeyOrderContinuation> continuation = firstContinuationCreatingSlots(program, plan, member, createdKeys, keysCreatedNearby);
         if (!continuation || (common && *common != *continuation))
             return std::nullopt;
         common = continuation;
@@ -1409,16 +1381,16 @@ static std::optional<KeyOrderContinuation> findSlotContinuationOfEveryMember(con
 
 Condition SlotAccessEmitter::hasOrderAndShapeWords(CellPointer cell, Word32 shapeWord, uint64_t words)
 {
-    Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOfAnyCell(cell);
+    Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOf(cell);
     return equal(bitOr(bitXor(orderWord, word32(static_cast<int32_t>(words))), bitXor(shapeWord, word32(static_cast<int32_t>(words >> 32)))), word32(0));
 }
 
-std::optional<KeyOrderStep> SlotAccessEmitter::testLikeliestKeyOrderStep(CellPointer cell, LayoutSetID receivers, std::span<const PropertyKeyID> createdKeys)
+std::optional<KeyOrderStep> SlotAccessEmitter::testLikeliestKeyOrderStep(CellPointer cell, LayoutSetID receivers, std::span<const PropertyKeyID> createdKeys, std::span<const PropertyKeyID> keysCreatedNearby)
 {
     const ShapeTable& shapes = m_plan.shapes();
     std::span<const LayoutID> members = membersOf(types(), receivers);
-    if (std::optional<KeyOrderContinuation> common = findSlotContinuationOfEveryMember(m_program, m_plan, members, createdKeys))
-        return KeyOrderStep { equal(emitter<ShapeTestEmitter>().orderWordOfAnyCell(cell), static_cast<int32_t>(common->orderWordBefore)), word32(static_cast<int32_t>(common->orderWordAfter)) };
+    if (std::optional<KeyOrderContinuation> common = findSlotContinuationOfEveryMember(m_program, m_plan, members, createdKeys, keysCreatedNearby))
+        return KeyOrderStep { equal(emitter<ShapeTestEmitter>().orderWordOf(cell), static_cast<int32_t>(common->orderWordBefore)), word32(static_cast<int32_t>(common->orderWordAfter)) };
     static_assert(offsetOfShapeWord == offsetOfOrderWord + sizeof(uint32_t) && !(offsetOfOrderWord % sizeof(uint64_t)) && std::endian::native == std::endian::little);
     auto isOfProgram = [&](LayoutID member) {
         FunctionID constructor = m_program.at(member).constructor;
@@ -1429,7 +1401,7 @@ std::optional<KeyOrderStep> SlotAccessEmitter::testLikeliestKeyOrderStep(CellPoi
     if (isLibraryCode(m_program, m_program.at(m_unit.function)))
         std::ranges::stable_partition(likeliestFirst, isOfProgram);
     for (LayoutID member : likeliestFirst) {
-        std::optional<KeyOrderContinuation> continuation = firstContinuationCreatingSlots(m_program, m_plan, member, createdKeys);
+        std::optional<KeyOrderContinuation> continuation = firstContinuationCreatingSlots(m_program, m_plan, member, createdKeys, keysCreatedNearby);
         if (!continuation)
             continue;
         uint64_t wordsBefore = static_cast<uint64_t>(AOT::shapeWordOf(shapes.generalShapeOf(member))) << 32 | continuation->orderWordBefore;
@@ -1450,7 +1422,7 @@ std::optional<KeyOrderStep> SlotAccessEmitter::testNextKeyOrderStep(CellPointer 
     std::optional<KeyOrderContinuation> next = field && m_plan.slot(members[0], *field).hasStorage() ? m_plan.keyOrders().secondContinuationCreating(members[0], *field) : std::nullopt;
     if (!next)
         return std::nullopt;
-    return KeyOrderStep { equal(emitter<ShapeTestEmitter>().orderWordOfAnyCell(cell), static_cast<int32_t>(next->orderWordBefore)), word32(static_cast<int32_t>(next->orderWordAfter)) };
+    return KeyOrderStep { equal(emitter<ShapeTestEmitter>().orderWordOf(cell), static_cast<int32_t>(next->orderWordBefore)), word32(static_cast<int32_t>(next->orderWordAfter)) };
 }
 
 BlockEdge SlotAccessEmitter::edgeToCreation(LBasicBlock creates, bool isExpectedToCreate)

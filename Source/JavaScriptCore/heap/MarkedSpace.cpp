@@ -668,8 +668,11 @@ void MarkedSpace::didAddBlock(MarkedBlock::Handle* block)
 ALWAYS_INLINE void MarkedSpace::didAllocateInBlockImpl(MarkedBlock::Handle* block)
 {
     std::optional<Locker<Lock>> locker;
-    if (threadsEnabled()) [[unlikely]]
+    if (threadsEnabled()) [[unlikely]] {
+        if (!block->weakSet().isOnListWithoutLock())
+            return;
         locker.emplace(heap().weakBlockLock());
+    }
     if (block->weakSet().isOnList()) {
         block->weakSet().remove();
         m_newActiveWeakSets.append(&block->weakSet());

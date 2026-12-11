@@ -216,7 +216,6 @@ static void returnElementOfCompiledObject(StubAssembler& jit, JumpList& slowPath
     const GPRReg scratch = jit.reuseScratch(StubRegister::T9);
     const GPRReg storage = jit.reuseScratch(StubRegister::T10);
     Jump isOtherCell = jit.branchIfNotType(base, CompiledObjectType);
-    slowPath.append(branchIfSlimObject(jit, base));
     emitLockForReading(jit, base, result, scratch, slowPath);
     JumpList findsNothing;
     // A restricted object has the second bit.
@@ -728,8 +727,8 @@ bool needsUnsharedOperand(StubKey key, const StubOptions& options)
         MapArrayToField, MapArrayToNumber, CallCompiledMethodOfArray, CallCompiledMethodOfArrayLending,
     };
     static constexpr std::array ofCollections {
-        AppendMembers, AppendValuesOfMap, MapGet, FindKeyInMap, FindCharactersInMap, MapHas, MapSet, SetAdd, MapDelete, SetDelete, WeakMapSet,
-        WeakSetAdd, WeakMapGet, WeakMapHas, WeakSetHas, MapNextFrontEnd, SetNextFrontEnd, NextSetElement, GetSizeOfTable, ReadSizeOfTableAtSite,
+        AppendMembers, AppendValuesOfMap, MapGet, FindKeyInMap, FindCharactersInMap, MapHas, MapSet, SetAdd, MapDelete, SetDelete,
+        MapNextFrontEnd, SetNextFrontEnd, NextSetElement, GetSizeOfTable, ReadSizeOfTableAtSite,
     };
     static constexpr std::array ofBoxedCalls { CallMethodOfBuiltinClass, TryCallMethodOfBuiltinClass, CallMethodOfBuiltinClassByValue, CallMethodThatMayBeUnread };
     StubFamily family = key.family();

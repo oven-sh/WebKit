@@ -192,7 +192,7 @@ static bool buildListBehindTestsInListedOwnKeys(Walker& walker, const CallOfOwnK
     for (size_t number = 0; number < plan.orders.size() && !walker.isUnreachable(); ++number) {
         BlockID whereTestFails = number + 1 == plan.orders.size() ? asWritten : walker.addBlock();
         Reference object = source;
-        if (continueIfOwnKeys(walker, object, plan.orders[number], plan.layoutsAreProven, asked.origin, whereTestFails))
+        if (continueIfOwnKeys(walker, object, plan.orders[number], plan.layoutsAreProven, asked.origin, whereTestFails, OwnValuesAreRead::AtOnce))
             tested.append({ walker.currentBlock(), object, number });
         if (walker.hasFailed())
             return true;

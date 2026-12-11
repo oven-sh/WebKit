@@ -108,10 +108,6 @@ void branchUnlessTypeAccepts(StubAssembler& jit, const TypeTestRegisters& r, Jum
         const GPRReg word = r.secondScratch;
 
         leaveCellOfOtherRealmToRunTime();
-        if (jit.bindingPolicy().hasSlimObjects) {
-            testFailed.append(branchIfNotCompiledObject(jit, r.value));
-            cannot.append(branchIfSlimObject(jit, r.value));
-        }
         loadShapeTest(shapeTest);
         loadShapeWord(jit, r.value, indexFromLast);
         jit.add32(Address(shapeTest, ShapeTestData::offsetOfLast()), indexFromLast);

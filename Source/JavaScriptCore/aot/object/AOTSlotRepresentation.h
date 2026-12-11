@@ -10,7 +10,6 @@
 #include <JavaScriptCore/AOTRecordTypes.h>
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/MarkedBlockCage.h>
-#include <bit>
 #include <optional>
 #include <span>
 #include <wtf/Assertions.h>
@@ -69,14 +68,6 @@ static constexpr uint32_t minCell32 = MarkedBlockCage::minIndex;
 static constexpr uint32_t absentCell32 = 0;
 static constexpr uint32_t nullCell32 = 2;
 static constexpr uint32_t undefinedCell32 = 10;
-
-// A RotatedCell32 is an OptionalCell32 whose lowest bit is clear, as it is in the markers and for a cell of a MarkedBlock. It is stored
-// so that this bit is bitThatSlimObjectsLack. Its SlotTraits describe it before the rotation.
-static constexpr int rotationOfCell32 = 2;
-constexpr bool canRotateCell32(uint32_t word) { return !(word & 1); }
-constexpr uint32_t rotateCell32(uint32_t word) { return std::rotr(word, rotationOfCell32); }
-constexpr uint32_t unrotateCell32(uint32_t word) { return std::rotl(word, rotationOfCell32); }
-static_assert(canRotateCell32(nullCell32) && canRotateCell32(undefinedCell32) && rotateCell32(absentCell32) == absentCell32);
 static constexpr int64_t placeOfAbsentKeyInMap = -1;
 static constexpr int64_t placeInMapThatIsNotTold = -2;
 static constexpr int64_t placeInMapHoldsNarrowValue = 1;
@@ -186,7 +177,6 @@ constexpr SlotTraits traitsOf(SlotRepresentation representation)
     case SlotRepresentation::Cell32:
         return SlotTraits::of(4, SlotValueKind::Cell).holdingNarrowReference().withAbsent(absentCell32);
     case SlotRepresentation::OptionalCell32:
-    case SlotRepresentation::RotatedCell32:
         return SlotTraits::of(4, SlotValueKind::Cell).holdingNarrowReference().withMarkers(cell32Markers);
     case SlotRepresentation::DeferredClosure:
         return SlotTraits::of(4, SlotValueKind::DeferredClosure).holdingNarrowReference().withAbsent(absentDeferredClosure);

@@ -39,6 +39,7 @@
 #include "AOTObject.h"
 #include "AOTObjectModel.h"
 #include "AOTPropertyCaches.h"
+#include "AOTPropertyWalk.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTState.h"
 
@@ -179,6 +180,13 @@ NEVER_INLINE JSObject* ProxyObject::getHandlerTrapWithThreads(JSGlobalObject* gl
 {
     if (m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)].state() == ProxyHandlerOffset::State::HasNoTrap && isHandlerTrapsCacheValid(handler))
         return nullptr;
+
+#if ENABLE(AOT)
+    if (AOT::Object* compiled = AOT::compiledObjectOrNull(handler)) {
+        if (JSValue value = AOT::PropertyWalk::lookUpInSharedObject(compiled->state(), handler, ident.impl(), AOT::PropertyWalk::Prototypes::Search).value)
+            return callableTrap(globalObject, value, callData, ident);
+    }
+#endif
 
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

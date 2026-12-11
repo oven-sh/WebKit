@@ -189,6 +189,8 @@ void HintEmitter::prefetchMergedStrings(const ValueContext& comparison)
     ScopeFork fork = m_out.forkScope();
     if (behindPreservingOperationsForHints(m_code, lists[0]) == behindPreservingOperationsForHints(m_code, lists[1]))
         goOnIf(aboveOrEqual(sub(positions[1], positions[0]), integer(minLengthOfRun)), false);
+    else
+        goOnIf(aboveOrEqual(add(positions[0], positions[1]), integer(minLengthOfRun)), false);
     goOnIf(hasNoBits(low32(add(positions[0], positions[1])), PrefetchStep::turnsOfMergePerRequest - 1), true);
     for (uint8_t side : { 0, 1 }) {
         Boxed list = emitter<ConversionEmitter>().box(comparison, get(lists[side]), typeOf(lists[side]));

@@ -2162,7 +2162,10 @@ PropertyTable* Structure::copyPropertyTableForPinning(VM& vm)
 
 std::tuple<PropertyOffset, unsigned> Structure::getFromDictionaryWithLock(UniquedStringImpl* uid) const
 {
-    {
+    if (JSCell* locked = ThreadLocks::innermostCell(); locked && locked->structureID() == id()) {
+        if (PropertyTable* table = propertyTableOrNull())
+            return table->get(uid);
+    } else {
         SharedStateReadLocker threadLocker { m_lock.forThreads() };
         if (PropertyTable* table = propertyTableOrNull())
             return table->get(uid);

@@ -62,7 +62,6 @@ struct StubOptions {
 
 struct StubPolicy {
     bool shapesFitHalfword { true };
-    bool hasSlimObjects { false };
 };
 
 struct StubSummary {

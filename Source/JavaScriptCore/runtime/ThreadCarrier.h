@@ -530,6 +530,7 @@ private:
         // Idle, with news.
         ThreadCarrier* due { nullptr };
         unsigned numberWithNews { 0 };
+        bool rootHasNews { false };
         ThreadCarrier* victim { nullptr };
         size_t numberOfUnstarted { 0 };
         // Idle, and with the fewest fibers.

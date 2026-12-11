@@ -578,6 +578,7 @@ ftl/FTLValueRange.cpp
 
 heap/AlignedMemoryAllocator.cpp
 heap/Allocator.cpp
+heap/BlockChunks.cpp @no-unify
 heap/BlockDirectory.cpp
 heap/CagedAlignedMemoryAllocator.cpp @no-unify
 heap/CellAttributes.cpp

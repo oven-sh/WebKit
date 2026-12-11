@@ -134,6 +134,8 @@ public:
     bool isOutOfSight(BuiltinID canonical) const;
     bool isInReach(BuiltinID canonical) const;
     const BuiltinCondition* lightFormOf(BuiltinID canonical) const;
+    // A setter on Function.prototype may then be handed it.
+    bool threadConstructorIsWritten() const { return m_threadConstructorIsWritten; }
     bool loaderOfHostMayRun() const;
     bool hostIsAskedForValueOfModule() const;
     bool unseenCodeCanRun() const;
@@ -194,6 +196,7 @@ private:
     Vector<NameOnHolder> m_namesLaidAfterAll;
     bool m_wasToldSomethingNew { true };
     bool m_writersMayRunUnseen { false };
+    bool m_threadConstructorIsWritten { false };
 };
 
 } } } // namespace JSC::AOT::Typed

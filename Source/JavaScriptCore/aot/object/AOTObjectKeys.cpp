@@ -576,7 +576,7 @@ void Object::willCreateField(State&, const FieldData& field)
 void Object::didCreateField(State& state, const FieldData& field, bool withStorage)
 {
     publicationFence();
-    if ((isListedOnlyByKeyOrder(field.slot.representation()) || isSlim()) && isInKeyOrder(state, field)) [[unlikely]]
+    if (isListedOnlyByKeyOrder(field.slot.representation()) && isInKeyOrder(state, field)) [[unlikely]]
         return;
     if (withStorage)
         willCreateField(state, field);

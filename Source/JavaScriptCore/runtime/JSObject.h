@@ -508,6 +508,7 @@ public:
 
     // The empty value if there is no such element. Nothing if it takes the lock to tell.
     std::optional<JSValue> tryGetElementWithoutLock(unsigned) const;
+    size_t tryCopyContiguousElementsWithoutLock(size_t start, std::span<EncodedJSValue>) const; // How many. Holes tell nothing.
 
     ConstPropertyStorage outOfLineStorage() const { return butterfly()->propertyStorage(); }
     PropertyStorage outOfLineStorage() { return butterfly()->propertyStorage(); }

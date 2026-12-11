@@ -162,39 +162,15 @@ public:
     VM& vm() const;
 
     template<typename T> T& at(uint32_t offset) const { return *reinterpret_cast<T*>(reinterpret_cast<uint8_t*>(const_cast<Object*>(this)) + offset); }
-    bool isSlim() const { return !(at<uint8_t>(offsetOfTopByteOfShapeWord) & bitThatSlimObjectsLack >> 24); }
-    ALWAYS_INLINE uint32_t orderWord() const
-    {
-        if (isSlim()) [[unlikely]]
-            return orderWordOfSlimObject();
-        return at<uint32_t>(offsetOfOrderWord);
-    }
-    ALWAYS_INLINE void setOrderWord(uint32_t word)
-    {
-        if (isSlim()) [[unlikely]]
-            return setOrderWordOfSlimObject(word);
-        at<uint32_t>(offsetOfOrderWord) = word;
-    }
-    ALWAYS_INLINE uint32_t shapeWordWithMark() const
-    {
-        if (isSlim()) [[unlikely]]
-            return shapeWordOf(layout().shape);
-        return at<uint32_t>(offsetOfShapeWord);
-    }
+    uint32_t orderWord() const { return at<uint32_t>(offsetOfOrderWord); }
+    uint32_t shapeWordWithMark() const { return at<uint32_t>(offsetOfShapeWord); }
     uint64_t orderAndShapeWordsWithMark() const { return static_cast<uint64_t>(shapeWordWithMark()) << 32 | orderWord(); }
     uint32_t shapeWord() const { return shapeWordWithoutMark(shapeWordWithMark()); }
     uint32_t shape() const { return shapeOf(shapeWord()); }
     uint64_t orderAndShapeWords() const { return static_cast<uint64_t>(shapeWord()) << 32 | orderWord(); }
     bool bearsMark() const { return perCellBit() || !(shapeWordWithMark() & shapeWordIsUnmarked); }
     bool isMarkedByPrototype() const { return (inlineTypeFlags() & IsPristine) && layout().marksOtherPrototypes; }
-    void setIsInBirth(bool isInBirth)
-    {
-        if (isSlim()) [[unlikely]]
-            return;
-        bool isMarked = (isInBirth || isMarkedByPrototype()) && mayBearMark();
-        uint32_t& word = at<uint32_t>(offsetOfShapeWord);
-        word = isMarked ? word & ~shapeWordIsUnmarked : shapeWordWithoutMark(word);
-    }
+    void setIsInBirth(bool isInBirth) { at<uint32_t>(offsetOfShapeWord) = (isInBirth || isMarkedByPrototype()) && mayBearMark() ? shapeWordWithMark() & ~shapeWordIsUnmarked : shapeWord(); }
     void setVariantOfStructure(VM& vm, Structure* structure)
     {
         JSCell::setStructure(vm, structure);
@@ -203,8 +179,6 @@ public:
     }
     void setBearsMark(bool bearsMark)
     {
-        if (isSlim()) [[unlikely]]
-            return;
         setPerCellBit(bearsMark);
         setIsInBirth(bearsMark);
     }
@@ -215,7 +189,7 @@ public:
     bool hasExtraProperties() const { return orderWord() & orderWordHasExtraProperties; }
     bool hasOutOfLineKeyOrder() const { return isOrderStoredOutOfLine(orderWord()); }
     bool hasKeyOrderOfItsOwn() const { return hasOutOfLineKeyOrder() && compiledStructure().hasKeyOrderOfOneObject(); }
-    void setOrderAndCount(uint32_t orderAndCount) { setOrderWord((orderWord() & ~orderAndCountMask) | orderAndCount); }
+    void setOrderAndCount(uint32_t orderAndCount) { at<uint32_t>(offsetOfOrderWord) = (orderWord() & ~orderAndCountMask) | orderAndCount; }
     unsigned attributesOfPublicFields() const
     {
         uint32_t word = orderWord();
@@ -416,9 +390,6 @@ private:
     {
     }
 
-    JS_EXPORT_PRIVATE PRESERVE_MOST uint32_t orderWordOfSlimObject() const;
-    JS_EXPORT_PRIVATE PRESERVE_MOST void setOrderWordOfSlimObject(uint32_t);
-
     bool store(VM&, const FieldData&, JSValue);
     void willStoreMarker(const FieldData&);
     void copyFieldsOfSameLayout(VM&, const Object& source);
@@ -527,7 +498,6 @@ ALWAYS_INLINE auto Object::readInlineUnboxed(const FieldData& field, const Funct
     case SlotRepresentation::Float:
     case SlotRepresentation::OptionalInt64:
     case SlotRepresentation::OptionalDouble:
-    case SlotRepresentation::RotatedCell32:
     case SlotRepresentation::DeferredClosure:
         return functor(read(field));
     }
@@ -585,9 +555,7 @@ ALWAYS_INLINE void Object::visitFields(Object* object, const CompiledStructure& 
 {
     const LayoutData& layout = structure.layout();
     visitReferences(object, layout, layout.hasExtension(), visitor);
-    if (object->isSlim()) [[unlikely]]
-        visitNarrowReference(visitor, object, unrotateCell32(object->at<uint32_t>(offsetOfShapeWord)));
-    else if ((object->at<uint32_t>(offsetOfOrderWord) & orderWordHasExtraProperties) && structure.hasSpareWord()) [[unlikely]]
+    if (object->hasExtraProperties() && structure.hasSpareWord()) [[unlikely]]
         visitReferenceAt(object, *structure.extraPropertiesSlot(), visitor);
 }
 

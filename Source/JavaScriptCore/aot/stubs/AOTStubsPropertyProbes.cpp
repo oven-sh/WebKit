@@ -21,6 +21,7 @@
 #include "AOTStubsConstants.h"
 #include "AOTStubsField.h"
 #include "AOTStubsKeyed.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyExtraProperties.h"
 #include "CompleteSubspace.h"
 #include "JSCell.h"
@@ -170,12 +171,12 @@ static void locateFieldTableEntry(StubAssembler& jit, const FieldTableProbe& pro
         isNotCompiledObject.append(jit.branchIfNotCell(probe.receiver));
     if (loadsShapeAsHalfword(jit)) {
         if (!probe.receiverIsCompiledObject)
-            isNotCompiledObject.append(branchUnlessHasShapeWord(jit, probe.receiver));
+            isNotCompiledObject.append(jit.branchTest8(CCallHelpers::Zero, Address(probe.receiver, offsetOfShapeWord + 3), TrustedImm32(compiledObjectShapeBit >> 24)));
         loadShapeWordAsIndex(jit, probe.receiver, probe.index);
     } else {
         jit.load32SignedExtendTo64(Address(probe.receiver, offsetOfShapeWord), probe.index);
         if (!probe.receiverIsCompiledObject)
-            isNotCompiledObject.append(jit.bindingPolicy().hasSlimObjects ? branchUnlessHasShapeWord(jit, probe.receiver) : jit.branchTest32(CCallHelpers::PositiveOrZero, probe.index));
+            isNotCompiledObject.append(jit.branchTest32(CCallHelpers::PositiveOrZero, probe.index));
         jit.or64(TrustedImm32(shapeWordIsUnmarked), probe.index);
     }
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.fieldTableEntries)), probe.table);
@@ -909,6 +910,47 @@ void returnFieldByTable(StubAssembler& jit, const FieldTableProbe& probe, JumpLi
     readFieldByTable(jit, probe, jit.result(), otherwise, [&] {
         jit.returnToCaller();
     });
+}
+
+void storeFieldByTableAsOwner(StubAssembler& jit, const FieldTableProbe& probe, GPRReg value, GPRReg scratch, SlotOperation operation)
+{
+    using Form = FieldTableEntry::Form;
+    const GPRReg operand = probe.index;
+    RELEASE_ASSERT(probe.receiverIsCell);
+    Ownership::emitBeginSection(jit, probe.receiver);
+    JumpList otherwise = Ownership::branchUnlessOwned(jit, Ownership::Owned::Cell, probe.receiver, scratch);
+    locateFieldTableEntry(jit, probe, otherwise);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.fieldRecordIndices)), scratch);
+    jit.getEffectiveAddress(BaseIndex(scratch, probe.index, CCallHelpers::TimesTwo), scratch);
+    otherwise.append(branchUnlessEntryHasName(jit, probe));
+    jit.load16(Address(scratch), scratch);
+    otherwise.append(jit.branchTest32(CCallHelpers::NonZero, Address(probe.receiver, offsetOfOrderWord), TrustedImm32(integrityBitsBlockingStore(operation))));
+
+    const BaseIndex boxedSlot(probe.receiver, operand, CCallHelpers::TimesEight);
+    Jump isNotBoxed = branchUnlessForm(jit, operand, Form::InlineValue);
+    otherwise.append(jit.branchTest64(CCallHelpers::Zero, boxedSlot));
+    Jump takesAnyValue = jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(FieldRecordIndex::isStoredWithoutTypeTest));
+    otherwise.append(jit.options().checksProofs ? jit.jump() : jit.branchIfNotInt32(value));
+    otherwise.append(jit.branchTest32(CCallHelpers::Zero, scratch, TrustedImm32(operation == SlotOperation::Define ? FieldRecordIndex::isDefinedByEveryInt32 : FieldRecordIndex::takesEveryInt32)));
+    takesAnyValue.link(&jit);
+    // A tagged cell needs no write barrier.
+    jit.store64(value, boxedSlot);
+    Ownership::emitEndSection(jit);
+    jit.returnToCaller();
+
+    const BaseIndex int32Slot(probe.receiver, operand, CCallHelpers::TimesFour);
+    isNotBoxed.link(&jit);
+    otherwise.append(branchUnlessForm(jit, operand, Form::InlineInt32));
+    otherwise.append(jit.branchTest32(CCallHelpers::Zero, scratch, TrustedImm32(FieldRecordIndex::isStoredWithoutTypeTest)));
+    otherwise.append(jit.branchIfNotInt32(value));
+    otherwise.append(jit.branch32(CCallHelpers::LessThan, value, TrustedImm32(minInlineInt32)));
+    otherwise.append(jit.branch32(CCallHelpers::Equal, int32Slot, TrustedImm32(absentInt32)));
+    jit.store32(value, int32Slot);
+    Ownership::emitEndSection(jit);
+    jit.returnToCaller();
+
+    otherwise.link(&jit);
+    Ownership::emitEndSection(jit);
 }
 
 void storeFieldByTable(StubAssembler& jit, const FieldTableProbe& probe, GPRReg value, GPRReg scratch, SlotOperation operation, JumpList& otherwise)

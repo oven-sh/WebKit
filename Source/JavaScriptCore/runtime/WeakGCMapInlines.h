@@ -77,6 +77,20 @@ NEVER_INLINE void WeakGCMap<KeyArg, ValueArg, HashArg, KeyTraitsArg>::reconcileW
         return;
     }
 
+    // Full collections are rare with threads, and they all wait for this walk.
+    if (threadsEnabled()) [[unlikely]] {
+        unsigned numberOfOldZombies = 0;
+        for (auto& entry : m_map) {
+            if (!entry.value)
+                ++numberOfOldZombies;
+            else if (!Heap::isMarked(markingVersion, entry.value))
+                entry.value = nullptr;
+        }
+        if (numberOfOldZombies > m_map.size() / 4 * 3)
+            m_map.removeIf([](auto& entry) { return !entry.value; });
+        return;
+    }
+
     // Rehashing here would have to run without allocating or touching the heap, and an eden
     // collection frees little enough that it is not worth it. Leave a zombie entry for the next
     // full collection to remove.

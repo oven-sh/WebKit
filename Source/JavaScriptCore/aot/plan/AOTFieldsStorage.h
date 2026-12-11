@@ -18,7 +18,6 @@ class BuildContext;
 
 namespace Typed {
 
-class KeyOrders;
 class Plan;
 class Program;
 struct LayoutsBelowTheirBases;
@@ -79,9 +78,6 @@ private:
 
 bool isPlainFieldByRecords(const Program&, const Facts&, FieldReference);
 bool isPlainSlotOfField(const PlannedLayout&, FieldIndex);
-
-// Lays out again the layouts whose objects can do without the order and shape words, and get smaller by it.
-void chooseSlimLayouts(Program&, const Facts&, BuildContext&, const KeyOrders&, SlotPlanParts&);
 
 } } } // namespace JSC::AOT::Typed
 
