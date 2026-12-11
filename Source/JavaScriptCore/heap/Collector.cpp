@@ -877,12 +877,13 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 
     dataLogIf(Options::logGC(), visitor.collectorMarkStack().size(), "+", mutatorMarkStacksSize() + visitor.mutatorMarkStack().size(), " ");
 
+    const MonotonicTime deadline = std::max(m_scheduler->timeToResume(), m_earliestEndOfPause);
     {
         ParallelModeEnabler enabler(visitor);
         if (m_group)
-            m_helpingThreads->drainInParallel(visitor, std::max(m_scheduler->timeToResume(), m_earliestEndOfPause));
+            m_helpingThreads->drainInParallel(visitor, deadline);
         else
-            visitor.drainInParallel(std::max(m_scheduler->timeToResume(), m_earliestEndOfPause));
+            visitor.drainInParallel(deadline);
     }
 
     m_scheduler->synchronousDrainingDidStall();
@@ -903,7 +904,9 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
         return true;
 
     m_scheduler->willResume();
-    m_longestPauseOfCollection = std::max(m_longestPauseOfCollection, MonotonicTime::now() - m_stopTime);
+    // A pause that ends on time has met no such cell, and is no reason for the next to be longer.
+    if (MonotonicTime now = MonotonicTime::now(); now > deadline + 200_us)
+        m_longestPauseOfCollection = std::max(m_longestPauseOfCollection, now - m_stopTime);
 
     if (Options::logGC()) [[unlikely]] {
         double thisPauseMS = (MonotonicTime::now() - m_stopTime).milliseconds();
