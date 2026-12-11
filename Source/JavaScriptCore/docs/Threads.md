@@ -801,7 +801,7 @@ The library counts as writing to those that the program may hand it, under the k
 
 An error that nothing handles is read, with all that it leads to, on the thread that prints it, and its getters run there.
 
-The names `undefined`, `null`, `true` and `false` share the key of elements, because any computed key may be one of them. So an executable with threads refuses them on built-in prototypes, and refuses to store an object, a string or a symbol under them in a typed array.
+The names `undefined`, `null`, `true` and `false`, and the integers that only a BigInt can spell, share the key of elements, because any computed key may be one of them. So an executable with threads refuses them on built-in prototypes, and refuses to store an object, a string or a symbol under them in a typed array.
 
 A new built-in needs nothing here if its row is right. One that runs a callback on another thread than its caller's has to say that it keeps the callback. A new member of something that is marked `StaysOnCallingThread` needs a mark of its own if it keeps anything for the whole process.
 
