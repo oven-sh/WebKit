@@ -1508,6 +1508,9 @@ public:
         JSValue guard { jsBoolean(true) };
     };
     CurrentInstance exchangeCurrentInstance(ModuleID, const CurrentInstance&);
+    // Compiled code makes the scopes and the functions of a module that may run again, so the lock of the modules is not held meanwhile.
+    // The claim is taken under that lock: whoever has waited for it can take it without waiting again.
+    static inline char keyOfClaimOnInstantiation;
     std::optional<ModuleID> originalNamedBy(const Identifier&) const;
     std::optional<ModuleID> compiledOriginalNamedBy(const Identifier& key);
     bool tryRestoreCompiledOriginal(JSModuleRecord*);
