@@ -1018,6 +1018,18 @@ bool RowLoopFinder::findOrderOfSteps()
                 return false;
         }
     }
+    if (!m_isNest && !m_outer && !m_found.nested) {
+        Vector<ValueID, 32> found { m_found.counter };
+        auto isFoundInFront = [&](ValueID value) { return !value || !isInLoop(value) || found.contains(value); };
+        for (const Step& step : independent) {
+            bool findsWhatItReads = step.kind == Step::Kind::Name ? isFoundInFront(step.source)
+                : step.kind == Step::Kind::Test ? isFoundInFront(step.value)
+                : std::ranges::all_of(at(step.value).operands(), isFoundInFront);
+            if (!findsWhatItReads)
+                return false;
+            found.append(step.value);
+        }
+    }
     m_found.stepsInFront.appendRange(independent.begin(), independent.end());
     m_found.stepsBefore.shrink(0);
     m_found.stepsBefore.appendRange(dependent.begin(), dependent.end());
