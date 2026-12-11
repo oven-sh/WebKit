@@ -73,7 +73,6 @@ public:
     size_t reservedSize() const { return m_reservedSize.load(std::memory_order_relaxed); }
     bool contains(const void* pointer) const { return std::bit_cast<uintptr_t>(pointer) - m_start < m_size; }
 
-    bool alignsBeyondBlockSize() const { return m_backEnd == BackEnd::Malloc; }
     void* tryAllocateAligned(size_t alignment, size_t);
     void* tryAllocate(size_t);
     void* tryReallocate(void*, size_t);
