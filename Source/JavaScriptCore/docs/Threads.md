@@ -282,7 +282,9 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 
 Redefining a field of a shared layout always stops the others, and so does a store that breaks its declared type. `--logGC=1` prints each stop.
 
-A shared layout has no mark of birth and no deferred closures, and a closure that threads may share is not slim.
+A shared layout has no mark of birth and no deferred closures. A closure that threads may share is slim only on x86-64, in a program with one
+instance. Its first property replaces its header and its word in one step, while others may be calling it. So code either goes from the word to the
+type, or tests the word that it uses (`loadWordOfClosureFoundSlim()`, `SlimClosure::from()`).
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
 thread's hashed table, validate a read after the load, and store under the lock. They also create fields, add properties and grow storage there,

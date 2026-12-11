@@ -6,6 +6,7 @@
 #include "config.h"
 #include "AOTStubsPropertyProbes.h"
 #include "AOTProgramTables.h"
+#include "AOTStubsClosures.h"
 #include "AOTStubsPropertyAccessors.h"
 
 #if ENABLE(AOT)
@@ -526,7 +527,7 @@ static void emitLengthAtSite(StubAssembler& jit, std::optional<int32_t> asked, L
 
     isNoStringObject.link(&jit);
     goesOn.append(jit.branch32(CCallHelpers::NotEqual, key, TrustedImm32(SlimClosureType - FirstTypedArrayType)));
-    jit.load64(Address(receiver, offsetOfSlimClosureWord), key);
+    loadWordOfClosureFoundSlim(jit, receiver, key);
     extractBits(jit, key, ClosureWord::functionShift, ClosureWord::numberOfFunctionBits, key);
     loadAddressOfClosureFacts(jit, key, scratch);
     jit.load8(Address(scratch, OBJECT_OFFSETOF(ClosureFacts, length)), key);

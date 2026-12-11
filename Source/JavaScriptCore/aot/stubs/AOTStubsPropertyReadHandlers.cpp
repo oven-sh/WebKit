@@ -16,6 +16,7 @@
 #include "AOTStubProgramTables.h"
 #include "AOTStubRegisters.h"
 #include "AOTStubsCalls.h"
+#include "AOTStubsClosures.h"
 #include "AOTStubsField.h"
 #include "AOTStubsKeyed.h"
 #include "AOTStubsPropertyAccessors.h"
@@ -443,12 +444,12 @@ void generateReadSlot(StubAssembler& jit)
         }
         case Slot::Kind::ClosureLength: {
             const GPRReg number = T11;
-            Jump isSlim = jit.branch8(CCallHelpers::Equal, Address(R0, JSCell::typeInfoTypeOffset()), TrustedImm32(SlimClosureType));
+            Jump isSlim = jit.options().usesThreads ? jit.branchIfNotType(R0, CompiledClosureType) : jit.branchIfType(R0, SlimClosureType);
             jit.load64(Address(R0, offsetOfClosureEntry), number);
             Jump hasWord = jit.jump();
 
             isSlim.link(&jit);
-            jit.load64(Address(R0, offsetOfSlimClosureWord), number);
+            loadWordOfClosureFoundSlim(jit, R0, number);
 
             hasWord.link(&jit);
             extractBits(jit, number, ClosureWord::functionShift, ClosureWord::numberOfFunctionBits, number);
@@ -463,11 +464,11 @@ void generateReadSlot(StubAssembler& jit)
                 static_assert(hasOneBitSet(ConstantCellWords::numberOfCachedFunctionNames));
                 const GPRReg number = T11;
                 const GPRReg cached = T10;
-                Jump isSlim = jit.branch8(CCallHelpers::Equal, Address(R0, JSCell::typeInfoTypeOffset()), TrustedImm32(SlimClosureType));
+                Jump isSlim = jit.options().usesThreads ? jit.branchIfNotType(R0, CompiledClosureType) : jit.branchIfType(R0, SlimClosureType);
                 jit.load64(Address(R0, offsetOfClosureEntry), number);
                 Jump hasWord = jit.jump();
                 isSlim.link(&jit);
-                jit.load64(Address(R0, offsetOfSlimClosureWord), number);
+                loadWordOfClosureFoundSlim(jit, R0, number);
                 hasWord.link(&jit);
                 extractBits(jit, number, ClosureWord::functionShift, ClosureWord::numberOfFunctionBits, number);
                 jit.and32(TrustedImm32(ConstantCellWords::numberOfCachedFunctionNames - 1), number, T14);
@@ -646,6 +647,9 @@ void generateThroughProxy(StubAssembler& jit)
         isClosure.link(&jit);
         loadOperandsOfTrap();
         if (entersClosure) {
+        if (jit.options().usesThreads)
+            jit.callStub(callValueCell(operations.numberOfArguments));
+        else
             enterClosure(offsetOfSlimClosureWord);
             hasCalled.link(&jit);
         } else
