@@ -6,6 +6,7 @@
 #include "config.h"
 #include "ThreadMemory.h"
 
+#include "CagedAlignedMemoryAllocator.h"
 #include "AOTInstanceViews.h"
 #include "BlockDirectoryInlines.h"
 #include "HasOwnPropertyCache.h"
@@ -266,6 +267,8 @@ void ThreadMemory::release()
 
     releaseCachesOfIdleThread(m_vm);
     releaseUnusedPagesOfSmallHeap(m_vm.heap);
+    if (m_vm.heap.cagedAllocator)
+        m_vm.heap.cagedAllocator->decommitFreeBlocks();
 #if ENABLE(AOT)
     if (m_vm.hasCompiledCode())
         AOT::releaseMemoryOfIdleViews(m_vm);
