@@ -53,7 +53,7 @@ static constexpr OpcodeSet testsOfSharedShapes {
 // An object keeps its layout, a callee answers for itself, the end of a birth goes by the layout, and what dies has never escaped.
 static bool isNeverSharedAccess(const Draft& draft)
 {
-    static constexpr OpcodeSet opcodes { Opcode::CallDirect, Opcode::FinishBirth, Opcode::TryFinishBirth, Opcode::ReleaseArray, Opcode::EndCellLifetime };
+    static constexpr OpcodeSet opcodes { Opcode::CallDirect, Opcode::FinishBirth, Opcode::TryFinishBirth, Opcode::ReleaseArray, Opcode::EndCellLifetime, Opcode::CheckSharing };
     return opcodes.contains(draft.opcode) || (draft.opcode == Opcode::ShapeTest && !draft.rejectsMarkedObjects());
 }
 

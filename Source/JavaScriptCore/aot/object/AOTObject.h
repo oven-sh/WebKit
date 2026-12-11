@@ -142,7 +142,15 @@ public:
             return layout().mayBeShared && !isInFrame();
         return false;
     }
-    ALWAYS_INLINE const JSCell* cellToLock() const { return mayBeShared() ? this : nullptr; }
+    ALWAYS_INLINE const JSCell* cellToLock() const
+    {
+#if ASSERT_ENABLED
+        if (auto check = s_checkSharing.load(std::memory_order_relaxed)) [[unlikely]]
+            check(this);
+#endif
+        return mayBeShared() ? this : nullptr;
+    }
+    JS_EXPORT_PRIVATE static std::atomic<void (*)(const JSCell*)> s_checkSharing; // See AOTSharingCheck.h.
     ALWAYS_INLINE bool isOpenToRunningThreads(VM& vm) const { return mayBeShared() && otherThreadsMayRun(vm); }
     ALWAYS_INLINE bool isRestricted() const { return threadsEnabled() && hasExtraProperties() && extraPropertiesAreRestricted(); }
     static bool otherThreadsMayRun(VM&);
