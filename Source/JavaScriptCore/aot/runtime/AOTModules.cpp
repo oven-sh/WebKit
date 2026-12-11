@@ -277,7 +277,7 @@ Modules::OfThread& Modules::ofThreadSlow() const
 
 std::unique_ptr<ModuleClaim> Modules::claimEvaluation(ModuleID module)
 {
-    // A claim on a name lasts, for other threads, until the whole cycle of the module has run.
+    // A claim on a name lasts, for other threads, until the whole cycle of the module has run. The host takes the same one around a loader of the program.
     VM& vm = *m_instance.vm;
     return makeUniqueWithoutFastMallocCheck<ModuleClaim>(vm, Identifier::from(vm, module.index()));
 }

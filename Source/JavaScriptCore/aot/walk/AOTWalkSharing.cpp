@@ -10,6 +10,7 @@
 
 #include "AOTBuiltinIDs.h"
 #include "AOTBuiltinTypes.h"
+#include "AOTDeclaredFunctionsInScopes.h"
 #include "AOTFacts.h"
 #include "AOTIRProgram.h"
 #include "AOTLinkTables.h"
@@ -121,6 +122,27 @@ static bool isSharedVariable(const Walker& walker, VariableID variable)
     if (variable.index() >= walker.program().variables.size() || walker.program().at(variable).owner)
         return true;
     return !walker.program().at(variable).flags.contains(VariableFlags::IsImmutable) && walker.facts().sharing().ofVariable(variable) == Sharing::Shared;
+}
+
+// A late binding is stored once, by a thread that may run beside its readers. What is read of it stays true once it is filled.
+// This gives what the read may find before that, or zero for any other read.
+static uint16_t unfilledPrimitiveOfLateBinding(Walker& walker, Opcode opcode, const auto& read, TypeID found)
+{
+    const Program& program = walker.program();
+    const SharingFacts& sharing = walker.facts().sharing();
+    uint16_t unfilled = 0;
+    if (opcode == Opcode::GetModuleVariable) {
+        VariableID variable = read.variable();
+        if (variable.index() < program.variables.size() && !isSharedVariable(walker, variable) && sharing.ofVariable(variable) == Sharing::Shared)
+            unfilled = Walker::initialPrimitiveOf(program, variable);
+    } else if (opcode == Opcode::GetEnvironmentField) {
+        FieldReference field { read.layout(), read.field() };
+        if (!isSharedField(walker, field) && sharing.ofField(field) == Sharing::Shared) {
+            TypeID written = fieldAt(program, field).declared.written();
+            unfilled = written && (program.at(written).primitives & Primitive::Absent) ? Primitive::Absent : Primitive::Undefined;
+        }
+    }
+    return unfilled && found ? unfilled & walker.types().at(found).primitives : unfilled;
 }
 
 bool callAccessesSharedState(const Walker& walker, FunctionID callee)
@@ -356,8 +378,10 @@ public:
     bool walk(const BodyValue&);
     void willBuild(Draft&, const Effects&);
     bool touch(const Effects&, AbstractHeapSet);
+    static uint16_t unfilledPrimitiveReadBy(Walker&, const Draft&, TypeID proven);
 
 private:
+    void forgetUnfilledBinding();
     void finish();
     void forget(const LocationMasks&);
     bool isOwnAccess(const Draft&, const LocationMasks&);
@@ -450,8 +474,10 @@ bool SharedAccessScope::walk(const BodyValue& value)
     if (m_isShared) {
         LocationMasks interference = interferenceAtSharedAccess(walker, value);
         sharing.heaps = interference.heaps();
-        if (!standsInOwnArm)
+        if (!standsInOwnArm) {
             forget(interference);
+            forgetUnfilledBinding();
+        }
         if (value.opcode() == Opcode::PropGet && interferenceAtSharedAccess(walker, value, UseOfInterference::Loops).contains(AbstractHeap::NamedProperties)) {
             m_mayReadMember = true;
             if (!standsInOwnArm)
@@ -534,6 +560,32 @@ void SharedAccessScope::forget(const LocationMasks& locations)
     uint32_t restartMark = state.restartMark();
     state.invalidate(effects, mayBeWritten, mayEndGuard);
     state.restoreRestartMark(restartMark);
+}
+
+void SharedAccessScope::forgetUnfilledBinding()
+{
+    Walker& walker = m_walker;
+    const BodyValue& read = *m_value;
+    Reference environment = read.opcode() == Opcode::GetEnvironmentField ? holderOfSharedAccess(walker, read) : Reference();
+    if (walker.isUnreachable() || (environment ? isUnpublishedForSharedAccess(walker, environment) : read.opcode() != Opcode::GetModuleVariable))
+        return;
+    Reference held = environment ? walker.state().environmentField(environment, { read.layout(), read.field() }) : walker.state().variable(read.variable());
+    if (!held || !unfilledPrimitiveOfLateBinding(walker, read.opcode(), read, walker.typeOf(held)))
+        return;
+    LocationMasks binding;
+    binding.add(walker.program(), environment ? MemoryLocation::environmentField(read.layout(), read.field()) : MemoryLocation::moduleVariable(read.variable()));
+    forget(binding);
+}
+
+uint16_t SharedAccessScope::unfilledPrimitiveReadBy(Walker& walker, const Draft& draft, TypeID proven)
+{
+    uint16_t unfilled = unfilledPrimitiveOfLateBinding(walker, draft.opcode, draft, proven);
+    if (!unfilled || walker.m_sharing.ledger->numberOfTestsOfFirstStores)
+        return 0;
+    if (draft.opcode == Opcode::GetModuleVariable ? draft.returnsRawSlot() : isUnpublishedForSharedAccess(walker, draft.environmentOperand()))
+        return 0;
+    SharedAccessScope* scope = current(walker);
+    return scope && scope->m_value && scope->m_value->opcode() == draft.opcode && !scope->m_isShared ? 0 : unfilled;
 }
 
 bool SharedAccessScope::touch(const Effects& effects, AbstractHeapSet heaps)
@@ -797,6 +849,47 @@ void SharedAccesses::willBuild(Walker& walker, TerminatorDraft& draft, const Eff
 void SharedAccesses::didBuild(Walker& walker, const Draft& draft, const Effects& effects)
 {
     SharedAccessScope::didBuild(walker, draft, effects);
+}
+
+Reference SharedAccesses::tryHoistReadOfLateBinding(Walker& walker, Draft& draft, const Effects& effects, TypeID proven)
+{
+    uint16_t unfilled = SharedAccessScope::unfilledPrimitiveReadBy(walker, draft, proven);
+    bool isInLoop = !walker.m_openLoops.isEmpty();
+    if (!unfilled || draft.isShared || (isInLoop && walker.isBuildingInPreheader()))
+        return { };
+    if (std::optional<uint32_t> loop = isInLoop && proven ? walker.findLoopToBuildInFrontOf(draft, effects, proven) : std::nullopt) {
+        TestOfFirstStore test(walker);
+        Reference asked;
+        if (draft.opcode == Opcode::GetModuleVariable)
+            asked = walker.tryHoistModuleVariableRead(draft, *loop);
+        else if (unfilled == Primitive::Absent)
+            asked = walker.tryHoistCapturedVariableRead(draft, effects, proven);
+        if (asked)
+            return asked;
+    }
+    // Code goes on with the undefined of a `var`, so the back end must neither reuse that load nor repeat it.
+    draft.isShared = unfilled == Primitive::Undefined && SharedAccessScope::current(walker);
+    return { };
+}
+
+std::optional<uint32_t> SharedAccesses::limitHoisting(Walker& walker, const Draft& draft, TypeID proven, uint32_t loop)
+{
+    if (SharedAccessScope::unfilledPrimitiveReadBy(walker, draft, proven))
+        return std::nullopt;
+    // A promoted scope is read without the closure that leads to it, which a caller's loop may have yet to get from another thread.
+    if (draft.opcode != Opcode::GetEnvironmentField || !walker.plan().promotedEnvironments().isPromoted(draft.layout()) || walker.facts().sharing().ofField({ draft.layout(), draft.field() }) == Sharing::Confined)
+        return loop;
+    auto hasScope = [&](uint32_t candidate) {
+        size_t frame = walker.m_openLoops[candidate].frame;
+        FunctionID function = walker.m_frames[frame].function;
+        return frame + 1 == walker.m_frames.size() || std::ranges::any_of(walker.plan().promotedEnvironments().removedCapturesOf(function), [&](const RemovedCapture& removed) {
+            return scopeThatCaptureTakes(walker.program(), function, removed.capture) == draft.layout();
+        });
+    };
+    if (hasScope(loop))
+        return loop;
+    std::optional<uint32_t> innermost = walker.innermostOpenLoop();
+    return innermost && hasScope(*innermost) ? innermost : std::nullopt;
 }
 
 bool SharedAccesses::mayTryLoop(Walker& walker, BlockID inputHead)

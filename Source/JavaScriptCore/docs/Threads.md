@@ -87,7 +87,8 @@ that holds the lock of a cell X this means:
 6. The waiters do not see a plain `WTF::Lock`. Under one, take none of these locks and allocate no cell.
 7. If it takes a lock of the engine, it takes no `CellLocker` under that one on an object which other threads can reach, unless it has
    that already. Rule 1 rests on this, and `--validateCellLocks=1` reports it as an unlocked write. It is broken by the initializer
-   of a lazy class that makes an existing constructor a prototype. X is let go then only if no other thread can give way, and the
+   of a lazy class that makes an existing constructor a prototype, and in compiled code, which is not validated, by
+   `defineClassOfConstructorFunction()` and `takesObjectsLaidBelowPrototype()`. A thread that waits for their `TablesLocker` borrows it. X is let go then only if no other thread can give way, and the
    cycle waits for X itself or for the thread that has lent it.
 
 Machine code (`CellLockAssembler.h`) tries the lock once, if neither bit is set, and otherwise calls C++. It checks the structure
@@ -257,7 +258,7 @@ An operation that the sharing analysis does not call shared has the code that it
 stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
 `AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push or pop under it. Another finds keys in a `Map` or a `Set` under it.
 Everything else is left to an operation or
-to the native function, which lock. The build fails if a shared operation loads storage itself, or calls a stub or an operation for which
+to the native function, which lock. The unit is compiled again closed, in generic forms, if a shared operation loads storage itself, or calls a stub or an operation for which
 `needsUnsharedOperand()` is true. The entry of a built-in function has no caller to ask, so it is the safe one if any array or collection is shared.
 
 Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an accessor, a `constructor`, another
@@ -407,7 +408,11 @@ operations are optimized as in a program without threads.
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
 - **Link and Plan.** What holds of every store, or of an object until it first escapes, holds with threads. What rests on nothing else running in between does
   not, and the ledger does not see it. So what is shared has no stable field, mirror, deferred definition, scalarized parameter or list freed by a
-  store, and a program with threads has no version before evaluation and no callback that is taken to run once because its wrapper tests a flag.
+  store, and a program with threads has no version before evaluation and no callback that is taken to run once because its wrapper tests a flag. Link runs before
+  the analysis, so there an object or a class has escaped at the store that publishes it, not at the next call: fields, static fields and a `prototype`
+  that come after that store are not taken to be there.
+- **First stores.** A binding that is stored once stays as it is when it has been found filled. Until then another thread may fill it, so its read leaves a
+  loop only behind a test. A promoted scope is read without the closure that leads to it, so its reads leave only the loops of functions that have the scope.
 
 ## Which compiled programs have threads
 
