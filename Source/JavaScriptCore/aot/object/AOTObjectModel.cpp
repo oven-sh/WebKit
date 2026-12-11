@@ -945,6 +945,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES CompiledStructure* StructureTable::create(VM& vm,
     }
     if (JSObject* object = variant.prototype.getObject(); object && !object->structure()->mayBePrototype())
         object->didBecomePrototype(vm);
+    else if (object && threadsEnabled())
+        LazyConstructors::didGetHeir(object);
     countEvent(vm, RuntimeCounterID::CompiledStructuresCreated);
     ++m_numberOfStructuresMade;
     RELEASE_ASSERT(!variant.hasSpareWord || !layout.hasExtraPropertiesSlot);
