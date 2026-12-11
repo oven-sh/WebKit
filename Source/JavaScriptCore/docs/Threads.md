@@ -372,7 +372,8 @@ type, or tests the word that it uses (`loadWordOfClosureFoundSlim()`, `SlimClosu
 
 The ordinary stubs for properties count on one thread. A shared operation gets those of `AOTStubsSharedProperties.cpp`, which look in the
 thread's hashed table, validate a read after the load, and store under the lock. They also create fields, add properties and grow storage there,
-as long as the allocator has room. A read first asks the answers of its site (`GetSharedAtSite`). Behind them, C++ finds a data property without the lock
+as long as the allocator has room. A read first asks the answers of its site (`GetSharedAtSite`). That of a built-in method which is called next looks at the header
+of the receiver before that: a string, or a pristine array or collection, has the method of its class. Behind the answers, C++ finds a data property without the lock
 in the same way (`lookUpInSharedObject()`). `Object.assign()` stores in the order of the source, unless its target has just been made and given to nothing else. `Thread.restrict` moves every public field to the extra
 properties and restricts those. Its structure then overrides `getPrototype` and does not count as having the prototype of its layout.
 A restricted array keeps its type, so a program that mentions `Thread.restrict` reads the length of a shared array in the general way.
