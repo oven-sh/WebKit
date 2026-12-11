@@ -237,11 +237,33 @@ static LocationMasks interferenceAtSharedAccess(Walker& walker, const BodyValue&
     return result;
 }
 
-// The elements of a view are as those of a SharedArrayBuffer, and loops over them keep their code. But a loop that reads
-// one element over and over may be waiting for it.
-static void keepReadOfSharedViewInLoop(Walker& walker, std::span<const Reference> operands)
+static bool decidesEndOfLoopForSharedAccess(const BodyIndex& index, ValueID read)
+{
+    BlockID block = index.blockOf(read);
+    LoopID loop = index.loopOf(block);
+    BodyTerminator end = index.terminator(block);
+    if (!loop || end.kind() != TerminatorKind::Branch || (index.isInLoop(end.taken().block(), loop) && index.isInLoop(end.notTaken().block(), loop)))
+        return false;
+    BitVector followsFromRead;
+    followsFromRead.set(0);
+    auto follows = [&](ValueID value) { return value && value.index() >= read.index() && followsFromRead.get(value.index() - read.index()); };
+    for (uint32_t next = read.index() + 1; next < index.block(block).endOfValues().index(); ++next) {
+        index.value(ValueID(next)).forEachOperand([&](ValueID operand, uint32_t) {
+            if (follows(operand))
+                followsFromRead.set(next - read.index());
+        });
+    }
+    return follows(end.operand(0));
+}
+
+// The elements of a view are as those of a SharedArrayBuffer, and loops over them keep their code. But a loop that
+// one element ends is waiting for it.
+static void keepAwaitedReadOfViewInLoop(Walker& walker, ValueID read, std::span<const Reference> operands)
 {
     if (!std::ranges::all_of(operands, [&](Reference operand) { return !operand || operand.isConstant() || walker.isInvariantInInnermostLoop(operand); }))
+        return;
+    const BodyIndex& index = walker.currentBodyIndex();
+    if (!decidesEndOfLoopForSharedAccess(index, read) || walker.facts().sharing().ofOperation(walker.currentFunction(), index, read) == Sharing::Confined)
         return;
     Effects interference = Effects::none();
     interference.writes.add(AbstractHeap::TypedArrayElements);
@@ -355,6 +377,7 @@ private:
     bool m_wasWalkedInArms { false };
     bool m_hasEnteredCallee { false };
     bool m_hasTestedShape { false };
+    bool m_mayReadMember { false };
 };
 
 bool SharedAccessScope::isInBuiltinCalledForOneThread(const Walker& walker)
@@ -429,6 +452,11 @@ bool SharedAccessScope::walk(const BodyValue& value)
         sharing.heaps = interference.heaps();
         if (!standsInOwnArm)
             forget(interference);
+        if (value.opcode() == Opcode::PropGet && interferenceAtSharedAccess(walker, value, UseOfInterference::Loops).contains(AbstractHeap::NamedProperties)) {
+            m_mayReadMember = true;
+            if (!standsInOwnArm)
+                forget(LocationMasks(AbstractHeapSet { AbstractHeap::MemberGuards }));
+        }
     }
     if (isTakenAsShared)
         sharing.heaps.add(heapsOfSharedObjects);
@@ -465,8 +493,8 @@ void SharedAccessScope::finish()
     Walker& walker = m_walker;
     const BodyValue& value = *m_value;
 
-    if (m_isShared && value.opcode() == Opcode::ElemGet)
-        keepReadOfSharedViewInLoop(walker, std::array { walker.referenceOf(value.propertyOperand()) });
+    if (value.opcode() == Opcode::ElemGet)
+        keepAwaitedReadOfViewInLoop(walker, value.id(), std::array { walker.referenceOf(value.propertyOperand()) });
 
     // Asked again, as the tests that were built may have told a view or a compiled object from a list.
     if (m_isShared && walker.accessesSharedState() && !m_wasWalkedInArms && accessesOfOneSharedPlace.contains(value.opcode())) {
@@ -501,7 +529,7 @@ void SharedAccessScope::forget(const LocationMasks& locations)
     auto mayBeWritten = [&](Reference holder) {
         return cell ? cellOfSharedAccess(m_walker, holder) == cell : !isUnpublishedForSharedAccess(m_walker, holder);
     };
-    auto mayEndGuard = [](LayoutID, PropertyKeyID) { return true; };
+    auto mayEndGuard = [&](LayoutID, PropertyKeyID key) { return !m_mayReadMember || !key || key == m_value->key(); };
     WalkState& state = m_walker.state();
     uint32_t restartMark = state.restartMark();
     state.invalidate(effects, mayBeWritten, mayEndGuard);
@@ -530,8 +558,12 @@ void SharedAccessScope::willBuild(Draft& draft, const Effects& effects)
         return;
     AbstractHeapSet heaps = walker.m_sharing.heaps;
 
-    if (m_isShared && effects.reads.contains(AbstractHeap::TypedArrayElements))
-        keepReadOfSharedViewInLoop(walker, draft.operands());
+    if (effects.reads.contains(AbstractHeap::TypedArrayElements) && !effects.mayRunOtherCode())
+        keepAwaitedReadOfViewInLoop(walker, m_value->id(), draft.operands());
+    if (draft.opcode == Opcode::AreMembersUnchanged || draft.opcode == Opcode::GetAssignedMember) {
+        draft.isShared = m_mayReadMember;
+        return;
+    }
     if (testsOfSharedShapes.contains(draft.opcode)) {
         draft.isShared = effects.reads.containsAny(heaps);
         return;
@@ -889,25 +921,13 @@ bool isSharedValue(const Walker& walker, ValueID input)
     return walker.hasThreads() && walker.facts().sharing().ofValue(walker.currentFunction(), walker.currentBodyIndex(), input) == Sharing::Shared && !SharedAccessScope::isInBuiltinCalledForOneThread(walker);
 }
 
-static bool blockAccessesSharedElements(const Walker& walker, BlockID input)
-{
-    for (BodyValue value : walker.currentBodyIndex().block(input).values()) {
-        Opcode opcode = value.opcode();
-        bool takesElements = accessesOfSharedNames.contains(opcode) ? value.key() == walker.program().keyOf(BuiltinNames::length)
-            : accessesUnderComputedKeys.contains(opcode) || opcode == Opcode::Call || opcode == Opcode::IteratorResume || opcode == Opcode::ForInStep;
-        if (takesElements && isSharedOperation(walker, value.id()))
-            return true;
-    }
-    return false;
-}
-
-bool loopAccessesSharedElements(const Walker& walker, BlockID inputHead)
+bool loopAccessesSharedState(const Walker& walker, BlockID inputHead)
 {
     const BodyIndex& index = walker.currentBodyIndex();
     if (!walker.hasThreads() || !index.isLoopHead(inputHead))
         return false;
     for (BlockID member : index.membersOf(index.loopOf(inputHead))) {
-        if (blockAccessesSharedElements(walker, member))
+        if (std::ranges::any_of(index.block(member).values(), [&](BodyValue value) { return isSharedOperation(walker, value.id()); }))
             return true;
     }
     return false;
