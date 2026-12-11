@@ -614,17 +614,27 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
 
     m_hasStartedHelpers.store(false, std::memory_order_relaxed);
     if (startsHelpersLazily()) {
+        size_t allocated = totalBytesAllocatedThisCycle();
+        size_t bytesToVisit = allocated / 2;
+        if (scope == CollectionScope::Full) {
+            bytesToVisit = allocated;
+            forEachHeap([&](Heap& heap) {
+                bytesToVisit += heap.m_sizeAfterLastCollect;
+            });
+        }
+        if (m_group && bytesToVisit >= Options::minBytesToMarkInBatches()) {
+            dataLogIf(Options::logGC(), "in batches ");
+            forEachSlotVisitor([](SlotVisitor& visitor) {
+                visitor.startDrainingInBatches();
+            });
+        }
         if (unsigned maxHelpers = Options::numberOfGCMarkers() - 1) {
             constexpr size_t bytesPerHelper = 16 * MB;
-            size_t allocated = totalBytesAllocatedThisCycle();
-            size_t bytesToVisit = allocated / 2;
-            if (scope == CollectionScope::Full) {
-                bytesToVisit = allocated;
-                forEachHeap([&](Heap& heap) {
-                    bytesToVisit += heap.m_sizeAfterLastCollect;
-                });
-            }
-            std::get<ParallelHelperClient>(m_helperClient).pool().ensureThreads(std::clamp<size_t>(bytesToVisit / bytesPerHelper, 1, maxHelpers));
+            size_t helpers = bytesToVisit / bytesPerHelper;
+            // Every later collection has these helpers too, and more than seven only pay in a heap of gigabytes.
+            if (helpers > 7 && threadsEnabled())
+                helpers = std::max<size_t>(7, helpers / 8);
+            std::get<ParallelHelperClient>(m_helperClient).pool().ensureThreads(std::clamp<size_t>(helpers, 1, maxHelpers));
             // They have the cores of the stopped threads that do not help, and the roots of each to visit.
             if (m_group && (m_group->numberOfThreadsThatWereRunning() >= m_helpingThreads->size() + 4 || m_heaps.size() >= m_helpingThreads->size() + 32))
                 startHelpers();
@@ -931,7 +941,8 @@ NEVER_INLINE bool Collector::runConcurrentPhase(GCConductor conn)
             do {
                 ParallelModeEnabler enabler(visitor);
                 visitor.drainInParallel(std::min(m_scheduler->timeToStop(), MonotonicTime::now() + 1_ms));
-            } while (!visitor.didReachTermination() && !m_scheduler->shouldStop());
+                m_pauseTriesToFinish = visitor.didReachTermination();
+            } while (!m_pauseTriesToFinish && !m_scheduler->shouldStop());
             return changePhase(conn, CollectorPhase::Reloop);
         }
 
@@ -1160,6 +1171,8 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
     if (suspendedBefore != suspendedAfter && m_group) {
         RELEASE_ASSERT(conn == GCConductor::Collector);
         if (suspendedBefore) {
+            if (m_pauseTriesToFinish)
+                m_timeSpentTryingToFinish += MonotonicTime::now() - m_stopTime;
             m_helpingThreads->largeWeakMaps().clear();
             resumeThePeriphery(conn);
             m_currentPhase.store(m_nextPhase, std::memory_order_relaxed);
@@ -1176,7 +1189,13 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
             m_helpingThreads->didStopThreads(m_nextPhase == CollectorPhase::Begin);
             stopThePeriphery(conn);
             // Marking that takes less time than it would to stop the threads again is done now.
-            m_earliestEndOfPause = m_stopTime + std::min(m_stopTime - before, 10_ms) + m_group->timeToFinishMarkingInPause();
+            m_earliestEndOfPause = m_stopTime + std::min(m_stopTime - before, 10_ms);
+            if (m_nextPhase == CollectorPhase::Begin) {
+                m_pauseTriesToFinish = false;
+                m_timeSpentTryingToFinish = { };
+            }
+            // Whenever the threads run, they dirty their large tables again, so pauses of a fixed length might never finish.
+            m_earliestEndOfPause += std::max(m_pauseTriesToFinish ? m_timeSpentTryingToFinish * 2 : 0_s, m_group->timeToFinishMarkingInPause());
         }
     } else if (suspendedBefore != suspendedAfter) {
         if (suspendedBefore) {

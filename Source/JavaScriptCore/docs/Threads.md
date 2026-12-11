@@ -383,7 +383,7 @@ that allocate are slowed down more and more, and a synchronous collection gives 
 
 The root's heap decides when to collect, from what all heaps have allocated, and answers for all of them when asked for a size.
 Each allocating thread adds a share to eden, as large as keeps pauses at 3% of the time, up to `maxEdenSizePerJSThread`
-(10 MB in Bun) and four times the smallest size of the root's heap (4 MB with `--smol`).
+and four times the smallest size of the root's heap (4 MB with `--smol`).
 No heap can use the blocks of another, so a thread that is well past its share starts
 a collection too. Each heap scans its thread's stack, against the blocks of all heaps. A new VM joins a collection that is
 under way as if all its cells had been allocated since that began.
@@ -408,6 +408,14 @@ has no current VM (`ActAsCollectorScope`), except that of the heap whose caches 
 The embedder sets its own thread-local VM aside too (`willActAsCollector()`), so that
 callbacks find what they would on the collector thread. Only `JSLock` itself still names the thread as its owner. A thread near
 the end of its stack neither conducts nor helps.
+
+A pause that follows a concurrent phase which ran out of work may mark for twice as long as all such pauses before it took together,
+so a collection ends however fast the threads dirty their tables.
+
+In a compiled program, a collection that expects to visit `minBytesToMarkInBatches` takes 64 cells at a time, with one fence for all
+of them, and marks their children afterwards (`BatchMarkAppender`), so that its cache misses overlap. `verifyGC` checks the result of
+such a collection, but not each visit. Where `numberOfGCMarkers` defaults to eight (not on Apple silicon), it is raised to half of the
+cores, up to 16. Whatever it is, markers beyond the eighth are only started when there is a gigabyte to visit.
 
 A `WeakMap` with 256 buckets or more is scanned once in a pause, in pieces that the markers share (`LargeWeakMaps`). Later rounds
 and the end of the collection only look at the entries whose keys were not marked then.
