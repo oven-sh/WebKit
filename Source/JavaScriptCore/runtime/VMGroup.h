@@ -313,6 +313,7 @@ private:
     void updateLimitOfEden(double costOfPausesInBytes);
     void updateSharesOfEden();
     void noteSurvivors();
+    void decideOnSmallEden();
     void evaluateSampleOfEden();
     double avoidableCostOfPauses(Seconds paused, Seconds running);
     bool fullCollectionOfSmallHeapIsDue() const;
@@ -377,6 +378,11 @@ private:
     MonotonicTime m_timeToMeasureFootprint;
 
     // For pacing a small heap.
+    bool m_edenIsSmall { false };
+    MonotonicTime m_earliestSmallEden;
+    // Of the last two eden collections, the latest first. Zero for what may have been allocated before the first thread.
+    std::array<double, 2> m_survivalRates { };
+    bool m_cycleBeganWithThreads { false };
     MonotonicTime m_endOfLastFullCollection { m_endOfLastCollection };
     Seconds m_lengthOfFullCollection;
     size_t m_mostBytesForThreads { 0 };

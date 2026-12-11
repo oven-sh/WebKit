@@ -555,19 +555,21 @@ The debugger and the sampling profiler see one thread. Heap snapshots and the co
 
 ## Small heaps
 
-Once a thread has been started, a heap is small while the last full collection left at most 64 MB and it has not grown beyond twice that. Most of
-its memory would be eden, so it trades time against the memory of the process, at one percent of time in pauses for six of memory (`weightOfTime`).
-That overstates the time: a smaller eden also has fewer page faults and cache misses.
+Most of the memory of a small heap would be eden. So once a thread has been started, eden is kept small (`decideOnSmallEden()`), unless the heap
+has been above 64 MB in the last five seconds, or more than half of the last eden survived, or more than a quarter of each of the last two. It trades
+time against the memory of the process, at one percent of time in pauses for six of memory (`weightOfTime`). That overstates the time: a smaller eden
+also has fewer page faults and cache misses.
 
-- Eden starts at 1 MB. It is at least that for each allocating core and a quarter of the heap. Beyond that, it grows with the part of the pauses that
+- Eden is at least 1 MB for each allocating core, a quarter of the heap, and eight times what survives. Beyond that, it grows with the part of the pauses that
   a larger eden would save: their fixed work, and marking cells that were merely in use at the time (`sampleEden()`). It goes by the median of five
   collections, and that part stops at about the size of the rest of the process. Where the cores are busy, stops are slow and eden gets as large as that of any heap.
 - A full collection comes once the old generation has grown by half, and what it is expected to free is worth the time that the last one took.
   It leaves unused atoms to their table, unless it was asked for.
 - Marking stays concurrent for as much allocation as with the largest eden. So a program whose collections outlast their first pause saves little memory.
-- In a compiled program, if there is less than 2 MB to mark for each thread that helps, no other marker is woken in the first pause. That may last
-  `minimumGCPauseMS` for each of them, up to eight. What is left is marked concurrently.
 - A thread that has allocated more than its share sweeps in its epilogue, and frees the empty blocks beyond that share.
+
+Whatever the size of eden, if a compiled program has a small heap (`heapIsSmall()`) and less than 2 MB to mark for each thread that helps, no other marker is
+woken in the first pause. That may last `minimumGCPauseMS` for each of them, up to eight. What is left is marked concurrently.
 
 ## The heap of compiled code
 

@@ -6,11 +6,12 @@ const MB = 1024 * 1024;
 const allocate = megabytes => Array.from({ length: megabytes * 4 }, () => new ArrayBuffer(MB / 4));
 const heapSize = () => $vm.heapExtraMemorySize() / MB;
 
-function makeGarbage(megabytes)
+function makeGarbage(megabytes, prepare)
 {
     // Pauses that interrupt no allocation cost nothing, which takes the speed of the machine out of the size of eden.
     for (let i = 0; i < 20; ++i)
         edenGC();
+    prepare?.();
     const before = $vm.totalGCTime();
     for (let i = 0; i < megabytes; ++i)
         allocate(1);
@@ -24,9 +25,9 @@ function shouldCollectWithin(megabytes)
         assert(preciseTime() < deadline, `no collection within ${megabytes} MB`);
 }
 
-function shouldNotCollectWithin(megabytes)
+function shouldNotCollectWithin(megabytes, prepare)
 {
-    const hasCollected = makeGarbage(megabytes);
+    const hasCollected = makeGarbage(megabytes, prepare);
     assert(!$vm.isMarking() && !hasCollected(), `a collection within ${megabytes} MB`);
 }
 
@@ -55,6 +56,23 @@ function testSizes()
         assert(preciseTime() < deadline, "no full collection came");
         allocate(1);
     }
+
+    // Eden is not kept small while most of it survives.
+    fullGC();
+    shouldNotCollectWithin(16, () => {
+        globalThis.survivor = new Array(80000).fill(0);
+        edenGC();
+    });
+    shouldCollectWithin(4);
+
+    // Nor for five seconds after the heap has been large.
+    const large = allocate(80);
+    const start = preciseTime();
+    edenGC();
+    large.fill(null);
+    fullGC();
+    const hasCollected = makeGarbage(16);
+    assert(!hasCollected() || preciseTime() - start > 5, "eden became small at once");
 }
 
 // Each thread in turn is far ahead of its share and gives blocks back, between which its survivors lie.
