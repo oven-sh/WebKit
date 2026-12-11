@@ -87,6 +87,10 @@ static NEVER_INLINE void prefetchCharactersOfElements(State::PrefetchingLoop& ta
     constexpr uint64_t distanceOfCells = PrefetchStep::turnsOfMergePerRequest;
     constexpr uint64_t minLength = 1024;
     auto cellAt = [&](uint64_t index) ALWAYS_INLINE_LAMBDA {
+        if (threadsEnabled()) [[unlikely]] {
+            JSValue value = uncheckedDowncast<JSObject>(array)->tryGetElementWithoutLock(index).value_or(JSValue());
+            return value && value.isCell() ? value.asCell() : noCell();
+        }
         return elementAt(array, index);
     };
     if (array->type() != ArrayType || position > std::numeric_limits<int32_t>::max() || !cellAt(std::max(position, minLength))->isString())
