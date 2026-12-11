@@ -85,8 +85,7 @@ ALWAYS_INLINE void forEachReference(const JSCell* cell, const uint32_t* counts, 
         functor(Reference { Reference::Kind::Value, *reinterpret_cast<const uint64_t*>(slot) });
     };
     auto visitCell32 = [&](const uint8_t* slot) ALWAYS_INLINE_LAMBDA {
-        if (uint32_t word = *reinterpret_cast<const uint32_t*>(slot); word >= minCell32)
-            functor(Reference { Reference::Kind::Cell32, word });
+        functor(Reference { Reference::Kind::Cell32, *reinterpret_cast<const uint32_t*>(slot) });
     };
     const uint8_t* fields = reinterpret_cast<const uint8_t*>(cell);
     const uint32_t* next = counts + numberOfInlineReferenceCounts;
@@ -123,7 +122,10 @@ ALWAYS_INLINE void forEachReference(const JSCell* cell, std::span<const uint32_t
     if (references.empty())
         return;
     const uint32_t* counts = references.data();
-    forEachReference(cell, counts, references.size() != numberOfInlineReferenceCounts + counts[0] + counts[1] + counts[2], functor);
+    forEachReference(cell, counts, references.size() != numberOfInlineReferenceCounts + counts[0] + counts[1] + counts[2], [&](Reference reference) {
+        if (reference.kind != Reference::Kind::Cell32 || reference.bits >= minCell32)
+            functor(reference);
+    });
 }
 
 template<typename Record, typename Visitor>
@@ -147,16 +149,14 @@ ALWAYS_INLINE void visitReferences(const JSCell* cell, const Record& record, boo
     });
 }
 
-template<typename Visitor>
-NEVER_INLINE void visitReferenceAt(const JSCell* cell, SlotData slot, Visitor& visitor)
+inline NEVER_INLINE JSValue referenceAt(const JSCell* cell, SlotData slot)
 {
     const uint8_t* word = reinterpret_cast<const uint8_t*>(cell) + slot.offset;
-    if (slot.representation() == SlotRepresentation::Cell) {
-        visitor.appendUnbarriered(JSValue::decode(static_cast<EncodedJSValue>(*reinterpret_cast<const uint64_t*>(word))));
-        return;
-    }
+    if (slot.representation() == SlotRepresentation::Cell)
+        return JSValue::decode(static_cast<EncodedJSValue>(*reinterpret_cast<const uint64_t*>(word)));
     if (uint32_t reference = *reinterpret_cast<const uint32_t*>(word); reference >= minCell32)
-        visitNarrowReference(visitor, cell, reference);
+        return MarkedBlockCage::decode(cageBaseOf(cell), reference);
+    return { };
 }
 
 } } // namespace JSC::AOT

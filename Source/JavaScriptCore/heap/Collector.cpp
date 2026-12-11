@@ -739,6 +739,15 @@ bool Collector::canSkipMarking()
     return result;
 }
 
+bool Collector::marksAlone(const SlotVisitor& visitor)
+{
+    if (Options::useGlobalGC() || (hasStartedHelpers() && !m_parallelSlotVisitors.isEmpty()))
+        return false;
+    if (&visitor == m_collectorSlotVisitor.get())
+        return visitor.mutatorsAreStopped() && !(m_group && m_helpingThreads->size());
+    return !m_group && &visitor == heap().m_mutatorSlotVisitor.get() && (heap().m_worldState.load() & Heap::mutatorHasConnBit);
+}
+
 void Collector::startHelpers()
 {
 #if ENABLE(AOT)

@@ -556,7 +556,7 @@ ALWAYS_INLINE void Object::visitFields(Object* object, const CompiledStructure& 
     const LayoutData& layout = structure.layout();
     visitReferences(object, layout, layout.hasExtension(), visitor);
     if (object->hasExtraProperties() && structure.hasSpareWord()) [[unlikely]]
-        visitReferenceAt(object, *structure.extraPropertiesSlot(), visitor);
+        visitor.appendUnbarriered(referenceAt(object, *structure.extraPropertiesSlot()));
 }
 
 // A copy in bulk goes through states that a reader without the lock must not see.
