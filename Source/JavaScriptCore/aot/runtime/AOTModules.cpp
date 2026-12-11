@@ -1152,6 +1152,7 @@ ModuleRecord* Modules::ensureRecordWithoutStatus(ModuleID module)
     record->setHasTLA(data(module).hasTopLevelAwait());
     if (JSObject* mock = activeMock(module)) [[unlikely]]
         letRecordAnswerByMock(record, mock);
+    Publication::publish(*m_instance.vm, record);
     Locker locker { m_state.caches->lock() };
     m_records.add(module, record);
     m_storedReferences.recordAll();
@@ -1747,6 +1748,8 @@ auto Modules::replaceExport(ModuleID module, UniquedStringImpl* name, JSValue va
                 if (!mocked.variablesBeforeMock)
                     mocked.variablesBeforeMock.set(*this, createTableOfExports());
                 JSValue replaced = readField(instance, field.slot);
+                Publication::publish(*m_instance.vm, instance);
+                Publication::publish(*m_instance.vm, replaced);
                 mocked.fieldsBeforeMock.add({ instance, field.slot.encoded() }, replaced ? replaced : JSValue(mocked.variablesBeforeMock.get()));
                 m_storedReferences.recordAll();
             }
@@ -2428,6 +2431,7 @@ void Modules::restoreLibraryOriginal(ModuleID module, LibraryMock mode)
     if (m_records.get(module))
         return;
     {
+        Publication::publish(*m_instance.vm, record);
         Locker locker { m_state.caches->lock() };
         m_records.add(module, record);
         m_storedReferences.recordAll();
@@ -4132,6 +4136,7 @@ void Modules::removeMockWithIntactOriginal(ModuleID module)
         held.recordBeforeMockInPlace.set(*this, nullptr);
         record->setKeepsToModule(false);
         {
+            Publication::publish(*m_instance.vm, record);
             Locker locker { m_state.caches->lock() };
             m_records.add(each, record);
             m_storedReferences.recordAll();
@@ -4920,6 +4925,7 @@ void Modules::throwNewFailure(ModuleFailureID id, bool isForRequire)
         if (isTestRun()) {
             if (!m_errorsOfExportsThatBuildFoundAbsent) {
                 m_errorsOfExportsThatBuildFoundAbsent = createTableOfExports();
+                Publication::publish(vm, m_errorsOfExportsThatBuildFoundAbsent);
                 m_storedReferences.recordAll();
             }
             storeValue(realm, m_errorsOfExportsThatBuildFoundAbsent, m_failuresByExportsThatBuildFoundAbsent.size(), error);

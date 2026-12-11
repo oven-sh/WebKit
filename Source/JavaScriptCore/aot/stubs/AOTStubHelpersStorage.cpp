@@ -419,7 +419,6 @@ void growStorageWithElements(StubAssembler& jit, const StorageGrowthWithElements
 
 void growFullVector(StubAssembler& jit, const VectorGrowth& growth, JumpList& slowPath)
 {
-    slowPath.append(branchIfPublished(jit, growth.array));
     growVector(jit, growth, std::nullopt, slowPath);
 }
 

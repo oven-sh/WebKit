@@ -285,6 +285,7 @@ void SavedFrame::setWaiter(VM& vm, SavedFrame* waiter, JSValue asyncContext)
     ASSERT(m_promiseOrWaiter == this);
     waiter->m_asyncContext = JSValue::encode(asyncContext ? asyncContext : jsUndefined());
     vm.writeBarrier(waiter);
+    Publication::willStoreCell(vm, this, waiter);
     m_promiseOrWaiter = waiter;
     publicationFence();
     m_continuation = Continuation::Waiter;
@@ -295,6 +296,7 @@ void SavedFrame::setCombinatorElement(VM& vm, JSCell* globalContext, uint32_t in
 {
     RELEASE_ASSERT(m_continuation == Continuation::None && index < maxCombinatorElements);
     ASSERT(m_promiseOrWaiter == this && globalContext->inherits<JSPromiseCombinatorsGlobalContext>());
+    Publication::willStoreCell(vm, this, globalContext);
     m_promiseOrWaiter = globalContext;
     publicationFence();
     m_continuation = static_cast<Continuation>(static_cast<uint32_t>(Continuation::CombinatorElement) + index);
@@ -359,6 +361,7 @@ JSPromise* SavedFrame::ensurePromise(JSGlobalObject* globalObject, VM& vm)
         RELEASE_ASSERT_NOT_REACHED();
     }
     publicationFence();
+    Publication::willStoreCell(vm, this, promise);
     m_promiseOrWaiter = promise;
     publicationFence();
     m_continuation = Continuation::Promise;

@@ -229,6 +229,8 @@ AOT_DEFINE_NEW_COLLECTION(operationAOTNewWeakSet, WeakSet, weakSetStructure)
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTBarrierSlow, void, (Instance* instance, JSCell* cell))
 {
+    if (threadsEnabled() && cell->type() == ArrayType) [[unlikely]]
+        return instance->vm->writeBarrierSlowPath(cell);
     instance->vm->heap.rememberSlowPath(cell);
 }
 
@@ -243,6 +245,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRememberElement, void, (Instance* 
 {
     JSObject* owner = cellArgument<JSObject>(array, Entry::operationAOTRememberElement);
     JSValue value = JSValue::decode(element);
+    Publication::willStore(*instance->vm, owner, value);
     if (value && value.isCell())
         instance->vm->heap.rememberSlowPath(owner, value.asCell());
     else

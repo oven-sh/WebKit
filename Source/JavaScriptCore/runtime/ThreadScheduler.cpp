@@ -468,6 +468,7 @@ NEVER_INLINE void ThreadScheduler::resume(Runner& runner, VM& vm)
     function.append(globalObject->functionPrototype());
     ASSERT(!function.hasOverflowed());
     JSThread* thread = JSThread::create(vm, globalObject->threadClassStructure(ThreadClass::Thread), function);
+    Publication::willStoreCell(vm, nullptr, thread);
     {
         Locker locker { m_lock };
         if (!isTerminating() && m_idleRunners.removeLast(&runner)) {

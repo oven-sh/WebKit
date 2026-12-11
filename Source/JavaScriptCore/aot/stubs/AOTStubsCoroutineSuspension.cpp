@@ -135,10 +135,10 @@ LockedStretch::LockedStretch(StubAssembler& jit, bool isShared, GPRReg cell, GPR
     , m_scratch(scratch)
     , m_slowCases(slowCases)
 {
+    slowCases.append(branchIfPublished(jit, cell));
     if (!isShared)
         return;
     RELEASE_ASSERT(noOverlap(cell, scratch, otherScratch));
-    slowCases.append(branchIfPublished(jit, cell));
     slowCases.append(CellLockAssembler::tryLock(jit, cell, scratch, otherScratch));
 }
 
@@ -150,10 +150,10 @@ LockedStretch::LockedStretch(StubAssembler& jit, const AwaitRegisters& registers
     , m_slowCases(slowCases)
 {
     emitBranchUnlessHolds(jit, awaitedTakesInlineReaction, registers, takesNoInlineReaction);
+    slowCases.append(branchIfPublished(jit, m_cell));
     if (!m_isShared)
         return;
     RELEASE_ASSERT(noOverlap(m_cell, registers.word, registers.other));
-    slowCases.append(branchIfPublished(jit, m_cell));
     slowCases.append(CellLockAssembler::tryLock(jit, m_cell, registers.word, registers.other));
     emitBranchUnlessHolds(jit, awaitedTakesInlineReaction, registers, m_failures);
 }
@@ -1134,6 +1134,8 @@ void generateAwaitBySavingFrame(StubAssembler& jit)
         }
         isResumedByOthers.link(&jit);
         Label isRegistered = jit.label();
+        // For its async context. What it awaits is local, or this would have been left to C++.
+        emitPublishSavedFrame(jit, savedFrame, siteWord);
         emitBarrierPreservingOperands(jit, savedFrame, result, siteWord, word);
         jit.loadPtr(Address(savedFrame, SavedFrame::offsetOfPromiseOrWaiter()), result);
         emitLeaveFunctionOfJob(jit, siteWord, other, word, returnToCallerOfFunction);

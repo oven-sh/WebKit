@@ -16,6 +16,7 @@
 #include "MicrotaskQueue.h"
 #include "ModuleMap.h"
 #include "ModuleThreads.h"
+#include "Publication.h"
 #include "RememberedSlot.h"
 #include "ScriptFetcher.h"
 #include "SourceOrigin.h"
@@ -2265,6 +2266,8 @@ private:
 
         void setUnlinked(Modules& modules, T value)
         {
+            if (threadsEnabled()) [[unlikely]]
+                Publication::publish(*modules.m_instance.vm, value);
             m_value = value;
             modules.m_storedReferences.recordAll();
         }

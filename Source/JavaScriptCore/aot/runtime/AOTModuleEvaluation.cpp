@@ -6539,6 +6539,7 @@ void Modules::notePrototypeOfModuleObjects(JSObject* freshModuleObject)
     JSValue prototype = freshModuleObject->getPrototypeDirect();
     if (m_prototypeOfModuleObjects || !prototype.isObject())
         return;
+    Publication::publish(*m_instance.vm, prototype);
     m_prototypeOfModuleObjects = asObject(prototype);
     m_storedReferences.recordAll();
 }
@@ -7086,6 +7087,7 @@ bool Modules::forEachNewChild(ModuleID module, const ScopedLambda<void(JSObject*
 void Modules::keepDiscardedModuleObject(ModuleID requirer, unsigned place, JSObject* moduleObject)
 {
     {
+        Publication::publish(*m_instance.vm, moduleObject);
         Locker locker { m_state.caches->lock() };
         m_discardedModuleObjects.add(placeOfChild(requirer, place), moduleObject);
     }
@@ -7200,6 +7202,7 @@ JSValue Modules::requireSpecifier(JSValue specifier, ModuleID referrer, NamedByB
         if (ofThread().hostRequestRequirerObject)
             m_storedReferences.recordAll();
     });
+    Publication::publish(*m_instance.vm, staleRequirerObject);
     SetForScope hostRequestRequirerObject(ofThread().hostRequestRequirerObject, staleRequirerObject);
     if (staleRequirerObject)
         m_storedReferences.recordAll();

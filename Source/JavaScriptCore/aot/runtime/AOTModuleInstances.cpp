@@ -114,6 +114,7 @@ void Modules::writeField(Environment* instance, SlotData field, JSValue value)
 {
     if (readField(instance, field) != value)
         m_state.countWriteForEffectsNet(Typed::CountInEffectsNet::WordsOfStaticsWritten);
+    Publication::willStore(*m_instance.vm, instance, value);
     bool didWrite = tryWriteSlot(m_instance, field.representation(), &instance->at<uint8_t>(field.offset), value);
     RELEASE_ASSERT(didWrite);
     m_instance.vm->writeBarrier(instance, value);
@@ -2460,6 +2461,8 @@ void Modules::noteImportInFlight(JSPromise* importPromise, ModuleID module)
     Environment* instance = hasInstances(module) && status(module) == ModuleStatus::Evaluated ? currentInstance(module) : nullptr;
     if (!instance || activeMock(module))
         return;
+    Publication::publish(*m_instance.vm, importPromise);
+    Publication::publish(*m_instance.vm, instance);
     if (m_importsInFlight.add(importPromise, ImportInFlight { module, instance, m_instance.vm->aotState().momentOfLoads }).isNewEntry)
         m_importsBeforeFirstStep.add(module);
     m_storedReferences.recordAll();
