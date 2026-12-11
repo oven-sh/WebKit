@@ -140,6 +140,7 @@ struct ObjectData {
     bool isMadeByProgram() const { return kind >= ObjectKind::Environment; }
     bool isAccessor() const { return kind == ObjectKind::Getter || kind == ObjectKind::Setter || kind == ObjectKind::BuiltinAccessor || kind == ObjectKind::UnknownProperty; }
     bool isFunction() const { return kind >= ObjectKind::Closure && kind <= ObjectKind::RejectFunction; }
+    bool hasMembersOfHost() const { return kind == ObjectKind::Builtin && (isOfHost || mayHaveLazyMembers); } // The console is the engine's.
     bool is(BuiltinClassID wanted) const { return builtinClass == wanted; }
 
     ObjectKind kind { ObjectKind::Plain };
@@ -150,6 +151,7 @@ struct ObjectData {
     bool isView { false };
     bool isError { false };
     bool isOfHost { false };
+    bool mayHaveLazyMembers { false }; // A built-in object with members of the host's, which the library may make when they are first asked about.
     bool isSettledByHost { false };
     bool isSettledByLocalCode { false };
     bool isConstructed { false };
@@ -584,7 +586,7 @@ private:
     void callUnknownUnlessPristine(const Call&, BuiltinClassID);
     const BuiltinType& typeOf(BuiltinTypeID) const;
     void addPrimitivesOf(const BuiltinType&, Node);
-    void didRunLibrary(Step, BuiltinID);
+    void didRunLibrary(Step, BuiltinID = { }); // Without an entry if it is handed nothing of the program's.
     bool isMadeByLibrary(BuiltinID) const;
     bool runsStatefulLibrary(BuiltinID);
 
