@@ -815,7 +815,7 @@ ExpectationOfNumber expectedIndexAddend(Walker& walker, const BodyValue& operati
     const BodyIndex& index = walker.currentBodyIndex();
     ValueID written = index.stripCasts(operand);
     LoopID loop = index.loopOf(index.blockOf(operation.id()));
-    if (!written || !loop || index.isInLoop(index.blockOf(written), loop))
+    if (!written || !loop)
         return found;
     TypeArena& types = walker.types();
     Type expected = types.at(found.type);

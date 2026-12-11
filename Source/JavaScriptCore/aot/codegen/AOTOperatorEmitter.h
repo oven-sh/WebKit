@@ -125,6 +125,7 @@ private:
     Boxed sumOfBoxedNumbers(ArithmeticOperator, Operand left, const Type& leftType, Operand right, const Type& rightType, std::span<const CastEmitter::DeferredNumberCheck> = { });
     Number arithmeticOnNumberAndValue(const ValueContext&, ArithmeticOperator);
     Boxed arithmeticOnBoxedOperands(const ValueContext&, ArithmeticOperator, Boxed left, Boxed right);
+    bool multipliesInt32InPlace(const ValueContext&);
     bool sumsInt32sInPlace(const ValueContext&, ArithmeticOperator);
     bool speaksForNumber(ValueID operand, unsigned depth = 3);
     Boxed sumOfAnyValues(const ValueContext&, ArithmeticOperator, Boxed left, Boxed right);

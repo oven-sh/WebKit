@@ -1697,6 +1697,8 @@ static TypeID numberSpeculatedInIteration(Walker& walker, ValueID operand)
 {
     const BodyIndex& index = walker.currentBodyIndex();
     ValueID read = index.stripCasts(operand);
+    if (usesSpeakForInt32(walker, operand))
+        return TypeTable::int32;
     if (!read || index.isParameter(read) || index.opcodeOf(read) != Opcode::PropGet)
         return TypeTable::number;
     if (index.value(read).isFreeName())
@@ -1821,7 +1823,7 @@ void Walker::proveWhatLooksCountOnAt(const BodyValue& operation)
             count(StatisticID::NamesReadOutsideFields);
             return;
         }
-        if (operators.contains(operation.opcode()) && m_types.at(expected).isNumber() && !m_types.at(expected).isInteger() && readsNameSteppedInLoop(operand))
+        if (operators.contains(operation.opcode()) && m_types.at(expected).isNumber() && !m_types.at(expected).isInteger() && (readsNameSteppedInLoop(operand) || usesSpeakForInt32(*this, operand)))
             expected = TypeTable::int32;
         if (!guessAtCalleeAsksForBuiltinWhereItFails(*this, operation, operand) && (operand != operation.operand(0) || !rowIsToldApartFromViewsInTurn(*this, operation, expected)))
             wanted.append({ operand, expected });
@@ -5797,6 +5799,17 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             counter.isCheckedOnBackEdge = false;
         }
     }
+    auto guessInt32OfIndex = [&](HoistedCounterCheck& counter) {
+        if (!canBackEdgesEnterGeneric || &index != &currentBodyIndex() || counter.tested != TypeID(TypeTable::number))
+            return;
+        Reference enters = entering[counter.position];
+        if (!enters || !m_types.overlap(typeOf(enters), TypeTable::int32) || !usesSpeakForInt32(*this, index.block(inputHead).parameter(counter.position)))
+            return;
+        counter.tested = TypeTable::int32;
+        counter.isCheckedOnBackEdge = true;
+    };
+    for (HoistedCounterCheck& counter : counters)
+        guessInt32OfIndex(counter);
     auto isNoSum = [](const HoistedCounterCheck& counter) { return !counter.isSum; };
     bool hasTestInFront = !guesses.isEmpty() || !listsRead.lists.isEmpty() || counters.containsIf(isNoSum) || asksAtHead || unswitches;
     bool storesIntoListsTestedInFront = listsRead.lists.containsIf([](const HoistedArrayGuard& list) {
@@ -6349,8 +6362,10 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             return held && !isNeverType(held) && m_types.at(held).hasOnlyPrimitives(Primitive::Number | Primitive::Undefined) && (m_types.at(held).primitives & Primitive::Undefined);
         };
         bool carriesUndefined = tested == TypeTable::number && mayBeUndefinedOrNumber(typeOf(enters)) && position < preview.typesOfParameters.size() && mayBeUndefinedOrNumber(preview.typesOfParameters[position]);
-        if (tested && !carriesUndefined)
+        if (tested && !carriesUndefined) {
             counters.append({ position, tested });
+            guessInt32OfIndex(counters.last());
+        }
     }
     if (headMayAskLesserOfBoundAndGreatestInt32 && specializedPreview && !loopBoundComparison.relation)
         loopBoundComparison = findLoopBoundComparison(*this, inputHead, turnsThatRunOtherCodeComeRound ? preview.effects : specializedPreview->effects, entering, counters.span());

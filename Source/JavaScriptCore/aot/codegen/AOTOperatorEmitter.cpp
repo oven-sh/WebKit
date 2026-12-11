@@ -132,7 +132,10 @@ Operand OperatorEmitter::arithmeticResult(const ValueContext& value, ArithmeticO
             m_out.noteForm(Form::Open, StateOfKnowledge::Numbers);
         if (value.representation() == Representation::JSValue) {
             auto termOfBoxedSum = [&](ValueID term) -> Operand {
-                return representationOf(term) == Representation::Int32 ? get(term) : Operand(in<Boxed>(term));
+                Representation representation = representationOf(term);
+                if (representation == Representation::Int32 || (!m_code.isConstant(term) && (representation == Representation::Int64 || representation == Representation::Double)))
+                    return get(term);
+                return Operand(in<Boxed>(term));
             };
             Operand x = termOfBoxedSum(left);
             Operand y = termOfBoxedSum(right);
@@ -573,9 +576,29 @@ bool OperatorEmitter::speaksForNumber(ValueID operand, unsigned depth)
     return made.opcode == Opcode::Add && (speaksForNumber(made.operand(0), depth - 1) || speaksForNumber(made.operand(1), depth - 1));
 }
 
+static constexpr int64_t greatestMultiplierInPlace = 1 << 20;
+
+bool OperatorEmitter::multipliesInt32InPlace(const ValueContext& value)
+{
+    if ((!generator().isInLoop(value.block()) && !m_facts.linked().functionsCalledInLoopsOfOwnFile.get(m_unit.function.index())) || standsInRareBlock(value))
+        return false;
+    const Type& left = typeOf(value->leftOperand());
+    const Type& right = typeOf(value->rightOperand());
+    auto isMultiplier = [](const Type& type) {
+        return type.isInteger() && type.integers.isSingleValue() && type.integers.minimum >= 1 && type.integers.minimum <= greatestMultiplierInPlace;
+    };
+    return left.primitives & Primitive::Integer && right.primitives & Primitive::Integer && (isMultiplier(left) || isMultiplier(right));
+}
+
 bool OperatorEmitter::sumsInt32sInPlace(const ValueContext& value, ArithmeticOperator op)
 {
-    if ((op != ArithmeticOperator::Add && op != ArithmeticOperator::Sub) || (!generator().isInLoop(value.block()) && !m_facts.linked().functionsReachedByRecursion.get(m_unit.function.index())) || standsInRareBlock(value))
+    if (op == ArithmeticOperator::Mul)
+        return multipliesInt32InPlace(value);
+    if (op != ArithmeticOperator::Add && op != ArithmeticOperator::Sub)
+        return false;
+    bool runsRepeatedly = generator().isInLoop(value.block()) || m_facts.linked().functionsReachedByRecursion.get(m_unit.function.index())
+        || (op == ArithmeticOperator::Sub && m_facts.linked().functionsCalledInLoopsOfOwnFile.get(m_unit.function.index()));
+    if (!runsRepeatedly || standsInRareBlock(value))
         return false;
     if (op == ArithmeticOperator::Add && !speaksForNumber(value->leftOperand()) && !speaksForNumber(value->rightOperand()))
         return false;
@@ -600,8 +623,12 @@ Boxed OperatorEmitter::sumOfAnyValues(const ValueContext& value, ArithmeticOpera
     m_out.appendToArm(int32Case, fork);
     Integer x = signExtended(int32InBox(left));
     Integer y = signExtended(int32InBox(right));
-    Integer exact = op == ArithmeticOperator::Add ? add(x, y) : sub(x, y);
-    join.add(emitter<ConversionEmitter>().boxInteger(exact, { 2 * static_cast<int64_t>(INT32_MIN), 2 * static_cast<int64_t>(INT32_MAX) + 1 }));
+    if (op == ArithmeticOperator::Mul)
+        join.add(emitter<ConversionEmitter>().boxInteger(mul(x, y), { greatestMultiplierInPlace * INT32_MIN, greatestMultiplierInPlace * INT32_MAX }));
+    else {
+        Integer exact = op == ArithmeticOperator::Add ? add(x, y) : sub(x, y);
+        join.add(emitter<ConversionEmitter>().boxInteger(exact, { 2 * static_cast<int64_t>(INT32_MIN), 2 * static_cast<int64_t>(INT32_MAX) + 1 }));
+    }
 
     m_out.appendToArm(otherCase, fork);
     join.add(arithmeticOnBoxedOperands(value, op, left, right));
