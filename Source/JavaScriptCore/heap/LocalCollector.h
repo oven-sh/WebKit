@@ -7,6 +7,8 @@
 
 #include "CollectionScope.h"
 #include "JSCJSValue.h"
+#include "MarkedBlock.h"
+#include "PreciseAllocation.h"
 #include <wtf/BitSet.h>
 #include <wtf/BitVector.h>
 #include <wtf/HashMap.h>
@@ -51,9 +53,20 @@ public:
     Vector<std::pair<const JSCell*, void*>, 4> ownersToScan;
 
     // For isShared() in machine code.
-    static ptrdiff_t offsetOfHandleInBlock();
-    static ptrdiff_t offsetOfSharedBitsInHandle();
-    static ptrdiff_t offsetOfIsSharedFromPreciseCell();
+    static constexpr ptrdiff_t offsetOfHandleInBlock()
+    {
+        // m_handle is a reference, and the first member.
+        static_assert(OBJECT_OFFSETOF(MarkedBlock::Header, m_vm) == sizeof(void*));
+        return MarkedBlock::offsetOfHeader;
+    }
+    static constexpr ptrdiff_t offsetOfSharedBitsInHandle()
+    {
+        return OBJECT_OFFSETOF(MarkedBlock::Handle, sharedBits);
+    }
+    static constexpr ptrdiff_t offsetOfIsSharedFromPreciseCell()
+    {
+        return static_cast<ptrdiff_t>(OBJECT_OFFSETOF(PreciseAllocation, m_isShared)) - static_cast<ptrdiff_t>(PreciseAllocation::headerSize());
+    }
 
     void willStartThread(JSThread*);
     void didFinishThread(JSValue result);

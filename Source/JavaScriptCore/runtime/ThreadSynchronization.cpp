@@ -12,6 +12,7 @@
 #include "JSPromise.h"
 #include "JSThread.h"
 #include "JSWeakMapInlines.h"
+#include "Publication.h"
 #include "TopExceptionScope.h"
 #include "WeakMapImplInlines.h"
 
@@ -252,6 +253,8 @@ size_t JSThreadLock::indexOfQueue(VM& vm)
 
 void JSThreadLock::enqueue(VM& vm, const AsyncRequest& request)
 {
+    for (JSValue value : { JSValue(request.promise), request.function, request.asyncContext })
+        Publication::willStore(vm, this, value);
     bool isFirst;
     {
         Locker locker { m_queueLock };
@@ -260,7 +263,7 @@ void JSThreadLock::enqueue(VM& vm, const AsyncRequest& request)
             m_asyncQueues.append({ &vm, { }, nullptr, MonotonicTime::now() });
         m_asyncQueues[indexOfQueue(vm)].requests.append(request);
     }
-    vm.writeBarrier(this);
+    vm.heap.writeBarrierWithoutPublication(this);
     if (isFirst)
         awaitTurn(vm, request.promise);
 }

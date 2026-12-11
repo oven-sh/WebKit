@@ -61,23 +61,6 @@ bool LocalCollector::isShared(const HeapCell* cell)
     return bits && bits->get(block.atomNumber(cell));
 }
 
-ptrdiff_t LocalCollector::offsetOfHandleInBlock()
-{
-    // m_handle is a reference, and the first member.
-    static_assert(OBJECT_OFFSETOF(MarkedBlock::Header, m_vm) == sizeof(void*));
-    return MarkedBlock::offsetOfHeader;
-}
-
-ptrdiff_t LocalCollector::offsetOfSharedBitsInHandle()
-{
-    return OBJECT_OFFSETOF(MarkedBlock::Handle, sharedBits);
-}
-
-ptrdiff_t LocalCollector::offsetOfIsSharedFromPreciseCell()
-{
-    return static_cast<ptrdiff_t>(OBJECT_OFFSETOF(PreciseAllocation, m_isShared)) - static_cast<ptrdiff_t>(PreciseAllocation::headerSize());
-}
-
 size_t LocalCollector::indexInFilter(const JSCell* cell)
 {
     return std::bit_cast<uintptr_t>(cell) * 0x9e3779b97f4a7c15 >> 48;

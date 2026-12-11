@@ -8,6 +8,7 @@
 
 #include "JSCInlines.h"
 #include "PropertyNameArray.h"
+#include "Publication.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -170,6 +171,7 @@ bool JSObject::tryOverwriteElement(VM& vm, unsigned index, JSValue value)
             return false;
         break;
     }
+    Publication::willStore(vm, this, value);
     WTF::atomicStore<MemoryOrder::Release>(elements + index, bits);
     locker.unlockEarly();
     vm.writeBarrier(this, value);

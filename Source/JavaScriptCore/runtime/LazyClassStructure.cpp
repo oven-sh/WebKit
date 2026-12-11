@@ -62,6 +62,7 @@ NEVER_INLINE uintptr_t initializeLazyProperty(const JSCell* owner, uintptr_t& pr
 NEVER_INLINE void setLazyProperty(VM& vm, const JSCell* owner, uintptr_t& property, JSCell* value)
 {
     RELEASE_ASSERT(!(std::bit_cast<uintptr_t>(value) & LazyCellProperty::lazyTag));
+    Publication::willStoreCell(vm, owner, value);
     if (threadsEnabled()) [[unlikely]]
         setLazyPropertyWithThreads(vm, property, std::bit_cast<uintptr_t>(value));
     else
