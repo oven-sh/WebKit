@@ -220,6 +220,9 @@ private:
     // and call collectInStoppedThread(), where it stands in for the collector thread until the end of the first pause.
     bool requestCollectionToConduct();
     void collectInStoppedThread(Heap& conductor);
+    // False if the thread of a group's collector cannot be started. Then the root stops and calls collectWithoutThread().
+    bool handWorkToThread(const AbstractLocker&) WTF_REQUIRES_LOCK(*m_threadLock);
+    void collectWithoutThread(Heap& conductor);
     // A mutator gives the conn only to a thread that is there. False where there is work and the system refuses the thread.
     bool tryEnsureThreadForWork();
 

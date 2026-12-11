@@ -29,6 +29,7 @@
 #else
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
@@ -83,7 +84,18 @@ static Vector<RegionOfInstance, 5> regionsOfInstance(const ProgramTables& tables
 #if OS(WINDOWS)
 using FileOfSharedRegions = HANDLE;
 #else
-using FileOfSharedRegions = int;
+struct FileOfSharedRegions {
+    // The program can close any descriptor, and get its number for another file.
+    bool isOpen() const
+    {
+        struct stat status;
+        return !fstat(descriptor, &status) && status.st_dev == device && status.st_ino == inode;
+    }
+
+    int descriptor { -1 };
+    uint64_t device { 0 };
+    uint64_t inode { 0 };
+};
 #endif
 
 static Lock s_filesOfHomesLock;
@@ -173,19 +185,32 @@ static bool canMapPagesAgainWithoutFile()
 #endif
 
 #if !OS(DARWIN)
-static int ensureFileOfHome(Instance* home, size_t size)
+static std::optional<FileOfSharedRegions> tryCreateFileOfHome(Instance* home, size_t size)
+{
+#if OS(LINUX)
+    if (canMapPagesAgainWithoutFile())
+        return std::nullopt;
+    constexpr unsigned closesOnExec = 1; // MFD_CLOEXEC. Not every libc has it, or the function.
+    int descriptor = syscall(SYS_memfd_create, "JSC instance", closesOnExec);
+#else
+    int descriptor = shm_open(SHM_ANON, O_RDWR | O_CLOEXEC, 0600);
+#endif
+    if (descriptor < 0)
+        return std::nullopt;
+    struct stat status;
+    if (ftruncate(descriptor, size) || fstat(descriptor, &status)) {
+        close(descriptor);
+        return std::nullopt;
+    }
+    Locker locker { s_filesOfHomesLock };
+    return filesOfHomes().set(home, FileOfSharedRegions { descriptor, status.st_dev, status.st_ino }).iterator->value;
+}
+
+static std::optional<FileOfSharedRegions> openFileOfHome(Instance* home)
 {
     Locker locker { s_filesOfHomesLock };
-    return filesOfHomes().ensure(home, [&] {
-#if OS(LINUX)
-        constexpr unsigned closesOnExec = 1; // MFD_CLOEXEC. Not every libc has it, or the function.
-        int file = syscall(SYS_memfd_create, "JSC instance", closesOnExec);
-#else
-        int file = shm_open(SHM_ANON, O_RDWR | O_CLOEXEC, 0600);
-#endif
-        RELEASE_ASSERT(file >= 0 && !ftruncate(file, size), errno);
-        return file;
-    }).iterator->value;
+    std::optional<FileOfSharedRegions> file = filesOfHomes().getOptional(home);
+    return file && file->isOpen() ? file : std::nullopt;
 }
 #endif
 
@@ -199,6 +224,19 @@ static Instance* tryMapRegionsOfInstance(std::span<const RegionOfInstance> regio
     auto* instance = reinterpret_cast<Instance*>(base - begin);
 #if OS(LINUX)
     madvise(base, size, MADV_NOHUGEPAGE);
+#endif
+#if !OS(DARWIN)
+    std::optional<FileOfSharedRegions> file = home ? openFileOfHome(home) : tryCreateFileOfHome(instance, size);
+#if OS(LINUX)
+    // A home that gets no file still works, but can have no views.
+    bool needsFile = home && !canMapPagesAgainWithoutFile();
+#else
+    bool needsFile = true;
+#endif
+    if (needsFile && !file) {
+        releaseGuardedPages(base, size);
+        return nullptr;
+    }
 #endif
 
     for (const RegionOfInstance& region : regions) {
@@ -214,7 +252,7 @@ static Instance* tryMapRegionsOfInstance(std::span<const RegionOfInstance> regio
             return nullptr;
         };
 #if OS(LINUX)
-        if (canMapPagesAgainWithoutFile()) {
+        if (!file) {
             void* result = home
                 ? mremap(region.in(home), 0, region.size(), MREMAP_MAYMOVE | MREMAP_FIXED, address)
                 : mmap(address, region.size(), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
@@ -234,7 +272,7 @@ static Instance* tryMapRegionsOfInstance(std::span<const RegionOfInstance> regio
         if (result != KERN_SUCCESS)
             return unmapTheRest();
 #else
-        void* result = mmap(address, region.size(), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, ensureFileOfHome(home ? home : instance, size), region.begin - begin);
+        void* result = mmap(address, region.size(), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, file->descriptor, region.begin - begin);
         if (result != address)
             return unmapTheRest();
 #endif
@@ -246,8 +284,8 @@ static void unmapRegionsOfInstance(std::span<const RegionOfInstance> regions, In
 {
 #if !OS(DARWIN)
     Locker locker { s_filesOfHomesLock };
-    if (std::optional<int> file = filesOfHomes().takeOptional(instance))
-        close(*file);
+    if (auto file = filesOfHomes().takeOptional(instance); file && file->isOpen())
+        close(file->descriptor);
 #endif
     releaseGuardedPages(regions.front().in(instance), regions.back().end - regions.front().begin);
 }

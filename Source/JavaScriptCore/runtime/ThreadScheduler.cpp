@@ -314,7 +314,8 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
         return false;
     if (!m_group.hasThreads()) {
         vm.ensureTerminationException();
-        m_group.willStartFirstThread();
+        if (!m_group.tryPrepareForFirstThread())
+            return false;
     }
     m_client->willStartThread(vm, thread->realm());
 

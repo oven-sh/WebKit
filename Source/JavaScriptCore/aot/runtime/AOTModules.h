@@ -2057,6 +2057,8 @@ public:
     ModuleID formThatRequireFinds(ModuleID, bool& answersNamespace);
     ModuleID textRequiredInPlaceOf(ModuleID);
     bool wasImportedByStatement(ModuleID) const;
+    // With threads every root runs the data files below it first, also those whose importer a mock stands for.
+    bool onlyRunsDataFileEarly(const ModuleRequestData& request) const { return threadsEnabled() && request.isHoisted && data(request.targetModule()).kind == ModuleKind::Data; }
     bool hasEvaluationPassedImport(ModuleID importer, ModuleID target) const;
     void didMockEvictDataModule(ModuleID);
     void didEvictDataFile(ModuleID);
