@@ -1834,7 +1834,7 @@ bool AccessEmitter::readsTruthAtSite(BlockID block, ValueID id) const
 
 std::optional<unsigned> AccessEmitter::integerThatLengthIsAskedFor(BlockID block, ValueID id, ValueID test)
 {
-    if (m_code.at(id).isShared())
+    if (m_code.at(id).hasSharedMark())
         return std::nullopt;
     const Operation& read = operationAt(id);
     const Operation& asked = operationAt(test);

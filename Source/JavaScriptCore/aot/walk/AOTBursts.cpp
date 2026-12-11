@@ -109,7 +109,7 @@ bool Bursts::delayUndoableStores(Code& code, Burst& burst)
         Access access = m_accesses.get(store.index());
         if (access.writes.isEmpty())
             continue;
-        if (!code.at(store).isShared() || (code.at(store).opcode != Opcode::PutDoubleIndex && code.at(store).opcode != Opcode::PutContiguousIndex))
+        if (!code.at(store).hasSharedMark() || (code.at(store).opcode != Opcode::PutDoubleIndex && code.at(store).opcode != Opcode::PutContiguousIndex))
             return false;
 
         Vector<BlockID> passed { code.blockOf(store) };
@@ -133,7 +133,7 @@ bool Bursts::delayUndoableStores(Code& code, Burst& burst)
             bool isForUndoing = burst.undoingStores.containsIf([&](ValueID undo) { return code.at(undo).valueOperand() == read; }) && readsForUndoingInBursts.contains(code.at(read).opcode);
             if (read.index() < store.index() || !m_accesses.get(read.index()).writes.isEmpty() || isForUndoing)
                 continue;
-            if (!code.at(read).isShared() || listOf(read) == listOf(store))
+            if (!code.at(read).hasSharedMark() || listOf(read) == listOf(store))
                 return false;
             burst.listsThatMustDiffer.append({ listOf(read), listOf(store) });
         }
@@ -234,7 +234,7 @@ bool BurstChecker::mayWaitOrLeave(const Operation& operation) const
     if (makesConstantCell(operation.operands()))
         return true;
     if (Bursts::hints.contains(operation.opcode))
-        return !operation.isShared();
+        return !operation.hasSharedMark();
     if (operation.opcode == Opcode::BurstGoesOn)
         return false;
     // operationAOTThrowAtSite() empties the slots.
@@ -304,7 +304,7 @@ void BurstChecker::followHolds()
                 return fail(id, "is not brief"_s);
             if (holds.perhapsAny && mayWaitOrLeave(operation))
                 return fail(id, "may wait or leave while a list is held"_s);
-            if (operation.isShared() && Bursts::accessesOfHeldLists.contains(operation.opcode))
+            if (operation.hasSharedMark() && Bursts::accessesOfHeldLists.contains(operation.opcode))
                 followAccessOfList(id, holds, takenByBranch);
             // It locks the list.
             if (operation.opcode == Opcode::ConvertToDoubleStorage && holds.perhapsAny)
@@ -389,7 +389,7 @@ void BurstChecker::findWhatIsWatched(ValueID guard)
         const Terminator& end = m_code.at(BlockID(index)).terminator;
         for (ValueID id : valuesOf(BlockID(index))) {
             const Operation& operation = m_code.at(id);
-            if (!operation.isShared() || Bursts::hints.contains(operation.opcode))
+            if (!operation.hasSharedMark() || Bursts::hints.contains(operation.opcode))
                 continue;
             shared.append(id);
             written.merge(accessOf(id).writes);
