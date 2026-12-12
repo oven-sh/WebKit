@@ -20,6 +20,7 @@
 #include "AOTElementEmitterAllocation.h"
 #include "AOTInlineCall.h"
 #include "AOTRuntimeCallEmitter.h"
+#include "AOTShapeTestEmitter.h"
 #include "AOTSharedFields.h"
 #include "AOTStubCatalog.h"
 #include "AOTStubDescriptor.h"
@@ -1254,10 +1255,7 @@ ValueID SharedElementEmitter::testInFrontOfSlotRead(ValueID id) const
 
 bool SharedElementEmitter::slotMayBeEmptiedUnderLock(const Operation& access, LayoutSetID receivers)
 {
-    return access.hasSharedMark() && std::ranges::any_of(membersOf(types(), receivers), [&](LayoutID layout) {
-        std::optional<FieldIndex> field = m_plan.layout(layout).fieldsMayLeaveSlotsUnderLock ? m_plan.slots().findField(m_program, layout, access.key()) : std::nullopt;
-        return field && storeMayEmptySlot(m_program, m_plan.slot(layout, *field));
-    });
+    return access.hasSharedMark() && emitter<ShapeTestEmitter>().fieldMayLeaveSlotUnderLock(receivers, access.key());
 }
 
 bool SharedElementEmitter::failsOnceSlotsAreEmptiedUnderLock(ValueID id)
@@ -1268,17 +1266,14 @@ bool SharedElementEmitter::failsOnceSlotsAreEmptiedUnderLock(ValueID id)
         return false;
     if (test.opcode == Opcode::IsSlotFilled)
         return slotMayBeEmptiedUnderLock(test, test.receivers()) && !testKeepsWordForRead(id);
-    auto someFieldMayLeave = [&](LayoutSetID layouts) {
-        return layouts && std::ranges::any_of(membersOf(types(), layouts), [&](LayoutID layout) { return m_plan.layout(layout).fieldsMayLeaveSlotsUnderLock; });
-    };
     if (test.opcode == Opcode::IsPlainInstanceOf || (test.opcode == Opcode::FindsNoMember && !test.asksObjectByInquiry()))
-        return someFieldMayLeave(test.receivers());
+        return emitter<ShapeTestEmitter>().someFieldMayLeaveSlotUnderLock(test.receivers());
     static constexpr OpcodeSet testsForFieldsOutsideSlots { Opcode::HasNoExtraProperties, Opcode::HasNoFieldOutsideSlot, Opcode::HasKeyOrder };
     bool asksThatToo = test.opcode == Opcode::IsNotFrozen ? test.hasNoExtraProperties() || test.hasNoFieldOutsideSlot() : test.opcode == Opcode::HasLayoutPrototype && test.hasNoFieldOutsideSlot();
     if (!asksThatToo && !testsForFieldsOutsideSlots.contains(test.opcode))
         return false;
     const Type object = typeOf(test.objectOperand());
-    return !object.hasOnlyLayouts() || someFieldMayLeave(object.layouts);
+    return !object.hasOnlyLayouts() || emitter<ShapeTestEmitter>().someFieldMayLeaveSlotUnderLock(object.layouts);
 }
 
 // Every way from the last place where the thread can have stopped has to pass such a test.
