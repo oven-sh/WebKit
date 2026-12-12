@@ -22,6 +22,7 @@
 #include "AOTStubsPropertyProbes.h"
 #include "AOTStubsSharedArrays.h"
 #include "CellLockAssembler.h"
+#include "JSArrayBufferView.h"
 #include "JSObject.h"
 
 namespace JSC { namespace AOT {
