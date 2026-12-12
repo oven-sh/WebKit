@@ -2225,6 +2225,9 @@ bool Walker::isInvariantObjectInSpecializedVersion(Reference reference, Iteratio
 
 bool Walker::iterationsPreservePrototypeChains() const
 {
+    // The loop does not count what other threads do to these. See SharedAccessScope::recordInterference().
+    if (accessesSharedState() && !isInBurst(*this)) [[unlikely]]
+        return false;
     std::optional<uint32_t> loop = specializedOpenLoop();
     if (!loop)
         return false;
