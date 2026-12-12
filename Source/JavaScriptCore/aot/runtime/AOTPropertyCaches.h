@@ -237,6 +237,7 @@ public:
         int32_t indexInStorageOfHolder { 0 };
     };
     bool findsSlotOf(uint32_t place, SiteUse, const Object&) const;
+    void addStructureThatLeavesFieldEmpty(uint32_t place, StructureID, UniquedStringImpl*, std::span<JSObject* const> changeableObjects);
     void fillAboveFieldLeftOut(uint32_t place, StructureID, WhatStandsAbove, UniquedStringImpl*, std::span<JSObject* const> changeableObjects);
 
     void dropChainDependent(VM&, uint32_t place, UniquedStringImpl* uidOrNull) final;

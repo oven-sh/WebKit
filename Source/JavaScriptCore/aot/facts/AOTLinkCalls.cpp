@@ -3628,8 +3628,14 @@ void CallInLinkCalls::enterByBinding(FunctionID callee)
         return;
     }
 
+    LinkFlow::ValuesPassed valuesPassed = LinkFlow::ValuesPassed::JoinAtParameters;
+    if (m_flow.mayStoreUnderParameter(callee))
+        valuesPassed = m_flow.passNames(callee, m_shared ? FunctionID() : m_caller, m_index);
     uint32_t numberOfParameters = function.numberOfEntryParameters();
+    uint32_t firstPositional = function.firstParameterIndex();
     for (uint32_t parameter = 0; parameter < numberOfParameters; ++parameter) {
+        if (valuesPassed == LinkFlow::ValuesPassed::StayApart && parameter >= firstPositional && m_flow.onlyStoresParameter(callee, parameter - firstPositional))
+            continue;
         if (parameter < m_call.numberOfArguments)
             passOn(valuesAtNode(m_summary.arguments[m_call.firstArgument + parameter]), callee, parameter);
         else
@@ -3720,6 +3726,11 @@ CallInLinkCalls::Entry CallInLinkCalls::passTo(FunctionID callee, const Passed& 
         return Entry::Unseen;
     }
     m_flow.reach(callee);
+    LinkFlow::ValuesPassed valuesPassed = LinkFlow::ValuesPassed::JoinAtParameters;
+    if (m_flow.mayStoreUnderParameter(callee)) {
+        bool passesArgumentsOfCall = !m_shared && m_call.callee != SummaryCall::Callee::Builtin && !passed.isConstruction && !passed.list && !passed.newTarget && passed.arguments.size() && passed.arguments.data() == passedByCall().arguments.data();
+        valuesPassed = m_flow.passNames(callee, passesArgumentsOfCall ? m_caller : FunctionID(), m_index);
+    }
     if (passed.isConstruction) {
         letHeldPrototypeEscape(callee);
         if (passed.newTarget) {
@@ -3782,6 +3793,8 @@ CallInLinkCalls::Entry CallInLinkCalls::passTo(FunctionID callee, const Passed& 
                 m_flow.arrive(to, LinkType::anything());
                 break;
             }
+            if (valuesPassed == LinkFlow::ValuesPassed::StayApart && m_flow.onlyStoresParameter(callee, position))
+                break;
             if (position < passed.arguments.size()) {
                 passOn(passed.arguments[position], callee, parameter);
                 break;
@@ -6882,6 +6895,8 @@ void CallInLinkCalls::passOnPrimitivesThatFillMarkedWord(RowCall& call, std::spa
         if (target.functions != LinkType::Functions::Closure || !m_program.at(target.function).hasBody())
             return;
         const Function& function = m_program.at(target.function);
+        if (m_flow.mayStoreUnderParameter(target.function))
+            m_flow.passNames(target.function, FunctionID(), m_index);
         uint32_t numberTaken = std::min(numberWritten, function.numberOfPositionalParameters());
         for (uint32_t position = 0; position < numberTaken; ++position) {
             FlowNodeID to = m_flow.parameter(target.function, function.firstParameterIndex() + position);
