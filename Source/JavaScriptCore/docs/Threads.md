@@ -921,9 +921,10 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   If the loop stores to other lists than the one whose element it has read in front, holding them tests that they are other lists.
 - **Aliases.** No read gives an older value than an earlier read of its place, under whatever name (`keepReadsInOrder()`). That is at stake for a load in front and any other load
   that may be of its place, and for a read in a turn that takes an older load than a read before it did. Names, layouts, types, kinds of storage and positions a constant apart tell places apart.
-  Otherwise the loop is walked again, and loads that place wherever the program reads it, so what it computes from it is no longer invariant. If that does not help, it is no burst.
+  Otherwise the loop is walked again, and loads that place wherever the program reads it, so what it computes from it is no longer invariant.
   What is dear to load again shares one value instead: the later load takes the value of the earlier if holder and position are the same. That holds for rows, if the loop replaces none,
-  for lengths, and for two like loads in front. So a burst does not end because it reads one list under two names.
+  for lengths, and for two like loads in front.
+  Only if all that makes no burst are two lists tested to differ when they are held, so that the generic copy runs if they are one.
 
   The back end reuses no load of a turn, except that of a test for the read behind it. Vectors of one list are loaded from the top down, which is the program's order for each element.
   Where two reads of one element would not keep their order, as in `c[j] += a[i] * a[j]`, the burst runs without vectors. The sums of several columns are used

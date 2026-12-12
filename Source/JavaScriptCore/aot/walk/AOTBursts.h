@@ -74,6 +74,7 @@ public:
         LocationMasks locations { };
         ValueID holder { };
         ValueID position { };
+        bool followsOwnStore { false };
     };
 
     struct Burst {
@@ -86,6 +87,7 @@ public:
         Vector<ValueID> undoingStores { };
         Vector<std::pair<ValueID, ValueID>> listsThatMustDiffer { };
         Vector<Read> readsOfTurn { }; // As the program orders them.
+        bool tellsListsApart { false }; // Loading its numbers in place has made no burst.
     };
 
     // In this order, with the sweep in front of findFault(). If one fails, the unit has to be walked again.
@@ -107,6 +109,7 @@ private:
     };
     template<typename T> using ByIndex = HashMap<uint32_t, T, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
     ByIndex<Access> m_accesses;
+    ByIndex<ValueID> m_storesBeforeDelay;
     ByIndex<Part> m_parts;
     BitVector m_blocksThatHoldLists;
 };
