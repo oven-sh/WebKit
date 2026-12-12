@@ -76,13 +76,10 @@ bool HelpingThreads::Assists::leavesFewCores(size_t numberOfAllocatingThreads)
 size_t HelpingThreads::Assists::divideCores()
 {
     size_t cores = WTF::numberOfProcessorCores();
-    VMGroup& group = *m_collector.m_group;
-    auto [running, blocked] = group.countThreadsThatAllocate();
+    auto [running, blocked] = m_collector.m_group->countThreadsThatAllocate();
     size_t allocating = std::min(running + blocked, cores);
     m_numberOfThreadsToAnswer.store(std::min(running, cores), std::memory_order_relaxed);
-    size_t allowed = group.bytesAllowedPerCycle();
-    bool markersAreBehind = group.bytesAllocatedThisCycle() > allowed + std::max<size_t>(allowed / 8, 16 * MB);
-    m_threadsMark.store(leavesFewCores(allocating) || markersAreBehind, std::memory_order_relaxed);
+    m_coresAreTaken.store(leavesFewCores(allocating), std::memory_order_relaxed);
     return cores - allocating;
 }
 
@@ -105,7 +102,7 @@ static NEVER_INLINE SUPPRESS_ASAN SUPPRESS_TSAN void markOwnCellsIn(MarkedSpace&
     }
 }
 
-bool HelpingThreads::Assists::assist(VM& vm, size_t bytesAllocated)
+bool HelpingThreads::Assists::assist(VM& vm, size_t bytesAllocated, bool markersAreBehind)
 {
     // Stores are slower while the collector marks, so the threads lose least if that is over soon.
     constexpr Seconds timePerMegabyte = 30_ms;
@@ -125,8 +122,12 @@ bool HelpingThreads::Assists::assist(VM& vm, size_t bytesAllocated)
     bool answers = round != last.round;
 
     Seconds owed;
-    if (m_threadsMark.load(std::memory_order_relaxed))
-        owed = answers ? longestAssist : std::min({ timePerMegabyte * (bytesAllocated - last.bytesAllocated) / MB, (start - last.end) * mostTimePerRunningTime, longestAssist });
+    if (markersAreBehind || m_coresAreTaken.load(std::memory_order_relaxed)) {
+        owed = timePerMegabyte * (bytesAllocated - last.bytesAllocated) / MB;
+        if (!markersAreBehind)
+            owed = std::min(owed, (start - last.end) * mostTimePerRunningTime);
+        owed = answers ? longestAssist : std::min(owed, longestAssist);
+    }
 
     if (answers || (owed >= shortestAssist && mayHaveSharedWork())) {
         SlotVisitor* visitor = tryBecomeMarker();

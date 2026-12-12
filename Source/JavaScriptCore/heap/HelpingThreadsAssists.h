@@ -28,7 +28,7 @@ public:
 
     // For a running thread, where it could stop for a pause. If this returns true, it has to stop and call
     // Collector::collectInStoppedThread().
-    bool assist(VM&, size_t bytesAllocated);
+    bool assist(VM&, size_t bytesAllocated, bool markersAreBehind);
 
     // For the conductor. Returns whether a pause comes next. If not, the caller may no longer be the conductor.
     bool conduct(SlotVisitor&);
@@ -52,7 +52,7 @@ private:
     HelpingThreads& m_helpingThreads;
     Collector& m_collector;
     bool m_isOpen { false };
-    std::atomic<bool> m_threadsMark { false };
+    std::atomic<bool> m_coresAreTaken { false };
     std::atomic<unsigned> m_numberOfThreadsToAnswer { 0 };
     std::atomic<unsigned> m_round { 0 };
 

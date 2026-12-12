@@ -513,13 +513,24 @@ bool VMGroup::stopAtPoll(VM& vm)
     return vm.didSynchronizeWithOtherThreads() && !(member.m_state.load() & wantedBits) && !ThreadCarrier::shouldTrapAgain(vm);
 }
 
+// Well before the headroom is used up, which would stop all threads until marking is complete.
+static size_t bytesWhenMarkersAreBehind(size_t allowed, size_t limitOfEden, size_t allowedWithoutLimit)
+{
+    // A full collection starts early, to leave room for what is allocated while it marks.
+    size_t eden = (3 * allowed + std::min(limitOfEden, allowedWithoutLimit)) / 4;
+    return std::min<double>(eden + std::max<size_t>(eden / 8, 16 * MB), (eden + allowedWithoutLimit * Options::concurrentGCMaxHeadroom()) / 2);
+}
+
 void VMGroup::stopForCollectionIfNecessary(VM& vm)
 {
     VMGroupMember& member = *vm.groupMember();
     if (member.m_isRunning && std::exchange(member.m_mayAssist, false)) [[unlikely]] {
         auto& assists = vm.heap.collector().m_helpingThreads->assists();
-        if (assists.isOpen() && !member.m_needsEpilogue && !isAskedToStop(vm) && whatMayBeDoneHere(vm, WhileBlocked::Collect) && canActAsCollector(vm) && assists.assist(vm, vm.heap.totalBytesAllocatedThisCycle()))
-            conductPause(vm);
+        if (assists.isOpen() && !member.m_needsEpilogue && !isAskedToStop(vm) && whatMayBeDoneHere(vm, WhileBlocked::Collect) && canActAsCollector(vm)) {
+            bool isBehind = bytesAllocatedThisCycle() > bytesWhenMarkersAreBehind(bytesAllowedPerCycle(), m_limitOfEden, bytesAllowedWithoutLimitOfEden());
+            if (assists.assist(vm, vm.heap.totalBytesAllocatedThisCycle(), isBehind))
+                conductPause(vm);
+        }
     }
 
     // Not running, this is another thread in actAsEachVM() or an embedder that has not acquired access.

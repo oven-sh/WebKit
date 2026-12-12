@@ -712,9 +712,10 @@ and its helpers only get the cores that no allocating thread has (`HelpingThread
 
 - **The first pause** of a compiled program marks nothing if a megabyte or more is expected for each thread that helps, unless the heap is small and most of
   eden dies. In an eden collection that nobody asked for, it does not even look at the roots.
-- **Assists.** If there are fewer spare cores than half of the allocating threads, or eden is an eighth (and 16 MB) past its limit, the threads mark where they need a block:
+- **Assists.** If there are fewer spare cores than half of the allocating threads, the threads mark where they need a block:
   for 30 ms per megabyte that they allocate, up to three quarters of their time, and for a millisecond at once. That is checked between cells, so a very large one takes longer.
-  A thread that does not allocate does not mark.
+  A thread that does not allocate does not mark. Once eden is an eighth (and 16 MB) past its limit, or half of the headroom is gone, they mark however many cores are spare,
+  and without the limit of three quarters. **A thread that allocates quickly then does little else until the collection ends.**
 - **Rounds.** Whenever the markers run out of work, each allocating thread hands them its remembered set, its `StoredCellLog` and the cells of its own heap that are on its stack.
   Where threads mark, it then does so for up to a millisecond, whatever it owes. A round that takes less than a millisecond, or more than three quarters of the one before, is the last.
 - **The last pause** is conducted by a thread if the collector thread has no core. It executes all constraints, whatever the rounds have found.
