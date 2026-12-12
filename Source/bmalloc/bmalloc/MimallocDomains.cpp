@@ -7,9 +7,26 @@
 
 namespace bmalloc {
 
-void MimallocDomains::waitForMemory()
+template<typename Functor>
+static void* waitAndTry(const Functor& tryAllocate)
 {
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    void* block = nullptr;
+    for (unsigned attempt = 0; !block && attempt < 80; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        block = tryAllocate();
+    }
+    RELEASE_BASSERT(block);
+    return block;
+}
+
+void* MimallocDomains::waitAndAllocate(MimallocHeap which, size_t size, size_t alignment, bool isZeroed)
+{
+    return waitAndTry([&] { return isZeroed ? tryZeroedMemalign(which, alignment, size) : tryMemalign(which, alignment, size); });
+}
+
+void* MimallocDomains::waitAndReallocate(MimallocHeap which, void* block, size_t size)
+{
+    return waitAndTry([&] { return tryRealloc(which, block, size); });
 }
 
 } // namespace bmalloc
