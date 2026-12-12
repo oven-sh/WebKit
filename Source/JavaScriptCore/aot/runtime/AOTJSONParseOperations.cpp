@@ -275,8 +275,8 @@ NEVER_INLINE uint8_t* JSONRuntime::replace(size_t size)
 {
     freeCurrent();
     size_t capacity = std::max(WTF::roundUpToPowerOfTwo(size), minJSONSourceCapacity);
-    void* storage = nullptr;
-    if (!tryFastMalloc(capacity).getValue(storage))
+    void* storage = BufferMalloc::tryMalloc(capacity);
+    if (!storage)
         return nullptr;
     m_sourceCopy = static_cast<uint8_t*>(storage);
     m_sourceCapacity = capacity;
@@ -1418,17 +1418,15 @@ NEVER_INLINE JSObject* JSONValueParser::createObjectSlow(Members& members, unsig
                     row.setExtraProperties(m_vm, createObjectOfStructure(m_vm, beside.structureOfNamesBeyondRecord, members.values + numberInRecord, numberBeyondRecord), beside.structureWithNamesBeyondRecord);
                     return true;
                 }
-                Vector<Object::ExtraProperty, 8> properties(numberBeyondRecord, [&](size_t index) {
-                    return Object::ExtraProperty { nullptr, JSValue::decode(members.values[numberInRecord + index]) };
-                });
+                Vector<UniquedStringImpl*, 8> names(FillWith { }, numberBeyondRecord, nullptr);
                 unsigned inlineCapacity = structure->inlineCapacity();
                 structure->forEachProperty(m_vm, [&](const auto& entry) -> bool {
                     size_t index = isInlineOffset(entry.offset()) ? entry.offset() : inlineCapacity + (entry.offset() - firstOutOfLineOffset);
                     if (index >= numberInRecord)
-                        properties[index - numberInRecord].name = entry.key();
+                        names[index - numberInRecord] = entry.key();
                     return true;
                 });
-                if (!row.tryCreateExtraPropertiesOfNewObject(m_vm, properties.span()))
+                if (!row.tryCreateExtraPropertiesOfNewObject(m_vm, names.span(), unsafeMakeSpan(members.values + numberInRecord, numberBeyondRecord)))
                     return false;
                 Structure* ofNamesBeyondRecord = row.extraProperties()->structure();
                 if (ofNamesBeyondRecord->isDictionary() || numberInRecord + ofNamesBeyondRecord->inlineCapacity() > JSFinalObject::maxInlineCapacity)

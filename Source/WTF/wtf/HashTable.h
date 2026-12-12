@@ -60,7 +60,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace WTF {
 
-DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(HashTable);
+DECLARE_BUFFER_ALLOCATOR_WITH_HEAP_IDENTIFIER(HashTable); // (MallocForHashTable decides.)
 
 struct StatusByte {
     static constexpr uint8_t empty = 0x00;
@@ -1334,7 +1334,7 @@ static_assert(std::is_trivial_v<StatusBytes>);
     {
         static_assert(!(metadataSize % alignof(ValueType)));
 
-        ValueType* table = reinterpret_cast_ptr<ValueType*>(static_cast<uint8_t*>(Malloc::malloc(allocationSize(size))) + metadataSize);
+        ValueType* table = reinterpret_cast_ptr<ValueType*>(static_cast<uint8_t*>(MallocForHashTable<Malloc>::malloc(allocationSize(size))) + metadataSize);
         statusBytesForTable(table, size).clear();
         return table;
     }
@@ -1342,7 +1342,7 @@ static_assert(std::is_trivial_v<StatusBytes>);
     template<typename Key, typename Value, typename Extractor, typename HashFunctions, typename Traits, typename KeyTraits, typename Malloc>
     auto HashTable<Key, Value, Extractor, HashFunctions, Traits, KeyTraits, Malloc>::tryAllocateTable(unsigned size) -> ValueType*
     {
-        void* memory = Malloc::tryMalloc(allocationSize(size));
+        void* memory = MallocForHashTable<Malloc>::tryMalloc(allocationSize(size));
         if (!memory)
             return nullptr;
         ValueType* table = reinterpret_cast_ptr<ValueType*>(static_cast<uint8_t*>(memory) + metadataSize);

@@ -67,6 +67,9 @@ const HARDENING =
 // nothing between these libraries and a bun that is compiled without (for Rust it is -Zbranch-protection=pac-ret), and what
 // walks the frame pointers there, as bun's crash handler does, has to take the signatures off too.
 const SIGNED_RETURN_ADDRESSES = " -mbranch-protection=pac-ret -DENABLE_RETURN_ADDRESS_SIGNING=1";
+// On top of HARDENING: BUSE(HARDENED_MALLOC) (bmalloc/BPlatform.h). The libraries then link only with a bun whose allocator, C++ and Rust are
+// compiled for it too. jsc and the test programs link the vendored mimalloc, which keeps nothing apart.
+const HARDENED_MALLOC = " -DBUN_HARDENED_MALLOC=1";
 
 // Which ICU every platform but macOS (which uses the system's) builds and bundles: icu/source.json, and nowhere else.
 const icu = JSON.parse(readFileSync(join(root, "icu/source.json"), "utf8"));
@@ -113,11 +116,15 @@ const variants = {
   // "lto-hardened" with ENABLE_WEBASSEMBLY=0: there is no global of that name, and JavaScriptCore's code for it is not
   // in the libraries.
   "lto-hardened-no-webassembly": { buildType: "Release", mimalloc: true, lto: true, hardened: true, webAssembly: false },
+  // Those two with HARDENED_MALLOC.
+  "lto-hardened-hardened-malloc": { buildType: "Release", mimalloc: true, lto: true, hardened: true, hardenedMalloc: true },
+  "lto-hardened-no-webassembly-hardened-malloc": { buildType: "Release", mimalloc: true, lto: true, hardened: true, webAssembly: false, hardenedMalloc: true },
 };
 const NO_ASAN = ["release", "lto", "debug"];
 const ALL = [...NO_ASAN, "asan", "debug-asan"];
 const FUZZING = ["assertions", "coverage", "assertions-coverage"];
 const HARDENED = ["hardened", "lto-hardened", "lto-hardened-no-webassembly"];
+const WITH_HARDENED_MALLOC = ["lto-hardened-hardened-malloc", "lto-hardened-no-webassembly-hardened-malloc"];
 
 // Each platform:
 //   label(arch)     the label of the release variant; the other variants append -<variant>
@@ -146,9 +153,9 @@ const platforms = [
     dockerfile: "Dockerfile",
     packageOS: "linux",
     lanes: {
-      amd64: [...ALL, ...FUZZING, ...HARDENED],
+      amd64: [...ALL, ...FUZZING, ...HARDENED, ...WITH_HARDENED_MALLOC],
       // Nothing asks for the others of FUZZING and HARDENED here.
-      arm64: [...ALL, "assertions", "assertions-coverage", "lto-hardened", "lto-hardened-no-webassembly"],
+      arm64: [...ALL, "assertions", "assertions-coverage", "lto-hardened", "lto-hardened-no-webassembly", ...WITH_HARDENED_MALLOC],
     },
     tested: {
       amd64: { on: "linux-x64-gh", variants: ["lto", "lto-hardened"] },
@@ -157,7 +164,7 @@ const platforms = [
     testPrograms: ["testb3", "testair", "testmasm", "TestWTF"],
     // Not "asan" of amd64: it has the objects of testaot, for bun's CI.
     fuzzed: { amd64: FUZZING, arm64: ["assertions", "assertions-coverage", "asan"] },
-    bunTests: arch => (arch === "arm64" ? ["lto"] : ["lto", "asan"]),
+    bunTests: arch => ["lto", "lto-hardened-hardened-malloc", ...(arch === "arm64" ? [] : ["asan"])],
     image: () => "linux-glibc",
     args: (arch, v) => ({
       ...ICU,
@@ -166,7 +173,7 @@ const platforms = [
       ENABLE_SANITIZERS: v.sanitizers ?? "",
       ENABLE_ASSERTS: v.assertions ? "ON" : "AUTO",
       ENABLE_FUZZILLI: v.coverage ? "ON" : "OFF",
-      HARDENING_FLAGS: v.hardened ? HARDENING + (arch === "arm64" ? SIGNED_RETURN_ADDRESSES : "") : "",
+      HARDENING_FLAGS: v.hardened ? HARDENING + (arch === "arm64" ? SIGNED_RETURN_ADDRESSES : "") + (v.hardenedMalloc ? HARDENED_MALLOC : "") : "",
       ENABLE_WEBASSEMBLY: v.webAssembly === false ? "OFF" : "ON",
       // Explicit --target: Ubuntu's clang defaults to x86_64-pc-linux-gnu, while bun's own objects and its Rust code
       // are <arch>-unknown-linux-gnu; with LTO, lld warns about the vendor mismatch once per JavaScriptCore object.

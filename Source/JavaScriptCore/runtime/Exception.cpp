@@ -249,7 +249,7 @@ void Exception::tryUnwrapValueForJSTag(VM& vm)
 void Exception::wrapValueForJSTag(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
-    FixedVector<uint64_t> payload { static_cast<uint64_t>(JSValue::encode(m_value.get())) };
+    JSWebAssemblyException::Payload payload { static_cast<uint64_t>(JSValue::encode(m_value.get())) };
     auto* wrapper = JSWebAssemblyException::create(vm, globalObject->webAssemblyExceptionStructure(), Wasm::Tag::jsExceptionTag(), WTF::move(payload));
     m_value.set(vm, this, wrapper);
 }
