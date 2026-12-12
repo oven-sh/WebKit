@@ -1929,7 +1929,9 @@ void LinkFlow::changeObserved(const FlowObserver& observer, const LinkType& now)
     noteLossOfLightFormAmong(change.subject);
     noteLossOfLightFormAmong(change.other);
     if (record.kind != SummaryChange::Kind::BecomesPrototype) {
-        if (change.subject.builtin && !isSpelledInBody(observer.function, record.subject))
+        bool laysNewValue = record.kind == SummaryChange::Kind::DefinesByDescriptor && record.key && record.descriptorIsInSight && record.descriptorLaysNoAccessor && change.subject.builtin
+            && !findOwnMember(program, program.builtins().canonicalID(change.subject.builtin), record.key) && listsEveryMemberUnder(program, program.builtins().canonicalID(change.subject.builtin), record.key);
+        if (change.subject.builtin && !laysNewValue && !isSpelledInBody(observer.function, record.subject))
             note(Note::BuiltinUsedViaFlow, program.builtins().canonicalID(change.subject.builtin).index());
         if (change.other.builtin && !isSpelledInBody(observer.function, record.other))
             note(Note::BuiltinUsedViaFlow, program.builtins().canonicalID(change.other.builtin).index());

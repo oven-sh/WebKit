@@ -265,6 +265,7 @@ private:
     std::span<const uint32_t> definitionsByDescriptorAtSite() const;
     FlowNodeID findValueThatWrittenDescriptorLays() const;
     bool changeLaysAccessorInSight() const;
+    bool definesValueInSight() const;
     bool changeLaysWhatDescriptorsInSightHold();
     bool namesOnlyElements() const { return !isNamed() && m_keyIsOnlyNumbers && indexesAreAbsentFrom(Builtins::ObjectPrototype); }
     bool namesNothingOnPlainClosures() const;
@@ -3601,6 +3602,14 @@ bool AccessInLinkAccesses::changeLaysAccessorInSight() const
     });
 }
 
+bool AccessInLinkAccesses::definesValueInSight() const
+{
+    return !m_shared && m_access.kind == Kind::Define && m_access.key && std::ranges::any_of(definitionsByDescriptorAtSite(), [&](uint32_t place) {
+        const SummaryChange& change = m_flow.summaries.at(m_function).changes[place];
+        return change.key == m_access.key && change.descriptorIsInSight && change.descriptorLaysNoAccessor;
+    });
+}
+
 static bool isAtLeastForLinkAccesses(const BodyIndex& index, ValueID value, int64_t bound, Vector<ValueID, 8>& met)
 {
     value = index.stripCasts(value);
@@ -5761,7 +5770,7 @@ bool AccessInLinkAccesses::tellsMemberThatTableFindsFrom(BuiltinID builtin) cons
         return false;
     if (isRead())
         return lookUpFrom(builtin, member) != LookupInLinkAccesses::Unknown || isKeyAbsentFromChain(builtin);
-    return !m_access.isByDescriptor && !m_access.laysAccessorAsWritten && isKeyAbsentFromChain(builtin);
+    return (!m_access.isByDescriptor || definesValueInSight()) && !m_access.laysAccessorAsWritten && isKeyAbsentFromChain(builtin);
 }
 
 bool AccessInLinkAccesses::isServedByLightFormOf(BuiltinID builtin) const
