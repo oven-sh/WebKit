@@ -2238,6 +2238,7 @@ public:
     enum class RecordHolder : uint8_t { Anyone, Loader };
     ModuleRecord* exposeRecord(ModuleID, RecordHolder = RecordHolder::Anyone);
     void retireRecordsOfSettledLoads();
+    void retireRecordsInLaterTask();
     AbstractModuleRecord* uncompiledRecord(ModuleID);
     AbstractModuleRecord* linkUncompiledRecord(ModuleID);
     AbstractModuleRecord* recordForResolution(ModuleID);

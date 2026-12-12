@@ -1253,6 +1253,19 @@ void Modules::retireRecordsOfSettledLoads()
     });
 }
 
+// A require() of a module whose graph is being loaded can settle the load while a text is still awaited.
+void Modules::retireRecordsInLaterTask()
+{
+    if (m_modulesWhoseRecordsLoaderHolds.isEmpty() || !m_queuedFetches.isEmpty() || m_loadsInFlight.hasPendingPromise())
+        return;
+    VM& vm = *m_instance.vm;
+    auto ticket = vm.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::ImminentlyScheduled, vm, m_instance.globalObject, { });
+    vm.deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [](DeferredWorkTimer::Ticket& ticket) {
+        if (Modules* modules = modulesOf(ticket.target()->realm()))
+            modules->retireRecordsOfSettledLoads();
+    });
+}
+
 void Modules::keepFailedImportError(JSPromise* settled)
 {
     if (m_mocksWithIntactOriginal.isEmpty() || settled->status() != JSPromise::Status::Rejected) [[likely]]
@@ -6064,6 +6077,9 @@ void Modules::fulfillFirstQueuedFetch()
 {
     if (m_queuedFetches.isEmpty())
         return;
+    auto retireRecords = makeScopeExit([&] {
+        retireRecordsInLaterTask();
+    });
     QueuedFetch text = m_queuedFetches.takeFirst();
     noteThatTextHasCome(text.module);
     if (text.requested) {
