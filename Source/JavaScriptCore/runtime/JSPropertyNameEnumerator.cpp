@@ -34,10 +34,12 @@ namespace JSC {
 
 const ClassInfo JSPropertyNameEnumerator::s_info = { "JSPropertyNameEnumerator"_s, nullptr, nullptr, nullptr, CREATE_METHOD_TABLE(JSPropertyNameEnumerator) };
 
-JSPropertyNameEnumerator* JSPropertyNameEnumerator::tryCreate(VM& vm, Structure* structure, uint32_t indexedLength, uint32_t numberStructureProperties, PropertyNameArrayBuilder&& propertyNames, uint32_t cachedOrderWord, uint32_t cachedOrderWordMask, uint32_t numberOwnProperties)
+JSPropertyNameEnumerator* JSPropertyNameEnumerator::tryCreate(VM& vm, Structure* structure, uint32_t indexedLength, uint32_t numberStructureProperties, PropertyNameArrayBuilder&& propertyNames, uint32_t cachedOrderWord, uint32_t cachedOrderWordMask, uint32_t numberOwnProperties, std::span<const uint32_t> offsetsOfValues)
 {
     unsigned propertyNamesSize = propertyNames.size();
     auto propertyNamesBufferSizeInBytes = CheckedUint32(propertyNamesSize) * sizeof(WriteBarrier<JSString>);
+    RELEASE_ASSERT(offsetsOfValues.size() == (cachedOrderWordMask && numberStructureProperties ? propertyNamesSize : 0));
+    propertyNamesBufferSizeInBytes += CheckedUint32(offsetsOfValues.size()) * sizeof(uint32_t);
     if (propertyNamesBufferSizeInBytes.hasOverflowed()) [[unlikely]]
         return nullptr;
 
@@ -49,6 +51,8 @@ JSPropertyNameEnumerator* JSPropertyNameEnumerator::tryCreate(VM& vm, Structure*
 
         for (unsigned i = 0; i < propertyNamesSize; ++i)
             propertyNamesBuffer[i].clear();
+        if (!offsetsOfValues.empty())
+            memcpy(propertyNamesBuffer + propertyNamesSize, offsetsOfValues.data(), offsetsOfValues.size_bytes());
     }
 
     JSPropertyNameEnumerator* enumerator = new (NotNull, allocateCell<JSPropertyNameEnumerator>(vm)) JSPropertyNameEnumerator(vm, structure, indexedLength, numberStructureProperties, propertyNamesBuffer, propertyNamesSize, cachedOrderWord, cachedOrderWordMask, numberOwnProperties);
@@ -68,6 +72,7 @@ JSPropertyNameEnumerator::JSPropertyNameEnumerator(VM& vm, Structure* structure,
     , m_cachedOrderWord(cachedOrderWord)
     , m_cachedOrderWordMask(cachedOrderWordMask)
     , m_endOwnPropertyIndex(std::max(numberStructureProperties, numberOwnProperties))
+    , m_endLoadablePropertyIndex(cachedStructureIDForNamesAndOffsets().bits() || cachedOrderWordMask ? numberStructureProperties : 0)
 {
     ASSERT(m_endOwnPropertyIndex <= m_endGenericPropertyIndex);
     if (m_indexedLength)
