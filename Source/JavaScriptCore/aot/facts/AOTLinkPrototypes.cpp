@@ -2258,6 +2258,14 @@ bool LinkFlow::PrototypeHelperReader::readCall(uint32_t place)
     step.kind = Step::Kind::CallsFunction;
     step.call = place;
     step.resultIsUsed = resultIsUsed;
+    for (uint32_t argument = 0; argument < call.numberOfArguments; ++argument) {
+        uint32_t node = m_summary.arguments[call.firstArgument + argument];
+        if (isOther(node) || m_summary.nodes[node].kind == SummaryNode::Kind::Parameter)
+            continue;
+        if (argument >= 64)
+            return false;
+        step.argumentsThatAreNotParameters |= 1ull << argument;
+    }
     add(step);
     return true;
 }
@@ -2536,6 +2544,8 @@ LinkFlow::HelperProgress LinkFlow::visitPrototypeHelper(const HelperEntered& hel
             inner.function = function;
             inner.arguments.fill(unseen(), record.numberOfEntryParameters());
             for (uint32_t position = 0; position < record.numberOfPositionalParameters(); ++position) {
+                if (position < 64 && (step.argumentsThatAreNotParameters >> position & 1))
+                    return HelperProgress::GivesUp;
                 if (std::optional<uint32_t> operand = operandOfArgument(position); operand && helper.parameters.contains(*operand))
                     inner.arguments[record.firstParameterIndex() + position] = helperEntered.arguments[*operand];
             }

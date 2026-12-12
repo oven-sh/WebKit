@@ -910,6 +910,7 @@ public:
             PropertyKeyID key;
             FlowNodeID stored;
             uint32_t call { 0 };
+            uint64_t argumentsThatAreNotParameters { 0 };
             bool resultIsUsed { false };
             bool isByDescriptor { false };
         };
