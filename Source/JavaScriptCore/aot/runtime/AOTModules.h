@@ -1291,7 +1291,11 @@ public:
     void throwNewFailure(ModuleFailureID, bool isForRequire);
     std::optional<ModuleFailureID> loadFailure(ModuleID module) const { return m_table.loadFailure(module); }
     std::optional<ModuleFailureID> findUnmockedFileFailure(ModuleID root) const;
-    bool hasUnresolvableRequestInGraph(ModuleID root);
+    struct UnresolvableRequest {
+        std::optional<ModuleID> module;
+        bool isBelowOriginal { false };
+    };
+    UnresolvableRequest findUnresolvableRequestInGraph(ModuleID root, bool isRootOriginal);
     void throwExportNotFound(const RequiredNameData&);
     bool dropExportThatFindsNothing(ModuleID importer, const RequiredNameData&);
     void throwExportAmbiguous(const RequiredNameData&);
@@ -2234,6 +2238,7 @@ public:
     enum class RecordHolder : uint8_t { Anyone, Loader };
     ModuleRecord* exposeRecord(ModuleID, RecordHolder = RecordHolder::Anyone);
     void retireRecordsOfSettledLoads();
+    void retireRecordsInLaterTask();
     AbstractModuleRecord* uncompiledRecord(ModuleID);
     AbstractModuleRecord* linkUncompiledRecord(ModuleID);
     AbstractModuleRecord* recordForResolution(ModuleID);

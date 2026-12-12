@@ -1233,9 +1233,10 @@ void Modules::retireRecordsOfSettledLoads()
             continue;
         if (isLeftToStartsOfImporters(module))
             retireRecordOfModuleThatHasNotBegun(record);
-        else if (hasRunToItsEndWithItsCycle(*record))
+        else if (hasRunToItsEndWithItsCycle(*record)) {
             retireRecord(record);
-        else if (isEvaluatingAsynchronouslyWithItsCycle(*record))
+            record->forgetRequests();
+        } else if (isEvaluatingAsynchronouslyWithItsCycle(*record))
             m_modulesToRetireAfterAsyncEvaluation.append(module);
     }
     m_modulesToRetireAfterAsyncEvaluation.removeAllMatching([&](ModuleID module) {
@@ -1244,9 +1245,24 @@ void Modules::retireRecordsOfSettledLoads()
             return true;
         if (isEvaluatingAsynchronouslyWithItsCycle(*record))
             return false;
-        if (hasRunToItsEndWithItsCycle(*record))
+        if (hasRunToItsEndWithItsCycle(*record)) {
             retireRecord(record);
+            record->forgetRequests();
+        }
         return true;
+    });
+}
+
+// A require() of a module whose graph is being loaded can settle the load while a text is still awaited.
+void Modules::retireRecordsInLaterTask()
+{
+    if (m_modulesWhoseRecordsLoaderHolds.isEmpty() || !m_queuedFetches.isEmpty() || m_loadsInFlight.hasPendingPromise())
+        return;
+    VM& vm = *m_instance.vm;
+    auto ticket = vm.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::ImminentlyScheduled, vm, m_instance.globalObject, { });
+    vm.deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [](DeferredWorkTimer::Ticket& ticket) {
+        if (Modules* modules = modulesOf(ticket.target()->realm()))
+            modules->retireRecordsOfSettledLoads();
     });
 }
 
@@ -6061,6 +6077,9 @@ void Modules::fulfillFirstQueuedFetch()
 {
     if (m_queuedFetches.isEmpty())
         return;
+    auto retireRecords = makeScopeExit([&] {
+        retireRecordsInLaterTask();
+    });
     QueuedFetch text = m_queuedFetches.takeFirst();
     noteThatTextHasCome(text.module);
     if (text.requested) {

@@ -621,8 +621,16 @@ inline bool MarkedBlock::Handle::isEmpty()
     return m_directory->isEmpty(index());
 }
 
+inline bool MarkedBlock::Handle::isKnownToNeedDestruction()
+{
+    m_directory->assertMayAccessBitsUnlocked();
+    return m_directory->isDestructible(index());
+}
+
 inline void MarkedBlock::Handle::noteNeedsDestruction()
 {
+    if (isKnownToNeedDestruction())
+        return;
     Locker locker { m_directory->bitvectorLock().mutate() };
     m_directory->assertMayNotifyNeedsDestruction();
     m_directory->setIsDestructible(index(), true);
