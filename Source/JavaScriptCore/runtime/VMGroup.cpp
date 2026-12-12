@@ -25,6 +25,7 @@
 #include "ThreadScheduler.h"
 #include <wtf/NumberOfCores.h>
 #include <wtf/ParkingLot.h>
+#include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/AtomStringTable.h>
 
@@ -56,6 +57,12 @@ static constinit thread_local void* s_originOfStack;
 // The group whose other threads this one has stopped.
 static constinit thread_local const VMGroup* s_stoppedGroup;
 static constinit thread_local unsigned s_depthOfStop;
+
+// To lock a cell of that VM gives the thread its ownership words. If it kept them, it would pass for the owner of all of that VM's cells.
+[[nodiscard]] static auto actAsStoppedVM(VM& vm)
+{
+    return makeScopeExit([own = VMGroup::exchangeCurrentVM(&vm)] { VMGroup::exchangeCurrentVM(own); });
+}
 
 VM* VMGroup::currentVM()
 {
@@ -125,7 +132,7 @@ VMGroupMember::VMGroupMember(VM& vm, Ref<VMGroup>&& group)
 VMGroupMember::~VMGroupMember()
 {
     if (s_currentVM == &m_vm)
-        s_currentVM = nullptr;
+        VMGroup::exchangeCurrentVM(nullptr);
     m_group->endDestruction(*this);
 }
 
@@ -771,7 +778,7 @@ void VMGroup::actAsEachVM(const ScopedLambda<void(VM&)>& function)
     DeferGCForAWhile deferOwnGC(self ? *self : m_rootVM);
     for (VMGroupMember* member : m_members) {
         VM& vm = member->m_vm;
-        SetForScope actAsVM { s_currentVM, &vm };
+        auto actAsVM = actAsStoppedVM(vm);
         bool hadAccess = vm.heap.hasAccess();
         if (!hadAccess)
             vm.heap.setHasAccessInGroup(true);
@@ -1273,7 +1280,7 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
             member->m_timeToRestartSweeper = m_startOfPause + 10_ms;
 
         {
-            SetForScope actAsVM { s_currentVM, &vm };
+            auto actAsVM = actAsStoppedVM(vm);
             heap.setHasAccessInGroup(true);
             {
                 DeferGCForAWhile deferGC(vm);
