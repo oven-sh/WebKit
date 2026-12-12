@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBuiltinPristine.h"
 #include "AOTOwnership.h"
 #include "AOTPlan.h"
 #include "AOTSweep.h"
@@ -525,6 +526,11 @@ void BurstChecker::findWhatIsWatched(ValueID guard)
             written.merge(accessOf(id).writes);
             partOf(id).isInTurn |= turn.get(index);
             bool hasPassed = testsThatKeepPassing.contains(operation.opcode) && end.kind == TerminatorKind::Branch && end.conditionOperand() == id && !leading.get(m_code.at(end.notTaken()).to.index());
+            // A view is not held, and gets a `length` or a prototype of its own without a stop.
+            bool asksNamesOfView = operation.opcode == Opcode::IsPristine && operation.aspects().containsAny({ PristineAspects::Names, PristineAspects::InheritedNamesKept })
+                && (isTypedView(m_program.builtins().typedArrayTypeOf(operation.builtinClass())) || standsAboveClassesOfViews(m_program.builtins(), operation.builtinClass()));
+            if (!turn.get(index) && hasPassed && asksNamesOfView)
+                partOf(guard).askedAgain.append(id);
             if (!turn.get(index) && !hasPassed && !constantInBursts.contains(operation.opcode))
                 watched.append(id);
         }

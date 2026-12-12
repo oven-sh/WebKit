@@ -928,6 +928,7 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
 - **Counting.** A loop that asks `i < n` runs up to the nearer of `n` and its next pause, so a turn pays nothing. Another with a counter compares that with a word
   of the `Instance`, and the rest count down there. A pause enters the loop anew. A counter that cannot get to a pause needs none.
 - **Fields that may be deleted** are read, but not stored to. The read takes the word that its test has loaded, so it is one load, as outside a burst.
+- **Views** are not held, and can get a `length` or a prototype of their own without a stop. So a pause repeats their tests. The analysis counts that as a change of storage.
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
 
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that
