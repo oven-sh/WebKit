@@ -710,9 +710,9 @@ void SharedAccessScope::recordInterference(Walker& walker, const LocationMasks& 
 // An empty slot of a new object is read or filled behind the guards of its class. A turn may not take those from in front of its loop.
 void SharedAccessScope::countGuardsAsWritten(Walker& walker, const BodyValue& value)
 {
-    Reference holder = accessesOfOneSharedObject.contains(value.opcode()) ? holderOfSharedAccess(walker, value) : Reference();
+    Reference holder = accessesOfSharedNames.contains(value.opcode()) ? holderOfSharedAccess(walker, value) : Reference();
     if (isUnpublishedForSharedAccess(walker, holder) && walker.typeOf(holder) && walker.types().at(walker.typeOf(holder)).hasOnlyLayouts())
-        recordInterference(walker, LocationMasks(AbstractHeapSet { AbstractHeap::MemberGuards }));
+        recordInterference(walker, guardsAboveObjectsOf(walker, walker.types().at(walker.typeOf(holder)).layouts, value.key()));
 }
 
 void Walker::noteWritesOfTurnsForBursts(const Effects& effects)
@@ -1195,7 +1195,7 @@ bool SharedAccessScope::readsWhatWasNotForeseen(const Draft& draft, const Effect
         return false;
     // Asking again for each store of a constructor would be dear. See countGuardsAsWritten().
     if (draft.opcode == Opcode::AreMembersUnchanged) {
-        recordInterference(walker, LocationMasks(heaps));
+        recordInterference(walker, effects.reads.restrictedTo(heaps));
         return false;
     }
     auto operands = draft.operands();

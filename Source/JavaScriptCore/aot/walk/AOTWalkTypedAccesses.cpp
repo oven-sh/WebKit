@@ -2830,6 +2830,18 @@ static WhoAnswersForWhatStandsAbove whoAnswersForWhatStandsAboveObjectsOf(const 
     return static_cast<WhoAnswersForWhatStandsAbove>(answers[place].who);
 }
 
+LocationMasks guardsAboveObjectsOf(Walker& walker, LayoutSetID set, PropertyKeyID key)
+{
+    LocationMasks guards;
+    for (LayoutID member : membersOf(walker.types(), set)) {
+        for (LookupAbove lookup : { LookupAbove::OfStore, LookupAbove::OfStoreIntoCellMadeHere, LookupAbove::OfRead }) {
+            if (LayoutID classLayout; whoAnswersForWhatStandsAboveObjectsOf(walker, member, key, lookup, classLayout) == WhoAnswersForWhatStandsAbove::GuardOfClass)
+                guards.add(walker.program(), MemoryLocation::memberGuards(classLayout));
+        }
+    }
+    return guards;
+}
+
 static bool storePassesPrimitivesAbove(const Walker& walker, const ReceiversOfTypedAccess& receivers, PropertyKeyID key)
 {
     if (receivers.possibleChanges.contains(LayoutChange::IsFrozen))
