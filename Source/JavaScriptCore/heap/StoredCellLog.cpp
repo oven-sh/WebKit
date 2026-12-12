@@ -80,7 +80,11 @@ void StoredCellLog::visitAndReset(SlotVisitor& visitor)
         ASSERT(heap.worldIsStopped());
     });
 #endif
+    visitAndResetOwn(visitor);
+}
 
+NEVER_INLINE void StoredCellLog::visitAndResetOwn(SlotVisitor& visitor)
+{
     Locker locker { m_lock };
     if (visitor.collectionScope() == CollectionScope::Eden) {
         for (JSCell* cell : std::span { m_begin, m_cursor })

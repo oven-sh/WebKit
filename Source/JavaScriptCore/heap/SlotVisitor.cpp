@@ -35,6 +35,7 @@
 #include "GCSegmentedArrayInlines.h"
 #include "HeapAnalyzer.h"
 #include "HeapCellInlines.h"
+#include "HelpingThreads.h"
 #include "InlineCellVisits.h"
 #include "IntegrityInlines.h"
 #include "JSArray.h"
@@ -545,6 +546,21 @@ void SlotVisitor::flushExtraMemoryVisited()
     m_extraMemoryInHeap = 0;
 }
 
+// The upper half of a short stack only has the smallest branches of a tree, so this takes every other cell.
+static NEVER_INLINE bool tryDonateFromAllDepths(MarkStackArray& from, MarkStackArray& to)
+{
+    // Less than a segment, so that the stack needs no refill().
+    std::array<const JSCell*, GCArraySegment<const JSCell*>::blockSize / sizeof(JSCell*) / 2> cells;
+    size_t size = from.size();
+    if (size > cells.size())
+        return false;
+    for (size_t i = size; i--;)
+        cells[i] = from.removeLast();
+    for (size_t i = 0; i < size; ++i)
+        (i % 2 ? from : to).append(cells[i]);
+    return true;
+}
+
 void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
 {
     // NOTE: Because we re-try often, we can afford to be conservative, and
@@ -573,7 +589,8 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
     Locker locker { AdoptLock, collector().m_markingMutex };
 
     // Otherwise, assume that a thread will go idle soon, and donate.
-    from.donateSomeCellsTo(to);
+    if (!threadsEnabled() || !tryDonateFromAllDepths(from, to))
+        from.donateSomeCellsTo(to);
 
     collector().recallHelpers(locker);
     if (Collector::startsHelpersLazily()) {
@@ -978,6 +995,8 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
     
     ASSERT(Options::numberOfGCMarkers());
 
+    HelpingThreads* limiter = threadsEnabled() && sharedDrainMode == HelperDrain ? collector().m_helpingThreads.get() : nullptr;
+
     bool isActive = false;
     while (true) {
         RefPtr<SharedTask<void(SlotVisitor&)>> bonusTask;
@@ -987,6 +1006,13 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
             Locker locker { collector().m_markingMutex };
             if (isActive)
                 collector().m_numberOfActiveParallelMarkers--;
+            if (limiter && limiter->hasTooManyMarkers(locker)) [[unlikely]] {
+                if (isEmpty())
+                    collector().m_markingConditionVariable.notifyAll();
+                else
+                    donateAll(locker);
+                limiter->waitUntilMarkerIsAllowed(locker);
+            }
             collector().m_numberOfWaitingParallelMarkers++;
             auto stopWaiting = makeScopeExit([&] {
                 locker.assertIsHolding(collector().m_markingMutex);
@@ -1122,7 +1148,7 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
                 rootRegion->visit(*this, rootRegion->owner, rootRegion->beginOffset, rootRegion->endOffset);
             else
                 RELEASE_ASSERT(!isEmpty());
-            drain(timeout);
+            drain(limiter ? std::min(timeout, MonotonicTime::now() + 500_us) : timeout);
         }
         
         isActive = true;
@@ -1169,6 +1195,8 @@ void SlotVisitor::donateAll()
 void SlotVisitor::donateAll(const AbstractLocker& locker)
 {
     assertIsHeld(collector().m_markingMutex);
+    // A transfer takes the stacks apart, and while no marker has cells the conductor reads them without the lock.
+    RELEASE_ASSERT(!threadsEnabled() || !isEmpty() || this == &collector().collectorSlotVisitor());
     forEachMarkStack(
         [&] (MarkStackArray& stack) -> IterationStatus {
             stack.transferTo(correspondingGlobalStack(stack));

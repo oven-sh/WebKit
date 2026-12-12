@@ -507,6 +507,7 @@ public:
         return key ? Lookup::Found : Lookup::Absent;
     }
 
+    static constexpr bool isPrunedIndependently = true;
     size_t removeDeadEntries(VM&, CollectionScope);
 
 private:

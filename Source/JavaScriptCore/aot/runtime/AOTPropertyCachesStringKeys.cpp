@@ -240,8 +240,40 @@ void StringKeyCache::growKeysByParts()
     }
 }
 
+// Which entries are filled and which keys are marked cannot be predicted, and a wrong branch keeps the cache misses from overlapping.
+// Returns how many are alive and how many were removed.
+static NEVER_INLINE std::pair<size_t, size_t> removeDeadKeysWithoutBranches(VM& vm, uintptr_t cageBase, std::span<uint64_t> table)
+{
+    static_assert(!JSString::numberOfLowerTierPreciseCells && !JSRopeString::numberOfLowerTierPreciseCells);
+    HeapVersion version = vm.heap.objectSpace().markingVersion();
+    size_t filledCount = 0;
+    size_t aliveCount = 0;
+    std::array<uint64_t*, 256> filled;
+    while (!table.empty()) {
+        auto piece = table.first(std::min(table.size(), filled.size()));
+        table = table.subspan(piece.size());
+        size_t count = 0;
+        for (uint64_t& entry : piece) {
+            filled[count] = &entry;
+            count += !!entry;
+        }
+        for (uint64_t* entry : std::span { filled }.first(count)) {
+            JSCell* key = MarkedBlockCage::decode(cageBase, static_cast<uint32_t>(*entry));
+            MarkedBlock& block = key->markedBlock();
+            uint64_t isAlive = static_cast<uint64_t>(block.markingVersion() == version) & static_cast<uint64_t>(block.isMarkedRaw(key));
+            ASSERT(isAlive == vm.heap.isMarked(key));
+            *entry &= -isAlive;
+            aliveCount += isAlive;
+        }
+        filledCount += count;
+    }
+    return { aliveCount, filledCount - aliveCount };
+}
+
 size_t StringKeyCache::removeDeadCachedKeys(VM& vm)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return removeDeadKeysWithoutBranches(vm, m_cageBase, m_cachedKeys.mutableSpan()).second;
     size_t removedCount = 0;
     for (uint64_t& entry : m_cachedKeys) {
         if (entry && !vm.heap.isMarked(MarkedBlockCage::decode(m_cageBase, static_cast<uint32_t>(entry)))) {
@@ -291,15 +323,19 @@ size_t StringKeyCache::removeDeadIntegerKeys(VM& vm)
 {
     size_t removedCount = 0;
     size_t aliveCount = 0;
-    for (uint64_t& entry : m_integerKeys) {
-        if (!entry)
-            continue;
-        if (vm.heap.isMarked(MarkedBlockCage::decode(m_cageBase, static_cast<uint32_t>(entry)))) {
-            ++aliveCount;
-            continue;
+    if (threadsEnabled()) [[unlikely]]
+        std::tie(aliveCount, removedCount) = removeDeadKeysWithoutBranches(vm, m_cageBase, m_integerKeys.mutableSpan());
+    else {
+        for (uint64_t& entry : m_integerKeys) {
+            if (!entry)
+                continue;
+            if (vm.heap.isMarked(MarkedBlockCage::decode(m_cageBase, static_cast<uint32_t>(entry)))) {
+                ++aliveCount;
+                continue;
+            }
+            entry = 0;
+            ++removedCount;
         }
-        entry = 0;
-        ++removedCount;
     }
     size_t wantedSize = std::max(minTableSize, roundUpToPowerOfTwo((aliveCount + m_integerKeysEnteredSinceSweep) * 2));
     m_integerKeysEnteredSinceSweep = 0;
