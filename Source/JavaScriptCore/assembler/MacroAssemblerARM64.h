@@ -7162,6 +7162,14 @@ public:
     static constexpr bool supportsLSE(CPUFeatureSet features) { return features.contains(CPUFeature::LSE); }
     ALWAYS_INLINE bool supportsLSE() const { return supportsLSE(policy().features); }
 
+    // For instructions that are reached only behind a test of the processor.
+    void assumingLSE(NOESCAPE const Invocable<void()> auto& emit)
+    {
+        const CPUFeatureSet features = std::exchange(m_policy.features, m_policy.features.with(CPUFeature::LSE));
+        emit();
+        m_policy.features = features;
+    }
+
     static constexpr bool supportsDoubleToInt32ConversionUsingJavaScriptSemantics(CPUFeatureSet features) { return features.contains(CPUFeature::JSCVT); }
     ALWAYS_INLINE bool supportsDoubleToInt32ConversionUsingJavaScriptSemantics() const { return supportsDoubleToInt32ConversionUsingJavaScriptSemantics(policy().features); }
 

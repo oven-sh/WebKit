@@ -10,6 +10,21 @@
 
 #include "JSCInlines.h"
 
+#if CPU(ARM64)
+JSC::MacroAssembler::Jump JSC::Ordering::branchIfProcessorHasLSE(MacroAssembler& jit, RegisterID scratch)
+{
+    using namespace AOT;
+    const MacroAssembler::Address word = AOT_OWNERSHIP_WORD(processorHasLSE);
+    if (ARM64Assembler::canEncodePImmOffset<32>(word.offset))
+        jit.load32(word, scratch);
+    else {
+        jit.move(MacroAssembler::TrustedImm32(word.offset), scratch);
+        jit.load32(MacroAssembler::BaseIndex(word.base, scratch, MacroAssembler::TimesOne), scratch);
+    }
+    return jit.branchTest32(MacroAssembler::NonZero, scratch);
+}
+#endif
+
 namespace JSC::AOT::Ownership {
 
 using Address = CCallHelpers::Address;

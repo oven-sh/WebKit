@@ -368,7 +368,7 @@ struct OwnershipWords {
     uint32_t tag;
     int32_t locksUntilReview;
     uint32_t random;
-    uint32_t sectionsAreFenced;
+    uint32_t processorHasLSE;
     uint64_t bitsOfBirth;
     uintptr_t cellAndUseToReview;
     LoopHolds* loopHolds;
