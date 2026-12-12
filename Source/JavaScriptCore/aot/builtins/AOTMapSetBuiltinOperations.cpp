@@ -743,8 +743,10 @@ bool tryAppendEntriesOfArray(JSGlobalObject* globalObject, JSArray* target, JSAr
     SharedCellLocker sourceLocker { source };
     VM& vm = globalObject->vm();
     uint32_t size = source->length();
-    // Another thread can have moved the elements to a sparse map since the caller looked.
-    if (globalObject->isHavingABadTime() || source == target || (threadsEnabled() && hasAnyArrayStorage(source->indexingType()))) [[unlikely]]
+    if (globalObject->isHavingABadTime() || source == target) [[unlikely]]
+        return false;
+    // Another thread can have changed these since the caller looked.
+    if (threadsEnabled() && (hasAnyArrayStorage(source->indexingType()) || source->holesMustForwardToPrototype())) [[unlikely]]
         return false;
     if (!size)
         return true;
