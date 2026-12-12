@@ -24,6 +24,7 @@
 #include "AOTWalkBlocksThatEveryTurnPasses.h"
 #include "AOTWalkCountersOfLoops.h"
 #include "AOTWalkKnown.h"
+#include "AOTWalkNumberForms.h"
 #include "AOTWalkNumberGuesses.h"
 #include "AOTWalkSharing.h"
 #include "AOTWalkStrings.h"
@@ -2396,20 +2397,26 @@ static bool buildGuardedReadOfSharedList(Walker& walker, const BodyValue& value)
     std::optional<Opcode> ofTest = asked && asked.isValue() ? std::optional(walker.code().at(asked.id()).opcode) : std::nullopt;
     if (ofTest == Opcode::HasContiguousIndex || ofTest == Opcode::IsElementPresent)
         return false;
-    if (ofTest == Opcode::TypeTest && testThatLeadsToCurrentBlock(walker) != asked.id()) {
-        Draft again(Opcode::GetContiguousIndex, origin);
-        again.setArrayOperand(list);
-        again.setPositionOperand(position);
-        walker.bind(value.id(), walker.build(WTF::move(again)));
-        return true;
-    }
     if (ofTest == Opcode::TypeTest) {
-        Draft found(Opcode::Narrowed, origin);
-        found.setValueOperand(Reference::value(walker.code().at(asked.id()).valueOperand()));
-        found.setTestOperand(asked);
-        found.setOperandIndex(OperandIndex::TypeTest::value);
-        found.setIsOnTakenEdge(true);
-        walker.bind(value.id(), walker.build(WTF::move(found)));
+        Reference element = Reference::value(walker.code().at(asked.id()).valueOperand());
+        const bool followsTest = testThatLeadsToCurrentBlock(walker) == asked.id();
+        // A Narrowed has to stand right behind a branch on its test.
+        if (!followsTest) {
+            Draft isAbsent(Opcode::TypeTest, origin);
+            isAbsent.setValueOperand(element);
+            isAbsent.setTestedType(TypeArena::fromPrimitives(Primitive::Absent));
+            asked = walker.build(WTF::move(isAbsent));
+            if (!asked)
+                return true;
+            BlockID absent = walker.addBlock(BlockFrequency::Rare);
+            BlockID present = walker.addBlock();
+            walker.branch(asked, absent, present);
+            walker.continueIn(absent);
+            if (!walker.isUnreachable())
+                walker.endAsUnreachable(origin);
+            walker.continueIn(present);
+        }
+        walker.bind(value.id(), buildNarrowedInNumberForms(walker, element, asked, OperandIndex::TypeTest::value, followsTest, origin));
         return true;
     }
     Draft read(Opcode::GetArrayElement, origin);
