@@ -385,10 +385,12 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 - A `delete x.name` of an unknown `x` counts for every field of that name. A freeze of an unknown object, or a computed delete, counts for the
   literals that have escaped, but not for instances.
 - A slot of a shared layout is held only to a type that is proven, so every value fits. The price is that a slot without a type is not narrow.
+  The exception is a function declared in a `Container`: the first store of another value to its field stops the others.
 - An object of a `ReadOnly` layout is changed only while one thread has it.
 
 These still stop the others once for each object that may be shared: redefining a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
-or a new prototype for it; a new prototype or an own `constructor` for an array; freezing or recompiling a global RegExp; transferring or resizing a buffer; `Thread.restrict()`. `--logGC=1` prints each stop.
+or a new prototype for it; a new prototype, an accessor or an own `constructor` for an array; moving the static fields of a class to properties; freezing or recompiling a global RegExp;
+transferring or resizing a buffer; `Thread.restrict()`. `Atomics` on the `lastIndex` of a RegExp or on an element of `arguments` stops them at every call. `--logGC=1` prints each stop.
 
 A shared layout has no mark of birth and no deferred closures. A closure that threads may share is slim only on x86-64, in a program with one
 instance. Its first property replaces its header and its word in one step, while others may be calling it. So code either goes from the word to the
@@ -496,6 +498,7 @@ Why the protocols above hold on ARM64. These are arguments: an emulator on x86 c
 - **Loops that hold a list by its tag, or with no fence, need owner tags** (`canFenceAllCores()`), so they are x86 only. So are the array stubs that lock, and vectorized bursts.
   On ARM64 a loop fills its slot with `stlr` and looks at the lock with `ldar`, while a writer sets the held bit and reads the slots with sequential consistency. Emptying or reusing a slot is a release.
 - **The length and offset of a view** that cannot be resized change only with the other threads stopped, so a stub reads them as plain words.
+- **The copy that `sort()` takes** is made while others may overwrite elements, and is read as the thread's own. So there is a fence that acquires behind it.
 - **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
 - **Copies in line, `Object.assign()` by a plan to a shared target, and added key orders without their lock are x86 only.**
@@ -892,7 +895,7 @@ one test the others fold away. On a hot path:
 - Ask for `vm()` where it is needed, or pass it on. The compiler neither moves the call into a slow path nor merges two of them.
 - Capture by value in a lambda that only threads reach. `[&]` keeps the variables in memory on every path.
 
-Bun's `--trim` takes the larger functions that only threads reach out of a program without threads. They are listed by name under
+Bun takes the larger functions that only threads reach out of a compiled program without threads, with or without `--trim`. They are listed by name under
 `feature Threads` in its `src/trim/features/engine.def`. A call of one of them without the option crashes there, and nowhere else.
 
 ## Finding races
