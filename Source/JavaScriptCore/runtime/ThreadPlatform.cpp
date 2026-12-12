@@ -610,6 +610,11 @@ static bool tryInterrupt(thread_t thread)
 // Two threads must not wait for each other to stop.
 static constinit Lock s_lockOfInterrupts;
 
+bool mayFenceAllThreads()
+{
+    return true;
+}
+
 bool tryPrepareToFenceAllThreads()
 {
     return true;
@@ -647,6 +652,11 @@ bool tryFenceAllThreads()
 
 #if OS(WINDOWS)
 
+bool mayFenceAllThreads()
+{
+    return true;
+}
+
 bool tryPrepareToFenceAllThreads()
 {
     return true;
@@ -663,7 +673,7 @@ bool tryFenceAllThreads()
 #else
 
 // An older Android or FreeBSD ends a process that makes this call.
-static bool tryMembarrier(int command)
+static long callMembarrier(int command)
 {
 #if OS(FREEBSD)
     constexpr int number = 584;
@@ -675,19 +685,27 @@ static bool tryMembarrier(int command)
     constexpr int number = SYS_membarrier;
     constexpr bool isKnown = true;
 #endif
-    return isKnown && !syscall(number, command, 0, 0);
+    return isKnown ? syscall(number, command, 0, 0) : -1;
+}
+
+static constexpr int privateExpeditedMembarrier = 1 << 3;
+
+bool mayFenceAllThreads()
+{
+    constexpr int query = 0;
+    static const long commands = callMembarrier(query);
+    return commands > 0 && (commands & privateExpeditedMembarrier);
 }
 
 bool tryPrepareToFenceAllThreads()
 {
     constexpr int registerPrivateExpedited = 1 << 4;
-    return tryMembarrier(registerPrivateExpedited);
+    return !callMembarrier(registerPrivateExpedited);
 }
 
 bool tryFenceAllThreads()
 {
-    constexpr int privateExpedited = 1 << 3;
-    return tryMembarrier(privateExpedited) || (tryPrepareToFenceAllThreads() && tryMembarrier(privateExpedited));
+    return !callMembarrier(privateExpeditedMembarrier) || (tryPrepareToFenceAllThreads() && !callMembarrier(privateExpeditedMembarrier));
 }
 
 #endif

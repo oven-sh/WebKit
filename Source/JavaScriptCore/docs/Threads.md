@@ -522,7 +522,7 @@ Each hold has a `CompiledHold` in its frame. They are chained from the VM, so th
 
 Taking the lock is one compare-and-swap. Letting go is a release store and then a test for waiters. On x86 that test can miss a waiter which has not yet seen the store, so the waiter that set the flag looks
 again for a moment, and after 1, 9 and 73 ms. Then it makes all threads fence (`membarrier()`), looks once more and sleeps for good. If that is refused it keeps looking. A lock that has been used
-asynchronously fences at each release instead.
+asynchronously fences at each release instead. So does every lock where the system has no such call.
 
 ## Memory order
 

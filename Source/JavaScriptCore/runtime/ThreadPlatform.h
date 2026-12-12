@@ -147,6 +147,8 @@ private:
 // As if every thread had made a full fence between two of its instructions. It interrupts their cores, and to prepare for it takes milliseconds.
 bool tryPrepareToFenceAllThreads();
 bool tryFenceAllThreads();
+// Whether the system has such a call. This does not prepare for it.
+bool mayFenceAllThreads();
 
 #if OS(DARWIN)
 constexpr bool fencesThreadsOneByOne = true;
