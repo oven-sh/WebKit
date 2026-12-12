@@ -56,12 +56,16 @@ Machine::PatchOperation* BurstEmitter::patchOfCounter()
     return patch;
 }
 
+int32_t BurstEmitter::turnsUntilPause(int32_t turns)
+{
+    // So that short loops pause too.
+    return build().options().speculationFailurePeriod ? std::min(turns, 3) : turns;
+}
+
 void BurstEmitter::setTurnsLeft(int32_t turns, bool clearsPauses)
 {
     Machine::DeclaredAccessesSuspension suspension(m_out);
-    // So that short loops pause too.
-    if (build().options().speculationFailurePeriod)
-        turns = std::min(turns, 3);
+    turns = turnsUntilPause(turns);
     Machine::PatchOperation* patch = patchOfCounter();
     // The frame is set up before any list is held: its stack check can stop the thread or throw, and would let go of nothing.
     patch->setRunsWithoutFrame(!clearsPauses);
@@ -179,30 +183,207 @@ void BurstEmitter::pause(const ValueContext& guard, bool mayStop, BlockEdge ende
     }
 }
 
+// One way leads to it from the head, and that can be gone a second time.
+ValueID BurstEmitter::guardAtStartOfTurn(size_t positionOfHead)
+{
+    const auto& order = generator().m_order;
+    const BlockID head = order[positionOfHead];
+    for (size_t position = positionOfHead; position < order.size() && (position == positionOfHead || !m_code.at(order[position]).isLoopHead); ++position) {
+        const Terminator& end = m_code.at(order[position]).terminator;
+        if (end.kind != TerminatorKind::Branch || operationAt(end.conditionOperand()).opcode != Opcode::BurstGoesOn)
+            continue;
+        auto hasEffect = [&](ValueID id) { return id != end.conditionOperand() && operationAt(id).traits().mayWriteObservableState(); };
+        for (BlockID block = order[position]; std::ranges::none_of(m_code.valuesOf(block), hasEffect);) {
+            if (block == head)
+                return end.conditionOperand();
+            EdgeID edge = m_code.at(block).firstEdgeIn();
+            if (!edge || m_code.at(edge).nextInto())
+                break;
+            block = m_code.at(edge).from;
+        }
+        break;
+    }
+    return { };
+}
+
+// What every turn adds to it, or 0.
+int32_t BurstEmitter::stepOf(BlockID head, size_t indexOfParameter)
+{
+    static constexpr OpcodeSet steps { Opcode::Increment, Opcode::Decrement };
+    static constexpr OpcodeSet sums { Opcode::Add, Opcode::Sub };
+    // At 2 ** 53 a number stops counting.
+    static constexpr Range countable { -(int64_t { 1 } << 52), int64_t { 1 } << 52 };
+    static constexpr int32_t longestStep = INT32_MAX / turnsBetweenPauses;
+    const ValueID counter = m_code.at(head).parameters()[indexOfParameter];
+    if (!generator().m_values[counter.index()] || (representationOf(counter) != Representation::Int32 && representationOf(counter) != Representation::Int64))
+        return 0;
+    if (!typeOf(counter).isInteger() || !typeOf(counter).integers.isSubsetOf(countable))
+        return 0;
+    int64_t common = 0;
+    for (EdgeID edge = m_code.at(head).firstEdgeIn(); edge; edge = m_code.at(edge).nextInto()) {
+        if (!generator().dominates(head, m_code.at(edge).from))
+            continue;
+        const Operation& next = operationAt(m_code.valueBehindNames<valuePreservingOpcodes>(m_code.at(edge).arguments()[indexOfParameter]));
+        bool addsConstant = steps.contains(next.opcode) || (sums.contains(next.opcode) && operationAt(next.operand(1)).opcode == Opcode::Integer);
+        if (!addsConstant || next.form() != OperatorForm::Integers || m_code.valueBehindNames<valuePreservingOpcodes>(next.operand(0)) != counter)
+            return 0;
+        int64_t step = steps.contains(next.opcode) ? 1 : operationAt(next.operand(1)).integer();
+        if (next.opcode == Opcode::Decrement || next.opcode == Opcode::Sub)
+            step = -step;
+        if (!step || std::abs(step) > longestStep || (common && step != common))
+            return 0;
+        common = step;
+    }
+    return static_cast<int32_t>(common);
+}
+
+// The `n` of a head that asks `counter < n`, if nothing has code between that and the guard.
+ValueID BurstEmitter::boundRightInFrontOf(ValueID guard, BlockID head, ValueID counter, int32_t step)
+{
+    const Terminator& end = m_code.at(head).terminator;
+    if (end.kind != TerminatorKind::Branch || m_code.at(end.taken()).to != m_code.blockOf(guard) || !m_code.at(end.taken()).arguments().empty() || generator().testOfBranch(head) != end.conditionOperand())
+        return { };
+    auto isOnlyName = [&](ValueID id) { return id == guard || (operationAt(id).opcode == Opcode::Narrowed && representationOf(id) == representationOf(operationAt(id).valueOperand())); };
+    if (!std::ranges::all_of(m_code.valuesOf(m_code.blockOf(guard)), isOnlyName) || !m_code.at(m_code.at(m_code.blockOf(guard)).terminator.notTaken()).arguments().empty())
+        return { };
+    const Operation& test = operationAt(end.conditionOperand());
+    const OpcodeSet relations = step > 0 ? OpcodeSet { Opcode::Less, Opcode::LessEq } : OpcodeSet { Opcode::Greater, Opcode::GreaterEq };
+    if (!relations.contains(test.opcode) || test.form() != OperatorForm::Integers || m_code.valueBehindNames<valuePreservingOpcodes>(test.leftOperand()) != counter)
+        return { };
+    const ValueID bound = test.rightOperand();
+    bool isInteger = m_code.isConstant(bound) ? typeOf(bound).integers.isSingleValue() : (m_code.blockOf(bound) != head && (representationOf(bound) == Representation::Int32 || representationOf(bound) == Representation::Int64));
+    if (!isInteger || !typeOf(bound).isInteger())
+        return { };
+    auto isInt32 = [&](ValueID id) { return typeOf(id).integers.isSubsetOf({ INT32_MIN, INT32_MAX }); };
+    bool fits = generator().m_values[counter.index()]->type() == Machine::Int32 ? isInt32(counter) && isInt32(bound) : m_code.isConstant(bound) || representationOf(bound) == Representation::Int64 || isInt32(bound);
+    return fits ? bound : ValueID();
+}
+
+void BurstEmitter::askLimit(const TerminatorContext& terminator)
+{
+    auto& entry = *generator().m_entryOfBurst;
+    const Opcode relation = operationAt(m_code.at(entry.headWithLimit).terminator.conditionOperand()).opcode;
+    BranchTargets targets { generator().edgeTo(terminator, 0), generator().edgeTo(terminator, 1) };
+    LBasicBlock head = m_out.m_block;
+    LBasicBlock limitIsReached = newBlock();
+    entry.pauses = newBlock();
+    m_out.appendTo(limitIsReached);
+    m_out.branch(generator().askCounter(relation, entry.counter, entry.bound), rareEdge(entry.pauses), targets.notTaken);
+    m_out.appendTo(head);
+    m_out.branch(generator().askCounter(relation, entry.counter, entry.limit), targets.taken, normalEdge(limitIsReached));
+}
+
+void BurstEmitter::layOutEntry(size_t positionOfHead)
+{
+    CodeGenerator& generator = this->generator();
+    const BlockID head = generator.m_order[positionOfHead];
+    const ValueID guard = guardAtStartOfTurn(positionOfHead);
+    unsigned numberOfEntries = 0;
+    for (EdgeID edge = m_code.at(head).firstEdgeIn(); guard && edge; edge = m_code.at(edge).nextInto())
+        numberOfEntries += !generator.dominates(head, m_code.at(edge).from);
+    if (numberOfEntries != 1)
+        return;
+
+    auto& entry = generator.m_entryOfBurst.emplace(CodeGenerator::EntryOfBurst { guard });
+    const int32_t turns = turnsUntilPause(turnsBetweenPauses);
+    std::span<const ValueID> parameters = m_code.at(head).parameters();
+    ValueID counter;
+    ValueID bound;
+    int32_t distance = 0;
+    for (size_t index = 0; index < parameters.size(); ++index) {
+        int32_t step = stepOf(head, index);
+        if (!step)
+            continue;
+        if (const Range range = typeOf(parameters[index]).integers; range.maximum - range.minimum < std::abs(step * turns))
+            return;
+        if (bound)
+            continue;
+        counter = parameters[index];
+        bound = boundRightInFrontOf(guard, head, counter, step);
+        distance = step * turns;
+    }
+
+    entry.block = generator.blockFor(head);
+    m_out.appendTo(entry.block);
+    m_out.setOrigin(Machine::Origin());
+    LValue first = counter ? generator.m_values[counter.index()] : nullptr;
+    if (bound) {
+        ValueContext context = generator.contextOf(m_code.blockOf(guard), guard);
+        SetForScope<const OperationContext*> whileEntering(generator.m_operation, &context);
+        auto wide = [&](LValue value) { return value->type() == Machine::Int32 ? m_out.signExt32To64(value) : value; };
+        auto likeCounter = [&](LValue value) { return first->type() == Machine::Int32 ? low32(Integer(value)).value() : value; };
+        LValue last = m_code.isConstant(bound) ? m_out.constInt64(typeOf(bound).integers.minimum) : wide(get(bound).value);
+        LValue due = m_out.add(wide(first), m_out.constInt64(distance));
+        entry.headWithLimit = head;
+        entry.bound = likeCounter(last);
+        entry.limit = likeCounter(m_out.select(distance > 0 ? m_out.lessThan(due, last) : m_out.greaterThan(due, last), due, last));
+    } else if (counter) {
+        // The word then holds the counter of the next pause, which a turn only has to load.
+        Machine::DeclaredAccessesSuspension suspension(m_out);
+        LValue due = m_out.add(first->type() == Machine::Int64 ? low32(Integer(first)).value() : first, m_out.constInt32(distance));
+        Machine::PatchOperation* patch = patchOfCounter();
+        patch->appendSomeRegister(due);
+        patch->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            jit.store32(params[0].gpr(), AOT_OWNERSHIP_WORD(turnsLeftInBurst));
+        });
+    }
+    LBasicBlock turn = newBlock();
+    for (ValueID parameter : parameters) {
+        LValue& phi = generator.m_values[parameter.index()];
+        if (!phi)
+            continue;
+        LValue ofTurn = m_out.phiIn(turn, phi->type());
+        m_out.upsilon(phi, ofTurn);
+        entry.phisOfTurnAndEntry.append({ ofTurn, std::exchange(phi, ofTurn) });
+    }
+    m_out.jump(normalEdge(turn));
+    generator.m_blocks[head.index()] = turn;
+    entry.counter = counter ? generator.m_values[counter.index()] : nullptr;
+}
+
+void BurstEmitter::countTurn(LValue counter, LBasicBlock goesOn, LBasicBlock pauses)
+{
+    Machine::PatchOperation* count = patchOfCounter();
+    count->effects.terminal = true;
+    if (counter)
+        count->appendSomeRegister(counter);
+    m_out.m_block->setSuccessors(normalEdge(goesOn), rareEdge(pauses));
+    count->setGenerator([goesByCounter = !!counter](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        AllowMacroScratchRegisterUsage allowScratch(jit);
+        CCallHelpers::Jump isDue = goesByCounter
+            ? jit.branch32(CCallHelpers::Equal, params[0].gpr(), AOT_OWNERSHIP_WORD(turnsLeftInBurst))
+            : jit.branchAdd32(CCallHelpers::Zero, CCallHelpers::TrustedImm32(-1), AOT_OWNERSHIP_WORD(turnsLeftInBurst));
+        CCallHelpers::Jump isNotDue = params.fallsThroughToSuccessor(0) ? CCallHelpers::Jump() : jit.jump();
+        params.addLatePath([isDue, isNotDue, turn = params.successorLabels()[0], pause = params.successorLabels()[1]](CCallHelpers& jit) {
+            isDue.linkTo(*pause, &jit);
+            if (isNotDue.isSet())
+                isNotDue.linkTo(*turn, &jit);
+        });
+    });
+}
+
 void BurstEmitter::generateGuard(const ValueContext& value)
 {
-    if (generator().isLayingOutTurns())
+    const auto* entry = generator().m_entryOfBurst && generator().m_entryOfBurst->guard == value.id() ? &*generator().m_entryOfBurst : nullptr;
+    if (generator().isLayingOutTurns() || (entry && !entry->block))
         return defineTest(value, boolean(true));
     defineTestWithFailures(value, [&](BlockEdge ended) {
-        LBasicBlock pauses = newBlock();
+        LBasicBlock pauses = entry && entry->pauses ? entry->pauses : newBlock();
         LBasicBlock goesOn = newBlock();
-        Machine::PatchOperation* count = patchOfCounter();
-        count->effects.terminal = true;
-        m_out.m_block->setSuccessors(normalEdge(goesOn), rareEdge(pauses));
-        count->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
-            AllowMacroScratchRegisterUsage allowScratch(jit);
-            CCallHelpers::Jump isDue = jit.branchAdd32(CCallHelpers::Zero, CCallHelpers::TrustedImm32(-1), AOT_OWNERSHIP_WORD(turnsLeftInBurst));
-            CCallHelpers::Jump isNotDue = params.fallsThroughToSuccessor(0) ? CCallHelpers::Jump() : jit.jump();
-            params.addLatePath([isDue, isNotDue, turn = params.successorLabels()[0], pause = params.successorLabels()[1]](CCallHelpers& jit) {
-                isDue.linkTo(*pause, &jit);
-                if (isNotDue.isSet())
-                    isNotDue.linkTo(*turn, &jit);
-            });
-        });
+        if (entry && entry->pauses)
+            m_out.jump(normalEdge(goesOn));
+        else
+            countTurn(entry ? entry->counter : nullptr, goesOn, pauses);
         m_out.appendTo(pauses);
         pause(value, true, ended);
-        setTurnsLeft(turnsBetweenPauses);
-        m_out.jump(normalEdge(goesOn));
+        if (!entry || !entry->counter)
+            setTurnsLeft(turnsBetweenPauses);
+        if (entry) {
+            for (auto [ofTurn, ofEntry] : entry->phisOfTurnAndEntry)
+                m_out.upsilon(ofTurn, ofEntry);
+        }
+        m_out.jump(normalEdge(entry ? entry->block : goesOn));
         m_out.appendTo(goesOn);
         return boolean(true);
     });

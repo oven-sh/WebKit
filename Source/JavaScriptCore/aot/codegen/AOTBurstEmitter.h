@@ -28,6 +28,9 @@ public:
     void setTurnsLeft(int32_t, bool clearsPauses = false);
     void checkCall(const OperationContext&, std::optional<AOT::Entry>, bool mayCollect);
     void generateBegin(const ValueContext&);
+    // For a loop that is not unrolled. Its pause enters it anew, since a way back into the middle would keep the values of the head alive through the whole turn.
+    void layOutEntry(size_t positionOfHead);
+    void askLimit(const TerminatorContext&);
     void generateGuard(const ValueContext&);
     void generateEnd(const ValueContext&);
     void generateAccess(const ValueContext&, const Bursts::Part&);
@@ -38,6 +41,11 @@ public:
     void release(unsigned numberOfSlots);
 
 private:
+    ValueID guardAtStartOfTurn(size_t positionOfHead);
+    int32_t stepOf(BlockID head, size_t indexOfParameter);
+    ValueID boundRightInFrontOf(ValueID guard, BlockID head, ValueID counter, int32_t step);
+    int32_t turnsUntilPause(int32_t);
+    void countTurn(LValue counter, LBasicBlock goesOn, LBasicBlock pauses);
     Machine::PatchOperation* patchOfCounter();
     Machine::PatchOperation* barrier(LType);
     void pause(const ValueContext& guard, bool mayStop, BlockEdge ended);
