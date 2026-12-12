@@ -28,6 +28,16 @@ namespace JSC {
 static_assert(ThreadLocks::heldBit == IndexingTypeLockIsHeld && ThreadLocks::sharedBit == IndexingTypeLockHasParked);
 static_assert(ThreadLocks::offsetOfWordInCell == JSCell::indexingTypeAndMiscOffset());
 
+static bool isInLoopWithHolds()
+{
+#if ENABLE(AOT)
+    LoopHolds* holds = AOT::Ownership::s_wordsOfThread->loopHolds;
+    return holds && holds->holdsAny();
+#else
+    return false;
+#endif
+}
+
 namespace ThreadLocksInternal {
 
 namespace Ownership = AOT::Ownership;
@@ -406,18 +416,20 @@ public:
         m_waiters.append(&waiter);
         ++m_numberOfWaiters;
         for (;;) {
-            if (waiter.endOfOtherTurn && MonotonicTime::now() < waiter.endOfOtherTurn) {
+            const bool wasHandedLock = waiter.awaited == Awaited::HeldBit && waiter.entry.hold == Hold::Bit;
+            if (!wasHandedLock && waiter.endOfOtherTurn && MonotonicTime::now() < waiter.endOfOtherTurn) {
                 waiter.condition.waitUntil(m_lock, waiter.endOfOtherTurn);
                 continue;
             }
             if (!waiter.numberOfBorrowers) {
-                if ((waiter.awaited == Awaited::HeldBit && waiter.entry.hold == Hold::Bit) || attempt())
+                if (wasHandedLock || attempt())
                     break;
                 if ((outcomeOfDeadlock = tryBreakDeadlock(waiter)))
                     break;
             }
             if (waiter.awaited == Awaited::HeldBit) {
                 if (firstWaiterFor(waiter.word()) != &waiter) {
+                    waiter.asksForHandOver = false;
                     setAsksToBeWoken(waiter, false);
                     waiter.condition.waitFor(m_lock, 5_ms + 200_us * m_numberOfWaiters);
                     continue;
@@ -468,7 +480,7 @@ public:
             if (&other->word() == &word && other->takesTurns() && other->entries.size() == 1)
                 other->endOfOtherTurn = end;
         }
-        if (mayStayAway == MayStayAway::Yes && !Thread::mayBeGCThread())
+        if (mayStayAway == MayStayAway::Yes && !Thread::mayBeGCThread() && !isInLoopWithHolds())
             Condition().waitUntil(m_lock, end);
     }
 
@@ -1117,16 +1129,6 @@ static constinit std::atomic<LoopHolds*> s_firstLoopHolds;
 static JSCell* revocableHoldOf(JSCell* cell)
 {
     return std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(cell) | 1);
-}
-
-[[maybe_unused]] static bool isInLoopWithHolds()
-{
-#if ENABLE(AOT)
-    LoopHolds* holds = AOT::Ownership::s_wordsOfThread->loopHolds;
-    return holds && holds->holdsAny();
-#else
-    return false;
-#endif
 }
 
 LoopHolds& LoopHolds::take()
