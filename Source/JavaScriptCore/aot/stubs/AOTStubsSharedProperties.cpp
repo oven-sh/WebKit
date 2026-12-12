@@ -190,9 +190,11 @@ private:
         const GPRReg operand = payload;
         JumpList missed;
         auto branchUnlessForm = [&](PlaceForm expected) { return jit.branch32(CCallHelpers::NotEqual, form, TrustedImm32(static_cast<uint8_t>(expected) - static_cast<uint8_t>(PlaceForm::WordInCell))); };
-        auto returnWordAt = [&](BaseIndex word) {
+        auto returnWordAt = [&](BaseIndex word, PlaceForm place) {
             jit.load64(word, T10);
             missed.append(CellLockAssembler::branchIfLockedOrStructureChanged(jit, receiver, header, T10));
+            if (place == PlaceForm::ExtraProperty)
+                Ordering::fenceLoads(jit); // See fieldIsMovedUnderLock.
             Jump isEmpty = jit.branchTest64(CCallHelpers::Zero, T10);
             returnOwnValue();
             return isEmpty;
@@ -206,7 +208,7 @@ private:
         jit.sub32(header, form);
         jit.sub32(TrustedImm32(static_cast<uint8_t>(PlaceForm::WordInCell)), form);
         Jump isNotInCell = jit.branch32(CCallHelpers::Above, form, TrustedImm32(1));
-        returnWordAt(BaseIndex(receiver, operand, CCallHelpers::TimesOne)).link(&jit);
+        returnWordAt(BaseIndex(receiver, operand, CCallHelpers::TimesOne), PlaceForm::WordInCell).link(&jit);
         missed.append(branchUnlessForm(PlaceForm::WordInCellOrUndefined));
         Label isAbsent = jit.label();
         missed.append(branchIfChainChangesArePosted(jit, T14));
@@ -215,7 +217,7 @@ private:
         isNotInCell.link(&jit);
         Jump isNotInStorage = branchUnlessForm(PlaceForm::WordInStorage);
         jit.loadPtr(Address(receiver, JSObject::butterflyOffset()), T10);
-        missed.append(returnWordAt(BaseIndex(T10, operand, CCallHelpers::TimesOne)));
+        missed.append(returnWordAt(BaseIndex(T10, operand, CCallHelpers::TimesOne), PlaceForm::WordInStorage));
 
         isNotInStorage.link(&jit);
         Jump isNoExtraProperty = branchUnlessForm(PlaceForm::ExtraProperty);
@@ -225,7 +227,7 @@ private:
         Jump isInCellOfExtraProperties = jit.branchTest64(CCallHelpers::PositiveOrZero, operand);
         jit.loadPtr(Address(T10, JSObject::butterflyOffset()), T10);
         isInCellOfExtraProperties.link(&jit);
-        missed.append(returnWordAt(BaseIndex(T10, operand, CCallHelpers::TimesEight)));
+        missed.append(returnWordAt(BaseIndex(T10, operand, CCallHelpers::TimesEight), PlaceForm::ExtraProperty));
 
         isNoExtraProperty.link(&jit);
         missed.append(branchUnlessForm(PlaceForm::Absent));
@@ -319,6 +321,7 @@ private:
         locateExtraProperty(jit, slot, { .object = receiver, .extraProperties = T10, .wordIndex = T11, .scratch = T14 }, slowPath);
         jit.load64(BaseIndex(T10, T11, CCallHelpers::TimesEight), T10);
         validateT10();
+        Ordering::fenceLoads(jit); // See fieldIsMovedUnderLock.
     }
 
     FieldAddressRegisters locateField(const CachedSlot& slot, JumpList& hasNoStorage)

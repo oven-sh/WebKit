@@ -580,7 +580,7 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
   the length in front of its turns, with a fence. Any other closes the list (`loadsOfTurnStayInOrder`). A vector is loaded and stored in whole elements.
 - **The length and offset of a view** that cannot be resized change only with the other threads stopped, so a stub reads them as plain words.
 - **A field that moves under the lock.** There is a store fence between the new order word and structure and the emptying of the slot. `GetSharedAtSite` has a load fence between
-  an empty slot and its look at those two.
+  an empty slot and its look at those two. A cached read of an extra property ends with a load fence, so a later load of the slot finds it empty.
 - **The copy that `sort()` takes** is made while others may overwrite elements, and is read as the thread's own. So there is a fence that acquires behind it.
 - **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
 - **The `RegExp` of another thread** has its code of the image before it is published, and keeps it. Its atom is stored once, behind a fence, and reached by an address dependency. Its minimum size is zero or right.

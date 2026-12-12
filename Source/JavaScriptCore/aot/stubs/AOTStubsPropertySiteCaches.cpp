@@ -1720,9 +1720,14 @@ static void emitSharedReadAtSite(StubAssembler& jit, StubKey readsByName)
         loadOwnWord(base, index, scale);
         jit.returnToCaller();
     };
+    auto returnExtraWord = [&](GPRReg base, GPRReg index) {
+        loadOwnWord(base, index, CCallHelpers::TimesEight);
+        Ordering::fenceLoads(jit); // See fieldIsMovedUnderLock.
+        jit.returnToCaller();
+    };
     auto returnWordInStorageOf = [&](GPRReg cellInCage, GPRReg index) {
         jit.loadPtr(BaseIndex(cellCageBaseGPR, cellInCage, CCallHelpers::TimesEight, JSObject::butterflyOffset()), cellInCage);
-        returnWord(cellInCage, index);
+        returnExtraWord(cellInCage, index);
     };
     // A property of a prototype is deleted or redefined with the threads that have looked at it stopped.
     auto returnInheritedWord = [&](GPRReg base, GPRReg index) {
@@ -1783,7 +1788,7 @@ static void emitSharedReadAtSite(StubAssembler& jit, StubKey readsByName)
     isExtraValueInCell.link(&jit);
     loadExtraPropertiesIntoKey();
     jit.add32(operand, key);
-    returnWord(cellCageBaseGPR, key);
+    returnExtraWord(cellCageBaseGPR, key);
 
     auto armFor = [&](Form form, const auto& emit) {
         Jump isOther = branchUnlessForm(jit, use, key, form);
