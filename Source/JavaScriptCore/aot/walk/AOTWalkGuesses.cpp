@@ -3691,7 +3691,7 @@ static ALWAYS_INLINE TypeID narrowedByNamesUsedForGuesses(Walker& walker, ValueI
     };
     const LayoutsByNames& index = walker.facts().layoutsByNames();
     for (PropertyKeyID name : names) {
-        LayoutID holder = index.findOnlyHolderAmong(name, layouts);
+        LayoutID holder = index.findOnlyHolderThatDoesNotGainName(name, layouts, walker.facts().linked());
         if (!holder)
             continue;
         if (!index.hasAll(holder, names))
@@ -3830,7 +3830,7 @@ static TypeID narrowedByNameAskedForGuesses(Walker& walker, TypeID expected, Pro
             return narrowedTo(LayoutID::fromBits(*kept));
     }
     const LayoutsByNames& index = walker.facts().layoutsByNames();
-    LayoutID only = index.findOnlyHolderAmong(name, layouts);
+    LayoutID only = index.findOnlyHolderThatDoesNotGainName(name, layouts, walker.facts().linked());
     if (only && std::ranges::none_of(layouts, [&](LayoutID layout) { return layout != only && (index.isInUse(layout) || walker.plan().isInUse(layout)); }))
         only = { };
     if (isKept)

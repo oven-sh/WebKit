@@ -174,6 +174,16 @@ ForInEmitter::EnumeratorFields ForInEmitter::loadFields(CellPointer enumerator)
     };
 }
 
+Word32 ForInEmitter::offsetOfValue(CellPointer enumerator, const EnumeratorFields& fields, Integer nameIndex)
+{
+    static_assert(sizeof(WriteBarrier<JSString>) == 8);
+    Pointer names = loadField<Pointer>(enumerator, m_heaps.JSPropertyNameEnumerator_cachedPropertyNamesVector);
+    Pointer offsets = offsetBy(names, zeroExtended(fields.endGenericPropertyIndex), 3);
+    Word32 offset(m_out.load32(m_out.baseIndex(m_heaps.JSPropertyNameEnumerator_offsetsOfValues, offsets.value(), nameIndex.value())));
+    ensureStillAliveHere(enumerator);
+    return offset;
+}
+
 Condition ForInEmitter::hasCachedKeys(CellPointer enumerator, const EnumeratorFields& fields, CellPointer object)
 {
     Condition hasCachedStructure = equal(loadStructureID(object), fields.cachedStructureIDForNames);

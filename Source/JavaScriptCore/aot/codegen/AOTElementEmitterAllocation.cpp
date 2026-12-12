@@ -803,10 +803,15 @@ std::optional<Pointer> ArrayAllocationEmitter::numberLiteralProfile(const Operat
     return Pointer(m_out.valueOf(instanceWord(m_heaps.entire(AbstractHeap::RuntimeState), m_mentions.add(NumberSpace::ArrayProfile, site->span()))));
 }
 
-Word32 ArrayAllocationEmitter::shapeAtSite(Pointer profile)
+TypedPointer ArrayAllocationEmitter::addressOfShapeAtSite(Pointer profile)
 {
     static_assert(ArrayAllocationProfile::shapeShift == 8 && ArrayAllocationProfile::shapeMask == 0xff00);
-    return Word32(m_out.load8ZeroExt32(m_out.address(m_heaps.AOTInstance_arrayProfiles, profile.value(), OBJECT_OFFSETOF(ArrayAllocationProfile, word) + 1)));
+    return m_out.address(m_heaps.AOTInstance_arrayProfiles, profile.value(), OBJECT_OFFSETOF(ArrayAllocationProfile, word) + 1);
+}
+
+Word32 ArrayAllocationEmitter::shapeAtSite(Pointer profile)
+{
+    return Word32(m_out.load8ZeroExt32(addressOfShapeAtSite(profile)));
 }
 
 CellPointer ArrayAllocationEmitter::newLiteralOfRawElements(const OperationContext& context, const ArrayStorageForm& form, std::span<const Operand> rawElements)
@@ -898,7 +903,10 @@ CellPointer ArrayAllocationEmitter::newNumberLiteral(const OperationContext& con
         m_out.branch(belowOrEqual(shapeAtSite(*profile), word32(Int32Shape)).value(), normalEdge(mayHoldInt32s), normalEdge(holdsConverted));
         m_out.appendTo(holdsConverted);
         branchUnless(belowOrEqual(shapeAtSite(*profile), word32(DoubleShape)), holdsValues);
-        join.add(newLiteralOfRawElements(context, doubleForm, numbersOf(rawElementsOf(elements, int32Form, holdsDoubles).span()).span()));
+        if (areProvenNumbers)
+            join.add(newArrayInForm(context, elements, doubleForm));
+        else
+            join.add(newLiteralOfRawElements(context, doubleForm, numbersOf(rawElementsOf(elements, int32Form, holdsDoubles).span()).span()));
         m_out.appendTo(mayHoldInt32s);
     }
     RawElements int32s = rawElementsOf(elements, int32Form, holdsDoubles);
@@ -908,15 +916,21 @@ CellPointer ArrayAllocationEmitter::newNumberLiteral(const OperationContext& con
     }
     join.add(profile ? newProfiledInt32Literal(context, elements, int32s.span(), *profile) : newLiteralOfRawElements(context, int32Form, int32s.span()));
 
+    auto noteFractionAtSite = [&] {
+        if (profile)
+            m_out.store32As8(m_out.constInt32(DoubleShape), addressOfShapeAtSite(*profile));
+    };
     m_out.appendTo(holdsDoubles);
-    if (areProvenNumbers)
+    if (areProvenNumbers) {
+        noteFractionAtSite();
         join.add(newArrayInForm(context, elements, doubleForm));
-    else {
+    } else {
         RawElements numbers = rawElementsOf(elements, doubleForm, holdsValues);
         if (numbers.size() != length) {
             fail(context, InternalErrorKind::OpcodeWithoutCode);
             return CellPointer(m_out.int64Zero);
         }
+        noteFractionAtSite();
         join.add(newLiteralOfRawElements(context, doubleForm, numbers.span()));
     }
 

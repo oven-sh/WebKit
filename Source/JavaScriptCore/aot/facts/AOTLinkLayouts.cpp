@@ -753,6 +753,17 @@ static void observeDefinitionInLinkLayouts(LinkFlow& flow, const ObservedChangeI
     whatCanBeDefinedOn.primitives = 0;
     if (whatCanBeDefinedOn.isNever())
         return;
+    bool namesObjects = change.subject.objects == LinkType::Objects::Layout || change.subject.objects == LinkType::Objects::Set || change.subject.objects == LinkType::Objects::Family;
+    if (change.subject.builtin && namesObjects && change.key && change.descriptorIsInSight && change.descriptorLaysNoAccessor) {
+        ObservedChangeInLinkLayouts ofObjects = change;
+        ofObjects.subject.builtin = { };
+        ObservedChangeInLinkLayouts ofBuiltin = change;
+        ofBuiltin.subject = { };
+        ofBuiltin.subject.builtin = change.subject.builtin;
+        observeDefinitionInLinkLayouts(flow, ofObjects);
+        observeDefinitionInLinkLayouts(flow, ofBuiltin);
+        return;
+    }
     bool namesFunctionsAlone = change.subject.functions != LinkType::Functions::None && change.subject.objects == LinkType::Objects::None && change.subject.classes == LinkType::Classes::None && !change.subject.builtin && !change.subject.hasUnknownObjects && !change.subject.holdsLostBuiltins;
     if (change.descriptorSetsFlagsAlone && change.key == flow.program.keyOf(BuiltinNames::prototype) && namesFunctionsAlone)
         return;
@@ -1929,7 +1940,9 @@ void LinkFlow::changeObserved(const FlowObserver& observer, const LinkType& now)
     noteLossOfLightFormAmong(change.subject);
     noteLossOfLightFormAmong(change.other);
     if (record.kind != SummaryChange::Kind::BecomesPrototype) {
-        if (change.subject.builtin && !isSpelledInBody(observer.function, record.subject))
+        bool laysNewValue = record.kind == SummaryChange::Kind::DefinesByDescriptor && record.key && record.descriptorIsInSight && record.descriptorLaysNoAccessor && change.subject.builtin
+            && !findOwnMember(program, program.builtins().canonicalID(change.subject.builtin), record.key) && listsEveryMemberUnder(program, program.builtins().canonicalID(change.subject.builtin), record.key);
+        if (change.subject.builtin && !laysNewValue && !isSpelledInBody(observer.function, record.subject))
             note(Note::BuiltinUsedViaFlow, program.builtins().canonicalID(change.subject.builtin).index());
         if (change.other.builtin && !isSpelledInBody(observer.function, record.other))
             note(Note::BuiltinUsedViaFlow, program.builtins().canonicalID(change.other.builtin).index());
@@ -4407,6 +4420,7 @@ private:
     void writeLayouts();
     void gatherAtDeclarationsOfFields();
     void writeFields();
+    TypeID builtinClassStoredUnderName(LayoutID, PropertyKeyID);
     void writeAppendedFields();
     void writeVariables();
     void writeCaptures();
@@ -6142,8 +6156,9 @@ static bool holdsFollowedInstances(const LinkFlow& flow, const LinkType& type)
 NEVER_INLINE bool WriterOfLinkLayouts::appendStoresUnderNames(FunctionID id, const ThinSummary& summary, const SummaryAccess& access, Vector<SummaryAccess>& stores)
 {
     Vector<PropertyKeyID, 16> names(m_flow.findNamesOfStore(id, access));
-    const LinkType& holders = typeAt(id, access.subject);
+    LinkType holders = typeAt(id, access.subject);
     if (!names.isEmpty()) {
+        holders.builtin = { };
         bool holdsPrototypes = holders.objects == LinkType::Objects::Prototype || holders.objects == LinkType::Objects::Prototypes;
         if (!holdsPrototypes && !m_flow.holdsOnlyPlainRecords(holders) && !holdsInstancesOfOneClass(m_flow, holders) && !holdsFollowedInstances(m_flow, holders))
             return false;
@@ -9605,6 +9620,14 @@ void WriterOfLinkLayouts::writeRunsBehindTaggedMakers()
     }
 }
 
+TypeID WriterOfLinkLayouts::builtinClassStoredUnderName(LayoutID layout, PropertyKeyID key)
+{
+    auto stored = m_tables.classesStoredUnderNames.find(LinkTables::layoutAndName(layout, key));
+    if (stored == m_tables.classesStoredUnderNames.end() || stored->value == LinkTables::numbersStoredUnderName || stored->value == LinkTables::integersStoredUnderName)
+        return { };
+    return types().withPrimitives(types().builtinClass(BuiltinClassID(builtinAmongMadeClasses(stored->value) - 1)), Primitive::UndefinedOrNull);
+}
+
 void WriterOfLinkLayouts::writeAppendedFields()
 {
     for (uint32_t index = 0; index < m_tables.layouts.size(); ++index) {
@@ -9627,6 +9650,10 @@ void WriterOfLinkLayouts::writeAppendedFields()
             bool holdsInt32sAlone = m_flow.reading() == WhatUnseenCodeDoes::Anything && !(held.primitives & Primitive::Double) && (held.counts == LinkType::Counts::BelowTwoTo31 || held.counts == LinkType::Counts::Int32);
             cell.proven = held.isNever() ? TypeID(TypeTable::never) : claimedTypeAt(node, holdsInt32sAlone ? Numbers::AsHeld : Numbers::ByKindAlone);
             cell.leavesOutWhatArrives = claimLeavesOutWhatArrivesAt(node);
+            if (TypeID made = m_flow.reading() == WhatUnseenCodeDoes::OnlyReadsAndCalls ? builtinClassStoredUnderName(id, keys[place]) : TypeID(); made && (!cell.proven || types().isUninformative(cell.proven) || (types().at(cell.proven).primitives & Primitive::All) == Primitive::All)) {
+                cell.proven = made;
+                cell.leavesOutWhatArrives = true;
+            }
             cell.keepsAccessorOnceLaid = cell.proven && !m_flow.lostLayouts.get(index) && m_flow.reading() == WhatUnseenCodeDoes::Anything && m_isRedefinedByWrittenDefinitionsAlone.quickGet(index)
                 && m_appendedKeysThatDescriptorsAloneWrite.get(m_tables.firstAppendedFieldOfLayout[index] + place) && cell.formThatDefinitionsCreate.containsAll({ FieldForm::IsAccessor, FieldForm::IsNotConfigurable });
         }

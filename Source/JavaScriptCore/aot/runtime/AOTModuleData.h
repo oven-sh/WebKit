@@ -71,6 +71,7 @@ struct ModuleData {
 
     static constexpr uint8_t hasNoDisplayPath = UINT8_MAX - 1;
     static constexpr uint8_t displayPathIsListed = UINT8_MAX;
+    static constexpr uint32_t bodyIsStartedByCompiledCode = Number24::max - 1;
 
     uint32_t publicPathOrName;
     Number24 directory;
@@ -156,7 +157,8 @@ struct ModuleData {
     bool linkFollowsRequests() const { return capturesExportsBehindEvaluation() || (!capturesExports() && !isUncompiledCode()); }
     bool holdsNamespaceInValue() const { return hasValue() && (hasExportTable() || isUncompiledCode()); }
 
-    std::optional<FunctionID> bodyFunction() const { return optionalIDInImage<FunctionID>(body); }
+    bool startsInCompiledCode() const { return body == bodyIsStartedByCompiledCode; }
+    std::optional<FunctionID> bodyFunction() const { return startsInCompiledCode() ? std::nullopt : optionalIDInImage<FunctionID>(body); }
     std::optional<ModuleID> referrerModule() const { return kind == ModuleKind::External ? optionalIDInImage<ModuleID>(referrerRuntimeModuleOrLoadGroup) : std::nullopt; }
     std::optional<ModuleID> evaluatorModule() const { return kind == ModuleKind::CommonJs ? optionalIDInImage<ModuleID>(referrerRuntimeModuleOrLoadGroup) : std::nullopt; }
     std::optional<uint32_t> registryID() const { return kind == ModuleKind::RuntimeSource || kind == ModuleKind::Runtime ? optionalIDInImage<uint32_t>(referrerRuntimeModuleOrLoadGroup) : std::nullopt; }
