@@ -886,6 +886,8 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
 - **Stores** are made in their turn and never undone. One that the walk would undo is made behind the turn's last test instead, and the lists that are read in
   between must then be other lists, unless the two positions are a constant apart.
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
+- **Preemption** happens in a pause too. The other Threads of the VM need the slots, so the lists keep only `sharedBit` and a version in a hashed table, which a locker moves on.
+  The burst goes on if all are the same and nobody has stopped the threads for a change. As after a collection, it may go on in written turns, not unrolled or vectorized.
 
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that
 burst. A burst is unrolled and vectorized. Of the rewrites of loop nests it gets only the sums of several columns at once, which hold no list while they store.

@@ -271,6 +271,7 @@ public:
             of(vm).preempt();
     }
     static bool wantsPreemption(VM& vm) { return vm.groupMember()->carrier && (of(vm).m_requests.load(std::memory_order_relaxed) & (Preempt | ShareAtPoll)); }
+    void didResumeBurst() { ++m_counts.resumedBursts; }
     // Native code takes traps too, and must not swallow that of a preemption.
     static bool shouldTrapAgain(VM& vm) { return wantsPreemption(vm) && (++of(vm).m_trapsWithoutPreemption % 64); }
 
@@ -609,7 +610,7 @@ private:
     Published<bool> m_isStoppedForIdling;
 
     struct {
-        uint64_t nested, stolen, switches, copies, bytesCopied, preemptions, waitsForPinned, eventLoops, guests, moves;
+        uint64_t nested, stolen, switches, copies, bytesCopied, preemptions, waitsForPinned, eventLoops, guests, moves, resumedBursts, spins;
     } m_counts { };
 
     alignas(64) std::atomic<uintptr_t> m_inbox { 0 };

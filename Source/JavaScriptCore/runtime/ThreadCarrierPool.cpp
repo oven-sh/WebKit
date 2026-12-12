@@ -317,6 +317,7 @@ void ThreadCarrierPool::waitForWork(ThreadCarrier& carrier)
             otherSpinners -= otherSpinners && !carrier.isRoot() && m_root.m_worker.state.load() == ThreadWorker::Spinning;
             if (now - start >= patience || keepsThiefWaiting || !(hasFreeCore(found, otherSpinners, found.numberOfLongRunning) || isAboutToSteal))
                 break;
+            __atomic_store_n(&carrier.m_counts.spins, carrier.m_counts.spins + (now == start), __ATOMIC_RELAXED);
             // Each look takes cache lines away from the carriers that are running.
             MonotonicTime next = now + std::clamp((now - start) / 4, 0.25_us, 4_us) * std::min<uint32_t>(m_lookouts.load() / oneSpinningWorker, 4);
             do
@@ -713,13 +714,14 @@ COLD void ThreadCarrierPool::deactivateIfNoThreadIsLeft()
         auto sum = [&](uint64_t Counts::* count) {
             uint64_t result = 0;
             for (ThreadCarrier* carrier : carriers())
-                result += carrier->m_counts.*count;
+                result += __atomic_load_n(&(carrier->m_counts.*count), __ATOMIC_RELAXED);
             return result;
         };
         StringPrintStream ofOwners;
         AOT::Ownership::dumpCounts(ofOwners);
         dataLogLn("[Threads: ", carriers().size() - 1, " carriers, ", sum(&Counts::nested), " run by join, ", sum(&Counts::stolen), " stolen, ", sum(&Counts::moves), " moved, ",
             sum(&Counts::switches), " switches, ", sum(&Counts::copies), " copies of ", sum(&Counts::bytesCopied) / std::max<uint64_t>(sum(&Counts::copies), 1), " bytes, ", sum(&Counts::preemptions), " preempted, ",
+            sum(&Counts::resumedBursts), " bursts resumed, ", sum(&Counts::spins), " spins, ",
             sum(&Counts::waitsForPinned), " waits for a stack, ", sum(&Counts::eventLoops), " event loops, ", sum(&Counts::guests), " guests", ofOwners.toString(), "]");
     }
     m_scheduler.client().didFinishThreads();

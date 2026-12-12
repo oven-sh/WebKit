@@ -163,7 +163,12 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPauseBurst, size_t, (Instance* ins
     constexpr uint32_t mostPausesWithOneLength = 512;
     if (++instance->ownership.pausesOfBurst >= mostPausesWithOneLength && holds.mayAnyHaveGrown())
         return false;
-    if (holds.isAnyWanted() || ThreadCarrier::wantsPreemption(vm) || vm.traps().needHandling(VMTraps::AsyncEvents & ~VMTraps::NeedSafepoint) || vm.hasTerminationRequest() || vm.traps().needsOutOfMemoryError() || vm.aotState().hasPostedChainChanges.load())
+    if (ThreadCarrier::wantsPreemption(vm)) [[unlikely]] {
+        SetForScope pauses { instance->ownership.pausesOfBurst, 0u };
+        if (pause != LoopHolds::Pause::MayStop || !holds.letOtherThreadsRun(vm))
+            return false;
+    }
+    if (holds.isAnyWanted() || vm.traps().needHandling(VMTraps::AsyncEvents & ~VMTraps::NeedSafepoint) || vm.hasTerminationRequest() || vm.traps().needsOutOfMemoryError() || vm.aotState().hasPostedChainChanges.load())
         return false;
     bool goesOn = !vm.traps().needHandling(VMTraps::NeedSafepoint) || (pause == LoopHolds::Pause::MayStop && holds.stopAtSafepoint(vm));
     scope.assertNoException();
