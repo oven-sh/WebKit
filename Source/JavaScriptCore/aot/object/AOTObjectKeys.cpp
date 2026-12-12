@@ -1079,6 +1079,20 @@ static bool holdsValueUnderEveryOwnName(const Object& object)
     return !hasAccessor;
 }
 
+static Vector<uint32_t, 16> offsetsOfBoxedValuesUnder(VM& vm, const Object& object, const PropertyNameArrayBuilder& names, uint32_t numberOfOwnNames)
+{
+    Vector<uint32_t, 16> offsets(FillWith { }, names.size(), 0);
+    for (uint32_t index = 0; index < numberOfOwnNames; ++index) {
+        const FieldData* field = object.state().objects->layouts.field(vm, object.layout(), names[index].impl());
+        if (!field || field->isOutOfLine() || field->isPrivate() || field->isBrand() || field->isAccessor() || field->holdsRawValueFromBirth)
+            continue;
+        SlotRepresentation representation = field->slot.representation();
+        if (representation == SlotRepresentation::JSValue || representation == SlotRepresentation::Cell)
+            offsets[index] = field->slot.offset;
+    }
+    return offsets;
+}
+
 static bool canCacheEnumeratorFor(StructureChain* prototypeChain)
 {
     for (StructureID* current = prototypeChain->head(); *current; ++current) {
@@ -1251,9 +1265,11 @@ JSPropertyNameEnumerator* Object::propertyNameEnumerator(JSGlobalObject* globalO
     JSPropertyNameEnumerator* enumerator = nullptr;
     if (!names.size())
         enumerator = vm.emptyPropertyNameEnumerator();
-    else if (ownNamesAreFixed && isUnchanged)
-        enumerator = JSPropertyNameEnumerator::tryCreate(vm, structureBefore, 0, holdsValueUnderEveryOwnName(*this) ? numberOfOwnNames : 0, WTF::move(names), orderWordBefore & orderWordMask, orderWordMask, numberOfOwnNames);
-    else
+    else if (ownNamesAreFixed && isUnchanged) {
+        uint32_t numberOfLoadableNames = holdsValueUnderEveryOwnName(*this) ? numberOfOwnNames : 0;
+        Vector<uint32_t, 16> offsets = numberOfLoadableNames ? offsetsOfBoxedValuesUnder(vm, *this, names, numberOfOwnNames) : Vector<uint32_t, 16> { };
+        enumerator = JSPropertyNameEnumerator::tryCreate(vm, structureBefore, 0, numberOfLoadableNames, WTF::move(names), orderWordBefore & orderWordMask, orderWordMask, numberOfOwnNames, offsets.span());
+    } else
         enumerator = JSPropertyNameEnumerator::tryCreate(vm, structure(), 0, 0, WTF::move(names));
     if (!enumerator) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);

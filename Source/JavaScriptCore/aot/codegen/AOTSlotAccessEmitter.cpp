@@ -931,6 +931,7 @@ void SlotAccessEmitter::storeIntoLateField(const ValueContext& value, CellPointe
     LBasicBlock done = newBlock();
     ScopeFork fork = slots.storeIntoFilledSlot(cell, access.slot, location, operand, storedType, access.extensionWord, rareEdge(lacksGranule), rareEdge(creates));
     barrierAfterStore(value, cell, storedType);
+    askObjectWhatStandsInWayOfStore(value, cell);
     m_out.jump(done);
 
     m_out.appendTo(lacksGranule);
@@ -939,6 +940,7 @@ void SlotAccessEmitter::storeIntoLateField(const ValueContext& value, CellPointe
 
     m_out.appendTo(creates);
     askBeforeCreation();
+    askObjectWhatStandsInWayOfStore(value, cell);
     callStub(value, AOT::putSlotOrAdd(PlaceOfCreatedSlot::OutOfLine, access.slot.representation), { cell.value(), operand.value }, { .immediate = slotKeyFor(access.slot.offset, true), .isOnRarePath = true, .accessesCollectorState = true });
     m_out.jump(done);
 

@@ -127,6 +127,7 @@ private:
     Boxed arithmeticOnBoxedOperands(const ValueContext&, ArithmeticOperator, Boxed left, Boxed right);
     bool multipliesInt32InPlace(const ValueContext&);
     bool runsRepeatedlyInPlace(const ValueContext&);
+    bool stepsInPlace(const ValueContext&);
     bool isKeyOfExpectedView(ValueID);
     bool sumsInt32sInPlace(const ValueContext&, ArithmeticOperator);
     Boxed stepOfAnyValue(const ValueContext&, UnaryOperator, Boxed operand);

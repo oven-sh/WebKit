@@ -12,6 +12,7 @@
 #include "AOTBuildContext.h"
 #include "AOTBuiltinIDs.h"
 #include "AOTIRProgram.h"
+#include "AOTLinkStrings.h"
 #include "AOTNameClass.h"
 #include <algorithm>
 #include <optional>
@@ -115,6 +116,17 @@ void LinkFlow::indexConstructorFunctions()
     });
     for (uint32_t index : helperCandidates)
         m_prototypeHelperCandidates.quickSet(index);
+
+    m_functionsStoringUnderParameters.ensureSize(program.functions.size());
+    if (!program.admitsReplacedBuiltins) {
+        for (uint32_t index : findIndicesInParallel(build.parallelLoops(), static_cast<unsigned>(program.functions.size()), [&](unsigned index) {
+            const ThinSummary& summary = summaries.at(FunctionID(index));
+            return std::ranges::any_of(summary.accesses, [&](const SummaryAccess& access) {
+                return access.kind == SummaryAccess::Kind::Store && !access.key && access.keyNode != noSummaryNode && summary.nodes[access.keyNode].kind == SummaryNode::Kind::Parameter;
+            });
+        }))
+            m_functionsStoringUnderParameters.quickSet(index);
+    }
 
     BitVector classesWithFollowedPrototypes = findClassesWithFollowedPrototypes();
     for (size_t index = 0; index < numberOfLayouts; ++index) {
@@ -262,7 +274,7 @@ BitVector LinkFlow::findClassesWithFollowedPrototypes()
         for (const StoreUnderComputedKey& store : found.computedStores) {
             for (PropertyKeyID key : findComputedStoreNames(store.function, store.site).names)
                 namesOnPrototypes.append({ store.written, key });
-            if (storesUnderListedNames(store.function, store.site))
+            if (storesUnderListedNames(store.function, store.site) || affixesOfStore(store.function, store.site))
                 namesOnPrototypes.append({ store.written, PropertyKeyID() });
         }
     }
@@ -664,6 +676,8 @@ void LinkFlow::noteNameMayInterceptStores(uint32_t record)
         return;
     LayoutID layout = m_namesOnPrototypes[record].layout;
     PropertyKeyID key = m_namesOnPrototypes[record].key;
+    if (!key)
+        return;
     auto noteFieldBelow = [&](LayoutID below) {
         if (std::optional<uint32_t> field = program.at(below).findField(key))
             noteFieldMayBeEmpty({ below, *field });
@@ -701,6 +715,16 @@ FlowNodeID LinkFlow::storedOnPrototypeOf(LayoutID layout, PropertyKeyID key, boo
         ++m_numberOfPrototypeStores;
     if (isByDescriptor || prototypeMayInterceptStores(*this, layout))
         noteNameMayInterceptStores(record);
+    return m_namesOnPrototypes[record].storedInSight;
+}
+
+FlowNodeID LinkFlow::storedOnPrototypeUnderUnknownKey(LayoutID layout)
+{
+    LockerOfWhatIsShared lockerOfWhatIsShared(*this);
+    uint32_t record = recordOfNameOnPrototype(layout, { });
+    m_namesOnPrototypes[record].isStoredIntoFromOutside = true;
+    if (!std::exchange(m_namesOnPrototypes[record].isStoredInto, true))
+        ++m_numberOfPrototypeStores;
     return m_namesOnPrototypes[record].storedInSight;
 }
 
@@ -2258,6 +2282,14 @@ bool LinkFlow::PrototypeHelperReader::readCall(uint32_t place)
     step.kind = Step::Kind::CallsFunction;
     step.call = place;
     step.resultIsUsed = resultIsUsed;
+    for (uint32_t argument = 0; argument < call.numberOfArguments; ++argument) {
+        uint32_t node = m_summary.arguments[call.firstArgument + argument];
+        if (isOther(node) || m_summary.nodes[node].kind == SummaryNode::Kind::Parameter)
+            continue;
+        if (argument >= 64)
+            return false;
+        step.argumentsThatAreNotParameters |= 1ull << argument;
+    }
     add(step);
     return true;
 }
@@ -2313,6 +2345,7 @@ LinkFlow::PrototypeHelper LinkFlow::PrototypeHelperReader::read()
         if (!readCall(call))
             return none;
     }
+    Vector<uint32_t, 2> laidBefore;
     for (const SummaryAccess& access : m_summary.accesses) {
         Operand subject = operandAt(access.subject);
         if (access.kind != SummaryAccess::Kind::Store || access.isToContents() || access.key != m_prototypeKey || subject.kind != Operand::Kind::Parameter)
@@ -2327,9 +2360,10 @@ LinkFlow::PrototypeHelper LinkFlow::PrototypeHelperReader::read()
         if (access.value == noSummaryNode || !findObjectsLaid(access.value, laid))
             return none;
         for (uint32_t call : laid) {
-            if (!takeObjectLaid(subject, call))
+            if (laidBefore.contains(call) || !takeObjectLaid(subject, call))
                 return none;
         }
+        laidBefore.appendVector(laid);
     }
     for (uint32_t index = 0; index < m_summary.nodes.size(); ++index) {
         FunctionID named = functionNamedBy(index);
@@ -2536,6 +2570,8 @@ LinkFlow::HelperProgress LinkFlow::visitPrototypeHelper(const HelperEntered& hel
             inner.function = function;
             inner.arguments.fill(unseen(), record.numberOfEntryParameters());
             for (uint32_t position = 0; position < record.numberOfPositionalParameters(); ++position) {
+                if (position < 64 && (step.argumentsThatAreNotParameters >> position & 1))
+                    return HelperProgress::GivesUp;
                 if (std::optional<uint32_t> operand = operandOfArgument(position); operand && helper.parameters.contains(*operand))
                     inner.arguments[record.firstParameterIndex() + position] = helperEntered.arguments[*operand];
             }

@@ -487,7 +487,8 @@ void GuessedAccessEmitter::generateSlotStore(const ValueContext& value)
         finish();
         return;
     }
-    slotAccesses.askObjectWhatStandsInWayOfStore(value, cell);
+    if (!overwritesLateField)
+        slotAccesses.askObjectWhatStandsInWayOfStore(value, cell);
     slotAccesses.markCellIfMarkerReplacesRawValue(cell, access, storedValue);
     if (overwritesLateField) {
         slotAccesses.storeIntoLateField(value, cell, access, location, inFormOfSlot, storedType, scopedLambda<void()>([&] {

@@ -405,7 +405,7 @@ ClassRecordParts collectClassRecordParts(const TableEncoder& encoder, LayoutID c
             data.sidesChangedInSightAlone |= 1u << static_cast<unsigned>(side);
     }
     const Typed::LinkTables& linked = encoder.facts.linked();
-    data.namesAreLaidUnderWrittenKeysAlone = !std::ranges::binary_search(linked.namesOnPrototypes, std::pair { classLayout, PropertyKeyID() }, { }, [](const Typed::LinkedNameOnPrototype& laid) {
+    data.namesAreLaidUnderWrittenKeysAlone = !linked.layout(classLayout).prototypesGetUnknownNames && !std::ranges::binary_search(linked.namesOnPrototypes, std::pair { classLayout, PropertyKeyID() }, { }, [](const Typed::LinkedNameOnPrototype& laid) {
         return std::pair { laid.layout, laid.key };
     });
     data.classObjectLacksHasInstance = data.isChangedInSightAlone(ClassSide::Static) && encoder.classesWhoseClassObjectsFindNoHasInstance.quickGet(classLayout.index());

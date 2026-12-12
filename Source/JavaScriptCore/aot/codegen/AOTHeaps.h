@@ -86,9 +86,8 @@ using HeapList = Vector<const Machine::AbstractHeap*, 16>;
     v(JSPropertyNameEnumerator_cachedInlineCapacity, JSPropertyNameEnumerator::cachedInlineCapacityOffset(), Immutable) \
     v(JSPropertyNameEnumerator_cachedPropertyNamesVector, JSPropertyNameEnumerator::cachedPropertyNamesVectorOffset(), ImmutableInnerPointer) \
     v(JSPropertyNameEnumerator_cachedStructureIDForNames, JSPropertyNameEnumerator::cachedStructureIDForNamesOffset(), Immutable) \
-    v(JSPropertyNameEnumerator_cachedStructureIDForNamesAndOffsets, JSPropertyNameEnumerator::cachedStructureIDForNamesAndOffsetsOffset(), Immutable) \
     v(JSPropertyNameEnumerator_endGenericPropertyIndex, JSPropertyNameEnumerator::endGenericPropertyIndexOffset(), Immutable) \
-    v(JSPropertyNameEnumerator_endStructurePropertyIndex, JSPropertyNameEnumerator::endStructurePropertyIndexOffset(), Immutable) \
+    v(JSPropertyNameEnumerator_endLoadablePropertyIndex, JSPropertyNameEnumerator::endLoadablePropertyIndexOffset(), Immutable) \
     v(JSPropertyNameEnumerator_indexLength, JSPropertyNameEnumerator::indexedLengthOffset(), Immutable) \
     v(Structure_classInfo, Structure::classInfoOffset(), Immutable) \
     v(Structure_realm, Structure::realmOffset(), Immutable)
@@ -215,6 +214,7 @@ using HeapList = Vector<const Machine::AbstractHeap*, 16>;
     v(CompleteSubspace_allocatorForSizeStep, CompleteSubspace::offsetOfAllocatorForSizeStep(), sizeof(Allocator), Mutable, entire(Typed::AbstractHeap::AllocatorState)) \
     v(JSInternalFieldObjectImpl_internalFields, JSInternalFieldObjectImpl<>::offsetOfInternalFields(), sizeof(WriteBarrier<Unknown>), Mutable, entire(Typed::AbstractHeap::InternalFields)) \
     v(JSPropertyNameEnumerator_cachedPropertyNamesVectorContents, 0, sizeof(WriteBarrier<JSString>), Immutable, root) \
+    v(JSPropertyNameEnumerator_offsetsOfValues, 0, sizeof(uint32_t), Immutable, root) \
     v(WriteBarrierBuffer_bufferContents, 0, sizeof(JSCell*), OutsideDeclaredEffects, collectorState) \
     v(characters8, 0, sizeof(Latin1Character), Mutable, entire(Typed::AbstractHeap::StringStorage)) \
     v(characters16, 0, sizeof(char16_t), Mutable, entire(Typed::AbstractHeap::StringStorage)) \

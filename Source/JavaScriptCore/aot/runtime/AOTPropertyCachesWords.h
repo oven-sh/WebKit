@@ -307,7 +307,7 @@ struct PlaceOfOrdinaryConstructor {
     static constexpr unsigned otherWayOf(unsigned place) { return place ^ 1; }
 };
 
-struct PrototypeChainFilter {
+struct alignas(4 * sizeof(uint64_t)) PrototypeChainFilter {
     static constexpr unsigned numberOfFiltersLog2 = 8;
     static constexpr unsigned numberOfFilters = 1u << numberOfFiltersLog2;
     static constexpr unsigned numberOfBitsLog2 = 6;
@@ -318,6 +318,7 @@ struct PrototypeChainFilter {
     // Bits of the address, in words, of the object that was last looked for along the chain. They tell it where all cells lie in 32 GB.
     uint32_t objectLookedFor;
     uint64_t objects;
+    uint64_t objectsBySecondHash;
 };
 
 enum class TrapOfProxy : uint8_t { Get, Has, Set };

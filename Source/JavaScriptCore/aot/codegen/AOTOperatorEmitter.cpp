@@ -581,6 +581,11 @@ bool OperatorEmitter::runsRepeatedlyInPlace(const ValueContext& value)
     return (generator().isInLoop(value.block()) || m_facts.linked().functionsCalledInLoopsOfOwnFile.get(m_unit.function.index())) && !standsInRareBlock(value);
 }
 
+bool OperatorEmitter::stepsInPlace(const ValueContext& value)
+{
+    return runsRepeatedlyInPlace(value) || (m_facts.linked().functionsCalledInLoops.get(m_unit.function.index()) && !standsInRareBlock(value));
+}
+
 bool OperatorEmitter::isKeyOfExpectedView(ValueID sum)
 {
     if (m_code.useCountOf(sum) != 1)
@@ -777,7 +782,7 @@ Operand OperatorEmitter::unaryResult(const ValueContext& value, UnaryOperator op
     switch (value->form()) {
     case OperatorForm::Generic:
         m_out.noteForm(Form::Closed, StateOfKnowledge::Generic);
-        if ((op == UnaryOperator::Increment || op == UnaryOperator::Decrement) && typeOf(operand).primitives & Primitive::Integer && runsRepeatedlyInPlace(value))
+        if ((op == UnaryOperator::Increment || op == UnaryOperator::Decrement) && typeOf(operand).primitives & Primitive::Integer && stepsInPlace(value))
             return stepOfAnyValue(value, op, in<Boxed>(operand));
         return Boxed(callStub(value, unaryOperation(traitsOfUnaryOperator(op).stub), { in<Boxed>(operand).value() }).first);
     case OperatorForm::Integers:
@@ -956,7 +961,24 @@ void OperatorEmitter::generateToNumeric(const ValueContext& value)
 {
     define(value, convertedToNumber(value, [&](Boxed operand) -> Operand {
         m_out.noteForm(Form::Closed, StateOfKnowledge::Generic);
-        return Boxed(callStub(value, unaryOperation(UnaryOperationForm::ToNumeric), { operand.value() }).first);
+        auto callStubForOperand = [&] {
+            return Boxed(callStub(value, unaryOperation(UnaryOperationForm::ToNumeric), { operand.value() }).first);
+        };
+        if (!(typeOf(value->valueOperand()).primitives & Primitive::Number) || !stepsInPlace(value))
+            return callStubForOperand();
+        LBasicBlock numberCase = newBlock();
+        LBasicBlock otherCase = newBlock();
+        Join<Boxed> join(m_out);
+        Condition holdsNumber = isNumber(operand);
+        ScopeFork fork = m_out.forkScope();
+        m_out.branch(holdsNumber.value(), normalEdge(numberCase), unlikelyEdge(otherCase));
+
+        m_out.appendToArm(numberCase, fork);
+        join.add(operand);
+
+        m_out.appendToArm(otherCase, fork);
+        join.add(callStubForOperand());
+        return join.finishBehind(fork);
     }));
 }
 

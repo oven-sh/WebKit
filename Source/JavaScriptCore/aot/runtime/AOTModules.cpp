@@ -1119,7 +1119,7 @@ ModuleRecord* Modules::ensureRecord(ModuleID module)
     }
     record->setOwnsStatus();
     if (data(module).onlyPassesLinkOn() && moduleStatus == ModuleStatus::Unlinked && !m_loadsModulesIndividually)
-        m_unlinkedRecordsBelowLeaders.append(module);
+        m_unlinkedRecordsBelowLeaders.add(m_table.leaderInLink(module), Vector<ModuleID, 1> { }).iterator->value.append(module);
     record->setStatus((moduleStatus == ModuleStatus::Unlinked && data(module).reachesUncompiledCode()) || isNotLoaded(module) ? CyclicModuleRecord::Status::New : recordStatusFor(moduleStatus));
     if (moduleStatus == ModuleStatus::Evaluated)
         record->setCycleRoot(*m_instance.vm, record);

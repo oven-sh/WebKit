@@ -1097,14 +1097,20 @@ void Modules::finishLink(const ModuleLinkWalk& walk, LinkContext& context)
 
 void Modules::linkRecordsWithLeaders()
 {
-    m_unlinkedRecordsBelowLeaders.removeAllMatching([&](ModuleID module) {
-        if (status(module) != ModuleStatus::Unlinked)
-            return true;
-        if (!isLinkedWithLeader(module))
+    if (m_unlinkedRecordsBelowLeaders.isEmpty() || m_loadsModulesIndividually)
+        return;
+    Vector<ModuleID, 16> records;
+    m_unlinkedRecordsBelowLeaders.removeIf([&](auto& entry) {
+        ModuleStatus statusOfLeader = status(entry.key);
+        if (statusOfLeader == ModuleStatus::Unlinked || statusOfLeader == ModuleStatus::Linking)
             return false;
-        setStatus(module, ModuleStatus::Linked);
+        records.appendVector(entry.value);
         return true;
     });
+    for (ModuleID module : records) {
+        if (status(module) == ModuleStatus::Unlinked)
+            setStatus(module, ModuleStatus::Linked);
+    }
 }
 
 bool Modules::didCaptureExports(ModuleID module) const

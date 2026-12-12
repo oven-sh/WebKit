@@ -65,6 +65,7 @@ private:
     CellPointer newLiteralAtSite(const ValueContext&, const ArrayStorageForm& seed, std::span<const uint32_t> site);
     CellPointer newNumberLiteral(const OperationContext&, std::span<const ValueID> elements);
     CellPointer newLiteralOfRawElements(const OperationContext&, const ArrayStorageForm&, std::span<const Operand> rawElements);
+    TypedPointer addressOfShapeAtSite(Pointer profile);
     Word32 shapeAtSite(Pointer profile);
     RawElements numbersOf(std::span<const Operand> int32s);
     std::optional<Pointer> numberLiteralProfile(const OperationContext&);

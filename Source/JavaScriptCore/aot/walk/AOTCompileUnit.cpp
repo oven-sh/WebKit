@@ -744,7 +744,7 @@ private:
             } else if (TypeID provenByLink = isUnitOfCallee ? TypeID() : m_inputs.facts.typeOfEntryParameter(callee, place).proven; provenByLink && m_types.isSubset(provenByLink, left))
                 continue;
             if (isUnitOfCallee && !walksInputBody(m_code.role()) && m_code.role() != CodeRole::ParameterGuard)
-                believed = m_types.testablePartOf(believed);
+                believed = m_inputs.facts.typeThatEntryByValueMayTestFor(m_types, callee, m_types.testablePartOf(believed));
             if (!operand) {
                 if (place >= passedOperands.size() && isPositional && m_types.isSubset(TypeTable::undefined, believed))
                     continue;
@@ -1473,7 +1473,7 @@ std::optional<CompiledCode> CompileWorker::compileEntryByHand(CodeUnit unit)
         TypeID believed = inputs.facts.typeBelievedOfEntryParameter(m_types, unit.function, entryParameter, known);
         if (!m_types.at(believed).isJavaScriptValue())
             return { };
-        TypeID asked = m_types.testablePartOf(believed);
+        TypeID asked = inputs.facts.typeThatEntryByValueMayTestFor(m_types, unit.function, m_types.testablePartOf(believed));
         return m_types.isSubset(TypeTable::anything, asked) ? TypeID() : asked;
     }), m_totals, nobodyEnters);
     if (!compiled || !compiled->unit) {
