@@ -839,6 +839,27 @@ static bool standsInFrontOfLoopAroundInNumberOperators(Walker& walker, const Bod
 }
 
 Reference roundBoundBeforeLoop(Walker&, Opcode relation, Origin, Reference bound, bool boundIsOnLeft);
+Reference checkIntegerBeforeLoop(Walker&, Reference value, TypeID tested, Origin, StatisticID counted);
+
+static bool buildRelationWithInt32Bound(Walker& walker, const BodyValue& relation, const OperandsInNumberOperators& operands)
+{
+    if (!walker.has(Mechanism::Guesses) || !walker.opensGuesses() || !operands[0].type.isInteger() || !operands[1].type.isInteger())
+        return false;
+    for (uint32_t boundIndex = 0; boundIndex < 2; ++boundIndex) {
+        const OperandInNumberOperators& bound = operands[boundIndex];
+        if (!operands[1 - boundIndex].type.isInt32() || bound.type.integers.maximum <= std::numeric_limits<uint32_t>::max() || !bound.reference.isValue() || walker.representationOf(bound.reference) != Representation::Int64)
+            continue;
+        if (!walker.isInvariantInSpecializedVersion(bound.reference, Walker::IterationPurity::KnownEffectsOnly))
+            continue;
+        Reference integer = checkIntegerBeforeLoop(walker, bound.reference, TypeTable::int32, originInFrontOfNumberOperator(walker, relation), StatisticID::IntegerBoundGuardsHoisted);
+        if (!integer)
+            return walker.hasFailed();
+        std::array<Reference, 2> compared { operands[0].reference, operands[1].reference };
+        compared[boundIndex] = integer;
+        return buildOnOperandsInNumberOperators(walker, relation, compared);
+    }
+    return false;
+}
 
 static bool buildRelationWithNumberRoundedInFrontOfLoop(Walker& walker, const BodyValue& relation, const OperandsInNumberOperators& operands)
 {
@@ -1171,6 +1192,8 @@ bool buildNumberFormOfItsOpcodes(Walker& walker, const BodyValue& value)
 
     if (allRelations.contains(opcode)) {
         if (buildRelationOfSteppedCounter(walker, value, operands))
+            return true;
+        if (buildRelationWithInt32Bound(walker, value, operands))
             return true;
         if (buildRelationWithNumberRoundedInFrontOfLoop(walker, value, operands))
             return true;
