@@ -2163,7 +2163,8 @@ void Walker::holdOperandsToWhatCalleeBelieves(const Draft& call)
         TypeID shown = form == Representation::Void ? typeOf(operand) : typeShown(operand);
         if (!m_types.at(held).isJavaScriptValue() || m_types.isSubset(shown, held))
             continue;
-        if (form != Representation::JSValue && form != Representation::Cell && form != Representation::Cell32 && form != Representation::OptionalDouble && !numberRepresentations.contains(form))
+        bool isPassedUnboxed = form == Representation::OptionalDouble && plan().conventions().parameterRepresentation(program(), { callee, role }, index) == form;
+        if (form != Representation::JSValue && form != Representation::Cell && form != Representation::Cell32 && !isPassedUnboxed && !numberRepresentations.contains(form))
             operand = convert(operand, Representation::JSValue, call.origin());
         if (operand && !isUnreachable())
             buildCheckOfProof(operand, held, TypeWithoutProof::restingOnBelief(shown), ProofSource::EntryParameter, call.origin(), true);
