@@ -319,10 +319,16 @@ struct SummaryParameterTest {
     uint32_t parameter { 0 };
     TypeID tested;
     bool holds { false };
+    uint32_t enclosingTest { UINT32_MAX };
+
+    static constexpr TypeID truthiness { };
 };
 
-struct SummaryReturn {
-    uint32_t node { 0 };
+struct SummaryRecordBehindTests {
+    enum class Kind : uint8_t { Return, Call, Access, Change };
+
+    Kind kind { Kind::Return };
+    uint32_t index { 0 };
     uint32_t firstTest { 0 };
     uint32_t numberOfTests { 0 };
 };
@@ -812,11 +818,18 @@ struct ThinSummary : SummaryWithoutLists {
         SummaryList<SummaryStoreOnPrototype, 63> storesOnPrototypes;
         SummaryList<SummaryPlaceInBody, 64> firstUsesOfVariables;
         SummaryList<uint32_t, 65> nodesHandedToEvals;
-        SummaryList<SummaryReturn, 66> returnStatements;
+        SummaryList<SummaryRecordBehindTests, 66> recordsBehindTests;
         SummaryList<SummaryParameterTest, 67> parameterTests;
     };
 
-    std::span<const SummaryParameterTest> testsOf(const SummaryReturn& statement) const LIFETIME_BOUND { return parameterTests.span().subspan(statement.firstTest, statement.numberOfTests); }
+    std::span<const SummaryRecordBehindTests> returnStatements() const LIFETIME_BOUND { return recordsBehindTests.span().first(numberOfReturnStatements()); }
+    std::span<const SummaryRecordBehindTests> waitingRecords() const LIFETIME_BOUND { return recordsBehindTests.span().subspan(numberOfReturnStatements()); }
+    size_t numberOfReturnStatements() const
+    {
+        std::span<const SummaryRecordBehindTests> records = recordsBehindTests.span();
+        return std::ranges::find_if(records, [](const SummaryRecordBehindTests& record) { return record.kind != SummaryRecordBehindTests::Kind::Return; }) - records.begin();
+    }
+    std::span<const SummaryParameterTest> testsOf(const SummaryRecordBehindTests& statement) const LIFETIME_BOUND { return parameterTests.span().subspan(statement.firstTest, statement.numberOfTests); }
 
     const SummaryWrittenAccessor& writtenAccessorOf(uint32_t access) const LIFETIME_BOUND
     {
@@ -950,7 +963,7 @@ struct SummaryBeingMade : SummaryWithoutLists {
     Vector<SummaryStoreOnPrototype> storesOnPrototypes;
     Vector<SummaryPlaceInBody> firstUsesOfVariables;
     Vector<uint32_t> nodesHandedToEvals;
-    Vector<SummaryReturn> returnStatements;
+    Vector<SummaryRecordBehindTests> recordsBehindTests;
     Vector<SummaryParameterTest> parameterTests;
     uint64_t layoutsOfOwnWrites { 0 };
     Effects ownEffects;

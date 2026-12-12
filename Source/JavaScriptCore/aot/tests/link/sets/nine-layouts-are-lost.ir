@@ -1,9 +1,9 @@
-# If a set grew with every stranger that comes, types would grow with the program and Link would no longer be linear. The fifth finds no declared family that holds all five, so the set is taken apart and all five are lost, as any two strangers were before there were sets
+# If a set grew with every stranger that comes, types would grow with the program and Link would no longer be linear. The ninth finds no declared family that holds all nine, so the set is taken apart and all nine are lost, as any two strangers were before there were sets
 # function take(o) { return o.x; }  function same(o) { return o; }  take({ x: 1, p: 1 });  take({ x: "a", q: 1 });  take({ x: true, r: 1 });  take({ x: null, s: 1 });  take(same({ x: "a", t: 1 }));
-# The fifth has the longer way, so the four are a set when it comes. A read through what is lost gives undefined too. None has escaped, so the type names the five that met.
+# The ninth has the longer way, so the eight are a set when it comes. A read through what is lost gives undefined too. None has escaped, so the type names the nine that met.
 # RUN: link functions layouts mechanisms=all
 # CHECK: function f1 callers-known one-callee {{*}}result=undefined|null|true|int[0, 2147483647]|string returns=
-# CHECK-NEXT: parameter 0 {{*}}proven=L0|L1|L2|L3|L4
+# CHECK-NEXT: parameter 0 {{*}}proven=L0|L1|L2|L3|L4|L5|L6|L7|L8
 # CHECK: layout L0 {{*}}changes=[] stays-with-compiled-code
 # CHECK: layout L1 {{*}}changes=[] stays-with-compiled-code
 # CHECK: layout L2 {{*}}changes=[] stays-with-compiled-code
@@ -15,6 +15,10 @@ layout L1 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]
 layout L2 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="r" declared={type=anything} flags=[IsRequired]}]
 layout L3 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="s" declared={type=anything} flags=[IsRequired]}]
 layout L4 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="t" declared={type=anything} flags=[IsRequired]}]
+layout L5 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="u" declared={type=anything} flags=[IsRequired]}]
+layout L6 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="v" declared={type=anything} flags=[IsRequired]}]
+layout L7 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="w" declared={type=anything} flags=[IsRequired]}]
+layout L8 module=m0 fields=[{key="x" declared={type=anything} flags=[IsRequired]}, {key="y" declared={type=anything} flags=[IsRequired]}]
 module m0 path="main.js" displayPath="main.js" body=f0
 entry module=m0
 function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
@@ -41,8 +45,20 @@ function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anythi
     v19 = NewClosure function=f2
     v20 = Call v19, -, v13 calleeName="same"
     v21 = Call v14, -, v20 calleeName="take"
-    v22 = Undefined
-    Return v22
+    v22 = NewObject -, v3, v0 layout=L5 fields=[0, 1]
+    v23 = FinishObject v22
+    v24 = NewObject -, v3, v0 layout=L6 fields=[0, 1]
+    v25 = FinishObject v24
+    v26 = NewObject -, v3, v0 layout=L7 fields=[0, 1]
+    v27 = FinishObject v26
+    v28 = NewObject -, v3, v0 layout=L8 fields=[0, 1]
+    v29 = FinishObject v28
+    v30 = Call v14, -, v23 calleeName="take"
+    v31 = Call v14, -, v25 calleeName="take"
+    v32 = Call v14, -, v27 calleeName="take"
+    v33 = Call v14, -, v29 calleeName="take"
+    v34 = Undefined
+    Return v34
 }
 function f1 name="take" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
   b0(v0: anything):
