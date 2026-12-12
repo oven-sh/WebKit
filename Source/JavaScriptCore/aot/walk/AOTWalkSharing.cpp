@@ -711,6 +711,51 @@ static bool sharedAccessMayBecomeGetArrayLength(Walker& walker, const BodyValue&
     return key && !(walker.typeOf(key) && walker.types().at(walker.typeOf(key)).isNumber());
 }
 
+// The read of the same place that every way has just made, with no other access and no poll behind it. To take its value is as if
+// no other thread had run in between.
+static ValueID findSharedReadJustMade(Walker& walker, const BodyValue& read)
+{
+    static constexpr size_t mostBlocks = 16;
+    Reference holder = read.opcode() == Opcode::PropGet && !walker.isUnreachable() ? cellOfSharedAccess(walker, holderOfSharedAccess(walker, read)) : Reference();
+    if (!holder || !holder.isValue() || isInBurst(walker) || !walker.has(Mechanism::Folding))
+        return { };
+    const Code& code = walker.code();
+    auto showsNothing = [&](const Operation& operation) {
+        if (operation.opcode == Opcode::ShapeTest || operation.opcode == Opcode::RequireObjectCoercible)
+            return true;
+        return operation.traits().isPure() && !operation.hasSharedMark() && operation.opcode != Opcode::CallDirect;
+    };
+    ValueID found;
+    Vector<BlockID, mostBlocks> blocks { walker.currentBlock() };
+    for (size_t next = 0; next < blocks.size(); ++next) {
+        ValueID last = code.lastOperationOf(blocks[next]);
+        while (last && showsNothing(code.at(last)))
+            last = code.at(last).previous;
+        if (last) {
+            if (found)
+                return { };
+            found = last;
+            continue;
+        }
+        const Block& block = code.at(blocks[next]);
+        if (block.isLoopHead || block.isHandlerBlock())
+            return { };
+        if (!block.firstEdgeIn() || blocks.size() > mostBlocks)
+            return { };
+        for (auto edge = block.firstEdgeIn(); edge; edge = code.at(edge).nextInto()) {
+            const Terminator& end = code.at(code.at(edge).from).terminator;
+            if (end.kind != TerminatorKind::Jump && end.kind != TerminatorKind::Branch && end.kind != TerminatorKind::Switch)
+                return { };
+            blocks.appendIfNotContains(code.at(edge).from);
+        }
+    }
+    if (!found)
+        return { };
+    const Operation& earlier = code.at(found);
+    bool readsSlot = (earlier.opcode == Opcode::GetSlot || (earlier.opcode == Opcode::GetSlotOrUndefined && !earlier.looksAboveEmptySlot())) && !testsItsOwnGuess(earlier);
+    return readsSlot && earlier.hasSharedMark() && earlier.key() == read.key() && underlyingCellOf(code, earlier.objectOperand()) == holder.id() ? found : ValueID();
+}
+
 bool SharedAccessScope::walk(const BodyValue& value)
 {
     Walker& walker = m_walker;
@@ -731,6 +776,11 @@ bool SharedAccessScope::walk(const BodyValue& value)
 
     bool isTakenAsShared = m_restraint >= SharingRestraint::TakenAsShared;
     m_isShared = isTakenAsShared || isSharedOperation(walker, value.id());
+    if (ValueID earlier = m_isShared && !isTakenAsShared && !standsInOwnArm ? findSharedReadJustMade(walker, value) : ValueID()) {
+        sharing.ledger->lastVisits.set(m_site, ++sharing.ledger->numberOfVisits);
+        walker.bind(value.id(), Reference::value(earlier));
+        return false;
+    }
     if (m_isShared) {
         LocationMasks interference = interferenceAtSharedAccess(walker, value);
         sharing.heaps = interference.heaps();
@@ -1594,7 +1644,7 @@ void SharedAccesses::enterLoopHead(Walker& walker, BlockID inputHead)
     walker.enterLoopHeadForOneThread(inputHead);
 }
 
-// Nothing if a burst would not pay. A field or a variable is soon read again, unless a view or a key comes out of it.
+// Nothing if a burst would not pay. A field or a variable is soon read again, unless a view or a key comes out of it, or the string of a charCodeAt().
 static LocationMasks whatBurstHoists(const Walker& walker, BlockID inputHead, const SharingLedger::Loop& loop)
 {
     const BodyIndex& index = walker.currentBodyIndex();
@@ -1609,7 +1659,7 @@ static LocationMasks whatBurstHoists(const Walker& walker, BlockID inputHead, co
     LocationMasks hoistable = differenceOfSharedLocations(loop.touched.restrictedTo(heapsOfSharedNames | heapsOfSharedViews(walker) | AbstractHeapSet { AbstractHeap::NamedProperties }), loop.stored);
     if (loop.touched.containsAny(heapsOfSharedLists))
         hoistable.add(heapsOfSharedLists);
-    else if (hoistable.isEmpty() || !turnsHoldAnyOf(accessesUnderComputedKeys))
+    else if (hoistable.isEmpty() || !(turnsHoldAnyOf(accessesUnderComputedKeys) || (hoistable.containsAny(heapsOfSharedVariables) && turnsHoldAnyOf({ Opcode::Call }))))
         return { };
     if (loop.touched.contains(AbstractHeap::ObjectFields))
         hoistable.add(heapsOfSharedShapes);
