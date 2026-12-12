@@ -455,11 +455,12 @@ Why the short ways of those stubs are safe:
 
 ### Typed slots
 
-A declared type can be wrong, and a value of another type moves its field to the extra properties. The first such stores stop the other threads. After 64 in a row, or
-at more than ten a second, the last stop sets `fieldsLeaveSlotsUnderLock` in every `Instance`, for good, and a move takes only the object's lock.
+A declared type can be wrong, and a value of another type moves its field to the extra properties. The first such stores stop the other threads. After 64 in a row for one shape, or
+at more than ten a second, the last stop sets that shape's byte of `fieldsLeaveSlotsUnderLock` in every `Instance`, for good, and a move takes only the object's lock.
+Shapes whose numbers differ by a multiple of 256 share a byte. An object keeps its shape, so all tests of one object ask the same byte.
 
 - A read that loads the slot once and finds it filled needs nothing more. Every other access in line is behind a test that fails once the byte is set, and then goes by name.
-  The byte changes only in a stop, so nothing has to be ordered. `checkSlotStaysFilled()` checks that for each access, and the unit is compiled closed otherwise.
+  The byte changes only in a stop, so nothing has to be ordered. `checkSlotStaysFilled()` checks that for each access and `checkHeaderIsNotTrustedAlone()` for each test, and the unit is compiled closed otherwise.
 - Stubs and C++ store under the lock, in a section or by a compare-and-swap. The mover changes the order word and the structure, fences, and then empties the slot.
   A reader that finds it empty has a load fence and looks at one of those again.
 - A move changes the whole object, so a layout gets no declared types if the analysis shares only some names of one of its objects (`sharesSingleNames()`).

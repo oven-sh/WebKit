@@ -324,7 +324,7 @@ ViewCreationScope::~ViewCreationScope()
     // From here on, whoever sets these sets them in the view too.
     m_view.builtins.someClassOfViewsWasWrittenAbove = view.home.instance.builtins.someClassOfViewsWasWrittenAbove;
     m_view.regExpsAreRecompiled = view.home.instance.regExpsAreRecompiled;
-    m_view.fieldsLeaveSlotsUnderLock = view.home.instance.fieldsLeaveSlotsUnderLock;
+    m_view.ownership.fieldsLeaveSlotsUnderLock = view.home.instance.ownership.fieldsLeaveSlotsUnderLock;
     Locker locker { s_listsOfViewsLock };
     view.nextView.store(view.home.nextView.load());
     view.home.nextView.store(&view);

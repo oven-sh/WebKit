@@ -1285,11 +1285,41 @@ void SharedElementEmitter::checkSlotStaysFilled(const ValueContext& access)
         reportUnsafeSharedAccess(generator(), access, "a typed slot"_s);
 }
 
-Condition SharedElementEmitter::emptyingSlotStopsThreads()
+// Code that learns from the header that no field has left its slot has to ask as well whether one can leave at any moment.
+// Behind an empty slot, no race shows the lack of that on a processor that keeps loads in order.
+void SharedElementEmitter::checkHeaderIsNotTrustedAlone(const ValueContext& value, unsigned firstMachineOperation)
+{
+    const bool isGuessedRead = (value.opcode() == Opcode::GetSlot || value.opcode() == Opcode::GetSlotOrUndefined) && testsItsOwnGuess(value.value());
+    if (isGuessedRead ? !slotMayBeEmptiedUnderLock(value.value(), value->receivers()) : !failsOnceSlotsAreEmptiedUnderLock(value.id()))
+        return;
+    const Machine::Procedure& proc = generator().procedure();
+    bool looksAtHeader = false;
+    for (unsigned index = firstMachineOperation; index < proc.numberOfOperations(); ++index) {
+        const Machine::Operation* load = proc.operationAt(index);
+        if (!load || !Machine::isLoad(load->opcode()))
+            continue;
+        if (load->heap() == m_heaps.AOTInstance_fieldsChangedInStop.index())
+            return;
+        looksAtHeader |= load->heap() == m_heaps.JSCell_typeInfoFlags.index() || load->heap() == m_heaps.AOTObject_orderWord.index();
+    }
+    if (!looksAtHeader)
+        return;
+    // This is a mistake of an emitter, which compiling the unit closed would hide from the tests.
+    RELEASE_ASSERT(!build().options().verifiesCode);
+    reportUnsafeSharedAccess(generator(), value, "the header of an object with typed slots"_s);
+}
+
+Condition SharedElementEmitter::emptyingSlotStopsThreads(CellPointer object, LayoutSetID layouts)
 {
     // No operation declares that it writes the byte, so an earlier load must not stand in.
     m_out.forgetLoadsFrom(m_heaps.AOTInstance_fieldsChangedInStop);
-    return isZero(Word32(m_out.load8ZeroExt32(instanceField(m_heaps.AOTInstance_fieldsChangedInStop, AOT_INSTANCE_OFFSET(fieldsLeaveSlotsUnderLock)))));
+    auto members = layouts ? membersOf(types(), layouts) : std::span<const LayoutID>();
+    const ShapeRange shapes = members.size() == 1 ? m_plan.shapes().shapesOf(members[0]) : ShapeRange { };
+    const ptrdiff_t table = AOT_INSTANCE_OFFSET(ownership.fieldsLeaveSlotsUnderLock);
+    if (shapes.count == 1)
+        return isZero(Word32(m_out.load8ZeroExt32(instanceField(m_heaps.AOTInstance_fieldsChangedInStop, table + static_cast<uint8_t>(AOT::shapeWordOf(shapes.first))))));
+    Integer index = zeroExtended(loadByte(object, m_heaps.AOTObject_shapeNumber));
+    return isZero(Word32(m_out.load8ZeroExt32(m_out.baseIndex(m_heaps.AOTInstance_fieldsChangedInStop, m_instance, index.value(), ScaleOne, table))));
 }
 
 bool SharedElementEmitter::testKeepsWordForRead(ValueID id)
