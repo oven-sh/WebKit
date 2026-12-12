@@ -103,6 +103,7 @@ const CodeGenerator::OperationDispatchers& CodeGenerator::operationDispatchersWi
                 operationDispatchers()[static_cast<size_t>(value.opcode())](generator, value);
             SharedElementEmitter(generator).checkSlotIsLoadedOnce(value, first);
             SharedElementEmitter(generator).checkSlotStaysFilled(value);
+            SharedElementEmitter(generator).checkHeaderIsNotTrustedAlone(value, first);
         });
         return result;
     }();

@@ -127,7 +127,6 @@ struct InstanceHeader {
     uint8_t mutatorShouldBeFenced;
     uint8_t awaitMustSuspend;
     uint8_t regExpsAreRecompiled;
-    uint8_t fieldsLeaveSlotsUnderLock; // Set with the other threads stopped, and for good. See AOTSharedFields.h.
     uint64_t slimClosureHeaders[numberOfSlimClosureKinds];
     void* closureCells;
     void* singleCharacterStrings;
@@ -381,6 +380,8 @@ struct OwnershipWords {
     // Other threads have taken too many of its promises or frames, so those get no more tags.
     uint32_t handsOverPromises;
     AtomicField* atomicFields;
+    // By the low byte of the shape word. Set with the other threads stopped, and for good. See AOTSharedFields.h.
+    std::array<uint8_t, 256> fieldsLeaveSlotsUnderLock;
 };
 
 struct Instance : InstanceHeader {

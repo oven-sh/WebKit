@@ -182,20 +182,25 @@ bool GuardEmitter::isImpliedByNumberTest(const ValueContext& isSlotFilled, const
     return failsNumberTest.to == fails.to && fails.arguments().empty() && failsNumberTest.arguments().empty();
 }
 
-void GuardEmitter::leaveIfSlotsAreEmptiedUnderLock(const ValueContext& test, BranchTargets targets)
+void GuardEmitter::leaveIfSlotsAreEmptiedUnderLock(const ValueContext& test, CellPointer object, BranchTargets targets)
 {
     SharedElementEmitter shared(m_generator);
     if (!shared.failsOnceSlotsAreEmptiedUnderLock(test.id()))
         return;
     LBasicBlock goesOn = newBlock();
-    branch(shared.emptyingSlotStopsThreads(), { normalEdge(goesOn), targets.notTaken });
+    branch(shared.emptyingSlotStopsThreads(object), { normalEdge(goesOn), targets.notTaken });
     m_out.appendTo(goesOn);
 }
 
 void GuardEmitter::defineTestThatLeadsToSlot(const ValueContext& test, Condition passes)
 {
     SharedElementEmitter shared(m_generator);
-    defineTest(test, shared.failsOnceSlotsAreEmptiedUnderLock(test.id()) ? logicalAnd(passes, shared.emptyingSlotStopsThreads()) : passes);
+    if (shared.failsOnceSlotsAreEmptiedUnderLock(test.id())) {
+        const Type type = typeOf(test->objectOperand());
+        const bool layoutsAreKnown = type.hasOnlyLayouts() && !type.traitsOfNamed.contains(ObjectTrait::MayHaveLayoutBelow);
+        passes = logicalAnd(passes, shared.emptyingSlotStopsThreads(in<CellPointer>(test->objectOperand()), layoutsAreKnown ? type.layouts : LayoutSetID()));
+    }
+    defineTest(test, passes);
 }
 
 void GuardEmitter::generateIsSlotFilled(const ValueContext& value)
@@ -240,7 +245,7 @@ void GuardEmitter::generateIsSlotFilled(const ValueContext& value)
             LayoutSetID membersWithField = types().layoutSets().ofSorted(access.membersWithField.span());
             emitter<ShapeTestEmitter>().branchOnShapeAmongReceivers(value, object, membersWithField, { normalEdge(hasField), targets.notTaken });
             m_out.appendTo(hasField);
-            leaveIfSlotsAreEmptiedUnderLock(value, targets);
+            leaveIfSlotsAreEmptiedUnderLock(value, object, targets);
             branch(isFilled(), targets);
         });
         return;
@@ -941,7 +946,7 @@ void GuardEmitter::defineWhetherObjectIsPlainInstance(const ValueContext& value)
             continueIf(isZero(Word32(m_out.load32(m_out.baseIndex(*row->words.heap(), row->words.base(), zeroExtended(*placeInRow).value(), ScaleFour, row->words.offset())))));
         else if (!value->conditions().isEmpty() && !AOT::hasFlag(build().options().testing, Wire::TestingSwitch::AssumeGuardsAndFacts))
             continueIf(areMembersUnchanged(value->conditions()));
-        leaveIfSlotsAreEmptiedUnderLock(value, targets);
+        leaveIfSlotsAreEmptiedUnderLock(value, cell, targets);
         if (value->isAskedWhetherAsBorn()) {
             continueIf(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), orderWordIntegrityBits | orderWordHasFieldOutsideSlot | (value->mayHoldAddedNames() ? 0 : orderWordHasExtraProperties)));
             // A deletion does not mark an object of a shared layout.
@@ -1016,7 +1021,7 @@ void GuardEmitter::defineWhetherNoMemberIsFound(const ValueContext& value)
             m_out.appendTo(holdsNoSuchProperty);
         } else if (bits)
             continueIf(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), bits));
-        leaveIfSlotsAreEmptiedUnderLock(value, targets);
+        leaveIfSlotsAreEmptiedUnderLock(value, cell, targets);
         if (value->asksForLayoutPrototype())
             continueIf(hasNoBits(loadByte(cell, m_heaps.JSCell_typeInfoFlags), JSC::IsPristine));
         bool shouldAssumeGuardsHold = AOT::hasFlag(build().options().testing, Wire::TestingSwitch::AssumeGuardsAndFacts);
@@ -1071,8 +1076,7 @@ void GuardEmitter::branchOnOwnPropertyByCell(const ValueContext& value, BranchTa
         m_out.appendTo(hasField);
     }
     continueIf(hasNoBits(orderWord, orderWordHasFieldOutsideSlot));
-    if (SharedElementEmitter shared(m_generator); shared.slotMayBeEmptiedUnderLock(value.value(), receivers))
-        continueIf(shared.emptyingSlotStopsThreads());
+    ASSERT(!value->hasSharedMark());
     CellPointer base = emitter<SlotAccessEmitter>().baseOfSlot(cell, access);
     branch(emitter<SlotEmitter>().isFilled(cell, base, access.slot, MemoryLocation::objectField(value->key()), &access.extensionWord), targets);
 }

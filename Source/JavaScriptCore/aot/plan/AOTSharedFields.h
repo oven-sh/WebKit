@@ -68,8 +68,8 @@ inline bool storeMayEmptySlot(const Program& program, const auto& slot)
     return slot.hasStorage() && !slot.holdsAccessor && traitsOf(slot.representation).hasAbsent && !fieldStaysInSlot(program, slot);
 }
 
-// A store of another type empties a typed slot with the other threads stopped, until that has been needed too often. From then on
-// (Instance::fieldsLeaveSlotsUnderLock) it takes only the lock, and every test fails that code would go on from to access the slot.
+// A store of another type empties a typed slot with the other threads stopped, until that has been needed too often for the shape. From then on
+// (OwnershipWords::fieldsLeaveSlotsUnderLock) it takes only the lock, and every test fails that code would go on from to access the slot.
 // The one exception is a test whose word the read takes.
 inline bool mayLeaveSlotUnderLock(const Program& program, const auto& plannedLayout, const auto& slot)
 {

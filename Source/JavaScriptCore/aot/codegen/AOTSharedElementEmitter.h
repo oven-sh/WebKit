@@ -63,8 +63,10 @@ public:
     bool slotMayBeEmptiedUnderLock(const Operation& access, LayoutSetID receivers);
     bool testKeepsWordForRead(ValueID test);
     bool failsOnceSlotsAreEmptiedUnderLock(ValueID test);
-    Condition emptyingSlotStopsThreads();
+    // The object is known to have one of the layouts, if any are given.
+    Condition emptyingSlotStopsThreads(CellPointer, LayoutSetID = { });
     void checkSlotStaysFilled(const ValueContext& access);
+    void checkHeaderIsNotTrustedAlone(const ValueContext&, unsigned firstMachineOperation);
     void keepSlotLoadedByTest(const ValueContext& test, Operand);
     std::optional<Operand> slotLoadedByTestOf(const ValueContext& read);
     void checkSlotIsLoadedOnce(const ValueContext& testOrRead, unsigned firstMachineOperation);

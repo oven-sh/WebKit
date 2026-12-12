@@ -63,20 +63,21 @@ static ALWAYS_INLINE bool emptyingSlotStopsOtherThreads(VM& vm, const Object& ob
 static ALWAYS_INLINE bool storeOfOtherTypeStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
 {
     // Caches read the slots of a prototype in place.
-    return emptyingSlotStopsOtherThreads(vm, object, field) && (!field.mayLeaveSlotUnderLock() || !object.instance().fieldsLeaveSlotsUnderLock || object.mayBePrototype());
+    return emptyingSlotStopsOtherThreads(vm, object, field) && (!field.mayLeaveSlotUnderLock() || !object.instance().ownership.fieldsLeaveSlotsUnderLock[static_cast<uint8_t>(object.shapeWord())] || object.mayBePrototype());
 }
 
-static NEVER_INLINE void countStopForStoreOfOtherType(VM& vm, State& state)
+static NEVER_INLINE void countStopForStoreOfOtherType(VM& vm, State& state, uint8_t byteOfShape)
 {
     static constexpr Seconds timePerStop = 100_ms;
     static constexpr unsigned mostStopsInRow = 64;
-    static constinit std::atomic<MonotonicTime> timeWhenPaid { };
+    static constinit std::array<std::atomic<MonotonicTime>, 256> timesWhenPaid { };
     if (!vm.group()->currentThreadHasStoppedOthers())
         return;
+    auto& timeWhenPaid = timesWhenPaid[byteOfShape];
     MonotonicTime now = MonotonicTime::now();
     timeWhenPaid = std::max(timeWhenPaid.load(), now) + timePerStop;
     if (timeWhenPaid.load() > now + timePerStop * mostStopsInRow)
-        forEachThreadState(state, [](State& each) { each.instance.fieldsLeaveSlotsUnderLock = true; });
+        forEachThreadState(state, [=](State& each) { each.instance.ownership.fieldsLeaveSlotsUnderLock[byteOfShape] = true; });
 }
 
 bool Object::startOverWithOtherThreadsStopped(VM& vm, const FieldData& field, const ScopedLambda<bool()>& operation)
@@ -178,7 +179,7 @@ void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingP
         return;
     }
     if (threadsEnabled() && reason == SlotExitReason::StoreOfOtherType && field.mayLeaveSlotUnderLock()) [[unlikely]]
-        countStopForStoreOfOtherType(vm, state());
+        countStopForStoreOfOtherType(vm, state(), static_cast<uint8_t>(shapeWord()));
     if ((field.getterIsProven || field.setterIsProven) && !vm.aotState().nativeTestChangesObjectsUnseen) [[unlikely]] {
         if (refusesMutation(vm, *this, mutationOf(reason)))
             return;
