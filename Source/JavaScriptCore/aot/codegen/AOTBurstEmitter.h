@@ -54,6 +54,7 @@ private:
         LValue answer;
     };
     LValue lookUp(ValueID, Boxed receiver);
+    void takeValueOfAliases(const ValueContext&, const Bursts::Part&);
     void makeLookup(ValueID, ValueID holder);
     MadeLookup lastMade(ValueID lookup);
     void tryHoldInLine(CellPointer list, const Bursts::Part&, LBasicBlock otherwise);

@@ -658,6 +658,29 @@ void BurstEmitter::generateTestThatHolds(const ValueContext& value, const Bursts
     });
 }
 
+// The turns would go back and forth between two values of one place.
+void BurstEmitter::takeValueOfAliases(const ValueContext& read, const Bursts::Part& part)
+{
+    auto& reads = generator().m_readsWithAliases;
+    LValue value = read.isBranchCondition() || generator().m_hasFailed ? nullptr : generator().m_values[read.id().index()];
+    auto find = [&](ValueID alias) { return reads.reverseFindIf([&](const auto& earlier) { return earlier.read == alias; }); };
+    if (!value || part.aliases.containsIf([&](ValueID alias) { return find(alias) == notFound; })) {
+        // As in checkCall().
+        generator().m_hasFailed = true;
+        return;
+    }
+    LValue holder = get(read->operand(0)).value;
+    LValue position = Bursts::loadsOfElements.contains(read.opcode()) ? get(read->positionOperand()).value : m_out.constInt64(0);
+    if (position->type() == Machine::Int32)
+        position = m_out.signExt32To64(position);
+    for (ValueID alias : part.aliases) {
+        const auto& earlier = reads[find(alias)];
+        value = m_out.select(m_out.bitAnd(m_out.equal(holder, earlier.holder), m_out.equal(position, earlier.position)), earlier.value, value);
+    }
+    generator().m_values[read.id().index()] = value;
+    reads.append({ read.id(), holder, position, value });
+}
+
 void BurstEmitter::generateAccess(const ValueContext& value, const Bursts::Part& part)
 {
     if (part.slotTaken)
@@ -676,6 +699,11 @@ void BurstEmitter::generateAccess(const ValueContext& value, const Bursts::Part&
         }
     } else if (part.isWatched)
         m_out.forgetLoadsFrom(m_heaps.root);
+    else if ((Bursts::loadsOfPlaces | Bursts::testsOfPlaces).contains(value.opcode()) && !part.followsTestOfItsPlace) {
+        // A load under another name may have found a later value since.
+        bool isOfList = Bursts::accessesOfHeldLists.contains(value.opcode());
+        m_out.forgetLoadsFrom(isOfList ? m_heaps.elementsOfArrays : m_heaps.entire(value.opcode() == Opcode::GetEnvironmentField ? AbstractHeap::EnvironmentFields : AbstractHeap::ObjectFields));
+    }
     const Machine::Procedure& proc = m_out.procedure();
     unsigned first = proc.numberOfOperations();
     LBasicBlock firstBlock = m_out.m_block;
@@ -691,6 +719,8 @@ void BurstEmitter::generateAccess(const ValueContext& value, const Bursts::Part&
         bool isAlwaysMade = !part.isInTurn && (load->owner() == firstBlock || (load->owner() == m_out.m_block && !value.isBranchCondition()));
         generator().m_loadsInFrontOfBursts.append({ value.id(), isAlwaysMade ? load : nullptr });
     }
+    if (part.givesValueToAliases || !part.aliases.isEmpty())
+        takeValueOfAliases(value, part);
 }
 
 } } } // namespace JSC::AOT::Typed

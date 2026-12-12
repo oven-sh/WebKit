@@ -103,6 +103,7 @@ struct SharingLedger {
             BeginOfBurst,
             TurnOfBurst,
             AccessInBurst, // Anything with effects, shared or not.
+            ReadInBurst, // Of the input. See Bursts::Read.
             SharedOperand, // What a shared operation of the input was given, whatever was built for it.
             ConfinedName, // An access by name that meets no other thread.
             StrayAccess, // It looks into what the operation being walked was not given.
@@ -122,6 +123,7 @@ struct SharingLedger {
         ValueID record { };
         BlockID block { };
         LocationMasks writes { };
+        uint32_t visit { 0 };
         bool reliesOnBurst { false };
         bool undoesStore { false };
     };
@@ -141,6 +143,7 @@ struct SharingLedger {
         LocationMasks touched;
         LocationMasks hoistable;
         Vector<ValueID, 2> unpublishedLists;
+        LocationMasks readInPlace;
         ValueID begin { };
         Vector<Reference> confirmedGuesses { };
         enum class Part : uint8_t { Front, Turns, OtherCopy } part { Part::Front };
@@ -154,6 +157,9 @@ struct SharingLedger {
     Vector<CopyOfLoop> burstsTried;
     HashSet<CopyOfLoop> copiesWithoutBursts;
     unsigned numberOfWalksForBursts { 0 };
+    // By loop: the places that its bursts load wherever the program reads them.
+    HashMap<SharingSite, LocationMasks> readInPlace;
+    unsigned numberOfWalksForAliases { 0 };
 
     Vector<Entry> entries; // As many count as Walker::m_numberOfSharingEntries says, which a try puts back.
     HashMap<SharingSite, uint32_t> lastVisits;
@@ -562,6 +568,7 @@ public:
     static void noteSharedInput(Walker&, const BodyValue&, const LocationMasks&);
     static void didBuild(Walker&, const Draft&, const Effects&);
     static void noteOperands(Walker&, const BodyValue&);
+    static void noteReadInBurst(Walker&, const BodyValue&, uint32_t visit, uint32_t firstRecord);
     static void noteStrayAccess(Walker&, const Draft&, const Effects&);
     static void noteStrayAccess(Walker&, Entry&&, std::span<const Reference> lookedInto);
 
@@ -582,6 +589,7 @@ private:
     bool isLeftToBurst(const Draft&, const Effects&) const;
     void finish();
     void forget(const LocationMasks&);
+    void forgetEvenInBurst(const LocationMasks&);
     bool isInRunOfStores() const;
     bool isOwnAccess(const Draft&, const LocationMasks&);
     void noteSharedHolder(const Draft&, const Effects&);
@@ -607,6 +615,7 @@ private:
     Vector<Operand, 6> m_operands;
     LocationMasks m_touched;
     uint32_t m_firstRecord;
+    uint32_t m_visit { 0 };
     unsigned m_numberOfOwnArms { 0 };
     SharingRestraint m_restraint;
     bool m_isShared { false };
@@ -662,6 +671,8 @@ void SharedAccessScope::recordInterference(Walker& walker, const LocationMasks& 
     Effects interference = Effects::none();
     interference.writes = withoutWhatBurstHoists(walker, locations);
     static constexpr OpcodeSet lookupsByName = accessesOfSharedNames | accessesOfSharedPrivateNames | OpcodeSet { Opcode::GetConstructPrototype, Opcode::InstanceOf };
+    if (const SharingLedger::OpenBurst* burst = burstWhoseTurnsAreWalked(walker))
+        interference.writes.merge(burst->readInPlace);
     // See testsOfSharedShapes. A loop that wrote these would lose the tests of its own lists, and a `for of` its typed copy with them.
     if (SharedAccessScope* scope = current(walker); scope && scope->m_value && lookupsByName.contains(scope->m_value->opcode()) && !isInBurst(walker))
         interference.writes.remove(heapsOfSharedShapes | AbstractHeapSet { AbstractHeap::NamedProperties });
@@ -706,6 +717,57 @@ void SharedAccessScope::noteSharedInput(Walker& walker, const BodyValue& value, 
         });
     }
     note(walker, WTF::move(entry));
+}
+
+static LocationMasks placesReadInBurst(Walker& walker, const BodyValue& value)
+{
+    LocationMasks places = interferenceAtSharedAccess(walker, value).restrictedTo(Bursts::heapsOfPlaces);
+    if (value.opcode() != Opcode::PropGet || places.isEmpty())
+        return places;
+    if (uint64_t readByGetters = walker.plan().fieldsReadByGetters().maskUnder(walker.program(), value.key()))
+        places.add(AbstractHeap::ObjectFields, readByGetters);
+    return places.without({ AbstractHeap::Elements });
+}
+
+void SharedAccessScope::noteReadInBurst(Walker& walker, const BodyValue& value, uint32_t visit, uint32_t firstRecord)
+{
+    const SharingLedger::OpenBurst* burst = burstWhoseTurnsAreWalked(walker);
+    if (!burst || resultRuleOf(value.opcode()) == ResultRule::None || effectRuleOf(value.opcode()) == EffectRule::Operator)
+        return;
+    const Code& code = walker.code();
+    auto recordOf = [&](Reference reference) { return reference && reference.isRecord() ? code.valueBehindNames<valuePreservingOpcodes>(underlyingCellOf(code, reference.id())) : ValueID(); };
+    Reference answer = walker.referenceOf(value.id());
+    if (answer && burst->confirmedGuesses.contains(cellOfSharedAccess(walker, answer)))
+        return;
+    Reference object = holderOfSharedAccess(walker, value);
+    ValueID holder = object && object.isRecord() ? underlyingCellOf(code, object.id()) : ValueID();
+    ValueID position = accessesUnderComputedKeys.contains(value.opcode()) ? recordOf(walker.referenceOf(value.propertyOperand())) : ValueID();
+    LocationMasks places = placesReadInBurst(walker, value);
+    if (places.isEmpty())
+        return;
+    auto noteLoad = [&](ValueID load) {
+        bool isOfElement = load ? Bursts::accessesOfHeldLists.contains(code.at(load).opcode) : places.containsOnly({ AbstractHeap::Elements });
+        note(walker, { .kind = Entry::Kind::ReadInBurst, .opcode = value.opcode(), .locations = places, .cells = { holder, isOfElement ? position : ValueID() }, .record = load, .visit = visit });
+    };
+    auto isOfHolder = [&](ValueID load) { return !holder || underlyingCellOf(code, code.at(load).operand(0)) == holder; };
+
+    // An element may have been stored in this turn, with a value from anywhere.
+    if (ValueID load = recordOf(answer); load && Bursts::loadsOfPlaces.contains(code.at(load).opcode) && (!position || isOfHolder(load)))
+        return noteLoad(load);
+    // The answer may be a join, a test or the result of a step.
+    static constexpr OpcodeSet reads { Opcode::PropGet, Opcode::PrivateGet, Opcode::ElemGet, Opcode::GetEnvironmentField, Opcode::GetOwnContiguousIndex, Opcode::IteratorResume };
+    static constexpr OpcodeSet loadsOfOtherThings { Opcode::GetTypedArrayElement, Opcode::GetStringCodeUnit };
+    bool hasLoaded = false;
+    for (uint32_t index = firstRecord; index < code.numberOfValues(); ++index) {
+        Opcode opcode = code.at(ValueID(index)).opcode;
+        hasLoaded |= loadsOfOtherThings.contains(opcode);
+        if ((Bursts::loadsOfPlaces.contains(opcode) || (Bursts::testsOfPlaces.contains(opcode) && !reads.contains(value.opcode()))) && isOfHolder(ValueID(index))) {
+            noteLoad(ValueID(index));
+            hasLoaded = true;
+        }
+    }
+    if (!hasLoaded && (reads.contains(value.opcode()) || holder))
+        noteLoad({ });
 }
 
 static bool sharedAccessMayBecomeGetArrayLength(Walker& walker, const BodyValue& value)
@@ -805,6 +867,10 @@ bool SharedAccessScope::walk(const BodyValue& value)
                 forget(interference);
             forgetUnfilledBinding();
         }
+        if (auto* burst = burstWhoseTurnsAreWalked(walker); burst && !burst->readInPlace.isEmpty() && !standsInOwnArm && !storesByName.contains(value.opcode()) && value.opcode() != Opcode::ElemSet) {
+            LocationMasks places = placesReadInBurst(walker, value);
+            forgetEvenInBurst(differenceOfSharedLocations(places, differenceOfSharedLocations(places, burst->readInPlace)));
+        }
         if (interferenceAtSharedAccess(walker, value, UseOfInterference::Prototypes).contains(AbstractHeap::NamedProperties)) {
             m_mayReadMember = true;
             if (!standsInOwnArm)
@@ -817,7 +883,8 @@ bool SharedAccessScope::walk(const BodyValue& value)
         m_restraint = SharingRestraint::TakenAsShared;
     if (value.opcode() == Opcode::PropGet && readsCalleeOfSharedCall(walker, value) && !isUnpublishedForSharedAccess(walker, holderOfSharedAccess(walker, value)))
         sharing.heaps.add(heapsOfSharedLists | heapsOfSharedBuiltins);
-    sharing.ledger->lastVisits.set(m_site, ++sharing.ledger->numberOfVisits);
+    m_visit = ++sharing.ledger->numberOfVisits;
+    sharing.ledger->lastVisits.set(m_site, m_visit);
     listOperands();
     if (!standsInOwnArm)
         noteOperands(walker, value);
@@ -883,6 +950,8 @@ void SharedAccessScope::finish()
     if (value.opcode() == Opcode::ElemGet)
         keepAwaitedReadOfViewInLoop(walker, value.id(), std::array { walker.referenceOf(value.propertyOperand()) });
 
+    if (m_isShared && !m_wasWalkedInArms && !m_hasEnteredCallee)
+        noteReadInBurst(walker, value, m_visit, m_firstRecord);
     // Asked again, as the tests that were built may have told a view or a compiled object from a list.
     if (m_isShared && heaps() && !m_wasWalkedInArms && accessesOfOneSharedPlace.contains(value.opcode())) {
         LocationMasks interference = interferenceAtSharedAccess(walker, value, UseOfInterference::Loops);
@@ -931,6 +1000,11 @@ void SharedAccessScope::forget(const LocationMasks& touched)
     LocationMasks locations = withoutWhatBurstHoists(m_walker, touched);
     if (isInRunOfStores())
         locations = locations.restrictedTo(heapsOfSharedNames);
+    forgetEvenInBurst(locations);
+}
+
+void SharedAccessScope::forgetEvenInBurst(const LocationMasks& locations)
+{
     if (locations.isEmpty() || m_walker.isUnreachable())
         return;
     Effects effects = Effects::none();
@@ -1753,7 +1827,10 @@ std::optional<bool> SharedAccesses::tryVersionLoopAsBurst(Walker& walker, BlockI
     loop.touched.merge(hoistable);
 
 
+    const LocationMasks readInPlace = ledger.readInPlace.get(site);
+    loop.stored.merge(readInPlace);
     auto withoutInterference = [&](Effects effects) {
+        effects.writes.merge(readInPlace);
         if (!effects.mayRunOtherCode())
             effects.writes = differenceOfSharedLocations(effects.writes, differenceOfSharedLocations(loop.touched, loop.stored));
         return effects;
@@ -1765,7 +1842,7 @@ std::optional<bool> SharedAccesses::tryVersionLoopAsBurst(Walker& walker, BlockI
     if (!unpublishedLists.isEmpty())
         loop.stored.remove(AbstractHeapSet { AbstractHeap::ArrayStorage, AbstractHeap::ArrayCapacity });
     SetForScope quietEffects(walker.m_effectsOutsideArmsOfRow, withoutInterference(walker.m_effectsOutsideArmsOfRow));
-    SharingLedger::OpenBurst burst { copy, walker.m_frames.size() - 1, inputHead, &preview, loop.touched, hoistable, WTF::move(unpublishedLists) };
+    SharingLedger::OpenBurst burst { copy, walker.m_frames.size() - 1, inputHead, &preview, loop.touched, hoistable, WTF::move(unpublishedLists), readInPlace };
     SetForScope isOpen(ledger.burst, &burst);
     forgetInFrontOfBurst(walker, loop.touched);
     return walker.tryVersionLoop(inputHead, *previewOfBurst, entering);
@@ -1895,6 +1972,7 @@ void SharedAccesses::didPass(Walker& walker, ValueID input, uint32_t stretch)
     SharedAccessScope::noteOperands(walker, value);
     if (!isShared)
         return;
+    SharedAccessScope::noteReadInBurst(walker, value, ledger.numberOfVisits, walker.code().numberOfValues());
     if (LocationMasks interference = interferenceAtSharedAccess(walker, value); !interference.isEmpty())
         SharedAccessScope::noteSharedInput(walker, value, interference);
 }
@@ -2087,6 +2165,8 @@ static std::shared_ptr<SharingLedger> ledgerBehind(const SharingLedger& ledger, 
     next->restraints = ledger.restraints;
     next->copiesWithoutBursts = ledger.copiesWithoutBursts;
     next->copiesWithoutBursts.addAll(burstsAtFault);
+    next->readInPlace = ledger.readInPlace;
+    next->numberOfWalksForAliases = ledger.numberOfWalksForAliases;
     next->numberOfWalksForBursts = ledger.numberOfWalksForBursts + !burstsAtFault.empty();
     next->numberOfEarlierWalks = ledger.numberOfEarlierWalks + burstsAtFault.empty();
     return next;
@@ -2163,6 +2243,15 @@ static bool closeBurst(Walker& walker, const SharingLedger::Entry& begin, std::s
         if (isShared || entry.reliesOnBurst)
             code.markShared(entry.record);
     }
+    Vector<const Entry*> reads;
+    for (const Entry& entry : entries) {
+        if (entry.kind != Entry::Kind::ReadInBurst)
+            continue;
+        // An operation ends behind those that are walked in its arms.
+        size_t place = reads.reverseFindIf([&](const Entry* earlier) { return earlier->visit <= entry.visit; }) + 1;
+        reads.insert(place, &entry);
+    }
+    burst.readsOfTurn = reads.map([](const Entry* read) { return Bursts::Read { read->record, read->locations, read->cells[0], read->cells[1] }; });
     Bursts::addEnds(code, burst);
     if (!ledger.bursts->delayUndoableStores(code, burst))
         return false;
@@ -2200,14 +2289,26 @@ static Vector<CopyOfLoop> closeBursts(Walker& walker, std::span<const SharingLed
 std::shared_ptr<SharingLedger> SharedAccesses::ledgerForNextWalkBehindSweep(Walker& walker)
 {
     const SharingLedger& ledger = *walker.m_sharing.ledger;
+    static constexpr unsigned mostWalksForAliases = 3;
     Vector<CopyOfLoop> atFault;
+    Vector<std::pair<SharingSite, LocationMasks>> aliases;
     for (const auto& [copy, burst] : ledger.closedBursts) {
-        String fault = ledger.bursts->findFault(walker.program(), walker.plan(), walker.types(), walker.code(), burst);
+        LocationMasks aliased;
+        String fault = ledger.bursts->findFault(walker.program(), walker.plan(), walker.types(), walker.code(), burst, aliased);
         dataLogLnIf(logsFaultsOfSharedAccesses, fault.isNull() ? "a burst at "_s : "no burst at "_s, RawHex(copy.first), ": "_s, fault.isNull() ? emptyString() : fault);
-        if (!fault.isNull())
+        if (!aliased.isSubsetOf(ledger.readInPlace.get(copy.first)) && ledger.numberOfWalksForAliases < mostWalksForAliases)
+            aliases.append({ copy.first, aliased });
+        else if (!fault.isNull())
             atFault.append(copy);
     }
-    return atFault.isEmpty() ? nullptr : ledgerBehind(ledger, atFault.span());
+    if (atFault.isEmpty() && aliases.isEmpty())
+        return nullptr;
+    auto next = ledgerBehind(ledger, atFault.span());
+    next->numberOfEarlierWalks = ledger.numberOfEarlierWalks;
+    next->numberOfWalksForAliases += !aliases.isEmpty();
+    for (const auto& [loop, aliased] : aliases)
+        next->readInPlace.add(loop, LocationMasks()).iterator->value.merge(aliased);
+    return next;
 }
 
 std::shared_ptr<SharingLedger> SharedAccesses::ledgerForNextWalk(Walker& walker, WalkMode& way)
