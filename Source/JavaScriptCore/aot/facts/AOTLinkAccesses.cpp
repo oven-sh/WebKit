@@ -5779,13 +5779,17 @@ bool AccessInLinkAccesses::isFollowedOnGlobalObject(BuiltinID builtin)
     BuiltinID canonical = m_table.canonicalID(builtin);
     if (!m_flow.isGlobalObject(canonical) || !isNamed() || m_flow.testRuns().isTestRun() || !hasFlag(m_program.excludedCode, Wire::ExcludedCode::UnlistedGlobals))
         return false;
-    static constexpr std::array namesDefinedByOptions { "$vm"_s, "Loader"_s, "gc"_s };
+    static constexpr std::array namesDefinedByOptions {
+        "$vm"_s, "Loader"_s, "gc"_s,
+        "__enableSamplingProfiler"_s, "__disableSamplingProfiler"_s, "__dumpAndClearSamplingProfilerSamples"_s, "__enableSuperSampler"_s, "__disableSuperSampler"_s,
+        "__tracePointStart"_s, "__tracePointStop"_s, "__signpostStart"_s, "__signpostStop"_s,
+    };
     const PropertyKey& key = m_program.at(m_access.key);
     if (key.kind != PropertyKeyKind::Text)
         return false;
     Vector<char16_t> buffer;
     StringView name = m_program.strings.viewOf(key.text, buffer);
-    if (name.startsWith("__"_s) || std::ranges::any_of(namesDefinedByOptions, [&](ASCIILiteral laid) { return name == laid; }))
+    if (m_nameClass == NameClass::Proto || std::ranges::any_of(namesDefinedByOptions, [&](ASCIILiteral laid) { return name == laid; }))
         return false;
     return isNameUndefinedFrom(canonical);
 }
