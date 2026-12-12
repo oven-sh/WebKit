@@ -584,8 +584,8 @@ static void finishInstanceOrView(VM& vm, Instance* instance, Instance* home)
     instance->state->caches->addClearedEachCollection("last lookup in a Map"_s, asMutableByteSpan(instance->arrays.lastMapLookup));
     if (threadsEnabled()) [[unlikely]] {
         instance->state->caches->addClearedEachCollection("last step through a shared collection"_s, asMutableByteSpan(instance->vm->aotState().lastSharedStep));
-        instance->vm->aotState().atomicFields = { };
-        instance->state->caches->addClearedEachCollection("fields used by Atomics"_s, asWritableBytes(std::span { instance->vm->aotState().atomicFields }));
+        instance->ownership.atomicFields = instance->state->tableArena.allocate<AtomicField>(AtomicField::numberInTable);
+        instance->state->caches->addClearedEachCollection("fields used by Atomics"_s, asWritableBytes(std::span { instance->ownership.atomicFields, AtomicField::numberInTable }));
     }
     instance->state->caches->addClearedEachCollection("chains above lists without names"_s, asMutableByteSpan(instance->arrays.chainsAboveListsWithoutNames));
     instance->state->caches->addClearedEachCollection("structures of lists without names"_s, asMutableByteSpan(instance->arrays.structuresOfListsWithoutNames));

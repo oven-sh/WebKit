@@ -39,6 +39,7 @@ struct SharingTables {
 
     struct OfLayout {
         Sharing objects { Sharing::Confined };
+        Sharing singleNames { Sharing::Confined };
         Vector<Sharing> fields; // Only of an environment.
     };
 
@@ -219,7 +220,7 @@ private:
     Sharing sharingOfObject(Object);
     BitVector shareModulesForThreads(SharingTables&);
     void fillLibrary(SharingTables&, Sharing most);
-    void fillLayouts(SharingTables&);
+    void fillLayouts(SharingTables&, Sharing SharingTables::OfLayout::*, Sharing ofLibrary, Sharing ofUnknown, Sharing ofLocal, const ScopedLambda<Sharing(Object)>&);
     Wire::SourceLocation locationOf(Step);
 
     Flow& m_flow;
@@ -1477,26 +1478,26 @@ BitVector Classifier::shareModulesForThreads(SharingTables& tables)
     return functions;
 }
 
-void Classifier::fillLayouts(SharingTables& tables)
+void Classifier::fillLayouts(SharingTables& tables, Sharing SharingTables::OfLayout::* column, Sharing ofLibrary, Sharing ofUnknown, Sharing ofLocal, const ScopedLambda<Sharing(Object)>& ofObject)
 {
     auto& rows = tables.layouts;
     BitVector isFollowed;
     // Link and the run time choose the layouts of copies, of parsed data and of what a plain function constructs.
-    Sharing ofAnyRecord = m_library;
-    Sharing ofAnyConstructed = m_library;
-    Sharing ofUnknownClass = m_unknown;
-    Sharing ofAnyObject = m_library;
+    Sharing ofAnyRecord = ofLibrary;
+    Sharing ofAnyConstructed = ofLibrary;
+    Sharing ofUnknownClass = ofUnknown;
+    Sharing ofAnyObject = ofLibrary;
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
         Object object(index);
         const ObjectData& data = m_flow.at(object);
-        Sharing sharing = sharingOfObject(object);
+        Sharing sharing = ofObject(object);
         if (data.layoutOfInstances)
             isFollowed.set(data.layoutOfInstances.index());
         if (data.kind == ObjectKind::Plain || data.isConstructed)
             raise(ofAnyObject, sharing);
         if (data.layout) {
             isFollowed.set(data.layout.index());
-            raise(rows[data.layout.index()].objects, sharing);
+            raise(rows[data.layout.index()].*column, sharing);
         } else if (data.kind == ObjectKind::Plain && !data.layoutOfInstances) {
             raise(ofAnyRecord, sharing);
             if (data.isConstructed)
@@ -1504,16 +1505,16 @@ void Classifier::fillLayouts(SharingTables& tables)
         }
         for (Object prototype : data.isConstructed ? prototypesOf(object) : std::span<const Object>()) {
             if (LayoutID layout = m_flow.at(prototype).layoutOfInstances)
-                raise(rows[layout.index()].objects, sharing);
+                raise(rows[layout.index()].*column, sharing);
             else if (m_flow.isUnknown(prototype))
                 raise(ofUnknownClass, sharing);
         }
     }
     for (const ObjectData& data : m_flow.objects) {
         if (data.layoutOfInstances && data.reach != Reach::Followed)
-            raise(rows[data.layoutOfInstances.index()].objects, ofUnknownClass);
+            raise(rows[data.layoutOfInstances.index()].*column, ofUnknownClass);
         if (data.layoutOfInstances && data.localReach != Reach::Followed)
-            raise(rows[data.layoutOfInstances.index()].objects, std::max(ofUnknownClass, m_local));
+            raise(rows[data.layoutOfInstances.index()].*column, std::max(ofUnknownClass, ofLocal));
     }
 
     for (uint32_t index = 0; index < rows.size(); ++index) {
@@ -1522,23 +1523,23 @@ void Classifier::fillLayouts(SharingTables& tables)
         bool isOfLibrary = layout.module && m_program.at(layout.module).flags.contains(ModuleFlags::IsLibrary);
         if (layout.isEnvironment()) {
             if (!isFollowed.get(index) || isOfLibrary)
-                raise(row.objects, isOfLibrary ? m_library : Sharing::Shared);
+                raise(row.*column, isOfLibrary ? ofLibrary : Sharing::Shared);
             continue;
         }
         if (layout.kind != LayoutKind::Instance)
-            raise(row.objects, ofAnyRecord);
+            raise(row.*column, ofAnyRecord);
         if (layout.has(LayoutFlags::IsConstructorFunction) || layout.has(LayoutFlags::IsOfCreatedObject))
-            raise(row.objects, ofAnyConstructed);
+            raise(row.*column, ofAnyConstructed);
         if (!isFollowed.get(index))
-            raise(row.objects, isOfLibrary ? std::max(ofUnknownClass, m_library) : ofAnyObject);
+            raise(row.*column, isOfLibrary ? std::max(ofUnknownClass, ofLibrary) : ofAnyObject);
     }
     for (const TaggedFamily& family : m_program.taggedFamilies) {
         for (const TaggedLayout& member : family.members)
-            raise(rows[member.layout.index()].objects, rows[family.maker.index()].objects);
+            raise(rows[member.layout.index()].*column, rows[family.maker.index()].*column);
     }
     for (size_t index : isFollowed) {
         for (LayoutID base = m_program.layouts[index].base; base; base = m_program.at(base).base)
-            raise(rows[base.index()].objects, rows[index].objects);
+            raise(rows[base.index()].*column, rows[index].*column);
     }
 }
 
@@ -1662,7 +1663,11 @@ void Classifier::fill(SharingTables& tables)
             appendFunctionsNamedBy(m_flow.facts, function, functions);
     }
     fillLibrary(tables, std::ranges::max(ofCalls));
-    fillLayouts(tables);
+    fillLayouts(tables, &SharingTables::OfLayout::objects, m_library, m_unknown, m_local, [&](Object object) { return sharingOfObject(object); });
+    fillLayouts(tables, &SharingTables::OfLayout::singleNames, Sharing::Confined, Sharing::Confined, Sharing::Confined, [&](Object object) {
+        bool isSharedAsWhole = m_flow.isUnknown(object) || at(object).isAlwaysShared || sharingOf(at(object).ofStorage | (at(object).all & readingUses)) == Sharing::Shared;
+        return isSharedAsWhole ? Sharing::Confined : sharingOfObject(object);
+    });
 }
 
 Wire::SourceLocation Classifier::locationOf(Step step)
@@ -1928,6 +1933,17 @@ static uint64_t keyOfLayoutForSharing(LayoutID layout, PropertyKeyID key)
 bool SharingTables::isHot(LayoutID layout, PropertyKeyID key) const
 {
     return key && (keysOfAtomics.get(key.index()) || fieldsUsedInProducts.contains(keyOfLayoutForSharing(layout, key)));
+}
+
+bool SharingFacts::sharesSingleNames(LayoutID layout) const
+{
+    return m_tables && !sharesEverything() && (layout.index() >= m_tables->layouts.size() || m_tables->layouts[layout.index()].singleNames == Sharing::Shared);
+}
+
+bool mayGuessTypesOfSharedLayout(const Program& program, const SharingFacts& sharing, LayoutID layout)
+{
+    LayoutKind kind = program.at(layout).kind;
+    return sharing.ofLayout(layout) == Sharing::Shared && !sharing.sharesSingleNames(layout) && (kind == LayoutKind::Instance || kind == LayoutKind::Record) && !isLibraryLayout(program, layout);
 }
 
 bool SharingFacts::expectsFreezing(LayoutID layout) const

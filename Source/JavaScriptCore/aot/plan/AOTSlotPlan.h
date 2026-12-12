@@ -143,6 +143,7 @@ struct PlannedLayout {
     std::optional<FieldIndex> environmentOfDeferredClosures;
     BitVector fieldsThatHoldRawValuesFromBirth;
     bool mayBearMark { false };
+    bool fieldsMayLeaveSlotsUnderLock { false };
     bool isFilledByInitializer { false };
     Vector<FieldIndex> fieldsHeldFilled;
 };

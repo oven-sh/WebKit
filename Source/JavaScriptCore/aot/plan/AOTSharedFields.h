@@ -63,6 +63,19 @@ inline bool isSharedInSomeReceiver(const Program& program, const auto& facts, co
     });
 }
 
+inline bool storeMayEmptySlot(const Program& program, const auto& slot)
+{
+    return slot.hasStorage() && !slot.holdsAccessor && traitsOf(slot.representation).hasAbsent && !fieldStaysInSlot(program, slot);
+}
+
+// A store of another type empties a typed slot with the other threads stopped, until that has been needed too often. From then on
+// (Instance::fieldsLeaveSlotsUnderLock) it takes only the lock, and every test fails that code would go on from to access the slot.
+// The one exception is a test whose word the read takes.
+inline bool mayLeaveSlotUnderLock(const Program& program, const auto& plannedLayout, const auto& slot)
+{
+    return plannedLayout.fieldsMayLeaveSlotsUnderLock && storeMayEmptySlot(program, slot);
+}
+
 // One load of such a slot tells whether it is filled, and with what. So a burst may read it, if the read takes the word of its test.
 inline bool isDeletedInSightAndReadInOneLoad(const Program& program, const auto& facts, const auto& plan, std::span<const LayoutID> receivers, PropertyKeyID key)
 {

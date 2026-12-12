@@ -301,6 +301,13 @@ private:
 
     Jump branchIfStructureChanged() { return jit.branch32(CCallHelpers::NotEqual, header, Address(receiver, JSCell::structureIDOffset())); }
 
+    // The field may have moved to the extra properties, which changes the structure first.
+    void validateEmptySlot()
+    {
+        CellLockAssembler::acquireFence(jit);
+        slowPath.append(branchIfStructureChanged());
+    }
+
     void validateT10()
     {
         slowPath.append(CellLockAssembler::branchIfLockedOrStructureChanged(jit, receiver, header, T10));
@@ -576,6 +583,7 @@ void Access::read(RunsCode runsCode)
         readFieldAndReturn(jit, { .field = locateField(slot, exits.isAbsent), .value = T10, .result = receiver, .number = number, .numberScratch = numberScratch }, exits);
         slowPath.append(exits.cannot);
         exits.isAbsent.link(&jit);
+        validateEmptySlot();
     };
 
     if (hasOtherThis()) {
@@ -1231,6 +1239,7 @@ void Access::test(PresenceQuestion question)
         JumpList isEmpty;
         branchOnFieldPresence(jit, locateField(slot, slowPath), T10, isPresent, isEmpty, slowPath);
         isEmpty.link(&jit);
+        validateEmptySlot();
         slowPath.append(slot.branchIfFlag(jit, Slot::isOutOfLine));
         isAbsent.append(slot.branchIfFlag(jit, Slot::absentIsUndefined));
         slowPath.append(jit.jump());
@@ -1380,62 +1389,77 @@ void generateTryAtomicOnField(StubAssembler& jit)
     for (unsigned index = 2; index < numberOfArguments; ++index)
         failed.append(jit.branchIfNotInt32(jit.operand(index)));
 
-    static_assert(hasOneBitSet(sizeof(VMState::atomicFields)) && hasOneBitSet(sizeof(VMState::AtomicField)));
-    const ptrdiff_t table = VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, atomicFields);
+    static_assert(hasOneBitSet(AtomicField::numberInTable) && hasOneBitSet(sizeof(AtomicField)));
     jit.load32(Address(object, JSCell::structureIDOffset()), scratch);
     const GPRReg position = current;
-    const Address keyOfEntry(slot, table + OBJECT_OFFSETOF(VMState::AtomicField, key));
+    const Address keyOfEntry(slot, OBJECT_OFFSETOF(AtomicField, key));
     CCallHelpers::JumpList isOtherEntry;
     jit.xor32(key, scratch, position);
     CCallHelpers::Label probe = jit.label();
-    jit.and32(TrustedImm32(sizeof(VMState::atomicFields) - sizeof(VMState::AtomicField)), position, slot);
-    jit.addPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), slot);
+    jit.and32(TrustedImm32((AtomicField::numberInTable - 1) * sizeof(AtomicField)), position, slot);
+    jit.addPtr(AOT_OWNERSHIP_WORD(atomicFields), slot);
     isOtherEntry.append(jit.branchPtr(CCallHelpers::NotEqual, key, keyOfEntry));
-    isOtherEntry.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(slot, table + OBJECT_OFFSETOF(VMState::AtomicField, structureID))));
-    jit.load32(Address(slot, table + OBJECT_OFFSETOF(VMState::AtomicField, offset)), slot);
-    jit.addPtr(object, slot);
+    isOtherEntry.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(slot, OBJECT_OFFSETOF(AtomicField, structureID))));
+    jit.load32(Address(slot, OBJECT_OFFSETOF(AtomicField, offset)), slot);
 
-    if (operation == AtomicOnField::Load) {
+    auto performAndReturn = [&](bool isNarrow) {
+        const Address word(slot);
+        auto failIfMarker = [&](GPRReg integer) { failed.append(jit.branch32(CCallHelpers::LessThan, integer, TrustedImm32(minInlineInt32))); };
+        jit.addPtr(object, slot);
+        if (operation == AtomicOnField::Load) {
 #if CPU(X86_64)
-        jit.load64(Address(slot), current);
+            isNarrow ? jit.load32(word, current) : jit.load64(word, current);
 #else
-        jit.loadAcq64(Address(slot), current);
+            isNarrow ? jit.loadAcq32(word, current) : jit.loadAcq64(word, current);
 #endif
-    } else {
-        failed.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(orderWordIsFrozen)));
+            if (isNarrow)
+                failIfMarker(current);
+        } else {
+            failed.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(orderWordIsFrozen)));
 #if CPU(X86_64)
-        jit.load64(Address(slot), current);
-        CCallHelpers::Label retry = jit.label();
+            isNarrow ? jit.load32(word, current) : jit.load64(word, current);
+            CCallHelpers::Label retry = jit.label();
 #else
-        CCallHelpers::Label retry = jit.label();
-        jit.loadLinkAcq64(Address(slot), current);
+            CCallHelpers::Label retry = jit.label();
+            isNarrow ? jit.loadLinkAcq32(word, current) : jit.loadLinkAcq64(word, current);
 #endif
-        failed.append(jit.branchIfNotInt32(current));
-        CCallHelpers::JumpList isDone;
-        GPRReg next = jit.operand(numberOfArguments - 1);
-        if (operation == AtomicOnField::CompareExchange)
-            isDone.append(jit.branch64(CCallHelpers::NotEqual, current, jit.operand(2)));
-        else if (operation == AtomicOnField::Add || operation == AtomicOnField::Sub) {
-            jit.move(current, scratch);
-            failed.append(operation == AtomicOnField::Add ? jit.branchAdd32(CCallHelpers::Overflow, next, scratch) : jit.branchSub32(CCallHelpers::Overflow, next, scratch));
-            boxInt32(jit, scratch, scratch);
-            next = scratch;
+            isNarrow ? failIfMarker(current) : failed.append(jit.branchIfNotInt32(current));
+            CCallHelpers::JumpList isDone;
+            GPRReg next = jit.operand(numberOfArguments - 1);
+            if (operation == AtomicOnField::CompareExchange)
+                isDone.append(jit.branch32(CCallHelpers::NotEqual, current, jit.operand(2)));
+            else if (operation == AtomicOnField::Add || operation == AtomicOnField::Sub) {
+                jit.move(current, scratch);
+                failed.append(operation == AtomicOnField::Add ? jit.branchAdd32(CCallHelpers::Overflow, next, scratch) : jit.branchSub32(CCallHelpers::Overflow, next, scratch));
+                if (!isNarrow)
+                    boxInt32(jit, scratch, scratch);
+                next = scratch;
+            }
+            if (isNarrow)
+                failIfMarker(next);
+#if CPU(X86_64)
+            (isNarrow ? jit.branchAtomicStrongCAS32(CCallHelpers::Failure, current, next, word) : jit.branchAtomicStrongCAS64(CCallHelpers::Failure, current, next, word)).linkTo(retry, &jit);
+#else
+            const GPRReg status = jit.reuseScratch(StubRegister::T10);
+            isNarrow ? jit.storeCondRel32(next, word, status) : jit.storeCondRel64(next, word, status);
+            jit.branchTest32(CCallHelpers::NonZero, status).linkTo(retry, &jit);
+#endif
+            if (operation == AtomicOnField::Store)
+                jit.move(next, current);
+            isDone.link(&jit);
         }
-#if CPU(X86_64)
-        jit.branchAtomicStrongCAS64(CCallHelpers::Failure, current, next, Address(slot)).linkTo(retry, &jit);
-#else
-        const GPRReg status = jit.allocateScratch(StubRegister::T10);
-        jit.storeCondRel64(next, Address(slot), status);
-        jit.branchTest32(CCallHelpers::NonZero, status).linkTo(retry, &jit);
-#endif
-        if (operation == AtomicOnField::Store)
-            jit.move(next, current);
-        isDone.link(&jit);
-    }
-    jit.returnToCaller();
+        if (isNarrow)
+            boxInt32(jit, current, current);
+        jit.returnToCaller();
+    };
+    CCallHelpers::Jump isNarrow = jit.branchTest32(CCallHelpers::NonZero, slot, TrustedImm32(AtomicField::isNarrow));
+    performAndReturn(false);
+    isNarrow.link(&jit);
+    jit.and32(TrustedImm32(~AtomicField::isNarrow), slot);
+    performAndReturn(true);
 
     isOtherEntry.link(&jit);
-    jit.add32(TrustedImm32(sizeof(VMState::AtomicField)), position);
+    jit.add32(TrustedImm32(sizeof(AtomicField)), position);
     jit.branchTestPtr(CCallHelpers::NonZero, keyOfEntry).linkTo(probe, &jit);
     failed.link(&jit);
     jit.move(TrustedImm32(0), current);

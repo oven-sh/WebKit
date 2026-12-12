@@ -325,6 +325,7 @@ and outgrown buffers stay, so a reader that loads the capacity first stays insid
 
 Compiled code finds a short substring by its characters, and `map.get(text.slice(a, b))` makes no string. The stub returns the value, since a
 place in the table means nothing once it has let go. A substring cannot count its own hits, so a thread resolves the key of one hit in 127.
+Any other short rope is written to the stack first, so that the search alone is in the section, and resolved afterwards.
 
 A `WeakRef` has room for the job of one thread, the one that made it. Any other thread keeps the targets it has read in a set of its
 own until its job ends. A `FinalizationRegistry` calls back on the thread that made it, and on the main thread once that has ended.
@@ -450,8 +451,8 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 - A field that a definition may give other attributes is accessed by name too (`fieldIsMovedUnderLock`). It moves under the lock, and its slot is emptied last. No cache takes that empty
   slot for an absent property, so reads of one that is absent are slower, and `Atomics` lock. A definition on an unknown object counts for every field of that name, unless it looks like the setup of a function,
   an error, a prototype or exports, or the field is used by `Atomics` or in arithmetic loops. Under a computed key, only a descriptor of flags alone counts.
-- A slot of a shared layout is held only to a type that is proven, so every value fits. The price is that a slot without a type is not narrow.
-  The exception is a function declared in a `Container`: the first store of another value to its field stops the others.
+- A slot of a shared layout is held to a type that is proven or, [with a way out](#typed-slots), to one that is declared. A slot without a type is not narrow.
+  The first store of another value to the field of a function declared in a `Container` stops the others.
 - An object of a `ReadOnly` layout is changed only while one thread has it. So is a literal whose accessor replaces a field that it has spread.
 
 These still stop the others once for each object that may be shared: an unexpected redefinition of a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
@@ -480,8 +481,23 @@ Why the short ways of those stubs are safe:
 - **Without a slot**, a stub goes up the chain, one object at a time. It searches a table that is no dictionary's without a lock, since that never changes, and afterwards needs
   the object to be unlocked and the holder to have the same structure. It searches a dictionary under the lock, and only that of the receiver. A key whose text is no atom names no property.
 - **Elements** of anything but a vector are found under the lock. An object that has had elements never looks as if it had not, so a prototype without any needs no lock.
-- **The owner's stores** test the structure inside the section. Adjacent stores that create fields share a section, and each still has its order word behind it.
+- **The owner's stores** test the structure inside the section. Adjacent stores that create fields share a section, and each still has its order word behind it. The order word that they test for
+  is the one that the walk would test in front of them for one thread (`likelyOrderWordAfter`).
+- **A new extension** from `TryPutSharedSlotOrAdd` is unknown to the collector until the barrier behind the store, which is why that runs for any value. No poll comes between them, and the operation runs it before it waits for the lock.
 - **The first property of a closure** is the one step above, which fails if the closure is locked or has another structure.
+
+### Typed slots
+
+A declared type can be wrong, and a value of another type moves its field to the extra properties. The first such stores stop the other threads. After 64 in a row, or
+at more than ten a second, the last stop sets `fieldsLeaveSlotsUnderLock` in every `Instance`, for good, and a move takes only the object's lock.
+
+- A read that loads the slot once and finds it filled needs nothing more. Every other access in line is behind a test that fails once the byte is set, and then goes by name.
+  The byte changes only in a stop, so nothing has to be ordered. `checkSlotStaysFilled()` checks that for each access, and the unit is compiled closed otherwise.
+- Stubs and C++ store under the lock, in a section or by a compare-and-swap. The mover changes the order word and the structure, fences, and then empties the slot.
+  A reader that finds it empty has a load fence and looks at one of those again.
+- A move changes the whole object, so a layout gets no declared types if the analysis shares only some names of one of its objects (`sharesSingleNames()`).
+  Nor do private fields, the library's layouts, and names under which the program stores an `any` in an `any`.
+- A prototype, and an operation of `Atomics` whose result does not fit, still stop the others for each object.
 
 ## Arrays and collections in compiled code
 
@@ -496,7 +512,7 @@ Where the library tests for an element and then reads it unchecked, as `map()` a
 the storage is kept over a callback. The entries of `indexOf()`, `includes()`, `slice()`, `shift()`, `unshift()`, `reverse()` and `splice()` are
 stubs that lock, and that of `concat()` is one section. `sort()` of a few flat strings is one step under the lock. With `(a, b) => a - b` it sorts a copy and puts that back, as with any comparator.
 Others find, insert and delete keys of a `Map` or a `Set` under the lock. A step through one takes no lock, and looks afterwards whether the table is unlocked and live.
-Only the first locks, to mark the table as walked. The step of an iterator object locks the iterator, and reads what that walks without a lock.
+Only the first locks, to mark the table as walked. So the owner can `clear()` a table in a section until then. The step of an iterator object locks the iterator, and reads what that walks without a lock.
 Spread, destructuring and calls with a list use the stubs for one thread, with one operand locked (`LockOfOperand`). The other has to be a literal that no other thread has.
 `f(...list)` makes no copy: the stub of the call locks the list, and lets go before it calls.
 Everything else is left to an operation or
@@ -834,6 +850,9 @@ operations are optimized as in a program without threads, and so are shared ones
 - **Walk** (`aot/walk/AOTWalkSharing.h`). Around a shared operation the state forgets what it touches, and the loops around count that as written. Its stores
   are not undone for an iteration to run again. What is built for it says `isShared()`. It asks the guards of classes again, even if its holder is new.
   Only a store that directly follows a store to a slot of the same object keeps that one's tests (`isInRunOfStores()`).
+  In `a.name === b.name && a.rare` the slot may be tested before the strings are compared, by tests that stand alone as the read would (`testAheadOfRead()`).
+  A read of a field takes the value of the same read in front of it if no other access of memory, no poll and no loop head lies on any way between them (`findSharedReadJustMade()`).
+  That is one of the orders in which the two loads could have run anyway, on any processor.
 - **The ledger.** Many optimizations look ahead in the input, and a new one need not know of threads to be safe. The walk notes what is built for another
   operation than the one being walked, and which shared accesses took an address, a position or an older answer. If a shared access has not stood alone,
   the unit is walked again: that operation without guesses, then as written; that loop built once, then taken to do anything; at last the whole unit closed.

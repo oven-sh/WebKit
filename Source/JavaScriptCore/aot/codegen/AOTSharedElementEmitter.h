@@ -59,6 +59,12 @@ public:
     ValueID testInFrontOfSlotRead(ValueID read) const;
     // Another thread may store undefined in a slot that has been found to hold its declared type. So the test loads it for the read.
     bool loadsSlotOnce(const ValueContext& testOrRead);
+    // See mayLeaveSlotUnderLock().
+    bool slotMayBeEmptiedUnderLock(const Operation& access, LayoutSetID receivers);
+    bool testKeepsWordForRead(ValueID test);
+    bool failsOnceSlotsAreEmptiedUnderLock(ValueID test);
+    Condition emptyingSlotStopsThreads();
+    void checkSlotStaysFilled(const ValueContext& access);
     void keepSlotLoadedByTest(const ValueContext& test, Operand);
     std::optional<Operand> slotLoadedByTestOf(const ValueContext& read);
     void checkSlotIsLoadedOnce(const ValueContext& testOrRead, unsigned firstMachineOperation);
@@ -121,6 +127,7 @@ private:
     void generateLength(const ValueContext&);
     void generateRead(const ValueContext&);
     void generateStep(const ValueContext&);
+    void reserveTableCapacity(const ValueContext&);
     bool tryAppendUnderOneLock(const ValueContext&);
     void generateDestructuring(const ValueContext&);
     void generatePush(const InlineCall&);
