@@ -45,6 +45,7 @@ void HelpingThreads::Assists::open()
     m_startOfRound = MonotonicTime::now();
     m_lengthOfLastRound = Seconds::infinity();
     m_timeOfThreads = 0_s;
+    m_collectorThreadWaitsForRoots = false;
     m_endOfLastRound = std::nullopt;
     m_isReadyForPause.store(false);
     divideCores();
@@ -76,8 +77,9 @@ size_t HelpingThreads::Assists::divideCores()
 {
     size_t cores = WTF::numberOfProcessorCores();
     VMGroup& group = *m_collector.m_group;
-    size_t allocating = std::min(group.numberOfThreadsThatAllocate(), cores);
-    m_numberOfAllocatingThreads.store(allocating, std::memory_order_relaxed);
+    auto [running, blocked] = group.countThreadsThatAllocate();
+    size_t allocating = std::min(running + blocked, cores);
+    m_numberOfThreadsToAnswer.store(std::min(running, cores), std::memory_order_relaxed);
     size_t allowed = group.bytesAllowedPerCycle();
     bool markersAreBehind = group.bytesAllocatedThisCycle() > allowed + std::max<size_t>(allowed / 8, 16 * MB);
     m_threadsMark.store(leavesFewCores(allocating) || markersAreBehind, std::memory_order_relaxed);
@@ -170,6 +172,8 @@ void HelpingThreads::Assists::stopBeingMarker(SlotVisitor& visitor, Seconds spen
     Locker locker { m_collector.m_markingMutex };
     m_availableVisitors.append(&visitor);
     m_timeOfThreads += spent;
+    if (mayHaveSharedWork() && std::exchange(m_collectorThreadWaitsForRoots, false))
+        wakeCollectorThread();
     if (!--m_collector.m_numberOfActiveParallelMarkers)
         m_collector.m_markingConditionVariable.notifyAll();
 }
@@ -218,7 +222,7 @@ bool HelpingThreads::Assists::isReadyForPause()
         return false;
 
     MonotonicTime now = MonotonicTime::now();
-    unsigned allocating = m_numberOfAllocatingThreads.load(std::memory_order_relaxed);
+    unsigned allocating = m_numberOfThreadsToAnswer.load(std::memory_order_relaxed);
     if (!m_endOfLastRound) {
         bool isLast = !allocating;
         if (m_round.load()) {
@@ -251,38 +255,67 @@ bool HelpingThreads::Assists::tryBecomeConductor()
     return true;
 }
 
+void HelpingThreads::Assists::wakeCollectorThread()
+{
+    MutexLocker locker(m_wakeMutex);
+    m_shouldWake = true;
+    m_wakeCondition.signal();
+}
+
+void HelpingThreads::Assists::pauseIsOverdue()
+{
+    if (!m_isOpen)
+        return;
+    wakeCollectorThread();
+    Locker locker { m_collector.m_markingMutex };
+    m_collector.m_markingConditionVariable.notifyAll();
+}
+
+// Lets a thread become the conductor. The timeout is only for threads that stop allocating, and may take a whole tick of the clock.
+void HelpingThreads::Assists::standAside()
+{
+    {
+        Locker locker { *m_collector.m_threadLock };
+        m_collectorThreadStandsAside = true;
+    }
+    {
+        MutexLocker locker(m_wakeMutex);
+        if (!m_shouldWake)
+            m_wakeCondition.timedWait(m_wakeMutex, WallTime::now() + 2_ms);
+        m_shouldWake = false;
+    }
+    Locker locker { *m_collector.m_threadLock };
+    m_collectorThreadStandsAside = false;
+}
+
 bool HelpingThreads::Assists::conduct(SlotVisitor& visitor)
 {
     while (!m_isReadyForPause.load() && !m_collector.m_scheduler->shouldStop()) {
         size_t spare = divideCores();
         m_helpingThreads.limitMarkers(spare ? spare - 1 : 0);
-        if (!spare) {
-            // If this finds it ready, a thread has until the end of the wait to conduct the pause.
-            isReadyForPause();
-            Locker locker { *m_collector.m_threadLock };
-            m_collectorThreadStandsAside = true;
-            m_collectorThreadCondition.waitFor(*m_collector.m_threadLock, 2_ms);
-            m_collectorThreadStandsAside = false;
-            return false;
-        }
-
-        {
-            Locker locker { m_collector.m_markingMutex };
-            ++m_collector.m_numberOfActiveParallelMarkers;
-        }
-        mark(visitor, MonotonicTime::now() + 1_ms);
-        visitor.donateAll();
-        {
+        if (spare) {
+            {
+                Locker locker { m_collector.m_markingMutex };
+                ++m_collector.m_numberOfActiveParallelMarkers;
+            }
+            mark(visitor, MonotonicTime::now() + 1_ms);
+            visitor.donateAll();
             Locker locker { m_collector.m_markingMutex };
             --m_collector.m_numberOfActiveParallelMarkers;
-            if (mayHaveSharedWork())
+            if (mayHaveSharedWork() || m_collector.m_scheduler->shouldStop())
                 continue;
-            if (m_collector.m_numberOfActiveParallelMarkers)
-                m_collector.m_markingConditionVariable.waitFor(m_collector.m_markingMutex, 2_ms);
-            else if (m_endOfLastRound || (m_round.load() && m_numberOfAnswers.load() < m_numberOfAllocatingThreads.load()))
-                m_collector.m_markingConditionVariable.waitFor(m_collector.m_markingMutex, 200_us);
+            if (m_collector.m_numberOfActiveParallelMarkers) {
+                // Until one of them shares work, the last is done, or pauseIsOverdue().
+                m_collector.m_markingConditionVariable.wait(m_collector.m_markingMutex);
+                continue;
+            }
+            m_collectorThreadWaitsForRoots = true;
         }
-        isReadyForPause();
+        // Without a core of its own, this thread gives the others the first chance to conduct the pause.
+        if (isReadyForPause() && spare)
+            break;
+        standAside();
+        return false;
     }
     m_collector.m_pauseTriesToFinish = m_isReadyForPause.load();
     return true;

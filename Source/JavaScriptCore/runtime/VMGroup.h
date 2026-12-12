@@ -227,7 +227,8 @@ public:
     void resumeAfterPause(bool endsCollection);
     size_t numberOfThreadsThatWereRunning() const;
     size_t bytesExpectedToBeMarked(CollectionScope) const;
-    size_t numberOfThreadsThatAllocate();
+    // Those that are running, and those that are blocked.
+    std::pair<size_t, size_t> countThreadsThatAllocate();
     bool someThreadMayBeSlowToStop();
     bool heapIsSmall() const;
     bool mostOfEdenSurvives() const;

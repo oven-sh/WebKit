@@ -837,15 +837,21 @@ size_t VMGroup::numberOfThreadsThatWereRunning() const
 }
 
 // One that has only just blocked is likely to be in a system call that keeps its core.
-size_t VMGroup::numberOfThreadsThatAllocate()
+std::pair<size_t, size_t> VMGroup::countThreadsThatAllocate()
 {
     MonotonicTime now = MonotonicTime::now();
+    size_t running = 0;
+    size_t blocked = 0;
     Locker locker { m_lock };
-    return std::ranges::count_if(m_members, [&](VMGroupMember* member) {
+    for (VMGroupMember* member : m_members) {
         uint8_t state = member->m_state.loadRelaxed();
-        bool isBlocked = (state & stoppedBits) && !(state & waitsToRun);
-        return now - member->m_timeOfLastReport.load(std::memory_order_relaxed) < (isBlocked ? 3_ms : 15_ms);
-    });
+        Seconds silence = now - member->m_timeOfLastReport.load(std::memory_order_relaxed);
+        if ((state & stoppedBits) && !(state & waitsToRun))
+            blocked += silence < 3_ms;
+        else
+            running += silence < 15_ms;
+    }
+    return { running, blocked };
 }
 
 // A thread that was allocating a moment ago and has fallen silent is likely to be in a page fault, in a long operation or without
@@ -1204,8 +1210,8 @@ bool VMGroup::reportAllocation(VM& vm)
             // Unless there are stragglers, the collector is waiting for a core. Its next stop ends by letting this thread go.
             if (collectorWaitsForStragglers())
                 member.m_bytesNotPaced += bytes;
-            else
-                member.m_state.exchangeOr(wantedForCollection);
+            else if (!(member.m_state.exchangeOr(wantedForCollection) & wantedForCollection))
+                vm.heap.collector().m_helpingThreads->assists().pauseIsOverdue();
         }
     }
     member.m_mayAssist = m_hasThreads && vm.heap.objectSpace().isMarking();

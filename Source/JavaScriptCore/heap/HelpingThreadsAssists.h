@@ -6,8 +6,7 @@
 #pragma once
 
 #include "HelpingThreads.h"
-#include <wtf/Condition.h>
-#include <wtf/Lock.h>
+#include <wtf/ThreadingPrimitives.h>
 
 namespace JSC {
 
@@ -33,7 +32,9 @@ public:
 
     // For the conductor. Returns whether a pause comes next. If not, the caller may no longer be the conductor.
     bool conduct(SlotVisitor&);
-    void wakeCollectorThread() { m_collectorThreadCondition.notifyOne(); }
+    // For the threads of the group.
+    void wakeCollectorThread();
+    void pauseIsOverdue();
 
     void log() const;
 
@@ -46,16 +47,18 @@ private:
     bool mayHaveSharedWork() const;
     bool isReadyForPause();
     bool tryBecomeConductor();
+    void standAside();
 
     HelpingThreads& m_helpingThreads;
     Collector& m_collector;
     bool m_isOpen { false };
     std::atomic<bool> m_threadsMark { false };
-    std::atomic<unsigned> m_numberOfAllocatingThreads { 0 };
+    std::atomic<unsigned> m_numberOfThreadsToAnswer { 0 };
     std::atomic<unsigned> m_round { 0 };
 
     // Under Collector::m_markingMutex.
     Vector<SlotVisitor*> m_availableVisitors;
+    bool m_collectorThreadWaitsForRoots { false };
     std::atomic<unsigned> m_numberOfAnswers { 0 };
     MonotonicTime m_startOfRound;
     Seconds m_lengthOfLastRound;
@@ -65,7 +68,11 @@ private:
 
     // Under Collector::m_threadLock.
     bool m_collectorThreadStandsAside { false };
-    Condition m_collectorThreadCondition;
+
+    // Not a Condition, which on Windows spins through the last millisecond of every timed wait.
+    ThreadCondition m_wakeCondition;
+    Mutex m_wakeMutex;
+    bool m_shouldWake { false };
 };
 
 } // namespace JSC
