@@ -159,11 +159,12 @@ void BurstEmitter::pause(const ValueContext& guard, bool mayStop, BlockEdge ende
         using Load = std::pair<ValueID, LValue>;
         return generator().dominates(m_code.blockOf(read), guard.block()) && std::ranges::contains(loads, read, &Load::first) && !loads.contains(Load { read, nullptr });
     };
-    if (!std::ranges::all_of(watched, canBeMadeAgain))
+    auto isLookup = [&](ValueID read) { return m_code.at(read).opcode == Opcode::GetValueAtSiteOrAbsent; };
+    // A list that is lent may be lost, as at a stop. Between stretches `ended` leads to code that still relies on it.
+    if (!std::ranges::all_of(watched, canBeMadeAgain) || (!mayStop && watched.containsIf(isLookup)))
         return require(m_out.opaque(m_out.booleanFalse));
     Machine::DeclaredAccessesSuspension suspension(m_out);
     auto bitsOf = [&](LValue value) { return value->type() == Machine::Double ? m_out.bitCast(value, Machine::Int64) : value; };
-    auto isLookup = [&](ValueID read) { return m_code.at(read).opcode == Opcode::GetValueAtSiteOrAbsent; };
     if (watched.containsIf(isLookup)) {
         LValue areUnchanged = ask(LoopHolds::Pause::LendLists);
         for (ValueID read : watched) {
