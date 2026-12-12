@@ -1,5 +1,21 @@
 #include "MimallocDomains.h"
 
+#if BUSE(MIMALLOC) && BOS(WINDOWS)
+
+#include <chrono>
+#include <thread>
+
+namespace bmalloc {
+
+void MimallocDomains::waitForMemory()
+{
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+}
+
+} // namespace bmalloc
+
+#endif // BUSE(MIMALLOC) && BOS(WINDOWS)
+
 #if BUSE(HARDENED_MALLOC)
 
 #include "CryptoRandom.h"
