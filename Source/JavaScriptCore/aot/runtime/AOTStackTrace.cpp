@@ -457,6 +457,12 @@ struct FramesAboveRun {
     bool exist { false };
 };
 
+// Frames are skipped up to the one that constructed this closure, as where Error is made under the new.target of a heir.
+static ALWAYS_INLINE bool isConstructOfFunctionToSkip(JSCell* functionToSkip, FunctionID constructed)
+{
+    return functionToSkip && constructed && isClosureOf(functionToSkip, constructed);
+}
+
 static ALWAYS_INLINE void countLogicalFrame(FunctionID function, TraceVisibility visibility, bool isTailDeleted, ShownFrameFilter& filter, CapturedRun& run, JSCell*& lastConstructorToSkip, bool isInnermostOfRun)
 {
     bool isShown = filter.shows(visibility, isTailDeleted);
@@ -545,7 +551,7 @@ static ALWAYS_INLINE void captureRun(VM& vm, RunWalk& walk, CapturedRun& run, si
         bool isAtEnd = walk.isAtEnd();
         if (isAtEnd ? walk.runEnd().isConstruct : walk.site().site.isConstruct()) {
             FunctionID constructed = isAtEnd ? walk.runEnd().constructedFunction() : walk.constructedFunction();
-            if (constructed && lastConstructorToSkip && isClosureOf(lastConstructorToSkip, constructed))
+            if (isConstructOfFunctionToSkip(lastConstructorToSkip, constructed))
                 lastConstructorToSkip = nullptr;
             if (isAtEnd && !constructed) {
                 if (walk.runEnd().constructs(walk.image().rootFunctionOf(outermostCode.index())))
@@ -938,7 +944,7 @@ public:
         if (!handOn())
             return false;
         if (!isOfConstructedFunction(m_hiddenBehindTailCall)) {
-            if (constructed && m_lastToSkip && *m_lastToSkip && isClosureOf(*m_lastToSkip, constructed))
+            if (m_lastToSkip && isConstructOfFunctionToSkip(*m_lastToSkip, constructed))
                 *m_lastToSkip = nullptr;
             return true;
         }
@@ -1180,8 +1186,12 @@ static NEVER_INLINE IterationStatus appendFunctionWhoseThisTheAdapterMakes(VM& v
 IterationStatus appendShownFramesOfRun(VM& vm, CompiledFrameIterator& frames, ShownFrameFilter& filter, WTF::Vector<StackFrame>& results, RunListing& listing)
 {
     if (frames.isAtEnd()) {
-        if (frames.runEnd().makesThis) [[unlikely]]
-            return appendFunctionWhoseThisTheAdapterMakes(vm, frames.runEnd(), filter, results, listing);
+        const CompiledFrameIterator::RunEnd& runEnd = frames.runEnd();
+        if (runEnd.makesThis) [[unlikely]]
+            return appendFunctionWhoseThisTheAdapterMakes(vm, runEnd, filter, results, listing);
+        // A run with no frame of its own, as where the constructor tail-called a host function: listing goes on below the construct.
+        if (listing.caller && isConstructOfFunctionToSkip(listing.caller, runEnd.constructedFunction()))
+            listing.caller = nullptr;
         return IterationStatus::Continue;
     }
     if (frames.isAmongFramesThatWait())
