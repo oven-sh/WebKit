@@ -279,6 +279,14 @@ static ALWAYS_INLINE void makeTypePartsCanonical(TypeParts& parts)
         parts.seeds = { };
 }
 
+NEVER_INLINE const Type& TypeArena::recordOutsideFrozenTable(TypeID id) const
+{
+    uint32_t positionInThread = id.bits() - (static_cast<uint32_t>(IDHome::Thread) << idHomeShift);
+    if (positionInThread < m_types.size())
+        return m_types[positionInThread];
+    return m_table.typeKeptAt(id);
+}
+
 TypeArena::TypeArena(TypeTable& table, ArenaKeeps keeps)
     : m_table(table)
     , m_keeps(keeps)
