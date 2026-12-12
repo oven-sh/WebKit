@@ -9301,7 +9301,7 @@ void WriterOfLinkLayouts::appendFields()
         for (uint32_t place = 0; place < names.size(); ++place)
             placesByWorth.append(place);
         AOT::stableSort(placesByWorth, std::ranges::greater { }, [&](uint32_t place) {
-            return names[place].isRequiredByTypeOfThis();
+            return 2 * names[place].isRequiredByTypeOfThis() + (m_program.usesThreads && names[place].isRequiredBySomeWrittenType);
         });
         placesKept.shrink(0);
         numberOutOfLine = 0;
