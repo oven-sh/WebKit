@@ -16,6 +16,7 @@
 #include "AOTImageText.h"
 #include "AOTInstance.h"
 #include "AOTKeyedLookup.h"
+#include "AOTObjectModel.h"
 #include "AOTOperationArguments.h"
 #include "AOTOperationScope.h"
 #include "AOTProgramStatics.h"

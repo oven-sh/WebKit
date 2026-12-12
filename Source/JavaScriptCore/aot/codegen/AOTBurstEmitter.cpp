@@ -16,6 +16,7 @@
 #include "AOTSharedElementEmitter.h"
 #include "AOTStubsOwnership.h"
 #include "AOTStubsSharedProperties.h"
+#include "AOTSweep.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "LoopHolds.h"
 
