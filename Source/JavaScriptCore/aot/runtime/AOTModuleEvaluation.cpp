@@ -1359,13 +1359,15 @@ bool Modules::isBegunForStatement(ModuleID moduleOrFacade) const
     return facade && status(*facade) == ModuleStatus::Evaluating;
 }
 
+bool Modules::isEvaluatingModuleOrFileBehind(ModuleID moduleOrFacade) const
+{
+    return status(moduleOrFacade) == ModuleStatus::Evaluating || status(fileOf(moduleOrFacade)) == ModuleStatus::Evaluating;
+}
+
 std::optional<ModuleID> Modules::evaluatingModuleOrFacade(const EagerLoad& load) const
 {
-    auto isBeingEvaluated = [&](ModuleID moduleOrFacade) {
-        return status(moduleOrFacade) == ModuleStatus::Evaluating || status(fileOf(moduleOrFacade)) == ModuleStatus::Evaluating;
-    };
     if (load.moduleOrFacade)
-        return isBeingEvaluated(*load.moduleOrFacade) ? load.moduleOrFacade : std::nullopt;
+        return isEvaluatingModuleOrFileBehind(*load.moduleOrFacade) ? load.moduleOrFacade : std::nullopt;
     for (const ModuleRequestData& request : m_table.requests(load.root)) {
         if (request.isRequire)
             continue;
@@ -1375,10 +1377,17 @@ std::optional<ModuleID> Modules::evaluatingModuleOrFacade(const EagerLoad& load)
                 break;
             continue;
         }
-        if (isBeingEvaluated(imported))
+        if (isEvaluatingModuleOrFileBehind(imported))
             return imported;
     }
     return std::nullopt;
+}
+
+std::optional<ModuleID> Modules::evaluatingRequestOfRoot(EagerLoad& load) const
+{
+    if (!load.runningRequestOfRoot || !isEvaluatingModuleOrFileBehind(*load.runningRequestOfRoot))
+        load.runningRequestOfRoot = evaluatingModuleOrFacade(load);
+    return load.runningRequestOfRoot;
 }
 
 bool Modules::shouldDeferAsyncLoad(ModuleID moduleOrFacade) const
@@ -6510,8 +6519,10 @@ bool Modules::tryRecordOrdinaryRequire(ModuleID target, ModuleID referrer)
         return false;
     if (m_recordedRequireIndex) [[unlikely]]
         m_recordedRequireIndex->addRequire(pair);
-    noteRequireOfFile(target);
-    if (firstRequirerOf(target) || (required && required->firstUncompiledRequirer) || wasRequestedByLoader(target))
+    bool isRequestedByLoader = wasRequestedByLoader(target);
+    if (!isRequestedByLoader)
+        m_filesLoadedByRequire.set(target.index());
+    if (isRequestedByLoader || firstRequirerOf(target) || (required && required->firstUncompiledRequirer))
         return true;
     setFirstRequirerOf(target, referrer);
     m_firstRequires.append({ referrer, target });
@@ -6771,10 +6782,17 @@ bool Modules::wasRequestedByLoader(ModuleID file)
 
 bool Modules::wasRequestedByLoad(EagerLoad& load, ModuleID file)
 {
-    std::optional<ModuleID> running = evaluatingModuleOrFacade(load);
+    if (load.moduleOrFacade == load.root) {
+        if (file != fileOf(load.root) || !isEvaluatingModuleOrFileBehind(*load.moduleOrFacade))
+            return false;
+        load.requested.ensureSize(m_table.size());
+        load.requested.quickSet(file.index());
+        return true;
+    }
+    std::optional<ModuleID> running = evaluatingRequestOfRoot(load);
     if (!running)
         return false;
-    if (load.requested.isEmpty()) {
+    if (!std::exchange(load.hasBegunToCollectRequests, true)) {
         load.requested.ensureSize(m_table.size());
         load.requested.quickSet(fileOf(load.root).index());
         load.nextLevelImporters.append(load.root);

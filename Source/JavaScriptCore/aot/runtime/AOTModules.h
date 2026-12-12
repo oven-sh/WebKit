@@ -2846,9 +2846,11 @@ private:
         size_t jobCountBeforeModule { 0 };
         bool runsBeforeLoaderSteps { false };
         std::optional<ModuleID> transferredModule { };
+        std::optional<ModuleID> runningRequestOfRoot { };
         BitVector modulesOfLoad { };
         bool isTransferredSynchronousLoad() const { return transferredModule && !load; }
         BitVector requested { };
+        bool hasBegunToCollectRequests { false };
         Vector<ModuleID> nextLevelImporters { };
         BitVector requestedByOuterLoads { };
         bool hasCollectedOuterRequests { false };
@@ -2860,6 +2862,8 @@ private:
         Vector<FileNotStored> filesNotStored { };
     };
     std::optional<ModuleID> evaluatingModuleOrFacade(const EagerLoad&) const;
+    std::optional<ModuleID> evaluatingRequestOfRoot(EagerLoad&) const;
+    bool isEvaluatingModuleOrFileBehind(ModuleID moduleOrFacade) const;
     bool isBegunForStatement(ModuleID moduleOrFacade) const;
     bool wasRequestedByLoad(EagerLoad&, ModuleID file);
     struct RequestOfLoad {
