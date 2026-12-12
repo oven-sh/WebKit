@@ -592,6 +592,9 @@ static bool isAcceptedBinaryData(Instance* instance, JSValue value, JSValue prot
 
 static NEVER_INLINE void fillPrototypeChainFilterWithThreads(Instance& instance, Structure* structure)
 {
+    // Until the thread has its property caches, nothing can empty the filters.
+    if (!instance.propertyCaches.prototypeChainFilters)
+        return;
     constexpr uint32_t takenByNoStructure = 1;
     auto hash = [](uint32_t word, unsigned bits) { return word * static_cast<uint32_t>(HashedSlot::structureMultiplier) >> (32 - bits); };
     PrototypeChainFilter& filter = instance.prototypeChainFilters()[hash(structure->id().bits(), PrototypeChainFilter::numberOfFiltersLog2)];

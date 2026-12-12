@@ -1126,6 +1126,11 @@ void Classifier::findChangesOfStorage()
             continue;
         m_mayChangeStorage |= std::ranges::any_of(m_flow.contentsOf(object, Slot::Buffer), [&](Object buffer) { return buffer == unknownObject || (at(buffer).publishedBy && m_flow.at(buffer).reach != Reach::Followed); });
     }
+    forEachRacingAccess([&](const AccessData& access, Object object) {
+        // An assignment cannot hide the built-in `length`.
+        if (m_flow.at(object).isView && !access.isAssignment && access.kind != AccessKind::Read && effectOf(access, object).writes)
+            m_mayChangeStorage |= !access.key || access.key == Slot::Prototype || m_flow.mayOverlap(access.key, m_flow.keyOf(BuiltinNames::length));
+    }, [](const AccessData&, Object) { });
     for (uint32_t index = 0; m_mayChangeStorage && index < m_objects.size(); ++index)
         m_objects[index].isAlwaysShared |= holdsBytes(m_flow.objects[index]) && hasBufferOfOthers(Object(index));
 }

@@ -294,7 +294,7 @@ private:
     static_assert(numberOfHeaps <= 32);
     static constexpr uint32_t bitsOf(AbstractHeapSet heaps) { return static_cast<uint32_t>(heaps.toRaw()); }
 
-    constexpr bool hasMasksOf(const LocationMasks& other) const
+    ALWAYS_INLINE constexpr bool hasMasksOf(const LocationMasks& other) const
     {
         uint64_t difference = 0;
 #pragma clang loop unroll(full)

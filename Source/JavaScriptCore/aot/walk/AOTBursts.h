@@ -37,6 +37,16 @@ public:
     // For a shared list these have no code while any list is held.
     static constexpr OpcodeSet hints { Opcode::ConvertToDoubleStorage, Opcode::PrefetchElements };
 
+    // All but the thread's own state, the forms of one string, and the bytes of views, which race as in a SharedArrayBuffer.
+    static constexpr AbstractHeapSet heapsThatThreadsChange = allHeaps - bookkeepingHeaps - AbstractHeapSet { AbstractHeap::StringStorage, AbstractHeap::StringBuilderContents, AbstractHeap::TypedArrayElements };
+
+    // What they read of their first operand may be read under another name too.
+    static constexpr OpcodeSet loadsOfElements { Opcode::GetArrayElement, Opcode::GetOwnDoubleIndex, Opcode::GetOwnInt32Index };
+    static constexpr OpcodeSet loadsOfNames { Opcode::GetSlot, Opcode::GetSlotOrUndefined, Opcode::GetValueAtSiteOrAbsent };
+    static constexpr OpcodeSet loadsOfPlaces = loadsOfElements | loadsOfNames | OpcodeSet { Opcode::GetEnvironmentField };
+    static constexpr OpcodeSet testsOfPlaces { Opcode::IsElementPresent, Opcode::IsSlotFilled };
+    static constexpr AbstractHeapSet heapsOfPlaces { AbstractHeap::Elements, AbstractHeap::ObjectFields, AbstractHeap::EnvironmentFields };
+
     static bool looksUpDataProperty(const Program&, const Operation&);
     static bool mayPublish(const Code&, ValueID user, ValueID list);
     // Whether nothing can have given the list to other code on any way from where it is made to the end of those blocks.
@@ -48,14 +58,27 @@ public:
         bool listMayGrow { false }; // The burst stays right if another thread appends within the vector.
         bool isInTurn { false };
         bool isWatched { false };
+        bool followsTestOfItsPlace { false }; // No other load lies between, so it may take the word of that test.
+        bool givesValueToAliases { false };
+        Vector<ValueID> aliases; // Earlier reads whose values are still in use. If one is of the same place, this one takes its value.
         uint8_t numberOfSlots { 0 }; // Of an EndBurst.
         Vector<ValueID> watched; // Of a BurstGoesOn: what was read in front of the loop, and other threads may write.
+        Vector<ValueID> askedAgain; // Of a BurstGoesOn: tests of views that have passed in front of the loop.
         Vector<ValueID> lookups; // Of a BeginBurst: they are made there, since they may lock.
         ValueID holderAtBegin; // Of such a lookup. The BeginBurst reads it, although it is not its operand.
     };
     // A shared operation that has one gets the code that it has without threads.
     const Part* find(ValueID) const;
     bool mayHoldListsIn(BlockID block) const { return m_blocksThatHoldLists.get(block.index()); }
+
+    // A read of the input. It has a load that gave the answer, a place, or both.
+    struct Read {
+        ValueID load { };
+        LocationMasks locations { };
+        ValueID holder { };
+        ValueID position { };
+        bool followsOwnStore { false };
+    };
 
     struct Burst {
         ValueID begin;
@@ -66,6 +89,8 @@ public:
         Vector<BlockID> blocksThatUseUnpublishedLists { };
         Vector<ValueID> undoingStores { };
         Vector<std::pair<ValueID, ValueID>> listsThatMustDiffer { };
+        Vector<Read> readsOfTurn { }; // As the program orders them.
+        bool tellsListsApart { false }; // Loading its numbers in place has made no burst.
     };
 
     // In this order, with the sweep in front of findFault(). If one fails, the unit has to be walked again.
@@ -74,7 +99,9 @@ public:
     static bool contains(const Code&, const Burst&, ValueID);
     static void addEnds(Code&, Burst&);
     bool delayUndoableStores(Code&, Burst&);
-    String findFault(const Program&, const Plan&, TypeArena&, const Code&, const Burst&);
+    // `aliased` gets the places that could show an older value after a newer one, if that is the only fault.
+    String findFault(const Program&, const Plan&, TypeArena&, const Code&, const Burst&, LocationMasks& aliased);
+    void countUsesByAliases(Code&) const;
 
 private:
     friend class BurstChecker;
@@ -85,6 +112,7 @@ private:
     };
     template<typename T> using ByIndex = HashMap<uint32_t, T, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
     ByIndex<Access> m_accesses;
+    ByIndex<ValueID> m_storesBeforeDelay;
     ByIndex<Part> m_parts;
     BitVector m_blocksThatHoldLists;
 };

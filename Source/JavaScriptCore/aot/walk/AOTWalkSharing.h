@@ -45,6 +45,9 @@ public:
     // The outermost loop, no further out than the one given, in front of which the draft reads what it would read where it stands.
     static std::optional<uint32_t> limitHoisting(Walker&, const Draft&, TypeID proven, uint32_t loop);
 
+    // An object keeps its layout, so outside a burst a shared operation may ask for that in front of its loop, but for no more.
+    static bool mayAskOnlyForLayoutHere(Walker&);
+
     static bool mayTryLoop(Walker&, BlockID inputHead);
     static bool mayBuildLoopSeveralTimes(Walker&, BlockID inputHead);
 
@@ -82,6 +85,7 @@ private:
 bool isInBurst(const Walker&);
 // Then no access may call the runtime or append.
 bool isInBurstOverLists(const Walker&);
+bool burstLoadsElementsInPlace(const Walker&);
 // But for such a list, which no other thread has yet.
 bool staysUnpublishedInBurst(Walker&, Reference list);
 
@@ -90,6 +94,13 @@ bool isSharedOperation(const Walker&, ValueID input);
 bool isSharedValue(const Walker&, ValueID input);
 // By the tests that the operation has built for itself, and not by those of an earlier one. False without threads.
 bool wasBuiltForCurrentOperation(Walker&, Reference);
+// What a proof check must not ask again, since the access counts as having come before the change that it would find.
+bool otherThreadsMayFailRepeatedTest(Walker&, ValueID test);
+OptionSet<CellFact> factsFromSharedTestsOfCurrentOperation(Walker&, Reference object);
+// The operation looks at nothing of it that another thread changes, so what was once known of it has not been forgotten.
+bool isSharedOperandOfUnsharedOperation(Walker&, Reference);
+// The IsSlotFilled whose word a read that is built now can take. Anything between the two would keep it from that.
+ValueID testOfSlotJustPassed(Walker&, Reference object, PropertyKeyID);
 // The operation that is being walked, if what is built for it can be shared.
 ValueID currentSharedOperation(Walker&);
 // Whether another thread may change the list, collection or iterator under the operation that is being walked.

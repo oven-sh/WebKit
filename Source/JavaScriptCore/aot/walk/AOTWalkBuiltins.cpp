@@ -32,6 +32,7 @@
 #include "AOTWalkNumberForms.h"
 #include "AOTWalkNumberGuesses.h"
 #include "AOTWalkResultsInParts.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkStrings.h"
 #include "AOTWalkStringFolds.h"
 #include "AOTWalkCoroutinePromises.h"
@@ -2751,7 +2752,8 @@ void CallInWalkBuiltins::holdLinksWordAgainstOperands()
             holdLinksWordAgainstObjectAsMade(m_walker, m_thisValue->written, origin);
     }
     for (const Operand& operand : m_passed) {
-        m_walker.verifyPristineObject(operand.written);
+        if (m_walker.checksProofs() && !isSharedOperandOfUnsharedOperation(m_walker, operand.written))
+            m_walker.verifyPristineObject(operand.written);
         if (operand.staysAsMade)
             holdLinksWordAgainstObjectAsMade(m_walker, operand.written, origin);
     }
@@ -3419,6 +3421,32 @@ Reference CallInWalkBuiltins::buildSearchInModuleArray(std::span<const Reference
     return m_walker.joinArms(arms.span(), m_walker.addBlock(), std::span<Reference>(&met, 1)) ? met : Reference();
 }
 
+static void checkTableOfColumnsInWalkBuiltins(Walker& walker, Reference table, Reference tags, Reference keys, Draft&& readAgain, const Effects& ofRead)
+{
+    if (!walker.hasThreads()) {
+        walker.holdLookupInFrontAgainstLookupInTurn(table, WTF::move(readAgain), ofRead);
+        return;
+    }
+    // A mere read can settle a striped table. Its columns are tags and no keys, and then each lookup loads the table anew.
+    Origin origin = readAgain.origin();
+    auto isSame = [&](Reference left, Reference right) { return buildIntegerOperator(walker, Opcode::StrictEq, left, right, origin); };
+    Draft draftOfZero(Opcode::Integer, origin);
+    draftOfZero.setInteger(0);
+    Reference zero = walker.constant(WTF::move(draftOfZero));
+    Reference hasNoTags = isSame(tags, zero);
+    Reference lookupsRelyOnTable = isSame(hasNoTags, isSame(keys, zero));
+    WalkState asBelieved = walker.state();
+    BlockID check = walker.addBlock();
+    BlockID behind = walker.addBlock();
+    walker.branch(lookupsRelyOnTable, check, behind);
+    walker.continueIn(check);
+    walker.holdLookupInFrontAgainstLookupInTurn(table, WTF::move(readAgain), ofRead);
+    if (!walker.isUnreachable())
+        walker.jumpTo(behind);
+    walker.continueIn(behind);
+    walker.state() = WTF::move(asBelieved);
+}
+
 Reference CallInWalkBuiltins::buildLookupByTag(Reference key)
 {
     if (m_walker.accessesShared(AbstractHeap::CollectionStorage))
@@ -3468,9 +3496,10 @@ Reference CallInWalkBuiltins::buildLookupByTag(Reference key)
         m_walker.chooseConservativeFields(storage);
         storage.setCollectionOperand(collection);
         Draft storageAgain = storage;
-        Reference table = m_walker.buildInFrontOfOpenLoop(*loop, WTF::move(storage), &ofTableRead);
-        if (table && !m_walker.hasFailed())
-            m_walker.holdLookupInFrontAgainstLookupInTurn(table, WTF::move(storageAgain), ofTableRead);
+        // The table that was loaded for an earlier lookup may have been settled before these columns were read.
+        Reference table = m_walker.hasThreads() ? m_walker.buildAnewInFrontOfOpenLoop(*loop, WTF::move(storage), ofTableRead) : m_walker.buildInFrontOfOpenLoop(*loop, WTF::move(storage), &ofTableRead);
+        if (table && tags && keys && !m_walker.hasFailed() && !m_walker.isUnreachable())
+            checkTableOfColumnsInWalkBuiltins(m_walker, table, tags, keys, WTF::move(storageAgain), ofTableRead);
     }
     if (!tags || (!mayBeReplaced && (!mask || !keys || (getsValue && !values))) || m_walker.hasFailed() || m_walker.isUnreachable())
         return { };
