@@ -126,6 +126,7 @@ struct SharingLedger {
         uint32_t visit { 0 };
         bool reliesOnBurst { false };
         bool undoesStore { false };
+        bool followsOwnStore { false };
     };
 
     // What the visits of a loop have shown.
@@ -159,6 +160,7 @@ struct SharingLedger {
     unsigned numberOfWalksForBursts { 0 };
     // By loop: the places that its bursts load wherever the program reads them.
     HashMap<SharingSite, LocationMasks> readInPlace;
+    HashSet<SharingSite> loopsThatTellListsApart;
     unsigned numberOfWalksForAliases { 0 };
 
     Vector<Entry> entries; // As many count as Walker::m_numberOfSharingEntries says, which a try puts back.
@@ -595,6 +597,7 @@ private:
     void finish();
     void forget(const LocationMasks&);
     void forgetEvenInBurst(const LocationMasks&);
+    void forgetAllButDelayedStores(const LocationMasks&);
     bool isInRunOfStores() const;
     bool isOwnAccess(const Draft&, const LocationMasks&);
     void noteSharedHolder(const Draft&, const Effects&);
@@ -749,9 +752,10 @@ void SharedAccessScope::noteReadInBurst(Walker& walker, const BodyValue& value, 
     LocationMasks places = placesReadInBurst(walker, value);
     if (places.isEmpty())
         return;
+    const bool followsOwnStore = position && walker.isElementStoreRecorded(object, walker.referenceOf(value.propertyOperand()));
     auto noteLoad = [&](ValueID load) {
         bool isOfElement = load ? Bursts::accessesOfHeldLists.contains(code.at(load).opcode) : places.containsOnly({ AbstractHeap::Elements });
-        note(walker, { .kind = Entry::Kind::ReadInBurst, .opcode = value.opcode(), .locations = places, .cells = { holder, isOfElement ? position : ValueID() }, .record = load, .visit = visit });
+        note(walker, { .kind = Entry::Kind::ReadInBurst, .opcode = value.opcode(), .locations = places, .cells = { holder, isOfElement ? position : ValueID() }, .record = load, .visit = visit, .followsOwnStore = followsOwnStore });
     };
     auto isOfHolder = [&](ValueID load) { return !holder || underlyingCellOf(code, code.at(load).operand(0)) == holder; };
 
@@ -873,7 +877,7 @@ bool SharedAccessScope::walk(const BodyValue& value)
         }
         if (auto* burst = burstWhoseTurnsAreWalked(walker); burst && !burst->readInPlace.isEmpty() && !standsInOwnArm && !storesByName.contains(value.opcode()) && value.opcode() != Opcode::ElemSet) {
             LocationMasks places = placesReadInBurst(walker, value);
-            forgetEvenInBurst(differenceOfSharedLocations(places, differenceOfSharedLocations(places, burst->readInPlace)));
+            forgetAllButDelayedStores(differenceOfSharedLocations(places, differenceOfSharedLocations(places, burst->readInPlace)));
         }
         if (interferenceAtSharedAccess(walker, value, UseOfInterference::Prototypes).contains(AbstractHeap::NamedProperties)) {
             m_mayReadMember = true;
@@ -1005,6 +1009,20 @@ void SharedAccessScope::forget(const LocationMasks& touched)
     if (isInRunOfStores())
         locations = locations.restrictedTo(heapsOfSharedNames);
     forgetEvenInBurst(locations);
+}
+
+// What such a store has stored cannot be loaded, since it is not in memory yet. See Bursts::delayUndoableStores().
+void SharedAccessScope::forgetAllButDelayedStores(const LocationMasks& locations)
+{
+    Vector<std::array<Reference, 3>, 4> kept;
+    for (uint32_t place = m_walker.state().newestUndoableStore(); place; place = m_walker.m_undoableStores[place].previous) {
+        const auto& store = m_walker.m_undoableStores[place];
+        if (Reference stored = store.object && store.position ? m_walker.state().element(store.object, store.position) : Reference())
+            kept.append({ store.object, store.position, stored });
+    }
+    forgetEvenInBurst(locations);
+    for (auto [list, position, stored] : kept)
+        m_walker.state().noteElement(list, position, stored);
 }
 
 void SharedAccessScope::forgetEvenInBurst(const LocationMasks& locations)
@@ -2158,15 +2176,30 @@ static Vector<const SharingLedger::Entry*> findFaultsOfSharedAccesses(std::span<
     return faults;
 }
 
+static bool mayStillTellListsApart(const SharingLedger& ledger, SharingSite loop)
+{
+    return ledger.readInPlace.get(loop).contains(AbstractHeap::Elements) && !ledger.loopsThatTellListsApart.contains(loop);
+}
+
 static std::shared_ptr<SharingLedger> ledgerBehind(const SharingLedger& ledger, std::span<const CopyOfLoop> burstsAtFault = { })
 {
     auto next = std::make_shared<SharingLedger>();
     next->restraints = ledger.restraints;
     next->copiesWithoutBursts = ledger.copiesWithoutBursts;
-    next->copiesWithoutBursts.addAll(burstsAtFault);
     next->readInPlace = ledger.readInPlace;
+    next->loopsThatTellListsApart = ledger.loopsThatTellListsApart;
+    bool givesUpBurst = false;
+    for (CopyOfLoop copy : burstsAtFault) {
+        if (mayStillTellListsApart(ledger, copy.first)) {
+            next->loopsThatTellListsApart.add(copy.first);
+            next->readInPlace.set(copy.first, ledger.readInPlace.get(copy.first).without({ AbstractHeap::Elements }));
+            continue;
+        }
+        next->copiesWithoutBursts.add(copy);
+        givesUpBurst = true;
+    }
     next->numberOfWalksForAliases = ledger.numberOfWalksForAliases;
-    next->numberOfWalksForBursts = ledger.numberOfWalksForBursts + !burstsAtFault.empty();
+    next->numberOfWalksForBursts = ledger.numberOfWalksForBursts + givesUpBurst;
     next->numberOfEarlierWalks = ledger.numberOfEarlierWalks + burstsAtFault.empty();
     return next;
 }
@@ -2250,7 +2283,8 @@ static bool closeBurst(Walker& walker, const SharingLedger::Entry& begin, std::s
         size_t place = reads.reverseFindIf([&](const Entry* earlier) { return earlier->visit <= entry.visit; }) + 1;
         reads.insert(place, &entry);
     }
-    burst.readsOfTurn = reads.map([](const Entry* read) { return Bursts::Read { read->record, read->locations, read->cells[0], read->cells[1] }; });
+    burst.readsOfTurn = reads.map([](const Entry* read) { return Bursts::Read { read->record, read->locations, read->cells[0], read->cells[1], read->followsOwnStore }; });
+    burst.tellsListsApart = ledger.loopsThatTellListsApart.contains(begin.burst.first);
     Bursts::addEnds(code, burst);
     if (!ledger.bursts->delayUndoableStores(code, burst))
         return false;
@@ -2300,7 +2334,9 @@ std::shared_ptr<SharingLedger> SharedAccesses::ledgerForNextWalkBehindSweep(Walk
             aliased.remove(AbstractHeapSet { AbstractHeap::Elements });
             aliased.add(AbstractHeap::Elements, ~cellHoldingElementsMask);
         }
-        if (!aliased.isSubsetOf(ledger.readInPlace.get(copy.first)) && ledger.numberOfWalksForAliases < mostWalksForAliases)
+        if (aliased.contains(AbstractHeap::Elements) && mayStillTellListsApart(ledger, copy.first))
+            atFault.append(copy);
+        else if (!aliased.isSubsetOf(ledger.readInPlace.get(copy.first)) && ledger.numberOfWalksForAliases < mostWalksForAliases)
             aliases.append({ copy.first, aliased });
         else if (!fault.isNull())
             atFault.append(copy);

@@ -1791,9 +1791,10 @@ void CodeGenerator::emitWideOperation(WideLoop& wide, size_t place, unsigned gro
         TypedPointer element(*first.heap(), first.base(), first.offset() + group * bytesOfVector);
         if (operation.hasSharedMark()) [[unlikely]]
             m_out.forgetLoadsFrom(*element.heap());
-        if (wide.readsOfOneElement.contains(value)) [[unlikely]]
-            result = group ? result : vectors.splat(m_out.loadDouble(first));
-        else if (operation.opcode == Opcode::GetArrayElement)
+        if (wide.readsOfOneElement.contains(value)) [[unlikely]] {
+            size_t loaded = wide.computed.findIf([&](ValueID read) { return wide.readsOfOneElement.contains(read) && accessSameElement(code().at(read), operation); });
+            result = group || loaded < place ? wide.vectors[loaded] : vectors.splat(m_out.loadDouble(first));
+        } else if (operation.opcode == Opcode::GetArrayElement)
             result = m_out.load(element, Machine::Vector128);
         else
             m_out.store(wideNumber(wide, operation.valueOperand(), group), element);
@@ -2023,6 +2024,8 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
                     continue;
                 // No other access may come to an element that is loaded once for all lanes.
                 if (bool firstStays = wide.readsOfOneElement.contains(accesses[earlier].value), secondStays = wide.readsOfOneElement.contains(accesses[later].value); firstStays || secondStays) [[unlikely]] {
+                    if (firstStays && secondStays && accessSameElement(first, second))
+                        continue;
                     const Access& other = accesses[firstStays ? later : earlier];
                     LValue reach = m_out.mul(firstStays && secondStays ? m_out.constInt64(1) : iterationsLeft, m_out.constInt64(other.size));
                     require(m_out.aboveOrEqual(m_out.sub(accesses[firstStays ? earlier : later].address, other.address), reach));

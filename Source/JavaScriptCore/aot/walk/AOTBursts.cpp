@@ -213,6 +213,7 @@ bool Bursts::delayUndoableStores(Code& code, Burst& burst)
         if (const PassedTest* passedTests = code.testsPassedFor(store))
             code.noteTestsPassedFor(delayed, PassedTest(*passedTests));
         m_accesses.set(delayed.index(), access);
+        m_storesBeforeDelay.set(delayed.index(), store);
         code.removeStore(store);
     }
     for (ValueID undo : burst.undoingStores)
@@ -274,7 +275,7 @@ private:
     Place placeOf(ValueID access) const;
     bool haveSameName(const Place&, const Place&) const;
     bool mayAlias(const Place&, const Place&) const;
-    void loadInPlace(const Place&, const Place&);
+    void keepApart(const Place&, const Place&);
     bool canTakeValueOf(ValueID read, ValueID earlier) const;
     bool tryShareValue(ValueID earlier, ValueID later);
     bool followsTestOfItsPlace(ValueID read) const;
@@ -629,6 +630,9 @@ bool BurstChecker::mayAlias(const Place& one, const Place& other) const
 {
     if (!one.locations.overlaps(other.locations) || (one.position && other.position && positionsDifferForBursts(m_code, one.position, other.position)))
         return false;
+    auto mustDiffer = [&](ValueID list, ValueID another) { return m_listsThatMustDiffer.contains(std::pair { list, another }); };
+    if (one.position && other.position && m_lists.contains(one.holder) && m_lists.contains(other.holder) && (mustDiffer(one.holder, other.holder) || mustDiffer(other.holder, one.holder)))
+        return false;
     if (!one.access || !other.access)
         return true;
     const Operation& first = m_code.at(one.access);
@@ -646,9 +650,12 @@ bool BurstChecker::mayAlias(const Place& one, const Place& other) const
     return kindsOfStorageForBursts(first) & kindsOfStorageForBursts(second);
 }
 
-void BurstChecker::loadInPlace(const Place& one, const Place& other)
+void BurstChecker::keepApart(const Place& one, const Place& other)
 {
-    m_aliased.merge(one.access ? one.locations : other.locations);
+    if (m_burst.tellsListsApart && one.locations.contains(AbstractHeap::Elements) && one.holder != other.holder && m_lists.contains(one.holder) && m_lists.contains(other.holder))
+        m_listsThatMustDiffer.appendIfNotContains(std::pair { one.holder, other.holder });
+    else
+        m_aliased.merge(one.access ? one.locations : other.locations);
 }
 
 bool BurstChecker::canTakeValueOf(ValueID id, ValueID earlierID) const
@@ -658,10 +665,11 @@ bool BurstChecker::canTakeValueOf(ValueID id, ValueID earlierID) const
     const Operation& read = m_code.at(id);
     const Operation& earlier = m_code.at(earlierID);
     static constexpr OpcodeSet loads = Bursts::loadsOfElements | OpcodeSet { Opcode::GetSlot, Opcode::GetSlotOrUndefined, Opcode::GetArrayLength };
-    if (read.opcode != earlier.opcode || !loads.contains(read.opcode) || !m_types.isSubset(earlier.type, read.type))
+    if (read.opcode != earlier.opcode || !loads.contains(read.opcode))
         return false;
+    // The word has the type of the later read, which would have found it too if no other thread had written.
     bool takesRow = readsWordOfListForBursts(read) && readsRowForBursts(earlier) && earlier.isPresent();
-    if (!takesRow && (read.flags != earlier.flags || read.representation != earlier.representation))
+    if (!takesRow && (read.flags != earlier.flags || read.representation != earlier.representation || !m_types.isSubset(earlier.type, read.type)))
         return false;
     auto isIn = [&](ValueID value, const auto& forms) { return std::ranges::contains(forms, m_code.at(value).representation); };
     if (!isIn(id, words) && !isIn(id, integers) && read.representation != Representation::Double)
@@ -759,11 +767,11 @@ void BurstChecker::keepReadsInOrder()
             if (read.opcode == Opcode::GetArrayElement && read.isPresent() && later.opcode == Opcode::IsElementPresent)
                 continue;
             if (isBehindTurns || !tryShareRow(ahead.access, other.access))
-                loadInPlace(ahead, other);
+                keepApart(ahead, other);
         }
         for (const Place& earlier : inFront) {
             if (earlier.access.index() < ahead.access.index() && mayAlias(earlier, ahead) && (isBehindTurns || !tryShareValue(earlier.access, ahead.access)))
-                loadInPlace(earlier, ahead);
+                keepApart(earlier, ahead);
         }
     }
 
@@ -783,8 +791,8 @@ void BurstChecker::keepReadsInOrder()
         Vector<uint32_t, 4> sources;
         for (const Vector<Place>* accesses : { &inTurn, &stored }) {
             for (const Place& access : *accesses) {
-                if (isLoadedInTurn ? access.access == read.load : haveSameName(access, place))
-                    sources.append(access.access.index());
+                if (isLoadedInTurn ? access.access == read.load : haveSameName(access, place) && (accesses == &stored || !read.followsOwnStore))
+                    sources.append(m_bursts.m_storesBeforeDelay.getOptional(access.access.index()).value_or(access.access).index());
             }
         }
         if (sources.isEmpty() && inFront.containsIf([&](const Place& ahead) { return haveSameName(ahead, place); }))
@@ -792,7 +800,7 @@ void BurstChecker::keepReadsInOrder()
         uint32_t earliest = sources.isEmpty() ? 0 : std::ranges::min(sources);
         for (const Seen& earlier : seen) {
             if (earlier.latest > earliest && mayAlias(earlier.place, place) && (!haveSameName(earlier.place, place) || (isLoadedInTurn && earlier.place.access)) && !tryShareRow(place.access, earlier.place.access))
-                loadInPlace(earlier.place, place);
+                keepApart(earlier.place, place);
         }
         seen.append({ place, sources.isEmpty() ? 0 : std::ranges::max(sources) });
     }
