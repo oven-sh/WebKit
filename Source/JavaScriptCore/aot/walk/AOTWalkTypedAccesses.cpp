@@ -6438,6 +6438,8 @@ bool emptySlotIsUndefinedBehindLooks(Walker& walker, const BodyValue& read, Refe
     return !!askAheadAboutReadOfSlotThatMayBeEmpty(walker, *receivers, field, read.key());
 }
 
+static bool buildStringEqualityBehindTestOfSlot(Walker&, const BodyValue& equality, const BodyValue& read, bool isShared);
+
 bool buildGuardedStringEquality(Walker& walker, const BodyValue& equality)
 {
     if (equality.opcode() != Opcode::StrictEq || !walker.has(Mechanism::Guesses) || walker.isNestedTooDeeply() || walker.isInLoop() || walker.code().at(walker.currentBlock()).frequency == BlockFrequency::Rare)
@@ -6459,7 +6461,7 @@ bool buildGuardedStringEquality(Walker& walker, const BodyValue& equality)
         return false;
     BodyValue read = index.value(next.firstValue());
     BodyValue truth = index.value(ValueID(next.firstValue().index() + 1));
-    if (read.opcode() != Opcode::PropGet || read.isFreeName() || isSharedOperation(walker, read.id()) || truth.opcode() != Opcode::ToBoolean || truth.operand(0) != read.id() || question.operand(0) != truth.id())
+    if (read.opcode() != Opcode::PropGet || read.isFreeName() || truth.opcode() != Opcode::ToBoolean || truth.operand(0) != read.id() || question.operand(0) != truth.id())
         return false;
 
     ValueID holder = index.stripCasts(read.objectOperand());
@@ -6470,13 +6472,25 @@ bool buildGuardedStringEquality(Walker& walker, const BodyValue& equality)
     if (!isReadOffHolder(equality.operand(0)) && !isReadOffHolder(equality.operand(1)))
         return false;
     TypeArena& types = walker.types();
+    const bool isShared = isSharedOperation(walker, read.id());
+    auto isUnknownString = [&](ValueID operand) {
+        Reference held = walker.referenceOf(operand);
+        if (!held || !held.isValue() || held.isConstant())
+            return false;
+        // A slot of a shared layout may not be held to its declared type.
+        TypeID expected = isShared ? findExpectation(walker, operand).type : TypeID();
+        return types.at(walker.typeOf(held)).isAnyStringOrNullish() || (expected && types.at(expected).isAnyStringOrNullish());
+    };
+    if (!isUnknownString(equality.operand(0)) || !isUnknownString(equality.operand(1)))
+        return false;
+    auto build = [&] { return buildStringEqualityBehindTestOfSlot(walker, equality, read, isShared); };
+    return isShared ? SharedAccesses::testAheadOfRead(walker, read, build) : build();
+}
+
+static bool buildStringEqualityBehindTestOfSlot(Walker& walker, const BodyValue& equality, const BodyValue& read, bool isShared)
+{
     Reference left = walker.referenceOf(equality.operand(0));
     Reference right = walker.referenceOf(equality.operand(1));
-    auto isUnknownString = [&](Reference held) {
-        return held && held.isValue() && !held.isConstant() && types.at(walker.typeOf(held)).isAnyStringOrNullish();
-    };
-    if (!isUnknownString(left) || !isUnknownString(right))
-        return false;
     Reference object = walker.referenceOf(read.objectOperand());
     std::optional<ReceiversOfTypedAccess> receivers = object && object.isValue() ? findReceiversOfTypedAccess(walker, walker.typeOf(object)) : std::nullopt;
     if (!receivers || !walker.has(Mechanism::Folding))
@@ -6488,7 +6502,7 @@ bool buildGuardedStringEquality(Walker& walker, const BodyValue& equality)
     if (!asked || !asked->containsOnly({ CellFact::NoFieldOutsideSlot, CellFact::HasLayoutPrototype }) || slotHoldsMarkForTypedAccess(walker, *receivers, read.key()))
         return false;
     FieldAccess access = walker.plan().fieldAccess(walker.program(), read.key(), receivers->set, receivers->members.span(), false);
-    if (!access.hasLocation || !access.slot.isOutOfLine() || field.isOverwrittenByOtherThreads)
+    if (!access.hasLocation || !access.slot.isOutOfLine() || (field.isOverwrittenByOtherThreads && !isShared))
         return false;
 
     Origin origin = walker.originOf(equality);
