@@ -945,7 +945,7 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   if one differs or cannot be made. So a loop sees a lasting write within 2048 turns, or 16384 if it is vectorized. It can miss a value that comes and goes in between.
   If the loop stores to other lists than the one whose element it has read in front, holding them tests that they are other lists.
 - **Aliases.** `keepReadsInOrder()` keeps a read of an element, a field or a captured variable from giving an older value than an earlier read of its place.
-  It does not cover an export that is read by its binding and off a namespace that the compiler cannot identify. The order is at stake for a load in front and any other load
+  The order is at stake for a load in front and any other load
   that may be of its place, and for a read in a turn that takes an older load than a read before it did. Names, layouts, types, kinds of storage and positions a constant apart tell places apart.
   Otherwise the loop is walked again, and loads that place wherever the program reads it, so what it computes from it is no longer invariant.
   What is dear to load again shares one value instead: the later load takes the value of the earlier if holder and position are the same. That holds for rows, if the loop replaces none,
