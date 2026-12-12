@@ -4782,7 +4782,7 @@ private:
     Reference resumptionOfGenerator(Reference sent, ResumeMode, Origin);
     void carryValuesRoundLoopOfGenerator(BlockID inputHead, BlockID head, Vector<Reference, 8>& entering, Vector<ValueID, 8>& parameters);
     void appendCarriedValuesThatComeRound(BlockID head, Vector<Reference, 8>& arguments);
-    bool takeCarriedValuesOntoHandlerEdge(size_t frameIndex, Vector<std::pair<ValueID, Reference>, 2>& names);
+    bool takeCarriedValuesOntoHandlerEdge(size_t frameIndex, const OpenLoop* loopLeft, Vector<std::pair<ValueID, Reference>, 2>& names);
     bool boxValuesThatHandlerOutsideLoopReads(size_t frameIndex, BlockID handler, const OpenLoop* loopLeft, Vector<std::pair<ValueID, Reference>, 2>& names);
     const OpenLoop* loopLeftByHoisting(size_t frameIndex) const;
     Reference valueEnteringLoop(const OpenLoop&, Reference) const;

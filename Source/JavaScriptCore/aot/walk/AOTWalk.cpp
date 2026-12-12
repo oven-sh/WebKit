@@ -8329,7 +8329,7 @@ void Walker::leadHandlerEdge()
     }
 
     Vector<std::pair<ValueID, Reference>, 2> names;
-    if (m_frames[frameIndex].references.size() > m_frames[frameIndex].index->numberOfValues() && !takeCarriedValuesOntoHandlerEdge(frameIndex, names))
+    if (m_frames[frameIndex].references.size() > m_frames[frameIndex].index->numberOfValues() && !takeCarriedValuesOntoHandlerEdge(frameIndex, loopLeft, names))
         return;
     if (m_frames[frameIndex].duplicatedValues && !boxValuesThatHandlerOutsideLoopReads(frameIndex, target.block(), loopLeft, names))
         return;
