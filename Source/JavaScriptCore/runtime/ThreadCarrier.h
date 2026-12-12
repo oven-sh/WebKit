@@ -564,6 +564,7 @@ private:
     Vector<ThreadFiber*> m_guestsOfEventLoop;
     unsigned m_numberOfLoopUsersInScript { 0 };
     bool m_eventLoopWaitsForUsers { false };
+    Published<bool> m_isStoppedForIdling;
 
     struct {
         uint64_t nested, stolen, switches, copies, bytesCopied, preemptions, waitsForPinned, eventLoops, guests, moves;

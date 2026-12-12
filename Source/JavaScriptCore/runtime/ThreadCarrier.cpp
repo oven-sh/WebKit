@@ -1103,6 +1103,7 @@ NEVER_INLINE void ThreadCarrier::idle()
     m_member->m_copyOfStackIsLive.store(false, std::memory_order_relaxed);
     ASSERT(!ThreadLocks::holdsAny());
     bool isPlain = vm.heap.mutatorState() == MutatorState::Running && !vm.heap.isDeferred() && !vm.heap.objectSpace().isIterating();
+    m_isStoppedForIdling = true;
     group.didStop(*m_member, isPlain ? VMGroup::stoppedBits : group.whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything));
 
     if (!hasNews(m_inbox.fetch_add(isIdleBit)))
@@ -1111,6 +1112,7 @@ NEVER_INLINE void ThreadCarrier::idle()
         endIdling();
 
     group.willRun(*m_member);
+    m_isStoppedForIdling = false;
     if (m_member->m_needsEpilogue) [[unlikely]]
         group.didBlock(vm);
 }

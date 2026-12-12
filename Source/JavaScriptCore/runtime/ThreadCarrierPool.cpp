@@ -666,6 +666,7 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
         if (ThreadCarrier::hasNews(inbox))
             wakeWorkerFor(carrier);
         carrier.m_sightingOfWaiting.forget();
+        carrier.m_sightingOfBlocked.forget();
         if (carrier.m_isStuck)
             carrier.m_isStuck = false;
         MonotonicTime time = now + VMGroupMember::sleepBeforeSweeping - carrier.m_sightingOfIdle.age(carrier.m_numberOfEntries, now);
@@ -681,7 +682,8 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
     if (carrier.isRoot())
         return false;
 
-    bool isBlocked = carrier.isInBlockingCall();
+    // One that has lost its core on the way into or out of idle() is stopped too, and another carrier would only add to the load.
+    bool isBlocked = carrier.isInBlockingCall() && !carrier.m_isStoppedForIdling;
     if (!isBlocked)
         carrier.m_sightingOfBlocked.forget();
     bool isStuck = isBlocked && carrier.m_sightingOfBlocked.age(carrier.m_numberOfSwitches, now) >= 0.5_ms;
