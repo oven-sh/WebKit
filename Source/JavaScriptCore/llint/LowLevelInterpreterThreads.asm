@@ -166,6 +166,7 @@ macro loadElementWithThreads(slow)
     else
         biaeq t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t3], slow
     end
+    move t3, t6
     loadq [t3, t1, 8], t3
     bineq t5, DoubleShape - Int32Shape, .boxed
     fq2d t3, ft0
@@ -176,6 +177,8 @@ macro loadElementWithThreads(slow)
     dependOn(t3, t0)
     checkIndexingType(t0, t2, t5, slow)
     dependOn(t5, t3)
+    dependOn(t5, t6)
+    biaeq t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t6], slow
 end
 
 # A butterfly whose header moves is read under the lock. The cell is in t0, and t1 is kept. `read` gets the butterfly in t3 and
