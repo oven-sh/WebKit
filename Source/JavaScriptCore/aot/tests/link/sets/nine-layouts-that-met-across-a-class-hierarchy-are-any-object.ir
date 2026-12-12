@@ -1,5 +1,5 @@
 # abstract class Shape { }  class Circle, Square extends Shape  type Point, Line, Text, Mark
-# A circle and four strangers arrive at `any` and are united; the square never meets them. What met cuts across the class with what extends it, so the forest behind the flow does not admit it, and it holds more layouts than a set takes:
+# A circle and eight strangers arrive at `any` and are united; the square never meets them. What met cuts across the class with what extends it, so the forest behind the flow does not admit it, and it holds more layouts than a set takes:
 # no reader of types is made for such a proof. It stays any object, and the circle keeps the family of its class.
 # RUN: link families functions layouts mechanisms=all
 # CHECK: family [[shape]] [{{*}}L1, L2]
@@ -16,6 +16,10 @@ layout L3 name="Point" module=m0 fields=[{key="x" declared={type=anything} flags
 layout L4 name="Line" module=m0 fields=[{key="y" declared={type=anything} flags=[IsRequired]}]
 layout L5 name="Text" module=m0 fields=[{key="z" declared={type=anything} flags=[IsRequired]}]
 layout L6 name="Mark" module=m0 fields=[{key="w" declared={type=anything} flags=[IsRequired]}]
+layout L7 name="Stranger0" module=m0 fields=[{key="a" declared={type=anything} flags=[IsRequired]}]
+layout L8 name="Stranger1" module=m0 fields=[{key="b" declared={type=anything} flags=[IsRequired]}]
+layout L9 name="Stranger2" module=m0 fields=[{key="c" declared={type=anything} flags=[IsRequired]}]
+layout L10 name="Stranger3" module=m0 fields=[{key="d" declared={type=anything} flags=[IsRequired]}]
 variable g0 name="area" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable]
 variable g1 name="any" module=m0 declared={type=f2 flags=[IsFromCompiler]} initialization=Function function=f2 flags=[IsImmutable]
 module m0 path="main.ts" displayPath="main.ts" body=f0
@@ -45,11 +49,23 @@ function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anythi
     v20 = Call v19, -, v3 calleeName="area"
     v21 = Call v19, -, v6 calleeName="area"
     v22 = GetModuleVariable variable=g1
-    v23 = Call v22, -, v3 calleeName="any"
-    v24 = Call v22, -, v9 calleeName="any"
-    v25 = Call v22, -, v12 calleeName="any"
-    v26 = Call v22, -, v15 calleeName="any"
-    v27 = Call v22, -, v18 calleeName="any"
+    v23 = NewObject -, v0 layout=L7 fields=[0]
+    v24 = FinishObject v23
+    v25 = NewObject -, v0 layout=L8 fields=[0]
+    v26 = FinishObject v25
+    v27 = NewObject -, v0 layout=L9 fields=[0]
+    v28 = FinishObject v27
+    v29 = NewObject -, v0 layout=L10 fields=[0]
+    v30 = FinishObject v29
+    v31 = Call v22, -, v24 calleeName="any"
+    v32 = Call v22, -, v26 calleeName="any"
+    v33 = Call v22, -, v28 calleeName="any"
+    v34 = Call v22, -, v30 calleeName="any"
+    v35 = Call v22, -, v3 calleeName="any"
+    v36 = Call v22, -, v9 calleeName="any"
+    v37 = Call v22, -, v12 calleeName="any"
+    v38 = Call v22, -, v15 calleeName="any"
+    v39 = Call v22, -, v18 calleeName="any"
     Return v0
 }
 function f1 name="area" module=m0 length=1 thisType={type=anything} parameters=[{type=anything}] results=[{type=anything}] {
