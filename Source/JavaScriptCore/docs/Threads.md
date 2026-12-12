@@ -804,6 +804,8 @@ operations are optimized as in a program without threads, and so are shared ones
   last. Modules that may run again are instantiated under one `ModuleClaim`.
 - **Walk** (`aot/walk/AOTWalkSharing.h`). Around a shared operation the state forgets what it touches, and the loops around count that as written. Its stores
   are not undone for an iteration to run again. What is built for it says `isShared()`. It asks the guards of classes again, even if its holder is new.
+  An access by name asks for shape, prototype and extra properties in each turn, so outside a burst its loops do not count those as written. They keep the tests of
+  their own lists, and so their typed copies. Only the layout of the holder, which never changes, may be asked in front of the loop.
   Only a store that directly follows a store to a slot of the same object keeps that one's tests (`isInRunOfStores()`).
   In `a.name === b.name && a.rare` the slot may be tested before the strings are compared, by tests that stand alone as the read would (`testAheadOfRead()`).
   A read of a field takes the value of the same read in front of it if no other access of memory, no poll and no loop head lies on any way between them (`findSharedReadJustMade()`).

@@ -9204,7 +9204,7 @@ static void openGuessWithTest(Walker& walker, Reference value, const TestOfGuess
 
     auto buildTestWhereItMayStand = [&](Reference tested, const TestOfGuess& asked, bool rejectsMarkedObjects = false) {
         Walker::SpecializedPreheaderScope preheaderScope(walker, (failureRestartsIteration || asksInFrontBehindStores) && walker.isInvariantInSpecializedVersion(tested, hoistingPurity) && (!asked.knownByStructure || walker.iterationsPreservePrototypeChains()), hoistingPurity);
-        return buildTestOfGuess(walker, tested, asked, origin, rejectsMarkedObjects);
+        return buildTestOfGuess(walker, tested, asked, origin, rejectsMarkedObjects && !SharedAccesses::mayAskOnlyForLayoutHere(walker));
     };
     auto buildProofWhereTestWasAsked = [&](Reference tested, Reference test, const TestOfGuess& asked) {
         Walker::SpecializedPreheaderScope preheaderScope(walker, lastTestIsAskedInFront, hoistingPurity);
@@ -14348,7 +14348,7 @@ void guardExpectedType(Walker& walker, ValueID input, TypeID expected, Origin or
     Reference test;
     {
         Walker::SpecializedPreheaderScope preheaderScope(walker, isInvariant && (!chosen->knownByStructure || walker.iterationsPreservePrototypeChains()), purity);
-        test = buildTestOfGuess(walker, value, *chosen, origin, rejectsMarkedObjects);
+        test = buildTestOfGuess(walker, value, *chosen, origin, rejectsMarkedObjects && !SharedAccesses::mayAskOnlyForLayoutHere(walker));
     }
     if (originOfCheck) {
         if (test && test.isValue() && test.id().index() >= firstNewValue && walker.code().at(test.id()).opcode == Opcode::TypeTest) {

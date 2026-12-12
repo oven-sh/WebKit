@@ -661,6 +661,10 @@ void SharedAccessScope::recordInterference(Walker& walker, const LocationMasks& 
     SetForScope isRecording(walker.m_sharing.ledger->isRecordingInterference, true);
     Effects interference = Effects::none();
     interference.writes = withoutWhatBurstHoists(walker, locations);
+    static constexpr OpcodeSet lookupsByName = accessesOfSharedNames | accessesOfSharedPrivateNames | OpcodeSet { Opcode::GetConstructPrototype, Opcode::InstanceOf };
+    // See testsOfSharedShapes. A loop that wrote these would lose the tests of its own lists, and a `for of` its typed copy with them.
+    if (SharedAccessScope* scope = current(walker); scope && scope->m_value && lookupsByName.contains(scope->m_value->opcode()) && !isInBurst(walker))
+        interference.writes.remove(heapsOfSharedShapes | AbstractHeapSet { AbstractHeap::NamedProperties });
     walker.recordTrialEffects(interference);
 }
 
@@ -2031,6 +2035,11 @@ std::optional<uint32_t> SharedAccesses::limitHoisting(Walker& walker, const Draf
         return loop;
     std::optional<uint32_t> innermost = walker.innermostOpenLoop();
     return innermost && hasScope(*innermost) ? innermost : std::nullopt;
+}
+
+bool SharedAccesses::mayAskOnlyForLayoutHere(Walker& walker)
+{
+    return walker.accessesSharedState() && !walker.m_openLoops.isEmpty() && walker.isBuildingInPreheader() && !isInBurst(walker);
 }
 
 bool SharedAccesses::mayTryLoop(Walker& walker, BlockID inputHead)

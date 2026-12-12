@@ -45,6 +45,9 @@ public:
     // The outermost loop, no further out than the one given, in front of which the draft reads what it would read where it stands.
     static std::optional<uint32_t> limitHoisting(Walker&, const Draft&, TypeID proven, uint32_t loop);
 
+    // An object keeps its layout, so outside a burst a shared operation may ask for that in front of its loop, but for no more.
+    static bool mayAskOnlyForLayoutHere(Walker&);
+
     static bool mayTryLoop(Walker&, BlockID inputHead);
     static bool mayBuildLoopSeveralTimes(Walker&, BlockID inputHead);
 
