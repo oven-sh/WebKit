@@ -17,6 +17,7 @@
 #include "AOTSharedElementEmitter.h"
 #include "AOTStubsOwnership.h"
 #include "AOTStubsSharedProperties.h"
+#include "AOTTypeTestEmitter.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "LoopHolds.h"
 
@@ -175,6 +176,12 @@ void BurstEmitter::pause(const ValueContext& guard, bool mayStop, BlockEdge ende
     if (!std::ranges::all_of(watched, canBeMadeAgain) || (!mayStop && watched.containsIf(isLookup)))
         return require(m_out.opaque(m_out.booleanFalse));
     Machine::DeclaredAccessesSuspension suspension(m_out);
+    for (ValueID id : partOf(m_code, guard.id())->askedAgain) {
+        const Operation& test = m_code.at(id);
+        if (!generator().dominates(test.block(), guard.block()))
+            return require(m_out.opaque(m_out.booleanFalse));
+        require(emitter<TypeTestEmitter>().isPristine(CellPointer(get(test.valueOperand()).value), test.builtinClass(), test.aspects()).value());
+    }
     auto bitsOf = [&](LValue value) { return value->type() == Machine::Double ? m_out.bitCast(value, Machine::Int64) : value; };
     if (watched.containsIf(isLookup)) {
         LValue areUnchanged = ask(LoopHolds::Pause::LendLists);

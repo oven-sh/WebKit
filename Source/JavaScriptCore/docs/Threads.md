@@ -855,6 +855,8 @@ operations are optimized as in a program without threads, and so are shared ones
   last. Modules that may run again are instantiated under one `ModuleClaim`.
 - **Walk** (`aot/walk/AOTWalkSharing.h`). Around a shared operation the state forgets what it touches, and the loops around count that as written. Its stores
   are not undone for an iteration to run again. What is built for it says `isShared()`. It asks the guards of classes again, even if its holder is new.
+  An access by name asks for shape, prototype and extra properties in each turn, so outside a burst its loops do not count those as written. They keep the tests of
+  their own lists, and so their typed copies. Only the layout of the holder, which never changes, may be asked in front of the loop.
   Only a store that directly follows a store to a slot of the same object keeps that one's tests (`isInRunOfStores()`).
   In `a.name === b.name && a.rare` the slot may be tested before the strings are compared, by tests that stand alone as the read would (`testAheadOfRead()`).
   A read of a field takes the value of the same read in front of it if no other access of memory, no poll and no loop head lies on any way between them (`findSharedReadJustMade()`).
@@ -939,6 +941,7 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
 - **Counting.** A loop that asks `i < n` runs up to the nearer of `n` and its next pause, so a turn pays nothing. Another with a counter compares that with a word
   of the `Instance`, and the rest count down there. A pause enters the loop anew. A counter that cannot get to a pause needs none.
 - **Fields that may be deleted** are read, but not stored to. The read takes the word that its test has loaded, so it is one load, as outside a burst.
+- **Views** are not held, and can get a `length` or a prototype of their own without a stop. So a pause repeats their tests. The analysis counts that as a change of storage.
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
 
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that
