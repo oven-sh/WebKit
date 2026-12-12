@@ -565,7 +565,10 @@ export const builtinMarks = [
   "IsReportedAsReadOnly",
   "NeedsThreads",
   "AppliesMethodDecorators",
-  // The rest is for the sharing analysis. The first three hold for the members of an entry too, unless those have one of their own.
+  // The rest is for the sharing analysis. The first holds only off the main thread, in a program that has no listener on `process`.
+  // It runs no code of the library, whatever it is said to load or call.
+  "RunsNoLibraryOnThreads",
+  // The next three hold for the members of an entry too, unless those have one of their own.
   // What it is given and what it answers stay with the calling thread, where it also calls back and settles its promises.
   "StaysOnCallingThread",
   // It makes no such promise, but its use on one thread changes nothing about the others. A module without any of the three may.

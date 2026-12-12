@@ -882,7 +882,11 @@ A new built-in needs nothing here if its row is right. One that runs a callback 
 
 ### The library on other threads
 
-By default a `node:` module, `setTimeout`, `setInterval`, `process.nextTick` or `fetch` on a thread is unknown code. One such call makes the whole library and all that has escaped `Shared`, on the main thread too. What has not escaped keeps its code. Of twelve small kernels (Linux x64, with assertions) eight took the same time for it, three 1.35 to 1.7 times as long, and one 16 times: `push` and `pop` on arrays that the main thread had emitted.
+Marks in the table let the analysis follow a few functions of the host on a thread (`Flow::holdsOnThread()`). None holds in a program that may have a listener on `process`, which one with `node:http` or `node:stream` may.
+
+- `RunsNoLibraryOnThreads` (`setTimeout`, `setInterval`): the host leaves the warning of a delay to the main thread unless the program listens for it. An interval is a job that queues itself. A thread ends after its timers, or ends those that have no reference.
+
+Otherwise those, `process.nextTick`, `fetch`, and any `node:` module, are by default unknown code on a thread. One such call makes the whole library and all that has escaped `Shared`, on the main thread too. What has not escaped keeps its code. Of twelve small kernels (Linux x64, with assertions) eight took the same time for it, three 1.35 to 1.7 times as long, and one 16 times: `push` and `pop` on arrays that the main thread had emitted.
 
 The rest of this section holds only with `--aot-testing=TellLibraryApart`, which avoids that cost. It is off because it trusts some forty modules, and a VM between two threads, to keep nothing that the marks do not tell of. Each review has found more such ways, and a missed one corrupts the heap.
 

@@ -381,9 +381,12 @@ bool RowFollower::applyTimer(const BuiltinOverload& overload, Node result) const
         return false;
     const BuiltinCallback& callback = overload.flow.callbacks[0];
     BuiltinPlaceKind passed = callback.spreadArguments.kind;
-    if (callback.times != BuiltinCallbackTimes::Later || !callback.arguments.empty() || callback.resultUse != BuiltinCallbackResultUse::Ignored || (passed != BuiltinPlaceKind::None && passed != BuiltinPlaceKind::Operand))
+    const bool repeats = callback.times == BuiltinCallbackTimes::PerEvent && flow.holdsOnThread(BuiltinMark::RunsNoLibraryOnThreads, m_call.step, m_builtin);
+    if ((callback.times != BuiltinCallbackTimes::Later && !repeats) || !callback.arguments.empty() || callback.resultUse != BuiltinCallbackResultUse::Ignored || (passed != BuiltinPlaceKind::None && passed != BuiltinPlaceKind::Operand))
         return false;
     Step job = flow.jobOf(m_call.step);
+    if (repeats)
+        flow.addEdge(job, flow.at(job).activation, EdgeKind::Later);
     Node function = operand(callback.callee);
     Node arguments = passed == BuiltinPlaceKind::Operand ? operand(*callback.spreadArguments.operand) : Node();
     flow.convert(m_call.step, m_call.argument(1));
@@ -516,8 +519,16 @@ Vector<FunctionID> Flow::functionsBehind(BuiltinID id) const
     return functions;
 }
 
+// For the marks that promise something only of other threads than the main one, and only as long as nothing listens.
+bool Flow::holdsOnThread(BuiltinMark mark, Step step, BuiltinID id)
+{
+    return id && builtins.has(mark, id) && sideOf(step) == Side::Thread && !mayListenForUncaught && !tellsLibraryApart();
+}
+
 void Flow::didRunLibrary(Step step, BuiltinID id)
 {
+    if (holdsOnThread(BuiltinMark::RunsNoLibraryOnThreads, step, id))
+        return;
     if (tellsLibraryApart())
         return didRunUnknownCode(step, !id || confinementOf(id) == Confinement::KeepsForAll ? worldOf(step) : worldOf(step, id));
     if (!std::exchange(at(step).runsLibrary, true))
