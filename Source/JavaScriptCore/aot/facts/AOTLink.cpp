@@ -4039,13 +4039,15 @@ FunctionID WriterOfLink::onlyForwardedCallee(FunctionID caller, const SummaryCal
         return { };
     if (call.key != m_program.keyOf(BuiltinNames::call) && call.key != m_program.keyOf(BuiltinNames::apply))
         return { };
-    if (callees.listed().size() != 1 || !callees.shared().isEmpty())
+    if (callees.listed().size() != 1 || !callees.shared().isEmpty() || m_flow.entersBuiltinBesidesCallAndApply(callees))
         return { };
     FunctionID callee = callees.listed()[0];
     LinkType closuresOfCallee;
     closuresOfCallee.functions = LinkType::Functions::Closure;
     closuresOfCallee.function = callee;
     if (m_flow.typeAt(m_flow.nodeOf(caller, call.receiver)) != closuresOfCallee)
+        return { };
+    if (m_flow.mayBeOnClosuresOf(callee, call.key))
         return { };
     size_t index = callee.index();
     bool isNamedOnce = m_functionsSharingCalls.get(index) && !m_functionsSharingSeveralCalls.get(index) && !numberOfCallsThatEnter[index];

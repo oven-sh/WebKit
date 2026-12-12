@@ -659,7 +659,7 @@ protected:
         Vector<JSObject*, 32> inputObjectStack;
         Vector<JSMapIterator*, 4> mapIteratorStack;
         Vector<JSSetIterator*, 4> setIteratorStack;
-        Vector<JSValue, 4> mapIteratorValueStack;
+        Vector<JSValue, 4, CrashOnOverflow, 16, ValuesMalloc> mapIteratorValueStack;
         Vector<WalkerState, 16> stateStack;
         WalkerState state = WalkerState::StateUnknown;
         JSValue inValue = in;

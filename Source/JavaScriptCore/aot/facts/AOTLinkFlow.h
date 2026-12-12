@@ -1987,6 +1987,7 @@ public:
         }
     };
     static_assert(sizeof(CalleesOfCall) == 16);
+    bool entersBuiltinBesidesCallAndApply(const CalleesOfCall&) const;
     Vector<uint32_t> firstCallOfFunction;
     LargeList<CalleesOfCall> calleesOfCalls;
     Vector<CalleesOfCall> calleesOfSharedCalls;

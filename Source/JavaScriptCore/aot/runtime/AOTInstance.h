@@ -218,6 +218,9 @@ struct AllocationWords {
     uint64_t compactTableHeader;
     const uint64_t* compactTableGrowthPlans;
     uint32_t textBufferStructureID;
+    void* arrayWithStorageSpace;
+    void* savedFrameSpace;
+    void* compactTableSpace;
 };
 static_assert(AllocationWords::numberOfCopiesWithoutFrame * sizeof(const MappedCopy*) <= InstanceLayout::bytesReservedForCopiesWithoutFrame);
 

@@ -47,7 +47,7 @@
 
 namespace WTF {
 
-DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(CStringBuffer);
+DECLARE_BUFFER_ALLOCATOR_WITH_HEAP_IDENTIFIER(CStringBuffer);
 
 // CStringBuffer is the ref-counted storage class for the characters in a CStringBase.
 // The data is implicitly allocated 1 character longer than length(), as it is zero-terminated.

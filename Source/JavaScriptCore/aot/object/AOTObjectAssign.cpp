@@ -352,7 +352,7 @@ bool Object::tryDefineFields(VM& vm, std::span<UniquedStringImpl* const> names, 
     State& state = this->state();
     RuntimeLayoutTable& layouts = state.objects->layouts;
     Vector<const FieldData*, 16> fields;
-    Vector<std::optional<AcceptedValue>, 16> acceptedValues;
+    Vector<std::optional<AcceptedValue>, 16, CrashOnOverflow, 16, ValuesMalloc> acceptedValues;
     bool someLeaveSlots = false;
     uint64_t granuleBits = 0;
     for (size_t i = 0; i < names.size(); ++i) {
@@ -1849,7 +1849,7 @@ static bool tryCopyByPlan(VM& vm, State& state, JSObject* target, JSObject* sour
     AssignmentPlan* plan = state.objects->caches->assignmentPlans.planFromSecondCopyOn(vm, target, nullptr, *assignmentSource);
     if (!plan || !plan->isUsable || (!defines && plan->storesNameAfterSymbol))
         return false;
-    Vector<EncodedJSValue, 16> values;
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> values;
     for (auto& store : plan->extraPropertyStores) {
         JSValue value = assignmentSource->read(store);
         if (!value)
@@ -1920,18 +1920,20 @@ static NEVER_INLINE bool storePropertiesOfPlanOneByOne(VM& vm, Object& target, S
     struct Property {
         const FieldData* field;
         UniquedStringImpl* name;
-        JSValue value;
     };
+    // Their values are in an array of their own, which comes from another allocator.
     Vector<Property, 16> properties;
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> values;
     for (uint16_t number : plan.storesInSourceOrder) {
         size_t index = number & ~AssignmentPlan::isExtraPropertyStore;
         if (number & AssignmentPlan::isExtraPropertyStore)
-            properties.append({ nullptr, plan.extraPropertyStores[index].name, source.read(plan.extraPropertyStores[index]) });
+            properties.append({ nullptr, plan.extraPropertyStores[index].name });
         else
-            properties.append({ plan.fieldStores[index].to, nullptr, source.read(plan.fieldStores[index]) });
+            properties.append({ plan.fieldStores[index].to, nullptr });
+        values.append(JSValue::encode(number & AssignmentPlan::isExtraPropertyStore ? source.read(plan.extraPropertyStores[index]) : source.read(plan.fieldStores[index])));
     }
     Vector<UniquedStringImpl*, 16> namesToDefine;
-    Vector<EncodedJSValue, 16> valuesToDefine;
+    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> valuesToDefine;
     auto defineWhatWaits = [&] {
         if (namesToDefine.isEmpty())
             return;
@@ -1940,26 +1942,28 @@ static NEVER_INLINE bool storePropertiesOfPlanOneByOne(VM& vm, Object& target, S
         namesToDefine.shrink(0);
         valuesToDefine.shrink(0);
     };
-    Vector<const Property*, 4> valuesThatLeaveTheirSlots;
-    for (const Property& property : properties) {
-        if (!property.value)
+    Vector<size_t, 4> valuesThatLeaveTheirSlots;
+    for (size_t i = 0; i < properties.size(); ++i) {
+        const Property& property = properties[i];
+        JSValue value = JSValue::decode(values[i]);
+        if (!value)
             continue;
         if (!property.field) {
             namesToDefine.append(property.name);
-            valuesToDefine.append(JSValue::encode(property.value));
+            valuesToDefine.append(values[i]);
             continue;
         }
         defineWhatWaits();
         const FieldData& field = *property.field;
-        if (target.readInline(field) ? target.tryStore(vm, field, property.value) : tryCreateField(vm, state, target, field, property.value))
+        if (target.readInline(field) ? target.tryStore(vm, field, value) : tryCreateField(vm, state, target, field, value))
             continue;
         if (!target.isInKeyOrder(state, field))
             target.didCreateField(state, field, false);
-        valuesThatLeaveTheirSlots.append(&property);
+        valuesThatLeaveTheirSlots.append(i);
     }
     defineWhatWaits();
-    for (const Property* property : valuesThatLeaveTheirSlots)
-        target.moveFieldToExtraProperties(vm, *property->field, { property->value, 0 }, SlotExitReason::StoreOfOtherType);
+    for (size_t i : valuesThatLeaveTheirSlots)
+        target.moveFieldToExtraProperties(vm, *properties[i].field, { JSValue::decode(values[i]), 0 }, SlotExitReason::StoreOfOtherType);
     return valuesThatLeaveTheirSlots.isEmpty();
 }
 

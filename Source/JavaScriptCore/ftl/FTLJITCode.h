@@ -111,7 +111,7 @@ public:
     bool m_hasExitedToCheckpoint { false };
     RegisterAtOffsetList m_calleeSaveRegisters;
     SegmentedVector<OSRExitDescriptor, 8> osrExitDescriptors;
-    Vector<EncodedJSValue> osrExitConstants;
+    Vector<EncodedJSValue, 0, CrashOnOverflow, 16, ValuesMalloc> osrExitConstants;
     Vector<std::unique_ptr<LazySlowPath>> lazySlowPaths;
     
 private:

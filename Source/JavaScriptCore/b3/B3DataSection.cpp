@@ -35,7 +35,7 @@ namespace JSC { namespace B3 {
 WTF_MAKE_TZONE_ALLOCATED_IMPL(DataSection);
 
 DataSection::DataSection(size_t size)
-    : m_data(fastZeroedMalloc(size))
+    : m_data(StorageMalloc::zeroedMalloc(size))
     , m_size(size)
 {
 }
