@@ -82,7 +82,7 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
         ++result.numberOfOpen;
         result.numberOfRunning += !isIdle;
         result.numberOfEmpty += !fibers;
-        result.numberOfCrowded += m_movesThreads && !isIdle && carrier.numberOfFibers() > 1;
+        result.numberOfCrowded += m_movesThreads && !m_hasSeveralRealms && !isIdle && carrier.numberOfFibers() > 1;
         if (!fibers || (isIdle && !isWanted))
             result.fewestFibers = std::min(result.fewestFibers, fibers);
         if (isIdle && !isWanted && fibers < fibersOfHost) {

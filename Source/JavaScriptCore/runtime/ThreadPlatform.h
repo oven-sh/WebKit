@@ -12,7 +12,7 @@
 #include <wtf/StdLibExtras.h>
 
 // A return address that is signed is only good at its place on one stack.
-#if ((OS(LINUX) && !OS(ANDROID)) || (OS(DARWIN) && CPU(ARM64))) && !ENABLE(RETURN_ADDRESS_SIGNING) && !CPU(ARM64E) && !ASAN_ENABLED && !TSAN_ENABLED && ENABLE(AOT)
+#if !ENABLE(RETURN_ADDRESS_SIGNING) && !CPU(ARM64E) && !ASAN_ENABLED && !TSAN_ENABLED && ENABLE(AOT)
 #define HAVE_JS_THREAD_MIGRATION 1
 #endif
 
@@ -167,6 +167,18 @@ void moveToCoreOtherThan(std::span<const int>);
 constexpr bool mayMoveThreads = true;
 #else
 constexpr bool mayMoveThreads = false;
+#endif
+
+#if OS(WINDOWS)
+#define JSC_ASM_ON_WINDOWS(text) text "\n"
+// For a caller of jscSwitchStacks(). Nothing that probes the stack or raises an exception may run between this and the switch.
+void willRunOn(const Stack&);
+// Moved frames have left the first frame of their stack behind. This handler stands in for its own, and unwinding ends at zeros.
+int handleExceptionOfMovedFrames(void* record, void* frame, void* context, void* dispatcher);
+constexpr size_t zerosAboveMovedFrames = 32;
+#else
+#define JSC_ASM_ON_WINDOWS(text)
+constexpr size_t zerosAboveMovedFrames = 0;
 #endif
 
 } // namespace JSC::ThreadPlatform

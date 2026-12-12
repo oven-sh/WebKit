@@ -76,7 +76,7 @@ Outside of this section and the one above, "thread" means a carrier.
 
 ### Moving Threads
 
-Compiled code on some [platforms](#platforms) only (`ThreadMigration.cpp`, with `useJSThreadMigration=1`), and not under a limit on memory. A Thread that cannot move stays, which is always correct.
+Compiled code only (`ThreadMigration.cpp`, with `useJSThreadMigration=1`, see [Platforms](#platforms)), and not under a limit on memory or once carriers can be of several realms. A Thread that cannot move stays, which is always correct.
 
 - **Where.** In `join()`, `Condition.prototype.wait()`, an inlined `hold()`, and `Atomics.wait()` on a property without a timeout. These park in a `ThreadWait`, which has
   no frame of C++. All frames from there to the Thread's function have to be of compiled functions that do not suspend. A preempted Thread cannot move, nor one that `join()` is running.
@@ -135,7 +135,7 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
 | Parked event loops are watched by | one epoll | one epoll | one kqueue | the client (`tryWatch()`) |
 | Fence on all threads | `membarrier()` | none | none | `FlushProcessWriteBuffers()` |
 | Owner tags | x86-64, not hardened | no | no | no |
-| Moving Threads, without a sanitizer | unless return addresses are signed | no | macOS on ARM64 | no |
+| Moving Threads, without a sanitizer | unless return addresses are signed | yes | yes | yes |
 
 - A switch saves the callee-saved registers and nothing else, so the Threads of a carrier share the floating-point mode. Unwinding ends at the first frame of a stack.
 - Where return addresses are signed, so is the saved one, with the stack pointer. Frames that come back to the same address stay valid. Frames that moved would not.

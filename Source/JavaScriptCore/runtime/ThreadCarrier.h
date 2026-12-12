@@ -10,6 +10,7 @@
 #include "ThreadParker.h"
 #include "ThreadPlatform.h"
 #include "ThreadScheduler.h"
+#include "UGPRPair.h"
 #include <wtf/FixedVector.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -412,8 +413,12 @@ private:
     Switch beginWait(ThreadFiber&, ThreadWait&);
     uintptr_t endWait(ThreadFiber&, ThreadWait&);
     static void didCheckException(VM& vm) { std::ignore = vm.exception(); }
-    static Switch willWait(ThreadWait&);
-    static uintptr_t didWait(ThreadWait&);
+    static UGPRPair SYSV_ABI willWait(ThreadWait&);
+    static uintptr_t SYSV_ABI didWait(ThreadWait&);
+#if OS(WINDOWS)
+    static void* SYSV_ABI takeDetourOfWait(void*);
+    void* (*m_detourOfWait)(void*) { nullptr };
+#endif
 
     static constexpr unsigned wakesBetweenOffers = 8;
     class ParkedFrames;
@@ -434,7 +439,7 @@ private:
     ThreadFiber* claimOffer(ThreadCarrier& giver);
     void claimAllReleased();
     static void returnFromMovedFunction();
-    [[noreturn]] static void didReturnFromMovedFunction(EncodedJSValue);
+    [[noreturn]] static void SYSV_ABI didReturnFromMovedFunction(EncodedJSValue);
     void renewCredit();
     void offerReadyFibers(unsigned limit);
     ThreadFiber* takeReadyWhileSharing();
@@ -479,7 +484,7 @@ private:
     bool tryPrepareStack(ThreadFiber&);
     void didFindNoStack(ThreadFiber&);
     void finishTurnOfNested(JSThread*);
-    ThreadStack* tryChooseStack(ThreadFiber::Job, bool mayShare = true);
+    ThreadStack* tryChooseStack(const ThreadFiber&, bool mayShare = true);
     ThreadStack* tryTakeOwnStack(bool isForNewThread);
     void makeResident(ThreadStack&);
     bool tryCommit(ThreadStack&, bool isForNewThread);

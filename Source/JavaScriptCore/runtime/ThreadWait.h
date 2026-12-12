@@ -60,6 +60,7 @@ struct alignas(16) ThreadWait {
 void enterThreadWait();
 
 #if HAVE(JS_THREAD_MIGRATION)
+// The function that JSC_WAIT() is given has to be SYSV_ABI.
 #define JSC_WAITING_FUNCTION __attribute__((naked, noinline))
 #if CPU(X86_64)
 #define JSC_WAIT(begin, ...) __asm__("leaq %P0(%%rip), %%r11\njmp %P1" : : "X"(begin), "X"(JSC::enterThreadWait))
