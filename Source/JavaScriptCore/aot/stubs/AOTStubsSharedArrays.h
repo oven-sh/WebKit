@@ -59,6 +59,8 @@ void emitLoadSharedElement(CCallHelpers&, SharedVector, GPRReg cell, GPRReg zero
 void emitLoadHeaderOfSharedVector(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg scratch, CCallHelpers::JumpList& failed);
 void emitLoadLengthOfSharedVector(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg butterfly, GPRReg result, CCallHelpers::JumpList& failed);
 void emitLoadSharedElementBelowLength(CCallHelpers&, GPRReg cell, GPRReg zeroExtendedIndex, GPRReg header, GPRReg butterfly, GPRReg result, CCallHelpers::JumpList& failed);
+// With a register more, so that the butterfly is loaded once. Only the low half of the index counts.
+void emitLoadSharedElementInLine(CCallHelpers&, SharedVector, GPRReg cell, GPRReg index, bool indexIsZeroExtended, GPRReg header, GPRReg butterfly, GPRReg result, CCallHelpers::JumpList& failed);
 void emitLoadLengthIfSharedArray(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg result, CCallHelpers::JumpList& failed);
 void emitLoadSharedLength(CCallHelpers&, GPRReg cell, GPRReg header, GPRReg result, CCallHelpers::JumpList& failed);
 

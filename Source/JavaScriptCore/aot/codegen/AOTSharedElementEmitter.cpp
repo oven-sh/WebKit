@@ -94,7 +94,7 @@ bool SharedElementEmitter::readsInLine(const OperationContext& context)
 
 // One patch, so that the back end can neither merge nor reorder its loads.
 template<typename Emit>
-LValue SharedElementEmitter::loadWithoutLock(std::initializer_list<LValue> operands, LBasicBlock otherwise, bool isRare, Emit emit)
+LValue SharedElementEmitter::loadWithoutLock(std::initializer_list<LValue> operands, LBasicBlock otherwise, bool isRare, Emit emit, unsigned numberOfScratchRegisters)
 {
     Machine::DeclaredAccessesSuspension suspension(m_out);
     LBasicBlock isLoaded = newBlock();
@@ -105,7 +105,7 @@ LValue SharedElementEmitter::loadWithoutLock(std::initializer_list<LValue> opera
     load->setRunsWithoutFrame(true);
     for (LValue operand : operands)
         load->appendSomeRegister(operand);
-    load->numGPScratchRegisters = 1;
+    load->numGPScratchRegisters = numberOfScratchRegisters;
     load->resultConstraints = { Machine::ValueRep::SomeEarlyRegister };
     if (!isX86_64())
         load->clobber(RegisterSet::macroClobberedGPRs());
@@ -511,9 +511,15 @@ std::pair<CellPointer, Integer> SharedElementEmitter::cellAndIndexOrElse(const V
 
 LValue SharedElementEmitter::loadElementOrElse(SharedVector elements, std::pair<CellPointer, Integer> place, LBasicBlock otherwise, bool isRare)
 {
-    return loadWithoutLock({ place.first.value(), place.second.value() }, otherwise, isRare, [elements](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-        emitLoadSharedElement(jit, elements, params[1].gpr(), params[2].gpr(), params.gpScratch(0), params[0].gpr(), failed, failed);
-    });
+    // Most int32 need no copy to be an index, but that is only known once the code is final.
+    LValue index = place.second.value();
+    if (index->opcode() == Machine::ZExt32)
+        index = index->child(0);
+    return loadWithoutLock({ place.first.value(), index }, otherwise, isRare, [elements](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        const Machine::Operation* index = params.value()->child(1);
+        const bool isZeroExtended = index->type() == Machine::Int64 || Machine::clearsUpperHalf(index);
+        emitLoadSharedElementInLine(jit, elements, params[1].gpr(), params[2].gpr(), isZeroExtended, params.gpScratch(0), params.gpScratch(1), params[0].gpr(), failed);
+    }, 2);
 }
 
 Boxed SharedElementEmitter::findElementInLine(const ValueContext& value, ValueID base)
@@ -562,8 +568,18 @@ void SharedElementEmitter::defineElement(const ValueContext& value, ValueID base
             join.add(conversions.unbox(Boxed(word), type, representation));
         } else {
             Number element(m_out.bitCast(word, Machine::Double));
+            if (representation == Representation::JSValue) {
+                // An int32 is no hole.
+                LBasicBlock isNoInt32 = newBlock();
+                LBasicBlock isInt32 = newBlock();
+                Word32 low = conversions.truncateToWord(element);
+                branch(equal(Integer(m_out.bitCast(toNumber(low).value(), Machine::Int64)), Integer(word)), { normalEdge(isInt32), normalEdge(isNoInt32) });
+                m_out.appendTo(isInt32);
+                join.add(Operand(boxInt32(low)));
+                m_out.appendTo(isNoInt32);
+            }
             branchUnless(equal(element, element), asksStub);
-            join.add(representation == Representation::JSValue ? Operand(conversions.boxNumber(element)) : Operand(representation, element.value()));
+            join.add(representation == Representation::JSValue ? Operand(conversions.boxDouble(element)) : Operand(representation, element.value()));
         }
         m_out.appendTo(otherwise);
     };

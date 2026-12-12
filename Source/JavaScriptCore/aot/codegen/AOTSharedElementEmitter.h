@@ -114,7 +114,7 @@ private:
     std::pair<CellPointer, Integer> cellAndIndexOrElse(const ValueContext&, ValueID base, ValueID position, LBasicBlock otherwise);
     LValue loadElementOrElse(SharedVector, std::pair<CellPointer, Integer>, LBasicBlock otherwise, bool isRare);
     Boxed tableOf(const ValueContext&);
-    template<typename Emit> LValue loadWithoutLock(std::initializer_list<LValue> operands, LBasicBlock otherwise, bool isRare, Emit);
+    template<typename Emit> LValue loadWithoutLock(std::initializer_list<LValue> operands, LBasicBlock otherwise, bool isRare, Emit, unsigned numberOfScratchRegisters = 1);
     Boxed positionOf(const ValueContext&);
     Boxed storedValue(const OperationContext&, ValueID);
     Boxed findElement(const ValueContext&, ValueID base);

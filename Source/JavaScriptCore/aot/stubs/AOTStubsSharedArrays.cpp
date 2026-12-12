@@ -84,10 +84,29 @@ static Jump branchUnlessHeaderIsOwned(CCallHelpers& jit, GPRReg header, Indexing
     return jit.branchTest32(CCallHelpers::NonZero, scratch, TrustedImm32(Ownership::tagMask | Ownership::lockBits | (IndexingShapeMask & ~furtherBits)));
 }
 
+static void validateIndex(CCallHelpers& jit, GPRReg cell, GPRReg index, GPRReg header, GPRReg butterfly, JumpList& failed)
+{
+    failed.append(Ordering::branch32AndMakeDependent(jit, CCallHelpers::AboveOrEqual, index, Address(butterfly, Butterfly::offsetOfPublicLength()), butterfly));
+    failed.append(jit.branch32(CCallHelpers::NotEqual, header, Ordering::behind(jit, butterfly, addressOfHeader(cell))));
+}
+
+static void validateElement(CCallHelpers& jit, GPRReg cell, GPRReg index, GPRReg header, GPRReg butterfly, GPRReg result, JumpList& failed)
+{
+    // The element may have been made under the lock.
+    failed.append(Ordering::branch32AndMakeDependent(jit, CCallHelpers::NotEqual, header, Ordering::behind(jit, result, addressOfHeader(cell)), result));
+    // The array may have been cut meanwhile, and the element be that of an append which has not yet stored its length.
+    Address length(butterfly, Butterfly::offsetOfPublicLength());
+    if (butterfly == result) {
+        jit.loadPtr(Ordering::behind(jit, result, Address(cell, JSObject::butterflyOffset())), header);
+        length.base = header;
+    } else
+        length = Ordering::behind(jit, result, length);
+    failed.append(jit.branch32(CCallHelpers::AboveOrEqual, index, length));
+}
+
 static void loadElementOfButterfly(CCallHelpers& jit, GPRReg cell, GPRReg index, GPRReg header, GPRReg butterflyAndResult, JumpList& failed)
 {
-    failed.append(Ordering::branch32AndMakeDependent(jit, CCallHelpers::AboveOrEqual, index, Address(butterflyAndResult, Butterfly::offsetOfPublicLength()), butterflyAndResult));
-    failed.append(jit.branch32(CCallHelpers::NotEqual, header, Ordering::behind(jit, butterflyAndResult, addressOfHeader(cell))));
+    validateIndex(jit, cell, index, header, butterflyAndResult, failed);
     emitLoadSharedElementBelowLength(jit, cell, index, header, butterflyAndResult, butterflyAndResult, failed);
 }
 
@@ -873,16 +892,18 @@ void emitLoadSharedElement(CCallHelpers& jit, SharedVector elements, GPRReg cell
 void emitLoadSharedElementBelowLength(CCallHelpers& jit, GPRReg cell, GPRReg index, GPRReg header, GPRReg butterfly, GPRReg result, CCallHelpers::JumpList& failed)
 {
     jit.load64(CCallHelpers::BaseIndex(butterfly, index, CCallHelpers::TimesEight), result);
-    // The element may have been made under the lock.
-    failed.append(Ordering::branch32AndMakeDependent(jit, CCallHelpers::NotEqual, header, Ordering::behind(jit, result, SharedArrayStubs::addressOfHeader(cell)), result));
-    // The array may have been cut meanwhile, and the element be that of an append which has not yet stored its length.
-    CCallHelpers::Address length(butterfly, Butterfly::offsetOfPublicLength());
-    if (butterfly == result) {
-        jit.loadPtr(Ordering::behind(jit, result, CCallHelpers::Address(cell, JSObject::butterflyOffset())), header);
-        length.base = header;
-    } else
-        length = Ordering::behind(jit, result, length);
-    failed.append(jit.branch32(CCallHelpers::AboveOrEqual, index, length));
+    SharedArrayStubs::validateElement(jit, cell, index, header, butterfly, result, failed);
+}
+
+void emitLoadSharedElementInLine(CCallHelpers& jit, SharedVector elements, GPRReg cell, GPRReg index, bool indexIsZeroExtended, GPRReg header, GPRReg butterfly, GPRReg result, CCallHelpers::JumpList& failed)
+{
+    const bool holdsDoubles = elements == SharedVector::Doubles;
+    failed.append(SharedArrayStubs::loadButterflyWithoutLock(jit, cell, holdsDoubles ? DoubleShape : Int32Shape, holdsDoubles ? 0 : ContiguousShape - Int32Shape, header, butterfly));
+    SharedArrayStubs::validateIndex(jit, cell, index, header, butterfly, failed);
+    if (!indexIsZeroExtended)
+        jit.zeroExtend32ToWord(index, result);
+    jit.load64(CCallHelpers::BaseIndex(butterfly, indexIsZeroExtended ? index : result, CCallHelpers::TimesEight), result);
+    SharedArrayStubs::validateElement(jit, cell, index, header, butterfly, result, failed);
 }
 
 void emitLoadHeaderOfSharedVector(CCallHelpers& jit, GPRReg cell, GPRReg header, GPRReg scratch, CCallHelpers::JumpList& failed)
