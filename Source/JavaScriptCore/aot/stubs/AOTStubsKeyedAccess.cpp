@@ -391,7 +391,7 @@ static FieldAddressRegisters findFieldByPlace(StubAssembler& jit, const KeyedPro
     return field;
 }
 
-static void returnFieldInExtensionByPlace(StubAssembler& jit, const KeyedProbeRegisters& registers, JumpList& isAbsent)
+static void returnFieldInExtensionByPlaceOfKind(StubAssembler& jit, const KeyedProbeRegisters& registers, GPRReg kind, JumpList& isAbsent)
 {
     const FieldAddressRegisters field {
         .object = registers.base,
@@ -402,8 +402,7 @@ static void returnFieldInExtensionByPlace(StubAssembler& jit, const KeyedProbeRe
     };
     const GPRReg value = registers.uid;
     constexpr ptrdiff_t offsetOfField = OBJECT_OFFSETOF(KeyedValuePlace, fieldInExtension);
-    jit.add32(TrustedImm32(KeyedValuePlace::fieldInExtensionBits), registers.structureID, registers.header);
-    Jump doesNotSay = jit.branch32(CCallHelpers::NotEqual, inKeyedValuePlace(registers.entry, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, structureID)), registers.header);
+    Jump doesNotSay = jit.branch32(CCallHelpers::NotEqual, kind, TrustedImm32(KeyedValuePlace::fieldInExtensionBits));
     jit.load16(inKeyedValuePlace(registers.entry, SlotAccess::Read, offsetOfField + OBJECT_OFFSETOF(KeyedValuePlace::FieldInExtension, extensionWordOffset)), field.extensionWordOffset);
     jit.load16(inKeyedValuePlace(registers.entry, SlotAccess::Read, offsetOfField + OBJECT_OFFSETOF(KeyedValuePlace::FieldInExtension, slotOffset)), field.slotData);
     computeFieldAddress(jit, field, true, isAbsent, nullptr, SlotRepresentation::JSValue);
@@ -514,15 +513,15 @@ static void returnOwnValueAt(StubAssembler& jit, GPRReg base, GPRReg wordIndex)
 
 static GPRReg kindOfPlaceForStores(const KeyedProbeRegisters& registers) { return registers.header; }
 
-static Jump findExtraPropertyByPlace(StubAssembler& jit, SlotAccess access, const KeyedProbeRegisters& registers, JumpList& hasNoExtraProperties)
+static Jump findExtraPropertyByPlace(StubAssembler& jit, SlotAccess access, const KeyedProbeRegisters& registers, std::optional<GPRReg> kind, JumpList& hasNoExtraProperties)
 {
     const GPRReg hiddenWordOffset = registers.uid;
     const GPRReg wordIndex = registers.header;
     const GPRReg extraProperties = registers.payload;
     constexpr ptrdiff_t offsetOfExtraProperty = OBJECT_OFFSETOF(KeyedValuePlace, extraProperty);
     Jump doesNotSay;
-    if (access == SlotAccess::Store)
-        doesNotSay = jit.branch32(CCallHelpers::NotEqual, kindOfPlaceForStores(registers), TrustedImm32(KeyedValuePlace::extraPropertyBits));
+    if (kind)
+        doesNotSay = jit.branch32(CCallHelpers::NotEqual, *kind, TrustedImm32(KeyedValuePlace::extraPropertyBits));
     else {
         jit.add32(TrustedImm32(KeyedValuePlace::extraPropertyBits), registers.structureID, registers.header);
         doesNotSay = jit.branch32(CCallHelpers::NotEqual, inKeyedValuePlace(registers.entry, access, OBJECT_OFFSETOF(KeyedValuePlace, structureID)), registers.header);
@@ -534,9 +533,9 @@ static Jump findExtraPropertyByPlace(StubAssembler& jit, SlotAccess access, cons
     return doesNotSay;
 }
 
-static void returnExtraPropertyByPlace(StubAssembler& jit, const KeyedProbeRegisters& registers, JumpList& hasNoExtraProperties)
+static void returnExtraPropertyByPlace(StubAssembler& jit, const KeyedProbeRegisters& registers, std::optional<GPRReg> kind, JumpList& hasNoExtraProperties)
 {
-    Jump doesNotSay = findExtraPropertyByPlace(jit, SlotAccess::Read, registers, hasNoExtraProperties);
+    Jump doesNotSay = findExtraPropertyByPlace(jit, SlotAccess::Read, registers, kind, hasNoExtraProperties);
     jit.move(registers.payload, registers.base);
     returnOwnValueAt(jit, registers.base, registers.header);
     doesNotSay.link(&jit);
@@ -564,7 +563,7 @@ void returnValueOfKeyByPlace(StubAssembler& jit, GPRReg base, GPRReg key, const 
     isNotAnswered.append(exits.cannot);
 
     placeIsOfNoField.link(&jit);
-    returnExtraPropertyByPlace(jit, registers, isNotAnswered);
+    returnExtraPropertyByPlace(jit, registers, std::nullopt, isNotAnswered);
     isNotAnswered.append(jit.jump());
 }
 
@@ -610,7 +609,7 @@ static void storeOwnValueAtAndReturn(StubAssembler& jit, GPRReg base, GPRReg wor
 
 static void storeExtraPropertyByPlaceAndReturn(StubAssembler& jit, const KeyedProbeRegisters& registers, GPRReg value, JumpList& hasNoExtraProperties)
 {
-    Jump doesNotSay = findExtraPropertyByPlace(jit, SlotAccess::Store, registers, hasNoExtraProperties);
+    Jump doesNotSay = findExtraPropertyByPlace(jit, SlotAccess::Store, registers, kindOfPlaceForStores(registers), hasNoExtraProperties);
     storeOwnValueAtAndReturn(jit, registers.payload, registers.header, registers.entry, value);
     doesNotSay.link(&jit);
 }
@@ -1217,12 +1216,23 @@ static KeyedValueRead returnValueOfKey(StubAssembler& jit, const KeyedProbeRegis
     jit.returnToCaller();
 
     placeDoesNotSayAbsent.link(&jit);
-    returnFieldInExtensionByPlace(jit, registers, fieldIsNotRead.isAbsent);
-    returnExtraPropertyByPlace(jit, registers, hasNoPlace);
+    const GPRReg getterSetter = registers.uid;
     if (baseIsReceiver) {
-        const GPRReg getterSetter = registers.uid;
-        jit.add32(TrustedImm32(KeyedValuePlace::getterBit), registers.structureID, header);
-        Jump placeIsOfNoGetter = jit.branch32(CCallHelpers::NotEqual, inKeyedValuePlace(registers.entry, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, structureID)), header);
+        Jump placeIsOfNoGetterAbove = jit.branch32(CCallHelpers::NotEqual, header, TrustedImm32(KeyedValuePlace::getterAboveBits));
+        jit.load32(inKeyedValuePlace(registers.entry, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, wordInCellCage)), header);
+        jit.load64(BaseIndex(cellCageBaseGPR, header, CCallHelpers::TimesEight), getterSetter);
+        JumpList cannotCallGetterAbove;
+        branchUnlessAccessorPair(jit, getterSetter, cannotCallGetterAbove);
+        callGetterAndReturn(jit, base, getterSetter, cannotCallGetterAbove);
+        cannotCallGetterAbove.link(&jit);
+        jit.load32(Address(base, JSCell::structureIDOffset()), registers.structureID);
+        hasNoPlace.append(jit.jump());
+        placeIsOfNoGetterAbove.link(&jit);
+    }
+    returnFieldInExtensionByPlaceOfKind(jit, registers, header, fieldIsNotRead.isAbsent);
+    returnExtraPropertyByPlace(jit, registers, header, hasNoPlace);
+    if (baseIsReceiver) {
+        Jump placeIsOfNoGetter = jit.branch32(CCallHelpers::NotEqual, header, TrustedImm32(KeyedValuePlace::getterBit));
         jit.load32SignedExtendTo64(inKeyedValuePlace(registers.entry, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, wordIndex)), header);
         Jump isOutOfLine = jit.branchTest64(CCallHelpers::Signed, header);
         jit.load64(BaseIndex(base, header, CCallHelpers::TimesEight), getterSetter);
@@ -1238,18 +1248,6 @@ static KeyedValueRead returnValueOfKey(StubAssembler& jit, const KeyedProbeRegis
         jit.load32(Address(base, JSCell::structureIDOffset()), registers.structureID);
         hasNoPlace.append(jit.jump());
         placeIsOfNoGetter.link(&jit);
-
-        jit.add32(TrustedImm32(KeyedValuePlace::getterAboveBits), registers.structureID, header);
-        Jump placeIsOfNoGetterAbove = jit.branch32(CCallHelpers::NotEqual, inKeyedValuePlace(registers.entry, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, structureID)), header);
-        jit.load32(inKeyedValuePlace(registers.entry, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, wordInCellCage)), header);
-        jit.load64(BaseIndex(cellCageBaseGPR, header, CCallHelpers::TimesEight), getterSetter);
-        JumpList cannotCallGetterAbove;
-        branchUnlessAccessorPair(jit, getterSetter, cannotCallGetterAbove);
-        callGetterAndReturn(jit, base, getterSetter, cannotCallGetterAbove);
-        cannotCallGetterAbove.link(&jit);
-        jit.load32(Address(base, JSCell::structureIDOffset()), registers.structureID);
-        hasNoPlace.append(jit.jump());
-        placeIsOfNoGetterAbove.link(&jit);
     }
 
     hasNoPlace.link(&jit);
