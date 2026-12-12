@@ -1166,6 +1166,24 @@ bool Facts::testMentionsWhatIsOutOfReach(TypeReader types, TypeID tested, NOESCA
     return mentionsIt;
 }
 
+TypeID Facts::typeThatEntryByValueMayTestFor(TypeArena& types, FunctionID id, TypeID tested) const
+{
+    CodeUnit entryByValue { id, CodeRole::GenericCallEntry };
+    bool entryMayNotAsk = testMentionsWhatIsOutOfReach(types, tested, scopedLambda<bool(FunctionID)>([&](FunctionID named) {
+        return m_linked.mayBeMentionedBy(entryByValue, named);
+    }));
+    if (!entryMayNotAsk)
+        return tested;
+    return types.unionOf(types.withoutObjects(tested), types.at(tested).hasOnlyClosures() ? TypeTable::function : TypeTable::object);
+}
+
+static bool isSingleNamespaceInFacts(const Program& program, TypeReader types, TypeID id)
+{
+    Type type = types.at(id);
+    LayoutID layout = !type.primitives && type.hasOnlyLayouts() ? singleLayoutOf(types, type) : LayoutID();
+    return layout && program.at(layout).kind == LayoutKind::ModuleNamespace;
+}
+
 TypeID Facts::typeBelievedOfEntryParameter(TypeArena& types, FunctionID id, unsigned entryParameter, TypeID knownOfCallers) const
 {
     TypingContext withoutFacts { m_program, types, PositionTypes::knowingNothing(), TypeLevel::Proven };
@@ -1182,12 +1200,8 @@ TypeID Facts::typeBelievedOfEntryParameter(TypeArena& types, FunctionID id, unsi
     TypeID testable = types.testablePartOf(both);
     if ((types.at(testable).anyObject && !types.at(both).anyObject) || (types.at(testable).anyFunction && !types.at(both).anyFunction))
         asked = testable;
-    CodeUnit entryByValue { id, CodeRole::GenericCallEntry };
-    bool entryMayNotAsk = testMentionsWhatIsOutOfReach(types, asked, scopedLambda<bool(FunctionID)>([&](FunctionID named) {
-        return m_linked.mayBeMentionedBy(entryByValue, named);
-    }));
-    if (entryMayNotAsk)
-        asked = types.unionOf(types.withoutObjects(asked), types.at(asked).hasOnlyClosures() ? TypeTable::function : TypeTable::object);
+    if (!m_linked.function(id).everyCallerIsKnown || !isSingleNamespaceInFacts(m_program, types, asked))
+        asked = typeThatEntryByValueMayTestFor(types, id, asked);
     if (declared && !declared->isEstablished()) {
         TypeID written = declared->written();
         return written && types.at(written).isJavaScriptValue() && types.isSubset(asked, written) ? types.intersectionOf(asked, written) : asked;
