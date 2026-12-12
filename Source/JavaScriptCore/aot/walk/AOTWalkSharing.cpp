@@ -569,6 +569,10 @@ public:
     bool testAhead(const BodyValue& read, const ScopedLambda<bool()>& build);
     ValueID operationIfShared() const { return m_value && (m_isShared || heaps()) ? m_value->id() : ValueID(); }
     bool hasBuilt(ValueID record) const { return m_value && record.index() >= m_firstRecord; }
+    bool hasMadeSharedTest(Reference object, OpcodeSet tests, uint32_t endOfRecords) const;
+    OptionSet<CellFact> factsFromEarlierOperations(Reference object) const;
+    bool handsOnSharedObject(Reference) const;
+    bool keepsShapeOfSharedList() const { return m_keepsShapeOfSharedList; }
     void willBuild(Draft&, const Effects&);
     bool touch(const Effects&, AbstractHeapSet);
     AbstractHeapSet heaps() const { return m_walker.m_sharing.heaps | m_heapsLeftToBurst; }
@@ -603,6 +607,7 @@ private:
         ValueID cell;
         ValueID checkedCell;
         bool wasFresh { false };
+        OptionSet<CellFact> knownFacts { };
     };
     Vector<Operand, 6> m_operands;
     LocationMasks m_touched;
@@ -614,6 +619,8 @@ private:
     bool m_wasWalkedInArms { false };
     bool m_hasEnteredCallee { false };
     bool m_hasTestedShape { false };
+    bool m_continuesRunOfStores { false };
+    bool m_keepsShapeOfSharedList { false }; // A shared access to an element or the length of an array asks the array itself.
     bool m_mayReadMember { false };
     // The rest of the operation counts on the guards that it asked for that read, so they are forgotten only behind it.
     bool m_hasReadMemberForLook { false };
@@ -767,6 +774,7 @@ bool SharedAccessScope::walk(const BodyValue& value)
     if (standsInOwnArm) {
         m_outer->m_wasWalkedInArms = true;
         m_hasTestedShape = m_outer->m_hasTestedShape;
+        m_continuesRunOfStores = m_outer->m_continuesRunOfStores;
         m_firstRecord = m_outer->m_firstRecord;
         m_hasReadMemberForLook = m_outer->m_hasReadMemberForLook;
         m_numberOfOwnArms = m_outer->m_numberOfOwnArms + 1;
@@ -785,6 +793,7 @@ bool SharedAccessScope::walk(const BodyValue& value)
     if (m_isShared) {
         LocationMasks interference = interferenceAtSharedAccess(walker, value);
         sharing.heaps = interference.heaps();
+        m_keepsShapeOfSharedList = accessesOfOneSharedObject.contains(value.opcode()) && sharing.heaps == heapsOfSharedLists;
         static constexpr OpcodeSet storesByName { Opcode::PutModuleVariable, Opcode::PutEnvironmentField, Opcode::PropSet, Opcode::PrivateSet };
         static constexpr OpcodeSet accessesInBursts { Opcode::GetModuleVariable, Opcode::GetEnvironmentField, Opcode::PropGet, Opcode::PrivateGet, Opcode::ElemGet, Opcode::ElemSet };
         static constexpr OpcodeSet stepsInBursts { Opcode::IteratorResume, Opcode::HasContiguousIndex, Opcode::GetOwnContiguousIndex, Opcode::TryPutByValDirect };
@@ -797,6 +806,7 @@ bool SharedAccessScope::walk(const BodyValue& value)
                 m_heapsLeftToBurst = std::exchange(sharing.heaps, { });
         }
         if (!standsInOwnArm) {
+            m_continuesRunOfStores = isInRunOfStores();
             if (!m_heapsLeftToBurst)
                 forget(interference);
             forgetUnfilledBinding();
@@ -920,6 +930,45 @@ bool SharedAccessScope::isInRunOfStores() const
     if (!last || !code.at(last).hasSharedMark() || (code.at(last).opcode != Opcode::PutSlot && code.at(last).opcode != Opcode::PutSlotOrAdd))
         return false;
     return !code.at(last).traits().mayRunOtherCode() && underlyingCellOf(code, code.at(last).objectOperand()) == holder.id();
+}
+
+bool SharedAccessScope::hasMadeSharedTest(Reference object, OpcodeSet tests, uint32_t endOfRecords) const
+{
+    if (!m_value || isUnpublishedForSharedAccess(m_walker, object))
+        return false;
+    Reference cell = cellOfSharedAccess(m_walker, object);
+    if (m_continuesRunOfStores && cellOfSharedAccess(m_walker, holderOfSharedAccess(m_walker, *m_value)) == cell)
+        return true;
+    const Code& code = m_walker.code();
+    ValueID testOfProofCheck;
+    for (uint32_t index = endOfRecords; index-- > m_firstRecord;) {
+        const Operation& record = code.at(ValueID(index));
+        if (record.opcode == Opcode::CheckProof)
+            testOfProofCheck = record.valueOperand();
+        else if (tests.contains(record.opcode) && record.hasSharedMark() && ValueID(index) != testOfProofCheck && underlyingCellOf(code, record.operand(0)) == cell.id())
+            return true;
+    }
+    return false;
+}
+
+bool SharedAccessScope::handsOnSharedObject(Reference object) const
+{
+    if (!m_value || m_isShared || !object || !object.isValue() || isUnpublishedForSharedAccess(m_walker, object))
+        return false;
+    ValueID input = findOperand(cellOfSharedAccess(m_walker, object).id());
+    return input && isSharedValue(m_walker, input);
+}
+
+OptionSet<CellFact> SharedAccessScope::factsFromEarlierOperations(Reference object) const
+{
+    if (m_numberOfOwnArms)
+        return m_outer->factsFromEarlierOperations(object);
+    // The first store of the run has had them checked.
+    if (m_continuesRunOfStores)
+        return { };
+    ValueID cell = cellOfSharedAccess(m_walker, object).id();
+    size_t index = m_operands.findIf([&](const Operand& operand) { return operand.checkedCell == cell; });
+    return index == notFound ? OptionSet<CellFact>() : m_operands[index].knownFacts;
 }
 
 void SharedAccessScope::forget(const LocationMasks& touched)
@@ -1155,18 +1204,31 @@ void SharedAccessScope::forgetGuardsOfPublishedClasses(Walker& walker)
     walker.state().invalidate(interference, mayBeWritten, mayEndGuard);
 }
 
-static bool takesWordOfItsTest(Walker& walker, const Draft& read, ValueID record)
+// The test of a slot that leads to the block, if only pure operations stand behind it, up to and including `last`.
+static ValueID testOfSlotRightInFrontOf(const Code& code, BlockID block, ValueID last, ValueID object, PropertyKeyID key)
 {
-    const Code& code = walker.code();
-    if (read.opcode != Opcode::GetSlot || code.at(record).opcode != Opcode::GetSlot || !isDeletedInSightAndReadInOneLoad(walker.program(), walker.facts(), walker.plan(), membersOf(walker.types(), read.receivers()), read.key()))
-        return false;
     auto lastThatMatters = [&](ValueID id) {
         while (id && code.at(id).traits().isPure())
             id = code.at(id).previous;
         return id;
     };
-    ValueID test = testOfSlotThatLeadsTo(code, code.blockOf(record), code.at(record).objectOperand(), read.key());
-    return test && code.at(test).receivers() == read.receivers() && !lastThatMatters(code.at(record).previous) && lastThatMatters(code.lastOperationOf(code.blockOf(test))) == test;
+    ValueID test = testOfSlotThatLeadsTo(code, block, object, key);
+    return test && !lastThatMatters(last) && lastThatMatters(code.lastOperationOf(code.blockOf(test))) == test ? test : ValueID();
+}
+
+ValueID testOfSlotJustPassed(Walker& walker, Reference object, PropertyKeyID key)
+{
+    const Code& code = walker.code();
+    return object.isValue() ? testOfSlotRightInFrontOf(code, walker.currentBlock(), code.lastOperationOf(walker.currentBlock()), object.id(), key) : ValueID();
+}
+
+static bool takesWordOfItsTest(Walker& walker, const Draft& read, ValueID record)
+{
+    const Code& code = walker.code();
+    if (read.opcode != Opcode::GetSlot || code.at(record).opcode != Opcode::GetSlot || !isDeletedInSightAndReadInOneLoad(walker.program(), walker.facts(), walker.plan(), membersOf(walker.types(), read.receivers()), read.key()))
+        return false;
+    ValueID test = testOfSlotRightInFrontOf(code, code.blockOf(record), code.at(record).previous, code.at(record).objectOperand(), read.key());
+    return test && code.at(test).receivers() == read.receivers();
 }
 
 void SharedAccessScope::didBuild(Walker& walker, const Draft& draft, const Effects& effects)
@@ -1322,6 +1384,8 @@ void SharedAccessScope::listOperands()
         m_operands.append({ input, cellOfStrayAccess(m_walker, m_walker.referenceBoundTo(input)), cellOfStrayAccess(m_walker, m_walker.referenceOf(input)) });
         if (ValueID cell = m_operands.last().cell; cell && m_isShared)
             m_operands.last().wasFresh = m_walker.state().isFresh(Reference::value(cell));
+        if (Reference value = m_walker.checksProofs() ? m_walker.referenceOf(input) : Reference(); value && value.isValue())
+            m_operands.last().knownFacts = knownCellFacts(m_walker, value);
     });
 }
 
@@ -1965,6 +2029,39 @@ bool wasBuiltForCurrentOperation(Walker& walker, Reference value)
 {
     SharedAccessScope* scope = SharedAccessScope::current(walker);
     return scope && scope->hasBuilt(value.id());
+}
+
+bool otherThreadsMayFailRepeatedTest(Walker& walker, ValueID id)
+{
+    const Operation& test = walker.code().at(id);
+    // Any thread can end a guard, even by a store to an instance that only it has.
+    if (test.opcode == Opcode::AreMembersUnchanged)
+        return true;
+    static constexpr OpcodeSet testsOfOneFact { Opcode::IsPristine, Opcode::HasStructureOfClass, Opcode::PassesStoresAbove };
+    Reference object = (testsOfOneFact | testsOfSharedShapes).contains(test.opcode) ? Reference::value(test.operand(0)) : Reference();
+    if (!object || isUnpublishedForSharedAccess(walker, object))
+        return false;
+    // The tests of a burst stand until its next pause. The generic copy of the loop has the checks.
+    if (isInBurst(walker) && (currentSharedOperation(walker) || !burstWhoseTurnsAreWalked(walker)))
+        return true;
+    SharedAccessScope* scope = SharedAccessScope::current(walker);
+    if (!scope || !testsOfOneFact.contains(test.opcode))
+        return false;
+    return scope->keepsShapeOfSharedList() || scope->hasMadeSharedTest(object, { test.opcode }, id.index());
+}
+
+bool isSharedOperandOfUnsharedOperation(Walker& walker, Reference object)
+{
+    SharedAccessScope* scope = SharedAccessScope::current(walker);
+    return scope && scope->handsOnSharedObject(object);
+}
+
+OptionSet<CellFact> factsFromSharedTestsOfCurrentOperation(Walker& walker, Reference object)
+{
+    SharedAccessScope* scope = SharedAccessScope::current(walker);
+    if (!scope || !scope->hasMadeSharedTest(object, testsOfSharedShapes, walker.code().numberOfValues()))
+        return { };
+    return knownCellFacts(walker, object) - scope->factsFromEarlierOperations(object);
 }
 
 void SharedAccesses::willBuild(Walker& walker, Draft& draft, const Effects& effects)

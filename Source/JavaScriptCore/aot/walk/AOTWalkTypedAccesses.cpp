@@ -3907,7 +3907,9 @@ void Walker::checkFactsRememberedOfCell(Reference object, Origin origin, OptionS
         if (holds && holds.isValue() && !isUnreachable())
             checkProof(holds, TypeArena::fromPrimitives(Primitive::True), TypeTable::boolean, ProofSource::RememberedFact, origin);
     };
-    OptionSet<CellFact> remembered = m_state.cellFacts(object) | leanedOn;
+    OptionSet<CellFact> justTested = factsFromSharedTestsOfCurrentOperation(*this, object);
+    m_untestableProofCount += !justTested.isEmpty();
+    OptionSet<CellFact> remembered = (m_state.cellFacts(object) | leanedOn) - justTested;
     bool knowsWord = remembered.contains(CellFact::OrderWordIsKnown);
     if (knowsWord || remembered.containsAny(factsOfExtensibleObject)) {
         Draft test(Opcode::IsNotFrozen, origin);

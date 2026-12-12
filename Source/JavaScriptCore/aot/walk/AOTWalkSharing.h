@@ -90,6 +90,13 @@ bool isSharedOperation(const Walker&, ValueID input);
 bool isSharedValue(const Walker&, ValueID input);
 // By the tests that the operation has built for itself, and not by those of an earlier one. False without threads.
 bool wasBuiltForCurrentOperation(Walker&, Reference);
+// What a proof check must not ask again, since the access counts as having come before the change that it would find.
+bool otherThreadsMayFailRepeatedTest(Walker&, ValueID test);
+OptionSet<CellFact> factsFromSharedTestsOfCurrentOperation(Walker&, Reference object);
+// The operation looks at nothing of it that another thread changes, so what was once known of it has not been forgotten.
+bool isSharedOperandOfUnsharedOperation(Walker&, Reference);
+// The IsSlotFilled whose word a read that is built now can take. Anything between the two would keep it from that.
+ValueID testOfSlotJustPassed(Walker&, Reference object, PropertyKeyID);
 // The operation that is being walked, if what is built for it can be shared.
 ValueID currentSharedOperation(Walker&);
 // Whether another thread may change the list, collection or iterator under the operation that is being walked.
