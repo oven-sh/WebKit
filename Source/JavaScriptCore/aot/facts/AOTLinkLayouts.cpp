@@ -4413,6 +4413,7 @@ private:
     void noteLateFieldStoredOnEveryPath(FunctionID, ValueID site, LayoutID);
     void noteLateFieldStoredInNewObject(FunctionID, ValueID site, LayoutID);
     void noteLateFieldsOfFunctionsCalledOnEveryTurn();
+    void leaveOutLayoutsMadeAtSeveralSites(BitVector& layouts) const;
     void findLateFieldsFilledTogether();
     Traits traitsOfStoreOfMaker(FunctionID, const ThinSummary&, const SummaryAccess&) const;
     void finishRunsOfMakersIn(FunctionID);
@@ -6633,6 +6634,28 @@ void WriterOfLinkLayouts::noteLateFieldsOfFunctionsCalledOnEveryTurn()
     for (auto [function, layout] : m_lateFieldsStoredByFunctionsOnEveryPath) {
         if (functionsCalledOnEveryTurn.quickGet(function.index()))
             m_tables.layoutsThatGetLateFields.set(layout.index());
+    }
+}
+
+void WriterOfLinkLayouts::leaveOutLayoutsMadeAtSeveralSites(BitVector& layouts) const
+{
+    BitVector functions;
+    for (const AllocatedLayout& allocated : m_allocatedLayouts) {
+        if (layouts.get(allocated.layout.index()))
+            functions.set(allocated.function.index());
+    }
+    BitVector layoutsMade;
+    for (size_t function : functions) {
+        const BodyIndex* index = bodiesLookedAt(m_flow.looks).find(FunctionID(function));
+        for (uint32_t block = 0; index && block < index->numberOfBlocks(); ++block) {
+            for (BodyValue value : index->block(BlockID(block)).values()) {
+                LayoutID layout = value.opcode() == Opcode::NewObject ? value.as<Opcode::NewObject>().layout() : LayoutID();
+                if (!layout || !layouts.get(layout.index()))
+                    continue;
+                if (layoutsMade.set(layout.index()))
+                    layouts.clear(layout.index());
+            }
+        }
     }
 }
 
@@ -9428,6 +9451,7 @@ void WriterOfLinkLayouts::appendFields()
     }
     findLateFieldsFilledTogether();
     noteLateFieldsOfFunctionsCalledOnEveryTurn();
+    leaveOutLayoutsMadeAtSeveralSites(m_tables.layoutsThatGetLateFields);
     m_tables.appendedFields.fill(LinkedCell { }, m_tables.appendedKeys.size());
     for (size_t place = 0; place < m_formsOfAppendedKeys.size(); ++place)
         m_tables.appendedFields[place].formThatDefinitionsCreate = m_formsOfAppendedKeys[place];
