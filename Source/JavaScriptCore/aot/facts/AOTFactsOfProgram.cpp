@@ -3617,6 +3617,11 @@ private:
     bool runsFromTextOfLibrary(BuiltinID) const;
     bool needsWithoutCondition(BuiltinID, RemovableFeature) const;
     bool makersListFeature(BuiltinClassID, RemovableFeature) const;
+    bool isStaticInUse(BuiltinID canonical) const
+    {
+        BuiltinID holder = m_builtins.at(canonical).holder;
+        return holder && m_builtins.at(holder).kind == BuiltinKind::Constructor && !m_isFoundByNameAlone.quickGet(canonical.index());
+    }
     bool hasPlaceInStatement(BuiltinID canonical) const { return hasFunction(m_witnesses[canonical.index()]) || m_isBoundAtSite.get(canonical.index()); }
     bool isNamedByStatement(BuiltinID canonical) const { return m_isNamed.quickGet(canonical.index()) && (m_unseenCodeMayRun || hasPlaceInStatement(canonical)); }
     BuiltinClassID classWhoseMakersRoot(BuiltinID) const;
@@ -3704,7 +3709,7 @@ void FeaturesOfProgramFacts::collectUses(std::span<const BuiltinUseRecord> recor
         if (namedAtRunTime || (uses - usesThatNameNothing).isEmpty())
             continue;
         m_isNamed.quickSet(builtin.index());
-        if (uses.contains(BuiltinUse::Read) && hasFunction(record.witness))
+        if (uses.contains(BuiltinUse::Read) && (hasFunction(record.witness) || isStaticInUse(builtin)))
             noteNamesOfHolders(builtin);
     }
 }
