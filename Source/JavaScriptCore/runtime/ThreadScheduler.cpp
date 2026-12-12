@@ -316,7 +316,7 @@ void ThreadScheduler::ring(ThreadMailbox& mailbox)
 
 bool ThreadScheduler::hasOtherThreads(VM& vm)
 {
-    return ThreadCarrier::of(vm).hasOtherThreads() && ThreadCarrier::of(vm).maySwitch();
+    return ThreadCarrier::of(vm).hasOtherThreads();
 }
 
 bool ThreadScheduler::trySetTimerOfVM(VM& vm, Seconds timeout)
@@ -384,8 +384,6 @@ bool ThreadScheduler::Lane::tryRun(Function<void()>&& function, MonotonicTime& b
 bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& function, Seconds patience, Lane* lane)
 {
     ThreadCarrier& carrier = ThreadCarrier::of(vm);
-    if (!carrier.maySwitch())
-        return false;
     ThreadCarrier::PinScope pin { vm };
     enum class Caller : uint8_t { Spins, Sleeps, Parks, MayReturn };
     Atomic<Caller> caller { patience ? Caller::Spins : Caller::Parks };
@@ -442,29 +440,6 @@ bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& functi
 void ThreadScheduler::sleep(VM& vm, Seconds duration)
 {
     ThreadParker::current(vm).park(vm, MonotonicTime::now() + duration);
-}
-
-ThreadScheduler::NoSwitchScope::NoSwitchScope(VM& vm, ASCIILiteral message)
-    : m_vm(vm)
-    , m_outerMessage(ThreadCarrier::of(vm).exchangeReasonNotToSwitch(message))
-{
-    ASSERT(vm.isThreadVM());
-}
-
-ThreadScheduler::NoSwitchScope::~NoSwitchScope()
-{
-    ThreadCarrier::of(m_vm).exchangeReasonNotToSwitch(m_outerMessage);
-}
-
-bool ThreadScheduler::NoSwitchScope::isActive(VM& vm)
-{
-    return vm.isThreadVM() && vm.groupMember()->carrier && !ThreadCarrier::of(vm).maySwitch();
-}
-
-void ThreadScheduler::setWaitsForForeignMutex(VM& vm, bool waits)
-{
-    if (ThreadCarrier* carrier = vm.groupMember()->carrier)
-        carrier->waitsForForeignMutex = waits;
 }
 
 void ThreadScheduler::threadDidFail(JSThread* thread)

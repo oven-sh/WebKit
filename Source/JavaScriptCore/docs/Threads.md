@@ -107,10 +107,7 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
   that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.
 - Native code that neither parks nor polls keeps the others waiting: one search of a regular expression, or an FFI call that is given a `JSValue` or the memory of WebAssembly.
   If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second. In Bun that is one in a transaction,
-  where the busy handler of SQLite cannot park: with a shared cache, or with the library of macOS.
-- So does script in a `ThreadScheduler::NoSwitchScope`, which in Bun is a callback of SQLite with a shared cache. Where it would park it throws.
-  It first blocks for up to a second for a `Lock`, in vain if the holder is on its carrier, and ten for a module, or one if that is being loaded on its carrier.
-  A Thread of its carrier that was woken for a `Lock` just before keeps the other waiters of that `Lock` waiting.
+  where the busy handler of SQLite cannot park: with the library of macOS, after `ATTACH` or with an extension.
 - With `jsThreadStacksPerCarrier`, or when no other stack can be had for a later turn, fibers take turns on the same addresses. One whose frames have been copied
   cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
 

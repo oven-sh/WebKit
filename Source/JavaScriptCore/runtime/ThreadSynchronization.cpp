@@ -259,19 +259,12 @@ NEVER_INLINE bool JSThreadLock::tryAcquireBySpinning(VM& vm, Holder holder)
     return false;
 }
 
-// By a thread that was woken and has got the lock. False if waitWithoutSwitching() has taken it away.
-ALWAYS_INLINE bool JSThreadLock::tryFinishWaking(VM& vm, Holder holder)
+// By the thread that was waking, which has the lock now.
+ALWAYS_INLINE void JSThreadLock::didFinishWaking()
 {
-    Waiters& waiters = *this->waiters();
-    Locker locker { waiters.sleepers };
-    if (m_holder.load() != holder)
-        return false;
-    if (waiters.waking.load(std::memory_order_relaxed) == &ThreadParker::current(vm)) {
-        waiters.waking.store(nullptr, std::memory_order_relaxed);
-        if (waiters.sleepers.first())
-            setMayHaveWaiters(true);
-    }
-    return true;
+    waiters()->waking.store(nullptr, std::memory_order_relaxed);
+    if (waiters()->sleepers.first())
+        setMayHaveWaiters(true);
 }
 
 // For a thread among the sleepers. True if it has been woken or has thrown, and false once the holder is sure to see the flag.
@@ -297,51 +290,17 @@ NEVER_INLINE bool JSThreadLock::watchForMissedRelease(VM& vm)
     }
 }
 
-// For a thread among the sleepers, which it has left when this returns. True if it has the lock, false if it has been woken or has thrown.
-NEVER_INLINE bool JSThreadLock::waitWithoutSwitching(VM& vm, Holder holder)
-{
-    auto scope = DECLARE_THROW_SCOPE(vm);
-    Waiters& waiters = *this->waiters();
-    ThreadParker& parker = ThreadParker::current(vm);
-    ThreadFiber* lastWaking = nullptr;
-    MonotonicTime wakingSince;
-    for (;;) {
-        auto result = parker.park(vm, MonotonicTime::now() + 100_us);
-        if (scope.exception()) {
-            giveUp(vm, holder);
-            return false;
-        }
-        if (result == ThreadParker::Result::Woken)
-            return false;
-        Locker locker { waiters.sleepers };
-        if (!parker.next)
-            continue;
-        bool hasLock = false;
-        auto* waking = static_cast<ThreadFiber*>(waiters.waking.load());
-        if (std::exchange(lastWaking, waking) != waking)
-            wakingSince = MonotonicTime::now();
-        // It may be unable to run before this thread is done. The time is for a carrier that blocks without saying so.
-        if (waking && (WTF::atomicLoad(&waking->carrier)->keepsWaiting(*waking) || MonotonicTime::now() >= wakingSince + 50_ms)) {
-            Holder handedTo = LockSleeper::of(*waking).holder;
-            hasLock = m_holder.compare_exchange_strong(handedTo, holder);
-            waiters.waking.store(nullptr);
-            m_waitersAndFlags.fetch_or(mayHaveWaiters);
-        }
-        if (hasLock || tryAcquireEvenIfReserved(holderFor(vm), holder)) {
-            waiters.sleepers.remove(parker);
-            return true;
-        }
-    }
-}
-
 // Has the lock unless it throws, or leaves the waiting to the ThreadWait.
 void JSThreadLock::acquire(VM& vm, Holder holder, bool isWaking, ThreadWait* wait)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
-    for (;;) {
+    for (;; isWaking = true) {
         if ((isWaking && (tryAcquire(holder) || m_holder.load() == holder)) || tryAcquireBySpinning(vm, holder)) {
-            if (!isWaking || tryFinishWaking(vm, holder)) [[likely]]
-                return;
+            if (isWaking) {
+                Locker locker { waiters()->sleepers };
+                didFinishWaking();
+            }
+            return;
         }
 
         Waiters& waiters = ensureWaiters(vm);
@@ -349,7 +308,7 @@ void JSThreadLock::acquire(VM& vm, Holder holder, bool isWaking, ThreadWait* wai
         bool watches;
         {
             Locker locker { waiters.sleepers };
-            if (waiters.waking.load(std::memory_order_relaxed) == &parker)
+            if (isWaking)
                 waiters.waking.store(nullptr, std::memory_order_relaxed);
             watches = !waiters.waking.load(std::memory_order_relaxed) && !(m_waitersAndFlags.fetch_or(mayHaveWaiters) & mayHaveWaiters) && releaseCanMissWaiter(vm);
             if (tryAcquireEvenIfReserved(holderFor(vm), holder))
@@ -364,13 +323,6 @@ void JSThreadLock::acquire(VM& vm, Holder holder, bool isWaking, ThreadWait* wai
                 waiters.sleepers.append(parker);
         }
 
-        if (!ThreadCarrier::of(vm).maySwitch()) [[unlikely]] {
-            bool hasLock = waitWithoutSwitching(vm, holder);
-            if (scope.exception() || hasLock)
-                return;
-            isWaking = true;
-            continue;
-        }
         bool isOver = watches && watchForMissedRelease(vm);
         if (!scope.exception() && !isOver) {
             if (wait) {
@@ -381,7 +333,6 @@ void JSThreadLock::acquire(VM& vm, Holder holder, bool isWaking, ThreadWait* wai
         }
         if (scope.exception()) [[unlikely]]
             return giveUp(vm, holder);
-        isWaking = true;
     }
 }
 
@@ -464,8 +415,7 @@ ALWAYS_INLINE bool JSThreadLock::passOn(Holder holder)
     Holder next = nobody;
     Holder reservedFor = nobody;
     MonotonicTime oldest = MonotonicTime::infinity();
-    ThreadParker* first = waking ? waking : waiters.sleepers.first();
-    if (first && LockSleeper::of(*first).since) {
+    if (ThreadParker* first = waking ? waking : waiters.sleepers.first(); first && LockSleeper::of(*first).since) {
         oldest = LockSleeper::of(*first).since;
         next = waking ? nobody : LockSleeper::of(*first).holder;
     }
@@ -500,12 +450,6 @@ NEVER_INLINE bool JSThreadLock::wakeWaiters(VM& vm, Holder toRelease)
     Vector<Ref<ThreadWaiter>> asyncWaiters;
     {
         Locker locker { waiters.sleepers };
-        // One that cannot run now tries again when it can, and nobody waits behind it.
-        for (ThreadParker* first; (first = waiters.sleepers.first()) && static_cast<ThreadFiber*>(first)->carrier->keepsWaiting(*first);) [[unlikely]] {
-            waiters.sleepers.remove(*first);
-            DropLockForScope unlocked { locker };
-            first->unpark(&vm);
-        }
         if (toRelease != nobody && m_holder.load() != toRelease)
             return false;
         if (!passOn(toRelease) && toRelease != nobody)
@@ -546,11 +490,6 @@ void JSThreadLock::acquireAfterFailedAttempt(JSGlobalObject* globalObject, Threa
     }
     checkThreadMayBlock(globalObject, "Lock.prototype.hold"_s);
     RETURN_IF_EXCEPTION(scope, void());
-    if (ThreadScheduler::NoSwitchScope::isActive(vm)) [[unlikely]] {
-        // A holder on another carrier is likely to be done soon.
-        SetForScope patience { ThreadCarrier::of(vm).endOfPatience, MonotonicTime::now() + 1_s };
-        RELEASE_AND_RETURN(scope, acquire(vm, holderFor(vm), false, nullptr));
-    }
     RELEASE_AND_RETURN(scope, acquire(vm, holderFor(vm), false, wait));
 }
 
@@ -743,10 +682,6 @@ void JSThreadCondition::beginWait(JSGlobalObject* globalObject, VM& vm, JSThread
     if (!vm.isThreadVM()) {
         checkThreadMayBlock(globalObject, "Condition.prototype.wait"_s);
         RETURN_IF_EXCEPTION(scope, void());
-    } else if (ThreadCarrier& carrier = ThreadCarrier::of(vm); !carrier.maySwitch()) [[unlikely]] {
-        // While it still has the lock.
-        throwTypeError(globalObject, scope, carrier.reasonNotToSwitch());
-        return;
     }
     if (!lock->waiters()) [[unlikely]]
         lock->ensureWaiters(vm);
