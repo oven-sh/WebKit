@@ -11389,6 +11389,20 @@ void ModuleRecord::checkAccessOnRegistryHit(JSGlobalObject* globalObject, const 
     checkModuleAccess(globalObject, *found, LoadKind::Import);
 }
 
+bool ModuleRecord::takeKeyOfCompiledRequest(const Identifier& key)
+{
+    unsigned size = m_compiledRequests.size();
+    for (unsigned passed = 0, index = m_nextKeyOfCompiledRequest; passed < size; ++passed, ++index) {
+        if (index >= size)
+            index = 0;
+        if (m_compiledRequests[index].first != key.impl())
+            continue;
+        m_nextKeyOfCompiledRequest = index + 1;
+        return true;
+    }
+    return false;
+}
+
 AbstractModuleRecord* ModuleRecord::nextRequestedRecord(JSGlobalObject*, const Identifier& key)
 {
     for (unsigned index = m_nextCompiledRequest; index < m_compiledRequests.size(); ++index) {
