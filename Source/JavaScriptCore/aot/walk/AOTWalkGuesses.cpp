@@ -13808,6 +13808,24 @@ static uint32_t limitOfStretchBehindLookAtSharedObject(Walker& walker, const Bod
     return limit;
 }
 
+static NEVER_INLINE bool guessReceiverOfSlotThatGoesByName(Walker& walker, const BodyValue& access)
+{
+    if (access.isFreeName() || liesInThread(access.key()) || !walker.has(Mechanism::TypedOperations) || !isSharedOperation(walker, access.id()) || !walker.plan().slots().someLayoutHasField(access.key()))
+        return false;
+    Reference object = walker.referenceOf(access.objectOperand());
+    if (!object || !object.isValue())
+        return false;
+    TypeArena& types = walker.types();
+    if (buildAccessToSlotThatGoesByName(walker, access, object, types.withoutNullish(walker.typeOf(object))))
+        return true;
+    DetailedExpectation expected = expectationOfOperandForGuesses(walker, access, access.objectOperand());
+    if (!expected.type || !leastOperationsThatOpenGuess(walker, object, expected.type, expected.isDeclared))
+        return false;
+    TypeID holders = narrowedByNameAskedForGuesses(walker, types.withOnlyObjects(types.withoutNullish(expected.type)), access.key());
+    std::optional<TestOfGuess> chosen = holders && !isNeverType(holders) ? chooseTestOfGuess(walker, object, holders) : std::nullopt;
+    return chosen && chosen->layouts && buildAccessToSlotThatGoesByName(walker, access, object, types.intersectionOf(walker.typeOf(object), chosen->tested));
+}
+
 static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValue& operation, bool shouldSpeculateSoleHolder)
 {
     Opcode opcode = operation.opcode();
@@ -13863,6 +13881,8 @@ static GuessOpened openGuessAtOperationForGuesses(Walker& walker, const BodyValu
     uint32_t indexOfFirstExpected = UINT32_MAX;
     if (!mayHaveTypedForm && nothingIsExpectedOfOperandsForGuesses(walker, operation, firstExpected, indexOfFirstExpected))
         return GuessOpened::None;
+    if (walker.accessesSharedState() && (opcode == Opcode::PropGet || opcode == Opcode::PropSet) && guessReceiverOfSlotThatGoesByName(walker, operation)) [[unlikely]]
+        return GuessOpened::AsOneOperation;
 
     const BodyIndex& index = walker.currentBodyIndex();
     BodyBlock block = index.block(walker.inputBlockBeingWalked());

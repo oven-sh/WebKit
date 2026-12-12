@@ -4650,8 +4650,7 @@ bool JSObject::ensureLengthSlow(VM& vm, unsigned length)
     
     GCDeferralContext deferralContext(vm);
     AssertNoGC assertNoGC;
-    // Where loads are reordered, a thread that reads without the lock could see a new length and a slot from before it was cleared.
-    unsigned availableOldLength = isStorageInOwnCell(this, butterfly->base(0, propertyCapacity)) || (!isX86() && threadsEnabled())
+    unsigned availableOldLength = isStorageInOwnCell(this, butterfly->base(0, propertyCapacity))
         ? oldVectorLength
         : Butterfly::availableContiguousVectorLength(propertyCapacity, oldVectorLength);
     Butterfly* newButterfly = nullptr;

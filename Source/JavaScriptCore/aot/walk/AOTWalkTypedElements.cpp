@@ -3688,7 +3688,7 @@ static bool buildStoreBehindRowOfTypedElements(const AccessOfTypedElements& acce
 
     if (!access.isOnlyAskedAbout && !isPush && access.typeOfKey.isInteger())
         walker.noteLoweredCounter(access.value);
-    bool mayAppend = access.isPushAtLength || (!isPush && !isInBurstOverLists(walker) && mayAppendToLiteral(access, *tested));
+    bool mayAppend = access.isPushAtLength || (!isPush && (!isInBurstOverLists(walker) || staysUnpublishedInBurst(walker, access.base)) && mayAppendToLiteral(access, *tested));
     if (!access.isOnlyAskedAbout && rowAsksForWritableList && !isPush && !mayAppend && !notedCounterPosition(access, KnownNote::LoopAppendsToLiteral, tested->name))
         hoistArrayBoundsCheck(access);
     std::optional<PassedTest> inside = access.isOnlyAskedAbout ? std::nullopt : walker.findWhatHoldsPositionInsideList(access.base, access.key);

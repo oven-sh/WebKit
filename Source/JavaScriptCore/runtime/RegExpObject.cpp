@@ -21,8 +21,11 @@
 #include "config.h"
 #include "RegExpObject.h"
 
+#include "OwnLastIndices.h"
 #include "RegExpObjectInlines.h"
+#include "StampClock.h"
 #include "VMGroup.h"
+#include <wtf/NumberOfCores.h>
 
 namespace JSC {
 
@@ -79,53 +82,244 @@ void RegExpObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
 DEFINE_VISIT_CHILDREN(RegExpObject);
 
+JSValue OwnLastIndices::getFromMap(const JSCell* regExp) const
+{
+    return JSValue::decode(m_others.get(regExp));
+}
+
+NEVER_INLINE void OwnLastIndices::setInMap(const JSCell* regExp, JSValue value)
+{
+    removeRecent(regExp);
+    m_others.set(regExp, JSValue::encode(value));
+    m_mayHoldCells |= value.isCell();
+}
+
+void OwnLastIndices::clear()
+{
+    for (uint8_t index : usedIndices())
+        m_recent[index].key = Recent::neverUsed;
+    m_numberOfUsedIndices = 0;
+    m_mayHoldCells = false;
+    m_others.clear();
+}
+
+auto OwnLastIndices::setAside() -> SetAside
+{
+    SetAside entries { { }, std::exchange(m_others, { }), m_mayHoldCells };
+    for (uint8_t index : usedIndices()) {
+        if (m_recent[index].regExp())
+            entries.recent.append(m_recent[index]);
+    }
+    clear();
+    return entries;
+}
+
+void OwnLastIndices::takeBack(SetAside&& entries)
+{
+    clear();
+    m_others = WTF::move(entries.others);
+    m_mayHoldCells = entries.mayHoldCells;
+    for (auto& place : entries.recent)
+        setRecent(place.regExp(), JSValue::decode(place.value));
+}
+
+// The stamp is also a sequence lock.
+struct StripedLastIndices::Stripe {
+    static constexpr uint64_t isBeingWritten = UINT64_MAX;
+
+    std::atomic<uint64_t> stamp { 0 };
+    std::atomic<EncodedJSValue> value { 0 };
+    [[maybe_unused]] std::array<uint8_t, 112> padding;
+};
+
+struct StripedLastIndices::Property {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Property);
+
+    Property(RegExpObject& object, StampClock::Quality clock)
+        : object(object)
+        , clock(clock)
+        , stripes(std::min(2 * WTF::numberOfProcessorCores() + 2, 256))
+    {
+    }
+
+    std::atomic<EncodedJSValue>& word() const { return *std::bit_cast<std::atomic<EncodedJSValue>*>(std::bit_cast<uintptr_t>(&object) + RegExpObject::offsetOfLastIndex()); }
+
+    NEVER_INLINE JSValue newest() const
+    {
+        auto read = [](const std::atomic<uint64_t>& stamp, const std::atomic<EncodedJSValue>& value) {
+            for (;; Thread::yield()) {
+                std::pair result { stamp.load(), value.load() };
+                if (result.first != Stripe::isBeingWritten && result.first == stamp.load())
+                    return result;
+            }
+        };
+        auto result = read(stampOfWord, word());
+        for (auto& stripe : stripes) {
+            if (auto candidate = read(stripe.stamp, stripe.value); candidate.first > result.first)
+                result = candidate;
+        }
+        return JSValue::decode(result.second);
+    }
+
+    RegExpObject& object;
+    const StampClock::Quality clock;
+    // By VMGroupMember::index(). They hold numbers.
+    Vector<Stripe> stripes;
+    // The word in the object is the stripe of all other values and VMs.
+    std::atomic<uint64_t> stampOfWord { 0 };
+};
+
+StripedLastIndices::~StripedLastIndices()
+{
+    for (auto& place : m_properties)
+        delete place.load();
+}
+
+static ALWAYS_INLINE size_t firstPlaceOfStripes(const RegExpObject& object)
+{
+    return std::bit_cast<uintptr_t>(&object) / sizeof(RegExpObject);
+}
+
+ALWAYS_INLINE auto StripedLastIndices::find(const RegExpObject& object) const -> Property*
+{
+    // Behind the per-cell bit.
+    WTF::loadLoadFence();
+    for (size_t step = 0; step < m_properties.size(); ++step) {
+        Property* property = m_properties[(firstPlaceOfStripes(object) + step) % m_properties.size()].load();
+        if (!property || &property->object == &object) [[likely]]
+            return property;
+    }
+    return nullptr;
+}
+
+NEVER_INLINE void StripedLastIndices::noteContention(VM& vm, RegExpObject& object, Contention& contention)
+{
+    const unsigned threshold = Options::contendedWritesToStripeMap();
+    if (!vm.hasCompiledCode() || !threshold || ++contention.count < threshold)
+        return;
+    static const StampClock::Quality clock = StampClock::measure();
+    // Rarer misses of the cache cost less than reading the clock at every store.
+    constexpr uint64_t longestMeanIntervalInNanoseconds = 10000;
+    const uint64_t now = StampClock::read();
+    const bool isFrequent = now - std::exchange(contention, { 0, now }).since < threshold * longestMeanIntervalInNanoseconds;
+    const bool pays = isFrequent && clock != StampClock::Quality::Slow;
+    if (!Options::useClockToOrderMapEntries() || (!pays && threshold > 1) || !ThreadLocks::tryLock(ThreadLocks::wordOf(&object), ThreadLocks::Kind::Cell))
+        return;
+
+    for (size_t step = 0; step < m_properties.size() && !object.perCellBit(); ++step) {
+        auto& place = m_properties[(firstPlaceOfStripes(object) + step) % m_properties.size()];
+        if (place.load())
+            continue;
+        auto* property = new Property(object, clock);
+        if (Property* none = nullptr; place.compare_exchange_strong(none, property)) {
+            WTF::storeStoreFence();
+            object.setPerCellBit(true);
+        } else
+            delete property;
+    }
+    ThreadLocks::unlock(ThreadLocks::wordOf(&object));
+}
+
+NEVER_INLINE bool StripedLastIndices::tryStore(VM& vm, RegExpObject& object, JSValue value)
+{
+    Property* property = find(object);
+    if (!property) [[unlikely]]
+        return false;
+    if (unsigned index = vm.groupMember()->index(); index < property->stripes.size() && value.isNumber()) [[likely]] {
+        Stripe& stripe = property->stripes[index];
+        const uint64_t now = StampClock::take(property->clock);
+        stripe.stamp.store(Stripe::isBeingWritten, std::memory_order_relaxed);
+        stripe.value.store(JSValue::encode(value), std::memory_order_release);
+        stripe.stamp.store(now, std::memory_order_release);
+        return true;
+    }
+    while (property->stampOfWord.exchange(Stripe::isBeingWritten) == Stripe::isBeingWritten)
+        Thread::yield();
+    property->word().store(JSValue::encode(value), std::memory_order_release);
+    property->stampOfWord.store(StampClock::take(property->clock), std::memory_order_release);
+    vm.writeBarrier(&object, value);
+    return true;
+}
+
+JSValue StripedLastIndices::tryLoad(const RegExpObject& object) const
+{
+    Property* property = find(object);
+    return property ? property->newest() : JSValue();
+}
+
+void StripedLastIndices::settle()
+{
+    for (auto& place : m_properties) {
+        std::unique_ptr<Property> property { place.load() };
+        if (!property)
+            continue;
+        place.store(nullptr);
+        // Otherwise it has been made read-only.
+        if (property->object.isSharedByThreads())
+            property->word().store(JSValue::encode(property->newest()));
+        // JSObject::elementsMayMove()
+        if (!hasIndexedProperties(property->object.indexingType()))
+            property->object.setPerCellBit(false);
+    }
+}
+
 // Then it is made read-only with the other threads stopped.
 static ALWAYS_INLINE bool lastIndexIsStoredWithoutLock(VM& vm, const RegExpObject& object)
 {
-    return vm.hasCompiledCode() && object.isSharedByThreads() && (object.storedRegExp()->globalOrSticky() || object.realm()->regExpRecompiledWatchpointSet().hasBeenInvalidated());
+    return vm.hasCompiledCode() && object.isSharedByThreads() && object.storedRegExp()->globalOrSticky();
 }
 
 bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue lastIndex, bool shouldThrow)
 {
+    assumeThreadsEnabledIs<true>();
     VM& vm = globalObject->vm();
+    OwnLastIndices& own = *vm.groupMember()->ownLastIndices;
+    const JSValue found = m_lastIndex.get();
+    const bool mayBeStriped = StripedLastIndices::isSupported && perCellBit();
     // match() and replace() store the zero that is there. Threads that call them with one RegExp do not write to it.
-    if (!lastIndexIsWritable() || m_lastIndex.get() != lastIndex) {
-        // It only has to keep out a thread that makes the property read-only.
-        SharedCellLocker threadLocker { lastIndexIsStoredWithoutLock(vm, *this) ? nullptr : this };
-        if (!lastIndexIsWritable()) {
+    if (!lastIndexIsWritable() || found != lastIndex || mayBeStriped) {
+        // It only has to keep out a thread that makes the property read-only. In a compiled program no other thread is given one that is not marked.
+        const bool needsLock = isSharedByThreads() ? !lastIndexIsStoredWithoutLock(vm, *this) : !vm.hasCompiledCode();
+        SharedCellLocker threadLocker { needsLock ? this : nullptr };
+        if (!lastIndexIsWritable()) [[unlikely]] {
             auto scope = DECLARE_THROW_SCOPE(vm);
             return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
         }
         publicationFence();
-        m_lastIndex.set(vm, this, lastIndex);
+        if (!mayBeStriped || !own.striped->tryStore(vm, *this, lastIndex))
+            m_lastIndex.set(vm, this, lastIndex);
     }
-
-    if (isSharedByThreads() && vm.group() && vm.group()->hasThreads()) {
-        if (!vm.hasOwnLastIndices())
-            vm.setHasOwnLastIndices(true);
-        auto& own = vm.groupMember()->ownLastIndices;
-        auto& place = own.placeOf(this);
-        // A restricted one has another ClassInfo.
-        bool mayBeRecent = lastIndex.isNumber() && storedRegExp()->globalOrSticky() && classInfo() == info();
-        if (mayBeRecent != (place.regExp == std::bit_cast<uintptr_t>(this)))
-            own.moveToMap(place);
-        if (mayBeRecent) [[likely]] {
-            place = { std::bit_cast<uintptr_t>(this), JSValue::encode(lastIndex) };
+    if (!isSharedByThreads())
+        return true;
+    if (!vm.hasOwnLastIndices()) [[unlikely]] {
+        // Compiled code needs the entry to stay out of here.
+        if (!vm.hasCompiledCode() && !vm.group()->hasThreads())
             return true;
-        }
-        own.values.set(this, JSValue::encode(lastIndex));
-        own.mayHoldCells |= lastIndex.isCell();
+        vm.setHasOwnLastIndices(true);
     }
+    if (!lastIndex.isNumber()) [[unlikely]]
+        own.setInMap(this, lastIndex);
+    else if (auto* place = own.findRecent(this)) [[likely]] {
+        const bool wasOverwritten = std::exchange(place->value, JSValue::encode(lastIndex)) != JSValue::encode(found);
+        if (StripedLastIndices::isSupported && wasOverwritten && !mayBeStriped && storedRegExp()->globalOrSticky()) [[unlikely]]
+            own.striped->noteContention(vm, *this, own.contention);
+    } else
+        own.setRecent(this, lastIndex);
     return true;
 }
 
 JSValue RegExpObject::lastIndexOfCurrentThread() const
 {
+    assumeThreadsEnabledIs<true>();
     if (VM& vm = this->vm(); vm.hasOwnLastIndices()) {
-        if (auto& place = vm.groupMember()->ownLastIndices.placeOf(this); place.regExp == std::bit_cast<uintptr_t>(this)) [[likely]]
-            return JSValue::decode(place.value);
-        if (JSValue own = JSValue::decode(vm.groupMember()->ownLastIndices.values.get(this)))
+        if (JSValue own = vm.groupMember()->ownLastIndices->get(this))
             return own;
+    }
+    if (StripedLastIndices::isSupported && perCellBit()) [[unlikely]] {
+        // Out of line, or every path would save more registers.
+        auto tryLoad = [](const RegExpObject& object) JSC_THREADS_CALL { return object.vm().groupMember()->ownLastIndices->striped->tryLoad(object); };
+        if (JSValue newest = tryLoad(*this))
+            return newest;
     }
     return m_lastIndex.get();
 }

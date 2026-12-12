@@ -1187,7 +1187,6 @@ Structure* SlimClosure::fillInitialProperties(VM& vm, std::span<JSValue, numberO
     return structure;
 }
 
-#if CPU(X86_64)
 // Other threads call the closure without its lock. The header and the word change together, so code that finds no closure word
 // finds the new type. Code that goes from the type to the word has to test the word, and so does code that loads it twice.
 static void replaceHeaderAndWordOfSlimClosure(JSCell* closure, Structure* structure, Butterfly* butterfly)
@@ -1199,10 +1198,12 @@ static void replaceHeaderAndWordOfSlimClosure(JSCell* closure, Structure* struct
         auto bytes = std::bit_cast<std::array<uint8_t, sizeof(header)>>(header >> 32 << 32 | structure->id().bits());
         bytes[JSCell::typeInfoTypeOffset()] = structure->typeInfo().type();
         bytes[JSCell::typeInfoFlagsOffset()] = TypeInfo::mergeInlineTypeFlags(structure->typeInfo().inlineTypeFlags(), bytes[JSCell::typeInfoFlagsOffset()]);
-        __asm__ volatile("lock cmpxchg16b (%3)" : "=@ccz"(isReplaced), "+a"(header), "+d"(word) : "r"(words), "b"(std::bit_cast<uint64_t>(bytes)), "c"(butterfly) : "memory");
+        auto both = [](uint64_t header, uint64_t word) { return static_cast<__uint128_t>(word) << 64 | header; };
+        isReplaced = __sync_bool_compare_and_swap(std::bit_cast<__uint128_t*>(words), both(header, word), both(std::bit_cast<uint64_t>(bytes), std::bit_cast<uint64_t>(butterfly)));
+        header = words[0];
+        word = words[1];
     }
 }
-#endif
 
 ReifiedSlimClosure* SlimClosure::becomeReified(VM& vm, Structure* structure, std::span<const JSValue> values)
 {
@@ -1211,7 +1212,6 @@ ReifiedSlimClosure* SlimClosure::becomeReified(VM& vm, Structure* structure, std
     Butterfly* butterfly = Butterfly::createUninitialized(vm, this, 0, values.size(), false, 0);
     for (unsigned i = 0; i < values.size(); ++i)
         butterfly->propertyStorage()[offsetInOutOfLineStorage(firstOutOfLineOffset + i)].setWithoutWriteBarrier(values[i]);
-#if CPU(X86_64)
     if (threadsEnabled()) [[unlikely]] {
         RELEASE_ASSERT(MarkedBlock::isAtomAligned(this));
         replaceHeaderAndWordOfSlimClosure(this, structure, butterfly);
@@ -1219,7 +1219,6 @@ ReifiedSlimClosure* SlimClosure::becomeReified(VM& vm, Structure* structure, std
         vm.writeBarrier(this);
         return uncheckedDowncast<ReifiedSlimClosure>(static_cast<JSObject*>(this));
     }
-#endif
     setStructureIDDirectly(structureID().nuke());
     WTF::storeStoreFence();
     m_word = std::bit_cast<uint64_t>(butterfly);

@@ -24,6 +24,7 @@
 #include "AOTStubsValues.h"
 #include "CellState.h"
 #include "JSFunction.h"
+#include "OrderingAssembler.h"
 #include "RememberedSlot.h"
 
 namespace JSC { namespace AOT {
@@ -422,10 +423,14 @@ void loadSlimClosureWord(StubAssembler& jit, GPRReg closure, GPRReg word)
 {
     ASSERT(noOverlap(closure, word, instanceGPR));
     jit.load64(Address(closure, offsetOfSlimClosureWord), word);
+    if (jit.options().usesThreads)
+        Ordering::makeDependent(jit, closure, word);
     Jump isSlimClosure = jit.branchIfType(closure, SlimClosureType);
     // Another thread may have reified it since.
-    if (jit.options().usesThreads)
+    if (jit.options().usesThreads) {
+        Ordering::makeDependent32(jit, closure, Address(closure, JSCell::indexingTypeAndMiscOffset()));
         jit.loadPtr(Address(closure, JSObject::butterflyOffset()), word);
+    }
     jit.load32(Address(word, ReifiedSlimClosure::offsetOfFunctionIndexInButterfly()), word);
     jit.lshift64(TrustedImm32(3), word);
     jit.add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(functionTables.closureWords)), word);
@@ -459,6 +464,9 @@ static void loadNumberOfFullClosure(StubAssembler& jit, GPRReg cell, GPRReg numb
 
 static void loadNumberOfSlimClosureWithProperties(StubAssembler& jit, GPRReg cell, GPRReg number)
 {
+    // The type has told that the word is a butterfly.
+    if (jit.options().usesThreads)
+        Ordering::fenceLoads(jit);
     jit.loadPtr(Address(cell, JSObject::butterflyOffset()), number);
     jit.load32(Address(number, ReifiedSlimClosure::offsetOfFunctionIndexInButterfly()), number);
 }
@@ -552,6 +560,8 @@ void generateCheckProofOfClosure(StubAssembler& jit)
     jit.returnToCaller();
 
     hasOtherWord.link(&jit);
+    if (jit.options().usesThreads)
+        Ordering::fenceLoads(jit);
     compareCellTypeOnFlags(jit, value, SlimClosureWithPropertiesType, scratch);
     Jump isNotChanged = jit.branchOnFlags(CCallHelpers::NotEqual);
 #if CPU(X86_64)

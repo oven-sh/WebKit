@@ -765,8 +765,21 @@ static NEVER_INLINE JSString* tryJoinOneByOne(JSGlobalObject* globalObject, JSAr
     RELEASE_AND_RETURN(scope, tryJoinManyTexts(globalObject, array, view));
 }
 
+NEVER_INLINE JSArray* copyIfOtherThreadsRead(JSGlobalObject* globalObject, JSArray* array)
+{
+    if (!(ThreadLocks::wordOf(array).load(std::memory_order_relaxed) & (ThreadLocks::heldBit | ThreadLocks::sharedBit))) [[likely]]
+        return array;
+    SharedCellLocker locker { array };
+    if (!array->isPristine() || array->structure()->realm() != globalObject || hasAnyArrayStorage(array->indexingType()))
+        return array;
+    JSArray* copy = JSArray::fastSlice(globalObject, array, 0, array->length());
+    return copy ? copy : array;
+}
+
 static ALWAYS_INLINE JSString* tryJoin(JSGlobalObject* globalObject, JSArray* array, JSString* separatorOrNull)
 {
+    if (threadsEnabled()) [[unlikely]]
+        array = copyIfOtherThreadsRead(globalObject, array);
     CellLocker locker { array };
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     JSString* joined = tryJoinAtOnce(globalObject, array, separatorOrNull);
@@ -988,17 +1001,35 @@ SortedStorage& SortedStorage::ensure(State& state)
     return *storage;
 }
 
+// Not under the lock of the array, since a long rope is locked too.
+static NEVER_INLINE bool tryResolveRopesToSort(JSGlobalObject* globalObject, JSArray* array)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    unsigned length = array->length();
+    if (length > maxLengthOfInsertionSortedArray)
+        return false;
+    for (unsigned i = 0; i < length; ++i) {
+        JSValue element = array->tryGetIndexQuickly(i);
+        if (!element || !element.isString())
+            return false;
+        asString(element)->value(globalObject);
+        RETURN_IF_EXCEPTION(scope, false);
+    }
+    return true;
+}
+
 static bool trySortStrings(JSGlobalObject* globalObject, State& state, JSArray* array)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+    CellLocker locker { array };
     if (!hasContiguous(array->indexingType()) || array->structure()->hasImmutableProperties())
         return false;
     Butterfly& butterfly = *array->butterfly();
     unsigned length = butterfly.publicLength();
     if (length > maxLengthOfInsertionSortedArray)
         return false;
-    JSCellButterfly* shared = isCopyOnWrite(array->indexingMode()) && !JSCellButterfly::isOutsideHeap(&butterfly) ? JSCellButterfly::fromButterfly(&butterfly) : nullptr;
+    JSCellButterfly* shared = isCopyOnWrite(array->indexingMode()) && !threadsEnabled() && !JSCellButterfly::isOutsideHeap(&butterfly) ? JSCellButterfly::fromButterfly(&butterfly) : nullptr;
     if (const SortedStorage* known = shared ? state.instance.realm.sortedStorage : nullptr) {
         if (JSCellButterfly* sorted = known->tryFind(shared)) {
             countEvent(vm, RuntimeCounterID::SortedStorageCacheHits);
@@ -1017,6 +1048,8 @@ static bool trySortStrings(JSGlobalObject* globalObject, State& state, JSArray* 
             return false;
         const StringImpl* impl = asString(element)->tryGetValueImpl();
         if (!impl) [[unlikely]] {
+            if (threadsEnabled())
+                return false;
             asString(element)->value(globalObject);
             RETURN_IF_EXCEPTION(scope, false);
             impl = asString(element)->tryGetValueImpl();
@@ -1074,6 +1107,12 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySortInDefaultOrder, EncodedJSValue, (I
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArraySortInDefaultOrder);
     bool isSorted = trySortStrings(globalObject, *instance->state, array);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    if (!isSorted && threadsEnabled()) [[unlikely]] {
+        bool holdsStrings = tryResolveRopesToSort(globalObject, array);
+        OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+        isSorted = holdsStrings && trySortStrings(globalObject, *instance->state, array);
+        OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    }
     if (isSorted)
         OPERATION_RETURN(scope, JSValue::encode(array));
     OPERATION_RETURN(scope, JSValue::encode(callMethodInEngine(instance, Builtins::ArrayPrototypeSort, array)));
@@ -1331,7 +1370,14 @@ static EncodedJSValue unshiftSeveral(Instance* instance, JSArray* array, std::sp
     JSGlobalObject* globalObject = instance->globalObject;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    if (!movesElementsWithoutCode(array)) [[unlikely]] {
+    if (threadsEnabled()) [[unlikely]] {
+        CellLocker locker { array };
+        bool isInserted = movesElementsWithoutCode(array) && tryInsertInPlace(globalObject, vm, array, 0, 0, items);
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+        if (isInserted)
+            return JSValue::encode(jsNumber(array->length()));
+    }
+    if (threadsEnabled() || !movesElementsWithoutCode(array)) [[unlikely]] {
         MarkedArgumentBuffer arguments;
         for (EncodedJSValue item : items)
             arguments.append(JSValue::decode(item));
@@ -1890,7 +1936,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshiftGeneric, EncodedJSValue, (Insta
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshiftGeneric);
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshiftGeneric);
-    if (movesElementsWithoutCode(array) && tryUnshiftItemFast(vm, array, JSValue::decode(item))) [[likely]]
+    if (!threadsEnabled() && movesElementsWithoutCode(array) && tryUnshiftItemFast(vm, array, JSValue::decode(item))) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(jsNumber(array->length())));
     OPERATION_RETURN(scope, unshiftSeveral(instance, array, singleElementSpan(item)));
 }

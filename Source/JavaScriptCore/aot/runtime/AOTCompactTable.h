@@ -171,6 +171,7 @@ public:
     static JSSet* tryCreateSetOfNumbers(JSGlobalObject*, JSArray*);
     static JSSet* tryCreateSetOfIdentities(JSGlobalObject*, std::span<const WriteBarrier<Unknown>> values);
     static JSMap* tryCreateMapOfStringKeys(JSGlobalObject*, JSArray* pairs);
+    static JSMap* tryCreateMapOfStringKeys(JSGlobalObject*, std::span<const EncodedJSValue> keysAndValues);
     static CompactTable* tableOf(JSObject* owner);
     // If the tag of the owner allows it. The value is empty for a key that is absent.
     static std::optional<JSValue> tryFindSubstringWithoutLock(Instance&, JSObject* owner, const JSRopeString&);
@@ -672,7 +673,8 @@ private:
     template<SlotKind kind> void fillLargeTableIndex(uint8_t* index, unsigned indexBits, uint32_t count);
     uint32_t copyAliveEntriesTo(CompactTable&) const;
     template<SlotKind> uint32_t fillWithHashedStrings(uintptr_t cageBase, std::span<const WriteBarrier<Unknown>>);
-    template<SlotKind> uint32_t fillWithPairsOfHashedStrings(uintptr_t cageBase, std::span<const WriteBarrier<Unknown>>);
+    template<SlotKind, typename Pair> uint32_t fillWithPairsOfHashedStrings(uintptr_t cageBase, std::span<const Pair>);
+    template<typename Pair> static JSMap* tryCreateMapOfPairs(JSGlobalObject*, std::span<const Pair>);
     template<SlotKind> uint32_t fillWithNumbers(std::span<const EncodedJSValue>);
     template<SlotKind> uint32_t fillWithIdentities(uintptr_t cageBase, std::span<const WriteBarrier<Unknown>>);
     void append(VM&, JSValue key, unsigned hash, JSValue value);

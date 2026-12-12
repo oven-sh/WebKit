@@ -136,7 +136,7 @@ void StubAssembler::loadCalledOperation(const CalledOperation& operation, GPRReg
 
 void StubAssembler::loadFirstArgument(OperationCall::FirstArgument firstArgument)
 {
-    if (options().usesThreads && Ownership::isOn())
+    if (options().usesThreads)
         Ownership::emitEndSection(*this);
     constexpr GPRReg first = operationArgumentGPR(0);
     switch (firstArgument) {

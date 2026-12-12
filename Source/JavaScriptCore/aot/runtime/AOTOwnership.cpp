@@ -11,6 +11,7 @@
 #include "ButterflyInlines.h"
 #include "JSCInlines.h"
 #include "LoopHolds.h"
+#include "MachineStackMarker.h"
 #include "ThreadPlatform.h"
 #include "VMGroup.h"
 
@@ -18,13 +19,26 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC::AOT::Ownership {
 
-bool canFenceAllCores()
+static bool canFenceAllCores()
 {
-    static const bool hasBarrier = isOn() && ThreadPlatform::tryPrepareToFenceAllThreads();
+    static const bool hasBarrier = ThreadPlatform::tryPrepareToFenceAllThreads();
     return hasBarrier;
 }
 
-void fenceAllCoresForLoops() { RELEASE_ASSERT(ThreadPlatform::tryFenceAllThreads()); }
+static constinit std::atomic<uint64_t> s_numberOfLocksOfStubs;
+static constinit std::atomic<uint64_t> s_numberOfCellsTaken;
+static constinit std::atomic<uint64_t> s_numberOfFences;
+
+static void countForLog(std::atomic<uint64_t>& number, unsigned added = 1)
+{
+    if (Options::logJSThreadScheduler()) [[unlikely]]
+        number += added;
+}
+
+void dumpCounts(PrintStream& out)
+{
+    out.print(", about ", s_numberOfLocksOfStubs.load(), " locks by stubs, ", s_numberOfCellsTaken.load(), " cells taken from owners, ", s_numberOfFences.load(), " fences of other threads");
+}
 
 // While it is set, threads enter sections with no fence, and whoever takes a cell from them pays with a barrier on all cores.
 // It fires when those have cost too much. Then they lock, and a cell is taken with no more than a change of its tag.
@@ -108,6 +122,51 @@ static bool anySection(std::span<Carrier> carriers, NOESCAPE const Invocable<boo
     });
 }
 
+static void fenceThreadsOf(std::span<Carrier> carriers)
+{
+    countForLog(s_numberOfFences);
+    if (!ThreadPlatform::fencesThreadsOneByOne) {
+        RELEASE_ASSERT(ThreadPlatform::tryFenceAllThreads());
+        return;
+    }
+    Locker locker { s_lock };
+    for (Carrier& carrier : carriers) {
+        if (!carrier.instance)
+            continue;
+        // A native thread takes this lock before it first enters the VM, and before it ends.
+        MachineThreads& threads = carrier.vm.load()->heap.machineThreads();
+        Locker threadsLocker { threads.getLock() };
+        for (auto& thread : threads.threads(threadsLocker))
+            RELEASE_ASSERT(ThreadPlatform::tryFenceThread(thread));
+    }
+}
+
+// What a fence costs depends on the system and on the number of threads.
+static constinit std::atomic<MonotonicTime> s_timeWhenFenceForLoopsIsPaid { };
+
+bool mayLoopWithoutFences()
+{
+    return canFenceAllCores() && (!ThreadPlatform::fencesThreadsOneByOne || s_wordsOfThread->tag != NoTag) && MonotonicTime::now() >= s_timeWhenFenceForLoopsIsPaid.load();
+}
+
+void fenceAllCoresForLoops()
+{
+    MonotonicTime start = MonotonicTime::now();
+    fenceThreadsOf(s_carriers);
+    MonotonicTime end = MonotonicTime::now();
+    s_timeWhenFenceForLoopsIsPaid = end + (end - start) * 20;
+}
+
+// A section ends with a plain store, which on ARM64 can be seen before its other accesses have been made. Under the watchpoint's lock.
+static void fenceBehindSections(DataWatchpoint& watchpoint, std::span<Carrier> carriers)
+{
+    if (!hasWeakMemoryOrder || watchpoint.isQuiet)
+        return;
+    MonotonicTime start = MonotonicTime::now();
+    fenceThreadsOf(carriers);
+    watchpoint.charge(start);
+}
+
 // The cell's tag has been changed, with a fence. A section waits for nothing, so this is in no cycle of waiters.
 static void waitUntilSeen(DataWatchpoint& watchpoint, std::span<Carrier> carriers, JSCell* cell)
 {
@@ -122,10 +181,11 @@ static void waitUntilSeen(DataWatchpoint& watchpoint, std::span<Carrier> carrier
                 watchpoint.hasFired = true;
                 clearWordsThatHaveFired(carriers);
             }
-            RELEASE_ASSERT(ThreadPlatform::tryFenceAllThreads());
+            fenceThreadsOf(carriers);
             watchpoint.charge(start);
         }
         if (watchpoint.hasFired && !anySection(carriers, [](uintptr_t section) { return !!section; })) {
+            fenceBehindSections(watchpoint, carriers);
             watchpoint.isQuiet = true;
             return;
         }
@@ -136,6 +196,10 @@ static void waitUntilSeen(DataWatchpoint& watchpoint, std::span<Carrier> carrier
             spinLoopPause(4);
         else
             Thread::yield();
+    }
+    if (hasWeakMemoryOrder) {
+        Locker locker { watchpoint.lock };
+        fenceBehindSections(watchpoint, carriers);
     }
 }
 
@@ -188,6 +252,7 @@ uint32_t takeFromOtherOwner(JSCell* cell)
         }
         if (!tryChangeTag(cell, tag, BeingTaken))
             continue;
+        countForLog(s_numberOfCellsTaken);
         if (!owner.isMarking)
             waitUntilSeen(owner.ownersAreAlone, singleElementSpan(owner), cell);
         owner.loopHolds.load()->keepHoldWithoutTag(cell);
@@ -266,11 +331,10 @@ static bool tryTag(Instance& instance, JSCell* cell, Use use)
     return tryChangeTag(cell, tag ? tag : static_cast<int>(CellState::PossiblyGrey), wanted);
 }
 
-// A stub calls this, with no lock and outside of any section, if the tag keeps it from locking, and for a sample of its other locks.
-extern "C" void SYSV_ABI aotReviewOwnership(Instance*, uintptr_t cellAndUse) REFERENCED_FROM_ASM WTF_INTERNAL;
-extern "C" void SYSV_ABI aotReviewOwnership(Instance* instance, uintptr_t cellAndUse)
+void review(Instance* instance)
 {
     OwnershipWords& words = instance->ownership;
+    const uintptr_t cellAndUse = words.cellAndUseToReview;
     JSCell* cell = std::bit_cast<JSCell*>(cellAndUse & ~static_cast<uintptr_t>(7));
     Use use = static_cast<Use>(cellAndUse & 7);
     s_wordsOfThread = &words;
@@ -282,6 +346,7 @@ extern "C" void SYSV_ABI aotReviewOwnership(Instance* instance, uintptr_t cellAn
     if (words.locksUntilReview < 0) {
         words.random = words.random * 1664525 + 1013904223;
         words.locksUntilReview = 1 + (words.random >> (tryTag(*instance, cell, use) ? 26 : 23));
+        countForLog(s_numberOfLocksOfStubs, words.locksUntilReview);
         return;
     }
     int tag = tagIn(takeFromOtherOwner(cell));
@@ -294,32 +359,6 @@ extern "C" void SYSV_ABI aotReviewOwnership(Instance* instance, uintptr_t cellAn
     else if (tag >= (onlyReads(use) ? SharedWrite : SharedRead) && tag <= SharedWrite)
         CellLocker closes { cell };
 }
-
-#if AOT_HAS_OWNERS
-extern "C" void aotReviewOwnershipKeepingRegisters();
-__asm__(
-    ".text\n"
-    ".p2align 4\n"
-    "aotReviewOwnershipKeepingRegisters:\n"
-    "push %rbp\n"
-    "mov %rsp, %rbp\n"
-    ".irp r, rax, rcx, rdx, rsi, rdi, r8, r9, r10, r11\n" "push %\\r\n" ".endr\n"
-    "sub $256, %rsp\n"
-    "and $-16, %rsp\n"
-    ".irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\n" "movaps %xmm\\n, 16 * \\n(%rsp)\n" ".endr\n"
-    "mov %r13, %rdi\n"
-    "mov 16(%rbp), %rsi\n"
-    "call aotReviewOwnership\n"
-    ".irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\n" "movaps 16 * \\n(%rsp), %xmm\\n\n" ".endr\n"
-    "lea -72(%rbp), %rsp\n"
-    ".irp r, r11, r10, r9, r8, rdi, rsi, rdx, rcx, rax\n" "pop %\\r\n" ".endr\n"
-    "pop %rbp\n"
-    "ret\n"
-);
-static_assert(GPRInfo::jitDataRegister == X86Registers::r13);
-#else
-static void aotReviewOwnershipKeepingRegisters() { }
-#endif
 
 static bool tryEnterSectionOfAll(OwnershipWords& words, JSArray* array)
 {
@@ -373,7 +412,6 @@ void didCreateInstance(Instance& instance)
 {
     OwnershipWords& words = instance.ownership;
     words.tag = NoTag;
-    words.review = aotReviewOwnershipKeepingRegisters;
     words.loopHolds = &LoopHolds::take();
     Carrier withoutTag;
     withoutTag.instance = &instance;
@@ -401,7 +439,7 @@ void willDestroyInstance(Instance& instance)
     forgetWordsOfThread();
     if (LoopHolds* holds = std::exchange(instance.ownership.loopHolds, nullptr))
         holds->giveBack();
-    if (instance.ownership.tag == NoTag || !instance.ownership.review)
+    if (instance.ownership.tag == NoTag || !instance.ownership.tag)
         return;
     Locker locker { s_lock };
     s_carriers[instance.ownership.tag].vm = nullptr;
@@ -410,7 +448,7 @@ void willDestroyInstance(Instance& instance)
 
 void setIsMarking(Instance& instance, bool isMarking)
 {
-    if (instance.ownership.tag == NoTag || !instance.ownership.review)
+    if (instance.ownership.tag == NoTag || !instance.ownership.tag)
         return;
     RELEASE_ASSERT(!instance.ownership.section);
     Locker locker { s_lock };

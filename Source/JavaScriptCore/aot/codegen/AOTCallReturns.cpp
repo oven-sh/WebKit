@@ -281,7 +281,7 @@ void CallEmitter::callFromArgumentListFrame(const CallTarget& target, const Plac
 
 void CallEmitter::tailCallByConvention(const OperationContext& context, const ConventionCall& call)
 {
-    StubKey stub = call.stub.family() == StubFamily::CallWithArray ? callWithArray(CallPosition::Tail, context.isShared()) : call.stub.withForm(static_cast<uint8_t>(CallPosition::Tail));
+    StubKey stub = call.stub.family() == StubFamily::CallWithArray ? callWithArray(CallPosition::Tail, call.stub.form() & formBitOfSharedList) : call.stub.withForm(static_cast<uint8_t>(CallPosition::Tail));
     emitTailCall(context, CallTarget::stub(stub, std::nullopt), placeConventionArguments(call));
 }
 
@@ -376,12 +376,12 @@ void CallEmitter::tailCallValue(const ValueContext& value, const ValueCall& call
     Vector<LValue, 8> values;
     for (Boxed argument : call.arguments)
         values.append(argument.value());
-    if (call.methodMayBeUnread && value.isShared()) {
+    if (call.stubOfSharedMethod) {
         LBasicBlock wasRead = newBlock();
         LBasicBlock isUnread = newBlock();
         branch(isNotEmpty(call.callee), { normalEdge(wasRead), normalEdge(isUnread) });
         m_out.appendTo(isUnread);
-        ConventionCall unread { .stub = callSharedMethodThatMayBeUnread(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size())), .callee = call.callee.value(), .thisValue = call.thisValue.value(), .arguments = values.span() };
+        ConventionCall unread { .stub = *call.stubOfSharedMethod, .callee = call.callee.value(), .thisValue = call.thisValue.value(), .arguments = values.span() };
         emitTailCall(value, CallTarget::stub(unread.stub, std::nullopt), placeConventionArguments(unread));
         m_out.appendTo(wasRead);
     } else if (call.methodMayBeUnread) {

@@ -181,10 +181,18 @@ static void loadNewStructure(StubAssembler& jit, const CachedSlot& slot, GPRReg 
     decodeStructureID(jit, result);
 }
 
-static void storeNewStructureID(StubAssembler& jit, const CachedSlot& slot, GPRReg object, GPRReg scratch)
+static void storeStructureIDOfAddition(StubAssembler& jit, const ExtraPropertyRegisters& r, GPRReg cell)
 {
-    slot.loadFirstPayloadWord(jit, scratch);
-    jit.store32(scratch, Address(object, JSCell::structureIDOffset()));
+    if (r.objectIsLocked)
+        Ordering::storeRelease32(jit, r.scratch, Address(cell, JSCell::structureIDOffset()));
+    else
+        jit.store32(r.scratch, Address(cell, JSCell::structureIDOffset()));
+}
+
+static void storeNewStructureID(StubAssembler& jit, const CachedSlot& slot, const ExtraPropertyRegisters& r)
+{
+    slot.loadFirstPayloadWord(jit, r.scratch);
+    storeStructureIDOfAddition(jit, r, r.object);
 }
 
 static void finishAdditionOfExtraProperty(StubAssembler& jit, const ExtraPropertyRegisters& r, std::optional<GPRReg> extraProperties)
@@ -205,10 +213,8 @@ static void addToExtraProperties(StubAssembler& jit, const CachedSlot& slot, con
     jit.load32(Address(r.scratch, CompiledStructure::offsetOfExtraPropertiesStructureID()), r.scratch);
     loadWordIndex(jit, slot, r.wordIndex);
     auto storeStructureIDs = [&] {
-        if (r.objectIsLocked)
-            jit.storeFence();
-        jit.store32(r.scratch, Address(r.extraProperties, JSCell::structureIDOffset()));
-        storeNewStructureID(jit, slot, r.object, r.scratch);
+        storeStructureIDOfAddition(jit, r, r.extraProperties);
+        storeNewStructureID(jit, slot, r);
     };
     Jump isOutOfLine = slot.branchIfFlag(jit, Slot::isOutOfLine);
     jit.store64(value, BaseIndex(r.extraProperties, r.wordIndex, CCallHelpers::TimesEight));
@@ -279,7 +285,7 @@ static void createExtraProperties(StubAssembler& jit, const CachedSlot& slot, co
     }
     fenceAfterAllocation(jit);
     jit.or32(TrustedImm32(orderWordHasExtraProperties), Address(r.object, offsetOfOrderWord));
-    storeNewStructureID(jit, slot, r.object, r.scratch);
+    storeNewStructureID(jit, slot, r);
     finishAdditionOfExtraProperty(jit, r, std::nullopt);
 }
 
@@ -307,7 +313,7 @@ void addExtraPropertyInNewStorage(StubAssembler& jit, const CachedSlot& slot, co
         .scratch = growth.scratch,
         .addedValue = value,
     }, cannot);
-    storeNewStructureID(jit, slot, r.object, r.scratch);
+    storeNewStructureID(jit, slot, r);
     finishAdditionOfExtraProperty(jit, r, r.extraProperties);
 }
 

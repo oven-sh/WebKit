@@ -6304,6 +6304,43 @@ Reference buildReadThatTestsShapeAndCell(Walker& walker, const BodyValue& read, 
     return walker.build(WTF::move(draft));
 }
 
+bool buildAccessToSlotThatGoesByName(Walker& walker, const BodyValue& access, Reference object, TypeID guessed)
+{
+    PropertyKeyID key = access.key();
+    const bool isStore = access.opcode() == Opcode::PropSet;
+    std::optional<ReceiversOfTypedAccess> receivers = findReceiversOfTypedAccess(walker, guessed);
+    if (!receivers || !sharedAccessGoesByName(walker, receivers->members.span(), key, isStore) || slotHoldsMarkForTypedAccess(walker, *receivers, key))
+        return false;
+    FieldOfTypedAccess field = describeFieldAnewForTypedAccess(walker, *receivers, key, { }, true);
+    if (field.coverage != CoverageOfTypedAccess::EveryReceiver || !field.liesInOneSlot || field.mayLieOutOfLine)
+        return false;
+    Reference stored = isStore ? walker.referenceOf(access.valueOperand()) : Reference();
+    if (isStore) {
+        TypeID typeOfStored = stored && walker.representationOf(stored) != Representation::Void ? walker.typeOf(stored) : TypeID();
+        if (!typeOfStored || isNeverType(typeOfStored) || isBeingMadeByBodyBeingReadInTypedAccess(walker, access.objectOperand()))
+            return false;
+        field = describeFieldAnewForTypedAccess(walker, *receivers, key, typeOfStored, true);
+        if (!field.liesInOneSlot || !field.isStoredByProgram || !field.takesStoredValue)
+            return false;
+    }
+
+    Draft draft = draftOfSlotOperationForTypedAccess(walker, access, isStore ? Opcode::PutSlot : Opcode::GetSlot, object, *receivers, key);
+    draft.setLevel(KnowledgeLevel::Expected);
+    if (isStore) {
+        draft.setValueOperand(stored);
+        draft.setMode(access.mode());
+        draft.setIsDefinition(false);
+        walker.letLeave(stored);
+    } else {
+        draft.setReceiverMayBeInBirth(true);
+        if (resultRepresentationOf(walker, draft) != Representation::JSValue)
+            return false;
+    }
+    walker.letLeave(object);
+    walker.bind(access.id(), walker.build(WTF::move(draft)));
+    return true;
+}
+
 bool buildStoreThatTestsForItself(Walker& walker, const BodyValue& store, Reference object, TypeID guessed)
 {
     TypeArena& types = walker.types();
@@ -6848,7 +6885,7 @@ void lookAtCellInFrontOfStores(Walker& walker, std::span<const ValueID> stores, 
             Effects effects = Effects::ofReadByNameThatRunsNoCode();
             effects.writes.remove(AbstractHeap::MemberGuards);
             walker.letLeave(object);
-            found = walker.build(WTF::move(written), &effects);
+            found = walker.hasThreads() ? SharedAccesses::readMethodForLook(walker, WTF::move(written), effects) : walker.build(WTF::move(written), &effects);
         }
         Reference lastName = found && found.isValue() ? found : Reference();
         for (Reference checked = lastName ? walker.state().checkedNameOf(lastName) : Reference(); checked; checked = walker.state().checkedNameOf(lastName))

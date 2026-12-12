@@ -171,6 +171,8 @@ static JSCell* tryNewSetFromIterable(JSGlobalObject* globalObject, Structure* st
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (!JSSet::isAddFastAndNonObservable(structure))
         return nullptr;
+    if (threadsEnabled() && isJSArray(iterable)) [[unlikely]]
+        iterable = copyIfOtherThreadsRead(globalObject, asArray(iterable));
     CellLocker locker { objectToLock(iterable) };
     if (JSArray* list = asContiguousArray(iterable, 1); list && list->isIteratorProtocolFastAndNonObservable()) {
         const Butterfly* butterfly = list->butterfly();
@@ -214,18 +216,40 @@ static NEVER_INLINE JSCell* tryNewMapFromPairsThatMayChange(JSGlobalObject* glob
     if (!isJSArray(iterable) || !asArray(iterable)->isIteratorProtocolFastAndNonObservable() || !JSMap::isSetFastAndNonObservable(structure))
         return nullptr;
     JSArray* list = asArray(iterable);
+    const unsigned length = list->length();
+    MarkedArgumentBufferWithSize<32> copy;
+    for (unsigned i = 0; i < length;) {
+        std::array<EncodedJSValue, 16> pairs;
+        size_t count = list->tryCopyContiguousElementsWithoutLock(i, std::span { pairs }.first(std::min<size_t>(pairs.size(), length - i)));
+        if (!count)
+            pairs[count++] = JSValue::encode(list->tryGetIndexQuickly(i));
+        i += count;
+        for (EncodedJSValue bits : std::span { pairs }.first(count)) {
+            if (!bits || !isJSArray(JSValue::decode(bits)))
+                return nullptr;
+            JSArray* pair = asArray(JSValue::decode(bits));
+            std::array<EncodedJSValue, 2> elements;
+            const bool isCopied = pair->tryCopyContiguousElementsWithoutLock(0, elements) == elements.size();
+            for (unsigned index = 0; index < elements.size(); ++index) {
+                JSValue element = isCopied ? JSValue::decode(elements[index]) : pair->tryGetIndexQuickly(index);
+                if (!element)
+                    return nullptr;
+                copy.append(element.isDouble() ? jsNumber(element.asDouble()) : element);
+                if (copy.hasOverflowed()) [[unlikely]]
+                    return nullptr;
+            }
+        }
+    }
+    if (structure == globalObject->mapStructure()) {
+        JSMap* map = CompactTable::tryCreateMapOfStringKeys(globalObject, { std::bit_cast<const EncodedJSValue*>(copy.data()), copy.size() });
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        if (map)
+            return map;
+    }
     JSMap* map = JSMap::create(vm, structure);
-    unsigned length = list->length();
     for (unsigned i = 0; i < length; ++i) {
-        JSValue pair = list->tryGetIndexQuickly(i);
-        if (!pair || !isJSArray(pair))
-            return nullptr;
-        JSValue key = asArray(pair)->tryGetIndexQuickly(0u);
-        JSValue value = asArray(pair)->tryGetIndexQuickly(1u);
-        if (!key || !value)
-            return nullptr;
         reserveForAdditionsIfFull(globalObject, map, length - i, i);
-        map->set(globalObject, key, value.isDouble() ? jsNumber(value.asDouble()) : value);
+        map->addWithoutLocking(globalObject, copy.at(2 * i), copy.at(2 * i + 1));
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
     return map;

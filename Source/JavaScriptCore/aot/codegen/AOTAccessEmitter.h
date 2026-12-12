@@ -151,6 +151,13 @@ public:
     std::optional<unsigned> integerThatLengthIsAskedFor(BlockID, ValueID read, ValueID test);
     bool isPatternLeftToCall(ValueID pattern) const { return m_readLeftToCall && m_readLeftToCall->pattern == pattern; }
     bool methodMayBeUnread(ValueID read) const { return m_methodsThatMayBeUnread.get(read.index()); }
+    struct SharedMethodRead {
+        ValueID read;
+        ValueID pattern;
+        StubKey stubOfCall;
+    };
+    void noteSharedMethodRead(const SharedMethodRead&);
+    const SharedMethodRead* findSharedMethodRead(ValueID readOrPattern) const;
     bool wasMethodTried(ValueID read) const { return m_methodsTried.get(read.index()); }
     static PutMode putModeOf(ECMAMode mode) { return forMode(mode, PutMode::Strict, PutMode::Sloppy); }
 
@@ -256,6 +263,8 @@ private:
     std::optional<ReadLeftToCall> m_readLeftToCall;
     ValueID m_baseOfSuperLeftToRead;
     BitVector m_methodsThatMayBeUnread;
+    Vector<SharedMethodRead> m_sharedMethodReads;
+    BitVector m_valuesOfSharedMethodReads;
     BitVector m_methodsTried;
     const bool m_functionComesAgain;
 };

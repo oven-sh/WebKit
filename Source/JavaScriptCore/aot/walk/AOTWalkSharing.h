@@ -32,6 +32,8 @@ public:
     static Reference simplifyAccessToElements(Walker&, Draft&);
     // For a list that the walk has made to keep state in.
     static Reference buildAccessToPrivateList(Walker&, Draft&&);
+    // The guards that the look has asked hold until the operation being walked is over.
+    static Reference readMethodForLook(Walker&, Draft&&, const Effects&);
     static void willBuild(Walker&, Draft&, const Effects&);
     static void willBuild(Walker&, TerminatorDraft&, const Effects&);
     static void didBuild(Walker&, const Draft&, const Effects&);
@@ -53,6 +55,8 @@ public:
     // For reads that stand alone, and whose answer counts only where a burst has made them again and got the same.
     static Reference readForGuessOfBurst(Walker&, const ScopedLambda<Reference()>&);
     static void didConfirmGuessOfBurst(Walker&, Reference);
+    // For the capacity of another list, which is reserved before any is held.
+    static Reference guessAtLengthInFrontOfBurst(Walker&, Reference list, Origin);
     static void holdListForItsLength(Walker&, Reference list);
 
     // Null if the walk stands. Otherwise the next walker of the unit is given the result.
@@ -76,6 +80,8 @@ private:
 bool isInBurst(const Walker&);
 // Then no access may call the runtime or append.
 bool isInBurstOverLists(const Walker&);
+// But for such a list, which no other thread has yet.
+bool staysUnpublishedInBurst(Walker&, Reference list);
 
 // For what looks ahead in the input, and acts before the operations that it has found are walked.
 bool isSharedOperation(const Walker&, ValueID input);
@@ -93,10 +99,17 @@ bool callAccessesSharedState(const Walker&, FunctionID callee);
 // Whether the function being walked, or one that it calls, may meet other threads at the field.
 bool mayMeetThreadsAtSlot(Walker&, std::span<const LayoutID> receivers, PropertyKeyID);
 bool sharedAccessGoesByName(Walker&, std::span<const LayoutID> receivers, PropertyKeyID, bool isStore);
+// A read that loads the slot once, or a store by the owner. Either tests for itself, and goes by name if that fails.
+bool buildAccessToSlotThatGoesByName(Walker&, const BodyValue&, Reference object, TypeID guessed);
 bool mayGuessSharedField(Walker&, const BodyValue& read, Reference object);
 // By what the visits of the loops around have shown so far.
 bool wasAccessedAsSharedList(Walker&, Reference list);
 bool loopAccessesSharedState(const Walker&, BlockID inputHead);
+
+// The condition of the branch whose taken edge is the only way into the block being built.
+ValueID testThatLeadsToCurrentBlock(Walker&);
+// The state has forgotten that at the operation, but nothing has run since the test.
+bool wasJustFoundPristine(Walker&, Reference list);
 
 } } } // namespace JSC::AOT::Typed
 

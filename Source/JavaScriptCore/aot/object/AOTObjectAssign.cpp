@@ -26,6 +26,7 @@
 #include "ObjectConstructorInlines.h"
 #include <algorithm>
 #include <wtf/BitVector.h>
+#include <wtf/SetForScope.h>
 
 namespace JSC { namespace AOT {
 
@@ -432,6 +433,7 @@ public:
     {
     }
 
+    void setTargetIsShared() { m_targetIsShared = true; }
     bool tryRunAsBefore(const AssignmentSource&);
     bool tryRunListingOnce(const AssignmentSource&);
     size_t emptySlotsFilled() const { return m_emptySlotsFilled; }
@@ -448,6 +450,13 @@ private:
     AssignmentPlan& m_plan;
     JSObject* m_extra;
     bool m_didStoreCell { false };
+    bool m_targetIsShared { false };
+
+    void fenceIfTargetIsShared() const
+    {
+        if (hasWeakMemoryOrder && m_targetIsShared) [[unlikely]]
+            WTF::storeStoreFence();
+    }
     size_t m_emptySlotsFilled { 0 };
 };
 
@@ -681,8 +690,10 @@ ALWAYS_INLINE bool FieldStoreRun::tryStoreEveryProperty(const AssignmentSource& 
         RELEASE_ASSERT(to);
         if constexpr (countEmptySlots == CountEmptySlots::Yes)
             m_emptySlotsFilled += !store.hasAbsent || loadSlotBits(store.width, to) == store.absentBits;
+        fenceIfTargetIsShared();
         storeBitsOfWidth(store.width, static_cast<uint8_t*>(to), *bits++);
     }
+    fenceIfTargetIsShared();
     return true;
 }
 
@@ -1036,7 +1047,7 @@ static bool tryDescribeNewExtension(VM& vm, MappedCopy& copy, const Object& targ
     return true;
 }
 
-// The stub lets go of a shared source when it gives up, and cannot put back what it has overwritten. The copy would mix the keys of two moments.
+// The stub lets go of a shared source when it gives up. Unless it puts back what it has overwritten, the copy mixes the keys of two moments.
 static bool stubMayOverwriteInVain(const MappedCopy& copy)
 {
     using Kind = MappedCopy::MoveKind;
@@ -1063,8 +1074,13 @@ static bool takesNoFrame(VM& vm, MappedCopy& copy, const Object& target, const O
         return false;
     copy.structureOfTarget = target.structureID();
     copy.structureOfSource = source.structureID();
-    if (!source.mayBeShared() || !stubMayOverwriteInVain(copy))
-        describeMovesForStub(copy);
+    if (source.mayBeShared() && stubMayOverwriteInVain(copy)) {
+        size_t numberOfWords = sizeOfFieldWords(target.layout()) / sizeof(uint64_t);
+        if (numberOfWords > MappedCopy::mostWordsSavedByStub)
+            return true;
+        copy.numberOfWordsSavedByStub = numberOfWords;
+    }
+    describeMovesForStub(copy);
     return true;
 }
 
@@ -1817,7 +1833,7 @@ bool tryAssignFieldsLeavingElementsOut(VM& vm, Object& target, Object& source)
 // Threads that read without the lock see the stores in their order, and no slot is emptied.
 bool tryAssignPropertiesToOpenObject(VM& vm, Object& target, JSObject* source)
 {
-    if (!isX86() || source == &target)
+    if (source == &target)
         return false;
     CellLocker targetLocker { &target };
     if (target.orderWord() & (orderWordIntegrityBits | orderWordHasFieldOutsideSlot) || target.isRestricted() || target.mayBePrototype())
@@ -1831,59 +1847,29 @@ bool tryAssignPropertiesToOpenObject(VM& vm, Object& target, JSObject* source)
     if (!assignmentSource)
         return false;
     State& state = target.state();
-    Vector<const FieldData*, 16> fields;
-    Vector<UniquedStringImpl*, 16> names;
-    Vector<EncodedJSValue, 16, CrashOnOverflow, 16, ValuesMalloc> values;
     DeferGC deferGC(vm);
     AssignmentPlan& plan = *state.objects->caches->assignmentPlans.planFor(vm, &target, extra, *assignmentSource);
     if (!plan.isUsable || plan.storesNameAfterSymbol)
         return false;
 
-    // A run stores the fields in their order, but the extra properties before them and the order word behind them.
+    // The run stores all or nothing: the extra properties, and then the fields in their order. A reader of the former waits for the lock,
+    // unless it finds their names in the structure of the target. So that tells of them last.
+    CompiledStructure* withNames = plan.targetAfter;
+    bool hidesNames = !plan.fieldStores.isEmpty() && withNames && withNames != target.structure();
+    SetForScope withoutNames(plan.targetAfter, hidesNames ? state.objects->structures.withExtraProperties(vm, target.compiledStructure(), nullptr) : withNames);
     uint32_t orderWordBefore = target.orderWord();
-    auto isOverwritten = [&](const AssignmentPlan::FieldStore& store) { return target.isInSlot(*store.to); };
-    bool runsInOrder = plan.fieldStores.isEmpty() || (plan.extraPropertyStores.isEmpty() && std::ranges::all_of(plan.fieldStores, isOverwritten));
-    if (runsInOrder) {
-        FieldStoreRun run(vm, target, state, plan, extra);
-        if (!(plan.orderWordBeforeRun == orderWordBefore ? run.tryRunAsBefore(*assignmentSource) : run.tryRunListingOnce(*assignmentSource)))
-            return false;
-        if (!target.hasOutOfLineKeyOrder()) {
-            plan.orderWordBeforeRun = orderWordBefore;
-            plan.orderWordAfterRun = target.orderWord();
-        }
-        didChangeOwnProperties(vm, target, VM::StructureChainIntegrityEvent::Add, nullptr);
-        return true;
+    FieldStoreRun run(vm, target, state, plan, extra);
+    run.setTargetIsShared();
+    if (!(plan.orderWordBeforeRun == orderWordBefore ? run.tryRunAsBefore(*assignmentSource) : run.tryRunListingOnce(*assignmentSource)))
+        return false;
+    WTF::storeStoreFence();
+    if (hidesNames && target.structure() == plan.targetAfter)
+        target.setVariantOfStructure(vm, withNames);
+    if (!target.hasOutOfLineKeyOrder()) {
+        plan.orderWordBeforeRun = orderWordBefore;
+        plan.orderWordAfterRun = target.orderWord();
     }
-
-    for (uint16_t number : plan.storesInSourceOrder) {
-        size_t index = number & ~AssignmentPlan::isExtraPropertyStore;
-        bool isExtra = number & AssignmentPlan::isExtraPropertyStore;
-        JSValue value = isExtra ? assignmentSource->read(plan.extraPropertyStores[index]) : assignmentSource->read(plan.fieldStores[index]);
-        if (!value)
-            return false;
-        const FieldData* field = isExtra ? nullptr : plan.fieldStores[index].to;
-        if (field) {
-            std::optional<AcceptedValue> accepted = state.objects->layouts.accept(*field, value);
-            if (uint64_t bits = 0; !plan.fieldStores[index].isDirect || !accepted || !tryWriteSlot(state.instance, field->slot.representation(), &bits, accepted->value()))
-                return false;
-        }
-        fields.append(field);
-        names.append(isExtra ? plan.extraPropertyStores[index].name : nullptr);
-        values.append(JSValue::encode(value));
-    }
-    for (size_t index = 0; index < fields.size();) {
-        if (const FieldData* field = fields[index]) {
-            JSValue value = JSValue::decode(values[index++]);
-            if (!(target.readInline(*field) ? target.tryStore(vm, *field, value) : tryCreateField(vm, state, target, *field, value)))
-                return false;
-            continue;
-        }
-        size_t first = index;
-        while (index < fields.size() && !fields[index])
-            ++index;
-        if (!storePropertiesInOrder(vm, target, names.mutableSpan().subspan(first, index - first), values.span().subspan(first, index - first)))
-            return false;
-    }
+    didChangeOwnProperties(vm, target, VM::StructureChainIntegrityEvent::Add, nullptr);
     return true;
 }
 

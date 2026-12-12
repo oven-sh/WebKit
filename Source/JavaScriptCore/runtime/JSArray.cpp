@@ -2064,7 +2064,10 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
         unsigned oldLength = butterfly->publicLength();
         RELEASE_ASSERT(count <= oldLength && startIndex <= oldLength - count);
         unsigned behind = oldLength - (startIndex + count);
-        if (behind >= MIN_SPARSE_ARRAY_INDEX && startIndex < behind && !holesMustForwardToPrototype()) {
+        // The elements in front are at wrong indices until the start has moved, so not in storage that is read without the lock.
+        if (behind >= MIN_SPARSE_ARRAY_INDEX && startIndex < behind && !holesMustForwardToPrototype()
+            && (!threadsEnabled() || (tryPrepareToMoveHeaderWithThreads(vm) && (structure()->hasElementsStartOffset() || tryReallocateWithElementsStartOffset(vm, butterfly->vectorLength(), 1))))) {
+            butterfly = this->butterfly();
             WriteBarrier<Unknown>* elements = butterfly->contiguous().data();
             if (indexingType == ArrayWithContiguous) {
                 gcSafeMemmove(elements + count, elements, sizeof(JSValue) * startIndex);

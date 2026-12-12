@@ -56,6 +56,7 @@ static constexpr uint16_t fieldDeferredClosureCapturesEnvironment = 1u << 8;
 // Likewise. Alone it says that the layout is Sharing::ReadOnly, so whoever changes an object of it has that object to itself.
 static constexpr uint16_t fieldLeavesSlotWithoutStop = fieldDeferredClosureCapturesEnvironment;
 // Otherwise no field has both. Its slot is emptied while others read it, so an empty slot does not say that it is absent. See isSharedAndRedefinedInSight().
+// A read that finds it among the extra properties stays in front of later loads of the slot, which could still find the old value.
 static constexpr uint16_t fieldIsMovedUnderLock = fieldIsDeletedUnderLock | fieldLeavesSlotWithoutStop;
 static constexpr uint16_t fieldIsNeverDeleted = 1u << 9;
 static constexpr uint16_t fieldIsNeverRedefined = 1u << 10;

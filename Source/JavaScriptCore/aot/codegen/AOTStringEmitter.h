@@ -171,6 +171,7 @@ public:
     Condition holdsHeaderOf(CellPointer, StringID);
     void branchOnHeaderOf(CellPointer, StringID, BlockEdge isEqual);
     Condition holdsName(CellPointer);
+    CellPointer behindFlagOfName(CellPointer);
     void makeCellsHoldAtomOf(StringID);
     void makeCellsHoldAtomOf(StringID, const String& text);
     void branchOnTextAt(const CharacterView&, Word32 offset, StringID, BranchTargets);

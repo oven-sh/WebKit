@@ -31,10 +31,18 @@
 #include <sys/sysinfo.h>
 #include <sys/uio.h>
 #elif OS(DARWIN)
+#include <mach/mach.h>
+extern "C" { // This header has no __BEGIN_DECLS.
+#include <mach/thread_state.h>
+}
 extern "C" int __ulock_wait(uint32_t operation, void* address, uint64_t value, uint32_t microseconds);
 extern "C" int __ulock_wake(uint32_t operation, void* address, uint64_t value);
 #elif OS(FREEBSD)
 #include <sys/umtx.h>
+#endif
+
+#if OS(ANDROID)
+#include <android/api-level.h>
 #endif
 
 #if ASAN_ENABLED
@@ -664,29 +672,132 @@ Futex::~Futex()
 
 #endif
 
+#if OS(DARWIN)
+
+// The kernel takes a thread off its core to read its registers. This is how .NET does FlushProcessWriteBuffers().
+static bool tryInterrupt(thread_t thread)
+{
+    std::array<uintptr_t, 128> registers;
+    kern_return_t result;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    do {
+        uintptr_t stackPointer;
+        size_t count = registers.size();
+        result = thread_get_register_pointer_values(thread, &stackPointer, &count, registers.data());
+    } while (result == KERN_ABORTED);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    return result == KERN_SUCCESS;
+}
+
+// Two threads must not wait for each other to stop.
+static constinit Lock s_lockOfInterrupts;
+
+bool mayFenceAllThreads()
+{
+    return true;
+}
+
 bool tryPrepareToFenceAllThreads()
 {
-#if OS(LINUX) && !OS(ANDROID)
-    constexpr int registerPrivateExpedited = 1 << 4;
-    return !syscall(SYS_membarrier, registerPrivateExpedited, 0, 0);
-#else
-    return mayFenceAllThreads;
-#endif
+    return true;
+}
+
+bool tryFenceThread(Thread& thread)
+{
+    if (&thread == &Thread::currentSingleton()) {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        return true;
+    }
+    Locker locker { s_lockOfInterrupts };
+    return tryInterrupt(thread.machThread());
 }
 
 bool tryFenceAllThreads()
 {
-#if OS(LINUX) && !OS(ANDROID)
-    constexpr int privateExpedited = 1 << 3;
-    auto tryFence = [] { return !syscall(SYS_membarrier, privateExpedited, 0, 0); };
-    return tryFence() || (tryPrepareToFenceAllThreads() && tryFence());
-#elif OS(WINDOWS)
-    FlushProcessWriteBuffers();
-    return true;
-#else
-    return false;
-#endif
+    thread_act_array_t threads;
+    mach_msg_type_number_t count;
+    if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS)
+        return false;
+    Locker locker { s_lockOfInterrupts };
+    // One that has just ended fails too.
+    bool hasFenced = true;
+    for (thread_t thread : std::span { threads, count }) {
+        if (thread != Thread::currentSingleton().machThread())
+            hasFenced &= tryInterrupt(thread);
+        mach_port_deallocate(mach_task_self(), thread);
+    }
+    vm_deallocate(mach_task_self(), std::bit_cast<vm_address_t>(threads), count * sizeof(thread_t));
+    return hasFenced;
 }
+
+#else // OS(DARWIN)
+
+#if OS(WINDOWS)
+
+bool mayFenceAllThreads()
+{
+    return true;
+}
+
+bool tryPrepareToFenceAllThreads()
+{
+    return true;
+}
+
+bool tryFenceAllThreads()
+{
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    FlushProcessWriteBuffers();
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    return true;
+}
+
+#else
+
+// An older Android or FreeBSD ends a process that makes this call.
+static long callMembarrier(int command)
+{
+#if OS(FREEBSD)
+    constexpr int number = 584;
+    static const bool isKnown = getosreldate() >= 1401000;
+#elif OS(ANDROID)
+    constexpr int number = SYS_membarrier;
+    static const bool isKnown = android_get_device_api_level() >= 29;
+#else
+    constexpr int number = SYS_membarrier;
+    constexpr bool isKnown = true;
+#endif
+    return isKnown ? syscall(number, command, 0, 0) : -1;
+}
+
+static constexpr int privateExpeditedMembarrier = 1 << 3;
+
+bool mayFenceAllThreads()
+{
+    constexpr int query = 0;
+    static const long commands = callMembarrier(query);
+    return commands > 0 && (commands & privateExpeditedMembarrier);
+}
+
+bool tryPrepareToFenceAllThreads()
+{
+    constexpr int registerPrivateExpedited = 1 << 4;
+    return !callMembarrier(registerPrivateExpedited);
+}
+
+bool tryFenceAllThreads()
+{
+    return !callMembarrier(privateExpeditedMembarrier) || (tryPrepareToFenceAllThreads() && !callMembarrier(privateExpeditedMembarrier));
+}
+
+#endif
+
+bool tryFenceThread(Thread&)
+{
+    return tryFenceAllThreads();
+}
+
+#endif // OS(DARWIN)
 
 #if OS(LINUX) && !OS(ANDROID)
 
