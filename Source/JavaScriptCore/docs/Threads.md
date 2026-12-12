@@ -25,7 +25,7 @@ right by default, and so that the places which do have to know can be found by a
 - **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
   the slots of compiled objects), the store is a compare-and-swap. A filled slot in the cell of a compiled object needs no lock at all.
   Compiled code uses such a slot in line if the name is a constant (`SynchronizationEmitter`), and backs off when it loses a compare-and-swap
-  to a race. Otherwise a stub finds the slot in a table of the thread (`VMState::atomicFields`).
+  to a race. Otherwise a stub finds the slot in a table of the thread (`OwnershipWords::atomicFields`).
 - **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
   see, and not private fields or internal slots. A proxy gets a restricted handler instead. It refuses functions and typed arrays,
   which are used without their method table, and classes whose casts compare the `ClassInfo`, as those of most host objects do. A restricted
@@ -67,6 +67,10 @@ Outside of this section and the one above, "thread" means a carrier.
 - **Owners.** A heap only tells the VM of a cell. An embedder that has to know the Thread has it put behind the cells of its own subspaces (`stampCells()`).
   For a task whose Thread has ended it asks for a new one on the same VM (`requestThread()`).
 - **System calls** that can wait for another Thread are made by a helper if the carrier has other Threads (`tryRunElsewhere()`).
+  On Linux any write to a pipe can, since a blocked `splice()` holds its mutex. For a call that is likely to be brief the carrier waits, and in a burst of them both sides spin.
+  It waits for a second if the Thread `holdsForeignLock()`, or if thousands are parked in the same `Lane` and it has no started Thread to run.
+  Bun still prints uncaught errors and some of its own warnings from the carrier. Its shell reads and closes pipes there, and waits there
+  for a child to open the file of a `Response`.
 - **FFI.** With its first call a Thread reserves its carrier, out of the same number as those that block on their descriptor. One that cannot, or that shares its carrier,
   gets a helper for the rest of its life, which makes its calls and hands the callbacks back (`FFI::CallsOfThread`). A call that takes or returns a `JSValue` needs the VM,
   so the carrier makes it, with its own `errno` and thread-local variables. While a Thread that is alone on its carrier is in a native call, `requestThread()` waits for that to return.
@@ -119,10 +123,7 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
   that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.
 - Native code that neither parks nor polls keeps the others waiting: one search of a regular expression, or an FFI call that is given a `JSValue` or the memory of WebAssembly.
   If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second. In Bun that is one in a transaction,
-  where the busy handler of SQLite cannot park: with a shared cache, or with the library of macOS.
-- So does script in a `ThreadScheduler::NoSwitchScope`, which in Bun is a callback of SQLite with a shared cache. Where it would park it throws.
-  It first blocks for up to a second for a `Lock`, in vain if the holder is on its carrier, and ten for a module, or one if that is being loaded on its carrier.
-  A Thread of its carrier that was woken for a `Lock` just before keeps the other waiters of that `Lock` waiting.
+  where the busy handler of SQLite cannot park: with the library of macOS, after `ATTACH` or with an extension.
 - With `jsThreadStacksPerCarrier`, or when no other stack can be had for a later turn, fibers take turns on the same addresses. One whose frames have been copied
   cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
 
@@ -262,6 +263,8 @@ before it uses the element. It has to be the same each time, unlocked, and of an
   elements instead, and a long one first becomes an uncacheable dictionary.
 - Every slot of any other published butterfly is a hole or a value of its shape at all times, and the butterfly is not freed or
   reallocated in place before the next collection.
+- libc may store or load part of an element, and the compiler turns plain loops into calls of it. So C++ stores runs of elements with `fillWholeElementsWithThreads()`,
+  `moveWholeElements()` or the `gcSafe` functions, and copies them with `copyWholeElements()` unless it has the exclusive lock.
 - No element of such a butterfly is left at a wrong index, even if the butterfly is then replaced. So a `splice()` that moves the elements in front of the gap gives the array its start offset first.
 
 Last of all, the read compares the index with the length again. An append [without the lock](#owners) stores the element before the length and leaves the header as it is.
@@ -285,6 +288,7 @@ every field of the layout, and none of those is accessed by name. So it has thes
 `JSON.stringify()` is no snapshot. Its fast path shares the locks of the objects that it is inside of, so another thread that uses
 one of those may wait for as long as that object is being written. It takes no lock on a compiled object in an array that has the keys of the one before it and only
 primitive values. It tests the lock, the structure and the order word before and after, with the loads kept in order, and takes back what it has written if one has changed. The general path reads a field in the same way.
+The fast path does lock an object that another thread owns if a slot is filled that those keys do not list.
 
 A proxy has no state to lock but its handler, which is read once since it can be revoked. Code that takes several steps on one locks the object
 behind it (`targetToLock()`). Otherwise a store, which asks for the property and then defines only its value, would bring back a
@@ -324,6 +328,7 @@ and outgrown buffers stay, so a reader that loads the capacity first stays insid
 
 Compiled code finds a short substring by its characters, and `map.get(text.slice(a, b))` makes no string. The stub returns the value, since a
 place in the table means nothing once it has let go. A substring cannot count its own hits, so a thread resolves the key of one hit in 127.
+Any other short rope is written to the stack first, so that the search alone is in the section, and resolved afterwards.
 
 A `WeakRef` has room for the job of one thread, the one that made it. Any other thread keeps the targets it has read in a set of its
 own until its job ends. A `FinalizationRegistry` calls back on the thread that made it, and on the main thread once that has ended.
@@ -384,6 +389,11 @@ and no other request has come, the stub takes the request out under the lock. Ot
 that another thread could settle. A step over a sync iterator also makes a promise only if it has to wait. The other steps are what they are without threads.
 
 
+Promises, frames and generators have owners (below), so their own thread does all of that in a section. C++ does so to fulfill a promise, to set a flag and to add
+an inline reaction. Only the status and the result are read without the lock, and a section stores them in the order of the locked code: the result, a
+store fence, the status. It queues the jobs after it has ended, since only its own thread has the reactions by then. A VM whose watchpoint fires while a promise or a
+frame is taken from it tags no more of those, so that a pool which settles its promises elsewhere keeps the tags of its other cells.
+
 ## Modules
 
 There is one registry, and a module is evaluated by the first thread that needs it (`ModuleThreads.h`). `ModuleLocker` guards the
@@ -410,7 +420,7 @@ buffer can change at any time, and code that makes two passes over them works on
 - Detaching and resizing stop the other threads at polls. A vector and a length are good until the next poll, call to
   JavaScript or `BlockingScope`. A pinned buffer is not detached, and its pages are not taken away when it shrinks.
 - Making a view does not write to the buffer. Each heap lists its new views, and they are added to their buffers when
-  marking ends or something is detached.
+  marking ends or something is detached. Until then a marking constraint keeps the data of a listed view that is in the collected heap.
 
 A WebAssembly instance runs only on the thread that made it, and tables and unshared memories belong to a thread too
 (`wasm/WasmThreads.h`). Threads that run one module each instantiate it. All tiers poll in loops and around calls.
@@ -444,8 +454,8 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 - A field that a definition may give other attributes is accessed by name too (`fieldIsMovedUnderLock`). It moves under the lock, and its slot is emptied last. No cache takes that empty
   slot for an absent property, so reads of one that is absent are slower, and `Atomics` lock. A definition on an unknown object counts for every field of that name, unless it looks like the setup of a function,
   an error, a prototype or exports, or the field is used by `Atomics` or in arithmetic loops. Under a computed key, only a descriptor of flags alone counts.
-- A slot of a shared layout is held only to a type that is proven, so every value fits. The price is that a slot without a type is not narrow.
-  The exception is a function declared in a `Container`: the first store of another value to its field stops the others.
+- A slot of a shared layout is held to a type that is proven or, [with a way out](#typed-slots), to one that is declared. A slot without a type is not narrow.
+  The first store of another value to the field of a function declared in a `Container` stops the others.
 - An object of a `ReadOnly` layout is changed only while one thread has it. So is a literal whose accessor replaces a field that it has spread.
 
 These still stop the others once for each object that may be shared: an unexpected redefinition of a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
@@ -474,8 +484,24 @@ Why the short ways of those stubs are safe:
 - **Without a slot**, a stub goes up the chain, one object at a time. It searches a table that is no dictionary's without a lock, since that never changes, and afterwards needs
   the object to be unlocked and the holder to have the same structure. It searches a dictionary under the lock, and only that of the receiver. A key whose text is no atom names no property.
 - **Elements** of anything but a vector are found under the lock. An object that has had elements never looks as if it had not, so a prototype without any needs no lock.
-- **The owner's stores** test the structure inside the section. Adjacent stores that create fields share a section, and each still has its order word behind it.
+- **The owner's stores** test the structure inside the section. Adjacent stores that create fields share a section, and each still has its order word behind it. The order word that they test for
+  is the one that the walk would test in front of them for one thread (`likelyOrderWordAfter`).
+- **A new extension** from `TryPutSharedSlotOrAdd` is unknown to the collector until the barrier behind the store, which is why that runs for any value. No poll comes between them, and the operation runs it before it waits for the lock.
 - **The first property of a closure** is the one step above, which fails if the closure is locked or has another structure.
+
+### Typed slots
+
+A declared type can be wrong, and a value of another type moves its field to the extra properties. The first such stores stop the other threads. After 64 in a row for one shape, or
+at more than ten a second, the last stop sets that shape's byte of `fieldsLeaveSlotsUnderLock` in every `Instance`, for good, and a move takes only the object's lock.
+Shapes whose numbers differ by a multiple of 256 share a byte. An object keeps its shape, so all tests of one object ask the same byte.
+
+- A read that loads the slot once and finds it filled needs nothing more. Every other access in line is behind a test that fails once the byte is set, and then goes by name.
+  The byte changes only in a stop, so nothing has to be ordered. `checkSlotStaysFilled()` checks that for each access and `checkHeaderIsNotTrustedAlone()` for each test, and the unit is compiled closed otherwise.
+- Stubs and C++ store under the lock, in a section or by a compare-and-swap. The mover changes the order word and the structure, fences, and then empties the slot.
+  A reader that finds it empty has a load fence and looks at one of those again.
+- A move changes the whole object, so a layout gets no declared types if the analysis shares only some names of one of its objects (`sharesSingleNames()`).
+  Nor do private fields, the library's layouts, and names under which the program stores an `any` in an `any`.
+- A prototype, and an operation of `Atomics` whose result does not fit, still stop the others for each object.
 
 ## Arrays and collections in compiled code
 
@@ -490,7 +516,7 @@ Where the library tests for an element and then reads it unchecked, as `map()` a
 the storage is kept over a callback. The entries of `indexOf()`, `includes()`, `slice()`, `shift()`, `unshift()`, `reverse()` and `splice()` are
 stubs that lock, and that of `concat()` is one section. `sort()` of a few flat strings is one step under the lock. With `(a, b) => a - b` it sorts a copy and puts that back, as with any comparator.
 Others find, insert and delete keys of a `Map` or a `Set` under the lock. A step through one takes no lock, and looks afterwards whether the table is unlocked and live.
-Only the first locks, to mark the table as walked. The step of an iterator object locks the iterator, and reads what that walks without a lock.
+Only the first locks, to mark the table as walked. So the owner can `clear()` a table in a section until then. The step of an iterator object locks the iterator, and reads what that walks without a lock.
 Spread, destructuring and calls with a list use the stubs for one thread, with one operand locked (`LockOfOperand`). The other has to be a literal that no other thread has.
 `f(...list)` makes no copy: the stub of the call locks the list, and lets go before it calls.
 Everything else is left to an operation or
@@ -503,7 +529,7 @@ prototype or a restriction while the other threads are stopped. A restricted arr
 ## Owners
 
 For compiled code (`aot/runtime/AOTOwnership.h`), after Filip Pizlo's "Concurrent JavaScript: It can work!".
-An object, an array, a collection or an iterator over one has a *tag* in its cell state, which lets threads use it without its lock.
+An object, an array, a collection, an iterator over one, a promise or a coroutine has a *tag* in its cell state, which lets threads use it without its lock.
 
 | Tag | Without the lock |
 | --- | --- |
@@ -525,6 +551,8 @@ An object, an array, a collection or an iterator over one has a *tag* in its cel
 - **The collector** drops the tag when it visits a cell, and no cell matches while it marks. A sample of the locks that stubs take gives a tag again:
   the VM's own to a cell of its heap that no other thread has been seen to lock, and otherwise a shared one. That remembers the cell. A young cell that never had a tag gets that of its heap's VM
   when a stub of that VM first locks it, by a compare-and-swap that fails if a lock bit is set. So the cells that C++ makes have owners too.
+  A `CellLocker` does the same for a promise, an array or a plain object, in the compare-and-swap that sets the held bit. `putDirectIndex()` within the vector of such an array
+  is a section, which releases the element and then stores the length behind a store fence.
 - **Bursts** go on while other threads append to a `SharedWrite` array, if they rest on one load of its length. Such a loop sees the new length within
   about a million turns, after which it runs its generic copy. That holds if a reader or the collector has dropped the tag meanwhile. To grow the vector is to lock the array.
 
@@ -561,10 +589,15 @@ Taking the lock is one compare-and-swap. Letting go is a release store and then 
 again for a moment, and after 1, 9 and 73 ms. Then it makes all threads fence (`membarrier()`), looks once more and sleeps for good. If that is refused it keeps looking. A lock that has been used
 asynchronously fences at each release instead. So does every lock where the system has no such call.
 
+The host's library has a lock of its own for a few statements that call nothing (`LibraryLock`), one for all objects of a heap. It is taken by a compare-and-swap that
+acquires and let go by a store that releases, so nobody wakes a waiter: that spins, yields and then sleeps. Its holder is neither terminated nor preempted.
+
 ## Memory order
 
 Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing fence. Generated code says which order it needs with `OrderingAssembler.h`, which adds nothing on x86.
 
+- **No loop waits for a store-exclusive** where the processor has LSE: a thread that keeps storing to the same cache line can make it fail every time. Compiled code asks at run time (`withLSEOrElse()`),
+  as the engine's C++ does, or makes one attempt and leaves the rest to C++. On ARMv8.0 there are only the loops, and progress is up to the processor.
 - **A section** begins and ends with plain stores, and has no barrier for its own sake. The locker's fence puts the first store before the load of the header. The last store can be seen before the rest of
   the section has happened, so a locker that has seen it fences the owner a second time (`fenceBehindSections()`). So does one that finds no section left after a watchpoint has fired.
 - **An owner acquires nothing.** Only it sets its tag: at birth, under the lock, or by a compare-and-swap that acquires. Any other thread takes the tag off before it stores. A shared tag can be
@@ -662,6 +695,8 @@ Property caches belong to one thread, and test nothing above the receiver (`aot/
   Until then they see it as it was.
 - If another thread has looked at a prototype, deleting its property or turning it into or from an accessor stops the other threads.
   So it does on the global object. On a prototype, so does replacing a getter or setter, or a value together with `writable` or `enumerable`.
+- The filters of `instanceof` are such caches. C++ says that it relies on each prototype before it reads its link under its lock, so a change is either
+  seen or posted. The stub asks no filter while changes are posted, and what it adds to one it finds from the filter's own structure.
 
 A proxy caches nothing about a handler that is a compiled object. So a call through one without an `apply` trap keeps a native frame, and
 tail calls through it can run out of stack, which they do not without threads.
@@ -821,6 +856,9 @@ operations are optimized as in a program without threads, and so are shared ones
 - **Walk** (`aot/walk/AOTWalkSharing.h`). Around a shared operation the state forgets what it touches, and the loops around count that as written. Its stores
   are not undone for an iteration to run again. What is built for it says `isShared()`. It asks the guards of classes again, even if its holder is new.
   Only a store that directly follows a store to a slot of the same object keeps that one's tests (`isInRunOfStores()`).
+  In `a.name === b.name && a.rare` the slot may be tested before the strings are compared, by tests that stand alone as the read would (`testAheadOfRead()`).
+  A read of a field takes the value of the same read in front of it if no other access of memory, no poll and no loop head lies on any way between them (`findSharedReadJustMade()`).
+  That is one of the orders in which the two loads could have run anyway, on any processor.
 - **The ledger.** Many optimizations look ahead in the input, and a new one need not know of threads to be safe. The walk notes what is built for another
   operation than the one being walked, and which shared accesses took an address, a position or an older answer. If a shared access has not stood alone,
   the unit is walked again: that operation without guesses, then as written; that loop built once, then taken to do anything; at last the whole unit closed.
@@ -841,6 +879,8 @@ operations are optimized as in a program without threads, and so are shared ones
   slot for the read behind it (`loadsSlotOnce()`), and the unit is compiled closed if anything comes between the two.
   A jump is not threaded past a repeated test of a word if a load that may be of the same word, or a patch, lies on the way: it may have found a later value.
   For the same reason a load is not fused into a user behind such a load, unless it is of an element of a view.
+- **Arithmetic outside loops.** Each element is read [without the lock](#elements), where the program reads it, and gives NaN unless it is a number in the vector. Then the
+  statements since the last store run as written, and the values that were read are dropped. A store is made where it stands.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
   Variables that hold views of one buffer share a mirror only if they are `Confined`.
@@ -877,7 +917,7 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
 - **Reads.** A shared field, variable or element that the loop does not write may be read in front of it. A pause makes those loads again, and ends the burst
   if one differs or cannot be made. So a loop sees a lasting write within 2048 turns, or 16384 if it is vectorized. It can miss a value that comes and goes in between.
   If the loop stores to other lists than the one whose element it has read in front, holding them tests that they are other lists.
-- **Lookups.** A function that awaits or yields has no burst with one. Elsewhere, a property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
+- **Lookups.** A property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
   lists while it looks again: it marks the slots, a writer empties a marked slot instead of waiting, and the loop takes each back by a compare-and-swap or ends.
   So nobody waits for a thread that waits in a lookup, and that wait is no safepoint. A lent list has `sharedBit`, since the lookup may lock and unlock that very list.
   Only the pause of a written turn lends or stops, since only it can leave for the generic copy. One between unrolled stretches hands over to such a turn.
@@ -885,6 +925,9 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   (`Bursts::isUnpublishedUpTo()`). Its room is reserved before the first list is held, by a guess at the length of the source. A turn that finds no room goes to the generic copy.
 - **Stores** are made in their turn and never undone. One that the walk would undo is made behind the turn's last test instead, and the lists that are read in
   between must then be other lists, unless the two positions are a constant apart.
+- **Counting.** A loop that asks `i < n` runs up to the nearer of `n` and its next pause, so a turn pays nothing. Another with a counter compares that with a word
+  of the `Instance`, and the rest count down there. A pause enters the loop anew. A counter that cannot get to a pause needs none.
+- **Fields that may be deleted** are read, but not stored to. The read takes the word that its test has loaded, so it is one load, as outside a burst.
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
 - **Preemption** happens in a pause too. The other Threads of the VM need the slots, so the lists keep only `sharedBit` and a version in a hashed table, which a locker moves on.
   The burst goes on if all are the same and nobody has stopped the threads for a change. As after a collection, it may go on in written turns, not unrolled or vectorized.
@@ -931,7 +974,13 @@ A new built-in needs nothing here if its row is right. One that runs a callback 
 
 ### The library on other threads
 
-By default a `node:` module, `setTimeout`, `setInterval`, `process.nextTick` or `fetch` on a thread is unknown code. One such call makes the whole library and all that has escaped `Shared`, on the main thread too. What has not escaped keeps its code. Of twelve small kernels (Linux x64, with assertions) eight took the same time for it, three 1.35 to 1.7 times as long, and one 16 times: `push` and `pop` on arrays that the main thread had emitted.
+Marks in the table let the analysis follow a few functions of the host on a thread (`Flow::holdsOnThread()`). None holds in a program that may have a listener on `process`, which one with `node:http` or `node:stream` may.
+
+- `RunsNoLibraryOnThreads` (`setTimeout`, `setInterval`): the host leaves the warning of a delay to the main thread unless the program listens for it. An interval is a job that queues itself. A thread ends after its timers, or ends those that have no reference.
+- `LoadsOnlyModulesForThreads` (`process.nextTick`): the callback is a job. The modules behind it are `Shared`, and the rest of the library at least `ReadOnly`. Not beside a module with `HooksModulesForThreads`.
+- `RunsNoLibraryForPlainData` (`fetch`, reading a `Response`): all that the operands lead to is read. If that has a function, or an instance that is not marked, or has escaped, the call is unknown code too. Not beside such a module either.
+
+Otherwise those, and any `node:` module, are by default unknown code on a thread. One such call makes the whole library and all that has escaped `Shared`, on the main thread too. What has not escaped keeps its code. Of twelve small kernels (Linux x64, with assertions) eight took the same time for it, three 1.35 to 1.7 times as long, and one 16 times: `push` and `pop` on arrays that the main thread had emitted.
 
 The rest of this section holds only with `--aot-testing=TellLibraryApart`, which avoids that cost. It is off because it trusts some forty modules, and a VM between two threads, to keep nothing that the marks do not tell of. Each review has found more such ways, and a missed one corrupts the heap.
 
@@ -969,11 +1018,13 @@ This is not circular: up to the first race that breaks an assumption, Link's fac
 
 Link follows what the function of a `Thread` returns to `join()` and `asyncJoin()`, so a result keeps its proven types and its small layout. `Thread.current` is a second way to the same object. If the program reads it, or unseen code can run, every `Thread` escapes with its result (`threadsMayFindThemselves()`). The program counts as reading it once it loses sight of the global object, of `Thread` or of its prototype, or may ask a `Thread` for its constructor. So it does once it writes on `Thread` or asks it for a name that is not its own, since that may run an accessor.
 
+`Atomics` on a declared field with a written name expose that field and not its object: what the field holds escapes, and it may hold anything. Any other key or operand, and `waitAsync()`, let the object escape.
+
 ### Where it could be more precise
 
 - Unknown code is all or nothing, and so is local code. One use of an unknown value on a thread makes all that has escaped `Shared`, on the main thread too. One stream that two threads use does the same for all that threads hand to the library.
 - Nothing keeps code that is not followed from patching a `node:` module. So a program with `eval`, or one that both stores objects in unknown values and reads their prototypes, gets little from telling the library apart.
-- Namespace objects of the program's own modules and iterator helpers give the Unknown object. Of Link's proven types only those of variables are used to tell that it is a primitive, not those of parameters, fields and results.
+- Namespace objects of the program's own modules and iterator helpers give the Unknown object. Of Link's proven types only those of variables and of the results of a module's native functions (`nativeCallResult()`, which Link gives only if nothing else can be called there) are used to tell that it is a primitive, not those of parameters, fields and other results.
 - In a program that may listen for uncaught errors, any async function on a thread counts as running the listeners, even if its promise is awaited at once.
 - An operation has one answer for all activations of its function. The walk could ask for the one that it is inlining.
 - No join is taken to end a thread, so the serial phases of a fork-join program are `Shared` after the first.

@@ -146,7 +146,12 @@ Node Flow::exportsOf(Step step, ModuleID id)
 
 void Flow::followModules()
 {
-    if (program.testsReplaceBuiltins() || program.admitsInspector || !program.moduleInstances.isEmpty()) {
+    // A holder of opened names is followed like a built-in that was never locked. The models do not expect that of Object.prototype, nor a member to be shadowed.
+    bool opensWhatModelsRead = std::ranges::any_of(program.openedNames, [&](const OpenedName& opened) {
+        BuiltinName name = builtins.nameOf(program.strings[opened.name]);
+        return opened.holder == Builtins::ObjectPrototype || (name && builtins.findMember(opened.holder, name).outcome == BuiltinMemberLookup::Outcome::Found);
+    });
+    if (program.replacesLockedMembers() || opensWhatModelsRead || program.admitsInspector || !program.moduleInstances.isEmpty()) {
         m_cannotFollow = true;
         return;
     }
@@ -704,6 +709,8 @@ Node BodyFollower::followOperation(const BodyValue& value)
     case Opcode::BeginHold:
     case Opcode::AcquireLock:
     case Opcode::EndHold:
+    case Opcode::LockForLibrary:
+    case Opcode::UnlockForLibrary:
         return { };
     case Opcode::IsUnlockedInstance:
     case Opcode::IsPristineArray:
@@ -954,7 +961,7 @@ Node BodyFollower::followOperation(const BodyValue& value)
 
     case Opcode::Call:
     case Opcode::CallList:
-        return followCall(value, value.calleeOperand(), false, value.opcode() == Opcode::CallList);
+        return narrowed(followCall(value, value.calleeOperand(), false, value.opcode() == Opcode::CallList), flow.facts.linked().nativeCallResult(flow.at(m_id).function, value.id()));
     case Opcode::Construct:
     case Opcode::ConstructList:
         return followCall(value, value.calleeOperand(), true, value.opcode() == Opcode::ConstructList);

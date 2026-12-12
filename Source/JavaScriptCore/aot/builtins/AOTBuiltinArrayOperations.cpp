@@ -2089,7 +2089,9 @@ static JSArray* trySpliceInPlace(JSGlobalObject* globalObject, JSArray* array, J
             elements[from + index].setWithoutWriteBarrier(JSValue::decode(items[index]));
     }
     if (newLength < length) {
-        if (mode == ArrayWithDouble) {
+        if (mode == ArrayWithDouble && threadsEnabled()) [[unlikely]]
+            fillWholeElementsWithThreads(elements + newLength, length - newLength, PNaNAsBits);
+        else if (mode == ArrayWithDouble) {
             for (unsigned index = static_cast<unsigned>(newLength); index < length; ++index)
                 butterfly->contiguousDouble().atUnsafe(index) = PNaN;
         } else

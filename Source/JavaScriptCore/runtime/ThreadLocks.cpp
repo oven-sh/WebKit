@@ -242,11 +242,11 @@ static ALWAYS_INLINE bool trySetHeldBitAsOwner(AOT::OwnershipWords& words, Word&
     return true;
 }
 
-static ALWAYS_INLINE bool trySetHeldBitWithTag(Word& word, uint8_t bits, int tag, Kind kind)
+static ALWAYS_INLINE bool trySetHeldBitWithTag(Word& word, uint8_t bits, int tag, int newTag, Kind kind)
 {
     // In pieces, since a load of the whole would wait for the store of the last unlock.
     uint32_t header = bits | WTF::unalignedLoad<uint16_t>(&word + 1) << 8 | static_cast<uint32_t>(tag) << Ownership::tagShift;
-    if (!Ownership::headerOf(word).compare_exchange_strong(header, header | heldBit))
+    if (!Ownership::headerOf(word).compare_exchange_strong(header, (header | heldBit) ^ static_cast<uint32_t>(tag ^ newTag) << Ownership::tagShift))
         return false;
     fenceBehindHeldBit(kind);
     return true;
@@ -268,7 +268,7 @@ static ALWAYS_INLINE bool trySetHeldBitOfCell(Word& word, uint8_t bits, [[maybe_
         if (trySetHeldBitAsOwner(words, word, kind)) [[likely]]
             return true;
     }
-    return trySetHeldBitWithTag(word, bits, tag, kind);
+    return trySetHeldBitWithTag(word, bits, tag, tag, kind);
 #endif
 }
 
@@ -1058,7 +1058,7 @@ static ALWAYS_INLINE Word* lockCellWithoutOwning(Word& word)
         return lockAnyCell<kind>(word);
 #if ENABLE(AOT)
     int tag = Ownership::tagOf(cellOf(word), std::memory_order_relaxed);
-    if (tag >= (isShared ? Ownership::SharedWrite : Ownership::SharedRead) || !trySetHeldBitWithTag(word, bits, tag, kind)) [[unlikely]]
+    if (tag >= (isShared ? Ownership::SharedWrite : Ownership::SharedRead) || !trySetHeldBitWithTag(word, bits, tag, isShared ? tag : Ownership::tagForLocker(cellOf(word), tag), kind)) [[unlikely]]
 #else
     if (!trySetHeldBit(word, bits)) [[unlikely]]
 #endif
@@ -1077,7 +1077,7 @@ static ALWAYS_INLINE Word* lockCell(Word& word)
     if (AOT::OwnershipWords& words = *Ownership::s_wordsOfThread; static_cast<uint8_t>(Ownership::tagOf(cellOf(word), std::memory_order_relaxed)) == static_cast<uint8_t>(words.tag)) [[likely]] {
         if (!trySetHeldBitAsOwner(words, word, kind)) [[unlikely]] {
             uint8_t bits = word.load(std::memory_order_relaxed);
-            if ((bits & lockBits) || !trySetHeldBitWithTag(word, bits, words.tag, kind))
+            if ((bits & lockBits) || !trySetHeldBitWithTag(word, bits, words.tag, words.tag, kind))
                 return lockAnyCell<kind>(word);
         }
         s_current.top->setForCell(word, kind, Hold::Bit);

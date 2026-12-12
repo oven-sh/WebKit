@@ -10,6 +10,7 @@
 
 #include "AOTAllocationCounts.h"
 #include "AOTBuiltinOperationSupport.h"
+#include "AOTChainDependents.h"
 #include "AOTClassPrototype.h"
 #include "AOTClosure.h"
 #include "AOTClosureTable.h"
@@ -589,11 +590,42 @@ static bool isAcceptedBinaryData(Instance* instance, JSValue value, JSValue prot
     return constructor && constructor->getDirect(vm, vm.propertyNames->prototype) == prototype && constructor->getDirect(vm, vm.propertyNames->hasInstanceSymbol);
 }
 
+static NEVER_INLINE void fillPrototypeChainFilterWithThreads(Instance& instance, Structure* structure)
+{
+    constexpr uint32_t takenByNoStructure = 1;
+    auto hash = [](uint32_t word, unsigned bits) { return word * static_cast<uint32_t>(HashedSlot::structureMultiplier) >> (32 - bits); };
+    PrototypeChainFilter& filter = instance.prototypeChainFilters()[hash(structure->id().bits(), PrototypeChainFilter::numberOfFiltersLog2)];
+    if (filter.structureID)
+        return;
+    filter.structureID = takenByNoStructure;
+    instance.propertyCaches.prototypeChainFiltersMayBeFilled = 1;
+    if (JSType type = structure->typeInfo().type(); type >= ArrayBufferType && type <= LastTypedArrayTypeExcludingDataView)
+        return;
+
+    uint64_t objects = 0;
+    for (Structure* link = structure;;) {
+        if (link->typeInfo().overridesGetPrototype() || link->hasPolyProto())
+            return;
+        JSObject* holder = link->storedPrototype().getObject();
+        if (!holder)
+            break;
+        willRelyOnChainObject(*instance.vm, holder);
+        SharedCellLocker threadLocker { cellToLock(holder) };
+        link = holder->structure();
+        objects |= 1ull << hash(static_cast<uint32_t>(std::bit_cast<uintptr_t>(holder)), PrototypeChainFilter::numberOfBitsLog2);
+    }
+    // A change that this thread has heard of meanwhile has emptied the place.
+    if (filter.structureID == takenByNoStructure)
+        filter = { structure->id().bits(), 0, objects };
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTDefaultHasInstance, size_t, (Instance* instance, EncodedJSValue encodedValue, EncodedJSValue encodedPrototype))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTDefaultHasInstance);
     JSValue value = JSValue::decode(encodedValue);
     JSValue prototype = JSValue::decode(encodedPrototype);
+    if (threadsEnabled() && value.isObject()) [[unlikely]]
+        fillPrototypeChainFilterWithThreads(*instance, asObject(value)->structure());
     bool isInstance = JSObject::defaultHasInstance(globalObject, value, prototype);
     OPERATION_RETURN_IF_EXCEPTION(scope, false);
     OPERATION_RETURN(scope, isInstance || isAcceptedBinaryData(instance, value, prototype));
@@ -1706,7 +1738,7 @@ static ALWAYS_INLINE PropertyWalk::SharedLookup lookUpUnlessDueForFiling(Instanc
     return PropertyWalk::lookUpInSharedObject(*instance->state, asObject(base), uid, prototypes);
 }
 
-static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedStringImpl* uid)
+static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedStringImpl* uid, std::optional<uint32_t> number = std::nullopt)
 {
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
@@ -1720,13 +1752,14 @@ static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedString
         RELEASE_AND_RETURN(scope, asObject(base)->get(globalObject, PropertyName(uid)));
     SharedCellLocker locker { cellToLock(base) };
     flattenSharedTableThatIsOnlyRead(vm, base);
-    NamedAccess access { instance, Identifier::fromUid(vm, uid), std::nullopt };
+    // The hashed table takes no read of such a symbol. Filed by its number, it at least gets to the answers of sites.
+    NamedAccess access { instance, Identifier::fromUid(vm, uid), isPreparedBeforeLookups(vm, uid) ? number : std::nullopt };
     if (base.isUndefinedOrNull()) [[unlikely]] {
         throwException(globalObject, scope, createNotAnObjectError(globalObject, base, access.ident));
         return { };
     }
     LookByName look(vm, base, uid);
-    if (findSlotOfSharedObject(instance, structureForPrimitive(globalObject, base), uid, SlotAccess::Read))
+    if (Structure* structure = structureForPrimitive(globalObject, base); structure && access.caches().tables().find(structure->id(), access.name(), SlotAccess::Read))
         RELEASE_AND_RETURN(scope, getWithoutCaches(instance, base, access.ident));
     RELEASE_AND_RETURN(scope, getAndCache(access, base));
 }
@@ -1740,7 +1773,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedById, EncodedJSValue, (Instance* i
         ++instance->propertyCaches.slowPathReadCount;
         OPERATION_RETURN(scope, JSValue::encode(value));
     }
-    OPERATION_RETURN(scope, JSValue::encode(getOfSharedObject(instance, JSValue::decode(base), uid)));
+    OPERATION_RETURN(scope, JSValue::encode(getOfSharedObject(instance, JSValue::decode(base), uid, key)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedProperty))

@@ -218,7 +218,10 @@ bool tryAppendCharacters(Instance& instance, JSArray* target, JSString* string)
 static void appendElements(JSGlobalObject* globalObject, VM& vm, JSArray* target, JSArray* source)
 {
     CellLocker targetLocker { target };
-    CellLocker sourceLocker { source };
+    SharedCellLocker sourceLocker { source };
+    // Elements are overwritten under a shared lock, and these are read twice: for their kind, and to be copied.
+    const bool examinesElements = threadsEnabled() && source->indexingMode() == ArrayWithContiguous && (hasInt32(target->indexingType()) || hasDouble(target->indexingType()));
+    CellLocker lockerOfExaminedSource { examinesElements ? source : nullptr };
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (static_cast<uint64_t>(target->length()) + source->length() > MAX_STORAGE_VECTOR_LENGTH) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);

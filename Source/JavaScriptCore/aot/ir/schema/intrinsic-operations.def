@@ -41,6 +41,8 @@ operation PutInternalField (object: Object/inspects+writesContents, index: UInt3
 operation BeginHold () -> none ; UsesRuntime reads(ExternalState) writes(ExternalState) ; flow = TableProves ; form = Open
 operation AcquireLock (object: Any/inspects, value: Any/inspects) -> none ; unknownCode ; flow = TableProves ; form = Open
 operation EndHold () -> none ; UsesRuntime reads(TypedArrayElements, RegExpState, ExternalState) writes(TypedArrayElements, RegExpState, ExternalState) ; flow = TableProves ; form = Open
+operation LockForLibrary (value: Any/inspects) -> none ; unknownCode ; flow = TableProves ; form = Open
+operation UnlockForLibrary (value: Any/inspects) -> none ; UsesRuntime reads(TypedArrayElements, RegExpState, ExternalState) writes(TypedArrayElements, RegExpState, ExternalState) ; flow = TableProves ; form = Open
 
 family PromiseIntrinsic AsRead..Placed ; isIntrinsic = true
 operation NewPromise () [| engine endsReactionChain] -> allocation(Promise) ; Allocates ; runtime = NewPromise ; interpreted = Allocation ; allocatesInline = true ; allocatesAfterLastSafepoint = true ; replaces = CallBuiltin ; flow = Allocates ; form = Closed

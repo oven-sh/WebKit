@@ -3799,6 +3799,13 @@ public:
     }
 
     template<int datasize>
+    ALWAYS_INLINE void ldadd(RegisterID rs, RegisterID rt, RegisterID rn)
+    {
+        CHECK_MEMOPSIZE();
+        insn(exoticAtomicLoadStore(MEMOPSIZE, ExoticAtomicLoadStoreOp_Add, ExoticLoadFence_None, ExoticStoreFence_None, rs, rt, rn));
+    }
+
+    template<int datasize>
     ALWAYS_INLINE void ldaddal(RegisterID rs, RegisterID rt, RegisterID rn)
     {
         CHECK_MEMOPSIZE();
@@ -3831,6 +3838,13 @@ public:
     {
         CHECK_MEMOPSIZE();
         insn(exoticAtomicLoadStore(MEMOPSIZE, ExoticAtomicLoadStoreOp_Swap, ExoticLoadFence_Acquire, ExoticStoreFence_Release, rs, rt, rn));
+    }
+
+    template<int datasize>
+    ALWAYS_INLINE void cas(RegisterID rs, RegisterID rt, RegisterID rn)
+    {
+        CHECK_MEMOPSIZE();
+        insn(exoticAtomicCAS(MEMOPSIZE, ExoticLoadFence_None, ExoticStoreFence_None, rs, rt, rn));
     }
 
     template<int datasize>

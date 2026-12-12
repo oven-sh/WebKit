@@ -500,6 +500,7 @@ public:
     void noteStoredWhatIsNoInt32(LayoutID declarer, PropertyKeyID key) { m_fieldsStoredWhatIsNoInt32.add(declarer, key); }
     void noteCopiedByName(LayoutID declarer, PropertyKeyID key) { m_fieldsCopiedByName.add(declarer, key); }
     void noteStoredUntypedValue(LayoutID declarer, PropertyKeyID key) { m_fieldsStoredUntypedValues.add(declarer, key); }
+    void noteUncheckedStore(PropertyKeyID key) { m_fieldsStoredUntypedValues.addWord(FieldsOfNumbers::wordOfAnyDeclarer(key)); }
     void noteUsedInProduct(LayoutID declarer, PropertyKeyID key) { m_fieldsUsedInProducts.add(declarer, key); }
     void noteFilledByInitializer(LayoutID declarer, PropertyKeyID key)
     {
@@ -2282,6 +2283,11 @@ void BodyLookOfProgramFacts::noteWhatIsStoredUnder(ValueID receiver, LayoutID al
     ValueID behindCasts = key && stored ? m_index.stripCasts(stored) : ValueID();
     if (!behindCasts)
         return;
+    if (m_program.usesThreads && m_isOfProgram && receiver && declaredTypeOf(receiver) == TypeTable::anything) {
+        TypeID declared = declaredTypeOf(stored);
+        if (declared ? declared == TypeTable::anything : m_index.opcodeOf(behindCasts) == Opcode::ElemGet)
+            m_namesOfNumbers.noteUncheckedStore(key);
+    }
     if (m_index.isParameter(behindCasts)) {
         noteUntypedValueStoredUnder(receiver, key, behindCasts, declaredTypeOf(stored));
         return;

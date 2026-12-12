@@ -464,7 +464,7 @@ void ThreadCarrier::adopt(ThreadFiber& fiber)
         m_hasJustLookedAtHost = false;
         m_client->willRunThread(*m_vm);
         frames.changeVM(*this);
-        WTF::atomicStore(&fiber.carrier, this);
+        fiber.carrier = this;
         fiber.wakesFromElsewhere = 0;
         fiber.wakesNeighbors = false;
         fiber.isOfferedToWaker = false;

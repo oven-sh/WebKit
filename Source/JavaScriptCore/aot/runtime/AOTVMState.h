@@ -250,13 +250,6 @@ public:
         JSCell* table { nullptr };
     };
     SharedStep lastSharedStep;
-    // Boxed slots in the cell that take every int32, and whose objects are frozen only with the other threads stopped.
-    struct AtomicField {
-        JSCell* key { nullptr };
-        uint32_t structureID { 0 };
-        uint32_t offset { 0 };
-    };
-    std::array<AtomicField, 16> atomicFields;
 };
 
 static_assert(sizeof(UniqueArray<int>) == sizeof(void*));

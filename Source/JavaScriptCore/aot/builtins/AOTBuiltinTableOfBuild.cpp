@@ -257,7 +257,8 @@ void Program::unlockReplaceableBuiltins()
     else
         m_tableOfBuild.unlock(members.span(), holdersOfNewNames.span());
     m_tableOfBuild.setHasThreads(usesThreads);
-    m_testsReplaceBuiltins = admitsReplacedBuiltins || !openedNames.isEmpty() || !losesLockOfTable.isEmpty();
+    m_replacesLockedMembers = admitsReplacedBuiltins || !losesLockOfTable.isEmpty();
+    m_testsReplaceBuiltins = m_replacesLockedMembers || !openedNames.isEmpty();
 }
 
 } // namespace Typed

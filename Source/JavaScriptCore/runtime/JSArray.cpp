@@ -643,22 +643,23 @@ void moveWholeElementsWithThreads(void* destination, const void* source, size_t 
     gcSafeMemmove(static_cast<EncodedJSValue*>(destination), static_cast<const EncodedJSValue*>(source), count * sizeof(EncodedJSValue));
 }
 
-// The compiler can turn a loop of plain stores into a call of memset() or its like, which may store less than an element at a time.
-static NEVER_INLINE void fillWholeElementsWithThreads(void* destination, size_t count, uint64_t pattern)
+NEVER_INLINE void fillWholeElementsWithThreads(void* destination, size_t count, uint64_t pattern)
 {
-    for (size_t i = 0; i < count; ++i)
-        static_cast<volatile uint64_t*>(destination)[i] = pattern;
+    typedef uint64_t Pair __attribute__((vector_size(16), aligned(8)));
+    for (size_t i = 0; i < count / 2; ++i)
+        static_cast<volatile Pair*>(destination)[i] = Pair { pattern, pattern };
+    if (count % 2)
+        static_cast<volatile uint64_t*>(destination)[count - 1] = pattern;
 }
 
 template<typename T>
-static ALWAYS_INLINE void fillWholeElements(T* data, size_t count, T pattern)
+static ALWAYS_INLINE void fillElements(T* data, size_t count, T pattern)
 {
 #if OS(DARWIN)
-    // It may store less than an element at a time.
-    if (!threadsEnabled()) [[likely]]
-        return memset_pattern8(data, &pattern, sizeof(T) * count);
-#endif
+    memset_pattern8(data, &pattern, sizeof(T) * count);
+#else
     std::fill_n(data, count, pattern);
+#endif
 }
 
 bool JSArray::fastFill(VM& vm, unsigned startIndex, unsigned endIndex, JSValue value)
@@ -680,14 +681,17 @@ bool JSArray::fastFill(VM& vm, unsigned startIndex, unsigned endIndex, JSValue v
     if (endIndex > this->butterfly()->publicLength())
         return false;
 
-    if (nextType == ArrayWithDouble) {
+    if (threadsEnabled()) [[unlikely]] {
+        fillWholeElementsWithThreads(butterfly()->contiguous().data() + startIndex, endIndex - startIndex, nextType == ArrayWithDouble ? std::bit_cast<EncodedJSValue>(value.asNumber()) : JSValue::encode(value));
+        vm.writeBarrier(this, value);
+    } else if (nextType == ArrayWithDouble) {
         auto* data = butterfly()->contiguousDouble().data();
         double pattern = value.asNumber();
-        fillWholeElements(data + startIndex, endIndex - startIndex, pattern);
+        fillElements(data + startIndex, endIndex - startIndex, pattern);
     } else if (nextType == ArrayWithInt32) {
         auto* data = butterfly()->contiguous().data();
         auto pattern = std::bit_cast<const WriteBarrier<Unknown>>(JSValue::encode(value));
-        fillWholeElements(data + startIndex, endIndex - startIndex, pattern);
+        fillElements(data + startIndex, endIndex - startIndex, pattern);
         vm.writeBarrier(this);
     } else {
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=283786
@@ -2169,8 +2173,12 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
                 butterfly->contiguousDouble().data() + startIndex + count,
                 moveCount);
         }
-        for (unsigned i = end; i < oldLength; ++i)
-            butterfly->contiguousDouble().at(this, i) = PNaN;
+        if (threadsEnabled()) [[unlikely]]
+            fillWholeElementsWithThreads(butterfly->contiguousDouble().data() + end, count, PNaNAsBits);
+        else {
+            for (unsigned i = end; i < oldLength; ++i)
+                butterfly->contiguousDouble().at(this, i) = PNaN;
+        }
         
         butterfly->setPublicLength(oldLength - count);
         return true;

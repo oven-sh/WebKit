@@ -344,6 +344,17 @@ struct ThreadWords {
 };
 
 // AOTOwnership.h. All zero in a program without threads.
+// A slot in the cell that takes every int32 which it can hold, and whose objects are frozen only with the other threads stopped.
+struct AtomicField {
+    static constexpr size_t numberInTable = 128;
+    // With the offset of an OptionalInt32. The other slots are boxed.
+    static constexpr uint32_t isNarrow = 1u << 31;
+
+    JSCell* key;
+    uint32_t structureID;
+    uint32_t offset;
+};
+
 struct OwnershipWords {
     // The cell that the thread is using without its lock.
     JSCell* section;
@@ -357,7 +368,7 @@ struct OwnershipWords {
     uint32_t tag;
     int32_t locksUntilReview;
     uint32_t random;
-    uint32_t sectionsAreFenced;
+    uint32_t processorHasLSE;
     uint64_t bitsOfBirth;
     uintptr_t cellAndUseToReview;
     LoopHolds* loopHolds;
@@ -366,6 +377,11 @@ struct OwnershipWords {
     // Where a stub keeps operands that it has no register for, as long as it has its cell. The collector does not look here.
     uint64_t operandsSetAside[16];
     int32_t substringHitsUntilOneIsResolved;
+    // Other threads have taken too many of its promises or frames, so those get no more tags.
+    uint32_t handsOverPromises;
+    AtomicField* atomicFields;
+    // By the low byte of the shape word. Set with the other threads stopped, and for good. See AOTSharedFields.h.
+    std::array<uint8_t, 256> fieldsLeaveSlotsUnderLock;
 };
 
 struct Instance : InstanceHeader {
