@@ -1233,9 +1233,10 @@ void Modules::retireRecordsOfSettledLoads()
             continue;
         if (isLeftToStartsOfImporters(module))
             retireRecordOfModuleThatHasNotBegun(record);
-        else if (hasRunToItsEndWithItsCycle(*record))
+        else if (hasRunToItsEndWithItsCycle(*record)) {
             retireRecord(record);
-        else if (isEvaluatingAsynchronouslyWithItsCycle(*record))
+            record->forgetRequests();
+        } else if (isEvaluatingAsynchronouslyWithItsCycle(*record))
             m_modulesToRetireAfterAsyncEvaluation.append(module);
     }
     m_modulesToRetireAfterAsyncEvaluation.removeAllMatching([&](ModuleID module) {
@@ -1244,8 +1245,10 @@ void Modules::retireRecordsOfSettledLoads()
             return true;
         if (isEvaluatingAsynchronouslyWithItsCycle(*record))
             return false;
-        if (hasRunToItsEndWithItsCycle(*record))
+        if (hasRunToItsEndWithItsCycle(*record)) {
             retireRecord(record);
+            record->forgetRequests();
+        }
         return true;
     });
 }
