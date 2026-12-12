@@ -153,13 +153,27 @@ void generateStepAsyncGenerator(StubAssembler& jit)
         jit.load32(fieldOf(iterator, AsyncGeneratorField::State), word);
         Jump isSuspendedAtStart = jit.branchTest32(CCallHelpers::Zero, word);
         locked.failures().append(jit.branch32(CCallHelpers::NotEqual, word, TrustedImm32(suspendedAtYield)));
-        Label entersBody = jit.label();
-        jit.addOutOfLinePart([isSuspendedAtStart, entersBody, consumer, word](StubAssembler& jit) {
-            isSuspendedAtStart.link(&jit);
+        auto emitLoadBytesOfAwaitingFrames = [word](StubAssembler& jit) {
             jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), word);
             jit.loadPtr(Address(word, VM::topEntryFrameOffset()), word);
             jit.subPtr(fp, word);
-            jit.branch64(CCallHelpers::BelowOrEqual, word, TrustedImm32(maxBytesOfAwaitingFrames)).linkTo(entersBody, &jit);
+        };
+        Jump takesMuchStack;
+        if (consumerKind == StepConsumer::AsyncGenerator) {
+            // A chain of generators that await each other goes as deep behind a yield as at its start.
+            isSuspendedAtStart.link(&jit);
+            emitLoadBytesOfAwaitingFrames(jit);
+            takesMuchStack = jit.branch64(CCallHelpers::Above, word, TrustedImm32(maxBytesOfAwaitingFrames));
+        }
+        Label entersBody = jit.label();
+        jit.addOutOfLinePart([=](StubAssembler& jit) {
+            if (consumerKind == StepConsumer::AsyncGenerator)
+                takesMuchStack.link(&jit);
+            else {
+                isSuspendedAtStart.link(&jit);
+                emitLoadBytesOfAwaitingFrames(jit);
+                jit.branch64(CCallHelpers::BelowOrEqual, word, TrustedImm32(maxBytesOfAwaitingFrames)).linkTo(entersBody, &jit);
+            }
             jit.and32(TrustedImm32(~bodyMayContinue), consumer);
             jit.jump().linkTo(entersBody, &jit);
         });

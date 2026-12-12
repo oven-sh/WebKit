@@ -182,6 +182,8 @@ public:
     void keep(Structure*, std::span<JSObject* const> changeableObjects);
 
 private:
+    uint32_t& placeOf(Structure*) const;
+
     State& m_state;
     ChainDependentOwnerID m_ownerID;
     Vector<std::pair<JSType, BuiltinClassID>, 2> m_classes;
@@ -375,7 +377,11 @@ private:
     using Entry = RememberedSlot<HashedSlot>;
 
     std::span<Entry> allEntries() const { return { m_entries, m_numberOfEntries }; }
-    Entry* findEntry(StructureID, UniquedStringImpl*, uintptr_t key) const;
+    Entry* findEntry(StructureID, UniquedStringImpl*, SlotAccess) const;
+    Entry* findEmptyEntry(StructureID, UniquedStringImpl*, SlotAccess) const;
+    Entry& wayOf(StructureID, UniquedStringImpl*, SlotAccess, unsigned way) const;
+    bool wasEvictedLately(StructureID, uintptr_t key) const;
+    void evict(Entry&);
     Entry* findChainDependentEntry(StructureID, UniquedStringImpl*, SlotAccess) const;
     void erase(Entry&);
     void forgetPlacesCopiedFrom(const HashedSlot&);
@@ -392,6 +398,9 @@ private:
     uint32_t m_numberOfFilledEntries { 0 };
     uint32_t m_evictionsWhileHalfFull { 0 };
     uint32_t m_evictionsSinceCollection { 0 };
+    uint32_t m_evictedEntriesThatReturned { 0 };
+    uint32_t m_nextPlaceOfEvictedEntry { 0 };
+    std::array<std::pair<StructureID, uintptr_t>, 32> m_entriesEvictedLately { };
     uint32_t m_nextVictimWay { 0 };
     Vector<UniquedStringImpl*> m_namesErasedDuringCollection;
     RememberedSlotSet m_writtenRegions;
