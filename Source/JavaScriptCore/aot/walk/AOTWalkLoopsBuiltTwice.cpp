@@ -5816,11 +5816,18 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         return counter.isCheckedOnBackEdge;
     };
     bool canBackEdgesEnterGeneric = genericVersionHasEntry && steppedAtHead.asTheyEntered.isEmpty();
-    if (canBackEdgesEnterGeneric && counters.containsIf(isCheckedOnBackEdge) && canKeepStringsInBuilders(*this) && !preview.effects.maySuspend) {
-        Vector<GrowingText, 2> texts;
-        findGrowingTexts(*this, inputHead, preview, texts);
-        canBackEdgesEnterGeneric = texts.isEmpty();
-    }
+    std::optional<bool> growsTexts;
+    auto loopGrowsTexts = [&] {
+        if (!growsTexts) {
+            Vector<GrowingText, 2> texts;
+            if (canKeepStringsInBuilders(*this) && !preview.effects.maySuspend)
+                findGrowingTexts(*this, inputHead, preview, texts);
+            growsTexts = !texts.isEmpty();
+        }
+        return *growsTexts;
+    };
+    if (canBackEdgesEnterGeneric && counters.containsIf(isCheckedOnBackEdge) && loopGrowsTexts())
+        canBackEdgesEnterGeneric = false;
     bool sumsAreAskedInFrontAlone = false;
     if (!canBackEdgesEnterGeneric) {
         bool sumsMayStay = genericVersionHasEntry && !steppedAtHead.asTheyEntered.isEmpty();
@@ -5836,7 +5843,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         if (!canBackEdgesEnterGeneric || &index != &currentBodyIndex() || counter.tested != TypeID(TypeTable::number))
             return;
         Reference enters = entering[counter.position];
-        if (!enters || !m_types.overlap(typeOf(enters), TypeTable::int32) || !usesSpeakForInt32(*this, index.block(inputHead).parameter(counter.position)))
+        if (!enters || !m_types.overlap(typeOf(enters), TypeTable::int32) || !usesSpeakForInt32(*this, index.block(inputHead).parameter(counter.position), TruncatedSum::SaysNothing) || loopGrowsTexts())
             return;
         counter.tested = TypeTable::int32;
         counter.isCheckedOnBackEdge = true;
