@@ -511,23 +511,68 @@ bool VMGroup::stopAtPoll(VM& vm)
 }
 
 // Well before the headroom is used up, which would stop all threads until marking is complete.
-static size_t bytesWhenMarkersAreBehind(size_t allowed, size_t limitOfEden, size_t allowedWithoutLimit)
+size_t VMGroup::goalOfMarking(size_t bytesToMark) const
 {
+    double endOfHeadroom = bytesAllowedWithoutLimitOfEden() * Options::concurrentGCMaxHeadroom();
+    if (m_servesEvents) {
+        // Timers start most of these collections, long before eden is full.
+        double eden = bytesAllocatedThisCycle();
+        double room = std::max({ bytesToMark * 0.5, eden * 0.75, m_rootVM.heap.m_sizeAfterLastCollect / 8.0, 16.0 * MB });
+        return eden + std::min(room, (std::max(endOfHeadroom, eden * Options::concurrentGCMaxHeadroom()) - eden) * 7 / 8);
+    }
     // A full collection starts early, to leave room for what is allocated while it marks.
-    size_t eden = (3 * allowed + std::min(limitOfEden, allowedWithoutLimit)) / 4;
-    return std::min<double>(eden + std::max<size_t>(eden / 8, 16 * MB), (eden + allowedWithoutLimit * Options::concurrentGCMaxHeadroom()) / 2);
+    size_t eden = (3 * bytesAllowedPerCycle() + std::min(m_limitOfEden, bytesAllowedWithoutLimitOfEden())) / 4;
+    return std::min<double>(eden + std::max<size_t>(eden / 8, 16 * MB), (eden + endOfHeadroom) / 2);
+}
+
+void VMGroup::decideWhetherEventsAreServed()
+{
+    constexpr size_t fewestWaits = 32;
+    constexpr Seconds longestTimeBetweenWaits = 20_ms;
+    for (VMGroupMember* member : m_members)
+        m_waitsForEvents += std::exchange(member->numberOfWaitsForEvents, 0);
+    if (m_waitsForEvents >= fewestWaits) {
+        if (m_startOfPause - std::exchange(m_startOfCountOfWaits, m_startOfPause) < longestTimeBetweenWaits * std::exchange(m_waitsForEvents, 0))
+            m_endOfServingEvents = m_startOfPause + 5_s;
+    }
+    m_servesEvents = m_hasThreads && m_startOfPause < m_endOfServingEvents;
+}
+
+bool VMGroup::canAssistHere(VM& vm)
+{
+    return vm.heap.collector().m_helpingThreads->assists().isOpen() && !vm.groupMember()->m_needsEpilogue && !isAskedToStop(vm)
+        && whatMayBeDoneHere(vm, WhileBlocked::Collect) && canActAsCollector(vm);
+}
+
+static constexpr Seconds longestSilenceOfAllocatingThread = 15_ms;
+
+bool VMGroup::markWhileIdle(VM& vm)
+{
+    VMGroupMember& member = *vm.groupMember();
+    if (!member.m_isRunning || !vm.heap.objectSpace().isMarking() || !m_servesEvents || !canAssistHere(vm))
+        return false;
+    // The core of any other thread has been given to a helper.
+    if (MonotonicTime::now() - member.m_timeOfLastReport.load(std::memory_order_relaxed) > longestSilenceOfAllocatingThread)
+        return false;
+
+    auto& assists = vm.heap.collector().m_helpingThreads->assists();
+    bool didMark = assists.assist(vm, vm.heap.totalBytesAllocatedThisCycle(), HelpingThreads::Assists::IsIdle::Yes);
+    member.m_timeOfLastAllocation.store(MonotonicTime::now(), std::memory_order_relaxed);
+    if (!assists.tryBecomeConductor())
+        return didMark;
+    conductPause(vm);
+    runEpilogueIfPossible(vm);
+    return true;
 }
 
 void VMGroup::stopForCollectionIfNecessary(VM& vm)
 {
     VMGroupMember& member = *vm.groupMember();
-    if (member.m_isRunning && std::exchange(member.m_mayAssist, false)) [[unlikely]] {
+    if (member.m_isRunning && std::exchange(member.m_mayAssist, false) && canAssistHere(vm)) [[unlikely]] {
         auto& assists = vm.heap.collector().m_helpingThreads->assists();
-        if (assists.isOpen() && !member.m_needsEpilogue && !isAskedToStop(vm) && whatMayBeDoneHere(vm, WhileBlocked::Collect) && canActAsCollector(vm)) {
-            bool isBehind = bytesAllocatedThisCycle() > bytesWhenMarkersAreBehind(bytesAllowedPerCycle(), m_limitOfEden, bytesAllowedWithoutLimitOfEden());
-            if (assists.assist(vm, vm.heap.totalBytesAllocatedThisCycle(), isBehind))
-                conductPause(vm);
-        }
+        assists.assist(vm, vm.heap.totalBytesAllocatedThisCycle(), HelpingThreads::Assists::IsIdle::No);
+        if (assists.tryBecomeConductor())
+            conductPause(vm);
     }
 
     // Not running, this is another thread in actAsEachVM() or an embedder that has not acquired access.
@@ -907,7 +952,7 @@ std::pair<size_t, size_t> VMGroup::countThreadsThatAllocate()
         if ((state & stoppedBits) && !(state & waitsToRun))
             blocked += silence < 3_ms;
         else
-            running += silence < 15_ms;
+            running += silence < longestSilenceOfAllocatingThread;
     }
     return { running, blocked };
 }
@@ -1202,7 +1247,7 @@ void VMGroup::updateBytesAllowedPerCycle()
         if (!m_edenIsSmall)
             rootHeap.m_shouldDoFullCollection |= fullCollectionOfLargeHeapIsDue();
         // The threads can allocate about an eden while a full collection marks.
-        size_t whileMarking = std::min(0.75 * m_limitOfEden, m_edenIsSmall ? m_limitOfEden : m_bytesAllocatedPerByteMarked * rootHeap.m_sizeAfterLastCollect);
+        size_t whileMarking = std::min(0.75 * m_limitOfEden, m_edenIsSmall || m_servesEvents ? m_limitOfEden : m_bytesAllocatedPerByteMarked * rootHeap.m_sizeAfterLastCollect);
         allowed = m_limitOfEden - (rootHeap.m_shouldDoFullCollection ? whileMarking : 0);
     }
     if (limitsEden && m_edenIsSmall) {
@@ -1394,6 +1439,7 @@ MonotonicTime VMGroup::stopForPause()
     noteLengthOfStop(MonotonicTime::now() - std::exchange(m_startOfFailedQuickStop, std::nullopt).value_or(before));
     m_startOfPause = std::max(before, MonotonicTime::now() - patienceOfStoppedThreads);
     m_collectorWaitsForStragglers.store(false);
+    decideWhetherEventsAreServed();
     s_stoppedGroup = this;
     for (VMGroupMember* member : m_members) {
         member->m_vm.heap.setIsStoppedInGroup(true);
@@ -1408,7 +1454,7 @@ MonotonicTime VMGroup::stopForPause()
 // eden is far past its limit. Once they are not much longer than the pauses have been, one longer pause is cheaper than more of both.
 Seconds VMGroup::timeToFinishMarkingInPause() const
 {
-    if (!m_lengthOfEarlierPauses || m_edenIsSmall || bytesAllowedPerCycle() == bytesAllowedWithoutLimitOfEden())
+    if (!m_lengthOfEarlierPauses || m_edenIsSmall || m_servesEvents || bytesAllowedPerCycle() == bytesAllowedWithoutLimitOfEden())
         return 0_s;
     Seconds budget = *m_lengthOfEarlierPauses * 2;
     return m_startOfPause - m_endOfLastPause < budget ? budget : 0_s;

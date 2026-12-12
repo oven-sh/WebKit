@@ -38,6 +38,7 @@
 #include "JSWeakSet.h"
 #include "MarkedBlockCage.h"
 #include "ObjectConstructor.h"
+#include "StoredCellLog.h"
 #include <wtf/DataLog.h>
 #include <wtf/WTFProcess.h>
 
@@ -234,6 +235,10 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTRememberElement, void, (Instance* 
 {
     JSObject* owner = cellArgument<JSObject>(array, Entry::operationAOTRememberElement);
     JSValue value = JSValue::decode(element);
+    if (threadsEnabled() && instance->mutatorShouldBeFenced && value && value.isCell()) [[unlikely]] {
+        if (instance->heap.storedCellLog->tryRememberWhileMarking(instance->vm->heap, owner, value.asCell()))
+            return;
+    }
     if (value && value.isCell())
         instance->vm->heap.writeBarrierSlowPath(owner, value.asCell());
     else

@@ -33,6 +33,15 @@ HelpingThreads::Assists::Assists(HelpingThreads& helpingThreads)
 {
 }
 
+void HelpingThreads::Assists::didBeginCollection(CollectionScope scope)
+{
+    m_bytesAllocatedAtBeginning = m_collector.m_group->bytesAllocatedThisCycle();
+    m_expectedWork = m_collector.m_group->bytesExpectedToBeMarked(scope);
+    m_goal = m_collector.m_group->goalOfMarking(m_expectedWork);
+    m_pace.store(0_s);
+    m_leastShare.store(1);
+}
+
 void HelpingThreads::Assists::open()
 {
     m_isOpen = true;
@@ -44,7 +53,9 @@ void HelpingThreads::Assists::open()
     m_numberOfAnswers.store(0);
     m_startOfRound = MonotonicTime::now();
     m_lengthOfLastRound = Seconds::infinity();
+    m_lengthOfStalledRound = 0_s;
     m_timeOfThreads = 0_s;
+    m_idleTimeOfThreads = 0_s;
     m_collectorThreadWaitsForRoots = false;
     m_endOfLastRound = std::nullopt;
     m_isReadyForPause.store(false);
@@ -64,7 +75,7 @@ void HelpingThreads::Assists::close()
 
 void HelpingThreads::Assists::log() const
 {
-    dataLog("rounds=", m_round.load(), " assists=", m_timeOfThreads.milliseconds(), "ms ");
+    dataLog("rounds=", m_round.load(), " assists=", m_timeOfThreads.milliseconds(), "ms idle=", m_idleTimeOfThreads.milliseconds(), "ms ");
 }
 
 bool HelpingThreads::Assists::leavesFewCores(size_t numberOfAllocatingThreads)
@@ -78,9 +89,11 @@ size_t HelpingThreads::Assists::divideCores()
     size_t cores = WTF::numberOfProcessorCores();
     auto [running, blocked] = m_collector.m_group->countThreadsThatAllocate();
     size_t allocating = std::min(running + blocked, cores);
-    m_numberOfThreadsToAnswer.store(std::min(running, cores), std::memory_order_relaxed);
+    // The next event will wake those that are blocked.
+    m_numberOfThreadsToAnswer.store(m_collector.m_group->servesEvents() ? allocating : std::min(running, cores), std::memory_order_relaxed);
     m_coresAreTaken.store(leavesFewCores(allocating), std::memory_order_relaxed);
-    return cores - allocating;
+    // Threads that take jobs from an event loop do not mark while they wait for the next.
+    return cores - (m_collector.m_group->servesEvents() ? std::min(running, cores) : allocating);
 }
 
 // Only finds cells of this thread's heap, in blocks that it is not allocating from: which others are alive is only known in a pause.
@@ -102,13 +115,62 @@ static NEVER_INLINE SUPPRESS_ASAN SUPPRESS_TSAN void markOwnCellsIn(MarkedSpace&
     }
 }
 
-bool HelpingThreads::Assists::assist(VM& vm, size_t bytesAllocated, bool markersAreBehind)
+static constexpr Seconds mostTimePerMegabyte = 30_ms;
+
+// The markers may be counting meanwhile. Not forEachSlotVisitor(), because a heap may be joining.
+SUPPRESS_TSAN size_t HelpingThreads::Assists::bytesMarked()
 {
-    // Stores are slower while the collector marks, so the threads lose least if that is over soon.
-    constexpr Seconds timePerMegabyte = 30_ms;
-    constexpr double mostTimePerRunningTime = 3;
-    constexpr Seconds shortestAssist = 400_us;
+    size_t result = m_collector.m_collectorSlotVisitor->bytesMarked();
+    for (auto& visitor : m_collector.m_parallelSlotVisitors)
+        result += visitor->bytesMarked();
+    for (auto& visitor : m_collector.m_slotVisitorsOfHelpingThreads)
+        result += visitor->bytesMarked();
+    return result;
+}
+
+// The threads owe nothing while as much of the work is done as of the room is used. Otherwise they spread the rest of one over the rest of the other.
+void HelpingThreads::Assists::updatePace()
+{
+    VMGroup& group = *m_collector.m_group;
+    if (!group.servesEvents())
+        return;
+    double done = bytesMarked();
+    double used = group.bytesAllocatedThisCycle() - m_bytesAllocatedAtBeginning;
+    double room = std::max<double>(static_cast<double>(m_goal) - m_bytesAllocatedAtBeginning, used + 1);
+    // What is allocated meanwhile and survives has to be marked too.
+    double work = std::max(m_expectedWork + room * std::min(group.survivalRate(), 1.0), done * 1.125);
+
+    Locker locker { m_collector.m_markingMutex };
+    Seconds pace = m_timeOfSample / m_bytesOfSample * MB * (work - done) / (room - used);
+    m_pace.store(done * room >= work * used ? 0_s : std::min(pace, mostTimePerMegabyte), std::memory_order_relaxed);
+}
+
+Seconds HelpingThreads::Assists::timeOwed(size_t bytesAllocated, Seconds sinceLastAssist, bool answers) const
+{
     constexpr Seconds longestAssist = 1_ms;
+    VMGroup& group = *m_collector.m_group;
+    double megabytes = static_cast<double>(bytesAllocated) / MB;
+    Seconds most = std::min(mostTimePerMegabyte * megabytes, longestAssist);
+    if (group.bytesAllocatedThisCycle() > m_goal)
+        return answers ? longestAssist : most;
+
+    bool coresAreTaken = m_coresAreTaken.load(std::memory_order_relaxed);
+    if (group.servesEvents()) {
+        unsigned share = m_leastShare.load(std::memory_order_relaxed);
+        Seconds least = share > 1 || coresAreTaken ? sinceLastAssist * share / 8 : 0_s;
+        return std::min(most, std::max(m_pace.load(std::memory_order_relaxed) * megabytes, least));
+    }
+
+    // Stores are slower while the collector marks, so threads that only compute lose least if that is over soon.
+    if (!coresAreTaken)
+        return 0_s;
+    return answers ? longestAssist : std::min(most, sinceLastAssist * 3);
+}
+
+bool HelpingThreads::Assists::assist(VM& vm, size_t bytesAllocated, IsIdle isIdle)
+{
+    constexpr Seconds shortestAssist = 400_us;
+    constexpr Seconds timeBetweenLooksForEvents = 100_us;
 
     // Compiled code leaves out the barriers of a new cell until its own thread comes to where it could stop for a pause,
     // and those of a cell with an owner's tag unless the collector is marking.
@@ -121,36 +183,35 @@ bool HelpingThreads::Assists::assist(VM& vm, size_t bytesAllocated, bool markers
     unsigned round = m_round.load(std::memory_order_relaxed);
     bool answers = round != last.round;
 
-    Seconds owed;
-    if (markersAreBehind || m_coresAreTaken.load(std::memory_order_relaxed)) {
-        owed = timePerMegabyte * (bytesAllocated - last.bytesAllocated) / MB;
-        if (!markersAreBehind)
-            owed = std::min(owed, (start - last.end) * mostTimePerRunningTime);
-        owed = answers ? longestAssist : std::min(owed, longestAssist);
-    }
+    Seconds owed = timeOwed(bytesAllocated - last.bytesAllocated, start - last.end, answers);
+    if (isIdle == IsIdle::Yes && (owed || m_coresAreTaken.load(std::memory_order_relaxed)))
+        owed = std::max(owed, timeBetweenLooksForEvents);
+    else if (owed < shortestAssist)
+        owed = 0_s;
+    if (!answers && !(owed && mayHaveSharedWork()))
+        return false;
 
-    if (answers || (owed >= shortestAssist && mayHaveSharedWork())) {
-        SlotVisitor* visitor = tryBecomeMarker();
-        if (!visitor)
-            return false;
-        if (answers) {
-            HeapUtil::mutatorMarkStack(vm.heap).transferTo(visitor->mutatorMarkStack());
-            if (vm.hasCompiledCode())
-                vm.heap.storedCellLog().visitAndResetOwn(*visitor);
-            VMGroup::forEachStackOfCurrentThread([&](void* begin, void* end) {
-                markOwnCellsIn(vm.heap.objectSpace(), *visitor, begin, end);
-            });
-            ++m_numberOfAnswers;
-        }
-        if (owed) {
-            ActAsCollectorScope scope(m_collector, GCThreadType::Helper);
-            mark(*visitor, start + owed, &vm);
-        }
-        stopBeingMarker(*visitor, owed ? MonotonicTime::now() - start : 0_s);
-        ASSERT(m_isOpen && vm.heap.mutatorShouldBeFenced());
-        last = { MonotonicTime::now(), bytesAllocated, round };
+    SlotVisitor* visitor = tryBecomeMarker();
+    if (!visitor)
+        return false;
+    if (answers) {
+        HeapUtil::mutatorMarkStack(vm.heap).transferTo(visitor->mutatorMarkStack());
+        if (vm.hasCompiledCode())
+            vm.heap.storedCellLog().visitAndResetOwn(*visitor);
+        VMGroup::forEachStackOfCurrentThread([&](void* begin, void* end) {
+            markOwnCellsIn(vm.heap.objectSpace(), *visitor, begin, end);
+        });
+        ++m_numberOfAnswers;
     }
-    return !mayHaveSharedWork() && isReadyForPause() && tryBecomeConductor();
+    size_t markedBefore = visitor->bytesMarked();
+    if (owed) {
+        ActAsCollectorScope scope(m_collector, GCThreadType::Helper);
+        mark(*visitor, start + owed, &vm);
+    }
+    stopBeingMarker(*visitor, owed ? MonotonicTime::now() - start : 0_s, visitor->bytesMarked() - markedBefore, isIdle);
+    ASSERT(m_isOpen && vm.heap.mutatorShouldBeFenced());
+    last = { MonotonicTime::now(), bytesAllocated, round };
+    return true;
 }
 
 SUPPRESS_TSAN bool HelpingThreads::Assists::mayHaveSharedWork() const
@@ -167,12 +228,15 @@ SlotVisitor* HelpingThreads::Assists::tryBecomeMarker()
     return m_availableVisitors.takeLast();
 }
 
-void HelpingThreads::Assists::stopBeingMarker(SlotVisitor& visitor, Seconds spent)
+void HelpingThreads::Assists::stopBeingMarker(SlotVisitor& visitor, Seconds spent, size_t bytesMarked, IsIdle isIdle)
 {
     visitor.donateAll();
     Locker locker { m_collector.m_markingMutex };
     m_availableVisitors.append(&visitor);
-    m_timeOfThreads += spent;
+    (isIdle == IsIdle::Yes ? m_idleTimeOfThreads : m_timeOfThreads) += spent;
+    constexpr double decay = 0.999;
+    m_timeOfSample = m_timeOfSample * decay + spent;
+    m_bytesOfSample = m_bytesOfSample * decay + bytesMarked + 1;
     if (mayHaveSharedWork() && std::exchange(m_collectorThreadWaitsForRoots, false))
         wakeCollectorThread();
     if (!--m_collector.m_numberOfActiveParallelMarkers)
@@ -230,11 +294,23 @@ bool HelpingThreads::Assists::isReadyForPause()
             Seconds length = now - m_startOfRound;
             if (m_numberOfAnswers.load() < allocating && length < patience)
                 return false;
-            isLast |= length < shortRound || length > m_lengthOfLastRound * 0.75;
+            bool hasStalled = length > m_lengthOfLastRound * 0.75;
+            if (hasStalled && m_collector.m_group->servesEvents()) {
+                // New cells get fewer if the threads mark more. What is visited again takes the same time whatever they do.
+                constexpr unsigned largestShare = 32;
+                unsigned share = m_leastShare.load();
+                hasStalled = bytesMarked() - m_bytesMarkedBeforeRound < 4 * MB || share == largestShare;
+                if (hasStalled)
+                    m_lengthOfStalledRound = length;
+                else
+                    m_leastShare.store(2 * share);
+            }
+            isLast |= length < shortRound || hasStalled;
             m_lengthOfLastRound = length;
         }
         if (!isLast) {
             m_startOfRound = now;
+            m_bytesMarkedBeforeRound = bytesMarked();
             m_numberOfAnswers.store(0);
             ++m_round;
             return false;
@@ -249,6 +325,8 @@ bool HelpingThreads::Assists::isReadyForPause()
 
 bool HelpingThreads::Assists::tryBecomeConductor()
 {
+    if (mayHaveSharedWork() || !isReadyForPause())
+        return false;
     Locker locker { *m_collector.m_threadLock };
     if (m_collector.m_stoppedThreadConducts || (m_collector.m_threadIsWorking && !m_collectorThreadStandsAside))
         return false;
@@ -292,6 +370,7 @@ void HelpingThreads::Assists::standAside()
 bool HelpingThreads::Assists::conduct(SlotVisitor& visitor)
 {
     while (!m_isReadyForPause.load() && !m_collector.m_scheduler->shouldStop()) {
+        updatePace();
         size_t spare = divideCores();
         m_helpingThreads.limitMarkers(spare ? spare - 1 : 0);
         if (spare) {

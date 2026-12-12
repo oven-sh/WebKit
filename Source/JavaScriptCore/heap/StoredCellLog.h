@@ -14,6 +14,7 @@
 namespace JSC {
 
 class AbstractSlotVisitor;
+class Heap;
 class JSCell;
 class SlotVisitor;
 
@@ -30,6 +31,7 @@ public:
     static constexpr ptrdiff_t offsetOfEnd() { return OBJECT_OFFSETOF(StoredCellLog, m_end); }
 
     JS_EXPORT_PRIVATE bool tryRemember(const JSCell* owner, JSCell* stored);
+    bool tryRememberWhileMarking(Heap&, const JSCell* owner, JSCell* stored);
 
     void visitAndReset(SlotVisitor&);
     void visitAndReset(AbstractSlotVisitor&) { }
@@ -47,6 +49,7 @@ private:
     JSCell** m_end { nullptr };
     JSCell** m_begin { nullptr };
     Lock m_lock;
+    bool m_wasWrittenWhileMarking { false };
 };
 
 } // namespace JSC

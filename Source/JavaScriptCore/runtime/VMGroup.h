@@ -114,6 +114,8 @@ public:
         size_t bytesAllocated { 0 };
         unsigned round { 0 };
     } lastAssist;
+    // The embedder counts each time that an event loop of this VM is about to wait.
+    size_t numberOfWaitsForEvents { 0 };
 
 private:
     friend class BlockingScope;
@@ -210,6 +212,9 @@ public:
     // Destroys the dead cells of the caller's heap and frees its empty blocks, until that is done or the function returns true.
     JS_EXPORT_PRIVATE void sweepWhileIdle(VM&, const ScopedLambda<bool()>& hasOtherWork);
 
+    // For an event loop that is about to block. If this returns true, it should only look for events, and come back.
+    JS_EXPORT_PRIVATE bool markWhileIdle(VM&);
+
     // For Heap.
     void acquireAccess(VM&);
     void releaseAccess(VM&);
@@ -238,6 +243,10 @@ public:
     bool someThreadMayBeSlowToStop();
     bool heapIsSmall() const;
     bool mostOfEdenSurvives() const;
+    bool servesEvents() const { return m_servesEvents; }
+    double survivalRate() const { return m_survivalRates[0]; }
+    // By when marking should be complete, as bytesAllocatedThisCycle().
+    size_t goalOfMarking(size_t bytesToMark) const;
     void sampleEden();
     size_t bytesAllowedPerCycle() const { return m_bytesAllowed.load(std::memory_order_relaxed); }
     // A limit of eden starts a collection earlier. It does not bring forward the point where marking stops being concurrent.
@@ -315,6 +324,8 @@ private:
     void noteLengthOfStop(Seconds);
     void startCollection(VM&);
     void conductPause(VM&);
+    bool canAssistHere(VM&);
+    void decideWhetherEventsAreServed();
     bool rootMustConduct() const { return m_rootMustConduct.load(std::memory_order_relaxed); }
     void conductInStoppedRoot();
     void requestCollection(VM&);
@@ -405,6 +416,10 @@ private:
     double m_costOfEdenPausesInBytes { 0 };
     size_t m_bytesAllocatedBeforeMarking { 0 };
     double m_bytesAllocatedPerByteMarked { 1 };
+    bool m_servesEvents { false };
+    size_t m_waitsForEvents { 0 };
+    MonotonicTime m_startOfCountOfWaits { m_endOfLastCollection };
+    MonotonicTime m_endOfServingEvents;
     MonotonicTime m_endOfLastPause;
     MonotonicTime m_timeToMeasureFootprint;
 

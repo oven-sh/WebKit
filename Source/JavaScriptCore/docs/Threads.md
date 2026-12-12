@@ -763,6 +763,7 @@ so a collection ends however fast the threads dirty their tables. No other pause
 
 On fewer than four cores, `SpaceTimeMutatorScheduler` stops the program every other millisecond while the collector marks. A group with threads is
 spared that until it has allocated a quarter of what survived the last full collection (at least 8 MB), or used half of the headroom.
+Where its threads can mark, which takes two markers, it has the stochastic scheduler instead.
 
 In a compiled program, a collection that expects to visit `minBytesToMarkInBatches` takes 64 cells at a time, with one fence for all
 of them, and marks their children afterwards (`BatchMarkAppender`), so that its cache misses overlap. `verifyGC` checks the result of
@@ -810,7 +811,21 @@ What compiled code can rely on, and what is asserted:
 3. Assists and rounds lie between two pauses of one collection, where no cell matches an owner's tag.
 4. Their visitors fence between making a cell black and reading it.
 
-A remembered cell can be visited at any time during marking, because it may be in the remembered set of another thread. `logGC` shows `rounds=` and `assists=`, the time of all threads together.
+A remembered cell can be visited at any time during marking, because it may be in the remembered set of another thread. `logGC` shows `rounds=`, and with `assists=` and `idle=` the time of all threads together.
+
+### While events are served
+
+Threads that only compute lose least if marking is over soon. A server cannot give it three quarters of its time, because requests would queue up for the whole collection.
+A group counts as one (`servesEvents()`) for five seconds after its event loops together were about to wait 32 times, at 50 times a second or more. A fast timer is enough. Then:
+
+- **Idle time comes first.** An event loop that would block marks instead, and looks for events every 100 µs (`markWhileIdle()`). Only one that has its native thread to itself does that.
+- **Assists are paced** (`updatePace()`). Marking should be complete once the threads have allocated half of what there is to mark, three quarters of this eden or an eighth of the heap,
+  whichever is most, and before the last eighth of the headroom (`goalOfMarking()`). While less of the work is done than of that room is used, they spread the rest of one over the rest of the other.
+  If few cores are spare, they mark for at least an eighth of the time that they run. Past the goal, they do little but mark.
+  **Requests still queue up if the idle time is not enough for that pace.** Less room makes that happen at a lower load, and more raises the peak of a saturated server.
+- **Rounds that stop getting shorter** double that share if they still find new cells. If they do not, the last pause gets twice the length of the last round.
+- **A store to a marked array of 1024 elements or more** in compiled code puts the cell into the thread's `StoredCellLog`, as it does between collections, so the array is not visited again.
+  The cell survives this collection even if it is overwritten. Shorter arrays, and any array in the interpreter, are visited again in each round and in the last pause.
 
 ## Small heaps
 

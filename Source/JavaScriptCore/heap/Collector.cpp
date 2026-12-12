@@ -666,6 +666,12 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
     } else
         startHelpers();
 
+    if (m_group) {
+        // The scheduler for few cores makes time for marking by stopping all threads every other millisecond. Assists take its place.
+        if (!Options::useStochasticMutatorScheduler() && m_helpingThreads->canAssist())
+            m_scheduler = makeUnique<StochasticSpaceTimeMutatorScheduler>(*this);
+        m_helpingThreads->assists().didBeginCollection(scope);
+    }
     m_constraintSet->didStartMarking();
 
     m_longestPauseOfCollection = 0_s;

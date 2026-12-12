@@ -11,6 +11,7 @@
 #include "JSCellInlines.h"
 #include "JSObject.h"
 #include "SlotVisitorInlines.h"
+#include "VMGroup.h"
 #include <algorithm>
 #include <span>
 #include <wtf/FastMalloc.h>
@@ -60,6 +61,31 @@ bool StoredCellLog::tryRemember(const JSCell* owner, JSCell* stored)
     return true;
 }
 
+// The collection that is under way marks the cell, so its last pause need not visit all of the owner again. That keeps some garbage.
+bool StoredCellLog::tryRememberWhileMarking(JSC::Heap& heap, const JSCell* owner, JSCell* stored)
+{
+    ASSERT(heap.mutatorShouldBeFenced());
+    if (!heap.objectSpace().isMarking() || !heap.vm().group()->servesEvents())
+        return false;
+    unsigned length = vectorLengthOf(owner);
+    // In a full collection, a black cell can be one that has not been reached.
+    if (length < minVectorLengthOfOwner || !heap.isMarked(owner))
+        return false;
+    if (heap.isMarked(stored))
+        return true;
+
+    if (m_cursor == m_end) {
+        if (size() >= std::max<size_t>(length, 16 * minCapacity))
+            return false;
+        Locker locker { m_lock };
+        if (!tryGrow())
+            return false;
+    }
+    *m_cursor++ = stored;
+    m_wasWrittenWhileMarking = true;
+    return true;
+}
+
 bool StoredCellLog::tryGrow()
 {
     size_t oldSize = size();
@@ -86,7 +112,7 @@ void StoredCellLog::visitAndReset(SlotVisitor& visitor)
 NEVER_INLINE void StoredCellLog::visitAndResetOwn(SlotVisitor& visitor)
 {
     Locker locker { m_lock };
-    if (visitor.collectionScope() == CollectionScope::Eden) {
+    if (std::exchange(m_wasWrittenWhileMarking, false) || visitor.collectionScope() == CollectionScope::Eden) {
         for (JSCell* cell : std::span { m_begin, m_cursor })
             visitor.appendUnbarriered(cell);
     }

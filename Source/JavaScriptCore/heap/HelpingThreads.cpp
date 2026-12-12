@@ -93,11 +93,13 @@ void HelpingThreads::didStopThreads(bool beginsCollection)
     auto& visitors = m_collector.m_slotVisitorsOfHelpingThreads;
     size_t cores = WTF::numberOfProcessorCores();
     bool anyOffersHelp = std::ranges::any_of(m_collector.m_heaps, offersHelp);
-    while (beginsCollection && (anyOffersHelp || m_collector.m_group->hasThreads()) && visitors.size() < std::min(cores, m_collector.m_heaps.size())) {
+    // Event loops have native threads beyond one for each core, and a thread that finds no visitor allocates without marking.
+    size_t numberOfVisitors = std::min(m_collector.m_group->servesEvents() ? 3 * cores : cores, m_collector.m_heaps.size());
+    while (beginsCollection && (anyOffersHelp || m_collector.m_group->hasThreads()) && visitors.size() < numberOfVisitors) {
         visitors.append(makeUnique<SlotVisitor>(m_collector, "T"_s));
         visitors.last()->setMutatorsAreStopped(true);
     }
-    size_t limit = anyOffersHelp ? visitors.size() : 0;
+    size_t limit = anyOffersHelp ? std::min(visitors.size(), cores) : 0;
 
     for (Heap* heap : m_collector.m_heaps) {
         if (size() == limit || !(heap == m_heapOfConductor || offersHelp(heap))) {
@@ -167,7 +169,7 @@ void HelpingThreads::willMarkConcurrently()
 // About what one more pause would take.
 Seconds HelpingThreads::leastTimeToFinish() const
 {
-    return m_pauseFollowsAssists ? Seconds::fromMilliseconds(6 * Options::minimumGCPauseMS()) : 0_s;
+    return m_pauseFollowsAssists ? Seconds::fromMilliseconds(6 * Options::minimumGCPauseMS()) + m_assists->lengthOfStalledRound() * 2 : 0_s;
 }
 
 void HelpingThreads::limitMarkers(size_t limit)
