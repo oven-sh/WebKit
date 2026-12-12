@@ -991,7 +991,6 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
             if (isActive)
                 collector().m_numberOfActiveParallelMarkers--;
             if (limiter && limiter->hasTooManyMarkers(locker)) [[unlikely]] {
-                // Even a transfer of nothing takes the stacks apart, and once no marker is active the conductor reads them without the lock.
                 if (isEmpty())
                     collector().m_markingConditionVariable.notifyAll();
                 else
@@ -1180,6 +1179,8 @@ void SlotVisitor::donateAll()
 void SlotVisitor::donateAll(const AbstractLocker& locker)
 {
     assertIsHeld(collector().m_markingMutex);
+    // A transfer takes the stacks apart, and while no marker has cells the conductor reads them without the lock.
+    RELEASE_ASSERT(!threadsEnabled() || !isEmpty() || this == &collector().collectorSlotVisitor());
     forEachMarkStack(
         [&] (MarkStackArray& stack) -> IterationStatus {
             stack.transferTo(correspondingGlobalStack(stack));
