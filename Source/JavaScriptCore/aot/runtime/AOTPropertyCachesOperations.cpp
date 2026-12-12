@@ -1706,7 +1706,7 @@ static ALWAYS_INLINE PropertyWalk::SharedLookup lookUpUnlessDueForFiling(Instanc
     return PropertyWalk::lookUpInSharedObject(*instance->state, asObject(base), uid, prototypes);
 }
 
-static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedStringImpl* uid)
+static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedStringImpl* uid, std::optional<uint32_t> number = std::nullopt)
 {
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
@@ -1720,13 +1720,14 @@ static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedString
         RELEASE_AND_RETURN(scope, asObject(base)->get(globalObject, PropertyName(uid)));
     SharedCellLocker locker { cellToLock(base) };
     flattenSharedTableThatIsOnlyRead(vm, base);
-    NamedAccess access { instance, Identifier::fromUid(vm, uid), std::nullopt };
+    // The hashed table takes no read of such a symbol. Filed by its number, it at least gets to the answers of sites.
+    NamedAccess access { instance, Identifier::fromUid(vm, uid), isPreparedBeforeLookups(vm, uid) ? number : std::nullopt };
     if (base.isUndefinedOrNull()) [[unlikely]] {
         throwException(globalObject, scope, createNotAnObjectError(globalObject, base, access.ident));
         return { };
     }
     LookByName look(vm, base, uid);
-    if (findSlotOfSharedObject(instance, structureForPrimitive(globalObject, base), uid, SlotAccess::Read))
+    if (Structure* structure = structureForPrimitive(globalObject, base); structure && access.caches().tables().find(structure->id(), access.name(), SlotAccess::Read))
         RELEASE_AND_RETURN(scope, getWithoutCaches(instance, base, access.ident));
     RELEASE_AND_RETURN(scope, getAndCache(access, base));
 }
@@ -1740,7 +1741,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedById, EncodedJSValue, (Instance* i
         ++instance->propertyCaches.slowPathReadCount;
         OPERATION_RETURN(scope, JSValue::encode(value));
     }
-    OPERATION_RETURN(scope, JSValue::encode(getOfSharedObject(instance, JSValue::decode(base), uid)));
+    OPERATION_RETURN(scope, JSValue::encode(getOfSharedObject(instance, JSValue::decode(base), uid, key)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedProperty))

@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBarrierEmitter.h"
 #include "AOTClassToken.h"
 #include "AOTIRProgram.h"
 #include "AOTLayout.h"
@@ -93,7 +94,7 @@ TypedPointer PrivateAccessEmitter::slotOfNameIfEvaluationMadeObject(const SlotsO
 bool PrivateAccessEmitter::findsLocationInLine(const ValueContext& value)
 {
     // On ARM64 the location can be loaded ahead of the structure that another thread has just stored beside it.
-    if (value->isShared() || (m_program.usesThreads && !isX86_64()))
+    if ((value->isShared() && value->opcode != Opcode::PrivateGet) || (m_program.usesThreads && !isX86_64()))
         return false;
     return m_plan.layout(value->layout()).isRecordAlone;
 }
@@ -113,6 +114,9 @@ TypedPointer PrivateAccessEmitter::locationInKnownStructure(const ValueContext& 
     branchUnless(equal(structureID, wordOfRecord(records, ClassToken::StructureNumber)), isUnknown);
     if (!isEvaluatedOnce(value))
         branchUnless(isZero(wordOfRecord(records, ClassToken::LocationOfBrand)), isUnknown);
+    // As in the stub. A private name is never deleted or moved, and its value is stored before the structure that has it.
+    if (value->isShared())
+        emitter<BarrierEmitter>().fenceAfterSubscription();
     Integer location = signExtended(wordOfRecord(records, ClassToken::LocationOfValue));
     Integer butterfly(loadField<Pointer>(object, m_heaps.JSObject_butterfly).value());
     Integer storage = select(lessThan(location, integer(0)), butterfly, Integer(object.value()));

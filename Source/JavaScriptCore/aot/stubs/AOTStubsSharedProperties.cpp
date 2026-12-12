@@ -1031,7 +1031,10 @@ void Access::store(PutMode mode)
         const GPRReg newCapacity = T14;
         growsStorage.link(&jit);
         Jump hasElements = slot.branchIfFlag(jit, Slot::storageHasIndexingHeader);
+        JumpList isFunction { jit.branchIfType(receiver, JSFunctionType) };
+        isFunction.append(jit.branchIfType(receiver, CompiledClosureType));
         failedWithLock.append(jit.branchIfNotType(receiver, FinalObjectType));
+        isFunction.link(&jit);
         slot.loadSecondPayloadWord(jit, newCapacity);
         jit.urshift32(newCapacity, TrustedImm32(1), oldCapacity);
         Jump hasStorage = jit.branch32(CCallHelpers::NotEqual, newCapacity, TrustedImm32(initialOutOfLineCapacity));
@@ -1117,6 +1120,13 @@ void Access::store(PutMode mode)
             callsSetter.link(&jit);
             branchUnlessAccessorPair(jit, T10, slowPath);
             callSetterAndReturn(jit, receiver, value, T10, slowPath);
+        });
+        // The function that a descriptor gives for it does not lock the receiver either.
+        armFor({ Slot::Kind::CustomSetter }, [&](const CachedSlot& slot) {
+            slot.loadFirstPayloadWord(jit, payload);
+            loadNameIntoT10();
+            jit.move(T10, T14);
+            callCustomSetterAndReturn(jit, receiver, value, payload, T14, namedBy == NamedBy::Key ? std::optional(name) : std::nullopt);
         });
     }
     hasNoSlot.append(jit.jump());
