@@ -1269,14 +1269,21 @@ bool SharedElementEmitter::failsOnceSlotsAreEmptiedUnderLock(ValueID id)
         return false;
     if (test.opcode == Opcode::IsSlotFilled)
         return slotMayBeEmptiedUnderLock(test, test.receivers()) && !testKeepsWordForRead(id);
+    // Such a test leads to no access, and has no other way to take.
+    auto isOfProofCheck = [&] {
+        return std::ranges::any_of(m_code.valuesOf(test.block()), [&](ValueID other) {
+            const Operation& check = m_code.at(other);
+            return check.opcode == Opcode::CheckProof && check.valueOperand() == id && check.source() == ProofSource::RememberedFact;
+        });
+    };
     if (test.opcode == Opcode::IsPlainInstanceOf || (test.opcode == Opcode::FindsNoMember && !test.asksObjectByInquiry()))
-        return emitter<ShapeTestEmitter>().someFieldMayLeaveSlotUnderLock(test.receivers());
+        return emitter<ShapeTestEmitter>().someFieldMayLeaveSlotUnderLock(test.receivers()) && !isOfProofCheck();
     static constexpr OpcodeSet testsForFieldsOutsideSlots { Opcode::HasNoExtraProperties, Opcode::HasNoFieldOutsideSlot, Opcode::HasKeyOrder };
     bool asksThatToo = test.opcode == Opcode::IsNotFrozen ? test.hasNoExtraProperties() || test.hasNoFieldOutsideSlot() : test.opcode == Opcode::HasLayoutPrototype && test.hasNoFieldOutsideSlot();
     if (!asksThatToo && !testsForFieldsOutsideSlots.contains(test.opcode))
         return false;
     const Type object = typeOf(test.objectOperand());
-    return !object.hasOnlyLayouts() || emitter<ShapeTestEmitter>().someFieldMayLeaveSlotUnderLock(object.layouts);
+    return (!object.hasOnlyLayouts() || emitter<ShapeTestEmitter>().someFieldMayLeaveSlotUnderLock(object.layouts)) && !isOfProofCheck();
 }
 
 // Every way from the last place where the thread can have stopped has to pass such a test.

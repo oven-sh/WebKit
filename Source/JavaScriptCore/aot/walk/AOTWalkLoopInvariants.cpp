@@ -2881,6 +2881,12 @@ std::optional<uint32_t> Walker::outermostLoopForBuiltinPreheaderRead()
     return outermost == specialized ? outermost : std::nullopt;
 }
 
+Reference Walker::buildAnewInFrontOfOpenLoop(uint32_t indexOfLoop, Draft&& draft, const Effects& effects)
+{
+    SetForScope buildInPlaceScope(m_isBuildingInPlace, true);
+    return buildInFrontOfOpenLoop(indexOfLoop, WTF::move(draft), &effects);
+}
+
 void Walker::holdLookupInFrontAgainstLookupInTurn(Reference believed, Draft&& lookedUpAgain, const Effects& ofLookup, ProofSource source)
 {
     if (isUnreachable() || hasFailed() || !believed || !believed.isValue())

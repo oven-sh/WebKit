@@ -496,7 +496,8 @@ Operand SlotEmitter::wordOutOfLine(CellPointer cell, const PlacedSlot& slot, con
     FieldInExtension field { slot, location };
     if (LValue known = findFieldInExtension(cell, field)) {
         const OperationContext* context = generator().contextBeingGenerated();
-        if (emittersCheckProofs() && context)
+        // A shared read takes the word of its test, and another thread may have stored since.
+        if (emittersCheckProofs() && context && !context->hasSharedMark())
             emitter<ThrowEmitter>().requireOrCrash(*context, Condition(m_out.equal(known, loadFromExtension(cell, field, extensionWord).value)), std::nullopt, ProofSource::OtherOperation);
         return Operand(representation, known);
     }

@@ -1186,9 +1186,10 @@ Operand CollectionIntrinsicEmitter::valueAtTestedEntry(const ValueContext& value
     LBasicBlock isAbsent = newBlock();
     LBasicBlock liesElsewhere = newBlock();
     OperandJoin join(m_out, Representation::JSValue);
-    if (columns.keyIsString) {
+    // The table may have been striped when these columns were read, and settled when those of the test were.
+    if (columns.keyIsString || m_program.usesThreads) {
         LBasicBlock hasColumn = newBlock();
-        m_out.branch(m_out.notZero64(columns.values), normalEdge(hasColumn), unlikelyEdge(liesElsewhere));
+        m_out.branch(m_out.notZero64(columns.values), normalEdge(hasColumn), columns.keyIsString ? unlikelyEdge(liesElsewhere) : rareEdge(liesElsewhere));
         m_out.appendTo(hasColumn);
     }
     m_out.branch(m_out.lessThan(entry, m_out.constInt64(0)), unlikelyEdge(isNotFound), normalEdge(isFound));
