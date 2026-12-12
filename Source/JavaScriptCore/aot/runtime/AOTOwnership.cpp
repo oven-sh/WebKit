@@ -447,6 +447,8 @@ void didCreateInstance(Instance& instance)
     words.tag = NoTag;
     words.processorHasLSE = isARM64_LSE();
     words.loopHolds = &LoopHolds::take();
+    static_assert(sizeof(Carrier) == 1 << OwnershipWords::shiftOfQuietOwners);
+    words.quietOwners = &s_carriers[0].ownersAreAlone.isQuiet;
     Carrier withoutTag;
     withoutTag.instance = &instance;
     updateWords(withoutTag);

@@ -380,6 +380,9 @@ struct OwnershipWords {
     // Other threads have taken too many of its promises or frames, so those get no more tags.
     uint32_t handsOverPromises;
     AtomicField* atomicFields;
+    // By tag, a byte that is set while no cell with that tag can be in a section. That of BeingTaken is never set.
+    static constexpr unsigned shiftOfQuietOwners = 7;
+    const void* quietOwners;
     // By the low byte of the shape word. Set with the other threads stopped, and for good. See AOTSharedFields.h.
     std::array<uint8_t, 256> fieldsLeaveSlotsUnderLock;
 };

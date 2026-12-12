@@ -276,7 +276,7 @@ That look cannot tell whose append has raised the length, so none takes back wha
 `Object.keys()`, `values()`, `entries()`, `assign()`, `getOwnPropertyDescriptors()` and spread hold the lock of what they read, so they
 see the keys of one moment unless they run a getter or a trap. `for`-`in` lists the object's own keys that way, and then each prototype's. The
 list is cached only if the prototypes have the same structures before and after. Compiled code finds the cached keys of a compiled object without the lock,
-and uses them only if the object is then unlocked, has no other owner, and still has that structure and order word. A step of `for`-`in` only has to notice
+and uses them only if the object is then unlocked, has no other owner that can be in a section (`quietOwners`), and still has that structure and order word. A step of `for`-`in` only has to notice
 deletions, which set the held bit, so it does not test the owner. An order word can change and change back, so a list with a compiled prototype in it is
 cached only after each object has been listed again under its own lock.
 

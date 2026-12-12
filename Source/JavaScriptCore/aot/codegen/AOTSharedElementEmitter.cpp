@@ -219,9 +219,12 @@ void SharedElementEmitter::leaveUnlessKeysAreSettled(CellPointer object, Word32 
         // Another owner adds a key in a section, which does not show in the header.
         if (changes == KeyChanges::Any) {
             jit.rshift32(CCallHelpers::TrustedImm32(Ownership::tagShift), header);
-            CCallHelpers::Jump hasNoOwner = jit.branch32(CCallHelpers::LessThan, header, CCallHelpers::TrustedImm32(Ownership::BeingTaken));
-            failed.append(jit.branch32(CCallHelpers::NotEqual, header, AOT_OWNERSHIP_WORD(tag)));
-            hasNoOwner.link(&jit);
+            CCallHelpers::JumpList hasNoOtherOwner { jit.branch32(CCallHelpers::LessThan, header, CCallHelpers::TrustedImm32(Ownership::BeingTaken)) };
+            hasNoOtherOwner.append(jit.branch32(CCallHelpers::Equal, header, AOT_OWNERSHIP_WORD(tag)));
+            jit.lshift32(CCallHelpers::TrustedImm32(OwnershipWords::shiftOfQuietOwners), header);
+            jit.addPtr(AOT_OWNERSHIP_WORD(quietOwners), header);
+            failed.append(jit.branchTest8(CCallHelpers::Zero, CCallHelpers::Address(header)));
+            hasNoOtherOwner.link(&jit);
         }
         CellLockAssembler::acquireFence(jit);
         failed.append(jit.branch32(CCallHelpers::NotEqual, params[2].gpr(), CCallHelpers::Address(cell, JSCell::structureIDOffset())));
