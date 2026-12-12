@@ -1757,6 +1757,13 @@ bool Allocator::isReadOnSomeWayFromHeadOf(const Operation* value, const Block* b
     return m_lastSearchThatReachedBlock[block->index()] == m_numberOfSearchesForWays;
 }
 
+static const Block* blockBeforeLateSplit(const Order& order, const Block* block)
+{
+    while (order.of(block).wasSplitLate)
+        block = order.of(block).predecessors.front();
+    return block;
+}
+
 bool Allocator::isReadBehindHeadByDominators(const Operation* value, const Block* block)
 {
     const Block* owner = value->owner();
@@ -1800,7 +1807,7 @@ bool Allocator::isReadBehindHeadByDominators(const Operation* value, const Block
     for (uint32_t index = 0; index < reached.size(); ++index) {
         ++m_livenessSearchBlocksVisited;
         for (const Block* predecessor : m_order.of(reached[index]).predecessors) {
-            if (reach(predecessor))
+            if (reach(blockBeforeLateSplit(m_order, predecessor)))
                 return true;
         }
     }
@@ -1841,7 +1848,7 @@ void Allocator::placeBlocksInDominatorTree()
     auto forEachEdgeAheadInto = [&](const Block* block, auto&& function) {
         for (const Block* predecessor : m_order.of(block).predecessors) {
             if (!dominates(block, predecessor))
-                function(predecessor);
+                function(blockBeforeLateSplit(m_order, predecessor));
         }
     };
     for (const Block* block : blocks) {
@@ -1882,7 +1889,7 @@ void Allocator::placeBlocksInDominatorTree()
     for (const Block* head : lastFirst) {
         members.clear();
         auto takeIntoLoop = [&](const Block* block) {
-            const Block* outermost = outermostHeadFoundOf(block);
+            const Block* outermost = outermostHeadFoundOf(blockBeforeLateSplit(m_order, block));
             if (outermost == head)
                 return;
             m_placesInDominatorTree[outermost->index()].headOfLoopAround = head;
