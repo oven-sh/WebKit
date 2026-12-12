@@ -9,8 +9,10 @@
 
 #include "AOTBuildContext.h"
 #include "AOTCompileOptionWords.h"
+#include "AOTExitOfStub.h"
 #include "AOTImageTestSupport.h"
 #include "AOTInstance.h"
+#include "AOTRealmTestSupport.h"
 #include "AOTStubBlob.h"
 #include "AOTStubCatalog.h"
 #include "AOTStubRecording.h"
@@ -41,11 +43,17 @@
 #include "IndexingType.h"
 #include "JSCJSValueInlines.h"
 #include "JSObject.h"
+#include "StackAlignment.h"
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <utility>
+#include <wtf/HashSet.h>
+#include <wtf/Hasher.h>
 #include <wtf/Noncopyable.h>
+#include <wtf/SetForScope.h>
+#include <wtf/Threading.h>
+#include <wtf/UnalignedAccess.h>
 
 namespace JSC { namespace AOT {
 
@@ -239,6 +247,415 @@ static void testEntryPlacements()
             AOT_TEST_CHECK(blob.offsetOf(key));
     }
 }
+
+#if CPU(X86_64)
+namespace {
+
+// In words from where the return address was at the entry.
+struct StackOfStub {
+    static constexpr int16_t none = std::numeric_limits<int16_t>::max();
+
+    friend bool operator==(const StackOfStub&, const StackOfStub&) = default;
+
+    int16_t top { 0 };
+    int16_t returnAddress { 0 };
+    int16_t record { none };
+    bool framePointerPointsAtRecord { false };
+};
+
+class StacksOfStubs {
+public:
+    explicit StacksOfStubs(const StubBlob& blob)
+        : m_blob(blob)
+        , m_byOffset(blob.placements)
+        , m_stacks(blob.code.bytes.size())
+    {
+        AOT::sortInLine(m_byOffset, { }, &StubPlacement::offset);
+        for (const StubPlacement& placement : m_byOffset) {
+            if (descriptorOf(placement.key.family()).linkage != StubLinkage::InternalEntry && placement.key.callerFrame() != CallerFrame::Frameless)
+                reach(placement.offset, stackAtEntryOf(placement.key));
+        }
+        while (!m_worklist.isEmpty()) {
+            auto [offset, stack] = m_worklist.takeLast();
+            follow(offset, stack);
+        }
+    }
+
+    std::span<const StackOfStub> at(uint32_t offset) const { return m_stacks[offset].span(); }
+
+    unsigned hashOfStacks(uint32_t begin, uint32_t end) const
+    {
+        Hasher hasher;
+        for (uint32_t offset = begin; offset < end; ++offset) {
+            for (const StackOfStub& stack : at(offset))
+                add(hasher, offset - begin, m_blob.code.bytes[offset], stack.top, stack.returnAddress, stack.record);
+        }
+        return hasher.hash();
+    }
+
+    void forEachBody(const Invocable<void(StubKey, uint32_t, uint32_t)> auto& functor) const
+    {
+        uint32_t begin = 0;
+        StubKey body = bodyAt(begin);
+        for (const StubPlacement& placement : m_byOffset) {
+            if (bodyOf(placement.key) != body)
+                functor(std::exchange(body, bodyOf(placement.key)), std::exchange(begin, placement.offset), placement.offset);
+        }
+        functor(body, begin, static_cast<uint32_t>(m_stacks.size()));
+    }
+
+private:
+    StubKey bodyAt(uint32_t offset) const { return bodyOf(std::prev(std::ranges::upper_bound(m_byOffset.begin() + 1, m_byOffset.end(), offset, { }, &StubPlacement::offset))->key); }
+
+    static StackOfStub stackAtEntryOf(StubKey key)
+    {
+        switch (key.family()) {
+        case StubFamily::ThrowAtFault:
+            return { .top = 1, .returnAddress = StackOfStub::none };
+        // These take over a frame record.
+        case StubFamily::CallFromArgumentListFrame:
+        case StubFamily::CallFromArgumentListFrameWithWords:
+        case StubFamily::EnterClosureWithLoadedArguments:
+        case StubFamily::RejectInFrame:
+        case StubFamily::ReturnAsyncResultInTailPosition:
+        case StubFamily::TailCallWithList: {
+            int16_t returnAddress = key.family() == StubFamily::RejectInFrame && key.form() ? -static_cast<int16_t>(numberOfArgumentGPRs) : 0;
+            return { .top = StackOfStub::none, .returnAddress = returnAddress, .record = static_cast<int16_t>(returnAddress - 1), .framePointerPointsAtRecord = true };
+        }
+        default:
+            return { };
+        }
+    }
+
+    void reach(uint32_t offset, const StackOfStub& stack)
+    {
+        if (offset < m_stacks.size() && m_stacks[offset].appendIfNotContains(stack))
+            m_worklist.append({ offset, stack });
+    }
+
+    void reachWhatIsCalledOrIsInTable(uint32_t offset, uint32_t next, const StackOfStub& stack)
+    {
+        std::span code = m_blob.code.bytes.span();
+        bool isCall = code[offset] == 0xe8;
+        bool loadsAddressOfCode = next - offset == 7 && code[offset + 1] == 0x8d && (code[offset + 2] & 0xc7) == 5;
+        if (!isCall && !loadsAddressOfCode)
+            return;
+        uint32_t target = next + WTF::unalignedLoad<int32_t>(&code[next - sizeof(int32_t)]);
+        if (isCall)
+            reach(target, { });
+        else if (stack == StackOfStub { } && target < code.size() && bodyAt(target) == bodyAt(offset) && !std::ranges::binary_search(m_byOffset, target, { }, &StubPlacement::offset) && !std::ranges::binary_search(m_blob.returnSites, target, { }, &StubReturnSite::offset))
+            reach(target, stack);
+    }
+
+    // What runs behind it has another return address.
+    bool isCallMadeByHand(uint32_t offset) const
+    {
+        std::span code = m_blob.code.bytes.subspan(offset);
+        bool loadsAddressOfCode = code[0] == 0x4c && code[1] == 0x8d && code[2] == 0x1d;
+        bool pushesAddressToResumeAt = code[0] == 0x41 && code[1] == 0x51 && code[2] == 0xe9;
+        return (loadsAddressOfCode && code[7] == 0x41 && code[8] == 0x53) || pushesAddressToResumeAt;
+    }
+
+    void follow(uint32_t offset, StackOfStub stack)
+    {
+        using enum StubInstruction::Kind;
+        constexpr int16_t none = StackOfStub::none;
+        if (isCallMadeByHand(offset))
+            return;
+        StubInstruction instruction = decodeStubInstruction(m_blob.code.bytes.subspan(offset));
+        uint32_t next = offset + instruction.size;
+        int16_t words = static_cast<int16_t>(instruction.operand / static_cast<int32_t>(sizeof(void*)));
+        auto move = [&](int16_t by) {
+            if (stack.top != none)
+                stack.top += by;
+        };
+        switch (instruction.kind) {
+        case Other:
+            reachWhatIsCalledOrIsInTable(offset, next, stack);
+            break;
+        case Push:
+            move(-1);
+            if (instruction.operand == X86Registers::r11 && stack.returnAddress == none)
+                stack.returnAddress = stack.top;
+            if (instruction.operand == X86Registers::ebp) {
+                if (stack.record != none || stack.top == none)
+                    return;
+                stack.record = stack.top;
+            }
+            break;
+        case Leave:
+            stack.top = stack.record;
+            instruction.operand = X86Registers::ebp;
+            [[fallthrough]];
+        case Pop:
+            if (instruction.operand == X86Registers::ebp) {
+                if (stack.record == none)
+                    return;
+                AOT_TEST_CHECK(stack.top == stack.record);
+                stack.record = none;
+                stack.framePointerPointsAtRecord = false;
+            } else if (stack.top == stack.returnAddress) {
+                if (instruction.operand != X86Registers::r11)
+                    return;
+                stack.returnAddress = none;
+            }
+            move(1);
+            break;
+        case AddToStackPointer:
+            move(words);
+            if (stack.top != none && stack.top > stack.returnAddress)
+                return;
+            break;
+        case SetStackPointerOffFramePointer:
+            if (stack.record == none)
+                return;
+            stack.top = stack.record + words;
+            break;
+        case SetStackPointerOtherwise:
+            if (stack.record == none)
+                return;
+            stack.top = none;
+            break;
+        case MoveStackPointerToFramePointer:
+            if (stack.record != stack.top)
+                return;
+            stack.framePointerPointsAtRecord = true;
+            break;
+        case Branch:
+            reach(next + instruction.operand, stack);
+            break;
+        case Jump:
+            reach(next + instruction.operand, stack);
+            return;
+        case SetFramePointerOtherwise:
+        case IndirectJump:
+        case Return:
+        case Trap:
+        case Unknown:
+            return;
+        }
+        reach(next, stack);
+    }
+
+    const StubBlob& m_blob;
+    Vector<StubPlacement> m_byOffset;
+    Vector<Vector<StackOfStub, 1>> m_stacks;
+    Vector<std::pair<uint32_t, StackOfStub>> m_worklist;
+};
+
+} // anonymous namespace
+
+static bool leavesOtherwiseThanByReturnAddress(std::span<const uint8_t> code, const StackOfStub& stack)
+{
+    using enum StubInstruction::Kind;
+    StubInstruction instruction = decodeStubInstruction(code);
+    bool crashes = instruction.kind == Trap || (instruction.kind == Other && decodeStubInstruction(code.subspan(instruction.size)).kind == Trap);
+    bool takesDownFrameOfCaller = instruction.kind == SetStackPointerOffFramePointer && stack.record == StackOfStub::none;
+    bool raisesStackPointer = (instruction.kind == AddToStackPointer && instruction.operand > 0) || (instruction.kind == Pop && instruction.operand != X86Registers::r11);
+    return crashes || takesDownFrameOfCaller || (raisesStackPointer && stack.top == stack.returnAddress);
+}
+
+static bool isCall(std::span<const uint8_t> code)
+{
+    const uint8_t* opcode = code.data() + (code[0] >> 4 == 0x4);
+    return *opcode == 0xe8 || (*opcode == 0xff && (opcode[1] >> 3 & 7) == 2);
+}
+
+static bool findsCallerOfStub(StubBlob& blob, uint32_t offset, const StackOfStub& stack, std::span<void*> words, bool callerHasFrame)
+{
+    constexpr int16_t none = StackOfStub::none;
+    void** recordOfCaller = &words[words.size() - 16];
+    void** atEntry = recordOfCaller - (callerHasFrame ? 9 : 10);
+    void* returnAddress = &words[1];
+    void* isInNoWord = nullptr;
+    SetForScope called(stack.returnAddress == none ? isInNoWord : atEntry[stack.returnAddress], returnAddress);
+    SetForScope record(stack.record == none ? isInNoWord : atEntry[stack.record], static_cast<void*>(recordOfCaller));
+    SampledRegisters registers {
+        .framePointer = stack.framePointerPointsAtRecord ? atEntry + stack.record : recordOfCaller,
+        .pc = &blob.code.bytes[offset],
+        .linkRegister = nullptr,
+        .stackPointer = atEntry + (stack.top == none ? stack.record - 64 : stack.top),
+        .macroScratchRegister = stack.returnAddress == none ? returnAddress : nullptr,
+    };
+    std::optional<ExitOfStub> exit = findExitOfStub(blob.code.bytes.span(), registers, { Thread::currentSingleton().stack() });
+    // See findTopInStub().
+    if (!exit)
+        return callerHasFrame && (std::bit_cast<uintptr_t>(registers.stackPointer) % stackAlignmentBytes() ? stack.top == stack.returnAddress : stack.framePointerPointsAtRecord);
+    ptrdiff_t wordsBelowCaller = atEntry + 1 - exit->wordAboveReturnAddress;
+    return exit->returnAddress == returnAddress && exit->framePointer == std::bit_cast<CallFrame*>(recordOfCaller)
+        && (!wordsBelowCaller || (exit->mayBeBelowSpilledArguments && wordsBelowCaller == numberOfArgumentGPRs));
+}
+
+static void testInstructionsOfStubsAreDecoded()
+{
+    using Code = std::initializer_list<uint8_t>;
+    auto check = [](StubInstruction::Kind kind, std::initializer_list<Code> instructions) {
+        for (Code code : instructions) {
+            StubInstruction instruction = decodeStubInstruction(code);
+            AOT_TEST_CHECK(instruction.kind == kind && instruction.size == code.size() && !instruction.operand);
+        }
+    };
+    check(StubInstruction::Kind::Other, {
+        { 0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00 }, { 0x65, 0x48, 0x8b, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00 }, { 0x66, 0x81, 0x79, 0x06, 0x34, 0x12 }, { 0x66, 0x48, 0x81, 0xf9, 0x78, 0x56, 0x34, 0x12 },
+        { 0xf0, 0x0f, 0xb1, 0x0a }, { 0xf3, 0x48, 0xa5 }, { 0xc5, 0xfb, 0x10, 0x45, 0xf8 }, { 0xc5, 0xf9, 0x70, 0xc0, 0x1b },
+        { 0xc5, 0xf8, 0x77 }, { 0xc4, 0xe2, 0x78, 0xf5, 0xc1 }, { 0xc4, 0xe3, 0x79, 0x0b, 0xc0, 0x09 }, { 0xc4, 0xe1, 0xf9, 0x7e, 0xc0 },
+        { 0xc4, 0xe1, 0x79, 0x70, 0xc0, 0x1b }, { 0x66, 0x0f, 0x38, 0x00, 0xc1 }, { 0x66, 0x0f, 0x3a, 0x0b, 0xc0, 0x09 }, { 0xf6, 0xc1, 0x01 },
+        { 0xf6, 0xd9 }, { 0xf7, 0xc1, 0x78, 0x56, 0x34, 0x12 }, { 0xf7, 0xd9 }, { 0x48, 0xb8, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 },
+        { 0xb8, 0x01, 0x02, 0x03, 0x04 }, { 0x8b, 0x04, 0x25, 0x78, 0x56, 0x34, 0x12 }, { 0x8b, 0x05, 0x78, 0x56, 0x34, 0x12 }, { 0x8b, 0x04, 0x24 },
+        { 0x41, 0x8b, 0x45, 0x00 }, { 0x8b, 0x04, 0x8d, 0x78, 0x56, 0x34, 0x12 }, { 0x0f, 0x1f, 0x44, 0x00, 0x00 }, { 0xf3, 0x0f, 0x1e, 0xfa },
+        { 0x0f, 0xae, 0xf0 }, { 0x0f, 0xba, 0xe0, 0x05 }, { 0x0f, 0xc8 }, { 0x0f, 0xa4, 0xc1, 0x05 },
+        { 0x0f, 0xc6, 0xc1, 0x1b }, { 0x0f, 0x31 }, { 0xa8, 0x01 }, { 0xa9, 0x78, 0x56, 0x34, 0x12 },
+        { 0x05, 0x01, 0x02, 0x03, 0x04 }, { 0x04, 0x01 }, { 0x6b, 0xc1, 0x05 }, { 0x69, 0xc1, 0x78, 0x56, 0x34, 0x12 },
+        { 0xc1, 0xe0, 0x05 }, { 0xd1, 0xe0 }, { 0xc6, 0x00, 0x01 }, { 0xb0, 0x01 },
+        { 0xfe, 0xc0 }, { 0xf5 }, { 0x48, 0x3b, 0xe0 }, { 0x48, 0x39, 0xec },
+    });
+    check(StubInstruction::Kind::SetStackPointerOtherwise, { { 0x48, 0x03, 0xe0 }, { 0x48, 0x01, 0xc4 }, { 0x48, 0x63, 0xe0 }, { 0x48, 0xc7, 0xc4, 0x01, 0x02, 0x03, 0x04 }, { 0x48, 0x8d, 0x25, 0x78, 0x56, 0x34, 0x12 }, { 0x49, 0x8d, 0x65, 0xf8 }, { 0x48, 0x83, 0xe4, 0xf0 }, { 0x48, 0x8b, 0xe0 } });
+    check(StubInstruction::Kind::SetFramePointerOtherwise, { { 0xbd, 0x01, 0x02, 0x03, 0x04 }, { 0x31, 0xed }, { 0x48, 0x8d, 0x6c, 0x24, 0x10 } });
+    check(StubInstruction::Kind::Unknown, { { 0x9d }, { 0x0f, 0x05 }, { 0xff, 0x28 }, { 0xc4, 0xe4, 0x79, 0x00 }, { 0x66, 0x66, 0x66, 0xf0 } });
+}
+
+static void testExitIsFoundInCodeOfEveryShape()
+{
+    using Code = std::initializer_list<uint8_t>;
+    alignas(16) std::array<void*, 32> words;
+    constexpr size_t top = 9;
+    constexpr size_t record = 16;
+    constexpr size_t recordAbove = 24;
+    for (void*& word : words)
+        word = std::bit_cast<uint8_t*>(&word) + 1;
+    words[record] = &words[recordAbove];
+    void* inScratchRegister = &words;
+    auto find = [&](std::span<const uint8_t> code, size_t stackPointer = top, size_t offset = 0) {
+        return findExitOfStub(code, { &words[record], const_cast<uint8_t*>(&code[offset]), nullptr, &words[stackPointer], inScratchRegister }, { Thread::currentSingleton().stack() });
+    };
+    auto isExit = [&](const std::optional<ExitOfStub>& exit, void* returnAddress, size_t wordAbove, size_t framePointer = record, bool mayBeBelowSpilledArguments = false) {
+        return exit && exit->returnAddress == returnAddress && exit->wordAboveReturnAddress == &words[wordAbove] && exit->framePointer == std::bit_cast<CallFrame*>(&words[framePointer])
+            && exit->mayBeBelowSpilledArguments == mayBeBelowSpilledArguments;
+    };
+    auto returnsBy = [&](Code code, size_t word, size_t framePointer = record) {
+        return isExit(find(code), words[word], word + 1, framePointer);
+    };
+
+    AOT_TEST_CHECK(returnsBy({ 0xc3 }, top));
+    AOT_TEST_CHECK(returnsBy({ 0x58, 0xc3 }, top + 1));
+    AOT_TEST_CHECK(returnsBy({ 0x41, 0x55, 0x6a, 0x01, 0x68, 0, 0, 0, 0, 0xff, 0x30, 0x48, 0x83, 0xc4, 0x28, 0xc3 }, top + 1));
+    AOT_TEST_CHECK(returnsBy({ 0x48, 0x81, 0xec, 0x00, 0x04, 0, 0, 0x48, 0x81, 0xc4, 0x10, 0x04, 0, 0, 0xc3 }, top + 2));
+    AOT_TEST_CHECK(returnsBy({ 0x49, 0x83, 0xc4, 0x08, 0x48, 0x83, 0xfc, 0x08, 0x48, 0x39, 0xec, 0x41, 0x5d, 0xc3 }, top + 1));
+    AOT_TEST_CHECK(!find(Code { 0x50, 0x50, 0x58, 0xc3 }));
+    AOT_TEST_CHECK(!find(Code { 0x90 }));
+    AOT_TEST_CHECK(!find(Code { 0x48, 0x81, 0xc4, 0, 0, 0, 0x40, 0xc3 }));
+    for (Code code : { Code { 0xcc, 0xc3 }, Code { 0x0f, 0x0b, 0xc3 }, Code { 0x0f, 0x05, 0xc3 }, Code { 0x9d, 0xc3 }, Code { 0xff, 0x28, 0xc3 }, Code { 0x48, 0x89, 0xd5, 0xc3 }, Code { 0x48, 0x8b, 0x2e, 0xc3 }, Code { 0x5d, 0xc3 } })
+        AOT_TEST_CHECK(!find(code));
+
+    // The frame record that is there.
+    for (Code code : { Code { 0xc9, 0xc3 }, Code { 0x48, 0x89, 0xec, 0x5d, 0xc3 }, Code { 0x48, 0x8b, 0xe5, 0x5d, 0xc3 }, Code { 0x48, 0x83, 0xc4, 0x38, 0x5d, 0xc3 }, Code { 0x48, 0x8d, 0x65, 0xf8, 0x5b, 0x5d, 0xc3 }, Code { 0x48, 0x29, 0xc4, 0x50, 0x58, 0x48, 0x83, 0xc4, 0x08, 0xc9, 0xc3 }, Code { 0xc9, 0x48, 0x83, 0xec, 0x10, 0x48, 0x83, 0xc4, 0x10, 0xc3 } })
+        AOT_TEST_CHECK(returnsBy(code, record + 1, recordAbove));
+    for (Code code : { Code { 0x48, 0x29, 0xc4, 0xc3 }, Code { 0x48, 0x83, 0xe4, 0xf0, 0xc3 }, Code { 0x49, 0x8d, 0x65, 0xf8, 0xc3 }, Code { 0x48, 0x89, 0xc4, 0x5d, 0xc9, 0xc3 }, Code { 0x48, 0x89, 0xc4, 0x55, 0x48, 0x89, 0xe5, 0xc9, 0xc3 }, Code { 0xc9, 0x48, 0x83, 0xc4, 0x08, 0xc3 } })
+        AOT_TEST_CHECK(!find(code));
+    AOT_TEST_CHECK(isExit(find(Code { 0xc9, 0x41, 0x5b, 0x48, 0x83, 0xc4, 0x20, 0x41, 0x53, 0xc3 }), words[record + 1], record + 6, recordAbove));
+    for (Code code : { Code { 0xc9, 0xc9, 0xc3 }, Code { 0xc9, 0x48, 0x89, 0xec, 0x5d, 0xc3 } })
+        AOT_TEST_CHECK(!find(code));
+    AOT_TEST_CHECK(returnsBy({ 0xc9, 0x55, 0x48, 0x89, 0xe5, 0xc9, 0xc3 }, record + 1, recordAbove));
+    {
+        // See emitFramelessCallerEpilogue().
+        SetForScope recordOfStub(words[record], static_cast<void*>(&words[record + 2]));
+        SetForScope recordOfCaller(words[record + 2], static_cast<void*>(&words[recordAbove]));
+        AOT_TEST_CHECK(isExit(find(Code { 0xc9, 0x41, 0x5b, 0x5d, 0x41, 0x53, 0xc3 }), words[record + 1], record + 3, recordAbove));
+    }
+    std::array<uint8_t, 2> leavesFrame { 0xc9, 0xc3 };
+    AOT_TEST_CHECK(!findExitOfStub(leavesFrame, { std::bit_cast<void*>(sizeof(void*)), leavesFrame.data(), nullptr, &words[top] }, { Thread::currentSingleton().stack() }));
+
+    // One that it makes.
+    AOT_TEST_CHECK(returnsBy({ 0x55, 0x48, 0x89, 0xe5, 0x48, 0x29, 0xc4, 0xc9, 0x58, 0x58, 0xc3 }, top + 2));
+    AOT_TEST_CHECK(isExit(find(Code { 0x55, 0x48, 0x89, 0xe5, 0xc9, 0xc3 }, top - 1, 1), words[top], top + 1));
+    AOT_TEST_CHECK(!find(Code { 0xc3, 0x48, 0x89, 0xe5, 0xc3 }, top - 1, 1));
+    AOT_TEST_CHECK(isExit(find(Code { 0x55, 0xc3 }, top, 1), words[top], top + 1));
+    for (Code code : { Code { 0x55, 0x48, 0x89, 0xe5, 0xcc }, Code { 0x55, 0x48, 0x89, 0xe5, 0x41, 0x53, 0xff, 0xe0 }, Code { 0x55, 0x48, 0x89, 0xe5, 0x50, 0x55, 0x48, 0x89, 0xe5, 0x5d, 0x58, 0x5d, 0xc3 }, Code { 0x55, 0x48, 0x89, 0xe5, 0xc9, 0x58, 0x58, 0x55, 0xcc } })
+        AOT_TEST_CHECK(isExit(find(code), words[top], top + 1, record, true));
+
+    // The return address is moved.
+    AOT_TEST_CHECK(isExit(find(Code { 0x41, 0x5b, 0x51, 0x52, 0x41, 0x53, 0xc3 }), words[top], top - 1));
+    AOT_TEST_CHECK(isExit(find(Code { 0x52, 0x41, 0x53, 0x41, 0x5b, 0x58, 0x41, 0x53, 0xc3 }), inScratchRegister, top));
+    AOT_TEST_CHECK(returnsBy({ 0x41, 0x53, 0x90, 0x41, 0x5b, 0xc3 }, top));
+    AOT_TEST_CHECK(!find(Code { 0x90, 0x41, 0x53, 0xc3 }));
+    for (Code code : { Code { 0x50, 0x41, 0x5b, 0x41, 0x53, 0xc3 }, Code { 0x58, 0x51, 0xc3 }, Code { 0x41, 0x53, 0x41, 0x5b, 0x51, 0xc3 } })
+        AOT_TEST_CHECK(!find(code));
+
+    // Jumps.
+    for (Code code : { Code { 0xff, 0xe0 }, Code { 0x41, 0xff, 0x65, 0x10 }, Code { 0xe9, 0x00, 0x01, 0, 0 }, Code { 0xeb, 0xf0 } }) {
+        AOT_TEST_CHECK(returnsBy(code, top));
+        AOT_TEST_CHECK(!find(code, top - 1));
+    }
+    AOT_TEST_CHECK(returnsBy({ 0xeb, 0x01, 0x58, 0xc3 }, top));
+    AOT_TEST_CHECK(returnsBy({ 0xe8, 0x01, 0, 0, 0, 0x58, 0xc3 }, top + 1));
+    AOT_TEST_CHECK(returnsBy({ 0x58, 0x74, 0x02, 0x58, 0xcc, 0xc3 }, top + 1));
+    AOT_TEST_CHECK(returnsBy({ 0x0f, 0x84, 0x01, 0, 0, 0, 0xcc, 0xc3 }, top));
+    AOT_TEST_CHECK(isExit(find(Code { 0x74, 0x03, 0x90, 0xeb, 0xfb, 0xc3 }, top, 2), words[top], top + 1));
+    AOT_TEST_CHECK(!find(Code { 0x74, 0xfe, 0xeb, 0xfc }));
+
+    // How far it goes.
+    auto repeated = [](Code code, unsigned count, Code end) {
+        Vector<uint8_t> result;
+        while (count--)
+            result.append(std::span<const uint8_t> { code });
+        result.append(std::span<const uint8_t> { end });
+        return result;
+    };
+    AOT_TEST_CHECK(find(repeated({ 0x90 }, 1023, { 0xc3 })));
+    AOT_TEST_CHECK(!find(repeated({ 0x90 }, 1024, { 0xc3 })));
+    Vector<uint8_t> makesRecord = repeated({ 0x90 }, 1024, { 0x5d, 0xc3 });
+    makesRecord[0] = 0x55;
+    AOT_TEST_CHECK(isExit(find(makesRecord), words[top], top + 1, record, true));
+    AOT_TEST_CHECK(find(repeated({ 0xeb, 0x00 }, 94, { 0x74, 0x03, 0x90, 0xeb, 0xfd, 0xc3 })));
+    AOT_TEST_CHECK(!find(repeated({ 0xeb, 0x00 }, 95, { 0x74, 0x03, 0x90, 0xeb, 0xfd, 0xc3 })));
+    AOT_TEST_CHECK(find(repeated({ 0xeb, 0x00 }, 200, { 0xc3 })));
+    const Code branchesToTrap { 0x74, 0x02, 0xeb, 0x01, 0xcc };
+    AOT_TEST_CHECK(find(repeated(branchesToTrap, 31, { 0x74, 0x01, 0xcc, 0xc3 })));
+    AOT_TEST_CHECK(!find(repeated(branchesToTrap, 32, { 0x74, 0x01, 0xcc, 0xc3 })));
+    AOT_TEST_CHECK(find(repeated(branchesToTrap, 32, { 0x74, 0x02, 0xeb, 0x00, 0xc3 })));
+}
+
+static void testExitIsFoundFromEveryInstruction()
+{
+    alignas(16) std::array<void*, 512> words { };
+    for (size_t record = words.size() - 16; record < words.size() - 4; record += 4)
+        words[record] = &words[record + 4];
+    HashSet<std::pair<uint64_t, unsigned>> bodiesChecked;
+    Vector<StubOptions> variants = stubOptionVariants();
+    variants.append(StubOptions { .targetFeatures = CPUFeatureSet::fromBits(std::numeric_limits<uint32_t>::max()) });
+    for (const StubOptions& options : variants) {
+        StubCatalog catalog(options);
+        StubBlob blob = buildFullBlob(catalog);
+        StacksOfStubs stacks(blob);
+        size_t bytesReached = 0;
+        stacks.forEachBody([&](StubKey body, uint32_t begin, uint32_t end) {
+            ASCIILiteral name = descriptorOf(body.family()).name;
+            // Most options change few stubs.
+            bool hasBeenChecked = !bodiesChecked.add({ body.bits(), stacks.hashOfStacks(begin, end) }).isNewEntry;
+            // See leavesCallerWithoutFrame().
+            bool callerMayHaveNoFrame = descriptorOf(body.family()).leafness == StubLeafness::Leaf;
+            bool mayLoseStackPointer = body.family() == StubFamily::PollAtPrologue || body.family() == StubFamily::PollAtPrologueWithoutCollecting || body.family() == StubFamily::RejectAwaitedCall;
+            for (uint32_t offset = begin; offset < end; ++offset) {
+                if (stacks.at(offset).empty())
+                    continue;
+                StubInstruction instruction = decodeStubInstruction(blob.code.bytes.subspan(offset));
+                AOT_TEST_CHECK_FOR_SOURCE(instruction.kind != StubInstruction::Kind::Unknown, name);
+                bytesReached += instruction.size;
+                for (const StackOfStub& stack : stacks.at(offset)) {
+                    AOT_TEST_CHECK_FOR_SOURCE(instruction.kind != StubInstruction::Kind::SetStackPointerOtherwise || stack.record != StackOfStub::none || mayLoseStackPointer, name);
+                    // What is called finds its callers by the frame records.
+                    AOT_TEST_CHECK_FOR_SOURCE(!isCall(blob.code.bytes.subspan(offset)) || (stack.record == StackOfStub::none ? stack.top == stack.returnAddress : stack.record + 1 == stack.returnAddress), name);
+                    if (hasBeenChecked || leavesOtherwiseThanByReturnAddress(blob.code.bytes.subspan(offset), stack))
+                        continue;
+                    AOT_TEST_CHECK_FOR_SOURCE(findsCallerOfStub(blob, offset, stack, words, true), name);
+                    AOT_TEST_CHECK_FOR_SOURCE(!callerMayHaveNoFrame || findsCallerOfStub(blob, offset, stack, words, false), name);
+                }
+            }
+        });
+        AOT_TEST_CHECK(bytesReached > blob.code.bytes.size() / 100 * 98);
+    }
+}
+#endif
 
 static void checkSingleReturnSites(const StubBlob& blob)
 {
@@ -924,6 +1341,11 @@ std::span<const NativeTest> stubBlobTests()
 {
     static constexpr NativeTest tests[] = {
         { "stub-blob/entry-placements"_s, testEntryPlacements },
+#if CPU(X86_64)
+        { "stub-blob/instructions-of-stubs-are-decoded"_s, testInstructionsOfStubsAreDecoded },
+        { "stub-blob/exit-is-found-in-code-of-every-shape"_s, testExitIsFoundInCodeOfEveryShape },
+        { "stub-blob/exit-is-found-from-every-instruction"_s, testExitIsFoundFromEveryInstruction },
+#endif
         { "stub-blob/instructions-at-constant-indices/doubles"_s, ImageTests::whenExecutable<testInstructionsAtConstantIndex<DoubleShape, 20, 25>> },
         { "stub-blob/instructions-at-constant-indices/int32s"_s, ImageTests::whenExecutable<testInstructionsAtConstantIndex<Int32Shape, 17, 18>> },
         { "stub-blob/instructions-of-pushes/a-double-onto-doubles"_s, ImageTests::whenExecutable<testInstructionsOfPush<PushedOnto::Doubles, false, 26>> },

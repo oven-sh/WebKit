@@ -1504,10 +1504,34 @@ void Heap::clearConcurrentRetainedDataIfPossible()
     }
 }
 
+namespace {
+
+class ServingCollectorScope {
+    WTF_MAKE_NONCOPYABLE(ServingCollectorScope);
+public:
+    explicit ServingCollectorScope(Atomic<uint8_t>& depth)
+        : m_depth(depth)
+    {
+        m_depth.exchangeAdd<MemoryOrder::Relaxed>(1);
+    }
+
+    ~ServingCollectorScope()
+    {
+        m_depth.exchangeSub<MemoryOrder::Relaxed>(1);
+    }
+
+private:
+    Atomic<uint8_t>& m_depth;
+};
+
+} // anonymous namespace
+
 void Heap::sweepSynchronously()
 {
     if (!Options::useGC()) [[unlikely]]
         return;
+
+    ServingCollectorScope servingCollectorScope(m_servingCollectorDepth);
 
     MonotonicTime before { };
     if (Options::logGC()) [[unlikely]] {
@@ -2219,6 +2243,8 @@ static NEVER_INLINE void parkWhileWorldStateIs(Atomic<unsigned>& worldState, uns
 
 void Heap::waitForCollector(NOESCAPE const ConstInvocable<bool()> auto& isDone)
 {
+    ServingCollectorScope servingCollectorScope(m_servingCollectorDepth);
+
     for (;;) {
         // Set the waiting bit before checking, so that if what we wait for completes after the check, the Collector
         // always sees that we're waiting, and clears the bit and wakes us.
@@ -2253,6 +2279,8 @@ void Heap::waitForCollector(NOESCAPE const ConstInvocable<bool()> auto& isDone)
 
 void Heap::acquireAccessSlow()
 {
+    ServingCollectorScope servingCollectorScope(m_servingCollectorDepth);
+
     for (;;) {
         unsigned oldState = m_worldState.load();
         RELEASE_ASSERT(!(oldState & hasAccessBit), oldState);
@@ -3281,12 +3309,13 @@ constexpr bool samplingProfilerSupported = true;
 template<typename Visitor>
 static ALWAYS_INLINE void visitSamplingProfiler(VM& vm, Visitor& visitor) WTF_REQUIRES_SHARED_CAPABILITY(markerWithWorldStoppedRole)
 {
-    SamplingProfiler* samplingProfiler = vm.samplingProfiler();
-    if (samplingProfiler) [[unlikely]] {
+    if (!vm.samplingProfilers().isEmpty()) [[unlikely]] {
         JSC_BEGIN_REMOVABLE_ENTRY_POINT(Profilers, Abort, void)
-        Locker locker { samplingProfiler->getLock() };
-        samplingProfiler->processUnverifiedStackTraces();
-        samplingProfiler->visit(visitor);
+        for (auto& samplingProfiler : vm.samplingProfilers()) {
+            Locker locker { samplingProfiler->getLock() };
+            samplingProfiler->processUnverifiedStackTraces();
+            samplingProfiler->visit(visitor);
+        }
         if (Options::logGC() == GCLogging::Verbose)
             dataLog("Sampling Profiler data:\n", visitor);
         JSC_END_REMOVABLE_ENTRY_POINT
@@ -3682,6 +3711,7 @@ void Heap::performIncrement(size_t bytes)
         return;
     targetBytes = std::min(targetBytes, Options::gcIncrementMaxBytes());
 
+    ServingCollectorScope servingCollectorScope(m_servingCollectorDepth);
     SlotVisitor& visitor = *m_mutatorSlotVisitor;
     ParallelModeEnabler parallelModeEnabler(visitor);
     size_t bytesVisited = visitor.performIncrementOfDraining(static_cast<size_t>(targetBytes));

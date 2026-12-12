@@ -133,6 +133,7 @@ NODELETE inline void emitPointerValidation(CCallHelpers& jit, GPRReg pointerGPR,
 void emitCallSlowPath(CCallHelpers& jit, CallSlowPathOperation operation)
 {
     jit.emitFunctionPrologue();
+    jit.store32(CCallHelpers::TrustedImm32(0), CCallHelpers::highWordFor(CallFrameSlot::argumentCountIncludingThis)); // For the sampling profiler.
     if (maxFrameExtentForSlowPathCall)
         jit.addPtr(CCallHelpers::TrustedImm32(-static_cast<int32_t>(maxFrameExtentForSlowPathCall)), CCallHelpers::stackPointerRegister);
 

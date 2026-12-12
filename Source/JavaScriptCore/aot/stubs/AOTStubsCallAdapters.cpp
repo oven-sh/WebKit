@@ -127,6 +127,8 @@ void emitEnterAdapter(StubAssembler& jit, unsigned extraBytes)
         jit.jump().linkTo(hasInstance, &jit);
     });
 
+    // Ahead of the prologue, so that the sampling profiler does not take the frame for one of the function that was called here before.
+    jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), incomingFrameSlot(CallFrameSlot::codeBlock));
     jit.emitFunctionPrologue();
     static_assert(!(AdapterFrame::saveAreaSize % stackAlignmentBytes()));
     jit.subPtr(TrustedImm32(AdapterFrame::saveAreaSize + extraBytes), sp);
@@ -136,7 +138,6 @@ void emitEnterAdapter(StubAssembler& jit, unsigned extraBytes)
 #if !CPU(X86_64)
     jit.emitMaterializeTagCheckRegisters();
 #endif
-    jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), CCallHelpers::addressFor(CallFrameSlot::codeBlock));
 }
 
 void emitRestoreAdapterCallerRegisters(StubAssembler& jit, GPRReg adapterFrame)
@@ -373,6 +374,14 @@ void generateEnterClosure(StubAssembler& jit)
 
     jit.bindEntry(enterModuleBody());
     emitEnterAdapter(jit);
+    const GPRReg outermostCallee = jit.reuseScratch(StubRegister::T9);
+    const GPRReg vm = word;
+    RELEASE_ASSERT(noOverlap(outermostCallee, word, calleeGPR));
+    jit.load64(Address(fp, offsetOfFirstArgument + sizeof(Register)), outermostCallee);
+    Jump isBelowFunction = jit.branch64(CCallHelpers::Equal, outermostCallee, TrustedImm32(JSValue::ValueNull));
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), vm);
+    jit.store64(outermostCallee, Address(vm, VM::offsetOfOutermostCallee()));
+    isBelowFunction.link(&jit);
     jit.load32(Address(fp, offsetOfFirstArgument), word);
     jit.lshift64(TrustedImm32(3), word);
     jit.add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(functionTables.closureWords)), word);
@@ -429,6 +438,7 @@ void generateStartModule(StubAssembler& jit)
     const Address moduleToAbandon(fp, static_cast<int32_t>(ModuleStartFrame::offsetOfModuleToAbandon));
     const Address resumesLoad(fp, static_cast<int32_t>(ModuleStartFrame::offsetOfModuleToAbandon + sizeof(uint32_t)));
     const Address exceptionInFrame(fp, static_cast<int32_t>(ModuleStartFrame::offsetOfException));
+    const Address outermostCalleeInFrame(fp, static_cast<int32_t>(ModuleStartFrame::offsetOfOutermostCallee));
     const TrustedImm32 inRecord(static_cast<int32_t>(StoredModuleStatus::InRecord));
     const TrustedImm32 flagOfStep(static_cast<int32_t>(ModuleStartStepData::flagBit));
     RELEASE_ASSERT(start == directArgumentGPR(0) && start == operationArgumentGPR(0) && operand == operationArgumentGPR(1));
@@ -441,6 +451,10 @@ void generateStartModule(StubAssembler& jit)
         hasThrown.append(jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::returnValueGPR2));
         jit.loadPtr(nextStepInFrame, nextStep);
     };
+    auto noteOutermostCallee = [&](GPRReg callee) {
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), table);
+        jit.storePtr(callee, Address(table, VM::offsetOfOutermostCallee()));
+    };
 
     jit.zeroExtend32ToWord(start, start);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(modules.status)), table);
@@ -452,6 +466,9 @@ void generateStartModule(StubAssembler& jit)
     jit.emitFunctionPrologue();
     jit.subPtr(TrustedImm32(ModuleStartFrame::size), sp);
     jit.store64(TrustedImm32(0), moduleToAbandon);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), table);
+    jit.loadPtr(Address(table, VM::offsetOfOutermostCallee()), step);
+    jit.storePtr(step, outermostCalleeInFrame);
     jit.zeroExtend32ToWord(start, start);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.tables)), table);
     loadProgramTable(jit, table, ProgramTableIndex::moduleStarts, step);
@@ -509,12 +526,17 @@ void generateStartModule(StubAssembler& jit)
     hasStart.link(&jit);
     jit.add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.code)), target);
     jit.move(TrustedImm64(JSValue::ValueUndefined), directArgumentGPR(0));
+    Jump isBelowFunction = jit.branchPtr(CCallHelpers::NotEqual, outermostCalleeInFrame, CCallHelpers::TrustedImmPtr(VM::startsModules));
+    noteOutermostCallee(target);
+    isBelowFunction.link(&jit);
 
     hasTarget.link(&jit);
     jit.storePtr(nextStep, nextStepInFrame);
     jit.call(target, JSEntryPtrTag);
     Label afterCall = jit.bindReturnLabel(StubFrameKind::ModuleStart);
     jit.addPtr(TrustedImm32(-static_cast<int32_t>(ModuleStartFrame::size)), fp, sp);
+    jit.loadPtr(outermostCalleeInFrame, step);
+    noteOutermostCallee(step);
     jit.loadPtr(nextStepInFrame, nextStep);
     jit.branchTestPtr(CCallHelpers::Zero, nextStep, TrustedImm32(static_cast<int32_t>(ModuleStartFrame::hasThrownBit))).linkTo(takesNextStep, &jit);
 

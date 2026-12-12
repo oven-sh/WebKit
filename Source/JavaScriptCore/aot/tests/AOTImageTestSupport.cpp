@@ -424,13 +424,7 @@ static bool endsWithoutReturning(const CompiledCode& code)
     if (code.body.relocations.isEmpty())
         return false;
     const Relocation& last = code.body.relocations.last();
-    if (last.offset + MacroAssembler::relocationSize(last.kind) != code.body.bytes.size())
-        return false;
-    if (last.kind == RelocationKind::Jump)
-        return true;
-    return last.kind == RelocationKind::Call && code.frame.prologueChecks.containsIf([&](const PrologueCheck& check) {
-        return check.callOffset == last.offset;
-    });
+    return last.kind == RelocationKind::Jump && last.offset + MacroAssembler::relocationSize(last.kind) == code.body.bytes.size();
 }
 
 CompiledCode CodeSketch::take()

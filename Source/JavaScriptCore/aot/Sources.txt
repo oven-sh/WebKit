@@ -356,6 +356,7 @@ aot/runtime/AOTDefinitionOperations.cpp
 aot/runtime/AOTDirectEvalOperations.cpp
 aot/runtime/AOTErrorMessages.cpp
 aot/runtime/AOTExceptionOperations.cpp
+aot/runtime/AOTExitOfStub.cpp
 aot/runtime/AOTGlobalBindingOperations.cpp
 aot/runtime/AOTGrowingText.cpp
 aot/runtime/AOTHeapHooks.cpp
@@ -373,6 +374,7 @@ aot/runtime/AOTModuleInstances.cpp
 aot/runtime/AOTModuleLinking.cpp
 aot/runtime/AOTModuleTable.cpp
 aot/runtime/AOTModules.cpp
+aot/runtime/AOTNativeFrame.cpp
 aot/runtime/AOTObjectCopyOperations.cpp
 aot/runtime/AOTOperatorOperations.cpp
 aot/runtime/AOTPoisonedCell.cpp
