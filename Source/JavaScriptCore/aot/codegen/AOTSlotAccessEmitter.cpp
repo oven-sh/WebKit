@@ -73,7 +73,7 @@ static Operand noteIntegerAddedToInSlot(Output& out, Operand read, const Type& p
     if (read.value->opcode() != Machine::Load || read.value->type() != Machine::Int64)
         return read;
     if (read.value->index() < firstNewOperation) {
-        if (!isReadBySumAlone)
+        if (!isReadBySumAlone || out.procedure().loadsMayRace())
             return read;
         read.value = out.reload(read.value);
     }
