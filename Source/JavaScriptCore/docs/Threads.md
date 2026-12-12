@@ -261,6 +261,10 @@ before it uses the element. It has to be the same each time, unlocked, and of an
   elements instead, and a long one first becomes an uncacheable dictionary.
 - Every slot of any other published butterfly is a hole or a value of its shape at all times, and the butterfly is not freed or
   reallocated in place before the next collection.
+- No element of such a butterfly is left at a wrong index, even if the butterfly is then replaced. So a `splice()` that moves the elements in front of the gap gives the array its start offset first.
+
+Last of all, the read compares the index with the length again. An append [without the lock](#owners) stores the element before the length and leaves the header as it is.
+So a reader whose first length is from before a `pop()` can find an element that is not in the array yet, and that its next read would miss.
 
 ## Listing and copying properties
 
@@ -569,6 +573,8 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
   cache entry, by an address dependency. An inherited getter is other code, so the stub has a load fence before it calls one.
   `lookUpInSharedObject()` loads the lock and the structure apart, so it can see a structure that a locker has just stored. There is a store fence between the storage and that structure, and a load fence behind it.
   The stubs have that load fence behind a place too. Without a slot they have it behind the order word, behind the test for a dictionary, and before each step up the chain.
+- **The second length** of an element's read is loaded behind the last header, so it is no older than what a locker has stored, and no later read finds an older one. A section that lowers the length
+  keeps that store in front of the element of the next append: `pop()` releases the hole behind it, and a store to `length` ends with a store fence.
 - **A loop** fills, reuses and empties its slot with a release. It has a load fence behind a hold by the shared bit, and none behind a hold by its own tag. One that has been told to fence looks at the lock
   with `ldar`, while a writer sets the held bit and reads the slots with sequential consistency. A turn does not order a length and an element. So a loop reads a list that others append to only if it has loaded
   the length in front of its turns, with a fence. Any other closes the list (`loadsOfTurnStayInOrder`). A vector is loaded and stored in whole elements.
