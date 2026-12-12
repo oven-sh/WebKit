@@ -37,7 +37,8 @@ void HelpingThreads::Assists::didBeginCollection(CollectionScope scope)
 {
     m_bytesAllocatedAtBeginning = m_collector.m_group->bytesAllocatedThisCycle();
     m_expectedWork = m_collector.m_group->bytesExpectedToBeMarked(scope);
-    m_goal = m_collector.m_group->goalOfMarking(m_expectedWork);
+    bool lastMarkedMostlyWhileIdle = m_idleTimeOfThreads > m_timeOfThreads;
+    m_goal = m_collector.m_group->goalOfMarking(m_expectedWork, lastMarkedMostlyWhileIdle);
     m_pace.store(0_s);
     m_leastShare.store(1);
 }
@@ -75,7 +76,8 @@ void HelpingThreads::Assists::close()
 
 void HelpingThreads::Assists::log() const
 {
-    dataLog("rounds=", m_round.load(), " assists=", m_timeOfThreads.milliseconds(), "ms idle=", m_idleTimeOfThreads.milliseconds(), "ms ");
+    dataLog("rounds=", m_round.load(), " assists=", m_timeOfThreads.milliseconds(), "ms ");
+    dataLogIf(m_collector.m_group->servesEvents(), "idle=", m_idleTimeOfThreads.milliseconds(), "ms ");
 }
 
 bool HelpingThreads::Assists::leavesFewCores(size_t numberOfAllocatingThreads)

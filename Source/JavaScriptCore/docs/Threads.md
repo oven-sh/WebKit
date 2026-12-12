@@ -816,13 +816,14 @@ A remembered cell can be visited at any time during marking, because it may be i
 ### While events are served
 
 Threads that only compute lose least if marking is over soon. A server cannot give it three quarters of its time, because requests would queue up for the whole collection.
-A group counts as one (`servesEvents()`) for five seconds after its event loops together were about to wait 32 times, at 50 times a second or more. A fast timer is enough. Then:
+A group counts as one (`servesEvents()`) for five seconds after its event loops together have had 32 events, at 50 a second or more. A fast timer is enough. Then:
 
 - **Idle time comes first.** An event loop that would block marks instead, and looks for events every 100 µs (`markWhileIdle()`). Only one that has its native thread to itself does that.
 - **Assists are paced** (`updatePace()`). Marking should be complete once the threads have allocated half of what there is to mark, three quarters of this eden or an eighth of the heap,
   whichever is most, and before the last eighth of the headroom (`goalOfMarking()`). While less of the work is done than of that room is used, they spread the rest of one over the rest of the other.
   If few cores are spare, they mark for at least an eighth of the time that they run. Past the goal, they do little but mark.
   **Requests still queue up if the idle time is not enough for that pace.** Less room makes that happen at a lower load, and more raises the peak of a saturated server.
+  So threads that did most of their last marking while idle get twice the room, within the same headroom.
 - **Rounds that stop getting shorter** double that share if they still find new cells. If they do not, the last pause gets twice the length of the last round.
 - **A store to a marked array of 1024 elements or more** in compiled code puts the cell into the thread's `StoredCellLog`, as it does between collections, so the array is not visited again.
   The cell survives this collection even if it is overwritten. Shorter arrays, and any array in the interpreter, are visited again in each round and in the last pause.

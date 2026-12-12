@@ -114,8 +114,8 @@ public:
         size_t bytesAllocated { 0 };
         unsigned round { 0 };
     } lastAssist;
-    // The embedder counts each time that an event loop of this VM is about to wait.
-    size_t numberOfWaitsForEvents { 0 };
+    // Counted by the embedder when an event loop of this VM is about to wait: those of its last turn, and at least one.
+    size_t numberOfEvents { 0 };
 
 private:
     friend class BlockingScope;
@@ -246,7 +246,7 @@ public:
     bool servesEvents() const { return m_servesEvents; }
     double survivalRate() const { return m_survivalRates[0]; }
     // By when marking should be complete, as bytesAllocatedThisCycle().
-    size_t goalOfMarking(size_t bytesToMark) const;
+    size_t goalOfMarking(size_t bytesToMark, bool threadsHaveTimeToSpare) const;
     void sampleEden();
     size_t bytesAllowedPerCycle() const { return m_bytesAllowed.load(std::memory_order_relaxed); }
     // A limit of eden starts a collection earlier. It does not bring forward the point where marking stops being concurrent.
@@ -417,8 +417,8 @@ private:
     size_t m_bytesAllocatedBeforeMarking { 0 };
     double m_bytesAllocatedPerByteMarked { 1 };
     bool m_servesEvents { false };
-    size_t m_waitsForEvents { 0 };
-    MonotonicTime m_startOfCountOfWaits { m_endOfLastCollection };
+    size_t m_numberOfEvents { 0 };
+    MonotonicTime m_startOfCountOfEvents { m_endOfLastCollection };
     MonotonicTime m_endOfServingEvents;
     MonotonicTime m_endOfLastPause;
     MonotonicTime m_timeToMeasureFootprint;

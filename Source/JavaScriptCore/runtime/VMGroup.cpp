@@ -511,13 +511,16 @@ bool VMGroup::stopAtPoll(VM& vm)
 }
 
 // Well before the headroom is used up, which would stop all threads until marking is complete.
-size_t VMGroup::goalOfMarking(size_t bytesToMark) const
+size_t VMGroup::goalOfMarking(size_t bytesToMark, bool threadsHaveTimeToSpare) const
 {
     double endOfHeadroom = bytesAllowedWithoutLimitOfEden() * Options::concurrentGCMaxHeadroom();
     if (m_servesEvents) {
         // Timers start most of these collections, long before eden is full.
         double eden = bytesAllocatedThisCycle();
         double room = std::max({ bytesToMark * 0.5, eden * 0.75, m_rootVM.heap.m_sizeAfterLastCollect / 8.0, 16.0 * MB });
+        // Saturated threads use all the room they get. Others only use what they need to mark while idle.
+        if (threadsHaveTimeToSpare)
+            room *= 2;
         return eden + std::min(room, (std::max(endOfHeadroom, eden * Options::concurrentGCMaxHeadroom()) - eden) * 7 / 8);
     }
     // A full collection starts early, to leave room for what is allocated while it marks.
@@ -527,12 +530,14 @@ size_t VMGroup::goalOfMarking(size_t bytesToMark) const
 
 void VMGroup::decideWhetherEventsAreServed()
 {
-    constexpr size_t fewestWaits = 32;
-    constexpr Seconds longestTimeBetweenWaits = 20_ms;
+    constexpr size_t fewestEvents = 32;
+    constexpr Seconds longestTimeBetweenEvents = 20_ms;
     for (VMGroupMember* member : m_members)
-        m_waitsForEvents += std::exchange(member->numberOfWaitsForEvents, 0);
-    if (m_waitsForEvents >= fewestWaits) {
-        if (m_startOfPause - std::exchange(m_startOfCountOfWaits, m_startOfPause) < longestTimeBetweenWaits * std::exchange(m_waitsForEvents, 0))
+        m_numberOfEvents += std::exchange(member->numberOfEvents, 0);
+    if (m_numberOfEvents >= fewestEvents) {
+        // A server may have been idle for hours before these came.
+        Seconds time = std::min(m_startOfPause - std::exchange(m_startOfCountOfEvents, m_startOfPause), 10_s);
+        if (time < longestTimeBetweenEvents * std::exchange(m_numberOfEvents, 0))
             m_endOfServingEvents = m_startOfPause + 5_s;
     }
     m_servesEvents = m_hasThreads && m_startOfPause < m_endOfServingEvents;
