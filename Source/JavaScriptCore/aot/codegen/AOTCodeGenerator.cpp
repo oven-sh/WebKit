@@ -53,6 +53,7 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
+
 static constexpr unsigned longestWayUpSinglePredecessors = 8;
 static constexpr unsigned longestWayUpDominators = 32;
 static constexpr BlockID enteredOtherwise = BlockID(BlockID::hashTableDeletedIndex);
@@ -161,6 +162,7 @@ GenerationResult CodeGenerator::run()
     if (!m_checksEffects && BigIntValues::mayGoAroundLoops(code(), order()))
         emitter<OperatorEmitter>().bigIntValues();
     emitter<EntryEmitter>().generateEntries();
+    prepareScopesOfJoins();
     for (size_t position = 0; position < m_order.size(); ++position) {
         if (m_hasFailed)
             return GenerationResult::Failed;
@@ -336,6 +338,8 @@ GenerationResult CodeGenerator::run()
             if (m_hasFailed)
                 return GenerationResult::Failed;
         }
+        if (m_joinsInheritScopes)
+            m_scopeOfDominator = findScopeOfDominator(position);
         [[clang::always_inline]] generateBlock(id, block);
         new (NotNull, &m_scopeAtEndOfBlock[id.index()]) ScopeFork(m_out.forkScope());
     }
@@ -4023,11 +4027,15 @@ void CodeGenerator::generateBlock(BlockID id, const Block& block)
     m_cachedHandler = handlerEdgeOf(id, block);
     if (m_followsNumbersOutOfBytes)
         m_blocksBegun.quickSet(id.index());
+    const ScopeFork* scopeOfDominator = std::exchange(m_scopeOfDominator, nullptr);
     if (std::exchange(m_nextBlockGoesOnHere, false))
         RELEASE_ASSERT(blockFor(id) == m_out.m_block && currentBlockIsOpen());
-    else if (BlockID predecessor = m_singlePredecessors[id.index()]; !predecessor)
-        m_out.appendTo(blockFor(id));
-    else if (!m_blocksWithOtherJumps.get(id.index())) [[likely]]
+    else if (BlockID predecessor = m_singlePredecessors[id.index()]; !predecessor) {
+        if (scopeOfDominator)
+            m_out.appendToDominated(blockFor(id), *scopeOfDominator);
+        else
+            m_out.appendTo(blockFor(id));
+    } else if (!m_blocksWithOtherJumps.get(id.index())) [[likely]]
         m_out.appendToSuccessor(blockFor(id), m_scopeAtEndOfBlock[predecessor.index()]);
     else if (RowGuard* guard = findGuardContinuingIn(id); guard && m_out.canRestoreScope(guard->scope))
         m_out.appendToJoin(blockFor(id), guard->scope);
@@ -4152,7 +4160,48 @@ void CodeGenerator::generateBlock(BlockID id, const Block& block)
         endElementMoves(moves);
     if (m_interleaving && block.terminator.kind == TerminatorKind::Branch) [[unlikely]]
         beginInterleavedOperation(block.terminator.conditionOperand(), code().at(block.terminator.conditionOperand()));
+    if (m_joinsInheritScopes)
+        new (NotNull, &m_scopesInFrontOfTerminators[id.index()]) ScopeFork(m_out.forkScope());
     generateTerminator(id, block, testWaitsForBranch);
+}
+
+void CodeGenerator::prepareScopesOfJoins()
+{
+    m_hasLookedForAccessesToSameView = false;
+    m_someAccessIsFollowedByOneToSameView = false;
+    m_joinsInheritScopes = !m_waysIntoJoins.isEmpty() && !m_keepsValuesInHeapFrame && !m_rows && !m_kindsTried && code().opcodesOfValues().contains(Opcode::GetTypedArrayElement) && someAccessIsFollowedByOneToSameView();
+    if (!m_joinsInheritScopes)
+        return;
+    if (m_dominatorsByPlace.empty())
+        findDominators();
+    m_scopeOfDominator = nullptr;
+    m_endOfBlocksOutOfReach = 0;
+    m_scopesInFrontOfTerminators = allocateZeroedSpan<ScopeFork>(m_proc.arena(), code().numberOfBlocks());
+    m_blocksEnteredFromBehind = BitVector(code().numberOfBlocks());
+    for (const WayIntoBlock& way : m_waysIntoJoins) {
+        if (way.from && m_places[way.from.index()] >= m_places[way.to.index()])
+            m_blocksEnteredFromBehind.quickSet(way.to.index());
+    }
+}
+
+const ScopeFork* CodeGenerator::findScopeOfDominator(size_t position)
+{
+    BlockID id = m_order[position];
+    const Block& block = code().at(id);
+    bool isEnteredAsCodeDoesNotSay = block.isLoopHead || block.isEntry || block.isHandlerBlock() || block.subject || m_blocksWithOtherJumps.get(id.index()) || m_blocksEnteredFromBehind.quickGet(id.index()) || !m_loopExits.isEmpty();
+    if (isEnteredAsCodeDoesNotSay) {
+        bool goesRound = block.isLoopHead || m_blocksEnteredFromBehind.quickGet(id.index());
+        m_endOfBlocksOutOfReach = position + goesRound;
+        return nullptr;
+    }
+    uint32_t placeOfDominator = m_dominatorsByPlace[m_places[id.index()]];
+    if (placeOfDominator <= m_endOfBlocksOutOfReach)
+        return nullptr;
+    BlockID dominator = m_order[placeOfDominator - 1];
+    if (code().at(dominator).isInLoop && !block.isInLoop)
+        return nullptr;
+    const ScopeFork& scope = m_scopesInFrontOfTerminators[dominator.index()];
+    return scope.block && !scope.mark.numberOfSuspendedBlocks && m_out.canRestoreScope(scope) ? &scope : nullptr;
 }
 
 void CodeGenerator::enterBlockOfBodyWithHeapFrame(BlockID id, const Block& block)
@@ -5436,26 +5485,32 @@ std::optional<TypedArrayType> CodeGenerator::kindOfViewFoundInFrontOfTurnsLaidOu
     return std::ranges::contains(m_viewsAskedForKindInFrontOfTurnsLaidOut, view) ? std::optional(m_kindOfViewFoundInFrontOfTurnsLaidOut) : std::nullopt;
 }
 
-bool CodeGenerator::accessesViewRepeatedly(ValueID access)
+bool CodeGenerator::someAccessIsFollowedByOneToSameView()
 {
     static constexpr OpcodeSet accesses { Opcode::GetTypedArrayElement, Opcode::PutTypedArrayElement };
-    static constexpr size_t mostViews = 8;
-    if (BlockID block = code().blockOf(access); std::exchange(m_blockOfViewAccesses, block) != block) {
-        m_viewsAccessed.shrink(0);
-        m_viewsAccessedRepeatedly.shrink(0);
-        for (ValueID id : code().valuesOf(block)) {
-            const Operation& operation = code().at(id);
-            if (!accesses.contains(operation.opcode) || operation.isInsideView() || !operation.lengthOperands().empty())
-                continue;
-            ValueID view = operation.viewOperand();
-            if (m_viewsAccessed.contains(view)) {
-                if (!m_viewsAccessedRepeatedly.contains(view))
-                    m_viewsAccessedRepeatedly.append(view);
-            } else if (m_viewsAccessed.size() < mostViews)
-                m_viewsAccessed.append(view);
+    if (!std::exchange(m_hasLookedForAccessesToSameView, true)) {
+        m_accessesFollowedByOneToSameView = BitVector(code().numberOfValues());
+        HashMap<uint32_t, ValueID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> lastAccesses;
+        for (BlockID block : m_order) {
+            for (ValueID id : code().valuesOf(block)) {
+                const Operation& operation = code().at(id);
+                if (!accesses.contains(operation.opcode) || operation.isInsideView() || !operation.lengthOperands().empty())
+                    continue;
+                ValueID& last = lastAccesses.add(operation.viewOperand().index(), ValueID()).iterator->value;
+                if (last && blockDominates(code().blockOf(last), block)) {
+                    m_accessesFollowedByOneToSameView.quickSet(last.index());
+                    m_someAccessIsFollowedByOneToSameView = true;
+                }
+                last = id;
+            }
         }
     }
-    return m_viewsAccessedRepeatedly.contains(code().at(access).viewOperand());
+    return m_someAccessIsFollowedByOneToSameView;
+}
+
+bool CodeGenerator::isFollowedByAccessToSameView(ValueID access)
+{
+    return someAccessIsFollowedByOneToSameView() && m_accessesFollowedByOneToSameView.quickGet(access.index());
 }
 
 LValue CodeGenerator::numberOfInteger(LValue integer)
