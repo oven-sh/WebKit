@@ -280,6 +280,7 @@ private:
     bool tryShareValue(ValueID earlier, ValueID later);
     bool followsTestOfItsPlace(ValueID read) const;
     void keepReadsInOrder();
+    void findWhatIsRemembered(const BitVector& turn, std::span<const ValueID> sharedAccesses);
 
     Bursts& m_bursts;
     const Program& m_program;
@@ -579,6 +580,8 @@ void BurstChecker::findWhatIsWatched(ValueID guard)
         partOf(read).isWatched = true;
     }
     partOf(guard).watched = WTF::move(watched);
+    if (m_burst.loadsInPlace)
+        findWhatIsRemembered(turn, shared.span());
 }
 
 // Those that the list of a read, or of a test that has passed, can have. A list keeps its kind while it is held.
@@ -710,6 +713,42 @@ bool BurstChecker::followsTestOfItsPlace(ValueID read) const
         block = m_code.at(edge).from;
     }
     return false;
+}
+
+// Only the load of `a[i]` has to be made in each turn, and not `Math.exp(a[i])`. A wrong guess here only costs time.
+void BurstChecker::findWhatIsRemembered(const BitVector& turn, std::span<const ValueID> sharedAccesses)
+{
+    static constexpr std::array dearFunctions { InlineBuiltin::MathFunction, InlineBuiltin::MathHypot, InlineBuiltin::MathPow, InlineBuiltin::MathSqrt };
+    static constexpr OpcodeSet dearOperators { Opcode::Div, Opcode::Pow };
+    static constexpr std::array numbers { Representation::Double, Representation::Int32, Representation::Int64 };
+    auto isStored = [&](ValueID load) {
+        return std::ranges::any_of(sharedAccesses, [&](ValueID store) {
+            if (!accessOf(store).writes.overlaps(accessOf(load).reads))
+                return false;
+            return Bursts::accessesOfHeldLists.contains(m_code.at(store).opcode) ? haveSameName(placeOf(store), placeOf(load)) : rootOf(m_code.at(store).operand(0)) == placeOf(load).holder;
+        });
+    };
+    Vector<ValueID> values;
+    for (size_t block : turn)
+        values.append(valuesOf(BlockID(block)));
+    std::ranges::sort(values);
+    BitVector steady;
+    for (ValueID id : values) {
+        const Operation& operation = m_code.at(id);
+        bool isSteady = operation.traits().isPure() || (operation.hasSharedMark() && Bursts::loadsOfPlaces.contains(operation.opcode) && !isStored(id));
+        bool takesLoad = false;
+        bool takesNumbers = true;
+        operation.forEachChild([&](ValueID operand) {
+            takesLoad |= steady.get(operand.index());
+            isSteady &= m_code.isConstant(operand) || steady.get(operand.index()) || !turn.get(m_code.blockOf(operand).index());
+            const Operation& given = m_code.at(operand);
+            takesNumbers &= m_code.isConstant(operand) || std::ranges::contains(numbers, given.representation) || (given.opcode == Opcode::GetArrayElement && given.representation == Representation::OptionalDouble);
+        });
+        steady.set(id.index(), isSteady);
+        bool isDear = operation.opcode == Opcode::CallInline ? std::ranges::contains(dearFunctions, operation.inlineBuiltin()) : dearOperators.contains(operation.opcode) && operation.form() == OperatorForm::Numbers;
+        if (isSteady && isDear && takesLoad && takesNumbers && operation.representation == Representation::Double && !std::exchange(partOf(id).remembersResult, true))
+            partOf(m_burst.begin).remembered.append(id);
+    }
 }
 
 // A place may be read under two names. No read may then give the value of a load that is older than that of an earlier read.
@@ -952,9 +991,13 @@ String BurstChecker::findFault(LocationMasks& aliased)
     return m_fault;
 }
 
-void Bursts::countUsesByAliases(Code& code) const
+void Bursts::countAddedUses(Code& code) const
 {
     for (const auto& [index, part] : m_parts) {
+        if (part.remembersResult) {
+            code.countUseBehindSweep(ValueID(index));
+            code.at(ValueID(index)).forEachChild([&](ValueID operand) { code.countUseBehindSweep(operand); });
+        }
         if (!part.givesValueToAliases && part.aliases.isEmpty())
             continue;
         const Operation& read = code.at(ValueID(index));

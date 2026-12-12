@@ -56,6 +56,8 @@ public:
         bool isInTurn { false };
         bool isWatched { false };
         bool followsTestOfItsPlace { false }; // No other load lies between, so it may take the word of that test.
+        bool remembersResult { false }; // It is computed again only if an operand differs from the last one.
+        Vector<ValueID> remembered; // Of a BeginBurst.
         bool givesValueToAliases { false };
         Vector<ValueID> aliases; // Earlier reads whose values are still in use. If one is of the same place, this one takes its value.
         uint8_t numberOfSlots { 0 }; // Of an EndBurst.
@@ -86,6 +88,7 @@ public:
         Vector<ValueID> undoingStores { };
         Vector<std::pair<ValueID, ValueID>> listsThatMustDiffer { };
         Vector<Read> readsOfTurn { }; // As the program orders them.
+        bool loadsInPlace { false };
         bool tellsListsApart { false }; // Loading its numbers in place has made no burst.
     };
 
@@ -97,7 +100,7 @@ public:
     bool delayUndoableStores(Code&, Burst&);
     // `aliased` gets the places that could show an older value after a newer one, if that is the only fault.
     String findFault(const Program&, const Plan&, TypeArena&, const Code&, const Burst&, LocationMasks& aliased);
-    void countUsesByAliases(Code&) const;
+    void countAddedUses(Code&) const;
 
 private:
     friend class BurstChecker;
