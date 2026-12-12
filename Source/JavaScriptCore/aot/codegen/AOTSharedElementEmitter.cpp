@@ -13,6 +13,7 @@
 #include "AOTBuiltinCallEmitter.h"
 #include "AOTBurstEmitter.h"
 #include "AOTClosuresLent.h"
+#include "AOTCompactTable.h"
 #include "AOTConstantEmitter.h"
 #include "AOTConversionEmitter.h"
 #include "AOTElementAccessEmitter.h"
@@ -30,6 +31,7 @@
 #include "AOTStubsSharedProperties.h"
 #include "AOTSweep.h"
 #include "AllowMacroScratchRegisterUsage.h"
+#include "JSMap.h"
 #include "RegExpObject.h"
 #include "VMGroup.h"
 #include <wtf/text/MakeString.h>
@@ -645,6 +647,39 @@ Boxed SharedElementEmitter::tableOf(const ValueContext& value)
     return join.finish();
 }
 
+// What CompactTable::reserveForAdditions() does to a collection without a table. Once it has one, the same word counts deleted entries.
+void SharedElementEmitter::reserveTableCapacity(const ValueContext& value)
+{
+    if (!hasFormOfOwner(value))
+        return;
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    CellPointer collection = in<CellPointer>(value->tableOperand());
+    Boxed source = in<Boxed>(value->sourceOperand());
+    LBasicBlock done = newBlock();
+    branchUnless(isCellAndNotEmpty(source), done);
+    LValue capacity = loadWithoutLock({ source.value() }, done, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        const GPRReg length = params[0].gpr();
+        const CCallHelpers::TrustedImm32 largest(CompactTable::minUsedToShrink * CompactTable::largestStepInLoop);
+        emitLoadLengthIfSharedArray(jit, params[1].gpr(), params.gpScratch(0), length, failed);
+        failed.append(jit.branch32(CCallHelpers::BelowOrEqual, length, CCallHelpers::TrustedImm32(CompactTable::initialCapacity)));
+        CCallHelpers::Jump isShort = jit.branch32(CCallHelpers::BelowOrEqual, length, largest);
+        jit.move(largest, length);
+        isShort.link(&jit);
+    });
+    LBasicBlock leaves = newBlock();
+    inSectionOfOwner(Ownership::Owned::Cell, std::array { collection.value(), capacity }, leaves, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        const GPRReg collection = params[1].gpr();
+        failed.append(jit.branchIfNotType(collection, JSTypeRange { JSMapType, JSSetType }));
+        failed.append(jit.branchTestPtr(CCallHelpers::NonZero, CCallHelpers::Address(collection, JSMap::offsetOfStorage())));
+        jit.store32(params[2].gpr(), CCallHelpers::Address(collection, JSMap::offsetOfDeletedPrefix()));
+    });
+    m_out.jump(leaves);
+    m_out.appendTo(leaves);
+    endSection();
+    m_out.jump(done);
+    m_out.appendTo(done);
+}
+
 bool SharedElementEmitter::sharesRegExpMadeBy(const OperationContext& context) const
 {
     Origin origin = context.origin();
@@ -939,6 +974,8 @@ void SharedElementEmitter::generate(const ValueContext& value)
     auto array = [&] { return in<CellPointer>(value->arrayOperand()); };
     auto appendSource = [&](RuntimeOperation operation) { callVoidOperation(value, operation, { array(), in<CellPointer>(value->sourceOperand()) }); };
 
+    if (opcode == Opcode::ReserveTableCapacity)
+        return reserveTableCapacity(value);
     if (hints.contains(opcode) || tryAppendUnderOneLock(value))
         return;
 

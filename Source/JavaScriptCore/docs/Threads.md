@@ -297,6 +297,7 @@ and outgrown buffers stay, so a reader that loads the capacity first stays insid
 
 Compiled code finds a short substring by its characters, and `map.get(text.slice(a, b))` makes no string. The stub returns the value, since a
 place in the table means nothing once it has let go. A substring cannot count its own hits, so a thread resolves the key of one hit in 127.
+Any other short rope is written to the stack first, so that the search alone is in the section, and resolved afterwards.
 
 A `WeakRef` has room for the job of one thread, the one that made it. Any other thread keeps the targets it has read in a set of its
 own until its job ends. A `FinalizationRegistry` calls back on the thread that made it, and on the main thread once that has ended.
@@ -460,7 +461,7 @@ Where the library tests for an element and then reads it unchecked, as `map()` a
 the storage is kept over a callback. The entries of `indexOf()`, `includes()`, `slice()`, `shift()`, `unshift()`, `reverse()` and `splice()` are
 stubs that lock, and that of `concat()` is one section. `sort()` of a few flat strings is one step under the lock. With `(a, b) => a - b` it sorts a copy and puts that back, as with any comparator.
 Others find, insert and delete keys of a `Map` or a `Set` under the lock. A step through one takes no lock, and looks afterwards whether the table is unlocked and live.
-Only the first locks, to mark the table as walked. The step of an iterator object locks the iterator, and reads what that walks without a lock.
+Only the first locks, to mark the table as walked. So the owner can `clear()` a table in a section until then. The step of an iterator object locks the iterator, and reads what that walks without a lock.
 Spread, destructuring and calls with a list use the stubs for one thread, with one operand locked (`LockOfOperand`). The other has to be a literal that no other thread has.
 `f(...list)` makes no copy: the stub of the call locks the list, and lets go before it calls.
 Everything else is left to an operation or

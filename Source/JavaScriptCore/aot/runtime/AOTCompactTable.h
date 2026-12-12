@@ -175,6 +175,8 @@ public:
     static CompactTable* tableOf(JSObject* owner);
     // If the tag of the owner allows it. The value is empty for a key that is absent.
     static std::optional<JSValue> tryFindSubstringWithoutLock(Instance&, JSObject* owner, const JSRopeString&);
+    static std::optional<JSValue> tryFindRopeOfPartsWithoutLock(Instance&, JSObject* owner, JSRopeString&);
+    static bool tryClearWithoutLock(Instance&, JSObject* owner);
     static bool tryClearInPlace(JSObject* owner);
     static CompactTable* createInImage(VM&, State&, const TableInImage&);
     static JSSet* createSetInImage(JSGlobalObject*, State&, const TableInImage&);
@@ -694,6 +696,8 @@ private:
     void giveBackPagesBehind(size_t offset);
     static void shrink(JSGlobalObject*, JSObject* owner);
     void skipObsoleteSuccessors();
+    bool canBeEmptiedInPlace() const { return !(m_keysShiftAndFlags & wasWalked) && m_capacity <= maxCapacityEmptiedByClear; }
+    void clearCountsAndIndex();
     void removeAllEntries();
     bool tryCompactInPlace(VM&, JSObject* owner);
 

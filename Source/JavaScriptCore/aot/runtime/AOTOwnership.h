@@ -96,6 +96,17 @@ ALWAYS_INLINE bool tryBeginSectionToRead(OwnershipWords& words, JSCell* cell)
     return false;
 }
 
+// The same in place of a CellLocker.
+ALWAYS_INLINE bool tryBeginSectionAsOwner(OwnershipWords& words, JSCell* cell)
+{
+    beginSection(words, cell);
+    uint32_t header = headerOf(ThreadLocks::wordOf(cell)).load(std::memory_order_relaxed);
+    if ((header & (tagMask | lockBits)) == WTF::atomicLoad<MemoryOrder::Relaxed>(&words.owned)) [[likely]]
+        return true;
+    endSection(words);
+    return false;
+}
+
 // A stub calls this, with no lock and outside of any section, if the tag keeps it from locking, and for a sample of its other locks.
 void review(Instance*);
 
