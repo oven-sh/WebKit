@@ -742,7 +742,8 @@ static ALWAYS_INLINE JSValue valueAfterSimpleAtomic(PropertyAtomic operation, JS
 // For generateTryAtomicOnField().
 static ALWAYS_INLINE void rememberAtomicField(AOT::State& state, const AOT::Object& object, JSCell* key, const AOT::FieldData& field)
 {
-    auto& table = state.instance.vm->aotState().atomicFields;
+    std::span table = unsafeMakeSpan(state.instance.ownership.atomicFields, AOT::AtomicField::numberInTable);
+    const bool isNarrow = field.slot.representation() == AOT::SlotRepresentation::OptionalInt32;
     uint32_t structureID = object.structureID().decontaminate().bits();
     const size_t first = (structureID ^ std::bit_cast<uintptr_t>(key)) / sizeof(table[0]) % table.size();
     size_t index = first;
@@ -751,14 +752,14 @@ static ALWAYS_INLINE void rememberAtomicField(AOT::State& state, const AOT::Obje
             return;
     }
     auto accepts = [&](int32_t bound) { return !!state.objects->layouts.accept(field, jsNumber(bound)); };
-    if (!object.layout().hasSharedStoresInCode || field.attributes() & PropertyAttribute::ReadOnly || !accepts(INT32_MIN) || !accepts(INT32_MAX))
+    if (!object.layout().hasSharedStoresInCode || field.attributes() & PropertyAttribute::ReadOnly || !accepts(isNarrow ? AOT::minInlineInt32 : INT32_MIN) || !accepts(INT32_MAX))
         return;
-    // A search ends at an empty entry, so one has to stay.
-    if (std::ranges::count(table, nullptr, &AOT::VMState::AtomicField::key) == 1) {
-        table = { };
+    // A search ends at an empty entry.
+    if (static_cast<size_t>(std::ranges::count(table, nullptr, &AOT::AtomicField::key)) <= table.size() / 4) {
+        zeroSpan(table);
         index = first;
     }
-    table[index] = { key, structureID, field.slot.offset };
+    table[index] = { key, structureID, field.slot.offset | (isNarrow ? AOT::AtomicField::isNarrow : 0) };
 }
 
 // Like a store by compiled code, this counts on a filled slot being moved or frozen only while this thread is stopped.
@@ -802,11 +803,12 @@ static ALWAYS_INLINE JSValue tryAtomicOnSlotWithoutLock(CallFrame* callFrame, Pr
     };
     const AOT::SlotRepresentation representation = field->slot.representation();
     JSValue result;
-    if (representation == AOT::SlotRepresentation::JSValue) {
+    if (representation == AOT::SlotRepresentation::JSValue)
         result = perform(uint64_t(), AOT::SlotRepresentation::JSValue);
-        rememberAtomicField(state, *object, key.asCell(), *field);
-    } else if (unsigned width = AOT::widthOf(representation); width != sizeof(uint16_t))
+    else if (unsigned width = AOT::widthOf(representation); width != sizeof(uint16_t))
         result = width == sizeof(uint64_t) ? perform(uint64_t(), representation) : width == sizeof(uint32_t) ? perform(uint32_t(), representation) : perform(uint8_t(), representation);
+    if (representation == AOT::SlotRepresentation::JSValue || representation == AOT::SlotRepresentation::OptionalInt32)
+        rememberAtomicField(state, *object, key.asCell(), *field);
     vm.didSynchronizeWithOtherThreads();
     vm.didReachSynchronizationPoint();
     return result;
