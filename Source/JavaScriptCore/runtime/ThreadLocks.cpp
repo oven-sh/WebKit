@@ -13,12 +13,14 @@
 #include "EnsureStillAliveHere.h"
 #include "JSCInlines.h"
 #include "LoopHolds.h"
+#include "ThreadPlatform.h"
 #include "VMGroup.h"
+#include <cerrno>
 #include <thread>
-#include <wtf/Condition.h>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/DoublyLinkedList.h>
 #include <wtf/NeverDestroyed.h>
+#include <wtf/SetForScope.h>
 #include <wtf/ThreadSpecific.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -332,6 +334,31 @@ enum class MayStayAway : bool { No, Yes };
 
 static constexpr bool isTakenInTurns(Kind kind) { return kind == Kind::SharedCell || kind == Kind::Cell; }
 
+// On Windows, WTF::Condition spins through a wait of up to a millisecond, on a core that the holder may need.
+// This one is notified under the lock, and can wake up for no reason.
+class ConditionOfOneWaiter {
+public:
+    void waitFor(Lock& lock, Seconds timeout) WTF_REQUIRES_LOCK(lock)
+    {
+        SetForScope keepErrno { errno, 0 };
+        m_isNotified.store(0);
+        lock.unlock();
+        m_isNotified.sleepIf(0, timeout);
+        lock.lock();
+    }
+
+    void waitUntil(Lock& lock, MonotonicTime time) WTF_REQUIRES_LOCK(lock) { waitFor(lock, time - MonotonicTime::now()); }
+
+    void notifyOne()
+    {
+        if (!m_isNotified.exchange(1))
+            m_isNotified.wake();
+    }
+
+private:
+    ThreadPlatform::Futex m_isNotified { 0 };
+};
+
 // A thread that has given up spinning. Its entries do not change while it is on the list, but under the list's lock.
 struct Waiter : DoublyLinkedListNode<Waiter> {
     Waiter(Entry& entry, Kind kind, Awaited awaited)
@@ -357,7 +384,7 @@ struct Waiter : DoublyLinkedListNode<Waiter> {
     bool hasTurn { false };
     MonotonicTime endOfOtherTurn;
     unsigned numberOfBorrowers { 0 };
-    Condition condition;
+    ConditionOfOneWaiter condition;
     Waiter* m_prev { nullptr };
     Waiter* m_next { nullptr };
 };
@@ -481,7 +508,7 @@ public:
                 other->endOfOtherTurn = end;
         }
         if (mayStayAway == MayStayAway::Yes && !Thread::mayBeGCThread() && !isInLoopWithHolds())
-            Condition().waitUntil(m_lock, end);
+            ConditionOfOneWaiter().waitUntil(m_lock, end);
     }
 
     void repayLoans(Word& word)
