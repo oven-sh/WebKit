@@ -1737,6 +1737,26 @@ public:
     std::optional<uint32_t> findPassedPosition(FunctionID, const BodyIndex&, ValueID) const;
     StringID findPassedText(const CallsInSight&, size_t call, uint32_t position) const;
     FlowNodeID findPassedNode(FunctionID callee, const CallsInSight&, size_t call, uint32_t position) const;
+    struct StoreUnderParameter {
+        uint32_t access { 0 };
+        uint32_t keyPosition { 0 };
+        std::optional<uint32_t> valuePosition;
+        Vector<uint32_t, 1> callsThatPassOn;
+    };
+    using StoresUnderParameters = Vector<StoreUnderParameter, 1>;
+    struct CallsPassingNames {
+        Vector<std::pair<FunctionID, uint32_t>> calls;
+        bool someNameIsUnknown { false };
+    };
+    bool mayStoreUnderParameter(FunctionID function) const { return m_functionsStoringUnderParameters.quickGet(function.index()); }
+    const StoresUnderParameters& storesUnderParametersOf(FunctionID) const LIFETIME_BOUND;
+    const StoreUnderParameter* findStoreUnderParameter(FunctionID, uint32_t access) const LIFETIME_BOUND;
+    CallsPassingNames callsPassingNamesTo(FunctionID) const;
+    void passNames(FunctionID callee, FunctionID caller, uint32_t call);
+    PropertyKeyID findNamePassedAt(FunctionID caller, uint32_t call, uint32_t position) const;
+    FlowNodeID findNodePassedAt(FunctionID callee, FunctionID caller, uint32_t call, uint32_t position) const;
+    bool passesOnItsParameters(FunctionID, const StoreUnderParameter&, uint32_t call) const;
+    bool holdsTextsAlone(const LinkType& key) const;
     bool appendTextsOfParameter(FunctionID, const BodyIndex&, ValueID key, Vector<StringID, 8>&) const;
     bool readsUnderIndex(FunctionID, BodyValue element) const;
     bool appendTextsOfElement(FunctionID, const BodyIndex&, BodyValue element, Vector<StringID, 8>&) const;
@@ -2520,6 +2540,7 @@ private:
     void readCalledHelpers(FunctionID);
     LayoutID classOfHolder(FunctionID) const;
     BitVector m_prototypeHelperCandidates;
+    BitVector m_functionsStoringUnderParameters;
     HashMap<uint32_t, std::unique_ptr<PrototypeHelper>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_prototypeHelpers;
     Vector<std::unique_ptr<PrototypeHelperCall>> m_prototypeHelperCalls;
     HashSet<std::pair<uint32_t, uint32_t>> m_prototypeHelperCallsListed;
@@ -3028,6 +3049,12 @@ private:
     mutable Lock m_lockOfCallsInSight;
     mutable HashMap<uint32_t, std::unique_ptr<CallsInSight>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_callsInSight WTF_GUARDED_BY_LOCK(m_lockOfCallsInSight);
     mutable HashMap<uint32_t, std::unique_ptr<CallsInBody>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_callsInBodies WTF_GUARDED_BY_LOCK(m_lockOfCallsInSight);
+    mutable HashMap<uint32_t, std::unique_ptr<StoresUnderParameters>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_storesUnderParameters WTF_GUARDED_BY_LOCK(m_lockOfCallsInSight);
+    struct NamesPassed {
+        HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> known;
+        CallsPassingNames calls;
+    };
+    HashMap<uint32_t, std::unique_ptr<NamesPassed>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_namesPassed WTF_GUARDED_BY_LOCK(m_lockOfCallsInSight);
     mutable HashMap<uint32_t, std::unique_ptr<ClosuresInBody>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_closuresInBodies WTF_GUARDED_BY_LOCK(m_lockOfCallsInSight);
     mutable HashMap<uint32_t, Vector<BlockID>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_blocksBehindTestsByCalls WTF_GUARDED_BY_LOCK(m_lockOfCallsInSight);
     mutable std::once_flag m_exportedVariablesAreListed;

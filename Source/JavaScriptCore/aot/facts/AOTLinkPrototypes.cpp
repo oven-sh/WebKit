@@ -117,6 +117,17 @@ void LinkFlow::indexConstructorFunctions()
     for (uint32_t index : helperCandidates)
         m_prototypeHelperCandidates.quickSet(index);
 
+    m_functionsStoringUnderParameters.ensureSize(program.functions.size());
+    if (!program.admitsReplacedBuiltins) {
+        for (uint32_t index : findIndicesInParallel(build.parallelLoops(), static_cast<unsigned>(program.functions.size()), [&](unsigned index) {
+            const ThinSummary& summary = summaries.at(FunctionID(index));
+            return std::ranges::any_of(summary.accesses, [&](const SummaryAccess& access) {
+                return access.kind == SummaryAccess::Kind::Store && !access.key && access.keyNode != noSummaryNode && summary.nodes[access.keyNode].kind == SummaryNode::Kind::Parameter;
+            });
+        }))
+            m_functionsStoringUnderParameters.quickSet(index);
+    }
+
     BitVector classesWithFollowedPrototypes = findClassesWithFollowedPrototypes();
     for (size_t index = 0; index < numberOfLayouts; ++index) {
         if (!m_layoutsOfConstructorFunctions.quickGet(index) && !classesWithFollowedPrototypes.quickGet(index))

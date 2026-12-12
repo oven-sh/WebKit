@@ -174,6 +174,7 @@ public:
 
     void resolve();
     void resolveMemberOfSharedAccess();
+    void storeNamePassedAt(const LinkFlow::StoreUnderParameter&, FunctionID caller, uint32_t call);
 
 private:
     using Kind = SummaryAccess::Kind;
@@ -209,6 +210,7 @@ private:
     bool storesUnderCallbackKeys(const LinkType& subject);
     bool accessesListedNames(const LinkType& subject);
     bool accessesPassedNames();
+    bool storesNamesPassedByCalls();
     FlowNodeID findGatheredArguments() const;
     void readGatheredArguments();
     bool holdsValueUnderKey(const BodyIndex&, const BodyOperation<Opcode::ElemSet>&, const LinkFlow::ListedObject&) const;
@@ -2062,6 +2064,218 @@ FlowNodeID LinkFlow::findPassedNode(FunctionID callee, const CallsInSight& found
     return node == noSummaryNode ? FlowNodeID() : nodeOf(found.caller, node);
 }
 
+static LinkFlow::StoresUnderParameters listStoresUnderParametersForLinkAccesses(const LinkFlow& flow, FunctionID id)
+{
+    LinkFlow::StoresUnderParameters found;
+    const Function& record = flow.program.at(id);
+    const ThinSummary& summary = flow.summaries.at(id);
+    bool isPlain = (record.kind == FunctionKind::Plain || record.kind == FunctionKind::Arrow || record.kind == FunctionKind::Method) && !record.isCoroutine() && !record.hasAny({ FunctionFlags::HasRestParameter, FunctionFlags::HasHiddenRest });
+    const BodyIndex* index = isPlain && !flow.testRuns().isTestRun() && !summary.has(SummaryTrait::UsesArguments) && !summary.has(SummaryTrait::HasDirectEval) ? bodiesLookedAt(flow.looks).find(id) : nullptr;
+    if (!index)
+        return found;
+
+    auto comesFromParameter = [&](ValueID value, std::optional<uint32_t>& position, Vector<ValueID, 2>& calls) {
+        static constexpr size_t mostValues = 16;
+        Vector<ValueID, 8> left { value };
+        Vector<ValueID, mostValues> seen;
+        while (!left.isEmpty()) {
+            ValueID current = left.takeLast();
+            current = current ? index->stripCasts(current) : ValueID();
+            if (!current || seen.size() == mostValues)
+                return false;
+            if (seen.contains(current))
+                continue;
+            seen.append(current);
+            if (std::optional<uint32_t> passed = flow.findPassedPosition(id, *index, current)) {
+                if (position && position != passed)
+                    return false;
+                position = passed;
+                continue;
+            }
+            if (!index->isParameter(current)) {
+                if (index->opcodeOf(current) != Opcode::Call)
+                    return false;
+                calls.appendIfNotContains(current);
+                continue;
+            }
+            if (ValueID narrowed = index->valueNarrowedInto(current)) {
+                left.append(narrowed);
+                continue;
+            }
+            BlockID block = index->blockOf(current);
+            if (block == entryBlock || index->isEnteredByHandlerEdge(block))
+                return false;
+            uint32_t place = current.index() - index->block(block).parameter(0).index();
+            for (BlockID before : index->blocksInDominatorOrder()) {
+                for (BodyTarget target : index->terminator(before).targets()) {
+                    if (target.block() != block)
+                        continue;
+                    if (place >= target.arguments().size())
+                        return false;
+                    left.append(target.arguments()[place]);
+                }
+            }
+        }
+        return position.has_value();
+    };
+    auto findCall = [&](ValueID site) -> std::optional<uint32_t> {
+        auto call = std::ranges::find(summary.calls, site, &SummaryCall::site);
+        return call == summary.calls.end() ? std::nullopt : std::optional(static_cast<uint32_t>(&*call - &*summary.calls.begin()));
+    };
+
+    for (uint32_t number = 0; number < summary.accesses.size(); ++number) {
+        const SummaryAccess& access = summary.accesses[number];
+        if (access.kind != SummaryAccess::Kind::Store || access.key || access.keyNode == noSummaryNode || access.receiver != noSummaryNode || access.isByDescriptor || access.isToContents()
+            || !access.site || index->isParameter(access.site) || index->opcodeOf(access.site) != Opcode::ElemSet)
+            continue;
+        auto store = index->value(access.site).as<Opcode::ElemSet>();
+        std::optional<uint32_t> key = flow.findPassedPosition(id, *index, store.propertyOperand());
+        if (!key)
+            continue;
+        LinkFlow::StoreUnderParameter made;
+        made.access = number;
+        made.keyPosition = *key;
+        Vector<ValueID, 2> calls;
+        std::optional<uint32_t> position;
+        if (comesFromParameter(store.valueOperand(), position, calls)) {
+            made.valuePosition = position;
+            bool handsBackParameter = calls.isEmpty() || std::ranges::all_of(index->blocksInDominatorOrder(), [&](BlockID block) {
+                auto end = index->terminator(block);
+                if (end.kind() != TerminatorKind::Return && end.kind() != TerminatorKind::ReturnCall)
+                    return true;
+                bool isParameter = false;
+                end.forEachOperand([&](ValueID operand, uint32_t) {
+                    isParameter = comesFromParameter(operand, position, calls);
+                });
+                return isParameter;
+            });
+            for (ValueID site : calls) {
+                std::optional<uint32_t> call = findCall(site);
+                if (call)
+                    made.callsThatPassOn.append(*call);
+                bool isFollowed = handsBackParameter && call && summary.calls[*call].callee == SummaryCall::Callee::Value && summary.calls[*call].subject != noSummaryNode && flow.passesOnItsParameters(id, made, *call);
+                if (!isFollowed)
+                    made.valuePosition = std::nullopt;
+            }
+            if (!made.valuePosition)
+                made.callsThatPassOn.shrink(0);
+        }
+        found.append(WTF::move(made));
+    }
+    return found;
+}
+
+const LinkFlow::StoresUnderParameters& LinkFlow::storesUnderParametersOf(FunctionID id) const
+{
+    {
+        Locker locker { m_lockOfCallsInSight };
+        if (auto known = m_storesUnderParameters.find(id.index()); known != m_storesUnderParameters.end())
+            return *known->value;
+    }
+    auto made = makeUniqueWithoutFastMallocCheck<StoresUnderParameters>(listStoresUnderParametersForLinkAccesses(*this, id));
+    Locker locker { m_lockOfCallsInSight };
+    auto added = m_storesUnderParameters.add(id.index(), nullptr);
+    if (added.isNewEntry)
+        added.iterator->value = WTF::move(made);
+    return *added.iterator->value;
+}
+
+const LinkFlow::StoreUnderParameter* LinkFlow::findStoreUnderParameter(FunctionID id, uint32_t access) const
+{
+    const StoresUnderParameters& stores = storesUnderParametersOf(id);
+    auto found = std::ranges::find(stores, access, &StoreUnderParameter::access);
+    return found == stores.end() ? nullptr : &*found;
+}
+
+LinkFlow::CallsPassingNames LinkFlow::callsPassingNamesTo(FunctionID id) const
+{
+    Locker locker { m_lockOfCallsInSight };
+    auto found = m_namesPassed.find(id.index());
+    return found == m_namesPassed.end() ? CallsPassingNames() : found->value->calls;
+}
+
+static const BodyIndex* bodyOfPlainCallForLinkAccesses(const LinkFlow& flow, FunctionID caller, uint32_t call)
+{
+    const SummaryCall& made = flow.summaries.at(caller).calls[call];
+    const BodyIndex* index = bodiesLookedAt(flow.looks).find(caller);
+    bool isPlain = index && made.site && !index->isParameter(made.site) && index->opcodeOf(made.site) == Opcode::Call && !made.isConstruction && !made.passesList && !made.isMadeByProtocol && !made.isMadeByHost;
+    return isPlain ? index : nullptr;
+}
+
+static ValueID valuePassedAtForLinkAccesses(const LinkFlow& flow, const BodyIndex& index, FunctionID caller, uint32_t call, uint32_t position)
+{
+    std::span<const ValueID> arguments = index.value(flow.summaries.at(caller).calls[call].site).as<Opcode::Call>().argumentsOperands();
+    return position < arguments.size() && arguments[position] ? index.stripCasts(arguments[position]) : ValueID();
+}
+
+PropertyKeyID LinkFlow::findNamePassedAt(FunctionID caller, uint32_t call, uint32_t position) const
+{
+    const BodyIndex* index = bodyOfPlainCallForLinkAccesses(*this, caller, call);
+    ValueID passed = index ? valuePassedAtForLinkAccesses(*this, *index, caller, call, position) : ValueID();
+    if (!passed || index->isParameter(passed) || index->opcodeOf(passed) != Opcode::String)
+        return { };
+    StringID text = index->value(passed).as<Opcode::String>().string();
+    Vector<PropertyKeyID, 8> names;
+    return appendNamesOfTexts(singleElementSpan(text), names) ? names[0] : PropertyKeyID();
+}
+
+FlowNodeID LinkFlow::findNodePassedAt(FunctionID callee, FunctionID caller, uint32_t call, uint32_t position) const
+{
+    const ThinSummary& summary = summaries.at(caller);
+    const SummaryCall& made = summary.calls[call];
+    uint32_t place = made.callee == SummaryCall::Callee::Binding ? program.at(callee).firstParameterIndex() + position : position;
+    uint32_t node = place < made.numberOfArguments ? summary.arguments[made.firstArgument + place] : noSummaryNode;
+    return node == noSummaryNode ? FlowNodeID() : nodeOf(caller, node);
+}
+
+bool LinkFlow::passesOnItsParameters(FunctionID id, const StoreUnderParameter& store, uint32_t call) const
+{
+    const BodyIndex* index = bodyOfPlainCallForLinkAccesses(*this, id, call);
+    auto isPassedOn = [&](uint32_t position) {
+        ValueID passed = valuePassedAtForLinkAccesses(*this, *index, id, call, position);
+        return passed && findPassedPosition(id, *index, passed) == position;
+    };
+    return index && isPassedOn(store.keyPosition) && (!store.valuePosition || isPassedOn(*store.valuePosition));
+}
+
+bool LinkFlow::holdsTextsAlone(const LinkType& key) const
+{
+    return !holdsObjectsForLinkAccesses(key) && !(key.primitives & ~LinkType::closed(Primitive::AnyString));
+}
+
+void LinkFlow::passNames(FunctionID callee, FunctionID caller, uint32_t call)
+{
+    const StoresUnderParameters& stores = storesUnderParametersOf(callee);
+    if (stores.isEmpty())
+        return;
+    if (caller == callee && std::ranges::all_of(stores, [&](const StoreUnderParameter& store) { return passesOnItsParameters(callee, store, call); }))
+        return;
+    bool isKnown = caller && std::ranges::all_of(stores, [&](const StoreUnderParameter& store) {
+        return findNamePassedAt(caller, call, store.keyPosition) && (!store.valuePosition || findNodePassedAt(callee, caller, call, *store.valuePosition));
+    });
+    {
+        Locker locker { m_lockOfCallsInSight };
+        NamesPassed& passed = *m_namesPassed.ensure(callee.index(), [] { return makeUniqueWithoutFastMallocCheck<NamesPassed>(); }).iterator->value;
+        if (passed.calls.someNameIsUnknown)
+            return;
+        if (!isKnown)
+            passed.calls.someNameIsUnknown = true;
+        else if (!passed.known.add(static_cast<uint64_t>(caller.index()) << 32 | call).isNewEntry)
+            return;
+        else
+            passed.calls.calls.append({ caller, call });
+    }
+    CodeAtWork codeAtWork(*this, callee);
+    PrivatePartsInLinkAccesses parts { typeObservedBefore(), m_firstFieldOfLayout, stateOfLinkAccesses() };
+    for (const StoreUnderParameter& store : stores) {
+        AccessInLinkAccesses access(*this, parts, FlowObserver { FlowObserver::Kind::MemberOfAccess, callee, store.access });
+        if (isKnown)
+            access.storeNamePassedAt(store, caller, call);
+        else
+            access.resolve();
+    }
+}
+
 bool LinkFlow::appendTextsOfParameter(FunctionID id, const BodyIndex& index, ValueID key, Vector<StringID, 8>& texts) const
 {
     std::optional<uint32_t> position = findPassedPosition(id, index, key);
@@ -2076,6 +2290,37 @@ bool LinkFlow::appendTextsOfParameter(FunctionID id, const BodyIndex& index, Val
             texts.append(text);
     }
     return !found.calls.isEmpty();
+}
+
+bool AccessInLinkAccesses::storesNamesPassedByCalls()
+{
+    if (m_access.kind != Kind::Store || m_shared || m_receiver != m_subject || !m_flow.mayStoreUnderParameter(m_function))
+        return false;
+    const LinkFlow::StoreUnderParameter* store = m_flow.findStoreUnderParameter(m_function, m_record);
+    if (!store || !m_flow.holdsTextsAlone(m_flow.typeAt(m_flow.nodeOf(m_function, m_access.keyNode))))
+        return false;
+    LinkFlow::CallsPassingNames passing = m_flow.callsPassingNamesTo(m_function);
+    if (passing.someNameIsUnknown)
+        return false;
+    for (auto [caller, call] : passing.calls)
+        storeNamePassedAt(*store, caller, call);
+    return true;
+}
+
+void AccessInLinkAccesses::storeNamePassedAt(const LinkFlow::StoreUnderParameter& store, FunctionID caller, uint32_t call)
+{
+    AccessInLinkAccesses ofCall = *this;
+    bool passesOnToItselfAlone = std::ranges::all_of(store.callsThatPassOn, [&](uint32_t inner) {
+        FlowNodeID callee = m_flow.nodeOf(m_function, m_flow.summaries.at(m_function).calls[inner].subject);
+        tellAgainOnceClimbsWhoeverTells(callee);
+        LinkType called = m_flow.typeAt(callee);
+        return called.objects == LinkType::Objects::None && called.classes == LinkType::Classes::None && !called.builtin && !called.hasUnknownObjects && !called.holdsLostBuiltins
+            && (called.functions == LinkType::Functions::None || (called.functions == LinkType::Functions::Closure && called.function == m_function));
+    });
+    if (store.valuePosition && passesOnToItselfAlone)
+        ofCall.m_value = m_flow.findNodePassedAt(m_function, caller, call, *store.valuePosition);
+    PropertyKeyID name = m_flow.findNamePassedAt(caller, call, store.keyPosition);
+    ofCall.resolveUnderNames(singleElementSpan(name));
 }
 
 bool AccessInLinkAccesses::accessesPassedNames()
@@ -2632,6 +2877,17 @@ Vector<PropertyKeyID, 8> LinkFlow::findNamesOfStore(FunctionID id, const Summary
     if (!index || index->isParameter(access.site) || index->opcodeOf(access.site) != Opcode::ElemSet)
         return names;
     ValueID key = index->value(access.site).as<Opcode::ElemSet>().propertyOperand();
+    if (mayStoreUnderParameter(id) && holdsTextsAlone(typeAt(nodeOf(id, access.keyNode)))) {
+        const StoresUnderParameters& stores = storesUnderParametersOf(id);
+        auto store = std::ranges::find(stores, access.site, [&](const StoreUnderParameter& listed) { return summaries.at(id).accesses[listed.access].site; });
+        if (CallsPassingNames passing = callsPassingNamesTo(id); store != stores.end() && !passing.someNameIsUnknown && !passing.calls.isEmpty()) {
+            for (auto [caller, call] : passing.calls)
+                names.append(findNamePassedAt(caller, call, store->keyPosition));
+            std::ranges::sort(names, { }, &PropertyKeyID::bits);
+            names.shrink(std::ranges::unique(names).begin() - names.begin());
+            return names;
+        }
+    }
     if (!mayLeaveLoopForLinkAccesses(*index, key) && !isChosenAmongTexts(*index, key))
         return names;
     for (BuiltinID row : { Builtins::ArrayPrototypeValues, Builtins::ArrayIteratorPrototypeNext, Builtins::ArrayPrototypeForEach }) {
@@ -3561,7 +3817,7 @@ void AccessInLinkAccesses::resolve()
     }
     if (!isNamed() && !readKey())
         return;
-    if (!isNamed() && !m_keyIsOnlyNumbers && accessesPassedNames())
+    if (!isNamed() && !m_keyIsOnlyNumbers && (accessesPassedNames() || storesNamesPassedByCalls()))
         return;
     if (!isNamed() && (readsOrStoresUnderTextsThatBodyWrites() || storesUnderCallbackKeys(subject) || accessesNamesFromLoop() || accessesListedNames(subject) || storesUnderAffixesOnPrototype(subject)))
         return;
