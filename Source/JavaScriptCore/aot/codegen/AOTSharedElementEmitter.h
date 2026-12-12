@@ -49,6 +49,8 @@ public:
     Boxed findElementInLine(const ValueContext&, ValueID base);
     Integer lengthOf(const OperationContext&, CellPointer array);
     Boxed findLength(const OperationContext&, Boxed receiver);
+    // The own value that an answer of a site names. The caller has found that the object has the answer's structure.
+    Boxed loadOwnValueOrElse(CellPointer object, LValue answer, LBasicBlock otherwise);
     Condition tryStoreElement(const ValueContext&, CellPointer array);
 
     // The test whose load a GetSlot can share, because nothing comes between the two.

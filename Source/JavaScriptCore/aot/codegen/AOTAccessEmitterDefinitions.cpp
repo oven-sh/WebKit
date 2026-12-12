@@ -576,7 +576,10 @@ void AccessEmitter::generateSuperGet(const ValueContext& value)
     bool standsInRareBlock = m_code.at(value.block()).frequency == BlockFrequency::Rare;
     bool isRepeated = m_generator.isInLoop(value.block());
     if (!keyIsThreadLocal && value->isShared()) {
-        Boxed found(callStub(value, findSharedById(), { base.value() }, { .numberedImmediate = NumberedImmediate { name } }).first);
+        const NameClass nameClass = m_program.nameClassOf(key);
+        const bool hasSite = !standsInRareBlock && !isSymbolOfRealm(key) && nameClass != NameClass::Length && nameClass != NameClass::LastIndex;
+        std::optional<NumberedImmediate> answers = hasSite ? answersAtSite(value, key, SiteUse::Read) : std::nullopt;
+        Boxed found(callStub(value, answers ? findSharedAtSite(false) : findSharedById(), { base.value() }, { .numberedImmediate = answers.value_or(NumberedImmediate { name }) }).first);
         define(value, either<Boxed>(isNotEmpty(found), [&] { return found; }, [&] { return readByOperation(true); }));
         return;
     }

@@ -30,6 +30,7 @@
 #include "AOTStubsSharedProperties.h"
 #include "AOTSweep.h"
 #include "AllowMacroScratchRegisterUsage.h"
+#include "CellLockAssembler.h"
 #include "RegExpObject.h"
 #include "VMGroup.h"
 #include <wtf/text/MakeString.h>
@@ -765,6 +766,25 @@ void SharedElementEmitter::didReachSynchronizationPoint()
     callWithoutSite<Condition>(RuntimeOperation::ForgetOwnLastIndices, { }, { .isOnRarePath = true });
     m_out.jump(done);
     m_out.appendTo(done);
+}
+
+Boxed SharedElementEmitter::loadOwnValueOrElse(CellPointer object, LValue answer, LBasicBlock otherwise)
+{
+    return Boxed(loadWithoutLock({ object.value(), answer }, otherwise, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        const GPRReg result = params[0].gpr();
+        const GPRReg cell = params[1].gpr();
+        const GPRReg structureAndPlace = params[2].gpr();
+        const GPRReg place = params.gpScratch(0);
+        jit.rshift64(structureAndPlace, CCallHelpers::TrustedImm32(32), place);
+        jit.move(cell, result);
+        Ordering::makeDependent32(jit, result, CCallHelpers::Address(cell, JSCell::structureIDOffset()));
+        CCallHelpers::Jump liesInCell = jit.branchTest64(CCallHelpers::PositiveOrZero, place);
+        jit.loadPtr(CCallHelpers::Address(result, JSObject::butterflyOffset()), result);
+        liesInCell.link(&jit);
+        jit.load64(CCallHelpers::BaseIndex(result, place, CCallHelpers::TimesEight), result);
+        failed.append(CellLockAssembler::branchIfLockedOrStructureChanged(jit, cell, structureAndPlace, result));
+        failed.append(jit.branchTest64(CCallHelpers::Zero, result));
+    }));
 }
 
 void SharedElementEmitter::didSynchronizeWithOtherThreads()

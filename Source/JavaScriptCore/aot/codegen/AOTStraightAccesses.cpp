@@ -126,7 +126,8 @@ static void generateFreeNameRead(StraightEmitter& emitter, const BodyValue& valu
 
 static std::optional<NumberedImmediate> answersAtSiteInStraightAccess(StraightEmitter& emitter, const BodyValue& value, PropertyKeyID key, SiteUse use)
 {
-    if (emitter.isShared(value))
+    // See AccessEmitter::readSharedProperty().
+    if (emitter.isShared(value) && (emitter.program().nameClassOf(key) == NameClass::LastIndex || namesSizeOfTables(emitter.program(), emitter.facts(), key)))
         return std::nullopt;
     const Function& function = emitter.program().at(emitter.function());
     if (liesInThread(key) || function.isModuleBody() || !value.hasPosition())
@@ -147,9 +148,10 @@ static void generatePropGet(StraightEmitter& emitter, const BodyValue& value)
     bool hasStubOfItsOwn = emitter.program().nameClassOf(key) == NameClass::Length || isSymbolOfRealmInStraightForm(emitter, key);
     const bool readsSizeOfTable = namesSizeOfTables(emitter.program(), emitter.facts(), key);
     const bool asksShapeFirst = emitter.plan().slots().someLayoutWrittenInHasField(emitter.program().at(emitter.function()).module, key);
-    const SiteUse use = !readsSizeOfTable && !asksShapeFirst && emitter.plan().slots().someLayoutHasField(key) ? SiteUse::ReadUnderNameOfField : SiteUse::Read;
+    const bool isShared = emitter.isShared(value);
+    const SiteUse use = !isShared && !readsSizeOfTable && !asksShapeFirst && emitter.plan().slots().someLayoutHasField(key) ? SiteUse::ReadUnderNameOfField : SiteUse::Read;
     if (std::optional<NumberedImmediate> answers = hasStubOfItsOwn ? std::nullopt : answersAtSiteInStraightAccess(emitter, value, key, use)) {
-        StubKey atSite = readsSizeOfTable ? readSizeOfTableAtSite() : asksShapeFirst ? readAtSite(ReceiverAtSite::IsAnyValue) : readAtSiteAskingStructureFirst(ReceiverAtSite::IsAnyValue, use);
+        StubKey atSite = isShared ? getSharedAtSite(asksShapeFirst) : readsSizeOfTable ? readSizeOfTableAtSite() : asksShapeFirst ? readAtSite(ReceiverAtSite::IsAnyValue) : readAtSiteAskingStructureFirst(ReceiverAtSite::IsAnyValue, use);
         emitter.callStub(value, atSite, { value.objectOperand() }, { .numberedImmediate = *answers });
         emitter.define(value);
         emitter.countReadThatAsksItsSite();

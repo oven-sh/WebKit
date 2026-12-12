@@ -226,12 +226,15 @@ bool AccessEmitter::isInRepeatedCallback(const ValueContext& read) const
 std::optional<NumberedImmediate> AccessEmitter::inlineReadAnswers(const ValueContext& read)
 {
     PropertyKeyID key = read->key();
-    if (read.opcode() != Opcode::PropGet || !m_generator.usesLoopForms(read.block()) || isSymbolOfRealm(key) || verifiesFastPathAnswers(key) || isErrorMessageRead(read))
+    const bool isReadByName = read.opcode() == Opcode::PropGet || (read.isShared() && read.opcode() == Opcode::GetValueAtSiteOrAbsent);
+    if (!isReadByName || !m_generator.usesLoopForms(read.block()) || isSymbolOfRealm(key) || verifiesFastPathAnswers(key) || isErrorMessageRead(read))
         return std::nullopt;
     if (m_program.nameClassOf(key) == NameClass::Length || namesSizeOfTables(m_program, m_facts, key))
         return std::nullopt;
-    if (m_plan.slots().someLayoutHasField(key) && !read->receiverIsNoObjectOfCompiledCode() && !isInRepeatedCallback(read))
+    if (m_plan.slots().someLayoutHasField(key) && !read->receiverIsNoObjectOfCompiledCode() && (read.isShared() || !isInRepeatedCallback(read)))
         return std::nullopt;
+    if (read.isShared())
+        return m_program.nameClassOf(key) == NameClass::LastIndex ? std::nullopt : answersAtSite(read, key, SiteUse::Read);
     return answersOfKeyThatIsNoSymbolOfRealm(read, key, SiteUse::Read);
 }
 
@@ -239,25 +242,29 @@ Boxed AccessEmitter::readWithInlineSiteCheck(const ValueContext& read, Boxed rec
 {
     build().statistics().count(StatisticID::SiteCachedReadsEmittedInline);
     LBasicBlock asksStub = newBlock();
-    LBasicBlock liesInCell = newBlock();
-    LBasicBlock liesInStorage = newBlock();
+    LBasicBlock liesInCell = read.isShared() ? nullptr : newBlock();
+    LBasicBlock liesInStorage = read.isShared() ? nullptr : newBlock();
     const bool someLayoutHasField = m_plan.slots().someLayoutHasField(read->key());
     const bool asksShape = someLayoutHasField && !read->receiverIsNoObjectOfCompiledCode();
     ValueID onlyUser = m_code.onlyUserOf(read.id());
-    const bool asksAbove = m_cellCageBase && onlyUser && operationAt(onlyUser).opcode == Opcode::ToBoolean;
+    const bool asksAbove = !read.isShared() && m_cellCageBase && onlyUser && operationAt(onlyUser).opcode == Opcode::ToBoolean;
     LBasicBlock hasOtherKey = asksShape || asksAbove ? newBlock() : nullptr;
     Join<Boxed> join(m_out);
     {
         Machine::DeclaredAccessesSuspension suspension(m_out);
         LValue answer = newestAnswerOfSite(receiver, receiverID, answers, asksStub, hasOtherKey);
-        LValue place = m_out.aShr(answer, 32);
-        CellPointer object = unboxCell(receiver);
-        m_out.branch(m_out.lessThan(place, m_out.int64Zero), normalEdge(liesInStorage), normalEdge(liesInCell));
-        m_out.appendToContinuation(liesInStorage);
-        join.add(Boxed(m_out.load64(m_out.baseIndex(m_heaps.root, loadField<Pointer>(object, m_heaps.JSObject_butterfly).value(), place, ScaleEight))));
+        if (read.isShared())
+            join.add(SharedElementEmitter(m_generator).loadOwnValueOrElse(unboxCell(receiver), answer, asksStub));
+        else {
+            LValue place = m_out.aShr(answer, 32);
+            CellPointer object = unboxCell(receiver);
+            m_out.branch(m_out.lessThan(place, m_out.int64Zero), normalEdge(liesInStorage), normalEdge(liesInCell));
+            m_out.appendToContinuation(liesInStorage);
+            join.add(Boxed(m_out.load64(m_out.baseIndex(m_heaps.root, loadField<Pointer>(object, m_heaps.JSObject_butterfly).value(), place, ScaleEight))));
 
-        m_out.appendTo(liesInCell);
-        join.add(Boxed(m_out.load64(m_out.baseIndex(m_heaps.root, object.value(), place, ScaleEight))));
+            m_out.appendTo(liesInCell);
+            join.add(Boxed(m_out.load64(m_out.baseIndex(m_heaps.root, object.value(), place, ScaleEight))));
+        }
         LBasicBlock mayBeAbove = hasOtherKey;
         if (asksShape) {
             mayBeAbove = asksAbove ? newBlock() : nullptr;
@@ -285,6 +292,10 @@ Boxed AccessEmitter::readWithInlineSiteCheck(const ValueContext& read, Boxed rec
     }
 
     m_out.appendTo(asksStub);
+    if (read.isShared()) {
+        join.add(readSharedProperty(read, receiver, read->key(), read.opcode() == Opcode::PropGet ? getSharedById() : findSharedById()));
+        return join.finish();
+    }
     ReceiverAtSite receiverIs = typeOf(receiverID).isObject() ? ReceiverAtSite::IsCell : ReceiverAtSite::IsAnyValue;
     StubKey stub = someLayoutHasField ? readAtSite(receiverIs) : readAtSiteAskingStructureFirst(receiverIs, SiteUse::Read, read->receiverIsNoObjectOfCompiledCode());
     join.add(Boxed(callStub(read, stub, { receiver.value() }, { .numberedImmediate = answers }).first));
@@ -1457,7 +1468,9 @@ Boxed AccessEmitter::readOffNewestAnswer(const ValueContext& value, Boxed receiv
 void AccessEmitter::generateGetValueAtSiteOrAbsent(const ValueContext& value)
 {
     if (value->isShared()) {
-        define(value, readSharedProperty(value, in<Boxed>(value->objectOperand()), value->key(), findSharedById()));
+        Boxed receiver = in<Boxed>(value->objectOperand());
+        std::optional<NumberedImmediate> answers = inlineReadAnswers(value);
+        define(value, answers ? readWithInlineSiteCheck(value, receiver, value->objectOperand(), *answers) : readSharedProperty(value, receiver, value->key(), findSharedById()));
         return;
     }
     if (LValue readInFront = m_valuesReadInFront.take(value.id().index())) {
@@ -1972,6 +1985,10 @@ Boxed AccessEmitter::readSharedMethodOrProperty(const ValueContext& read)
     Boxed receiver = in<Boxed>(read->objectOperand());
     auto readByName = [&] { return getById(read, receiver, read->key()); };
     ValueID onlyUser = m_code.onlyUserOf(read.id());
+    // A method is seldom an own value.
+    const bool isCalled = onlyUser && operationAt(onlyUser).opcode == Opcode::Call && operationAt(onlyUser).calleeOperand() == read.id();
+    if (std::optional<NumberedImmediate> answers = isCalled ? std::nullopt : inlineReadAnswers(read))
+        return readWithInlineSiteCheck(read, receiver, read->objectOperand(), *answers);
     if (!onlyUser || m_code.at(read.block()).frequency == BlockFrequency::Rare || m_program.admitsReplacedBuiltins || !hasOneInstance() || m_facts.sharing().mayRestrictObjects())
         return readByName();
     const Operation& call = operationAt(onlyUser);

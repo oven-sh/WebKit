@@ -434,6 +434,8 @@ Why the short ways of those stubs are safe:
 
 - **Places.** The thread's table of places remembers a key and a structure, in forms that the ordinary stubs do not take for theirs. A place is filed under the structure of its slot.
   A value from it is validated like any other, and an absence counts only if no change of a prototype has been posted. The slot at the site of a store needs that too.
+- **In a loop**, code asks the newest answer of its site in line, for an own value. It makes the loads of the stub in the same order: the structure, the storage
+  and the value, and then the header again (`loadOwnValueOrElse()`). It calls nothing, and leaves fields and what is inherited or absent to the stub, which asks about posted changes.
 - **Without a slot**, a stub goes up the chain, one object at a time. It searches a table that is no dictionary's without a lock, since that never changes, and afterwards needs
   the object to be unlocked and the holder to have the same structure. It searches a dictionary under the lock, and only that of the receiver. A key whose text is no atom names no property.
 - **Elements** of anything but a vector are found under the lock. An object that has had elements never looks as if it had not, so a prototype without any needs no lock.
