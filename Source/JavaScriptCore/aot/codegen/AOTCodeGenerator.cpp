@@ -339,6 +339,8 @@ GenerationResult CodeGenerator::run()
             RELEASE_ASSERT(m_hasFailed || !m_layoutsInRow);
             if (m_hasFailed)
                 return GenerationResult::Failed;
+            if (code().bursts() && !loop && m_blocks[id.index()] == entryOfLoop && !m_keepsValuesInHeapFrame) [[unlikely]]
+                BurstEmitter(*this).layOutEntry(position);
         }
         [[clang::always_inline]] generateBlock(id, block);
         new (NotNull, &m_scopeAtEndOfBlock[id.index()]) ScopeFork(m_out.forkScope());
@@ -3737,6 +3739,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES void CodeGenerator::generateTerminator(BlockID id
         beginTerminatorWatched(context);
     if (m_limitOfWrittenLoop && m_limitOfWrittenLoop->asking == id) [[unlikely]]
         askLimitOfWrittenLoop(context);
+    else if (m_entryOfBurst && m_entryOfBurst->headWithLimit == id) [[unlikely]]
+        BurstEmitter(*this).askLimit(context);
     else if (m_rotatingIteration) [[unlikely]]
         generateTerminatorOfRotatingIteration(context);
     else if (fencesPublication() && terminator.isShared() && !effectsOf(context).mayBeRunAgainUnseen()) [[unlikely]] {

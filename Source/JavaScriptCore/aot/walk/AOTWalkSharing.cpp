@@ -1075,6 +1075,20 @@ void SharedAccessScope::forgetGuardsOfPublishedClasses(Walker& walker)
     walker.state().invalidate(interference, mayBeWritten, mayEndGuard);
 }
 
+static bool takesWordOfItsTest(Walker& walker, const Draft& read, ValueID record)
+{
+    const Code& code = walker.code();
+    if (read.opcode != Opcode::GetSlot || code.at(record).opcode != Opcode::GetSlot || !isDeletedInSightAndReadInOneLoad(walker.program(), walker.facts(), walker.plan(), membersOf(walker.types(), read.receivers()), read.key()))
+        return false;
+    auto lastThatMatters = [&](ValueID id) {
+        while (id && code.at(id).traits().isPure())
+            id = code.at(id).previous;
+        return id;
+    };
+    ValueID test = testOfSlotThatLeadsTo(code, code.blockOf(record), code.at(record).objectOperand(), read.key());
+    return test && code.at(test).receivers() == read.receivers() && !lastThatMatters(code.at(record).previous) && lastThatMatters(code.lastOperationOf(code.blockOf(test))) == test;
+}
+
 void SharedAccessScope::didBuild(Walker& walker, const Draft& draft, const Effects& effects)
 {
     SharedAccessScope* scope = current(walker);
@@ -1092,7 +1106,7 @@ void SharedAccessScope::didBuild(Walker& walker, const Draft& draft, const Effec
     // Under a TestOfFirstStore too: the turns go on to use the value that was read for it.
     if (isInBurst(walker) && !effects.mayRunOtherCode()) {
         note(walker, { .kind = Entry::Kind::AccessInBurst, .opcode = draft.opcode, .locations = effects.reads, .record = entry.record, .writes = effects.writes.without(unobservableWriteHeaps), .reliesOnBurst = reliesOnBurst, .undoesStore = walker.isUndoingStores() });
-        if (accessesSlotThatGoesByName(walker, draft))
+        if (accessesSlotThatGoesByName(walker, draft) && !(reliesOnBurst && takesWordOfItsTest(walker, draft, entry.record)))
             note(walker, Entry(entry));
     }
     if (isShared) {

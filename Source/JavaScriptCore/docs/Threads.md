@@ -834,6 +834,8 @@ operations are optimized as in a program without threads, and so are shared ones
 - **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second
   might find a value of another type. A loop with a shared operation is at most unrolled. A test that a slot holds its declared type loads the
   slot for the read behind it (`loadsSlotOnce()`), and the unit is compiled closed if anything comes between the two.
+- **Arithmetic outside loops.** Each element is read [without the lock](#elements), where the program reads it, and gives NaN unless it is a number in the vector. Then the
+  statements since the last store run as written, and the values that were read are dropped. A store is made where it stands.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
   Variables that hold views of one buffer share a mirror only if they are `Confined`.
@@ -878,6 +880,9 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   (`Bursts::isUnpublishedUpTo()`). Its room is reserved before the first list is held, by a guess at the length of the source. A turn that finds no room goes to the generic copy.
 - **Stores** are made in their turn and never undone. One that the walk would undo is made behind the turn's last test instead, and the lists that are read in
   between must then be other lists, unless the two positions are a constant apart.
+- **Counting.** A loop that asks `i < n` runs up to the nearer of `n` and its next pause, so a turn pays nothing. Another with a counter compares that with a word
+  of the `Instance`, and the rest count down there. A pause enters the loop anew. A counter that cannot get to a pause needs none.
+- **Fields that may be deleted** are read, but not stored to. The read takes the word that its test has loaded, so it is one load, as outside a burst.
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
 
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that
@@ -960,11 +965,13 @@ This is not circular: up to the first race that breaks an assumption, Link's fac
 
 Link follows what the function of a `Thread` returns to `join()` and `asyncJoin()`, so a result keeps its proven types and its small layout. `Thread.current` is a second way to the same object. If the program reads it, or unseen code can run, every `Thread` escapes with its result (`threadsMayFindThemselves()`). The program counts as reading it once it loses sight of the global object, of `Thread` or of its prototype, or may ask a `Thread` for its constructor. So it does once it writes on `Thread` or asks it for a name that is not its own, since that may run an accessor.
 
+`Atomics` on a declared field with a written name expose that field and not its object: what the field holds escapes, and it may hold anything. Any other key or operand, and `waitAsync()`, let the object escape.
+
 ### Where it could be more precise
 
 - Unknown code is all or nothing, and so is local code. One use of an unknown value on a thread makes all that has escaped `Shared`, on the main thread too. One stream that two threads use does the same for all that threads hand to the library.
 - Nothing keeps code that is not followed from patching a `node:` module. So a program with `eval`, or one that both stores objects in unknown values and reads their prototypes, gets little from telling the library apart.
-- Namespace objects of the program's own modules and iterator helpers give the Unknown object. Of Link's proven types only those of variables are used to tell that it is a primitive, not those of parameters, fields and results.
+- Namespace objects of the program's own modules and iterator helpers give the Unknown object. Of Link's proven types only those of variables and of the results of a module's native functions (`nativeCallResult()`, which Link gives only if nothing else can be called there) are used to tell that it is a primitive, not those of parameters, fields and other results.
 - In a program that may listen for uncaught errors, any async function on a thread counts as running the listeners, even if its promise is awaited at once.
 - An operation has one answer for all activations of its function. The walk could ask for the one that it is inlining.
 - No join is taken to end a thread, so the serial phases of a fork-join program are `Shared` after the first.
