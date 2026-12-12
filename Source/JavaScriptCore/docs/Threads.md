@@ -577,7 +577,7 @@ What compiled code makes at first use, and all threads must agree on, is made un
 classes and their guards, the one closure of a function, string constants, template objects, built-in cells and global bindings.
 Compiled code reads single words of these tables without the lock. No stub fills them.
 
-- The variants of a layout's structure are found without the lock, except that one of a class with another prototype shares it for a moment. They are filed
+- The variants of a layout's structure are found without the lock, so a class is told of another prototype before such a variant is filed. They are filed
   behind a release fence and loaded with an acquire. An outgrown table is freed at a later growth, after a collection has stopped its readers. Threads other
   than the home's make a variant with extra properties and the usual prototype before they take the lock.
 - Classes stay lazy until the first thread starts. Then those that have been evaluated get all their members, and a later one gets
