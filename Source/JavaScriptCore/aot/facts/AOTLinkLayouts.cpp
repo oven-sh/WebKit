@@ -4407,6 +4407,7 @@ private:
     void writeLayouts();
     void gatherAtDeclarationsOfFields();
     void writeFields();
+    TypeID builtinClassStoredUnderName(LayoutID, PropertyKeyID);
     void writeAppendedFields();
     void writeVariables();
     void writeCaptures();
@@ -9605,6 +9606,14 @@ void WriterOfLinkLayouts::writeRunsBehindTaggedMakers()
     }
 }
 
+TypeID WriterOfLinkLayouts::builtinClassStoredUnderName(LayoutID layout, PropertyKeyID key)
+{
+    auto stored = m_tables.classesStoredUnderNames.find(LinkTables::layoutAndName(layout, key));
+    if (stored == m_tables.classesStoredUnderNames.end() || stored->value == LinkTables::numbersStoredUnderName || stored->value == LinkTables::integersStoredUnderName)
+        return { };
+    return types().withPrimitives(types().builtinClass(BuiltinClassID(builtinAmongMadeClasses(stored->value) - 1)), Primitive::UndefinedOrNull);
+}
+
 void WriterOfLinkLayouts::writeAppendedFields()
 {
     for (uint32_t index = 0; index < m_tables.layouts.size(); ++index) {
@@ -9627,6 +9636,10 @@ void WriterOfLinkLayouts::writeAppendedFields()
             bool holdsInt32sAlone = m_flow.reading() == WhatUnseenCodeDoes::Anything && !(held.primitives & Primitive::Double) && (held.counts == LinkType::Counts::BelowTwoTo31 || held.counts == LinkType::Counts::Int32);
             cell.proven = held.isNever() ? TypeID(TypeTable::never) : claimedTypeAt(node, holdsInt32sAlone ? Numbers::AsHeld : Numbers::ByKindAlone);
             cell.leavesOutWhatArrives = claimLeavesOutWhatArrivesAt(node);
+            if (TypeID made = m_flow.reading() == WhatUnseenCodeDoes::OnlyReadsAndCalls ? builtinClassStoredUnderName(id, keys[place]) : TypeID(); made && (!cell.proven || types().isUninformative(cell.proven) || (types().at(cell.proven).primitives & Primitive::All) == Primitive::All)) {
+                cell.proven = made;
+                cell.leavesOutWhatArrives = true;
+            }
             cell.keepsAccessorOnceLaid = cell.proven && !m_flow.lostLayouts.get(index) && m_flow.reading() == WhatUnseenCodeDoes::Anything && m_isRedefinedByWrittenDefinitionsAlone.quickGet(index)
                 && m_appendedKeysThatDescriptorsAloneWrite.get(m_tables.firstAppendedFieldOfLayout[index] + place) && cell.formThatDefinitionsCreate.containsAll({ FieldForm::IsAccessor, FieldForm::IsNotConfigurable });
         }
