@@ -1372,7 +1372,9 @@ static EncodedJSValue unshiftSeveral(Instance* instance, JSArray* array, std::sp
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (threadsEnabled()) [[unlikely]] {
         CellLocker locker { array };
-        if (movesElementsWithoutCode(array) && tryInsertInPlace(globalObject, vm, array, 0, 0, items))
+        bool isInserted = movesElementsWithoutCode(array) && tryInsertInPlace(globalObject, vm, array, 0, 0, items);
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, { });
+        if (isInserted)
             return JSValue::encode(jsNumber(array->length()));
     }
     if (threadsEnabled() || !movesElementsWithoutCode(array)) [[unlikely]] {

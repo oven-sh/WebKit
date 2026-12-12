@@ -24,6 +24,7 @@
 #include "AOTWalkBlocksThatEveryTurnPasses.h"
 #include "AOTWalkCountersOfLoops.h"
 #include "AOTWalkKnown.h"
+#include "AOTWalkNumberForms.h"
 #include "AOTWalkNumberGuesses.h"
 #include "AOTWalkSharing.h"
 #include "AOTWalkStrings.h"
@@ -2396,20 +2397,26 @@ static bool buildGuardedReadOfSharedList(Walker& walker, const BodyValue& value)
     std::optional<Opcode> ofTest = asked && asked.isValue() ? std::optional(walker.code().at(asked.id()).opcode) : std::nullopt;
     if (ofTest == Opcode::HasContiguousIndex || ofTest == Opcode::IsElementPresent)
         return false;
-    if (ofTest == Opcode::TypeTest && testThatLeadsToCurrentBlock(walker) != asked.id()) {
-        Draft again(Opcode::GetContiguousIndex, origin);
-        again.setArrayOperand(list);
-        again.setPositionOperand(position);
-        walker.bind(value.id(), walker.build(WTF::move(again)));
-        return true;
-    }
     if (ofTest == Opcode::TypeTest) {
-        Draft found(Opcode::Narrowed, origin);
-        found.setValueOperand(Reference::value(walker.code().at(asked.id()).valueOperand()));
-        found.setTestOperand(asked);
-        found.setOperandIndex(OperandIndex::TypeTest::value);
-        found.setIsOnTakenEdge(true);
-        walker.bind(value.id(), walker.build(WTF::move(found)));
+        Reference element = Reference::value(walker.code().at(asked.id()).valueOperand());
+        const bool followsTest = testThatLeadsToCurrentBlock(walker) == asked.id();
+        // A Narrowed has to stand right behind a branch on its test.
+        if (!followsTest) {
+            Draft isAbsent(Opcode::TypeTest, origin);
+            isAbsent.setValueOperand(element);
+            isAbsent.setTestedType(TypeArena::fromPrimitives(Primitive::Absent));
+            asked = walker.build(WTF::move(isAbsent));
+            if (!asked)
+                return true;
+            BlockID absent = walker.addBlock(BlockFrequency::Rare);
+            BlockID present = walker.addBlock();
+            walker.branch(asked, absent, present);
+            walker.continueIn(absent);
+            if (!walker.isUnreachable())
+                walker.endAsUnreachable(origin);
+            walker.continueIn(present);
+        }
+        walker.bind(value.id(), buildNarrowedInNumberForms(walker, element, asked, OperandIndex::TypeTest::value, followsTest, origin));
         return true;
     }
     Draft read(Opcode::GetArrayElement, origin);
@@ -4164,7 +4171,10 @@ void reserveRoomOfListsThatLoopFills(Walker& walker, BlockID inputHead, std::spa
     constexpr uint16_t plainPrimitives = Primitive::Number | Primitive::AnyString | Primitive::Boolean | Primitive::Undefined | Primitive::Null;
     static constexpr OpcodeSet plainConstants { Opcode::Integer, Opcode::Double, Opcode::String, Opcode::Boolean, Opcode::Undefined, Opcode::Null };
     Vector<std::pair<ValueID, Reference>, 2> namesAskedInFront;
+    const bool meetsThreads = loopAccessesSharedState(walker, inputHead);
     auto readInFront = [&](ValueID read) -> Reference {
+        if (meetsThreads && isSharedOperation(walker, read))
+            return { };
         for (const auto& [asked, built] : namesAskedInFront) {
             if (index.value(asked).variable() == index.value(read).variable())
                 return built;
@@ -4435,6 +4445,8 @@ void reserveRoomOfListsThatLoopFills(Walker& walker, BlockID inputHead, std::spa
     };
     for (size_t place = 0; place < lists.size(); ++place) {
         Reference list = lists[place];
+        if (meetsThreads && !isFreshPristineArray(walker, list))
+            continue;
         if (!hasExactTripCount) {
             room = roomOfLiteralFilledFromItsEnd(list, namesOfLists[place]);
             if (walker.isUnreachable())
@@ -8211,7 +8223,9 @@ void buildTestsOfListsReadInLoop(Walker& walker, BlockID inputHead, std::span<co
     }
     auto convertLists = [&] {
         for (const HoistedArrayGuard& list : found.lists) {
-            if (!isConvertedInPreheader(list))
+            // A list of integers also gets to this copy if its own could not hold it, and would never get back.
+            bool mayHaveMissedItsCopy = isInBurstOverLists(walker) && walker.walksCopyForAnotherKindOfStorage() && !staysUnpublishedInBurst(walker, list.name);
+            if (!isConvertedInPreheader(list) || mayHaveMissedItsCopy)
                 continue;
             Draft convert(Opcode::ConvertToDoubleStorage, origin);
             walker.chooseConservativeFields(convert);
@@ -8220,19 +8234,21 @@ void buildTestsOfListsReadInLoop(Walker& walker, BlockID inputHead, std::span<co
             walker.count(StatisticID::ArraysConvertedToDoubleStorage);
         }
     };
-    // A burst holds a list from the test of its storage on, and can take no lock then.
-    const bool convertsFirst = isInBurstOverLists(walker);
-    if (convertsFirst)
-        convertLists();
-    for (HoistedArrayGuard& list : found.lists) {
-        if (!isConvertedInPreheader(list) && !listsChecked.quickGet(&list - found.lists.begin()) && !checkStorage(list))
-            return;
-    }
-    if (skippedGuard && !genericStart && !continueIfGuardPasses(walker, walker.build(WTF::move(*skippedGuard)), genericStart))
+    auto checkListsThatAreNotConverted = [&] {
+        for (HoistedArrayGuard& list : found.lists) {
+            if (!isConvertedInPreheader(list) && !listsChecked.quickGet(&list - found.lists.begin()) && !checkStorage(list))
+                return false;
+        }
+        return !skippedGuard || genericStart || continueIfGuardPasses(walker, walker.build(WTF::move(*skippedGuard)), genericStart);
+    };
+    // A burst holds a list from the test of its storage on, and can neither lock nor allocate then.
+    const bool checksLast = isInBurstOverLists(walker);
+    if (!checksLast && !checkListsThatAreNotConverted())
         return;
-    if (!convertsFirst)
-        convertLists();
+    convertLists();
     for (const HoistedArrayGuard& list : found.lists) {
+        if (walker.hasThreads() && !staysUnpublishedInBurst(walker, list.name) && loopAccessesSharedState(walker, inputHead)) [[unlikely]]
+            endKnown(walker, KnownNote::LoopAppendsToLiteral, list.name, { }, inputHead.index());
         std::optional<uint64_t> fills = list.isWritable || isConvertedInPreheader(list) ? findKnown(walker, KnownNote::LoopAppendsToLiteral, list.name, { }, inputHead.index()) : std::nullopt;
         std::optional<uint64_t> wouldFill = fills && *fills >> 32 == walker.currentFunction().index() ? findKnown(walker, KnownNote::CapacityForRemainingIterations, list.name, { }, inputHead.index()) : std::nullopt;
         if (!wouldFill)
@@ -8272,7 +8288,7 @@ void buildTestsOfListsReadInLoop(Walker& walker, BlockID inputHead, std::span<co
                 continue;
             }
         }
-        Reference length = !readUnderCounter ? requiredCapacity : isString ? buildLengthOfString(walker, readUnderCounter, origin) : isView ? buildRoomOfViewBesideAddend(walker, readUnderCounter, { }, origin) : buildArrayLength(walker, readUnderCounter, origin);
+        Reference length = !readUnderCounter ? requiredCapacity : isString ? buildLengthOfString(walker, readUnderCounter, origin) : isView ? buildRoomOfViewBesideAddend(walker, readUnderCounter, { }, origin) : checksLast ? SharedAccesses::guessAtLengthInFrontOfBurst(walker, readUnderCounter, origin) : buildArrayLength(walker, readUnderCounter, origin);
         Reference room = length && readUnderCounter && requiredCapacity ? buildIntegerMinimum(walker, requiredCapacity, length, origin) : length;
         if (walker.isUnreachable() || walker.hasFailed())
             return;
@@ -8287,6 +8303,8 @@ void buildTestsOfListsReadInLoop(Walker& walker, BlockID inputHead, std::span<co
         walker.build(WTF::move(reserve));
         walker.count(StatisticID::CapacitiesReservedFromSourceArrays);
     }
+    if (checksLast && !checkListsThatAreNotConverted())
+        return;
     auto mayHaveBeenConverted = [&](const HoistedArrayGuard& list) {
         if (list.storage == ArrayStorage::Double && list.admitsInt32Storage && !list.isWritable)
             return false;

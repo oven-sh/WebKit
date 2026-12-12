@@ -25,10 +25,17 @@ public:
         Opcode::HoldListForBurst, Opcode::HasArrayStorage, Opcode::GetArrayLength, Opcode::GetArrayStorage, Opcode::IsElementPresent, Opcode::GetArrayElement, Opcode::PutArrayElement,
         Opcode::PutContiguousIndex, Opcode::PutDoubleIndex, Opcode::GetOwnDoubleIndex, Opcode::GetOwnInt32Index, Opcode::PutOwnDoubleIndex, Opcode::PutOwnInt32Index,
     };
+    // A burst has these only for lists that no other thread uses.
+    static constexpr OpcodeSet accessesOfOwnLists {
+        Opcode::GetArrayCapacity, Opcode::ReserveArrayCapacity, Opcode::ExtendArrayLength, Opcode::ShortenArray, Opcode::RestoreArrayStore, Opcode::GetElementWord, Opcode::RestoreElementWord,
+    };
     // For a shared list these have no code while any list is held.
     static constexpr OpcodeSet hints { Opcode::ConvertToDoubleStorage, Opcode::PrefetchElements };
 
     static bool looksUpDataProperty(const Program&, const Operation&);
+    static bool mayPublish(const Code&, ValueID user, ValueID list);
+    // Whether nothing can have given the list to other code on any way from where it is made to the end of those blocks.
+    static bool isUnpublishedUpTo(const Code&, ValueID list, Vector<BlockID>);
 
     struct Part {
         std::optional<uint8_t> slotTaken; // By a test, which fails if it cannot.
@@ -50,6 +57,8 @@ public:
         Vector<BlockID> blocksThatRelyOnIt { };
         BitVector blocks { };
         Vector<ValueID> ends { };
+        Vector<ValueID, 2> unpublishedLists { };
+        Vector<BlockID> blocksThatUseUnpublishedLists { };
         Vector<ValueID> undoingStores { };
         Vector<std::pair<ValueID, ValueID>> listsThatMustDiffer { };
     };
