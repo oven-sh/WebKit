@@ -2563,7 +2563,8 @@ void AccessEmitter::generateElemGet(const ValueContext& value)
     ElementAccessEmitter& elements = emitter<ElementAccessEmitter>();
     const PlacedSlot* extraPropertiesWord = elements.extraPropertiesWordOfReadByPosition(value);
     if (std::optional<TypedArrayType> view = viewOfExpectedElements(value->expectedElements()); view && !extraPropertiesWord && m_code.at(value.block()).frequency != BlockFrequency::Rare) {
-        define(value, elementOfExpectedViewOrElse(value, stub, object, *key, *view));
+        StubKey stubForOthers = key->isInteger || value->keyIsIntegral() ? AOT::getByVal(key->isInteger) : getByValCached(registersOfCaller);
+        define(value, elementOfExpectedViewOrElse(value, stubForOthers, object, *key, *view));
         return;
     }
     if (value->receiverIsExpectedToBeArguments() && !extraPropertiesWord && m_generator.isInLoop(value.block())) {
