@@ -1774,6 +1774,9 @@ static VariableID findVariableReadOffNamespaceForTypedAccess(const Walker& walke
         return { };
     std::optional<uint32_t> index = program.at(layout).findField(key);
     VariableID variable = index && *index < module.exports.size() ? program.findCompiledExport(id, *index) : VariableID();
+    // A raw read of a binding that is stored once may be kept, although another thread has yet to fill it (unfilledPrimitiveReadBy()).
+    if (variable && walker.facts().sharing().ofVariable(variable) == Sharing::Shared && program.at(variable).flags.contains(VariableFlags::IsImmutable) && !walker.plan().variable(variable).function)
+        return { };
     return variable && !walker.plan().deferredDefinitions().findDeferred(variable) ? variable : VariableID();
 }
 
