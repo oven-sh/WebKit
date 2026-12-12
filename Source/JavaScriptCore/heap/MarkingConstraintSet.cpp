@@ -117,6 +117,12 @@ void MarkingConstraintSet::didStartMarking()
     m_iteration = 1;
 }
 
+void MarkingConstraintSet::executeRootsNext()
+{
+    didStartMarking();
+    m_skipsSecondIteration = true;
+}
+
 void MarkingConstraintSet::add(Heap& heap, std::unique_ptr<MarkingConstraint> constraint)
 {
     constraint->m_heap = &heap;
@@ -212,6 +218,7 @@ bool MarkingConstraintSet::executeConvergenceImpl(SlotVisitor& visitor)
         // First iteration is before any visitor draining, so it's unlikely to trigger any constraints
         // other than roots.
         solver.drain(m_unexecutedRoots);
+        m_iteration += std::exchange(m_skipsSecondIteration, false);
         return false;
     }
     

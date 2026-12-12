@@ -273,6 +273,15 @@ void ConservativeRoots::genericAddSpanOfCompiledProcess(void* begin, void* end, 
         if (candidate->handle().isLiveCell(markingVersion, newlyAllocatedVersion, true, pointer))
             genericAddPointer<false>(pointer, markingVersion, newlyAllocatedVersion, jsGCFilter, boxedWasmCalleeFilter, markHook);
     };
+    // The frames of a recursion hold the same words over and over, and all threads wait for the one with the deepest stack.
+    constexpr unsigned logOfRecentWords = 11;
+    Vector<char*> recentWords;
+    if (threadsEnabled() && static_cast<char*>(end) - static_cast<char*>(begin) >= static_cast<ptrdiff_t>(8 * KB)) [[unlikely]]
+        recentWords.fill(nullptr, 1 << logOfRecentWords);
+    auto wasAddedRecently = [&](char* word) ALWAYS_INLINE_LAMBDA {
+        return !recentWords.isEmpty() && std::exchange(recentWords[std::bit_cast<uintptr_t>(word) * 0x9e3779b97f4a7c15ull >> (64 - logOfRecentWords)], word) == word;
+    };
+
     static_assert(!JSCell::structureIDOffset() && JSCell::typeInfoTypeOffset() == 5 && JSCell::cellStateOffset() == 7);
     // A compiled object that lies in a frame keeps alive what one on the heap does: its Structure and what its fields refer to.
     auto addFrameCell = [&](char** header) ALWAYS_INLINE_LAMBDA {
@@ -331,6 +340,8 @@ void ConservativeRoots::genericAddSpanOfCompiledProcess(void* begin, void* end, 
 #endif
                 continue;
             }
+            if (wasAddedRecently(pointer))
+                continue;
             genericAddPointer<lookForWasmCallees>(*it, markingVersion, newlyAllocatedVersion, jsGCFilter, boxedWasmCalleeFilter, markHook);
         }
     }

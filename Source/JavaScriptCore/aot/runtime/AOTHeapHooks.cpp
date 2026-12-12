@@ -422,13 +422,15 @@ static bool cachesOfThreadAreStillClear(VM& vm, CollectionScope scope)
 
 void CacheRegistry::zeroCachesBeforeFinalize(VM& vm, CollectionScope scope)
 {
-    if (cachesOfThreadAreStillClear(vm, scope))
+    if (m_hasZeroedCaches || cachesOfThreadAreStillClear(vm, scope))
         return;
     // Giving a page back interrupts every core of the process, and a short eden does not show that the page is idle.
     bool keepsPages = pageGivenBackStaysAwayWhenRead && scope == CollectionScope::Eden && vm.group()->hasThreads();
     // Other threads fill some caches of the root, but not the tables that its own code writes to.
     Instance* instanceThatSlept = keepsPages && !vm.group()->hasRunSinceLastCollection(vm) ? vm.aotState().onlyInstance : nullptr;
     for (Entry& entry : m_entries) {
+        if (entry.isPrunedIndependently)
+            entry.removeDeadEntries(entry, vm, scope);
         if (!entry.isClearedByZeroing())
             continue;
         auto bytes = unsafeMakeSpan(static_cast<uint8_t*>(entry.owner), entry.size);
@@ -445,14 +447,16 @@ void CacheRegistry::zeroCachesBeforeFinalize(VM& vm, CollectionScope scope)
 void CacheRegistry::finalize(VM& vm, CollectionScope scope)
 {
     bool isStillClear = cachesOfThreadAreStillClear(vm, scope);
-    bool clearsAll = !std::exchange(m_hasZeroedCaches, false) && !isStillClear;
+    bool hasZeroedCaches = std::exchange(m_hasZeroedCaches, false);
+    bool clearsAll = !hasZeroedCaches && !isStillClear;
     for (Entry& entry : m_entries) {
         switch (entry.kind) {
         case CacheKind::StrongRoots:
         case CacheKind::Observer:
             break;
         case CacheKind::WeakByKey:
-            entry.removeDeadEntries(entry, vm, scope);
+            if (!hasZeroedCaches || !entry.isPrunedIndependently)
+                entry.removeDeadEntries(entry, vm, scope);
             break;
         case CacheKind::ClearedEachCollection:
             if (clearsAll) [[likely]]

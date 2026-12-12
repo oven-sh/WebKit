@@ -13,7 +13,7 @@
 #include "Collector.h"
 #include "ConservativeRoots.h"
 #include "DeferTermination.h"
-#include "HelpingThreads.h"
+#include "HelpingThreadsAssists.h"
 #include "IncrementalSweeper.h"
 #include "JSCInlines.h"
 #include "LLIntThreads.h"
@@ -298,6 +298,9 @@ Seconds VMGroup::longestQuickStop() const
     constexpr Seconds forEightCores = 500_us;
     // Twice this is less than patienceOfStoppedThreads, so a stop with a straggler counts as slow.
     constexpr Seconds longest = 2_ms;
+    // A large heap takes the conductor longer than that, if its thread has gone to sleep.
+    if (m_pausesAreRare.load(std::memory_order_relaxed))
+        return longest;
     return std::clamp(forEightCores * m_numberOfCoresToStop.load(std::memory_order_relaxed) / 8, forEightCores, longest);
 }
 
@@ -438,6 +441,7 @@ void VMGroup::forgetStack(VM& vm)
 void VMGroup::forEachStackOfStoppedThread(VM& vm, const ScopedLambda<void(void* begin, void* end)>& function)
 {
     VMGroupMember& member = *vm.groupMember();
+    member.m_stackWasScannedInPause = true;
     auto scanCopy = [&](Vector<uintptr_t>& copy) {
         function(copy.mutableSpan().data(), copy.mutableSpan().data() + copy.size());
     };
@@ -450,6 +454,19 @@ void VMGroup::forEachStackOfStoppedThread(VM& vm, const ScopedLambda<void(void* 
         scanCopy(entry.second);
     if (member.carrier)
         member.carrier->scanOtherStacks(function);
+}
+
+void VMGroup::forEachStackOfCurrentThread(const ScopedLambda<void(void* begin, void* end)>& function)
+{
+    callWithCurrentThreadState([&](CurrentThreadState& state) {
+        function(state.registerState, std::bit_cast<uintptr_t*>(state.registerState) + sizeof(RegisterState) / sizeof(uintptr_t));
+        function(state.stackTop, s_originOfStack ? s_originOfStack : state.stackOrigin);
+    });
+}
+
+bool VMGroup::isAskedToStop(const VM& vm)
+{
+    return vm.groupMember()->m_state.loadRelaxed() & wantedBits;
 }
 
 // Destroys what has died since the last collection, and lets other heaps have the empty blocks beyond the given size.
@@ -499,6 +516,12 @@ bool VMGroup::stopAtPoll(VM& vm)
 void VMGroup::stopForCollectionIfNecessary(VM& vm)
 {
     VMGroupMember& member = *vm.groupMember();
+    if (member.m_isRunning && std::exchange(member.m_mayAssist, false)) [[unlikely]] {
+        auto& assists = vm.heap.collector().m_helpingThreads->assists();
+        if (assists.isOpen() && !member.m_needsEpilogue && !isAskedToStop(vm) && whatMayBeDoneHere(vm, WhileBlocked::Collect) && canActAsCollector(vm) && assists.assist(vm, vm.heap.totalBytesAllocatedThisCycle()))
+            conductPause(vm);
+    }
+
     // Not running, this is another thread in actAsEachVM() or an embedder that has not acquired access.
     if (!member.m_isRunning || !(member.m_needsEpilogue || member.m_shouldCollect || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection) || rootMustConduct()))
         return;
@@ -813,18 +836,56 @@ size_t VMGroup::numberOfThreadsThatWereRunning() const
     });
 }
 
+// One that has only just blocked is likely to be in a system call that keeps its core.
+size_t VMGroup::numberOfThreadsThatAllocate()
+{
+    MonotonicTime now = MonotonicTime::now();
+    Locker locker { m_lock };
+    return std::ranges::count_if(m_members, [&](VMGroupMember* member) {
+        uint8_t state = member->m_state.loadRelaxed();
+        bool isBlocked = (state & stoppedBits) && !(state & waitsToRun);
+        return now - member->m_timeOfLastReport.load(std::memory_order_relaxed) < (isBlocked ? 3_ms : 15_ms);
+    });
+}
+
+// A thread that was allocating a moment ago and has fallen silent is likely to be in a page fault, in a long operation or without
+// its core. The others would wait for it.
+bool VMGroup::someThreadMayBeSlowToStop()
+{
+    if (!m_pausesAreRare.load(std::memory_order_relaxed))
+        return false;
+    MonotonicTime now = MonotonicTime::now();
+    Locker locker { m_lock };
+    return std::ranges::any_of(m_members, [&](VMGroupMember* member) {
+        Seconds silence = now - member->m_timeOfLastAllocation.load(std::memory_order_relaxed);
+        return !(member->m_state.loadRelaxed() & stoppedForCollection) && silence > 300_us && silence < patienceOfStoppedThreads;
+    });
+}
+
 bool VMGroup::heapIsSmall() const
 {
     return m_hasThreads && m_rootVM.heap.m_sizeAfterLastFullCollect <= largestSmallHeap && m_rootVM.heap.m_sizeAfterLastCollect <= 2 * largestSmallHeap;
 }
 
+bool VMGroup::mostOfEdenSurvives() const
+{
+    return m_survivalRates[0] > mostSurvive;
+}
+
 size_t VMGroup::bytesExpectedToBeMarked(CollectionScope scope) const
 {
+    size_t young = mostOfEdenSurvives() ? bytesAllocatedThisCycle() * m_survivalRates[0] : m_bytesMarkedByLastEden;
     if (scope == CollectionScope::Eden)
-        return m_bytesMarkedByLastEden;
+        return young;
     size_t alive = m_rootVM.heap.m_sizeAfterLastFullCollect;
     double partThatSurvives = alive ? 1 - m_partOfPromotedThatDies : 1;
-    return m_bytesMarkedByLastEden + alive + m_bytesPromotedSinceFullCollection * partThatSurvives;
+    return young + alive + m_bytesPromotedSinceFullCollection * partThatSurvives;
+}
+
+// The first collection may be a full one, but it finds no old cells.
+bool VMGroup::lastCollectionWasOfYoungCells() const
+{
+    return m_rootVM.heap.lastCollectionScope() == CollectionScope::Eden || (!m_numberOfCollections.load() && m_hasThreads && !m_rootVM.heap.collector().m_currentRequest.scope);
 }
 
 void VMGroup::noteSurvivors()
@@ -832,14 +893,17 @@ void VMGroup::noteSurvivors()
     JSC::Heap& rootHeap = m_rootVM.heap;
     size_t size = rootHeap.m_sizeAfterLastCollect;
     size_t sizeBefore = std::exchange(m_sizeAfterLastCollection, size);
-    if (rootHeap.lastCollectionScope() == CollectionScope::Eden) {
+    if (lastCollectionWasOfYoungCells()) {
         m_bytesMarkedByLastEden = 0;
         for (VMGroupMember* member : m_members)
             m_bytesMarkedByLastEden += member->m_vm.heap.m_oldGenerationCellBytes - member->m_sizeAfterLastCollection;
-        m_bytesPromotedSinceFullCollection += size - std::min(sizeBefore, size);
+        if (rootHeap.lastCollectionScope() == CollectionScope::Eden)
+            m_bytesPromotedSinceFullCollection += size - std::min(sizeBefore, size);
+        if (m_lengthOfEarlierPauses)
+            m_bytesAllocatedPerByteMarked = static_cast<double>(bytesAllocatedThisCycle() - m_bytesAllocatedBeforeMarking) / std::max(m_bytesMarkedByLastEden, smallestEden);
         // The first collection marks everything too.
         if (!sizeBefore)
-            m_lengthOfFullCollection = rootHeap.lastEdenGCLength();
+            m_lengthOfFullCollection = rootHeap.collector().m_afterGC - rootHeap.collector().m_beforeGC;
         return;
     }
     m_oldBytesFreedByLastFullCollection = sizeBefore - std::min(sizeBefore, size);
@@ -854,7 +918,7 @@ void VMGroup::decideOnSmallEden()
 {
     JSC::Heap& rootHeap = m_rootVM.heap;
     bool beganWithThreads = std::exchange(m_cycleBeganWithThreads, m_hasThreads);
-    if (rootHeap.lastCollectionScope() == CollectionScope::Eden) {
+    if (lastCollectionWasOfYoungCells()) {
         double rate = static_cast<double>(m_bytesMarkedByLastEden) / std::max(bytesAllocatedThisCycle(), smallestEden);
         m_mostOfLastEdenSurvived = rate > mostSurvive;
         if (beganWithThreads)
@@ -866,6 +930,7 @@ void VMGroup::decideOnSmallEden()
         m_earliestSmallEden = m_startOfPause + 5_s;
     bool muchSurvives = m_survivalRates[0] > mostSurvive || std::ranges::min(m_survivalRates) > 0.25;
     m_edenIsSmall = m_hasThreads && !muchSurvives && m_startOfPause >= m_earliestSmallEden;
+    m_pausesAreRare.store(m_hasThreads && !m_edenIsSmall);
 }
 
 // Cells that live long are marked once whatever the size of eden, and come from all of the cycle. Cells that were merely in use at
@@ -989,7 +1054,7 @@ void VMGroup::updateBytesForThreads(double costOfPausesInBytes)
 
 // Heap lets eden grow to a multiple of the old generation. Cells do not move, so what dies there stays resident as holes between
 // the survivors. Those are marked once however often eden is collected, so a smaller one costs little more than its pauses.
-void VMGroup::updateLimitOfEden(double costOfPausesInBytes)
+void VMGroup::updateLimitOfEden(double costOfPausesInBytes, double costOfMarkingInBytes)
 {
     constexpr double runningTimePerPausedTime = 10;
     constexpr double partOfHeap = 0.125;
@@ -1008,6 +1073,12 @@ void VMGroup::updateLimitOfEden(double costOfPausesInBytes)
     }
     // Where cells die old, the heap has that much room anyway, and a smaller eden would only promote more of them.
     m_limitOfEden = std::max({ smallestLimit, m_bytesForThreads, m_oldBytesFreedByLastFullCollection, static_cast<size_t>(std::max(size * partOfHeap, m_costOfEdenPausesInBytes * runningTimePerPausedTime)) });
+    // Without spare cores, the threads pay for marking themselves. Most of it is for cells that live long, which no size of eden saves,
+    // so that only gets them their shares on top.
+    constexpr double runningTimePerMarkingTime = 30;
+    constexpr double largestPartOfHeap = 0.2;
+    if (HelpingThreads::Assists::leavesFewCores(numberOfAllocatingCores()))
+        m_limitOfEden = std::max<size_t>(m_limitOfEden, std::min({ costOfMarkingInBytes * runningTimePerMarkingTime, m_bytesForThreads + size * partOfHeap, size * largestPartOfHeap }));
 }
 
 // No heap can use the blocks of another, so a thread that gets ahead of the rest for a moment does not get all that they leave.
@@ -1049,8 +1120,9 @@ void VMGroup::updateBytesAllowedPerCycle()
         // Heap asks for a full collection once it has little room left, which can be after every eden. That waits for the room to be used up.
         if (rootHeap.m_sizeAfterLastCollect - rootHeap.m_sizeAfterLastFullCollect + m_limitOfEden < allowed)
             rootHeap.m_shouldDoFullCollection = false;
-        // The threads allocate about an eden while a full collection marks.
-        allowed = rootHeap.m_shouldDoFullCollection ? m_limitOfEden / 4 : m_limitOfEden;
+        // The threads can allocate about an eden while a full collection marks.
+        size_t whileMarking = std::min(0.75 * m_limitOfEden, m_edenIsSmall ? m_limitOfEden : m_bytesAllocatedPerByteMarked * rootHeap.m_sizeAfterLastCollect);
+        allowed = m_limitOfEden - (rootHeap.m_shouldDoFullCollection ? whileMarking : 0);
     }
     if (limitsEden && m_edenIsSmall) {
         rootHeap.m_shouldDoFullCollection |= fullCollectionOfSmallHeapIsDue();
@@ -1089,6 +1161,11 @@ void VMGroup::startCollection(VM& vm)
         return requestCollection(vm);
     if (m_didRequestCollection.exchange(true) || !vm.heap.collector().requestCollectionToConduct())
         return;
+    conductPause(vm);
+}
+
+void VMGroup::conductPause(VM& vm)
+{
     sanitizeStackForVM(vm);
     whileStopped(vm, stoppedForCollection, [&] {
         vm.heap.collector().collectInStoppedThread(vm.heap);
@@ -1109,6 +1186,8 @@ bool VMGroup::reportAllocation(VM& vm)
     VMGroupMember& member = *vm.groupMember();
     size_t allowed = bytesAllowedPerCycle();
     size_t bytes = vm.heap.totalBytesAllocatedThisCycle() - member.m_bytesReported;
+    if (m_pausesAreRare.load(std::memory_order_relaxed))
+        member.m_timeOfLastAllocation.store(MonotonicTime::now(), std::memory_order_relaxed);
     if (allowed && bytes >= std::min<size_t>(64 * KB, allowed / 8) && member.m_isRunning && !m_isBeingDestroyed) {
         member.m_bytesReported += bytes;
         if (member.memory)
@@ -1117,8 +1196,9 @@ bool VMGroup::reportAllocation(VM& vm)
         member.m_timeOfLastReport.store(MonotonicTime::now(), std::memory_order_relaxed);
         bool isPastShare = member.m_shareOfEden && member.m_bytesReported > std::max(member.m_shareOfEden, m_bytesAllowedWithoutThreads.load(std::memory_order_relaxed));
         if ((total > allowed || isPastShare) && !m_didRequestCollection.load(std::memory_order_relaxed)) {
+            bool waitsForBetterMoment = !isPastShare && total < allowed + allowed / 16 && someThreadMayBeSlowToStop();
             // If it was set already, this thread has not come to a place where it can collect.
-            if (s_stoppedGroup || std::exchange(member.m_shouldCollect, true))
+            if (!waitsForBetterMoment && (s_stoppedGroup || std::exchange(member.m_shouldCollect, true)))
                 requestCollection(vm);
         } else if (total > std::max(allowed, m_bytesWhenPauseIsOverdue.load(std::memory_order_relaxed)) && !rootMustConduct()) {
             // Unless there are stragglers, the collector is waiting for a core. Its next stop ends by letting this thread go.
@@ -1128,7 +1208,8 @@ bool VMGroup::reportAllocation(VM& vm)
                 member.m_state.exchangeOr(wantedForCollection);
         }
     }
-    return member.m_needsEpilogue || member.m_shouldCollect || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection) || rootMustConduct();
+    member.m_mayAssist = m_hasThreads && vm.heap.objectSpace().isMarking();
+    return member.m_mayAssist || member.m_needsEpilogue || member.m_shouldCollect || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection) || rootMustConduct();
 }
 
 void VMGroup::waitForEndOfCollection(unsigned numberOfCollections, Seconds timeout)
@@ -1202,7 +1283,17 @@ bool VMGroup::tryStopForPauseQuickly()
         m_stoppedByCollector = m_members;
     }
     ask(m_stoppedByCollector, wantedForCollection);
-    if (waitFor(m_stoppedByCollector, wantedForCollection, longestQuickStop()).isEmpty())
+    Seconds patience = longestQuickStop();
+    if (m_pausesAreRare.load() && m_eachThreadHasCore.load() && !coresAreBusy()) {
+        // A thread that sleeps is often woken on the core of one that spins.
+        MonotonicTime lastYield = MonotonicTime::now();
+        MonotonicTime deadline = lastYield + std::exchange(patience, 0_s);
+        for (VMGroupMember* member : m_stoppedByCollector) {
+            for (MonotonicTime now; !(member->m_state.load() & stoppedForCollection) && (now = MonotonicTime::now()) < deadline;)
+                spinInPause(now, lastYield);
+        }
+    }
+    if (waitFor(m_stoppedByCollector, wantedForCollection, patience).isEmpty())
         return true;
     m_startOfFailedQuickStop = m_startOfPause;
     m_stoppedByCollector.shrink(0);
@@ -1223,6 +1314,7 @@ MonotonicTime VMGroup::stopForPause()
     s_stoppedGroup = this;
     for (VMGroupMember* member : m_members) {
         member->m_vm.heap.setIsStoppedInGroup(true);
+        member->m_stackWasScannedInPause = false;
         if (member->m_bytesReported >= MB / 4)
             member->m_lastSeenAllocating = m_startOfPause;
     }
@@ -1248,8 +1340,12 @@ void VMGroup::resumeAfterPause(bool endsCollection)
         didFinishCollection(withNewGarbage);
     else {
         m_endOfLastPause = MonotonicTime::now();
-        if (!m_lengthOfEarlierPauses)
+        for (VMGroupMember* member : m_members)
+            member->lastAssist = { m_endOfLastPause, member->m_vm.heap.totalBytesAllocatedThisCycle(), 0 };
+        if (!m_lengthOfEarlierPauses) {
+            m_bytesAllocatedBeforeMarking = bytesAllocatedThisCycle();
             m_bytesWhenPauseIsOverdue.store(std::max(bytesAllocatedThisCycle(), bytesAllowedWithoutLimitOfEden()) * (Options::concurrentGCMaxHeadroom() + 0.125));
+        }
         m_lengthOfEarlierPauses = m_lengthOfEarlierPauses.value_or(0_s) + (m_endOfLastPause - m_startOfPause);
     }
     // Null while the root VM is being made.
@@ -1277,6 +1373,8 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
     for (VMGroupMember* member : m_members) {
         VM& vm = member->m_vm;
         JSC::Heap& heap = vm.heap;
+        // Nothing on a stack has a barrier, so no earlier scan stands for that of the last pause.
+        ASSERT(member->m_stackWasScannedInPause);
         size_t size = heap.m_oldGenerationCellBytes;
         bool mayHaveGarbage = heap.m_hadAllocatedBeforeLastCollection || size < member->m_sizeAfterLastCollection;
         member->m_sizeAfterLastCollection = size;
@@ -1325,8 +1423,11 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
     Seconds running = std::max(now - std::exchange(m_endOfLastCollection, now) - paused, 1_us);
     // What the threads would have allocated in that time.
     double costOfPausesInBytes = bytesAllocatedThisCycle() * (paused / running);
-    updateBytesForThreads(m_edenIsSmall ? avoidableCostOfPauses(paused, running) : costOfPausesInBytes);
-    updateLimitOfEden(costOfPausesInBytes);
+    // Between barriers and assists, they run at about half their speed while marking is concurrent.
+    Seconds marking = m_lengthOfEarlierPauses ? std::max(now - m_rootVM.heap.collector().m_beforeGC - paused, 0_s) : 0_s;
+    double costOfMarkingInBytes = bytesAllocatedThisCycle() * (marking / 2 / running);
+    updateBytesForThreads(m_edenIsSmall ? avoidableCostOfPauses(paused, running) : costOfPausesInBytes + costOfMarkingInBytes);
+    updateLimitOfEden(costOfPausesInBytes, costOfMarkingInBytes);
     updateSharesOfEden();
     updateBytesAllowedPerCycle();
     m_lengthOfEarlierPauses = std::nullopt;

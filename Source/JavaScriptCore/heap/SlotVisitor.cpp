@@ -35,6 +35,7 @@
 #include "GCSegmentedArrayInlines.h"
 #include "HeapAnalyzer.h"
 #include "HeapCellInlines.h"
+#include "HelpingThreads.h"
 #include "InlineCellVisits.h"
 #include "IntegrityInlines.h"
 #include "JSArray.h"
@@ -978,6 +979,8 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
     
     ASSERT(Options::numberOfGCMarkers());
 
+    HelpingThreads* limiter = threadsEnabled() && sharedDrainMode == HelperDrain ? collector().m_helpingThreads.get() : nullptr;
+
     bool isActive = false;
     while (true) {
         RefPtr<SharedTask<void(SlotVisitor&)>> bonusTask;
@@ -987,6 +990,14 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
             Locker locker { collector().m_markingMutex };
             if (isActive)
                 collector().m_numberOfActiveParallelMarkers--;
+            if (limiter && limiter->hasTooManyMarkers(locker)) [[unlikely]] {
+                // Even a transfer of nothing takes the stacks apart, and once no marker is active the conductor reads them without the lock.
+                if (isEmpty())
+                    collector().m_markingConditionVariable.notifyAll();
+                else
+                    donateAll(locker);
+                limiter->waitUntilMarkerIsAllowed(locker);
+            }
             collector().m_numberOfWaitingParallelMarkers++;
             auto stopWaiting = makeScopeExit([&] {
                 locker.assertIsHolding(collector().m_markingMutex);
@@ -1122,7 +1133,7 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
                 rootRegion->visit(*this, rootRegion->owner, rootRegion->beginOffset, rootRegion->endOffset);
             else
                 RELEASE_ASSERT(!isEmpty());
-            drain(timeout);
+            drain(limiter ? std::min(timeout, MonotonicTime::now() + 500_us) : timeout);
         }
         
         isActive = true;

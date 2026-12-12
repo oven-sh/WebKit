@@ -108,6 +108,11 @@ public:
     // For HelpingThreads. The offer is only a hint. Whoever takes the task out runs it.
     std::atomic<const HelpingThread*> taskInPause { nullptr };
     std::atomic<bool> offersHelpInPause { false };
+    struct {
+        MonotonicTime end;
+        size_t bytesAllocated { 0 };
+        unsigned round { 0 };
+    } lastAssist;
 
 private:
     friend class BlockingScope;
@@ -123,6 +128,8 @@ private:
     std::atomic<bool> m_hasGarbage { false };
     std::atomic<bool> m_copyOfStackIsLive { false };
     std::atomic<MonotonicTime> m_timeOfLastReport { };
+    // When it last needed a block. Only kept up while pauses are rare.
+    std::atomic<MonotonicTime> m_timeOfLastAllocation { };
     bool m_isRunning { true };
 
     // The rest belongs to the thread while it runs, and to the collector in a pause.
@@ -131,6 +138,8 @@ private:
     bool m_shouldShrink { false };
     bool m_wasAheadOfShare { false };
     bool m_shouldCollect { false };
+    bool m_mayAssist { false };
+    bool m_stackWasScannedInPause { false };
     MonotonicTime m_lastSeenAllocating;
     MonotonicTime m_timeToRestartSweeper;
     MonotonicTime m_timeToFreeSpareBlocks { MonotonicTime::infinity() };
@@ -218,7 +227,10 @@ public:
     void resumeAfterPause(bool endsCollection);
     size_t numberOfThreadsThatWereRunning() const;
     size_t bytesExpectedToBeMarked(CollectionScope) const;
+    size_t numberOfThreadsThatAllocate();
+    bool someThreadMayBeSlowToStop();
     bool heapIsSmall() const;
+    bool mostOfEdenSurvives() const;
     void sampleEden();
     size_t bytesAllowedPerCycle() const { return m_bytesAllowed.load(std::memory_order_relaxed); }
     // A limit of eden starts a collection earlier. It does not bring forward the point where marking stops being concurrent.
@@ -226,6 +238,10 @@ public:
     Seconds timeToFinishMarkingInPause() const;
     size_t bytesAllocatedThisCycle() const { return m_bytesAllocated.load(std::memory_order_relaxed); }
     bool collectorWaitsForStragglers() const { return m_collectorWaitsForStragglers.load(); }
+
+    // For a running thread that marks.
+    static bool isAskedToStop(const VM&);
+    static void forEachStackOfCurrentThread(const ScopedLambda<void(void* begin, void* end)>&);
 
     // A function keeps its code, so that has the debugger's hooks from the moment a debugger could attach.
     std::atomic<bool> generatesCodeForDebugger { false };
@@ -291,6 +307,7 @@ private:
     bool coresAreBusy() const;
     void noteLengthOfStop(Seconds);
     void startCollection(VM&);
+    void conductPause(VM&);
     bool rootMustConduct() const { return m_rootMustConduct.load(std::memory_order_relaxed); }
     void conductInStoppedRoot();
     void requestCollection(VM&);
@@ -310,8 +327,9 @@ private:
     void didFinishCollection(Members& withNewGarbage);
     size_t numberOfAllocatingCores() const;
     void updateBytesForThreads(double costOfPausesInBytes);
-    void updateLimitOfEden(double costOfPausesInBytes);
+    void updateLimitOfEden(double costOfPausesInBytes, double costOfMarkingInBytes);
     void updateSharesOfEden();
+    bool lastCollectionWasOfYoungCells() const;
     void noteSurvivors();
     void decideOnSmallEden();
     void evaluateSampleOfEden();
@@ -330,6 +348,7 @@ private:
     std::atomic<bool> m_collectorWaitsForStragglers { false };
     std::atomic<bool> m_eachThreadHasCore { true };
     std::atomic<int> m_numberOfCoresToStop { 0 };
+    std::atomic<bool> m_pausesAreRare { false };
     // Goes up with each slow stop and down with each other one. Only the conductor writes it.
     std::atomic<int> m_recentSlowStops { 0 };
     Atomic<unsigned> m_numberOfCollections { 0 };
@@ -375,6 +394,8 @@ private:
     size_t m_sizeAfterLastCollection { 0 };
     size_t m_oldBytesFreedByLastFullCollection { 0 };
     double m_costOfEdenPausesInBytes { 0 };
+    size_t m_bytesAllocatedBeforeMarking { 0 };
+    double m_bytesAllocatedPerByteMarked { 1 };
     MonotonicTime m_endOfLastPause;
     MonotonicTime m_timeToMeasureFootprint;
 

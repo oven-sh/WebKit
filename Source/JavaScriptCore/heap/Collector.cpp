@@ -34,6 +34,7 @@
 #include "HeapInlines.h"
 #include "HeapVerifier.h"
 #include "HelperThreadPool.h"
+#include "HelpingThreadsAssists.h"
 #include "IncrementalSweeper.h"
 #include "HelpingThreads.h"
 #include "JITWorklistInlines.h"
@@ -377,6 +378,10 @@ CollectionScope Collector::decideCollectionScope()
         return CollectionScope::Full;
     if (m_currentRequest.scope)
         return *m_currentRequest.scope;
+
+    // The first collection marks everything anyway. As an eden collection it would make a full one due at once.
+    if (m_group && m_group->hasThreads() && !m_group->numberOfCollections())
+        return CollectionScope::Full;
     // FIXME: This policy probably needs rethinking for global collections, and overCriticalMemoryThreshold()
     // should be process-wide, not per heap, but Heap::collectNow depends on the Heap cache given a consistent result.
     bool anyHeapNeedsFullCollection = false;
@@ -437,6 +442,7 @@ void Collector::collectInStoppedThread(Heap& conductor)
 
     Locker locker { *m_threadLock };
     m_stoppedThreadConducts = false;
+    m_helpingThreads->assists().wakeCollectorThread();
     if (hasWorkWithLock())
         handWorkToThread(locker);
 }
@@ -644,12 +650,15 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
                 constexpr size_t mostBytesToMarkAlone = 6 * MB;
                 size_t expectedBytes = m_group->bytesExpectedToBeMarked(scope);
                 size_t helpingThreads = m_helpingThreads->size();
+                bool outlastsPause = m_helpingThreads->canAssist() && expectedBytes >= std::max<size_t>(helpingThreads, 1) * MB;
                 dataLogIf(Options::logGC(), "expects ", expectedBytes / KB, "kb ");
                 // They have the cores of the stopped threads that do not help, and the roots of each to visit.
                 if (m_heaps.size() >= helpingThreads + 32)
                     startHelpers();
-                else if (m_group->heapIsSmall() && expectedBytes < helpingThreads * mostBytesToMarkAlone)
+                else if (m_group->heapIsSmall() && expectedBytes < helpingThreads * mostBytesToMarkAlone && !(outlastsPause && m_group->mostOfEdenSurvives()))
                     m_helpingThreads->markAlone();
+                else if (outlastsPause)
+                    m_helpingThreads->leaveMarkingForLater();
                 else if ((!m_group->heapIsSmall() || expectedBytes >= MB / 2) && m_group->numberOfThreadsThatWereRunning() >= helpingThreads + 4)
                     startHelpers();
             }
@@ -799,6 +808,9 @@ bool Collector::waitsForMutatorToPoll() const
 
 void Collector::willWaitForStragglers()
 {
+    // Only a helper that is allowed to mark can leave.
+    if (m_helpingThreads->assists().isOpen())
+        m_helpingThreads->limitMarkers(HelpingThreads::noLimit);
     Locker locker { m_markingMutex };
     m_markingConditionVariable.notifyAll();
 }
@@ -837,7 +849,11 @@ bool Collector::runParallelMarkingHelper()
         AOT::HeapHooks::willWorkOnThisThread(heap().vm());
 #endif
         ParallelModeEnabler parallelModeEnabler(*visitor);
+        if (m_group)
+            m_helpingThreads->markerDidArrive(Locker { m_markingMutex });
         result = visitor->drainFromShared(SlotVisitor::HelperDrain);
+        if (m_group)
+            m_helpingThreads->markerWillLeave(Locker { m_markingMutex });
     }
 
     {
@@ -855,6 +871,29 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
     SlotVisitor& visitor = *m_collectorSlotVisitor;
 
     dataLogIf(Options::logGC(), "v=", bytesMarked() / 1024, "kb (", bytesMarkedPerVisitorDump(), ") o=", m_opaqueRoots.size(), " b=", barriersExecuted(), " ");
+
+    auto resume = [&] {
+        assertIsConductorWithWorldStopped(conn);
+        m_scheduler->willResume();
+
+        if (Options::logGC()) [[unlikely]] {
+            double thisPauseMS = (MonotonicTime::now() - m_stopTime).milliseconds();
+            dataLog("p=", thisPauseMS, "ms (max ", maxPauseMS(thisPauseMS), ")...]\n");
+        }
+
+        // Forgive the mutator for its past failures to keep up.
+        // FIXME: Figure out if moving this to different places results in perf changes.
+        forEachHeap([](Heap& heap) {
+            heap.m_incrementBalance = 0;
+        });
+
+        return changePhase(conn, CollectorPhase::Concurrent);
+    };
+
+    if (m_group && m_helpingThreads->pauseIsOnlyForRoots()) {
+        m_helpingThreads->findFirstRoots(visitor);
+        return resume();
+    }
 
     if (visitor.didReachTermination()) {
         m_opaqueRoots.deleteOldTables();
@@ -928,20 +967,7 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
     if (!m_scheduler->shouldResume())
         return true;
 
-    m_scheduler->willResume();
-
-    if (Options::logGC()) [[unlikely]] {
-        double thisPauseMS = (MonotonicTime::now() - m_stopTime).milliseconds();
-        dataLog("p=", thisPauseMS, "ms (max ", maxPauseMS(thisPauseMS), ")...]\n");
-    }
-
-    // Forgive the mutator for its past failures to keep up.
-    // FIXME: Figure out if moving this to different places results in perf changes.
-    forEachHeap([](Heap& heap) {
-        heap.m_incrementBalance = 0;
-    });
-
-    return changePhase(conn, CollectorPhase::Concurrent);
+    return resume();
 }
 
 NEVER_INLINE bool Collector::runConcurrentPhase(GCConductor conn)
@@ -971,6 +997,8 @@ NEVER_INLINE bool Collector::runConcurrentPhase(GCConductor conn)
         return false;
     }
     case GCConductor::Collector: {
+        if (m_group && m_helpingThreads->assists().isOpen())
+            return m_helpingThreads->assists().conduct(visitor) && changePhase(conn, CollectorPhase::Reloop);
         if (m_group) {
             // No mutator of a group asks the scheduler whether the headroom is used up.
             do {
@@ -1006,6 +1034,9 @@ NEVER_INLINE bool Collector::runReloopPhase(GCConductor conn)
     assertIsConductorWithWorldStopped(conn);
     dataLogIf(Options::logGC(), "[GC<", *this, ">: ", gcConductorShortName(conn), " ");
 
+    if (m_group && Options::logGC()) [[unlikely]]
+        m_helpingThreads->assists().log();
+
     m_scheduler->didStop();
 
     if (Options::logGC()) [[unlikely]]
@@ -1019,6 +1050,9 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
     assertIsConductorWithWorldStopped(conn);
     m_scheduler->endCollection();
 
+    if (m_group)
+        m_helpingThreads->pruneCachesOfOtherHeaps();
+
     {
         Locker locker { m_markingMutex };
         // Stop dispatching helpers first, so that one which returns below is not handed this client again.
@@ -1028,6 +1062,8 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
             HelperThreadPool::singleton().setDemand(**parallelMarkingClient, 0);
         }
         m_parallelMarkersShouldExit = true;
+        if (m_group)
+            m_helpingThreads->didEndMarking(locker);
         m_markingConditionVariable.notifyAll();
     }
     WTF::switchOn(m_helperClient,
@@ -1234,7 +1270,7 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
                 m_group->sampleEden();
             }
             // Whenever the threads run, they dirty their large tables again, so pauses of a fixed length might never finish.
-            m_earliestEndOfPause += std::max(m_pauseTriesToFinish ? m_timeSpentTryingToFinish * 2 : 0_s, m_group->timeToFinishMarkingInPause());
+            m_earliestEndOfPause += std::max(m_pauseTriesToFinish ? std::max(m_timeSpentTryingToFinish * 2, m_helpingThreads->leastTimeToFinish()) : 0_s, m_group->timeToFinishMarkingInPause());
         }
     } else if (suspendedBefore != suspendedAfter) {
         if (suspendedBefore) {

@@ -6,7 +6,10 @@
 #include "config.h"
 #include "HelpingThreads.h"
 
+#include "AOTHeapHooks.h"
 #include "Collector.h"
+#include "HeapUtil.h"
+#include "HelpingThreadsAssists.h"
 #include "JSCInlines.h"
 #include "MarkingConstraintSet.h"
 #include "ThreadScheduler.h"
@@ -67,8 +70,11 @@ bool HelpingThread::runTaskIfAny(VMGroupMember& member)
 
 HelpingThreads::HelpingThreads(Collector& collector)
     : m_collector(collector)
+    , m_assists(makeUnique<Assists>(*this))
 {
 }
+
+HelpingThreads::~HelpingThreads() = default;
 
 void HelpingThreads::didStopThreads(bool beginsCollection)
 {
@@ -76,43 +82,123 @@ void HelpingThreads::didStopThreads(bool beginsCollection)
     m_otherHeaps.shrink(0);
     m_indices.clearAll();
     m_marksAlone = false;
+    m_pauseIsOnlyForRoots = false;
+    m_pauseLeavesRoots = false;
+    m_pauseFollowsAssists = m_assists->isOpen();
+    m_assists->close();
 
     auto offersHelp = [](Heap* heap) {
         return heap->vm().groupMember()->offersHelpInPause.load(std::memory_order_relaxed);
     };
     auto& visitors = m_collector.m_slotVisitorsOfHelpingThreads;
-    size_t limit = 0;
-    if (std::ranges::any_of(m_collector.m_heaps, offersHelp))
-        limit = beginsCollection ? WTF::numberOfProcessorCores() : visitors.size();
+    size_t cores = WTF::numberOfProcessorCores();
+    bool anyOffersHelp = std::ranges::any_of(m_collector.m_heaps, offersHelp);
+    while (beginsCollection && (anyOffersHelp || m_collector.m_group->hasThreads()) && visitors.size() < std::min(cores, m_collector.m_heaps.size())) {
+        visitors.append(makeUnique<SlotVisitor>(m_collector, "T"_s));
+        visitors.last()->setMutatorsAreStopped(true);
+    }
+    size_t limit = anyOffersHelp ? visitors.size() : 0;
 
     for (Heap* heap : m_collector.m_heaps) {
         if (size() == limit || !(heap == m_heapOfConductor || offersHelp(heap))) {
             m_otherHeaps.append(heap);
             continue;
         }
-        if (size() == visitors.size()) {
-            visitors.append(makeUnique<SlotVisitor>(m_collector, "T"_s));
-            visitors.last()->setMutatorsAreStopped(true);
-        }
         VMGroupMember* member = heap->vm().groupMember();
         m_indices.set(member->index());
         m_threads.append({ this, member, heap, visitors[size()].get() });
     }
+
+    if (!m_pauseFollowsAssists)
+        return;
+    m_collector.m_constraintSet->executeRootsNext();
+    size_t spareCores = cores - std::min(size() + !m_heapOfConductor, cores);
+    m_marksAlone = size() && m_collector.m_pauseTriesToFinish;
+    // Starting one helper wakes them all.
+    if (!m_marksAlone || !m_holdsHelpersBack || spareCores > 1)
+        limitMarkers(m_marksAlone ? spareCores : noLimit);
 }
 
 void HelpingThreads::markAlone()
 {
     m_marksAlone = true;
-    m_collector.m_hasStartedHelpers.store(true);
+    limitMarkers(0);
     m_collector.m_earliestEndOfPause = std::max(m_collector.m_earliestEndOfPause, latestEndOfPause());
+}
+
+bool HelpingThreads::canAssist() const
+{
+    return m_collector.m_group->hasThreads() && Options::useConcurrentGC() && Options::numberOfGCMarkers() > 1
+        && !m_collector.m_slotVisitorsOfHelpingThreads.isEmpty() && !m_collector.m_collectorSlotVisitor->isAnalyzingHeap();
+}
+
+void HelpingThreads::leaveMarkingForLater()
+{
+    m_pauseIsOnlyForRoots = true;
+    limitMarkers(0);
+}
+
+void HelpingThreads::findFirstRoots(SlotVisitor& visitor)
+{
+    // Nearly all young cells are reached from what the threads that made them will hand over.
+    m_pauseLeavesRoots = visitor.collectionScope() == CollectionScope::Eden && !m_collector.m_currentRequest.scope;
+    if (m_pauseLeavesRoots) {
+        for (Heap* heap : m_otherHeaps)
+            HeapUtil::mutatorMarkStack(*heap).transferTo(visitor.mutatorMarkStack());
+        return;
+    }
+    executeConvergence(visitor);
+    // The roots of compiled code are only visited once their realm is marked.
+    if (visitor.collectionScope() == CollectionScope::Full)
+        executeConvergence(visitor);
 }
 
 void HelpingThreads::willMarkConcurrently()
 {
-    if (!std::exchange(m_marksAlone, false))
-        return;
-    m_collector.m_hasStartedHelpers.store(false);
-    m_collector.startHelpers();
+    m_marksAlone = false;
+    if (!canAssist())
+        return limitMarkers(noLimit);
+    // The collector thread starts them, once the threads have their cores back.
+    if (!m_collector.hasStartedHelpers())
+        limitMarkers(0);
+    m_assists->open();
+}
+
+// About what one more pause would take.
+Seconds HelpingThreads::leastTimeToFinish() const
+{
+    return m_pauseFollowsAssists ? Seconds::fromMilliseconds(6 * Options::minimumGCPauseMS()) : 0_s;
+}
+
+void HelpingThreads::limitMarkers(size_t limit)
+{
+    Locker locker { m_collector.m_markingMutex };
+    if (limit > std::exchange(m_limitOfMarkers, limit))
+        m_markerMayBeAllowed.notifyAll();
+    if (!limit)
+        m_holdsHelpersBack |= !m_collector.m_hasStartedHelpers.exchange(true);
+    else if (std::exchange(m_holdsHelpersBack, false)) {
+        m_collector.m_hasStartedHelpers.store(false);
+        m_collector.startHelpers();
+        m_collector.m_hasStartedHelpers.store(true);
+    }
+}
+
+void HelpingThreads::waitUntilMarkerIsAllowed(const AbstractLocker&)
+{
+    assertIsHeld(m_collector.m_markingMutex);
+    --m_numberOfMarkers;
+    while (m_numberOfMarkers >= m_limitOfMarkers)
+        m_markerMayBeAllowed.wait(m_collector.m_markingMutex);
+    ++m_numberOfMarkers;
+}
+
+void HelpingThreads::didEndMarking(const AbstractLocker&)
+{
+    RELEASE_ASSERT(!m_assists->isOpen());
+    m_holdsHelpersBack = false;
+    m_limitOfMarkers = noLimit;
+    m_markerMayBeAllowed.notifyAll();
 }
 
 MonotonicTime HelpingThreads::latestEndOfPause() const
@@ -158,6 +244,21 @@ void HelpingThreads::forEachHeapInParallel(const ScopedLambda<void(Heap&)>& step
         for (Heap* heap : m_otherHeaps)
             step(*heap);
     });
+}
+
+void HelpingThreads::pruneCachesOfOtherHeaps()
+{
+#if ENABLE(AOT)
+    if (m_otherHeaps.size() < 2 || !m_pauseFollowsAssists || m_holdsHelpersBack || !Options::runsCompiledImage())
+        return;
+    std::atomic<size_t> next { 0 };
+    m_collector.runFunctionInParallel([&](SlotVisitor& visitor) {
+        for (size_t index; (index = next++) < m_otherHeaps.size();) {
+            if (VM& vm = m_otherHeaps[index]->vm(); vm.hasCompiledCode())
+                AOT::HeapHooks::zeroCachesBeforeFinalize(vm, visitor.collectionScope());
+        }
+    });
+#endif
 }
 
 bool HelpingThreads::executeConvergence(SlotVisitor& mainVisitor)
@@ -216,20 +317,29 @@ bool HelpingThreads::executeConstraints(SlotVisitor& mainVisitor)
     unsigned iteration = constraints.iteration();
     std::atomic<bool> didVisitSomething { false };
     bool converged = false;
+    auto executeTheRest = [&] {
+        converged = constraints.executeConvergenceExceptForThreads(mainVisitor, m_indices);
+    };
+    bool rootHelps = m_indices.get(0);
     run([&](Heap& heap, SlotVisitor& visitor) {
+        if (!heap.vm().isThreadVM())
+            return executeTheRest();
         VisitCounter counter(visitor);
         constraints.executeConstraintsOfThread(heap, iteration, visitor);
         if (!counter.visitCount() && visitor.isEmpty())
             return;
         didVisitSomething.store(true, std::memory_order_relaxed);
 
+        if (m_pauseIsOnlyForRoots)
+            return visitor.donateAll();
         ParallelModeEnabler enabler(visitor);
         visitor.drainWithoutDonating(endForFew);
         while (!visitor.isEmpty() && 2 * m_numberOfUnfinishedTasks.load(std::memory_order_relaxed) > size() && MonotonicTime::now() < endForMost)
             visitor.drainWithoutDonating(MonotonicTime::now() + slice);
         visitor.donateAll();
     }, [&] {
-        converged = constraints.executeConvergenceExceptForThreads(mainVisitor, m_indices);
+        if (!rootHelps)
+            executeTheRest();
     });
     return converged && !didVisitSomething.load();
 }

@@ -66,6 +66,8 @@ public:
     bool executeConvergenceExceptForThreads(SlotVisitor&, const BitVector&);
     void executeConstraintsOfThread(Heap&, unsigned iteration, SlotVisitor&);
     unsigned iteration() const { return m_iteration; }
+    // The next iteration executes all roots, whatever the first of them finds, and the one after that can converge.
+    void executeRootsNext();
 
     // This function is only used by the verifier GC via Heap::verifyGC().
     // Hence, we only need the AbstractSlotVisitor version.
@@ -88,6 +90,7 @@ private:
     Vector<Vector<MarkingConstraint*>> m_concurrentConstraintsByThread;
     const BitVector* m_threadsLeftOut { nullptr };
     unsigned m_iteration { 1 };
+    bool m_skipsSecondIteration { false };
 };
 
 } // namespace JSC

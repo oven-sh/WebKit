@@ -613,6 +613,7 @@ heap/HeapProfiler.cpp
 heap/HeapSnapshot.cpp
 heap/HeapSnapshotBuilder.cpp
 heap/HelpingThreads.cpp
+heap/HelpingThreadsAssists.cpp
 heap/IncrementalSweeper.cpp
 heap/IsoCellSet.cpp
 heap/IsoHeapCellType.cpp

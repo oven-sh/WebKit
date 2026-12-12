@@ -60,6 +60,8 @@ private:
     struct Entry {
         CacheKind kind;
         RootVolatility volatility { RootVolatility::GreyedByMarking };
+        // removeDeadEntries() reads nothing but marks, and no other cache depends on it.
+        bool isPrunedIndependently { false };
         ASCIILiteral name;
         void* owner { nullptr };
         size_t size { 0 };
@@ -98,6 +100,8 @@ void CacheRegistry::add(CacheKind kind, ASCIILiteral name, Owner& owner, RootVol
     }
     if constexpr (requires(Owner& candidate, VM& vm, CollectionScope scope) { { candidate.removeDeadEntries(vm, scope) } -> std::convertible_to<size_t>; })
         entry.removeDeadEntries = [](Entry& entry, VM& vm, CollectionScope scope) -> size_t { return static_cast<Owner*>(entry.owner)->removeDeadEntries(vm, scope); };
+    if constexpr (requires { requires Owner::isPrunedIndependently; })
+        entry.isPrunedIndependently = true;
     if constexpr (requires(Owner& candidate) { candidate.clear(); })
         entry.clear = [](Entry& entry) { static_cast<Owner*>(entry.owner)->clear(); };
     if constexpr (requires(Owner& candidate, VM& vm, CollectionScope scope) { candidate.didFinishCollection(vm, scope); })

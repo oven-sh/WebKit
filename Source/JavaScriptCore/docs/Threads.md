@@ -663,18 +663,19 @@ under way as if all its cells had been allocated since that began.
 Without threads, eden can be twice the old generation or more. Cells do not move, so a heap that is growing ends up with all the garbage of
 its last eden as holes. Once a thread has been started, eden is limited to an eighth of a heap that is not small (see below) (`updateLimitOfEden()`), but to no less than
 32 MB (a 32nd of a small machine's memory), than the threads' shares, than what keeps its pauses to a tenth of the running time, or than
-the last full collection freed of the old generation. Full collections, and the point where marking stops being concurrent, still go by
+the last full collection freed of the old generation. For the shares, half of the time of concurrent marking counts like pauses. Where the threads leave few cores for it, the shares come on top of that eighth, up to a fifth.
+Full collections, and the point where marking stops being concurrent, still go by
 the size without the limit. A full collection that is due waits for less than a whole eden, so a heap that only grows has more of them.
 
 The thread whose allocation starts a collection stops itself and conducts the first pause, which usually is the only one. The
-collector thread conducts everything else: concurrent marking and the pauses after it, collections that were asked for, and a
-stop that takes more than half a millisecond, because a straggler may be waiting for the thread. While the system refuses the collector
+collector thread conducts nearly everything else: concurrent marking and the pauses after it (but see "Marking while threads run"), collections that were asked for, and a
+stop that takes more than half a millisecond (2 ms unless eden is small), because a straggler may be waiting for the thread. While the system refuses the collector
 thread, `new Thread()` throws, and the root conducts whole collections where it next allocates, sleeps or waits for one.
 
 If there is a core for each, the threads that a pause interrupts spin and work for the conductor (`HelpingThreads`). Each runs the
 concurrent constraints of its own heap, marks from there, takes part in what marking is left, and resets its own allocators and
 the caches of its view, which therefore must not count on being alone in `removeDeadEntries()` or `clear()`.
-One that gets no task sleeps within a millisecond, and the conductor does its part. The other weak tables
+One that gets no task sleeps within a millisecond (four unless eden is small), and the conductor does its part. The other weak tables
 and the epilogue are still done by the conductor, heap after heap. A thread that conducts or helps is a thread of the collector and
 has no current VM (`ActAsCollectorScope`), except that of the heap whose caches it finalizes.
 The embedder sets its own thread-local VM aside too (`willActAsCollector()`), so that
@@ -703,6 +704,30 @@ since the last collection, so no other thread may store a cell there, except in 
 allocated in the heap of another thread, not even there: an allocation can run finalizers.
 
 The debugger and the sampling profiler see one thread. Heap snapshots and the control flow profiler see all. There is no type profiler.
+
+## Marking while threads run
+
+A marker without a core of its own preempts a thread, and the next stop waits for that one. So once a thread has been started, the collector thread
+and its helpers only get the cores that no allocating thread has (`HelpingThreads::Assists`).
+
+- **The first pause** of a compiled program marks nothing if a megabyte or more is expected for each thread that helps, unless the heap is small and most of
+  eden dies. In an eden collection that nobody asked for, it does not even look at the roots.
+- **Assists.** If there are fewer spare cores than half of the allocating threads, or eden is an eighth (and 16 MB) past its limit, the threads mark where they need a block:
+  for 30 ms per megabyte that they allocate, up to three quarters of their time, and for a millisecond at once. That is checked between cells, so a very large one takes longer.
+  A thread that does not allocate does not mark.
+- **Rounds.** Whenever the markers run out of work, each allocating thread hands them its remembered set, its `StoredCellLog` and the cells of its own heap that are on its stack.
+  Where threads mark, it then does so for up to a millisecond, whatever it owes. A round that takes less than a millisecond, or more than three quarters of the one before, is the last.
+- **The last pause** is conducted by a thread if the collector thread has no core. It executes all constraints, whatever the rounds have found.
+  Unless eden is small, either pause is put off for a moment while a thread that was allocating has fallen silent.
+
+What compiled code can rely on, and what is asserted:
+
+1. A thread hands over or marks only by itself, and only where it could stop for a pause. So a new cell that it has not published is not marked before its next operation that may collect.
+2. The last pause scans the stack of every thread, so cells in frames need no barrier.
+3. Assists and rounds lie between two pauses of one collection, where no cell matches an owner's tag.
+4. Their visitors fence between making a cell black and reading it.
+
+A remembered cell can be visited at any time during marking, because it may be in the remembered set of another thread. `logGC` shows `rounds=` and `assists=`, the time of all threads together.
 
 ## Small heaps
 

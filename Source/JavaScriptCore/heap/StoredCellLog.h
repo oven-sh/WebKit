@@ -33,6 +33,8 @@ public:
 
     void visitAndReset(SlotVisitor&);
     void visitAndReset(AbstractSlotVisitor&) { }
+    // For the thread that writes the log, while the collector is marking.
+    void visitAndResetOwn(SlotVisitor&);
 
     size_t size() const { return m_cursor - m_begin; }
     size_t capacity() const { return m_end - m_begin; }
