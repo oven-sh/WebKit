@@ -134,7 +134,7 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
 | --- | --- | --- | --- | --- |
 | Parked event loops are watched by | one epoll | one epoll | one kqueue | the client (`tryWatch()`) |
 | Fence on other threads | `membarrier()` | `membarrier()`, from Android 10 | macOS reads their registers. FreeBSD has `membarrier()`, from 14.1 | `FlushProcessWriteBuffers()` |
-| Moving Threads, without a sanitizer | unless return addresses are signed | yes | yes | yes |
+| Moving Threads, without ThreadSanitizer | unless return addresses are signed | yes | yes | yes |
 
 - macOS has no call that fences a process. `thread_get_register_pointer_values()` takes one thread off its core, which is what .NET uses for that. It costs a call for each thread, so
   [owners](#owners) make it only for the native threads of the VMs concerned. An answer at a poll would not do, since the owner may be in native code, or waiting for a lock of the thread that asks.

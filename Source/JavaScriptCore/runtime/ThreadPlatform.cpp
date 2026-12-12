@@ -525,14 +525,19 @@ SUPPRESS_ASAN static void SYSV_ABI beginStack(void* argument, void (*function)(v
     callFirstFunction(function, argument);
 }
 
+SUPPRESS_ASAN void willRunOn(const Stack& stack, void** fakeStack)
+{
+    willSwitchTo(stack, fakeStack);
+}
+
+SUPPRESS_ASAN void didArriveOnStack(void* fakeStack)
+{
+    didSwitch(fakeStack);
+}
+
 #endif // OS(WINDOWS) || ASAN_ENABLED
 
 #if OS(WINDOWS) && HAVE(JS_THREAD_MIGRATION)
-void willRunOn(const Stack& stack)
-{
-    willSwitchTo(stack, nullptr);
-}
-
 int handleExceptionOfMovedFrames(void* record, void*, void* context, void*)
 {
     EXCEPTION_POINTERS pointers { static_cast<EXCEPTION_RECORD*>(record), static_cast<CONTEXT*>(context) };
