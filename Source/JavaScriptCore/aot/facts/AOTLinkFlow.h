@@ -1742,6 +1742,9 @@ public:
     bool appendTextsOfElement(FunctionID, const BodyIndex&, BodyValue element, Vector<StringID, 8>&) const;
     bool onlyReadsList(FunctionID, ValueID list, VariableID) const;
     bool isListVariableOnlyRead(VariableID) const;
+    bool onlyReadsTable(FunctionID, VariableID) const;
+    ValueID findTableInVariable(VariableID) const;
+    bool appendTextsOfTableElement(VariableID, Vector<StringID, 8>& texts) const;
     void listNamersOfVariables();
     bool appendReadListTexts(FunctionID, const BodyIndex&, ValueID list, Vector<StringID, 8>&) const;
     struct ReadList {
@@ -2758,6 +2761,7 @@ private:
     mutable Lock m_lockOfOnlyReferrers;
     mutable Vector<FunctionID> m_onlyReferrers WTF_GUARDED_BY_LOCK(m_lockOfOnlyReferrers);
     mutable Lock m_lockOfLists;
+    mutable HashMap<uint32_t, ValueID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_tablesInVariables WTF_GUARDED_BY_LOCK(m_lockOfLists);
     mutable HashMap<uint64_t, ReadList, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_readLists WTF_GUARDED_BY_LOCK(m_lockOfLists);
     mutable HashMap<uint32_t, std::pair<FunctionID, ValueID>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_callbackLists WTF_GUARDED_BY_LOCK(m_lockOfLists);
     Vector<uint32_t> m_firstNamerOfVariable;

@@ -2358,10 +2358,143 @@ bool LinkFlow::appendReadListTexts(FunctionID id, const BodyIndex& index, ValueI
     return made && appendTextsOfWrittenListForLinkAccesses(program, *made, found.list, texts);
 }
 
+static bool appendTextsOfTableForLinkAccesses(const Program& program, const BodyIndex& index, ValueID table, Vector<StringID, 8>& texts)
+{
+    if (index.isParameter(table) || index.opcodeOf(table) != Opcode::Data)
+        return false;
+    DataID data = index.value(table).as<Opcode::Data>().data();
+    const DataNode::Object* object = data ? program.at(data).root.tryAs<DataNode::Object>() : nullptr;
+    if (!object)
+        return false;
+    for (const DataMember& member : object->members) {
+        if (member.value.kind() != DataNode::Kind::String)
+            return false;
+        texts.append(member.value.as<DataNode::String>().value);
+    }
+    return !texts.isEmpty();
+}
+
+bool LinkFlow::onlyReadsTable(FunctionID id, VariableID variable) const
+{
+    const Body& body = program.at(id).body;
+    BitVector tables(body.numberOfValues());
+    auto isTable = [&](ValueID value) {
+        return value && tables.quickGet(value.index());
+    };
+    bool hasNewNames = true;
+    while (hasNewNames) {
+        hasNewNames = false;
+        body.forEachBlock([&](const BodyBlock& block) {
+            for (BodyValue value : block.values()) {
+                bool readsVariable = value.opcode() == Opcode::GetModuleVariable && value.as<Opcode::GetModuleVariable>().variable() == variable;
+                bool passesTable = inputPassThroughOpcodes.contains(value.opcode()) && isTable(value.operand(0));
+                if ((readsVariable || passesTable) && !tables.quickSet(value.id().index()))
+                    hasNewNames = true;
+            }
+        });
+    }
+    bool isOnlyRead = true;
+    body.forEachBlock([&](const BodyBlock& block) {
+        for (BodyValue value : block.values()) {
+            if (inputPassThroughOpcodes.contains(value.opcode()))
+                continue;
+            value.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
+                if (isTable(operand))
+                    isOnlyRead &= value.opcode() == Opcode::ElemGet && operandIndex == OperandIndex::ElemGet::object;
+            });
+        }
+        BodyTerminator end = block.terminator();
+        end.forEachOperand([&](ValueID operand, uint32_t) {
+            isOnlyRead &= !isTable(operand);
+        });
+        block.forEachOutgoingEdge([&](BodyTarget target, bool) {
+            for (ValueID argument : target.arguments())
+                isOnlyRead &= !isTable(argument);
+        });
+    });
+    return isOnlyRead;
+}
+
+ValueID LinkFlow::findTableInVariable(VariableID id) const
+{
+    const Variable& variable = program.at(id);
+    ModuleID module = variable.module;
+    if (!variable.flags.contains(VariableFlags::IsImmutable) || !module || isExportedVariable(id) || m_modulesWithDirectEval.at(module.index()))
+        return { };
+    FunctionID maker = program.at(module).body;
+    const BodyIndex* made = maker ? bodiesLookedAt(looks).find(maker) : nullptr;
+    if (!made)
+        return { };
+    ValueID table;
+    for (uint32_t number = 0; number < made->numberOfBlocks(); ++number) {
+        for (BodyValue value : made->block(BlockID(number)).values()) {
+            if (value.opcode() != Opcode::PutModuleVariable || value.as<Opcode::PutModuleVariable>().variable() != id)
+                continue;
+            ValueID stored = value.as<Opcode::PutModuleVariable>().valueOperand();
+            if (table || !stored || made->isParameter(stored) || !made->hasOneUse(stored))
+                return { };
+            table = stored;
+        }
+    }
+    Vector<StringID, 8> texts;
+    if (!table || !appendTextsOfTableForLinkAccesses(program, *made, table, texts))
+        return { };
+    uint32_t first = m_firstNamerOfVariable[id.index()];
+    bool isOnlyRead = std::ranges::all_of(m_namersOfVariables.span().subspan(first, m_firstNamerOfVariable[id.index() + 1] - first), [&](FunctionID function) {
+        return onlyReadsTable(function, id);
+    });
+    return isOnlyRead ? table : ValueID();
+}
+
+bool LinkFlow::appendTextsOfTableElement(VariableID variable, Vector<StringID, 8>& texts) const
+{
+    ValueID table;
+    bool isKnown = false;
+    {
+        Locker locker { m_lockOfLists };
+        if (auto known = m_tablesInVariables.find(variable.index()); known != m_tablesInVariables.end()) {
+            table = known->value;
+            isKnown = true;
+        }
+    }
+    if (!isKnown) {
+        table = findTableInVariable(variable);
+        Locker locker { m_lockOfLists };
+        m_tablesInVariables.add(variable.index(), table);
+    }
+    if (!table)
+        return false;
+    if (program.isSomeNameOpenedOn(program.builtins().canonicalID(Builtins::ObjectPrototype)))
+        return false;
+    auto isText = [](std::span<const uint8_t> text, ASCIILiteral expected) {
+        return std::ranges::equal(text, byteCast<uint8_t>(expected.span()));
+    };
+    for (uint32_t index = 0; index < program.types.numberOfPropertyKeys(); ++index) {
+        const PropertyKey& key = program.at(PropertyKeyID(index));
+        if (key.kind != PropertyKeyKind::Text)
+            continue;
+        std::span<const uint8_t> text = program.string(key.text);
+        static constexpr ASCIILiteral beginning = "function "_s;
+        static constexpr ASCIILiteral ending = "[native code]\n}"_s;
+        size_t lengthOfBoth = beginning.span().size() + ending.span().size();
+        if (text.size() >= lengthOfBoth && isText(text.first(beginning.span().size()), beginning) && isText(text.last(ending.span().size()), ending)) {
+            texts.shrink(0);
+            return false;
+        }
+        if (isText(text, "[object Object]"_s))
+            texts.append(key.text);
+    }
+    appendTextsOfTableForLinkAccesses(program, *bodiesLookedAt(looks).find(program.at(program.at(variable).module).body), table, texts);
+    texts.append(program.stringOf(BuiltinNames::undefined));
+    return true;
+}
+
 bool LinkFlow::appendTextsOfElement(FunctionID id, const BodyIndex& index, BodyValue element, Vector<StringID, 8>& texts) const
 {
     ValueID list = element.as<Opcode::ElemGet>().objectOperand();
     ValueID made = list ? index.stripCasts(list) : ValueID();
+    if (VariableID variable = list ? variableReadAtForLinkAccesses(index, list) : VariableID(); variable && appendTextsOfTableElement(variable, texts))
+        return true;
     bool mayBeWritten = made && (index.isParameter(made) ? index.blockOf(made) == entryBlock && findOnlyReferrer(id) : index.opcodeOf(made) == Opcode::NewArray || index.opcodeOf(made) == Opcode::Data || variableReadAtForLinkAccesses(index, made));
     if (!mayBeWritten || !readsElementInBoundsForLinkAccesses(program, index, element, list))
         return false;
@@ -2467,6 +2600,12 @@ Vector<PropertyKeyID, 8> LinkFlow::findNamesOfStore(FunctionID id, const Summary
             return names;
     }
     Vector<StringID, 8> texts;
+    if (ValueID read = index->stripCasts(key); read && !index->isParameter(read) && index->opcodeOf(read) == Opcode::ElemGet) {
+        VariableID variable = variableReadAtForLinkAccesses(*index, index->value(read).as<Opcode::ElemGet>().objectOperand());
+        if (variable && appendTextsOfTableElement(variable, texts))
+            return names;
+        texts.shrink(0);
+    }
     if (!appendTextsOfKey(id, *index, key, texts)) {
         texts.shrink(0);
         if (!appendCallbackKeys(id, *index, key, texts))
