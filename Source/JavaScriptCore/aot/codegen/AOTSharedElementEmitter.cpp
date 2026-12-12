@@ -615,7 +615,7 @@ void SharedElementEmitter::generateDestructuring(const ValueContext& value)
     }
 
     Pointer buffer = emitter<RuntimeCallEmitter>().uninitializedArgumentBuffer(count);
-    if (value->readsListsByIndex() && Ownership::isOn())
+    if (value->readsListsByIndex())
         callStub(value, destructureIterable(LockedOperand::Source), { iterable.value(), m_out.constInt32(count), buffer.value() }, { .writesArgumentBuffer = true });
     else
         callVoidOperation(value, RuntimeOperation::DestructureIterable, { iterable, word32(count), buffer });
@@ -663,20 +663,17 @@ void SharedElementEmitter::storeRecentLastIndexOrElse(Boxed receiver, Boxed numb
 {
     LBasicBlock isNotRecent = newBlock();
     LBasicBlock done = newBlock();
-    auto storeOrElse = [&](LBasicBlock fails) {
-        LValue store = loadWithoutLock({ receiver.value(), number.value() }, fails, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-            failed.append(tryStoreRecentLastIndex(jit, params[1].gpr(), params[2].gpr(), params[0].gpr(), params.gpScratch(0)));
-        });
-        m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
-        m_out.jump(done);
-    };
-    storeOrElse(isNotRecent);
+    LValue store = loadWithoutLock({ receiver.value(), number.value() }, isNotRecent, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        failed.append(tryStoreRecentLastIndex(jit, params[1].gpr(), params[2].gpr(), params[0].gpr(), params.gpScratch(0)));
+    });
+    m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
+    m_out.jump(done);
 
     m_out.appendTo(isNotRecent);
     branchUnless(isCellAndNotEmpty(receiver), otherwise);
     branchUnless(hasCellType(unboxCell(receiver), RegExpObjectType), otherwise);
-    callLeaf<Integer>(RuntimeOperation::TryMakeLastIndexRecent, { unboxCell(receiver), Pointer(m_instance) });
-    storeOrElse(otherwise);
+    branchUnless(isNotZero(callLeaf<Integer>(RuntimeOperation::TryStoreSharedLastIndex, { unboxCell(receiver), number, Pointer(m_instance) })), otherwise);
+    m_out.jump(done);
     m_out.appendTo(done);
 }
 
@@ -689,22 +686,18 @@ Boxed SharedElementEmitter::loadLastIndexForMatchOrElse(CellPointer regExpObject
 
 void SharedElementEmitter::storeLastIndexBehindMatch(CellPointer regExpObject, Boxed number)
 {
-    Machine::PatchOperation* store = m_out.patchpoint(Machine::Void);
-    store->effects = Machine::Effects::none();
-    m_heaps.decoratePatchpointRead(&m_heaps.entire(AbstractHeap::RegExpState), store);
-    m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store);
-    store->setRunsWithoutFrame(true);
-    store->appendSomeRegister(regExpObject.value());
-    store->appendSomeRegister(number.value());
-    store->numGPScratchRegisters = 1;
-    if (!isX86_64())
-        store->clobber(RegisterSet::macroClobberedGPRs());
-    store->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
-        std::optional<AllowMacroScratchRegisterUsage> allowScratch;
-        if (!isX86_64())
-            allowScratch.emplace(jit);
-        AOT::storeLastIndexBehindMatch(jit, params[0].gpr(), params[1].gpr(), params.gpScratch(0));
+    LBasicBlock isContended = newBlock();
+    LBasicBlock done = newBlock();
+    LValue store = loadWithoutLock({ regExpObject.value(), number.value() }, isContended, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        failed.append(tryStoreLastIndexBehindMatch(jit, params[1].gpr(), params[2].gpr(), params[0].gpr(), params.gpScratch(0)));
     });
+    m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
+    m_out.jump(done);
+
+    m_out.appendTo(isContended);
+    callLeaf<Integer>(RuntimeOperation::TryStoreSharedLastIndex, { regExpObject, number, Pointer(m_instance) });
+    m_out.jump(done);
+    m_out.appendTo(done);
 }
 
 void SharedElementEmitter::setRegExpIsShared(CellPointer unseen, bool isShared)
@@ -893,11 +886,12 @@ void SharedElementEmitter::generateStep(const ValueContext& value)
     std::array<Operand, 4> arguments { owner, table, entry, buffer };
     LBasicBlock callsOperation = newBlock();
     LBasicBlock hasStepped = newBlock();
-    Integer answer(callStub(value, tryStepSharedTable(value.opcode() != Opcode::MapNext), { owner.value(), table.value(), entry.value(), buffer.value() }).first);
+    StubCallResult stepByStub = callStub(value, tryStepSharedTable(value.opcode() != Opcode::MapNext), { owner.value(), table.value(), entry.value(), buffer.value() });
+    Integer answer(stepByStub.first);
     static_assert(!static_cast<int>(SharedTableStep::Unknown));
     branchUnless(isNotZero(answer), callsOperation);
     auto hasEntryByStub = m_out.anchor(equal(answer, integer(static_cast<int>(SharedTableStep::HasThatEntry))).value());
-    auto entryByStub = m_out.anchor(entry.value());
+    auto entryByStub = m_out.anchor(m_out.castToInt32(stepByStub.second));
     m_out.jump(hasStepped);
 
     m_out.appendTo(callsOperation);
@@ -916,7 +910,7 @@ void SharedElementEmitter::generateStep(const ValueContext& value)
 bool SharedElementEmitter::tryAppendUnderOneLock(const ValueContext& value)
 {
     const Opcode opcode = value.opcode();
-    if (!Ownership::isOn() || !appendsOfSharedSources.contains(opcode))
+    if (!appendsOfSharedSources.contains(opcode))
         return false;
     const ValueID target = value->arrayOperand();
     const bool isIterable = opcode == Opcode::AppendIterable;
@@ -1023,10 +1017,8 @@ void SharedElementEmitter::generate(const ValueContext& value)
         generateDestructuring(value);
     else if (opcode == Opcode::CollectionTable)
         define(value, tableOf(value));
-    else if (opcode == Opcode::NextSetElement && Ownership::isOn())
-        define(value, Boxed(callStub(value, nextSharedSetElement(), { in<Boxed>(value->iteratorOperand()).value() }).first));
     else if (opcode == Opcode::NextSetElement)
-        define(value, callOperation<Boxed>(value, RuntimeOperation::NextSetElement, { in<Boxed>(value->iteratorOperand()) }));
+        define(value, Boxed(callStub(value, nextSharedSetElement(), { in<Boxed>(value->iteratorOperand()).value() }).first));
     else {
         RELEASE_ASSERT(opcode == Opcode::MapNext || opcode == Opcode::SetNext);
         generateStep(value);

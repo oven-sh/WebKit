@@ -16,6 +16,7 @@
 #include "AOTImageText.h"
 #include "AOTInstance.h"
 #include "AOTKeyedLookup.h"
+#include "AOTObjectModel.h"
 #include "AOTOperationArguments.h"
 #include "AOTOperationScope.h"
 #include "AOTProgramStatics.h"
@@ -688,22 +689,41 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTLastIndexOfSharedRegExp, EncodedJS
     return JSValue::encode(cellArgument<RegExpObject>(regExp, Entry::operationAOTLastIndexOfSharedRegExp)->getLastIndex());
 }
 
+static ALWAYS_INLINE RegExpObject* regExpIfSharedAndNotRestricted(JSCell* cell)
+{
+    assumeThreadsEnabledIs<true>();
+    auto* object = uncheckedDowncast<RegExpObject>(cell);
+    return object->isSharedByThreads() && !(object->inlineTypeFlags() & OverridesGetPrototype) ? object : nullptr;
+}
+
+static ALWAYS_INLINE void setRecentLastIndex(VM& vm, RegExpObject* object, JSValue number)
+{
+    if (!vm.hasOwnLastIndices()) [[unlikely]]
+        vm.setHasOwnLastIndices(true);
+    vm.groupMember()->ownLastIndices->setRecent(object, number);
+}
+
 // Only for code that goes on to store, since the thread no longer sees what others store. If true, findRecentLastIndex() finds it.
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryMakeLastIndexRecent, size_t, (JSCell* regExp, void* instance))
 {
-    assumeThreadsEnabledIs<true>();
-    if (!uncheckedDowncast<RegExpObject>(regExp)->isSharedByThreads() || regExp->inlineTypeFlags() & OverridesGetPrototype)
-        return false;
-    VM& vm = *static_cast<Instance*>(instance)->vm;
-    OwnLastIndices& own = *vm.groupMember()->ownLastIndices;
-    JSValue lastIndex = own.get(regExp);
-    if (!lastIndex)
-        lastIndex = JSValue::decode(WTF::atomicLoad<MemoryOrder::Relaxed>(std::bit_cast<EncodedJSValue*>(std::bit_cast<uintptr_t>(regExp) + RegExpObject::offsetOfLastIndex())));
+    RegExpObject* object = regExpIfSharedAndNotRestricted(regExp);
+    JSValue lastIndex = object ? object->getLastIndex() : JSValue();
     if (!lastIndex.isNumber())
         return false;
-    if (!vm.hasOwnLastIndices())
-        vm.setHasOwnLastIndices(true);
-    own.setRecent(regExp, lastIndex);
+    setRecentLastIndex(*static_cast<Instance*>(instance)->vm, object, lastIndex);
+    return true;
+}
+
+// It refuses a RegExp that is neither global nor sticky, whose stores may take its lock.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryStoreSharedLastIndex, size_t, (JSCell* regExp, EncodedJSValue number, void* instance))
+{
+    RegExpObject* object = regExpIfSharedAndNotRestricted(regExp);
+    if (!object || !object->storedRegExp()->globalOrSticky())
+        return false;
+    VM& vm = *static_cast<Instance*>(instance)->vm;
+    if (!object->perCellBit() || !vm.groupMember()->ownLastIndices->striped->tryStore(vm, *object, JSValue::decode(number)))
+        return object->setLastIndex(static_cast<Instance*>(instance)->globalObject, JSValue::decode(number), false);
+    setRecentLastIndex(vm, object, JSValue::decode(number));
     return true;
 }
 

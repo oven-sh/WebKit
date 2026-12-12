@@ -55,6 +55,8 @@ public:
     // For reads that stand alone, and whose answer counts only where a burst has made them again and got the same.
     static Reference readForGuessOfBurst(Walker&, const ScopedLambda<Reference()>&);
     static void didConfirmGuessOfBurst(Walker&, Reference);
+    // For the capacity of another list, which is reserved before any is held.
+    static Reference guessAtLengthInFrontOfBurst(Walker&, Reference list, Origin);
     static void holdListForItsLength(Walker&, Reference list);
 
     // Null if the walk stands. Otherwise the next walker of the unit is given the result.
@@ -78,6 +80,8 @@ private:
 bool isInBurst(const Walker&);
 // Then no access may call the runtime or append.
 bool isInBurstOverLists(const Walker&);
+// But for such a list, which no other thread has yet.
+bool staysUnpublishedInBurst(Walker&, Reference list);
 
 // For what looks ahead in the input, and acts before the operations that it has found are walked.
 bool isSharedOperation(const Walker&, ValueID input);

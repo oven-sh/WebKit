@@ -57,6 +57,42 @@ static BitVector blocksLeadingToForBursts(const Code& code, Vector<BlockID> pend
     return blocks;
 }
 
+bool Bursts::mayPublish(const Code& code, ValueID user, ValueID list)
+{
+    static constexpr OpcodeSet keepFirstOperand = accessesOfHeldLists | accessesOfOwnLists | hints | OpcodeSet { Opcode::IsPristine, Opcode::TypeTest, Opcode::RequireObjectCoercible };
+    const Operation& operation = code.at(user);
+    auto isList = [&](ValueID operand) { return operand && underlyingCellOf(code, operand) == list; };
+    unsigned uses = 0;
+    operation.forEachChild([&](ValueID operand) { uses += isList(operand); });
+    if (!uses || isList(user))
+        return false;
+    return uses > 1 || !keepFirstOperand.contains(operation.opcode) || !isList(operation.operand(0)) || operation.traits().mayRunOtherCode();
+}
+
+bool Bursts::isUnpublishedUpTo(const Code& code, ValueID list, Vector<BlockID> ends)
+{
+    auto isList = [&](ValueID operand) { return operand && underlyingCellOf(code, operand) == list; };
+    for (size_t index : blocksLeadingToForBursts(code, WTF::move(ends), code.blockOf(list))) {
+        const BlockID block(index);
+        bool mayBePublished = false;
+        if (code.isSwept())
+            mayBePublished = std::ranges::any_of(code.valuesOf(block), [&](ValueID id) { return mayPublish(code, id, list); });
+        for (ValueID id = code.isSwept() ? ValueID() : code.lastOperationOf(block); id && id != list; id = code.at(id).previous)
+            mayBePublished |= mayPublish(code, id, list);
+        if (block != code.blockOf(list)) {
+            bool mayGetMoreEdges = !code.isSwept() && (code.at(block).isLoopHead || !code.at(block).firstEdgeIn());
+            mayBePublished |= code.at(block).isEntry || code.at(block).isHandlerBlock() || mayGetMoreEdges;
+            code.forEachIncomingEdgeUnsealed(block, [&](const Edge& edge) {
+                if (edge.to == block)
+                    mayBePublished |= std::ranges::any_of(edge.arguments(), isList) || std::ranges::any_of(code.at(edge.from).terminator.operands(), isList);
+            });
+        }
+        if (mayBePublished)
+            return false;
+    }
+    return true;
+}
+
 bool Bursts::findBlocks(const Code& code, Burst& burst)
 {
     BlockID begin = code.blockOf(burst.begin);
@@ -210,6 +246,7 @@ private:
 
     bool isBrief(const Operation&) const;
     bool canLeaveRopeAlone(const Operation&) const;
+    bool isGuessAtCapacity(ValueID) const;
     bool makesConstantCell(std::span<const ValueID> operands) const;
     bool mayWaitOrLeave(const Operation&) const;
     bool readSamePlace(const Operation&, const Operation&) const;
@@ -251,6 +288,8 @@ bool BurstChecker::isBrief(const Operation& operation) const
     EffectTraits traits = operation.traits();
     if (traits.mayRunOtherCode() || traits.mayBeTerminated() || operation.opcode == Opcode::CallDirect || operation.opcode == Opcode::CallBuiltin)
         return false;
+    if (Bursts::accessesOfOwnLists.contains(operation.opcode))
+        return !operation.hasSharedMark();
     if (operation.opcode == Opcode::GetStringCodeUnit)
         return m_types.at(m_code.at(operation.stringOperand()).type).isOpaque(OpaqueKind::FlatString);
     return traits.isPure() || (others | Bursts::hints | Bursts::accessesOfHeldLists).contains(operation.opcode);
@@ -272,6 +311,17 @@ bool BurstChecker::canLeaveRopeAlone(const Operation& operation) const
         isBehindTest &= test && test->opcode == Opcode::TryResolveRope && test->stringOperand() == operation.stringOperand() && Bursts::contains(m_code, m_burst, end.conditionOperand());
     });
     return isBehindTest;
+}
+
+// Such a length stands alone, in front of the first hold.
+bool BurstChecker::isGuessAtCapacity(ValueID id) const
+{
+    if (m_code.at(id).opcode != Opcode::GetArrayLength || m_bursts.m_accesses.contains(id.index()))
+        return false;
+    do
+        id = m_code.onlyUserOf(id);
+    while (id && m_code.at(id).traits().isPure());
+    return id && m_code.at(id).opcode == Opcode::ReserveArrayCapacity;
 }
 
 // Its first use makes it, under the lock of the tables.
@@ -375,6 +425,8 @@ void BurstChecker::followHolds()
                 followLookup(id, holds);
                 continue;
             }
+            if (!holds.perhapsAny && isGuessAtCapacity(id))
+                continue;
             if (!isBrief(operation))
                 return fail(id, "is not brief"_s);
             if (holds.perhapsAny && mayWaitOrLeave(operation))
@@ -464,7 +516,7 @@ void BurstChecker::findWhatIsWatched(ValueID guard)
         const Terminator& end = m_code.at(BlockID(index)).terminator;
         for (ValueID id : valuesOf(BlockID(index))) {
             const Operation& operation = m_code.at(id);
-            if (!operation.hasSharedMark() || Bursts::hints.contains(operation.opcode))
+            if (!operation.hasSharedMark() || Bursts::hints.contains(operation.opcode) || isGuessAtCapacity(id))
                 continue;
             shared.append(id);
             written.merge(accessOf(id).writes);
@@ -476,7 +528,7 @@ void BurstChecker::findWhatIsWatched(ValueID guard)
     }
 
     // Without the guard, a loop over views may be vectorized.
-    if (shared.size() == 1)
+    if (shared.size() == 1 && m_burst.unpublishedLists.isEmpty())
         return fail(guard, "gains nothing"_s);
 
     auto listOf = [&](ValueID access) { return Bursts::accessesOfHeldLists.contains(m_code.at(access).opcode) ? rootOf(m_code.at(access).operand(0)) : ValueID(); };
@@ -511,7 +563,7 @@ bool BurstChecker::believesOneLengthOf(ValueID list) const
     for (size_t block : m_burst.blocks) {
         for (ValueID id : m_code.isReached(BlockID(block)) ? valuesOf(BlockID(block)) : std::span<const ValueID>()) {
             const Operation& access = m_code.at(id);
-            if (!Bursts::accessesOfHeldLists.contains(access.opcode) || rootOf(access.operand(0)) != list)
+            if (!Bursts::accessesOfHeldLists.contains(access.opcode) || rootOf(access.operand(0)) != list || isGuessAtCapacity(id))
                 continue;
             lengths += access.opcode == Opcode::GetArrayLength;
             const Bursts::Part* part = m_bursts.find(id);
@@ -539,6 +591,10 @@ String BurstChecker::findFault()
         ValueID old = m_code.at(undo).valueOperand();
         if (readsForUndoingInBursts.contains(m_code.at(old).opcode) && m_code.isNeeded(old))
             fail(old, "is not only read to be put back"_s);
+    }
+    for (ValueID list : m_burst.unpublishedLists) {
+        if (!Bursts::isUnpublishedUpTo(m_code, list, m_burst.blocksThatUseUnpublishedLists))
+            fail(list, "may have been published"_s);
     }
     for (ValueID end : m_burst.ends)
         partOf(end).numberOfSlots = m_lists.size();

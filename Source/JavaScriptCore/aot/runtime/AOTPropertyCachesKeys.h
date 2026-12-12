@@ -34,6 +34,7 @@ struct KeyName {
 };
 
 KeyName nameOfKeyWithoutAllocating(JSGlobalObject*, JSCell* key, KeyAtomization);
+KeyName nameOfKeyForLeaf(Instance*, JSCell* key, KeyAtomization);
 std::optional<uint32_t> indexOfKey(JSValue key);
 std::optional<Identifier> nameForKeyedCache(JSGlobalObject*, JSValue key);
 std::optional<Identifier> nameOfShortArray(Instance*, JSValue key);

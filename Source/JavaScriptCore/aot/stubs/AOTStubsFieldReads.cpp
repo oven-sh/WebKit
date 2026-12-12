@@ -24,6 +24,7 @@
 #include "AOTVector.h"
 #include "Allocator.h"
 #include "Butterfly.h"
+#include "CellLockAssembler.h"
 #include "CompleteSubspace.h"
 #include "JSCellButterfly.h"
 #include "JSObject.h"
@@ -662,8 +663,6 @@ static void loadHolderOfNamesWithoutField(StubAssembler& jit, GPRReg object, GPR
 PreludeExit emitPrivateSetPrelude(StubAssembler& jit)
 {
     const bool isShared = jit.options().sharesObjects;
-    if (isShared && !Ownership::isOn())
-        return PreludeExit::CallsOperation;
     if (!canHavePreludeWithScratches(jit))
         return PreludeExit::CallsOperation;
 
@@ -833,8 +832,7 @@ PreludeExit emitPrivateHasPrelude(StubAssembler& jit)
 
 PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
 {
-    if (jit.options().sharesObjects)
-        return PreludeExit::CallsOperation;
+    const bool isShared = jit.options().sharesObjects;
     if (!canHavePreludeWithScratches(jit))
         return PreludeExit::CallsOperation;
 
@@ -855,6 +853,11 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
     };
     bool leavesThroughBarrier = jit.key().family() == StubFamily::CallOperation;
 
+    auto publishStructure = [&](GPRReg structureID, GPRReg cell) {
+        if (isShared)
+            jit.storeFence();
+        jit.store32(structureID, Address(cell, JSCell::structureIDOffset()));
+    };
     auto findDefinition = [&](JumpList& isNotKnown) {
         JumpList isFound;
         jit.load64(slotOfButterfly(token, ClassToken::knownStructuresSlot), definition);
@@ -888,7 +891,7 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
         jit.loadPtr(Address(owner, JSObject::butterflyOffset()), storage);
         isInObject.link(&jit);
         jit.store64(value, BaseIndex(storage, place, CCallHelpers::TimesOne));
-        jit.store32(structureAfter, Address(owner, JSCell::structureIDOffset()));
+        publishStructure(structureAfter, owner);
         Jump isDefined = jit.jump();
 
         growsStorage.link(&jit);
@@ -906,7 +909,7 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
             .newCapacity = newCapacity,
             .storage = storage,
             .scratch = definition,
-            .addedValue = value,
+            .addedValue = value, .objectIsLocked = isShared,
         }, cannot);
         Jump isGrown = jit.jump();
 
@@ -918,7 +921,7 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
         jit.subPtr(owner, place);
         cannot.append(jit.branch64(CCallHelpers::NotEqual, place, TrustedImm32(static_cast<int32_t>(sizeOfArrayWithStorage(0, propertyRoomOfArray)))));
         jit.store64(value, Address(storage, offsetInButterfly(firstOutOfLineOffset) * static_cast<int32_t>(sizeof(EncodedJSValue))));
-        jit.store32(structureAfter, Address(owner, JSCell::structureIDOffset()));
+        publishStructure(structureAfter, owner);
         isGrown.link(&jit);
         isDefined.link(&jit);
     };
@@ -938,17 +941,23 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
     return emitPreludeWithScratches(jit, { StubRegister::T13, StubRegister::T11, StubRegister::T12, StubRegister::T9, firstStubOperandRegister }, [&](JumpList& callsOperation) {
         JumpList isDefined;
         callsOperation.append(jit.branchIfNotCell(object));
+        const LockOfOperand lock { isShared ? LockOfOperand::Mode::Write : LockOfOperand::Mode::None, object };
+        if (isShared)
+            callsOperation.append(jit.branchIfNotObject(object));
+        callsOperation.append(lock.take(jit, owner, storage));
+        JumpList givesUp;
         Jump isCompiledObject = jit.branchIfType(object, CompiledObjectType);
 
         jit.move(object, owner);
         jit.load32(Address(object, JSCell::structureIDOffset()), place);
-        findDefinition(callsOperation);
-        checkBrand(callsOperation);
-        if (!leavesThroughBarrier)
-            callsOperation.append(branchIfBarrierIsNeeded(jit, owner, storage));
+        findDefinition(givesUp);
+        checkBrand(givesUp);
+        // That also keeps a shared object from growing under the marker.
+        if (!leavesThroughBarrier || isShared)
+            givesUp.append(branchIfBarrierIsNeeded(jit, owner, storage));
         jit.load64(slotOfDefinition(ClassToken::StructureAfter), structureAfter);
         jit.emitEncodeStructureID(structureAfter, structureAfter);
-        withTokenAndField(callsOperation, [&](JumpList& cannot) {
+        withTokenAndField(givesUp, [&](JumpList& cannot) {
             defineInOwner(token, cannot);
         });
         isDefined.append(jit.jump());
@@ -957,40 +966,40 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
         const GPRReg successor = structureAfter;
         loadStructure(jit, object, storage);
         jit.loadPtr(Address(storage, CompiledStructure::offsetOfSuccessorByPrivateName()), successor);
-        callsOperation.append(jit.branchTestPtr(CCallHelpers::Zero, successor));
-        callsOperation.append(branchIfBarrierIsNeeded(jit, object, place));
+        givesUp.append(jit.branchTestPtr(CCallHelpers::Zero, successor));
+        givesUp.append(branchIfBarrierIsNeeded(jit, object, place));
         Jump hasNoExtraProperties = jit.branchTest32(CCallHelpers::Zero, Address(object, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties));
 
         jit.load32(Address(successor, CompiledStructure::offsetOfExtraPropertiesSlot()), place);
         jit.and32(TrustedImm32(SlotData::maxOffset), place);
-        loadExtraProperties(jit, object, place, owner, callsOperation);
+        loadExtraProperties(jit, object, place, owner, givesUp);
         jit.load32(Address(owner, JSCell::structureIDOffset()), place);
-        callsOperation.append(jit.branch32(CCallHelpers::NotEqual, place, Address(storage, CompiledStructure::offsetOfExtraPropertiesStructureID())));
-        findDefinition(callsOperation);
-        checkBrand(callsOperation);
+        givesUp.append(jit.branch32(CCallHelpers::NotEqual, place, Address(storage, CompiledStructure::offsetOfExtraPropertiesStructureID())));
+        findDefinition(givesUp);
+        checkBrand(givesUp);
         if (!leavesThroughBarrier)
-            callsOperation.append(branchIfBarrierIsNeeded(jit, owner, storage));
+            givesUp.append(branchIfBarrierIsNeeded(jit, owner, storage));
         jit.load64(slotOfDefinition(ClassToken::StructureAfter), storage);
         jit.emitEncodeStructureID(storage, storage);
-        callsOperation.append(jit.branch32(CCallHelpers::NotEqual, storage, Address(successor, CompiledStructure::offsetOfExtraPropertiesStructureID())));
-        withTokenAndField(callsOperation, [&](JumpList& cannot) {
+        givesUp.append(jit.branch32(CCallHelpers::NotEqual, storage, Address(successor, CompiledStructure::offsetOfExtraPropertiesStructureID())));
+        withTokenAndField(givesUp, [&](JumpList& cannot) {
             constexpr GPRReg structureOfInstance = field;
             jit.emitEncodeStructureID(successor, structureOfInstance);
             jit.move(storage, structureAfter);
             defineInOwner(token, cannot);
-            jit.store32(structureOfInstance, Address(object, JSCell::structureIDOffset()));
+            publishStructure(structureOfInstance, object);
         });
         isDefined.append(jit.jump());
 
         hasNoExtraProperties.link(&jit);
-        callsOperation.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(orderWordIsNotExtensible)));
+        givesUp.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(orderWordIsNotExtensible)));
         jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.emptyExtraPropertiesStructure)), place);
         jit.emitEncodeStructureID(place, place);
-        findDefinition(callsOperation);
+        findDefinition(givesUp);
         jit.load64(slotOfDefinition(ClassToken::StructureAfter), storage);
         jit.emitEncodeStructureID(storage, storage);
-        callsOperation.append(jit.branch32(CCallHelpers::NotEqual, storage, Address(successor, CompiledStructure::offsetOfExtraPropertiesStructureID())));
-        withTokenAndField(callsOperation, [&](JumpList& cannot) {
+        givesUp.append(jit.branch32(CCallHelpers::NotEqual, storage, Address(successor, CompiledStructure::offsetOfExtraPropertiesStructureID())));
+        withTokenAndField(givesUp, [&](JumpList& cannot) {
             constexpr GPRReg size = token;
             constexpr GPRReg allocator = definition;
             static_assert(MarkedSpace::sizeStep == 2 * sizeof(Allocator));
@@ -1017,12 +1026,22 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
                 encodeCell32(jit, owner, storage);
                 jit.store32(storage, BaseIndex(object, place, CCallHelpers::TimesOne));
             }
+            if (isShared)
+                jit.storeFence();
             jit.or32(TrustedImm32(orderWordHasExtraProperties), Address(object, offsetOfOrderWord));
             jit.emitEncodeStructureID(successor, storage);
-            jit.store32(storage, Address(object, JSCell::structureIDOffset()));
+            publishStructure(storage, object);
         });
 
+        if (isShared) {
+            isDefined.append(jit.jump());
+            givesUp.link(&jit);
+            lock.release(jit, storage);
+            callsOperation.append(jit.jump());
+        } else
+            callsOperation.append(givesUp);
         isDefined.link(&jit);
+        lock.release(jit, storage);
     }, [&] {
         jit.jumpToStub(writeBarrier());
     });

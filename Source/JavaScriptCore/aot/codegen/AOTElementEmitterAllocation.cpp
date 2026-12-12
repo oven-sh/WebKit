@@ -406,7 +406,7 @@ bool ArrayAllocationEmitter::isLeftToListCall(BlockID block, ValueID literal, co
         return false;
     const Operation& listCall = operationAt(call);
     // The walk leaves out the copy of a list that stands alone, unless that is shared. Here the stub of the call takes the lock in place of the spread.
-    if (operationAt(append).isShared() ? !Ownership::isOn() : !numberOfWords || listCall.isShared())
+    if (!operationAt(append).isShared() && (!numberOfWords || listCall.isShared()))
         return false;
     if (listCall.listOperand() != literal || listCall.calleeOperand() == literal || listCall.thisValueOperand() == literal || (numberOfWords && isCallThatReturns(block, call)))
         return false;

@@ -257,6 +257,10 @@ primitive values. It tests the lock, the structure and the order word before and
 A proxy has no state to lock but its handler, which is read once since it can be revoked. Code that takes several steps on one locks the object
 behind it (`targetToLock()`). Otherwise a store, which asks for the property and then defines only its value, would bring back a
 deleted property as read-only and permanent. A `defineProperty` or `getOwnPropertyDescriptor` trap lets other threads in between those steps.
+A stub reads a trap as it does any shared property. It tests the target after the call and without the lock: what binds a trap's answer is never
+undone, so a target that shows none of it had none when the trap returned. `Reflect.set()` is a store under the lock of the target if its receiver is
+that, or a proxy of it whose handler lacks those two traps by its structure. `new Map(pairs)` copies the keys and values first, and fills its table with no lock.
+
 
 ## Strings and symbols
 
@@ -310,12 +314,19 @@ those points order the accesses cannot tell. A value for each thread would not d
 Only a RegExp that `isSharedByThreads()` from its birth uses the table: in the interpreter all that the program makes, and in compiled code those that the
 analysis calls `Shared` (`sharesRegExpMadeAt()`), except a literal that only a method of a string is given. To machine code its `lastIndex` looks read-only, which costs other RegExps no test.
 So it is never a *private* `HeldRegExp`, for which that test is left out. Shared reads and stores, `replace()`, and matches in a stub or in line look for it among the recent entries of
-the table, which are mapped directly. Code that is about to store makes a missing entry by a leaf call, and a match has no poll between finding its entry and storing to it.
+the table, which are mapped directly. A store or a match makes a missing entry by a leaf call, and a match has no poll between finding its entry and storing to it.
 Those stores take no lock, so a compiled program stops its other threads to make the `lastIndex` of a shared `/g` or `/y` RegExp read-only. The word of any other shared RegExp
 changes only under its lock. A compiled match that does not use the value only tests
 that the word in the object is a number, so in a race it may skip a `valueOf()`. While the table has entries `awaitMustSuspend` is set, so the next job starts in C++.
 
-A store of the value that the object has does not write to it, so `replace()` scales. Any other store does, so threads that do little but step one RegExp are slower than one thread.
+A store of the value that the object has does not write to it, so `replace()` scales. Any other store does, and threads that step one RegExp would pass its cache line around.
+So in a compiled program on Linux x64, a thread that keeps finding another's store in place of its own *stripes* the property (`StripedLastIndices`). The options of striped tables apply. Elsewhere, or with a coarse or slow clock, it stays contended.
+
+- Each VM then stores to a stripe of its own, with the monotonic clock as a stamp and a sequence lock. A thread without an entry reads all stripes and takes the newest, so it still sees the last store, even one
+  that only a plain flag has told it of. The word in the object is one more stripe, for values that are not numbers and for VMs that have none.
+- The stripes are entered in the group's table, and then the object gets its per-cell bit, under its lock. Each store tests that bit. One that found it clear began before any stamped store, and may count as
+  older than those. If it lands on a stamped word, it counts as the next after that one. This relies on the order of loads and of stores on x86.
+- The end of each collection puts the newest value back into the word and frees the stripes. No thread can stop while it has their address.
 
 Each thread matches with its own copy of a `RegExp` cell (`forCurrentThread()`). The stubs need that only for bytecode: they take an atom, or code of the image, from the original.
 
@@ -335,8 +346,11 @@ thread that puts a request into its empty queue, and the others only add to the 
 Compiled code changes promises in stubs. These take the lock only in a program in which some promise can be shared, and go to C++
 when it is not free. A compiled async function has no promise until one is needed. Another thread can resume and end it before its
 caller has awaited it, so what comes after it is set under the lock of its `SavedFrame`. The frame is copied to the stack of the thread
-that resumes it, and keeps nothing that it has loaded from the `Instance`. A step of a generator that can be shared claims it, and a
-step of such an async generator is answered with a promise. The other steps are what they are without threads.
+that resumes it, and keeps nothing that it has loaded from the `Instance`. A step of a generator that can be shared claims it.
+A step of such an async generator puts its request into the empty queue under the lock, and runs the body on the consumer's stack. If the body yields or returns
+and no other request has come, the stub takes the request out under the lock. Otherwise a promise replaces the driver before the body waits for anything
+that another thread could settle. A step over a sync iterator also makes a promise only if it has to wait. The other steps are what they are without threads.
+
 
 ## Modules
 
@@ -412,7 +426,7 @@ as long as the allocator has room. A read first asks the answers of its site (`G
 of the receiver before that: a primitive, or a pristine instance of a built-in class, has the method of its class, and the call goes straight to its stub. Behind the answers, C++ finds a data property without the lock
 in the same way (`lookUpInSharedObject()`). `Object.assign()` stores in the order of the source, unless its target has just been made and only been filled (`isUnpublishedAt()`).
 A plan stores the extra properties first. Until it has stored the fields too, the target has the structure that does not name them, so their readers wait for the lock.
-The stubs of `Object.freeze()`, `Object.setPrototypeOf()` and stores to private names lock. `Thread.restrict` moves every public field to the extra
+The stubs of `Object.freeze()`, `Object.setPrototypeOf()` and stores to and definitions of private names lock. `Thread.restrict` moves every public field to the extra
 properties and restricts those. Its structure then overrides `getPrototype` and does not count as having the prototype of its layout.
 A restricted array keeps its type, so a program that mentions `Thread.restrict` reads the length of a shared array in the general way.
 
@@ -431,10 +445,13 @@ Why the short ways of those stubs are safe:
 An operation that the sharing analysis does not call shared has the code that it has without threads, and takes no lock. A shared one
 stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
 `AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push, pop or grow a full vector under it. The reads are in line too, except in code that is rare or runs once.
-They compare the index with the length before the second look at the header, which then vouches for both.
+They compare the index with the length before the second look at the header, which then vouches for both. A read that follows `i < list.length`
+with nothing in between goes on from the header and the butterfly of that length, so the two are one such read. The generic copy of a loop has its reads in line too.
+A header that has the reader's own [tag](#owners) each time vouches for more: another thread takes the tag off before it locks, and only this one puts it back.
+So a hole is one, and an array whose elements may move is read in the same way.
 Where the library tests for an element and then reads it unchecked, as `map()` and its like do, the walk makes one such read of the two, so nothing of
 the storage is kept over a callback. The entries of `indexOf()`, `includes()`, `slice()`, `shift()`, `unshift()`, `reverse()` and `splice()` are
-stubs that lock, and that of `concat()` is one section.
+stubs that lock, and that of `concat()` is one section. `sort()` of a few flat strings is one step under the lock. With `(a, b) => a - b` it sorts a copy and puts that back, as with any comparator.
 Others find, insert and delete keys of a `Map` or a `Set` under the lock. A step through one takes no lock, and looks afterwards whether the table is unlocked and live.
 Only the first locks, to mark the table as walked. The step of an iterator object locks the iterator, and reads what that walks without a lock.
 Spread, destructuring and calls with a list use the stubs for one thread, with one operand locked (`LockOfOperand`). The other has to be a literal that no other thread has.
@@ -534,7 +551,8 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
 - **A copy in line** has a load fence behind its test of the order word. A plan of `Object.assign()` for a shared target has a store fence in front of each field and of the order word.
   An added key order is fenced when it is made, so any store of an order word may name it.
 - **Stubs with a `LockOfOperand`** make the accesses of the C++ that they replace, under the same lock, and run the barrier after it.
-  The stub that finds the end of a table loads the count, the lock and the status in that order. C++ replaces a table with the held bit set, and a section
+  The definition of a private name fences before each store of a structure or an order word, and reads its record in the class token by a dependency.
+  A step that finds the end of a table or a deleted entry loads the count, the lock and the status in that order. C++ replaces a table with the held bit set, and a section
   stores a count of zero, a capacity of zero, the status and then a pointer in place of the count. So a count other than zero, of a table that is unlocked and live afterwards, was true when it was loaded.
 - **A substring as a key** is read through words that never change, and its characters through pointers loaded from them. The table is locked meanwhile, or striped.
 - **Striped tables.** A segment is a sequence lock. The writer has a store fence behind taking it, fills an entry with a release and lets go with one. The reader acquires the version and has a load fence before
@@ -779,7 +797,8 @@ operations are optimized as in a program without threads, and so are shared ones
   Where the stores can race, an object or a class has escaped at the store that publishes it, not at the next call: fields, static fields and a `prototype`
   that come after that store are not taken to be there. See "What Link assumes of races".
 - **Class guards** speak for all objects of a class, and a thread can end one for an object that only it has so far. So the guards of classes that several
-  threads use are asked again behind each shared operation or call by which an object can arrive.
+  threads use are asked again behind each shared operation or call by which an object can arrive. A method that a guess reads to test it arrives only when the
+  operation is over or another begins: until then the guards are used for the receiver, which was there before they were asked.
 - **First stores.** A binding that is stored once stays as it is when it has been found filled. Until then another thread may fill it, so its read leaves a
   loop only behind a test. A promoted scope is read without the closure that leads to it, so its reads leave only the loops of functions that have the scope.
 
@@ -802,8 +821,14 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   bit again for twenty times as long as that took, up to 100 ms, and run their generic copies meanwhile.
 - **Reads.** A shared field, variable or element that the loop does not write may be read in front of it. A pause makes those loads again, and ends the burst
   if one differs or cannot be made. So a loop sees a lasting write within 2048 turns, or 16384 if it is vectorized. It can miss a value that comes and goes in between.
+  If the loop stores to other lists than the one whose element it has read in front, holding them tests that they are other lists.
+- **Lookups.** A property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
+  lists while it looks again: it marks the slots, a writer empties a marked slot instead of waiting, and the loop takes each back by a compare-and-swap or ends.
+  So nobody waits for a thread that waits in a lookup, and that wait is no safepoint. A lent list has `sharedBit`, since the lookup may lock and unlock that very list.
+- **Literals.** A burst appends only to a literal that no other thread can have: on each way from where it is made, it is only the holder of accesses that run no other code
+  (`Bursts::isUnpublishedUpTo()`). Its room is reserved before the first list is held, by a guess at the length of the source. A turn that finds no room goes to the generic copy.
 - **Stores** are made in their turn and never undone. One that the walk would undo is made behind the turn's last test instead, and the lists that are read in
-  between must then be other lists.
+  between must then be other lists, unless the two positions are a constant apart.
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
 
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that

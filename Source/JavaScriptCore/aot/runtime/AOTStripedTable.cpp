@@ -18,6 +18,7 @@
 #include "JSSetInlines.h"
 #include "JSThread.h"
 #include "LargeCellReserve.h"
+#include "StampClock.h"
 #include <numeric>
 #include <wtf/MallocSpan.h>
 #include <wtf/NumberOfCores.h>
@@ -364,36 +365,14 @@ static ALWAYS_INLINE void prefetchForWriting(const void* address)
 
 static constinit thread_local uint32_t insertionsInRow;
 
-static ALWAYS_INLINE uint64_t readClock()
-{
-#if OS(LINUX) && CPU(X86_64)
-    timespec time;
-    clock_gettime(CLOCK_MONOTONIC, &time);
-    return time.tv_sec * 1000000000ull + time.tv_nsec;
-#else
-    return 0;
-#endif
-}
-
-// The clock is the same on all cores. It orders any two insertions of which one can know of the other, if it ticks faster than it can be read.
-static NEVER_INLINE bool isClockFineAndQuick()
-{
-    uint64_t shortest = UINT64_MAX;
-    for (uint64_t last = readClock(), count = 0; count < 256; ++count) {
-        uint64_t now = readClock();
-        shortest = std::min(shortest, now - std::exchange(last, now));
-    }
-    return shortest >= 4 && shortest < 100;
-}
-
 static ALWAYS_INLINE uint64_t takeStamp()
 {
-    static const bool usesClock = Options::useClockToOrderMapEntries() && isClockFineAndQuick();
+    static const bool usesClock = Options::useClockToOrderMapEntries() && StampClock::isFineAndQuick();
     struct alignas(128) Counter {
         std::atomic<uint64_t> count;
     };
     static constinit Counter counter { };
-    return firstNewStamp + (usesClock ? readClock() : counter.count.fetch_add(1));
+    return firstNewStamp + (usesClock ? StampClock::read() : counter.count.fetch_add(1));
 }
 
 // While this stays the same, an address is that of the same cell.

@@ -762,6 +762,8 @@ StubSignature signatureOfTryPutSharedSlotOrAdd(StubKey key)
     return signature;
 }
 
+StubSignature signatureOfTryCreateSharedSlot(StubKey key) { return signatureOfTryPutSharedSlotOrAdd(key); }
+
 void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
 {
     const SlotRepresentation representation = representationStoredBy(jit.key());
@@ -789,7 +791,10 @@ void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
     }
     loadSlotBits(jit, width, Address(address), words);
     Jump isAbsent = branchIfBitsEqual(jit, width, words, bitsBeforeCreation(representation));
-    storeInSlotOfCreatedField(jit, representation, Address(address), entry);
+    if (jit.key().family() == StubFamily::TryCreateSharedSlot)
+        failedWithLock.append(jit.jump());
+    else
+        storeInSlotOfCreatedField(jit, representation, Address(address), entry);
     Label isStored = jit.label();
     Ownership::leaveOrUnlock(jit, object, bits, scratch);
     jit.move(TrustedImm32(1), jit.result());
@@ -821,6 +826,8 @@ void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
     jit.move(TrustedImm32(0), jit.result());
     jit.returnToCaller();
 }
+
+void generateTryCreateSharedSlot(StubAssembler& jit) { generateTryPutSharedSlotOrAdd(jit); }
 
 } } // namespace JSC::AOT
 
