@@ -89,6 +89,11 @@ void forgetWordsOfThread()
     s_wordsOfThread = &s_wordsOfNoThread;
 }
 
+bool wordsOfThreadAreOfCurrentVM()
+{
+    return s_wordsOfThread->tag == NoTag || s_carriers[s_wordsOfThread->tag].vm == VMGroup::currentVM();
+}
+
 // Machine code loads a header before the word that it compares it with, and the cell may have been taken in between. So a word begins
 // to match only by the hand of its own thread, or while that is stopped.
 enum class MayBeginToMatch : bool { No, Yes };
@@ -252,6 +257,7 @@ static void stopTaggingPromisesIfOneIsTaken(Carrier& owner, JSCell* cell)
 
 uint32_t takeFromOtherOwner(JSCell* cell)
 {
+    ASSERT(wordsOfThreadAreOfCurrentVM());
     for (unsigned round = 0;; ++round) {
         uint32_t header = headerOf(ThreadLocks::wordOf(cell)).load();
         int tag = tagIn(header);
@@ -370,7 +376,7 @@ void review(Instance* instance)
     const uintptr_t cellAndUse = words.cellAndUseToReview;
     JSCell* cell = std::bit_cast<JSCell*>(cellAndUse & ~static_cast<uintptr_t>(7));
     Use use = static_cast<Use>(cellAndUse & 7);
-    ASSERT(s_wordsOfThread->tag == NoTag || s_carriers[s_wordsOfThread->tag].vm == instance->vm);
+    ASSERT(wordsOfThreadAreOfCurrentVM());
     s_wordsOfThread = &words;
     if (words.locksUntilReview < 0 && words.tag != NoTag) {
         setAgainIfPaid(s_carriers[words.tag].ownersAreAlone);
