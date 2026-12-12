@@ -124,6 +124,7 @@ void SlotVisitor::reset()
     m_flushedBytesMarked = 0;
     m_extraMemoryHeap = nullptr;
     m_validatesCellVisits = false;
+    m_longestVisit = 0_s;
     RELEASE_ASSERT(!m_currentCell);
 }
 
@@ -494,7 +495,7 @@ void SlotVisitor::visitChildrenThroughMethodTable(const JSCell* cell)
 void SlotVisitor::visitAsConstraint(const JSCell* cell)
 {
     m_isFirstVisit = false;
-    if (Options::runsCompiledImage()) {
+    if (Options::useFastMarkAppender()) {
         FastMarkAppender appender(*this);
         visitChildren<false>(appender, cell);
         return;
@@ -672,7 +673,8 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    while (!hasElapsed(timeout)) {
+    MonotonicTime start = MonotonicTime::now();
+    while (start < timeout) {
         IterationStatus status = forEachMarkStack(
             [&] (MarkStackArray& stack) -> IterationStatus {
                 if (stack.isEmpty())
@@ -687,7 +689,7 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
                 // one next cell while accessing the current cell to make memory fetching in flight while handling
                 // the current cell.
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
-                if (Options::runsCompiledImage()) {
+                if (Options::useFastMarkAppender()) {
                     UnlimitedDrainBudget budget;
                     drainStack(stack, countdown, budget);
                     return IterationStatus::Done;
@@ -710,6 +712,10 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
             break;
 
         donateKnownParallel();
+
+        MonotonicTime end = MonotonicTime::now();
+        m_longestVisit = std::max(m_longestVisit, end - start);
+        start = end;
     }
 }
 
@@ -749,7 +755,7 @@ size_t SlotVisitor::performIncrementOfDraining(size_t bytesRequested)
                 m_isFirstVisit = (&stack == &m_collectorStack);
 
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
-                if (Options::runsCompiledImage()) {
+                if (Options::useFastMarkAppender()) {
                     ByteDrainBudget budget { bytesRequested, cellBytesVisited };
                     drainStack(stack, countdown, budget);
                     cellBytesVisited = budget.cellBytesVisited;

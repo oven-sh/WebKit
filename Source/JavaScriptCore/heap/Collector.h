@@ -397,6 +397,9 @@ private:
     // Describes the cycle. Built at Begin, cleared at End.
     UTF8CString m_signpostMessage;
     uint64_t m_signpostVersion { 0 };
+
+    MonotonicTime m_earliestEndOfPause;
+    Seconds m_longestVisit;
 };
 
 } // namespace JSC
