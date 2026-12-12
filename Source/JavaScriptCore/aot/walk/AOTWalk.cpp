@@ -9442,17 +9442,8 @@ NEVER_INLINE bool Walker::walkThroughChainAfterPreparing(const BodyValue& writte
             return false;
         return (this->*chainOf(written.opcode()))(written);
     }
-    if (written.opcode() == Opcode::ElemGet && !m_sharedGenericVersions.isEmpty()) {
-        if (m_isBuildingInPlace) {
-            if (tryReadAtSite(*this, written))
-                return false;
-        } else if (Reference row = rowRememberedOfReadBeingWalked(*this, written)) {
-            bool isHeldAgainstReadInTurn = holdRowRememberedAgainstReadInTurn(*this, written, row);
-            bind(written.id(), row);
-            return isHeldAgainstReadInTurn;
-        } else if (readRowOfCopyAgainInTurn(*this, written))
-            return false;
-    }
+    if (written.opcode() == Opcode::ElemGet && !m_sharedGenericVersions.isEmpty() && m_isBuildingInPlace && tryReadAtSite(*this, written))
+        return false;
     BodyValue value = written;
     if (accessesUnderComputedKeys.contains(written.opcode())) {
         PropertyKeyID chosen;

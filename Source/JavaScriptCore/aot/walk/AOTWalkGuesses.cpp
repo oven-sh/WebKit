@@ -17842,8 +17842,6 @@ Vector<HoistedSpeculation, 4> findHoistedSpeculations(Walker& walker, BlockID in
                 continue;
             if (asksBesideWhatEveryTurnReads && operation.opcode() != Opcode::ElemGet)
                 continue;
-            if (operation.opcode() == Opcode::ElemGet && walker.standsInCopyOfLoopBuiltForEachMember() && rowFoundUnderKeyInFrontOfLoop(walker, operation))
-                continue;
             operation.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
                 if (isUsedInEveryArm && operand != operation.objectOperand())
                     return;
@@ -19943,200 +19941,12 @@ static VariableID variableOfFileReadInLoopForGuesses(const BodyIndex& index, Val
     return read ? index.value(read).variable() : VariableID();
 }
 
-static bool isHolderInvariant(Walker& walker, ValueID holder, uint32_t firstValueOfLoop)
-{
-    Reference known = holder.index() < firstValueOfLoop ? walker.referenceOf(holder) : Reference();
-    return known && known.isValue();
-}
-
-static ValueID findFieldRead(const BodyIndex& index, ValueID value, uint32_t firstValueOfLoop)
-{
-    ValueID field = value ? valueBehindCastsOfLoopForGuesses(index, value, firstValueOfLoop) : ValueID();
-    return field && field.index() >= firstValueOfLoop && !index.isParameter(field) && index.opcodeOf(field) == Opcode::PropGet && !index.value(field).isFreeName() ? field : ValueID();
-}
-
-static bool readsSameField(const BodyIndex& index, ValueID one, ValueID other, uint32_t firstValueOfLoop)
-{
-    ValueID field = findFieldRead(index, one, firstValueOfLoop);
-    ValueID otherField = field ? findFieldRead(index, other, firstValueOfLoop) : ValueID();
-    if (!otherField || index.value(field).key() != index.value(otherField).key())
-        return false;
-    ValueID holder = valueBehindCastsOfLoopForGuesses(index, index.value(field).objectOperand(), firstValueOfLoop);
-    ValueID otherHolder = valueBehindCastsOfLoopForGuesses(index, index.value(otherField).objectOperand(), firstValueOfLoop);
-    VariableID variable = variableOfFileReadInLoopForGuesses(index, holder, firstValueOfLoop);
-    return holder == otherHolder || (variable && variable == variableOfFileReadInLoopForGuesses(index, otherHolder, firstValueOfLoop));
-}
-
-static bool canHoistField(Walker& walker, const BodyIndex& index, LoopID loop, ValueID field, uint32_t firstValueOfLoop)
-{
-    BodyValue read = index.value(field);
-    if (!walker.has(Mechanism::Guesses) || !walker.opensGuesses() || walker.program().nameClassOf(read.key()) == NameClass::Length || !siteMayAnswerReadWithoutOtherCode(walker, read) || !isHolderInvariant(walker, read.objectOperand(), firstValueOfLoop))
-        return false;
-    return std::ranges::none_of(index.membersOf(loop), [&](BlockID member) {
-        return std::ranges::any_of(index.block(member).values(), [&](BodyValue operation) { return operation.opcode() == Opcode::PropSet && !operation.isFreeName() && operation.key() == read.key(); });
-    });
-}
-
-static bool readsSameRowForGuesses(const BodyIndex& index, ValueID value, const BodyValue& row, uint32_t firstValueOfLoop)
-{
-    if (!value || value.index() < firstValueOfLoop || index.isParameter(value) || index.opcodeOf(value) != Opcode::ElemGet)
-        return false;
-    BodyValue read = index.value(value);
-    auto isSame = [&](ValueID one, ValueID other) {
-        if (valueBehindCastsOfLoopForGuesses(index, one, firstValueOfLoop) == valueBehindCastsOfLoopForGuesses(index, other, firstValueOfLoop))
-            return true;
-        VariableID variable = variableOfFileReadInLoopForGuesses(index, one, firstValueOfLoop);
-        return (variable && variable == variableOfFileReadInLoopForGuesses(index, other, firstValueOfLoop)) || readsSameField(index, one, other, firstValueOfLoop);
-    };
-    return isSame(read.objectOperand(), row.objectOperand()) && isSame(read.propertyOperand(), row.propertyOperand());
-}
-
 static Reference valueOfVariableWhereWalkStandsForGuesses(Walker& walker, const BodyValue& lookup)
 {
     if (Reference kept = valueOfStableBinding(walker, lookup))
         return kept;
     Reference held = walker.state().variable(lookup.variable());
     return held && held.isValue() && !(walker.types().at(walker.typeOf(held)).primitives & Primitive::Absent) ? held : Reference();
-}
-
-static Reference operandOfRowInLookForGuesses(Walker& walker, const BodyValue& read, ValueID operand)
-{
-    const BodyIndex& index = walker.currentBodyIndex();
-    const Walker::RowFoundUnderKey& row = walker.rowOfCopyFoundUnderKey();
-    LoopID loop = row.variableOfHolder || row.variableOfKey ? index.loopOf(index.blockOf(read.id())) : LoopID();
-    VariableID variable = loop ? variableOfFileReadInLoopForGuesses(index, operand, index.block(index.loop(loop).head).firstParameter().index()) : VariableID();
-    if (variable && variable == row.variableOfHolder)
-        return row.holder;
-    if (variable && variable == row.variableOfKey)
-        return row.key;
-    if (row.holderField && row.holder && row.body == &index && row.frameIndex == walker.currentFrameIndex()) {
-        LoopID loopOfField = index.loopOf(index.blockOf(read.id()));
-        if (loopOfField && readsSameField(index, operand, row.holderField, index.block(index.loop(loopOfField).head).firstParameter().index()))
-            return row.holder;
-    }
-    return walker.referenceOf(operand);
-}
-
-static bool rowMayBeFoundUnderKeyForGuesses(Walker& walker, Reference holder, Reference key)
-{
-    return walker.has(Mechanism::Guesses) && walker.opensGuesses() && key.isValue() && walker.types().isUninformative(walker.typeOf(holder)) && walker.types().isUninformative(walker.typeOf(key));
-}
-
-ValueID findRowThatHeadReadsOffListInFront(Walker& walker, BlockID inputHead, const LoopPreview& preview)
-{
-    const BodyIndex& index = walker.currentBodyIndex();
-    TypeArena& types = walker.types();
-    BodyBlock head = index.block(inputHead);
-    LoopID loop = index.loopOf(inputHead);
-    uint32_t firstValueOfLoop = head.firstParameter().index();
-    if (index.hasIrreducibleFlow() || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::Folding))
-        return { };
-    auto nothingIsSeenOf = [&](ValueID read) {
-        size_t place = read.index() - preview.firstValue;
-        TypeID seen = read.index() >= preview.firstValue && place < preview.typesOfValues.size() ? preview.typesOfValues[place] : TypeID();
-        return !seen || types.isUninformative(seen);
-    };
-    auto staysThroughLoop = [&](VariableID variable) {
-        return !walker.plan().deferredDefinitions().findDeferred(variable) && std::ranges::none_of(index.membersOf(loop), [&](BlockID member) {
-            return std::ranges::any_of(index.block(member).values(), [&](BodyValue operation) { return operation.opcode() == Opcode::PutModuleVariable && operation.variable() == variable; });
-        });
-    };
-    for (BodyValue row : head.values()) {
-        if (row.opcode() == Opcode::LoopHint || row.opcode() == Opcode::GetModuleVariable || (row.opcode() == Opcode::CheckInitialized && variableOfFileReadInLoopForGuesses(index, row.id(), firstValueOfLoop)))
-            continue;
-        if (ValueID field = findFieldRead(index, row.id(), firstValueOfLoop); field && canHoistField(walker, index, loop, field, firstValueOfLoop))
-            continue;
-        if (row.opcode() != Opcode::ElemGet)
-            return { };
-        VariableID variableOfHolder = variableOfFileReadInLoopForGuesses(index, row.objectOperand(), firstValueOfLoop);
-        VariableID variableOfKey = variableOfFileReadInLoopForGuesses(index, row.propertyOperand(), firstValueOfLoop);
-        ValueID holderField = findFieldRead(index, row.objectOperand(), firstValueOfLoop);
-        if (holderField) {
-            Reference key = variableOfKey || row.propertyOperand().index() >= firstValueOfLoop ? Reference() : walker.referenceOf(row.propertyOperand());
-            if (!canHoistField(walker, index, loop, holderField, firstValueOfLoop) || !key || !key.isRecord() || !types.at(walker.typeOf(key)).isInteger())
-                return { };
-        }
-        if ((!variableOfHolder && !holderField && row.objectOperand().index() >= firstValueOfLoop) || (!variableOfKey && row.propertyOperand().index() >= firstValueOfLoop))
-            return { };
-        if ((variableOfHolder && !staysThroughLoop(variableOfHolder)) || (variableOfKey && !staysThroughLoop(variableOfKey)))
-            return { };
-        auto whereWalkStands = [&](ValueID operand, VariableID variable) {
-            return variable ? valueOfVariableWhereWalkStandsForGuesses(walker, index.value(readOfVariableOfFileInLoopForGuesses(index, operand, firstValueOfLoop))) : walker.referenceOf(operand);
-        };
-        Reference list = whereWalkStands(row.objectOperand(), variableOfHolder);
-        Reference position = whereWalkStands(row.propertyOperand(), variableOfKey);
-        bool variablesAreYetToBeRead = !holderField && ((variableOfHolder && !list) || (variableOfKey && !position));
-        if (variablesAreYetToBeRead) {
-            auto isUninformative = [&](ValueID operand, Reference known) {
-                ValueID read = readOfVariableOfFileInLoopForGuesses(index, operand, firstValueOfLoop);
-                TypeID type = known ? walker.typeOf(known) : read ? widestTypeOfOperation(walker, index.value(read)) : TypeID();
-                return type && types.isUninformative(types.withoutPrimitives(type, Primitive::Absent));
-            };
-            if (!walker.has(Mechanism::Guesses) || !walker.opensGuesses() || !isUninformative(row.objectOperand(), list) || !isUninformative(row.propertyOperand(), position))
-                return { };
-        } else if (!holderField && (!list || !list.isValue() || !position || (!readTakesIndexOfProvenList(types, walker.typeOf(list), walker.typeOf(position)) && !rowMayBeFoundUnderKeyForGuesses(walker, list, position))))
-            return { };
-        bool takesIndexOfProvenList = holderField || (!variablesAreYetToBeRead && readTakesIndexOfProvenList(types, walker.typeOf(list), walker.typeOf(position)));
-        static constexpr OpcodeSet storesThatEndWhatIsRememberedUnderKey { Opcode::ElemSet, Opcode::ElemDefine, Opcode::ElemDelete, Opcode::PropDefine, Opcode::PropDelete };
-        auto isNumberWhereRowHoldsNumbers = [&](auto& self, ValueID input, unsigned depth) -> bool {
-            ValueID value = valueBehindCastsOfLoopForGuesses(index, input, firstValueOfLoop);
-            if (value.index() < firstValueOfLoop || index.isParameter(value)) {
-                TypeID proven = value.index() < firstValueOfLoop ? provenTypeOfInputForGuesses(walker, value) : TypeID();
-                return proven && types.at(proven).isNumber();
-            }
-            BodyValue maker = index.value(value);
-            if (maker.opcode() == Opcode::ElemGet)
-                return readsSameRowForGuesses(index, valueBehindCastsOfLoopForGuesses(index, maker.objectOperand(), firstValueOfLoop), row, firstValueOfLoop);
-            if (maker.opcode() == Opcode::Integer || maker.opcode() == Opcode::Double)
-                return true;
-            static constexpr OpcodeSet makeNumbersOfNumbers { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div };
-            return depth && makeNumbersOfNumbers.contains(maker.opcode()) && self(self, maker.operand(0), depth - 1) && self(self, maker.operand(1), depth - 1);
-        };
-        auto endsWhatIsRemembered = [&](BodyValue operation) {
-            if (!storesThatEndWhatIsRememberedUnderKey.contains(operation.opcode()))
-                return false;
-            return operation.opcode() != Opcode::ElemSet || !readsSameRowForGuesses(index, valueBehindCastsOfLoopForGuesses(index, operation.objectOperand(), firstValueOfLoop), row, firstValueOfLoop) || !isNumberWhereRowHoldsNumbers(isNumberWhereRowHoldsNumbers, operation.valueOperand(), 3);
-        };
-        if (!takesIndexOfProvenList && std::ranges::any_of(index.membersOf(loop), [&](BlockID member) { return std::ranges::any_of(index.block(member).values(), endsWhatIsRemembered); }))
-            return { };
-        TextOfLoopForGuesses text(index, loop, firstValueOfLoop);
-        for (BlockID member : index.membersOf(loop)) {
-            if (index.loopOf(member) != loop)
-                continue;
-            for (BodyValue operation : index.block(member).values()) {
-                if (operation.opcode() != Opcode::ElemGet)
-                    continue;
-                ValueID holder = valueBehindCastsOfLoopForGuesses(index, operation.objectOperand(), firstValueOfLoop);
-                if (!readsSameRowForGuesses(index, holder, row, firstValueOfLoop))
-                    continue;
-                if (!nothingIsSeenOf(holder))
-                    continue;
-                bool membersCome = findDetailedExpectation(walker, operation.objectOperand()).type && takesIndexOfProvenList
-                    ? !listAndEveryViewWhereUseAloneSaysListForGuesses(walker, operation, operation.objectOperand(), text).isEmpty()
-                    : !listAndBytesWhereNothingIsExpectedForGuesses(walker, operation, operation.objectOperand(), text, holder).isEmpty();
-                membersCome |= takesIndexOfProvenList && !textAndListWhoseElementsMeetCharactersForGuesses(walker, operation.objectOperand(), text).isEmpty();
-                if (membersCome)
-                    return row.id();
-            }
-        }
-        return { };
-    }
-    return { };
-}
-
-static Reference askWhetherOwnValueUnderKeyIsFoundForGuesses(Walker& walker, Reference holder, Reference key, Reference& found, Origin origin)
-{
-    Draft lookup(Opcode::GetOwnValueUnderKeyOrAbsent, origin);
-    lookup.setObjectOperand(holder);
-    lookup.setPropertyOperand(key);
-    lookup.setValueType(TypeTable::anythingOrAbsent);
-    found = walker.build(WTF::move(lookup));
-    if (!found || walker.hasFailed())
-        return { };
-    Draft question(Opcode::TypeTest, origin);
-    question.setValueOperand(found);
-    question.setTestedType(TypeArena::fromPrimitives(Primitive::Absent));
-    return walker.build(WTF::move(question));
 }
 
 static Reference nameOwnValueFoundUnderKeyForGuesses(Walker& walker, Reference found, Reference isAbsent, Origin origin)
@@ -20149,90 +19959,6 @@ static Reference nameOwnValueFoundUnderKeyForGuesses(Walker& walker, Reference f
     return walker.build(WTF::move(proof));
 }
 
-bool readRowOfCopyAgainInTurn(Walker& walker, const BodyValue& read)
-{
-    constexpr auto purity = Walker::IterationPurity::KnownEffectsOnly;
-    const Walker::RowFoundUnderKey& row = walker.rowOfCopyFoundUnderKey();
-    if (!row.row || walker.referenceOf(read.objectOperand()) != row.holder || walker.referenceOf(read.propertyOperand()) != row.key || !walker.canRestartIteration())
-        return false;
-    Origin origin = walker.originOf(read);
-    origin.isTailCall = false;
-    BlockID liesThereNoMore;
-    auto continueIf = [&](Reference test, bool passesWithYes, bool mayBeAskedInFront) {
-        if (mayBeAskedInFront && walker.tryBranchInPreheader(test, passesWithYes, purity))
-            return true;
-        if (!liesThereNoMore)
-            liesThereNoMore = walker.addBlock(BlockFrequency::Rare);
-        BlockID goesOn = walker.addBlock();
-        walker.branch(test, passesWithYes ? goesOn : liesThereNoMore, passesWithYes ? liesThereNoMore : goesOn);
-        walker.continueIn(goesOn);
-        return false;
-    };
-    bool canHoist = walker.isInvariantInSpecializedVersion(row.holder, purity) && walker.isInvariantInSpecializedVersion(row.key, purity) && walker.isInvariantInSpecializedVersion(row.row, purity) && walker.canHoistKeyedLookup(Opcode::GetOwnValueUnderKeyOrAbsent);
-    if (!canHoist)
-        return false;
-    Reference found;
-    Reference isAbsent;
-    {
-        Walker::SpecializedPreheaderScope preheaderScope(walker, canHoist, purity);
-        isAbsent = askWhetherOwnValueUnderKeyIsFoundForGuesses(walker, row.holder, row.key, found, origin);
-    }
-    if (!isAbsent || walker.hasFailed())
-        return true;
-    walker.count(StatisticID::KeyedRowLookupsRevalidated);
-    canHoist = continueIf(isAbsent, false, canHoist);
-    Reference isSame;
-    if (!walker.isUnreachable() && !walker.hasFailed()) {
-        Walker::SpecializedPreheaderScope preheaderScope(walker, canHoist, purity);
-        isSame = askWhetherValueIsListItselfForGuesses(walker, row.row, nameOwnValueFoundUnderKeyForGuesses(walker, found, isAbsent, origin), origin);
-    }
-    if (isSame && !walker.hasFailed())
-        continueIf(isSame, true, canHoist);
-    if (walker.hasFailed())
-        return true;
-    if (liesThereNoMore) {
-        BlockID goesOn = walker.currentBlock();
-        bool goesOnIsReached = !walker.isUnreachable();
-        walker.continueIn(liesThereNoMore);
-        if (!walker.isUnreachable())
-            walker.restartIteration();
-        if (!goesOnIsReached)
-            return true;
-        walker.continueIn(goesOn);
-    }
-    if (walker.isUnreachable() || walker.hasFailed())
-        return true;
-    noteRowReadInFrontOfLoop(walker, read, row.row);
-    walker.bind(read.id(), row.row);
-    return true;
-}
-
-static Reference readHoistedArrayField(Walker& walker, const BodyValue& field, BlockID isNoArray)
-{
-    Origin origin = walker.originOf(field);
-    origin.isTailCall = false;
-    Reference found = readUnknownFieldAtSite(walker, field);
-    if (!found || !found.isValue() || walker.isUnreachable() || walker.hasFailed())
-        return { };
-    Draft question(Opcode::TypeTest, origin);
-    question.setValueOperand(found);
-    question.setTestedType(walker.types().builtinClass(BuiltinClasses::Array));
-    Reference isArray = walker.build(WTF::move(question));
-    if (!isArray || walker.hasFailed())
-        return { };
-    BlockID passed = walker.addBlock();
-    walker.branch(isArray, passed, isNoArray);
-    walker.continueIn(passed);
-    if (walker.isUnreachable() || walker.hasFailed())
-        return { };
-    Draft proof(Opcode::Narrowed, origin);
-    proof.setValueOperand(found);
-    proof.setTestOperand(isArray);
-    proof.setOperandIndex(OperandIndex::TypeTest::value);
-    proof.setIsOnTakenEdge(true);
-    return walker.build(WTF::move(proof));
-}
-
 static Draft draftOfVariableInFrontForGuesses(Walker& walker, VariableID variable, Origin origin)
 {
     Draft read(Opcode::GetModuleVariable, origin);
@@ -20240,138 +19966,6 @@ static Draft draftOfVariableInFrontForGuesses(Walker& walker, VariableID variabl
     if (walker.has(Mechanism::Folding) && walker.state().isPastDeadZone(variable))
         read.setIsKnownInitialized(true);
     return read;
-}
-
-Walker::RowFoundUnderKey readVariablesOfRowInFrontOfLoop(Walker& walker, const BodyValue& read, BlockID whereRowIsNotFound, Origin origin)
-{
-    const BodyIndex& index = walker.currentBodyIndex();
-    uint32_t firstValueOfLoop = index.block(index.loop(index.loopOf(index.blockOf(read.id()))).head).firstParameter().index();
-    origin.isTailCall = false;
-    auto readInFront = [&](ValueID operand) -> Reference {
-        ValueID written = readOfVariableOfFileInLoopForGuesses(index, operand, firstValueOfLoop);
-        if (!written)
-            return walker.referenceOf(operand);
-        if (walker.isUnreachable() || walker.hasFailed())
-            return { };
-        if (Reference held = valueOfVariableWhereWalkStandsForGuesses(walker, index.value(written)))
-            return held;
-        VariableID variable = index.value(written).variable();
-        Draft lookup = draftOfVariableInFrontForGuesses(walker, variable, origin);
-        Reference held = walker.build(WTF::move(lookup));
-        if (!held || !held.isValue())
-            return { };
-        if (walker.types().at(walker.typeOf(held)).primitives & Primitive::Absent) {
-            Draft question(Opcode::TypeTest, origin);
-            question.setValueOperand(held);
-            question.setTestedType(TypeArena::fromPrimitives(Primitive::Absent));
-            Reference isEmpty = walker.build(WTF::move(question));
-            if (!isEmpty || !isEmpty.isValue())
-                return { };
-            BlockID filled = walker.addBlock();
-            walker.branch(isEmpty, whereRowIsNotFound, filled);
-            walker.continueIn(filled);
-            if (walker.isUnreachable() || walker.hasFailed())
-                return { };
-            held = nameOwnValueFoundUnderKeyForGuesses(walker, held, isEmpty, origin);
-            if (!held)
-                return { };
-        }
-        if (walker.program().at(variable).initialization != VariableInitialization::Uninitialized || leavesDeadZoneForGood(walker.program(), variable))
-            walker.state().noteEndOfDeadZone(variable);
-        walker.state().noteVariable(variable, held);
-        noteValueOfStableBinding(walker, variable, held);
-        return held;
-    };
-    Walker::RowFoundUnderKey operands;
-    if (ValueID field = findFieldRead(index, read.objectOperand(), firstValueOfLoop)) {
-        operands.holder = readHoistedArrayField(walker, index.value(field), whereRowIsNotFound);
-        operands.holderField = field;
-        operands.body = &index;
-        operands.frameIndex = walker.currentFrameIndex();
-        ValueID holder = valueBehindCastsOfLoopForGuesses(index, index.value(field).objectOperand(), firstValueOfLoop);
-        operands.fieldHolder = holder.index() < firstValueOfLoop ? walker.referenceOf(holder) : Reference();
-    } else
-        operands.holder = readInFront(read.objectOperand());
-    operands.key = readInFront(read.propertyOperand());
-    operands.variableOfHolder = variableOfFileReadInLoopForGuesses(index, read.objectOperand(), firstValueOfLoop);
-    operands.variableOfKey = variableOfFileReadInLoopForGuesses(index, read.propertyOperand(), firstValueOfLoop);
-    return operands;
-}
-
-Reference readRowInFrontOfLoop(Walker& walker, const BodyValue& read, BlockID whereRowIsNotFound, Origin origin)
-{
-    if (walker.isUnreachable() || walker.hasFailed())
-        return { };
-    Reference list = operandOfRowInLookForGuesses(walker, read, read.objectOperand());
-    Reference position = operandOfRowInLookForGuesses(walker, read, read.propertyOperand());
-    if (!list || !position)
-        return { };
-    if (!readTakesIndexOfProvenList(walker.types(), walker.typeOf(list), walker.typeOf(position))) {
-        origin.isTailCall = false;
-        Draft question(Opcode::TypeTest, origin);
-        question.setValueOperand(position);
-        question.setTestedType(TypeTable::string);
-        Reference isText = walker.build(WTF::move(question));
-        if (!isText || walker.hasFailed())
-            return { };
-        BlockID whereKeyIsText = walker.addBlock();
-        walker.branch(isText, whereKeyIsText, whereRowIsNotFound);
-        walker.continueIn(whereKeyIsText);
-        if (walker.isUnreachable() || walker.hasFailed())
-            return { };
-        Reference found;
-        Reference isAbsent = askWhetherOwnValueUnderKeyIsFoundForGuesses(walker, list, position, found, origin);
-        if (!isAbsent || walker.hasFailed())
-            return { };
-        BlockID whereRowIsFound = walker.addBlock();
-        walker.branch(isAbsent, whereRowIsNotFound, whereRowIsFound);
-        walker.continueIn(whereRowIsFound);
-        if (walker.isUnreachable() || walker.hasFailed())
-            return { };
-        walker.count(StatisticID::KeyedRowLookupsHoisted);
-        return nameOwnValueFoundUnderKeyForGuesses(walker, found, isAbsent, origin);
-    }
-    std::optional<PassedTest> inside = walker.findWhatHoldsPositionInsideList(list, position);
-    Draft hasKind(Opcode::HasArrayStorage, origin);
-    walker.chooseConservativeFields(hasKind);
-    hasKind.setArrayOperand(list);
-    hasKind.setArrayStorage(ArrayStorage::Contiguous);
-    Reference hasStorage = walker.build(WTF::move(hasKind));
-    BlockID passed = walker.addBlock();
-    walker.branch(hasStorage, passed, whereRowIsNotFound);
-    walker.continueIn(passed);
-    Draft isPresent(Opcode::IsElementPresent, origin);
-    walker.chooseConservativeFields(isPresent);
-    isPresent.setArrayOperand(list);
-    isPresent.setPositionOperand(position);
-    isPresent.setArrayStorage(ArrayStorage::Contiguous);
-    isPresent.setKeyIsIntegral(true);
-    if (inside)
-        isPresent.setIsInBounds(*inside);
-    Reference test = walker.build(WTF::move(isPresent));
-    BlockID found = walker.addBlock();
-    walker.branchOnTest(test, found, whereRowIsNotFound);
-    walker.continueIn(found);
-    std::optional<PassedTest> present = walker.showElementPresentBehindTest(list, position, walker.findPassedTest(test));
-    if (!present || walker.isUnreachable() || walker.hasFailed())
-        return { };
-    Draft element(Opcode::GetArrayElement, origin);
-    walker.chooseConservativeFields(element);
-    element.setArrayOperand(list);
-    element.setPositionOperand(position);
-    element.setArrayStorage(ArrayStorage::Contiguous);
-    element.setLevel(KnowledgeLevel::Proven);
-    element.setKeyIsIntegral(true);
-    element.setIsPresent(*present);
-    return walker.build(WTF::move(element));
-}
-
-void noteRowReadInFrontOfLoop(Walker& walker, const BodyValue& read, Reference row)
-{
-    Reference holder = operandOfRowInLookForGuesses(walker, read, read.objectOperand());
-    Reference key = operandOfRowInLookForGuesses(walker, read, read.propertyOperand());
-    bool isReadOffList = readTakesIndexOfProvenList(walker.types(), walker.typeOf(holder), walker.typeOf(key));
-    noteKnown(walker, KnownNote::NumberReadOutOfList, holder, key, 0, isReadOffList ? LocationMasks(heapsUnderNumberReadOutOfListForGuesses) : readsOfOwnKeyLookup(walker.program()), row.bits());
 }
 
 bool mayHoistUnknownField(Walker& walker, ValueID operand)
@@ -21293,75 +20887,6 @@ bool copyElementsBeforeLoop(Walker& walker, BlockID inputHead, Vector<Reference,
     return true;
 }
 
-Reference rowRememberedOfReadBeingWalked(Walker& walker, const BodyValue& read)
-{
-    if (walker.state().answers().isEmpty())
-        return { };
-    auto nameOf = [&](ValueID operand) -> Reference {
-        if (walker.shouldMisidentifyHoistedReadOperands()) [[unlikely]] {
-            const BodyIndex& index = walker.currentBodyIndex();
-            LoopID loop = index.loopOf(index.blockOf(read.id()));
-            if (ValueID lookup = loop ? readOfVariableOfFileInLoopForGuesses(index, operand, index.block(index.loop(loop).head).firstParameter().index()) : ValueID())
-                return valueOfVariableWhereWalkStandsForGuesses(walker, index.value(lookup));
-        }
-        return walker.referenceOf(operand);
-    };
-    Reference holder = nameOf(read.objectOperand());
-    Reference key = nameOf(read.propertyOperand());
-    if (!holder || !holder.isValue() || !key || !key.isValue() || readTakesIndexOfProvenList(walker.types(), walker.typeOf(holder), walker.typeOf(key)))
-        return { };
-    std::optional<uint64_t> row = findKnown(walker, KnownNote::NumberReadOutOfList, holder, key);
-    return row ? Reference::fromBits(static_cast<uint32_t>(*row)) : Reference();
-}
-
-bool readsRowOfCopy(Walker& walker, const BodyValue& read)
-{
-    const Walker::RowFoundUnderKey& row = walker.rowOfCopyFoundUnderKey();
-    if (!row.holder || !row.key)
-        return false;
-    auto isRow = [&](const BodyValue& element) {
-        return element.opcode() == Opcode::ElemGet && operandOfRowInLookForGuesses(walker, element, element.objectOperand()) == row.holder && operandOfRowInLookForGuesses(walker, element, element.propertyOperand()) == row.key;
-    };
-    if (isRow(read))
-        return true;
-    if (read.opcode() != Opcode::ElemGet && (read.opcode() != Opcode::PropGet || read.isFreeName() || read.key() != walker.program().keyOf(BuiltinNames::length)))
-        return false;
-    const BodyIndex& index = walker.currentBodyIndex();
-    ValueID holder = index.stripCasts(read.objectOperand());
-    return holder && !index.isParameter(holder) && index.opcodeOf(holder) == Opcode::ElemGet && isRow(index.value(holder));
-}
-
-bool holdRowRememberedAgainstReadInTurn(Walker& walker, const BodyValue& read, Reference row)
-{
-    const Walker::RowFoundUnderKey& ofCopy = walker.rowOfCopyFoundUnderKey();
-    if (!walker.checksProofs() || !ofCopy.row || row != ofCopy.row)
-        return false;
-    Origin origin = walker.originOf(read);
-    origin.isTailCall = false;
-    Draft lookup(Opcode::GetOwnValueUnderKeyOrAbsent, origin);
-    lookup.setObjectOperand(walker.referenceOf(read.objectOperand()));
-    lookup.setPropertyOperand(walker.referenceOf(read.propertyOperand()));
-    lookup.setValueType(TypeTable::anythingOrAbsent);
-    Reference found = walker.buildTestOfCheck(WTF::move(lookup));
-    Reference isSame = found ? askWhetherValueIsListItselfForGuesses(walker, row, found, origin) : Reference();
-    if (!isSame || !isSame.isValue() || walker.isUnreachable() || walker.hasFailed())
-        return false;
-    walker.buildCheckOfProof(isSame, TypeArena::fromPrimitives(Primitive::True), TypeTable::boolean, ProofSource::RememberedFact, origin);
-    return true;
-}
-
-Reference rowFoundUnderKeyInFrontOfLoop(Walker& walker, const BodyValue& read)
-{
-    if (walker.state().answers().isEmpty())
-        return { };
-    Reference holder = operandOfRowInLookForGuesses(walker, read, read.objectOperand());
-    Reference key = operandOfRowInLookForGuesses(walker, read, read.propertyOperand());
-    if (!holder || !holder.isValue() || !key || !key.isValue() || readTakesIndexOfProvenList(walker.types(), walker.typeOf(holder), walker.typeOf(key)))
-        return { };
-    std::optional<uint64_t> row = findKnown(walker, KnownNote::NumberReadOutOfList, holder, key);
-    return row ? Reference::fromBits(static_cast<uint32_t>(*row)) : Reference();
-}
-
 static bool isSteppedParameterOfHead(Walker& walker, const BodyIndex& index, BlockID inputHead, ValueID key)
 {
     static constexpr OpcodeSet steps { Opcode::Increment, Opcode::Decrement, Opcode::ToNumeric };
@@ -21615,14 +21140,6 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
     TypeArena& types = walker.types();
     LoopID loop = index.loopOf(inputHead);
     uint32_t firstValueOfLoop = index.block(inputHead).firstParameter().index();
-    ValueID rowOfHead;
-    for (BodyValue operation : index.block(inputHead).values()) {
-        if (operation.opcode() == Opcode::ElemGet && walker.isMadeInFrontOfLoop(operation.id()))
-            rowOfHead = operation.id();
-        if (operation.opcode() != Opcode::LoopHint && operation.opcode() != Opcode::GetModuleVariable && operation.opcode() != Opcode::CheckInitialized && !findFieldRead(index, operation.id(), firstValueOfLoop))
-            break;
-    }
-
     auto typeInLook = [&](ValueID input) -> TypeID {
         if (input.index() < firstValueOfLoop)
             return provenTypeOfInputForGuesses(walker, input);
@@ -21682,15 +21199,14 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
                 if (!text.comparesElementsWithNumbers(walker, list) && !text.comparesElementsWithCharacters(walker, list))
                     readOfSlot = std::nullopt;
             }
-            bool readsOffRow = !readOfVariable && !readOfSlot && rowOfHead && operation.opcode() == Opcode::ElemGet && index.loopOf(member) == loop && readsSameRowForGuesses(index, inFront, index.value(rowOfHead), firstValueOfLoop);
-            if (inFront.index() >= firstValueOfLoop && !readOfVariable && !readOfSlot && !readsOffRow)
+            if (inFront.index() >= firstValueOfLoop && !readOfVariable && !readOfSlot)
                 continue;
             if ((operation.opcode() == Opcode::PropGet || operation.opcode() == Opcode::PropSet) && operation.isFreeName())
                 continue;
-            Reference value = readOfVariable ? nameOfListThatEntersLoopAround(walker, index, operation) : readsOffRow ? walker.nameOfOperatorMadeInFrontOfLoop(rowOfHead) : readOfSlot ? readOfSlot->nameOfHolder : walker.referenceOf(inFront);
+            Reference value = readOfVariable ? nameOfListThatEntersLoopAround(walker, index, operation) : readOfSlot ? readOfSlot->nameOfHolder : walker.referenceOf(inFront);
             if (!value || !value.isValue())
                 continue;
-            bool accessesViewOfSeveralKinds = !readOfVariable && !readOfSlot && !readsOffRow && (operation.opcode() == Opcode::ElemGet || operation.opcode() == Opcode::ElemSet) && isViewOfSeveralKinds(walker, walker.typeOf(value));
+            bool accessesViewOfSeveralKinds = !readOfVariable && !readOfSlot && (operation.opcode() == Opcode::ElemGet || operation.opcode() == Opcode::ElemSet) && isViewOfSeveralKinds(walker, walker.typeOf(value));
             if (!accessesViewOfSeveralKinds && !(readOfSlot && readOfSlot->holderIsProven) && typedFormForGuesses(walker, operation, typesOfLook) != TypedForm::None)
                 continue;
             if (operation.opcode() == Opcode::ElemGet && mayNameProxy(index, operand) && isKnownProxy(walker, value))
@@ -21700,8 +21216,6 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
             if (readOfVariable && types.isUninformative(proven) && findDetailedExpectation(walker, operand).isHeld)
                 expected = { };
             if (readOfSlot && readOfSlot->holderIsProven && !calleeIsReadOutOfSlotInLoop)
-                expected = { };
-            if (readsOffRow && !readTakesIndexOfProvenList(types, walker.typeOf(operandOfRowInLookForGuesses(walker, index.value(rowOfHead), index.value(rowOfHead).objectOperand())), walker.typeOf(operandOfRowInLookForGuesses(walker, index.value(rowOfHead), index.value(rowOfHead).propertyOperand()))))
                 expected = { };
             if (!expected && !types.isUninformative(proven))
                 continue;
@@ -21735,12 +21249,12 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
                 parts = textAndListThatMayComeForGuesses(walker, operand, text);
             if (parts.size() < 2 && operation.opcode() == Opcode::ElemGet && types.isUninformative(proven))
                 parts = textAndListWhoseElementsMeetCharactersForGuesses(walker, operand, text);
-            if (parts.size() < 2 && operation.opcode() == Opcode::ElemGet && !readOfVariable && !readOfSlot && !readsOffRow && mayBeStringOrArray(types, proven) && keySpeaksForIndexForGuesses(index, operation)) {
+            if (parts.size() < 2 && operation.opcode() == Opcode::ElemGet && !readOfVariable && !readOfSlot && mayBeStringOrArray(types, proven) && keySpeaksForIndexForGuesses(index, operation)) {
                 parts = { TypeID(TypeTable::string), types.withOnlyObjects(proven) };
                 walker.count(StatisticID::StringsAndArraysDistinguished);
             }
             bool accessesElements = operation.opcode() == Opcode::ElemGet || (operation.opcode() == Opcode::PropGet && !operation.isFreeName() && walker.program().nameClassOf(operation.key()) == NameClass::Length);
-            if (parts.size() < 2 && accessesElements && !readOfVariable && !readOfSlot && !readsOffRow && !types.isUninformative(proven) && (types.at(proven).primitives & Primitive::AnyString)) {
+            if (parts.size() < 2 && accessesElements && !readOfVariable && !readOfSlot && !types.isUninformative(proven) && (types.at(proven).primitives & Primitive::AnyString)) {
                 if (auto kinds = arrayKindsIn(walker, proven); !kinds.isEmpty())
                     parts = WTF::move(kinds);
             }
@@ -21765,16 +21279,16 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
                 if (auto members = listAndViewsWhoseElementsMeetNumbersForGuesses(walker, operand, text); !members.isEmpty())
                     parts = WTF::move(members);
             }
-            if (!readOfVariable && !readOfSlot && !readsOffRow && parts.size() < 2 && operation.opcode() == Opcode::ElemGet && types.isUninformative(proven) && (!expected || (types.isSubset(types.withOnlyObjects(expected), types.builtinClass(BuiltinClasses::Array)) && !findDetailedExpectation(walker, operand).isHeld))) {
+            if (!readOfVariable && !readOfSlot && parts.size() < 2 && operation.opcode() == Opcode::ElemGet && types.isUninformative(proven) && (!expected || (types.isSubset(types.withOnlyObjects(expected), types.builtinClass(BuiltinClasses::Array)) && !findDetailedExpectation(walker, operand).isHeld))) {
                 if (auto members = copiedArrayAndBytes(walker, operation, operand, expected, typesOfLook); !members.isEmpty())
                     parts = WTF::move(members);
             }
-            if (size_t joint = readOfVariable || readOfSlot || readsOffRow ? parts.findIf([&](TypeID part) { return !!classOfViewBesideInstancesBelowIt(walker, part); }) : notFound; joint != notFound) {
+            if (size_t joint = readOfVariable || readOfSlot ? parts.findIf([&](TypeID part) { return !!classOfViewBesideInstancesBelowIt(walker, part); }) : notFound; joint != notFound) {
                 parts[joint] = types.builtinClass(BuiltinClasses::Buffer);
                 parts.insert(joint + 1, types.builtinClass(BuiltinClasses::Uint8Array));
             }
             bool textStandsAloneInFrontOfRest = false;
-            if (operation.opcode() == Opcode::ElemGet && !readOfVariable && !readOfSlot && !readsOffRow && types.isUninformative(proven) && !parts.contains(TypeID(TypeTable::string)) && text.holdsElementsAgainstElements(inFront)) {
+            if (operation.opcode() == Opcode::ElemGet && !readOfVariable && !readOfSlot && types.isUninformative(proven) && !parts.contains(TypeID(TypeTable::string)) && text.holdsElementsAgainstElements(inFront)) {
                 if (TypeID list = index.loopOf(member) == loop || index.isParameter(valueBehindCastsAndTestsForGuesses(index, operand)) ? listBesideTextInWrittenWordForGuesses(walker, operand) : TypeID()) {
                     textStandsAloneInFrontOfRest = parts.isEmpty() || (parts.size() == 1 && types.isSubset(parts[0], list) && !isDeclaredToHoldNumbersAlone(walker.program(), types, parts[0]));
                     if (textStandsAloneInFrontOfRest)
@@ -21789,7 +21303,7 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
             }
             bool meetsOwnElements = !parts.isEmpty() && !parts.contains(TypeID(TypeTable::string)) && text.holdsElementsAgainstElements(inFront) && !text.comparesElementsWithNumbers(walker, valueBehindCastsAndTestsForGuesses(index, operand));
             bool readsLength = meetsOwnElements && operation.opcode() == Opcode::PropGet && !operation.isFreeName() && walker.program().nameClassOf(operation.key()) == NameClass::Length;
-            if ((readsLength || ((parts.isEmpty() || meetsOwnElements) && operation.opcode() == Opcode::ElemGet && keySpeaksForIndexForGuesses(index, operation))) && !readOfVariable && !readOfSlot && !readsOffRow && inFront.index() < firstValueOfLoop && types.isUninformative(proven) && !index.hasIrreducibleFlow() && !findDetailedExpectation(walker, operand).isHeld) {
+            if ((readsLength || ((parts.isEmpty() || meetsOwnElements) && operation.opcode() == Opcode::ElemGet && keySpeaksForIndexForGuesses(index, operation))) && !readOfVariable && !readOfSlot && inFront.index() < firstValueOfLoop && types.isUninformative(proven) && !index.hasIrreducibleFlow() && !findDetailedExpectation(walker, operand).isHeld) {
                 ValueID holder = valueBehindCastsAndTestsForGuesses(index, operand);
                 bool nothingButLengthIsNamed = std::ranges::all_of(walker.namesUsedOff(holder), [&](PropertyKeyID key) {
                     return walker.program().nameClassOf(key) == NameClass::Length;
@@ -21821,7 +21335,7 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
                 isCounterOfUnknownNumber = true;
                 walker.count(StatisticID::UnknownDifferencesOfIndexes);
             }
-            bool isAccess = (operation.opcode() == Opcode::ElemGet || operation.opcode() == Opcode::ElemSet) && !readOfVariable && !readOfSlot && !readsOffRow;
+            bool isAccess = (operation.opcode() == Opcode::ElemGet || operation.opcode() == Opcode::ElemSet) && !readOfVariable && !readOfSlot;
             if (size_t place = isAccess ? parts.find(types.builtinClass(BuiltinClasses::Array)) : notFound; place != notFound && comparesElements(walker, inputHead, value) && findUnknownStoredInto(walker, inputHead, value)) {
                 TypeID number = TypeTable::number;
                 parts.insert(place, types.builtinClass(BuiltinClasses::Array, singleElementSpan(number)));
@@ -21840,13 +21354,11 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
                     ValueID behindCasts = valueBehindCastsOfLoopForGuesses(index, input, firstValueOfLoop);
                     if ((readOfVariable || readOfSlot) && behindCasts == inFront)
                         return typeBehindTest;
-                    if (readsOffRow && readsSameRowForGuesses(index, behindCasts, index.value(rowOfHead), firstValueOfLoop))
-                        return typeBehindTest;
                     return behindCasts.index() < firstValueOfLoop && walker.referenceOf(behindCasts) == value ? typeBehindTest : typeInLook(input);
                 };
                 TypesOfInputs typesWithProof(typeWithProof);
                 if (chosen && typedFormForGuesses(walker, operation, typesWithProof) != TypedForm::None)
-                    members.append(HoistedSpeculation { value, chosen->tested, chosen->layouts, { }, (!expected || bytesByName) && !(readOfSlot && readOfSlot->holderIsProven), readOfVariable, readOfSlot, readsOffRow ? rowOfHead : ValueID(), textStandsAloneInFrontOfRest });
+                    members.append(HoistedSpeculation { value, chosen->tested, chosen->layouts, { }, (!expected || bytesByName) && !(readOfSlot && readOfSlot->holderIsProven), readOfVariable, readOfSlot, textStandsAloneInFrontOfRest });
             }
             if (calleeIsReadOutOfSlotInLoop && members.size() - numberOfMembersBefore != parts.size())
                 members.shrink(numberOfMembersBefore);
@@ -21876,7 +21388,7 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
                 if (!value || !value.isValue() || !types.isUninformative(walker.typeOf(value)) || findDetailedExpectation(walker, sum.operand(side)).type)
                     continue;
                 for (TypeID tested : { TypeID(TypeTable::number), TypeID(TypeTable::string) })
-                    members.append(HoistedSpeculation { value, tested, { }, { }, false, { }, { }, { }, true });
+                    members.append(HoistedSpeculation { value, tested, { }, { }, false, { }, { }, true });
                 walker.count(StatisticID::AddendsDistinguished);
             }
             auto admitsString = [&](TypeID expected) { return !expected || types.at(expected).isNumber() || types.overlap(expected, TypeTable::string); };
@@ -21887,7 +21399,7 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
                 if (!value || !value.isValue() || !types.isUninformative(walker.typeOf(value)) || !admitsString(findDetailedExpectation(walker, sum.operand(side)).type) || !sumMayBeString(walker.program(), types, index, sum.id(), typeInLook))
                     continue;
                 for (TypeID tested : { TypeID(TypeTable::number), TypeID(TypeTable::string) })
-                    members.append(HoistedSpeculation { value, tested, { }, { }, false, { }, { }, { }, true });
+                    members.append(HoistedSpeculation { value, tested, { }, { }, false, { }, { }, true });
                 walker.count(StatisticID::AddendsDistinguished);
             }
             auto admitsNumber = [&](TypeID expected) { return !expected || types.overlap(expected, TypeTable::number); };
@@ -21903,7 +21415,7 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
             if (!stored || !stored.isValue() || !types.isUninformative(walker.typeOf(stored)) || !admitsNumber(findDetailedExpectation(walker, sum.valueOperand()).type))
                 continue;
             for (TypeID tested : { TypeID(TypeTable::int32), TypeID(TypeTable::number) })
-                members.append(HoistedSpeculation { stored, tested, { }, { }, false, { }, { }, { }, true });
+                members.append(HoistedSpeculation { stored, tested, { }, { }, false, { }, { }, true });
             walker.count(StatisticID::StoredValuesDistinguished);
         }
     }

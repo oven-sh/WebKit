@@ -2539,18 +2539,6 @@ public:
     bool isBuildingInPlace() const { return m_isBuildingInPlace; }
     Reference buildAgain(Draft&&);
     bool standsInCopyOfLoopBuiltForEachMember() const { return !m_sharedGenericVersions.isEmpty(); }
-    struct RowFoundUnderKey {
-        Reference holder;
-        Reference key;
-        Reference row;
-        VariableID variableOfHolder;
-        VariableID variableOfKey;
-        ValueID holderField;
-        Reference fieldHolder;
-        const BodyIndex* body { nullptr };
-        size_t frameIndex { 0 };
-    };
-    const RowFoundUnderKey& rowOfCopyFoundUnderKey() const { return m_rowOfCopyFoundUnderKey; }
     bool isBuiltInRestartableIteration(Reference) const;
     bool isAllocatedInRestartableIteration(Reference object) const;
     enum class GuardedIterations : uint8_t { All, AllBesideCopy, Some, SomeWithUnguardedVersion };
@@ -5342,7 +5330,6 @@ private:
     Vector<uint32_t>& m_preheaderDepths;
     uint32_t m_numberOfLoopsThatMayBeLeft { UINT32_MAX };
     bool m_isBuildingInPlace { false };
-    RowFoundUnderKey m_rowOfCopyFoundUnderKey;
     bool m_hasHoistedFields { false };
     uint32_t m_numberOfLoopsAroundEdgeBeingLed { UINT32_MAX };
     uint32_t m_numberOfScopesWhereProofsHoldEverywhere { 0 };
@@ -5928,7 +5915,6 @@ struct HoistedSpeculation {
     bool nothingWasExpected { false };
     ValueID readOfVariableInLoop;
     std::optional<SlotReadInLoopOffHolderInFront> slotReadInLoop { };
-    ValueID readOfRowInLoop;
     bool restIsWalkedAsWithoutGuess { false };
     struct FieldInPreheader {
         Reference holder;
@@ -5976,19 +5962,10 @@ Reference hoistUnknownField(Walker&, ValueID read, BlockID fieldIsAbsent, Vector
 bool isFieldReadInLoop(const BodyIndex&, ValueID, uint32_t firstValueOfLoop);
 bool readsSameField(const BodyIndex&, ValueID, const BodyValue& field, uint32_t firstValueOfLoop);
 Reference findHoistedUnknownField(Walker&, PropertyKeyID, Reference holder);
-ValueID findRowThatHeadReadsOffListInFront(Walker&, BlockID inputHead, const LoopPreview&);
-Reference readRowInFrontOfLoop(Walker&, const BodyValue& read, BlockID whereRowIsNotFound, Origin);
-void noteRowReadInFrontOfLoop(Walker&, const BodyValue& read, Reference row);
 bool mayHoistUnknownField(Walker&, ValueID field);
 Reference readUnknownFieldAtSite(Walker&, const BodyValue& read);
 void noteHoistedUnknownField(Walker&, PropertyKeyID, Reference holder, Reference value);
 bool takeHoistedUnknownField(Walker&, const BodyValue& read);
-Reference rowFoundUnderKeyInFrontOfLoop(Walker&, const BodyValue& read);
-Walker::RowFoundUnderKey readVariablesOfRowInFrontOfLoop(Walker&, const BodyValue& read, BlockID whereRowIsNotFound, Origin);
-Reference rowRememberedOfReadBeingWalked(Walker&, const BodyValue& read);
-bool readsRowOfCopy(Walker&, const BodyValue& read);
-bool holdRowRememberedAgainstReadInTurn(Walker&, const BodyValue& read, Reference row);
-bool readRowOfCopyAgainInTurn(Walker&, const BodyValue& read);
 static constexpr size_t mostTextsToldApart = 4;
 static constexpr size_t mostTextsOfPassedKey = 16;
 static constexpr size_t maxDistinguishedCallees = 16;
