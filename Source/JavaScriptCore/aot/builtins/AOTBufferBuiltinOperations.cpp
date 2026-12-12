@@ -81,8 +81,32 @@ static String tryCopyText(std::span<const CharacterType> characters)
     return text;
 }
 
+static bool hasLeadByteAboveLatin1(std::span<const char8_t> bytes)
+{
+    constexpr char8_t firstLeadByteAboveLatin1 = 0xc4;
+    constexpr size_t chunkSize = 256;
+    while (!bytes.empty()) {
+        auto chunk = bytes.first(std::min(chunkSize, bytes.size()));
+        char8_t highest = 0;
+        for (char8_t byte : chunk)
+            highest = std::max(highest, byte);
+        if (highest >= firstLeadByteAboveLatin1)
+            return true;
+        bytes = bytes.subspan(chunk.size());
+    }
+    return false;
+}
+
 static String tryDecodeText(std::span<const char8_t> bytes)
 {
+    if (!hasLeadByteAboveLatin1(bytes)) {
+        Vector<Latin1Character, 1024> characters;
+        if (!characters.tryGrow(bytes.size())) [[unlikely]]
+            return { };
+        if (size_t length = simdutf::convert_utf8_to_latin1(bytes, byteCast<char>(characters.mutableSpan())))
+            return tryCopyText(characters.span().first(length));
+    }
+
     Vector<char16_t, 1024> codeUnits;
     if (!codeUnits.tryGrow(bytes.size())) [[unlikely]]
         return { };
