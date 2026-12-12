@@ -5937,7 +5937,6 @@ struct HoistedSpeculation {
     std::optional<FieldInPreheader> fieldInPreheader { };
     bool isTermOfKey { false };
     bool isOnlyReckonedWith { false };
-    ValueID fieldReadInLoop { };
     bool isReceiverOfInnerLoop { false };
     bool isConvertedToInteger { false };
     std::optional<FieldInPreheader> unknownFieldInPreheader { };
@@ -5970,8 +5969,7 @@ struct HoistedUnknownField {
     Reference holder;
     Reference value;
 };
-Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker&, BlockID inputHead, const LoopPreview&, std::span<const HoistedUnknownField> = { });
-Vector<ValueID, 2> findUnknownListFields(Walker&, BlockID inputHead, const LoopPreview&);
+Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker&, BlockID inputHead, const LoopPreview&);
 bool copyElementsBeforeLoop(Walker&, BlockID inputHead, Vector<Reference, 8>& entering);
 bool movesElementsBeforeLoop(Walker&, BlockID inputHead);
 Reference hoistUnknownField(Walker&, ValueID read, BlockID fieldIsAbsent, Vector<HoistedUnknownField, 4>&);

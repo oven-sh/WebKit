@@ -4338,23 +4338,6 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         members.append(HoistedSpeculation { held, m_types.builtinClass(BuiltinClasses::Array), { }, { } });
     } else
         members = findMembersToldApartInFrontOfLoop(*this, inputHead, preview);
-    Vector<ValueID, 2> fieldReads;
-    bool mayHoistFields = !row && !standsInCopyOfLoopAround && !tellsTextFromListOfIteration && (members.isEmpty() || (!members[0].slotReadInLoop && !members[0].readOfVariableInLoop && !members[0].readOfRowInLoop)) && (!isUnreachable() || m_isVersioningDryRun);
-    if (mayHoistFields)
-        fieldReads = findUnknownListFields(*this, inputHead, preview);
-    if (!fieldReads.isEmpty() && m_isVersioningDryRun)
-        return true;
-    Vector<HoistedUnknownField, 4> hoistedFields;
-    SetForScope hasFieldsInPreheader(m_hasHoistedFields, m_hasHoistedFields || !fieldReads.isEmpty());
-    if (!fieldReads.isEmpty()) {
-        rowIsNotFound = addBlock();
-        bool areHoisted = std::ranges::all_of(fieldReads, [&](ValueID read) { return !isUnreachable() && !m_hasFailed && hoistUnknownField(*this, read, rowIsNotFound, hoistedFields); });
-        if (areHoisted && !isUnreachable() && !m_hasFailed) {
-            if (Vector<HoistedSpeculation, 4> ofFields = findMembersToldApartInFrontOfLoop(*this, inputHead, preview, hoistedFields.span()); !ofFields.isEmpty())
-                members = WTF::move(ofFields);
-        } else
-            members.shrink(0);
-    }
     m_operatorsMadeInFrontOfLoops.shrink(operatorsMadeInFront);
     if (!members.isEmpty() && members[0].slotReadInLoop && members[0].slotReadInLoop->holderIsProven && !members[0].slotReadInLoop->holderIsAskedWhetherItIsFilled && members[0].slotReadInLoop->slotsThatFindHolder.isEmpty()) {
         BodyValue written = index.value(members[0].slotReadInLoop->read);
@@ -4368,14 +4351,11 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         if (given && m_types.at(given).hasObjects() && !m_types.at(given).hasUnboundedUnknown() && !m_types.overlap(given, m_types.builtinClass(BuiltinClasses::Array)))
             members.shrink(0);
     }
-    bool isToldApart = !members.isEmpty() && (members.size() >= 2 || members[0].nothingWasExpected || members[0].restIsWalkedAsWithoutGuess || members[0].fieldReadInLoop);
-    bool readsFieldsBeforeLoop = isToldApart && !hoistedFields.isEmpty();
-    if (!isToldApart || (!members[0].readOfRowInLoop && !readsFieldsBeforeLoop))
+    bool isToldApart = !members.isEmpty() && (members.size() >= 2 || members[0].nothingWasExpected || members[0].restIsWalkedAsWithoutGuess);
+    if (!isToldApart || !members[0].readOfRowInLoop)
         goOnWithBothWays();
     if (!isToldApart)
         return false;
-    if (readsFieldsBeforeLoop)
-        count(StatisticID::UnknownFieldLoopsVersioned);
     if (standsInCopyOfLoopAround && !members[0].readOfRowInLoop) {
         const SharedGenericVersion& around = m_sharedGenericVersions.last();
         bool isFoundInTurnAround = around.frameIndex == frameIndex && std::ranges::any_of(members[0].names, [&](ValueID name) {
@@ -4408,7 +4388,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
     };
     Vector<std::pair<ValueID, ValueID>, 2> namesOfLengthsReadInFront;
     HashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> namesAskedAbout;
-    if (!members[0].slotReadInLoop && !members[0].readOfVariableInLoop && !members[0].readOfRowInLoop && !members[0].fieldReadInLoop) {
+    if (!members[0].slotReadInLoop && !members[0].readOfVariableInLoop && !members[0].readOfRowInLoop) {
         uint32_t firstValueOfLoop = index.block(inputHead).firstParameter().index();
         auto isLengthOfHolder = [&](ValueID read) {
             if (!read || index.isParameter(read) || index.opcodeOf(read) != Opcode::PropGet)
@@ -4470,7 +4450,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
     Origin origin = m_origin;
     Vector<StartOfCopy, 4> starts;
     ExpectedComparator expectedComparator;
-    if (!members[0].slotReadInLoop && !members[0].readOfVariableInLoop && !members[0].readOfRowInLoop && !members[0].fieldReadInLoop && index.opcodes().contains(Opcode::Call))
+    if (!members[0].slotReadInLoop && !members[0].readOfVariableInLoop && !members[0].readOfRowInLoop && index.opcodes().contains(Opcode::Call))
         expectedComparator = findExpectedComparator(*this, inputHead, members[0].names.span());
     bool listWasAskedForStorageOfNumbers = false;
     BlockID whereHolderOfSlotFails;
@@ -4698,7 +4678,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         if (storedNumber.second)
             charactersReadBeforeLoop.append(storedNumber);
         Vector<std::pair<ValueID, Reference>, 1> characterFieldsReadInFront;
-        bool comparesCharacters = proof && member.tested == TypeID(TypeTable::string) && member.restIsWalkedAsWithoutGuess && !member.readOfVariableInLoop && !member.fieldReadInLoop;
+        bool comparesCharacters = proof && member.tested == TypeID(TypeTable::string) && member.restIsWalkedAsWithoutGuess && !member.readOfVariableInLoop;
         for (ValueID compared : comparesCharacters ? findUnknownsComparedWithElements(*this, inputHead, members[0].names.span()) : Vector<ValueID, 2>()) {
             bool isInFront = compared.index() < index.block(inputHead).firstParameter().index();
             bool isField = !isInFront && !isUnreachable() && mayHoistUnknownField(*this, compared);
@@ -5022,8 +5002,6 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
             bind(name, character);
         }
         SetForScope hasHoistedFields(m_hasHoistedFields, m_hasHoistedFields || !start.characterFieldsReadInFront.isEmpty());
-        for (const HoistedUnknownField& field : start.proof && readsFieldsBeforeLoop ? hoistedFields.span() : std::span<const HoistedUnknownField>())
-            noteHoistedUnknownField(*this, index.value(field.read).key(), field.holder, members[0].fieldReadInLoop && field.value == members[0].value ? start.proof : field.value);
         for (auto [name, character] : start.characterFieldsReadInFront) {
             BodyValue field = index.value(index.stripCasts(name));
             noteHoistedUnknownField(*this, field.key(), referenceOf(field.objectOperand()), character);
@@ -5113,15 +5091,6 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
                     expectedBefore.append({ operation.id(), remembered });
                     remembered = { start.tested, true, false, true };
                 }
-            }
-        }
-        for (BlockID member : start.proof && start.tested && members[0].fieldReadInLoop ? index.membersOf(loop) : std::span<const BlockID>()) {
-            for (BodyValue operation : index.block(member).values()) {
-                if (operation.opcode() != Opcode::PropGet || !readsSameField(index, operation.id(), index.value(members[0].fieldReadInLoop), index.block(inputHead).firstParameter().index()))
-                    continue;
-                RememberedExpectation& remembered = rememberedExpectationOf(operation.id());
-                expectedBefore.append({ operation.id(), remembered });
-                remembered = { start.tested, true, false, true };
             }
         }
         if (start.proof && start.tested && members[0].readOfVariableInLoop) {
