@@ -263,6 +263,8 @@ before it uses the element. It has to be the same each time, unlocked, and of an
   elements instead, and a long one first becomes an uncacheable dictionary.
 - Every slot of any other published butterfly is a hole or a value of its shape at all times, and the butterfly is not freed or
   reallocated in place before the next collection.
+- libc may store or load part of an element, and the compiler turns plain loops into calls of it. So C++ stores runs of elements with `fillWholeElementsWithThreads()`,
+  `moveWholeElements()` or the `gcSafe` functions, and copies them with `copyWholeElements()` unless it has the exclusive lock.
 - No element of such a butterfly is left at a wrong index, even if the butterfly is then replaced. So a `splice()` that moves the elements in front of the gap gives the array its start offset first.
 
 Last of all, the read compares the index with the length again. An append [without the lock](#owners) stores the element before the length and leaves the header as it is.

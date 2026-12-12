@@ -307,6 +307,8 @@ template<>
 void clearElement(double& element);
 
 JS_EXPORT_PRIVATE void moveWholeElementsWithThreads(void* destination, const void* source, size_t count);
+// The compiler can turn a loop of plain stores into a call of memset() or its like, which may store less than an element at a time.
+JS_EXPORT_PRIVATE void fillWholeElementsWithThreads(void* destination, size_t count, uint64_t pattern);
 
 // For elements that the collector does not look at. Another thread still can, and memcpy may copy less than one at a time.
 template<typename T>
