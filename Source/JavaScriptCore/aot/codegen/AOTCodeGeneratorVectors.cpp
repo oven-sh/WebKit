@@ -1768,6 +1768,8 @@ void CodeGenerator::emitWideOperation(WideLoop& wide, size_t place, unsigned gro
     case Opcode::PutContiguousIndex: {
         TypedPointer first = elementOfWideLoop(wide, context);
         TypedPointer element(*first.heap(), first.base(), first.offset() + group * bytesOfVector);
+        if (operation.hasSharedMark()) [[unlikely]]
+            m_out.forgetLoadsFrom(*element.heap());
         if (operation.opcode == Opcode::GetArrayElement)
             result = m_out.load(element, Machine::Vector128);
         else
@@ -1989,7 +1991,9 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
             for (size_t earlier = 0; earlier < later; ++earlier) {
                 const Operation& first = code().at(accesses[earlier].value);
                 const Operation& second = code().at(accesses[later].value);
-                if (!storesElement(first) && !storesElement(second))
+                // Two reads of an element that other threads write keep their order too.
+                bool mayRace = isAccessOfList(first) && isAccessOfList(second) && first.hasSharedMark() && second.hasSharedMark();
+                if (!storesElement(first) && !storesElement(second) && !mayRace)
                     continue;
                 if (accessSameElement(first, second) && (!storesAtEnd || !storesElement(first) || storesElement(second)))
                     continue;

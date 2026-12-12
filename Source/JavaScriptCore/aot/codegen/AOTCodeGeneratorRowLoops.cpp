@@ -1297,6 +1297,7 @@ private:
     void emitHoistedBases();
     void emitHolders(std::span<const Step>);
     void leaveIfStoredRowIsRead(const Exit&);
+    void leaveIfPlaceIsReadTwice(const Exit&);
     void emitColumnHolder();
     void emitSums();
     void emitBodies();
@@ -1478,6 +1479,8 @@ void RowLoopEmitter::emitElementStore(const Step& step, const Exit& exit)
     LValue cell = valueOf(operation.arrayOperand(), step.block);
     LValue position = counterIn64Bits(valueOf(operation.positionOperand(), step.block));
     LValue number = valueOf(operation.valueOperand(), step.block);
+    if (m_loop.numberOfSlotsHeld) [[unlikely]]
+        leaveIfPlaceIsReadTwice(exit);
     leaveUnless(m_elements.hasArrayStorage(CellPointer(cell), ArrayStorage::Double, true).value(), exit);
     if (operation.hasSharedMark()) [[unlikely]] {
         ValueContext context = m_generator.contextOf(step.block, step.value);
@@ -2181,6 +2184,11 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
             leaveUnless(m_out.notZero64(cell), written);
             m_exits.append({ m_out.newBlock(), written });
             BurstEmitter(m_generator).holdRow(cell, *guard.slotHeld, guard.asked.mask, guard.asked.header, rareEdge(m_exits.last().first));
+            // See leaveIfPlaceIsReadTwice().
+            for (const ElementRead& read : m_body->reads) {
+                if (!read.isColumn)
+                    leaveUnless(m_out.notEqual(valueOf(read.list, m_loop.innerHead), cell), written);
+            }
         }
         Vector<Base, 6> bases = m_bases;
         size_t firstOfColumn = m_body->reads.findIf([](const ElementRead& read) { return read.isColumn; });
@@ -2319,6 +2327,52 @@ void RowLoopEmitter::leaveIfStoredRowIsRead(const Exit& exit)
     for (const ElementRead& read : m_body->reads) {
         if (!read.isColumn)
             leaveUnless(m_out.notEqual(valueOf(read.list, m_loop.innerHead), stored), exit);
+    }
+}
+
+// One load stands for the reads of a whole group of columns. Another load of its place may find another value, and the columns would
+// go back and forth between the two. Nothing of this column has been stored yet.
+void RowLoopEmitter::leaveIfPlaceIsReadTwice(const Exit& exit)
+{
+    auto wordOf = [&](ValueID id) {
+        LValue value = valueOf(id, m_loop.innerHead);
+        return value->type() == Machine::Double ? m_out.bitCast(value, Machine::Int64) : value;
+    };
+    Vector<LValue, 4> listsOfTerms { wordOf(m_generator.m_rows->guards[*m_loop.innerGuard].array) };
+    for (const ElementRead& read : m_body->reads) {
+        if (read.isColumn)
+            continue;
+        for (LValue other : listsOfTerms.subspan(1))
+            leaveUnless(m_out.notEqual(wordOf(read.list), other), exit);
+        listsOfTerms.append(wordOf(read.list));
+    }
+    Vector<ValueID, 8> loads;
+    for (const auto* steps : { &m_loop.stepsInFront, &m_loop.stepsBefore, &m_loop.stepsWithSum, &m_loop.stepsAfter }) {
+        for (const Step& step : *steps) {
+            if (step.kind != Step::Kind::Value && step.kind != Step::Kind::Element && step.kind != Step::Kind::OwnTest)
+                continue;
+            const Operation& load = m_code.at(step.value);
+            if (!load.hasSharedMark() || (!Bursts::loadsOfPlaces.contains(load.opcode) && load.opcode != Opcode::GetArrayLength))
+                continue;
+            if (step.kind == Step::Kind::OwnTest)
+                return leaveUnless(m_out.opaque(m_out.booleanFalse), exit);
+            LValue holder = wordOf(load.operand(0));
+            LValue value = wordOf(step.value);
+            bool isElement = load.opcode == Opcode::GetArrayElement;
+            for (LValue list : isElement ? listsOfTerms.span() : std::span<LValue>())
+                leaveUnless(m_out.notEqual(holder, list), exit);
+            // A number may be of a row that the sums have read.
+            if (isElement && load.representation != Representation::Cell && m_code.valueBehindNames<valuePreservingOpcodes>(load.positionOperand()) != m_loop.counter)
+                leaveUnless(load.representation == Representation::JSValue ? m_out.testIsZero64(value, m_generator.pinned().notCellMask) : m_out.opaque(m_out.booleanFalse), exit);
+            for (ValueID id : loads) {
+                const Operation& earlier = m_code.at(id);
+                if (earlier.opcode != load.opcode || (load.opcode == Opcode::GetSlot && earlier.key() != load.key()))
+                    continue;
+                LValue agree = wordOf(id)->type() == value->type() ? m_out.equal(wordOf(id), value) : m_out.booleanFalse;
+                leaveUnless(m_out.bitOr(m_out.notEqual(wordOf(earlier.operand(0)), holder), agree), exit);
+            }
+            loads.append(step.value);
+        }
     }
 }
 

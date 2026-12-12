@@ -1521,6 +1521,13 @@ private:
     BitVector m_blocksWithSharedOperations;
     BitVector m_headsOfLoopsWithSharedOperations;
     Vector<std::pair<ValueID, LValue>> m_loadsInFrontOfBursts; // Null for one that cannot be made again.
+    struct ReadInFrontOfBurst {
+        ValueID read;
+        LValue holder;
+        LValue position;
+        LValue value;
+    };
+    Vector<ReadInFrontOfBurst> m_readsWithAliases;
     Vector<std::pair<ValueID, Operand>> m_slotsLoadedByTests;
     struct VectorLoadedForLength {
         ValueID read;

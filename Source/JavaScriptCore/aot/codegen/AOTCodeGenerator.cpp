@@ -822,6 +822,7 @@ void CodeGenerator::findSharedOperations()
     m_blocksWithSharedOperations.clearAll();
     m_headsOfLoopsWithSharedOperations.clearAll();
     m_loadsInFrontOfBursts.shrink(0);
+    m_readsWithAliases.shrink(0);
     m_slotsLoadedByTests.shrink(0);
     m_vectorsLoadedForLengths.shrink(0);
     for (BlockID id : m_order) {
