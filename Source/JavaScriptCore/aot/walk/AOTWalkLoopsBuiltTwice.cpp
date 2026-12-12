@@ -2767,15 +2767,6 @@ bool Walker::textNamesHolderOfCopyAtWork(ValueID written) const
     ValueID behindCasts = currentBodyIndex().stripCasts(written);
     if (std::ranges::contains(m_holderThatIsNoBuiltin.names, written) || std::ranges::contains(m_holderThatIsNoBuiltin.names, behindCasts))
         return true;
-    const BodyIndex& index = currentBodyIndex();
-    if (ValueID variable = m_holderThatIsNoBuiltin.readOfVariableInLoop; variable && behindCasts && !index.isParameter(behindCasts)) {
-        BodyValue read = index.value(behindCasts);
-        if (ValueID checked = read.opcode() == Opcode::CheckInitialized ? index.stripCasts(read.operand(0)) : ValueID(); checked && !index.isParameter(checked))
-            read = index.value(checked);
-        BodyValue ofHolder = index.value(variable);
-        if (read.opcode() == ofHolder.opcode())
-            return ofHolder.opcode() == Opcode::GetModuleVariable ? read.variable() == ofHolder.variable() : isSameScope(program(), index, read.environmentOperand(), ofHolder.environmentOperand()) && read.layout() == ofHolder.layout() && read.field() == ofHolder.field();
-    }
     return isHolderOfCopyAtWork(referenceBoundTo(behindCasts ? behindCasts : written));
 }
 
@@ -2787,8 +2778,6 @@ bool Walker::isHolderOfCopyAtWork(Reference value) const
     if (m_holderThatIsNoBuiltin.value && m_holderThatIsNoBuiltin.value.isValue()) {
         ValueID rootOfHolder = underlyingCellOf(m_code, m_holderThatIsNoBuiltin.value.id());
         if (rootOfHolder == root)
-            return true;
-        if (m_holderThatIsNoBuiltin.readOfVariableInLoop && !m_code.isConstant(root) && !m_code.isConstant(rootOfHolder) && m_code.at(root).opcode == Opcode::GetModuleVariable && m_code.at(rootOfHolder).opcode == Opcode::GetModuleVariable && m_code.at(root).variable() == m_code.at(rootOfHolder).variable())
             return true;
     }
     if (m_holderThatIsNoBuiltin.frameIndex >= m_frames.size())
@@ -4219,30 +4208,6 @@ void Walker::forgetValuesOfLoop(BlockID inputHead)
 
 OperatorForm operatorFormFor(Walker&, const Draft&);
 
-static bool sameNamesLeadFromSameHolderInTurn(const BodyIndex& index, ValueID first, ValueID second, uint32_t firstValueOfLoop)
-{
-    first = index.stripCasts(first);
-    second = index.stripCasts(second);
-    if (first == second)
-        return true;
-    if (!first || !second || first.index() < firstValueOfLoop || second.index() < firstValueOfLoop || index.isParameter(first) || index.isParameter(second) || index.opcodeOf(first) != index.opcodeOf(second))
-        return false;
-    BodyValue one = index.value(first);
-    BodyValue other = index.value(second);
-    switch (one.opcode()) {
-    case Opcode::CheckInitialized:
-        return sameNamesLeadFromSameHolderInTurn(index, one.operand(0), other.operand(0), firstValueOfLoop);
-    case Opcode::GetModuleVariable:
-        return one.variable() == other.variable();
-    case Opcode::GetEnvironmentField:
-        return sameNamesLeadFromSameHolderInTurn(index, one.environmentOperand(), other.environmentOperand(), firstValueOfLoop) && one.layout() == other.layout() && one.field() == other.field();
-    case Opcode::PropGet:
-        return !one.isFreeName() && !other.isFreeName() && one.key() == other.key() && sameNamesLeadFromSameHolderInTurn(index, one.objectOperand(), other.objectOperand(), firstValueOfLoop);
-    default:
-        return false;
-    }
-}
-
 struct ExpectedComparator {
     Reference value;
     Vector<ValueID, 2> names;
@@ -4312,19 +4277,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         members.append(HoistedSpeculation { held, m_types.builtinClass(BuiltinClasses::Array), { }, { } });
     } else
         members = findMembersToldApartInFrontOfLoop(*this, inputHead, preview);
-    if (!members.isEmpty() && members[0].slotReadInLoop && members[0].slotReadInLoop->holderIsProven && !members[0].slotReadInLoop->holderIsAskedWhetherItIsFilled && members[0].slotReadInLoop->slotsThatFindHolder.isEmpty()) {
-        BodyValue written = index.value(members[0].slotReadInLoop->read);
-        Draft read(Opcode::GetSlot, originOf(written));
-        chooseConservativeFields(read);
-        read.setObjectOperand(members[0].slotReadInLoop->nameOfHolder);
-        read.setKey(keyOfAccessToSlot(program(), written));
-        read.setReceivers(members[0].slotReadInLoop->layoutsOfHolder);
-        read.setLevel(KnowledgeLevel::Proven);
-        TypeID given = resultTypeOf(read);
-        if (given && m_types.at(given).hasObjects() && !m_types.at(given).hasUnboundedUnknown() && !m_types.overlap(given, m_types.builtinClass(BuiltinClasses::Array)))
-            members.shrink(0);
-    }
-    bool isToldApart = !members.isEmpty() && (members.size() >= 2 || members[0].nothingWasExpected || members[0].restIsWalkedAsWithoutGuess);
+    bool isToldApart = !members.isEmpty() && (members.size() >= 2 || members[0].nothingWasExpected);
     if (!isToldApart)
         return false;
     if (standsInCopyOfLoopAround) {
@@ -4354,12 +4307,11 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         HashMap<uint32_t, Reference, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> lengthsReadInFront { };
         bool asksBoundForText { false };
         Vector<std::pair<ValueID, Reference>, 1> charactersReadBeforeLoop { };
-        Vector<std::pair<ValueID, Reference>, 1> characterFieldsReadInFront { };
         Reference comparator { };
     };
     Vector<std::pair<ValueID, ValueID>, 2> namesOfLengthsReadInFront;
     HashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> namesAskedAbout;
-    if (!members[0].slotReadInLoop && !members[0].readOfVariableInLoop) {
+    {
         uint32_t firstValueOfLoop = index.block(inputHead).firstParameter().index();
         auto isLengthOfHolder = [&](ValueID read) {
             if (!read || index.isParameter(read) || index.opcodeOf(read) != Opcode::PropGet)
@@ -4421,89 +4373,9 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
     Origin origin = m_origin;
     Vector<StartOfCopy, 4> starts;
     ExpectedComparator expectedComparator;
-    if (!members[0].slotReadInLoop && !members[0].readOfVariableInLoop && index.opcodes().contains(Opcode::Call))
+    if (index.opcodes().contains(Opcode::Call))
         expectedComparator = findExpectedComparator(*this, inputHead, members[0].names.span());
     bool listWasAskedForStorageOfNumbers = false;
-    BlockID whereHolderOfSlotFails;
-    Reference proofOfHolderOfSlot;
-    Vector<Reference, 1> proofsOfHoldersAroundSlot;
-    if (std::optional<SlotReadInLoopOffHolderInFront> slot = members[0].slotReadInLoop) {
-        whereHolderOfSlotFails = addBlock(BlockFrequency::Rare);
-        bool testOfHolderIsMissing = false;
-        auto readSlotInFront = [&](Reference holder, ValueID readInLoop, TypeID tested, LayoutSetID layouts, bool holderIsProven) -> std::pair<Reference, Reference> {
-            Reference proof = holder;
-            if (!holderIsProven || !m_types.at(typeOf(holder)).isObject()) {
-                HoistedSpeculation ofHolder { holder, tested, layouts, { }, false, { }, std::nullopt };
-                Reference test = buildTestInFrontOfLoop(*this, ofHolder, origin);
-                if (!test || !test.isValue() || isUnreachable()) {
-                    testOfHolderIsMissing = true;
-                    return { };
-                }
-                BlockID passed = addBlock();
-                branch(test, passed, whereHolderOfSlotFails);
-                continueIn(passed);
-                proof = buildProofInFrontOfLoop(*this, ofHolder, test, origin);
-            }
-            if (!proof || isUnreachable())
-                return { };
-            BodyValue written = index.value(readInLoop);
-            Draft isFilled(Opcode::IsSlotFilled, originOf(written));
-            chooseConservativeFields(isFilled);
-            isFilled.setObjectOperand(proof);
-            isFilled.setKey(keyOfAccessToSlot(program(), written));
-            isFilled.setReceivers(layouts);
-            isFilled.setLevel(KnowledgeLevel::Proven);
-            Reference holdsIt = build(WTF::move(isFilled));
-            if (holdsIt && holdsIt.isValue() && !isUnreachable()) {
-                BlockID filled = addBlock();
-                branch(holdsIt, filled, whereHolderOfSlotFails);
-                continueIn(filled);
-            }
-            if (!holdsIt || isUnreachable())
-                return { proof, Reference() };
-            Draft read(Opcode::GetSlot, originOf(written));
-            chooseConservativeFields(read);
-            read.setObjectOperand(proof);
-            read.setKey(keyOfAccessToSlot(program(), written));
-            read.setReceivers(layouts);
-            read.setLevel(KnowledgeLevel::Proven);
-            return { proof, build(WTF::move(read)) };
-        };
-        Reference given = slot->nameOfHolder;
-        for (const SlotThatFindsHolderOfSlotReadInLoop& around : slot->slotsThatFindHolder) {
-            if (!given || !given.isValue())
-                break;
-            auto [proof, found] = readSlotInFront(given, around.read, around.testedOfHolder, around.layoutsOfHolder, around.holderIsProven && !around.holderIsAskedWhetherItIsFilled);
-            proofsOfHoldersAroundSlot.append(proof);
-            given = found;
-        }
-        if (given && given.isValue() && !isUnreachable()) {
-            auto [proof, found] = readSlotInFront(given, slot->read, slot->testedOfHolder, slot->layoutsOfHolder, slot->holderIsProven && !slot->holderIsAskedWhetherItIsFilled);
-            proofOfHolderOfSlot = proof;
-            given = found;
-        } else
-            given = { };
-        if (testOfHolderIsMissing && proofsOfHoldersAroundSlot.isEmpty() && !proofOfHolderOfSlot)
-            return false;
-        if (m_hasFailed)
-            return true;
-        if (given && given.isValue() && !isUnreachable() && m_types.at(typeOf(given)).hasObjects() && !m_types.at(typeOf(given)).hasUnboundedUnknown()) {
-            members.removeAllMatching([&](const HoistedSpeculation& member) {
-                return !m_types.overlap(member.tested, typeOf(given));
-            });
-        }
-        if (!given || !given.isValue() || isUnreachable() || members.isEmpty()) {
-            BlockID joined = addBlock();
-            if (!isUnreachable())
-                jumpTo(joined, { });
-            continueIn(whereHolderOfSlotFails);
-            jumpTo(joined, { });
-            continueIn(joined);
-            return false;
-        }
-        for (HoistedSpeculation& member : members)
-            member.value = given;
-    }
     for (const HoistedSpeculation& member : members) {
         Reference test = isUnreachable() ? Reference() : buildTestInFrontOfLoop(*this, member, origin);
         if (!test)
@@ -4535,7 +4407,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         bool widerListFollows = std::ranges::any_of(members, [&](const HoistedSpeculation& other) {
             return &other > &member && other.tested != member.tested && m_types.isSubset(member.tested, other.tested);
         });
-        if (isList && !isUnreachable() && isDeclaredToHoldNumbersAlone(program(), m_types, typeOf(proof)) && (widerListFollows || member.restIsWalkedAsWithoutGuess)) {
+        if (isList && !isUnreachable() && isDeclaredToHoldNumbersAlone(program(), m_types, typeOf(proof)) && widerListFollows) {
             Draft numericStorageCheck(Opcode::HasArrayStorage, origin);
             chooseConservativeFields(numericStorageCheck);
             numericStorageCheck.setArrayOperand(proof);
@@ -4550,7 +4422,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
                 listWasAskedForStorageOfNumbers = true;
                 isList = false;
             }
-            if (ValueID stored = widerListFollows && !isUnreachable() ? findUnknownStoredInto(*this, inputHead, member.value) : ValueID()) {
+            if (ValueID stored = !isUnreachable() ? findUnknownStoredInto(*this, inputHead, member.value) : ValueID()) {
                 HoistedSpeculation isNumber { referenceOf(stored), TypeID(TypeTable::number), { }, { } };
                 Reference holdsNumber = buildTestInFrontOfLoop(*this, isNumber, origin);
                 if (holdsNumber && holdsNumber.isValue() && !isUnreachable()) {
@@ -4560,7 +4432,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
                     storedNumber = { stored, buildProofInFrontOfLoop(*this, isNumber, holdsNumber, origin) };
                 }
             }
-            for (Reference target : widerListFollows && !isUnreachable() ? findOtherTargetsOfMoves(*this, inputHead, member.value) : Vector<Reference, 2>()) {
+            for (Reference target : !isUnreachable() ? findOtherTargetsOfMoves(*this, inputHead, member.value) : Vector<Reference, 2>()) {
                 HoistedSpeculation isOtherList { target, m_types.builtinClass(BuiltinClasses::Array), { }, { } };
                 Reference isArray = buildTestInFrontOfLoop(*this, isOtherList, origin);
                 if (!isArray || !isArray.isValue() || isUnreachable())
@@ -4648,34 +4520,6 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         Vector<std::pair<ValueID, Reference>, 1> charactersReadBeforeLoop;
         if (storedNumber.second)
             charactersReadBeforeLoop.append(storedNumber);
-        Vector<std::pair<ValueID, Reference>, 1> characterFieldsReadInFront;
-        bool comparesCharacters = proof && member.tested == TypeID(TypeTable::string) && member.restIsWalkedAsWithoutGuess && !member.readOfVariableInLoop;
-        for (ValueID compared : comparesCharacters ? findUnknownsComparedWithElements(*this, inputHead, members[0].names.span()) : Vector<ValueID, 2>()) {
-            bool isInFront = compared.index() < index.block(inputHead).firstParameter().index();
-            bool isField = !isInFront && !isUnreachable() && mayHoistUnknownField(*this, compared);
-            Reference value = isField ? readUnknownFieldAtSite(*this, index.value(index.stripCasts(compared))) : isInFront && !isUnreachable() ? referenceOf(compared) : Reference();
-            if (!value || !value.isValue() || isUnreachable() || !m_types.isUninformative(m_types.withoutPrimitives(typeOf(value), Primitive::Absent)))
-                continue;
-            HoistedSpeculation isString { value, TypeID(TypeTable::string), { }, { } };
-            Reference holdsString = buildTestInFrontOfLoop(*this, isString, origin);
-            if (!holdsString || !holdsString.isValue())
-                continue;
-            BlockID holdsIt = addBlock();
-            branch(holdsString, holdsIt, next);
-            continueIn(holdsIt);
-            Reference string = buildProofInFrontOfLoop(*this, isString, holdsString, origin);
-            Reference length = string && !isUnreachable() ? buildLengthOfString(*this, string, origin) : Reference();
-            if (!length || m_hasFailed)
-                continue;
-            Reference isOneCharacter = buildOperatorForStrings(*this, Opcode::StrictEq, length, integerForStrings(*this, 1), origin);
-            if (!isOneCharacter || !isOneCharacter.isValue() || isUnreachable())
-                continue;
-            BlockID isOne = addBlock();
-            branch(isOneCharacter, isOne, next);
-            continueIn(isOne);
-            if (Reference character = buildOnlyCharacter(*this, string, origin))
-                (isField ? characterFieldsReadInFront : charactersReadBeforeLoop).append({ compared, character });
-        }
         BlockID firstStart = m_block;
         bool isOfViewsAlone = m_types.at(member.tested).isObject() && m_types.at(member.tested).hasOnlyClassObjects() && !m_types.overlap(member.tested, m_types.builtinClass(BuiltinClasses::Array));
         bool isListOfNumbers = proof && part && part->builtinClass == BuiltinClasses::Array && isDeclaredToHoldNumbersAlone(program(), m_types, typeOf(proof));
@@ -4749,7 +4593,6 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
                 start.elementsThatEnterAsNumbers = elementsThatEnterAsNumbers;
                 start.lengthsReadInFront = lengthsReadInFront;
                 start.charactersReadBeforeLoop = charactersReadBeforeLoop;
-                start.characterFieldsReadInFront = characterFieldsReadInFront;
             }
         }
         continueIn(next);
@@ -4779,12 +4622,9 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
     if (asksForListAlone)
         count(StatisticID::CounterIndexedLoopsVersioned);
 
-    if (members[0].slotReadInLoop && m_types.at(members[0].tested).hasOnlyClosures())
-        count(StatisticID::SlotClosureLoopsVersioned);
-
     BlockID genericStart = addBlock(BlockFrequency::Rare);
     BlockID startOfRest;
-    bool isReadInSomeTurnsOnly = !members[0].names.isEmpty() && !members[0].slotReadInLoop && !members[0].readOfVariableInLoop;
+    bool isReadInSomeTurnsOnly = !members[0].names.isEmpty();
     if (isReadInSomeTurnsOnly) {
         BackEdgeDominators backEdgeDominators(index, loop);
         for (BlockID member : index.membersOf(loop)) {
@@ -4800,10 +4640,10 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
     }
     BlockID startForWhatIsNoBuiltin;
     WalkState atEndOfTests;
-    bool hasRest = (((tellsListFromBytes || asksForListAlone) && members[0].nothingWasExpected) || isReadInSomeTurnsOnly || members[0].restIsWalkedAsWithoutGuess) && !isUnreachable();
+    bool hasRest = (((tellsListFromBytes || asksForListAlone) && members[0].nothingWasExpected) || isReadInSomeTurnsOnly) && !isUnreachable();
     auto onlyOperatorsAndSuchReadsRanOtherCode = [&] {
         SetForScope asInThatCopy(m_walksCopyForWhatIsNoBuiltin, true);
-        SetForScope ofThisHolder(m_holderThatIsNoBuiltin, HolderThatIsNoBuiltin { members[0].names.span(), members[0].value, frameIndex, members[0].readOfVariableInLoop });
+        SetForScope ofThisHolder(m_holderThatIsNoBuiltin, HolderThatIsNoBuiltin { members[0].names.span(), members[0].value, frameIndex });
         return !m_operationsThatRanOtherCodeOfRow.isEmpty() && std::ranges::all_of(m_operationsThatRanOtherCodeOfRow, [&](ValueID ran) {
             if (!ran || !index.isInLoop(index.blockOf(ran), loop))
                 return false;
@@ -4830,14 +4670,10 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         continueIn(genericStart);
     else
         jumpTo(genericStart, { });
-    if (whereHolderOfSlotFails && !m_hasFailed) {
-        continueIn(whereHolderOfSlotFails);
-        jumpTo(genericStart, { });
-    }
     if (m_hasFailed)
         return true;
     m_block = genericStart;
-    if ((startForWhatIsNoBuiltin || startOfRest) && !whereHolderOfSlotFails)
+    if (startForWhatIsNoBuiltin || startOfRest)
         m_state = WTF::move(atEndOfTests);
     BlockID genericVersionEntry = addBlock(findReentry(frameIndex, inputHead) ? BlockFrequency::Unlikely : BlockFrequency::Rare);
     m_genericVersionEntries.add(genericVersionEntry.index());
@@ -4958,7 +4794,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
             boundBefore.append({ name, referenceBoundTo(name) });
             bind(name, start.comparator);
         }
-        if (start.proof && (!members[0].names.isEmpty() || (members[0].slotReadInLoop && m_types.at(start.tested).hasOnlyClosures())) && members[0].value && members[0].value.isValue() && start.proof != members[0].value && !m_state.checkedNameOf(members[0].value))
+        if (start.proof && !members[0].names.isEmpty() && members[0].value && members[0].value.isValue() && start.proof != members[0].value && !m_state.checkedNameOf(members[0].value))
             m_state.noteCheckedName(members[0].value, start.proof);
         for (auto [name, read] : namesOfLengthsReadInFront) {
             auto taken = start.lengthsReadInFront.find(read.index());
@@ -4970,49 +4806,6 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         for (auto [name, character] : start.charactersReadBeforeLoop) {
             boundBefore.append({ name, referenceBoundTo(name) });
             bind(name, character);
-        }
-        SetForScope hasHoistedFields(m_hasHoistedFields, m_hasHoistedFields || !start.characterFieldsReadInFront.isEmpty());
-        for (auto [name, character] : start.characterFieldsReadInFront) {
-            BodyValue field = index.value(index.stripCasts(name));
-            noteHoistedUnknownField(*this, field.key(), referenceOf(field.objectOperand()), character);
-        }
-        if (start.proof && members[0].slotReadInLoop) {
-            const SlotReadInLoopOffHolderInFront& slot = *members[0].slotReadInLoop;
-            if (!slot.holderIsReadOffVariableInLoop) {
-                boundBefore.append({ slot.holder, referenceBoundTo(slot.holder) });
-                bind(slot.holder, proofsOfHoldersAroundSlot.isEmpty() ? proofOfHolderOfSlot : proofsOfHoldersAroundSlot[0]);
-            } else if (ValueID variableOfHolder = readOfVariableThatFindsReceiverInLoop(program(), index, index.value(slot.slotsThatFindHolder.isEmpty() ? slot.read : slot.slotsThatFindHolder[0].read), index.block(inputHead).firstParameter().index())) {
-                BodyValue read = index.value(variableOfHolder);
-                Reference filled = proofsOfHoldersAroundSlot.isEmpty() ? proofOfHolderOfSlot : proofsOfHoldersAroundSlot[0];
-                if (read.opcode() == Opcode::GetModuleVariable) {
-                    if (program().at(read.variable()).initialization != VariableInitialization::Uninitialized || leavesDeadZoneForGood(program(), read.variable()))
-                        m_state.noteEndOfDeadZone(read.variable());
-                    m_state.noteVariable(read.variable(), filled);
-                    noteValueOfStableBinding(*this, read.variable(), filled);
-                } else if (Reference environment = loopInvariantScope(*this, index, read.environmentOperand(), index.block(inputHead).firstParameter().index())) {
-                    FieldReference field { read.layout(), read.field() };
-                    m_state.noteEndOfDeadZone(environment, field);
-                    noteEnvironmentField(environment, field, filled);
-                    noteValueOfStableBinding(*this, environment, field, filled);
-                }
-            }
-            for (size_t place = 0; place < proofsOfHoldersAroundSlot.size(); ++place)
-                m_state.noteSlot(proofsOfHoldersAroundSlot[place], slot.slotsThatFindHolder[place].field, place + 1 < proofsOfHoldersAroundSlot.size() ? proofsOfHoldersAroundSlot[place + 1] : proofOfHolderOfSlot);
-            m_state.noteSlot(proofOfHolderOfSlot, slot.field, start.proof);
-        }
-        if (start.proof && members[0].readOfVariableInLoop) {
-            BodyValue read = index.value(members[0].readOfVariableInLoop);
-            count(StatisticID::VariableReceiverGuardsHoisted);
-            if (read.opcode() == Opcode::GetModuleVariable) {
-                m_state.noteEndOfDeadZone(read.variable());
-                m_state.noteVariable(read.variable(), start.proof);
-                noteValueOfStableBinding(*this, read.variable(), start.proof);
-            } else if (Reference environment = loopInvariantScope(*this, index, read.environmentOperand(), index.block(inputHead).firstParameter().index())) {
-                FieldReference field { read.layout(), read.field() };
-                m_state.noteEndOfDeadZone(environment, field);
-                noteEnvironmentField(environment, field, start.proof);
-                noteValueOfStableBinding(*this, environment, field, start.proof);
-            }
         }
         Vector<std::pair<ValueID, RememberedExpectation>, 2> expectedBefore;
         if (start.expectsOtherHoldersOfItsClass) {
@@ -5029,46 +4822,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
                 remembered = { viewsOfNumbersOfEveryKindForGuesses(m_types), true, false, true };
             }
         }
-        if (start.proof && start.tested == TypeID(TypeTable::string) && members[0].restIsWalkedAsWithoutGuess) {
-            for (ValueID compared : findUnknownsComparedWithElements(*this, inputHead, members[0].names.span())) {
-                RememberedExpectation& remembered = rememberedExpectationOf(compared);
-                expectedBefore.append({ compared, remembered });
-                remembered = { start.tested, true, false, true };
-            }
-        }
-        if (start.proof && start.tested && members[0].slotReadInLoop) {
-            BodyValue written = index.value(members[0].slotReadInLoop->read);
-            for (BlockID member : index.membersOf(loop)) {
-                for (BodyValue operation : index.block(member).values()) {
-                    bool readsSlot = operation.opcode() == Opcode::PrivateGet || (operation.opcode() == Opcode::PropGet && !operation.isFreeName());
-                    if (!readsSlot || !sameNamesLeadFromSameHolderInTurn(index, operation.objectOperand(), written.objectOperand(), index.block(inputHead).firstParameter().index()))
-                        continue;
-                    if (keyOfAccessToSlot(program(), operation) != keyOfAccessToSlot(program(), written) && m_types.at(start.tested).hasOnlyClosures())
-                        continue;
-                    if (keyOfAccessToSlot(program(), operation) != keyOfAccessToSlot(program(), written) && (members[0].slotReadInLoop->holderIsProven ? !readFindsListThatTurnsReckonWithForGuesses(*this, operation.id()) : !wordOfFieldThatFindsValueIsDrawnFromUseForGuesses(*this, operation.id())))
-                        continue;
-                    RememberedExpectation& remembered = rememberedExpectationOf(operation.id());
-                    expectedBefore.append({ operation.id(), remembered });
-                    remembered = { start.tested, true, false, true };
-                }
-            }
-        }
-        if (start.proof && start.tested && members[0].readOfVariableInLoop) {
-            BodyValue written = index.value(members[0].readOfVariableInLoop);
-            for (BlockID member : index.membersOf(loop)) {
-                for (BodyValue operation : index.block(member).values()) {
-                    if (operation.opcode() != written.opcode())
-                        continue;
-                    if (written.opcode() == Opcode::GetModuleVariable ? operation.variable() != written.variable() : !isSameScope(program(), index, operation.environmentOperand(), written.environmentOperand()) || operation.layout() != written.layout() || operation.field() != written.field())
-                        continue;
-                    RememberedExpectation& remembered = rememberedExpectationOf(operation.id());
-                    expectedBefore.append({ operation.id(), remembered });
-                    remembered = { start.tested, true, false, true };
-                }
-            }
-        }
         SetForScope listAskedInVain(m_listAskedForStorageOfNumbersInVain, start.isListBehindListOfNumbers ? start.proof : Reference());
-        SetForScope numericLists(m_walksNumericListCopy, start.proof && members[0].restIsWalkedAsWithoutGuess && start.tested && m_types.at(start.tested).isObject() && isDeclaredToHoldNumbersAlone(program(), m_types, start.tested));
         m_sharedGenericVersions.last().isAboutToBeTaken = true;
         m_versionedLoops.append(VersionedLoop { frameIndex, inputHead, genericVersionEntry, { }, whereFrontFails, { }, false });
         m_versionedLoops.last().hasCallInIteration = someOperationOfRowThatRanOtherCodeIsCall(index), m_versionedLoops.last().hasUninlinedCall = m_summaryHasUninlinedCall;
@@ -5082,7 +4836,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         m_everyTurnOfTypedBuildLeaves = false;
         SetForScope holderIsNoBuiltin(m_walksCopyWhereHolderIsNoBuiltin, m_walksCopyWhereHolderIsNoBuiltin || ((isRest || isForWhatIsNoBuiltin) && tellsListFromBytes));
         SetForScope isNoBuiltin(m_walksCopyForWhatIsNoBuiltin, isForWhatIsNoBuiltin);
-        SetForScope whichIsNoBuiltin(m_holderThatIsNoBuiltin, isForWhatIsNoBuiltin ? HolderThatIsNoBuiltin { members[0].names.span(), members[0].value, frameIndex, members[0].readOfVariableInLoop } : HolderThatIsNoBuiltin { });
+        SetForScope whichIsNoBuiltin(m_holderThatIsNoBuiltin, isForWhatIsNoBuiltin ? HolderThatIsNoBuiltin { members[0].names.span(), members[0].value, frameIndex } : HolderThatIsNoBuiltin { });
         walkCopyOfLoop(inputHead, enteringCopy.span());
         turnsOfSomeCopyComeRound |= !std::exchange(m_everyTurnOfTypedBuildLeaves, false);
         popVersionedLoop();

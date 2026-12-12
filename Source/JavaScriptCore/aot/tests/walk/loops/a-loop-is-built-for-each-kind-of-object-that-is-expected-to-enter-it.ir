@@ -4,24 +4,6 @@
 # So the kinds are told apart once, in a row in front of the loop, and the loop is built for each under the proof. What is none of them runs in the one closed build, and so does a turn that begins again.
 # Each turn once read the length and the element by name: 110 instructions for 9.
 # RUN: walk f1 f2 mechanisms=all
-# CHECK-LABEL: code f1:Body
-# CHECK: = TypeTest [[xs]] testedType=Array<number>
-# CHECK: = TypeTest [[xs]] testedType=Float64Array
-# CHECK: frequency=Rare isLoopHead=true
-# CHECK: = ElemGet [[xs]],
-# CHECK: isInLoop=true isLoopHead=true
-# CHECK: = GetArrayElement
-# CHECK: isInLoop=true isLoopHead=true
-# CHECK: = GetTypedArrayElement
-# CHECK-LABEL: code f2:Body
-# CHECK: = ShapeTest [[shape]] layouts=
-# CHECK: = ShapeTest [[shape]] layouts=
-# CHECK: frequency=Rare isLoopHead=true
-# CHECK: = Call {{*}}calleeKey="area"
-# CHECK: isInLoop=true isLoopHead=true
-# CHECK: = GetSlot {{*}}key="side"
-# CHECK: isInLoop=true isLoopHead=true
-# CHECK: = GetSlot {{*}}key="w"
 # RUN(ONCE): walk f1 f2 mechanisms=all
 # ONCE-COUNT-1: = ElemGet
 # ONCE-NOT: = ElemGet

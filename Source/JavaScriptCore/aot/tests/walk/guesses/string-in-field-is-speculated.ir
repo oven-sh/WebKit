@@ -3,13 +3,6 @@
 #   counts() { let n = 0; for (let i = 0; i < this.t.length; i++) if (this.t[i] === "a") n++; return n; }
 #   steps() { let n = 0; while (this.p < this.t.length) { if (this.t[this.p] === "a") n++; this.p++; } return n; } }  sink(P);
 # RUN: walk f2:Body mechanisms=all
-# CHECK-LABEL: code f2:Body
-# CHECK: TypeTest {{*}}testedType=string
-# CHECK: isLoopHead=true
-# RUN(STEPS): walk f3:Body mechanisms=all
-# STEPS-LABEL: code f3:Body
-# STEPS: TypeTest {{*}}testedType=string
-# STEPS: isLoopHead=true
 layout L0 kind=Instance name="P" module=m0 constructor=f1 fields=[{key="t" declared={type=anything} flags=[IsRequired]}, {key="p" declared={type=anything} flags=[IsRequired]}] ownFieldCount=2
 module m0 path="main.js" displayPath="main.js" body=f0
 entry module=m0

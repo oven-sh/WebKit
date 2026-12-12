@@ -5367,7 +5367,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
             list.hasAlternateStorage = isEqualityInLoopThatStandsInNoOther || meetsUnknownValue;
             if (list.hasAlternateStorage)
                 list.alternateStorage = ArrayStorage::Other;
-            list.keepsStorageWithoutAlternate |= walker.walksNumericListCopy() || meetsNumericElement;
+            list.keepsStorageWithoutAlternate |= meetsNumericElement;
             if (meetsNumericElement)
                 walker.count(StatisticID::ElementsHeldAgainstNumbers);
         }
@@ -5672,7 +5672,7 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
                 list.admitsInt32Storage = true;
                 list.hasAlternateStorage = !textOfLoopStoresIntoList(taken);
                 list.alternateStorage = ArrayStorage::Other;
-                list.keepsStorageWithoutAlternate = isOrdered || walker.walksNumericListCopy();
+                list.keepsStorageWithoutAlternate = isOrdered;
                 list.isComparedByCallee = isOrdered;
                 walker.count(StatisticID::ElementsComparedByCallees);
             }

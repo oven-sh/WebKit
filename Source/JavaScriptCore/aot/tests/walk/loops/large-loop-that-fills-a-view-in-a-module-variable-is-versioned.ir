@@ -2,9 +2,6 @@
 # globalThis.write = (value) => { .. for (let i = 0; i < value.length; i++) { c1 = value.charCodeAt(i); if (c1 < 0x80) target[p++] = c1; else if (c1 < 0x800) { target[p++] = c1 >> 6 | 0xc0; .. } .. } return p; };
 # The loop holds more than a hundred operations. It is built for views all the same: it stores nine computed numbers under one name, the variable of the module.
 # RUN: walk f2:Body mechanisms=all
-# CHECK-LABEL: code f2:Body
-# CHECK: (v{{*}}: number|string @JSValue, v{{*}}) isInLoop=true isLoopHead=true:
-# CHECK: (v{{*}}: int[0, 9007199254740992] @Int64, v{{*}}) isInLoop=true isLoopHead=true:
 
 module m0 path="/m.mjs" displayPath="m.mjs" body=f0
 entry module=m0

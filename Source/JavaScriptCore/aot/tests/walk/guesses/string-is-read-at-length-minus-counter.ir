@@ -1,8 +1,6 @@
 # An unknown value is read under its length minus what counts: the text among what it may be is told apart in front, as it is under the counter itself.
 # function reversed(w, t) { for (let i = 0; i < w.length; i++) { if (w[w.length - 1 - i] !== t[i]) return false; } return true; }  sink(reversed);
 # RUN: walk f1:Body mechanisms=all
-# CHECK-LABEL: code f1:Body
-# CHECK: TypeTest v0 testedType=string
 module m0 path="main.js" displayPath="main.js" body=f0
 entry module=m0
 function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
