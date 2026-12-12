@@ -938,6 +938,7 @@ void ThreadCarrierPool::runMonitor()
     MonotonicTime lastTimeWithHope = MonotonicTime::now();
     MonotonicTime timeOfLastLook = lastTimeWithHope;
     Seconds timeLostBehindLocks;
+    double rateOfLoss = 0;
     for (bool wasBusy = true; m_hasMonitor.load();) {
         m_monitorIsWoken.store(0);
         m_deadlineOfMonitor.store(MonotonicTime::infinity());
@@ -954,13 +955,13 @@ void ThreadCarrierPool::runMonitor()
         updateWhetherToKeepThreadsApart();
         updateCarriersInUse(now);
         Survey found = survey(m_root, now);
-        // The new Threads may have nothing to do with those Locks.
-        Seconds sinceLastLook = std::min(now - std::exchange(timeOfLastLook, now), 2_ms);
-        if (!found.isAnyBehindLock)
-            timeLostBehindLocks = 0_s;
-        else if (found.numberOfUnstarted && hasFreeCore(found, 0, found.numberOfLongRunning))
-            timeLostBehindLocks += sinceLastLook;
-        if (bool grows = timeLostBehindLocks >= 100 * Seconds::fromMicroseconds(Options::jsThreadTimeSlice()); grows != m_growsDespiteLocks)
+        // The new Threads may have nothing to do with those Locks, or be what a holder waits for. So that may take only a tenth of the time.
+        Seconds sinceLastLook = now - std::exchange(timeOfLastLook, now);
+        Seconds mostTimeLost = 100 * Seconds::fromMicroseconds(Options::jsThreadTimeSlice());
+        timeLostBehindLocks = std::clamp(timeLostBehindLocks + sinceLastLook * rateOfLoss, 0_s, mostTimeLost);
+        bool isHeldUp = found.numberBehindLocks && found.numberOfUnstarted && found.numberOfOpen < m_targetSize && isFull(found) && found.numberOfRunning < m_numberOfCores;
+        rateOfLoss = isHeldUp ? 1 : found.isAnyBehindLock ? 0 : -0.1;
+        if (bool grows = timeLostBehindLocks == mostTimeLost || (m_growsDespiteLocks && timeLostBehindLocks); grows != m_growsDespiteLocks)
             m_growsDespiteLocks = grows;
         isBusy |= !!found.numberOfOffers;
         isBusy |= std::exchange(activity, found.activity) != found.activity || found.numberWithNews || found.numberOfUnstarted;
