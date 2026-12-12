@@ -57,7 +57,7 @@ Machine::ProcedureTraits machineTraitsOf(const BuildContext& build, const CodeGe
     return {
         .savesFrameOnSuspend = savesFrameOnSuspend,
         .mayResumeOnOtherThread = savesFrameOnSuspend && inputs.program.usesThreads,
-        .mayMoveAtCalls = isX86_64() && !savesFrameOnSuspend && inputs.program.usesThreads,
+        .mayMoveAtCalls = !ENABLE_RETURN_ADDRESS_SIGNING && !savesFrameOnSuspend && inputs.program.usesThreads,
         .sharesTablesWithOtherThreads = inputs.program.usesThreads,
         .hasHandlers = code.hasHandlers(),
         .rejectsOnThrow = rejectsOnThrow(inputs.program, conventions, unit),

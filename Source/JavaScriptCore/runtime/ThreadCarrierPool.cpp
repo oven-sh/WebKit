@@ -766,6 +766,7 @@ void ThreadCarrierPool::runMonitor()
 {
     Locker locker { m_lock };
     uint64_t activity = 0;
+    MonotonicTime lastTimeWithHope = MonotonicTime::now();
     for (bool wasBusy = true; m_hasMonitor.load();) {
         m_monitorIsWoken.store(0);
         m_deadlineOfMonitor.store(MonotonicTime::infinity());
@@ -786,6 +787,8 @@ void ThreadCarrierPool::runMonitor()
         if (found.numberWithNews || found.numberOfUnstarted)
             next = std::min(next, now + (!found.numberOfUnstarted || found.victim || isFull(found) || found.numberOfEmpty ? 1_ms : 20_us));
 
+        if (found.numberOfOpen || !found.numberOfUnstarted || !wasBusy)
+            lastTimeWithHope = now;
         if (m_cannotGrow && now >= m_timeToTryGrowing)
             m_cannotGrow = false;
         if (found.numberOfUnstarted && isTerminating()) {
@@ -812,7 +815,9 @@ void ThreadCarrierPool::runMonitor()
                 DropLockForScope letOthersStart { locker };
             }
             bool isAtLimit = m_numberOfCarriers - m_numberOfRetiredCarriers > Options::maxJSThreads();
-            if (m_cannotGrow && !isAtLimit && !m_numberOfStartingCarriers && !survey(m_root, now).numberOfOpen) {
+            // One that is stuck may only be waiting for a collection, or for a core.
+            auto mayOpenSoon = [&](ThreadCarrier* carrier) { return carrier->takesThreads() && now - lastTimeWithHope < 2_s; };
+            if (m_cannotGrow && !isAtLimit && !m_numberOfStartingCarriers && !survey(m_root, now).numberOfOpen && std::ranges::none_of(carriers(), mayOpenSoon)) {
                 m_root.request(ThreadCarrier::FailUnstarted);
                 m_scheduler.client().postTask(m_group.rootVM(), [](VM& vm) {
                     ThreadCarrier::of(vm).failUnstarted();

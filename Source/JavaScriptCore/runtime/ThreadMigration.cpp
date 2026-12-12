@@ -99,8 +99,10 @@ ALWAYS_INLINE auto ThreadCarrier::ParkedFrames::freedom() const -> Freedom
 
 JSC_WAITING_FUNCTION void ThreadCarrier::returnFromMovedFunction()
 {
-#if HAVE(JS_THREAD_MIGRATION)
+#if HAVE(JS_THREAD_MIGRATION) && CPU(X86_64)
     __asm__("movq %%rax, %%rdi\ncallq %P0\nud2" : : "X"(didReturnFromMovedFunction));
+#elif HAVE(JS_THREAD_MIGRATION)
+    __asm__("mov x30, #0\nb %0" : : "S"(didReturnFromMovedFunction));
 #endif
 }
 
@@ -119,6 +121,7 @@ ALWAYS_INLINE void ThreadCarrier::ParkedFrames::leaveCaller() const
 static void checkWordsOfEveryThread(const AOT::Instance& a, const AOT::Instance& b)
 {
 #define CHECK_IS_SAME(member) RELEASE_ASSERT(!memcmp(&a.member, &b.member, sizeof(a.member)))
+    CHECK_IS_SAME(cellCageBase);
     CHECK_IS_SAME(globalObject);
     CHECK_IS_SAME(typeStrings);
     CHECK_IS_SAME(closureCells);
@@ -146,7 +149,11 @@ void ThreadCarrier::ParkedFrames::changeVM([[maybe_unused]] ThreadCarrier& carri
     for (void* caller; (caller = at<CallerFrameAndPC>(adapter).callerFrame) != wait().topEntryFrame;)
         adapter = caller;
     AOT::Instance* instance = wait().thread->realm()->aotInstance();
+#if CPU(X86_64)
     static_assert(AOT::instanceGPR == X86Registers::r13);
+#else
+    static_assert(AOT::instanceGPR == ARM64Registers::x26);
+#endif
     auto& inRegister = at<ThreadPlatform::SavedRegisters>(m_begin).instance();
     auto& inAdapter = at<AOT::Instance*>(adapter, AOT::AdapterFrame::offsetOfInstance);
     RELEASE_ASSERT(inRegister == inAdapter && instance->vm == carrier.m_vm);
