@@ -126,6 +126,7 @@ bool CodeGenerator::generateEndOfWaitOrForgetDecimals(const ValueContext& contex
         SetForScope<const OperationContext*> operation(m_operation, &context);
         Machine::Origin origin = m_out.origin();
         m_out.setOrigin(machineOriginOf(context.id()));
+        m_out.clearDeclaredAccesses();
         m_values[value.index()] = decimals.endWait(context).value();
         m_out.setOrigin(origin);
     }

@@ -164,7 +164,6 @@ void DecimalEmitter::forgetAheadOfOtherCode(const OperationContext& context)
 
 Boxed DecimalEmitter::endWait(const ValueContext& store)
 {
-    Machine::DeclaredAccessesSuspension suspension(m_out);
     unsigned object = m_reused.objectOf(store->valueOperand());
     Boxed value = generator().getReusedDecimal(store->valueOperand());
     TypedPointer name = wordThatNamesObjectOf(object);
