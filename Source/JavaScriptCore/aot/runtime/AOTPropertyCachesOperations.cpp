@@ -10,6 +10,7 @@
 
 #include "AOTAllocationCounts.h"
 #include "AOTBuiltinOperationSupport.h"
+#include "AOTChainDependents.h"
 #include "AOTClassPrototype.h"
 #include "AOTClosure.h"
 #include "AOTClosureTable.h"
@@ -589,11 +590,42 @@ static bool isAcceptedBinaryData(Instance* instance, JSValue value, JSValue prot
     return constructor && constructor->getDirect(vm, vm.propertyNames->prototype) == prototype && constructor->getDirect(vm, vm.propertyNames->hasInstanceSymbol);
 }
 
+static NEVER_INLINE void fillPrototypeChainFilterWithThreads(Instance& instance, Structure* structure)
+{
+    constexpr uint32_t takenByNoStructure = 1;
+    auto hash = [](uint32_t word, unsigned bits) { return word * static_cast<uint32_t>(HashedSlot::structureMultiplier) >> (32 - bits); };
+    PrototypeChainFilter& filter = instance.prototypeChainFilters()[hash(structure->id().bits(), PrototypeChainFilter::numberOfFiltersLog2)];
+    if (filter.structureID)
+        return;
+    filter.structureID = takenByNoStructure;
+    instance.propertyCaches.prototypeChainFiltersMayBeFilled = 1;
+    if (JSType type = structure->typeInfo().type(); type >= ArrayBufferType && type <= LastTypedArrayTypeExcludingDataView)
+        return;
+
+    uint64_t objects = 0;
+    for (Structure* link = structure;;) {
+        if (link->typeInfo().overridesGetPrototype() || link->hasPolyProto())
+            return;
+        JSObject* holder = link->storedPrototype().getObject();
+        if (!holder)
+            break;
+        willRelyOnChainObject(*instance.vm, holder);
+        SharedCellLocker threadLocker { cellToLock(holder) };
+        link = holder->structure();
+        objects |= 1ull << hash(static_cast<uint32_t>(std::bit_cast<uintptr_t>(holder)), PrototypeChainFilter::numberOfBitsLog2);
+    }
+    // A change that this thread has heard of meanwhile has emptied the place.
+    if (filter.structureID == takenByNoStructure)
+        filter = { structure->id().bits(), 0, objects };
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTDefaultHasInstance, size_t, (Instance* instance, EncodedJSValue encodedValue, EncodedJSValue encodedPrototype))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTDefaultHasInstance);
     JSValue value = JSValue::decode(encodedValue);
     JSValue prototype = JSValue::decode(encodedPrototype);
+    if (threadsEnabled() && value.isObject()) [[unlikely]]
+        fillPrototypeChainFilterWithThreads(*instance, asObject(value)->structure());
     bool isInstance = JSObject::defaultHasInstance(globalObject, value, prototype);
     OPERATION_RETURN_IF_EXCEPTION(scope, false);
     OPERATION_RETURN(scope, isInstance || isAcceptedBinaryData(instance, value, prototype));
