@@ -163,7 +163,8 @@ A lock is two bits of a byte: in a cell, the indexing byte. The *held* bit is se
 that readers may be using their slots, and stays set while the cell is unlocked, so a comparison of headers has to mask it.
 `cellLock()`, `ConcurrentJSLock`, `SharedStateLock` and the `EngineLock`s are the same mechanism. A waiter spins, then sleeps in
 a queue, and is handed the lock if it has been first for a few milliseconds. Only C++ hands it over, so a waiter that nobody has woken
-sets the shared bit, which sends machine code there.
+sets the shared bit, which sends machine code there. A thread that locks one cell in a loop wins nearly every race for it, so another would wait that long at each access.
+Once its waits add up to 2 ms, a waiter that is overtaken gets a *turn* with the lock: the thread that hands it over and the other sleepers stay away for 1 ms, unless they have other locks.
 
 The program decides which objects are locked together, so there can be no order of locks. Instead the waiters look for a cycle
 and break it. One that wants to read a cell, or wants a lock of the engine, *borrows*: it goes ahead, and the holder stays where
@@ -825,7 +826,7 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   A test for `null` or for a dead zone may throw if the unit has no handler for it: `operationAOTThrowAtSite()` empties the slots first.
 - **Fences.** The loop fills its slot with no fence. It then holds a list that has its own tag, and whoever takes that tag off
   has to set the shared bit for it (`keepHoldWithoutTag()`). It also holds one that has the shared bit, unless it has been told to fence. A writer that finds
-  the shared bit tells all threads to, fences all cores once, and reads the slots. A thread stops fencing after 8192 holds, or 16 times as many on macOS.
+  the shared bit tells all threads to, fences all cores once, and reads the slots. A thread stops fencing after 8192 holds, once twenty times the length of the last such fence has passed.
 - **Rows.** A loop that takes another row in each turn holds it by the comparison that tests its kind. A row that stays the same is read in front of the
   burst as a guess, and again once the list of rows is held.
 - **Callbacks and strings.** The inlined loops of `reduce()`, `map()` and the like are bursts too. A string is read only if it is flat: a rope goes to the generic copy.

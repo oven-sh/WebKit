@@ -141,14 +141,20 @@ static void fenceThreadsOf(std::span<Carrier> carriers)
     }
 }
 
+// What a fence costs depends on the system and on the number of threads.
+static constinit std::atomic<MonotonicTime> s_timeWhenFenceForLoopsIsPaid { };
+
 bool mayLoopWithoutFences()
 {
-    return canFenceAllCores() && (!ThreadPlatform::fencesThreadsOneByOne || s_wordsOfThread->tag != NoTag);
+    return canFenceAllCores() && (!ThreadPlatform::fencesThreadsOneByOne || s_wordsOfThread->tag != NoTag) && MonotonicTime::now() >= s_timeWhenFenceForLoopsIsPaid.load();
 }
 
 void fenceAllCoresForLoops()
 {
+    MonotonicTime start = MonotonicTime::now();
     fenceThreadsOf(s_carriers);
+    MonotonicTime end = MonotonicTime::now();
+    s_timeWhenFenceForLoopsIsPaid = end + (end - start) * 20;
 }
 
 // A section ends with a plain store, which on ARM64 can be seen before its other accesses have been made. Under the watchpoint's lock.

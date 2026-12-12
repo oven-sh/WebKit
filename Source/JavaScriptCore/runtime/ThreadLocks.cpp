@@ -13,7 +13,6 @@
 #include "EnsureStillAliveHere.h"
 #include "JSCInlines.h"
 #include "LoopHolds.h"
-#include "ThreadPlatform.h"
 #include "VMGroup.h"
 #include <thread>
 #include <wtf/Condition.h>
@@ -86,6 +85,8 @@ struct alignas(128) ThreadRecord {
     // What the thread has had to give up for the lock that it is taking. It only grows, so two threads cannot take turns for ever.
     Vector<Word*> wordsInTheWay;
     MonotonicTime timeWhenUnsharingIsPaid;
+    // As the first waiter for a cell, since it last got a turn.
+    Seconds timeWaited;
 };
 
 struct CurrentThread {
@@ -317,6 +318,9 @@ static ThreadRecord* nextRecordWithSlotFor(ThreadRecord* record, Word& word)
 
 enum class Awaited : uint8_t { HeldBit, EmptySlots };
 enum class Outcome : uint8_t { Acquired, Borrowed, MustBackOff };
+enum class MayStayAway : bool { No, Yes };
+
+static constexpr bool isTakenInTurns(Kind kind) { return kind == Kind::SharedCell || kind == Kind::Cell; }
 
 // A thread that has given up spinning. Its entries do not change while it is on the list, but under the list's lock.
 struct Waiter : DoublyLinkedListNode<Waiter> {
@@ -329,6 +333,7 @@ struct Waiter : DoublyLinkedListNode<Waiter> {
 
     Word& word() const { return *entry.word; }
     bool wantsToChangeCell() const { return (kind == Kind::Cell || kind == Kind::CellForCollector) && !isCollector; }
+    bool takesTurns() const { return isTakenInTurns(kind) && !isCollector; }
 
     Entry& entry;
     const Kind kind;
@@ -338,6 +343,9 @@ struct Waiter : DoublyLinkedListNode<Waiter> {
     const bool isCollector { Thread::mayBeGCThread() };
     bool asksToBeWoken { false };
     bool asksForHandOver { false };
+    bool hasMissedUnlock { false };
+    bool hasTurn { false };
+    MonotonicTime endOfOtherTurn;
     unsigned numberOfBorrowers { 0 };
     Condition condition;
     Waiter* m_prev { nullptr };
@@ -390,7 +398,7 @@ public:
     Outcome wait(Waiter& waiter, const ScopedLambda<bool()>& attempt)
     {
         constexpr Seconds timeUntilHandOver = 4_ms;
-        MonotonicTime timeOfHandOver = MonotonicTime::infinity();
+        MonotonicTime isFirstSince;
         Seconds timeout = 50_us;
         std::optional<Outcome> outcomeOfDeadlock;
 
@@ -398,6 +406,10 @@ public:
         m_waiters.append(&waiter);
         ++m_numberOfWaiters;
         for (;;) {
+            if (waiter.endOfOtherTurn && MonotonicTime::now() < waiter.endOfOtherTurn) {
+                waiter.condition.waitUntil(m_lock, waiter.endOfOtherTurn);
+                continue;
+            }
             if (!waiter.numberOfBorrowers) {
                 if ((waiter.awaited == Awaited::HeldBit && waiter.entry.hold == Hold::Bit) || attempt())
                     break;
@@ -411,8 +423,10 @@ public:
                     continue;
                 }
                 MonotonicTime now = MonotonicTime::now();
-                timeOfHandOver = std::min(timeOfHandOver, now + timeUntilHandOver);
-                waiter.asksForHandOver = now >= timeOfHandOver;
+                if (!isFirstSince)
+                    isFirstSince = now;
+                const bool isOwedTurn = waiter.takesTurns() && waiter.hasMissedUnlock && waiter.thread->timeWaited + (now - isFirstSince) >= 2 * lengthOfTurn;
+                waiter.asksForHandOver = isOwedTurn || now - isFirstSince >= timeUntilHandOver;
                 setAsksToBeWoken(waiter, true);
             }
             waiter.condition.waitFor(m_lock, timeout);
@@ -420,6 +434,8 @@ public:
             if (waiter.asksToBeWoken && waiter.entry.isOfCell && waiter.kind != Kind::CellForCollector)
                 keepMachineCodeOut(waiter.word());
         }
+        if (isFirstSince && waiter.takesTurns())
+            waiter.thread->timeWaited = waiter.hasTurn ? 0_s : waiter.thread->timeWaited + (MonotonicTime::now() - isFirstSince);
         setAsksToBeWoken(waiter, false);
         m_waiters.remove(&waiter);
         --m_numberOfWaiters;
@@ -428,8 +444,9 @@ public:
         return outcomeOfDeadlock.value_or(Outcome::Acquired);
     }
 
-    // A thread that locks the same cell again and again would keep a sleeping one out for good.
-    void unlockAndWake(Word& word)
+    // A thread that locks the same cell again and again would keep a sleeping one out for good. To hand the lock over lets that one
+    // in once, and its next access waits as long again. So it also gets a turn, for which this thread and the other sleepers stay away.
+    void unlockAndWake(Word& word, MayStayAway mayStayAway)
     {
         Locker locker { m_lock };
         Waiter* waiter = firstWaiterFor(word);
@@ -437,10 +454,22 @@ public:
             waiter->entry.hold = Hold::Bit;
         else
             word.fetch_and(static_cast<uint8_t>(~heldBit));
-        if (waiter) {
-            setAsksToBeWoken(*waiter, false);
-            waiter->condition.notifyOne();
+        if (!waiter)
+            return;
+        setAsksToBeWoken(*waiter, false);
+        waiter->condition.notifyOne();
+        const bool wasOvertaken = std::exchange(waiter->hasMissedUnlock, true);
+        if (!wasOvertaken || !waiter->asksForHandOver || !waiter->takesTurns())
+            return;
+
+        waiter->hasTurn = true;
+        const MonotonicTime end = MonotonicTime::now() + lengthOfTurn;
+        for (Waiter* other = waiter->next(); other; other = other->next()) {
+            if (&other->word() == &word && other->takesTurns() && other->entries.size() == 1)
+                other->endOfOtherTurn = end;
         }
+        if (mayStayAway == MayStayAway::Yes && !Thread::mayBeGCThread())
+            Condition().waitUntil(m_lock, end);
     }
 
     void repayLoans(Word& word)
@@ -457,6 +486,9 @@ public:
 
 private:
     using Waiters = Vector<Waiter*, 4>;
+
+    // A thread that stays away cannot be stopped.
+    static constexpr Seconds lengthOfTurn = 1_ms;
 
     static void setAsksToBeWoken(Waiter& waiter, bool asks)
     {
@@ -639,7 +671,7 @@ static Outcome waitFor(Entry& entry, Kind kind, Awaited awaited, NOESCAPE const 
     return WaitingRoom::singleton().wait(waiter, attempt);
 }
 
-static void release(Entry& entry)
+static void release(Entry& entry, MayStayAway mayStayAway = MayStayAway::No)
 {
     Word& word = *entry.word;
     Hold hold = std::exchange(entry.hold, Hold::None);
@@ -647,7 +679,7 @@ static void release(Entry& entry)
         s_current.record->slots[entry.slot].store(nullptr, std::memory_order_release);
     else if (hold == Hold::Bit) {
         if (requestsToBeWoken(word).load(std::memory_order_relaxed)) [[unlikely]]
-            WaitingRoom::singleton().unlockAndWake(word);
+            WaitingRoom::singleton().unlockAndWake(word, mayStayAway);
         else
             word.fetch_and(static_cast<uint8_t>(~heldBit), std::memory_order_release);
     }
@@ -879,7 +911,8 @@ static JSC_THREADS_CALL void unlockSlow(Word& word)
     Entry* entry = s_current.top - 1;
     for (; entry->word != &word; --entry)
         RELEASE_ASSERT(entry->word);
-    release(*entry);
+    const bool isOnlyLock = entry + 1 == s_current.top && !entry[-1].word && !entry->hasLoans;
+    release(*entry, isOnlyLock && isTakenInTurns(entry->kind) ? MayStayAway::Yes : MayStayAway::No);
     s_current.top = std::copy(entry + 1, s_current.top, entry);
 }
 
@@ -1121,7 +1154,7 @@ bool LoopHolds::tryHold(JSCell* cell, unsigned index, OptionSet<Request> request
     Slot& slot = m_slots[index];
     slot.store(nullptr, std::memory_order_release);
     if (m_fencesLeft < 0) {
-        m_fencesLeft = fencesWorthFencingAllCores * (ThreadPlatform::fencesThreadsOneByOne ? 16 : 1);
+        m_fencesLeft = fencesWorthFencingAllCores;
         if (int32_t expected = fences; Ownership::mayLoopWithoutFences())
             m_limitWithoutFence.compare_exchange_strong(expected, limitOfSharedWords);
         // The next look at a lock is a plain load.
