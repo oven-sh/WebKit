@@ -526,6 +526,8 @@ to the native function, which lock. The unit is compiled again closed, in generi
 
 Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an accessor, a `constructor`, another
 prototype or a restriction while the other threads are stopped. A restricted array keeps its cell type there, and any thread can read its `length`.
+A typed array of a built-in class gets a `length` of its own in a stop too, which ends the bursts. It gets another prototype without one, since libraries do that for each view.
+A burst does not notice that, and a loop that uses nothing shared but views notices neither.
 
 ## Owners
 

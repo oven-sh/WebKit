@@ -4989,8 +4989,14 @@ bool JSObject::defineOwnNonIndexProperty(JSGlobalObject* globalObject, PropertyN
     bool isExtensible = this->isExtensible(globalObject);
     RETURN_IF_EXCEPTION(throwScope, false);
 #if ENABLE(AOT)
-    if (threadsEnabled() && isCurrentDefined && !descriptor.isGenericDescriptor() && vm.hasCompiledCode()
-        && (descriptor.isAccessorDescriptor() != current.isAccessorDescriptor() ? current.configurable() && isReadInPlaceByOtherThreads(vm, this) : AOT::RuntimeHooks::redefinitionStopsOtherThreads(vm, this, current, descriptor))) [[unlikely]] {
+    auto stopsOtherThreads = [&] ALWAYS_INLINE_LAMBDA {
+        if (isCurrentDefined)
+            return !descriptor.isGenericDescriptor() && (descriptor.isAccessorDescriptor() != current.isAccessorDescriptor() ? current.configurable() && isReadInPlaceByOtherThreads(vm, this) : AOT::RuntimeHooks::redefinitionStopsOtherThreads(vm, this, current, descriptor));
+        // A burst tests only once that a view of a built-in class has no length of its own, and a stop ends it.
+        JSObject* prototype = isTypedView(type()) && isExtensible && propertyName == vm.propertyNames->length ? getPrototypeDirect().getObject() : nullptr;
+        return prototype && prototype->type() == ObjectType && vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
+    };
+    if (threadsEnabled() && vm.hasCompiledCode() && stopsOtherThreads()) [[unlikely]] {
         bool result = false;
         throwScope.release();
         vm.group()->runWithOtherThreadsStopped(vm, [=, this, &result, &descriptor] {
