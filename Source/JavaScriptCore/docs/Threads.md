@@ -614,6 +614,8 @@ Property caches belong to one thread, and test nothing above the receiver (`aot/
   Until then they see it as it was.
 - If another thread has looked at a prototype, deleting its property or turning it into or from an accessor stops the other threads.
   So it does on the global object.
+- The filters of `instanceof` are such caches. C++ says that it relies on each prototype before it reads its link under its lock, so a change is either
+  seen or posted. The stub asks no filter while changes are posted, and what it adds to one it finds from the filter's own structure.
 
 A proxy caches nothing about a handler that is a compiled object. So a call through one without an `apply` trap keeps a native frame, and
 tail calls through it can run out of stack, which they do not without threads.
