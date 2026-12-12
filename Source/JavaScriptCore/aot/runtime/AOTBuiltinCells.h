@@ -150,7 +150,7 @@ private:
     Vector<MemberMadeAhead> m_membersMadeAhead;
     struct alignas(uint64_t) RecentObject {
         BuiltinID id;
-        uint32_t number { 0 };
+        uint32_t number; // With an initializer, libstdc++ 15 finds no default constructor for the atomic below.
     };
     std::array<std::atomic<RecentObject>, 16> m_recentObjects { };
     struct AwaitedConstructor {
