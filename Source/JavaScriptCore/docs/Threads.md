@@ -284,6 +284,7 @@ every field of the layout, and none of those is accessed by name. So it has thes
 `JSON.stringify()` is no snapshot. Its fast path shares the locks of the objects that it is inside of, so another thread that uses
 one of those may wait for as long as that object is being written. It takes no lock on a compiled object in an array that has the keys of the one before it and only
 primitive values. It tests the lock, the structure and the order word before and after, with the loads kept in order, and takes back what it has written if one has changed. The general path reads a field in the same way.
+The fast path does lock an object that another thread owns if a slot is filled that those keys do not list.
 
 A proxy has no state to lock but its handler, which is read once since it can be revoked. Code that takes several steps on one locks the object
 behind it (`targetToLock()`). Otherwise a store, which asks for the property and then defines only its value, would bring back a
