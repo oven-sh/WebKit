@@ -1,0 +1,157 @@
+# In the other turns nothing needs the object.
+# const zero = new Decimal(0), own = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) own.push(new Decimal(text)); const sum = { total: zero }; function some(o, l) { o.total = zero; for (let i = 0; i < l.length; i++) { const t = o.total.add(l[i]); if (i & 1) o.total = t; } return [o.total]; } function greatest(o, l) { o.total = zero; for (let i = 0; i < l.length; i++) { const t = l[i].add(l[0]); if (t.greaterThan(o.total)) o.total = t; } return [o.total]; } sink(() => some(sum, own), () => greatest(sum, own));
+# JSC-OPTIONS: --useDecimal=1
+# STATISTIC: DecimalsReused = 2
+# RUN: run-in-shell --useDecimal=1 globalThis.sink = async (...all) => { const amounts = () => { const all = []; for (const text of ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"]) all.push(new Decimal(text)); return all; }, seen = [], show = f => { const ids = new Map, texts = []; seen.length = 0; try { for (const x of f()) seen.push(x); } catch (error) { seen.push(error.name ?? error); } for (const x of seen) { if (!ids.has(x)) ids.set(x, ids.size); texts.push(ids.get(x) + ":" + String(x)); } print(texts.join(" ")); }; for (const f of all) show(f); };
+# CHECK: 0:4.2
+# CHECK-NEXT: 0:2.75
+# CHECK-NEXT: exited with 0
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+layout L0 module=m0 fields=[{key="total" declared={type=anything} flags=[IsRequired]}] place=147 ownFieldCount=1
+variable g0 name="some" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable] place=1
+variable g1 name="greatest" module=m0 declared={type=f2 flags=[IsFromCompiler]} initialization=Function function=f2 flags=[IsImmutable] place=2
+variable g2 name="zero" module=m0 declared={type=anything|absent} flags=[IsImmutable] place=3
+variable g3 name="own" module=m0 declared={type=absent|Array flags=[IsExpected]} flags=[IsImmutable] place=4
+variable g4 name="sum" module=m0 declared={type=undefined|null|absent|L0 flags=[IsExpected]} flags=[IsImmutable] place=5
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="Decimal" [isFreeName]
+    v2 = Integer
+    v3 = Construct v1, -, v2 calleeName="Decimal" @17 @13
+    PutModuleVariable v3 variable=g2
+    v5 = Data data=d0
+    PutModuleVariable v5 variable=g3
+    v7 = Data data=d1
+    v8 = IteratorOpen v7
+    Jump -> next b1()
+  b1():
+    LoopHint
+    v10 = IteratorResume v8
+    v11 = ResultAt v10
+    v12 = ResultAt v10 index=1
+    Branch v11 -> taken b2(), notTaken b3()
+  b2():
+    v13 = NewObject -, v3 layout=L0 fields=[0]
+    v14 = FinishObject v13
+    PutModuleVariable v14 variable=g4
+    v16 = Builtin builtin=GlobalThis
+    v17 = PropGet v16 key="sink" [isFreeName]
+    v18 = NewClosure function=f3
+    v19 = NewClosure function=f4
+    v20 = Call v17, -, v18, v19 calleeName="sink" @482
+    v21 = Undefined
+    Return v21
+  b3():
+    Jump -> next b4()
+  b4() handler=b5():
+    v22 = Convert v12 declared={type=undefined|null|string flags=[IsExpected]}
+    v23 = PropGet v5 key="push" @106
+    v24 = Builtin builtin=GlobalThis
+    v25 = PropGet v24 key="Decimal" [isFreeName]
+    v26 = Construct v25, -, v22 calleeName="Decimal" @119 @115
+    v27 = Call v23, v5, v26 calleeKey="push" calleeName="own.push" @110
+    Jump -> next b1()
+  b5() role=IterationCleanup subject=v8:
+    v28 = CatchException
+    IteratorClose v8 completion=Throw
+    Rethrow v28
+}
+function f1 name="some" module=m0 flags=[HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}, {type=undefined|null|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0, v1: undefined|null|Array):
+    v2 = GetModuleVariable variable=g2
+    v3 = CheckInitialized v2 name="zero"
+    PropSet v0, v3 key="total" @186
+    v5 = Integer
+    v6 = Convert v5 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v6)
+  b1(v7):
+    LoopHint
+    v9 = PropGet v1 key="length" @222
+    v10 = Less v7, v9
+    Branch v10 -> taken b2(), notTaken b6()
+  b2():
+    v11 = PropGet v0 key="total" @249
+    v12 = PropGet v11 key="add" @251
+    v13 = ElemGet v1, v7 @261
+    v14 = Call v12, v11, v13 calleeKey="add" calleeName="o.total.add" @257
+    v15 = Integer integer=1
+    v16 = BitAnd v7, v15
+    v17 = ToBoolean v16
+    Branch v17 -> taken b3(| 0), notTaken b4(| 0)
+  b3(v18):
+    PropSet v0, v14 key="total" @279
+    Jump -> next b5()
+  b4(v20):
+    Jump -> next b5()
+  b5():
+    v21 = Increment v7
+    v22 = Convert v21 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v22)
+  b6():
+    v23 = PropGet v0 key="total" @302
+    v24 = NewArray v23 contents=anything
+    Return v24
+}
+function f2 name="greatest" module=m0 flags=[HasExplicitName] length=2 thisType={type=anything} parameters=[{type=undefined|null|L0 flags=[IsExpected]}, {type=undefined|null|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|L0, v1: undefined|null|Array):
+    v2 = GetModuleVariable variable=g2
+    v3 = CheckInitialized v2 name="zero"
+    PropSet v0, v3 key="total" @340
+    v5 = Integer
+    v6 = Convert v5 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v6)
+  b1(v7):
+    LoopHint
+    v9 = PropGet v1 key="length" @376
+    v10 = Less v7, v9
+    Branch v10 -> taken b2(), notTaken b6()
+  b2():
+    v11 = ElemGet v1, v7 @403
+    v12 = PropGet v11 key="add" @405
+    v13 = Integer
+    v14 = ElemGet v1, v13 @412
+    v15 = Call v12, v11, v14 calleeKey="add" calleeName="l[i].add" @408
+    v16 = PropGet v15 key="greaterThan" @423
+    v17 = PropGet v0 key="total" @437
+    v18 = Call v16, v15, v17 calleeKey="greaterThan" calleeName="t.greaterThan" @425
+    v19 = ToBoolean v18
+    Branch v19 -> taken b3(| 0), notTaken b4(| 0)
+  b3(v20):
+    PropSet v0, v15 key="total" @447
+    Jump -> next b5()
+  b4(v22):
+    Jump -> next b5()
+  b5():
+    v23 = Increment v7
+    v24 = Convert v23 declared={type=i32 flags=[IsExpected]}
+    Jump -> next b1(v24)
+  b6():
+    v25 = PropGet v0 key="total" @470
+    v26 = NewArray v25 contents=anything
+    Return v26
+}
+function f3 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g0
+    v1 = GetModuleVariable variable=g4
+    v2 = CheckInitialized v1 name="sum"
+    v3 = GetModuleVariable variable=g3
+    v4 = CheckInitialized v3 name="own"
+    v5 = Call v0, -, v2, v4 calleeName="some" @493
+    ReturnCall v5
+}
+function f4 module=m0 kind=Arrow thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g1
+    v1 = GetModuleVariable variable=g4
+    v2 = CheckInitialized v1 name="sum"
+    v3 = GetModuleVariable variable=g3
+    v4 = CheckInitialized v3 name="own"
+    v5 = Call v0, -, v2, v4 calleeName="greatest" @515
+    ReturnCall v5
+}
+data d0 root=Array{contents=anything} module=m0
+data d1 root=Array{contents=anything elements=[String{value="0.25"}, String{value="0.75"}, String{value="1.5"}, String{value="2.5"}, String{value="0.05"}, String{value="0.95"}]} module=m0

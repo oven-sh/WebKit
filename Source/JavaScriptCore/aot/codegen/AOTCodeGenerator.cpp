@@ -153,13 +153,13 @@ GenerationResult CodeGenerator::run()
         carrySums();
     m_notesHeadsOfBlocks = m_hasKeysAskedTwice || m_rows || m_kindsTried || m_reusedDecimals;
     m_watchesTerminators = m_checksAllocation || m_checksEffects || m_rows || m_kindsTried;
-    m_watchesCalls = m_understatedEffects || m_rows;
+    m_watchesCalls = m_understatedEffects || m_rows || m_reusedDecimals;
     m_watchesReads = m_keepsValuesInHeapFrame || m_reusedDecimals;
     m_leavesBoxesToHandlers = false;
     if (code().hasBoxesForHandlers() && !m_keepsValuesInHeapFrame) [[unlikely]]
         findBoxesLeftToHandlers();
 
-    m_generatesWatched = m_watchesOperations || m_looksBehindEachOperation;
+    m_generatesWatched = m_watchesOperations || m_looksBehindEachOperation || m_reusedDecimals;
     definePinnedValues(m_out, m_pinned);
     if (!m_checksEffects && code().opcodesOfValues().contains(Opcode::TakeGeneratorLeftInPlace))
         emitter<OperatorEmitter>().bigIntValues();
@@ -3350,6 +3350,8 @@ NEVER_INLINE void CodeGenerator::endScheduledLifetimes(const ValueContext& conte
 
 NEVER_INLINE void CodeGenerator::generateWatched(const ValueContext& context)
 {
+    if (m_reusedDecimals && generateEndOfWaitOrForgetDecimals(context))
+        return;
     const OperationContext* user = std::exchange(m_operation, &context);
     const bool userDeclaresAccesses = user && m_out.hasDeclaredAccesses();
     Machine::Origin originOfUser = m_out.origin();
@@ -4048,8 +4050,8 @@ void CodeGenerator::generateBlock(BlockID id, const Block& block)
     m_out.setOrigin(Machine::Origin());
     m_isAheadOfWhatMayThrow = true;
     if (m_notesHeadsOfBlocks) [[unlikely]] {
-        if (m_reusedDecimals && block.isEntry)
-            emitter<DecimalEmitter>().beginWithoutReusedObjects();
+        if (m_reusedDecimals)
+            beginBlockWithReusedDecimals(id, block);
         if (m_rows)
             enterBlockWithRows(id);
         if (m_kindsTried)

@@ -93,6 +93,8 @@ public:
     Boxed getById(const OperationContext&, Boxed receiver, PropertyKeyID, ValueID receiverID = { });
     std::optional<StubKey> findStubForOwnSlot(ValueID receiver, PropertyKeyID);
     Boxed getByIdThroughStub(const OperationContext&, Boxed receiver, PropertyKeyID, ValueID receiverID);
+    Boxed getByIdAskingSiteFirst(const OperationContext&, Boxed receiver, PropertyKeyID, ValueID receiverID);
+    void goOnUnlessAnswered(Join<Boxed>&, Boxed answerOrEmpty);
     bool isErrorMessageRead(const OperationContext&) const;
     Boxed loadErrorMessage(Boxed receiver, ValueID receiverID, LBasicBlock whenNotKept);
     bool verifiesFastPathAnswers(PropertyKeyID);

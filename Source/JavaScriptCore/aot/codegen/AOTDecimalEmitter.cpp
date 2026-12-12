@@ -62,11 +62,11 @@ std::optional<DecimalRun> DecimalEmitter::findRun(BlockID block, std::span<const
     return m_runs.find(block, values, mayReturn ? terminator.callOperand() : ValueID(), m_reused);
 }
 
-const ReusedDecimals& DecimalEmitter::findReusedDecimals(std::span<const BlockID> order, const ScopedLambda<bool(BlockID, BlockID)>& dominates)
+const ReusedDecimals& DecimalEmitter::findReusedDecimals(std::span<const BlockID> order, const ScopedLambda<bool(BlockID, BlockID)>& dominates, const ScopedLambda<Effects(ValueID)>& effectsOf)
 {
-    m_reused = ReusedDecimals(m_code, m_runs, order, dominates);
+    m_reused = ReusedDecimals({ m_program, m_plan, types(), m_code, m_runs, order, dominates, effectsOf });
     if (m_reused.numberOfObjects())
-        m_reusedObjects = m_proc.addStackSlot(m_reused.numberOfObjects() * sizeof(EncodedJSValue));
+        m_reusedObjects = m_proc.addStackSlot(m_reused.numberOfObjects() * (m_reused.hasStoredObjects() ? 3 : 1) * sizeof(EncodedJSValue));
     return m_reused;
 }
 
@@ -78,6 +78,12 @@ TypedPointer DecimalEmitter::wordThatNamesObjectOf(unsigned object)
 TypedPointer DecimalEmitter::wordOfReusedObject(CellPointer cell, ptrdiff_t offset)
 {
     return m_out.address(m_heaps.reusedDecimals, cell.value(), offset);
+}
+
+CellPointer DecimalEmitter::wordsOfStoredObject(unsigned object)
+{
+    static_assert(DecimalObject::offsetOfUpper() == DecimalObject::offsetOfLow() + sizeof(uint64_t));
+    return CellPointer(m_out.add(m_out.slotBase(m_reusedObjects), (m_reused.numberOfObjects() + 2 * object) * sizeof(uint64_t) - DecimalObject::offsetOfLow()));
 }
 
 void DecimalEmitter::beginWithoutReusedObjects()
@@ -92,6 +98,10 @@ void DecimalEmitter::letGo(unsigned object, MayBranch mayBranch)
 {
     Machine::DeclaredAccessesSuspension suspension(m_out);
     TypedPointer name = wordThatNamesObjectOf(object);
+    if (m_reused.isStored(object)) {
+        m_out.store64(m_out.int64Zero, name);
+        return;
+    }
     if (mayBranch == MayBranch::No) {
         Operand address = Pointer(m_out.valueOf(name));
         callLeaf(RuntimeOperation::LetGoOfReusedDecimal, singleElementSpan(address), Representation::Void);
@@ -118,6 +128,70 @@ void DecimalEmitter::letGo(unsigned object, MayBranch mayBranch)
     m_out.store64(words.upper, wordOfReusedObject(cell, DecimalObject::offsetOfUpper()));
     m_out.jump(done);
     m_fastPathGenerator.appendTo(done);
+}
+
+void DecimalEmitter::forgetAheadOfOtherCode(const OperationContext& context)
+{
+    BitVector objects = m_reused.objectsFoundByOtherCodeIn(context.block());
+    objects.exclude(m_objectsLetGoForRestOfBlock);
+    if (objects.isEmpty())
+        return;
+
+    // An operator runs that of its operands.
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    bool asksOperands = context.valueID() && effectRuleOf(opcodeOf(context.valueID())) == EffectRule::Operator;
+    std::optional<Condition> someIsObject;
+    if (asksOperands) {
+        operationAt(context.valueID()).forEachChild([&](ValueID operand) {
+            if (!typeOf(operand).hasObjects())
+                return;
+            asksOperands &= representationOf(operand) == Representation::JSValue && generator().wordOf(operand);
+            if (!asksOperands)
+                return;
+            Boxed word(generator().wordOf(operand));
+            Condition isOne = isCellAndNotEmpty(word);
+            if (typeOf(operand).primitives & cellPrimitives)
+                isOne = logicalAnd(isOne, isObjectCell(CellPointer(m_out.select(isOne.value(), word.value(), m_out.slotBase(m_reusedObjects)))));
+            someIsObject = someIsObject ? logicalOr(*someIsObject, isOne) : isOne;
+        });
+    }
+
+    for (size_t object : objects) {
+        TypedPointer name = wordThatNamesObjectOf(object);
+        m_out.store64(asksOperands && someIsObject ? m_out.select(someIsObject->value(), m_out.int64Zero, m_out.load64(name)) : m_out.int64Zero, name);
+    }
+}
+
+Boxed DecimalEmitter::endWait(const ValueContext& store)
+{
+    Machine::DeclaredAccessesSuspension suspension(m_out);
+    unsigned object = m_reused.objectOf(store->valueOperand());
+    Boxed value = generator().getReusedDecimal(store->valueOperand());
+    TypedPointer name = wordThatNamesObjectOf(object);
+    LBasicBlock isOther = newBlock();
+    ScopeFork scope = m_out.forkScope();
+    branchUnless(Condition(m_out.equal(value.value(), m_out.load64(name))), isOther);
+    CellPointer inFrame = wordsOfStoredObject(object);
+    Words words { m_out.load64(wordOfReusedObject(inFrame, DecimalObject::offsetOfLow())), m_out.load64(wordOfReusedObject(inFrame, DecimalObject::offsetOfUpper())) };
+    if (m_reused.leavesObjectOfOperand(store.id())) {
+        words = m_fastPaths.withoutTrailingZeros(words);
+        m_out.store64(words.low, wordOfReusedObject(unboxCell(value), DecimalObject::offsetOfLow()));
+        m_out.store64(words.upper, wordOfReusedObject(unboxCell(value), DecimalObject::offsetOfUpper()));
+        m_out.jump(isOther);
+        m_out.appendToJoin(isOther, scope);
+        return value;
+    }
+
+    Join<Boxed> join(m_out);
+    Boxed another = boxCell(callOperation<CellPointer>(store, RuntimeOperation::NewDecimal, { Integer(words.low), Integer(words.upper) }));
+    m_out.store64(another.value(), name);
+    Operand address = Pointer(m_out.valueOf(name));
+    callLeaf(RuntimeOperation::LetGoOfReusedDecimal, singleElementSpan(address), Representation::Void);
+    join.add(another);
+
+    m_out.appendTo(isOther);
+    join.add(value);
+    return join.finishBehind(scope);
 }
 
 void DecimalEmitter::letGoOfAllAheadOf(ValueID suspension, MayBranch mayBranch)
@@ -178,12 +252,16 @@ auto DecimalEmitter::decimalIn(ValueID value) -> KnownDecimal
         return *known;
 
     bool isReused = m_reused.contains(origin);
-    Boxed word = isReused && value == origin ? generator().getReusedDecimal(value) : boxed(value);
+    Boxed word = m_reused.contains(value) ? generator().getReusedDecimal(value) : boxed(value);
     if (uint16_t primitives = typeOf(value).primitives)
         leaveUnless(isCellAmong(word, primitives));
     CellPointer cell = unboxCell(word);
     leaveUnless(equal(loadStructureID(cell), loadMutable32(AOT_INSTANCE_OFFSET(decimals.structureID))));
     m_classIsKnownToBeAsMade = true;
+    if (isReused && m_reused.isStored(m_reused.objectOf(origin))) {
+        unsigned object = m_reused.objectOf(origin);
+        cell = CellPointer(m_out.select(m_out.equal(word.value(), m_out.load64(wordThatNamesObjectOf(object))), wordsOfStoredObject(object).value(), cell.value()));
+    }
     if (isReused)
         m_decimals.append({ origin, { m_out.load64(wordOfReusedObject(cell, DecimalObject::offsetOfLow())), m_out.load64(wordOfReusedObject(cell, DecimalObject::offsetOfUpper())) }, TrailingZeros::Some });
     else
@@ -537,7 +615,7 @@ void DecimalEmitter::generate(const ValueContext& context, const DecimalRun::Par
         decimalIn(context->objectOperand());
         requireClassAsMade();
         if (part.isReadBehindRun)
-            define(context, Boxed(m_out.load64(mutableInstanceField(offsetOfDecimalMethod(m_runs.callAt(m_code.onlyUserOf(context.id()))->operation)))));
+            define(context, Boxed(m_out.load64(mutableInstanceField(offsetOfDecimalMethod(*m_program.decimalOperationNamed(context->key()))))));
         return;
     case Step::CallsMethod:
         call(context, part);
@@ -611,15 +689,25 @@ void DecimalEmitter::makeObject(const ValueContext& context)
         return;
     }
 
+    unsigned object = m_reused.objectOf(context.id());
+    bool waits = m_reused.waitsForStore(context.id());
+    if (m_reused.isStored(object)) {
+        m_out.store64(words.low, wordOfReusedObject(wordsOfStoredObject(object), DecimalObject::offsetOfLow()));
+        m_out.store64(words.upper, wordOfReusedObject(wordsOfStoredObject(object), DecimalObject::offsetOfUpper()));
+        if (!waits && known->trailingZeros == TrailingZeros::Some)
+            words = m_fastPaths.withoutTrailingZeros(words);
+    }
+
     LBasicBlock hasNone = m_fastPathGenerator.newBlock();
     ScopeFork scope = m_out.forkScope();
     Join<Boxed> join(m_out);
-    unsigned object = m_reused.objectOf(context.id());
     m_objectsLetGoForRestOfBlock.clear(object);
     Boxed reused(m_out.load64(wordThatNamesObjectOf(object)));
     branchUnless(isNotEmpty(reused), hasNone);
-    m_out.store64(words.low, wordOfReusedObject(unboxCell(reused), DecimalObject::offsetOfLow()));
-    m_out.store64(words.upper, wordOfReusedObject(unboxCell(reused), DecimalObject::offsetOfUpper()));
+    if (!waits) {
+        m_out.store64(words.low, wordOfReusedObject(unboxCell(reused), DecimalObject::offsetOfLow()));
+        m_out.store64(words.upper, wordOfReusedObject(unboxCell(reused), DecimalObject::offsetOfUpper()));
+    }
     join.add(reused);
 
     m_fastPathGenerator.appendTo(hasNone);

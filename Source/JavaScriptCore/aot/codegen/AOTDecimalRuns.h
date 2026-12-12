@@ -81,8 +81,10 @@ public:
     // The values are those of the block from where the run begins.
     std::optional<DecimalRun> find(BlockID, std::span<const ValueID>, ValueID returnedCall, const ReusedDecimals&) const;
 
+    bool mayFindSome() const { return !m_evidence.isEmpty(); }
     bool isLikelyDecimal(ValueID) const;
     bool makesDecimal(ValueID) const;
+    bool isLikelyInRun(ValueID) const;
     bool onlyReadsWordsOf(ValueID reader, ValueID decimal) const;
 
     std::optional<DecimalCall> callAt(ValueID) const;
@@ -121,6 +123,8 @@ private:
     mutable Vector<uint32_t> m_classes;
     Vector<Evidence> m_evidence;
     BitVector m_blocksWithCallsLeftOverByGuess;
+    // The walk copies what follows a test of an argument, behind the read of the method.
+    Vector<std::pair<ValueID, ValueID>, 4> m_callsOfSharedCallees;
 };
 
 } } } // namespace JSC::AOT::Typed

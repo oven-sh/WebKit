@@ -248,7 +248,8 @@ private:
                 if (summary.nodes[number].kind != SummaryNode::Kind::ResultOfCall)
                     continue;
                 const SummaryCall& call = summary.calls[summary.nodes[number].first];
-                if (std::optional<DecimalOperation> operation = operationOf(call); !operation || !givesDecimal(*operation))
+                std::optional<DecimalOperation> operation = operationOf(call);
+                if (!operation || !givesDecimal(*operation))
                     continue;
                 FlowNodeID receiver = m_flow.nodeOf(function, call.receiver);
                 FlowNodeID result = m_flow.nodeOf(function, number);
@@ -257,6 +258,7 @@ private:
                     continue;
                 }
                 operations.append(step(receiver, result));
+                m_waysBackToReceivers.append({ *operation, step(result, receiver) });
                 m_operationsThatAreRead.set(m_flow.firstCallOfFunction[function.index()] + summary.nodes[number].first);
             }
         });
@@ -350,6 +352,13 @@ private:
         if (method && (!m_flow.reached.get(laid.function.index()) || isLibraryCode(m_program, *method)))
             return;
         m_firstParametersOfMethods.append({ name, method && method->numberOfPositionalParameters() ? m_flow.parameter(laid.function, method->firstParameterIndex()) : FlowNodeID() });
+        if (!method)
+            return;
+        const ThinSummary& summary = m_flow.summaries.at(laid.function);
+        for (const SummaryEdge& edge : summary.edges) {
+            if (summary.nodes[edge.to].kind == SummaryNode::Kind::Result)
+                m_returnedByMethods.append({ name, m_flow.nodeOf(laid.function, edge.from) });
+        }
     }
 
     // The flow loses sight of holders. What they are declared to be tells what is read, and so does a name under which no other object is laid.
@@ -432,15 +441,36 @@ private:
         std::ranges::sort(steps);
     }
 
+    // So is what gives one.
+    void addStepsToReceiversOfResults(Vector<Step>& steps) const
+    {
+        BitVector mayBeDecimals = m_holdDecimals;
+        for (auto [name, way] : m_waysBackToReceivers) {
+            if (isOutOfSight(endOf(way)))
+                mayBeDecimals.set(startOf(way).index());
+        }
+        std::array<bool, numberOfDecimalOperations> someMethodGives { };
+        for (auto [name, returned] : m_returnedByMethods)
+            someMethodGives[static_cast<size_t>(name)] |= mayBeDecimals.get(returned.index());
+        for (auto [name, way] : m_waysBackToReceivers) {
+            if (!someMethodGives[static_cast<size_t>(name)] && isOutOfSight(endOf(way)))
+                steps.append(way);
+        }
+        std::ranges::sort(steps);
+    }
+
     void follow(Vector<Step> steps, Vector<FlowNodeID>&& holdersOfKnownObjects)
     {
         findKnownObjects(steps.span(), WTF::move(holdersOfKnownObjects));
         m_firstParametersOfMethods.shrink(0);
+        m_returnedByMethods.shrink(0);
         addStepsUnderKeys(steps);
         for (Operand operand : { Operand::Argument, Operand::Receiver }) {
             addStepsToOperandsOutOfSight(steps, operand);
             m_holdDecimals = nodesReachedFrom(Vector<FlowNodeID>(m_decimals), passesEveryObject, steps.span());
         }
+        addStepsToReceiversOfResults(steps);
+        m_holdDecimals = nodesReachedFrom(Vector<FlowNodeID>(m_decimals), passesEveryObject, steps.span());
     }
 
     bool mayMeetDecimalsOutOfSight(FunctionID function, const ThinSummary& summary, const SummaryCall& call, DecimalOperation operation) const
@@ -513,6 +543,8 @@ private:
     BitVector m_areTakenForPrimitives;
     BitVector m_operationsThatAreRead;
     Vector<std::pair<DecimalOperation, FlowNodeID>> m_firstParametersOfMethods;
+    Vector<std::pair<DecimalOperation, FlowNodeID>> m_returnedByMethods;
+    Vector<std::pair<DecimalOperation, Step>> m_waysBackToReceivers;
     BitVector m_holdKnownObjects;
     BitVector m_holdDecimals;
     bool m_constructorMayBeReplaced { false };
