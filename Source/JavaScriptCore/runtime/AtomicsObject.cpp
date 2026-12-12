@@ -502,8 +502,9 @@ JSValue atomicsWaitImpl(JSGlobalObject* globalObject, JSArrayType* typedArray, u
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncWait, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    // This frame would keep the Thread from moving, and MUST_TAIL_CALL is empty on Windows.
     if (isOnProperty(callFrame)) [[unlikely]]
-        MUST_TAIL_CALL return atomicsWaitOnProperty(globalObject, callFrame);
+        [[clang::musttail]] return atomicsWaitOnProperty(globalObject, callFrame);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 

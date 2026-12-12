@@ -184,7 +184,7 @@ DEFINE_THREAD_FUNCTION(threadConstructorFuncRestrict)
     return JSValue::encode(object);
 }
 
-static EncodedJSValue beginJoin(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
+static EncodedJSValue SYSV_ABI beginJoin(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
 {
     assumeThreadsEnabledIs<true>();
     BEGIN_THREAD_METHOD(JSThread, thread, "Thread.prototype.join");
@@ -237,7 +237,7 @@ DEFINE_THREAD_FUNCTION(constructThreadCondition)
     return constructWithoutArguments<JSThreadCondition, ThreadClass::Condition>(globalObject, callFrame);
 }
 
-static EncodedJSValue beginWaitOnCondition(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
+static EncodedJSValue SYSV_ABI beginWaitOnCondition(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
 {
     BEGIN_THREAD_METHOD(JSThreadCondition, condition, "Condition.prototype.wait");
     auto* lock = dynamicDowncast<JSThreadLock>(callFrame->argument(0));
@@ -876,7 +876,7 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
     return JSValue::encode(operation == PropertyAtomic::Store ? operand : previous);
 }
 
-static EncodedJSValue beginWaitOnProperty(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
+static EncodedJSValue SYSV_ABI beginWaitOnProperty(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
 {
     return performPropertyAtomicUnderLock(globalObject, callFrame, PropertyAtomic::Wait, &wait);
 }

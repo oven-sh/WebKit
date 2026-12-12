@@ -521,6 +521,22 @@ SUPPRESS_ASAN static void SYSV_ABI beginStack(void* argument, void (*function)(v
 
 #endif // OS(WINDOWS) || ASAN_ENABLED
 
+#if OS(WINDOWS) && HAVE(JS_THREAD_MIGRATION)
+void willRunOn(const Stack& stack)
+{
+    willSwitchTo(stack, nullptr);
+}
+
+int handleExceptionOfMovedFrames(void* record, void*, void* context, void*)
+{
+    EXCEPTION_POINTERS pointers { static_cast<EXCEPTION_RECORD*>(record), static_cast<CONTEXT*>(context) };
+    LONG result = UnhandledExceptionFilter(&pointers);
+    if (result == EXCEPTION_EXECUTE_HANDLER)
+        TerminateProcess(GetCurrentProcess(), pointers.ExceptionRecord->ExceptionCode);
+    return result == EXCEPTION_CONTINUE_EXECUTION ? ExceptionContinueExecution : ExceptionContinueSearch;
+}
+#endif
+
 #if ASAN_ENABLED
 // Frames that have been copied go on without their red zones.
 void willCopyFrames(const Stack& stack, void* stackPointer)

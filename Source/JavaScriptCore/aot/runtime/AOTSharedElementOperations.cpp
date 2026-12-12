@@ -144,7 +144,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStepSharedIterator, EncodedJSValue, (Instan
 
 #if HAVE(JS_THREAD_MIGRATION)
 template<auto begin, typename Operand>
-static Exception* beginWaitingOperation(Instance* instance, Operand first, Operand second, ThreadWait& wait)
+static Exception* SYSV_ABI beginWaitingOperation(Instance* instance, Operand first, Operand second, ThreadWait& wait)
 {
     VM& vm = *instance->vm;
     vm.topCallFrame = wait.frameRecord();

@@ -258,7 +258,7 @@ ThreadStack* ThreadCarrier::tryTakeOwnStack(bool isForNewThread)
     return m_freeStacks.takeLast();
 }
 
-NEVER_INLINE ThreadStack* ThreadCarrier::tryChooseStack(Job job, bool mayShare)
+NEVER_INLINE ThreadStack* ThreadCarrier::tryChooseStack(const ThreadFiber& fiber, bool mayShare)
 {
     if (m_numberOfLentStacks && m_freeStacks.isEmpty())
         takeBackStacks();
@@ -279,9 +279,9 @@ NEVER_INLINE ThreadStack* ThreadCarrier::tryChooseStack(Job job, bool mayShare)
         return nullptr;
     };
     // Microtasks and tasks have native frames below them, so they get a stack that no other fiber needs back.
-    if (job != Job::CallFunction)
+    if (fiber.job != Job::CallFunction)
         return tryTakeOwnStack(false) ?: mayShare ? tryShare() : nullptr;
-    return (Options::jsThreadStacksPerCarrier() ? tryShare() : nullptr) ?: tryTakeOwnStack(true);
+    return (Options::jsThreadStacksPerCarrier() ? tryShare() : nullptr) ?: tryTakeOwnStack(!fiber.wait);
 }
 
 ALWAYS_INLINE void ThreadCarrier::copyFramesAway(ThreadStack& stack)
@@ -398,12 +398,13 @@ ALWAYS_INLINE bool ThreadCarrier::tryPrepareStack(ThreadFiber& fiber)
     } else if (m_currentStack->isShared && !m_currentStack->numberOfFibers) {
         m_preparedStack = m_currentStack;
         return true;
-    } else if ((m_preparedStack = tryChooseStack(fiber.job))) [[likely]]
+    } else if ((m_preparedStack = tryChooseStack(fiber))) [[likely]]
         return true;
     else if (fiber.wait && m_currentStack != &m_nativeStack && !(m_current && (m_current->numberOfPins || hasNativeFrames()))) {
         // It has given up its own, and whoever has this one may be waiting for it.
         if (m_stackToReturn == m_currentStack)
             m_stackToReturn = nullptr;
+        m_freeStacks.removeFirst(m_currentStack);
         m_preparedStack = m_currentStack;
         return true;
     }
@@ -1733,15 +1734,35 @@ ALWAYS_INLINE uintptr_t ThreadCarrier::endWait(ThreadFiber& fiber, ThreadWait& w
     return std::exchange(wait.continuation, nullptr)(vm, wait);
 }
 
-auto ThreadCarrier::willWait(ThreadWait& wait) -> Switch
+#if OS(WINDOWS)
+void* SYSV_ABI ThreadCarrier::takeDetourOfWait(void* argument)
+{
+    auto& carrier = *static_cast<ThreadCarrier*>(argument);
+    void* stackPointer = carrier.m_detourOfWait(argument);
+    ThreadPlatform::willRunOn(*carrier.m_currentStack);
+    return stackPointer;
+}
+#endif
+
+UGPRPair SYSV_ABI ThreadCarrier::willWait(ThreadWait& wait)
 {
     assumeThreadsEnabledIs<true>();
     auto& fiber = static_cast<ThreadFiber&>(*wait.parker);
-    didCheckException(*fiber.carrier->m_vm);
-    return fiber.carrier->beginWait(fiber, wait);
+    ThreadCarrier& carrier = *fiber.carrier;
+    didCheckException(*carrier.m_vm);
+    auto [stackPointer, detour] = carrier.beginWait(fiber, wait);
+#if OS(WINDOWS)
+    if ((carrier.m_detourOfWait = detour)) {
+        ThreadPlatform::willRunOn(carrier.m_nativeStack);
+        return encodeResult(stackPointer, reinterpret_cast<void*>(takeDetourOfWait));
+    }
+    if (stackPointer)
+        ThreadPlatform::willRunOn(*carrier.m_currentStack);
+#endif
+    return encodeResult(stackPointer, reinterpret_cast<void*>(detour));
 }
 
-uintptr_t ThreadCarrier::didWait(ThreadWait& wait)
+uintptr_t SYSV_ABI ThreadCarrier::didWait(ThreadWait& wait)
 {
     assumeThreadsEnabledIs<true>();
     auto& fiber = static_cast<ThreadFiber&>(*wait.parker);
@@ -1753,9 +1774,12 @@ JSC_WAITING_FUNCTION void enterThreadWait()
 {
     __asm__(
 #if CPU(X86_64)
+        JSC_ASM_ON_WINDOWS(".seh_proc %P[self]")
         "    pushq %%rbp\n"
+        JSC_ASM_ON_WINDOWS(".seh_pushreg %%rbp")
         "    movq %%rsp, %%rbp\n"
         "    subq %[size], %%rsp\n"
+        JSC_ASM_ON_WINDOWS(".seh_stackalloc %c[size]\n.seh_endprologue")
         "    movq $0, %c[continuation](%%rsp)\n"
         "    movq %%rsp, %%rcx\n"
         "    callq *%%r11\n"
@@ -1769,16 +1793,20 @@ JSC_WAITING_FUNCTION void enterThreadWait()
         "    movq %c[carrier](%%rdi), %%rcx\n"
         "    addq %[stackPointer], %%rdi\n"
         "    movq %%rax, %%rsi\n"
-        "    callq jscSwitchStacks\n"
+        "    callq " SYMBOL_STRING(jscSwitchStacks) "\n"
         "1:  movq %%rsp, %%rdi\n"
         "    callq %P[didWait]\n"
         "    cmpq $0, %c[continuation](%%rsp)\n"
         "    jne 0b\n"
-        "2:  leave\n"
+        "2:  addq %[size], %%rsp\n"
+        "    popq %%rbp\n"
         "    retq\n"
 #else
+        JSC_ASM_ON_WINDOWS(".seh_proc %[self]")
         "    stp x29, x30, [sp, #-16]!\n"
+        JSC_ASM_ON_WINDOWS(".seh_save_fplr_x 16")
         "    mov x29, sp\n"
+        JSC_ASM_ON_WINDOWS(".seh_set_fp\n.seh_endprologue")
         "    sub sp, sp, #%c[size]\n"
         "    str xzr, [sp, #%c[continuation]]\n"
         "    mov x3, sp\n"
@@ -1798,13 +1826,18 @@ JSC_WAITING_FUNCTION void enterThreadWait()
         "    bl %[didWait]\n"
         "    ldr x9, [sp, #%c[continuation]]\n"
         "    cbnz x9, 0b\n"
-        "2:  mov sp, x29\n"
+        "2:\n"
+        JSC_ASM_ON_WINDOWS(".seh_startepilogue")
+        "    mov sp, x29\n"
+        JSC_ASM_ON_WINDOWS(".seh_set_fp")
         "    ldp x29, x30, [sp], #16\n"
+        JSC_ASM_ON_WINDOWS(".seh_save_fplr_x 16\n.seh_endepilogue")
         "    ret\n"
 #endif
+        JSC_ASM_ON_WINDOWS(".seh_endproc")
         :
         : [size] "i"(sizeof(ThreadWait)), [continuation] "i"(OBJECT_OFFSETOF(ThreadWait, continuation)), [parker] "i"(OBJECT_OFFSETOF(ThreadWait, parker)), [carrier] "i"(OBJECT_OFFSETOF(ThreadFiber, carrier)),
-        [stackPointer] "i"(OBJECT_OFFSETOF(ThreadFiber, stackPointer)), [willWait] "X"(ThreadCarrier::willWait), [didWait] "X"(ThreadCarrier::didWait));
+        [stackPointer] "i"(OBJECT_OFFSETOF(ThreadFiber, stackPointer)), [willWait] "X"(ThreadCarrier::willWait), [didWait] "X"(ThreadCarrier::didWait), [self] "X"(enterThreadWait));
 }
 
 #else
@@ -2049,13 +2082,15 @@ ALWAYS_INLINE void ThreadCarrier::didCallCompiledFunction(JSThread* thread, JSVa
     m_member->realmState->asyncContextData->putInternalField(vm, 0, jsUndefined());
 }
 
-void ThreadCarrier::didReturnFromMovedFunction(EncodedJSValue value)
+void SYSV_ABI ThreadCarrier::didReturnFromMovedFunction(EncodedJSValue value)
 {
     ThreadCarrier& carrier = of(*VMGroup::currentVM());
     carrier.didCallCompiledFunction(carrier.m_current->threadOfJob, JSValue::decode(value));
     carrier.m_current->job = Job::EndFunction;
-    ThreadStack& stack = *carrier.m_currentStack;
-    ThreadPlatform::switchStacks(nullptr, stack, stack.origin, { &stack, [](void* carrier) -> void* { runFibers(static_cast<ThreadCarrier*>(carrier)); }, &carrier });
+    auto beginAnew = [](void* carrier) {
+        return ThreadPlatform::makeFirstFrame(*static_cast<ThreadCarrier*>(carrier)->m_currentStack, runFibers, carrier);
+    };
+    ThreadPlatform::switchStacks(nullptr, *carrier.m_currentStack, ThreadPlatform::stackPointerForDetour(carrier.m_nativeStackPointer), { &carrier.m_nativeStack, beginAnew, &carrier });
     RELEASE_ASSERT_NOT_REACHED();
 }
 
@@ -2141,7 +2176,7 @@ NEVER_INLINE void ThreadCarrier::finishTurnOfNested(JSThread* thread)
 {
     ThreadFiber& fiber = createFiber(Job::FinishTurn, thread);
     willLeaveFiberThatStays();
-    if ((m_preparedStack = tryChooseStack(fiber.job, false))) [[likely]] {
+    if ((m_preparedStack = tryChooseStack(fiber, false))) [[likely]] {
         makeReady(*m_current);
         return switchTo(fiber, &m_current->stackPointer);
     }
@@ -2548,7 +2583,7 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::runJob(ThreadFiber& fiber)
             fiber.job = Job::FinishTurn;
             if (fiber.stack->numberOfFibers > 1) {
                 leaveStack(fiber);
-                m_preparedStack = tryChooseStack(fiber.job) ?: m_currentStack;
+                m_preparedStack = tryChooseStack(fiber) ?: m_currentStack;
                 return &fiber;
             }
         }

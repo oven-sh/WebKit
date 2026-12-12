@@ -40,7 +40,7 @@ public:
 
     ThreadWait& wait() const { return *std::bit_cast<ThreadWait*>(m_begin + sizeof(ThreadPlatform::SavedRegisters) + m_distance); }
     // Up to the entry into the VM.
-    size_t size() const { return std::bit_cast<uint8_t*>(wait().topEntryFrame) + sizeof(CallerFrameAndPC) - m_begin; }
+    size_t size() const { return std::bit_cast<uint8_t*>(wait().topEntryFrame) + sizeof(CallerFrameAndPC) + ThreadPlatform::zerosAboveMovedFrames - m_begin; }
 
     struct Freedom {
         bool mayChangeVM { false };
@@ -97,9 +97,26 @@ ALWAYS_INLINE auto ThreadCarrier::ParkedFrames::freedom() const -> Freedom
     return { };
 }
 
+// Windows unwinds from the instruction in front of a return address, which has to lie behind the prologue.
+#if OS(WINDOWS)
+static constexpr size_t offsetOfReturnFromMovedFunction = isARM64() ? 8 : 1;
+#else
+static constexpr size_t offsetOfReturnFromMovedFunction = 0;
+#endif
+
 JSC_WAITING_FUNCTION void ThreadCarrier::returnFromMovedFunction()
 {
-#if HAVE(JS_THREAD_MIGRATION) && CPU(X86_64)
+#if HAVE(JS_THREAD_MIGRATION) && OS(WINDOWS)
+    __asm__(
+#if CPU(X86_64)
+        ".seh_proc %P1\n.seh_handler %P2, @except\n.seh_endprologue\nnop\n"
+        "movq %%rax, %%rdi\ncallq %P0\nud2\n"
+#else
+        ".seh_proc %1\n.seh_handler %2, @except\nstp xzr, xzr, [sp, #-16]!\n.seh_save_fplr_x 16\n.seh_endprologue\nnop\n"
+        "bl %0\nbrk #1\n"
+#endif
+        ".seh_endproc" : : "X"(didReturnFromMovedFunction), "X"(returnFromMovedFunction), "X"(ThreadPlatform::handleExceptionOfMovedFrames));
+#elif HAVE(JS_THREAD_MIGRATION) && CPU(X86_64)
     __asm__("movq %%rax, %%rdi\ncallq %P0\nud2" : : "X"(didReturnFromMovedFunction));
 #elif HAVE(JS_THREAD_MIGRATION)
     __asm__("mov x30, #0\nb %0" : : "S"(didReturnFromMovedFunction));
@@ -109,7 +126,9 @@ JSC_WAITING_FUNCTION void ThreadCarrier::returnFromMovedFunction()
 // The frame of tryCallCompiledFunction() is of the first carrier and the first stack.
 ALWAYS_INLINE void ThreadCarrier::ParkedFrames::leaveCaller() const
 {
-    at<CallerFrameAndPC>(wait().topEntryFrame) = { nullptr, std::bit_cast<void*>(&returnFromMovedFunction) };
+    at<CallerFrameAndPC>(wait().topEntryFrame) = { nullptr, reinterpret_cast<uint8_t*>(returnFromMovedFunction) + offsetOfReturnFromMovedFunction };
+    for (size_t offset = 0; offset != ThreadPlatform::zerosAboveMovedFrames; offset += sizeof(void*))
+        at<void*>(wait().topEntryFrame, sizeof(CallerFrameAndPC) + offset) = nullptr;
     at<CallFrame*>(recordOf(wait().topEntryFrame), OBJECT_OFFSETOF(VMEntryRecord, m_prevTopCallFrame)) = nullptr;
 #if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
     wait().topExceptionScope = nullptr;
@@ -309,6 +328,11 @@ bool ThreadCarrier::tryLendStack(ThreadFiber& fiber)
         stack.wasShared = m_sharedStacks.removeFirst(&stack);
     else
         removeRecent(m_residentStacks, stack);
+    if (ThreadPlatform::commitsStacks && stack.isResident && !fiber.isWoken && m_released.size >= 4) {
+        stack.isResident = false;
+        stack.lastStackTop = stack.occupant ? stack.occupant->stackPointer : stack.origin;
+        ThreadPlatform::decommitBelow(stack, stack.lastStackTop);
+    }
     if (!stack.lender) {
         stack.lender = this;
         ++m_numberOfLentStacks;
@@ -337,7 +361,7 @@ void ThreadCarrier::takeBackStacks()
     for (ThreadStack* stack : m_released.returnedStacks) {
         stack->lender = nullptr;
         --m_numberOfLentStacks;
-        stack->isShared = std::exchange(stack->wasShared, false);
+        stack->isShared = std::exchange(stack->wasShared, false) && (stack->isResident || !ThreadPlatform::commitsStacks);
         (stack->isShared ? m_sharedStacks : m_freeStacks).append(stack);
         if (stack->isShared)
             stack->isResident = true;
@@ -353,6 +377,9 @@ bool ThreadCarrier::tryLetGoOf(ThreadFiber& fiber)
 {
     ASSERT(m_pool.m_group.isRunning(*m_vm));
     if (!fiber.wait || &fiber == m_current || !(fiber.isWoken || fiber.isParked) || m_member->isTerminated.load())
+        return false;
+    // There may be no other carrier of its realm to take it.
+    if (m_pool.m_hasSeveralRealms)
         return false;
     ParkedFrames frames { fiber };
     JSThread* thread = frames.wait().thread;
