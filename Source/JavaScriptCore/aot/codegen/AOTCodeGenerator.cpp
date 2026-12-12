@@ -120,7 +120,6 @@ GenerationResult CodeGenerator::run()
     m_storesThatLeftBarriers.clearAll();
     m_storesWithLaterOrderWord.clearAll();
     m_lastFirstStores.shrink(0);
-    m_regionsAtHeads.shrink(0);
     m_carriedSubstrings.shrink(0);
     m_hasKeysAskedTwice = false;
     orderBlocks();
@@ -128,9 +127,12 @@ GenerationResult CodeGenerator::run()
     followNumbersOutOfBytes();
     lookForCarriedSums();
     createPhis();
+    m_regionsAtHeads.shrink(0);
     if (unit().role == CodeRole::CoroutineBody && code().hasSuspensions()) {
         m_keepsValuesInHeapFrame = emitter<SavedFrameEmitter>().layOutHeapFrame();
         m_looksBehindEachOperation |= m_keepsValuesInHeapFrame;
+        if (m_keepsValuesInHeapFrame)
+            findSuspensionFreeRegions();
     }
 
     if (code().hasLoops() && code().opcodesOfValues().contains(Opcode::IsElementPresent) && code().opcodesOfValues().contains(Opcode::IsPristine))
@@ -2438,6 +2440,13 @@ uint32_t CodeGenerator::suspensionFreeRegionAt(const OperationContext& context)
     return region ? region : m_regionsAtHeads[block];
 }
 
+bool CodeGenerator::mayReadNonOperand(ValueID id)
+{
+    if (!m_keepsValuesInHeapFrame || code().isConstant(id))
+        return true;
+    return m_operation && emitter<SavedFrameEmitter>().isAvailableIn(id, m_operation->block());
+}
+
 void CodeGenerator::findLoopCarriedTables()
 {
     m_loopCarriedTables.shrink(0);
@@ -3191,12 +3200,15 @@ ValueID CodeGenerator::sumBoxedBySlow(const Operation& box) const
     if (operation.block() != block || code().useCountOf(sum) != 1)
         return { };
 
+    ValueID user = code().onlyUserOf(sum);
     bool someTermLiesBoxed = false;
     auto isTerm = [&](ValueID id) {
         const Operation& term = code().at(id);
         if (code().isConstant(id))
             return term.opcode == Opcode::Integer && isRepresentableAs<int32_t>(term.integer());
         if (term.block() != block || code().useCountOf(id) != 1)
+            return false;
+        if (m_keepsValuesInHeapFrame && suspensionFreeRegionOf(id) != suspensionFreeRegionOf(user))
             return false;
         if (term.opcode == Opcode::Parameter && isCarriedBoxed(id)) {
             someTermLiesBoxed = true;
@@ -3261,6 +3273,8 @@ bool CodeGenerator::isRemainderOfBox(ValueID id) const
     const Operation& unboxing = code().at(dividend);
     bool isUnboxed = unboxing.opcode == Opcode::Unbox && (unboxing.representation == Representation::Double || unboxing.representation == Representation::OptionalDouble) && unboxing.block() == remainder.block() && code().useCountOf(dividend) == 1;
     if (!isUnboxed || representationOf(unboxing.valueOperand()) != Representation::JSValue || isCarriedUnboxed(unboxing.valueOperand()))
+        return false;
+    if (m_keepsValuesInHeapFrame && suspensionFreeRegionOf(dividend) != suspensionFreeRegionOf(id))
         return false;
     const Type& boxed = typeOf(unboxing.valueOperand());
     if (!(boxed.primitives & Primitive::Integer) || !boxed.hasOnlyPrimitives(Primitive::NumberWithoutFraction | Primitive::UndefinedOrNull))
@@ -6712,8 +6726,9 @@ void CodeGenerator::layOutTurns(const CountedLoop& loop)
     });
     m_optionalNumbersLeaveAtHoles = loop.holesLeaveTurns && (!loop.carriesJoinedValue || onlyComparesInt32s);
     m_asksElementsBehindTurns = loop.holesLeaveTurns && !loop.storesIntoLists && std::ranges::all_of(turn, [&](BlockID block) {
-        return code().at(block).terminator.kind == TerminatorKind::Jump && std::ranges::all_of(code().valuesOf(block), [&](ValueID read) {
-            return opcodeOf(read) != Opcode::GetArrayElement || !code().at(read).readsHoleAsNaN() || isTermOfSumOfElements(read);
+        return code().at(block).terminator.kind == TerminatorKind::Jump && std::ranges::all_of(code().valuesOf(block), [&](ValueID value) {
+            bool mayWriteOverBigInt = BigIntValues::isArithmetic(code().at(value)) && typeOf(value).primitives & Primitive::BigInt;
+            return !mayWriteOverBigInt && (opcodeOf(value) != Opcode::GetArrayElement || !code().at(value).readsHoleAsNaN() || isTermOfSumOfElements(value));
         });
     });
     if (!loop.listsAskedForKind.isEmpty())

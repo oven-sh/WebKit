@@ -1821,11 +1821,13 @@ void findHashedSlot(StubAssembler& jit, SlotAccess access, const HashedProbeRegi
     jit.mul32(TrustedImm32(static_cast<int32_t>(HashedSlot::structureMultiplier)), r.structureID, r.header);
     jit.urshift32(TrustedImm32(HashedSlot::structureHashShift), r.header);
     if (isX86_64()) {
-        jit.x86Lea32(BaseIndex(r.header, r.uid, static_cast<CCallHelpers::Scale>(HashedSlot::uidHashShift)), r.entry);
+        jit.x86Lea32(BaseIndex(r.header, r.uid, static_cast<CCallHelpers::Scale>(HashedSlot::uidHashShift), static_cast<int32_t>(HashedSlot::offsetForAccess(access))), r.entry);
         jit.and64(Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.hashedSlotOffsetMask)), r.entry);
         jit.loadPtr(Address(instanceGPR, offsetOfTable), r.scratch);
     } else {
         jit.addLeftShift32(r.header, r.uid, TrustedImm32(HashedSlot::uidHashShift), r.entry);
+        if (access != SlotAccess::Read)
+            jit.add32(TrustedImm32(static_cast<int32_t>(HashedSlot::offsetForAccess(access))), r.entry);
         jit.loadPair64(instanceGPR, TrustedImm32(offsetOfTable), r.scratch, r.header);
         jit.and64(r.header, r.entry);
     }

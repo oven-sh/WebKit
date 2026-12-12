@@ -1192,9 +1192,25 @@ Boxed OperatorEmitter::sumOfBoxedNumbers(ArithmeticOperator op, Operand left, co
     RELEASE_ASSERT(op == ArithmeticOperator::Add || op == ArithmeticOperator::Sub);
     RELEASE_ASSERT(left.is<Boxed>() || right.is<Boxed>());
     ConversionEmitter& conversions = emitter<ConversionEmitter>();
+    auto isWiderThanInt32 = [](Operand operand) {
+        return !operand.is<Boxed>() && !operand.is<Word32>();
+    };
+    auto integerBehind = [](Operand operand) -> std::optional<Integer> {
+        if (operand.is<Integer>())
+            return operand.as<Integer>();
+        LValue number = operand.value;
+        return number->opcode() == Machine::IToD && number->child(0)->type() == Machine::Int64 ? std::optional(Integer(number->child(0))) : std::nullopt;
+    };
+    auto wordOfWideTerm = [&](Operand operand) {
+        std::optional<Integer> integer = integerBehind(operand);
+        return integer ? low32(*integer) : conversions.truncateToWord(operand.as<Number>());
+    };
     auto int32Of = [&](Operand operand) {
+        if (isWiderThanInt32(operand))
+            return signExtended(wordOfWideTerm(operand));
         return signExtended(operand.is<Boxed>() ? int32InBox(operand.as<Boxed>()) : operand.as<Word32>());
     };
+    bool hasWideTerm = isWiderThanInt32(left) || isWiderThanInt32(right);
     Boxed tested = left.is<Boxed>() ? left.as<Boxed>() : right.as<Boxed>();
     if (left.is<Boxed>() && right.is<Boxed>())
         tested = Boxed(m_out.bitAnd(left.value, right.value));
@@ -1203,6 +1219,12 @@ Boxed OperatorEmitter::sumOfBoxedNumbers(ArithmeticOperator op, Operand left, co
     LBasicBlock numberCase = newBlock();
     Join<Boxed> join(m_out);
     Condition areInt32 = isInt32(tested);
+    for (Operand operand : { left, right }) {
+        if (!isWiderThanInt32(operand))
+            continue;
+        Word32 word = wordOfWideTerm(operand);
+        areInt32 = logicalAnd(areInt32, integerBehind(operand) ? equal(signExtended(word), *integerBehind(operand)) : equal(conversions.bitsOf(toNumber(word)), conversions.bitsOf(operand.as<Number>())));
+    }
     ScopeFork fork = m_out.forkScope();
     m_out.branch(areInt32.value(), normalEdge(int32Case), unlikelyEdge(numberCase));
 
@@ -1218,8 +1240,10 @@ Boxed OperatorEmitter::sumOfBoxedNumbers(ArithmeticOperator op, Operand left, co
         m_out.branch(isNumber(check.value).value(), normalEdge(holdsNumber), check.failing);
         m_out.appendTo(holdsNumber);
     }
-    bool oneAloneWasAsked = left.is<Boxed>() != right.is<Boxed>();
+    bool oneAloneWasAsked = !hasWideTerm && left.is<Boxed>() != right.is<Boxed>();
     auto numberIn = [&](Operand operand, const Type& type) {
+        if (operand.is<Integer>())
+            return toNumber(operand.as<Integer>());
         if (!oneAloneWasAsked || !operand.is<Boxed>())
             return asNumber(operand, type);
         if (type.isNumber())

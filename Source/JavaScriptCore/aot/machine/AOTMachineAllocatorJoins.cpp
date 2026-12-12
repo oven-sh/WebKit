@@ -1811,28 +1811,23 @@ static bool isReadOnce(const Liveness& liveness, const Operation* value)
 
 std::span<const SpillIndex> Allocator::findSpillsThatPhisAreOnlyHandedOnTo(const Block* target)
 {
-    constexpr size_t fewPhis = 16;
     const size_t numberOfPhis = target->phis().size();
     const Operation** handedOn = m_arena.allocateArray<const Operation*>(2 * numberOfPhis);
     const Operation** takers = handedOn + numberOfPhis;
-    auto notePlacesHandedOn = [&] {
-        if (numberOfPhis <= fewPhis)
+    auto noteUpsilonsOf = [&](const Block* block) {
+        if (m_phisThatValuesAreHandedOnTo.empty()) {
+            size_t numberOfOperations = m_order.mostOperations();
+            m_phisThatValuesAreHandedOnTo = { m_arena.allocateArray<Operation*>(numberOfOperations), numberOfOperations };
+            std::ranges::fill(m_phisThatValuesAreHandedOnTo, nullptr);
+            m_blocksWithNotedUpsilons = BitSpan::create(m_arena, m_order.mostBlocks());
+        }
+        if (m_blocksWithNotedUpsilons.get(block->index()))
             return;
-        if (m_placesHandedOn.empty()) {
-            size_t numberOfOperations = m_proc.numberOfOperations();
-            m_placesHandedOn = { m_arena.allocateArray<uint32_t>(numberOfOperations), numberOfOperations };
-            std::ranges::fill(m_placesHandedOn, 0);
+        m_blocksWithNotedUpsilons.set(block->index());
+        for (const Operation* upsilon : block->upsilons()) {
+            if (uint32_t index = upsilon->valueHandedOn()->index(); index < m_phisThatValuesAreHandedOnTo.size())
+                m_phisThatValuesAreHandedOnTo[index] = upsilon->phi();
         }
-        for (size_t place = 0; place < numberOfPhis; ++place) {
-            if (handedOn[place])
-                m_placesHandedOn[handedOn[place]->index()] = static_cast<uint32_t>(place);
-        }
-    };
-    auto placeHandedOn = [&](const Operation* value) -> size_t {
-        if (numberOfPhis <= fewPhis)
-            return std::find(handedOn, handedOn + numberOfPhis, value) - handedOn;
-        size_t place = value->index() < m_placesHandedOn.size() ? m_placesHandedOn[value->index()] : numberOfPhis;
-        return place < numberOfPhis && handedOn[place] == value ? place : numberOfPhis;
     };
     bool someIsHandedOn = false;
     for (size_t index = 0; index < numberOfPhis; ++index) {
@@ -1841,15 +1836,28 @@ std::span<const SpillIndex> Allocator::findSpillsThatPhisAreOnlyHandedOnTo(const
         handedOn[index] = mayBeHandedOn ? phi : nullptr;
         someIsHandedOn |= mayBeHandedOn;
     }
+    auto findBlockOfLastRead = [&](const Block* from) -> const Block* {
+        Position lastRead = 0;
+        for (size_t index = 0; index < numberOfPhis; ++index) {
+            if (handedOn[index])
+                lastRead = std::max(lastRead, m_liveness.use(m_liveness.of(handedOn[index]).firstUse).position);
+        }
+        const BlockPlace& place = m_order.of(from);
+        return lastRead < place.head ? from : m_order.blocksInOrder()[findPlaceOfBlockAtPosition(m_order, lastRead, place.orderIndex)];
+    };
     const Block* block = target;
-    for (unsigned stepsLeft = 8; someIsHandedOn && stepsLeft && block->last()->isUnconditionalJump() && !m_order.of(block).isRare(); --stepsLeft) {
+    for (unsigned stepsLeft = 8; someIsHandedOn && stepsLeft && !m_order.of(block).isRare(); --stepsLeft) {
+        if (!block->last()->isUnconditionalJump()) {
+            block = findBlockOfLastRead(block);
+            if (!block->last()->isUnconditionalJump() || m_order.of(block).isRare())
+                break;
+        }
         const Block* next = block->successor(0).block();
-        std::fill_n(takers, numberOfPhis, nullptr);
-        notePlacesHandedOn();
-        for (const Operation* upsilon : block->upsilons()) {
-            size_t place = placeHandedOn(upsilon->valueHandedOn());
-            if (place != numberOfPhis && upsilon->phi()->owner() == next && upsilon->phi()->type() == handedOn[place]->type() && valueMayShareSpill(*this, upsilon->phi()))
-                takers[place] = upsilon->phi();
+        noteUpsilonsOf(block);
+        for (size_t index = 0; index < numberOfPhis; ++index) {
+            const Operation* phi = handedOn[index];
+            const Operation* taker = phi ? m_phisThatValuesAreHandedOnTo[phi->index()] : nullptr;
+            takers[index] = taker && taker->owner() == next && taker->type() == phi->type() && valueMayShareSpill(*this, taker) ? taker : nullptr;
         }
         if (m_heads[next->index()].isSet()) {
             for (const RegisterBinding& binding : m_heads[next->index()].bindings()) {
@@ -2252,7 +2260,7 @@ void Allocator::fixHeadOf(Block* targetOfEdge, Block* blockOfEdge, const BlockPl
                 m_phisInSpills[shared]->append(m_arena, phi);
             };
             std::span<const SpillIndex> spillsHandedOnTo;
-            if (kind != KindOfHeadBeingFixed::PlainButRare && !head.isRare && !isInRareRegion() && target->last()->isUnconditionalJump() && askWhetherEdgesMayWritePhis())
+            if (kind != KindOfHeadBeingFixed::PlainButRare && !head.isRare && !isInRareRegion() && (target->last()->isUnconditionalJump() || place.loop != noLoop) && askWhetherEdgesMayWritePhis())
                 spillsHandedOnTo = findSpillsThatPhisAreOnlyHandedOnTo(target);
             for (size_t index = 0; index < numberOfPhis; ++index) {
                 Operation* phi = phis[index];

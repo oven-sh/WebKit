@@ -423,7 +423,9 @@ public:
     void findBlocksThatLeadToReadsOf(const Operation* value, uint32_t firstBlock);
     uint32_t firstBlockOnWaysFrom(const Block*, const Operation* value);
     bool isReadOnSomeWayFromHeadOf(const Operation* value, const Block*);
-    bool dominatesSomeReadBelowDefinitionOf(const Block*, const Operation* value);
+    bool isReadBehindHeadByDominators(const Operation* value, const Block*);
+    const Block* highestDominatorThatDoesNotDominate(const Block*, const Block* other);
+    void placeBlocksInDominatorTree();
 
     void enterRareRegion(uint32_t region);
     void leaveRareRegion();
@@ -516,6 +518,14 @@ public:
         uint32_t last { 0 };
     };
     ArenaVector<NumbersOfDominatedBlocks> m_numbersOfDominatedBlocks;
+    struct PlaceInDominatorTree {
+        const Block* dominator { nullptr };
+        const Block* dominatorFartherUp { nullptr };
+        const Block* headOfLoopAround { nullptr };
+        uint32_t depth { 0 };
+    };
+    ArenaVector<PlaceInDominatorTree> m_placesInDominatorTree;
+    bool m_someCycleLacksDominatingHead { false };
     struct NumbersOfReadingBlocks {
         uint32_t least { 0 };
         uint32_t greatest { 0 };
@@ -558,7 +568,8 @@ public:
     PhisInSpill& phisInSpill(SpillIndex);
     SpillIndex findSpillOfDeadSource(const Operation* phi);
     std::span<const SpillIndex> findSpillsThatPhisAreOnlyHandedOnTo(const Block*);
-    std::span<uint32_t> m_placesHandedOn;
+    std::span<Operation*> m_phisThatValuesAreHandedOnTo;
+    BitSpan m_blocksWithNotedUpsilons;
     void letEdgesWritePhi(Operation* phi, SpillIndex, const BlockPlace& placeOfHead);
     ArenaVector<Reg> m_hints;
     ArenaVector<Position> m_knownReadsOutsideRareRegions;

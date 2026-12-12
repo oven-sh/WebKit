@@ -471,7 +471,12 @@ static void emitLengthAtSite(StubAssembler& jit, std::optional<int32_t> asked, L
     Jump isNoView = jit.branch32(CCallHelpers::AboveOrEqual, key, TrustedImm32(NumberOfTypedArrayTypesExcludingDataView));
     Jump isAsItsClassMakesIt = jit.branchTest8(CCallHelpers::NonZero, Address(receiver, JSCell::typeInfoFlagsOffset()), TrustedImm32(IsPristine));
     jit.load32(Address(receiver, JSCell::structureIDOffset()), key);
-    goesOn.append(jit.branch32(CCallHelpers::NotEqual, key, Address(instanceGPR, Instance::offsetOfReceiverStructureID(Receiver::Buffer))));
+    Jump isBuffer = jit.branch32(CCallHelpers::Equal, key, Address(instanceGPR, Instance::offsetOfReceiverStructureID(Receiver::Buffer)));
+    jit.urshift32(key, TrustedImm32(PropertyCacheWords::shiftOfPlaceOfStructureBelowBuiltinClass), scratch);
+    jit.and32(TrustedImm32(PropertyCacheWords::numberOfTypedArraySubclassStructures - 1), scratch);
+    jit.load32(BaseIndex(instanceGPR, scratch, CCallHelpers::TimesFour, AOT_INSTANCE_OFFSET(propertyCaches.typedArraySubclassStructures)), scratch);
+    goesOn.append(jit.branch32(CCallHelpers::NotEqual, key, scratch));
+    isBuffer.link(&jit);
     isAsItsClassMakesIt.link(&jit);
     goesOn.append(jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(builtins.someClassOfViewsWasWrittenAbove))));
     if (jit.options().checksWalk) {
