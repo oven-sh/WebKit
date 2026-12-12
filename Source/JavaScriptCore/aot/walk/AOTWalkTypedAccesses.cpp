@@ -2948,12 +2948,29 @@ static void askAgainGuardsAboveReceiversForTypedAccess(Walker& walker, const Rec
     walker.askGuardsAgainWhereTheyAreLeanedOn(remembered.span(), origin);
 }
 
+static bool testOfOneClassShowedThatGuardHolds(const Walker& walker, const MemberConditionRecord& guard)
+{
+    if (guard.kind != MemberConditionKind::MemberUnchanged)
+        return false;
+    Reference test = walker.state().testOfGuardOfReads(guard.layout, guard.key, guard.side);
+    if (!test || !test.isValue())
+        return false;
+    const Operation& asked = walker.code().at(test.id());
+    if (asked.opcode != Opcode::AreMembersUnchanged && asked.opcode != Opcode::FindsDeclaredMember)
+        return false;
+    for (MemberConditionRecord condition : asked.conditions()) {
+        if (condition.kind != guard.kind || condition.layout != guard.layout || condition.side != guard.side || liesInThread(condition.key))
+            return false;
+    }
+    return true;
+}
+
 void checkGuardsThatAreRemembered(Walker& walker, std::span<const MemberConditionRecord> remembered, Origin origin)
 {
     if (!walker.checksProofs() || remembered.empty() || walker.isUnreachable())
         return;
     bool someMayNotHaveBegun = std::ranges::any_of(remembered, [&](const MemberConditionRecord& condition) {
-        return walker.program().at(condition.layout).has(LayoutFlags::IsConstructorFunction) && !walker.state().guardsHaveBegun(condition.layout);
+        return walker.program().at(condition.layout).has(LayoutFlags::IsConstructorFunction) && !walker.state().guardsHaveBegun(condition.layout) && !testOfOneClassShowedThatGuardHolds(walker, condition);
     });
     if (someMayNotHaveBegun)
         return;
