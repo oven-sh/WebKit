@@ -774,6 +774,8 @@ operations are optimized as in a program without threads, and so are shared ones
 - **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second
   might find a value of another type. A loop with a shared operation is at most unrolled. A test that a slot holds its declared type loads the
   slot for the read behind it (`loadsSlotOnce()`), and the unit is compiled closed if anything comes between the two.
+- **Arithmetic outside loops.** Each element is read [without the lock](#elements), where the program reads it, and gives NaN unless it is a number in the vector. Then the
+  statements since the last store run as written, and the values that were read are dropped. A store is made where it stands.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
   Variables that hold views of one buffer share a mirror only if they are `Confined`.
@@ -818,6 +820,9 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   (`Bursts::isUnpublishedUpTo()`). Its room is reserved before the first list is held, by a guess at the length of the source. A turn that finds no room goes to the generic copy.
 - **Stores** are made in their turn and never undone. One that the walk would undo is made behind the turn's last test instead, and the lists that are read in
   between must then be other lists, unless the two positions are a constant apart.
+- **Counting.** A loop that asks `i < n` runs up to the nearer of `n` and its next pause, so a turn pays nothing. Another with a counter compares that with a word
+  of the `Instance`, and the rest count down there. A pause enters the loop anew. A counter that cannot get to a pause needs none.
+- **Fields that may be deleted** are read, but not stored to. The read takes the word that its test has loaded, so it is one load, as outside a burst.
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
 
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that

@@ -983,8 +983,21 @@ void SharedElementEmitter::generate(const ValueContext& value)
             return select(isNotEmpty(element), element, undefined());
         });
     } else if (opcode == Opcode::GetDoubleIndex) {
-        Boxed element = findElementInLine(value, value->arrayOperand());
-        defineElement(value, select(isNumber(element), element, boxedConstant(jsNaN())));
+        OperandJoin join(m_out, value.representation());
+        if (value.representation() == Representation::Double && readsElementInLine(value, value->arrayOperand(), value->positionOperand())) {
+            LBasicBlock isOther = newBlock();
+            LBasicBlock asksStub = newBlock();
+            const auto place = cellAndIndexOrElse(value, value->arrayOperand(), value->positionOperand(), asksStub);
+            join.add(Operand(Representation::Double, m_out.bitCast(loadElementOrElse(SharedVector::Doubles, place, isOther, true), Machine::Double)));
+            m_out.appendTo(isOther);
+            Boxed boxed(loadElementOrElse(SharedVector::Boxed, place, asksStub, true));
+            branchUnless(isNumber(boxed), asksStub);
+            join.add(emitter<ConversionEmitter>().unbox(boxed, typeOf(value.id()), Representation::Double));
+            m_out.appendTo(asksStub);
+        }
+        Boxed element = findElement(value, value->arrayOperand());
+        join.add(emitter<ConversionEmitter>().unbox(select(isNumber(element), element, boxedConstant(jsNaN())), typeOf(value.id()), value.representation()));
+        define(value, join.finish());
     } else if (opcode == Opcode::GetArrayLength)
         generateLength(value);
     else if (opcode == Opcode::SetArrayLength)
@@ -1188,6 +1201,8 @@ bool SharedElementEmitter::loadsSlotOnce(const ValueContext& value)
 {
     if (!generator().procedure().loadsMayRace() || (value.opcode() != Opcode::GetSlot && value.opcode() != Opcode::IsSlotFilled))
         return false;
+    if (m_code.bursts() && value->hasSharedMark() && !testsItsOwnGuess(m_code.at(value.id())) && isDeletedInSightAndReadInOneLoad(m_program, m_facts, m_plan, membersOf(types(), value->receivers()), value->key()))
+        return true;
     return value->holdsDeclaredType() && isSharedInSomeReceiver(m_program, m_facts, m_plan, membersOf(types(), value->receivers()), value->key());
 }
 
