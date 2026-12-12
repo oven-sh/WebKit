@@ -231,6 +231,9 @@ ALWAYS_INLINE void spinLoopPause(unsigned count)
     }
 }
 
+// Whether plain loads may pass loads, and plain stores pass stores, as other cores see them.
+constexpr bool hasWeakMemoryOrder = !isX86();
+
 // Between initializing something and storing the pointer by which other threads find it.
 ALWAYS_INLINE void publicationFence()
 {

@@ -622,6 +622,8 @@ static JSValue getByVal(Instance* instance, JSValue base, JSValue property)
             JSObject* object = asObject(base);
             if (JSValue result = object->tryGetIndexQuickly(*index))
                 return result;
+            if (object->type() == ProxyObjectType && *index < NumericStrings::cacheSize)
+                vm.numericStrings.addJSString(vm, static_cast<int>(*index));
             if (threadsEnabled()) [[unlikely]]
                 RELEASE_AND_RETURN(scope, base.get(globalObject, *index));
             Structure* structure = object->structure();
@@ -629,8 +631,6 @@ static JSValue getByVal(Instance* instance, JSValue base, JSValue property)
                 return jsUndefined();
             if (isPlainObjectBelowNoIndexedProperties(structure))
                 return jsUndefined();
-            if (object->type() == ProxyObjectType && *index < NumericStrings::cacheSize)
-                vm.numericStrings.addJSString(vm, static_cast<int>(*index));
         }
         RELEASE_AND_RETURN(scope, base.get(globalObject, *index));
     }
@@ -724,7 +724,8 @@ static void cacheForwardingHandler(Instance* instance, JSObject* handler)
         const Slot* slot = instance->state->propertyCaches->findByKey(structure, name->impl(), SlotAccess::Read);
         if (!slot || handler->structure() != structure)
             return;
-        if (slot->kind != Slot::Kind::Absent && (slot->kind != Slot::Kind::Field || !(slot->has(Slot::absentIsUndefined) || slot->has(Slot::emptySlotMayBeUndefined))))
+        // Another thread fills a field before the order word tells of it.
+        if (slot->kind != Slot::Kind::Absent && (threadsEnabled() || slot->kind != Slot::Kind::Field || !(slot->has(Slot::absentIsUndefined) || slot->has(Slot::emptySlotMayBeUndefined))))
             return;
     }
     ForwardingProxyHandlers::Entry& entry = instance->propertyCaches.forwardingProxyHandlers.entries[ForwardingProxyHandlers::offsetFor(structure->id().bits()) >> ForwardingProxyHandlers::sizeShift];
@@ -1631,6 +1632,20 @@ static ALWAYS_INLINE void resolveSubstringKeyOfSharedObject(Instance* instance, 
         instance->state->propertyCaches->tables().tryResolveToRememberedName(*static_cast<JSRopeString*>(asString(property)));
 }
 
+// A text that is no atom is the name of no property. One that comes again is made an atom, so that the stubs find it.
+static bool keyIsNameOfNothingIn(Instance* instance, JSValue base, JSValue property)
+{
+    resolveSubstringKeyOfSharedObject(instance, property);
+    if (!base.isObject() || !property.isString() || atomOfKey(property))
+        return false;
+    JSCell* key = property.asCell();
+    const JSCell*& lastKeyWithoutAtom = instance->state->propertyCaches->tables().lastKeyWithoutAtomLike(key);
+    if (nameOfKeyForLeaf(instance, key, lastKeyWithoutAtom == key ? KeyAtomization::Atomize : KeyAtomization::OnlyExisting).kind != KeyNameKind::HasNoAtom)
+        return false;
+    lastKeyWithoutAtom = key;
+    return hasOnlyOrdinaryLookupsOnChain(asObject(base));
+}
+
 static bool isSharedDictionary(JSValue base)
 {
     JSObject* object = base.getObject();
@@ -1683,8 +1698,11 @@ static ALWAYS_INLINE PropertyWalk::SharedLookup lookUpUnlessDueForFiling(Instanc
     if (!uid || uid->isSymbol() || !base.isCell() || (base.asCell()->type() != FinalObjectType && base.asCell()->type() != CompiledObjectType))
         return { };
     Structure* structure = base.asCell()->structure();
-    if (!structure->isUncacheableDictionary() && instance->state->propertyCaches->shouldFile(structure->id(), uid, SlotAccess::Read) && !findSlotOfSharedObject(instance, structure, uid, SlotAccess::Read))
+    if (!structure->isUncacheableDictionary() && instance->state->propertyCaches->shouldFile(structure->id(), uid, SlotAccess::Read) && !findSlotOfSharedObject(instance, structure, uid, SlotAccess::Read)) {
+        // For hasAndCache() and the leaf lookup, which ask again.
+        instance->propertyCaches.missIsDueForFiling = true;
         return { };
+    }
     return PropertyWalk::lookUpInSharedObject(*instance->state, asObject(base), uid, prototypes);
 }
 
@@ -1693,6 +1711,7 @@ static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedString
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
+    instance->propertyCaches.missIsDueForFiling = false;
     ++instance->propertyCaches.slowPathReadCount;
     if (RegExpObject* regExp = regExpIfNamesLastIndex(vm, base, uid))
         return regExp->getLastIndex();
@@ -1730,7 +1749,10 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* 
     vm.didSynchronizeWithOtherThreads();
     JSValue base = JSValue::decode(encodedBase);
     JSValue property = JSValue::decode(encodedProperty);
-    resolveSubstringKeyOfSharedObject(instance, property);
+    bool isAbsent = keyIsNameOfNothingIn(instance, base, property);
+    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    if (isAbsent)
+        OPERATION_RETURN(scope, JSValue::encode(jsUndefined()));
     if (JSValue value = lookUpUnlessDueForFiling(instance, base, nameOfKeyOfSharedObject(property)).value)
         OPERATION_RETURN(scope, JSValue::encode(value));
     SharedCellLocker locker { cellToLock(base) };
@@ -1739,7 +1761,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetSharedByVal, EncodedJSValue, (Instance* 
             OPERATION_RETURN(scope, found);
         OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     }
-    if (UniquedStringImpl* uid = base.isCell() ? nameOfKeyOfSharedObject(property) : nullptr)
+    if (UniquedStringImpl* uid = base.isUndefinedOrNull() ? nullptr : nameOfKeyOfSharedObject(property))
         OPERATION_RETURN(scope, JSValue::encode(getOfSharedObject(instance, base, uid)));
     JSValue value = getByVal(instance, base, property);
     if (UniquedStringImpl* uid = nameOfKeyOfSharedObject(property); uid && uid != vm.propertyNames->underscoreProto.impl())
@@ -1829,7 +1851,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPutSharedByVal, void, (Instance* instance, 
 
     CellLocker locker { cellToLock(base) };
     // That also makes a dictionary of an object whose keys do not come again.
-    bool isTable = (base.isCell() && base.asCell()->classInfo() == JSFinalObject::info()) || (property.isString() && isSharedDictionary(base));
+    Object* compiled = property.isString() ? compiledObjectOrNull(base) : nullptr;
+    bool isTable = compiled ? !(compiled->orderWord() & orderWordHasFieldOutsideSlot) : base.isCell() && base.asCell()->classInfo() == JSFinalObject::info();
     if (isTable && (property.isString() || property.isSymbol()) && operationAOTPutByValGeneric(instance, base.asCell(), property.asCell(), encodedValue) == static_cast<size_t>(LeafAnswer::Yes))
         OPERATION_RETURN(scope);
     OPERATION_RETURN_IF_EXCEPTION(scope);
@@ -1860,6 +1883,7 @@ static bool hasOfSharedObject(Instance* instance, JSValue base, UniquedStringImp
     flattenSharedTableThatIsOnlyRead(*instance->vm, base);
     if (base.isObject() && !isSharedDictionary(base) && !findSlotOfSharedObject(instance, object->structure(), uid, SlotAccess::Read))
         return hasAndCache(instance, object, { uid, std::nullopt }, isIn);
+    instance->propertyCaches.missIsDueForFiling = false;
     return isIn ? object->hasProperty(globalObject, PropertyName(uid)) : object->hasOwnProperty(globalObject, PropertyName(uid));
 }
 
@@ -1875,7 +1899,30 @@ JSC_DEFINE_JIT_OPERATION(operationAOTHasSharedByVal, size_t, (Instance* instance
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTHasSharedByVal);
     vm.didSynchronizeWithOtherThreads();
     JSValue property = JSValue::decode(encodedProperty);
-    OPERATION_RETURN(scope, hasOfSharedObject(instance, JSValue::decode(base), nameOfKeyOfSharedObject(property), property, isIn));
+    bool isAbsent = keyIsNameOfNothingIn(instance, JSValue::decode(base), property);
+    OPERATION_RETURN_IF_EXCEPTION(scope, false);
+    OPERATION_RETURN(scope, !isAbsent && hasOfSharedObject(instance, JSValue::decode(base), nameOfKeyOfSharedObject(property), property, isIn));
+}
+
+// Files what PutSharedForReceiver asks for. The lock keeps the property writable, since a store to no prototype stops no threads.
+static bool tryReplaceForReflectSet(Instance* instance, JSObject* target, JSValue property, const Identifier& name, JSValue value, JSValue receiver)
+{
+    auto scope = DECLARE_THROW_SCOPE(*instance->vm);
+    if (!nameOfKeyOfSharedObject(property) || (target->type() != FinalObjectType && target->type() != CompiledObjectType))
+        return false;
+    {
+        CellLocker locker { cellToLock(target) };
+        bool isOrdinary = !target->mayBePrototype() && isOrdinaryReflectSet(instance->globalObject, target, receiver, name);
+        RETURN_IF_EXCEPTION(scope, false);
+        if (!isOrdinary)
+            return false;
+        putToSharedObject(instance, target, name.impl(), value, PutMode::Strict);
+        RETURN_IF_EXCEPTION(scope, false);
+    }
+    scope.release();
+    if (JSObject* handler = receiver != JSValue(target) ? uncheckedDowncast<ProxyObject>(receiver.asCell())->handler().getObject() : nullptr)
+        cacheForwardingHandler(instance, handler);
+    return true;
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTReflectSetOfShared, size_t, (Instance* instance, EncodedJSValue encodedTarget, EncodedJSValue property, EncodedJSValue value, EncodedJSValue receiver))
@@ -1890,6 +1937,10 @@ JSC_DEFINE_JIT_OPERATION(operationAOTReflectSetOfShared, size_t, (Instance* inst
     OPERATION_RETURN_IF_EXCEPTION(scope, false);
     if (receiver == encodedTarget && parseIndex(name) && target->structure()->hasImmutableIndexedProperties())
         OPERATION_RETURN(scope, false);
+    bool isReplaced = tryReplaceForReflectSet(instance, target, JSValue::decode(property), name, JSValue::decode(value), JSValue::decode(receiver));
+    OPERATION_RETURN_IF_EXCEPTION(scope, false);
+    if (isReplaced)
+        OPERATION_RETURN(scope, true);
     PutPropertySlot slot(JSValue::decode(receiver), false, PutPropertySlot::ReflectSet);
     OPERATION_RETURN(scope, target->methodTable()->put(target, globalObject, name, JSValue::decode(value), slot));
 }

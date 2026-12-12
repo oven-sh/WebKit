@@ -359,13 +359,12 @@ struct OwnershipWords {
     uint32_t random;
     uint32_t sectionsAreFenced;
     uint64_t bitsOfBirth;
-    void (*review)();
+    uintptr_t cellAndUseToReview;
     LoopHolds* loopHolds;
     int32_t turnsLeftInBurst;
     uint32_t pausesOfBurst;
-    uint64_t counters[14];
     // Where a stub keeps operands that it has no register for, as long as it has its cell. The collector does not look here.
-    uint64_t operandsSetAside[2];
+    uint64_t operandsSetAside[16];
     int32_t substringHitsUntilOneIsResolved;
 };
 

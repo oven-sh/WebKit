@@ -40,6 +40,14 @@ void AllocationEmitter::generateNewRegExp(const ValueContext& value)
         return;
     }
 
+    std::optional<Join<CellPointer>> join;
+    if (const auto* method = emitter<AccessEmitter>().findSharedMethodRead(value.id())) {
+        LBasicBlock wasRead = newBlock();
+        join.emplace(m_out);
+        branchUnless(logicalNot(isNotEmpty(in<Boxed>(method->read))), wasRead);
+        join->add(emitter<BuiltinCallEmitter>().sharedRegExpLiteral(value, value.value()));
+        m_out.appendTo(wasRead);
+    }
     StringID pattern = value->pattern();
     OptionSet<Yarr::Flags> flags = toYarrFlags(value->regExpFlags());
 
@@ -49,7 +57,10 @@ void AllocationEmitter::generateNewRegExp(const ValueContext& value)
     Word32 record = numberOf(m_mentions.regExp(pattern, flags));
     LValue sharedObject = m_out.load64(instanceWord(m_heaps.entire(AbstractHeap::AllocatorState), sharedCell));
     CellPointer created(callStub(value, newRegExpLiteral(), { record.value(), word32(flags.toRaw()).value(), numberOf(sharedCell).value(), sharedObject }).first);
-    define(value, SharedElementEmitter(m_generator).markRegExpIfShared(value, created));
+    created = SharedElementEmitter(m_generator).markRegExpIfShared(value, created);
+    if (join)
+        join->add(created);
+    define(value, join ? join->finish() : created);
 }
 
 void AllocationEmitter::generateNewTemplateObject(const ValueContext& value)

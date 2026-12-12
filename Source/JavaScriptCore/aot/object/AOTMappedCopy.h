@@ -131,6 +131,9 @@ struct MappedCopy {
     LocalAllocator* allocatorOfNewExtension { nullptr };
     const MappedCopy** placeOfOwnedCopy { nullptr };
     mutable uint8_t numberOfCopiesInVain { 0 };
+    // Of the target, in OwnershipWords::operandsSetAside.
+    static constexpr unsigned mostWordsSavedByStub = 16;
+    uint8_t numberOfWordsSavedByStub { 0 };
     uint8_t numberOfTurnsLost { 0 };
     Vector<Move> moves;
 

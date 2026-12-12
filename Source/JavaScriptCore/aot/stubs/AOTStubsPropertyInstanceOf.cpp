@@ -17,6 +17,7 @@
 #include "JSGlobalProxy.h"
 #include "JSObject.h"
 #include "JSTypeInfo.h"
+#include "OrderingAssembler.h"
 #include "Structure.h"
 
 namespace JSC { namespace AOT {
@@ -215,7 +216,7 @@ void generateInstanceOf(StubAssembler& jit)
     auto loadOffConstructor = [&](GPRReg result, const Invocable<void()> auto& emitLoad) {
         if (!jit.options().usesThreads)
             return emitLoad();
-        jit.loadFence();
+        Ordering::fenceLoads(jit);
         emitLoad();
         Jump isPresent = jit.branchTest64(CCallHelpers::NonZero, result);
         jit.move(TrustedImm32(JSValue::ValueUndefined), result);

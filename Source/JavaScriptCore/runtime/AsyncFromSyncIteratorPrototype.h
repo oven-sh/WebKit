@@ -54,4 +54,9 @@ private:
 
 JSC_DECLARE_HOST_FUNCTION(asyncFromSyncIteratorPrototypeFuncNext);
 
+class JSAsyncFromSyncIterator;
+
+// Returns the empty value, and awaits nothing, if the function takes what the sync iterator has given.
+JSValue asyncFromSyncIteratorNextUnlessTaken(JSGlobalObject*, JSAsyncFromSyncIterator*, JSValue argument, NOESCAPE const ScopedLambda<bool(JSValue, bool done)>&);
+
 } // namespace JSC

@@ -105,7 +105,7 @@ void emitBranchUnlessHolds(StubAssembler& jit, const AwaitCondition& condition, 
         jit.move(TrustedImm64(static_cast<int64_t>(condition.bits)), other);
         doesNotHold.append(jit.branchTest64(wantsBit ? CCallHelpers::Zero : CCallHelpers::NonZero, word, other));
         if (wantsBit && condition.word.base == AwaitConditionBase::AwaitedPromise && jit.options().sharesPromises)
-            jit.loadFence();
+            Ordering::fenceLoads(jit);
         return;
     }
     case AwaitConditionTest::IsZero:
@@ -803,7 +803,7 @@ static void emitResumeWhenCallSettles(StubAssembler& jit, const AwaitRegisters& 
     needsOperation.append(jit.branch8(CCallHelpers::NotEqual, continuation, TrustedImm32(static_cast<int32_t>(Continuation::Promise))));
     const bool isShared = jit.options().sharesPromises;
     if (isShared)
-        jit.loadFence();
+        Ordering::fenceLoads(jit);
     jit.loadPtr(Address(awaited, SavedFrame::offsetOfPromiseOrWaiter()), awaited);
 
     isPromise.link(&jit);

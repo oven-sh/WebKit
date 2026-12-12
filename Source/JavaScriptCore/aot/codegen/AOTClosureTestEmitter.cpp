@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBarrierEmitter.h"
 #include "AOTBuildContext.h"
 #include "AOTClosureWord.h"
 #include "AOTEntryEmitter.h"
@@ -68,6 +69,7 @@ Condition ClosureTestEmitter::isReifiedSlimClosure(CellPointer cell)
 {
     if (m_program.usesThreads)
         m_out.forgetLoadsFrom(m_heaps.JSCell_usefulBytes);
+    cell = emitter<BarrierEmitter>().dependentOn([&] { return upperHalfOfWordAtSlimClosureWord(cell); }, cell);
     return hasMutableCellType(cell, SlimClosureWithPropertiesType);
 }
 

@@ -2107,8 +2107,12 @@ static ALWAYS_INLINE const WriteBarrier<Unknown>* elementsOfOrdinaryPair(JSGloba
     return elements[0] && elements[1] ? elements : nullptr;
 }
 
-template<CompactTable::SlotKind kind>
-uint32_t CompactTable::fillWithPairsOfHashedStrings(uintptr_t cageBase, std::span<const WriteBarrier<Unknown>> pairs)
+using CopiedPair = std::array<WriteBarrier<Unknown>, 2>;
+static ALWAYS_INLINE const WriteBarrier<Unknown>* elementsOfPair(const CopiedPair& pair) { return pair.data(); }
+static ALWAYS_INLINE const WriteBarrier<Unknown>* elementsOfPair(const WriteBarrier<Unknown>& pair) { return asArray(pair.get())->butterfly()->contiguous().data(); }
+
+template<CompactTable::SlotKind kind, typename Pair>
+uint32_t CompactTable::fillWithPairsOfHashedStrings(uintptr_t cageBase, std::span<const Pair> pairs)
 {
     uint8_t* index = at<uint8_t>(offsetOfIndex());
     uint32_t* keys = at<uint32_t>(offsetOfKeys());
@@ -2118,7 +2122,7 @@ uint32_t CompactTable::fillWithPairsOfHashedStrings(uintptr_t cageBase, std::spa
     unsigned indexBits = this->indexBits();
     uint32_t used = 0;
     for (auto& pair : pairs) {
-        const WriteBarrier<Unknown>* elements = asArray(pair.get())->butterfly()->contiguous().data();
+        const WriteBarrier<Unknown>* elements = elementsOfPair(pair);
         JSString* key = asString(elements[0].get());
         const StringImpl* impl = key->tryGetValueImpl();
         unsigned hash = impl->existingHash();
@@ -2139,18 +2143,22 @@ uint32_t CompactTable::fillWithPairsOfHashedStrings(uintptr_t cageBase, std::spa
     return used;
 }
 
-JSMap* CompactTable::tryCreateMapOfStringKeys(JSGlobalObject* globalObject, JSArray* list)
+template<typename Pair>
+ALWAYS_INLINE JSMap* CompactTable::tryCreateMapOfPairs(JSGlobalObject* globalObject, std::span<const Pair> pairs)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Instance& instance = *Instance::of(globalObject);
-    std::span<const WriteBarrier<Unknown>> pairs { list->butterfly()->contiguous().data(), list->butterfly()->publicLength() };
     if (pairs.empty() || pairs.size() > maxCapacity || instance.options().useWideReferences()) [[unlikely]]
         return nullptr;
 
     Width valueWidth = Width::Narrow;
     for (auto& pair : pairs) {
-        const WriteBarrier<Unknown>* elements = elementsOfOrdinaryPair(globalObject, pair.get());
+        const WriteBarrier<Unknown>* elements;
+        if constexpr (std::is_same_v<Pair, CopiedPair>)
+            elements = elementsOfPair(pair);
+        else
+            elements = elementsOfOrdinaryPair(globalObject, pair.get());
         if (!elements || !isResolvedString(elements[0].get()) || !narrowColumnHolds(elements[0].get()))
             return nullptr;
         asString(elements[0].get())->tryGetValueImpl()->hash();
@@ -2167,12 +2175,22 @@ JSMap* CompactTable::tryCreateMapOfStringKeys(JSGlobalObject* globalObject, JSAr
     WTF::storeStoreFence();
     table->m_used = used;
     table->m_alive = used;
-    ensureStillAliveHere(list);
 
     JSMap* map = JSMap::create(vm, globalObject->mapStructure());
     map->m_storage.setWithoutWriteBarrier(table);
     vm.mutatorFence();
     return map;
+}
+
+JSMap* CompactTable::tryCreateMapOfStringKeys(JSGlobalObject* globalObject, JSArray* list)
+{
+    EnsureStillAliveScope keepsList(list);
+    return tryCreateMapOfPairs<WriteBarrier<Unknown>>(globalObject, { list->butterfly()->contiguous().data(), list->butterfly()->publicLength() });
+}
+
+JSMap* CompactTable::tryCreateMapOfStringKeys(JSGlobalObject* globalObject, std::span<const EncodedJSValue> keysAndValues)
+{
+    return tryCreateMapOfPairs<CopiedPair>(globalObject, { std::bit_cast<const CopiedPair*>(keysAndValues.data()), keysAndValues.size() / 2 });
 }
 
 template<typename CharacterType>

@@ -24,6 +24,7 @@ v(ReadFieldInExtension, CalledByCode, (Word64, Word32At0, Word32At4, ByteAt0, By
 v(ReadSlot, Handler, (ById, ByIdPacked, ByVal), FormAxis | CountAxis | CallerFrameAxis | StubFrameAxis, 0, 27, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, ReadSlot)
 v(ReadSlotExit, InternalEntry, (ByIdMiss, ByIdUncached, ByValMiss, ByValUncached), FormAxis | CallerFrameAxis | StubFrameAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, ReadSlotExit)
 v(ThroughProxy, InternalEntry, (Get, Has, Set), FormAxis | CallerFrameAxis | StubFrameAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, ThroughProxy)
+v(ThroughSharedProxy, InternalEntry, (Get, Has, Set), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, ThroughSharedProxy)
 
 v(SlotCannot, InternalEntry, (ReadField, CallGetter, StoreField, CreateField, CallSetterStrict, CallSetterSloppy, GrowStorage), FormAxis | CallerFrameAxis | StubFrameAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, SlotCannot)
 
@@ -116,6 +117,7 @@ v(ToPropertyKey, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never
 v(ToThis, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, ToThis)
 v(GetSharedById, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, GetSharedById)
 v(GetSharedByVal, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, GetSharedByVal)
+v(GetSharedForReceiver, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, GetSharedForReceiver)
 v(FindSharedById, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, FindSharedById)
 v(FindSharedByVal, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, FindSharedByVal)
 v(HasSharedById, CalledByCode, (In, HasOwn), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, HasSharedById)
@@ -123,5 +125,7 @@ v(HasSharedByVal, CalledByCode, (In, HasOwn), FormAxis, 0, 0, AllISAs, NoISA, No
 v(HasOwnSharedByValBoxed, InternalEntry, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, HasOwnSharedByValBoxed)
 v(PutSharedById, CalledByCode, (Strict, Sloppy, Define), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PutSharedById)
 v(PutSharedByVal, CalledByCode, (Strict, Sloppy, Define), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PutSharedByVal)
-v(TryPutSharedSlotOrAdd, CalledByCode, (InCell, OutOfLine), FormAxis | CountAxis, 0, 6, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, TryPutSharedSlotOrAdd)
-v(CallForSharedObject, CalledByCode, (DeleteById, DeleteByIdSloppy, DeleteByVal, DeleteByValSloppy, SuperGet, ReflectSet, CopyObject, AssignToNewObject, CopyObjectAndDefine, CopyAllDataProperties, CopyDataProperties), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, CallForSharedObject)
+v(PutSharedForReceiver, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PutSharedForReceiver)
+v(TryPutSharedSlotOrAdd, CalledByCode, (InCell, OutOfLine), FormAxis | CountAxis, 0, 6, AllISAs, NoISA, NoChoice, Never, CallsOnlyBookkeeping, ClobbersOnlyScratch, AsOperation, TryPutSharedSlotOrAdd)
+v(TryCreateSharedSlot, CalledByCode, (), CountAxis, 0, 6, AllISAs, NoISA, NoChoice, Never, CallsOnlyBookkeeping, ClobbersOnlyScratch, AsOperation, TryCreateSharedSlot)
+v(CallForSharedObject, CalledByCode, (DeleteById, DeleteByIdSloppy, DeleteByVal, DeleteByValSloppy, CopyObject, AssignToNewObject, CopyObjectAndDefine, CopyAllDataProperties, CopyDataProperties), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, CallForSharedObject)

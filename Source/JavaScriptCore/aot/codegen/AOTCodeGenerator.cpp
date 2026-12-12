@@ -819,6 +819,7 @@ void CodeGenerator::findSharedOperations()
     m_headsOfLoopsWithSharedOperations.clearAll();
     m_loadsInFrontOfBursts.shrink(0);
     m_slotsLoadedByTests.shrink(0);
+    m_vectorsLoadedForLengths.shrink(0);
     for (BlockID id : m_order) {
         const Block& block = code().at(id);
         if (block.terminator.isShared()) {
@@ -1719,7 +1720,7 @@ void CodeGenerator::findRowGuards()
                 continue;
             if (meetsThreads(id) || guard->checkBlocks.containsIf(meetsThreads)) [[unlikely]] {
                 const Bursts::Part* part = BurstEmitter::partOf(code(), code().at(guard->checkBlocks.last()).terminator.conditionOperand());
-                if (!Ownership::isOn() || !part || !part->slotTaken || !part->listMayGrow || part->slotsOfOtherLists)
+                if (!part || !part->slotTaken || (Bursts::loadsOfTurnStayInOrder && !part->listMayGrow) || part->slotsOfOtherLists)
                     continue;
                 guard->slotHeld = part->slotTaken;
             }

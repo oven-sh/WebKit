@@ -37,6 +37,7 @@
 #include "Microtask.h"
 #include "MicrotaskQueueInlines.h"
 #include "ObjectConstructor.h"
+#include "OwnLastIndices.h"
 #include "SlotVisitorInlines.h"
 #include "VMGroup.h"
 #include "VMInlines.h"
@@ -125,7 +126,7 @@ void CoroutineTable::initializeCoroutineWords(VM& vm)
         m_instance.thread.asyncContextData = m_instance.globalObject->asyncContextData();
         m_instance.thread.regExpGlobalData = &m_instance.globalObject->regExpGlobalData();
         m_instance.thread.weakRandom = &m_instance.globalObject->weakRandom();
-        m_instance.thread.recentLastIndices = vm.groupMember()->ownLastIndices.recent.data();
+        m_instance.thread.recentLastIndices = vm.groupMember()->ownLastIndices->recentEntries();
         m_instance.thread.indexInGroup = vm.groupMember()->index();
         RELEASE_ASSERT(m_instance.thread.asyncContextData);
     }

@@ -21,6 +21,7 @@
 #include "AOTStubsPropertyAccessors.h"
 #include "AOTStubsPropertyExtraProperties.h"
 #include "JSObject.h"
+#include "OrderingAssembler.h"
 #include "PropertyTable.h"
 #include <bit>
 #include <wtf/Box.h>
@@ -460,7 +461,7 @@ void answerFromObjectsAndReturn(StubAssembler& jit, ObjectLookupQuestion questio
             return;
         Jump isReceiver = jit.branchPtr(CCallHelpers::Equal, owner, r.receiver);
         isDictionary.append(jit.branchTest32(CCallHelpers::NonZero, Address(r.structure, Structure::bitFieldOffset()), TrustedImm32(Structure::s_dictionaryKindMask << Structure::s_dictionaryKindShift)));
-        jit.loadFence();
+        Ordering::fenceLoads(jit);
         isReceiver.link(&jit);
     };
     auto branchIfNameBeginsWithDigit = [&] {

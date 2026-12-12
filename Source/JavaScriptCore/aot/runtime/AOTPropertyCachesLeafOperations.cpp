@@ -479,7 +479,7 @@ static JSValue readSparseElement(JSObject* object, uint32_t index)
     return entry->get();
 }
 
-static KeyName nameOfKeyForLeaf(Instance* instance, JSCell* key, KeyAtomization atomization)
+KeyName nameOfKeyForLeaf(Instance* instance, JSCell* key, KeyAtomization atomization)
 {
     bool wasAtom = atomOfKey(key);
     StringImpl* textBefore = key->isString() ? asString(key)->tryGetValueImpl() : nullptr;
