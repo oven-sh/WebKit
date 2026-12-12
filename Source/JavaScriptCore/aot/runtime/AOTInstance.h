@@ -345,6 +345,17 @@ struct ThreadWords {
 };
 
 // AOTOwnership.h. All zero in a program without threads.
+// A slot in the cell that takes every int32 which it can hold, and whose objects are frozen only with the other threads stopped.
+struct AtomicField {
+    static constexpr size_t numberInTable = 128;
+    // With the offset of an OptionalInt32. The other slots are boxed.
+    static constexpr uint32_t isNarrow = 1u << 31;
+
+    JSCell* key;
+    uint32_t structureID;
+    uint32_t offset;
+};
+
 struct OwnershipWords {
     // The cell that the thread is using without its lock.
     JSCell* section;
@@ -367,6 +378,7 @@ struct OwnershipWords {
     // Where a stub keeps operands that it has no register for, as long as it has its cell. The collector does not look here.
     uint64_t operandsSetAside[16];
     int32_t substringHitsUntilOneIsResolved;
+    AtomicField* atomicFields;
 };
 
 struct Instance : InstanceHeader {

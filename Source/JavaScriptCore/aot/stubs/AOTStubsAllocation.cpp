@@ -622,17 +622,18 @@ void allocateFirstExtensionWithOneGranule(StubAssembler& jit, GPRReg object, GPR
 }
 
 enum class ExtensionGrowth : bool { MayBeInPlace, Copies };
+enum class GrowthSavesRegisters : bool { No, Yes };
 
 // The replacement is null if it cannot.
-static void growExtension(StubAssembler& jit, ExtensionGrowth growth, GPRReg owner, GPRReg granuleBits, GPRReg replacement, GPRReg allocator, GPRReg scratch)
+static void growExtension(StubAssembler& jit, ExtensionGrowth growth, GPRReg owner, GPRReg granuleBits, GPRReg replacement, GPRReg allocator, GPRReg scratch, GrowthSavesRegisters saves = GrowthSavesRegisters::Yes)
 {
     const GPRReg from = gprOf(StubRegister::T9);
     const GPRReg held = gprOf(StubRegister::T10);
     const GPRReg remaining = gprOf(StubRegister::T14);
     const GPRReg to = allocator;
-    RELEASE_ASSERT(noOverlap(owner, granuleBits, replacement, allocator, scratch, from, held, remaining));
+    RELEASE_ASSERT(noOverlap(owner, replacement, allocator, scratch, from, held, remaining) && noOverlap(owner, granuleBits, from, held, remaining));
 
-    jit.preserving({ from, held, remaining }, [&] {
+    auto grow = [&] {
         JumpList cannot;
         JumpList isDone;
         auto publish = [&](GPRReg wordOffset, GPRReg word) {
@@ -819,7 +820,37 @@ static void growExtension(StubAssembler& jit, ExtensionGrowth growth, GPRReg own
         cannot.link(&jit);
         jit.move(TrustedImm32(0), replacement);
         isDone.link(&jit);
-    });
+    };
+    if (saves == GrowthSavesRegisters::Yes)
+        jit.preserving({ from, held, remaining }, grow);
+    else
+        grow();
+}
+
+static void loadGranuleBitOfSlot(StubAssembler& jit, GPRReg slotData, GPRReg granuleBit, GPRReg scratch)
+{
+    static_assert(granuleBitOf(3 * extensionGranuleSize) == 1 << 2 && extensionGranuleSize == 1 << 3);
+    jit.urshift32(slotData, TrustedImm32(3), scratch);
+    jit.sub32(TrustedImm32(1), scratch);
+    jit.move(TrustedImm32(1), granuleBit);
+    jit.lshift64(scratch, granuleBit);
+}
+
+void addGranulesOfSharedStore(StubAssembler& jit, GPRReg object, GPRReg slotKey, GPRReg extension, JumpList& cannot)
+{
+    if (jit.options().useWideReferences) {
+        cannot.append(jit.jump());
+        return;
+    }
+    const GPRReg scratch = gprOf(StubRegister::T11);
+    const GPRReg replacement = gprOf(StubRegister::T13);
+    const GPRReg granuleBits = replacement;
+    loadGranuleBitOfSlot(jit, slotKey, granuleBits, gprOf(StubRegister::T14));
+    jit.urshift64(slotKey, TrustedImm32(32), scratch);
+    jit.or64(scratch, granuleBits);
+    growExtension(jit, ExtensionGrowth::Copies, object, granuleBits, replacement, gprOf(StubRegister::T12), scratch, GrowthSavesRegisters::No);
+    cannot.append(jit.branchTestPtr(CCallHelpers::Zero, replacement));
+    jit.move(replacement, extension);
 }
 
 void addGranuleToLockedObject(StubAssembler& jit, GPRReg object, GPRReg slotData, GPRReg scratch, JumpList& cannot)
@@ -834,16 +865,7 @@ void addGranuleToLockedObject(StubAssembler& jit, GPRReg object, GPRReg slotData
     const GPRReg replacement = gprOf(StubRegister::T13);
     const GPRReg allocator = gprOf(StubRegister::T12);
     jit.preserving({ granuleBit, replacement, allocator }, [&] {
-        static_assert(granuleBitOf(3 * extensionGranuleSize) == 1 << 2 && extensionGranuleSize == 1 << 3);
-        jit.urshift32(slotData, TrustedImm32(3), scratch);
-        jit.sub32(TrustedImm32(1), scratch);
-        jit.move(TrustedImm32(1), granuleBit);
-        jit.lshift64(scratch, granuleBit);
-        if (jit.key().family() == StubFamily::TryPutSharedSlotOrAdd) {
-            // The granules of the stores that follow.
-            jit.urshift64(slotData, TrustedImm32(32), scratch);
-            jit.or64(scratch, granuleBit);
-        }
+        loadGranuleBitOfSlot(jit, slotData, granuleBit, scratch);
         growExtension(jit, ExtensionGrowth::Copies, object, granuleBit, replacement, allocator, scratch);
         jit.move(replacement, scratch);
     });

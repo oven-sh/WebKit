@@ -71,7 +71,7 @@ ALWAYS_INLINE std::optional<JSValue> tryLoadElement(const JSObject* object, unsi
         return std::nullopt;
     WTF::loadLoadFence();
     EncodedJSValue bits = WTF::atomicLoad<MemoryOrder::Relaxed>(std::bit_cast<EncodedJSValue*>(butterfly) + index);
-    if (!header.isCurrent())
+    if (!header.isCurrent() || index >= loadPublicLength(butterfly))
         return std::nullopt;
 
     // A hole can be from the middle of another thread's operation.
@@ -131,7 +131,7 @@ size_t JSObject::tryCopyContiguousElementsWithoutLock(size_t start, std::span<En
     size_t count = std::min(copy.size(), length - start);
     for (size_t i = 0; i < count; ++i)
         copy[i] = WTF::atomicLoad<MemoryOrder::Relaxed>(std::bit_cast<EncodedJSValue*>(butterfly) + start + i);
-    return header.isCurrent() ? count : 0;
+    return header.isCurrent() && start + count <= loadPublicLength(butterfly) ? count : 0;
 }
 
 std::optional<JSValue> JSObject::tryGetElementWithoutLock(unsigned index) const

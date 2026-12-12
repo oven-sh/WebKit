@@ -243,6 +243,10 @@ before it uses the element. It has to be the same each time, unlocked, and of an
   elements instead, and a long one first becomes an uncacheable dictionary.
 - Every slot of any other published butterfly is a hole or a value of its shape at all times, and the butterfly is not freed or
   reallocated in place before the next collection.
+- No element of such a butterfly is left at a wrong index, even if the butterfly is then replaced. So a `splice()` that moves the elements in front of the gap gives the array its start offset first.
+
+Last of all, the read compares the index with the length again. An append [without the lock](#owners) stores the element before the length and leaves the header as it is.
+So a reader whose first length is from before a `pop()` can find an element that is not in the array yet, and that its next read would miss.
 
 ## Listing and copying properties
 
@@ -297,6 +301,7 @@ and outgrown buffers stay, so a reader that loads the capacity first stays insid
 
 Compiled code finds a short substring by its characters, and `map.get(text.slice(a, b))` makes no string. The stub returns the value, since a
 place in the table means nothing once it has let go. A substring cannot count its own hits, so a thread resolves the key of one hit in 127.
+Any other short rope is written to the stack first, so that the search alone is in the section, and resolved afterwards.
 
 A `WeakRef` has room for the job of one thread, the one that made it. Any other thread keeps the targets it has read in a set of its
 own until its job ends. A `FinalizationRegistry` calls back on the thread that made it, and on the main thread once that has ended.
@@ -442,7 +447,9 @@ Why the short ways of those stubs are safe:
 - **Without a slot**, a stub goes up the chain, one object at a time. It searches a table that is no dictionary's without a lock, since that never changes, and afterwards needs
   the object to be unlocked and the holder to have the same structure. It searches a dictionary under the lock, and only that of the receiver. A key whose text is no atom names no property.
 - **Elements** of anything but a vector are found under the lock. An object that has had elements never looks as if it had not, so a prototype without any needs no lock.
-- **The owner's stores** test the structure inside the section. Adjacent stores that create fields share a section, and each still has its order word behind it.
+- **The owner's stores** test the structure inside the section. Adjacent stores that create fields share a section, and each still has its order word behind it. The order word that they test for
+  is the one that the walk would test in front of them for one thread (`likelyOrderWordAfter`).
+- **A new extension** from `TryPutSharedSlotOrAdd` is unknown to the collector until the barrier behind the store, which is why that runs for any value. No poll comes between them, and the operation runs it before it waits for the lock.
 - **The first property of a closure** is the one step above, which fails if the closure is locked or has another structure.
 
 ### Typed slots
@@ -471,7 +478,7 @@ Where the library tests for an element and then reads it unchecked, as `map()` a
 the storage is kept over a callback. The entries of `indexOf()`, `includes()`, `slice()`, `shift()`, `unshift()`, `reverse()` and `splice()` are
 stubs that lock, and that of `concat()` is one section. `sort()` of a few flat strings is one step under the lock. With `(a, b) => a - b` it sorts a copy and puts that back, as with any comparator.
 Others find, insert and delete keys of a `Map` or a `Set` under the lock. A step through one takes no lock, and looks afterwards whether the table is unlocked and live.
-Only the first locks, to mark the table as walked. The step of an iterator object locks the iterator, and reads what that walks without a lock.
+Only the first locks, to mark the table as walked. So the owner can `clear()` a table in a section until then. The step of an iterator object locks the iterator, and reads what that walks without a lock.
 Spread, destructuring and calls with a list use the stubs for one thread, with one operand locked (`LockOfOperand`). The other has to be a literal that no other thread has.
 `f(...list)` makes no copy: the stub of the call locks the list, and lets go before it calls.
 Everything else is left to an operation or
@@ -559,6 +566,8 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
   cache entry, by an address dependency. An inherited getter is other code, so the stub has a load fence before it calls one.
   `lookUpInSharedObject()` loads the lock and the structure apart, so it can see a structure that a locker has just stored. There is a store fence between the storage and that structure, and a load fence behind it.
   The stubs have that load fence behind a place too. Without a slot they have it behind the order word, behind the test for a dictionary, and before each step up the chain.
+- **The second length** of an element's read is loaded behind the last header, so it is no older than what a locker has stored, and no later read finds an older one. A section that lowers the length
+  keeps that store in front of the element of the next append: `pop()` releases the hole behind it, and a store to `length` ends with a store fence.
 - **A loop** fills, reuses and empties its slot with a release. It has a load fence behind a hold by the shared bit, and none behind a hold by its own tag. One that has been told to fence looks at the lock
   with `ldar`, while a writer sets the held bit and reads the slots with sequential consistency. A turn does not order a length and an element. So a loop reads a list that others append to only if it has loaded
   the length in front of its turns, with a fence. Any other closes the list (`loadsOfTurnStayInOrder`). A vector is loaded and stored in whole elements.
@@ -794,6 +803,7 @@ operations are optimized as in a program without threads, and so are shared ones
 - **Walk** (`aot/walk/AOTWalkSharing.h`). Around a shared operation the state forgets what it touches, and the loops around count that as written. Its stores
   are not undone for an iteration to run again. What is built for it says `isShared()`. It asks the guards of classes again, even if its holder is new.
   Only a store that directly follows a store to a slot of the same object keeps that one's tests (`isInRunOfStores()`).
+  In `a.name === b.name && a.rare` the slot may be tested before the strings are compared, by tests that stand alone as the read would (`testAheadOfRead()`).
   A read of a field takes the value of the same read in front of it if no other access of memory, no poll and no loop head lies on any way between them (`findSharedReadJustMade()`).
   That is one of the orders in which the two loads could have run anyway, on any processor.
 - **The ledger.** Many optimizations look ahead in the input, and a new one need not know of threads to be safe. The walk notes what is built for another

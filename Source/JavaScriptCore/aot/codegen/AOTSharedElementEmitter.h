@@ -123,6 +123,7 @@ private:
     void generateLength(const ValueContext&);
     void generateRead(const ValueContext&);
     void generateStep(const ValueContext&);
+    void reserveTableCapacity(const ValueContext&);
     bool tryAppendUnderOneLock(const ValueContext&);
     void generateDestructuring(const ValueContext&);
     void generatePush(const InlineCall&);

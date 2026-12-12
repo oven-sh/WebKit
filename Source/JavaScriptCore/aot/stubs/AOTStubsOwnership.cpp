@@ -151,7 +151,7 @@ void emitPop(CCallHelpers& jit, GPRReg array, GPRReg butterfly, GPRReg index, GP
     jit.load64(place, result);
     failed.append(jit.branchTest64(CCallHelpers::Zero, result));
     jit.store32(index, length);
-    jit.store64(TrustedImm32(0), place);
+    Ordering::storeZeroRelease64(jit, place);
     emitEndSection(jit);
 }
 
@@ -180,6 +180,22 @@ static Jump adopt(StubAssembler& jit, GPRReg cell, GPRReg header, GPRReg scratch
     Jump isAdopted = Ordering::branchCompareAndSwap<32>(jit, CCallHelpers::Success, header, scratch, CellLockAssembler::addressOfLock(cell));
     cannot.link(&jit);
     return isAdopted;
+}
+
+JumpList enterAndBranchUnlessOwned(CCallHelpers& jit, GPRReg cell, GPRReg tag)
+{
+    emitBeginSection(jit, cell);
+    jit.load8(addressOfTag(cell), tag);
+    jit.lshift32(TrustedImm32(tagShift), tag);
+    JumpList isNotOwned { jit.branch32(CCallHelpers::NotEqual, tag, AOT_OWNERSHIP_WORD(owned)) };
+    isNotOwned.append(jit.branchTest8(CCallHelpers::NonZero, CellLockAssembler::addressOfLock(cell), CellLockAssembler::bothBits));
+    return isNotOwned;
+}
+
+Jump branchIfReadByAll(CCallHelpers& jit, GPRReg cell, GPRReg tag)
+{
+    Ordering::makeDependent32(jit, cell, tag);
+    return jit.branch32(CCallHelpers::Equal, tag, AOT_OWNERSHIP_WORD(sharedRead));
 }
 
 JumpList tryEnterOrLock(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scratch, Use use, Label afterChangeOfTag)

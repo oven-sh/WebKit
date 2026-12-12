@@ -566,6 +566,7 @@ public:
     static void noteStrayAccess(Walker&, Entry&&, std::span<const Reference> lookedInto);
 
     bool walk(const BodyValue&);
+    bool testAhead(const BodyValue& read, const ScopedLambda<bool()>& build);
     ValueID operationIfShared() const { return m_value && (m_isShared || heaps()) ? m_value->id() : ValueID(); }
     bool hasBuilt(ValueID record) const { return m_value && record.index() >= m_firstRecord; }
     void willBuild(Draft&, const Effects&);
@@ -844,6 +845,30 @@ bool SharedAccessScope::walk(const BodyValue& value)
         finish();
     }
     return hasWalkedArms;
+}
+
+bool SharedAccessScope::testAhead(const BodyValue& read, const ScopedLambda<bool()>& build)
+{
+    if (m_restraint >= SharingRestraint::WithoutGuesses || isInBurst(m_walker))
+        return false;
+    m_value = &read;
+    m_isShared = true;
+    m_mayReadMember = true;
+    m_restraint = SharingRestraint::TakenAsShared;
+    m_touched = interferenceAtSharedAccess(m_walker, read);
+    m_walker.m_sharing.heaps = m_touched.heaps();
+    forget(m_touched);
+    forget(LocationMasks(AbstractHeapSet { AbstractHeap::MemberGuards }));
+    listOperands();
+    bool hasBuilt = build();
+    if (!m_walker.hasFailed())
+        forget(m_touched);
+    return hasBuilt;
+}
+
+bool SharedAccesses::testAheadOfRead(Walker& walker, const BodyValue& read, NOESCAPE const ScopedLambda<bool()>& build)
+{
+    return SharedAccessScope(walker, sharingSiteOf(walker.currentFunction(), read.id())).testAhead(read, build);
 }
 
 void SharedAccessScope::finish()

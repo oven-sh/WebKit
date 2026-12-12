@@ -45,6 +45,10 @@ void emitAppendToDoubles(CCallHelpers&, VectorsToTry, GPRReg array, GPRReg value
 // For Int32OrContiguous. Ends the section unless it fails.
 void emitPop(CCallHelpers&, GPRReg array, GPRReg butterfly, GPRReg index, GPRReg result, CCallHelpers::JumpList& failed);
 
+// For a stub that has more to do before it may lock. The section goes on behind the jumps of the first, which leaves the tag for the second.
+[[nodiscard]] CCallHelpers::JumpList enterAndBranchUnlessOwned(CCallHelpers&, GPRReg cell, GPRReg tag);
+[[nodiscard]] CCallHelpers::Jump branchIfReadByAll(CCallHelpers&, GPRReg cell, GPRReg tag);
+
 // As CellLockAssembler::tryLock(), but it enters a section where the tag allows that.
 [[nodiscard]] CCallHelpers::JumpList tryEnterOrLock(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch, Use = Use::Write, CCallHelpers::Label afterChangeOfTag = { });
 void leaveOrUnlock(StubAssembler&, GPRReg cell, GPRReg scratch);
