@@ -422,8 +422,15 @@ static LocationMasks interferenceAtSharedAccess(Walker& walker, const BodyValue&
 
     PropertyKeyID key = accessesOfSharedNames.contains(opcode) ? value.key() : fieldAt(program, FieldReference { value.layout(), value.field() }).key;
     bool isLength = key == program.keyOf(BuiltinNames::length);
-    if (isLength && isView)
-        return LocationMasks(heapsOfSharedViews(walker));
+    if (isLength && isView) {
+        result.add(heapsOfSharedViews(walker));
+        // The view, or a class between it and its built-in one, can be given another `length`.
+        if (use == UseOfInterference::Operation && !result.isEmpty())
+            result.add(heapsOfSharedShapes);
+        if (use == UseOfInterference::Prototypes && program.someClassExtendsView)
+            result.add(program, MemoryLocation::at(AbstractHeap::NamedProperties, key.index()));
+        return result;
+    }
     if (isLength && typeOfHolder && hasKind(walker.types(), typeOfHolder, OperandKind::Array))
         return LocationMasks(heapsOfSharedLists);
     result.add(program, MemoryLocation::objectField(key));
@@ -661,6 +668,10 @@ void SharedAccessScope::recordInterference(Walker& walker, const LocationMasks& 
     SetForScope isRecording(walker.m_sharing.ledger->isRecordingInterference, true);
     Effects interference = Effects::none();
     interference.writes = withoutWhatBurstHoists(walker, locations);
+    static constexpr OpcodeSet lookupsByName = accessesOfSharedNames | accessesOfSharedPrivateNames | OpcodeSet { Opcode::GetConstructPrototype, Opcode::InstanceOf };
+    // See testsOfSharedShapes. A loop that wrote these would lose the tests of its own lists, and a `for of` its typed copy with them.
+    if (SharedAccessScope* scope = current(walker); scope && scope->m_value && lookupsByName.contains(scope->m_value->opcode()) && !isInBurst(walker))
+        interference.writes.remove(heapsOfSharedShapes | AbstractHeapSet { AbstractHeap::NamedProperties });
     walker.recordTrialEffects(interference);
 }
 
@@ -995,6 +1006,15 @@ bool SharedAccessScope::touch(const Effects& effects, AbstractHeapSet heaps)
     return true;
 }
 
+// Nothing of a primitive changes, and neither do the elements and built-in members of its prototype. But that can be given other names.
+static bool looksUpNameOfPrimitive(Walker& walker, const Draft& draft)
+{
+    static constexpr OpcodeSet lookups { Opcode::PropGet, Opcode::ElemGet, Opcode::GetValueAtSiteOrAbsent };
+    if (!lookups.contains(draft.opcode) || mayBeObjectForSharedAccess(walker, draft.operand(0)))
+        return false;
+    return draft.opcode != Opcode::ElemGet || !walker.types().at(walker.typeOf(draft.propertyOperand())).isNumber();
+}
+
 bool SharedAccessScope::meetsOtherThreads(const Draft& draft, const Effects& effects)
 {
     Walker& walker = m_walker;
@@ -1011,6 +1031,9 @@ bool SharedAccessScope::meetsOtherThreads(const Draft& draft, const Effects& eff
         return m_mayReadMember;
     if (testsOfSharedShapes.contains(draft.opcode))
         return effects.reads.containsAny(heaps);
+
+    if (m_isShared && looksUpNameOfPrimitive(walker, draft))
+        return touch(effects, { AbstractHeap::NamedProperties });
 
     // A getter that only reads a field or a variable may be replaced by that read, with no frame of its own.
     const BodyValue& input = *m_value;
@@ -1689,7 +1712,7 @@ static LocationMasks whatBurstHoists(const Walker& walker, BlockID inputHead, co
         hoistable.add(heapsOfSharedLists);
     else if (hoistable.isEmpty() || !(turnsHoldAnyOf(accessesUnderComputedKeys) || (hoistable.containsAny(heapsOfSharedVariables) && turnsHoldAnyOf({ Opcode::Call }))))
         return { };
-    if (loop.touched.contains(AbstractHeap::ObjectFields))
+    if (loop.touched.containsAny({ AbstractHeap::ObjectFields, AbstractHeap::TypedArrayStorage }))
         hoistable.add(heapsOfSharedShapes);
     return hoistable;
 }
@@ -2034,6 +2057,11 @@ std::optional<uint32_t> SharedAccesses::limitHoisting(Walker& walker, const Draf
         return loop;
     std::optional<uint32_t> innermost = walker.innermostOpenLoop();
     return innermost && hasScope(*innermost) ? innermost : std::nullopt;
+}
+
+bool SharedAccesses::mayAskOnlyForLayoutHere(Walker& walker)
+{
+    return walker.accessesSharedState() && !walker.m_openLoops.isEmpty() && walker.isBuildingInPreheader() && !isInBurst(walker);
 }
 
 bool SharedAccesses::mayTryLoop(Walker& walker, BlockID inputHead)
