@@ -12,6 +12,7 @@
 #include "AOTLoadedObject.h"
 #include "AOTRuntimeReporter.h"
 #include "Options.h"
+#include "ReservedRangeHeap.h"
 #include "WasmCodeInImage.h"
 #include <wtf/AccessibleAddress.h>
 #include <wtf/CryptographicallyRandomNumber.h>
@@ -148,7 +149,11 @@ static bool isAddressRandomizationDisabled()
 static void* chooseAddressForCode(size_t size)
 {
 #if OS(LINUX) && CPU(ADDRESS64)
+#if BUSE(HARDENED_MALLOC)
+    static constexpr uintptr_t lowestRandomAddress = ReservedRangeHeap::lowestRandomAddress;
+#else
     static constexpr uintptr_t lowestRandomAddress = 64 * GB;
+#endif
     static constexpr uintptr_t highestRandomAddress = 124 * 1024 * GB;
     uintptr_t numberOfSlots = (highestRandomAddress - lowestRandomAddress - size) / imagePageSize;
     if (!isAddressRandomizationDisabled())

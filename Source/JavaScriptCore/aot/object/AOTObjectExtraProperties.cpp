@@ -73,42 +73,39 @@ static CompiledStructure* structureForNewExtraProperties(VM& vm, Object& object,
     return structure ? structure : structures.withExtraProperties(vm, current, nullptr);
 }
 
-static JSObject* createExtraPropertiesWithStructure(VM& vm, Structure* structure, std::span<const Object::ExtraProperty> inOrder)
+static JSObject* createExtraPropertiesWithStructure(VM& vm, Structure* structure, std::span<const EncodedJSValue> values)
 {
     int inlineCapacity = structure->inlineCapacity();
-    int numberOfProperties = static_cast<int>(inOrder.size());
+    int numberOfProperties = static_cast<int>(values.size());
     Butterfly* butterfly = structure->outOfLineCapacity() ? Butterfly::create(vm, nullptr, 0, structure->outOfLineCapacity(), false, IndexingHeader(), 0) : nullptr;
     for (int i = inlineCapacity; i < numberOfProperties; ++i)
-        butterfly->propertyStorage()[offsetInOutOfLineStorage(offsetForPropertyNumber(i, inlineCapacity))].setWithoutWriteBarrier(inOrder[i].value);
+        butterfly->propertyStorage()[offsetInOutOfLineStorage(offsetForPropertyNumber(i, inlineCapacity))].setWithoutWriteBarrier(JSValue::decode(values[i]));
     JSFinalObject* extra = JSFinalObject::createWithButterfly(vm, structure, butterfly);
     for (int i = 0; i < std::min(numberOfProperties, inlineCapacity); ++i)
-        extra->putDirectOffset(vm, offsetForPropertyNumber(i, inlineCapacity), inOrder[i].value);
+        extra->putDirectOffset(vm, offsetForPropertyNumber(i, inlineCapacity), JSValue::decode(values[i]));
     return extra;
 }
 
-static JSObject* createExtraPropertiesWithAttributes(JSGlobalObject* realm, std::span<const Object::ExtraProperty> inOrder, unsigned attributes)
+static JSObject* createExtraPropertiesWithAttributes(JSGlobalObject* realm, std::span<UniquedStringImpl* const> names, std::span<const EncodedJSValue> values, unsigned attributes)
 {
+    ASSERT(names.size() == values.size());
     VM& vm = realm->vm();
     DeferTerminationForAWhile deferTermination(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     Structure* emptyStructure = Instance::of(realm)->realm.emptyExtraPropertiesStructure;
-    Vector<UniquedStringImpl*, 16> names;
-    names.reserveInitialCapacity(inOrder.size());
-    for (auto& property : inOrder)
-        names.append(property.name);
-    if (Structure* structure = Structure::createWithProperties(vm, emptyStructure, names.span(), attributes))
-        return createExtraPropertiesWithStructure(vm, structure, inOrder);
+    if (Structure* structure = Structure::createWithProperties(vm, emptyStructure, names, attributes))
+        return createExtraPropertiesWithStructure(vm, structure, values);
 
     JSObject* extra = constructEmptyObject(vm, emptyStructure);
-    if (inOrder.size() > static_cast<size_t>(Structure::s_maxTransitionLength))
+    if (names.size() > static_cast<size_t>(Structure::s_maxTransitionLength))
         extra->convertToDictionary(vm);
-    for (auto& property : inOrder) {
-        if (auto index = parseIndex(*property.name)) {
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (auto index = parseIndex(*names[i])) {
             ASSERT(!attributes);
-            extra->putDirectIndex(realm, *index, property.value);
+            extra->putDirectIndex(realm, *index, JSValue::decode(values[i]));
             scope.assertNoException();
         } else
-            putProperty(vm, extra, property.name, { property.value, attributes });
+            putProperty(vm, extra, names[i], { JSValue::decode(values[i]), attributes });
     }
     return extra;
 }
@@ -363,7 +360,7 @@ static InternalFieldTuple* pendingStarsOf(const Object& object)
     return cell->type() == InternalFieldTupleType ? uncheckedDowncast<InternalFieldTuple>(cell) : nullptr;
 }
 
-static void listFieldsBoundByStars(VM& vm, State& state, Object& target, std::span<const Object::ExtraProperty> properties)
+static void listFieldsBoundByStars(VM& vm, State& state, Object& target, std::span<UniquedStringImpl* const> names)
 {
     const LayoutData& layout = target.layout();
     Vector<uint16_t, 32> keys;
@@ -374,13 +371,13 @@ static void listFieldsBoundByStars(VM& vm, State& state, Object& target, std::sp
         keys.append(index);
     };
     auto listKeyOfStars = [&](size_t index) {
-        if (const FieldData* field = target.fieldNamed(state, properties[index].name))
+        if (const FieldData* field = target.fieldNamed(state, names[index]))
             listField(layout.indexOf(*field));
         else
             ++numberOfExtraKeys;
     };
-    size_t next = Object::forEachPositionedKey(target.keyOrder(state), layout.numberOfFields, properties.size(), listField, listKeyOfStars);
-    for (; next < properties.size(); ++next)
+    size_t next = Object::forEachPositionedKey(target.keyOrder(state), layout.numberOfFields, names.size(), listField, listKeyOfStars);
+    for (; next < names.size(); ++next)
         listKeyOfStars(next);
     target.setKeyOrder(vm, state, keys.span());
 }
@@ -394,33 +391,36 @@ static JSObject* makePendingStars(Object& target, InternalFieldTuple* pendingSta
     Star last = Star::lastOf(pendingStars);
     bindStarsUpTo(vm, state, realm, last, target.layout());
 
-    Vector<Object::ExtraProperty, 32> properties;
+    Vector<UniquedStringImpl*, 32> names;
+    Vector<EncodedJSValue, 32, CrashOnOverflow, 16, ValuesMalloc> accessors;
     for (Star star : starsInOrderUpTo(last)) {
         countEvent(vm, RuntimeCounterID::StarsCarriedOutLate);
         forEachBindingOfStar(star.bindings(), [&](JSString* key, GetterSetter* accessor) {
-            properties.append(Object::ExtraProperty { nameOfBindingKey(key), accessor });
+            names.append(nameOfBindingKey(key));
+            accessors.append(JSValue::encode(accessor));
         });
     }
     bool bindsFields = target.orderWord() & orderWordHasFieldOutsideSlot;
-    auto fieldBoundBy = [&](const Object::ExtraProperty& property) {
-        return bindsFields ? target.fieldNamed(state, property.name) : nullptr;
+    auto fieldBoundBy = [&](UniquedStringImpl* name) {
+        return bindsFields ? target.fieldNamed(state, name) : nullptr;
     };
     if (bindsFields)
-        listFieldsBoundByStars(vm, state, target, properties.span());
-    size_t numberMadeAtOnce = std::ranges::find_if(properties, fieldBoundBy) - properties.begin();
-    for (auto& property : properties) {
-        if (!fieldBoundBy(property))
-            target.willAddExtraProperty(vm, property.name);
+        listFieldsBoundByStars(vm, state, target, names.span());
+    size_t numberMadeAtOnce = std::ranges::find_if(names, fieldBoundBy) - names.begin();
+    for (UniquedStringImpl* name : names) {
+        if (!fieldBoundBy(name))
+            target.willAddExtraProperty(vm, name);
     }
-    JSObject* extra = createExtraPropertiesWithAttributes(realm, properties.span().first(numberMadeAtOnce), attributesOfStarBinding);
+    JSObject* extra = createExtraPropertiesWithAttributes(realm, names.span().first(numberMadeAtOnce), accessors.span().first(numberMadeAtOnce), attributesOfStarBinding);
     writeExtraPropertiesWord(target, extra);
     vm.writeBarrier(&target, extra);
-    for (auto& property : properties.span().subspan(numberMadeAtOnce)) {
-        if (const FieldData* field = fieldBoundBy(property)) {
-            target.moveFieldToExtraProperties(vm, *field, { property.value, attributesOfStarBinding }, SlotExitReason::Redefinition);
+    for (size_t i = numberMadeAtOnce; i < names.size(); ++i) {
+        JSValue accessor = JSValue::decode(accessors[i]);
+        if (const FieldData* field = fieldBoundBy(names[i])) {
+            target.moveFieldToExtraProperties(vm, *field, { accessor, attributesOfStarBinding }, SlotExitReason::Redefinition);
             continue;
         }
-        putProperty(vm, extra, property.name, { property.value, attributesOfStarBinding });
+        putProperty(vm, extra, names[i], { accessor, attributesOfStarBinding });
         target.didChangeExtraProperties(vm);
     }
     return extra;
@@ -851,20 +851,20 @@ void Object::setExtraProperties(VM& vm, JSObject* extra, CompiledStructure* with
     vm.writeBarrier(this, extra);
 }
 
-JSObject* Object::createExtraProperties(JSGlobalObject* realm, std::span<const ExtraProperty> inOrder)
+JSObject* Object::createExtraProperties(JSGlobalObject* realm, std::span<UniquedStringImpl* const> names, std::span<const EncodedJSValue> values)
 {
-    return createExtraPropertiesWithAttributes(realm, inOrder, static_cast<unsigned>(PropertyAttribute::None));
+    return createExtraPropertiesWithAttributes(realm, names, values, static_cast<unsigned>(PropertyAttribute::None));
 }
 
-bool Object::tryCreateExtraPropertiesOfNewObject(VM& vm, std::span<const ExtraProperty> inOrder)
+bool Object::tryCreateExtraPropertiesOfNewObject(VM& vm, std::span<UniquedStringImpl* const> names, std::span<const EncodedJSValue> values)
 {
     ASSERT(!hasExtraProperties() && !hasFlagsInOrderWord());
     const LayoutData& layout = this->layout();
     if (!compiledStructure().extraPropertiesSlot() || layout.impossibleMutations().contains(ObjectMutation::AddProperty))
         return false;
-    for (auto& property : inOrder)
-        willAddExtraProperty(vm, property.name);
-    JSObject* extra = createExtraProperties(structure()->realm(), inOrder);
+    for (UniquedStringImpl* name : names)
+        willAddExtraProperty(vm, name);
+    JSObject* extra = createExtraProperties(structure()->realm(), names, values);
     setExtraProperties(vm, extra, structureForNewExtraProperties(vm, *this, extra, false));
     return true;
 }

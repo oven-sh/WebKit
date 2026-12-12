@@ -511,6 +511,9 @@ private:
             timeValues.append(base - 33 * day + i * day);
         for (unsigned i = 0; i < 24; ++i)
             timeValues.append(base - 4 * hour + i * hour);
+        // A locale may have a day period for exactly noon or midnight.
+        double midnight = base - 4 * hour - 5 * minute - 6 * second - 789;
+        timeValues.appendList({ midnight, midnight + 12 * hour });
         for (unsigned i = 0; i < 60; ++i) {
             timeValues.append(base - 5 * minute + i * minute);
             timeValues.append(base - 6 * second + i * second);

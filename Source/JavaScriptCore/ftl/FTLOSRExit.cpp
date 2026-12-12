@@ -110,7 +110,7 @@ void OSRExitValues::encode(const Operands<ExitValue>& values, const Bag<ExitTime
     m_numberOfTmps = values.numberOfTmps();
 
     Vector<ExitTimeObjectMaterialization*, 4> materializations = materializationTable(materializationBag);
-    Vector<EncodedJSValue>& constants = jitCode.osrExitConstants;
+    auto& constants = jitCode.osrExitConstants;
     Vector<uint8_t, 128> bytes;
     for (unsigned index = 0; index < values.size(); ++index) {
         const ExitValue& value = values[index];
