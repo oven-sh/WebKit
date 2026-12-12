@@ -6505,7 +6505,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         Draft read(Opcode::GetModuleVariable, origin);
         read.setVariable(variable);
         bool isDeferred = !!plan().deferredDefinitions().findDeferred(variable);
-        bool mayPrecedeStore = isDeferred ? !isUsedAfterFirstStore(variable) : constantsOfCallees.contains(variable);
+        bool mayPrecedeStore = isDeferred || constantsOfCallees.contains(variable);
         if (mayPrecedeStore && excludesInitialPrimitive(read, resultTypeOf(read)))
             read.setReturnsRawSlot(true);
         Reference held = checkInPreheader(WTF::move(read), isDeferred ? Reference() : m_state.variable(variable));
