@@ -1158,6 +1158,9 @@ void LoopHolds::lend()
     ASSERT(!m_numberOfListsLent);
     for (Slot& slot : m_slots) {
         if (JSCell* cell = slot.load(std::memory_order_relaxed)) {
+            // It is held by its tag. The collector drops that, and an unlock by this thread could overwrite the bit of keepHoldWithoutTag().
+            if (!(ThreadLocks::wordOf(cell).load() & ThreadLocks::sharedBit))
+                ThreadLocks::wordOf(cell).fetch_or(ThreadLocks::sharedBit);
             slot.store(revocableHoldOf(cell));
             ++m_numberOfListsLent;
         }
@@ -1181,13 +1184,8 @@ bool LoopHolds::stopAtSafepoint(VM& vm)
 
     // The loop may have kept only the storage, and isAnyWanted() reads the cell.
     JSCell* volatile cells[numberOfSlots] { };
-    for (unsigned i = 0; i < numberOfSlots; ++i) {
-        JSCell* held = m_slots[i].load(std::memory_order_relaxed);
-        cells[i] = held;
-        // It is held by its tag, which the collector drops.
-        if (held && !(ThreadLocks::wordOf(held).load() & ThreadLocks::sharedBit))
-            ThreadLocks::wordOf(held).fetch_or(ThreadLocks::sharedBit);
-    }
+    for (unsigned i = 0; i < numberOfSlots; ++i)
+        cells[i] = m_slots[i].load(std::memory_order_relaxed);
     lend();
 
     uint64_t numberOfStops = s_numberOfStopsForAnyChange.load();
