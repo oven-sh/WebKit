@@ -521,6 +521,11 @@ bool ThreadScheduler::isTerminatingThreads() const
     return m_pool->isTerminating();
 }
 
+void ThreadScheduler::setAlarm(MonotonicTime time, void (*function)(const void*), const void* argument)
+{
+    m_pool->setAlarm({ time, function, argument });
+}
+
 void ThreadScheduler::terminateThreads()
 {
     m_pool->terminateThreads();
