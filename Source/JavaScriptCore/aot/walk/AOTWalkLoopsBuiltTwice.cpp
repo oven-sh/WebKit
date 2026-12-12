@@ -4338,7 +4338,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
             variable.variable = index.value(members[0].readOfVariableInLoop).variable();
             value = m_state.variable(variable.variable);
             if (!value)
-                value = build(draftVariableRead(variable));
+                value = build(draftReadBeforeHeader(variable, ReadBeforeHeaderUse::GuardOperand, !m_state.isPastDeadZone(variable.variable)));
         }
         if (!value || !value.isValue() || isUnreachable() || m_hasFailed) {
             if (whereHolderFails && !m_hasFailed) {
