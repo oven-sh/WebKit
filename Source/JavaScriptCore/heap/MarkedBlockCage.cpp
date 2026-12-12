@@ -756,6 +756,11 @@ void MarkedBlockCage::keepReserveOnceHalfFull()
             for (void* chunk : std::exchange(m_reserve, { }))
                 m_range->free(chunk);
         }
+#if BUSE(HARDENED_MALLOC)
+        // Freed blocks do not go back to the range, so only what is left of a share can fill the reserve for the next error.
+        if (!m_reserve.isEmpty())
+            m_group->takeBack(m_reserve.takeLast());
+#endif
         return;
     }
     size_t size = sizeOfReserveOf(*m_range);
