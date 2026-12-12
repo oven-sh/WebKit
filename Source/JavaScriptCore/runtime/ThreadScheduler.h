@@ -221,15 +221,34 @@ public:
     JS_EXPORT_PRIVATE static bool waitForEvents(VM&, intptr_t descriptor, Seconds timeout);
     // From any thread. Ends the current or the next waitForEvents().
     JS_EXPORT_PRIVATE static void ring(ThreadMailbox&);
+    // That could run while the current one waits.
     JS_EXPORT_PRIVATE static bool hasOtherThreads(VM&);
     // In front of waitForEvents(), for a timer that any event loop of the VM can fire. It ends one wait. False if it is left to the caller.
     JS_EXPORT_PRIVATE static bool trySetTimerOfVM(VM&, Seconds);
     // In Client::setThreadAside(), for a Thread that join() runs no other on. By then it gets the VM back, and looks for a termination.
     JS_EXPORT_PRIVATE static void stayAsideUntil(VM&, MonotonicTime, const ScopedLambda<void()>&);
     // Parks while a thread without a VM calls the function. False if there is no such thread.
-    JS_EXPORT_PRIVATE static bool tryRunElsewhere(VM&, const ScopedLambda<void()>&);
+    // It keeps its turn if the call is over within the patience.
+    JS_EXPORT_PRIVATE static bool tryRunElsewhere(VM&, const ScopedLambda<void()>&, Seconds patience = { });
     // Lets the other Threads of the VM run. May throw termination.
     JS_EXPORT_PRIVATE static void sleep(VM&, Seconds);
+
+    // For script that native code calls with a mutex held, which another Thread of the VM would wait for without parking. None runs meanwhile:
+    // a wait of the script throws a TypeError with the message, one of WebAssembly traps, and one of native code blocks. Not for the root VM.
+    class NoSwitchScope {
+        WTF_MAKE_NONCOPYABLE(NoSwitchScope);
+    public:
+        JS_EXPORT_PRIVATE NoSwitchScope(VM&, ASCIILiteral message);
+        JS_EXPORT_PRIVATE ~NoSwitchScope();
+        static bool isActive(VM&);
+
+    private:
+        VM& m_vm;
+        ASCIILiteral m_outerMessage;
+    };
+
+    // Around a wait for the mutex of such a scope, so that its script does not wait for a Lock behind the Threads of this VM.
+    JS_EXPORT_PRIVATE static void setWaitsForForeignMutex(VM&, bool);
 
     // The failure is an uncaught exception, unless the thread has been joined when its starter's event loop comes to it.
     void threadDidFail(JSThread*);

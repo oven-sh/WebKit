@@ -43,6 +43,8 @@ public:
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Record);
 
         VMGroup* group;
+        // Only to compare with.
+        const VM* vm;
         const void* key;
         RefPtr<UniquedStringImpl> name;
         // These two are null once the claim has ended.

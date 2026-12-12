@@ -1243,6 +1243,7 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
 // Null only when the carrier ends.
 ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
 {
+    ASSERT(maySwitch());
     ++m_numberOfSwitches;
     m_timeToTidy = MonotonicTime();
     if (m_carrierToWake && MonotonicTime::now() >= m_timeToWake) [[unlikely]]
@@ -1508,7 +1509,7 @@ ALWAYS_INLINE void ThreadCarrier::suspend(ThreadFiber& fiber)
 ALWAYS_INLINE bool ThreadCarrier::mayParkAtOnce(ThreadFiber& fiber) const
 {
     return !fiber.isWoken && !m_vm->traps().needHandling(VMTraps::NeedTermination | VMTraps::NeedWatchdogCheck | VMTraps::NeedExceptionHandling)
-        && !m_vm->hasTerminationRequest() && !m_member->isTerminated.load() && m_pool.m_hasMonitor.load();
+        && !m_vm->hasTerminationRequest() && !m_member->isTerminated.load() && m_pool.m_hasMonitor.load() && maySwitch();
 }
 
 ALWAYS_INLINE ParkResult ThreadCarrier::park(ThreadFiber& fiber, MonotonicTime deadline)
@@ -1545,6 +1546,14 @@ NEVER_INLINE ParkResult ThreadCarrier::parkSlow(ThreadFiber& fiber, MonotonicTim
         }
         if (MonotonicTime::now() >= deadline)
             return ParkResult::TimedOut;
+        if (!maySwitch()) {
+            if (MonotonicTime::now() < endOfPatience) {
+                BlockingScope::run(WhileBlocked::ChangeAnything, [] { WTF::sleep(100_us); });
+                continue;
+            }
+            throwTypeError(vm.entryScope->globalObject(), scope, m_reasonNotToSwitch);
+            return ParkResult::Terminated;
+        }
 
         if (!m_pool.m_hasMonitor.load()) {
             BlockingScope::run(WhileBlocked::ChangeAnything, [&] {
@@ -1811,7 +1820,7 @@ void ThreadCarrier::yield()
 
 void ThreadCarrier::yieldInNativeCode()
 {
-    if (!m_current)
+    if (!m_current || !maySwitch())
         return;
     PinScope pin { *m_vm };
     yield();
@@ -1830,6 +1839,10 @@ NEVER_INLINE void ThreadCarrier::preempt()
         return;
     if (m_pool.m_movesThreads)
         shareBeforePreempting();
+    if (!maySwitch()) {
+        m_owesPreemption = true;
+        return;
+    }
     // Native code that calls the library may not expect any other script. One entry is that of a microtask or a task.
     unsigned patienceWithNativeCode = Options::jsThreadsPreemptAtPolls() ? 0 : 20;
     if (numberOfEntriesIntoVM() > m_member->numberOfMovableCalls + (m_current->job != Job::CallFunction) && ++m_preemptionsPutOff < patienceWithNativeCode)
@@ -1853,6 +1866,15 @@ NEVER_INLINE void ThreadCarrier::preempt()
     m_isPreempting = false;
     if (unsigned polls = Options::jsThreadsPreemptAtPolls(); polls && m_counts.preemptions % polls && hasReadyFiber()) [[unlikely]]
         preemptAtNextPoll();
+}
+
+ASCIILiteral ThreadCarrier::exchangeReasonNotToSwitch(ASCIILiteral reason)
+{
+    // The next time slice may end in such a scope too.
+    if (reason.isNull() && std::exchange(m_owesPreemption, false))
+        preemptAtNextPoll();
+    m_onlyFiberToRun.store(reason.isNull() ? nullptr : m_current, std::memory_order_relaxed);
+    return std::exchange(m_reasonNotToSwitch, reason);
 }
 
 NEVER_INLINE void ThreadCarrier::preemptAtNextPoll()
@@ -2206,7 +2228,7 @@ bool ThreadCarrier::takeRequestsToResume()
 bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
 {
     VM& vm = *m_vm;
-    if (!m_current || !m_member->thread)
+    if (!m_current || !m_member->thread || !maySwitch())
         return false;
     ThreadFiber& fiber = *m_current;
     ThreadMailbox& mailbox = m_member->thread->ensureMailbox();
