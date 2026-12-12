@@ -1839,8 +1839,22 @@ std::span<const SpillIndex> Allocator::findSpillsThatPhisAreOnlyHandedOnTo(const
         handedOn[index] = mayBeHandedOn ? phi : nullptr;
         someIsHandedOn |= mayBeHandedOn;
     }
+    auto findBlockOfLastRead = [&](const Block* from) -> const Block* {
+        Position lastRead = 0;
+        for (size_t index = 0; index < numberOfPhis; ++index) {
+            if (handedOn[index])
+                lastRead = std::max(lastRead, m_liveness.use(m_liveness.of(handedOn[index]).firstUse).position);
+        }
+        const BlockPlace& place = m_order.of(from);
+        return lastRead < place.head ? from : m_order.blocksInOrder()[findPlaceOfBlockAtPosition(m_order, lastRead, place.orderIndex)];
+    };
     const Block* block = target;
-    for (unsigned stepsLeft = 8; someIsHandedOn && stepsLeft && block->last()->isUnconditionalJump() && !m_order.of(block).isRare(); --stepsLeft) {
+    for (unsigned stepsLeft = 8; someIsHandedOn && stepsLeft && !m_order.of(block).isRare(); --stepsLeft) {
+        if (!block->last()->isUnconditionalJump()) {
+            block = findBlockOfLastRead(block);
+            if (!block->last()->isUnconditionalJump() || m_order.of(block).isRare())
+                break;
+        }
         const Block* next = block->successor(0).block();
         std::fill_n(takers, numberOfPhis, nullptr);
         notePlacesHandedOn();
@@ -2250,7 +2264,7 @@ void Allocator::fixHeadOf(Block* targetOfEdge, Block* blockOfEdge, const BlockPl
                 m_phisInSpills[shared]->append(m_arena, phi);
             };
             std::span<const SpillIndex> spillsHandedOnTo;
-            if (kind != KindOfHeadBeingFixed::PlainButRare && !head.isRare && !isInRareRegion() && target->last()->isUnconditionalJump() && askWhetherEdgesMayWritePhis())
+            if (kind != KindOfHeadBeingFixed::PlainButRare && !head.isRare && !isInRareRegion() && (target->last()->isUnconditionalJump() || place.loop != noLoop) && askWhetherEdgesMayWritePhis())
                 spillsHandedOnTo = findSpillsThatPhisAreOnlyHandedOnTo(target);
             for (size_t index = 0; index < numberOfPhis; ++index) {
                 Operation* phi = phis[index];
