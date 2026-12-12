@@ -748,8 +748,12 @@ under way as if all its cells had been allocated since that began.
 Without threads, eden can be twice the old generation or more. Cells do not move, so a heap that is growing ends up with all the garbage of
 its last eden as holes. Once a thread has been started, eden is limited to an eighth of a heap that is not small (see below) (`updateLimitOfEden()`), but to no less than
 32 MB (a 32nd of a small machine's memory), than the threads' shares, than what keeps its pauses to a tenth of the running time, or than
-the last full collection freed of the old generation. Full collections, and the point where marking stops being concurrent, still go by
+the last full collection freed of the old generation. The point where marking stops being concurrent still goes by
 the size without the limit. A full collection that is due waits for less than a whole eden, so a heap that only grows has more of them.
+
+Every eden collection raises the limit that makes `Heap` ask for a full collection, so with a limited eden that comes when the old generation is about four times
+what was alive. Above 64 MB, twice as much is enough (`fullCollectionOfLargeHeapIsDue()`) if, going by the last cycle, as much is dead as was alive. A heap
+that has only been built up says nothing about that, so there it is enough too if a full collection is expected to take less than an eighth of the time since the last one.
 
 The thread whose allocation starts a collection stops itself and conducts the first pause, which usually is the only one. The
 collector thread conducts everything else: concurrent marking and the pauses after it, collections that were asked for, and a
@@ -767,7 +771,10 @@ callbacks find what they would on the collector thread. Only `JSLock` itself sti
 the end of its stack neither conducts nor helps.
 
 A pause that follows a concurrent phase which ran out of work may mark for twice as long as all such pauses before it took together,
-so a collection ends however fast the threads dirty their tables.
+so a collection ends however fast the threads dirty their tables. No other pause grows with those before it.
+
+On fewer than four cores, `SpaceTimeMutatorScheduler` stops the program every other millisecond while the collector marks. A group with threads is
+spared that until it has allocated a quarter of what survived the last full collection (at least 8 MB), or used half of the headroom.
 
 In a compiled program, a collection that expects to visit `minBytesToMarkInBatches` takes 64 cells at a time, with one fence for all
 of them, and marks their children afterwards (`BatchMarkAppender`), so that its cache misses overlap. `verifyGC` checks the result of
@@ -779,6 +786,9 @@ and the end of the collection only look at the entries whose keys were not marke
 
 While stops keep taking more than a millisecond, the cores are taken to be busy (`coresAreBusy()`): no thread conducts or helps,
 and any thread may use all of eden. That ends after at most 17 quick stops in a row. A straggler has the same effect.
+
+A heap keeps its empty blocks for the next cells. If it has had more than twice the blocks that it needs for 100 ms, its thread sweeps all of it and frees those
+(`sweepForAWhile()`). That takes hundreds of milliseconds for a large heap, so a thread that does not sleep does it in slices, a tenth of the time. They take 200 microseconds, or up to two milliseconds if it allocates little.
 
 Destructors and weak finalizers run on the thread of the cell's heap, while the others run. The exceptions run in the last pause,
 because they unlink things that threads share: structures, code blocks, executables, symbol tables, and the rare data of structures and functions. A thread
@@ -868,10 +878,14 @@ operations are optimized as in a program without threads, and so are shared ones
   last. Modules that may run again are instantiated under one `ModuleClaim`.
 - **Walk** (`aot/walk/AOTWalkSharing.h`). Around a shared operation the state forgets what it touches, and the loops around count that as written. Its stores
   are not undone for an iteration to run again. What is built for it says `isShared()`. It asks the guards of classes again, even if its holder is new.
+  An access by name asks for shape, prototype and extra properties in each turn, so outside a burst its loops do not count those as written. They keep the tests of
+  their own lists, and so their typed copies. Only the layout of the holder, which never changes, may be asked in front of the loop.
   Only a store that directly follows a store to a slot of the same object keeps that one's tests (`isInRunOfStores()`).
   In `a.name === b.name && a.rare` the slot may be tested before the strings are compared, by tests that stand alone as the read would (`testAheadOfRead()`).
   A read of a field takes the value of the same read in front of it if no other access of memory, no poll and no loop head lies on any way between them (`findSharedReadJustMade()`).
   That is one of the orders in which the two loads could have run anyway, on any processor.
+  A record of a shared operation that reads anything that threads can change is shared unless `readsWhatWasNotForeseen()` has a reason against it, so a new opcode or heap needs no entry
+  to be safe. That rests on its declared reads: a stub may answer only from what its opcode declares.
 - **The ledger.** Many optimizations look ahead in the input, and a new one need not know of threads to be safe. The walk notes what is built for another
   operation than the one being walked, and which shared accesses took an address, a position or an older answer. If a shared access has not stood alone,
   the unit is walked again: that operation without guesses, then as written; that loop built once, then taken to do anything; at last the whole unit closed.
@@ -898,7 +912,10 @@ operations are optimized as in a program without threads, and so are shared ones
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
   Variables that hold views of one buffer share a mirror only if they are `Confined`.
 - **Proof checks** do not read a shared place a second time, and in a program with threads they ask no guard of a class again. Any thread can end
-  one, even by a store to an instance that only it has.
+  one, even by a store to an instance that only it has. Nor do they repeat the tests that an operation, a run of stores or a burst has made of a shared object,
+  or ask for the shape of a shared array at an element or its length (`otherThreadsMayFailRepeatedTest()`). They ask for no shape in front of a burst,
+  and for none of a shared argument of a built-in whose call is not shared. Any other fact that an operation has kept of an operand is checked.
+  The table of a lookup in a loop is checked unless the lookup loads it anew, as it does a striped one.
 - **Link and Plan.** What holds of every store, or of an object until it first escapes, holds with threads. What rests on nothing else running in between does
   not, and the ledger does not see it. So what is shared has no stable field, mirror, deferred definition, scalarized parameter or list freed by a
   store, and a program with threads has no version before evaluation. A callback that may run on a thread is not taken to run once because its wrapper tests a flag.
@@ -930,6 +947,19 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
 - **Reads.** A shared field, variable or element that the loop does not write may be read in front of it. A pause makes those loads again, and ends the burst
   if one differs or cannot be made. So a loop sees a lasting write within 2048 turns, or 16384 if it is vectorized. It can miss a value that comes and goes in between.
   If the loop stores to other lists than the one whose element it has read in front, holding them tests that they are other lists.
+- **Aliases.** `keepReadsInOrder()` keeps a read of an element, a field or a captured variable from giving an older value than an earlier read of its place.
+  The order is at stake for a load in front and any other load
+  that may be of its place, and for a read in a turn that takes an older load than a read before it did. Names, layouts, types, kinds of storage and positions a constant apart tell places apart.
+  Otherwise the loop is walked again, and loads that place wherever the program reads it, so what it computes from it is no longer invariant.
+  What is dear to load again shares one value instead: the later load takes the value of the earlier if holder and position are the same. That holds for rows, if the loop replaces none,
+  for lengths, and for two like loads in front, up to 1024 pairs in a burst.
+  Only if all that makes no burst are two lists tested to differ when they are held, so that the generic copy runs if they are one.
+
+  The back end reuses no load of a turn, except that of a test for the read behind it. Vectors of one list are loaded from the top down, which is the program's order for each element.
+  Where two reads of one element would not keep their order, as in `c[j] += a[i] * a[j]`, the burst runs without vectors. The sums of several columns are used
+  only where no place that they load once is loaded a second time, or where both loads are found to agree (`OwnRow`). Another thread may append to a list
+  unless an older length of it could show behind a later one (`mayShowOlderLengthOf()`).
+  All this rests on two loads of one address staying in order, which needs no fence on any processor. The elements of views are left out, as in a `SharedArrayBuffer`.
 - **Lookups.** A property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
   lists while it looks again: it marks the slots, a writer empties a marked slot instead of waiting, and the loop takes each back by a compare-and-swap or ends.
   So nobody waits for a thread that waits in a lookup, and that wait is no safepoint. A lent list has `sharedBit`, since the lookup may lock and unlock that very list.
@@ -941,6 +971,7 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
 - **Counting.** A loop that asks `i < n` runs up to the nearer of `n` and its next pause, so a turn pays nothing. Another with a counter compares that with a word
   of the `Instance`, and the rest count down there. A pause enters the loop anew. A counter that cannot get to a pause needs none.
 - **Fields that may be deleted** are read, but not stored to. The read takes the word that its test has loaded, so it is one load, as outside a burst.
+- **Views** are not held, and can get a `length` or a prototype of their own without a stop. So a pause repeats their tests. The analysis counts that as a change of storage.
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
 - **Preemption** happens in a pause too. The other Threads of the VM need the slots, so the lists keep only `sharedBit` and a version in a hashed table, which a locker moves on.
   The burst goes on if all are the same and nobody has stopped the threads for a change. As after a collection, it may go on in written turns, not unrolled or vectorized.

@@ -857,6 +857,7 @@ struct SharingLedger;
 struct SharingOfWalk {
     // Where the input operation being walked meets other threads.
     AbstractHeapSet heaps;
+    bool buildsForOneThread { false }; // Whatever operation is being walked.
     SharedAccessScope* scope { nullptr };
     // Null in a program without threads.
     std::shared_ptr<SharingLedger> ledger;
@@ -2311,6 +2312,7 @@ public:
     std::optional<uint32_t> outermostLoopToReadInFrontOf(Reference operand, const LocationMasks& reads);
     std::optional<uint32_t> innermostLoopToReadTableInFrontOf(Reference collection);
     std::optional<uint32_t> outermostLoopForBuiltinPreheaderRead();
+    Reference buildAnewInFrontOfOpenLoop(uint32_t indexOfLoop, Draft&&, const Effects&);
     void holdLookupInFrontAgainstLookupInTurn(Reference believed, Draft&& lookedUpAgain, const Effects& ofLookup, ProofSource = ProofSource::RememberedFact);
     void holdValueRememberedAgainstValueAtSite(Reference believed, Draft&& readAgain);
 

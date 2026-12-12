@@ -82,6 +82,7 @@ private:
     
     double m_bytesAllocatedThisCycleAtTheBeginning { 0 };
     double m_bytesAllocatedThisCycleAtTheEnd { 0 };
+    double m_bytesAllowedWithoutStops { 0 };
     MonotonicTime m_startTime;
 };
 
