@@ -56,9 +56,8 @@ public:
     {
         if (!threadsEnabled())
             return;
-        m_word = &ThreadLocks::wordOf(cell);
         s_lockerLetsOthersAppend = true;
-        ThreadLocks::lockCellShared(*m_word);
+        lockCellWith<ThreadLocks::lockCellSharedUnlessHeld>(cell);
         s_lockerLetsOthersAppend = false;
     }
 };

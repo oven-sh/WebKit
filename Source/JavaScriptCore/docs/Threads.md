@@ -75,7 +75,7 @@ Outside of this section and the one above, "thread" means a carrier.
 
 ### Moving Threads
 
-Compiled code on Linux x86-64 only (`ThreadMigration.cpp`, with `useJSThreadMigration=1`), and not under a limit on memory. A Thread that cannot move stays, which is always correct.
+Compiled code on some [platforms](#platforms) only (`ThreadMigration.cpp`, with `useJSThreadMigration=1`), and not under a limit on memory. A Thread that cannot move stays, which is always correct.
 
 - **Where.** In `join()`, `Condition.prototype.wait()`, an inlined `hold()`, and `Atomics.wait()` on a property without a timeout. These park in a `ThreadWait`, which has
   no frame of C++. All frames from there to the Thread's function have to be of compiled functions that do not suspend. A preempted Thread cannot move, nor one that `join()` is running.
@@ -83,6 +83,7 @@ Compiled code on Linux x86-64 only (`ThreadMigration.cpp`, with `useJSThreadMigr
   So a move only changes the `Instance` register, the adapter's frame and the `VMEntryRecord`. The function returns to `returnFromMovedFunction()`.
 - **To another stack.** If no frame uses its own address as a value (`frameMayChangeAddress()`), a parked Thread is only a copy of its frames and has no stack.
   `attachFrames()` adjusts the frame pointers and the `CompiledHold`s. Any other Thread takes its stack along, which goes back to the lender afterwards.
+  So does one with a frame of more than 4096 live values on ARM64 (`baseOfFarWords()`).
 - **What keeps a Thread.** A mailbox or an event loop, a promise made in the current turn, and `keepCurrentThreadOnVM()`. **Whatever makes an object that only
   one VM can use has to call that.** So does what goes by the native thread: FFI, priorities, its CPU time.
 - **Caches.** An object that only one Thread uses can now be changed from two VMs. A cache or a count of the VM that relies on seeing each change has to be reset in `changeVM()`.
@@ -115,7 +116,7 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
 | --- | --- | --- | --- | --- |
 | Parked event loops are watched by | one epoll | one epoll | one kqueue | the client (`tryWatch()`) |
 | Fence on other threads | `membarrier()` | `membarrier()`, from Android 10 | macOS reads their registers. FreeBSD has `membarrier()`, from 14.1 | `FlushProcessWriteBuffers()` |
-| Moving Threads | x86-64, no sanitizer | no | no | no |
+| Moving Threads, without a sanitizer | unless return addresses are signed | no | macOS on ARM64 | no |
 
 - macOS has no call that fences a process. `thread_get_register_pointer_values()` takes one thread off its core, which is what .NET uses for that. It costs a call for each thread, so
   [owners](#owners) make it only for the native threads of the VMs concerned. An answer at a poll would not do, since the owner may be in native code, or waiting for a lock of the thread that asks.
@@ -186,6 +187,9 @@ that holds the lock of a cell X this means:
    that already. Rule 1 rests on this, and `--validateCellLocks=1` reports it as an unlocked write, with compiled code too. So the constructor
    of a lazy class is a prototype from its birth, for the initializers of the classes that extend it. Code that breaks the rule lets go of X only
    if no other thread can give way, and the cycle waits for X itself or for the thread that has lent it.
+
+A locker does nothing if the thread's last lock is of the same cell and at least as strong, unless that is a `Map` or a `Set`. So of two lockers that may
+have the same cell, the later is let go first.
 
 Machine code (`CellLockAssembler.h`) tries the lock once, if neither bit is set, and otherwise calls C++. It checks the structure
 and loads the butterfly after it has the lock, makes no call and takes no second lock while it holds it, and runs the write barrier
@@ -509,7 +513,7 @@ order, and iterators see a table that has grown. So does whoever gets the lock b
 - A table that has string keys when it is striped keeps 16 bytes beside each key: the characters of a short Latin-1 string, or else the hash. A lookup of a short string then does not touch the stored one.
   For that, a table of 8192 entries or more is also striped without contention, once a thread of another VM than its own has sought two and a half short strings for each entry. That waits for
   the thread's next write, since a table that is only read may have readers which were compiled for one thread. It is off with `useJSThreadMigration`, where the VM does not tell whose table it is.
-- Contention is recorded by address, so it counts only between two collections.
+- Contention is recorded by address, so it is forgotten at a collection that could have freed the table: its first, and each full one.
 - To machine code a striped table passes for a table in the image, which it leaves to the runtime in a program with threads. So code that is wrongly taken to be unshared
   gets the right answer or traps. `--contendedWritesToStripeMap=1` stripes every table that the runtime writes to, which tests that.
 
@@ -561,7 +565,10 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
 - **A stamp** (`StampClock::take()`) is read behind `dsb` and `isb`, since no `dmb` orders a read of the counter. Its writer waits for the next tick before it stores, so whoever has seen that store gets a greater stamp.
   The stripes of a `lastIndex` are entered, fenced and then announced by the per-cell bit, which has a load fence behind it.
 - **The scheduler.** Where one side publishes work and then looks for a sleeper, while the other says that it sleeps and then looks for work, all four accesses are sequentially consistent. A load that
-  only acquires is not enough, since it can be compiled to `ldapr`. The frames of a fiber are used by one kernel thread, and by the collector while that is stopped.
+  only acquires is not enough, since it can be compiled to `ldapr`. The frames of a fiber are used by one kernel thread at a time, and by the collector while that is stopped.
+- **Moving Threads.** A fiber, its frames, a stack that is lent and all that the Thread has written change hands under the lock of a `ReleasedFibers`, after the carrier has left that stack.
+  `isReleased` is tested again under the lock, and a waker that finds it clear too early goes through the inbox. A `Published` is stored with `stlr` and loaded with `ldar`, which cannot pass it.
+  That orders `m_mayHaveThreads` before the test for a termination, and an offer before the look for a worker.
 
 ## Code
 
@@ -601,6 +608,9 @@ What compiled code makes at first use, and all threads must agree on, is made un
 classes and their guards, the one closure of a function, string constants, template objects, built-in cells and global bindings.
 Compiled code reads single words of these tables without the lock. No stub fills them.
 
+- The variants of a layout's structure are found without the lock, except that one of a class with another prototype shares it for a moment. They are filed
+  behind a release fence and loaded with an acquire. An outgrown table is freed at a later growth, after a collection has stopped its readers. Threads other
+  than the home's make a variant with extra properties and the usual prototype before they take the lock.
 - Classes stay lazy until the first thread starts. Then those that have been evaluated get all their members, and a later one gets
   them before it is entered in the tables.
 - Static fields stay in variables. They move to properties with the other threads stopped, so each store tests its variable.

@@ -15,7 +15,8 @@ namespace WTF {
 class Thread;
 }
 
-#if OS(LINUX) && !OS(ANDROID) && CPU(X86_64) && !ASAN_ENABLED && !TSAN_ENABLED && ENABLE(AOT)
+// A return address that is signed is only good at its place on one stack.
+#if ((OS(LINUX) && !OS(ANDROID)) || (OS(DARWIN) && CPU(ARM64))) && !ENABLE(RETURN_ADDRESS_SIGNING) && !CPU(ARM64E) && !ASAN_ENABLED && !TSAN_ENABLED && ENABLE(AOT)
 #define HAVE_JS_THREAD_MIGRATION 1
 #endif
 
