@@ -20,6 +20,7 @@
 #include "OwedOutOfMemoryError.h"
 #include "ReservedRangeHeap.h"
 #include "ResourceExhaustion.h"
+#include "RetiredCellMemory.h"
 #include "StructureAlignedMemoryAllocator.h"
 #include "WeakBlock.h"
 #include "WeakInlines.h"
@@ -445,6 +446,14 @@ public:
             m_range.free(piece);
         for (void* piece : m_largePieces)
             m_range.free(piece);
+#if BUSE(HARDENED_MALLOC)
+        retiredMemory.removeAll([&](void* memory) {
+            if (m_range.contains(memory))
+                m_range.free(memory);
+            else
+                fastFree(memory);
+        });
+#endif
         if (m_ownsRange)
             returnRangeToPool(m_range);
     }
@@ -504,6 +513,9 @@ public:
     std::atomic<uintptr_t> endOfHighestAllocation { 0 };
     std::atomic<uint64_t> bytesTaken { 0 };
     std::atomic<unsigned> numberOfThreadsCollectingForRoom { 0 };
+#if BUSE(HARDENED_MALLOC)
+    RetiredMemoryOfGroup retiredMemory;
+#endif
 
 private:
     // About a block for each kind of cell that it takes to make an error and to catch it.
@@ -707,6 +719,17 @@ void MarkedBlockCage::free(void* pointer)
 bool MarkedBlockCage::isInSharedReserve(const void* pointer)
 {
     return s_sharedLargeCellReserve.contains(pointer);
+}
+
+RetiredMemoryOfGroup* MarkedBlockCage::retiredMemoryOfGroup()
+{
+    return m_group ? &m_group->retiredMemory : nullptr;
+}
+
+void MarkedBlockCage::didTakeRetiredMemory(size_t size)
+{
+    if (m_group)
+        m_group->bytesTaken.fetch_add(size, std::memory_order_relaxed);
 }
 #endif
 

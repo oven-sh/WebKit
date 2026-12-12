@@ -5,15 +5,17 @@
 
 #if BUSE(HARDENED_MALLOC)
 
+#include <wtf/Lock.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/Vector.h>
+#include <wtf/text/CString.h>
 
 namespace JSC {
 
 // An address of the cage that has held cells of one kind holds no cells of another kind while the heap lives. So what a directory or a subspace has no use
-// for goes into one of these lists and not back to the cage. But for a little the pages go back to the system. All of this is for the thread with access to
-// the heap.
+// for goes into one of these lists and not back to the cage. But for a little the pages go back to the system. Without threads all of this is for the thread
+// with access to the heap.
 
 // The memory of MarkedBlocks.
 class RetiredBlocks {
@@ -21,12 +23,7 @@ class RetiredBlocks {
 public:
     RetiredBlocks() = default;
 
-    void* tryTake()
-    {
-        if (!m_residentBlocks.isEmpty())
-            return m_residentBlocks.takeLast();
-        return m_blocks.isEmpty() ? nullptr : m_blocks.takeLast();
-    }
+    void* tryTake();
     void add(void* block);
 
     template<typename Functor> void removeAll(const Functor& functor)
@@ -40,6 +37,7 @@ public:
 private:
     static constexpr size_t maxResidentBlocks = 64;
 
+    Lock m_lockForThreads;
     Vector<void*> m_residentBlocks;
     Vector<void*> m_blocks;
 };
@@ -78,8 +76,46 @@ private:
         Vector<Entry> entries;
     };
 
+    Lock m_lockForThreads;
     Vector<OfOneSize> m_bySize;
     size_t m_numberOfResidentBytes { 0 };
+};
+
+// The heaps of a VMGroup share their cage, so they share the list of each kind too. A subspace has the same name in all of them.
+class RetiredMemoryOfGroup {
+    WTF_MAKE_NONCOPYABLE(RetiredMemoryOfGroup);
+public:
+    RetiredMemoryOfGroup() = default;
+
+    RetiredBlocks& blocksOfIsoSubspaces() LIFETIME_BOUND { return m_blocksOfIsoSubspaces; }
+    RetiredBlocks& blocksOf(const ASCIICString& subspaceName, size_t cellSize) LIFETIME_BOUND { return ensureKind(subspaceName, cellSize).blocks; }
+    RetiredLargeCells& largeCellsOf(const ASCIICString& subspaceName) LIFETIME_BOUND { return ensureKind(subspaceName, 0).largeCells; }
+
+    // After the last heap has ended.
+    template<typename Functor> void removeAll(const Functor& functor)
+    {
+        Locker locker { m_lock };
+        m_blocksOfIsoSubspaces.removeAll(functor);
+        for (auto& kind : m_kinds) {
+            kind->blocks.removeAll(functor);
+            kind->largeCells.removeAll(functor);
+        }
+    }
+
+private:
+    struct Kind {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Kind);
+        Vector<char> subspaceName;
+        size_t cellSize { 0 };
+        RetiredBlocks blocks;
+        RetiredLargeCells largeCells;
+    };
+
+    Kind& ensureKind(const ASCIICString& subspaceName, size_t cellSize);
+
+    RetiredBlocks m_blocksOfIsoSubspaces;
+    Lock m_lock;
+    Vector<std::unique_ptr<Kind>> m_kinds WTF_GUARDED_BY_LOCK(m_lock);
 };
 
 } // namespace JSC

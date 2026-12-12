@@ -666,6 +666,9 @@ remembered set and the `StoredCellLog` are per thread. Nothing that threads shar
 When the cage is full, each thread that needs a block gets a share of one reserve and its own `RangeError`. The collection
 before that frees the empty blocks of every heap, since their threads may be blocked.
 
+With `BUSE(HARDENED_MALLOC)` freed memory stays with its kind of cell, in lists that all heaps of the group share (`RetiredMemoryOfGroup`).
+So a cage that one kind has filled has room for that kind on any thread afterwards, and none for a new heap.
+
 Compiled code stops for other threads in loops, where it enters a function, and (for a collection only) in allocations. It does
 not at the poll behind an operation or at a late frame setup, of which the optimizer knows nothing. A function that may be part of a
 recursion therefore tests the stack at its entry (`emitSafepointAtEntry()`).
