@@ -679,7 +679,7 @@ static void testOwnerTakesNoLock()
     }
 }
 
-// The protocol of Ownership::takeFromOtherOwner(), with no limit on the number of fences. The owner's stores miss the cache, so they are late.
+// The protocol of Ownership::takeFromOtherOwner(), with no limit on the number of fences.
 template<bool fencesAll> static void testFenceReachesOtherThread()
 {
     struct alignas(128) Word : std::atomic<uint64_t> {
@@ -687,17 +687,23 @@ template<bool fencesAll> static void testFenceReachesOtherThread()
     };
     constexpr auto relaxed = std::memory_order_relaxed;
     Word section { }, isTaken { }, count { }, isOver { };
+    Vector<uint8_t> cold(1 << 26, [](size_t) -> uint8_t { return 1; });
     AOT_TEST_CHECK(ThreadPlatform::tryPrepareToFenceAllThreads());
     Ref<Thread> owner = Thread::create("Owner"_s, [&] {
+        uint32_t random = 1;
         for (uint64_t own = 0; !isOver.load(relaxed);) {
+            // These miss the cache. Otherwise the stores behind them are done sooner than a system call that fences nothing.
+            for (unsigned index = 0; index < 8; ++index) {
+                random = random * 1664525 + 1013904223;
+                cold[random >> 6] = index;
+            }
+            WTF::compilerFence();
             section.store(1, relaxed);
             WTF::compilerFence();
             if (!isTaken.load(relaxed))
                 count.store(++own, relaxed);
             WTF::compilerFence();
             section.store(0, relaxed);
-            for (unsigned turn = own % 8; turn--;)
-                WTF::compilerFence();
         }
     });
     unsigned numberOfTakes = 0;
