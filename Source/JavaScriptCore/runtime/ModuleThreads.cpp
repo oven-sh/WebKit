@@ -190,6 +190,8 @@ bool Claims::waitsFor(const void* first, VM& last)
     for (const void* each = first; each && seen.add(each).isNewEntry;) {
         if (auto wait = std::ranges::find(waits, each, &Wait::owner); wait != waits.end())
             each = wait->claim->owner;
+        else if (each != &root && static_cast<const JSThread*>(each)->id() == root.synchronizationState().standsInFor.load())
+            each = &root;
         else
             each = each == &root ? ThreadCarrier::of(root).modules.joinedByRoot.get() : static_cast<const JSThread*>(each)->joined();
         if (each == ownerFor(last))
@@ -1196,6 +1198,17 @@ AbstractModuleRecord* requireModuleDirectly(JSGlobalObject* globalObject, JSModu
     if (promise->status() == JSPromise::Status::Rejected)
         throwException(globalObject, scope, promise->result());
     return promise->status() == JSPromise::Status::Fulfilled ? record : nullptr;
+}
+
+bool ModuleClaim::isAnyOfRootAwaited(VM& root)
+{
+    auto& claims = ModuleThreadsInternal::Claims::singleton();
+    if (!claims.lock.tryLock())
+        return true;
+    Locker locker { AdoptLock, claims.lock };
+    return claims.waits.containsIf([&](auto& wait) {
+        return wait.claim->owner == &root;
+    });
 }
 
 } // namespace JSC

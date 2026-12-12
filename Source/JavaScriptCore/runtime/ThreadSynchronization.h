@@ -52,6 +52,9 @@ public:
     // The function may be undefined.
     JSPromise* asyncHold(JSGlobalObject*, JSValue function);
 
+    // For VMGroupMember::unwinding. False if it has no lock. Otherwise the trap is repeated when it lets go of one.
+    static bool watchHoldsOfRoot(VM&);
+
     // For compiled code. The first has the lock unless it throws.
     // If it leaves the waiting to a ThreadWait, that ends with the lock in the innermost CompiledHold.
     void acquireAfterFailedAttempt(JSGlobalObject*, ThreadWait* = nullptr);
@@ -96,7 +99,9 @@ private:
     bool passOn(Holder);
     void didFinishWaking();
 
+    bool isHeldBy(Holder thread);
     bool isHeldByCurrentThread(VM&);
+    JSValue callWhileHeld(JSGlobalObject*, VM&, JSValue function, const CallData&);
     bool tryAcquire(Holder);
     bool tryAcquireBySpinning(VM&, Holder);
     void acquire(VM&, Holder, bool isWaking, ThreadWait* = nullptr);
@@ -104,6 +109,8 @@ private:
     bool watchForMissedRelease(VM&);
     void giveUp(VM&, Holder);
     bool release(VM&, Holder);
+    bool endAnyHold(VM&, Holder);
+    void didGrantAsyncHold(VM&, Holder);
     bool wakeWaiters(VM&, Holder toRelease = nobody);
     void enqueue(VM&, const AsyncRequest&);
     void awaitTurn(VM&, Holder thread, JSPromise*);

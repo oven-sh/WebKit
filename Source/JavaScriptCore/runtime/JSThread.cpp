@@ -457,6 +457,8 @@ ALWAYS_INLINE JSObject* JSThread::errorOfJoining(JSGlobalObject* globalObject, V
 {
     if (m_id == currentID(vm))
         return createError(globalObject, "A thread cannot join itself"_s);
+    if (m_id && m_id == vm.synchronizationState().standsInFor.load(std::memory_order_relaxed))
+        return createError(globalObject, "The thread that is exiting cannot be joined"_s);
     if (m_isStandIn)
         return createError(globalObject, m_id ? "A thread cannot be joined through the Thread.current of another realm"_s : "The main thread cannot be joined"_s);
     return nullptr;

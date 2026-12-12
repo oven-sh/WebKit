@@ -73,6 +73,11 @@ public:
     // Set for good by ThreadScheduler::terminateThreads().
     std::atomic<bool> isTerminated { false };
 
+    // While it is asked, a NeedWatchdogCheck terminates the root VM, unless that has a Lock or a module that a thread waits for.
+    // The other threads go on, so they must not find those half done. The asker has to repeat the trap.
+    enum class Unwinding : uint8_t { NeverAsked, Asked, NoLongerAsked };
+    std::atomic<Unwinding> unwinding { Unwinding::NeverAsked };
+
     // Set when a collection has left dead cells in this VM's heap. Only its own thread can
     // destroy them, so one that sleeps for long calls VMGroup::sweepWhileIdle().
     bool hasGarbage() const { return m_hasGarbage.load(std::memory_order_relaxed); }

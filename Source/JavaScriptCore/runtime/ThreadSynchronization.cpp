@@ -225,8 +225,10 @@ NEVER_INLINE auto JSThreadLock::ensureWaiters(VM& vm) -> Waiters&
 {
     if (!waiters()) {
         Waiters* created = Waiters::create(vm, realm()->threadClassStructure(ThreadClass::LockWaiters));
-        uintptr_t flags = m_waitersAndFlags.load() & needsFence;
-        m_waitersAndFlags.compare_exchange_strong(flags, std::bit_cast<uintptr_t>(created) | flags);
+        for (uintptr_t flags = m_waitersAndFlags.load(); !(flags & ~needsFence);) {
+            if (m_waitersAndFlags.compare_exchange_strong(flags, std::bit_cast<uintptr_t>(created) | flags))
+                break;
+        }
         vm.writeBarrier(this, created);
     }
     return *waiters();
@@ -386,8 +388,15 @@ ALWAYS_INLINE bool JSThreadLock::release(VM& vm, Holder holder)
     return true;
 }
 
+static ALWAYS_INLINE void repeatTrapIfAskedToUnwind(VM& vm)
+{
+    if (auto* member = vm.groupMember(); member && member->unwinding.load(std::memory_order_relaxed) == VMGroupMember::Unwinding::Asked) [[unlikely]]
+        vm.notifyNeedWatchdogCheck();
+}
+
 void JSThreadLock::didReleaseWithoutFence(VM& vm)
 {
+    repeatTrapIfAskedToUnwind(vm);
     if (m_waitersAndFlags.load() & needsFence) [[unlikely]]
         WTF::storeLoadFence();
     if (m_waitersAndFlags.load() & mayHaveWaiters)
@@ -477,12 +486,72 @@ NEVER_INLINE bool JSThreadLock::wakeWaiters(VM& vm, Holder toRelease)
 }
 
 // An asynchronous hold counts, because what ends it is waiting for this thread's event loop.
-ALWAYS_INLINE bool JSThreadLock::isHeldByCurrentThread(VM& vm)
+ALWAYS_INLINE bool JSThreadLock::isHeldBy(Holder thread)
 {
     if (Holder holder = m_holder.load(); !isAsync(holder)) [[likely]]
-        return holder == holderFor(vm);
+        return holder == thread;
     Locker locker { waiters()->sleepers };
-    return m_holder.load() == waiters()->async->lastGrant && waiters()->async->threadOfLastGrant == holderFor(vm);
+    return m_holder.load() == waiters()->async->lastGrant && waiters()->async->threadOfLastGrant == thread;
+}
+
+ALWAYS_INLINE bool JSThreadLock::isHeldByCurrentThread(VM& vm)
+{
+    return isHeldBy(holderFor(vm));
+}
+
+bool JSThreadLock::watchHoldsOfRoot(VM& vm)
+{
+    ASSERT(!vm.isThreadVM());
+    auto& state = vm.synchronizationState();
+    auto outermostLock = [&](CompiledHold* hold) {
+        JSThreadLock* lock = nullptr;
+        for (; hold; hold = hold->previous) {
+            if (hold->lock && hold->lock->m_holder.load() == holderFor(vm))
+                lock = hold->lock;
+        }
+        return lock;
+    };
+    if (state.numberOfAsyncHolds.load() || outermostLock(state.innermostNativeHold))
+        return true;
+    JSThreadLock* lock = outermostLock(state.innermostHold);
+    if (!lock)
+        return false;
+    // Any flag makes compiled code call didReleaseWithoutFence().
+    if (uintptr_t flags = 0; !lock->m_waitersAndFlags.compare_exchange_strong(flags, needsFence) && !(flags & needsFence)) {
+        Locker locker { lock->waiters()->sleepers };
+        lock->m_waitersAndFlags.fetch_or(needsFence);
+    }
+    return true;
+}
+
+// Needs the lock of the waiters.
+void JSThreadLock::didGrantAsyncHold(VM& vm, Holder holder)
+{
+    waiters()->async->lastGrant = holder;
+    waiters()->async->threadOfLastGrant = holderFor(vm);
+    if (!vm.isThreadVM())
+        ++vm.synchronizationState().numberOfAsyncHolds;
+}
+
+// release() for a holder that may be asynchronous.
+ALWAYS_INLINE bool JSThreadLock::endAnyHold(VM& vm, Holder holder)
+{
+    bool isCounted = isAsync(holder) && isHeldBy(ThreadSynchronizationState::lockHolderFor(0));
+    if (!release(vm, holder))
+        return false;
+    if (isCounted) [[unlikely]]
+        --vm.rootVM().synchronizationState().numberOfAsyncHolds;
+    repeatTrapIfAskedToUnwind(vm);
+    return true;
+}
+
+ALWAYS_INLINE JSValue JSThreadLock::callWhileHeld(JSGlobalObject* globalObject, VM& vm, JSValue function, const CallData& callData)
+{
+    if (vm.isThreadVM())
+        return call(globalObject, function, callData, jsUndefined(), ArgList { });
+    CompiledHold hold { vm.synchronizationState().innermostNativeHold, this };
+    SetForScope innermost { vm.synchronizationState().innermostNativeHold, &hold };
+    return call(globalObject, function, callData, jsUndefined(), ArgList { });
 }
 
 void JSThreadLock::acquireAfterFailedAttempt(JSGlobalObject* globalObject, ThreadWait* wait)
@@ -491,6 +560,10 @@ void JSThreadLock::acquireAfterFailedAttempt(JSGlobalObject* globalObject, Threa
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (isHeldByCurrentThread(vm)) {
         throwException(globalObject, scope, createError(globalObject, "Lock is not recursive"_s));
+        return;
+    }
+    if (uint64_t thread = vm.synchronizationState().standsInFor.load(std::memory_order_relaxed); thread && isHeldBy(ThreadSynchronizationState::lockHolderFor(thread))) [[unlikely]] {
+        throwException(globalObject, scope, createError(globalObject, "Lock is held by the thread that is exiting"_s));
         return;
     }
     checkThreadMayBlock(globalObject, "Lock.prototype.hold"_s);
@@ -512,8 +585,10 @@ JSValue JSThreadLock::hold(JSGlobalObject* globalObject, JSValue function, const
     vm.didSynchronizeWithOtherThreads();
     vm.didReachSynchronizationPoint();
     MovableCallScope movable { vm, function, 0 };
-    JSValue result = call(globalObject, function, callData, jsUndefined(), ArgList { });
+    JSValue result = callWhileHeld(globalObject, vm, function, callData);
     release(vm, holder);
+    if (!vm.synchronizationState().innermostNativeHold)
+        repeatTrapIfAskedToUnwind(vm);
     vm.didReachSynchronizationPoint();
     return result;
 }
@@ -604,8 +679,7 @@ void JSThreadLock::takeTurn(JSGlobalObject* globalObject, Holder thread)
         auto& requests = async.queues[index].requests;
         if (tryAcquireEvenIfReserved(thread, requests.first().holder)) {
             granted = requests.takeFirst();
-            async.lastGrant = granted->holder;
-            async.threadOfLastGrant = holderFor(vm);
+            didGrantAsyncHold(vm, granted->holder);
             async.queues[index].since = MonotonicTime::now();
         }
         if (requests.isEmpty())
@@ -633,7 +707,7 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
     if (request.function.isUndefined()) {
         auto* releaseFunction = JSNativeStdFunction::create(vm, globalObject, 0, "release"_s, [this, holder](JSGlobalObject* globalObject, CallFrame*) {
             auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-            if (!release(globalObject->vm(), holder))
+            if (!endAnyHold(globalObject->vm(), holder))
                 return throwVMError(globalObject, scope, "Lock has already been released"_s);
             globalObject->vm().didReachSynchronizationPoint();
             return encodedJSUndefined();
@@ -647,13 +721,13 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
 #endif
     JSValue result = call(globalObject, request.function, JSC::getCallData(request.function), jsUndefined(), ArgList { });
     if (Exception* exception = scope.exception()) {
-        release(vm, holder);
+        endAnyHold(vm, holder);
         if (scope.clearExceptionExceptTermination())
             request.promise->reject(vm, exception);
         return;
     }
     resolveOnCurrentThread(globalObject, request.promise, result, this, [this, holder] {
-        release(this->vm(), holder);
+        endAnyHold(this->vm(), holder);
     });
     scope.assertNoExceptionExceptTermination();
 }
@@ -697,7 +771,7 @@ void JSThreadCondition::beginWait(JSGlobalObject* globalObject, VM& vm, JSThread
         Locker locker { m_waiters };
         m_waiters.append(parker);
     }
-    lock->release(vm, holder);
+    lock->endAnyHold(vm, holder);
     wait.cells[0] = this;
     wait.cells[1] = lock;
     wait.words[0] = holder;
@@ -729,8 +803,7 @@ uintptr_t JSThreadCondition::endWait(VM& vm, ThreadWait& wait)
     vm.didReachSynchronizationPoint();
     if (JSThreadLock::isAsync(holder)) [[unlikely]] {
         Locker locker { lock->waiters()->sleepers };
-        lock->waiters()->async->lastGrant = holder;
-        lock->waiters()->async->threadOfLastGrant = JSThreadLock::holderFor(vm);
+        lock->didGrantAsyncHold(vm, holder);
     }
     return 0;
 }
@@ -770,7 +843,7 @@ JSPromise* JSThreadCondition::asyncWait(JSGlobalObject* globalObject, JSThreadLo
         m_waiters.append(*entry);
     }
     didLoseLockInsideOfHold(vm, lock);
-    lock->release(vm, holder);
+    lock->endAnyHold(vm, holder);
     vm.didReachSynchronizationPoint();
     return promise;
 }

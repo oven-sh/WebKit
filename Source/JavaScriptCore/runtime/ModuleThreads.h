@@ -39,6 +39,9 @@ public:
 class ModuleClaim {
     WTF_MAKE_NONCOPYABLE(ModuleClaim);
 public:
+    // May say so wrongly. It does not block, since a trap can be handled under the lock of the claims.
+    static bool isAnyOfRootAwaited(VM&);
+
     struct Record : ThreadSafeRefCounted<Record> {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Record);
 

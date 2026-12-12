@@ -437,6 +437,13 @@ bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& functi
     return true;
 }
 
+void ThreadScheduler::sleepWithLocksSetAside(VM& vm, Seconds duration)
+{
+    SuspendLocksScope unlocked;
+    ThreadCarrier::PinScope pin { vm };
+    sleep(vm, duration);
+}
+
 void ThreadScheduler::sleep(VM& vm, Seconds duration)
 {
     ThreadParker::current(vm).park(vm, MonotonicTime::now() + duration);
