@@ -36,7 +36,6 @@
 #include "JSWebAssemblyHelpers.h"
 #include "JSWebAssemblyInstance.h"
 #include "JSWebAssemblyStruct.h"
-#include "ThreadScheduler.h"
 #include "TypedArrayController.h"
 #include "WaiterListManager.h"
 #include "WasmIPIntGenerator.h"
@@ -750,8 +749,6 @@ inline void elemDrop(JSWebAssemblyInstance* instance, unsigned elementIndex)
 template<typename ValueType>
 static inline int32_t waitImpl(VM& vm, ValueType* pointer, ValueType expectedValue, int64_t timeoutInNanoseconds)
 {
-    if (threadsEnabled() && timeoutInNanoseconds && ThreadScheduler::NoSwitchScope::isActive(vm)) [[unlikely]]
-        return WTF::atomicLoad(pointer) == expectedValue ? -1 : static_cast<int32_t>(WaiterListManager::WaitSyncResult::NotEqual);
     Seconds timeout = Seconds::infinity();
     if (timeoutInNanoseconds >= 0)
         timeout = Seconds::fromNanoseconds(timeoutInNanoseconds);

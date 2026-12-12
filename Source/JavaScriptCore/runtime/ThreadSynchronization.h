@@ -94,6 +94,7 @@ private:
     void setMayHaveWaiters(bool);
     bool tryAcquireEvenIfReserved(Holder thread, Holder);
     bool passOn(Holder);
+    void didFinishWaking();
 
     bool isHeldByCurrentThread(VM&);
     bool tryAcquire(Holder);
@@ -101,8 +102,6 @@ private:
     void acquire(VM&, Holder, bool isWaking, ThreadWait* = nullptr);
     static uintptr_t goOnAcquiring(VM&, ThreadWait&);
     bool watchForMissedRelease(VM&);
-    bool waitWithoutSwitching(VM&, Holder);
-    bool tryFinishWaking(VM&, Holder);
     void giveUp(VM&, Holder);
     bool release(VM&, Holder);
     bool wakeWaiters(VM&, Holder toRelease = nobody);
