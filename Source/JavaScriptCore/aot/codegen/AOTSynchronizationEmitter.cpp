@@ -26,6 +26,16 @@ void RuntimeIntrinsicEmitter::generateBeginHold(const ValueContext&) { Synchroni
 void RuntimeIntrinsicEmitter::generateAcquireLock(const ValueContext& value) { SynchronizationEmitter(generator()).generateAcquireLock(value); }
 void RuntimeIntrinsicEmitter::generateEndHold(const ValueContext&) { SynchronizationEmitter(generator()).generateEndHold(); }
 
+void RuntimeIntrinsicEmitter::generateLockForLibrary(const ValueContext& value)
+{
+    callVoidOperation(value, RuntimeOperation::LockForLibrary, { boxedOperand(value, value->valueOperand()) });
+}
+
+void RuntimeIntrinsicEmitter::generateUnlockForLibrary(const ValueContext& value)
+{
+    callWithoutSite<Condition>(RuntimeOperation::UnlockForLibrary, { boxedOperand(value, value->valueOperand()) });
+}
+
 namespace SynchronizationCode {
 
 using Address = CCallHelpers::Address;
@@ -410,6 +420,8 @@ bool SynchronizationEmitter::tryGenerateCall(const ValueContext& value)
     if (overload.mode != BuiltinCallMode::Call)
         return false;
 
+    if (builtin == Builtins::PrivateGlobalsAsyncContextOfThisThread)
+        return finishWith(boxCell(CellPointer(loadImmutablePointer(AOT_INSTANCE_OFFSET(thread.asyncContextData)).value())));
     const bool waits = builtin == Builtins::ConditionPrototypeWait;
     if ((waits || builtin == Builtins::ConditionPrototypeNotify || builtin == Builtins::ConditionPrototypeNotifyAll) && receiver && arguments.size() == waits) {
         const bool isProven = isInstanceOf(receiver, BuiltinClasses::Condition) && (!waits || isInstanceOf(arguments[0], BuiltinClasses::Lock));

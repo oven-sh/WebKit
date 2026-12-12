@@ -385,6 +385,11 @@ and no other request has come, the stub takes the request out under the lock. Ot
 that another thread could settle. A step over a sync iterator also makes a promise only if it has to wait. The other steps are what they are without threads.
 
 
+Promises, frames and generators have owners (below), so their own thread does all of that in a section. C++ does so to fulfill a promise, to set a flag and to add
+an inline reaction. Only the status and the result are read without the lock, and a section stores them in the order of the locked code: the result, a
+store fence, the status. It queues the jobs after it has ended, since only its own thread has the reactions by then. A VM whose watchpoint fires while a promise or a
+frame is taken from it tags no more of those, so that a pool which settles its promises elsewhere keeps the tags of its other cells.
+
 ## Modules
 
 There is one registry, and a module is evaluated by the first thread that needs it (`ModuleThreads.h`). `ModuleLocker` guards the
@@ -411,7 +416,7 @@ buffer can change at any time, and code that makes two passes over them works on
 - Detaching and resizing stop the other threads at polls. A vector and a length are good until the next poll, call to
   JavaScript or `BlockingScope`. A pinned buffer is not detached, and its pages are not taken away when it shrinks.
 - Making a view does not write to the buffer. Each heap lists its new views, and they are added to their buffers when
-  marking ends or something is detached.
+  marking ends or something is detached. Until then a marking constraint keeps the data of a listed view that is in the collected heap.
 
 A WebAssembly instance runs only on the thread that made it, and tables and unshared memories belong to a thread too
 (`wasm/WasmThreads.h`). Threads that run one module each instantiate it. All tiers poll in loops and around calls.
@@ -504,7 +509,7 @@ prototype or a restriction while the other threads are stopped. A restricted arr
 ## Owners
 
 For compiled code (`aot/runtime/AOTOwnership.h`), after Filip Pizlo's "Concurrent JavaScript: It can work!".
-An object, an array, a collection or an iterator over one has a *tag* in its cell state, which lets threads use it without its lock.
+An object, an array, a collection, an iterator over one, a promise or a coroutine has a *tag* in its cell state, which lets threads use it without its lock.
 
 | Tag | Without the lock |
 | --- | --- |
@@ -526,6 +531,8 @@ An object, an array, a collection or an iterator over one has a *tag* in its cel
 - **The collector** drops the tag when it visits a cell, and no cell matches while it marks. A sample of the locks that stubs take gives a tag again:
   the VM's own to a cell of its heap that no other thread has been seen to lock, and otherwise a shared one. That remembers the cell. A young cell that never had a tag gets that of its heap's VM
   when a stub of that VM first locks it, by a compare-and-swap that fails if a lock bit is set. So the cells that C++ makes have owners too.
+  A `CellLocker` does the same for a promise, an array or a plain object, in the compare-and-swap that sets the held bit. `putDirectIndex()` within the vector of such an array
+  is a section, which releases the element and then stores the length behind a store fence.
 - **Bursts** go on while other threads append to a `SharedWrite` array, if they rest on one load of its length. Such a loop sees the new length within
   about a million turns, after which it runs its generic copy. That holds if a reader or the collector has dropped the tag meanwhile. To grow the vector is to lock the array.
 
@@ -561,6 +568,9 @@ Each hold has a `CompiledHold` in its frame. They are chained from the VM, so th
 Taking the lock is one compare-and-swap. Letting go is a release store and then a test for waiters. On x86 that test can miss a waiter which has not yet seen the store, so the waiter that set the flag looks
 again for a moment, and after 1, 9 and 73 ms. Then it makes all threads fence (`membarrier()`), looks once more and sleeps for good. If that is refused it keeps looking. A lock that has been used
 asynchronously fences at each release instead. So does every lock where the system has no such call.
+
+The host's library has a lock of its own for a few statements that call nothing (`LibraryLock`), one for all objects of a heap. It is taken by a compare-and-swap that
+acquires and let go by a store that releases, so nobody wakes a waiter: that spins, yields and then sleeps. Its holder is neither terminated nor preempted.
 
 ## Memory order
 
@@ -937,7 +947,13 @@ A new built-in needs nothing here if its row is right. One that runs a callback 
 
 ### The library on other threads
 
-By default a `node:` module, `setTimeout`, `setInterval`, `process.nextTick` or `fetch` on a thread is unknown code. One such call makes the whole library and all that has escaped `Shared`, on the main thread too. What has not escaped keeps its code. Of twelve small kernels (Linux x64, with assertions) eight took the same time for it, three 1.35 to 1.7 times as long, and one 16 times: `push` and `pop` on arrays that the main thread had emitted.
+Marks in the table let the analysis follow a few functions of the host on a thread (`Flow::holdsOnThread()`). None holds in a program that may have a listener on `process`, which one with `node:http` or `node:stream` may.
+
+- `RunsNoLibraryOnThreads` (`setTimeout`, `setInterval`): the host leaves the warning of a delay to the main thread unless the program listens for it. An interval is a job that queues itself. A thread ends after its timers, or ends those that have no reference.
+- `LoadsOnlyModulesForThreads` (`process.nextTick`): the callback is a job. The modules behind it are `Shared`, and the rest of the library at least `ReadOnly`. Not beside a module with `HooksModulesForThreads`.
+- `RunsNoLibraryForPlainData` (`fetch`, reading a `Response`): all that the operands lead to is read. If that has a function, or an instance that is not marked, or has escaped, the call is unknown code too. Not beside such a module either.
+
+Otherwise those, and any `node:` module, are by default unknown code on a thread. One such call makes the whole library and all that has escaped `Shared`, on the main thread too. What has not escaped keeps its code. Of twelve small kernels (Linux x64, with assertions) eight took the same time for it, three 1.35 to 1.7 times as long, and one 16 times: `push` and `pop` on arrays that the main thread had emitted.
 
 The rest of this section holds only with `--aot-testing=TellLibraryApart`, which avoids that cost. It is off because it trusts some forty modules, and a VM between two threads, to keep nothing that the marks do not tell of. Each review has found more such ways, and a missed one corrupts the heap.
 

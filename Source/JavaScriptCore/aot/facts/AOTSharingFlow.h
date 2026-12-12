@@ -355,6 +355,7 @@ public:
     Vector<Node> operandsOfDelete;
     Vector<NodeAtStep> operandsOfAtomics;
     Vector<std::pair<Step, BuiltinID>> callsOfBuiltins;
+    Vector<std::pair<Step, BuiltinID>> usesOfModulesForThreads;
     Vector<Object> variables;
     MapOfWords<Object> templateObjects; // By function and operation. Every thread gets the same one.
     Vector<Activation> bodiesOfModules;
@@ -372,6 +373,7 @@ public:
     bool importsModulesLater { false };
     bool threadsSeeEveryEscape { false };
     bool mayListenForUncaught { false };
+    bool mayHookModulesForThreads { false };
 
 private:
     friend class BodyFollower;
@@ -596,6 +598,9 @@ private:
     void callUnknownUnlessPristine(const Call&, BuiltinClassID);
     const BuiltinType& typeOf(BuiltinTypeID) const;
     void addPrimitivesOf(const BuiltinType&, Node);
+    bool holdsOnThread(BuiltinMark, Step, BuiltinID);
+    void callBackInTick(const Call&, Node doubts);
+    void callWithPlainData(BuiltinID, BuiltinCallMode, const Call&, Node doubts);
     void didRunLibrary(Step, BuiltinID = { }); // Without an entry if it is handed nothing of the program's.
     bool isMadeByLibrary(BuiltinID) const;
     bool runsStatefulLibrary(BuiltinID);

@@ -69,7 +69,8 @@ void setIsMarking(Instance&, bool);
 constexpr bool mayHaveOwner(JSType type)
 {
     return type == CompiledObjectType || type == ArrayType || type == FinalObjectType || type == JSMapType || type == JSSetType || type == JSWeakMapType || type == JSWeakSetType
-        || type == JSArrayIteratorType || type == JSMapIteratorType || type == JSSetIteratorType;
+        || type == JSArrayIteratorType || type == JSMapIteratorType || type == JSSetIteratorType
+        || type == JSAsyncGeneratorType;
 }
 
 ALWAYS_INLINE void beginSection(OwnershipWords& words, JSCell* cell)
@@ -83,6 +84,34 @@ ALWAYS_INLINE void endSection(OwnershipWords& words)
 {
     WTF::compilerFence();
     WTF::atomicStore<MemoryOrder::Relaxed>(&words.section, static_cast<JSCell*>(nullptr));
+}
+
+// In place of a CellLocker, for code that takes no lock and allocates no cell. Null unless the thread owns the cell.
+ALWAYS_INLINE OwnershipWords* tryBeginSectionAsOwner(JSCell* cell)
+{
+    OwnershipWords& words = *s_wordsOfThread;
+    if (tagOf(cell) != static_cast<int>(words.tag))
+        return nullptr;
+    beginSection(words, cell);
+    int tag = tagOf(cell);
+    if (tag == tagIn(WTF::atomicLoad<MemoryOrder::Acquire>(&words.owned)) && !(ThreadLocks::wordOf(cell).load(std::memory_order_relaxed) & lockBits)) [[likely]]
+        return &words;
+    endSection(words);
+    return nullptr;
+}
+
+// What a cell that has this tag gets together with the held bit, as in adopt() of the stubs.
+ALWAYS_INLINE int tagForLocker(JSCell* cell, int tag)
+{
+    OwnershipWords& words = *s_wordsOfThread;
+    int own = tagIn(WTF::atomicLoad<MemoryOrder::Relaxed>(&words.owned));
+    if (tag != static_cast<int>(CellState::DefinitelyWhite) || own < FirstOwner || cell->isPreciseAllocation())
+        return tag;
+    JSType type = cell->type();
+    if (type == JSPromiseType ? WTF::atomicLoad<MemoryOrder::Relaxed>(&words.handsOverPromises) : type != ArrayType && type != FinalObjectType)
+        return tag;
+    auto* instance = std::bit_cast<Instance*>(std::bit_cast<uintptr_t>(&words) - AOT_INSTANCE_OFFSET(ownership));
+    return &cell->owningVM() == instance->vm ? own : tag;
 }
 
 // In place of a SharedCellLocker, for code that takes no lock and allocates no cell.

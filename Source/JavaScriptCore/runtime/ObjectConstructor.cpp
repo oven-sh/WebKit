@@ -1373,8 +1373,25 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorSeal, (JSGlobalObject* globalObject, C
     RELEASE_AND_RETURN(scope, JSValue::encode(objectConstructorSeal(globalObject, asObject(obj))));
 }
 
+// Only shares the lock, so that threads which freeze the same constant do not wait for each other.
+static NEVER_INLINE bool isFoundFrozen(VM& vm, JSObject* object)
+{
+#if ENABLE(AOT)
+    if (object->type() == CompiledObjectType)
+        return uncheckedDowncast<AOT::Object>(object)->isFrozen() && AOT::PropertyWalk::testIntegrity(object, AOT::PropertyWalk::Integrity::Frozen) == AOT::PropertyWalk::Presence::Present;
+#endif
+    if (object->isStructureExtensible() || !(is<JSFinalObject>(*object) || isJSArray(object)))
+        return false;
+    SharedCellLocker threadLocker { object };
+    if (isRestrictedToThread(object))
+        return false;
+    return object->hasFrozenElementsInPlace() || (!object->structure()->hasImmutableProperties() && object->isFrozen(vm));
+}
+
 JSObject* objectConstructorFreeze(JSGlobalObject* globalObject, JSObject* object)
 {
+    if (threadsEnabled() && isFoundFrozen(globalObject->vm(), object)) [[unlikely]]
+        return object;
     CellLocker threadLocker { targetToLock(object) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

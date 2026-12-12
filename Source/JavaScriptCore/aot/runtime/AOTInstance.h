@@ -366,6 +366,8 @@ struct OwnershipWords {
     // Where a stub keeps operands that it has no register for, as long as it has its cell. The collector does not look here.
     uint64_t operandsSetAside[16];
     int32_t substringHitsUntilOneIsResolved;
+    // Other threads have taken too many of its promises or frames, so those get no more tags.
+    uint32_t handsOverPromises;
 };
 
 struct Instance : InstanceHeader {

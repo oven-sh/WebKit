@@ -217,6 +217,7 @@ private:
     template<typename Direct, typename Inherited> void forEachRacingAccess(const Direct&, const Inherited&);
     void findChangesOfStorage();
     Sharing sharingOfObject(Object);
+    BitVector shareModulesForThreads(SharingTables&);
     void fillLibrary(SharingTables&, Sharing most);
     void fillLayouts(SharingTables&);
     Wire::SourceLocation locationOf(Step);
@@ -1235,6 +1236,8 @@ void Classifier::findRaces()
     if (m_flow.localCodeEscapes)
         raise(m_unknown, m_local);
     m_library = m_flow.tellsLibraryApart() ? Sharing::Shared : m_unknown;
+    if (!m_flow.usesOfModulesForThreads.isEmpty())
+        raise(m_library, Sharing::ReadOnly);
 
     auto judge = [&](Step step, Object object, Sharing sharing) {
         if (sharing > at(step).sharing || (sharing == Sharing::Shared && m_flow.at(at(step).cause).entry))
@@ -1348,6 +1351,9 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
     }
 
     Vector<FunctionID> worklist;
+    const BitVector isForThreads = shareModulesForThreads(tables);
+    for (size_t index : isForThreads)
+        worklist.append(FunctionID(index));
     BitVector sharedBuiltins;
     for (auto [step, id] : m_flow.callsOfBuiltins) {
         if (at(step).sharing != Sharing::Shared || sharedBuiltins.set(id.index()))
@@ -1405,7 +1411,70 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
         row.call = std::max(most, row.operations);
         row.mayRunOffMainThread = threadsRunUnknownCode() || m_flow.tellsLibraryApart() || m_program.functions[index].enclosingRuntimeFunction || row.standsForBuiltin;
         row.closures = std::max(m_library, row.mayRunOffMainThread ? Sharing::ReadOnly : Sharing::Confined);
+        if (isForThreads.get(index)) {
+            row.mayRunOffMainThread = true;
+            row.closures = Sharing::Shared;
+        }
     }
+}
+
+// The modules behind LoadsOnlyModulesForThreads, and all that they load, are compiled as if the whole library were shared. Answers their functions.
+BitVector Classifier::shareModulesForThreads(SharingTables& tables)
+{
+    BitVector modules;
+    BitVector functions;
+    Vector<FunctionID> worklist;
+    auto addModule = [&](ModuleID module) {
+        if (!m_program.at(module).body || modules.set(module.index()))
+            return;
+        for (uint32_t index = 0; index < m_program.functions.size(); ++index) {
+            if (m_program.functions[index].module == module)
+                worklist.append(FunctionID(index));
+        }
+        for (uint32_t index = 0; index < m_program.variables.size(); ++index) {
+            if (m_program.variables[index].module == module)
+                tables.variables[index] = Sharing::Shared;
+        }
+        for (uint32_t index = 0; index < m_program.layouts.size(); ++index) {
+            if (m_program.layouts[index].module == module)
+                tables.layouts[index].objects = Sharing::Shared;
+        }
+    };
+    auto addRuntimeModule = [&](RuntimeModuleID module) {
+        for (uint32_t index = 0; index < m_program.modules.size(); ++index) {
+            if (m_program.modules[index].runtimeModule == module)
+                addModule(ModuleID(index));
+        }
+    };
+    BitVector builtins;
+    for (auto [step, id] : m_flow.usesOfModulesForThreads) {
+        if (builtins.set(id.index()))
+            continue;
+        tables.kinds[static_cast<size_t>(SharedKind::Object)] = Sharing::Shared;
+        worklist.appendVector(m_flow.functionsBehind(id));
+        for (const BuiltinModuleLoad& load : m_flow.builtins.moduleLoadsOf(id))
+            addRuntimeModule(load.module);
+    }
+    while (!worklist.isEmpty()) {
+        FunctionID function = worklist.takeLast();
+        const BodyIndex* body = m_flow.facts.bodies().find(function);
+        if (!body || !m_flow.facts.mayBeReached(function) || functions.set(function.index()))
+            continue;
+        appendFunctionsNamedBy(m_flow.facts, function, worklist);
+        for (uint32_t index = 0; index < body->numberOfValues(); ++index) {
+            BodyValue value = body->value(ValueID(index));
+            Opcode opcode = value.opcode();
+            if (opcode == Opcode::RequireBuiltinModule)
+                addRuntimeModule(value.runtimeModule());
+            else if (opcode == Opcode::RequireModule || opcode == Opcode::EvaluateModule || opcode == Opcode::EvaluateRequiredModule)
+                addModule(value.module());
+            else if (opcode == Opcode::GetModuleVariable || opcode == Opcode::PutModuleVariable)
+                addModule(m_program.at(value.variable()).module);
+            else if (opcode == Opcode::NewObject)
+                tables.layouts[value.layout().index()].objects = Sharing::Shared;
+        }
+    }
+    return functions;
 }
 
 void Classifier::fillLayouts(SharingTables& tables)
@@ -1529,6 +1598,10 @@ void Classifier::fill(SharingTables& tables)
     };
     raiseCall(m_flow.unknownCode, m_library);
     raiseCall(m_flow.localCode, m_library);
+    for (auto [step, id] : m_flow.usesOfModulesForThreads) {
+        raiseCall(m_flow.unknownCode, Sharing::Shared);
+        raiseCall(m_flow.at(step).activation, Sharing::Shared);
+    }
     for (uint32_t index = 0; index < m_steps.size(); ++index)
         raiseCall(m_flow.steps[index].activation, std::max(m_steps[index].sharing, m_flow.steps[index].runsLibrary && m_flow.tellsLibraryApart() ? m_library : Sharing::Confined));
     while (!worklist.isEmpty()) {

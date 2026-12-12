@@ -384,9 +384,12 @@ bool RowFollower::applyTimer(const BuiltinOverload& overload, Node result) const
         return false;
     const BuiltinCallback& callback = overload.flow.callbacks[0];
     BuiltinPlaceKind passed = callback.spreadArguments.kind;
-    if (callback.times != BuiltinCallbackTimes::Later || !callback.arguments.empty() || callback.resultUse != BuiltinCallbackResultUse::Ignored || (passed != BuiltinPlaceKind::None && passed != BuiltinPlaceKind::Operand))
+    const bool repeats = callback.times == BuiltinCallbackTimes::PerEvent && flow.holdsOnThread(BuiltinMark::RunsNoLibraryOnThreads, m_call.step, m_builtin);
+    if ((callback.times != BuiltinCallbackTimes::Later && !repeats) || !callback.arguments.empty() || callback.resultUse != BuiltinCallbackResultUse::Ignored || (passed != BuiltinPlaceKind::None && passed != BuiltinPlaceKind::Operand))
         return false;
     Step job = flow.jobOf(m_call.step);
+    if (repeats)
+        flow.addEdge(job, flow.at(job).activation, EdgeKind::Later);
     Node function = operand(callback.callee);
     Node arguments = passed == BuiltinPlaceKind::Operand ? operand(*callback.spreadArguments.operand) : Node();
     flow.convert(m_call.step, m_call.argument(1));
@@ -519,8 +522,64 @@ Vector<FunctionID> Flow::functionsBehind(BuiltinID id) const
     return functions;
 }
 
+// For the marks that promise something only of other threads than the main one, and only as long as nothing listens.
+bool Flow::holdsOnThread(BuiltinMark mark, Step step, BuiltinID id)
+{
+    if (!id || !builtins.has(mark, id) || sideOf(step) != Side::Thread || mayListenForUncaught || tellsLibraryApart())
+        return false;
+    return mark == BuiltinMark::RunsNoLibraryOnThreads || !mayHookModulesForThreads;
+}
+
+void Flow::callBackInTick(const Call& given, Node doubts)
+{
+    Step job = jobOf(given.step);
+    // It is described in an error.
+    flow(select(given.step, given.argument(0), [](auto& data) { return !data.isPrimitive() && !data.isFunction(); }), doubts);
+    call(keepFor(job, given.argument(0)), newCall(job, { }, { }, keepFor(job, argumentsFrom(given, 1))));
+    reportUncaught(job, at(job).thrown);
+}
+
+void Flow::callWithPlainData(BuiltinID id, BuiltinCallMode mode, const Call& given, Node doubts)
+{
+    Step step = given.step;
+    Node receiver = builtins.at(id).kind == BuiltinKind::Function ? Node() : given.thisValue;
+    Node reached = join(step, { receiver, argumentsFrom(given, 0) });
+    watch(reached, [=, this](Object object) {
+        const ObjectData& data = at(object);
+        if (data.isPrimitive())
+            return;
+        BuiltinID prototype = data.kind == ObjectKind::Instance && data.builtinClass ? builtins.at(data.builtinClass).prototype : BuiltinID();
+        bool isOfMarkedClass = prototype && data.side == Side::Thread && builtins.has(BuiltinMark::RunsNoLibraryForPlainData, prototype);
+        if (data.kind != ObjectKind::Plain && !data.isView && !data.is(BuiltinClasses::Array) && !data.is(BuiltinClasses::ArrayBuffer) && !isOfMarkedClass)
+            return raise(doubts);
+        for (Side side : { Side::Main, Side::Thread })
+            flow(changesByUnknownCode(object, side), doubts);
+    });
+    Node objects = select(step, reached, [](auto& data) { return data.isMadeByProgram(); });
+    touch(step, objects, AccessKind::Read);
+    for (Key key : { Key::anyText(), Key::anySymbol(), Key::element() })
+        flow(get(step, objects, key, Depth::WithoutBuiltinMembers), reached);
+    flow(iterate(step, select(step, objects, [](auto& data) { return data.is(BuiltinClasses::Array); })), reached);
+
+    Call inner = newCall(step, { }, { });
+    followRows(builtins.at(id).effectsLike, BuiltinCallMode::Call, inner, unknownObject);
+    flow(inner.result, given.result);
+    if (mode != BuiltinCallMode::Get)
+        return;
+    // A getter answers the same object each time.
+    Node made = select(step, inner.result, [](auto& data) { return !data.isPrimitive(); });
+    whenFilled(made, [=, this] {
+        store(step, receiver, Slot::Target, made);
+        flow(load(step, receiver, Slot::Target), given.result);
+    });
+}
+
 void Flow::didRunLibrary(Step step, BuiltinID id)
 {
+    if (holdsOnThread(BuiltinMark::RunsNoLibraryOnThreads, step, id))
+        return;
+    if (holdsOnThread(BuiltinMark::LoadsOnlyModulesForThreads, step, id))
+        return usesOfModulesForThreads.append({ step, id });
     if (tellsLibraryApart())
         return didRunUnknownCode(step, !id || confinementOf(id) == Confinement::KeepsForAll ? worldOf(step) : worldOf(step, id));
     if (!std::exchange(at(step).runsLibrary, true))
@@ -604,7 +663,16 @@ void Flow::callBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& given)
         return;
     if (builtins.letsInUnseenCodeWhenCalled(id) && facts.unseenCodeCanRun())
         return callUnknown(call);
-    followRows(id, mode, call, world);
+    const bool callsBack = mode == BuiltinCallMode::Call && holdsOnThread(BuiltinMark::LoadsOnlyModulesForThreads, step, id);
+    const bool takesData = (mode == BuiltinCallMode::Call || mode == BuiltinCallMode::Get) && entry.effectsLike && holdsOnThread(BuiltinMark::RunsNoLibraryForPlainData, step, id);
+    if (!callsBack && !takesData)
+        return followRows(id, mode, call, world);
+    Node doubts = newUnboundedNode();
+    whenFilled(doubts, [=, this] { callUnknown(call, world); });
+    if (callsBack)
+        callBackInTick(call, doubts);
+    else
+        callWithPlainData(id, mode, call, doubts);
 }
 
 void Flow::followRows(BuiltinID id, BuiltinCallMode mode, const Call& call, Object world)
