@@ -244,6 +244,32 @@ static ALWAYS_INLINE bool isJoinOfFewStrings(const JSString& text, StringImpl* c
     }
 }
 
+static ALWAYS_INLINE std::span<JSString*> placesOfKeptText(std::span<JSString*> texts, unsigned hash)
+{
+    static constexpr unsigned ways = 2;
+    return texts.subspan((hash ^ hash >> 6) % (texts.size() / ways) * ways, ways);
+}
+
+static ALWAYS_INLINE JSString* findKeptText(std::span<JSString*> places, NOESCAPE const Invocable<bool(const JSString&)> auto& isSought)
+{
+    for (JSString*& place : places) {
+        if (!place)
+            return nullptr;
+        if (isSought(*place)) {
+            std::swap(place, places.front());
+            return places.front();
+        }
+    }
+    return nullptr;
+}
+
+static ALWAYS_INLINE void keepText(std::span<JSString*> places, JSString* text)
+{
+    for (size_t place = places.size(); --place;)
+        places[place] = places[place - 1];
+    places.front() = text;
+}
+
 template<bool hasSeparator>
 static NEVER_INLINE JSString* tryJoinFewStrings(JSGlobalObject* globalObject, JSArray* array, Latin1Character separator)
 {
@@ -283,13 +309,18 @@ static NEVER_INLINE JSString* tryJoinFewStrings(JSGlobalObject* globalObject, JS
     if constexpr (hasSeparator) {
         if (sharedFlags && units <= maxKeptStringUnits) {
             auto& texts = State::of(globalObject).textsOfFewStrings;
-            uintptr_t mixed = std::bit_cast<uintptr_t>(strings[0]) >> 4 ^ std::bit_cast<uintptr_t>(endOfStrings[-1]) >> 5;
-            JSString*& kept = texts[(mixed ^ mixed >> 6) % texts.size()];
-            if (kept && isJoinOfFewStrings(*kept, strings.data(), endOfStrings, separator, units))
+            auto hashOf = [](const StringImpl& part) ALWAYS_INLINE_LAMBDA {
+                return part.hasHash() ? part.existingHash() : static_cast<unsigned>(std::bit_cast<uintptr_t>(&part) >> 4);
+            };
+            std::span<JSString*> places = placesOfKeptText(texts, hashOf(*strings[0]) ^ hashOf(*endOfStrings[-1]) >> 5 ^ units);
+            JSString* kept = findKeptText(places, [&](const JSString& text) ALWAYS_INLINE_LAMBDA {
+                return isJoinOfFewStrings(text, strings.data(), endOfStrings, separator, units);
+            });
+            if (kept)
                 return kept;
             JSString* joined = joinFewStrings<Latin1Character, hasSeparator>(vm, strings.data(), endOfStrings, separator, units);
             if (joined)
-                kept = joined;
+                keepText(places, joined);
             return joined;
         }
     }
@@ -441,16 +472,16 @@ static NEVER_INLINE JSString* tryJoinFewPrimitives(JSGlobalObject* globalObject,
     std::span<const Latin1Character> text { units.data(), end };
     if (text.size() < 2)
         return text.empty() ? jsEmptyString(vm) : jsSingleCharacterString(vm, text.front());
-    JSString** kept = nullptr;
+    std::span<JSString*> places;
     if (text.size() <= maxKeptStringUnits) {
         auto& texts = State::of(globalObject).textsOfFewStrings;
-        unsigned mixed = text.front() ^ text[text.size() / 2] << 2 ^ text.back() << 4 ^ text.size();
-        kept = &texts[(mixed ^ mixed >> 6) % texts.size()];
-        if (*kept) {
-            StringImpl* impl = (*kept)->tryGetValueImpl();
-            if (impl && impl->is8Bit() && WTF::equal(impl->span8(), text))
-                return *kept;
-        }
+        places = placesOfKeptText(texts, text.front() ^ text[text.size() / 2] << 2 ^ text.back() << 4 ^ text.size());
+        JSString* kept = findKeptText(places, [&](const JSString& other) ALWAYS_INLINE_LAMBDA {
+            const StringImpl* impl = other.tryGetValueImpl();
+            return impl && impl->is8Bit() && WTF::equal(impl->span8(), text);
+        });
+        if (kept)
+            return kept;
     }
     std::span<Latin1Character> copy;
     RefPtr<StringImpl> impl = StringImpl::tryCreateUninitialized(text.size(), copy);
@@ -458,8 +489,8 @@ static NEVER_INLINE JSString* tryJoinFewPrimitives(JSGlobalObject* globalObject,
         return nullptr;
     memcpySpan(copy, text);
     JSString* joined = jsNontrivialString(vm, String { impl.releaseNonNull() });
-    if (kept)
-        *kept = joined;
+    if (!places.empty())
+        keepText(places, joined);
     return joined;
 }
 

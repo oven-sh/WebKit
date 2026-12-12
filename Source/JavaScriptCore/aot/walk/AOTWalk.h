@@ -2234,6 +2234,7 @@ public:
     std::optional<uint32_t> constantTripCountOf(uint32_t openLoop) const;
     BlockID headOfOpenLoop(uint32_t indexOfLoop) const { return m_openLoops[indexOfLoop].head; }
     bool standsInFrontOfOpenLoop(uint32_t indexOfLoop, Reference) const;
+    bool isBuiltBeforeOpenLoop(uint32_t indexOfLoop, Reference reference) const { return reference.isValue() && reference.id().index() < m_openLoops[indexOfLoop].firstRecord; }
     bool comparisonWithTextLeavesLoop(const Draft&) const;
     Reference buildInFrontOfOpenLoop(uint32_t indexOfLoop, Draft&&, const Effects* foundByCaller = nullptr);
     bool isInvariantInInnermostLoop(Reference) const;
@@ -2394,6 +2395,7 @@ public:
     bool leavesOutQuestionThatEveryTurnWouldAsk(QuestionIsAsked = QuestionIsAsked::InCopiedCalleesAlone) const;
     bool walksCopyWithoutQuestionsOfEveryTurn() const { return m_walksCopyWithoutQuestionsOfEveryTurn; }
     bool ignoresNameGuesses() const { return m_ignoresNameGuesses; }
+    bool checksKeysOneByOne() const { return m_checksKeysOneByOne; }
     bool expectsNamesDefinedAbove() const { return m_expectsNamesDefinedAbove; }
     void noteNameGuess();
     bool loopsMayComeAgain() const
@@ -3969,6 +3971,7 @@ private:
     bool m_walksCopyWithoutSomeIterationGuesses { false };
     bool m_walksCopyWithoutQuestionsOfEveryTurn { false };
     bool m_ignoresNameGuesses { false };
+    bool m_checksKeysOneByOne { false };
     bool m_expectsNamesDefinedAbove { false };
     bool m_keepsNameGuesses { false };
     bool m_ignoredNameGuessesInVain { false };
@@ -4046,7 +4049,13 @@ private:
         if (belief != BeliefAheadOfEdges::NoEdgeIsAwaited && belief != BeliefAheadOfEdges::Nothing) [[unlikely]]
             holdWhatArrivesWhereEdgesAreAwaited(to);
     }
-    void holdWhatArrivesWhereEdgesAreAwaited(BlockID to);
+    void holdWhatArrivesWhereEdgesAreAwaited(BlockID to, bool* isLacking = nullptr);
+    bool lacksWhatIsBelievedAt(BlockID to)
+    {
+        bool isLacking = false;
+        holdWhatArrivesWhereEdgesAreAwaited(to, &isLacking);
+        return isLacking;
+    }
     void forgetWhatWasBelievedAt(BlockID);
     TrialVisit* findTryOfBlockAheadOfEdges(BlockID);
     void loseObjectKeptAtHead(TrialVisit&, const FreshObjectKeptAtHead&);
@@ -5737,6 +5746,7 @@ bool isConstantOfFile(const Program&, const Plan&, const Code&, ValueID object);
 struct FilledSlot {
     FieldReference place;
     LayoutSetID receivers;
+    bool isFilledByEveryConstruction { true };
 };
 std::optional<FilledSlot> findFilledSlot(Walker&, TypeID typeOfObject, PropertyKeyID);
 std::optional<FilledSlot> findFilledSlotOf(Walker&, Reference object, PropertyKeyID);

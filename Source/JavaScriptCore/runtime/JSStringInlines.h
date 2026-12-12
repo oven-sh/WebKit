@@ -405,6 +405,17 @@ inline void JSRopeString::resolveBySharing(StringImpl& impl) const
     convertToNonRope(String { impl });
 }
 
+ALWAYS_INLINE void JSRopeString::resolveTo(VM& vm, Ref<StringImpl>&& impl) const
+{
+    ASSERT(isRope());
+    ASSERT(impl->length() == length());
+    ASSERT(!impl->isSubString());
+    ASSERT(impl->is8Bit());
+    size_t cost = Heap::shouldReportExtraMemory(impl->length()) ? impl->cost() : 0;
+    convertToNonRope(String { WTF::move(impl) });
+    vm.heap.reportExtraMemoryAllocated(this, cost);
+}
+
 template<typename CharactersOf>
 ALWAYS_INLINE bool JSRopeString::tryResolveLatin1Parts(VM& vm, NOESCAPE const CharactersOf& charactersOf) const
 {
@@ -440,9 +451,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
     }
     ASSERT(cursor == buffer.data() + buffer.size());
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
-    size_t cost = impl->cost();
-    convertToNonRope(String { impl.releaseNonNull() });
-    vm.heap.reportExtraMemoryAllocated(this, cost);
+    resolveTo(vm, impl.releaseNonNull());
     return true;
 }
 

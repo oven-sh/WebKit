@@ -593,6 +593,18 @@ void AbstractModuleRecord::setImportedModule(JSGlobalObject* globalObject, const
     m_loadedModules.set(key, LoadedModuleRequest { vm, request, record, this });
 }
 
+#if ENABLE(AOT)
+void AbstractModuleRecord::forgetRequests()
+{
+    Locker locker { cellLock() };
+    m_loadedModules.clear();
+#if USE(BUN_JSC_ADDITIONS)
+    m_resolvedRequests.clear();
+#endif
+    m_requestedModules.clear();
+}
+#endif
+
 auto AbstractModuleRecord::resolveImport(JSGlobalObject* globalObject, const Identifier& localName, AbstractModuleRecord** requestedModule) -> Resolution
 {
 #if USE(BUN_JSC_ADDITIONS)

@@ -208,6 +208,10 @@
 
 #include <span>
 
+#if OS(WINDOWS)
+#include <windows.h>
+#endif
+
 namespace JSC {
 
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(VM);
@@ -1669,7 +1673,15 @@ static void preCommitStackMemory(Thread& thread, void* stackLimit)
         char ch = *p;
         *p = ch;
     }
-    thread.setLowestPreCommittedStackAddress(const_cast<char*>(p + pageSize));
+    char* lowestTouched = const_cast<char*>(p + pageSize);
+    thread.setLowestPreCommittedStackAddress(lowestTouched);
+
+    // The pages stay committed when their contents are discarded. Frames of the calls below lie right under this one.
+    constexpr size_t sizeLeftForCallees = 64 * KB;
+    uintptr_t lowestPage = roundDownToMultipleOf<pageSize>(std::bit_cast<uintptr_t>(lowestTouched));
+    uintptr_t endOfDiscarded = roundDownToMultipleOf<pageSize>(std::bit_cast<uintptr_t>(start)) - sizeLeftForCallees;
+    if (lowestPage < endOfDiscarded)
+        DiscardVirtualMemory(std::bit_cast<void*>(lowestPage), endOfDiscarded - lowestPage);
 }
 #endif
 

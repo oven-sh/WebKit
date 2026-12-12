@@ -260,9 +260,9 @@ macro findHashedSlot(instance, structureID, uid, makeKey, entry, scratch, miss)
     move uid, scratch
     lshifti constexpr AOT::HashedSlot::uidHashShift, scratch
     addi scratch, entry
+    makeKey(uid, entry)
     andq InstanceHashedSlotOffsetMask[instance], entry
     addp InstanceHashedSlots[instance], entry
-    makeKey(uid)
     bpneq uid, HashedSlotKey[entry], .secondWay
     bieq structureID, SlotStructureID[entry], .found
 .secondWay:
@@ -280,10 +280,11 @@ macro findHashedSlot(instance, structureID, uid, makeKey, entry, scratch, miss)
 .found:
 end
 
-macro makeKeyOfRead(uid)
+macro makeKeyOfRead(uid, entry)
 end
 
-macro makeKeyOfStore(uid)
+macro makeKeyOfStore(uid, entry)
+    addi constexpr (AOT::HashedSlot::offsetForAccess(AOT::SlotAccess::Store)), entry
     orp constexpr AOT::SlotAccess::Store, uid
 end
 
