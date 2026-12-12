@@ -126,6 +126,10 @@ public:
     JS_EXPORT_PRIVATE static void analyzeHeap(JSCell*, HeapAnalyzer&);
 
     JS_EXPORT_PRIVATE static String calculatedClassName(JSObject*);
+#if USE(BUN_JSC_ADDITIONS)
+    // Structure::sourceConstructorName(), also for an object of a compiled program.
+    JS_EXPORT_PRIVATE String sourceConstructorName();
+#endif
 
     // This is the fully virtual [[GetPrototypeOf]] internal function defined
     // in the ECMAScript 6 specification. Use this when doing a [[GetPrototypeOf]] 

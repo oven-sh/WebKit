@@ -61,6 +61,30 @@ void emitThrowExceptionFromWasm(CCallHelpers& jit)
     jit.breakpoint(); // We should not reach this.
 }
 
+#if ENABLE(WEBASSEMBLY_BBQJIT)
+void emitHandleVMTraps(CCallHelpers& jit, uint32_t events)
+{
+    constexpr GPRReg result = GPRInfo::nonPreservedNonArgumentGPR0;
+    CCallHelpers::Address trapBits { result, VM::offsetOfTrapsBits() };
+    CCallHelpers::JumpList handle;
+    CCallHelpers::JumpList done;
+
+    jit.loadPtr(CCallHelpers::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfVM()), result);
+    handle.append(jit.branchTest32(CCallHelpers::NonZero, trapBits, CCallHelpers::TrustedImm32(events | VMTraps::NeedExceptionHandling)));
+    auto nothingIsPending = jit.branchTest32(CCallHelpers::Zero, trapBits, CCallHelpers::TrustedImm32(VMTraps::AsyncEvents));
+    handle.append(jit.branchAdd32(CCallHelpers::Signed, CCallHelpers::TrustedImm32(-1), CCallHelpers::Address(result, VM::offsetOfTraps() + VMTraps::offsetOfWasmPollsUntilOverdue())));
+    nothingIsPending.link(&jit);
+    if (!Options::forceTrapAwareStackChecks()) {
+        jit.move(CCallHelpers::TrustedImm32(0), result);
+        done.append(jit.jump());
+    }
+
+    handle.link(&jit);
+    jit.probe(tagCFunction<JITProbePtrTag>(operationWasmHandleTrapsAtLoop), std::bit_cast<void*>(static_cast<uintptr_t>(events)));
+    done.link(&jit);
+}
+#endif
+
 MacroAssemblerCodeRef<JITThunkPtrTag> throwExceptionFromWasmThunkGenerator(const AbstractLocker&)
 {
     CCallHelpers jit;

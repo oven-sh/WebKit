@@ -33,6 +33,7 @@
 #include "JSCInlines.h"
 #include "JSModuleEnvironment.h"
 #include "JSModuleRecord.h"
+#include "V8ErrorMessages.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "SyntheticModuleRecord.h"
 #endif
@@ -400,7 +401,7 @@ bool JSModuleNamespaceObject::put(JSCell* cell, JSGlobalObject* globalObject, Pr
 
     // http://www.ecma-international.org/ecma-262/6.0/#sec-module-namespace-exotic-objects-set-p-v-receiver
     if (slot.isStrictMode())
-        throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
+        rejectProperty(globalObject, scope, true, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, cell, propertyName);
     return false;
 }
 
@@ -422,7 +423,7 @@ bool JSModuleNamespaceObject::putByIndex(JSCell* cell, JSGlobalObject* globalObj
 #endif
 
     if (shouldThrow)
-        throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
+        rejectProperty(globalObject, scope, true, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, cell, propertyName);
     return false;
 }
 

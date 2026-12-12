@@ -214,7 +214,8 @@ bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
         if (back.leavesNoFieldOutsideSlot)
             didMoveEveryFieldBackToSlot();
     });
-    back.leavesNoFieldOutsideSlot = !hasFieldOutsideSlot(vm, *this);
+    // An accessor of the library comes back with whatever halves it was given, and only the flag tells that they were replaced.
+    back.leavesNoFieldOutsideSlot = std::ranges::none_of(layout().fields(), &FieldData::takesAccessorsOfLibraryAlone) && !hasFieldOutsideSlot(vm, *this);
     if (!isUndone)
         return true;
     if (attributes || field.isPrivate() || field.isAccessor() || structure()->mayBePrototype() || orderWord() != back.orderWord)
@@ -1010,6 +1011,17 @@ void Object::setPrototypeAtCreation(VM& vm, JSValue prototype)
     if (prototype.isObject())
         asObject(prototype)->didBecomePrototype(vm);
     setVariantOfStructure(vm, state().objects->structures.withPrototype(vm, compiledStructure(), prototype));
+}
+
+JSObject* replacedPrototypeOfClass(JSObject* cell)
+{
+    Object* object = uncheckedDowncast<Object>(cell);
+    State& state = object->state();
+    const LayoutData& layout = object->layout();
+    if (!layout.isClass() || !state.tables.offsetOfClass(layout.index))
+        return nullptr;
+    JSObject* prototype = state.objects->classes.classPrototypeIfExists(layout);
+    return JSValue(prototype) == object->getPrototypeDirect() ? nullptr : prototype;
 }
 
 bool Object::setPrototype(JSObject* cell, JSGlobalObject* globalObject, JSValue prototype, bool shouldThrow)

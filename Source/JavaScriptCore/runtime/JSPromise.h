@@ -35,6 +35,7 @@
 
 namespace JSC {
 
+class JSPromiseCombinatorsContext;
 class JSPromiseConstructor;
 class JSPromiseReaction;
 
@@ -54,6 +55,11 @@ public:
     }
 
     JS_EXPORT_PRIVATE static JSPromise* create(VM&, Structure*);
+    // For a caller that has seen that there are no promise hooks (VM::setPromiseHooks()).
+    static JSPromise* createWithoutHooks(VM&, Structure*);
+    // These may run script: the init hook.
+    static JSPromise* createForScript(VM&, Structure*, JSPromise* parent = nullptr);
+    static JSPromise* createToBeSettledByScript(VM&, Structure*, JSPromise* parent = nullptr);
     static JSPromise* createWithInitialValues(VM&, Structure*);
     static Structure* createStructure(VM&, JSGlobalObject*, JSValue);
 
@@ -70,11 +76,12 @@ public:
     //   bit 2:      isHandled
     //   bit 3:      isFirstResolvingFunctionCalled
     //   bits 4-5:   InlineReactionKind (4 values, 2 bits)
-    //   bits 6-13:  InternalMicrotask (only when kind == InternalMicrotask)
+    //   bits 6-12:  InternalMicrotask (only when kind == InternalMicrotask)
+    //   bit 13:     HookState, low bit (USE(BUN_JSC_ADDITIONS))
     //   bit 14:     payload cell is the reaction's captured async context, not
     //               the task's cell argument (only when kind == InternalMicrotask,
     //               USE(BUN_JSC_ADDITIONS))
-    //   bit 15:     reserved
+    //   bit 15:     HookState, high bit (USE(BUN_JSC_ADDITIONS))
 
     enum class Status : uint16_t {
         Pending = 0, // Making this as 0, so that, we can change the status from Pending to others without masking.
@@ -93,8 +100,9 @@ public:
     static constexpr uint16_t isHandledFlag                      = 0b0000000000000100;
     static constexpr uint16_t isFirstResolvingFunctionCalledFlag = 0b0000000000001000;
     static constexpr uint16_t inlineReactionKindMask             = 0b0000000000110000;
-    static constexpr uint16_t inlineReactionMicrotaskMask        = 0b0011111111000000;
+    static constexpr uint16_t inlineReactionMicrotaskMask        = 0b0001111111000000;
     static constexpr uint16_t inlineReactionAsyncContextFlag     = 0b0100000000000000;
+    static constexpr uint16_t hookStateMask                      = 0b1010000000000000;
     static constexpr unsigned inlineReactionKindShift = 4;
     static constexpr unsigned inlineReactionMicrotaskShift = 6;
 
@@ -125,7 +133,35 @@ public:
     void forEachPendingReaction(const ScopedLambda<bool(InternalMicrotask, JSValue, JSValue)>&) const;
     // The promise that a reaction with this cell settles, directly or at the end of a chain of reactions.
     JS_EXPORT_PRIVATE static JSPromise* promiseForReactionCell(JSCell*);
+
+    // A hook is script, and native code that makes or settles a promise does not expect script to run there.
+    // The module loader's own promises never leave InitIsOwed, so no hook gets hold of them.
+    enum class HookState : uint16_t {
+        Unseen = 0,
+        InitIsOwed = 0b0010000000000000, // Made by native code: reported once script chains to it.
+        SettledInJob = 0b1000000000000000, // Native code may settle it: reported by a job in front of the reactions.
+        SettledInPlace = 0b1010000000000000,
+    };
+    HookState hookState() const { return static_cast<HookState>(flags() & hookStateMask); }
+    void runHook(VM& vm, VM::PromiseHook which, JSPromise* parent = nullptr)
+    {
+        if (vm.promiseHook(which))
+            callHook(vm, which, parent);
+    }
+    void willRunJobWithHooks(VM&);
+    // The job of an await and its async context, out of the context of its PromiseHookAwaitJob, which becomes that of the job.
+    static std::pair<InternalMicrotask, JSValue> unwrapHookedAwait(JSValue& context);
+    static JSValue promiseOfCombinator(const JSPromiseCombinatorsContext*);
 #endif
+    ALWAYS_INLINE void willBeSettledByScript(VM& vm)
+    {
+#if USE(BUN_JSC_ADDITIONS)
+        if (vm.hasPromiseHooks() && hookState() != HookState::SettledInPlace) [[unlikely]]
+            showToHooks(vm, HookState::SettledInPlace);
+#else
+        UNUSED_PARAM(vm);
+#endif
+    }
 
     JS_EXPORT_PRIVATE static JSPromise* resolvedPromise(JSGlobalObject*, JSValue);
     JS_EXPORT_PRIVATE static JSPromise* rejectedPromise(JSGlobalObject*, JSValue);
@@ -212,7 +248,8 @@ public:
 #endif
     static std::tuple<JSObject*, JSObject*, JSObject*> newPromiseCapability(JSGlobalObject*, JSValue constructor);
     static JSValue createPromiseCapability(VM&, JSGlobalObject*, JSObject* promise, JSObject* resolve, JSObject* reject);
-    static JSObject* promiseResolve(JSGlobalObject*, JSObject* constructor, JSValue);
+    enum class Caller : bool { Native, Script };
+    static JSObject* promiseResolve(JSGlobalObject*, JSObject* constructor, JSValue, Caller = Caller::Script);
     static JSObject* promiseReject(JSGlobalObject*, JSObject* constructor, JSValue);
 
     JS_EXPORT_PRIVATE JSObject* then(JSGlobalObject*, JSValue onFulfilled, JSValue onRejected);
@@ -293,6 +330,14 @@ private:
     void settleInlineHandler(VM&, JSGlobalObject*, Status, JSValue argument, uint16_t flags);
     void fulfillPromiseImpl(VM&, JSValue);
     void fulfillPromiseWithCell(VM&, JSCell*);
+#if USE(BUN_JSC_ADDITIONS)
+    void setHookState(HookState state) { setFlags((flags() & ~hookStateMask) | static_cast<uint16_t>(state)); }
+    static JSPromise* createWithHooks(VM&, Structure*, HookState, JSPromise* parent = nullptr);
+    void callHook(VM&, VM::PromiseHook, JSPromise* parent); // In JSMicrotask.cpp.
+    void showToHooks(VM&, HookState, JSPromise* parent = nullptr);
+    void settleWithHooks(VM&, Status, JSValue);
+    static void awaitWithHooks(JSGlobalObject*, VM&, JSValue resolution, InternalMicrotask, JSValue context, JSValue asyncContext);
+#endif
     static void triggerPromiseReactions(VM&, JSGlobalObject*, JSPromise::Status, JSPromiseReaction* head, JSValue argument);
 
     InternalMicrotask inlineReactionMicrotask() const
@@ -304,6 +349,24 @@ private:
     CompactPointerTuple<JSCell*, uint16_t> m_packed;
     WriteBarrier<Unknown> m_slot;
 };
+
+ALWAYS_INLINE JSPromise* JSPromise::createForScript(VM& vm, Structure* structure, [[maybe_unused]] JSPromise* parent)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    if (vm.hasPromiseHooks()) [[unlikely]]
+        return createWithHooks(vm, structure, HookState::SettledInJob, parent);
+#endif
+    return createWithoutHooks(vm, structure);
+}
+
+ALWAYS_INLINE JSPromise* JSPromise::createToBeSettledByScript(VM& vm, Structure* structure, [[maybe_unused]] JSPromise* parent)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    if (vm.hasPromiseHooks()) [[unlikely]]
+        return createWithHooks(vm, structure, HookState::SettledInPlace, parent);
+#endif
+    return createWithoutHooks(vm, structure);
+}
 
 static constexpr PropertyOffset promiseCapabilityResolvePropertyOffset = 0;
 static constexpr PropertyOffset promiseCapabilityRejectPropertyOffset = 1;

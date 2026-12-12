@@ -78,6 +78,10 @@ AsyncFromSyncIteratorPrototype* AsyncFromSyncIteratorPrototype::create(VM& vm, J
 static void awaitAndContinue(JSGlobalObject* globalObject, VM& vm, JSAsyncFromSyncIterator* iterator, JSObject* target, bool closeSyncIteratorOnRejection, JSValue value, bool done)
 {
     InternalMicrotask task = done ? InternalMicrotask::AsyncFromSyncIteratorDone : InternalMicrotask::AsyncFromSyncIteratorContinue;
+#if USE(BUN_JSC_ADDITIONS)
+    if (iterator->target()) [[unlikely]]
+        iterator = JSAsyncFromSyncIterator::create(vm, iterator->structure(), iterator->syncIterator(), iterator->nextMethod(), iterator->iterationMode());
+#endif
     iterator->setTarget(vm, target, closeSyncIteratorOnRejection);
 #if ENABLE(AOT)
     if (JSValue awaited = vm.hasCompiledCode() ? AOT::tryAwaitInCurrentStep(globalObject, target, value) : JSValue()) {
@@ -166,7 +170,9 @@ JSValue asyncFromSyncIteratorNext(JSGlobalObject* globalObject, JSAsyncFromSyncI
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    JSPromise* promise = JSPromise::createToBeSettledByScript(vm, globalObject->promiseStructure());
+    if (vm.hasPendingTerminationException()) [[unlikely]]
+        return { };
 
     JSValue value = jsUndefined();
     bool done = driveSyncIterator(globalObject, vm, iterator, argument, value);
@@ -192,7 +198,9 @@ JSC_DEFINE_HOST_FUNCTION(asyncFromSyncIteratorPrototypeFuncReturn, (JSGlobalObje
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    JSPromise* promise = JSPromise::createToBeSettledByScript(vm, globalObject->promiseStructure());
+    if (vm.hasPendingTerminationException()) [[unlikely]]
+        return { };
 
     auto* iterator = downcast<JSAsyncFromSyncIterator>(callFrame->thisValue());
     JSObject* syncIterator = iterator->syncIterator();
@@ -225,7 +233,9 @@ JSC_DEFINE_HOST_FUNCTION(asyncFromSyncIteratorPrototypeFuncThrow, (JSGlobalObjec
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    JSPromise* promise = JSPromise::createToBeSettledByScript(vm, globalObject->promiseStructure());
+    if (vm.hasPendingTerminationException()) [[unlikely]]
+        return { };
 
     auto* iterator = downcast<JSAsyncFromSyncIterator>(callFrame->thisValue());
     JSObject* syncIterator = iterator->syncIterator();

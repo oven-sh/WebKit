@@ -334,6 +334,9 @@ public:
 
     NODELETE void makeWasmMemory();
     inline bool isWasmMemory();
+#if USE(BUN_JSC_ADDITIONS)
+    bool hasDestructor(const ArrayBufferDestructorFunction& destructor) const { return m_contents.m_destructor == destructor; }
+#endif
     // When a resizable buffer is associated with a non-shared Wasm memory, this function is called by the memory's growthSuccessCallback.
     void refreshAfterWasmMemoryGrow();
 

@@ -1300,6 +1300,7 @@ op :create_cloned_arguments,
 op :new_promise,
     args: {
         dst: VirtualRegister,
+        onlyForHooks: bool,
     }
 
 op :new_generator,

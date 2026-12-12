@@ -190,7 +190,7 @@ NODELETE static bool isFastPromiseConstructor(JSGlobalObject* globalObject, JSVa
     if (value != globalObject->promiseConstructor()) [[unlikely]]
         return false;
 
-    if (!globalObject->promiseResolveWatchpointSet().isStillValid()) [[unlikely]]
+    if (!globalObject->promiseResolveWatchpointSet().isStillValid() || globalObject->vm().hasPromiseHooks()) [[unlikely]]
         return false;
 
     return true;
@@ -198,7 +198,7 @@ NODELETE static bool isFastPromiseConstructor(JSGlobalObject* globalObject, JSVa
 
 static ALWAYS_INLINE bool canSkipIntermediatePromise(JSGlobalObject* globalObject, JSValue value)
 {
-    if (!globalObject->promiseThenWatchpointSet().isStillValid()) [[unlikely]]
+    if (!globalObject->promiseThenWatchpointSet().isStillValid() || globalObject->vm().hasPromiseHooks()) [[unlikely]]
         return false;
     if (!value.isCell())
         return true;
@@ -219,7 +219,7 @@ static ALWAYS_INLINE JSPromise* dynamicCastToPlainPromise(JSGlobalObject* global
         return nullptr;
     if (globalObject->promiseSpeciesWatchpointSet().state() != IsWatched) [[unlikely]]
         return nullptr;
-    if (!globalObject->promiseThenWatchpointSet().isStillValid()) [[unlikely]]
+    if (!globalObject->promiseThenWatchpointSet().isStillValid() || globalObject->vm().hasPromiseHooks()) [[unlikely]]
         return nullptr;
     return uncheckedDowncast<JSPromise>(cell);
 }
@@ -459,7 +459,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncRace, (JSGlobalObject* globalObje
     if (!isFastPromiseConstructor(globalObject, thisValue)) [[unlikely]]
         RELEASE_AND_RETURN(scope, JSValue::encode(promiseRaceSlow(globalObject, callFrame, thisValue)));
 
-    auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    auto* promise = JSPromise::createWithoutHooks(vm, globalObject->promiseStructure());
 
     auto callReject = [&]() -> void {
         Exception* exception = scope.exception();
@@ -656,7 +656,7 @@ static ALWAYS_INLINE EncodedJSValue promiseAll(JSGlobalObject* globalObject, Cal
     if (!isFastPromiseConstructor(globalObject, thisValue)) [[unlikely]]
         RELEASE_AND_RETURN(scope, JSValue::encode(promiseAllSlow<mode>(globalObject, callFrame, thisValue)));
 
-    auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    auto* promise = JSPromise::createWithoutHooks(vm, globalObject->promiseStructure());
 
     auto callReject = [&]() -> void {
         Exception* exception = scope.exception();
@@ -1141,7 +1141,7 @@ static ALWAYS_INLINE EncodedJSValue promiseAllSettled(JSGlobalObject* globalObje
     if (!isFastPromiseConstructor(globalObject, thisValue)) [[unlikely]]
         RELEASE_AND_RETURN(scope, JSValue::encode(promiseAllSettledSlow<mode>(globalObject, callFrame, thisValue)));
 
-    auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    auto* promise = JSPromise::createWithoutHooks(vm, globalObject->promiseStructure());
 
     auto callReject = [&]() -> void {
         Exception* exception = scope.exception();
@@ -1587,7 +1587,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAny, (JSGlobalObject* globalObjec
     if (!isFastPromiseConstructor(globalObject, thisValue)) [[unlikely]]
         RELEASE_AND_RETURN(scope, JSValue::encode(promiseAnySlow(globalObject, callFrame, thisValue)));
 
-    auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    auto* promise = JSPromise::createWithoutHooks(vm, globalObject->promiseStructure());
 
     auto callReject = [&]() -> void {
         Exception* exception = scope.exception();

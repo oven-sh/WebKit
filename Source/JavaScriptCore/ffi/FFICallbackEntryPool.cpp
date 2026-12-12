@@ -90,6 +90,13 @@ void CallbackEntryPool::bind(unsigned entry, JSFFICallback& callback)
     wordOf(entry).store(&callback, std::memory_order_release);
 }
 
+void CallbackEntryPool::bind(unsigned entry, PermanentCallbackEntry& permanentEntry)
+{
+    Locker locker { m_lock };
+    ASSERT(!wordOf(entry).load(std::memory_order_relaxed));
+    wordOf(entry).store(std::bit_cast<JSFFICallback*>(std::bit_cast<uintptr_t>(&permanentEntry) + 1), std::memory_order_release);
+}
+
 void CallbackEntryPool::release(unsigned entry)
 {
     Locker locker { m_lock };

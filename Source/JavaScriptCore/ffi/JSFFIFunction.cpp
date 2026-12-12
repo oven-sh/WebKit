@@ -33,6 +33,7 @@
 #include "FFIConversions.h"
 #include "FFISignature.h"
 #include "FFIStubs.h"
+#include "FunctionPrototype.h"
 #include "JITCode.h"
 #include "JSCInlines.h"
 #include "JSObjectInlines.h"
@@ -51,12 +52,13 @@ namespace JSC {
 const ClassInfo JSFFIFunction::s_info = { "Function"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(JSFFIFunction) };
 CLASSINFO_KEEP_ADDRESS_UNIQUE(JSFFIFunction);
 
-JSFFIFunction::JSFFIFunction(VM& vm, NativeExecutable* executable, JSGlobalObject* globalObject, Structure* structure, Ref<FFI::Signature>&& signature, void* target, RefPtr<JITCode>&& icCode, const FFI::CallHooks* hooks)
+JSFFIFunction::JSFFIFunction(VM& vm, NativeExecutable* executable, JSGlobalObject* globalObject, Structure* structure, Ref<FFI::Signature>&& signature, void* target, RefPtr<JITCode>&& icCode, const FFI::CallHooks* hooks, FFI::ThrowStrictError throwStrictError)
     : Base(vm, executable, globalObject, structure)
     , m_signature(WTF::move(signature))
     , m_target(target)
     , m_icCode(WTF::move(icCode))
     , m_hooks(hooks)
+    , m_throwStrictError(throwStrictError)
 {
     ASSERT(!m_hooks || !m_icCode);
 }
@@ -95,12 +97,35 @@ Structure* JSFFIFunction::createStructure(VM& vm, JSGlobalObject* globalObject, 
     return structure;
 }
 
-JSFFIFunction* JSFFIFunction::create(VM& vm, JSGlobalObject* globalObject, Structure* structure, Ref<FFI::Signature>&& signatureRef, void* target, const String& name, JSObject* owner, const FFI::CallHooks* hooks)
+Structure* JSFFIFunction::createStrictStructure(VM& vm, JSGlobalObject* globalObject)
+{
+    return Structure::create(vm, globalObject, globalObject->functionPrototype(), TypeInfo(JSFunctionType, StructureFlags), info());
+}
+
+JSFFIFunction* JSFFIFunction::create(VM& vm, JSGlobalObject* globalObject, Structure* structure, Ref<FFI::Signature>&& signature, void* target, const String& name, JSObject* owner, const FFI::CallHooks* hooks)
+{
+    return createImpl(vm, globalObject, structure, WTF::move(signature), target, name, owner, hooks, nullptr);
+}
+
+JSFFIFunction* JSFFIFunction::createStrict(VM& vm, JSGlobalObject* globalObject, Structure* structure, Ref<FFI::Signature>&& signature, void* target, const String& name, JSObject* owner, FFI::ThrowStrictError throwStrictError)
+{
+    RELEASE_ASSERT(throwStrictError && FFI::isValidStrictReturnType(signature->returnType()) && std::ranges::all_of(signature->arguments(), FFI::isValidStrictArgumentType));
+    return createImpl(vm, globalObject, structure, WTF::move(signature), target, name, owner, nullptr, throwStrictError);
+}
+
+void JSFFIFunction::close(VM& vm)
+{
+    RELEASE_ASSERT(isStrict());
+    m_target = nullptr;
+    m_isOpenWatchpointSet.invalidate(vm, StringFireDetail("FFI function was closed"));
+}
+
+JSFFIFunction* JSFFIFunction::createImpl(VM& vm, JSGlobalObject* globalObject, Structure* structure, Ref<FFI::Signature>&& signatureRef, void* target, const String& name, JSObject* owner, const FFI::CallHooks* hooks, FFI::ThrowStrictError throwStrictError)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     FFI::CodeSource source = FFI::codeSource();
-    if (source == FFI::CodeSource::None) [[unlikely]] {
+    if (source == FFI::CodeSource::None && !throwStrictError) [[unlikely]] {
         throwTypeError(globalObject, scope, "bun:ffi requires the JIT"_s);
         return nullptr;
     }
@@ -112,6 +137,7 @@ JSFFIFunction* JSFFIFunction::create(VM& vm, JSGlobalObject* globalObject, Struc
     UNUSED_PARAM(name);
     UNUSED_PARAM(owner);
     UNUSED_PARAM(hooks);
+    UNUSED_PARAM(throwStrictError);
     throwTypeError(globalObject, scope, "bun:ffi is not supported on this architecture"_s);
     return nullptr;
 #else
@@ -125,21 +151,26 @@ JSFFIFunction* JSFFIFunction::create(VM& vm, JSGlobalObject* globalObject, Struc
     RefPtr<JITCode> stub;
 #if ENABLE(JIT)
     if (source == FFI::CodeSource::JIT && Options::useFFIICStub() && !hooks)
-        stub = FFI::generateICStubCode(vm, globalObject, signature.get(), target);
+        stub = FFI::generateICStubCode(vm, globalObject, signature.get(), target, !!throwStrictError);
 #endif
 
     NativeExecutable* executable = base;
     if (stub)
         executable = NativeExecutable::create(vm, Ref<JITCode>(*stub), FFI::ffiHostCall, base->generatedJITCodeForConstruct(), callHostFunctionAsConstructor, ImplementationVisibility::Public, length, name);
 
-    JSFFIFunction* function = new (NotNull, allocateCell<JSFFIFunction>(vm)) JSFFIFunction(vm, executable, globalObject, structure, WTF::move(signature), target, WTF::move(stub), hooks);
+    JSFFIFunction* function = new (NotNull, allocateCell<JSFFIFunction>(vm)) JSFFIFunction(vm, executable, globalObject, structure, WTF::move(signature), target, WTF::move(stub), hooks, throwStrictError);
     function->finishCreation(vm);
     if (owner)
         function->m_owner.set(vm, function, owner); // write-barriered: the owner outlives this function
 
-    function->setButterfly(vm, Butterfly::create(vm, function, 0, structure->outOfLineCapacity(), false, IndexingHeader(), 0));
-    function->putDirectOffset(vm, ptrOffset, FFI::pointerToJSValue(globalObject, reinterpret_cast<uint64_t>(target)));
-    function->putDirectOffset(vm, nativeOffset, function);
+    if (function->isStrict()) {
+        if (!target)
+            function->close(vm);
+    } else {
+        function->setButterfly(vm, Butterfly::create(vm, function, 0, structure->outOfLineCapacity(), false, IndexingHeader(), 0));
+        function->putDirectOffset(vm, ptrOffset, FFI::pointerToJSValue(globalObject, reinterpret_cast<uint64_t>(target)));
+        function->putDirectOffset(vm, nativeOffset, function);
+    }
 
     dataLogLnIf(Options::verboseFFI(), "FFI: created JSFFIFunction '", name, "' ", function->signature().toString(), " target=", RawPointer(target), " icStub=", !!function->icCode());
 

@@ -7665,7 +7665,7 @@ void BuilderOfProgramFacts::takeBuiltinsThatCameIntoReach(Vector<BuiltinID>& lis
         BuiltinID prototypeOfInstances = entry.instanceClass ? m_builtins.at(entry.instanceClass).prototype : BuiltinID();
         bool formatterMayComeByInstance = !prototypeOfInstances || formatterMayComeByWhatStandsBelow(m_builtins.canonicalID(prototypeOfInstances));
         m_objectsMayHaveMethodCalledWithStartupLoads |= givesSymbolInUse || (m_formattersMayCallMethodsOfInstances && m_builtins.has(BuiltinMark::InstancesHaveMethodCalledWithStartupLoads, builtin) && formatterMayComeByInstance)
-            || std::ranges::contains(m_builtins.namesOfHostMethodsCallingStartupLoads(), entry.name);
+            || (std::ranges::contains(m_builtins.namesOfHostMethodsCallingStartupLoads(), entry.name) && !m_builtins.has(BuiltinMark::IsCalledWithoutStartupLoads, builtin));
     }
 }
 

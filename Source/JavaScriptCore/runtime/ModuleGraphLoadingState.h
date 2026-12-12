@@ -55,12 +55,15 @@ public:
     }
 
     inline static Structure* createStructure(VM&, JSGlobalObject*, JSValue);
-    static ModuleGraphLoadingState* create(VM&, JSPromise*, RefPtr<ScriptFetcher>);
+    static ModuleGraphLoadingState* create(VM&, JSPromise*, RefPtr<ScriptFetcher>, JSValue asyncContext = { });
 
     JSPromise* promise() const { return m_promise.get(); }
     unsigned pendingModulesCount() const { return m_pendingModulesCount; }
     bool isLoading() const { return m_isLoading; }
     ScriptFetcher* scriptFetcher() const { return m_scriptFetcher.get(); }
+    // The async context of the load that this state is for. The requests that the load makes for its modules inherit it:
+    // JSModuleLoader::asyncContextOfLoad().
+    JSValue asyncContext() const { return m_asyncContext.get(); }
 
     void setPendingModulesCount(unsigned count) { m_pendingModulesCount = count; }
     void setIsLoading(bool loading) { m_isLoading = loading; }
@@ -119,7 +122,7 @@ public:
 
 
 private:
-    ModuleGraphLoadingState(VM&, Structure*, JSPromise*, RefPtr<ScriptFetcher>);
+    ModuleGraphLoadingState(VM&, Structure*, JSPromise*, RefPtr<ScriptFetcher>, JSValue asyncContext);
 
     void finishCreation(VM&);
 
@@ -137,6 +140,7 @@ private:
 #endif
     // Slot used only at top-level loadModule to AND-join loadPromise and statePromise into combinedPromise.
     WriteBarrier<Unknown> m_fulfillment;
+    WriteBarrier<Unknown> m_asyncContext;
     // [[PendingModulesCount]]
     unsigned m_pendingModulesCount { 1 };
     uint8_t m_remainingFulfillments { 2 };

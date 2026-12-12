@@ -85,7 +85,7 @@ ALWAYS_INLINE bool JSValue::getPropertySlot(JSGlobalObject* globalObject, Proper
             if (hasProperty)
                 return true;
         }
-        object = synthesizePrototype(globalObject);
+        object = synthesizePrototypeToRead(globalObject, propertyName);
         EXCEPTION_ASSERT(!!scope.exception() == !object);
         if (!object) [[unlikely]]
             return false;
@@ -130,7 +130,7 @@ ALWAYS_INLINE JSValue JSValue::get(JSGlobalObject* globalObject, unsigned proper
             if (hasProperty)
                 RELEASE_AND_RETURN(scope, slot.getValue(globalObject, propertyName));
         }
-        object = synthesizePrototype(globalObject);
+        object = synthesizePrototypeToRead(globalObject, propertyName);
         EXCEPTION_ASSERT(!!scope.exception() == !object);
         if (!object) [[unlikely]]
             return JSValue();

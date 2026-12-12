@@ -557,6 +557,10 @@ public:
     JS_EXPORT_PRIVATE bool unprotect(JSValue); // True when the protect count drops to 0.
     
     JS_EXPORT_PRIVATE size_t extraMemorySize(); // Non-GC memory referenced by GC objects.
+#if USE(BUN_JSC_ADDITIONS)
+    // What extraMemorySize() only hears of at the next collection.
+    size_t extraMemoryAllocatedThisCycle() const { return m_extraMemoryAllocatedThisCycle; }
+#endif
     JS_EXPORT_PRIVATE size_t size();
     JS_EXPORT_PRIVATE size_t capacity();
     JS_EXPORT_PRIVATE size_t objectCount();
@@ -566,6 +570,17 @@ public:
     JS_EXPORT_PRIVATE TypeCountSet protectedObjectTypeCounts();
     JS_EXPORT_PRIVATE TypeCountSet objectTypeCounts();
     JS_EXPORT_PRIVATE size_t arrayBufferSize();
+
+#if USE(BUN_JSC_ADDITIONS)
+    // A limit on the cells that survive collections and the characters of the strings among them. Once a full collection leaves the heap
+    // near it, the handler runs at the next trap check of running script. It can collect, and cannot run script that is to go on.
+    using SizeLimitHandler = void (*)(VM&);
+    JS_EXPORT_PRIVATE void setSizeLimit(size_t limit, size_t maxEdenSize, SizeLimitHandler);
+    size_t sizeLimit() const { return m_sizeLimit; }
+    size_t bytesUnderSizeLimit() const { return m_sizeAfterLastCollect - std::min(m_bytesOutsideSizeLimit, m_sizeAfterLastCollect); }
+    size_t bytesAllocatedSinceLastCollection() { return totalBytesAllocatedThisCycle(); }
+    void handleSizeLimit();
+#endif
 
     HashSet<MarkedVectorBase*>& markListSet() { return m_markListSet; }
 
@@ -1017,6 +1032,20 @@ private:
     bool m_shouldDoOpportunisticFullCollection { false };
     bool m_isInOpportunisticTask { false };
     bool m_shouldDoFullCollection { false };
+#if USE(BUN_JSC_ADDITIONS)
+    void applySizeLimit();
+    size_t bytesAllowedBySizeLimit() const;
+    bool isNearSizeLimit(size_t bytes) const { return m_sizeLimit && bytes > m_sizeLimit - m_sizeLimit / 32; }
+    bool isNearSizeLimit() const { return isNearSizeLimit(bytesUnderSizeLimit()); }
+    bool mayBeNearSizeLimit();
+    bool m_sizeUnderLimitIsExact { false };
+    bool m_sizeLimitTrapWasLeftPending { false };
+    size_t m_sizeLimit { 0 };
+    size_t m_maxEdenSizeUnderSizeLimit { 0 };
+    size_t m_bytesOutsideSizeLimit { 0 };
+    size_t m_bytesAllowedBySizeLimit { std::numeric_limits<size_t>::max() };
+    SizeLimitHandler m_sizeLimitHandler { nullptr };
+#endif
     Markable<CollectionScope> m_collectionScope;
     Markable<CollectionScope> m_lastCollectionScope;
 #if USE(BUN_JSC_ADDITIONS)
@@ -1028,6 +1057,9 @@ private:
     GCIncomingRefCountedSet<ArrayBuffer> m_arrayBuffers;
     size_t m_extraMemorySize { 0 };
     size_t m_deprecatedExtraMemorySize { 0 };
+#if USE(BUN_JSC_ADDITIONS)
+    size_t m_extraMemoryAllocatedThisCycle { 0 };
+#endif
     size_t m_extraMemoryBytesSinceLastCollectionCheck { 0 };
 
     ProtectCountSet m_protectedValues;

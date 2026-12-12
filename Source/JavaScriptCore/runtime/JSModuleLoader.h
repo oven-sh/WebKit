@@ -50,6 +50,9 @@ enum class ModuleLoadFlag : uint8_t {
     Dynamic = 1 << 1,
     UseImportMap = 1 << 2,
     Deferred = 1 << 3,
+    // JSModuleLoader::loadModuleSync(): the load keeps no async context. What it runs inside the call runs in the
+    // context of the caller.
+    Synchronous = 1 << 4,
 };
 
 class JSModuleLoader final : public JSCell {
@@ -93,7 +96,19 @@ public:
     // (the default): whatever is current when a module is executed.
     JSValue asyncContext() const { return m_asyncContext.get(); }
     void setAsyncContext(VM& vm, JSValue asyncContext) { m_asyncContext.set(vm, this, asyncContext); }
+
+    // What a load that begins here keeps of the async context of its caller: what is current, less what the host's
+    // filter takes away (VM::asyncContextOfLoadFilter).
+    JS_EXPORT_PRIVATE static JSValue asyncContextForLoad(VM&, JSGlobalObject*);
+    // For CyclicModuleRecord::executeAsync(): the async context of the job that runs the modules that wait for a
+    // top-level await. See ModuleEvaluationAsyncContextScope. Empty where there is no such scope.
+    static JSValue asyncContextOfModulesThatWait(VM&, JSGlobalObject*);
 #endif
+
+    // The async context of the load that a payload stands for: what was current where import() was called. A load
+    // keeps it in its cells (ModuleLoadingContext, ModuleLoaderPayload, ModuleGraphLoadingState), and every request
+    // that the load makes takes it from there, not from what is current where the request is made.
+    static JSValue asyncContextOfLoad(JSCell* payload);
 
     DECLARE_INFO;
 
@@ -101,7 +116,8 @@ public:
 
     // APIs to control the module loader.
     void provideFetch(JSGlobalObject*, const Identifier& key, ScriptFetchParameters::Type, SourceCode&&);
-    void provideFetch(JSGlobalObject*, const Identifier& key, ScriptFetchParameters::Type, JSValue);
+    // asyncContext: of the load that the module is provided for. See ModuleRegistryEntry::ensureModulePromise().
+    void provideFetch(JSGlobalObject*, const Identifier& key, ScriptFetchParameters::Type, JSValue, JSValue asyncContext = { });
     JSPromise* loadModule(JSGlobalObject*, const Identifier& moduleName, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>, OptionSet<ModuleLoadFlag>, int64_t referrerAsyncOrder = -1, const String& referrer = { }, AbstractModuleRecord* providedRecord = nullptr);
     JSPromise* linkAndEvaluateModule(JSGlobalObject*, const Identifier& moduleKey, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>);
     JSPromise* requestImportModule(JSGlobalObject*, const Identifier& moduleName, const Identifier& referrer, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>, bool deferred = false, int64_t referrerAsyncOrder = -1);
@@ -112,6 +128,7 @@ public:
 
     // Platform dependent hooked APIs.
     JSPromise* importModule(JSGlobalObject*, JSString* moduleName, JSValue parameters, const SourceOrigin& referrer, bool deferred = false);
+    JSPromise* importModuleSource(JSGlobalObject*, JSString* moduleName, JSValue parameters, const SourceOrigin& referrer);
     static std::expected<RefPtr<ScriptFetchParameters>, JSPromise*> fetchParametersFromImportOptions(JSGlobalObject*, JSValue options);
     Identifier resolve(JSGlobalObject*, JSValue name, JSValue referrer, RefPtr<ScriptFetcher>, bool useImportMap);
     Identifier resolve(JSGlobalObject*, const Identifier& name, const Identifier& referrer, RefPtr<ScriptFetcher>, bool useImportMap);
@@ -174,7 +191,7 @@ public:
     JSPromise* loadModule(JSGlobalObject*, const ModuleReferrer&, const ModuleRequest&, JSCell* payload, RefPtr<ScriptFetcher>, OptionSet<ModuleLoadFlag>);
     void continueModuleLoading(JSGlobalObject*, ModuleGraphLoadingState*, ModuleCompletion result);
     void continueDynamicImport(JSGlobalObject*, ModuleLoaderPayload*, ModuleCompletion, RefPtr<ScriptFetcher>);
-    JSPromise* loadRequestedModules(JSGlobalObject*, AbstractModuleRecord*, RefPtr<ScriptFetcher>, ModuleGraphLoadingState* parentState = nullptr);
+    JSPromise* loadRequestedModules(JSGlobalObject*, AbstractModuleRecord*, RefPtr<ScriptFetcher>, ModuleGraphLoadingState* parentState = nullptr, JSValue asyncContext = { });
 
     // If moduleData is a JSSourceCode, then it's a JavaScript/WebAssembly/JSON/text source code,
     // and JSC is responsible for turning it into a usable module. Otherwise, the host has already
@@ -208,7 +225,7 @@ public:
         if (!m_nonJavaScriptEntryCount) [[likely]]
             return nullptr; // a miss is common (require(esm), "is it registered yet?")
         using Type = ScriptFetchParameters::Type;
-        static_assert(static_cast<unsigned>(Type::CSS) == 6, "every Type but JavaScript is listed below");
+        static_assert(static_cast<unsigned>(Type::CSS) == 6, "every Type but JavaScript and Source is listed below");
         for (Type type : { Type::HostDefined, Type::JSON, Type::Text, Type::WebAssembly, Type::CSS, Type::None }) {
             if (auto entry = m_moduleMap.get({ impl, type }))
                 return entry.get();

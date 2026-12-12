@@ -2360,7 +2360,6 @@ slowPathOp(strcat)
 slowPathOp(throw_static_error)
 slowPathOp(typeof)
 slowPathOp(unreachable)
-slowPathOp(new_promise)
 slowPathOp(new_generator)
 slowPathOp(new_async_function_generator)
 

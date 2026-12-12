@@ -1183,6 +1183,18 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWasmLoopOSREnterBBQJIT, void, (Probe:
     context.gpr(GPRInfo::nonPreservedNonArgumentGPR0) = std::bit_cast<UCPURegister>(callee.loopEntrypoints()[loopIndex].taggedPtr());
 }
 
+// For BBQ and OMG, at loop heads and function entries: VMTraps::requestStop() raises m_trapAwareSoftStackLimit above every stack pointer.
+// Handles the events in the argument of the probe, and the overdue ones. The result says whether execution ends.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWasmHandleTrapsAtLoop, void, (Probe::Context& context))
+{
+    JSWebAssemblyInstance* instance = context.gpr<JSWebAssemblyInstance*>(GPRInfo::wasmContextInstancePointer);
+    VM& vm = instance->vm();
+    WasmOperationPrologueCallFrameTracer tracer(vm, context.fp<CallFrame*>(), context.pc());
+    DeferGCForAWhile deferGC(vm);
+    vm.traps().handleTrapsIfNeeded(vm.traps().eventsForBytecodeAreOverdue() ? VMTraps::AsyncEvents : static_cast<VMTraps::BitField>(context.arg<uintptr_t>()));
+    context.gpr(GPRInfo::nonPreservedNonArgumentGPR0) = static_cast<UCPURegister>(vm.hasPendingTerminationException());
+}
+
 #endif
 
 #if ENABLE(WEBASSEMBLY_BBQJIT)

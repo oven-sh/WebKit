@@ -40,6 +40,7 @@
 #include "StructureCreateInlines.h"
 #include "StructureInlines.h"
 #include "TypedArrayType.h"
+#include "V8ErrorMessages.h"
 #include "VM.h"
 
 #if ENABLE(AOT)
@@ -494,7 +495,7 @@ ALWAYS_INLINE bool JSObject::putInlineFast(JSGlobalObject* globalObject, Propert
 
     auto error = putDirectInternal<PutModePut>(vm, propertyName, value, 0, slot);
     if (!error.isNull())
-        return typeError(globalObject, scope, slot.isStrictMode(), error);
+        return rejectProperty(globalObject, scope, slot.isStrictMode(), error, RejectedPropertyOperation::Put, this, propertyName);
     return true;
 }
 

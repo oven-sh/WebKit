@@ -149,6 +149,8 @@ class MicrotaskCallCache;
 class MicrotaskQueue;
 class NativeExecutable;
 #if USE(BUN_JSC_ADDITIONS)
+class ModuleEvaluationAsyncContextScope;
+class ModuleLoaderJobAsyncContextScope;
 class QueuedTask;
 enum class InternalMicrotask : uint8_t;
 namespace FFI { class CallbackEntryScope; }
@@ -583,9 +585,11 @@ public:
     VMType vmType;
     bool m_mightBeExecutingTaintedCode { false };
     bool m_mightHavePrevalentDomainTaintedCode { false };
-#if USE(BUN_JSC_ADDITIONS)
-    bool m_asyncContextTrackingEnabled { false };
-#endif
+    // What has a part in every job. One byte, so that a job has one test for both.
+    static constexpr uint8_t TracksAsyncContext = 1 << 0;
+    static constexpr uint8_t CallsPromiseHooks = 1 << 1;
+    uint8_t m_jobObservers { 0 };
+    uint8_t m_noPromiseHooksWatchpointSetIndex { 0 };
     ClientData* clientData { nullptr };
 #if ENABLE(WEBASSEMBLY)
     Wasm::Context wasmContext;
@@ -722,9 +726,20 @@ public:
     // Set once the embedder starts using JSGlobalObject::m_asyncContextData (its
     // first AsyncLocalStorage); never cleared. Until then no async context can have
     // been captured anywhere in this VM, so the capture/restore paths are skipped.
-    bool isAsyncContextTrackingEnabled() const { return m_asyncContextTrackingEnabled; }
-    void setAsyncContextTrackingEnabled() { m_asyncContextTrackingEnabled = true; }
+    bool isAsyncContextTrackingEnabled() const { return m_jobObservers & TracksAsyncContext; }
+    void setAsyncContextTrackingEnabled() { m_jobObservers |= TracksAsyncContext; }
+
+    // v8::Context::SetPromiseHooks(), for every realm of the VM. A null function is no hook.
+    // Refused where code was compiled ahead of time: that code rests on having seen all that reaches its promises.
+    enum class PromiseHook : uint8_t { Init, Before, After, Settled };
+    JS_EXPORT_PRIVATE bool setPromiseHooks(JSObject* init, JSObject* before, JSObject* after, JSObject* settled);
+    JSObject* promiseHook(PromiseHook hook) const { return m_promiseHooks[static_cast<unsigned>(hook)].get(); }
+    std::array<WriteBarrier<JSObject>, 4> m_promiseHooks;
 #endif
+    bool hasJobObservers() const { return m_jobObservers; }
+    bool hasPromiseHooks() const { return m_jobObservers & CallsPromiseHooks; }
+    uint8_t* addressOfJobObservers() LIFETIME_BOUND { return &m_jobObservers; }
+    InlineWatchpointSet& noPromiseHooksWatchpointSet() LIFETIME_BOUND { return m_noPromiseHooksWatchpointSets[m_noPromiseHooksWatchpointSetIndex]; }
     bool* addressOfMightBeExecutingTaintedCode() LIFETIME_BOUND { return &m_mightBeExecutingTaintedCode; }
     void setMightBeExecutingTaintedCode(bool value = true) { m_mightBeExecutingTaintedCode = value; }
 
@@ -1313,6 +1328,8 @@ public:
 
     JS_EXPORT_PRIVATE bool hasExceptionsAfterHandlingTraps();
 
+    JS_EXPORT_PRIVATE void setMaxStackUsage(size_t);
+
     CONCURRENT_SAFE void notifyNeedDebuggerBreak() { traps().fireTrap(VMTraps::NeedDebuggerBreak); }
     CONCURRENT_SAFE void notifyNeedShellTimeoutCheck() { traps().fireTrap(VMTraps::NeedShellTimeoutCheck); }
     CONCURRENT_SAFE void notifyNeedTermination() { traps().fireTrap(VMTraps::NeedTermination); }
@@ -1480,6 +1497,7 @@ private:
 
     void* m_stackPointerAtVMEntry { nullptr };
     size_t m_currentSoftReservedZoneSize;
+    size_t m_maxStackUsage { 0 }; // Zero: Options::maxPerThreadStackUsage().
     void* m_stackLimit { nullptr };
     void* m_lastStackTop { nullptr };
 
@@ -1587,9 +1605,24 @@ public:
         SynchronousModuleQueue* prev { nullptr };
     };
     SynchronousModuleQueue* m_synchronousModuleQueue { nullptr };
+    // The scope of whoever evaluates modules now: a job of the module loader, or a host function for the script that
+    // calls it. CyclicModuleRecord::executeAsync() asks it for the async context of the modules that wait for a
+    // top-level await.
+    ModuleEvaluationAsyncContextScope* m_moduleEvaluationAsyncContextScope { nullptr };
+    // For the host: what no load of a module may keep of the async context of its caller. It is given what is current
+    // where a load begins, and returns what the load keeps (JSModuleLoader::asyncContextForLoad()). Bun.ModuleGraph
+    // has the context of a graph in the slot, beside the stores of AsyncLocalStorage, and what runs in the context of a
+    // graph ends with the graph: a hook of the host, or a module of another loader, must not. So Bun lets a load that
+    // begins in the context of a graph keep nothing. One filter for every loader of the VM, node:vm contexts included:
+    // they share the slot.
+    JSValue (*asyncContextOfLoadFilter)(JSGlobalObject*, JSValue asyncContext) { nullptr };
 #if ENABLE(AOT)
     // While the innermost queue is this one, reactions go to the normal microtask queue. It stays in the chain so that the collector still visits it.
     SynchronousModuleQueue* m_suspendedSynchronousModuleQueue { nullptr };
+    // The scope of the innermost job of the module loader on the stack that entered an async context:
+    // ModuleLoaderJobAsyncContextScope. The AOT run time notes it where the files of a load begin to run ahead of the
+    // loader. It points into the stack, and the scope takes itself out at its end.
+    ModuleLoaderJobAsyncContextScope* m_asyncContextScopeOfModuleLoaderJob { nullptr };
 #endif
     // The queue that reactions are diverted to.
     SynchronousModuleQueue* synchronousModuleQueue() const
@@ -1612,6 +1645,8 @@ public:
     private:
         VM& m_vm;
         SynchronousModuleQueue m_queue;
+        // What a synchronous load evaluates by itself is no job of the module loader.
+        ModuleEvaluationAsyncContextScope* m_moduleEvaluationAsyncContextScope;
     };
 private:
 #endif
@@ -1640,6 +1675,9 @@ private:
 
     uint64_t m_outermostEntryCount { 0 };
 
+    // The next one takes over when the hooks are set (odd index) or removed (even). At the last, optimized code keeps calling the runtime.
+    std::array<InlineWatchpointSet, 8> m_noPromiseHooksWatchpointSets { IsWatched, IsWatched, IsWatched, IsWatched, IsWatched, IsWatched, IsWatched, IsWatched };
+
 #if ENABLE(DFG_DOES_GC_VALIDATION)
     DoesGCCheck m_doesGC;
 #endif
@@ -1655,6 +1693,7 @@ private:
     friend class TerminationDeadline;
     friend class SuspendExceptionScope;
 #if USE(BUN_JSC_ADDITIONS)
+    unsigned m_ffiCallbackDepth { 0 };
     friend class FFI::CallbackEntryScope;
 #endif
     friend class VMTraps;

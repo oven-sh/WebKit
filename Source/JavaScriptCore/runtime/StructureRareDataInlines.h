@@ -57,6 +57,9 @@ struct SpecialPropertyCache {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(SpecialPropertyCache);
     SpecialPropertyCacheEntry m_cache[numberOfCachedSpecialPropertyKeys];
     RefPtr<ImmutablePropertyNames> m_immutablePropertyNames;
+#if USE(BUN_JSC_ADDITIONS)
+    String m_sourceConstructorName;
+#endif
 
     static constexpr ptrdiff_t offsetOfCache(CachedSpecialPropertyKey key)
     {
@@ -174,6 +177,13 @@ inline ImmutablePropertyNames* StructureRareData::immutablePropertyNames() const
 {
     return m_specialPropertyCache ? m_specialPropertyCache->m_immutablePropertyNames.get() : nullptr;
 }
+
+#if USE(BUN_JSC_ADDITIONS)
+inline StringImpl* StructureRareData::sourceConstructorName() const
+{
+    return m_specialPropertyCache ? m_specialPropertyCache->m_sourceConstructorName.impl() : nullptr;
+}
+#endif
 
 inline SpecialPropertyCache& StructureRareData::ensureSpecialPropertyCache()
 {

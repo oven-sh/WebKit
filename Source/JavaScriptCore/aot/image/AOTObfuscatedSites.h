@@ -15,6 +15,10 @@
 
 namespace JSC { namespace AOT {
 
+namespace Typed {
+class CallingConventions;
+}
+
 class LinkedFunctions;
 
 struct ObfuscatedSites {

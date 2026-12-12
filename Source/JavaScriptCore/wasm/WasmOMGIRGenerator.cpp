@@ -1555,6 +1555,10 @@ OMGIRGenerator::OMGIRGenerator(AbstractHeapRepository& heaps, CompilationContext
         stackOverflowCheck->appendSomeRegister(instanceValue());
         stackOverflowCheck->appendSomeRegister(framePointer());
         stackOverflowCheck->clobber(RegisterSet::macroClobberedGPRs());
+        // Code for an image has no poll: a probe holds addresses of this process.
+        const bool pollsForVMTraps = !m_context.codeForImage;
+        if (pollsForVMTraps)
+            stackOverflowCheck->clobber(RegisterSet { GPRInfo::nonPreservedNonArgumentGPR0 });
         stackOverflowCheck->numGPScratchRegisters = 0;
         stackOverflowCheck->setGenerator([=, this] (CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
             ASSERT(m_proc.frameSize() == params.proc().frameSize());
@@ -1572,10 +1576,27 @@ OMGIRGenerator::OMGIRGenerator(AbstractHeapRepository& heaps, CompilationContext
                 if (m_compilationMode == CompilationMode::OMGForOSREntryMode)
                     jit.checkWasmStackOverflow(contextInstance, CCallHelpers::TrustedImm32(checkSize), fp).linkThunk(CodeLocationLabel<JITThunkPtrTag>(Thunks::singleton().stub(crashDueToOMGStackOverflowGenerator).code()), &jit);
                 else {
-                    auto failure = jit.checkWasmStackOverflow(contextInstance, CCallHelpers::TrustedImm32(checkSize), fp);
+                    CCallHelpers::JumpList failure;
+                    if (!pollsForVMTraps || static_cast<unsigned>(checkSize) > Options::reservedZoneSize())
+                        failure = jit.checkWasmStackOverflow(contextInstance, CCallHelpers::TrustedImm32(checkSize), fp);
+                    CCallHelpers::Jump failureOrTrap;
+                    if (pollsForVMTraps) {
+                        jit.addPtr(CCallHelpers::TrustedImm32(-checkSize), fp, GPRInfo::nonPreservedNonArgumentGPR0);
+                        failureOrTrap = jit.branchPtr(CCallHelpers::Below, GPRInfo::nonPreservedNonArgumentGPR0, CCallHelpers::Address(contextInstance, JSWebAssemblyInstance::offsetOfTrapAwareSoftStackLimit()));
+                    }
+                    CCallHelpers::Label trapResume = jit.label();
                     params.addLatePath(
                         [=, this](CCallHelpers& jit) {
-                            failure.link(jit);
+                            AllowMacroScratchRegisterUsage allowScratch(jit);
+                            CCallHelpers::JumpList allFailures = failure;
+                            if (pollsForVMTraps) {
+                                failureOrTrap.link(&jit);
+                                allFailures.append(jit.checkWasmStackOverflow(contextInstance, CCallHelpers::TrustedImm32(checkSize), fp));
+                                emitHandleVMTraps(jit, VMTraps::EventsForWasmEntry);
+                                jit.branchTestPtr(CCallHelpers::Zero, GPRInfo::nonPreservedNonArgumentGPR0).linkTo(trapResume, &jit);
+                                emitExceptionCheck(jit, Origin(), ExceptionType::Termination);
+                            }
+                            allFailures.link(jit);
                             int32_t stackSpace = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(RegisterSet::calleeSaveRegisters().numberOfSetRegisters() * sizeof(Register));
                             ASSERT(static_cast<unsigned>(stackSpace) < Options::softReservedZoneSize());
                             jit.addPtr(CCallHelpers::TrustedImm32(-stackSpace), GPRInfo::callFrameRegister, MacroAssembler::stackPointerRegister);
@@ -5727,6 +5748,45 @@ auto OMGIRGenerator::addLoop(BlockSignature&& signature, std::span<TypedExpressi
     }
 
     m_currentBlock = body;
+
+    // As compileCheckTraps() of the FTL: only the rare block has a patchpoint, so that the loop has no clobbers. fp stands in for sp, which B3 has no value for.
+    // Code for an image has no poll: a probe holds addresses of this process.
+    if (!m_context.codeForImage && (Options::useWasmLoopPolling() || m_info.m_hasGCObjectTypes)) {
+        BasicBlock* slowPath = m_proc.addBlock();
+        BasicBlock* continuation = m_proc.addBlock();
+
+        MemoryValue* limit = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), instanceValue(), safeCast<int32_t>(JSWebAssemblyInstance::offsetOfTrapAwareSoftStackLimit()));
+        m_heaps.decorateMemory(&m_heaps.JSWebAssemblyInstance_trapAwareSoftStackLimit, limit);
+        m_currentBlock->appendNew<Value>(m_proc, B3::Branch, origin(), m_currentBlock->appendNew<Value>(m_proc, Above, origin(), limit, framePointer()));
+        m_currentBlock->setSuccessors(FrequentedBlock(slowPath, FrequencyClass::Rare), FrequentedBlock(continuation));
+        slowPath->addPredecessor(m_currentBlock);
+        continuation->addPredecessor(m_currentBlock);
+
+        m_currentBlock = slowPath;
+        B3::PatchpointValue* handle = m_currentBlock->appendNew<B3::PatchpointValue>(m_proc, B3::Void, origin());
+        Effects effects = Effects::none();
+        effects.reads = B3::HeapRange::top();
+        effects.exitsSideways = true;
+        handle->effects = effects;
+        // Keeps the load in the loop.
+        m_heaps.decoratePatchpointWrite(&m_heaps.JSWebAssemblyInstance_trapAwareSoftStackLimit, handle);
+        RegisterSet clobbers = RegisterSet::macroClobberedGPRs();
+        clobbers.add(GPRInfo::nonPreservedNonArgumentGPR0, IgnoreVectors);
+        handle->clobber(clobbers);
+        handle->append(instanceValue(), ValueRep::reg(GPRInfo::wasmContextInstancePointer));
+        handle->setGenerator([this, origin = this->origin()](CCallHelpers& jit, const B3::StackmapGenerationParams&) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            emitHandleVMTraps(jit, VMTraps::EventsForWasmLoop);
+            CCallHelpers::Jump resume = jit.branchTestPtr(CCallHelpers::Zero, GPRInfo::nonPreservedNonArgumentGPR0);
+            this->emitExceptionCheck(jit, origin, ExceptionType::Termination);
+            resume.link(&jit);
+        });
+        m_currentBlock->appendNew<Value>(m_proc, Jump, origin());
+        m_currentBlock->setSuccessors(continuation);
+        continuation->addPredecessor(m_currentBlock);
+
+        m_currentBlock = continuation;
+    }
 
     return { };
 }

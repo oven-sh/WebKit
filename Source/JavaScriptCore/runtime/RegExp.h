@@ -115,7 +115,7 @@ public:
 
     bool isValid() const { return !Yarr::hasError(m_constructionErrorCode); }
     ASCIILiteral errorMessage() const { return Yarr::errorMessage(m_constructionErrorCode); }
-    JSObject* errorToThrow(JSGlobalObject* globalObject) { return Yarr::errorToThrow(globalObject, m_constructionErrorCode); }
+    JS_EXPORT_PRIVATE JSObject* errorToThrow(JSGlobalObject*);
     void reset()
     {
         m_state = NotCompiled;

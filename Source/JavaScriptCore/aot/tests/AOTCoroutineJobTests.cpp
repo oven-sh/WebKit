@@ -582,7 +582,7 @@ static void testJobsThatStayInTheQueue()
     checkNoJobIsTaken(realm, snippet);
     realm.instance().awaitMustSuspend = 0;
 
-    realm.vm().m_asyncContextTrackingEnabled = true;
+    realm.vm().setAsyncContextTrackingEnabled();
     enqueueAlone(makeJob(realm.globalObject(), InternalMicrotask::CompiledAsyncFunctionResume, JSPromise::Status::Fulfilled, jsNumber(1), realm.waiter(), jsNumber(7)));
     checkNoJobIsTaken(realm, snippet);
     AOT_TEST_CHECK(AsyncContextSwapScope::current(realm.vm(), realm.globalObject()).isUndefined());
@@ -597,7 +597,7 @@ static void testJobsThatStayInTheQueue()
     enqueueAlone(realm.resumeJob(JSPromise::Status::Fulfilled, jsNumber(1)));
     checkTaken(realm, take(realm, snippet), ResumeMode::Next, jsNumber(1));
     AOT_TEST_CHECK(realm.queue().isEmpty());
-    realm.vm().m_asyncContextTrackingEnabled = false;
+    realm.vm().m_jobObservers = 0;
 
     enqueueAlone(realm.resumeJob(JSPromise::Status::Fulfilled, jsNumber(1)));
     checkTaken(realm, take(realm, snippet), ResumeMode::Next, jsNumber(1));

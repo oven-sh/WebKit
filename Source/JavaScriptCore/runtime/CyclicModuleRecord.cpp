@@ -47,6 +47,8 @@
 #include "SyntheticModuleRecord.h"
 #endif
 #include "UnlinkedModuleProgramCodeBlock.h"
+#include "ModuleAnalyzer.h"
+#include "V8ErrorMessages.h"
 #include "WebAssemblyModuleRecord.h"
 #include <wtf/Scope.h>
 #include <wtf/text/MakeString.h>
@@ -103,6 +105,11 @@ static bool validatePrelinkedResolution(JSGlobalObject* globalObject, PrelinkedM
         return actual.type == Resolution::Type::Error;
     }
     return false;
+}
+
+static JSObject* createMissingExportErrorOfV8(JSGlobalObject* globalObject, const Identifier& moduleRequest, const Identifier& exportName)
+{
+    return createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, ModuleAnalyzer::specifierOfRequest(moduleRequest), "' does not provide an export named '"_s, exportName.string(), '\''));
 }
 #endif
 
@@ -195,7 +202,10 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
             if (globalObject->aotInstance() && AOT::ModuleRecord::throwIfExportWasOmitted(globalObject, this, hostResolveImportedModule(globalObject, e.moduleName, e.moduleRequestType), e.importName))
                 return;
 #endif
-            throwSyntaxError(globalObject, scope, makeString("export '"_s, StringView(e.exportName.impl()), "' not found in '"_s, StringView(e.moduleName.impl()), "'"_s));
+            if (usesV8ErrorMessages())
+                throwException(globalObject, scope, createMissingExportErrorOfV8(globalObject, e.moduleName, e.importName));
+            else
+                throwSyntaxError(globalObject, scope, makeString("export '"_s, StringView(e.exportName.impl()), "' not found in '"_s, StringView(e.moduleName.impl()), "'"_s));
 #else
             throwSyntaxError(globalObject, scope, makeString("Indirectly exported binding name '"_s, StringView(e.exportName.impl()), "' is not found."_s));
 #endif
@@ -289,6 +299,10 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
                 if (globalObject->aotInstance() && AOT::ModuleRecord::throwIfExportWasOmitted(globalObject, this, importedModule, in.importName))
                     return;
 #endif
+                if (usesV8ErrorMessages()) {
+                    throwException(globalObject, scope, createMissingExportErrorOfV8(globalObject, in.moduleRequest, in.importName));
+                    return;
+                }
                 if (!(in.localName.isNull() || in.localName.isPrivateName() || in.localName.isSymbol())) {
                     Resolution otherResolution = importedModule->resolveExport(globalObject, vm.propertyNames->defaultKeyword);
                     RETURN_IF_EXCEPTION(scope, void());
@@ -313,6 +327,10 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
 
             case Resolution::Type::Error:
 #if USE(BUN_JSC_ADDITIONS)
+                if (usesV8ErrorMessages()) {
+                    throwException(globalObject, scope, createMissingExportErrorOfV8(globalObject, in.moduleRequest, vm.propertyNames->defaultKeyword));
+                    return;
+                }
                 if (!(in.localName.isNull() || in.localName.isPrivateName() || in.localName.isSymbol())) {
                     Resolution otherResolution = importedModule->resolveExport(globalObject, in.localName);
                     RETURN_IF_EXCEPTION(scope, void());
@@ -794,7 +812,13 @@ void CyclicModuleRecord::executeAsync(JSGlobalObject* globalObject)
     // 7. Let onRejected be CreateBuiltinFunction(rejectedClosure, 0, "", « »).
     // Also handled in JSMicrotask.cpp.
     // 8. Perform PerformPromiseThen(capability.[[Promise]], onFulfilled, onRejected).
+#if USE(BUN_JSC_ADDITIONS)
+    // The modules that wait for this one run in that job. It continues whoever evaluates this one, a job of the module
+    // loader or a host function for its caller: ModuleEvaluationAsyncContextScope says under which async context.
+    promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::AsyncModuleExecutionDone, nullptr, this, moduleLoader()->asyncContextOfModulesThatWait(vm, globalObject));
+#else
     promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::AsyncModuleExecutionDone, nullptr, this);
+#endif
     // 9. Perform ! module.ExecuteModule(capability).
     execute(globalObject, promise);
     RETURN_IF_EXCEPTION(scope, void());

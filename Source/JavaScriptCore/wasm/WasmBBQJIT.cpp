@@ -3351,18 +3351,31 @@ void BBQJIT::emitEntryTierUpCheck()
 
     MacroAssembler::JumpList overflow;
     JIT_COMMENT(m_jit, "Stack overflow check");
-    overflow.append(m_jit.branchPtr(CCallHelpers::LessThan, wasmScratchGPR, CCallHelpers::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfSoftStackLimit())));
+    if (m_codeForImage || static_cast<unsigned>(m_frameSize) > Options::reservedZoneSize())
+        overflow.append(m_jit.branchPtr(CCallHelpers::LessThan, wasmScratchGPR, CCallHelpers::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfSoftStackLimit())));
+    Jump overflowOrTrap;
     if (m_codeForImage) {
         addLatePath(origin(), [overflow](BBQJIT& generator, CCallHelpers& jit) {
             overflow.link(&jit);
             generator.emitJumpToImageStub(ImageStub::ThrowStackOverflow);
         });
-    } else
+    } else {
         overflow.linkThunk(CodeLocationLabel<JITThunkPtrTag>(Thunks::singleton().stub(throwStackOverflowFromWasmThunkGenerator).code()), &m_jit);
+        overflowOrTrap = m_jit.branchPtr(CCallHelpers::Below, wasmScratchGPR, CCallHelpers::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfTrapAwareSoftStackLimit()));
+    }
 
     m_jit.move(wasmScratchGPR, MacroAssembler::stackPointerRegister);
 
     if (!m_codeForImage) {
+        addLatePath(origin(), [overflowOrTrap, trapResume = m_jit.label()](BBQJIT& generator, CCallHelpers& jit) {
+            overflowOrTrap.link(&jit);
+            jit.branchPtr(CCallHelpers::LessThan, wasmScratchGPR, CCallHelpers::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfSoftStackLimit())).linkThunk(CodeLocationLabel<JITThunkPtrTag>(Thunks::singleton().stub(throwStackOverflowFromWasmThunkGenerator).code()), &jit);
+            jit.move(wasmScratchGPR, MacroAssembler::stackPointerRegister);
+            emitHandleVMTraps(jit, VMTraps::EventsForWasmEntry);
+            generator.recordJumpToThrowException(ExceptionType::Termination, jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::nonPreservedNonArgumentGPR0));
+            jit.jump().linkTo(trapResume, &jit);
+        });
+
         Address baselineDataAddress(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfBaselineData(m_info, m_functionIndex));
         m_jit.loadPtr(baselineDataAddress, GPRInfo::jitDataRegister);
         Jump materialize = m_jit.branchTestPtr(CCallHelpers::Zero, GPRInfo::jitDataRegister);
@@ -3731,6 +3744,24 @@ void BBQJIT::emitLoopTierUpCheckAndOSREntryData(const ControlData& data, std::sp
     ASSERT(enclosingStack.size() >= args.size());
     auto enclosingWithoutArgs = enclosingStack.first(enclosingStack.size() - args.size());
     emitLoopTierUpCheckAndOSREntryData(result, enclosingWithoutArgs, loopIndex);
+
+    // Code for an image has no poll: a probe holds addresses of this process.
+    if (m_codeForImage || !(Options::useWasmLoopPolling() || m_info.m_hasGCObjectTypes))
+        return { };
+
+    JIT_COMMENT(m_jit, "Loop VMTraps poll");
+    static_assert(GPRInfo::nonPreservedNonArgumentGPR0 == wasmScratchGPR);
+    // sp as the left comparand: matches the offsetOfSoftStackLimit() checks above and avoids
+    // ARM64's extra mov when sp is Rm.
+    Jump needTrapHandling = m_jit.branchPtr(CCallHelpers::Below, MacroAssembler::stackPointerRegister, CCallHelpers::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfTrapAwareSoftStackLimit()));
+    MacroAssembler::Label trapResume = m_jit.label();
+    addLatePath(origin(), [needTrapHandling, trapResume](BBQJIT& bbq, CCallHelpers& jit) {
+        needTrapHandling.link(&jit);
+        emitHandleVMTraps(jit, VMTraps::EventsForWasmLoop);
+        bbq.recordJumpToThrowException(ExceptionType::Termination, jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::nonPreservedNonArgumentGPR0));
+        jit.jump().linkTo(trapResume, &jit);
+    });
+
     return { };
 }
 
