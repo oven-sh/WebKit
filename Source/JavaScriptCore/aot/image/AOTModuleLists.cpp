@@ -820,7 +820,7 @@ static void settleBodyInModuleLists(const TableEncoder& encoder, ModuleID id, Mo
     const Typed::Module& module = encoder.program.at(id);
     const Typed::ModuleEvaluationPlan& evaluation = encoder.plan.moduleEvaluation();
     if (evaluation.isEvaluatedByCodeAlone(id)) {
-        record.body = Number24(Number24::max);
+        record.body = Number24(evaluation.findStart(id) ? ModuleData::bodyIsStartedByCompiledCode : Number24::max);
         record.flags &= ~static_cast<uint16_t>(ModuleData::Flag::EvaluatesItself);
         return;
     }
