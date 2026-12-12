@@ -344,6 +344,7 @@ private:
     unsigned numberOfFibers() const { return m_numberOfFibers + m_released.size; }
     bool hasReadyFiber() const { return m_firstReady || m_released.numberOfOffers; }
     bool runsJoinedThreads() const { return m_isOpen && !m_numberOfLoopUsers && !m_numberOfReservations; }
+    bool keepsOldestForJoin() const { return m_unstarted.areJoinedOldestFirst && m_isPrivate && runsJoinedThreads(); }
     bool takesThreads() const { return runsJoinedThreads() && !m_isPrivate; }
 
     // "Keeping Threads apart" in docs/Threads.md.
@@ -711,7 +712,7 @@ private:
     struct Survey {
         // Idle, with news.
         ThreadCarrier* withNews { nullptr };
-        // Its oldest Thread may start although no core is free.
+        // One of its Threads may start although no core is free.
         ThreadCarrier* stranded { nullptr };
         unsigned numberWithNews { 0 };
         bool rootHasNews { false };

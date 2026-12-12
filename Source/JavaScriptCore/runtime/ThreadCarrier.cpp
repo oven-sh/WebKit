@@ -1187,7 +1187,7 @@ NEVER_INLINE JSThread* ThreadCarrier::steal(ThreadCarrier& victim, Share share)
 {
     size_t size = victim.m_unstarted.size();
     // A private carrier runs only the Thread that it joins, so it would stand still if thieves kept taking that one.
-    if (victim.m_unstarted.areJoinedOldestFirst && victim.m_isPrivate && victim.runsJoinedThreads() && m_pool.m_keepsThreadsApart && share != Share::Oldest) {
+    if (victim.keepsOldestForJoin() && m_pool.m_keepsThreadsApart && share != Share::Oldest) {
         if (JSThread* thread = victim.m_unstarted.takeSecondOldest(2 * m_pool.m_targetSize)) {
             ++m_counts.stolen;
             return thread;

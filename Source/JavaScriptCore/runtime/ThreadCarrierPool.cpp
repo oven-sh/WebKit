@@ -1086,11 +1086,12 @@ void ThreadCarrierPool::runMonitor()
         if (m_mostThreadsKeptApart && found.numberOfOffers && !found.taker && !isFull(found) && !m_numberOfStartingCarriers && !isTerminating() && !isFull(survey(m_root, now)) && !tryAddCarrier())
             stopKeepingThreadsApart();
         if (needsCarrierForStranded(found) && now >= timeToGrowForStranded && !isTerminating() && needsCarrierForStranded(survey(m_root, now))) {
-            // Or the same Thread would get a second carrier for being overdue.
-            if (tryAddCarrier())
-                found.stranded->m_sightingOfOldest.forget();
-            else
+            if (!tryAddCarrier())
                 timeToGrowForStranded = now + 100_ms;
+            else if (!found.stranded->keepsOldestForJoin()) {
+                // Or the same Thread would get a second carrier for being overdue.
+                found.stranded->m_sightingOfOldest.forget();
+            }
         }
         startOverdueThreads(found, now);
         deactivateIfNoThreadIsLeft();
