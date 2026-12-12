@@ -720,6 +720,7 @@ public:
     [[nodiscard]] bool tryMakeWritable(VM&); // Defined in JSObjectInlines.h
     bool hasFrozenElementsInPlace() const { return structure()->hasFrozenElementsInPlace(); }
     JS_EXPORT_PRIVATE void moveFrozenElementsToSparseMap(VM&);
+    JS_EXPORT_PRIVATE void ensureOwnStructureOfFrozenArray(VM&);
     JS_EXPORT_PRIVATE bool tryFreezeArrayInPlace(VM&);
 
     static constexpr size_t offsetOfInlineStorage();

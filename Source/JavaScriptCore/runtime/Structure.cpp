@@ -1468,7 +1468,7 @@ Structure* Structure::nonPropertyTransitionSlow(VM& vm, Structure* structure, Tr
     WTF::storeStoreFence();
     // With threads no two prototypes have one structure. Its watchpoints then fire under the lock of the object that they are about, and
     // no other thread gets to change that object between the invalidation of a set and the firing of what was in it.
-    if (!structure->isDictionary() && !(threadsEnabled() && transitionKind == TransitionKind::BecomePrototype)) {
+    if (!structure->isDictionary() && !(threadsEnabled() && (transitionKind == TransitionKind::BecomePrototype || structure->hasFrozenElementsInPlace()))) {
         Locker locker { structure->m_lock };
         transition = structure->m_transitionTable.addUnlessPresent(vm, structure, transition);
     }
