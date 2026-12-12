@@ -1104,6 +1104,7 @@ private:
         Vector<ValueID, 16> computed;
         Vector<ValueID, 8> accesses;
         Vector<ValueID, 4> accessesComparedWithLength;
+        Vector<ValueID> readsOfOneElement; // Of a burst that may not make them in front.
         Vector<ValueID, 4> words;
         Vector<ValueID, 4> widenedElements;
         Vector<std::pair<ValueID, int64_t>, 2> steppedWords;

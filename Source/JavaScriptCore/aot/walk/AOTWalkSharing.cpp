@@ -188,6 +188,11 @@ bool isInBurst(const Walker& walker)
     return ledger && ledger->burst && ledger->burst->part != PartOfBurst::OtherCopy;
 }
 
+bool burstLoadsElementsInPlace(const Walker& walker)
+{
+    return isInBurst(walker) && SharedAccesses::ledgerOf(walker)->burst->readInPlace.contains(AbstractHeap::Elements);
+}
+
 bool isInBurstOverLists(const Walker& walker)
 {
     return isInBurst(walker) && SharedAccesses::ledgerOf(walker)->burst->hoistable.containsAny(heapsOfSharedLists);
@@ -2283,13 +2288,18 @@ static Vector<CopyOfLoop> closeBursts(Walker& walker, std::span<const SharingLed
 std::shared_ptr<SharingLedger> SharedAccesses::ledgerForNextWalkBehindSweep(Walker& walker)
 {
     const SharingLedger& ledger = *walker.m_sharing.ledger;
-    static constexpr unsigned mostWalksForAliases = 3;
+    static constexpr unsigned mostWalksForAliases = 4;
     Vector<CopyOfLoop> atFault;
     Vector<std::pair<SharingSite, LocationMasks>> aliases;
     for (const auto& [copy, burst] : ledger.closedBursts) {
         LocationMasks aliased;
         String fault = ledger.bursts->findFault(walker.program(), walker.plan(), walker.types(), walker.code(), burst, aliased);
         dataLogLnIf(logsFaultsOfSharedAccesses, fault.isNull() ? "a burst at "_s : "no burst at "_s, RawHex(copy.first), ": "_s, fault.isNull() ? emptyString() : fault);
+        // A row that is loaded again has to be held again, so at first only numbers are.
+        if (aliased.contains(AbstractHeap::Elements) && !ledger.readInPlace.get(copy.first).contains(AbstractHeap::Elements)) {
+            aliased.remove(AbstractHeapSet { AbstractHeap::Elements });
+            aliased.add(AbstractHeap::Elements, ~cellHoldingElementsMask);
+        }
         if (!aliased.isSubsetOf(ledger.readInPlace.get(copy.first)) && ledger.numberOfWalksForAliases < mostWalksForAliases)
             aliases.append({ copy.first, aliased });
         else if (!fault.isNull())

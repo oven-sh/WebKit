@@ -57,7 +57,7 @@ public:
         bool isWatched { false };
         bool followsTestOfItsPlace { false }; // No other load lies between, so it may take the word of that test.
         bool givesValueToAliases { false };
-        Vector<ValueID> aliases; // Earlier reads in front of the loop. If one is of the same place, this one takes its value.
+        Vector<ValueID> aliases; // Earlier reads whose values are still in use. If one is of the same place, this one takes its value.
         uint8_t numberOfSlots { 0 }; // Of an EndBurst.
         Vector<ValueID> watched; // Of a BurstGoesOn: what was read in front of the loop, and other threads may write.
         Vector<ValueID> lookups; // Of a BeginBurst: they are made there, since they may lock.

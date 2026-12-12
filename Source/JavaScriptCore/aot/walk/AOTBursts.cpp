@@ -265,6 +265,7 @@ private:
     bool readSamePlace(const Operation&, const Operation&) const;
     bool believesOneLengthOf(ValueID list) const;
     bool mayShowOlderLengthOf(ValueID list, bool isRow) const;
+    bool tryShareLength(ValueID list, ValueID other);
     void followHolds();
     void followLookup(ValueID, Holds);
     void followAccessOfList(ValueID, Holds&, uint16_t& takenByBranch);
@@ -273,8 +274,9 @@ private:
     Place placeOf(ValueID access) const;
     bool haveSameName(const Place&, const Place&) const;
     bool mayAlias(const Place&, const Place&) const;
-    void keepApart(const Place&, const Place&);
+    void loadInPlace(const Place&, const Place&);
     bool canTakeValueOf(ValueID read, ValueID earlier) const;
+    bool tryShareValue(ValueID earlier, ValueID later);
     bool followsTestOfItsPlace(ValueID read) const;
     void keepReadsInOrder();
 
@@ -589,6 +591,17 @@ static unsigned kindsOfStorageForBursts(const Operation& access)
     return bitOf(access.arrayStorage()) | (access.admitsInt32Storage() ? bitOf(ArrayStorage::Int32) : 0);
 }
 
+static bool readsWordOfListForBursts(const Operation& read)
+{
+    return read.opcode == Opcode::GetArrayElement && (read.representation == Representation::JSValue || read.representation == Representation::Cell);
+}
+
+// No vector is made of a list of this kind, and no sum takes its words.
+static bool readsRowForBursts(const Operation& read)
+{
+    return readsWordOfListForBursts(read) && kindsOfStorageForBursts(read) == 1u << std::to_underlying(ArrayStorage::Contiguous);
+}
+
 BurstChecker::Place BurstChecker::placeOf(ValueID id) const
 {
     const Operation& access = m_code.at(id);
@@ -627,21 +640,15 @@ bool BurstChecker::mayAlias(const Place& one, const Place& other) const
         bool looksUp = first.opcode == Opcode::GetValueAtSiteOrAbsent || second.opcode == Opcode::GetValueAtSiteOrAbsent;
         return first.key() == second.key() && (looksUp || m_types.overlap(m_code.at(first.objectOperand()).type, m_code.at(second.objectOperand()).type));
     }
+    if (readsWordOfListForBursts(first) && readsWordOfListForBursts(second) && !(m_types.at(first.type).primitives & m_types.at(second.type).primitives & Primitive::Null)
+        && !m_types.overlap(m_types.withoutNullish(first.type), m_types.withoutNullish(second.type)))
+        return false;
     return kindsOfStorageForBursts(first) & kindsOfStorageForBursts(second);
 }
 
-void BurstChecker::keepApart(const Place& one, const Place& other)
+void BurstChecker::loadInPlace(const Place& one, const Place& other)
 {
-    if (one.locations.contains(AbstractHeap::Elements) && one.holder != other.holder && m_lists.contains(one.holder) && m_lists.contains(other.holder))
-        m_listsThatMustDiffer.appendIfNotContains(std::pair { one.holder, other.holder });
-    else
-        m_aliased.merge(one.access ? one.locations : other.locations);
-}
-
-// No vector is made of such a read, and no sum takes its word.
-static bool readsRowForBursts(const Operation& read)
-{
-    return read.opcode == Opcode::GetArrayElement && kindsOfStorageForBursts(read) == 1u << std::to_underlying(ArrayStorage::Contiguous) && read.representation == Representation::JSValue;
+    m_aliased.merge(one.access ? one.locations : other.locations);
 }
 
 bool BurstChecker::canTakeValueOf(ValueID id, ValueID earlierID) const
@@ -650,9 +657,11 @@ bool BurstChecker::canTakeValueOf(ValueID id, ValueID earlierID) const
     static constexpr std::array integers { Representation::Int32, Representation::Int64 };
     const Operation& read = m_code.at(id);
     const Operation& earlier = m_code.at(earlierID);
-    if (read.opcode != earlier.opcode || !Bursts::loadsOfPlaces.contains(read.opcode) || read.opcode == Opcode::GetValueAtSiteOrAbsent || read.opcode == Opcode::GetEnvironmentField)
+    static constexpr OpcodeSet loads = Bursts::loadsOfElements | OpcodeSet { Opcode::GetSlot, Opcode::GetSlotOrUndefined, Opcode::GetArrayLength };
+    if (read.opcode != earlier.opcode || !loads.contains(read.opcode) || !m_types.isSubset(earlier.type, read.type))
         return false;
-    if ((read.flags != earlier.flags && !(readsRowForBursts(read) && readsRowForBursts(earlier) && earlier.isPresent())) || read.representation != earlier.representation || !m_types.isSubset(earlier.type, read.type))
+    bool takesRow = readsWordOfListForBursts(read) && readsRowForBursts(earlier) && earlier.isPresent();
+    if (!takesRow && (read.flags != earlier.flags || read.representation != earlier.representation))
         return false;
     auto isIn = [&](ValueID value, const auto& forms) { return std::ranges::contains(forms, m_code.at(value).representation); };
     if (!isIn(id, words) && !isIn(id, integers) && read.representation != Representation::Double)
@@ -661,9 +670,20 @@ bool BurstChecker::canTakeValueOf(ValueID id, ValueID earlierID) const
         if (!isIn(each->operand(0), words) || (Bursts::loadsOfElements.contains(read.opcode) && !isIn(each->positionOperand(), integers)))
             return false;
     }
-    if (read.block() == earlier.block())
-        return true;
+    if (read.block() == earlier.block()) {
+        std::span<const ValueID> values = valuesOf(read.block());
+        return std::ranges::find(values, earlierID) < std::ranges::find(values, id);
+    }
     return earlier.block() == m_begin || !blocksLeadingToForBursts(m_code, { read.block() }, earlier.block()).get(m_begin.index());
+}
+
+bool BurstChecker::tryShareValue(ValueID earlier, ValueID later)
+{
+    if (!canTakeValueOf(later, earlier))
+        return false;
+    partOf(earlier).givesValueToAliases = true;
+    partOf(later).aliases.appendIfNotContains(earlier);
+    return true;
 }
 
 bool BurstChecker::followsTestOfItsPlace(ValueID read) const
@@ -701,7 +721,7 @@ void BurstChecker::keepReadsInOrder()
     for (size_t block : m_burst.blocks) {
         for (ValueID id : m_code.isReached(BlockID(block)) ? valuesOf(BlockID(block)) : std::span<const ValueID>()) {
             const Operation& access = m_code.at(id);
-            mayReplaceRow |= accessOf(id).writes.contains(AbstractHeap::Elements) && access.opcode != Opcode::PutDoubleIndex && !Bursts::hints.contains(access.opcode);
+            mayReplaceRow |= (accessOf(id).writes.maskOf(AbstractHeap::Elements) & cellHoldingElementsMask) && !Bursts::hints.contains(access.opcode);
             if (!access.hasSharedMark())
                 continue;
             if (Bursts::accessesOfHeldLists.contains(access.opcode) && accessOf(id).writes.contains(AbstractHeap::Elements))
@@ -724,11 +744,8 @@ void BurstChecker::keepReadsInOrder()
         const Terminator& end = m_code.at(m_code.blockOf(test)).terminator;
         return m_code.at(test).opcode == Opcode::IsSlotFilled && end.kind == TerminatorKind::Branch && end.conditionOperand() == test && !m_burst.blocks.get(m_code.at(end.notTaken()).to.index());
     };
-    auto shareValueOrKeepApart = [&](const Place& earlier, const Place& later, bool mayShare) {
-        if (!mayShare || !canTakeValueOf(later.access, earlier.access))
-            return keepApart(earlier, later);
-        partOf(earlier.access).givesValueToAliases = true;
-        partOf(later.access).aliases.append(earlier.access);
+    auto tryShareRow = [&](ValueID earlier, ValueID later) {
+        return earlier && later && !mayReplaceRow && readsRowForBursts(m_code.at(earlier)) && behindHeads.get(m_code.blockOf(later).index()) && tryShareValue(earlier, later);
     };
     for (const Place& ahead : inFront) {
         const Operation& read = m_code.at(ahead.access);
@@ -741,12 +758,12 @@ void BurstChecker::keepReadsInOrder()
             // A held list loses no element.
             if (read.opcode == Opcode::GetArrayElement && read.isPresent() && later.opcode == Opcode::IsElementPresent)
                 continue;
-            bool isOfListInFront = m_code.isConstant(other.holder) || !behindHeads.get(m_code.blockOf(other.holder).index());
-            shareValueOrKeepApart(ahead, other, !isBehindTurns && !mayReplaceRow && readsRowForBursts(read) && readsRowForBursts(later) && isOfListInFront && behindHeads.get(later.block().index()));
+            if (isBehindTurns || !tryShareRow(ahead.access, other.access))
+                loadInPlace(ahead, other);
         }
         for (const Place& earlier : inFront) {
-            if (earlier.access.index() < ahead.access.index() && mayAlias(earlier, ahead))
-                shareValueOrKeepApart(earlier, ahead, !isBehindTurns);
+            if (earlier.access.index() < ahead.access.index() && mayAlias(earlier, ahead) && (isBehindTurns || !tryShareValue(earlier.access, ahead.access)))
+                loadInPlace(earlier, ahead);
         }
     }
 
@@ -774,8 +791,8 @@ void BurstChecker::keepReadsInOrder()
             continue;
         uint32_t earliest = sources.isEmpty() ? 0 : std::ranges::min(sources);
         for (const Seen& earlier : seen) {
-            if (earlier.latest > earliest && mayAlias(earlier.place, place) && (!haveSameName(earlier.place, place) || (isLoadedInTurn && earlier.place.access)))
-                keepApart(earlier.place, place);
+            if (earlier.latest > earliest && mayAlias(earlier.place, place) && (!haveSameName(earlier.place, place) || (isLoadedInTurn && earlier.place.access)) && !tryShareRow(place.access, earlier.place.access))
+                loadInPlace(earlier.place, place);
         }
         seen.append({ place, sources.isEmpty() ? 0 : std::ranges::max(sources) });
     }
@@ -841,6 +858,24 @@ bool BurstChecker::mayShowOlderLengthOf(ValueID list, bool isRow) const
     return false;
 }
 
+bool BurstChecker::tryShareLength(ValueID list, ValueID other)
+{
+    auto onlyLengthInFront = [&](ValueID holder) {
+        for (size_t block : m_burst.blocks) {
+            for (ValueID id : m_code.isReached(BlockID(block)) ? valuesOf(BlockID(block)) : std::span<const ValueID>()) {
+                if (m_code.at(id).opcode != Opcode::GetArrayLength || rootOf(m_code.at(id).operand(0)) != holder || isGuessAtCapacity(id))
+                    continue;
+                const Bursts::Part* part = m_bursts.find(id);
+                return part && !part->isInTurn && believesOneLengthOf(holder) ? id : ValueID();
+            }
+        }
+        return ValueID();
+    };
+    ValueID one = onlyLengthInFront(list);
+    ValueID another = onlyLengthInFront(other);
+    return one && another && (tryShareValue(one, another) || tryShareValue(another, one));
+}
+
 String BurstChecker::findFault(LocationMasks& aliased)
 {
     if (m_code.isReached(m_begin) && m_burst.blocks.get(m_begin.index()))
@@ -881,12 +916,16 @@ String BurstChecker::findFault(LocationMasks& aliased)
         ValueID list = m_lists[*part.slotTaken];
         part.listMayGrow = believesOneLengthOf(list) && (Bursts::loadsOfTurnStayInOrder || !part.isInTurn);
         // It may be held under another name too, which would show a later length. Those that are held in front of a row show none.
-        part.listMayGrow &= !mayShowOlderLengthOf(list, part.isInTurn) || !testsThatHold.containsIf([&](ValueID other) { return m_bursts.find(other)->slotTaken != part.slotTaken && (!part.isInTurn || m_bursts.find(other)->isInTurn); });
-        auto mayBeOfSameKind = [&](size_t slot) {
-            return testsThatHold.containsIf([&](ValueID other) { return m_bursts.find(other)->slotTaken == slot && (kindsOfStorageForBursts(m_code.at(other)) & kindsOfStorageForBursts(m_code.at(test))); });
+        auto mayShowLaterLength = [&](ValueID other) {
+            const Bursts::Part& hold = *m_bursts.find(other);
+            if (hold.slotTaken == part.slotTaken || (part.isInTurn && !hold.isInTurn) || !(kindsOfStorageForBursts(m_code.at(other)) & kindsOfStorageForBursts(m_code.at(test))))
+                return false;
+            return hold.isInTurn || !tryShareLength(list, m_lists[*hold.slotTaken]);
         };
+        if (part.listMayGrow && mayShowOlderLengthOf(list, part.isInTurn) && testsThatHold.containsIf(mayShowLaterLength))
+            part.listMayGrow = false;
         for (auto [one, other] : m_listsThatMustDiffer) {
-            if (size_t slot = one == list ? m_lists.find(other) : other == list ? m_lists.find(one) : notFound; slot != notFound && mayBeOfSameKind(slot))
+            if (size_t slot = one == list ? m_lists.find(other) : other == list ? m_lists.find(one) : notFound; slot != notFound)
                 part.slotsOfOtherLists |= 1 << slot;
         }
     }

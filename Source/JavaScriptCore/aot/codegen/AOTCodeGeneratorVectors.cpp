@@ -1026,6 +1026,7 @@ private:
     bool isConsecutive(ValueID position) const { return stepOf(position) == 1; }
     bool classifyAccess(ValueID);
     bool classifyListAccess(ValueID);
+    size_t placeOfSharedOperation(ValueID) const;
     bool isNumberOperand(ValueID);
     bool classifyInteger(ValueID);
     bool classifyNumber(ValueID);
@@ -1230,8 +1231,11 @@ bool WideLoopFinder::classifyListAccess(ValueID value)
 {
     const Operation& access = at(value);
     ValueID storage = access.storageOperand();
-    if (m_found.lanes != CodeGenerator::WideLanes::Numbers || !storage || !isInvariant(storage) || !isInvariant(access.arrayOperand()) || !isConsecutive(access.positionOperand()))
+    bool readsOneElement = access.hasSharedMark() && !storesElement(access) && !isBoxedTerm(value) && isInteger(representationOf(access.positionOperand())) && stepOf(access.positionOperand()) == 0;
+    if (m_found.lanes != CodeGenerator::WideLanes::Numbers || !storage || !isInvariant(storage) || !isInvariant(access.arrayOperand()) || (!readsOneElement && !isConsecutive(access.positionOperand())))
         return false;
+    if (readsOneElement)
+        m_found.readsOfOneElement.append(value);
     m_found.accesses.append(value);
     if (isBoxedTerm(value))
         return access.isInBounds() || access.isPresent();
@@ -1275,6 +1279,23 @@ bool WideLoopFinder::classifyListAccess(ValueID value)
         return false;
     m_found.accessesComparedWithLength.append(value);
     return true;
+}
+
+// The program comes to an element as `a[i + 1]` before it does as `a[i]`, so the vectors of one list are loaded from the top down.
+size_t WideLoopFinder::placeOfSharedOperation(ValueID value) const
+{
+    const Operation& read = at(value);
+    size_t place = m_found.computed.size();
+    for (size_t index = read.opcode == Opcode::GetArrayElement ? place : 0; index-- && !storesElement(at(m_found.computed[index]));) {
+        const Operation& earlier = at(m_found.computed[index]);
+        if (earlier.opcode != Opcode::GetArrayElement || earlier.storageOperand() != read.storageOperand())
+            continue;
+        auto own = m_generator.elementIndexOf(read.positionOperand());
+        auto other = m_generator.elementIndexOf(earlier.positionOperand());
+        if (own.base == other.base && own.offset > other.offset)
+            place = index;
+    }
+    return place;
 }
 
 bool WideLoopFinder::isNumberOperand(ValueID value)
@@ -1511,7 +1532,7 @@ std::optional<CodeGenerator::WideLoop> WideLoopFinder::find()
                 return std::nullopt;
         } else if (!(m_found.lanes == CodeGenerator::WideLanes::Numbers ? classifyNumber(value) : classifyInteger(value)))
             return std::nullopt;
-        m_found.computed.append(value);
+        m_found.computed.insert(operation.hasSharedMark() ? placeOfSharedOperation(value) : m_found.computed.size(), value);
     }
     if (m_found.accesses.isEmpty() || !m_presences.isEmpty())
         return std::nullopt;
@@ -1770,7 +1791,9 @@ void CodeGenerator::emitWideOperation(WideLoop& wide, size_t place, unsigned gro
         TypedPointer element(*first.heap(), first.base(), first.offset() + group * bytesOfVector);
         if (operation.hasSharedMark()) [[unlikely]]
             m_out.forgetLoadsFrom(*element.heap());
-        if (operation.opcode == Opcode::GetArrayElement)
+        if (wide.readsOfOneElement.contains(value)) [[unlikely]]
+            result = group ? result : vectors.splat(m_out.loadDouble(first));
+        else if (operation.opcode == Opcode::GetArrayElement)
             result = m_out.load(element, Machine::Vector128);
         else
             m_out.store(wideNumber(wide, operation.valueOperand(), group), element);
@@ -1949,6 +1972,8 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
             require((asked.isStoredInto ? elements.listTakesStoresInArrayStorage(asked.list, ArrayStorage::Double) : elements.listHasArrayStorage(asked.list, wide.storageOfLists)).value());
         for (ValueID list : loop.listsWhoseKindIsRead)
             require(elements.listHasArrayStorage(list, ArrayStorage::Double).value());
+        for (ValueID read : wide.readsOfOneElement)
+            require(elements.listHasArrayStorage(code().at(read).arrayOperand(), ArrayStorage::Double).value());
         for (ValueID invariant : wide.invariantsTested) {
             LValue number = numberForLane(invariant);
             require(m_out.doubleEqual(number, number));
@@ -1976,7 +2001,8 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
             LValue position = wideValue(get(operation.positionOperand()).value);
             LValue length = m_out.zeroExt(get(operation.lengthOperands()[0]).value, Machine::Int64);
             require(m_out.below(position, length));
-            require(m_out.belowOrEqual(m_out.add(position, iterationsLeft), length));
+            if (!wide.readsOfOneElement.contains(access))
+                require(m_out.belowOrEqual(m_out.add(position, iterationsLeft), length));
         }
         for (auto [relation, step] : wide.relationsHeldBeforeLoop) {
             const Operation& operation = code().at(relation);
@@ -1995,6 +2021,19 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
                 bool mayRace = isAccessOfList(first) && isAccessOfList(second) && first.hasSharedMark() && second.hasSharedMark();
                 if (!storesElement(first) && !storesElement(second) && !mayRace)
                     continue;
+                // No other access may come to an element that is loaded once for all lanes.
+                if (bool firstStays = wide.readsOfOneElement.contains(accesses[earlier].value), secondStays = wide.readsOfOneElement.contains(accesses[later].value); firstStays || secondStays) [[unlikely]] {
+                    const Access& other = accesses[firstStays ? later : earlier];
+                    LValue reach = m_out.mul(firstStays && secondStays ? m_out.constInt64(1) : iterationsLeft, m_out.constInt64(other.size));
+                    require(m_out.aboveOrEqual(m_out.sub(accesses[firstStays ? earlier : later].address, other.address), reach));
+                    continue;
+                }
+                if (mayRace && !storesElement(first) && !storesElement(second)) [[unlikely]] {
+                    bool areSwapped = wide.computed.find(accesses[later].value) < wide.computed.find(accesses[earlier].value);
+                    LValue ahead = m_out.sub(accesses[later].address, accesses[earlier].address);
+                    require(m_out.aboveOrEqual(areSwapped ? m_out.neg(ahead) : m_out.sub(ahead, m_out.constInt64(1)), m_out.constInt64(bytesOfVector - 1)));
+                    continue;
+                }
                 if (accessSameElement(first, second) && (!storesAtEnd || !storesElement(first) || storesElement(second)))
                     continue;
                 LValue distance = m_out.sub(accesses[later].address, accesses[earlier].address);

@@ -2430,6 +2430,10 @@ void RowLoopEmitter::leaveIfPlaceIsReadTwice(const Exit& exit)
         LValue value = valueOf(id, m_loop.innerHead);
         return value->type() == Machine::Double ? m_out.bitCast(value, Machine::Int64) : value;
     };
+    auto positionOf = [&](const Operation& load) {
+        Representation form = m_code.at(load.positionOperand()).representation;
+        return form == Representation::Int32 || form == Representation::Int64 ? counterIn64Bits(wordOf(load.positionOperand())) : nullptr;
+    };
     Vector<LValue, 4> listsOfTerms { wordOf(m_generator.m_rows->guards[*m_loop.innerGuard].array) };
     for (const ElementRead& read : m_body->reads) {
         if (read.isColumn)
@@ -2455,9 +2459,8 @@ void RowLoopEmitter::leaveIfPlaceIsReadTwice(const Exit& exit)
                 leaveUnless(m_out.notEqual(holder, list), exit);
             if (isElement) {
                 LValue isHarmless = m_out.notEqual(holder, listsOfTerms[0]);
-                Representation form = m_code.at(load.positionOperand()).representation;
-                if (listsOfTerms.size() == 2 && value->type() == Machine::Int64 && (form == Representation::Int32 || form == Representation::Int64)) {
-                    LValue isWhereOwnRowWas = m_out.equal(counterIn64Bits(wordOf(load.positionOperand())), m_out.load64(inOwnRow(offsetof(OwnRow, position))));
+                if (listsOfTerms.size() == 2 && value->type() == Machine::Int64 && positionOf(load)) {
+                    LValue isWhereOwnRowWas = m_out.equal(positionOf(load), m_out.load64(inOwnRow(offsetof(OwnRow, position))));
                     isHarmless = m_out.bitOr(isHarmless, m_out.bitAnd(isWhereOwnRowWas, m_out.equal(value, listsOfTerms[1])));
                 }
                 leaveUnless(isHarmless, exit);
@@ -2470,6 +2473,8 @@ void RowLoopEmitter::leaveIfPlaceIsReadTwice(const Exit& exit)
                 if (earlier.opcode != load.opcode || (load.opcode == Opcode::GetSlot && earlier.key() != load.key()))
                     continue;
                 LValue agree = wordOf(id)->type() == value->type() ? m_out.equal(wordOf(id), value) : m_out.booleanFalse;
+                if (isElement && positionOf(load) && positionOf(earlier))
+                    agree = m_out.bitOr(agree, m_out.notEqual(positionOf(load), positionOf(earlier)));
                 leaveUnless(m_out.bitOr(m_out.notEqual(wordOf(earlier.operand(0)), holder), agree), exit);
             }
             loads.append(step.value);
