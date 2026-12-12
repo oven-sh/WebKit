@@ -752,7 +752,7 @@ void SharedElementEmitter::generate(const ValueContext& value)
             endSection();
         }
     }
-    // The list that is to take the copies is a new one, whose elements may not have been cleared. The collector can see it while this thread waits for the lock.
+    // A copy that fails half way has stored elements without a barrier. They stay beyond the length.
     if (opcode == Opcode::TryCopyFilledElements)
         elements.setPublicLength(elements.elementsOf(array()), integer(0));
     if (testsThatFail.contains(opcode))

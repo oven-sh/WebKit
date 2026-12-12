@@ -65,7 +65,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryCopyFilledSharedElements, size_
             return false;
         to[index].store(JSValue::encode(value), std::memory_order_relaxed);
     }
-    WTF::storeStoreFence();
+    // Also for fenceAfterSubscription(): the lock lets others overwrite elements, and the caller takes the copies for its own.
+    std::atomic_thread_fence(std::memory_order_acq_rel);
     target.butterfly()->setPublicLength(count);
     instance->vm->writeBarrier(&target);
     return true;
