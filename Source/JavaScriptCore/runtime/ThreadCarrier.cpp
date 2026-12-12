@@ -1740,12 +1740,13 @@ ALWAYS_INLINE uintptr_t ThreadCarrier::endWait(ThreadFiber& fiber, ThreadWait& w
     return std::exchange(wait.continuation, nullptr)(vm, wait);
 }
 
-#if OS(WINDOWS)
-void* SYSV_ABI ThreadCarrier::takeDetourOfWait(void* argument)
+#if OS(WINDOWS) || ASAN_ENABLED
+SUPPRESS_ASAN void* SYSV_ABI ThreadCarrier::takeDetourOfWait(void* argument)
 {
+    ThreadPlatform::didArriveOnStack(nullptr);
     auto& carrier = *static_cast<ThreadCarrier*>(argument);
     void* stackPointer = carrier.m_detourOfWait(argument);
-    ThreadPlatform::willRunOn(*carrier.m_currentStack);
+    ThreadPlatform::willRunOn(*carrier.m_currentStack, nullptr);
     return stackPointer;
 }
 #endif
@@ -1757,13 +1758,13 @@ UGPRPair SYSV_ABI ThreadCarrier::willWait(ThreadWait& wait)
     ThreadCarrier& carrier = *fiber.carrier;
     didCheckException(*carrier.m_vm);
     auto [stackPointer, detour] = carrier.beginWait(fiber, wait);
-#if OS(WINDOWS)
+#if OS(WINDOWS) || ASAN_ENABLED
     if ((carrier.m_detourOfWait = detour)) {
-        ThreadPlatform::willRunOn(carrier.m_nativeStack);
+        ThreadPlatform::willRunOn(carrier.m_nativeStack, wait.placeForFakeStack());
         return encodeResult(stackPointer, reinterpret_cast<void*>(takeDetourOfWait));
     }
     if (stackPointer)
-        ThreadPlatform::willRunOn(*carrier.m_currentStack);
+        ThreadPlatform::willRunOn(*carrier.m_currentStack, wait.placeForFakeStack());
 #endif
     return encodeResult(stackPointer, reinterpret_cast<void*>(detour));
 }
@@ -1772,6 +1773,10 @@ uintptr_t SYSV_ABI ThreadCarrier::didWait(ThreadWait& wait)
 {
     assumeThreadsEnabledIs<true>();
     auto& fiber = static_cast<ThreadFiber&>(*wait.parker);
+#if ASAN_ENABLED
+    if (fiber.wait)
+        ThreadPlatform::didArriveOnStack(wait.fakeStack);
+#endif
     return fiber.carrier->endWait(fiber, wait);
 }
 
@@ -1842,7 +1847,7 @@ JSC_WAITING_FUNCTION void enterThreadWait()
 #endif
         JSC_ASM_ON_WINDOWS(".seh_endproc")
         :
-        : [size] "i"(sizeof(ThreadWait)), [continuation] "i"(OBJECT_OFFSETOF(ThreadWait, continuation)), [parker] "i"(OBJECT_OFFSETOF(ThreadWait, parker)), [carrier] "i"(OBJECT_OFFSETOF(ThreadFiber, carrier)),
+        : [size] "i"(ThreadWait::sizeInFrame()), [continuation] "i"(OBJECT_OFFSETOF(ThreadWait, continuation)), [parker] "i"(OBJECT_OFFSETOF(ThreadWait, parker)), [carrier] "i"(OBJECT_OFFSETOF(ThreadFiber, carrier)),
         [stackPointer] "i"(OBJECT_OFFSETOF(ThreadFiber, stackPointer)), [willWait] "X"(ThreadCarrier::willWait), [didWait] "X"(ThreadCarrier::didWait), [self] "X"(enterThreadWait));
 }
 

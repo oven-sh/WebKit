@@ -135,7 +135,7 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
 | Parked event loops are watched by | one epoll | one epoll | one kqueue | the client (`tryWatch()`) |
 | Fence on all threads | `membarrier()` | none | none | `FlushProcessWriteBuffers()` |
 | Owner tags | x86-64, not hardened | no | no | no |
-| Moving Threads, without a sanitizer | unless return addresses are signed | yes | yes | yes |
+| Moving Threads, without ThreadSanitizer | unless return addresses are signed | yes | yes | yes |
 
 - A switch saves the callee-saved registers and nothing else, so the Threads of a carrier share the floating-point mode. Unwinding ends at the first frame of a stack.
 - Where return addresses are signed, so is the saved one, with the stack pointer. Frames that come back to the same address stay valid. Frames that moved would not.

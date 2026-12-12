@@ -138,6 +138,9 @@ JSC_WAITING_FUNCTION void ThreadCarrier::returnFromMovedFunction()
 ALWAYS_INLINE void ThreadCarrier::ParkedFrames::leaveCaller() const
 {
     at<CallerFrameAndPC>(wait().topEntryFrame) = { nullptr, reinterpret_cast<uint8_t*>(returnFromMovedFunction) + offsetOfReturnFromMovedFunction };
+    // The caller may have a red zone there.
+    if (ThreadPlatform::zerosAboveMovedFrames > 0 && !m_distance)
+        ThreadPlatform::willCopyFrames(*m_fiber.stack, wait().topEntryFrame);
     for (size_t offset = 0; offset != ThreadPlatform::zerosAboveMovedFrames; offset += sizeof(void*))
         at<void*>(wait().topEntryFrame, sizeof(CallerFrameAndPC) + offset) = nullptr;
     at<CallFrame*>(recordOf(wait().topEntryFrame), OBJECT_OFFSETOF(VMEntryRecord, m_prevTopCallFrame)) = nullptr;
@@ -188,6 +191,7 @@ void ThreadCarrier::ParkedFrames::changeVM([[maybe_unused]] ThreadCarrier& carri
     auto& inAdapter = at<AOT::Instance*>(adapter, AOT::AdapterFrame::offsetOfInstance);
     RELEASE_ASSERT(inRegister == inAdapter && instance->vm == carrier.m_vm);
     ASSERT(!at<EntryFrame*>(recordOf(wait().topEntryFrame), OBJECT_OFFSETOF(VMEntryRecord, m_prevTopEntryFrame)));
+    leaveCaller();
     if (Options::jsThreadsMoveAtEveryWait()) [[unlikely]] {
         AOT::Instance* last = inAdapter;
         checkWordsOfEveryThread(*last, *instance);
@@ -200,7 +204,6 @@ void ThreadCarrier::ParkedFrames::changeVM([[maybe_unused]] ThreadCarrier& carri
     inRegister = inAdapter = instance;
     at<VM*>(recordOf(wait().topEntryFrame), OBJECT_OFFSETOF(VMEntryRecord, m_vm)) = carrier.m_vm;
     wait().entryScope = carrier.m_entryScope;
-    leaveCaller();
 
     AOT::StringBuilderStorage::registerPool(*instance);
     // Places in a Map that the frames or this VM remember are good for as long as this stays the same.
@@ -252,7 +255,7 @@ void* ThreadCarrier::attachFrames(ThreadFiber& fiber)
     ThreadWait& wait = *relocate(fiber.wait);
     relocate(wait.topEntryFrame);
     // The frame of a host function is not among those of the frame pointer.
-    if (relocate(wait.topCallFrame) != std::bit_cast<CallFrame*>(&wait + 1))
+    if (relocate(wait.topCallFrame) != wait.frameRecord())
         relocate(std::bit_cast<CallerFrameAndPC*>(wait.topCallFrame)->callerFrame);
     for (auto* record = std::bit_cast<CallerFrameAndPC*>(&std::bit_cast<ThreadPlatform::SavedRegisters*>(begin)->framePointer); record->callerFrame;)
         record = std::bit_cast<CallerFrameAndPC*>(relocate(record->callerFrame));

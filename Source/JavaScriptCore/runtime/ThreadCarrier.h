@@ -415,7 +415,7 @@ private:
     static void didCheckException(VM& vm) { std::ignore = vm.exception(); }
     static UGPRPair SYSV_ABI willWait(ThreadWait&);
     static uintptr_t SYSV_ABI didWait(ThreadWait&);
-#if OS(WINDOWS)
+#if OS(WINDOWS) || ASAN_ENABLED
     static void* SYSV_ABI takeDetourOfWait(void*);
     void* (*m_detourOfWait)(void*) { nullptr };
 #endif
