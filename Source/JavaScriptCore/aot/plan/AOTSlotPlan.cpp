@@ -493,6 +493,18 @@ static std::optional<FieldReference> findFieldAboveForSlotPlan(const Program& pr
     return above;
 }
 
+static bool isMadeEmptyAndFilledUnderComputedKeys(const Program& program, const LinkTables& held, LayoutID id)
+{
+    const Layout& layout = program.at(id);
+    if (layout.kind != LayoutKind::Record || id.index() >= held.layouts.size() || !held.layout(id).isFilledUnderComputedKeys)
+        return false;
+    for (uint32_t field = 0; field < layout.fields.size(); ++field) {
+        if (!held.field({ id, field }).isGivenByNoMaker)
+            return false;
+    }
+    return true;
+}
+
 static bool mayLieOutOfLineThoughListedInSlotPlan(const Program& program, const LinkTables& held, const BitVector& layoutsWithLayoutsBelow, FieldReference reference)
 {
     if (!held.field(reference).isLeftUndefinedByMakers && !held.field(reference).isGivenByNoMaker)
@@ -581,7 +593,8 @@ static BitVector findLayoutsWithHiddenWordsForSlotPlan(const Program& program, c
     BitVector layoutsWithoutSublayouts(numberOfLayouts);
     auto isSmallerWithoutHiddenWord = [&](uint32_t index) {
         uint64_t numberOfFields = program.layouts[index].fields.size();
-        for (uint32_t field = 0; field < numberOfFields; ++field) {
+        bool keepsFieldsInCell = isMadeEmptyAndFilledUnderComputedKeys(program, held, LayoutID(index));
+        for (uint32_t field = 0; field < numberOfFields && !keepsFieldsInCell; ++field) {
             if (mayLieOutOfLineThoughListedInSlotPlan(program, held, layoutsWithoutSublayouts, { LayoutID(index), field }))
                 return false;
         }
@@ -712,6 +725,8 @@ static void chooseListedFieldsOutOfLineForSlotPlan(const Program& program, const
         if (storage[index].storage != LayoutStorage::CompiledObject || !storage[index].hasCells() || index >= held.layouts.size() || !result.layoutsWithHiddenWords.quickGet(index))
             continue;
         if (FunctionID maker = held.layouts[index].onlyFunctionThatMakesObjects; maker && program.at(maker).isModuleBody())
+            continue;
+        if (isMadeEmptyAndFilledUnderComputedKeys(program, held, LayoutID(index)))
             continue;
         for (uint32_t field = 0; field < program.layouts[index].fields.size(); ++field) {
             if (!mayLieOutOfLineThoughListedInSlotPlan(program, held, layoutsWithLayoutsBelow, { LayoutID(index), field }))
