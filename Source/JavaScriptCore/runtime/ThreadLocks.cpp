@@ -414,7 +414,8 @@ static void keepMachineCodeOut(Word& word)
             if (Ownership::tagIn(header) >= Ownership::BeingTaken)
                 return;
         } while (!Ownership::headerOf(word).compare_exchange_weak(header, header | sharedBit));
-        if ((header & lockBits) != heldBit)
+        // While the lock is held, the store of such an unlock may still be on its way.
+        if (!(header & heldBit))
             return;
         spinLoopPause(round);
     }
@@ -435,9 +436,14 @@ public:
     Outcome wait(Waiter& waiter, const ScopedLambda<bool()>& attempt)
     {
         constexpr Seconds timeUntilHandOver = 4_ms;
+        constexpr Seconds shortestSleep = 50_us;
         MonotonicTime isFirstSince;
-        Seconds timeout = 50_us;
+        Seconds timeout = shortestSleep;
         std::optional<Outcome> outcomeOfDeadlock;
+        bool hasLeftLockFree = false;
+        auto hasWaitedForTurn = [&](MonotonicTime now) {
+            return waiter.takesTurns() && waiter.thread->timeWaited + (now - isFirstSince) >= 2 * lengthOfTurn;
+        };
 
         Locker locker { m_lock };
         m_waiters.append(&waiter);
@@ -464,17 +470,24 @@ public:
                 MonotonicTime now = MonotonicTime::now();
                 if (!isFirstSince)
                     isFirstSince = now;
-                const bool isOwedTurn = waiter.takesTurns() && waiter.hasMissedUnlock && waiter.thread->timeWaited + (now - isFirstSince) >= 2 * lengthOfTurn;
+                const bool isOwedTurn = waiter.hasMissedUnlock && hasWaitedForTurn(now);
                 waiter.asksForHandOver = isOwedTurn || now - isFirstSince >= timeUntilHandOver;
                 setAsksToBeWoken(waiter, true);
             }
             waiter.condition.waitFor(m_lock, timeout);
             timeout = std::min(timeout * 1.5, 1_ms);
-            if (waiter.asksToBeWoken && waiter.entry.isOfCell && waiter.kind != Kind::CellForCollector)
-                keepMachineCodeOut(waiter.word());
+            if (!waiter.asksToBeWoken || !waiter.entry.isOfCell || waiter.kind == Kind::CellForCollector)
+                continue;
+            keepMachineCodeOut(waiter.word());
+            // Machine code has unlocked. To take the lock now would let this thread in once. If that code comes back, it is through C++, which gives a turn.
+            if ((waiter.word().load() & lockBits) == sharedBit && hasWaitedForTurn(MonotonicTime::now()) && !std::exchange(hasLeftLockFree, true)) {
+                waiter.hasMissedUnlock = true;
+                waiter.asksForHandOver = true;
+                waiter.condition.waitFor(m_lock, shortestSleep);
+            }
         }
         if (isFirstSince && waiter.takesTurns())
-            waiter.thread->timeWaited = waiter.hasTurn ? 0_s : waiter.thread->timeWaited + (MonotonicTime::now() - isFirstSince);
+            waiter.thread->timeWaited = waiter.hasTurn || hasLeftLockFree ? 0_s : waiter.thread->timeWaited + (MonotonicTime::now() - isFirstSince);
         setAsksToBeWoken(waiter, false);
         m_waiters.remove(&waiter);
         --m_numberOfWaiters;
