@@ -77,7 +77,7 @@ inline const CharType* LiteralParser<CharType, reviverMode>::Lexer::currentToken
 }
 
 template<typename CharType, JSONReviverMode reviverMode>
-LiteralParser<CharType, reviverMode>::LiteralParser(JSGlobalObject* globalObject, std::span<const CharType> characters, ParserMode mode, CodeBlock* nullOrCodeBlock)
+ALWAYS_INLINE LiteralParser<CharType, reviverMode>::LiteralParser(JSGlobalObject* globalObject, std::span<const CharType> characters, ParserMode mode, CodeBlock* nullOrCodeBlock)
     : m_globalObject(globalObject)
     , m_nullOrCodeBlock(nullOrCodeBlock)
     , m_jsonCache(globalObject->vm().jsonCache())

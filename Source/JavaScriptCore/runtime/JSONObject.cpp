@@ -30,8 +30,10 @@
 #include "ArrayConstructor.h"
 #include "BigIntObject.h"
 #include "BooleanObject.h"
+#include "CachedCallInlines.h"
 #include "DeferGCInlines.h"
 #include "GetterSetter.h"
+#include "InterpreterInlines.h"
 #include "JSArrayInlines.h"
 #include "JSCInlines.h"
 #include "JSRawJSONObject.h"
@@ -4403,6 +4405,9 @@ private:
             }
         }
 
+        if (m_cachedCall)
+            RELEASE_AND_RETURN(scope, m_cachedCall->callWithArguments(m_globalObject, thisObj, property, unfiltered, context));
+
         auto args = WTF::toArray<EncodedJSValue>({
             JSValue::encode(property),
             JSValue::encode(unfiltered),
@@ -4418,6 +4423,7 @@ private:
     JSObject* m_function;
     CallData m_callData;
     const JSONRanges* m_sourceRanges;
+    std::optional<CachedCall> m_cachedCall;
 };
 
 enum JSONWalkerState { StateUnknown, ArrayStartState, ArrayStartVisitMember, ArrayEndVisitMember, 
@@ -4426,6 +4432,12 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
 {
     VM& vm = m_globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    // A primitive is revived by one call, and without ranges the reviver gets no third argument.
+    if (unfiltered.isObject() && m_sourceRanges) {
+        CachedCall::tryEmplace(m_cachedCall, m_globalObject, m_function, m_callData, 3);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
 
     Vector<PropertyNameArrayBuilder, 16, UnsafeVectorOverflow> propertyStack;
     Vector<uint32_t, 16, UnsafeVectorOverflow> indexStack;
@@ -4682,7 +4694,7 @@ static NEVER_INLINE JSValue jsonParseSlow(JSGlobalObject* globalObject, JSString
 }
 
 // ECMA-262 v5 15.12.2
-JSC_DEFINE_HOST_FUNCTION(jsonProtoFuncParse, (JSGlobalObject* globalObject, CallFrame* callFrame))
+JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(jsonProtoFuncParse, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
