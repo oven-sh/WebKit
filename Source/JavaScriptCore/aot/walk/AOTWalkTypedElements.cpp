@@ -7219,15 +7219,38 @@ static TypedArrayType onlyViewAmongExpectedObjects(Walker& walker, TypeID expect
     return only;
 }
 
+static bool isReadAsByte(const BodyIndex& index, ValueID read)
+{
+    ValueID name = read;
+    std::optional<BodyUser> user = index.firstUser(name);
+    while (user && user->kind == BodyUseKind::Operand && opcodesThatStateTypes.contains(index.opcodeOf(user->value))) {
+        name = user->value;
+        user = index.firstUser(name);
+    }
+    if (!user || user->kind != BodyUseKind::Operand)
+        return false;
+    BodyValue operation = index.value(user->value);
+    bool isShift = operation.opcode() == Opcode::LShift;
+    if (!isShift && operation.opcode() != Opcode::BitAnd && !allRelations.contains(operation.opcode()))
+        return false;
+    bool isOnLeft = operation.operand(0) == name;
+    if (isShift && !isOnLeft)
+        return false;
+    std::optional<int64_t> other = findIntegerLiteral(index, operation.operand(isOnLeft ? 1 : 0));
+    if (!other)
+        return false;
+    return isShift ? *other == 8 || *other == 16 || *other == 24 : *other == 127 || *other == 128;
+}
+
 bool buildAccessByIndexOffExpectedViewOfItsOpcodes(Walker& walker, const BodyValue& value)
 {
     if (!walker.has(Mechanism::TypedOperations))
         return false;
     TypeID expected = findExpectation(walker, value.objectOperand()).type;
-    if (!expected)
-        return false;
-    TypedArrayType view = onlyViewAmongExpectedObjects(walker, expected);
-    bool expectsCharacters = value.opcode() == Opcode::ElemGet && isProvenString(walker, expected);
+    TypedArrayType view = expected ? onlyViewAmongExpectedObjects(walker, expected) : NotTypedArray;
+    bool expectsCharacters = expected && value.opcode() == Opcode::ElemGet && isProvenString(walker, expected);
+    if (view == NotTypedArray && !expectsCharacters && value.opcode() == Opcode::ElemGet && isReadAsByte(walker.currentBodyIndex(), value.id()))
+        view = TypeUint8;
     if (!expectsCharacters && elementsExpectedByTypedElements(view) == ExpectedElements::Anything)
         return false;
     Reference object = walker.referenceOf(value.objectOperand());
