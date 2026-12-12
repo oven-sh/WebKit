@@ -353,7 +353,7 @@ void SlotEmitter::reserveGranules(const OperationContext& context, CellPointer c
     }
 }
 
-static constexpr uint32_t maxGranuleCountedBySubtraction = isARM64() ? 5 : 1;
+static constexpr PerCPU<uint32_t> maxGranuleCountedBySubtraction { 1, 5 };
 
 Integer SlotEmitter::granuleBitsUpTo(Pointer extension, uint32_t granule)
 {

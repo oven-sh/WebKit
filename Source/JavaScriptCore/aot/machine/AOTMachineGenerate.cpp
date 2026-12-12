@@ -69,11 +69,11 @@ void prepareForGeneration(Procedure& procedure)
         return;
     runsChecks = procedure.checksAllocation();
 
-    procedure.m_liveness = scanBackward(procedure);
+    procedure.m_liveness = AOT_MACHINE_ON_TARGET(scanBackward(procedure));
     if (procedure.failure())
         return;
 
-    procedure.m_allocation = allocateRegisters(procedure);
+    procedure.m_allocation = AOT_MACHINE_ON_TARGET(allocateRegisters(procedure));
     if (procedure.failure())
         return;
     if (runsChecks && !runCheckBeforeGeneration(procedure, checkAllocation))
@@ -100,8 +100,7 @@ void generate(Procedure& procedure, CCallHelpers& jit, RelocationRecorder& reloc
     RELEASE_ASSERT(jit.policy().features == procedure.traits().features);
     RELEASE_ASSERT(!procedure.rareCodeStart().isSet());
 
-    Encoder encoder(procedure, jit, relocations);
-    encoder.run();
+    AOT_MACHINE_ON_TARGET(encode(procedure, jit, relocations));
 }
 
 } } } // namespace JSC::AOT::Machine

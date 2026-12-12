@@ -2122,8 +2122,8 @@ static void testFieldsReadOutOfExtension()
             }
         }
 
-        RegisterSet written = RegisterSet::macroClobberedGPRs();
-        written.merge(RegisterSet::macroClobberedFPRs());
+        RegisterSet written = TargetRegisters::macroClobberedGPRs();
+        written.merge(TargetRegisters::macroClobberedFPRs());
         written.add(GPRInfo::returnValueGPR, IgnoreVectors);
         forEachRegisterVariant(readFieldInExtension(maxExtensionGranules - 1, SlotInGranule::Word32At4), [&](StubKey key) {
             Typed::Effects effects = catalog.effectsOf(key);
@@ -2461,7 +2461,7 @@ public:
     static constexpr uint32_t distance = WTF::roundUpToMultipleOf<64>(sizeof(Instance)) + 64;
     static constexpr ptrdiff_t offsetOfAnswers = InstanceLayout::offsetOfSiteAnswers + static_cast<ptrdiff_t>(index * sizeof(uint64_t));
     static_assert(-offsetOfAnswers <= static_cast<ptrdiff_t>(StubEnvironment::bytesBelowInstance) && -offsetOfAnswers >= static_cast<ptrdiff_t>(sizeof(InstancePrefix) + sizeof(SiteAnswers)));
-    static_assert(distance + sizeof(uint16_t) <= InstanceLayout::offsetOfStringCells && !(offsetOfAnswers % static_cast<ptrdiff_t>(alignof(SiteAnswers))));
+    static_assert(distance + sizeof(uint16_t) <= instancePagesOfThisRuntime.offsetOfStringCells() && !(offsetOfAnswers % static_cast<ptrdiff_t>(alignof(SiteAnswers))));
 
     explicit AnswersAtOnePlace(StubRunner& runner)
         : m_instance(reinterpret_cast<uint8_t*>(&runner.instance()))
@@ -2936,7 +2936,7 @@ static void testPlacesWhoseDistancesAgreeInSixteenBitsShareOneCount()
     constexpr uint32_t bytesOfCounts = InstanceLayout::bytesReservedForMissesOfPlaces;
     constexpr uint32_t distanceOfSameCount = AnswersAtOnePlace::distance + bytesOfCounts;
     constexpr uint32_t distanceOfLastCount = 2 * bytesOfCounts - sizeof(uint16_t);
-    static_assert(distanceOfSameCount < distanceOfLastCount && distanceOfLastCount + sizeof(uint16_t) <= InstanceLayout::offsetOfStringCells);
+    static_assert(distanceOfSameCount < distanceOfLastCount && distanceOfLastCount + sizeof(uint16_t) <= instancePagesOfThisRuntime.offsetOfStringCells());
     constexpr uint8_t step = SiteCacheState::sampleStep;
     constexpr uint8_t oneMissBeforeSample = static_cast<uint8_t>(UINT8_MAX + 1 - step);
     PropertyReads reads;

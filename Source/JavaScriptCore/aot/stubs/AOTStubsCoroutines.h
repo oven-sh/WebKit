@@ -45,9 +45,7 @@ inline constexpr StubRegister leafStepFrameRegister = StubRegister::T10;
 inline constexpr StubRegister leafStepGeneratorRegister = StubRegister::T12;
 constexpr StubKey enterSavedFrame() { return StubKey(StubFamily::EnterSavedFrame); }
 constexpr StubKey resumeNextJob() { return StubKey(StubFamily::ResumeNextJob); }
-#if CPU(X86_64)
 constexpr StubKey handlerOfJobReturn() { return StubKey(StubFamily::HandlerOfJobReturn); }
-#endif
 constexpr StubKey enterHandlerOfJob() { return StubKey(StubFamily::EnterHandlerOfJob); }
 constexpr StubKey enterGeneratorFrame() { return StubKey(StubFamily::EnterGeneratorFrame); }
 constexpr StubKey restoreSavedFrameToStack() { return StubKey(StubFamily::RestoreSavedFrameToStack); }
@@ -82,21 +80,14 @@ inline constexpr StubRegister resumeModeRegister = StubRegister::T9;
 inline constexpr int32_t resumesFunctionOfJobBit = 4;
 static_assert(!(static_cast<int32_t>(ResumeMode::Next) & resumesFunctionOfJobBit) && !(static_cast<int32_t>(ResumeMode::Throw) & resumesFunctionOfJobBit) && !(static_cast<int32_t>(ResumeMode::Return) & resumesFunctionOfJobBit));
 
-#if CPU(X86_64)
 inline constexpr std::array<uint8_t, 2> moveIntoSiteWordOfAwaitedCall { 0x43, 0xba };
-static_assert(gprOf(resumeModeRegister) == X86Registers::r10);
+static_assert(holdsOnX86_64(gprOf(resumeModeRegister) == X86Registers::r10));
 
 inline constexpr std::array<uint8_t, 4> leaveFunctionIfCarryIsSet { 0x73, 0x02, 0xc9, 0xc3 };
-#endif
 
-#if CPU(X86_64)
 inline constexpr std::array<uint8_t, 4> headOfDelegationMark { 0x0f, 0x1f, 0x84, 0x00 };
-inline constexpr int32_t delegationMark = 0x64656c67;
-inline constexpr ptrdiff_t offsetOfDelegationMark = sizeof(headOfDelegationMark);
-#else
-inline constexpr int32_t delegationMark = static_cast<int32_t>(0xd2800000u | 0x6c67u << 5 | 31u);
-inline constexpr ptrdiff_t offsetOfDelegationMark = 0;
-#endif
+inline constexpr PerCPU<int32_t> delegationMark { 0x64656c67, static_cast<int32_t>(0xd2800000u | 0x6c67u << 5 | 31u) };
+inline constexpr PerCPU<ptrdiff_t> offsetOfDelegationMark { sizeof(headOfDelegationMark), 0 };
 
 constexpr JSGenerator::ResumeMode engineResumeModeOf(ResumeMode mode)
 {
@@ -145,11 +136,9 @@ void emitSiteContinuationNote(StubAssembler&);
 void emitBranchUnlessHolds(StubAssembler&, const AwaitCondition&, const AwaitRegisters&, JumpList& doesNotHold);
 inline constexpr int32_t maxBytesOfAwaitingFrames = 128 * KB;
 void emitBranchUnlessFrameMayContinue(StubAssembler&, const AwaitRegisters&, JumpList& mustSuspend);
-#if CPU(X86_64)
 struct AwaitedResultRegisters { GPRReg returnAddress, awaitStub, scratch; };
 void emitBranchUnlessResultIsAwaited(StubAssembler&, Address returnAddress, const AwaitedResultRegisters&, JumpList& otherwise);
 void emitReturnFulfillmentIfTakenInsteadOfPromise(StubAssembler&, GPRReg value, GPRReg result, const AwaitedResultRegisters&);
-#endif
 [[nodiscard]] Jump emitBranchIfTracksNoAsyncContext(StubAssembler&, GPRReg vm);
 void emitLoadCurrentAsyncContext(StubAssembler&, GPRReg context);
 [[nodiscard]] AssemblyHelpers::FreeListRefill emitAllocateSavedFrame(StubAssembler&, CoroutineKind, GPRReg siteWord, const NewSavedFrameRegisters&, JumpList& needsOperation);

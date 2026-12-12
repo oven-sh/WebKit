@@ -49,12 +49,15 @@ void lowerStackArgs(Code& code)
     };
     Vector<Site> sites;
     const bool hasFrameRecord = code.frameLayout().hasFrameRecord;
-    const Tmp framePointer(GPRInfo::callFrameRegister);
+    const Tmp framePointer { B3Target::callFrameRegister() };
+    const Tmp stackPointer { B3Target::stackPointerRegister() };
+    const bool isForARM64 = isARM64();
+    const bool isForX86_64 = isX86_64();
     for (BasicBlock* block : code) {
         unsigned blockSize = block->size();
         for (unsigned instIndex = 0; instIndex < blockSize; ++instIndex) {
             Inst& inst = block->at(instIndex);
-            bool isSite = isARM64() && (inst.kind.opcode == Lea32 || inst.kind.opcode == Lea64);
+            bool isSite = isForARM64 && (inst.kind.opcode == Lea32 || inst.kind.opcode == Lea64);
             for (Arg& arg : inst.args()) {
                 if (arg.isCallArg()) {
                     ASSERT(arg.offset() >= 0);
@@ -97,53 +100,44 @@ void lowerStackArgs(Code& code)
                     return Arg::extendedOffsetAddr(offsetFromFP);
                 }
 
-#if CPU(X86_64)
-                if (!hasFrameRecord)
-                    return Arg::addr(Air::Tmp(MacroAssembler::stackPointerRegister), offsetFromSP);
-                if (code.policy().frame.prefersStackPointerAddresses && offsetFromFP < std::numeric_limits<int8_t>::min() && offsetFromSP >= 0 && offsetFromSP <= std::numeric_limits<int8_t>::max())
-                    return Arg::addr(Air::Tmp(MacroAssembler::stackPointerRegister), offsetFromSP);
-#endif
-                Arg result = Arg::addr(Air::Tmp(GPRInfo::callFrameRegister), offsetFromFP);
+                if (isForX86_64) {
+                    if (!hasFrameRecord)
+                        return Arg::addr(stackPointer, offsetFromSP);
+                    if (code.policy().frame.prefersStackPointerAddresses && offsetFromFP < std::numeric_limits<int8_t>::min() && offsetFromSP >= 0 && offsetFromSP <= std::numeric_limits<int8_t>::max())
+                        return Arg::addr(stackPointer, offsetFromSP);
+                    // Immediates are always big enough for frame size.
+                    return Arg::addr(framePointer, offsetFromFP);
+                }
+                Arg result = Arg::addr(framePointer, offsetFromFP);
                 if (result.isValidForm(Move, width))
                     return result;
 
-#if CPU(ARM64)
                 if (code.frameLayout().slotArea == SlotArea::AboveFrameRecord) {
+                    RELEASE_ASSERT(isForARM64);
                     if (inst.kind.opcode == Patch)
                         return Arg::extendedOffsetAddr(offsetFromFP);
                     RELEASE_ASSERT(!extendedOffsetAddrRegInUse && Arg::isValidImmForm(offsetFromFP));
                     Air::Tmp tmp = Air::Tmp(extendedOffsetAddrRegister());
                     extendedOffsetAddrRegInUse = true;
-                    insertionSet.insert(insertionIndex, Add64, inst.origin, Arg::imm(offsetFromFP), Air::Tmp(GPRInfo::callFrameRegister), tmp);
+                    insertionSet.insert(insertionIndex, Add64, inst.origin, Arg::imm(offsetFromFP), framePointer, tmp);
                     return Arg::addr(tmp, 0);
                 }
-#else
-                RELEASE_ASSERT(code.frameLayout().slotArea != SlotArea::AboveFrameRecord);
-#endif
-                result = Arg::addr(Air::Tmp(MacroAssembler::stackPointerRegister), offsetFromSP);
+                result = Arg::addr(stackPointer, offsetFromSP);
                 if (result.isValidForm(Move, width))
                     return result;
 
                 if (inst.kind.opcode == Patch)
                     return Arg::extendedOffsetAddr(offsetFromFP);
 
-#if CPU(ARM64) || CPU(RISCV64)
                 RELEASE_ASSERT(!extendedOffsetAddrRegInUse);
                 Air::Tmp tmp = Air::Tmp(extendedOffsetAddrRegister());
                 extendedOffsetAddrRegInUse = true;
 
                 Arg largeOffset = Arg::isValidImmForm(offsetFromSP) ? Arg::imm(offsetFromSP) : Arg::bigImm(offsetFromSP);
                 insertionSet.insert(insertionIndex, Move, inst.origin, largeOffset, tmp);
-                insertionSet.insert(insertionIndex, Add64, inst.origin, Air::Tmp(MacroAssembler::stackPointerRegister), tmp);
+                insertionSet.insert(insertionIndex, Add64, inst.origin, stackPointer, tmp);
                 result = Arg::addr(tmp, 0);
                 return result;
-#elif CPU(X86_64)
-                UNUSED_PARAM(insertionIndex);
-                // Can't happen on x86: immediates are always big enough for frame size.
-                RELEASE_ASSERT_NOT_REACHED();
-#else
-#error Unhandled architecture.
-#endif
             };
 
             auto isMove = [] (Inst& inst) -> std::optional<Width> {
@@ -162,7 +156,7 @@ void lowerStackArgs(Code& code)
                 }
             };
 
-            if (isARM64() && (inst.kind.opcode == Lea32 || inst.kind.opcode == Lea64)) {
+            if (isForARM64 && (inst.kind.opcode == Lea32 || inst.kind.opcode == Lea64)) {
                 // On ARM64, Lea is just an add. We can't handle this below because
                 // taking into account the Width to see if we can compute the immediate
                 // is wrong.
@@ -182,11 +176,11 @@ void lowerStackArgs(Code& code)
                 switch (inst.args()[0].kind()) {
                 case Arg::Stack: {
                     StackSlot* slot = inst.args()[0].stackSlot();
-                    lowerArmLea(inst.args()[0].offset() + slot->offsetFromFP(), Tmp(GPRInfo::callFrameRegister));
+                    lowerArmLea(inst.args()[0].offset() + slot->offsetFromFP(), framePointer);
                     break;
                 }
                 case Arg::CallArg:
-                    lowerArmLea(inst.args()[0].offset() - bytesBelowFrameRecord, Tmp(GPRInfo::callFrameRegister));
+                    lowerArmLea(inst.args()[0].offset() - bytesBelowFrameRecord, framePointer);
                     break;
                 case Arg::Addr:
                     lowerArmLea(inst.args()[0].offset(), inst.args()[0].base());
@@ -204,18 +198,18 @@ void lowerStackArgs(Code& code)
             // planFrame() gives a frame no record only where these are the ways the frame pointer is named. A Patch hands its generator offsets from the frame pointer.
             if (!hasFrameRecord && inst.kind.opcode != Patch) {
                 if (inst.kind.opcode == Move && inst.args()[0] == Arg(framePointer)) {
-                    inst = Inst(Lea64, inst.origin, Arg::addr(Air::Tmp(MacroAssembler::stackPointerRegister), static_cast<Value::OffsetType>(bytesBelowFrameRecord)), inst.args()[1]);
+                    inst = Inst(Lea64, inst.origin, Arg::addr(stackPointer, static_cast<Value::OffsetType>(bytesBelowFrameRecord)), inst.args()[1]);
                     continue;
                 }
                 if (inst.kind.opcode == Add64 && inst.args().size() == 3 && inst.args()[1] == Arg(framePointer)) {
-                    inst = Inst(Lea64, inst.origin, Arg::addr(Air::Tmp(MacroAssembler::stackPointerRegister), static_cast<Value::OffsetType>(inst.args()[0].value() + bytesBelowFrameRecord)), inst.args()[2]);
+                    inst = Inst(Lea64, inst.origin, Arg::addr(stackPointer, static_cast<Value::OffsetType>(inst.args()[0].value() + bytesBelowFrameRecord)), inst.args()[2]);
                     continue;
                 }
                 for (Arg& arg : inst.args()) {
                     if (arg.isAddr() && arg.base() == framePointer)
-                        arg = Arg::addr(Air::Tmp(MacroAssembler::stackPointerRegister), arg.offset() + static_cast<Value::OffsetType>(bytesBelowFrameRecord));
+                        arg = Arg::addr(stackPointer, arg.offset() + static_cast<Value::OffsetType>(bytesBelowFrameRecord));
                     else if (arg.isIndex() && arg.base() == framePointer)
-                        arg = Arg::index(Air::Tmp(MacroAssembler::stackPointerRegister), arg.index(), arg.scale(), arg.offset() + static_cast<Value::OffsetType>(bytesBelowFrameRecord));
+                        arg = Arg::index(stackPointer, arg.index(), arg.scale(), arg.offset() + static_cast<Value::OffsetType>(bytesBelowFrameRecord));
                 }
             }
 
@@ -223,7 +217,7 @@ void lowerStackArgs(Code& code)
             // In that case, split the move into separate load and store instructions so that the extendedOffsetReg can
             // be used for each address, one at a time.
             std::optional<Width> moveWidth = isMove(inst);
-            if (isARM64() && moveWidth && inst.args().size() == 3 && inst.args()[0].isStack()) {
+            if (isForARM64 && moveWidth && inst.args().size() == 3 && inst.args()[0].isStack()) {
                 Arg& src = inst.args()[0];
                 src = stackAddr(instIndex, src, *moveWidth, src.offset() + src.stackSlot()->offsetFromFP());
                 if (extendedOffsetAddrRegInUse) {
@@ -255,17 +249,9 @@ void lowerStackArgs(Code& code)
                             RELEASE_ASSERT(slot->byteSize() == 8);
                             RELEASE_ASSERT(width == Width32);
 
-#if CPU(ARM64) || CPU(RISCV64)
                             Air::Opcode storeOpcode = Move32;
-                            Air::Arg::Kind operandKind = Arg::ZeroReg;
-                            Air::Arg operand = Arg::zeroReg();
-#elif CPU(X86_64)
-                            Air::Opcode storeOpcode = Move32;
-                            Air::Arg::Kind operandKind = Arg::Imm;
-                            Air::Arg operand = Arg::imm(0);
-#else
-#error Unhandled architecture.
-#endif
+                            Air::Arg::Kind operandKind = isForX86_64 ? Arg::Imm : Arg::ZeroReg;
+                            Air::Arg operand = isForX86_64 ? Arg::imm(0) : Arg::zeroReg();
                             RELEASE_ASSERT(isValidForm(code.targetFeatures(), storeOpcode, operandKind, Arg::Stack));
                             insertionSet.insert(
                                 instIndex + 1, storeOpcode, inst.origin, operand,

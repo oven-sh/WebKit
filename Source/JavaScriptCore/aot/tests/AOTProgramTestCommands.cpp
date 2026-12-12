@@ -902,7 +902,7 @@ std::span<const TestCommand> programTestCommands()
 {
     static constexpr TestCommand commands[] {
         { "compile"_s, runCompileCommand, ProgramOfCommand::WithLibrary, "{ statistic }"_s },
-        { "run-in-shell"_s, runInShellCommand, ProgramOfCommand::WithLibrary, "{ --<option> } { word }"_s },
+        { "run-in-shell"_s, runInShellCommand, ProgramOfCommand::WithLibrary, "{ --<option> } { word }"_s, true },
         { "image"_s, runImageCommand, ProgramOfCommand::WithLibrary, "[section..]"_s },
         { "same-bytes-alone"_s, runSameBytesAloneCommand, ProgramOfCommand::WithLibrary, "unit.."_s },
         { "units-with-code"_s, runUnitsWithCodeCommand, ProgramOfCommand::WithLibrary, "unit.."_s },

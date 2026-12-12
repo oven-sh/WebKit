@@ -17,7 +17,9 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static_assert(Operation::maxInlineChildren + 1 <= maxLeaves, "a Select has room for both operands of the comparison that it tests");
 static_assert(maxOperationsBetweenLoadAndUser + 1 <= UINT8_MAX, "ValueFacts::distanceToTrappingLoad has room for the way from a trapping load to the access that takes its trap over");
@@ -1635,7 +1637,9 @@ bool BackwardScan::tryTestSumByOverflow(Operation* branch)
     return true;
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

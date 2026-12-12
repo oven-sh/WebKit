@@ -52,11 +52,9 @@ enum class InsertionPoint : uint8_t { AmongTags, AtSlot };
 
 static StubSignature signatureOfLookup()
 {
-#if CPU(X86_64)
-    return StubSignature::withGPRResult({ ownerOfHashTableGPR, argumentGPR(0) }).fillingOperandInFront(1);
-#else
+    if (isX86_64())
+        return StubSignature::withGPRResult({ ownerOfHashTableGPR, argumentGPR(0) }).fillingOperandInFront(1);
     return StubSignature::withGPRResult({ ownerOfHashTableGPR, argumentGPR(0) });
-#endif
 }
 
 static KeyComparison keyComparisonOf(const StubAssembler& jit)
@@ -123,7 +121,7 @@ static void emitBarrierAndReturnOwner(StubAssembler& jit, const HashTableRegiste
 static void emitCountMoveOfEntries(StubAssembler& jit, GPRReg scratch)
 {
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), scratch);
-    jit.add64(TrustedImm32(1), Address(scratch, VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, movesOfEntriesInCollections)));
+    jit.add64(TrustedImm32(1), Address(scratch, targetLayout().offsetOfAOTStateInVM + OBJECT_OFFSETOF(VMState, movesOfEntriesInCollections)));
 }
 
 static Jump branchIfKeysAreWide(StubAssembler& jit, const HashTableRegisters& registers)
@@ -226,7 +224,7 @@ static Address wordOfLastMapLookup(ptrdiff_t offset)
 static void emitLoadMovesOfEntries(StubAssembler& jit, GPRReg moves)
 {
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), moves);
-    jit.load64(Address(moves, VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, movesOfEntriesInCollections)), moves);
+    jit.load64(Address(moves, targetLayout().offsetOfAOTStateInVM + OBJECT_OFFSETOF(VMState, movesOfEntriesInCollections)), moves);
 }
 
 static bool keepsLastLookup(const StubAssembler& jit)
@@ -324,16 +322,16 @@ static void emitStoreInIndex(StubAssembler& jit, const HashTableRegisters& regis
         jit.urshift32(TrustedImm32(CompactTable::tagShiftOfTags), registers.hash);
         jit.zeroExtend8To32(registers.hash, registers.hash);
         jit.lshift32(registers.entry, TrustedImm32(3), shift);
-#if CPU(X86_64)
-        RELEASE_ASSERT(shift == X86Registers::ecx);
-        jit.lshift64(shift, registers.hash);
-        jit.or64(registers.hash, tags);
-#else
-        jit.lshift64(shift, registers.hash);
-        jit.load64(tags, registers.candidate);
-        jit.or64(registers.hash, registers.candidate);
-        jit.store64(registers.candidate, tags);
-#endif
+        if (isX86_64()) {
+            RELEASE_ASSERT(shift == X86Registers::ecx);
+            jit.lshift64(shift, registers.hash);
+            jit.or64(registers.hash, tags);
+        } else {
+            jit.lshift64(shift, registers.hash);
+            jit.load64(tags, registers.candidate);
+            jit.or64(registers.hash, registers.candidate);
+            jit.store64(registers.candidate, tags);
+        }
         return;
     }
     constexpr int32_t index = CompactTable::offsetOfIndex();
@@ -575,7 +573,7 @@ static void emitLoadValueInImage(StubAssembler& jit, const HashTableRegisters& r
     isLeftToOperation.append(jit.branchTest64(CCallHelpers::Zero, word));
     isLeftToOperation.append(jit.branchTest64(CCallHelpers::NonZero, word, TrustedImm32(static_cast<int32_t>(DataWord::tagMask))));
     jit.urshift64(TrustedImm32(DataWord::operandShift), word);
-    jit.load32(BaseIndex(instanceGPR, word, CCallHelpers::TimesFour, static_cast<int32_t>(InstanceLayout::offsetOfStringCells - InstanceLayout::sizeOfStringCell)), word);
+    jit.load32(BaseIndex(instanceGPR, word, CCallHelpers::TimesFour, static_cast<int32_t>(instancePagesOfTarget().offsetOfStringCells() - InstanceLayout::sizeOfStringCell)), word);
     isLeftToOperation.append(jit.branchTest32(CCallHelpers::Zero, word));
     decodeCell32(jit, word, jit.result());
     jit.returnToCaller();
@@ -1264,7 +1262,7 @@ static void emitNextFrontEnd(StubAssembler& jit, CompactTableOwner kind, Entry r
     jit.load32(Address(storage, data + JSMap::Helper::capacityIndex() * wordSize), word);
     jit.getEffectiveAddress(BaseIndex(storage, word, CCallHelpers::TimesEight, data + JSMap::Helper::hashTableStartIndex() * wordSize), column);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), deletedValue);
-    jit.loadPtr(Address(deletedValue, VM::offsetOfOrderedHashTableDeletedValue()), deletedValue);
+    jit.loadPtr(Address(deletedValue, targetLayout().offsetOfOrderedHashTableDeletedValueInVM), deletedValue);
     findUsedEntry(false, [&](bool alive) {
         jit.mul32(TrustedImm32(entrySize), entry, position);
         jit.load64(BaseIndex(column, position, CCallHelpers::TimesEight), word);
@@ -1389,7 +1387,7 @@ void generateNextSetElement(StubAssembler& jit)
 
     hasNoElement.link(&jit);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), element);
-    jit.loadPtr(Address(element, VM::offsetOfOrderedHashTableSentinel()), element);
+    jit.loadPtr(Address(element, targetLayout().offsetOfOrderedHashTableSentinelInVM), element);
     jit.storePtr(element, fieldOf(JSSetIterator::Field::Storage));
     jit.returnToCaller();
 

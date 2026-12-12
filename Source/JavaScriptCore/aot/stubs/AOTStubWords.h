@@ -48,9 +48,6 @@ struct StubWords {
     static constexpr ptrdiff_t offsetOfReturnAddressForTesting(StubFrameKind kind) { return offsetOfReturnAddress(kind); }
 
     const void* returnAddresses[numberOfStubFrameKinds];
-#if !AOT_BOXED_CALLS_LIE_OUTSIDE_INSTANCE
-    BoxedCallEntry boxedCalls[numberOfBoxedCallEntries];
-#endif
     const void* closureEntrypoint;
     const void* slimClosureEntrypoint;
     const void* closureEntryWithLoadedArguments;

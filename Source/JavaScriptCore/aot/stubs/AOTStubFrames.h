@@ -74,7 +74,7 @@ constexpr unsigned bytesAboveReturnAddressOf(StubFrameKind kind)
     case StubFrameKind::BelowSpilledArguments:
     case StubFrameKind::PlainFunctionConstruct:
     case StubFrameKind::PlainFunctionConstructMakesThis:
-        return sizeOfSpilledArgumentRegisters;
+        return sizeOfSpilledArgumentRegisters.onThisCPU();
     case StubFrameKind::Plain:
     case StubFrameKind::ReturnsAfterOperation:
     case StubFrameKind::Adapter:
@@ -119,30 +119,26 @@ struct AdapterFrame {
         ptrdiff_t offset;
     };
 
-#if CPU(X86_64)
-    static constexpr std::array<SavedRegister, 5> savedRegisters { {
-        { GPRInfo::notCellMaskRegister, -8 },
-        { GPRInfo::numberTagRegister, -16 },
-        { instanceGPR, -24 },
+    static constexpr std::array<SavedRegister, 5> savedRegistersOnX86_64 { {
+        { GPRInfoX86_64::notCellMaskRegister, -8 },
+        { GPRInfoX86_64::numberTagRegister, -16 },
+        { instanceGPR.onX86_64, -24 },
         { X86Registers::r12, -32 },
         { X86Registers::ebx, -40 },
     } };
-    static constexpr ptrdiff_t offsetOfInstance = -48;
-    static constexpr unsigned saveAreaSize = 64;
-#elif CPU(ARM64)
-    static constexpr std::array<SavedRegister, 4> savedRegisters { {
-        { GPRInfo::notCellMaskRegister, -8 },
-        { GPRInfo::numberTagRegister, -16 },
-        { instanceGPR, -24 },
-        { cellCageBaseGPR, -32 },
+    static constexpr std::array<SavedRegister, 4> savedRegistersOnARM64 { {
+        { GPRInfoARM64::notCellMaskRegister, -8 },
+        { GPRInfoARM64::numberTagRegister, -16 },
+        { instanceGPR.onARM64, -24 },
+        { cellCageBaseGPR.onARM64, -32 },
     } };
-    static constexpr ptrdiff_t offsetOfInstance = -40;
-    static constexpr unsigned saveAreaSize = 48;
-    static_assert(savedRegisters[0].offset == savedRegisters[1].offset + 8);
-    static_assert(savedRegisters[3].offset == offsetOfInstance + 8);
-#endif
-    static constexpr ptrdiff_t offsetOfNewTarget = offsetOfInstance - 8;
-    static_assert(!(saveAreaSize % 16) && -offsetOfNewTarget <= static_cast<ptrdiff_t>(saveAreaSize));
+    static constexpr PerCPUSpan<SavedRegister> savedRegisters { savedRegistersOnX86_64, savedRegistersOnARM64 };
+    static constexpr PerCPU<ptrdiff_t> offsetOfInstance { -48, -40 };
+    static constexpr PerCPU<unsigned> saveAreaSize { 64, 48 };
+    static_assert(savedRegistersOnARM64[0].offset == savedRegistersOnARM64[1].offset + 8);
+    static_assert(savedRegistersOnARM64[3].offset == offsetOfInstance.onARM64 + 8);
+    static constexpr PerCPU<ptrdiff_t> offsetOfNewTarget = offsetOfInstance - 8;
+    static_assert(!(saveAreaSize % 16) && -offsetOfNewTarget <= PerCPU<ptrdiff_t> { saveAreaSize });
 };
 
 } } // namespace JSC::AOT

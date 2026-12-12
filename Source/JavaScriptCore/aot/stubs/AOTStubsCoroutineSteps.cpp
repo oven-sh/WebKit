@@ -172,7 +172,7 @@ void generateStepAsyncGenerator(StubAssembler& jit)
         emitLateRefill(jit, *refill, isNotAllocatedHere);
         isNotAllocatedHere.link(&jit);
         jit.or32(TrustedImm32(consumerOfStepNeedsSavedFrame), consumer);
-        if constexpr (SavedFrame::preservedRegister != InvalidGPRReg)
+        if (SavedFrame::preservedRegister != InvalidGPRReg)
             jit.move(SavedFrame::preservedRegister, driver);
         else
             jit.move(TrustedImm32(0), driver);

@@ -39,16 +39,16 @@ void StubAssembler::loadRuntimePointer(Entry entry, GPRReg result)
 void StubAssembler::callOperation(Entry entry, GPRReg scratch)
 {
     RELEASE_ASSERT(scratch != assertionScratchGPR);
-#if CPU(X86_64)
-    recordCall(entry);
-    loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtimeTable)), scratch);
-    prepareCallOperation();
-    call(Address(scratch, offsetInRuntimeTable(entry)), OperationPtrTag);
-#else
-    loadOperation(entry, scratch);
-    prepareCallOperation();
-    call(scratch, OperationPtrTag);
-#endif
+    if (isX86_64()) {
+        recordCall(entry);
+        loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtimeTable)), scratch);
+        prepareCallOperation();
+        call(Address(scratch, offsetInRuntimeTable(entry)), OperationPtrTag);
+    } else {
+        loadOperation(entry, scratch);
+        prepareCallOperation();
+        call(scratch, OperationPtrTag);
+    }
 }
 
 void StubAssembler::prepareCallOperation()
@@ -135,7 +135,7 @@ void StubAssembler::loadCalledOperation(const CalledOperation& operation, GPRReg
 
 void StubAssembler::loadFirstArgument(OperationCall::FirstArgument firstArgument)
 {
-    constexpr GPRReg first = operationArgumentGPR(0);
+    const GPRReg first = operationArgumentGPR(0);
     switch (firstArgument) {
     case OperationCall::FirstArgument::Instance:
         move(instanceGPR, first);
@@ -151,12 +151,17 @@ void StubAssembler::loadFirstArgument(OperationCall::FirstArgument firstArgument
     }
 }
 
+void StubAssembler::callOperation(const OperationToCall& function)
+{
+    WTF::switchOn(function, [&](auto target) { call(target, OperationPtrTag); });
+}
+
 StubAssembler::OperationToCall StubAssembler::setUpOperationCall(const CalledOperation& operation, const OperationCall& operationCall)
 {
-    constexpr GPRReg second = operationArgumentGPR(1);
+    const GPRReg second = operationArgumentGPR(1);
     constexpr GPRReg third = operationArgumentGPR(2);
-    constexpr GPRReg fourth = operationArgumentGPR(3);
-    constexpr GPRReg fifth = operationArgumentGPR(4);
+    const GPRReg fourth = operationArgumentGPR(3);
+    const GPRReg fifth = operationArgumentGPR(4);
     const GPRReg function = reuseScratch(StubRegister::Operation);
     if (operationCall.fifthArgumentIn) {
         RELEASE_ASSERT(operationCall.secondArgumentIn != fifth && operationCall.thirdArgumentIn != fifth && operationCall.fourthArgumentIn != fifth);
@@ -182,38 +187,34 @@ StubAssembler::OperationToCall StubAssembler::setUpOperationCall(const CalledOpe
         move(TrustedImm32(static_cast<int32_t>(constant->value)), constant->argument);
     }
     loadFirstArgument(operationCall.firstArgument);
-#if CPU(X86_64)
-    return WTF::switchOn(operation,
-        [&](Entry entry) {
-            recordCall(entry);
-            loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtimeTable)), function);
-            return Address(function, offsetInRuntimeTable(entry));
-        },
-        [&](GPRReg offset) {
-            RELEASE_ASSERT(noOverlap(offset, operationArgumentGPR(0), operationArgumentGPR(1), operationArgumentGPR(2), operationArgumentGPR(3)));
-            m_recording.hasUnknownEffects = true;
+    if (isX86_64()) {
+        return WTF::switchOn(operation,
+            [&](Entry entry) {
+                recordCall(entry);
+                loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtimeTable)), function);
+                return Address(function, offsetInRuntimeTable(entry));
+            },
+            [&](GPRReg offset) {
+                RELEASE_ASSERT(noOverlap(offset, operationArgumentGPR(0), operationArgumentGPR(1), operationArgumentGPR(2), operationArgumentGPR(3)));
+                m_recording.hasUnknownEffects = true;
 #if ASSERT_ENABLED
-            static_assert(assertionScratchGPR == preservingCallImmediateGPR);
-            loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtimeTable)), function);
-            add64(offset, function);
-            return Address(function);
+                static_assert(holdsOnX86_64(assertionScratchGPR == preservingCallImmediateGPR));
+                loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtimeTable)), function);
+                add64(offset, function);
+                return Address(function);
 #else
-            recordClobber(offset);
-            add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtimeTable)), offset);
-            return Address(offset);
+                recordClobber(offset);
+                add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtimeTable)), offset);
+                return Address(offset);
 #endif
-        });
-#else
-    loadCalledOperation(operation, function);
-    return function;
-#endif
+            });
+    } else {
+        loadCalledOperation(operation, function);
+        return function;
+    }
 }
 
-#if CPU(X86_64)
-static constexpr GPRReg scratchAfterOperation = CCallHelpers::s_scratchRegister;
-#else
-static constexpr GPRReg scratchAfterOperation = ARM64Registers::x16;
-#endif
+static constexpr PerCPUGPR scratchAfterOperation { CCallHelpers::s_scratchRegister, ARM64Registers::x16 };
 
 void StubAssembler::emitOperationCallSavingNothing(const CalledOperation& operation, const OperationCall& operationCall, const ScopedLambda<void()>& beforeReturn)
 {
@@ -221,23 +222,21 @@ void StubAssembler::emitOperationCallSavingNothing(const CalledOperation& operat
     const bool callerIsStub = key().callerFrame() == CallerFrame::StubFrame;
     const OperationToCall function = setUpOperationCall(operation, operationCall);
     if (callerIsStub) {
-#if CPU(ARM64)
-        emitPushLinkRegister(*this);
-#else
-        subPtr(TrustedImm32(sizeof(CPURegister)), stackPointerRegister);
-#endif
+        if (isARM64())
+            emitPushLinkRegister(*this);
+        else
+            subPtr(TrustedImm32(sizeof(CPURegister)), stackPointerRegister);
     } else
         emitFunctionPrologue();
     prepareCallOperation();
-    call(function, OperationPtrTag);
+    callOperation(function);
     if (!callerIsStub)
         bindReturnLabel(StubFrameKind::ReturnsAfterOperation);
     if (callerIsStub) {
-#if CPU(ARM64)
-        emitPopLinkRegister(*this);
-#else
-        addPtr(TrustedImm32(sizeof(CPURegister)), stackPointerRegister);
-#endif
+        if (isARM64())
+            emitPopLinkRegister(*this);
+        else
+            addPtr(TrustedImm32(sizeof(CPURegister)), stackPointerRegister);
     } else
         emitFunctionEpilogueWithEmptyFrame();
     const bool polls = operationCall.pollsBeforeReturning && !callerIsStub;
@@ -286,7 +285,6 @@ void StubAssembler::emitOperationCallSavingNothing(const CalledOperation& operat
     pollBeforeReturningFromOperation(afterPoll);
 }
 
-#if CPU(X86_64)
 void StubAssembler::emitFramelessCallerEpilogue()
 {
     RELEASE_ASSERT(key().callerFrame() == CallerFrame::Frameless);
@@ -310,10 +308,10 @@ static void forEachFPRSavedAroundOperation(OperationCall::Saves saves, const Fun
     }
 }
 
-void StubAssembler::emitOperationCallSavingRegisters(const CalledOperation& operation, const OperationCall& operationCall, const ScopedLambda<void()>& beforeReturn)
+void StubAssembler::emitOperationCallSavingRegistersOnX86_64(const CalledOperation& operation, const OperationCall& operationCall, const ScopedLambda<void()>& beforeReturn)
 {
     RELEASE_ASSERT(key().callerFrame() != CallerFrame::Frameless);
-    constexpr GPRReg sp = stackPointerRegister;
+    constexpr GPRReg sp = stackPointerRegister.onX86_64;
     constexpr GPRReg scratch = s_scratchRegister;
     constexpr auto& saved = gprsSavedAroundOperation;
     constexpr unsigned numberOfGPRs = std::size(saved);
@@ -378,7 +376,7 @@ void StubAssembler::emitOperationCallSavingRegisters(const CalledOperation& oper
         }
         const OperationToCall function = setUpOperationCall(operation, operationCall);
         prepareCallOperation();
-        call(function, OperationPtrTag);
+        callOperation(function);
         bindReturnLabel(StubFrameKind::ReturnsAfterOperation);
     });
     const bool testsException = operationCall.checksException;
@@ -441,7 +439,7 @@ void StubAssembler::emitOperationCallSavingRegisters(const CalledOperation& oper
         hasNoException.link(this);
     pollBeforeReturningFromOperation(afterPoll);
 }
-#else
+
 void StubAssembler::emitFramelessCallerEpilogueAndReturn()
 {
     RELEASE_ASSERT(key().callerFrame() == CallerFrame::Frameless && m_savedRegisterStack.isEmpty());
@@ -449,10 +447,10 @@ void StubAssembler::emitFramelessCallerEpilogueAndReturn()
     emitPopFrameRecordAndReturnToOldLinkRegister(*this);
 }
 
-void StubAssembler::emitOperationCallSavingRegisters(const CalledOperation& operation, const OperationCall& operationCall, const ScopedLambda<void()>& beforeReturn)
+void StubAssembler::emitOperationCallSavingRegistersOnARM64(const CalledOperation& operation, const OperationCall& operationCall, const ScopedLambda<void()>& beforeReturn)
 {
     RELEASE_ASSERT(key().callerFrame() != CallerFrame::Frameless);
-    constexpr GPRReg sp = stackPointerRegister;
+    constexpr GPRReg sp = stackPointerRegister.onARM64;
     constexpr GPRReg scratch = ARM64Registers::x16;
     constexpr unsigned numberOfGPRs = 16;
     static_assert(GPRInfo::returnValueGPR == ARM64Registers::x0 && FPRInfo::returnValueFPR == ARM64Registers::q0);
@@ -499,7 +497,7 @@ void StubAssembler::emitOperationCallSavingRegisters(const CalledOperation& oper
         }
         const OperationToCall function = setUpOperationCall(operation, operationCall);
         prepareCallOperation();
-        call(function, OperationPtrTag);
+        callOperation(function);
         bindReturnLabel(StubFrameKind::ReturnsAfterOperation);
     });
     const bool testsException = operationCall.checksException;
@@ -557,7 +555,14 @@ void StubAssembler::emitOperationCallSavingRegisters(const CalledOperation& oper
         hasNoException.link(this);
     pollBeforeReturningFromOperation(afterPoll);
 }
-#endif
+
+void StubAssembler::emitOperationCallSavingRegisters(const CalledOperation& operation, const OperationCall& operationCall, const ScopedLambda<void()>& beforeReturn)
+{
+    if (isX86_64())
+        emitOperationCallSavingRegistersOnX86_64(operation, operationCall, beforeReturn);
+    else
+        emitOperationCallSavingRegistersOnARM64(operation, operationCall, beforeReturn);
+}
 
 void StubAssembler::emitOperationTailCall(const CalledOperation& operation, OperationCall::FirstArgument firstArgument)
 {
@@ -566,7 +571,7 @@ void StubAssembler::emitOperationTailCall(const CalledOperation& operation, Oper
         callOperationAndReturn(*entry, { .firstArgument = firstArgument, .checksException = false });
         return;
     }
-    constexpr GPRReg function = gprOf(StubRegister::Operation);
+    const GPRReg function = gprOf(StubRegister::Operation);
     loadFirstArgument(firstArgument);
     loadCalledOperation(operation, function);
     farJump(function, OperationPtrTag);

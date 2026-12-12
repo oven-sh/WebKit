@@ -155,9 +155,9 @@ static void* chooseAddressForCode(size_t size)
     static constexpr uintptr_t lowestRandomAddress = 64 * GB;
 #endif
     static constexpr uintptr_t highestRandomAddress = 124 * 1024 * GB;
-    uintptr_t numberOfSlots = (highestRandomAddress - lowestRandomAddress - size) / imagePageSize;
+    uintptr_t numberOfSlots = (highestRandomAddress - lowestRandomAddress - size) / imagePageSizeOfThisRuntime;
     if (!isAddressRandomizationDisabled())
-        return std::bit_cast<void*>(lowestRandomAddress + cryptographicallyRandomNumber<uint64_t>() % numberOfSlots * imagePageSize);
+        return std::bit_cast<void*>(lowestRandomAddress + cryptographicallyRandomNumber<uint64_t>() % numberOfSlots * imagePageSizeOfThisRuntime);
 #else
     UNUSED_PARAM(size);
 #endif
@@ -314,7 +314,7 @@ static constexpr bool isOnPageBoundaries(uint64_t position, size_t codeOffset, s
 {
     return !(position % pageSize) && !(codeOffset % pageSize) && !(imageSize % pageSize);
 }
-static_assert(isOnPageBoundaries(3 * AOT::imagePageSize, AOT::imagePageSize, 5 * AOT::imagePageSize, CeilingOnPageSize));
+static_assert(isOnPageBoundaries(3 * AOT::imagePageSizeOfThisRuntime, AOT::imagePageSizeOfThisRuntime, 5 * AOT::imagePageSizeOfThisRuntime, CeilingOnPageSize));
 
 #if !OS(LINUX)
 static const void* protectLoadedSection(std::span<const uint8_t> executableCode)

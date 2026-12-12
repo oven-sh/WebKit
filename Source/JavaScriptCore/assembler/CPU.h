@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "TargetCPU.h"
 #include "JSExportMacros.h"
 #include <wtf/NumberOfCores.h>
 #include <wtf/StdIntExtras.h>
@@ -33,6 +34,7 @@ namespace JSC {
 
 using UCPUStrictInt32 = UCPURegister;
 
+namespace ThisCPU {
 constexpr bool isARM64()
 {
 #if CPU(ARM64)
@@ -40,6 +42,7 @@ constexpr bool isARM64()
 #else
     return false;
 #endif
+}
 }
 
 constexpr bool isARM64E()
@@ -78,6 +81,7 @@ constexpr bool isARM64E_FPAC() { return false; }
 constexpr bool isARM64_SHA3() { return false; }
 #endif
 
+namespace ThisCPU {
 constexpr bool isX86()
 {
 #if CPU(X86_64) || CPU(X86)
@@ -86,7 +90,9 @@ constexpr bool isX86()
     return false;
 #endif
 }
+}
 
+namespace ThisCPU {
 constexpr bool isX86_64()
 {
 #if CPU(X86_64)
@@ -94,6 +100,7 @@ constexpr bool isX86_64()
 #else
     return false;
 #endif
+}
 }
 
 #if CPU(X86_64)
@@ -172,6 +179,7 @@ static constexpr unsigned numberOfCoreCategories = 3;
 int32_t hwNumberOfCores(CoreCategory);
 #endif
 
+namespace ThisCPU {
 constexpr size_t prologueStackPointerDelta()
 {
 #if ENABLE(C_LOOP)
@@ -187,9 +195,24 @@ constexpr size_t prologueStackPointerDelta()
 #error unsupported architectures
 #endif
 }
+}
 
 #define JSC_CACHE_LINE_SIZE 64
 #define JSC_CACHE_LINE_ALIGNED alignas(JSC_CACHE_LINE_SIZE)
+
+#if JSC_COMPILES_FOR_THIS_CPU
+using ThisCPU::isARM64;
+using ThisCPU::isX86;
+using ThisCPU::isX86_64;
+using ThisCPU::prologueStackPointerDelta;
+#endif
+
+namespace OtherCPU {
+constexpr bool isARM64() { return !ThisCPU::isARM64(); }
+constexpr bool isX86() { return !ThisCPU::isX86(); }
+constexpr bool isX86_64() { return !ThisCPU::isX86_64(); }
+constexpr size_t prologueStackPointerDelta() { return (isARM64() ? 2 : 1) * sizeof(CPURegister); }
+}
 
 } // namespace JSC
 

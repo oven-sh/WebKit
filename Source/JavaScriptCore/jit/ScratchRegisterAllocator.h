@@ -32,6 +32,8 @@
 #include "FPRInfo.h"
 #include "RegisterSet.h"
 
+#include "TargetCPUBegin.h"
+
 namespace JSC {
 
 class AssemblyHelpers;
@@ -99,5 +101,7 @@ private:
 };
 
 } // namespace JSC
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(CODE_GENERATION)

@@ -119,10 +119,10 @@ void callLeafLookup(StubAssembler& jit, Entry entry, GPRReg second, std::optiona
     if (descriptorOf(jit.key().family()).clobbers == StubClobbers::ClobbersOnlyScratch) {
         jit.move(base, baseAfterCall);
         jit.emitFunctionPrologue();
-#if CPU(X86_64)
-        jit.andPtr(TrustedImm32(-static_cast<int32_t>(stackAlignmentBytes())), CCallHelpers::stackPointerRegister);
-        jit.subPtr(TrustedImm32(sizeof(CPURegister)), CCallHelpers::stackPointerRegister);
-#endif
+        if (isX86_64()) {
+            jit.andPtr(TrustedImm32(-static_cast<int32_t>(stackAlignmentBytes())), CCallHelpers::stackPointerRegister);
+            jit.subPtr(TrustedImm32(sizeof(CPURegister)), CCallHelpers::stackPointerRegister);
+        }
         jit.preservingRegistersClobberedBy(StubCallee::Operation, true, lostAnyway, [&](unsigned) {
             emitLeafLookupCall(jit, entry, base, second, value);
         });
@@ -132,31 +132,31 @@ void callLeafLookup(StubAssembler& jit, Entry entry, GPRReg second, std::optiona
 
     const GPRReg key = jit.operand(1);
     jit.emitFunctionPrologue();
-#if CPU(ARM64)
-    jit.pushPair(base, key);
-    if (value)
-        jit.pushPair(*value, *value);
-#else
-    jit.push(base);
-    jit.push(key);
-    if (value) {
-        jit.push(*value);
-        jit.push(*value);
+    if (isARM64()) {
+        jit.pushPair(base, key);
+        if (value)
+            jit.pushPair(*value, *value);
+    } else {
+        jit.push(base);
+        jit.push(key);
+        if (value) {
+            jit.push(*value);
+            jit.push(*value);
+        }
     }
-#endif
     emitLeafLookupCall(jit, entry, base, second, value);
-#if CPU(ARM64)
-    if (value)
-        jit.popPair(*value, jit.reuseScratch(StubRegister::A3));
-    jit.popPair(baseAfterCall, key);
-#else
-    if (value) {
-        jit.pop(*value);
-        jit.pop(*value);
+    if (isARM64()) {
+        if (value)
+            jit.popPair(*value, jit.reuseScratch(StubRegister::A3));
+        jit.popPair(baseAfterCall, key);
+    } else {
+        if (value) {
+            jit.pop(*value);
+            jit.pop(*value);
+        }
+        jit.pop(key);
+        jit.pop(baseAfterCall);
     }
-    jit.pop(key);
-    jit.pop(baseAfterCall);
-#endif
     jit.emitFunctionEpilogueWithEmptyFrame();
 }
 
@@ -320,28 +320,21 @@ static constexpr int32_t offsetOfKeyedValuePlacesFor(SlotAccess access)
     return static_cast<int32_t>(InstanceLayout::offsetOfKeyedValuePlaces + KeyedValuePlace::offsetOfFirst(access));
 }
 
-#if CPU(X86_64)
-static BaseIndex inKeyedValuePlace(GPRReg place, SlotAccess access, ptrdiff_t offset)
+static PlaceOperand inKeyedValuePlace(GPRReg place, SlotAccess access, ptrdiff_t offset)
 {
-    return BaseIndex(instanceGPR, place, CCallHelpers::TimesOne, static_cast<int32_t>(offsetOfKeyedValuePlacesFor(access) + offset));
+    if (isX86_64())
+        return { instanceGPR, place, CCallHelpers::TimesOne, static_cast<int32_t>(offsetOfKeyedValuePlacesFor(access) + offset) };
+    return PlaceOperand::at(place, static_cast<int32_t>(offset));
 }
-#else
-static Address inKeyedValuePlace(GPRReg place, SlotAccess, ptrdiff_t offset)
-{
-    return Address(place, static_cast<int32_t>(offset));
-}
-#endif
 
 static void locateKeyedValuePlace(StubAssembler& jit, SlotAccess access, GPRReg key, GPRReg structureID, GPRReg place)
 {
     jit.add32(key, structureID, place);
     jit.and32(TrustedImm32(static_cast<int32_t>(KeyedValuePlace::offsetMask)), place);
-#if !CPU(X86_64)
-    jit.addPtr(instanceGPR, place);
-    jit.addPtr(TrustedImm32(offsetOfKeyedValuePlacesFor(access)), place);
-#else
-    UNUSED_PARAM(access);
-#endif
+    if (isARM64()) {
+        jit.addPtr(instanceGPR, place);
+        jit.addPtr(TrustedImm32(offsetOfKeyedValuePlacesFor(access)), place);
+    }
 }
 
 static Jump findKeyedValuePlace(StubAssembler& jit, SlotAccess access, const KeyedProbeRegisters& registers, GPRReg wordIndex, JumpList& isNotFound, std::optional<StubKey> entryAtPlace = std::nullopt)
@@ -625,17 +618,12 @@ static void storeExtraPropertyByPlaceAndReturn(StubAssembler& jit, const KeyedPr
 static constexpr ptrdiff_t offsetOfStructureIDAfterAddition = RestOfPlaceForStores::distanceFromPlace + OBJECT_OFFSETOF(RestOfPlaceForStores, structureIDAfterAddition);
 static constexpr ptrdiff_t offsetOfTypeOfField = RestOfPlaceForStores::distanceFromPlace + OBJECT_OFFSETOF(RestOfPlaceForStores, typeOfField);
 
-#if CPU(X86_64)
-static BaseIndex inAcceptedKind(GPRReg entry, ptrdiff_t offset)
+static PlaceOperand inAcceptedKind(GPRReg entry, ptrdiff_t offset)
 {
-    return BaseIndex(instanceGPR, entry, CCallHelpers::TimesEight, static_cast<int32_t>(Instance::offsetOfAcceptedKindsOfValues + offset));
+    if (isX86_64())
+        return { instanceGPR, entry, CCallHelpers::TimesEight, static_cast<int32_t>(Instance::offsetOfAcceptedKindsOfValues + offset) };
+    return PlaceOperand::at(entry, static_cast<int32_t>(offset));
 }
-#else
-static Address inAcceptedKind(GPRReg entry, ptrdiff_t offset)
-{
-    return Address(entry, static_cast<int32_t>(offset));
-}
-#endif
 
 static_assert(sizeof(Structure) >= 1u << AcceptedKindOfValue::structureIDShift);
 static_assert(sizeof(AcceptedKindOfValue) == 1u << CCallHelpers::TimesEight);
@@ -749,10 +737,10 @@ static void locateAcceptedKind(StubAssembler& jit, GPRReg value, GPRReg type, GP
     hasKind.link(&jit);
     jit.add32(type, kind, entry);
     jit.and32(TrustedImm32(static_cast<int32_t>(AcceptedKindOfValue::indexMask)), entry);
-#if !CPU(X86_64)
-    jit.getEffectiveAddress(BaseIndex(instanceGPR, entry, CCallHelpers::TimesEight), entry);
-    jit.addPtr(TrustedImm32(static_cast<int32_t>(Instance::offsetOfAcceptedKindsOfValues)), entry);
-#endif
+    if (isARM64()) {
+        jit.getEffectiveAddress(BaseIndex(instanceGPR, entry, CCallHelpers::TimesEight), entry);
+        jit.addPtr(TrustedImm32(static_cast<int32_t>(Instance::offsetOfAcceptedKindsOfValues)), entry);
+    }
 }
 
 static void notePlaceCopiedFromSlot(StubAssembler& jit)
@@ -947,7 +935,7 @@ static void loadWordsOfRope(StubAssembler& jit, const KeyedProbeRegisters& regis
     const GPRReg first = registers.header;
     const GPRReg last = registers.payload;
     RELEASE_ASSERT(noOverlap(rope, source, target, length, first, last, instanceGPR));
-    constexpr GPRReg stackPointer = CCallHelpers::stackPointerRegister;
+    const GPRReg stackPointer = CCallHelpers::stackPointerRegister;
     constexpr int32_t sizeOfText = 16;
     static_assert(NameOfText::maxLength == sizeOfText && !(sizeOfText % stackAlignmentBytes()));
 
@@ -1529,56 +1517,64 @@ void generateGetByValOfKeyOfPair(StubAssembler& jit)
         asksTables.append(fieldIsNotRead.cannot);
     };
 
-#if CPU(X86_64)
-    constexpr int32_t displacementUnderLowerBit = INT32_MIN;
-    constexpr int32_t displacementOfNarrowReference = -2 * static_cast<int32_t>(StringKeyCache::KeyOfPair::isNarrowReference);
-    jit.add32(slot, slot);
-    Jump isNoInteger(jit.m_assembler.jCC(X86Assembler::ConditionC));
-    Jump isOptionalInt32(jit.m_assembler.jCC(X86Assembler::ConditionS));
-#else
-    constexpr int32_t displacementUnderLowerBit = 0;
-    constexpr int32_t displacementOfNarrowReference = 0;
-    Jump isNoInteger = jit.branchTest32(CCallHelpers::NonZero, slot, marks(1u << 31));
-    Jump isOptionalInt32 = jit.branchTest32(CCallHelpers::NonZero, slot, marks(1u << 30));
-    jit.lshift32(TrustedImm32(1), slot);
-#endif
+    int32_t displacementUnderLowerBit = 0;
+    int32_t displacementOfNarrowReference = 0;
+    Jump isNoInteger;
+    Jump isOptionalInt32;
+    if (isX86_64()) {
+        displacementUnderLowerBit = INT32_MIN;
+        displacementOfNarrowReference = -2 * static_cast<int32_t>(StringKeyCache::KeyOfPair::isNarrowReference);
+        jit.add32(slot, slot);
+        isNoInteger = Jump(jit.x86Assembler().jCC(X86Assembler::ConditionC));
+        isOptionalInt32 = Jump(jit.x86Assembler().jCC(X86Assembler::ConditionS));
+    } else {
+        displacementUnderLowerBit = 0;
+        displacementOfNarrowReference = 0;
+        isNoInteger = jit.branchTest32(CCallHelpers::NonZero, slot, marks(1u << 31));
+        isOptionalInt32 = jit.branchTest32(CCallHelpers::NonZero, slot, marks(1u << 30));
+        jit.lshift32(TrustedImm32(1), slot);
+    }
     readKnownFieldAndReturn(SlotRepresentation::Int32, 0);
 
     isOptionalInt32.link(&jit);
-#if !CPU(X86_64)
-    jit.lshift32(TrustedImm32(2), slot);
-    jit.urshift32(TrustedImm32(1), slot);
-#endif
+    if (isARM64()) {
+        jit.lshift32(TrustedImm32(2), slot);
+        jit.urshift32(TrustedImm32(1), slot);
+    }
     readKnownFieldAndReturn(SlotRepresentation::OptionalInt32, displacementUnderLowerBit);
 
     isNoInteger.link(&jit);
-#if CPU(X86_64)
-    Jump isOther(jit.m_assembler.jCC(X86Assembler::ConditionS));
-    Jump isNarrowReference = jit.branchTest32(CCallHelpers::NonZero, slot, marks(2 * StringKeyCache::KeyOfPair::isNarrowReference));
-#else
-    Jump isOther = jit.branchTest32(CCallHelpers::NonZero, slot, marks(1u << 30));
-    Jump isNarrowReference = jit.branchTest32(CCallHelpers::NonZero, slot, marks(StringKeyCache::KeyOfPair::isNarrowReference));
-    jit.lshift32(TrustedImm32(1), slot);
-#endif
+    Jump isOther;
+    Jump isNarrowReference;
+    if (isX86_64()) {
+        isOther = Jump(jit.x86Assembler().jCC(X86Assembler::ConditionS));
+        isNarrowReference = jit.branchTest32(CCallHelpers::NonZero, slot, marks(2 * StringKeyCache::KeyOfPair::isNarrowReference));
+    } else {
+        isOther = jit.branchTest32(CCallHelpers::NonZero, slot, marks(1u << 30));
+        isNarrowReference = jit.branchTest32(CCallHelpers::NonZero, slot, marks(StringKeyCache::KeyOfPair::isNarrowReference));
+        jit.lshift32(TrustedImm32(1), slot);
+    }
     readKnownFieldAndReturn(SlotRepresentation::JSValue, 0);
 
     isNarrowReference.link(&jit);
-#if !CPU(X86_64)
-    jit.urshift32(TrustedImm32(1), slot);
-    jit.lshift32(TrustedImm32(2), slot);
-#endif
+    if (isARM64()) {
+        jit.urshift32(TrustedImm32(1), slot);
+        jit.lshift32(TrustedImm32(2), slot);
+    }
     readKnownFieldAndReturn(SlotRepresentation::OptionalCell32, displacementOfNarrowReference);
 
     isOther.link(&jit);
-#if CPU(X86_64)
-    jit.lshift32(TrustedImm32(2), slot);
-    Jump isAbsenceOrExtraProperty(jit.m_assembler.jCC(X86Assembler::ConditionC));
-    Jump isValueOutOfLine(jit.m_assembler.jCC(X86Assembler::ConditionS));
-#else
-    Jump isAbsenceOrExtraProperty = jit.branchTest32(CCallHelpers::NonZero, slot, marks(1u << 29));
-    jit.lshift32(TrustedImm32(3), slot);
-    Jump isValueOutOfLine = jit.branchTest32(CCallHelpers::Signed, slot);
-#endif
+    Jump isAbsenceOrExtraProperty;
+    Jump isValueOutOfLine;
+    if (isX86_64()) {
+        jit.lshift32(TrustedImm32(2), slot);
+        isAbsenceOrExtraProperty = Jump(jit.x86Assembler().jCC(X86Assembler::ConditionC));
+        isValueOutOfLine = Jump(jit.x86Assembler().jCC(X86Assembler::ConditionS));
+    } else {
+        isAbsenceOrExtraProperty = jit.branchTest32(CCallHelpers::NonZero, slot, marks(1u << 29));
+        jit.lshift32(TrustedImm32(3), slot);
+        isValueOutOfLine = jit.branchTest32(CCallHelpers::Signed, slot);
+    }
     FieldReadExits fieldIsNotRead;
     jit.urshift32(TrustedImm32(3 + StringKeyCache::KeyOfPair::bitsOfRepresentation), slot);
     jit.addPtr(base, slot);
@@ -1599,11 +1595,11 @@ void generateGetByValOfKeyOfPair(StubAssembler& jit)
     jit.returnToCaller();
 
     isAbsenceOrExtraProperty.link(&jit);
-#if CPU(X86_64)
-    Jump isExtraProperty(jit.m_assembler.jCC(X86Assembler::ConditionS));
-#else
-    Jump isExtraProperty = jit.branchTest32(CCallHelpers::NonZero, slot, marks(1u << 28));
-#endif
+    Jump isExtraProperty;
+    if (isX86_64())
+        isExtraProperty = Jump(jit.x86Assembler().jCC(X86Assembler::ConditionS));
+    else
+        isExtraProperty = jit.branchTest32(CCallHelpers::NonZero, slot, marks(1u << 28));
     jit.load32(Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.timesAbsencesWereForgotten)), header);
     jit.xor32(inPair(OBJECT_OFFSETOF(StringKeyCache::KeyOfPair, slotOfPlace)), header);
     Jump absenceIsForgotten = jit.branchTest32(CCallHelpers::NonZero, header, marks(StringKeyCache::KeyOfPair::maskBelowOtherRead));
@@ -1628,15 +1624,15 @@ void generateGetByValOfKeyOfPair(StubAssembler& jit)
     JumpList readsAtPlace;
     Jump hasNoPlaceYet = jit.branch32(CCallHelpers::Equal, inPair(OBJECT_OFFSETOF(StringKeyCache::KeyOfPair, structureIDOfPlace)), TrustedImm32(0));
     constexpr int32_t offsetOfMisses = AOT_INSTANCE_OFFSET(propertyCaches.missesOfPlacesOfPairs);
-#if CPU(X86_64)
-    jit.m_assembler.addb_im(StringKeyCache::KeyOfPair::stepOfMisses, offsetOfMisses, instanceGPR);
-    readsAtPlace.append(Jump(jit.m_assembler.jCC(X86Assembler::ConditionNC)));
-#else
-    jit.load8(Address(instanceGPR, offsetOfMisses), scratch);
-    jit.add32(TrustedImm32(StringKeyCache::KeyOfPair::stepOfMisses), scratch);
-    jit.store8(scratch, Address(instanceGPR, offsetOfMisses));
-    readsAtPlace.append(jit.branchTest32(CCallHelpers::Zero, scratch, TrustedImm32(UINT8_MAX + 1)));
-#endif
+    if (isX86_64()) {
+        jit.x86Assembler().addb_im(StringKeyCache::KeyOfPair::stepOfMisses, offsetOfMisses, instanceGPR);
+        readsAtPlace.append(Jump(jit.x86Assembler().jCC(X86Assembler::ConditionNC)));
+    } else {
+        jit.load8(Address(instanceGPR, offsetOfMisses), scratch);
+        jit.add32(TrustedImm32(StringKeyCache::KeyOfPair::stepOfMisses), scratch);
+        jit.store8(scratch, Address(instanceGPR, offsetOfMisses));
+        readsAtPlace.append(jit.branchTest32(CCallHelpers::Zero, scratch, TrustedImm32(UINT8_MAX + 1)));
+    }
     hasNoPlaceYet.link(&jit);
     const GPRReg kind = header;
     jit.load32(inKeyedValuePlace(registers.entry, SlotAccess::Read, OBJECT_OFFSETOF(KeyedValuePlace, structureID)), kind);
@@ -2448,7 +2444,7 @@ void generatePutByValCached(StubAssembler& jit)
 
 void generateReflectSet(StubAssembler& jit)
 {
-    constexpr GPRReg stackPointer = CCallHelpers::stackPointerRegister;
+    const GPRReg stackPointer = CCallHelpers::stackPointerRegister;
     const KeyedProbeRegisters registers = allocateKeyedProbeRegisters(jit);
     const GPRReg base = registers.base;
     const GPRReg key = registers.key;

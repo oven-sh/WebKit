@@ -27,7 +27,7 @@
 #include "AirOptimizePairedLoadStore.h"
 
 #if ENABLE(B3_JIT)
-#if CPU(ARM64)
+#if JSC_KNOWS_ARM64
 
 #include "AirArgInlines.h"
 #include "AirCode.h"
@@ -130,13 +130,13 @@ static bool tryStorePair(Code& code, BasicBlock* block, unsigned current, Inst& 
                     return argRange.overlaps(instRange);
                 }
 
-                if ((argBase == Tmp(CCallHelpers::stackPointerRegister) || argBase == Tmp(GPRInfo::callFrameRegister)) && (inst.args()[1].base() == Tmp(CCallHelpers::stackPointerRegister) || inst.args()[1].base() == Tmp(GPRInfo::callFrameRegister))) {
+                if ((argBase == Tmp(B3Target::stackPointerRegister()) || argBase == Tmp(B3Target::callFrameRegister())) && (inst.args()[1].base() == Tmp(B3Target::stackPointerRegister()) || inst.args()[1].base() == Tmp(B3Target::callFrameRegister()))) {
                     int64_t instOffsetFromFP = instOffset;
-                    if (inst.args()[1].base() == Tmp(CCallHelpers::stackPointerRegister))
+                    if (inst.args()[1].base() == Tmp(B3Target::stackPointerRegister()))
                         instOffsetFromFP = instOffset - bytesBelowFrameRecord;
 
                     int64_t argOffsetFromFP = argOffset;
-                    if (argBase == Tmp(CCallHelpers::stackPointerRegister))
+                    if (argBase == Tmp(B3Target::stackPointerRegister()))
                         argOffsetFromFP = argOffset - bytesBelowFrameRecord;
 
                     Range<int64_t> argRange(argOffsetFromFP, argOffsetFromFP + bytesForWidth(argWidth));
@@ -238,19 +238,19 @@ static bool tryStorePair(Code& code, BasicBlock* block, unsigned current, Inst& 
 
         // Because str pimm only takes unsigned offset, we tend to pick stackPointerRegister based offsetting.
         // But it is possible that framePointerRegister based offsetting can offer a benefit here.
-        if (frameIsSetUp && target.args()[1].base() == Tmp(CCallHelpers::stackPointerRegister)) {
+        if (frameIsSetUp && target.args()[1].base() == Tmp(B3Target::stackPointerRegister())) {
             int64_t instOffsetFromFP = instOffset - bytesBelowFrameRecord;
             int64_t targetOffsetFromFP = targetOffset - bytesBelowFrameRecord;
 
             if (isValidOffset(instOffsetFromFP) && targetOffsetFromFP == (instOffsetFromFP + bytesForWidth(instWidth))) {
-                Inst newInst(pairOpcode, target.origin, inst.args()[0], target.args()[0], Arg::addr(Air::Tmp(GPRInfo::callFrameRegister), static_cast<int32_t>(instOffsetFromFP)));
+                Inst newInst(pairOpcode, target.origin, inst.args()[0], target.args()[0], Arg::addr(Air::Tmp(B3Target::callFrameRegister()), static_cast<int32_t>(instOffsetFromFP)));
                 logFound(newInst);
                 target = newInst;
                 return true;
             }
 
             if (isValidOffset(targetOffsetFromFP) && (targetOffsetFromFP + bytesForWidth(instWidth)) == instOffsetFromFP) {
-                Inst newInst(pairOpcode, target.origin, target.args()[0], inst.args()[0], Arg::addr(Air::Tmp(GPRInfo::callFrameRegister), static_cast<int32_t>(targetOffsetFromFP)));
+                Inst newInst(pairOpcode, target.origin, target.args()[0], inst.args()[0], Arg::addr(Air::Tmp(B3Target::callFrameRegister()), static_cast<int32_t>(targetOffsetFromFP)));
                 logFound(newInst);
                 target = newInst;
                 return true;
@@ -271,11 +271,11 @@ static bool tryLoadPair(Code& code, BasicBlock* block, unsigned current, Inst& i
     if (loaded == base)
         return false;
     auto isFrameRegister = [](Tmp tmp) {
-        return tmp == Tmp(CCallHelpers::stackPointerRegister) || tmp == Tmp(GPRInfo::callFrameRegister);
+        return tmp == Tmp(B3Target::stackPointerRegister()) || tmp == Tmp(B3Target::callFrameRegister());
     };
     int64_t bytesBelowFrameRecord = code.bytesBelowFrameRecord();
     auto fromFP = [&](Tmp tmp, int64_t offset) {
-        return tmp == Tmp(CCallHelpers::stackPointerRegister) ? offset - bytesBelowFrameRecord : offset;
+        return tmp == Tmp(B3Target::stackPointerRegister()) ? offset - bytesBelowFrameRecord : offset;
     };
     auto mayOverlap = [&](const Arg& arg, Width width) {
         if (code.proc().policy().validation.ignoresWritesBetweenPairedLoads) [[unlikely]]
@@ -360,7 +360,7 @@ bool optimizePairedLoadStore(Code& code)
                 if ((inst.args()[0].isGPTmp() || inst.args()[0].isZeroReg()) && inst.args()[1].isAddr()) {
                     // sp & fp slot usage is, in particular, different for call args and spills.
                     // We would like to do stp merging only for spills.
-                    if ((inst.args()[1].base() == Tmp(CCallHelpers::stackPointerRegister) || inst.args()[1].base() == Tmp(CCallHelpers::framePointerRegister)) && !inst.kind.spill && !pairsMemoryAccesses)
+                    if ((inst.args()[1].base() == Tmp(B3Target::stackPointerRegister()) || inst.args()[1].base() == Tmp(B3Target::callFrameRegister())) && !inst.kind.spill && !pairsMemoryAccesses)
                         continue;
                     if (tryStorePair(code, block, index, inst, frameIsSetUp)) {
                         block->at(index) = Inst();
@@ -394,5 +394,5 @@ bool optimizePairedLoadStore(Code& code)
 
 } } } // namespace JSC::B3::Air
 
-#endif // CPU(ARM64)
+#endif // JSC_KNOWS_ARM64
 #endif // ENABLE(B3_JIT)

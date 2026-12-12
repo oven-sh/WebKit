@@ -70,6 +70,9 @@ public:
     // wasmSmallPartialCompileLimit bytes.
     bool hasWorkForSeveralThreads() const { return hasWork() && !hasCodeInImage() && m_moduleInformation->totalFunctionSize() >= Options::wasmSmallPartialCompileLimit(); }
 
+    // BBQ takes the size of its frames from the callees of the plan. With the convention of another processor they must not run.
+    void setConventionOfCallees(const WasmCallingConvention& convention) { m_conventionOfCallees = &convention; }
+
     bool didReceiveFunctionData(FunctionCodeIndex, const FunctionData&) final;
 
     void compileFunction(FunctionCodeIndex functionIndex) final;
@@ -86,6 +89,7 @@ private:
     Vector<std::unique_ptr<FunctionIPIntMetadataGenerator>> m_wasmInternalFunctions;
     RefPtr<IPIntCallees> m_ipintCallees;
     const ModuleInImage* m_moduleInImage { nullptr };
+    const WasmCallingConvention* m_conventionOfCallees { &wasmCallingConvention() };
     bool m_calleesAlreadyRegistered { false };
 };
 

@@ -56,7 +56,7 @@ StubSignature signatureOfCallFromArgumentListFrameWithWords(StubKey key) { retur
 
 void emitLoadArgumentRegistersFromList(StubAssembler& jit, const ArgumentList& list, unsigned firstRegister)
 {
-    std::array<Jump, numberOfArgumentGPRs> noMoreArguments;
+    std::array<Jump, maxNumberOfArgumentGPRs> noMoreArguments;
     for (unsigned i = firstRegister; i < numberOfArgumentGPRs; ++i) {
         ASSERT(noOverlap(argumentGPR(i), list.count, list.words));
         noMoreArguments[i] = jit.branch32(CCallHelpers::BelowOrEqual, list.count, TrustedImm32(i - firstRegister));
@@ -88,17 +88,17 @@ static void emitCallValueFromArgumentListFrame(StubAssembler& jit)
 void emitCopyFromLastWord(StubAssembler& jit, Address source, Address destination, GPRReg index, GPRReg word)
 {
     Label previous = jit.label();
-#if CPU(X86_64)
-    constexpr int32_t offsetOfPreviousWord = -static_cast<int32_t>(sizeof(Register));
-    jit.load64(source.withOffset(offsetOfPreviousWord).indexedBy(index, CCallHelpers::TimesEight), word);
-    jit.store64(word, destination.withOffset(offsetOfPreviousWord).indexedBy(index, CCallHelpers::TimesEight));
-    jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(1), index).linkTo(previous, &jit);
-#else
-    jit.sub32(TrustedImm32(1), index);
-    jit.load64(source.indexedBy(index, CCallHelpers::TimesEight), word);
-    jit.store64(word, destination.indexedBy(index, CCallHelpers::TimesEight));
-    jit.branchTest32(CCallHelpers::NonZero, index).linkTo(previous, &jit);
-#endif
+    if (isX86_64()) {
+        constexpr int32_t offsetOfPreviousWord = -static_cast<int32_t>(sizeof(Register));
+        jit.load64(source.withOffset(offsetOfPreviousWord).indexedBy(index, CCallHelpers::TimesEight), word);
+        jit.store64(word, destination.withOffset(offsetOfPreviousWord).indexedBy(index, CCallHelpers::TimesEight));
+        jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(1), index).linkTo(previous, &jit);
+    } else {
+        jit.sub32(TrustedImm32(1), index);
+        jit.load64(source.indexedBy(index, CCallHelpers::TimesEight), word);
+        jit.store64(word, destination.indexedBy(index, CCallHelpers::TimesEight));
+        jit.branchTest32(CCallHelpers::NonZero, index).linkTo(previous, &jit);
+    }
 }
 
 void emitCopyFromFirstWord(StubAssembler& jit, GPRReg source, GPRReg destination, GPRReg count, GPRReg index, GPRReg word)
@@ -153,7 +153,7 @@ void generateConstructWithArray(StubAssembler& jit)
     isContiguous.link(&jit);
 
     JumpList didLoadRegisters;
-    std::array<JumpList, numberOfArgumentGPRs> isPastLength;
+    std::array<JumpList, maxNumberOfArgumentGPRs> isPastLength;
     for (unsigned i = 1; i < numberOfArgumentGPRs; ++i) {
         isPastLength[i].append(jit.branch32(CCallHelpers::Below, countGPR, TrustedImm32(i)));
         jit.load64(Address(storage, (i - 1) * sizeof(EncodedJSValue)), argumentGPR(i));
@@ -207,12 +207,12 @@ void generateTailCallWithList(StubAssembler& jit)
     const GPRReg frame = registers.scratch;
     const GPRReg destination = registers.word;
     const GPRReg callerFrame = jit.allocateScratch(StubRegister::T14);
-#if CPU(X86_64)
-    constexpr GPRReg returnPC = CCallHelpers::s_scratchRegister;
-    jit.recordClobbers(RegisterSet::macroClobberedGPRs());
-#else
-    const GPRReg returnPC = registers.target;
-#endif
+    GPRReg returnPC = InvalidGPRReg;
+    if (isX86_64()) {
+        returnPC = CCallHelpers::s_scratchRegister;
+        jit.recordClobbers(TargetRegisters::macroClobberedGPRs());
+    } else
+        returnPC = registers.target;
     ASSERT(noOverlap(calleeGPR, thisGPR, countGPR, count, list, bytesAboveFrameRecord, frame, destination, callerFrame, returnPC));
 
     jit.move(fp, frame);
@@ -327,7 +327,7 @@ void generateCallWithArray(StubAssembler& jit)
     Jump isContiguous = jit.branch32(CCallHelpers::Equal, mode, TrustedImm32(ContiguousShape));
     Jump hasInt32Shape = jit.branch32(CCallHelpers::Equal, mode, TrustedImm32(Int32Shape));
     isReadByOperation.append(jit.branch32(CCallHelpers::NotEqual, mode, TrustedImm32(UndecidedShape)));
-    std::array<JumpList, numberOfArgumentGPRs> isPastLength;
+    std::array<JumpList, maxNumberOfArgumentGPRs> isPastLength;
     isPastLength[0].append(jit.jump());
     hasInt32Shape.link(&jit);
     isContiguous.link(&jit);
@@ -436,7 +436,7 @@ void generateCallWithWordsAndArray(StubAssembler& jit)
     JumpList slowPath;
     JumpList doesNotFitOnStack;
     JumpList hasArguments;
-    std::array<JumpList, numberOfArgumentGPRs> isPastLength;
+    std::array<JumpList, maxNumberOfArgumentGPRs> isPastLength;
 
     auto loadElement = [&](auto address, bool holdsDoubles, GPRReg result) {
         if (holdsDoubles) {

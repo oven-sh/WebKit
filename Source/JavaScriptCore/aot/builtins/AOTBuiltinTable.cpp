@@ -75,7 +75,7 @@ const BuiltinTable& BuiltinTable::singleton()
     letArrayLeaveWithCompiler<&builtinTableForms>();
     letArrayLeaveWithCompiler<&builtinTableClassTokens>();
     letArrayLeaveWithCompiler<&builtinTableClassesByMemberName>();
-    static constinit const BuiltinTable table(builtinTableData);
+    static constinit const BuiltinTable table(builtinTableData, targetOfThisBuild());
     return table;
 }
 
@@ -314,7 +314,7 @@ BuiltinID BuiltinTable::findOwnMember(BuiltinID holder, BuiltinName name) const
     std::optional<size_t> position = findPosition(members, &Builtin::name, name);
     if (!position || members[*position].flags.contains(BuiltinFlag::IsDefaultExport))
         return { };
-    if (!members[*position].platforms.contains(targetOfThisBuild().platform))
+    if (!members[*position].platforms.contains(m_target.platform))
         return { };
     return membersOf(holder).at(static_cast<uint32_t>(*position));
 }

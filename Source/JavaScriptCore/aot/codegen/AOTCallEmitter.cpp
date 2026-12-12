@@ -152,21 +152,20 @@ CallEmitter::PlacedArguments CallEmitter::placeConventionArguments(const Convent
 
 static void emitDelegatedCallMark(CCallHelpers& jit)
 {
-#if CPU(X86_64)
-    for (uint8_t byte : headOfDelegationMark)
-        jit.m_assembler.buffer().putByte(static_cast<int8_t>(byte));
-#endif
-    jit.m_assembler.buffer().putInt(delegationMark);
+    if (isX86_64()) {
+        for (uint8_t byte : headOfDelegationMark)
+            jit.x86Assembler().buffer().putByte(static_cast<int8_t>(byte));
+    }
+    jit.buffer().putInt(delegationMark);
 }
 
 Machine::PatchOperation* CallEmitter::emitCall(const OperationContext& context, const CallTarget& target, const PlacedArguments& placed, std::span<const ArgumentLocation> results, const CallOptions& options, const AnswersOfCalledStub* answersOfCalledStub)
 {
     RuntimeCallEmitter& calls = emitter<RuntimeCallEmitter>();
-    static const RegisterSet registersClobberedByCalls = calls.registersClobberedByCalls();
     CallPatchpointRequest request {
         .resultType = machineTypeOfResults(m_proc, results),
-        .earlyClobbered = RegisterSet::macroClobberedGPRs(),
-        .lateClobbered = registersClobberedByCalls,
+        .earlyClobbered = TargetRegisters::macroClobberedGPRs(),
+        .lateClobbered = calls.registersClobberedByCalls(),
         .effects = Effects::unknownCode(),
     };
     const StubSummary* summaryOfCalledStub = nullptr;

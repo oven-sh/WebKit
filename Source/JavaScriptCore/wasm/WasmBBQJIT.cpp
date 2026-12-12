@@ -33,7 +33,6 @@
 #include "B3Operations.h"
 #include "B3ValueRep.h"
 #include "BinarySwitch.h"
-#include "BytecodeStructs.h"
 #include "CCallHelpers.h"
 #include "CPU.h"
 #include "CompilerTimingScope.h"
@@ -73,6 +72,8 @@
 #include <wtf/RecursableLambda.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/MakeString.h>
+
+#include "TargetCPUBegin.h"
 
 namespace JSC { namespace Wasm {
 
@@ -650,7 +651,7 @@ BBQJIT::BBQJIT(CompilationContext& compilationContext, const RTT& signature, Mod
     , m_profile(module.createMergedProfile(profiledCallee))
 {
     RegisterSet gprSetBuilder = RegisterSet::allGPRs();
-    gprSetBuilder.exclude(RegisterSet::specialRegisters());
+    gprSetBuilder.exclude(RegisterSet::specialRegisters(m_jit.runtimeLayout()));
     gprSetBuilder.exclude(RegisterSet::macroClobberedGPRs());
     gprSetBuilder.exclude(RegisterSet::wasmPinnedRegisters());
     gprSetBuilder.exclude(RegisterSet::bbqCalleeSaveRegisters());
@@ -1060,7 +1061,7 @@ void BBQJIT::emitWriteBarrier(GPRReg cellGPR)
     m_jit.load8(Address(cellGPR, JSCell::cellStateOffset()), cellStateGPR);
 
     JumpList slowPath;
-    slowPath.append(m_jit.branch32(RelationalCondition::BelowOrEqual, cellStateGPR, Address(vmGPR, VM::offsetOfHeapBarrierThreshold())));
+    slowPath.append(m_jit.branch32(RelationalCondition::BelowOrEqual, cellStateGPR, Address(vmGPR, m_jit.runtimeLayout().offsetOfBarrierThresholdInVM)));
 
     // FIXME: We should only spill the register bindings when actually taking the call.
     MacroAssembler::Label done = m_jit.label();
@@ -1068,7 +1069,7 @@ void BBQJIT::emitWriteBarrier(GPRReg cellGPR)
         jit.move(cellGPR, GPRInfo::argumentGPR0);
         jit.loadPtr(Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfVM()), wasmScratchGPR);
 
-        auto toSlowPath = jit.branchTest8(ResultCondition::Zero, Address(wasmScratchGPR, VM::offsetOfHeapMutatorShouldBeFenced()));
+        auto toSlowPath = jit.branchTest8(ResultCondition::Zero, Address(wasmScratchGPR, jit.runtimeLayout().offsetOfMutatorShouldBeFencedInVM));
         jit.memoryFence();
         auto belowBlackThreshold = jit.branch8(RelationalCondition::Above, Address(GPRInfo::argumentGPR0, JSCell::cellStateOffset()), TrustedImm32(blackThreshold));
 
@@ -1087,7 +1088,7 @@ void BBQJIT::emitMutatorFence()
         return;
 
     m_jit.loadPtr(Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfVM()), wasmScratchGPR);
-    Jump ok = m_jit.branchTest8(MacroAssembler::Zero, Address(wasmScratchGPR, VM::offsetOfHeapMutatorShouldBeFenced()));
+    Jump ok = m_jit.branchTest8(MacroAssembler::Zero, Address(wasmScratchGPR, m_jit.runtimeLayout().offsetOfMutatorShouldBeFencedInVM));
     m_jit.storeFence();
     ok.link(m_jit);
 }
@@ -1096,7 +1097,7 @@ void BBQJIT::emitMutatorFence()
 
 Address BBQJIT::materializePointer(Location pointerLocation, uint64_t uoffset, Width accessWidth)
 {
-    if (uoffset > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()) || !B3::Air::Arg::isValidAddrForm(B3::Air::Move, static_cast<int32_t>(uoffset), accessWidth)) {
+    if (uoffset > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()) || !B3::Air::Arg::isValidAddrForm<B3::B3Target>(B3::Air::Move, static_cast<int32_t>(uoffset), accessWidth)) {
         m_jit.addPtr(TrustedImmPtr(uoffset), pointerLocation.asGPR());
         return Address(pointerLocation.asGPR());
     }
@@ -3247,7 +3248,7 @@ PartialResult BBQJIT::addI32Extend8S(Value operand, Value& result)
         ScratchScope<1, 0> scratches(*this);
         resultGPR = scratches.gpr(0);
 
-        m_jit.load64(Address(GPRInfo::wasmContextInstancePointer, safeCast<int32_t>(JSWebAssemblyInstance::offsetOfFunctionWrapper(m_info, index))), resultGPR);
+        m_jit.load64(Address(GPRInfo::wasmContextInstancePointer, safeCast<int32_t>(JSWebAssemblyInstance::offsetOfFunctionWrapper(m_info, index, m_jit.runtimeLayout().numberOfSizeClasses))), resultGPR);
 
         JumpList slowPath = m_jit.branchTest64(ResultCondition::Zero, resultGPR);
         MacroAssembler::Label done(m_jit);
@@ -4520,7 +4521,7 @@ void BBQJIT::emitTailCall(FunctionSpaceIndex functionIndexSpace, const RTT& sign
 
     // Save the old Frame Pointer for later and make sure the return address gets saved to its canonical location.
     emitRestoreCalleeSaves();
-    auto preserved = callingConvention.argumentGPRs();
+    auto preserved = RegisterSet::argumentGPRs();
     if constexpr (isARM64E() || ENABLE_RETURN_ADDRESS_SIGNING)
         preserved.add(callingConvention.prologueScratchGPRs[0], IgnoreVectors);
     ScratchScope<1, 0> scratches(*this, WTF::move(preserved));
@@ -4796,7 +4797,7 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
     emitRestoreCalleeSaves();
 
 #if CPU(ARM64)
-    auto preserved = callingConvention.argumentGPRs();
+    auto preserved = RegisterSet::argumentGPRs();
     preserved.add(importableFunction, IgnoreVectors);
     if constexpr (isARM64E() || ENABLE_RETURN_ADDRESS_SIGNING)
         preserved.add(callingConvention.prologueScratchGPRs[0], IgnoreVectors);
@@ -4970,9 +4971,9 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
                 else {
                     m_jit.loadPtr(Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfTable(m_info, tableIndex)), wasmScratchGPR);
                     if (!tableInformation.isImport())
-                        m_jit.addPtr(TrustedImm32(FuncRefTable::offsetOfFunctionsForFixedSizedTable()), wasmScratchGPR, callableFunctionBuffer);
+                        m_jit.addPtr(TrustedImm32(m_jit.runtimeLayout().offsetOfFunctionsInFixedSizedFuncRefTable), wasmScratchGPR, callableFunctionBuffer);
                     else
-                        m_jit.loadPtr(Address(wasmScratchGPR, FuncRefTable::offsetOfFunctions()), callableFunctionBuffer);
+                        m_jit.loadPtr(Address(wasmScratchGPR, m_jit.runtimeLayout().offsetOfFunctionsInFuncRefTable), callableFunctionBuffer);
                 }
                 m_jit.move(TrustedImm32(tableInformation.initial()), wasmScratchGPR);
             } else {
@@ -4981,7 +4982,7 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
                     m_jit.load32(Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfCachedTable0Length()), wasmScratchGPR);
                 } else {
                     m_jit.loadPtr(Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfTable(m_info, tableIndex)), wasmScratchGPR);
-                    m_jit.loadPtr(Address(wasmScratchGPR, FuncRefTable::offsetOfFunctions()), callableFunctionBuffer);
+                    m_jit.loadPtr(Address(wasmScratchGPR, m_jit.runtimeLayout().offsetOfFunctionsInFuncRefTable), callableFunctionBuffer);
                     m_jit.load32(Address(wasmScratchGPR, FuncRefTable::offsetOfLength()), wasmScratchGPR);
                 }
             }
@@ -6055,7 +6056,7 @@ void BBQJIT::assignPinnedLocals()
     // prologue, the epilogue and an unwind past this frame all recover the caller's values.
     RegisterSet candidates = RegisterSet::vmCalleeSaveRegisters();
     candidates.exclude(RegisterSet::stackRegisters());
-    candidates.exclude(RegisterSet::reservedHardwareRegisters());
+    candidates.exclude(RegisterSet::reservedHardwareRegisters(m_jit.runtimeLayout()));
     candidates.exclude(RegisterSet::wasmPinnedRegisters());
     candidates.exclude(registersSavedByEveryFunction());
 
@@ -6278,11 +6279,13 @@ std::expected<std::unique_ptr<InternalFunction>, String> parseAndCompileBBQ(Comp
 {
     CompilerTimingScope totalTime("BBQ"_s, "Total BBQ"_s);
 
+#if JSC_COMPILES_FOR_THIS_CPU
     // Code for an image is written through the assembler that its relocations are recorded with, and is caught through ImageStub::CatchRunway.
     if (!compilationContext.codeForImage) {
         Thunks::singleton().stub(catchInWasmThunkGenerator);
         compilationContext.wasmEntrypointJIT = makeUnique<CCallHelpers>();
     }
+#endif
 
     auto result = makeUnique<InternalFunction>();
 
@@ -6328,5 +6331,7 @@ void BBQJIT::emitRestoreCalleeSaves()
 }
 
 } } // namespace JSC::Wasm
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(WEBASSEMBLY_OMGJIT)

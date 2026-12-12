@@ -669,6 +669,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     assembler/JITOperationList.h
     assembler/JITOperationValidation.h
     assembler/LinkBuffer.h
+    assembler/MachineRegisters.h
     assembler/MacroAssembler.h
     assembler/MacroAssemblerARM64.h
     assembler/MacroAssemblerARM64E.h
@@ -685,6 +686,9 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     assembler/SecureARM64EHashPins.h
     assembler/SecureARM64EHashPinsInlines.h
     assembler/TargetAssemblerDefinitions.h
+    assembler/TargetCPU.h
+    assembler/TargetCPUBegin.h
+    assembler/TargetCPUEnd.h
     assembler/X86Assembler.h
     assembler/X86JumpShortening.h
     assembler/X86_64Registers.h
@@ -693,6 +697,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     b3/B3CanonicalizePrePostIncrements.h
     b3/B3Common.h
     b3/B3Compile.h
+    b3/B3Target.h
     b3/B3Type.h
     b3/B3ValueRep.h
 
@@ -1128,6 +1133,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     jit/RegisterAtOffsetList.h
     jit/RegisterMap.h
     jit/RegisterSet.h
+    jit/RuntimeLayout.h
     jit/SIMDInfo.h
     jit/SIMDShuffle.h
     jit/SimpleRegisterAllocator.h

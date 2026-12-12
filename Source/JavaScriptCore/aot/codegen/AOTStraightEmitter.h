@@ -133,11 +133,12 @@ public:
     }
     FPRReg takeResultFPR() { return resultFPR; }
     FPRReg numberOfCall() const { return resultFPR; }
-    static constexpr FPRReg conversionFPR = CCallHelpers::fpTempRegister;
+    static constexpr PerCPUFPR conversionFPR { CCallHelpers::fpTempRegister };
     static constexpr bool isResultRegister(GPRReg reg) { return reg == resultGPR; }
+    static constexpr PerCPU<bool> isResultRegister(PerCPUGPR reg) { return reg == resultGPR; }
 
     static GPRReg temporary(unsigned index) { return GPRInfo::toArgumentRegister(index + (GPRInfo::argumentGPR0 == resultGPR)); }
-    static constexpr unsigned numberOfTemporaries = GPRInfo::numberOfArgumentRegisters - (GPRInfo::argumentGPR0 == resultGPR);
+    static constexpr PerCPU<unsigned> numberOfTemporaries { GPRInfo::numberOfArgumentRegisters - (GPRInfo::argumentGPR0 == resultGPR) };
 
     ValueID rootOf(ValueID value) const { return ValueID(m_roots[value.index()] & ~isConstantBit); }
     bool isConstant(ValueID value) const { return m_roots[value.index()] & isConstantBit; }

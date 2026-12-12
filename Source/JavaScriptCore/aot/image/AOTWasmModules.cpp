@@ -48,7 +48,6 @@
 #include "WasmToJS.h"
 #include "WasmTypeDefinition.h"
 #include "WasmTypeDefinitionInlines.h"
-#include "WasmWorklist.h"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -90,10 +89,10 @@ UserDiagnosticKind diagnosticKindOf(Wasm::ImageDeclineReason reason)
 static constexpr size_t maxSavedRegisterSets = static_cast<size_t>(std::numeric_limits<decltype(Wasm::FunctionInImage::savedRegisters)>::max()) + 1;
 static constexpr uint32_t codeUnitAlignment = 16;
 static constexpr size_t directoryAlignment = 8;
-static constexpr uint64_t maxSectionOffset = std::min<uint64_t>(std::numeric_limits<uint32_t>::max(), defaultLimitValue(LimitID::VectorBytes, hostArchitecture()));
+static constexpr uint64_t maxSectionOffset = std::min<uint64_t>(std::numeric_limits<uint32_t>::max(), defaultLimit(LimitID::VectorBytes));
 
 static_assert(Wasm::maxModuleSize <= std::numeric_limits<uint32_t>::max());
-static_assert(defaultLimitValue(LimitID::WasmImageCodeSize, hostArchitecture()) <= std::numeric_limits<uint32_t>::max());
+static_assert(defaultLimit(LimitID::WasmImageCodeSize) <= std::numeric_limits<uint32_t>::max());
 static_assert(!(sizeof(Wasm::DirectoryInImage) % directoryAlignment));
 static_assert(!(sizeof(Wasm::ModuleInImage) % directoryAlignment));
 static_assert(!(sizeof(Wasm::DeclinedModuleInImage) % directoryAlignment));
@@ -281,7 +280,7 @@ private:
                 params.addLatePath([start, numberOfEntries](CCallHelpers& jit) {
                     *start = jit.label();
                     for (size_t entry = 0; entry < numberOfEntries; ++entry)
-                        jit.m_assembler.buffer().putInt(0);
+                        jit.buffer().putInt(0);
                 });
             }
             linkAddress(jit, params[0].gpr(), start);
@@ -306,12 +305,12 @@ private:
                 start = Box<CCallHelpers::Label>::create();
                 m_constants.append({ section, start });
                 params.addLatePath([start, record](CCallHelpers& jit) {
-                    while (jit.m_assembler.buffer().codeSize() % sizeof(v128_t))
+                    while (jit.buffer().codeSize() % sizeof(v128_t))
                         jit.nop();
                     *start = jit.label();
                     RELEASE_ASSERT(!(record.size % sizeof(int32_t)));
                     for (int32_t word : unsafeMakeSpan(static_cast<const int32_t*>(record.data), record.size / sizeof(int32_t)))
-                        jit.m_assembler.buffer().putInt(word);
+                        jit.buffer().putInt(word);
                 });
             }
             linkAddress(jit, params[0].gpr(), start);
@@ -425,6 +424,7 @@ struct WasmModuleCompiler {
         Ref<Wasm::IPIntCallee> profiledCallee = group->ipintCalleeFromFunctionIndexSpace(functionIndexSpace);
         Ref<Wasm::OMGCallee> callee = Wasm::OMGCallee::create(functionIndexSpace, info.nameSection().get(functionIndexSpace), Ref { profiledCallee });
         Vector<Wasm::UnlinkedWasmToWasmCall> unlinkedCalls;
+        B3::GeneratesForOtherCPUIf cpuOfProcedure(isForOtherCPU());
         ImageAssembler jit;
         Wasm::CompilationContext context;
         AssemblerPolicy assemblerPolicy = buildContext.assemblerPolicy();
@@ -434,6 +434,7 @@ struct WasmModuleCompiler {
         policy.upstream.allowsSIMD = true;
         bool usesTraps = flavor == Wasm::ImageCodeFlavor::Trapping && info.memoryCount();
         policy.upstream.usesWasmFaultSignalHandler = usesTraps;
+        policy.upstream.maxAcceptableOffsetForNullReference = Wasm::maxAcceptableOffsetForNullReferenceOnEveryTarget;
         if (usesTraps)
             policy.air.registers.unsavedCalleeSaves.add(GPRInfo::wasmBoundsCheckingSizeRegister, IgnoreVectors);
         policy.optimization.narrowsIntegers = true;
@@ -445,7 +446,7 @@ struct WasmModuleCompiler {
         policy.air.frame.needsLikelyFramelessPath = true;
         policy.air.frame.hoistsFrameAboveSwitches = true;
         policy.air.frame.maxBytesAllocatedBeforeStackCheck = 4 * KB;
-        policy.air.frame.registersClobberedByFrameSetup = RegisterSet::macroClobberedGPRs();
+        policy.air.frame.registersClobberedByFrameSetup = TargetRegisters::macroClobberedGPRs();
         policy.air.registers.chargesForCalleeSaves = true;
         policy.air.splitting.splitsAroundClobbersEarly = true;
         policy.optimization.estimatesFrequencies = true;
@@ -464,18 +465,19 @@ struct WasmModuleCompiler {
         policy.air.peepholes.emitsShufflesInPairOrder = true;
         policy.air.peepholes.reusesConditionFlags = true;
         policy.targetFeatures = assemblerPolicy.features;
-        Wasm::CodeForImage codeForImage { pointers, typeIndices, structLayouts, jit, recorder, flavor };
+        policy.runtimeLayout = assemblerPolicy.runtimeLayout;
+        Wasm::CodeForImage codeForImage { pointers, typeIndices, structLayouts, jit.ofEitherCPU(), recorder, flavor };
         codeForImage.dependsOnFlavor = true;
         codeForImage.policy = &policy;
         codeForImage.pointerSpace = static_cast<uint32_t>(WasmRelocationSpace::Pointers);
         if (usesTraps) {
             codeForImage.passedGlobal = passedGlobal;
             policy.air.frame.sinksFrameBelowEntry = passedGlobal && Wasm::isResumable(info, functionIndex, *passedGlobal);
-            policy.air.registers.zeroExtended.add(Wasm::CodeForImage::passedGlobalGPR, IgnoreVectors);
+            policy.air.registers.zeroExtended.add(Wasm::CodeForImage::passedGlobalGPR<GPRInfo>.ofTarget(), IgnoreVectors);
         }
         context.codeForImage = &codeForImage;
         MemoryMode mode = usesTraps ? MemoryMode::Signaling : MemoryMode::BoundsChecking;
-        auto compiled = Wasm::parseAndCompileOMG(context, profiledCallee.get(), callee.get(), info.functions[functionIndex], signature, unlinkedCalls, module.get(), group.get(), info, mode, Wasm::CompilationMode::OMGMode, functionIndex, UINT32_MAX);
+        auto compiled = AOT_OF_TARGET_CPU(Wasm::parseAndCompileOMG)(context, profiledCallee.get(), callee.get(), info.functions[functionIndex], signature, unlinkedCalls, module.get(), group.get(), info, mode, Wasm::CompilationMode::OMGMode, functionIndex, UINT32_MAX);
         if (!compiled || !unlinkedCalls.isEmpty() || context.procedure->report().failure || !(*compiled)->exceptionHandlers.isEmpty()) {
             return { .wasRefusedByGenerator = true };
         }
@@ -540,15 +542,15 @@ struct WasmModuleCompiler {
         ImageAssembler jit;
         Wasm::CompilationContext context;
         AssemblerPolicy assemblerPolicy = buildContext.assemblerPolicy();
-#if CPU(X86_64)
-        if (result.usesVectors)
-            assemblerPolicy.features = assemblerPolicy.features.with(CPUFeature::AVX);
-#endif
+        if (isX86_64()) {
+            if (result.usesVectors)
+                assemblerPolicy.features = assemblerPolicy.features.with(CPUFeature::AVX);
+        }
         RelocationRecorder recorder(jit, assemblerPolicy);
-        Wasm::CodeForImage codeForImage { pointers, typeIndices, structLayouts, jit, recorder, flavor };
+        Wasm::CodeForImage codeForImage { pointers, typeIndices, structLayouts, jit.ofEitherCPU(), recorder, flavor };
         context.codeForImage = &codeForImage;
         MemoryMode mode = flavor == Wasm::ImageCodeFlavor::Trapping ? MemoryMode::Signaling : MemoryMode::BoundsChecking;
-        auto compiled = Wasm::parseAndCompileBBQ(context, profiledCallee.get(), callee.get(), info.functions[functionIndex], signature, unlinkedCalls, module.get(), group.get(), info, mode, functionIndex);
+        auto compiled = AOT_OF_TARGET_CPU(Wasm::parseAndCompileBBQ)(context, profiledCallee.get(), callee.get(), info.functions[functionIndex], signature, unlinkedCalls, module.get(), group.get(), info, mode, functionIndex);
         RELEASE_ASSERT(unlinkedCalls.isEmpty());
         if (!compiled)
             return { .wasRefusedByGenerator = true };
@@ -626,14 +628,14 @@ struct WasmModuleCompiler {
         };
 
         stubOf(Wasm::ImageStub::ThrowException) = generate("stub"_s, 0, [](CCallHelpers& jit, RelocationRecorder&) {
-            Wasm::emitThrowExceptionFromWasm(jit);
+            jit.withCCallHelpers([&](auto& helpers) { Wasm::emitThrowExceptionFromWasm(helpers); });
         });
         stubOf(Wasm::ImageStub::ThrowStackOverflow) = generate("stub"_s, 1, [](CCallHelpers& jit, RelocationRecorder& recorder) {
-            Wasm::emitPrepareToThrowStackOverflowFromWasm(jit);
+            jit.withCCallHelpers([&](auto& helpers) { Wasm::emitPrepareToThrowStackOverflowFromWasm(helpers); });
             recorder.jump({ SymbolSpace::WebAssembly, Wasm::imageSymbolOf(Wasm::ImageStub::ThrowException) });
         });
         stubOf(Wasm::ImageStub::CatchRunway) = generate("stub"_s, 2, [](CCallHelpers& jit, RelocationRecorder&) {
-            Wasm::emitCatchInWasm(jit);
+            jit.withCCallHelpers([&](auto& helpers) { Wasm::emitCatchInWasm(helpers); });
         });
         stubOf(Wasm::ImageStub::FaultWithoutFrame) = generate("stub"_s, 3, [](CCallHelpers& jit, RelocationRecorder&) {
             jit.emitFunctionPrologue();
@@ -645,19 +647,19 @@ struct WasmModuleCompiler {
 
         for (unsigned index = 0; index < info.importFunctionCount(); ++index) {
             code.importStubs.append(generateWithoutRelocations("stub of import"_s, index, [&](CCallHelpers& jit) {
-                Wasm::emitWasmToWasm(jit, info, index);
+                jit.withCCallHelpers([&](auto& helpers) { Wasm::emitWasmToWasm(helpers, info, index); });
             }));
             code.javaScriptImportStubs.append(generateWithoutRelocations("stub of import from JavaScript"_s, index, [&](CCallHelpers& jit) {
-                Wasm::emitWasmToJS(jit, info, index, &pointers);
+                jit.withCCallHelpers([&](auto& helpers) { Wasm::emitWasmToJS(helpers, info, index, &pointers); });
             }));
-            if (Wasm::canImportStubCallClosure(info, index))
+            if (AOT_OF_TARGET_CPU(Wasm::canImportStubCallClosure)(info, index))
                 context.statistics().count(StatisticID::WasmImportStubsCallingClosures);
         }
         for (uint32_t entry = 0; entry < jsEntrypointTypes.size(); ++entry) {
             const Wasm::RTT& rtt = info.rtt(Wasm::TypeSignatureIndex(jsEntrypointTypes[entry]));
             code.jsEntrypoints.append({ jsEntrypointTypes[entry], generateWithoutRelocations("entry from JavaScript"_s, entry, [&](CCallHelpers& jit) {
-                RegisterAtOffsetList registersToSpill = rtt.icEntrypointSavedRegisters();
-                bool isEmitted = rtt.emitJSToWasmICEntrypoint(jit, registersToSpill, nullptr, Wasm::RTT::ICEntrypointImagePointers { pointers.jsEntrypointCallee(entry), Wasm::ImagePointerTable::genericJSEntrypoint });
+                RegisterAtOffsetList registersToSpill = (rtt.*AOT_OF_TARGET_CPU(&Wasm::RTT::icEntrypointSavedRegisters))();
+                bool isEmitted = jit.withCCallHelpers([&](auto& helpers) { return rtt.emitJSToWasmICEntrypoint(helpers, registersToSpill, nullptr, Wasm::RTT::ICEntrypointImagePointers { pointers.jsEntrypointCallee(entry), Wasm::ImagePointerTable::genericJSEntrypoint }); });
                 RELEASE_ASSERT(isEmitted);
             }) });
         }
@@ -710,23 +712,33 @@ struct WasmFunctionTask {
 
 }
 
-static std::expected<std::unique_ptr<PendingWasmModule>, Wasm::ImageDeclineReason> prepareWasmModule(VM& vm, std::span<const uint8_t> source, SourceLocation location)
+static std::expected<std::unique_ptr<PendingWasmModule>, Wasm::ImageDeclineReason> validateWasmModule(VM& vm, std::span<const uint8_t> source, const Wasm::WasmCallingConvention& conventionOfTarget)
 {
-    if (source.size() > Wasm::maxModuleSize)
-        return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
+    TargetScope target(thisRuntimeAsTarget);
     Ref<Wasm::IPIntPlan> plan = adoptRef(*new Wasm::IPIntPlan(vm, Vector<uint8_t>(source), Wasm::CompilerMode::Validation, Wasm::Plan::dontFinalize(), Wasm::IPIntPlan::UsesCodeInImage::No));
+    plan->setConventionOfCallees(conventionOfTarget);
     Wasm::Module::completeSync(plan.get());
     if (plan->failed())
         return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
     Ref<Wasm::Module> validated = Wasm::Module::create(plan.get());
-    size_t numberOfFunctions = validated->moduleInformation().internalFunctionCount();
-    if (!numberOfFunctions)
+    if (!validated->moduleInformation().internalFunctionCount())
         return makeUnexpected(Wasm::ImageDeclineReason::None);
     Ref<Wasm::CalleeGroup> group = validated->compileSync(vm, MemoryMode::BoundsChecking);
     if (!group->runnable())
         return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
+    return std::unique_ptr<PendingWasmModule> { new PendingWasmModule { { WTF::move(validated), WTF::move(group) } } };
+}
 
-    std::unique_ptr<PendingWasmModule> module { new PendingWasmModule { { WTF::move(validated), WTF::move(group) } } };
+static std::expected<std::unique_ptr<PendingWasmModule>, Wasm::ImageDeclineReason> prepareWasmModule(VM& vm, std::span<const uint8_t> source, SourceLocation location)
+{
+    if (source.size() > Wasm::maxModuleSize)
+        return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
+    auto validated = validateWasmModule(vm, source, AOT_OF_TARGET_CPU(Wasm::wasmCallingConvention)());
+    if (!validated)
+        return validated;
+
+    std::unique_ptr<PendingWasmModule> module = WTF::move(*validated);
+    size_t numberOfFunctions = module->compiler.info.internalFunctionCount();
     module->compiler.numberTypes();
     module->location = location;
     module->code.digest = Wasm::CodeInImage::digestOf(source);
@@ -1303,7 +1315,13 @@ struct WasmModuleSet final : EarlyWasmModules {
         numberCompiled = pendingModules.size();
     }
 
-    RefPtr<VM> vm { VM::create(HeapType::Small) };
+    static Ref<VM> createVM()
+    {
+        TargetScope target(thisRuntimeAsTarget);
+        return VM::create(HeapType::Small);
+    }
+
+    RefPtr<VM> vm { createVM() };
     Vector<KnownModule> modules;
     Vector<std::unique_ptr<PendingWasmModule>> pendingModules;
     Vector<std::optional<Wasm::ModuleForImage>> finishedModules;

@@ -21,6 +21,7 @@
 #include "AOTFieldGetters.h"
 #include "AOTPromotedEnvironments.h"
 #include "AOTRepresentation.h"
+#include "AOTTargetAssembler.h"
 #include "AOTThreads.h"
 #include "FPRInfo.h"
 #include "GPRInfo.h"
@@ -50,19 +51,12 @@ static_assert([] {
     return true;
 }());
 
-static_assert([] {
-    auto isScratch = [](GPRReg reg) {
-#if CPU(X86_64)
-        return reg == MacroAssembler::s_scratchRegister;
-#elif CPU(ARM64)
-        return reg == MacroAssembler::dataTempRegister || reg == MacroAssembler::memoryTempRegister;
-#endif
-    };
+static_assert([] -> bool {
     for (unsigned index = 0; index < numberOfDirectArgumentGPRs; ++index) {
-        if (isScratch(directArgumentGPR(index)))
+        if (MacroAssembler::isMacroScratchRegister(directArgumentGPR(index)))
             return false;
     }
-    return !isScratch(GPRInfo::returnValueGPR);
+    return !MacroAssembler::isMacroScratchRegister(GPRInfo::returnValueGPR);
 }());
 static_assert(noOverlap(GPRInfo::returnValueGPR, instanceGPR, cellCageBaseGPR));
 

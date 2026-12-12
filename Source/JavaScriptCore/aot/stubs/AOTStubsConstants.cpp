@@ -46,13 +46,8 @@ static ConstantRegisters allocateConstantRegisters(StubAssembler& jit)
 {
     const GPRReg number = jit.immediate();
     const GPRReg result = jit.result();
-#if CPU(X86_64)
-    constexpr GPRReg table = CCallHelpers::s_scratchRegister;
-    const GPRReg index = jit.allocateScratch(StubRegister::T9);
-#else
-    const GPRReg table = jit.allocateScratch(StubRegister::T11);
-    const GPRReg index = jit.allocateScratch(StubRegister::T12);
-#endif
+    const GPRReg table = isX86_64() ? CCallHelpers::s_scratchRegister : jit.allocateScratch(StubRegister::T11);
+    const GPRReg index = isX86_64() ? jit.allocateScratch(StubRegister::T9) : jit.allocateScratch(StubRegister::T12);
     RELEASE_ASSERT(noOverlap(result, table, index, instanceGPR, cellCageBaseGPR) && number != table);
     return { number, result, table, index };
 }
@@ -90,53 +85,46 @@ StubSignature signatureOfCreateConstant(StubKey key)
     return signature;
 }
 
-#if CPU(X86_64)
-static constexpr StubRegister newCellRegister = StubRegister::T10;
-static constexpr StubRegister allocatorRegister = StubRegister::T11;
-static constexpr StubRegister allocationScratchRegister = StubRegister::T12;
-#else
-static constexpr StubRegister newCellRegister = StubRegister::T13;
-static constexpr StubRegister allocatorRegister = StubRegister::T14;
-static constexpr StubRegister allocationScratchRegister = StubRegister::T15;
-#endif
+static constexpr PerCPU<StubRegister> newCellRegister { StubRegister::T10, StubRegister::T13 };
+static constexpr PerCPU<StubRegister> allocatorRegister { StubRegister::T11, StubRegister::T14 };
+static constexpr PerCPU<StubRegister> allocationScratchRegister { StubRegister::T12, StubRegister::T15 };
 
 static void lockUnlessLocked(StubAssembler& jit, Address lock, GPRReg scratch, JumpList& isLocked)
 {
-#if CPU(X86_64)
-    jit.move(TrustedImm32(1), scratch);
-    jit.atomicXchg32(scratch, lock);
-    isLocked.append(jit.branchTest32(CCallHelpers::NonZero, scratch));
-#else
-    const OwnedScratchRegister ownedScratch(jit);
-    const GPRReg one = ownedScratch;
-    RELEASE_ASSERT(noOverlap(lock.base, scratch, one));
-    Label again = jit.label();
-    jit.loadLinkAcq32(lock, scratch);
-    isLocked.append(jit.branchTest32(CCallHelpers::NonZero, scratch));
-    jit.move(TrustedImm32(1), one);
-    jit.storeCond32(one, lock, scratch);
-    jit.branchTest32(CCallHelpers::NonZero, scratch).linkTo(again, &jit);
-#endif
+    if (isX86_64()) {
+        jit.move(TrustedImm32(1), scratch);
+        jit.atomicXchg32(scratch, lock);
+        isLocked.append(jit.branchTest32(CCallHelpers::NonZero, scratch));
+    } else {
+        const OwnedScratchRegister ownedScratch(jit);
+        const GPRReg one = ownedScratch;
+        RELEASE_ASSERT(noOverlap(lock.base, scratch, one));
+        Label again = jit.label();
+        jit.loadLinkAcq32(lock, scratch);
+        isLocked.append(jit.branchTest32(CCallHelpers::NonZero, scratch));
+        jit.move(TrustedImm32(1), one);
+        jit.storeCond32(one, lock, scratch);
+        jit.branchTest32(CCallHelpers::NonZero, scratch).linkTo(again, &jit);
+    }
 }
 
 static void storeRelease32(StubAssembler& jit, GPRReg value, BaseIndex address)
 {
-#if CPU(X86_64)
-    jit.store32(value, address);
-#else
-    RELEASE_ASSERT(noOverlap(value, address.base));
-    jit.getEffectiveAddress(address, address.base);
-    jit.storeRel32(value, Address(address.base));
-#endif
+    if (isX86_64())
+        jit.store32(value, address);
+    else {
+        RELEASE_ASSERT(noOverlap(value, address.base));
+        jit.getEffectiveAddress(address, address.base);
+        jit.storeRel32(value, Address(address.base));
+    }
 }
 
 static void unlock(StubAssembler& jit, Address lock)
 {
-#if CPU(X86_64)
-    jit.store32(TrustedImm32(0), lock);
-#else
-    jit.storeRel32(ARM64Registers::zr, lock);
-#endif
+    if (isX86_64())
+        jit.store32(TrustedImm32(0), lock);
+    else
+        jit.storeRel32(ARM64Registers::zr, lock);
 }
 
 void createLazyHeader(StubAssembler& jit, const LazyHeaderRegisters& r, unsigned longestTextWithoutHeader, JumpList& cannot)
@@ -243,7 +231,7 @@ static void createCellOfHeaderAndReturn(StubAssembler& jit, GPRReg headerAndResu
         fenceAfterAllocation(jit);
         static_assert(InstanceLayout::sizeOfStringCell == sizeof(uint32_t));
         encodeCell32(jit, cell, scratch);
-        jit.store32(scratch, BaseIndex(instanceGPR, number, CCallHelpers::TimesFour, InstanceLayout::offsetOfStringCells));
+        jit.store32(scratch, BaseIndex(instanceGPR, number, CCallHelpers::TimesFour, instancePagesOfTarget().offsetOfStringCells()));
         jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.constants.cardsOfStringCells)), scratch);
         jit.move(number, allocator);
         jit.urshift32(TrustedImm32(InstanceLayout::stringCellCardShift - 2), allocator);
@@ -370,7 +358,7 @@ static void returnStringConstant(StubAssembler& jit)
     } else {
         static_assert(InstanceLayout::sizeOfStringCell == sizeof(uint32_t));
         jit.getEffectiveAddress(BaseIndex(instanceGPR, index, CCallHelpers::TimesFour), address);
-        jit.load32(Address(address, InstanceLayout::offsetOfStringCells), result);
+        jit.load32(Address(address, instancePagesOfTarget().offsetOfStringCells()), result);
         isNotCreated = jit.branchTest32(CCallHelpers::Zero, result);
         decodeCell32(jit, result, result);
     }
@@ -387,11 +375,9 @@ static void returnStringConstant(StubAssembler& jit)
     createConstantAndReturn(jit, Entry::operationAOTStringConstant, index);
 }
 
-#if CPU(X86_64)
-static constexpr StubRegister registersWrittenByMakersOfConstants[] = { StubRegister::R0, StubRegister::T9 };
-#else
-static constexpr StubRegister registersWrittenByMakersOfConstants[] = { StubRegister::R0, stubImmediateRegister, StubRegister::T11, StubRegister::T12 };
-#endif
+static constexpr StubRegister registersWrittenByMakersOfConstantsOnX86_64[] = { StubRegister::R0, StubRegister::T9 };
+static constexpr StubRegister registersWrittenByMakersOfConstantsOnARM64[] = { StubRegister::R0, stubImmediateRegister, StubRegister::T11, StubRegister::T12 };
+static constexpr PerCPUSpan<StubRegister> registersWrittenByMakersOfConstants { registersWrittenByMakersOfConstantsOnX86_64, registersWrittenByMakersOfConstantsOnARM64 };
 
 static void callMakerOfConstantAndReturn(StubAssembler& jit, StubKey maker, GPRReg result, NOESCAPE const Invocable<void(GPRReg number)> auto& emitNumber)
 {
@@ -440,7 +426,7 @@ static void returnConstantInRegisterOfKey(StubAssembler& jit, CreatedConstant co
     case CreatedConstant::String:
         static_assert(InstanceLayout::sizeOfStringCell == sizeof(uint32_t));
         if (isNarrow)
-            returnCellAt(BaseIndex(instanceGPR, numberAndResult, CCallHelpers::TimesFour, InstanceLayout::offsetOfStringCells));
+            returnCellAt(BaseIndex(instanceGPR, numberAndResult, CCallHelpers::TimesFour, instancePagesOfTarget().offsetOfStringCells()));
         else
             returnCellInTableAt(AOT_INSTANCE_OFFSET(runtime.constants.wideStringCells));
         break;
@@ -479,7 +465,7 @@ void generateStoreStringConstant(StubAssembler& jit)
         jit.load64(BaseIndex(cell, number, CCallHelpers::TimesEight), cell);
         isNotCreated = jit.branchTest64(CCallHelpers::Zero, cell);
     } else {
-        jit.load32(BaseIndex(instanceGPR, number, CCallHelpers::TimesFour, InstanceLayout::offsetOfStringCells), cell);
+        jit.load32(BaseIndex(instanceGPR, number, CCallHelpers::TimesFour, instancePagesOfTarget().offsetOfStringCells()), cell);
         isNotCreated = jit.branchTest32(CCallHelpers::Zero, cell);
         decodeCell32(jit, cell, cell);
     }
@@ -515,7 +501,7 @@ void loadStringConstantsAndContinue(StubAssembler& jit, std::span<const GPRReg> 
         RELEASE_ASSERT(noOverlap(number, word, instanceGPR, cellCageBaseGPR));
         Jump isNotCreated;
         if (isNarrow) {
-            jit.load32(BaseIndex(instanceGPR, number, CCallHelpers::TimesFour, InstanceLayout::offsetOfStringCells), word);
+            jit.load32(BaseIndex(instanceGPR, number, CCallHelpers::TimesFour, instancePagesOfTarget().offsetOfStringCells()), word);
             isNotCreated = jit.branchTest32(CCallHelpers::Zero, word);
             decodeCell32(jit, word, number);
         } else {
@@ -554,12 +540,10 @@ void generateCreateConstant(StubAssembler& jit)
 
 StubSignature signatureOfBuiltinCell(StubKey key)
 {
-#if CPU(X86_64)
-    if (key.immediate())
-        return signatureOfConstant().fillingKeptRegisterInFront(X86Registers::ecx);
-#else
-    UNUSED_PARAM(key);
-#endif
+    if (isX86_64()) {
+        if (key.immediate())
+            return signatureOfConstant().fillingKeptRegisterInFront(X86Registers::ecx);
+    }
     return signatureOfConstant();
 }
 
@@ -610,9 +594,8 @@ void generateCreateConstantAtSite(StubAssembler& jit)
     callMakerOfConstantAndReturn(jit, makerOfConstantAtSite(constant), result, [&](GPRReg number) {
         jit.load32(ReturnAddressToLookAt::load(jit, fp, number).at(offsetOfNumberBehindCall), number);
     });
-#if CPU(ARM64)
-    jit.add64(TrustedImm32(sizeof(uint32_t)), CCallHelpers::linkRegister);
-#endif
+    if (isARM64())
+        jit.add64(TrustedImm32(sizeof(uint32_t)), CCallHelpers::linkRegister);
     jit.returnToCaller();
 }
 
@@ -643,12 +626,12 @@ void generateGetGlobalBinding(StubAssembler& jit)
 {
     const auto scope = static_cast<GlobalBindingScope>(jit.key().form());
     const GPRReg result = jit.result();
-#if CPU(X86_64)
-    const GPRReg number = jit.allocateScratch(stubImmediateRegister);
-    jit.zeroExtend32ToWord(jit.immediate(), number);
-#else
-    const GPRReg number = jit.immediate();
-#endif
+    GPRReg number = InvalidGPRReg;
+    if (isX86_64()) {
+        number = jit.allocateScratch(stubImmediateRegister);
+        jit.zeroExtend32ToWord(jit.immediate(), number);
+    } else
+        number = jit.immediate();
     const GPRReg record = jit.allocateScratch(StubRegister::T10);
     const GPRReg global = jit.allocateScratch(StubRegister::T11);
     JumpList callsOperation;

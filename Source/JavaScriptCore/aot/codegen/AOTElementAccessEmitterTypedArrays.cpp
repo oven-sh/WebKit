@@ -222,38 +222,37 @@ Word32 ElementAccessEmitter::clampedToUint8(Word32 value)
 
 Word32 ElementAccessEmitter::clampedToUint8(Number value)
 {
-#if CPU(X86_64)
-    Machine::PureFunction function = pureFunction(PureOperation::ClampToByte, 0, true);
-    std::array<LValue, 3> operands { value.value(), m_out.constDouble(0), m_out.constDouble(UINT8_MAX) };
-    LValue clamped = m_out.findPurePatch(function, Machine::Double, operands);
-    if (!clamped) {
-        Machine::PatchOperation* clampedNumber = m_out.patchpoint(Machine::Double);
-        for (LValue operand : operands)
-            clampedNumber->appendSomeRegister(operand);
-        clampedNumber->effects = Machine::Effects::none();
-        clampedNumber->pureFunction = function;
-        clampedNumber->setRunsWithoutFrame(true);
-        clampedNumber->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
-            AllowMacroScratchRegisterUsage allowScratch(jit);
-            FPRReg destination = params[0].fpr();
-            FPRReg zero = params[2].fpr();
-            FPRReg greatest = params[3].fpr();
-            if (destination == greatest) {
-                jit.moveDouble(greatest, MacroAssembler::fpTempRegister);
-                greatest = MacroAssembler::fpTempRegister;
-            }
-            jit.maxOrSecondDouble(params[1].fpr(), zero, destination);
-            jit.minOrSecondDouble(destination, greatest, destination);
-        });
-        m_out.recordPurePatch(clampedNumber);
-        clamped = clampedNumber;
+    if (isX86_64()) {
+        Machine::PureFunction function = pureFunction(PureOperation::ClampToByte, 0, true);
+        std::array<LValue, 3> operands { value.value(), m_out.constDouble(0), m_out.constDouble(UINT8_MAX) };
+        LValue clamped = m_out.findPurePatch(function, Machine::Double, operands);
+        if (!clamped) {
+            Machine::PatchOperation* clampedNumber = m_out.patchpoint(Machine::Double);
+            for (LValue operand : operands)
+                clampedNumber->appendSomeRegister(operand);
+            clampedNumber->effects = Machine::Effects::none();
+            clampedNumber->pureFunction = function;
+            clampedNumber->setRunsWithoutFrame(true);
+            clampedNumber->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
+                AllowMacroScratchRegisterUsage allowScratch(jit);
+                FPRReg destination = params[0].fpr();
+                FPRReg zero = params[2].fpr();
+                FPRReg greatest = params[3].fpr();
+                if (destination == greatest) {
+                    jit.moveDouble(greatest, MacroAssembler::fpTempRegister);
+                    greatest = MacroAssembler::fpTempRegister;
+                }
+                jit.maxOrSecondDouble(params[1].fpr(), zero, destination);
+                jit.minOrSecondDouble(destination, greatest, destination);
+            });
+            m_out.recordPurePatch(clampedNumber);
+            clamped = clampedNumber;
+        }
+        return low32(Integer(m_out.bitCast(m_out.doubleAdd(clamped, m_out.constDouble(0x1p52)), Machine::Int64)));
     }
-    return low32(Integer(m_out.bitCast(m_out.doubleAdd(clamped, m_out.constDouble(0x1p52)), Machine::Int64)));
-#else
     Number nonNegative = select(greaterThan(value, number(0)), value, number(0));
     Number clamped = select(lessThan(nonNegative, number(UINT8_MAX)), nonNegative, number(UINT8_MAX));
     return low32(emitter<ConversionEmitter>().toInteger(sub(add(clamped, number(0x1p52)), number(0x1p52))));
-#endif
 }
 
 void ElementAccessEmitter::storeTypedArrayElement(const TypedArrayElements& elements, Integer index, TypedArrayType type, Operand stored)

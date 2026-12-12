@@ -61,7 +61,7 @@ CellPointer CellAllocationEmitter::allocateHeapCell(Pointer allocator, std::opti
     allocation->appendSomeRegister(allocator.value());
     allocation->numGPScratchRegisters = 1;
     allocation->resultConstraints = { Machine::ValueRep::SomeEarlyRegister };
-    allocation->clobber(RegisterSet::macroClobberedGPRs());
+    allocation->clobber(TargetRegisters::macroClobberedGPRs());
     m_out.m_block->setSuccessors(normalEdge(continuation), rareEdge(slowPath));
     allocation->setGenerator([cellSize, refillsInline](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
@@ -166,39 +166,37 @@ bool CellAllocationEmitter::allocatesInline(const OperationContext& context) con
 
 static void copyCellChunk(CCallHelpers& jit, CCallHelpers::Address from, CCallHelpers::Address to, const Machine::PatchParameters& params)
 {
-#if CPU(X86_64)
-    FPRReg chunk = params.fpScratch(0);
-    if (jit.supportsAVX()) {
-        jit.m_assembler.vmovups_mr(from.offset, from.base, chunk);
-        jit.m_assembler.vmovups_rm(chunk, to.offset, to.base);
-        return;
+    if (isX86_64()) {
+        FPRReg chunk = params.fpScratch(0);
+        if (jit.supportsAVX()) {
+            jit.x86Assembler().vmovups_mr(from.offset, from.base, chunk);
+            jit.x86Assembler().vmovups_rm(chunk, to.offset, to.base);
+            return;
+        }
+        jit.x86Assembler().movups_mr(from.offset, from.base, chunk);
+        jit.x86Assembler().movups_rm(chunk, to.offset, to.base);
+    } else {
+        jit.loadPair64(from.base, CCallHelpers::TrustedImm32(from.offset), params.gpScratch(0), params.gpScratch(1));
+        jit.store64(params.gpScratch(0), to);
+        jit.store64(params.gpScratch(1), to.withOffset(sizeof(uint64_t)));
     }
-    jit.m_assembler.movups_mr(from.offset, from.base, chunk);
-    jit.m_assembler.movups_rm(chunk, to.offset, to.base);
-#else
-    jit.loadPair64(from.base, CCallHelpers::TrustedImm32(from.offset), params.gpScratch(0), params.gpScratch(1));
-    jit.store64(params.gpScratch(0), to);
-    jit.store64(params.gpScratch(1), to.withOffset(sizeof(uint64_t)));
-#endif
 }
 
 static void zeroCellChunks(CCallHelpers& jit, GPRReg cell, unsigned end, const Machine::PatchParameters& params)
 {
-#if CPU(X86_64)
-    FPRReg zero = params.fpScratch(0);
-    jit.moveZeroToDouble(zero);
-#else
-    UNUSED_PARAM(params);
-#endif
+    FPRReg zero = InvalidFPRReg;
+    if (isX86_64()) {
+        zero = params.fpScratch(0);
+        jit.moveZeroToDouble(zero);
+    }
     for (unsigned offset = copyChunkBytes; offset < end; offset += copyChunkBytes) {
-#if CPU(X86_64)
-        if (jit.supportsAVX())
-            jit.m_assembler.vmovups_rm(zero, offset, cell);
-        else
-            jit.m_assembler.movups_rm(zero, offset, cell);
-#else
-        jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, cell, CCallHelpers::TrustedImm32(offset));
-#endif
+        if (isX86_64()) {
+            if (jit.supportsAVX())
+                jit.x86Assembler().vmovups_rm(zero, offset, cell);
+            else
+                jit.x86Assembler().movups_rm(zero, offset, cell);
+        } else
+            jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, cell, CCallHelpers::TrustedImm32(offset));
     }
 }
 
@@ -222,7 +220,7 @@ CellPointer CellAllocationEmitter::allocateInline(const MentionedAllocation& all
     if (isX86_64())
         cell->numFPScratchRegisters = 1;
     cell->resultConstraints = { Machine::ValueRep::SomeEarlyRegister };
-    cell->clobber(RegisterSet::macroClobberedGPRs());
+    cell->clobber(TargetRegisters::macroClobberedGPRs());
     m_out.m_block->setSuccessors(normalEdge(continuation), rareEdge(slowPath));
     cell->setGenerator([size = allocation.placed.size, cellSize, initialization, copiesTemplate = !!bodyTemplate](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
@@ -230,11 +228,7 @@ CellPointer CellAllocationEmitter::allocateInline(const MentionedAllocation& all
         GPRReg cell = params[0].gpr();
         GPRReg endOfRecord = params[1].gpr();
         GPRReg allocator = params.gpScratch(0);
-#if CPU(X86_64)
-        GPRReg scratch = CCallHelpers::s_scratchRegister;
-#else
-        GPRReg scratch = params.gpScratch(1);
-#endif
+        GPRReg scratch = isX86_64() ? CCallHelpers::s_scratchRegister : params.gpScratch(1);
         auto inRecord = [&](ptrdiff_t offset) { return Address(endOfRecord, static_cast<int32_t>(offset - static_cast<ptrdiff_t>(sizeof(AllocationSiteRecord)))); };
         jit.loadPtr(inRecord(AllocationSiteRecord::offsetOfAllocator()), allocator);
         CCallHelpers::JumpList slowCases;
@@ -314,19 +308,19 @@ void CellAllocationEmitter::zeroBody(CellPointer cell, const MentionedAllocation
         zero->numFPScratchRegisters = 1;
     zero->setGenerator([end](CCallHelpers& jit, const Machine::PatchParameters& params) {
         GPRReg cell = params[0].gpr();
-#if CPU(X86_64)
-        FPRReg zero = params.fpScratch(0);
-        jit.moveZeroToDouble(zero);
-#endif
+        FPRReg zero = InvalidFPRReg;
+        if (isX86_64()) {
+            zero = params.fpScratch(0);
+            jit.moveZeroToDouble(zero);
+        }
         for (unsigned offset = copyChunkBytes; offset < end; offset += copyChunkBytes) {
-#if CPU(X86_64)
-            if (jit.supportsAVX())
-                jit.m_assembler.vmovups_rm(zero, offset, cell);
-            else
-                jit.m_assembler.movups_rm(zero, offset, cell);
-#else
-            jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, cell, CCallHelpers::TrustedImm32(offset));
-#endif
+            if (isX86_64()) {
+                if (jit.supportsAVX())
+                    jit.x86Assembler().vmovups_rm(zero, offset, cell);
+                else
+                    jit.x86Assembler().movups_rm(zero, offset, cell);
+            } else
+                jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, cell, CCallHelpers::TrustedImm32(offset));
         }
     });
 }

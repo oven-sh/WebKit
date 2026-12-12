@@ -659,13 +659,13 @@ PreludeExit emitPrivateSetPrelude(StubAssembler& jit)
     if (!canHavePreludeWithScratches(jit))
         return PreludeExit::CallsOperation;
 
-    constexpr GPRReg object = operationArgumentGPR(1);
+    constexpr PerCPUGPR object { operationArgumentGPR(1) };
     constexpr GPRReg token = operationArgumentGPR(2);
-    constexpr GPRReg field = operationArgumentGPR(3);
-    constexpr GPRReg value = operationArgumentGPR(4);
-    constexpr GPRReg records = gprOf(StubRegister::T13);
-    constexpr GPRReg location = gprOf(StubRegister::T11);
-    constexpr GPRReg storage = gprOf(StubRegister::T12);
+    constexpr PerCPUGPR field { operationArgumentGPR(3) };
+    constexpr PerCPUGPR value { operationArgumentGPR(4) };
+    constexpr PerCPUGPR records { gprOf(StubRegister::T13) };
+    constexpr PerCPUGPR location { gprOf(StubRegister::T11) };
+    constexpr PerCPUGPR storage { gprOf(StubRegister::T12) };
     constexpr GPRReg owner = gprOf(firstStubOperandRegister);
     static_assert(noOverlap(object, token, field, value, records, location, storage, owner, instanceGPR));
     RELEASE_ASSERT(signatureOfWriteBarrier(writeBarrier()).operands[0] == Reg(owner));
@@ -728,9 +728,9 @@ PreludeExit emitPrivateHasPrelude(StubAssembler& jit)
     if (jit.key().family() != StubFamily::CallOperation || jit.signature().result != StubResult::GPR)
         return PreludeExit::CallsOperation;
 
-    constexpr GPRReg object = operationArgumentGPR(1);
+    const GPRReg object = operationArgumentGPR(1);
     constexpr GPRReg token = operationArgumentGPR(2);
-    constexpr GPRReg field = operationArgumentGPR(3);
+    const GPRReg field = operationArgumentGPR(3);
     const GPRReg layouts = jit.result();
     const GPRReg place = jit.allocateScratch(StubRegister::A4);
     const GPRReg row = jit.allocateScratch(StubRegister::A5);
@@ -812,14 +812,14 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
     if (!canHavePreludeWithScratches(jit))
         return PreludeExit::CallsOperation;
 
-    constexpr GPRReg object = operationArgumentGPR(1);
+    constexpr PerCPUGPR object { operationArgumentGPR(1) };
     constexpr GPRReg token = operationArgumentGPR(2);
-    constexpr GPRReg field = operationArgumentGPR(3);
-    constexpr GPRReg value = operationArgumentGPR(4);
-    constexpr GPRReg definition = gprOf(StubRegister::T13);
-    constexpr GPRReg place = gprOf(StubRegister::T11);
-    constexpr GPRReg storage = gprOf(StubRegister::T12);
-    constexpr GPRReg structureAfter = gprOf(StubRegister::T9);
+    constexpr PerCPUGPR field { operationArgumentGPR(3) };
+    constexpr PerCPUGPR value { operationArgumentGPR(4) };
+    constexpr PerCPUGPR definition { gprOf(StubRegister::T13) };
+    constexpr PerCPUGPR place { gprOf(StubRegister::T11) };
+    constexpr PerCPUGPR storage { gprOf(StubRegister::T12) };
+    constexpr PerCPUGPR structureAfter { gprOf(StubRegister::T9) };
     constexpr GPRReg owner = gprOf(firstStubOperandRegister);
     static_assert(noOverlap(object, token, field, value, definition, place, storage, structureAfter, owner, instanceGPR));
     RELEASE_ASSERT(signatureOfWriteBarrier(writeBarrier()).operands[0] == Reg(owner));
@@ -945,7 +945,7 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
         jit.emitEncodeStructureID(storage, storage);
         callsOperation.append(jit.branch32(CCallHelpers::NotEqual, storage, Address(successor, CompiledStructure::offsetOfExtraPropertiesStructureID())));
         withTokenAndField(callsOperation, [&](JumpList& cannot) {
-            constexpr GPRReg structureOfInstance = field;
+            const GPRReg structureOfInstance = field;
             jit.emitEncodeStructureID(successor, structureOfInstance);
             jit.move(storage, structureAfter);
             defineInOwner(token, cannot);
@@ -963,7 +963,7 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
         callsOperation.append(jit.branch32(CCallHelpers::NotEqual, storage, Address(successor, CompiledStructure::offsetOfExtraPropertiesStructureID())));
         withTokenAndField(callsOperation, [&](JumpList& cannot) {
             constexpr GPRReg size = token;
-            constexpr GPRReg allocator = definition;
+            const GPRReg allocator = definition;
             static_assert(MarkedSpace::sizeStep == 2 * sizeof(Allocator));
             jit.load16(Address(successor, CompiledStructure::offsetOfExtraPropertiesCellSize()), size);
             jit.urshift32(size, TrustedImm32(1), place);

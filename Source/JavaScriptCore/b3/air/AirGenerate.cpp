@@ -71,6 +71,8 @@
 
 namespace JSC { namespace B3 { namespace Air {
 
+#if JSC_COMPILES_FOR_THIS_CPU
+
 namespace {
 
 struct PipelineState {
@@ -282,10 +284,10 @@ static constexpr Step steps[] = {
     // We do this optimization at the very end of Air generation pipeline since it can be beneficial after
     // spills are lowered to load/store with the frame pointer or the stack pointer. And this is block-local
     // optimization, so this is more effective after simplifyCFG.
-#if CPU(ARM64)
+#if JSC_KNOWS_ARM64
     {
         "optimizePairedLoadStore"_s,
-        [](Code& code, const PipelineState&) { return code.policy().peepholes.pairsSpillAccesses; },
+        [](Code& code, const PipelineState&) { return isARM64() && code.policy().peepholes.pairsSpillAccesses; },
         runPass<optimizePairedLoadStore>
     },
 #endif
@@ -373,6 +375,21 @@ void prepareForGeneration(std::span<Code* const> codes)
     }
 }
 
+#endif // JSC_COMPILES_FOR_THIS_CPU
+
+#include "TargetCPUBegin.h"
+
+#if !JSC_COMPILES_FOR_THIS_CPU
+struct NoDisassembler {
+    void startEntrypoint(CCallHelpers&) { }
+    void endEntrypoint(CCallHelpers&) { }
+    void startLatePath(CCallHelpers&) { }
+    void endLatePath(CCallHelpers&) { }
+    void startBlock(BasicBlock*, CCallHelpers&) { }
+    void addInst(Inst*, CCallHelpers::Label, CCallHelpers::Label) { }
+};
+#endif
+
 static void generateWithAlreadyAllocatedRegisters(Code& code, CCallHelpers& jit)
 {
     CompilerTimingScope timingScope("Air"_s, "generateWithAlreadyAllocatedRegisters"_s);
@@ -425,7 +442,11 @@ static void generateWithAlreadyAllocatedRegisters(Code& code, CCallHelpers& jit)
             pcToOriginMap.appendItem(jit.labelIgnoringWatchpoints(), Origin());
     };
 
+#if JSC_COMPILES_FOR_THIS_CPU
     Disassembler* disassembler = code.disassembler();
+#else
+    constexpr NoDisassembler* disassembler = nullptr;
+#endif
 
     InstObserver* observer = code.instObserver();
     const bool recordsRanges = disassembler || observer;
@@ -577,11 +598,18 @@ static void generateWithAlreadyAllocatedRegisters(Code& code, CCallHelpers& jit)
 
 void generate(Code& code, CCallHelpers& jit)
 {
-    if (code.optLevel())
-        generateWithAlreadyAllocatedRegisters(code, jit);
-    else
+#if JSC_COMPILES_FOR_THIS_CPU
+    if (!code.optLevel()) {
         code.m_generateAndAllocateRegisters->generate(jit);
+        return;
+    }
+#else
+    RELEASE_ASSERT(code.optLevel());
+#endif
+    generateWithAlreadyAllocatedRegisters(code, jit);
 }
+
+#include "TargetCPUEnd.h"
 
 } } } // namespace JSC::B3::Air
 

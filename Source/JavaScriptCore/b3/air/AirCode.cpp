@@ -49,22 +49,11 @@ WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(Code);
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(Dominators);
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(NaturalLoops);
 
-static void defaultPrologueGenerator(CCallHelpers& jit, Code& code, GenerationContext&)
+static void defaultPrologueGenerator(CCallHelpersOfEitherCPU jit, Code& code, GenerationContext& context)
 {
-    if (code.policy().frame.emitsFrame)
-        return;
-
-    jit.emitFunctionPrologue();
-
-    // NOTE: on ARM64, if the callee saves have bigger offsets due to a potential tail call,
-    // the macro assembler might assert scratch register usage on store operations emitted by emitSave.
-    AllowMacroScratchRegisterUsageIf allowScratch(jit, isARM64());
-
-    if (code.frameSize()) {
-        jit.subPtr(MacroAssembler::TrustedImm32(code.frameSize()), MacroAssembler::stackPointerRegister);
-    }
-    
-    jit.emitSave(code.calleeSaveRegisterAtOffsetList());
+    if (auto* phases = phasesOfOtherCPU()) [[unlikely]]
+        return phases->generateDefaultPrologue(jit, code, context);
+    code.emitDefaultPrologue(static_cast<CCallHelpers&>(jit), context);
 }
 
 Code::Code(Procedure& proc)
@@ -86,13 +75,13 @@ Code::Code(Procedure& proc)
             Vector<Reg> volatileRegs;
             Vector<Reg> fullCalleeSaveRegs;
             Vector<Reg> calleeSaveRegs;
-            RegisterSet all = bank == GP ? RegisterSet::allGPRs() : RegisterSet::allFPRs();
-            all.exclude(RegisterSet::stackRegisters());
-            all.exclude(RegisterSet::reservedHardwareRegisters());
+            RegisterSet all = bank == GP ? B3Target::allGPRs() : B3Target::allFPRs();
+            all.exclude(B3Target::stackRegisters());
+            all.exclude(B3Target::reservedHardwareRegisters(*proc.policy().runtimeLayout));
 #if ENABLE(RETURN_ADDRESS_SIGNING)
             all.remove(extendedOffsetAddrRegister());
 #endif
-            auto calleeSave = RegisterSet::calleeSaveRegisters();
+            auto calleeSave = B3Target::calleeSaveRegisters();
             calleeSave.exclude(m_policy.registers.unsavedCalleeSaves);
             calleeSave.merge(m_policy.registers.savedByCallee);
             all.forEach(
@@ -116,30 +105,11 @@ Code::Code(Procedure& proc)
             setRegsInPriorityOrder(bank, result);
         });
 
-    m_pinnedRegs.add(MacroAssembler::framePointerRegister, IgnoreVectors);
+    m_pinnedRegs.add(B3Target::callFrameRegister(), IgnoreVectors);
     orderRegistersClobberedAtSuspensionsLast();
 }
 
 Code::~Code() = default;
-
-void Code::emitDefaultPrologue(CCallHelpers& jit, GenerationContext& context)
-{
-    defaultPrologueGenerator(jit, *this, context);
-}
-
-void Code::emitEpilogue(CCallHelpers& jit)
-{
-    RELEASE_ASSERT(!m_policy.frame.emitsFrame);
-    if (frameSize()) {
-        // NOTE: on ARM64, if the callee saves have bigger offsets due to a potential tail call,
-        // the macro assembler might assert scratch register usage on load operations emitted by emitRestore.
-        AllowMacroScratchRegisterUsageIf allowScratch(jit, isARM64());
-        jit.emitRestore(calleeSaveRegisterAtOffsetList());
-        jit.emitFunctionEpilogue();
-    } else
-        jit.emitFunctionEpilogueWithEmptyFrame();
-    jit.ret();
-}
 
 void Code::setRegsInPriorityOrder(Bank bank, const Vector<Reg>& regs)
 {
@@ -179,7 +149,7 @@ void Code::pinRegister(Reg reg)
 RegisterSet Code::mutableGPRs()
 {
     RegisterSet result = m_mutableRegs.toRegisterSet();
-    result.filter(RegisterSet::allGPRs());
+    result.filter(B3Target::allGPRs());
     return result;
 }
 
@@ -221,7 +191,7 @@ CCallSpecial* Code::cCallSpecial()
 {
     if (!m_cCallSpecial) {
         m_cCallSpecial = static_cast<CCallSpecial*>(
-            addSpecial(makeUnique<CCallSpecial>(usesSIMD())));
+            addSpecial(makeUnique<CCallSpecial>(usesSIMD(), *proc().policy().runtimeLayout)));
     }
 
     return m_cCallSpecial;

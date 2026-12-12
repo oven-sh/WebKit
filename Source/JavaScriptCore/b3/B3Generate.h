@@ -55,7 +55,8 @@ JS_EXPORT_PRIVATE Vector<ASCIILiteral> listEnabledSteps(Procedure&);
 // This takes a B3::Procedure that has been prepared for generation (i.e. it has been lowered to Air and
 // the Air has been prepared for generation) and generates it. This is the equivalent of calling
 // Air::generate() on the Procedure::code().
-JS_EXPORT_PRIVATE void generate(Procedure&, CCallHelpers&);
+JS_EXPORT_PRIVATE void generate(Procedure&, CCallHelpersOfThisCPU&);
+JS_EXPORT_PRIVATE void generate(Procedure&, CCallHelpersOfOtherCPU&);
 
 // This takes a B3::Procedure, optimizes it in-place, and lowers it to Air. You can then generate
 // the Air to machine code using Air::prepareForGeneration() and Air::generate() on the Procedure's

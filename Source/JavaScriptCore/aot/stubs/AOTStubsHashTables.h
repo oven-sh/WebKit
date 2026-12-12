@@ -16,23 +16,25 @@ namespace JSC { namespace AOT {
 enum class KeyComparison : uint8_t;
 
 struct HashTableRegisterPlan {
-    StubRegister hash;
-    StubRegister table;
-    StubRegister cursor;
-    StubRegister keys;
-    StubRegister entry;
-    StubRegister candidate;
-    std::optional<StubRegister> owner;
+    PerCPU<StubRegister> hash;
+    PerCPU<StubRegister> table;
+    PerCPU<StubRegister> cursor;
+    PerCPU<StubRegister> keys;
+    PerCPU<StubRegister> entry;
+    PerCPU<StubRegister> candidate;
 };
 
-inline constexpr HashTableRegisterPlan hashTableRegisterPlan =
-#if CPU(X86_64)
-    { StubRegister::R0, StubRegister::T9, StubRegister::A3, StubRegister::T13, StubRegister::T11, StubRegister::A2, StubRegister::T10 };
-#else
-    { StubRegister::T13, StubRegister::T11, StubRegister::T12, StubRegister::T15, StubRegister::T14, StubRegister::T9, std::nullopt };
-#endif
+inline constexpr HashTableRegisterPlan hashTableRegisterPlan {
+    .hash { StubRegister::R0, StubRegister::T13 },
+    .table { StubRegister::T9, StubRegister::T11 },
+    .cursor { StubRegister::A3, StubRegister::T12 },
+    .keys { StubRegister::T13, StubRegister::T15 },
+    .entry { StubRegister::T11, StubRegister::T14 },
+    .candidate { StubRegister::A2, StubRegister::T9 },
+};
 
-inline constexpr GPRReg ownerOfHashTableGPR = hashTableRegisterPlan.owner ? gprOf(*hashTableRegisterPlan.owner) : thisGPR;
+inline constexpr StubRegister ownerOfHashTableOnX86_64 = StubRegister::T10;
+inline constexpr PerCPUGPR ownerOfHashTableGPR { gprOf(ownerOfHashTableOnX86_64).onX86_64, thisGPR.onARM64 };
 
 struct HashTableRegisters {
     GPRReg owner;

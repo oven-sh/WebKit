@@ -25,9 +25,10 @@
 
 #pragma once
 
+#include "TargetCPU.h"
 #include <wtf/Platform.h>
 
-#if ENABLE(ASSEMBLER) && CPU(ARM64)
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_ARM64
 
 #include "ARM64Assembler.h"
 #include "ARM64EAssembler.h"
@@ -43,12 +44,19 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
-using Assembler = TARGET_ASSEMBLER;
+#if CPU(ARM64E)
+using ARM64AssemblerOrARM64EAssembler = ARM64EAssembler;
+#else
+using ARM64AssemblerOrARM64EAssembler = ARM64Assembler;
+#endif
+
 class Reg;
 
-class MacroAssemblerARM64 : public AbstractMacroAssembler<Assembler> {
+class MacroAssemblerARM64 : public AbstractMacroAssembler<ARM64AssemblerOrARM64EAssembler> {
     WTF_MAKE_TZONE_NON_HEAP_ALLOCATABLE(MacroAssemblerARM64);
 public:
+    using Assembler = ARM64AssemblerOrARM64EAssembler;
+
     static constexpr unsigned numGPRs = 32;
     static constexpr unsigned numFPRs = 32;
 
@@ -117,48 +125,9 @@ public:
         return !(value & ~0x3ff8);
     }
 
-    enum RelationalCondition {
-        Equal = Assembler::ConditionEQ,
-        NotEqual = Assembler::ConditionNE,
-        Above = Assembler::ConditionHI,
-        AboveOrEqual = Assembler::ConditionHS,
-        Below = Assembler::ConditionLO,
-        BelowOrEqual = Assembler::ConditionLS,
-        GreaterThan = Assembler::ConditionGT,
-        GreaterThanOrEqual = Assembler::ConditionGE,
-        LessThan = Assembler::ConditionLT,
-        LessThanOrEqual = Assembler::ConditionLE
-    };
-
-    enum ResultCondition {
-        Carry = Assembler::ConditionCS,
-        Overflow = Assembler::ConditionVS,
-        Signed = Assembler::ConditionMI,
-        PositiveOrZero = Assembler::ConditionPL,
-        Zero = Assembler::ConditionEQ,
-        NonZero = Assembler::ConditionNE
-    };
-
     enum ZeroCondition {
         IsZero = Assembler::ConditionEQ,
         IsNonZero = Assembler::ConditionNE
-    };
-
-    enum DoubleCondition {
-        // These conditions will only evaluate to true if the comparison is ordered - i.e. neither operand is NaN.
-        DoubleEqualAndOrdered = Assembler::ConditionEQ,
-        DoubleNotEqualAndOrdered = Assembler::ConditionVC, // Not the right flag! check for this & handle differently.
-        DoubleGreaterThanAndOrdered = Assembler::ConditionGT,
-        DoubleGreaterThanOrEqualAndOrdered = Assembler::ConditionGE,
-        DoubleLessThanAndOrdered = Assembler::ConditionLO,
-        DoubleLessThanOrEqualAndOrdered = Assembler::ConditionLS,
-        // If either operand is NaN, these conditions always evaluate to true.
-        DoubleEqualOrUnordered = Assembler::ConditionVS, // Not the right flag! check for this & handle differently.
-        DoubleNotEqualOrUnordered = Assembler::ConditionNE,
-        DoubleGreaterThanOrUnordered = Assembler::ConditionHI,
-        DoubleGreaterThanOrEqualOrUnordered = Assembler::ConditionHS,
-        DoubleLessThanOrUnordered = Assembler::ConditionLT,
-        DoubleLessThanOrEqualOrUnordered = Assembler::ConditionLE,
     };
 
     static constexpr RegisterID stackPointerRegister = ARM64Registers::sp;
@@ -2960,8 +2929,6 @@ public:
     static bool supportsCountPopulation() { return true; }
     static constexpr bool supportsCountPopulation(CPUFeatureSet) { return true; }
 
-    enum BranchTruncateType { BranchIfTruncateFailed, BranchIfTruncateSuccessful };
-
     void absDouble(FPRegisterID src, FPRegisterID dest)
     {
         m_assembler.fabs<64>(dest, src);
@@ -5061,7 +5028,7 @@ public:
     Jump branchTest32(ResultCondition cond, RegisterID reg, RegisterID mask)
     {
         if (reg == mask && (cond == Zero || cond == NonZero))
-            return Jump(makeCompareAndBranch<32>(static_cast<ZeroCondition>(cond), reg));
+            return Jump(makeCompareAndBranch<32>(static_cast<ZeroCondition>(ARM64Condition(cond)), reg));
         m_assembler.tst<32>(reg, mask);
         return Jump(makeBranch(cond));
     }
@@ -5097,10 +5064,10 @@ public:
     {
         if (mask.m_value == -1) {
             if ((cond == Zero) || (cond == NonZero))
-                return Jump(makeCompareAndBranch<32>(static_cast<ZeroCondition>(cond), reg));
+                return Jump(makeCompareAndBranch<32>(static_cast<ZeroCondition>(ARM64Condition(cond)), reg));
             m_assembler.tst<32>(reg, reg);
         } else if (hasOneBitSet(mask.m_value) && ((cond == Zero) || (cond == NonZero)))
-            return Jump(makeTestBitAndBranch(reg, getLSBSet(mask.m_value), static_cast<ZeroCondition>(cond)));
+            return Jump(makeTestBitAndBranch(reg, getLSBSet(mask.m_value), static_cast<ZeroCondition>(ARM64Condition(cond))));
         else {
             LogicalImmediate logicalImm = LogicalImmediate::create32(mask.m_value);
             if (logicalImm.isValid()) {
@@ -5137,7 +5104,7 @@ public:
     Jump branchTest64(ResultCondition cond, RegisterID reg, RegisterID mask)
     {
         if (reg == mask && (cond == Zero || cond == NonZero))
-            return Jump(makeCompareAndBranch<64>(static_cast<ZeroCondition>(cond), reg));
+            return Jump(makeCompareAndBranch<64>(static_cast<ZeroCondition>(ARM64Condition(cond)), reg));
         m_assembler.tst<64>(reg, mask);
         return Jump(makeBranch(cond));
     }
@@ -5146,10 +5113,10 @@ public:
     {
         if (mask.m_value == -1) {
             if ((cond == Zero) || (cond == NonZero))
-                return Jump(makeCompareAndBranch<64>(static_cast<ZeroCondition>(cond), reg));
+                return Jump(makeCompareAndBranch<64>(static_cast<ZeroCondition>(ARM64Condition(cond)), reg));
             m_assembler.tst<64>(reg, reg);
         } else if (hasOneBitSet(static_cast<int64_t>(mask.m_value)) && ((cond == Zero) || (cond == NonZero)))
-            return Jump(makeTestBitAndBranch(reg, getLSBSet(mask.m_value), static_cast<ZeroCondition>(cond)));
+            return Jump(makeTestBitAndBranch(reg, getLSBSet(mask.m_value), static_cast<ZeroCondition>(ARM64Condition(cond))));
         else {
             LogicalImmediate logicalImm = LogicalImmediate::create64(mask.m_value);
 
@@ -5171,10 +5138,10 @@ public:
         recordImmediate(mask);
         if (mask.m_value == -1) {
             if ((cond == Zero) || (cond == NonZero))
-                return Jump(makeCompareAndBranch<64>(static_cast<ZeroCondition>(cond), reg));
+                return Jump(makeCompareAndBranch<64>(static_cast<ZeroCondition>(ARM64Condition(cond)), reg));
             m_assembler.tst<64>(reg, reg);
         } else if (hasOneBitSet(mask.m_value) && ((cond == Zero) || (cond == NonZero)))
-            return Jump(makeTestBitAndBranch(reg, getLSBSet(mask.m_value), static_cast<ZeroCondition>(cond)));
+            return Jump(makeTestBitAndBranch(reg, getLSBSet(mask.m_value), static_cast<ZeroCondition>(ARM64Condition(cond))));
         else {
             LogicalImmediate logicalImm = LogicalImmediate::create64(mask.m_value);
 
@@ -8064,12 +8031,6 @@ public:
 
     // Misc helper functions.
 
-    // Invert a relational condition, e.g. == becomes !=, < becomes >=, etc.
-    static RelationalCondition invert(RelationalCondition cond)
-    {
-        return static_cast<RelationalCondition>(Assembler::invert(static_cast<Assembler::Condition>(cond)));
-    }
-
     static std::optional<ResultCondition> commuteCompareToZeroIntoTest(RelationalCondition cond)
     {
         switch (cond) {
@@ -8335,22 +8296,90 @@ protected:
         return Jump(label, m_makeJumpPatchable ? Assembler::JumpTestBitFixedSize : Assembler::JumpTestBit, static_cast<Assembler::Condition>(cond), bit, reg);
     }
 
-    Assembler::Condition ARM64Condition(RelationalCondition cond)
-    {
-        return static_cast<Assembler::Condition>(cond);
-    }
-
-    Assembler::Condition ARM64Condition(ResultCondition cond)
-    {
-        return static_cast<Assembler::Condition>(cond);
-    }
-
-    Assembler::Condition ARM64Condition(DoubleCondition cond)
-    {
-        return static_cast<Assembler::Condition>(cond);
-    }
-    
 public:
+    static constexpr Assembler::Condition ARM64Condition(RelationalCondition cond)
+    {
+#if CPU(ARM64)
+        if !consteval {
+            return static_cast<Assembler::Condition>(cond);
+        }
+#endif
+        switch (cond) {
+        case Equal: return Assembler::ConditionEQ;
+        case NotEqual: return Assembler::ConditionNE;
+        case Above: return Assembler::ConditionHI;
+        case AboveOrEqual: return Assembler::ConditionHS;
+        case Below: return Assembler::ConditionLO;
+        case BelowOrEqual: return Assembler::ConditionLS;
+        case GreaterThan: return Assembler::ConditionGT;
+        case GreaterThanOrEqual: return Assembler::ConditionGE;
+        case LessThan: return Assembler::ConditionLT;
+        case LessThanOrEqual: return Assembler::ConditionLE;
+        }
+        RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
+    }
+
+    static constexpr Assembler::Condition ARM64Condition(ResultCondition cond)
+    {
+#if CPU(ARM64)
+        if !consteval {
+            return static_cast<Assembler::Condition>(cond);
+        }
+#endif
+        switch (cond) {
+        case Carry: return Assembler::ConditionCS;
+        case Overflow: return Assembler::ConditionVS;
+        case Signed: return Assembler::ConditionMI;
+        case PositiveOrZero: return Assembler::ConditionPL;
+        case Zero: return Assembler::ConditionEQ;
+        case NonZero: return Assembler::ConditionNE;
+        }
+        RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
+    }
+
+    static constexpr Assembler::Condition ARM64Condition(DoubleCondition cond)
+    {
+#if CPU(ARM64)
+        if !consteval {
+            return static_cast<Assembler::Condition>(cond);
+        }
+#endif
+        switch (cond) {
+        case DoubleEqualAndOrdered: return Assembler::ConditionEQ;
+        case DoubleNotEqualAndOrdered: return Assembler::ConditionVC; // Not the right flag! check for this & handle differently.
+        case DoubleGreaterThanAndOrdered: return Assembler::ConditionGT;
+        case DoubleGreaterThanOrEqualAndOrdered: return Assembler::ConditionGE;
+        case DoubleLessThanAndOrdered: return Assembler::ConditionLO;
+        case DoubleLessThanOrEqualAndOrdered: return Assembler::ConditionLS;
+        case DoubleEqualOrUnordered: return Assembler::ConditionVS; // Not the right flag! check for this & handle differently.
+        case DoubleNotEqualOrUnordered: return Assembler::ConditionNE;
+        case DoubleGreaterThanOrUnordered: return Assembler::ConditionHI;
+        case DoubleGreaterThanOrEqualOrUnordered: return Assembler::ConditionHS;
+        case DoubleLessThanOrUnordered: return Assembler::ConditionLT;
+        case DoubleLessThanOrEqualOrUnordered: return Assembler::ConditionLE;
+        }
+        RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
+    }
+
+#if CPU(ARM64)
+    static consteval bool conditionsHaveTheNumbersOfThisProcessor()
+    {
+        for (RelationalCondition cond : { Equal, NotEqual, Above, AboveOrEqual, Below, BelowOrEqual, GreaterThan, GreaterThanOrEqual, LessThan, LessThanOrEqual }) {
+            if (static_cast<int>(ARM64Condition(cond)) != cond)
+                return false;
+        }
+        for (ResultCondition cond : { Carry, Overflow, Signed, PositiveOrZero, Zero, NonZero }) {
+            if (static_cast<int>(ARM64Condition(cond)) != cond)
+                return false;
+        }
+        for (DoubleCondition cond : { DoubleEqualAndOrdered, DoubleNotEqualAndOrdered, DoubleGreaterThanAndOrdered, DoubleGreaterThanOrEqualAndOrdered, DoubleLessThanAndOrdered, DoubleLessThanOrEqualAndOrdered, DoubleEqualOrUnordered, DoubleNotEqualOrUnordered, DoubleGreaterThanOrUnordered, DoubleGreaterThanOrEqualOrUnordered, DoubleLessThanOrUnordered, DoubleLessThanOrEqualOrUnordered }) {
+            if (static_cast<int>(ARM64Condition(cond)) != cond)
+                return false;
+        }
+        return true;
+    }
+#endif
+
     ALWAYS_INLINE RegisterID getCachedDataTempRegisterIDAndInvalidate()
     {
         RELEASE_ASSERT(m_allowScratchRegister);
@@ -9022,7 +9051,7 @@ protected:
         m_assembler.cset<32>(dest, ARM64Condition(cond));
     }
 
-    friend class LinkBuffer;
+    JSC_FRIEND_CLASS_OF_EITHER_CPU(LinkBuffer);
 
     template<PtrTag tag>
     static void linkCall(void* code, Call call, CodePtr<tag> function)
@@ -9094,6 +9123,10 @@ inline MacroAssemblerARM64::Jump MacroAssemblerARM64::branch<64>(RelationalCondi
 {
     return branch64(cond, left, right);
 }
+
+#if CPU(ARM64)
+static_assert(MacroAssemblerARM64::conditionsHaveTheNumbersOfThisProcessor());
+#endif
 
 } // namespace JSC
 

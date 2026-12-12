@@ -277,7 +277,7 @@ export default b.declarations(
   b.intrinsic("mostArgumentsReservedOnStack", "Value", {
     intrinsic: "Int",
     value: 65535,
-    cppExpression: "defaultLimitValue(LimitID::MaxReservedStackArguments, hostArchitecture())",
+    cppExpression: "defaultLimit(LimitID::MaxReservedStackArguments)",
   }),
   enumerators("Typed::GeneratorStepCheck", { generatorStepCheckIsGenerator: [1, "IsGenerator"] }),
   enumerators("Typed::GeneratorStepStatus", {

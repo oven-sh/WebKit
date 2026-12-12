@@ -2114,7 +2114,7 @@ void CodeGenerator::findLoopCarriedNumbers()
                 found->value = id;
         }
     }
-    static constexpr size_t mostNumbersCarried = isX86_64() ? 8 : 16;
+    static constexpr PerCPU<size_t> mostNumbersCarried { 8, 16 };
     size_t countedLoopCheckPosition = notFound;
     bool isCountedLoop = false;
     size_t numbersCarried = 0;

@@ -615,7 +615,7 @@ public:
     {
         Arg result;
         result.m_kind = ExtendedOffsetAddr;
-        result.m_tmps.base = Air::Tmp(MacroAssembler::framePointerRegister);
+        result.m_tmps.base = Air::Tmp(B3Target::callFrameRegister());
         result.m_offset = offsetFromFP;
         return result;
     }
@@ -650,19 +650,20 @@ public:
     }
 
     // If you don't pass a Width, this optimistically assumes that you're using the right width.
+    template<typename Target = B3Target>
     static bool isValidScale(unsigned scale, std::optional<Width> width = std::nullopt)
     {
         switch (scale) {
         case 1:
-            if (isX86() || isARM64())
+            if (Target::isX86() || Target::isARM64())
                 return true;
             return false;
         case 2:
         case 4:
         case 8:
-            if (isX86())
+            if (Target::isX86())
                 return true;
-            if (isARM64()) {
+            if (Target::isARM64()) {
                 if (!width)
                     return true;
                 return scale == 1 || scale == bytesForWidth(*width);
@@ -1329,11 +1330,12 @@ public:
         return tmp().tmpIndex();
     }
 
+    template<typename Target = B3Target>
     static bool isValidImmForm(int64_t value)
     {
-        if (isX86())
+        if (Target::isX86())
             return WTF::isRepresentableAs<int32_t>(value);
-        if (isARM64()) {
+        if (Target::isARM64()) {
             if (isUInt12(value) || isUInt12(toTwosComplement(value)))
                 return true;
             int64_t shifted = value >> 12;
@@ -1344,33 +1346,36 @@ public:
         return false;
     }
 
+    template<typename Target = B3Target>
     static bool isValidBitImmForm(int64_t value)
     {
-        if (isX86())
+        if (Target::isX86())
             return WTF::isRepresentableAs<int32_t>(value);
-        if (isARM64())
+        if (Target::isARM64())
             return ARM64LogicalImmediate::create32(value).isValid();
         return false;
     }
 
+    template<typename Target = B3Target>
     static bool isValidBitImm64Form(int64_t value)
     {
-        if (isX86())
+        if (Target::isX86())
             return WTF::isRepresentableAs<int32_t>(value);
-        if (isARM64())
+        if (Target::isARM64())
             return ARM64LogicalImmediate::create64(value).isValid();
         return false;
     }
 
+    template<typename Target = B3Target>
     static bool isValidFPImm16Form(int64_t value)
     {
         if (!value)
             return true;
 
-        if (!isARM64())
+        if (!Target::isARM64())
             return false;
 
-#if CPU(ARM64)
+#if JSC_KNOWS_ARM64
         uint16_t u16 = static_cast<uint16_t>(value);
 
         auto shiftedImm = ARM64ShiftedImmediate16::create(u16);
@@ -1394,121 +1399,129 @@ public:
         return false;
     }
 
+    template<typename Target = B3Target>
     static bool isValidFPImm32Form(int64_t value)
     {
         if (!value)
             return true;
 
-        if (!isARM64() && !isX86_64())
+        if (!Target::isARM64() && !Target::isX86_64())
             return false;
 
-#if CPU(ARM64)
-        if (ARM64Assembler::canEncodeFPImm<32>(value))
-            return true;
+#if JSC_KNOWS_ARM64
+        if (Target::isARM64()) {
+            if (ARM64Assembler::canEncodeFPImm<32>(value))
+                return true;
 
-        uint32_t u32 = static_cast<uint32_t>(value);
+            uint32_t u32 = static_cast<uint32_t>(value);
 
-        auto shiftedImm = ARM64ShiftedImmediate32::create(u32);
-        if (shiftedImm.isValid())
-            return true;
+            auto shiftedImm = ARM64ShiftedImmediate32::create(u32);
+            if (shiftedImm.isValid())
+                return true;
 
-        auto shiftedImmInverted = ARM64ShiftedImmediate32::create(~u32);
-        if (shiftedImmInverted.isValid())
-            return true;
+            auto shiftedImmInverted = ARM64ShiftedImmediate32::create(~u32);
+            if (shiftedImmInverted.isValid())
+                return true;
 
-        auto mslImm = ARM64ShiftedImmediateMSL32::create(u32);
-        if (mslImm.isValid())
-            return true;
+            auto mslImm = ARM64ShiftedImmediateMSL32::create(u32);
+            if (mslImm.isValid())
+                return true;
 
-        auto mslImmInverted = ARM64ShiftedImmediateMSL32::create(~u32);
-        if (mslImmInverted.isValid())
-            return true;
+            auto mslImmInverted = ARM64ShiftedImmediateMSL32::create(~u32);
+            if (mslImmInverted.isValid())
+                return true;
 
-        uint64_t u64 = u32;
-        if (ARM64FPImmediate::create64(u64).isValid())
-            return true;
+            uint64_t u64 = u32;
+            if (ARM64FPImmediate::create64(u64).isValid())
+                return true;
 
-        uint16_t low16 = static_cast<uint16_t>(u32);
-        uint16_t high16 = static_cast<uint16_t>(u32 >> 16);
-        if (low16 == high16)
-            return isValidFPImm16Form(static_cast<int16_t>(low16));
-#elif CPU(X86_64)
-        uint32_t u32 = static_cast<uint32_t>(value);
-
-        // All ones
-        if (u32 == 0xFFFFFFFFU)
-            return true;
-
-        // Contiguous bit pattern (pcmpeqd + shifts, no scratch needed)
-        auto pattern = X86ContiguousBitPattern32::create(u32);
-        if (pattern.isValid())
-            return true;
+            uint16_t low16 = static_cast<uint16_t>(u32);
+            uint16_t high16 = static_cast<uint16_t>(u32 >> 16);
+            if (low16 == high16)
+                return isValidFPImm16Form<Target>(static_cast<int16_t>(low16));
+        }
 #endif
+        if (Target::isX86_64()) {
+            uint32_t u32 = static_cast<uint32_t>(value);
+
+            // All ones
+            if (u32 == 0xFFFFFFFFU)
+                return true;
+
+            // Contiguous bit pattern (pcmpeqd + shifts, no scratch needed)
+            auto pattern = X86ContiguousBitPattern32::create(u32);
+            if (pattern.isValid())
+                return true;
+        }
 
         return false;
     }
 
+    template<typename Target = B3Target>
     static bool isValidFPImm64Form(int64_t value)
     {
         if (!value)
             return true;
 
-        if (!isARM64() && !isX86_64())
+        if (!Target::isARM64() && !Target::isX86_64())
             return false;
 
         uint64_t u64 = static_cast<uint64_t>(value);
 
-#if CPU(ARM64)
-        if (ARM64Assembler::canEncodeFPImm<64>(value))
-            return true;
+#if JSC_KNOWS_ARM64
+        if (Target::isARM64()) {
+            if (ARM64Assembler::canEncodeFPImm<64>(value))
+                return true;
 
-        if (ARM64FPImmediate::create64(u64).isValid())
-            return true;
-
-#elif CPU(X86_64)
-        if (u64 == 0xFFFFFFFFFFFFFFFFULL)
-            return true;
-
-        auto pattern = X86ContiguousBitPattern64::create(u64);
-        if (pattern.isValid())
-            return true;
+            if (ARM64FPImmediate::create64(u64).isValid())
+                return true;
+        }
 #endif
+        if (Target::isX86_64()) {
+            if (u64 == 0xFFFFFFFFFFFFFFFFULL)
+                return true;
+
+            auto pattern = X86ContiguousBitPattern64::create(u64);
+            if (pattern.isValid())
+                return true;
+        }
 
         uint32_t low32 = static_cast<uint32_t>(u64);
         uint32_t high32 = static_cast<uint32_t>(u64 >> 32);
         if (low32 == high32)
-            return isValidFPImm32Form(static_cast<int32_t>(low32));
+            return isValidFPImm32Form<Target>(static_cast<int32_t>(low32));
 
         return false;
     }
 
+    template<typename Target = B3Target>
     static bool isValidFPImm128Form(v128_t value)
     {
         if (bitEquals(value, vectorAllZeros()))
             return true;
 
-        if (!isARM64() && !isX86_64())
+        if (!Target::isARM64() && !Target::isX86_64())
             return false;
 
         // This condition is important as we only hold FPImm128 which value.u64x2[0] == value.u64x2[1].
         WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
         if (value.u64x2[0] == value.u64x2[1])
-            return isValidFPImm64Form(value.u64x2[0]);
+            return isValidFPImm64Form<Target>(value.u64x2[0]);
         WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
         return false;
     }
 
-    template<IsLegalOffset Int>
+    template<typename Target = B3Target, IsLegalOffset Int>
     static bool isValidAddrForm(Air::Opcode opcode, Int offset, std::optional<Width> width = std::nullopt)
     {
         UNUSED_PARAM(opcode);
-        if (isX86())
+        if (Target::isX86())
             return true;
 
         if (!width)
             return true;
 
-        if (isARM64()) {
+        if (Target::isARM64()) {
             if (isValidSignedImm9(offset))
                 return true;
 
@@ -1529,22 +1542,22 @@ public:
         return false;
     }
 
-    template<IsLegalOffset Int>
+    template<typename Target = B3Target, IsLegalOffset Int>
     static bool isValidIndexForm(unsigned scale, Int offset, std::optional<Width> width = std::nullopt)
     {
-        if (!isValidScale(scale, width))
+        if (!isValidScale<Target>(scale, width))
             return false;
-        if (isX86())
+        if (Target::isX86())
             return true;
-        if (isARM64())
+        if (Target::isARM64())
             return !offset;
         return false;
     }
 
-    template<IsLegalOffset Int>
+    template<typename Target = B3Target, IsLegalOffset Int>
     static bool isValidIncrementIndexForm(Int offset)
     {
-        if (isARM64())
+        if (Target::isARM64())
             return isValidSignedImm9(offset);
         return false;
     }
@@ -1552,6 +1565,7 @@ public:
     // If you don't pass a width then this optimistically assumes that you're using the right width. But
     // the width is relevant to validity, so passing a null width is only useful for assertions. Don't
     // pass null widths when cascading through Args in the instruction selector!
+    template<typename Target = B3Target>
     bool isValidForm(Air::Opcode opcode, std::optional<Width> width = std::nullopt) const
     {
         switch (kind()) {
@@ -1560,19 +1574,19 @@ public:
         case Tmp:
             return true;
         case Imm:
-            return isValidImmForm(value());
+            return isValidImmForm<Target>(value());
         case BigImm:
             return true;
         case BitImm:
-            return isValidBitImmForm(value());
+            return isValidBitImmForm<Target>(value());
         case BitImm64:
-            return isValidBitImm64Form(value());
+            return isValidBitImm64Form<Target>(value());
         case FPImm32:
-            return isValidFPImm32Form(value());
+            return isValidFPImm32Form<Target>(value());
         case FPImm64:
-            return isValidFPImm64Form(value());
+            return isValidFPImm64Form<Target>(value());
         case FPImm128:
-            return isValidFPImm128Form(asV128());
+            return isValidFPImm128Form<Target>(asV128());
         case ZeroReg:
         case SimpleAddr:
         case ExtendedOffsetAddr:
@@ -1581,12 +1595,12 @@ public:
         case Addr:
         case Stack:
         case CallArg:
-            return isValidAddrForm(opcode, offset(), width);
+            return isValidAddrForm<Target>(opcode, offset(), width);
         case Index:
-            return isValidIndexForm(scale(), offset(), width);
+            return isValidIndexForm<Target>(scale(), offset(), width);
         case PreIndex:
         case PostIndex:
-            return isValidIncrementIndexForm(offset());
+            return isValidIncrementIndexForm<Target>(offset());
         case RelCond:
         case ResCond:
         case DoubleCond:
@@ -1689,7 +1703,7 @@ public:
         return MacroAssembler::TrustedImm64(value());
     }
 
-#if CPU(ARM64)
+#if JSC_KNOWS_ARM64
     MacroAssembler::RegisterID asZeroReg() const
     {
         return ARM64Registers::zr;

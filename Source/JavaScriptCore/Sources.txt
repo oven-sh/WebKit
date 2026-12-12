@@ -757,6 +757,7 @@ jit/Reg.cpp
 jit/RegisterAtOffset.cpp
 jit/RegisterAtOffsetList.cpp
 jit/RegisterSet.cpp
+jit/RuntimeLayout.cpp @no-unify
 jit/ScratchRegisterAllocator.cpp
 jit/SetupVarargsFrame.cpp
 jit/SIMDInfo.cpp
@@ -1420,6 +1421,7 @@ ffi/FFIDFGCodegen.cpp
 ffi/FFIICStub.cpp
 ffi/FFIInvokeThunk.cpp
 ffi/FFISignature.cpp
+ffi/FFIStubEmitters.cpp @no-unify
 ffi/FFIStubs.cpp @no-unify
 ffi/JSFFICallback.cpp
 ffi/JSFFIFunction.cpp

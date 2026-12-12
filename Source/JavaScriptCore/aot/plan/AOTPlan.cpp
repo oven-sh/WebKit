@@ -361,11 +361,7 @@ static SlotRepresentation formOfNumbersProvenOfVariableInPlan(const Program& pro
         return SlotRepresentation::JSValue;
     if (!(proven.primitives & Primitive::Double))
         return SlotRepresentation::OptionalInt64;
-#if CPU(X86_64)
-    constexpr bool boxesCutVariables = true;
-#else
-    constexpr bool boxesCutVariables = false;
-#endif
+    const bool boxesCutVariables = isX86_64();
     bool isCutToInt32 = boxesCutVariables && id.index() < linked.variablesCutToInt32.size() && linked.variablesCutToInt32.quickGet(id.index());
     return isCutToInt32 ? SlotRepresentation::JSValue : SlotRepresentation::OptionalDouble;
 }
@@ -1330,7 +1326,7 @@ std::unique_ptr<Plan> planProgram(Program& program, const Facts& facts, BuildCon
                     [&] {
                         parts.layoutsWithClassRecord = layoutsWithClassRecordInPlan(program, facts);
                         methodTable = planMethodTable(program, facts, parts.conventions, storage, parts.layoutsWithClassRecord);
-                        static_assert(defaultLimitValue(LimitID::ImageFunctions, hostArchitecture()) < 1ull << 24);
+                        static_assert(defaultLimit(LimitID::ImageFunctions) < 1ull << 24);
                         if (build.exceeds(LimitID::ImageFunctions, methodTable.numberOfUnits))
                             build.reportLimitExceeded(LimitID::ImageFunctions, methodTable.numberOfUnits);
                     },

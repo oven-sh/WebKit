@@ -26,6 +26,7 @@
 #include "IncrementalSweeper.h"
 #include "MarkedBlockInlines.h"
 #include "MarkedSpaceInlines.h"
+#include "RuntimeLayout.h"
 #include "WeakSetInlines.h"
 #include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
@@ -38,7 +39,7 @@ std::array<unsigned, MarkedSpace::numSizeClasses> MarkedSpace::s_sizeClassForSiz
 
 namespace {
 
-static Vector<size_t> sizeClasses(double progression)
+static Vector<size_t> sizeClasses(double progression, size_t blockPayload, size_t largeCutoff)
 {
     Vector<size_t> result;
 
@@ -69,7 +70,7 @@ static Vector<size_t> sizeClasses(double progression)
     // the wasted space at the tail end of a MarkedBlock) while proceeding roughly in an exponential
     // way starting at just above the precise size classes to four cells per block.
     
-    dataLogLnIf(Options::dumpSizeClasses(), "    Marked block payload size: ", static_cast<size_t>(MarkedSpace::blockPayload));
+    dataLogLnIf(Options::dumpSizeClasses(), "    Marked block payload size: ", blockPayload);
     
     for (unsigned i = 0; ; ++i) {
         double approximateSize = MarkedSpace::preciseCutoff * pow(progression, i);
@@ -81,7 +82,7 @@ static Vector<size_t> sizeClasses(double progression)
         // Make sure that the computer did the math correctly.
         RELEASE_ASSERT(approximateSizeInBytes >= MarkedSpace::preciseCutoff);
         
-        if (approximateSizeInBytes > MarkedSpace::largeCutoff)
+        if (approximateSizeInBytes > largeCutoff)
             break;
         
         size_t sizeClass =
@@ -90,13 +91,13 @@ static Vector<size_t> sizeClasses(double progression)
         
         // Optimize the size class so that there isn't any slop at the end of the block's
         // payload.
-        unsigned cellsPerBlock = MarkedSpace::blockPayload / sizeClass;
-        size_t possiblyBetterSizeClass = (MarkedSpace::blockPayload / cellsPerBlock) & ~(MarkedSpace::sizeStep - 1);
+        unsigned cellsPerBlock = blockPayload / sizeClass;
+        size_t possiblyBetterSizeClass = (blockPayload / cellsPerBlock) & ~(MarkedSpace::sizeStep - 1);
         dataLogLnIf(Options::dumpSizeClasses(), "    Possibly better size class: ", possiblyBetterSizeClass);
 
         // The size class we just came up with is better than the other one if it reduces
         // total wastage assuming we only allocate cells of that size.
-        size_t originalWastage = MarkedSpace::blockPayload - cellsPerBlock * sizeClass;
+        size_t originalWastage = blockPayload - cellsPerBlock * sizeClass;
         size_t newWastage = (possiblyBetterSizeClass - sizeClass) * cellsPerBlock;
         dataLogLnIf(Options::dumpSizeClasses(), "    Original wastage: ", originalWastage, ", new wastage: ", newWastage);
         
@@ -114,7 +115,7 @@ static Vector<size_t> sizeClasses(double progression)
         }
         
         // This is usually how we get out of the loop.
-        if (betterSizeClass > MarkedSpace::largeCutoff
+        if (betterSizeClass > largeCutoff
             || betterSizeClass > Options::preciseAllocationCutoff())
             break;
         
@@ -147,7 +148,7 @@ template<typename TableType, typename SizeClassCons, typename DefaultCons>
 void buildSizeClassTable(TableType& table, NOESCAPE const SizeClassCons& cons, NOESCAPE const DefaultCons& defaultCons)
 {
     size_t nextIndex = 0;
-    for (size_t sizeClass : sizeClasses(Options::sizeClassProgression())) {
+    for (size_t sizeClass : sizeClasses(Options::sizeClassProgression(), MarkedSpace::blockPayload, MarkedSpace::largeCutoff)) {
         auto entry = cons(sizeClass);
         size_t index = MarkedSpace::sizeClassToIndex(sizeClass);
         for (size_t i = nextIndex; i <= index; ++i)
@@ -161,9 +162,9 @@ void buildSizeClassTable(TableType& table, NOESCAPE const SizeClassCons& cons, N
 
 } // anonymous namespace
 
-Vector<size_t> MarkedSpace::sizeClassesFor(double progression)
+Vector<size_t> MarkedSpace::sizeClassesFor(double progression, const RuntimeLayout& runtimeLayout)
 {
-    return sizeClasses(progression);
+    return sizeClasses(progression, runtimeLayout.payloadOfMarkedBlock, runtimeLayout.largeCutoff);
 }
 
 void MarkedSpace::initializeSizeClassForStepSize()

@@ -47,8 +47,8 @@ bool PatchCustom::isValidForm(Inst& inst)
         return false;
     if (!inst.args()[0].special()->isValid(inst))
         return false;
-    auto clobberedEarly = inst.extraEarlyClobberedRegs().filter(RegisterSet::allScalarRegisters());
-    auto clobberedLate = inst.extraClobberedRegs().filter(RegisterSet::allScalarRegisters());
+    auto clobberedEarly = inst.extraEarlyClobberedRegs().filter(B3Target::allScalarRegisters());
+    auto clobberedLate = inst.extraClobberedRegs().filter(B3Target::allScalarRegisters());
     bool ok = true;
     inst.forEachTmp(
         [&] (Tmp& tmp, Arg::Role role, Bank, Width) {
@@ -126,7 +126,7 @@ bool CCallCustom::isValidForm(Inst& inst)
     return true;
 }
 
-MacroAssembler::Jump CCallCustom::generate(Inst& inst, CCallHelpers&, GenerationContext&)
+MacroAssembler::Jump CCallCustom::generate(Inst& inst, CCallHelpersOfEitherCPU, GenerationContext&)
 {
     dataLog("FATAL: Unlowered C call: ", inst, "\n");
     UNREACHABLE_FOR_PLATFORM();
@@ -201,7 +201,7 @@ bool ShuffleCustom::isValidForm(Inst& inst)
     return true;
 }
 
-MacroAssembler::Jump ShuffleCustom::generate(Inst& inst, CCallHelpers&, GenerationContext&)
+MacroAssembler::Jump ShuffleCustom::generate(Inst& inst, CCallHelpersOfEitherCPU, GenerationContext&)
 {
     dataLog("FATAL: Unlowered shuffle: ", inst, "\n");
     UNREACHABLE_FOR_PLATFORM();
@@ -225,39 +225,6 @@ bool WasmBoundsCheckCustom::isValidForm(Inst& inst)
     return true;
 }
 
-MacroAssembler::Jump WasmBoundsCheckCustom::generate(Inst& inst, CCallHelpers& jit, GenerationContext& context)
-{
-    WasmBoundsCheckValue* value = inst.origin->as<WasmBoundsCheckValue>();
-
-    MacroAssembler::Jump overflowOOB { };
-    if (inst.args().size() > 2)
-        overflowOOB = Inst(Air::Branch64, value, Arg::relCond(MacroAssembler::Below), inst.args()[0], inst.args()[2]).generate(jit, context);
-
-    MacroAssembler::Jump outOfBounds = Inst(Air::Branch64, value, Arg::relCond(MacroAssembler::AboveOrEqual), inst.args()[0], inst.args()[1]).generate(jit, context);
-
-    context.latePaths.append(std::tuple {
-        value->origin(),
-        createSharedTask<GenerationContext::LatePathFunction>(
-            [outOfBounds, overflowOOB, value] (CCallHelpers& jit, Air::GenerationContext& context) {
-                if (overflowOOB.isSet())
-                    overflowOOB.link(&jit);
-                outOfBounds.link(&jit);
-                switch (value->boundsType()) {
-                case WasmBoundsCheckValue::Type::Pinned:
-                    context.code->wasmBoundsCheckGenerator()->run(jit, value, value->bounds().pinnedSize);
-                    break;
-
-                case WasmBoundsCheckValue::Type::Maximum:
-                    context.code->wasmBoundsCheckGenerator()->run(jit, value, InvalidGPRReg);
-                    break;
-                }
-            })
-        });
-
-    // We said we were not a terminal.
-    return MacroAssembler::Jump();
-}
-
 bool EnterFrameCustom::isValidForm(Inst& inst)
 {
     if (inst.args().empty() || !inst.args()[0].isImm())
@@ -274,13 +241,6 @@ bool EnterFrameCustom::isValidForm(Inst& inst)
     return true;
 }
 
-MacroAssembler::Jump EnterFrameCustom::generate(Inst& inst, CCallHelpers& jit, GenerationContext& context)
-{
-    emitFrameSetup(jit, context, inst);
-    context.setFrameIsSetUp(jit, true);
-    return { };
-}
-
 bool LeaveFrameCustom::isValidForm(Inst& inst)
 {
     for (Arg& arg : inst.args()) {
@@ -288,16 +248,6 @@ bool LeaveFrameCustom::isValidForm(Inst& inst)
             return false;
     }
     return true;
-}
-
-MacroAssembler::Jump LeaveFrameCustom::generate(Inst& inst, CCallHelpers& jit, GenerationContext& context)
-{
-    context.setFrameIsSetUp(jit, false);
-    std::optional<GPRReg> deadRegister;
-    if (context.currentBlock)
-        deadRegister = registerDeadBehindFrameTeardown(*context.code, context.currentBlock, context.indexInBlock);
-    emitFrameTeardown(jit, *context.code, deadRegister, inst.args().subspan(context.code->calleeSaveRegisterAtOffsetList().registerCount()));
-    return { };
 }
 
 } } } // namespace JSC::B3::Air

@@ -37,9 +37,11 @@ ASCIILiteral Reg::debugName() const
 {
     if (!*this)
         return nullptr;
-    if (isGPR())
-        return GPRInfo::debugName(gpr());
-    return FPRInfo::debugName(fpr());
+#if ENABLE(AOT_CROSS_COMPILATION)
+    return isGPR() ? nameOfRegisterOfTarget(gpr()) : nameOfRegisterOfTarget(fpr());
+#else
+    return isGPR() ? GPRInfo::debugName(gpr()) : FPRInfo::debugName(fpr());
+#endif
 }
 
 void Reg::dump(PrintStream& out) const

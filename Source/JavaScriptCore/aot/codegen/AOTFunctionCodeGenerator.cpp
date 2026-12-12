@@ -31,7 +31,7 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
-static_assert(defaultLimitValue(LimitID::MaxFrameSizeInBytes, hostArchitecture()) == std::numeric_limits<decltype(ImageFrame::frameSizeInUnits)>::max() * stackAlignmentBytes());
+static_assert(defaultLimit(LimitID::MaxFrameSizeInBytes) == std::numeric_limits<decltype(ImageFrame::frameSizeInUnits)>::max() * stackAlignmentBytes());
 
 static bool runsMachineChecks(const BuildContext& build)
 {
@@ -223,7 +223,7 @@ void FunctionCodeGenerator::appendStraightBody(StraightEmitter& emitter)
     patch->effects.terminal = true;
     patch->setNeedsFrameRecord(true);
     RegisterSet clobbered = registersClobberedByCompiledCalls();
-    clobbered.merge(RegisterSet::macroClobberedGPRs());
+    clobbered.merge(TargetRegisters::macroClobberedGPRs());
     patch->clobberLate(clobbered);
     patch->setGenerator([emitter = &emitter, slots, locations](CCallHelpers& jit, const Machine::PatchParameters& params) {
         RELEASE_ASSERT(params.frameIsSetUp() && slots->offsetFromFP() == -static_cast<intptr_t>(slots->byteSize()));
@@ -279,7 +279,7 @@ CompiledCode FunctionCodeGenerator::runEntryWrittenByHand(std::span<const Questi
     patch->effects.terminal = true;
     patch->setRunsWithoutFrame(true);
     RegisterSet clobbered = registersClobberedByCompiledCalls();
-    clobbered.merge(RegisterSet::macroClobberedGPRs());
+    clobbered.merge(TargetRegisters::macroClobberedGPRs());
     patch->clobberLate(clobbered);
     patch->setGenerator([this, unit, questions, nobodyEnters](CCallHelpers& jit, const Machine::PatchParameters& params) {
         emitEntryWrittenByHand(jit, m_inputs, m_records, unit, questions, params.frameIsSetUp(), nobodyEnters);

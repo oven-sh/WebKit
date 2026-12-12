@@ -52,7 +52,7 @@ struct ReturnAddressTrace {
     static constexpr unsigned numberOfFlags = 2;
     static constexpr unsigned returnAddressesPerFlagWord = 32 / numberOfFlags;
     static constexpr uint32_t flagsMask = (1u << numberOfFlags) - 1;
-    static constexpr uint64_t encodableCodeSize = (1ull << 32) * codeOffsetUnit;
+    static constexpr PerCPU<uint64_t> encodableCodeSize { (1ull << 32) * codeOffsetUnit };
 
     static constexpr size_t numberOfFlagWords(size_t numberOfReturnAddresses) { return (numberOfReturnAddresses + returnAddressesPerFlagWord - 1) / returnAddressesPerFlagWord; }
     static constexpr size_t allocationSize(size_t numberOfReturnAddresses) { return sizeof(ReturnAddressTrace) + (numberOfReturnAddresses + numberOfFlagWords(numberOfReturnAddresses)) * sizeof(uint32_t); }
@@ -61,10 +61,10 @@ struct ReturnAddressTrace {
     static uint32_t encode(const void* address, uintptr_t imageCodeStart)
     {
         uintptr_t offset = std::bit_cast<uintptr_t>(address) - imageCodeStart;
-        ASSERT(offset < encodableCodeSize && !(offset % codeOffsetUnit));
-        return static_cast<uint32_t>(offset / codeOffsetUnit);
+        ASSERT(offset < encodableCodeSize.onThisCPU() && !(offset % codeOffsetUnit.onThisCPU()));
+        return static_cast<uint32_t>(offset / codeOffsetUnit.onThisCPU());
     }
-    static const void* decode(uint32_t returnAddress, uintptr_t imageCodeStart) { return std::bit_cast<const void*>(imageCodeStart + static_cast<uintptr_t>(returnAddress) * codeOffsetUnit); }
+    static const void* decode(uint32_t returnAddress, uintptr_t imageCodeStart) { return std::bit_cast<const void*>(imageCodeStart + static_cast<uintptr_t>(returnAddress) * codeOffsetUnit.onThisCPU()); }
 
     size_t sizeInBytes() const { return allocationSize(numberOfReturnAddresses); }
     std::span<uint32_t> returnAddresses() { return { reinterpret_cast<uint32_t*>(this + 1), numberOfReturnAddresses }; }
@@ -84,7 +84,7 @@ struct ReturnAddressTrace {
     uint32_t isBelowOtherFrames : 1;
     uint32_t calleeOfFirstFrameWasEntered : 1;
 };
-static_assert(defaultLimitValue(LimitID::CodeBytes, hostArchitecture()) <= ReturnAddressTrace::encodableCodeSize);
+static_assert(defaultLimit(LimitID::CodeBytes) <= ReturnAddressTrace::encodableCodeSize);
 static_assert(static_cast<uint32_t>(ReturnAddressTrace::Flag::IsAtFirstReadSite) <= ReturnAddressTrace::flagsMask);
 static_assert(!(sizeof(ReturnAddressTrace) % sizeof(uint32_t)));
 static_assert(sizeof(ReturnAddressTrace) == 2 * sizeof(uint64_t));

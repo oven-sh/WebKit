@@ -31,6 +31,8 @@
 
 #include "GPRInfo.h"
 
+#include "TargetCPUBegin.h"
+
 namespace JSC {
 
 namespace BaselineJITRegisters {
@@ -386,5 +388,7 @@ namespace PrivateBrand {
 } // namespace BaselineJITRegisters
 
 } // namespace JSC
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(JIT)

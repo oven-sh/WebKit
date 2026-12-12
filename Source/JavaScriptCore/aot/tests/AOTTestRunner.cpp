@@ -213,6 +213,8 @@ static bool runOneDirective(const TestFile& file, const RunDirective& run, const
         failures.append(TestFailure { run.line, makeString("unknown command "_s, run.command) });
         return true;
     }
+    if (command->runsCompiledCode && isForOtherPlatform())
+        return false;
 
     WordsOfRun words { run.arguments, mechanismsOfProcess() };
     if (std::optional<String> sentence = takeMechanismsWords(words.arguments, mechanismsAskedFor)) {
@@ -336,7 +338,7 @@ static ASCIILiteral findWhatTurnsChecksOnFromOutside(const TestVariant& variant)
 
 Vector<TestFailure> runTestText(String&& text, Vector<RunOutput>* outputs, const TestVariant& variant, std::optional<TestTodo>* todo, const String& folder)
 {
-    TestFile file = parseTestFile(WTF::move(text), hostArchitecture(), folder);
+    TestFile file = parseTestFile(WTF::move(text), targetArchitecture(), folder);
     if (variant.onlyDiagnostic) {
         bool expectsDiagnostic = file.diagnostics.containsIf([&](const ExpectedDiagnostic& expected) {
             return expected.kind == *variant.onlyDiagnostic;

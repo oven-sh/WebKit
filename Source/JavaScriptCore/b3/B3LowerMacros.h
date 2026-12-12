@@ -35,6 +35,7 @@ class Procedure;
 // this includes Switch and ChillDiv.
 
 bool lowerMacros(Procedure&);
+bool lowerMacrosForOtherCPU(Procedure&);
 
 } } // namespace JSC::B3
 

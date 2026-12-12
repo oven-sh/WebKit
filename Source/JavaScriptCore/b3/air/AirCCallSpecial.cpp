@@ -33,15 +33,17 @@
 
 namespace JSC { namespace B3 { namespace Air {
 
+#if JSC_COMPILES_FOR_THIS_CPU
+
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(CCallSpecial);
 
-CCallSpecial::CCallSpecial(bool isSIMDContext)
+CCallSpecial::CCallSpecial(bool isSIMDContext, const RuntimeLayout& runtimeLayout)
     : m_isSIMDContext(isSIMDContext)
 {
-    m_clobberedRegs = RegisterSet::registersToSaveForCCall(m_isSIMDContext ? RegisterSet::allRegisters() : RegisterSet::allScalarRegisters());
-    m_clobberedRegs.remove(GPRInfo::returnValueGPR);
-    m_clobberedRegs.remove(GPRInfo::returnValueGPR2);
-    m_clobberedRegs.remove(FPRInfo::returnValueFPR);
+    m_clobberedRegs = B3Target::registersToSaveForCCall(m_isSIMDContext ? B3Target::allRegisters() : B3Target::allScalarRegisters(), runtimeLayout);
+    m_clobberedRegs.remove(B3Target::returnValueGPR());
+    m_clobberedRegs.remove(B3Target::returnValueGPR2());
+    m_clobberedRegs.remove(B3Target::returnValueFPR());
 }
 
 CCallSpecial::~CCallSpecial() = default;
@@ -88,18 +90,18 @@ bool CCallSpecial::isValid(Inst& inst)
     }
 
     // Return args need to be exact.
-    if (inst.args()[returnGPArgOffset + 0] != Tmp(GPRInfo::returnValueGPR))
+    if (inst.args()[returnGPArgOffset + 0] != Tmp(B3Target::returnValueGPR()))
         return false;
-    if (inst.args()[returnGPArgOffset + 1] != Tmp(GPRInfo::returnValueGPR2))
+    if (inst.args()[returnGPArgOffset + 1] != Tmp(B3Target::returnValueGPR2()))
         return false;
-    if (inst.args()[returnFPArgOffset + 0] != Tmp(FPRInfo::returnValueFPR))
+    if (inst.args()[returnFPArgOffset + 0] != Tmp(B3Target::returnValueFPR()))
         return false;
 
     for (unsigned i = argArgOffset; i < inst.args().size(); ++i) {
         if (!inst.args()[i].isReg())
             return false;
 
-        if (inst.args()[i] == Tmp(scratchRegister))
+        if (inst.args()[i] == Tmp(scratchRegister()))
             return false;
     }
     return true;
@@ -124,13 +126,24 @@ void CCallSpecial::reportUsedRegisters(Inst&, const RegisterSet&)
 {
 }
 
-CCallHelpers::Jump CCallSpecial::generate(Inst& inst, CCallHelpers& jit, GenerationContext&)
+MacroAssembler::Jump CCallSpecial::generate(Inst& inst, CCallHelpersOfEitherCPU jit, GenerationContext&)
+{
+    if (auto* phases = phasesOfOtherCPU()) [[unlikely]]
+        return phases->generateCCall(*this, inst, jit);
+    return generateImpl(inst, static_cast<CCallHelpers&>(jit));
+}
+
+#endif // JSC_COMPILES_FOR_THIS_CPU
+
+#include "TargetCPUBegin.h"
+
+CCallHelpers::Jump CCallSpecial::generateImpl(Inst& inst, CCallHelpers& jit)
 {
     switch (inst.args()[calleeArgOffset].kind()) {
     case Arg::Imm:
     case Arg::BigImm:
-        jit.move(inst.args()[calleeArgOffset].asTrustedImmPtr(), scratchRegister);
-        jit.call(scratchRegister, OperationPtrTag);
+        jit.move(inst.args()[calleeArgOffset].asTrustedImmPtr(), scratchRegister());
+        jit.call(scratchRegister(), OperationPtrTag);
         break;
     case Arg::Tmp:
         jit.call(inst.args()[calleeArgOffset].gpr(), OperationPtrTag);
@@ -145,6 +158,10 @@ CCallHelpers::Jump CCallSpecial::generate(Inst& inst, CCallHelpers& jit, Generat
     }
     return CCallHelpers::Jump();
 }
+
+#include "TargetCPUEnd.h"
+
+#if JSC_COMPILES_FOR_THIS_CPU
 
 RegisterSet CCallSpecial::extraEarlyClobberedRegs(Inst&)
 {
@@ -165,6 +182,8 @@ void CCallSpecial::deepDumpImpl(PrintStream& out) const
 {
     out.print("function call that uses the C calling convention.");
 }
+
+#endif // JSC_COMPILES_FOR_THIS_CPU
 
 } } } // namespace JSC::B3::Air
 

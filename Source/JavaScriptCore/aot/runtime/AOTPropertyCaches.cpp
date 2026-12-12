@@ -2491,7 +2491,7 @@ AnswersAtSites::AnswersAtSites(State& state, SiteCaches& states)
 
 uint32_t AnswersAtSites::placeAtDistanceFromInstance(uint32_t distance) const
 {
-    size_t offset = distance - InstanceLayout::offsetOfIndicesOfSiteAnswers(m_state.instance.tables().instanceSizes);
+    size_t offset = distance - instancePagesOfThisRuntime.offsetOfIndicesOfSiteAnswers(m_state.instance.tables().instanceSizes);
     RELEASE_ASSERT(!(offset % sizeof(uint16_t)) && offset / sizeof(uint16_t) < m_indices.size());
     return static_cast<uint32_t>(offset / sizeof(uint16_t));
 }

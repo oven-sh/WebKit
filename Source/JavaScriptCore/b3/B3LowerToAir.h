@@ -36,6 +36,7 @@ namespace Air { class Code; }
 // quirks mode, but it does not assert this, to simplify how we write tests.
 
 JS_EXPORT_PRIVATE void lowerToAir(Procedure&);
+void lowerToAirForOtherCPU(Procedure&);
 
 } } // namespace JSC::B3
 

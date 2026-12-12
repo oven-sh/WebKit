@@ -160,14 +160,11 @@ constexpr StubKey callOperationPreservingRegisters(const OperationCall& call)
     return *key;
 }
 
-constexpr std::span<const GPRReg> registersThatPreservingCallsTakeArgumentsIn()
+constexpr PerCPUSpan<GPRReg> registersThatPreservingCallsTakeArgumentsIn()
 {
-#if CPU(X86_64)
-    static constexpr GPRReg registers[] = { X86Registers::eax, X86Registers::r10 };
-#elif CPU(ARM64)
-    static constexpr GPRReg registers[] = { ARM64Registers::x10, ARM64Registers::x11, ARM64Registers::x13, ARM64Registers::x14 };
-#endif
-    return registers;
+    static constexpr GPRReg onX86_64[] = { X86Registers::eax, X86Registers::r10 };
+    static constexpr GPRReg onARM64[] = { ARM64Registers::x10, ARM64Registers::x11, ARM64Registers::x13, ARM64Registers::x14 };
+    return { onX86_64, onARM64 };
 }
 
 inline GPRReg argumentGPROfPreservingCall(const OperationCall& call, Entry entry, unsigned index)
@@ -178,9 +175,9 @@ inline GPRReg argumentGPROfPreservingCall(const OperationCall& call, Entry entry
     return operationArgumentGPR(index);
 }
 
-constexpr GPRReg resultGPROfPreservingCall()
+constexpr PerCPUGPR resultGPROfPreservingCall()
 {
-    return registersThatPreservingCallsTakeArgumentsIn()[0];
+    return { registersThatPreservingCallsTakeArgumentsIn().onX86_64[0], registersThatPreservingCallsTakeArgumentsIn().onARM64[0] };
 }
 
 static_assert(!static_cast<uint32_t>(ThrowSiteSource::WordsAfterCall) && static_cast<uint32_t>(ThrowSiteSource::WordInRegister) == 1);

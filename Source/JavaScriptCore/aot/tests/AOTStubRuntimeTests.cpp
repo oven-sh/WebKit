@@ -369,7 +369,7 @@ static constexpr UnaryCase unaryCases[] = {
 };
 
 #if CPU(ARM64)
-static constexpr bool stubsConvertEveryDouble = MacroAssembler::supportsDoubleToInt32ConversionUsingJavaScriptSemantics(CPUFeatureSet::buildTarget());
+static constexpr bool stubsConvertEveryDouble = JSC::MacroAssembler::supportsDoubleToInt32ConversionUsingJavaScriptSemantics(CPUFeatureSet::buildTarget());
 #else
 static constexpr bool stubsConvertEveryDouble = false;
 #endif
@@ -762,7 +762,7 @@ static void testAllocationFromTemplates()
         AOT_TEST_CHECK(!run.calledOperation && run.instructionsInStubs);
         return *run.instructionsInStubs;
     };
-    constexpr uint32_t instructionsToCompareAllocator = isX86_64() ? 1 : 0;
+    constexpr uint32_t instructionsToCompareAllocator = ThisCPU::isX86_64() ? 1 : 0;
     for (CellInitialization initialization : { CellInitialization::Header, CellInitialization::HeaderAndWords }) {
         CellInitialization withZeros = storesWords(initialization) ? CellInitialization::HeaderAndWordsAndZeros : CellInitialization::HeaderAndZeros;
         for (size_t size = 2 * copyChunkBytes; size <= maxCellSizeInKey; size += copyChunkBytes) {

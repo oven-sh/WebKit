@@ -25,14 +25,16 @@
 
 #pragma once
 
+#include "TargetCPU.h"
 #include <wtf/Platform.h>
 
-#if ENABLE(ASSEMBLER) && CPU(X86_64)
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_X86_64
 
 #include "AssemblerBuffer.h"
 #include "AssemblerCommon.h"
+#include "CPU.h"
 #include "JITCompilationEffort.h"
-#include "RegisterInfo.h"
+#include "MachineRegisters.h"
 #include "SIMDInfo.h"
 #include "X86JumpShortening.h"
 #include <limits.h>
@@ -44,22 +46,12 @@ namespace JSC {
 
 inline bool CAN_SIGN_EXTEND_8_32(int32_t value) { return value == (int32_t)(signed char)value; }
 
-namespace RegisterNames {
+namespace X86Registers {
 
 #define REGISTER_ID(id, name, res, cs) id,
 
-enum RegisterID : int8_t {
-    FOR_EACH_GP_REGISTER(REGISTER_ID)
-    InvalidGPRReg = -1,
-};
-
 enum SPRegisterID : int8_t {
-    FOR_EACH_SP_REGISTER(REGISTER_ID)                                                     
-};
-
-enum XMMRegisterID : int8_t {
-    FOR_EACH_FP_REGISTER(REGISTER_ID)
-    InvalidFPRReg = -1,
+    FOR_EACH_X86_64_SP_REGISTER(REGISTER_ID)
 };
 
 #undef REGISTER_ID
@@ -68,6 +60,9 @@ enum XMMRegisterID : int8_t {
 
 class X86Assembler {
 public:
+    static constexpr bool linksJumpsByType = false;
+    static constexpr bool isOfThisCPU = ThisCPU::isX86_64();
+
     typedef X86Registers::RegisterID RegisterID;
     
     static constexpr RegisterID firstRegister() { return X86Registers::eax; }
@@ -98,7 +93,7 @@ public:
         ASSERT(id >= firstRegister() && id <= lastRegister());
         static constexpr ASCIILiteral nameForRegister[numberOfRegisters()] = {
 #define REGISTER_NAME(id, name, res, cs) name,
-        FOR_EACH_GP_REGISTER(REGISTER_NAME)
+        FOR_EACH_X86_64_GP_REGISTER(REGISTER_NAME)
 #undef REGISTER_NAME
         };
         return nameForRegister[id];
@@ -109,7 +104,7 @@ public:
         ASSERT(id >= firstSPRegister() && id <= lastSPRegister());
         static constexpr ASCIILiteral const nameForRegister[numberOfSPRegisters()] = {
 #define REGISTER_NAME(id, name, res, cs) name,
-        FOR_EACH_SP_REGISTER(REGISTER_NAME)
+        FOR_EACH_X86_64_SP_REGISTER(REGISTER_NAME)
 #undef REGISTER_NAME
         };
         return nameForRegister[id];
@@ -120,7 +115,7 @@ public:
         ASSERT(reg >= firstFPRegister() && reg <= lastFPRegister());
         static constexpr ASCIILiteral nameForRegister[numberOfFPRegisters()] = {
 #define REGISTER_NAME(id, name, res, cs) name,
-        FOR_EACH_FP_REGISTER(REGISTER_NAME)
+        FOR_EACH_X86_64_FP_REGISTER(REGISTER_NAME)
 #undef REGISTER_NAME
         };
         return nameForRegister[reg];
@@ -7989,4 +7984,4 @@ private:
 
 } // namespace JSC
 
-#endif // ENABLE(ASSEMBLER) && CPU(X86_64)
+#endif // ENABLE(ASSEMBLER) && JSC_KNOWS_X86_64

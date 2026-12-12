@@ -13,7 +13,9 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 enum class RegisterFileVictim : uint8_t {
     IsMemberOfTuple,
@@ -147,7 +149,7 @@ bool Allocator::registerFileIsConsistent() const
 {
     if (m_bound & ~(m_file.allocatableIn(Bank::GP) | m_file.allocatableIn(Bank::FP)))
         return false;
-    for (unsigned index = 0; index <= Reg::maxIndex(); ++index) {
+    for (unsigned index = 0; index < Reg::indexOfFirstFPR + numberOfFPRs; index = index + 1 == numberOfGPRs ? Reg::indexOfFirstFPR : index + 1) {
         RegisterMask bit = RegisterMask { 1 } << index;
         const Operation* value = m_valueIn[index];
         if (!value != !(m_bound & bit))
@@ -385,7 +387,9 @@ SpillIndex Allocator::markSpilled(Operation* value)
     return spill;
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

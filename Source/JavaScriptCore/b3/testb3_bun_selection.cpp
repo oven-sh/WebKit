@@ -426,7 +426,7 @@ static void testDeclaredWidthsOf64BitSources()
     Air::Tmp a(GPRInfo::regT0);
     Air::Tmp b(GPRInfo::regT1);
     Air::Tmp c(GPRInfo::regT2);
-    Air::Arg condition = Air::Arg::resCond(MacroAssembler::NonZero);
+    Air::Arg condition = Air::Arg::resCond(CCallHelpers::NonZero);
 
     Vector<Width> widths = declaredWidths(Air::Inst(Air::ExtractRegister64, nullptr, a, b, Air::Arg::imm(8), c));
     CHECK_EQ(widths[0], Width64);

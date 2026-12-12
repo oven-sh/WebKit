@@ -6,11 +6,13 @@
 #include "config.h"
 #include "AOTMachineEncoder.h"
 
-#if ENABLE(AOT) && CPU(ARM64)
+#if ENABLE(AOT) && TARGET_CPU(ARM64)
 
 #include "AllowMacroScratchRegisterUsage.h"
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 struct ARM64NumberOperands {
     FPRReg left;
@@ -251,6 +253,8 @@ void Encoder::encodeNumber(const Step& step)
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
 
-#endif // ENABLE(AOT) && CPU(ARM64)
+#include "TargetCPUEnd.h"
+
+#endif // ENABLE(AOT) && TARGET_CPU(ARM64)

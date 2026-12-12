@@ -11,7 +11,7 @@
 #include "AOTMachineHeap.h"
 #include "AOTMachineOpcode.h"
 #include "AOTRelocation.h"
-#include "CCallHelpers.h"
+#include "AOTTargetAssembler.h"
 #include "CPUFeatureSet.h"
 #include "Reg.h"
 #include "RegisterAtOffsetList.h"
@@ -27,13 +27,34 @@
 #include <wtf/PrintStream.h>
 #include <wtf/StdLibExtras.h>
 
+// What runs for each operation and asks about the processor is compiled for each processor, in these namespaces. The rest reaches it through OnTarget.
+#define AOT_MACHINE_ON_EACH_CPU(...) namespace OnX86_64 { __VA_ARGS__ } namespace OnARM64 { __VA_ARGS__ }
+#define AOT_MACHINE_FRIEND_ON_EACH_CPU(name) friend class OnX86_64::name; friend class OnARM64::name
+
+#if TARGET_CPU(X86_64)
+#define ON_TARGET_CPU OnX86_64
+#else
+#define ON_TARGET_CPU OnARM64
+#endif
+
+#if ENABLE(AOT_CROSS_COMPILATION)
+#define AOT_MACHINE_ON_TARGET(call) (isARM64() ? OnARM64::call : OnX86_64::call)
+#else
+#define AOT_MACHINE_ON_TARGET(call) ON_TARGET_CPU::call
+#endif
+
 namespace JSC { namespace AOT { namespace Machine {
 
+AOT_MACHINE_ON_EACH_CPU(class Allocator; class BackwardScan; class Encoder;)
+
+// Argument-dependent lookup does not follow the directive, so these names are not ambiguous in the namespace of a processor.
+namespace OnTarget { }
+using namespace OnTarget;
+
 class Allocation;
-class Allocator;
 class Block;
 class Builder;
-class Encoder;
+class EncoderBase;
 class Frame;
 class Liveness;
 class Numbering;
@@ -706,7 +727,7 @@ public:
     const std::optional<BitSpan>& frameWordsDeadAcrossSuspension() const { return factsOfSuspension().frameWordsDeadAcrossSuspension; }
 
 private:
-    friend class Allocator;
+    AOT_MACHINE_FRIEND_ON_EACH_CPU(Allocator);
     friend class Arena;
     friend class Builder;
     friend class Operation;
@@ -1185,7 +1206,7 @@ public:
 
 private:
     friend class Builder;
-    friend class Encoder;
+    AOT_MACHINE_FRIEND_ON_EACH_CPU(Encoder);
     friend class Numbering;
     friend class Order;
     friend void prepareForGeneration(Procedure&);
@@ -1419,9 +1440,9 @@ public:
     template<typename Functor> inline void addLatePath(const Functor&) const;
 
 private:
-    friend class Encoder;
+    AOT_MACHINE_FRIEND_ON_EACH_CPU(Encoder);
 
-    PatchParameters(Encoder& encoder, PatchOperation* value)
+    PatchParameters(EncoderBase& encoder, PatchOperation* value)
         : m_encoder(encoder)
         , m_value(value)
     {
@@ -1429,7 +1450,7 @@ private:
 
     static constexpr unsigned maxScratchRegisters = 4;
 
-    Encoder& m_encoder;
+    EncoderBase& m_encoder;
     PatchOperation* m_value;
     std::span<const ValueRep> m_reps;
     std::span<MacroAssembler::Label* const> m_successorLabels;
@@ -1470,7 +1491,7 @@ private:
     Functor m_functor;
 };
 
-JS_EXPORT_PRIVATE void addLatePath(Encoder&, LatePath*);
+JS_EXPORT_PRIVATE void addLatePath(EncoderBase&, LatePath*);
 
 template<typename Functor>
 inline void PatchParameters::addLatePath(const Functor& functor) const

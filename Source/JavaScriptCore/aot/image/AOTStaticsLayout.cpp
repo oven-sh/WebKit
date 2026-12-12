@@ -700,8 +700,8 @@ void ImageNumbersBuilder::layOutStatics()
     context.statistics().count(StatisticID::MethodTableBytes, sizes.sizeOfMethodTable);
     context.statistics().count(StatisticID::ClassGuardCounts, numbers.m_statics.classGuardCounts.size());
     context.statistics().count(StatisticID::GuardsOfClassGuardCounts, numbers.m_statics.guardsOfClassGuardCounts.size());
-    if (!InstanceLayout::isAddressable(sizes))
-        context.reportLimitExceeded(LimitID::MaxStaticsSize, std::max(InstanceLayout::bytesReservedBelowInstance(sizes), InstanceLayout::bytesReservedFromInstance(sizes)));
+    if (!instancePagesOfTarget().isAddressable(sizes))
+        context.reportLimitExceeded(LimitID::MaxStaticsSize, std::max(instancePagesOfTarget().bytesReservedBelowInstance(sizes), instancePagesOfTarget().bytesReservedFromInstance(sizes)));
 }
 
 } } // namespace JSC::AOT

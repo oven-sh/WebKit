@@ -160,10 +160,8 @@ private:
     std::optional<IntegerBehindNumber> describeIntegerBehind(LValue number, bool mayTestWhatWasRead, const IntegersBehindNumbers& operands);
     ExactInteger computeIntegerBehind(LValue number, const IntegerBehindNumber&, bool inWords, const ExactIntegers& operands);
     std::optional<Integer> findTruncation(Number);
-#if CPU(ARM64)
     bool convertsWithJavaScriptSemantics();
     Integer exactInt32OrAllOnes(Number);
-#endif
     Word32 toInt32OfAnyNumber(Number, BitsOfInt32);
     Operand convertMarkers(Operand source, const Type&, Representation to, std::optional<Operand> unmarked = std::nullopt);
     Integer integerPartOf(Operand, const Type&);

@@ -92,7 +92,7 @@ bool BuiltinTable::canTakeNameInTestRuns(BuiltinID holder, BuiltinName name) con
 
 BuiltinTableOfBuild::BuiltinTableOfBuild(const BuiltinTable& table)
     : m_data(table.m_data)
-    , m_table(m_data)
+    , m_table(m_data, { targetRuntime().platform, builtinArchitecture })
 {
 }
 

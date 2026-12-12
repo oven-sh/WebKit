@@ -47,13 +47,11 @@ static StubSignature operationCallSignature(OperationCall::Returns returns, GPRR
     return signature;
 }
 
-#if CPU(ARM64)
 static void emitFramelessCallerFrame(StubAssembler& jit)
 {
     jit.pushPair(GPRInfo::callFrameRegister, faultCallerLinkGPR);
     jit.move(CCallHelpers::stackPointerRegister, GPRInfo::callFrameRegister);
 }
-#endif
 
 StubSignature signatureOfSaveFPRs(StubKey)
 {
@@ -65,7 +63,6 @@ StubSignature signatureOfRestoreFPRs(StubKey)
     return StubSignature::withoutResult({ });
 }
 
-#if CPU(X86_64)
 static Address wordOfFPR(unsigned index)
 {
     return Address(CCallHelpers::stackPointerRegister, (1 + index) * sizeof(CPURegister));
@@ -73,6 +70,7 @@ static Address wordOfFPR(unsigned index)
 
 void generateSaveFPRs(StubAssembler& jit)
 {
+    RELEASE_ASSERT(isX86_64());
     for (unsigned i = 0; i < 16; ++i)
         jit.storeDouble(static_cast<FPRReg>(X86Registers::xmm0 + i), wordOfFPR(i));
     jit.returnToCaller();
@@ -80,21 +78,11 @@ void generateSaveFPRs(StubAssembler& jit)
 
 void generateRestoreFPRs(StubAssembler& jit)
 {
+    RELEASE_ASSERT(isX86_64());
     for (unsigned i = 0; i < 16; ++i)
         jit.loadDouble(wordOfFPR(i), static_cast<FPRReg>(X86Registers::xmm0 + i));
     jit.returnToCaller();
 }
-#else
-void generateSaveFPRs(StubAssembler&)
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-
-void generateRestoreFPRs(StubAssembler&)
-{
-    RELEASE_ASSERT_NOT_REACHED();
-}
-#endif
 
 StubSignature signatureOfCallOperation(StubKey key)
 {
@@ -147,49 +135,49 @@ static_assert(MacroAssembler::numberOfRegisters() <= ThrowSiteWord::numberOfRegi
 
 static void storeRegisterBanks(StubAssembler& jit)
 {
-    constexpr GPRReg sp = CCallHelpers::stackPointerRegister;
-    constexpr unsigned numberOfStoredGPRs = ThrowSiteWord::numberOfStoredGPRs;
+    const GPRReg sp = CCallHelpers::stackPointerRegister;
+    constexpr PerCPU<unsigned> numberOfStoredGPRs { ThrowSiteWord::numberOfStoredGPRs };
     static_assert(!((numberOfStoredGPRs + ThrowSiteWord::numberOfStoredFPRs) % 2));
     jit.subPtr(TrustedImm32((numberOfStoredGPRs + ThrowSiteWord::numberOfStoredFPRs) * 8), sp);
-#if CPU(ARM64)
-    for (unsigned i = 0; i < numberOfStoredGPRs; i += 2) {
-        if (i == 18)
-            jit.storePair64(ARM64Registers::x19, ARM64Registers::x19, sp, TrustedImm32(i * 8));
-        else
-            jit.storePair64(static_cast<GPRReg>(ARM64Registers::x0 + i), static_cast<GPRReg>(ARM64Registers::x0 + i + 1), sp, TrustedImm32(i * 8));
+    if (isARM64()) {
+        for (unsigned i = 0; i < numberOfStoredGPRs; i += 2) {
+            if (i == 18)
+                jit.storePair64(ARM64Registers::x19, ARM64Registers::x19, sp, TrustedImm32(i * 8));
+            else
+                jit.storePair64(static_cast<GPRReg>(ARM64Registers::x0 + i), static_cast<GPRReg>(ARM64Registers::x0 + i + 1), sp, TrustedImm32(i * 8));
+        }
+        for (unsigned i = 0; i < 32; i += 2)
+            jit.storePairDouble(static_cast<FPRReg>(ARM64Registers::q0 + i), static_cast<FPRReg>(ARM64Registers::q0 + i + 1), Address(sp, (numberOfStoredGPRs + i) * 8));
+    } else {
+        for (unsigned i = 0; i < 16; ++i)
+            jit.store64(static_cast<GPRReg>(X86Registers::eax + i), Address(sp, i * 8));
+        for (unsigned i = 0; i < 16; ++i)
+            jit.storeDouble(static_cast<FPRReg>(X86Registers::xmm0 + i), Address(sp, (numberOfStoredGPRs + i) * 8));
     }
-    for (unsigned i = 0; i < 32; i += 2)
-        jit.storePairDouble(static_cast<FPRReg>(ARM64Registers::q0 + i), static_cast<FPRReg>(ARM64Registers::q0 + i + 1), Address(sp, (numberOfStoredGPRs + i) * 8));
-#else
-    for (unsigned i = 0; i < 16; ++i)
-        jit.store64(static_cast<GPRReg>(X86Registers::eax + i), Address(sp, i * 8));
-    for (unsigned i = 0; i < 16; ++i)
-        jit.storeDouble(static_cast<FPRReg>(X86Registers::xmm0 + i), Address(sp, (numberOfStoredGPRs + i) * 8));
-#endif
 }
 
 static void loadRegisterBanks(StubAssembler& jit)
 {
-    constexpr GPRReg sp = CCallHelpers::stackPointerRegister;
-    constexpr unsigned numberOfStoredGPRs = ThrowSiteWord::numberOfStoredGPRs;
-#if CPU(ARM64)
-    for (unsigned i = 0; i < numberOfStoredGPRs; i += 2) {
-        if (i == 18)
-            jit.load64(Address(sp, 19 * 8), ARM64Registers::x19);
-        else
-            jit.loadPair64(sp, TrustedImm32(i * 8), static_cast<GPRReg>(ARM64Registers::x0 + i), static_cast<GPRReg>(ARM64Registers::x0 + i + 1));
+    const GPRReg sp = CCallHelpers::stackPointerRegister;
+    const unsigned numberOfStoredGPRs = ThrowSiteWord::numberOfStoredGPRs;
+    if (isARM64()) {
+        for (unsigned i = 0; i < numberOfStoredGPRs; i += 2) {
+            if (i == 18)
+                jit.load64(Address(sp, 19 * 8), ARM64Registers::x19);
+            else
+                jit.loadPair64(sp, TrustedImm32(i * 8), static_cast<GPRReg>(ARM64Registers::x0 + i), static_cast<GPRReg>(ARM64Registers::x0 + i + 1));
+        }
+        for (unsigned i = 0; i < 32; i += 2)
+            jit.loadPairDouble(Address(sp, (numberOfStoredGPRs + i) * 8), static_cast<FPRReg>(ARM64Registers::q0 + i), static_cast<FPRReg>(ARM64Registers::q0 + i + 1));
+    } else {
+        for (unsigned i = 0; i < 16; ++i) {
+            GPRReg reg = static_cast<GPRReg>(X86Registers::eax + i);
+            if (reg != X86Registers::esp && reg != X86Registers::ebp)
+                jit.load64(Address(sp, i * 8), reg);
+        }
+        for (unsigned i = 0; i < 16; ++i)
+            jit.loadDouble(Address(sp, (numberOfStoredGPRs + i) * 8), static_cast<FPRReg>(X86Registers::xmm0 + i));
     }
-    for (unsigned i = 0; i < 32; i += 2)
-        jit.loadPairDouble(Address(sp, (numberOfStoredGPRs + i) * 8), static_cast<FPRReg>(ARM64Registers::q0 + i), static_cast<FPRReg>(ARM64Registers::q0 + i + 1));
-#else
-    for (unsigned i = 0; i < 16; ++i) {
-        GPRReg reg = static_cast<GPRReg>(X86Registers::eax + i);
-        if (reg != X86Registers::esp && reg != X86Registers::ebp)
-            jit.load64(Address(sp, i * 8), reg);
-    }
-    for (unsigned i = 0; i < 16; ++i)
-        jit.loadDouble(Address(sp, (numberOfStoredGPRs + i) * 8), static_cast<FPRReg>(X86Registers::xmm0 + i));
-#endif
 }
 
 static void dumpRegistersAndThrow(StubAssembler& jit, ThrowSiteSource source)
@@ -198,21 +186,21 @@ static void dumpRegistersAndThrow(StubAssembler& jit, ThrowSiteSource source)
     const bool isFrameless = jit.key().callerFrame() == CallerFrame::Frameless;
     const bool isFault = source == ThrowSiteSource::FaultSite;
     RELEASE_ASSERT(!isFrameless || isFault);
-#if CPU(ARM64)
-    if (isFrameless)
-        emitFramelessCallerFrame(jit);
-    jit.emitFunctionPrologue();
-    storeRegisterBanks(jit);
-    jit.move(CCallHelpers::linkRegister, site);
-#else
-    if (isFrameless)
+    if (isARM64()) {
+        if (isFrameless)
+            emitFramelessCallerFrame(jit);
         jit.emitFunctionPrologue();
-    if (isFault)
-        jit.push(CCallHelpers::s_scratchRegister);
-    jit.emitFunctionPrologue();
-    storeRegisterBanks(jit);
-    jit.loadPtr(Address(GPRInfo::callFrameRegister, sizeof(void*)), site);
-#endif
+        storeRegisterBanks(jit);
+        jit.move(CCallHelpers::linkRegister, site);
+    } else {
+        if (isFrameless)
+            jit.emitFunctionPrologue();
+        if (isFault)
+            jit.push(CCallHelpers::s_scratchRegister);
+        jit.emitFunctionPrologue();
+        storeRegisterBanks(jit);
+        jit.loadPtr(Address(GPRInfo::callFrameRegister, sizeof(void*)), site);
+    }
     auto callThrowOperation = [&] {
         jit.move(CCallHelpers::stackPointerRegister, operationArgumentGPR(1));
         jit.move(instanceGPR, operationArgumentGPR(0));
@@ -221,7 +209,7 @@ static void dumpRegistersAndThrow(StubAssembler& jit, ThrowSiteSource source)
         jit.bindReturnLabel(StubFrameKind::FirstOfTwoReads);
     };
     if (!isFrameless) {
-        jit.withSavedRegisters(RegisterSet::registersToSaveForCCall(RegisterSet::allScalarRegisters()), callThrowOperation);
+        jit.withSavedRegisters(TargetRegisters::registersToSaveForCCall(TargetRegisters::allScalarRegisters()), callThrowOperation);
         loadRegisterBanks(jit);
         jit.emitFunctionEpilogue();
         jit.jumpToStub(handleException(true));

@@ -95,7 +95,7 @@ static bool callEndsAt(std::span<const uint8_t> code, const void* address)
 #if CPU(X86_64)
     constexpr uint8_t opcodeOfNearCall = 0xe8;
     constexpr uint8_t opcodeOfGroup5 = 0xff;
-    if (offset >= sizeOfNearCall && code[offset - sizeOfNearCall] == opcodeOfNearCall)
+    if (offset >= sizeOfNearCall.onThisCPU() && code[offset - sizeOfNearCall.onThisCPU()] == opcodeOfNearCall)
         return true;
     for (size_t length : { 2, 3, 4, 6, 7 }) {
         if (offset >= length && code[offset - length] == opcodeOfGroup5 && (code[offset - length + 1] >> 3 & 7) == 2)
@@ -143,7 +143,7 @@ static bool isBehindFaultSite(const Image& image, const void* address)
         std::optional<FaultSite> site = image.faultSiteAt(static_cast<const uint8_t*>(address) - size);
         return site && site->kind == kind;
     };
-    return hasSite(FaultSiteKind::NullCheck, sizeOfNearCall) || (hasFaultingLoopPolls && hasSite(FaultSiteKind::LoopPoll, sizeOfLoopPoll));
+    return hasSite(FaultSiteKind::NullCheck, sizeOfNearCall.onThisCPU()) || (AOT_LOOP_POLLS_FAULT && hasSite(FaultSiteKind::LoopPoll, sizeOfLoopPollOfThisRuntime));
 }
 
 ASCIILiteral faultOfReturnAddressInRun(const Image& image, const void* returnAddress)
@@ -206,7 +206,7 @@ SUPPRESS_ASAN Instance* CompiledFrameIterator::findEnclosingAdapterInstance(Curs
             return nullptr;
         enterFrame(cursor, *site);
         if (site->isStubReturnSite() && isAdapterFrame(site->stubFrameKind)) {
-            Instance* instance = *reinterpret_cast<Instance* const*>(reinterpret_cast<const char*>(cursor.callFrame) + AdapterFrame::offsetOfInstance);
+            Instance* instance = *reinterpret_cast<Instance* const*>(reinterpret_cast<const char*>(cursor.callFrame) + AdapterFrame::offsetOfInstance.onThisCPU());
             if (stateThatRemembersRun && cursor.callFrame->callerFrameOrEntryFrame() == cursor.entryFrame)
                 stateThatRemembersRun->instanceOfRecentRun = { stateThatRemembersRun->entriesWithSeveralInstances, cursor.entryFrame, instance, lowestFrame, cursor.callFrame };
             return instance;
@@ -733,7 +733,7 @@ void CompiledFrameIterator::collectAdapterConstructorFrame()
         return;
     m_hasNoMachineFrame = true;
     m_isAtEnd = false;
-    m_instance = *reinterpret_cast<Instance* const*>(reinterpret_cast<const char*>(m_runEnd.adapterFrame) + AdapterFrame::offsetOfInstance);
+    m_instance = *reinterpret_cast<Instance* const*>(reinterpret_cast<const char*>(m_runEnd.adapterFrame) + AdapterFrame::offsetOfInstance.onThisCPU());
     m_frame = { m_instance, m_runEnd.adapterFrame, removeReturnAddressSignature(m_cursor.rawPC), { }, m_elidedConstructorFrame->function, CallSiteIndex(0) };
     m_hasReadFrame = true;
 }
@@ -899,7 +899,7 @@ static SUPPRESS_ASAN SampledTop findTopInCompiledCode(const Image& image, const 
     }
     auto* record = static_cast<const CallerFrameAndPC*>(registers.framePointer);
     const void* callReturnAddress = removeReturnAddressSignature(registers.linkRegister);
-    if (!isARM64())
+    if (!ThisCPU::isARM64())
         callReturnAddress = stack.contains(registers.stackPointer) ? *static_cast<void* const*>(registers.stackPointer) : nullptr;
     if (!callReturnAddress || callReturnAddress == removeReturnAddressSignature(record->returnPC))
         return result;
@@ -960,7 +960,7 @@ static CalleeOfCall findCalleeOfCallEndingAt(const Image& image, const CodeLocat
     constexpr uint8_t opcodeOfNearCall = 0xe8;
     constexpr uint8_t opcodeOfGroup5 = 0xff;
     auto* end = static_cast<const uint8_t*>(returnAddress);
-    if (returnSite.offset >= sizeOfNearCall && end[-static_cast<ptrdiff_t>(sizeOfNearCall)] == opcodeOfNearCall) {
+    if (returnSite.offset >= sizeOfNearCall.onThisCPU() && end[-static_cast<ptrdiff_t>(sizeOfNearCall.onThisCPU())] == opcodeOfNearCall) {
         int32_t distance;
         memcpy(&distance, end - sizeof(distance), sizeof(distance));
         CodeLocation target = image.locate(std::bit_cast<const void*>(std::bit_cast<uintptr_t>(end) + distance));
@@ -1006,7 +1006,7 @@ static SUPPRESS_ASAN std::optional<FrameAtSite> findFrameWithRecordAt(const Imag
 
 static SUPPRESS_ASAN std::optional<SampledTop> findCallerOfCodeWithoutFrameRecord(const Image& image, const SuspendedThreadStack& stack, const void* stackPointer, CallFrame* frameRecord, const CodeLocation& returnSite, const void* returnAddress)
 {
-    if (!isX86_64() || !stack.contains(stackPointer))
+    if (!ThisCPU::isX86_64() || !stack.contains(stackPointer))
         return std::nullopt;
     CalleeOfCall callee = findCalleeOfCallEndingAt(image, returnSite, returnAddress);
     if (!callee.mayBeFunction)

@@ -550,14 +550,11 @@ bool MachineValidator::hasInstructionOnTarget(const Operation* operation, std::s
     Opcode opcode = operation->opcode();
     if (!operation->type().isInt())
         return true;
-#if CPU(X86_64)
+    if (isARM64())
+        return opcode != Mod && opcode != UMod;
     if (opcode == Shl || opcode == SShr || opcode == ZShr || opcode == RotR)
         return children[1]->hasInt32();
     return opcode != Div && opcode != UDiv && opcode != Mod && opcode != UMod && opcode != MulHigh && opcode != UMulHigh;
-#else
-    UNUSED_PARAM(children);
-    return opcode != Mod && opcode != UMod;
-#endif
 }
 
 bool MachineValidator::checkOperations()
@@ -866,11 +863,7 @@ bool validateBehindBlockPasses(Procedure& procedure)
 bool checkVectorsAcrossCalls(Procedure& procedure)
 {
     uint32_t numberOfBlocks = procedure.numberOfBlocks();
-    RegisterMask numberRegisters = 0;
-    for (unsigned index = 0; index <= Reg::maxIndex(); ++index) {
-        if (Reg reg = Reg::fromIndex(index); reg.isFPR())
-            numberRegisters |= maskOf(reg);
-    }
+    RegisterMask numberRegisters = maskOf(TargetRegisters::allFPRs());
     auto endsVectors = [&](const Operation* operation) {
         const PatchOperation* patch = operation->as<PatchOperation>();
         if (!patch || operation->opcode() == Check)

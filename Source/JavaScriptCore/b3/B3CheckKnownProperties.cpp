@@ -24,6 +24,8 @@
 #include "B3ValueInlines.h"
 #include "CCallHelpers.h"
 
+#include "TargetCPUBegin.h"
+
 namespace JSC { namespace B3 {
 
 namespace {
@@ -186,5 +188,7 @@ bool checkKnownProperties(Procedure& proc)
 }
 
 } } // namespace JSC::B3
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(B3_JIT)

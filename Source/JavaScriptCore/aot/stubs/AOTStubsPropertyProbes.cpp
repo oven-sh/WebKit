@@ -78,8 +78,8 @@ static constexpr uint32_t roundSizeOfStatics(uint32_t sizeOfStatics)
     return (sizeOfStatics + static_cast<uint32_t>(staticsGranuleMask)) & ~static_cast<uint32_t>(staticsGranuleMask);
 }
 
-static_assert(InstanceLayout::offsetOfStatics({ 70000, 0, 0 }) == -static_cast<ptrdiff_t>(roundSizeOfStatics(70000)) - static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForPrefixAndPollPage));
-static_assert(InstanceLayout::offsetOfCards({ 70000, 0, 0 }) == InstanceLayout::offsetOfStatics({ 70000, 0, 0 }) - static_cast<ptrdiff_t>(roundSizeOfStatics(70000) >> InstanceLayout::cardShift));
+static_assert(instancePagesOfThisRuntime.offsetOfStatics({ 70000, 0, 0 }) == -static_cast<ptrdiff_t>(roundSizeOfStatics(70000)) - static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedForPrefixAndPollPage()));
+static_assert(instancePagesOfThisRuntime.offsetOfCards({ 70000, 0, 0 }) == instancePagesOfThisRuntime.offsetOfStatics({ 70000, 0, 0 }) - static_cast<ptrdiff_t>(roundSizeOfStatics(70000) >> InstanceLayout::cardShift));
 
 static constexpr uint32_t kindsWithPresence(SlotPresence presence)
 {
@@ -132,26 +132,26 @@ StubSignature signatureOfSlotHandler(SlotHandlerTable table)
 
 static void extractSignedBits(StubAssembler& jit, GPRReg source, unsigned shift, unsigned width, GPRReg result)
 {
-#if CPU(ARM64)
-    jit.extractSignedBitfield64(source, TrustedImm32(shift), TrustedImm32(width), result);
-#else
-    jit.lshift64(source, TrustedImm32(64 - shift - width), result);
-    jit.rshift64(TrustedImm32(64 - width), result);
-#endif
+    if (isARM64())
+        jit.extractSignedBitfield64(source, TrustedImm32(shift), TrustedImm32(width), result);
+    else {
+        jit.lshift64(source, TrustedImm32(64 - shift - width), result);
+        jit.rshift64(TrustedImm32(64 - width), result);
+    }
 }
 
 static void joinPayloadWords(StubAssembler& jit, GPRReg firstWordSource, GPRReg secondWordAndResult)
 {
     RELEASE_ASSERT(firstWordSource != secondWordAndResult);
     jit.lshift64(TrustedImm32(secondPayloadWordShift), secondWordAndResult);
-#if CPU(ARM64)
-    jit.addZeroExtend64(secondWordAndResult, firstWordSource, secondWordAndResult);
-#else
-    const OwnedScratchRegister ownedScratch(jit);
-    const GPRReg firstWord = ownedScratch;
-    jit.zeroExtend32ToWord(firstWordSource, firstWord);
-    jit.or64(firstWord, secondWordAndResult);
-#endif
+    if (isARM64())
+        jit.addZeroExtend64(secondWordAndResult, firstWordSource, secondWordAndResult);
+    else {
+        const OwnedScratchRegister ownedScratch(jit);
+        const GPRReg firstWord = ownedScratch;
+        jit.zeroExtend32ToWord(firstWordSource, firstWord);
+        jit.or64(firstWord, secondWordAndResult);
+    }
 }
 
 static BaseIndex fieldTableEntry(const FieldTableProbe& probe)
@@ -187,29 +187,26 @@ void loadIndexInFieldTable(StubAssembler& jit, GPRReg object, GPRReg name, GPRRe
 {
     locateFieldTableEntry(jit, { object, name, index, table, false, true }, hasNone);
 }
-#if CPU(X86_64)
 static Jump branchUnlessEntryHasNameKeepingIndex(StubAssembler& jit, const FieldTableProbe& probe)
 {
-    static_assert(FieldTableEntry::nameShift == 16);
+    static_assert(holdsOnX86_64(FieldTableEntry::nameShift == 16));
     constexpr int32_t offsetOfName = FieldTableEntry::nameShift / 8;
-    jit.m_assembler.cmpw_rm(probe.name, offsetOfName, probe.table, probe.index, CCallHelpers::TimesFour);
-    return Jump(jit.m_assembler.jCC(X86Assembler::ConditionNE));
+    jit.x86Assembler().cmpw_rm(probe.name, offsetOfName, probe.table, probe.index, CCallHelpers::TimesFour);
+    return Jump(jit.x86Assembler().jCC(X86Assembler::ConditionNE));
 }
-#endif
 
 static Jump branchUnlessEntryHasName(StubAssembler& jit, const FieldTableProbe& probe)
 {
     static_assert(FieldTableEntry::nameShift == 16);
-#if CPU(X86_64)
-    Jump hasOtherName = branchUnlessEntryHasNameKeepingIndex(jit, probe);
-    jit.load16(fieldTableEntry(probe), probe.index);
-    return hasOtherName;
-#else
+    if (isX86_64()) {
+        Jump hasOtherName = branchUnlessEntryHasNameKeepingIndex(jit, probe);
+        jit.load16(fieldTableEntry(probe), probe.index);
+        return hasOtherName;
+    }
     jit.load32(fieldTableEntry(probe), probe.index);
     jit.lshift32(probe.name, TrustedImm32(FieldTableEntry::nameShift), probe.table);
     jit.xor32(probe.table, probe.index);
     return jit.branch32(CCallHelpers::Above, probe.index, TrustedImm32(FieldTableEntry::maxFormAndOperand));
-#endif
 }
 
 static Jump branchUnlessForm(StubAssembler& jit, GPRReg operand, FieldTableEntry::Form form)
@@ -264,14 +261,14 @@ void readFieldByTable(StubAssembler& jit, const FieldTableProbe& probe, GPRReg r
     JumpList slotIsEmpty;
     JumpList slotIsSilent;
     auto readValue = [&](auto slot, JumpList& isEmpty) {
-#if CPU(X86_64)
-        isEmpty.append(jit.branchTest64(CCallHelpers::Zero, slot));
-        jit.load64(slot, result);
-#else
-        jit.load64(slot, word);
-        isEmpty.append(jit.branchTest64(CCallHelpers::Zero, word));
-        jit.move(word, result);
-#endif
+        if (isX86_64()) {
+            isEmpty.append(jit.branchTest64(CCallHelpers::Zero, slot));
+            jit.load64(slot, result);
+        } else {
+            jit.load64(slot, word);
+            isEmpty.append(jit.branchTest64(CCallHelpers::Zero, word));
+            jit.move(word, result);
+        }
         finish();
     };
 
@@ -307,15 +304,15 @@ void readFieldByTable(StubAssembler& jit, const FieldTableProbe& probe, GPRReg r
     isNotInlineValue.link(&jit);
     BaseIndex narrowSlot(probe.receiver, operand, CCallHelpers::TimesFour);
     Jump isNotInt32 = branchUnlessFormIs(Form::InlineInt32);
-#if CPU(X86_64)
-    slotIsSilent.append(jit.branch32(CCallHelpers::LessThan, narrowSlot, TrustedImm32(minInlineInt32)));
-    jit.load32(narrowSlot, result);
-    jit.or64(numberTag, result);
-#else
-    jit.load32(narrowSlot, word);
-    slotIsSilent.append(jit.branch32(CCallHelpers::LessThan, word, TrustedImm32(minInlineInt32)));
-    boxInt32(jit, word, result);
-#endif
+    if (isX86_64()) {
+        slotIsSilent.append(jit.branch32(CCallHelpers::LessThan, narrowSlot, TrustedImm32(minInlineInt32)));
+        jit.load32(narrowSlot, result);
+        jit.or64(numberTag, result);
+    } else {
+        jit.load32(narrowSlot, word);
+        slotIsSilent.append(jit.branch32(CCallHelpers::LessThan, word, TrustedImm32(minInlineInt32)));
+        boxInt32(jit, word, result);
+    }
     finish();
 
     isNotInt32.link(&jit);
@@ -511,38 +508,37 @@ void answerMissingField(StubAssembler& jit, CallerFrame callerFrame, GPRReg obje
     isNotBelowObjectPrototype.link(&jit);
     jit.bindEntry(getByIdOfFieldLeftOut().withCallerFrame(callerFrame));
     JumpList isNotInFrontTable;
-#if CPU(X86_64)
-    constexpr int32_t bitsAsked = PackedSlot::kindMask | PackedSlot::kindFlag;
-    constexpr int32_t bitsOfFieldThatIsUndefinedWhereEmpty = ((static_cast<uint8_t>(Slot::Kind::Field) | PackedSlot::kindFlag) ^ PackedSlot::ownInlineValueBits) & bitsAsked;
-    static_assert(Slot::kindFlagOf(Slot::Kind::Field) == Slot::absentIsUndefined);
-    const SlotOrigin origin = callerFrame == CallerFrame::StubFrame ? SlotOrigin::ByIdInStubFrame : SlotOrigin::ById;
-    const GPRReg cell = T12;
-    RELEASE_ASSERT(cell == gprOf(slotHeaderRegister) && object == gprOf(firstStubOperandRegister) && name == gprOf(slotNameRegister));
-    jit.load32(Address(object, JSCell::structureIDOffset()), T11);
-    locateFrontCell(jit, SlotAccess::Read, T11, name, T10);
-    jit.m_assembler.cmpw_rm(name, static_cast<int32_t>(PackedSlot::offsetOfName()), T10, T11, CCallHelpers::TimesEight);
-    isNotInFrontTable.append(Jump(jit.m_assembler.jCC(X86Assembler::ConditionNE)));
-    jit.load64(BaseIndex(T10, T11, CCallHelpers::TimesEight), cell);
-    jit.urshift64(cell, TrustedImm32(kindShiftInCell), T10);
-    jit.and32(TrustedImm32(bitsAsked), T10);
-    Jump saysSomethingElse = jit.branch32(CCallHelpers::NotEqual, T10, TrustedImm32(bitsOfFieldThatIsUndefinedWhereEmpty));
-    jit.move(TrustedImm64(JSValue::ValueUndefined), jit.result());
-    jit.returnToCaller();
+    if (isX86_64()) {
+        constexpr int32_t bitsAsked = PackedSlot::kindMask | PackedSlot::kindFlag;
+        constexpr int32_t bitsOfFieldThatIsUndefinedWhereEmpty = ((static_cast<uint8_t>(Slot::Kind::Field) | PackedSlot::kindFlag) ^ PackedSlot::ownInlineValueBits) & bitsAsked;
+        static_assert(holdsOnX86_64(Slot::kindFlagOf(Slot::Kind::Field) == Slot::absentIsUndefined));
+        const SlotOrigin origin = callerFrame == CallerFrame::StubFrame ? SlotOrigin::ByIdInStubFrame : SlotOrigin::ById;
+        const GPRReg cell = T12;
+        RELEASE_ASSERT(cell == gprOf(slotHeaderRegister) && object == gprOf(firstStubOperandRegister) && name == gprOf(slotNameRegister));
+        jit.load32(Address(object, JSCell::structureIDOffset()), T11);
+        locateFrontCell(jit, SlotAccess::Read, T11, name, T10);
+        jit.x86Assembler().cmpw_rm(name, static_cast<int32_t>(PackedSlot::offsetOfName()), T10, T11, CCallHelpers::TimesEight);
+        isNotInFrontTable.append(Jump(jit.x86Assembler().jCC(X86Assembler::ConditionNE)));
+        jit.load64(BaseIndex(T10, T11, CCallHelpers::TimesEight), cell);
+        jit.urshift64(cell, TrustedImm32(kindShiftInCell), T10);
+        jit.and32(TrustedImm32(bitsAsked), T10);
+        Jump saysSomethingElse = jit.branch32(CCallHelpers::NotEqual, T10, TrustedImm32(bitsOfFieldThatIsUndefinedWhereEmpty));
+        jit.move(TrustedImm64(JSValue::ValueUndefined), jit.result());
+        jit.returnToCaller();
 
-    constexpr int32_t bitsOfCellWithoutSlot = (static_cast<uint8_t>(Slot::Kind::Empty) ^ PackedSlot::ownInlineValueBits) & bitsAsked;
-    saysSomethingElse.link(&jit);
-    isNotInFrontTable.append(jit.branch32(CCallHelpers::Equal, T10, TrustedImm32(bitsOfCellWithoutSlot)));
-    jumpToSlotHandler(jit, slotHandlerTable(SlotOperation::Read, origin, SlotForm::PackedSlot), cell, T10);
-#endif
+        constexpr int32_t bitsOfCellWithoutSlot = (static_cast<uint8_t>(Slot::Kind::Empty) ^ PackedSlot::ownInlineValueBits) & bitsAsked;
+        saysSomethingElse.link(&jit);
+        isNotInFrontTable.append(jit.branch32(CCallHelpers::Equal, T10, TrustedImm32(bitsOfCellWithoutSlot)));
+        jumpToSlotHandler(jit, slotHandlerTable(SlotOperation::Read, origin, SlotForm::PackedSlot), cell, T10);
+    }
 
     isNotInFrontTable.link(&jit);
     JumpList isNotFiled;
     returnWhatStandsAboveFieldLeftOut(jit, { { object, name, T10, T11 }, T12, T13 }, isNotFiled);
-#if CPU(X86_64)
-    jit.linkToStub(isNotFiled, getByIdHashed().withCallerFrame(callerFrame));
-#else
-    otherwise.append(isNotFiled);
-#endif
+    if (isX86_64())
+        jit.linkToStub(isNotFiled, getByIdHashed().withCallerFrame(callerFrame));
+    else
+        otherwise.append(isNotFiled);
 }
 
 static constexpr int32_t offsetOfWordOfAccessTable(PartOfAccessTable part)
@@ -576,73 +572,72 @@ void locatePlaceInAccessTable(StubAssembler& jit, PartOfAccessTable part, const 
     const Address wordOfTable(instanceGPR, offsetOfWordOfAccessTable(part));
     const TrustedImm32 sizeShift(sizeShiftOfPlaceInAccessTable(part));
     jit.load32(Address(r.cell, JSCell::structureIDOffset()), r.key);
-#if CPU(ARM64)
-    const OwnedScratchRegister ownedScratch(jit);
-    const GPRReg index = ownedScratch;
-    RELEASE_ASSERT(noOverlap(index, r.cell, r.name, r.key, r.place));
-    jit.loadPtr(wordOfTable, r.place);
-    jit.addUnsignedRightShift32(r.name, r.key, TrustedImm32(AccessTable::structureIDShift), index);
-    jit.insertBitField64(index, sizeShift, TrustedImm32(AccessTable::numberOfPlacesShift), r.place);
-    if (numberOfArguments)
-        jit.add32(TrustedImm32(numberOfArguments), r.key);
-    jit.orLeftShift64(r.key, r.name, TrustedImm32(AccessTable::nameShiftInKey), r.key);
-#else
-    jit.move(r.key, r.place);
-    jit.urshift32(TrustedImm32(AccessTable::structureIDShift), r.place);
-    jit.add32(r.name, r.place);
-    jit.and32(TrustedImm32(AccessTable::indexMask), r.place);
-    jit.lshift32(sizeShift, r.place);
-    jit.addPtr(wordOfTable, r.place);
-    if (numberOfArguments)
-        jit.add32(TrustedImm32(numberOfArguments), r.key);
-#endif
+    if (isARM64()) {
+        const OwnedScratchRegister ownedScratch(jit);
+        const GPRReg index = ownedScratch;
+        RELEASE_ASSERT(noOverlap(index, r.cell, r.name, r.key, r.place));
+        jit.loadPtr(wordOfTable, r.place);
+        jit.addUnsignedRightShift32(r.name, r.key, TrustedImm32(AccessTable::structureIDShift), index);
+        jit.insertBitField64(index, sizeShift, TrustedImm32(AccessTable::numberOfPlacesShift), r.place);
+        if (numberOfArguments)
+            jit.add32(TrustedImm32(numberOfArguments), r.key);
+        jit.orLeftShift64(r.key, r.name, TrustedImm32(AccessTable::nameShiftInKey), r.key);
+    } else {
+        jit.move(r.key, r.place);
+        jit.urshift32(TrustedImm32(AccessTable::structureIDShift), r.place);
+        jit.add32(r.name, r.place);
+        jit.and32(TrustedImm32(AccessTable::indexMask), r.place);
+        jit.lshift32(sizeShift, r.place);
+        jit.addPtr(wordOfTable, r.place);
+        if (numberOfArguments)
+            jit.add32(TrustedImm32(numberOfArguments), r.key);
+    }
 }
 
 void loadWordBehindKeyInAccessTable(StubAssembler& jit, const AccessTableRegisters& r, ptrdiff_t offsetOfKey, GPRReg word, GPRReg scratch, JumpList& hasOtherKey)
 {
     const int32_t offset = static_cast<int32_t>(offsetOfKey);
-#if CPU(ARM64)
-    RELEASE_ASSERT(noOverlap(word, scratch, r.key, r.cell, r.name));
-    jit.loadPair64(r.place, TrustedImm32(offset), scratch, word);
-    hasOtherKey.append(jit.branch64(CCallHelpers::NotEqual, scratch, r.key));
-#else
-    UNUSED_PARAM(scratch);
-    RELEASE_ASSERT(noOverlap(word, r.cell, r.name));
-    hasOtherKey.append(jit.branch32(CCallHelpers::NotEqual, Address(r.place, offset), r.key));
-    hasOtherKey.append(jit.branch32(CCallHelpers::NotEqual, Address(r.place, offset + static_cast<int32_t>(sizeof(uint32_t))), r.name));
-    jit.load64(Address(r.place, offset + static_cast<int32_t>(sizeof(uint64_t))), word);
-#endif
+    if (isARM64()) {
+        RELEASE_ASSERT(noOverlap(word, scratch, r.key, r.cell, r.name));
+        jit.loadPair64(r.place, TrustedImm32(offset), scratch, word);
+        hasOtherKey.append(jit.branch64(CCallHelpers::NotEqual, scratch, r.key));
+    } else {
+        RELEASE_ASSERT(noOverlap(word, r.cell, r.name));
+        hasOtherKey.append(jit.branch32(CCallHelpers::NotEqual, Address(r.place, offset), r.key));
+        hasOtherKey.append(jit.branch32(CCallHelpers::NotEqual, Address(r.place, offset + static_cast<int32_t>(sizeof(uint32_t))), r.name));
+        jit.load64(Address(r.place, offset + static_cast<int32_t>(sizeof(uint64_t))), word);
+    }
 }
 
 static void storeKeyInAccessTable(StubAssembler& jit, const AccessTableRegisters& r, ptrdiff_t offsetOfKey)
 {
     const int32_t offset = static_cast<int32_t>(offsetOfKey);
-#if CPU(ARM64)
-    jit.store64(r.key, Address(r.place, offset));
-#else
-    jit.store32(r.key, Address(r.place, offset));
-    jit.store32(r.name, Address(r.place, offset + static_cast<int32_t>(sizeof(uint32_t))));
-#endif
+    if (isARM64())
+        jit.store64(r.key, Address(r.place, offset));
+    else {
+        jit.store32(r.key, Address(r.place, offset));
+        jit.store32(r.name, Address(r.place, offset + static_cast<int32_t>(sizeof(uint32_t))));
+    }
 }
 
 static void storeKeyAndWordInAccessTable(StubAssembler& jit, const AccessTableRegisters& r, ptrdiff_t offsetOfKey, GPRReg word)
 {
-#if CPU(ARM64)
-    jit.storePair64(r.key, word, r.place, TrustedImm32(static_cast<int32_t>(offsetOfKey)));
-#else
-    storeKeyInAccessTable(jit, r, offsetOfKey);
-    jit.store64(word, Address(r.place, static_cast<int32_t>(offsetOfKey + sizeof(uint64_t))));
-#endif
+    if (isARM64())
+        jit.storePair64(r.key, word, r.place, TrustedImm32(static_cast<int32_t>(offsetOfKey)));
+    else {
+        storeKeyInAccessTable(jit, r, offsetOfKey);
+        jit.store64(word, Address(r.place, static_cast<int32_t>(offsetOfKey + sizeof(uint64_t))));
+    }
 }
 
 static void loadHolderOfAnswerInAccessTable(StubAssembler& jit, GPRReg answer, GPRReg holder)
 {
-#if CPU(ARM64)
-    extractBits(jit, answer, AccessTable::answerShift, 8 * sizeof(uint32_t), holder);
-#else
-    jit.urshift64(answer, TrustedImm32(AccessTable::answerShift), holder);
-    jit.zeroExtend32ToWord(holder, holder);
-#endif
+    if (isARM64())
+        extractBits(jit, answer, AccessTable::answerShift, 8 * sizeof(uint32_t), holder);
+    else {
+        jit.urshift64(answer, TrustedImm32(AccessTable::answerShift), holder);
+        jit.zeroExtend32ToWord(holder, holder);
+    }
     decodeCell32(jit, holder, holder);
 }
 
@@ -928,16 +923,14 @@ void storeFieldByTable(StubAssembler& jit, const FieldTableProbe& probe, GPRReg 
     };
 
     locateFieldTableEntry(jit, probe, otherwise);
-#if CPU(X86_64)
-    otherwise.append(branchUnlessEntryHasNameKeepingIndex(jit, probe));
+    if (isX86_64())
+        otherwise.append(branchUnlessEntryHasNameKeepingIndex(jit, probe));
     auto loadEntryOfName = [&] {
-        jit.load16(fieldTableEntry(probe), probe.index);
+        if (isX86_64())
+            jit.load16(fieldTableEntry(probe), probe.index);
+        else
+            otherwise.append(branchUnlessEntryHasName(jit, probe));
     };
-#else
-    auto loadEntryOfName = [&] {
-        otherwise.append(branchUnlessEntryHasName(jit, probe));
-    };
-#endif
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.fieldRecordIndices)), scratch);
     Jump isStoredByItsRecord = jit.branchTest8(CCallHelpers::Zero, BaseIndex(scratch, probe.index, CCallHelpers::TimesTwo, 1), TrustedImm32(0x80));
     loadEntryOfName();
@@ -1423,12 +1416,11 @@ void loadSlotKind(StubAssembler& jit, const ProbedSlot& slot, GPRReg kind)
 
 void loadOwnInlineValue(StubAssembler& jit, GPRReg object, GPRReg cell, GPRReg result)
 {
-#if CPU(X86_64)
-    jit.zeroExtend32ToWord(cell, cell);
-    jit.load64(BaseIndex(object, cell, CCallHelpers::TimesEight), result);
-#else
-    jit.load64(BaseIndex(object, cell, CCallHelpers::TimesEight, 0, CCallHelpers::Extend::ZExt32), result);
-#endif
+    if (isX86_64()) {
+        jit.zeroExtend32ToWord(cell, cell);
+        jit.load64(BaseIndex(object, cell, CCallHelpers::TimesEight), result);
+    } else
+        jit.load64(BaseIndex(object, cell, CCallHelpers::TimesEight, 0, CCallHelpers::Extend::ZExt32), result);
 }
 
 static void loadShortWordIndex(StubAssembler& jit, SlotForm form, GPRReg header, GPRReg result)
@@ -1479,11 +1471,9 @@ static Jump branchTestFlag(StubAssembler& jit, CCallHelpers::ResultCondition con
 {
     if (flag.isInverted)
         condition = CCallHelpers::invert(condition);
-#if CPU(X86_64)
-    return jit.branchTestBit64(condition, word, TrustedImm32(flag.position));
-#else
+    if (isX86_64())
+        return jit.branchTestBit64(condition, word, TrustedImm32(flag.position));
     return jit.branchTest64(condition, word, TrustedImm64(static_cast<int64_t>(1ull << flag.position)));
-#endif
 }
 
 Jump CachedSlot::branchIfFlag(StubAssembler& jit, uint8_t slotFlag) const
@@ -1531,12 +1521,12 @@ void CachedSlot::loadHolder(StubAssembler& jit, GPRReg result) const
         jit.move(m_payload, result);
         return;
     case SlotForm::PackedSlot:
-#if CPU(ARM64)
-        jit.m_assembler.add<64>(result, cellCageBaseGPR, m_header, ARM64Assembler::UXTW, cell32Shift);
-#else
-        jit.zeroExtend32ToWord(m_header, result);
-        decodeCell32(jit, result, result);
-#endif
+        if (isARM64())
+            jit.arm64Assembler().add<64>(result, cellCageBaseGPR, m_header, ARM64Assembler::UXTW, cell32Shift);
+        else {
+            jit.zeroExtend32ToWord(m_header, result);
+            decodeCell32(jit, result, result);
+        }
         return;
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -1698,7 +1688,6 @@ void loadStructureIDOfReceiver(StubAssembler& jit, GPRReg receiver, GPRReg struc
     });
 }
 
-#if CPU(X86_64)
 void locateFrontCell(StubAssembler& jit, SlotAccess access, GPRReg structureIDAndIndex, GPRReg column, GPRReg plane)
 {
     const int32_t front = offsetOfFrontWords(access);
@@ -1709,7 +1698,6 @@ void locateFrontCell(StubAssembler& jit, SlotAccess access, GPRReg structureIDAn
     jit.loadPtr(Address(instanceGPR, front + static_cast<int32_t>(OBJECT_OFFSETOF(FrontWords, plane))), plane);
     jit.add32(column, structureIDAndIndex);
 }
-#endif
 
 void loadFrontCell(StubAssembler& jit, SlotAccess access, const FrontProbeRegisters& r)
 {
@@ -1725,28 +1713,26 @@ void loadFrontCell(StubAssembler& jit, SlotAccess access, const FrontProbeRegist
 Jump branchUnlessOwnInlineValue(StubAssembler& jit, GPRReg column, GPRReg cell, GPRReg scratch)
 {
     RELEASE_ASSERT(noOverlap(column, cell, scratch));
-#if CPU(ARM64)
-    jit.xorLeftShift64(cell, column, TrustedImm32(nameShiftInCell), scratch);
-    jit.urshift64(TrustedImm32(locationShiftInCell), scratch);
-    return jit.branchTest64(CCallHelpers::NonZero, scratch);
-#else
+    if (isARM64()) {
+        jit.xorLeftShift64(cell, column, TrustedImm32(nameShiftInCell), scratch);
+        jit.urshift64(TrustedImm32(locationShiftInCell), scratch);
+        return jit.branchTest64(CCallHelpers::NonZero, scratch);
+    }
     jit.lshift64(column, TrustedImm32(nameShiftInCell), scratch);
     jit.xor64(cell, scratch);
     jit.urshift64(TrustedImm32(locationShiftInCell), scratch);
-    return Jump(jit.m_assembler.jCC(X86Assembler::ConditionNE));
-#endif
+    return Jump(jit.x86Assembler().jCC(X86Assembler::ConditionNE));
 }
 
 Jump branchIfCellNameDiffers(StubAssembler& jit, GPRReg column, GPRReg cell, GPRReg scratch)
 {
     RELEASE_ASSERT(noOverlap(column, cell, scratch));
-#if CPU(ARM64)
-    jit.subUnsignedRightShift64(column, cell, TrustedImm32(nameShiftInCell), scratch);
-    return jit.branchTest64(CCallHelpers::NonZero, scratch);
-#else
+    if (isARM64()) {
+        jit.subUnsignedRightShift64(column, cell, TrustedImm32(nameShiftInCell), scratch);
+        return jit.branchTest64(CCallHelpers::NonZero, scratch);
+    }
     jit.urshift64(cell, TrustedImm32(nameShiftInCell), scratch);
     return jit.branch32(CCallHelpers::NotEqual, scratch, column);
-#endif
 }
 
 void loadProgramSymbol(StubAssembler& jit, GPRReg identifierNumber, GPRReg uid, JumpList& isNotCreated)
@@ -1834,19 +1820,22 @@ void findHashedSlot(StubAssembler& jit, SlotAccess access, const HashedProbeRegi
 
     jit.mul32(TrustedImm32(static_cast<int32_t>(HashedSlot::structureMultiplier)), r.structureID, r.header);
     jit.urshift32(TrustedImm32(HashedSlot::structureHashShift), r.header);
-#if CPU(X86_64)
-    auto inEntry = [&](ptrdiff_t offset) { return BaseIndex(r.scratch, r.entry, CCallHelpers::TimesOne, static_cast<int32_t>(offset)); };
-    jit.x86Lea32(BaseIndex(r.header, r.uid, static_cast<CCallHelpers::Scale>(HashedSlot::uidHashShift), static_cast<int32_t>(HashedSlot::offsetForAccess(access))), r.entry);
-    jit.and64(Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.hashedSlotOffsetMask)), r.entry);
-    jit.loadPtr(Address(instanceGPR, offsetOfTable), r.scratch);
-#else
-    auto inEntry = [&](ptrdiff_t offset) { return Address(r.header, static_cast<int32_t>(offset)); };
-    jit.addLeftShift32(r.header, r.uid, TrustedImm32(HashedSlot::uidHashShift), r.entry);
-    if (access != SlotAccess::Read)
-        jit.add32(TrustedImm32(static_cast<int32_t>(HashedSlot::offsetForAccess(access))), r.entry);
-    jit.loadPair64(instanceGPR, TrustedImm32(offsetOfTable), r.scratch, r.header);
-    jit.and64(r.header, r.entry);
-#endif
+    if (isX86_64()) {
+        jit.x86Lea32(BaseIndex(r.header, r.uid, static_cast<CCallHelpers::Scale>(HashedSlot::uidHashShift), static_cast<int32_t>(HashedSlot::offsetForAccess(access))), r.entry);
+        jit.and64(Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.hashedSlotOffsetMask)), r.entry);
+        jit.loadPtr(Address(instanceGPR, offsetOfTable), r.scratch);
+    } else {
+        jit.addLeftShift32(r.header, r.uid, TrustedImm32(HashedSlot::uidHashShift), r.entry);
+        if (access != SlotAccess::Read)
+            jit.add32(TrustedImm32(static_cast<int32_t>(HashedSlot::offsetForAccess(access))), r.entry);
+        jit.loadPair64(instanceGPR, TrustedImm32(offsetOfTable), r.scratch, r.header);
+        jit.and64(r.header, r.entry);
+    }
+    auto inEntry = [&](ptrdiff_t offset) -> PlaceOperand {
+        if (isX86_64())
+            return { r.scratch, r.entry, CCallHelpers::TimesOne, static_cast<int32_t>(offset) };
+        return PlaceOperand::at(r.header, static_cast<int32_t>(offset));
+    };
     if (access != SlotAccess::Read)
         jit.or64(TrustedImm32(static_cast<int32_t>(access)), r.uid);
 
@@ -1854,9 +1843,8 @@ void findHashedSlot(StubAssembler& jit, SlotAccess access, const HashedProbeRegi
     for (unsigned way = 0; way < HashedSlot::ways; ++way) {
         if (way)
             jit.xor32(TrustedImm32(HashedSlot::offsetOfWay(0, way) ^ HashedSlot::offsetOfWay(0, way - 1)), r.entry);
-#if CPU(ARM64)
-        jit.add64(r.scratch, r.entry, r.header);
-#endif
+        if (isARM64())
+            jit.add64(r.scratch, r.entry, r.header);
         Jump hasOtherKey = jit.branchPtr(CCallHelpers::NotEqual, inEntry(HashedSlot::offsetOfKey()), r.uid);
         if (way + 1 < HashedSlot::ways) {
             isFound.append(jit.branch32(CCallHelpers::Equal, inEntry(offsetOfStructureID), r.structureID));
@@ -1867,16 +1855,16 @@ void findHashedSlot(StubAssembler& jit, SlotAccess access, const HashedProbeRegi
         miss.append(jit.branch32(CCallHelpers::NotEqual, inEntry(offsetOfStructureID), r.structureID));
     }
     isFound.link(&jit);
-#if CPU(X86_64)
-    if (r.kind != InvalidGPRReg)
-        jit.load8(inEntry(HashedSlot::offsetOfSlot() + Slot::offsetOfKind()), r.kind);
-    jit.load64(inEntry(HashedSlot::offsetOfSlot()), r.header);
-    jit.load64(inEntry(HashedSlot::offsetOfSlot() + Slot::offsetOfPayload()), r.payload);
-#else
-    jit.loadPair64(inEntry(HashedSlot::offsetOfSlot()), r.header, r.payload);
-    if (r.kind != InvalidGPRReg)
-        loadSlotKind(jit, { SlotForm::Slot, r.header }, r.kind);
-#endif
+    if (isX86_64()) {
+        if (r.kind != InvalidGPRReg)
+            jit.load8(inEntry(HashedSlot::offsetOfSlot() + Slot::offsetOfKind()), r.kind);
+        jit.load64(inEntry(HashedSlot::offsetOfSlot()), r.header);
+        jit.load64(inEntry(HashedSlot::offsetOfSlot() + Slot::offsetOfPayload()), r.payload);
+    } else {
+        jit.loadPair64(Address(inEntry(HashedSlot::offsetOfSlot()).base, inEntry(HashedSlot::offsetOfSlot()).offset), r.header, r.payload);
+        if (r.kind != InvalidGPRReg)
+            loadSlotKind(jit, { SlotForm::Slot, r.header }, r.kind);
+    }
 }
 
 void jumpToSlotHandler(StubAssembler& jit, SlotHandlerTable table, GPRReg header, GPRReg scratch)
@@ -1885,7 +1873,6 @@ void jumpToSlotHandler(StubAssembler& jit, SlotHandlerTable table, GPRReg header
     jumpToSlotHandlerOfKind(jit, table, header, scratch);
 }
 
-#if CPU(X86_64)
 void callSlotHandler(StubAssembler& jit, SlotHandlerTable table, GPRReg header, GPRReg scratch)
 {
     const SlotHandlerOperands operands = operandsOfSlotHandler(table);
@@ -1895,7 +1882,6 @@ void callSlotHandler(StubAssembler& jit, SlotHandlerTable table, GPRReg header, 
     loadSlotKind(jit, { traitsOf(table).form, header }, scratch);
     jit.callThroughHandlerTable(BaseIndex(instanceGPR, scratch, CCallHelpers::TimesEight, static_cast<int32_t>(Instance::offsetOfSlotHandlers(table))), handlers, scratch);
 }
-#endif
 
 void jumpToSlotHandlerOfKind(StubAssembler& jit, SlotHandlerTable table, GPRReg header, GPRReg scratch)
 {
@@ -1904,13 +1890,12 @@ void jumpToSlotHandlerOfKind(StubAssembler& jit, SlotHandlerTable table, GPRReg 
     const int32_t offsetOfHandlers = static_cast<int32_t>(Instance::offsetOfSlotHandlers(table));
     RELEASE_ASSERT(header == operands.header);
     RELEASE_ASSERT(noOverlap(scratch, operands.receiver, operands.header, operands.payload, operands.value, operands.keyCell, operands.identifierNumber, instanceGPR));
-#if CPU(ARM64)
-    static_assert(sizeof(Instance) / sizeof(void*) <= 1 << 12, "The index of a handler is the immediate of one add.");
-    jit.add32(TrustedImm32(offsetOfHandlers / static_cast<int32_t>(sizeof(void*))), scratch);
-    jit.jumpThroughHandlerTable(BaseIndex(instanceGPR, scratch, CCallHelpers::TimesEight), handlers);
-#else
-    jit.jumpThroughHandlerTable(BaseIndex(instanceGPR, scratch, CCallHelpers::TimesEight, offsetOfHandlers), handlers);
-#endif
+    if (isARM64()) {
+        static_assert(holdsOnARM64(sizeof(Instance) / sizeof(void*) <= 1 << 12), "The index of a handler is the immediate of one add.");
+        jit.add32(TrustedImm32(offsetOfHandlers / static_cast<int32_t>(sizeof(void*))), scratch);
+        jit.jumpThroughHandlerTable(BaseIndex(instanceGPR, scratch, CCallHelpers::TimesEight), handlers);
+    } else
+        jit.jumpThroughHandlerTable(BaseIndex(instanceGPR, scratch, CCallHelpers::TimesEight, offsetOfHandlers), handlers);
 }
 
 void linkToSlotExit(StubAssembler& jit, JumpList& jumps, SlotHandlerTable table, SlotExit exit)
@@ -1999,14 +1984,14 @@ void loadInheritedValueBySlot(StubAssembler& jit, const CachedSlot& slot, GPRReg
 
 static void loadValueOfHolderBySlot(StubAssembler& jit, const CachedSlot& slot, GPRReg holderAndStorage, GPRReg wordIndex, GPRReg result)
 {
-#if CPU(X86_64)
-    jit.m_assembler.btw_ir(flagBitInHeader(Slot::isOutOfLine).position, slot.header());
-    jit.m_assembler.cmovq_mr(X86Assembler::ConditionC, JSObject::butterflyOffset(), holderAndStorage, holderAndStorage);
-#else
-    Jump isInline = slot.branchUnlessFlag(jit, Slot::isOutOfLine);
-    jit.loadPtr(Address(holderAndStorage, JSObject::butterflyOffset()), holderAndStorage);
-    isInline.link(&jit);
-#endif
+    if (isX86_64()) {
+        jit.x86Assembler().btw_ir(flagBitInHeader(Slot::isOutOfLine).position, slot.header());
+        jit.x86Assembler().cmovq_mr(X86Assembler::ConditionC, JSObject::butterflyOffset(), holderAndStorage, holderAndStorage);
+    } else {
+        Jump isInline = slot.branchUnlessFlag(jit, Slot::isOutOfLine);
+        jit.loadPtr(Address(holderAndStorage, JSObject::butterflyOffset()), holderAndStorage);
+        isInline.link(&jit);
+    }
     slot.loadOwnWordIndex(jit, wordIndex);
     jit.load64(BaseIndex(holderAndStorage, wordIndex, CCallHelpers::TimesEight), result);
 }
@@ -2058,21 +2043,19 @@ void returnPresenceBySlot(StubAssembler& jit, PresenceQuestion question, const P
     RELEASE_ASSERT(noOverlap(kind, receiver, slot.header));
     if (whereKindIs == KindOfProbedSlot::IsInHeader)
         loadSlotKind(jit, slot, kind);
-#if CPU(X86_64)
+    if (isARM64())
+        jit.lshift32(TrustedImm32(1), kind, kind);
     auto branchTestKinds = [&](CCallHelpers::ResultCondition condition, uint32_t kinds) {
-        if (hasOneBitSet(kinds))
-            return jit.branch32(condition == CCallHelpers::NonZero ? CCallHelpers::Equal : CCallHelpers::NotEqual, kind, TrustedImm32(static_cast<int32_t>(ctz(kinds))));
-        const OwnedScratchRegister ownedScratch(jit);
-        const GPRReg mask = ownedScratch;
-        jit.move(TrustedImm32(static_cast<int32_t>(kinds)), mask);
-        return jit.branchTestBit32(condition, mask, kind);
-    };
-#else
-    jit.lshift32(TrustedImm32(1), kind, kind);
-    auto branchTestKinds = [&](CCallHelpers::ResultCondition condition, uint32_t kinds) {
+        if (isX86_64()) {
+            if (hasOneBitSet(kinds))
+                return jit.branch32(condition == CCallHelpers::NonZero ? CCallHelpers::Equal : CCallHelpers::NotEqual, kind, TrustedImm32(static_cast<int32_t>(ctz(kinds))));
+            const OwnedScratchRegister ownedScratch(jit);
+            const GPRReg mask = ownedScratch;
+            jit.move(TrustedImm32(static_cast<int32_t>(kinds)), mask);
+            return jit.branchTestBit32(condition, mask, kind);
+        }
         return jit.branchTest32(condition, kind, TrustedImm32(static_cast<int32_t>(kinds)));
     };
-#endif
     Jump isAbsent = branchTestKinds(CCallHelpers::NonZero, absentKinds);
     if (asksIn) {
         Jump holderIsNotAsked = branchTestKinds(CCallHelpers::Zero, bitOf(Slot::Kind::InheritedField));
@@ -2115,7 +2098,7 @@ void loadStaticsBase(StubAssembler& jit, GPRReg staticsBase, GPRReg roundedSizeO
     jit.add32(TrustedImm32(staticsGranuleMask), roundedSizeOfStatics);
     jit.and32(TrustedImm32(~staticsGranuleMask), roundedSizeOfStatics);
     jit.sub64(instanceGPR, roundedSizeOfStatics, staticsBase);
-    jit.sub64(TrustedImm32(static_cast<int32_t>(InstanceLayout::bytesReservedForPrefixAndPollPage)), staticsBase);
+    jit.sub64(TrustedImm32(static_cast<int32_t>(instancePagesOfTarget().bytesReservedForPrefixAndPollPage())), staticsBase);
 }
 
 } } // namespace JSC::AOT

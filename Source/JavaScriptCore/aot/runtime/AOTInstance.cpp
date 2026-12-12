@@ -146,19 +146,19 @@ namespace JSC { namespace AOT {
 static std::pair<size_t, size_t> reservationSizes(const Image& image)
 {
     InstanceSizes sizes = image.programTables().instanceSizes;
-    RELEASE_ASSERT(InstanceLayout::isAddressable(sizes));
-    return { InstanceLayout::bytesReservedBelowInstance(sizes), InstanceLayout::bytesReservedFromInstance(sizes) + AccessTable::alignment + sizeof(AccessTable) };
+    RELEASE_ASSERT(instancePagesOfThisRuntime.isAddressable(sizes));
+    return { instancePagesOfThisRuntime.bytesReservedBelowInstance(sizes), instancePagesOfThisRuntime.bytesReservedFromInstance(sizes) + AccessTable::alignment + sizeof(AccessTable) };
 }
 
 static AccessTable& accessTableOf(Instance& instance, const Image& image)
 {
-    uintptr_t end = std::bit_cast<uintptr_t>(&instance) + InstanceLayout::bytesReservedFromInstance(image.programTables().instanceSizes);
+    uintptr_t end = std::bit_cast<uintptr_t>(&instance) + instancePagesOfThisRuntime.bytesReservedFromInstance(image.programTables().instanceSizes);
     return *std::bit_cast<AccessTable*>(roundUpToMultipleOf<AccessTable::alignment>(end));
 }
 
 static Instance* reserveMemory(PagesOfVM& pages, const Image& image)
 {
-    RELEASE_ASSERT(!(InstanceLayout::largestPageSize % WTF::pageSize()));
+    RELEASE_ASSERT(!(instancePagesOfThisRuntime.largestPageSize % WTF::pageSize()));
     auto [below, above] = reservationSizes(image);
     auto* instance = reinterpret_cast<Instance*>(static_cast<char*>(pages.allocate(below + above)) + below);
     return instance;
@@ -169,7 +169,7 @@ static void releaseMemory(Instance* instance)
     VMState& vmState = instance->vm->aotState();
     auto [below, above] = reservationSizes(*instance->program);
     if (std::span<uint32_t> methodTable = instance->methodTable(); !methodTable.empty())
-        OSAllocator::protect(methodTable.data(), InstanceLayout::bytesReservedForMethodTable(instance->tables().instanceSizes), true, true);
+        OSAllocator::protect(methodTable.data(), instancePagesOfThisRuntime.bytesReservedForMethodTable(instance->tables().instanceSizes), true, true);
     vmState.pages->release(reinterpret_cast<char*>(instance) - below, below + above);
 }
 
@@ -190,7 +190,7 @@ static void fillMethodTable(Instance& instance, const Image& image)
         static_cast<void>(from[index]);
     }
     memcpySpan(methodTable, image.methodTable());
-    OSAllocator::protect(methodTable.data(), InstanceLayout::bytesReservedForMethodTable(instance.tables().instanceSizes), true, false);
+    OSAllocator::protect(methodTable.data(), instancePagesOfThisRuntime.bytesReservedForMethodTable(instance.tables().instanceSizes), true, false);
 }
 
 static void fillHeaderAndPrefix(Instance& instance, VM& vm, JSGlobalObject* realm)
@@ -277,10 +277,10 @@ static void fillImageWords(Instance& instance, VM& vm, const Image& image, Progr
     words.stringConstants = image.section<uint32_t>(ImageSection::StringConstants).data();
     words.hashesOfPlacedConstants = image.text().hashesOfPlacedConstants().data();
     words.numberOfPlacedConstants = image.text().hashesOfPlacedConstants().size();
-    static_assert(!(InstanceLayout::largestPageSize % InstanceLayout::sizeOfIndexOfSiteAnswers) && !(InstanceLayout::distanceToPageEdge % InstanceLayout::sizeOfIndexOfSiteAnswers));
+    static_assert(!(instancePagesOfThisRuntime.largestPageSize % InstanceLayout::sizeOfIndexOfSiteAnswers) && !(instancePagesOfThisRuntime.distanceToPageEdge % InstanceLayout::sizeOfIndexOfSiteAnswers));
     static_assert(sizeof(uint16_t) == InstanceLayout::sizeOfIndexOfSiteAnswers);
-    RELEASE_ASSERT(InstanceLayout::offsetOfIndexOfSiteAnswers(image.programTables().instanceSizes, image.programTables().instanceSizes.numberOfSiteCaches) <= INT32_MAX);
-    words.namesOfSitesByDistance = reinterpret_cast<const uint8_t*>(image.section<uint16_t>(ImageSection::NamesOfSites).data()) - InstanceLayout::offsetOfIndicesOfSiteAnswers(image.programTables().instanceSizes);
+    RELEASE_ASSERT(instancePagesOfThisRuntime.offsetOfIndexOfSiteAnswers(image.programTables().instanceSizes, image.programTables().instanceSizes.numberOfSiteCaches) <= INT32_MAX);
+    words.namesOfSitesByDistance = reinterpret_cast<const uint8_t*>(image.section<uint16_t>(ImageSection::NamesOfSites).data()) - instancePagesOfThisRuntime.offsetOfIndicesOfSiteAnswers(image.programTables().instanceSizes);
     words.listedStrings = image.section<uint32_t>(ImageSection::LongStrings).data();
     words.text = image.section<uint8_t>(ImageSection::Text).data();
     words.programSymbols = &identifiers.symbols();
@@ -385,8 +385,8 @@ static void fillInstanceClassInfos(Instance& instance)
 CONCURRENT_SAFE void setPollsEnabled(Instance& instance, bool enabled)
 {
     WTF::atomicStore<MemoryOrder::Relaxed>(&instance.pollIsDue, static_cast<uintptr_t>(enabled));
-    if constexpr (hasFaultingLoopPolls)
-        OSAllocator::protect(reinterpret_cast<char*>(&instance) + InstanceLayout::offsetOfLoopPollPage(), WTF::pageSize(), !enabled, !enabled);
+    if constexpr (AOT_LOOP_POLLS_FAULT)
+        OSAllocator::protect(reinterpret_cast<char*>(&instance) + instancePagesOfThisRuntime.offsetOfLoopPollPage(), WTF::pageSize(), !enabled, !enabled);
 }
 
 static void registerStackMirror(Instance* instance, VM& vm)
@@ -425,7 +425,7 @@ static void initializeRuntimeWords(Instance& instance)
     State& state = *instance.state;
     RuntimeWords& words = instance.runtime;
     if (state.tables.instanceSizes.numberOfGlobalBindings) {
-        words.bindings.globalBindings = instance.tableAt<GlobalBinding>(InstanceLayout::offsetOfGlobalBindings(state.tables.instanceSizes));
+        words.bindings.globalBindings = instance.tableAt<GlobalBinding>(instancePagesOfThisRuntime.offsetOfGlobalBindings(state.tables.instanceSizes));
         state.globalBindings = makeUnique<GlobalBindings>(state);
     }
 }
@@ -581,7 +581,7 @@ Instance* Instance::create(JSGlobalObject* realm)
     vmState.propertyCaches->didCreateInstance(*instance);
     RuntimeHooks::didChangeMicrotaskQueueing(vm);
 #if defined(BUN_HARDENED)
-    OSAllocator::protect(instance->tableAt<uint8_t>(InstanceLayout::offsetOfWordsWrittenOnce), InstanceLayout::offsetOfTablesAboveInstance - InstanceLayout::offsetOfWordsWrittenOnce, true, false);
+    OSAllocator::protect(instance->tableAt<uint8_t>(InstanceLayout::offsetOfWordsWrittenOnce), instancePagesOfThisRuntime.offsetOfTablesAboveInstance() - InstanceLayout::offsetOfWordsWrittenOnce, true, false);
     if constexpr (InstanceLayout::offsetOfBoxedCalls < 0)
         OSAllocator::protect(instance->boxedCalls().data(), InstanceLayout::bytesReservedForBoxedCalls, true, false);
 #endif
@@ -714,7 +714,7 @@ static size_t arenaCapacity(const ProgramTables& tables)
         + sizeOfZeroedTable(tables.numberOfClosureCells, sizeOfCellReference)
         + sizeOfZeroedTable(tables.keyCellIdentifiers().size(), sizeOfCellReference)
         + sizeOfZeroedTable(tables.bigIntConstants().size(), sizeof(JSCell*))
-        + sizeOfZeroedTable(InstanceLayout::holdsBuiltinCells(tables.builtinCells().size()) ? 0 : tables.builtinCells().size(), sizeof(JSCell*))
+        + sizeOfZeroedTable(instancePagesOfThisRuntime.holdsBuiltinCells(tables.builtinCells().size()) ? 0 : tables.builtinCells().size(), sizeof(JSCell*))
         + sizeOfZeroedTable(tables.modules().size(), sizeof(uint8_t));
     if (usesWideReferences)
         capacity += sizeOfZeroedTable(tables.instanceSizes.numberOfStringCells, sizeof(JSCell*));

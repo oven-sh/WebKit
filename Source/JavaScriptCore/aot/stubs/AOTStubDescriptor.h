@@ -17,6 +17,7 @@
 #include "RegisterSet.h"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <initializer_list>
 #include <optional>
 #include <span>
@@ -43,13 +44,7 @@ enum class StubAxis : uint8_t {
 
 enum class StubISA : uint8_t { X86_64 = 1, ARM64 = 2 };
 
-#if CPU(ARM64)
-constexpr StubISA currentStubISA = StubISA::ARM64;
-#elif CPU(X86_64)
-constexpr StubISA currentStubISA = StubISA::X86_64;
-#else
-#error "AOT stubs are generated for ARM64 and x86-64 only"
-#endif
+constexpr PerCPU currentStubISA { StubISA::X86_64, StubISA::ARM64 };
 
 enum class OperandRegisterChoice : uint8_t { NoChoice, AnyAllocatableRegister, AlternateResults, FewAlternateResults };
 
@@ -176,8 +171,8 @@ struct StubDescriptor {
     std::span<const ASCIILiteral> formNames;
     uint8_t numberOfForms;
     OptionSet<StubAxis> axes;
-    uint8_t minCount;
-    uint8_t maxCount;
+    PerCPU<uint8_t> minCount;
+    PerCPU<uint8_t> maxCount;
     OptionSet<StubISA> isas;
     OptionSet<StubISA> framelessISAs;
     OperandRegisterChoice operandRegisters;
@@ -263,11 +258,11 @@ constexpr StubOwnEffects writes(Heaps... heaps)
     return { true, { }, Typed::AbstractHeapSet { heaps... } };
 }
 
-inline constexpr unsigned N = numberOfArgumentGPRs;
+inline constexpr PerCPU N = numberOfArgumentGPRs;
 
 inline constexpr std::array<StubDescriptor, numberOfStubFamilies> descriptors { {
 #define v(Name, Linkage, forms, axes, minCount, maxCount, isas, framelessISAs, operandRegisters, binding, calls, clobbers, ownEffects, Body) \
-    { StubFamily::Name, StubFamily::Body, #Name ""_s, StubLinkage::Linkage, formNamesOf##Name, static_cast<uint8_t>(std::max<size_t>(formNamesOf##Name.size(), 1)), axes, minCount, maxCount, isas, framelessISAs, OperandRegisterChoice::operandRegisters, ImmediateBinding::binding, StubLeafness::calls, StubClobbers::clobbers, ownEffects },
+    { StubFamily::Name, StubFamily::Body, #Name ""_s, StubLinkage::Linkage, formNamesOf##Name, static_cast<uint8_t>(std::max<size_t>(formNamesOf##Name.size(), 1)), axes, PerCPU<uint8_t>(minCount), PerCPU<uint8_t>(maxCount), isas, framelessISAs, OperandRegisterChoice::operandRegisters, ImmediateBinding::binding, StubLeafness::calls, StubClobbers::clobbers, ownEffects },
 #include "AOTStubFamilies.def"
 #undef v
 } };
@@ -285,7 +280,7 @@ constexpr bool isFoundByKey(StubFamily family)
     return linkage == StubLinkage::EnteredByRuntime || linkage == StubLinkage::FrontEnd || family == StubFamily::CallBoxedBuiltin;
 }
 
-constexpr bool hasConsistentColumns(const StubDescriptor& descriptor)
+constexpr bool hasConsistentColumns(Architecture cpu, const StubDescriptor& descriptor)
 {
     OptionSet<StubAxis> axes = descriptor.axes;
     size_t numberOfFormNames = descriptor.formNames.size();
@@ -295,9 +290,9 @@ constexpr bool hasConsistentColumns(const StubDescriptor& descriptor)
         return false;
     if (axes.contains(StubAxis::Form) != !!numberOfFormNames)
         return false;
-    if (descriptor.minCount > descriptor.maxCount || descriptor.maxCount > StubKey::maxCount)
+    if (descriptor.minCount.on(cpu) > descriptor.maxCount.on(cpu) || descriptor.maxCount.on(cpu) > StubKey::maxCount)
         return false;
-    if (descriptor.maxCount && !axes.contains(StubAxis::Count))
+    if (descriptor.maxCount.on(cpu) && !axes.contains(StubAxis::Count))
         return false;
     if (!descriptor.isas.containsAll(descriptor.framelessISAs))
         return false;
@@ -322,14 +317,14 @@ constexpr bool hasFormsOfBody(const StubDescriptor& entry, const StubDescriptor&
     });
 }
 
-constexpr bool isWithinBody(const StubDescriptor& entry, const StubDescriptor& body)
+constexpr bool isWithinBody(Architecture cpu, const StubDescriptor& entry, const StubDescriptor& body)
 {
     return body.body == body.family
         && body.axes.containsAll(entry.axes)
         && body.axes.contains(StubAxis::NeverReturns) == entry.axes.contains(StubAxis::NeverReturns)
         && hasFormsOfBody(entry, body)
-        && body.minCount <= entry.minCount
-        && body.maxCount >= entry.maxCount
+        && body.minCount.on(cpu) <= entry.minCount.on(cpu)
+        && body.maxCount.on(cpu) >= entry.maxCount.on(cpu)
         && body.isas.containsAll(entry.isas)
         && body.framelessISAs.containsAll(entry.framelessISAs)
         && body.leafness == entry.leafness
@@ -340,9 +335,9 @@ constexpr bool isWithinBody(const StubDescriptor& entry, const StubDescriptor& b
 constexpr bool isWellFormed(StubFamily family)
 {
     const StubDescriptor& descriptor = descriptorOf(family);
-    return descriptor.family == family
-        && hasConsistentColumns(descriptor)
-        && isWithinBody(descriptor, descriptorOf(descriptor.body));
+    return descriptor.family == family && holdsOnEachCPU([&](Architecture cpu) {
+        return hasConsistentColumns(cpu, descriptor) && isWithinBody(cpu, descriptor, descriptorOf(descriptor.body));
+    });
 }
 
 #define v(Name, ...) static_assert(isWellFormed(StubFamily::Name), "malformed line of a stub family list: " #Name);
@@ -359,7 +354,7 @@ constexpr bool isOperationCallHead(StubKey body)
     return body.immediate() && descriptorOf(body.family()).binding == ImmediateBinding::OperationOffset;
 }
 
-constexpr std::span<const GPRReg> operandRegistersOf(OperandRegisterChoice choice)
+constexpr PerCPUSpan<GPRReg> operandRegistersOf(OperandRegisterChoice choice)
 {
     switch (choice) {
     case OperandRegisterChoice::NoChoice:
@@ -374,9 +369,9 @@ constexpr std::span<const GPRReg> operandRegistersOf(OperandRegisterChoice choic
     RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
 }
 
-constexpr bool hasOperandRegisterVariant(const StubDescriptor& descriptor, GPRReg reg)
+constexpr bool hasOperandRegisterVariant(Architecture cpu, const StubDescriptor& descriptor, GPRReg reg)
 {
-    std::span<const GPRReg> registers = operandRegistersOf(descriptor.operandRegisters);
+    std::span<const GPRReg> registers = operandRegistersOf(descriptor.operandRegisters).on(cpu);
     return std::ranges::find(registers, reg) != registers.end();
 }
 
@@ -392,7 +387,7 @@ inline constexpr std::array<bool, numberOfStubFamilies> familiesThatAreOnlyEntry
 
 constexpr bool isOnlyEntryOfItsBody(const StubDescriptor& descriptor) { return familiesThatAreOnlyEntryOfTheirBody[static_cast<size_t>(descriptor.family)]; }
 
-constexpr bool hasCallerFrameVariant(const StubDescriptor& descriptor, StubKey key)
+constexpr bool hasCallerFrameVariant(Architecture cpu, const StubDescriptor& descriptor, StubKey key)
 {
     switch (key.callerFrame()) {
     case CallerFrame::KeepsNoFPRs:
@@ -400,32 +395,41 @@ constexpr bool hasCallerFrameVariant(const StubDescriptor& descriptor, StubKey k
     case CallerFrame::HasFrame:
         return true;
     case CallerFrame::Frameless:
-        return descriptor.framelessISAs.contains(currentStubISA);
+        return descriptor.framelessISAs.contains(currentStubISA.on(cpu));
     case CallerFrame::StubFrame:
         return descriptor.axes.contains(StubAxis::StubFrame) && !key.operandRegister();
     }
     return false;
 }
 
-constexpr bool exists(StubKey key)
+constexpr bool existsOn(Architecture cpu, StubKey key)
 {
     if (!key.hasFamily())
         return false;
     const StubDescriptor& descriptor = descriptorOf(key.family());
-    if (!descriptor.isas.contains(currentStubISA))
+    if (!descriptor.isas.contains(currentStubISA.on(cpu)))
         return false;
     if (key.form() >= descriptor.numberOfForms)
         return false;
-    if (key.count() < descriptor.minCount || key.count() > descriptor.maxCount)
+    if (key.count() < descriptor.minCount.on(cpu) || key.count() > descriptor.maxCount.on(cpu))
         return false;
-    if (!hasCallerFrameVariant(descriptor, key))
+    if (!hasCallerFrameVariant(cpu, descriptor, key))
         return false;
     std::optional<GPRReg> operandRegister = key.operandRegister();
-    if (operandRegister && !hasOperandRegisterVariant(descriptor, *operandRegister))
+    if (operandRegister && !hasOperandRegisterVariant(cpu, descriptor, *operandRegister))
         return false;
     if (key.immediate() && (operandRegister || !descriptor.axes.contains(StubAxis::Immediate)))
         return false;
     return true;
+}
+
+constexpr bool exists(StubKey key)
+{
+    if consteval {
+        return PerCPU { existsOn(Architecture::X86_64, key), existsOn(Architecture::ARM64, key) };
+    } else {
+        return existsOn(targetArchitecture(), key);
+    }
 }
 
 constexpr StubKey bodyOf(StubKey key)
@@ -456,10 +460,11 @@ void forEachRegisterVariant(StubKey key, const Functor& functor)
     if (!exists(key))
         return;
     functor(key);
-    if (operandRegistersOf(descriptorOf(key.family()).operandRegisters).empty())
-        return;
-    for (Reg reg = Reg::first(); reg.isGPR(); reg = reg.next()) {
-        if (std::optional<StubKey> variant = tryWithOperandRegister(key, reg.gpr()))
+    uint32_t numbers = 0;
+    for (GPRReg reg : operandRegistersOf(descriptorOf(key.family()).operandRegisters).ofTarget())
+        numbers |= 1u << reg;
+    for (; numbers; numbers &= numbers - 1) {
+        if (std::optional<StubKey> variant = tryWithOperandRegister(key, static_cast<GPRReg>(std::countr_zero(numbers))))
             functor(*variant);
     }
 }
@@ -470,7 +475,7 @@ void forEachKeyWithoutImmediate(const Functor& functor)
     constexpr std::array callerFrames { CallerFrame::HasFrame, CallerFrame::Frameless, CallerFrame::StubFrame, CallerFrame::KeepsNoFPRs };
     for (const StubDescriptor& descriptor : StubFamilyTokens::descriptors) {
         for (uint8_t form = 0; form < descriptor.numberOfForms; ++form) {
-            for (unsigned count = descriptor.minCount; count <= descriptor.maxCount; ++count) {
+            for (unsigned count = descriptor.minCount, maxCount = descriptor.maxCount; count <= maxCount; ++count) {
                 StubKey key = StubKey(descriptor.family).withForm(form).withCount(count);
                 for (CallerFrame callerFrame : callerFrames)
                     forEachRegisterVariant(key.withCallerFrame(callerFrame), functor);
@@ -494,12 +499,9 @@ constexpr void forEachEntryOf(StubKey body, const Functor& functor)
 
 static_assert(gprOf(StubRegister::T9) == countGPR && gprOf(StubRegister::T10) == calleeGPR);
 static_assert(gprOf(stubImmediateRegister) == countGPR);
-#if CPU(X86_64)
-static_assert(noOverlap(thisGPR, countGPR, calleeGPR, gprOf(StubRegister::T11), gprOf(StubRegister::T13), gprOf(StubRegister::A0), gprOf(StubRegister::A1), gprOf(StubRegister::A2), gprOf(StubRegister::A3)));
-static_assert(noOverlap(thisGPR, countGPR, calleeGPR, gprOf(StubRegister::T11), gprOf(StubRegister::EntryT12), gprOf(StubRegister::EntryT13)));
-#elif CPU(ARM64)
-static_assert(noOverlap(thisGPR, countGPR, calleeGPR, gprOf(StubRegister::T11), gprOf(StubRegister::T12), gprOf(StubRegister::T13), gprOf(StubRegister::T14), gprOf(StubRegister::T15)));
-#endif
+static_assert(holdsOnX86_64(noOverlap(thisGPR, countGPR, calleeGPR, gprOf(StubRegister::T11), gprOf(StubRegister::T13), gprOf(StubRegister::A0), gprOf(StubRegister::A1), gprOf(StubRegister::A2), gprOf(StubRegister::A3))));
+static_assert(holdsOnX86_64(noOverlap(thisGPR, countGPR, calleeGPR, gprOf(StubRegister::T11), gprOf(StubRegister::EntryT12), gprOf(StubRegister::EntryT13))));
+static_assert(holdsOnARM64(noOverlap(thisGPR, countGPR, calleeGPR, gprOf(StubRegister::T11), gprOf(StubRegister::T12), gprOf(StubRegister::T13), gprOf(StubRegister::T14), gprOf(StubRegister::T15))));
 
 } } // namespace JSC::AOT
 

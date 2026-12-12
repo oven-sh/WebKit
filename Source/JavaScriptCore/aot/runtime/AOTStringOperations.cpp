@@ -76,7 +76,7 @@ namespace JSC { namespace AOT {
 
 static_assert(static_cast<int32_t>(notFound) == -1, "compiled code takes the low 32 bits of a search result as the index or -1");
 
-static constexpr size_t maxRegisterStringLength = defaultLimitValue(LimitID::MaxRegisterStringLength, hostArchitecture());
+static constexpr size_t maxRegisterStringLength = defaultLimit(LimitID::MaxRegisterStringLength);
 static_assert(maxRegisterStringLength == sizeof(uint64_t));
 
 static ALWAYS_INLINE StringView textOf(uint32_t text)
@@ -861,7 +861,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTConcatenateStringsAndInteger, JSCell*, (Ins
     if (JSString* joined = tryJoinShortStringsAndInteger(vm, head, middle, integer, nullptr)) [[likely]]
         OPERATION_RETURN(scope, joined);
     JSString* text = instance->state->stringKeys->textOfInt32(vm, integer);
-    if (head->isRope() && head->length() >= minLengthOfGrowingText) {
+    if (head->isRope() && head->length() >= minLengthOfGrowingTextOfThisRuntime) {
         JSString* pieces[] { middle, text };
         if (JSString* grown = tryAppendToGrowingText(*instance, head, pieces))
             OPERATION_RETURN(scope, grown);
@@ -880,7 +880,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTConcatenateInteger, JSCell*, (Instance* ins
     JSString* text = instance->state->stringKeys->textOfInt32(vm, integer);
     if (!head)
         OPERATION_RETURN(scope, jsString(globalObject, text, tail));
-    if (head->isRope() && head->length() >= minLengthOfGrowingText) {
+    if (head->isRope() && head->length() >= minLengthOfGrowingTextOfThisRuntime) {
         JSString* pieces[] { text, tail };
         if (JSString* grown = tryAppendToGrowingText(*instance, head, std::span(pieces).first(tail ? 2 : 1)))
             OPERATION_RETURN(scope, grown);
@@ -896,7 +896,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTConcatThree, JSCell*, (Instance* instance, 
     JSString* firstString = cellArgument<JSString>(first, Entry::operationAOTConcatThree);
     JSString* secondString = cellArgument<JSString>(second, Entry::operationAOTConcatThree);
     JSString* thirdString = cellArgument<JSString>(third, Entry::operationAOTConcatThree);
-    if (firstString->isRope() && firstString->length() >= minLengthOfGrowingText) {
+    if (firstString->isRope() && firstString->length() >= minLengthOfGrowingTextOfThisRuntime) {
         JSString* pieces[] { secondString, thirdString };
         if (JSString* grown = tryAppendToGrowingText(*instance, firstString, pieces))
             OPERATION_RETURN(scope, grown);
@@ -994,7 +994,7 @@ static bool tryResolveRope(Instance& instance, JSString* string)
     VM& vm = string->vm();
     DeferGCForAWhile deferGC(vm);
     auto* rope = uncheckedDowncast<JSRopeString>(string);
-    bool mayGrow = rope->length() >= minLengthOfGrowingText;
+    bool mayGrow = rope->length() >= minLengthOfGrowingTextOfThisRuntime;
     if (mayGrow && (tryResolveLongText(instance, rope) || tryResolveInGrowingBuffer(instance, rope)))
         return true;
     if (!tryResolveShortRope(vm, rope) && !rope->tryResolveFlatLatin1Parts(vm))
@@ -1018,7 +1018,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTFlatten, void*, (Instance* instance, JSCell
     bool mayGrow = false;
     if (cell->isRope()) {
         auto* rope = uncheckedDowncast<JSRopeString>(cell);
-        mayGrow = rope->length() >= minLengthOfGrowingText;
+        mayGrow = rope->length() >= minLengthOfGrowingTextOfThisRuntime;
         if (mayGrow && (tryResolveLongText(*instance, rope) || tryResolveInGrowingBuffer(*instance, rope)))
             OPERATION_RETURN(scope, cell->tryGetValueImpl());
         if (tryResolveShortRope(vm, rope) || rope->tryResolveFlatLatin1Parts(vm)) {
@@ -2673,7 +2673,7 @@ static JSString* concatenatePrimitives(JSGlobalObject* globalObject, Instance& i
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue first = primitives.empty() ? JSValue() : JSValue::decode(primitives.front());
     constexpr size_t maxNumberOfPiecesAddedAtOnce = 8;
-    if (first && first.isString() && asString(first)->isRope() && asString(first)->length() >= minLengthOfGrowingText && primitives.size() <= maxNumberOfPiecesAddedAtOnce + 1) {
+    if (first && first.isString() && asString(first)->isRope() && asString(first)->length() >= minLengthOfGrowingTextOfThisRuntime && primitives.size() <= maxNumberOfPiecesAddedAtOnce + 1) {
         std::array<JSString*, maxNumberOfPiecesAddedAtOnce> pieces;
         size_t numberOfPieces = 0;
         for (EncodedJSValue primitive : primitives.subspan(1)) {

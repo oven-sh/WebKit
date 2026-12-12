@@ -99,7 +99,7 @@ ResolvedCallees resolveCallees(const LinkedFunctions& functions, const Typed::Pl
         result.firstCallee[position] = static_cast<uint32_t>(numberOfCallees);
         numberOfCallees += functions[position].body.callees.size();
     }
-    static_assert(defaultLimitValue(LimitID::VectorBytes, hostArchitecture()) <= std::numeric_limits<uint32_t>::max());
+    static_assert(defaultLimit(LimitID::VectorBytes) <= std::numeric_limits<uint32_t>::max());
     if (numberOfCallees * sizeof(OptionalIndex) > context.limit(LimitID::VectorBytes)) {
         context.reportLimitExceeded(LimitID::VectorBytes, numberOfCallees * sizeof(OptionalIndex));
         return { };
@@ -228,7 +228,7 @@ static bool holdsCodeOfEscapedBuiltins(const Typed::Facts& facts)
     const Typed::Program& program = facts.program();
     const BuiltinTable& builtins = program.builtins();
     auto isHeld = [&](RuntimeFunctionID function) {
-        if (!function || !builtins.contains(function) || !builtins.at(function).platforms.contains(targetOfThisBuild().platform))
+        if (!function || !builtins.contains(function) || !builtins.at(function).platforms.contains(targetRuntime().platform))
             return true;
         const Typed::RuntimeFunctionEntry* entry = Typed::findRuntimeFunction(program, function);
         return entry && entry->function;
@@ -530,7 +530,7 @@ static Vector<uint8_t> encodeCodedTexts(const Typed::StringTable& strings, const
 
 [[nodiscard]] static bool checkStringHeaderNumbers(const StringHeaderNumbers& numbers, BuildContext& context)
 {
-    static_assert(defaultLimitValue(LimitID::MaxListedStrings, hostArchitecture()) == ImageString::hashMask + 1);
+    static_assert(defaultLimit(LimitID::MaxListedStrings) == ImageString::hashMask + 1);
     if (numbers.largestNumberNeeded <= ImageString::hashMask + 1)
         return true;
     context.reportLimitExceeded(LimitID::MaxListedStrings, numbers.largestNumberNeeded);
@@ -553,7 +553,7 @@ static std::optional<ImageExtent> computeImageExtent(const ImageSections& sectio
         else if (static_cast<ImageSection>(index) == ImageSection::Identifiers)
             size = ImageOtherIdentifier::offsetFor(size / sizeof(ImageIdentifier)) + stringHeaders.otherIdentifiers.sizeInBytes();
         bool isClonedByPages = static_cast<ImageSection>(index) == ImageSection::MethodTable && sections.programTables().instanceSizes.sizeOfMethodTable;
-        tablesEnd = isClonedByPages ? WTF::roundUpToMultipleOf<imagePageSize>(tablesEnd) : WTF::roundUpToMultipleOf<imageSectionAlignment>(tablesEnd);
+        tablesEnd = isClonedByPages ? WTF::roundUpToMultipleOf(targetRuntime().imagePageSize, tablesEnd) : WTF::roundUpToMultipleOf<imageSectionAlignment>(tablesEnd);
         extent.sections[index] = { static_cast<uint32_t>(tablesEnd), static_cast<uint32_t>(size) };
         tablesEnd += size;
     }
@@ -562,9 +562,9 @@ static std::optional<ImageExtent> computeImageExtent(const ImageSections& sectio
         return std::nullopt;
     }
     extent.tablesEnd = tablesEnd;
-    extent.codeOffset = WTF::roundUpToMultipleOf<imagePageSize>(tablesEnd);
-    extent.size = WTF::roundUpToMultipleOf<imagePageSize>(extent.codeOffset + codeSize);
-    static_assert(WTF::isValidCapacityForVector<uint8_t>(defaultLimitValue(LimitID::VectorBytes, hostArchitecture())));
+    extent.codeOffset = WTF::roundUpToMultipleOf(targetRuntime().imagePageSize, tablesEnd);
+    extent.size = WTF::roundUpToMultipleOf(targetRuntime().imagePageSize, extent.codeOffset + codeSize);
+    static_assert(WTF::isValidCapacityForVector<uint8_t>(defaultLimit(LimitID::VectorBytes)));
     if (extent.size > context.limit(LimitID::VectorBytes)) {
         context.reportLimitExceeded(LimitID::VectorBytes, extent.size);
         return std::nullopt;
@@ -576,7 +576,7 @@ static constexpr size_t bytesInChunkOfImage = MB;
 
 static Vector<uint8_t> allocateImage(const ImageExtent& extent, size_t executableSize, const CodeTemplates& templates, const ParallelLoops& loops)
 {
-    static_assert(!(bytesInChunkOfImage % codeOffsetUnit) && !(imagePageSize % codeOffsetUnit));
+    static_assert(!(bytesInChunkOfImage % codeOffsetUnit) && !(imagePageSizeOfThisRuntime % codeOffsetUnit));
     Vector<uint8_t> image;
     image.grow(extent.size);
     forEachIndexInParallel(loops, static_cast<unsigned>((image.size() + bytesInChunkOfImage - 1) / bytesInChunkOfImage), [&](unsigned i) {
@@ -602,7 +602,7 @@ static void writeHeader(ImageHeader& header, const ImageWriterInputs& parts, con
     const FunctionNumbers& functionNumbers = parts.linker.numbers.functions();
     header.magic = imageMagic;
     header.identity = context.options().executableIdentity;
-    header.stamp = imageStamp(context.targetFeatures(), header.identity, context.recordedOptions().form());
+    header.stamp = imageStamp(targetRuntime(), context.targetFeatures(), header.identity, context.recordedOptions().form());
     header.size = extent.size;
     header.codeOffset = extent.codeOffset;
     header.codeSize = layout.codeSize;
@@ -801,7 +801,7 @@ static void checkImageIsReadOnly(std::span<const uint8_t> code, const FFIStubs& 
     uint64_t size = ffiStubs.callbackContextSize;
     if (!size)
         return;
-    bool isEmptyPageRange = !(offset % imagePageSize) && !(size % imagePageSize) && isSumSmallerThanOrEqual<uint64_t>(offset, size, code.size())
+    bool isEmptyPageRange = !(offset % targetRuntime().imagePageSize) && !(size % targetRuntime().imagePageSize) && isSumSmallerThanOrEqual<uint64_t>(offset, size, code.size())
         && std::ranges::all_of(code.subspan(offset, size), [](uint8_t byte) { return !byte; });
     if (!isEmptyPageRange)
         context.diagnostics().add(InternalError { .kind = InternalErrorKind::WritableSectionInImage, .count = clampTo<uint32_t>(offset) });

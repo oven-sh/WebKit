@@ -52,7 +52,7 @@ static constexpr uint32_t inlineLimitOfHeadsTestingParameters = 8;
 static constexpr uint32_t inlineLimitOfHelpers = 40;
 static constexpr uint32_t inlineWindowOfHelpers = 140;
 
-static constexpr uint64_t mostInlineFramesAtInlining = defaultLimitValue(LimitID::InlineFramesPerFunction, hostArchitecture());
+static constexpr uint64_t mostInlineFramesAtInlining = defaultLimit(LimitID::InlineFramesPerFunction);
 
 static constexpr OpcodeSet opcodesOfInlining { Opcode::Call, Opcode::Construct, Opcode::SuperConstruct, Opcode::CallDirect };
 static constexpr OpcodeSet constructionsOfInlining { Opcode::Construct, Opcode::SuperConstruct };

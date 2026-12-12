@@ -42,12 +42,12 @@ constexpr StubKey callInternalFunction(CodeSpecializationKind kind, unsigned cou
     RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
 }
 
-static_assert(exists(callHostFunction(0)) && exists(callHostFunction(numberOfArgumentGPRs)) && !exists(callHostFunction(numberOfArgumentGPRs + 1)));
+static_assert(holdsOnEachCPU([](Architecture cpu) { return existsOn(cpu, callHostFunction(0)) && existsOn(cpu, callHostFunction(numberOfArgumentGPRs.on(cpu))) && !existsOn(cpu, callHostFunction(numberOfArgumentGPRs.on(cpu) + 1)); }));
 static_assert(descriptorOf(StubFamily::CallHostFunctionWithoutBoxedCall).minCount == BoxedCallEntry::minArgumentCount && descriptorOf(StubFamily::CallHostFunctionWithoutBoxedCall).maxCount == BoxedCallEntry::maxArgumentCount);
 static_assert(descriptorOf(StubFamily::CallHostFunctionCheckingResult).numberOfForms == static_cast<unsigned>(HostResult::Array) + 1 && descriptorOf(StubFamily::CallHostFunctionCheckingResult).maxCount == BoxedCallEntry::maxArgumentCount);
 static_assert(bodyOf(callHostFunctionCheckingResult(HostResult::Array, 1)) == callHostFunctionThatMayBeUnfetchedCheckingResult(HostResult::Array, 1));
 static_assert(descriptorOf(StubFamily::CallInternalFunction).numberOfForms == static_cast<unsigned>(InternalFunctionEntry::Construct) + 1);
-static_assert(exists(callInternalFunction(CodeSpecializationKind::CodeForCall, 0)) && exists(callInternalFunction(CodeSpecializationKind::CodeForConstruct, numberOfArgumentGPRs)));
+static_assert(holdsOnEachCPU([](Architecture cpu) { return existsOn(cpu, callInternalFunction(CodeSpecializationKind::CodeForCall, 0)) && existsOn(cpu, callInternalFunction(CodeSpecializationKind::CodeForConstruct, numberOfArgumentGPRs.on(cpu))); }));
 static_assert(descriptorOf(StubFamily::CallDirectFunction).numberOfForms == static_cast<unsigned>(DirectFunctionCall::LeafReturningNumber) + 1);
 static_assert(descriptorOf(StubFamily::CallDirectFunction).binding != ImmediateBinding::OperationOffset);
 

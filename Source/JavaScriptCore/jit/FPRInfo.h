@@ -39,9 +39,9 @@ static constexpr FPRReg InvalidFPRReg { FPRReg::InvalidFPRReg };
 
 #if ENABLE(ASSEMBLER)
 
-#if CPU(X86_64)
+#if JSC_KNOWS_X86_64
 
-class FPRInfo {
+class FPRInfoX86_64 {
 public:
     typedef FPRReg RegisterType;
     static constexpr unsigned numberOfRegisters = 15;
@@ -121,17 +121,17 @@ public:
     static ASCIILiteral debugName(FPRReg reg)
     {
         ASSERT(reg != InvalidFPRReg);
-        return MacroAssembler::fprName(reg);
+        return X86Registers::fprName(reg);
     }
 
     static constexpr unsigned InvalidIndex = 0xffffffff;
 };
 
-#endif // CPU(X86_64)
+#endif // JSC_KNOWS_X86_64
 
-#if CPU(ARM64)
+#if JSC_KNOWS_ARM64
 
-class FPRInfo {
+class FPRInfoARM64 {
 public:
     typedef FPRReg RegisterType;
     static constexpr unsigned numberOfRegisters = 23;
@@ -226,13 +226,21 @@ public:
     static ASCIILiteral debugName(FPRReg reg)
     {
         ASSERT(reg != InvalidFPRReg);
-        return MacroAssembler::fprName(reg);
+        return ARM64Registers::fprName(reg);
     }
 
     static constexpr unsigned InvalidIndex = 0xffffffff;
 };
 
-#endif // CPU(ARM64)
+#endif // JSC_KNOWS_ARM64
+
+#if !JSC_COMPILES_FOR_THIS_CPU
+// There is none outside TargetCPUBegin.h and TargetCPUEnd.h.
+#elif CPU(X86_64)
+using FPRInfo = FPRInfoX86_64;
+#elif CPU(ARM64)
+using FPRInfo = FPRInfoARM64;
+#endif
 
 #if CPU(RISCV64)
 
@@ -341,7 +349,14 @@ public:
 #endif // CPU(RISCV64)
 
 // We use this hack to get the FPRInfo from the FPRReg type in templates because our code is bad and we should feel bad..
+#include "TargetCPUBegin.h"
 constexpr FPRInfo toInfoFromReg(FPRReg) { return FPRInfo(); }
+#include "TargetCPUEnd.h"
+
+#if ENABLE(AOT_CROSS_COMPILATION)
+// On the processor that this thread generates code for.
+JS_EXPORT_PRIVATE ASCIILiteral nameOfRegisterOfTarget(FPRReg);
+#endif
 
 #endif // ENABLE(ASSEMBLER)
 
@@ -351,7 +366,9 @@ namespace WTF {
 
 inline void printInternal(PrintStream& out, JSC::FPRReg reg)
 {
-#if ENABLE(ASSEMBLER)
+#if ENABLE(AOT_CROSS_COMPILATION)
+    out.print("%", JSC::nameOfRegisterOfTarget(reg));
+#elif ENABLE(ASSEMBLER)
     out.print("%", JSC::FPRInfo::debugName(reg));
 #else
     out.printf("%%fr%d", reg);

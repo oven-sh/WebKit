@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 
 #include "AOTBuiltinCallEmitter.h"
+#include "AOTBuiltinTable.h"
 #include "AOTConversionEmitter.h"
 #include "AOTPureOperations.h"
 #include "AOTRepresentationRules.h"
@@ -82,8 +83,26 @@ protected:
 
     static bool matchesHardwareNaN(double libraryNaN) { return std::signbit(libraryNaN) == isX86_64(); }
 
-    template<typename Function>
-    static double resultAtRunTime(Function* function, double left, double right) { return WTF::opaque(function)(left, right); }
+    static double nanWithSign(bool isNegative) { return std::copysign(PNaN, isNegative ? -1 : 1); }
+
+    // The library of another platform is not here to be asked, so these two know what it answers. Bun's cross-compile-check steps hold them against macOS, Windows and Linux.
+    static double nanOfFmod(double dividend, double divisor)
+    {
+        if (!isForOtherPlatform())
+            return WTF::opaque(Math::fmodDouble)(dividend, divisor);
+        if (targetRuntime().platform == BuiltinPlatform::Darwin)
+            return nanWithSign(false);
+        if (targetRuntime().platform == BuiltinPlatform::Windows)
+            return nanWithSign(isARM64() || (std::isinf(dividend) && dividend < 0));
+        return nanWithSign(isX86_64());
+    }
+
+    static double nanOfPow(double base, double exponent)
+    {
+        if (!isForOtherPlatform())
+            return WTF::opaque(operationMathPow)(base, exponent);
+        return nanWithSign(isX86_64() || targetRuntime().platform == BuiltinPlatform::Windows);
+    }
 
     Number callLibraryIfNaN(Number inlineResult, RuntimeOperation function, Number left, Number right)
     {
@@ -307,7 +326,7 @@ public:
             Condition isWhole = equal(fraction, 0);
             Number result = select(isWhole, mul(dividend, 0), fraction);
             constexpr double infinity = std::numeric_limits<double>::infinity();
-            if (matchesHardwareNaN(resultAtRunTime(Math::fmodDouble, infinity, *constantDivisor)) && matchesHardwareNaN(resultAtRunTime(Math::fmodDouble, -infinity, *constantDivisor)))
+            if (matchesHardwareNaN(nanOfFmod(infinity, *constantDivisor)) && matchesHardwareNaN(nanOfFmod(-infinity, *constantDivisor)))
                 return result;
             return callLibraryIfNaN(result, RuntimeOperation::Fmod, dividend, divisor);
         }
@@ -344,16 +363,16 @@ public:
             Integer wholeDividend = provenDividend ? *provenDividend : wholeDividendOrElse(dividend, join, integers, genericPath, value && hasNoFraction((*value)->leftOperand()));
             addWhole(remainderOfNonNegative(wholeDividend, integer(*constantWholeDivisor)));
         } else {
-#if CPU(ARM64)
-            if (!provenDividend && MacroAssembler::supportsDoubleToInt32ConversionUsingJavaScriptSemantics(build().targetFeatures())) {
-                LBasicBlock widerPath = newBlock();
-                Word32 narrowDividend = nonNegativeInt32OrElse(dividend, widerPath);
-                Word32 narrowDivisor = nonNegativeInt32OrElse(divisor, widerPath);
-                branchUnless(isNotZero(narrowDivisor), genericPath);
-                addWhole(zeroExtended(remainderOfNonNegative(narrowDividend, narrowDivisor)));
-                m_out.appendTo(widerPath);
+            if (isARM64()) {
+                if (!provenDividend && MacroAssembler::supportsDoubleToInt32ConversionUsingJavaScriptSemantics(build().targetFeatures())) {
+                    LBasicBlock widerPath = newBlock();
+                    Word32 narrowDividend = nonNegativeInt32OrElse(dividend, widerPath);
+                    Word32 narrowDivisor = nonNegativeInt32OrElse(divisor, widerPath);
+                    branchUnless(isNotZero(narrowDivisor), genericPath);
+                    addWhole(zeroExtended(remainderOfNonNegative(narrowDividend, narrowDivisor)));
+                    m_out.appendTo(widerPath);
+                }
             }
-#endif
             Integer wholeDivisor = positiveIntegerOrElse(divisor, genericPath, value && hasNoFraction((*value)->rightOperand()));
             Integer wholeDividend = provenDividend ? *provenDividend : wholeDividendOrElse(dividend, join, integers, genericPath, value && hasNoFraction((*value)->leftOperand()));
             addWhole(remainderOfNonNegative(wholeDividend, wholeDivisor));
@@ -446,7 +465,7 @@ private:
     bool isInlinePowerOfTwo(std::optional<int64_t> divisor)
     {
         constexpr double infinity = std::numeric_limits<double>::infinity();
-        return divisor && hasOneBitSet(static_cast<uint64_t>(*divisor)) && matchesHardwareNaN(resultAtRunTime(Math::fmodDouble, infinity, static_cast<double>(*divisor))) && matchesHardwareNaN(resultAtRunTime(Math::fmodDouble, -infinity, static_cast<double>(*divisor)));
+        return divisor && hasOneBitSet(static_cast<uint64_t>(*divisor)) && matchesHardwareNaN(nanOfFmod(infinity, static_cast<double>(*divisor))) && matchesHardwareNaN(nanOfFmod(-infinity, static_cast<double>(*divisor)));
     }
 
     Number remainderOfAnyNumbers(Number dividend, Number divisor, std::optional<int64_t> constantWholeDivisor)
@@ -847,7 +866,7 @@ private:
         return quotient;
     }
 
-    static double remainderByZero(double dividend) { return AOT::withoutPayload(resultAtRunTime(Math::fmodDouble, dividend, 0)); }
+    static double remainderByZero(double dividend) { return AOT::withoutPayload(nanOfFmod(dividend, 0)); }
 
     Word32 nonNegativeInt32OrElse(Number number, LBasicBlock otherwise)
     {
@@ -856,29 +875,29 @@ private:
             branchUnless(greaterThanOrEqual(whole, word32(0)), otherwise);
             return whole;
         }
-#if CPU(ARM64)
-        if (MacroAssembler::supportsDoubleToInt32ConversionUsingJavaScriptSemantics(build().targetFeatures())) {
-            Machine::PureFunction function = pureFunction(PureOperation::NonNegativeInt32, 0, true);
-            LValue operand = number.value();
-            LValue conversion = m_out.findPurePatch(function, Machine::Int32, singleElementSpan(operand));
-            if (!conversion) {
-                Machine::PatchOperation* patchpoint = m_out.patchpoint(Machine::Int32);
-                patchpoint->appendSomeRegister(operand);
-                patchpoint->effects = Machine::Effects::none();
-                patchpoint->pureFunction = function;
-                patchpoint->setRunsWithoutFrame(true);
-                patchpoint->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
-                    jit.convertDoubleToInt32UsingJavaScriptSemantics(params[1].fpr(), params[0].gpr());
-                    jit.m_assembler.csinv<32>(params[0].gpr(), params[0].gpr(), ARM64Registers::zr, ARM64Assembler::ConditionEQ);
-                });
-                m_out.recordPurePatch(patchpoint);
-                conversion = patchpoint;
+        if (isARM64()) {
+            if (MacroAssembler::supportsDoubleToInt32ConversionUsingJavaScriptSemantics(build().targetFeatures())) {
+                Machine::PureFunction function = pureFunction(PureOperation::NonNegativeInt32, 0, true);
+                LValue operand = number.value();
+                LValue conversion = m_out.findPurePatch(function, Machine::Int32, singleElementSpan(operand));
+                if (!conversion) {
+                    Machine::PatchOperation* patchpoint = m_out.patchpoint(Machine::Int32);
+                    patchpoint->appendSomeRegister(operand);
+                    patchpoint->effects = Machine::Effects::none();
+                    patchpoint->pureFunction = function;
+                    patchpoint->setRunsWithoutFrame(true);
+                    patchpoint->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
+                        jit.convertDoubleToInt32UsingJavaScriptSemantics(params[1].fpr(), params[0].gpr());
+                        jit.arm64Assembler().csinv<32>(params[0].gpr(), params[0].gpr(), ARM64Registers::zr, ARM64Assembler::ConditionEQ);
+                    });
+                    m_out.recordPurePatch(patchpoint);
+                    conversion = patchpoint;
+                }
+                Word32 converted(conversion);
+                branchUnless(greaterThanOrEqual(converted, word32(0)), otherwise);
+                return converted;
             }
-            Word32 converted(conversion);
-            branchUnless(greaterThanOrEqual(converted, word32(0)), otherwise);
-            return converted;
         }
-#endif
         ConversionEmitter& conversions = emitter<ConversionEmitter>();
         Word32 narrow = conversions.truncateToWord(number);
         Integer bitsOfNarrow = conversions.bitsOf(toNumber(narrow));
@@ -1021,7 +1040,7 @@ private:
                 Number one = number(1);
                 result = select(isZero, infinity, select(isInfinite, zero, div(one, sqrt(base))));
             }
-            if (matchesHardwareNaN(resultAtRunTime(operationMathPow, -1, exponent)))
+            if (matchesHardwareNaN(nanOfPow(-1, exponent)))
                 return result;
             return callLibraryIfNaN(result, RuntimeOperation::Pow, base, number(exponent));
         }

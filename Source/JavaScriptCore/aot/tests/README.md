@@ -52,6 +52,7 @@ testaot list commands                 also: options, mechanisms, statistics, dia
 | `--jobs=1` | runs one file at a time and prints each path first |
 | `--single-process` | starts no child process, for a debugger |
 | `--option=<option word>` | adds an option word to every file |
+| `--target-runtime=other-cpu` or `=<file>` | compiles for another platform ([Cross-compilation](../README.md#cross-compilation)). `REQUIRES` goes by that platform, and what has to run code is skipped |
 
 A failure is a line `FAIL <file>:<line>: <why>`. The last line is `<n> passed, <m> failed, <k> todo`. The exit code is 0 if nothing failed, 1 if something did, and 2 for a bad command line.
 

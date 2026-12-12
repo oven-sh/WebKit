@@ -38,7 +38,7 @@ static constexpr OpcodeSet takersOfBoxesInNumberPaths { Opcode::PropSet, Opcode:
 static constexpr OpcodeSet callsAmongTakersOfBoxes { Opcode::Call, Opcode::CallList, Opcode::Construct };
 
 static constexpr uint32_t mostOperatorsOfNumberPath = 16;
-static constexpr size_t mostNumbersTestedOnNumberPath = defaultLimitValue(LimitID::MaxNumberPathValues, hostArchitecture());
+static constexpr size_t mostNumbersTestedOnNumberPath = defaultLimit(LimitID::MaxNumberPathValues);
 static constexpr unsigned mostCastsFollowedInNumberPaths = 16;
 static constexpr uint32_t mostOperationsLookedAtBehindOperatorOfNumberPath = 8;
 static constexpr uint32_t maxUsersOfBoxedSum = 3;

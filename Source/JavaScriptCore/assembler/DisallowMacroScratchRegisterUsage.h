@@ -31,14 +31,14 @@
 
 namespace JSC {
 
-template<typename MacroAssembler>
+template<typename MacroAssemblerType>
 class DisallowMacroScratchRegisterUsage {
 public:
-    DisallowMacroScratchRegisterUsage(MacroAssembler& masm)
+    DisallowMacroScratchRegisterUsage(MacroAssemblerType& masm)
         : m_masm(masm)
-        , m_oldValueOfAllowScratchRegister(masm.m_allowScratchRegister)
+        , m_oldValueOfAllowScratchRegister(m_masm.m_allowScratchRegister)
     {
-        masm.m_allowScratchRegister = false;
+        m_masm.m_allowScratchRegister = false;
     }
 
     ~DisallowMacroScratchRegisterUsage()
@@ -51,7 +51,7 @@ public:
     }
 
 private:
-    MacroAssembler& m_masm;
+    AbstractMacroAssemblerBase& m_masm;
     bool m_oldValueOfAllowScratchRegister;
 };
 

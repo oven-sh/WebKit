@@ -1957,7 +1957,7 @@ void StateOfLinkReach::enterLibraryBehind(BuiltinID canonical)
             continue;
         if (!mayHold(called.condition, canonical))
             continue;
-        if (builtins.contains(called.function) && !builtins.at(called.function).platforms.contains(targetOfThisBuild().platform))
+        if (builtins.contains(called.function) && !builtins.at(called.function).platforms.contains(targetRuntime().platform))
             continue;
         enterLibraryFunction(called.function);
         letGoWhatHostHandsOver(called.uses);

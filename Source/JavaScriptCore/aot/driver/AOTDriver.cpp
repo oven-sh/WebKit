@@ -17,6 +17,7 @@
 #include "AOTImageFormat.h"
 #include "AOTPhaseTimes.h"
 #include "AOTProgramVerifier.h"
+#include "AOTRuntimeDescription.h"
 #include "AOTStages.h"
 #include "AOTThreads.h"
 #include <limits>
@@ -45,11 +46,6 @@ Wire::TextRange CompileOutput::appendText(std::span<const uint8_t> utf8)
 Wire::TextRange CompileOutput::appendText(const String& text)
 {
     return appendText(byteCast<uint8_t>(makeUTF8CString(text).span()));
-}
-
-size_t imageAlignment()
-{
-    return imagePageSize;
 }
 
 size_t processPeakResidentMegabytes()
@@ -465,7 +461,7 @@ void BuildDriver::buildImageFromCode()
         return;
 
     BuiltImage& built = *m_built;
-    RELEASE_ASSERT(!built.image.isEmpty() && !(built.image.size() % imagePageSize));
+    RELEASE_ASSERT(!built.image.isEmpty() && !(built.image.size() % targetRuntime().imagePageSize));
     PhaseTimes times(m_context, Stage::BuildImage);
     writeCodeReportSections(program, built, m_context, m_output);
     writeObfuscatedSiteSection(program, built, m_context, m_output);
@@ -548,6 +544,10 @@ std::unique_ptr<CompileOutput> compileBytesWithBuildDriver(std::span<const uint8
 {
     MonotonicTime entered = MonotonicTime::now();
     auto output = makeUnique<CompileOutput>();
+    std::optional<TargetRuntime> otherRuntime;
+    if (!owner.targetRuntime.empty())
+        otherRuntime = targetRuntimeDescribedBy(owner.targetRuntime);
+    TargetScope target(otherRuntime ? *otherRuntime : targetRuntimeOrThisRuntime());
     runOnBuildThread([&] {
         RefPtr<BackgroundJobs> jobs;
         {

@@ -40,15 +40,9 @@ static void emitCallMethodById(StubAssembler& jit, unsigned lentArguments)
     const GPRReg name = jit.immediate();
     const GPRReg key = registers.word;
     const GPRReg place = registers.scratch;
-#if CPU(ARM64)
-    const GPRReg spare = jit.allocateScratch(StubRegister::T14);
-    const GPRReg secondSpare = jit.allocateScratch(StubRegister::T15);
-#else
     std::optional<OwnedScratchRegister> ownedScratch;
-    ownedScratch.emplace(jit);
-    const GPRReg spare = ownedScratch->gpr();
-    const GPRReg secondSpare = InvalidGPRReg;
-#endif
+    const GPRReg spare = isARM64() ? jit.allocateScratch(StubRegister::T14) : ownedScratch.emplace(jit).gpr();
+    const GPRReg secondSpare = isARM64() ? jit.allocateScratch(StubRegister::T15) : InvalidGPRReg;
     const AccessTableRegisters inTable { thisGPR, name, key, place };
     RELEASE_ASSERT(noOverlap(thisGPR, name, key, place, spare, calleeGPR, instanceGPR));
     JumpList isNotInPlaceOfCall;
@@ -68,30 +62,28 @@ static void emitCallMethodById(StubAssembler& jit, unsigned lentArguments)
     readsByStub.append(jit.jump());
     isNotInFrontTable.link(&jit);
     {
-#if CPU(X86_64)
-        ownedScratch.reset();
-#endif
+        if (isX86_64())
+            ownedScratch.reset();
         FieldTableProbe probe { thisGPR, name, key, place, true, true };
         probe.receiverIsCompiledObject = true;
         readFieldByTable(jit, probe, calleeGPR, isInNoTableByShape, [&] {
             jit.jumpToStub(callsValue);
         });
-#if CPU(X86_64)
-        ownedScratch.emplace(jit);
-#endif
+        if (isX86_64())
+            ownedScratch.emplace(jit);
     }
     isInNoTableByShape.link(&jit);
     locatePlaceInAccessTable(jit, PartOfAccessTable::Calls, inTable, count);
     loadWordBehindKeyInAccessTable(jit, inTable, OBJECT_OFFSETOF(AccessTable::Call, key), calleeGPR, spare, isNotInPlaceOfCall);
     jit.load64(Address(calleeGPR), calleeGPR);
     const GPRReg code = key;
-#if CPU(ARM64)
-    jit.loadPair64(place, TrustedImm32(OBJECT_OFFSETOF(AccessTable::Call, callee)), spare, code);
-    isNotInPlaceOfCall.append(jit.branch64(CCallHelpers::NotEqual, calleeGPR, spare));
-#else
-    isNotInPlaceOfCall.append(jit.branch64(CCallHelpers::NotEqual, calleeGPR, Address(place, OBJECT_OFFSETOF(AccessTable::Call, callee))));
-    jit.load64(Address(place, OBJECT_OFFSETOF(AccessTable::Call, closureWord)), code);
-#endif
+    if (isARM64()) {
+        jit.loadPair64(place, TrustedImm32(OBJECT_OFFSETOF(AccessTable::Call, callee)), spare, code);
+        isNotInPlaceOfCall.append(jit.branch64(CCallHelpers::NotEqual, calleeGPR, spare));
+    } else {
+        isNotInPlaceOfCall.append(jit.branch64(CCallHelpers::NotEqual, calleeGPR, Address(place, OBJECT_OFFSETOF(AccessTable::Call, callee))));
+        jit.load64(Address(place, OBJECT_OFFSETOF(AccessTable::Call, closureWord)), code);
+    }
     if (lentArguments)
         jit.linkToStub(branchUnlessWordBorrows(jit, code, spare, lentArguments), callsValue);
     jit.move(TrustedImm32(count), countGPR);
@@ -129,7 +121,7 @@ static void emitCallMethodById(StubAssembler& jit, unsigned lentArguments)
     readByFrontTable(jit, { thisGPR, name, key, spare, place, secondSpare, ReceiverOfFrontProbe::IsCompiledObject, false }, calleeGPR, readsByStub, callsValue);
 
     readsByStub.link(&jit);
-    Vector<GPRReg, 1 + numberOfArgumentGPRs> kept;
+    Vector<GPRReg, 1 + maxNumberOfArgumentGPRs> kept;
     kept.append(thisGPR);
     for (unsigned index = 0; index < count; ++index)
         kept.append(argumentGPR(index));

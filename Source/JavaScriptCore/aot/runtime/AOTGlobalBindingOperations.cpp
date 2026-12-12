@@ -529,7 +529,7 @@ GlobalBindings::GlobalBindings(State& state)
     , m_names(state.tables.globalBindings())
     , m_chainDependentOwner(state.chainDependents->addOwner(*this))
 {
-    RELEASE_ASSERT(m_records.data() == state.instance.tableAt<GlobalBinding>(InstanceLayout::offsetOfGlobalBindings(state.tables.instanceSizes)));
+    RELEASE_ASSERT(m_records.data() == state.instance.tableAt<GlobalBinding>(instancePagesOfThisRuntime.offsetOfGlobalBindings(state.tables.instanceSizes)));
     RELEASE_ASSERT(m_records.size() == state.tables.instanceSizes.numberOfGlobalBindings);
     state.caches->add(CacheKind::WeakByKey, "GlobalBindings"_s, *this);
 }

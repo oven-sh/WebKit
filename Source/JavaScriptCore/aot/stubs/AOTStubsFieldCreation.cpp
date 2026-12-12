@@ -41,23 +41,23 @@ static void computeTransitionHash(StubAssembler& jit, const KeyOrderRegisters& r
 {
     const TrustedImm32 multiplier(static_cast<int32_t>(KeyOrderTransition::hashMultiplier));
     const TrustedImm32 foldShift(KeyOrderTransition::hashFoldShift);
-#if CPU(ARM64)
-    jit.move(multiplier, r.scratch);
-    jit.urshift64(r.words, TrustedImm32(32), r.entry);
-    jit.mul32(r.scratch, r.entry);
-    jit.xor32(r.words, r.entry);
-    jit.xor32(r.slotKey, r.entry);
-    jit.mul32(r.scratch, r.entry);
-    jit.xorUnsignedRightShift32(r.entry, r.entry, foldShift, r.entry);
-#else
-    jit.urshift64(r.words, TrustedImm32(32), r.entry);
-    jit.mul32(multiplier, r.entry, r.entry);
-    jit.xor32(r.words, r.entry);
-    jit.xor32(r.slotKey, r.entry);
-    jit.mul32(multiplier, r.entry, r.entry);
-    jit.urshift32(r.entry, foldShift, r.scratch);
-    jit.xor32(r.scratch, r.entry);
-#endif
+    if (isARM64()) {
+        jit.move(multiplier, r.scratch);
+        jit.urshift64(r.words, TrustedImm32(32), r.entry);
+        jit.mul32(r.scratch, r.entry);
+        jit.xor32(r.words, r.entry);
+        jit.xor32(r.slotKey, r.entry);
+        jit.mul32(r.scratch, r.entry);
+        jit.xorUnsignedRightShift32(r.entry, r.entry, foldShift, r.entry);
+    } else {
+        jit.urshift64(r.words, TrustedImm32(32), r.entry);
+        jit.mul32(multiplier, r.entry, r.entry);
+        jit.xor32(r.words, r.entry);
+        jit.xor32(r.slotKey, r.entry);
+        jit.mul32(multiplier, r.entry, r.entry);
+        jit.urshift32(r.entry, foldShift, r.scratch);
+        jit.xor32(r.scratch, r.entry);
+    }
 }
 
 static JumpList stepInsideOrderOfImage(StubAssembler& jit, const KeyOrderRegisters& r, std::optional<FieldOfLayout> known)
@@ -455,7 +455,7 @@ void createGranuleOfField(StubAssembler& jit, const FieldStoreRegisters& r, cons
     const GPRReg owner = signature.operands[0].gpr();
     const GPRReg ownerForBarrier = signatureOfWriteBarrier(writeBarrier()).operands[0].gpr();
     Vector<GPRReg, 7> kept;
-    for (GPRReg written : { extensionMadeBySlowStub, ownerForBarrier, owner, signature.operands[1].gpr(), gprOf(StubRegister::T9), gprOf(StubRegister::T11), gprOf(StubRegister::T12) }) {
+    for (GPRReg written : std::initializer_list<GPRReg> { extensionMadeBySlowStub, ownerForBarrier, owner, signature.operands[1].gpr(), gprOf(StubRegister::T9), gprOf(StubRegister::T11), gprOf(StubRegister::T12) }) {
         if (written != extension && written != granule && written != granuleBit)
             kept.appendIfNotContains(written);
     }

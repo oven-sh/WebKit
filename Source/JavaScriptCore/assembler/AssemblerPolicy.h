@@ -6,6 +6,7 @@
 #pragma once
 
 #include "CPUFeatureSet.h"
+#include "RuntimeLayout.h"
 
 namespace JSC {
 
@@ -22,10 +23,11 @@ struct AssemblerPolicy {
         return policy;
     }
 
-    static constexpr AssemblerPolicy forImage(CPUFeatureSet features)
+    static constexpr AssemblerPolicy forImage(CPUFeatureSet features, const RuntimeLayout& runtimeLayout)
     {
         AssemblerPolicy policy;
         policy.features = features;
+        policy.runtimeLayout = &runtimeLayout;
         policy.blindsConstants = false;
         policy.recordsProcessAddresses = true;
         policy.recordsLinkedSites = true;
@@ -50,6 +52,7 @@ struct AssemblerPolicy {
     bool trapsWithIllegalInstruction { false };
     // ARM64 only. A branch of image code that spans more than half of this goes through branch islands.
     uint32_t branchReach { 128u << 20 };
+    const RuntimeLayout* runtimeLayout { &layoutOfThisRuntime };
 };
 
 } // namespace JSC

@@ -315,7 +315,7 @@ enum class JumpShortening : bool { No, Yes };
 template<typename Emit>
 void emitWithRecording(CCallHelpers& jit, const Emit& emit, JumpShortening shortening)
 {
-    AssemblerPolicy policy = AssemblerPolicy::forImage(CPUFeatureSet::host());
+    AssemblerPolicy policy = AssemblerPolicy::forImage(CPUFeatureSet::host(), layoutOfThisRuntime);
     policy.shortensJumps = shortening == JumpShortening::Yes;
     jit.setPolicy(policy);
     emit(jit);
@@ -11989,9 +11989,9 @@ bool supportsQueriedFeature(const CCallHelpers& jit) { return jit.supportsLSE();
 void checkPerAssemblerFeatures()
 {
     CCallHelpers baseline;
-    baseline.setPolicy(AssemblerPolicy::forImage(CPUFeatureSet()));
+    baseline.setPolicy(AssemblerPolicy::forImage(CPUFeatureSet(), layoutOfThisRuntime));
     CCallHelpers extended;
-    extended.setPolicy(AssemblerPolicy::forImage(CPUFeatureSet().with(queriedFeature)));
+    extended.setPolicy(AssemblerPolicy::forImage(CPUFeatureSet().with(queriedFeature), layoutOfThisRuntime));
     CHECK_EQ(supportsQueriedFeature(baseline), false);
     CHECK_EQ(supportsQueriedFeature(extended), true);
     CHECK_EQ(supportsQueriedFeature(baseline), false);
@@ -12019,8 +12019,8 @@ void checkEmitterFollowsFeature(CPUFeatureSet baseline, CPUFeature feature, cons
         jit.ret();
     };
     CHECK_EQ(baseline.contains(feature), false);
-    Vector<uint8_t> baselineCode = emitWithPolicy(AssemblerPolicy::forImage(baseline), emitFunction);
-    Vector<uint8_t> featureCode = emitWithPolicy(AssemblerPolicy::forImage(baseline.with(feature)), emitFunction);
+    Vector<uint8_t> baselineCode = emitWithPolicy(AssemblerPolicy::forImage(baseline, layoutOfThisRuntime), emitFunction);
+    Vector<uint8_t> featureCode = emitWithPolicy(AssemblerPolicy::forImage(baseline.with(feature), layoutOfThisRuntime), emitFunction);
     CHECK_EQ(baselineCode == featureCode, false);
     if (baseline.isSubsetOf(CPUFeatureSet::host()))
         CHECK_EQ(runWithFeatures<T>(baseline, emitFunction, argument), expected);
@@ -12063,7 +12063,7 @@ void checkOopsForm()
     auto emitOops = [](CCallHelpers& jit) {
         jit.oops();
     };
-    AssemblerPolicy imagePolicy = AssemblerPolicy::forImage(CPUFeatureSet::host());
+    AssemblerPolicy imagePolicy = AssemblerPolicy::forImage(CPUFeatureSet::host(), layoutOfThisRuntime);
     Vector<uint8_t> breakpoint = emitWithPolicy(imagePolicy, [](CCallHelpers& jit) {
         jit.breakpoint();
     });
@@ -12088,7 +12088,7 @@ void checkTrapForm()
     CHECK_EQ(!memcmp(breakpoint.span().data(), &word, sizeof(word)), true);
 #endif
     CHECK_EQ(MacroAssembler::isBreakpoint(breakpoint.mutableSpan().data()), true);
-    CHECK_EQ(emitWithPolicy(AssemblerPolicy::forImage(CPUFeatureSet::host()), emitBreakpoint) == illegalInstruction, true);
+    CHECK_EQ(emitWithPolicy(AssemblerPolicy::forImage(CPUFeatureSet::host(), layoutOfThisRuntime), emitBreakpoint) == illegalInstruction, true);
 }
 
 #if CPU(X86_64)
@@ -12152,7 +12152,7 @@ void checkEncodingsFollowPolicy()
 
 void checkFeaturesAboveHost()
 {
-    AssemblerPolicy policy = AssemblerPolicy::forImage(allCPUFeatures);
+    AssemblerPolicy policy = AssemblerPolicy::forImage(allCPUFeatures, layoutOfThisRuntime);
     CCallHelpers jit;
     jit.setPolicy(policy);
     CHECK_EQ(jit.policy() == policy, true);
@@ -12164,7 +12164,7 @@ void checkFeaturesAboveHost()
 
 void testAssemblerPolicy()
 {
-    constexpr AssemblerPolicy imagePolicy = AssemblerPolicy::forImage(CPUFeatureSet());
+    constexpr AssemblerPolicy imagePolicy = AssemblerPolicy::forImage(CPUFeatureSet(), layoutOfThisRuntime);
     static_assert(!imagePolicy.blindsConstants && imagePolicy.recordsProcessAddresses && imagePolicy.recordsLinkedSites && imagePolicy.shortensJumps && imagePolicy.shortensEncodings);
     static_assert(imagePolicy.oops == OopsForm::Breakpoint);
     static_assert(imagePolicy.trapsWithIllegalInstruction && !AssemblerPolicy().trapsWithIllegalInstruction);

@@ -26,20 +26,20 @@ void loadSubstringBaseAndOffset(StubAssembler& jit, GPRReg string, GPRReg base, 
     RELEASE_ASSERT(noOverlap(string, base, offset));
     static_assert(CompactFibers::widthOfFiber1LowerInLengthWord == 32 && CompactFibers::shiftOfFiber2InUpperWord == 16 && JSRopeString::offsetOfFiber2() == JSRopeString::offsetOfFiber1Lower() + 4);
     static_assert(std::endian::native == std::endian::little);
-#if CPU(ARM64)
-    static_assert(JSRopeString::offsetOfFiber1Lower() == JSRopeString::offsetOfLength() + 4 && !(JSRopeString::offsetOfLength() % sizeof(uint64_t)));
-    jit.loadPair64(Address(string, JSRopeString::offsetOfLength()), base, offset);
-    jit.urshift64(TrustedImm32(CompactFibers::widthOfFiber1LowerInLengthWord), base);
-    jit.insertBitField64(offset, TrustedImm32(CompactFibers::widthOfFiber1LowerInLengthWord), TrustedImm32(CompactFibers::shiftOfFiber2InUpperWord), base);
-    jit.urshift64(TrustedImm32(CompactFibers::shiftOfFiber2InUpperWord), offset);
-#else
-    jit.load32(Address(string, JSRopeString::offsetOfFiber1Lower()), base);
-    jit.load16(Address(string, JSRopeString::offsetOfFiber2()), offset);
-    jit.lshift64(TrustedImm32(CompactFibers::widthOfFiber1LowerInLengthWord), offset);
-    jit.or64(offset, base);
-    jit.load64(Address(string, JSRopeString::offsetOfFiber2()), offset);
-    jit.urshift64(TrustedImm32(CompactFibers::shiftOfFiber2InUpperWord), offset);
-#endif
+    if (isARM64()) {
+        static_assert(holdsOnARM64(JSRopeString::offsetOfFiber1Lower() == JSRopeString::offsetOfLength() + 4) && holdsOnARM64(!(JSRopeString::offsetOfLength() % sizeof(uint64_t))));
+        jit.loadPair64(Address(string, JSRopeString::offsetOfLength()), base, offset);
+        jit.urshift64(TrustedImm32(CompactFibers::widthOfFiber1LowerInLengthWord), base);
+        jit.insertBitField64(offset, TrustedImm32(CompactFibers::widthOfFiber1LowerInLengthWord), TrustedImm32(CompactFibers::shiftOfFiber2InUpperWord), base);
+        jit.urshift64(TrustedImm32(CompactFibers::shiftOfFiber2InUpperWord), offset);
+    } else {
+        jit.load32(Address(string, JSRopeString::offsetOfFiber1Lower()), base);
+        jit.load16(Address(string, JSRopeString::offsetOfFiber2()), offset);
+        jit.lshift64(TrustedImm32(CompactFibers::widthOfFiber1LowerInLengthWord), offset);
+        jit.or64(offset, base);
+        jit.load64(Address(string, JSRopeString::offsetOfFiber2()), offset);
+        jit.urshift64(TrustedImm32(CompactFibers::shiftOfFiber2InUpperWord), offset);
+    }
 }
 
 void packSubstringFibers(StubAssembler& jit, GPRReg base, GPRReg offset, GPRReg length, GPRReg lengthWord)
@@ -47,18 +47,18 @@ void packSubstringFibers(StubAssembler& jit, GPRReg base, GPRReg offset, GPRReg 
     using CompactFibers = JSRopeString::CompactFibers;
     const GPRReg upperWord = base;
     RELEASE_ASSERT(noOverlap(base, offset, length, lengthWord));
-#if CPU(ARM64)
-    jit.orLeftShift64(length, base, TrustedImm32(CompactFibers::shiftOfFiber1LowerInLengthWord), lengthWord);
-    jit.urshift64(TrustedImm32(CompactFibers::widthOfFiber1LowerInLengthWord), base);
-    jit.orLeftShift64(base, offset, TrustedImm32(CompactFibers::shiftOfFiber2InUpperWord), upperWord);
-#else
-    jit.move(base, lengthWord);
-    jit.lshift64(TrustedImm32(CompactFibers::shiftOfFiber1LowerInLengthWord), lengthWord);
-    jit.or64(length, lengthWord);
-    jit.urshift64(TrustedImm32(CompactFibers::widthOfFiber1LowerInLengthWord), base);
-    jit.lshift64(TrustedImm32(CompactFibers::shiftOfFiber2InUpperWord), offset);
-    jit.or64(offset, upperWord);
-#endif
+    if (isARM64()) {
+        jit.orLeftShift64(length, base, TrustedImm32(CompactFibers::shiftOfFiber1LowerInLengthWord), lengthWord);
+        jit.urshift64(TrustedImm32(CompactFibers::widthOfFiber1LowerInLengthWord), base);
+        jit.orLeftShift64(base, offset, TrustedImm32(CompactFibers::shiftOfFiber2InUpperWord), upperWord);
+    } else {
+        jit.move(base, lengthWord);
+        jit.lshift64(TrustedImm32(CompactFibers::shiftOfFiber1LowerInLengthWord), lengthWord);
+        jit.or64(length, lengthWord);
+        jit.urshift64(TrustedImm32(CompactFibers::widthOfFiber1LowerInLengthWord), base);
+        jit.lshift64(TrustedImm32(CompactFibers::shiftOfFiber2InUpperWord), offset);
+        jit.or64(offset, upperWord);
+    }
 }
 
 void loadSubstringCharacters(StubAssembler& jit, GPRReg string, GPRReg impl, GPRReg characters, GPRReg length, JumpList& isNotSubstring)
@@ -156,12 +156,12 @@ void branchIfBytesDiffer(StubAssembler& jit, const ComparedBytes& compared, Jump
     RELEASE_ASSERT(noOverlap(first, second, size, firstWord, secondWord));
     forEachWordCovering(jit, { first, second }, size, [&](unsigned width, auto addressIn) {
         loadZeroExtended(jit, width, addressIn(first), firstWord);
-#if CPU(X86_64)
-        if (differingWords == DifferingWords::MayBeUnloaded && width == sizeof(uint32_t)) {
-            differ.append(jit.branch32(CCallHelpers::NotEqual, addressIn(second), firstWord));
-            return;
+        if (isX86_64()) {
+            if (differingWords == DifferingWords::MayBeUnloaded && width == sizeof(uint32_t)) {
+                differ.append(jit.branch32(CCallHelpers::NotEqual, addressIn(second), firstWord));
+                return;
+            }
         }
-#endif
         loadZeroExtended(jit, width, addressIn(second), secondWord);
         differ.append(jit.branch64(CCallHelpers::NotEqual, firstWord, secondWord));
     }, startsOfEqualBytes);

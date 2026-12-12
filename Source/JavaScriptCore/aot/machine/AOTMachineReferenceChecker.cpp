@@ -172,7 +172,7 @@ CollectorRulesChecker::CollectorRulesChecker(Procedure& proc)
     , m_allocation(proc.allocation())
     , m_spills(proc.allocation().spills())
 {
-    if constexpr (SavedFrame::preservedRegister != InvalidGPRReg)
+    if (SavedFrame::preservedRegister != InvalidGPRReg)
         m_registersKeptAtSuspensions = maskOf(Reg(SavedFrame::preservedRegister));
 
     uint32_t numberOfOperations = proc.numberOfOperations();

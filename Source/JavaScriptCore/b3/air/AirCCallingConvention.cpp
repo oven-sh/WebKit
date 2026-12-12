@@ -41,8 +41,20 @@ namespace JSC { namespace B3 { namespace Air {
 
 namespace {
 
+ALWAYS_INLINE void withInfoOfTarget(const auto& functor)
+{
+#if ENABLE(AOT_CROSS_COMPILATION)
+    if (isARM64())
+        functor.template operator()<GPRInfoARM64, FPRInfoARM64>();
+    else
+        functor.template operator()<GPRInfoX86_64, FPRInfoX86_64>();
+#else
+    functor.template operator()<GPRInfo, FPRInfo>();
+#endif
+}
+
 template<typename BankInfo>
-void marshallCCallArgumentImpl(Vector<Arg>& result, unsigned& argumentCount, Value::OffsetType& stackOffset, Type childType)
+void marshallCCallArgumentImpl(const RuntimeLayout& runtimeLayout, Vector<Arg>& result, unsigned& argumentCount, Value::OffsetType& stackOffset, Type childType)
 {
     const auto registerCount = cCallArgumentRegisterCount(childType);
 
@@ -53,7 +65,7 @@ void marshallCCallArgumentImpl(Vector<Arg>& result, unsigned& argumentCount, Val
     }
 
     unsigned slotSize, slotAlignment;
-    if (isARM64() && isDarwin()) {
+    if (runtimeLayout.packsArgumentsOnStack) {
         // Arguments are packed to their natural alignment.
         slotSize = bytesForWidth(cCallArgumentRegisterWidth(childType));
 
@@ -75,14 +87,14 @@ void marshallCCallArgumentImpl(Vector<Arg>& result, unsigned& argumentCount, Val
 }
 
 
-void marshallCCallArgument(Vector<Arg> &result, unsigned& gpArgumentCount, unsigned& fpArgumentCount, Value::OffsetType& stackOffset, Type childType)
+void marshallCCallArgument(const RuntimeLayout& runtimeLayout, Vector<Arg> &result, unsigned& gpArgumentCount, unsigned& fpArgumentCount, Value::OffsetType& stackOffset, Type childType)
 {
     switch (bankForType(childType)) {
     case GP:
-        marshallCCallArgumentImpl<GPRInfo>(result, gpArgumentCount, stackOffset, childType);
+        withInfoOfTarget([&]<typename GPRs, typename> { marshallCCallArgumentImpl<GPRs>(runtimeLayout, result, gpArgumentCount, stackOffset, childType); });
         return;
     case FP:
-        marshallCCallArgumentImpl<FPRInfo>(result, fpArgumentCount, stackOffset, childType);
+        withInfoOfTarget([&]<typename, typename FPRs> { marshallCCallArgumentImpl<FPRs>(runtimeLayout, result, fpArgumentCount, stackOffset, childType); });
         return;
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -93,12 +105,12 @@ void marshallCCallArgument(Vector<Arg> &result, unsigned& gpArgumentCount, unsig
 Vector<Arg> computeCCallingConvention(Code& code, CCallValue* value)
 {
     Vector<Arg> result;
-    result.append(Tmp(CCallSpecial::scratchRegister)); // For callee
+    result.append(Tmp(CCallSpecial::scratchRegister())); // For callee
     unsigned gpArgumentCount = 0;
     unsigned fpArgumentCount = 0;
     Value::OffsetType stackOffset = 0;
     for (unsigned i = 1; i < value->numChildren(); ++i)
-        marshallCCallArgument(result, gpArgumentCount, fpArgumentCount, stackOffset, value->child(i)->type());
+        marshallCCallArgument(*code.proc().policy().runtimeLayout, result, gpArgumentCount, fpArgumentCount, stackOffset, value->child(i)->type());
     code.requestCallArgAreaSizeInBytes(WTF::roundUpToMultipleOf<stackAlignmentBytes()>(stackOffset));
     return result;
 }
@@ -145,19 +157,19 @@ Tmp cCallResult(Code& code, CCallValue* value, unsigned index)
     case Void:
         return Tmp();
     case Int32:
-        return Tmp(GPRInfo::returnValueGPR);
+        return Tmp(B3Target::returnValueGPR());
     case Int64:
-        return Tmp(GPRInfo::returnValueGPR);
+        return Tmp(B3Target::returnValueGPR());
     case Float:
     case Double:
         ASSERT(!index);
-        return Tmp(FPRInfo::returnValueFPR);
+        return Tmp(B3Target::returnValueFPR());
     case Tuple:
         ASSERT_UNUSED(code, code.proc().resultCount(value->type()) == 2);
         // We only support functions that return each parameter in its own register for now.
         ASSERT(code.proc().typeAtOffset(value->type(), 0).isInt());
         ASSERT(code.proc().typeAtOffset(value->type(), 1) == registerType());
-        return index ? Tmp(GPRInfo::returnValueGPR2) : Tmp(GPRInfo::returnValueGPR);
+        return index ? Tmp(B3Target::returnValueGPR2()) : Tmp(B3Target::returnValueGPR());
     case V128:
         break;
     }
@@ -171,9 +183,9 @@ Inst buildCCall(Code& code, Value* origin, const Vector<Arg>& arguments)
     Vector<Arg, 8> args;
     args.append(Arg::special(code.cCallSpecial()));
     args.append(arguments[0]);
-    args.append(Tmp(GPRInfo::returnValueGPR));
-    args.append(Tmp(GPRInfo::returnValueGPR2));
-    args.append(Tmp(FPRInfo::returnValueFPR));
+    args.append(Tmp(B3Target::returnValueGPR()));
+    args.append(Tmp(B3Target::returnValueGPR2()));
+    args.append(Tmp(B3Target::returnValueFPR()));
     for (unsigned i = 1; i < arguments.size(); ++i) {
         Arg arg = arguments[i];
         if (arg.isTmp())
@@ -233,7 +245,7 @@ ArgumentValueList computeCCallArguments(Procedure& procedure, B3::BasicBlock* bl
 
     for (auto type : types) {
         argUnderlyingCounts.append(underlyingArgs.size());
-        marshallCCallArgument(underlyingArgs, gpArgumentCount, fpArgumentCount, stackOffset, type);
+        marshallCCallArgument(*procedure.policy().runtimeLayout, underlyingArgs, gpArgumentCount, fpArgumentCount, stackOffset, type);
     }
 
     return ArgumentValueList { procedure, block, types, WTF::move(underlyingArgs), WTF::move(argUnderlyingCounts) };

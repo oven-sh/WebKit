@@ -80,16 +80,16 @@ CallbackRegisters CallbackRegisters::allocate(StubAssembler& jit)
     result.methodWord = registers.word;
     result.scratchOfMethodWord = registers.scratch;
     result.value = jit.allocateScratch(StubRegister::T10);
-#if CPU(X86_64)
-    result.end = registers.word;
-    result.cursor = registers.scratch;
-    result.place = result.callback;
-#else
-    result.distance = argumentGPR(4);
-    result.end = argumentGPR(5);
-    result.cursor = argumentGPR(6);
-    result.place = argumentGPR(7);
-#endif
+    if (isX86_64()) {
+        result.end = registers.word;
+        result.cursor = registers.scratch;
+        result.place = result.callback;
+    } else {
+        result.distance = argumentGPR(4);
+        result.end = argumentGPR(5);
+        result.cursor = argumentGPR(6);
+        result.place = argumentGPR(7);
+    }
     RELEASE_ASSERT(noOverlap(jit.immediate(), thisGPR, result.callback, result.answer, result.flags, result.operand, result.end, result.cursor, result.value, instanceGPR));
     RELEASE_ASSERT(noOverlap(jit.immediate(), thisGPR, result.place, result.answer, result.flags, result.operand, result.end, result.cursor, result.value, instanceGPR));
     return result;
@@ -99,27 +99,25 @@ static CallbackSource sourceOf(unsigned number) { return static_cast<CallbackSou
 
 static void saveCallback(StubAssembler& jit, const CallbackRegisters& registers)
 {
-#if CPU(X86_64)
-    jit.push(registers.answer);
-    jit.push(registers.callback);
-#else
-    jit.move(registers.answer, registers.distance);
-#endif
+    if (isX86_64()) {
+        jit.push(registers.answer);
+        jit.push(registers.callback);
+    } else
+        jit.move(registers.answer, registers.distance);
 }
 
 static void discardCallback([[maybe_unused]] StubAssembler& jit)
 {
-#if CPU(X86_64)
-    jit.addPtr(TrustedImm32(2 * sizeof(CPURegister)), CCallHelpers::stackPointerRegister);
-#endif
+    if (isX86_64())
+        jit.addPtr(TrustedImm32(2 * sizeof(CPURegister)), CCallHelpers::stackPointerRegister);
 }
 
 static void restoreCallback([[maybe_unused]] StubAssembler& jit, [[maybe_unused]] const CallbackRegisters& registers)
 {
-#if CPU(X86_64)
-    jit.pop(registers.callback);
-    jit.pop(registers.answer);
-#endif
+    if (isX86_64()) {
+        jit.pop(registers.callback);
+        jit.pop(registers.answer);
+    }
 }
 
 static void loadMethodWord(StubAssembler& jit, GPRReg flags, GPRReg word)
@@ -194,26 +192,22 @@ static void bailOutIfSumCouldRound(StubAssembler& jit, const CallbackRegisters& 
     bailouts.append(jit.branch32(CCallHelpers::Above, registers.value, TrustedImm32(mostSummands)));
 }
 
-#if CPU(X86_64)
-static constexpr GPRReg scratchOfLoad = CCallHelpers::s_scratchRegister;
-#else
-static constexpr GPRReg scratchOfLoad = InvalidGPRReg;
-#endif
+static constexpr PerCPUGPR scratchOfLoad { CCallHelpers::s_scratchRegister, InvalidGPRReg };
 
 static void bailOutUnlessCell(StubAssembler& jit, GPRReg value, JumpList& bailouts)
 {
-#if CPU(X86_64)
-    constexpr GPRReg scratch = scratchOfLoad;
-    constexpr int32_t leastAddressOfCell = 16;
-    constexpr unsigned bitsOfAddress = 48;
-    static_assert(static_cast<uint64_t>(JSValue::NumberTag) >> bitsOfAddress && JSValue::DoubleEncodeOffset >> bitsOfAddress && JSValue::ValueUndefined < leastAddressOfCell && JSValue::ValueTrue < leastAddressOfCell);
-    jit.add64(TrustedImm32(-leastAddressOfCell), value, scratch);
-    jit.urshift64(TrustedImm32(bitsOfAddress), scratch);
-    bailouts.append(jit.branchTest64(CCallHelpers::NonZero, scratch));
-#else
-    bailouts.append(jit.branchIfNotCell(value));
-    bailouts.append(jit.branchTest64(CCallHelpers::Zero, value));
-#endif
+    if (isX86_64()) {
+        const GPRReg scratch = scratchOfLoad;
+        constexpr int32_t leastAddressOfCell = 16;
+        constexpr unsigned bitsOfAddress = 48;
+        static_assert(holdsOnX86_64(static_cast<uint64_t>(JSValue::NumberTag) >> bitsOfAddress) && holdsOnX86_64(JSValue::DoubleEncodeOffset >> bitsOfAddress) && holdsOnX86_64(JSValue::ValueUndefined < leastAddressOfCell) && holdsOnX86_64(JSValue::ValueTrue < leastAddressOfCell));
+        jit.add64(TrustedImm32(-leastAddressOfCell), value, scratch);
+        jit.urshift64(TrustedImm32(bitsOfAddress), scratch);
+        bailouts.append(jit.branchTest64(CCallHelpers::NonZero, scratch));
+    } else {
+        bailouts.append(jit.branchIfNotCell(value));
+        bailouts.append(jit.branchTest64(CCallHelpers::Zero, value));
+    }
 }
 
 static void loadPlaceByStructure(StubAssembler& jit, GPRReg index, GPRReg structure, GPRReg place, JumpList& unanswered)
@@ -325,12 +319,8 @@ static void loadValue(StubAssembler& jit, const CallbackRegisters& registers, El
     JumpList isUnanswered;
     isUnanswered.append(jit.branch32(CCallHelpers::NotEqual, Address(value, byShape ? offsetOfShapeWord : JSCell::structureIDOffset()), registers.answer));
     if (elements == Elements::FieldsByStructure) {
-#if CPU(X86_64)
-        const GPRReg storage = scratchOfLoad;
-#else
-        const OwnedScratchRegister ownedScratch(jit);
-        const GPRReg storage = ownedScratch;
-#endif
+        std::optional<OwnedScratchRegister> ownedScratch;
+        const GPRReg storage = isX86_64() ? scratchOfLoad : ownedScratch.emplace(jit).gpr();
         jit.loadPtr(Address(value, JSObject::butterflyOffset()), storage);
         jit.moveConditionallyTest64(CCallHelpers::Signed, registers.place, registers.place, storage, value);
     }
@@ -343,22 +333,25 @@ static void loadValue(StubAssembler& jit, const CallbackRegisters& registers, El
 static void readByOtherAnswer(StubAssembler& jit, const CallbackRegisters& registers, const Invocable<void(GPRReg, size_t)> auto& loadDistance, Label hasValue)
 {
     const GPRReg value = registers.value;
-#if CPU(X86_64)
-    const GPRReg index = registers.answer;
-    const GPRReg place = registers.place;
-    jit.push(index);
-    jit.push(place);
+    GPRReg index = InvalidGPRReg;
+    GPRReg place = InvalidGPRReg;
+    if (isX86_64()) {
+        index = registers.answer;
+        place = registers.place;
+        jit.push(index);
+        jit.push(place);
+        loadDistance(index, 2 * sizeof(CPURegister));
+    } else {
+        index = jit.reuseScratch(StubRegister::T11);
+        place = jit.reuseScratch(StubRegister::T12);
+        loadDistance(index, 0);
+    }
     auto restoreRegisters = [&] {
-        jit.pop(place);
-        jit.pop(index);
+        if (isX86_64()) {
+            jit.pop(place);
+            jit.pop(index);
+        }
     };
-    loadDistance(index, 2 * sizeof(CPURegister));
-#else
-    const GPRReg index = jit.reuseScratch(StubRegister::T11);
-    const GPRReg place = jit.reuseScratch(StubRegister::T12);
-    auto restoreRegisters = [] { };
-    loadDistance(index, 0);
-#endif
     auto word = [&](ptrdiff_t offset) { return BaseIndex(instanceGPR, index, CCallHelpers::TimesEight, static_cast<int32_t>(InstanceLayout::offsetOfSiteAnswers + offset)); };
     JumpList unanswered;
     jit.load16(BaseIndex(instanceGPR, index, CCallHelpers::TimesOne), index);
@@ -409,11 +402,10 @@ static void emitFramelessColdParts(StubAssembler& jit, const CallbackRegisters& 
     for (auto& part : coldParts.unanswered) {
         part.first.link(&jit);
         auto loadDistanceWithoutFrame = [&](GPRReg distance, [[maybe_unused]] size_t bytesBelow) {
-#if CPU(X86_64)
-            jit.load64(Address(CCallHelpers::stackPointerRegister, sizeof(CPURegister) + bytesBelow), distance);
-#else
-            jit.move(registers.distance, distance);
-#endif
+            if (isX86_64())
+                jit.load64(Address(CCallHelpers::stackPointerRegister, sizeof(CPURegister) + bytesBelow), distance);
+            else
+                jit.move(registers.distance, distance);
         };
         readByOtherAnswer(jit, registers, loadDistanceWithoutFrame, part.second);
         keepNumbers();
@@ -423,11 +415,10 @@ static void emitFramelessColdParts(StubAssembler& jit, const CallbackRegisters& 
         part.first = hasFrame;
     }
     auto loadDistance = [&](GPRReg distance, size_t) {
-#if CPU(X86_64)
-        jit.load64(Address(GPRInfo::callFrameRegister, 2 * sizeof(CPURegister)), distance);
-#else
-        jit.move(registers.distance, distance);
-#endif
+        if (isX86_64())
+            jit.load64(Address(GPRInfo::callFrameRegister, 2 * sizeof(CPURegister)), distance);
+        else
+            jit.move(registers.distance, distance);
     };
     emitColdParts(jit, registers, coldParts, bailouts, kept, loadDistance, [&] {
         jit.emitFunctionEpilogueWithEmptyFrame();
@@ -814,24 +805,29 @@ void ElementTester::emitComparisonOfStrings(JumpList& passes, JumpList& fails, J
 {
     StubAssembler& jit = m_jit;
     const GPRReg value = m_registers.value;
-#if CPU(X86_64)
-    const GPRReg compared = m_registers.answer;
-    const GPRReg length = m_registers.place;
-    const GPRReg character = m_registers.cursor;
-    const GPRReg other = m_registers.end;
-    for (GPRReg reg : { compared, length, character, other })
-        jit.push(reg);
+    GPRReg compared = InvalidGPRReg;
+    GPRReg length = InvalidGPRReg;
+    GPRReg character = InvalidGPRReg;
+    GPRReg other = InvalidGPRReg;
+    if (isX86_64()) {
+        compared = m_registers.answer;
+        length = m_registers.place;
+        character = m_registers.cursor;
+        other = m_registers.end;
+        for (GPRReg reg : { compared, length, character, other })
+            jit.push(reg);
+    } else {
+        compared = jit.reuseScratch(StubRegister::T11);
+        length = jit.reuseScratch(StubRegister::T12);
+        character = jit.reuseScratch(StubRegister::T13);
+        other = jit.reuseScratch(StubRegister::T14);
+    }
     auto restoreRegisters = [&] {
-        for (GPRReg reg : { other, character, length, compared })
-            jit.pop(reg);
+        if (isX86_64()) {
+            for (GPRReg reg : { other, character, length, compared })
+                jit.pop(reg);
+        }
     };
-#else
-    const GPRReg compared = jit.reuseScratch(StubRegister::T11);
-    const GPRReg length = jit.reuseScratch(StubRegister::T12);
-    const GPRReg character = jit.reuseScratch(StubRegister::T13);
-    const GPRReg other = jit.reuseScratch(StubRegister::T14);
-    auto restoreRegisters = [] { };
-#endif
     JumpList areEqual;
     JumpList differ;
     JumpList isUnknown;
@@ -868,12 +864,13 @@ void ElementTester::emitComparisonOfStrings(JumpList& passes, JumpList& fails, J
 
 void ElementTester::testTypes(JumpList& passes)
 {
-#if CPU(X86_64)
-    const GPRReg types = m_registers.operand;
-#else
-    const GPRReg types = m_jit.reuseScratch(StubRegister::T11);
-    m_jit.move(m_registers.operand, types);
-#endif
+    GPRReg types = InvalidGPRReg;
+    if (isX86_64())
+        types = m_registers.operand;
+    else {
+        types = m_jit.reuseScratch(StubRegister::T11);
+        m_jit.move(m_registers.operand, types);
+    }
     passes.append(branchTestBitAt(m_jit, CCallHelpers::NonZero, types, m_registers.value));
 }
 
@@ -1048,31 +1045,30 @@ static void callMethod(StubAssembler& jit, const CallbackRegisters& registers, C
 static void searchString(StubAssembler& jit, const CallbackRegisters& registers, Elements elements, JumpList& isFound, JumpList& isAtEnd, JumpList& valueSearches, JumpList& searchBailouts)
 {
     const GPRReg value = registers.value;
-#if CPU(X86_64)
-    const GPRReg characters = thisGPR;
-    const GPRReg length = jit.immediate();
-    const GPRReg character = registers.operand;
-    const GPRReg lastCharacter = registers.flags;
-    const GPRReg position = registers.place;
+    const GPRReg characters = isX86_64() ? thisGPR : jit.reuseScratch(StubRegister::T11);
+    const GPRReg length = isX86_64() ? jit.immediate() : jit.reuseScratch(StubRegister::T12);
+    const GPRReg character = isX86_64() ? registers.operand : jit.reuseScratch(StubRegister::T13);
+    const GPRReg lastCharacter = isX86_64() ? registers.flags : jit.reuseScratch(StubRegister::T14);
+    const GPRReg position = isX86_64() ? registers.place : jit.reuseScratch(StubRegister::T15);
     const std::array saved { characters, length, character, lastCharacter };
-    for (GPRReg reg : saved)
-        jit.push(reg);
+    if (isX86_64()) {
+        for (GPRReg reg : saved)
+            jit.push(reg);
+    }
     auto restoreRegisters = [&] {
+        if (!isX86_64())
+            return;
         for (size_t index = saved.size(); index--;)
             jit.pop(saved[index]);
     };
-    auto savePosition = [&] { jit.push(position); };
-    auto restorePosition = [&] { jit.pop(position); };
-#else
-    const GPRReg characters = jit.reuseScratch(StubRegister::T11);
-    const GPRReg length = jit.reuseScratch(StubRegister::T12);
-    const GPRReg character = jit.reuseScratch(StubRegister::T13);
-    const GPRReg lastCharacter = jit.reuseScratch(StubRegister::T14);
-    const GPRReg position = jit.reuseScratch(StubRegister::T15);
-    auto restoreRegisters = [] { };
-    auto savePosition = [] { };
-    auto restorePosition = [] { };
-#endif
+    auto savePosition = [&] {
+        if (isX86_64())
+            jit.push(position);
+    };
+    auto restorePosition = [&] {
+        if (isX86_64())
+            jit.pop(position);
+    };
     JumpList isOtherString;
     JumpList bailouts;
     JumpList mismatches;
@@ -1302,11 +1298,10 @@ void generateSearchArray(StubAssembler& jit)
         if (tester.keepsBound())
             tester.prepareBound();
     };
-#if CPU(X86_64)
-    emitFramelessColdParts(jit, registers, coldParts, exits.bailouts, { thisGPR, registers.place, registers.flags, registers.operand, registers.end, registers.cursor, jit.immediate() }, keepNumbers, restoreNumbers);
-#else
-    emitFramelessColdParts(jit, registers, coldParts, exits.bailouts, { registers.callback, registers.flags, jit.immediate() }, keepNumbers, restoreNumbers);
-#endif
+    if (isX86_64())
+        emitFramelessColdParts(jit, registers, coldParts, exits.bailouts, { thisGPR, registers.place, registers.flags, registers.operand, registers.end, registers.cursor, jit.immediate() }, keepNumbers, restoreNumbers);
+    else
+        emitFramelessColdParts(jit, registers, coldParts, exits.bailouts, { registers.callback, registers.flags, jit.immediate() }, keepNumbers, restoreNumbers);
     tester.emitColdTests(exits.bailouts);
     exits.bailouts.link(&jit);
     restoreCallback(jit, registers);
@@ -1351,33 +1346,44 @@ void generateSearchFieldPairs(StubAssembler& jit)
     const GPRReg placeOfSecond = registers.operand;
     const GPRReg value = registers.value;
     RELEASE_ASSERT(second == jit.immediate());
-#if CPU(X86_64)
-    constexpr size_t wordsBelowDistances = 3;
+    size_t wordsBelowDistances = 0;
+    GPRReg immediate = InvalidGPRReg;
+    if (isX86_64())
+        wordsBelowDistances = 3;
+    else
+        immediate = registers.scratchOfMethodWord;
     auto save = [&] {
-        saveCallback(jit, registers);
-        jit.push(jit.immediate());
-        jit.push(jit.immediate());
+        if (isX86_64()) {
+            saveCallback(jit, registers);
+            jit.push(jit.immediate());
+            jit.push(jit.immediate());
+        } else {
+            saveCallback(jit, registers);
+            jit.move(jit.immediate(), immediate);
+        }
     };
     auto restore = [&] {
-        jit.pop(jit.immediate());
-        jit.pop(jit.immediate());
-        restoreCallback(jit, registers);
+        if (isX86_64()) {
+            jit.pop(jit.immediate());
+            jit.pop(jit.immediate());
+            restoreCallback(jit, registers);
+        } else {
+            jit.move(immediate, jit.immediate());
+            restoreCallback(jit, registers);
+        }
     };
-    auto loadDistances = [&](GPRReg distances) { jit.load64(Address(CCallHelpers::stackPointerRegister, wordsBelowDistances * sizeof(CPURegister)), distances); };
-    auto loadDistancesInFrame = [&](GPRReg distances, size_t) { jit.load64(Address(GPRInfo::callFrameRegister, (1 + wordsBelowDistances) * sizeof(CPURegister)), distances); };
-#else
-    const GPRReg immediate = registers.scratchOfMethodWord;
-    auto save = [&] {
-        saveCallback(jit, registers);
-        jit.move(jit.immediate(), immediate);
+    auto loadDistances = [&](GPRReg distances) {
+        if (isX86_64())
+            jit.load64(Address(CCallHelpers::stackPointerRegister, wordsBelowDistances * sizeof(CPURegister)), distances);
+        else
+            jit.move(registers.distance, distances);
     };
-    auto restore = [&] {
-        jit.move(immediate, jit.immediate());
-        restoreCallback(jit, registers);
+    auto loadDistancesInFrame = [&](GPRReg distances, size_t) {
+        if (isX86_64())
+            jit.load64(Address(GPRInfo::callFrameRegister, (1 + wordsBelowDistances) * sizeof(CPURegister)), distances);
+        else
+            jit.move(registers.distance, distances);
     };
-    auto loadDistances = [&](GPRReg distances) { jit.move(registers.distance, distances); };
-    auto loadDistancesInFrame = [&](GPRReg distances, size_t) { jit.move(registers.distance, distances); };
-#endif
     CallbackExits exits;
     const ArrayCheck check = checkArray(jit, registers, exits);
     save();
@@ -1477,11 +1483,9 @@ void generateSearchFieldPairs(StubAssembler& jit)
         jit.branchDouble(condition, number, otherNumber).linkTo(coldTest.passed, &jit);
         jit.jump().linkTo(coldTest.failed, &jit);
     }
-#if CPU(X86_64)
-    const std::initializer_list<GPRReg> kept { thisGPR, registers.place, placeOfSecond, registers.flags, registers.end, registers.cursor };
-#else
-    const std::initializer_list<GPRReg> kept { registers.callback, registers.flags, immediate };
-#endif
+    const std::initializer_list<GPRReg> keptOnX86_64 { thisGPR, registers.place, placeOfSecond, registers.flags, registers.end, registers.cursor };
+    const std::initializer_list<GPRReg> keptOnARM64 { registers.callback, registers.flags, immediate };
+    const auto kept = isX86_64() ? keptOnX86_64 : keptOnARM64;
     reader.emitColdParts(exits.bailouts, kept, loadDistancesInFrame, [&] { jit.emitFunctionPrologue(); }, [&] { jit.emitFunctionEpilogueWithEmptyFrame(); });
     checkOtherArray(jit, registers, check, CallbackSource::Field, false, exits);
     exits.bailouts.link(&jit);
@@ -1499,21 +1503,20 @@ void generateFoldArray(StubAssembler& jit)
     const CallbackRegisters registers = CallbackRegisters::allocate(jit);
     const FPRReg number = jit.allocateScratch(FPRInfo::fpRegT0);
     const FPRReg operand = jit.allocateScratch(FPRInfo::fpRegT1);
-#if CPU(X86_64)
-    const GPRReg sum = registers.operand;
+    const GPRReg sum = isX86_64() ? registers.operand : jit.allocateScratch(StubRegister::T15);
     auto saveOperand = [&] {
-        jit.push(registers.operand);
-        jit.push(registers.operand);
+        if (isX86_64()) {
+            jit.push(registers.operand);
+            jit.push(registers.operand);
+        } else
+            jit.move(registers.operand, sum);
     };
     auto restoreOperand = [&] {
-        jit.pop(registers.operand);
-        jit.pop(registers.operand);
+        if (isX86_64()) {
+            jit.pop(registers.operand);
+            jit.pop(registers.operand);
+        }
     };
-#else
-    const GPRReg sum = jit.allocateScratch(StubRegister::T15);
-    auto saveOperand = [&] { jit.move(registers.operand, sum); };
-    auto restoreOperand = [] { };
-#endif
     const GPRReg value = registers.value;
     CallbackExits exits;
     const ArrayCheck check = checkArray(jit, registers, exits);
@@ -1648,9 +1651,8 @@ void generateFoldArray(StubAssembler& jit)
     }
 
     auto returnValue = [&] {
-#if CPU(X86_64)
-        jit.addPtr(TrustedImm32(4 * sizeof(CPURegister)), CCallHelpers::stackPointerRegister);
-#endif
+        if (isX86_64())
+            jit.addPtr(TrustedImm32(4 * sizeof(CPURegister)), CCallHelpers::stackPointerRegister);
         jit.move(value, jit.result());
         jit.returnToCaller();
     };
@@ -1667,11 +1669,9 @@ void generateFoldArray(StubAssembler& jit)
     jit.boxDouble(operand, value);
     returnValue();
 
-#if CPU(X86_64)
-    const std::initializer_list<GPRReg> kept { thisGPR, registers.place, registers.flags, sum, registers.end, registers.cursor, jit.immediate() };
-#else
-    const std::initializer_list<GPRReg> kept { registers.callback, registers.flags, sum, jit.immediate() };
-#endif
+    const std::initializer_list<GPRReg> keptOnX86_64 { thisGPR, registers.place, registers.flags, sum, registers.end, registers.cursor, jit.immediate() };
+    const std::initializer_list<GPRReg> keptOnARM64 { registers.callback, registers.flags, sum, jit.immediate() };
+    const auto kept = isX86_64() ? keptOnX86_64 : keptOnARM64;
     emitFramelessColdParts(jit, registers, coldPartsOfIntegers, exits.bailouts, kept, [] { }, [] { });
     emitFramelessColdParts(jit, registers, coldPartsOfNumbers, exits.bailouts, kept, [&] { jit.moveDoubleTo64(number, sum); }, [&] { jit.move64ToDouble(sum, number); });
     exits.bailouts.link(&jit);
@@ -1819,17 +1819,13 @@ void generateMapArrayToField(StubAssembler& jit)
         isDone.link(&jit);
         jit.move(made, registers.value);
         Jump isMade = jit.jump();
-#if CPU(X86_64)
-        const std::initializer_list<GPRReg> kept { made, registers.place, elements, registers.end, registers.cursor };
-#else
-        const std::initializer_list<GPRReg> kept { made };
-#endif
+        const std::initializer_list<GPRReg> keptOnX86_64 { made, registers.place, elements, registers.end, registers.cursor };
+        const std::initializer_list<GPRReg> keptOnARM64 { made };
+        const auto kept = isX86_64() ? keptOnX86_64 : keptOnARM64;
         auto loadDistance = [&](GPRReg distance, size_t bytesBelow) { loadPreservedDistance(jit, preserved, distance, bytesBelow); };
-#if CPU(X86_64)
-        const std::initializer_list<GPRReg> keptWhereNested { made, registers.place, registers.flags, elements, registers.end, registers.cursor };
-#else
-        const std::initializer_list<GPRReg> keptWhereNested { made, registers.flags };
-#endif
+        const std::initializer_list<GPRReg> keptWhereNestedOnX86_64 { made, registers.place, registers.flags, elements, registers.end, registers.cursor };
+        const std::initializer_list<GPRReg> keptWhereNestedOnARM64 { made, registers.flags };
+        const auto keptWhereNested = isX86_64() ? keptWhereNestedOnX86_64 : keptWhereNestedOnARM64;
         if (isNested)
             reader.emitColdParts(exits.bailouts, keptWhereNested, loadDistance, [] { }, [] { });
         emitColdParts(jit, registers, coldParts, exits.bailouts, kept, loadDistance, [] { });
@@ -1919,11 +1915,9 @@ void generateMapArrayToTest(StubAssembler& jit)
         isDone.link(&jit);
         jit.move(made, value);
         Jump isMade = jit.jump();
-#if CPU(X86_64)
-        const std::initializer_list<GPRReg> kept { made, registers.place, elements, registers.operand, registers.end, registers.cursor, negation };
-#else
-        const std::initializer_list<GPRReg> kept { made, elements, negation };
-#endif
+        const std::initializer_list<GPRReg> keptOnX86_64 { made, registers.place, elements, registers.operand, registers.end, registers.cursor, negation };
+        const std::initializer_list<GPRReg> keptOnARM64 { made, elements, negation };
+        const auto kept = isX86_64() ? keptOnX86_64 : keptOnARM64;
         emitColdParts(jit, registers, coldParts, exits.bailouts, kept, [&](GPRReg distance, size_t bytesBelow) { loadPreservedDistance(jit, preserved, distance, bytesBelow); }, restoreNumbers);
         tester.emitColdTests(exits.bailouts);
         exits.bailouts.link(&jit);
@@ -2084,11 +2078,9 @@ void generateMapArrayToNumber(StubAssembler& jit)
             isDone.link(&jit);
             jit.move(made, value);
             Jump hasArray = jit.jump();
-#if CPU(X86_64)
-            const std::initializer_list<GPRReg> kept { made, registers.place, elements, registers.operand, registers.end, registers.cursor };
-#else
-            const std::initializer_list<GPRReg> kept { elements };
-#endif
+            const std::initializer_list<GPRReg> keptOnX86_64 { made, registers.place, elements, registers.operand, registers.end, registers.cursor };
+            const std::initializer_list<GPRReg> keptOnARM64 { elements };
+            const auto kept = isX86_64() ? keptOnX86_64 : keptOnARM64;
             emitColdParts(jit, registers, coldParts, exits.bailouts, kept, [&](GPRReg distance, size_t bytesBelow) { loadPreservedDistance(jit, preserved, distance, bytesBelow); }, unboxOperand);
             exits.bailouts.link(&jit);
             jit.move(TrustedImm32(0), value);
@@ -2212,11 +2204,9 @@ void generateMapFieldPairs(StubAssembler& jit)
         isDone.link(&jit);
         jit.move(made, value);
         Jump hasArray = jit.jump();
-#if CPU(X86_64)
-        const std::initializer_list<GPRReg> kept { made, registers.place, placeOfSecond, elements, registers.end, registers.cursor };
-#else
-        const std::initializer_list<GPRReg> kept { elements };
-#endif
+        const std::initializer_list<GPRReg> keptOnX86_64 { made, registers.place, placeOfSecond, elements, registers.end, registers.cursor };
+        const std::initializer_list<GPRReg> keptOnARM64 { elements };
+        const auto kept = isX86_64() ? keptOnX86_64 : keptOnARM64;
         reader.emitColdParts(exits.bailouts, kept, [&](GPRReg distances, size_t bytesBelow) { loadPreservedDistance(jit, preserved, distances, bytesBelow); }, [] { }, [] { });
         exits.bailouts.link(&jit);
         jit.move(TrustedImm32(0), value);
@@ -2242,42 +2232,56 @@ void generateFoldFieldPairs(StubAssembler& jit)
     const GPRReg second = gprOf(StubRegister::T9);
     const GPRReg value = registers.value;
     RELEASE_ASSERT(second == jit.immediate());
-#if CPU(X86_64)
-    const GPRReg sum = registers.operand;
-    const GPRReg placeOfSecond = registers.flags;
-    constexpr size_t wordsBelowDistances = 3;
+    GPRReg sum = InvalidGPRReg;
+    GPRReg placeOfSecond = InvalidGPRReg;
+    size_t wordsBelowDistances = 0;
+    GPRReg immediate = InvalidGPRReg;
+    if (isX86_64()) {
+        sum = registers.operand;
+        placeOfSecond = registers.flags;
+        wordsBelowDistances = 3;
+    } else {
+        sum = jit.allocateScratch(StubRegister::T15);
+        placeOfSecond = registers.methodWord;
+        immediate = registers.scratchOfMethodWord;
+    }
     auto save = [&] {
-        jit.push(registers.operand);
-        jit.push(registers.operand);
-        saveCallback(jit, registers);
-        jit.push(jit.immediate());
-        jit.push(registers.flags);
+        if (isX86_64()) {
+            jit.push(registers.operand);
+            jit.push(registers.operand);
+            saveCallback(jit, registers);
+            jit.push(jit.immediate());
+            jit.push(registers.flags);
+        } else {
+            jit.move(registers.operand, sum);
+            saveCallback(jit, registers);
+            jit.move(jit.immediate(), immediate);
+        }
     };
     auto restore = [&] {
-        jit.pop(registers.flags);
-        jit.pop(jit.immediate());
-        restoreCallback(jit, registers);
-        jit.pop(registers.operand);
-        jit.pop(registers.operand);
+        if (isX86_64()) {
+            jit.pop(registers.flags);
+            jit.pop(jit.immediate());
+            restoreCallback(jit, registers);
+            jit.pop(registers.operand);
+            jit.pop(registers.operand);
+        } else {
+            jit.move(immediate, jit.immediate());
+            restoreCallback(jit, registers);
+        }
     };
-    auto loadDistances = [&](GPRReg distances) { jit.load64(Address(CCallHelpers::stackPointerRegister, wordsBelowDistances * sizeof(CPURegister)), distances); };
-    auto loadDistancesInFrame = [&](GPRReg distances, size_t) { jit.load64(Address(GPRInfo::callFrameRegister, (1 + wordsBelowDistances) * sizeof(CPURegister)), distances); };
-#else
-    const GPRReg sum = jit.allocateScratch(StubRegister::T15);
-    const GPRReg placeOfSecond = registers.methodWord;
-    const GPRReg immediate = registers.scratchOfMethodWord;
-    auto save = [&] {
-        jit.move(registers.operand, sum);
-        saveCallback(jit, registers);
-        jit.move(jit.immediate(), immediate);
+    auto loadDistances = [&](GPRReg distances) {
+        if (isX86_64())
+            jit.load64(Address(CCallHelpers::stackPointerRegister, wordsBelowDistances * sizeof(CPURegister)), distances);
+        else
+            jit.move(registers.distance, distances);
     };
-    auto restore = [&] {
-        jit.move(immediate, jit.immediate());
-        restoreCallback(jit, registers);
+    auto loadDistancesInFrame = [&](GPRReg distances, size_t) {
+        if (isX86_64())
+            jit.load64(Address(GPRInfo::callFrameRegister, (1 + wordsBelowDistances) * sizeof(CPURegister)), distances);
+        else
+            jit.move(registers.distance, distances);
     };
-    auto loadDistances = [&](GPRReg distances) { jit.move(registers.distance, distances); };
-    auto loadDistancesInFrame = [&](GPRReg distances, size_t) { jit.move(registers.distance, distances); };
-#endif
     CallbackExits exits;
     const ArrayCheck check = checkArray(jit, registers, exits);
     save();
@@ -2375,11 +2379,9 @@ void generateFoldFieldPairs(StubAssembler& jit)
     jit.boxDouble(addend, value);
     returnValue();
 
-#if CPU(X86_64)
-    const std::initializer_list<GPRReg> kept { thisGPR, registers.place, placeOfSecond, sum, registers.end, registers.cursor };
-#else
-    const std::initializer_list<GPRReg> kept { registers.callback, registers.flags, sum, placeOfSecond, immediate };
-#endif
+    const std::initializer_list<GPRReg> keptOnX86_64 { thisGPR, registers.place, placeOfSecond, sum, registers.end, registers.cursor };
+    const std::initializer_list<GPRReg> keptOnARM64 { registers.callback, registers.flags, sum, placeOfSecond, immediate };
+    const auto kept = isX86_64() ? keptOnX86_64 : keptOnARM64;
     auto enter = [&] { jit.emitFunctionPrologue(); };
     auto leave = [&] { jit.emitFunctionEpilogueWithEmptyFrame(); };
     reader.useColdParts(coldPartsOfIntegers);
@@ -2544,11 +2546,9 @@ void generateFilterArray(StubAssembler& jit)
             jit.move(made, registers.value);
             JumpList hasArray;
             hasArray.append(jit.jump());
-#if CPU(X86_64)
-            const std::initializer_list<GPRReg> keptAtSite { thisGPR, registers.place, registers.flags, registers.operand, registers.end, registers.cursor, count };
-#else
-            const std::initializer_list<GPRReg> keptAtSite { registers.flags, count };
-#endif
+            const std::initializer_list<GPRReg> keptAtSiteOnX86_64 { thisGPR, registers.place, registers.flags, registers.operand, registers.end, registers.cursor, count };
+            const std::initializer_list<GPRReg> keptAtSiteOnARM64 { registers.flags, count };
+            const auto keptAtSite = isX86_64() ? keptAtSiteOnX86_64 : keptAtSiteOnARM64;
             auto restoreNumbers = [&] {
                 if (tester.keepsBound())
                     tester.prepareBound();
@@ -2572,11 +2572,9 @@ void generateFilterArray(StubAssembler& jit)
                     isOfIntegers.link(&jit);
                 takeCollectedElements(jit, registers, elements, count);
                 hasArray.append(jit.jump());
-#if CPU(X86_64)
-                const std::initializer_list<GPRReg> keptOfShort { thisGPR, registers.place, registers.flags, registers.operand, registers.end, registers.cursor };
-#else
-                const std::initializer_list<GPRReg> keptOfShort { thisGPR, registers.flags };
-#endif
+                const std::initializer_list<GPRReg> keptOfShortOnX86_64 { thisGPR, registers.place, registers.flags, registers.operand, registers.end, registers.cursor };
+                const std::initializer_list<GPRReg> keptOfShortOnARM64 { thisGPR, registers.flags };
+                const auto keptOfShort = isX86_64() ? keptOfShortOnX86_64 : keptOfShortOnARM64;
                 emitColdParts(jit, registers, coldPartsOfShort, bailoutsOfShort, keptOfShort, [&](GPRReg distance, size_t bytesBelow) { loadPreservedDistance(jit, preserved, distance, bytesBelow + bytesOnStack); }, restoreNumbers);
                 bailoutsOfShort.link(&jit);
                 jit.addPtr(TrustedImm32(bytesOnStack), CCallHelpers::stackPointerRegister);
@@ -2695,11 +2693,9 @@ void generateFilterFieldPairs(StubAssembler& jit)
             jit.branchDouble(condition, number, otherNumber).linkTo(coldTest.passed, &jit);
             jit.jump().linkTo(coldTest.failed, &jit);
         }
-#if CPU(X86_64)
-        const std::initializer_list<GPRReg> kept { elements, registers.place, placeOfSecond, registers.flags, registers.end, registers.cursor };
-#else
-        const std::initializer_list<GPRReg> kept { elements, registers.flags };
-#endif
+        const std::initializer_list<GPRReg> keptOnX86_64 { elements, registers.place, placeOfSecond, registers.flags, registers.end, registers.cursor };
+        const std::initializer_list<GPRReg> keptOnARM64 { elements, registers.flags };
+        const auto kept = isX86_64() ? keptOnX86_64 : keptOnARM64;
         reader.emitColdParts(exits.bailouts, kept, loadDistances, [] { }, [] { });
         exits.bailouts.link(&jit);
         jit.addPtr(TrustedImm32(bytesOnStack), CCallHelpers::stackPointerRegister);

@@ -30,6 +30,8 @@
 
 #include <wtf/NeverDestroyed.h>
 
+#include "TargetCPUBegin.h"
+
 namespace JSC::Wasm {
 
 const JSCallingConvention& jsCallingConvention()
@@ -37,7 +39,7 @@ const JSCallingConvention& jsCallingConvention()
     static LazyNeverDestroyed<JSCallingConvention> staticJSCallingConvention;
     static std::once_flag staticJSCCallingConventionFlag;
     std::call_once(staticJSCCallingConventionFlag, [] () {
-        staticJSCallingConvention.construct(Vector<GPRReg>(), Vector<FPRReg>(), RegisterSet::calleeSaveRegisters());
+        staticJSCallingConvention.construct(Vector<GPRReg>(), Vector<FPRReg>(), GPRInfo::returnValueGPR, RegisterSet::calleeSaveRegisters());
     });
 
     return staticJSCallingConvention;
@@ -61,7 +63,7 @@ const WasmCallingConvention& wasmCallingConvention()
         RegisterSet scratch = RegisterSet::allGPRs();
         scratch.exclude(RegisterSet::vmCalleeSaveRegisters().includeWholeRegisterWidth());
         scratch.exclude(RegisterSet::macroClobberedGPRs());
-        scratch.exclude(RegisterSet::reservedHardwareRegisters());
+        scratch.exclude(RegisterSet::reservedHardwareRegisters(layoutOfThisRuntime));
         scratch.exclude(RegisterSet::stackRegisters());
         for (GPRReg gpr : gprArgumentRegisters) {
             scratch.remove(gpr);
@@ -73,6 +75,11 @@ const WasmCallingConvention& wasmCallingConvention()
 
         // Need at least one JSValue and an additional GPR
         RELEASE_ASSERT(scratchGPRs.size() >= 2);
+        // The list serves every operating system that we compile for, and they differ in the registers they reserve.
+        scratchGPRs.shrink(2);
+#if CPU(ARM64)
+        RELEASE_ASSERT(!scratchGPRs.contains(ARM64Registers::x18));
+#endif
 
         staticWasmCallingConvention.construct(WTF::move(gprArgumentRegisters), WTF::move(fprArgumentRegisters), WTF::move(scratchGPRs), RegisterSet::calleeSaveRegisters());
     });
@@ -81,5 +88,7 @@ const WasmCallingConvention& wasmCallingConvention()
 }
 
 } // namespace JSC::Wasm
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(B3_JIT)

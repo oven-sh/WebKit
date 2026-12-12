@@ -57,12 +57,16 @@ uint64_t savedCalleeSaveBits(const Code& code)
     return result;
 }
 
-bool isIncomingArgumentAddress(const Arg& arg)
+static ALWAYS_INLINE bool isIncomingArgumentAddress(const Arg& arg, Tmp framePointer)
 {
-    const Tmp framePointer(GPRInfo::callFrameRegister);
     return (arg.isAddr() || (arg.isIndex() && arg.index() != framePointer))
         && arg.base() == framePointer
         && arg.offset() >= static_cast<Value::OffsetType>(sizeof(CallerFrameAndPC));
+}
+
+bool isIncomingArgumentAddress(const Arg& arg)
+{
+    return isIncomingArgumentAddress(arg, Tmp(B3Target::callFrameRegister()));
 }
 
 bool writesMemoryOutsideFrame(Inst& inst)
@@ -88,13 +92,14 @@ FrameNeeds frameNeedsOf(Inst& inst, uint64_t savedCalleeSaves)
 
     result.needsFrame = inst.needsFrame();
     bool isPatch = inst.kind.opcode == Patch;
+    const Tmp framePointer { B3Target::callFrameRegister() };
+    const Tmp stackPointer { B3Target::stackPointerRegister() };
     auto addNeedsOf = [&](Tmp tmp) {
         if (!tmp.isReg())
             return;
-        Reg reg = tmp.reg();
-        if (reg == Reg(GPRInfo::callFrameRegister) || (savedCalleeSaves & bitOf(reg)))
+        if (tmp == framePointer || (savedCalleeSaves & bitOf(tmp.reg())))
             result.needsFrame = true;
-        else if (reg == Reg(MacroAssembler::stackPointerRegister))
+        else if (tmp == stackPointer)
             result.namesStackPointer = true;
     };
     for (Arg& arg : inst.args()) {
@@ -102,7 +107,7 @@ FrameNeeds frameNeedsOf(Inst& inst, uint64_t savedCalleeSaves)
             result.needsFrame = true;
             continue;
         }
-        if (!isPatch && isIncomingArgumentAddress(arg)) {
+        if (!isPatch && isIncomingArgumentAddress(arg, framePointer)) {
             result.addressesIncomingArguments = true;
             if (arg.isIndex())
                 addNeedsOf(arg.index());

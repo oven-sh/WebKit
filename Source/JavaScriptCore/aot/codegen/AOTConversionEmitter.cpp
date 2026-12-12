@@ -491,23 +491,23 @@ Boxed ConversionEmitter::boxNumber(Operand number)
         }, Machine::EdgeClass::Unlikely);
     }
 
-#if CPU(ARM64)
-    if (convertsWithJavaScriptSemantics()) {
-        Integer exact = exactInt32OrAllOnes(value);
-        if (m_boxesWholeNumber) {
-            return selectByBranch<Boxed>(lessThan(exact, integer(0)), [&] {
-                return boxDouble(value);
-            }, [&] {
+    if (isARM64()) {
+        if (convertsWithJavaScriptSemantics()) {
+            Integer exact = exactInt32OrAllOnes(value);
+            if (m_boxesWholeNumber) {
+                return selectByBranch<Boxed>(lessThan(exact, integer(0)), [&] {
+                    return boxDouble(value);
+                }, [&] {
+                    return boxInt32(low32(exact));
+                }, Machine::EdgeClass::Unlikely);
+            }
+            return selectByBranch<Boxed>(greaterThanOrEqual(exact, integer(0)), [&] {
                 return boxInt32(low32(exact));
-            }, Machine::EdgeClass::Unlikely);
+            }, [&] {
+                return boxDouble(value);
+            });
         }
-        return selectByBranch<Boxed>(greaterThanOrEqual(exact, integer(0)), [&] {
-            return boxInt32(low32(exact));
-        }, [&] {
-            return boxDouble(value);
-        });
     }
-#endif
 
     Word32 low = truncateToWord(value);
     if (isARM64() && m_boxesNumbersInLoop) {
@@ -538,13 +538,13 @@ Word32 ConversionEmitter::int32OrElse(Number value, LBasicBlock isNoInt32)
 {
     if (std::optional<Word32> converted = convertedInt32Of(value))
         return *converted;
-#if CPU(ARM64)
-    if (convertsWithJavaScriptSemantics()) {
-        Integer exact = exactInt32OrAllOnes(value);
-        branchUnless(greaterThanOrEqual(exact, integer(0)), isNoInt32);
-        return low32(exact);
+    if (isARM64()) {
+        if (convertsWithJavaScriptSemantics()) {
+            Integer exact = exactInt32OrAllOnes(value);
+            branchUnless(greaterThanOrEqual(exact, integer(0)), isNoInt32);
+            return low32(exact);
+        }
     }
-#endif
     Word32 low = truncateToWord(value);
     branchUnless(equal(bitsOf(toNumber(low)), bitsOf(value)), isNoInt32);
     return low;
@@ -635,14 +635,13 @@ Integer ConversionEmitter::toInteger(Number value)
         return *found;
     return Integer(conversionInRegisters(m_out, Machine::Int64, value, truncationToInt64(0), [](CCallHelpers& jit, const Machine::PatchParameters& params) {
         jit.truncateDoubleToInt64(params[1].fpr(), params[0].gpr());
-#if CPU(ARM64)
-        jit.m_assembler.cmn<64>(params[0].gpr(), UInt12(1));
-        jit.m_assembler.cinc<64>(params[0].gpr(), params[0].gpr(), ARM64Assembler::ConditionVS);
-#endif
+        if (isARM64()) {
+            jit.arm64Assembler().cmn<64>(params[0].gpr(), UInt12(1));
+            jit.arm64Assembler().cinc<64>(params[0].gpr(), params[0].gpr(), ARM64Assembler::ConditionVS);
+        }
     }));
 }
 
-#if CPU(ARM64)
 bool ConversionEmitter::convertsWithJavaScriptSemantics()
 {
     return MacroAssembler::supportsDoubleToInt32ConversionUsingJavaScriptSemantics(build().targetFeatures());
@@ -652,10 +651,9 @@ Integer ConversionEmitter::exactInt32OrAllOnes(Number value)
 {
     return Integer(conversionInRegisters(m_out, Machine::Int64, value, pureFunction(PureOperation::ExactInt32, 0, true), [](CCallHelpers& jit, const Machine::PatchParameters& params) {
         jit.convertDoubleToInt32UsingJavaScriptSemantics(params[1].fpr(), params[0].gpr());
-        jit.m_assembler.csinv<64>(params[0].gpr(), params[0].gpr(), ARM64Registers::zr, ARM64Assembler::ConditionEQ);
+        jit.arm64Assembler().csinv<64>(params[0].gpr(), params[0].gpr(), ARM64Registers::zr, ARM64Assembler::ConditionEQ);
     }));
 }
-#endif
 
 Word32 ConversionEmitter::truncateToWord(Number value)
 {
@@ -671,15 +669,14 @@ Word32 ConversionEmitter::truncateToWord(Number value)
 
 Integer ConversionEmitter::truncateUnchecked(Number value)
 {
-#if CPU(ARM64)
-    if (std::optional<Integer> found = findTruncation(value))
-        return *found;
-    return Integer(conversionInRegisters(m_out, Machine::Int64, value, truncationToInt64(1), [](CCallHelpers& jit, const Machine::PatchParameters& params) {
-        jit.truncateDoubleToInt64(params[1].fpr(), params[0].gpr());
-    }));
-#else
-    return toInteger(value);
-#endif
+    if (isARM64()) {
+        if (std::optional<Integer> found = findTruncation(value))
+            return *found;
+        return Integer(conversionInRegisters(m_out, Machine::Int64, value, truncationToInt64(1), [](CCallHelpers& jit, const Machine::PatchParameters& params) {
+            jit.truncateDoubleToInt64(params[1].fpr(), params[0].gpr());
+        }));
+    } else
+        return toInteger(value);
 }
 
 static constexpr Range integersNeverRounded { -(1ll << 51), 1ll << 51 };
@@ -1164,13 +1161,13 @@ Word32 ConversionEmitter::bitsOfTag(Boxed value)
 
 Word32 ConversionEmitter::toInt32OfAnyNumber(Number value, BitsOfInt32 bits)
 {
-#if CPU(ARM64)
-    if (MacroAssembler::supportsDoubleToInt32ConversionUsingJavaScriptSemantics(build().targetFeatures())) {
-        return Word32(conversionInRegisters(m_out, Machine::Int32, value, pureFunction(PureOperation::ToInt32, 0, true), [](CCallHelpers& jit, const Machine::PatchParameters& params) {
-            jit.convertDoubleToInt32UsingJavaScriptSemantics(params[1].fpr(), params[0].gpr());
-        }));
+    if (isARM64()) {
+        if (MacroAssembler::supportsDoubleToInt32ConversionUsingJavaScriptSemantics(build().targetFeatures())) {
+            return Word32(conversionInRegisters(m_out, Machine::Int32, value, pureFunction(PureOperation::ToInt32, 0, true), [](CCallHelpers& jit, const Machine::PatchParameters& params) {
+                jit.convertDoubleToInt32UsingJavaScriptSemantics(params[1].fpr(), params[0].gpr());
+            }));
+        }
     }
-#endif
     if (bits == BitsOfInt32::Lowest)
         return low32(toInteger(value));
     Integer truncated = truncateUnchecked(value);

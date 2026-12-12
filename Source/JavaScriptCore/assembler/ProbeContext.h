@@ -30,6 +30,11 @@
 #include <wtf/Platform.h>
 #include <wtf/TZoneMalloc.h>
 
+#if !JSC_COMPILES_FOR_THIS_CPU
+#include "MacroAssemblerARM64.h"
+#include "MacroAssemblerX86_64.h"
+#endif
+
 #if ENABLE(ASSEMBLER)
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -37,14 +42,24 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC {
 namespace Probe {
 
-struct CPUState {
-    using RegisterID = MacroAssembler::RegisterID;
-    using SPRegisterID = MacroAssembler::SPRegisterID;
-    using FPRegisterID = MacroAssembler::FPRegisterID;
+#if CPU(ARM64E)
+using MacroAssemblerOfProbes = MacroAssemblerARM64E;
+#elif CPU(ARM64)
+using MacroAssemblerOfProbes = MacroAssemblerARM64;
+#elif CPU(X86_64)
+using MacroAssemblerOfProbes = MacroAssemblerX86_64;
+#elif CPU(RISCV64)
+using MacroAssemblerOfProbes = MacroAssemblerRISCV64;
+#endif
 
-    static ASCIILiteral gprName(RegisterID id) { return MacroAssembler::gprName(id); }
-    static ASCIILiteral sprName(SPRegisterID id) { return MacroAssembler::sprName(id); }
-    static ASCIILiteral fprName(FPRegisterID id) { return MacroAssembler::fprName(id); }
+struct CPUState {
+    using RegisterID = MacroAssemblerOfProbes::RegisterID;
+    using SPRegisterID = MacroAssemblerOfProbes::SPRegisterID;
+    using FPRegisterID = MacroAssemblerOfProbes::FPRegisterID;
+
+    static ASCIILiteral gprName(RegisterID id) { return MacroAssemblerOfProbes::gprName(id); }
+    static ASCIILiteral sprName(SPRegisterID id) { return MacroAssemblerOfProbes::sprName(id); }
+    static ASCIILiteral fprName(FPRegisterID id) { return MacroAssemblerOfProbes::fprName(id); }
     inline UCPURegister& gpr(RegisterID);
     inline UCPURegister& spr(SPRegisterID);
     inline double& fpr(FPRegisterID);
@@ -63,33 +78,33 @@ struct CPUState {
     template<typename T> T fp() const;
     template<typename T> T sp() const;
 
-    UCPURegister gprs[MacroAssembler::numberOfRegisters()];
-    UCPURegister sprs[MacroAssembler::numberOfSPRegisters()];
+    UCPURegister gprs[MacroAssemblerOfProbes::numberOfRegisters()];
+    UCPURegister sprs[MacroAssemblerOfProbes::numberOfSPRegisters()];
     struct {
 #if CPU(X86_64) || CPU(ARM64)
         // These platforms always save vector-width FPRs
-        v128_t vectors[MacroAssembler::numberOfFPRegisters()] = { };
+        v128_t vectors[MacroAssemblerOfProbes::numberOfFPRegisters()] = { };
 #else
-        double fprs[MacroAssembler::numberOfFPRegisters()];
+        double fprs[MacroAssemblerOfProbes::numberOfFPRegisters()];
 #endif
     } fprs;
 };
 
 inline UCPURegister& CPUState::gpr(RegisterID id)
 {
-    ASSERT(id >= MacroAssembler::firstRegister() && id <= MacroAssembler::lastRegister());
+    ASSERT(id >= MacroAssemblerOfProbes::firstRegister() && id <= MacroAssemblerOfProbes::lastRegister());
     return gprs[id];
 }
 
 inline UCPURegister& CPUState::spr(SPRegisterID id)
 {
-    ASSERT(id >= MacroAssembler::firstSPRegister() && id <= MacroAssembler::lastSPRegister());
+    ASSERT(id >= MacroAssemblerOfProbes::firstSPRegister() && id <= MacroAssemblerOfProbes::lastSPRegister());
     return sprs[id];
 }
 
 inline double& CPUState::fpr(FPRegisterID id)
 {
-    ASSERT(id >= MacroAssembler::firstFPRegister() && id <= MacroAssembler::lastFPRegister());
+    ASSERT(id >= MacroAssemblerOfProbes::firstFPRegister() && id <= MacroAssemblerOfProbes::lastFPRegister());
 #if CPU(X86_64) || CPU(ARM64)
     return fprs.vectors[id].f64x2[0];
 #else
@@ -100,7 +115,7 @@ inline double& CPUState::fpr(FPRegisterID id)
 #if CPU(X86_64) || CPU(ARM64)
 inline v128_t& CPUState::vector(FPRegisterID id)
 {
-    ASSERT(id >= MacroAssembler::firstFPRegister() && id <= MacroAssembler::lastFPRegister());
+    ASSERT(id >= MacroAssemblerOfProbes::firstFPRegister() && id <= MacroAssemblerOfProbes::lastFPRegister());
     return fprs.vectors[id];
 }
 #endif
@@ -214,9 +229,9 @@ struct State {
 class Context {
     WTF_MAKE_TZONE_NON_HEAP_ALLOCATABLE(Context);
 public:
-    using RegisterID = MacroAssembler::RegisterID;
-    using SPRegisterID = MacroAssembler::SPRegisterID;
-    using FPRegisterID = MacroAssembler::FPRegisterID;
+    using RegisterID = MacroAssemblerOfProbes::RegisterID;
+    using SPRegisterID = MacroAssemblerOfProbes::SPRegisterID;
+    using FPRegisterID = MacroAssemblerOfProbes::FPRegisterID;
 
     Context(State* state)
         : cpu(state->cpu)

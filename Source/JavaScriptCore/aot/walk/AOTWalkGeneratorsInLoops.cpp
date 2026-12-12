@@ -36,7 +36,7 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
-static constexpr uint64_t mostInlineFramesOfGeneratorsInLoops = defaultLimitValue(LimitID::InlineFramesPerFunction, hostArchitecture());
+static constexpr uint64_t mostInlineFramesOfGeneratorsInLoops = defaultLimit(LimitID::InlineFramesPerFunction);
 
 static constexpr OpcodeSet opcodesThatBindGeneratorToItsFrame = opcodesWhere([](Opcode opcode) {
     return boundToOf(opcode) == BoundTo::Frame && !catchOpcodes.contains(opcode) && opcode != Opcode::Yield && opcode != Opcode::InitialYield;

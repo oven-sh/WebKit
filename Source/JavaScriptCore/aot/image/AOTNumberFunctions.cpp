@@ -29,7 +29,7 @@
 
 namespace JSC { namespace AOT {
 
-static_assert(defaultLimitValue(LimitID::ImageClosureFunctions, hostArchitecture()) < Number24::max);
+static_assert(defaultLimit(LimitID::ImageClosureFunctions) < Number24::max);
 
 namespace {
 

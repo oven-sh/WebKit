@@ -456,7 +456,7 @@ static bool hasStandIn(const RuntimeFunctionData& function)
     bool isHelperOfCompiler = std::ranges::any_of(function.implements, [](BuiltinID implemented) {
         return BuiltinTable::singleton().at(implemented).holder == Builtins::CompilerHelpers;
     });
-    return function.platforms.contains(targetOfThisBuild().platform) && !isHelperOfCompiler;
+    return function.platforms.contains(targetRuntime().platform) && !isHelperOfCompiler;
 }
 
 static String standInFunctionBody()

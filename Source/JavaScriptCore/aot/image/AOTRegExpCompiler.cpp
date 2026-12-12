@@ -31,14 +31,14 @@ static constexpr size_t regExpDataAlignment = 8;
 static constexpr unsigned maxRegExpPatternLengthWithCode = Typed::longestRegExpPatternWithCode;
 static constexpr PCRelativeReach reachOfRegExpTables = PCRelativeReach::Far;
 
-static void invalidateIfTempRegister([[maybe_unused]] CCallHelpers& jit, [[maybe_unused]] GPRReg reg)
+static void invalidateIfTempRegister(CCallHelpers& jit, GPRReg reg)
 {
-#if CPU(ARM64)
-    if (reg == MacroAssembler::dataTempRegister)
-        (void)jit.getCachedDataTempRegisterIDAndInvalidate();
-    else if (reg == MacroAssembler::memoryTempRegister)
-        (void)jit.getCachedMemoryTempRegisterIDAndInvalidate();
-#endif
+    if (isARM64()) {
+        if (reg == MacroAssembler::dataTempRegister)
+            (void)jit.getCachedDataTempRegisterIDAndInvalidate();
+        else if (reg == MacroAssembler::memoryTempRegister)
+            (void)jit.getCachedMemoryTempRegisterIDAndInvalidate();
+    }
 }
 
 static Yarr::JITFailureReason toJITFailureReason(LinkFailure failure)
@@ -55,7 +55,7 @@ static Yarr::JITFailureReason toJITFailureReason(LinkFailure failure)
 }
 
 ImageCodeAddressing::ImageCodeAddressing(ImageAssembler& jit, PCRelativeReach reachWithinBody, const AssemblerPolicy& policy, BuildContext* context)
-    : CodeAddressing(jit)
+    : m_jit(jit)
     , m_recorder(jit, policy)
     , m_reach(reachWithinBody)
     , m_context(context)
@@ -90,14 +90,11 @@ MacroAssembler::Jump ImageCodeAddressing::branchTestTableByte(MacroAssembler::Re
     GPRReg scratch = m_jit.scratchRegister();
     RELEASE_ASSERT(character != scratch);
     m_recorder.moveAddress(symbolFor(WTF::move(table)), scratch, reach);
-#if CPU(ARM64)
-    m_jit.load8(MacroAssembler::BaseIndex(scratch, character, MacroAssembler::TimesOne), scratch);
-    return m_jit.branchTest32(condition, scratch, MacroAssembler::TrustedImm32(1 << bit));
-#elif CPU(X86_64)
+    if (isARM64()) {
+        m_jit.load8(MacroAssembler::BaseIndex(scratch, character, MacroAssembler::TimesOne), scratch);
+        return m_jit.branchTest32(condition, scratch, MacroAssembler::TrustedImm32(1 << bit));
+    }
     return m_jit.branchTest8(condition, MacroAssembler::BaseIndex(scratch, character, MacroAssembler::TimesOne), MacroAssembler::TrustedImm32(1 << bit));
-#else
-#error "AOT images need a table test for this CPU."
-#endif
 }
 
 MacroAssembler::Jump ImageCodeAddressing::branchTestBuiltInClassTable(MacroAssembler::ResultCondition condition, GPRReg character, Yarr::CharacterClass::Table table)
@@ -148,7 +145,7 @@ bool ImageCodeAddressing::tryLoadConstant(uint64_t, GPRReg)
 
 void ImageCodeAddressing::callRoutine(const Yarr::SharedRoutine& routine)
 {
-    if (!Yarr::canGenerateSharedRoutine(routine)) {
+    if (!AOT_OF_TARGET_CPU(Yarr::canGenerateSharedRoutine)(routine)) {
         fail(Yarr::JITFailureReason::UnlistedSharedTable);
         return;
     }
@@ -228,12 +225,12 @@ CodeSymbol ImageCodeAddressing::symbolFor(RegExpSymbol&& symbol)
 
 RegExpCodeOrFailureReason compileSharedRoutine(const Yarr::SharedRoutine& routine, const AssemblerPolicy& policy, BuildContext* context)
 {
-    if (!Yarr::canGenerateSharedRoutine(routine))
+    if (!AOT_OF_TARGET_CPU(Yarr::canGenerateSharedRoutine)(routine))
         return makeUnexpected(Yarr::JITFailureReason::UnlistedSharedTable);
 
     ImageAssembler jit;
     ImageCodeAddressing addressing(jit, PCRelativeReach::Far, policy, context);
-    Yarr::generateSharedRoutine(jit, routine, addressing);
+    jit.withCCallHelpers([&](auto& helpers) { Yarr::generateSharedRoutine(helpers, routine, addressing); });
     auto code = addressing.takeCode();
     if (code) {
         bool callsSharedRoutine = (*code)->symbols.containsIf([](const RegExpSymbol& symbol) {
@@ -357,16 +354,16 @@ static RegExpCodeOrFailureReason generateRegExpCode(const RegExpCompilerInputs& 
         .remembersFailedSearches = &remembersFailedSearches,
     };
 
-    auto generated = Yarr::generateCode(request);
+    auto generated = AOT_OF_TARGET_CPU(Yarr::generateCode)(request);
     if (!generated)
         return makeUnexpected(generated.error());
 
-    RegExpCodeOrFailureReason code = static_cast<ImageCodeAddressing&>(generated->addressing()).takeCode();
+    RegExpCodeOrFailureReason code = static_cast<ImageCodeAddressing&>((*generated)->addressing()).takeCode();
     if (code) {
-        (*code)->hasElidedFrame = generated->hasElidedFrame();
+        (*code)->hasElidedFrame = (*generated)->hasElidedFrame();
         (*code)->isBitParallel = !!bitParallel;
-        (*code)->handsLongSearchesOver = generated->handsLongSearchesOver();
-        (*code)->analysisLimitHits = pattern.m_firstFollowSets.limitHits() + generated->classTableLimitHits();
+        (*code)->handsLongSearchesOver = (*generated)->handsLongSearchesOver();
+        (*code)->analysisLimitHits = pattern.m_firstFollowSets.limitHits() + (*generated)->classTableLimitHits();
     }
     return code;
 }

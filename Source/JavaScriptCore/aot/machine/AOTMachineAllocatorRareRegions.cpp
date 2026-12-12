@@ -16,12 +16,14 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static RegisterMask registerKeptAcrossSuspension()
 {
-    if constexpr (SavedFrame::preservedRegister != InvalidGPRReg)
-        return maskOf(Reg(SavedFrame::preservedRegister));
+    if constexpr (SavedFrame::preservedRegister.on(architecture) != InvalidGPRReg)
+        return maskOf(Reg(SavedFrame::preservedRegister.on(architecture)));
     else
         return 0;
 }
@@ -939,7 +941,9 @@ void Allocator::findGapsAheadOfLandingPads()
     }
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

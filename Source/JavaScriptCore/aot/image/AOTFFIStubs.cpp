@@ -42,11 +42,11 @@ FFIStubs generateFFIStubs(BuildContext& context)
     ImageAssembler jit;
     RelocationRecorder recorder(jit, context.assemblerPolicy());
     CCallHelpers::Label invoke = jit.label();
-    FFI::emitInvokeStub(jit);
-    auto moveContextAddress = [&](CCallHelpers&, GPRReg destination) {
+    jit.withCCallHelpers([](auto& helpers) { FFI::emitInvokeStub(helpers); });
+    auto moveContextAddress = [&](GPRReg destination) {
         recorder.moveAddress(callbackContextSymbol, destination, PCRelativeReach::Far);
     };
-    Vector<CCallHelpers::Label> entries = FFI::emitCallbackEntries(jit, numberOfCallbackEntries, moveContextAddress);
+    Vector<CCallHelpers::Label> entries = jit.withCCallHelpers([&](auto& helpers) { return FFI::emitCallbackEntries(helpers, numberOfCallbackEntries, moveContextAddress); });
 
     ImageLinkBuffer buffer(jit, LinkBuffer::Profile::Thunk);
     if (buffer.didFailToAllocate()) {
@@ -67,21 +67,21 @@ FFIStubs generateFFIStubs(BuildContext& context)
     }
 
     std::span<const uint8_t> code = buffer.bytes();
-    size_t contextOffset = roundUpToMultipleOf<imagePageSize>(code.size());
+    size_t contextOffset = roundUpToMultipleOf(targetRuntime().imagePageSize, code.size());
     auto offsetOf = [&](CCallHelpers::Label label) {
         return safeCast<uint32_t>(buffer.linkBuffer().offsetOf(label));
     };
 
     FFIStubs result;
-    result.codeAlignment = imagePageSize;
+    result.codeAlignment = targetRuntime().imagePageSize;
     result.callbackContextOffset = contextOffset;
-    result.callbackContextSize = imagePageSize;
-    result.code = Vector<uint8_t>(FillWith { }, contextOffset + imagePageSize, 0);
+    result.callbackContextSize = targetRuntime().imagePageSize;
+    result.code = Vector<uint8_t>(FillWith { }, contextOffset + targetRuntime().imagePageSize, 0);
     std::span<uint8_t> bytes = result.code.mutableSpan();
     memcpySpan(bytes, code);
     templates->fillWithBreakpoints(bytes.subspan(code.size(), contextOffset - code.size()));
 
-    FFI::StubDirectory directory { offsetOf(invoke), safeCast<uint32_t>(contextOffset), safeCast<uint32_t>(imagePageSize), numberOfCallbackEntries };
+    FFI::StubDirectory directory { offsetOf(invoke), safeCast<uint32_t>(contextOffset), safeCast<uint32_t>(targetRuntime().imagePageSize), numberOfCallbackEntries };
     Vector<uint32_t> entryOffsets = entries.map(offsetOf);
     result.directory.append(asByteSpan(directory));
     result.directory.append(asByteSpan(entryOffsets.span()));

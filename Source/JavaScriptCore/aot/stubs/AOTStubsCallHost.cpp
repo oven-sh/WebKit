@@ -61,8 +61,8 @@ StubSignature signatureOfCallDirectFunction(StubKey key)
     return signature;
 }
 
-static constexpr GPRReg directThisGPR = operationArgumentGPR(directThisArgumentIndex);
-static constexpr GPRReg directCalleeGPR = operationArgumentGPR(directCalleeArgumentIndex);
+static constexpr PerCPUGPR directThisGPR { operationArgumentGPR(directThisArgumentIndex) };
+static constexpr PerCPUGPR directCalleeGPR { operationArgumentGPR(directCalleeArgumentIndex) };
 
 void generateCallDirectFunction(StubAssembler& jit)
 {
@@ -88,13 +88,13 @@ void generateCallDirectFunction(StubAssembler& jit)
         jit.emitFunctionPrologue();
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), vm);
     GPRReg topCallFrame = form == DirectFunctionCall::WithHostFrame ? CCallHelpers::stackPointerRegister : GPRInfo::callFrameRegister;
-#if CPU(ARM64)
-    if (form == DirectFunctionCall::WithHostFrame) {
-        static_assert(noOverlap(gprOf(StubRegister::T10), gprOf(StubRegister::Operation), gprOf(stubImmediateRegister), operationArgumentGPR(0), operationArgumentGPR(1), operationArgumentGPR(2), operationArgumentGPR(3), operationArgumentGPR(4), operationArgumentGPR(5)));
-        topCallFrame = jit.allocateScratch(StubRegister::T10);
-        jit.move(CCallHelpers::stackPointerRegister, topCallFrame);
+    if (isARM64()) {
+        if (form == DirectFunctionCall::WithHostFrame) {
+            static_assert(holdsOnARM64(noOverlap(gprOf(StubRegister::T10), gprOf(StubRegister::Operation), gprOf(stubImmediateRegister), operationArgumentGPR(0), operationArgumentGPR(1), operationArgumentGPR(2), operationArgumentGPR(3), operationArgumentGPR(4), operationArgumentGPR(5))));
+            topCallFrame = jit.allocateScratch(StubRegister::T10);
+            jit.move(CCallHelpers::stackPointerRegister, topCallFrame);
+        }
     }
-#endif
     jit.storePtr(topCallFrame, Address(vm, VM::offsetOfTopCallFrame()));
     jit.call(function, HostFunctionPtrTag);
     jit.emitFunctionEpilogue();
@@ -136,7 +136,7 @@ static void fetchFunctionLeftUnfetched(StubAssembler& jit, GPRReg scratch, unsig
 static void pushManyWithinCapacity(StubAssembler& jit, const CallRegisters& registers, std::variant<unsigned, GPRReg> count)
 {
     static_assert(numberOfArgumentGPRs >= 2);
-    constexpr int32_t offsetOfStackWordsAtEntry = static_cast<int32_t>(offsetOfStackWordsFromFrame) - static_cast<int32_t>(prologueStackPointerDelta());
+    const int32_t offsetOfStackWordsAtEntry = static_cast<int32_t>(offsetOfStackWordsFromFrame) - static_cast<int32_t>(prologueStackPointerDelta());
     const GPRReg* countInRegister = std::get_if<GPRReg>(&count);
     const unsigned numberOfRegisters = countInRegister ? numberOfArgumentGPRs : std::get<unsigned>(count);
     RELEASE_ASSERT(numberOfRegisters > BoxedCallEntry::maxArgumentCount || countInRegister);
@@ -351,8 +351,8 @@ static CodeSpecializationKind specializationKindOf(InternalFunctionEntry entry)
 static void emitConstructOfProxy(StubAssembler& jit, GPRReg scratch)
 {
     constexpr unsigned kind = static_cast<unsigned>(InlineAllocation::Proxy);
-    constexpr GPRReg target = argumentGPR(0);
-    constexpr GPRReg handler = argumentGPR(1);
+    const GPRReg target = argumentGPR(0);
+    const GPRReg handler = argumentGPR(1);
     const GPRReg allocator = jit.allocateScratch(StubRegister::T9);
     const GPRReg proxy = jit.allocateScratch(StubRegister::T13);
     RELEASE_ASSERT(noOverlap(scratch, allocator, proxy, calleeGPR, thisGPR, instanceGPR, target, handler));

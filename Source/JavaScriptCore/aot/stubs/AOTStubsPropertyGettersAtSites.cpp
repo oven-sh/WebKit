@@ -26,44 +26,42 @@ public:
     {
         static_assert(InstanceLayout::sizeOfIndexOfSiteAnswers == sizeof(uint16_t));
         jit.load16(BaseIndex(instanceGPR, distance, CCallHelpers::TimesOne), place);
-#if !CPU(X86_64)
-        jit.getEffectiveAddress(BaseIndex(instanceGPR, place, CCallHelpers::TimesEight), place);
-        jit.addPtr(TrustedImm32(static_cast<int32_t>(InstanceLayout::offsetOfSiteAnswers)), place);
-#endif
+        if (isARM64()) {
+            jit.getEffectiveAddress(BaseIndex(instanceGPR, place, CCallHelpers::TimesEight), place);
+            jit.addPtr(TrustedImm32(static_cast<int32_t>(InstanceLayout::offsetOfSiteAnswers)), place);
+        }
     }
-#if CPU(X86_64)
-    using Word = CCallHelpers::BaseIndex;
-    Word word(ptrdiff_t offset) const { return Word(instanceGPR, m_place, CCallHelpers::TimesEight, static_cast<int32_t>(InstanceLayout::offsetOfSiteAnswers + offset)); }
-#else
-    using Word = CCallHelpers::Address;
-    Word word(ptrdiff_t offset) const { return Word(m_place, static_cast<int32_t>(offset)); }
-#endif
+    using Word = PlaceOperand;
+    Word word(ptrdiff_t offset) const
+    {
+        if (isX86_64())
+            return { instanceGPR, m_place, CCallHelpers::TimesEight, static_cast<int32_t>(InstanceLayout::offsetOfSiteAnswers + offset) };
+        return Word::at(m_place, static_cast<int32_t>(offset));
+    }
 
     Jump loadOperandUnlessKeyDiffers(StubAssembler& jit, GPRReg key, GPRReg operand, [[maybe_unused]] GPRReg keyOfAnswer) const
     {
-#if CPU(X86_64)
-        Jump differs = jit.branch32(CCallHelpers::NotEqual, word(offsetOfAnswer), key);
-        jit.load32(word(offsetOfAnswer + OBJECT_OFFSETOF(SiteAnswers::Answer, operand)), operand);
-        return differs;
-#else
+        if (isX86_64()) {
+            Jump differs = jit.branch32(CCallHelpers::NotEqual, word(offsetOfAnswer), key);
+            jit.load32(word(offsetOfAnswer + OBJECT_OFFSETOF(SiteAnswers::Answer, operand)), operand);
+            return differs;
+        }
         RELEASE_ASSERT(noOverlap(key, operand, keyOfAnswer));
         jit.loadPair32(m_place, TrustedImm32(static_cast<int32_t>(offsetOfAnswer)), keyOfAnswer, operand);
         return jit.branch32(CCallHelpers::NotEqual, key, keyOfAnswer);
-#endif
     }
 
     Jump loadFormAndOperandUnlessStructureDiffers(StubAssembler& jit, GPRReg key, GPRReg operand, [[maybe_unused]] GPRReg keyOfAnswer) const
     {
-#if CPU(X86_64)
-        jit.xor32(word(offsetOfAnswer), key);
-        Jump differs = jit.branch32(CCallHelpers::Above, key, TrustedImm32(SiteAnswers::formMask));
-        jit.load32(word(offsetOfAnswer + OBJECT_OFFSETOF(SiteAnswers::Answer, operand)), operand);
-        return differs;
-#else
+        if (isX86_64()) {
+            jit.xor32(word(offsetOfAnswer), key);
+            Jump differs = jit.branch32(CCallHelpers::Above, key, TrustedImm32(SiteAnswers::formMask));
+            jit.load32(word(offsetOfAnswer + OBJECT_OFFSETOF(SiteAnswers::Answer, operand)), operand);
+            return differs;
+        }
         jit.loadPair32(m_place, TrustedImm32(static_cast<int32_t>(offsetOfAnswer)), keyOfAnswer, operand);
         jit.xor32(keyOfAnswer, key);
         return jit.branch32(CCallHelpers::Above, key, TrustedImm32(SiteAnswers::formMask));
-#endif
     }
 
     Word operandBorrowedOfOtherAnswer() const { return word(OBJECT_OFFSETOF(SiteAnswers, second) + OBJECT_OFFSETOF(SiteAnswers::Answer, operand)); }
@@ -127,11 +125,9 @@ StubSignature signatureOfGetterAtSite(StubKey)
 {
     StubSignature signature = StubSignature::withGPRResult({ gprOf(firstStubOperandRegister) });
     signature.immediate = gprOf(shortStubImmediateRegister);
-#if CPU(X86_64)
-    return signature.fillingKeptRegisterInFront(X86Registers::edx);
-#else
+    if (isX86_64())
+        return signature.fillingKeptRegisterInFront(X86Registers::edx);
     return signature;
-#endif
 }
 
 StubSignature signatureOfSetterAtSite(StubKey key) { return signatureOfGetterAtSite(key); }
@@ -143,21 +139,12 @@ static void generateAccessorHalfAtSite(StubAssembler& jit, bool isSetter)
     const GPRReg object = jit.operand(0);
     const GPRReg result = jit.result();
     const GPRReg distance = jit.immediate();
-#if CPU(X86_64)
-    const GPRReg place = jit.allocateScratch(StubRegister::T11);
-    const GPRReg key = jit.allocateScratch(StubRegister::T13);
-    const GPRReg operand = jit.allocateScratch(StubRegister::T14);
-    const GPRReg keyOfAnswer = InvalidGPRReg;
-    const GPRReg nameBehindMiss = key;
-    const GPRReg scratchBehindMiss = place;
-#else
-    const GPRReg key = jit.allocateScratch(StubRegister::T11);
-    const GPRReg operand = jit.allocateScratch(StubRegister::T13);
-    const GPRReg keyOfAnswer = jit.allocateScratch(StubRegister::T12);
-    const GPRReg place = jit.allocateScratch(StubRegister::T14);
-    const GPRReg nameBehindMiss = operand;
-    const GPRReg scratchBehindMiss = key;
-#endif
+    const GPRReg place = isX86_64() ? jit.allocateScratch(StubRegister::T11) : jit.allocateScratch(StubRegister::T14);
+    const GPRReg key = isX86_64() ? jit.allocateScratch(StubRegister::T13) : jit.allocateScratch(StubRegister::T11);
+    const GPRReg operand = isX86_64() ? jit.allocateScratch(StubRegister::T14) : jit.allocateScratch(StubRegister::T13);
+    const GPRReg keyOfAnswer = isX86_64() ? InvalidGPRReg : jit.allocateScratch(StubRegister::T12);
+    const GPRReg nameBehindMiss = isX86_64() ? key : operand;
+    const GPRReg scratchBehindMiss = isX86_64() ? place : key;
     RELEASE_ASSERT(noOverlap(object, distance, place, key, operand));
     JumpList isNoPair;
     auto returnGetterOf = [&](GPRReg getterSetter) {

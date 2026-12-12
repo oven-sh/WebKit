@@ -234,7 +234,7 @@ static Address registerAfterwardsSlot(size_t index) { return environmentSlot(OBJ
 static Vector<GPRReg> calleeSavedGPRs()
 {
     Vector<GPRReg> registers;
-    RegisterSet::vmCalleeSaveRegisters().forEach([&](Reg reg) {
+    TargetRegisters::vmCalleeSaveRegisters().forEach([&](Reg reg) {
         if (reg.isGPR())
             registers.append(reg.gpr());
     });

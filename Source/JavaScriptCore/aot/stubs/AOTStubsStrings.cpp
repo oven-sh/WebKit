@@ -296,7 +296,7 @@ void generateStackStringBuilderAppendString(StubAssembler& jit)
     isWide.link(&jit);
     const GPRReg instanceArgument = jit.reuseScratch(StubRegister::A0);
     RELEASE_ASSERT(instanceArgument == leafArgumentGPR(0) && builder == leafArgumentGPR(1) && cursor == leafArgumentGPR(2) && string == leafArgumentGPR(3));
-    RegisterSet lostAnyway = jit.callerKeepsNoFPRs() ? RegisterSet::allFPRs() : RegisterSet();
+    RegisterSet lostAnyway = jit.callerKeepsNoFPRs() ? TargetRegisters::allFPRs() : RegisterSet();
     lostAnyway.add(leafFunctionGPR, IgnoreVectors);
     jit.preservingRegistersClobberedBy(StubCallee::PreserveMostLeaf, true, lostAnyway, [&](unsigned bytes) {
         jit.move(instanceGPR, instanceArgument);
@@ -995,11 +995,10 @@ void emitLocaleCompareOfASCII(StubAssembler& jit, const LocaleCompareRegisters& 
     const GPRReg bits = remaining;
     constexpr int32_t firstBitOfByte = 0x38;
     jit.xor64(leftUnit, rightUnit, bits);
-#if CPU(X86_64)
-    jit.m_assembler.tzcntq_rr(bits, bits);
-#else
-    countTrailingZerosOfNonZero(jit, bits, bits);
-#endif
+    if (isX86_64())
+        jit.x86Assembler().tzcntq_rr(bits, bits);
+    else
+        countTrailingZerosOfNonZero(jit, bits, bits);
     jit.and32(TrustedImm32(firstBitOfByte), bits);
     jit.urshift64(bits, leftUnit);
     jit.urshift64(bits, rightUnit);
@@ -1121,7 +1120,7 @@ static PreludeExit emitUnchangedCasePrelude(StubAssembler& jit, CaseConversions:
     if (jit.key().family() != StubFamily::CallOperation || jit.signature().result != StubResult::GPR)
         return PreludeExit::CallsOperation;
 
-    constexpr GPRReg string = operationArgumentGPR(1);
+    const GPRReg string = operationArgumentGPR(1);
     const GPRReg impl = jit.allocateScratch(StubRegister::A2);
     const ScannedBytes scanned {
         .bytes = impl,

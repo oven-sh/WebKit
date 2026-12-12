@@ -41,7 +41,7 @@ struct FaultBody {
 
 } // anonymous namespace
 
-static constexpr unsigned wordsInLoopPoll = (sizeOfLoopPoll + sizeof(uint32_t) - 1) / sizeof(uint32_t) + 1;
+static constexpr unsigned wordsInLoopPoll = (sizeOfLoopPollOfThisRuntime + sizeof(uint32_t) - 1) / sizeof(uint32_t) + 1;
 
 static void appendFault(CodeSketch& sketch, Vector<ExpectedFault>& faults, uint32_t word, bool hasFrame, FaultWords&& words)
 {

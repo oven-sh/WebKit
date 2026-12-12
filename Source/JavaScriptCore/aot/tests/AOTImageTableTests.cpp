@@ -33,6 +33,7 @@
 #include "FFIStubs.h"
 #include "MarkedBlockCage.h"
 #include "RegisterSet.h"
+#include "VMEntryRecord.h"
 #include <algorithm>
 #include <array>
 #include <initializer_list>
@@ -354,7 +355,7 @@ static void testSharedCodeEndsPastFunctions()
 #if FFI_STUBS_SUPPORTED
 static void testFFICodeOffPageBoundary()
 {
-    AOT_TEST_CHECK(!(imageWithEveryCodePart().image->header().code.ffiCodeOffset % imagePageSize));
+    AOT_TEST_CHECK(!(imageWithEveryCodePart().image->header().code.ffiCodeOffset % imagePageSizeOfThisRuntime));
     checkCodePartChange([](ImageCodeRanges& code) {
         code.ffiCodeOffset += 16;
         code.ffiCodeSize -= 16;
@@ -460,7 +461,7 @@ static void testConstantsAndFFICode()
     AOT_TEST_CHECK(constants.size() >= sizeOfConstant);
     AOT_TEST_CHECK(std::ranges::all_of(constants.last(sizeOfConstant), [](uint8_t byte) { return byte == byteOfConstant; }));
     AOT_TEST_CHECK(!(ranges.constantsOffset % imageConstantsAlignment));
-    AOT_TEST_CHECK(!(header.executableSize % imagePageSize));
+    AOT_TEST_CHECK(!(header.executableSize % imagePageSizeOfThisRuntime));
     AOT_TEST_CHECK(ranges.ffiCodeOffset + ranges.ffiCodeSize <= header.executableSize && header.executableSize <= ranges.constantsOffset);
 
     for (uint32_t offset = ranges.webAssemblyCodeOffset + ranges.webAssemblyCodeSize; offset < ranges.ffiCodeOffset; ++offset)
@@ -468,7 +469,7 @@ static void testConstantsAndFFICode()
     for (uint32_t offset = ranges.constantsOffset; offset < header.codeSize; ++offset)
         AOT_TEST_CHECK(loaded.locate(code + offset).kind == CodeKind::NotInImage);
 #if FFI_STUBS_SUPPORTED
-    AOT_TEST_CHECK(!(ranges.ffiCodeSize % imagePageSize));
+    AOT_TEST_CHECK(!(ranges.ffiCodeSize % imagePageSizeOfThisRuntime));
     AOT_TEST_CHECK(!loaded.ffiDirectory().empty());
     checkCodePart(loaded, CodeKind::FFI, loaded.ffiCode());
 #else
@@ -484,12 +485,12 @@ static void testStamp()
     CPUFeatureSet noFeatures;
     CPUFeatureSet oneFeature = noFeatures.with(static_cast<CPUFeature>(0));
 
-    AOT_TEST_CHECK(smallImage().image->header().stamp == imageStamp(buildTarget, testIdentity));
-    AOT_TEST_CHECK(imageStamp(buildTarget, testIdentity) == imageStamp(buildTarget, testIdentity));
-    AOT_TEST_CHECK(imageStamp(buildTarget, testIdentity) != imageStamp(buildTarget, otherIdentity()));
-    AOT_TEST_CHECK(imageStamp(noFeatures, testIdentity) != imageStamp(oneFeature, testIdentity));
-    AOT_TEST_CHECK(imageStamp(buildTarget, testIdentity) == imageStamp(buildTarget, testIdentity, imageFormOfThisRuntime()));
-    AOT_TEST_CHECK(imageStamp(buildTarget, testIdentity, Wire::ImageForm::Absolute) != imageStamp(buildTarget, testIdentity, Wire::ImageForm::PositionIndependent));
+    AOT_TEST_CHECK(smallImage().image->header().stamp == imageStamp(thisRuntimeAsTarget, buildTarget, testIdentity));
+    AOT_TEST_CHECK(imageStamp(thisRuntimeAsTarget, buildTarget, testIdentity) == imageStamp(thisRuntimeAsTarget, buildTarget, testIdentity));
+    AOT_TEST_CHECK(imageStamp(thisRuntimeAsTarget, buildTarget, testIdentity) != imageStamp(thisRuntimeAsTarget, buildTarget, otherIdentity()));
+    AOT_TEST_CHECK(imageStamp(thisRuntimeAsTarget, noFeatures, testIdentity) != imageStamp(thisRuntimeAsTarget, oneFeature, testIdentity));
+    AOT_TEST_CHECK(imageStamp(thisRuntimeAsTarget, buildTarget, testIdentity) == imageStamp(thisRuntimeAsTarget, buildTarget, testIdentity, imageFormOfThisRuntime()));
+    AOT_TEST_CHECK(imageStamp(thisRuntimeAsTarget, buildTarget, testIdentity, Wire::ImageForm::Absolute) != imageStamp(thisRuntimeAsTarget, buildTarget, testIdentity, Wire::ImageForm::PositionIndependent));
 }
 
 static void testRuntimeDescriptionNamesFormatVersion()
@@ -521,7 +522,53 @@ static void testRuntimeDescriptionNamesPlatformOfBuiltinTable()
     static_assert(BuiltinPlatform::Android != BuiltinPlatform::Linux);
     platform = static_cast<uint8_t>(targetOfThisBuild().platform == BuiltinPlatform::Android ? BuiltinPlatform::Linux : BuiltinPlatform::Android);
     std::optional<RuntimeDifference> difference = findRuntimeDifference(record.span());
-    AOT_TEST_CHECK(difference && difference->name == "the operating system"_s && difference->there == platform);
+    if (ENABLE_AOT_CROSS_COMPILATION)
+        AOT_TEST_CHECK(!difference && static_cast<uint8_t>(targetRuntimeDescribedBy(record.span()).platform) == platform);
+    else
+        AOT_TEST_CHECK(difference && difference->name == "the operating system"_s && difference->there == platform);
+
+    for (uint8_t noPlatform : { 0, 3, 32 }) {
+        platform = noPlatform;
+        difference = findRuntimeDifference(record.span());
+        AOT_TEST_CHECK(difference && difference->name == "the operating system"_s && difference->there == noPlatform);
+    }
+}
+
+static void testRuntimeDescriptionTellsTarget()
+{
+    AOT_TEST_CHECK(std::ranges::equal(describeForTesting(thisRuntimeAsTarget), descriptionOfThisRuntime()));
+    TargetRuntime target = targetRuntimeDescribedBy(descriptionOfThisRuntime());
+    AOT_TEST_CHECK(target.architecture == hostArchitecture() && target.stampOfFacts == thisRuntimeAsTarget.stampOfFacts);
+#define AOT_CHECK_FACT_OF_LAYOUT(Type, name, valueInThisRuntime) AOT_TEST_CHECK(target.layout.name == layoutOfThisRuntime.name);
+    FOR_EACH_FACT_OF_RUNTIME_LAYOUT(AOT_CHECK_FACT_OF_LAYOUT)
+#undef AOT_CHECK_FACT_OF_LAYOUT
+
+    auto* entryFrame = reinterpret_cast<EntryFrame*>(0x1000);
+    AOT_TEST_CHECK(reinterpret_cast<char*>(vmEntryRecord(entryFrame)) - reinterpret_cast<char*>(entryFrame) == target.layout.offsetOfVMEntryRecordInEntryFrame);
+
+    TargetRuntime moved = target;
+    moved.layout.offsetOfAOTStateInVM += sizeof(void*);
+    Vector<uint8_t> description = describeForTesting(moved);
+    std::optional<RuntimeDifference> difference = findRuntimeDifference(description.span());
+    AOT_TEST_CHECK(!difference == !!ENABLE_AOT_CROSS_COMPILATION);
+    if (!difference) {
+        TargetRuntime told = targetRuntimeDescribedBy(description.span());
+        AOT_TEST_CHECK(told.layout.offsetOfAOTStateInVM == moved.layout.offsetOfAOTStateInVM && told.stampOfFacts != target.stampOfFacts);
+    }
+}
+
+static void testRuntimeDescriptionWithDamagedFactIsRefused()
+{
+    std::span<const uint8_t> record = descriptionOfThisRuntime();
+    std::span<const ASCIILiteral> names = namesOfRuntimeFacts();
+    AOT_TEST_CHECK(record.size() == sizeof(RuntimeDescription) + names.size() * sizeof(uint32_t));
+    for (size_t index = 0; index < names.size(); ++index) {
+        Vector<uint8_t> damaged(record);
+        damaged[sizeof(RuntimeDescription) + index * sizeof(uint32_t) + 3] ^= 0x40;
+        std::optional<RuntimeDifference> difference = findRuntimeDifference(damaged.span());
+        AOT_TEST_CHECK(difference && StringView(difference->name).endsWith(StringView(names[index])));
+    }
+    AOT_TEST_CHECK(findRuntimeDifference(record.first(record.size() - 1)));
 }
 
 static void testRuntimeFactsNameWhatEmittedCodeTakes()
@@ -538,6 +585,8 @@ static void testRuntimeFactsNameWhatEmittedCodeTakes()
         "sizeof(StackStringBuilder)"_s,
         "OBJECT_OFFSETOF(StackStringBuilder, limit)"_s,
         "MutatorMarkStackLayout::offsetOfTop()"_s,
+        "MutatorMarkStackLayout::segmentCapacity"_s,
+        "Instance::offsetOfAcceptedKindsOfValues"_s,
         "OBJECT_OFFSETOF(ProgramSymbols, entries)"_s,
         "Yarr::MatchingContextHolder::offsetOfStackLimit()"_s,
     })
@@ -928,6 +977,8 @@ std::span<const NativeTest> imageTableTests()
         { "image/stamp/stamp"_s, testStamp },
         { "image/stamp/runtime-description-names-format-version"_s, testRuntimeDescriptionNamesFormatVersion },
         { "image/stamp/runtime-description-names-platform-of-builtin-table"_s, testRuntimeDescriptionNamesPlatformOfBuiltinTable },
+        { "image/stamp/runtime-description-tells-target"_s, testRuntimeDescriptionTellsTarget },
+        { "image/stamp/runtime-description-with-damaged-fact-is-refused"_s, testRuntimeDescriptionWithDamagedFactIsRefused },
         { "image/stamp/runtime-facts-name-what-emitted-code-takes"_s, testRuntimeFactsNameWhatEmittedCodeTakes },
         { "image/admitted-code/needs-header-of-this-format"_s, testAdmittedCodeNeedsHeaderOfThisFormat },
         { "image/flags/need-header-of-this-format"_s, testFlagsNeedHeaderOfThisFormat },

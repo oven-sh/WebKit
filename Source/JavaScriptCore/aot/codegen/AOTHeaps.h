@@ -190,8 +190,8 @@ using HeapList = Vector<const Machine::AbstractHeap*, 16>;
     v(JSRopeString_flags, JSRopeString::offsetOfFlags(), Mutable, JSRopeString_fiber0) \
     v(StringImpl_width, StringImpl::flagsOffset(), OutsideDeclaredEffects, StringImpl_hashAndFlags) \
     v(JSString_flags, JSCell::typeInfoFlagsOffset(), OutsideDeclaredEffects, JSCell_typeInfoFlags) \
-    v(VM_heap_barrierThreshold, VM::offsetOfHeapBarrierThreshold(), OutsideDeclaredEffects, VM_heapState) \
-    v(VM_heap_mutatorShouldBeFenced, VM::offsetOfHeapMutatorShouldBeFenced(), OutsideDeclaredEffects, VM_heapState)
+    v(VM_heap_barrierThreshold, targetLayout().offsetOfBarrierThresholdInVM, OutsideDeclaredEffects, VM_heapState) \
+    v(VM_heap_mutatorShouldBeFenced, targetLayout().offsetOfMutatorShouldBeFencedInVM, OutsideDeclaredEffects, VM_heapState)
 
 #define FOR_EACH_AOT_FIELD_HEAP_UNDER_FIELD_HEAP(v) \
     v(cards, 0, OutsideDeclaredEffects, collectorState) \

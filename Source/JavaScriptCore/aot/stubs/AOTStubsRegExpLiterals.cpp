@@ -277,11 +277,7 @@ void generateRegExpMatchLiteral(StubAssembler& jit)
     const GPRReg impl = jit.allocateScratch(StubRegister::T10);
     const GPRReg characters = jit.allocateScratch(StubRegister::A0);
     const GPRReg subjectLength = jit.allocateScratch(StubRegister::T11);
-#if CPU(ARM64)
-    const GPRReg range = jit.allocateScratch(StubRegister::T12);
-#else
-    const GPRReg range = jit.result();
-#endif
+    const GPRReg range = isX86_64() ? jit.result() : jit.allocateScratch(StubRegister::T12);
     const LiteralMatchRegisters registers { regExpObject, string, recordNumber, scratch, characters, subjectLength };
     JumpList miss;
     JumpList outOfLine;
