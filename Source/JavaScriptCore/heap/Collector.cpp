@@ -640,12 +640,15 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
                 helpers = std::max<size_t>(7, helpers / 8);
             std::get<ParallelHelperClient>(m_helperClient).pool().ensureThreads(std::clamp<size_t>(helpers, 1, maxHelpers));
             if (m_group) {
-                size_t expectedBytes = m_group->bytesMarkedByLastEden() + (scope == CollectionScope::Full ? m_rootHeapOfGroup->m_sizeAfterLastFullCollect : 0);
+                // About what a thread marks in the longest first pause.
+                constexpr size_t mostBytesToMarkAlone = 6 * MB;
+                size_t expectedBytes = m_group->bytesExpectedToBeMarked(scope);
                 size_t helpingThreads = m_helpingThreads->size();
+                dataLogIf(Options::logGC(), "expects ", expectedBytes / KB, "kb ");
                 // They have the cores of the stopped threads that do not help, and the roots of each to visit.
                 if (m_heaps.size() >= helpingThreads + 32)
                     startHelpers();
-                else if (m_group->heapIsSmall() && expectedBytes < helpingThreads * 2 * MB)
+                else if (m_group->heapIsSmall() && expectedBytes < helpingThreads * mostBytesToMarkAlone)
                     m_helpingThreads->markAlone();
                 else if ((!m_group->heapIsSmall() || expectedBytes >= MB / 2) && m_group->numberOfThreadsThatWereRunning() >= helpingThreads + 4)
                     startHelpers();

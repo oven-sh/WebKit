@@ -292,7 +292,14 @@ void VMGroup::whileStopped(VM& vm, uint8_t stopped, const ScopedLambda<void()>& 
     });
 }
 
-static constexpr Seconds longestQuickStop = 500_us;
+// A stop waits for the slowest thread, and the conductor's own steps are for each heap.
+Seconds VMGroup::longestQuickStop() const
+{
+    constexpr Seconds forEightCores = 500_us;
+    // Twice this is less than patienceOfStoppedThreads, so a stop with a straggler counts as slow.
+    constexpr Seconds longest = 2_ms;
+    return std::clamp(forEightCores * m_numberOfCoresToStop.load(std::memory_order_relaxed) / 8, forEightCores, longest);
+}
 
 // A slow stop has usually waited for a thread that has no core. A thread that spins then keeps a core from it, and uses up its own
 // time slice.
@@ -303,7 +310,7 @@ bool VMGroup::coresAreBusy() const
 
 void VMGroup::noteLengthOfStop(Seconds length)
 {
-    int change = length > 2 * longestQuickStop ? 4 : -1;
+    int change = length > 2 * longestQuickStop() ? 4 : -1;
     m_recentSlowStops.store(std::clamp(m_recentSlowStops.load() + change, 0, 24));
 }
 
@@ -321,9 +328,9 @@ static void spinInPause([[maybe_unused]] MonotonicTime now, [[maybe_unused]] Mon
 
 void VMGroup::helpWithPause(VMGroupMember& member)
 {
-    constexpr Seconds longestWaitForTask = 1_ms;
+    Seconds longestWaitForTask = 2 * longestQuickStop();
     MonotonicTime lastYield = MonotonicTime::now();
-    MonotonicTime deadline = lastYield + longestQuickStop;
+    MonotonicTime deadline = lastYield + longestQuickStop();
     for (;;) {
         uint8_t state = member.m_state.load();
         if (!(state & wantedForCollection) || !(state & stoppedForCollection))
@@ -555,10 +562,12 @@ void VMGroup::ask(const Members& members, uint8_t wanted)
 
     bool eachThreadHasCore = false;
     if (wanted == wantedForCollection) {
-        eachThreadHasCore = std::ranges::count_if(members, [](VMGroupMember* member) {
+        int running = std::ranges::count_if(members, [](VMGroupMember* member) {
             uint8_t state = member->m_state.load();
             return !(state & stoppedBits) || (state & waitsToRun);
-        }) < WTF::numberOfProcessorCores();
+        });
+        eachThreadHasCore = running < WTF::numberOfProcessorCores();
+        m_numberOfCoresToStop.store(eachThreadHasCore ? running : 0, std::memory_order_relaxed);
         m_eachThreadHasCore.store(eachThreadHasCore, std::memory_order_relaxed);
     }
     for (VMGroupMember* member : members)
@@ -807,6 +816,15 @@ size_t VMGroup::numberOfThreadsThatWereRunning() const
 bool VMGroup::heapIsSmall() const
 {
     return m_hasThreads && m_rootVM.heap.m_sizeAfterLastFullCollect <= largestSmallHeap && m_rootVM.heap.m_sizeAfterLastCollect <= 2 * largestSmallHeap;
+}
+
+size_t VMGroup::bytesExpectedToBeMarked(CollectionScope scope) const
+{
+    if (scope == CollectionScope::Eden)
+        return m_bytesMarkedByLastEden;
+    size_t alive = m_rootVM.heap.m_sizeAfterLastFullCollect;
+    double partThatSurvives = alive ? 1 - m_partOfPromotedThatDies : 1;
+    return m_bytesMarkedByLastEden + alive + m_bytesPromotedSinceFullCollection * partThatSurvives;
 }
 
 void VMGroup::noteSurvivors()
@@ -1184,7 +1202,7 @@ bool VMGroup::tryStopForPauseQuickly()
         m_stoppedByCollector = m_members;
     }
     ask(m_stoppedByCollector, wantedForCollection);
-    if (waitFor(m_stoppedByCollector, wantedForCollection, longestQuickStop).isEmpty())
+    if (waitFor(m_stoppedByCollector, wantedForCollection, longestQuickStop()).isEmpty())
         return true;
     m_startOfFailedQuickStop = m_startOfPause;
     m_stoppedByCollector.shrink(0);
