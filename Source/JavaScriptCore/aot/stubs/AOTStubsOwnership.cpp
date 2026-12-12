@@ -151,7 +151,7 @@ void emitPop(CCallHelpers& jit, GPRReg array, GPRReg butterfly, GPRReg index, GP
     jit.load64(place, result);
     failed.append(jit.branchTest64(CCallHelpers::Zero, result));
     jit.store32(index, length);
-    jit.store64(TrustedImm32(0), place);
+    Ordering::storeZeroRelease64(jit, place);
     emitEndSection(jit);
 }
 

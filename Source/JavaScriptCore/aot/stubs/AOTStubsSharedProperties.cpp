@@ -1078,6 +1078,7 @@ void Access::store(PutMode mode)
         jit.jump().linkTo(clears, &jit);
         isCleared.link(&jit);
         jit.store32(length, Address(butterfly, Butterfly::offsetOfPublicLength()));
+        Ordering::fenceStores(jit);
         unlock();
         jit.returnToCaller();
     });

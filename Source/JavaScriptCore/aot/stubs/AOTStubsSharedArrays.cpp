@@ -204,6 +204,7 @@ static FailedRead returnElement(StubAssembler& jit)
 
     // It may have been there only while another thread had the lock.
     isHole.link(&jit);
+    jit.load32(addressOfHeader(base), header);
     jit.urshift32(header, TrustedImm32(Ownership::tagShift), result);
     failed.isAbsent.append(jit.branch32(CCallHelpers::Equal, result, AOT_OWNERSHIP_WORD(tag)));
     needsLock.append(jit.jump());
@@ -642,8 +643,8 @@ static void generatePop(StubAssembler& jit)
     failedWithLock.append(jit.branchIfNaN(registers.number));
     jit.move(CCallHelpers::TrustedImm64(std::bit_cast<int64_t>(PNaN)), registers.scratch);
     hasHole.link(&jit);
-    jit.store64(registers.scratch, place);
     jit.store32(registers.index, length);
+    Ordering::storeRelease64(jit, registers.scratch, place);
     Ownership::leaveOrUnlock(jit, array, registers.scratch);
     jit.move(registers.bits, registers.index);
     jit.move(element, jit.result());
@@ -874,6 +875,14 @@ void emitLoadSharedElementBelowLength(CCallHelpers& jit, GPRReg cell, GPRReg ind
     jit.load64(CCallHelpers::BaseIndex(butterfly, index, CCallHelpers::TimesEight), result);
     // The element may have been made under the lock.
     failed.append(Ordering::branch32AndMakeDependent(jit, CCallHelpers::NotEqual, header, Ordering::behind(jit, result, SharedArrayStubs::addressOfHeader(cell)), result));
+    // The array may have been cut meanwhile, and the element be that of an append which has not yet stored its length.
+    CCallHelpers::Address length(butterfly, Butterfly::offsetOfPublicLength());
+    if (butterfly == result) {
+        jit.loadPtr(Ordering::behind(jit, result, CCallHelpers::Address(cell, JSObject::butterflyOffset())), header);
+        length.base = header;
+    } else
+        length = Ordering::behind(jit, result, length);
+    failed.append(jit.branch32(CCallHelpers::AboveOrEqual, index, length));
 }
 
 void emitLoadHeaderOfSharedVector(CCallHelpers& jit, GPRReg cell, GPRReg header, GPRReg scratch, CCallHelpers::JumpList& failed)
