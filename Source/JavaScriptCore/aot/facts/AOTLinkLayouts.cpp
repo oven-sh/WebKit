@@ -4669,12 +4669,15 @@ private:
             uint32_t elements = laid >> shiftOfElements;
             uint32_t madeElements = made >> shiftOfElements;
             laid = builtinAmongMadeClasses(laid) | (!elements ? madeElements : !madeElements ? elements : severalElements) << shiftOfElements;
-        } else if (!laid || (isBuiltinAmongMadeClasses(laid) && builtinAmongMadeClasses(laid) == array && isTypedArrayAmongMadeClasses(made)))
+        } else if (isListOfTypedArrays(laid, made))
+            return;
+        else if (!laid || isListOfTypedArrays(made, laid) || (isBuiltinAmongMadeClasses(laid) && builtinAmongMadeClasses(laid) == array && isTypedArrayAmongMadeClasses(made)))
             laid = made;
         else if (!isBuiltinAmongMadeClasses(made) || builtinAmongMadeClasses(made) != array || !isTypedArrayAmongMadeClasses(laid))
             laid = severalClasses;
     }
     bool isTypedArrayAmongMadeClasses(uint32_t made) const { return isBuiltinAmongMadeClasses(made) && isTypedView(m_program.builtins().typedArrayTypeOf(BuiltinClassID(builtinAmongMadeClasses(made) - 1))); }
+    bool isListOfTypedArrays(uint32_t list, uint32_t element) const { return isTypedArrayAmongMadeClasses(element) && list == ((BuiltinClassID(BuiltinClasses::Array).index() + 1) | builtinAmongMadeClasses(element) << shiftOfElements); }
     uint32_t elementsOfArraysFilledIn(FunctionID);
     TypeID storedElementClass(uint32_t cell)
     {
@@ -4699,6 +4702,8 @@ private:
     };
     ReturnedClasses findReturnedClasses(FunctionID) const;
     uint32_t classReturnedByCall(FunctionID caller, const SummaryCall&, uint32_t numberOfCall, AsksForElements);
+    uint32_t typedArrayReturnedByBuiltin(const SummaryCall&) const;
+    uint32_t arrayOfTypedArraysMappedBy(const ThinSummary&, const SummaryCall&);
     Lock m_lockOfReturnedClasses;
     HashMap<uint32_t, ReturnedClasses, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_returnedClasses;
     Vector<std::pair<uint32_t, uint32_t>> m_copiesBetweenFields;
@@ -5071,8 +5076,13 @@ uint32_t WriterOfLinkLayouts::whatIsMadeInSightAt(FunctionID id, const ThinSumma
         const SummaryCall& call = summary.calls[made.first];
         if (made.second || call.newTarget != noSummaryNode)
             return 0;
-        if (!call.isConstruction)
+        if (!call.isConstruction) {
+            if (uint32_t returned = typedArrayReturnedByBuiltin(call))
+                return returned;
+            if (uint32_t mapped = asksForElements == AsksForElements::Yes ? arrayOfTypedArraysMappedBy(summary, call) : 0)
+                return mapped;
             return classReturnedByCall(id, call, made.first, asksForElements);
+        }
         if (call.callee == SummaryCall::Callee::Builtin) {
             BuiltinClassID builtinClass = call.builtin ? classMadeByHeritage(m_program.builtins(), call.builtin) : BuiltinClassID();
             return builtinClass ? builtinClass.index() + 1 : 0;
@@ -5409,7 +5419,12 @@ auto WriterOfLinkLayouts::findReturnedClasses(FunctionID id) const -> ReturnedCl
             edges.append(Edge { target.block(), block, targetIndex++, target.arguments() });
     }
     std::ranges::stable_sort(edges, { }, &Edge::to);
+    const ThinSummary& summary = m_flow.summaries.at(id);
     auto classMadeAt = [&](const BodyValue& value) -> uint32_t {
+        if (value.opcode() == Opcode::Call) {
+            auto call = std::ranges::find(summary.calls, value.id(), &SummaryCall::site);
+            return call != summary.calls.end() && !call->isConstruction ? typedArrayReturnedByBuiltin(*call) : 0;
+        }
         if (value.opcode() == Opcode::NewArray || (value.opcode() == Opcode::Data && m_program.at(value.as<Opcode::Data>().data()).root.tryAs<DataNode::Array>()))
             return BuiltinClassID(BuiltinClasses::Array).index() + 1;
         if (value.opcode() != Opcode::Construct)
@@ -5447,6 +5462,48 @@ auto WriterOfLinkLayouts::findReturnedClasses(FunctionID id) const -> ReturnedCl
         result.classes.append(returned);
     }
     return result;
+}
+
+uint32_t WriterOfLinkLayouts::typedArrayReturnedByBuiltin(const SummaryCall& call) const
+{
+    BuiltinID builtin = call.builtin ? call.builtin : call.expectsCalleeItself ? call.expectedBuiltin : BuiltinID();
+    if (!builtin)
+        return 0;
+    const BuiltinTable& builtins = m_program.builtins();
+    BuiltinClassID returned;
+    for (const BuiltinOverload& overload : builtins.overloadsOf(builtins.canonicalID(builtin))) {
+        if (!overload.result.type)
+            return 0;
+        const BuiltinType& type = builtins.at(overload.result.type);
+        if (type.isNever())
+            continue;
+        if (type.isAnything() || !type.primitives.isEmpty() || type.parts.size() != 1 || type.parts[0].kind != BuiltinTypePartKind::Instance || (returned && returned != type.parts[0].builtinClass))
+            return 0;
+        returned = type.parts[0].builtinClass;
+    }
+    uint32_t made = returned ? returned.index() + 1 : 0;
+    return isTypedArrayAmongMadeClasses(made) ? made : 0;
+}
+
+uint32_t WriterOfLinkLayouts::arrayOfTypedArraysMappedBy(const ThinSummary& summary, const SummaryCall& call)
+{
+    if (call.callee != SummaryCall::Callee::Name || call.key != m_program.keyOf(BuiltinNames::map) || call.passesList || !call.numberOfArguments)
+        return 0;
+    uint32_t callback = summary.arguments[call.firstArgument];
+    if (callback == noSummaryNode || summary.nodes[callback].kind != SummaryNode::Kind::Closure)
+        return 0;
+    uint32_t elements = 0;
+    {
+        Locker locker { m_lockOfReturnedClasses };
+        const ReturnedClasses& returned = m_returnedClasses.ensure(summary.nodes[callback].first, [&] {
+            return findReturnedClasses(FunctionID(summary.nodes[callback].first));
+        }).iterator->value;
+        for (const ReturnedClass& returnedClass : returned.classes)
+            noteWhatMakerLays(elements, returnedClass.made);
+    }
+    if (!isTypedArrayAmongMadeClasses(elements))
+        return 0;
+    return (BuiltinClassID(BuiltinClasses::Array).index() + 1) | builtinAmongMadeClasses(elements) << shiftOfElements;
 }
 
 uint32_t WriterOfLinkLayouts::elementsOfArraysFilledIn(FunctionID id)
