@@ -89,6 +89,8 @@ runtime SharedMapSet : EncodedJSValue (JSCell* map, EncodedJSValue lookupKey, En
 runtime SharedSetAdd, SharedMapDelete : EncodedJSValue (JSCell* collection, EncodedJSValue lookupKey) ; reads(all) writes(CollectionStorage, CollectionEntries, StringStorage, AllocatorState, RuntimeState) throws collects
 runtime AcquireLock : void (EncodedJSValue lock, EncodedJSValue isCallable) ; unknownCode
 runtime DidReleaseLock : size_t (JSCell* lock) ; reads(all) writes(RuntimeState)
+runtime LockForLibrary : void (EncodedJSValue object) ; unknownCode
+runtime UnlockForLibrary : size_t (EncodedJSValue object) ; reads(all) writes(RuntimeState)
 runtime WaitOnCondition : void (JSCell* condition, JSCell* lock) ; unknownCode
 runtime NotifyCondition : size_t (JSCell* condition, uint32_t count) ; reads(all) writes(RuntimeState)
 runtime BackOff : size_t () ; reads(all) writes(RuntimeState)

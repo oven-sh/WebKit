@@ -169,4 +169,11 @@ private:
     WriteBarrier<Unknown> m_valueOfMainThread { UndefinedWriteBarrierTag };
 };
 
+// For short steps of the embedder's JavaScript. It is recursive, and many objects have the same one. So do all other values.
+// Its holder is neither preempted nor terminated, which would skip the `finally` that unlocks.
+namespace LibraryLock {
+JS_EXPORT_PRIVATE void lock(VM&, JSValue);
+JS_EXPORT_PRIVATE void unlock(VM&, JSValue);
+}
+
 } // namespace JSC

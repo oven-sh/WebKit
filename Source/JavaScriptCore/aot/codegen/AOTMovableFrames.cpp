@@ -26,6 +26,7 @@ static bool isInMember(ptrdiff_t offset, ptrdiff_t offsetOfMember)
 bool Typed::isFixedForOneThread(ptrdiff_t offset)
 {
     return isInMember<decltype(Instance::vm)>(offset, AOT_INSTANCE_OFFSET(vm)) || offset == AOT_INSTANCE_PREFIX_OFFSET(arrayAllocator)
+        || isInMember<decltype(Instance::thread.asyncContextData)>(offset, AOT_INSTANCE_OFFSET(thread.asyncContextData))
         || isInMember<decltype(Instance::thread.weakRandom)>(offset, AOT_INSTANCE_OFFSET(thread.weakRandom))
         || isInMember<decltype(Instance::objects.enumerators)>(offset, AOT_INSTANCE_OFFSET(objects.enumerators))
         || isInMember<decltype(Instance::objects.distancesToAllocationSites)>(offset, AOT_INSTANCE_OFFSET(objects.distancesToAllocationSites))

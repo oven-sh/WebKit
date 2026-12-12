@@ -527,6 +527,9 @@ Taking the lock is one compare-and-swap. Letting go is a release store and then 
 again for a moment, and after 1, 9 and 73 ms. Then it makes all threads fence (`membarrier()`), looks once more and sleeps for good. If that is refused it keeps looking. A lock that has been used
 asynchronously fences at each release instead, and so do all locks on a system without such a call.
 
+The host's library has a lock of its own for a few statements that call nothing (`LibraryLock`), one for all objects of a heap. It is taken by a compare-and-swap that
+acquires and let go by a store that releases, so nobody wakes a waiter: that spins, yields and then sleeps. Its holder is neither terminated nor preempted.
+
 ## Memory order
 
 Why the protocols above hold on ARM64. These are arguments: an emulator on x86 cannot show a missing fence.

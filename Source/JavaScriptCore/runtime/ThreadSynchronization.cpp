@@ -15,6 +15,7 @@
 #include "ThreadCarrier.h"
 #include "ThreadWait.h"
 #include "TopExceptionScope.h"
+#include "VMTrapsInlines.h"
 #include "WeakMapImplInlines.h"
 
 namespace JSC {
@@ -839,5 +840,72 @@ void JSThreadLocal::setValue(VM& vm, JSValue value)
     else
         m_valueOfMainThread.set(vm, this, value);
 }
+
+namespace LibraryLock {
+
+struct alignas(128) State {
+    bool tryTake(VM& vm)
+    {
+        VM* nobody = nullptr;
+        return holder.compare_exchange_strong(nobody, &vm, std::memory_order_acquire, std::memory_order_relaxed);
+    }
+
+    std::atomic<VM*> holder { nullptr };
+    unsigned numberOfInnerHolds { 0 };
+};
+
+// The objects of one heap have one lock, so threads that share no objects share no cache line.
+static ALWAYS_INLINE State& stateOf(JSValue value)
+{
+    static constinit State ofNoObject;
+    static constinit std::array<State, 64> ofHeaps;
+    if (!value.isObject()) [[unlikely]]
+        return ofNoObject;
+    VMGroupMember& member = *value.asCell()->owningVM().groupMember();
+    constexpr uint64_t goldenRatio = 0x9e3779b97f4a7c15;
+    return ofHeaps[((std::bit_cast<uintptr_t>(&member.group()) * goldenRatio >> 58) + member.index()) % ofHeaps.size()];
+}
+
+// Nobody wakes a waiter, so that letting go is one store.
+static NEVER_INLINE void lockSlow(VM& vm, State& state)
+{
+    if (state.holder.load(std::memory_order_relaxed) == &vm) {
+        ++state.numberOfInnerHolds;
+        return;
+    }
+    auto tryAgain = [&] { return !state.holder.load(std::memory_order_relaxed) && state.tryTake(vm); };
+    for (unsigned pauses = 4; pauses <= 128; pauses *= 2) {
+        spinLoopPause(pauses);
+        if (tryAgain())
+            return;
+    }
+    BlockingScope blocking;
+    for (unsigned round = 0; !tryAgain(); ++round) {
+        if (round < 20)
+            Thread::yield();
+        else
+            WTF::sleep(std::min(1_ms, 1_us * round));
+    }
+}
+
+void lock(VM& vm, JSValue value)
+{
+    vm.traps().deferTermination(VMTraps::DeferAction::DeferForAWhile);
+    if (State& state = stateOf(value); !state.tryTake(vm)) [[unlikely]]
+        lockSlow(vm, state);
+}
+
+void unlock(VM& vm, JSValue value)
+{
+    State& state = stateOf(value);
+    ASSERT(state.holder == &vm);
+    if (state.numberOfInnerHolds) [[unlikely]]
+        --state.numberOfInnerHolds;
+    else
+        state.holder.store(nullptr, std::memory_order_release);
+    vm.traps().undoDeferTermination(VMTraps::DeferAction::DeferForAWhile);
+}
+
+} // namespace LibraryLock
 
 } // namespace JSC

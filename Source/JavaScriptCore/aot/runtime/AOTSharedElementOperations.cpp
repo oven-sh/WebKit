@@ -188,6 +188,19 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDidReleaseLock, size_t, (Instance*
     return true;
 }
 
+JSC_DEFINE_JIT_OPERATION(operationAOTLockForLibrary, void, (Instance* instance, EncodedJSValue object))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTLockForLibrary);
+    LibraryLock::lock(vm, JSValue::decode(object));
+    OPERATION_RETURN(scope);
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTUnlockForLibrary, size_t, (Instance* instance, EncodedJSValue object))
+{
+    LibraryLock::unlock(*instance->vm, JSValue::decode(object));
+    return true;
+}
+
 static void beginWaitOfCompiledCode(JSGlobalObject* globalObject, VM& vm, JSCell* condition, JSCell* lock, ThreadWait& wait)
 {
     uncheckedDowncast<JSThreadCondition>(condition)->beginWait(globalObject, vm, uncheckedDowncast<JSThreadLock>(lock), wait, JSThreadCondition::endWait);

@@ -704,6 +704,8 @@ Node BodyFollower::followOperation(const BodyValue& value)
     case Opcode::BeginHold:
     case Opcode::AcquireLock:
     case Opcode::EndHold:
+    case Opcode::LockForLibrary:
+    case Opcode::UnlockForLibrary:
         return { };
     case Opcode::IsUnlockedInstance:
     case Opcode::IsPristineArray:
