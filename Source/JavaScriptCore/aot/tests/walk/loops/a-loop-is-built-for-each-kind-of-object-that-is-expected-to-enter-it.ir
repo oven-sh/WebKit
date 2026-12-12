@@ -1,9 +1,27 @@
 # function sum(xs: Float64Array | number[]) { let s = 0; for (let i = 0; i < xs.length; i++) s += xs[i]; return s; }
 # function areas(shape: Shape, turns: number) { let total = 0; for (let i = 0; i < turns; i++) total += shape.area(); return total; }     class Square extends Shape, class Rect extends Shape
-# The loop does not change the value, and a few kinds of objects are expected of it. No typed form serves a list and a view at once, or finds `area` above a Square and a Rect at once, and one serves each of them.
-# So the kinds are told apart once, in a row in front of the loop, and the loop is built for each under the proof. What is none of them runs in the one closed build, and so does a turn that begins again.
+# The loop does not change the value, and a few kinds of objects are expected of it. No typed form serves a list and a view at once, and one serves each of them: the kinds are told apart once, in a row
+# in front of the loop, and the loop is built for each under the proof. What is none of them runs in the one closed build, and so does a turn that begins again. A Square and a Rect are told apart in the turn.
 # Each turn once read the length and the element by name: 110 instructions for 9.
 # RUN: walk f1 f2 mechanisms=all
+# CHECK-LABEL: code f1:Body
+# CHECK: = TypeTest [[xs]] testedType=Array<number>
+# CHECK: = TypeTest [[xs]] testedType={{*}}Float64Array
+# CHECK: frequency=Rare isLoopHead=true
+# CHECK: = ElemGet [[xs]],
+# CHECK: isInLoop=true isLoopHead=true
+# CHECK: = GetArrayElement
+# CHECK: isInLoop=true isLoopHead=true
+# CHECK: = GetTypedArrayElement
+# CHECK-LABEL: code f2:Body
+# CHECK: isInLoop=true isLoopHead=true
+# CHECK: = Call {{*}}calleeKey="area"
+# CHECK: = ShapeTest {{*}}layouts=[L0, L1, L2]
+# CHECK: isInLoop=true isLoopHead=true
+# CHECK: = ShapeTest {{*}}layouts=[L1]
+# CHECK: = ShapeTest {{*}}layouts=[L2]
+# CHECK: = GetSlot {{*}}key="side"
+# CHECK: = GetSlot {{*}}key="w"
 # RUN(ONCE): walk f1 f2 mechanisms=all
 # ONCE-COUNT-1: = ElemGet
 # ONCE-NOT: = ElemGet
