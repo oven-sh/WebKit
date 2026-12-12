@@ -963,6 +963,11 @@ bool SharedAccessScope::meetsOtherThreads(const Draft& draft, const Effects& eff
         if (m_isShared)
             heaps.add(heapsOfSharedVariables);
         break;
+    case Opcode::IsSlotFilled:
+        // A shared one can fail for a filled slot (mayLeaveSlotUnderLock()), which only a test of the object makes up for.
+        if (isUnpublishedForSharedAccess(walker, draft.objectOperand()))
+            return false;
+        break;
     case Opcode::GetSlot:
     case Opcode::PutSlot:
     case Opcode::GetValueAtSiteOrAbsent:
@@ -2067,6 +2072,10 @@ static bool closeBurst(Walker& walker, const SharingLedger::Entry& begin, std::s
             isShared = isShared && isSharedField(walker, { access.layout(), access.field() });
         else if (ValueID holder = holderOf(entry.record); holder && !entry.locations.contains(AbstractHeap::ObjectFields))
             isShared &= holders.get(holder.index());
+        // See meetsOtherThreads(). Such an object may be unpublished.
+        if (isShared && access.opcode == Opcode::IsSlotFilled && !holders.get(holderOf(entry.record).index())
+            && std::ranges::any_of(membersOf(walker.types(), access.receivers()), [&](LayoutID layout) { return walker.plan().layout(layout).fieldsMayLeaveSlotsUnderLock; }))
+            return false;
         if (isShared || entry.reliesOnBurst)
             code.markShared(entry.record);
     }

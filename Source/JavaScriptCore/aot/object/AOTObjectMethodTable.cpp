@@ -60,6 +60,25 @@ static ALWAYS_INLINE bool emptyingSlotStopsOtherThreads(VM& vm, const Object& ob
     return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldIsOnlyReadWhileShared) || object.mayBePrototype());
 }
 
+static ALWAYS_INLINE bool storeOfOtherTypeStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
+{
+    // Caches read the slots of a prototype in place.
+    return emptyingSlotStopsOtherThreads(vm, object, field) && (!field.mayLeaveSlotUnderLock() || !object.instance().fieldsLeaveSlotsUnderLock || object.mayBePrototype());
+}
+
+static NEVER_INLINE void countStopForStoreOfOtherType(VM& vm, State& state)
+{
+    static constexpr Seconds timePerStop = 100_ms;
+    static constexpr unsigned mostStopsInRow = 64;
+    static constinit std::atomic<MonotonicTime> timeWhenPaid { };
+    if (!vm.group()->currentThreadHasStoppedOthers())
+        return;
+    MonotonicTime now = MonotonicTime::now();
+    timeWhenPaid = std::max(timeWhenPaid.load(), now) + timePerStop;
+    if (timeWhenPaid.load() > now + timePerStop * mostStopsInRow)
+        forEachThreadState(state, [](State& each) { each.instance.fieldsLeaveSlotsUnderLock = true; });
+}
+
 bool Object::startOverWithOtherThreadsStopped(VM& vm, const FieldData& field, const ScopedLambda<bool()>& operation)
 {
     std::optional<bool> result;
@@ -149,7 +168,7 @@ const ClassInfo* Object::infoOfRestricted()
 
 void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingProperty leaving, SlotExitReason reason)
 {
-    if (emptyingSlotStopsOtherThreads(vm, *this, field)) [[unlikely]] {
+    if (emptyingSlotStopsOtherThreads(vm, *this, field) && (reason != SlotExitReason::StoreOfOtherType || storeOfOtherTypeStopsOtherThreads(vm, *this, field))) [[unlikely]] {
         startOverWithOtherThreadsStopped(vm, field, scopedLambda<bool()>([=, this, &vm, &field] {
             if (!isInSlot(field))
                 return putDirectFromNativeCode(vm, propertyNameOf(vm, *this, field), leaving.valueOrAccessor, leaving.attributes);
@@ -158,6 +177,8 @@ void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingP
         }));
         return;
     }
+    if (threadsEnabled() && reason == SlotExitReason::StoreOfOtherType && field.mayLeaveSlotUnderLock()) [[unlikely]]
+        countStopForStoreOfOtherType(vm, state());
     if ((field.getterIsProven || field.setterIsProven) && !vm.aotState().nativeTestChangesObjectsUnseen) [[unlikely]] {
         if (refusesMutation(vm, *this, mutationOf(reason)))
             return;
@@ -185,8 +206,10 @@ void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingP
     at<uint32_t>(offsetOfOrderWord) |= orderWordHasFieldOutsideSlot;
     setBearsMark(true);
     putProperty(vm, extra, name, leaving);
-    clear(field);
     didChangeExtraProperties(vm);
+    // A stub that finds the slot empty looks at the structure or the order word next.
+    publicationFence();
+    clear(field);
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Change, name);
     countFieldThatLeftSlot(vm, layout().index, indexOf(field), counterFor(reason), leaving.valueOrAccessor);
 
@@ -224,7 +247,7 @@ bool Object::tryRepeat(VM& vm, const FieldExit& exit, JSValue value)
     const FieldData& field = *exit.field;
     const bool holdsBoxedValueInCell = field.slot.representation() == SlotRepresentation::JSValue && !field.isOutOfLine();
     const bool isInItsSlot = holdsBoxedValueInCell ? !!at<EncodedJSValue>(field.slot.offset) : isInSlot(field);
-    if (structureID() != exit.structureBefore || orderWord() != exit.orderWordBefore || isInFrame() || isInItsSlot != exit.wasInSlot || (isInItsSlot && isOpenToRunningThreads(vm)))
+    if (structureID() != exit.structureBefore || orderWord() != exit.orderWordBefore || isInFrame() || isInItsSlot != exit.wasInSlot || (isInItsSlot && isOpenToRunningThreads(vm) && (exit.isDefinition || storeOfOtherTypeStopsOtherThreads(vm, *this, field))))
         return false;
     if (!exit.isDefinition && state().objects->layouts.slotAdmits(field, value))
         return false;
@@ -252,6 +275,7 @@ bool Object::tryRepeat(VM& vm, const FieldExit& exit, JSValue value)
     }
     at<uint32_t>(offsetOfOrderWord) = orderWordAfter;
     [[clang::always_inline]] setBearsMark(true);
+    publicationFence();
     if (holdsBoxedValueInCell)
         at<EncodedJSValue>(field.slot.offset) = JSValue::encode(JSValue());
     else
@@ -636,7 +660,7 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
         bool keepsValue = !descriptor.value() || (attributes & attributesOfFixedValue) == attributesOfFixedValue;
         if (keepsValue || object->tryStore(vm, field, descriptor.value()))
             return true;
-        if (emptyingSlotStopsOtherThreads(vm, *object, field)) [[unlikely]]
+        if (storeOfOtherTypeStopsOtherThreads(vm, *object, field)) [[unlikely]]
             RELEASE_AND_RETURN(scope, startOver());
         object->moveFieldToExtraProperties(vm, field, { descriptor.value(), attributes }, SlotExitReason::StoreOfOtherType);
         RETURN_IF_EXCEPTION(scope, false);
@@ -1557,7 +1581,7 @@ bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, Prope
                 return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
             if (object->tryStore(vm, *field, value))
                 return true;
-            if (emptyingSlotStopsOtherThreads(vm, *object, *field)) [[unlikely]] {
+            if (storeOfOtherTypeStopsOtherThreads(vm, *object, *field)) [[unlikely]] {
                 RELEASE_AND_RETURN(scope, object->startOverWithOtherThreadsStopped(vm, *field, scopedLambda<bool()>([=, &slot] {
                     return putWithKnownField(cell, globalObject, name, value, slot, field, false);
                 })));

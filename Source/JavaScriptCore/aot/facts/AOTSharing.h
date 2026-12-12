@@ -23,6 +23,7 @@ namespace Typed {
 
 class BodyIndex;
 class Facts;
+class Program;
 struct SharingTables;
 
 // What other threads can do to an object, a field or a variable.
@@ -81,6 +82,9 @@ public:
     Sharing ofField(FieldReference field) const { return m_tables ? lookUpField(field) : Sharing::Confined; }
     Sharing ofLayout(LayoutID layout) const { return m_tables ? lookUpLayout(layout) : Sharing::Confined; }
 
+    // Some object of the layout has a name that is Shared, while accesses under its other names are not.
+    bool sharesSingleNames(LayoutID) const;
+
     // Shared if any object of the kind is, and otherwise Confined. For what an image has one of.
     Sharing ofKind(SharedKind kind) const { return m_tables ? lookUpKind(kind) : Sharing::Confined; }
 
@@ -133,6 +137,9 @@ private:
 
     std::unique_ptr<SharingTables> m_tables;
 };
+
+// Whether the layout is Shared, and a field can move out of its slot beside any access to its object.
+bool mayGuessTypesOfSharedLayout(const Program&, const SharingFacts&, LayoutID);
 
 // For a program that may start a thread.
 SharingFacts analyzeSharing(const Facts&, BuildContext&);

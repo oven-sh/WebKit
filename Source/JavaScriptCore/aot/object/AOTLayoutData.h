@@ -89,6 +89,9 @@ struct FieldData {
     bool isBrand() const { return flags & fieldIsBrand; }
     bool isAccessor() const { return flags & fieldIsAccessor; }
     bool takesAccessorsOfLibraryAlone() const { return flags & fieldTakesAccessorsOfLibraryAlone; }
+    // See AOTSharedFields.h. The bit has its own meaning only for a private name.
+    bool mayLeaveSlotUnderLock() const { return isKeptFromComparisons && !isWrittenPrivateName; }
+    void setMayLeaveSlotUnderLock() { isKeptFromComparisons = true; }
     unsigned attributes() const { return (flags & fieldAttributeFlags) >> fieldAttributesShift; }
     bool canLeaveSlot() const { return AOT::canLeaveSlot(slot.representation()); }
     bool isRequired() const { return !(flags & fieldIsOptional); }

@@ -1194,10 +1194,93 @@ ValueID SharedElementEmitter::testInFrontOfSlotRead(ValueID id) const
     return *std::ranges::find_if(m_code.valuesOf(read.block()), matters) == id && *std::ranges::find_if(backwards, matters) == test ? test : ValueID();
 }
 
+bool SharedElementEmitter::slotMayBeEmptiedUnderLock(const Operation& access, LayoutSetID receivers)
+{
+    return access.hasSharedMark() && std::ranges::any_of(membersOf(types(), receivers), [&](LayoutID layout) {
+        std::optional<FieldIndex> field = m_plan.layout(layout).fieldsMayLeaveSlotsUnderLock ? m_plan.slots().findField(m_program, layout, access.key()) : std::nullopt;
+        return field && storeMayEmptySlot(m_program, m_plan.slot(layout, *field));
+    });
+}
+
+bool SharedElementEmitter::failsOnceSlotsAreEmptiedUnderLock(ValueID id)
+{
+    const Operation& test = m_code.at(id);
+    // A burst may leave the tests of a whole object in front of it unmarked.
+    if (!test.hasSharedMark() && !m_code.bursts())
+        return false;
+    if (test.opcode == Opcode::IsSlotFilled)
+        return slotMayBeEmptiedUnderLock(test, test.receivers()) && !testKeepsWordForRead(id);
+    auto someFieldMayLeave = [&](LayoutSetID layouts) {
+        return layouts && std::ranges::any_of(membersOf(types(), layouts), [&](LayoutID layout) { return m_plan.layout(layout).fieldsMayLeaveSlotsUnderLock; });
+    };
+    if (test.opcode == Opcode::IsPlainInstanceOf || (test.opcode == Opcode::FindsNoMember && !test.asksObjectByInquiry()))
+        return someFieldMayLeave(test.receivers());
+    static constexpr OpcodeSet testsForFieldsOutsideSlots { Opcode::HasNoExtraProperties, Opcode::HasNoFieldOutsideSlot, Opcode::HasKeyOrder };
+    bool asksThatToo = test.opcode == Opcode::IsNotFrozen ? test.hasNoExtraProperties() || test.hasNoFieldOutsideSlot() : test.opcode == Opcode::HasLayoutPrototype && test.hasNoFieldOutsideSlot();
+    if (!asksThatToo && !testsForFieldsOutsideSlots.contains(test.opcode))
+        return false;
+    const Type object = typeOf(test.objectOperand());
+    return !object.hasOnlyLayouts() || someFieldMayLeave(object.layouts);
+}
+
+// Every way from the last place where the thread can have stopped has to pass such a test.
+void SharedElementEmitter::checkSlotStaysFilled(const ValueContext& access)
+{
+    static constexpr OpcodeSet accessesOfSlots { Opcode::GetSlot, Opcode::GetSlotOrUndefined, Opcode::PutSlot, Opcode::PutSlotOrAdd };
+    if (!accessesOfSlots.contains(access.opcode()) || testsItsOwnGuess(access.value()) || !slotMayBeEmptiedUnderLock(access.value(), access->receivers()) || slotLoadedByTestOf(access))
+        return;
+    auto mayStop = [&](ValueID id) { return m_code.at(id).traits().mayRunOtherCode() || m_code.at(id).opcode == Opcode::CallDirect || m_code.at(id).opcode == Opcode::LoopHint; };
+    std::span<const ValueID> own = m_code.valuesOf(access.block());
+    bool isUntested = std::any_of(own.begin(), std::ranges::find(own, access.id()), mayStop);
+    Vector<BlockID, 16> blocks { access.block() };
+    for (size_t next = 0; next < blocks.size() && !isUntested; ++next) {
+        const Block& block = m_code.at(blocks[next]);
+        isUntested = block.isEntry || block.isHandlerBlock() || (next && std::ranges::any_of(m_code.valuesOf(block), mayStop));
+        for (auto edge = block.firstEdgeIn(); edge; edge = m_code.at(edge).nextInto()) {
+            BlockID from = m_code.at(edge).from;
+            const Terminator& end = m_code.at(from).terminator;
+            bool isTested = end.kind == TerminatorKind::Branch && end.taken() == edge && !m_code.isConstant(end.conditionOperand()) && m_code.blockOf(end.conditionOperand()) == from && failsOnceSlotsAreEmptiedUnderLock(end.conditionOperand());
+            if (!isTested && !std::ranges::contains(blocks.subspan(1), from))
+                blocks.append(from);
+        }
+    }
+    if (isUntested)
+        reportUnsafeSharedAccess(generator(), access, "a typed slot"_s);
+}
+
+Condition SharedElementEmitter::emptyingSlotStopsThreads()
+{
+    // No operation declares that it writes the byte, so an earlier load must not stand in.
+    m_out.forgetLoadsFrom(m_heaps.AOTInstance_fieldsChangedInStop);
+    return isZero(Word32(m_out.load8ZeroExt32(instanceField(m_heaps.AOTInstance_fieldsChangedInStop, AOT_INSTANCE_OFFSET(fieldsLeaveSlotsUnderLock)))));
+}
+
+bool SharedElementEmitter::testKeepsWordForRead(ValueID id)
+{
+    const Operation& test = m_code.at(id);
+    const Terminator& end = m_code.at(test.block()).terminator;
+    // In a burst one test stands for many accesses.
+    if (end.kind != TerminatorKind::Branch || end.conditionOperand() != id || BurstEmitter::partOf(m_code, id) || !slotMayBeEmptiedUnderLock(test, test.receivers()))
+        return false;
+    std::span<const ValueID> behind = m_code.valuesOf(m_code.at(end.taken()).to);
+    auto read = std::ranges::find_if(behind, [&](ValueID other) { return !m_code.at(other).traits().isPure(); });
+    if (read == behind.end() || testInFrontOfSlotRead(*read) != id)
+        return false;
+    FieldAccess access = fieldAccessFor(test.key(), test.receivers(), false);
+    return access.coverage == FieldAccess::Coverage::EveryMember && access.hasLocation && !access.slot.isOutOfLine();
+}
+
 bool SharedElementEmitter::loadsSlotOnce(const ValueContext& value)
 {
-    if (!generator().procedure().loadsMayRace() || (value.opcode() != Opcode::GetSlot && value.opcode() != Opcode::IsSlotFilled))
+    if (!generator().procedure().loadsMayRace())
         return false;
+    bool isRead = value.opcode() == Opcode::GetSlot || value.opcode() == Opcode::GetSlotOrUndefined;
+    if (isRead && testsItsOwnGuess(value.value()) && slotMayBeEmptiedUnderLock(value.value(), value->receivers()))
+        return true;
+    if (value.opcode() != Opcode::GetSlot && value.opcode() != Opcode::IsSlotFilled)
+        return false;
+    if (ValueID test = isRead ? testInFrontOfSlotRead(value.id()) : value.id(); test && testKeepsWordForRead(test))
+        return true;
     if (m_code.bursts() && value->hasSharedMark() && !testsItsOwnGuess(m_code.at(value.id())) && isDeletedInSightAndReadInOneLoad(m_program, m_facts, m_plan, membersOf(types(), value->receivers()), value->key()))
         return true;
     return value->holdsDeclaredType() && isSharedInSomeReceiver(m_program, m_facts, m_plan, membersOf(types(), value->receivers()), value->key());

@@ -127,6 +127,7 @@ struct InstanceHeader {
     uint8_t mutatorShouldBeFenced;
     uint8_t awaitMustSuspend;
     uint8_t regExpsAreRecompiled;
+    uint8_t fieldsLeaveSlotsUnderLock; // Set with the other threads stopped, and for good. See AOTSharedFields.h.
     uint64_t slimClosureHeaders[numberOfSlimClosureKinds];
     void* closureCells;
     void* singleCharacterStrings;

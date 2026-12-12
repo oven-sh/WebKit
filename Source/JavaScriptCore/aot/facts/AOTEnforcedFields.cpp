@@ -512,6 +512,8 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
         }
     }
 
+    bool isDeclared = written && written != TypeTable::anything;
+
     if (!isAppended && !moreIsStoredThanIsSeen && (!written || written == TypeTable::anything)) {
         bool isFilledOnceByDefinition = fieldAt(program, declaration).form.containsAll({ FieldForm::IsReadOnly, FieldForm::IsNotConfigurable });
         if (const LinkedCell* seen = held.findCellOfField(declaration); seen && seen->proven && (!seen->leavesOutWhatArrives || isFilledOnceByDefinition) && !isNeverType(seen->proven)) {
@@ -571,9 +573,13 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
     if (!type)
         return { };
 
-    // A store of another type empties the slot. On a shared layout that would stop all threads, for each object, and a declared type can be wrong too.
-    bool isShared = sharing.ofLayout(declaration.layout) == Sharing::Shared;
-    if (isShared && (isAppended || !everyStoreIsProvenToFitInEnforcedFields(linked, types, declaration, types.withPrimitives(type, Primitive::UndefinedOrNull | Primitive::Absent))))
+    // A store of another type empties the slot, which on a shared layout slows all threads down (mayLeaveSlotUnderLock()).
+    auto isExpectedToHold = [&] {
+        if (!isDeclared || !key || (!isAppended && fieldAt(program, declaration).flags.containsAny({ FieldFlags::IsPrivate, FieldFlags::IsHidden })))
+            return false;
+        return mayGuessTypesOfSharedLayout(program, sharing, declaration.layout) && !linked.fieldsStoredUntypedValues.containsWord(FieldsOfNumbers::wordOfAnyDeclarer(key));
+    };
+    if (sharing.ofLayout(declaration.layout) == Sharing::Shared && !isExpectedToHold() && (isAppended || !everyStoreIsProvenToFitInEnforcedFields(linked, types, declaration, types.withPrimitives(type, Primitive::UndefinedOrNull | Primitive::Absent))))
         return { };
 
     if (!isAppended && !fieldAt(program, declaration).form.isEmpty() && types.at(type).hasOnlyPrimitives(rawValuesInEnforcedFields | Primitive::UndefinedOrNull))

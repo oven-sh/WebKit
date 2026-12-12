@@ -299,6 +299,13 @@ private:
 
     Jump branchIfStructureChanged() { return jit.branch32(CCallHelpers::NotEqual, header, Address(receiver, JSCell::structureIDOffset())); }
 
+    // The field may have moved to the extra properties, which changes the structure first.
+    void validateEmptySlot()
+    {
+        CellLockAssembler::acquireFence(jit);
+        slowPath.append(branchIfStructureChanged());
+    }
+
     void validateT10()
     {
         slowPath.append(CellLockAssembler::branchIfLockedOrStructureChanged(jit, receiver, header, T10));
@@ -573,6 +580,7 @@ void Access::read(RunsCode runsCode)
         readFieldAndReturn(jit, { .field = locateField(slot, exits.isAbsent), .value = T10, .result = receiver, .number = number, .numberScratch = numberScratch }, exits);
         slowPath.append(exits.cannot);
         exits.isAbsent.link(&jit);
+        validateEmptySlot();
     };
 
     if (hasOtherThis()) {
@@ -1217,6 +1225,7 @@ void Access::test(PresenceQuestion question)
         JumpList isEmpty;
         branchOnFieldPresence(jit, locateField(slot, slowPath), T10, isPresent, isEmpty, slowPath);
         isEmpty.link(&jit);
+        validateEmptySlot();
         slowPath.append(slot.branchIfFlag(jit, Slot::isOutOfLine));
         isAbsent.append(slot.branchIfFlag(jit, Slot::absentIsUndefined));
         slowPath.append(jit.jump());

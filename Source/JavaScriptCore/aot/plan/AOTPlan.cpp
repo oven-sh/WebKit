@@ -24,6 +24,7 @@
 #include "AOTProgramVerifier.h"
 #include "AOTRowsOfLayouts.h"
 #include "AOTScalarizedResults.h"
+#include "AOTSharedFields.h"
 #include "AOTSlotRepresentation.h"
 #include "AOTSort.h"
 #include "AOTTailCallPlan.h"
@@ -1321,6 +1322,10 @@ std::unique_ptr<Plan> planProgram(Program& program, const Facts& facts, BuildCon
         appendPromotedVariables(parts.promotedEnvironments, slots);
         markSlotsFilledAtBirthInPlan(program, facts, build.parallelLoops(), build.statistics(), slots);
         markFieldsHeldFilledInSlotPlan(program, facts.linked(), build.parallelLoops(), slots);
+        for (uint32_t index = 0; program.usesThreads && index < slots.layouts.size(); ++index) {
+            auto& layout = slots.layouts[index];
+            layout.fieldsMayLeaveSlotsUnderLock = mayGuessTypesOfSharedLayout(program, facts.sharing(), LayoutID(index)) && std::ranges::any_of(layout.slots, [&](const PlacedSlot& slot) { return storeMayEmptySlot(program, slot); });
+        }
         parts.slots = SlotPlan(WTF::move(slots));
     };
     auto planConventionsAndStackTests = [&] {

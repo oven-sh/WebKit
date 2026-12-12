@@ -360,6 +360,8 @@ void GuessedAccessEmitter::generateSlotRead(const ValueContext& value)
         }
         if (slotIsEmpty) {
             m_out.appendTo(slotIsEmpty);
+            if (SharedElementEmitter shared(generator()); shared.slotMayBeEmptiedUnderLock(value.value(), holders))
+                branchUnless(shared.emptyingSlotStopsThreads(), failure);
             if (letsMarkedObjectsPass)
                 branchUnless(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), orderWordHasFieldOutsideSlot), failure);
             branchUnless(hasNoBits(loadByte(cell, m_heaps.JSCell_typeInfoFlags), letsMarkedObjectsPass ? JSC::IsPristine : TypeInfoPerCellBit | JSC::IsPristine), failure);
@@ -466,6 +468,8 @@ void GuessedAccessEmitter::generateSlotStore(const ValueContext& value)
         m_out.appendTo(done);
         return;
     }
+    if (SharedElementEmitter shared(generator()); shared.slotMayBeEmptiedUnderLock(value.value(), holders))
+        branchUnless(shared.emptyingSlotStopsThreads(), failure);
     bool mayCreate = value.opcode() == Opcode::PutSlotOrAdd;
     const bool mayNeedLock = slotAccesses.storeMayNeedLock(value, access);
     bool isWrittenInLine = !mayNeedLock;

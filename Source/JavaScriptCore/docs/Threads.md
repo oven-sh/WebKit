@@ -414,7 +414,7 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
   and is done if it was filled, and the [owner](#owners) tests and stores in one section, which a delete or a freeze waits for. Nothing is known of the slot afterwards.
 - A `delete x.name` of an unknown `x` counts for every field of that name. A freeze of an unknown object, or a computed delete, counts for the
   literals that have escaped, but not for instances.
-- A slot of a shared layout is held only to a type that is proven, so every value fits. The price is that a slot without a type is not narrow.
+- A slot of a shared layout is held to a type that is proven or, [with a way out](#typed-slots), to one that is declared. A slot without a type is not narrow.
 - An object of a `ReadOnly` layout is changed only while one thread has it.
 
 These still stop the others once for each object that may be shared: redefining a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
@@ -444,6 +444,19 @@ Why the short ways of those stubs are safe:
 - **Elements** of anything but a vector are found under the lock. An object that has had elements never looks as if it had not, so a prototype without any needs no lock.
 - **The owner's stores** test the structure inside the section. Adjacent stores that create fields share a section, and each still has its order word behind it.
 - **The first property of a closure** is the one step above, which fails if the closure is locked or has another structure.
+
+### Typed slots
+
+A declared type can be wrong, and a value of another type moves its field to the extra properties. The first such stores stop the other threads. After 64 in a row, or
+at more than ten a second, the last stop sets `fieldsLeaveSlotsUnderLock` in every `Instance`, for good, and a move takes only the object's lock.
+
+- A read that loads the slot once and finds it filled needs nothing more. Every other access in line is behind a test that fails once the byte is set, and then goes by name.
+  The byte changes only in a stop, so nothing has to be ordered. `checkSlotStaysFilled()` checks that for each access, and the unit is compiled closed otherwise.
+- Stubs and C++ store under the lock, in a section or by a compare-and-swap. The mover changes the order word and the structure, fences, and then empties the slot.
+  A reader that finds it empty has a load fence and looks at one of those again.
+- A move changes the whole object, so a layout gets no declared types if the analysis shares only some names of one of its objects (`sharesSingleNames()`).
+  Nor do private fields, the library's layouts, and names under which the program stores an `any` in an `any`.
+- A prototype, and an operation of `Atomics` whose result does not fit, still stop the others for each object.
 
 ## Arrays and collections in compiled code
 
