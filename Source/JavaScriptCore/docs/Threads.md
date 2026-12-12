@@ -735,8 +735,12 @@ under way as if all its cells had been allocated since that began.
 Without threads, eden can be twice the old generation or more. Cells do not move, so a heap that is growing ends up with all the garbage of
 its last eden as holes. Once a thread has been started, eden is limited to an eighth of a heap that is not small (see below) (`updateLimitOfEden()`), but to no less than
 32 MB (a 32nd of a small machine's memory), than the threads' shares, than what keeps its pauses to a tenth of the running time, or than
-the last full collection freed of the old generation. Full collections, and the point where marking stops being concurrent, still go by
+the last full collection freed of the old generation. The point where marking stops being concurrent still goes by
 the size without the limit. A full collection that is due waits for less than a whole eden, so a heap that only grows has more of them.
+
+Every eden collection raises the limit that makes `Heap` ask for a full collection, so with a limited eden that comes when the old generation is about four times
+what was alive. Above 64 MB, twice as much is enough (`fullCollectionOfLargeHeapIsDue()`) if, going by the last cycle, as much is dead as was alive. A heap
+that has only been built up says nothing about that, so there it is enough too if a full collection is expected to take less than an eighth of the time since the last one.
 
 The thread whose allocation starts a collection stops itself and conducts the first pause, which usually is the only one. The
 collector thread conducts everything else: concurrent marking and the pauses after it, collections that were asked for, and a
@@ -766,6 +770,9 @@ and the end of the collection only look at the entries whose keys were not marke
 
 While stops keep taking more than a millisecond, the cores are taken to be busy (`coresAreBusy()`): no thread conducts or helps,
 and any thread may use all of eden. That ends after at most 17 quick stops in a row. A straggler has the same effect.
+
+A heap keeps its empty blocks for the next cells. If it has had more than twice the blocks that it needs for 100 ms, its thread sweeps all of it and frees those
+(`sweepForAWhile()`). That takes hundreds of milliseconds for a large heap, so a thread that does not sleep does it in slices, a tenth of the time. They take 200 microseconds, or up to two milliseconds if it allocates little.
 
 Destructors and weak finalizers run on the thread of the cell's heap, while the others run. The exceptions run in the last pause,
 because they unlink things that threads share: structures, code blocks, executables, symbol tables, and the rare data of structures and functions. A thread
