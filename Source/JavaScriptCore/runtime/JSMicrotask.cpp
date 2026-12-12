@@ -491,6 +491,38 @@ void asyncFromSyncIteratorContinueOrDone(JSGlobalObject* globalObject, VM& vm, J
     }
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+static NEVER_INLINE void rejectInKeptAsyncContext(VM& vm, JSPromise* promise, JSValue reason)
+{
+    AsyncContextSwapScope asyncContextScope(vm, promise->realm(), promise->keptAsyncContext());
+    promise->reject(vm, reason);
+}
+
+static NEVER_INLINE void resolveInKeptAsyncContext(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSValue resolution)
+{
+    AsyncContextSwapScope asyncContextScope(vm, globalObject, promise->keptAsyncContext());
+    promise->resolve(globalObject, vm, resolution);
+}
+#endif
+
+static ALWAYS_INLINE void resolvePromiseOfCombinator(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSValue resolution)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    if (promise->canKeepAsyncContext()) [[unlikely]]
+        return resolveInKeptAsyncContext(globalObject, vm, promise, resolution);
+#endif
+    promise->resolve(globalObject, vm, resolution);
+}
+
+static ALWAYS_INLINE void rejectPromiseOfCombinator(VM& vm, JSPromise* promise, JSValue reason)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    if (promise->canKeepAsyncContext()) [[unlikely]]
+        return rejectInKeptAsyncContext(vm, promise, reason);
+#endif
+    promise->reject(vm, reason);
+}
+
 static void runPromiseRaceResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
 {
     auto* promise = uncheckedDowncast<JSPromise>(argument0);
@@ -507,11 +539,11 @@ static void runPromiseRaceResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask,
         break;
     }
     case JSPromise::Status::Fulfilled: {
-        promise->resolve(globalObject, vm, resolution);
+        resolvePromiseOfCombinator(globalObject, vm, promise, resolution);
         break;
     }
     case JSPromise::Status::Rejected: {
-        promise->reject(vm, resolution);
+        rejectPromiseOfCombinator(vm, promise, resolution);
         break;
     }
     }
@@ -549,7 +581,7 @@ static void runPromiseAllResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, 
     case JSPromise::Status::Rejected: {
         auto* promise = uncheckedDowncast<JSPromise>(globalContext->promise());
         scope.release();
-        promise->reject(vm, resolution);
+        rejectPromiseOfCombinator(vm, promise, resolution);
         break;
     }
     }
@@ -612,7 +644,7 @@ static void runPromiseAnyResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, 
     case JSPromise::Status::Fulfilled: {
         auto* promise = uncheckedDowncast<JSPromise>(globalContext->promise());
         scope.release();
-        promise->resolve(globalObject, vm, resolution);
+        resolvePromiseOfCombinator(globalObject, vm, promise, resolution);
         break;
     }
     case JSPromise::Status::Rejected: {
@@ -627,7 +659,7 @@ static void runPromiseAnyResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, 
             auto* promise = uncheckedDowncast<JSPromise>(globalContext->promise());
             auto* aggregateError = createAggregateError(vm, globalObject->errorStructure(ErrorType::AggregateError), errors, String(), jsUndefined());
             scope.release();
-            promise->reject(vm, aggregateError);
+            rejectPromiseOfCombinator(vm, promise, aggregateError);
         }
         break;
     }
@@ -1113,6 +1145,9 @@ static void runPromiseFinallyReactionJob(JSGlobalObject* jobGlobalObject, VM& vm
         auto* promise = uncheckedDowncast<JSPromise>(result);
         if (promise->realm() == globalObject && promise->isThenFastAndNonObservable()) {
             scope.release();
+#if USE(BUN_JSC_ADDITIONS)
+            AsyncContextSwapScope::keepCurrentIn(vm, globalObject, resultPromise);
+#endif
             promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseFinallyAwaitJob, resultPromise, context);
             return;
         }
@@ -1155,6 +1190,9 @@ static void runPromiseFinallyReactionJob(JSGlobalObject* jobGlobalObject, VM& vm
         return;
     }
 
+#if USE(BUN_JSC_ADDITIONS)
+    AsyncContextSwapScope::keepCurrentIn(vm, globalObject, resultPromise);
+#endif
     auto [resolve, reject] = JSPromise::createResolvingFunctionsWithInternalMicrotask(vm, globalObject, InternalMicrotask::PromiseFinallyAwaitJob, context);
     scope.release();
     promiseResolveThenableJob(globalObject, resolutionObject, then, resolve, reject, microtaskCallCache);
@@ -1988,8 +2026,21 @@ static void runImportModuleNamespace(JSGlobalObject* globalObject, VM& vm, Inter
     return;
 }
 
-static NEVER_INLINE void promiseResolveWithoutHandlerJobSlow(JSGlobalObject* globalObject, VM& vm, JSValue capability, JSValue resolution, JSPromise::Status status)
+static NEVER_INLINE void promiseResolveWithoutHandlerJobSlow(JSGlobalObject* globalObject, VM& vm, JSValue capability, JSValue resolution, JSPromise::Status status, JSValue asyncContext)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    AsyncContextSwapScope asyncContextScope(vm, globalObject, asyncContext);
+#else
+    UNUSED_PARAM(asyncContext);
+#endif
+
+#if ENABLE(AOT)
+    if (auto* chain = capability.isCell() ? dynamicDowncast<AOT::ReactionChain>(capability.asCell()) : nullptr) {
+        chain->settle(vm, resolution, status);
+        return;
+    }
+#endif
+
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (status == JSPromise::Status::Rejected) {
@@ -2014,7 +2065,24 @@ static NEVER_INLINE void promiseResolveWithoutHandlerJobSlow(JSGlobalObject* glo
     call(globalObject, resolve, jsUndefined(), ArgList { arguments.data(), arguments.size() }, "resolve is not a function"_s);
 }
 
-static void runPromiseResolveWithoutHandlerJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
+#if USE(BUN_JSC_ADDITIONS)
+static NEVER_INLINE void resolvePromiseInAsyncContext(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSObject* resolution, JSValue asyncContext)
+{
+    if (resolution != promise && isDefinitelyNonThenable(resolution, promise->realm())) [[likely]]
+        return promise->fulfillPromise(vm, resolution);
+    AsyncContextSwapScope asyncContextScope(vm, globalObject, asyncContext);
+    promise->resolvePromise(promise->realm(), vm, resolution);
+}
+
+static NEVER_INLINE void rejectPromiseInAsyncContext(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSValue reason, JSValue asyncContext)
+{
+    AsyncContextSwapScope asyncContextScope(vm, globalObject, asyncContext);
+    promise->rejectPromise(vm, reason);
+}
+#endif
+
+// Bun: argument2 is the async context. It is entered where script or promiseRejectionTracker can see it.
+static void runPromiseResolveWithoutHandlerJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
     JSValue promiseOrCapability = argument0;
     JSValue resolution = argument1;
@@ -2030,28 +2098,34 @@ static void runPromiseResolveWithoutHandlerJob(JSGlobalObject* globalObject, VM&
                 promise->fulfillPromise(vm, resolution);
                 break;
             }
+#if USE(BUN_JSC_ADDITIONS)
+            if (vm.isAsyncContextTrackingEnabled())
+                return resolvePromiseInAsyncContext(globalObject, vm, promise, asObject(resolution), argument2);
+#endif
             promise->resolvePromise(promise->realm(), vm, resolution);
             break;
         case JSPromise::Status::Rejected:
+#if USE(BUN_JSC_ADDITIONS)
+            if (!promise->isHandled())
+                return rejectPromiseInAsyncContext(globalObject, vm, promise, resolution, argument2);
+#endif
             promise->rejectPromise(vm, resolution);
             break;
         }
         return;
     }
 
-#if ENABLE(AOT)
-    if (auto* chain = promiseOrCapability.isCell() ? dynamicDowncast<AOT::ReactionChain>(promiseOrCapability.asCell()) : nullptr) {
-        chain->settle(vm, resolution, status);
-        return;
-    }
-#endif
-
-    promiseResolveWithoutHandlerJobSlow(globalObject, vm, promiseOrCapability, resolution, status);
+    promiseResolveWithoutHandlerJobSlow(globalObject, vm, promiseOrCapability, resolution, status, argument2);
 }
 
 #if ENABLE(WEBASSEMBLY)
-static void runWebAssemblyCompileStreaming(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
+static void runWebAssemblyCompileStreaming(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache*)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    AsyncContextSwapScope asyncContextScope(vm, globalObject, argument3);
+#else
+    UNUSED_PARAM(argument3);
+#endif
     JSValue resolution = argument1;
     auto* context = uncheckedDowncast<JSWebAssemblyStreamingContext>(argument2.asCell());
     auto status = static_cast<JSPromise::Status>(payload);
@@ -2065,8 +2139,13 @@ static void runWebAssemblyCompileStreaming(JSGlobalObject* globalObject, VM& vm,
     globalObject->globalObjectMethodTable()->compileStreaming(globalObject, outerPromise, resolution, context->takeCompileOptions());
 }
 
-static void runWebAssemblyInstantiateStreaming(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
+static void runWebAssemblyInstantiateStreaming(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache*)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    AsyncContextSwapScope asyncContextScope(vm, globalObject, argument3);
+#else
+    UNUSED_PARAM(argument3);
+#endif
     JSValue resolution = argument1;
     auto* context = uncheckedDowncast<JSWebAssemblyStreamingContext>(argument2.asCell());
     auto status = static_cast<JSPromise::Status>(payload);
@@ -2241,16 +2320,14 @@ IGNORE_WARNINGS_END
 // Bun: asyncContext is the job's argument2, the async context that was active where the job was queued.
 static NEVER_INLINE void promiseResolveThenableJobFastGeneric(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSPromise* promiseToResolve, JSValue asyncContext)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    AsyncContextSwapScope asyncContextScope(vm, globalObject, asyncContext);
+#endif
+
     if (!promiseSpeciesWatchpointIsValid(vm, promise)) [[unlikely]]
         return promiseResolveThenableJobFastSlow(globalObject, promise, promiseToResolve);
 
-#if USE(BUN_JSC_ADDITIONS)
-    AsyncContextSwapScope asyncContextScope(vm, globalObject, asyncContext);
-#else
-    UNUSED_PARAM(asyncContext);
-#endif
-
-    promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, promiseToResolve, jsUndefined());
+    promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, promiseToResolve, asyncContext);
 }
 
 static void runPromiseResolveThenableJobFast(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
@@ -2271,7 +2348,7 @@ static void runPromiseResolveThenableJobFast(JSGlobalObject* globalObject, VM& v
 #endif
 
     if (promise->structureID() == globalObject->promiseStructure()->id() && globalObject->promiseSpeciesWatchpointSet().state() == IsWatched && promise->status() == JSPromise::Status::Fulfilled) [[likely]] {
-        globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), promiseToResolve, promise->settlementValue(), jsUndefined());
+        globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), promiseToResolve, promise->settlementValue(), argument2);
         return;
     }
 
@@ -2540,6 +2617,14 @@ static void runAsyncFromSyncIteratorDone(JSGlobalObject* globalObject, VM& vm, I
     asyncFromSyncIteratorContinueOrDone(iterator->realm(), vm, iterator, argument1, static_cast<JSPromise::Status>(payload), /* done */ true, microtaskCallCache);
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+static NEVER_INLINE void promiseFinallyAwaitJobInKeptAsyncContext(VM& vm, JSPromise* resultPromise, JSValue settledValue, JSSlimPromiseReaction* context, JSPromise::Status status)
+{
+    AsyncContextSwapScope asyncContextScope(vm, resultPromise->realm(), resultPromise->keptAsyncContext());
+    promiseFinallyAwaitJob(resultPromise->realm(), vm, settledValue, context, status);
+}
+#endif
+
 static void runPromiseFinallyAwaitJob(JSGlobalObject*, VM& vm, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
     // Phase 2: onFinally's result settled
@@ -2549,6 +2634,10 @@ static void runPromiseFinallyAwaitJob(JSGlobalObject*, VM& vm, InternalMicrotask
     // payload = status of onFinally's result
     auto* context = uncheckedDowncast<JSSlimPromiseReaction>(argument2);
     auto* resultPromise = uncheckedDowncast<JSPromise>(context->promise());
+#if USE(BUN_JSC_ADDITIONS)
+    if (resultPromise->canKeepAsyncContext())
+        return promiseFinallyAwaitJobInKeptAsyncContext(vm, resultPromise, argument1, context, static_cast<JSPromise::Status>(payload));
+#endif
     promiseFinallyAwaitJob(resultPromise->realm(), vm,
         argument1,
         context,
@@ -2630,9 +2719,6 @@ static void runBunPerformMicrotaskJob(JSGlobalObject* globalObject, VM& vm, Inte
         else
             callMicrotask(globalObject, job, jsUndefined(), jobCell, "performMicrotask is not a function"_s, microtaskCallCache);
 
-        // Restore async context before error reporting
-        asyncContextScope.restoreEarly();
-
         if (auto* exception = catchScope.exception()) [[unlikely]] {
             // A TerminationException is not an error to report. It stays pending so that
             // runMicrotask() stops the checkpoint, as it does for every other job kind. Clearing
@@ -2642,6 +2728,7 @@ static void runBunPerformMicrotaskJob(JSGlobalObject* globalObject, VM& vm, Inte
                 scope.release();
                 return;
             }
+            asyncContextScope.reenter(argument1);
             reportErrorOfMicrotask(globalObject, exception);
         }
     }

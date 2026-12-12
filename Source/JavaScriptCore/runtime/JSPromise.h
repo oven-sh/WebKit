@@ -151,6 +151,22 @@ public:
     // https://webidl.spec.whatwg.org/#mark-a-promise-as-handled
     void markAsHandled() { m_packed.setType(flags() | isHandledFlag); }
 
+#if USE(BUN_JSC_ADDITIONS)
+    // For a job that settles this promise and has no argument left for an async context. promiseRejectionTracker is
+    // only told of a promise that nothing handles, which leaves m_slot free.
+    bool canKeepAsyncContext() const { return !(flags() & (stateMask | isHandledFlag | inlineReactionKindMask)); }
+    void keepAsyncContext(VM& vm, JSValue asyncContext)
+    {
+        ASSERT(canKeepAsyncContext());
+        setSlot(vm, asyncContext);
+    }
+    JSValue keptAsyncContext() const
+    {
+        ASSERT(canKeepAsyncContext());
+        return m_slot.get();
+    }
+#endif
+
     struct DeferredData {
         WTF_FORBID_HEAP_ALLOCATION;
     public:

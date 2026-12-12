@@ -421,6 +421,8 @@ void JSPromise::performPromiseThen(VM& vm, JSGlobalObject* globalObject, JSValue
     JSValue asyncContext = AsyncContextSwapScope::current(vm, globalObject);
     bool hasAsyncContext = !asyncContext.isUndefined();
     uint8_t payloadFlags = hasAsyncContext ? promiseReactionJobAsyncContextFlag : 0;
+#else
+    JSValue asyncContext = jsUndefined();
 #endif
 
     switch (status()) {
@@ -475,7 +477,7 @@ void JSPromise::performPromiseThen(VM& vm, JSGlobalObject* globalObject, JSValue
             globalObject->queueMicrotask(vm, InternalMicrotask::PromiseReactionJob, static_cast<uint8_t>(Status::Rejected), promiseOrCapability, onRejected, settled);
 #endif
         else
-            globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(Status::Rejected), promiseOrCapability, settled, jsUndefined());
+            globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(Status::Rejected), promiseOrCapability, settled, asyncContext);
         markAsHandled();
         break;
     }
@@ -488,7 +490,7 @@ void JSPromise::performPromiseThen(VM& vm, JSGlobalObject* globalObject, JSValue
             globalObject->queueMicrotask(vm, InternalMicrotask::PromiseReactionJob, static_cast<uint8_t>(Status::Fulfilled), promiseOrCapability, onFulfilled, settled);
 #endif
         else
-            globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(Status::Fulfilled), promiseOrCapability, settled, jsUndefined());
+            globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(Status::Fulfilled), promiseOrCapability, settled, asyncContext);
         break;
     }
     }
@@ -526,7 +528,7 @@ void JSPromise::performPromiseThenWithContext(VM& vm, JSGlobalObject* globalObje
         if (rejectedCallable)
             globalObject->queueMicrotask(vm, InternalMicrotask::PromiseReactionJob, static_cast<uint8_t>(Status::Rejected), promiseOrCapability, onRejected, settled, context);
         else
-            globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(Status::Rejected), promiseOrCapability, settled, jsUndefined());
+            globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(Status::Rejected), promiseOrCapability, settled, asyncContext);
         markAsHandled();
         break;
     }
@@ -535,7 +537,7 @@ void JSPromise::performPromiseThenWithContext(VM& vm, JSGlobalObject* globalObje
         if (fulfilledCallable)
             globalObject->queueMicrotask(vm, InternalMicrotask::PromiseReactionJob, static_cast<uint8_t>(Status::Fulfilled), promiseOrCapability, onFulfilled, settled, context);
         else
-            globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(Status::Fulfilled), promiseOrCapability, settled, jsUndefined());
+            globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, static_cast<uint8_t>(Status::Fulfilled), promiseOrCapability, settled, asyncContext);
         break;
     }
     }
@@ -547,6 +549,7 @@ void JSPromise::performPromiseThenWithInternalMicrotask(VM& vm, InternalMicrotas
 {
     // Only the tasks that take no cell argument (the await family) capture an
     // async context; it travels in the slots the cell would use.
+    // PromiseResolveWithoutHandlerJob takes a cell, and its async context as `context`.
     bool hasAsyncContext = !asyncContext.isEmpty() && !asyncContext.isUndefined();
     RELEASE_ASSERT(!(hasAsyncContext && cell));
 #else
@@ -1149,15 +1152,15 @@ void JSPromise::triggerPromiseReactions(VM& vm, JSGlobalObject* globalObject, St
             auto* fullReaction = uncheckedDowncast<JSFullPromiseReaction>(reaction);
             handler = isResolved ? fullReaction->onFulfilled() : fullReaction->onRejected();
 #if USE(BUN_JSC_ADDITIONS)
+            JSValue context = fullReaction->context();
             // performPromiseThen normalizes non-callable sides to jsUndefined() when storing
             // an async context in a full reaction; cheap tag check instead of isCallable().
             if (handler.isUndefined()) {
                 task = InternalMicrotask::PromiseResolveWithoutHandlerJob;
                 handler = argument;
-                arg = jsUndefined();
+                arg = fullReaction->contextIsAsyncContext() ? context : AsyncContextSwapScope::unwrapContextTuple(context);
                 break;
             }
-            JSValue context = fullReaction->context();
             if (fullReaction->contextIsAsyncContext()) {
                 globalObject->queueMicrotask(vm, task, static_cast<uint8_t>(status) | promiseReactionJobAsyncContextFlag, promise, handler, arg, context);
                 return;

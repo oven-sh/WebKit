@@ -58,6 +58,7 @@
 #include "JSFunction.h"
 #include "JSFunctionInlines.h"
 #include "JSLock.h"
+#include "JSMapInlines.h"
 #include "JSModuleLoader.h"
 #include "JSNativeStdFunction.h"
 #include "JSONObject.h"
@@ -1078,7 +1079,7 @@ private:
     static JSPromise* moduleLoaderFetch(JSGlobalObject*, JSModuleLoader*, JSValue, const String&, RefPtr<ScriptFetchParameters>, RefPtr<ScriptFetcher>);
     static JSObject* moduleLoaderCreateImportMetaProperties(JSGlobalObject*, JSModuleLoader*, JSValue, JSModuleRecord*, RefPtr<ScriptFetcher>);
 
-#if ENABLE(FUZZILLI)
+#if ENABLE(FUZZILLI) || USE(BUN_JSC_ADDITIONS)
     static void promiseRejectionTracker(JSGlobalObject*, JSPromise*, JSPromiseRejectionOperation);
 #endif
 
@@ -1746,6 +1747,23 @@ void GlobalObject::promiseRejectionTracker(JSGlobalObject*, JSPromise*, JSPromis
         Fuzzilli::numPendingRejectedPromises -= 1;
         break;
     }
+}
+
+#elif USE(BUN_JSC_ADDITIONS)
+
+// For tests: records the async context of each rejection in the global Map `asyncContextsWhenRejected`, if there is one.
+void GlobalObject::promiseRejectionTracker(JSGlobalObject* globalObject, JSPromise* promise, JSPromiseRejectionOperation operation)
+{
+    VM& vm = globalObject->vm();
+    if (vm.isAsyncContextTrackingEnabled() && operation == JSPromiseRejectionOperation::Reject) {
+        JSValue contexts = globalObject->getDirect(vm, Identifier::fromString(vm, "asyncContextsWhenRejected"_s));
+        if (auto* map = contexts ? dynamicDowncast<JSMap>(contexts) : nullptr) {
+            auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+            map->set(globalObject, promise, globalObject->m_asyncContextData->getInternalField(0));
+            scope.assertNoExceptionExceptTermination();
+        }
+    }
+    JSGlobalObject::promiseRejectionTracker(globalObject, promise, operation);
 }
 
 #endif // ENABLE(FUZZILLI)
