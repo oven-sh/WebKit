@@ -287,9 +287,11 @@ void BurstEmitter::layOutEntry(size_t positionOfHead)
     const BlockID head = generator.m_order[positionOfHead];
     const ValueID guard = guardAtStartOfTurn(positionOfHead);
     unsigned numberOfEntries = 0;
+    unsigned numberOfWaysBack = 0;
     for (EdgeID edge = m_code.at(head).firstEdgeIn(); guard && edge; edge = m_code.at(edge).nextInto())
-        numberOfEntries += !generator.dominates(head, m_code.at(edge).from);
-    if (numberOfEntries != 1)
+        ++(generator.dominates(head, m_code.at(edge).from) ? numberOfWaysBack : numberOfEntries);
+    // A head that nothing comes back to may have no machine block of its own.
+    if (numberOfEntries != 1 || !numberOfWaysBack)
         return;
 
     auto& entry = generator.m_entryOfBurst.emplace(CodeGenerator::EntryOfBurst { guard });

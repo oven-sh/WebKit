@@ -758,7 +758,10 @@ callbacks find what they would on the collector thread. Only `JSLock` itself sti
 the end of its stack neither conducts nor helps.
 
 A pause that follows a concurrent phase which ran out of work may mark for twice as long as all such pauses before it took together,
-so a collection ends however fast the threads dirty their tables.
+so a collection ends however fast the threads dirty their tables. No other pause grows with those before it.
+
+On fewer than four cores, `SpaceTimeMutatorScheduler` stops the program every other millisecond while the collector marks. A group with threads is
+spared that until it has allocated a quarter of what survived the last full collection (at least 8 MB), or used half of the headroom.
 
 In a compiled program, a collection that expects to visit `minBytesToMarkInBatches` takes 64 cells at a time, with one fence for all
 of them, and marks their children afterwards (`BatchMarkAppender`), so that its cache misses overlap. `verifyGC` checks the result of
