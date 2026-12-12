@@ -5787,6 +5787,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case FilterCheckPrivateBrandStatus:
     case FilterSetPrivateBrandStatus:
     case ClearCatchLocals:
+    case ForgetReusedDecimal:
     case CheckTypeInfoFlags:
         break;
 

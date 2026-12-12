@@ -817,6 +817,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case PhantomNewAsyncFunction:
     case PhantomNewInternalFieldObject:
     case PhantomNewDecimal:
+    case ForgetReusedDecimal:
     case PhantomNewPromise:
     case PhantomCreateActivation:
     case PhantomNewRegExp:

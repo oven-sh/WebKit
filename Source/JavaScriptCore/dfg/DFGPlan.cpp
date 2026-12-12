@@ -41,6 +41,7 @@
 #include "DFGCriticalEdgeBreakingPhase.h"
 #include "DFGDCEPhase.h"
 #include "DFGDecimalPhiUnboxingPhase.h"
+#include "DFGDecimalReusePhase.h"
 #include "DFGFailedFinalizer.h"
 #include "DFGFixupPhase.h"
 #include "DFGGraphSafepoint.h"
@@ -451,6 +452,8 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         // about code motion assumes that it's OK to insert GC points in random places.
         dfg.m_fixpointState = FixpointConverged;
 
+        if (Options::useDecimal() && Options::useDecimalReuse())
+            RUN_PHASE(performDecimalReuse);
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
         RUN_PHASE(performCFA);
         RUN_PHASE(performGlobalStoreBarrierInsertion);

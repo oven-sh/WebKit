@@ -1596,6 +1596,7 @@ public:
     unsigned m_tmps;
     unsigned m_localVars;
     unsigned m_nextMachineLocal;
+    unsigned m_numberOfReusedDecimals { 0 };
     unsigned m_parameterSlots;
 
     // This is the number of logical entrypoints that we're compiling. This is only used

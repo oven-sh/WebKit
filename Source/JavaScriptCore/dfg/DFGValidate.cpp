@@ -736,6 +736,7 @@ private:
                 case GetStack:
                 case EntrySwitch:
                 case InitializeEntrypointArguments:
+                case ForgetReusedDecimal:
                     VALIDATE((node), !"unexpected node type in CPS");
                     break;
                 case MaterializeNewObject: {

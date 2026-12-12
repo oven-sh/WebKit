@@ -80,6 +80,7 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case PhantomNewInternalFieldObject:
     case NewDecimal:
     case PhantomNewDecimal:
+    case ForgetReusedDecimal:
     case PhantomNewPromise:
     case PhantomNewButterflyWithSize:
     case PutStack:

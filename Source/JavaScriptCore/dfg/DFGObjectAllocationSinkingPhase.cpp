@@ -35,6 +35,7 @@
 #include "DFGInsertionSet.h"
 #include "DFGLazyNode.h"
 #include "DFGLivenessAnalysisPhase.h"
+#include "DFGNaturalLoops.h"
 #include "DFGOSRAvailabilityAnalysisPhase.h"
 #include "DFGPhase.h"
 #include "DFGPromotedHeapLocation.h"
@@ -1593,6 +1594,16 @@ escapeChildren:
         m_heap.assertIsValid();
     }
 
+    Node* decimalThatIsStoredBy(BasicBlock* block, Node* node)
+    {
+        if ((node->op() != PutByOffset && node->op() != PutClosureVar && node->op() != PutGlobalVariable) || !Options::useDecimalReuse())
+            return nullptr;
+        Allocation* allocation = m_heap.onlyLocalAllocation(node->children.child(node->op() == PutByOffset ? 2 : 1).node());
+        if (!allocation || allocation->kind() != Allocation::Kind::Decimal || allocation->identifier()->child3())
+            return nullptr;
+        return m_graph.ensureSSANaturalLoops().innerMostLoopOf(block) ? allocation->identifier() : nullptr;
+    }
+
     bool determineSinkCandidates()
     {
         m_sinkCandidates.clear();
@@ -1652,6 +1663,7 @@ escapeChildren:
             dataLogLnIf(Options::verboseObjectAllocationSinking(), "LocalHeap of ", block, " at head: ", m_heap);
 
             for (Node* node : *block) {
+                Node* decimal = decimalThatIsStoredBy(block, node);
                 handleNode(
                     node,
                     [&] (PromotedHeapLocation location, LazyNode value) {
@@ -1666,6 +1678,10 @@ escapeChildren:
                         hasUnescapedReads = true;
                         return nullptr;
                     });
+
+                // With no exit between it and the store, DecimalReusePhase can do without a new object.
+                if (decimal && m_heap.getAllocation(decimal).isEscapedAllocation())
+                    m_sinkCandidates.addVoid(decimal);
             }
 
             // The sink candidates are initially the unescaped
