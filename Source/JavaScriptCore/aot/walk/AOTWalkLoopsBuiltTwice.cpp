@@ -4369,12 +4369,6 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
             members.shrink(0);
     }
     bool isToldApart = !members.isEmpty() && (members.size() >= 2 || members[0].nothingWasExpected || members[0].restIsWalkedAsWithoutGuess || members[0].fieldReadInLoop);
-    std::optional<HoistedCounterCheck> counterOfAnyKind = isToldApart || !fieldReads.isEmpty() || row || standsInCopyOfLoopAround || !steppedAtHead.asTheyEntered.isEmpty() ? std::nullopt : findCounterOfAnyKind(*this, inputHead, preview, entering);
-    if (counterOfAnyKind) {
-        members.shrink(0);
-        members.append(HoistedSpeculation { entering[counterOfAnyKind->position], counterOfAnyKind->tested, { }, { } });
-        isToldApart = true;
-    }
     bool readsFieldsBeforeLoop = isToldApart && !hoistedFields.isEmpty();
     if (!isToldApart || (!members[0].readOfRowInLoop && !readsFieldsBeforeLoop))
         goOnWithBothWays();
@@ -4476,7 +4470,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
     Origin origin = m_origin;
     Vector<StartOfCopy, 4> starts;
     ExpectedComparator expectedComparator;
-    if (!members[0].slotReadInLoop && !members[0].readOfVariableInLoop && !members[0].readOfRowInLoop && !members[0].fieldReadInLoop && !counterOfAnyKind && index.opcodes().contains(Opcode::Call))
+    if (!members[0].slotReadInLoop && !members[0].readOfVariableInLoop && !members[0].readOfRowInLoop && !members[0].fieldReadInLoop && index.opcodes().contains(Opcode::Call))
         expectedComparator = findExpectedComparator(*this, inputHead, members[0].names.span());
     bool listWasAskedForStorageOfNumbers = false;
     BlockID whereHolderOfSlotFails;
@@ -4560,14 +4554,14 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
             member.value = given;
     }
     for (const HoistedSpeculation& member : members) {
-        Reference test = isUnreachable() ? Reference() : counterOfAnyKind ? buildTestOfNumber(*this, member.value, member.tested, origin) : buildTestInFrontOfLoop(*this, member, origin);
+        Reference test = isUnreachable() ? Reference() : buildTestInFrontOfLoop(*this, member, origin);
         if (!test)
             continue;
         BlockID passed = addBlock();
         BlockID next = addBlock();
         branch(test, passed, next);
         continueIn(passed);
-        Reference proof = counterOfAnyKind ? buildProofOfNumber(*this, member.value, test, origin) : buildProofInFrontOfLoop(*this, member, test, origin);
+        Reference proof = buildProofInFrontOfLoop(*this, member, test, origin);
         const ClassPart* part = proof && proof.isValue() && !isUnreachable() && m_types.at(typeOf(proof)).isObject() ? singleBuiltinClassOf(m_types, m_types.at(typeOf(proof))) : nullptr;
         if (part && pristineTestOf(program().builtins(), part->builtinClass) == PristineTest::InstanceStructure) {
             PristineAspectSet aspects { PristineAspects::Names };
@@ -4639,8 +4633,6 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
             }
         }
         Vector<std::pair<size_t, Reference>, 1> elementsThatEnterAsNumbers;
-        if (counterOfAnyKind && proof)
-            elementsThatEnterAsNumbers.append({ counterOfAnyKind->position, proof });
         for (size_t place = 0; part && part->builtinClass == BuiltinClasses::Array && !isList && place < entering.size() && !isUnreachable(); ++place) {
             Reference element = entering[place];
             if (!element || !element.isValue() || !(m_code.at(element.id()).opcode == Opcode::ElemGet ? m_code.at(element.id()).objectOperand() == member.value.id() : m_code.at(element.id()).opcode == Opcode::GetArrayElement && m_code.at(element.id()).arrayOperand() == member.value.id()))
@@ -5016,7 +5008,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
             boundBefore.append({ name, referenceBoundTo(name) });
             bind(name, start.comparator);
         }
-        if (start.proof && !counterOfAnyKind && (!members[0].names.isEmpty() || (members[0].slotReadInLoop && m_types.at(start.tested).hasOnlyClosures())) && members[0].value && members[0].value.isValue() && start.proof != members[0].value && !m_state.checkedNameOf(members[0].value))
+        if (start.proof && (!members[0].names.isEmpty() || (members[0].slotReadInLoop && m_types.at(start.tested).hasOnlyClosures())) && members[0].value && members[0].value.isValue() && start.proof != members[0].value && !m_state.checkedNameOf(members[0].value))
             m_state.noteCheckedName(members[0].value, start.proof);
         for (auto [name, read] : namesOfLengthsReadInFront) {
             auto taken = start.lengthsReadInFront.find(read.index());
