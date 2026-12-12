@@ -2720,7 +2720,10 @@ CellPointer SavedFrameEmitter::allocateGenerator(std::optional<CellPointer> clos
         CodeGenerator::InitializationScope scope(generator());
         if (closure) {
             m_out.store32(structureID->value(), result.value(), m_heaps.JSCell_structureID);
-            m_out.store32(m_out.load32(structure->value(), m_heaps.Structure_indexingModeIncludingHistory), result.value(), m_heaps.JSCell_usefulBytes);
+            LValue usefulBytes = m_out.load32(structure->value(), m_heaps.Structure_indexingModeIncludingHistory);
+            if (m_program.usesThreads)
+                usefulBytes = m_out.bitXor(usefulBytes, m_out.load32(mutableInstanceField(AOT_INSTANCE_OFFSET(ownership.bitsOfBirth) + sizeof(StructureID))));
+            m_out.store32(usefulBytes, result.value(), m_heaps.JSCell_usefulBytes);
         } else
             cells.storeHeader(result, loadImmutable64(AOT_INSTANCE_OFFSET(coroutines.plainGeneratorHeader)));
         m_out.storePtr(m_out.intPtrZero, result.value(), m_heaps.JSNonArray_butterfly);

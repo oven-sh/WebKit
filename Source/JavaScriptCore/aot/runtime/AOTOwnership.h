@@ -79,7 +79,7 @@ constexpr bool mayHaveOwner(JSType type)
 {
     return type == CompiledObjectType || type == ArrayType || type == FinalObjectType || type == JSMapType || type == JSSetType || type == JSWeakMapType || type == JSWeakSetType
         || type == JSArrayIteratorType || type == JSMapIteratorType || type == JSSetIteratorType
-        || type == JSGeneratorType || type == JSAsyncGeneratorType;
+        || type == JSAsyncGeneratorType;
 }
 
 ALWAYS_INLINE void beginSection(OwnershipWords& words, JSCell* cell)

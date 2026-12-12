@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTGenerator.h"
 #include "AOTSavedFrame.h"
 #include "ButterflyInlines.h"
 #include "JSCInlines.h"
@@ -262,7 +263,7 @@ static bool tryTag(Instance& instance, JSCell* cell, Use use)
 {
     OwnershipWords& words = instance.ownership;
     int tag = tagOf(cell);
-    if (tag < 0 || tag > Closed || instance.mutatorShouldBeFenced || words.tag == NoTag || !mayHaveOwner(cell->type()))
+    if (tag < 0 || tag > Closed || instance.mutatorShouldBeFenced || words.tag == NoTag || !(mayHaveOwner(cell->type()) || cell->inherits<Generator>()))
         return false;
     int wanted = words.tag;
     if (tag >= Unowned || &cell->owningVM() != instance.vm) {
