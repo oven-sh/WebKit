@@ -264,7 +264,7 @@ public:
     TypedPointer elementBelowNamedLength(const ValueContext& access);
 private:
     std::optional<TypedArrayElements> typedArrayElementsNamedBy(const ValueContext&, CellPointer view);
-    std::optional<TypedArrayElements> findElementsReadBefore(const ValueContext& access, CellPointer view);
+    std::optional<TypedArrayElements> findElementsReadBefore(CellPointer view);
     void askViewWherePositionIsNotBelowNamedLength(LBasicBlock isNotBelow, const ScopeFork&, const ValueContext& access, CellPointer view, Integer index, LBasicBlock outside, LBasicBlock otherwise);
     CellPointer viewOnSlowPath(const ValueContext& access, CellPointer view);
     bool becomesIndexWithoutTest(const ValueContext& access);

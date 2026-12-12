@@ -264,17 +264,22 @@ void generateInstanceOf(StubAssembler& jit)
         const GPRReg filterPlace = place;
         const GPRReg bit = probe.entry;
         const GPRReg objects = method;
+        const GPRReg objectsBySecondHash = payload;
         auto loadPlaceOfFilter = [&] {
-            static_assert(sizeof(PrototypeChainFilter) == 2 * sizeof(uint64_t));
+            static_assert(sizeof(PrototypeChainFilter) == 4 * sizeof(uint64_t));
             jit.load32(Address(value, JSCell::structureIDOffset()), current);
             jit.mul32(TrustedImm32(static_cast<int32_t>(HashedSlot::structureMultiplier)), current, filterPlace);
             jit.urshift32(TrustedImm32(32 - PrototypeChainFilter::numberOfFiltersLog2), filterPlace);
-            jit.lshift32(TrustedImm32(1), filterPlace);
+            jit.lshift32(TrustedImm32(2), filterPlace);
             jit.getEffectiveAddress(BaseIndex(instanceGPR, filterPlace, CCallHelpers::TimesEight, static_cast<int32_t>(InstanceLayout::offsetOfPrototypeChainFilters)), filterPlace);
         };
         auto loadBitOf = [&](GPRReg object) {
             jit.mul32(TrustedImm32(static_cast<int32_t>(HashedSlot::structureMultiplier)), object, bit);
             jit.urshift32(TrustedImm32(32 - PrototypeChainFilter::numberOfBitsLog2), bit);
+        };
+        auto loadBitBySecondHashOf = [&](GPRReg object) {
+            jit.mul32(TrustedImm32(static_cast<int32_t>(HashedSlot::structureMultiplier)), object, bit);
+            jit.urshift32(TrustedImm32(32 - 2 * PrototypeChainFilter::numberOfBitsLog2), bit);
         };
         notInstance.append(jit.branchIfNotCell(value));
         loadOwnValueBySlot(jit, valueSlot, constructor, constructor, probe.header, prototype);
@@ -284,6 +289,12 @@ void generateInstanceOf(StubAssembler& jit)
         Jump hasNoFilter = jit.branch32(CCallHelpers::NotEqual, current, Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, structureID)));
         jit.load64(Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, objects)), objects);
         loadBitOf(prototype);
+        Jump isOnChainByFirstHash = branchTestBitAt(jit, CCallHelpers::NonZero, objects, bit);
+        returnBoolean(false);
+
+        isOnChainByFirstHash.link(&jit);
+        jit.load64(Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, objectsBySecondHash)), objects);
+        loadBitBySecondHashOf(prototype);
         Jump isOnChainPerhaps = branchTestBitAt(jit, CCallHelpers::NonZero, objects, bit);
         returnBoolean(false);
 
@@ -293,22 +304,29 @@ void generateInstanceOf(StubAssembler& jit)
         hasNone.append(jit.branchIfType(value, JSTypeRange { ArrayBufferType, static_cast<JSType>(LastTypedArrayTypeExcludingDataView) }));
         jit.move(value, current);
         jit.move(TrustedImm32(0), objects);
+        jit.move(TrustedImm32(0), objectsBySecondHash);
         Label nextObject = jit.label();
         hasNone.append(jit.branchTest8(CCallHelpers::NonZero, Address(current, JSObject::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
         loadStructure(jit, current, next);
         jit.load64(Address(next, Structure::prototypeOffset()), current);
         hasNone.append(jit.branchTest64(CCallHelpers::Zero, current));
         Jump isEndOfChain = jit.branchIfNotCell(current);
+        auto addBitTo = [&](GPRReg word) {
+            jit.move(TrustedImm32(1), filterPlace);
+            jit.lshift64(bit, filterPlace);
+            jit.or64(filterPlace, word);
+        };
         loadBitOf(current);
-        jit.move(TrustedImm32(1), filterPlace);
-        jit.lshift64(bit, filterPlace);
-        jit.or64(filterPlace, objects);
+        addBitTo(objects);
+        loadBitBySecondHashOf(current);
+        addBitTo(objectsBySecondHash);
         jit.jump().linkTo(nextObject, &jit);
         isEndOfChain.link(&jit);
         loadPlaceOfFilter();
         jit.store32(current, Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, structureID)));
         jit.store32(TrustedImm32(0), Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, objectLookedFor)));
         jit.store64(objects, Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, objects)));
+        jit.store64(objectsBySecondHash, Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, objectsBySecondHash)));
         jit.store8(TrustedImm32(1), Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.prototypeChainFiltersMayBeFilled)));
 
         hasNone.link(&jit);
