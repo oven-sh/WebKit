@@ -1772,6 +1772,7 @@ public:
     bool onlyReadsKeys(FunctionID, const BodyIndex&, ValueID list) const;
     bool storesUnderListedNames(FunctionID, ValueID site) const;
     KeyAffixes affixesOfStore(FunctionID, ValueID site) const;
+    Vector<PropertyKeyID, 16> findNamesUnderAffixes(const KeyAffixes&) const;
     enum class PrototypeNames : bool { Excluded, Included };
     bool appendPrototypeNames(LayoutID, Vector<PropertyKeyID, 16>&) const;
     bool appendListedNames(const LinkType& objects, PrototypeNames, Vector<PropertyKeyID, 16>&) const;
@@ -2764,6 +2765,9 @@ private:
     mutable HashMap<uint32_t, ValueID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_tablesInVariables WTF_GUARDED_BY_LOCK(m_lockOfLists);
     mutable HashMap<uint64_t, ReadList, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_readLists WTF_GUARDED_BY_LOCK(m_lockOfLists);
     mutable HashMap<uint32_t, std::pair<FunctionID, ValueID>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_callbackLists WTF_GUARDED_BY_LOCK(m_lockOfLists);
+    mutable Lock m_lockOfSortedNames;
+    mutable Vector<std::pair<uint64_t, PropertyKeyID>> m_namesSortedByBeginning WTF_GUARDED_BY_LOCK(m_lockOfSortedNames);
+    mutable Vector<std::pair<uint64_t, PropertyKeyID>> m_namesSortedByEnding WTF_GUARDED_BY_LOCK(m_lockOfSortedNames);
     Vector<uint32_t> m_firstNamerOfVariable;
     Vector<FunctionID> m_namersOfVariables;
     BytesSharedByThreads m_modulesWithDirectEval;

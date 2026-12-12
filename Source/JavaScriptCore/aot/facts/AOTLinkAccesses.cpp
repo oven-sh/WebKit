@@ -25,6 +25,7 @@
 #include "AOTPrimitives.h"
 #include "AOTResultRules.h"
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <tuple>
 #include <wtf/HashMap.h>
@@ -1665,6 +1666,48 @@ KeyAffixes LinkFlow::affixesOfStore(FunctionID id, ValueID site) const
     return affixesOfKey(program, *index, index->value(site).as<Opcode::ElemSet>().propertyOperand());
 }
 
+// The first eight bytes of a name, or the last eight from the end, in the order of their significance.
+static uint64_t sortKeyOfName(std::span<const uint8_t> name, bool isByBeginning)
+{
+    uint64_t key = 0;
+    size_t count = std::min<size_t>(name.size(), sizeof(key));
+    for (size_t index = 0; index < count; ++index)
+        key |= static_cast<uint64_t>(name[isByBeginning ? index : name.size() - 1 - index]) << (56 - 8 * index);
+    return key;
+}
+
+Vector<PropertyKeyID, 16> LinkFlow::findNamesUnderAffixes(const KeyAffixes& affixes) const
+{
+    bool isByBeginning = !affixes.beginning.empty();
+    std::span<const std::pair<uint64_t, PropertyKeyID>> names;
+    {
+        Locker locker { m_lockOfSortedNames };
+        auto& sortedNames = isByBeginning ? m_namesSortedByBeginning : m_namesSortedByEnding;
+        if (sortedNames.isEmpty()) {
+            for (uint32_t index = 0; index < m_nameClassesOfKeys.size(); ++index) {
+                const PropertyKey& name = program.at(PropertyKeyID(index));
+                if (name.kind == PropertyKeyKind::Text)
+                    sortedNames.append({ sortKeyOfName(program.string(name.text), isByBeginning), PropertyKeyID(index) });
+            }
+            std::ranges::sort(sortedNames, { }, &std::pair<uint64_t, PropertyKeyID>::first);
+        }
+        names = sortedNames.span();
+    }
+
+    std::span<const uint8_t> affix = isByBeginning ? affixes.beginning : affixes.ending;
+    uint64_t first = sortKeyOfName(affix, isByBeginning);
+    uint64_t last = affix.size() >= sizeof(first) ? first : first | std::numeric_limits<uint64_t>::max() >> 8 * affix.size();
+    Vector<PropertyKeyID, 16> found;
+    for (auto name = std::ranges::lower_bound(names, first, { }, &std::pair<uint64_t, PropertyKeyID>::first); name != names.end() && name->first <= last; ++name) {
+        if (affixes.mayMatch(program.string(program.at(name->second).text)))
+            found.append(name->second);
+    }
+    std::ranges::sort(found, { }, [](PropertyKeyID key) {
+        return key.index();
+    });
+    return found;
+}
+
 bool AccessInLinkAccesses::storesUnderAffixesOnPrototype(const LinkType& subject)
 {
     if (m_access.kind != Kind::Store || m_shared || !m_value || m_receiver != m_subject || m_program.admitsReplacedBuiltins || m_flow.testRuns().isTestRun())
@@ -1680,23 +1723,19 @@ bool AccessInLinkAccesses::storesUnderAffixesOnPrototype(const LinkType& subject
             return false;
     }
 
-    auto mayMatch = [&](PropertyKeyID key) {
-        const PropertyKey& name = m_program.at(key);
-        return name.kind == PropertyKeyKind::Text && affixes.mayMatch(m_program.string(name.text));
-    };
     for (BuiltinID member : m_table.membersOf(m_table.canonicalID(Builtins::ObjectPrototype))) {
-        if (BuiltinName name = m_table.at(member).name; name && mayMatch(m_program.keyOf(name)))
+        BuiltinName name = m_table.at(member).name;
+        if (!name)
+            continue;
+        const PropertyKey& key = m_program.at(m_program.keyOf(name));
+        if (key.kind == PropertyKeyKind::Text && affixes.mayMatch(m_program.string(key.text)))
             return false;
     }
-    Vector<PropertyKeyID, 16> names;
-    for (uint32_t index = 0; index < m_program.types.numberOfPropertyKeys(); ++index) {
-        PropertyKeyID key(index);
-        if (!mayMatch(key))
-            continue;
+    Vector<PropertyKeyID, 16> names = m_flow.findNamesUnderAffixes(affixes);
+    for (PropertyKeyID key : names) {
         NameClass nameClass = m_flow.nameClassOf(key);
         if (nameClass == NameClass::Proto || nameClass == NameClass::Constructor || mayBeElementKey(nameClass) || m_program.isIndexLike(key))
             return false;
-        names.append(key);
     }
     mayThrow();
     storeInto(m_flow.storedOnPrototypeUnderUnknownKey(subject.layout));
