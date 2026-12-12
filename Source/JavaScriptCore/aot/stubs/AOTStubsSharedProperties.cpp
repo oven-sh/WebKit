@@ -1398,7 +1398,7 @@ void generateTryAtomicOnField(StubAssembler& jit)
         CCallHelpers::Label retry = jit.label();
 #else
         CCallHelpers::Label retry = jit.label();
-        jit.loadLinkAcq64(Address(slot), current);
+        jit.loadAcq64(Address(slot), current);
 #endif
         failed.append(jit.branchIfNotInt32(current));
         CCallHelpers::JumpList isDone;
@@ -1411,13 +1411,7 @@ void generateTryAtomicOnField(StubAssembler& jit)
             boxInt32(jit, scratch, scratch);
             next = scratch;
         }
-#if CPU(X86_64)
-        jit.branchAtomicStrongCAS64(CCallHelpers::Failure, current, next, Address(slot)).linkTo(retry, &jit);
-#else
-        const GPRReg status = jit.allocateScratch(StubRegister::T10);
-        jit.storeCondRel64(next, Address(slot), status);
-        jit.branchTest32(CCallHelpers::NonZero, status).linkTo(retry, &jit);
-#endif
+        Ordering::branchCompareAndSwap<64>(jit, CCallHelpers::Failure, current, next, Address(slot)).linkTo(retry, &jit);
         if (operation == AtomicOnField::Store)
             jit.move(next, current);
         isDone.link(&jit);

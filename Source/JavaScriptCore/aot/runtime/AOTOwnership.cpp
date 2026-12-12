@@ -412,6 +412,7 @@ void didCreateInstance(Instance& instance)
 {
     OwnershipWords& words = instance.ownership;
     words.tag = NoTag;
+    words.processorHasLSE = isARM64_LSE();
     words.loopHolds = &LoopHolds::take();
     Carrier withoutTag;
     withoutTag.instance = &instance;

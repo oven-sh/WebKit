@@ -561,6 +561,8 @@ asynchronously fences at each release instead. So does every lock where the syst
 
 Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing fence. Generated code says which order it needs with `OrderingAssembler.h`, which adds nothing on x86.
 
+- **No loop waits for a store-exclusive** where the processor has LSE: a thread that keeps storing to the same cache line can make it fail every time. Compiled code asks at run time (`withLSEOrElse()`),
+  as the engine's C++ does, or makes one attempt and leaves the rest to C++. On ARMv8.0 there are only the loops, and progress is up to the processor.
 - **A section** begins and ends with plain stores, and has no barrier for its own sake. The locker's fence puts the first store before the load of the header. The last store can be seen before the rest of
   the section has happened, so a locker that has seen it fences the owner a second time (`fenceBehindSections()`). So does one that finds no section left after a watchpoint has fired.
 - **An owner acquires nothing.** Only it sets its tag: at birth, under the lock, or by a compare-and-swap that acquires. Any other thread takes the tag off before it stores. A shared tag can be
