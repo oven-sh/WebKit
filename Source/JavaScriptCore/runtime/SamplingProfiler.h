@@ -225,7 +225,7 @@ public:
 
     SamplingProfiler(VM&, Ref<Stopwatch>&&);
     JS_EXPORT_PRIVATE ~SamplingProfiler();
-    // For good. What has not been released is dropped.
+    // For good. What has not been released is dropped. The first call needs the API lock and heap access.
     JS_EXPORT_PRIVATE void shutdown();
     template<typename Visitor> void visit(Visitor&) WTF_REQUIRES_LOCK(m_lock);
     // It is the same for all the profilers of a VM.

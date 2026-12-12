@@ -30,7 +30,13 @@
 #include "DeferGCInlines.h"
 #include "ExecutableAllocator.h"
 #include "FunctionCodeBlock.h"
+#include "InjectedScriptHost.h"
+#include "InjectedScriptManager.h"
+#include "InspectorBackendDispatcher.h"
+#include "InspectorFrontendRouter.h"
+#include "InspectorScriptProfilerAgent.h"
 #include "JSCInlines.h"
+#include "JSGlobalObjectInspectorController.h"
 #include "LLIntData.h"
 #include "LLIntPCRanges.h"
 #include "MachineContext.h"
@@ -40,6 +46,7 @@
 #include "VMTrapsInlines.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <optional>
 #include <ranges>
 #include <stdlib.h>
@@ -47,6 +54,7 @@
 #include <wtf/HexNumber.h>
 #include <wtf/MathExtras.h>
 #include <wtf/PageBlock.h>
+#include <wtf/ParkingLot.h>
 #include <wtf/SetForScope.h>
 #include <wtf/UnalignedAccess.h>
 #include <wtf/WeakRandom.h>
@@ -367,6 +375,57 @@ static void testNoFrameIsCompiledWithoutAnImage()
     AOT_TEST_CHECK(!CompiledFrameIterator::tryCreate(vm, nullptr, nullptr, nullptr));
     AOT_TEST_CHECK(!CompiledFrameIterator::tryCreate(vm, frame, &record, nullptr));
 }
+
+#if ENABLE(SAMPLING_PROFILER)
+static bool someThreadWaitsForLock(VM& vm)
+{
+    bool waits = false;
+    ParkingLot::forEach([&](uintptr_t, const void* address) {
+        waits |= std::bit_cast<uintptr_t>(address) - std::bit_cast<uintptr_t>(&vm.apiLock()) < sizeof(JSLock);
+    });
+    return waits;
+}
+
+static Ref<Thread> startSamplingWhileAnotherThreadHasTheLock()
+{
+    Realms realms;
+    VM& vm = realms.vm();
+    auto environment = makeUniqueRef<Inspector::JSGlobalObjectInspectorController>(*realms.plain());
+    auto injectedScriptManager = makeUniqueRef<Inspector::InjectedScriptManager>(environment.get(), Inspector::InjectedScriptHost::create());
+    Ref frontendRouter = Inspector::FrontendRouter::create();
+    Ref backendDispatcher = Inspector::BackendDispatcher::create(frontendRouter.copyRef());
+    Inspector::AgentContext context { environment.get(), injectedScriptManager.get(), frontendRouter.get(), backendDispatcher.get() };
+    auto agent = makeUniqueRef<Inspector::InspectorScriptProfilerAgent>(context);
+    {
+        JSLock::DropAllLocks dropAllLocks(vm);
+        std::atomic<bool> isLocked { false };
+        std::atomic<bool> hasStarted { false };
+        Ref owner = Thread::create("owner"_s, [&] {
+            JSLockHolder lock(vm);
+            isLocked = true;
+            while (!hasStarted && !someThreadWaitsForLock(vm))
+                Thread::yield();
+            AOT_TEST_CHECK(!hasStarted && !vm.hasSamplingProfiler);
+        });
+        while (!isLocked)
+            Thread::yield();
+        AOT_TEST_CHECK(agent->startTracking(true));
+        hasStarted = true;
+        owner->waitForCompletion();
+    }
+    AOT_TEST_CHECK(vm.hasSamplingProfiler);
+    agent->willDestroyFrontendAndBackend(Inspector::DisconnectReason::InspectorDestroyed);
+    return *vm.samplingProfiler()->thread();
+}
+
+static void testInspectorTakesTheLockToStartSampling()
+{
+    Ref samplingThread = startSamplingWhileAnotherThreadHasTheLock();
+    // It cannot be joined, and is not to start or end in another test.
+    while (!samplingThread->hasOneRef())
+        Thread::yield();
+}
+#endif
 
 static void testWhichFramesAreShown()
 {
@@ -1853,6 +1912,9 @@ std::span<const NativeTest> compiledFrameTests()
         { "compiled-frames/inlined-tail-call-of-a-method-and-of-a-known-function"_s, testInlinedTailCallOfAMethodAndOfAKnownFunction },
         { "compiled-frames/tail-call-of-a-builtin-that-throws"_s, testTailCallOfABuiltinThatThrows },
         { "compiled-frames/no-frame-is-compiled-without-an-image"_s, testNoFrameIsCompiledWithoutAnImage },
+#if ENABLE(SAMPLING_PROFILER)
+        { "compiled-frames/inspector-takes-the-lock-to-start-sampling"_s, testInspectorTakesTheLockToStartSampling },
+#endif
         { "compiled-frames/which-frames-are-shown"_s, testWhichFramesAreShown },
         { "compiled-frames/caller-of-native-frame"_s, testCallerOfNativeFrame },
 #if OS(WINDOWS) && CPU(X86_64)

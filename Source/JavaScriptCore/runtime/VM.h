@@ -308,6 +308,7 @@ public:
 
 #if ENABLE(SAMPLING_PROFILER)
     SamplingProfiler* samplingProfiler() { return m_samplingProfiler.get(); }
+    // Making one needs the API lock, and heap access to keep the collector from visiting the others meanwhile.
     JS_EXPORT_PRIVATE SamplingProfiler& ensureSamplingProfiler(Ref<WTF::Stopwatch>&&);
     // One with settings and samples of its own. It lives until SamplingProfiler::shutdown(), or else as long as the VM.
     JS_EXPORT_PRIVATE Ref<SamplingProfiler> createSamplingProfiler(Ref<WTF::Stopwatch>&&);

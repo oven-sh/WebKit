@@ -925,6 +925,7 @@ RefPtr<VM> VM::tryCreate(HeapType heapType, WTF::RunLoop* runLoop)
 NEVER_INLINE SamplingProfiler& VM::ensureSamplingProfiler(Ref<Stopwatch>&& stopwatch)
 {
     JSC_REMOVABLE_DEFINITION(Profilers, &VM::ensureSamplingProfiler);
+    ASSERT(currentThreadIsHoldingAPILock());
     if (!m_samplingProfiler)
         lazyInitialize(m_samplingProfiler, createSamplingProfiler(WTF::move(stopwatch)));
     return *m_samplingProfiler;
@@ -933,7 +934,7 @@ NEVER_INLINE SamplingProfiler& VM::ensureSamplingProfiler(Ref<Stopwatch>&& stopw
 NEVER_INLINE Ref<SamplingProfiler> VM::createSamplingProfiler(Ref<Stopwatch>&& stopwatch)
 {
     JSC_REMOVABLE_DEFINITION(Profilers, &VM::createSamplingProfiler);
-    ASSERT(currentThreadIsHoldingAPILock());
+    ASSERT(currentThreadIsHoldingAPILock() && heap.hasAccess());
     Ref samplingProfiler = adoptRef(*new SamplingProfiler(*this, WTF::move(stopwatch)));
     m_samplingProfilers.append(samplingProfiler);
     hasSamplingProfiler = true;
@@ -942,7 +943,7 @@ NEVER_INLINE Ref<SamplingProfiler> VM::createSamplingProfiler(Ref<Stopwatch>&& s
 
 void VM::didShutDownSamplingProfiler(SamplingProfiler& samplingProfiler)
 {
-    ASSERT(currentThreadIsHoldingAPILock());
+    ASSERT(currentThreadIsHoldingAPILock() && heap.hasAccess());
     m_samplingProfilers.removeFirstMatching([&](auto& other) {
         return other.ptr() == &samplingProfiler;
     });
