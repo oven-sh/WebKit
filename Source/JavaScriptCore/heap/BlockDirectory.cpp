@@ -495,7 +495,8 @@ void BlockDirectory::shrink()
 {
     Locker locker { m_bitvectorLock.mutate() };
     for (size_t index = 0; index < m_blocks.size(); ++index) {
-        index = (stealableBits() & ~inUseBitsView()).findBit(index, true);
+        // What is dead in a block that has not been swept may have finalizers that have not run.
+        index = (stealableBits() & ~unsweptBitsView() & ~inUseBitsView()).findBit(index, true);
         if (index >= m_blocks.size())
             break;
 
@@ -503,7 +504,7 @@ void BlockDirectory::shrink()
             continue;
         assertInUse(index);
         // Recheck under the claim; see claimInUse().
-        if (!isStealable(index)) [[unlikely]] {
+        if (!isStealable(index) || isUnswept(index)) [[unlikely]] {
             releaseInUse(index);
             continue;
         }

@@ -1270,7 +1270,8 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
                 m_group->sampleEden();
             }
             // Whenever the threads run, they dirty their large tables again, so pauses of a fixed length might never finish.
-            m_earliestEndOfPause += std::max(m_pauseTriesToFinish ? std::max(m_timeSpentTryingToFinish * 2, m_helpingThreads->leastTimeToFinish()) : 0_s, m_group->timeToFinishMarkingInPause());
+            if (m_pauseTriesToFinish)
+                m_earliestEndOfPause += std::max({ m_timeSpentTryingToFinish * 2, m_helpingThreads->leastTimeToFinish(), m_group->timeToFinishMarkingInPause() });
         }
     } else if (suspendedBefore != suspendedAfter) {
         if (suspendedBefore) {

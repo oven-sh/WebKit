@@ -20,6 +20,7 @@
 
 namespace JSC {
 
+class BlockDirectory;
 class Heap;
 class JSThread;
 class MarkedBlock;
@@ -135,7 +136,7 @@ private:
     // The rest belongs to the thread while it runs, and to the collector in a pause.
     bool m_hasRunSinceLastCollection { true };
     bool m_needsEpilogue { false };
-    bool m_shouldShrink { false };
+    bool m_sweepIsDue { false };
     bool m_wasAheadOfShare { false };
     bool m_shouldCollect { false };
     bool m_mayAssist { false };
@@ -143,6 +144,11 @@ private:
     MonotonicTime m_lastSeenAllocating;
     MonotonicTime m_timeToRestartSweeper;
     MonotonicTime m_timeToFreeSpareBlocks { MonotonicTime::infinity() };
+    // For sweepForAWhile(). Infinite if there is nothing left to do.
+    MonotonicTime m_timeToSweep { MonotonicTime::infinity() };
+    BlockDirectory* m_directoryToSweep { nullptr };
+    unsigned m_blockToSweep { 0 };
+    unsigned m_collectionsBeforeSweep { 0 };
     size_t m_bytesReported { 0 };
     size_t m_averageBytesPerCycle { 0 };
     size_t m_shareOfEden { 0 };
@@ -336,6 +342,8 @@ private:
     void evaluateSampleOfEden();
     double avoidableCostOfPauses(Seconds paused, Seconds running);
     bool fullCollectionOfSmallHeapIsDue() const;
+    bool fullCollectionOfLargeHeapIsDue() const;
+    void sweepForAWhile(VM&);
 
     VM& m_rootVM;
     const std::unique_ptr<ThreadScheduler> m_scheduler;
