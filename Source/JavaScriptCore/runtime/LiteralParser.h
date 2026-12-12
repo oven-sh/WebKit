@@ -221,7 +221,7 @@ public:
 private:
     class Lexer {
     public:
-        Lexer(std::span<const CharType> characters, ParserMode mode)
+        ALWAYS_INLINE Lexer(std::span<const CharType> characters, ParserMode mode)
             : m_mode(mode)
             , m_ptr(characters.data())
             , m_end(std::to_address(characters.end()))
