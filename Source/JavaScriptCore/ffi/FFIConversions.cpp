@@ -500,7 +500,7 @@ static const ArrayBufferDestructorFunction& destructorOfBorrowedBytes()
 
 Ref<ArrayBuffer> createBorrowedArrayBuffer(std::span<const uint8_t> bytes)
 {
-    return ArrayBuffer::createFromBytes(bytes, ArrayBufferDestructorFunction { destructorOfBorrowedBytes() });
+    return ArrayBuffer::createFromBytesInPlace(bytes, ArrayBufferDestructorFunction { destructorOfBorrowedBytes() });
 }
 
 uint64_t stableAddress(ArrayBuffer& buffer)

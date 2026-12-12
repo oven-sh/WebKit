@@ -590,6 +590,36 @@ static void runInProcessWithCage()
 static constexpr ASCIILiteral markStackTest = "heap-cage/cage/mark-stack-that-cannot-grow-says-why"_s;
 static constexpr ASCIILiteral lastWordsOnStructuresTest = "heap-cage/cage/last-words-on-structures-take-no-memory"_s;
 
+enum class TakesFromTypedHeaps : bool { No, Yes };
+
+// From the heaps that WebKit sorts what it allocates into (bmalloc/MimallocDomains.h), but not from what malloc itself uses. With No
+// only from ordinary heaps, where what is given back has room for blocks of any size. A typed heap never gives a page to another size.
+// One heap after the other, because each request that fails takes long. The blocks become a list that begins at `taken`.
+static void takeAllOfSize(size_t size, TakesFromTypedHeaps takesFromTypedHeaps, void*& taken)
+{
+    auto takeAll = [&](const Invocable<void*()> auto& tryTake) {
+        while (void* block = tryTake()) {
+            *static_cast<void**>(block) = taken;
+            taken = block;
+        }
+    };
+
+    takeAll([&] {
+        void* block;
+        return tryFastMalloc(size).getValue(block) ? block : nullptr;
+    });
+#if BUSE(HARDENED_MALLOC)
+    for (MallocDomain domain : { MallocDomain::Storage, MallocDomain::Buffers, MallocDomain::PrimitiveBytes })
+        takeAll([&] { return tryDomainMalloc(domain, size); });
+    if (takesFromTypedHeaps == TakesFromTypedHeaps::No)
+        return;
+    for (unsigned which = 0; which < bmalloc::MimallocDomains::numberOfHeaps; ++which)
+        takeAll([&] { return bmalloc::MimallocDomains::tryMalloc(static_cast<bmalloc::MimallocHeap>(which), size); });
+#else
+    UNUSED_PARAM(takesFromTypedHeaps);
+#endif
+}
+
 static void saysLastWordsUnderLimitOnAddressSpace(ASCIILiteral test, ASCIILiteral lastWords, const Invocable<void()> auto& body)
 {
     if (MarkedBlockCage::isEnabled()) {
@@ -612,17 +642,10 @@ static void saysLastWordsWithNothingLeft(ASCIILiteral test, ASCIILiteral lastWor
 {
     saysLastWordsUnderLimitOnAddressSpace(test, lastWords, [&] {
         void* taken = nullptr;
-        auto takeAllOfSize = [&](size_t size) {
-            void* block;
-            while (tryFastMalloc(size).getValue(block)) {
-                *static_cast<void**>(block) = taken;
-                taken = block;
-            }
-        };
         for (size_t size : { 64 * MB, MB, 64 * KB, 4 * KB })
-            takeAllOfSize(size);
+            takeAllOfSize(size, TakesFromTypedHeaps::Yes, taken);
         for (size_t size = KB; size; size -= 16)
-            takeAllOfSize(size);
+            takeAllOfSize(size, TakesFromTypedHeaps::Yes, taken);
         findNoMemory();
     });
 }
@@ -947,9 +970,10 @@ class LargePiecesOfMalloc {
 public:
     LargePiecesOfMalloc()
     {
-        takeAllOfSize(64 * MB);
+        // The lists and tables that must not grow are Storage, and what is made beside them needs its typed heaps.
+        takeAllOfSize(64 * MB, TakesFromTypedHeaps::No, m_taken);
         for (size_t size = MB; size >= 64 * KB; size -= 8 * KB)
-            takeAllOfSize(size);
+            takeAllOfSize(size, TakesFromTypedHeaps::No, m_taken);
     }
 
     ~LargePiecesOfMalloc() { giveBack(); }
@@ -961,15 +985,6 @@ public:
     }
 
 private:
-    void takeAllOfSize(size_t size)
-    {
-        void* piece;
-        while (tryFastMalloc(size).getValue(piece)) {
-            *static_cast<void**>(piece) = m_taken;
-            m_taken = piece;
-        }
-    }
-
     void* m_taken { nullptr };
 };
 
@@ -1437,6 +1452,13 @@ static void checkInfallibleScopeUsesReserve()
         AOT_TEST_CHECK(!cage.allocationsAreInfallible() && cage.reserveSize() < whole && traps.needsOutOfMemoryError() && cage.owesCollection());
         AOT_TEST_CHECK(!cage.tryTakeBackOutOfMemoryError(vm) && traps.needsOutOfMemoryError());
     }
+#if BUSE(HARDENED_MALLOC)
+    // The collection makes room for cells of the same kinds alone. The reserve would be for any kind.
+    AOT_TEST_CHECK(!cage.tryTakeBackOutOfMemoryError(vm) && traps.needsOutOfMemoryError());
+    AOT_TEST_CHECK(JSBigInt::tryCreateWithLength(vm, shortLength));
+    vm.heap.objectSpace().releaseRetiredMemory();
+    cage.didFindNoRoomWithoutCollecting();
+#endif
     AOT_TEST_CHECK(cage.tryTakeBackOutOfMemoryError(vm));
     AOT_TEST_CHECK(!traps.needsOutOfMemoryError() && !cage.owesCollection() && cage.reserveSize());
 }

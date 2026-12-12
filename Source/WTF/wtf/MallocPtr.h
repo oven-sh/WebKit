@@ -40,6 +40,7 @@ namespace WTF {
 // FIXME: Remove this class https://bugs.webkit.org/show_bug.cgi?id=294022
 template<typename T, typename Malloc = FastMalloc> class MallocPtr {
     WTF_MAKE_NONCOPYABLE(MallocPtr);
+    using ElementsMalloc = MallocForElements<T, Malloc>;
 public:
     MallocPtr() = default;
 
@@ -106,34 +107,34 @@ public:
     static MallocPtr malloc(size_t size)
     {
         return MallocPtr {
-            static_cast<T*>(Malloc::malloc(size))
+            static_cast<T*>(ElementsMalloc::malloc(size))
         };
     }
 
     static MallocPtr zeroedMalloc(size_t size)
     {
         return MallocPtr {
-            static_cast<T*>(Malloc::zeroedMalloc(size))
+            static_cast<T*>(ElementsMalloc::zeroedMalloc(size))
         };
     }
 
     static MallocPtr tryMalloc(size_t size)
     {
         return MallocPtr {
-            static_cast<T*>(Malloc::tryMalloc(size))
+            static_cast<T*>(ElementsMalloc::tryMalloc(size))
         };
     }
 
     static MallocPtr tryZeroedMalloc(size_t size)
     {
         return MallocPtr {
-            static_cast<T*>(Malloc::tryZeroedMalloc(size))
+            static_cast<T*>(ElementsMalloc::tryZeroedMalloc(size))
         };
     }
 
     void realloc(size_t newSize)
     {
-        m_ptr = static_cast<T*>(Malloc::realloc(m_ptr, newSize));
+        m_ptr = static_cast<T*>(ElementsMalloc::realloc(m_ptr, newSize));
     }
 
 private:

@@ -665,8 +665,8 @@ JSValue JSInjectedScriptHost::getInternalProperties(JSGlobalObject* globalObject
         array->putDirectIndex(globalObject, index++, constructInternalProperty(globalObject, "cleanupCallback"_s, finalizationRegistry->callback()));
         RETURN_IF_EXCEPTION(scope, JSValue());
 
-        Vector<JSFinalizationRegistry::LiveRegistration> liveRegistrations;
-        Vector<JSFinalizationRegistry::DeadRegistration> deadRegistrations;
+        JSFinalizationRegistry::CopiedLiveRegistrations liveRegistrations;
+        JSFinalizationRegistry::CopiedDeadRegistrations deadRegistrations;
         {
             Locker locker { finalizationRegistry->cellLock() };
 

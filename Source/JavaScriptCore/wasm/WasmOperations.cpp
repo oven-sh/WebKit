@@ -1632,7 +1632,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWasmThrow, void*, (JSWebAssemblyInsta
 
     Ref<const Wasm::Tag> tag = instance->tag(exceptionIndex);
 
-    FixedVector<uint64_t> values(tag->parameterBufferSize());
+    JSWebAssemblyException::Payload values(tag->parameterBufferSize());
     for (unsigned i = 0; i < tag->parameterBufferSize(); ++i)
         values[i] = arguments[i];
 

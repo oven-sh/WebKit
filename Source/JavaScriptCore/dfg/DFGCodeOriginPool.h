@@ -56,7 +56,7 @@ private:
     CodeOriginPool();
 
     Vector<CodeOrigin, 0, UnsafeVectorOverflow> m_codeOrigins;
-    Vector<unsigned> m_callSiteIndexFreeList;
+    Vector<unsigned, 0, CrashOnOverflow, 16, StorageMalloc> m_callSiteIndexFreeList;
 };
 
 } } // namespace JSC::DFG
