@@ -97,6 +97,7 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     bool isParked { false };
     bool isWoken { false };
     bool hasComeBack { false };
+    bool ignoresTermination { false };
 };
 
 struct ThreadStack : ThreadPlatform::Stack {
@@ -232,6 +233,13 @@ public:
         return (only && only != &parker) || waitsForForeignMutex;
     }
     Published<bool> waitsForForeignMutex;
+    // As far as the state of the VM goes.
+    bool mayBeInterruptedHere() const;
+    bool holdsForeignLock() const;
+    static constexpr Seconds patienceWithForeignLock = 1_s;
+    // For ThreadScheduler::tryRunElsewhere().
+    MonotonicTime endOfLastBriefCall;
+    MonotonicTime timeToSpinForHelperAgain;
     // Then ThreadCarrierPool::areOtherThreadsBlocked() is false.
     bool hasThreadThatWillGoOn() const { return hasReadyFiber() || numberOfOpenWaits > 0; }
     ASCIILiteral reasonNotToSwitch() const { return m_reasonNotToSwitch; }

@@ -131,23 +131,46 @@ void stopWatching(int descriptor)
 
 #endif // OS(WINDOWS)
 
+static thread_local bool s_expectsNextFunctionSoon;
+
+void expectNextFunctionSoon()
+{
+    s_expectsNextFunctionSoon = true;
+}
+
 template<Stack stack>
 static bool tryRunInPool(Function<void()>&& function)
 {
     static constinit Lock lock;
     static Condition hasWork;
     static size_t numberOfFreeThreads;
+    // Of the free ones. They look at the functions again without being woken.
+    static size_t numberOfSpinningThreads;
+    static std::atomic<unsigned> numberOfRequests;
     Locker locker { lock };
     static NeverDestroyed<Deque<Function<void()>>> functions;
     if (numberOfFreeThreads == functions->size()) {
         auto size = stack == Stack::Small ? StackAllocationSpecification { } : StackAllocationSpecification::RequestSize(roundUpToMultipleOf<MB>(Options::maxPerThreadStackUsage() + 1 * MB));
         RefPtr thread = Thread::tryCreate("JS Blocking"_s, [] {
             Locker locker { lock };
-            for (; hasWork.waitFor(lock, 5_s, [] { return !functions->isEmpty(); }); ++numberOfFreeThreads) {
-                auto function = functions->takeFirst();
-                --numberOfFreeThreads;
-                DropLockForScope dropLock { locker };
-                function();
+            while (hasWork.waitFor(lock, 5_s, [] { return !functions->isEmpty(); })) {
+                {
+                    auto function = functions->takeFirst();
+                    --numberOfFreeThreads;
+                    DropLockForScope dropLock { locker };
+                    function();
+                }
+                ++numberOfFreeThreads;
+                if (!std::exchange(s_expectsNextFunctionSoon, false) || !functions->isEmpty())
+                    continue;
+                ++numberOfSpinningThreads;
+                {
+                    unsigned seen = numberOfRequests.load();
+                    DropLockForScope dropLock { locker };
+                    for (auto end = MonotonicTime::now() + longestSpin; numberOfRequests.load() == seen && MonotonicTime::now() < end;)
+                        spinLoopPause(1);
+                }
+                --numberOfSpinningThreads;
             }
             --numberOfFreeThreads;
         }, ThreadType::Unknown, Thread::defaultQOS, Thread::defaultSchedulingPolicy, size);
@@ -157,7 +180,11 @@ static bool tryRunInPool(Function<void()>&& function)
         ++numberOfFreeThreads;
     }
     functions->append(WTF::move(function));
-    hasWork.notifyOne();
+    bool wakes = functions->size() > numberOfSpinningThreads;
+    locker.unlockEarly();
+    ++numberOfRequests;
+    if (wakes)
+        hasWork.notifyOne();
     return true;
 }
 

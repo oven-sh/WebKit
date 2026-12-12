@@ -1460,7 +1460,7 @@ void ThreadCarrier::removeTimer(ThreadFiber& fiber)
 void ThreadCarrier::stayAsideUntil(MonotonicTime time, const ScopedLambda<void()>& function)
 {
     ThreadFiber& fiber = *m_current;
-    if (time.isInfinity() || (fiber.indexOfTimer != ThreadFiber::noTimer && m_timers[fiber.indexOfTimer].deadline <= time))
+    if (time.isInfinity() || fiber.ignoresTermination || (fiber.indexOfTimer != ThreadFiber::noTimer && m_timers[fiber.indexOfTimer].deadline <= time))
         return function();
     removeTimer(fiber);
     addTimer(fiber, time);
@@ -1824,12 +1824,23 @@ void ThreadCarrier::yieldInNativeCode()
     yield();
 }
 
+bool ThreadCarrier::mayBeInterruptedHere() const
+{
+    VM& vm = *m_vm;
+    return m_current && m_member->thread && !vm.exceptionForInspection() && !vm.hasPendingTermination() && !vm.traps().isDeferringTermination() && !vm.traps().m_trapsDeferred
+        && !vm.traps().needsOutOfMemoryError() && m_pool.m_group.mayBeCollectedHere(vm) && !m_pool.m_group.currentThreadHasStoppedOthers();
+}
+
+bool ThreadCarrier::holdsForeignLock() const
+{
+    return m_eventLoop && m_client->holdsForeignLock(*m_vm);
+}
+
 NEVER_INLINE void ThreadCarrier::preempt()
 {
     VM& vm = *m_vm;
     uint32_t requests = m_requests.fetch_and(~(Preempt | ShareAtPoll));
-    if (!m_current || !m_member->thread || vm.exceptionForInspection() || vm.hasPendingTermination() || vm.traps().isDeferringTermination() || vm.traps().m_trapsDeferred
-        || vm.traps().needsOutOfMemoryError() || !m_pool.m_group.mayBeCollectedHere(vm) || m_pool.m_group.currentThreadHasStoppedOthers())
+    if (!mayBeInterruptedHere())
         return;
     if (requests & ShareAtPoll)
         shareAtPoll();
@@ -1845,8 +1856,7 @@ NEVER_INLINE void ThreadCarrier::preempt()
     unsigned patienceWithNativeCode = Options::jsThreadsPreemptAtPolls() ? 0 : 20;
     if (numberOfEntriesIntoVM() > m_member->numberOfMovableCalls + (m_current->job != Job::CallFunction) && ++m_preemptionsPutOff < patienceWithNativeCode)
         return;
-    constexpr Seconds patienceWithForeignLock = 1_s;
-    if (m_eventLoop && m_client->holdsForeignLock(vm) && m_sightingOfWaiting.age(m_numberOfSwitches, MonotonicTime::now()) < patienceWithForeignLock)
+    if (holdsForeignLock() && m_sightingOfWaiting.age(m_numberOfSwitches, MonotonicTime::now()) < patienceWithForeignLock)
         return;
 #if ENABLE(AOT)
     for (AOT::Instance* instance : vm.aotState().instances) {
@@ -2203,6 +2213,7 @@ void ThreadCarrier::endReservation()
 void ThreadCarrier::waitForUnpark()
 {
     ThreadFiber& fiber = *m_current;
+    SetForScope ignoresTermination { fiber.ignoresTermination, true };
     while (!std::exchange(fiber.isWoken, false)) {
         // A terminated Thread requests one whenever it goes on, so two of them would take turns here without end.
         m_requests.fetch_and(~Interrupt);

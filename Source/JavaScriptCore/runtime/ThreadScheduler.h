@@ -190,9 +190,22 @@ public:
     JS_EXPORT_PRIVATE static bool trySetTimerOfVM(VM&, Seconds);
     // In Client::setThreadAside(), for a Thread that join() runs no other on. By then it gets the VM back, and looks for a termination.
     JS_EXPORT_PRIVATE static void stayAsideUntil(VM&, MonotonicTime, const ScopedLambda<void()>&);
+    // For calls that would wait for each other anyway. However many there are, one helper makes them, in order. It has to live forever.
+    // Those of Threads that have been terminated meanwhile are left out.
+    class Lane {
+        friend class ThreadScheduler;
+        bool tryRun(Function<void()>&&, MonotonicTime& busySince, size_t& length);
+
+        Lock m_lock;
+        Deque<Function<void()>> m_functions;
+        // Of the current function. Zero without a helper.
+        MonotonicTime m_start;
+    };
+    // hasOtherThreads(), for code that is also reached where no script could run.
+    JS_EXPORT_PRIVATE static bool mayLetOtherThreadsRunHere(VM&);
     // Parks while a thread without a VM calls the function. False if there is no such thread.
     // It keeps its turn if the call is over within the patience.
-    JS_EXPORT_PRIVATE static bool tryRunElsewhere(VM&, const ScopedLambda<void()>&, Seconds patience = { });
+    JS_EXPORT_PRIVATE static bool tryRunElsewhere(VM&, const ScopedLambda<void()>&, Seconds patience = { }, Lane* = nullptr);
     // Lets the other Threads of the VM run. May throw termination.
     JS_EXPORT_PRIVATE static void sleep(VM&, Seconds);
 
