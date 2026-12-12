@@ -4291,6 +4291,7 @@ ALWAYS_INLINE void WriterOfLink::writeParameters(FunctionID id, const LinkedFunc
         switch (function.entryParameterKind(index)) {
         case EntryParameter::Capture:
             prove(typeIDOfCapture(id, index));
+            parameter.nothingArrives = held.isNever() && m_flow.typeAt(m_flow.capture(id, index)).isNever();
             if (m_proving)
                 parameter.written = inProvingReading[index].written;
             else
