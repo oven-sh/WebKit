@@ -1370,14 +1370,14 @@ static bool isAnotherNameOf(const Code& code, Reference value, Reference name)
     return true;
 }
 
-void Walker::holdWhatArrivesWhereEdgesAreAwaited(BlockID to)
+void Walker::holdWhatArrivesWhereEdgesAreAwaited(BlockID to, bool* isLacking)
 {
     switch (m_code.at(to).beliefAheadOfEdges) {
     case BeliefAheadOfEdges::NoEdgeIsAwaited:
     case BeliefAheadOfEdges::Nothing:
         return;
     case BeliefAheadOfEdges::GivenUp:
-        if (!m_leadsIntoPlainWalkThatIsKept)
+        if (!m_leadsIntoPlainWalkThatIsKept && !isLacking)
             fail("an edge arrives at the head of a loop whose walk has ended"_s);
         return;
     case BeliefAheadOfEdges::Listed:
@@ -1388,6 +1388,8 @@ void Walker::holdWhatArrivesWhereEdgesAreAwaited(BlockID to)
     });
     RELEASE_ASSERT(believedHere != notFound);
     TrialVisit* trialVisit = findTryOfBlockAheadOfEdges(to);
+    if (trialVisit && isLacking)
+        return;
     size_t firstGenericVersionTrial = notFound;
     if (!trialVisit && !m_versionedLoops.isEmpty() && m_versionedLoops.last().entry == to) {
         firstGenericVersionTrial = m_trialVisits.reverseFindIf([&](const TrialVisit& ofLoop) {
@@ -1424,7 +1426,10 @@ void Walker::holdWhatArrivesWhereEdgesAreAwaited(BlockID to)
                     m_inheritedEscapingUses.append(everyFreshObject);
                 return;
             }
-            fail("what arrives at a block is not what was believed there"_s);
+            if (isLacking)
+                *isLacking = true;
+            else
+                fail("what arrives at a block is not what was believed there"_s);
             return;
         }
         bool isLentToTurns = trialVisit->freshObjectsKept.containsIf([&](const FreshObjectKeptAtHead& object) {

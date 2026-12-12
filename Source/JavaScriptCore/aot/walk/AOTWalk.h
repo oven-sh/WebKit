@@ -4049,7 +4049,13 @@ private:
         if (belief != BeliefAheadOfEdges::NoEdgeIsAwaited && belief != BeliefAheadOfEdges::Nothing) [[unlikely]]
             holdWhatArrivesWhereEdgesAreAwaited(to);
     }
-    void holdWhatArrivesWhereEdgesAreAwaited(BlockID to);
+    void holdWhatArrivesWhereEdgesAreAwaited(BlockID to, bool* isLacking = nullptr);
+    bool lacksWhatIsBelievedAt(BlockID to)
+    {
+        bool isLacking = false;
+        holdWhatArrivesWhereEdgesAreAwaited(to, &isLacking);
+        return isLacking;
+    }
     void forgetWhatWasBelievedAt(BlockID);
     TrialVisit* findTryOfBlockAheadOfEdges(BlockID);
     void loseObjectKeptAtHead(TrialVisit&, const FreshObjectKeptAtHead&);

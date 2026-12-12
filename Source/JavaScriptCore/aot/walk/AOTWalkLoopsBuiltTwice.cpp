@@ -7946,7 +7946,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
                 m_state = WTF::move(ownGenericStartState);
             }
         }
-        if (!isUnreachable() && canEnterWith(sharedEntry, entering))
+        if (!isUnreachable() && canEnterWith(sharedEntry, entering) && !lacksWhatIsBelievedAt(sharedEntry))
             enterWithFieldsOfScopes(sharedEntry, entering);
         else if (!isUnreachable()) {
             count(StatisticID::GenericLoopVersionsDuplicated);
