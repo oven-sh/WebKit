@@ -1793,6 +1793,12 @@ static TypedForm buildReadOffNamespaceForTypedAccess(Walker& walker, const BodyV
         check.setName(walker.program().at(key).text);
         found = walker.build(WTF::move(check));
     }
+    if (found && walker.checksProofsOf(ProofSource::RememberedFact)) {
+        Draft readByName = walker.draftOf(value);
+        readByName.inputValueGiven = { };
+        walker.chooseConservativeFields(readByName);
+        walker.checkThatMemoryAnswersAsBelieved(found, WTF::move(readByName));
+    }
     walker.bind(value.id(), found);
     return TypedForm::Built;
 }
