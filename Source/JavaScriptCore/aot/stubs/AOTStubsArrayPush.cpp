@@ -16,6 +16,7 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsBarriers.h"
 #include "AOTStubsHashTables.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsSharedArrays.h"
 #include "Butterfly.h"
 #include "IndexingType.h"
@@ -212,9 +213,10 @@ void generateAppendElements(StubAssembler& jit)
         jit.add32(TrustedImm32(1), newLength);
         return jit.branch32(CCallHelpers::AboveOrEqual, position, newLength);
     };
+    // The form without a lock is also called in a section.
+    const bool targetMayBeShared = jit.options().sharesArrays && lock.mode != LockOfOperand::Mode::Read;
     auto setLength = [&] {
-        // The form without a lock is also called in a section.
-        if (jit.options().sharesArrays && lock.mode != LockOfOperand::Mode::Read)
+        if (targetMayBeShared)
             Ordering::storeRelease32(jit, newLength, lengthOfTarget);
         else
             jit.store32(newLength, lengthOfTarget);
@@ -304,6 +306,39 @@ void generateAppendElements(StubAssembler& jit)
     setLengthAndReturn();
 
     targetHoldsInt32.link(&jit);
+    // A reader without the lock could take a number that is stored and taken back for what another thread then appends. So all have to fit first.
+    if (targetMayBeShared) {
+        const GPRReg kindOfSource = nextElement;
+        targetHoldsDoubles.link(&jit);
+        JumpList isUnshared;
+        if (lock.mode == LockOfOperand::Mode::None)
+            isUnshared.append(jit.branchTestPtr(CCallHelpers::Zero, AOT_OWNERSHIP_WORD(section)));
+        jit.load8(Address(source, JSCell::indexingTypeAndMiscOffset()), kindOfSource);
+        jit.and32(TrustedImm32(IndexingShapeMask), kindOfSource);
+        Jump holdsNumbers = jit.branch32(CCallHelpers::Below, kindOfSource, TrustedImm32(ContiguousShape));
+        slowPath.append(jit.branch32(CCallHelpers::NotEqual, kindOfSource, TrustedImm32(ContiguousShape)));
+        // Other threads can overwrite the numbers of a SharedRead source with any value.
+        if (lock.mode == LockOfOperand::Mode::None) {
+            jit.load8(Address(source, JSCell::cellStateOffset()), element);
+            slowPath.append(jit.branch32(CCallHelpers::NotEqual, element, AOT_OWNERSHIP_WORD(tag)));
+        }
+        holdsNumbers.link(&jit);
+        forEachElement([&] {
+            jit.load64(read, element);
+            Jump isInt32 = jit.branchIfInt32(element);
+            slowPath.append(jit.branch32(CCallHelpers::NotEqual, kind, TrustedImm32(DoubleShape)));
+            Jump isUnboxed = jit.branch32(CCallHelpers::Equal, kindOfSource, TrustedImm32(DoubleShape));
+            // Any value but a number comes out as a NaN.
+            jit.add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(numberTag)), element);
+            isUnboxed.link(&jit);
+            jit.move64ToDouble(element, number);
+            slowPath.append(jit.branchIfNaN(number));
+            isInt32.link(&jit);
+        });
+        jit.load32(lengthOfTarget, position);
+        isUnshared.link(&jit);
+        targetHoldsDoubles = jit.branch32(CCallHelpers::Equal, kind, TrustedImm32(DoubleShape));
+    }
     loadKindOfSource();
     Jump takesInt32OutOfValues = jit.branch32(CCallHelpers::Equal, kind, TrustedImm32(ContiguousShape));
     slowPath.append(jit.branch32(CCallHelpers::NotEqual, kind, TrustedImm32(Int32Shape)));
