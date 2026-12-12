@@ -680,7 +680,7 @@ public:
     void terminateThreads();
     struct Alarm {
         MonotonicTime time { MonotonicTime::infinity() };
-        void (*function)(const void*) { nullptr };
+        double (*function)(const void*) { nullptr };
         const void* argument { nullptr };
     };
     void setAlarm(Alarm);

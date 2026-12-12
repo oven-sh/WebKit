@@ -1010,8 +1010,10 @@ void ThreadCarrierPool::runMonitor()
         next = std::min(next, m_alarm.time);
         m_deadlineOfMonitor.store(next);
         DropLockForScope dropLock { locker };
-        if (due.function) [[unlikely]]
-            due.function(due.argument);
+        if (due.function) [[unlikely]] {
+            if (Seconds delay { due.function(due.argument) })
+                setAlarm({ now + delay, due.function, due.argument });
+        }
         m_monitorIsWoken.sleepIf(0, next - MonotonicTime::now());
     }
 }

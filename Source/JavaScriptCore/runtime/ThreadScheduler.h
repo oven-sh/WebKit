@@ -266,7 +266,8 @@ public:
     // From any thread. The running threads end as soon as they can, and no other starts until they have.
     JS_EXPORT_PRIVATE void terminateThreads();
     // The monitor calls the function then, whatever the Threads do, so no native thread has to be started. It replaces the previous one.
-    JS_EXPORT_PRIVATE void setAlarm(MonotonicTime, void (*)(const void*), const void*);
+    // The function returns the seconds until it is to be called again, or zero. That replaces one that was set during the call.
+    JS_EXPORT_PRIVATE void setAlarm(MonotonicTime, double (*)(const void*), const void*);
     // From before the first of them is interrupted until the last has ended.
     JS_EXPORT_PRIVATE bool isTerminatingThreads() const;
     // On the root VM's thread, which checks failed threads meanwhile. False if that VM has been asked to terminate.
