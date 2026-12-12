@@ -328,6 +328,12 @@ static bool tryTag(Instance& instance, JSCell* cell, Use use)
 {
     OwnershipWords& words = instance.ownership;
     int tag = tagOf(cell);
+    // A loop has left the bit, which keeps the owner out of its sections.
+    if (tag == static_cast<int>(words.tag) && cell->type() == ArrayType && ThreadLocks::wordOf(cell).load() & ThreadLocks::sharedBit
+        && !instance.mutatorShouldBeFenced && !s_carriers[tag].ownersAreAlone.hasFired && !words.loopHolds->hasPreemptedLoop()) {
+        CellLocker takesBitBack { cell };
+        return true;
+    }
     if (tag < 0 || tag > Closed || instance.mutatorShouldBeFenced || words.tag == NoTag || !(mayHaveOwner(cell->type()) || cell->inherits<Generator>()))
         return false;
     int wanted = words.tag;

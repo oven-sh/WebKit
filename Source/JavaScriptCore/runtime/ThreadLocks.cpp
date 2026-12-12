@@ -1379,7 +1379,9 @@ bool LoopHolds::letOtherThreadsRun(VM& vm)
     uint64_t numberOfStops = s_numberOfStopsForAnyChange.load();
     releaseAll();
 
+    ++m_numberOfPreemptedLoops;
     ThreadCarrier::preemptIfRequested(vm);
+    --m_numberOfPreemptedLoops;
 
     bool isUnchanged = numberOfStops == s_numberOfStopsForAnyChange.load();
     for (unsigned i = 0; i < numberOfSlots && isUnchanged; ++i) {

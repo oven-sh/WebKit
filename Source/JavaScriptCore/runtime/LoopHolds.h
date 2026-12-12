@@ -55,6 +55,7 @@ public:
     bool stopAtSafepoint(VM&);
     // The same for a preemption, during which other Threads of the VM use the slots.
     bool letOtherThreadsRun(VM&);
+    bool hasPreemptedLoop() const { return m_numberOfPreemptedLoops; }
     static void didStopOtherThreads();
 
     // For whoever takes the tag of this thread off a cell, once the thread is sure to see that and before anybody can lock the cell.
@@ -77,6 +78,7 @@ private:
     int32_t m_fencesLeft { fencesWorthFencingAllCores };
     uint8_t m_jitter { 0 };
     uint8_t m_numberOfListsLent { 0 };
+    unsigned m_numberOfPreemptedLoops { 0 };
 
     alignas(64) std::atomic<int32_t> m_limitWithoutFence { fences };
     std::atomic<bool> m_isInUse { true };
