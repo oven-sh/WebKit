@@ -149,6 +149,11 @@ void BurstEmitter::generateBegin(const ValueContext& value)
     if (const Bursts::Part* part = partOf(m_code, value.id())) {
         for (ValueID lookup : part->lookups)
             makeLookup(lookup, partOf(m_code, lookup)->holderAtBegin);
+        // No operand has these bits: they are an impure NaN, or no safe integer.
+        for (ValueID id : part->remembered) {
+            Machine::DeclaredAccessesSuspension suspension(m_out);
+            m_out.store64(m_out.constInt64(machineTypeOf(representationOf(keysOf(id)[0])) == Machine::Double ? -1 : std::numeric_limits<int64_t>::min()), rememberedWord(id, 1));
+        }
     }
 }
 
@@ -665,6 +670,66 @@ void BurstEmitter::generateTestThatHolds(const ValueContext& value, const Bursts
             return value->isWritable() ? elements.holdsWritableBoxedElements(list) : elements.holdsBoxedElements(list);
         return value->isWritable() ? elements.hasWritableNumericStorage(list) : elements.hasDoubleOrInt32Storage(list);
     });
+}
+
+bool BurstEmitter::remembersResult(const Code& code, ValueID id)
+{
+    const Bursts::Part* part = partOf(code, id);
+    return part && part->remembersResult;
+}
+
+Vector<ValueID, 2> BurstEmitter::keysOf(ValueID remembered)
+{
+    Vector<ValueID, 2> keys;
+    m_code.at(remembered).forEachChild([&](ValueID operand) {
+        if (!m_code.isConstant(operand))
+            keys.append(operand);
+    });
+    return keys;
+}
+
+// The result, then the keys.
+TypedPointer BurstEmitter::rememberedWord(ValueID id, unsigned index)
+{
+    auto& slots = generator().m_rememberedResults;
+    auto find = [&] { return slots.findIf([&](const auto& slot) { return slot.first == id; }); };
+    if (find() == notFound)
+        slots.append({ id, generator().m_proc.addStackSlot((1 + keysOf(id).size()) * sizeof(uint64_t)) });
+    return m_out.address(m_heaps.frameSlots, m_out.slotBase(slots[find()].second), index * sizeof(uint64_t));
+}
+
+void BurstEmitter::generateRemembered(const ValueContext& value)
+{
+    auto load = [&](unsigned index, LType type) {
+        Machine::DeclaredAccessesSuspension suspension(m_out);
+        return m_out.load(rememberedWord(value.id(), index), type);
+    };
+    auto store = [&](unsigned index, LValue word) {
+        Machine::DeclaredAccessesSuspension suspension(m_out);
+        m_out.store(word, rememberedWord(value.id(), index));
+    };
+    m_out.forgetLoadsFrom(m_heaps.frameSlots);
+    Vector<LValue, 2> keys;
+    LValue difference = nullptr;
+    for (ValueID operand : keysOf(value.id())) {
+        LValue key = get(operand).value;
+        keys.append(key->type() == Machine::Double ? m_out.bitCast(key, Machine::Int64) : key->type() == Machine::Int32 ? m_out.signExt32To64(key) : key);
+        LValue bits = m_out.bitXor(keys.last(), load(keys.size(), Machine::Int64));
+        difference = difference ? m_out.bitOr(difference, bits) : bits;
+    }
+    auto compute = [&] {
+        for (unsigned index = 0; index < keys.size(); ++index)
+            store(1 + index, keys[index]);
+        Operand result = Number(m_out.constDouble(PNaN));
+        SetForScope<Operand*> takesDefinition(generator().m_definitionTaken, &result);
+        CodeGenerator::operationDispatchers()[static_cast<size_t>(value.opcode())](generator(), value);
+        RELEASE_ASSERT(!generator().m_values[value.id().index()]);
+        if (generator().holdsAnyNaN(value.id()))
+            result = generator().settledNaN(result.as<Number>());
+        store(0, result.value);
+        return result.as<Number>();
+    };
+    define(value, selectByBranch<Number>(Condition(m_out.notZero64(difference)), compute, [&] { return Number(load(0, Machine::Double)); }, Machine::EdgeClass::Unlikely));
 }
 
 // The turns would go back and forth between two values of one place.
