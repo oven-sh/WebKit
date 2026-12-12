@@ -1206,8 +1206,9 @@ bool SharedAccessScope::readsWhatWasNotForeseen(const Draft& draft, const Effect
         return isByName && !isUnpublishedForSharedAccess(walker, draft.objectOperand());
     }
     if (object != operands.end()) {
-        // See FinderOfStrayFaults.
-        if (!m_operands.containsIf([&](const Operand& operand) { return operand.cell == cellOfStrayAccess(walker, *object); }))
+        // FinderOfStrayFaults sees to any other object, but never to one that was given.
+        ValueID cell = cellOfStrayAccess(walker, *object);
+        if (!m_operands.containsIf([&](const Operand& operand) { return operand.cell == cell || operand.checkedCell == cell; }) && !(cell && wasGiven(cell, false)))
             return false;
         // Other threads have only its prototypes, and a loop that makes it anew asks them anew.
         std::optional<uint32_t> loop = walker.innermostOpenLoop();
