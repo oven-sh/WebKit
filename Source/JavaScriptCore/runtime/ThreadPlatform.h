@@ -11,6 +11,10 @@
 #include <wtf/Seconds.h>
 #include <wtf/StdLibExtras.h>
 
+namespace WTF {
+class Thread;
+}
+
 #if OS(LINUX) && !OS(ANDROID) && CPU(X86_64) && !ASAN_ENABLED && !TSAN_ENABLED && ENABLE(AOT)
 #define HAVE_JS_THREAD_MIGRATION 1
 #endif
@@ -150,7 +154,7 @@ constexpr bool fencesThreadsOneByOne = true;
 constexpr bool fencesThreadsOneByOne = false;
 #endif
 // For a thread that cannot end meanwhile. It fences all, unless that is done one by one.
-bool tryFenceThread(Thread&);
+bool tryFenceThread(WTF::Thread&);
 
 // Cores.
 
