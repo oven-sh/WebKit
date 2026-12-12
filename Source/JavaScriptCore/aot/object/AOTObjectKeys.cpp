@@ -1088,6 +1088,15 @@ static bool holdsValueUnderEveryOwnName(const Object& object)
     return !hasAccessor;
 }
 
+static bool hasDictionary(StructureChain* prototypeChain)
+{
+    for (StructureID* current = prototypeChain->head(); *current; ++current) {
+        if (current->decode()->isDictionary())
+            return true;
+    }
+    return false;
+}
+
 static bool canCacheEnumeratorFor(StructureChain* prototypeChain)
 {
     for (StructureID* current = prototypeChain->head(); *current; ++current) {
@@ -1138,6 +1147,7 @@ static bool describePrototypes(VM& vm, JSObject* base, EnumeratorBelowCompiledOb
     bool isBelowCompiledObject = false;
     for (JSObject* prototype = prototypeOrNull(base); prototype; prototype = prototypeOrNull(prototype)) {
         Object* compiled = compiledObjectOrNull(prototype);
+        SharedCellLocker locker { compiled ? compiled->cellToLock() : nullptr };
         Structure* structure = prototype->structure();
         bool namesAreFixed = compiled ? enumerableNamesFollowFromStructureAndOrderWord(vm, *compiled) : structure->canCacheOwnPropertyNames() && !structure->hasPolyProto();
         if (!namesAreFixed || described.numberOfPrototypes == EnumeratorBelowCompiledObjects::mostPrototypes)
@@ -1153,6 +1163,7 @@ static ALWAYS_INLINE bool hasDescribedPrototypes(VM& vm, JSObject* base, const E
     uint32_t place = 0;
     for (JSObject* prototype = prototypeOrNull(base); prototype; prototype = prototypeOrNull(prototype), ++place) {
         Object* compiled = compiledObjectOrNull(prototype);
+        SharedCellLocker locker { compiled ? compiled->cellToLock() : nullptr };
         if (place == described.numberOfPrototypes || described.prototypes[place] != EnumeratorBelowCompiledObjects::Prototype { prototype->structureID().bits(), compiled ? compiled->orderWord() : 0 })
             return false;
         if (compiled && !enumerableNamesFollowFromStructureAndOrderWord(vm, *compiled))
@@ -1226,12 +1237,16 @@ static NEVER_INLINE bool listsNamesAsDescribed(JSGlobalObject* globalObject, JSO
 
 static void cacheDescribedEnumerator(JSGlobalObject* globalObject, JSObject* base, EnumeratorBelowCompiledObjects& described, EnumeratorBelowCompiledObjects& place)
 {
+    // Without everyNameIsEnumerable, since areEnumeratedNamesFixed() locks no prototype.
+    if (threadsEnabled()) [[unlikely]] {
+        if (listsNamesAsDescribed(globalObject, base, described))
+            place = described;
+        return;
+    }
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     described.everyNameIsEnumerable = isEveryNameEnumerable(globalObject, base, described.enumerator);
     RETURN_IF_EXCEPTION(scope, void());
-    scope.release();
-    if (!threadsEnabled() || listsNamesAsDescribed(globalObject, base, described))
-        place = described;
+    place = described;
 }
 
 bool Object::areEnumeratedNamesFixed(JSGlobalObject* globalObject, JSObject* base, const JSPropertyNameEnumerator* enumerator)
@@ -1260,7 +1275,8 @@ JSPropertyNameEnumerator* Object::propertyNameEnumerator(JSGlobalObject* globalO
     const LayoutData& layout = this->layout();
     if (JSObject* extra = extraProperties(); extra && !compiledStructure().extraPropertiesStructureID() && state.propertyCaches->shouldFile(extra->structureID(), nullptr, SlotAccess::Read))
         ensureStructureForExtraProperties(vm);
-    if (hasKeyOrderOfItsOwn())
+    // That changes the object, and other readers can hold its lock too.
+    if (hasKeyOrderOfItsOwn() && !isOpenToRunningThreads(vm))
         tryLeaveKeyOrderOfItsOwn(vm, state);
     Structure* structureBefore = WTF::opaque(structure());
     uint32_t orderWordBefore = orderWord();
@@ -1281,6 +1297,10 @@ JSPropertyNameEnumerator* Object::propertyNameEnumerator(JSGlobalObject* globalO
         countEvent(vm, RuntimeCounterID::CompiledObjectEnumeratorsFound);
         return place.enumerator;
     }
+
+    // Another thread can add to a dictionary during the listing, and neither that nor the flattening below changes its StructureID.
+    bool chainShowsChanges = !isCacheable || !threadsEnabled() || !hasDictionary(prototypeChainBefore);
+    subscriptionFence();
 
     uint32_t indexedLength = 0;
     uint32_t numberOfStructureProperties = 0;
@@ -1307,7 +1327,7 @@ JSPropertyNameEnumerator* Object::propertyNameEnumerator(JSGlobalObject* globalO
     bool isCachedByChain = false;
     bool sawPolyProto;
     if (isCacheable && isUnchanged && normalizePrototypeChain(globalObject, this, sawPolyProto) != InvalidPrototypeChain) {
-        if (structureBefore->prototypeChain(vm, globalObject, this) == prototypeChainBefore && canCacheEnumeratorFor(prototypeChainBefore)) {
+        if (chainShowsChanges && structureBefore->prototypeChain(vm, globalObject, this) == prototypeChainBefore && canCacheEnumeratorFor(prototypeChainBefore)) {
             if (!hasExtraProperties)
                 keyOrders.setEnumerator(vm, layout, orderWordBefore, enumerator, prototypeChainBefore);
             else
