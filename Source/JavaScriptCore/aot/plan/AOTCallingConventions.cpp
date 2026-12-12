@@ -755,8 +755,6 @@ void CallingConventions::setRemovedCaptures(const Program& program, const Promot
         m_parts.formsOfEntryParameters[m_parts.conventions[removed.function.index()].firstEntryParameter + removed.capture] = Representation::Void;
 }
 
-static constexpr Range uint32RangeInConvention { 0, std::numeric_limits<uint32_t>::max() };
-
 static Representation formOfResultProvenToBe(const Program& program, TypeID proven)
 {
     if (!proven)
@@ -768,7 +766,7 @@ static Representation formOfResultProvenToBe(const Program& program, TypeID prov
     case Representation::Int32:
         return Representation::Int32;
     case Representation::Int64:
-        return type.integers.isSubsetOf(uint32RangeInConvention) ? Representation::Int64 : Representation::Double;
+        return type.integers.isSubsetOf(Range::exact()) ? Representation::Int64 : Representation::Double;
     case Representation::Double:
         return Representation::Double;
     case Representation::OptionalInt64:
