@@ -190,7 +190,7 @@ bool JSCell::inheritsSlow(const ClassInfo* info) const
     return inherits(info);
 }
 
-JSObject* JSCell::toObjectSlow(JSGlobalObject* globalObject) const
+NEVER_INLINE JSObject* JSCell::toObjectSlow(JSGlobalObject* globalObject) const
 {
     Integrity::auditStructureID(structureID());
     ASSERT(!isObject());

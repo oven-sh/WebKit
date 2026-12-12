@@ -83,10 +83,10 @@ public:
     {
         if (this != &other) {
             if (isOutOfLine()) [[unlikely]]
-                delete outOfLineCodeOrigin();
+                destroyOutOfLine(m_compositeValue);
             
             if (other.isOutOfLine()) [[unlikely]]
-                m_compositeValue = buildCompositeValue(other.inlineCallFrame(), other.bytecodeIndex());
+                m_compositeValue = copyOutOfLine(other.m_compositeValue);
             else
                 m_compositeValue = other.m_compositeValue;
         }
@@ -96,7 +96,7 @@ public:
     {
         if (this != &other) {
             if (isOutOfLine()) [[unlikely]]
-                delete outOfLineCodeOrigin();
+                destroyOutOfLine(m_compositeValue);
 
             m_compositeValue = std::exchange(other.m_compositeValue, 0);
         }
@@ -108,7 +108,7 @@ public:
         // We don't use the member initializer list because it would not let us optimize the common case where there is no out-of-line storage
         // (in which case we don't have to extract the components of the composite value just to reassemble it).
         if (other.isOutOfLine()) [[unlikely]]
-            m_compositeValue = buildCompositeValue(other.inlineCallFrame(), other.bytecodeIndex());
+            m_compositeValue = copyOutOfLine(other.m_compositeValue);
         else
             m_compositeValue = other.m_compositeValue;
     }
@@ -120,7 +120,7 @@ public:
     ~CodeOrigin()
     {
         if (isOutOfLine()) [[unlikely]]
-            delete outOfLineCodeOrigin();
+            destroyOutOfLine(m_compositeValue);
     }
 #endif
     
@@ -223,11 +223,24 @@ private:
     {
         return m_compositeValue & s_maskIsOutOfLine;
     }
-    OutOfLineCodeOrigin* outOfLineCodeOrigin() const
+    OutOfLineCodeOrigin* outOfLineCodeOrigin() const { return outOfLineCodeOrigin(m_compositeValue); }
+    static OutOfLineCodeOrigin* outOfLineCodeOrigin(uintptr_t compositeValue)
     {
-        ASSERT(isOutOfLine());
-        return std::bit_cast<OutOfLineCodeOrigin*>(m_compositeValue & s_maskCompositeValueForOutOfLinePointer);
+        ASSERT(compositeValue & s_maskIsOutOfLine);
+        return std::bit_cast<OutOfLineCodeOrigin*>(compositeValue & s_maskCompositeValueForOutOfLinePointer);
     }
+
+    // Static, so that a CodeOrigin can stay in a register.
+    NEVER_INLINE static uintptr_t createOutOfLine(InlineCallFrame* inlineCallFrame, BytecodeIndex bytecodeIndex)
+    {
+        return std::bit_cast<uintptr_t>(new OutOfLineCodeOrigin(inlineCallFrame, bytecodeIndex)) | s_maskIsOutOfLine;
+    }
+    NEVER_INLINE static uintptr_t copyOutOfLine(uintptr_t compositeValue)
+    {
+        auto* other = outOfLineCodeOrigin(compositeValue);
+        return createOutOfLine(other->inlineCallFrame, other->bytecodeIndex);
+    }
+    NEVER_INLINE static void destroyOutOfLine(uintptr_t compositeValue) { delete outOfLineCodeOrigin(compositeValue); }
 #endif
 
     static InlineCallFrame* deletedMarker()
@@ -249,10 +262,8 @@ private:
         if (!bytecodeIndex)
             return std::bit_cast<uintptr_t>(inlineCallFrame) | s_maskIsBytecodeIndexInvalid;
 
-        if (bytecodeIndex.asBits() >= 1 << s_freeBitsAtTop) [[unlikely]] {
-            auto* outOfLine = new OutOfLineCodeOrigin(inlineCallFrame, bytecodeIndex);
-            return std::bit_cast<uintptr_t>(outOfLine) | s_maskIsOutOfLine;
-        }
+        if (bytecodeIndex.asBits() >= 1 << s_freeBitsAtTop) [[unlikely]]
+            return createOutOfLine(inlineCallFrame, bytecodeIndex);
 
         uintptr_t encodedBytecodeIndex = static_cast<uintptr_t>(bytecodeIndex.asBits()) << (64 - s_freeBitsAtTop);
         ASSERT(!(encodedBytecodeIndex & std::bit_cast<uintptr_t>(inlineCallFrame)));

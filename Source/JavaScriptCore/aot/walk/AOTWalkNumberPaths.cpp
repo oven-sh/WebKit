@@ -766,12 +766,42 @@ static bool isUsuallyWithoutFraction(Walker& walker, Reference value)
     return isUsual && usualWaysBringNoFraction;
 }
 
+static bool isComputedFromIntegers(Walker& walker, Reference operand)
+{
+    if (walker.types().at(walker.typeOf(operand)).isInteger())
+        return true;
+    if (!operand.isValue() || walker.code().isConstant(operand.id()))
+        return false;
+    const Operation& record = walker.code().at(operand.id());
+    return (allSums.contains(record.opcode) || record.opcode == Opcode::Mul) && record.form() == OperatorForm::CheckedIntegers && record.representation == Representation::Double;
+}
+
+static bool indexSumStaysBoxed(Walker& walker, const BodyValue& written, const Draft& sum)
+{
+    if ((sum.opcode != Opcode::Add && sum.opcode != Opcode::Sub) || !walker.isInLoop())
+        return false;
+    bool takesBoxedNumber = false;
+    for (Reference operand : sum.operands()) {
+        Type type = walker.types().at(walker.typeOf(operand));
+        if (isComputedFromIntegers(walker, operand))
+            continue;
+        if (!operand.isValue() || !type.isNumber() || !(type.primitives & Primitive::Integer) || walker.representationOf(operand) != Representation::JSValue)
+            return false;
+        takesBoxedNumber = true;
+    }
+    return takesBoxedNumber && usesSpeakForInt32(walker, written.id());
+}
+
 bool sumStaysBoxed(Walker& walker, const BodyValue& written, const Draft& sum)
 {
     if (!walker.has(Mechanism::UnboxedNumbers) || !allSums.contains(sum.opcode) || written.opcode() != sum.opcode)
         return false;
     if (sum.form() != OperatorForm::Numbers || sum.representation != Representation::Unchosen)
         return false;
+    if (indexSumStaysBoxed(walker, written, sum)) {
+        walker.count(StatisticID::BoxedDifferences);
+        return true;
+    }
 
     Reference boxedNumber;
     bool otherArmIsClosed = false;
@@ -795,14 +825,27 @@ bool sumStaysBoxed(Walker& walker, const BodyValue& written, const Draft& sum)
 
 bool keepsDifferenceBoxed(Walker& walker, const BodyValue& written, const Draft& difference)
 {
-    if (written.opcode() != Opcode::Sub || walker.isInLoop() || !walker.has(Mechanism::UnboxedNumbers))
+    if ((written.opcode() != Opcode::Sub && written.opcode() != Opcode::Mul) || !walker.has(Mechanism::UnboxedNumbers))
         return false;
     TypeArena& types = walker.types();
     uint32_t numberIndex = types.at(walker.typeOf(difference.operand(0))).isNumber() ? 0 : 1;
     Reference value = difference.operand(1 - numberIndex);
     if (!types.at(walker.typeOf(difference.operand(numberIndex))).isInt32() || !value.isValue() || walker.representationOf(value) != Representation::JSValue || !types.overlap(walker.typeOf(value), TypeTable::int32))
         return false;
-    if (!onlyUserTakesBoxInNumberPaths(walker, written, value, walker.resultTypeOf(difference), false))
+    if (walker.runsInIterations()) {
+        // A product with zero or with a negative number may be -0.
+        Range multiplier = types.at(walker.typeOf(difference.operand(numberIndex))).integers;
+        static constexpr int64_t greatestMultiplierOfBoxedNumber = 1 << 20;
+        if (written.opcode() == Opcode::Mul && (!multiplier.isSingleValue() || multiplier.minimum < 1 || multiplier.minimum > greatestMultiplierOfBoxedNumber))
+            return false;
+        if (usesSpeakForInt32(walker, written.id())) {
+            walker.count(StatisticID::BoxedDifferences);
+            return true;
+        }
+        if (walker.isInLoop())
+            return false;
+    }
+    if (written.opcode() == Opcode::Mul || !onlyUserTakesBoxInNumberPaths(walker, written, value, walker.resultTypeOf(difference), false))
         return false;
     walker.count(StatisticID::BoxedDifferences);
     return true;
@@ -856,7 +899,7 @@ bool buildOperatorBesideOneNumberOfItsOpcodes(Walker& walker, const BodyValue& v
         draft.setOperand(asked.operandIndex, asked.proven);
         form = operatorFormFor(walker, draft);
     }
-    if (form == OperatorForm::NumberAndValue && draft.opcode == Opcode::Sub && keepsDifferenceBoxed(walker, value, draft)) [[unlikely]]
+    if (form == OperatorForm::NumberAndValue && (draft.opcode == Opcode::Sub || draft.opcode == Opcode::Mul) && keepsDifferenceBoxed(walker, value, draft)) [[unlikely]]
         form = OperatorForm::Generic;
     draft.setForm(form);
     if (sumStaysBoxed(walker, value, draft))

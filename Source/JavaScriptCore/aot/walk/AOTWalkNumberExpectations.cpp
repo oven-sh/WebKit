@@ -270,7 +270,7 @@ static bool rowsTakeArgumentAsPositionInNumberExpectations(Walker& walker, const
     return someRowTakesIt;
 }
 
-bool usesSpeakForInt32(Walker& walker, ValueID input)
+bool usesSpeakForInt32(Walker& walker, ValueID input, TruncatedSum truncatedSum)
 {
     const BodyIndex& index = walker.currentBodyIndex();
     NamesInNumberExpectations names { input };
@@ -295,7 +295,7 @@ bool usesSpeakForInt32(Walker& walker, ValueID input)
             Opcode opcode = user.opcode();
             if (allBitwiseOperators.contains(opcode)) {
                 bool isTruncation = operatorsWithZeroAsIdentityInNumberExpectations.contains(opcode) && isWrittenZeroInNumberExpectations(index, user.operand(1 - mention.operandIndex));
-                speaksForInt32 |= nameIsSum || !isTruncation;
+                speaksForInt32 |= !isTruncation || (nameIsSum && truncatedSum == TruncatedSum::SpeaksForInt32);
             } else if (opcodesThatStateTypes.contains(opcode) && !mention.operandIndex)
                 follow(mention.user, nameIsSum);
             else if (sumsFollowedInNumberExpectations.contains(opcode))
@@ -815,7 +815,7 @@ ExpectationOfNumber expectedIndexAddend(Walker& walker, const BodyValue& operati
     const BodyIndex& index = walker.currentBodyIndex();
     ValueID written = index.stripCasts(operand);
     LoopID loop = index.loopOf(index.blockOf(operation.id()));
-    if (!written || !loop || index.isInLoop(index.blockOf(written), loop))
+    if (!written || !loop)
         return found;
     TypeArena& types = walker.types();
     Type expected = types.at(found.type);

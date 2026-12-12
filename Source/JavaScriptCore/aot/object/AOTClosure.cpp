@@ -115,8 +115,10 @@ void ScopeInHeapSnapshot::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     Base::visitChildren(cell, visitor);
     JSCell* closure = uncheckedDowncast<ScopeInHeapSnapshot>(cell)->m_closure;
     visitor.appendUnbarriered(closure);
-    if (visitor.isAnalyzingHeap())
-        visitReferencesOfClosure(closure, visitor);
+    if (visitor.isAnalyzingHeap()) {
+        HiddenAppender<Visitor> appender(visitor);
+        visitReferencesOfClosure(closure, appender);
+    }
 }
 
 DEFINE_VISIT_CHILDREN(ScopeInHeapSnapshot);
@@ -236,8 +238,9 @@ template<typename Visitor>
 void Closure::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
     Base::visitChildren(cell, visitor);
+    HiddenAppender<Visitor> appender(visitor);
     if (!visitScopeInHeapSnapshot(cell, visitor))
-        visitFields(uncheckedDowncast<Closure>(cell), visitor);
+        visitFields(uncheckedDowncast<Closure>(cell), appender);
 }
 
 DEFINE_VISIT_CHILDREN(Closure);
@@ -1115,7 +1118,8 @@ template<typename Visitor>
 void SlimClosure::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
     SlimClosure* closure = SlimClosure::from(cell);
-    if (!visitScopeInHeapSnapshot(cell, visitor) && !tryVisitFields(closure, visitor)) {
+    HiddenAppender<Visitor> appender(visitor);
+    if (!visitScopeInHeapSnapshot(cell, visitor) && !tryVisitFields(closure, appender)) {
         visitor.didRace(cell, "SlimClosure::reify");
         return;
     }
@@ -1129,8 +1133,9 @@ void ReifiedSlimClosure::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
     ReifiedSlimClosure* closure = uncheckedDowncast<ReifiedSlimClosure>(cell);
     Base::visitChildren(cell, visitor);
+    HiddenAppender<Visitor> appender(visitor);
     if (!visitScopeInHeapSnapshot(cell, visitor))
-        visitFields(closure, visitor);
+        visitFields(closure, appender);
 }
 
 DEFINE_VISIT_CHILDREN(ReifiedSlimClosure);

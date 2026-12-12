@@ -800,6 +800,8 @@ bool leaveCheckToStepOfItsOpcodes(Walker& walker, const BodyValue& check)
     ValueID read = call.calleeOperand();
     if (!read || index.isParameter(read) || index.opcodeOf(read) != Opcode::PropGet || index.blockOf(read) != index.blockOf(taker) || walker.referenceOf(read))
         return false;
+    if (!callStepsGenerator(walker, call))
+        return false;
     if (variableReadAgainAfterNextInStepsByHand(walker, read, call).check != check.id())
         return false;
     Reference checked = walker.referenceOf(check.operand(0));

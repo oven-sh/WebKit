@@ -46,6 +46,13 @@
 #include <sys/personality.h>
 #endif
 
+#if OS(LINUX)
+#include <bit>
+#include <cstring>
+#include <sys/auxv.h>
+#include <wtf/AccessibleAddress.h>
+#endif
+
 #if defined(__has_include)
 #if __has_include(<libproc.h>)
 #endif // __has_include(<libproc.h>)
@@ -144,18 +151,36 @@ void setPermissionsOfConfigPage()
 #endif // PLATFORM(COCOA)
 }
 
+#if OS(LINUX)
+// Without address randomization the stack ends where user space does. Its last word is empty, and the path of the executable lies in front of that.
+bool stackEndsWhereUserSpaceEnds()
+{
+    auto* path = reinterpret_cast<const char*>(getauxval(AT_EXECFN));
+    if (!path)
+        return false;
+    uintptr_t end = reinterpret_cast<uintptr_t>(path) + strlen(path) + 1 + sizeof(void*);
+#if CPU(X86_64)
+    return end == (uintptr_t { 1 } << 47) - 4096;
+#else
+    return std::has_single_bit(end);
+#endif
+}
+#endif
+
 #if ENABLE(AOT_GUARDED_PAGES) && OS(LINUX)
 bool isAddressRandomizationDisabled()
 {
     using AddressRandomization = Config::AddressRandomization;
     if (g_wtfConfig.addressRandomization == AddressRandomization::NotAsked) {
         // Some seccomp filters kill a process that calls personality().
+        // The file can't be read where the executable can't.
         unsigned long persona = 0;
         if (FILE* file = fopen("/proc/self/personality", "r")) {
             if (fscanf(file, "%lx", &persona) != 1)
                 persona = 0;
             fclose(file);
-        }
+        } else if (stackEndsWhereUserSpaceEnds())
+            persona = ADDR_NO_RANDOMIZE;
         g_wtfConfig.addressRandomization = persona & ADDR_NO_RANDOMIZE ? AddressRandomization::Disabled : AddressRandomization::Enabled;
     }
     return g_wtfConfig.addressRandomization == AddressRandomization::Disabled;

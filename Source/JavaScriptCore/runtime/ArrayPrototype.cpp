@@ -1586,7 +1586,6 @@ JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncIndexOf, (JSGlobalO
             return JSValue::encode(result);
     }
 
-    threadLocker.unlockEarly();
     if (thisObject->type() == EmbedderArrayLikeType) {
         Ref arrayLike = uncheckedDowncast<JSEmbedderArrayLike>(*thisObject).embeddedArrayLike();
         int64_t fastResult = arrayLike->fastIndexOf(globalObject, searchElement, index, length);
@@ -1659,7 +1658,6 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncLastIndexOf, (JSGlobalObject* globalObjec
             return JSValue::encode(result);
     }
 
-    threadLocker.unlockEarly();
     do {
         ASSERT(index < length);
         JSValue e = getProperty(globalObject, thisObject, index);
@@ -2327,7 +2325,6 @@ JSC_DEFINE_HOST_FUNCTION_WITH_COPY_FOR_THREADS(arrayProtoFuncIncludes, (JSGlobal
             return JSValue::encode(jsBoolean(fastResult.value()));
     }
 
-    threadLocker.unlockEarly();
     for (; index < length; ++index) {
         auto currentElement = thisObject->getIndex(globalObject, index);
         RETURN_IF_EXCEPTION(scope, { });

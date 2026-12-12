@@ -94,13 +94,13 @@ void BasicBlock::appendSuccessor(FrequentedBlock target)
     m_successors.append(target);
 }
 
-void BasicBlock::setSuccessors(FrequentedBlock target)
+NEVER_INLINE void BasicBlock::setSuccessors(FrequentedBlock target)
 {
     m_successors.resize(1);
     m_successors[0] = target;
 }
 
-void BasicBlock::setSuccessors(FrequentedBlock taken, FrequentedBlock notTaken)
+NEVER_INLINE void BasicBlock::setSuccessors(FrequentedBlock taken, FrequentedBlock notTaken)
 {
     m_successors.resize(2);
     m_successors[0] = taken;

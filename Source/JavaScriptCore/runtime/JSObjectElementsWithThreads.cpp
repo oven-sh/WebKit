@@ -207,6 +207,22 @@ bool JSObject::trySetIndexQuicklyWithThreads(VM& vm, unsigned index, JSValue val
 
 bool JSObject::putDirectIndexWithThreads(JSGlobalObject* globalObject, unsigned index, JSValue value, unsigned attributes, PutDirectIndexMode mode)
 {
+#if ENABLE(AOT)
+    if (auto* words = attributes ? nullptr : AOT::Ownership::tryBeginSectionAsOwner(this)) {
+        Butterfly* butterfly = indexingMode() == ArrayWithContiguous ? butterflyWithoutLock() : nullptr;
+        const bool fits = butterfly && index < butterfly->vectorLength();
+        if (fits) [[likely]] {
+            WTF::atomicStore<MemoryOrder::Release>(butterfly->indexingPayload<EncodedJSValue>() + index, JSValue::encode(value));
+            if (index >= butterfly->publicLength()) {
+                WTF::storeStoreFence();
+                butterfly->setPublicLength(index + 1);
+            }
+        }
+        AOT::Ownership::endSection(*words);
+        if (fits) [[likely]]
+            return true;
+    }
+#endif
     CellLocker locker { this };
     return putDirectIndexImpl(globalObject, index, value, attributes, mode);
 }

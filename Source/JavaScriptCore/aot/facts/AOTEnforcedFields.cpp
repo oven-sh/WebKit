@@ -390,6 +390,12 @@ TypeID WrittenTypesOfFamilies::find(LayoutID layout, PropertyKeyID key)
     return isNeverType(written.united) ? TypeID() : written.united;
 }
 
+static bool onlyUnknownValuesArriveInEnforcedField(const LinkTables& held, TypeArena& types, FieldReference field)
+{
+    const LinkedCell* seen = held.findCellOfField(field);
+    return seen && seen->leavesOutWhatArrives && (!seen->proven || isNeverType(types.withoutPrimitives(seen->proven, Primitive::UndefinedOrNull | Primitive::Absent)));
+}
+
 static bool holdsSeenStores(const LinkTables& held, TypeArena& types, FieldReference field, TypeID type, bool isExpectedOfUnknownValues)
 {
     const LinkedCell* seen = held.findCellOfField(field);
@@ -505,12 +511,14 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
             TypeID ofOthers = writtenInFamilies.find(declaration.layout, record.key);
             TypeID inWords = ofOthers ? typeInWordsOfTestsInEnforcedFields(families, types, ofOthers) : TypeID();
             TypeID expected = inWords && isOnlyExpected && record.declared.written() ? typeInWordsOfTestsInEnforcedFields(families, types, record.declared.written()) : TypeID();
-            if (inWords && (!isOnlyExpected || (expected && types.isSubset(expected, inWords))) && holdsSeenStores(held, types, declaration, inWords, isOnlyExpected)) {
+            if (inWords && (!isOnlyExpected || (expected && types.isSubset(expected, inWords))) && (isOnlyExpected || record.declared.has(PositionFlags::IsNever) || !onlyUnknownValuesArriveInEnforcedField(held, types, declaration)) && holdsSeenStores(held, types, declaration, inWords, isOnlyExpected)) {
                 written = isOnlyExpected ? record.declared.written() : ofOthers;
                 source = SourceOfSlotType::WrittenInFamily;
             }
         }
     }
+
+    bool isDeclared = written && written != TypeTable::anything;
 
     if (!isAppended && !moreIsStoredThanIsSeen && (!written || written == TypeTable::anything)) {
         bool isFilledOnceByDefinition = fieldAt(program, declaration).form.containsAll({ FieldForm::IsReadOnly, FieldForm::IsNotConfigurable });
@@ -571,9 +579,13 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
     if (!type)
         return { };
 
-    // A store of another type empties the slot. On a shared layout that would stop all threads, for each object, and a declared type can be wrong too.
-    bool isShared = sharing.ofLayout(declaration.layout) == Sharing::Shared;
-    if (isShared && (isAppended || !everyStoreIsProvenToFitInEnforcedFields(linked, types, declaration, types.withPrimitives(type, Primitive::UndefinedOrNull | Primitive::Absent))))
+    // A store of another type empties the slot, which on a shared layout slows all threads down (mayLeaveSlotUnderLock()).
+    auto isExpectedToHold = [&] {
+        if (!isDeclared || !key || (!isAppended && fieldAt(program, declaration).flags.containsAny({ FieldFlags::IsPrivate, FieldFlags::IsHidden })))
+            return false;
+        return mayGuessTypesOfSharedLayout(program, sharing, declaration.layout) && !linked.fieldsStoredUntypedValues.containsWord(FieldsOfNumbers::wordOfAnyDeclarer(key));
+    };
+    if (sharing.ofLayout(declaration.layout) == Sharing::Shared && !isExpectedToHold() && (isAppended || !everyStoreIsProvenToFitInEnforcedFields(linked, types, declaration, types.withPrimitives(type, Primitive::UndefinedOrNull | Primitive::Absent))))
         return { };
 
     if (!isAppended && !fieldAt(program, declaration).form.isEmpty() && types.at(type).hasOnlyPrimitives(rawValuesInEnforcedFields | Primitive::UndefinedOrNull))

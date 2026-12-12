@@ -73,6 +73,8 @@ public:
     void forgetLockedAbsentNames();
     bool isSomeNameOpenedOn(BuiltinID canonicalHolder) const { return m_holdersOfOpenedNames.get(canonicalHolder.index()); }
     bool testsReplaceBuiltins() const { return m_testsReplaceBuiltins; }
+    // testsReplaceBuiltins() for another reason than openedNames.
+    bool replacesLockedMembers() const { return m_replacesLockedMembers; }
     std::span<const uint8_t> buffer() const { return m_bytes.borrowed; }
     void borrowBuffer(std::span<const uint8_t> bytes) { m_bytes.borrowed = bytes; }
     bool ownsBuffer() const { return !!m_bytes.owned.sizeInBytes(); }
@@ -288,6 +290,7 @@ private:
     BitVector m_holdersOfOpenedNames;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesOpened;
     bool m_testsReplaceBuiltins { false };
+    bool m_replacesLockedMembers { false };
     BitVector m_builtinsThatMayBeTrimmed;
     Bytes m_bytes;
     Vector<Vector<ConstructionStart>> m_constructionStartsOfModules;

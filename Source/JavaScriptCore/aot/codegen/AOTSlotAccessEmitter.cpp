@@ -962,6 +962,26 @@ static Vector<PropertyKeyID, 16> keysCreatedNear(const Code& code, const ValueCo
     return keys;
 }
 
+// If the order that the walk expects behind the last store ends with those keys.
+static std::optional<KeyOrderContinuation> continuationExpectedOfSharedStores(const Program& program, const Plan& plan, const Operation& last, const FieldAccess& access, std::span<const PropertyKeyID> createdKeys)
+{
+    std::optional<OrderWord> after = last.likelyOrderWordAfter();
+    if (!after || access.membersWithField.size() != 1 || countOf(after->value()) < createdKeys.size())
+        return std::nullopt;
+    const LayoutID layout = access.membersWithField[0];
+    std::span<const FieldIndex> listed = plan.keyOrders().order(layout, orderOf(after->value())).first(countOf(after->value()));
+    if (!std::ranges::equal(listed.last(createdKeys.size()), createdKeys, [&](FieldIndex field, PropertyKeyID key) { return plan.slots().findField(program, layout, key) == field; }))
+        return std::nullopt;
+    return KeyOrderContinuation { *plan.keyOrders().findOrderWord(layout, listed.first(listed.size() - createdKeys.size())), after->value() };
+}
+
+std::optional<KeyOrderStep> SlotAccessEmitter::testKeyOrderStepOfSharedStores(const ValueContext& last, CellPointer cell, const FieldAccess& access, std::span<const PropertyKeyID> createdKeys)
+{
+    if (std::optional<KeyOrderContinuation> expected = continuationExpectedOfSharedStores(m_program, m_plan, last.value(), access, createdKeys))
+        return KeyOrderStep { equal(emitter<ShapeTestEmitter>().orderWordOf(cell), static_cast<int32_t>(expected->orderWordBefore)), word32(static_cast<int32_t>(expected->orderWordAfter)) };
+    return testLikeliestKeyOrderStep(cell, setOfMembersWithField(access), createdKeys, keysCreatedNear(m_code, last, createdKeys).span());
+}
+
 // Goes on where it has not stored.
 void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell, const FieldAccess& access, Operand stored, const Type& storedType, LBasicBlock isStored)
 {
@@ -973,12 +993,11 @@ void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell
         return;
 
     const bool needsStorage = needsStorageFor(slot, storedType);
-    const bool overwrites = slot.isOutOfLine() && !sharedStoreIsExpectedToCreate(value) && representsAbsentAsZero(slot.representation) && needsStorage;
+    // The walk has a likely order for what any call answers, and that may be an old object.
+    const bool mayOverwrite = !sharedStoreIsExpectedToCreate(value) || value->likelyOrderWordAfter();
+    const bool overwrites = slot.isOutOfLine() && mayOverwrite && representsAbsentAsZero(slot.representation) && needsStorage;
     const bool mayCreate = value.opcode() == Opcode::PutSlotOrAdd && mayCreateListedField(access);
-    Vector<PropertyKeyID, 16> keysCreatedNearby;
-    if (mayCreate)
-        keysCreatedNearby = keysCreatedNear(m_code, value, singleElementSpan(access.key));
-    auto testStep = [&] { return testLikeliestKeyOrderStep(cell, setOfMembersWithField(access), singleElementSpan(access.key), keysCreatedNearby.span()); };
+    auto testStep = [&] { return testKeyOrderStepOfSharedStores(value, cell, access, singleElementSpan(access.key)); };
     const bool creates = mayCreate && testStep();
     if (!overwrites && !creates)
         return;
@@ -1055,12 +1074,17 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
     m_out.jump(isStored);
 
     m_out.appendTo(isStored);
-    barrierAfterStore(value, cell, storedType);
+    if (slot.isOutOfLine() && needsStorageFor(slot, storedType)) {
+        // The stub may have given it a new extension.
+        emitter<BarrierEmitter>().barrier(value, cell);
+        m_generator.noteThatOwnerIsRememberedBehind(value.id());
+    } else
+        barrierAfterStore(value, cell, storedType);
     m_out.jump(done);
     m_out.appendTo(done);
 }
 
-// The stores of a constructor share one section if nothing but the boxing of their values stands between them.
+// The stores of a constructor share one section if only pure operations stand between them.
 bool SlotAccessEmitter::isLeftToNextSharedStore(const ValueContext& value) const
 {
     if (m_generator.isLayingOutTurns() || m_generator.keepsValuesInHeapFrame() || m_generator.checksEffects() || m_code.at(value.block()).frequency == BlockFrequency::Rare)
@@ -1071,7 +1095,7 @@ bool SlotAccessEmitter::isLeftToNextSharedStore(const ValueContext& value) const
         FieldAccess access = fieldAccessFor(store.key(), store.receivers(), true);
         return slotAccessFindsSlotInEveryReceiver(access) && mayCreateListedField(access) && access.slot.storage == SlotStorage::Inline && !access.findsOffsetByShape && access.slot.representation != SlotRepresentation::DeferredClosure;
     };
-    auto behind = std::ranges::find_if(value.operationsBehind(), [&](ValueID other) { return opcodeOf(other) != Opcode::Box || !operationAt(other).traits().isPure(); });
+    auto behind = std::ranges::find_if(value.operationsBehind(), [&](ValueID other) { return !operationAt(other).traits().isPure(); });
     if (behind == value.operationsBehind().end())
         return false;
     const Operation& next = operationAt(*behind);
@@ -1093,8 +1117,7 @@ void SlotAccessEmitter::createSharedFields(const ValueContext& last, CellPointer
     Vector<PropertyKeyID> keys = stores.map([&](ValueID store) { return operationAt(store).key(); });
     Vector<Operand> values = stores.map([&](ValueID store) { return get(operationAt(store).valueOperand()); });
     Machine::DeclaredAccessesSuspension suspension(m_out);
-    Vector<PropertyKeyID, 16> keysCreatedNearby = keysCreatedNear(m_code, last, keys.span());
-    auto testStep = [&] { return testLikeliestKeyOrderStep(cell, setOfMembersWithField(fieldAccessOf(last, true)), keys.span(), keysCreatedNearby.span()); };
+    auto testStep = [&] { return testKeyOrderStepOfSharedStores(last, cell, fieldAccessOf(last, true), keys.span()); };
     const bool hasStep = !!testStep();
     LBasicBlock done = newBlock();
     if (hasStep) {

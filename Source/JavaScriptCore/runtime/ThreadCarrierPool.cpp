@@ -77,6 +77,7 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
         }
         if (!carrier.takesThreads() || (carrier.m_isStuck && !isIdle)) {
             result.numberOfRunning += !isIdle && !carrier.m_isStuck && carrier.runsJoinedThreads();
+            result.numberOfLongRunning += !isIdle && carrier.m_isStuck && !carrier.isInBlockingCall();
             continue;
         }
         unsigned fibers = carrier.m_numberOfFibers;
@@ -102,12 +103,12 @@ bool ThreadCarrierPool::canHost(const Survey& survey) const
     return survey.host && (!survey.fewestFibers || isFull(survey)) && survey.numberOfRunning < m_numberOfCores;
 }
 
-bool ThreadCarrierPool::hasFreeCore(const Survey& survey, unsigned otherSpinners) const
+bool ThreadCarrierPool::hasFreeCore(const Survey& survey, unsigned otherSpinners, unsigned alsoRunning) const
 {
     // A carrier with news is waiting for a core.
     bool rootRuns = !m_root.isInBlockingCall();
     unsigned waiting = survey.numberWithNews - (rootRuns && survey.rootHasNews);
-    return survey.numberOfRunning + rootRuns + std::max(waiting, otherSpinners) < m_numberOfCores;
+    return survey.numberOfRunning + alsoRunning + rootRuns + std::max(waiting, otherSpinners) < m_numberOfCores;
 }
 
 size_t ThreadCarrierPool::numberOfWorkersNeeded(const Survey& survey) const
@@ -314,7 +315,7 @@ void ThreadCarrierPool::waitForWork(ThreadCarrier& carrier)
             // The root gives way to the others.
             unsigned otherSpinners = m_lookouts.load() / oneSpinningWorker - 1;
             otherSpinners -= otherSpinners && !carrier.isRoot() && m_root.m_worker.state.load() == ThreadWorker::Spinning;
-            if (now - start >= patience || keepsThiefWaiting || !(hasFreeCore(found, otherSpinners) || isAboutToSteal))
+            if (now - start >= patience || keepsThiefWaiting || !(hasFreeCore(found, otherSpinners, found.numberOfLongRunning) || isAboutToSteal))
                 break;
             // Each look takes cache lines away from the carriers that are running.
             MonotonicTime next = now + std::clamp((now - start) / 4, 0.25_us, 4_us) * std::min<uint32_t>(m_lookouts.load() / oneSpinningWorker, 4);
@@ -467,7 +468,7 @@ static bool mallocHasRoomForCarriers([[maybe_unused]] VM& rootVM, unsigned numbe
 }
 #endif
 
-bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
+COLD bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
 {
     assertIsHeld(m_lock);
     VM& rootVM = m_group.rootVM();
@@ -515,7 +516,9 @@ bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
         m_didChangeState.notifyAll();
         wakeMonitor();
     };
-    carrier->m_nativeThread = Thread::tryCreate("JS Thread"_s, WTF::move(entry), ThreadType::JavaScript, Thread::defaultQOS, Thread::defaultSchedulingPolicy, StackAllocationSpecification::RequestCommittedSize(2 * MB));
+    // Too small for a huge page, even with the thread-local storage that musl adds. It writes there before the thread can refuse one.
+    constexpr size_t sizeOfNativeStack = 2 * MB - 256 * KB;
+    carrier->m_nativeThread = Thread::tryCreate("JS Thread"_s, WTF::move(entry), ThreadType::JavaScript, Thread::defaultQOS, Thread::defaultSchedulingPolicy, StackAllocationSpecification::RequestCommittedSize(sizeOfNativeStack));
     if (!carrier->m_nativeThread) {
         room.release();
         return false;
@@ -693,7 +696,7 @@ bool ThreadCarrierPool::tryActivate(ThreadCarrier& starter, JSGlobalObject* real
     return true;
 }
 
-void ThreadCarrierPool::deactivateIfNoThreadIsLeft()
+COLD void ThreadCarrierPool::deactivateIfNoThreadIsLeft()
 {
     assertIsHeld(m_lock);
     if (!m_isActive.load() || numberOfLiveThreads())
@@ -808,7 +811,7 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
 }
 
 // Those that are running may be spinning until one of the others has run.
-void ThreadCarrierPool::startOverdueThreads(const Survey& survey, MonotonicTime now)
+COLD void ThreadCarrierPool::startOverdueThreads(const Survey& survey, MonotonicTime now)
 {
     assertIsHeld(m_lock);
     ThreadCarrier* victim = nullptr;
@@ -1002,7 +1005,7 @@ void ThreadCarrierPool::runMonitor()
 
 // The end of the threads.
 
-void ThreadCarrierPool::terminateThreads()
+COLD void ThreadCarrierPool::terminateThreads()
 {
     Locker locker { m_lock };
     if (!m_isShuttingDown && !numberOfLiveThreads())
@@ -1063,7 +1066,7 @@ bool ThreadCarrierPool::areOtherThreadsBlocked(ThreadCarrier& own)
     return entries && entries == look();
 }
 
-void ThreadCarrierPool::shutDown()
+COLD void ThreadCarrierPool::shutDown()
 {
     {
         Locker locker { m_lock };

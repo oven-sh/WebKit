@@ -129,6 +129,7 @@ private:
     bool everyPathPassesOneOf(std::span<const ValueID> tests, std::span<const ValueID> cells, BlockID) const;
     bool areSameCells(ValueID, ValueID) const;
     bool mustAlias(ValueID, ValueID) const;
+    std::span<const ValueID> writesThatRunNoCodeIn(BlockID) const;
     ValueID findArrayWriteBetween(ValueID ground, ValueID access) const;
     bool isLengthOfView(ValueID length, ValueID view, BlockID);
     struct ListsMade {
@@ -223,6 +224,7 @@ private:
     PositionsOfCodeVerifier m_positions;
     TypingContext m_typing;
     String m_failure;
+    mutable Vector<std::optional<Vector<ValueID>>> m_writesThatRunNoCode;
     InternalErrorKind m_kindOfFailure { InternalErrorKind::OpcodeNotInForm };
 
     Vector<uint32_t> m_places;
@@ -1137,6 +1139,21 @@ bool CodeVerifier::mustAlias(ValueID one, ValueID other) const
     return underOne.size() == 1 && underOne == underOther;
 }
 
+std::span<const ValueID> CodeVerifier::writesThatRunNoCodeIn(BlockID block) const
+{
+    if (m_writesThatRunNoCode.isEmpty())
+        m_writesThatRunNoCode.grow(m_code.numberOfBlocks());
+    auto& writes = m_writesThatRunNoCode[block.index()];
+    if (!writes) {
+        writes.emplace();
+        for (ValueID each : operationsOf(block)) {
+            if (m_code.at(each).traits().mayWriteObservableState() && !m_code.at(each).traits().mayRunOtherCode())
+                writes->append(each);
+        }
+    }
+    return writes->span();
+}
+
 ValueID CodeVerifier::findArrayWriteBetween(ValueID ground, ValueID access) const
 {
     static constexpr AbstractHeapSet heapsOfLengths { AbstractHeap::ArrayStorage, AbstractHeap::ArrayLengths };
@@ -1159,10 +1176,10 @@ ValueID CodeVerifier::findArrayWriteBetween(ValueID ground, ValueID access) cons
         return linked.effectsOnReturn().writes.containsAny(heapsOfLists) || linked.effectsOnThrow().writes.containsAny(heapsOfLists);
     };
     auto findIn = [&](BlockID in, uint32_t after, uint32_t before) -> ValueID {
-        for (ValueID each : operationsOf(in)) {
+        for (ValueID each : writesThatRunNoCodeIn(in)) {
             uint32_t place = m_places[each.index()];
             const Operation& operation = m_code.at(each);
-            if (place <= after || place >= before || operation.opcode == Opcode::ExtendArrayLength || ((isPointer || isCapacity) && operation.opcode == Opcode::ShortenArray) || (isLength && operation.opcode == Opcode::ConvertToDoubleStorage) || operation.traits().mayRunOtherCode() || !operation.traits().mayWriteObservableState())
+            if (place <= after || place >= before || operation.opcode == Opcode::ExtendArrayLength || ((isPointer || isCapacity) && operation.opcode == Opcode::ShortenArray) || (isLength && operation.opcode == Opcode::ConvertToDoubleStorage))
                 continue;
             if (writesLists(operation) && operation.numberOfOperands() && operation.operand(0) && areSameCells(operation.operand(0), list))
                 return each;

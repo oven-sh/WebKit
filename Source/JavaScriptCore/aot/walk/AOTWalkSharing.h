@@ -34,6 +34,8 @@ public:
     static Reference buildAccessToPrivateList(Walker&, Draft&&);
     // The guards that the look has asked hold until the operation being walked is over.
     static Reference readMethodForLook(Walker&, Draft&&, const Effects&);
+    // Outside of loops, for tests that can settle a shared read before which nothing else is loaded or stored. They stand alone, as the read does.
+    static bool testAheadOfRead(Walker&, const BodyValue& read, NOESCAPE const ScopedLambda<bool()>& build);
     static void willBuild(Walker&, Draft&, const Effects&);
     static void willBuild(Walker&, TerminatorDraft&, const Effects&);
     static void didBuild(Walker&, const Draft&, const Effects&);

@@ -151,6 +151,7 @@ for ad, sz, n in wanted:
     preds = collections.defaultdict(list)
     for q, (pc, op, rest) in enumerate(ins):
         uncond = op in ('jmp', 'b', 'ret', 'br', 'ud2', 'brk', 'retq', 'int3', 'udf')
+        uncond |= is_call(op) and '_Z16WTFCrashWithInfoiPKcS0_>' in rest   # it does not return, and an unrelated block follows
         if not uncond and q + 1 < len(ins): preds[q + 1].append(q)
         if (op.startswith('j') or op in ('b', 'cbz', 'cbnz', 'tbz', 'tbnz') or op.startswith('b.')) and not is_call(op):
             m = re.findall(r'0x([0-9a-f]+)', rest.split('<')[0])

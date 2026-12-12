@@ -986,7 +986,7 @@ struct Draft : DraftWords {
     std::optional<PassedTest> testsPassed;
 
     explicit Draft(Opcode newOpcode) { become(newOpcode); }
-    Draft(Opcode newOpcode, Origin origin)
+    NEVER_INLINE Draft(Opcode newOpcode, Origin origin)
     {
         setOrigin(origin);
         become(newOpcode);

@@ -745,6 +745,9 @@ bool tryAppendEntriesOfArray(JSGlobalObject* globalObject, JSArray* target, JSAr
     uint32_t size = source->length();
     if (globalObject->isHavingABadTime() || source == target) [[unlikely]]
         return false;
+    // Another thread can have changed these since the caller looked.
+    if (threadsEnabled() && (hasAnyArrayStorage(source->indexingType()) || source->holesMustForwardToPrototype())) [[unlikely]]
+        return false;
     if (!size)
         return true;
     if (target->indexingMode() != ArrayWithContiguous && (!target->tryMakeWritableContiguous(vm).data() || target->indexingMode() != ArrayWithContiguous))
@@ -828,9 +831,16 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNewSetIterator, JSCell*, (Instance
 static NEVER_INLINE OperationReturnType<void> JIT_OPERATION_ATTRIBUTES clearMapGeneric(Instance*, JSCell* collection);
 static NEVER_INLINE OperationReturnType<void> JIT_OPERATION_ATTRIBUTES clearSetGeneric(Instance*, JSCell* collection);
 
+static ALWAYS_INLINE bool tryClearCollectionQuickly(Instance& instance, JSObject* collection)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return CompactTable::tryClearWithoutLock(instance, collection);
+    return CompactTable::tryClearInPlace(collection);
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTMapClear, void, (Instance* instance, JSCell* collection))
 {
-    if (!threadsEnabled() && CompactTable::tryClearInPlace(asObject(collection))) [[likely]]
+    if (tryClearCollectionQuickly(*instance, asObject(collection))) [[likely]]
         return { nullptr };
     [[clang::musttail]] return clearMapGeneric(instance, collection);
 }
@@ -844,7 +854,7 @@ static OperationReturnType<void> JIT_OPERATION_ATTRIBUTES clearMapGeneric(Instan
 
 JSC_DEFINE_JIT_OPERATION(operationAOTSetClear, void, (Instance* instance, JSCell* collection))
 {
-    if (!threadsEnabled() && CompactTable::tryClearInPlace(asObject(collection))) [[likely]]
+    if (tryClearCollectionQuickly(*instance, asObject(collection))) [[likely]]
         return { nullptr };
     [[clang::musttail]] return clearSetGeneric(instance, collection);
 }
@@ -858,7 +868,7 @@ static OperationReturnType<void> JIT_OPERATION_ATTRIBUTES clearSetGeneric(Instan
 
 JSC_DEFINE_JIT_OPERATION(operationAOTMapClearGeneric, EncodedJSValue, (Instance* instance, JSCell* collection))
 {
-    if (!threadsEnabled() && CompactTable::tryClearInPlace(asObject(collection))) [[likely]]
+    if (tryClearCollectionQuickly(*instance, asObject(collection))) [[likely]]
         return { JSValue::encode(jsUndefined()), nullptr };
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTMapClearGeneric);
     cellArgument<JSMap>(collection, Entry::operationAOTMapClearGeneric)->clear(globalObject);
@@ -867,7 +877,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTMapClearGeneric, EncodedJSValue, (Instance*
 
 JSC_DEFINE_JIT_OPERATION(operationAOTSetClearGeneric, EncodedJSValue, (Instance* instance, JSCell* collection))
 {
-    if (!threadsEnabled() && CompactTable::tryClearInPlace(asObject(collection))) [[likely]]
+    if (tryClearCollectionQuickly(*instance, asObject(collection))) [[likely]]
         return { JSValue::encode(jsUndefined()), nullptr };
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTSetClearGeneric);
     cellArgument<JSSet>(collection, Entry::operationAOTSetClearGeneric)->clear(globalObject);

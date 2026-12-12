@@ -578,6 +578,7 @@ public:
         }
     }
     bool guardOfReadsHolds(LayoutID classLayout, PropertyKeyID key, ClassSide side = ClassSide::Prototype) const { return !!valueOfPlace(PlaceKind::GuardOfReads, Reference(), numberOfGuardedSide(classLayout, side), key.bits()); }
+    Reference testOfGuardOfReads(LayoutID classLayout, PropertyKeyID key, ClassSide side) const { return valueOfPlace(PlaceKind::GuardOfReads, Reference(), numberOfGuardedSide(classLayout, side), key.bits()); }
     bool memberAboveIsUnchanged(LayoutID classLayout, PropertyKeyID key) const { return guardOfReadsHolds(classLayout, key) || !!valueOfPlace(PlaceKind::GuardOfReads, Reference(), numberOfGuardedSide(classLayout, ClassSide::Prototype, AskerOfGuardOfReads::ReadBehindLookAtObject), key.bits()); }
     Reference assignedMemberTest(LayoutID classLayout, PropertyKeyID key) const { return valueOfPlace(PlaceKind::GuardOfReads, Reference(), numberOfGuardedSide(classLayout, ClassSide::Prototype, AskerOfGuardOfReads::AssignedMember), key.bits()); }
     bool isMemberAssigned(LayoutID classLayout, PropertyKeyID key) const { return !!assignedMemberTest(classLayout, key); }

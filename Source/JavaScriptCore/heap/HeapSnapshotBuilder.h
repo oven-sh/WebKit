@@ -74,8 +74,8 @@ struct HeapSnapshotEdge {
     }
 
     HeapSnapshotEdge(JSCell* fromCell, JSCell* toCell, EdgeType type, UniquedStringImpl* name)
-        : type(type)
-        , name(name)
+        : name(name)
+        , type(type)
     {
         ASSERT(type == EdgeType::Property || type == EdgeType::Variable);
         from.cell = fromCell;
@@ -83,8 +83,8 @@ struct HeapSnapshotEdge {
     }
 
     HeapSnapshotEdge(JSCell* fromCell, JSCell* toCell, uint32_t index)
-        : type(EdgeType::Index)
-        , index(index)
+        : index(index)
+        , type(EdgeType::Index)
     {
         from.cell = fromCell;
         to.cell = toCell;
@@ -100,10 +100,11 @@ struct HeapSnapshotEdge {
         NodeIdentifier identifier;
     } to;
 
-    EdgeType type;
     RefPtr<UniquedStringImpl> name;
     uint32_t index { 0 };
+    EdgeType type;
 };
+static_assert(sizeof(HeapSnapshotEdge) == 32);
 
 class JS_EXPORT_PRIVATE HeapSnapshotBuilder final : public HeapAnalyzer {
     WTF_MAKE_TZONE_ALLOCATED(HeapSnapshotBuilder);
@@ -162,6 +163,8 @@ private:
 
     String descriptionForNode(const HeapSnapshotNode&);
 
+    void appendEdge(HeapSnapshotEdge&&);
+
     struct RootData {
         ASCIILiteral reachabilityFromOpaqueRootReasons;
         RootMarkReason markReason { RootMarkReason::None };
@@ -171,6 +174,7 @@ private:
     CheckedPtr<Client> m_client;
 
     bool m_hasOverflowed { false };
+    bool m_hasTooManyEdges { false };
 
     // SlotVisitors run in parallel.
     Lock m_buildingNodeMutex;

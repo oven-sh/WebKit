@@ -111,6 +111,10 @@ Flow::Flow(const Facts& facts, const Limits& limits)
         });
     });
     mayListenForUncaught |= warnsOfRejections || facts.unseenCodeCanRun();
+    for (const Module& module : program.modules) {
+        BuiltinID entry = module.runtimeModule ? builtins.namespaceOf(module.runtimeModule) : BuiltinID();
+        mayHookModulesForThreads |= entry && builtins.has(BuiltinMark::HooksModulesForThreads, entry) && (!module.body || facts.mayBeReached(module.body));
+    }
     prepareLocalCode();
     if (warnsOfRejections)
         raise(m_hasListeners);
@@ -627,8 +631,9 @@ bool Flow::isConstantMember(Object object, Key key)
     BuiltinName name = builtinNameOf(key);
     if (!name)
         return false;
-    BuiltinID member = builtins.findOwnMember(holder, name);
-    return member ? isLockedInPlace(facts, member) : builtins.isClosedKey(holder, name);
+    if (BuiltinID member = builtins.findOwnMember(holder, name))
+        return isLockedInPlace(facts, member);
+    return builtins.isClosedKey(holder, name) && (builtins.isSymbolName(name) || !program.isSomeNameOpenedOn(builtins.canonicalID(holder)));
 }
 
 bool Flow::isSeenWritten(BuiltinID member) const

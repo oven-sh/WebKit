@@ -8,12 +8,15 @@
 
 #if ENABLE(AOT)
 
+#include "AOTGenerator.h"
+#include "AOTSavedFrame.h"
 #include "ButterflyInlines.h"
 #include "JSCInlines.h"
 #include "LoopHolds.h"
 #include "MachineStackMarker.h"
 #include "ThreadPlatform.h"
 #include "VMGroup.h"
+#include <wtf/Scope.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -66,6 +69,7 @@ struct alignas(128) Carrier {
     std::atomic<VM*> vm { nullptr };
     std::atomic<LoopHolds*> loopHolds { nullptr };
     std::atomic<bool> isMarking { false };
+    std::atomic<bool> handsOverPromises { false };
     DataWatchpoint ownersAreAlone;
 };
 
@@ -231,6 +235,21 @@ static bool tryChangeTag(JSCell* cell, int from, int to)
     return cell->atomicCompareExchangeCellStateStrong(static_cast<CellState>(from), static_cast<CellState>(to)) == static_cast<CellState>(from);
 }
 
+// A thread that hands its promises to others would otherwise keep its watchpoint fired, and so lock all of its cells.
+// It may go on using the headers with the tag for any time.
+static void stopTaggingPromisesIfOneIsTaken(Carrier& owner, JSCell* cell)
+{
+    if (owner.handsOverPromises || (cell->type() != JSPromiseType && !cell->inherits<SavedFrame>()))
+        return;
+    Locker locker { s_lock };
+    Instance* instance = owner.instance;
+    if (!instance || owner.handsOverPromises.exchange(true))
+        return;
+    WTF::atomicStore<MemoryOrder::Relaxed>(&instance->ownership.handsOverPromises, 1u);
+    for (uint64_t* header : { &instance->allocation.inlineAllocations[static_cast<unsigned>(InlineAllocation::Promise)].header, &instance->coroutines.savedFrameHeader })
+        WTF::atomicStore<MemoryOrder::Relaxed>(std::bit_cast<uint8_t*>(header) + JSCell::cellStateOffset(), static_cast<uint8_t>(CellState::DefinitelyWhite));
+}
+
 uint32_t takeFromOtherOwner(JSCell* cell)
 {
     for (unsigned round = 0;; ++round) {
@@ -257,6 +276,8 @@ uint32_t takeFromOtherOwner(JSCell* cell)
             waitUntilSeen(owner.ownersAreAlone, singleElementSpan(owner), cell);
         owner.loopHolds.load()->keepHoldWithoutTag(cell);
         tryChangeTag(cell, BeingTaken, Unowned);
+        if (owner.ownersAreAlone.hasFired)
+            stopTaggingPromisesIfOneIsTaken(owner, cell);
     }
 }
 
@@ -307,7 +328,7 @@ static bool tryTag(Instance& instance, JSCell* cell, Use use)
 {
     OwnershipWords& words = instance.ownership;
     int tag = tagOf(cell);
-    if (tag < 0 || tag > Closed || instance.mutatorShouldBeFenced || words.tag == NoTag || !mayHaveOwner(cell->type()))
+    if (tag < 0 || tag > Closed || instance.mutatorShouldBeFenced || words.tag == NoTag || !(mayHaveOwner(cell->type()) || cell->inherits<Generator>()))
         return false;
     int wanted = words.tag;
     if (tag >= Unowned || &cell->owningVM() != instance.vm) {
@@ -322,6 +343,18 @@ static bool tryTag(Instance& instance, JSCell* cell, Use use)
     } else if (s_carriers[words.tag].ownersAreAlone.hasFired)
         return false;
     if (!tag && !paysToRemember(words, cell))
+        return false;
+
+    // The lock of a second thread that is here for the same cell would take the tag off again, at the price of a fence on all cores.
+    static std::array<std::atomic<bool>, 64> isBeingOpened;
+    std::atomic<bool>* claim = wanted == static_cast<int>(words.tag) ? nullptr : &isBeingOpened[PtrHash<JSCell*>::hash(cell) % isBeingOpened.size()];
+    if (claim && claim->exchange(true, std::memory_order_acquire))
+        return false;
+    auto endClaim = makeScopeExit([&] {
+        if (claim)
+            claim->store(false, std::memory_order_release);
+    });
+    if (tagOf(cell) != tag)
         return false;
 
     CellLocker locker { cell };
@@ -412,6 +445,7 @@ void didCreateInstance(Instance& instance)
 {
     OwnershipWords& words = instance.ownership;
     words.tag = NoTag;
+    words.processorHasLSE = isARM64_LSE();
     words.loopHolds = &LoopHolds::take();
     Carrier withoutTag;
     withoutTag.instance = &instance;
@@ -425,6 +459,7 @@ void didCreateInstance(Instance& instance)
         if (carrier.instance)
             continue;
         words.tag = tag;
+        carrier.handsOverPromises = false;
         words.bitsOfBirth = static_cast<uint64_t>(tag ^ static_cast<uint8_t>(CellState::DefinitelyWhite)) << 56;
         carrier.instance = &instance;
         carrier.vm = instance.vm;

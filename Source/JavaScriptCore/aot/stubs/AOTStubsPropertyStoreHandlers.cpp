@@ -131,7 +131,7 @@ static bool hasStoreArm(SlotHandlerTableTraits traits, Slot::Kind kind)
         jit.lshift64(TrustedImm32(shiftOfType), part);
         jit.or64(part, newHeader);
     }
-    failed.append(Ordering::branchCompareAndSwapPair(jit, CCallHelpers::Failure, r.closure, oldHeader, newHeader, r.storage));
+    failed.append(Ordering::tryCompareAndSwapPair(jit, r.closure, oldHeader, newHeader, r.storage));
     return failed;
 }
 

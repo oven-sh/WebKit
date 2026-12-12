@@ -961,7 +961,7 @@ std::optional<ElementAccessEmitter::IndexBesideConstant> ElementAccessEmitter::i
         const Operation& definition = operationAt(definitionOf(position));
         for (uint32_t operandIndex = 0; operandIndex < definition.numberOfOperands(); ++operandIndex) {
             ValueID operand = definition.operand(operandIndex);
-            if (operand && representationOf(operand) == Representation::Int32 && generator().isGenerated(operand) && get(operand).value == index)
+            if (operand && representationOf(operand) == Representation::Int32 && generator().isGenerated(operand) && generator().mayReadNonOperand(operand) && get(operand).value == index)
                 return operand;
         }
         return { };
@@ -989,7 +989,7 @@ std::optional<Integer> ElementAccessEmitter::indexAboveSharedIndex(ValueID posit
         return std::nullopt;
     ValueID least = isLeast ? position : sum.operand(0);
     int64_t distance = isLeast ? 0 : operationAt(sum.operand(1)).integer();
-    if (distance < 0 || distance > std::numeric_limits<int16_t>::max() || !generator().isGenerated(least) || representationOf(least) != Representation::Int32 || typeOf(least).integers.minimum < 0)
+    if (distance < 0 || distance > std::numeric_limits<int16_t>::max() || !generator().isGenerated(least) || !generator().mayReadNonOperand(least) || representationOf(least) != Representation::Int32 || typeOf(least).integers.minimum < 0)
         return std::nullopt;
     static constexpr unsigned fewestUsesOfSharedIndex = 3;
     LValue word = get(least).value;
@@ -1010,7 +1010,7 @@ Integer ElementAccessEmitter::indexInsideLength(ValueID position, PositionUses u
     if (word->opcode() == Machine::Trunc) {
         const Operation& definition = operationAt(definitionOf(position));
         ValueID integer = definition.opcode == Opcode::NarrowInteger ? definition.valueOperand() : ValueID();
-        if (integer && generator().isGenerated(integer)) {
+        if (integer && generator().isGenerated(integer) && generator().mayReadNonOperand(integer)) {
             LValue wide = get(integer).value;
             if (wide == word->child(0) || (wide->opcode() == Machine::ZExt32 && wide->child(0) == word))
                 return Integer(wide);

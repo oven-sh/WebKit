@@ -553,7 +553,7 @@ JITCompiler::LinkableConstant::LinkableConstant(JITCompiler& jit, GlobalObjectTa
     m_pointer = jit.m_graph.globalObjectFor(codeOrigin);
 }
 
-void JITCompiler::LinkableConstant::materialize(CCallHelpers& jit, GPRReg resultGPR)
+NEVER_INLINE void JITCompiler::LinkableConstant::materialize(CCallHelpers& jit, GPRReg resultGPR)
 {
     if (isUnlinked()) {
         jit.loadPtr(unlinkedAddress(), resultGPR);

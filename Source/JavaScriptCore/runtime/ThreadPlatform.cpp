@@ -32,7 +32,9 @@
 #include <sys/uio.h>
 #elif OS(DARWIN)
 #include <mach/mach.h>
+extern "C" { // This header has no __BEGIN_DECLS.
 #include <mach/thread_state.h>
+}
 extern "C" int __ulock_wait(uint32_t operation, void* address, uint64_t value, uint32_t microseconds);
 extern "C" int __ulock_wake(uint32_t operation, void* address, uint64_t value);
 #elif OS(FREEBSD)

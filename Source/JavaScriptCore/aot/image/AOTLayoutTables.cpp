@@ -351,6 +351,8 @@ static FieldsOfLayoutRecord collectFieldsOfLayoutRecord(const TableEncoder& enco
             else if (Typed::isSharedAndDeletedInSight(program, encoder.facts, reference, field.key))
                 data.flags |= fieldIsDeletedUnderLock;
         }
+        if (!data.isHeldFilled && !data.isPrivate() && Typed::mayLeaveSlotUnderLock(program, planned, slot))
+            data.setMayLeaveSlotUnderLock();
         if (encoder.facts.sharing().ofLayout(id) == Typed::Sharing::ReadOnly)
             data.flags |= fieldLeavesSlotWithoutStop;
         if (slot.holdsAccessor && field.key && Typed::takesAccessorsOfLibraryAlone(program, encoder.plan.slots(), id, field.key))

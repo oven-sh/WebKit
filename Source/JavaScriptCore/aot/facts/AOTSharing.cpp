@@ -39,6 +39,7 @@ struct SharingTables {
 
     struct OfLayout {
         Sharing objects { Sharing::Confined };
+        Sharing singleNames { Sharing::Confined };
         Vector<Sharing> fields; // Only of an environment.
     };
 
@@ -217,8 +218,9 @@ private:
     template<typename Direct, typename Inherited> void forEachRacingAccess(const Direct&, const Inherited&);
     void findChangesOfStorage();
     Sharing sharingOfObject(Object);
+    BitVector shareModulesForThreads(SharingTables&);
     void fillLibrary(SharingTables&, Sharing most);
-    void fillLayouts(SharingTables&);
+    void fillLayouts(SharingTables&, Sharing SharingTables::OfLayout::*, Sharing ofLibrary, Sharing ofUnknown, Sharing ofLocal, const ScopedLambda<Sharing(Object)>&);
     Wire::SourceLocation locationOf(Step);
 
     Flow& m_flow;
@@ -1235,6 +1237,8 @@ void Classifier::findRaces()
     if (m_flow.localCodeEscapes)
         raise(m_unknown, m_local);
     m_library = m_flow.tellsLibraryApart() ? Sharing::Shared : m_unknown;
+    if (!m_flow.usesOfModulesForThreads.isEmpty())
+        raise(m_library, Sharing::ReadOnly);
 
     auto judge = [&](Step step, Object object, Sharing sharing) {
         if (sharing > at(step).sharing || (sharing == Sharing::Shared && m_flow.at(at(step).cause).entry))
@@ -1348,6 +1352,9 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
     }
 
     Vector<FunctionID> worklist;
+    const BitVector isForThreads = shareModulesForThreads(tables);
+    for (size_t index : isForThreads)
+        worklist.append(FunctionID(index));
     BitVector sharedBuiltins;
     for (auto [step, id] : m_flow.callsOfBuiltins) {
         if (at(step).sharing != Sharing::Shared || sharedBuiltins.set(id.index()))
@@ -1405,29 +1412,92 @@ void Classifier::fillLibrary(SharingTables& tables, Sharing most)
         row.call = std::max(most, row.operations);
         row.mayRunOffMainThread = threadsRunUnknownCode() || m_flow.tellsLibraryApart() || m_program.functions[index].enclosingRuntimeFunction || row.standsForBuiltin;
         row.closures = std::max(m_library, row.mayRunOffMainThread ? Sharing::ReadOnly : Sharing::Confined);
+        if (isForThreads.get(index)) {
+            row.mayRunOffMainThread = true;
+            row.closures = Sharing::Shared;
+        }
     }
 }
 
-void Classifier::fillLayouts(SharingTables& tables)
+// The modules behind LoadsOnlyModulesForThreads, and all that they load, are compiled as if the whole library were shared. Answers their functions.
+BitVector Classifier::shareModulesForThreads(SharingTables& tables)
+{
+    BitVector modules;
+    BitVector functions;
+    Vector<FunctionID> worklist;
+    auto addModule = [&](ModuleID module) {
+        if (!m_program.at(module).body || modules.set(module.index()))
+            return;
+        for (uint32_t index = 0; index < m_program.functions.size(); ++index) {
+            if (m_program.functions[index].module == module)
+                worklist.append(FunctionID(index));
+        }
+        for (uint32_t index = 0; index < m_program.variables.size(); ++index) {
+            if (m_program.variables[index].module == module)
+                tables.variables[index] = Sharing::Shared;
+        }
+        for (uint32_t index = 0; index < m_program.layouts.size(); ++index) {
+            if (m_program.layouts[index].module == module)
+                tables.layouts[index].objects = Sharing::Shared;
+        }
+    };
+    auto addRuntimeModule = [&](RuntimeModuleID module) {
+        for (uint32_t index = 0; index < m_program.modules.size(); ++index) {
+            if (m_program.modules[index].runtimeModule == module)
+                addModule(ModuleID(index));
+        }
+    };
+    BitVector builtins;
+    for (auto [step, id] : m_flow.usesOfModulesForThreads) {
+        if (builtins.set(id.index()))
+            continue;
+        tables.kinds[static_cast<size_t>(SharedKind::Object)] = Sharing::Shared;
+        worklist.appendVector(m_flow.functionsBehind(id));
+        for (const BuiltinModuleLoad& load : m_flow.builtins.moduleLoadsOf(id))
+            addRuntimeModule(load.module);
+    }
+    while (!worklist.isEmpty()) {
+        FunctionID function = worklist.takeLast();
+        const BodyIndex* body = m_flow.facts.bodies().find(function);
+        if (!body || !m_flow.facts.mayBeReached(function) || functions.set(function.index()))
+            continue;
+        appendFunctionsNamedBy(m_flow.facts, function, worklist);
+        for (uint32_t index = 0; index < body->numberOfValues(); ++index) {
+            BodyValue value = body->value(ValueID(index));
+            Opcode opcode = value.opcode();
+            if (opcode == Opcode::RequireBuiltinModule)
+                addRuntimeModule(value.runtimeModule());
+            else if (opcode == Opcode::RequireModule || opcode == Opcode::EvaluateModule || opcode == Opcode::EvaluateRequiredModule)
+                addModule(value.module());
+            else if (opcode == Opcode::GetModuleVariable || opcode == Opcode::PutModuleVariable)
+                addModule(m_program.at(value.variable()).module);
+            else if (opcode == Opcode::NewObject)
+                tables.layouts[value.layout().index()].objects = Sharing::Shared;
+        }
+    }
+    return functions;
+}
+
+void Classifier::fillLayouts(SharingTables& tables, Sharing SharingTables::OfLayout::* column, Sharing ofLibrary, Sharing ofUnknown, Sharing ofLocal, const ScopedLambda<Sharing(Object)>& ofObject)
 {
     auto& rows = tables.layouts;
     BitVector isFollowed;
     // Link and the run time choose the layouts of copies, of parsed data and of what a plain function constructs.
-    Sharing ofAnyRecord = m_library;
-    Sharing ofAnyConstructed = m_library;
-    Sharing ofUnknownClass = m_unknown;
-    Sharing ofAnyObject = m_library;
+    Sharing ofAnyRecord = ofLibrary;
+    Sharing ofAnyConstructed = ofLibrary;
+    Sharing ofUnknownClass = ofUnknown;
+    Sharing ofAnyObject = ofLibrary;
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
         Object object(index);
         const ObjectData& data = m_flow.at(object);
-        Sharing sharing = sharingOfObject(object);
+        Sharing sharing = ofObject(object);
         if (data.layoutOfInstances)
             isFollowed.set(data.layoutOfInstances.index());
         if (data.kind == ObjectKind::Plain || data.isConstructed)
             raise(ofAnyObject, sharing);
         if (data.layout) {
             isFollowed.set(data.layout.index());
-            raise(rows[data.layout.index()].objects, sharing);
+            raise(rows[data.layout.index()].*column, sharing);
         } else if (data.kind == ObjectKind::Plain && !data.layoutOfInstances) {
             raise(ofAnyRecord, sharing);
             if (data.isConstructed)
@@ -1435,16 +1505,16 @@ void Classifier::fillLayouts(SharingTables& tables)
         }
         for (Object prototype : data.isConstructed ? prototypesOf(object) : std::span<const Object>()) {
             if (LayoutID layout = m_flow.at(prototype).layoutOfInstances)
-                raise(rows[layout.index()].objects, sharing);
+                raise(rows[layout.index()].*column, sharing);
             else if (m_flow.isUnknown(prototype))
                 raise(ofUnknownClass, sharing);
         }
     }
     for (const ObjectData& data : m_flow.objects) {
         if (data.layoutOfInstances && data.reach != Reach::Followed)
-            raise(rows[data.layoutOfInstances.index()].objects, ofUnknownClass);
+            raise(rows[data.layoutOfInstances.index()].*column, ofUnknownClass);
         if (data.layoutOfInstances && data.localReach != Reach::Followed)
-            raise(rows[data.layoutOfInstances.index()].objects, std::max(ofUnknownClass, m_local));
+            raise(rows[data.layoutOfInstances.index()].*column, std::max(ofUnknownClass, ofLocal));
     }
 
     for (uint32_t index = 0; index < rows.size(); ++index) {
@@ -1453,23 +1523,23 @@ void Classifier::fillLayouts(SharingTables& tables)
         bool isOfLibrary = layout.module && m_program.at(layout.module).flags.contains(ModuleFlags::IsLibrary);
         if (layout.isEnvironment()) {
             if (!isFollowed.get(index) || isOfLibrary)
-                raise(row.objects, isOfLibrary ? m_library : Sharing::Shared);
+                raise(row.*column, isOfLibrary ? ofLibrary : Sharing::Shared);
             continue;
         }
         if (layout.kind != LayoutKind::Instance)
-            raise(row.objects, ofAnyRecord);
+            raise(row.*column, ofAnyRecord);
         if (layout.has(LayoutFlags::IsConstructorFunction) || layout.has(LayoutFlags::IsOfCreatedObject))
-            raise(row.objects, ofAnyConstructed);
+            raise(row.*column, ofAnyConstructed);
         if (!isFollowed.get(index))
-            raise(row.objects, isOfLibrary ? std::max(ofUnknownClass, m_library) : ofAnyObject);
+            raise(row.*column, isOfLibrary ? std::max(ofUnknownClass, ofLibrary) : ofAnyObject);
     }
     for (const TaggedFamily& family : m_program.taggedFamilies) {
         for (const TaggedLayout& member : family.members)
-            raise(rows[member.layout.index()].objects, rows[family.maker.index()].objects);
+            raise(rows[member.layout.index()].*column, rows[family.maker.index()].*column);
     }
     for (size_t index : isFollowed) {
         for (LayoutID base = m_program.layouts[index].base; base; base = m_program.at(base).base)
-            raise(rows[base.index()].objects, rows[index].objects);
+            raise(rows[base.index()].*column, rows[index].*column);
     }
 }
 
@@ -1529,6 +1599,10 @@ void Classifier::fill(SharingTables& tables)
     };
     raiseCall(m_flow.unknownCode, m_library);
     raiseCall(m_flow.localCode, m_library);
+    for (auto [step, id] : m_flow.usesOfModulesForThreads) {
+        raiseCall(m_flow.unknownCode, Sharing::Shared);
+        raiseCall(m_flow.at(step).activation, Sharing::Shared);
+    }
     for (uint32_t index = 0; index < m_steps.size(); ++index)
         raiseCall(m_flow.steps[index].activation, std::max(m_steps[index].sharing, m_flow.steps[index].runsLibrary && m_flow.tellsLibraryApart() ? m_library : Sharing::Confined));
     while (!worklist.isEmpty()) {
@@ -1589,7 +1663,11 @@ void Classifier::fill(SharingTables& tables)
             appendFunctionsNamedBy(m_flow.facts, function, functions);
     }
     fillLibrary(tables, std::ranges::max(ofCalls));
-    fillLayouts(tables);
+    fillLayouts(tables, &SharingTables::OfLayout::objects, m_library, m_unknown, m_local, [&](Object object) { return sharingOfObject(object); });
+    fillLayouts(tables, &SharingTables::OfLayout::singleNames, Sharing::Confined, Sharing::Confined, Sharing::Confined, [&](Object object) {
+        bool isSharedAsWhole = m_flow.isUnknown(object) || at(object).isAlwaysShared || sharingOf(at(object).ofStorage | (at(object).all & readingUses)) == Sharing::Shared;
+        return isSharedAsWhole ? Sharing::Confined : sharingOfObject(object);
+    });
 }
 
 Wire::SourceLocation Classifier::locationOf(Step step)
@@ -1855,6 +1933,17 @@ static uint64_t keyOfLayoutForSharing(LayoutID layout, PropertyKeyID key)
 bool SharingTables::isHot(LayoutID layout, PropertyKeyID key) const
 {
     return key && (keysOfAtomics.get(key.index()) || fieldsUsedInProducts.contains(keyOfLayoutForSharing(layout, key)));
+}
+
+bool SharingFacts::sharesSingleNames(LayoutID layout) const
+{
+    return m_tables && !sharesEverything() && (layout.index() >= m_tables->layouts.size() || m_tables->layouts[layout.index()].singleNames == Sharing::Shared);
+}
+
+bool mayGuessTypesOfSharedLayout(const Program& program, const SharingFacts& sharing, LayoutID layout)
+{
+    LayoutKind kind = program.at(layout).kind;
+    return sharing.ofLayout(layout) == Sharing::Shared && !sharing.sharesSingleNames(layout) && (kind == LayoutKind::Instance || kind == LayoutKind::Record) && !isLibraryLayout(program, layout);
 }
 
 bool SharingFacts::expectsFreezing(LayoutID layout) const

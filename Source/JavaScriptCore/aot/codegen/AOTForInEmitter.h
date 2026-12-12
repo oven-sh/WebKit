@@ -32,6 +32,7 @@ public:
     Integer nameIndexOf(CellPointer enumerator, Integer position) { return sub(position, zeroExtended(loadField<Word32>(enumerator, m_heaps.JSPropertyNameEnumerator_indexLength))); }
     Condition isOwnName(const EnumeratorFields& fields, Integer nameIndex) { return below(nameIndex, zeroExtended(fields.endOwnPropertyIndex)); }
     Condition hasCachedKeys(CellPointer enumerator, const EnumeratorFields&, CellPointer object);
+    Condition areCachedKeys(CellPointer enumerator, const EnumeratorFields&, Word32 structureID, Word32 orderWord);
     Condition isInStructurePart(CellPointer enumerator, Integer nameIndex) { return below(nameIndex, zeroExtended(loadField<Word32>(enumerator, m_heaps.JSPropertyNameEnumerator_endStructurePropertyIndex))); }
     Condition describesOrdinaryObject(CellPointer enumerator) { return isZero(loadField<Word32>(enumerator, m_heaps.JSPropertyNameEnumerator_cachedOrderWordMask)); }
     // EnumeratorGetByVal loads the value of a name of an ordinary object from the slot at the index of the name. The index is the offset only under the enumerator's Structure for names and offsets,

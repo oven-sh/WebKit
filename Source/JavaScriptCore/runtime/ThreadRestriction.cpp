@@ -92,7 +92,7 @@ static bool put(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, J
     return checked<&MethodTable::put, bool, JSCell, PropertyName, JSValue, PutPropertySlot&>(cell, globalObject, name, value, slot);
 }
 
-static ClassInfo createSubclass(const ClassInfo* base)
+static NEVER_INLINE ClassInfo createSubclass(const ClassInfo* base)
 {
     MethodTable methods = base->methodTable;
     methods.getOwnPropertySlot = checkedLookup<&MethodTable::getOwnPropertySlot>;

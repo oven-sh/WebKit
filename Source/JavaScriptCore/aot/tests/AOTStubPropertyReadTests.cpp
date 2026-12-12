@@ -163,7 +163,7 @@ public:
 
     void fileBesideOthers(const Slot& slot, UniquedStringImpl* uidOfName)
     {
-        uint32_t firstWay = HashedSlot::offsetOfFirstWay(slot.structureID, uidOfName, runner.instance().propertyCaches.hashedSlotOffsetMask);
+        uint32_t firstWay = HashedSlot::offsetOfFirstWay(slot.structureID, uidOfName, SlotAccess::Read, runner.instance().propertyCaches.hashedSlotOffsetMask);
         for (unsigned way = 0; way < HashedSlot::ways; ++way) {
             HashedSlot& entry = m_hashedSlots[HashedSlot::offsetOfWay(firstWay, way) >> HashedSlot::sizeShift];
             if (!entry.isEmpty())

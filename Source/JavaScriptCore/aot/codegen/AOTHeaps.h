@@ -60,6 +60,7 @@ using HeapList = Vector<const Machine::AbstractHeap*, 16>;
     v(AOTInstance_siteCaches, 0, OutsideDeclaredEffects, RuntimeState) \
     v(AOTInstance_arrayProfiles, 0, OutsideDeclaredEffects, RuntimeState) \
     v(AOTInstance_keyOrderRuns, 0, OutsideDeclaredEffects, RuntimeState) \
+    v(AOTInstance_fieldsChangedInStop, 0, OutsideDeclaredEffects, RuntimeState) \
     v(AOTCompiledStructure_numberOfExtraKeys, CompiledStructure::offsetOfNumberOfExtraKeys(), OutsideDeclaredEffects, RuntimeState) \
     v(AOTPropertyCaches_front, 0, Mutable, RuntimeState) \
     v(AOTClassToken_knownStructures, JSCellButterfly::offsetOfData() + ClassToken::knownStructuresSlot * sizeof(EncodedJSValue), OutsideDeclaredEffects, RuntimeState) \

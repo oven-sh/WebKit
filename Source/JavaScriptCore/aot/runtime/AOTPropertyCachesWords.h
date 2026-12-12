@@ -33,11 +33,12 @@ struct alignas(32) HashedSlot {
 
     static uintptr_t keyFor(const UniquedStringImpl* uid, SlotAccess access) { return std::bit_cast<uintptr_t>(uid) | static_cast<uintptr_t>(access); }
     static constexpr uint64_t offsetMaskFor(uint32_t numberOfEntries) { return static_cast<uint64_t>(numberOfEntries - 1) << sizeShift; }
-    static uint32_t offsetOfFirstWay(StructureID structureID, const UniquedStringImpl* uid, uint64_t offsetMask)
+    static constexpr uint32_t offsetForAccess(SlotAccess access) { return static_cast<uint32_t>(access) << 12; }
+    static uint32_t offsetOfFirstWay(StructureID structureID, const UniquedStringImpl* uid, SlotAccess access, uint64_t offsetMask)
     {
         uint32_t structureHash = (structureID.bits() * structureMultiplier) >> structureHashShift;
         uint32_t uidHash = static_cast<uint32_t>(std::bit_cast<uintptr_t>(uid)) << uidHashShift;
-        return static_cast<uint32_t>((structureHash + uidHash) & offsetMask);
+        return static_cast<uint32_t>((structureHash + uidHash + offsetForAccess(access)) & offsetMask);
     }
     static constexpr uint32_t offsetOfWay(uint32_t offsetOfFirstWay, unsigned way) { return offsetOfFirstWay ^ (way << sizeShift); }
 
@@ -565,8 +566,10 @@ struct PropertyCacheWords {
     SlotHandlers handlers;
 #endif
     static constexpr unsigned shiftOfPlaceOfStructureBelowBuiltinClass = structureIDPlaceShift;
-    static constexpr unsigned numberOfStructuresBelowBuiltinClasses = 64;
+    static constexpr unsigned numberOfStructuresBelowBuiltinClasses = 32;
     uint32_t structuresBelowBuiltinClasses[numberOfStructuresBelowBuiltinClasses];
+    static constexpr unsigned numberOfTypedArraySubclassStructures = 32;
+    uint32_t typedArraySubclassStructures[numberOfTypedArraySubclassStructures];
 
     static constexpr unsigned shiftOfErrorWithMessage = structureIDPlaceShift;
     static constexpr unsigned numberOfErrorsWithMessage = 64;
@@ -584,6 +587,7 @@ struct PropertyCacheWords {
 
     uint32_t& placeOfErrorWithMessage(uint32_t structureID) { return errorsWithMessage[structureID >> shiftOfErrorWithMessage & (numberOfErrorsWithMessage - 1)]; }
     uint32_t& placeOfStructureBelowBuiltinClass(uint32_t structureID) { return structuresBelowBuiltinClasses[structureID >> shiftOfPlaceOfStructureBelowBuiltinClass & (numberOfStructuresBelowBuiltinClasses - 1)]; }
+    uint32_t& placeOfTypedArraySubclassStructure(uint32_t structureID) { return typedArraySubclassStructures[structureID >> shiftOfPlaceOfStructureBelowBuiltinClass & (numberOfTypedArraySubclassStructures - 1)]; }
     void forgetPrototypeChainFilters()
     {
         if (!std::exchange(prototypeChainFiltersMayBeFilled, 0))

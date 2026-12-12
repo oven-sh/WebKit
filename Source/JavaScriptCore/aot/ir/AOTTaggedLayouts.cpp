@@ -29,6 +29,7 @@ static void admitTypeToFieldOfTaggedLayout(TypeArena& types, DeclaredType& prese
 {
     TypeID admitted = types.unionOf(present.written(), declared.written());
     bool bothPromiseInt32 = present.has(PositionFlags::IsInt32Promise) && declared.has(PositionFlags::IsInt32Promise);
+    bool bothAreNever = present.has(PositionFlags::IsNever) && declared.has(PositionFlags::IsNever);
     if (present.isExpected() || declared.isExpected())
         present.expect(ExpectedType(admitted));
     else if (present.isEstablished() && declared.isEstablished())
@@ -42,6 +43,8 @@ static void admitTypeToFieldOfTaggedLayout(TypeArena& types, DeclaredType& prese
     }
     if (!bothPromiseInt32 || present.isExpected())
         present.remove(PositionFlags::IsInt32Promise);
+    if (!bothAreNever)
+        present.remove(PositionFlags::IsNever);
 }
 
 static void appendFieldsToTaggedLayout(Program& program, TypeArena& types, LayoutID member, LayoutID declaringType)

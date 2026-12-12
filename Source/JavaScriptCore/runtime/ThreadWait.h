@@ -27,9 +27,7 @@ struct ThreadWait {
     // Not by alignas(), since a copy of the frames is only aligned to words.
     static constexpr size_t sizeInFrame() { return roundUpToMultipleOf<16>(sizeof(ThreadWait)); }
     CallFrame* frameRecord() { return std::bit_cast<CallFrame*>(std::bit_cast<uintptr_t>(this) + sizeInFrame()); }
-#if !HAVE(JS_THREAD_MIGRATION)
     uintptr_t finish();
-#endif
 
     Continuation continuation;
     ThreadParker* parker;

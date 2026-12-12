@@ -937,7 +937,16 @@ bool Modules::keepsMockThatStandsWhileAnotherWaits(ModuleID mocked, ModuleID imp
         return false;
     auto waiting = m_pendingMockCalls.find(fileOrModule);
     uint32_t linked = momentLinked(importer);
-    return waiting != m_pendingMockCalls.end() && waiting->value.keepsActiveMock && linked && linked < waiting->value.moment;
+    if (waiting == m_pendingMockCalls.end() || !linked || linked >= waiting->value.moment)
+        return false;
+    if (waiting->value.keepsActiveMock)
+        return true;
+    // What a preload loaded under its own mock isn't loaded again for the mock of a test file.
+    if (waiting->value.isInPreload || hasRemovedMock(fileOrModule) || activeMock(fileOrModule) != loadedIfExists(fileOrModule)->preloadMock.get())
+        return false;
+    // Unless that mock has the original beside it.
+    bool hasOriginalRun = wasOriginalEvaluated(fileOrModule) || hasIntactOriginal(fileOrModule) || (data(fileOrModule).kind == ModuleKind::CommonJs && status(fileOrModule) == ModuleStatus::Evaluated);
+    return !hasOriginalRun && m_loadedInPreload.get(importer.index()) && status(importer) == ModuleStatus::Evaluated && !isEvicted(importer);
 }
 
 void Modules::noteMomentMockComesInPlace(ModuleID fileOrModule, JSObject* mock, bool stoodInPlace, bool keepsEarlierMockForImporters)

@@ -675,6 +675,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStoreSharedField, void, (Instance*
 {
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTStoreSharedField);
     auto* object = cellArgument<Object>(cell, Entry::operationAOTStoreSharedField);
+    // The stub may have given it a new extension, and a collection can end while this thread waits for the lock.
+    vm.writeBarrier(object);
     CellLocker locker { object->cellToLock() };
     State& state = *instance->state;
     const FieldData& field = slotKey == noSlotKey ? namedField(instance, object, key) : *state.objects->keyOrders.fieldAt(object->layout(), slotKey);
@@ -683,10 +685,11 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStoreSharedField, void, (Instance*
     if (current && !current.isInSlot)
         return;
     RELEASE_ASSERT(object->store(vm, field, AcceptedValue::provenAtBuildTime(JSValue::decode(value))));
-    if (current)
+    // The stub takes a field that had no storage for a new one, so it has to be told that the order stays.
+    if (current && !(field.flags & fieldMayExistWithoutStorage && current.valueOrAccessor.isUndefined()))
         return;
     object->didCreateField(state, field, false);
-    if (object->structure()->mayBePrototype())
+    if (!current && object->structure()->mayBePrototype())
         didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Add, state.objects->layouts.nameOf(vm, field));
 }
 

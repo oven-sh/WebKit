@@ -63,6 +63,37 @@ inline bool isSharedInSomeReceiver(const Program& program, const auto& facts, co
     });
 }
 
+inline bool storeMayEmptySlot(const Program& program, const auto& slot)
+{
+    return slot.hasStorage() && !slot.holdsAccessor && traitsOf(slot.representation).hasAbsent && !fieldStaysInSlot(program, slot);
+}
+
+// A store of another type empties a typed slot with the other threads stopped, until that has been needed too often for the shape. From then on
+// (OwnershipWords::fieldsLeaveSlotsUnderLock) it takes only the lock, and every test fails that code would go on from to access the slot.
+// The one exception is a test whose word the read takes.
+inline bool mayLeaveSlotUnderLock(const Program& program, const auto& plannedLayout, const auto& slot)
+{
+    return plannedLayout.fieldsMayLeaveSlotsUnderLock && storeMayEmptySlot(program, slot);
+}
+
+// One load of such a slot tells whether it is filled, and with what. So a burst may read it, if the read takes the word of its test.
+inline bool isDeletedInSightAndReadInOneLoad(const Program& program, const auto& facts, const auto& plan, std::span<const LayoutID> receivers, PropertyKeyID key)
+{
+    bool isDeleted = false;
+    for (LayoutID layout : receivers) {
+        std::optional<FieldIndex> field = plan.slots().findField(program, layout, key);
+        if (!field)
+            return false;
+        const auto& slot = plan.slots().slot(layout, *field);
+        if (slot.isOutOfLine() || slot.representation != SlotRepresentation::JSValue || slot.holdsAccessor || slot.deferredFunction || slot.typeOfRawValue)
+            return false;
+        if (!slot.hasLocationOf(plan.slots().slot(receivers[0], *plan.slots().findField(program, receivers[0], key))))
+            return false;
+        isDeleted |= isSharedAndDeletedInSight(program, facts, { layout, *field }, key);
+    }
+    return isDeleted;
+}
+
 // The IsSlotFilled of that slot, if passing it is the only way into the block.
 inline ValueID testOfSlotThatLeadsTo(const auto& code, BlockID block, ValueID object, PropertyKeyID key)
 {

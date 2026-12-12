@@ -295,8 +295,10 @@ static TypeID onlyClassCreatedInCallees(const Walker& walker, FunctionID functio
     LayoutID only;
     bool someIsMadeNowhere = false;
     for (LayoutID layout : membersOf(types, expected)) {
-        if (!walker.plan().isInUse(layout))
+        if (!walker.plan().isInUse(layout)) {
+            someIsMadeNowhere = true;
             continue;
+        }
         if (walker.program().at(layout).kind != LayoutKind::Instance || layout.index() >= held.layouts.size())
             return written;
         bool isMade = held.layouts[layout.index()].isMadeInSight;
@@ -2418,7 +2420,7 @@ LayoutID Walker::onlyLayoutInSightWithAllNames(std::span<const PropertyKeyID> na
         LayoutID found;
         bool areSeveral = false;
         auto take = [&](LayoutID layout) {
-            if (layout == beside || (asksInstancesAlone && !layouts.isInstance(layout)))
+            if (layout == beside || !plan().isAllocatable(layout) || (asksInstancesAlone && !layouts.isInstance(layout)))
                 return;
             if (!found || givesWayTo(found, layout))
                 found = layout;
@@ -2458,7 +2460,7 @@ LayoutID Walker::onlyLayoutInSightWithAllNames(std::span<const PropertyKeyID> na
     auto findInImporters = [&]() -> std::optional<LayoutID> {
         LayoutID found;
         for (uint32_t layout : holders) {
-            if (LayoutID(layout) == beside || !layouts.mayHaveAll(layout, filter) || !layouts.hasAll(layout, names))
+            if (LayoutID(layout) == beside || !plan().isAllocatable(LayoutID(layout)) || !layouts.mayHaveAll(layout, filter) || !layouts.hasAll(layout, names))
                 continue;
             if (found || !layouts.isWrittenInImporterOf(own, layout))
                 return std::nullopt;
@@ -16095,6 +16097,7 @@ static Vector<uint32_t, 8> endsOfReadArm(Walker& walker, const BodyBlock& block,
     unsigned numberOfProducts = 0;
     unsigned numberOfElements = 0;
     unsigned numberOfElementsStored = 0;
+    bool hasReadSharedName = false;
     for (uint32_t place = begin, limit = limitOfStretchOfArms(walker, block); place < limit; ++place) {
         BodyValue operation = index.value(ValueID(block.firstValue().index() + place));
         if (standsInNoStretchOfGuess(index, operation))
@@ -16108,6 +16111,7 @@ static Vector<uint32_t, 8> endsOfReadArm(Walker& walker, const BodyBlock& block,
             end = place + 1;
             if (isStraight)
                 receivers.append(index.stripCasts(operation.objectOperand()));
+            hasReadSharedName |= walker.hasThreads() && isSharedOperation(walker, operation.id());
         } else if (allNumericOperators.contains(operation.opcode())) {
             ++numberOfOperators;
             numberOfProducts += productOperators.contains(operation.opcode());
@@ -16115,13 +16119,20 @@ static Vector<uint32_t, 8> endsOfReadArm(Walker& walker, const BodyBlock& block,
         } else if (std::optional<int64_t> element = isStraight ? constantElementIndex(index, operation) : std::nullopt) {
             ValueID base = index.stripCasts(operation.objectOperand());
             bool mayReadStoredElement = operation.opcode() == Opcode::ElemGet && elementsStored.containsIf([&](const auto& stored) { return stored.second == *element && stored.first != base; });
-            if (mayReadStoredElement) {
+            // The shared read of a name may have been built as written, which leaves the arm.
+            bool beginsAnew = std::exchange(hasReadSharedName, false) && (ends.isEmpty() || ends.last() != place);
+            if (mayReadStoredElement || beginsAnew) {
                 ends.append(place);
                 elementsStored.shrink(0);
             }
             if (operation.opcode() == Opcode::ElemSet) {
                 elementsStored.append({ base, *element });
                 numberOfElementsStored += storesNumberOfAnyKind(index, operation);
+            }
+            // Such a store is made where it stands, and the arm cannot go back behind it.
+            if (operation.opcode() == Opcode::ElemSet && walker.hasThreads() && isSharedOperation(walker, operation.id())) [[unlikely]] {
+                ends.append(place + 1);
+                elementsStored.shrink(0);
             }
             ++numberOfElements;
             end = place + 1;
@@ -16525,6 +16536,8 @@ static Reference checkArrayInArm(Walker& walker, const BodyValue& access, Origin
         nameInReadArm(walker, list, proven);
         list = proven;
     }
+    if (walker.hasThreads() && accessesSharedContentsOf(walker, list)) [[unlikely]]
+        return list;
     return exitReadArmUnlessChecked(walker, askWhetherListIsAsMade(walker, list, origin)) ? list : Reference();
 }
 
@@ -16733,6 +16746,28 @@ static Reference findElementReadInArm(Walker& walker, const BodyValue& read, Ref
     return number ? Reference::fromBits(static_cast<uint32_t>(*number)) : Reference();
 }
 
+// Each is a read of its own, which gives NaN for anything but a number in the vector.
+static ReadInArm readSharedElementInArm(Walker& walker, const BodyValue& read, Reference position, Origin origin)
+{
+    Reference list = mayLeaveReadArm(walker) ? checkArrayInArm(walker, read, origin) : Reference();
+    if (!list || !accessesSharedContentsOf(walker, list))
+        return walker.hasFailed() || walker.isUnreachable() ? ReadInArm::Read : ReadInArm::No;
+    Draft load(Opcode::GetDoubleIndex, origin);
+    load.setArrayOperand(list);
+    load.setPositionOperand(position);
+    Reference element = walker.build(WTF::move(load));
+    if (!element)
+        return ReadInArm::Read;
+    Draft isFound(Opcode::StrictEq, origin);
+    walker.chooseConservativeFields(isFound);
+    isFound.setLeftOperand(element);
+    isFound.setRightOperand(element);
+    isFound.setForm(operatorFormFor(walker, isFound));
+    if (exitReadArmUnlessChecked(walker, walker.build(WTF::move(isFound))))
+        walker.bind(read.id(), element);
+    return ReadInArm::Read;
+}
+
 static ReadInArm readElementInArm(Walker& walker, const BodyValue& read, int64_t element)
 {
     Walker::ReadArm& arm = *walker.readArm();
@@ -16748,6 +16783,8 @@ static ReadInArm readElementInArm(Walker& walker, const BodyValue& read, int64_t
             return ReadInArm::Read;
         }
     }
+    if (walker.hasThreads() && accessesSharedContentsOf(walker, list)) [[unlikely]]
+        return readSharedElementInArm(walker, read, position, origin);
     Reference known = findElementReadInArm(walker, read, list, position);
     if (!known) {
         if (!mayLeaveReadArm(walker))
@@ -16780,6 +16817,12 @@ static ReadInArm storeElementInArm(Walker& walker, const BodyValue& store, int64
     Reference value = walker.referenceOf(operand);
     if (!value || !value.isRecord() || !mayLeaveReadArm(walker))
         return ReadInArm::No;
+    if (walker.hasThreads() && accessesSharedContentsOf(walker, walker.referenceOf(store.objectOperand()))) [[unlikely]] {
+        // The ordinary store into a list needs no box for a double.
+        if (types.at(walker.typeOf(value)).isNumber())
+            checkArrayInArm(walker, store, origin);
+        return walker.hasFailed() || walker.isUnreachable() ? ReadInArm::Read : ReadInArm::No;
+    }
     if (!types.at(walker.typeOf(value)).isNumber()) {
         if (!value.isValue() || isNeverType(types.intersectionOf(walker.typeOf(value), TypeTable::number)))
             return ReadInArm::No;
@@ -18210,6 +18253,17 @@ static Vector<TypeID, mostMembersToldApartInFrontOfLoop> membersOfSetForGuesses(
     }
     std::span<const ClassPart> classes = types.at(type.classes);
     std::span<const LayoutID> layouts = types.listOf(type.layouts);
+    Vector<LayoutID, 16> layoutsMade;
+    if (classes.size() + layouts.size() > mostMembersToldApartInFrontOfLoop) {
+        const LinkTables& held = walker.facts().held();
+        for (LayoutID layout : layouts) {
+            bool isInstance = walker.program().at(layout).kind == LayoutKind::Instance && layout.index() < held.layouts.size();
+            if (!isInstance || (walker.plan().isInUse(layout) && held.layouts[layout.index()].isMadeInSight))
+                layoutsMade.append(layout);
+        }
+        if (!layoutsMade.isEmpty())
+            layouts = layoutsMade.span();
+    }
     if (classes.size() + layouts.size() < 2 || classes.size() + layouts.size() > mostMembersToldApartInFrontOfLoop)
         return { };
     Vector<TypeID, mostMembersToldApartInFrontOfLoop> members;

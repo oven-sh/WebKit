@@ -826,7 +826,7 @@ static bool dataOfArrayBufferIsReachable(ArrayBuffer& buffer, auto& marks)
 NEVER_INLINE bool Heap::addReferenceWithThreads(JSCell* cell, ArrayBuffer* buffer)
 {
     // Threads that make views of one buffer do not write to it. It has a reference already, so it lives until marking ends.
-    if (buffer->isDeferred() && !buffer->dataIsInHeap()) {
+    if (buffer->isDeferred()) {
         m_pendingReferencesToArrayBuffers.append({ cell, buffer });
         return false;
     }
@@ -3951,6 +3951,12 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
                 for (auto& buffer : m_arrayBuffersWithDataInHeap.subspan(firstArrayBufferWithDataToMark())) {
                     if (dataOfArrayBufferIsReachable(buffer.get(), visitor))
                         visitor.markAuxiliary(buffer->data());
+                }
+            }
+            for (auto [cell, buffer] : m_pendingReferencesToArrayBuffers) {
+                if (visitor.isMarked(cell) && buffer->dataIsInHeap() && !buffer->isDetached()) {
+                    SetRootMarkReasonScope rootScope(visitor, RootMarkReason::Output);
+                    visitor.markAuxiliary(buffer->data());
                 }
             }
         })),

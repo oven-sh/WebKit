@@ -376,14 +376,14 @@ static void loadCustomAccessorRecord(StubAssembler& jit, GPRReg accessorIndexAnd
 static void callRecordedAccessorAndReturn(StubAssembler& jit, GPRReg receiver, GPRReg record, GPRReg uid, std::optional<GPRReg> storedValue, std::optional<GPRReg> keyCell)
 {
     jit.callAndReturnPreservingRegisters({ .callee = StubCallee::HostFunction, .returnsValue = !storedValue, .checksException = true, .cellsToKeep = { receiver, storedValue, keyCell } }, [&] {
-        const GPRReg A0 = jit.reuseScratch(StubRegister::A0);
-        const GPRReg A1 = jit.reuseScratch(StubRegister::A1);
-        const GPRReg A2 = jit.reuseScratch(StubRegister::A2);
+        const GPRReg A0 = jit.clobberRegister(gprOf(StubRegister::A0));
+        const GPRReg A1 = jit.clobberRegister(gprOf(StubRegister::A1));
+        const GPRReg A2 = jit.clobberRegister(gprOf(StubRegister::A2));
         const GPRReg function = jit.reuseScratch(StubRegister::T11);
         RELEASE_ASSERT(noOverlap(record, A0, A1, A2, function) && noOverlap(receiver, record, A1, A2, function));
 
         if (storedValue) {
-            const GPRReg A3 = jit.reuseScratch(StubRegister::A3);
+            const GPRReg A3 = jit.clobberRegister(gprOf(StubRegister::A3));
             RELEASE_ASSERT(noOverlap(A3, record, receiver));
             jit.shuffleRegisters<GPRReg, 2>({ *storedValue, uid }, { A2, A3 });
         } else

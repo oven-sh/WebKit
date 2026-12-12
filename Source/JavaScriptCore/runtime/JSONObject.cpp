@@ -42,6 +42,7 @@
 #include "VMEntryScopeInlines.h"
 #include "VMGroup.h"
 #include "VMInlines.h"
+#include <wtf/BitVector.h>
 #include <wtf/MathExtras.h>
 #include <wtf/UnalignedAccess.h>
 #include <wtf/dtoa.h>
@@ -58,6 +59,8 @@
 #include "AOTJSONHooks.h"
 #include "AOTJSONTextWriter.h"
 #include "AOTJSONHooks.h"
+#include "AOTObjectModel.h"
+#include "AOTOwnership.h"
 #include "AOTPropertyListCache.h"
 #include "AOTPropertyWalkInlines.h"
 #include "AOTRuntimeReporter.h"
@@ -572,6 +575,44 @@ struct KeysOfCompiledObject {
 
     StructureID structure;
     uint32_t order { 0 };
+};
+
+// Another owner adds a field without the held bit, and fills the slot before the order word lists it. This is for objects with the same keys.
+class UnlistedFields {
+public:
+    ALWAYS_INLINE bool mayBeFilledIn(const JSObject& object, std::span<const AOT::FieldAsProperty> listed)
+    {
+        // A cell that is being taken can still be in a section of its owner.
+        int tag = AOT::Ownership::tagOf(&object);
+        if (tag < AOT::Ownership::BeingTaken || static_cast<uint32_t>(tag) == AOT::Ownership::s_wordsOfThread->tag)
+            return false;
+        const auto& compiled = static_cast<const AOT::Object&>(object);
+        if (!m_fields) [[unlikely]]
+            find(compiled, listed);
+        for (const AOT::FieldData* field : *m_fields) {
+            const void* slot = compiled.slotOf(*field);
+            AOT::SlotRepresentation representation = field->slot.representation();
+            if (slot && AOT::readSlotBits(representation, slot) != AOT::bitsBeforeCreation(representation))
+                return true;
+        }
+        return false;
+    }
+
+private:
+    NEVER_INLINE void find(const AOT::Object& object, std::span<const AOT::FieldAsProperty> listed)
+    {
+        const AOT::LayoutData& layout = object.layout();
+        BitVector isListed;
+        for (const AOT::FieldAsProperty& property : listed)
+            isListed.set(layout.indexOf(*property.field));
+        m_fields.emplace();
+        for (const AOT::FieldData& field : layout.fields()) {
+            if (!isListed.get(layout.indexOf(field)) && object.state().objects->layouts.hasStringKey(field))
+                m_fields->append(&field);
+        }
+    }
+
+    std::optional<Vector<const AOT::FieldData*, 16>> m_fields;
 };
 
 // Empty if the object has to be locked for it.
@@ -3556,13 +3597,15 @@ static NEVER_INLINE ElementsWrittenBySlot writeElementsBySlot(Latin1Character* n
     const AOT::FieldAsProperty* const first = fields.data();
     const AOT::FieldAsProperty* const end = first + fields.size();
     const StructureID structureOfKnown = known.structure;
-    const uint32_t orderOfKnown = known.order;
+    // The mask changes nothing, but lets the comparison below be one instruction shorter.
+    const uint32_t orderOfKnown = known.order & ~AOT::orderWordIntegrityBits;
+    UnlistedFields unlistedFields;
     for (; index < length; ++index) {
         JSValue element = elements[index].get();
         if (!element || !element.isCell()) [[unlikely]]
             break;
         const JSObject& object = *static_cast<const JSObject*>(element.asCell());
-        if (mayChangeMeanwhile && !known.areThoseOfUnlocked(object)) [[unlikely]]
+        if (mayChangeMeanwhile && (!known.areThoseOfUnlocked(object) || unlistedFields.mayBeFilledIn(object, fields))) [[unlikely]]
             break;
         if (object.structureID() != structureOfKnown || AOT::PropertyWalk::orderWordWithoutIntegrity(&object) != orderOfKnown || AOT::PropertyWalk::isInFrame(&object)) [[unlikely]]
             break;

@@ -797,11 +797,8 @@ void Walker::notePositions(const BodyValue& operation)
         }
         noteTermsOf(taken);
     };
-    if (operation.opcode() != Opcode::Call) {
-        Reference object = referenceOf(operation.objectOperand());
-        TypeID type = object && object.isRecord() ? typeOf(object) : TypeID();
-        return note(operation.propertyOperand(), type && isViewOfNumbersReadInLine(*this, type) ? 1 : int32PositionWeight);
-    }
+    if (operation.opcode() != Opcode::Call)
+        return note(operation.propertyOperand(), int32PositionWeight);
     ValueID callee = index.stripCasts(operation.operand(OperandIndex::Call::callee));
     if (index.isParameter(callee) || index.opcodeOf(callee) != Opcode::PropGet)
         return;

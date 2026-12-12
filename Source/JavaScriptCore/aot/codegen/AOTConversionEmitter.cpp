@@ -573,6 +573,8 @@ Boxed ConversionEmitter::boxInteger(Integer value, Range range)
     if (isWithinInt32(range))
         return boxInt32(lowHalfOfIntegerToldInsideInt32(value));
     Word32 low = low32(value);
+    if (value.value()->opcode() == Machine::SExt32)
+        return boxInt32(low);
     if (m_boxesNumbersByStub && (m_stateThatBoxesByStub == StateOfKnowledge::Always || !isSumThatMayOverflowInt32(value))) {
         m_out.noteFormOf(boxings, Form::Closed, m_stateThatBoxesByStub, m_placeThatBoxesByStub);
         return boxByStub(BoxedNumberForm::Integer, value.value());

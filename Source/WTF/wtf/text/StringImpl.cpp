@@ -217,7 +217,8 @@ Ref<StringImpl> StringImpl::createWithoutCopyingNonEmpty(std::span<const char16_
     return adoptRef(*new StringImpl(characters, ConstructWithoutCopying));
 }
 
-Ref<StringImpl> StringImpl::createWithoutCopyingNonEmpty(std::span<const Latin1Character> characters)
+// Link-time optimization would copy this to every place that makes a String from a literal.
+NEVER_INLINE Ref<StringImpl> StringImpl::createWithoutCopyingNonEmpty(std::span<const Latin1Character> characters)
 {
     ASSERT(!characters.empty());
     return adoptRef(*new StringImpl(characters, ConstructWithoutCopying));

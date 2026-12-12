@@ -420,7 +420,13 @@ void JSGenericTypedArrayView<Adaptor>::copyFromDoubleShapeArray(size_t offset, J
     ASSERT((length + objectOffset) <= array->length());
     ASSERT(threadsEnabled() || array->isIteratorProtocolFastAndNonObservable());
 
-    if constexpr (Adaptor::typeValue == TypeFloat64 || Adaptor::typeValue == TypeFloat32) {
+    if constexpr (Adaptor::typeValue == TypeFloat64) {
+        auto destination = typedSpan().subspan(offset);
+        RELEASE_ASSERT(destination.size() >= length);
+        copyWholeElements(destination.data(), array->butterfly()->contiguousDouble().data() + objectOffset, length);
+        return;
+    }
+    if constexpr (Adaptor::typeValue == TypeFloat32) {
         WTF::copyElements(typedSpan().subspan(offset), std::span<const double> { array->butterfly()->contiguousDouble().data() + objectOffset, length });
         return;
     }

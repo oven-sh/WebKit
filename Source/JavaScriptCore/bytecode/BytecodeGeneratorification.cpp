@@ -39,6 +39,7 @@
 #include "UnlinkedCodeBlockGenerator.h"
 #include "UnlinkedMetadataTableInlines.h"
 #include <wtf/HashMap.h>
+#include <wtf/PriorityQueue.h>
 
 namespace JSC {
 
@@ -136,6 +137,13 @@ public:
     }
 
 private:
+    // The handler of the instructions from here to the next range.
+    struct HandlerRange {
+        unsigned start;
+        UnlinkedHandlerInfo* handler;
+    };
+    Vector<HandlerRange> findHandlerRanges();
+
     BytecodeGenerator& m_bytecodeGenerator;
     JSInstructionStream::Offset m_enterPoint;
     std::optional<GeneratorFrameData> m_generatorFrameData;
@@ -171,6 +179,39 @@ private:
     BytecodeGeneratorification& m_generatorification;
 };
 
+auto BytecodeGeneratorification::findHandlerRanges() -> Vector<HandlerRange>
+{
+    Vector<unsigned> handlersByStart;
+    Vector<unsigned> boundaries;
+    for (unsigned i = 0; i < m_codeBlock->numberOfExceptionHandlers(); ++i) {
+        UnlinkedHandlerInfo& handler = m_codeBlock->exceptionHandler(i);
+        if (handler.start >= handler.end)
+            continue;
+        handlersByStart.append(i);
+        boundaries.append(handler.start);
+        boundaries.append(handler.end);
+    }
+    std::ranges::sort(handlersByStart, { }, [&](unsigned i) {
+        return m_codeBlock->exceptionHandler(i).start;
+    });
+    std::ranges::sort(boundaries);
+
+    Vector<HandlerRange> ranges;
+    // Of the handlers that cover an instruction, the first one listed is the innermost.
+    PriorityQueue<unsigned, std::greater<unsigned>> openHandlers;
+    size_t next = 0;
+    for (unsigned boundary : boundaries) {
+        for (; next < handlersByStart.size() && m_codeBlock->exceptionHandler(handlersByStart[next]).start <= boundary; ++next)
+            openHandlers.enqueue(handlersByStart[next]);
+        while (!openHandlers.isEmpty() && m_codeBlock->exceptionHandler(openHandlers.peek()).end <= boundary)
+            openHandlers.dequeue();
+        UnlinkedHandlerInfo* handler = openHandlers.isEmpty() ? nullptr : &m_codeBlock->exceptionHandler(openHandlers.peek());
+        if (ranges.isEmpty() || ranges.last().handler != handler)
+            ranges.append({ boundary, handler });
+    }
+    return ranges;
+}
+
 void BytecodeGeneratorification::run()
 {
     // We calculate the liveness at each merge point. This gives us the information which registers should be saved and resumed conservatively.
@@ -193,15 +234,9 @@ void BytecodeGeneratorification::run()
             return a->numberOfSlots > b->numberOfSlots;
         });
 
-        Vector<UnlinkedHandlerInfo*> handlers;
-        if (!yieldsBySlots.isEmpty() && m_codeBlock->numberOfExceptionHandlers()) {
-            handlers.fill(nullptr, m_instructions.size());
-            for (size_t i = m_codeBlock->numberOfExceptionHandlers(); i--;) {
-                UnlinkedHandlerInfo& handler = m_codeBlock->exceptionHandler(i);
-                for (unsigned offset = handler.start; offset < handler.end; offset += m_instructions.at(offset)->size())
-                    handlers[offset] = &handler;
-            }
-        }
+        Vector<HandlerRange> handlerRanges;
+        if (!yieldsBySlots.isEmpty())
+            handlerRanges = findHandlerRanges();
 
         Vector<unsigned> worklist;
         FastBitVector visited(m_graph.size());
@@ -213,11 +248,14 @@ void BytecodeGeneratorification::run()
         };
         auto scan = [&](JSBytecodeBasicBlock& block, unsigned offset, unsigned slotsInUse) {
             unsigned end = block.leaderOffset() + block.totalLength();
+            auto nextRange = std::ranges::upper_bound(handlerRanges, offset, { }, &HandlerRange::start);
+            if (nextRange != handlerRanges.begin())
+                --nextRange;
             while (offset < end) {
                 auto instruction = m_instructions.at(offset);
-                if (!handlers.isEmpty()) {
-                    if (auto* handler = handlers[offset])
-                        visit(m_graph.findBasicBlockWithLeaderOffset(handler->target)->index());
+                for (; nextRange != handlerRanges.end() && nextRange->start <= offset; ++nextRange) {
+                    if (nextRange->handler)
+                        visit(m_graph.findBasicBlockWithLeaderOffset(nextRange->handler->target)->index());
                 }
                 if (instruction->is<OpYield>()) {
                     YieldData& data = m_yields[instruction->as<OpYield>().m_yieldPoint];

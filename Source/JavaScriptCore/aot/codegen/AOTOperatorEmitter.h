@@ -125,7 +125,11 @@ private:
     Boxed sumOfBoxedNumbers(ArithmeticOperator, Operand left, const Type& leftType, Operand right, const Type& rightType, std::span<const CastEmitter::DeferredNumberCheck> = { });
     Number arithmeticOnNumberAndValue(const ValueContext&, ArithmeticOperator);
     Boxed arithmeticOnBoxedOperands(const ValueContext&, ArithmeticOperator, Boxed left, Boxed right);
+    bool multipliesInt32InPlace(const ValueContext&);
+    bool runsRepeatedlyInPlace(const ValueContext&);
+    bool isKeyOfExpectedView(ValueID);
     bool sumsInt32sInPlace(const ValueContext&, ArithmeticOperator);
+    Boxed stepOfAnyValue(const ValueContext&, UnaryOperator, Boxed operand);
     bool speaksForNumber(ValueID operand, unsigned depth = 3);
     Boxed sumOfAnyValues(const ValueContext&, ArithmeticOperator, Boxed left, Boxed right);
     Operand addStrings(const ValueContext&);

@@ -68,6 +68,15 @@ public:
     bool isRetained() const { return m_isRetained || m_isHeldByLoader; }
     void retain() { m_isRetained = true; }
     using AbstractModuleRecord::forgetCachedResolutions;
+    void forgetRequests()
+    {
+        // Another thread may be going through them, and have let go of the lock to run or wait for an import.
+        if (threadsEnabled()) [[unlikely]]
+            return;
+        AbstractModuleRecord::forgetRequests();
+        m_compiledRequests.clear();
+        m_nextCompiledRequest = 0;
+    }
     void setIsHeldByLoader(bool isHeldByLoader) { m_isHeldByLoader = isHeldByLoader; }
 
     unsigned innerModuleEvaluation(JSGlobalObject*, ModuleEvaluationStack&, unsigned index, int64_t referrerAsyncOrder, JSPromise* dynamicImportPromise);

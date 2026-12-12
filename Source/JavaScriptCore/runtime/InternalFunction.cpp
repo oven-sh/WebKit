@@ -86,7 +86,7 @@ bool InternalFunction::setPrototype(JSObject* object, JSGlobalObject* globalObje
 }
 #endif
 
-InternalFunction::InternalFunction(VM& vm, Structure* structure, NativeFunction functionForCall, NativeFunction functionForConstruct)
+NEVER_INLINE InternalFunction::InternalFunction(VM& vm, Structure* structure, NativeFunction functionForCall, NativeFunction functionForConstruct)
     : Base(vm, structure)
     , m_functionForCall(toTagged(functionUnlessRemoved(functionForCall)))
     , m_functionForConstruct(functionForConstruct ? toTagged(functionUnlessRemoved(functionForConstruct)) : callHostFunctionAsConstructor)

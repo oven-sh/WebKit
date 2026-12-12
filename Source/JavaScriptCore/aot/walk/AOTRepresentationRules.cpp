@@ -152,7 +152,7 @@ static constexpr RepresentationRule representationRuleOf(Opcode opcode)
     case Opcode::PrivateGet: case Opcode::PrivateSet: case Opcode::PrivateHas:
 
     case Opcode::InitializeBuiltin: case Opcode::NativeBinding: case Opcode::LinkTimeConstant: case Opcode::RequireBuiltinModule:
-    case Opcode::BeginHold: case Opcode::AcquireLock: case Opcode::EndHold:
+    case Opcode::BeginHold: case Opcode::AcquireLock: case Opcode::EndHold: case Opcode::LockForLibrary: case Opcode::UnlockForLibrary:
     case Opcode::IsConstructor: case Opcode::ReadsIteratorOfListUnseen: case Opcode::ReleaseList: case Opcode::ArraySpeciesCreate: case Opcode::GetByValWithThis: case Opcode::GetOwnProperty: case Opcode::ToLength:
     case Opcode::HasJSType: case Opcode::FindsDeclaredMember: case Opcode::FindsNoMember: case Opcode::IsPlainInstanceOf: case Opcode::IsPlainHeirOf: case Opcode::IsAsBorn: case Opcode::IsAsBornExceptForAddedNames: case Opcode::IsPrototypeChainPlain: case Opcode::GetInternalField: case Opcode::PutInternalField: case Opcode::ThrowNewError:
     case Opcode::IsPristineArray: case Opcode::ArrayStorageKind: case Opcode::HasContiguousIndex: case Opcode::GetContiguousIndex: case Opcode::GetDoubleIndex: case Opcode::PutContiguousIndex: case Opcode::PutDoubleIndex:
@@ -533,8 +533,10 @@ private:
             Type type = typeAt(operandIndex);
             if (type.isInt32())
                 return true;
+            if (heldFormAt(operandIndex) != Representation::JSValue)
+                return type.isNumber();
             takesBoxedNumber = true;
-            return type.primitives & Primitive::Integer && heldFormAt(operandIndex) == Representation::JSValue;
+            return !!(type.primitives & Primitive::Integer);
         });
         return takesBoxedNumber && takesNothingElse;
     }
@@ -578,8 +580,13 @@ private:
             return Representation::Int64;
         if (opcode() == Opcode::ToBoolean && held == Representation::OptionalInt64)
             return Representation::OptionalInt64;
-        if (isSumOfBoxedNumbers())
-            return type.isInt32() ? Representation::Int32 : Representation::JSValue;
+        if (isSumOfBoxedNumbers()) {
+            if (type.isInt32())
+                return Representation::Int32;
+            if (held == Representation::JSValue)
+                return Representation::JSValue;
+            return type.isInteger() ? integerFormOf(type) : Representation::Double;
+        }
         if (takesNumberAsItIs(operandIndex) && (held == Representation::JSValue || (held == Representation::Int32 && type.isInt32())))
             return Representation::Unchosen;
         if (allRelations.contains(opcode()) && held == Representation::Int64 && type.isInteger()) {

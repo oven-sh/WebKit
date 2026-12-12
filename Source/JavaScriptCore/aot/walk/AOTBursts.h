@@ -51,7 +51,7 @@ public:
         uint8_t numberOfSlots { 0 }; // Of an EndBurst.
         Vector<ValueID> watched; // Of a BurstGoesOn: what was read in front of the loop, and other threads may write.
         Vector<ValueID> lookups; // Of a BeginBurst: they are made there, since they may lock.
-        bool isMadeAtBegin { false };
+        ValueID holderAtBegin; // Of such a lookup. The BeginBurst reads it, although it is not its operand.
     };
     // A shared operation that has one gets the code that it has without threads.
     const Part* find(ValueID) const;

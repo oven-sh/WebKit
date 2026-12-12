@@ -224,6 +224,8 @@ public:
     bool hasMadeTexts() const { return !m_madeTexts.isEmpty(); }
 
 private:
+    const Type& recordOutsideFrozenTable(TypeID) const;
+
     friend class ArenasOfWorkers;
 
     enum class Operation : uint8_t { Union, Intersection, Cast, Difference, Subset, Overlap, SameObject, DescribedByShape, TestablePart, MembersWithAlias, WithoutPrimitives };
@@ -360,10 +362,7 @@ ALWAYS_INLINE const Type& TypeArena::recordOf(TypeID id) const
     uint32_t positionInProgram = TypeTable::positionInProgramOf(id);
     if (positionInProgram < m_typesOfFrozenTable.size()) [[likely]]
         return *m_typesOfFrozenTable[positionInProgram];
-    uint32_t positionInThread = id.bits() - (static_cast<uint32_t>(IDHome::Thread) << idHomeShift);
-    if (positionInThread < m_types.size())
-        return m_types[positionInThread];
-    return m_table.typeKeptAt(id);
+    return recordOutsideFrozenTable(id);
 }
 
 ALWAYS_INLINE Type TypeArena::at(TypeID id) const

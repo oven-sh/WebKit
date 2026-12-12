@@ -227,8 +227,14 @@ JSString* JSPropertyNameEnumerator::computeNext(JSGlobalObject* globalObject, JS
             name = propertyNameAtIndex(index);
             if (!name)
                 break;
-            if (index < endStructurePropertyIndex() && isCurrentFor(base))
-                break;
+            if (index < endStructurePropertyIndex()) {
+#if ENABLE(AOT)
+                // A deletion from a compiled object empties the slot before it changes the order word.
+                SharedCellLocker threadLocker { describesOrdinaryObject() ? nullptr : AOT::cellToLock(base) };
+#endif
+                if (isCurrentFor(base))
+                    break;
+            }
             auto id = name->toAtomString(globalObject);
             RETURN_IF_EXCEPTION(scope, nullptr);
             if (base->hasEnumerableProperty(globalObject, id.data))

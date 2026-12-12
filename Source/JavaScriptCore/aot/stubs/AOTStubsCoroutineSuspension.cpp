@@ -14,6 +14,7 @@
 #include "AOTSavedCodeAddresses.h"
 #include "AOTSavedFrame.h"
 #include "AOTStubsBarriers.h"
+#include "AOTStubsOwnership.h"
 #include "CallFrame.h"
 #include "CellLockAssembler.h"
 #include "CompleteSubspace.h"
@@ -137,7 +138,7 @@ LockedStretch::LockedStretch(StubAssembler& jit, bool isShared, GPRReg cell, GPR
     if (!isShared)
         return;
     RELEASE_ASSERT(noOverlap(cell, scratch, otherScratch));
-    slowCases.append(CellLockAssembler::tryLock(jit, cell, scratch, otherScratch));
+    slowCases.append(Ownership::tryEnterOrLock(jit, cell, scratch, otherScratch));
 }
 
 LockedStretch::LockedStretch(StubAssembler& jit, const AwaitRegisters& registers, JumpList& takesNoInlineReaction, JumpList& slowCases)
@@ -151,14 +152,14 @@ LockedStretch::LockedStretch(StubAssembler& jit, const AwaitRegisters& registers
     if (!m_isShared)
         return;
     RELEASE_ASSERT(noOverlap(m_cell, registers.word, registers.other));
-    slowCases.append(CellLockAssembler::tryLock(jit, m_cell, registers.word, registers.other));
+    slowCases.append(Ownership::tryEnterOrLock(jit, m_cell, registers.word, registers.other));
     emitBranchUnlessHolds(jit, awaitedTakesInlineReaction, registers, m_failures);
 }
 
 void LockedStretch::unlock()
 {
     if (m_isShared)
-        CellLockAssembler::unlockWithoutBits(m_jit, m_cell, m_scratch);
+        Ownership::leaveOrUnlock(m_jit, m_cell, m_scratch);
 }
 
 void LockedStretch::emitFailures()

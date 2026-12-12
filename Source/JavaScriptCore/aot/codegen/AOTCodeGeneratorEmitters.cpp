@@ -133,7 +133,7 @@ CodeGenerator::~CodeGenerator()
 }
 
 #define AOT_DEFINE_EMITTER_MAKER(Class) \
-    template<> Class& CodeGenerator::makeEmitter<Class>() \
+    template<> NEVER_INLINE Class& CodeGenerator::makeEmitter<Class>() \
     { \
         Class* made = new (NotNull, m_proc.arena().allocate(sizeof(Class), alignof(Class))) Class(*this); \
         m_emitters.pointerTo##Class = made; \

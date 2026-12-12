@@ -240,6 +240,42 @@ static void testEntryPlacements()
     }
 }
 
+#if CPU(ARM64)
+static unsigned numberOfLoopsAroundStoreExclusive(const StubOptions& options)
+{
+    StubCatalog catalog(options);
+    StubBlob blob = buildFullBlob(catalog);
+    auto words = spanReinterpretCast<const uint32_t>(blob.code.bytes.span());
+    constexpr uint32_t maskOfExclusive = 0x3fc00000;
+    constexpr int64_t mostInstructionsForAddress = 3;
+    unsigned count = 0;
+    int64_t load = 0;
+    for (size_t i = 1; i < words.size(); ++i) {
+        if ((words[i] & maskOfExclusive) == 0x08400000)
+            load = i;
+        bool followsStore = (words[i - 1] & maskOfExclusive) == 0x08000000;
+        bool isCBNZ = words[i] >> 24 == 0x35;
+        int64_t target = static_cast<int64_t>(i) + (static_cast<int32_t>(words[i] << 8) >> 13);
+        count += followsStore && isCBNZ && target <= load && target >= load - mostInstructionsForAddress;
+    }
+    return count;
+}
+
+static void testNoLoopWaitsForStoreExclusive()
+{
+    for (StubOptions options : stubOptionVariants()) {
+        if (!options.usesThreads)
+            continue;
+        options.targetFeatures = CPUFeatureSet();
+        AOT_TEST_CHECK(numberOfLoopsAroundStoreExclusive(options));
+        options.targetFeatures = CPUFeatureSet().with(CPUFeature::LSE);
+        AOT_TEST_CHECK(!numberOfLoopsAroundStoreExclusive(options));
+        options.isPositionIndependent = true;
+        AOT_TEST_CHECK(!numberOfLoopsAroundStoreExclusive(options));
+    }
+}
+#endif
+
 static void checkSingleReturnSites(const StubBlob& blob)
 {
     constexpr std::pair<StubFrameKind, StubKey> singleSiteBodies[] = {
@@ -934,6 +970,9 @@ std::span<const NativeTest> stubBlobTests()
         { "stub-blob/instructions-of-pushes/a-number-onto-values-of-a-known-kind"_s, ImageTests::whenExecutable<testInstructionsOfPush<PushedOnto::Values, true, 17>> },
 #if AOT_STUB_RUNNER_COUNTS_INSTRUCTIONS && CPU(X86_64) && !ASSERT_ENABLED
         { "stub-blob/instructions-that-were-enough/a-push-of-a-double-onto-doubles-takes-24-not-17"_s, ImageTests::whenExecutable<testInstructionsOfPush<PushedOnto::Doubles, true, 17>>, "lists: 24 instructions where the compiler before this one took 17"_s },
+#endif
+#if CPU(ARM64)
+        { "stub-blob/no-loop-waits-for-a-store-exclusive"_s, testNoLoopWaitsForStoreExclusive },
 #endif
         { "stub-blob/return-sites"_s, testReturnSites },
         { "stub-blob/body-entries"_s, testBodyEntries },
