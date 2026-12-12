@@ -2722,7 +2722,7 @@ private:
     std::unique_ptr<ModuleLinkWalk> takeKeptLinkWalk(ModuleID root);
     void keepLinkWalk(std::unique_ptr<ModuleLinkWalk>&&);
     Vector<std::unique_ptr<ModuleLinkWalk>, 2> m_linkWalksOfLoads;
-    Vector<ModuleID> m_unlinkedRecordsBelowLeaders;
+    HashMap<ModuleID, Vector<ModuleID, 1>> m_unlinkedRecordsBelowLeaders;
     void linkRecordsWithLeaders();
     RefPtr<LinkWalks> m_walksOfLink;
     bool checkIsSettledForLinks(ModuleID) const;
