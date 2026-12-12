@@ -2694,7 +2694,7 @@ JSArray* constructArrayNegativeIndexed(JSGlobalObject* globalObject, Structure* 
     return array;
 }
 
-JSArray* constructArrayPair(JSGlobalObject* globalObject, JSValue first, JSValue second)
+static ALWAYS_INLINE JSArray* constructArrayPairImpl(JSGlobalObject* globalObject, JSValue first, JSValue second)
 {
     VM& vm = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
@@ -2706,6 +2706,11 @@ JSArray* constructArrayPair(JSGlobalObject* globalObject, JSValue first, JSValue
         return nullptr;
     }
     return array;
+}
+
+JSArray* constructArrayPair(JSGlobalObject* globalObject, JSValue first, JSValue second)
+{
+    return JSC_CALL_WITH_COPY_FOR_THREADS(constructArrayPairImpl, globalObject, first, second);
 }
 
 template<>

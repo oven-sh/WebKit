@@ -278,6 +278,7 @@ protected:
     JS_EXPORT_PRIVATE WatchpointSet(WatchpointState);
 
 private:
+    void fireAllSlowImpl(VM&, const FireDetail&);
     void fireAllWatchpoints(VM&, const FireDetail&);
     NODELETE void take(WatchpointSet* other);
     

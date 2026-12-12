@@ -1526,6 +1526,7 @@ private:
     void primitiveGigacageDisabled();
 
     void callPromiseRejectionCallback(Strong<JSPromise>&);
+    void drainMicrotasksImpl();
     void didExhaustMicrotaskQueue();
 
 #if ENABLE(GC_VALIDATION)

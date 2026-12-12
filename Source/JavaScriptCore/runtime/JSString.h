@@ -729,6 +729,14 @@ public:
             return 0;
         return static_cast<unsigned>(word >> substringHashShift);
     }
+    // Both answers come from one load, so another thread cannot resolve the string in between.
+    static std::optional<unsigned> hashIfSubstring(const JSString& string)
+    {
+        uintptr_t word = string.fiberConcurrently();
+        if (!(word & isSubstringInPointer))
+            return std::nullopt;
+        return static_cast<unsigned>(word >> substringHashShift);
+    }
     void setHashOfSubstring(unsigned hash) const
     {
         uintptr_t word = fiberConcurrently();
@@ -803,6 +811,7 @@ private:
 
     template<bool reportAllocation, typename Function> const String& resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function&) const;
     JS_EXPORT_PRIVATE GCOwnedDataScope<AtomStringImpl*> resolveRopeToAtomString(JSGlobalObject*) const;
+    GCOwnedDataScope<AtomStringImpl*> resolveRopeToAtomStringImpl(JSGlobalObject*) const;
     JS_EXPORT_PRIVATE GCOwnedDataScope<AtomStringImpl*> resolveRopeToExistingAtomString(JSGlobalObject*) const;
     template<typename CharacterType> void resolveRopeInternalNoSubstring(std::span<CharacterType>, uint8_t* stackLimit) const;
     Identifier toIdentifier(JSGlobalObject*) const;

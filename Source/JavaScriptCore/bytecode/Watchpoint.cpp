@@ -132,7 +132,7 @@ void WatchpointSet::add(Watchpoint* watchpoint)
     m_state = IsWatched;
 }
 
-void WatchpointSet::fireAllSlow(VM& vm, const FireDetail& detail)
+ALWAYS_INLINE void WatchpointSet::fireAllSlowImpl(VM& vm, const FireDetail& detail)
 {
     EngineLocker locker { EngineLock::Watchpoints };
     if (threadsEnabled() && state() != IsWatched) [[unlikely]]
@@ -143,6 +143,11 @@ void WatchpointSet::fireAllSlow(VM& vm, const FireDetail& detail)
     m_state = IsInvalidated; // Do this first. Needed for adaptive watchpoints.
     fireAllWatchpoints(vm, detail);
     WTF::storeStoreFence();
+}
+
+void WatchpointSet::fireAllSlow(VM& vm, const FireDetail& detail)
+{
+    JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(fireAllSlowImpl, std::ref(vm), std::cref(detail));
 }
 
 void WatchpointSet::fireAllSlow(VM&, DeferredWatchpointFire* deferredWatchpoints)
