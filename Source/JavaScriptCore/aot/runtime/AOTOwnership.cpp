@@ -14,6 +14,7 @@
 #include "LoopHolds.h"
 #include "ThreadPlatform.h"
 #include "VMGroup.h"
+#include <wtf/Scope.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -276,6 +277,18 @@ static bool tryTag(Instance& instance, JSCell* cell, Use use)
     } else if (s_carriers[words.tag].ownersAreAlone.hasFired)
         return false;
     if (!tag && !paysToRemember(words, cell))
+        return false;
+
+    // The lock of a second thread that is here for the same cell would take the tag off again, at the price of a fence on all cores.
+    static std::array<std::atomic<bool>, 64> isBeingOpened;
+    std::atomic<bool>* claim = wanted == static_cast<int>(words.tag) ? nullptr : &isBeingOpened[PtrHash<JSCell*>::hash(cell) % isBeingOpened.size()];
+    if (claim && claim->exchange(true, std::memory_order_acquire))
+        return false;
+    auto endClaim = makeScopeExit([&] {
+        if (claim)
+            claim->store(false, std::memory_order_release);
+    });
+    if (tagOf(cell) != tag)
         return false;
 
     CellLocker locker { cell };
