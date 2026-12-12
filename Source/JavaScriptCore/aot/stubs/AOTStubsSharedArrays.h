@@ -43,7 +43,7 @@ constexpr StubKey findSharedSize() { return StubKey(StubFamily::FindSharedSize);
 // The operations StepSharedIterator and NextSetElement.
 constexpr StubKey stepSharedIterator() { return StubKey(StubFamily::StepSharedIterator); }
 constexpr StubKey nextSharedSetElement() { return StubKey(StubFamily::StepSharedIterator).withForm(1); }
-// Ownership::askForTag(), for any cell.
+// Ownership::askForTag(). It takes any cell, and does nothing unless that is an array.
 constexpr StubKey askForTag(bool writes) { return StubKey(StubFamily::AskForTag).withForm(writes); }
 
 // Whether its own code counts on no other thread changing one of its operands.

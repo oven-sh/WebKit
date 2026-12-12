@@ -65,7 +65,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryCopyFilledSharedElements, size_
             return false;
         to[index].store(JSValue::encode(value), std::memory_order_relaxed);
     }
-    WTF::storeStoreFence();
+    // Also for fenceAfterSubscription(): the lock lets others overwrite elements, and the caller takes the copies for its own.
+    std::atomic_thread_fence(std::memory_order_acq_rel);
     target.butterfly()->setPublicLength(count);
     instance->vm->writeBarrier(&target);
     return true;
@@ -143,7 +144,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStepSharedIterator, EncodedJSValue, (Instan
 
 #if HAVE(JS_THREAD_MIGRATION)
 template<auto begin, typename Operand>
-static Exception* beginWaitingOperation(Instance* instance, Operand first, Operand second, ThreadWait& wait)
+static Exception* SYSV_ABI beginWaitingOperation(Instance* instance, Operand first, Operand second, ThreadWait& wait)
 {
     VM& vm = *instance->vm;
     vm.topCallFrame = wait.frameRecord();
@@ -185,6 +186,19 @@ AOT_DEFINE_WAITING_OPERATION(operationAOTAcquireLock, EncodedJSValue, beginAcqui
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDidReleaseLock, size_t, (Instance* instance, JSCell* lock))
 {
     uncheckedDowncast<JSThreadLock>(lock)->didReleaseWithoutFence(*instance->vm);
+    return true;
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTLockForLibrary, void, (Instance* instance, EncodedJSValue object))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTLockForLibrary);
+    LibraryLock::lock(vm, JSValue::decode(object));
+    OPERATION_RETURN(scope);
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTUnlockForLibrary, size_t, (Instance* instance, EncodedJSValue object))
+{
+    LibraryLock::unlock(*instance->vm, JSValue::decode(object));
     return true;
 }
 

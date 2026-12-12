@@ -49,8 +49,13 @@ private:
     Machine::PatchOperation* patchOfCounter();
     Machine::PatchOperation* barrier(LType);
     void pause(const ValueContext& guard, bool mayStop, BlockEdge ended);
-    LValue lookUp(ValueID);
-    LValue lastAnswerOf(ValueID lookup);
+    struct MadeLookup {
+        Boxed receiver;
+        LValue answer;
+    };
+    LValue lookUp(ValueID, Boxed receiver);
+    void makeLookup(ValueID, ValueID holder);
+    MadeLookup lastMade(ValueID lookup);
     void tryHoldInLine(CellPointer list, const Bursts::Part&, LBasicBlock otherwise);
     LValue isWorthAskingToHold(CellPointer list, const Bursts::Part&);
     void hold(const ValueContext&, const Bursts::Part&, BlockEdge failed);

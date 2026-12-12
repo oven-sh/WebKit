@@ -57,7 +57,7 @@ bool Object::otherThreadsMayRun(VM& vm)
 
 static ALWAYS_INLINE bool emptyingSlotStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
 {
-    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldIsOnlyReadWhileShared) || object.mayBePrototype());
+    return object.isOpenToRunningThreads(vm) && object.isInSlot(field) && (!(field.flags & fieldLeavesSlotWithoutStop) || object.mayBePrototype()) && &object != vm.aotState().literalBeingDefined;
 }
 
 static ALWAYS_INLINE bool storeOfOtherTypeStopsOtherThreads(VM& vm, const Object& object, const FieldData& field)
@@ -208,7 +208,7 @@ void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingP
     setBearsMark(true);
     putProperty(vm, extra, name, leaving);
     didChangeExtraProperties(vm);
-    // A stub that finds the slot empty looks at the structure or the order word next.
+    // Whoever finds the slot empty also finds the new order word and structure.
     publicationFence();
     clear(field);
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Change, name);
@@ -248,7 +248,10 @@ bool Object::tryRepeat(VM& vm, const FieldExit& exit, JSValue value)
     const FieldData& field = *exit.field;
     const bool holdsBoxedValueInCell = field.slot.representation() == SlotRepresentation::JSValue && !field.isOutOfLine();
     const bool isInItsSlot = holdsBoxedValueInCell ? !!at<EncodedJSValue>(field.slot.offset) : isInSlot(field);
-    if (structureID() != exit.structureBefore || orderWord() != exit.orderWordBefore || isInFrame() || isInItsSlot != exit.wasInSlot || (isInItsSlot && isOpenToRunningThreads(vm) && (exit.isDefinition || storeOfOtherTypeStopsOtherThreads(vm, *this, field))))
+    if (structureID() != exit.structureBefore || orderWord() != exit.orderWordBefore || isInFrame() || isInItsSlot != exit.wasInSlot)
+        return false;
+    // A reader without the lock can follow the stores below only while the slot is filled: it would find the property and take an empty slot for none.
+    if (isOpenToRunningThreads(vm) && (!isInItsSlot || exit.isDefinition || storeOfOtherTypeStopsOtherThreads(vm, *this, field)))
         return false;
     if (!exit.isDefinition && state().objects->layouts.slotAdmits(field, value))
         return false;
@@ -589,7 +592,8 @@ static bool defineExtraProperty(Object* object, JSGlobalObject* globalObject, Pr
             RELEASE_AND_RETURN(scope, false);
         extra = object->ensureExtraProperties(vm);
         RELEASE_ASSERT(extra);
-    }
+    } else
+        willReplaceOwnProperty(vm, *object, name);
     bool interceptedIndexedAccesses = interceptsIndexedAccesses(*object);
     auto tells = makeScopeExit([&] {
         object->didChangeExtraProperties(vm);
@@ -609,6 +613,7 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
         RETURN_IF_EXCEPTION(scope, false);
         if (handedToSetter)
             return *handedToSetter;
+        willReplaceOwnProperty(vm, *object, name);
         JSObject* extra = object->extraProperties();
         auto tells = makeScopeExit([&] {
             object->tryMoveFieldBackToSlot(vm, field);
@@ -645,6 +650,7 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
             crashOnImpossibleMutation(vm, *object, field, ObjectMutation::RedefineProperty);
         }
         bool keepsBothHalves = !field.takesAccessorsOfLibraryAlone() || (getter == (held->isGetterNull() ? nullptr : held->getter()) && setter == (held->isSetterNull() ? nullptr : held->setter()));
+        willReplaceOwnProperty(vm, *object, name);
         if (keepsBothHalves && object->tryStore(vm, field, GetterSetter::create(vm, globalObject, getter, setter))) {
             didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Change, name.uid());
             return true;
@@ -687,6 +693,21 @@ static bool changeOfExtraPropertyStopsOtherThreads(VM& vm, Object& object, Prope
     return RuntimeHooks::isReadInPlaceByOtherThreads(vm, &object);
 }
 
+static bool definitionStopsOtherThreads(VM& vm, Object& object, PropertyName name, const PropertyDescriptor& descriptor)
+{
+    if (!object.mayBePrototype() || descriptor.isGenericDescriptor())
+        return false;
+    if (changeOfExtraPropertyStopsOtherThreads(vm, object, name, descriptor.isAccessorDescriptor() ? static_cast<unsigned>(PropertyAttribute::Accessor) : 0))
+        return true;
+    unsigned attributes = 0;
+    JSValue held = object.getDirectFromNativeCode(vm, name, &attributes);
+    if (!held || attributes & PropertyAttribute::CustomAccessorOrValue)
+        return false;
+    PropertyDescriptor current;
+    current.setDescriptor(held, attributes);
+    return RuntimeHooks::redefinitionStopsOtherThreads(vm, &object, current, descriptor);
+}
+
 static bool changeWithOtherThreadsStopped(VM& vm, const Invocable<bool()> auto& change)
 {
     bool result = false;
@@ -710,7 +731,7 @@ bool Object::defineOwnProperty(JSObject* cell, JSGlobalObject* globalObject, Pro
         prepareForLookup(globalObject, object, name.uid());
         RETURN_IF_EXCEPTION(scope, false);
     }
-    if (threadsEnabled() && !descriptor.isGenericDescriptor() && changeOfExtraPropertyStopsOtherThreads(vm, *object, name, descriptor.isAccessorDescriptor() ? static_cast<unsigned>(PropertyAttribute::Accessor) : 0)) [[unlikely]]
+    if (threadsEnabled() && definitionStopsOtherThreads(vm, *object, name, descriptor)) [[unlikely]]
         RELEASE_AND_RETURN(scope, changeWithOtherThreadsStopped(vm, [=, &descriptor] { return defineOwnProperty(cell, globalObject, name, descriptor, shouldThrow); }));
     if (descriptor.isAccessorDescriptor() && object->tryRepeatAccessorDefinition(vm, globalObject, field, name, descriptor))
         return true;
@@ -749,6 +770,7 @@ static bool putFieldDirect(VM& vm, Object& object, const FieldData& field, Prope
         property.attributes = current.attributes;
     bool fitsSlot = (field.isPrivate() ? 0 : property.attributes) == object.attributesOf(field);
     if (current && !current.isInSlot) {
+        willReplaceOwnProperty(vm, object, name);
         putProperty(vm, object.extraProperties(), name, property);
         object.tryMoveFieldBackToSlot(vm, field);
         object.didChangeExtraProperties(vm);
@@ -770,8 +792,11 @@ static bool putOwnProperty(VM& vm, Object& object, PropertyName name, Object::Le
     unsigned attributesOfCurrent = 0;
     if (!extra->getDirect(vm, name, attributesOfCurrent))
         object.willAddExtraProperty(vm, name);
-    else if (currentAttributes == CurrentAttributes::AreKept)
-        property.attributes = attributesOfCurrent;
+    else {
+        willReplaceOwnProperty(vm, object, name);
+        if (currentAttributes == CurrentAttributes::AreKept)
+            property.attributes = attributesOfCurrent;
+    }
     putProperty(vm, extra, name, property);
     object.didChangeExtraProperties(vm);
     didChangeOwnProperties(vm, object, VM::StructureChainIntegrityEvent::Change, name.uid());
@@ -1054,6 +1079,7 @@ Object::ExtraPropertyFound Object::findExtraProperty(VM& vm, PropertyName name) 
 
 void Object::replaceExtraProperty(VM& vm, PropertyName name, LeavingProperty property)
 {
+    willReplaceOwnProperty(vm, *this, name);
     putProperty(vm, extraProperties(), name, property);
     didChangeExtraProperties(vm);
     didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Change, name.uid());
@@ -1438,6 +1464,7 @@ static bool putOutsideDataSlot(JSGlobalObject* globalObject, Object* object, Pro
             return false;
         attributes &= ~PropertyAttribute::CustomValue;
     }
+    willReplaceOwnProperty(vm, *object, name);
     object->extraProperties()->putDirect(vm, name, value, attributes);
     if (object->structure()->mayBePrototype()) [[unlikely]]
         didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Change, name.uid());

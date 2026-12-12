@@ -904,7 +904,7 @@ void ClassTable::clearAssignedMemberIfDead(VM& vm, uint32_t guardBit)
 
 void ClassTable::updateAssignedMember(const AssignedMemberData& member)
 {
-    storeAssignedMember(m_state, member, findAssignedMember(member));
+    storeAssignedMember(m_state, member, runningVM(m_state).aotState().isAboutToReplaceMember ? jsUndefined() : findAssignedMember(member));
 }
 
 void ClassTable::clearAssignedMembers(const LayoutData& classLayout, ClassSide side)
@@ -1590,6 +1590,12 @@ bool ClassTable::isBeingDefined(const LayoutData& layout, ClassSide side, Unique
 {
     const Caches::MemberBeingDefined& member = caches().memberBeingDefined;
     return member.classLayout && member.classLayout->index == layout.index && member.side == side && member.uid == uid;
+}
+
+void ClassTable::willReplaceMember(const LayoutData& layout, ClassSide side, UniquedStringImpl* uid)
+{
+    SetForScope isReplacing { runningVM(m_state).aotState().isAboutToReplaceMember, true };
+    didChangeMember(layout, side, uid);
 }
 
 void ClassTable::didChangeMember(const LayoutData& layout, ClassSide side, UniquedStringImpl* uid)

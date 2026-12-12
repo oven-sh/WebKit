@@ -85,7 +85,7 @@ public:
     static constexpr DestructionMode needsDestruction = DoesNotNeedDestruction;
 
     template<typename CellType, SubspaceAccess>
-    static CompleteSubspace* subspaceFor(VM& vm) { return &vm.cellSpace(); }
+    static CompleteSubspace* subspaceFor(VM& vm) { return &vm.heap.compactTableSpace(); }
 
     DECLARE_INFO;
     DECLARE_VISIT_CHILDREN;

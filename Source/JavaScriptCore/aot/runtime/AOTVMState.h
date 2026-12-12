@@ -172,11 +172,13 @@ public:
     bool nativeTestChangesObjectsUnseen { false };
     bool didFinishCollection { false };
     bool hasObjectsBeingFilled { false };
+    bool isAboutToReplaceMember { false };
     bool verifiesFastPathAnswers { false };
     bool someClassHasPrivateNames { false };
     bool somePrivateNameLiesBesideFields { false };
     bool someTextKnowsPrivateNames { false };
     JSObject* classPrototypeBeingDefined { nullptr };
+    const JSCell* literalBeingDefined { nullptr }; // No other thread can have it yet.
     JSObject* unobservedClassHolder { nullptr };
 
     // Only with useJSThreads.

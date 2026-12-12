@@ -1051,13 +1051,18 @@ ALWAYS_INLINE_INTO_OTHER_FILES CompiledStructure* StructureTable::createUsual(VM
 ALWAYS_INLINE_INTO_OTHER_FILES CompiledStructure* StructureTable::usualStructure(VM& vm, uint32_t shape)
 {
     holdUsualStructure(shape);
-    if (CompiledStructure* known = usualStructureIfExists(shape))
+    if (CompiledStructure* known = usualStructureIfExists(shape)) {
+        subscriptionFence();
         return known;
+    }
     RELEASE_ASSERT(m_tables.hasLayoutForShape(shape));
     const LayoutData& layout = m_tables.layoutForShape(shape);
     SharedStateLocker locker { home().m_lock };
     Variant usual = usualVariantOf(vm, layout);
     if (threadsEnabled()) [[unlikely]] {
+        // Other threads take the structure without the lock, so the class has to know first.
+        if (usual.hasOtherPrototype && !usualStructureIfExists(shape))
+            m_state.objects->classes.didChangeInstancePrototype(vm, layout, usual.prototype);
         if (CompiledStructure* known = usualStructureIfExists(shape))
             return known;
     }
@@ -1129,8 +1134,10 @@ CompiledStructure* StructureTable::find(const Variant& variant) const
 {
     if (!isListed(variant))
         return nullptr;
-    if (CompiledStructure* usual = usualStructureIfExists(variant.layout->shape); usual && VariantMaps::describes(variant, *usual))
+    if (CompiledStructure* usual = usualStructureIfExists(variant.layout->shape); usual && VariantMaps::describes(variant, *usual)) {
+        subscriptionFence();
         return usual;
+    }
     if (threadsEnabled()) [[unlikely]]
         return findWithThreads(variant, false);
     CompiledStructure* found = m_variants->find(variant, VariantMaps::hashOf(variant));
@@ -1160,9 +1167,6 @@ NEVER_INLINE CompiledStructure* StructureTable::findWithThreads(const Variant& v
     CompiledStructure* found = home().m_variants->findWithoutLock(variant, VariantMaps::hashOf(variant), prefersPristine);
     if (!found)
         return nullptr;
-    // Its maker tells the class after it has filed it.
-    if (found->hasOtherPrototype() && variant.layout->isClass())
-        SharedStateReadLocker waitsForMaker { home().m_lock };
     if (variant.outOfLineKeyOrder && !found->keyOrderWasFoundAgain())
         found->didFindKeyOrderAgain();
     return found;
@@ -1177,8 +1181,11 @@ ALWAYS_INLINE CompiledStructure* StructureTable::findOrCreate(VM& vm, Variant& v
 
 NEVER_INLINE CompiledStructure* StructureTable::findOrCreateWithThreads(VM& vm, Variant& variant)
 {
-    if (CompiledStructure* found = findWithoutChanges(variant))
+    if (CompiledStructure* found = findWithoutChanges(variant)) {
+        // For what its class was told.
+        subscriptionFence();
         return found;
+    }
     StructureTable& shared = home();
     StructureTable& own = m_state.ofCurrentThread().objects->structures;
     CompiledStructure* usual = usualStructureIfExists(variant.layout->shape);
@@ -1248,7 +1255,19 @@ CompiledStructure* StructureTable::findOrCreateInHome(VM& vm, Variant& variant)
     }
     if (!variant.mayBePrototype && !variant.hasExtraProperties && !variant.hasSpareWord && !variant.outOfLineKeyOrder && variant.prototype == usualPrototype && variant.hasOtherPrototype == usualHasOtherPrototype) {
         Variant usual = usualStructure ? variantOf(*usualStructure) : usualVariantOf(vm, layout);
+        if (usesThreads && usual.hasOtherPrototype) {
+            m_state.objects->classes.didChangeInstancePrototype(vm, layout, usual.prototype);
+            // That can lend the lock.
+            if (usualStructureIfExists(layout.shape) != usualStructure)
+                return findOrCreateInHome<true>(vm, variant);
+        }
         return createUsual(vm, layout, usual);
+    }
+    if (usesThreads && variant.hasOtherPrototype && layout.isClass()) {
+        // Other threads take the structure without the lock, so the class has to know first. That can lend the lock.
+        m_state.objects->classes.didChangeInstancePrototype(vm, layout, variant.prototype);
+        if (CompiledStructure* found = find(variant))
+            return found;
     }
     CompiledStructure* created = create(vm, layout, variant);
     if (isListedVariant) {
@@ -1258,7 +1277,7 @@ CompiledStructure* StructureTable::findOrCreateInHome(VM& vm, Variant& variant)
         else
             m_variants->file(variant, hash, created->id());
     }
-    if (variant.hasOtherPrototype && layout.isClass())
+    if (!usesThreads && variant.hasOtherPrototype && layout.isClass())
         m_state.objects->classes.didChangeInstancePrototype(vm, layout, variant.prototype);
     return created;
 }

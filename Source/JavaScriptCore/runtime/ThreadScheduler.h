@@ -218,6 +218,7 @@ public:
     JS_EXPORT_PRIVATE static bool actsForOwner(VM&, uint64_t owner);
     // Parks until the descriptor, unless it is -1, can be read, or until ring(), resumeThread() or a termination, which is not thrown.
     // False if the caller keeps no Thread waiting, and had better block on the descriptor itself.
+    // Between turns it runs tasks of the engine. One that is terminated leaves the exception for the caller to take.
     JS_EXPORT_PRIVATE static bool waitForEvents(VM&, intptr_t descriptor, Seconds timeout);
     // From any thread. Ends the current or the next waitForEvents().
     JS_EXPORT_PRIVATE static void ring(ThreadMailbox&);
@@ -226,8 +227,22 @@ public:
     JS_EXPORT_PRIVATE static bool trySetTimerOfVM(VM&, Seconds);
     // In Client::setThreadAside(), for a Thread that join() runs no other on. By then it gets the VM back, and looks for a termination.
     JS_EXPORT_PRIVATE static void stayAsideUntil(VM&, MonotonicTime, const ScopedLambda<void()>&);
+    // For calls that would wait for each other anyway. However many there are, one helper makes them, in order. It has to live forever.
+    // Those of Threads that have been terminated meanwhile are left out.
+    class Lane {
+        friend class ThreadScheduler;
+        bool tryRun(Function<void()>&&, MonotonicTime& busySince, size_t& length);
+
+        Lock m_lock;
+        Deque<Function<void()>> m_functions;
+        // Of the current function. Zero without a helper.
+        MonotonicTime m_start;
+    };
+    // hasOtherThreads(), for code that is also reached where no script could run.
+    JS_EXPORT_PRIVATE static bool mayLetOtherThreadsRunHere(VM&);
     // Parks while a thread without a VM calls the function. False if there is no such thread.
-    JS_EXPORT_PRIVATE static bool tryRunElsewhere(VM&, const ScopedLambda<void()>&);
+    // It keeps its turn if the call is over within the patience.
+    JS_EXPORT_PRIVATE static bool tryRunElsewhere(VM&, const ScopedLambda<void()>&, Seconds patience = { }, Lane* = nullptr);
     // Lets the other Threads of the VM run. May throw termination.
     JS_EXPORT_PRIVATE static void sleep(VM&, Seconds);
 
@@ -242,6 +257,8 @@ public:
 
     // From any thread. The running threads end as soon as they can, and no other starts until they have.
     JS_EXPORT_PRIVATE void terminateThreads();
+    // From before the first of them is interrupted until the last has ended.
+    JS_EXPORT_PRIVATE bool isTerminatingThreads() const;
     // On the root VM's thread, which checks failed threads meanwhile. False if that VM has been asked to terminate.
     JS_EXPORT_PRIVATE bool waitUntilNoThreadRuns();
 

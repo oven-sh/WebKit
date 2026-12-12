@@ -17,7 +17,6 @@
 #include "AOTSharedElementEmitter.h"
 #include "AOTStubsOwnership.h"
 #include "AOTStubsSharedProperties.h"
-#include "AOTSweep.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "LoopHolds.h"
 
@@ -117,21 +116,29 @@ void BurstEmitter::defineTestWithFailures(const ValueContext& value, const Scope
 }
 
 // No list may be held.
-LValue BurstEmitter::lookUp(ValueID id)
+LValue BurstEmitter::lookUp(ValueID id, Boxed receiver)
 {
     ValueContext read = generator().contextOf(m_code.blockOf(id), id);
     SetForScope<const OperationContext*> whileReading(generator().m_operation, &read);
     Machine::DeclaredAccessesSuspension suspension(m_out);
-    ValueID holder = partOf(m_code, id)->isMadeAtBegin ? underlyingCellOf(m_code, read->objectOperand()) : read->objectOperand();
-    Boxed receiver = representationOf(holder) == Representation::Cell ? boxCell(in<CellPointer>(holder)) : in<Boxed>(holder);
     m_out.forgetLoadsFrom(m_heaps.root);
     return emitter<AccessEmitter>().readSharedProperty(read, receiver, read->key(), findSharedById()).value();
 }
 
-LValue BurstEmitter::lastAnswerOf(ValueID lookup)
+// Two entries, since a pause could not load the receiver from a saved frame.
+void BurstEmitter::makeLookup(ValueID lookup, ValueID holder)
+{
+    Boxed receiver = representationOf(holder) == Representation::Cell ? boxCell(in<CellPointer>(holder)) : in<Boxed>(holder);
+    LValue answer = lookUp(lookup, receiver);
+    generator().m_loadsInFrontOfBursts.append({ lookup, receiver.value() });
+    generator().m_loadsInFrontOfBursts.append({ lookup, answer });
+}
+
+auto BurstEmitter::lastMade(ValueID lookup) -> MadeLookup
 {
     auto& loads = generator().m_loadsInFrontOfBursts;
-    return loads[loads.reverseFindIf([&](const auto& load) { return load.first == lookup; })].second;
+    size_t index = loads.reverseFindIf([&](const auto& load) { return load.first == lookup; });
+    return { Boxed(loads[index - 1].second), loads[index].second };
 }
 
 void BurstEmitter::generateBegin(const ValueContext& value)
@@ -140,7 +147,7 @@ void BurstEmitter::generateBegin(const ValueContext& value)
     setTurnsLeft(turnsBetweenPauses, true);
     if (const Bursts::Part* part = partOf(m_code, value.id())) {
         for (ValueID lookup : part->lookups)
-            generator().m_loadsInFrontOfBursts.append({ lookup, lookUp(lookup) });
+            makeLookup(lookup, partOf(m_code, lookup)->holderAtBegin);
     }
 }
 
@@ -173,7 +180,7 @@ void BurstEmitter::pause(const ValueContext& guard, bool mayStop, BlockEdge ende
         LValue areUnchanged = ask(LoopHolds::Pause::LendLists);
         for (ValueID read : watched) {
             if (isLookup(read))
-                areUnchanged = m_out.bitAnd(areUnchanged, m_out.equal(lookUp(read), lastAnswerOf(read)));
+                areUnchanged = m_out.bitAnd(areUnchanged, m_out.equal(lookUp(read, lastMade(read).receiver), lastMade(read).answer));
         }
         require(m_out.bitAnd(ask(LoopHolds::Pause::TakeListsBack), areUnchanged));
         m_out.forgetLoadsFrom(m_heaps.root);
@@ -654,9 +661,9 @@ void BurstEmitter::generateAccess(const ValueContext& value, const Bursts::Part&
     if (part.slotTaken)
         return generateTestThatHolds(value, part);
     if (value.opcode() == Opcode::GetValueAtSiteOrAbsent) {
-        if (!part.isMadeAtBegin)
-            generator().m_loadsInFrontOfBursts.append({ value.id(), lookUp(value.id()) });
-        return define(value, Boxed(lastAnswerOf(value.id())));
+        if (!part.holderAtBegin)
+            makeLookup(value.id(), value->objectOperand());
+        return define(value, Boxed(lastMade(value.id()).answer));
     }
     if (SharedElementEmitter shared(generator()); shared.slotLoadedByTestOf(value)) {
         ValueID test = shared.testInFrontOfSlotRead(value.id());

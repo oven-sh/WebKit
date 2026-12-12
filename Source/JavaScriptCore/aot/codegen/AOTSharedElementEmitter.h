@@ -51,6 +51,10 @@ public:
     Boxed findLength(const OperationContext&, Boxed receiver);
     Condition tryStoreElement(const ValueContext&, CellPointer array);
 
+    // A slot is not filled or emptied in one step with these two words, so they tell the keys of a compiled object only between its changes.
+    enum class KeyChanges : bool { Any, Deletions };
+    void leaveUnlessKeysAreSettled(CellPointer object, Word32 structureID, Word32 orderWord, LBasicBlock otherwise, KeyChanges = KeyChanges::Any);
+
     // The test whose load a GetSlot can share, because nothing comes between the two.
     ValueID testInFrontOfSlotRead(ValueID read) const;
     // Another thread may store undefined in a slot that has been found to hold its declared type. So the test loads it for the read.

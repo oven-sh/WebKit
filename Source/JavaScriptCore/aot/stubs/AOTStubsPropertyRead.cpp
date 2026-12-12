@@ -585,11 +585,20 @@ static void refName(StubAssembler& jit, GPRReg uid, GPRReg scratch, GPRReg other
     UNUSED_PARAM(otherScratch);
     jit.atomicAdd32(TrustedImm32(increment), count);
 #else
-    Label again = jit.label();
-    jit.loadLink32(count, scratch);
-    jit.add32(TrustedImm32(increment), scratch);
-    jit.storeCond32(scratch, count, otherScratch);
-    jit.branchTest32(CCallHelpers::NonZero, otherScratch).linkTo(again, &jit);
+    auto emitLoop = [&] {
+        Label again = jit.label();
+        jit.loadLink32(count, scratch);
+        jit.add32(TrustedImm32(increment), scratch);
+        jit.storeCond32(scratch, count, otherScratch);
+        jit.branchTest32(CCallHelpers::NonZero, otherScratch).linkTo(again, &jit);
+    };
+    if (jit.options().usesThreads) {
+        Ordering::withLSEOrElse(jit, scratch, [&] {
+            jit.move(TrustedImm32(increment), scratch);
+            jit.m_assembler.ldadd<32>(scratch, otherScratch, uid);
+        }, emitLoop);
+    } else
+        emitLoop();
 #endif
     isStatic.link(&jit);
 }

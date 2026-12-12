@@ -745,6 +745,9 @@ bool tryAppendEntriesOfArray(JSGlobalObject* globalObject, JSArray* target, JSAr
     uint32_t size = source->length();
     if (globalObject->isHavingABadTime() || source == target) [[unlikely]]
         return false;
+    // Another thread can have changed these since the caller looked.
+    if (threadsEnabled() && (hasAnyArrayStorage(source->indexingType()) || source->holesMustForwardToPrototype())) [[unlikely]]
+        return false;
     if (!size)
         return true;
     if (target->indexingMode() != ArrayWithContiguous && (!target->tryMakeWritableContiguous(vm).data() || target->indexingMode() != ArrayWithContiguous))

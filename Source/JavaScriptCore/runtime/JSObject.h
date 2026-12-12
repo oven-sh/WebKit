@@ -734,7 +734,7 @@ public:
         return std::bit_cast<char*>(this) + butterflyOffset();
     }
 
-    JS_EXPORT_PRIVATE JSValue getMethod(JSGlobalObject*, CallData&, const Identifier&, const String& errorMessage);
+    JS_EXPORT_PRIVATE JSValue getMethod(JSGlobalObject*, CallData&, const Identifier&, ASCIILiteral errorMessage);
 
     bool canPerformFastPutInline(VM&, PropertyName);
     bool canPerformFastPutInlineExcludingProto();
@@ -934,6 +934,7 @@ private:
 #endif
 
     JS_EXPORT_PRIVATE NEVER_INLINE ASCIILiteral putDirectToDictionaryWithoutExtensibility(VM&, PropertyName, JSValue, PutPropertySlot&);
+    JS_EXPORT_PRIVATE void willPutToPrototypeWithThreads(VM&, PropertyName, JSValue, PutMode);
     JS_EXPORT_PRIVATE void replaceValueAndAttributesAtomically(VM&, PropertyName, PropertyOffset, JSValue, unsigned attributes);
     JS_EXPORT_PRIVATE void fillGetterPropertySlot(VM&, PropertySlot&, JSCell*, unsigned, PropertyOffset);
     void fillCustomGetterPropertySlot(PropertySlot&, CustomGetterSetter*, unsigned, PropertyOffset);

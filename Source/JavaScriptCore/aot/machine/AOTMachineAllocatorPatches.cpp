@@ -1776,25 +1776,160 @@ bool Allocator::isReadOnSomeWayFromHeadOf(const Operation* value, const Block* b
     if (m_liveness.of(value).has(ValueFlag::IsKeptForCollector))
         return true;
     bool numberingCostsNoMoreThanSearchesHave = !m_numbersOfDominatedBlocks.isEmpty() || m_livenessSearchBlocksVisited >= m_order.blocksInOrder().size();
-    if (numberingCostsNoMoreThanSearchesHave && m_valueOfLastSearchForWays != value && dominatesSomeReadBelowDefinitionOf(block, value))
-        return true;
+    if (numberingCostsNoMoreThanSearchesHave && m_valueOfLastSearchForWays != value)
+        return isReadBehindHeadByDominators(value, block);
     findBlocksThatLeadToReadsOf(value, firstBlockOnWaysFrom(block, value));
     return m_lastSearchThatReachedBlock[block->index()] == m_numberOfSearchesForWays;
 }
 
-bool Allocator::dominatesSomeReadBelowDefinitionOf(const Block* block, const Operation* value)
+static const Block* blockBeforeLateSplit(const Order& order, const Block* block)
 {
-    if (block == value->owner() || !dominates(value->owner(), block))
+    while (order.of(block).wasSplitLate)
+        block = order.of(block).predecessors.front();
+    return block;
+}
+
+bool Allocator::isReadBehindHeadByDominators(const Operation* value, const Block* block)
+{
+    const Block* owner = value->owner();
+    if (block == owner || !dominates(owner, block))
         return false;
+    if (m_placesInDominatorTree.isEmpty())
+        placeBlocksInDominatorTree();
+    if (m_someCycleLacksDominatingHead)
+        return true;
+    const Block* from = block;
+    for (const Block* head = m_placesInDominatorTree[block->index()].headOfLoopAround; head && head != owner && dominates(owner, head); head = m_placesInDominatorTree[head->index()].headOfLoopAround)
+        from = head;
+
+    m_valueOfLastSearchForWays = nullptr;
+    if (m_lastSearchThatReachedBlock.isEmpty())
+        m_lastSearchThatReachedBlock.fill(m_arena, m_order.mostBlocks(), 0);
+    ++m_numberOfSearchesForWays;
+    ArenaVector<const Block*>& reached = m_blocksReachedBySearchForWays;
+    reached.clear();
+    auto reach = [&](const Block* other) {
+        if (dominates(from, other))
+            return true;
+        if (dominates(other, from))
+            return false;
+        const Block* above = highestDominatorThatDoesNotDominate(other, from);
+        uint32_t& last = m_lastSearchThatReachedBlock[above->index()];
+        if (last != m_numberOfSearchesForWays) {
+            last = m_numberOfSearchesForWays;
+            reached.append(m_arena, above);
+        }
+        return false;
+    };
     std::span<Block* const> blocks = m_order.blocksInOrder();
     for (uint32_t use = m_liveness.of(value).firstUse; use; use = m_liveness.use(use).next) {
         auto behind = std::ranges::upper_bound(blocks, m_liveness.use(use).position, { }, [&](const Block* other) {
             return m_order.headOf(other);
         });
-        if (dominates(block, *std::prev(behind)))
+        if (reach(*std::prev(behind)))
             return true;
     }
+    for (uint32_t index = 0; index < reached.size(); ++index) {
+        ++m_livenessSearchBlocksVisited;
+        for (const Block* predecessor : m_order.of(reached[index]).predecessors) {
+            if (reach(blockBeforeLateSplit(m_order, predecessor)))
+                return true;
+        }
+    }
     return false;
+}
+
+const Block* Allocator::highestDominatorThatDoesNotDominate(const Block* block, const Block* other)
+{
+    for (;;) {
+        const PlaceInDominatorTree& place = m_placesInDominatorTree[block->index()];
+        if (!place.dominator || dominates(place.dominator, other))
+            return block;
+        block = place.dominatorFartherUp && !dominates(place.dominatorFartherUp, other) ? place.dominatorFartherUp : place.dominator;
+    }
+}
+
+void Allocator::placeBlocksInDominatorTree()
+{
+    std::span<Block* const> blocks = m_order.blocksInOrder();
+    m_placesInDominatorTree.fill(m_arena, m_order.mostBlocks(), PlaceInDominatorTree { });
+    for (const Block* block : blocks) {
+        const Block* dominator = immediateDominatorOf(block);
+        if (!dominator || m_order.of(dominator).orderIndex > m_order.of(block).orderIndex)
+            continue;
+        const PlaceInDominatorTree& above = m_placesInDominatorTree[dominator->index()];
+        const Block* farther = above.dominatorFartherUp;
+        uint32_t depthOfFarther = farther ? m_placesInDominatorTree[farther->index()].depth : 0;
+        const Block* farthest = farther ? m_placesInDominatorTree[farther->index()].dominatorFartherUp : nullptr;
+        uint32_t depthOfFarthest = farthest ? m_placesInDominatorTree[farthest->index()].depth : 0;
+        PlaceInDominatorTree& place = m_placesInDominatorTree[block->index()];
+        place.dominator = dominator;
+        place.dominatorFartherUp = farthest && above.depth - depthOfFarther == depthOfFarther - depthOfFarthest ? farthest : dominator;
+        place.depth = above.depth + 1;
+    }
+
+    ArenaVector<uint32_t> edgesAheadLeft;
+    edgesAheadLeft.fill(m_arena, m_order.mostBlocks(), 0);
+    auto forEachEdgeAheadInto = [&](const Block* block, auto&& function) {
+        for (const Block* predecessor : m_order.of(block).predecessors) {
+            if (!dominates(block, predecessor))
+                function(blockBeforeLateSplit(m_order, predecessor));
+        }
+    };
+    for (const Block* block : blocks) {
+        forEachEdgeAheadInto(block, [&](const Block* predecessor) {
+            ++edgesAheadLeft[predecessor->index()];
+        });
+    }
+    ArenaVector<const Block*> lastFirst;
+    for (const Block* block : blocks) {
+        if (!edgesAheadLeft[block->index()])
+            lastFirst.append(m_arena, block);
+    }
+    for (uint32_t index = 0; index < lastFirst.size(); ++index) {
+        forEachEdgeAheadInto(lastFirst[index], [&](const Block* predecessor) {
+            if (!--edgesAheadLeft[predecessor->index()])
+                lastFirst.append(m_arena, predecessor);
+        });
+    }
+    m_someCycleLacksDominatingHead = lastFirst.size() != blocks.size();
+    if (m_someCycleLacksDominatingHead)
+        return;
+
+    ArenaVector<const Block*> outermostHeads;
+    outermostHeads.fill(m_arena, m_order.mostBlocks(), nullptr);
+    auto outermostHeadFoundOf = [&](const Block* block) {
+        const Block* outermost = block;
+        while (const Block* head = outermostHeads[outermost->index()])
+            outermost = head;
+        while (const Block* head = outermostHeads[block->index()]) {
+            outermostHeads[block->index()] = outermost;
+            block = head;
+            if (block == outermost)
+                break;
+        }
+        return outermost;
+    };
+    ArenaVector<const Block*> members;
+    for (const Block* head : lastFirst) {
+        members.clear();
+        auto takeIntoLoop = [&](const Block* block) {
+            const Block* outermost = outermostHeadFoundOf(blockBeforeLateSplit(m_order, block));
+            if (outermost == head)
+                return;
+            m_placesInDominatorTree[outermost->index()].headOfLoopAround = head;
+            outermostHeads[outermost->index()] = head;
+            members.append(m_arena, outermost);
+        };
+        for (const Block* predecessor : m_order.of(head).predecessors) {
+            if (dominates(head, predecessor))
+                takeIntoLoop(predecessor);
+        }
+        for (uint32_t member = 0; member < members.size(); ++member) {
+            for (const Block* predecessor : m_order.of(members[member]).predecessors)
+                takeIntoLoop(predecessor);
+        }
+    }
 }
 
 uint32_t Allocator::firstBlockOnWaysFrom(const Block* block, const Operation* value)

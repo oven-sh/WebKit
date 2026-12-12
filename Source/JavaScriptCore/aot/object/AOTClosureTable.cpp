@@ -304,7 +304,7 @@ void ClosureTable::forgetClosures(uint32_t firstCell, uint32_t numberOfCells)
     RELEASE_ASSERT(firstCell && static_cast<uint64_t>(firstCell) + numberOfCells <= m_tables.numberOfClosureCells);
     m_state.countWriteForEffectsNet(Typed::CountInEffectsNet::WordsOfStaticsWritten);
     if (m_state.instance.options().useWideReferences()) {
-        std::ranges::fill(std::span { static_cast<JSCell**>(m_state.instance.closureCells) + firstCell, numberOfCells }, nullptr);
+        fillWholeElementsWithThreads(static_cast<JSCell**>(m_state.instance.closureCells) + firstCell, numberOfCells, 0);
         return;
     }
     for (RememberedSlot<uint32_t>& cell : std::span { narrowClosureCells(m_state.instance) + firstCell, numberOfCells }) {

@@ -1008,7 +1008,7 @@ bool needsUnsharedOperand(StubKey key, const StubOptions& options)
         GetById, GetByIdKeepingRegisters, GetByIdHashed, ReadOwnSlot, ReadOwnSlotKeepingRegisters, ReadSlot, InById, GetByIdAtSite, ReadAtSite, ReadAtSiteRunningNoCode, FindsNameAtSite,
         FindsNoExtraPropertyAtSite, GetterAtSite, SetterAtSite, GetterByAccessTable, TryGetSuperById, GetByValCached, GetByValRunningNoCode, GetByValOfKeyOfPair, FindReplaceableValue,
         PutById, PutByIdHashed, PutByIdOnce, PutByIdAtSite, PutKnownField, PutByValCached, StoreSlot, PutSlotOrAdd, DidCreateField, DeleteByIdCached, ReflectSet,
-        CopyObjectFrontEnd, AssignToNewObjectFrontEnd, CopyAllDataProperties,
+        CopyObjectFrontEnd, AssignToNewObjectFrontEnd, CopyAllDataProperties, ListOwnKeys,
     };
     static constexpr std::array ofArrays {
         NewArrayOfList, ArrayPush, ArrayPushOfKnownKind, AppendElements, AppendIterable, DestructureIterable,

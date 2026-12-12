@@ -516,7 +516,7 @@ static bool hasSafeFormForSharedAccess(const Draft& draft)
 
 static bool accessesSlotThatGoesByName(Walker& walker, const Draft& draft)
 {
-    static constexpr OpcodeSet accessesOfSlots { Opcode::GetSlot, Opcode::GetSlotOrUndefined, Opcode::GetSlotGetter, Opcode::GetSlotSetter, Opcode::PutSlot, Opcode::PutSlotOrAdd };
+    static constexpr OpcodeSet accessesOfSlots { Opcode::IsSlotFilled, Opcode::GetSlot, Opcode::GetSlotOrUndefined, Opcode::GetSlotGetter, Opcode::GetSlotSetter, Opcode::PutSlot, Opcode::PutSlotOrAdd };
     bool isStore = draft.opcode == Opcode::PutSlot || draft.opcode == Opcode::PutSlotOrAdd;
     // buildAccessToSlotThatGoesByName().
     if (draft.isShared && (draft.opcode == Opcode::GetSlot || draft.opcode == Opcode::PutSlot) && testsItsOwnGuess(draft))

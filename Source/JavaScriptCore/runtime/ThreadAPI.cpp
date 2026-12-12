@@ -184,7 +184,7 @@ DEFINE_THREAD_FUNCTION(threadConstructorFuncRestrict)
     return JSValue::encode(object);
 }
 
-static EncodedJSValue beginJoin(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
+static EncodedJSValue SYSV_ABI beginJoin(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
 {
     assumeThreadsEnabledIs<true>();
     BEGIN_THREAD_METHOD(JSThread, thread, "Thread.prototype.join");
@@ -237,7 +237,7 @@ DEFINE_THREAD_FUNCTION(constructThreadCondition)
     return constructWithoutArguments<JSThreadCondition, ThreadClass::Condition>(globalObject, callFrame);
 }
 
-static EncodedJSValue beginWaitOnCondition(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
+static EncodedJSValue SYSV_ABI beginWaitOnCondition(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
 {
     BEGIN_THREAD_METHOD(JSThreadCondition, condition, "Condition.prototype.wait");
     auto* lock = dynamicDowncast<JSThreadLock>(callFrame->argument(0));
@@ -684,7 +684,7 @@ static JSValue modifyPropertyAtomically(JSGlobalObject* globalObject, VM& vm, At
         else if (!current.isNumber() && !current.isBigInt())
             throwTypeError(globalObject, scope, "Atomics arithmetic requires the property to be a number or a BigInt"_s);
         else if (operation == PropertyAtomic::Add)
-            next = jsAdd(globalObject, current, operand);
+            next = current.isNumber() && operand.isNumber() ? jsNumber(current.asNumber() + operand.asNumber()) : jsAddSlowCase(globalObject, current, operand);
         else if (operation == PropertyAtomic::Sub)
             next = jsSub(globalObject, current, operand);
         else if (operation == PropertyAtomic::And)
@@ -773,7 +773,7 @@ static ALWAYS_INLINE JSValue tryAtomicOnSlotWithoutLock(CallFrame* callFrame, Pr
         return { };
     AOT::State& state = object->state();
     const AOT::FieldData* field = object->fieldNamed(state, static_cast<UniquedStringImpl*>(const_cast<StringImpl*>(name)));
-    if (!field || field->isAccessor() || field->isOutOfLine() || field->holdsRawValueFromBirth || !object->mayBeShared())
+    if (!field || field->isAccessor() || field->isOutOfLine() || field->holdsRawValueFromBirth || !object->mayBeShared() || object->movesUnderLock(*field))
         return { };
     if (operation != PropertyAtomic::Load && (!object->layout().hasSharedStoresInCode || object->attributesOf(*field) & PropertyAttribute::ReadOnly))
         return { };
@@ -878,7 +878,7 @@ static NEVER_INLINE EncodedJSValue performPropertyAtomicUnderLock(JSGlobalObject
     return JSValue::encode(operation == PropertyAtomic::Store ? operand : previous);
 }
 
-static EncodedJSValue beginWaitOnProperty(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
+static EncodedJSValue SYSV_ABI beginWaitOnProperty(JSGlobalObject* globalObject, CallFrame* callFrame, void*, ThreadWait& wait)
 {
     return performPropertyAtomicUnderLock(globalObject, callFrame, PropertyAtomic::Wait, &wait);
 }

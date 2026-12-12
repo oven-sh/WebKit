@@ -16,7 +16,7 @@ class JSThread;
 //
 // JSC_WAIT(begin, a, b, c) is the body of a function with those parameters. It calls begin() with them and a ThreadWait&, and returns what that
 // does unless it has called parkAndThen(). Then it does what ThreadParker::park() would, and likewise calls the continuation.
-struct alignas(16) ThreadWait {
+struct ThreadWait {
     using Continuation = uintptr_t (*)(VM&, ThreadWait&);
 
     void parkAndThen(ThreadParker& current, Continuation function)
@@ -24,11 +24,10 @@ struct alignas(16) ThreadWait {
         parker = &current;
         continuation = function;
     }
-#if HAVE(JS_THREAD_MIGRATION)
-    CallFrame* frameRecord() { return std::bit_cast<CallFrame*>(std::bit_cast<uintptr_t>(this) + sizeof(ThreadWait)); }
-#else
+    // Not by alignas(), since a copy of the frames is only aligned to words.
+    static constexpr size_t sizeInFrame() { return roundUpToMultipleOf<16>(sizeof(ThreadWait)); }
+    CallFrame* frameRecord() { return std::bit_cast<CallFrame*>(std::bit_cast<uintptr_t>(this) + sizeInFrame()); }
     uintptr_t finish();
-#endif
 
     Continuation continuation;
     ThreadParker* parker;
@@ -48,10 +47,18 @@ struct alignas(16) ThreadWait {
     uint64_t movesOfEntriesInCollections;
     unsigned numberOfMovableCalls;
     bool hasRegExpStatics;
-    // Once the frames have left their stack.
+    // The frames are looked at once at most while it is parked, and before they leave their stack.
+    bool knowsFreedom;
     bool mayChangeVM;
+    bool mayChangeAddress;
     // For the continuation. Otherwise there is an exception, but a Thread that was woken can find that of a termination too.
     bool wasWoken;
+#if ASAN_ENABLED
+    void* fakeStack;
+    void** placeForFakeStack() { return &fakeStack; }
+#elif OS(WINDOWS)
+    void** placeForFakeStack() { return nullptr; }
+#endif
 #if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
     ExceptionScope* topExceptionScope;
 #endif
@@ -60,6 +67,7 @@ struct alignas(16) ThreadWait {
 void enterThreadWait();
 
 #if HAVE(JS_THREAD_MIGRATION)
+// The function that JSC_WAIT() is given has to be SYSV_ABI.
 #define JSC_WAITING_FUNCTION __attribute__((naked, noinline))
 #if CPU(X86_64)
 #define JSC_WAIT(begin, ...) __asm__("leaq %P0(%%rip), %%r11\njmp %P1" : : "X"(begin), "X"(JSC::enterThreadWait))

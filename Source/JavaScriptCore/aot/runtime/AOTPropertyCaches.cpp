@@ -167,6 +167,15 @@ bool tryReserveStructureRows(unsigned numberOfVMs)
     return true;
 }
 
+#if BUSE(HARDENED_MALLOC)
+size_t sizeOfStructureRowsToReserve(unsigned numberOfVMs)
+{
+    Locker locker { s_structureRowsLock };
+    size_t sizeOfWords = (g_jscConfig.sizeOfStructureHeap >> StructureRowWords::granuleShift) << StructureRowWords::wordShift;
+    return numberOfVMs > s_numberOfMappedStructureRows ? (numberOfVMs - s_numberOfMappedStructureRows) * sizeOfWords : 0;
+}
+#endif
+
 // A structure has another row on each thread that uses it. VMs that share no structures can use the same words.
 StructureRows& StructureRows::of(VM& vm)
 {
@@ -829,6 +838,12 @@ HashedSlotTable::HashedSlotTable(VM& vm, CacheRegistry& registry, const CustomAc
     , m_entries(static_cast<Entry*>(reservePagesOfTable(vm, sizeOfReservation(m_maxNumberOfEntries))))
     , m_writtenRegions(asByteSpan(allEntries()), regionShift)
 {
+#if OS(WINDOWS)
+    // Windows charges for pages that are committed and never touched. grow() commits them again.
+    size_t sizeInUse = allEntries().size_bytes();
+    ASSERT(!(sizeInUse % pageSize()));
+    OSAllocator::decommit(reinterpret_cast<uint8_t*>(m_entries) + sizeInUse, sizeOfReservation(m_maxNumberOfEntries) - sizeInUse);
+#endif
     registry.add(CacheKind::WeakByKey, "HashedSlotTable"_s, *this);
 }
 
@@ -838,20 +853,50 @@ HashedSlotTable::~HashedSlotTable()
     m_vm.aotState().pages->release(m_entries, sizeOfReservation(m_maxNumberOfEntries));
 }
 
-auto HashedSlotTable::findEntry(StructureID structureID, UniquedStringImpl* uid, uintptr_t key) const -> Entry*
+auto HashedSlotTable::wayOf(StructureID structureID, UniquedStringImpl* uid, SlotAccess access, unsigned way) const -> Entry&
 {
-    uint32_t offsetOfFirstWay = HashedSlot::offsetOfFirstWay(structureID, uid, offsetMask());
+    uint32_t offsetOfFirstWay = HashedSlot::offsetOfFirstWay(structureID, uid, access, offsetMask());
+    return *reinterpret_cast<Entry*>(reinterpret_cast<uint8_t*>(m_entries) + HashedSlot::offsetOfWay(offsetOfFirstWay, way));
+}
+
+auto HashedSlotTable::findEntry(StructureID structureID, UniquedStringImpl* uid, SlotAccess access) const -> Entry*
+{
+    uintptr_t key = HashedSlot::keyFor(uid, access);
     for (unsigned way = 0; way < HashedSlot::ways; ++way) {
-        auto* entry = reinterpret_cast<Entry*>(reinterpret_cast<uint8_t*>(m_entries) + HashedSlot::offsetOfWay(offsetOfFirstWay, way));
-        if (key ? entry->get().matches(structureID, key) : entry->get().isEmpty())
-            return entry;
+        Entry& entry = wayOf(structureID, uid, access, way);
+        if (entry.get().matches(structureID, key))
+            return &entry;
     }
     return nullptr;
 }
 
+auto HashedSlotTable::findEmptyEntry(StructureID structureID, UniquedStringImpl* uid, SlotAccess access) const -> Entry*
+{
+    for (unsigned way = 0; way < HashedSlot::ways; ++way) {
+        Entry& entry = wayOf(structureID, uid, access, way);
+        if (entry.get().isEmpty())
+            return &entry;
+    }
+    return nullptr;
+}
+
+bool HashedSlotTable::wasEvictedLately(StructureID structureID, uintptr_t key) const
+{
+    return std::ranges::contains(m_entriesEvictedLately, std::pair { structureID, key });
+}
+
+void HashedSlotTable::evict(Entry& entry)
+{
+    m_entriesEvictedLately[m_nextPlaceOfEvictedEntry++ % m_entriesEvictedLately.size()] = { entry.get().slot.structureID, entry.get().key };
+    ++m_evictionsSinceCollection;
+    if (m_numberOfFilledEntries >= m_numberOfEntries / 2)
+        ++m_evictionsWhileHalfFull;
+    erase(entry);
+}
+
 auto HashedSlotTable::findChainDependentEntry(StructureID structureID, UniquedStringImpl* uid, SlotAccess access) const -> Entry*
 {
-    Entry* entry = findEntry(structureID, uid, HashedSlot::keyFor(uid, access));
+    Entry* entry = findEntry(structureID, uid, access);
     return entry && entry->get().slot.has(Slot::dependsOnChain) ? entry : nullptr;
 }
 
@@ -904,22 +949,22 @@ HashedSlotTable::SetResult HashedSlotTable::set(UniquedStringImpl* uid, SlotAcce
     releaseNamesErasedDuringCollection();
     ASSERT(uid && slot.structureID && !(std::bit_cast<uintptr_t>(uid) & HashedSlot::accessMask));
     uintptr_t key = HashedSlot::keyFor(uid, access);
-    Entry* entry = findEntry(slot.structureID, uid, key);
+    Entry* entry = findEntry(slot.structureID, uid, access);
     if (!entry) {
-        entry = findEntry(slot.structureID, uid, 0);
+        if (wasEvictedLately(slot.structureID, key))
+            ++m_evictedEntriesThatReturned;
+        entry = findEmptyEntry(slot.structureID, uid, access);
         if (!entry) {
-            entry = m_entries + (HashedSlot::offsetOfWay(HashedSlot::offsetOfFirstWay(slot.structureID, uid, offsetMask()), m_nextVictimWay++ % HashedSlot::ways) >> HashedSlot::sizeShift);
-            ++m_evictionsSinceCollection;
-            if (m_numberOfFilledEntries >= m_numberOfEntries / 2)
-                ++m_evictionsWhileHalfFull;
-            erase(*entry);
+            entry = &wayOf(slot.structureID, uid, access, m_nextVictimWay++ % HashedSlot::ways);
+            evict(*entry);
         }
         uid->ref();
         ++m_numberOfFilledEntries;
     } else
         forgetPlacesCopiedFrom(entry->get());
     entry->set(m_writtenRegions, HashedSlot { slot, key });
-    if (m_numberOfEntries >= m_maxNumberOfEntries || (m_evictionsWhileHalfFull <= m_numberOfEntries / 64 && m_evictionsSinceCollection <= m_numberOfEntries / 4))
+    bool returnsKeepMissing = m_evictedEntriesThatReturned > m_entriesEvictedLately.size() && m_numberOfFilledEntries >= m_numberOfEntries / 16;
+    if (m_numberOfEntries >= m_maxNumberOfEntries || (m_evictionsWhileHalfFull <= m_numberOfEntries / 64 && m_evictionsSinceCollection <= m_numberOfEntries / 4 && !returnsKeepMissing))
         return SetResult::Stored;
     grow();
     return SetResult::StoredAndGrew;
@@ -928,6 +973,9 @@ HashedSlotTable::SetResult HashedSlotTable::set(UniquedStringImpl* uid, SlotAcce
 void HashedSlotTable::grow()
 {
     std::span<Entry> lowerHalf = allEntries();
+#if OS(WINDOWS)
+    OSAllocator::commit(lowerHalf.data() + lowerHalf.size(), lowerHalf.size_bytes(), true, false);
+#endif
     [[maybe_unused]] bool fillsEveryPage = m_numberOfFilledEntries >= m_numberOfEntries / 2;
     m_numberOfEntries *= 2;
     m_writtenRegions.didMoveTable(asByteSpan(allEntries()));
@@ -938,7 +986,7 @@ void HashedSlotTable::grow()
     uint32_t bitOfUpperHalf = static_cast<uint32_t>(lowerHalf.size_bytes());
     for (Entry& entry : lowerHalf) {
         const HashedSlot& filed = entry.get();
-        if (filed.isEmpty() || !(HashedSlot::offsetOfFirstWay(filed.slot.structureID, filed.uid(), offsetMask()) & bitOfUpperHalf))
+        if (filed.isEmpty() || !(HashedSlot::offsetOfFirstWay(filed.slot.structureID, filed.uid(), filed.access(), offsetMask()) & bitOfUpperHalf))
             continue;
         Entry& destination = *(&entry + lowerHalf.size());
         ASSERT(destination.get().isEmpty());
@@ -947,18 +995,19 @@ void HashedSlotTable::grow()
     }
     m_evictionsWhileHalfFull = 0;
     m_evictionsSinceCollection = 0;
+    m_evictedEntriesThatReturned = 0;
 }
 
 const Slot* HashedSlotTable::find(StructureID structureID, UniquedStringImpl* uid, SlotAccess access) const
 {
-    Entry* entry = findEntry(structureID, uid, HashedSlot::keyFor(uid, access));
+    Entry* entry = findEntry(structureID, uid, access);
     return entry ? &entry->get().slot : nullptr;
 }
 
 void HashedSlotTable::remove(StructureID structureID, UniquedStringImpl* uid, SlotAccess access)
 {
     releaseNamesErasedDuringCollection();
-    if (Entry* entry = findEntry(structureID, uid, HashedSlot::keyFor(uid, access)))
+    if (Entry* entry = findEntry(structureID, uid, access))
         erase(*entry);
 }
 
@@ -1942,8 +1991,12 @@ void PropertyCaches::cache(const CachedAccess& access, const PropertyAnswer& ans
         didAddProperty(structure, answer.newStructure);
     if (access.access == SlotAccess::Read)
         m_errorsWithMessage.keepIfRead(structure, access.name.uid);
-    if (access.access == SlotAccess::Read)
+    if (access.access == SlotAccess::Read) {
         keepIfBelowBuiltinClass(structure);
+        bool isLengthOfView = answer.kind == PropertyAnswerKind::TypedArrayLength && !answer.readsByteOffset && access.name.uid == m_vm.propertyNames->length.impl();
+        if (isLengthOfView && !structure->isDictionary() && !structure->hasPolyProto() && !m_structuresBelowBuiltinClasses.holds(structure))
+            m_structuresBelowBuiltinClasses.keep(structure, answer.changeableObjects.span());
+    }
 }
 
 static unsigned hashOfName(UniquedStringImpl* uidOrNull)
@@ -3245,25 +3298,32 @@ StructuresBelowBuiltinClasses::StructuresBelowBuiltinClasses(State& state)
 
 void StructuresBelowBuiltinClasses::dropChainDependent(VM&, uint32_t structureID, UniquedStringImpl*)
 {
-    uint32_t& place = m_state.instance.propertyCaches.placeOfStructureBelowBuiltinClass(structureID);
-    if (place == structureID)
-        place = 0;
+    PropertyCacheWords& words = m_state.instance.propertyCaches;
+    for (uint32_t* place : { &words.placeOfStructureBelowBuiltinClass(structureID), &words.placeOfTypedArraySubclassStructure(structureID) }) {
+        if (*place == structureID)
+            *place = 0;
+    }
 }
 
 bool StructuresBelowBuiltinClasses::hasChainDependent(VM&, uint32_t structureID, UniquedStringImpl*) const
 {
-    return m_state.instance.propertyCaches.placeOfStructureBelowBuiltinClass(structureID) == structureID;
+    PropertyCacheWords& words = m_state.instance.propertyCaches;
+    return words.placeOfStructureBelowBuiltinClass(structureID) == structureID || words.placeOfTypedArraySubclassStructure(structureID) == structureID;
 }
 
 size_t StructuresBelowBuiltinClasses::removeDeadEntries(VM& vm, CollectionScope)
 {
     size_t numberCleared = 0;
-    for (uint32_t& place : m_state.instance.propertyCaches.structuresBelowBuiltinClasses) {
-        if (!place || vm.heap.isMarked(std::bit_cast<StructureID>(place).decode()))
-            continue;
-        place = 0;
-        ++numberCleared;
-    }
+    auto clearDeadEntries = [&](std::span<uint32_t> places) {
+        for (uint32_t& place : places) {
+            if (!place || vm.heap.isMarked(std::bit_cast<StructureID>(place).decode()))
+                continue;
+            place = 0;
+            ++numberCleared;
+        }
+    };
+    clearDeadEntries(m_state.instance.propertyCaches.structuresBelowBuiltinClasses);
+    clearDeadEntries(m_state.instance.propertyCaches.typedArraySubclassStructures);
     return numberCleared;
 }
 
@@ -3277,15 +3337,22 @@ BuiltinClassID StructuresBelowBuiltinClasses::classAbove(Structure* structure) c
     return { };
 }
 
+uint32_t& StructuresBelowBuiltinClasses::placeOf(Structure* structure) const
+{
+    PropertyCacheWords& words = m_state.instance.propertyCaches;
+    uint32_t structureID = structure->id().bits();
+    return isTypedArrayType(structure->typeInfo().type()) ? words.placeOfTypedArraySubclassStructure(structureID) : words.placeOfStructureBelowBuiltinClass(structureID);
+}
+
 bool StructuresBelowBuiltinClasses::holds(Structure* structure) const
 {
-    return m_state.instance.propertyCaches.placeOfStructureBelowBuiltinClass(structure->id().bits()) == structure->id().bits();
+    return placeOf(structure) == structure->id().bits();
 }
 
 void StructuresBelowBuiltinClasses::keep(Structure* structure, std::span<JSObject* const> changeableObjects)
 {
     m_state.chainDependents->add(changeableObjects, { nullptr, structure->id().bits(), m_ownerID });
-    m_state.instance.propertyCaches.placeOfStructureBelowBuiltinClass(structure->id().bits()) = structure->id().bits();
+    placeOf(structure) = structure->id().bits();
     countEvent(*m_state.instance.vm, RuntimeCounterID::StructuresInheritingBuiltinMethods);
 }
 

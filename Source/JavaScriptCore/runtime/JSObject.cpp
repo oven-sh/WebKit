@@ -3591,6 +3591,21 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
         vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
 }
 
+#if ENABLE(AOT)
+void JSObject::willPutToPrototypeWithThreads(VM& vm, PropertyName propertyName, JSValue value, PutMode mode)
+{
+    Structure* structure = this->structure();
+    unsigned attributes = 0;
+    PropertyOffset offset = structure->getForLockedObject(vm, propertyName, attributes);
+    if (!isValidOffset(offset) || getDirect(offset) == value || structure->isImmutableProperty(propertyName.uid()))
+        return;
+    if (mode == PutModePut && attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor)
+        return;
+    structure->didReplaceProperty(offset);
+    AOT::RuntimeHooks::willReplaceMemberOfPrototypeWithThreads(vm, this, propertyName.uid());
+}
+#endif
+
 void JSObject::reifyAllStaticProperties(JSGlobalObject* globalObject)
 {
     CellLocker threadLocker { this };
@@ -4974,7 +4989,8 @@ bool JSObject::defineOwnNonIndexProperty(JSGlobalObject* globalObject, PropertyN
     bool isExtensible = this->isExtensible(globalObject);
     RETURN_IF_EXCEPTION(throwScope, false);
 #if ENABLE(AOT)
-    if (threadsEnabled() && isCurrentDefined && current.configurable() && !descriptor.isGenericDescriptor() && descriptor.isAccessorDescriptor() != current.isAccessorDescriptor() && isReadInPlaceByOtherThreads(vm, this)) [[unlikely]] {
+    if (threadsEnabled() && isCurrentDefined && !descriptor.isGenericDescriptor() && vm.hasCompiledCode()
+        && (descriptor.isAccessorDescriptor() != current.isAccessorDescriptor() ? current.configurable() && isReadInPlaceByOtherThreads(vm, this) : AOT::RuntimeHooks::redefinitionStopsOtherThreads(vm, this, current, descriptor))) [[unlikely]] {
         bool result = false;
         throwScope.release();
         vm.group()->runWithOtherThreadsStopped(vm, [=, this, &result, &descriptor] {
@@ -5125,7 +5141,7 @@ uint32_t JSObject::getEnumerableLength()
 
 // Implements GetMethod(O, P) in section 7.3.9 of the spec.
 // http://www.ecma-international.org/ecma-262/6.0/index.html#sec-getmethod
-JSValue JSObject::getMethod(JSGlobalObject* globalObject, CallData& callData, const Identifier& ident, const String& errorMessage)
+JSValue JSObject::getMethod(JSGlobalObject* globalObject, CallData& callData, const Identifier& ident, ASCIILiteral errorMessage)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -5209,6 +5225,11 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
     unsigned i = 0;
     Structure* structure = this->structure();
     bool canBatch = !(structure->isCompiledStructure() || structure->isDictionary() || (structure->transitionCountEstimate() + size) > maxTransitionLength || !structure->canPerformFastPropertyEnumerationCommon());
+#if ENABLE(AOT)
+    // Each store has to follow its own willPutToPrototypeWithThreads() at once.
+    if (threadsEnabled() && mayBePrototype() && vm.hasCompiledCode() && vm.group()->hasThreads()) [[unlikely]]
+        canBatch = false;
+#endif
     if (canBatch) {
         Vector<PropertyOffset, 16> offsets(size, [&](size_t index) -> std::optional<PropertyOffset> {
             PropertyName propertyName(properties[index]);

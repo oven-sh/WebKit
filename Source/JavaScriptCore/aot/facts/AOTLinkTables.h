@@ -436,12 +436,11 @@ struct LinkedVariableStoredFirst {
     friend constexpr auto operator<=>(const LinkedVariableStoredFirst&, const LinkedVariableStoredFirst&) = default;
 };
 
-// A place that freezes, seals or deletes from objects.
+// A place that freezes or seals objects, or deletes or defines their properties.
 struct LinkedReshaping {
     FunctionID function;
-    ValueID site;
-    PropertyKeyID deletedKey; // None if it is computed.
-    bool deletes { false };
+    uint32_t change { 0 }; // In its summary.
+    LayoutID constructedClass;
     bool takesUnknownObjects { false };
     Vector<LayoutID> layouts;
 };

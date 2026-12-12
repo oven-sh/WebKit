@@ -925,12 +925,20 @@ static bool mayFindSlotEmptyInTypedAccess(const Walker& walker, const ReceiversO
 
 static bool emptySlotTakesPrimitiveAbove(const Walker& walker, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, PropertyKeyID key)
 {
-    if ((!field.isAppended && !field.isDeclaredByStores) || field.isNamedAbove || !field.isMovedOutByNoStore || field.coverage != CoverageOfTypedAccess::EveryReceiver || possibleChangesForbid(changesThatMayReachFieldForTypedAccess(receivers, field), TypedAccess::ReadsSlotThatMayBeEmpty))
+    if ((!field.isAppended && !field.isDeclaredByStores) || field.isNamedAbove || field.mayBeListedWithoutStorage || !field.isMovedOutByNoStore || field.coverage != CoverageOfTypedAccess::EveryReceiver || possibleChangesForbid(changesThatMayReachFieldForTypedAccess(receivers, field), TypedAccess::ReadsSlotThatMayBeEmpty))
         return false;
     const Program& program = walker.program();
     const LinkTables& link = linkTablesForTypedAccesses(walker);
+    const SlotPlan& slots = walker.plan().slots();
     return std::ranges::all_of(receivers.members, [&](LayoutID member) {
-        return !!typeOfPrimitivesAboveObjectsOf(program, link, const_cast<Walker&>(walker).types(), member, key);
+        TypeArena& types = const_cast<Walker&>(walker).types();
+        TypeID above = typeOfPrimitivesAboveObjectsOf(program, link, types, member, key);
+        if (!above)
+            return false;
+        std::optional<FieldIndex> index = slots.findField(program, member, key);
+        SlotRepresentation form = index ? slots.slot(member, *index).representation : SlotRepresentation::JSValue;
+        bool holdsOnlyCells = form != SlotRepresentation::JSValue && traitsOf(form).holdsCell;
+        return !holdsOnlyCells || !(types.at(above).primitives & Primitive::Number);
     });
 }
 
@@ -1549,7 +1557,7 @@ std::optional<FilledSlot> findFilledSlot(Walker& walker, TypeID typeOfObject, Pr
         return std::nullopt;
     if (!field.isFilledAtEveryRead || !field.isMovedOutByNoStore)
         return std::nullopt;
-    return FilledSlot { field.place, receivers->set };
+    return FilledSlot { field.place, receivers->set, field.isFilledByEveryConstruction };
 }
 
 std::optional<FilledSlot> findPermanentlyFilledSlot(Walker& walker, TypeID typeOfObject, PropertyKeyID key, bool everyStoreFits)
@@ -1565,10 +1573,19 @@ std::optional<FilledSlot> findPermanentlyFilledSlot(Walker& walker, TypeID typeO
     return FilledSlot { field.place, receivers->set };
 }
 
+static bool isMadeInSight(const Code& code, Reference object)
+{
+    static constexpr OpcodeSet calls { Opcode::Construct, Opcode::CallDirect, Opcode::Call };
+    if (!object.isValue() || code.isConstant(object.id()))
+        return false;
+    ValueID cell = underlyingCellOf(code, object.id());
+    return !code.isConstant(cell) && (allocatesNewCell(code.at(cell)) || calls.contains(code.at(cell).opcode));
+}
+
 std::optional<FilledSlot> findFilledSlotOf(Walker& walker, Reference object, PropertyKeyID key)
 {
     TypeID typeOfObject = walker.typeOf(object);
-    if (std::optional<FilledSlot> filled = findFilledSlot(walker, typeOfObject, key))
+    if (std::optional<FilledSlot> filled = findFilledSlot(walker, typeOfObject, key); filled && (filled->isFilledByEveryConstruction || !isMadeInSight(walker.code(), object)))
         return filled;
     return findKnown(walker, KnownNote::FilledSlot, object, { }, key.bits()) ? findPermanentlyFilledSlot(walker, typeOfObject, key) : std::nullopt;
 }
@@ -2955,9 +2972,31 @@ static void askAgainGuardsAboveReceiversForTypedAccess(Walker& walker, const Rec
     walker.askGuardsAgainWhereTheyAreLeanedOn(remembered.span(), origin);
 }
 
+static bool testOfOneClassShowedThatGuardHolds(const Walker& walker, const MemberConditionRecord& guard)
+{
+    if (guard.kind != MemberConditionKind::MemberUnchanged)
+        return false;
+    Reference test = walker.state().testOfGuardOfReads(guard.layout, guard.key, guard.side);
+    if (!test || !test.isValue())
+        return false;
+    const Operation& asked = walker.code().at(test.id());
+    if (asked.opcode != Opcode::AreMembersUnchanged && asked.opcode != Opcode::FindsDeclaredMember)
+        return false;
+    for (MemberConditionRecord condition : asked.conditions()) {
+        if (condition.kind != guard.kind || condition.layout != guard.layout || condition.side != guard.side || liesInThread(condition.key))
+            return false;
+    }
+    return true;
+}
+
 void checkGuardsThatAreRemembered(Walker& walker, std::span<const MemberConditionRecord> remembered, Origin origin)
 {
     if (!walker.checksProofs() || remembered.empty() || walker.isUnreachable())
+        return;
+    bool someMayNotHaveBegun = std::ranges::any_of(remembered, [&](const MemberConditionRecord& condition) {
+        return walker.program().at(condition.layout).has(LayoutFlags::IsConstructorFunction) && !walker.state().guardsHaveBegun(condition.layout) && !testOfOneClassShowedThatGuardHolds(walker, condition);
+    });
+    if (someMayNotHaveBegun)
         return;
     Draft test(Opcode::AreMembersUnchanged, origin);
     test.setConditions(remembered);
@@ -4652,7 +4691,7 @@ bool callThroughSuperBehindGuards(Walker& walker, const BodyValue& superBase)
         return false;
     bool paysBytesForTime = walker.isInLoop() || walker.isCurrentFrameRecursive();
     bool armsHoldCall = (paysBytesForTime || end - begin == 3) && index.value(call).as<Opcode::Call>().thisValueOperand();
-    armsHoldCall = armsHoldCall && mayAllBeInStretchOfArms(walker, read.index() + 1, call.index());
+    armsHoldCall = armsHoldCall && end <= walker.limitOfStretchInFrontOfSteps(index.block(inputBlock), end) && mayAllBeInStretchOfArms(walker, read.index() + 1, call.index());
     if (!armsHoldCall)
         end = placeOfRead + 1;
 

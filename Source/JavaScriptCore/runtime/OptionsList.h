@@ -533,6 +533,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, maxEdenSizePerJSThread, 32 * MB, Normal, "most bytes that each allocating thread adds to what is allocated between two collections"_s) \
     v(Unsigned, maxJSThreads, 4096, Normal, "most native threads that carry the Threads of one VMGroup"_s) \
     v(Unsigned, jsThreadCarriers, 0, Normal, "Threads that wait share a VM once there are this many. 0 is one for each core."_s) \
+    v(Unsigned, jsThreadsKeptApart, UINT_MAX, Normal, "While there are at most this many Threads, none waits for the VM of another. The default is 512, or 0 if jsThreadCarriers is set."_s) \
     v(Unsigned, jsThreadSpareCarriers, UINT_MAX, Normal, "further VMs for Threads that have waited long for their start, at most jsThreadCarriers"_s) \
     v(Unsigned, jsThreadStacksPerCarrier, 0, Normal, "stacks that the Threads of one VM take turns on, which is faster but can deadlock. With 0 each has its own addresses."_s) \
     v(Unsigned, jsThreadStacksUnderLimit, 0, Normal, "For tests: the process is known to have a limit on memory, which leaves room for this many stacks."_s) \
@@ -543,6 +544,7 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, useJSThreadCoreChanges, true, Normal, "On Linux, the native thread of a VM leaves a core that another is using."_s) \
     v(Bool, useJSThreadMigration, false, Normal, "A Thread that waits in compiled code may go on with another VM, and on another stack."_s) \
     v(Bool, jsThreadsMoveAtEveryWait, false, Normal, "For tests of useJSThreadMigration."_s) \
+    v(Bool, jsThreadsWaitInNativeFrames, false, Normal, "For tests, with assertions or ASAN. Threads wait as they do in a build in which they cannot move."_s) \
     v(Unsigned, jsThreadsPreemptAtPolls, 0, Normal, "For tests. After a wait or a time slice, the Threads of a VM take turns at every poll, up to so many times."_s) \
     v(Bool, logJSThreadScheduler, false, Normal, "Print what the scheduler has done whenever no Thread is left."_s) \
     v(Bool, gcAtEnd, false, Normal, "If true, the jsc CLI will do a GC before exiting"_s) \

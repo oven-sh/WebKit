@@ -27,7 +27,10 @@ BlockChunks::~BlockChunks()
 
 bool BlockChunks::tryAddChunk()
 {
-#if OS(LINUX)
+#if BUSE(HARDENED_MALLOC)
+    // A retired block goes to any heap of the group, which would not know its chunk when it frees it.
+    return false;
+#elif OS(LINUX)
     if (!m_cage.alignsBeyondBlockSize())
         return false;
     // Nothing else can use the room in a chunk, so they are only for a cage with plenty of it.

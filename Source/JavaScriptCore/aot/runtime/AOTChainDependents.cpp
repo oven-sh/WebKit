@@ -32,6 +32,7 @@
 #include "JSCInlines.h"
 #include "Lookup.h"
 #include "StructureRareDataInlines.h"
+#include "VMGroup.h"
 #include <bit>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -419,33 +420,40 @@ static void tellOwnThreadOfChangeOfChainObject(VM& vm, JSObject* changed, Unique
     }
 }
 
+// Caches read values in place, but for a few functions that the language looks up by itself.
+static bool isMemberReadInPlace(VM& vm, UniquedStringImpl* uid)
+{
+    return !uid->isSymbol() && uid != vm.propertyNames->constructor.impl() && uid != vm.propertyNames->prototype.impl();
+}
+
+static ALWAYS_INLINE Vector<State*, 1> homesThatHearOfChange(VM& vm, JSObject* changed, UniquedStringImpl* uidOrNull, const Invocable<bool(ClassSide)> auto& onlyValueMatters)
+{
+    Vector<State*, 1> homes;
+    TablesReadLocker tablesLocker { vm };
+    for (Instance* instance : vm.rootVM().aotState().instances) {
+        State* state = instance->state;
+        if (!state || !state->objects)
+            continue;
+        ClassSide side;
+        const LayoutData* layout = classWhoseHolderChanged(state->objects->classes, changed, side);
+        if (layout && onlyValueMatters(side) && state->objects->classes.nobodyHearsOfValueUnder(*layout, side, uidOrNull))
+            layout = nullptr;
+        if (layout || ChainDependents::ofAllThreads(*state).hasDependents(changed, uidOrNull))
+            homes.append(state);
+    }
+    return homes;
+}
+
 static NEVER_INLINE void tellAllThreadsOfChangeOfChainObject(VM& vm, JSObject* changed, UniquedStringImpl* uidOrNull, ChangeOfChainObject change)
 {
     SharedCellLocker threadLocker { cellToLock(changed) };
     tellOwnThreadOfChangeOfChainObject(vm, changed, uidOrNull, change);
 
-    // Caches read values in place, but for a few functions that the language looks up by itself.
-    bool keepsPlace = change == ChangeOfChainObject::ReplacesValue
-        || (change == ChangeOfChainObject::ReplacesMember && !uidOrNull->isSymbol() && uidOrNull != vm.propertyNames->constructor.impl() && uidOrNull != vm.propertyNames->prototype.impl());
+    bool keepsPlace = change == ChangeOfChainObject::ReplacesValue || (change == ChangeOfChainObject::ReplacesMember && isMemberReadInPlace(vm, uidOrNull));
     if (ChainReliance* reliance = vm.aotState().chainReliance.get(); reliance && !keepsPlace)
         reliance->postToOthers(changed, uidOrNull);
 
-    Vector<State*, 1> homesThatHear;
-    {
-        TablesReadLocker tablesLocker { vm };
-        for (Instance* instance : vm.rootVM().aotState().instances) {
-            State* state = instance->state;
-            if (!state || !state->objects)
-                continue;
-            ClassSide side;
-            const LayoutData* layout = classWhoseHolderChanged(state->objects->classes, changed, side);
-            if (layout && keepsPlace && side == ClassSide::Static && state->objects->classes.nobodyHearsOfValueUnder(*layout, side, uidOrNull))
-                layout = nullptr;
-            if (layout || ChainDependents::ofAllThreads(*state).hasDependents(changed, uidOrNull))
-                homesThatHear.append(state);
-        }
-    }
-    for (State* state : homesThatHear) {
+    for (State* state : homesThatHearOfChange(vm, changed, uidOrNull, [&](ClassSide side) { return keepsPlace && side == ClassSide::Static; })) {
         TablesLocker tablesLocker { vm };
         ChainDependents::ofAllThreads(*state).didChange(changed, uidOrNull);
         didChangeClassHolder(vm, *state, changed, uidOrNull, change);
@@ -469,6 +477,27 @@ void didChangeChainObjectOnOtherThread(VM& vm, JSObject* changed, UniquedStringI
         if (State* state = instance->state; state && state->objects)
             state->objects->classes.forgetStructuresOfHeirs();
     }
+}
+
+void RuntimeHooks::willReplaceMemberOfPrototypeWithThreads(VM& vm, JSObject* changed, UniquedStringImpl* uid)
+{
+    if (!vm.group()->hasThreads() || vm.group()->currentThreadHasStoppedOthers() || changed == vm.aotState().unobservedClassHolder || parseIndex(PropertyName(uid)))
+        return;
+
+    auto homesThatHear = homesThatHearOfChange(vm, changed, uid, [](ClassSide) { return true; });
+    if (!homesThatHear.isEmpty()) {
+        // Only once: whoever has this lock while it is waited for may read the old member, and arm a guard with it.
+        TablesLocker tablesLocker { vm };
+        for (State* state : homesThatHear) {
+            ChainDependents::ofAllThreads(*state).didChange(changed, uid);
+            ClassSide side;
+            if (const LayoutData* layout = classWhoseHolderChanged(state->objects->classes, changed, side))
+                state->objects->classes.willReplaceMember(*layout, side, uid);
+        }
+    }
+    if (ChainReliance* reliance = vm.aotState().chainReliance.get(); reliance && !isMemberReadInPlace(vm, uid))
+        reliance->postToOthers(changed, uid);
+    publicationFence();
 }
 
 void RuntimeHooks::didReplaceMemberOfPrototype(VM& vm, JSObject* changed, UniquedStringImpl* uid)

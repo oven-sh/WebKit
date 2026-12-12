@@ -140,6 +140,8 @@ PreciseAllocation* PreciseAllocation::tryCreate(JSC::Heap& heap, size_t size, Su
     if (memoryStaysWithCellKind(heap, *subspace)) {
         adjustedAlignmentAllocationSize = RetiredLargeCells::roundUp(adjustedAlignmentAllocationSize);
         space = subspace->retiredLargeCells().tryTake(adjustedAlignmentAllocationSize);
+        if (space)
+            heap.cage().didTakeRetiredMemory(adjustedAlignmentAllocationSize);
     }
 #endif
     // We must use tryAllocateMemory instead of tryAllocateAlignedMemory since we want to use "realloc" feature.

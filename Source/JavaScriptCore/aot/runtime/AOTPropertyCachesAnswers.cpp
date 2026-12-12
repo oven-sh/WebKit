@@ -379,6 +379,8 @@ static PropertyAnswer classifyFieldRead(const ReadQuery& query, Object& object, 
         return answer;
     if (amongExtraProperties != ExtraPropertyLookupResult::Absent)
         return classifyExtraPropertyRead(query, object);
+    if (object.movesUnderLock(field)) [[unlikely]]
+        return answer;
     ChainWalk walk = walkChain({ query.globalObject, query.structureBefore, &object, query.mode, ChainWalkUse::KeptForReadsThatAskObjects }, query.uid);
     if (mayExistWithoutStorage) {
         bool findsPlainValue = walk.result == ChainWalkResult::Found && !(walk.attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue) && isValidOffset(walk.offset);
@@ -1049,6 +1051,8 @@ static PropertyAnswer classifyFieldStore(const StoreQuery& query, Object& object
     StoreThroughChain outcome = storeThroughChain(walk);
     if (outcome == StoreThroughChain::CreatesOwnProperty)
         answer.kind = PropertyAnswerKind::FieldCreation;
+    else if (object.movesUnderLock(field))
+        return answer;
     else if (outcome == StoreThroughChain::CallsSetter && !(field.flags & fieldMayExistWithoutStorage))
         nameInheritedProperty(answer, walk);
     else if (outcome == StoreThroughChain::CallsSetter && query.slot.isCacheableSetter() && query.orderWordBefore && leavesFieldOut(object.state(), object.layout(), *query.orderWordBefore, field)) {

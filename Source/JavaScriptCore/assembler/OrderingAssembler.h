@@ -202,18 +202,42 @@ inline void store64ThenLoad8SignedExtendTo32(MacroAssembler& jit, RegisterID val
 #endif
 }
 
+#if CPU(ARM64)
+// Only in compiled code of a program with threads: it reads a word of the instance. It changes no flag, and no other register.
+[[nodiscard]] MacroAssembler::Jump branchIfProcessorHasLSE(MacroAssembler&, RegisterID scratch);
+
+// A store-exclusive fails whenever another core has stored to its cache line, so a thread that keeps doing that can hold a loop around one up
+// for as long as it likes. The instructions of ARMv8.1 cannot fail in that way. Such a loop is left only for processors that lack them.
+void withLSEOrElse(MacroAssembler& jit, RegisterID scratch, NOESCAPE const Invocable<void()> auto& emitInstruction, NOESCAPE const Invocable<void()> auto& emitLoop)
+{
+    if (jit.supportsLSE())
+        return emitInstruction();
+    MacroAssembler::Jump hasLSE = branchIfProcessorHasLSE(jit, scratch);
+    emitLoop();
+    MacroAssembler::Jump done = jit.jump();
+    hasLSE.link(&jit);
+    jit.assumingLSE(emitInstruction);
+    done.link(&jit);
+}
+#endif
+
 // A compare-and-swap that orders nothing.
 inline void store8IfZero(MacroAssembler& jit, MacroAssembler::TrustedImm32 value, MacroAssembler::Address address, RegisterID found, RegisterID replacement)
 {
 #if CPU(ARM64)
     address = withoutOffset(jit, address);
     jit.move(value, replacement);
-    MacroAssembler::Label retry = jit.label();
-    jit.loadLink8(address, found);
-    MacroAssembler::Jump differs = jit.branchTest32(MacroAssembler::NonZero, found);
-    jit.storeCond8(replacement, address, found);
-    jit.branchTest32(MacroAssembler::NonZero, found).linkTo(retry, &jit);
-    differs.link(&jit);
+    withLSEOrElse(jit, found, [&] {
+        jit.move(MacroAssembler::TrustedImm32(0), found);
+        jit.m_assembler.cas<8>(found, replacement, address.base);
+    }, [&] {
+        MacroAssembler::Label retry = jit.label();
+        jit.loadLink8(address, found);
+        MacroAssembler::Jump differs = jit.branchTest32(MacroAssembler::NonZero, found);
+        jit.storeCond8(replacement, address, found);
+        jit.branchTest32(MacroAssembler::NonZero, found).linkTo(retry, &jit);
+        differs.link(&jit);
+    });
 #else
     jit.move(MacroAssembler::TrustedImm32(0), found);
     jit.move(value, replacement);
@@ -222,30 +246,29 @@ inline void store8IfZero(MacroAssembler& jit, MacroAssembler::TrustedImm32 value
 }
 
 // Compare-and-swap. It acquires and releases, but on ARM64 a later plain access can pass its store. `expected` is lost if it fails.
-// MacroAssembler::atomicStrongCAS32() and its like need ARMv8.1.
+// Behind it the flags say Equal if it has swapped, and NotEqual if not.
 template<unsigned bits> [[nodiscard]] MacroAssembler::Jump branchCompareAndSwap(MacroAssembler& jit, MacroAssembler::StatusCondition condition, RegisterID expected, RegisterID replacement, auto address)
 {
-    static_assert(bits == 32 || bits == 64);
+    static_assert(bits == 32 || bits == 64 || (bits == 8 && isARM64()));
 #if CPU(ARM64)
     const RegisterID place = withoutOffset(jit, address).base;
     const RegisterID found = jit.scratchRegister();
     RELEASE_ASSERT(found != expected && found != replacement && found != place);
-    MacroAssembler::Label retry = jit.label();
-    if constexpr (bits == 32)
-        jit.loadLinkAcq32(MacroAssembler::Address(place), found);
-    else
-        jit.loadLinkAcq64(MacroAssembler::Address(place), found);
-    MacroAssembler::Jump differs = bits == 32 ? jit.branch32(MacroAssembler::NotEqual, found, expected) : jit.branch64(MacroAssembler::NotEqual, found, expected);
-    if constexpr (bits == 32)
-        jit.storeCondRel32(replacement, MacroAssembler::Address(place), found);
-    else
-        jit.storeCondRel64(replacement, MacroAssembler::Address(place), found);
-    jit.branchTest32(MacroAssembler::NonZero, found).linkTo(retry, &jit);
-    if (condition == MacroAssembler::Failure)
-        return differs;
-    MacroAssembler::Jump isSwapped = jit.jump();
-    differs.link(&jit);
-    return isSwapped;
+    auto compare = [&] { jit.m_assembler.cmp<bits == 64 ? 64 : 32>(found, expected); };
+    withLSEOrElse(jit, found, [&] {
+        jit.move(expected, found);
+        jit.m_assembler.casal<bits>(found, replacement, place);
+        compare();
+    }, [&] {
+        MacroAssembler::Label retry = jit.label();
+        jit.m_assembler.ldaxr<bits>(found, place);
+        compare();
+        MacroAssembler::Jump differs = jit.branchOnFlags(MacroAssembler::NotEqual);
+        jit.m_assembler.stlxr<bits>(found, replacement, place);
+        jit.branchTest32(MacroAssembler::NonZero, found).linkTo(retry, &jit);
+        differs.link(&jit);
+    });
+    return jit.branchOnFlags(condition == MacroAssembler::Failure ? MacroAssembler::NotEqual : MacroAssembler::Equal);
 #else
     return bits == 32 ? jit.branchAtomicStrongCAS32(condition, expected, replacement, address) : jit.branchAtomicStrongCAS64(condition, expected, replacement, address);
 #endif
@@ -261,18 +284,18 @@ inline void compareAndSwap32(MacroAssembler& jit, RegisterID expected, RegisterI
 }
 
 // Replaces the 16 bytes at `base` if their first word is `expectedFirst`. Their second word is compared too, with what was there a moment before.
-// No register changes but, on ARM64, the macro assembler's own.
-[[nodiscard]] inline MacroAssembler::Jump branchCompareAndSwapPair(MacroAssembler& jit, MacroAssembler::StatusCondition condition, RegisterID base, RegisterID expectedFirst, RegisterID first, RegisterID second)
+// No register changes but, on ARM64, the macro assembler's own. There it makes one attempt, which can fail though nothing differs.
+[[nodiscard]] inline MacroAssembler::JumpList tryCompareAndSwapPair(MacroAssembler& jit, RegisterID base, RegisterID expectedFirst, RegisterID first, RegisterID second)
 {
 #if CPU(ARM64)
     const RegisterID found = jit.getCachedDataTempRegisterIDAndInvalidate();
     const RegisterID secondFound = jit.getCachedMemoryTempRegisterIDAndInvalidate();
     RELEASE_ASSERT(base != found && base != secondFound);
-    MacroAssembler::Label retry = jit.label();
     jit.loadLinkAcqPair64(MacroAssembler::Address(base), found, secondFound);
-    MacroAssembler::Jump differs = jit.branch64(MacroAssembler::NotEqual, found, expectedFirst);
+    MacroAssembler::JumpList failed = jit.branch64(MacroAssembler::NotEqual, found, expectedFirst);
     jit.storeCondRelPair64(first, second, MacroAssembler::Address(base), found);
-    jit.branchTest32(MacroAssembler::NonZero, found).linkTo(retry, &jit);
+    failed.append(jit.branchTest32(MacroAssembler::NonZero, found));
+    return failed;
 #else
     using namespace X86Registers;
     // The instruction takes these registers, so their values wait on the stack.
@@ -287,13 +310,8 @@ inline void compareAndSwap32(MacroAssembler& jit, RegisterID expected, RegisterI
     jit.m_assembler.cmpxchg16b_m(0, esi);
     for (RegisterID saved : { esi, edx, ecx, ebx, eax })
         jit.pop(saved);
-    MacroAssembler::Jump differs = jit.branchOnFlags(MacroAssembler::NotEqual);
+    return jit.branchOnFlags(MacroAssembler::NotEqual);
 #endif
-    if (condition == MacroAssembler::Failure)
-        return differs;
-    MacroAssembler::Jump isSwapped = jit.jump();
-    differs.link(&jit);
-    return isSwapped;
 }
 
 } // namespace JSC::Ordering

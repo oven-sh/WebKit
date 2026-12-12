@@ -190,9 +190,11 @@ private:
         const GPRReg operand = payload;
         JumpList missed;
         auto branchUnlessForm = [&](PlaceForm expected) { return jit.branch32(CCallHelpers::NotEqual, form, TrustedImm32(static_cast<uint8_t>(expected) - static_cast<uint8_t>(PlaceForm::WordInCell))); };
-        auto returnWordAt = [&](BaseIndex word) {
+        auto returnWordAt = [&](BaseIndex word, PlaceForm place) {
             jit.load64(word, T10);
             missed.append(CellLockAssembler::branchIfLockedOrStructureChanged(jit, receiver, header, T10));
+            if (place == PlaceForm::ExtraProperty)
+                Ordering::fenceLoads(jit); // See fieldIsMovedUnderLock.
             Jump isEmpty = jit.branchTest64(CCallHelpers::Zero, T10);
             returnOwnValue();
             return isEmpty;
@@ -206,7 +208,7 @@ private:
         jit.sub32(header, form);
         jit.sub32(TrustedImm32(static_cast<uint8_t>(PlaceForm::WordInCell)), form);
         Jump isNotInCell = jit.branch32(CCallHelpers::Above, form, TrustedImm32(1));
-        returnWordAt(BaseIndex(receiver, operand, CCallHelpers::TimesOne)).link(&jit);
+        returnWordAt(BaseIndex(receiver, operand, CCallHelpers::TimesOne), PlaceForm::WordInCell).link(&jit);
         missed.append(branchUnlessForm(PlaceForm::WordInCellOrUndefined));
         Label isAbsent = jit.label();
         missed.append(branchIfChainChangesArePosted(jit, T14));
@@ -215,7 +217,7 @@ private:
         isNotInCell.link(&jit);
         Jump isNotInStorage = branchUnlessForm(PlaceForm::WordInStorage);
         jit.loadPtr(Address(receiver, JSObject::butterflyOffset()), T10);
-        missed.append(returnWordAt(BaseIndex(T10, operand, CCallHelpers::TimesOne)));
+        missed.append(returnWordAt(BaseIndex(T10, operand, CCallHelpers::TimesOne), PlaceForm::WordInStorage));
 
         isNotInStorage.link(&jit);
         Jump isNoExtraProperty = branchUnlessForm(PlaceForm::ExtraProperty);
@@ -225,7 +227,7 @@ private:
         Jump isInCellOfExtraProperties = jit.branchTest64(CCallHelpers::PositiveOrZero, operand);
         jit.loadPtr(Address(T10, JSObject::butterflyOffset()), T10);
         isInCellOfExtraProperties.link(&jit);
-        missed.append(returnWordAt(BaseIndex(T10, operand, CCallHelpers::TimesEight)));
+        missed.append(returnWordAt(BaseIndex(T10, operand, CCallHelpers::TimesEight), PlaceForm::ExtraProperty));
 
         isNoExtraProperty.link(&jit);
         missed.append(branchUnlessForm(PlaceForm::Absent));
@@ -326,6 +328,7 @@ private:
         locateExtraProperty(jit, slot, { .object = receiver, .extraProperties = T10, .wordIndex = T11, .scratch = T14 }, slowPath);
         jit.load64(BaseIndex(T10, T11, CCallHelpers::TimesEight), T10);
         validateT10();
+        Ordering::fenceLoads(jit); // See fieldIsMovedUnderLock.
     }
 
     FieldAddressRegisters locateField(const CachedSlot& slot, JumpList& hasNoStorage)
@@ -1039,7 +1042,10 @@ void Access::store(PutMode mode)
         const GPRReg newCapacity = T14;
         growsStorage.link(&jit);
         Jump hasElements = slot.branchIfFlag(jit, Slot::storageHasIndexingHeader);
+        JumpList isFunction { jit.branchIfType(receiver, JSFunctionType) };
+        isFunction.append(jit.branchIfType(receiver, CompiledClosureType));
         failedWithLock.append(jit.branchIfNotType(receiver, FinalObjectType));
+        isFunction.link(&jit);
         slot.loadSecondPayloadWord(jit, newCapacity);
         jit.urshift32(newCapacity, TrustedImm32(1), oldCapacity);
         Jump hasStorage = jit.branch32(CCallHelpers::NotEqual, newCapacity, TrustedImm32(initialOutOfLineCapacity));
@@ -1117,6 +1123,7 @@ void Access::store(PutMode mode)
             keepsOrderWord.link(&jit);
             slowPath.append(branchUnlessOrderLeavesFieldOut());
             isAbsent.link(&jit);
+            validateEmptySlot();
             loadInheritedValueBySlot(jit, slot, T10, T11, T10);
             CellLockAssembler::acquireFence(jit);
             callsSetter = jit.jump();
@@ -1126,6 +1133,13 @@ void Access::store(PutMode mode)
             callsSetter.link(&jit);
             branchUnlessAccessorPair(jit, T10, slowPath);
             callSetterAndReturn(jit, receiver, value, T10, slowPath);
+        });
+        // The function that a descriptor gives for it does not lock the receiver either.
+        armFor({ Slot::Kind::CustomSetter }, [&](const CachedSlot& slot) {
+            slot.loadFirstPayloadWord(jit, payload);
+            loadNameIntoT10();
+            jit.move(T10, T14);
+            callCustomSetterAndReturn(jit, receiver, value, payload, T14, namedBy == NamedBy::Key ? std::optional(name) : std::nullopt);
         });
     }
     hasNoSlot.append(jit.jump());
@@ -1408,7 +1422,7 @@ void generateTryAtomicOnField(StubAssembler& jit)
             CCallHelpers::Label retry = jit.label();
 #else
             CCallHelpers::Label retry = jit.label();
-            isNarrow ? jit.loadLinkAcq32(word, current) : jit.loadLinkAcq64(word, current);
+            isNarrow ? jit.loadAcq32(word, current) : jit.loadAcq64(word, current);
 #endif
             isNarrow ? failIfMarker(current) : failed.append(jit.branchIfNotInt32(current));
             CCallHelpers::JumpList isDone;
@@ -1424,13 +1438,7 @@ void generateTryAtomicOnField(StubAssembler& jit)
             }
             if (isNarrow)
                 failIfMarker(next);
-#if CPU(X86_64)
-            (isNarrow ? jit.branchAtomicStrongCAS32(CCallHelpers::Failure, current, next, word) : jit.branchAtomicStrongCAS64(CCallHelpers::Failure, current, next, word)).linkTo(retry, &jit);
-#else
-            const GPRReg status = jit.reuseScratch(StubRegister::T10);
-            isNarrow ? jit.storeCondRel32(next, word, status) : jit.storeCondRel64(next, word, status);
-            jit.branchTest32(CCallHelpers::NonZero, status).linkTo(retry, &jit);
-#endif
+            (isNarrow ? Ordering::branchCompareAndSwap<32>(jit, CCallHelpers::Failure, current, next, word) : Ordering::branchCompareAndSwap<64>(jit, CCallHelpers::Failure, current, next, word)).linkTo(retry, &jit);
             if (operation == AtomicOnField::Store)
                 jit.move(next, current);
             isDone.link(&jit);

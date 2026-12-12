@@ -295,8 +295,10 @@ static TypeID onlyClassCreatedInCallees(const Walker& walker, FunctionID functio
     LayoutID only;
     bool someIsMadeNowhere = false;
     for (LayoutID layout : membersOf(types, expected)) {
-        if (!walker.plan().isInUse(layout))
+        if (!walker.plan().isInUse(layout)) {
+            someIsMadeNowhere = true;
             continue;
+        }
         if (walker.program().at(layout).kind != LayoutKind::Instance || layout.index() >= held.layouts.size())
             return written;
         bool isMade = held.layouts[layout.index()].isMadeInSight;
@@ -2418,7 +2420,7 @@ LayoutID Walker::onlyLayoutInSightWithAllNames(std::span<const PropertyKeyID> na
         LayoutID found;
         bool areSeveral = false;
         auto take = [&](LayoutID layout) {
-            if (layout == beside || (asksInstancesAlone && !layouts.isInstance(layout)))
+            if (layout == beside || !plan().isAllocatable(layout) || (asksInstancesAlone && !layouts.isInstance(layout)))
                 return;
             if (!found || givesWayTo(found, layout))
                 found = layout;
@@ -2458,7 +2460,7 @@ LayoutID Walker::onlyLayoutInSightWithAllNames(std::span<const PropertyKeyID> na
     auto findInImporters = [&]() -> std::optional<LayoutID> {
         LayoutID found;
         for (uint32_t layout : holders) {
-            if (LayoutID(layout) == beside || !layouts.mayHaveAll(layout, filter) || !layouts.hasAll(layout, names))
+            if (LayoutID(layout) == beside || !plan().isAllocatable(LayoutID(layout)) || !layouts.mayHaveAll(layout, filter) || !layouts.hasAll(layout, names))
                 continue;
             if (found || !layouts.isWrittenInImporterOf(own, layout))
                 return std::nullopt;
@@ -18251,6 +18253,17 @@ static Vector<TypeID, mostMembersToldApartInFrontOfLoop> membersOfSetForGuesses(
     }
     std::span<const ClassPart> classes = types.at(type.classes);
     std::span<const LayoutID> layouts = types.listOf(type.layouts);
+    Vector<LayoutID, 16> layoutsMade;
+    if (classes.size() + layouts.size() > mostMembersToldApartInFrontOfLoop) {
+        const LinkTables& held = walker.facts().held();
+        for (LayoutID layout : layouts) {
+            bool isInstance = walker.program().at(layout).kind == LayoutKind::Instance && layout.index() < held.layouts.size();
+            if (!isInstance || (walker.plan().isInUse(layout) && held.layouts[layout.index()].isMadeInSight))
+                layoutsMade.append(layout);
+        }
+        if (!layoutsMade.isEmpty())
+            layouts = layoutsMade.span();
+    }
     if (classes.size() + layouts.size() < 2 || classes.size() + layouts.size() > mostMembersToldApartInFrontOfLoop)
         return { };
     Vector<TypeID, mostMembersToldApartInFrontOfLoop> members;

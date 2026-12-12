@@ -18,6 +18,7 @@
 #include "AOTSharedFields.h"
 #include "AOTTypedArrayKinds.h"
 #include "AllowMacroScratchRegisterUsage.h"
+#include "OrderingAssembler.h"
 #include "ThreadSynchronization.h"
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -25,6 +26,16 @@ namespace JSC { namespace AOT { namespace Typed {
 void RuntimeIntrinsicEmitter::generateBeginHold(const ValueContext&) { SynchronizationEmitter(generator()).generateBeginHold(); }
 void RuntimeIntrinsicEmitter::generateAcquireLock(const ValueContext& value) { SynchronizationEmitter(generator()).generateAcquireLock(value); }
 void RuntimeIntrinsicEmitter::generateEndHold(const ValueContext&) { SynchronizationEmitter(generator()).generateEndHold(); }
+
+void RuntimeIntrinsicEmitter::generateLockForLibrary(const ValueContext& value)
+{
+    callVoidOperation(value, RuntimeOperation::LockForLibrary, { boxedOperand(value, value->valueOperand()) });
+}
+
+void RuntimeIntrinsicEmitter::generateUnlockForLibrary(const ValueContext& value)
+{
+    callWithoutSite<Condition>(RuntimeOperation::UnlockForLibrary, { boxedOperand(value, value->valueOperand()) });
+}
 
 namespace SynchronizationCode {
 
@@ -46,15 +57,17 @@ static void load(CCallHelpers& jit, Address place, unsigned width, GPRReg result
 }
 
 #if CPU(ARM64)
-// Stores unless a value is expected and another is found.
-static void exchange(CCallHelpers& jit, Address place, unsigned width, GPRReg expected, GPRReg stored, GPRReg found, GPRReg status, JumpList& differs)
+static void exchange(CCallHelpers& jit, Address place, unsigned width, GPRReg stored, GPRReg found, GPRReg status)
 {
-    CCallHelpers::Label retry = jit.label();
-    width == 8 ? jit.loadLinkAcq64(place, found) : jit.loadLinkAcq8(place, found);
-    if (expected != InvalidGPRReg)
-        differs.append(jit.branch64(CCallHelpers::NotEqual, found, expected));
-    width == 8 ? jit.storeCondRel64(stored, place, status) : jit.storeCondRel8(stored, place, status);
-    jit.branchTest32(CCallHelpers::NonZero, status).linkTo(retry, &jit);
+    place = Ordering::withoutOffset(jit, place);
+    Ordering::withLSEOrElse(jit, status, [&] {
+        width == 8 ? jit.atomicXchg64(stored, place, found) : jit.atomicXchg8(stored, place, found);
+    }, [&] {
+        CCallHelpers::Label retry = jit.label();
+        width == 8 ? jit.loadLinkAcq64(place, found) : jit.loadLinkAcq8(place, found);
+        width == 8 ? jit.storeCondRel64(stored, place, status) : jit.storeCondRel8(stored, place, status);
+        jit.branchTest32(CCallHelpers::NonZero, status).linkTo(retry, &jit);
+    });
 }
 #endif
 
@@ -119,30 +132,31 @@ LValue SynchronizationEmitter::atomicLoad(CellPointer cell, ptrdiff_t offset, un
 
 LValue SynchronizationEmitter::atomicExchange(CellPointer cell, ptrdiff_t offset, unsigned width, LValue stored)
 {
-    return sequence({ cell.value(), stored }, nullptr, !isX86_64(), [=](CCallHelpers& jit, const Machine::PatchParameters& params, [[maybe_unused]] CCallHelpers::JumpList& none) {
+    return sequence({ cell.value(), stored }, nullptr, !isX86_64(), [=](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList&) {
         CCallHelpers::Address place(params[1].gpr(), offset);
         GPRReg result = params[0].gpr();
 #if CPU(X86_64)
         jit.move(params[2].gpr(), result);
         width == 8 ? jit.atomicXchg64(result, place) : jit.atomicXchg8(result, place);
 #else
-        SynchronizationCode::exchange(jit, place, width, InvalidGPRReg, params[2].gpr(), result, params.gpScratch(0), none);
+        SynchronizationCode::exchange(jit, place, width, params[2].gpr(), result, params.gpScratch(0));
 #endif
     });
 }
 
 void SynchronizationEmitter::compareAndSwapOrElse(CellPointer cell, ptrdiff_t offset, unsigned width, LValue expected, LValue stored, LBasicBlock otherwise)
 {
-    sequence({ cell.value(), expected, stored }, otherwise, isX86_64() ? needsAccumulator : 1, [=](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& differs) {
+    sequence({ cell.value(), expected, stored }, otherwise, isX86_64() ? needsAccumulator : 0, [=](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& differs) {
         CCallHelpers::Address place(params[1].gpr(), offset);
-        GPRReg found = params[0].gpr();
+        GPRReg expected = params[2].gpr();
         GPRReg next = params[3].gpr();
-#if CPU(X86_64)
         constexpr auto fails = CCallHelpers::Failure;
-        jit.move(params[2].gpr(), found);
+#if CPU(X86_64)
+        GPRReg found = params[0].gpr();
+        jit.move(expected, found);
         differs.append(width == 8 ? jit.branchAtomicStrongCAS64(fails, found, next, place) : jit.branchAtomicStrongCAS8(fails, found, next, place));
 #else
-        SynchronizationCode::exchange(jit, place, width, params[2].gpr(), next, found, params.gpScratch(0), differs);
+        differs.append(width == 8 ? Ordering::branchCompareAndSwap<64>(jit, fails, expected, next, place) : Ordering::branchCompareAndSwap<8>(jit, fails, expected, next, place));
 #endif
     });
 }
@@ -413,6 +427,8 @@ bool SynchronizationEmitter::tryGenerateCall(const ValueContext& value)
     if (overload.mode != BuiltinCallMode::Call)
         return false;
 
+    if (builtin == Builtins::PrivateGlobalsAsyncContextOfThisThread)
+        return finishWith(boxCell(CellPointer(loadImmutablePointer(AOT_INSTANCE_OFFSET(thread.asyncContextData)).value())));
     const bool waits = builtin == Builtins::ConditionPrototypeWait;
     if ((waits || builtin == Builtins::ConditionPrototypeNotify || builtin == Builtins::ConditionPrototypeNotifyAll) && receiver && arguments.size() == waits) {
         const bool isProven = isInstanceOf(receiver, BuiltinClasses::Condition) && (!waits || isInstanceOf(arguments[0], BuiltinClasses::Lock));

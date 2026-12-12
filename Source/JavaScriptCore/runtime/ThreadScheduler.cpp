@@ -15,6 +15,7 @@
 #include "ThreadCarrier.h"
 #include "ThreadHelpers.h"
 #include "TopExceptionScope.h"
+#include <wtf/ParkingLot.h>
 #include <wtf/RunLoop.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -352,16 +353,84 @@ bool ThreadScheduler::actsForOwner(VM& vm, uint64_t owner)
     return mayRunCallbacksOfOthers || owner == currentOwnerOfVM(vm);
 }
 
-bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& function)
+bool ThreadScheduler::mayLetOtherThreadsRunHere(VM& vm)
+{
+    return hasOtherThreads(vm) && ThreadCarrier::of(vm).mayBeInterruptedHere();
+}
+
+bool ThreadScheduler::Lane::tryRun(Function<void()>&& function, MonotonicTime& busySince, size_t& length)
+{
+    Locker locker { m_lock };
+    if (m_start) {
+        busySince = m_start;
+        length = m_functions.size();
+        m_functions.append(WTF::move(function));
+        return true;
+    }
+    bool didStart = ThreadHelpers::tryRun([this, next = WTF::move(function)]() mutable {
+        while (next) {
+            std::exchange(next, nullptr)();
+            Locker locker { m_lock };
+            if (!m_functions.isEmpty())
+                next = m_functions.takeFirst();
+            m_start = next ? MonotonicTime::now() : MonotonicTime();
+        }
+    });
+    if (didStart)
+        m_start = busySince;
+    return didStart;
+}
+
+bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& function, Seconds patience, Lane* lane)
 {
     ThreadCarrier& carrier = ThreadCarrier::of(vm);
     ThreadCarrier::PinScope pin { vm };
-    bool didStart = ThreadHelpers::tryRun([&function, &parker = ThreadParker::current(vm), group = Ref { *vm.group() }] {
-        function();
-        parker.unpark(nullptr);
-    });
-    if (!didStart)
+    enum class Caller : uint8_t { Spins, Sleeps, Parks, MayReturn };
+    Atomic<Caller> caller { patience ? Caller::Spins : Caller::Parks };
+    MonotonicTime start = MonotonicTime::now();
+    // In a burst of brief calls, waking the helper and then the caller would take most of the time.
+    bool spins = patience && start < carrier.endOfLastBriefCall + ThreadHelpers::longestSpin && start >= carrier.timeToSpinForHelperAgain;
+    Function<void()> call = [&function, caller = &caller, spins, lane, &member = *vm.groupMember(), &parker = ThreadParker::current(vm), group = Ref { *vm.group() }] {
+        if (!lane || !member.isTerminated.load())
+            function();
+        Caller was = caller->exchange(Caller::MayReturn);
+        if (was == Caller::Parks)
+            parker.unpark(nullptr);
+        else if (was == Caller::Sleeps)
+            ParkingLot::unparkAll(caller);
+        else if (spins)
+            ThreadHelpers::expectNextFunctionSoon();
+    };
+    MonotonicTime busySince = start;
+    size_t lengthOfLane = 0;
+    if (!(lane ? lane->tryRun(WTF::move(call), busySince, lengthOfLane) : ThreadHelpers::tryRun(WTF::move(call))))
         return false;
+    if (patience) {
+        auto sleeps = [&] { return caller.load() == Caller::Sleeps; };
+        auto sleepUntil = [&](MonotonicTime deadline) {
+            while (sleeps() && MonotonicTime::now() < deadline)
+                ParkingLot::parkConditionally(&caller, sleeps, [] { }, deadline);
+        };
+        BlockingScope::run(WhileBlocked::ChangeAnything, [&] {
+            while (spins && caller.load() == Caller::Spins && MonotonicTime::now() < start + ThreadHelpers::longestSpin)
+                spinLoopPause(1);
+            if (caller.compareExchangeStrong(Caller::Spins, Caller::Sleeps) != Caller::Spins)
+                return;
+            // The helper may have no core.
+            if (spins)
+                carrier.timeToSpinForHelperAgain = start + ThreadHelpers::longestSpin * 20;
+            sleepUntil(busySince + patience);
+        });
+        // Each Thread in a lane keeps a stack. Behind a full one, a carrier does not park just to start yet another Thread.
+        constexpr size_t lengthOfFullLane = 4096;
+        auto keepsCarrier = [&] { return carrier.holdsForeignLock() || (lengthOfLane >= lengthOfFullLane && ThreadParker::shouldSpin(vm)); };
+        while (sleeps() && MonotonicTime::now() < start + ThreadCarrier::patienceWithForeignLock && keepsCarrier())
+            BlockingScope::run(WhileBlocked::ChangeAnything, [&] { sleepUntil(MonotonicTime::now() + patience); });
+        if (caller.compareExchangeStrong(Caller::Sleeps, Caller::Parks) == Caller::MayReturn) {
+            carrier.endOfLastBriefCall = MonotonicTime::now();
+            return true;
+        }
+    }
     ++carrier.numberOfOpenWaits;
     carrier.waitForUnpark();
     --carrier.numberOfOpenWaits;
@@ -438,6 +507,11 @@ void ThreadScheduler::willPrintFatalError([[maybe_unused]] VM& vm)
     // A thread that is stuck in a system call must not hide the error.
     outlasts(5_s);
 #endif
+}
+
+bool ThreadScheduler::isTerminatingThreads() const
+{
+    return m_pool->isTerminating();
 }
 
 void ThreadScheduler::terminateThreads()
