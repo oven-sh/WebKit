@@ -892,15 +892,14 @@ bool RowLoopFinder::dependsOnCounter(ValueID value, unsigned depth) const
         return true;
     if (!isInLoop(value) || value == m_found.innerCounter || (m_found.nested && (value == m_found.nested->counter || value == m_found.nested->innerCounter)))
         return false;
-    if (opcodeOf(value) == Opcode::Parameter) {
-        for (std::span<const Step> steps : { m_found.stepsBefore.span(), m_found.stepsAfter.span(), m_found.stepsInFront.span(), m_found.stepsWithSum.span() }) {
-            for (const Step& named : steps) {
-                if (named.kind == Step::Kind::Name && named.value == value)
-                    return dependsOnCounter(named.source, depth + 1);
-            }
+    for (std::span<const Step> steps : { m_found.stepsBefore.span(), m_found.stepsAfter.span(), m_found.stepsInFront.span(), m_found.stepsWithSum.span() }) {
+        for (const Step& named : steps) {
+            if (named.kind == Step::Kind::Name && named.value == value)
+                return dependsOnCounter(named.source, depth + 1);
         }
-        return true;
     }
+    if (opcodeOf(value) == Opcode::Parameter)
+        return true;
     return std::ranges::any_of(at(value).operands(), [&](ValueID operand) { return dependsOnCounter(operand, depth + 1); });
 }
 
@@ -1016,18 +1015,6 @@ bool RowLoopFinder::findOrderOfSteps()
         for (const Step& step : m_found.stepsAfter) {
             if (!isUntouchedByStores(step) || dependsOnCounter(step.kind == Step::Kind::Name ? step.source : step.value))
                 return false;
-        }
-    }
-    if (!m_isNest && !m_outer && !m_found.nested) {
-        Vector<ValueID, 32> found { m_found.counter };
-        auto isFoundInFront = [&](ValueID value) { return !value || !isInLoop(value) || found.contains(value); };
-        for (const Step& step : independent) {
-            bool findsWhatItReads = step.kind == Step::Kind::Name ? isFoundInFront(step.source)
-                : step.kind == Step::Kind::Test ? isFoundInFront(step.value)
-                : std::ranges::all_of(at(step.value).operands(), isFoundInFront);
-            if (!findsWhatItReads)
-                return false;
-            found.append(step.value);
         }
     }
     m_found.stepsInFront.appendRange(independent.begin(), independent.end());
