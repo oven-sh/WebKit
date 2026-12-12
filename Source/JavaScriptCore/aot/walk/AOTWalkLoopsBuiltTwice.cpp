@@ -1697,7 +1697,7 @@ static TypeID numberSpeculatedInIteration(Walker& walker, ValueID operand)
 {
     const BodyIndex& index = walker.currentBodyIndex();
     ValueID read = index.stripCasts(operand);
-    if (usesSpeakForInt32(walker, operand))
+    if (usesSpeakForInt32(walker, operand, TruncatedSum::SaysNothing))
         return TypeTable::int32;
     if (!read || index.isParameter(read) || index.opcodeOf(read) != Opcode::PropGet)
         return TypeTable::number;
@@ -1823,7 +1823,7 @@ void Walker::proveWhatLooksCountOnAt(const BodyValue& operation)
             count(StatisticID::NamesReadOutsideFields);
             return;
         }
-        if (operators.contains(operation.opcode()) && m_types.at(expected).isNumber() && !m_types.at(expected).isInteger() && (readsNameSteppedInLoop(operand) || usesSpeakForInt32(*this, operand)))
+        if (operators.contains(operation.opcode()) && m_types.at(expected).isNumber() && !m_types.at(expected).isInteger() && (readsNameSteppedInLoop(operand) || usesSpeakForInt32(*this, operand, TruncatedSum::SaysNothing)))
             expected = TypeTable::int32;
         if (!guessAtCalleeAsksForBuiltinWhereItFails(*this, operation, operand) && (operand != operation.operand(0) || !rowIsToldApartFromViewsInTurn(*this, operation, expected)))
             wanted.append({ operand, expected });

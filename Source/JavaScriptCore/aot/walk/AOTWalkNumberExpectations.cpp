@@ -270,7 +270,7 @@ static bool rowsTakeArgumentAsPositionInNumberExpectations(Walker& walker, const
     return someRowTakesIt;
 }
 
-bool usesSpeakForInt32(Walker& walker, ValueID input)
+bool usesSpeakForInt32(Walker& walker, ValueID input, TruncatedSum truncatedSum)
 {
     const BodyIndex& index = walker.currentBodyIndex();
     NamesInNumberExpectations names { input };
@@ -295,7 +295,7 @@ bool usesSpeakForInt32(Walker& walker, ValueID input)
             Opcode opcode = user.opcode();
             if (allBitwiseOperators.contains(opcode)) {
                 bool isTruncation = operatorsWithZeroAsIdentityInNumberExpectations.contains(opcode) && isWrittenZeroInNumberExpectations(index, user.operand(1 - mention.operandIndex));
-                speaksForInt32 |= nameIsSum || !isTruncation;
+                speaksForInt32 |= !isTruncation || (nameIsSum && truncatedSum == TruncatedSum::SpeaksForInt32);
             } else if (opcodesThatStateTypes.contains(opcode) && !mention.operandIndex)
                 follow(mention.user, nameIsSum);
             else if (sumsFollowedInNumberExpectations.contains(opcode))
