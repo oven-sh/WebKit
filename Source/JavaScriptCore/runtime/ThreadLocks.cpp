@@ -16,12 +16,10 @@
 #include "ThreadCarrier.h"
 #include "ThreadPlatform.h"
 #include "VMGroup.h"
-#include <cerrno>
 #include <thread>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/DoublyLinkedList.h>
 #include <wtf/NeverDestroyed.h>
-#include <wtf/SetForScope.h>
 #include <wtf/ThreadSpecific.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -341,7 +339,7 @@ class ConditionOfOneWaiter {
 public:
     void waitFor(Lock& lock, Seconds timeout) WTF_REQUIRES_LOCK(lock)
     {
-        SetForScope keepErrno { errno, 0 };
+        ThreadPlatform::KeepLastErrorScope keepLastError;
         m_isNotified.store(0);
         lock.unlock();
         m_isNotified.sleepIf(0, timeout);
@@ -604,6 +602,8 @@ private:
     enum class WayOut : uint8_t {
         ReadFromHolderOfCells,
         Read,
+        // Not on a par with a cell: its holder may be about to note down what it has read of the cell that the reader has changed.
+        ReadState,
         BackOffFromCells,
         BorrowGroupLockAtChangeOfCell,
         BorrowStateAtGroupLock,
@@ -629,7 +629,7 @@ private:
     {
         // What is locked inside a lock of the engine is not up to whoever locked the cell around it.
         if (waiter.kind == Kind::SharedCell || waiter.isCollector)
-            return areAllOfCells(blocker.entries) ? WayOut::ReadFromHolderOfCells : WayOut::Read;
+            return areAllOfCells(blocker.entries) ? WayOut::ReadFromHolderOfCells : waiter.entry.isOfCell || waiter.isCollector ? WayOut::Read : WayOut::ReadState;
         if (waiter.kind == Kind::Group) {
             if (blocker.wantsToChangeCell())
                 return WayOut::BorrowGroupLockAtChangeOfCell;
@@ -1377,7 +1377,9 @@ bool LoopHolds::letOtherThreadsRun(VM& vm)
     uint64_t numberOfStops = s_numberOfStopsForAnyChange.load();
     releaseAll();
 
+    ++m_numberOfPreemptedLoops;
     ThreadCarrier::preemptIfRequested(vm);
+    --m_numberOfPreemptedLoops;
 
     bool isUnchanged = numberOfStops == s_numberOfStopsForAnyChange.load();
     for (unsigned i = 0; i < numberOfSlots && isUnchanged; ++i) {

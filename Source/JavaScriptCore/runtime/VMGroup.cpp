@@ -596,6 +596,7 @@ auto VMGroup::waitFor(const Members& members, uint8_t wanted, Seconds patience) 
             late.removeLast();
     }
 
+    ThreadPlatform::KeepLastErrorScope keepLastError;
     MonotonicTime deadline = MonotonicTime::now() + patience;
     while (!late.isEmpty()) {
         VMGroupMember* member = late.last();
@@ -1115,6 +1116,7 @@ bool VMGroup::reportAllocation(VM& vm)
 
 void VMGroup::waitForEndOfCollection(unsigned numberOfCollections, Seconds timeout)
 {
+    ThreadPlatform::KeepLastErrorScope keepLastError;
     ParkingLot::parkConditionally(&m_numberOfCollections, [&] {
         return m_numberOfCollections.load() == numberOfCollections;
     }, [] { }, MonotonicTime::now() + timeout);
