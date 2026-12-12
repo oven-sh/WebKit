@@ -1070,6 +1070,23 @@ static void sortBucketSort(std::span<SortEntry> entries, std::span<SortEntry> sc
     }
 }
 
+static ALWAYS_INLINE std::span<EncodedJSValue> sortWithCachedCall(JSGlobalObject* globalObject, std::span<EncodedJSValue> compacted, std::span<EncodedJSValue> workingSet, JSObject* comparator, const CallData& callData)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    CachedCall cachedCall = CachedCall::create(globalObject, comparator, callData, 2);
+    RETURN_IF_EXCEPTION(scope, compacted);
+    RELEASE_AND_RETURN(scope, (arrayStableSort<MergeStrategy::Galloping>(vm, compacted, workingSet, [&](auto left, auto right) ALWAYS_INLINE_LAMBDA {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+
+        JSValue jsResult = cachedCall.callWithArguments(globalObject, jsUndefined(), JSValue::decode(left), JSValue::decode(right));
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, false);
+
+        RELEASE_AND_RETURN(scope, coerceComparatorResultToBoolean(globalObject, jsResult));
+    })));
+}
+
 static ALWAYS_INLINE std::span<EncodedJSValue> sortStableSort(JSGlobalObject* globalObject, std::span<EncodedJSValue> compacted, std::span<EncodedJSValue> workingSet, JSObject* comparator)
 {
     VM& vm = globalObject->vm();
@@ -1078,18 +1095,8 @@ static ALWAYS_INLINE std::span<EncodedJSValue> sortStableSort(JSGlobalObject* gl
     auto callData = JSC::getCallDataInline(comparator);
     ASSERT(callData.type != CallData::Type::None);
 
-    if (CachedCall::supports(callData)) [[likely]] {
-        CachedCall cachedCall = CachedCall::create(globalObject, comparator, callData, 2);
-        RETURN_IF_EXCEPTION(scope, compacted);
-        RELEASE_AND_RETURN(scope, (arrayStableSort<MergeStrategy::Galloping>(vm, compacted, workingSet, [&](auto left, auto right) ALWAYS_INLINE_LAMBDA {
-            auto scope = DECLARE_THROW_SCOPE(vm);
-
-            JSValue jsResult = cachedCall.callWithArguments(globalObject, jsUndefined(), JSValue::decode(left), JSValue::decode(right));
-            RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, false);
-
-            RELEASE_AND_RETURN(scope, coerceComparatorResultToBoolean(globalObject, jsResult));
-        })));
-    }
+    if (CachedCall::supports(callData)) [[likely]]
+        RELEASE_AND_RETURN(scope, JSC_CALL_WITH_COPY_FOR_THREADS(sortWithCachedCall, globalObject, compacted, workingSet, comparator, std::cref(callData)));
 
     RELEASE_AND_RETURN(scope, (arrayStableSort<MergeStrategy::Galloping>(vm, compacted, workingSet, [&](auto left, auto right) ALWAYS_INLINE_LAMBDA {
         auto scope = DECLARE_THROW_SCOPE(vm);

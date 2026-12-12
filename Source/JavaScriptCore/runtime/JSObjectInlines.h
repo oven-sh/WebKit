@@ -137,7 +137,7 @@ inline void JSObject::nukeStructureAndSetButterfly(VM& vm, StructureID oldStruct
     butterflyRef().set(vm, this, butterfly);
 }
 
-inline JSValue JSObject::get(JSGlobalObject* globalObject, PropertyName propertyName) const
+ALWAYS_INLINE JSValue JSObject::getImpl(JSGlobalObject* globalObject, PropertyName propertyName) const
 {
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -151,6 +151,11 @@ inline JSValue JSObject::get(JSGlobalObject* globalObject, PropertyName property
         RELEASE_AND_RETURN(scope, slot.getValue(globalObject, propertyName));
 
     return jsUndefined();
+}
+
+inline JSValue JSObject::get(JSGlobalObject* globalObject, PropertyName propertyName) const
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(getImpl, globalObject, propertyName);
 }
 
 inline JSValue JSObject::get(JSGlobalObject* globalObject, unsigned propertyName) const
