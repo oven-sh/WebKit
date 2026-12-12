@@ -376,6 +376,7 @@ void review(Instance* instance)
     const uintptr_t cellAndUse = words.cellAndUseToReview;
     JSCell* cell = std::bit_cast<JSCell*>(cellAndUse & ~static_cast<uintptr_t>(7));
     Use use = static_cast<Use>(cellAndUse & 7);
+    ASSERT(s_wordsOfThread->tag == NoTag || s_carriers[s_wordsOfThread->tag].vm == instance->vm);
     s_wordsOfThread = &words;
     if (words.locksUntilReview < 0 && words.tag != NoTag) {
         setAgainIfPaid(s_carriers[words.tag].ownersAreAlone);
@@ -453,6 +454,8 @@ void didCreateInstance(Instance& instance)
     words.tag = NoTag;
     words.processorHasLSE = isARM64_LSE();
     words.loopHolds = &LoopHolds::take();
+    static_assert(sizeof(Carrier) == 1 << OwnershipWords::shiftOfQuietOwners);
+    words.quietOwners = &s_carriers[0].ownersAreAlone.isQuiet;
     Carrier withoutTag;
     withoutTag.instance = &instance;
     updateWords(withoutTag);

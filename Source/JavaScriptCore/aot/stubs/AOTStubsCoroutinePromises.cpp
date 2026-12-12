@@ -295,12 +295,14 @@ void emitQueueResolutionWithPromise(StubAssembler& jit, GPRReg promise, GPRReg r
     emitPublishJob(jit, InternalMicrotask::PromiseResolveThenableJobFast, JSPromise::Status::Pending, job);
 }
 
-// Whoever sees that a promise is settled reads its value without the lock.
-static void emitStoreSettlementValue(StubAssembler& jit, GPRReg promise, GPRReg value)
+// Whoever sees that a promise is fulfilled goes on without the lock, so all that this thread has loaded and stored has to come first.
+static void emitStoreSettledStatus(StubAssembler& jit, GPRReg promise, GPRReg packed)
 {
-    jit.store64(value, Address(promise, JSPromise::offsetOfSlot()));
+    const Address place(promise, JSPromise::offsetOfPacked());
     if (jit.options().sharesPromises)
-        jit.storeFence();
+        Ordering::storeRelease64(jit, packed, place);
+    else
+        jit.store64(packed, place);
 }
 
 static void emitFulfillPromiseWithoutBarrier(StubAssembler& jit, GPRReg promise, GPRReg value, GPRReg other, const JobRegisters& job, JumpList& mayBeThenable, JumpList& needsEngine)
@@ -315,8 +317,8 @@ static void emitFulfillPromiseWithoutBarrier(StubAssembler& jit, GPRReg promise,
 
     auto settle = [&] {
         jit.move(TrustedImm64(static_cast<int64_t>(promiseIsHandledBits | fulfilledBits)), word);
-        emitStoreSettlementValue(jit, promise, value);
-        jit.store64(word, Address(promise, JSPromise::offsetOfPacked()));
+        jit.store64(value, Address(promise, JSPromise::offsetOfSlot()));
+        emitStoreSettledStatus(jit, promise, word);
     };
 
     emitBranchIfMayBeThenable(jit, value, word, other, mayBeThenable);
@@ -325,8 +327,8 @@ static void emitFulfillPromiseWithoutBarrier(StubAssembler& jit, GPRReg promise,
     jit.move(TrustedImm64(static_cast<int64_t>(~pendingPromiseWithoutReactionBits)), other);
     Jump hasReaction = jit.branchTest64(CCallHelpers::NonZero, word, other);
     jit.or64(TrustedImm64(static_cast<int64_t>(fulfilledBits)), word);
-    emitStoreSettlementValue(jit, promise, value);
-    jit.store64(word, Address(promise, JSPromise::offsetOfPacked()));
+    jit.store64(value, Address(promise, JSPromise::offsetOfSlot()));
+    emitStoreSettledStatus(jit, promise, word);
     JumpList isFulfilled;
     isFulfilled.append(jit.jump());
 
@@ -748,9 +750,9 @@ static void emitReturnAsyncResult(StubAssembler& jit, std::optional<RegistersSav
     jit.load64(Address(promise, JSPromise::offsetOfPacked()), scratch);
     Jump isTouched = jit.branchTest64(CCallHelpers::NonZero, scratch);
     branchIfMayBeThenable(locked.failures());
-    emitStoreSettlementValue(jit, promise, value);
+    jit.store64(value, Address(promise, JSPromise::offsetOfSlot()));
     jit.move(TrustedImm64(static_cast<int64_t>(fulfilledPromiseBits)), scratch);
-    jit.store64(scratch, Address(promise, JSPromise::offsetOfPacked()));
+    emitStoreSettledStatus(jit, promise, scratch);
     Label isFulfilled = jit.label();
     locked.unlock();
     jit.move(promise, result);
@@ -778,9 +780,9 @@ static void emitReturnAsyncResult(StubAssembler& jit, std::optional<RegistersSav
         jit.load32(Address(waiter, JSCell::structureIDOffset()), scratch);
         locked.failures().append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.savedFrameHeader))));
         emitHandOverToWaiter(jit, waiter, value, job, locked.failures(), loadAsyncContext, [&] {
-            emitStoreSettlementValue(jit, promise, value);
+            jit.store64(value, Address(promise, JSPromise::offsetOfSlot()));
             jit.move(TrustedImm64(static_cast<int64_t>(fulfilledPromiseBits | promiseIsHandledBits)), scratch);
-            jit.store64(scratch, Address(promise, JSPromise::offsetOfPacked()));
+            emitStoreSettledStatus(jit, promise, scratch);
         });
         jit.jump().linkTo(isFulfilled, &jit);
     };
