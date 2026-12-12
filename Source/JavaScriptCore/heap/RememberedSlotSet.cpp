@@ -67,7 +67,7 @@ void RememberedSlotSet::didMoveAndGrowTable(std::span<const uint8_t> table)
     memset(m_cards + previousNumberOfCards, neverWrittenCard, m_numberOfCards - previousNumberOfCards);
 }
 
-void RememberedSlotSet::recordAll()
+NEVER_INLINE void RememberedSlotSet::recordAll()
 {
     m_listsEveryWrittenCard = false;
     if (m_regionShift == shiftOfSingleRegion) {

@@ -501,22 +501,22 @@ Ref<Value> Value::null()
     return adoptRef(*new Value);
 }
 
-Ref<Value> Value::create(bool value)
+NEVER_INLINE Ref<Value> Value::create(bool value)
 {
     return adoptRef(*new Value(value));
 }
 
-Ref<Value> Value::create(int value)
+NEVER_INLINE Ref<Value> Value::create(int value)
 {
     return adoptRef(*new Value(value));
 }
 
-Ref<Value> Value::create(double value)
+NEVER_INLINE Ref<Value> Value::create(double value)
 {
     return adoptRef(*new Value(value));
 }
 
-Ref<Value> Value::create(const String& value)
+NEVER_INLINE Ref<Value> Value::create(const String& value)
 {
     return adoptRef(*new Value(value));
 }
@@ -862,12 +862,12 @@ void ArrayBase::setArray(size_t index, Ref<ArrayBase>&& value)
     setValue(index, WTF::move(value));
 }
 
-Ref<Object> Object::create()
+NEVER_INLINE Ref<Object> Object::create()
 {
     return adoptRef(*new Object);
 }
 
-Ref<Array> Array::create()
+NEVER_INLINE Ref<Array> Array::create()
 {
     return adoptRef(*new Array);
 }

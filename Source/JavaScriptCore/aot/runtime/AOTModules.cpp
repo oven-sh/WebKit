@@ -346,6 +346,14 @@ JSModuleLoader* Modules::loader() const
     return m_instance.globalObject->moduleLoader();
 }
 
+NEVER_INLINE bool Modules::isLinkedImplicitly(ModuleID module) const
+{
+    const ModuleData& moduleData = data(module);
+    if (!moduleData.needsLink() || (m_entryPointIsLinked && moduleData.isLinkedWithEntryPoint() && !m_modulesLinkedAfterEntryPoint.get(module.index())))
+        return true;
+    return moduleData.onlyPassesLinkOn() && isLinkedWithLeader(module);
+}
+
 ModuleStatus Modules::statusInRecord(ModuleID module) const
 {
     ModuleRecord* record = m_records.get(module);

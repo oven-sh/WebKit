@@ -2386,6 +2386,7 @@ private:
     void setStoredStatus(ModuleID, StoredModuleStatus);
     void unsettleForLinks(ModuleID);
     ModuleStatus statusInRecord(ModuleID) const;
+    bool isLinkedImplicitly(ModuleID) const;
     void setStatus(ModuleID, ModuleStatus);
     void setFailed(ModuleID, JSValue error);
     ModuleRecord* ensureRecordWithoutStatus(ModuleID);
@@ -4363,12 +4364,8 @@ ALWAYS_INLINE ModuleStatus Modules::status(ModuleID module) const
 {
     RELEASE_ASSERT(module.index() < m_storedStatuses.size());
     switch (static_cast<StoredModuleStatus>(std::min(m_storedStatuses[module.index()], static_cast<uint8_t>(StoredModuleStatus::Evaluating)))) {
-    case StoredModuleStatus::Unlinked: {
-        const ModuleData& moduleData = data(module);
-        if (!moduleData.needsLink() || (m_entryPointIsLinked && moduleData.isLinkedWithEntryPoint() && !m_modulesLinkedAfterEntryPoint.get(module.index())))
-            return ModuleStatus::Linked;
-        return moduleData.onlyPassesLinkOn() && isLinkedWithLeader(module) ? ModuleStatus::Linked : ModuleStatus::Unlinked;
-    }
+    case StoredModuleStatus::Unlinked:
+        return isLinkedImplicitly(module) ? ModuleStatus::Linked : ModuleStatus::Unlinked;
     case StoredModuleStatus::Linked:
         return ModuleStatus::Linked;
     case StoredModuleStatus::Evaluating:
