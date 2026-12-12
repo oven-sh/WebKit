@@ -27,6 +27,11 @@ enum class MarkedObjects : uint8_t {
     PassAlone,
 };
 
+struct SetsThatMayLeaveSlots {
+    HashMap<LayoutSetID, bool> forAnyField;
+    HashMap<uint64_t, bool, IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> forKey;
+};
+
 struct ShapeTestsKeptAcrossUnits {
     static constexpr unsigned numberOfBits = 10;
     struct Entry {
@@ -37,6 +42,7 @@ struct ShapeTestsKeptAcrossUnits {
     const ShapeTable* table { nullptr };
     std::array<Entry, 1 << numberOfBits> entries;
     HashMap<LayoutSetID, bool> setsThatMayBearMark;
+    SetsThatMayLeaveSlots setsThatMayLeaveSlots;
     LayoutSetID setListedLast;
     ShapeTable::ShapeList shapesOfSetListedLast;
 };
@@ -49,6 +55,8 @@ public:
     Word32 shapeWordWithMarkOf(CellPointer);
     Word32 shapeWordOf(CellPointer, LayoutSetID possible);
     bool mayBearMark(LayoutSetID);
+    bool someFieldMayLeaveSlotUnderLock(LayoutSetID);
+    bool fieldMayLeaveSlotUnderLock(LayoutSetID, PropertyKeyID);
     struct IndexByShape {
         Integer index;
         int32_t offset { 0 };
@@ -105,6 +113,7 @@ private:
     bool m_lastTestIsHeldAgainstEveryShape { false };
     bool m_wordIsAskedForMark { true };
     HashMap<LayoutSetID, bool> m_setsThatMayBearMark;
+    SetsThatMayLeaveSlots m_setsThatMayLeaveSlots;
     HashMap<LayoutSetID, BitSetConstant> m_bitSetConstants;
     HashMap<uint64_t, uint32_t, IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_bitSetsThatHoldEveryKnownShape;
     HashMap<uint64_t, ShapeTest, IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_testsAmongKnownShapes;

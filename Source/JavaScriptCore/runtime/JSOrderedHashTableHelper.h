@@ -353,7 +353,7 @@ public:
         RELEASE_AND_RETURN(scope, copyImpl<>(globalObject, base, capacity));
     }
 
-    NEVER_INLINE static Storage* rehash(JSGlobalObject* globalObject, Storage& base, TableSize newCapacity)
+    ALWAYS_INLINE static Storage* rehash(JSGlobalObject* globalObject, Storage& base, TableSize newCapacity)
     {
         return copyImpl<UpdateDeletedEntries::Yes>(globalObject, base, newCapacity);
     }

@@ -1508,6 +1508,9 @@ void SharedAccessScope::noteStrayAccess(Walker& walker, const Draft& draft, cons
     // No shared access leans on these tests. See didBuild().
     if (walker.m_sharing.ledger->numberOfTestsOfFirstStores || testsOfSharedShapes.contains(draft.opcode) || (draft.opcode == Opcode::HasArrayStorage && effects.writes.isEmpty()))
         return;
+    // The mirror of a name on a function, as in didBuild().
+    if (draft.opcode == Opcode::PutStaticField && !current(walker) && !walker.isUndoingStores())
+        return;
     // A result that is returned field by field has never escaped.
     bool readsSlot = draft.opcode == Opcode::GetSlot || draft.opcode == Opcode::IsSlotFilled;
     if (const ScalarizedResult* result = readsSlot && draft.standsForNoValueOfInput ? walker.plan().conventions().findScalarizedResult(walker.unit().function) : nullptr; result && std::ranges::contains(membersOf(walker.types(), draft.receivers()), result->layout))
