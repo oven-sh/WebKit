@@ -126,6 +126,6 @@ v(HasOwnSharedByValBoxed, InternalEntry, (), NoAxis, 0, 0, AllISAs, NoISA, NoCho
 v(PutSharedById, CalledByCode, (Strict, Sloppy, Define), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PutSharedById)
 v(PutSharedByVal, CalledByCode, (Strict, Sloppy, Define), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PutSharedByVal)
 v(PutSharedForReceiver, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PutSharedForReceiver)
-v(TryPutSharedSlotOrAdd, CalledByCode, (InCell, OutOfLine), FormAxis | CountAxis, 0, 6, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, TryPutSharedSlotOrAdd)
-v(TryCreateSharedSlot, CalledByCode, (), CountAxis, 0, 6, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, TryCreateSharedSlot)
+v(TryPutSharedSlotOrAdd, CalledByCode, (InCell, OutOfLine), FormAxis | CountAxis, 0, 6, AllISAs, NoISA, NoChoice, Never, CallsOnlyBookkeeping, ClobbersOnlyScratch, AsOperation, TryPutSharedSlotOrAdd)
+v(TryCreateSharedSlot, CalledByCode, (), CountAxis, 0, 6, AllISAs, NoISA, NoChoice, Never, CallsOnlyBookkeeping, ClobbersOnlyScratch, AsOperation, TryCreateSharedSlot)
 v(CallForSharedObject, CalledByCode, (DeleteById, DeleteByIdSloppy, DeleteByVal, DeleteByValSloppy, CopyObject, AssignToNewObject, CopyObjectAndDefine, CopyAllDataProperties, CopyDataProperties), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersLikeCall, AsOperation, CallForSharedObject)
