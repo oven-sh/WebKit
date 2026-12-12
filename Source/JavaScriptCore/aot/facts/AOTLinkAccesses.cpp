@@ -2376,7 +2376,7 @@ LinkFlow::ValuesPassed LinkFlow::passNames(FunctionID callee, FunctionID caller,
     {
         Locker locker { m_lockOfCallsInSight };
         NamesPassed& passed = *m_namesPassed.ensure(callee.index(), [] { return makeUniqueWithoutFastMallocCheck<NamesPassed>(); }).iterator->value;
-        if (passed.calls.someNameIsUnknown)
+        if (!isKnown && passed.calls.someNameIsUnknown)
             return ValuesPassed::JoinAtParameters;
         if (answerIsDropped && !passed.valuesAreJoined) {
             valuesPassed = ValuesPassed::StayApart;
@@ -2424,14 +2424,12 @@ bool AccessInLinkAccesses::storesNamesPassedByCalls()
     if (m_access.kind != Kind::Store || m_shared || m_receiver != m_subject || !m_flow.mayStoreUnderParameter(m_function))
         return false;
     const LinkFlow::StoreUnderParameter* store = m_flow.findStoreUnderParameter(m_function, m_record);
-    if (!store || !m_flow.holdsTextsAlone(m_flow.typeAt(m_flow.nodeOf(m_function, m_access.keyNode))))
+    if (!store)
         return false;
     LinkFlow::CallsPassingNames passing = m_flow.callsPassingNamesTo(m_function);
-    if (passing.someNameIsUnknown)
-        return false;
     for (auto [caller, call] : passing.calls)
         storeNamePassedAt(*store, caller, call);
-    return true;
+    return !passing.someNameIsUnknown && m_flow.holdsTextsAlone(m_flow.typeAt(m_flow.nodeOf(m_function, m_access.keyNode)));
 }
 
 void AccessInLinkAccesses::storeNamePassedAt(const LinkFlow::StoreUnderParameter& store, FunctionID caller, uint32_t call)
