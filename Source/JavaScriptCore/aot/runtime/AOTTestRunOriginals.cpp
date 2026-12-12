@@ -1021,9 +1021,12 @@ JSValue Modules::requireOriginalUnderMock(ModuleID module)
         throwException(m_instance.globalObject, scope, host().createAsyncModuleRequiredError(m_instance.globalObject, makeString(m_table.fullPath(module), "?actual"_s)));
         return { };
     }
-    bool wasReleasedSinceMocked = wasOriginalEvaluated(module) && !wasOriginalEvaluatedUnderMock(module) && m_modulesWithPendingMock.get(fileOf(module).index()) && hasInstances(module) && !currentInstance(module) && !ensureLoaded(module).errorOfModuleThatRanBesideMock;
-    if (wasReleasedSinceMocked)
+    bool isInstanceForMock = wasOriginalEvaluatedUnderMock(module) || m_modulesWithPendingMock.get(fileOf(module).index()) || m_modulesWithRunningFactory.get(fileOf(module).index());
+    bool wasReleasedSinceMocked = wasOriginalEvaluated(module) && isInstanceForMock && hasInstances(module) && !currentInstance(module) && !hasIntactOriginal(module) && !ensureLoaded(module).errorOfModuleThatRanBesideMock;
+    if (wasReleasedSinceMocked) {
         m_originalsEvaluatedWhenMocked.clear(module.index());
+        m_originalsEvaluatedUnderMock.clear(module.index());
+    }
     if (!wasOriginalEvaluated(module)) {
         for (const ModuleRequestData& request : m_table.imports(module)) {
             if (request.isDeferred || request.isHoisted)

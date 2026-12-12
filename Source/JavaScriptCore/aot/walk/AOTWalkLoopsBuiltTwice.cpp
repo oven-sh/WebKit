@@ -1697,6 +1697,8 @@ static TypeID numberSpeculatedInIteration(Walker& walker, ValueID operand)
 {
     const BodyIndex& index = walker.currentBodyIndex();
     ValueID read = index.stripCasts(operand);
+    if (usesSpeakForInt32(walker, operand, TruncatedSum::SaysNothing))
+        return TypeTable::int32;
     if (!read || index.isParameter(read) || index.opcodeOf(read) != Opcode::PropGet)
         return TypeTable::number;
     if (index.value(read).isFreeName())
@@ -1821,7 +1823,7 @@ void Walker::proveWhatLooksCountOnAt(const BodyValue& operation)
             count(StatisticID::NamesReadOutsideFields);
             return;
         }
-        if (operators.contains(operation.opcode()) && m_types.at(expected).isNumber() && !m_types.at(expected).isInteger() && readsNameSteppedInLoop(operand))
+        if (operators.contains(operation.opcode()) && m_types.at(expected).isNumber() && !m_types.at(expected).isInteger() && (readsNameSteppedInLoop(operand) || usesSpeakForInt32(*this, operand, TruncatedSum::SaysNothing)))
             expected = TypeTable::int32;
         if (!guessAtCalleeAsksForBuiltinWhereItFails(*this, operation, operand) && (operand != operation.operand(0) || !rowIsToldApartFromViewsInTurn(*this, operation, expected)))
             wanted.append({ operand, expected });
@@ -3767,6 +3769,24 @@ static bool holdsComparisonsOfViewElements(Walker& walker, const BodyIndex& inde
     });
 }
 
+static bool isNumberOrObjectOfNumbers(Walker& walker, TypeID result)
+{
+    TypeArena& types = walker.types();
+    const Type& type = types.at(result);
+    if (type.isNumber())
+        return true;
+    if (!type.isObject() || !type.hasOnlyLayouts())
+        return false;
+    return std::ranges::all_of(membersOf(types, type.layouts), [&](LayoutID member) {
+        uint32_t numberOfFields = walker.program().at(member).fields.size();
+        for (uint32_t field = 0; field < numberOfFields; ++field) {
+            if (!numberRepresentations.contains(representationOf(walker.plan().slot(member, field).representation)))
+                return false;
+        }
+        return numberOfFields > 0;
+    });
+}
+
 static bool passesElementsForNumbers(Walker& walker, const BodyIndex& index, LoopID loop)
 {
     static constexpr uint32_t fewestCalls = 8;
@@ -3788,7 +3808,7 @@ static bool passesElementsForNumbers(Walker& walker, const BodyIndex& index, Loo
             }
             FunctionID callee = passed && (!holder || holder == passed) ? walker.facts().linked().calleeAt(walker.currentFunction(), call.id()) : FunctionID();
             TypeID result = callee ? walker.facts().linked().function(callee).result : TypeID();
-            if (!result || isNeverType(result) || !walker.types().at(result).isNumber())
+            if (!result || isNeverType(result) || !isNumberOrObjectOfNumbers(walker, result))
                 continue;
             holder = passed;
             if (++calls == fewestCalls)
@@ -4081,7 +4101,10 @@ void Walker::noteValuesThatHandlersOutsideLoopRead(BlockID inputHead)
     LoopID loop = index.loopOf(inputHead);
     Frame::DuplicatedValues& listed = frame.ensureDuplicatedValues();
     listed.cleanupsWalkedBesideCopiesOfLoops.removeAllMatching([&](const std::pair<LoopID, BlockID>& walked) {
-        return !frame.loopsBeingVersioned.contains(walked.first);
+        bool isReversionable = std::ranges::any_of(m_reversionableLoops, [&](const auto& reversionable) {
+            return reversionable.first == m_frames.size() - 1 && reversionable.second == walked.first;
+        });
+        return !isReversionable && !frame.loopsBeingVersioned.contains(walked.first);
     });
     listed.valuesBoxedOnEdgesIntoHandlers.removeAllMatching([&](const std::pair<BlockID, ValueID>& boxed) {
         return frame.blocks[boxed.first.index()].isEntered;
@@ -5493,6 +5516,18 @@ static Vector<BlockID, 4> findBlocksLeadingInto(const BodyIndex& index, LoopID l
     return leading;
 }
 
+static bool loopIndexesByElements(const BodyIndex& index, LoopID loop)
+{
+    if (!index.opcodes().contains(Opcode::ElemGet))
+        return false;
+    return std::ranges::any_of(index.membersOf(loop), [&](BlockID member) {
+        return std::ranges::any_of(index.block(member).values(), [&](BodyValue read) {
+            ValueID key = read.opcode() == Opcode::ElemGet ? index.stripCasts(read.propertyOperand()) : ValueID();
+            return key && !index.isParameter(key) && index.opcodeOf(key) == Opcode::ElemGet && !index.hasOneUse(index.stripCasts(read.objectOperand()));
+        });
+    });
+}
+
 bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::span<const Reference> entering)
 {
     if (!m_buysTwoBuilds && !m_isVersioningDryRun)
@@ -5781,11 +5816,18 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         return counter.isCheckedOnBackEdge;
     };
     bool canBackEdgesEnterGeneric = genericVersionHasEntry && steppedAtHead.asTheyEntered.isEmpty();
-    if (canBackEdgesEnterGeneric && counters.containsIf(isCheckedOnBackEdge) && canKeepStringsInBuilders(*this) && !preview.effects.maySuspend) {
-        Vector<GrowingText, 2> texts;
-        findGrowingTexts(*this, inputHead, preview, texts);
-        canBackEdgesEnterGeneric = texts.isEmpty();
-    }
+    std::optional<bool> growsTexts;
+    auto loopGrowsTexts = [&] {
+        if (!growsTexts) {
+            Vector<GrowingText, 2> texts;
+            if (canKeepStringsInBuilders(*this) && !preview.effects.maySuspend)
+                findGrowingTexts(*this, inputHead, preview, texts);
+            growsTexts = !texts.isEmpty();
+        }
+        return *growsTexts;
+    };
+    if (canBackEdgesEnterGeneric && counters.containsIf(isCheckedOnBackEdge) && loopGrowsTexts())
+        canBackEdgesEnterGeneric = false;
     bool sumsAreAskedInFrontAlone = false;
     if (!canBackEdgesEnterGeneric) {
         bool sumsMayStay = genericVersionHasEntry && !steppedAtHead.asTheyEntered.isEmpty();
@@ -5797,6 +5839,17 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             counter.isCheckedOnBackEdge = false;
         }
     }
+    auto guessInt32OfIndex = [&](HoistedCounterCheck& counter) {
+        if (!canBackEdgesEnterGeneric || &index != &currentBodyIndex() || counter.tested != TypeID(TypeTable::number))
+            return;
+        Reference enters = entering[counter.position];
+        if (!enters || !m_types.overlap(typeOf(enters), TypeTable::int32) || !usesSpeakForInt32(*this, index.block(inputHead).parameter(counter.position), TruncatedSum::SaysNothing) || loopGrowsTexts())
+            return;
+        counter.tested = TypeTable::int32;
+        counter.isCheckedOnBackEdge = true;
+    };
+    for (HoistedCounterCheck& counter : counters)
+        guessInt32OfIndex(counter);
     auto isNoSum = [](const HoistedCounterCheck& counter) { return !counter.isSum; };
     bool hasTestInFront = !guesses.isEmpty() || !listsRead.lists.isEmpty() || counters.containsIf(isNoSum) || asksAtHead || unswitches;
     bool storesIntoListsTestedInFront = listsRead.lists.containsIf([](const HoistedArrayGuard& list) {
@@ -6349,8 +6402,10 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             return held && !isNeverType(held) && m_types.at(held).hasOnlyPrimitives(Primitive::Number | Primitive::Undefined) && (m_types.at(held).primitives & Primitive::Undefined);
         };
         bool carriesUndefined = tested == TypeTable::number && mayBeUndefinedOrNumber(typeOf(enters)) && position < preview.typesOfParameters.size() && mayBeUndefinedOrNumber(preview.typesOfParameters[position]);
-        if (tested && !carriesUndefined)
+        if (tested && !carriesUndefined) {
             counters.append({ position, tested });
+            guessInt32OfIndex(counters.last());
+        }
     }
     if (headMayAskLesserOfBoundAndGreatestInt32 && specializedPreview && !loopBoundComparison.relation)
         loopBoundComparison = findLoopBoundComparison(*this, inputHead, turnsThatRunOtherCodeComeRound ? preview.effects : specializedPreview->effects, entering, counters.span());
@@ -6480,6 +6535,8 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     }
     bool otherCopyIgnoresNameGuesses = m_rowHasNameGuess && !m_keepsNameGuesses && !restartsOuter && !otherCopyAsksCountersAlone && !m_ignoresNameGuesses && !unswitches && !shared && genericVersionHasEntry && !m_summaryHasUninlinedCall
         && index.loop(loop).numberOfLoopsWithin == 1 && !loopCarriesValuesOfConsumerRound(inputHead);
+    bool otherCopyChecksKeysOneByOne = !m_checksKeysOneByOne && !restartsOuter && !unswitches && !shared && genericVersionHasEntry && !m_summaryHasUninlinedCall
+        && index.loop(loop).numberOfLoopsWithin == 1 && !loopCarriesValuesOfConsumerRound(inputHead) && loopIndexesByElements(index, loop);
     std::optional<Vector<ValueID, 8>> foundBehindLoop = findValuesOfLoopReadBehindIt(inputHead);
     if (!foundBehindLoop)
         return false;
@@ -7240,7 +7297,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             bind(ValueID(index.numberOfValues() + number), carried[number]);
     };
     if (!sharedEntry && genericVersionHasEntry) {
-        genericVersionEntry = addBlock(otherCopyAsksCountersAlone || findReentry(frameIndex, inputHead) ? BlockFrequency::Unlikely : genericVersionSpeculates || otherCopyIgnoresNameGuesses ? BlockFrequency::Normal : BlockFrequency::Rare);
+        genericVersionEntry = addBlock(otherCopyAsksCountersAlone || findReentry(frameIndex, inputHead) ? BlockFrequency::Unlikely : genericVersionSpeculates || otherCopyIgnoresNameGuesses ? BlockFrequency::Normal : otherCopyChecksKeysOneByOne ? BlockFrequency::Unlikely : BlockFrequency::Rare);
         m_genericVersionEntries.add(genericVersionEntry.index());
         for (size_t index = 0; index < entering.size(); ++index) {
             TypeID type = joinTypes(preview.typesOfParameters[index], ownTypeOf(entering[index]));
@@ -7339,11 +7396,13 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             }
             m_block = { };
             m_state.clear();
-        } else if ((otherCopyAsksCountersAlone || otherCopyIgnoresNameGuesses) && genericVersionEntry) {
-            count(otherCopyAsksCountersAlone ? StatisticID::CounterOnlyFallbackVersionsBuilt : StatisticID::LoopsReversionedWithoutNameGuesses);
+        } else if ((otherCopyAsksCountersAlone || otherCopyIgnoresNameGuesses || otherCopyChecksKeysOneByOne) && genericVersionEntry) {
+            if (otherCopyAsksCountersAlone || otherCopyIgnoresNameGuesses)
+                count(otherCopyAsksCountersAlone ? StatisticID::CounterOnlyFallbackVersionsBuilt : StatisticID::LoopsReversionedWithoutNameGuesses);
             uint32_t versionedLoopCountBefore = m_versionedLoopCount;
             SetForScope asksCountersAlone(m_walksCopyThatAsksCountersAlone, m_walksCopyThatAsksCountersAlone || otherCopyAsksCountersAlone);
             SetForScope ignoresNameGuesses(m_ignoresNameGuesses, m_ignoresNameGuesses || otherCopyIgnoresNameGuesses);
+            SetForScope checksKeysOneByOne(m_checksKeysOneByOne, m_checksKeysOneByOne || otherCopyChecksKeysOneByOne);
             ExpectationsOfFrame expectationsByNames;
             if (otherCopyIgnoresNameGuesses)
                 exchangeExpectations(frameIndex, expectationsByNames);
@@ -7894,7 +7953,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
                 m_state = WTF::move(ownGenericStartState);
             }
         }
-        if (!isUnreachable() && canEnterWith(sharedEntry, entering))
+        if (!isUnreachable() && canEnterWith(sharedEntry, entering) && !lacksWhatIsBelievedAt(sharedEntry))
             enterWithFieldsOfScopes(sharedEntry, entering);
         else if (!isUnreachable()) {
             count(StatisticID::GenericLoopVersionsDuplicated);

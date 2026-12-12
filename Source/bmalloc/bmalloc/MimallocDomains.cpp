@@ -1,5 +1,43 @@
 #include "MimallocDomains.h"
 
+#if BUSE(MIMALLOC) && BOS(WINDOWS) && !BUSE(HARDENED_MALLOC)
+
+#include <chrono>
+#include <thread>
+
+namespace bmalloc {
+
+template<typename Functor>
+BINLINE static void* allocateOrCrash(const Functor& tryAllocate)
+{
+    void* block = tryAllocate();
+    for (unsigned waits = 0; !block && waits < 80; ++waits) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        block = tryAllocate();
+    }
+    RELEASE_BASSERT(block);
+    return block;
+}
+
+void* MimallocDomains::zeroedMalloc(MimallocHeap which, size_t size)
+{
+    return allocateOrCrash([&] { return tryZeroedMalloc(which, size); });
+}
+
+void* MimallocDomains::zeroedMemalign(MimallocHeap which, size_t alignment, size_t size)
+{
+    return allocateOrCrash([&] { return tryZeroedMemalign(which, alignment, size); });
+}
+
+void* MimallocDomains::realloc(MimallocHeap which, void* block, size_t size)
+{
+    return allocateOrCrash([&] { return tryRealloc(which, block, size); });
+}
+
+} // namespace bmalloc
+
+#endif // BUSE(MIMALLOC) && BOS(WINDOWS) && !BUSE(HARDENED_MALLOC)
+
 #if BUSE(HARDENED_MALLOC)
 
 #include "CryptoRandom.h"

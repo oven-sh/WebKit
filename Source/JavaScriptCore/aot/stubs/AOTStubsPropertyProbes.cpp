@@ -1836,12 +1836,14 @@ void findHashedSlot(StubAssembler& jit, SlotAccess access, const HashedProbeRegi
     jit.urshift32(TrustedImm32(HashedSlot::structureHashShift), r.header);
 #if CPU(X86_64)
     auto inEntry = [&](ptrdiff_t offset) { return BaseIndex(r.scratch, r.entry, CCallHelpers::TimesOne, static_cast<int32_t>(offset)); };
-    jit.x86Lea32(BaseIndex(r.header, r.uid, static_cast<CCallHelpers::Scale>(HashedSlot::uidHashShift)), r.entry);
+    jit.x86Lea32(BaseIndex(r.header, r.uid, static_cast<CCallHelpers::Scale>(HashedSlot::uidHashShift), static_cast<int32_t>(HashedSlot::offsetForAccess(access))), r.entry);
     jit.and64(Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.hashedSlotOffsetMask)), r.entry);
     jit.loadPtr(Address(instanceGPR, offsetOfTable), r.scratch);
 #else
     auto inEntry = [&](ptrdiff_t offset) { return Address(r.header, static_cast<int32_t>(offset)); };
     jit.addLeftShift32(r.header, r.uid, TrustedImm32(HashedSlot::uidHashShift), r.entry);
+    if (access != SlotAccess::Read)
+        jit.add32(TrustedImm32(static_cast<int32_t>(HashedSlot::offsetForAccess(access))), r.entry);
     jit.loadPair64(instanceGPR, TrustedImm32(offsetOfTable), r.scratch, r.header);
     jit.and64(r.header, r.entry);
 #endif
