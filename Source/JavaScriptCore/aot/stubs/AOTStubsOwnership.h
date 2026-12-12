@@ -48,7 +48,6 @@ void emitPop(CCallHelpers&, GPRReg array, GPRReg butterfly, GPRReg index, GPRReg
 // As CellLockAssembler::tryLock(), but it enters a section where the tag allows that.
 [[nodiscard]] CCallHelpers::JumpList tryEnterOrLock(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch, Use = Use::Write, CCallHelpers::Label afterChangeOfTag = { });
 void leaveOrUnlock(StubAssembler&, GPRReg cell, GPRReg scratch);
-void leaveOrUnlock(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch);
 
 // In front of a section that has no form with a lock. It is by trying to lock a cell that a stub gives it a tag.
 void askForTag(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch, Use);

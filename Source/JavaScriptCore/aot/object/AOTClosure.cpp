@@ -1198,10 +1198,10 @@ static void replaceHeaderAndWordOfSlimClosure(JSCell* closure, Structure* struct
         auto bytes = std::bit_cast<std::array<uint8_t, sizeof(header)>>(header >> 32 << 32 | structure->id().bits());
         bytes[JSCell::typeInfoTypeOffset()] = structure->typeInfo().type();
         bytes[JSCell::typeInfoFlagsOffset()] = TypeInfo::mergeInlineTypeFlags(structure->typeInfo().inlineTypeFlags(), bytes[JSCell::typeInfoFlagsOffset()]);
-auto both = [](uint64_t header, uint64_t word) { return static_cast<__uint128_t>(word) << 64 | header; };
-isReplaced = __sync_bool_compare_and_swap(std::bit_cast<__uint128_t*>(words), both(header, word), both(std::bit_cast<uint64_t>(bytes), std::bit_cast<uint64_t>(butterfly)));
-header = words[0];
-word = words[1];
+        auto both = [](uint64_t header, uint64_t word) { return static_cast<__uint128_t>(word) << 64 | header; };
+        isReplaced = __sync_bool_compare_and_swap(std::bit_cast<__uint128_t*>(words), both(header, word), both(std::bit_cast<uint64_t>(bytes), std::bit_cast<uint64_t>(butterfly)));
+        header = words[0];
+        word = words[1];
     }
 }
 

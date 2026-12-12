@@ -640,7 +640,6 @@ public:
     {
         if (!isTaken())
             return;
-        RELEASE_ASSERT(Ownership::isOn());
         if (purpose == Purpose::Read) {
             emitLockForReading(jit, thisGPR, scratch, otherScratch, isInUse);
             return;
@@ -2318,7 +2317,7 @@ static BoxedCallForm boxedCallFormOf(TableMethod);
 static bool locksReceiverItself(const BoxedCallHandler& handler)
 {
     static constexpr std::array handlers { emitArrayConcat, emitArrayReverse, emitArraySearch, emitArrayShift, emitArraySlice, emitArraySplice };
-    return Ownership::isOn() && std::ranges::contains(handlers, handler.emit);
+    return std::ranges::contains(handlers, handler.emit);
 }
 
 // Any caller can get to the function itself. Operations and host functions lock their receiver, and most handlers do not.
@@ -2340,14 +2339,14 @@ static void emitBoxedCallHandler(StubAssembler& jit, const BoxedCallHandler& han
         return handler.emit(jit, scratch, callsHostFunction);
     if (handler.emit == emitArrayUnshift) {
         JumpList callsOperation;
-        if (jit.key().count() == 1 && Ownership::isOn())
+        if (jit.key().count() == 1)
             unshiftOntoSharedArrayWithRoom(jit, scratch, callsOperation);
         callsOperation.link(&jit);
         return emitArrayUnshift(jit, scratch, callsHostFunction);
     }
     if (handler.emit == emitArraySort && !jit.options().boxedCallsOutOfReach.get(static_cast<size_t>(handler.form)))
         return emitArraySort(jit, scratch, callsHostFunction);
-    if (handler.calls.data() == arrayPopCalls && !jit.key().count() && Ownership::isOn()) {
+    if (handler.calls.data() == arrayPopCalls && !jit.key().count()) {
         const GPRReg butterfly = jit.reuseScratch(StubRegister::A1);
         const GPRReg index = jit.reuseScratch(StubRegister::A2);
         RELEASE_ASSERT(noOverlap(thisGPR, calleeGPR, scratch, butterfly, index));

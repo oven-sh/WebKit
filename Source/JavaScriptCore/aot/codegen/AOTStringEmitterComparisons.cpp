@@ -362,9 +362,7 @@ Condition StringEmitter::holdsName(CellPointer string)
 
 CellPointer StringEmitter::behindFlagOfName(CellPointer string)
 {
-    if (!hasWeakMemoryOrder || !m_program.usesThreads)
-        return string;
-    return CellPointer(emitter<BarrierEmitter>().dependentOn(loadByte(string, m_heaps.JSCell_typeInfoFlags).value(), string.value()));
+    return emitter<BarrierEmitter>().dependentOn([&] { return loadByte(string, m_heaps.JSCell_typeInfoFlags); }, string);
 }
 
 void StringEmitter::continueUnlessHoldsName(CellPointer string, StringID literal, BranchTargets targets, bool isString)

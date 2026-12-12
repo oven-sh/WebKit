@@ -146,8 +146,6 @@ static void returnElementUnlessHole(StubAssembler& jit, GPRReg header, GPRReg sc
 // Falls through for any other cell. The code does not.
 static void inArrayOfAll(StubAssembler& jit, GPRReg array, GPRReg header, GPRReg butterfly, JumpList& failed, NOESCAPE const Invocable<void(JumpList&)> auto& emit)
 {
-    if (!Ownership::isOn())
-        return;
     JumpList isOther = Ownership::tryEnterArrayOfAll(jit, array, header, butterfly);
     JumpList failedInSection;
     emit(failedInSection);
@@ -198,20 +196,16 @@ static FailedRead returnElement(StubAssembler& jit)
     returnDoubleUnlessHole(jit, isHole);
 
     holdsNoDoubles.link(&jit);
-    if (Ownership::isOn()) {
-        needsLock.append(branchUnlessHeaderIsOwned(jit, header, Int32Shape, ContiguousShape - Int32Shape, result));
-        jit.loadPtr(Address(base, JSObject::butterflyOffset()), result);
-        loadElementOfButterfly(jit, base, index, header, result, needsLock);
-        isHole.append(jit.branchTest64(CCallHelpers::Zero, result));
-        jit.returnToCaller();
-    }
+    needsLock.append(branchUnlessHeaderIsOwned(jit, header, Int32Shape, ContiguousShape - Int32Shape, result));
+    jit.loadPtr(Address(base, JSObject::butterflyOffset()), result);
+    loadElementOfButterfly(jit, base, index, header, result, needsLock);
+    isHole.append(jit.branchTest64(CCallHelpers::Zero, result));
+    jit.returnToCaller();
 
     // It may have been there only while another thread had the lock.
     isHole.link(&jit);
-    if (Ownership::isOn()) {
-        jit.urshift32(header, TrustedImm32(Ownership::tagShift), result);
-        failed.isAbsent.append(jit.branch32(CCallHelpers::Equal, result, AOT_OWNERSHIP_WORD(tag)));
-    }
+    jit.urshift32(header, TrustedImm32(Ownership::tagShift), result);
+    failed.isAbsent.append(jit.branch32(CCallHelpers::Equal, result, AOT_OWNERSHIP_WORD(tag)));
     needsLock.append(jit.jump());
 
     isNotFound.link(&jit);
@@ -490,7 +484,7 @@ static void generatePut(StubAssembler& jit)
     Jump isOutside = jit.branch32(CCallHelpers::AboveOrEqual, registers.index, length);
     storeElement(jit, value, registers, doesNotFit);
     CCallHelpers::Label unlock = jit.label();
-    Ownership::leaveOrUnlock(jit, base, registers.bits, registers.scratch);
+    Ownership::leaveOrUnlock(jit, base, registers.scratch);
     CCallHelpers::Label barrier = jit.label();
     if (onlyTries)
         jit.move(TrustedImm32(1), jit.result());
@@ -507,7 +501,7 @@ static void generatePut(StubAssembler& jit)
     if (!onlyTries)
         retryWithLargerVector(jit, base, registers, hasLock);
     failedWithLock.link(&jit);
-    Ownership::leaveOrUnlock(jit, base, registers.bits, registers.scratch);
+    Ownership::leaveOrUnlock(jit, base, registers.scratch);
     slowPath.append(jit.jump());
 
     // Threads that only overwrite elements share the lock, and so do not write to the header.
@@ -537,16 +531,14 @@ static void generatePut(StubAssembler& jit)
         Jump isCompiledObject = jit.branchIfType(base, CompiledObjectType);
         emitStoreElementOfViewAndReturn(jit, value, registers.butterfly, slowPath);
         isCompiledObject.link(&jit);
-        if (Ownership::isOn()) {
-            Ownership::askForTag(jit, base, registers.bits, registers.scratch, Ownership::Use::Write);
-            Ownership::emitBeginSection(jit, base);
-            JumpList givesUp = Ownership::branchUnlessOwned(jit, Ownership::Owned::Cell, base, registers.scratch);
-            // A restricted object has that bit.
-            givesUp.append(jit.branchTest32(CCallHelpers::NonZero, Address(base, offsetOfOrderWord), TrustedImm32(orderWordHasFieldOutsideSlot)));
-            emitStoreElementOfOwnedCompiledObjectAndReturn(jit, givesUp);
-            givesUp.link(&jit);
-            Ownership::emitEndSection(jit);
-        }
+        Ownership::askForTag(jit, base, registers.bits, registers.scratch, Ownership::Use::Write);
+        Ownership::emitBeginSection(jit, base);
+        JumpList givesUp = Ownership::branchUnlessOwned(jit, Ownership::Owned::Cell, base, registers.scratch);
+        // A restricted object has that bit.
+        givesUp.append(jit.branchTest32(CCallHelpers::NonZero, Address(base, offsetOfOrderWord), TrustedImm32(orderWordHasFieldOutsideSlot)));
+        emitStoreElementOfOwnedCompiledObjectAndReturn(jit, givesUp);
+        givesUp.link(&jit);
+        Ownership::emitEndSection(jit);
     }
     slowPath.link(&jit);
     const bool isStrict = jit.key().form() < putSharedElement(false).form();
@@ -561,19 +553,17 @@ static void generatePush(StubAssembler& jit)
     const GPRReg array = jit.operand(0);
     const GPRReg value = jit.operand(1);
     const StoreRegisters registers(jit, jit.result());
-    if (Ownership::isOn()) {
-        constexpr Ownership::VectorsToTry vectors { Ownership::Owned::Int32OrContiguous };
-        Ownership::emitBeginSection(jit, array);
-        JumpList isOther = Ownership::branchUnlessOwned(jit, vectors.first, array, jit.result());
-        JumpList failed;
-        CCallHelpers::Label isStored = Ownership::emitAppend(jit, vectors, array, singleElementSpan(value), registers.butterfly, jit.result(), failed);
-        boxInt32(jit, jit.result(), jit.result());
-        jit.returnToCaller();
-        isOther.link(&jit);
-        Ownership::emitAppendToDoubles(jit, vectors, array, value, registers.butterfly, jit.result(), isStored, failed);
-        failed.link(&jit);
-        Ownership::emitEndSection(jit);
-    }
+    constexpr Ownership::VectorsToTry vectors { Ownership::Owned::Int32OrContiguous };
+    Ownership::emitBeginSection(jit, array);
+    JumpList isOther = Ownership::branchUnlessOwned(jit, vectors.first, array, jit.result());
+    JumpList failed;
+    CCallHelpers::Label isStored = Ownership::emitAppend(jit, vectors, array, singleElementSpan(value), registers.butterfly, jit.result(), failed);
+    boxInt32(jit, jit.result(), jit.result());
+    jit.returnToCaller();
+    isOther.link(&jit);
+    Ownership::emitAppendToDoubles(jit, vectors, array, value, registers.butterfly, jit.result(), isStored, failed);
+    failed.link(&jit);
+    Ownership::emitEndSection(jit);
 
     JumpList slowPath;
     CCallHelpers::Label looksAtTag = jit.label();
@@ -613,7 +603,7 @@ static void generatePush(StubAssembler& jit)
     loadWritableButterfly(jit, array, registers, failedWithLock);
     jit.load32(Address(registers.butterfly, Butterfly::offsetOfPublicLength()), registers.index);
     appendElement(jit, value, registers, doesNotFit);
-    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.scratch);
     boxInt32(jit, registers.index, jit.result());
     emitElementBarrierAndReturn(jit, array, value);
 
@@ -621,7 +611,7 @@ static void generatePush(StubAssembler& jit)
     retryWithVectorOfAnyValues(jit, array, value, registers, hasLock);
     retryWithLargerVector(jit, array, registers, hasLock);
     failedWithLock.link(&jit);
-    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.scratch);
     slowPath.link(&jit);
     jit.callOperationAndReturn(Entry::operationAOTArrayPush, slowPathReturning(OperationCall::Returns::Value));
 }
@@ -654,17 +644,17 @@ static void generatePop(StubAssembler& jit)
     hasHole.link(&jit);
     jit.store64(registers.scratch, place);
     jit.store32(registers.index, length);
-    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.scratch);
     jit.move(registers.bits, registers.index);
     jit.move(element, jit.result());
     returnElementUnlessHole(jit, registers.index, registers.scratch, failed);
 
     isEmpty.link(&jit);
-    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.scratch);
     returnImmediate(jit, jsUndefined());
 
     failedWithLock.link(&jit);
-    Ownership::leaveOrUnlock(jit, array, registers.bits, registers.scratch);
+    Ownership::leaveOrUnlock(jit, array, registers.scratch);
     failed.link(&jit);
     returnImmediate(jit, JSValue());
 }
@@ -679,13 +669,11 @@ static void loadLength(StubAssembler& jit, GPRReg array, GPRReg header, const Sc
     returnLength();
 
     needsLock.link(&jit);
-    if (Ownership::isOn()) {
-        JumpList isOther { branchUnlessHeaderIsOwned(jit, header, UndecidedShape, ContiguousShape - UndecidedShape, length) };
-        jit.loadPtr(Address(array, JSObject::butterflyOffset()), length);
-        emitLoadLengthOfSharedVector(jit, array, header, length, length, isOther);
-        returnLength();
-        isOther.link(&jit);
-    }
+    JumpList isOther { branchUnlessHeaderIsOwned(jit, header, UndecidedShape, ContiguousShape - UndecidedShape, length) };
+    jit.loadPtr(Address(array, JSObject::butterflyOffset()), length);
+    emitLoadLengthOfSharedVector(jit, array, header, length, length, isOther);
+    returnLength();
+    isOther.link(&jit);
     failed.append(branchIfHasNoVector(jit, array));
     CCallHelpers::Label looksAtTag = jit.label();
     inArrayOfAll(jit, array, header, length, failed, [&](JumpList&) {
@@ -783,8 +771,7 @@ void emitFindOwnSharedElement(StubAssembler& jit, const SharedElementSearch& sea
     locks.link(&jit);
 
     // To lock an array that all threads write would close it.
-    if (Ownership::isOn())
-        isUnknown.append(jit.branch8(CCallHelpers::Equal, Address(base, JSCell::cellStateOffset()), TrustedImm32(Ownership::SharedWrite)));
+    isUnknown.append(jit.branch8(CCallHelpers::Equal, Address(base, JSCell::cellStateOffset()), TrustedImm32(Ownership::SharedWrite)));
     emitLockForReading(jit, base, word, scratch, isUnknown);
     JumpList isUnknownWithLock;
     JumpList isAbsentWithLock;
@@ -937,12 +924,10 @@ static void lockSharedArrayForReading(StubAssembler& jit, GPRReg cell, GPRReg bi
 void emitUnlockAfterReading(StubAssembler& jit, GPRReg cell, GPRReg scratch)
 {
     CCallHelpers::JumpList hasLeft;
-    if (Ownership::isOn()) {
-        CCallHelpers::Jump hasLock = jit.branchTestPtr(CCallHelpers::Zero, AOT_OWNERSHIP_WORD(section));
-        Ownership::emitEndSection(jit);
-        hasLeft.append(jit.jump());
-        hasLock.link(&jit);
-    }
+    CCallHelpers::Jump hasLock = jit.branchTestPtr(CCallHelpers::Zero, AOT_OWNERSHIP_WORD(section));
+    Ownership::emitEndSection(jit);
+    hasLeft.append(jit.jump());
+    hasLock.link(&jit);
     SharedArrayStubs::loadSlotOfThread(jit, scratch);
     CCallHelpers::Jump holdsBit = jit.branchTestPtr(CCallHelpers::Zero, CCallHelpers::Address(scratch));
     CellLockAssembler::unlockShared(jit, scratch);
@@ -1038,9 +1023,6 @@ bool needsUnsharedOperand(StubKey key, const StubOptions& options)
     static constexpr std::array withFormsThatLock { AppendElements, AppendIterable, AppendMembers, AppendValuesOfMap, DestructureIterable };
     if (std::ranges::contains(withFormsThatLock, family) && key.form())
         return false;
-    // Only then does it lock.
-    if (family == ArraySlice)
-        return options.sharesArrays && !Ownership::isOn();
     return (options.sharesObjects && std::ranges::contains(ofObjects, family))
         || (options.sharesArrays && std::ranges::contains(ofArrays, family))
         || (options.sharesCollections && std::ranges::contains(ofCollections, family));

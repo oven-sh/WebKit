@@ -85,6 +85,13 @@ inline void makeDependent32([[maybe_unused]] MacroAssembler& jit, [[maybe_unused
 #endif
 }
 
+// For a byte that was loaded behind the value on which its address has since been made to depend. On x86-64 that load stands.
+inline void loadAgain8(MacroAssembler& jit, MacroAssembler::Address address, RegisterID loaded)
+{
+    if (hasWeakMemoryOrder)
+        jit.load8(address, loaded);
+}
+
 // A zero that depends on the load that gave the value. On x86-64 it is only a zero.
 inline void zeroThatDepends(MacroAssembler& jit, [[maybe_unused]] RegisterID loaded, RegisterID zero)
 {
@@ -179,6 +186,39 @@ inline void storeZeroRelease64(MacroAssembler& jit, auto address)
 inline void fenceStores(MacroAssembler& jit)
 {
     jit.storeFence();
+}
+
+// Store, then load.
+
+inline void store64ThenLoad8SignedExtendTo32(MacroAssembler& jit, RegisterID value, MacroAssembler::Address stored, MacroAssembler::Address loaded, RegisterID result)
+{
+#if CPU(ARM64)
+    storeRelease64(jit, value, stored);
+    jit.loadAcq8SignedExtendTo32(withoutOffset(jit, loaded), result);
+#else
+    jit.move(value, result);
+    jit.atomicXchg64(result, stored);
+    jit.load8SignedExtendTo32(loaded, result);
+#endif
+}
+
+// A compare-and-swap that orders nothing.
+inline void store8IfZero(MacroAssembler& jit, MacroAssembler::TrustedImm32 value, MacroAssembler::Address address, RegisterID found, RegisterID replacement)
+{
+#if CPU(ARM64)
+    address = withoutOffset(jit, address);
+    jit.move(value, replacement);
+    MacroAssembler::Label retry = jit.label();
+    jit.loadLink8(address, found);
+    MacroAssembler::Jump differs = jit.branchTest32(MacroAssembler::NonZero, found);
+    jit.storeCond8(replacement, address, found);
+    jit.branchTest32(MacroAssembler::NonZero, found).linkTo(retry, &jit);
+    differs.link(&jit);
+#else
+    jit.move(MacroAssembler::TrustedImm32(0), found);
+    jit.move(value, replacement);
+    jit.atomicStrongCAS8(found, replacement, address);
+#endif
 }
 
 // Compare-and-swap. It acquires and releases, but on ARM64 a later plain access can pass its store. `expected` is lost if it fails.

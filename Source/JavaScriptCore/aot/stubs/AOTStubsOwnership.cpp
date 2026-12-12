@@ -204,8 +204,7 @@ JumpList tryEnterOrLock(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scr
             Jump isNotReadByAll = jit.branch32(CCallHelpers::NotEqual, scratch, AOT_OWNERSHIP_WORD(sharedRead));
             // Another thread has given it that tag.
             Ordering::makeDependent32(jit, cell, scratch);
-            if (hasWeakMemoryOrder)
-                jit.load8(lock, bits);
+            Ordering::loadAgain8(jit, lock, bits);
             jit.and32(TrustedImm32(~lockBits), bits);
             jit.jump().linkTo(done, &jit);
             isNotReadByAll.link(&jit);
@@ -244,9 +243,9 @@ JumpList tryEnterOrLock(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scr
         reviews.link(&jit);
         jit.addPtr(TrustedImm32(static_cast<int32_t>(use)), cell, scratch);
         jit.storePtr(scratch, AOT_OWNERSHIP_WORD(cellAndUseToReview));
-emitPushLinkRegister(jit);
-jit.callStub(StubKey(StubFamily::ReviewOwnership));
-emitPopLinkRegister(jit);
+        emitPushLinkRegister(jit);
+        jit.callStub(StubKey(StubFamily::ReviewOwnership));
+        emitPopLinkRegister(jit);
         jit.jump().linkTo(retry, &jit);
     });
     return failed;
@@ -262,11 +261,6 @@ void leaveOrUnlock(StubAssembler& jit, GPRReg cell, GPRReg scratch)
         CellLockAssembler::unlockWithoutBits(jit, cell, scratch);
         jit.jump().linkTo(done, &jit);
     });
-}
-
-void leaveOrUnlock(StubAssembler& jit, GPRReg cell, GPRReg, GPRReg scratch)
-{
-    leaveOrUnlock(jit, cell, scratch);
 }
 
 void askForTag(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scratch, Use use)
@@ -313,8 +307,7 @@ void generateReviewOwnership(StubAssembler& jit)
     };
     jit.emitFunctionPrologue();
     jit.subPtr(CCallHelpers::TrustedImm32(saved.numberOfSetRegisters() * sizeOfPlace), sp);
-    if (isX86_64())
-        jit.andPtr(CCallHelpers::TrustedImm32(-static_cast<int32_t>(stackAlignmentBytes())), sp);
+    emitAlignStackPointer(jit);
     forEachPlace([&](Reg reg, CCallHelpers::Address place) { reg.isGPR() ? jit.storePtr(reg.gpr(), place) : jit.storeVector(reg.fpr(), place); });
     jit.withSavedRegisters(saved, [&] {
         jit.move(instanceGPR, leafArgumentGPR(0));

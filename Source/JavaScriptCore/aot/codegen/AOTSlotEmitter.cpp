@@ -841,7 +841,7 @@ void SlotEmitter::releaseToSlotInCell(CellPointer cell, const PlacedSlot& slot, 
 {
     const SlotTraits& traits = traitsOf(slot.representation);
     const bool isInGPR = traits.valueKind != SlotValueKind::Float && traits.valueKind != SlotValueKind::Double;
-    if (!hasWeakMemoryOrder || !isInGPR || traits.width < sizeof(uint32_t) || storeLooksAtType(slot.representation)) {
+    if (!isInGPR || traits.width < sizeof(uint32_t) || storeLooksAtType(slot.representation)) {
         emitter<BarrierEmitter>().fenceStores();
         return storeSlot(cell, slot, location, operand, nullptr, storedType);
     }

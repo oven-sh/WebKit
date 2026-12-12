@@ -1043,7 +1043,7 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
         LValue bits = slot.representation == SlotRepresentation::Int32 ? m_out.zeroExtPtr(stored.value) : stored.value;
         StubKey stub = tryPutSharedSlotOrAdd(slot.isOutOfLine() ? PlaceOfCreatedSlot::OutOfLine : PlaceOfCreatedSlot::InCell, slot.representation);
         LValue keyForStub = needsStorageFor(slot, storedType) ? slotKey : m_out.constInt64(slotKeyFor(slot.offset, true) | sharedStoreNeedsNoStorage);
-        if (slot.isOutOfLine() && keyForStub == slotKey && value.opcode() == Opcode::PutSlotOrAdd && Ownership::isOn())
+        if (slot.isOutOfLine() && keyForStub == slotKey && value.opcode() == Opcode::PutSlotOrAdd)
             keyForStub = m_out.constInt64(slotKeyFor(slot.offset, true) | granuleBitsWithLaterStores(value, access) << 32);
         LBasicBlock asksRunTime = newBlock();
         branch(Condition(m_out.notZero64(callStub(value, stub, { cell.value(), bits, keyForStub }).first)), { normalEdge(isStored), rareEdge(asksRunTime) });
@@ -1063,7 +1063,7 @@ void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPoint
 // The stores of a constructor share one section if nothing but the boxing of their values stands between them.
 bool SlotAccessEmitter::isLeftToNextSharedStore(const ValueContext& value) const
 {
-    if (!Ownership::isOn() || m_generator.isLayingOutTurns() || m_generator.keepsValuesInHeapFrame() || m_generator.checksEffects() || m_code.at(value.block()).frequency == BlockFrequency::Rare)
+    if (m_generator.isLayingOutTurns() || m_generator.keepsValuesInHeapFrame() || m_generator.checksEffects() || m_code.at(value.block()).frequency == BlockFrequency::Rare)
         return false;
     auto createsFieldInCell = [&](const Operation& store) {
         if (store.opcode != Opcode::PutSlotOrAdd || !store.isShared() || !store.isExpectedToCreate() || testsItsOwnGuess(store) || store.traits().mayThrow() || m_generator.isDeferredClosure(store.valueOperand()))

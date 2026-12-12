@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTArrayStorageForms.h"
 #include "AOTBurstEmitter.h"
 #include "AOTCellFormat.h"
 #include "AOTIRProgram.h"
@@ -316,39 +317,49 @@ void BarrierEmitter::fenceAfterSubscription()
     m_out.resumeDeclaredAccesses();
 }
 
+bool BarrierEmitter::ordersAccesses() const
+{
+    return hasWeakMemoryOrder && m_generator.program().usesThreads;
+}
+
 void BarrierEmitter::fenceLoads()
 {
-    if (hasWeakMemoryOrder && m_generator.program().usesThreads)
+    if (ordersAccesses())
         fenceAfterSubscription();
 }
 
 void BarrierEmitter::fenceStores()
 {
-    if (hasWeakMemoryOrder && m_generator.program().usesThreads)
+    if (ordersAccesses())
         m_out.fence();
 }
 
 LValue BarrierEmitter::dependentOn(LValue loaded, LValue pointer)
 {
-    if (!hasWeakMemoryOrder || !m_generator.program().usesThreads)
+    if (!ordersAccesses())
         return pointer;
     Machine::PatchOperation* sum = m_out.patchpoint(Machine::Int64);
     sum->effects = Machine::Effects::none();
     sum->setRunsWithoutFrame(true);
     sum->appendSomeRegister(pointer);
     sum->appendSomeRegister(loaded);
-sum->resultConstraints = { Machine::ValueRep::SomeEarlyRegister };
-sum->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
-    Ordering::zeroThatDepends(jit, params[2].gpr(), params[0].gpr());
-    jit.add64(params[1].gpr(), params[0].gpr());
-});
+    sum->resultConstraints = { Machine::ValueRep::SomeEarlyRegister };
+    sum->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
+        Ordering::zeroThatDepends(jit, params[2].gpr(), params[0].gpr());
+        jit.add64(params[1].gpr(), params[0].gpr());
+    });
     return sum;
+}
+
+CellPointer BarrierEmitter::dependentOn(NOESCAPE const ScopedLambda<Word32()>& loadAgain, CellPointer cell)
+{
+    return ordersAccesses() ? CellPointer(dependentOn(loadAgain().value(), cell.value())) : cell;
 }
 
 void BarrierEmitter::storeRelease(LValue value, TypedPointer place)
 {
     const bool isWide = value->type() == Machine::Int64;
-    if (!hasWeakMemoryOrder) {
+    if (!ordersAccesses()) {
         isWide ? m_out.store64(value, place) : m_out.store32(value, place);
         return;
     }

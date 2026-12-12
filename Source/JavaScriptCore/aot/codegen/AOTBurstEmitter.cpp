@@ -19,7 +19,6 @@
 #include "AOTStubsSharedProperties.h"
 #include "AOTSweep.h"
 #include "AllowMacroScratchRegisterUsage.h"
-#include "AllowMacroScratchRegisterUsageIf.h"
 #include "LoopHolds.h"
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -217,9 +216,12 @@ void BurstEmitter::askBetweenStretches(ValueID id, LBasicBlock writtenTurn)
     pause(guard, false, rareEdge(writtenTurn));
 }
 
+// x86-64 has few registers, and its macro assembler does not need its own here.
+static constexpr unsigned scratchesForLoopHolds = !isX86_64();
+
 static GPRReg loadLoopHolds(CCallHelpers& jit, const Machine::PatchParameters& params)
 {
-    const GPRReg holds = isX86_64() ? jit.scratchRegister() : params.gpScratch(0);
+    const GPRReg holds = scratchesForLoopHolds ? params.gpScratch(0) : jit.scratchRegister();
     jit.loadPtr(AOT_OWNERSHIP_WORD(loopHolds), holds);
     return holds;
 }
@@ -227,7 +229,7 @@ static GPRReg loadLoopHolds(CCallHelpers& jit, const Machine::PatchParameters& p
 static void emptySlotOfLoopHolds(CCallHelpers& jit, GPRReg holds, unsigned slot)
 {
     CCallHelpers::Address address(holds, LoopHolds::offsetOfSlot(slot));
-Ordering::storeZeroRelease64(jit, address);
+    Ordering::storeZeroRelease64(jit, address);
 }
 
 void BurstEmitter::generateEnd(const ValueContext& value)
@@ -241,7 +243,7 @@ void BurstEmitter::release(unsigned numberOfSlots)
         return;
     Machine::DeclaredAccessesSuspension suspension(m_out);
     Machine::PatchOperation* release = barrier(Machine::Void);
-    release->numGPScratchRegisters = !isX86_64();
+    release->numGPScratchRegisters = scratchesForLoopHolds;
     release->setGenerator([numberOfSlots](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         const GPRReg holds = loadLoopHolds(jit, params);
@@ -253,15 +255,7 @@ void BurstEmitter::release(unsigned numberOfSlots)
 // As CellLockAssembler::tryLockShared().
 static CCallHelpers::Jump branchUnlessHeldWithFence(CCallHelpers& jit, GPRReg list, CCallHelpers::Address slot, GPRReg bits)
 {
-#if CPU(X86_64)
-    jit.move(list, bits);
-    jit.atomicXchg64(bits, slot);
-    jit.load8SignedExtendTo32(CellLockAssembler::addressOfLock(list), bits);
-#else
-    jit.storeRel64(list, slot);
-    jit.loadAcq8(CellLockAssembler::addressOfLock(list), bits);
-    jit.signExtend8To32(bits, bits);
-#endif
+    Ordering::store64ThenLoad8SignedExtendTo32(jit, list, slot, CellLockAssembler::addressOfLock(list), bits);
     return jit.branch32(CCallHelpers::GreaterThanOrEqual, bits, CCallHelpers::TrustedImm32(LoopHolds::limitOfSharedWords));
 }
 
@@ -294,12 +288,12 @@ void BurstEmitter::tryHoldInLine(CellPointer list, const Bursts::Part& part, LBa
     Machine::PatchOperation* attempt = barrier(Machine::Void);
     attempt->effects.terminal = true;
     attempt->appendSomeRegister(list.value());
-    attempt->numGPScratchRegisters = 1 + !isX86_64();
+    attempt->numGPScratchRegisters = 1 + scratchesForLoopHolds;
     m_out.m_block->setSuccessors(normalEdge(isHeld), rareEdge(otherwise));
     attempt->setGenerator([taken = *part.slotTaken, others = part.slotsOfOtherLists, listMayGrow = part.listMayGrow](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         const GPRReg list = params[0].gpr();
-        const GPRReg bits = params.gpScratch(!isX86_64());
+        const GPRReg bits = params.gpScratch(scratchesForLoopHolds);
         const GPRReg holds = loadLoopHolds(jit, params);
         const Address slot(holds, LoopHolds::offsetOfSlot(taken));
 
@@ -315,7 +309,7 @@ void BurstEmitter::tryHoldInLine(CellPointer list, const Bursts::Part& part, LBa
         params.addLatePath([=, isHeld = params.successorLabels()[0], otherwise = params.successorLabels()[1]](CCallHelpers& jit) {
             passed.linkTo(*isHeld, &jit);
             failed.linkTo(*otherwise, &jit);
-            AllowMacroScratchRegisterUsageIf allowScratch(jit, isARM64());
+            AllowMacroScratchRegisterUsage allowScratch(jit);
             needsMore.link(&jit);
             if (listMayGrow)
                 Ordering::fenceLoads(jit);
@@ -341,7 +335,7 @@ LValue BurstEmitter::isWorthAskingToHold(CellPointer list, const Bursts::Part& p
 
     Machine::PatchOperation* answer = barrier(Machine::Int32);
     answer->appendSomeRegister(list.value());
-    answer->numGPScratchRegisters = !isX86_64();
+    answer->numGPScratchRegisters = scratchesForLoopHolds;
     answer->resultConstraints = { Machine::ValueRep::SomeEarlyRegister };
     answer->setGenerator([taken = *part.slotTaken, others = part.slotsOfOtherLists, isInTurn = part.isInTurn](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
@@ -411,12 +405,12 @@ void BurstEmitter::holdRow(LValue row, unsigned slot, uint32_t mask, uint32_t he
     Machine::PatchOperation* attempt = barrier(Machine::Void);
     attempt->effects.terminal = true;
     attempt->appendSomeRegister(row);
-    attempt->numGPScratchRegisters = 1 + !isX86_64();
+    attempt->numGPScratchRegisters = 1 + scratchesForLoopHolds;
     m_out.m_block->setSuccessors(normalEdge(isHeld), rareEdge(isNotHeld));
     attempt->setGenerator([=](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         const GPRReg row = params[0].gpr();
-        const GPRReg bits = params.gpScratch(!isX86_64());
+        const GPRReg bits = params.gpScratch(scratchesForLoopHolds);
         const GPRReg holds = loadLoopHolds(jit, params);
         CCallHelpers::JumpList failed;
         CCallHelpers::JumpList passed;
@@ -436,7 +430,7 @@ void BurstEmitter::holdRow(LValue row, unsigned slot, uint32_t mask, uint32_t he
             passed.append(jit.jump());
         params.addLatePath([=, isHeld = params.successorLabels()[0], isNotHeld = params.successorLabels()[1]](CCallHelpers& jit) {
             passed.linkTo(*isHeld, &jit);
-            AllowMacroScratchRegisterUsageIf allowScratch(jit, isARM64());
+            AllowMacroScratchRegisterUsage allowScratch(jit);
             failed.link(&jit);
             emptySlotOfLoopHolds(jit, holds, slot);
             jit.jump().linkTo(*isNotHeld, &jit);

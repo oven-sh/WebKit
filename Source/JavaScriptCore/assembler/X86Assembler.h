@@ -344,7 +344,7 @@ private:
         OP2_IMUL_GvEv                   = 0xAF,
         OP2_CMPXCHGb                    = 0xB0,
         OP2_CMPXCHG                     = 0xB1,
-                OP2_GROUP9_Mq                   = 0xC7,
+        OP2_GROUP9_Mq                   = 0xC7,
         OP2_BTR                         = 0xB3,
         OP2_MOVZX_GvEb                  = 0xB6,
         OP2_POPCNT                      = 0xB8,

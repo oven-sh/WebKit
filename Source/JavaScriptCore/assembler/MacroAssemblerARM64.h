@@ -6891,15 +6891,15 @@ public:
         m_assembler.stlxr<64>(result, src, extractSimpleAddress(address));
     }
 
-        void loadLinkAcqPair64(Address address, RegisterID first, RegisterID second)
-        {
-            m_assembler.ldaxp64(first, second, extractSimpleAddress(address));
-        }
+    void loadLinkAcqPair64(Address address, RegisterID first, RegisterID second)
+    {
+        m_assembler.ldaxp64(first, second, extractSimpleAddress(address));
+    }
 
-        void storeCondRelPair64(RegisterID first, RegisterID second, Address address, RegisterID result)
-        {
-            m_assembler.stlxp64(result, first, second, extractSimpleAddress(address));
-        }
+    void storeCondRelPair64(RegisterID first, RegisterID second, Address address, RegisterID result)
+    {
+        m_assembler.stlxp64(result, first, second, extractSimpleAddress(address));
+    }
     
     template<typename AddressType>
     void atomicStrongCAS8(StatusCondition cond, RegisterID expectedAndResult, RegisterID newValue, AddressType address, RegisterID result)

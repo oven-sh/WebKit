@@ -40,7 +40,7 @@ constexpr StubKey tryStepSharedTable(bool isSet) { return StubKey(StubFamily::Tr
 
 // The boxed size of a pristine Map or Set. The empty value says nothing.
 constexpr StubKey findSharedSize() { return StubKey(StubFamily::FindSharedSize); }
-// The operations StepSharedIterator and NextSetElement. Only with owners.
+// The operations StepSharedIterator and NextSetElement.
 constexpr StubKey stepSharedIterator() { return StubKey(StubFamily::StepSharedIterator); }
 constexpr StubKey nextSharedSetElement() { return StubKey(StubFamily::StepSharedIterator).withForm(1); }
 // Ownership::askForTag(), for any cell.

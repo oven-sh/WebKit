@@ -30,7 +30,6 @@
 #include "AOTStubsSharedProperties.h"
 #include "AOTSweep.h"
 #include "AllowMacroScratchRegisterUsage.h"
-#include "AllowMacroScratchRegisterUsageIf.h"
 #include "RegExpObject.h"
 #include "VMGroup.h"
 #include <wtf/text/MakeString.h>
@@ -131,7 +130,7 @@ static constinit thread_local bool s_isGeneratingSection;
 
 bool SharedElementEmitter::hasFormOfOwner(const OperationContext& context)
 {
-    return Ownership::isOn() && m_code.at(context.block()).frequency != BlockFrequency::Rare;
+    return m_code.at(context.block()).frequency != BlockFrequency::Rare;
 }
 
 // The function finds the array behind the result, and ends the section unless it fails.
@@ -248,7 +247,7 @@ Integer SharedElementEmitter::appendOrElse(CellPointer array, VectorsToTry vecto
             return;
 
         params.addLatePath([=, value = values[0], otherwise = params.successorLabels()[1]](CCallHelpers& jit) {
-            AllowMacroScratchRegisterUsageIf allowScratch(jit, isARM64());
+            AllowMacroScratchRegisterUsage allowScratch(jit);
             CCallHelpers::JumpList failed;
             isOther.link(&jit);
             Ownership::emitAppendToDoubles(jit, vectors, array, value, butterfly, length, isStored, failed);
@@ -287,7 +286,7 @@ void SharedElementEmitter::storeElementOrElse(const ValueContext& value, ValueID
             return;
 
         params.addLatePath([=, otherwise = params.successorLabels()[1]](CCallHelpers& jit) {
-            AllowMacroScratchRegisterUsageIf allowScratch(jit, isARM64());
+            AllowMacroScratchRegisterUsage allowScratch(jit);
             CCallHelpers::JumpList failed;
             isOther.link(&jit);
             if (vectors.thenDoubles) {
@@ -1107,7 +1106,7 @@ bool SharedElementEmitter::tryGenerate(const InlineCall& call)
         Boxed element(loadElementOrElse(SharedVector::Boxed, { receiver(), index }, missBlockOf(call), true));
         missUnless(call, isNotEmpty(element));
         finish(call, element);
-    } else if ((builtin == ArraySlice || (builtin == ArraySplice && !splicesOneElement())) && call.canMiss() && Ownership::isOn())
+    } else if ((builtin == ArraySlice || (builtin == ArraySplice && !splicesOneElement())) && call.canMiss())
         return false;
     else if (isOneOf(ArrayAt, ArrayIndexOf, ArrayIncludes, ArrayConcat, ArrayShift, ArrayPop, ArraySlice, ArraySplice, ArrayUnshift, ArrayWith, ArrayToReversed, ArrayToSpliced))
         leaveToFunction(call);

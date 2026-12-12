@@ -91,7 +91,7 @@ static void letGoOfSourceOfCopy(StubAssembler& jit, GPRReg source, GPRReg scratc
 
 static void tagHeaderOfCopy(StubAssembler& jit, GPRReg header)
 {
-    if (jit.options().sharesObjects && Ownership::isOn())
+    if (jit.options().sharesObjects)
         jit.xor64(AOT_OWNERSHIP_WORD(bitsOfBirth), header);
 }
 

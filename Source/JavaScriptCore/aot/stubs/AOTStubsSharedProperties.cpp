@@ -908,7 +908,7 @@ void Access::store(PutMode mode)
     JumpList hasNoSlot;
     slowPath.append(jit.branchIfNotCell(receiver));
     auto askTableOfFields = [&] {
-        if (namedBy == NamedBy::Number && jit.options().hasOneInstance && Ownership::isOn())
+        if (namedBy == NamedBy::Number && jit.options().hasOneInstance)
             storeFieldByTableAsOwner(jit, { .receiver = receiver, .name = name, .index = T14, .table = header, .nameHasColumn = false, .receiverIsCell = true }, value, T10, operationFor(mode));
     };
     Jump siteHasOtherStructure;
@@ -924,7 +924,7 @@ void Access::store(PutMode mode)
         findSlot(accessFor(mode), Address(receiver, JSCell::structureIDOffset()), hasNoSlot);
     }
     Label hasSlot = jit.label();
-    StoresInSection inSection = Ownership::isOn() ? storeAsOwner(mode, value) : StoresInSection();
+    StoresInSection inSection = storeAsOwner(mode, value);
 
     armFor({ Slot::Kind::Value }, [&](const CachedSlot& slot) {
         lock();
@@ -1157,7 +1157,7 @@ void Access::store(PutMode mode)
     else if (namedBy == NamedBy::Key && mode != PutMode::Define) {
         keyIsNoCell.link(&jit);
         jumpToStubForElements(putSharedElement(mode == PutMode::Strict), 3);
-    } else if (namedBy == NamedBy::Key && Ownership::isOn()) {
+    } else if (namedBy == NamedBy::Key) {
         // In the writable vector of a pristine array, to define an element is to store it.
         keyIsNoCell.link(&jit);
         slowPath.append(jit.branchIfNotInt32(name));
@@ -1169,8 +1169,7 @@ void Access::store(PutMode mode)
         jit.sub32(TrustedImm32(Int32Shape), T10);
         slowPath.append(jit.branch32(CCallHelpers::Above, T10, TrustedImm32(ContiguousShape - Int32Shape)));
         jumpToStubForElements(putSharedElement(true), 3);
-    } else if (namedBy == NamedBy::Key)
-        slowPath.append(keyIsNoCell);
+    }
 
     failedWithLock.link(&jit);
     unlock();
@@ -1469,16 +1468,14 @@ void generateCallForSharedObject(StubAssembler& jit)
         for (StubRegister exclusion : { StubRegister::A3, StubRegister::A4, StubRegister::A5 })
             jit.move(CCallHelpers::TrustedImm32(0), jit.allocateScratch(exclusion));
     }
-    if (Ownership::isOn()) {
-        if (operation.entry == Entry::operationAOTCopyDataProperties)
-            return emitCopyDataPropertiesOfSharedObject(jit);
-        if (operation.entry == Entry::operationAOTCopyObject)
-            return generateCopyObjectFrontEnd(jit);
-        if (operation.entry == Entry::operationAOTAssignToNewObject)
-            return generateAssignToNewObjectFrontEnd(jit);
-        if (operation.entry == Entry::RawCopyObjectAndDefine)
-            return generateCopyObjectAndDefineFrontEnd(jit);
-    }
+    if (operation.entry == Entry::operationAOTCopyDataProperties)
+        return emitCopyDataPropertiesOfSharedObject(jit);
+    if (operation.entry == Entry::operationAOTCopyObject)
+        return generateCopyObjectFrontEnd(jit);
+    if (operation.entry == Entry::operationAOTAssignToNewObject)
+        return generateAssignToNewObjectFrontEnd(jit);
+    if (operation.entry == Entry::RawCopyObjectAndDefine)
+        return generateCopyObjectAndDefineFrontEnd(jit);
     jit.callOperationAndReturn(operation.entry, { .returns = operation.hasResult ? OperationCall::Returns::Value : OperationCall::Returns::Void });
 }
 

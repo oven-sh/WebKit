@@ -35,8 +35,6 @@ constexpr bool onlyReads(Use use) { return use <= Use::ReadElement; }
 // Added to the cell of a section. The others are the thread's own.
 constexpr uintptr_t sectionUsesOtherCells = 1;
 
-constexpr bool isOn() { return true; }
-
 ALWAYS_INLINE std::atomic<uint32_t>& headerOf(ThreadLocks::Word& word) { return *std::bit_cast<std::atomic<uint32_t>*>(&word); }
 ALWAYS_INLINE JSCell* cellOf(ThreadLocks::Word& word) { return std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(&word) - ThreadLocks::offsetOfWordInCell); }
 

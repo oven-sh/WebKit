@@ -48,6 +48,18 @@ Jump branchIfOwnerIsInFrame(StubAssembler& jit, GPRReg scratch)
 #endif
 }
 
+static void makeRememberedCellGrey(StubAssembler& jit, GPRReg cell, GPRReg scratch, GPRReg otherScratch)
+{
+    static_assert(!static_cast<unsigned>(CellState::PossiblyBlack));
+    const TrustedImm32 grey(static_cast<int32_t>(CellState::PossiblyGrey));
+    const Address state(cell, JSCell::cellStateOffset());
+    // Another thread may have remembered it and then tagged it.
+    if (jit.options().usesThreads)
+        Ordering::store8IfZero(jit, grey, state, scratch, otherScratch);
+    else
+        jit.store8(grey, state);
+}
+
 // Does what Heap::addToRememberedSet() does for a black owner while no collector runs concurrently. Falls through when the segment is full, which the operation handles.
 static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scratch)
 {
@@ -65,13 +77,7 @@ static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scra
     jit.addPtr(TrustedImm32(1), Address(scratch, MutatorMarkStackLayout::offsetOfTopInSegment));
 #endif
     jit.storePtr(owner, BaseIndex(scratch, top, CCallHelpers::TimesEight, MutatorMarkStackLayout::offsetOfFirstCellInSegment));
-    if (jit.options().usesThreads && Ownership::isOn()) {
-        // Another thread may have remembered it and then tagged it.
-        jit.move(TrustedImm32(static_cast<int32_t>(CellState::PossiblyBlack)), scratch);
-        jit.move(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), top);
-        jit.atomicStrongCAS8(scratch, top, Address(owner, JSCell::cellStateOffset()));
-    } else
-        jit.store8(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), Address(owner, JSCell::cellStateOffset()));
+    makeRememberedCellGrey(jit, owner, scratch, top);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.barriersExecuted)), scratch);
     jit.addPtr(TrustedImm32(1), Address(scratch));
     jit.returnToCaller();
@@ -94,19 +100,7 @@ static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scra
 #endif
     jit.getEffectiveAddress(BaseIndex(scratch, top, CCallHelpers::TimesEight), scratch);
     jit.storePtr(owner, Address(scratch, MutatorMarkStackLayout::offsetOfFirstCellInSegment - static_cast<ptrdiff_t>(sizeof(JSCell*))));
-    if (jit.options().usesThreads) {
-        // As above.
-        static_assert(!static_cast<unsigned>(CellState::PossiblyBlack));
-        const Address state = Ordering::withoutOffset(jit, Address(owner, JSCell::cellStateOffset()));
-        jit.move(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), scratch);
-        CCallHelpers::Label retry = jit.label();
-        jit.loadLink8(state, top);
-        Jump isNotBlack = jit.branchTest32(CCallHelpers::NonZero, top);
-        jit.storeCond8(scratch, state, top);
-        jit.branchTest32(CCallHelpers::NonZero, top).linkTo(retry, &jit);
-        isNotBlack.link(&jit);
-    } else
-        jit.store8(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), Address(owner, JSCell::cellStateOffset()));
+    makeRememberedCellGrey(jit, owner, scratch, top);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.barriersExecuted)), scratch);
     jit.addPtr(TrustedImm32(1), Address(scratch));
     jit.returnToCaller();

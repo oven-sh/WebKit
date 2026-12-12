@@ -188,14 +188,8 @@ void generateResumeSteppedGenerator(StubAssembler& jit)
     jit.returnToCaller();
 
     didYield.link(&jit);
-    if (jit.options().sharesGenerators) {
-        const Address isClaimed(status, Generator::offsetOfIsClaimed());
-        JumpList isNotClaimed;
-if (hasWeakMemoryOrder)
-    isNotClaimed.append(jit.branchTest8(CCallHelpers::Zero, isClaimed));
-Ordering::storeZeroRelease8(jit, isClaimed);
-        isNotClaimed.link(&jit);
-    }
+    if (jit.options().sharesGenerators)
+        Ordering::storeZeroRelease8(jit, Address(status, Generator::offsetOfIsClaimed()));
     jit.move(TrustedImm32(static_cast<int32_t>(GeneratorStepStatus::Yielded)), status);
     jit.returnToCaller();
 }
