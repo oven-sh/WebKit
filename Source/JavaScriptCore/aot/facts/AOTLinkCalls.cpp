@@ -1191,6 +1191,7 @@ private:
     void addExportsThatHostKeepsIn(BuiltinName cell, Values&);
     Values whatLiesUnder(BuiltinName, const Values& holders);
     void applyAction(RowCall&, const BuiltinPropertyAction&);
+    bool tryExposeOnlyFieldOfAtomics(const RowCall&, const BuiltinPropertyAction&);
     bool noteWritesOf(RowCall&, const BuiltinPropertyAction&);
     bool appendSymbolsHeldAt(const Values&, Vector<PropertyKeyID>&);
     bool onlyWritesOnObject(RowCall&, const BuiltinPropertyAction&);
@@ -6136,13 +6137,43 @@ void CallInLinkCalls::applyAction(RowCall& call, const BuiltinPropertyAction& ac
 
     if (!reads && onlyWritesOnObject(call, action))
         escapeAllButBuiltins(valuesAt(call, action.object), action.kind == BuiltinPropertyActionKind::StoresByKey || action.kind == BuiltinPropertyActionKind::AssignsFrom, knowsThatLinkIsLeftAlone);
-    else
+    else if (!reads || !tryExposeOnlyFieldOfAtomics(call, action))
         escape(valuesAt(call, action.object));
     if (reads) {
         tellWhatReadFinds(call, action);
         storeAt(call, action.value, valuesOf(LinkType::anything()));
     } else
         escape(valuesAtPlace(call, action.value));
+}
+
+// Atomics read one own data property, run no getter, and but for waitAsync() do not keep the object. The scan has recorded their store.
+bool CallInLinkCalls::tryExposeOnlyFieldOfAtomics(const RowCall& call, const BuiltinPropertyAction& action)
+{
+    if (!call.isSeenByScan || !call.row->flags.contains(BuiltinOverloadFlag::NeedsThreads) || !m_builtins.isUnder(call.builtin, Builtins::Atomics) || call.builtin == Builtins::AtomicsWaitAsync)
+        return false;
+    PropertyKeyID key = action.key.kind == BuiltinKeyKind::Operand ? keyWrittenAs(call, *action.key.operand).value_or(PropertyKeyID()) : PropertyKeyID();
+    if (!key)
+        return false;
+    auto tryExposeField = [&](LayoutID id) {
+        const Layout& layout = m_program.at(id);
+        bool isPlain = (layout.kind == LayoutKind::Record || layout.kind == LayoutKind::Instance) && !layout.namespaceOf;
+        std::optional<FieldReference> field = isPlain ? findField(m_program, id, key) : std::nullopt;
+        if (!field || fieldAt(m_program, *field).form)
+            return false;
+        Values held;
+        held.sources.append(Source { m_flow.field(*field), notObservedForLinkCalls, { } });
+        escape(held);
+        // Also for a load, since only a boxed slot is accessed in line.
+        m_flow.arrive(m_flow.field(*field), LinkType::anything());
+        return true;
+    };
+    forEachType(valuesAt(call, action.object), [&](const LinkType& type, const Source*) {
+        bool hasOnlyObjects = type.functions == LinkType::Functions::None && type.classes == LinkType::Classes::None && !type.builtin && !type.hasUnknownObjects && !type.holdsLostBuiltins;
+        bool staysIn = hasOnlyObjects && (type.objects == LinkType::Objects::Layout ? tryExposeField(type.layout) : type.objects == LinkType::Objects::Set && std::ranges::all_of(m_flow.layoutsOfSet(type), tryExposeField));
+        if (!staysIn)
+            escape(type, nullptr);
+    });
+    return true;
 }
 
 bool CallInLinkCalls::noteWritesOf(RowCall& call, const BuiltinPropertyAction& action)

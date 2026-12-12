@@ -565,7 +565,16 @@ export const builtinMarks = [
   "IsReportedAsReadOnly",
   "NeedsThreads",
   "AppliesMethodDecorators",
-  // The rest is for the sharing analysis. The first three hold for the members of an entry too, unless those have one of their own.
+  // The rest is for the sharing analysis. The first three hold only off the main thread, in a program that has no listener on `process`.
+  // It runs no code of the library, whatever it is said to load or call.
+  "RunsNoLibraryOnThreads",
+  // Given only plain data, and instances of prototypes with this mark that unknown code has not seen, it reads them, keeps none, and answers as `effectsLike` does.
+  "RunsNoLibraryForPlainData",
+  // It calls its first argument with the others, later and on the same thread. It runs only the modules that it loads, which change no objects but their own.
+  "LoadsOnlyModulesForThreads",
+  // A module that can make the entries with the last two marks run other code.
+  "HooksModulesForThreads",
+  // The next three hold for the members of an entry too, unless those have one of their own.
   // What it is given and what it answers stay with the calling thread, where it also calls back and settles its promises.
   "StaysOnCallingThread",
   // It makes no such promise, but its use on one thread changes nothing about the others. A module without any of the three may.

@@ -61,7 +61,7 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     enum class Job : uint8_t { CallFunction, EndFunction, FinishTurn, TakeMail };
     static constexpr uint32_t noTimer = UINT32_MAX;
 
-    // Changes only between being woken and running. Meanwhile a Lock may read it, atomically.
+    // Changes only between being woken and running.
     ThreadCarrier* carrier;
     // It is among the ReleasedFibers of its carrier, whose lock guards all of it.
     Published<bool> isReleased;
@@ -98,6 +98,7 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     bool isParked { false };
     bool isWoken { false };
     bool hasComeBack { false };
+    bool ignoresTermination { false };
 };
 
 struct ThreadStack : ThreadPlatform::Stack {
@@ -230,21 +231,13 @@ public:
     void yieldInNativeCode();
     bool waitForEvents(intptr_t descriptor, Seconds timeout);
     bool hasOtherThreads() const { return numberOfFibers() > 1; }
-    // See ThreadScheduler::NoSwitchScope.
-    bool maySwitch() const { return !m_onlyFiberToRun.load(std::memory_order_relaxed); }
-    // A hint, for any thread.
-    bool keepsWaiting(ThreadParker& parker) const
-    {
-        ThreadParker* only = m_onlyFiberToRun.load(std::memory_order_relaxed);
-        return (only && only != &parker) || waitsForForeignMutex;
-    }
-    Published<bool> waitsForForeignMutex;
-    // Then ThreadCarrierPool::areOtherThreadsBlocked() is false.
-    bool hasThreadThatWillGoOn() const { return hasReadyFiber() || numberOfOpenWaits > 0; }
-    ASCIILiteral reasonNotToSwitch() const { return m_reasonNotToSwitch; }
-    ASCIILiteral exchangeReasonNotToSwitch(ASCIILiteral);
-    // Until then a park that may not switch blocks, and does not throw. For waits that the script has not asked for.
-    MonotonicTime endOfPatience;
+    // As far as the state of the VM goes.
+    bool mayBeInterruptedHere() const;
+    bool holdsForeignLock() const;
+    static constexpr Seconds patienceWithForeignLock = 1_s;
+    // For ThreadScheduler::tryRunElsewhere().
+    MonotonicTime endOfLastBriefCall;
+    MonotonicTime timeToSpinForHelperAgain;
     // It takes no further Threads meanwhile.
     bool tryReserve();
     void endReservation();
@@ -556,9 +549,6 @@ private:
     Published<unsigned> m_fibersOfLastHelper;
     unsigned m_trapsWithoutPreemption { 0 };
     unsigned m_preemptionsPutOff { 0 };
-    bool m_owesPreemption { false };
-    std::atomic<ThreadParker*> m_onlyFiberToRun { nullptr };
-    ASCIILiteral m_reasonNotToSwitch;
     bool m_isPreempting { false };
     bool m_isEnding { false };
     Published<bool> m_mayHaveThreads;

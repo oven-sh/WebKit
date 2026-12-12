@@ -596,6 +596,7 @@ public:
     }
 
     static uint64_t wordOf(LayoutID declarer, PropertyKeyID key) { return (static_cast<uint64_t>(declarer.index()) + 1) << 32 | key.index(); }
+    static uint64_t wordOfAnyDeclarer(PropertyKeyID key) { return 1ull << 63 | key.index(); }
     void addWord(uint64_t word) { m_fields.add(word); }
     bool containsWord(uint64_t word) const { return m_fields.contains(word); }
     void forEachWord(NOESCAPE const Invocable<void(uint64_t)> auto& visit) const

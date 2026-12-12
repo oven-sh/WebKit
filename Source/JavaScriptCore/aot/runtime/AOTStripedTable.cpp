@@ -1398,8 +1398,9 @@ static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES
             OPERATION_RETURN(scope, answerOfLookup<entry>(JSValue::decode(place.value)));
     } else {
         SampledStrings::noteKey(vm, owner, key);
-        if (key.isString() && asString(key)->isSubstring()) {
-            if (auto found = CompactTable::tryFindSubstringWithoutLock(*instance, asObject(owner), *static_cast<JSRopeString*>(asString(key))))
+        if (key.isString() && asString(key)->isRope()) {
+            auto& rope = *static_cast<JSRopeString*>(asString(key));
+            if (auto found = rope.isSubstring() ? CompactTable::tryFindSubstringWithoutLock(*instance, asObject(owner), rope) : CompactTable::tryFindRopeOfPartsWithoutLock(*instance, asObject(owner), rope))
                 OPERATION_RETURN(scope, answerOfLookup<entry>(*found));
         }
     }

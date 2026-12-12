@@ -68,8 +68,8 @@ CoroutineTable::CoroutineTable(State& state)
         m_instance.coroutines.emptyGeneratorPrototypeStructureID = createEmptyPrototypeStructure(vm, globalObject->generatorPrototype());
         m_instance.coroutines.emptyAsyncGeneratorPrototypeStructureID = createEmptyPrototypeStructure(vm, globalObject->asyncGeneratorPrototype());
     }
-    m_instance.coroutines.savedFrameHeader = cellHeaderFor(m_savedFrameStructure);
-    m_instance.coroutines.plainGeneratorHeader = cellHeaderFor(m_generatorStructure);
+    m_instance.coroutines.savedFrameHeader = cellHeaderFor(m_savedFrameStructure) ^ m_instance.ownership.bitsOfBirth;
+    m_instance.coroutines.plainGeneratorHeader = cellHeaderFor(m_generatorStructure) ^ m_instance.ownership.bitsOfBirth;
     initializeCoroutineWords(vm);
     state.caches->add(CacheKind::StrongRoots, "coroutine resume state"_s, *this, RootVolatility::GreyedByExecution);
 }

@@ -1433,6 +1433,18 @@ private:
     LValue askCounter(Opcode relation, LValue counter, LValue limit);
     void askLimitOfWrittenLoop(const TerminatorContext&);
     std::optional<LimitOfWrittenLoop> m_limitOfWrittenLoop;
+    struct EntryOfBurst {
+        ValueID guard;
+        LBasicBlock block { nullptr }; // Null if the loop is too short ever to pause.
+        Vector<std::pair<LValue, LValue>, 4> phisOfTurnAndEntry { };
+        LValue counter { nullptr };
+        // If the head's test goes by a nearer limit than its bound, the guard has no test.
+        BlockID headWithLimit { };
+        LValue bound { nullptr };
+        LValue limit { nullptr };
+        LBasicBlock pauses { nullptr };
+    };
+    std::optional<EntryOfBurst> m_entryOfBurst;
     std::optional<CountedLoop> findCountedLoopAt(size_t positionInOrder) const;
     bool leavesKindToTurnsLaidOut(BlockID, ValueID, const Operation&) const;
     size_t m_positionInOrder { 0 };

@@ -625,7 +625,10 @@ Operation* Builder::duplicateInheritedFindIfFusable(Operation* operand)
 
     Operation* copy;
     if (isLoad(operand->opcode())) {
-        if (m_proc.loadsMayRace() || m_proc.traits().sharesTablesWithOtherThreads || !m_numbering.isStillValid(machineBuilderKeyOfLoad(operand, operand->child(0)), operand))
+        // No other thread changes the type or the shape number of a cell.
+        constexpr uint32_t sizeOfHeader = 16;
+        auto staysTheSame = [&] { return operand->has(OperationFlag::ReadsImmutableHeap) && operand->type() == Int32 && static_cast<uint32_t>(operand->offset()) < sizeOfHeader; };
+        if (((m_proc.loadsMayRace() || m_proc.traits().sharesTablesWithOtherThreads) && !staysTheSame()) || !m_numbering.isStillValid(machineBuilderKeyOfLoad(operand, operand->child(0)), operand))
             return operand;
         copy = reload(operand);
     } else {

@@ -241,6 +241,8 @@ protected:
     DECLARE_DEFAULT_FINISH_CREATION;
 
 private:
+    friend class PromiseWithThreads;
+
     inline bool isFirstResolvingFunctionCalled() const { return flags() & isFirstResolvingFunctionCalledFlag; }
     bool trySetFirstResolvingFunctionCalled();
     JS_EXPORT_PRIVATE JSC_THREADS_CALL bool trySetFlagUnderLock(uint16_t);

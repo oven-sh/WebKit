@@ -394,17 +394,17 @@ void BurstChecker::followAccessOfList(ValueID id, Holds& holds, uint16_t& takenB
 
 void BurstChecker::followLookup(ValueID id, Holds holds)
 {
-    // BeginBurst and the pauses use its holder, which is not their operand, so nothing loads it from a saved frame for them.
-    if (m_code.hasSuspensions())
-        return fail(id, "is looked up in a function that suspends"_s);
     m_lookups.appendIfNotContains(id);
     if (!holds.perhapsAny)
         return;
-    ValueID holder = rootOf(m_code.at(id).objectOperand());
+    // Of the names that the holder has in front of the burst, only the last is sure to be kept across a suspension.
+    ValueID holder = m_code.at(id).objectOperand();
+    while (holder != rootOf(holder) && (!m_code.hasSuspensions() || Bursts::contains(m_code, m_burst, holder)))
+        holder = m_code.at(holder).operand(0);
     Representation form = m_code.at(holder).representation;
     if (m_code.isConstant(holder) || Bursts::contains(m_code, m_burst, holder) || (form != Representation::JSValue && form != Representation::Cell) || (m_types.at(m_code.at(holder).type).primitives & Primitive::Absent))
         return fail(id, "may lock while a list is held"_s);
-    partOf(id).isMadeAtBegin = true;
+    partOf(id).holderAtBegin = holder;
     partOf(m_burst.begin).lookups.appendIfNotContains(id);
 }
 

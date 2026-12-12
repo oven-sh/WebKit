@@ -62,6 +62,7 @@ public:
     bool tryPutSlotOrAddByStub(const ValueContext&, CellPointer, const FieldAccess&, Operand stored);
     // The filled slots in the cell of a shared object are overwritten without its lock.
     bool storeMayNeedLock(const ValueContext&, const FieldAccess&);
+    std::optional<KeyOrderStep> testKeyOrderStepOfSharedStores(const ValueContext& last, CellPointer, const FieldAccess&, std::span<const PropertyKeyID> createdKeys);
     void storeAsOwner(const ValueContext&, CellPointer, const FieldAccess&, Operand stored, const Type& storedType, LBasicBlock isStored);
     void storeInSharedObject(const ValueContext&, CellPointer, const FieldAccess&, Operand stored, const Type& storedType, bool asksOwner = true);
     bool storesIntoLateField(const ValueContext&, const FieldAccess&) const;

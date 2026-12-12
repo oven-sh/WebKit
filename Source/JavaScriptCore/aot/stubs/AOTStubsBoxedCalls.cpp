@@ -231,6 +231,7 @@ static void changeCompiledObject(StubAssembler& jit, GPRReg object, GPRReg scrat
         return emit(LockOfOperand { LockOfOperand::Mode::None, object }, callsHostFunction);
     const LockOfOperand lock { LockOfOperand::Mode::Write, object };
     callsHostFunction.append(jit.branchIfNotType(object, CompiledObjectType));
+    callsHostFunction.append(jit.branchTest32(CCallHelpers::NonZero, Address(object, offsetOfOrderWord), TrustedImm32(static_cast<int32_t>(orderWordIsFrozen))));
     callsHostFunction.append(lock.take(jit, jit.allocateScratch(StubRegister::T14), scratch));
     // A restricted object has that flag.
     JumpList givesUp { jit.branchTest8(CCallHelpers::NonZero, Address(object, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)) };

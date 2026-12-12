@@ -826,7 +826,7 @@ static bool dataOfArrayBufferIsReachable(ArrayBuffer& buffer, auto& marks)
 NEVER_INLINE bool Heap::addReferenceWithThreads(JSCell* cell, ArrayBuffer* buffer)
 {
     // Threads that make views of one buffer do not write to it. It has a reference already, so it lives until marking ends.
-    if (buffer->isDeferred() && !buffer->dataIsInHeap()) {
+    if (buffer->isDeferred()) {
         m_pendingReferencesToArrayBuffers.append({ cell, buffer });
         return false;
     }
@@ -1667,6 +1667,17 @@ void Heap::clearConcurrentRetainedDataIfPossible()
     }
 }
 
+void Heap::freeEmptyBlocks()
+{
+    m_objectSpace.shrink();
+    // collectNow() can get here after the mutator, conducting, has already begun the next collection.
+    // trimPooledWeakBlocksAfterMarking() trims the pool once those markers stop.
+    if (!m_objectSpace.isMarking()) {
+        Locker locker { m_weakBlockLock };
+        destroyAllPooledWeakBlocks();
+    }
+}
+
 void Heap::sweepSynchronously()
 {
     if (!Options::useGC()) [[unlikely]]
@@ -1678,13 +1689,7 @@ void Heap::sweepSynchronously()
         before = MonotonicTime::now();
     }
     m_objectSpace.sweepBlocks();
-    m_objectSpace.shrink();
-    // collectNow() can get here after the mutator, conducting, has already begun the next collection.
-    // trimPooledWeakBlocksAfterMarking() trims the pool once those markers stop.
-    if (!m_objectSpace.isMarking()) {
-        Locker locker { m_weakBlockLock };
-        destroyAllPooledWeakBlocks();
-    }
+    freeEmptyBlocks();
 #if ENABLE(WEBASSEMBLY)
     Wasm::TypeInformation::cleanupIfRequested();
 #endif
@@ -2743,7 +2748,7 @@ void Heap::runCollectionEpilogueWithThreadsStopped(bool mayHaveGarbage)
         observer->clearCachesInEpilogue();
 }
 
-void Heap::runCollectionEpilogueOfOwnThread(bool shouldShrink)
+void Heap::runCollectionEpilogueOfOwnThread()
 {
     assertIsAccessHolder();
     {
@@ -2753,8 +2758,6 @@ void Heap::runCollectionEpilogueOfOwnThread(bool shouldShrink)
     }
     CollectingScope collectingScope(*this);
     runCollectionEpilogue();
-    if (shouldShrink)
-        sweepSynchronously();
 }
 
 void Heap::releaseMemoryOfIdleThread()
@@ -3951,6 +3954,12 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
                 for (auto& buffer : m_arrayBuffersWithDataInHeap.subspan(firstArrayBufferWithDataToMark())) {
                     if (dataOfArrayBufferIsReachable(buffer.get(), visitor))
                         visitor.markAuxiliary(buffer->data());
+                }
+            }
+            for (auto [cell, buffer] : m_pendingReferencesToArrayBuffers) {
+                if (visitor.isMarked(cell) && buffer->dataIsInHeap() && !buffer->isDetached()) {
+                    SetRootMarkReasonScope rootScope(visitor, RootMarkReason::Output);
+                    visitor.markAuxiliary(buffer->data());
                 }
             }
         })),

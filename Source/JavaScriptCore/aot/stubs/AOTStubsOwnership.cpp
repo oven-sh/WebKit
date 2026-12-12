@@ -10,6 +10,21 @@
 
 #include "JSCInlines.h"
 
+#if CPU(ARM64)
+JSC::MacroAssembler::Jump JSC::Ordering::branchIfProcessorHasLSE(MacroAssembler& jit, RegisterID scratch)
+{
+    using namespace AOT;
+    const MacroAssembler::Address word = AOT_OWNERSHIP_WORD(processorHasLSE);
+    if (ARM64Assembler::canEncodePImmOffset<32>(word.offset))
+        jit.load32(word, scratch);
+    else {
+        jit.move(MacroAssembler::TrustedImm32(word.offset), scratch);
+        jit.load32(MacroAssembler::BaseIndex(word.base, scratch, MacroAssembler::TimesOne), scratch);
+    }
+    return jit.branchTest32(MacroAssembler::NonZero, scratch);
+}
+#endif
+
 namespace JSC::AOT::Ownership {
 
 using Address = CCallHelpers::Address;
@@ -163,6 +178,7 @@ static Jump adopt(StubAssembler& jit, GPRReg cell, GPRReg header, GPRReg scratch
     JumpList hasType { jit.branchIfType(cell, ArrayType) };
     hasType.append(jit.branchIfType(cell, FinalObjectType));
     hasType.append(jit.branchIfType(cell, JSArrayIteratorType));
+    hasType.append(jit.branchIfType(cell, JSAsyncGeneratorType));
     hasType.append(jit.branchIfType(cell, JSTypeRange { JSMapIteratorType, JSSetIteratorType }));
     hasType.append(jit.branchIfType(cell, JSTypeRange { JSMapType, JSWeakSetType }));
     cannot.append(jit.branchIfNotType(cell, CompiledObjectType));
@@ -180,6 +196,22 @@ static Jump adopt(StubAssembler& jit, GPRReg cell, GPRReg header, GPRReg scratch
     Jump isAdopted = Ordering::branchCompareAndSwap<32>(jit, CCallHelpers::Success, header, scratch, CellLockAssembler::addressOfLock(cell));
     cannot.link(&jit);
     return isAdopted;
+}
+
+JumpList enterAndBranchUnlessOwned(CCallHelpers& jit, GPRReg cell, GPRReg tag)
+{
+    emitBeginSection(jit, cell);
+    jit.load8(addressOfTag(cell), tag);
+    jit.lshift32(TrustedImm32(tagShift), tag);
+    JumpList isNotOwned { jit.branch32(CCallHelpers::NotEqual, tag, AOT_OWNERSHIP_WORD(owned)) };
+    isNotOwned.append(jit.branchTest8(CCallHelpers::NonZero, CellLockAssembler::addressOfLock(cell), CellLockAssembler::bothBits));
+    return isNotOwned;
+}
+
+Jump branchIfReadByAll(CCallHelpers& jit, GPRReg cell, GPRReg tag)
+{
+    Ordering::makeDependent32(jit, cell, tag);
+    return jit.branch32(CCallHelpers::Equal, tag, AOT_OWNERSHIP_WORD(sharedRead));
 }
 
 JumpList tryEnterOrLock(StubAssembler& jit, GPRReg cell, GPRReg bits, GPRReg scratch, Use use, Label afterChangeOfTag)

@@ -1212,11 +1212,9 @@ void CompactTable::shrink(JSGlobalObject* globalObject, JSObject* owner)
     setStorage(vm, owner, replacement);
 }
 
-void CompactTable::removeAllEntries()
+ALWAYS_INLINE void CompactTable::clearCountsAndIndex()
 {
     ASSERT(isLive());
-    ++vm().aotState().movesOfEntriesInCollections;
-    Locker locker { cellLock() };
     m_used = 0;
     m_alive = 0;
     if (slotKind() == SlotKind::Tag) {
@@ -1226,10 +1224,35 @@ void CompactTable::removeAllEntries()
     zeroSpan(std::span { at<uint8_t>(offsetOfIndex()), offsetOfKeys() - offsetOfIndex() });
 }
 
+void CompactTable::removeAllEntries()
+{
+    ++vm().aotState().movesOfEntriesInCollections;
+    Locker locker { cellLock() };
+    clearCountsAndIndex();
+}
+
+// Only a walk reads entries with neither a lock nor a tag, and it has marked the table under the lock.
+bool CompactTable::tryClearWithoutLock(Instance& instance, JSObject* owner)
+{
+    if (!Ownership::tryBeginSectionAsOwner(instance.ownership, owner))
+        return false;
+    CompactTable* table = tableOf(owner);
+    bool isEmpty = !table || (table->isLive() && !table->m_used);
+    // The marker is kept out by the table's own lock, which a section cannot wait for.
+    if (!isEmpty && table->isLive() && table->canBeEmptiedInPlace() && !instance.mutatorShouldBeFenced) {
+        ++instance.vm->aotState().movesOfEntriesInCollections;
+        table->clearCountsAndIndex();
+        deletedPrefixOf(owner) = 0;
+        isEmpty = true;
+    }
+    Ownership::endSection(instance.ownership);
+    return isEmpty;
+}
+
 bool CompactTable::tryClearInPlace(JSObject* owner)
 {
     CompactTable* table = tableOf(owner);
-    if (!table || table->m_keysShiftAndFlags & wasWalked || table->m_capacity > maxCapacityEmptiedByClear)
+    if (!table || !table->canBeEmptiedInPlace())
         return false;
     table->removeAllEntries();
     deletedPrefixOf(owner) = 0;
@@ -2194,19 +2217,8 @@ JSMap* CompactTable::tryCreateMapOfStringKeys(JSGlobalObject* globalObject, std:
 }
 
 template<typename CharacterType>
-static NEVER_INLINE CompactTable::Lookup tryFindPartsQuickly(VM& vm, CompactTable* table, JSRopeString* rope)
+static ALWAYS_INLINE void tryResolveKeyByCopy(VM& vm, JSRopeString* rope, std::span<const CharacterType> text, unsigned hash)
 {
-    using QuickLookup = CompactTable::QuickLookup;
-    [[clang::uninitialized]] std::array<CharacterType, JSString::maxLengthForOnStackResolve> buffer;
-    std::span<CharacterType> written = std::span { buffer }.first(rope->length());
-    rope->JSString::resolveToBuffer(written);
-    std::span<const CharacterType> text = written;
-    unsigned hash = StringHasher::computeHashAndMaskTop8Bits(text);
-    CompactTable::Lookup lookup = table->tryFindCharactersQuickly(text, hash);
-    if (lookup.result == QuickLookup::Found) {
-        if (tryShareCharactersOfEqual(rope, *asString(table->uncheckedKeyAt(lookup.entry))->tryGetValueImpl()))
-            return lookup;
-    }
     RefPtr<StringImpl> impl;
     if constexpr (std::is_same_v<CharacterType, Latin1Character>)
         impl = StringImpl::tryCreate(text, hash);
@@ -2221,6 +2233,23 @@ static NEVER_INLINE CompactTable::Lookup tryFindPartsQuickly(VM& vm, CompactTabl
         rope->resolveBySharing(*impl);
         vm.heap.reportExtraMemoryAllocated(rope, cost);
     }
+}
+
+template<typename CharacterType>
+static NEVER_INLINE CompactTable::Lookup tryFindPartsQuickly(VM& vm, CompactTable* table, JSRopeString* rope)
+{
+    using QuickLookup = CompactTable::QuickLookup;
+    [[clang::uninitialized]] std::array<CharacterType, JSString::maxLengthForOnStackResolve> buffer;
+    std::span<CharacterType> written = std::span { buffer }.first(rope->length());
+    rope->JSString::resolveToBuffer(written);
+    std::span<const CharacterType> text = written;
+    unsigned hash = StringHasher::computeHashAndMaskTop8Bits(text);
+    CompactTable::Lookup lookup = table->tryFindCharactersQuickly(text, hash);
+    if (lookup.result == QuickLookup::Found) {
+        if (tryShareCharactersOfEqual(rope, *asString(table->uncheckedKeyAt(lookup.entry))->tryGetValueImpl()))
+            return lookup;
+    }
+    tryResolveKeyByCopy(vm, rope, text, hash);
     return lookup;
 }
 
@@ -2303,29 +2332,57 @@ static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES
         OPERATION_RETURN(scope, JSValue::encode(jsBoolean(!!found)));
 }
 
+template<typename CharacterType>
+static NEVER_INLINE std::optional<JSValue> tryFindCharactersInSection(Instance& instance, JSObject* owner, std::span<const CharacterType> text, unsigned hash, JSString*& equalKey)
+{
+    assumeThreadsEnabledIs<true>();
+    if (!Ownership::tryBeginSectionToRead(instance.ownership, owner))
+        return std::nullopt;
+    std::optional<JSValue> result;
+    if (CompactTable* table = CompactTable::tableOf(owner); table && table->isLive() && !table->isInImage()) [[likely]] {
+        auto lookup = table->tryFindCharactersQuickly(text, hash);
+        if (lookup.result == CompactTable::QuickLookup::Found) {
+            equalKey = asString(table->uncheckedKeyAt(lookup.entry));
+            result = table->hasValues() ? table->valueAt(lookup.entry) : jsUndefined();
+        } else if (lookup.result == CompactTable::QuickLookup::Absent)
+            result = JSValue();
+    }
+    Ownership::endSection(instance.ownership);
+    return result;
+}
+
 std::optional<JSValue> CompactTable::tryFindSubstringWithoutLock(Instance& instance, JSObject* owner, const JSRopeString& key)
 {
     assumeThreadsEnabledIs<true>();
     if (key.length() > maxLengthHashedAgain || instance.ownership.substringHitsUntilOneIsResolved <= 0)
         return std::nullopt;
     --instance.ownership.substringHitsUntilOneIsResolved;
-    auto find = [&]<typename CharacterType>(std::span<const CharacterType> base) ALWAYS_INLINE_LAMBDA -> std::optional<JSValue> {
-        if (!Ownership::tryBeginSectionToRead(instance.ownership, owner))
-            return std::nullopt;
-        std::optional<JSValue> result;
-        if (CompactTable* table = tableOf(owner); table && table->isLive() && !table->isInImage()) [[likely]] {
-            auto text = base.subspan(key.substringOffset(), key.length());
-            auto lookup = table->tryFindCharactersQuickly(text, StringHasher::computeHashAndMaskTop8Bits(text));
-            if (lookup.result == QuickLookup::Found)
-                result = table->hasValues() ? table->valueAt(lookup.entry) : jsUndefined();
-            else if (lookup.result == QuickLookup::Absent)
-                result = JSValue();
-        }
-        Ownership::endSection(instance.ownership);
-        return result;
+    auto find = [&]<typename CharacterType>(std::span<const CharacterType> base) ALWAYS_INLINE_LAMBDA {
+        auto text = base.subspan(key.substringOffset(), key.length());
+        JSString* equalKey;
+        return tryFindCharactersInSection(instance, owner, text, StringHasher::computeHashAndMaskTop8Bits(text), equalKey);
     };
     const StringImpl* base = key.substringBase()->tryGetValueImpl();
     return base->is8Bit() ? find(base->span8()) : find(base->span16());
+}
+
+// As tryFindPartsQuickly(), with only the search in the section.
+std::optional<JSValue> CompactTable::tryFindRopeOfPartsWithoutLock(Instance& instance, JSObject* owner, JSRopeString& key)
+{
+    assumeThreadsEnabledIs<true>();
+    if (!key.is8Bit() || key.length() > JSString::maxLengthForOnStackResolve)
+        return std::nullopt;
+    [[clang::uninitialized]] std::array<Latin1Character, JSString::maxLengthForOnStackResolve> buffer;
+    std::span<Latin1Character> written = std::span { buffer }.first(key.length());
+    key.JSString::resolveToBuffer(written);
+    std::span<const Latin1Character> text = written;
+    unsigned hash = StringHasher::computeHashAndMaskTop8Bits(text);
+
+    JSString* equalKey = nullptr;
+    std::optional<JSValue> result = tryFindCharactersInSection(instance, owner, text, hash, equalKey);
+    if (!equalKey || !tryShareCharactersOfEqual(&key, *equalKey->tryGetValueImpl()))
+        tryResolveKeyByCopy(*instance.vm, &key, text, hash);
+    return result;
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTMapGet, EncodedJSValue, (Instance* instance, JSCell* map, EncodedJSValue lookupKey))

@@ -771,6 +771,10 @@ enum class BuiltinMark : uint8_t {
     NeedsThreads,
     AppliesMethodDecorators,
     // Only the sharing analysis reads these. generator/vocabulary.ts says what they promise.
+    RunsNoLibraryOnThreads,
+    RunsNoLibraryForPlainData,
+    LoadsOnlyModulesForThreads,
+    HooksModulesForThreads,
     StaysOnCallingThread,
     ReachesOtherThreads,
     KeepsOperandsForAllThreads,

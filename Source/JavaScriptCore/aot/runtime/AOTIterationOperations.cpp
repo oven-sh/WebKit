@@ -595,7 +595,18 @@ static bool otherNamesRequireAnotherStructure(Structure* structure)
     return !structure->typeInfo().overridesAnyFormOfGetOwnPropertyNames() || type == ArrayType || type == DerivedArrayType;
 }
 
-static void rememberListsWithoutNames(Instance& instance, JSArray* list, JSPropertyNameEnumerator* enumerator)
+// Null if a prototype can get a name and keep its structure.
+static StructureChain* chainThatTellsNames(Instance& instance, JSArray* list)
+{
+    StructureChain* chain = list->structure()->prototypeChain(*instance.vm, instance.globalObject, list);
+    for (StructureID* above = chain->head(); *above; ++above) {
+        if (!otherNamesRequireAnotherStructure(above->decode()))
+            return nullptr;
+    }
+    return chain;
+}
+
+static void rememberListsWithoutNames(Instance& instance, JSArray* list, JSPropertyNameEnumerator* enumerator, StructureChain* chainBeforeListing)
 {
     Structure* structure = list->structure();
     bool listsNothing = enumerator == instance.vm->emptyPropertyNameEnumerator();
@@ -604,11 +615,10 @@ static void rememberListsWithoutNames(Instance& instance, JSArray* list, JSPrope
     bool sawPolyProto = false;
     if (normalizePrototypeChain(instance.globalObject, list, sawPolyProto) == InvalidPrototypeChain || sawPolyProto)
         return;
-    StructureChain* chain = structure->prototypeChain(*instance.vm, instance.globalObject, list);
-    for (StructureID* above = chain->head(); *above; ++above) {
-        if (!otherNamesRequireAnotherStructure(above->decode()))
-            return;
-    }
+    StructureChain* chain = chainThatTellsNames(instance, list);
+    // Another thread can have changed a prototype since it was listed.
+    if (!chain || (threadsEnabled() && chain != chainBeforeListing))
+        return;
     uint32_t place = placeAmongListsWithoutNames(structure);
     instance.arrays.structuresOfListsWithoutNames[place] = structure->id().bits();
     instance.arrays.chainsAboveListsWithoutNames[place] = chain;
@@ -624,10 +634,15 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetPropertyEnumerator, JSCell*, (Instance* 
         if (JSPropertyNameEnumerator* enumerator = enumeratorOfListWithoutNames(*instance, list))
             OPERATION_RETURN(scope, enumerator);
     }
+    StructureChain* chainBeforeListing = nullptr;
+    if (threadsEnabled() && list) [[unlikely]] {
+        chainBeforeListing = chainThatTellsNames(*instance, list);
+        subscriptionFence();
+    }
     JSPropertyNameEnumerator* enumerator = enumeratorFor(globalObject, value);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     if (list)
-        rememberListsWithoutNames(*instance, list, enumerator);
+        rememberListsWithoutNames(*instance, list, enumerator, chainBeforeListing);
     OPERATION_RETURN(scope, enumerator);
 }
 

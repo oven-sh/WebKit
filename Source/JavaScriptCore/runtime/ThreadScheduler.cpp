@@ -15,10 +15,10 @@
 #include "ThreadCarrier.h"
 #include "ThreadHelpers.h"
 #include "TopExceptionScope.h"
+#include <wtf/ParkingLot.h>
 #include <wtf/RunLoop.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
-#include <wtf/threads/BinarySemaphore.h>
 
 namespace JSC {
 
@@ -316,7 +316,7 @@ void ThreadScheduler::ring(ThreadMailbox& mailbox)
 
 bool ThreadScheduler::hasOtherThreads(VM& vm)
 {
-    return ThreadCarrier::of(vm).hasOtherThreads() && ThreadCarrier::of(vm).maySwitch();
+    return ThreadCarrier::of(vm).hasOtherThreads();
 }
 
 bool ThreadScheduler::trySetTimerOfVM(VM& vm, Seconds timeout)
@@ -353,26 +353,83 @@ bool ThreadScheduler::actsForOwner(VM& vm, uint64_t owner)
     return mayRunCallbacksOfOthers || owner == currentOwnerOfVM(vm);
 }
 
-bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& function, Seconds patience)
+bool ThreadScheduler::mayLetOtherThreadsRunHere(VM& vm)
+{
+    return hasOtherThreads(vm) && ThreadCarrier::of(vm).mayBeInterruptedHere();
+}
+
+bool ThreadScheduler::Lane::tryRun(Function<void()>&& function, MonotonicTime& busySince, size_t& length)
+{
+    Locker locker { m_lock };
+    if (m_start) {
+        busySince = m_start;
+        length = m_functions.size();
+        m_functions.append(WTF::move(function));
+        return true;
+    }
+    bool didStart = ThreadHelpers::tryRun([this, next = WTF::move(function)]() mutable {
+        while (next) {
+            std::exchange(next, nullptr)();
+            Locker locker { m_lock };
+            if (!m_functions.isEmpty())
+                next = m_functions.takeFirst();
+            m_start = next ? MonotonicTime::now() : MonotonicTime();
+        }
+    });
+    if (didStart)
+        m_start = busySince;
+    return didStart;
+}
+
+bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& function, Seconds patience, Lane* lane)
 {
     ThreadCarrier& carrier = ThreadCarrier::of(vm);
-    if (!carrier.maySwitch())
-        return false;
     ThreadCarrier::PinScope pin { vm };
-    BinarySemaphore didReturn;
-    bool didStart = ThreadHelpers::tryRun([&function, &didReturn, &parker = ThreadParker::current(vm), group = Ref { *vm.group() }] {
-        function();
-        didReturn.signal();
-        parker.unpark(nullptr);
-    });
-    if (!didStart)
+    enum class Caller : uint8_t { Spins, Sleeps, Parks, MayReturn };
+    Atomic<Caller> caller { patience ? Caller::Spins : Caller::Parks };
+    MonotonicTime start = MonotonicTime::now();
+    // In a burst of brief calls, waking the helper and then the caller would take most of the time.
+    bool spins = patience && start < carrier.endOfLastBriefCall + ThreadHelpers::longestSpin && start >= carrier.timeToSpinForHelperAgain;
+    Function<void()> call = [&function, caller = &caller, spins, lane, &member = *vm.groupMember(), &parker = ThreadParker::current(vm), group = Ref { *vm.group() }] {
+        if (!lane || !member.isTerminated.load())
+            function();
+        Caller was = caller->exchange(Caller::MayReturn);
+        if (was == Caller::Parks)
+            parker.unpark(nullptr);
+        else if (was == Caller::Sleeps)
+            ParkingLot::unparkAll(caller);
+        else if (spins)
+            ThreadHelpers::expectNextFunctionSoon();
+    };
+    MonotonicTime busySince = start;
+    size_t lengthOfLane = 0;
+    if (!(lane ? lane->tryRun(WTF::move(call), busySince, lengthOfLane) : ThreadHelpers::tryRun(WTF::move(call))))
         return false;
-    bool isOver = false;
-    if (patience)
-        BlockingScope::run(WhileBlocked::ChangeAnything, [&] { isOver = didReturn.waitFor(patience); });
-    if (isOver) {
-        ThreadParker::current(vm).consumeUnpark(vm);
-        return true;
+    if (patience) {
+        auto sleeps = [&] { return caller.load() == Caller::Sleeps; };
+        auto sleepUntil = [&](MonotonicTime deadline) {
+            while (sleeps() && MonotonicTime::now() < deadline)
+                ParkingLot::parkConditionally(&caller, sleeps, [] { }, deadline);
+        };
+        BlockingScope::run(WhileBlocked::ChangeAnything, [&] {
+            while (spins && caller.load() == Caller::Spins && MonotonicTime::now() < start + ThreadHelpers::longestSpin)
+                spinLoopPause(1);
+            if (caller.compareExchangeStrong(Caller::Spins, Caller::Sleeps) != Caller::Spins)
+                return;
+            // The helper may have no core.
+            if (spins)
+                carrier.timeToSpinForHelperAgain = start + ThreadHelpers::longestSpin * 20;
+            sleepUntil(busySince + patience);
+        });
+        // Each Thread in a lane keeps a stack. Behind a full one, a carrier does not park just to start yet another Thread.
+        constexpr size_t lengthOfFullLane = 4096;
+        auto keepsCarrier = [&] { return carrier.holdsForeignLock() || (lengthOfLane >= lengthOfFullLane && ThreadParker::shouldSpin(vm)); };
+        while (sleeps() && MonotonicTime::now() < start + ThreadCarrier::patienceWithForeignLock && keepsCarrier())
+            BlockingScope::run(WhileBlocked::ChangeAnything, [&] { sleepUntil(MonotonicTime::now() + patience); });
+        if (caller.compareExchangeStrong(Caller::Sleeps, Caller::Parks) == Caller::MayReturn) {
+            carrier.endOfLastBriefCall = MonotonicTime::now();
+            return true;
+        }
     }
     ++carrier.numberOfOpenWaits;
     carrier.waitForUnpark();
@@ -383,29 +440,6 @@ bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& functi
 void ThreadScheduler::sleep(VM& vm, Seconds duration)
 {
     ThreadParker::current(vm).park(vm, MonotonicTime::now() + duration);
-}
-
-ThreadScheduler::NoSwitchScope::NoSwitchScope(VM& vm, ASCIILiteral message)
-    : m_vm(vm)
-    , m_outerMessage(ThreadCarrier::of(vm).exchangeReasonNotToSwitch(message))
-{
-    ASSERT(vm.isThreadVM());
-}
-
-ThreadScheduler::NoSwitchScope::~NoSwitchScope()
-{
-    ThreadCarrier::of(m_vm).exchangeReasonNotToSwitch(m_outerMessage);
-}
-
-bool ThreadScheduler::NoSwitchScope::isActive(VM& vm)
-{
-    return vm.isThreadVM() && vm.groupMember()->carrier && !ThreadCarrier::of(vm).maySwitch();
-}
-
-void ThreadScheduler::setWaitsForForeignMutex(VM& vm, bool waits)
-{
-    if (ThreadCarrier* carrier = vm.groupMember()->carrier)
-        carrier->waitsForForeignMutex = waits;
 }
 
 void ThreadScheduler::threadDidFail(JSThread* thread)

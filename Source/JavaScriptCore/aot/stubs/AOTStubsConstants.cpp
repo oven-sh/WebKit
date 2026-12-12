@@ -111,12 +111,21 @@ static void lockUnlessLocked(StubAssembler& jit, Address lock, GPRReg scratch, J
     const OwnedScratchRegister ownedScratch(jit);
     const GPRReg one = ownedScratch;
     RELEASE_ASSERT(noOverlap(lock.base, scratch, one));
-    Label again = jit.label();
-    jit.loadLinkAcq32(lock, scratch);
-    isLocked.append(jit.branchTest32(CCallHelpers::NonZero, scratch));
-    jit.move(TrustedImm32(1), one);
-    jit.storeCond32(one, lock, scratch);
-    jit.branchTest32(CCallHelpers::NonZero, scratch).linkTo(again, &jit);
+    auto emitLoop = [&] {
+        Label again = jit.label();
+        jit.loadLinkAcq32(lock, scratch);
+        isLocked.append(jit.branchTest32(CCallHelpers::NonZero, scratch));
+        jit.move(TrustedImm32(1), one);
+        jit.storeCond32(one, lock, scratch);
+        jit.branchTest32(CCallHelpers::NonZero, scratch).linkTo(again, &jit);
+    };
+    if (!jit.options().usesThreads)
+        return emitLoop();
+    Ordering::withLSEOrElse(jit, scratch, [&] {
+        jit.move(TrustedImm32(1), one);
+        jit.atomicXchg32(one, lock, scratch);
+        isLocked.append(jit.branchTest32(CCallHelpers::NonZero, scratch));
+    }, emitLoop);
 #endif
 }
 

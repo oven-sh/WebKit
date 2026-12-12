@@ -211,10 +211,6 @@ void Claims::wake(Record* claim)
 
 bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCyclic)
 {
-    // The error would stay with the modules that this Thread is loading, so it is the last resort.
-    std::optional<SetForScope<MonotonicTime>> patience;
-    if (ThreadScheduler::NoSwitchScope::isActive(vm)) [[unlikely]]
-        patience.emplace(ThreadCarrier::of(vm).endOfPatience, MonotonicTime::now() + 10_s);
     for (bool didWait = false; ; didWait = true) {
         isCyclic = false;
         Vector<Record*, 4> unfinished;
@@ -243,12 +239,6 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
             return didWait;
         }
 
-        if (patience && (*awaited)->vm == &vm) {
-            // Its owner cannot run, so the wait is only for finding a deadlock.
-            ThreadCarrier& carrier = ThreadCarrier::of(vm);
-            Seconds delay = carrier.hasThreadThatWillGoOn() ? 0_s : periodOfDeadlockCheckForClaims * 4;
-            carrier.endOfPatience = std::min(carrier.endOfPatience, MonotonicTime::now() + delay);
-        }
         Ref waiter = ThreadWaiter::createSync(vm);
         waits.append({ ownerFor(vm), *awaited, waiter.ptr() });
         ++ThreadCarrier::numberOfWaitsForModules;
@@ -296,7 +286,6 @@ Record* Claims::add(VM& vm, const void* key, UniquedStringImpl* name)
     ThreadCarrier::of(vm).modules.isCached = false;
     Ref record = adoptRef(*new Record);
     record->group = vm.group();
-    record->vm = &vm;
     record->key = key;
     record->name = name;
     record->owner = ownerFor(vm);

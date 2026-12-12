@@ -16,6 +16,7 @@
 #include "AOTTypedArrayKinds.h"
 #include "AOTVector.h"
 #include "CCallHelpers.h"
+#include "OrderingAssembler.h"
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -24,6 +25,7 @@ namespace {
 struct AtomicAccessGenerator {
     AtomicsOperation operation;
     Width width;
+    bool asksProcessor { false };
 
     void operator()(CCallHelpers&, const Machine::PatchParameters&) const;
 };
@@ -110,7 +112,7 @@ void AtomicAccessGenerator::operator()(CCallHelpers& jit, const Machine::PatchPa
     }
 
     GPRReg result = params[0].gpr();
-    if (hasAtomicReadModifyWriteInstructions(params.proc())) {
+    auto emitInstruction = [&] {
         auto readModifyWrite = [&](auto on8Bits, auto on16Bits, auto on32Bits, GPRReg operand) {
             RELEASE_ASSERT(width == Width8 || width == Width16 || width == Width32);
             (jit.*(width == Width8 ? on8Bits : width == Width16 ? on16Bits : on32Bits))(operand, memory, result);
@@ -156,10 +158,14 @@ void AtomicAccessGenerator::operator()(CCallHelpers& jit, const Machine::PatchPa
         case AtomicsOperation::Store:
             RELEASE_ASSERT_NOT_REACHED();
         }
-    }
+    };
+    if (hasAtomicReadModifyWriteInstructions(params.proc()))
+        return emitInstruction();
 
     GPRReg updated = params.gpScratch(0);
     GPRReg status = params.gpScratch(1);
+    if (asksProcessor)
+        return Ordering::withLSEOrElse(jit, status, emitInstruction, [&] { AtomicAccessGenerator { operation, width }(jit, params); });
     CCallHelpers::Label retry = jit.label();
     loadLinked(result);
     if (operation == AtomicsOperation::CompareExchange) {
@@ -382,7 +388,7 @@ LValue BufferBuiltinEmitter::emitAtomicAccess(AtomicsOperation operation, std::s
 #else
     access->numGPScratchRegisters = isStore;
 #endif
-    access->setGenerator(AtomicAccessGenerator { operation, width });
+    access->setGenerator(AtomicAccessGenerator { operation, width, m_program.usesThreads });
     return isStore ? nullptr : access;
 }
 

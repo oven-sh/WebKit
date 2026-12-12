@@ -6,6 +6,7 @@
 #pragma once
 
 #include <wtf/Function.h>
+#include <wtf/Seconds.h>
 
 namespace JSC {
 
@@ -21,6 +22,10 @@ void stopWatching(int descriptor);
 // It never waits for another function.
 enum class Stack : bool { Small, AsOfThread };
 bool tryRun(Function<void()>&&, Stack = Stack::Small);
+// From such a function. Its thread does not sleep at once afterwards.
+void expectNextFunctionSoon();
+// A few times what it takes to wake a thread.
+constexpr Seconds longestSpin = 50_us;
 
 } // namespace ThreadHelpers
 

@@ -94,6 +94,7 @@ private:
     void setMayHaveWaiters(bool);
     bool tryAcquireEvenIfReserved(Holder thread, Holder);
     bool passOn(Holder);
+    void didFinishWaking();
 
     bool isHeldByCurrentThread(VM&);
     bool tryAcquire(Holder);
@@ -101,8 +102,6 @@ private:
     void acquire(VM&, Holder, bool isWaking, ThreadWait* = nullptr);
     static uintptr_t goOnAcquiring(VM&, ThreadWait&);
     bool watchForMissedRelease(VM&);
-    bool waitWithoutSwitching(VM&, Holder);
-    bool tryFinishWaking(VM&, Holder);
     void giveUp(VM&, Holder);
     bool release(VM&, Holder);
     bool wakeWaiters(VM&, Holder toRelease = nobody);
@@ -169,5 +168,12 @@ private:
 
     WriteBarrier<Unknown> m_valueOfMainThread { UndefinedWriteBarrierTag };
 };
+
+// For short steps of the embedder's JavaScript. It is recursive, and many objects have the same one. So do all other values.
+// Its holder is neither preempted nor terminated, which would skip the `finally` that unlocks.
+namespace LibraryLock {
+JS_EXPORT_PRIVATE void lock(VM&, JSValue);
+JS_EXPORT_PRIVATE void unlock(VM&, JSValue);
+}
 
 } // namespace JSC
