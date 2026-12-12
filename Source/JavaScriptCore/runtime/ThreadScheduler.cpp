@@ -59,10 +59,28 @@ bool ThreadWaiter::scheduleContinuation()
     });
 }
 
-bool ThreadWaiter::wake()
+void ThreadWaiter::Sleepers::unpark()
+{
+    for (ThreadParker* sleeper : *this)
+        sleeper->unpark(VMGroup::currentVM());
+    shrink(0);
+}
+
+bool ThreadWaiter::wake(Sleepers* sleepers)
 {
     if (m_vm.groupMember()->isTerminated.load())
         return false;
+    if (sleepers) {
+        // One that timed out would spin too.
+        if (State state = m_state.load(); state == State::Sleeping && !m_hasDeadline && sleepers->tryAppend(m_parker)) {
+            if (m_state.compare_exchange_strong(state, State::Woken))
+                return true;
+            sleepers->removeLast();
+        }
+        // They go on in the order of the queue.
+        if (m_promise || m_mailbox || m_state.load() == State::Sleeping)
+            sleepers->unpark();
+    }
     if (m_mailbox)
         return m_mailbox->wake(*this);
     State state = m_state.exchange(State::Woken);
@@ -90,6 +108,7 @@ bool ThreadWaiter::tryStopSleeping(VM& vm)
 
 auto ThreadWaiter::sleep(MonotonicTime deadline) -> Result
 {
+    m_hasDeadline = !deadline.isInfinity();
     if (!tryFallAsleep())
         return Result::Woken;
     Result result = m_parker->park(m_vm, deadline);
@@ -203,11 +222,11 @@ bool ThreadWaiterQueue::remove(ThreadWaiter& waiter)
     });
 }
 
-unsigned ThreadWaiterQueue::wake(unsigned count)
+unsigned ThreadWaiterQueue::wake(unsigned count, ThreadWaiter::Sleepers* sleepers)
 {
     unsigned woken = 0;
     while (woken < count && !m_waiters.isEmpty())
-        woken += m_waiters.takeFirst()->wake();
+        woken += m_waiters.takeFirst()->wake(sleepers);
     return woken;
 }
 
@@ -558,10 +577,15 @@ unsigned ThreadScheduler::wakePropertyWaiters(const PropertyKey& key, unsigned c
     auto iterator = waiters.queues.find(key);
     if (iterator == waiters.queues.end())
         return 0;
-    unsigned woken = iterator->value.wake(count);
+    ThreadWaiter::Sleepers sleepers;
+    // Two threads that take turns are faster if the wake comes first.
+    unsigned woken = iterator->value.wake(count, iterator->value.size() > 1 ? &sleepers : nullptr);
     if (iterator->value.isEmpty())
         waiters.queues.remove(iterator);
     waiters.isEmpty.store(waiters.queues.isEmpty());
+    // A woken thread may take this one's core, and its next wait needs the lock while it holds that of the object.
+    locker.unlockEarly();
+    sleepers.unpark();
     return woken;
 }
 

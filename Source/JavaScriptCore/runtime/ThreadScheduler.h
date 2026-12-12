@@ -35,8 +35,12 @@ public:
     ~ThreadWaiter();
 
     VM& vm() const { return m_vm; }
+    // Woken, but yet to be unparked. No safepoint may come in between: one that is terminated spins until then.
+    struct Sleepers : Vector<ThreadParker*, 16> {
+        void unpark();
+    };
     // False if nothing is going to come of it, because the thread has been terminated or the realm is gone.
-    bool wake();
+    bool wake(Sleepers* = nullptr);
 
     using Result = ThreadParker::Result;
     // With Terminated, and only then, an exception has been thrown.
@@ -60,6 +64,7 @@ private:
     enum class State : uint8_t { Awake, Sleeping, Woken };
     std::atomic<State> m_state { State::Awake };
     bool m_isInMailbox { false };
+    bool m_hasDeadline { false };
     VM& m_vm;
     ThreadParker* m_parker { nullptr };
     // It is in the mailbox of a Thread that has no event loop, or else it has a ticket.
@@ -112,9 +117,10 @@ private:
 class ThreadWaiterQueue {
 public:
     bool isEmpty() const { return m_waiters.isEmpty(); }
+    size_t size() const { return m_waiters.size(); }
     void append(Ref<ThreadWaiter>&& waiter) { m_waiters.append(WTF::move(waiter)); }
     bool remove(ThreadWaiter&);
-    unsigned wake(unsigned count = UINT_MAX);
+    unsigned wake(unsigned count = UINT_MAX, ThreadWaiter::Sleepers* = nullptr);
 
 private:
     Deque<Ref<ThreadWaiter>> m_waiters;
