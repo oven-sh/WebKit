@@ -840,6 +840,8 @@ static_assert(sizeof(SiteAnswers) == 16 && sizeof(SiteAnswers::Answer) == 8 && s
 struct alignas(16) WideSiteAnswers {
     static constexpr unsigned numberOfFurtherAnswers = 2;
     static constexpr unsigned numberOfStructuresThatLackName = 4;
+    static constexpr uint32_t structureLeavesFieldEmpty = 1;
+    static_assert(structureLeavesFieldEmpty & SiteAnswers::formMask);
     static constexpr std::array formsOfFurtherAnswers { SiteAnswers::Form::ExtraValueInCell, SiteAnswers::Form::OwnFieldInCell, SiteAnswers::Form::OwnValueInCell, SiteAnswers::Form::ExtraValueInStorage, SiteAnswers::Form::ValueInWordOfCage, SiteAnswers::Form::Nothing };
     static constexpr std::array formsOfFurtherAnswersWithIndex { SiteAnswers::Form::ValueInStorageOfHolder, SiteAnswers::Form::GetterInStorageOfHolder };
     static constexpr bool canBeFurtherAnswer(SiteAnswers::Form form, int32_t indexInStorageOfHolder)

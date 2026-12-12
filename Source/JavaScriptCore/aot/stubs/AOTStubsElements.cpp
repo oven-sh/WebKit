@@ -457,12 +457,15 @@ static void loadTypedArrayElementAndReturn(StubAssembler& jit, const ElementRegi
         returnBoxedDouble(jit, registers, PureDouble::purify(jit, number, number), numberScratch);
     };
 
-    Jump hasNoBytes = jit.branch32(CCallHelpers::Above, type, TrustedImm32(Uint8ClampedArrayType));
-    Jump hasSignedBytes = jit.branch32(CCallHelpers::Equal, type, TrustedImm32(Int8ArrayType));
+    Jump isNotOfUint8s = jit.branch32(CCallHelpers::NotEqual, type, TrustedImm32(Uint8ArrayType));
+    Label hasUnsignedBytes = jit.label();
     jit.load8(in8Bits, storage);
     returnBoxedInt32(jit, registers);
 
-    hasSignedBytes.link(&jit);
+    isNotOfUint8s.link(&jit);
+    Jump hasNoBytes = jit.branch32(CCallHelpers::Above, type, TrustedImm32(Uint8ClampedArrayType));
+    jit.branch32(CCallHelpers::Equal, type, TrustedImm32(Uint8ClampedArrayType)).linkTo(hasUnsignedBytes, &jit);
+
     jit.load8SignedExtendTo32(in8Bits, storage);
     returnBoxedInt32(jit, registers);
 
@@ -730,17 +733,25 @@ static void generateGetByVal(StubAssembler& jit, RegistersOfCaller registersOfCa
     isNoTypedArray.linkTo(indexReady, &jit);
     slow.append(jit.branchIfNotCell(base));
     static_assert(JSObject::butterflyOffset() + sizeof(void*) <= MarkedBlock::atomSize);
-    jit.loadPtr(Address(base, JSObject::butterflyOffset()), storage);
-    jit.zeroExtend32ToWord(key, index);
     Jump isNoPlainList = jit.branch8(CCallHelpers::NotEqual, Address(base, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(ArrayWithContiguous));
     Label hasContiguousShape = jit.label();
+    jit.loadPtr(Address(base, JSObject::butterflyOffset()), storage);
+    jit.zeroExtend32ToWord(key, index);
     absent.append(jit.branch32(CCallHelpers::AboveOrEqual, index, Address(storage, Butterfly::offsetOfPublicLength())));
     returnValueUnlessHole(jit, registers, element, absent);
 
     isNoPlainList.link(&jit);
+    jit.branch8(CCallHelpers::Equal, Address(base, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(ArrayWithInt32)).linkTo(hasContiguousShape, &jit);
+    JumpList isNoListOrTypedArray;
+    checkTypedArrayAccess(jit, registers, slow, &isOutsideView, &isNoListOrTypedArray);
+    isInsideView.append(jit.jump());
+
+    isNoListOrTypedArray.link(&jit);
+    Jump isString = jit.branch32(CCallHelpers::Equal, registers.type, TrustedImm32(StringType));
+    jit.loadPtr(Address(base, JSObject::butterflyOffset()), storage);
+    jit.zeroExtend32ToWord(key, index);
     jit.load8(Address(base, JSCell::indexingTypeAndMiscOffset()), shape);
     Jump noButterfly = jit.branchTest32(CCallHelpers::Zero, shape, TrustedImm32(IndexingShapeMask));
-    jit.branch32(CCallHelpers::Equal, shape, TrustedImm32(ArrayWithInt32)).linkTo(hasContiguousShape, &jit);
     Jump isNoListOfDoubles = jit.branch32(CCallHelpers::NotEqual, shape, TrustedImm32(ArrayWithDouble));
     Label hasDoubleShape = jit.label();
     absent.append(jit.branch32(CCallHelpers::AboveOrEqual, index, Address(storage, Butterfly::offsetOfPublicLength())));
@@ -759,11 +770,10 @@ static void generateGetByVal(StubAssembler& jit, RegistersOfCaller registersOfCa
     Label isAbsent = emitAbsentElement(jit, registers, slow, isNoArray);
     isOutsideView.linkTo(isAbsent, &jit);
 
-    noButterfly.link(&jit);
-    Jump notString = jit.branchIfNotString(base);
+    isString.link(&jit);
     loadStringCharacterAndReturn(jit, registers, slow, isAbsent);
 
-    notString.link(&jit);
+    noButterfly.link(&jit);
     JumpList isNotCompiledObject = branchIfNotCompiledObject(jit, base);
     JumpList compiledObjectHasNone;
     loadCompiledObjectElementAndReturn(jit, registers, numberScratch, probe, slow, compiledObjectHasNone);

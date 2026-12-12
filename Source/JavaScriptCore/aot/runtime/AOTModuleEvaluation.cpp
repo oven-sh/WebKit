@@ -3702,7 +3702,7 @@ void Modules::failMainModuleThatWaited()
 void Modules::recordEvaluationIfNothingIsLeftToRun(ModuleID module)
 {
     ASSERT(status(module) == ModuleStatus::Linked);
-    if (!isPassedOverByEvaluation(data(module)))
+    if (data(module).startsInCompiledCode() || !isPassedOverByEvaluation(data(module)))
         return;
     BitVector seen(m_table.size());
     seen.quickSet(module.index());

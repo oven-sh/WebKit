@@ -401,6 +401,27 @@ public:
         return std::ranges::any_of(ascending, [&](PropertyKeyID name) { return std::ranges::binary_search(namesOfLayout, name.index()); });
     }
 
+    LayoutID findOnlyHolderThatDoesNotGainName(PropertyKeyID name, std::span<const LayoutID> ascending, const LinkTables& linked) const
+    {
+        LayoutID only;
+        LayoutID onlyThatGains;
+        bool severalGain = false;
+        bool isOnly = visitHoldersAmong(name, ascending, [&](LayoutID layout) {
+            if (std::ranges::contains(linked.appendedKeysOf(layout), name)) {
+                severalGain |= !!onlyThatGains;
+                onlyThatGains = layout;
+                return true;
+            }
+            if (only)
+                return false;
+            only = layout;
+            return true;
+        });
+        if (!isOnly)
+            return { };
+        return only || severalGain ? only : onlyThatGains;
+    }
+
     LayoutID findOnlyHolderAmong(PropertyKeyID name, std::span<const LayoutID> ascending) const
     {
         LayoutID only;

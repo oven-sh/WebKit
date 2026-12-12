@@ -3132,11 +3132,11 @@ void ScanOfBody::addOperator(const BodyValue& value)
     static constexpr OpcodeSet readsOfCounts { Opcode::PropGet, Opcode::PrivateGet, Opcode::GetModuleVariable, Opcode::GetEnvironmentField };
     auto isCount = [&](uint32_t index) {
         BodyValue definition = definitionBehindCasts(value.operand(index));
+        if (definition && definition.opcode() == Opcode::ToNumeric)
+            definition = definitionBehindCasts(definition.operand(0));
         if (!definition)
             return !m_function->isCoroutine();
-        if (definition.opcode() == Opcode::ToNumeric)
-            definition = definitionBehindCasts(definition.operand(0));
-        return definition && readsOfCounts.contains(definition.opcode()) && (definition.opcode() != Opcode::PropGet || !definition.isFreeName());
+        return readsOfCounts.contains(definition.opcode()) && (definition.opcode() != Opcode::PropGet || !definition.isFreeName());
     };
     if ((found.opcode == Opcode::Increment || found.opcode == Opcode::Decrement) && isCount(0))
         found.step = found.opcode == Opcode::Increment ? 1 : -1;

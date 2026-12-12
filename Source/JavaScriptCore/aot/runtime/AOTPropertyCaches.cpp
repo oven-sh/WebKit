@@ -2610,7 +2610,10 @@ void AnswersAtSites::giveBackWideAnswersIfEmpty(uint32_t number)
 
 bool AnswersAtSites::tryDropWideAnswers(uint32_t place, WideSiteAnswers& wide)
 {
-    if (wide.structureThatLeavesFieldOut)
+    auto leavesFieldEmpty = [](uint32_t bits) {
+        return !!(bits & WideSiteAnswers::structureLeavesFieldEmpty);
+    };
+    if (wide.structureThatLeavesFieldOut || std::ranges::any_of(wide.structuresThatLackName, leavesFieldEmpty))
         return false;
     uint32_t number;
     if (!m_numbersGivenBack.isEmpty())
@@ -2912,6 +2915,25 @@ bool AnswersAtSites::findsSlotOf(uint32_t place, SiteUse use, const Object& obje
     return isFieldOfObject(SiteAnswers::formOf(use, answers->second.key));
 }
 
+void AnswersAtSites::addStructureThatLeavesFieldEmpty(uint32_t place, StructureID id, UniquedStringImpl* uid, std::span<JSObject* const> changeableObjects)
+{
+    waitLongerForNextFill(place);
+    WideSiteAnswers* wide = ensureWideAnswersOf(place);
+    if (!wide)
+        return;
+    const uint32_t bits = id.bits() | WideSiteAnswers::structureLeavesFieldEmpty;
+    auto& structures = wide->structuresThatLackName;
+    if (!std::ranges::contains(structures, bits)) {
+        auto room = std::ranges::find(structures, 0u);
+        if (room == structures.end())
+            room = structures.begin() + m_nextStructureToForget++ % structures.size();
+        *room = bits;
+    }
+    m_wasWrittenSinceLastSweep = true;
+    if (!changeableObjects.empty())
+        m_state.chainDependents->add(changeableObjects, { uid, place, m_ownerID });
+}
+
 void AnswersAtSites::fillAboveFieldLeftOut(uint32_t place, StructureID id, WhatStandsAbove above, UniquedStringImpl* uid, std::span<JSObject* const> changeableObjects)
 {
     waitLongerForNextFill(place);
@@ -2985,7 +3007,7 @@ size_t AnswersAtSites::removeDeadEntries(VM& vm, CollectionScope scope)
             giveBackIfEmpty(number);
     }
     auto isDead = [&](uint32_t bits) {
-        return bits && !vm.heap.isMarked(std::bit_cast<StructureID>(bits).decode());
+        return bits && !vm.heap.isMarked(std::bit_cast<StructureID>(bits & ~WideSiteAnswers::structureLeavesFieldEmpty).decode());
     };
     for (uint32_t number = 0; number < m_placesOfWideAnswers.size(); ++number) {
         WideSiteAnswers& wide = wideAnswersAt(number);
@@ -3173,7 +3195,10 @@ bool PropertyCaches::fillAboveFieldLeftOut(uint32_t place, SiteUse use, Object& 
     if (!above)
         return false;
     ensureChangesAreReported(walk.changeableObjects.span());
-    m_answersAtSites.fillAboveFieldLeftOut(place, structure->id(), *above, name.uid, walk.changeableObjects.span());
+    if (slot->kind == Slot::Kind::Field && !(structure->id().bits() & WideSiteAnswers::structureLeavesFieldEmpty))
+        m_answersAtSites.addStructureThatLeavesFieldEmpty(place, structure->id(), name.uid, walk.changeableObjects.span());
+    else
+        m_answersAtSites.fillAboveFieldLeftOut(place, structure->id(), *above, name.uid, walk.changeableObjects.span());
     return true;
 }
 

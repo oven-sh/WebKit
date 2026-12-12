@@ -114,7 +114,7 @@ void GuardEmitter::generateIsEnumeratorCurrent(const ValueContext& value)
     CellPointer enumerator = in<CellPointer>(value->enumeratorOperand());
     ForInEmitter::EnumeratorFields fields = forIn.loadFields(enumerator);
     Integer nameIndex = forIn.nameIndexOf(fields, integerOf(value->positionOperand()));
-    Condition isLoadable = logicalAnd(forIn.isInStructurePart(enumerator, nameIndex), forIn.canLoadValues(enumerator));
+    Condition isLoadable = forIn.isLoadable(enumerator, nameIndex);
     if (value->currentNamesOperand()) {
         defineTestByBranching(value, [&](BranchTargets targets) {
             branch(logicalAnd(isLoadable, below(nameIndex, integerOf(value->currentNamesOperand()))), targets);
@@ -147,6 +147,8 @@ void ExpandedIterationEmitter::generateEnumeratorGetByVal(const ValueContext& va
     const Machine::AbstractHeap& properties = m_heaps.entire(AbstractHeap::NamedProperties);
     LBasicBlock isOrdinaryObject = newBlock();
     LBasicBlock isCompiledObject = newBlock();
+    LBasicBlock isInCompiledCell = newBlock();
+    LBasicBlock isAskedByName = newBlock();
     LBasicBlock isInline = newBlock();
     LBasicBlock isOutOfLine = newBlock();
     Join<Boxed> join(m_out);
@@ -168,6 +170,17 @@ void ExpandedIterationEmitter::generateEnumeratorGetByVal(const ValueContext& va
     join.add(outOfLineProperty);
 
     m_out.appendTo(isCompiledObject);
+    Word32 offset = forIn.offsetOfValue(enumerator, fields, index);
+    branch(isNotZero(offset), { normalEdge(isInCompiledCell), unlikelyEdge(isAskedByName) });
+
+    m_out.appendTo(isInCompiledCell);
+    LValue valueInCell = m_out.load64(m_out.baseIndex(m_heaps.entire(AbstractHeap::ObjectFields), object.value(), zeroExtended(offset).value(), ScaleOne));
+    LBasicBlock isFilled = newBlock();
+    branch(isNotZero(Integer(valueInCell)), { normalEdge(isFilled), unlikelyEdge(isAskedByName) });
+    m_out.appendTo(isFilled);
+    join.add(Boxed(valueInCell));
+
+    m_out.appendTo(isAskedByName);
     join.add(Boxed(callStub(value, getByValCachedCells(), { boxedObject.value(), key.value() }).first));
 
     define(value, join.finish());
