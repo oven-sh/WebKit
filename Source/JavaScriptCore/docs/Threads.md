@@ -886,8 +886,9 @@ Marks in the table let the analysis follow a few functions of the host on a thre
 
 - `RunsNoLibraryOnThreads` (`setTimeout`, `setInterval`): the host leaves the warning of a delay to the main thread unless the program listens for it. An interval is a job that queues itself. A thread ends after its timers, or ends those that have no reference.
 - `LoadsOnlyModulesForThreads` (`process.nextTick`): the callback is a job. The modules behind it are `Shared`, and the rest of the library at least `ReadOnly`. Not beside a module with `HooksModulesForThreads`.
+- `RunsNoLibraryForPlainData` (`fetch`, reading a `Response`): all that the operands lead to is read. If that has a function, or an instance that is not marked, or has escaped, the call is unknown code too. Not beside such a module either.
 
-Otherwise those, `fetch`, and any `node:` module, are by default unknown code on a thread. One such call makes the whole library and all that has escaped `Shared`, on the main thread too. What has not escaped keeps its code. Of twelve small kernels (Linux x64, with assertions) eight took the same time for it, three 1.35 to 1.7 times as long, and one 16 times: `push` and `pop` on arrays that the main thread had emitted.
+Otherwise those, and any `node:` module, are by default unknown code on a thread. One such call makes the whole library and all that has escaped `Shared`, on the main thread too. What has not escaped keeps its code. Of twelve small kernels (Linux x64, with assertions) eight took the same time for it, three 1.35 to 1.7 times as long, and one 16 times: `push` and `pop` on arrays that the main thread had emitted.
 
 The rest of this section holds only with `--aot-testing=TellLibraryApart`, which avoids that cost. It is off because it trusts some forty modules, and a VM between two threads, to keep nothing that the marks do not tell of. Each review has found more such ways, and a missed one corrupts the heap.
 
