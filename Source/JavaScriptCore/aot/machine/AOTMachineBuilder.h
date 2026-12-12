@@ -99,6 +99,13 @@ public:
             beginScopeEpoch();
         begin(block);
     }
+    NEVER_INLINE void appendToDominated(Block* block, const ScopeFork& fork)
+    {
+        sealPendingPatch();
+        m_numbering.inheritScope(fork.mark);
+        beginScopeEpoch();
+        begin(block);
+    }
     ALWAYS_INLINE void appendToSuccessor(Block* block, const ScopeFork& fork)
     {
         sealPendingPatch();

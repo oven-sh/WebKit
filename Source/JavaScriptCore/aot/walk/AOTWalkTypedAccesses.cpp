@@ -1748,8 +1748,65 @@ static TypedForm buildClassPrototypeReadForTypedAccess(Walker& walker, const Bod
     return TypedForm::Built;
 }
 
+static VariableID findVariableReadOffNamespaceForTypedAccess(const Walker& walker, TypeID typeOfObject, PropertyKeyID key)
+{
+    constexpr OptionSet<ModuleFlags> flagsOfModulesWithOtherNamespaces { ModuleFlags::MayBeReevaluated, ModuleFlags::MayBeMocked, ModuleFlags::MayBeEvicted, ModuleFlags::IsLoadedByLoader };
+    const Program& program = walker.program();
+    Type type = typeOfObject ? walker.types().at(typeOfObject) : Type();
+    if (!typeOfObject || type.primitives || !type.layouts || !type.hasOnlyLayouts() || type.traitsOfNamed.contains(ObjectTrait::MayHaveLayoutBelow) || !program.moduleInstances.isEmpty())
+        return { };
+    LayoutID layout = singleLayoutOf(walker.types(), type);
+    if (!layout || program.at(layout).kind != LayoutKind::ModuleNamespace)
+        return { };
+    ModuleID id = program.at(layout).namespaceOf;
+    if (!id || program.layoutOfWholeNamespace(id) != layout)
+        return { };
+    const Module& module = program.at(id);
+    if (module.kind != ModuleKind::SourceText || module.flags.containsAny(flagsOfModulesWithOtherNamespaces) || std::ranges::any_of(module.requests, &ModuleRequest::isDynamicStarExport))
+        return { };
+    std::optional<uint32_t> index = program.at(layout).findField(key);
+    VariableID variable = index && *index < module.exports.size() ? program.findCompiledExport(id, *index) : VariableID();
+    return variable && !walker.plan().deferredDefinitions().findDeferred(variable) ? variable : VariableID();
+}
+
+static TypedForm buildReadOffNamespaceForTypedAccess(Walker& walker, const BodyValue& value, const OperandsOfTypedAccess& operands, PropertyKeyID key)
+{
+    VariableID variable = findVariableReadOffNamespaceForTypedAccess(walker, operands.typeOfObject, key);
+    if (!variable)
+        return TypedForm::None;
+    if (operands.areOnlyTypes)
+        return TypedForm::Built;
+    if (walker.isUnreachable())
+        return TypedForm::None;
+    Origin origin = walker.originOf(value);
+    origin.isTailCall = false;
+    Draft read(Opcode::GetModuleVariable, origin);
+    read.setVariable(variable);
+    walker.chooseConservativeFields(read);
+    if (Walker::initialPrimitiveOf(walker.program(), variable) && !walker.plan().variable(variable).function)
+        read.setReturnsRawSlot(true);
+    Reference found = walker.build(WTF::move(read));
+    if (found && found.isValue() && !walker.isUnreachable() && walker.types().at(walker.typeOf(found)).primitives & Primitive::Absent) {
+        Draft check(Opcode::CheckInitialized, origin);
+        walker.chooseConservativeFields(check);
+        check.setValueOperand(found);
+        check.setName(walker.program().at(key).text);
+        found = walker.build(WTF::move(check));
+    }
+    if (found && walker.checksProofsOf(ProofSource::RememberedFact)) {
+        Draft readByName = walker.draftOf(value);
+        readByName.inputValueGiven = { };
+        walker.chooseConservativeFields(readByName);
+        walker.checkThatMemoryAnswersAsBelieved(found, WTF::move(readByName));
+    }
+    walker.bind(value.id(), found);
+    return TypedForm::Built;
+}
+
 static TypedForm buildReadForTypedAccess(Walker& walker, const BodyValue& value, const OperandsOfTypedAccess& operands, PropertyKeyID key)
 {
+    if (TypedForm form = buildReadOffNamespaceForTypedAccess(walker, value, operands, key); form != TypedForm::None)
+        return form;
     std::optional<ReceiversOfTypedAccess> receivers = findReceiversOfTypedAccess(walker, operands.typeOfObject);
     if (!receivers) {
         if (TypedForm form = buildClassPrototypeReadForTypedAccess(walker, value, operands, key); form != TypedForm::None)
