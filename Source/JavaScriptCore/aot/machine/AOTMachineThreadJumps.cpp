@@ -987,6 +987,18 @@ void JumpThreader::makeRoomForTestOfBranch()
     m_testsOfBranches.reserve(m_arena, m_testsOfBranches.capacity() * 2 + 4);
 }
 
+// Such an operation can find what another thread has stored since, and then the older answer must not be given again.
+static NEVER_INLINE bool isFollowedByLookAtSameWord(const HeapTree& heapTree, const Operation* load)
+{
+    bool isBehind = false;
+    for (const Operation* operation : load->owner()->operations()) {
+        if (isBehind && (operation->opcode() == Patch || (isLoad(operation->opcode()) && heapTree.overlap(operation->heap(), load->heap()))))
+            return true;
+        isBehind |= operation == load;
+    }
+    return false;
+}
+
 ALWAYS_INLINE void JumpThreader::listTestOfBranch(uint32_t indexOfBlock, const Operation* branch)
 {
     static_assert(Equal < NotEqual && LessThan < GreaterEqual && GreaterThan < LessEqual && Above < BelowEqual && Below < AboveEqual);
@@ -1023,7 +1035,7 @@ ALWAYS_INLINE void JumpThreader::listTestOfBranch(uint32_t indexOfBlock, const O
             constexpr int32_t endOfOffsets = 1 << 12;
             bool mayBeWritten = !first->has(OperationFlag::ReadsImmutableHeap) || m_proc.traits().checksProofs;
             const Block* block = branch->owner();
-            if (!first->traps() && !first->child(0)->has(OperationFlag::IsInnerPointer) && first->offset() >= 0 && first->offset() < endOfOffsets && (!mayBeWritten || (first->owner() == block && !block->writesMemory()))) {
+            if (!first->traps() && !first->child(0)->has(OperationFlag::IsInnerPointer) && first->offset() >= 0 && first->offset() < endOfOffsets && (!mayBeWritten || (first->owner() == block && !block->writesMemory() && !(m_proc.loadsMayRace() && isFollowedByLookAtSameWord(m_proc.heapTree(), first))))) {
                 wordRead = static_cast<uint16_t>(first->offset() << 4 | (first->opcode() - Load8Z + 1) << 1 | static_cast<int32_t>(mayBeWritten));
                 first = first->child(0);
             }
@@ -1186,7 +1198,8 @@ void JumpThreader::noteWritesOnWay(const Block* block, uint32_t depth)
         return patch->isSuspension() || !patch->effects.writes.isEmpty() || (patch->opcode() == Patch && !patch->onlyKeepsChildrenAlive);
     };
     for (const Operation* operation : block->operations()) {
-        if (isStore(operation->opcode()))
+        // See isFollowedByLookAtSameWord().
+        if (isStore(operation->opcode()) || (m_proc.loadsMayRace() && isLoad(operation->opcode()) && !operation->has(OperationFlag::ReadsImmutableHeap)))
             m_storesOnWay.append(m_arena, StoreOnWay { depth, operation->heap() });
         else if (mayWriteAnyWord(operation))
             m_depthOfLastWrite = depth;
@@ -1253,7 +1266,7 @@ void JumpThreader::threadEdgesPastDecidedTests()
             m_answersOnWay[test.number()] = (above->successor(0).block() == block) != test.isInverted() ? Answer::IsTrue : Answer::IsFalse;
             m_depthsOfAnswers[test.number()] = depth;
         }
-        if (block->writesMemory())
+        if (block->writesMemory() || m_proc.loadsMayRace())
             noteWritesOnWay(block, depth);
         way.append(m_arena, entered);
     };

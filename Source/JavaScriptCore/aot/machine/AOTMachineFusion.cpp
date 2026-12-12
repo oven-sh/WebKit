@@ -249,6 +249,19 @@ static ALWAYS_INLINE bool fusedLoadCanMoveBehind(const Operation* between)
     return patch->onlyKeepsChildrenAlive && patch->effects.writes.isEmpty();
 }
 
+// The earlier of two reads would find the later value.
+static NEVER_INLINE bool fusedLoadWouldPassLoadOfSameWord(const Operation* load, const Operation* reader)
+{
+    if (load->has(OperationFlag::ReadsImmutableHeap) || load->has(OperationFlag::ReadsElementOfView))
+        return false;
+    const Block* block = reader->owner();
+    for (unsigned index = load->indexInBlock() + 1; index < reader->indexInBlock(); ++index) {
+        if (fusionIsLoad(block->at(index)->opcode()) && block->procedure().heapTree().overlap(block->at(index)->heap(), load->heap()))
+            return true;
+    }
+    return false;
+}
+
 static ALWAYS_INLINE bool fusedLoadCanMoveTo(const Operation* load, const Operation* reader)
 {
     const Block* block = reader->owner();
@@ -261,7 +274,7 @@ static ALWAYS_INLINE bool fusedLoadCanMoveTo(const Operation* load, const Operat
         if (!fusedLoadCanMoveBehind(block->at(index)))
             return false;
     }
-    return true;
+    return !block->procedure().loadsMayRace() || !fusedLoadWouldPassLoadOfSameWord(load, reader);
 }
 
 static ALWAYS_INLINE bool fusionCanTestLoadInMemory(const Operation* tested, const Operation* load, const Operation* other)
