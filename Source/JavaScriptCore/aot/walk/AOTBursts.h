@@ -37,6 +37,9 @@ public:
     // For a shared list these have no code while any list is held.
     static constexpr OpcodeSet hints { Opcode::ConvertToDoubleStorage, Opcode::PrefetchElements };
 
+    // All but the thread's own state, the forms of one string, and the bytes of views, which race as in a SharedArrayBuffer.
+    static constexpr AbstractHeapSet heapsThatThreadsChange = allHeaps - bookkeepingHeaps - AbstractHeapSet { AbstractHeap::StringStorage, AbstractHeap::StringBuilderContents, AbstractHeap::TypedArrayElements };
+
     // What they read of their first operand may be read under another name too.
     static constexpr OpcodeSet loadsOfElements { Opcode::GetArrayElement, Opcode::GetOwnDoubleIndex, Opcode::GetOwnInt32Index };
     static constexpr OpcodeSet loadsOfNames { Opcode::GetSlot, Opcode::GetSlotOrUndefined, Opcode::GetValueAtSiteOrAbsent };

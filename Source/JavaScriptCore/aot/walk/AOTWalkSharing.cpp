@@ -582,6 +582,7 @@ public:
     static void noteSharedInput(Walker&, const BodyValue&, const LocationMasks&);
     static void didBuild(Walker&, const Draft&, const Effects&);
     static void noteOperands(Walker&, const BodyValue&);
+    static void countGuardsAsWritten(Walker&, const BodyValue&);
     static void noteReadInBurst(Walker&, const BodyValue&, uint32_t visit, uint32_t firstRecord);
     static void noteStrayAccess(Walker&, const Draft&, const Effects&);
     static void noteStrayAccess(Walker&, Entry&&, std::span<const Reference> lookedInto);
@@ -604,6 +605,8 @@ private:
     static void forgetGuardsOfPublishedClasses(Walker&);
     void forgetUnfilledBinding();
     bool meetsOtherThreads(const Draft&, const Effects&);
+    bool meetsOtherThreadsAsForeseen(const Draft&, const Effects&);
+    bool readsWhatWasNotForeseen(const Draft&, const Effects&);
     bool isLeftToBurst(const Draft&, const Effects&) const;
     void finish();
     void forget(const LocationMasks&);
@@ -702,6 +705,14 @@ void SharedAccessScope::recordInterference(Walker& walker, const LocationMasks& 
     if (SharedAccessScope* scope = current(walker); scope && scope->m_value && lookupsByName.contains(scope->m_value->opcode()) && !isInBurst(walker))
         interference.writes.remove(heapsOfSharedShapes | AbstractHeapSet { AbstractHeap::NamedProperties });
     walker.recordTrialEffects(interference);
+}
+
+// An empty slot of a new object is read or filled behind the guards of its class. A turn may not take those from in front of its loop.
+void SharedAccessScope::countGuardsAsWritten(Walker& walker, const BodyValue& value)
+{
+    Reference holder = accessesOfOneSharedObject.contains(value.opcode()) ? holderOfSharedAccess(walker, value) : Reference();
+    if (isUnpublishedForSharedAccess(walker, holder) && walker.typeOf(holder) && walker.types().at(walker.typeOf(holder)).hasOnlyLayouts())
+        recordInterference(walker, LocationMasks(AbstractHeapSet { AbstractHeap::MemberGuards }));
 }
 
 void Walker::noteWritesOfTurnsForBursts(const Effects& effects)
@@ -904,7 +915,8 @@ bool SharedAccessScope::walk(const BodyValue& value)
             m_mayReadMember = true;
             if (!standsInOwnArm)
                 forget(LocationMasks(AbstractHeapSet { AbstractHeap::MemberGuards }));
-        }
+        } else
+            countGuardsAsWritten(walker, value);
     }
     if (isTakenAsShared)
         sharing.heaps.add(heapsOfSharedObjects);
@@ -1155,20 +1167,59 @@ bool SharedAccessScope::touch(const Effects& effects, AbstractHeapSet heaps)
     return true;
 }
 
-// Nothing of a primitive changes, and neither do the elements and built-in members of its prototype. But that can be given other names.
-static bool looksUpNameOfPrimitive(Walker& walker, const Draft& draft)
-{
-    static constexpr OpcodeSet lookups { Opcode::PropGet, Opcode::ElemGet, Opcode::GetValueAtSiteOrAbsent };
-    if (!lookups.contains(draft.opcode) || mayBeObjectForSharedAccess(walker, draft.operand(0)))
-        return false;
-    return draft.opcode != Opcode::ElemGet || !walker.types().at(walker.typeOf(draft.propertyOperand())).isNumber();
-}
-
 bool SharedAccessScope::meetsOtherThreads(const Draft& draft, const Effects& effects)
 {
-    Walker& walker = m_walker;
-    if (!m_value || walker.isUndoingStores() || isNeverSharedAccess(draft))
+    if (!m_value || m_walker.isUndoingStores() || isNeverSharedAccess(draft))
         return false;
+    return meetsOtherThreadsAsForeseen(draft, effects) || (m_isShared && readsWhatWasNotForeseen(draft, effects));
+}
+
+static ValueID cellOfStrayAccess(Walker&, Reference);
+
+// interferenceAtSharedAccess() foresees what the usual records of an operation read. Whatever else one of them reads is shared too, unless a reason stands here.
+bool SharedAccessScope::readsWhatWasNotForeseen(const Draft& draft, const Effects& effects)
+{
+    Walker& walker = m_walker;
+    if (walker.m_sharing.buildsForOneThread || walker.m_sharing.ledger->numberOfTestsOfFirstStores)
+        return false;
+    AbstractHeapSet heaps = effects.reads.heaps() & Bursts::heapsThatThreadsChange;
+    if (!heapsOfSharedViews(walker))
+        heaps.remove(AbstractHeap::TypedArrayStorage);
+    // The analysis speaks of each variable. What leaves something behind for the program is neither moved nor reused.
+    if (!heaps || accessesOfSharedVariables.contains(draft.opcode) || (!effects.mayRunOtherCode() && !effects.writes.containsOnly(unobservableWriteHeaps)))
+        return false;
+    // These look only at the cell. The elements of a list or a view, and the length of a list, are found whatever they say.
+    // One that is asked for a later operation is in the ledger.
+    static constexpr OpcodeSet testsOfCell { Opcode::ShapeTest, Opcode::IsPristine, Opcode::HasLayoutPrototype, Opcode::HasStructureOfClass };
+    if (testsOfCell.contains(draft.opcode))
+        return false;
+    // Asking again for each store of a constructor would be dear. See countGuardsAsWritten().
+    if (draft.opcode == Opcode::AreMembersUnchanged) {
+        recordInterference(walker, LocationMasks(heaps));
+        return false;
+    }
+    auto operands = draft.operands();
+    auto object = std::ranges::find_if(operands, [&](Reference operand) { return mayBeObjectForSharedAccess(walker, operand); });
+    if (effects.mayRunOtherCode()) {
+        // It stays in its place, but a read by name needs the stub that is safe beside a writer.
+        bool isByName = draft.opcode == Opcode::PropGet || (draft.opcode == Opcode::ElemGet && !walker.types().at(walker.typeOf(draft.propertyOperand())).isNumber());
+        return isByName && !isUnpublishedForSharedAccess(walker, draft.objectOperand());
+    }
+    if (object != operands.end()) {
+        // See FinderOfStrayFaults.
+        if (!m_operands.containsIf([&](const Operand& operand) { return operand.cell == cellOfStrayAccess(walker, *object); }))
+            return false;
+        // Other threads have only its prototypes, and a loop that makes it anew asks them anew.
+        std::optional<uint32_t> loop = walker.innermostOpenLoop();
+        if (isUnpublishedForSharedAccess(walker, *object) && !(heaps.contains(AbstractHeap::PrototypeLinks) && loop && walker.isInvariantInLoop(*loop, *object)))
+            return false;
+    }
+    return touch(effects, heaps);
+}
+
+bool SharedAccessScope::meetsOtherThreadsAsForeseen(const Draft& draft, const Effects& effects)
+{
+    Walker& walker = m_walker;
     AbstractHeapSet heaps = this->heaps();
 
     if (effects.reads.contains(AbstractHeap::TypedArrayElements) && !effects.mayRunOtherCode())
@@ -1180,9 +1231,6 @@ bool SharedAccessScope::meetsOtherThreads(const Draft& draft, const Effects& eff
         return m_mayReadMember;
     if (testsOfSharedShapes.contains(draft.opcode))
         return effects.reads.containsAny(heaps);
-
-    if (m_isShared && looksUpNameOfPrimitive(walker, draft))
-        return touch(effects, { AbstractHeap::NamedProperties });
 
     // A getter that only reads a field or a variable may be replaced by that read, with no frame of its own.
     const BodyValue& input = *m_value;
@@ -2146,6 +2194,7 @@ Reference SharedAccesses::simplifyAccessToElements(Walker& walker, Draft& draft)
 Reference SharedAccesses::buildAccessToPrivateList(Walker& walker, Draft&& draft)
 {
     SetForScope heaps(walker.m_sharing.heaps, AbstractHeapSet { });
+    SetForScope isPrivate(walker.m_sharing.buildsForOneThread, true);
     return walker.build(WTF::move(draft));
 }
 

@@ -1273,10 +1273,10 @@ Node Flow::load(Step step, Node base, Key key, AccessKind kind)
     return result;
 }
 
-void Flow::store(Step step, Node base, Key key, Node value, AccessKind kind)
+void Flow::store(Step step, Node base, Key key, Node value, AccessKind kind, bool isAssignment)
 {
     didSpell(key);
-    access({ step, base, key, kind, false, { }, value });
+    access({ step, base, key, kind, false, { }, value, isAssignment });
     // An object gets a new structure when it first becomes a prototype. That is safe beside reads, but not beside another such change.
     if (key == Slot::Prototype)
         access({ step, select(step, value, [](auto& data) { return data.isMadeByProgram() ? !data.layoutOfInstances : data.kind == ObjectKind::Unknown; }), key, AccessKind::Read, false, { }, { } });
@@ -1369,7 +1369,7 @@ void Flow::set(Step step, Node base, Key key, Node value, Node receiver)
     if (!receiver && key == keyOf(BuiltinNames::value))
         store(step, select(step, base, [](auto& data) { return !data.is(BuiltinClasses::ThreadLocal); }), key, value);
     else
-        store(step, receiver ? receiver : base, key, value);
+        store(step, receiver ? receiver : base, key, value, AccessKind::Write, !receiver);
     if (receiver)
         whenFilled(select(step, receiver, [](auto& data) { return data.mayHaveLazyMembers; }), [=, this] { didRunLibrary(step); });
     access({ step, base, key, AccessKind::Read, true, { }, { } });
