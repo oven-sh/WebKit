@@ -6704,11 +6704,17 @@ bool LinkFlow::isNameFollowedOnClosures(PropertyKeyID key) const
 
 bool LinkFlow::mayBeOnClosuresOf(FunctionID function, PropertyKeyID key) const
 {
-    if (escapedFunctions.get(function.index()) || lostFunctions.get(function.index()))
-        return true;
-    for (uint32_t name = m_newestNameOnClosuresOf.isEmpty() ? UINT32_MAX : m_newestNameOnClosuresOf[function.index()]; name != UINT32_MAX; name = m_namesOnClosures[name].next) {
-        if (m_namesOnClosures[name].key == key && !typeAt(m_namesOnClosures[name].laid).isNever())
+    Vector<FunctionID, 4> holders { function };
+    for (size_t place = 0; place < holders.size(); ++place) {
+        FunctionID holder = holders[place];
+        if (escapedFunctions.get(holder.index()) || lostFunctions.get(holder.index()))
             return true;
+        for (uint32_t name = m_newestNameOnClosuresOf.isEmpty() ? UINT32_MAX : m_newestNameOnClosuresOf[holder.index()]; name != UINT32_MAX; name = m_namesOnClosures[name].next) {
+            if (m_namesOnClosures[name].key == key && !typeAt(m_namesOnClosures[name].laid).isNever())
+                return true;
+        }
+        for (FunctionID above : m_functionsLinkedAbove.get(holder.index()))
+            holders.appendIfNotContains(above);
     }
     return false;
 }
