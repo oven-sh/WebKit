@@ -765,8 +765,21 @@ static NEVER_INLINE JSString* tryJoinOneByOne(JSGlobalObject* globalObject, JSAr
     RELEASE_AND_RETURN(scope, tryJoinManyTexts(globalObject, array, view));
 }
 
+NEVER_INLINE JSArray* copyIfOtherThreadsRead(JSGlobalObject* globalObject, JSArray* array)
+{
+    if (!(ThreadLocks::wordOf(array).load(std::memory_order_relaxed) & (ThreadLocks::heldBit | ThreadLocks::sharedBit))) [[likely]]
+        return array;
+    SharedCellLocker locker { array };
+    if (!array->isPristine() || array->structure()->realm() != globalObject || hasAnyArrayStorage(array->indexingType()))
+        return array;
+    JSArray* copy = JSArray::fastSlice(globalObject, array, 0, array->length());
+    return copy ? copy : array;
+}
+
 static ALWAYS_INLINE JSString* tryJoin(JSGlobalObject* globalObject, JSArray* array, JSString* separatorOrNull)
 {
+    if (threadsEnabled()) [[unlikely]]
+        array = copyIfOtherThreadsRead(globalObject, array);
     CellLocker locker { array };
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     JSString* joined = tryJoinAtOnce(globalObject, array, separatorOrNull);

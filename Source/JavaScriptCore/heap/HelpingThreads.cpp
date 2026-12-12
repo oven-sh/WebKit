@@ -117,7 +117,13 @@ void HelpingThreads::willMarkConcurrently()
 
 MonotonicTime HelpingThreads::latestEndOfPause() const
 {
-    return m_collector.m_stopTime + Seconds::fromMilliseconds(Options::minimumGCPauseMS()) * std::min<size_t>(size(), 8);
+    Seconds minimum = Seconds::fromMilliseconds(Options::minimumGCPauseMS());
+    Seconds length = minimum * std::min<size_t>(size(), 8);
+    // Markers would wait for cores while the threads allocate another eden, and the last pause would be about this long anyway.
+    constexpr Seconds longestPauseWhenCoresAreTaken = 4_ms;
+    if (m_marksAlone && 2 * size() > static_cast<size_t>(WTF::numberOfProcessorCores()))
+        length = std::max(length, std::min(minimum * 16, longestPauseWhenCoresAreTaken));
+    return m_collector.m_stopTime + length;
 }
 
 void HelpingThreads::run(const Task& task, const ScopedLambda<void()>& meanwhile)

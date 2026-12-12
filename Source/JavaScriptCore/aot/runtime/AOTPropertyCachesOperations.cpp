@@ -1697,7 +1697,7 @@ static ALWAYS_INLINE PropertyWalk::SharedLookup lookUpUnlessDueForFiling(Instanc
         return { };
     Structure* structure = base.asCell()->structure();
     if (!structure->isUncacheableDictionary() && instance->state->propertyCaches->shouldFile(structure->id(), uid, SlotAccess::Read) && !findSlotOfSharedObject(instance, structure, uid, SlotAccess::Read)) {
-        // What files it asks again.
+        // For hasAndCache() and the leaf lookup, which ask again.
         instance->propertyCaches.missIsDueForFiling = true;
         return { };
     }
@@ -1709,6 +1709,7 @@ static JSValue getOfSharedObject(Instance* instance, JSValue base, UniquedString
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
+    instance->propertyCaches.missIsDueForFiling = false;
     ++instance->propertyCaches.slowPathReadCount;
     if (RegExpObject* regExp = regExpIfNamesLastIndex(vm, base, uid))
         return regExp->getLastIndex();
@@ -1880,6 +1881,7 @@ static bool hasOfSharedObject(Instance* instance, JSValue base, UniquedStringImp
     flattenSharedTableThatIsOnlyRead(*instance->vm, base);
     if (base.isObject() && !isSharedDictionary(base) && !findSlotOfSharedObject(instance, object->structure(), uid, SlotAccess::Read))
         return hasAndCache(instance, object, { uid, std::nullopt }, isIn);
+    instance->propertyCaches.missIsDueForFiling = false;
     return isIn ? object->hasProperty(globalObject, PropertyName(uid)) : object->hasOwnProperty(globalObject, PropertyName(uid));
 }
 

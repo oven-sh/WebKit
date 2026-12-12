@@ -86,6 +86,10 @@ bool staysUnpublishedInBurst(Walker&, Reference list);
 // For what looks ahead in the input, and acts before the operations that it has found are walked.
 bool isSharedOperation(const Walker&, ValueID input);
 bool isSharedValue(const Walker&, ValueID input);
+// By the tests that the operation has built for itself, and not by those of an earlier one. False without threads.
+bool wasBuiltForCurrentOperation(Walker&, Reference);
+// The operation that is being walked, if what is built for it can be shared.
+ValueID currentSharedOperation(Walker&);
 // Whether another thread may change the list, collection or iterator under the operation that is being walked.
 bool accessesSharedContentsOf(Walker&, Reference);
 bool mayBeChangedByAnotherThread(Walker&, const BodyValue& read);

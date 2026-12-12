@@ -38,6 +38,8 @@ JSValue constructInEngine(Instance*, BuiltinID constructor, JSValue argument);
 void markPristineIfOriginal(Instance&, JSObject*);
 
 JSString* tryConvertListToString(Instance*, JSGlobalObject*, JSArray*);
+// Under a shared lock elements can be overwritten, so what reads them twice needs the exclusive one. Threads that meet there each take a copy instead.
+JSArray* copyIfOtherThreadsRead(JSGlobalObject*, JSArray*);
 JSString* toStringOfCompiledObject(Instance*, Object&);
 JSValue primitiveIfKnown(Instance*, JSValue compiledObject, PreferredPrimitiveType);
 JSValue timeIfDate(JSValue);

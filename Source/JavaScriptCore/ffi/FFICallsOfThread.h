@@ -28,15 +28,18 @@ public:
     ~CallsOfThread() final;
 
     StringArena& arena() { return m_arena; }
+    // What a callback has returned lasts until it returns again on this Thread.
+    const char* keepReturnedCString(const void* callback, Vector<char>&& characters) { return m_returnedCStrings.set(callback, WTF::move(characters)).iterator->value.begin(); }
 
-    // Like a call to JavaScript. False if the caller is to make the call.
-    bool tryCallOnHelper(const ScopedLambda<void()>&);
+    // False if the caller is to make the call. The other Threads of the carrier only run meanwhile if they may change anything.
+    bool tryCallOnHelper(WhileBlocked, const ScopedLambda<void()>&);
     static bool isOnHelper();
     static void callBackOnThread(const ScopedLambda<void()>&);
 
 private:
     VM& m_vm;
     StringArena m_arena;
+    HashMap<const void*, Vector<char>> m_returnedCStrings;
     RefPtr<Helper> m_helper;
     const bool m_hasReservedCarrier;
 };

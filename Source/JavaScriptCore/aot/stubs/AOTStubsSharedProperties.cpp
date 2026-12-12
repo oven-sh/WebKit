@@ -23,7 +23,9 @@
 #include "AOTStubsPropertyExtraProperties.h"
 #include "AOTStubsPropertyProbes.h"
 #include "AOTStubsSharedArrays.h"
+#include "AOTStubsStrings.h"
 #include "CellLockAssembler.h"
+#include "JSArrayBufferView.h"
 #include "JSObject.h"
 
 namespace JSC { namespace AOT {
@@ -103,8 +105,7 @@ private:
         findHashedSlot(jit, access, { .structureID = T11, .uid = T10, .entry = T14, .header = header, .payload = payload, .scratch = payload, .kind = T10 }, hasNoSlot);
     }
 
-    // The places count on the order of loads.
-    bool usesPlaces() const { return namedBy == NamedBy::Key && isX86_64(); }
+    bool usesPlaces() const { return namedBy == NamedBy::Key; }
 
     static BaseIndex inPlace(GPRReg place, ptrdiff_t offset) { return BaseIndex(instanceGPR, place, CCallHelpers::TimesOne, InstanceLayout::offsetOfKeyedValuePlaces + KeyedValuePlace::offsetOfFirst(SlotAccess::Read) + offset); }
 
@@ -183,6 +184,7 @@ private:
         missed.append(jit.branchPtr(CCallHelpers::NotEqual, inPlace(T14, OBJECT_OFFSETOF(KeyedValuePlace, key)), name));
         jit.load32(inPlace(T14, OBJECT_OFFSETOF(KeyedValuePlace, structureID)), form);
         jit.load32SignedExtendTo64(inPlace(T14, OBJECT_OFFSETOF(KeyedValuePlace, wordIndex)), operand);
+        CellLockAssembler::acquireFence(jit);
         jit.sub32(header, form);
         jit.sub32(TrustedImm32(static_cast<uint8_t>(PlaceForm::WordInCell)), form);
         Jump isNotInCell = jit.branch32(CCallHelpers::Above, form, TrustedImm32(1));
@@ -385,6 +387,9 @@ private:
             jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), T11);
             jit.loadPtr(Address(T11, VM::offsetOfSlotOfMachineCode()), T11);
         };
+        // Its callers count on it to take no lock.
+        if (jit.key() == findSharedById())
+            return slowPath.append(jit.jump());
         JumpList isInUse = Ownership::tryEnterOrLock(jit, receiver, T14, T11, Ownership::Use::Read);
         searchDictionary();
         Ownership::leaveOrUnlock(jit, receiver, T11);
@@ -453,9 +458,6 @@ void Access::lookInObjects(ObjectLookupQuestion question, FPRReg object, FPRReg 
         jit.move64ToDouble(uid, nameOfKey);
     }
     countMiss();
-    // The rest counts on the order of loads.
-    if (!isX86_64())
-        return loadValueInDictionaryIntoT10(slowPath);
 
     JumpList climbs;
     slowPath.append(jit.branchTest32(CCallHelpers::Zero, Address(uid, StringImpl::lengthMemoryOffset())));
@@ -470,7 +472,10 @@ void Access::lookInObjects(ObjectLookupQuestion question, FPRReg object, FPRReg 
     locateFieldOfObject(jit, { .receiver = receiver, .name = T11, .uid = uid, .object = holder, .structure = InvalidGPRReg, .size = InvalidGPRReg, .vector = payload, .index = header }, ObjectLookupName::IsGivenByUID, isNoField, slowPath);
     slowPath.append(jit.jump());
     isNoField.link(&jit);
+    // Object.assign() stores fields ahead of the names that come between them.
+    slowPath.append(CellLockAssembler::branchIfLocked(jit, holder, T11));
     climbs.append(jit.branchTest32(CCallHelpers::Zero, Address(holder, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)));
+    CellLockAssembler::acquireFence(jit);
     loadStructure(jit, holder, structure);
     loadExtraPropertiesByStructure(jit, holder, structure, T11, payload, slowPath);
     slowPath.append(CellLockAssembler::branchIfLocked(jit, holder, T11));
@@ -492,6 +497,7 @@ void Access::lookInObjects(ObjectLookupQuestion question, FPRReg object, FPRReg 
     hasNoElements.link(&jit);
     decodeStructureID(jit, structure);
     Jump isDictionary = jit.branchTest32(CCallHelpers::NonZero, bitsOfStructure, TrustedImm32(Structure::s_dictionaryKindBits));
+    CellLockAssembler::acquireFence(jit);
 
     auto validate = [&] {
         jit.moveDoubleTo64(object, payload);
@@ -526,6 +532,7 @@ void Access::lookInObjects(ObjectLookupQuestion question, FPRReg object, FPRReg 
     jit.move(payload, holder);
     climbs.link(&jit);
     if (question != ObjectLookupQuestion::HasOwn) {
+        CellLockAssembler::acquireFence(jit);
         loadStructure(jit, holder, structure);
         jit.load64(Address(structure, Structure::prototypeOffset()), holder);
         slowPath.append(jit.branchTest64(CCallHelpers::Zero, holder));
@@ -1034,10 +1041,11 @@ void Access::store(PutMode mode)
         unlock();
         returnAfterStoring(jit, T10, value);
     });
-    // That takes one atomic step, which fails if the closure is locked or has got a property.
+    // That takes one atomic step, which fails if the closure is locked or has got a property. Elsewhere no shared closure is slim.
     if (isX86_64()) {
         armFor({ Slot::closureAddition }, [&](const CachedSlot&) {
-            addFirstPropertyOfClosureAndReturn(jit, { .closure = receiver, .name = name, .value = value, .addition = T10, .storage = spare, .allocator = T11, .scratch = T14, .pair = number }, namedBy == NamedBy::Key ? SlotOrigin::ByVal : SlotOrigin::ById, slowPath);
+            loadNameIntoT10();
+            addFirstPropertyOfClosureAndReturn(jit, { .closure = receiver, .name = InvalidGPRReg, .value = value, .addition = T14, .storage = spare, .allocator = T11, .scratch = T10, .pair = number }, SlotOrigin::ByVal, slowPath);
         });
     }
     if (mode != PutMode::Define) {

@@ -67,7 +67,8 @@ Outside of this section and the one above, "thread" means a carrier.
   For a task whose Thread has ended it asks for a new one on the same VM (`requestThread()`).
 - **System calls** that can wait for another Thread are made by a helper if the carrier has other Threads (`tryRunElsewhere()`).
 - **FFI.** With its first call a Thread reserves its carrier, out of the same number as those that block on their descriptor. One that cannot, or that shares its carrier,
-  gets a helper for the rest of its life, which makes its calls and hands the callbacks back (`FFI::CallsOfThread`).
+  gets a helper for the rest of its life, which makes its calls and hands the callbacks back (`FFI::CallsOfThread`). A call that takes or returns a `JSValue` needs the VM,
+  so the carrier makes it, with its own `errno` and thread-local variables. While a Thread that is alone on its carrier is in a native call, `requestThread()` waits for that to return.
 - **The monitor** is a thread without a VM. It makes carriers, also in place of those that are in their event loop or in a `BlockingScope`, and ends timed waits.
   It preempts, at a poll of JavaScript or WebAssembly code, a Thread that has kept another of its carrier waiting for `jsThreadTimeSlice`. It starts Threads that have
   waited long although every core is busy, first on spare carriers.
@@ -94,13 +95,15 @@ Compiled code on Linux x86-64 only (`ThreadMigration.cpp`, with `useJSThreadMigr
 ### What Threads of one carrier still share
 
 Threads share a carrier when more than `jsThreadCarriers` are blocked, when twice as many compute, or when `join()` runs one.
+To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsThreadTimeSlice=50 --jsThreadsPreemptAtPolls=1000`.
 
-- A WebAssembly instance, table or unshared memory can be used by all Threads of its carrier, where any other gets `ConcurrentAccessError`.
+- In the shell, a Thread that uses the event loop can use the WebAssembly objects of all Threads of its carrier, whose callbacks it may have to run.
 - A task for the thread that made a cell goes to any event loop of that cell's VM, unless the embedder has noted the Thread.
 - An unhandled rejection waits for a Thread that may have made the promise in its current turn (`PromisesOfTurns`). That can be one that has not, and
   that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.
 - Native code that neither parks nor polls keeps the others waiting: one search of a regular expression, or an FFI call that is given a `JSValue` or the memory of WebAssembly.
-  If it waits for one of them, it waits in vain.
+  If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second. In Bun that is one in a transaction,
+  where the busy handler of SQLite cannot park: with a shared cache, or with the library of macOS.
 - With `jsThreadStacksPerCarrier`, or when no other stack can be had for a later turn, fibers take turns on the same addresses. One whose frames have been copied
   cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
 
@@ -374,6 +377,8 @@ the array is an atomic step. One that reads it sees no such step half done, but 
 end where JavaScript could run: at a callback, an accessor, or the conversion of an object. The functions that take a callback,
 `for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
 Threads that share an array iterator get each index once.
+In compiled code `join()`, `new Set()` and the constructors of typed arrays read the elements twice, under the exclusive lock. If they find a lock bit set, they work on a
+copy that is made under the shared one, so threads that only read an array do not wait for each other.
 
 ## Objects in compiled code
 
@@ -385,7 +390,8 @@ a redefinition, a value that the slot cannot hold), freezing or sealing an objec
 prototype. A stop for each object makes threads slower than one, so the compiler leaves out the code that needs it wherever it expects
 such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong guess costs time either way, and nothing else.
 
-- A shared field that may be deleted is accessed by name, and the fields of a shared layout that may be frozen are stored by name.
+- A shared field that may be deleted is accessed by name, and the fields of a shared layout that may be frozen are stored by name. In front of that, a read loads the slot once
+  and is done if it was filled, and the [owner](#owners) tests and stores in one section, which a delete or a freeze waits for. Nothing is known of the slot afterwards.
 - A `delete x.name` of an unknown `x` counts for every field of that name. A freeze of an unknown object, or a computed delete, counts for the
   literals that have escaped, but not for instances.
 - A slot of a shared layout is held only to a type that is proven, so every value fits. The price is that a slot without a type is not narrow.
@@ -408,6 +414,16 @@ A plan stores the extra properties first. Until it has stored the fields too, th
 The stubs of `Object.freeze()`, `Object.setPrototypeOf()` and stores to private names lock. `Thread.restrict` moves every public field to the extra
 properties and restricts those. Its structure then overrides `getPrototype` and does not count as having the prototype of its layout.
 A restricted array keeps its type, so a program that mentions `Thread.restrict` reads the length of a shared array in the general way.
+
+Why the short ways of those stubs are safe:
+
+- **Places.** The thread's table of places remembers a key and a structure, in forms that the ordinary stubs do not take for theirs. A place is filed under the structure of its slot.
+  A value from it is validated like any other, and an absence counts only if no change of a prototype has been posted. The slot at the site of a store needs that too.
+- **Without a slot**, a stub goes up the chain, one object at a time. It searches a table that is no dictionary's without a lock, since that never changes, and afterwards needs
+  the object to be unlocked and the holder to have the same structure. It searches a dictionary under the lock, and only that of the receiver. A key whose text is no atom names no property.
+- **Elements** of anything but a vector are found under the lock. An object that has had elements never looks as if it had not, so a prototype without any needs no lock.
+- **The owner's stores** test the structure inside the section. Adjacent stores that create fields share a section, and each still has its order word behind it.
+- **The first property of a closure** is the one step above, which fails if the closure is locked or has another structure.
 
 ## Arrays and collections in compiled code
 
@@ -455,7 +471,8 @@ An object, an array, a collection or an iterator over one has a *tag* in its cel
   one is for the two shared tags. When the fences have used up their share of the time, the words are changed so that no cell matches. The threads
   then lock, and a tag is taken off with no fence. Each thread changes its own back, within 60 ms of use.
 - **The collector** drops the tag when it visits a cell, and no cell matches while it marks. A sample of the locks that stubs take gives a tag again:
-  the VM's own to a cell of its heap that no other thread has been seen to lock, and otherwise a shared one. That remembers the cell.
+  the VM's own to a cell of its heap that no other thread has been seen to lock, and otherwise a shared one. That remembers the cell. A young cell that never had a tag gets that of its heap's VM
+  when a stub of that VM first locks it, by a compare-and-swap that fails if a lock bit is set. So the cells that C++ makes have owners too.
 - **Bursts** go on while other threads append to a `SharedWrite` array, if they rest on one load of its length. Such a loop sees the new length within
   about a million turns, after which it runs its generic copy. That holds if a reader or the collector has dropped the tag meanwhile. To grow the vector is to lock the array.
 
@@ -468,7 +485,7 @@ In a compiled program, a `Map` or a `Set` whose writers keep meeting other threa
 order, and iterators see a table that has grown. So does whoever gets the lock back after a call to JavaScript or a wait. It is not striped again for twenty times as much work as that took.
 
 - A *segment* has the keys of one range of hashes, and a lock that is also its version. A full one is split by the thread that needs room, so no thread ever copies the whole table.
-  The segments are a list, and the directory is only a hint into it.
+  The segments are a list, and the directory is only a hint into it. A table whose directory cannot grow or would get too sparse is settled.
 - A lookup writes nothing but, rarely, that hint. An overwrite is a compare-and-swap of key and value together, and whoever moves or deletes an entry takes its key first.
 - An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, and everywhere but on Linux x64, stamps come from one counter.
 - Settling can neither throw nor collect. So a striped table keeps addresses in the cage, without pages, for an ordinary table with all of its slots (`LargeCellReserve`). If those cannot grow it is settled,
@@ -477,6 +494,7 @@ order, and iterators see a table that has grown. So does whoever gets the lock b
 - A table that has string keys when it is striped keeps 16 bytes beside each key: the characters of a short Latin-1 string, or else the hash. A lookup of a short string then does not touch the stored one.
   For that, a table of 8192 entries or more is also striped without contention, once a thread of another VM than its own has sought two and a half short strings for each entry. That waits for
   the thread's next write, since a table that is only read may have readers which were compiled for one thread. It is off with `useJSThreadMigration`, where the VM does not tell whose table it is.
+- Contention is recorded by address, so it counts only between two collections.
 - To machine code a striped table passes for a table in the image, which it leaves to the runtime in a program with threads. So code that is wrongly taken to be unshared
   gets the right answer or traps. `--contendedWritesToStripeMap=1` stripes every table that the runtime writes to, which tests that.
 
@@ -504,6 +522,7 @@ Why the protocols above hold on ARM64. These are arguments: an emulator on x86 c
   one of its stores sees a changed header or a finished write. A slot that is loaded once for a test and a use has the load fence on the edges of the test. An inherited value is reached through the
   cache entry, by an address dependency. An inherited getter is other code, so the stub has a load fence before it calls one.
   `lookUpInSharedObject()` loads the lock and the structure apart, so it can see a structure that a locker has just stored. There is a store fence between the storage and that structure, and a load fence behind it.
+  The stubs have that load fence behind a place too. Without a slot they have it behind the order word, behind the test for a dictionary, and before each step up the chain.
 - **Loops that hold a list by its tag, or with no fence, need owner tags** (`canFenceAllCores()`), so they are x86 only. So are the array stubs that lock, and vectorized bursts.
   On ARM64 a loop fills its slot with `stlr` and looks at the lock with `ldar`, while a writer sets the held bit and reads the slots with sequential consistency. Emptying or reusing a slot is a release.
 - **The length and offset of a view** that cannot be resized change only with the other threads stopped, so a stub reads them as plain words.
@@ -664,10 +683,11 @@ also has fewer page faults and cache misses.
 - A full collection comes once the old generation has grown by half, and what it is expected to free is worth the time that the last one took.
   It leaves unused atoms to their table, unless it was asked for.
 - Marking stays concurrent for as much allocation as with the largest eden. So a program whose collections outlast their first pause saves little memory.
+  That does not hold after an eden collection in which most survived, also one before the first thread: the heap would grow to a multiple of what is marked meanwhile.
 - A thread that has allocated more than its share sweeps in its epilogue, and frees the empty blocks beyond that share.
 
 Whatever the size of eden, if a compiled program has a small heap (`heapIsSmall()`) and less than 2 MB to mark for each thread that helps, no other marker is
-woken in the first pause. That may last `minimumGCPauseMS` for each of them, up to eight. What is left is marked concurrently.
+woken in the first pause. That may last `minimumGCPauseMS` for each of them, up to eight. If they have more than half of the cores, it may last 16 times as long, up to 4 ms, where that is longer. What is left is marked concurrently.
 
 ## The heap of compiled code
 

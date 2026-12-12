@@ -104,7 +104,10 @@ JSWebAssemblyInstance::JSWebAssemblyInstance(VM& vm, Structure* structure, JSWeb
     , m_passiveDataSegments(m_moduleInformation->dataSegmentsCount())
     , m_tags(m_moduleInformation->exceptionIndexSpaceSize())
 {
-    Wasm::willBelongToCurrentThread(vm);
+    if (threadsEnabled()) [[unlikely]] {
+        m_maxStackUsage = Options::maxPerThreadStackUsage();
+        Wasm::willBelongToCurrentThread(vm, m_ownerThread);
+    }
     for (unsigned i = 0; i < m_numImportFunctions; ++i)
         new (importFunctionInfo(i)) WasmOrJSImportableFunctionCallLinkInfo();
 
