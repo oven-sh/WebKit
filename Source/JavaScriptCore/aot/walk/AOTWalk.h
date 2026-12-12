@@ -5891,6 +5891,10 @@ struct HoistedSpeculation {
     struct FieldInPreheader {
         Reference holder;
         PropertyKeyID key;
+        ValueID name { };
+        FieldReference field { };
+        LayoutSetID layouts { };
+        TypeID tested { };
     };
     std::optional<FieldInPreheader> fieldInPreheader { };
     bool isTermOfKey { false };

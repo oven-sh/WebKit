@@ -18627,14 +18627,41 @@ bool TextOfLoopForGuesses::comparesElementsWithCharacters(const Walker& walker, 
                     m_meetCharacters.set(handed.index());
             }
         };
+        auto isText = [&](ValueID operand) {
+            ValueID value = operand ? m_index.stripCasts(operand) : ValueID();
+            if (value && !m_index.isParameter(value) && m_index.opcodeOf(value) == Opcode::CheckInitialized)
+                value = m_index.stripCasts(m_index.value(value).operand(0));
+            if (!value || m_index.isParameter(value))
+                return false;
+            if (m_index.opcodeOf(value) == Opcode::String)
+                return true;
+            TypeID held = m_index.opcodeOf(value) == Opcode::GetModuleVariable ? walker.facts().held().variable(m_index.value(value).variable()).proven : TypeID();
+            return held && walker.types().at(held).hasOnlyPrimitives(Primitive::AnyString);
+        };
+        auto noteElementsHandedToText = [&](const BodyValue& operation) {
+            auto call = operation.as<Opcode::Call>();
+            PropertyKeyID method = call.calleeKey();
+            ValueID callee = method ? m_index.stripCasts(call.calleeOperand()) : ValueID();
+            bool isMethodOfText = callee && !m_index.isParameter(callee) && m_index.opcodeOf(callee) == Opcode::PropGet && !m_index.value(callee).isFreeName()
+                && std::ranges::contains(builtinClassesWithMember(program, method), BuiltinClassID(BuiltinClasses::String)) && isText(m_index.value(callee).objectOperand());
+            if (!isMethodOfText)
+                return;
+            for (ValueID argument : call.argumentsOperands()) {
+                ValueID element = argument ? valueBehindCastsAndTestsForGuesses(m_index, argument) : ValueID();
+                if (element && !m_index.isParameter(element) && m_index.opcodeOf(element) == Opcode::ElemGet)
+                    m_meetCharacters.set(valueBehindCastsAndTestsForGuesses(m_index, m_index.value(element).objectOperand()).index());
+            }
+        };
         for (BlockID member : m_index.membersOf(m_loop)) {
             for (BodyValue operation : m_index.block(member).values()) {
                 if (ValueID compared = holderOfElementComparedWithCharacterForGuesses(program, m_index, operation))
                     m_meetCharacters.set(compared.index());
                 if (ValueID compared = holderOfElementComparedWithNumberForGuesses(m_index, operation))
                     m_meetNumbers.set(compared.index());
-                if (operation.opcode() == Opcode::Call)
+                if (operation.opcode() == Opcode::Call) {
                     noteHandedElements(operation);
+                    noteElementsHandedToText(operation);
+                }
             }
             BodyTerminator end = m_index.block(member).terminator();
             bool isOverCharacters = end.kind() == TerminatorKind::SwitchString && std::ranges::all_of(end.strings(), [&](StringID string) { return isTextOfOneUnitForGuesses(program, string); });
@@ -20661,6 +20688,33 @@ static bool isElementOfOtherValueForGuesses(const BodyIndex& index, ValueID oper
     return element && !index.isParameter(element) && index.opcodeOf(element) == Opcode::ElemGet;
 }
 
+static bool elementIsOrderedAmongElementsForGuesses(const BodyIndex& index, const BodyValue& access)
+{
+    ValueID used = access.id();
+    ValueID user = index.onlyUsingValue(used);
+    while (user && opcodesThatStateTypes.contains(index.opcodeOf(user))) {
+        used = user;
+        user = index.onlyUsingValue(user);
+    }
+    if (!user || !allRelations.contains(index.opcodeOf(user)))
+        return false;
+    BodyValue relation = index.value(user);
+    return isElementOfOtherValueForGuesses(index, relation.operand(relation.operand(0) == used ? 1 : 0));
+}
+
+static bool elementIsKeyForGuesses(const BodyIndex& index, const BodyValue& access)
+{
+    if (access.opcode() != Opcode::ElemGet)
+        return false;
+    ValueID used = access.id();
+    ValueID user = index.onlyUsingValue(used);
+    while (user && (opcodesThatStateTypes.contains(index.opcodeOf(user)) || index.opcodeOf(user) == Opcode::ToPropertyKey)) {
+        used = user;
+        user = index.onlyUsingValue(user);
+    }
+    return user && (index.opcodeOf(user) == Opcode::ElemGet || index.opcodeOf(user) == Opcode::ElemSet) && index.value(user).propertyOperand() == used;
+}
+
 static bool elementIsMovedOrComparedForGuesses(const BodyIndex& index, const BodyValue& access)
 {
     if (access.opcode() == Opcode::ElemSet)
@@ -20706,12 +20760,12 @@ static Vector<TypeID, mostMembersToldApartInFrontOfLoop> kindsOfIndexedValueForG
         if (holdsNumbers || (!mayBeText && elementIsMovedOrComparedForGuesses(index, access))) {
             listOfNumbers = isKnownToHoldNumbers ? list : types.builtinClass(BuiltinClasses::Array, singleElementSpan(number));
             list = anyArray;
-            mayBeList = holdsNumbers && isRead && !text.hasCallInIteration();
-            mayBeText = false;
+            mayBeList = !holdsNumbers || (isRead && !text.hasCallInIteration());
+            mayBeText = isRead && (!holdsNumbers || elementIsOrderedAmongElementsForGuesses(index, access)) && stringMayBeToldByNames(walker, holder);
             mayBeBytes = true;
             mayBeOtherView = isKnownToHoldNumbers || (holdsNumbers && !isRead);
         } else if (isRead)
-            mayBeText |= text.comparesElementsWithCharacters(walker, holder) && stringMayBeToldByNames(walker, holder);
+            mayBeText |= (text.comparesElementsWithCharacters(walker, holder) || elementIsKeyForGuesses(index, access)) && stringMayBeToldByNames(walker, holder);
     }
 
     Vector<TypeID, mostMembersToldApartInFrontOfLoop> kinds;
@@ -20769,6 +20823,68 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
         Reference value = inFront && inFront.index() < firstValueOfLoop ? walker.referenceOf(inFront) : Reference();
         return value && value.isValue() ? value : Reference();
     };
+    auto readsCharacterUnderField = [&](const BodyValue& access) {
+        ValueID key = access.opcode() == Opcode::ElemGet ? index.stripCasts(access.propertyOperand()) : ValueID();
+        return key && !index.isParameter(key) && index.opcodeOf(key) == Opcode::PropGet && text.comparesElementsWithCharacters(walker, valueBehindCastsAndTestsForGuesses(index, access.objectOperand()));
+    };
+    auto fieldHoldingCharacters = [&](const BodyValue& access) -> std::optional<HoistedSpeculation::FieldInPreheader> {
+        ValueID read = valueBehindCastsAndTestsForGuesses(index, access.objectOperand());
+        if (access.opcode() != Opcode::ElemGet || !read || read.index() < firstValueOfLoop || index.isParameter(read) || index.opcodeOf(read) != Opcode::PropGet)
+            return std::nullopt;
+        BodyValue field = index.value(read);
+        Reference holder = field.isFreeName() ? Reference() : valueInFront(field.objectOperand());
+        if (!holder || !text.comparesElementsWithCharacters(walker, read))
+            return std::nullopt;
+        bool isStoredInLoop = std::ranges::any_of(index.membersOf(loop), [&](BlockID member) {
+            return std::ranges::any_of(index.block(member).values(), [&](BodyValue store) {
+                return store.opcode() == Opcode::PropSet && store.key() == field.key();
+            });
+        });
+        if (isStoredInLoop || !types.isUninformative(typeInLook(read)))
+            return std::nullopt;
+        PropertyKeyID key = keyOfAccessToSlot(walker.program(), field);
+        HoistedSpeculation::FieldInPreheader found { holder, key, field.objectOperand() };
+        auto findSlot = [&](TypeID objects) {
+            if (walker.plan().slots().someSlotUnderKeyHoldsMark(key))
+                return false;
+            FieldAccess access = walker.plan().fieldAccess(walker.program(), key, types.at(objects).layouts, membersOf(types, types.at(objects)), false);
+            bool liesInOneSlot = access.hasLocation && !access.findsOffsetByShape && !access.mayBeFilledWithoutStorage && access.coverage == FieldAccess::Coverage::EveryMember && access.slot.hasStorage() && !access.slot.holdsAccessor;
+            std::optional<FieldReference> slot = liesInOneSlot ? findField(walker.program(), membersOf(types, types.at(objects))[0], key) : std::nullopt;
+            found.field = slot.value_or(FieldReference { });
+            return slot.has_value();
+        };
+        TypeID typeOfHolder = walker.typeOf(holder);
+        if (types.at(typeOfHolder).isObject() && types.at(typeOfHolder).hasOnlyLayouts()) {
+            found.layouts = types.at(typeOfHolder).layouts;
+            return findSlot(typeOfHolder) ? std::optional(found) : std::nullopt;
+        }
+        TypeID expected = findDetailedExpectation(walker, field.objectOperand()).type;
+        TypeID objects = expected ? types.withoutNullish(expected) : TypeID();
+        if (!objects || isNeverType(objects) || !types.at(objects).hasOnlyLayouts() || !holdsOneMember(types.at(objects).layouts))
+            return std::nullopt;
+        std::optional<TestOfGuess> chosen = chooseTestOfGuess(walker, holder, objects);
+        if (!chosen || chosen->isPassedAlready || !chosen->layouts || !findSlot(objects))
+            return std::nullopt;
+        found.tested = chosen->tested;
+        found.layouts = chosen->layouts;
+        return found;
+    };
+    auto variableHoldingCharacters = [&](const BodyValue& access) -> ValueID {
+        ValueID read = valueBehindCastsAndTestsForGuesses(index, access.objectOperand());
+        if (access.opcode() != Opcode::ElemGet || !read || read.index() < firstValueOfLoop || !text.comparesElementsWithCharacters(walker, read))
+            return { };
+        if (!index.isParameter(read) && index.opcodeOf(read) == Opcode::CheckInitialized)
+            read = index.stripCasts(index.value(read).operand(0));
+        if (index.isParameter(read) || index.opcodeOf(read) != Opcode::GetModuleVariable)
+            return { };
+        VariableID variable = index.value(read).variable();
+        bool isStoredInLoop = std::ranges::any_of(index.membersOf(loop), [&](BlockID member) {
+            return std::ranges::any_of(index.block(member).values(), [&](BodyValue store) {
+                return store.opcode() == Opcode::PutModuleVariable && store.variable() == variable;
+            });
+        });
+        return isStoredInLoop || !types.isUninformative(typeInLook(read)) ? ValueID() : read;
+    };
     auto withNames = [&](Vector<HoistedSpeculation, 4> members) {
         NamesBeforeLoop names(walker, inputHead);
         for (HoistedSpeculation& member : members)
@@ -20778,16 +20894,25 @@ Vector<HoistedSpeculation, 4> findMembersToldApartInFrontOfLoop(Walker& walker, 
 
     for (BlockID member : index.membersOf(loop)) {
         for (BodyValue access : index.block(member).values()) {
-            if (!accessesByIndex.contains(access.opcode()) || !keySpeaksForIndexForGuesses(index, access))
+            if (!accessesByIndex.contains(access.opcode()) || (!keySpeaksForIndexForGuesses(index, access) && !readsCharacterUnderField(access)))
                 continue;
             Reference value = valueInFront(access.objectOperand());
-            if (!value)
+            std::optional<HoistedSpeculation::FieldInPreheader> field = value ? std::nullopt : fieldHoldingCharacters(access);
+            ValueID readOfVariable = value || field ? ValueID() : variableHoldingCharacters(access);
+            if (!value && !field && !readOfVariable)
                 continue;
             Vector<HoistedSpeculation, 4> members;
-            for (TypeID kind : kindsOfIndexedValueForGuesses(walker, access, walker.typeOf(value), text, typesOfLook)) {
-                if (std::optional<TestOfGuess> chosen = chooseTestOfGuess(walker, value, kind))
+            for (TypeID kind : kindsOfIndexedValueForGuesses(walker, access, value ? walker.typeOf(value) : TypeID(TypeTable::anything), text, typesOfLook)) {
+                std::optional<TestOfGuess> chosen = value ? chooseTestOfGuess(walker, value, kind) : chooseTestOfTypeForGuesses(walker, kind);
+                if (chosen)
                     members.append(HoistedSpeculation { value, chosen->tested, chosen->layouts, { }, true });
             }
+            for (HoistedSpeculation& member : members) {
+                member.fieldInPreheader = field;
+                member.readOfVariableInLoop = readOfVariable;
+            }
+            if (!members.isEmpty() && !value)
+                return members;
             if (!members.isEmpty())
                 return withNames(WTF::move(members));
         }
