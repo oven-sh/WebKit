@@ -17,11 +17,20 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#if BUSE(HARDENED_MALLOC)
+#include <bmalloc/MimallocDomains.h>
+#endif
+
 namespace JSC {
 
 // A thread is refused while the process can still allocate, and start the collector's threads.
 bool tryWhileLeavingRoom(NOESCAPE const Invocable<bool()> auto& map)
 {
+#if BUSE(HARDENED_MALLOC)
+    // Under a limit mallocHasRoomForCarriers() decides. The mapping below would make malloc fail on other threads.
+    if (bmalloc::MimallocDomains::room() != std::numeric_limits<size_t>::max())
+        return map();
+#endif
     constexpr size_t size = 128 * MB;
     void* room = OSAllocator::tryReserveAndCommit(size);
     if (!room)
@@ -234,7 +243,7 @@ ALWAYS_INLINE JSValue JSThread::join(JSGlobalObject* globalObject, VM& vm, Threa
     if (!isFinished()) {
         ThreadCarrier& carrier = ThreadCarrier::of(vm);
         JSThread* joiner = vm.groupMember()->thread;
-        if (!joiner || joiner == this || m_isStandIn || carrier.isInResumedCode() || ThreadCarrier::numberOfWaitsForModules.load()) [[unlikely]]
+        if (!joiner || joiner == this || m_isStandIn || carrier.isInResumedCode() || !carrier.maySwitch() || ThreadCarrier::numberOfWaitsForModules.load()) [[unlikely]]
             RELEASE_AND_RETURN(scope, joinSlow(globalObject));
         m_hasJoiner.store(true, std::memory_order_release);
         joiner->setJoined(this);

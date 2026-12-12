@@ -80,7 +80,7 @@ private:
         uint8_t turnOfOther = !side;
         for (auto end = MonotonicTime::now() + timeToSpin; m_turn.load() == turnOfOther && MonotonicTime::now() < end;) { }
         if (side == OfThread)
-            m_parker = whileBlocked == WhileBlocked::ChangeAnything ? &ThreadParker::current(m_vm) : nullptr;
+            m_parker = whileBlocked == WhileBlocked::ChangeAnything && ThreadCarrier::of(m_vm).maySwitch() ? &ThreadParker::current(m_vm) : nullptr;
         if (!m_turn.compare_exchange_strong(turnOfOther, turnOfOther | otherSleepsBit))
             return;
         if (side == OfHelper)

@@ -54,6 +54,7 @@ Outside of this section and the one above, "thread" means a carrier.
   address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. A stack has a guard while it has its pages (before Linux 6.13,
   only 8192 beyond the first 64 of each carrier). A collection scans a fiber if it is full or the fiber has run since it was last scanned.
   Under a limit on the address space or on data, `new Thread` maps the stack in advance, or throws `RangeError`.
+  With `BUSE(HARDENED_MALLOC)` stacks and carriers have to fit in `MimallocDomains::room()`, which is a sixteenth of the limit or more below what the system allows.
   If there turns out to be no memory for a stack, a Thread that has not started fails with `RangeError`. One that has started shares a stack, or else waits and tries again every 10 ms.
   **That wait has no end**, not even by termination, which needs the stack too. If the Threads that have the stacks are waiting for this one, they deadlock.
   `jsThreadStacksUnderLimit` and `jsThreadStacksBeforeFailure` bring about the two cases on any system.
@@ -119,6 +120,9 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
 - Native code that neither parks nor polls keeps the others waiting: one search of a regular expression, or an FFI call that is given a `JSValue` or the memory of WebAssembly.
   If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second. In Bun that is one in a transaction,
   where the busy handler of SQLite cannot park: with a shared cache, or with the library of macOS.
+- So does script in a `ThreadScheduler::NoSwitchScope`, which in Bun is a callback of SQLite with a shared cache. Where it would park it throws.
+  It first blocks for up to a second for a `Lock`, in vain if the holder is on its carrier, and ten for a module, or one if that is being loaded on its carrier.
+  A Thread of its carrier that was woken for a `Lock` just before keeps the other waiters of that `Lock` waiting.
 - With `jsThreadStacksPerCarrier`, or when no other stack can be had for a later turn, fibers take turns on the same addresses. One whose frames have been copied
   cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
 
@@ -689,6 +693,9 @@ remembered set and the `StoredCellLog` are per thread. Nothing that threads shar
 
 When the cage is full, each thread that needs a block gets a share of one reserve and its own `RangeError`. The collection
 before that frees the empty blocks of every heap, since their threads may be blocked.
+
+With `BUSE(HARDENED_MALLOC)` freed memory stays with its kind of cell, in lists that all heaps of the group share (`RetiredMemoryOfGroup`).
+So a cage that one kind has filled has room for that kind on any thread afterwards, and none for a new heap.
 
 Compiled code stops for other threads in loops, where it enters a function, and (for a collection only) in allocations. It does
 not at the poll behind an operation or at a late frame setup, of which the optimizer knows nothing. A function that may be part of a

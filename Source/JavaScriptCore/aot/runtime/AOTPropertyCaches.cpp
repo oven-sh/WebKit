@@ -167,6 +167,15 @@ bool tryReserveStructureRows(unsigned numberOfVMs)
     return true;
 }
 
+#if BUSE(HARDENED_MALLOC)
+size_t sizeOfStructureRowsToReserve(unsigned numberOfVMs)
+{
+    Locker locker { s_structureRowsLock };
+    size_t sizeOfWords = (g_jscConfig.sizeOfStructureHeap >> StructureRowWords::granuleShift) << StructureRowWords::wordShift;
+    return numberOfVMs > s_numberOfMappedStructureRows ? (numberOfVMs - s_numberOfMappedStructureRows) * sizeOfWords : 0;
+}
+#endif
+
 // A structure has another row on each thread that uses it. VMs that share no structures can use the same words.
 StructureRows& StructureRows::of(VM& vm)
 {

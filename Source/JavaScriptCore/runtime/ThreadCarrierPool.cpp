@@ -450,6 +450,22 @@ bool ThreadCarrierPool::tryTakeCarrierIntoUse(uint32_t requests)
     return false;
 }
 
+#if BUSE(HARDENED_MALLOC)
+// This malloc maps as it goes, and refuses well before the system does. Whether it can still serve those that start after one more stack.
+static bool mallocHasRoomForCarriers([[maybe_unused]] VM& rootVM, unsigned numberOfStartingCarriers, [[maybe_unused]] unsigned numberOfVMs)
+{
+    // As for a Worker, in AOT::tryEnsureRoomInAllocator().
+    constexpr size_t sizeMappedAhead = 32 * MB;
+    constexpr size_t sizeOfPagesOfThread = 16 * MB;
+    size_t size = Options::maxPerThreadStackUsage() + sizeMappedAhead + numberOfStartingCarriers * sizeOfPagesOfThread;
+#if ENABLE(AOT)
+    if (rootVM.hasCompiledCode())
+        size += numberOfStartingCarriers * AOT::sizeOfMappingsForNewThread(rootVM) + AOT::sizeOfStructureRowsToReserve(numberOfVMs);
+#endif
+    return size <= bmalloc::MimallocDomains::room();
+}
+#endif
+
 bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
 {
     assertIsHeld(m_lock);
@@ -459,6 +475,10 @@ bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
         return true;
     if (!m_realm || index >= UINT16_MAX || index - m_numberOfRetiredCarriers > Options::maxJSThreads() || !cageHasRoomForThread(rootVM, false))
         return false;
+#if BUSE(HARDENED_MALLOC)
+    if (!mallocHasRoomForCarriers(rootVM, m_numberOfStartingCarriers + 1, index + 1 - m_numberOfEndedCarriers))
+        return false;
+#endif
     std::unique_ptr<ThreadCarrier> carrier { new ThreadCarrier(*this, index) };
     RoomForVMOfThread room { m_instanceOfRealm };
     if (!carrier->tryAddSharedStack() || !room.tryReserve(rootVM, index + 1 - m_numberOfEndedCarriers))
@@ -599,6 +619,10 @@ NEVER_INLINE bool ThreadCarrierPool::tryReserveStack()
         return stack && m_reservedStacks.tryAppend(WTF::move(stack));
     };
     while (static_cast<int64_t>(m_reservedStacks.size()) < needed) {
+#if BUSE(HARDENED_MALLOC)
+        if (!mallocHasRoomForCarriers(m_group.rootVM(), m_numberOfStartingCarriers, m_numberOfCarriers - m_numberOfEndedCarriers))
+            return false;
+#endif
         if (!tryWhileLeavingRoom(map))
             return false;
     }

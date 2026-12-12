@@ -1616,6 +1616,15 @@ bool MappingsForNewThread::tryMap(VM& vm, Instance* instance, bool needsPagesOfV
     return view;
 }
 
+#if BUSE(HARDENED_MALLOC)
+size_t sizeOfMappingsForNewThread(VM& vm)
+{
+    const Image& image = *vm.aotState().image;
+    auto [below, above] = reservationSizes(image);
+    return sizeOfPagesAtStart(image) + below + above;
+}
+#endif
+
 void MappingsForNewThread::release() const
 {
     if (pagesOfVM)
