@@ -4198,7 +4198,7 @@ const ScopeFork* CodeGenerator::findScopeOfDominator(size_t position)
     if (placeOfDominator <= m_endOfBlocksOutOfReach)
         return nullptr;
     BlockID dominator = m_order[placeOfDominator - 1];
-    if (code().at(dominator).isInLoop && !block.isInLoop)
+    if (code().at(dominator).isInLoop)
         return nullptr;
     const ScopeFork& scope = m_scopesInFrontOfTerminators[dominator.index()];
     return scope.block && !scope.mark.numberOfSuspendedBlocks && m_out.canRestoreScope(scope) ? &scope : nullptr;
