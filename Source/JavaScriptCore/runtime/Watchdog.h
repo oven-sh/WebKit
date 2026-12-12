@@ -56,6 +56,9 @@ public:
     NODELETE bool hasTimeLimit();
     void enteredVM();
     NODELETE void exitedVM();
+    // While other Threads have the VM. Returns the time that this one has left.
+    Seconds suspend();
+    void resume(Seconds timeLeft);
 
     static constexpr Seconds noTimeLimit = Seconds::infinity();
 

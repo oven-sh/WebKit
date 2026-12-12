@@ -26,6 +26,7 @@
 #include "config.h"
 #include "JSStringJoiner.h"
 
+#include "JSArray.h"
 #include "JSCJSValueInlines.h"
 #include "MathCommon.h"
 #include "PageCount.h"
@@ -360,6 +361,13 @@ JSString* JSStringJoiner::joinImpl(JSGlobalObject* globalObject)
 template<IndexingType indexingShape>
 JSString* JSExactLengthJoiner::tryJoinCopy(JSGlobalObject* globalObject, const WriteBarrier<Unknown>* data, unsigned length)
 {
+    // A long array may be mostly holes, and one is enough to fail.
+    if (length >= MIN_SPARSE_ARRAY_INDEX) [[unlikely]] {
+        for (unsigned i = 0; i < length; ++i) {
+            if (!data[i].get())
+                return nullptr;
+        }
+    }
     Vector<EncodedJSValue, 32> copy;
     if (!copy.tryGrow(length))
         return nullptr;

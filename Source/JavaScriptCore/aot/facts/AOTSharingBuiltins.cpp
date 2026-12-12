@@ -365,6 +365,9 @@ void RowFollower::describeIfRefused(const BuiltinParameter& parameter) const
         if (data.mayBePrintedWhole() && !isBuiltinFunction && !isAccepted)
             flow.whenFilled(flow.lossOfConstructorOf(object), [=, &flow] { flow.escape(step, flow.nodeOf(object), world); });
     });
+    // Whether an object is refused in place of a string can depend on the other arguments: buffer.write(object, encoding) converts it.
+    if (const BuiltinType& type = flow.typeOf(parameter.accepted); !type.isAnything() && type.primitives.contains(BuiltinPrimitive::String) && type.parts.empty())
+        flow.convert(step, flow.select(step, given, [](auto& data) { return !data.isPrimitive(); }));
     flow.whenFilled(refused, [=, &flow] {
         Node named = flow.join(step, { refused, flow.get(step, refused, flow.keyOf(BuiltinNames::constructor), Depth::WithoutBuiltinMembers) });
         flow.convert(step, flow.get(step, named, flow.keyOf(BuiltinNames::name), Depth::WithoutBuiltinMembers));

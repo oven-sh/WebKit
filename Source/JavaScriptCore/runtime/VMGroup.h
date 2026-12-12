@@ -402,6 +402,8 @@ private:
     // Of the last two eden collections, the latest first. Zero for what may have been allocated before the first thread.
     std::array<double, 2> m_survivalRates { };
     bool m_cycleBeganWithThreads { false };
+    // Also if it began before the first thread.
+    bool m_mostOfLastEdenSurvived { false };
     MonotonicTime m_endOfLastFullCollection { m_endOfLastCollection };
     Seconds m_lengthOfFullCollection;
     size_t m_mostBytesForThreads { 0 };

@@ -389,10 +389,12 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 - A `delete x.name` of an unknown `x` counts for every field of that name. A freeze of an unknown object, or a computed delete, counts for the
   literals that have escaped, but not for instances.
 - A slot of a shared layout is held only to a type that is proven, so every value fits. The price is that a slot without a type is not narrow.
+  The exception is a function declared in a `Container`: the first store of another value to its field stops the others.
 - An object of a `ReadOnly` layout is changed only while one thread has it.
 
 These still stop the others once for each object that may be shared: redefining a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
-or a new prototype for it; a new prototype or an own `constructor` for an array; freezing or recompiling a global RegExp; transferring or resizing a buffer; `Thread.restrict()`. `--logGC=1` prints each stop.
+or a new prototype for it; a new prototype, an accessor or an own `constructor` for an array; moving the static fields of a class to properties; freezing or recompiling a global RegExp;
+transferring or resizing a buffer; `Thread.restrict()`. `Atomics` on the `lastIndex` of a RegExp or on an element of `arguments` stops them at every call. `--logGC=1` prints each stop.
 
 A shared layout has no mark of birth and no deferred closures. A closure that threads may share is slim only on x86-64, in a program with one
 instance. Its first property replaces its header and its word in one step, while others may be calling it. So code either goes from the word to the
@@ -500,6 +502,7 @@ Why the protocols above hold on ARM64. These are arguments: an emulator on x86 c
 - **Loops that hold a list by its tag, or with no fence, need owner tags** (`canFenceAllCores()`), so they are x86 only. So are the array stubs that lock, and vectorized bursts.
   On ARM64 a loop fills its slot with `stlr` and looks at the lock with `ldar`, while a writer sets the held bit and reads the slots with sequential consistency. Emptying or reusing a slot is a release.
 - **The length and offset of a view** that cannot be resized change only with the other threads stopped, so a stub reads them as plain words.
+- **The copy that `sort()` takes** is made while others may overwrite elements, and is read as the thread's own. So there is a fence that acquires behind it.
 - **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
 - **Copies in line, `Object.assign()` by a plan to a shared target, and added key orders without their lock are x86 only.**
@@ -561,12 +564,12 @@ Compiled code reads single words of these tables without the lock. No stub fills
 
 Property caches belong to one thread, and test nothing above the receiver (`aot/runtime/AOTChainReliance.h`).
 
-- A new value in a prototype is seen at once, because caches load it from its place.
+- A new value in a prototype is seen at once, because caches load it from its place. So class guards end before it is stored.
 - Any other change of a prototype is posted to the threads that have looked at it. They drop what depends on it at their next poll,
   and in `VM::didSynchronizeWithOtherThreads()`, which follows locks, atomics, joins and waits, and precedes a shared access by name.
   Until then they see it as it was.
 - If another thread has looked at a prototype, deleting its property or turning it into or from an accessor stops the other threads.
-  So it does on the global object.
+  So it does on the global object. On a prototype, so does replacing a getter or setter, or a value together with `writable` or `enumerable`.
 
 A proxy caches nothing about a handler that is a compiled object. So a call through one without an `apply` trap keeps a native frame, and
 tail calls through it can run out of stack, which they do not without threads.
@@ -659,10 +662,11 @@ also has fewer page faults and cache misses.
 - A full collection comes once the old generation has grown by half, and what it is expected to free is worth the time that the last one took.
   It leaves unused atoms to their table, unless it was asked for.
 - Marking stays concurrent for as much allocation as with the largest eden. So a program whose collections outlast their first pause saves little memory.
+  That does not hold after an eden collection in which most survived, also one before the first thread: the heap would grow to a multiple of what is marked meanwhile.
 - A thread that has allocated more than its share sweeps in its epilogue, and frees the empty blocks beyond that share.
 
 Whatever the size of eden, if a compiled program has a small heap (`heapIsSmall()`) and less than 2 MB to mark for each thread that helps, no other marker is
-woken in the first pause. That may last `minimumGCPauseMS` for each of them, up to eight. What is left is marked concurrently.
+woken in the first pause. That may last `minimumGCPauseMS` for each of them, up to eight. If they have more than half of the cores, it may last 16 times as long, up to 4 ms, where that is longer. What is left is marked concurrently.
 
 ## The heap of compiled code
 
@@ -901,7 +905,7 @@ one test the others fold away. On a hot path:
 - Ask for `vm()` where it is needed, or pass it on. The compiler neither moves the call into a slow path nor merges two of them.
 - Capture by value in a lambda that only threads reach. `[&]` keeps the variables in memory on every path.
 
-Bun's `--trim` takes the larger functions that only threads reach out of a program without threads. They are listed by name under
+Bun takes the larger functions that only threads reach out of a compiled program without threads, with or without `--trim`. They are listed by name under
 `feature Threads` in its `src/trim/features/engine.def`. A call of one of them without the option crashes there, and nowhere else.
 
 ## Finding races
