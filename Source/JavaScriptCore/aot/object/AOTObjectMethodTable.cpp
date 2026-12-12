@@ -226,7 +226,10 @@ bool Object::tryRepeat(VM& vm, const FieldExit& exit, JSValue value)
     const FieldData& field = *exit.field;
     const bool holdsBoxedValueInCell = field.slot.representation() == SlotRepresentation::JSValue && !field.isOutOfLine();
     const bool isInItsSlot = holdsBoxedValueInCell ? !!at<EncodedJSValue>(field.slot.offset) : isInSlot(field);
-    if (structureID() != exit.structureBefore || orderWord() != exit.orderWordBefore || isInFrame() || isInItsSlot != exit.wasInSlot || (isInItsSlot && isOpenToRunningThreads(vm)))
+    if (structureID() != exit.structureBefore || orderWord() != exit.orderWordBefore || isInFrame() || isInItsSlot != exit.wasInSlot)
+        return false;
+    // The stores below are in no order that a reader without the lock can follow: it would find the property and take its empty slot for none.
+    if (isOpenToRunningThreads(vm))
         return false;
     if (!exit.isDefinition && state().objects->layouts.slotAdmits(field, value))
         return false;

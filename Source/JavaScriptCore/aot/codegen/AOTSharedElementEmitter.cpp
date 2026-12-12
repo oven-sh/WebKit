@@ -206,6 +206,27 @@ void SharedElementEmitter::asOwner(CellPointer cell, Ownership::Owned kind, LBas
     endSection();
 }
 
+void SharedElementEmitter::leaveUnlessKeysAreSettled(CellPointer object, Word32 structureID, Word32 orderWord, LBasicBlock otherwise, KeyChanges changes)
+{
+    loadWithoutLock({ object.value(), structureID.value(), orderWord.value() }, otherwise, true, [changes](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        const GPRReg header = params[0].gpr();
+        const GPRReg cell = params[1].gpr();
+        CellLockAssembler::acquireFence(jit);
+        jit.load32(CellLockAssembler::addressOfLock(cell), header);
+        failed.append(jit.branchTest32(CCallHelpers::NonZero, header, CellLockAssembler::heldBit));
+        // Another owner adds a key in a section, which does not show in the header.
+        if (changes == KeyChanges::Any) {
+            jit.rshift32(CCallHelpers::TrustedImm32(Ownership::tagShift), header);
+            CCallHelpers::Jump hasNoOwner = jit.branch32(CCallHelpers::LessThan, header, CCallHelpers::TrustedImm32(Ownership::BeingTaken));
+            failed.append(jit.branch32(CCallHelpers::NotEqual, header, AOT_OWNERSHIP_WORD(tag)));
+            hasNoOwner.link(&jit);
+        }
+        CellLockAssembler::acquireFence(jit);
+        failed.append(jit.branch32(CCallHelpers::NotEqual, params[2].gpr(), CCallHelpers::Address(cell, JSCell::structureIDOffset())));
+        failed.append(jit.branch32(CCallHelpers::NotEqual, params[3].gpr(), CCallHelpers::Address(cell, offsetOfOrderWord)));
+    });
+}
+
 void SharedElementEmitter::askForTagOf(const OperationContext& context, CellPointer cell, bool writes)
 {
     LBasicBlock asks = newBlock();

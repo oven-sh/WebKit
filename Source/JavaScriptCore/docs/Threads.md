@@ -271,7 +271,9 @@ That look cannot tell whose append has raised the length, so none takes back wha
 
 `Object.keys()`, `values()`, `entries()`, `assign()`, `getOwnPropertyDescriptors()` and spread hold the lock of what they read, so they
 see the keys of one moment unless they run a getter or a trap. `for`-`in` lists the object's own keys that way, and then each prototype's. The
-list is cached only if the prototypes have the same structures before and after.
+list is cached only if the prototypes have the same structures before and after. Compiled code finds the cached keys of a compiled object without the lock,
+and uses them only if the object is then unlocked, has no other owner, and still has that structure and order word. A step of `for`-`in` only has to notice
+deletions, which set the held bit, so it does not test the owner.
 
 The stubs of compiled code that copy an object hold it likewise, or are in a section. A filled slot can be overwritten meanwhile, so they and the
 plans of `AOTObjectAssign.cpp` load each once. A stub that gives up lets go of its source, so it first puts back the fields of the copy that it has overwritten.
@@ -510,7 +512,7 @@ An object, an array, a collection or an iterator over one has a *tag* in its cel
 - **Sections.** The thread stores the cell in a word of its `Instance`, with no fence, compares the header with another word there, does its work and
   clears the first word. A tagged cell is not black, so that one comparison stands for the tag, the lock, the shape and the write barrier.
   A section has no poll, waits for nothing, and ends where an operation is called.
-- **Readers** that take no lock test no tag and change none. They do not see a section, so it stores a value before the length, the order word or the
+- **Readers** that take no lock change no tag, and test it only to list keys. They do not see a section, so it stores a value before the length, the order word or the
   structure that tells of it, and moves nothing. Conversions to and from doubles, `shift()`, `splice()` and deletions of properties still set the held bit.
 - **Lockers** first take the tag off, fence the other threads, and wait until no section names the cell. So code that holds a lock needs to know
   nothing of tags. A lock bit is set only by a compare-and-swap of the four bytes that include the tag, or by the owner in a section.

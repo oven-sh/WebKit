@@ -477,8 +477,12 @@ void loadVarargs(JSGlobalObject* globalObject, JSValue* firstElementDest, JSValu
         if (loadTypedArrayVarargs(cell, firstElementDest, offset, length))
             return;
         unsigned i;
-        for (i = 0; i < length && object->canGetIndexQuickly(i + offset); ++i)
-            firstElementDest[i] = object->getIndexQuickly(i + offset);
+        for (i = 0; i < length; ++i) {
+            JSValue value = object->tryGetIndexQuickly(i + offset);
+            if (!value)
+                break;
+            firstElementDest[i] = value;
+        }
         for (; i < length; ++i) {
             JSValue value = object->get(globalObject, i + offset);
             RETURN_IF_EXCEPTION(scope, void());
