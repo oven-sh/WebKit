@@ -904,7 +904,7 @@ Link follows what the function of a `Thread` returns to `join()` and `asyncJoin(
 
 - Unknown code is all or nothing, and so is local code. One use of an unknown value on a thread makes all that has escaped `Shared`, on the main thread too. One stream that two threads use does the same for all that threads hand to the library.
 - Nothing keeps code that is not followed from patching a `node:` module. So a program with `eval`, or one that both stores objects in unknown values and reads their prototypes, gets little from telling the library apart.
-- Namespace objects of the program's own modules and iterator helpers give the Unknown object. Of Link's proven types only those of variables are used to tell that it is a primitive, not those of parameters, fields and results.
+- Namespace objects of the program's own modules and iterator helpers give the Unknown object. Of Link's proven types only those of variables and of the results of a module's native functions (`nativeCallResult()`, which Link gives only if nothing else can be called there) are used to tell that it is a primitive, not those of parameters, fields and other results.
 - In a program that may listen for uncaught errors, any async function on a thread counts as running the listeners, even if its promise is awaited at once.
 - An operation has one answer for all activations of its function. The walk could ask for the one that it is inlining.
 - No join is taken to end a thread, so the serial phases of a fork-join program are `Shared` after the first.
