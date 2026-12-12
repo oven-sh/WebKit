@@ -682,6 +682,9 @@ void Access::read(RunsCode runsCode)
         });
     }
     armFor({ Slot::Kind::Variable }, [&](const CachedSlot& slot) {
+        // GetValueAtSiteOrAbsent reads no variable, so the compiler moves it past their loads and stores.
+        if (runsCode == RunsCode::No)
+            return slowPath.append(jit.jump());
         const FieldAddressRegisters variable { .object = header, .slotData = payload, .extensionWordOffset = T11, .address = T11, .representation = T14 };
         FieldReadExits exits;
         slowPath.append(slot.branchIfFlag(jit, Slot::isInModuleInstance));
