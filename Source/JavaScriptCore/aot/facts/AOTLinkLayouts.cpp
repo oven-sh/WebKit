@@ -7167,8 +7167,8 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtChanges(FunctionID id, const ThinS
             if (above.objects == LinkType::Objects::Layout && above.layout != subject.layout)
                 m_layoutsAboveLayouts.add(subject.layout.index(), above.layout);
         }
-        if (m_program.usesThreads && (change.kind == SummaryChange::Kind::Freezes || change.kind == SummaryChange::Kind::Deletes)) {
-            m_tables.reshapings.append({ id, change.site, change.key, change.kind == SummaryChange::Kind::Deletes, !!subject.hasUnknownObjects, { } });
+        if (m_program.usesThreads && (change.kind == SummaryChange::Kind::Freezes || change.kind == SummaryChange::Kind::Deletes || (change.kind == SummaryChange::Kind::DefinesByDescriptor && change.isCallThatTakesAttributes))) {
+            m_tables.reshapings.append({ id, static_cast<uint32_t>(&change - &summary.changes[0]), m_flow.layoutOfConstructorFunction(id) ?: m_flow.classOfConstructor(id), !!subject.hasUnknownObjects, { } });
             m_flow.forEachLayoutOf(subject, [&](LayoutID layout) { m_tables.reshapings.last().layouts.append(layout); });
         }
         bool waitsForOther = change.kind == SummaryChange::Kind::CopiesInto && change.other != noSummaryNode && typeAt(id, change.other).isNever();

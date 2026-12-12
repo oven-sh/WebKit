@@ -387,12 +387,15 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 
 - A shared field that may be deleted is accessed by name, and the fields of a shared layout that may be frozen are stored by name.
 - A `delete x.name` of an unknown `x` counts for every field of that name. A freeze of an unknown object, or a computed delete, counts for the
-  literals that have escaped, but not for instances.
+  literals that have escaped, but not for instances. An unknown `this` counts for the class of its constructor or method, and those below.
+- A field that a definition may give other attributes is accessed by name too (`fieldIsMovedUnderLock`). It moves under the lock, and its slot is emptied last. No cache takes that empty
+  slot for an absent property, so reads of one that is absent are slower, and `Atomics` lock. A definition on an unknown object counts for every field of that name, unless it looks like the setup of a function,
+  an error, a prototype or exports, or the field is used by `Atomics` or in arithmetic loops. Under a computed key, only a descriptor of flags alone counts.
 - A slot of a shared layout is held only to a type that is proven, so every value fits. The price is that a slot without a type is not narrow.
   The exception is a function declared in a `Container`: the first store of another value to its field stops the others.
-- An object of a `ReadOnly` layout is changed only while one thread has it.
+- An object of a `ReadOnly` layout is changed only while one thread has it. So is a literal whose accessor replaces a field that it has spread.
 
-These still stop the others once for each object that may be shared: redefining a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
+These still stop the others once for each object that may be shared: an unexpected redefinition of a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
 or a new prototype for it; a new prototype, an accessor or an own `constructor` for an array; moving the static fields of a class to properties; freezing or recompiling a global RegExp;
 transferring or resizing a buffer; `Thread.restrict()`. `Atomics` on the `lastIndex` of a RegExp or on an element of `arguments` stops them at every call. `--logGC=1` prints each stop.
 
@@ -502,6 +505,8 @@ Why the protocols above hold on ARM64. These are arguments: an emulator on x86 c
 - **Loops that hold a list by its tag, or with no fence, need owner tags** (`canFenceAllCores()`), so they are x86 only. So are the array stubs that lock, and vectorized bursts.
   On ARM64 a loop fills its slot with `stlr` and looks at the lock with `ldar`, while a writer sets the held bit and reads the slots with sequential consistency. Emptying or reusing a slot is a release.
 - **The length and offset of a view** that cannot be resized change only with the other threads stopped, so a stub reads them as plain words.
+- **A field that moves under the lock.** There is a store fence between the new order word and structure and the emptying of the slot. `GetSharedAtSite` has a load fence between
+  an empty slot and its look at those two.
 - **The copy that `sort()` takes** is made while others may overwrite elements, and is read as the thread's own. So there is a fence that acquires behind it.
 - **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.

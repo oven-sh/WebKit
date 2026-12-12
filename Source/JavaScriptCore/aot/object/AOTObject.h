@@ -135,7 +135,7 @@ public:
     bool isInFrame() const { return static_cast<uint8_t>(cellState()) == frameCellState; }
 
     // Compiled code reads and overwrites the filled slots of a shared object without its lock, so a filled slot is emptied only while the
-    // other threads are stopped. The lock guards the rest: empty slots, the extension, the order word and the extra properties.
+    // other threads are stopped, except for the fields of AOTSharedFields.h. The lock guards the rest: empty slots, the extension, the order word and the extra properties.
     ALWAYS_INLINE bool mayBeShared() const
     {
         if (threadsEnabled()) [[unlikely]]
@@ -151,6 +151,8 @@ public:
         return mayBeShared() ? this : nullptr;
     }
     JS_EXPORT_PRIVATE static std::atomic<void (*)(const JSCell*)> s_checkSharing; // See AOTSharingCheck.h.
+    // Also for an object in a frame: what is cached about it is used for every object of its structure.
+    bool movesUnderLock(const FieldData& field) const { return threadsEnabled() && layout().mayBeShared && (field.flags & fieldIsMovedUnderLock) == fieldIsMovedUnderLock; }
     ALWAYS_INLINE bool isOpenToRunningThreads(VM& vm) const { return mayBeShared() && otherThreadsMayRun(vm); }
     ALWAYS_INLINE bool isRestricted() const { return threadsEnabled() && hasExtraProperties() && extraPropertiesAreRestricted(); }
     static bool otherThreadsMayRun(VM&);

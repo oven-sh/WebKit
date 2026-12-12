@@ -6835,6 +6835,7 @@ void ScanOfBody::readChangesMadeByBuiltin(const BodyValue& value, const SummaryC
                 if (hasNotLeft)
                     m_definitionsByDescriptors.append(DefinitionByDescriptorInScan { static_cast<uint32_t>(m_summary.changes.size()), m_roots[written.index()], site.index(), waitsForItsJudgment, *descriptor });
                 defineByDescriptor(site, subject, keyWritten.key, descriptor, keyWritten.isWritten && !keyWritten.key, change.laysNewValue);
+                m_summary.changes.last().isCallThatTakesAttributes = change.kind != BuiltinPropertyActionKind::DefinesName && change.kind != BuiltinPropertyActionKind::DefinesFrom;
                 m_summary.changes.last().fillsObjectBeingMade = !m_accessorsDefined.isEmpty() && m_accessorsDefined.last().site == site;
                 if (uint32_t root = written && arguments[0] ? m_roots[arguments[0].index()] : 0; (m_uses[root] & isFollowedWhileMade) && objectBeingMade(root).leftAmidDefinitions && !m_summary.changes.last().fillsObjectBeingMade)
                     objectBeingMade(root).filled.shrink(0);

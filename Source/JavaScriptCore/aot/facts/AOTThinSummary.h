@@ -376,6 +376,7 @@ struct SummaryChange {
     bool getterEscapesOnlyThroughLink { false };
     bool accessorEscapesOnlyThroughLink { false };
     bool fillsObjectBeingMade { false };
+    bool isCallThatTakesAttributes { false };
     uint32_t getterInSight { noSummaryNode };
     uint32_t setterInSight { noSummaryNode };
     bool laysValueInSight { false };
