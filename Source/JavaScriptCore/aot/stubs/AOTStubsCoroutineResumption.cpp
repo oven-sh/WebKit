@@ -16,6 +16,7 @@
 #include "AOTStubsCallAdapters.h"
 #include "AOTStubsCalls.h"
 #include "AOTStubsExceptions.h"
+#include "AOTStubsOwnership.h"
 #include "CallFrame.h"
 #include "EntryFrame.h"
 #include "OrderingAssembler.h"
@@ -80,7 +81,14 @@ static void emitReleaseHeapFrame(StubAssembler& jit, GPRReg frame, GPRReg scratc
 {
     JumpList isLeftToCollector;
     isLeftToCollector.append(jit.branchTest8(CCallHelpers::Zero, Address(frame, SavedFrame::offsetOfNumberOfSavedRegisterPairs()), TrustedImm32(SavedFrame::liesOnHeapBit)));
+    // The collector drops the tag of a frame that it visits.
+    JumpList hasOwnTag;
+    if (jit.options().usesThreads) {
+        jit.load8(Address(frame, JSCell::cellStateOffset()), scratch);
+        hasOwnTag.append(jit.branch32(CCallHelpers::Equal, scratch, AOT_OWNERSHIP_WORD(tag)));
+    }
     isLeftToCollector.append(jit.branch8(CCallHelpers::NotEqual, Address(frame, JSCell::cellStateOffset()), TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite))));
+    hasOwnTag.link(&jit);
     isLeftToCollector.append(jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced))));
     jit.load32(Address(frame, SavedFrame::offsetOfCapacityOfHeapFrame()), scratch);
     jit.and32(TrustedImm32(numberOfReleasedHeapFrames - 1), scratch);
