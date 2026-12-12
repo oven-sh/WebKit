@@ -1121,8 +1121,11 @@ void JumpThreader::passTestsThatWayHasDecided(Block* from)
         return;
     TestOfBlock own = m_testsOfBlocks[from->index()];
     for (unsigned index = 0; index < from->numSuccessors(); ++index) {
+        Block* const formerTarget = from->successor(index).block();
+        Block* target = formerTarget;
+        EdgeClass edgeClass = from->successor(index).edgeClass();
         for (;;) {
-            Block* passed = from->successor(index).block();
+            Block* passed = target;
             TestOfBlock test = m_testsOfBlocks[passed->index()];
             if (!test.number() || !has(passed, HoldsNothingButItsTest))
                 break;
@@ -1131,11 +1134,19 @@ void JumpThreader::passTestsThatWayHasDecided(Block* from)
                 answer = !index != own.isInverted() ? Answer::IsTrue : Answer::IsFalse;
             if (answer == Answer::Unknown)
                 break;
-            Block* target = passed->successor((answer == Answer::IsTrue) != test.isInverted() ? 0 : 1).block();
-            if (target == passed || !canGainPredecessor(target))
+            Edge taken = passed->successor((answer == Answer::IsTrue) != test.isInverted() ? 0 : 1);
+            if (taken.block() == passed || !canGainPredecessor(taken.block()))
                 break;
-            retarget(from, index, target);
+            EdgeClass classOfTaken = taken.edgeClass();
+            for (const Edge& edge : passed->successors()) {
+                if (edge.block() == taken.block())
+                    classOfTaken = std::min(classOfTaken, edge.edgeClass());
+            }
+            edgeClass = std::max(edgeClass, classOfTaken);
+            target = taken.block();
         }
+        if (target != formerTarget)
+            retargetPast(from, index, Edge(target, edgeClass));
     }
 }
 
