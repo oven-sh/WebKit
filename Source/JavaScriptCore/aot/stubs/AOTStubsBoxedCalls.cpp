@@ -268,6 +268,8 @@ static void emitObjectFreeze(StubAssembler& jit, GPRReg scratch, JumpList& calls
             RELEASE_ASSERT(mask && !(offset % sizeof(uint32_t)));
             givesUp.append(jit.branchTest32(CCallHelpers::NonZero, Address(scratch, offset), TrustedImm32(static_cast<int32_t>(mask))));
         }
+        if (jit.options().sharesObjects)
+            Ordering::fenceStores(jit);
         jit.or32(TrustedImm32(static_cast<int32_t>(orderWordIntegrityBits)), Address(object, offsetOfOrderWord));
         lock.release(jit, scratch);
         jit.move(object, jit.result());
@@ -649,6 +651,7 @@ public:
         isInUse.append(Ownership::tryEnterOrLock(jit, thisGPR, scratch, otherScratch));
         jit.or32(CellLockAssembler::heldBit, scratch);
         jit.store8(scratch, CellLockAssembler::addressOfLock(thisGPR));
+        Ordering::fenceStores(jit);
         Ownership::emitEndSection(jit);
     }
 
@@ -950,6 +953,8 @@ static void emitObjectSetPrototypeOf(StubAssembler& jit, GPRReg scratch, JumpLis
         jit.store32(structureID, Address(object, JSCell::structureIDOffset()));
         jit.load8(Address(object, JSCell::typeInfoFlagsOffset()), structureID);
         jit.or32(TrustedImm32(IsPristine), structureID);
+        if (jit.options().sharesObjects)
+            Ordering::fenceStores(jit);
         jit.store8(structureID, Address(object, JSCell::typeInfoFlagsOffset()));
         Jump isLinked = jit.jump();
 
@@ -1002,11 +1007,11 @@ static void pushSeveralOntoPlainStorageWithRoom(StubAssembler& jit, GPRReg kind,
     isLeftToOperation.append(jit.branch32(CCallHelpers::Above, length, Address(butterfly, Butterfly::offsetOfVectorLength())));
     for (unsigned i = 0; i < count; ++i)
         jit.store64(argumentGPR(i), BaseIndex(butterfly, length, CCallHelpers::TimesEight, (static_cast<int32_t>(i) - static_cast<int32_t>(count)) * static_cast<int32_t>(sizeof(EncodedJSValue))));
-    if (isShared)
-        jit.storeFence();
-    jit.store32(length, Address(butterfly, Butterfly::offsetOfPublicLength()));
-    if (isShared)
+    if (isShared) {
+        Ordering::storeRelease32(jit, length, Address(butterfly, Butterfly::offsetOfPublicLength()));
         Ownership::leaveOrUnlock(jit, thisGPR, kind);
+    } else
+        jit.store32(length, Address(butterfly, Butterfly::offsetOfPublicLength()));
     boxInt32(jit, length, jit.result());
     jit.returnToCaller();
 
@@ -1839,7 +1844,7 @@ static void unshiftOntoSharedArrayWithRoom(StubAssembler& jit, GPRReg scratch, J
     jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(1), index).linkTo(moveNext, &jit);
     isEmpty.link(&jit);
     jit.store64(word, Address(butterfly));
-    jit.store32(newLength, Address(butterfly, Butterfly::offsetOfPublicLength()));
+    Ordering::storeRelease32(jit, newLength, Address(butterfly, Butterfly::offsetOfPublicLength()));
     lock.release();
     boxInt32(jit, newLength, jit.result());
     jit.returnToCaller();

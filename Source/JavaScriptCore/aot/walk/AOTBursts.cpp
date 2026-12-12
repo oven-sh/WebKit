@@ -478,12 +478,6 @@ void BurstChecker::findWhatIsWatched(ValueID guard)
     // Without the guard, a loop over views may be vectorized.
     if (shared.size() == 1)
         return fail(guard, "gains nothing"_s);
-    // With a fence, taking a slot costs what a shared store does, and more than a read without the lock.
-    for (ValueID id : shared) {
-        ValueID list = !Ownership::isOn() && partOf(id).slotTaken && written.isEmpty() ? m_lists[*partOf(id).slotTaken] : ValueID();
-        if (list && m_code.at(list).opcode == Opcode::GetArrayElement && turn.get(m_code.blockOf(list).index()))
-            return fail(id, "holds another row in each turn only to read it"_s);
-    }
 
     auto listOf = [&](ValueID access) { return Bursts::accessesOfHeldLists.contains(m_code.at(access).opcode) ? rootOf(m_code.at(access).operand(0)) : ValueID(); };
     for (ValueID read : watched) {
@@ -512,12 +506,17 @@ bool BurstChecker::believesOneLengthOf(ValueID list) const
 {
     unsigned lengths = 0;
     unsigned testsOfBounds = 0;
+    bool readsElements = false;
+    bool readsLengthInTurn = false;
     for (size_t block : m_burst.blocks) {
         for (ValueID id : m_code.isReached(BlockID(block)) ? valuesOf(BlockID(block)) : std::span<const ValueID>()) {
             const Operation& access = m_code.at(id);
             if (!Bursts::accessesOfHeldLists.contains(access.opcode) || rootOf(access.operand(0)) != list)
                 continue;
             lengths += access.opcode == Opcode::GetArrayLength;
+            const Bursts::Part* part = m_bursts.find(id);
+            readsLengthInTurn |= access.opcode == Opcode::GetArrayLength && (!part || part->isInTurn);
+            readsElements |= OpcodeSet { Opcode::IsElementPresent, Opcode::GetArrayElement, Opcode::GetOwnDoubleIndex, Opcode::GetOwnInt32Index }.contains(access.opcode);
             // It is given the length.
             if (access.numberOfVariadicOperands())
                 continue;
@@ -527,6 +526,8 @@ bool BurstChecker::believesOneLengthOf(ValueID list) const
                 testsOfBounds += !access.isInBounds();
         }
     }
+    if (!Bursts::loadsOfTurnStayInOrder && readsElements && (!lengths || readsLengthInTurn))
+        return false;
     return !lengths || lengths + testsOfBounds == 1;
 }
 
@@ -562,7 +563,7 @@ String BurstChecker::findFault()
     for (ValueID test : testsThatHold) {
         Bursts::Part& part = partOf(test);
         ValueID list = m_lists[*part.slotTaken];
-        part.listMayGrow = believesOneLengthOf(list);
+        part.listMayGrow = believesOneLengthOf(list) && (Bursts::loadsOfTurnStayInOrder || !part.isInTurn);
         for (auto [one, other] : m_listsThatMustDiffer) {
             if (size_t slot = one == list ? m_lists.find(other) : other == list ? m_lists.find(one) : notFound; slot != notFound)
                 part.slotsOfOtherLists |= 1 << slot;

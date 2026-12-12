@@ -59,6 +59,7 @@ public:
     Pointer extensionOf(CellPointer, const PlacedSlot& extensionWord);
     CellPointer extraPropertiesOf(CellPointer, const PlacedSlot& extraPropertiesWord, LBasicBlock hasNone);
     void storeInExtension(Pointer extension, const PlacedSlot&, const MemoryLocation&, Operand);
+    void releaseToSlotInCell(CellPointer, const PlacedSlot&, const MemoryLocation&, Operand, const Type& storedType);
     void storeIfExtensionHolds(CellPointer, const PlacedSlot&, const MemoryLocation&, Operand, const PlacedSlot& extensionWord);
     ScopeFork storeIntoFilledSlot(CellPointer, const PlacedSlot&, const MemoryLocation&, Operand, const Type& storedType, const PlacedSlot& extensionWord, BlockEdge lacksGranule, BlockEdge isEmpty);
     void reserveGranules(const OperationContext&, CellPointer, const PlacedSlot& extensionWord, uint64_t reservedBits, OwnerBarrier, bool mayCollect);

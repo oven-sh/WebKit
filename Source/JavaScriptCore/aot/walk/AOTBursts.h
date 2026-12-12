@@ -8,6 +8,8 @@
 #if ENABLE(AOT)
 
 #include "AOTCode.h"
+#include "CPU.h"
+#include "ThreadLocks.h"
 #include <wtf/BitVector.h>
 #include <wtf/HashMap.h>
 
@@ -21,6 +23,9 @@ class Bursts {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Bursts);
 public:
     // They use the storage of the list that is their first operand.
+    // Otherwise a turn could find the length that another thread has just stored, and a hole below it.
+    static constexpr bool loadsOfTurnStayInOrder = !hasWeakMemoryOrder;
+
     static constexpr OpcodeSet accessesOfHeldLists {
         Opcode::HoldListForBurst, Opcode::HasArrayStorage, Opcode::GetArrayLength, Opcode::GetArrayStorage, Opcode::IsElementPresent, Opcode::GetArrayElement, Opcode::PutArrayElement,
         Opcode::PutContiguousIndex, Opcode::PutDoubleIndex, Opcode::GetOwnDoubleIndex, Opcode::GetOwnInt32Index, Opcode::PutOwnDoubleIndex, Opcode::PutOwnInt32Index,

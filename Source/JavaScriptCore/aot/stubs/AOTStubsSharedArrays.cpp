@@ -47,10 +47,9 @@ static_assert(UndecidedShape + 2 == Int32Shape && Int32Shape + 2 == DoubleShape 
 static constexpr OperationCall slowPathReturning(OperationCall::Returns returns) { return { .returns = returns, .saves = OperationCall::Saves::CallerSavedRegisters }; }
 static constexpr OperationCall slowPathThatOnlyReads { .saves = OperationCall::Saves::CallerSavedRegisters, .checksException = false };
 
-static Jump branchIfHeaderChanged(CCallHelpers& jit, GPRReg cell, GPRReg header)
+static Address addressOfHeader(GPRReg cell)
 {
-    CellLockAssembler::acquireFence(jit);
-    return jit.branch32(CCallHelpers::NotEqual, header, Address(cell, JSCell::indexingTypeAndMiscOffset()));
+    return Address(cell, JSCell::indexingTypeAndMiscOffset());
 }
 
 static Jump branchIfShapeIsNotIn(StubAssembler& jit, GPRReg bits, IndexingType mask, IndexingType firstShape, GPRReg scratch)
@@ -72,8 +71,7 @@ static Jump loadHeaderWithoutLock(CCallHelpers& jit, GPRReg cell, IndexingType f
 static Jump loadButterflyWithoutLock(CCallHelpers& jit, GPRReg cell, IndexingType firstShape, IndexingType furtherBits, GPRReg header, GPRReg butterfly)
 {
     Jump failed = loadHeaderWithoutLock(jit, cell, firstShape, furtherBits, header, butterfly);
-    CellLockAssembler::acquireFence(jit);
-    jit.loadPtr(Address(cell, JSObject::butterflyOffset()), butterfly);
+    jit.loadPtr(Ordering::behind32(jit, header, Address(cell, JSObject::butterflyOffset())), butterfly);
     return failed;
 }
 
@@ -87,8 +85,8 @@ static Jump branchUnlessHeaderIsOwned(CCallHelpers& jit, GPRReg header, Indexing
 
 static void loadElementOfButterfly(CCallHelpers& jit, GPRReg cell, GPRReg index, GPRReg header, GPRReg butterflyAndResult, JumpList& failed)
 {
-    failed.append(jit.branch32(CCallHelpers::AboveOrEqual, index, Address(butterflyAndResult, Butterfly::offsetOfPublicLength())));
-    failed.append(branchIfHeaderChanged(jit, cell, header));
+    failed.append(Ordering::branch32AndMakeDependent(jit, CCallHelpers::AboveOrEqual, index, Address(butterflyAndResult, Butterfly::offsetOfPublicLength()), butterflyAndResult));
+    failed.append(jit.branch32(CCallHelpers::NotEqual, header, Ordering::behind(jit, butterflyAndResult, addressOfHeader(cell))));
     emitLoadSharedElementBelowLength(jit, cell, index, header, butterflyAndResult, butterflyAndResult, failed);
 }
 
@@ -222,7 +220,7 @@ static FailedRead returnElement(StubAssembler& jit)
     needsLock.link(&jit);
     CCallHelpers::Label looksAtTag = jit.label();
     inArrayOfAll(jit, base, header, butterfly, failed.isAbsent, [&](JumpList& isOutside) {
-        isOutside.append(jit.branch32(CCallHelpers::AboveOrEqual, key, Address(butterfly, Butterfly::offsetOfPublicLength())));
+        isOutside.append(Ordering::branch32AndMakeDependent(jit, CCallHelpers::AboveOrEqual, key, Address(butterfly, Butterfly::offsetOfPublicLength()), butterfly));
         jit.zeroExtend32ToWord(key, result);
         jit.load64(BaseIndex(butterfly, result, CCallHelpers::TimesEight), result);
         Ownership::emitEndSection(jit);
@@ -233,7 +231,8 @@ static FailedRead returnElement(StubAssembler& jit)
     Jump hasOtherShape = branchIfShapeIsNotIn(jit, header, IndexingShapeMask, UndecidedShape, butterfly);
     Jump isUndecided = jit.branchTest32(CCallHelpers::Zero, butterfly);
     jit.loadPtr(Address(base, JSObject::butterflyOffset()), butterfly);
-    Jump isOutside = jit.branch32(CCallHelpers::AboveOrEqual, key, Address(butterfly, Butterfly::offsetOfPublicLength()));
+    // A shared lock does not keep other threads from appending to a SharedWrite array.
+    Jump isOutside = Ordering::branch32AndMakeDependent(jit, CCallHelpers::AboveOrEqual, key, Address(butterfly, Butterfly::offsetOfPublicLength()), butterfly);
     jit.zeroExtend32ToWord(key, result);
     jit.load64(BaseIndex(butterfly, result, CCallHelpers::TimesEight), result);
     emitUnlockAfterReading(jit, base, butterfly);
@@ -409,8 +408,7 @@ static void appendElement(StubAssembler& jit, GPRReg value, const StoreRegisters
     failed.append(jit.branch32(CCallHelpers::AboveOrEqual, registers.index, Address(registers.butterfly, Butterfly::offsetOfVectorLength())));
     storeElement(jit, value, registers, failed);
     jit.add32(TrustedImm32(1), registers.index);
-    jit.storeFence();
-    jit.store32(registers.index, Address(registers.butterfly, Butterfly::offsetOfPublicLength()));
+    Ordering::storeRelease32(jit, registers.index, Address(registers.butterfly, Butterfly::offsetOfPublicLength()));
 }
 
 // These two are for the exclusive lock, after a store has failed. They fall through unless they have made the vector take any value, or made room in a full one.
@@ -422,12 +420,10 @@ static void retryWithVectorOfAnyValues(StubAssembler& jit, GPRReg array, GPRReg 
     jit.load32(Address(instanceGPR, Instance::offsetOfNewArrayHeader(ArrayWithContiguous)), registers.scratch);
     cannot.append(jit.branchTest32(CCallHelpers::Zero, registers.scratch));
     jit.store32(registers.scratch, Address(array, JSCell::structureIDOffset()));
-    if (Ownership::isOn()) {
-        jit.load8(CellLockAssembler::addressOfLock(array), registers.bits);
-        jit.xor32(TrustedImm32(Int32Shape ^ ContiguousShape), registers.bits);
-        jit.store8(registers.bits, CellLockAssembler::addressOfLock(array));
-    } else
-        jit.move(TrustedImm32(ArrayWithContiguous), registers.bits);
+    jit.load8(CellLockAssembler::addressOfLock(array), registers.bits);
+    jit.xor32(TrustedImm32(Int32Shape ^ ContiguousShape), registers.bits);
+    jit.store8(registers.bits, CellLockAssembler::addressOfLock(array));
+    Ordering::fenceStores(jit);
     jit.jump().linkTo(retry, &jit);
     cannot.link(&jit);
 }
@@ -575,7 +571,6 @@ static void generatePush(StubAssembler& jit)
 
     JumpList slowPath;
     CCallHelpers::Label looksAtTag = jit.label();
-#if AOT_HAS_OWNERS
     inArrayOfAll(jit, array, registers.bits, registers.butterfly, slowPath, [&](JumpList& failed) {
         // Whoever fills the first hole has appended, and any thread moves the length past it.
         const Address length(registers.butterfly, Butterfly::offsetOfPublicLength());
@@ -597,15 +592,14 @@ static void generatePush(StubAssembler& jit)
         hasWords.link(&jit);
         jit.load32(length, registers.index);
         failed.append(jit.branch32(CCallHelpers::AboveOrEqual, registers.index, Address(registers.butterfly, Butterfly::offsetOfVectorLength())));
-        failed.append(jit.branchAtomicStrongCAS64(CCallHelpers::Failure, hole, word, BaseIndex(registers.butterfly, registers.index, CCallHelpers::TimesEight)));
+        failed.append(Ordering::branchCompareAndSwap<64>(jit, CCallHelpers::Failure, hole, word, BaseIndex(registers.butterfly, registers.index, CCallHelpers::TimesEight)));
         jit.move(registers.index, registers.bits);
         jit.add32(TrustedImm32(1), registers.index);
-        jit.atomicStrongCAS32(registers.bits, registers.index, length);
+        Ordering::compareAndSwap32(jit, registers.bits, registers.index, length);
         Ownership::emitEndSection(jit);
         boxInt32(jit, registers.index, jit.result());
         jit.returnToCaller();
     });
-#endif
     slowPath.append(Ownership::tryEnterOrLock(jit, array, registers.bits, registers.scratch, Ownership::Use::StoreElement, looksAtTag));
     JumpList failedWithLock;
     JumpList doesNotFit;
@@ -855,7 +849,7 @@ void emitRequireNoElementsAbove(StubAssembler& jit, GPRReg object, GPRReg above,
     jit.move(object, above);
     CCallHelpers::Label climbs = jit.label();
     isUnknown.append(jit.branchTest8(CCallHelpers::NonZero, flags, TrustedImm32(OverridesGetPrototype)));
-    CellLockAssembler::acquireFence(jit);
+    Ordering::makeDependent32(jit, above, addressOfHeader(above));
     loadStructure(jit, above, scratch);
     hasNone.append(jit.branchTest32(CCallHelpers::NonZero, Address(scratch, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasPristineElementsBits)));
     jit.load64(Address(scratch, Structure::prototypeOffset()), above);
@@ -885,20 +879,19 @@ void emitLoadSharedElement(CCallHelpers& jit, SharedVector elements, GPRReg cell
 void emitLoadSharedElementBelowLength(CCallHelpers& jit, GPRReg cell, GPRReg index, GPRReg header, GPRReg butterfly, GPRReg result, CCallHelpers::JumpList& failed)
 {
     jit.load64(CCallHelpers::BaseIndex(butterfly, index, CCallHelpers::TimesEight), result);
-    failed.append(SharedArrayStubs::branchIfHeaderChanged(jit, cell, header));
-    CellLockAssembler::acquireFence(jit);
+    // The element may have been made under the lock.
+    failed.append(Ordering::branch32AndMakeDependent(jit, CCallHelpers::NotEqual, header, Ordering::behind(jit, result, SharedArrayStubs::addressOfHeader(cell)), result));
 }
 
 void emitLoadHeaderOfSharedVector(CCallHelpers& jit, GPRReg cell, GPRReg header, GPRReg scratch, CCallHelpers::JumpList& failed)
 {
     failed.append(SharedArrayStubs::loadHeaderWithoutLock(jit, cell, UndecidedShape, ContiguousShape - UndecidedShape, header, scratch));
-    CellLockAssembler::acquireFence(jit);
 }
 
 void emitLoadLengthOfSharedVector(CCallHelpers& jit, GPRReg cell, GPRReg header, GPRReg butterfly, GPRReg result, CCallHelpers::JumpList& failed)
 {
     jit.load32(CCallHelpers::Address(butterfly, Butterfly::offsetOfPublicLength()), result);
-    failed.append(SharedArrayStubs::branchIfHeaderChanged(jit, cell, header));
+    failed.append(jit.branch32(CCallHelpers::NotEqual, header, Ordering::behind32(jit, result, SharedArrayStubs::addressOfHeader(cell))));
 }
 
 void emitLoadSharedLength(CCallHelpers& jit, GPRReg cell, GPRReg header, GPRReg result, CCallHelpers::JumpList& failed)

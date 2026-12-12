@@ -642,7 +642,8 @@ static void copyByFieldMap(StubAssembler& jit, GPRReg target, GPRReg source, GPR
 #endif
     };
     const Address fieldWords(target, offsetOfFirstField);
-    const Address savedWords(CCallHelpers::stackPointerRegister, -static_cast<int32_t>(MappedCopy::mostWordsSavedByStub * sizeof(uint64_t)));
+    static_assert(MappedCopy::mostWordsSavedByStub <= std::extent_v<decltype(OwnershipWords::operandsSetAside)>);
+    const Address savedWords = AOT_OWNERSHIP_WORD(operandsSetAside);
     auto copySavedWords = [&](Address from, Address to) {
         if (!copiesSharedObject(jit))
             return;

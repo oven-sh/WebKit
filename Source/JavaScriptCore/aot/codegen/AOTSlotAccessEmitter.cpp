@@ -1002,7 +1002,7 @@ void SlotAccessEmitter::storeAsOwner(const ValueContext& value, CellPointer cell
                     slots.branchUnlessExtensionHolds(cell, access.extensionWord, granuleBitOf(slot.offset), unlikelyEdge(givesUp));
                 slots.storeSlot(baseOfSlot(cell, access), slot, location, stored, extensionWordOfSlotAccess(access), storedType);
             }
-            storeField(cell, m_heaps.AOTObject_orderWord, step.orderWordAfter);
+            emitter<BarrierEmitter>().storeRelease(step.orderWordAfter.value(), m_out.address(cell.value(), m_heaps.AOTObject_orderWord));
             m_out.jump(done);
         }
         m_out.appendTo(done);
@@ -1080,6 +1080,11 @@ bool SlotAccessEmitter::isLeftToNextSharedStore(const ValueContext& value) const
     return next.key() != value->key() && std::ranges::none_of(m_storesLeftToNext, [&](ValueID store) { return operationAt(store).key() == next.key(); });
 }
 
+bool SlotAccessEmitter::isInRunOfSharedStores(const ValueContext& value)
+{
+    return value.opcode() == Opcode::PutSlotOrAdd && (!m_storesLeftToNext.isEmpty() || isLeftToNextSharedStore(value)) && storeMayNeedLock(value, fieldAccessOf(value, true));
+}
+
 void SlotAccessEmitter::createSharedFields(const ValueContext& last, CellPointer cell)
 {
     Vector<ValueID> stores = std::exchange(m_storesLeftToNext, { });
@@ -1098,15 +1103,16 @@ void SlotAccessEmitter::createSharedFields(const ValueContext& last, CellPointer
             branchUnless(step.applies, givesUp);
             for (size_t index = 0; index < stores.size(); ++index) {
                 FieldAccess access = fieldAccessFor(keys[index], last->receivers(), true);
-                emitter<SlotEmitter>().storeSlot(cell, access.slot, locationOfSlotAccess(access), values[index], nullptr, typeOf(operationAt(stores[index]).valueOperand()));
+                emitter<SlotEmitter>().releaseToSlotInCell(cell, access.slot, locationOfSlotAccess(access), values[index], typeOf(operationAt(stores[index]).valueOperand()));
                 // for-in takes no lock, and has to list the fields in front of one that its thread has seen.
                 int32_t numberLeft = stores.size() - 1 - index;
-                storeField(cell, m_heaps.AOTObject_orderWord, add(step.orderWordAfter, word32(-(numberLeft << orderWordCountShift))));
+                emitter<BarrierEmitter>().storeRelease(add(step.orderWordAfter, word32(-(numberLeft << orderWordCountShift))).value(), m_out.address(cell.value(), m_heaps.AOTObject_orderWord));
             }
         });
     }
     for (size_t index = 0; index < stores.size(); ++index) {
         const ValueContext store = last.contextOf(stores[index], operationAt(stores[index]));
+        emitter<BarrierEmitter>().fenceStores();
         storeInSharedObject(store, cell, fieldAccessOf(store, true), values[index], typeOf(store->valueOperand()), !hasStep);
     }
     m_out.jump(done);

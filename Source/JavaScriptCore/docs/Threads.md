@@ -114,10 +114,11 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
 | | Linux | Android | macOS, FreeBSD | Windows |
 | --- | --- | --- | --- | --- |
 | Parked event loops are watched by | one epoll | one epoll | one kqueue | the client (`tryWatch()`) |
-| Fence on all threads | `membarrier()` | none | none | `FlushProcessWriteBuffers()` |
-| Owner tags | x86-64, not hardened | no | no | no |
+| Fence on other threads | `membarrier()` | `membarrier()`, from Android 10 | macOS reads their registers. FreeBSD has `membarrier()`, from 14.1 | `FlushProcessWriteBuffers()` |
 | Moving Threads | x86-64, no sanitizer | no | no | no |
 
+- macOS has no call that fences a process. `thread_get_register_pointer_values()` takes one thread off its core, which is what .NET uses for that. It costs a call for each thread, so
+  [owners](#owners) make it only for the native threads of the VMs concerned. An answer at a poll would not do, since the owner may be in native code, or waiting for a lock of the thread that asks.
 - A switch saves the callee-saved registers and nothing else, so the Threads of a carrier share the floating-point mode. Unwinding ends at the first frame of a stack.
 - Where return addresses are signed, so is the saved one, with the stack pointer. Frames that come back to the same address stay valid. Frames that moved would not.
 - AddressSanitizer is told of each switch, and frames lose their red zones when they are copied. ThreadSanitizer is told nothing.
@@ -400,7 +401,7 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 These still stop the others once for each object that may be shared: redefining a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
 or a new prototype for it; a new prototype or an own `constructor` for an array; freezing or recompiling a global RegExp; transferring or resizing a buffer; `Thread.restrict()`. `--logGC=1` prints each stop.
 
-A shared layout has no mark of birth and no deferred closures. A closure that threads may share is slim only on x86-64, in a program with one
+A shared layout has no mark of birth and no deferred closures. A closure that threads may share is slim only in a program with one
 instance. Its first property replaces its header and its word in one step, while others may be calling it. So code either goes from the word to the
 type, or tests the word that it uses (`loadWordOfClosureFoundSlim()`, `SlimClosure::from()`). The analysis takes a call for no access to the closure,
 so that one step is needed for stores that are not `Shared` too.
@@ -432,7 +433,7 @@ stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, 
 `AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store, push, pop or grow a full vector under it. The reads are in line too, except in code that is rare or runs once.
 They compare the index with the length before the second look at the header, which then vouches for both.
 Where the library tests for an element and then reads it unchecked, as `map()` and its like do, the walk makes one such read of the two, so nothing of
-the storage is kept over a callback. With [owners](#owners), the entries of `indexOf()`, `includes()`, `slice()`, `shift()`, `unshift()`, `reverse()` and `splice()` are
+the storage is kept over a callback. The entries of `indexOf()`, `includes()`, `slice()`, `shift()`, `unshift()`, `reverse()` and `splice()` are
 stubs that lock, and that of `concat()` is one section.
 Others find, insert and delete keys of a `Map` or a `Set` under the lock. A step through one takes no lock, and looks afterwards whether the table is unlocked and live.
 Only the first locks, to mark the table as walked. The step of an iterator object locks the iterator, and reads what that walks without a lock.
@@ -447,7 +448,7 @@ prototype or a restriction while the other threads are stopped. A restricted arr
 
 ## Owners
 
-A prototype for compiled code on Linux x86-64 (`aot/runtime/AOTOwnership.h`), after Filip Pizlo's "Concurrent JavaScript: It can work!".
+For compiled code (`aot/runtime/AOTOwnership.h`), after Filip Pizlo's "Concurrent JavaScript: It can work!".
 An object, an array, a collection or an iterator over one has a *tag* in its cell state, which lets threads use it without its lock.
 
 | Tag | Without the lock |
@@ -461,9 +462,9 @@ An object, an array, a collection or an iterator over one has a *tag* in its cel
   A section has no poll, waits for nothing, and ends where an operation is called.
 - **Readers** that take no lock test no tag and change none. They do not see a section, so it stores a value before the length, the order word or the
   structure that tells of it, and moves nothing. Conversions to and from doubles, `shift()`, `splice()` and deletions of properties still set the held bit.
-- **Lockers** first take the tag off, fence all cores (`membarrier()`), and wait until no section names the cell. So code that holds a lock needs to know
+- **Lockers** first take the tag off, fence the other threads, and wait until no section names the cell. So code that holds a lock needs to know
   nothing of tags. A lock bit is set only by a compare-and-swap of the four bytes that include the tag, or by the owner in a section.
-  A writer that is handed the lock takes the tag off then. A shared tag is gone before its last section is, and until then only the held bit tells.
+  A waiter that is handed the lock takes an owner's tag off then. A shared tag is gone before its last section is, and until then only the held bit tells.
 - **Watchpoints** are data, since nothing can be compiled again: the words that headers are compared with. Each VM has one for its own cells, and
   one is for the two shared tags. When the fences have used up their share of the time, the words are changed so that no cell matches. The threads
   then lock, and a tag is taken off with no fence. Each thread changes its own back, within 60 ms of use.
@@ -473,7 +474,7 @@ An object, an array, a collection or an iterator over one has a *tag* in its cel
 - **Bursts** go on while other threads append to a `SharedWrite` array, if they rest on one load of its length. Such a loop sees the new length within
   about a million turns, after which it runs its generic copy. That holds if a reader or the collector has dropped the tag meanwhile. To grow the vector is to lock the array.
 
-The first 92 VMs get a tag. The others lock, and so do all if the system refuses `membarrier()`.
+The first 92 VMs get a tag. The others lock, and so do all if the system refuses `membarrier()`. `logJSThreadScheduler` counts the locks, the cells taken and the fences.
 
 ## Striped tables
 
@@ -504,32 +505,37 @@ Each hold has a `CompiledHold` in its frame. They are chained from the VM, so th
 
 Taking the lock is one compare-and-swap. Letting go is a release store and then a test for waiters. On x86 that test can miss a waiter which has not yet seen the store, so the waiter that set the flag looks
 again for a moment, and after 1, 9 and 73 ms. Then it makes all threads fence (`membarrier()`), looks once more and sleeps for good. If that is refused it keeps looking. A lock that has been used
-asynchronously fences at each release instead, and so do all locks on a system without such a call.
+asynchronously fences at each release instead.
 
 ## Memory order
 
-Why the protocols above hold on ARM64. These are arguments: an emulator on x86 cannot show a missing fence.
+Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing fence. Generated code says which order it needs with `OrderingAssembler.h`, which adds nothing on x86.
 
-- **Owner tags are x86 only**, and elsewhere everything locks. They count on stores being seen in order (the value before the length, the order word or the structure, and all of them
-  before the end of the section) and on the loads of a section not passing that of the header. ARM64 would need a fence at each of those places, and macOS has no call for the locker's half.
-- **Shared slim closures are x86 only** (`chooseClosureForms()`), since their readers count on the order of their loads of the word and the type. On ARM64 a closure that may be shared is a full one.
+- **A section** begins and ends with plain stores, and has no barrier for its own sake. The locker's fence puts the first store before the load of the header. The last store can be seen before the rest of
+  the section has happened, so a locker that has seen it fences the owner a second time (`fenceBehindSections()`). So does one that finds no section left after a watchpoint has fired.
+- **An owner acquires nothing.** Only it sets its tag: at birth, under the lock, or by a compare-and-swap that acquires. Any other thread takes the tag off before it stores. A shared tag can be
+  from any thread, so the loads behind it depend on the header, or follow a load fence.
+- **Inside a section** the length, the order word or the structure is a release store. So is each value in a run of new fields. An owner that sets the held bit to move or convert has a store fence behind it.
+- **A slim closure** gets its header and its word from one `stlxp`. A call loads the word once and tests that. Other code makes the load of the type depend on the word, and the load of the butterfly on the type.
 - **`Lock`** is taken with a load that acquires, and released with `stlr`. The test for waiters is `ldar`, which cannot pass that store, and a waiter sets its flag and looks at the lock with sequential
   consistency. So one sees the other, and no waiter has to look again. `ldapr` would not do. QEMU 8.2 on x86 lets `ldar` pass `stlr`, so a wakeup can be lost there.
-- **Reads without a lock** load the header, the value and the header again, with the loads kept in order. A locker has a store fence behind setting the held bit and clears it with a release, so a reader that saw
+- **Reads without a lock** load the header, the value and the header again, with the loads kept in order: in compiled code mostly by address dependencies, also from the length to the element. A writer has a store fence behind setting the held bit and clears it with a release, so a reader that saw
   one of its stores sees a changed header or a finished write. A slot that is loaded once for a test and a use has the load fence on the edges of the test. An inherited value is reached through the
   cache entry, by an address dependency. An inherited getter is other code, so the stub has a load fence before it calls one.
   `lookUpInSharedObject()` loads the lock and the structure apart, so it can see a structure that a locker has just stored. There is a store fence between the storage and that structure, and a load fence behind it.
   The stubs have that load fence behind a place too. Without a slot they have it behind the order word, behind the test for a dictionary, and before each step up the chain.
-- **Loops that hold a list by its tag, or with no fence, need owner tags** (`canFenceAllCores()`), so they are x86 only. So are the array stubs that lock, and vectorized bursts.
-  On ARM64 a loop fills its slot with `stlr` and looks at the lock with `ldar`, while a writer sets the held bit and reads the slots with sequential consistency. Emptying or reusing a slot is a release.
+- **A loop** fills, reuses and empties its slot with a release. It has a load fence behind a hold by the shared bit, and none behind a hold by its own tag. One that has been told to fence looks at the lock
+  with `ldar`, while a writer sets the held bit and reads the slots with sequential consistency. A turn does not order a length and an element. So a loop reads a list that others append to only if it has loaded
+  the length in front of its turns, with a fence. Any other closes the list (`loadsOfTurnStayInOrder`). A vector is loaded and stored in whole elements.
 - **The length and offset of a view** that cannot be resized change only with the other threads stopped, so a stub reads them as plain words.
 - **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
 - **The `RegExp` of another thread** has its code of the image before it is published, and keeps it. Its atom is stored once, behind a fence, and reached by an address dependency. Its minimum size is zero or right.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
-- **Copies in line, `Object.assign()` by a plan to a shared target, and added key orders without their lock are x86 only.**
-- **Stubs with a `LockOfOperand`** make the accesses of the C++ that they replace, under the same lock, and run the barrier after it. But for those of `apply()` and `new`, they are only used with owners.
-  So are the stubs that delete a key, step an iterator or find the end of a table. The last loads the count, the lock and the status in that order. C++ replaces a table with the held bit set, and a section
-  stores a count of zero, the status and then a pointer in place of the count. So a count other than zero, of a table that is unlocked and live afterwards, was true when it was loaded.
+- **A copy in line** has a load fence behind its test of the order word. A plan of `Object.assign()` for a shared target has a store fence in front of each field and of the order word.
+  An added key order is fenced when it is made, so any store of an order word may name it.
+- **Stubs with a `LockOfOperand`** make the accesses of the C++ that they replace, under the same lock, and run the barrier after it.
+  The stub that finds the end of a table loads the count, the lock and the status in that order. C++ replaces a table with the held bit set, and a section
+  stores a count of zero, a capacity of zero, the status and then a pointer in place of the count. So a count other than zero, of a table that is unlocked and live afterwards, was true when it was loaded.
 - **A substring as a key** is read through words that never change, and its characters through pointers loaded from them. The table is locked meanwhile, or striped.
 - **Striped tables.** A segment is a sequence lock. The writer has a store fence behind taking it, fills an entry with a release and lets go with one. The reader acquires the version and has a load fence before
   it looks again. That first load is sequentially consistent, so it does not pass the thread's own insertion into another segment. An overwrite and the taking of its key are atomic operations on the same bytes.
@@ -651,7 +657,6 @@ In a compiled program, a collection that expects to visit `minBytesToMarkInBatch
 of them, and marks their children afterwards (`BatchMarkAppender`), so that its cache misses overlap. `verifyGC` checks the result of
 such a collection, but not each visit. Where `numberOfGCMarkers` defaults to eight (not on Apple silicon), it is raised to half of the
 cores, up to 16. Whatever it is, markers beyond the eighth are only started when there is a gigabyte to visit.
-Batches are on by default only on x86-64. Other CPUs use them if `minBytesToMarkInBatches` is 0, as it is in the tests.
 
 A `WeakMap` with 256 buckets or more is scanned once in a pause, in pieces that the markers share (`LargeWeakMaps`). Later rounds
 and the end of the collection only look at the entries whose keys were not marked then.
@@ -787,9 +792,9 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   butterfly and length stay, and threads that loop over one list write to no common memory but its elements. The test fails rather than wait, and nothing
   locks or allocates while a list is held, so a burst is in no cycle of waiters. A pause ends the burst if a writer has set the held bit.
   A test for `null` or for a dead zone may throw if the unit has no handler for it: `operationAOTThrowAtSite()` empties the slots first.
-- **Fences.** With [owners](#owners) the loop fills its slot with a plain store. It then holds a list that has its own tag, and whoever takes that tag off
+- **Fences.** The loop fills its slot with no fence. It then holds a list that has its own tag, and whoever takes that tag off
   has to set the shared bit for it (`keepHoldWithoutTag()`). It also holds one that has the shared bit, unless it has been told to fence. A writer that finds
-  the shared bit tells all threads to, fences all cores once, and reads the slots. A thread stops fencing after 8192 holds.
+  the shared bit tells all threads to, fences all cores once, and reads the slots. A thread stops fencing after 8192 holds, or 16 times as many on macOS.
 - **Rows.** A loop that takes another row in each turn holds it by the comparison that tests its kind. A row that stays the same is read in front of the
   burst as a guess, and again once the list of rows is held.
 - **Callbacks and strings.** The inlined loops of `reduce()`, `map()` and the like are bursts too. A string is read only if it is flat: a rope goes to the generic copy.
@@ -802,7 +807,7 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
 
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that
-burst. A burst is unrolled, and on x86-64 vectorized. Of the rewrites of loop nests it gets only the sums of several columns at once, which hold no list while they store.
+burst. A burst is unrolled and vectorized. Of the rewrites of loop nests it gets only the sums of several columns at once, which hold no list while they store.
 One that has ended begins again only when its loop is next entered.
 
 ## Which compiled programs have threads

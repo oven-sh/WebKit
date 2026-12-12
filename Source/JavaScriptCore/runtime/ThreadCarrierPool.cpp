@@ -9,6 +9,7 @@
 #include "AOTImage.h"
 #include "AOTInstanceViews.h"
 #include "AOTModuleHost.h"
+#include "AOTOwnership.h"
 #include "AddressSpaceBudget.h"
 #include "JSCInlines.h"
 #include "JSThread.h"
@@ -626,9 +627,11 @@ void ThreadCarrierPool::deactivateIfNoThreadIsLeft()
                 result += carrier->m_counts.*count;
             return result;
         };
+        StringPrintStream ofOwners;
+        AOT::Ownership::dumpCounts(ofOwners);
         dataLogLn("[Threads: ", carriers().size() - 1, " carriers, ", sum(&Counts::nested), " run by join, ", sum(&Counts::stolen), " stolen, ", sum(&Counts::moves), " moved, ",
             sum(&Counts::switches), " switches, ", sum(&Counts::copies), " copies of ", sum(&Counts::bytesCopied) / std::max<uint64_t>(sum(&Counts::copies), 1), " bytes, ", sum(&Counts::preemptions), " preempted, ",
-            sum(&Counts::waitsForPinned), " waits for a stack, ", sum(&Counts::eventLoops), " event loops, ", sum(&Counts::guests), " guests]");
+            sum(&Counts::waitsForPinned), " waits for a stack, ", sum(&Counts::eventLoops), " event loops, ", sum(&Counts::guests), " guests", ofOwners.toString(), "]");
     }
     m_scheduler.client().didFinishThreads();
     m_waitersForAllThreads.wake();

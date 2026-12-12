@@ -19,6 +19,7 @@ v(GetSharedAtSite, CalledByCode, (AskingStructureFirst, AskingShapeFirst), FormA
 v(FindSharedAtSite, CalledByCode, (AskingStructureFirst, AskingShapeFirst), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, CallsOnlyBookkeeping, ClobbersOnlyScratch, AsOperation, FindSharedAtSite)
 v(TryStepSharedTable, CalledByCode, (Map, Set), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, TryStepSharedTable)
 v(TryAtomicOnField, CalledByCode, (Load, Store, Exchange, CompareExchange, Add, Sub), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, TryAtomicOnField)
+v(ReviewOwnership, InternalEntry, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, ReviewOwnership)
 v(AskForTag, CalledByCode, (ToRead, ToWrite), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, AskForTag)
 v(PutSharedAtSite, CalledByCode, (Strict, Sloppy), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PutSharedAtSite)
 v(FindSharedSize, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, FindSharedSize)

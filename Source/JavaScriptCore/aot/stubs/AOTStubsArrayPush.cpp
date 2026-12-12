@@ -25,6 +25,7 @@
 #include "JSObject.h"
 #include "JSMap.h"
 #include "OperationResult.h"
+#include "OrderingAssembler.h"
 #include <type_traits>
 
 namespace JSC { namespace AOT {
@@ -211,8 +212,15 @@ void generateAppendElements(StubAssembler& jit)
         jit.add32(TrustedImm32(1), newLength);
         return jit.branch32(CCallHelpers::AboveOrEqual, position, newLength);
     };
+    auto setLength = [&] {
+        // The form without a lock is also called in a section.
+        if (jit.options().sharesArrays && lock.mode != LockOfOperand::Mode::Read)
+            Ordering::storeRelease32(jit, newLength, lengthOfTarget);
+        else
+            jit.store32(newLength, lengthOfTarget);
+    };
     auto setLengthAndReturn = [&] {
-        jit.store32(newLength, lengthOfTarget);
+        setLength();
         lock.releaseAndReturn(jit, element);
     };
 
@@ -247,7 +255,7 @@ void generateAppendElements(StubAssembler& jit)
         jit.store64(element, written);
     });
     valuesAreCopied.link(&jit);
-    jit.store32(newLength, lengthOfTarget);
+    setLength();
     lock.release(jit, element);
     Jump holdsNoCells = jit.branch32(CCallHelpers::Equal, kind, TrustedImm32(Int32Shape));
     Jump needsBarrier = branchIfBarrierIsNeeded(jit, array, kind);

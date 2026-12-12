@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 
 #include "AOTArrayBuiltinEmitter.h"
+#include "AOTBarrierEmitter.h"
 #include "AOTBuiltinCallEmitter.h"
 #include "AOTBurstEmitter.h"
 #include "AOTClosuresLent.h"
@@ -29,6 +30,7 @@
 #include "AOTStubsSharedProperties.h"
 #include "AOTSweep.h"
 #include "AllowMacroScratchRegisterUsage.h"
+#include "AllowMacroScratchRegisterUsageIf.h"
 #include "RegExpObject.h"
 #include "VMGroup.h"
 #include <wtf/text/MakeString.h>
@@ -246,6 +248,7 @@ Integer SharedElementEmitter::appendOrElse(CellPointer array, VectorsToTry vecto
             return;
 
         params.addLatePath([=, value = values[0], otherwise = params.successorLabels()[1]](CCallHelpers& jit) {
+            AllowMacroScratchRegisterUsageIf allowScratch(jit, isARM64());
             CCallHelpers::JumpList failed;
             isOther.link(&jit);
             Ownership::emitAppendToDoubles(jit, vectors, array, value, butterfly, length, isStored, failed);
@@ -276,7 +279,7 @@ void SharedElementEmitter::storeElementOrElse(const ValueContext& value, ValueID
         CCallHelpers::Jump isInside = jit.branch32(CCallHelpers::Below, index, length);
         CCallHelpers::Label isOutside = jit.label();
         jit.add32(CCallHelpers::TrustedImm32(1), index, scratch);
-        jit.store32(scratch, length);
+        Ordering::storeRelease32(jit, scratch, length);
         isInside.link(&jit);
         CCallHelpers::Label isDone = jit.label();
         Ownership::emitEndSection(jit);
@@ -284,6 +287,7 @@ void SharedElementEmitter::storeElementOrElse(const ValueContext& value, ValueID
             return;
 
         params.addLatePath([=, otherwise = params.successorLabels()[1]](CCallHelpers& jit) {
+            AllowMacroScratchRegisterUsageIf allowScratch(jit, isARM64());
             CCallHelpers::JumpList failed;
             isOther.link(&jit);
             if (vectors.thenDoubles) {
@@ -438,13 +442,14 @@ void SharedElementEmitter::generateLength(const ValueContext& value)
     LValue header = loadWithoutLock({ array.value() }, asksStub, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
         emitLoadHeaderOfSharedVector(jit, params[1].gpr(), params[0].gpr(), params.gpScratch(0), failed);
     });
-    LValue butterfly = loadWithoutLock({ array.value() }, asksStub, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList&) {
+    BarrierEmitter& barriers = emitter<BarrierEmitter>();
+    LValue butterfly = loadWithoutLock({ barriers.dependentOn(header, array.value()) }, asksStub, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList&) {
         jit.loadPtr(CCallHelpers::Address(params[1].gpr(), JSObject::butterflyOffset()), params[0].gpr());
     });
     LValue length = loadWithoutLock({ array.value(), header, butterfly }, asksStub, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
         emitLoadLengthOfSharedVector(jit, params[1].gpr(), params[2].gpr(), params[3].gpr(), params[0].gpr(), failed);
     });
-    const std::array inLine { m_out.anchor(length), m_out.anchor(header), m_out.anchor(butterfly) };
+    const std::array inLine { m_out.anchor(length), m_out.anchor(header), m_out.anchor(barriers.dependentOn(length, butterfly)) };
     m_out.jump(done);
 
     m_out.appendTo(asksStub);

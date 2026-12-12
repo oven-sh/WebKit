@@ -11,7 +11,7 @@
 #include "ThreadLocks.h"
 
 // The lock of a cell, for generated code. docs/Threads.md says what may be done under it. The registers of one call must all
-// differ. No other is changed, the macro assembler's own included.
+// differ. No other is changed but, on ARM64, the macro assembler's own.
 namespace JSC::CellLockAssembler {
 
 using RegisterID = MacroAssembler::RegisterID;
@@ -25,7 +25,7 @@ inline constexpr MacroAssembler::TrustedImm32 heldBit { ThreadLocks::heldBit };
 inline constexpr MacroAssembler::TrustedImm32 sharedBit { ThreadLocks::sharedBit };
 inline constexpr MacroAssembler::TrustedImm32 bothBits { ThreadLocks::heldBit | ThreadLocks::sharedBit };
 
-// Leaves the indexing byte, without the lock's bits, in `bits`. On x86-64 it is shortest with rax for that.
+// For a cell that can have no owner. Leaves the indexing byte, without the lock's bits, in `bits`. On x86-64 it is shortest with rax for that.
 [[nodiscard]] inline MacroAssembler::JumpList tryLock(MacroAssembler& jit, RegisterID cell, RegisterID bits, RegisterID scratch)
 {
     MacroAssembler::JumpList failed;
@@ -48,27 +48,15 @@ inline constexpr MacroAssembler::TrustedImm32 bothBits { ThreadLocks::heldBit | 
     return failed;
 }
 
-// With what tryLock() left in `bits`, or with the new indexing byte.
-inline void unlock(MacroAssembler& jit, RegisterID cell, RegisterID bits, [[maybe_unused]] RegisterID scratch)
-{
-#if CPU(X86_64)
-    jit.store8(bits, addressOfLock(cell));
-#else
-    jit.addPtr(MacroAssembler::TrustedImm32(ThreadLocks::offsetOfWordInCell), cell, scratch);
-    jit.storeRel8(bits, MacroAssembler::Address(scratch));
-#endif
-}
-
-// For a holder that has not kept `bits`. On x86-64 it changes no register.
-inline void unlockWithoutBits(MacroAssembler& jit, RegisterID cell, [[maybe_unused]] RegisterID scratch)
+inline void unlockWithoutBits(MacroAssembler& jit, RegisterID cell, RegisterID)
 {
 #if CPU(X86_64)
     jit.and8(MacroAssembler::TrustedImm32(~heldBit.m_value), addressOfLock(cell));
 #else
-    jit.load8(addressOfLock(cell), scratch);
-    jit.and32(MacroAssembler::TrustedImm32(~heldBit.m_value), scratch);
-    jit.memoryFence();
-    jit.store8(scratch, addressOfLock(cell));
+    const RegisterID bits = jit.scratchRegister();
+    jit.load8(addressOfLock(cell), bits);
+    jit.and32(MacroAssembler::TrustedImm32(~heldBit.m_value), bits);
+    Ordering::storeRelease8(jit, bits, addressOfLock(cell));
 #endif
 }
 
@@ -91,6 +79,25 @@ inline void acquireFence([[maybe_unused]] MacroAssembler& jit)
     jit.loadAcq8(MacroAssembler::Address(scratch), scratch);
     return jit.branchTest32(MacroAssembler::NonZero, scratch, heldBit);
 #endif
+}
+
+// Ends a read without the lock. The value may have been made under the lock, so loads through it come after the header's.
+[[nodiscard]] inline MacroAssembler::JumpList branchIfLockedOrStructureChanged(MacroAssembler& jit, RegisterID cell, RegisterID structureID, [[maybe_unused]] RegisterID value)
+{
+    MacroAssembler::JumpList failed;
+#if CPU(X86_64)
+    failed.append(jit.branchTest8(MacroAssembler::NonZero, addressOfLock(cell), heldBit));
+    failed.append(jit.branch32(MacroAssembler::NotEqual, structureID, MacroAssembler::Address(cell)));
+#else
+    const RegisterID header = jit.getCachedMemoryTempRegisterIDAndInvalidate();
+    jit.depend64(value, header);
+    jit.load64(MacroAssembler::BaseIndex(cell, header, MacroAssembler::TimesOne), header);
+    failed.append(jit.branchTest64(MacroAssembler::NonZero, header, MacroAssembler::TrustedImm64(static_cast<int64_t>(heldBit.m_value) << 8 * ThreadLocks::offsetOfWordInCell)));
+    jit.xor32(structureID, header);
+    failed.append(jit.branchTest32(MacroAssembler::NonZero, header));
+    jit.add64(header, value);
+#endif
+    return failed;
 }
 
 // `slot` has ThreadLocks::slotOfMachineCode(). Leaves the indexing byte, without the lock's bits, in `bits`.

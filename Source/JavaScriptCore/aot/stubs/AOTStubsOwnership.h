@@ -12,7 +12,7 @@
 #include "CellLockAssembler.h"
 
 // Sections for generated code. One has no poll, and ends where an operation is called. Threads that read without the lock do not see it,
-// so it stores a value before the length, the order word or the structure that tells of it. Only for x86-64.
+// so it stores a value and then releases the length, the order word or the structure that tells of it.
 namespace JSC::AOT::Ownership {
 
 #define AOT_OWNERSHIP_WORD(member) CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(ownership) + offsetof(OwnershipWords, member))
@@ -22,7 +22,7 @@ void emitEndSection(CCallHelpers&);
 
 enum class Owned : uint8_t { Cell, ReadableCell, Contiguous, Int32OrContiguous, Doubles };
 
-// In a section. A cell that passes needs no write barrier either.
+// In a section. A cell that passes needs no write barrier either, and later loads of it need no ordering.
 [[nodiscard]] CCallHelpers::JumpList branchUnlessOwned(CCallHelpers&, Owned, GPRReg cell, GPRReg scratch);
 
 // The same for an array that is SharedWrite.
@@ -48,7 +48,6 @@ void emitPop(CCallHelpers&, GPRReg array, GPRReg butterfly, GPRReg index, GPRReg
 // As CellLockAssembler::tryLock(), but it enters a section where the tag allows that.
 [[nodiscard]] CCallHelpers::JumpList tryEnterOrLock(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch, Use = Use::Write, CCallHelpers::Label afterChangeOfTag = { });
 void leaveOrUnlock(StubAssembler&, GPRReg cell, GPRReg scratch);
-// With the indexing byte, less the bits of the lock, ARM64 needs no full fence.
 void leaveOrUnlock(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch);
 
 // In front of a section that has no form with a lock. It is by trying to lock a cell that a stub gives it a tag.

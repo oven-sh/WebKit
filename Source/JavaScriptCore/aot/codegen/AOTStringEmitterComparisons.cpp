@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBarrierEmitter.h"
 #include "AOTConstantEmitter.h"
 #include "AOTControlEmitter.h"
 #include "AOTHintEmitter.h"
@@ -353,14 +354,17 @@ void StringEmitter::branchOnHeaderOf(CellPointer string, StringID literal, Block
 
 Condition StringEmitter::holdsName(CellPointer string)
 {
-    // Another thread can give the string its atom, and then the flag. So the atom has to be loaded after the flag, which takes
-    // a fence on ARM64. A constant has both from the start.
-    if (m_program.usesThreads) {
-        if (!isX86_64())
-            return hasBits(loadByte(string, m_heaps.JSCell_typeInfoFlags), ConstantCellWords::flagOfStringConstant);
+    // Another thread can give the string its atom, and then the flag. So the atom has to be loaded after the flag, through behindFlagOfName().
+    if (m_program.usesThreads)
         m_out.forgetLoadsFrom(m_heaps.JSString_word);
-    }
     return hasBits(loadByte(string, m_heaps.JSCell_typeInfoFlags), ConstantCellWords::flagsOfNamedText);
+}
+
+CellPointer StringEmitter::behindFlagOfName(CellPointer string)
+{
+    if (!hasWeakMemoryOrder || !m_program.usesThreads)
+        return string;
+    return CellPointer(emitter<BarrierEmitter>().dependentOn(loadByte(string, m_heaps.JSCell_typeInfoFlags).value(), string.value()));
 }
 
 void StringEmitter::continueUnlessHoldsName(CellPointer string, StringID literal, BranchTargets targets, bool isString)
@@ -370,6 +374,7 @@ void StringEmitter::continueUnlessHoldsName(CellPointer string, StringID literal
     ScopeFork fork = m_out.forkScope();
     branch(holdsName(string), { normalEdge(named), normalEdge(unnamed) });
     m_out.appendToArm(named, fork);
+    string = behindFlagOfName(string);
     if (isString)
         branch(holdsHeaderOf(string, literal), targets);
     else {

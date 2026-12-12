@@ -183,7 +183,7 @@ Vector<ClosureForm> chooseClosureForms(const Program& program, const Facts& fact
     return Vector<ClosureForm>(program.functions.size(), [&](size_t index) {
         // The word that a caller loads becomes the butterfly when a slim closure gets a property. See SlimClosure::becomeReified().
         // SharingCheck takes a slim closure for one that the analysis has called Confined.
-        if (facts.sharing().ofClosures(FunctionID(index)) != Sharing::Confined && !(isX86_64() && facts.hasOneInstance() && !checksSharing))
+        if (facts.sharing().ofClosures(FunctionID(index)) != Sharing::Confined && (!facts.hasOneInstance() || checksSharing))
             return ClosureForm::Full;
         return closuresOfFunctionMayBeSlim(program.functions[index]) && closuresAreExpectedToStayAsMade(program, linked, FunctionID(index)) ? ClosureForm::Slim : ClosureForm::Full;
     });

@@ -13,6 +13,7 @@
 #include "EnsureStillAliveHere.h"
 #include "JSCInlines.h"
 #include "LoopHolds.h"
+#include "ThreadPlatform.h"
 #include "VMGroup.h"
 #include <thread>
 #include <wtf/Condition.h>
@@ -200,39 +201,47 @@ static ALWAYS_INLINE bool trySetHeldBit(Word& word, uint8_t bits)
 // Fails for a cell whose tag asks for more than that.
 static ALWAYS_INLINE bool trySetHeldBitOfCell(Word& word, uint8_t bits, [[maybe_unused]] Ownership::Tag firstInTheWay)
 {
-#if !AOT_HAS_OWNERS
+#if !ENABLE(AOT)
     return trySetHeldBit(word, bits);
 #else
-    int tag = Ownership::tagOf(Ownership::cellOf(word));
+    // As in trySetHeldBit(). A reader changes nothing that they have to be told of, until it wants the lock for itself.
+    auto didSetBit = [&] {
+        if (firstInTheWay == Ownership::SharedRead)
+            WTF::storeStoreFence();
+        return true;
+    };
+    int tag = Ownership::tagOf(Ownership::cellOf(word), std::memory_order_relaxed);
     if (tag >= firstInTheWay) {
         AOT::OwnershipWords& words = *Ownership::s_wordsOfThread;
         if (tag != static_cast<int>(words.tag))
             return false;
         Ownership::beginSection(words, Ownership::cellOf(word));
-        bool isOwned = Ownership::tagOf(Ownership::cellOf(word)) == Ownership::tagIn(WTF::atomicLoad<MemoryOrder::Relaxed>(&words.owned)) && word.load(std::memory_order_relaxed) == bits;
+        bool isOwned = Ownership::tagOf(Ownership::cellOf(word), std::memory_order_relaxed) == Ownership::tagIn(WTF::atomicLoad<MemoryOrder::Relaxed>(&words.owned)) && word.load(std::memory_order_relaxed) == bits;
         if (isOwned) [[likely]]
             word.store(bits | heldBit, std::memory_order_relaxed);
         Ownership::endSection(words);
         WTF::compilerFence();
         if (isOwned) [[likely]]
-            return true;
+            return didSetBit();
     }
     // In pieces, since a load of the whole would wait for the store of the last unlock.
     uint32_t header = bits | WTF::unalignedLoad<uint16_t>(&word + 1) << 8 | static_cast<uint32_t>(tag) << Ownership::tagShift;
-    return Ownership::headerOf(word).compare_exchange_strong(header, header | heldBit);
+    return Ownership::headerOf(word).compare_exchange_strong(header, header | heldBit) && didSetBit();
 #endif
 }
 
 static bool trySetBit(Word& word, uint8_t bits, uint8_t bit, bool isOfCell)
 {
-    if (!isOfCell || !AOT_HAS_OWNERS)
+    if (!isOfCell)
         return bit == heldBit ? trySetHeldBit(word, bits) : word.compare_exchange_strong(bits, bits | bit);
     for (;;) {
         uint32_t header = Ownership::takeFromOtherOwner(Ownership::cellOf(word));
         if (static_cast<uint8_t>(header) != bits)
             return false;
-        if (Ownership::headerOf(word).compare_exchange_strong(header, header | bit))
+        if (Ownership::headerOf(word).compare_exchange_strong(header, header | bit)) {
+            WTF::storeStoreFence();
             return true;
+        }
     }
 }
 
@@ -245,7 +254,7 @@ static bool trySetHeldBit(Word& word, Kind kind)
 // In one load: an array that another thread is closing has lost its tag before the last append is over, and then only heldBit tells.
 static ALWAYS_INLINE uint32_t loadBitsAndTag(const Entry& entry)
 {
-    return Ownership::isOn() && entry.isOfCell ? Ownership::headerOf(*entry.word).load() : entry.word->load();
+    return entry.isOfCell ? Ownership::headerOf(*entry.word).load() : entry.word->load();
 }
 
 static ALWAYS_INLINE bool isWrittenByAll(uint32_t bitsAndTag)
@@ -650,8 +659,11 @@ static void acquireShared(Entry& entry, const JSCell* cell)
     });
     if (outcome == Outcome::Borrowed)
         entry.hold = Hold::Borrowed;
-    if (isWrittenByAll(loadBitsAndTag(entry)))
+    // A reader that has been handed the lock has taken no tag off. It may store an element, and an owner's loads acquire nothing.
+    if (uint32_t bits = loadBitsAndTag(entry); isWrittenByAll(bits))
         Ownership::close(Ownership::cellOf(word));
+    else if (Ownership::tagIn(bits) >= Ownership::BeingTaken && entry.hold == Hold::Bit)
+        Ownership::takeFromOtherOwner(Ownership::cellOf(word));
 }
 
 // Loops do not set sharedBit where taking it back has been costing more than a small part of the time: not on a word whose writers
@@ -693,7 +705,7 @@ struct alignas(64) CostOfUnsharing {
 
 [[maybe_unused]] static bool hasOtherOwner([[maybe_unused]] Word& word)
 {
-#if AOT_HAS_OWNERS
+#if ENABLE(AOT)
     int tag = Ownership::tagOf(Ownership::cellOf(word));
     return tag >= Ownership::FirstOwner && tag != static_cast<int>(Ownership::s_wordsOfThread->tag);
 #else
@@ -716,6 +728,8 @@ static bool tryAcquireExclusive(Entry& entry, Kind kind)
         entry.hold = outcome == Outcome::Acquired ? Hold::Bit : Hold::Borrowed;
     }
     if (entry.isOfCell) {
+        // The bit may have been set for reading.
+        WTF::storeStoreFence();
         Ownership::close(Ownership::cellOf(word));
         ASSERT(!hasOtherOwner(word));
     }
@@ -1033,9 +1047,12 @@ bool LoopHolds::tryHold(JSCell* cell, unsigned index, OptionSet<Request> request
     Slot& slot = m_slots[index];
     slot.store(nullptr, std::memory_order_release);
     if (m_fencesLeft < 0) {
-        m_fencesLeft = fencesWorthFencingAllCores;
-        if (int32_t expected = fences; Ownership::canFenceAllCores())
+        m_fencesLeft = fencesWorthFencingAllCores * (ThreadPlatform::fencesThreadsOneByOne ? 16 : 1);
+        if (int32_t expected = fences; Ownership::mayLoopWithoutFences())
             m_limitWithoutFence.compare_exchange_strong(expected, limitOfSharedWords);
+        // The next look at a lock is a plain load.
+        if (hasWeakMemoryOrder)
+            WTF::storeLoadFence();
     }
     const bool wasShared = (word.load(std::memory_order_relaxed) & lockBits) == sharedBit;
     if (!wasShared && CostOfUnsharing::isOwed(word)) {
@@ -1054,7 +1071,7 @@ bool LoopHolds::tryHold(JSCell* cell, unsigned index, OptionSet<Request> request
         slot.store(cell);
         if ((word.load() & lockBits) == sharedBit) {
             // In this order: a list that another thread is closing has lost its tag before the last append is over.
-            if (Ownership::isOn() && request.contains(Request::StableLength) && (Ownership::isWrittenByAll(Ownership::tagOf(cell)) || word.load() & heldBit)) {
+            if (request.contains(Request::StableLength) && (Ownership::isWrittenByAll(Ownership::tagOf(cell)) || word.load() & heldBit)) {
                 slot.store(nullptr, std::memory_order_release);
                 Ownership::tryCloseForLoop(cell);
                 return false;

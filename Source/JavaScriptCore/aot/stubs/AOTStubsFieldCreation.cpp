@@ -799,8 +799,7 @@ void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
     isAbsent.link(&jit);
     loadOrderWordAfterCreation(jit, { object, slotKey, entry, words, scratch }, copy, failedWithLock);
     storeInSlotOfCreatedField(jit, representation, Address(address), entry);
-    jit.storeFence();
-    jit.store32(words, orderWord);
+    Ordering::storeRelease32(jit, words, orderWord);
     jit.jump().linkTo(isStored, &jit);
 
     if (!hasNoStorage.empty()) {

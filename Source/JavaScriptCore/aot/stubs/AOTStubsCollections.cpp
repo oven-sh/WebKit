@@ -611,9 +611,9 @@ static void emitLookupInWeakTable(StubAssembler& jit, WeakTableLookup lookup)
         Label retry = jit.label();
         emitHashOfBits(jit, key, hash, other, bucket);
         jit.load64(Address(table, JSWeakMap::offsetOfVersion()), version);
-        jit.loadFence();
+        Ordering::fenceLoads(jit);
         jit.load32(Address(table, JSWeakMap::offsetOfCapacity()), mask);
-        jit.loadFence();
+        Ordering::fenceLoads(jit);
         jit.loadPtr(Address(table, JSWeakMap::offsetOfBuffer()), buffer);
         jit.and64(TrustedImm32(~static_cast<int32_t>(JSWeakMap::versionBitOfRehash)), version);
         jit.sub32(TrustedImm32(1), mask);
@@ -622,10 +622,10 @@ static void emitLookupInWeakTable(StubAssembler& jit, WeakTableLookup lookup)
         if (isMap)
             jit.lshift32(hash, TrustedImm32(1), bucket);
         jit.loadPtr(BaseIndex(buffer, isMap ? bucket : hash, CCallHelpers::TimesEight, MapBucket::offsetOfKey()), other);
-        jit.loadFence();
+        Ordering::fenceLoads(jit);
         if (lookup == WeakTableLookup::MapGet) {
             jit.load64(BaseIndex(buffer, bucket, CCallHelpers::TimesEight, MapBucket::offsetOfValue()), bucket);
-            jit.loadFence();
+            Ordering::fenceLoads(jit);
         }
         jit.branch64(CCallHelpers::NotEqual, version, Address(table, JSWeakMap::offsetOfVersion())).linkTo(retry, &jit);
         Jump isFound = jit.branchPtr(CCallHelpers::Equal, other, key);
@@ -1433,6 +1433,8 @@ void generateGrowCompactTable(StubAssembler& jit)
     // The collector may look at the table between any two of these stores: it sees a table without entries, then a replaced one without a successor.
     static_assert(CompactTable::offsetOfAliveCount() == CompactTable::offsetOfUsed() + static_cast<ptrdiff_t>(sizeof(uint32_t)));
     jit.store64(TrustedImm32(0), Address(table, CompactTable::offsetOfUsed()));
+    if (writesUnderLock(jit))
+        Ordering::fenceStores(jit);
     jit.store32(TrustedImm32(0), Address(table, CompactTable::offsetOfCapacity()));
     jit.storeFence();
     jit.store8(TrustedImm32(static_cast<int32_t>(CompactTable::Status::Replaced)), Address(table, CompactTable::offsetOfStatus()));

@@ -1713,8 +1713,7 @@ static void emitSharedReadAtSite(StubAssembler& jit, StubKey readsByName)
     };
     auto loadOwnWord = [&](GPRReg base, GPRReg index, CCallHelpers::Scale scale) {
         jit.load64(BaseIndex(base, index, scale), result);
-        isNotAsked.append(CellLockAssembler::branchIfLocked(jit, receiver, key));
-        isNotAsked.append(jit.branch32(CCallHelpers::NotEqual, structureID, Address(receiver, JSCell::structureIDOffset())));
+        isNotAsked.append(CellLockAssembler::branchIfLockedOrStructureChanged(jit, receiver, structureID, result));
         isNotAsked.append(jit.branchTest64(CCallHelpers::Zero, result));
     };
     auto returnWord = [&](GPRReg base, GPRReg index, CCallHelpers::Scale scale = CCallHelpers::TimesEight) {
@@ -1750,7 +1749,7 @@ static void emitSharedReadAtSite(StubAssembler& jit, StubKey readsByName)
 
     static_assert(!SiteAnswers::bitsOf(use, Form::OwnValueInStorage));
     jit.load32(Address(receiver, JSCell::structureIDOffset()), structureID);
-    CellLockAssembler::acquireFence(jit);
+    Ordering::makeDependent32(jit, receiver, structureID);
     jit.load32(answers.word(offsetOfSecondAnswer), key);
     Jump isNoOwnValue = jit.branchSub32(CCallHelpers::NonZero, structureID, key);
     jit.load32SignedExtendTo64(operandOf(offsetOfSecondAnswer), operand);

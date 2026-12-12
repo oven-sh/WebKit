@@ -375,6 +375,8 @@ struct KeyOrderTable::StorageOfOrders : public ThreadSafeRefCounted<KeyOrderTabl
         if (threadsEnabled()) [[unlikely]] {
             RELEASE_ASSERT(orders.shape <= tables.numberOfShapes);
             WTF::atomicStore<MemoryOrder::Release>(addedOrdersByShape + orders.shape, orders.addedOrders);
+            // An order word that names it is a plain store, and its readers take no lock.
+            publicationFence();
         }
     }
 
@@ -391,6 +393,7 @@ struct KeyOrderTable::StorageOfOrders : public ThreadSafeRefCounted<KeyOrderTabl
         memcpySpan(std::span { order->data() + order->length, entries.size() }, entries);
         publicationFence();
         order->length = static_cast<uint16_t>(length);
+        publicationFence();
         for (uint16_t entry : entries)
             order->largestEntry = std::max(order->largestEntry, entry);
     }
@@ -534,8 +537,7 @@ std::span<const uint16_t> KeyOrderTable::entriesInOrder(const LayoutData& layout
     ASSERT(order != orderStoredOutOfLine);
     if (order < layout.numberOfOrders)
         return m_tables.keyOrder(layout, order).entries();
-    // Other processors would need a fence in front of each store of an order word.
-    if (isX86() && threadsEnabled()) [[unlikely]] {
+    if (threadsEnabled()) [[unlikely]] {
         subscriptionFence();
         if (AddedOrder** added = WTF::atomicLoad<MemoryOrder::Acquire>(m_orders->addedOrdersByShape + layout.shape)) [[likely]]
             return WTF::atomicLoad<MemoryOrder::Acquire>(added + (order - layout.numberOfOrders))->entries();

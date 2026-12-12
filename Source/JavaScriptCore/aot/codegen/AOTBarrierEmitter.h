@@ -37,6 +37,10 @@ public:
     // As Ordering::fenceLoads() and fenceStores(). On x86-64 they add no operation, so the back end has to keep the order for another reason.
     void fenceLoads();
     void fenceStores();
+    // As Ordering::makeDependent(). The answer does not keep a cell alive.
+    LValue dependentOn(LValue loaded, LValue pointer);
+    // Of four or eight bytes.
+    void storeRelease(LValue, TypedPointer);
     bool someWayStopsInFrontOfLaterBarrier() const;
 
 private:

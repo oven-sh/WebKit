@@ -8,6 +8,7 @@
 #if ENABLE(ASSEMBLER) && (CPU(X86_64) || CPU(ARM64))
 
 #include "MacroAssembler.h"
+#include "ThreadLocks.h"
 
 // The order of two accesses, for generated code that other threads race with ("Memory order" in docs/Threads.md).
 // On x86-64 each of these is the plain access, or nothing. A branch on a loaded value orders later stores, but no later load.
@@ -23,8 +24,8 @@ using RegisterID = MacroAssembler::RegisterID;
 #if CPU(ARM64)
     const RegisterID base = jit.getCachedMemoryTempRegisterIDAndInvalidate();
     RELEASE_ASSERT(address.base != base && ARM64Assembler::canEncodeSImmOffset(address.offset));
-    jit.m_assembler.eor<64>(base, loaded, loaded);
-    jit.m_assembler.add<64>(base, address.base, base);
+    jit.depend64(loaded, base);
+    jit.add64(address.base, base);
     address.base = base;
 #endif
     return address;
@@ -36,8 +37,61 @@ inline void makeDependent([[maybe_unused]] MacroAssembler& jit, RegisterID point
     RELEASE_ASSERT(pointer != loaded);
 #if CPU(ARM64)
     const RegisterID zero = jit.getCachedMemoryTempRegisterIDAndInvalidate();
-    jit.m_assembler.eor<64>(zero, loaded, loaded);
-    jit.m_assembler.add<64>(pointer, pointer, zero);
+    jit.depend64(loaded, zero);
+    jit.add64(zero, pointer);
+#endif
+}
+
+// These two take one instruction, for a value whose upper half is zero.
+[[nodiscard]] inline MacroAssembler::Address behind32([[maybe_unused]] MacroAssembler& jit, [[maybe_unused]] RegisterID loaded, MacroAssembler::Address address)
+{
+#if CPU(ARM64)
+    const RegisterID base = jit.getCachedMemoryTempRegisterIDAndInvalidate();
+    RELEASE_ASSERT(ARM64Assembler::canEncodeSImmOffset(address.offset));
+    jit.addUnsignedRightShift64(address.base, loaded, MacroAssembler::TrustedImm32(32), base);
+    address.base = base;
+#endif
+    return address;
+}
+
+inline void makeDependent32([[maybe_unused]] MacroAssembler& jit, [[maybe_unused]] RegisterID pointer, [[maybe_unused]] RegisterID loaded)
+{
+#if CPU(ARM64)
+    jit.addUnsignedRightShift64(pointer, loaded, MacroAssembler::TrustedImm32(32), pointer);
+#endif
+}
+
+// For four bytes whose value has not been kept. A second load of them finds nothing older than the first.
+inline void makeDependent32([[maybe_unused]] MacroAssembler& jit, [[maybe_unused]] RegisterID pointer, [[maybe_unused]] MacroAssembler::Address loadedFrom)
+{
+#if CPU(ARM64)
+    const RegisterID loaded = jit.getCachedMemoryTempRegisterIDAndInvalidate();
+    jit.load32(loadedFrom, loaded);
+    makeDependent32(jit, pointer, loaded);
+#endif
+}
+
+// branch32(), after which the pointer depends on what it has loaded, unless it jumps.
+[[nodiscard]] inline MacroAssembler::Jump branch32AndMakeDependent(MacroAssembler& jit, MacroAssembler::RelationalCondition condition, RegisterID left, MacroAssembler::Address right, [[maybe_unused]] RegisterID pointer)
+{
+#if CPU(ARM64)
+    const RegisterID loaded = jit.getCachedMemoryTempRegisterIDAndInvalidate();
+    jit.load32(right, loaded);
+    MacroAssembler::Jump jump = jit.branch32(condition, left, loaded);
+    makeDependent32(jit, pointer, loaded);
+    return jump;
+#else
+    return jit.branch32(condition, left, right);
+#endif
+}
+
+// A zero that depends on the load that gave the value. On x86-64 it is only a zero.
+inline void zeroThatDepends(MacroAssembler& jit, [[maybe_unused]] RegisterID loaded, RegisterID zero)
+{
+#if CPU(ARM64)
+    jit.depend64(loaded, zero);
+#else
+    jit.move(MacroAssembler::TrustedImm32(0), zero);
 #endif
 }
 
@@ -57,8 +111,12 @@ inline MacroAssembler::Address withoutOffset(MacroAssembler& jit, MacroAssembler
     if (!address.offset)
         return address;
     const RegisterID base = jit.getCachedMemoryTempRegisterIDAndInvalidate();
-    RELEASE_ASSERT(isUInt12(std::abs(address.offset)));
-    jit.add64(MacroAssembler::TrustedImm32(address.offset), address.base, base);
+    if (isUInt12(std::abs(address.offset)))
+        jit.add64(MacroAssembler::TrustedImm32(address.offset), address.base, base);
+    else {
+        jit.move(MacroAssembler::TrustedImm64(address.offset), base);
+        jit.add64(address.base, base);
+    }
     return MacroAssembler::Address(base);
 }
 
@@ -99,6 +157,24 @@ inline void storeRelease64(MacroAssembler& jit, RegisterID value, auto address)
 #endif
 }
 
+inline void storeZeroRelease8(MacroAssembler& jit, auto address)
+{
+#if CPU(ARM64)
+    storeRelease8(jit, ARM64Registers::zr, address);
+#else
+    jit.store8(MacroAssembler::TrustedImm32(0), address);
+#endif
+}
+
+inline void storeZeroRelease64(MacroAssembler& jit, auto address)
+{
+#if CPU(ARM64)
+    storeRelease64(jit, ARM64Registers::zr, address);
+#else
+    jit.store64(MacroAssembler::TrustedImm32(0), address);
+#endif
+}
+
 // All earlier stores come before all later stores.
 inline void fenceStores(MacroAssembler& jit)
 {
@@ -115,9 +191,15 @@ template<unsigned bits> [[nodiscard]] MacroAssembler::Jump branchCompareAndSwap(
     const RegisterID found = jit.scratchRegister();
     RELEASE_ASSERT(found != expected && found != replacement && found != place);
     MacroAssembler::Label retry = jit.label();
-    jit.m_assembler.ldaxr<bits>(found, place);
+    if constexpr (bits == 32)
+        jit.loadLinkAcq32(MacroAssembler::Address(place), found);
+    else
+        jit.loadLinkAcq64(MacroAssembler::Address(place), found);
     MacroAssembler::Jump differs = bits == 32 ? jit.branch32(MacroAssembler::NotEqual, found, expected) : jit.branch64(MacroAssembler::NotEqual, found, expected);
-    jit.m_assembler.stlxr<bits>(found, replacement, place);
+    if constexpr (bits == 32)
+        jit.storeCondRel32(replacement, MacroAssembler::Address(place), found);
+    else
+        jit.storeCondRel64(replacement, MacroAssembler::Address(place), found);
     jit.branchTest32(MacroAssembler::NonZero, found).linkTo(retry, &jit);
     if (condition == MacroAssembler::Failure)
         return differs;
@@ -136,6 +218,42 @@ inline void compareAndSwap32(MacroAssembler& jit, RegisterID expected, RegisterI
 #else
     jit.atomicStrongCAS32(expected, replacement, address);
 #endif
+}
+
+// Replaces the 16 bytes at `base` if their first word is `expectedFirst`. Their second word is compared too, with what was there a moment before.
+// No register changes but, on ARM64, the macro assembler's own.
+[[nodiscard]] inline MacroAssembler::Jump branchCompareAndSwapPair(MacroAssembler& jit, MacroAssembler::StatusCondition condition, RegisterID base, RegisterID expectedFirst, RegisterID first, RegisterID second)
+{
+#if CPU(ARM64)
+    const RegisterID found = jit.getCachedDataTempRegisterIDAndInvalidate();
+    const RegisterID secondFound = jit.getCachedMemoryTempRegisterIDAndInvalidate();
+    RELEASE_ASSERT(base != found && base != secondFound);
+    MacroAssembler::Label retry = jit.label();
+    jit.loadLinkAcqPair64(MacroAssembler::Address(base), found, secondFound);
+    MacroAssembler::Jump differs = jit.branch64(MacroAssembler::NotEqual, found, expectedFirst);
+    jit.storeCondRelPair64(first, second, MacroAssembler::Address(base), found);
+    jit.branchTest32(MacroAssembler::NonZero, found).linkTo(retry, &jit);
+#else
+    using namespace X86Registers;
+    // The instruction takes these registers, so their values wait on the stack.
+    for (RegisterID saved : { eax, ebx, ecx, edx, esi })
+        jit.push(saved);
+    for (RegisterID moved : { base, expectedFirst, first, second })
+        jit.push(moved);
+    for (RegisterID taken : { ecx, ebx, eax, esi })
+        jit.pop(taken);
+    jit.load64(MacroAssembler::Address(esi, sizeof(uint64_t)), edx);
+    jit.m_assembler.lock();
+    jit.m_assembler.cmpxchg16b_m(0, esi);
+    for (RegisterID saved : { esi, edx, ecx, ebx, eax })
+        jit.pop(saved);
+    MacroAssembler::Jump differs = jit.branchOnFlags(MacroAssembler::NotEqual);
+#endif
+    if (condition == MacroAssembler::Failure)
+        return differs;
+    MacroAssembler::Jump isSwapped = jit.jump();
+    differs.link(&jit);
+    return isSwapped;
 }
 
 } // namespace JSC::Ordering

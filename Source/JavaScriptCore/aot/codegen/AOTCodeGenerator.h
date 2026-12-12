@@ -1126,7 +1126,7 @@ private:
     friend class WideLoopFinder;
     static unsigned lanesOfVector(WideLanes);
     bool isBurst(const CountedLoop& loop) const { return loop.poll && opcodeOf(loop.poll) == Opcode::BurstGoesOn; }
-    bool mayUseVectors(const CountedLoop& loop) const { return !loop.rowCountsAsked && (isBurst(loop) ? isX86_64() && !loop.holdsRows : !loopHoldsSharedOperation(m_order[loop.positionOfHead])); }
+    bool mayUseVectors(const CountedLoop& loop) const { return !loop.rowCountsAsked && (isBurst(loop) ? !loop.holdsRows : !loopHoldsSharedOperation(m_order[loop.positionOfHead])); }
     std::optional<WideLoop> findWideLoop(const CountedLoop&) const;
     void layOutWide(const CountedLoop&, WideLoop&);
     void emitWideOperation(WideLoop&, size_t place, unsigned group);

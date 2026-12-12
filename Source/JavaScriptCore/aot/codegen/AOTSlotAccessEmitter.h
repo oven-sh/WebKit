@@ -76,6 +76,9 @@ public:
     void takeKeyOrderStepOr(CellPointer, const std::optional<KeyOrderStep>&, NOESCAPE const Invocable<void()> auto& otherwise);
     void listCreatedFields(CellPointer, LayoutSetID receivers, std::span<const PropertyKeyID> createdKeys, bool isExpectedToCreate, NOESCAPE const Invocable<void()> auto& listIfMissing);
 
+    // createSharedFields() orders the stores of a run itself.
+    bool isInRunOfSharedStores(const ValueContext&);
+
 private:
     std::optional<FieldAccess> fieldCreatedByDefinition(const Operation& definition) const;
     std::optional<uint64_t> wordsAfterComputedKeys(const ValueContext&, const FieldAccess&);

@@ -9,6 +9,7 @@
 
 #include "AOTCellFormat.h"
 #include "AOTCompiledStructure.h"
+#include "AOTOwnership.h"
 #include "AOTPrimitives.h"
 #include "AOTProgramIdentifiers.h"
 #include "AOTPropertyCachesWords.h"
@@ -23,6 +24,7 @@
 #include "AOTStubRunner.h"
 #include "AOTStubsBarriers.h"
 #include "AOTStubsPropertyKeys.h"
+#include "AOTStubsSharedArrays.h"
 #include "CompleteSubspace.h"
 #include "GetterSetter.h"
 #include "IndexingHeader.h"
@@ -33,6 +35,7 @@
 #include "PropertyOffset.h"
 #include "StructureID.h"
 #include "Symbol.h"
+#include "ThreadPlatform.h"
 #include <array>
 #include <bit>
 #include <optional>
@@ -622,6 +625,103 @@ static void testBarriers()
         blackOwner.setCellState(CellState::PossiblyBlack);
         AOT_TEST_CHECK(!stores.store(storeCase, blackOwner.address(), bitsOf(jsNumber(42))).calledOperation);
     });
+}
+
+static void testBarrierKeepsTagOfOwner()
+{
+    StubRunner runner(StubOptions { .targetFeatures = CPUFeatureSet::buildTarget(), .usesThreads = true });
+    Instance& instance = runner.instance();
+    MarkStackArray stack;
+    uintptr_t barriersExecuted = 0;
+    instance.heap.mutatorMarkStack = &stack;
+    instance.heap.barriersExecuted = &barriersExecuted;
+    // Any cell passes the stub's test, as one does that another thread tags just behind it.
+    setBarrierThreshold(instance, tautologicalThreshold);
+    auto stateAfterBarrier = [&](uint8_t state) {
+        FakePlainObject owner(PropertyStores::structureID);
+        owner.setCellState(static_cast<CellState>(state));
+        AOT_TEST_CHECK(!runner.run(writeBarrier(), { owner.address() }).calledOperation && stack.size() == 1);
+        stack.removeLast();
+        return owner.at<uint8_t>(JSCell::cellStateOffset());
+    };
+    AOT_TEST_CHECK(stateAfterBarrier(static_cast<uint8_t>(CellState::PossiblyBlack)) == static_cast<uint8_t>(CellState::PossiblyGrey));
+    for (uint8_t tag : { Ownership::SharedRead, Ownership::SharedWrite, Ownership::BeingTaken, Ownership::FirstOwner })
+        AOT_TEST_CHECK(stateAfterBarrier(tag) == tag);
+}
+
+static void SYSV_ABI takeTagOffForTesting(Instance* instance)
+{
+    std::bit_cast<JSCell*>(instance->ownership.cellAndUseToReview & ~static_cast<uintptr_t>(7))->setCellState(static_cast<CellState>(Ownership::Unowned));
+}
+
+static void testOwnerTakesNoLock()
+{
+    StubRunner runner(StubOptions { .targetFeatures = CPUFeatureSet::buildTarget(), .usesThreads = true, .sharesArrays = true });
+    runner.install(Entry::operationAOTReviewOwnership, takeTagOffForTesting);
+    OwnershipWords& words = runner.instance().ownership;
+    words.tag = Ownership::FirstOwner;
+    words.owned = words.tag << Ownership::tagShift;
+    words.sharedRead = Ownership::SharedRead << Ownership::tagShift;
+    auto check = [&](uint8_t tag, bool writes, bool locks) {
+        FakePlainObject array(PropertyStores::structureID);
+        array.at<uint8_t>(JSCell::typeInfoTypeOffset()) = ArrayType;
+        array.setCellState(static_cast<CellState>(tag));
+        words.locksUntilReview = 100;
+        runner.run(askForTag(writes), { array.address() });
+        AOT_TEST_CHECK((words.locksUntilReview < 100) == locks && array.at<uint8_t>(JSCell::cellStateOffset()) == (locks ? Ownership::Unowned : tag));
+        AOT_TEST_CHECK(!words.section && !(array.at<uint8_t>(ThreadLocks::offsetOfWordInCell) & Ownership::lockBits));
+    };
+    for (bool writes : { false, true }) {
+        check(Ownership::FirstOwner, writes, false);
+        check(Ownership::FirstOwner + 1, writes, true);
+        check(Ownership::SharedRead, writes, writes);
+        check(Ownership::Unowned, writes, true);
+    }
+}
+
+// The protocol of Ownership::takeFromOtherOwner(), with no limit on the number of fences. The owner's stores miss the cache, so they are late.
+template<bool fencesAll> static void testFenceReachesOtherThread()
+{
+    struct alignas(128) Word : std::atomic<uint64_t> {
+        using std::atomic<uint64_t>::operator=;
+    };
+    constexpr auto relaxed = std::memory_order_relaxed;
+    Word section { }, isTaken { }, count { }, isOver { };
+    AOT_TEST_CHECK(ThreadPlatform::tryPrepareToFenceAllThreads());
+    Ref<Thread> owner = Thread::create("Owner"_s, [&] {
+        for (uint64_t own = 0; !isOver.load(relaxed);) {
+            section.store(1, relaxed);
+            WTF::compilerFence();
+            if (!isTaken.load(relaxed))
+                count.store(++own, relaxed);
+            WTF::compilerFence();
+            section.store(0, relaxed);
+            for (unsigned turn = own % 8; turn--;)
+                WTF::compilerFence();
+        }
+    });
+    unsigned numberOfTakes = 0;
+    unsigned numberOfLateStores = 0;
+    auto tryFence = [&] { return fencesAll ? ThreadPlatform::tryFenceAllThreads() : ThreadPlatform::tryFenceThread(owner); };
+    const MonotonicTime end = MonotonicTime::now() + 500_ms;
+    for (unsigned round = 0; round < 10 || MonotonicTime::now() < end; ++round) {
+        for (uint64_t last = count; count == last;)
+            spinLoopPause(1);
+        isTaken = 1;
+        bool hasFenced = tryFence();
+        while (section)
+            spinLoopPause(1);
+        hasFenced &= !hasWeakMemoryOrder || tryFence();
+        const uint64_t taken = count;
+        spinLoopPause(50);
+        numberOfTakes += hasFenced;
+        numberOfLateStores += hasFenced && count != taken;
+        isTaken = 0;
+    }
+    isOver = 1;
+    owner->waitForCompletion();
+    AOT_TEST_CHECK(numberOfTakes);
+    AOT_TEST_CHECK(!numberOfLateStores);
 }
 
 static void testBarrierRemembersOwnerWithoutOperation()
@@ -2048,6 +2148,10 @@ std::span<const NativeTest> stubPropertyStoreTests()
         { "stubs/put-by-id/exits"_s, ImageTests::whenExecutable<testExits> },
         { "stubs/put-by-id/barriers"_s, ImageTests::whenExecutable<testBarriers> },
         { "stubs/write-barrier/remembers-owner-without-operation"_s, ImageTests::whenExecutable<testBarrierRemembersOwnerWithoutOperation> },
+        { "stubs/owners/barrier-keeps-tag"_s, ImageTests::whenExecutable<testBarrierKeepsTagOfOwner> },
+        { "stubs/owners/owner-takes-no-lock"_s, ImageTests::whenExecutable<testOwnerTakesNoLock> },
+        { "stubs/owners/fence-of-one-thread"_s, testFenceReachesOtherThread<false> },
+        { "stubs/owners/fence-of-all-threads"_s, testFenceReachesOtherThread<true> },
         { "stubs/put-by-id/instructions/a-name-that-the-layout-lacks"_s, ImageTests::whenExecutable<testInstructionsOfStoreUnderNameThatLayoutLacks> },
         { "stubs/put-by-id/typed-fields"_s, ImageTests::whenExecutable<testTypedFields> },
         { "stubs/put-by-id/fields-that-leave-the-stub"_s, ImageTests::whenExecutable<testFieldsThatLeaveTheStub> },

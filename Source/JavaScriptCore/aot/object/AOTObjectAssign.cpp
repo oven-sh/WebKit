@@ -433,6 +433,7 @@ public:
     {
     }
 
+    void setTargetIsShared() { m_targetIsShared = true; }
     bool tryRunAsBefore(const AssignmentSource&);
     bool tryRunListingOnce(const AssignmentSource&);
     size_t emptySlotsFilled() const { return m_emptySlotsFilled; }
@@ -449,6 +450,13 @@ private:
     AssignmentPlan& m_plan;
     JSObject* m_extra;
     bool m_didStoreCell { false };
+    bool m_targetIsShared { false };
+
+    void fenceIfTargetIsShared() const
+    {
+        if (hasWeakMemoryOrder && m_targetIsShared) [[unlikely]]
+            WTF::storeStoreFence();
+    }
     size_t m_emptySlotsFilled { 0 };
 };
 
@@ -682,8 +690,10 @@ ALWAYS_INLINE bool FieldStoreRun::tryStoreEveryProperty(const AssignmentSource& 
         RELEASE_ASSERT(to);
         if constexpr (countEmptySlots == CountEmptySlots::Yes)
             m_emptySlotsFilled += !store.hasAbsent || loadSlotBits(store.width, to) == store.absentBits;
+        fenceIfTargetIsShared();
         storeBitsOfWidth(store.width, static_cast<uint8_t*>(to), *bits++);
     }
+    fenceIfTargetIsShared();
     return true;
 }
 
@@ -1823,7 +1833,7 @@ bool tryAssignFieldsLeavingElementsOut(VM& vm, Object& target, Object& source)
 // Threads that read without the lock see the stores in their order, and no slot is emptied.
 bool tryAssignPropertiesToOpenObject(VM& vm, Object& target, JSObject* source)
 {
-    if (!isX86() || source == &target)
+    if (source == &target)
         return false;
     CellLocker targetLocker { &target };
     if (target.orderWord() & (orderWordIntegrityBits | orderWordHasFieldOutsideSlot) || target.isRestricted() || target.mayBePrototype())
@@ -1849,6 +1859,7 @@ bool tryAssignPropertiesToOpenObject(VM& vm, Object& target, JSObject* source)
     SetForScope withoutNames(plan.targetAfter, hidesNames ? state.objects->structures.withExtraProperties(vm, target.compiledStructure(), nullptr) : withNames);
     uint32_t orderWordBefore = target.orderWord();
     FieldStoreRun run(vm, target, state, plan, extra);
+    run.setTargetIsShared();
     if (!(plan.orderWordBeforeRun == orderWordBefore ? run.tryRunAsBefore(*assignmentSource) : run.tryRunListingOnce(*assignmentSource)))
         return false;
     WTF::storeStoreFence();

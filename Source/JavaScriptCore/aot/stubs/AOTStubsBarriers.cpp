@@ -18,6 +18,7 @@
 #include "Butterfly.h"
 #include "CellState.h"
 #include "JSObject.h"
+#include "OrderingAssembler.h"
 #include "StoredCellLog.h"
 
 namespace JSC { namespace AOT {
@@ -93,7 +94,19 @@ static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scra
 #endif
     jit.getEffectiveAddress(BaseIndex(scratch, top, CCallHelpers::TimesEight), scratch);
     jit.storePtr(owner, Address(scratch, MutatorMarkStackLayout::offsetOfFirstCellInSegment - static_cast<ptrdiff_t>(sizeof(JSCell*))));
-    jit.store8(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), Address(owner, JSCell::cellStateOffset()));
+    if (jit.options().usesThreads) {
+        // As above.
+        static_assert(!static_cast<unsigned>(CellState::PossiblyBlack));
+        const Address state = Ordering::withoutOffset(jit, Address(owner, JSCell::cellStateOffset()));
+        jit.move(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), scratch);
+        CCallHelpers::Label retry = jit.label();
+        jit.loadLink8(state, top);
+        Jump isNotBlack = jit.branchTest32(CCallHelpers::NonZero, top);
+        jit.storeCond8(scratch, state, top);
+        jit.branchTest32(CCallHelpers::NonZero, top).linkTo(retry, &jit);
+        isNotBlack.link(&jit);
+    } else
+        jit.store8(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), Address(owner, JSCell::cellStateOffset()));
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.barriersExecuted)), scratch);
     jit.addPtr(TrustedImm32(1), Address(scratch));
     jit.returnToCaller();

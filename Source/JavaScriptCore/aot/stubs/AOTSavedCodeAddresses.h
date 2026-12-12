@@ -86,6 +86,11 @@ inline void emitPopLinkRegister(CCallHelpers& jit) { jit.popPair(ARM64Registers:
 void emitPopLinkRegisterAndReturnToOldOne(CCallHelpers&);
 void emitPopFrameRecordAndReturnToOldLinkRegister(CCallHelpers&);
 #endif
+#if CPU(X86_64)
+// A call keeps its return address on the stack.
+inline void emitPushLinkRegister(CCallHelpers&) { }
+inline void emitPopLinkRegister(CCallHelpers&) { }
+#endif
 
 } } // namespace JSC::AOT
 

@@ -28,6 +28,7 @@
 #include "JSCellButterfly.h"
 #include "JSObject.h"
 #include "MarkedSpace.h"
+#include "OrderingAssembler.h"
 #include "Structure.h"
 #include <algorithm>
 #include <array>
@@ -488,7 +489,7 @@ void generatePrivateGet(StubAssembler& jit)
         jit.addPtr(TrustedImm32(bytesOfRecord), records);
         isFirst.link(&jit);
         if (jit.options().usesThreads)
-            jit.loadFence();
+            Ordering::fenceLoads(jit);
 
         jit.load32(slotOfButterfly(records, ClassToken::LocationOfBrand), location);
         Jump needsNoBrand = jit.branchTest32(CCallHelpers::Zero, location);
@@ -701,7 +702,7 @@ PreludeExit emitPrivateSetPrelude(StubAssembler& jit)
         jit.addPtr(TrustedImm32(bytesOfRecord), records);
         isFirst.link(&jit);
         if (jit.options().usesThreads)
-            jit.loadFence();
+            Ordering::fenceLoads(jit);
 
         jit.load32(slotOfButterfly(records, ClassToken::LocationOfBrand), location);
         Jump needsNoBrand = jit.branchTest32(CCallHelpers::Zero, location);
@@ -832,8 +833,7 @@ PreludeExit emitPrivateHasPrelude(StubAssembler& jit)
 
 PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
 {
-    // The records of the token are filled by any thread, and are read here without fences.
-    if (jit.options().sharesObjects || (jit.options().usesThreads && !isX86_64()))
+    if (jit.options().sharesObjects)
         return PreludeExit::CallsOperation;
     if (!canHavePreludeWithScratches(jit))
         return PreludeExit::CallsOperation;
@@ -868,6 +868,9 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
         }
         isNotKnown.append(jit.branch32(CCallHelpers::NotEqual, place, slotOfDefinition(ClassToken::NumberOfStructureBefore)));
         isFound.link(&jit);
+        // Another thread may have just filled it.
+        if (jit.options().usesThreads)
+            Ordering::makeDependent32(jit, definition, slotOfDefinition(ClassToken::NumberOfStructureBefore));
     };
     auto checkBrand = [&](JumpList& isOfOtherEvaluation) {
         jit.load16SignedExtendTo32(slotOfDefinition(ClassToken::Places, 1), place);

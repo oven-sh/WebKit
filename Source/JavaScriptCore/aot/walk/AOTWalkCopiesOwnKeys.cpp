@@ -510,7 +510,7 @@ static bool keysOfSharedObjectStayUntilPoll(Walker& walker, const OwnKeyOrder& o
 {
     const Program& program = walker.program();
     const SlotPlan& slots = walker.plan().slots();
-    if (!isX86() || order.listsAccessors || order.created.size() != program.at(order.layout).fields.size() + slots.layout(order.layout).appendedKeys.size())
+    if (order.listsAccessors || order.created.size() != program.at(order.layout).fields.size() + slots.layout(order.layout).appendedKeys.size())
         return false;
     return std::ranges::none_of(order.created, [&](FieldIndex field) {
         return sharedAccessGoesByName(walker, singleElementSpan(order.layout), slots.keyOf(program, { order.layout, field }), false);
