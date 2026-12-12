@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBarrierEmitter.h"
 #include "AOTClassToken.h"
 #include "AOTIRProgram.h"
 #include "AOTLayout.h"
@@ -92,8 +93,7 @@ TypedPointer PrivateAccessEmitter::slotOfNameIfEvaluationMadeObject(const SlotsO
 
 bool PrivateAccessEmitter::findsLocationInLine(const ValueContext& value)
 {
-    // On ARM64 the location can be loaded ahead of the structure that another thread has just stored beside it.
-    if (value->isShared() || (m_program.usesThreads && !isX86_64()))
+    if (value->isShared())
         return false;
     return m_plan.layout(value->layout()).isRecordAlone;
 }
@@ -110,7 +110,10 @@ TypedPointer PrivateAccessEmitter::locationInKnownStructure(const ValueContext& 
     Pointer records = loadField<Pointer>(token, m_heaps.AOTClassToken_knownStructures);
     branchUnless(Condition(m_out.notNull(records.value())), isUnknown);
     Word32 structureID = loadStructureID(object);
-    branchUnless(equal(structureID, wordOfRecord(records, ClassToken::StructureNumber)), isUnknown);
+    Word32 structureOfRecord = wordOfRecord(records, ClassToken::StructureNumber);
+    branchUnless(equal(structureID, structureOfRecord), isUnknown);
+    // Another thread may have just filled the record.
+    records = Pointer(emitter<BarrierEmitter>().dependentOn(structureOfRecord.value(), records.value()));
     if (!isEvaluatedOnce(value))
         branchUnless(isZero(wordOfRecord(records, ClassToken::LocationOfBrand)), isUnknown);
     Integer location = signExtended(wordOfRecord(records, ClassToken::LocationOfValue));

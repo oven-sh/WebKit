@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 
 #include "AOTArrayBuiltinEmitter.h"
+#include "AOTBarrierEmitter.h"
 #include "AOTBuiltinCallEmitter.h"
 #include "AOTBurstEmitter.h"
 #include "AOTClosuresLent.h"
@@ -129,7 +130,7 @@ static constinit thread_local bool s_isGeneratingSection;
 
 bool SharedElementEmitter::hasFormOfOwner(const OperationContext& context)
 {
-    return Ownership::isOn() && m_code.at(context.block()).frequency != BlockFrequency::Rare;
+    return m_code.at(context.block()).frequency != BlockFrequency::Rare;
 }
 
 // The function finds the array behind the result, and ends the section unless it fails.
@@ -246,6 +247,7 @@ Integer SharedElementEmitter::appendOrElse(CellPointer array, VectorsToTry vecto
             return;
 
         params.addLatePath([=, value = values[0], otherwise = params.successorLabels()[1]](CCallHelpers& jit) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
             CCallHelpers::JumpList failed;
             isOther.link(&jit);
             Ownership::emitAppendToDoubles(jit, vectors, array, value, butterfly, length, isStored, failed);
@@ -276,7 +278,7 @@ void SharedElementEmitter::storeElementOrElse(const ValueContext& value, ValueID
         CCallHelpers::Jump isInside = jit.branch32(CCallHelpers::Below, index, length);
         CCallHelpers::Label isOutside = jit.label();
         jit.add32(CCallHelpers::TrustedImm32(1), index, scratch);
-        jit.store32(scratch, length);
+        Ordering::storeRelease32(jit, scratch, length);
         isInside.link(&jit);
         CCallHelpers::Label isDone = jit.label();
         Ownership::emitEndSection(jit);
@@ -284,6 +286,7 @@ void SharedElementEmitter::storeElementOrElse(const ValueContext& value, ValueID
             return;
 
         params.addLatePath([=, otherwise = params.successorLabels()[1]](CCallHelpers& jit) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
             CCallHelpers::JumpList failed;
             isOther.link(&jit);
             if (vectors.thenDoubles) {
@@ -438,13 +441,14 @@ void SharedElementEmitter::generateLength(const ValueContext& value)
     LValue header = loadWithoutLock({ array.value() }, asksStub, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
         emitLoadHeaderOfSharedVector(jit, params[1].gpr(), params[0].gpr(), params.gpScratch(0), failed);
     });
-    LValue butterfly = loadWithoutLock({ array.value() }, asksStub, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList&) {
+    BarrierEmitter& barriers = emitter<BarrierEmitter>();
+    LValue butterfly = loadWithoutLock({ barriers.dependentOn(header, array.value()) }, asksStub, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList&) {
         jit.loadPtr(CCallHelpers::Address(params[1].gpr(), JSObject::butterflyOffset()), params[0].gpr());
     });
     LValue length = loadWithoutLock({ array.value(), header, butterfly }, asksStub, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
         emitLoadLengthOfSharedVector(jit, params[1].gpr(), params[2].gpr(), params[3].gpr(), params[0].gpr(), failed);
     });
-    const std::array inLine { m_out.anchor(length), m_out.anchor(header), m_out.anchor(butterfly) };
+    const std::array inLine { m_out.anchor(length), m_out.anchor(header), m_out.anchor(barriers.dependentOn(length, butterfly)) };
     m_out.jump(done);
 
     m_out.appendTo(asksStub);
@@ -658,20 +662,17 @@ void SharedElementEmitter::storeRecentLastIndexOrElse(Boxed receiver, Boxed numb
 {
     LBasicBlock isNotRecent = newBlock();
     LBasicBlock done = newBlock();
-    auto storeOrElse = [&](LBasicBlock fails) {
-        LValue store = loadWithoutLock({ receiver.value(), number.value() }, fails, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
-            failed.append(tryStoreRecentLastIndex(jit, params[1].gpr(), params[2].gpr(), params[0].gpr(), params.gpScratch(0)));
-        });
-        m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
-        m_out.jump(done);
-    };
-    storeOrElse(isNotRecent);
+    LValue store = loadWithoutLock({ receiver.value(), number.value() }, isNotRecent, false, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        failed.append(tryStoreRecentLastIndex(jit, params[1].gpr(), params[2].gpr(), params[0].gpr(), params.gpScratch(0)));
+    });
+    m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
+    m_out.jump(done);
 
     m_out.appendTo(isNotRecent);
     branchUnless(isCellAndNotEmpty(receiver), otherwise);
     branchUnless(hasCellType(unboxCell(receiver), RegExpObjectType), otherwise);
-    callLeaf<Integer>(RuntimeOperation::TryMakeLastIndexRecent, { unboxCell(receiver), Pointer(m_instance) });
-    storeOrElse(otherwise);
+    branchUnless(isNotZero(callLeaf<Integer>(RuntimeOperation::TryStoreSharedLastIndex, { unboxCell(receiver), number, Pointer(m_instance) })), otherwise);
+    m_out.jump(done);
     m_out.appendTo(done);
 }
 
@@ -684,22 +685,18 @@ Boxed SharedElementEmitter::loadLastIndexForMatchOrElse(CellPointer regExpObject
 
 void SharedElementEmitter::storeLastIndexBehindMatch(CellPointer regExpObject, Boxed number)
 {
-    Machine::PatchOperation* store = m_out.patchpoint(Machine::Void);
-    store->effects = Machine::Effects::none();
-    m_heaps.decoratePatchpointRead(&m_heaps.entire(AbstractHeap::RegExpState), store);
-    m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store);
-    store->setRunsWithoutFrame(true);
-    store->appendSomeRegister(regExpObject.value());
-    store->appendSomeRegister(number.value());
-    store->numGPScratchRegisters = 1;
-    if (!isX86_64())
-        store->clobber(RegisterSet::macroClobberedGPRs());
-    store->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
-        std::optional<AllowMacroScratchRegisterUsage> allowScratch;
-        if (!isX86_64())
-            allowScratch.emplace(jit);
-        AOT::storeLastIndexBehindMatch(jit, params[0].gpr(), params[1].gpr(), params.gpScratch(0));
+    LBasicBlock isContended = newBlock();
+    LBasicBlock done = newBlock();
+    LValue store = loadWithoutLock({ regExpObject.value(), number.value() }, isContended, true, [](CCallHelpers& jit, const Machine::PatchParameters& params, CCallHelpers::JumpList& failed) {
+        failed.append(tryStoreLastIndexBehindMatch(jit, params[1].gpr(), params[2].gpr(), params[0].gpr(), params.gpScratch(0)));
     });
+    m_heaps.decoratePatchpointWrite(&m_heaps.entire(AbstractHeap::RegExpState), store->as<Machine::PatchOperation>());
+    m_out.jump(done);
+
+    m_out.appendTo(isContended);
+    callLeaf<Integer>(RuntimeOperation::TryStoreSharedLastIndex, { regExpObject, number, Pointer(m_instance) });
+    m_out.jump(done);
+    m_out.appendTo(done);
 }
 
 void SharedElementEmitter::setRegExpIsShared(CellPointer unseen, bool isShared)
@@ -1122,7 +1119,7 @@ bool SharedElementEmitter::tryGenerate(const InlineCall& call)
         Boxed element(loadElementOrElse(SharedVector::Boxed, { receiver(), index }, missBlockOf(call), true));
         missUnless(call, isNotEmpty(element));
         finish(call, element);
-    } else if ((builtin == ArraySlice || (builtin == ArraySplice && !splicesOneElement())) && call.canMiss() && Ownership::isOn())
+    } else if ((builtin == ArraySlice || (builtin == ArraySplice && !splicesOneElement())) && call.canMiss())
         return false;
     else if (isOneOf(ArrayAt, ArrayIndexOf, ArrayIncludes, ArrayConcat, ArrayShift, ArrayPop, ArraySlice, ArraySplice, ArrayUnshift, ArrayWith, ArrayToReversed, ArrayToSpliced))
         leaveToFunction(call);

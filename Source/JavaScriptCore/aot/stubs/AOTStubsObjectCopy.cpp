@@ -91,7 +91,7 @@ static void letGoOfSourceOfCopy(StubAssembler& jit, GPRReg source, GPRReg scratc
 
 static void tagHeaderOfCopy(StubAssembler& jit, GPRReg header)
 {
-    if (jit.options().sharesObjects && Ownership::isOn())
+    if (jit.options().sharesObjects)
         jit.xor64(AOT_OWNERSHIP_WORD(bitsOfBirth), header);
 }
 
@@ -642,7 +642,8 @@ static void copyByFieldMap(StubAssembler& jit, GPRReg target, GPRReg source, GPR
 #endif
     };
     const Address fieldWords(target, offsetOfFirstField);
-    const Address savedWords(CCallHelpers::stackPointerRegister, -static_cast<int32_t>(MappedCopy::mostWordsSavedByStub * sizeof(uint64_t)));
+    static_assert(MappedCopy::mostWordsSavedByStub <= std::extent_v<decltype(OwnershipWords::operandsSetAside)>);
+    const Address savedWords = AOT_OWNERSHIP_WORD(operandsSetAside);
     auto copySavedWords = [&](Address from, Address to) {
         if (!copiesSharedObject(jit))
             return;

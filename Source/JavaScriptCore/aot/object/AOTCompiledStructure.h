@@ -169,12 +169,12 @@ public:
     bool keyOrderWasFoundAgain() const
     {
         ASSERT(hasOutOfLineKeyOrder());
-        return rareData()->keyOrderWasFoundAgain;
+        return WTF::atomicLoad<MemoryOrder::Relaxed>(&const_cast<RareData*>(rareData())->keyOrderWasFoundAgain);
     }
     void didFindKeyOrderAgain() const
     {
         ASSERT(hasOutOfLineKeyOrder());
-        const_cast<RareData*>(rareData())->keyOrderWasFoundAgain = true;
+        WTF::atomicStore<MemoryOrder::Relaxed>(&const_cast<RareData*>(rareData())->keyOrderWasFoundAgain, true);
     }
     bool hasKeyOrderOfOneObject() const { return m_furtherFlags.contains(FurtherFlag::HasKeyOrderOfOneObject); }
     bool reportsReplacements() const { return m_furtherFlags.contains(FurtherFlag::ReportsReplacements); }

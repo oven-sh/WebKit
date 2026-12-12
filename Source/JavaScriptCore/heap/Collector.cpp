@@ -41,6 +41,7 @@
 #include "MarkedBlockCage.h"
 #include "MarkingConstraintSet.h"
 #include "MutatorScheduler.h"
+#include "OwnLastIndices.h"
 #include "SpaceTimeMutatorScheduler.h"
 #include "StochasticSpaceTimeMutatorScheduler.h"
 #include "StructureAlignedMemoryAllocator.h"
@@ -625,8 +626,7 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
                 bytesToVisit += heap.m_sizeAfterLastCollect;
             });
         }
-        // FIXME: Stress the fence of a batch on a weakly ordered CPU. Until then, only a minimum of 0 turns batches on there.
-        if (m_group && bytesToVisit >= Options::minBytesToMarkInBatches() && (isX86_64() || !Options::minBytesToMarkInBatches())) {
+        if (m_group && bytesToVisit >= Options::minBytesToMarkInBatches()) {
             dataLogIf(Options::logGC(), "in batches ");
             forEachSlotVisitor([](SlotVisitor& visitor) {
                 visitor.startDrainingInBatches();
@@ -1115,6 +1115,7 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
             heap.endMarking();
     });
     if (m_group) {
+        m_group->rootVM().groupMember()->ownLastIndices->striped->settle();
         m_helpingThreads->forEachHeapInParallel([&](Heap& heap) {
             assertIsConductorWithWorldStopped(conn);
             heap.willEndMarkingInGroup();

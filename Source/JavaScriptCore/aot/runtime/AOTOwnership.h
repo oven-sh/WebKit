@@ -9,13 +9,6 @@
 #include "JSCell.h"
 #include "ThreadLocks.h"
 
-// "Memory order" in docs/Threads.md says what other platforms would need.
-#if ENABLE(AOT) && OS(LINUX) && !OS(ANDROID) && CPU(X86_64) && !defined(BUN_HARDENED)
-#define AOT_HAS_OWNERS 1
-#else
-#define AOT_HAS_OWNERS 0
-#endif
-
 // Which thread may use a cell without its lock (docs/Threads.md, "Owners").
 namespace JSC::AOT::Ownership {
 
@@ -42,14 +35,12 @@ constexpr bool onlyReads(Use use) { return use <= Use::ReadElement; }
 // Added to the cell of a section. The others are the thread's own.
 constexpr uintptr_t sectionUsesOtherCells = 1;
 
-constexpr bool isOn() { return AOT_HAS_OWNERS; }
-
 ALWAYS_INLINE std::atomic<uint32_t>& headerOf(ThreadLocks::Word& word) { return *std::bit_cast<std::atomic<uint32_t>*>(&word); }
 ALWAYS_INLINE JSCell* cellOf(ThreadLocks::Word& word) { return std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(&word) - ThreadLocks::offsetOfWordInCell); }
 
 // Negative for a cell in a frame.
 ALWAYS_INLINE int tagIn(uint32_t header) { return static_cast<int32_t>(header) >> tagShift; }
-ALWAYS_INLINE int tagOf(const JSCell* cell) { return static_cast<int8_t>(std::bit_cast<const std::atomic<uint8_t>*>(cell)[JSCell::cellStateOffset()].load(std::memory_order_acquire)); }
+ALWAYS_INLINE int tagOf(const JSCell* cell, std::memory_order order = std::memory_order_acquire) { return static_cast<int8_t>(std::bit_cast<const std::atomic<uint8_t>*>(cell)[JSCell::cellStateOffset()].load(order)); }
 ALWAYS_INLINE bool isWrittenByAll(int tag) { return tag == SharedWrite; }
 
 #if ENABLE(AOT)
@@ -65,9 +56,8 @@ public:
     {
         if (!threadsEnabled())
             return;
-        m_word = &ThreadLocks::wordOf(cell);
         s_lockerLetsOthersAppend = true;
-        ThreadLocks::lockCellShared(*m_word);
+        lockCellWith<ThreadLocks::lockCellSharedUnlessHeld>(cell);
         s_lockerLetsOthersAppend = false;
     }
 };
@@ -88,16 +78,16 @@ ALWAYS_INLINE void beginSection(OwnershipWords& words, JSCell* cell)
     WTF::compilerFence();
 }
 
+// Whoever waits for this orders it behind the rest of the section (fenceBehindSections()).
 ALWAYS_INLINE void endSection(OwnershipWords& words)
 {
-    WTF::atomicStore<MemoryOrder::Release>(&words.section, static_cast<JSCell*>(nullptr));
+    WTF::compilerFence();
+    WTF::atomicStore<MemoryOrder::Relaxed>(&words.section, static_cast<JSCell*>(nullptr));
 }
 
 // In place of a SharedCellLocker, for code that takes no lock and allocates no cell.
 ALWAYS_INLINE bool tryBeginSectionToRead(OwnershipWords& words, JSCell* cell)
 {
-    if (!AOT_HAS_OWNERS)
-        return false;
     beginSection(words, cell);
     int tag = tagOf(cell);
     if (tag == tagIn(WTF::atomicLoad<MemoryOrder::Acquire>(&words.owned)) || tag == tagIn(WTF::atomicLoad<MemoryOrder::Acquire>(&words.sharedRead))) [[likely]]
@@ -106,6 +96,9 @@ ALWAYS_INLINE bool tryBeginSectionToRead(OwnershipWords& words, JSCell* cell)
     return false;
 }
 
+// A stub calls this, with no lock and outside of any section, if the tag keeps it from locking, and for a sample of its other locks.
+void review(Instance*);
+
 // No lock bit may be set on a cell that another thread owns. Gives a header in which none does.
 uint32_t takeFromOtherOwner(JSCell*);
 
@@ -113,8 +106,12 @@ uint32_t takeFromOtherOwner(JSCell*);
 void close(JSCell*);
 void tryCloseForLoop(JSCell*);
 
-bool canFenceAllCores();
+// The second fences the threads for which the first is true.
+bool mayLoopWithoutFences();
 void fenceAllCoresForLoops();
+
+// For logJSThreadScheduler.
+void dumpCounts(PrintStream&);
 
 // For a push that the stub could not do. Zero if the array has to be locked for it, or else the new length.
 uint32_t tryAppendWithoutLock(Instance&, JSArray*, JSValue);
@@ -127,7 +124,8 @@ inline void forgetWordsOfThread() { }
 inline uint32_t takeFromOtherOwner(JSCell* cell) { return headerOf(ThreadLocks::wordOf(cell)).load(); }
 inline void close(JSCell*) { }
 inline void tryCloseForLoop(JSCell*) { }
-inline bool canFenceAllCores() { return false; }
+inline void dumpCounts(PrintStream&) { }
+inline bool mayLoopWithoutFences() { return false; }
 inline void fenceAllCoresForLoops() { }
 
 #endif // ENABLE(AOT)

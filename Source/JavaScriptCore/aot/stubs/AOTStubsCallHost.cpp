@@ -188,11 +188,11 @@ static void pushManyWithinCapacity(StubAssembler& jit, const CallRegisters& regi
         jit.addPtr(TrustedImm32(offsetOfStackWordsAtEntry), CCallHelpers::stackPointerRegister, source);
         emitCopyFromLastWord(jit, Address(source), Address(destination, static_cast<int32_t>(numberOfRegisters * sizeof(EncodedJSValue))), *countInRegister, argumentGPR(1));
     }
-    if (locks)
-        jit.storeFence();
-    jit.store32(length, Address(butterfly, Butterfly::offsetOfPublicLength()));
-    if (locks)
+    if (locks) {
+        Ordering::storeRelease32(jit, length, Address(butterfly, Butterfly::offsetOfPublicLength()));
         Ownership::leaveOrUnlock(jit, thisGPR, kind);
+    } else
+        jit.store32(length, Address(butterfly, Butterfly::offsetOfPublicLength()));
     boxInt32(jit, length, jit.result());
     jit.returnToCaller();
     doesNotFit.link(&jit);

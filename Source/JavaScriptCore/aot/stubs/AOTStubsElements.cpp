@@ -1314,10 +1314,14 @@ static void storeElementOfCompiledObjectAndReturn(StubAssembler& jit, GPRReg str
         encodeCell32(jit, extraProperties, index);
         jit.store32(index, BaseIndex(base, scratch, CCallHelpers::TimesOne));
     }
-    jit.or32(TrustedImm32(orderWordHasExtraProperties), orderWord);
-    jit.store32(structureID, Address(base, JSCell::structureIDOffset()));
     if (isInSection)
+        Ordering::fenceStores(jit);
+    jit.or32(TrustedImm32(orderWordHasExtraProperties), orderWord);
+    if (isInSection) {
+        Ordering::storeRelease32(jit, structureID, Address(base, JSCell::structureIDOffset()));
         Ownership::emitEndSection(jit);
+    } else
+        jit.store32(structureID, Address(base, JSCell::structureIDOffset()));
     jit.returnToCaller();
 }
 

@@ -18,6 +18,7 @@
 #include "AOTStubsExceptions.h"
 #include "CallFrame.h"
 #include "EntryFrame.h"
+#include "OrderingAssembler.h"
 #include "StackAlignment.h"
 #include "StackManager.h"
 #include "VM.h"
@@ -138,7 +139,7 @@ void generateStepGenerator(StubAssembler& jit)
         const Address isClaimed(generator, Generator::offsetOfIsClaimed());
         LockedStretch locked(jit, true, generator, status, scratch, isNotStepped);
         locked.failures().append(jit.branchTest8(CCallHelpers::NonZero, isClaimed));
-        jit.loadFence();
+        Ordering::fenceLoads(jit);
         loadFrameToResume(locked.failures());
         jit.store8(TrustedImm32(1), isClaimed);
         locked.unlock();
@@ -187,16 +188,8 @@ void generateResumeSteppedGenerator(StubAssembler& jit)
     jit.returnToCaller();
 
     didYield.link(&jit);
-    if (jit.options().sharesGenerators) {
-        const Address isClaimed(status, Generator::offsetOfIsClaimed());
-        JumpList isNotClaimed;
-        if (!isX86()) {
-            isNotClaimed.append(jit.branchTest8(CCallHelpers::Zero, isClaimed));
-            jit.memoryFence();
-        }
-        jit.store8(TrustedImm32(0), isClaimed);
-        isNotClaimed.link(&jit);
-    }
+    if (jit.options().sharesGenerators)
+        Ordering::storeZeroRelease8(jit, Address(status, Generator::offsetOfIsClaimed()));
     jit.move(TrustedImm32(static_cast<int32_t>(GeneratorStepStatus::Yielded)), status);
     jit.returnToCaller();
 }

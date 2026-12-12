@@ -192,18 +192,17 @@ private:
         auto branchUnlessForm = [&](PlaceForm expected) { return jit.branch32(CCallHelpers::NotEqual, form, TrustedImm32(static_cast<uint8_t>(expected) - static_cast<uint8_t>(PlaceForm::WordInCell))); };
         auto returnWordAt = [&](BaseIndex word) {
             jit.load64(word, T10);
-            missed.append(CellLockAssembler::branchIfLocked(jit, receiver, T14));
-            missed.append(branchIfStructureChanged());
+            missed.append(CellLockAssembler::branchIfLockedOrStructureChanged(jit, receiver, header, T10));
             Jump isEmpty = jit.branchTest64(CCallHelpers::Zero, T10);
             returnOwnValue();
             return isEmpty;
         };
         jit.load32(Address(receiver, JSCell::structureIDOffset()), header);
+        Ordering::makeDependent32(jit, receiver, header);
         locatePlaceIntoT14();
         missed.append(jit.branchPtr(CCallHelpers::NotEqual, inPlace(T14, OBJECT_OFFSETOF(KeyedValuePlace, key)), name));
         jit.load32(inPlace(T14, OBJECT_OFFSETOF(KeyedValuePlace, structureID)), form);
         jit.load32SignedExtendTo64(inPlace(T14, OBJECT_OFFSETOF(KeyedValuePlace, wordIndex)), operand);
-        CellLockAssembler::acquireFence(jit);
         jit.sub32(header, form);
         jit.sub32(TrustedImm32(static_cast<uint8_t>(PlaceForm::WordInCell)), form);
         Jump isNotInCell = jit.branch32(CCallHelpers::Above, form, TrustedImm32(1));
@@ -302,14 +301,13 @@ private:
 
     void validateT10()
     {
-        slowPath.append(CellLockAssembler::branchIfLocked(jit, receiver, T11));
-        slowPath.append(branchIfStructureChanged());
+        slowPath.append(CellLockAssembler::branchIfLockedOrStructureChanged(jit, receiver, header, T10));
         slowPath.append(jit.branchTest64(CCallHelpers::Zero, T10));
     }
 
     void loadPropertyIntoT10(const CachedSlot& slot)
     {
-        CellLockAssembler::acquireFence(jit);
+        Ordering::makeDependent32(jit, receiver, Address(receiver, JSCell::structureIDOffset()));
         loadValueBySlot(jit, slot, receiver, T10, T11, T10);
         validateT10();
     }
@@ -317,7 +315,7 @@ private:
     // The structure of the receiver stands for that of its extra properties, and its lock covers them.
     void loadExtraPropertyIntoT10(const CachedSlot& slot)
     {
-        CellLockAssembler::acquireFence(jit);
+        Ordering::makeDependent32(jit, receiver, Address(receiver, JSCell::structureIDOffset()));
         locateExtraProperty(jit, slot, { .object = receiver, .extraProperties = T10, .wordIndex = T11, .scratch = T14 }, slowPath);
         jit.load64(BaseIndex(T10, T11, CCallHelpers::TimesEight), T10);
         validateT10();
@@ -494,7 +492,7 @@ void Access::lookInObjects(ObjectLookupQuestion question, FPRReg object, FPRReg 
     // Object.assign() stores fields ahead of the names that come between them.
     slowPath.append(CellLockAssembler::branchIfLocked(jit, holder, T11));
     climbs.append(jit.branchTest32(CCallHelpers::Zero, Address(holder, offsetOfOrderWord), TrustedImm32(orderWordHasExtraProperties)));
-    CellLockAssembler::acquireFence(jit);
+    Ordering::makeDependent32(jit, holder, Address(holder, offsetOfOrderWord));
     loadStructure(jit, holder, structure);
     loadExtraPropertiesByStructure(jit, holder, structure, T11, payload, slowPath);
     slowPath.append(CellLockAssembler::branchIfLocked(jit, holder, T11));
@@ -504,7 +502,9 @@ void Access::lookInObjects(ObjectLookupQuestion question, FPRReg object, FPRReg 
     slowPath.append(jit.branchIfNotType(holder, FinalObjectType));
 
     isOrdinary.link(&jit);
+    Ordering::makeDependent32(jit, holder, CellLockAssembler::addressOfLock(holder));
     jit.load32(Address(holder, JSCell::structureIDOffset()), structure);
+    Ordering::makeDependent32(jit, holder, structure);
     // That of extra properties can be, since the lock that is held is not theirs.
     slowPath.append(jit.branchTest32(CCallHelpers::NonZero, structure, TrustedImm32(StructureID::nukedStructureIDBit)));
     jit.move64ToDouble(structure, structureOfHolder);
@@ -516,7 +516,9 @@ void Access::lookInObjects(ObjectLookupQuestion question, FPRReg object, FPRReg 
     hasNoElements.link(&jit);
     decodeStructureID(jit, structure);
     Jump isDictionary = jit.branchTest32(CCallHelpers::NonZero, bitsOfStructure, TrustedImm32(Structure::s_dictionaryKindBits));
-    CellLockAssembler::acquireFence(jit);
+    // It may have been one just now.
+    Ordering::makeDependent32(jit, structure, bitsOfStructure);
+    Ordering::makeDependent(jit, holder, structure);
 
     auto validate = [&] {
         jit.moveDoubleTo64(object, payload);
@@ -551,7 +553,7 @@ void Access::lookInObjects(ObjectLookupQuestion question, FPRReg object, FPRReg 
     jit.move(payload, holder);
     climbs.link(&jit);
     if (question != ObjectLookupQuestion::HasOwn) {
-        CellLockAssembler::acquireFence(jit);
+        Ordering::fenceLoads(jit);
         loadStructure(jit, holder, structure);
         jit.load64(Address(structure, Structure::prototypeOffset()), holder);
         slowPath.append(jit.branchTest64(CCallHelpers::Zero, holder));
@@ -830,7 +832,7 @@ Access::StoresInSection Access::storeAsOwner(PutMode mode, GPRReg value)
         jit.add32(TrustedImm32(1 << orderWordCountShift), T14);
         jit.and32(TrustedImm32(static_cast<int32_t>(~orderWordOrderMask)), T14);
         jit.or32(T11, T14);
-        jit.store32(T14, orderWord);
+        Ordering::storeRelease32(jit, T14, orderWord);
         leave();
         isFilled.link(&jit);
         overwriteField();
@@ -849,7 +851,7 @@ Access::StoresInSection Access::storeAsOwner(PutMode mode, GPRReg value)
     armFor({ Slot::Kind::Transition }, [&](const CachedSlot& slot) {
         others.transition.append(slot.branchIfFlag(jit, Slot::growsStorage));
         storeOwnWord(slot);
-        jit.store32(payload, Address(receiver, JSCell::structureIDOffset()));
+        Ordering::storeRelease32(jit, payload, Address(receiver, JSCell::structureIDOffset()));
         leave();
     });
     armFor({ Slot::Kind::ExtraProperty }, [&](const CachedSlot& slot) {
@@ -906,7 +908,7 @@ void Access::store(PutMode mode)
     JumpList hasNoSlot;
     slowPath.append(jit.branchIfNotCell(receiver));
     auto askTableOfFields = [&] {
-        if (namedBy == NamedBy::Number && jit.options().hasOneInstance && Ownership::isOn())
+        if (namedBy == NamedBy::Number && jit.options().hasOneInstance)
             storeFieldByTableAsOwner(jit, { .receiver = receiver, .name = name, .index = T14, .table = header, .nameHasColumn = false, .receiverIsCell = true }, value, T10, operationFor(mode));
     };
     Jump siteHasOtherStructure;
@@ -922,7 +924,7 @@ void Access::store(PutMode mode)
         findSlot(accessFor(mode), Address(receiver, JSCell::structureIDOffset()), hasNoSlot);
     }
     Label hasSlot = jit.label();
-    StoresInSection inSection = Ownership::isOn() ? storeAsOwner(mode, value) : StoresInSection();
+    StoresInSection inSection = storeAsOwner(mode, value);
 
     armFor({ Slot::Kind::Value }, [&](const CachedSlot& slot) {
         lock();
@@ -984,8 +986,7 @@ void Access::store(PutMode mode)
         loadOrderWordAfterCreation(jit, { .object = receiver, .slotKey = T10, .entry = T11, .words = spare, .scratch = T14 }, header, failedWithLock);
         jit.moveDoubleTo64(saved, header);
         storeInField(slot, locateField(slot, failedWithLock));
-        jit.storeFence();
-        jit.store32(spare, orderWord);
+        Ordering::storeRelease32(jit, spare, orderWord);
         unlock();
         returnAfterStoring(jit, receiver, value);
     });
@@ -1020,8 +1021,7 @@ void Access::store(PutMode mode)
         Jump growsStorage = slot.branchIfFlag(jit, Slot::growsStorage);
         slot.loadOwnWordIndex(jit, T11);
         storeAtWordInT11(slot, receiver);
-        jit.storeFence();
-        jit.store32(payload, Address(receiver, JSCell::structureIDOffset()));
+        Ordering::storeRelease32(jit, payload, Address(receiver, JSCell::structureIDOffset()));
         Label isAdded = jit.label();
         unlock();
         checkStubOperands(writeBarrier(), { receiver });
@@ -1091,8 +1091,8 @@ void Access::store(PutMode mode)
         unlock();
         returnAfterStoring(jit, T10, value);
     });
-    // That takes one atomic step, which fails if the closure is locked or has got a property. Elsewhere no shared closure is slim.
-    if (isX86_64() && !hasOtherThis()) {
+    // That takes one atomic step, which fails if the closure is locked or has got a property.
+    if (!hasOtherThis()) {
         armFor({ Slot::closureAddition }, [&](const CachedSlot&) {
             loadNameIntoT10();
             addFirstPropertyOfClosureAndReturn(jit, { .closure = receiver, .name = InvalidGPRReg, .value = value, .addition = T14, .storage = spare, .allocator = T11, .scratch = T10, .pair = number }, SlotOrigin::ByVal, slowPath);
@@ -1157,7 +1157,7 @@ void Access::store(PutMode mode)
     else if (namedBy == NamedBy::Key && mode != PutMode::Define) {
         keyIsNoCell.link(&jit);
         jumpToStubForElements(putSharedElement(mode == PutMode::Strict), 3);
-    } else if (namedBy == NamedBy::Key && Ownership::isOn()) {
+    } else if (namedBy == NamedBy::Key) {
         // In the writable vector of a pristine array, to define an element is to store it.
         keyIsNoCell.link(&jit);
         slowPath.append(jit.branchIfNotInt32(name));
@@ -1169,8 +1169,7 @@ void Access::store(PutMode mode)
         jit.sub32(TrustedImm32(Int32Shape), T10);
         slowPath.append(jit.branch32(CCallHelpers::Above, T10, TrustedImm32(ContiguousShape - Int32Shape)));
         jumpToStubForElements(putSharedElement(true), 3);
-    } else if (namedBy == NamedBy::Key)
-        slowPath.append(keyIsNoCell);
+    }
 
     failedWithLock.link(&jit);
     unlock();
@@ -1469,16 +1468,14 @@ void generateCallForSharedObject(StubAssembler& jit)
         for (StubRegister exclusion : { StubRegister::A3, StubRegister::A4, StubRegister::A5 })
             jit.move(CCallHelpers::TrustedImm32(0), jit.allocateScratch(exclusion));
     }
-    if (Ownership::isOn()) {
-        if (operation.entry == Entry::operationAOTCopyDataProperties)
-            return emitCopyDataPropertiesOfSharedObject(jit);
-        if (operation.entry == Entry::operationAOTCopyObject)
-            return generateCopyObjectFrontEnd(jit);
-        if (operation.entry == Entry::operationAOTAssignToNewObject)
-            return generateAssignToNewObjectFrontEnd(jit);
-        if (operation.entry == Entry::RawCopyObjectAndDefine)
-            return generateCopyObjectAndDefineFrontEnd(jit);
-    }
+    if (operation.entry == Entry::operationAOTCopyDataProperties)
+        return emitCopyDataPropertiesOfSharedObject(jit);
+    if (operation.entry == Entry::operationAOTCopyObject)
+        return generateCopyObjectFrontEnd(jit);
+    if (operation.entry == Entry::operationAOTAssignToNewObject)
+        return generateAssignToNewObjectFrontEnd(jit);
+    if (operation.entry == Entry::RawCopyObjectAndDefine)
+        return generateCopyObjectAndDefineFrontEnd(jit);
     jit.callOperationAndReturn(operation.entry, { .returns = operation.hasResult ? OperationCall::Returns::Value : OperationCall::Returns::Void });
 }
 

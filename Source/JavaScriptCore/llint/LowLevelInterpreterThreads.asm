@@ -36,9 +36,9 @@ macro threadsOp(opcodeName, opcodeStruct, fn)
 end
 
 # The byte has to be what is in t0, without the lock's bits. That stays there for unlockCell().
+# Only C++ locks a cell whose tag is AOT::Ownership::SharedRead or above.
 macro tryLockCell(cell, scratch, slow)
     if X86_64
-        # Only C++ locks a cell whose tag is AOT::Ownership::SharedRead or above.
         loadi JSCell::m_indexingTypeAndMisc[cell], scratch
         biaeq scratch, 0x05000000, slow
         andi ~0xff, scratch
@@ -48,10 +48,13 @@ macro tryLockCell(cell, scratch, slow)
         andi 0xff, t0
     else
         addp JSCell::m_indexingTypeAndMisc, cell, t9
-        loadlinkacqb [t9], scratch
-        bineq scratch, t0, slow
+        loadlinkacqi [t9], scratch
+        biaeq scratch, 0x05000000, slow
+        move scratch, t10
+        andi 0xff, t10
+        bineq t10, t0, slow
         ori CellIsLocked, scratch
-        storecondrelb t10, scratch, [t9]
+        storecondreli t10, scratch, [t9]
         btinz t10, slow
         threadsStoreFence()
     end
@@ -156,7 +159,13 @@ end
 # The object is in t0 and the index, extended, in t1. Leaves the element in t3.
 macro loadElementWithThreads(slow)
     loadButterflyWithThreads(Int32Shape, slow)
-    biaeq t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t3], slow
+    if ARM64
+        loadi -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t3], t6
+        biaeq t1, t6, slow
+        dependOn(t6, t3)
+    else
+        biaeq t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t3], slow
+    end
     loadq [t3, t1, 8], t3
     bineq t5, DoubleShape - Int32Shape, .boxed
     fq2d t3, ft0

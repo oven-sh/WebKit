@@ -705,6 +705,8 @@ Integer AccessEmitter::placeOfPropertyOrElse(Pointer record, bool seesScriptBind
     } else
         branchUnless(equal(structureID, Word32(m_out.load32(filedStructureID))), miss);
 
+    // As in loadValueAtLocationOfGlobalBinding().
+    emitter<BarrierEmitter>().fenceLoads();
     return Integer(m_out.load64(m_out.address(records, record.value(), OBJECT_OFFSETOF(GlobalBinding, location))));
 }
 
@@ -718,6 +720,7 @@ Pointer AccessEmitter::addressOfPlace(Integer place, Integer storage)
 Pointer AccessEmitter::propertyAddressOrElse(Pointer record, bool seesScriptBindings, LBasicBlock miss)
 {
     Integer place = placeOfPropertyOrElse(record, seesScriptBindings, miss);
+    emitter<BarrierEmitter>().fenceLoads();
     return addressOfPlace(place, Integer(loadField<Pointer>(globalObject(), m_heaps.JSObject_butterfly).value()));
 }
 
@@ -744,8 +747,7 @@ void AccessEmitter::generateGetGlobalBinding(const ValueContext& value)
     if (isForTypeOf)
         flags.add(GlobalBindingFlags::IsForTypeOf);
 
-    // Only the stub orders its loads.
-    if (!m_generator.takesOpenForm(value) || (isARM64() && m_program.usesThreads)) {
+    if (!m_generator.takesOpenForm(value)) {
         NumberedImmediate binding { m_mentions.globalBinding(key, flags) };
         if (emitter<OperatorEmitter>().leaveOperandToInstanceOf(value, seesScriptBindings ? InstanceOfOperand::NameSeenByScripts : InstanceOfOperand::NameOfGlobalObject, binding)) {
             define(value, undefined());

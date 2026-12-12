@@ -29,6 +29,7 @@
 #include "JSCellButterfly.h"
 #include "JSObject.h"
 #include "MarkedSpace.h"
+#include "OrderingAssembler.h"
 #include "Structure.h"
 #include <algorithm>
 #include <array>
@@ -489,7 +490,7 @@ void generatePrivateGet(StubAssembler& jit)
         jit.addPtr(TrustedImm32(bytesOfRecord), records);
         isFirst.link(&jit);
         if (jit.options().usesThreads)
-            jit.loadFence();
+            Ordering::fenceLoads(jit);
 
         jit.load32(slotOfButterfly(records, ClassToken::LocationOfBrand), location);
         Jump needsNoBrand = jit.branchTest32(CCallHelpers::Zero, location);
@@ -700,7 +701,7 @@ PreludeExit emitPrivateSetPrelude(StubAssembler& jit)
         jit.addPtr(TrustedImm32(bytesOfRecord), records);
         isFirst.link(&jit);
         if (jit.options().usesThreads)
-            jit.loadFence();
+            Ordering::fenceLoads(jit);
 
         jit.load32(slotOfButterfly(records, ClassToken::LocationOfBrand), location);
         Jump needsNoBrand = jit.branchTest32(CCallHelpers::Zero, location);
@@ -870,8 +871,9 @@ PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
         }
         isNotKnown.append(jit.branch32(CCallHelpers::NotEqual, place, slotOfDefinition(ClassToken::NumberOfStructureBefore)));
         isFound.link(&jit);
+        // Another thread may have just filled it.
         if (jit.options().usesThreads)
-            CellLockAssembler::acquireFence(jit);
+            Ordering::makeDependent32(jit, definition, slotOfDefinition(ClassToken::NumberOfStructureBefore));
     };
     auto checkBrand = [&](JumpList& isOfOtherEvaluation) {
         jit.load16SignedExtendTo32(slotOfDefinition(ClassToken::Places, 1), place);

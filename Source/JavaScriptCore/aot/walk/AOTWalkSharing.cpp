@@ -1600,13 +1600,6 @@ static LocationMasks whatBurstHoists(const Walker& walker, BlockID inputHead, co
             return std::ranges::any_of(index.block(member).values(), [&](BodyValue value) { return opcodes.contains(value.opcode()); });
         });
     };
-    // Without owners, the few turns that put a heap in order would share the lock only for the next push to take it back.
-    auto readsPushOrPop = [&](uint32_t number) {
-        ValueID id(number);
-        return !index.isParameter(id) && index.opcodeOf(id) == Opcode::PropGet && (index.value(id).key() == walker.program().keyOf(BuiltinNames::push) || index.value(id).key() == walker.program().keyOf(BuiltinNames::pop));
-    };
-    if (!Ownership::isOn() && !turnsHoldAnyOf({ Opcode::Increment, Opcode::Decrement, Opcode::IteratorResume }) && std::ranges::any_of(std::views::iota(0u, index.numberOfValues()), readsPushOrPop))
-        return { };
 
     LocationMasks hoistable = differenceOfSharedLocations(loop.touched.restrictedTo(heapsOfSharedNames | heapsOfSharedViews(walker) | AbstractHeapSet { AbstractHeap::NamedProperties }), loop.stored);
     if (loop.touched.containsAny(heapsOfSharedLists))

@@ -837,6 +837,19 @@ ScopeFork SlotEmitter::storeIntoFilledSlot(CellPointer cell, const PlacedSlot& s
     return fork;
 }
 
+void SlotEmitter::releaseToSlotInCell(CellPointer cell, const PlacedSlot& slot, const MemoryLocation& location, Operand operand, const Type& storedType)
+{
+    const SlotTraits& traits = traitsOf(slot.representation);
+    const bool isInGPR = traits.valueKind != SlotValueKind::Float && traits.valueKind != SlotValueKind::Double;
+    if (!isInGPR || traits.width < sizeof(uint32_t) || storeLooksAtType(slot.representation)) {
+        emitter<BarrierEmitter>().fenceStores();
+        return storeSlot(cell, slot, location, operand, nullptr, storedType);
+    }
+    RELEASE_ASSERT(operand.representation == Typed::representationOf(slot.representation));
+    const bool isCut = traits.width < sizeof(uint64_t) && operand.value->type() == Machine::Int64;
+    emitter<BarrierEmitter>().storeRelease(isCut ? m_out.castToInt32(operand.value) : operand.value, addressOf(cell, slot, location));
+}
+
 void SlotEmitter::storeIfExtensionHolds(CellPointer cell, const PlacedSlot& slot, const MemoryLocation& location, Operand operand, const PlacedSlot& extensionWord)
 {
     RELEASE_ASSERT(slot.isOutOfLine());

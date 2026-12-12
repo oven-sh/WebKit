@@ -14,6 +14,7 @@
 #include "AOTStubRegisters.h"
 #include "CellState.h"
 #include "JSString.h"
+#include "OrderingAssembler.h"
 #include <algorithm>
 #include <bit>
 #include <wtf/text/StringImpl.h>
@@ -206,7 +207,7 @@ void searchForAtom(StubAssembler& jit, const AtomSearch& search, JumpList& isFou
     jit.or32(TrustedImm32(flagInTypeAndFlags), typeAndFlags);
     Jump cellDoesNotSay = jit.branch32(CCallHelpers::NotEqual, typeAndFlags, TrustedImm32(typeAndFlagsOfAtom));
     if (jit.options().usesThreads)
-        jit.loadFence();
+        Ordering::makeDependent32(jit, element, typeAndFlags);
     isFound.append(jit.branchPtr(CCallHelpers::Equal, Address(element, JSString::offsetOfValue()), search.atom));
     isNoCell.link(&jit);
     Label passOver = jit.label();

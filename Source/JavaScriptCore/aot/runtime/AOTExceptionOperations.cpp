@@ -136,6 +136,11 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPollBeforeEntering, void, (Instance* instan
     OPERATION_RETURN(scope);
 }
 
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReviewOwnership, void, (void* instance))
+{
+    Ownership::review(static_cast<Instance*>(instance));
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryHoldListForBurst, size_t, (Instance* instance, JSCell* list, uint32_t slot, uint32_t request))
 {
     Ownership::s_wordsOfThread = &instance->ownership;

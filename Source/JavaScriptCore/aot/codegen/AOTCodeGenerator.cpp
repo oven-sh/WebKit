@@ -1722,7 +1722,7 @@ void CodeGenerator::findRowGuards()
                 continue;
             if (meetsThreads(id) || guard->checkBlocks.containsIf(meetsThreads)) [[unlikely]] {
                 const Bursts::Part* part = BurstEmitter::partOf(code(), code().at(guard->checkBlocks.last()).terminator.conditionOperand());
-                if (!Ownership::isOn() || !part || !part->slotTaken || !part->listMayGrow || part->slotsOfOtherLists)
+                if (!part || !part->slotTaken || (Bursts::loadsOfTurnStayInOrder && !part->listMayGrow) || part->slotsOfOtherLists)
                     continue;
                 guard->slotHeld = part->slotTaken;
             }
