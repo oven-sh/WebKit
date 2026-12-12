@@ -627,6 +627,28 @@ static TypeID typedArrayByNameForGuesses(Walker& walker, const BodyValue& read)
     return expectedTypedArray(walker.types(), stored->value);
 }
 
+static bool haveNoObjectInCommon(Walker& walker, TypeID some, TypeID others)
+{
+    TypeArena& types = walker.types();
+    if (!types.at(some).hasOnlyClassObjects() || !types.at(others).hasOnlyClassObjects())
+        return false;
+    if (!types.overlap(some, others))
+        return true;
+    TypeID list = types.builtinClass(BuiltinClasses::Array);
+    if (!types.isSubset(some, list) || !types.isSubset(others, list))
+        return false;
+    TypingContext expecting { walker.program(), types, walker.positionsKnowingNothing(), TypeLevel::Expected };
+    std::array<TypeID, 2> elements { typeOfContentsRead(expecting, some, ContentsSlot::Element), typeOfContentsRead(expecting, others, ContentsSlot::Element) };
+    for (TypeID& element : elements) {
+        if (types.isUninformative(element) || !types.at(element).hasObjects())
+            return false;
+        element = types.withOnlyObjects(element);
+        if (!types.at(element).hasOnlyClassObjects())
+            return false;
+    }
+    return !types.overlap(elements[0], elements[1]);
+}
+
 static DetailedExpectation classesStoredInsteadOfInferred(Walker& walker, const BodyValue& read, TypeID receiver, DetailedExpectation inferred)
 {
     TypeArena& types = walker.types();
@@ -646,7 +668,7 @@ static DetailedExpectation classesStoredInsteadOfInferred(Walker& walker, const 
     if (types.isUninformative(held) || !types.at(held).hasObjects())
         return inferred;
     TypeID stored = types.withOnlyObjects(held);
-    if (!types.at(stored).hasOnlyClassObjects() || types.overlap(stored, stated))
+    if (!haveNoObjectInCommon(walker, stored, stated))
         return inferred;
     return { types.withPrimitives(stored, static_cast<uint16_t>(types.at(inferred.type).primitives & Primitive::UndefinedOrNull)), inferred.isDeclared, true };
 }
@@ -5395,7 +5417,7 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
             if (!types.isUninformative(ofValue.type) && types.at(ofValue.type).hasObjects()) {
                 TypeID come = types.withOnlyObjects(ofValue.type);
                 TypeID stated = types.withOnlyObjects(expectation.type);
-                if (types.at(come).hasOnlyClassObjects() && types.at(stated).hasOnlyClassObjects() && !types.overlap(come, stated))
+                if (haveNoObjectInCommon(walker, come, stated))
                     expectation = { types.withPrimitives(come, static_cast<uint16_t>(types.at(expectation.type).primitives & Primitive::UndefinedOrNull)), ofValue.isDeclared, ofValue.isHeld };
             }
         }
