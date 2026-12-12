@@ -1757,6 +1757,7 @@ public:
     ValuesPassed passNames(FunctionID callee, FunctionID caller, uint32_t call);
     bool onlyStoresParameter(FunctionID callee, uint32_t position) const;
     void joinValuesPassed(FunctionID callee);
+    bool fillParametersWhoseValuesStayApart();
     PropertyKeyID findNamePassedAt(FunctionID caller, uint32_t call, uint32_t position) const;
     FlowNodeID findNodePassedAt(FunctionID callee, FunctionID caller, uint32_t call, uint32_t position) const;
     bool passesOnItsParameters(FunctionID, const StoreUnderParameter&, uint32_t call) const;
@@ -3058,6 +3059,8 @@ private:
         HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> known;
         CallsPassingNames calls;
         bool valuesAreJoined { false };
+        bool someValueStaysApart { false };
+        bool parametersAreFilled { false };
     };
     HashMap<uint32_t, std::unique_ptr<NamesPassed>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_namesPassed WTF_GUARDED_BY_LOCK(m_lockOfCallsInSight);
     mutable HashMap<uint32_t, std::unique_ptr<ClosuresInBody>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_closuresInBodies WTF_GUARDED_BY_LOCK(m_lockOfCallsInSight);

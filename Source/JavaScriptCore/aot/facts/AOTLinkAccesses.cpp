@@ -2340,6 +2340,27 @@ void LinkFlow::joinValuesPassed(FunctionID callee)
     }
 }
 
+bool LinkFlow::fillParametersWhoseValuesStayApart()
+{
+    Vector<uint32_t> callees;
+    {
+        Locker locker { m_lockOfCallsInSight };
+        for (auto& [callee, passed] : m_namesPassed) {
+            if (passed->someValueStaysApart && !passed->valuesAreJoined && !std::exchange(passed->parametersAreFilled, true))
+                callees.append(callee);
+        }
+    }
+    std::ranges::sort(callees);
+    for (uint32_t index : callees) {
+        FunctionID callee(index);
+        for (const StoreUnderParameter& store : storesUnderParametersOf(callee)) {
+            if (store.valueIsOnlyStored)
+                arrive(parameter(callee, program.at(callee).firstParameterIndex() + *store.valuePosition), LinkType::anything());
+        }
+    }
+    return !callees.isEmpty();
+}
+
 LinkFlow::ValuesPassed LinkFlow::passNames(FunctionID callee, FunctionID caller, uint32_t call)
 {
     const StoresUnderParameters& stores = storesUnderParametersOf(callee);
@@ -2357,8 +2378,10 @@ LinkFlow::ValuesPassed LinkFlow::passNames(FunctionID callee, FunctionID caller,
         NamesPassed& passed = *m_namesPassed.ensure(callee.index(), [] { return makeUniqueWithoutFastMallocCheck<NamesPassed>(); }).iterator->value;
         if (passed.calls.someNameIsUnknown)
             return ValuesPassed::JoinAtParameters;
-        if (answerIsDropped && !passed.valuesAreJoined)
+        if (answerIsDropped && !passed.valuesAreJoined) {
             valuesPassed = ValuesPassed::StayApart;
+            passed.someValueStaysApart = true;
+        }
         if (!isKnown)
             passed.calls.someNameIsUnknown = true;
         else if (!passed.known.add(static_cast<uint64_t>(caller.index()) << 32 | call).isNewEntry)

@@ -16,6 +16,7 @@ function f0 name="main" module=m0 kind=Module results=[{type=anything}] {
     v5 = PropGet v1 key="registered"
     v6 = Integer integer=1
     v7 = Call v5, -, v6 calleeName="registered"
+    v8 = PropGet v1 key="marked"
     Return
 }
 function f1 name="registered" module=m0 length=1 parameters=[{type=anything}] results=[{type=anything}] {

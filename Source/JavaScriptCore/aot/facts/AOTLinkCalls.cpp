@@ -3635,8 +3635,8 @@ void CallInLinkCalls::enterByBinding(FunctionID callee)
     uint32_t firstPositional = function.firstParameterIndex();
     for (uint32_t parameter = 0; parameter < numberOfParameters; ++parameter) {
         if (valuesPassed == LinkFlow::ValuesPassed::StayApart && parameter >= firstPositional && m_flow.onlyStoresParameter(callee, parameter - firstPositional))
-            m_flow.arrive(m_flow.parameter(callee, parameter), LinkType::anything());
-        else if (parameter < m_call.numberOfArguments)
+            continue;
+        if (parameter < m_call.numberOfArguments)
             passOn(valuesAtNode(m_summary.arguments[m_call.firstArgument + parameter]), callee, parameter);
         else
             m_flow.arrive(m_flow.parameter(callee, parameter), LinkType::anything());
@@ -3793,10 +3793,8 @@ CallInLinkCalls::Entry CallInLinkCalls::passTo(FunctionID callee, const Passed& 
                 m_flow.arrive(to, LinkType::anything());
                 break;
             }
-            if (valuesPassed == LinkFlow::ValuesPassed::StayApart && m_flow.onlyStoresParameter(callee, position)) {
-                m_flow.arrive(to, LinkType::anything());
+            if (valuesPassed == LinkFlow::ValuesPassed::StayApart && m_flow.onlyStoresParameter(callee, position))
                 break;
-            }
             if (position < passed.arguments.size()) {
                 passOn(passed.arguments[position], callee, parameter);
                 break;
