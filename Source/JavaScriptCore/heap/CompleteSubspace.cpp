@@ -144,6 +144,12 @@ void* CompleteSubspace::allocateSlow(VM& vm, size_t size, GCDeferralContext* def
     if (!result && failureMode == AllocationFailureMode::Assert) [[unlikely]] {
         while (!result && vm.heap.tryUseReserveOfExhaustedCage(alignedMemoryAllocator()))
             result = tryAllocateSlow(vm, size, deferralContext);
+        if (!result) {
+            if (Allocator allocator = allocatorForNonInline(size, AllocatorForMode::EnsureAllocator))
+                result = allocator.allocate(vm.heap, allocator.cellSize(), deferralContext, failureMode);
+            else
+                result = MarkedBlockCage::tryAllocateAgain([&] { return tryAllocatePreciseWithoutCollecting(size); });
+        }
     }
     if (!result) [[unlikely]] {
         if (failureMode == AllocationFailureMode::Assert)
@@ -176,24 +182,34 @@ void* CompleteSubspace::tryAllocateSlow(VM& vm, size_t size, GCDeferralContext* 
             return nullptr;
     }
 
-    size = WTF::roundUpToMultipleOf<MarkedSpace::sizeStep>(size);
 #if USE(BUN_JSC_ADDITIONS)
     if (!m_space.tryMakeRoomForPreciseAllocation()) [[unlikely]]
         return nullptr;
 #endif
-    PreciseAllocation* allocation = PreciseAllocation::tryCreate(vm.heap, size, this, m_space.m_preciseAllocations.size());
-    if (!allocation) [[unlikely]] {
+    void* result = tryAllocatePreciseWithoutCollecting(size);
+    if (!result) [[unlikely]] {
         if (MarkedBlockCage::isRequired() && !vm.heap.isOutsideCage(alignedMemoryAllocator()))
             vm.heap.cage().didFindNoRoom(vm, MarkedBlockCage::ExhaustedHeap::Cells);
         if (vm.heap.tryCollectForExhaustedCage(deferralContext, alignedMemoryAllocator()))
-            allocation = PreciseAllocation::tryCreate(vm.heap, size, this, m_space.m_preciseAllocations.size());
+            result = tryAllocatePreciseWithoutCollecting(size);
     }
+    return result;
+}
+
+void* CompleteSubspace::tryAllocatePreciseWithoutCollecting(size_t size)
+{
+    JSC::Heap& heap = m_space.heap();
+#if USE(BUN_JSC_ADDITIONS)
+    if (!m_space.tryMakeRoomForPreciseAllocation()) [[unlikely]]
+        return nullptr;
+#endif
+    PreciseAllocation* allocation = PreciseAllocation::tryCreate(heap, WTF::roundUpToMultipleOf<MarkedSpace::sizeStep>(size), this, m_space.m_preciseAllocations.size());
     if (!allocation)
         return nullptr;
-    
+
     m_preciseAllocations.append(allocation);
     m_space.registerPreciseAllocation(allocation, /* isNewAllocation */ true);
-    vm.mutatorFence();
+    heap.vm().mutatorFence();
     return allocation->cell();
 }
 

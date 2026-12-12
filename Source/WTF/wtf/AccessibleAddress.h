@@ -39,6 +39,10 @@ inline uintptr_t highestAccessibleAddress()
     return g_wtfConfig.highestAccessibleAddress;
 }
 
+#if OS(LINUX)
+WTF_EXPORT_PRIVATE bool stackEndsWhereUserSpaceEnds();
+#endif
+
 }
 
 using WTF::lowestAccessibleAddress;

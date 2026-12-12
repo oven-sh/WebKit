@@ -152,6 +152,8 @@ template<bool isSetter> static ALWAYS_INLINE EncodedJSValue accessorHalfBeforeLo
         if (const FieldData* field = compiled->fieldNamed(compiled->state(), uid)) {
             if (field->isPrivate() || (!field->isAccessor() && compiled->isInSlot(*field)))
                 return isNoGetter;
+            if (field->flags & fieldMayExistWithoutStorage && compiled->isInKeyOrder(compiled->state(), *field))
+                return isNoGetter;
             if (field->isAccessor())
                 return getterOf(compiled->readInline(*field));
         }

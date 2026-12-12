@@ -127,6 +127,16 @@ void HeapSnapshotBuilder::analyzeNode(JSCell* cell)
     m_snapshot->appendNode(HeapSnapshotNode(cell, m_profiler.takeNextObjectIdentifier()));
 }
 
+void HeapSnapshotBuilder::appendEdge(HeapSnapshotEdge&& edge)
+{
+    if (m_hasTooManyEdges)
+        return;
+    if (!m_edges.tryAppend(WTF::move(edge))) [[unlikely]] {
+        m_hasTooManyEdges = true;
+        m_edges.clear();
+    }
+}
+
 void HeapSnapshotBuilder::analyzeEdge(JSCell* from, JSCell* to, RootMarkReason rootMarkReason)
 {
     ASSERT(m_profiler.activeHeapAnalyzer() == this);
@@ -149,7 +159,7 @@ void HeapSnapshotBuilder::analyzeEdge(JSCell* from, JSCell* to, RootMarkReason r
         }).iterator->value.markReason = rootMarkReason;
     }
 
-    m_edges.append(HeapSnapshotEdge(from, to));
+    appendEdge(HeapSnapshotEdge(from, to));
 }
 
 void HeapSnapshotBuilder::analyzePropertyNameEdge(JSCell* from, JSCell* to, UniquedStringImpl* propertyName)
@@ -159,7 +169,7 @@ void HeapSnapshotBuilder::analyzePropertyNameEdge(JSCell* from, JSCell* to, Uniq
 
     Locker locker { m_buildingEdgeMutex };
 
-    m_edges.append(HeapSnapshotEdge(from, to, EdgeType::Property, propertyName));
+    appendEdge(HeapSnapshotEdge(from, to, EdgeType::Property, propertyName));
 }
 
 void HeapSnapshotBuilder::analyzeVariableNameEdge(JSCell* from, JSCell* to, UniquedStringImpl* variableName)
@@ -169,7 +179,7 @@ void HeapSnapshotBuilder::analyzeVariableNameEdge(JSCell* from, JSCell* to, Uniq
 
     Locker locker { m_buildingEdgeMutex };
 
-    m_edges.append(HeapSnapshotEdge(from, to, EdgeType::Variable, variableName));
+    appendEdge(HeapSnapshotEdge(from, to, EdgeType::Variable, variableName));
 }
 
 void HeapSnapshotBuilder::analyzeIndexEdge(JSCell* from, JSCell* to, uint32_t index)
@@ -179,7 +189,7 @@ void HeapSnapshotBuilder::analyzeIndexEdge(JSCell* from, JSCell* to, uint32_t in
 
     Locker locker { m_buildingEdgeMutex };
 
-    m_edges.append(HeapSnapshotEdge(from, to, index));
+    appendEdge(HeapSnapshotEdge(from, to, index));
 }
 
 void HeapSnapshotBuilder::setOpaqueRootReachabilityReasonForCell(JSCell* cell, ASCIILiteral reason)
@@ -371,10 +381,14 @@ NEVER_INLINE void HeapSnapshotBuilder::dumpToStream(PrintStream& out, KeepEdges 
     JSC_REMOVABLE_DEFINITION(Profilers, &HeapSnapshotBuilder::dumpToStream);
     ASSERT(!m_hasConsumedEdges);
 
+    m_hasOverflowed = m_hasTooManyEdges;
+    if (m_hasOverflowed) {
+        out.print("Overflowed, aborting.");
+        return;
+    }
+
     VM& vm = m_profiler.vm();
     DeferGCForAWhile deferGC(vm);
-
-    m_hasOverflowed = false;
 
     // Build a node to identifier map of allowed nodes to use when serializing edges.
     HashMap<JSCell*, NodeIdentifier> allowedNodeIdentifiers;

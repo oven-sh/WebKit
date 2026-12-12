@@ -66,6 +66,12 @@ public:
     bool isRetained() const { return m_isRetained || m_isHeldByLoader; }
     void retain() { m_isRetained = true; }
     using AbstractModuleRecord::forgetCachedResolutions;
+    void forgetRequests()
+    {
+        AbstractModuleRecord::forgetRequests();
+        m_compiledRequests.clear();
+        m_nextCompiledRequest = 0;
+    }
     void setIsHeldByLoader(bool isHeldByLoader) { m_isHeldByLoader = isHeldByLoader; }
 
     unsigned innerModuleEvaluation(JSGlobalObject*, ModuleEvaluationStack&, unsigned index, int64_t referrerAsyncOrder, JSPromise* dynamicImportPromise);

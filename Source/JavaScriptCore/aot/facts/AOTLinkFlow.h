@@ -920,6 +920,7 @@ public:
         Vector<FunctionID, 1> surrogates;
         Result result { Result::IsOther };
         uint32_t returnedParameter { 0 };
+        bool returnsParameterNoStepTakes { false };
         bool linksOperands { false };
         bool isOne { false };
     };

@@ -62,6 +62,7 @@ private:
     // These slow paths are concerned with large allocations and allocator creation.
     JS_EXPORT_PRIVATE void* allocateSlow(VM&, size_t, GCDeferralContext*, AllocationFailureMode);
     void* tryAllocateSlow(VM&, size_t, GCDeferralContext*);
+    void* tryAllocatePreciseWithoutCollecting(size_t);
     
     std::array<Allocator, MarkedSpace::numSizeClasses> m_allocatorForSizeStep;
     Vector<std::unique_ptr<BlockDirectory>> m_directories;
