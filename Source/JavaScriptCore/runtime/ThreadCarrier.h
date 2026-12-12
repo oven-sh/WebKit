@@ -422,7 +422,7 @@ private:
 
     static constexpr unsigned wakesBetweenOffers = 8;
     class ParkedFrames;
-    bool tryPassStackOn(ThreadFiber& current, ThreadFiber& next);
+    bool tryPassStackOn(ThreadFiber& current, ThreadFiber& next, bool willBeReleased);
     void* attachFrames(ThreadFiber&);
     void detachFrames(ThreadFiber&, size_t);
     bool tryLendStack(ThreadFiber&);
@@ -533,6 +533,8 @@ private:
     // Whether it has taken the Threads of a joiner, and whether it has asked another carrier to take its own.
     bool m_isHelping { false };
     bool m_hasInvited { false };
+    // Within beginWait(), until anything has been done that the client could notice.
+    bool m_hasJustLookedAtHost { false };
     bool m_wasLastBatchShort { false };
     MonotonicTime m_startOfBatch;
     uint8_t m_spinsToSkip { 0 };

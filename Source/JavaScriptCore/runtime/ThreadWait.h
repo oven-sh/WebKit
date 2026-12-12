@@ -48,8 +48,10 @@ struct alignas(16) ThreadWait {
     uint64_t movesOfEntriesInCollections;
     unsigned numberOfMovableCalls;
     bool hasRegExpStatics;
-    // Once the frames have left their stack.
+    // The frames are looked at once at most while it is parked, and before they leave their stack.
+    bool knowsFreedom;
     bool mayChangeVM;
+    bool mayChangeAddress;
     // For the continuation. Otherwise there is an exception, but a Thread that was woken can find that of a termination too.
     bool wasWoken;
 #if ENABLE(EXCEPTION_SCOPE_VERIFICATION)

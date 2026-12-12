@@ -46,17 +46,28 @@ public:
         bool mayChangeVM { false };
         bool mayChangeAddress { false };
     };
-    Freedom freedom() const;
+    Freedom freedom() const
+    {
+        ThreadWait& wait = this->wait();
+        if (!std::exchange(wait.knowsFreedom, true)) {
+            Freedom found = findFreedom();
+            wait.mayChangeVM = found.mayChangeVM;
+            wait.mayChangeAddress = found.mayChangeAddress;
+        }
+        return { wait.mayChangeVM, wait.mayChangeAddress };
+    }
     void changeVM(ThreadCarrier&) const;
     void leaveCaller() const;
 
 private:
+    Freedom findFreedom() const;
+
     ThreadFiber& m_fiber;
     uint8_t* m_begin;
     ptrdiff_t m_distance;
 };
 
-ALWAYS_INLINE auto ThreadCarrier::ParkedFrames::freedom() const -> Freedom
+auto ThreadCarrier::ParkedFrames::findFreedom() const -> Freedom
 {
 #if HAVE(JS_THREAD_MIGRATION)
     // Only tryCallCompiledFunction() uses m_entryScope, and there is nothing but runFibers() below that.
@@ -201,19 +212,17 @@ void ThreadCarrier::ParkedFrames::changeVM([[maybe_unused]] ThreadCarrier& carri
 // To another stack.
 
 // For a fiber without a stack. putFramesInPlace() does the copying.
-bool ThreadCarrier::tryPassStackOn(ThreadFiber& current, ThreadFiber& next)
+bool ThreadCarrier::tryPassStackOn(ThreadFiber& current, ThreadFiber& next, bool willBeReleased)
 {
     // A few fibers take turns faster on stacks of their own. Copying this much takes as long as a page fault.
     constexpr size_t mostBytes = 8 * KB;
-    if (!m_pool.m_movesThreads || m_currentStack->numberOfFibers > 1 || (m_fibers.size() <= 4 && !m_released.credit && !Options::jsThreadsMoveAtEveryWait()))
+    if (!m_pool.m_movesThreads || m_currentStack->numberOfFibers > 1 || (m_fibers.size() <= 4 && !m_released.credit && !willBeReleased && !Options::jsThreadsMoveAtEveryWait()))
         return false;
     ParkedFrames frames { current };
     if (frames.size() > mostBytes)
         return false;
-    auto freedom = frames.freedom();
-    if (!freedom.mayChangeAddress)
+    if (!frames.freedom().mayChangeAddress)
         return false;
-    frames.wait().mayChangeVM = freedom.mayChangeVM;
     frames.leaveCaller();
     current.sizeOfDetachedFrames = frames.size();
     next.stack = std::exchange(current.stack, nullptr);
@@ -385,7 +394,7 @@ bool ThreadCarrier::tryLetGoOf(ThreadFiber& fiber)
     JSThread* thread = frames.wait().thread;
     if (thread->m_staysOnVM || frames.wait().stateOfLibrary.isCell() || m_promises.hasAnyOf(thread))
         return false;
-    auto freedom = fiber.stack ? frames.freedom() : ParkedFrames::Freedom { frames.wait().mayChangeVM, true };
+    auto freedom = frames.freedom();
     if (!freedom.mayChangeVM)
         return false;
 #if ENABLE(AOT)
@@ -393,7 +402,6 @@ bool ThreadCarrier::tryLetGoOf(ThreadFiber& fiber)
 #endif
     if (fiber.stack) {
         if (freedom.mayChangeAddress) {
-            frames.wait().mayChangeVM = true;
             frames.leaveCaller();
             detachFrames(fiber, frames.size());
         } else if (!tryLendStack(fiber))
@@ -450,6 +458,7 @@ void ThreadCarrier::adopt(ThreadFiber& fiber)
     ParkedFrames frames { fiber };
     if (frames.wait().entryScope != m_entryScope) {
         ++m_counts.moves;
+        m_hasJustLookedAtHost = false;
         m_client->willRunThread(*m_vm);
         frames.changeVM(*this);
         WTF::atomicStore(&fiber.carrier, this);

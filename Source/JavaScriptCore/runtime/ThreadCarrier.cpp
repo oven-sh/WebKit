@@ -414,6 +414,7 @@ ALWAYS_INLINE bool ThreadCarrier::tryPrepareStack(ThreadFiber& fiber)
 
 NEVER_INLINE void ThreadCarrier::didFindNoStack(ThreadFiber& fiber)
 {
+    m_hasJustLookedAtHost = false;
     // One that has started, or that the client has requested, has nowhere to throw an error.
     if (fiber.stack || fiber.wait || fiber.job != Job::CallFunction || fiber.threadOfJob->m_usesEventLoop || fiber.threadOfJob->m_staysOnVM) {
         m_waitingForMemory.append(&fiber);
@@ -1057,7 +1058,7 @@ NEVER_INLINE void ThreadCarrier::updatePrivacy()
 // The one that is returned may run for long, so the others are put where any carrier can get them.
 NEVER_INLINE ThreadFiber* ThreadCarrier::takeReadyWhileSharing()
 {
-    if (m_pool.m_keepsThreadsApart && m_current && m_member->thread) {
+    if (!m_hasJustLookedAtHost && m_pool.m_keepsThreadsApart && m_current && m_member->thread) {
         lookAtHost();
         if (m_member->thread->m_staysOnVM)
             willLeaveFiberThatStays();
@@ -1301,6 +1302,7 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
         if (m_isPrivate) [[unlikely]]
             updatePrivacy();
         if (m_requests.load() || m_requestsToResume.load()) [[unlikely]] {
+            m_hasJustLookedAtHost = false;
             if (ThreadFiber* fiber = handleRequests(); fiber ? tryPrepareStack(*fiber) : m_isEnding)
                 return fiber;
         }
@@ -1311,6 +1313,7 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
                 continue;
             return fiber;
         }
+        m_hasJustLookedAtHost = false;
         if (!isRoot()) {
             if (ThreadFiber* fiber = findNewThread() ?: stealOffer()) {
                 if (tryPrepareStack(*fiber)) [[likely]]
@@ -1653,15 +1656,18 @@ ALWAYS_INLINE auto ThreadCarrier::beginWait(ThreadFiber& fiber, ThreadWait& wait
     fiber.isOfferedToWaker |= Options::jsThreadsMoveAtEveryWait();
     fiber.isParked = true;
     m_takerOfCurrentFiber = nullptr;
+    wait.knowsFreedom = false;
     bool isReleased = m_pool.m_keepsThreadsApart && m_pool.m_movesThreads && !m_pool.m_hasSeveralRealms && !lookAtHost() && !hasRareState() && mayLeaveFromWait(fiber, wait);
     if (!isReleased)
         willLeaveFiberThatStays();
     else if (m_isPrivate && m_fibers.size() == 1)
         m_isPrivate = false;
+    m_hasJustLookedAtHost = isReleased;
     ThreadFiber* next = findNext();
+    bool hasLooked = std::exchange(m_hasJustLookedAtHost, false);
     if (next == &fiber && !m_takerOfCurrentFiber)
         return { };
-    if (lookAtHost() || hasRareState()) [[unlikely]] {
+    if ((!hasLooked && lookAtHost()) || hasRareState()) [[unlikely]] {
         willLeaveFiberThatStays();
         if (next != &fiber)
             switchThreads(*next);
@@ -1688,7 +1694,7 @@ ALWAYS_INLINE auto ThreadCarrier::beginWait(ThreadFiber& fiber, ThreadWait& wait
     fiber.wait = &wait;
     if (next != &fiber) [[likely]] {
         if (!next->stack)
-            tryPassStackOn(fiber, *next);
+            tryPassStackOn(fiber, *next, isReleased);
         Switch result = prepareToSwitchTo(*next);
         if (!m_released.credit && !isReleased)
             return result;
