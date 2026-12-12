@@ -69,38 +69,20 @@ public:
     static constexpr int domainOfPrimitiveCells = 3; // The cells that hold the bytes of small typed arrays.
 
     // For who cannot go on without the block. All of them end in the same way, here.
-    BINLINE static void* malloc(MimallocHeap which, size_t size) { return allocateIfNull(tryMalloc(which, size), which, size); }
-    BINLINE static void* zeroedMalloc(MimallocHeap which, size_t size) { return allocateIfNull(tryZeroedMalloc(which, size), which, size, 1, true); }
-    BINLINE static void* memalign(MimallocHeap which, size_t alignment, size_t size) { return allocateIfNull(tryMemalign(which, alignment, size), which, size, alignment); }
-    BINLINE static void* zeroedMemalign(MimallocHeap which, size_t alignment, size_t size) { return allocateIfNull(tryZeroedMemalign(which, alignment, size), which, size, alignment, true); }
-    BINLINE static void* realloc(MimallocHeap which, void* block, size_t size) { return reallocateIfNull(tryRealloc(which, block, size), which, block, size); }
-
-#if BOS(WINDOWS)
-    // Windows may refuse memory for a while, as when it grows the page file. These ask again before they crash.
-    BEXPORT BNO_INLINE static void* waitAndAllocate(MimallocHeap, size_t, size_t alignment, bool isZeroed);
-    BEXPORT BNO_INLINE static void* waitAndReallocate(MimallocHeap, void*, size_t);
-
-    BINLINE static void* allocateIfNull(void* block, MimallocHeap which, size_t size, size_t alignment = 1, bool isZeroed = false)
-    {
-        if (block) [[likely]]
-            return block;
-        return waitAndAllocate(which, size, alignment, isZeroed);
-    }
-
-    BINLINE static void* reallocateIfNull(void* block, MimallocHeap which, void* oldBlock, size_t size)
-    {
-        if (block) [[likely]]
-            return block;
-        return waitAndReallocate(which, oldBlock, size);
-    }
+#if BOS(WINDOWS) && !BUSE(HARDENED_MALLOC)
+    // Windows may refuse memory for a while, as when it grows the page file. These wait for it before they crash, so they need no test at their thousands of callers.
+    BINLINE static void* malloc(MimallocHeap, size_t size) { return mi_new(size); }
+    BINLINE static void* memalign(MimallocHeap, size_t alignment, size_t size) { return mi_new_aligned(size, alignment); }
+    BEXPORT BNO_INLINE static void* zeroedMalloc(MimallocHeap, size_t);
+    BEXPORT BNO_INLINE static void* zeroedMemalign(MimallocHeap, size_t alignment, size_t);
+    BEXPORT BNO_INLINE static void* realloc(MimallocHeap, void*, size_t);
 #else
-    BINLINE static void* allocateIfNull(void* block, MimallocHeap, size_t, size_t = 1, bool = false)
-    {
-        RELEASE_BASSERT(block);
-        return block;
-    }
-
-    BINLINE static void* reallocateIfNull(void* block, MimallocHeap, void*, size_t)
+    BINLINE static void* malloc(MimallocHeap which, size_t size) { return crashIfNull(tryMalloc(which, size)); }
+    BINLINE static void* zeroedMalloc(MimallocHeap which, size_t size) { return crashIfNull(tryZeroedMalloc(which, size)); }
+    BINLINE static void* memalign(MimallocHeap which, size_t alignment, size_t size) { return crashIfNull(tryMemalign(which, alignment, size)); }
+    BINLINE static void* zeroedMemalign(MimallocHeap which, size_t alignment, size_t size) { return crashIfNull(tryZeroedMemalign(which, alignment, size)); }
+    BINLINE static void* realloc(MimallocHeap which, void* block, size_t size) { return crashIfNull(tryRealloc(which, block, size)); }
+    BINLINE static void* crashIfNull(void* block)
     {
         RELEASE_BASSERT(block);
         return block;

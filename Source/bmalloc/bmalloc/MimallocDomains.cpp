@@ -1,6 +1,6 @@
 #include "MimallocDomains.h"
 
-#if BUSE(MIMALLOC) && BOS(WINDOWS)
+#if BUSE(MIMALLOC) && BOS(WINDOWS) && !BUSE(HARDENED_MALLOC)
 
 #include <chrono>
 #include <thread>
@@ -8,10 +8,10 @@
 namespace bmalloc {
 
 template<typename Functor>
-static void* waitAndTry(const Functor& tryAllocate)
+BINLINE static void* allocateOrCrash(const Functor& tryAllocate)
 {
-    void* block = nullptr;
-    for (unsigned attempt = 0; !block && attempt < 80; ++attempt) {
+    void* block = tryAllocate();
+    for (unsigned waits = 0; !block && waits < 80; ++waits) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         block = tryAllocate();
     }
@@ -19,19 +19,24 @@ static void* waitAndTry(const Functor& tryAllocate)
     return block;
 }
 
-void* MimallocDomains::waitAndAllocate(MimallocHeap which, size_t size, size_t alignment, bool isZeroed)
+void* MimallocDomains::zeroedMalloc(MimallocHeap which, size_t size)
 {
-    return waitAndTry([&] { return isZeroed ? tryZeroedMemalign(which, alignment, size) : tryMemalign(which, alignment, size); });
+    return allocateOrCrash([&] { return tryZeroedMalloc(which, size); });
 }
 
-void* MimallocDomains::waitAndReallocate(MimallocHeap which, void* block, size_t size)
+void* MimallocDomains::zeroedMemalign(MimallocHeap which, size_t alignment, size_t size)
 {
-    return waitAndTry([&] { return tryRealloc(which, block, size); });
+    return allocateOrCrash([&] { return tryZeroedMemalign(which, alignment, size); });
+}
+
+void* MimallocDomains::realloc(MimallocHeap which, void* block, size_t size)
+{
+    return allocateOrCrash([&] { return tryRealloc(which, block, size); });
 }
 
 } // namespace bmalloc
 
-#endif // BUSE(MIMALLOC) && BOS(WINDOWS)
+#endif // BUSE(MIMALLOC) && BOS(WINDOWS) && !BUSE(HARDENED_MALLOC)
 
 #if BUSE(HARDENED_MALLOC)
 
