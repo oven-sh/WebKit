@@ -61,7 +61,6 @@ namespace JSC {
 
 namespace CollectorInternal {
 static constexpr bool verbose = false;
-static constexpr Seconds longVisit = 200_us;
 } // namespace CollectorInternal
 
 namespace {
@@ -656,11 +655,7 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
 
     m_constraintSet->didStartMarking();
 
-<<<<<<< dbb84eaf78f
-    m_longestPauseOfCollection = 0_s;
-=======
     m_longestVisit = 0_s;
->>>>>>> 5256008bba8
     m_scheduler->beginCollection();
     if (Options::logGC()) [[unlikely]]
         m_scheduler->log();
@@ -891,17 +886,11 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 
         m_scheduler->didExecuteConstraints();
 
-<<<<<<< dbb84eaf78f
-        // A cell that takes longer to visit than a pause lasts, and that the mutator keeps storing to, would otherwise be visited
-        // over and over until the headroom is used up.
-        if (Options::runsCompiledImage() && !m_group)
-            m_earliestEndOfPause = m_stopTime + m_longestPauseOfCollection * 2;
-=======
         // A cell that takes longer to visit than a pause lasts would otherwise be visited over and over, until the headroom is
         // used up, if the mutator keeps storing to it.
         const Seconds longest = Seconds::fromMilliseconds(Options::maximumGCPauseExtensionMS());
-        m_earliestEndOfPause = MonotonicTime::now() + (m_longestVisit < longest ? std::min(m_longestVisit * 2, longest) : 0_s);
->>>>>>> 5256008bba8
+        if (!m_group)
+            m_earliestEndOfPause = MonotonicTime::now() + (m_longestVisit < longest ? std::min(m_longestVisit * 2, longest) : 0_s);
 
         if (Options::runsCompiledImage()) {
             Locker locker { m_markingMutex };
@@ -914,22 +903,14 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 
     dataLogIf(Options::logGC(), visitor.collectorMarkStack().size(), "+", mutatorMarkStacksSize() + visitor.mutatorMarkStack().size(), " ");
 
-    const MonotonicTime startOfDraining = MonotonicTime::now();
     const MonotonicTime deadline = std::max(m_scheduler->timeToResume(), m_earliestEndOfPause);
     {
         ParallelModeEnabler enabler(visitor);
-<<<<<<< dbb84eaf78f
         if (m_group)
             m_helpingThreads->drainInParallel(visitor, deadline);
         else
             visitor.drainInParallel(deadline);
-=======
-        visitor.drainInParallel(std::max(m_scheduler->timeToResume(), m_earliestEndOfPause));
->>>>>>> 5256008bba8
     }
-    // A pause that ends on time has met no such cell, and is no reason for the next to be longer.
-    if (MonotonicTime now = MonotonicTime::now(); now > std::max(deadline, startOfDraining) + CollectorInternal::longVisit)
-        m_longestPauseOfCollection = std::max(m_longestPauseOfCollection, now - m_stopTime);
 
     m_scheduler->synchronousDrainingDidStall();
 
@@ -1261,11 +1242,7 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
             // End sets the epilogue bit just before resuming into NotRunning, and nothing else sets it during a collection.
             RELEASE_ASSERT(heap().needCollectionEpilogue() == (m_currentPhase == CollectorPhase::End));
 
-            // This waits for each helper to be through with the cell that it is visiting.
-            MonotonicTime before = MonotonicTime::now();
             resumeThePeriphery(conn);
-            if (MonotonicTime now = MonotonicTime::now(); now > before + CollectorInternal::longVisit)
-                m_longestPauseOfCollection = std::max(m_longestPauseOfCollection, now - m_stopTime);
             if (conn == GCConductor::Collector)
                 heap().resumeTheMutator();
             else {

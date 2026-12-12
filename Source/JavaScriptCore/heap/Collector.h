@@ -429,15 +429,10 @@ private:
     UTF8CString m_signpostMessage;
     uint64_t m_signpostVersion { 0 };
 
-<<<<<<< dbb84eaf78f
-    Seconds m_longestPauseOfCollection;
+    Seconds m_longestVisit;
 
     // Only where a compiled program without threads has the Collector to itself.
     std::unique_ptr<CollectionPacer> m_pacer;
-=======
-    MonotonicTime m_earliestEndOfPause;
-    Seconds m_longestVisit;
->>>>>>> 5256008bba8
 };
 
 } // namespace JSC
