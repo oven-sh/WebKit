@@ -452,7 +452,7 @@ static bool isBehindTypeThatNeverArrives(TypeArena& types, const Code& code, con
     });
 }
 
-static bool nothingArrivesAtSomeParameter(const Function& function, std::span<const LinkedParameter> parameters)
+static bool functionNeverRuns(const Function& function, std::span<const LinkedParameter> parameters)
 {
     for (size_t place = 0; place < parameters.size(); ++place) {
         if (parameters[place].nothingArrives && function.entryParameterKind(place) == EntryParameter::Parameter)
@@ -461,7 +461,7 @@ static bool nothingArrivesAtSomeParameter(const Function& function, std::span<co
     return false;
 }
 
-static bool takesParameterAsOtherThanExpected(TypeArena& types, const Code& code, std::span<const LinkedParameter> parameters, uint32_t parametersTakenAsExpected, const Operation& operation)
+static bool contradictsExpectedParameterTypes(TypeArena& types, const Code& code, std::span<const LinkedParameter> parameters, uint32_t parametersTakenAsExpected, const Operation& operation)
 {
     return std::ranges::any_of(operation.operands(), [&](ValueID operand) {
         std::optional<size_t> place = operand ? placeOfEntryParameter(code, parameters, operand) : std::nullopt;
@@ -515,7 +515,7 @@ static String findOperationThatLinkHasNotCounted(const WalkInputs& inputs, TypeA
     const LinkTables& tables = inputs.facts.linked();
     const LinkedFunction& linked = tables.function(unit.function);
     std::span<const LinkedParameter> parameters = unit.role == CodeRole::Body ? tables.parametersOf(unit.function) : std::span<const LinkedParameter>();
-    if (nothingArrivesAtSomeParameter(inputs.program.at(unit.function), parameters))
+    if (functionNeverRuns(inputs.program.at(unit.function), parameters))
         return { };
     Effects counted = linked.effectsOnReturn();
     counted.merge(linked.effectsOnThrow());
@@ -541,7 +541,7 @@ static String findOperationThatLinkHasNotCounted(const WalkInputs& inputs, TypeA
         AbstractHeapSet written = heapsWrittenThroughTarget(inputs.program, types, code, parameters, operation);
         String part = findPartThatLinkHasNotCounted(code, operation, counted, written);
         ASCIILiteral summary = "Link's effects of the function"_s;
-        if (part.isNull() && given && code.at(operation.block()).frequency == BlockFrequency::Normal && !leftToCaller.run(operation) && !takesParameterAsOtherThanExpected(types, code, parameters, given->parametersTakenAsExpected, operation)) {
+        if (part.isNull() && given && code.at(operation.block()).frequency == BlockFrequency::Normal && !leftToCaller.run(operation) && !contradictsExpectedParameterTypes(types, code, parameters, given->parametersTakenAsExpected, operation)) {
             part = findPartThatLinkHasNotCounted(code, operation, countedGivenArguments, written);
             summary = "Link's effects of the function given its arguments"_s;
         }

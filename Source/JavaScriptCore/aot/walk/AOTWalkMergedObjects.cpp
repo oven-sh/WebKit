@@ -312,7 +312,8 @@ bool Walker::usesBoundHeaderParameters() const
         return value && !m_code.isConstant(value) && bound.get(value.index());
     };
     for (uint32_t index = 0; index < m_code.numberOfValues(); ++index) {
-        if (m_code.at(ValueID(index)).blockIndex != Operation::noBlock && std::ranges::any_of(m_code.at(ValueID(index)).operands(), isBound))
+        const Operation& operation = m_code.at(ValueID(index));
+        if (operation.blockIndex != Operation::noBlock && operation.opcode != Opcode::CheckProof && std::ranges::any_of(operation.operands(), isBound))
             return true;
     }
     for (uint32_t index = 0; index < m_code.numberOfEdges(); ++index) {
