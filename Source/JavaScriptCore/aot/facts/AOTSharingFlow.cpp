@@ -631,8 +631,9 @@ bool Flow::isConstantMember(Object object, Key key)
     BuiltinName name = builtinNameOf(key);
     if (!name)
         return false;
-    BuiltinID member = builtins.findOwnMember(holder, name);
-    return member ? isLockedInPlace(facts, member) : builtins.isClosedKey(holder, name);
+    if (BuiltinID member = builtins.findOwnMember(holder, name))
+        return isLockedInPlace(facts, member);
+    return builtins.isClosedKey(holder, name) && (builtins.isSymbolName(name) || !program.isSomeNameOpenedOn(builtins.canonicalID(holder)));
 }
 
 bool Flow::isSeenWritten(BuiltinID member) const
