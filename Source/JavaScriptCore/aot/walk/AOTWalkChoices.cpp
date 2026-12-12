@@ -787,6 +787,12 @@ static void nameStorageOfLiteralOfNumbersInChoices(Walker& walker, Draft& list)
             list.setLiteralStorage(ArrayLiteralStorage::ByElements);
         return;
     }
+    const BodyIndex& index = walker.currentBodyIndex();
+    bool isHandedOnByLoop = isOnlyHandedOn && !isMadeByCall && !index.isParameter(list.inputValueGiven) && index.loopOf(index.blockOf(list.inputValueGiven));
+    if (!areInt32 && !numbersAreWritten && !holdsNumbersInLoops && isHandedOnByLoop && elementsMayBeInt32(walker, list)) {
+        list.setLiteralStorage(ArrayLiteralStorage::ByElements);
+        return;
+    }
     if (!areInt32)
         list.setArrayStorage(ArrayStorage::Double);
     else if (isOnlyHandedOn || holdsNumbersInLoops || isMadeByCall)
