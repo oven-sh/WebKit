@@ -891,6 +891,8 @@ TypeID typeReadByNameOffObjectsOf(const Program& program, const LinkTables& link
     if (!plan && isAppended && program.at(layout).has(LayoutFlags::IsOfCreatedObject))
         return types.withPrimitives(types.withoutPrimitives(atDoors, Primitive::Absent), Primitive::Undefined);
     bool isNamedAbove = record && record->flags.contains(FieldFlags::IsMethod);
+    if (!plan && !isNamedAbove && cell.leavesOutWhatArrives)
+        return types.withPrimitives(types.withoutPrimitives(atDoors, Primitive::Absent), Primitive::Undefined);
     if (isNamedAbove || possibleChangesForbid(possibleChangesForTypedAccess(link, layout), TypedAccess::ReadsSlotThatMayBeEmpty))
         return { };
     if (nothingAnswersAboveObjectsOfForTypedAccess(program, link, layout, key))
