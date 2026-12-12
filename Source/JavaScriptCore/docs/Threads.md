@@ -900,6 +900,8 @@ This is not circular: up to the first race that breaks an assumption, Link's fac
 
 Link follows what the function of a `Thread` returns to `join()` and `asyncJoin()`, so a result keeps its proven types and its small layout. `Thread.current` is a second way to the same object. If the program reads it, or unseen code can run, every `Thread` escapes with its result (`threadsMayFindThemselves()`). The program counts as reading it once it loses sight of the global object, of `Thread` or of its prototype, or may ask a `Thread` for its constructor. So it does once it writes on `Thread` or asks it for a name that is not its own, since that may run an accessor.
 
+`Atomics` on a declared field with a written name expose that field and not its object: what the field holds escapes, and it may hold anything. Any other key or operand, and `waitAsync()`, let the object escape.
+
 ### Where it could be more precise
 
 - Unknown code is all or nothing, and so is local code. One use of an unknown value on a thread makes all that has escaped `Shared`, on the main thread too. One stream that two threads use does the same for all that threads hand to the library.
