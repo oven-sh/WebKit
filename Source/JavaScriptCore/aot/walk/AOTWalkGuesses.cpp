@@ -11469,7 +11469,7 @@ static TypeID methodsWithArgumentsInMemory(Walker& walker, const BodyValue& call
     return methods;
 }
 
-static TypeID expectedCallees(Walker& walker, const BodyValue& call)
+TypeID expectedCallees(Walker& walker, const BodyValue& call)
 {
     const BodyIndex& index = walker.currentBodyIndex();
     TypeArena& types = walker.types();
