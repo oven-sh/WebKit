@@ -28,6 +28,7 @@ class BlockDirectory;
 class HeapCell;
 class JSCell;
 class ReservedRangeHeap;
+class RetiredMemoryOfGroup;
 class VM;
 
 class MarkedBlockCage {
@@ -79,6 +80,9 @@ public:
 #if BUSE(HARDENED_MALLOC)
     // Memory for large cells that the VMs of a range share.
     static bool isInSharedReserve(const void*);
+    // Null without threads.
+    RetiredMemoryOfGroup* retiredMemoryOfGroup();
+    void didTakeRetiredMemory(size_t);
 #endif
 
     struct Indices {

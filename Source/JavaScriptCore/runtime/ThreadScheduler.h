@@ -72,6 +72,43 @@ private:
     Continuation m_continuation;
 };
 
+// A Thread stays alive for an answer from the event loop of another. None comes if that one joins it, or joins one that does.
+class AwaitedAnswer final : public ThreadSafeRefCounted<AwaitedAnswer> {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(AwaitedAnswer);
+public:
+    // Any thread may call these. The first is not used for the root VM. The second is called at most once.
+    using FindThread = Function<JSThread*()>;
+    using GiveUp = Function<void()>;
+    JS_EXPORT_PRIVATE static Ref<AwaitedAnswer> add(VM&, VM& vmOfAnswerer, FindThread&&, GiveUp&&);
+    JS_EXPORT_PRIVATE ~AwaitedAnswer();
+
+    bool isOver() const { return m_isOver.load(); }
+    // From any thread that has a reference. False if it was over.
+    JS_EXPORT_PRIVATE bool tryEnd();
+    static Vector<Ref<AwaitedAnswer>> allOf(ThreadMailbox&);
+
+    // Behind a read-modify-write, so that either this or add() sees the other. A join of the asker by asyncJoin() is not found.
+    static void willWaitInJoin(JSThread* joined)
+    {
+        if (s_numberInUse.load()) [[unlikely]]
+            giveUpThoseThatCannotCome(joined);
+    }
+
+private:
+    AwaitedAnswer(VM& vmOfAnswerer, FindThread&&, GiveUp&&);
+    static void giveUpThoseThatCannotCome(JSThread* joined);
+    void giveUpIfAnswererJoins(JSThread* asker);
+
+    static std::atomic<unsigned> s_numberInUse;
+
+    std::atomic<bool> m_isOver { false };
+    // The asker's, which has this one until it is over.
+    RefPtr<ThreadMailbox> m_mailbox;
+    VM& m_vmOfAnswerer;
+    const FindThread m_findAnswerer;
+    const GiveUp m_giveUp;
+};
+
 class ThreadWaiterQueue {
 public:
     bool isEmpty() const { return m_waiters.isEmpty(); }
@@ -181,6 +218,7 @@ public:
     JS_EXPORT_PRIVATE static bool actsForOwner(VM&, uint64_t owner);
     // Parks until the descriptor, unless it is -1, can be read, or until ring(), resumeThread() or a termination, which is not thrown.
     // False if the caller keeps no Thread waiting, and had better block on the descriptor itself.
+    // Between turns it runs tasks of the engine. One that is terminated leaves the exception for the caller to take.
     JS_EXPORT_PRIVATE static bool waitForEvents(VM&, intptr_t descriptor, Seconds timeout);
     // From any thread. Ends the current or the next waitForEvents().
     JS_EXPORT_PRIVATE static void ring(ThreadMailbox&);
@@ -237,6 +275,8 @@ public:
 
     // From any thread. The running threads end as soon as they can, and no other starts until they have.
     JS_EXPORT_PRIVATE void terminateThreads();
+    // From before the first of them is interrupted until the last has ended.
+    JS_EXPORT_PRIVATE bool isTerminatingThreads() const;
     // On the root VM's thread, which checks failed threads meanwhile. False if that VM has been asked to terminate.
     JS_EXPORT_PRIVATE bool waitUntilNoThreadRuns();
 

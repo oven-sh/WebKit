@@ -55,7 +55,7 @@ public:
     JS_EXPORT_PRIVATE virtual ~Subspace();
 
 #if BUSE(HARDENED_MALLOC)
-    RetiredLargeCells& retiredLargeCells() LIFETIME_BOUND { return m_retiredLargeCells; }
+    RetiredLargeCells& retiredLargeCells() LIFETIME_BOUND { return *m_retiredLargeCellsOfKind; }
     void releaseRetiredMemory();
 #endif
 
@@ -122,6 +122,7 @@ protected:
 
 #if BUSE(HARDENED_MALLOC)
     RetiredLargeCells m_retiredLargeCells;
+    RetiredLargeCells* m_retiredLargeCellsOfKind { &m_retiredLargeCells };
 #endif
 
     SubspaceKind m_kind;

@@ -33,6 +33,7 @@
 #include "Exception.h"
 #include "ExceptionHelpers.h"
 #include "JSCellInlines.h"
+#include "JSObjectInlines.h"
 #include "JSPIContextInlines.h"
 #include "JSPromise.h"
 #include "PinballHandlerContext.h"

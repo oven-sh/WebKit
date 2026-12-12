@@ -433,7 +433,7 @@ void CallEmitter::generateCall(const ValueContext& value)
         requireForwardedCallCanBeMade(value, call.callee, call.thisValue, value->isTailCall);
     auto callFunction = [&] { return callValue(value, call, { .throwSite = siteThatNamesCallee(value), .callerSuspendsAtReturn = value.isAwaitedAtOnce() }); };
     std::optional<TableMethod> tableMethod = value.isShared() && call.methodOfBuiltinClass && !call.methodMayBeUnread ? tableMethodOf(*call.methodOfBuiltinClass) : std::nullopt;
-    if (tableMethod == TableMethod::MapGet && arguments.size() == 1 && !call.lentArguments && m_code.at(value.block()).frequency != BlockFrequency::Rare) {
+    if (tableMethod == TableMethod::MapGet && arguments.size() == 1 && !call.lentArguments && m_code.at(value.block()).frequency != BlockFrequency::Rare && m_facts.sharing().ofKind(SharedKind::Collection) == Sharing::Shared) {
         LBasicBlock isMethod = newBlock();
         LBasicBlock callsValue = newBlock();
         Join<Boxed> join(m_out);

@@ -10,6 +10,7 @@
 #include "AOTFacts.h"
 #include <algorithm>
 #include "AOTLinkTables.h"
+#include "AOTSlotPlan.h"
 
 namespace JSC { namespace AOT { namespace Typed {
 

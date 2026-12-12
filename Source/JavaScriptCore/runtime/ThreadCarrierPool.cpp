@@ -406,6 +406,22 @@ static bool cageHasRoomForThread(VM& vm, bool mayCollect)
     return hasRoom() || (mayCollect && vm.heap.tryCollectForExhaustedCage(nullptr, nullptr) && hasRoom());
 }
 
+#if BUSE(HARDENED_MALLOC)
+// This malloc maps as it goes, and refuses well before the system does. Whether it can still serve those that start after one more stack.
+static bool mallocHasRoomForCarriers([[maybe_unused]] VM& rootVM, unsigned numberOfStartingCarriers, [[maybe_unused]] unsigned numberOfVMs)
+{
+    // As for a Worker, in AOT::tryEnsureRoomInAllocator().
+    constexpr size_t sizeMappedAhead = 32 * MB;
+    constexpr size_t sizeOfPagesOfThread = 16 * MB;
+    size_t size = Options::maxPerThreadStackUsage() + sizeMappedAhead + numberOfStartingCarriers * sizeOfPagesOfThread;
+#if ENABLE(AOT)
+    if (rootVM.hasCompiledCode())
+        size += numberOfStartingCarriers * AOT::sizeOfMappingsForNewThread(rootVM) + AOT::sizeOfStructureRowsToReserve(numberOfVMs);
+#endif
+    return size <= bmalloc::MimallocDomains::room();
+}
+#endif
+
 bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
 {
     assertIsHeld(m_lock);
@@ -413,6 +429,10 @@ bool ThreadCarrierPool::tryAddCarrier(uint32_t requests)
     unsigned index = m_numberOfCarriers;
     if (!m_realm || index >= UINT16_MAX || index - m_numberOfRetiredCarriers > Options::maxJSThreads() || !cageHasRoomForThread(rootVM, false))
         return false;
+#if BUSE(HARDENED_MALLOC)
+    if (!mallocHasRoomForCarriers(rootVM, m_numberOfStartingCarriers + 1, index + 1 - m_numberOfEndedCarriers))
+        return false;
+#endif
     std::unique_ptr<ThreadCarrier> carrier { new ThreadCarrier(*this, index) };
     RoomForVMOfThread room { m_instanceOfRealm };
     if (!carrier->tryAddSharedStack() || !room.tryReserve(rootVM, index + 1 - m_numberOfEndedCarriers))
@@ -545,6 +565,10 @@ NEVER_INLINE bool ThreadCarrierPool::tryReserveStack()
         return stack && m_reservedStacks.tryAppend(WTF::move(stack));
     };
     while (static_cast<int64_t>(m_reservedStacks.size()) < needed) {
+#if BUSE(HARDENED_MALLOC)
+        if (!mallocHasRoomForCarriers(m_group.rootVM(), m_numberOfStartingCarriers, m_numberOfCarriers - m_numberOfEndedCarriers))
+            return false;
+#endif
         if (!tryWhileLeavingRoom(map))
             return false;
     }
@@ -666,6 +690,7 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
         if (ThreadCarrier::hasNews(inbox))
             wakeWorkerFor(carrier);
         carrier.m_sightingOfWaiting.forget();
+        carrier.m_sightingOfBlocked.forget();
         if (carrier.m_isStuck)
             carrier.m_isStuck = false;
         MonotonicTime time = now + VMGroupMember::sleepBeforeSweeping - carrier.m_sightingOfIdle.age(carrier.m_numberOfEntries, now);
@@ -681,7 +706,8 @@ bool ThreadCarrierPool::watch(ThreadCarrier& carrier, MonotonicTime now, Monoton
     if (carrier.isRoot())
         return false;
 
-    bool isBlocked = carrier.isInBlockingCall();
+    // One that has lost its core on the way into or out of idle() is stopped too, and another carrier would only add to the load.
+    bool isBlocked = carrier.isInBlockingCall() && !carrier.m_isStoppedForIdling;
     if (!isBlocked)
         carrier.m_sightingOfBlocked.forget();
     bool isStuck = isBlocked && carrier.m_sightingOfBlocked.age(carrier.m_numberOfSwitches, now) >= 0.5_ms;
@@ -766,6 +792,7 @@ void ThreadCarrierPool::runMonitor()
 {
     Locker locker { m_lock };
     uint64_t activity = 0;
+    MonotonicTime lastTimeWithHope = MonotonicTime::now();
     for (bool wasBusy = true; m_hasMonitor.load();) {
         m_monitorIsWoken.store(0);
         m_deadlineOfMonitor.store(MonotonicTime::infinity());
@@ -786,6 +813,8 @@ void ThreadCarrierPool::runMonitor()
         if (found.numberWithNews || found.numberOfUnstarted)
             next = std::min(next, now + (!found.numberOfUnstarted || found.victim || isFull(found) || found.numberOfEmpty ? 1_ms : 20_us));
 
+        if (found.numberOfOpen || !found.numberOfUnstarted || !wasBusy)
+            lastTimeWithHope = now;
         if (m_cannotGrow && now >= m_timeToTryGrowing)
             m_cannotGrow = false;
         if (found.numberOfUnstarted && isTerminating()) {
@@ -812,7 +841,9 @@ void ThreadCarrierPool::runMonitor()
                 DropLockForScope letOthersStart { locker };
             }
             bool isAtLimit = m_numberOfCarriers - m_numberOfRetiredCarriers > Options::maxJSThreads();
-            if (m_cannotGrow && !isAtLimit && !m_numberOfStartingCarriers && !survey(m_root, now).numberOfOpen) {
+            // One that is stuck may only be waiting for a collection, or for a core.
+            auto mayOpenSoon = [&](ThreadCarrier* carrier) { return carrier->takesThreads() && now - lastTimeWithHope < 2_s; };
+            if (m_cannotGrow && !isAtLimit && !m_numberOfStartingCarriers && !survey(m_root, now).numberOfOpen && std::ranges::none_of(carriers(), mayOpenSoon)) {
                 m_root.request(ThreadCarrier::FailUnstarted);
                 m_scheduler.client().postTask(m_group.rootVM(), [](VM& vm) {
                     ThreadCarrier::of(vm).failUnstarted();

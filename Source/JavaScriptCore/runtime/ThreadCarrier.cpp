@@ -1103,6 +1103,7 @@ NEVER_INLINE void ThreadCarrier::idle()
     m_member->m_copyOfStackIsLive.store(false, std::memory_order_relaxed);
     ASSERT(!ThreadLocks::holdsAny());
     bool isPlain = vm.heap.mutatorState() == MutatorState::Running && !vm.heap.isDeferred() && !vm.heap.objectSpace().isIterating();
+    m_isStoppedForIdling = true;
     group.didStop(*m_member, isPlain ? VMGroup::stoppedBits : group.whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything));
 
     if (!hasNews(m_inbox.fetch_add(isIdleBit)))
@@ -1111,6 +1112,7 @@ NEVER_INLINE void ThreadCarrier::idle()
         endIdling();
 
     group.willRun(*m_member);
+    m_isStoppedForIdling = false;
     if (m_member->m_needsEpilogue) [[unlikely]]
         group.didBlock(vm);
 }
@@ -2119,12 +2121,14 @@ NEVER_INLINE void ThreadCarrier::waitUntilFinished(JSThread* thread, ThreadWait*
     if (!thread->m_state.compare_exchange_strong(state, state | std::bit_cast<uintptr_t>(static_cast<ThreadParker*>(&fiber)))) [[unlikely]] {
         Ref waiter = ThreadWaiter::createSync(*m_vm);
         thread->addJoiner(waiter.copyRef());
+        AwaitedAnswer::willWaitInJoin(thread);
         if (!wait)
             waiter->sleep();
         else if (waiter->tryFallAsleep())
             parkInWait(&waiter.leakRef());
         return;
     }
+    AwaitedAnswer::willWaitInJoin(thread);
     if (isOwn && (isRoot() || m_eventLoop))
         inviteHelper();
     if (wait)
@@ -2246,6 +2250,9 @@ bool ThreadCarrier::waitForEvents(intptr_t descriptor, Seconds timeout)
         while (mailbox.runTask(vm))
             timeout = 0_s;
         m_promises.didEndTurn(m_member->thread);
+        // It is the client's to take, and another Thread must not find it.
+        if (vm.hasPendingTerminationException()) [[unlikely]]
+            return true;
         if (takeRequestsToResume())
             timeout = 0_s;
     }

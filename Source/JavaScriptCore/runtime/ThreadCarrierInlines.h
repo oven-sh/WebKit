@@ -17,11 +17,20 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#if BUSE(HARDENED_MALLOC)
+#include <bmalloc/MimallocDomains.h>
+#endif
+
 namespace JSC {
 
 // A thread is refused while the process can still allocate, and start the collector's threads.
 bool tryWhileLeavingRoom(NOESCAPE const Invocable<bool()> auto& map)
 {
+#if BUSE(HARDENED_MALLOC)
+    // Under a limit mallocHasRoomForCarriers() decides. The mapping below would make malloc fail on other threads.
+    if (bmalloc::MimallocDomains::room() != std::numeric_limits<size_t>::max())
+        return map();
+#endif
     constexpr size_t size = 128 * MB;
     void* room = OSAllocator::tryReserveAndCommit(size);
     if (!room)

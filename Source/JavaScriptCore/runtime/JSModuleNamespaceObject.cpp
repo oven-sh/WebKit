@@ -34,6 +34,7 @@
 #include "JSModuleEnvironment.h"
 #include "JSModuleRecord.h"
 #include "ModuleThreads.h"
+#include "VMInlines.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "SyntheticModuleRecord.h"
 #endif

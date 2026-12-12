@@ -54,6 +54,7 @@ Outside of this section and the one above, "thread" means a carrier.
   address. A fiber is *pinned*, and never copied, if native code has entered the VM on it without a `MovableCallScope`. A stack has a guard while it has its pages (before Linux 6.13,
   only 8192 beyond the first 64 of each carrier). A collection scans a fiber if it is full or the fiber has run since it was last scanned.
   Under a limit on the address space or on data, `new Thread` maps the stack in advance, or throws `RangeError`.
+  With `BUSE(HARDENED_MALLOC)` stacks and carriers have to fit in `MimallocDomains::room()`, which is a sixteenth of the limit or more below what the system allows.
   If there turns out to be no memory for a stack, a Thread that has not started fails with `RangeError`. One that has started shares a stack, or else waits and tries again every 10 ms.
   **That wait has no end**, not even by termination, which needs the stack too. If the Threads that have the stacks are waiting for this one, they deadlock.
   `jsThreadStacksUnderLimit` and `jsThreadStacksBeforeFailure` bring about the two cases on any system.
@@ -391,10 +392,12 @@ such a change (`AOTSharedFields.h`, `expectReshapingsForSharing()`). A wrong gue
 - A `delete x.name` of an unknown `x` counts for every field of that name. A freeze of an unknown object, or a computed delete, counts for the
   literals that have escaped, but not for instances.
 - A slot of a shared layout is held only to a type that is proven, so every value fits. The price is that a slot without a type is not narrow.
+  The exception is a function declared in a `Container`: the first store of another value to its field stops the others.
 - An object of a `ReadOnly` layout is changed only while one thread has it.
 
 These still stop the others once for each object that may be shared: redefining a field; an unexpected freeze or computed delete of an instance; a delete from a prototype,
-or a new prototype for it; a new prototype or an own `constructor` for an array; freezing or recompiling a global RegExp; transferring or resizing a buffer; `Thread.restrict()`. `--logGC=1` prints each stop.
+or a new prototype for it; a new prototype, an accessor or an own `constructor` for an array; moving the static fields of a class to properties; freezing or recompiling a global RegExp;
+transferring or resizing a buffer; `Thread.restrict()`. `Atomics` on the `lastIndex` of a RegExp or on an element of `arguments` stops them at every call. `--logGC=1` prints each stop.
 
 A shared layout has no mark of birth and no deferred closures. A closure that threads may share is slim only on x86-64, in a program with one
 instance. Its first property replaces its header and its word in one step, while others may be calling it. So code either goes from the word to the
@@ -471,7 +474,7 @@ order, and iterators see a table that has grown. So does whoever gets the lock b
 - A table that has string keys when it is striped keeps 16 bytes beside each key: the characters of a short Latin-1 string, or else the hash. A lookup of a short string then does not touch the stored one.
   For that, a table of 8192 entries or more is also striped without contention, once a thread of another VM than its own has sought two and a half short strings for each entry. That waits for
   the thread's next write, since a table that is only read may have readers which were compiled for one thread. It is off with `useJSThreadMigration`, where the VM does not tell whose table it is.
-- Contention is recorded by address, so it counts only between two collections.
+- Contention is recorded by address, so it is forgotten at a collection that could have freed the table: its first, and each full one.
 - To machine code a striped table passes for a table in the image, which it leaves to the runtime in a program with threads. So code that is wrongly taken to be unshared
   gets the right answer or traps. `--contendedWritesToStripeMap=1` stripes every table that the runtime writes to, which tests that.
 
@@ -502,6 +505,7 @@ Why the protocols above hold on ARM64. These are arguments: an emulator on x86 c
 - **Loops that hold a list by its tag, or with no fence, need owner tags** (`canFenceAllCores()`), so they are x86 only. So are the array stubs that lock, and vectorized bursts.
   On ARM64 a loop fills its slot with `stlr` and looks at the lock with `ldar`, while a writer sets the held bit and reads the slots with sequential consistency. Emptying or reusing a slot is a release.
 - **The length and offset of a view** that cannot be resized change only with the other threads stopped, so a stub reads them as plain words.
+- **The copy that `sort()` takes** is made while others may overwrite elements, and is read as the thread's own. So there is a fence that acquires behind it.
 - **A recent `lastIndex`** is a number, stored as one word, so it publishes nothing.
 - **Weak tables.** Every load of a reader acquires. A writer fences between value and key, and behind making the version odd, and it releases the buffer, the capacity and the version in that order.
 - **Copies in line, `Object.assign()` by a plan to a shared target, and added key orders without their lock are x86 only.**
@@ -668,6 +672,9 @@ remembered set and the `StoredCellLog` are per thread. Nothing that threads shar
 
 When the cage is full, each thread that needs a block gets a share of one reserve and its own `RangeError`. The collection
 before that frees the empty blocks of every heap, since their threads may be blocked.
+
+With `BUSE(HARDENED_MALLOC)` freed memory stays with its kind of cell, in lists that all heaps of the group share (`RetiredMemoryOfGroup`).
+So a cage that one kind has filled has room for that kind on any thread afterwards, and none for a new heap.
 
 Compiled code stops for other threads in loops, where it enters a function, and (for a collection only) in allocations. It does
 not at the poll behind an operation or at a late frame setup, of which the optimizer knows nothing. A function that may be part of a
@@ -898,7 +905,7 @@ one test the others fold away. On a hot path:
 - Ask for `vm()` where it is needed, or pass it on. The compiler neither moves the call into a slow path nor merges two of them.
 - Capture by value in a lambda that only threads reach. `[&]` keeps the variables in memory on every path.
 
-Bun's `--trim` takes the larger functions that only threads reach out of a program without threads. They are listed by name under
+Bun takes the larger functions that only threads reach out of a compiled program without threads, with or without `--trim`. They are listed by name under
 `feature Threads` in its `src/trim/features/engine.def`. A call of one of them without the option crashes there, and nowhere else.
 
 ## Finding races

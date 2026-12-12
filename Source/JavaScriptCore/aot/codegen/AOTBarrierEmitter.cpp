@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTArrayStorageForms.h"
 #include "AOTBurstEmitter.h"
 #include "AOTCellFormat.h"
 #include "AOTIRProgram.h"

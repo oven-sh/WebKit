@@ -110,6 +110,9 @@ void ThreadMailbox::didGetTask(Locker<Lock>& locker, VM* waker) WTF_IGNORES_THRE
 
 bool ThreadMailbox::runTask(VM& vm)
 {
+    // The trap may be used up, and then nothing would end the task.
+    if (vm.hasPendingTerminationException() || vm.executionForbidden() || vm.groupMember()->isTerminated.load()) [[unlikely]]
+        return false;
     Locker locker { m_lock };
     if (m_wokenWaiters.isEmpty()) {
         if (m_tasks.isEmpty())
@@ -425,6 +428,8 @@ NEVER_INLINE void JSThread::closeMailbox(VM& vm)
     for (auto& joiner : std::exchange(mailbox->m_joiners, { }))
         joiner->wake();
     // They are left by a termination.
+    for (auto& answer : AwaitedAnswer::allOf(mailbox))
+        answer->tryEnd();
     Locker mailboxLocker { mailbox->m_lock };
     while (ThreadWaiter* waiter = mailbox->m_waiters.removeHead() ?: mailbox->m_wokenWaiters.removeHead()) {
         waiter->m_isInMailbox = false;

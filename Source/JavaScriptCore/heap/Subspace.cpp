@@ -26,6 +26,7 @@
 #include "config.h"
 #include "Subspace.h"
 
+#include "CagedAlignedMemoryAllocator.h"
 #include "HeapCellType.h"
 #include "MarkedSpaceInlines.h"
 #include "ParallelSourceAdapter.h"
@@ -50,6 +51,10 @@ void Subspace::initialize(const HeapCellType& heapCellType, AlignedMemoryAllocat
 
     JSC::Heap& heap = m_space.heap();
     heap.objectSpace().m_subspaces.append(this);
+#if BUSE(HARDENED_MALLOC)
+    if (auto* shared = !isIsoSubspace() && alignedMemoryAllocator == heap.cagedAllocator.get() ? heap.cage().retiredMemoryOfGroup() : nullptr)
+        m_retiredLargeCellsOfKind = &shared->largeCellsOf(m_name);
+#endif
 }
 
 Subspace::~Subspace() = default;

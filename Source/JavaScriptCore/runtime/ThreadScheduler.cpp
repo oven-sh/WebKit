@@ -109,6 +109,93 @@ bool ThreadWaiter::sleepAndFindDeadlock(Seconds duration)
     return result == Result::TimedOut && m_vm.group()->scheduler().pool().areOtherThreadsBlocked(carrier) && m_state.load() != State::Woken;
 }
 
+constinit std::atomic<unsigned> AwaitedAnswer::s_numberInUse { 0 };
+
+AwaitedAnswer::AwaitedAnswer(VM& vmOfAnswerer, FindThread&& findAnswerer, GiveUp&& giveUp)
+    : m_vmOfAnswerer(vmOfAnswerer)
+    , m_findAnswerer(WTF::move(findAnswerer))
+    , m_giveUp(WTF::move(giveUp))
+{
+}
+
+Ref<AwaitedAnswer> AwaitedAnswer::add(VM& vm, VM& vmOfAnswerer, FindThread&& findAnswerer, GiveUp&& giveUp)
+{
+    Ref answer = adoptRef(*new AwaitedAnswer(vmOfAnswerer, WTF::move(findAnswerer), WTF::move(giveUp)));
+    JSThread* asker = vm.groupMember()->thread;
+    if (!asker)
+        return answer;
+    ThreadMailbox& mailbox = asker->ensureMailbox();
+    answer->m_mailbox = &mailbox;
+    ++s_numberInUse;
+    {
+        Locker locker { mailbox.m_lock };
+        mailbox.m_awaitedAnswers.add(answer);
+    }
+    WTF::storeLoadFence();
+    answer->giveUpIfAnswererJoins(asker);
+    return answer;
+}
+
+AwaitedAnswer::~AwaitedAnswer() = default;
+
+bool AwaitedAnswer::tryEnd()
+{
+    if (m_isOver.exchange(true))
+        return false;
+    if (RefPtr mailbox = std::exchange(m_mailbox, nullptr)) {
+        Locker locker { mailbox->m_lock };
+        mailbox->m_awaitedAnswers.remove(this);
+        --s_numberInUse;
+    }
+    return true;
+}
+
+Vector<Ref<AwaitedAnswer>> AwaitedAnswer::allOf(ThreadMailbox& mailbox)
+{
+    Locker locker { mailbox.m_lock };
+    return copyToVector(mailbox.m_awaitedAnswers);
+}
+
+// Joins can form a cycle of their own, or a long chain that each further join would walk again.
+static void followJoins(JSThread* thread, NOESCAPE const auto& visit)
+{
+    constexpr unsigned mostJoins = 256;
+    for (unsigned i = 0; thread && i < mostJoins; ++i, thread = thread->joined())
+        visit(thread);
+}
+
+NEVER_INLINE void AwaitedAnswer::giveUpThoseThatCannotCome(JSThread* joined)
+{
+    WTF::storeLoadFence();
+    followJoins(joined, [](JSThread* asker) {
+        if (!asker->mailbox())
+            return;
+        RefPtr<ThreadMailbox> mailbox;
+        {
+            Locker locker { asker->m_lock };
+            mailbox = asker->mailbox();
+        }
+        if (!mailbox)
+            return;
+        for (auto& answer : allOf(*mailbox))
+            answer->giveUpIfAnswererJoins(asker);
+    });
+}
+
+// The asker cannot end, so only a termination ends a join that leads to it.
+void AwaitedAnswer::giveUpIfAnswererJoins(JSThread* asker)
+{
+    JSThread* joined = nullptr;
+    if (!m_vmOfAnswerer.isThreadVM())
+        joined = ThreadCarrier::of(m_vmOfAnswerer).modules.joinedByRoot.get();
+    else if (JSThread* answerer = m_findAnswerer())
+        joined = answerer->joined();
+    followJoins(joined, [&](JSThread* each) {
+        if (each == asker && tryEnd())
+            m_giveUp();
+    });
+}
+
 bool ThreadWaiterQueue::remove(ThreadWaiter& waiter)
 {
     return m_waiters.removeFirstMatching([&](auto& each) {
@@ -445,6 +532,11 @@ void ThreadScheduler::willPrintFatalError([[maybe_unused]] VM& vm)
     // A thread that is stuck in a system call must not hide the error.
     outlasts(5_s);
 #endif
+}
+
+bool ThreadScheduler::isTerminatingThreads() const
+{
+    return m_pool->isTerminating();
 }
 
 void ThreadScheduler::terminateThreads()
