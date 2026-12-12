@@ -1183,18 +1183,18 @@ NEVER_INLINE void ThreadCarrier::idle()
         group.didBlock(vm);
 }
 
-NEVER_INLINE JSThread* ThreadCarrier::steal(ThreadCarrier& victim, bool onlyOne)
+NEVER_INLINE JSThread* ThreadCarrier::steal(ThreadCarrier& victim, Share share)
 {
     size_t size = victim.m_unstarted.size();
     // A private carrier runs only the Thread that it joins, so it would stand still if thieves kept taking that one.
-    if (victim.m_unstarted.areJoinedOldestFirst && victim.m_isPrivate && victim.runsJoinedThreads() && m_pool.m_keepsThreadsApart && !onlyOne) {
+    if (victim.m_unstarted.areJoinedOldestFirst && victim.m_isPrivate && victim.runsJoinedThreads() && m_pool.m_keepsThreadsApart && share != Share::Oldest) {
         if (JSThread* thread = victim.m_unstarted.takeSecondOldest(2 * m_pool.m_targetSize)) {
             ++m_counts.stolen;
             return thread;
         }
     }
     // In a recursion the oldest thread stands for half of the work, and there are few.
-    return stealUpTo(victim, onlyOne || size < 64 ? 1 : size / 4);
+    return stealUpTo(victim, share != Share::Many || size < 64 ? 1 : size / 4);
 }
 
 JSThread* ThreadCarrier::stealUpTo(ThreadCarrier& victim, size_t limit, bool runsOldestLast)
@@ -1294,7 +1294,7 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
     if (m_isHelping && !victim && !m_unstarted.size())
         return nullptr;
     if (victim && victim != this) {
-        if (JSThread* thread = steal(*victim, false))
+        if (JSThread* thread = steal(*victim, m_victimIsStranded ? Share::One : Share::Many))
             return fiberForNewThread(thread);
     }
 
@@ -1308,9 +1308,11 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::findNewThread()
         return nullptr;
     if (m_unstarted.size())
         return fiberForNewThread(m_unstarted.takeNewest());
+    ++m_timesOutOfWork;
     if (!survey.victim || survey.numberOfRunning > m_pool.m_numberOfCores)
         return nullptr;
-    return fiberForNewThread(steal(*survey.victim, false));
+    bool isExtra = m_pool.m_isAnyEngrossed && survey.numberOfRunning + m_isStuck > m_pool.width();
+    return fiberForNewThread(steal(*survey.victim, isExtra ? Share::One : Share::Many));
 }
 
 // Null only when the carrier ends.
@@ -1414,13 +1416,13 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
         if (m_pool.m_keepsThreadsApart) {
             // One only, or the other would wait behind it.
             m_isHelping = false;
-            if (ThreadFiber* fiber = !takesThreads() || m_firstReady ? nullptr : fiberForNewThread(steal(victim, true)) ?: (victim.mayMoveTo(*this) ? claimOffer(victim) : nullptr) ?: stealOffer())
+            if (ThreadFiber* fiber = !takesThreads() || m_firstReady ? nullptr : fiberForNewThread(steal(victim, Share::Oldest)) ?: (victim.mayMoveTo(*this) ? claimOffer(victim) : nullptr) ?: stealOffer())
                 return fiber;
             return m_requestsToResume.load() ? resumeForLateTasks() : nullptr;
         }
         if (ThreadFiber* fiber = victim.mayMoveTo(*this) ? claimOffer(victim) : nullptr)
             makeReady(*fiber);
-        if (ThreadFiber* fiber = takesThreads() ? fiberForNewThread(steal(victim, true)) : nullptr)
+        if (ThreadFiber* fiber = takesThreads() ? fiberForNewThread(steal(victim, Share::Oldest)) : nullptr)
             return fiber;
     }
     return m_requestsToResume.load() ? resumeForLateTasks() : nullptr;
@@ -2068,7 +2070,7 @@ void ThreadCarrier::failUnstarted()
 {
     for (ThreadCarrier* carrier : m_pool.carriers()) {
         while (carrier->m_unstarted.size()) {
-            JSThread* thread = steal(*carrier, true);
+            JSThread* thread = steal(*carrier, Share::Oldest);
             if (!thread)
                 break;
             // With a thread in hand, no termination ends.
@@ -2341,7 +2343,7 @@ void ThreadCarrier::willBlock()
     uint32_t lookouts = m_pool.m_lookouts.load();
     if (lookouts >= ThreadCarrierPool::oneSpinningWorker || !(m_unstarted.size() || (isRoot() && lookouts == ThreadCarrierPool::monitorLooksBit)))
         return;
-    if (auto survey = m_pool.survey(*this, MonotonicTime::now()); survey.numberOfUnstarted && m_pool.canHost(survey))
+    if (auto survey = m_pool.survey(*this, MonotonicTime::now()); (survey.numberOfUnstarted && m_pool.canHost(survey)) || (survey.stranded && survey.taker))
         m_pool.tryWakeWorker();
 }
 
