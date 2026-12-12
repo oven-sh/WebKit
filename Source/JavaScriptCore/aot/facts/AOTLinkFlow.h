@@ -1773,7 +1773,7 @@ public:
     bool isListVariableOnlyRead(VariableID) const;
     bool onlyReadsTable(FunctionID, VariableID) const;
     ValueID findTableInVariable(VariableID) const;
-    bool appendTextsOfTableElement(VariableID, Vector<StringID, 8>& texts) const;
+    bool appendTextsOfTableElement(FunctionID, const BodyIndex&, BodyValue element, VariableID, Vector<StringID, 8>& texts) const;
     void listNamersOfVariables();
     bool appendReadListTexts(FunctionID, const BodyIndex&, ValueID list, Vector<StringID, 8>&) const;
     struct ReadList {
