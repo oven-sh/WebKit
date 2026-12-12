@@ -218,6 +218,7 @@ bool doesGC(Graph& graph, Node* node)
     case GetByOffset:
     case GetGetterSetterByOffset:
     case FiatInt52:
+    case CheckNotBothDecimals:
     case BooleanToNumber:
     case CheckBadValue:
     case BottomValue:
