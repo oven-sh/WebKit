@@ -1773,6 +1773,8 @@ public:
     bool isListVariableOnlyRead(VariableID) const;
     bool onlyReadsTable(FunctionID, VariableID) const;
     ValueID findTableInVariable(VariableID) const;
+    bool mayTableOfStringsGiveAnyName() const;
+    StringID findNameOfNoField() const;
     bool appendTextsOfTableElement(FunctionID, const BodyIndex&, BodyValue element, VariableID, Vector<StringID, 8>& texts) const;
     void listNamersOfVariables();
     bool appendReadListTexts(FunctionID, const BodyIndex&, ValueID list, Vector<StringID, 8>&) const;
@@ -1809,6 +1811,7 @@ public:
     Vector<PropertyKeyID, 16> findListedNamesOfStore(FunctionID, const SummaryAccess&) const;
     bool iteratesListsAsBuilt() const;
     FunctionID findOnlyReferrer(FunctionID) const;
+    bool takesNamesFromTables() const { return m_takesNamesFromTables.load(std::memory_order_relaxed); }
     bool everySymbolOfLibraryMayHavePreparation() const { return m_everySymbolOfLibraryMayHavePreparation; }
     Vector<PropertyKeyID> symbolsWithPreparation() const;
     void noteSymbolHandedToPreparation(FunctionID caller, FlowNodeID symbol, FlowNodeID function);
@@ -2792,6 +2795,7 @@ private:
     mutable Lock m_lockOfOnlyReferrers;
     mutable Vector<FunctionID> m_onlyReferrers WTF_GUARDED_BY_LOCK(m_lockOfOnlyReferrers);
     mutable Lock m_lockOfLists;
+    mutable std::atomic<bool> m_takesNamesFromTables { false };
     mutable HashMap<uint32_t, ValueID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_tablesInVariables WTF_GUARDED_BY_LOCK(m_lockOfLists);
     mutable HashMap<uint64_t, ReadList, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_readLists WTF_GUARDED_BY_LOCK(m_lockOfLists);
     mutable HashMap<uint32_t, std::pair<FunctionID, ValueID>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_callbackLists WTF_GUARDED_BY_LOCK(m_lockOfLists);
