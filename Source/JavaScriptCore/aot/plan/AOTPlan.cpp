@@ -1324,7 +1324,7 @@ std::unique_ptr<Plan> planProgram(Program& program, const Facts& facts, BuildCon
         markFieldsHeldFilledInSlotPlan(program, facts.linked(), build.parallelLoops(), slots);
         for (uint32_t index = 0; program.usesThreads && index < slots.layouts.size(); ++index) {
             auto& layout = slots.layouts[index];
-            layout.fieldsMayLeaveSlotsUnderLock = mayGuessTypesOfSharedLayout(program, facts.sharing(), LayoutID(index)) && std::ranges::any_of(layout.slots, [&](const PlacedSlot& slot) { return storeMayEmptySlot(program, slot); });
+            layout.fieldsMayLeaveSlotsUnderLock = mayGuessTypesOfSharedLayout(program, facts.sharing(), declaredLayoutOf(program, LayoutID(index))) && std::ranges::any_of(layout.slots, [&](const PlacedSlot& slot) { return storeMayEmptySlot(program, slot); });
         }
         parts.slots = SlotPlan(WTF::move(slots));
     };
