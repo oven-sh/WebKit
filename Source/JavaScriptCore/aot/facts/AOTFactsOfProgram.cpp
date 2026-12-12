@@ -459,12 +459,14 @@ class NamesOfNumbersInProgramFacts {
 public:
     explicit NamesOfNumbersInProgramFacts(size_t numberOfKeys)
         : m_storedWhatIsNoInt32(numberOfKeys)
+        , m_storedNoBoolean(numberOfKeys)
     {
     }
 
     void merge(NamesOfNumbersInProgramFacts& other)
     {
         m_storedWhatIsNoInt32.merge(other.m_storedWhatIsNoInt32);
+        m_storedNoBoolean.merge(other.m_storedNoBoolean);
         m_fieldsReadAsIntegers.merge(other.m_fieldsReadAsIntegers);
         m_namesReadAsIntegers.merge(other.m_namesReadAsIntegers);
         m_fieldsReadForArithmetic.merge(other.m_fieldsReadForArithmetic);
@@ -510,6 +512,7 @@ public:
     void noteUsedInProductOutsideLoops(FieldUsedOutsideLoopsInProgramFacts use) { m_fieldsUsedOutsideLoops.append(use); }
     void noteIterationCallback(FunctionID callback) { m_iterationCallbacks.append(callback); }
     void noteStoredWhatIsNoInt32(PropertyKeyID key) { m_storedWhatIsNoInt32.set(key.index()); }
+    void noteStoredNoBoolean(PropertyKeyID key) { m_storedNoBoolean.set(key.index()); }
     void noteStoredVariable(VariableStoredInFieldInProgramFacts store) { m_variablesStoredInFields.append(store); }
     void noteStepped(LayoutID declarer, PropertyKeyID key) { m_fieldsStepped.add(declarer, key); }
     void noteCopied(FieldCopiedInProgramFacts copy) { m_fieldsCopied.append(copy); }
@@ -565,7 +568,7 @@ public:
     {
         FieldsOfNumbers fields;
         m_fieldsStoredBooleans.forEachWord([&](uint64_t field) {
-            if (!m_fieldsStoredNonBooleans.containsWord(field))
+            if (!m_fieldsStoredNonBooleans.containsWord(field) && !m_storedNoBoolean.get(static_cast<uint32_t>(field)))
                 fields.addWord(field);
         });
         return fields;
@@ -600,6 +603,7 @@ public:
 
 private:
     BitVector m_storedWhatIsNoInt32;
+    BitVector m_storedNoBoolean;
     FieldsOfNumbers m_fieldsReadAsIntegers;
     NamesOfModules m_namesReadAsIntegers;
     FieldsOfNumbers m_fieldsReadForArithmetic;
@@ -629,7 +633,7 @@ static constexpr OpcodeSet storesUnderConstantKeysInProgramFacts { Opcode::PropS
 static constexpr OpcodeSet accessesUnderComputedKeysInProgramFacts { Opcode::ElemGet, Opcode::ElemSet };
 static constexpr OpcodeSet readsOfVariablesInProgramFacts { Opcode::CheckInitialized, Opcode::GetModuleVariable, Opcode::GetEnvironmentField };
 static constexpr OpcodeSet operatorsOnNumbersAloneInProgramFacts = operatorsOfKinds({ OperatorKind::Multiplicative }) | allRelations | OpcodeSet { Opcode::Sub, Opcode::Increment, Opcode::Decrement };
-static constexpr OpcodeSet operationsThatTellOfNumbersInProgramFacts = allBitwiseOperators | operatorsOnNumbersAloneInProgramFacts | storesUnderConstantKeysInProgramFacts | accessesUnderComputedKeysInProgramFacts | OpcodeSet { Opcode::Call, Opcode::NewObject, Opcode::PutModuleVariable };
+static constexpr OpcodeSet operationsThatTellOfNumbersInProgramFacts = allBitwiseOperators | operatorsOnNumbersAloneInProgramFacts | storesUnderConstantKeysInProgramFacts | accessesUnderComputedKeysInProgramFacts | OpcodeSet { Opcode::ElemDefine, Opcode::Call, Opcode::NewObject, Opcode::PutModuleVariable };
 struct StepOfLookInProgramFacts {
     static constexpr uint16_t isText = 1u << 0;
     static constexpr uint16_t isData = 1u << 1;
@@ -1181,7 +1185,9 @@ bool BodyLookOfProgramFacts::mayReadItsReceiver(ValueID function) const
 
 bool BodyLookOfProgramFacts::laysMethodThatMayReadItsHolder(const BodyValue& store, BuiltinID holder, BuiltinID member) const
 {
-    if (store.opcode() != Opcode::PropSet || m_builtins.at(m_builtins.rootOf(m_builtins.canonicalID(holder))).scope != BuiltinScope::Module)
+    BuiltinID canonicalHolder = m_builtins.canonicalID(holder);
+    bool isOfModuleLoader = m_builtins.at(m_builtins.rootOf(canonicalHolder)).scope == BuiltinScope::Module || canonicalHolder == m_builtins.canonicalID(Builtins::NodeModule);
+    if (store.opcode() != Opcode::PropSet || !isOfModuleLoader)
         return false;
     BuiltinKind kind = m_builtins.at(m_builtins.canonicalID(member)).kind;
     return (kind == BuiltinKind::Function || kind == BuiltinKind::Method) && mayReadItsReceiver(store.as<Opcode::PropSet>().valueOperand());
@@ -1540,8 +1546,13 @@ BodyLookOfProgramFacts::Fate BodyLookOfProgramFacts::fateOf(const BodyValue& use
     if (operandIndex == 1 && !isConstruction && rowsOnlyCallReceiver(callee, receiver))
         return Fate::IsCalled;
     auto fateAt = [&](BuiltinOperand position) {
-        if (rowOnlyInspects(callee, mode, position, receiver))
-            return Fate::IsInspected;
+        if (rowOnlyInspects(callee, mode, position, receiver)) {
+            // The call hands an argument to whatever function the program has stored there. Only the link sees that.
+            bool isLocked = m_builtins.at(callee).mutability == BuiltinMutability::AlwaysLocked || m_builtins.isLocationOfLockedObject(callee);
+            if (position.isReceiver() || isLocked)
+                return Fate::IsInspected;
+            return linkFollowsWritesOn(user.operand(operandIndex), user.id()) ? Fate::IsFollowedByLink : Fate::IsLetGo;
+        }
         if (position.isReceiver() && rowOnlyInspects(callee, mode, position, receiver, { OperandUse::Returns, OperandUse::PassesToUserCode }) && linkFollowsWritesOn(user.operand(operandIndex), user.id()))
             return Fate::IsLeftToLink;
         return rowOnlyInspects(callee, mode, position, receiver, usesThatOnlyWriteOnOperandInProgramFacts) && linkFollowsWritesOn(user.operand(operandIndex), user.id()) ? Fate::IsWrittenOn : Fate::IsLetGo;
@@ -2213,7 +2224,11 @@ void BodyLookOfProgramFacts::notePositionStoredUnder(ValueID receiver, PropertyK
         return;
     static constexpr OpcodeSet booleans = allRelations | allEqualities | OpcodeSet { Opcode::Boolean, Opcode::LogicalNot, Opcode::ToBoolean, Opcode::InstanceOf, Opcode::PropHas, Opcode::ElemHas };
     bool isBoolean = !m_index.isParameter(value) && booleans.contains(m_index.opcodeOf(value));
-    noteStoreInAllLayouts(receiver, key, isBoolean ? NamesOfNumbersInProgramFacts::StoresBoolean : NamesOfNumbersInProgramFacts::StoresNonBoolean);
+    static constexpr OpcodeSet noBooleans { Opcode::Integer, Opcode::Double, Opcode::BigInt, Opcode::String, Opcode::Data, Opcode::NewClosure, Opcode::NewObject, Opcode::FinishObject, Opcode::NewArray, Opcode::NewClass, Opcode::FinishClass, Opcode::NewRegExp, Opcode::Strcat, Opcode::ToString, Opcode::TypeOf,
+        Opcode::ToNumber, Opcode::ToNumeric, Opcode::Negate, Opcode::Increment, Opcode::Decrement, Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Mod, Opcode::Pow, Opcode::BitAnd, Opcode::BitOr, Opcode::BitXor, Opcode::BitNot, Opcode::LShift, Opcode::RShift, Opcode::URShift };
+    bool isStoredInKnownLayout = noteStoreInAllLayouts(receiver, key, isBoolean ? NamesOfNumbersInProgramFacts::StoresBoolean : NamesOfNumbersInProgramFacts::StoresNonBoolean);
+    if (!isStoredInKnownLayout && !m_index.isParameter(value) && noBooleans.contains(m_index.opcodeOf(value)))
+        m_namesOfNumbers.noteStoredNoBoolean(key);
     if (mayBeNullishConstant(value)) {
         noteStoreInAllLayouts(receiver, key, NamesOfNumbersInProgramFacts::StoresNullish);
         return;
@@ -2385,6 +2400,12 @@ void BodyLookOfProgramFacts::noteWhatIsToldOfNumbers(const BodyValue& value)
             noteReadUsedForArithmetic(operand);
         });
         return;
+    }
+    if (opcode == Opcode::ElemSet || opcode == Opcode::ElemDefine) {
+        if (PropertyKeyID symbol = provenSymbolAt(m_program, m_summaries, m_id, m_index, value.operand(1)))
+            notePositionStoredUnder(value.operand(0), symbol, value.operand(2));
+        if (opcode == Opcode::ElemDefine)
+            return;
     }
     if (accessesUnderComputedKeysInProgramFacts.contains(opcode)) {
         noteReadUsedAsInteger(value.operand(1));
@@ -3598,6 +3619,11 @@ private:
     bool runsFromTextOfLibrary(BuiltinID) const;
     bool needsWithoutCondition(BuiltinID, RemovableFeature) const;
     bool makersListFeature(BuiltinClassID, RemovableFeature) const;
+    bool isStaticInUse(BuiltinID canonical) const
+    {
+        BuiltinID holder = m_builtins.at(canonical).holder;
+        return holder && m_builtins.at(holder).kind == BuiltinKind::Constructor && !m_isFoundByNameAlone.quickGet(canonical.index());
+    }
     bool hasPlaceInStatement(BuiltinID canonical) const { return hasFunction(m_witnesses[canonical.index()]) || m_isBoundAtSite.get(canonical.index()); }
     bool isNamedByStatement(BuiltinID canonical) const { return m_isNamed.quickGet(canonical.index()) && (m_unseenCodeMayRun || hasPlaceInStatement(canonical)); }
     BuiltinClassID classWhoseMakersRoot(BuiltinID) const;
@@ -3685,7 +3711,7 @@ void FeaturesOfProgramFacts::collectUses(std::span<const BuiltinUseRecord> recor
         if (namedAtRunTime || (uses - usesThatNameNothing).isEmpty())
             continue;
         m_isNamed.quickSet(builtin.index());
-        if (uses.contains(BuiltinUse::Read) && hasFunction(record.witness))
+        if (uses.contains(BuiltinUse::Read) && (hasFunction(record.witness) || isStaticInUse(builtin)))
             noteNamesOfHolders(builtin);
     }
 }
@@ -5756,6 +5782,10 @@ void BuilderOfProgramFacts::evaluate(ModuleID id, const Witness& witness)
             }
         } else
             letGo(m_builtins.canonicalID(object), witness);
+    } else if (object && !(module.body && m_source.at(module.body).hasBody())) {
+        BuiltinID canonical = m_builtins.canonicalID(object);
+        m_uses[canonical.index()].add(BuiltinUse::Read);
+        keepPlaceOf(canonical, m_witnesses[canonical.index()], witness);
     }
     if (!m_modulesEvaluated.quickSet(id.index()))
         m_modulesToFollow.append(id);

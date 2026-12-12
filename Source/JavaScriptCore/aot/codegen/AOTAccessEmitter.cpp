@@ -2342,6 +2342,26 @@ static std::optional<AOT::ExpectedElements> stubFormOfExpectedElements(ExpectedE
     RELEASE_ASSERT_NOT_REACHED();
 }
 
+static std::optional<TypedArrayType> viewOfExpectedElements(ExpectedElements expected)
+{
+    switch (expected) {
+    case ExpectedElements::Int32Array:
+        return TypeInt32;
+    case ExpectedElements::Uint8Array:
+        return TypeUint8;
+    case ExpectedElements::Uint16Array:
+        return TypeUint16;
+    case ExpectedElements::Float64Array:
+        return TypeFloat64;
+    case ExpectedElements::Float32Array:
+        return TypeFloat32;
+    case ExpectedElements::Anything:
+    case ExpectedElements::Characters:
+        return std::nullopt;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
 bool AccessEmitter::readsElementsRepeatedly(const ValueContext& value, ValueID object)
 {
     bool standsInRareBlock = m_code.at(value.block()).frequency == BlockFrequency::Rare;
@@ -2402,6 +2422,88 @@ Boxed AccessEmitter::presentElementOrElse(const ValueContext& value, ValueID obj
     if (readsArrayStorage)
         join.add(elements.loadArrayStorageElement(cell, index, outOfLine));
     return join.finish();
+}
+
+Boxed AccessEmitter::elementOfExpectedViewOrElse(const ValueContext& value, StubKey stub, Boxed object, const ElementKey& key, TypedArrayType type)
+{
+    LBasicBlock outOfLine = newBlock();
+    Join<Boxed> join(m_out);
+    Integer index;
+    if (key.isInteger)
+        index = Integer(key.value);
+    else {
+        Boxed boxedKey(key.value);
+        branchUnless(isInt32(boxedKey), outOfLine);
+        index = signExtended(unboxInt32(boxedKey));
+    }
+    Type known = typeOf(value->objectOperand());
+    if (known.primitives) {
+        Condition isPresentCell = isCell(object);
+        if (known.primitives & Primitive::Absent)
+            isPresentCell = logicalAnd(isPresentCell, isNotEmpty(object));
+        branchUnless(isPresentCell, outOfLine);
+    }
+    {
+        Machine::DeclaredAccessesSuspension suspension(m_out);
+        ElementAccessEmitter& elements = emitter<ElementAccessEmitter>();
+        CellPointer cell = unboxCell(object);
+        branchUnless(hasCellType(cell, typeForTypedArrayType(type)), outOfLine);
+        TypedArrayElements view = elements.typedArrayElementsOf(cell, outOfLine);
+        branchUnless(below(index, view.length), outOfLine);
+        Operand element = elements.loadTypedArrayElement(view, index, type);
+        join.add(isFloat(type) ? emitter<ConversionEmitter>().boxDouble(element.as<Number>()) : emitter<ConversionEmitter>().box(value, element, types().at(elementTypeOf(type))));
+    }
+
+    m_out.appendTo(outOfLine);
+    join.add(Boxed(callStub(value, stub, { object.value(), key.value }, { .isOnRarePath = true }).first));
+    return join.finish();
+}
+
+void AccessEmitter::overwriteElementOfExpectedViewOrElse(const ValueContext& value, StubKey stub, Boxed object, const ElementKey& key, Boxed stored, TypedArrayType type)
+{
+    LBasicBlock outOfLine = newBlock();
+    LBasicBlock isStored = newBlock();
+    Integer index;
+    if (key.isInteger)
+        index = Integer(key.value);
+    else {
+        Boxed boxedKey(key.value);
+        branchUnless(isInt32(boxedKey), outOfLine);
+        index = signExtended(unboxInt32(boxedKey));
+    }
+    Type known = typeOf(value->objectOperand());
+    if (known.primitives) {
+        Condition isPresentCell = isCell(object);
+        if (known.primitives & Primitive::Absent)
+            isPresentCell = logicalAnd(isPresentCell, isNotEmpty(object));
+        branchUnless(isPresentCell, outOfLine);
+    }
+    {
+        Machine::DeclaredAccessesSuspension suspension(m_out);
+        ElementAccessEmitter& elements = emitter<ElementAccessEmitter>();
+        CellPointer cell = unboxCell(object);
+        branchUnless(hasCellType(cell, typeForTypedArrayType(type)), outOfLine);
+        TypedArrayElements view = elements.typedArrayElementsOf(cell, outOfLine);
+        if (isFloat(type)) {
+            branchUnless(logicalAnd(below(index, view.length), isNumber(stored)), outOfLine);
+            Number number = either<Number>(isInt32(stored), [&] {
+                return toNumber(unboxInt32(stored));
+            }, [&] {
+                return unboxDouble(stored);
+            });
+            elements.storeTypedArrayElement(view, index, type, number);
+        } else {
+            branchUnless(logicalAnd(below(index, view.length), isInt32(stored)), outOfLine);
+            elements.storeTypedArrayElement(view, index, type, unboxInt32(stored));
+        }
+    }
+    m_out.jump(isStored);
+
+    m_out.appendTo(outOfLine);
+    callStub(value, stub, { object.value(), key.value, stored.value() }, { .isOnRarePath = true });
+    m_out.jump(isStored);
+
+    m_out.appendTo(isStored);
 }
 
 Boxed AccessEmitter::readAtKeyedPlaceOrElse(const ValueContext& value, StubKey stub, Boxed object, Boxed key)
@@ -2467,6 +2569,11 @@ void AccessEmitter::generateElemGet(const ValueContext& value)
 
     ElementAccessEmitter& elements = emitter<ElementAccessEmitter>();
     const PlacedSlot* extraPropertiesWord = elements.extraPropertiesWordOfReadByPosition(value);
+    if (std::optional<TypedArrayType> view = viewOfExpectedElements(value->expectedElements()); view && !extraPropertiesWord && m_code.at(value.block()).frequency != BlockFrequency::Rare) {
+        StubKey stubForOthers = key->isInteger || value->keyIsIntegral() ? AOT::getByVal(key->isInteger) : getByValCached(registersOfCaller);
+        define(value, elementOfExpectedViewOrElse(value, stubForOthers, object, *key, *view));
+        return;
+    }
     if (value->receiverIsExpectedToBeArguments() && !extraPropertiesWord && m_generator.isInLoop(value.block())) {
         LBasicBlock isNotUnmappedAsMade = newBlock();
         LBasicBlock outOfLine = newBlock();
@@ -2680,6 +2787,8 @@ void AccessEmitter::generateElemSet(const ValueContext& value)
             callStub(value, putByValAtKnownIndex(static_cast<unsigned>(constantIndex->asInt64()), mode), { object.value(), stored.value() });
         else if (constantIndex)
             callStub(value, putByValAtConstantIndex(mode), { object.value(), constantIndex, stored.value() });
+        else if (std::optional<TypedArrayType> view = viewOfExpectedElements(value->expectedElements()); view && typeOf(value->valueOperand()).primitives & (isFloat(*view) ? Primitive::Number : Primitive::Integer) && m_code.at(value.block()).frequency != BlockFrequency::Rare)
+            overwriteElementOfExpectedViewOrElse(value, stub, object, *key, stored, *view);
         else if (bool keyIsIndex = key->isInteger || value->keyIsIntegral() || typeOf(value->propertyOperand()).isNumber(); keyIsIndex && !expected && m_generator.usesLoopForms(value.block()) && typeOf(value->objectOperand()).hasObjects())
             overwriteElementOrElse(value, stub, object, *key, stored);
         else if (!keyIsIndex && !expected && mayAskKeyedPlaceInLine(value, value->objectOperand(), value->propertyOperand()))

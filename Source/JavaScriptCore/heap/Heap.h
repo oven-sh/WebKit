@@ -526,6 +526,7 @@ public:
     // 2. Use this API may trigger JSRopeString::resolveRope. If this API need
     // to be used when resolving a rope string, then make sure to call this API
     // after the rope string is completely resolved.
+    static bool shouldReportExtraMemory(size_t size) { return size > minExtraMemory; }
     void reportExtraMemoryAllocated(const JSCell* cell, size_t size)
     {
         if (size > minExtraMemory)

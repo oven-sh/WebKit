@@ -4165,6 +4165,16 @@ void AccessInLinkAccesses::resolveOnClosure(FunctionID function)
 
     if (m_nameClass == NameClass::Proto) {
         LayoutID classOfClassObject = isClassConstructorOf(record.kind) ? classLayout : LayoutID();
+        if (m_access.kind == Kind::Store && m_value && !m_shared && m_flow.layoutOfConstructorFunction(function) && m_flow.findsPrototypeLinkOfSubject(classOfClassObject, ClassSide::Static, m_access.key, m_receiver != m_subject)) {
+            tellAgainOnceClimbs(m_value);
+            const LinkType parent = m_flow.typeAt(m_value);
+            if (m_flow.namesParentOfFunction(parent, function)) {
+                m_flow.noteWhatMayMakeThenableOf(closureForLinkAccesses(function), m_function, std::nullopt);
+                if (parent.functions == LinkType::Functions::Closure)
+                    m_flow.linkFunctionBelow(function, parent.function);
+                return;
+            }
+        }
         if (!isRead() || !m_flow.findsPrototypeLinkOfSubject(classOfClassObject, ClassSide::Static, m_access.key, m_receiver != m_subject)) {
             letClassObjectEscape(function, classLayout);
             cannotTell();

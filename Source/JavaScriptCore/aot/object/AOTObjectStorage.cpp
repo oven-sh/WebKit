@@ -220,12 +220,33 @@ void Object::clear(const FieldData& field)
         clearSlot(field.slot.representation(), slot);
 }
 
+using TargetsOfEdges = Vector<JSCell*, 16>;
+
+static void analyzeOtherReferences(JSCell* cell, std::span<const uint32_t> references, const TargetsOfEdges& analyzedTargets, HeapAnalyzer& analyzer)
+{
+    auto analyze = [&](JSCell* target) {
+        if (!analyzedTargets.contains(target))
+            analyzer.analyzeEdge(cell, target, RootMarkReason::None);
+    };
+    forEachReference(cell, references, [&](Reference reference) {
+        if (reference.kind == Reference::Kind::Cell32) {
+            if (reference.bits >= MarkedBlockCage::minIndex)
+                analyze(MarkedBlockCage::decode(cageBaseOf(cell), static_cast<uint32_t>(reference.bits)));
+            return;
+        }
+        JSValue value = reference.kind == Reference::Kind::Value ? JSValue::decode(static_cast<EncodedJSValue>(reference.bits)) : JSValue();
+        if (value && value.isCell())
+            analyze(value.asCell());
+    });
+}
+
 template<typename Visitor>
 void Object::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
     JSCell::visitChildren(cell, visitor);
     auto* object = uncheckedDowncast<Object>(cell);
-    visitFields(object, object->compiledStructure(), visitor);
+    HiddenAppender<Visitor> appender(visitor);
+    visitFields(object, object->compiledStructure(), appender);
 }
 
 DEFINE_VISIT_CHILDREN(Object);
@@ -241,6 +262,7 @@ void Object::analyzeHeap(JSCell* cell, HeapAnalyzer& analyzer)
     JSCell::analyzeHeap(cell, analyzer);
     const ProgramIdentifiers& identifiers = *identifiersOfRealm(cell->vm(), cell->structure()->realm());
     uintptr_t cageBase = cageBaseOf(object);
+    TargetsOfEdges targets;
     for (const FieldData& field : object->layout().fields()) {
         SlotRepresentation representation = field.slot.representation();
         if (!traitsOf(representation).holdsCell)
@@ -249,10 +271,17 @@ void Object::analyzeHeap(JSCell* cell, HeapAnalyzer& analyzer)
         JSCell* target = slot ? cellInSlot(representation, slot, cageBase) : nullptr;
         if (!target)
             continue;
-        if (UniquedStringImpl* name = identifiers.tryGetIdentifierConcurrently(field.name))
+        if (UniquedStringImpl* name = identifiers.tryGetIdentifierConcurrently(field.name)) {
             analyzer.analyzePropertyNameEdge(object, target, name);
+            targets.append(target);
+        }
     }
     JSObject* extraProperties = extraPropertiesIfCreated(*object);
+    if (extraProperties) {
+        analyzer.analyzeEdge(object, extraProperties, RootMarkReason::None);
+        targets.append(extraProperties);
+    }
+    analyzeOtherReferences(object, referenceTableOf(object->layout()), targets, analyzer);
     if (!extraProperties)
         return;
     for (const auto& entry : extraProperties->structure()->getPropertiesConcurrently()) {
@@ -525,7 +554,8 @@ void Environment::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
     Base::visitChildren(cell, visitor);
     auto* environment = uncheckedDowncast<Environment>(cell);
-    visitFields(environment, environment->layout(), visitor);
+    HiddenAppender<Visitor> appender(visitor);
+    visitFields(environment, environment->layout(), appender);
 }
 
 DEFINE_VISIT_CHILDREN(Environment);
@@ -546,6 +576,7 @@ void Environment::analyzeHeap(JSCell* cell, HeapAnalyzer& analyzer)
     JSCell* environmentOfModule = instance ? instance->state->statics->environmentOfModule(layout.moduleAfterNone - 1) : nullptr;
     if (environmentOfModule)
         analyzer.analyzeEdge(environment, environmentOfModule, RootMarkReason::None);
+    TargetsOfEdges targets;
     for (auto& variable : layout.describedVariables()) {
         if (!traitsOf(variable.slot.representation()).holdsCell)
             continue;
@@ -553,9 +584,12 @@ void Environment::analyzeHeap(JSCell* cell, HeapAnalyzer& analyzer)
         UniquedStringImpl* name = target ? identifiers.nameInHeapSnapshots(&variable) : nullptr;
         if (name && environmentOfModule && variable.isVariableOfModule())
             instance->state->statics->analyzeVariableOfModule(environmentOfModule, target, name, analyzer);
-        else if (name)
+        else if (name) {
             analyzer.analyzeVariableNameEdge(environment, target, name);
+            targets.append(target);
+        }
     }
+    analyzeOtherReferences(environment, referenceTableOf(layout), targets, analyzer);
 }
 
 const ClassInfo EvalScope::s_info = { "EvalScope"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(EvalScope) };

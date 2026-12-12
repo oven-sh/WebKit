@@ -806,7 +806,7 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
     macro(m_numberOfFormsHeardAsArms) macro(m_operationsThatRanOtherCodeOfRow) macro(m_guardsOfStoresAskedOfRow) macro(m_previewOutOfRow) macro(m_listsAreStruckInRow) macro(m_isInt32VersionRejected) macro(m_hasInt32Version) macro(m_otherCodeStaysInTypedBuildOfRow) macro(m_otherCodeIsKeptOutOfFirstCopyInVainOfRow) macro(m_otherCodeStayedInVainOfRow) macro(m_readsAskSitesThoughCallStaysOfRow) macro(m_sumsAreNotAskedInRow) macro(m_keysAreReadOffLookInRow) macro(m_keyWasTakenForCounterAskedInFront) macro(m_walksCopyThatAsksCountersAlone) macro(m_hoistsConditionalArrays) macro(m_headOfTypedBuildOverListsTestedInFront) \
     macro(m_frameOfTypedBuildOverListsTestedInFront) macro(m_listsMadeHereOfTypedBuildOverListsTestedInFront) macro(m_distinctAllocations) macro(m_inheritedSummaryHeader) macro(m_inheritedSummaryFrame) macro(m_inheritedEntryTypes) macro(m_inheritedParameterTypes) \
     macro(m_inheritedWideningRungs) macro(m_inheritedRarelyWidenedParameters) macro(m_inheritedOverreadWidenedParameters) macro(m_firstOtherCodeRanInCopyOfRow) macro(m_summaryHasUninlinedCall) macro(m_turnsOfRowAskLengthsOfViewsFromInFrontForWrittenPlaces) macro(m_turnsOfRowTakeApartListsFromInFront) macro(m_rowHasNameGuess) macro(m_versionIterationsCheckStaticFields) macro(m_handlersRunOtherCode) macro(m_rowSaysTurnsAreQuietOutsideArms) macro(m_effectsOutsideArmsOfRow) \
-    macro(m_testsSeenOfRow) macro(m_missingTestFinder) macro(m_isVersioningDryRun) macro(m_unswitchCandidates) macro(m_otherClassBelowMixin) macro(m_unswitchCollectors) macro(m_operatorsMadeInFrontOfLoops) macro(m_hoistedRows) macro(m_fieldArrayReads) macro(m_ordinalOfCopyOfLoop) macro(m_loopRestartingOuterIteration) macro(m_loopBuiltInFirstCopyAlone) macro(m_walksCopyWithoutSomeIterationGuesses) macro(m_walksCopyWithoutQuestionsOfEveryTurn) macro(m_ignoresNameGuesses) macro(m_keepsNameGuesses) macro(m_ignoredNameGuessesInVain) macro(m_walksCopyForAnotherKindOfStorage) macro(m_walksLoopOverBoxedNumbers) macro(m_walksNumericListCopy) macro(m_loopOfOtherKind) macro(m_frontsSharedWithTypedBuilds) macro(m_restartablePreviewHeader) \
+    macro(m_testsSeenOfRow) macro(m_missingTestFinder) macro(m_isVersioningDryRun) macro(m_unswitchCandidates) macro(m_otherClassBelowMixin) macro(m_unswitchCollectors) macro(m_operatorsMadeInFrontOfLoops) macro(m_hoistedRows) macro(m_fieldArrayReads) macro(m_ordinalOfCopyOfLoop) macro(m_loopRestartingOuterIteration) macro(m_loopBuiltInFirstCopyAlone) macro(m_walksCopyWithoutSomeIterationGuesses) macro(m_walksCopyWithoutQuestionsOfEveryTurn) macro(m_ignoresNameGuesses) macro(m_checksKeysOneByOne) macro(m_keepsNameGuesses) macro(m_ignoredNameGuessesInVain) macro(m_walksCopyForAnotherKindOfStorage) macro(m_walksLoopOverBoxedNumbers) macro(m_walksNumericListCopy) macro(m_loopOfOtherKind) macro(m_frontsSharedWithTypedBuilds) macro(m_restartablePreviewHeader) \
     macro(m_numberOfStretchesBehindBytesOfMembers) macro(m_numbersOfFramesOfFunctions) macro(m_resultOfReadBeingTyped) macro(m_resultOfReadIsRemembered) macro(m_contentsBeingTyped) macro(m_handlerMadeOverCopies) \
     macro(m_numberOfFramesBelowHandlerMade) macro(m_isBuildingInPlace) macro(m_answerThatStateGave) macro(m_rowOfCopyFoundUnderKey) macro(m_hasHoistedFields) macro(m_readArm) macro(m_inBoundsPath) macro(m_blockCheckedForArithmetic) macro(m_loopCheckedForStores) macro(m_numberOfLoopsAroundEdgeBeingLed) macro(m_readWhoseGuessIsOpen) macro(m_guardedReadArray) macro(m_isInArrayArms) macro(m_frameOfFusedChain) macro(m_fusesNoChain) macro(m_exitsChainAtGenericLoop) macro(m_storageOfFusedChain) macro(m_fusedChainCopiesFields) macro(m_fusesUncopiedMethod) macro(m_currentMethodChain) macro(m_weighsWhatIsWritten) macro(m_makesLetterOfStep)
 
@@ -1370,14 +1370,14 @@ static bool isAnotherNameOf(const Code& code, Reference value, Reference name)
     return true;
 }
 
-void Walker::holdWhatArrivesWhereEdgesAreAwaited(BlockID to)
+void Walker::holdWhatArrivesWhereEdgesAreAwaited(BlockID to, bool* isLacking)
 {
     switch (m_code.at(to).beliefAheadOfEdges) {
     case BeliefAheadOfEdges::NoEdgeIsAwaited:
     case BeliefAheadOfEdges::Nothing:
         return;
     case BeliefAheadOfEdges::GivenUp:
-        if (!m_leadsIntoPlainWalkThatIsKept)
+        if (!m_leadsIntoPlainWalkThatIsKept && !isLacking)
             fail("an edge arrives at the head of a loop whose walk has ended"_s);
         return;
     case BeliefAheadOfEdges::Listed:
@@ -1388,6 +1388,8 @@ void Walker::holdWhatArrivesWhereEdgesAreAwaited(BlockID to)
     });
     RELEASE_ASSERT(believedHere != notFound);
     TrialVisit* trialVisit = findTryOfBlockAheadOfEdges(to);
+    if (trialVisit && isLacking)
+        return;
     size_t firstGenericVersionTrial = notFound;
     if (!trialVisit && !m_versionedLoops.isEmpty() && m_versionedLoops.last().entry == to) {
         firstGenericVersionTrial = m_trialVisits.reverseFindIf([&](const TrialVisit& ofLoop) {
@@ -1424,7 +1426,10 @@ void Walker::holdWhatArrivesWhereEdgesAreAwaited(BlockID to)
                     m_inheritedEscapingUses.append(everyFreshObject);
                 return;
             }
-            fail("what arrives at a block is not what was believed there"_s);
+            if (isLacking)
+                *isLacking = true;
+            else
+                fail("what arrives at a block is not what was believed there"_s);
             return;
         }
         bool isLentToTurns = trialVisit->freshObjectsKept.containsIf([&](const FreshObjectKeptAtHead& object) {

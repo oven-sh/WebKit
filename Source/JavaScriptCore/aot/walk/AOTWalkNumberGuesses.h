@@ -18,7 +18,8 @@ struct ExpectationOfNumber {
 };
 ExpectationOfNumber numbersExpectedOf(Walker&, ValueID input, ExpectationOfNumber found);
 TypeID typeHeldAtPositionOf(Walker&, ValueID input);
-bool usesSpeakForInt32(Walker&, ValueID input);
+enum class TruncatedSum : bool { SaysNothing, SpeaksForInt32 };
+bool usesSpeakForInt32(Walker&, ValueID input, TruncatedSum = TruncatedSum::SpeaksForInt32);
 inline constexpr Range integersAddedWithoutRounding { -(1ll << 49), 1ll << 49 };
 bool isOnlyTruncated(Walker&, ValueID input);
 enum class TruncatedUse : uint8_t { None, OperandOfBits, TermOfSums };

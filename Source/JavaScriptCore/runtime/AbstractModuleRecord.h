@@ -415,6 +415,7 @@ protected:
 #endif
 #if ENABLE(AOT)
     void forgetCachedResolutions() { m_resolutionCache.clear(); }
+    void forgetRequests();
     void recordLinkedImport(UniquedStringImpl* localName, const Resolution&);
 #endif
 

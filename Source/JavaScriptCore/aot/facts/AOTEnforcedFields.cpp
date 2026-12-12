@@ -389,6 +389,12 @@ TypeID WrittenTypesOfFamilies::find(LayoutID layout, PropertyKeyID key)
     return isNeverType(written.united) ? TypeID() : written.united;
 }
 
+static bool onlyUnknownValuesArriveInEnforcedField(const LinkTables& held, TypeArena& types, FieldReference field)
+{
+    const LinkedCell* seen = held.findCellOfField(field);
+    return seen && seen->leavesOutWhatArrives && (!seen->proven || isNeverType(types.withoutPrimitives(seen->proven, Primitive::UndefinedOrNull | Primitive::Absent)));
+}
+
 static bool holdsSeenStores(const LinkTables& held, TypeArena& types, FieldReference field, TypeID type, bool isExpectedOfUnknownValues)
 {
     const LinkedCell* seen = held.findCellOfField(field);
@@ -519,7 +525,7 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
             TypeID ofOthers = writtenInFamilies.find(declaration.layout, record.key);
             TypeID inWords = ofOthers ? typeInWordsOfTestsInEnforcedFields(families, types, ofOthers) : TypeID();
             TypeID expected = inWords && isOnlyExpected && record.declared.written() ? typeInWordsOfTestsInEnforcedFields(families, types, record.declared.written()) : TypeID();
-            if (inWords && (!isOnlyExpected || (expected && types.isSubset(expected, inWords))) && holdsSeenStores(held, types, declaration, inWords, isOnlyExpected)) {
+            if (inWords && (!isOnlyExpected || (expected && types.isSubset(expected, inWords))) && (isOnlyExpected || record.declared.has(PositionFlags::IsNever) || !onlyUnknownValuesArriveInEnforcedField(held, types, declaration)) && holdsSeenStores(held, types, declaration, inWords, isOnlyExpected)) {
                 written = isOnlyExpected ? record.declared.written() : ofOthers;
                 source = SourceOfSlotType::WrittenInFamily;
             }
