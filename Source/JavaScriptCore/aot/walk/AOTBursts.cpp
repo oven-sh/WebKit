@@ -293,6 +293,7 @@ private:
     Vector<std::pair<ValueID, ValueID>> m_listsThatMustDiffer;
     Vector<ValueID> m_lookups;
     LocationMasks m_aliased;
+    unsigned m_numberOfPairsThatShareValue { 0 };
     String m_fault;
 };
 
@@ -693,10 +694,12 @@ bool BurstChecker::canTakeValueOf(ValueID id, ValueID earlierID) const
 
 bool BurstChecker::tryShareValue(ValueID earlier, ValueID later)
 {
-    if (!canTakeValueOf(later, earlier))
+    // Each pair has code of its own.
+    static constexpr unsigned mostPairsThatShareValue = 1024;
+    if (m_numberOfPairsThatShareValue >= mostPairsThatShareValue || !canTakeValueOf(later, earlier))
         return false;
     partOf(earlier).givesValueToAliases = true;
-    partOf(later).aliases.appendIfNotContains(earlier);
+    m_numberOfPairsThatShareValue += partOf(later).aliases.appendIfNotContains(earlier);
     return true;
 }
 
