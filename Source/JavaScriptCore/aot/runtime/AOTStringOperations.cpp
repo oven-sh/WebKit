@@ -958,10 +958,7 @@ static ALWAYS_INLINE bool tryResolveShortRope(VM& vm, JSRopeString* rope)
     RefPtr<StringImpl> impl = StringImpl::tryCreateUninitialized(rope->length(), characters);
     if (!impl || !tryWriteRope(rope, characters.data(), std::to_address(characters.end()))) [[unlikely]]
         return false;
-    size_t costOfCharacters = impl->cost();
-    StringImpl& resolved = *impl;
-    rope->resolveBySharing(resolved);
-    vm.heap.reportExtraMemoryAllocated(rope, costOfCharacters);
+    rope->resolveTo(vm, impl.releaseNonNull());
     return true;
 }
 
