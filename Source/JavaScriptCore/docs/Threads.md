@@ -199,7 +199,8 @@ that holds the lock of a cell X this means:
 3. The same goes for a `CellLocker` of X inside a `SharedCellLocker` of X.
 4. While the holder of a lock of the engine takes any further lock, another thread may use what the first one guards, as a
    watchpoint could. That happens only if no thread of the cycle can read or back off from cells alone. An `EngineLock` whose holder
-   waits to change a cell is lent first, then a `SharedStateLock`, then the earlier of two `EngineLock`s.
+   waits to change a cell is lent first, then a `SharedStateLock`, then the earlier of two `EngineLock`s. A reader of a cell goes
+   before a reader of the engine's state. So the tables stay as they are while their holder only reads cells, which a walk in front of `ChainDependents::add()` rests on.
 5. A call to JavaScript, a `BlockingScope` and stopping the other threads let go of everything. So what may stop them, as the first
    indexed accessor of a prototype does, comes before X is read or is followed by the same checks again. `WhileBlocked::Collect` keeps
    the locks, and a synchronous collection under one is only requested.
@@ -271,12 +272,14 @@ Last of all, the read compares the index with the length again. An append [witho
 So a reader whose first length is from before a `pop()` can find an element that is not in the array yet, and that its next read would miss.
 That look cannot tell whose append has raised the length, so none takes back what it has stored: `push(...list)` first checks that every element fits the shape.
 
+`at()` with a negative index is two reads, of the length and then of the element, like `a[a.length - 1]`. Beside a `pop()` it can give `undefined` for an array that was never empty.
+
 ## Listing and copying properties
 
 `Object.keys()`, `values()`, `entries()`, `assign()`, `getOwnPropertyDescriptors()` and spread hold the lock of what they read, so they
 see the keys of one moment unless they run a getter or a trap. `for`-`in` lists the object's own keys that way, and then each prototype's. The
 list is cached only if the prototypes have the same structures before and after. Compiled code finds the cached keys of a compiled object without the lock,
-and uses them only if the object is then unlocked, has no other owner, and still has that structure and order word. A step of `for`-`in` only has to notice
+and uses them only if the object is then unlocked, has no other owner that can be in a section (`quietOwners`), and still has that structure and order word. A step of `for`-`in` only has to notice
 deletions, which set the held bit, so it does not test the owner. An order word can change and change back, so a list with a compiled prototype in it is
 cached only after each object has been listed again under its own lock.
 
@@ -390,8 +393,8 @@ that another thread could settle. A step over a sync iterator also makes a promi
 
 
 Promises, frames and generators have owners (below), so their own thread does all of that in a section. C++ does so to fulfill a promise, to set a flag and to add
-an inline reaction. Only the status and the result are read without the lock, and a section stores them in the order of the locked code: the result, a
-store fence, the status. It queues the jobs after it has ended, since only its own thread has the reactions by then. A VM whose watchpoint fires while a promise or a
+an inline reaction. Only the status and the result are read without the lock, and a section stores them in the order of the locked code: the result, and
+then the status with a release. It queues the jobs after it has ended, since only its own thread has the reactions by then. A VM whose watchpoint fires while a promise or a
 frame is taken from it tags no more of those, so that a pool which settles its promises elsewhere keeps the tags of its other cells.
 
 ## Modules
@@ -525,6 +528,8 @@ to the native function, which lock. The unit is compiled again closed, in generi
 
 Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an accessor, a `constructor`, another
 prototype or a restriction while the other threads are stopped. A restricted array keeps its cell type there, and any thread can read its `length`.
+A typed array of a built-in class gets a `length` of its own in a stop too, which ends the bursts. It gets another prototype without one, since libraries do that for each view.
+A burst does not notice that, and a loop that uses nothing shared but views notices neither.
 
 ## Owners
 
@@ -603,6 +608,8 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
 - **An owner acquires nothing.** Only it sets its tag: at birth, under the lock, or by a compare-and-swap that acquires. Any other thread takes the tag off before it stores. A shared tag can be
   from any thread, so the loads behind it depend on the header, or follow a load fence.
 - **Inside a section** the length, the order word or the structure is a release store. So is each value in a run of new fields. An owner that sets the held bit to move or convert has a store fence behind it.
+- **An owner releases nothing by locking** or by entering a section. So a store that another thread synchronizes with, without the lock, keeps earlier loads in front of it too, and not only stores:
+  the status of a fulfilled promise, and the continuation that names a frame's waiter.
 - **A slim closure** gets its header and its word from one `stlxp`. A call loads the word once and tests that. Other code makes the load of the type depend on the word, and the load of the butterfly on the type.
 - **`Lock`** is taken with a load that acquires, and released with `stlr`. The test for waiters is `ldar`, which cannot pass that store, and a waiter sets its flag and looks at the lock with sequential
   consistency. So one sees the other, and no waiter has to look again. `ldapr` would not do. QEMU 8.2 on x86 lets `ldar` pass `stlr`, so a wakeup can be lost there.
@@ -929,6 +936,8 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   of the `Instance`, and the rest count down there. A pause enters the loop anew. A counter that cannot get to a pause needs none.
 - **Fields that may be deleted** are read, but not stored to. The read takes the word that its test has loaded, so it is one load, as outside a burst.
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
+- **Preemption** happens in a pause too. The other Threads of the VM need the slots, so the lists keep only `sharedBit` and a version in a hashed table, which a locker moves on.
+  The burst goes on if all are the same and nobody has stopped the threads for a change. As after a collection, it may go on in written turns, not unrolled or vectorized.
 
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that
 burst. A burst is unrolled and vectorized. Of the rewrites of loop nests it gets only the sums of several columns at once, which hold no list while they store.

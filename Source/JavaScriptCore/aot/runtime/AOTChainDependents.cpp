@@ -207,12 +207,16 @@ void ChainDependents::add(std::span<JSObject* const> chainObjects, const ChainDe
     const bool readsValuesInPlace = ownerOf(dependent).readsValuesInPlace();
     for (JSObject* object : chainObjects) {
         ASSERT(object->mayBePrototype());
+        bool mayRelyOnValue = true;
         if (threadsEnabled()) [[unlikely]] {
-            if (m_audience == Audience::OwnThread)
+            // What all threads rely on is which properties there are, and of what kind. Nor may this wait to change the object: that
+            // would lend the lock of the tables, between the caller's walk and its use, to a thread that is changing the chain.
+            mayRelyOnValue = m_audience == Audience::OwnThread;
+            if (mayRelyOnValue)
                 vm.aotState().chainReliance->didRead(object);
         } else if (!readsValuesInPlace)
             m_state.instance.propertyCaches.forgetReplacedMembersOf(object);
-        if (holdsExtraProperty(vm, object, dependent.uidOrNull))
+        if (mayRelyOnValue && holdsExtraProperty(vm, object, dependent.uidOrNull))
             startReportingReplacements(vm, object);
         m_objectsWithDependents.add(object);
         ObjectDependents& dependents = m_dependentsByObject.ensure(object, [] {

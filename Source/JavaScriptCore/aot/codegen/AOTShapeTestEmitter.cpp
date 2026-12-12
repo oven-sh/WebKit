@@ -12,6 +12,7 @@
 #include "AOTCompileUnit.h"
 #include "AOTEffectsNet.h"
 #include "AOTShapeTest.h"
+#include "AOTSharedFields.h"
 #include "AOTSort.h"
 #include "AOTTypeArena.h"
 #include "AOTTypeTestPlan.h"
@@ -51,6 +52,29 @@ bool ShapeTestEmitter::mayBearMark(LayoutSetID layouts)
     return (liesInThread(layouts) ? m_setsThatMayBearMark : testsKeptAcrossUnits().setsThatMayBearMark).ensure(layouts, [&] {
         return std::ranges::any_of(membersOf(typeReader(), layouts), [&](LayoutID member) {
             return m_plan.layout(member).mayBearMark;
+        });
+    }).iterator->value;
+}
+
+bool ShapeTestEmitter::someFieldMayLeaveSlotUnderLock(LayoutSetID layouts)
+{
+    if (!layouts)
+        return false;
+    auto& known = liesInThread(layouts) ? m_setsThatMayLeaveSlots : testsKeptAcrossUnits().setsThatMayLeaveSlots;
+    return known.forAnyField.ensure(layouts, [&] {
+        return std::ranges::any_of(membersOf(typeReader(), layouts), [&](LayoutID layout) { return m_plan.layout(layout).fieldsMayLeaveSlotsUnderLock; });
+    }).iterator->value;
+}
+
+bool ShapeTestEmitter::fieldMayLeaveSlotUnderLock(LayoutSetID layouts, PropertyKeyID key)
+{
+    if (!someFieldMayLeaveSlotUnderLock(layouts))
+        return false;
+    auto& known = liesInThread(layouts) ? m_setsThatMayLeaveSlots : testsKeptAcrossUnits().setsThatMayLeaveSlots;
+    return known.forKey.ensure(static_cast<uint64_t>(key.bits()) << 32 | layouts.bits(), [&] {
+        return std::ranges::any_of(membersOf(typeReader(), layouts), [&](LayoutID layout) {
+            std::optional<FieldIndex> field = m_plan.layout(layout).fieldsMayLeaveSlotsUnderLock ? m_plan.slots().findField(m_program, layout, key) : std::nullopt;
+            return field && storeMayEmptySlot(m_program, m_plan.slot(layout, *field));
         });
     }).iterator->value;
 }
@@ -138,6 +162,7 @@ ShapeTestsKeptAcrossUnits& ShapeTestEmitter::testsKeptAcrossUnits()
         if (isOfAnotherTable) {
             m_testsKeptAcrossUnits->entries.fill(ShapeTestsKeptAcrossUnits::Entry { });
             m_testsKeptAcrossUnits->setsThatMayBearMark.clear();
+            m_testsKeptAcrossUnits->setsThatMayLeaveSlots = { };
             m_testsKeptAcrossUnits->table = &m_plan.shapes();
         }
         if (isOfAnotherTable || liesInThread(m_testsKeptAcrossUnits->setListedLast)) {
