@@ -475,10 +475,6 @@ JSValue JSThread::joinSlow(JSGlobalObject* globalObject)
         checkThreadMayBlock(globalObject, "Thread.prototype.join"_s);
         RETURN_IF_EXCEPTION(scope, { });
     }
-    if (ThreadScheduler::NoSwitchScope::isActive(vm) && !isFinished()) {
-        throwTypeError(globalObject, scope, ThreadCarrier::of(vm).reasonNotToSwitch());
-        return { };
-    }
     m_hasJoiner.store(true, std::memory_order_release);
     if (!isFinished()) {
         ModuleClaim::JoinScope joinScope { vm, *this };

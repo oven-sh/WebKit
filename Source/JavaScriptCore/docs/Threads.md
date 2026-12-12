@@ -67,6 +67,9 @@ Outside of this section and the one above, "thread" means a carrier.
 - **Owners.** A heap only tells the VM of a cell. An embedder that has to know the Thread has it put behind the cells of its own subspaces (`stampCells()`).
   For a task whose Thread has ended it asks for a new one on the same VM (`requestThread()`).
 - **System calls** that can wait for another Thread are made by a helper if the carrier has other Threads (`tryRunElsewhere()`).
+  On Linux any write to a pipe can, since a blocked `splice()` holds its mutex. For a call that is likely to be brief the carrier waits, and in a burst of them both sides spin.
+  It waits for a second if the Thread `holdsForeignLock()`, or if thousands are parked in the same `Lane` and it has no started Thread to run.
+  Bun still prints uncaught errors and the output of its shell from the carrier.
 - **FFI.** With its first call a Thread reserves its carrier, out of the same number as those that block on their descriptor. One that cannot, or that shares its carrier,
   gets a helper for the rest of its life, which makes its calls and hands the callbacks back (`FFI::CallsOfThread`). A call that takes or returns a `JSValue` needs the VM,
   so the carrier makes it, with its own `errno` and thread-local variables. While a Thread that is alone on its carrier is in a native call, `requestThread()` waits for that to return.
@@ -119,10 +122,7 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
   that is blocked for good. The rejection of an older promise is reported by any Thread of its VM.
 - Native code that neither parks nor polls keeps the others waiting: one search of a regular expression, or an FFI call that is given a `JSValue` or the memory of WebAssembly.
   If it waits for one of them, it waits in vain. So a Thread that `holdsForeignLock()` is only preempted after a second. In Bun that is one in a transaction,
-  where the busy handler of SQLite cannot park: with a shared cache, or with the library of macOS.
-- So does script in a `ThreadScheduler::NoSwitchScope`, which in Bun is a callback of SQLite with a shared cache. Where it would park it throws.
-  It first blocks for up to a second for a `Lock`, in vain if the holder is on its carrier, and ten for a module, or one if that is being loaded on its carrier.
-  A Thread of its carrier that was woken for a `Lock` just before keeps the other waiters of that `Lock` waiting.
+  where the busy handler of SQLite cannot park: with the library of macOS, after `ATTACH` or with an extension.
 - With `jsThreadStacksPerCarrier`, or when no other stack can be had for a later turn, fibers take turns on the same addresses. One whose frames have been copied
   cannot go on while a pinned one is there. If that one is waiting for it, they deadlock.
 
@@ -662,6 +662,8 @@ Property caches belong to one thread, and test nothing above the receiver (`aot/
   Until then they see it as it was.
 - If another thread has looked at a prototype, deleting its property or turning it into or from an accessor stops the other threads.
   So it does on the global object. On a prototype, so does replacing a getter or setter, or a value together with `writable` or `enumerable`.
+- The filters of `instanceof` are such caches. C++ says that it relies on each prototype before it reads its link under its lock, so a change is either
+  seen or posted. The stub asks no filter while changes are posted, and what it adds to one it finds from the filter's own structure.
 
 A proxy caches nothing about a handler that is a compiled object. So a call through one without an `apply` trap keeps a native frame, and
 tail calls through it can run out of stack, which they do not without threads.
@@ -841,6 +843,8 @@ operations are optimized as in a program without threads, and so are shared ones
   slot for the read behind it (`loadsSlotOnce()`), and the unit is compiled closed if anything comes between the two.
   A jump is not threaded past a repeated test of a word if a load that may be of the same word, or a patch, lies on the way: it may have found a later value.
   For the same reason a load is not fused into a user behind such a load, unless it is of an element of a view.
+- **Arithmetic outside loops.** Each element is read [without the lock](#elements), where the program reads it, and gives NaN unless it is a number in the vector. Then the
+  statements since the last store run as written, and the values that were read are dropped. A store is made where it stands.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
   Variables that hold views of one buffer share a mirror only if they are `Confined`.
@@ -885,6 +889,9 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   (`Bursts::isUnpublishedUpTo()`). Its room is reserved before the first list is held, by a guess at the length of the source. A turn that finds no room goes to the generic copy.
 - **Stores** are made in their turn and never undone. One that the walk would undo is made behind the turn's last test instead, and the lists that are read in
   between must then be other lists, unless the two positions are a constant apart.
+- **Counting.** A loop that asks `i < n` runs up to the nearer of `n` and its next pause, so a turn pays nothing. Another with a counter compares that with a word
+  of the `Instance`, and the rest count down there. A pause enters the loop anew. A counter that cannot get to a pause needs none.
+- **Fields that may be deleted** are read, but not stored to. The read takes the word that its test has loaded, so it is one load, as outside a burst.
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
 
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that
@@ -967,11 +974,13 @@ This is not circular: up to the first race that breaks an assumption, Link's fac
 
 Link follows what the function of a `Thread` returns to `join()` and `asyncJoin()`, so a result keeps its proven types and its small layout. `Thread.current` is a second way to the same object. If the program reads it, or unseen code can run, every `Thread` escapes with its result (`threadsMayFindThemselves()`). The program counts as reading it once it loses sight of the global object, of `Thread` or of its prototype, or may ask a `Thread` for its constructor. So it does once it writes on `Thread` or asks it for a name that is not its own, since that may run an accessor.
 
+`Atomics` on a declared field with a written name expose that field and not its object: what the field holds escapes, and it may hold anything. Any other key or operand, and `waitAsync()`, let the object escape.
+
 ### Where it could be more precise
 
 - Unknown code is all or nothing, and so is local code. One use of an unknown value on a thread makes all that has escaped `Shared`, on the main thread too. One stream that two threads use does the same for all that threads hand to the library.
 - Nothing keeps code that is not followed from patching a `node:` module. So a program with `eval`, or one that both stores objects in unknown values and reads their prototypes, gets little from telling the library apart.
-- Namespace objects of the program's own modules and iterator helpers give the Unknown object. Of Link's proven types only those of variables are used to tell that it is a primitive, not those of parameters, fields and results.
+- Namespace objects of the program's own modules and iterator helpers give the Unknown object. Of Link's proven types only those of variables and of the results of a module's native functions (`nativeCallResult()`, which Link gives only if nothing else can be called there) are used to tell that it is a primitive, not those of parameters, fields and other results.
 - In a program that may listen for uncaught errors, any async function on a thread counts as running the listeners, even if its promise is awaited at once.
 - An operation has one answer for all activations of its function. The walk could ask for the one that it is inlining.
 - No join is taken to end a thread, so the serial phases of a fork-join program are `Shared` after the first.

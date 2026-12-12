@@ -63,6 +63,24 @@ inline bool isSharedInSomeReceiver(const Program& program, const auto& facts, co
     });
 }
 
+// One load of such a slot tells whether it is filled, and with what. So a burst may read it, if the read takes the word of its test.
+inline bool isDeletedInSightAndReadInOneLoad(const Program& program, const auto& facts, const auto& plan, std::span<const LayoutID> receivers, PropertyKeyID key)
+{
+    bool isDeleted = false;
+    for (LayoutID layout : receivers) {
+        std::optional<FieldIndex> field = plan.slots().findField(program, layout, key);
+        if (!field)
+            return false;
+        const auto& slot = plan.slots().slot(layout, *field);
+        if (slot.isOutOfLine() || slot.representation != SlotRepresentation::JSValue || slot.holdsAccessor || slot.deferredFunction || slot.typeOfRawValue)
+            return false;
+        if (!slot.hasLocationOf(plan.slots().slot(receivers[0], *plan.slots().findField(program, receivers[0], key))))
+            return false;
+        isDeleted |= isSharedAndDeletedInSight(program, facts, { layout, *field }, key);
+    }
+    return isDeleted;
+}
+
 // The IsSlotFilled of that slot, if passing it is the only way into the block.
 inline ValueID testOfSlotThatLeadsTo(const auto& code, BlockID block, ValueID object, PropertyKeyID key)
 {

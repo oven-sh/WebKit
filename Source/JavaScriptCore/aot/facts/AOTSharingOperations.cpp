@@ -954,7 +954,7 @@ Node BodyFollower::followOperation(const BodyValue& value)
 
     case Opcode::Call:
     case Opcode::CallList:
-        return followCall(value, value.calleeOperand(), false, value.opcode() == Opcode::CallList);
+        return narrowed(followCall(value, value.calleeOperand(), false, value.opcode() == Opcode::CallList), flow.facts.linked().nativeCallResult(flow.at(m_id).function, value.id()));
     case Opcode::Construct:
     case Opcode::ConstructList:
         return followCall(value, value.calleeOperand(), true, value.opcode() == Opcode::ConstructList);

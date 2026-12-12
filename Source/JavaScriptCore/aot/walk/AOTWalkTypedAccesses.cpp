@@ -1902,6 +1902,20 @@ static TypedForm buildReadForTypedAccess(Walker& walker, const BodyValue& value,
 
     GuardOfFilledSlot guard = isFilled ? GuardOfFilledSlot::None : guardFilledSlot(walker, value, object, *receivers, field, key);
     isFilled |= guard != GuardOfFilledSlot::None;
+    // Another thread may empty the slot and keep the property elsewhere, so a burst leaves an empty one to the generic copy.
+    if (!isFilled && isInBurst(walker) && walker.canRestartIteration() && isDeletedInSightAndReadInOneLoad(walker.program(), walker.facts(), walker.plan(), receivers->members.span(), key)) [[unlikely]] {
+        Reference test = walker.build(draftOfSlotOperationForTypedAccess(walker, value, Opcode::IsSlotFilled, object, *receivers, key));
+        if (!test)
+            return TypedForm::Built;
+        BlockID filled = walker.addBlock();
+        BlockID empty = walker.addBlock(BlockFrequency::Rare);
+        walker.branch(test, filled, empty);
+        walker.continueIn(empty);
+        if (!walker.isUnreachable())
+            walker.restartIteration();
+        walker.continueIn(filled);
+        isFilled = true;
+    }
     if (walker.isUnreachable() || walker.hasFailed())
         return TypedForm::Built;
     if (guard == GuardOfFilledSlot::InFront) {

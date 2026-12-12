@@ -13,6 +13,7 @@
 #include "AOTStubsCalls.h"
 #include "AOTStubsConstants.h"
 #include "AOTStubsGlobalBindings.h"
+#include "AOTStubsSharedProperties.h"
 #include "AOTStubsValues.h"
 #include "JSGlobalProxy.h"
 #include "JSObject.h"
@@ -293,6 +294,9 @@ void generateInstanceOf(StubAssembler& jit)
         loadOffConstructor(prototype, [&] { loadOwnValueBySlot(jit, valueSlot, constructor, constructor, probe.header, prototype); });
         Jump prototypeIsNoCell = jit.branchIfNotCell(prototype);
         Jump prototypeIsNoObject = jit.branchIfNotObject(prototype);
+        JumpList hasNone;
+        if (jit.options().usesThreads)
+            hasNone.append(branchIfChainChangesArePosted(jit, next));
         loadPlaceOfFilter();
         Jump hasNoFilter = jit.branch32(CCallHelpers::NotEqual, current, Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, structureID)));
         jit.load64(Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, objects)), objects);
@@ -301,11 +305,12 @@ void generateInstanceOf(StubAssembler& jit)
         returnBoolean(false);
 
         hasNoFilter.link(&jit);
-        JumpList hasNone;
         notInstance.append(jit.branchIfNotObject(value));
-        // Nothing would tell this thread that another has changed a link of the chain.
-        if (jit.options().usesThreads)
-            hasNone.append(jit.jump());
+        // C++ fills the place, so that this thread hears when another changes a link. That is too slow to let two structures take turns.
+        if (jit.options().usesThreads) {
+            hasNone.append(jit.branchTest32(CCallHelpers::NonZero, Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, structureID))));
+            jit.callOperationAndReturn(Entry::operationAOTDefaultHasInstance, { .secondArgumentIn = value, .thirdArgumentIn = prototype });
+        }
         hasNone.append(jit.branchIfType(value, JSTypeRange { ArrayBufferType, static_cast<JSType>(LastTypedArrayTypeExcludingDataView) }));
         jit.move(value, current);
         jit.move(TrustedImm32(0), objects);
@@ -353,10 +358,18 @@ void generateInstanceOf(StubAssembler& jit)
             jit.returnToCaller();
 
             isAnotherObject.link(&jit);
-            jit.move(value, current);
+            JumpList hasStructure;
+            // The answer is kept for the filter's structure, which another thread may have taken from the value by now.
+            if (jit.options().usesThreads) {
+                static_assert(OBJECT_OFFSETOF(PrototypeChainFilter, structureID) == JSCell::structureIDOffset());
+                loadStructure(jit, filterPlace, bit);
+                hasStructure.append(jit.jump());
+            } else
+                jit.move(value, current);
             Label nextLink = jit.label();
             jit.branchTest8(CCallHelpers::NonZero, Address(current, JSObject::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)).linkTo(goesOnInGeneral, &jit);
             loadStructure(jit, current, bit);
+            hasStructure.link(&jit);
             jit.load64(Address(bit, Structure::prototypeOffset()), current);
             jit.branchTest64(CCallHelpers::Zero, current).linkTo(goesOnInGeneral, &jit);
             Jump isFound = jit.branch64(CCallHelpers::Equal, current, prototype);

@@ -198,16 +198,17 @@ void GuardEmitter::generateIsSlotFilled(const ValueContext& value)
         return;
     }
     emitter<SlotAccessEmitter>().loadFieldsTogether(value, object, access);
+    if (SharedElementEmitter shared(m_generator); shared.loadsSlotOnce(value) && access.coverage == FieldAccess::Coverage::EveryMember && !access.slot.isOutOfLine()) {
+        Type loaded = types().at(access.slot.type ? access.slot.type : widestTypeOf(Typed::representationOf(access.slot.representation)));
+        loaded.primitives &= ~(value->holdsDeclaredType() ? Primitive::UndefinedOrNull | Primitive::Absent : Primitive::Absent);
+        CellPointer base = emitter<SlotAccessEmitter>().baseOfSlot(object, access, value->receivers());
+        shared.keepSlotLoadedByTest(value, emitter<SlotEmitter>().loadSlot(base, access.slot, MemoryLocation::objectField(value->key()), nullptr, loaded));
+    }
 
     auto isFilled = [&] {
         SlotEmitter& slots = emitter<SlotEmitter>();
         MemoryLocation location = MemoryLocation::objectField(value->key());
         CellPointer base = emitter<SlotAccessEmitter>().baseOfSlot(object, access, value->receivers());
-        if (SharedElementEmitter shared(m_generator); shared.loadsSlotOnce(value) && access.coverage == FieldAccess::Coverage::EveryMember && !access.slot.isOutOfLine()) {
-            Type loaded = types().at(access.slot.type ? access.slot.type : widestTypeOf(Typed::representationOf(access.slot.representation)));
-            loaded.primitives &= ~(Primitive::UndefinedOrNull | Primitive::Absent);
-            shared.keepSlotLoadedByTest(value, slots.loadSlot(base, access.slot, location, nullptr, loaded));
-        }
         if (value->holdsDeclaredType() && !isListedOnlyByKeyOrder(access.slot.representation))
             return slots.holdsDeclaredType(base, access.slot, location, &access.extensionWord);
         return slots.isFilled(object, base, access.slot, location, &access.extensionWord);
