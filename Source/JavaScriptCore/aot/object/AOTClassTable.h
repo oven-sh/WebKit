@@ -446,9 +446,7 @@ private:
     };
     // Compilers to JavaScript write hundreds of small constructors, and a program may construct all of them in turns.
     static constexpr unsigned numberOfCalleesWithThisBesideLog2 = 10;
-    static constexpr unsigned numberOfCalleesConstructedOnceLog2 = 6;
     static size_t indexOfCalleeWithThisBeside(const JSCell* callee) { return productOfClassObject(std::bit_cast<uintptr_t>(callee)) >> (32 - numberOfCalleesWithThisBesideLog2); }
-    static size_t indexOfCalleeConstructedOnce(const JSCell* callee) { return productOfClassObject(std::bit_cast<uintptr_t>(callee)) >> (32 - numberOfCalleesConstructedOnceLog2); }
     void rememberThisBesideCallee(VM&, JSObject* callee, Structure* structureOfThis);
     struct InstanceBelowObject {
         JSCell* newTarget;
@@ -458,7 +456,7 @@ private:
     static size_t indexOfInstanceBelowObject(const JSCell* newTarget) { return std::bit_cast<uintptr_t>(newTarget) >> 4 & (numberOfInstancesBelowObject - 1); }
     std::array<InstanceBelowObject, numberOfInstancesBelowObject> m_instancesBelowObject { };
     std::array<ThisBesideCallee, size_t { 1 } << numberOfCalleesWithThisBesideLog2> m_thisBesideCallees { };
-    std::array<JSCell*, size_t { 1 } << numberOfCalleesConstructedOnceLog2> m_calleesConstructedOnce { };
+    std::array<JSCell*, size_t { 1 } << numberOfCalleesWithThisBesideLog2> m_calleesConstructedOnce { };
     bool mayGainLayoutAbove(VM&, JSObject* prototype) const;
     HashMap<uint32_t, Vector<uint64_t, 0, CrashOnOverflow, 16, StorageMalloc>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_wordsOfObjectsWithoutFields;
     std::array<PrivateFieldPlace, numberOfPrivateFieldPlaces> m_privateFieldPlaces { };

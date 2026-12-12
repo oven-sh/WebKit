@@ -242,7 +242,7 @@ JSObject* ClassTable::createThis(JSGlobalObject* globalObject, JSObject* constru
     JSObject* object = layout && layout->shape
         ? static_cast<JSObject*>(createClassInstance(vm, *layout, prototype))
         : createOrdinaryInstance(globalObject, layout ? layout->numberOfFields : 0, prototype);
-    if (JSCell*& constructedOnce = m_calleesConstructedOnce[indexOfCalleeConstructedOnce(newTarget)]; !constructedOnce && !layout && function && constructor == newTarget && mayGainLayoutAbove(vm, prototype)) {
+    if (JSCell*& constructedOnce = m_calleesConstructedOnce[indexOfCalleeWithThisBeside(newTarget)]; !constructedOnce && !layout && function && constructor == newTarget && mayGainLayoutAbove(vm, prototype)) {
         constructedOnce = newTarget;
         return object;
     }
