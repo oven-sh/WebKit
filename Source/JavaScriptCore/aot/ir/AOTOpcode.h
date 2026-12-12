@@ -110,7 +110,7 @@ public:
             m_words[i] &= other.m_words[i];
         return *this;
     }
-    constexpr bool intersects(const EnumeratorBitSet& other) const
+    ALWAYS_INLINE constexpr bool intersects(const EnumeratorBitSet& other) const
     {
         Word common = 0;
         // -Os (musl) would keep the loop, and with it the words that are zero in a constant set.
