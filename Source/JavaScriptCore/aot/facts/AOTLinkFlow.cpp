@@ -4467,28 +4467,7 @@ void LinkFlow::sendFromLane(unsigned index)
     }
 }
 
-static constexpr size_t mostLayoutsOfAnyShape = 4;
-
-static bool areVariantsOfOneShape(const Program& program, std::span<const LayoutID> members)
-{
-    static constexpr size_t fewestSharedNames = 3;
-    static constexpr size_t mostNamesApart = 4;
-    auto isLiteral = [&](LayoutID member) {
-        const Layout& layout = program.at(member);
-        return layout.kind == LayoutKind::Record && !layout.constructor && !layout.has(LayoutFlags::IsConstructorFunction);
-    };
-    if (!std::ranges::all_of(members, isLiteral))
-        return false;
-    const auto& fields = program.at(members[0]).fields;
-    size_t shared = std::ranges::count_if(fields, [&](const Field& field) {
-        return std::ranges::all_of(members.subspan(1), [&](LayoutID member) {
-            return !!program.at(member).findField(field.key);
-        });
-    });
-    return shared >= fewestSharedNames && std::ranges::all_of(members, [&](LayoutID member) {
-        return program.at(member).fields.size() <= shared + mostNamesApart;
-    });
-}
+static constexpr size_t mostLayoutsOfSetWithoutFamily = 4;
 
 void LinkFlow::foldObjects(LinkType& into, std::span<const LinkType> met) const
 {
@@ -4533,7 +4512,7 @@ void LinkFlow::foldObjects(LinkType& into, std::span<const LinkType> met) const
         members.shrink(members.size() - std::ranges::unique(members).size());
         if (into.objects == Objects::Set && members.size() == layoutsOfSet(into).size())
             return;
-        if (members.size() <= mostLayoutsOfAnyShape || (members.size() <= SetsOfLayoutsInLinkFlow::mostMembers && areVariantsOfOneShape(program, members.span()))) {
+        if (members.size() <= SetsOfLayoutsInLinkFlow::mostMembers) {
             LinkType named = typeOfLayouts(members.span());
             into.objects = named.objects;
             into.layout = named.layout;
@@ -5908,7 +5887,7 @@ void LinkFlow::nameLayoutsThatMet(TypeArena& types)
         m_layoutsThatMet.append(named.iterator->value);
     }
     auto holdsVariants = [&](uint32_t set) {
-        return m_setsOfLayouts.membersOf(set).size() > mostLayoutsOfAnyShape;
+        return m_setsOfLayouts.membersOf(set).size() > mostLayoutsOfSetWithoutFamily;
     };
     BytesSharedByThreads setsHeld(m_setsOfLayouts.size());
     bool someHoldVariants = false;
@@ -5933,7 +5912,7 @@ void LinkFlow::nameLayoutsThatMet(TypeArena& types)
 void LinkFlow::forgetNamesThatAreNoFamilies(const Families& behindFlow)
 {
     m_layoutsThatMetByRepresentative.removeIf([&](auto& named) {
-        return program.at(named.value).size() > mostLayoutsOfAnyShape && !behindFlow.familyOf(named.value);
+        return program.at(named.value).size() > mostLayoutsOfSetWithoutFamily && !behindFlow.familyOf(named.value);
     });
 }
 
