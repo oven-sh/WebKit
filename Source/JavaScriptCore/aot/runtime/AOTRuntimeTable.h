@@ -276,10 +276,18 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(MapAndSetOperations, ReserveTableCapacity) \
     v(MapAndSetOperations, SetClear) \
     v(MapAndSetOperations, SetNext) \
+    v(MapAndSetOperations, SharedMapDelete) \
+    v(MapAndSetOperations, SharedMapGet) \
+    v(MapAndSetOperations, SharedMapGetStringRange) \
+    v(MapAndSetOperations, SharedMapHas) \
+    v(MapAndSetOperations, SharedMapSet) \
+    v(MapAndSetOperations, SharedSetAdd) \
     v(MapAndSetOperations, SizeOfSharedCollection) \
     v(MapAndSetOperations, StepSharedCollection) \
     v(MapAndSetOperations, StepSharedIterator) \
     v(MapAndSetOperations, TableOfSharedCollection) \
+    v(MapAndSetOperations, TryGetCharactersInLockedMap) \
+    v(MapAndSetOperations, TryGetCharactersInStripedMap) \
     v(MapAndSetOperations, TryNewMapFromEntries) \
     v(MapAndSetOperations, TryNewSetFromIterable) \
     v(ObjectCopyOperations, AssignToNewObject) \
