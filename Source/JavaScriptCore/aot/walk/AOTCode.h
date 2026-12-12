@@ -1174,6 +1174,12 @@ public:
     EdgeID handlerOf(BlockID id) const { return m_isSwept && m_blocksWithoutThrows.get(id.index()) ? EdgeID() : at(id).handler; }
     uint8_t useCountOf(ValueID id) const { return m_useCounts[id.index()]; }
     ValueID onlyUserOf(ValueID id) const { return m_onlyUsers[id.index()]; }
+    // For a user that the code generator adds. Without this the value may get a form that only its one other user understands.
+    void countUseBehindSweep(ValueID id)
+    {
+        m_useCounts[id.index()] = std::max<uint8_t>(m_useCounts[id.index()], 2);
+        m_onlyUsers[id.index()] = { };
+    }
     ValueID parameterFedBy(ValueID id) const { return m_parametersFed[id.index()]; }
     std::span<const ValueID> liveAt(ValueID suspension) const LIFETIME_BOUND;
     std::span<const LiveAtSuspension> suspensions() const LIFETIME_BOUND { return m_suspensions.span(); }

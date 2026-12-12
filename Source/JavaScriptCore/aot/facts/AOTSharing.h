@@ -92,7 +92,7 @@ public:
     // the walk and both code generators get the same answer.
     bool sharesRegExpMadeAt(FunctionID, uint32_t position) const;
 
-    // Whether a buffer can be detached or resized while another thread uses it.
+    // Whether a buffer can be detached or resized, or a view be given another `length`, while another thread uses it.
     bool mayChangeStorageOfSharedViews() const { return m_tables && lookUpMayChangeStorageOfSharedViews(); }
 
     // The program names Thread.restrict. Only then does a shared read of an array's length, or of a compiled object's prototype, have to be ready to throw.

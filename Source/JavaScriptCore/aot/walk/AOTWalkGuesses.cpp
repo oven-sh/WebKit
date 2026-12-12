@@ -3744,7 +3744,7 @@ static ALWAYS_INLINE TypeID narrowedByNamesUsedForGuesses(Walker& walker, ValueI
     };
     const LayoutsByNames& index = walker.facts().layoutsByNames();
     for (PropertyKeyID name : names) {
-        LayoutID holder = index.findOnlyHolderAmong(name, layouts);
+        LayoutID holder = index.findOnlyHolderThatDoesNotGainName(name, layouts, walker.facts().linked());
         if (!holder)
             continue;
         if (!index.hasAll(holder, names))
@@ -3883,7 +3883,7 @@ static TypeID narrowedByNameAskedForGuesses(Walker& walker, TypeID expected, Pro
             return narrowedTo(LayoutID::fromBits(*kept));
     }
     const LayoutsByNames& index = walker.facts().layoutsByNames();
-    LayoutID only = index.findOnlyHolderAmong(name, layouts);
+    LayoutID only = index.findOnlyHolderThatDoesNotGainName(name, layouts, walker.facts().linked());
     if (only && std::ranges::none_of(layouts, [&](LayoutID layout) { return layout != only && (index.isInUse(layout) || walker.plan().isInUse(layout)); }))
         only = { };
     if (isKept)
@@ -9206,7 +9206,7 @@ static void openGuessWithTest(Walker& walker, Reference value, const TestOfGuess
 
     auto buildTestWhereItMayStand = [&](Reference tested, const TestOfGuess& asked, bool rejectsMarkedObjects = false) {
         Walker::SpecializedPreheaderScope preheaderScope(walker, (failureRestartsIteration || asksInFrontBehindStores) && walker.isInvariantInSpecializedVersion(tested, hoistingPurity) && (!asked.knownByStructure || walker.iterationsPreservePrototypeChains()), hoistingPurity);
-        return buildTestOfGuess(walker, tested, asked, origin, rejectsMarkedObjects);
+        return buildTestOfGuess(walker, tested, asked, origin, rejectsMarkedObjects && !SharedAccesses::mayAskOnlyForLayoutHere(walker));
     };
     auto buildProofWhereTestWasAsked = [&](Reference tested, Reference test, const TestOfGuess& asked) {
         Walker::SpecializedPreheaderScope preheaderScope(walker, lastTestIsAskedInFront, hoistingPurity);
@@ -14350,7 +14350,7 @@ void guardExpectedType(Walker& walker, ValueID input, TypeID expected, Origin or
     Reference test;
     {
         Walker::SpecializedPreheaderScope preheaderScope(walker, isInvariant && (!chosen->knownByStructure || walker.iterationsPreservePrototypeChains()), purity);
-        test = buildTestOfGuess(walker, value, *chosen, origin, rejectsMarkedObjects);
+        test = buildTestOfGuess(walker, value, *chosen, origin, rejectsMarkedObjects && !SharedAccesses::mayAskOnlyForLayoutHere(walker));
     }
     if (originOfCheck) {
         if (test && test.isValue() && test.id().index() >= firstNewValue && walker.code().at(test.id()).opcode == Opcode::TypeTest) {

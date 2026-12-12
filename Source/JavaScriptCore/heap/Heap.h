@@ -484,6 +484,7 @@ public:
     bool isShuttingDown() const { return m_isShuttingDown; }
 
     JS_EXPORT_PRIVATE void sweepSynchronously() WTF_REQUIRES_SHARED_CAPABILITY(m_accessHolderRole);
+    void freeEmptyBlocks() WTF_REQUIRES_SHARED_CAPABILITY(m_accessHolderRole);
 
     // Queue up a collection. Returns immediately. This will not queue a collection if a collection
     // of equal or greater strength exists. Full collections are stronger than std::nullopt collections
@@ -855,7 +856,7 @@ private:
     void setIsStoppedInGroup(bool);
     void adoptStateOfRootHeap();
     void runCollectionEpilogueWithThreadsStopped(bool mayHaveGarbage);
-    void runCollectionEpilogueOfOwnThread(bool shouldShrink);
+    void runCollectionEpilogueOfOwnThread();
     void releaseMemoryOfIdleThread();
     size_t bytesAllowedPerCycleOfGroup(size_t bytesForThreads);
     size_t ownExtraMemorySize();

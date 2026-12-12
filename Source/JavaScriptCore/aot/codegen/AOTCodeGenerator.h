@@ -908,12 +908,13 @@ public:
         LValue word { nullptr };
     };
     Vector<ElementPairCopy, 2>& elementPairCopies() { return m_elementPairCopies; }
-    bool accessesViewRepeatedly(ValueID access);
+    bool isFollowedByAccessToSameView(ValueID access);
 private:
     Vector<ElementPairCopy, 2> m_elementPairCopies;
-    BlockID m_blockOfViewAccesses;
-    Vector<ValueID, 8> m_viewsAccessed;
-    Vector<ValueID, 8> m_viewsAccessedRepeatedly;
+    bool m_hasLookedForAccessesToSameView { false };
+    bool m_someAccessIsFollowedByOneToSameView { false };
+    BitVector m_accessesFollowedByOneToSameView;
+    bool someAccessIsFollowedByOneToSameView();
     HashMap<uint32_t, ValueID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_elementsMadePresentAtHeadsOfBlocks;
     Operand getSlow(ValueID, const Operation&);
     Operand zeroInPlaceOfValueOfFailedCode(Representation);
@@ -1104,6 +1105,7 @@ private:
         Vector<ValueID, 16> computed;
         Vector<ValueID, 8> accesses;
         Vector<ValueID, 4> accessesComparedWithLength;
+        Vector<ValueID> readsOfOneElement; // Of a burst that may not make them in front.
         Vector<ValueID, 4> words;
         Vector<ValueID, 4> widenedElements;
         Vector<std::pair<ValueID, int64_t>, 2> steppedWords;
@@ -1521,6 +1523,13 @@ private:
     BitVector m_blocksWithSharedOperations;
     BitVector m_headsOfLoopsWithSharedOperations;
     Vector<std::pair<ValueID, LValue>> m_loadsInFrontOfBursts; // Null for one that cannot be made again.
+    struct ReadInFrontOfBurst {
+        ValueID read;
+        LValue holder;
+        LValue position;
+        LValue value;
+    };
+    Vector<ReadInFrontOfBurst> m_readsWithAliases;
     Vector<std::pair<ValueID, Operand>> m_slotsLoadedByTests;
     struct VectorLoadedForLength {
         ValueID read;
@@ -1599,6 +1608,13 @@ private:
     };
     HashMap<uint32_t, HeaderTest, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_headerTests;
     Machine::UncheckedSpan<ScopeFork> m_scopeAtEndOfBlock;
+    Machine::UncheckedSpan<ScopeFork> m_scopesInFrontOfTerminators;
+    const ScopeFork* m_scopeOfDominator { nullptr };
+    BitVector m_blocksEnteredFromBehind;
+    size_t m_endOfBlocksOutOfReach { 0 };
+    bool m_joinsInheritScopes { false };
+    void prepareScopesOfJoins();
+    const ScopeFork* findScopeOfDominator(size_t position);
     BlockID m_onlyEntryBlock;
     bool m_firstBlockHasOtherWaysIn { false };
     Vector<WayIntoBlock, 16> m_waysIntoJoins;

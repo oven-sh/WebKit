@@ -47,6 +47,7 @@ ALWAYS_INLINE bool isWrittenByAll(int tag) { return tag == SharedWrite; }
 
 extern constinit thread_local OwnershipWords* s_wordsOfThread;
 void forgetWordsOfThread();
+bool wordsOfThreadAreOfCurrentVM();
 
 // A SharedCellLocker for one element or one look at the length, which leaves an array SharedWrite.
 extern constinit thread_local bool s_lockerLetsOthersAppend;
@@ -75,6 +76,7 @@ constexpr bool mayHaveOwner(JSType type)
 
 ALWAYS_INLINE void beginSection(OwnershipWords& words, JSCell* cell)
 {
+    ASSERT(wordsOfThreadAreOfCurrentVM());
     WTF::atomicStore<MemoryOrder::Relaxed>(&words.section, cell);
     WTF::compilerFence();
 }

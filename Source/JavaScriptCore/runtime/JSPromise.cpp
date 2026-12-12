@@ -957,6 +957,9 @@ std::optional<JSPromise::InlineJob> JSPromise::tryFulfillTakingInlineJob(VM& vm,
     if (cell && !(currentFlags & inlineReactionAsyncContextFlag))
         return std::nullopt;
     InlineJob job { static_cast<InternalMicrotask>((currentFlags & inlineReactionMicrotaskMask) >> inlineReactionMicrotaskShift), m_slot.get(), cell ? JSValue(cell) : jsUndefined() };
+    // As in fulfillPromiseUnderLock().
+    if (threadsEnabled()) [[unlikely]]
+        WTF::loadStoreFence();
     setSlot(vm, argument);
     setPackedCell(vm, (currentFlags & ~(inlineReactionKindMask | inlineReactionMicrotaskMask | inlineReactionAsyncContextFlag)) | isFirstResolvingFunctionCalledFlag | static_cast<uint16_t>(Status::Fulfilled), nullptr);
     return job;

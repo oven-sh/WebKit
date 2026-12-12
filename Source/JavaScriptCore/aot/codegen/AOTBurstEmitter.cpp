@@ -17,6 +17,7 @@
 #include "AOTSharedElementEmitter.h"
 #include "AOTStubsOwnership.h"
 #include "AOTStubsSharedProperties.h"
+#include "AOTTypeTestEmitter.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "LoopHolds.h"
 
@@ -175,6 +176,14 @@ void BurstEmitter::pause(const ValueContext& guard, bool mayStop, BlockEdge ende
     if (!std::ranges::all_of(watched, canBeMadeAgain) || (!mayStop && watched.containsIf(isLookup)))
         return require(m_out.opaque(m_out.booleanFalse));
     Machine::DeclaredAccessesSuspension suspension(m_out);
+    for (ValueID id : partOf(m_code, guard.id())->askedAgain) {
+        const Operation& test = m_code.at(id);
+        if (!generator().dominates(test.block(), guard.block()))
+            return require(m_out.opaque(m_out.booleanFalse));
+        size_t kept = partOf(m_code, id)->isWatched ? notFound : loads.reverseFindIf([&](const auto& load) { return load.first == id; });
+        CellPointer view(kept == notFound ? get(test.valueOperand()).value : loads[kept].second);
+        require(emitter<TypeTestEmitter>().isPristine(view, test.builtinClass(), test.aspects()).value());
+    }
     auto bitsOf = [&](LValue value) { return value->type() == Machine::Double ? m_out.bitCast(value, Machine::Int64) : value; };
     if (watched.containsIf(isLookup)) {
         LValue areUnchanged = ask(LoopHolds::Pause::LendLists);
@@ -658,6 +667,36 @@ void BurstEmitter::generateTestThatHolds(const ValueContext& value, const Bursts
     });
 }
 
+// The turns would go back and forth between two values of one place.
+void BurstEmitter::takeValueOfAliases(const ValueContext& read, const Bursts::Part& part)
+{
+    auto& reads = generator().m_readsWithAliases;
+    LValue value = generator().m_hasFailed || !generator().m_values[read.id().index()] ? nullptr : get(read.id()).value;
+    auto find = [&](ValueID alias) { return reads.reverseFindIf([&](const auto& earlier) { return earlier.read == alias; }); };
+    if (!value || part.aliases.containsIf([&](ValueID alias) { return find(alias) == notFound; })) {
+        // As in checkCall().
+        generator().m_hasFailed = true;
+        return;
+    }
+    LValue holder = get(read->operand(0)).value;
+    LValue position = Bursts::loadsOfElements.contains(read.opcode()) ? get(read->positionOperand()).value : m_out.constInt64(0);
+    auto wide = [&](LValue integer) { return integer->type() == Machine::Int32 ? m_out.signExt32To64(integer) : integer; };
+    for (ValueID alias : part.aliases) {
+        const auto& earlier = reads[find(alias)];
+        auto atSamePosition = [&] { return m_out.equal(wide(position), wide(earlier.position)); };
+        if (!part.isInTurn || holder == earlier.holder) {
+            value = m_out.select(m_out.bitAnd(m_out.equal(holder, earlier.holder), atSamePosition()), earlier.value, value);
+            continue;
+        }
+        // A turn over another list pays one comparison.
+        auto ofSameList = [&] { return Boxed(m_out.select(atSamePosition(), earlier.value, value)); };
+        value = selectByBranch<Boxed>(Condition(m_out.equal(holder, earlier.holder)), ofSameList, [&] { return Boxed(value); }, Machine::EdgeClass::Unlikely).value();
+    }
+    generator().m_values[read.id().index()] = value;
+    if (part.givesValueToAliases)
+        reads.append({ read.id(), holder, position, value });
+}
+
 void BurstEmitter::generateAccess(const ValueContext& value, const Bursts::Part& part)
 {
     if (part.slotTaken)
@@ -667,6 +706,9 @@ void BurstEmitter::generateAccess(const ValueContext& value, const Bursts::Part&
             makeLookup(value.id(), value->objectOperand());
         return define(value, Boxed(lastMade(value.id()).answer));
     }
+    // A pause that asks again could not load the view from a saved frame.
+    if (value.opcode() == Opcode::IsPristine && !part.isWatched && generator().m_keepsValuesInHeapFrame)
+        generator().m_loadsInFrontOfBursts.append({ value.id(), get(value->valueOperand()).value });
     if (SharedElementEmitter shared(generator()); shared.slotLoadedByTestOf(value)) {
         ValueID test = shared.testInFrontOfSlotRead(value.id());
         auto& loads = generator().m_loadsInFrontOfBursts;
@@ -676,6 +718,11 @@ void BurstEmitter::generateAccess(const ValueContext& value, const Bursts::Part&
         }
     } else if (part.isWatched)
         m_out.forgetLoadsFrom(m_heaps.root);
+    else if ((Bursts::loadsOfPlaces | Bursts::testsOfPlaces).contains(value.opcode()) && !part.followsTestOfItsPlace) {
+        // A load under another name may have found a later value since.
+        bool isOfList = Bursts::accessesOfHeldLists.contains(value.opcode());
+        m_out.forgetLoadsFrom(isOfList ? m_heaps.elementsOfArrays : m_heaps.entire(value.opcode() == Opcode::GetEnvironmentField ? AbstractHeap::EnvironmentFields : AbstractHeap::ObjectFields));
+    }
     const Machine::Procedure& proc = m_out.procedure();
     unsigned first = proc.numberOfOperations();
     LBasicBlock firstBlock = m_out.m_block;
@@ -691,6 +738,8 @@ void BurstEmitter::generateAccess(const ValueContext& value, const Bursts::Part&
         bool isAlwaysMade = !part.isInTurn && (load->owner() == firstBlock || (load->owner() == m_out.m_block && !value.isBranchCondition()));
         generator().m_loadsInFrontOfBursts.append({ value.id(), isAlwaysMade ? load : nullptr });
     }
+    if (part.givesValueToAliases || !part.aliases.isEmpty())
+        takeValueOfAliases(value, part);
 }
 
 } } } // namespace JSC::AOT::Typed

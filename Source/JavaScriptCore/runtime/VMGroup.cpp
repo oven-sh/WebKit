@@ -25,6 +25,7 @@
 #include "ThreadScheduler.h"
 #include <wtf/NumberOfCores.h>
 #include <wtf/ParkingLot.h>
+#include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/AtomStringTable.h>
 
@@ -56,6 +57,12 @@ static constinit thread_local void* s_originOfStack;
 // The group whose other threads this one has stopped.
 static constinit thread_local const VMGroup* s_stoppedGroup;
 static constinit thread_local unsigned s_depthOfStop;
+
+// To lock a cell of that VM gives the thread its ownership words. If it kept them, it would pass for the owner of all of that VM's cells.
+[[nodiscard]] static auto actAsStoppedVM(VM& vm)
+{
+    return makeScopeExit([own = VMGroup::exchangeCurrentVM(&vm)] { VMGroup::exchangeCurrentVM(own); });
+}
 
 VM* VMGroup::currentVM()
 {
@@ -125,7 +132,7 @@ VMGroupMember::VMGroupMember(VM& vm, Ref<VMGroup>&& group)
 VMGroupMember::~VMGroupMember()
 {
     if (s_currentVM == &m_vm)
-        s_currentVM = nullptr;
+        VMGroup::exchangeCurrentVM(nullptr);
     m_group->endDestruction(*this);
 }
 
@@ -471,10 +478,7 @@ void VMGroup::runEpilogueIfPossible(VM& vm)
     member.m_needsEpilogue = false;
     if (member.memory && member.hasGarbage())
         member.memory->scheduleRelease();
-    bool shouldShrink = std::exchange(member.m_shouldShrink, false);
-    if (shouldShrink)
-        member.m_hasGarbage.store(false);
-    vm.heap.runCollectionEpilogueOfOwnThread(shouldShrink);
+    vm.heap.runCollectionEpilogueOfOwnThread();
     if (std::exchange(member.m_wasAheadOfShare, false))
         giveBackSurplus(vm, member.m_emptyBytesToKeep);
 }
@@ -493,10 +497,13 @@ void VMGroup::stopForCollectionIfNecessary(VM& vm)
 {
     VMGroupMember& member = *vm.groupMember();
     // Not running, this is another thread in actAsEachVM() or an embedder that has not acquired access.
-    if (!member.m_isRunning || !(member.m_needsEpilogue || member.m_shouldCollect || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection) || rootMustConduct()))
+    if (!member.m_isRunning)
+        return;
+    bool canWait = !(member.m_needsEpilogue || member.m_shouldCollect || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection) || rootMustConduct());
+    if (canWait && !member.m_sweepIsDue)
         return;
     if (!whatMayBeDoneHere(vm, WhileBlocked::Collect)) {
-        if (!vm.traps().needHandling(VMTraps::NeedSafepoint) && !vm.heap.isDeferred())
+        if (!canWait && !vm.traps().needHandling(VMTraps::NeedSafepoint) && !vm.heap.isDeferred())
             vm.traps().fireTrap(VMTraps::NeedSafepoint);
         return;
     }
@@ -514,13 +521,58 @@ void VMGroup::stopForCollectionIfNecessary(VM& vm)
     if (!member.m_needsEpilogue && (member.m_state.load() & wantedForCollection))
         stopWhileWanted(vm, stoppedForCollection);
     runEpilogueIfPossible(vm);
+    if (member.m_sweepIsDue)
+        sweepForAWhile(vm);
+}
+
+// A thread that never waits does this while it allocates, for a tenth of the time. All of a large heap takes hundreds of milliseconds.
+void VMGroup::sweepForAWhile(VM& vm)
+{
+    VMGroupMember& member = *vm.groupMember();
+    vm.heap.assertIsAccessHolder();
+    DeferGCForAWhile deferGC(vm);
+    MarkedSpace& space = vm.heap.objectSpace();
+    member.m_sweepIsDue = false;
+    MonotonicTime start = MonotonicTime::now();
+    Seconds slice = 200_us;
+    if (member.m_timeToSweep == MonotonicTime::infinity()) {
+        member.m_directoryToSweep = space.firstDirectory();
+        member.m_blockToSweep = 0;
+        member.m_collectionsBeforeSweep = m_numberOfCollections.load();
+    } else // One that allocates little gets here less often.
+        slice = std::min(slice + (start - member.m_timeToSweep) / 9, 2_ms);
+
+    // A collection does not send this back to the start, or it might never get to the end.
+    while (BlockDirectory* directory = member.m_directoryToSweep) {
+        MarkedBlock::Handle* block = directory->findBlockToSweep(member.m_blockToSweep);
+        if (!block) {
+            member.m_directoryToSweep = directory->nextDirectory();
+            member.m_blockToSweep = 0;
+            continue;
+        }
+        block->sweep(nullptr);
+        if (block->isEmpty())
+            space.freeBlock(block);
+        else {
+            block->shrink();
+            directory->didFinishUsingBlock(block);
+        }
+        if (MonotonicTime now = MonotonicTime::now(); now - start >= slice) {
+            member.m_timeToSweep = now + 9 * (now - start);
+            return;
+        }
+    }
+    member.m_timeToSweep = MonotonicTime::infinity();
+    if (m_numberOfCollections.load() == member.m_collectionsBeforeSweep)
+        member.m_hasGarbage.store(false);
+    vm.heap.freeEmptyBlocks();
 }
 
 void VMGroup::sweepWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
 {
     SuspendLocksScope suspendLocks;
     VMGroupMember& member = *vm.groupMember();
-    if (!member.m_hasGarbage.exchange(false) || !whatMayBeDoneHere(vm, WhileBlocked::Collect))
+    if (!whatMayBeDoneHere(vm, WhileBlocked::Collect) || !member.m_hasGarbage.exchange(false))
         return;
     IncrementalSweeper& sweeper = vm.heap.sweeper();
     sweeper.startSweeping(vm.heap);
@@ -532,6 +584,8 @@ void VMGroup::sweepWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
         stopAtPoll(vm);
     } while (sweeper.sweepAndFreeNextBlock(vm));
     sweeper.stopSweeping();
+    member.m_timeToSweep = MonotonicTime::infinity();
+    member.m_sweepIsDue = false;
     member.m_timeToRestartSweeper = { };
     vm.heap.releaseMemoryOfIdleThread();
     if (member.memory)
@@ -596,6 +650,7 @@ auto VMGroup::waitFor(const Members& members, uint8_t wanted, Seconds patience) 
             late.removeLast();
     }
 
+    ThreadPlatform::KeepLastErrorScope keepLastError;
     MonotonicTime deadline = MonotonicTime::now() + patience;
     while (!late.isEmpty()) {
         VMGroupMember* member = late.last();
@@ -771,7 +826,7 @@ void VMGroup::actAsEachVM(const ScopedLambda<void(VM&)>& function)
     DeferGCForAWhile deferOwnGC(self ? *self : m_rootVM);
     for (VMGroupMember* member : m_members) {
         VM& vm = member->m_vm;
-        SetForScope actAsVM { s_currentVM, &vm };
+        auto actAsVM = actAsStoppedVM(vm);
         bool hadAccess = vm.heap.hasAccess();
         if (!hadAccess)
             vm.heap.setHasAccessInGroup(true);
@@ -1020,6 +1075,21 @@ bool VMGroup::fullCollectionOfSmallHeapIsDue() const
     return weightOfTime * partOfTime < partOfMemory;
 }
 
+// Every eden collection raises the limit of Heap, which therefore starts a full one only when the old generation is about four times
+// what was alive. Here twice as much is enough, if about as much is expected to be dead.
+bool VMGroup::fullCollectionOfLargeHeapIsDue() const
+{
+    size_t size = m_rootVM.heap.m_sizeAfterLastCollect;
+    size_t alive = m_rootVM.heap.m_sizeAfterLastFullCollect;
+    if (!alive || size <= largestSmallHeap || size < 2 * alive)
+        return false;
+    if ((size - alive) * m_partOfPromotedThatDies >= alive)
+        return true;
+    // Little dies while a heap is built up, which says nothing about later. To find out may take an eighth of the time.
+    Seconds expectedLength = m_lengthOfFullCollection * (static_cast<double>(size) / alive);
+    return 8 * expectedLength < m_endOfLastCollection - m_endOfLastFullCollection;
+}
+
 void VMGroup::updateBytesAllowedPerCycle()
 {
     JSC::Heap& rootHeap = m_rootVM.heap;
@@ -1031,6 +1101,8 @@ void VMGroup::updateBytesAllowedPerCycle()
         // Heap asks for a full collection once it has little room left, which can be after every eden. That waits for the room to be used up.
         if (rootHeap.m_sizeAfterLastCollect - rootHeap.m_sizeAfterLastFullCollect + m_limitOfEden < allowed)
             rootHeap.m_shouldDoFullCollection = false;
+        if (!m_edenIsSmall)
+            rootHeap.m_shouldDoFullCollection |= fullCollectionOfLargeHeapIsDue();
         // The threads allocate about an eden while a full collection marks.
         allowed = rootHeap.m_shouldDoFullCollection ? m_limitOfEden / 4 : m_limitOfEden;
     }
@@ -1096,7 +1168,9 @@ bool VMGroup::reportAllocation(VM& vm)
         if (member.memory)
             member.memory->postponeRelease();
         size_t total = m_bytesAllocated.fetch_add(bytes, std::memory_order_relaxed) + bytes;
-        member.m_timeOfLastReport.store(MonotonicTime::now(), std::memory_order_relaxed);
+        MonotonicTime now = MonotonicTime::now();
+        member.m_timeOfLastReport.store(now, std::memory_order_relaxed);
+        member.m_sweepIsDue |= now >= member.m_timeToSweep;
         bool isPastShare = member.m_shareOfEden && member.m_bytesReported > std::max(member.m_shareOfEden, m_bytesAllowedWithoutThreads.load(std::memory_order_relaxed));
         if ((total > allowed || isPastShare) && !m_didRequestCollection.load(std::memory_order_relaxed)) {
             // If it was set already, this thread has not come to a place where it can collect.
@@ -1110,11 +1184,12 @@ bool VMGroup::reportAllocation(VM& vm)
                 member.m_state.exchangeOr(wantedForCollection);
         }
     }
-    return member.m_needsEpilogue || member.m_shouldCollect || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection) || rootMustConduct();
+    return member.m_needsEpilogue || member.m_shouldCollect || member.m_sweepIsDue || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection) || rootMustConduct();
 }
 
 void VMGroup::waitForEndOfCollection(unsigned numberOfCollections, Seconds timeout)
 {
+    ThreadPlatform::KeepLastErrorScope keepLastError;
     ParkingLot::parkConditionally(&m_numberOfCollections, [&] {
         return m_numberOfCollections.load() == numberOfCollections;
     }, [] { }, MonotonicTime::now() + timeout);
@@ -1127,7 +1202,7 @@ void VMGroup::paceAllocation(VM& vm)
     size_t bytes = std::exchange(vm.groupMember()->m_bytesNotPaced, 0);
     if (!bytes || !collectorWaitsForStragglers())
         return;
-    size_t unit = std::max(bytesAllowedWithoutLimitOfEden(), std::min<size_t>(vm.heap.memoryLimitForGrowth() / 64, 256 * MB));
+    size_t unit = std::max(bytesAllowedWithoutLimitOfEden(), std::min<size_t>(vm.heap.memoryLimitForGrowth() / 64, 64 * MB));
     double excess = static_cast<double>(m_bytesAllocatedWhileOverdue.fetch_add(bytes, std::memory_order_relaxed) + bytes) / unit;
     Seconds delay = std::min(100_us * excess * excess * excess * bytes / MB, 1_s);
     if (delay < 50_us)
@@ -1273,7 +1348,7 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
             member->m_timeToRestartSweeper = m_startOfPause + 10_ms;
 
         {
-            SetForScope actAsVM { s_currentVM, &vm };
+            auto actAsVM = actAsStoppedVM(vm);
             heap.setHasAccessInGroup(true);
             {
                 DeferGCForAWhile deferGC(vm);
@@ -1288,9 +1363,11 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
         member->m_wasAheadOfShare = m_edenIsSmall && allocated > member->m_emptyBytesToKeep + negligibleAllocation;
         bool hasSpareBlocks = m_hasThreads && member->hasGarbage() && heap.objectSpace().capacity() > 2 * (size + allocated) + 4 * MB;
         member->m_timeToFreeSpareBlocks = hasSpareBlocks ? std::min(member->m_timeToFreeSpareBlocks, m_startOfPause + longestWaitForCore) : MonotonicTime::infinity();
+        // A thread may do without allocating for long.
+        member->m_sweepIsDue |= m_startOfPause >= member->m_timeToSweep;
         if (m_startOfPause >= member->m_timeToFreeSpareBlocks) {
             member->m_timeToFreeSpareBlocks = MonotonicTime::infinity();
-            member->m_shouldShrink = true;
+            member->m_sweepIsDue = true;
         }
 
         member->m_bytesNotPaced = 0;

@@ -110,9 +110,9 @@ std::optional<TypedArrayElements> ElementAccessEmitter::typedArrayElementsNamedB
     return named;
 }
 
-std::optional<TypedArrayElements> ElementAccessEmitter::findElementsReadBefore(const ValueContext& access, CellPointer view)
+std::optional<TypedArrayElements> ElementAccessEmitter::findElementsReadBefore(CellPointer view)
 {
-    if (checksBounds() || !generator().accessesViewRepeatedly(access.id()))
+    if (checksBounds())
         return std::nullopt;
     LValue operand = view.value();
     LValue length = m_out.findPurePatch(functionOfMemory(PureOperation::LengthOfFixedView, 0), machineTypeOf(Integer::representation), singleElementSpan(operand));
@@ -625,8 +625,8 @@ void ElementAccessEmitter::generateGetTypedArrayElement(const ValueContext& valu
     std::optional<TypedArrayElements> named = typedArrayElementsNamedBy(value, view);
     bool keepsElements = false;
     if (!named && !isOfSeveralKinds && indexMadeInFront) {
-        named = findElementsReadBefore(value, view);
-        keepsElements = !named && !checksBounds() && generator().accessesViewRepeatedly(value.id());
+        named = findElementsReadBefore(view);
+        keepsElements = !named && !checksBounds() && generator().isFollowedByAccessToSameView(value.id());
     }
     Vector<ValueFromBlock, 4> lengths;
     Vector<ValueFromBlock, 4> vectors;

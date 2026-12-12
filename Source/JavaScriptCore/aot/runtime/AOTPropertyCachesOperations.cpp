@@ -592,6 +592,9 @@ static bool isAcceptedBinaryData(Instance* instance, JSValue value, JSValue prot
 
 static NEVER_INLINE void fillPrototypeChainFilterWithThreads(Instance& instance, Structure* structure)
 {
+    // Until the thread has its property caches, nothing can empty the filters.
+    if (!instance.propertyCaches.prototypeChainFilters)
+        return;
     constexpr uint32_t takenByNoStructure = 1;
     auto hash = [](uint32_t word, unsigned bits) { return word * static_cast<uint32_t>(HashedSlot::structureMultiplier) >> (32 - bits); };
     PrototypeChainFilter& filter = instance.prototypeChainFilters()[hash(structure->id().bits(), PrototypeChainFilter::numberOfFiltersLog2)];
@@ -603,6 +606,7 @@ static NEVER_INLINE void fillPrototypeChainFilterWithThreads(Instance& instance,
         return;
 
     uint64_t objects = 0;
+    uint64_t objectsBySecondHash = 0;
     for (Structure* link = structure;;) {
         if (link->typeInfo().overridesGetPrototype() || link->hasPolyProto())
             return;
@@ -612,11 +616,13 @@ static NEVER_INLINE void fillPrototypeChainFilterWithThreads(Instance& instance,
         willRelyOnChainObject(*instance.vm, holder);
         SharedCellLocker threadLocker { cellToLock(holder) };
         link = holder->structure();
-        objects |= 1ull << hash(static_cast<uint32_t>(std::bit_cast<uintptr_t>(holder)), PrototypeChainFilter::numberOfBitsLog2);
+        uint32_t bothHashes = hash(static_cast<uint32_t>(std::bit_cast<uintptr_t>(holder)), 2 * PrototypeChainFilter::numberOfBitsLog2);
+        objects |= 1ull << (bothHashes >> PrototypeChainFilter::numberOfBitsLog2);
+        objectsBySecondHash |= 1ull << (bothHashes % (1u << PrototypeChainFilter::numberOfBitsLog2));
     }
     // A change that this thread has heard of meanwhile has emptied the place.
     if (filter.structureID == takenByNoStructure)
-        filter = { structure->id().bits(), 0, objects };
+        filter = { structure->id().bits(), 0, objects, objectsBySecondHash };
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTDefaultHasInstance, size_t, (Instance* instance, EncodedJSValue encodedValue, EncodedJSValue encodedPrototype))

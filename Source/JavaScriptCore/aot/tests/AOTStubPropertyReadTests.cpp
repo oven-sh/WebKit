@@ -2289,6 +2289,7 @@ static void testInstanceOfRemembersOrdinaryConstructors()
         auto numberOfFilters = [&] { return std::ranges::count_if(filters, [](const PrototypeChainFilter& filter) { return filter.structureID; }); };
         auto unitsOf = [](uint64_t object) { return static_cast<uint32_t>(object >> PrototypeChainFilter::unitOfObjectLog2); };
         auto bitOf = [](uint64_t object) { return static_cast<uint32_t>(object) * HashedSlot::structureMultiplier >> (32 - PrototypeChainFilter::numberOfBitsLog2); };
+        auto bitBySecondHashOf = [](uint64_t object) { return (static_cast<uint32_t>(object) * HashedSlot::structureMultiplier >> (32 - 2 * PrototypeChainFilter::numberOfBitsLog2)) % 64; };
 
         forgetPlaces();
         reads.clear();
@@ -2301,13 +2302,18 @@ static void testInstanceOfRemembersOrdinaryConstructors()
         AOT_TEST_CHECK(askBelow(value.address(), end.address()) == 1 && numberOfFilters() == 1 && words.prototypeChainFiltersMayBeFilled);
         PrototypeChainFilter& filter = *std::ranges::find_if(filters, [](const PrototypeChainFilter& filter) { return filter.structureID; });
         const uint64_t objects = filter.objects;
+        const uint64_t objectsBySecondHash = filter.objectsBySecondHash;
         AOT_TEST_CHECK(filter.structureID == structureIDOfValues && !filter.objectLookedFor);
         AOT_TEST_CHECK(objects == (1ull << bitOf(end.address()) | 1ull << bitOf(otherPrototypeObject.address())));
+        AOT_TEST_CHECK(objectsBySecondHash == (1ull << bitBySecondHashOf(end.address()) | 1ull << bitBySecondHashOf(otherPrototypeObject.address())));
         for (uint64_t object : { otherPrototypeObject.address(), otherPrototypeObject.address(), end.address(), end.address() })
             AOT_TEST_CHECK(askBelow(value.address(), object) == 1 && filter.objectLookedFor == unitsOf(object));
 
         constexpr uint64_t everyObject = std::numeric_limits<uint64_t>::max();
         filter.objects = everyObject;
+        filter.objectsBySecondHash = 0;
+        AOT_TEST_CHECK(!askBelow(value.address(), others[0].address()) && filter.objectLookedFor == unitsOf(end.address()));
+        filter.objectsBySecondHash = everyObject;
         for (unsigned i = 0; i < 2; ++i)
             AOT_TEST_CHECK(!askBelow(value.address(), others[0].address()) && filter.objectLookedFor == (unitsOf(others[0].address()) | PrototypeChainFilter::objectIsNotOnChain));
         setPrototypeIn(structures.ofValues, others[0].address());
@@ -2322,12 +2328,13 @@ static void testInstanceOfRemembersOrdinaryConstructors()
         roomForObjectHalfAnAtomUp.at<uint8_t>(halfAnAtom + JSCell::typeInfoTypeOffset()) = FinalObjectType;
         AOT_TEST_CHECK(askBelow(value.address(), end.address()) == 1 && numberOfFilters() == 1);
         filter.objects = everyObject;
+        filter.objectsBySecondHash = everyObject;
         AOT_TEST_CHECK(!askBelow(value.address(), roomForObjectHalfAnAtomUp.address() + halfAnAtom) && !filter.objectLookedFor);
         words.forgetPrototypeChainFilters();
 
         for (auto& other : others) {
             AOT_TEST_CHECK(!askBelow(value.address(), other.address()));
-            if (objects >> bitOf(other.address()) & 1)
+            if ((objects >> bitOf(other.address()) & 1) && (objectsBySecondHash >> bitBySecondHashOf(other.address()) & 1))
                 continue;
             setPrototypeIn(structures.ofValues, other.address());
             AOT_TEST_CHECK(!askBelow(value.address(), other.address()));

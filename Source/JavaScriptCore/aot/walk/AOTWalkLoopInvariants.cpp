@@ -1700,6 +1700,8 @@ static constexpr uint8_t someStoredSlotWasRefused = 1 << 3;
 
 bool Walker::canTestStoredSlotBeforeLoop(Reference object, PropertyKeyID key, IterationPurity purity)
 {
+    if (accessesSharedState() && !isInBurst(*this))
+        return false;
     std::optional<uint32_t> place = key && object.isValue() ? specializedOpenLoop(purity) : std::nullopt;
     if (!place || !isInvariantInLoop(*place, object) || typeOf(object) != ownTypeOf(object) || m_openLoops[*place].firstReloadBlock)
         return false;
@@ -2877,6 +2879,12 @@ std::optional<uint32_t> Walker::outermostLoopForBuiltinPreheaderRead()
     ofFirstRead.mayCollect = true;
     std::optional<uint32_t> outermost = outermostLoopToLookUpInFrontOf({ }, ofFirstRead);
     return outermost == specialized ? outermost : std::nullopt;
+}
+
+Reference Walker::buildAnewInFrontOfOpenLoop(uint32_t indexOfLoop, Draft&& draft, const Effects& effects)
+{
+    SetForScope buildInPlaceScope(m_isBuildingInPlace, true);
+    return buildInFrontOfOpenLoop(indexOfLoop, WTF::move(draft), &effects);
 }
 
 void Walker::holdLookupInFrontAgainstLookupInTurn(Reference believed, Draft&& lookedUpAgain, const Effects& ofLookup, ProofSource source)

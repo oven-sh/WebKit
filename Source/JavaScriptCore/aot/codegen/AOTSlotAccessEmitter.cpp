@@ -505,8 +505,10 @@ Operand SlotAccessEmitter::readSlot(const ValueContext& value, CellPointer cell,
     if (access.slot.representation == SlotRepresentation::DeferredClosure || access.slot.holdsAccessor)
         return failRead(value, InternalErrorKind::SlotAccessNotPlaced);
 
-    if (std::optional<Operand> loaded = SharedElementEmitter(m_generator).slotLoadedByTestOf(value))
-        return inResultRepresentation(value, *loaded);
+    if (m_generator.procedure().loadsMayRace()) [[unlikely]] {
+        if (std::optional<Operand> loaded = SharedElementEmitter(m_generator).slotLoadedByTestOf(value))
+            return inResultRepresentation(value, *loaded);
+    }
     bool mayBeAbsent = absentIsUndefined && typeOf(value.id()).primitives & Primitive::Undefined;
     auto load = [&] {
         return loadSlotOrUndefined(value, baseOfSlot(cell, access), access);
@@ -1157,6 +1159,7 @@ void SlotAccessEmitter::storeIntoLateField(const ValueContext& value, CellPointe
     LBasicBlock done = newBlock();
     ScopeFork fork = slots.storeIntoFilledSlot(cell, access.slot, location, operand, storedType, access.extensionWord, rareEdge(lacksGranule), rareEdge(creates));
     barrierAfterStore(value, cell, storedType);
+    askObjectWhatStandsInWayOfStore(value, cell);
     m_out.jump(done);
 
     m_out.appendTo(lacksGranule);
@@ -1165,6 +1168,7 @@ void SlotAccessEmitter::storeIntoLateField(const ValueContext& value, CellPointe
 
     m_out.appendTo(creates);
     askBeforeCreation();
+    askObjectWhatStandsInWayOfStore(value, cell);
     callStub(value, AOT::putSlotOrAdd(PlaceOfCreatedSlot::OutOfLine, access.slot.representation), { cell.value(), operand.value }, { .immediate = slotKeyFor(access.slot.offset, true), .isOnRarePath = true, .accessesCollectorState = true });
     m_out.jump(done);
 

@@ -329,6 +329,8 @@ void JSThreadLock::acquire(VM& vm, Holder holder, bool isWaking, ThreadWait* wai
                 waiters.sleepers.append(parker);
         }
 
+        auto& fiber = static_cast<ThreadFiber&>(parker);
+        fiber.waitsForLock = true;
         bool isOver = watches && watchForMissedRelease(vm);
         if (!scope.exception() && !isOver) {
             if (wait) {
@@ -337,6 +339,7 @@ void JSThreadLock::acquire(VM& vm, Holder holder, bool isWaking, ThreadWait* wai
             }
             parker.park(vm);
         }
+        fiber.waitsForLock = false;
         if (scope.exception()) [[unlikely]]
             return giveUp(vm, holder);
     }
@@ -346,6 +349,7 @@ uintptr_t JSThreadLock::goOnAcquiring(VM& vm, ThreadWait& wait)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto* lock = uncheckedDowncast<JSThreadLock>(wait.cells[0]);
+    static_cast<ThreadFiber&>(ThreadParker::current(vm)).waitsForLock = false;
     if (scope.exception()) [[unlikely]]
         lock->giveUp(vm, holderFor(vm));
     else

@@ -2123,12 +2123,15 @@ void Walker::checkProofThatSlotIsFilled(const Draft& read)
             return;
         object = Reference::value(record.valueOperand());
     }
+    bool holdsDeclaredType = read.opcode == Opcode::GetSlot && (read.holdsDeclaredType() || givesRawWord);
+    if (ValueID passed = hasThreads() ? testOfSlotJustPassed(*this, read.objectOperand(), read.key()) : ValueID(); passed && (!holdsDeclaredType || m_code.at(passed).holdsDeclaredType()))
+        return;
     Draft test(Opcode::IsSlotFilled, read.origin());
     test.setObjectOperand(read.objectOperand());
     test.setKey(read.key());
     test.setReceivers(read.receivers());
     test.setLevel(read.level());
-    test.setHoldsDeclaredType(read.opcode == Opcode::GetSlot && (read.holdsDeclaredType() || givesRawWord));
+    test.setHoldsDeclaredType(holdsDeclaredType);
     test.standsForNoValueOfInput = read.standsForNoValueOfInput;
     Reference isFilled = buildTestOfCheck(WTF::move(test));
     if (isFilled && isFilled.isValue() && !isUnreachable())
@@ -3241,8 +3244,7 @@ TypeID Walker::typeThatFormSays(Reference value)
 
 void Walker::buildCheckOfProof(Reference value, TypeID proven, TypeWithoutProof told, ProofSource source, Origin origin, bool mayBringClasses, bool isNotShownToFit, bool isConstantWrittenInBody, bool standsInFrontOfStoreOfValue)
 {
-    // Another thread can end a guard at any time, and the access then counts as having come first.
-    if (hasThreads() && source == ProofSource::RememberedFact && value.isRecord() && m_code.at(value.id()).opcode == Opcode::AreMembersUnchanged) {
+    if (hasThreads() && source == ProofSource::RememberedFact && value.isRecord() && otherThreadsMayFailRepeatedTest(*this, value.id())) {
         ++m_untestableProofCount;
         return;
     }

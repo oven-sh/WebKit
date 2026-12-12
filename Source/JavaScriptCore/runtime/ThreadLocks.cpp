@@ -13,14 +13,13 @@
 #include "EnsureStillAliveHere.h"
 #include "JSCInlines.h"
 #include "LoopHolds.h"
+#include "ThreadCarrier.h"
 #include "ThreadPlatform.h"
 #include "VMGroup.h"
-#include <cerrno>
 #include <thread>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/DoublyLinkedList.h>
 #include <wtf/NeverDestroyed.h>
-#include <wtf/SetForScope.h>
 #include <wtf/ThreadSpecific.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -340,7 +339,7 @@ class ConditionOfOneWaiter {
 public:
     void waitFor(Lock& lock, Seconds timeout) WTF_REQUIRES_LOCK(lock)
     {
-        SetForScope keepErrno { errno, 0 };
+        ThreadPlatform::KeepLastErrorScope keepLastError;
         m_isNotified.store(0);
         lock.unlock();
         m_isNotified.sleepIf(0, timeout);
@@ -603,6 +602,8 @@ private:
     enum class WayOut : uint8_t {
         ReadFromHolderOfCells,
         Read,
+        // Not on a par with a cell: its holder may be about to note down what it has read of the cell that the reader has changed.
+        ReadState,
         BackOffFromCells,
         BorrowGroupLockAtChangeOfCell,
         BorrowStateAtGroupLock,
@@ -628,7 +629,7 @@ private:
     {
         // What is locked inside a lock of the engine is not up to whoever locked the cell around it.
         if (waiter.kind == Kind::SharedCell || waiter.isCollector)
-            return areAllOfCells(blocker.entries) ? WayOut::ReadFromHolderOfCells : WayOut::Read;
+            return areAllOfCells(blocker.entries) ? WayOut::ReadFromHolderOfCells : waiter.entry.isOfCell || waiter.isCollector ? WayOut::Read : WayOut::ReadState;
         if (waiter.kind == Kind::Group) {
             if (blocker.wantsToChangeCell())
                 return WayOut::BorrowGroupLockAtChangeOfCell;
@@ -1165,6 +1166,13 @@ static ALWAYS_INLINE Word* lockCellUnlessHeld(Word& word)
 
 static constinit std::atomic<LoopHolds*> s_firstLoopHolds;
 
+// A preempted loop has no slots. It makes the version of each of its lists odd, and whoever locks such a list moves that on.
+static std::atomic<uint64_t>& versionForPreemptedLoops(JSCell* list)
+{
+    static constinit std::array<std::atomic<uint64_t>, 1024> versions { };
+    return versions[PtrHash<JSCell*>::hash(list) % versions.size()];
+}
+
 // What a slot has while its thread is stopped. Whoever wants the lock takes it out.
 static JSCell* revocableHoldOf(JSCell* cell)
 {
@@ -1277,6 +1285,9 @@ LoopHolds* LoopHolds::firstHolderOf(JSCell* cell)
     LoopHolds* first = s_firstLoopHolds.load();
     if (!first || !(cell->indexingType() & IsArray))
         return nullptr;
+    auto& version = versionForPreemptedLoops(cell);
+    if (uint64_t seen = version.load(); seen & 1)
+        version.compare_exchange_strong(seen, seen + 1);
     auto changeLimits = [&](int32_t from, int32_t to) {
         bool hasChanged = false;
         for (LoopHolds* holds = first; holds; holds = holds->m_next) {
@@ -1340,6 +1351,51 @@ bool LoopHolds::takeBack()
             m_numberOfListsLent -= slot.compare_exchange_strong(lent, std::bit_cast<JSCell*>(std::bit_cast<uintptr_t>(lent) - 1));
     }
     return !std::exchange(m_numberOfListsLent, 0);
+}
+
+bool LoopHolds::letOtherThreadsRun(VM& vm)
+{
+    auto isOnlyShared = [](JSCell* list) {
+        return (ThreadLocks::wordOf(list).load() & (ThreadLocks::sharedBit | ThreadLocks::heldBit)) == ThreadLocks::sharedBit;
+    };
+    // The loop may have kept only the storage.
+    JSCell* volatile lists[numberOfSlots] { };
+    std::array<uint64_t, numberOfSlots> versions { };
+    for (unsigned i = 0; i < numberOfSlots; ++i) {
+        JSCell* list = m_slots[i].load(std::memory_order_relaxed);
+        if (!list)
+            continue;
+        lists[i] = list;
+        // The other Threads have the same tag, and would write without a lock.
+        ThreadLocks::wordOf(list).fetch_or(ThreadLocks::sharedBit);
+        versions[i] = versionForPreemptedLoops(list).fetch_or(1) | 1;
+        // A writer sets heldBit and then looks at the version.
+        if (!isOnlyShared(list))
+            return false;
+    }
+    bool mayHaveGrown = mayAnyHaveGrown();
+    uint64_t numberOfStops = s_numberOfStopsForAnyChange.load();
+    releaseAll();
+
+    ++m_numberOfPreemptedLoops;
+    ThreadCarrier::preemptIfRequested(vm);
+    --m_numberOfPreemptedLoops;
+
+    bool isUnchanged = numberOfStops == s_numberOfStopsForAnyChange.load();
+    for (unsigned i = 0; i < numberOfSlots && isUnchanged; ++i) {
+        if (JSCell* list = lists[i]) {
+            m_slots[i].store(list);
+            isUnchanged = isOnlyShared(list) && versionForPreemptedLoops(list).load() == versions[i];
+        }
+    }
+    if (!isUnchanged) {
+        releaseAll();
+        return false;
+    }
+    if (mayHaveGrown)
+        m_someListWasWrittenByAll = true;
+    ThreadCarrier::of(vm).didResumeBurst();
+    return true;
 }
 
 bool LoopHolds::stopAtSafepoint(VM& vm)
