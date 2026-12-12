@@ -1092,7 +1092,7 @@ public:
             return false;
         return isInLoopOfBodyAtWork();
     }
-    ALWAYS_INLINE bool isInLoopOfBodyAtWork() const
+    NEVER_INLINE bool isInLoopOfBodyAtWork() const
     {
         const Frame& frame = m_frames.last();
         return frame.index && frame.block && loopDepthInCodeOf(frame.block) > (frame.isInPreheader ? 1u : 0u);
@@ -1232,11 +1232,16 @@ public:
     {
         Frame& frame = m_frames.last();
         Reference& bound = frame.references.placeOf<NamesOfValues::Writer::LogsWhatStoodThere>(input.index());
-        if (m_numberOfClosedArms || m_trialVisitDepth) [[unlikely]]
-            m_bindings.append(Binding { static_cast<uint32_t>(m_frames.size() - 1), input, bound });
-        if (frame.duplicatedValues) [[unlikely]]
-            frame.duplicatedValues->noteBoundOnWay(input, reference);
+        if (m_numberOfClosedArms || m_trialVisitDepth || frame.duplicatedValues) [[unlikely]]
+            willRebind(input, bound, reference);
         bound = reference;
+    }
+    NEVER_INLINE void willRebind(ValueID input, Reference before, Reference after)
+    {
+        if (m_numberOfClosedArms || m_trialVisitDepth)
+            m_bindings.append(Binding { static_cast<uint32_t>(m_frames.size() - 1), input, before });
+        if (Frame& frame = m_frames.last(); frame.duplicatedValues)
+            frame.duplicatedValues->noteBoundOnWay(input, after);
     }
     void bindForWay(ValueID input, Reference reference)
     {
