@@ -1090,6 +1090,23 @@ static void answerWhereSlotIsEmpty(const ReadAtSiteInWork& read, GPRReg place, G
     const GPRReg result = read.result;
     slotIsEmpty.link(&jit);
     Jump mayBeOutsideSlot = jit.branchTest32(CCallHelpers::NonZero, Address(receiver, offsetOfOrderWord), TrustedImm32(static_cast<int32_t>(orderWordHasFieldOutsideSlot)));
+    Jump hasNoMoreAnswers = branchUnlessAnswersAreWide(jit, distance, place, key);
+    [[maybe_unused]] const AnswersOfStub furtherAnswers = AnswersOfStub::atLoadedIndex(jit, place);
+    jit.load32(Address(receiver, JSCell::structureIDOffset()), key);
+    jit.or32(TrustedImm32(WideSiteAnswers::structureLeavesFieldEmpty), key);
+    static_assert(!(WideSiteAnswers::numberOfStructuresThatLackName % 2));
+    for (unsigned index = 0; index < WideSiteAnswers::numberOfStructuresThatLackName; index += 2) {
+        const ptrdiff_t offset = OBJECT_OFFSETOF(WideSiteAnswers, structuresThatLackName) + index * sizeof(uint32_t);
+#if CPU(X86_64)
+        findsNothing.append(jit.branch32(CCallHelpers::Equal, furtherAnswers.word(offset), key));
+        findsNothing.append(jit.branch32(CCallHelpers::Equal, furtherAnswers.word(offset + sizeof(uint32_t)), key));
+#else
+        jit.loadPair32(place, TrustedImm32(static_cast<int32_t>(offset)), keyOfAnswer, operand);
+        findsNothing.append(jit.branch32(CCallHelpers::Equal, keyOfAnswer, key));
+        findsNothing.append(jit.branch32(CCallHelpers::Equal, operand, key));
+#endif
+    }
+    hasNoMoreAnswers.link(&jit);
     loadStructure(jit, receiver, key);
     Jump isNotBelowObjectPrototype = jit.branchTest8(CCallHelpers::Zero, Address(key, CompiledStructure::offsetOfFlags()), TrustedImm32(static_cast<uint8_t>(CompiledStructure::Flag::HasOnlyFieldsBelowObjectPrototype)));
     loadNameOfSiteOrMark(jit, distance, key, place);
