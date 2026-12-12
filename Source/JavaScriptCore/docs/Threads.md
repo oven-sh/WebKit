@@ -247,6 +247,7 @@ before it uses the element. It has to be the same each time, unlocked, and of an
 
 Last of all, the read compares the index with the length again. An append [without the lock](#owners) stores the element before the length and leaves the header as it is.
 So a reader whose first length is from before a `pop()` can find an element that is not in the array yet, and that its next read would miss.
+That look cannot tell whose append has raised the length, so none takes back what it has stored: `push(...list)` first checks that every element fits the shape.
 
 ## Listing and copying properties
 
