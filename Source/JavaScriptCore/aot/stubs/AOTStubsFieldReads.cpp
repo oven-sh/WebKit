@@ -24,6 +24,7 @@
 #include "AOTVector.h"
 #include "Allocator.h"
 #include "Butterfly.h"
+#include "CellLockAssembler.h"
 #include "CompleteSubspace.h"
 #include "JSCellButterfly.h"
 #include "JSObject.h"
