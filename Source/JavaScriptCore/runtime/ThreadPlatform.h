@@ -11,7 +11,8 @@
 #include <wtf/Seconds.h>
 #include <wtf/StdLibExtras.h>
 
-#if OS(LINUX) && !OS(ANDROID) && CPU(X86_64) && !ASAN_ENABLED && !TSAN_ENABLED && ENABLE(AOT)
+// A return address that is signed is only good at its place on one stack.
+#if ((OS(LINUX) && !OS(ANDROID)) || (OS(DARWIN) && CPU(ARM64))) && !ENABLE(RETURN_ADDRESS_SIGNING) && !CPU(ARM64E) && !ASAN_ENABLED && !TSAN_ENABLED && ENABLE(AOT)
 #define HAVE_JS_THREAD_MIGRATION 1
 #endif
 
@@ -54,6 +55,8 @@ private:
 // Their frames are lost. Each begins with the room for its guard, and they may be put in another order.
 void releaseStacks(std::span<std::span<uint8_t>>);
 bool hasLimitOnData();
+// So many leave the program most of its memory, descriptors and native threads. The result includes the existing ones.
+size_t numberOfAffordableCarriers(size_t existing);
 
 #if OS(WINDOWS)
 // Generated code does not probe its frames, so a stack that is entered is committed in full. That counts as memory in use.

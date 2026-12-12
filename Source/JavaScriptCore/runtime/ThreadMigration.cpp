@@ -99,8 +99,10 @@ ALWAYS_INLINE auto ThreadCarrier::ParkedFrames::freedom() const -> Freedom
 
 JSC_WAITING_FUNCTION void ThreadCarrier::returnFromMovedFunction()
 {
-#if HAVE(JS_THREAD_MIGRATION)
+#if HAVE(JS_THREAD_MIGRATION) && CPU(X86_64)
     __asm__("movq %%rax, %%rdi\ncallq %P0\nud2" : : "X"(didReturnFromMovedFunction));
+#elif HAVE(JS_THREAD_MIGRATION)
+    __asm__("mov x30, #0\nb %0" : : "S"(didReturnFromMovedFunction));
 #endif
 }
 
@@ -119,6 +121,7 @@ ALWAYS_INLINE void ThreadCarrier::ParkedFrames::leaveCaller() const
 static void checkWordsOfEveryThread(const AOT::Instance& a, const AOT::Instance& b)
 {
 #define CHECK_IS_SAME(member) RELEASE_ASSERT(!memcmp(&a.member, &b.member, sizeof(a.member)))
+    CHECK_IS_SAME(cellCageBase);
     CHECK_IS_SAME(globalObject);
     CHECK_IS_SAME(typeStrings);
     CHECK_IS_SAME(closureCells);
@@ -146,7 +149,11 @@ void ThreadCarrier::ParkedFrames::changeVM([[maybe_unused]] ThreadCarrier& carri
     for (void* caller; (caller = at<CallerFrameAndPC>(adapter).callerFrame) != wait().topEntryFrame;)
         adapter = caller;
     AOT::Instance* instance = wait().thread->realm()->aotInstance();
+#if CPU(X86_64)
     static_assert(AOT::instanceGPR == X86Registers::r13);
+#else
+    static_assert(AOT::instanceGPR == ARM64Registers::x26);
+#endif
     auto& inRegister = at<ThreadPlatform::SavedRegisters>(m_begin).instance();
     auto& inAdapter = at<AOT::Instance*>(adapter, AOT::AdapterFrame::offsetOfInstance);
     RELEASE_ASSERT(inRegister == inAdapter && instance->vm == carrier.m_vm);
@@ -371,6 +378,42 @@ bool ThreadCarrier::tryLetGoOf(ThreadFiber& fiber)
     return true;
 }
 
+// What tryLetGoOf() is going to say of the current fiber.
+bool ThreadCarrier::mayLeaveFromWait(ThreadFiber& fiber, ThreadWait& wait)
+{
+    JSThread* thread = m_member->thread;
+    m_promises.charge(thread);
+    if (thread->m_staysOnVM || m_member->realmState->asyncContextData->getInternalField(1).isCell() || m_promises.hasAnyOf(thread))
+        return false;
+    wait.thread = thread;
+    wait.topCallFrame = m_vm->topCallFrame;
+    wait.topEntryFrame = m_vm->topEntryFrame;
+    wait.entryScope = m_vm->entryScope;
+    wait.numberOfMovableCalls = m_member->numberOfMovableCalls;
+    SetForScope asIfParked { fiber.wait, &wait };
+    return ParkedFrames { fiber }.freedom().mayChangeVM;
+}
+
+NEVER_INLINE void ThreadCarrier::passOffersOn()
+{
+    if (!m_released.numberOfOffers)
+        return;
+    auto load = [&](ThreadCarrier* carrier) {
+        return mayMoveTo(*carrier) && !carrier->m_isStuck ? carrier->m_released.numberOfOffers + (carrier->m_inbox.load() != isIdleBit) : UINT_MAX;
+    };
+    auto all = m_pool.carriersInUse(*this);
+    ThreadCarrier* taker = *std::ranges::min_element(all, { }, load);
+    if (load(taker) == UINT_MAX)
+        return m_pool.wakeMonitor();
+    for (unsigned count = m_released.numberOfOffers; count--;) {
+        Locker locker { m_released };
+        ThreadFiber* fiber = m_released.takeOffer();
+        locker.unlockEarly();
+        if (fiber)
+            handOver(*fiber, *taker);
+    }
+}
+
 void ThreadCarrier::adopt(ThreadFiber& fiber)
 {
     if (fiber.stack && fiber.stack->isResident)
@@ -407,9 +450,11 @@ void* ThreadCarrier::releaseAndSwitch(void* argument)
     ThreadFiber& next = *carrier.m_current;
     void* stackPointer = next.stack->occupant == &next ? next.stackPointer : putFramesInPlace(argument);
     if (carrier.m_fiberToRelease->isParked)
-        carrier.tryRelease(*carrier.m_fiberToRelease);
+        carrier.m_hasSharedFibers |= !carrier.tryRelease(*carrier.m_fiberToRelease);
     else
-        carrier.offerReadyFibers(32);
+        carrier.offerReadyFibers(carrier.m_pool.m_keepsThreadsApart ? UINT_MAX : 32);
+    // See unpark().
+    carrier.takeInbox();
     return stackPointer;
 }
 
@@ -419,7 +464,8 @@ NEVER_INLINE bool ThreadCarrier::tryOffer(ThreadFiber& fiber, ThreadCarrier* wak
     ThreadCarrierPool& pool = *m_poolForWakers;
     if (waker == this) {
         // Or the fiber would be stolen during the system call, although its waker may be about to park.
-        pool.didOffer();
+        if (m_released.credit || m_isPrivate)
+            pool.didOffer();
         Locker locker { m_released };
         m_released.offer(fiber);
         return true;
@@ -548,10 +594,10 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::stealOffer()
 {
     if (!m_pool.m_movesThreads || m_isHelping)
         return nullptr;
-    auto all = m_pool.carriers();
+    auto all = m_pool.carriersInUse(*this);
     for (size_t count = all.size(), index = m_index; --count;) {
         ThreadCarrier& giver = *all[index = index + 1 < all.size() ? index + 1 : 0];
-        if (!giver.m_released.numberOfOffers || (giver.m_inbox.load() & isIdleBit) || !giver.mayMoveTo(*this) || !giver.hasOverdueOffer(MonotonicTime::now()))
+        if (!giver.m_released.numberOfOffers || ((giver.m_inbox.load() & isIdleBit) && !giver.m_isPrivate) || !giver.mayMoveTo(*this) || !giver.hasOverdueOffer(MonotonicTime::now()))
             continue;
         if (ThreadFiber* fiber = claimOffer(giver)) {
             fiber->reluctance = std::min(fiber->reluctance + 1, 10);
@@ -577,6 +623,7 @@ NEVER_INLINE void ThreadCarrier::shareAtPoll()
         if (ThreadFiber& fiber = *m_fibers[--index]; fiber.isParked)
             tryRelease(fiber);
     }
+    takeInbox();
     renewCredit();
     m_timeToShareAtPoll = MonotonicTime::now() + m_pauseInSharing;
 }
@@ -587,7 +634,7 @@ NEVER_INLINE void ThreadCarrier::shareBeforePreempting()
     auto load = [&](ThreadCarrier* carrier) {
         return mayMoveTo(*carrier) && !carrier->m_isStuck ? carrier->m_numberOfPreempted + (carrier->m_inbox.load() != isIdleBit) : UINT_MAX;
     };
-    auto all = m_pool.carriers();
+    auto all = m_pool.carriersInUse(*this);
     ThreadCarrier* taker = *std::ranges::min_element(all, { }, load);
     if (load(taker) > m_numberOfPreempted)
         return;

@@ -26,6 +26,7 @@
 #include "VMEntryRecord.h"
 #include "VMEntryScopeInlines.h"
 #include "Watchdog.h"
+#include <wtf/InlineASM.h>
 #include <wtf/ParkingLot.h>
 #include <wtf/RAMSize.h>
 #include <wtf/SetForScope.h>
@@ -241,7 +242,7 @@ ThreadStack* ThreadCarrier::tryTakeOwnStack(bool isForNewThread)
     if (m_freeStacks.isEmpty()) {
         if (!ThreadPlatform::commitsStacks && failsForTest(m_mappings.size(), Options::jsThreadStacksBeforeFailure()))
             return nullptr;
-        constexpr unsigned numberOfGuardedStacks = 64;
+        unsigned numberOfGuardedStacks = m_pool.isExtra(*this) ? 4 : 64;
         bool hasGuard = m_mappings.size() < numberOfGuardedStacks;
         auto mapping = m_pool.m_hasLimitOnMemory ? m_pool.takeReservedStack() : ThreadStacks::tryCreate(hasGuard ? 1 : 256, hasGuard);
         if (!mapping)
@@ -985,6 +986,8 @@ ALWAYS_INLINE bool ThreadCarrier::lookAtHost()
     auto state = m_client->state(*m_vm);
     if (state.ofEventLoop != m_stateOfEventLoop) [[unlikely]] {
         m_stateOfEventLoop = state.ofEventLoop;
+        if (m_current && m_current->isParked)
+            willLeaveFiberThatStays();
         willUseEventLoop();
     }
     return state.needsCheckpoint;
@@ -1020,12 +1023,51 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::takeReady()
     return nullptr;
 }
 
+ALWAYS_INLINE void ThreadCarrier::willLeaveFiberThatStays()
+{
+    if (m_isPrivate || isRoot())
+        return;
+    if (m_pool.m_keepsThreadsApart)
+        m_isPrivate = true;
+    else if (!m_hasSharedFibers)
+        m_hasSharedFibers = true;
+}
+
+// In front of taking another Thread.
+NEVER_INLINE void ThreadCarrier::separateIfThreadsAreFew()
+{
+    if (!m_fibers.isEmpty() && (m_fibers.size() > m_pool.m_mostThreadsKeptApart || !m_pool.updateWhetherToKeepThreadsApart()))
+        return;
+    m_hasSharedFibers = false;
+    for (size_t index = m_pool.m_movesThreads && !m_pool.m_hasSeveralRealms ? m_fibers.size() : 0; index--;) {
+        if (m_fibers[index]->isParked)
+            tryRelease(*m_fibers[index]);
+    }
+    if (!m_fibers.isEmpty())
+        m_isPrivate = true;
+}
+
+NEVER_INLINE void ThreadCarrier::updatePrivacy()
+{
+    if (m_fibers.isEmpty() || m_pool.isTerminating())
+        m_isPrivate = false;
+}
+
 // The one that is returned may run for long, so the others are put where any carrier can get them.
 NEVER_INLINE ThreadFiber* ThreadCarrier::takeReadyWhileSharing()
 {
+    if (m_pool.m_keepsThreadsApart && m_current && m_member->thread) {
+        lookAtHost();
+        if (m_member->thread->m_staysOnVM)
+            willLeaveFiberThatStays();
+    }
+    if (passesOffersOn()) [[unlikely]] {
+        passOffersOn();
+        return takeReady();
+    }
     ThreadFiber* fiber = m_numberOfSwitches % 2 ? takeReady() ?: claimOffer(*this) : claimOffer(*this) ?: takeReady();
-    if (m_firstReady && m_released.credit)
-        offerReadyFibers(32);
+    if (m_firstReady && (m_released.credit || m_pool.m_keepsThreadsApart))
+        offerReadyFibers(m_pool.m_keepsThreadsApart ? UINT_MAX : 32);
     if (m_released.numberOfOffers)
         m_pool.didOffer();
     return fiber;
@@ -1251,7 +1293,12 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
     if (!m_currentStack->waitingForPinnedOccupant.isEmpty() && !hasNativeFrames()) [[unlikely]]
         retryWaitersForStack();
     for (;;) {
+        // The monitor may not have seen yet that a crowd has gone.
+        if (m_hasSharedFibers && (m_pool.m_keepsThreadsApart || (m_fibers.size() < 2 && !m_firstReady)))
+            separateIfThreadsAreFew();
         takeInbox();
+        if (m_isPrivate) [[unlikely]]
+            updatePrivacy();
         if (m_requests.load() || m_requestsToResume.load()) [[unlikely]] {
             if (ThreadFiber* fiber = handleRequests(); fiber ? tryPrepareStack(*fiber) : m_isEnding)
                 return fiber;
@@ -1330,6 +1377,13 @@ NEVER_INLINE ThreadFiber* ThreadCarrier::handleRequests()
             lookAtHost();
         m_mayHaveThreads = true;
         ThreadCarrier& victim = *m_pool.m_overdueVictim.load();
+        if (m_pool.m_keepsThreadsApart) {
+            // One only, or the other would wait behind it.
+            m_isHelping = false;
+            if (ThreadFiber* fiber = !takesThreads() || m_firstReady ? nullptr : fiberForNewThread(steal(victim, true)) ?: (victim.mayMoveTo(*this) ? claimOffer(victim) : nullptr) ?: stealOffer())
+                return fiber;
+            return m_requestsToResume.load() ? resumeForLateTasks() : nullptr;
+        }
         if (ThreadFiber* fiber = victim.mayMoveTo(*this) ? claimOffer(victim) : nullptr)
             makeReady(*fiber);
         if (ThreadFiber* fiber = takesThreads() ? fiberForNewThread(steal(victim, true)) : nullptr)
@@ -1499,6 +1553,7 @@ NEVER_INLINE void ThreadCarrier::switchThreads(ThreadFiber& next)
 ALWAYS_INLINE void ThreadCarrier::suspend(ThreadFiber& fiber)
 {
     SuspendLocksScope suspendLocks;
+    willLeaveFiberThatStays();
     if (ThreadFiber* next = findNext(); next != &fiber)
         switchThreads(*next);
     if (m_fiberInEventLoop == &fiber) [[unlikely]]
@@ -1597,10 +1652,16 @@ ALWAYS_INLINE auto ThreadCarrier::beginWait(ThreadFiber& fiber, ThreadWait& wait
     fiber.isOfferedToWaker |= Options::jsThreadsMoveAtEveryWait();
     fiber.isParked = true;
     m_takerOfCurrentFiber = nullptr;
+    bool isReleased = m_pool.m_keepsThreadsApart && m_pool.m_movesThreads && !m_pool.m_hasSeveralRealms && !lookAtHost() && !hasRareState() && mayLeaveFromWait(fiber, wait);
+    if (!isReleased)
+        willLeaveFiberThatStays();
+    else if (m_isPrivate && m_fibers.size() == 1)
+        m_isPrivate = false;
     ThreadFiber* next = findNext();
     if (next == &fiber && !m_takerOfCurrentFiber)
         return { };
     if (lookAtHost() || hasRareState()) [[unlikely]] {
+        willLeaveFiberThatStays();
         if (next != &fiber)
             switchThreads(*next);
         return { };
@@ -1628,7 +1689,7 @@ ALWAYS_INLINE auto ThreadCarrier::beginWait(ThreadFiber& fiber, ThreadWait& wait
         if (!next->stack)
             tryPassStackOn(fiber, *next);
         Switch result = prepareToSwitchTo(*next);
-        if (!m_released.credit) [[likely]]
+        if (!m_released.credit && !isReleased)
             return result;
         m_fiberToRelease = &fiber;
         return { ThreadPlatform::stackPointerForDetour(m_nativeStackPointer), releaseAndSwitch };
@@ -1691,6 +1752,7 @@ uintptr_t ThreadCarrier::didWait(ThreadWait& wait)
 JSC_WAITING_FUNCTION void enterThreadWait()
 {
     __asm__(
+#if CPU(X86_64)
         "    pushq %%rbp\n"
         "    movq %%rsp, %%rbp\n"
         "    subq %[size], %%rsp\n"
@@ -1714,6 +1776,32 @@ JSC_WAITING_FUNCTION void enterThreadWait()
         "    jne 0b\n"
         "2:  leave\n"
         "    retq\n"
+#else
+        "    stp x29, x30, [sp, #-16]!\n"
+        "    mov x29, sp\n"
+        "    sub sp, sp, #%c[size]\n"
+        "    str xzr, [sp, #%c[continuation]]\n"
+        "    mov x3, sp\n"
+        "    blr x9\n"
+        "    ldr x9, [sp, #%c[continuation]]\n"
+        "    cbz x9, 2f\n"
+        "0:  mov x0, sp\n"
+        "    bl %[willWait]\n"
+        "    cbz x0, 1f\n"
+        "    mov x2, x1\n"
+        "    mov x1, x0\n"
+        "    ldr x0, [sp, #%c[parker]]\n"
+        "    ldr x3, [x0, #%c[carrier]]\n"
+        "    add x0, x0, #%c[stackPointer]\n"
+        "    bl " SYMBOL_STRING(jscSwitchStacks) "\n"
+        "1:  mov x0, sp\n"
+        "    bl %[didWait]\n"
+        "    ldr x9, [sp, #%c[continuation]]\n"
+        "    cbnz x9, 0b\n"
+        "2:  mov sp, x29\n"
+        "    ldp x29, x30, [sp], #16\n"
+        "    ret\n"
+#endif
         :
         : [size] "i"(sizeof(ThreadWait)), [continuation] "i"(OBJECT_OFFSETOF(ThreadWait, continuation)), [parker] "i"(OBJECT_OFFSETOF(ThreadWait, parker)), [carrier] "i"(OBJECT_OFFSETOF(ThreadFiber, carrier)),
         [stackPointer] "i"(OBJECT_OFFSETOF(ThreadFiber, stackPointer)), [willWait] "X"(ThreadCarrier::willWait), [didWait] "X"(ThreadCarrier::didWait));
@@ -1739,6 +1827,8 @@ uintptr_t ThreadWait::finish()
 NEVER_INLINE bool ThreadCarrier::tryPutOffWaking(ThreadCarrier& sleeper)
 {
     if (sleeper.m_poolForWakers != &m_pool || !m_pool.m_group.isRunning(*m_vm) || (m_carrierToWake && m_carrierToWake != &sleeper) || sleeper.m_worker.state.load() < ThreadWorker::Napping)
+        return false;
+    if (m_pool.isSurveySlow())
         return false;
     MonotonicTime now = MonotonicTime::now();
     auto survey = m_pool.survey(*this, now);
@@ -1777,10 +1867,20 @@ void ThreadParker::unpark(VM* waker)
     fiber.wakerHasFollowed = own && own->m_current && own->m_current->hasFollowed;
     if (fiber.isReleased && carrier.tryOffer(fiber, own))
         return;
+    // A fiber that is released must not get into the inbox, which the carrier may not look at for long.
+    std::optional<Locker<ReleasedFibers>> locker;
+    if (ThreadCarrierPool& pool = *carrier.m_poolForWakers; pool.m_movesThreads && pool.m_keepsThreadsApart && !carrier.isRoot()) {
+        locker.emplace(carrier.m_released);
+        if (fiber.isReleased) [[unlikely]] {
+            locker.reset();
+            return unpark(waker);
+        }
+    }
     uintptr_t inbox = carrier.m_inbox.load(std::memory_order_relaxed);
     do
         fiber.nextInInbox = std::bit_cast<ThreadFiber*>(inbox & ~ThreadCarrier::inboxBits);
     while (!carrier.m_inbox.compare_exchange_weak(inbox, std::bit_cast<uintptr_t>(&fiber) | (inbox & ThreadCarrier::inboxBits)));
+    locker.reset();
 
     if (!(inbox & ThreadCarrier::isIdleBit)) {
         if (inbox & ThreadCarrier::isInEventLoopBit) [[unlikely]]
@@ -1809,10 +1909,11 @@ bool ThreadParker::shouldSpin(VM& vm)
 void ThreadCarrier::yield()
 {
     ThreadFiber& fiber = *m_current;
+    willLeaveFiberThatStays();
     takeInbox();
     if (ThreadFiber* overdue = handleRequests())
         makeReady(*overdue);
-    if (ThreadFiber* offered = claimOffer(*this))
+    if (ThreadFiber* offered = passesOffersOn() ? nullptr : claimOffer(*this))
         makeReady(*offered);
     makeReady(fiber);
     suspend(fiber);
@@ -2039,6 +2140,7 @@ ALWAYS_INLINE void ThreadCarrier::runNested(JSThread* thread)
 NEVER_INLINE void ThreadCarrier::finishTurnOfNested(JSThread* thread)
 {
     ThreadFiber& fiber = createFiber(Job::FinishTurn, thread);
+    willLeaveFiberThatStays();
     if ((m_preparedStack = tryChooseStack(fiber.job, false))) [[likely]] {
         makeReady(*m_current);
         return switchTo(fiber, &m_current->stackPointer);
@@ -2071,7 +2173,7 @@ ALWAYS_INLINE void ThreadCarrier::inviteHelper()
     ThreadCarrier* helper = m_lastHelper;
     if (helper)
         __builtin_prefetch(&helper->m_inbox, 1);
-    if (!helper || !helper->takesThreads() || helper->m_inviter.load(std::memory_order_relaxed) || helper->m_numberOfFibers > m_fibersOfLastHelper + !(helper->m_inbox.load(std::memory_order_relaxed) & isIdleBit))
+    if (!helper || !helper->takesThreads() || helper->m_index >= m_pool.m_numberOfCarriersInUse || helper->m_inviter.load(std::memory_order_relaxed) || helper->m_numberOfFibers > m_fibersOfLastHelper + !(helper->m_inbox.load(std::memory_order_relaxed) & isIdleBit))
         helper = findHelper();
     if (helper && invite(*helper))
         m_pool.wakeWorkerFor(*helper);
@@ -2086,7 +2188,7 @@ void ThreadCarrier::join(JSThread* thread, ThreadWait* wait)
     bool mayNest = !m_pool.m_movesThreads || thread->m_starter.get() == m_member->thread;
     if (index != JSThread::notQueued && mayNest && currentStackPointer() > m_currentStack->limitOfNesting) [[likely]] {
         bool hostHasState = lookAtHost();
-        if (takesThreads() && !m_eventLoop && (index == m_index ? m_unstarted.tryTake(thread, true) : m_pool.carriers()[index]->m_unstarted.tryTake(thread, false))) [[likely]] {
+        if (runsJoinedThreads() && !m_eventLoop && (index == m_index ? m_unstarted.tryTake(thread, true) : m_pool.carriers()[index]->m_unstarted.tryTake(thread, false))) [[likely]] {
             ASSERT(!ThreadLocks::holdsAny());
             setThreadAside(hostHasState, [this, thread]() ALWAYS_INLINE_LAMBDA {
                 runNested(thread);
@@ -2422,7 +2524,7 @@ NEVER_INLINE bool ThreadCarrier::runTurns(ThreadFiber& fiber, JSThread* thread)
 ALWAYS_INLINE JSThread* ThreadCarrier::takeThreadForSameFiber()
 {
     if (hasReadyFiber() || m_inbox.load(std::memory_order_relaxed) || m_requests.load(std::memory_order_relaxed) || !takesThreads() || m_fibers.size() > m_quotaOfFibers + 1
-        || !m_currentStack->waitingForPinnedOccupant.isEmpty())
+        || !m_currentStack->waitingForPinnedOccupant.isEmpty() || (m_hasSharedFibers && m_pool.m_keepsThreadsApart))
         return nullptr;
     JSThread* thread = m_unstarted.size() ? m_unstarted.takeNewest() : nullptr;
     ++m_numberOfSwitches;
@@ -2460,6 +2562,7 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::runJob(ThreadFiber& fiber)
     } else {
         fiber.job = Job::TakeMail;
         fiber.isParked = true;
+        willLeaveFiberThatStays();
     }
     return nullptr;
 }

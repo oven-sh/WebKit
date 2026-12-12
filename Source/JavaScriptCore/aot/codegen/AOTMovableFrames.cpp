@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 
 #include "AOTInstance.h"
+#include "AOTMachineAllocation.h"
 #include "AOTMachineChecker.h"
 #include <wtf/BitVector.h>
 
@@ -237,6 +238,9 @@ bool Typed::frameMayChangeVM(const Machine::Procedure& procedure, const AOTHeaps
 
 bool Typed::frameMayChangeAddress(const Machine::Procedure& procedure)
 {
+    // That register points into the frame, and callees keep it.
+    if (procedure.allocation().baseOfFarWords())
+        return false;
     auto usesAddressAsValue = [](const Machine::Operation* operation) {
         auto children = operation->children();
         if (isLoad(operation->opcode()) || isStore(operation->opcode()))

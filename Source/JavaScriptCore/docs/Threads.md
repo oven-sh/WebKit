@@ -76,7 +76,7 @@ Outside of this section and the one above, "thread" means a carrier.
 
 ### Moving Threads
 
-Compiled code on Linux x86-64 only (`ThreadMigration.cpp`, with `useJSThreadMigration=1`), and not under a limit on memory. A Thread that cannot move stays, which is always correct.
+Compiled code on some [platforms](#platforms) only (`ThreadMigration.cpp`, with `useJSThreadMigration=1`), and not under a limit on memory. A Thread that cannot move stays, which is always correct.
 
 - **Where.** In `join()`, `Condition.prototype.wait()`, an inlined `hold()`, and `Atomics.wait()` on a property without a timeout. These park in a `ThreadWait`, which has
   no frame of C++. All frames from there to the Thread's function have to be of compiled functions that do not suspend. A preempted Thread cannot move, nor one that `join()` is running.
@@ -84,6 +84,7 @@ Compiled code on Linux x86-64 only (`ThreadMigration.cpp`, with `useJSThreadMigr
   So a move only changes the `Instance` register, the adapter's frame and the `VMEntryRecord`. The function returns to `returnFromMovedFunction()`.
 - **To another stack.** If no frame uses its own address as a value (`frameMayChangeAddress()`), a parked Thread is only a copy of its frames and has no stack.
   `attachFrames()` adjusts the frame pointers and the `CompiledHold`s. Any other Thread takes its stack along, which goes back to the lender afterwards.
+  So does one with a frame of more than 4096 live values on ARM64 (`baseOfFarWords()`).
 - **What keeps a Thread.** A mailbox or an event loop, a promise made in the current turn, and `keepCurrentThreadOnVM()`. **Whatever makes an object that only
   one VM can use has to call that.** So does what goes by the native thread: FFI, priorities, its CPU time.
 - **Caches.** An object that only one Thread uses can now be changed from two VMs. A cache or a count of the VM that relies on seeing each change has to be reset in `changeVM()`.
@@ -93,9 +94,23 @@ Compiled code on Linux x86-64 only (`ThreadMigration.cpp`, with `useJSThreadMigr
 
 `jsThreadsMoveAtEveryWait` is for tests, and `logJSThreadScheduler` counts the moves.
 
+### Keeping Threads apart
+
+Nothing can take a VM away from native code, and any call can be long: a search, `JSON.parse()`, a key derivation. So while there are at most `jsThreadsKeptApart`
+Threads, started or not, none is left where only one carrier can run it, unless that runs no other.
+
+- A carrier whose Thread waits and cannot move is *private* until that ends or can move again. It only runs what the Thread joins, and passes its offers on.
+- A Thread that can move is released before another runs, so any carrier can claim it.
+- Nobody is preempted for an offer or a new Thread. Those get a further carrier when they are overdue. A carrier that has run one Thread for 100 ms counts as stuck.
+
+A carrier costs about 0.4 MB and 0.6 ms, and never ends. Once the last of the list has had no Thread for 50 ms, the empty extra ones at its end are left out of surveys (`carriersInUse()`).
+Threads that came to share one while there were more go on doing so. An heir shares the VM of the Thread that it stands for.
+The default is lower where memory, descriptors or native threads are scarce (`numberOfAffordableCarriers()`). It is off under a limit on memory, and for good
+once a carrier could not be made or as many have been terminated. A long native call is still a straggler for whoever stops the threads.
+
 ### What Threads of one carrier still share
 
-Threads share a carrier when more than `jsThreadCarriers` are blocked, when twice as many compute, or when `join()` runs one.
+Otherwise Threads share a carrier when more than `jsThreadCarriers` are blocked, when twice as many compute, or when `join()` runs one.
 To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsThreadTimeSlice=50 --jsThreadsPreemptAtPolls=1000`.
 
 - In the shell, a Thread that uses the event loop can use the WebAssembly objects of all Threads of its carrier, whose callbacks it may have to run.
@@ -120,7 +135,7 @@ To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsT
 | Parked event loops are watched by | one epoll | one epoll | one kqueue | the client (`tryWatch()`) |
 | Fence on all threads | `membarrier()` | none | none | `FlushProcessWriteBuffers()` |
 | Owner tags | x86-64, not hardened | no | no | no |
-| Moving Threads | x86-64, no sanitizer | no | no | no |
+| Moving Threads, without a sanitizer | unless return addresses are signed | no | macOS on ARM64 | no |
 
 - A switch saves the callee-saved registers and nothing else, so the Threads of a carrier share the floating-point mode. Unwinding ends at the first frame of a stack.
 - Where return addresses are signed, so is the saved one, with the stack pointer. Frames that come back to the same address stay valid. Frames that moved would not.
@@ -189,6 +204,9 @@ that holds the lock of a cell X this means:
    that already. Rule 1 rests on this, and `--validateCellLocks=1` reports it as an unlocked write, with compiled code too. So the constructor
    of a lazy class is a prototype from its birth, for the initializers of the classes that extend it. Code that breaks the rule lets go of X only
    if no other thread can give way, and the cycle waits for X itself or for the thread that has lent it.
+
+A locker does nothing if the thread's last lock is of the same cell and at least as strong, unless that is a `Map` or a `Set`. So of two lockers that may
+have the same cell, the later is let go first.
 
 Machine code (`CellLockAssembler.h`) tries the lock once, if neither bit is set, and otherwise calls C++. It checks the structure
 and loads the butterfly after it has the lock, makes no call and takes no second lock while it holds it, and runs the write barrier
@@ -516,7 +534,10 @@ Why the protocols above hold on ARM64. These are arguments: an emulator on x86 c
   it looks again. That first load is sequentially consistent, so it does not pass the thread's own insertion into another segment. An overwrite and the taking of its key are atomic operations on the same bytes.
   Segments and directories are filled, fenced and then linked, and are reached by address dependencies. Stamps come from a counter, since reading the clock is not ordered with memory.
 - **The scheduler.** Where one side publishes work and then looks for a sleeper, while the other says that it sleeps and then looks for work, all four accesses are sequentially consistent. A load that
-  only acquires is not enough, since it can be compiled to `ldapr`. The frames of a fiber are used by one kernel thread, and by the collector while that is stopped.
+  only acquires is not enough, since it can be compiled to `ldapr`. The frames of a fiber are used by one kernel thread at a time, and by the collector while that is stopped.
+- **Moving Threads.** A fiber, its frames, a stack that is lent and all that the Thread has written change hands under the lock of a `ReleasedFibers`, after the carrier has left that stack.
+  `isReleased` is tested again under the lock, and a waker that finds it clear too early goes through the inbox. A `Published` is stored with `stlr` and loaded with `ldar`, which cannot pass it.
+  That orders `m_mayHaveThreads` before the test for a termination, and an offer before the look for a worker.
 
 ## Code
 
@@ -556,6 +577,9 @@ What compiled code makes at first use, and all threads must agree on, is made un
 classes and their guards, the one closure of a function, string constants, template objects, built-in cells and global bindings.
 Compiled code reads single words of these tables without the lock. No stub fills them.
 
+- The variants of a layout's structure are found without the lock, except that one of a class with another prototype shares it for a moment. They are filed
+  behind a release fence and loaded with an acquire. An outgrown table is freed at a later growth, after a collection has stopped its readers. Threads other
+  than the home's make a variant with extra properties and the usual prototype before they take the lock.
 - Classes stay lazy until the first thread starts. Then those that have been evaluated get all their members, and a later one gets
   them before it is entered in the tables.
 - Static fields stay in variables. They move to properties with the other threads stopped, so each store tests its variable.
