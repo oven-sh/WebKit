@@ -18,6 +18,7 @@
 #include <wtf/RunLoop.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/threads/BinarySemaphore.h>
 
 namespace JSC {
 
@@ -228,7 +229,7 @@ void ThreadScheduler::ring(ThreadMailbox& mailbox)
 
 bool ThreadScheduler::hasOtherThreads(VM& vm)
 {
-    return ThreadCarrier::of(vm).hasOtherThreads();
+    return ThreadCarrier::of(vm).hasOtherThreads() && ThreadCarrier::of(vm).maySwitch();
 }
 
 bool ThreadScheduler::trySetTimerOfVM(VM& vm, Seconds timeout)
@@ -265,16 +266,27 @@ bool ThreadScheduler::actsForOwner(VM& vm, uint64_t owner)
     return mayRunCallbacksOfOthers || owner == currentOwnerOfVM(vm);
 }
 
-bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& function)
+bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& function, Seconds patience)
 {
     ThreadCarrier& carrier = ThreadCarrier::of(vm);
+    if (!carrier.maySwitch())
+        return false;
     ThreadCarrier::PinScope pin { vm };
-    bool didStart = ThreadHelpers::tryRun([&function, &parker = ThreadParker::current(vm), group = Ref { *vm.group() }] {
+    BinarySemaphore didReturn;
+    bool didStart = ThreadHelpers::tryRun([&function, &didReturn, &parker = ThreadParker::current(vm), group = Ref { *vm.group() }] {
         function();
+        didReturn.signal();
         parker.unpark(nullptr);
     });
     if (!didStart)
         return false;
+    bool isOver = false;
+    if (patience)
+        BlockingScope::run(WhileBlocked::ChangeAnything, [&] { isOver = didReturn.waitFor(patience); });
+    if (isOver) {
+        ThreadParker::current(vm).consumeUnpark(vm);
+        return true;
+    }
     ++carrier.numberOfOpenWaits;
     carrier.waitForUnpark();
     --carrier.numberOfOpenWaits;
@@ -284,6 +296,29 @@ bool ThreadScheduler::tryRunElsewhere(VM& vm, const ScopedLambda<void()>& functi
 void ThreadScheduler::sleep(VM& vm, Seconds duration)
 {
     ThreadParker::current(vm).park(vm, MonotonicTime::now() + duration);
+}
+
+ThreadScheduler::NoSwitchScope::NoSwitchScope(VM& vm, ASCIILiteral message)
+    : m_vm(vm)
+    , m_outerMessage(ThreadCarrier::of(vm).exchangeReasonNotToSwitch(message))
+{
+    ASSERT(vm.isThreadVM());
+}
+
+ThreadScheduler::NoSwitchScope::~NoSwitchScope()
+{
+    ThreadCarrier::of(m_vm).exchangeReasonNotToSwitch(m_outerMessage);
+}
+
+bool ThreadScheduler::NoSwitchScope::isActive(VM& vm)
+{
+    return vm.isThreadVM() && vm.groupMember()->carrier && !ThreadCarrier::of(vm).maySwitch();
+}
+
+void ThreadScheduler::setWaitsForForeignMutex(VM& vm, bool waits)
+{
+    if (ThreadCarrier* carrier = vm.groupMember()->carrier)
+        carrier->waitsForForeignMutex = waits;
 }
 
 void ThreadScheduler::threadDidFail(JSThread* thread)

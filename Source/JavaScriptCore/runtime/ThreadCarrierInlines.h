@@ -234,7 +234,7 @@ ALWAYS_INLINE JSValue JSThread::join(JSGlobalObject* globalObject, VM& vm, Threa
     if (!isFinished()) {
         ThreadCarrier& carrier = ThreadCarrier::of(vm);
         JSThread* joiner = vm.groupMember()->thread;
-        if (!joiner || joiner == this || m_isStandIn || carrier.isInResumedCode() || ThreadCarrier::numberOfWaitsForModules.load()) [[unlikely]]
+        if (!joiner || joiner == this || m_isStandIn || carrier.isInResumedCode() || !carrier.maySwitch() || ThreadCarrier::numberOfWaitsForModules.load()) [[unlikely]]
             RELEASE_AND_RETURN(scope, joinSlow(globalObject));
         m_hasJoiner.store(true, std::memory_order_release);
         joiner->setJoined(this);
