@@ -16,12 +16,10 @@
 #include "ThreadCarrier.h"
 #include "ThreadPlatform.h"
 #include "VMGroup.h"
-#include <cerrno>
 #include <thread>
 #include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/DoublyLinkedList.h>
 #include <wtf/NeverDestroyed.h>
-#include <wtf/SetForScope.h>
 #include <wtf/ThreadSpecific.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -341,7 +339,7 @@ class ConditionOfOneWaiter {
 public:
     void waitFor(Lock& lock, Seconds timeout) WTF_REQUIRES_LOCK(lock)
     {
-        SetForScope keepErrno { errno, 0 };
+        ThreadPlatform::KeepLastErrorScope keepLastError;
         m_isNotified.store(0);
         lock.unlock();
         m_isNotified.sleepIf(0, timeout);

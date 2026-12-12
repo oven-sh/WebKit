@@ -7,6 +7,7 @@
 #include "ThreadPlatform.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <wtf/InlineASM.h>
 #include <wtf/PageBlock.h>
 #include <wtf/RAMSize.h>
@@ -574,6 +575,24 @@ void* makeFirstFrame(const Stack& stack, void (*function)(void*), void* argument
 }
 
 // Waiting.
+
+KeepLastErrorScope::KeepLastErrorScope()
+#if OS(WINDOWS)
+    : m_error(static_cast<int>(GetLastError()))
+#else
+    : m_error(errno)
+#endif
+{
+}
+
+KeepLastErrorScope::~KeepLastErrorScope()
+{
+#if OS(WINDOWS)
+    SetLastError(static_cast<DWORD>(m_error));
+#else
+    errno = m_error;
+#endif
+}
 
 static int64_t nanosecondsToSleep(Seconds timeout)
 {

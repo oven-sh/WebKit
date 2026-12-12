@@ -1146,6 +1146,7 @@ void ThreadCarrier::requestResume()
 
 NEVER_INLINE void ThreadCarrier::idle()
 {
+    ThreadPlatform::KeepLastErrorScope keepLastError;
     VM& vm = *m_vm;
     VMGroup& group = m_pool.m_group;
     if (m_member->m_shouldCollect) [[unlikely]]
@@ -1639,6 +1640,7 @@ NEVER_INLINE ParkResult ThreadCarrier::parkSlow(ThreadFiber& fiber, MonotonicTim
             return ParkResult::TimedOut;
 
         if (!m_pool.m_hasMonitor.load()) {
+            ThreadPlatform::KeepLastErrorScope keepLastError;
             BlockingScope::run(WhileBlocked::ChangeAnything, [&] {
                 ParkingLot::parkConditionally(&m_inbox, [&] { return !hasNews(m_inbox.load()); }, [] { }, deadline);
             });

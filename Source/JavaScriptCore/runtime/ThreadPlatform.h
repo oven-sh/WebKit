@@ -127,6 +127,16 @@ inline void willCopyFrames(const Stack&, void*) { }
 
 // Waiting.
 
+// A program may wait between an FFI call and its look at errno, or on Windows at GetLastError(). Even the guard of a static variable can set errno.
+class KeepLastErrorScope {
+public:
+    KeepLastErrorScope();
+    ~KeepLastErrorScope();
+
+private:
+    int m_error;
+};
+
 // For one waiter, which can wake up for no reason.
 class Futex : public std::atomic<uint32_t> {
 public:
