@@ -95,6 +95,26 @@ ALWAYS_INLINE bool UnstartedThreads::tryTake(JSThread* thread, bool isOwner)
     return isThere;
 }
 
+void UnstartedThreads::didMiss(JSThread* thread)
+{
+    // The Threads of one starter mostly have consecutive IDs.
+    constexpr uint64_t mostBetween = 128;
+    lock();
+    if (size())
+        areJoinedOldestFirst = slot(m_oldest)->id() - thread->id() <= mostBetween;
+    m_isLocked.store(false, std::memory_order_release);
+}
+
+JSThread* UnstartedThreads::takeSecondOldest(uint32_t limit)
+{
+    JSThread* thread = nullptr;
+    lock();
+    for (uint32_t offset = 1, end = std::min(size(), limit + 1); !thread && offset < end; ++offset)
+        thread = std::exchange(slot(m_oldest + offset), nullptr);
+    trimAndUnlock(false);
+    return thread;
+}
+
 JSThread* UnstartedThreads::takeNewest()
 {
     JSThread* thread = nullptr;
@@ -683,7 +703,7 @@ public:
         m_words.shrink(start);
     }
 
-    void push(uint64_t word) { m_words.append(word); }
+    NEVER_INLINE void push(uint64_t word) { m_words.append(word); }
     uint64_t pop() { return m_words.takeLast(); }
 
     // Only the fields that are not zero take room.
@@ -712,9 +732,9 @@ public:
     {
         uint64_t mask = pop();
         size_t start = m_words.size() - std::popcount(mask);
-        size_t next = start;
+        const uint64_t* next = m_words.subspan(start).data();
         auto putOne = [&](auto& field) ALWAYS_INLINE_LAMBDA {
-            uint64_t word = mask & 1 ? m_words[next++] : 0;
+            uint64_t word = mask & 1 ? *next++ : 0;
             memcpy(static_cast<void*>(&field), &word, sizeof(field));
             mask >>= 1;
         };
@@ -1163,8 +1183,15 @@ NEVER_INLINE void ThreadCarrier::idle()
 
 NEVER_INLINE JSThread* ThreadCarrier::steal(ThreadCarrier& victim, bool onlyOne)
 {
-    // In a recursion the oldest thread stands for half of the work, and there are few.
     size_t size = victim.m_unstarted.size();
+    // A private carrier runs only the Thread that it joins, so it would stand still if thieves kept taking that one.
+    if (victim.m_unstarted.areJoinedOldestFirst && victim.m_isPrivate && victim.runsJoinedThreads() && m_pool.m_keepsThreadsApart && !onlyOne) {
+        if (JSThread* thread = victim.m_unstarted.takeSecondOldest(2 * m_pool.m_targetSize)) {
+            ++m_counts.stolen;
+            return thread;
+        }
+    }
+    // In a recursion the oldest thread stands for half of the work, and there are few.
     return stealUpTo(victim, onlyOne || size < 64 ? 1 : size / 4);
 }
 
@@ -1290,6 +1317,8 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::findNext()
     ASSERT(maySwitch());
     ++m_numberOfSwitches;
     m_timeToTidy = MonotonicTime();
+    if (m_unstarted.areJoinedOldestFirst && !std::exchange(m_keepsOrderOfJoins, false)) [[unlikely]]
+        m_unstarted.areJoinedOldestFirst = false;
     if (m_carrierToWake && MonotonicTime::now() >= m_timeToWake) [[unlikely]]
         wakeWhatWasPutOff();
     if (!m_currentStack->waitingForPinnedOccupant.isEmpty() && !hasNativeFrames()) [[unlikely]]
@@ -1553,12 +1582,17 @@ NEVER_INLINE void ThreadCarrier::switchThreads(ThreadFiber& next)
     });
 }
 
+NEVER_INLINE ThreadFiber* ThreadCarrier::findNextOutOfLine()
+{
+    return findNext();
+}
+
 // Returns once the fiber has been made ready. While no other runs here, its state stays in the VM.
-ALWAYS_INLINE void ThreadCarrier::suspend(ThreadFiber& fiber)
+NEVER_INLINE void ThreadCarrier::suspend(ThreadFiber& fiber)
 {
     SuspendLocksScope suspendLocks;
     willLeaveFiberThatStays();
-    if (ThreadFiber* next = findNext(); next != &fiber)
+    if (ThreadFiber* next = findNextOutOfLine(); next != &fiber)
         switchThreads(*next);
     if (m_fiberInEventLoop == &fiber) [[unlikely]]
         willGoOnInEventLoop();
@@ -1753,6 +1787,10 @@ SUPPRESS_ASAN void* SYSV_ABI ThreadCarrier::takeDetourOfWait(void* argument)
 
 UGPRPair SYSV_ABI ThreadCarrier::willWait(ThreadWait& wait)
 {
+#if ASSERT_ENABLED || ASAN_ENABLED
+    if (Options::jsThreadsWaitInNativeFrames())
+        return { };
+#endif
     assumeThreadsEnabledIs<true>();
     auto& fiber = static_cast<ThreadFiber&>(*wait.parker);
     ThreadCarrier& carrier = *fiber.carrier;
@@ -1771,6 +1809,10 @@ UGPRPair SYSV_ABI ThreadCarrier::willWait(ThreadWait& wait)
 
 uintptr_t SYSV_ABI ThreadCarrier::didWait(ThreadWait& wait)
 {
+#if ASSERT_ENABLED || ASAN_ENABLED
+    if (Options::jsThreadsWaitInNativeFrames())
+        return wait.finish();
+#endif
     assumeThreadsEnabledIs<true>();
     auto& fiber = static_cast<ThreadFiber&>(*wait.parker);
 #if ASAN_ENABLED
@@ -1851,7 +1893,7 @@ JSC_WAITING_FUNCTION void enterThreadWait()
         [stackPointer] "i"(OBJECT_OFFSETOF(ThreadFiber, stackPointer)), [willWait] "X"(ThreadCarrier::willWait), [didWait] "X"(ThreadCarrier::didWait), [self] "X"(enterThreadWait));
 }
 
-#else
+#endif // HAVE(JS_THREAD_MIGRATION)
 
 uintptr_t ThreadWait::finish()
 {
@@ -1864,8 +1906,6 @@ uintptr_t ThreadWait::finish()
             return result;
     }
 }
-
-#endif // HAVE(JS_THREAD_MIGRATION)
 
 // While no core is free, the sleeper would take one from a Thread, most likely only to wait again. The monitor wakes it at the latest.
 NEVER_INLINE bool ThreadCarrier::tryPutOffWaking(ThreadCarrier& sleeper)
@@ -2250,6 +2290,11 @@ NEVER_INLINE void ThreadCarrier::waitUntilFinished(JSThread* thread, ThreadWait*
 {
     ThreadFiber& fiber = *m_current;
     bool isOwn = thread->m_indexOfQueue.load(std::memory_order_relaxed) == m_index;
+    if (m_isPrivate && runsJoinedThreads() && !m_eventLoop) {
+        if (m_unstarted.size())
+            m_unstarted.didMiss(thread);
+        m_keepsOrderOfJoins = m_unstarted.areJoinedOldestFirst;
+    }
     auto parkInWait = [&](ThreadWaiter* waiter) {
         wait->cells[0] = thread;
         wait->words[0] = std::bit_cast<uintptr_t>(waiter);
@@ -2329,7 +2374,7 @@ NEVER_INLINE void ThreadCarrier::willGoOnInEventLoop()
     SetForScope waits { m_eventLoopWaitsForUsers, true };
     while (m_numberOfLoopUsersInScript) {
         fiber.isParked = true;
-        if (ThreadFiber* next = findNext(); next != &fiber)
+        if (ThreadFiber* next = findNextOutOfLine(); next != &fiber)
             switchThreads(*next);
     }
     if (hasReadyFiber())
@@ -2657,7 +2702,7 @@ void ThreadCarrier::run(VM& vm)
     }
 #endif
     m_realmOfEntryScope = entryScope.globalObject();
-    while (ThreadFiber* next = findNext()) {
+    while (ThreadFiber* next = findNextOutOfLine()) {
         VMGroup::setOriginOfCurrentStack(nullptr);
         auto [stackPointer, function] = prepareToSwitchTo(*next);
         ThreadPlatform::switchStacks(&m_nativeStackPointer, *next->stack, function ? function(this) : stackPointer);

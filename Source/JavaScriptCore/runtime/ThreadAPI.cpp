@@ -684,7 +684,7 @@ static JSValue modifyPropertyAtomically(JSGlobalObject* globalObject, VM& vm, At
         else if (!current.isNumber() && !current.isBigInt())
             throwTypeError(globalObject, scope, "Atomics arithmetic requires the property to be a number or a BigInt"_s);
         else if (operation == PropertyAtomic::Add)
-            next = jsAdd(globalObject, current, operand);
+            next = current.isNumber() && operand.isNumber() ? jsNumber(current.asNumber() + operand.asNumber()) : jsAddSlowCase(globalObject, current, operand);
         else if (operation == PropertyAtomic::Sub)
             next = jsSub(globalObject, current, operand);
         else if (operation == PropertyAtomic::And)
