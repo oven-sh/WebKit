@@ -4469,6 +4469,14 @@ void LinkFlow::sendFromLane(unsigned index)
 
 static constexpr size_t mostLayoutsOfSetWithoutFamily = 4;
 
+static bool areWrittenRecords(const Program& program, std::span<const LayoutID> members)
+{
+    return std::ranges::all_of(members, [&](LayoutID member) {
+        const Layout& layout = program.at(member);
+        return layout.kind == LayoutKind::Record && !layout.constructor && !layout.has(LayoutFlags::IsConstructorFunction);
+    });
+}
+
 void LinkFlow::foldObjects(LinkType& into, std::span<const LinkType> met) const
 {
     using Objects = LinkType::Objects;
@@ -4512,7 +4520,7 @@ void LinkFlow::foldObjects(LinkType& into, std::span<const LinkType> met) const
         members.shrink(members.size() - std::ranges::unique(members).size());
         if (into.objects == Objects::Set && members.size() == layoutsOfSet(into).size())
             return;
-        if (members.size() <= SetsOfLayoutsInLinkFlow::mostMembers) {
+        if (members.size() <= mostLayoutsOfSetWithoutFamily || (members.size() <= SetsOfLayoutsInLinkFlow::mostMembers && areWrittenRecords(program, members.span()))) {
             LinkType named = typeOfLayouts(members.span());
             into.objects = named.objects;
             into.layout = named.layout;
