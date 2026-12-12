@@ -911,7 +911,7 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
 - **Reads.** A shared field, variable or element that the loop does not write may be read in front of it. A pause makes those loads again, and ends the burst
   if one differs or cannot be made. So a loop sees a lasting write within 2048 turns, or 16384 if it is vectorized. It can miss a value that comes and goes in between.
   If the loop stores to other lists than the one whose element it has read in front, holding them tests that they are other lists.
-- **Lookups.** A function that awaits or yields has no burst with one. Elsewhere, a property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
+- **Lookups.** A property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
   lists while it looks again: it marks the slots, a writer empties a marked slot instead of waiting, and the loop takes each back by a compare-and-swap or ends.
   So nobody waits for a thread that waits in a lookup, and that wait is no safepoint. A lent list has `sharedBit`, since the lookup may lock and unlock that very list.
   Only the pause of a written turn lends or stops, since only it can leave for the generic copy. One between unrolled stretches hands over to such a turn.

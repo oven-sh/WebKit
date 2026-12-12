@@ -12,6 +12,7 @@
 #include "AOTBarrierEmitter.h"
 #include "AOTBodyIndex.h"
 #include "AOTBuildContext.h"
+#include "AOTBurstEmitter.h"
 #include "AOTCallEmitter.h"
 #include "AOTCellAllocationEmitter.h"
 #include "AOTConstantEmitter.h"
@@ -2104,6 +2105,10 @@ ValueID SavedFrameEmitter::forEachValueReadInStretch(BlockID block, ValueID yiel
             read(operation.valueOperand());
             m_placeBehindSuspensionFoundLast = place + 1;
             return id;
+        }
+        if (const Bursts::Part* part = operation.opcode == Opcode::BeginBurst ? BurstEmitter::partOf(m_code, id) : nullptr) {
+            for (ValueID lookup : part->lookups)
+                read(BurstEmitter::partOf(m_code, lookup)->holderAtBegin);
         }
         if (operation.opcode == Opcode::Narrowed)
             read(operation.operand(OperandIndex::Narrowed::value));
