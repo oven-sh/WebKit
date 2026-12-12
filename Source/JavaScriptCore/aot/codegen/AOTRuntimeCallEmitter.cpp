@@ -921,8 +921,11 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     RELEASE_ASSERT(!branchesOnFlags || resultKind == StubResult::Flags);
 
     std::optional<Effects> effectsOfCalleeSayingLess;
-    if (generator().watchesCalls()) [[unlikely]]
+    if (generator().watchesCalls()) [[unlikely]] {
         generator().zeroCountsAtCall(*request.effectsOfCallee);
+        if (request.effectsOfCallee->mayRunOtherCode())
+            generator().forgetDecimalsAtCall(context);
+    }
     if (generator().watchesCalls() && m_options.understatedEffects) [[unlikely]] {
         effectsOfCalleeSayingLess = *request.effectsOfCallee;
         UnderstatedEffects row = UnderstatedEffects::decode(m_options.understatedEffects);
@@ -1658,8 +1661,10 @@ Machine::PatchOperation* RuntimeCallEmitter::createCallPatchpoint(const Operatio
             computedEffects->mayThrow = false;
     }
 
-    if (generator().watchesCalls()) [[unlikely]]
+    if (generator().watchesCalls()) [[unlikely]] {
         generator().zeroCountsAtCall(request.effects);
+        generator().forgetDecimalsAtCall(&context);
+    }
     Machine::PatchOperation* patchpoint = request.holdsUniqueRecord ? m_out.patchpointWithUniqueRecord(request.resultType) : m_out.patchpoint(request.resultType);
     patchpoint->clobberEarly(request.earlyClobbered);
     patchpoint->clobberLate(request.lateClobbered);

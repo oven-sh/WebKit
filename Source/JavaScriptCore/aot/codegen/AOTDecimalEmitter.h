@@ -34,8 +34,12 @@ public:
     RunAsWritten& runAsWritten() LIFETIME_BOUND { return m_runAsWritten; }
     BlockID& blockThatRunReturnedFrom() LIFETIME_BOUND { return m_blockThatRunReturnedFrom; }
 
-    const ReusedDecimals& findReusedDecimals(std::span<const BlockID> order, const ScopedLambda<bool(BlockID home, BlockID user)>& dominates) LIFETIME_BOUND;
+    const ReusedDecimals& findReusedDecimals(std::span<const BlockID> order, const ScopedLambda<bool(BlockID home, BlockID user)>& dominates, const ScopedLambda<Effects(ValueID)>& effectsOf) LIFETIME_BOUND;
     void beginWithoutReusedObjects();
+    void forgetAheadOfOtherCode(const OperationContext&);
+    ValueID& valueThatHasWaited() LIFETIME_BOUND { return m_valueThatHasWaited; }
+    // Gives what is to be stored.
+    Boxed endWait(const ValueContext& store);
     // Without a branch it is a call, which can stand wherever a value is read.
     enum class MayBranch : bool { No, Yes };
     void letGo(unsigned object, MayBranch);
@@ -80,6 +84,8 @@ private:
     void stripTrailingZerosOf(ValueID);
     TypedPointer wordThatNamesObjectOf(unsigned object);
     TypedPointer wordOfReusedObject(CellPointer, ptrdiff_t offset);
+    // They lie as in an object at this address.
+    CellPointer wordsOfStoredObject(unsigned object);
     CellPointer allocate(const ValueContext&, Words);
     Operand argument(ValueID);
     Boxed boxedArgument(const ValueContext&, ValueID);
@@ -114,6 +120,7 @@ private:
     Vector<KnownDecimal, 8> m_decimals;
     Vector<std::pair<ValueID, Condition>, 2> m_truths;
     RunAsWritten m_runAsWritten;
+    ValueID m_valueThatHasWaited;
     BlockID m_blockThatRunReturnedFrom;
     BitVector m_objectsLetGoForRestOfBlock;
 };

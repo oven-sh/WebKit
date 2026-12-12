@@ -35,6 +35,8 @@ DecimalRuns::DecimalRuns(const Program& program, const Plan& plan, const Facts& 
         for (ValueID value : code.valuesOf(block)) {
             if (std::optional<DecimalCall> call = callAt(value)) {
                 found.append({ call->receiver, evidenceOf(value, *call) });
+                if (ValueID callee = code.at(value).calleeOperand(); code.useCountOf(callee) > 1 || code.at(callee).opcode == Opcode::Parameter)
+                    m_callsOfSharedCallees.append({ callee, value });
                 if (isLeftOverByGuess(code.at(value)))
                     m_blocksWithCallsLeftOverByGuess.set(number);
                 if (call->otherDecimal)
@@ -45,8 +47,10 @@ DecimalRuns::DecimalRuns(const Program& program, const Plan& plan, const Facts& 
                 found.append({ value, Evidence::Strong });
         }
     }
-    if (std::ranges::all_of(found, [](auto& each) { return each.second == Evidence::None; }))
+    if (std::ranges::all_of(found, [](auto& each) { return each.second == Evidence::None; })) {
+        m_callsOfSharedCallees.clear();
         return;
+    }
 
     m_classes = Vector<uint32_t>(code.numberOfValues(), [](size_t index) { return static_cast<uint32_t>(index); });
     for (auto [value, other] : alike)
@@ -252,13 +256,19 @@ std::optional<Decimal128> DecimalRuns::constantAt(ValueID value) const
 ValueID DecimalRuns::callOfMethodReadAt(ValueID value) const
 {
     const Operation& read = m_code.at(value);
-    if (read.opcode != Opcode::PropGet || read.isFreeName() || read.representation != Representation::JSValue || m_code.useCountOf(value) != 1)
+    if (read.opcode != Opcode::PropGet || read.isFreeName() || read.representation != Representation::JSValue)
         return { };
-    ValueID user = m_code.onlyUserOf(value);
-    if (!user || !callAt(user))
-        return { };
-    const Operation& call = m_code.at(user);
-    return call.calleeOperand() == value && call.calleeKey() == read.key() && originOf(call.thisValueOperand()) == originOf(read.objectOperand()) ? user : ValueID();
+    if (ValueID user = m_code.onlyUserOf(value)) {
+        const Operation& call = m_code.at(user);
+        return callAt(user) && call.calleeOperand() == value && call.calleeKey() == read.key() && originOf(call.thisValueOperand()) == originOf(read.objectOperand()) ? user : ValueID();
+    }
+    // It may serve several calls, or come to one through parameters.
+    for (auto [callee, user] : m_callsOfSharedCallees) {
+        const Operation& call = m_code.at(user);
+        if (call.calleeKey() == read.key() && classOf(callee) == classOf(value) && classOf(call.thisValueOperand()) == classOf(read.objectOperand()))
+            return user;
+    }
+    return { };
 }
 
 bool DecimalRuns::readsConstructor(ValueID value) const
@@ -323,6 +333,13 @@ bool DecimalRuns::makesDecimal(ValueID value) const
         return false;
     std::optional<DecimalCall> call = callAt(value);
     return call ? call->givesDecimal() : isLiteral(value) || mayConstructDecimal(value);
+}
+
+bool DecimalRuns::isLikelyInRun(ValueID value) const
+{
+    if (std::optional<DecimalCall> call = callAt(value))
+        return evidenceFor(call->receiver) == Evidence::Strong;
+    return makesDecimal(value);
 }
 
 bool DecimalRuns::onlyReadsWordsOf(ValueID reader, ValueID decimal) const
@@ -391,7 +408,8 @@ std::optional<DecimalRun> DecimalRuns::find(BlockID block, std::span<const Value
             return belongsToRun(operation.objectOperand()) ? std::optional { Step::ReadsMethod } : std::nullopt;
         if (std::optional<DecimalCall> call = callAt(value)) {
             bool hasArgumentsAtHand = call->options ? run.has(call->options, Step::IsReadThrough) : !call->count || !isDecimalOfRun(call->count);
-            return hasArgumentsAtHand && belongsToRun(call->receiver) ? std::optional { Step::CallsMethod } : std::nullopt;
+            bool isCalledUnderItsName = !run.has(operation.calleeOperand(), Step::ReadsMethod) || m_code.at(operation.calleeOperand()).key() == operation.calleeKey();
+            return hasArgumentsAtHand && isCalledUnderItsName && belongsToRun(call->receiver) ? std::optional { Step::CallsMethod } : std::nullopt;
         }
         if (readsConstructor(value))
             return user && mayConstructDecimal(user) && m_code.at(user).calleeOperand() == value && belongsToRun(user) ? std::optional { Step::ReadsConstructor } : std::nullopt;
@@ -510,6 +528,7 @@ void DecimalRuns::noteReads(DecimalRun& run, const ReusedDecimals& reused) const
         DecimalRun::Part& part = run.parts[place];
         uint8_t uses = m_code.useCountOf(part.value);
         part.isReadBehindRun = run.endsInReturnedCall ? place + 1 == run.parts.size() : readsInRun[place] < uses || uses == std::numeric_limits<uint8_t>::max();
+        part.isReadBehindRun |= part.step == Step::ReadsMethod && !m_code.onlyUserOf(part.value);
         part.mustLackTrailingZeros |= part.isReadBehindRun && !reused.contains(part.value);
     }
     // A conversion may be left to what reads it.

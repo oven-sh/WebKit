@@ -709,7 +709,10 @@ public:
         if (m_rows)
             zeroCountsAtCallSlow(effects);
     }
+    void forgetDecimalsAtCall(const OperationContext*);
+    bool wouldForgetDecimalsAtCall(const OperationContext& context) { return m_reusedDecimals && wouldForgetDecimalsAtCallSlow(context); }
 private:
+    bool wouldForgetDecimalsAtCallSlow(const OperationContext&);
     void zeroCountsAtCallSlow(const Effects&);
     static bool mayChangeRows(const Effects&);
     void enterBlockWithRows(BlockID);
@@ -1187,6 +1190,9 @@ private:
     void letGoOfDecimalForRestOfBlock(BlockID, ValueID operand);
     // The reader may be made later than it stands, when the object has the next value.
     void letGoOfDecimalsReadBy(ValueID reader);
+    void forgetDecimals(const BitVector& objects);
+    bool generateEndOfWaitOrForgetDecimals(const ValueContext&);
+    void beginBlockWithReusedDecimals(BlockID, const Block&);
     void letGoOfDecimalsAheadOf(std::span<const ValueID> values, size_t index);
     void letGoOfDecimalsAheadOfSuspension(ValueID);
     void finishWithDecimalsAheadOfTerminator(BlockID, size_t numberOfValuesLeftToTerminator);

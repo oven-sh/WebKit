@@ -273,6 +273,8 @@ Boxed AccessEmitter::readWithInlineSiteCheck(const ValueContext& read, Boxed rec
 
     m_out.appendTo(asksStub);
     ReceiverAtSite receiverIs = typeOf(receiverID).isObject() ? ReceiverAtSite::IsCell : ReceiverAtSite::IsAnyValue;
+    if (m_generator.wouldForgetDecimalsAtCall(read))
+        goOnUnlessAnswered(join, Boxed(callStub(read, readAtSiteRunningNoCode(receiverIs, someLayoutHasField), { receiver.value() }, { .numberedImmediate = answers }).first));
     StubKey stub = someLayoutHasField ? readAtSite(receiverIs) : readAtSiteAskingStructureFirst(receiverIs, SiteUse::Read, read->receiverIsNoObjectOfCompiledCode());
     join.add(Boxed(callStub(read, stub, { receiver.value() }, { .numberedImmediate = answers }).first));
     return join.finish();
@@ -281,11 +283,34 @@ Boxed AccessEmitter::readWithInlineSiteCheck(const ValueContext& read, Boxed rec
 Boxed AccessEmitter::getById(const OperationContext& context, Boxed receiver, PropertyKeyID key, ValueID receiverID)
 {
     if (!verifiesFastPathAnswers(key)) [[likely]]
-        return getByIdThroughStub(context, receiver, key, receiverID);
+        return m_generator.wouldForgetDecimalsAtCall(context) ? getByIdAskingSiteFirst(context, receiver, key, receiverID) : getByIdThroughStub(context, receiver, key, receiverID);
     Word32 countBeforeRead = recordPendingRead(receiver, key);
     Boxed result = getByIdThroughStub(context, receiver, key, receiverID);
     verifyFastPathAnswer(context, receiver, key, result, StubThatAnswers::ReadByName, countBeforeRead);
     return result;
+}
+
+Boxed AccessEmitter::getByIdAskingSiteFirst(const OperationContext& context, Boxed receiver, PropertyKeyID key, ValueID receiverID)
+{
+    if (isSymbolOfRealm(key))
+        return getByIdThroughStub(context, receiver, key, receiverID);
+    bool isLength = m_program.nameClassOf(key) == NameClass::Length;
+    std::optional<NumberedImmediate> immediate = isLength ? NumberedImmediate { mentionOfName(key) } : answersAtSite(context, key, SiteUse::Read);
+    if (!immediate)
+        return getByIdThroughStub(context, receiver, key, receiverID);
+    ReceiverAtSite receiverIs = receiverID && typeOf(receiverID).isObject() ? ReceiverAtSite::IsCell : ReceiverAtSite::IsAnyValue;
+    Join<Boxed> join(m_out);
+    goOnUnlessAnswered(join, Boxed(callStub(context, isLength ? getLengthRunningNoCode() : readAtSiteRunningNoCode(receiverIs, false), { receiver.value() }, { .numberedImmediate = *immediate }).first));
+    join.add(getByIdThroughStub(context, receiver, key, receiverID));
+    return join.finish();
+}
+
+void AccessEmitter::goOnUnlessAnswered(Join<Boxed>& join, Boxed answerOrEmpty)
+{
+    LBasicBlock hasNoAnswer = newBlock();
+    branchUnless(isNotEmpty(answerOrEmpty), hasNoAnswer);
+    join.add(answerOrEmpty);
+    m_out.appendTo(hasNoAnswer);
 }
 
 bool AccessEmitter::isErrorMessageRead(const OperationContext& context) const
@@ -1816,7 +1841,7 @@ void AccessEmitter::branchOnTruthAtSite(const ValueContext& read)
     const bool asksShapeFirst = m_plan.slots().inlineFieldsWrittenIn(m_program.at(m_unit.function).module, key) == InlineFieldsOfModule::Many && !(read->opcode == Opcode::PropGet && read->receiverIsNoObjectOfCompiledCode());
     const SiteUse use = !asksShapeFirst && m_plan.slots().someLayoutHasField(key) ? SiteUse::ReadUnderNameOfField : SiteUse::Read;
     std::optional<NumberedImmediate> answers = answersOfKeyThatIsNoSymbolOfRealm(read, key, use);
-    if (!answers) {
+    if (!answers || m_generator.wouldForgetDecimalsAtCall(read)) {
         emitter<TruthinessEmitter>().branchOnTruthiness(read, getById(read, receiver, key, receiverID), typeOf(read.id()), read.branchTargets());
         return;
     }

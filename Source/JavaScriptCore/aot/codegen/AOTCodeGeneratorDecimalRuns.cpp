@@ -28,6 +28,8 @@ void CodeGenerator::findReusedDecimals()
         return;
     const ReusedDecimals& reused = emitter<DecimalEmitter>().findReusedDecimals(order(), scopedLambda<bool(BlockID, BlockID)>([&](BlockID home, BlockID user) {
         return dominates(home, user);
+    }), scopedLambda<Effects(ValueID)>([&](ValueID value) {
+        return effectsOf(contextOf(code().blockOf(value), value));
     }));
     if (!reused.numberOfObjects())
         return;
@@ -58,6 +60,13 @@ void CodeGenerator::letGoOfDecimal(ValueID value, bool inLine)
 {
     DecimalEmitter& decimals = emitter<DecimalEmitter>();
     unsigned object = m_reusedDecimals->objectOf(value);
+    ValueID reader = m_operation ? m_operation->valueID() : ValueID();
+    if (m_reusedDecimals->waitsForStore(value)) {
+        RELEASE_ASSERT(!reader || value == reader || value == decimals.valueThatHasWaited());
+        return;
+    }
+    if (reader && !m_isPassingHandlerArguments && m_reusedDecimals->leavesObjectOfOperand(reader))
+        return;
     // A landing pad serves the whole block.
     if (m_isPassingHandlerArguments || !decimals.objectsLetGoForRestOfBlock().get(object))
         decimals.letGo(object, static_cast<DecimalEmitter::MayBranch>(inLine));
@@ -70,15 +79,78 @@ bool CodeGenerator::letsGoOfDecimalsInLine(BlockID block)
 
 void CodeGenerator::letGoOfDecimalForRestOfBlock(BlockID block, ValueID operand)
 {
-    if (!isReusedDecimal(operand))
+    if (!isReusedDecimal(operand) || m_reusedDecimals->waitsForStore(operand))
         return;
     DecimalEmitter& decimals = emitter<DecimalEmitter>();
     if (unsigned object = m_reusedDecimals->objectOf(operand); !decimals.objectsLetGoForRestOfBlock().set(object))
         decimals.letGo(object, static_cast<DecimalEmitter::MayBranch>(letsGoOfDecimalsInLine(block)));
 }
 
+void CodeGenerator::forgetDecimals(const BitVector& objects)
+{
+    DecimalEmitter& decimals = emitter<DecimalEmitter>();
+    for (size_t object : objects) {
+        if (!decimals.objectsLetGoForRestOfBlock().get(object))
+            decimals.letGo(object, DecimalEmitter::MayBranch::No);
+    }
+}
+
+void CodeGenerator::forgetDecimalsAtCall(const OperationContext* context)
+{
+    if (m_reusedDecimals && context && context->block() && effectsOf(*context).mayRunOtherCode())
+        emitter<DecimalEmitter>().forgetAheadOfOtherCode(*context);
+}
+
+bool CodeGenerator::wouldForgetDecimalsAtCallSlow(const OperationContext& context)
+{
+    DecimalEmitter& decimals = emitter<DecimalEmitter>();
+    if (!context.valueID() || !(usesLoopForms(context.block()) || code().at(context.block()).keepsSitesThoughRare) || decimals.runAsWritten().continuation || !effectsOf(context).mayRunOtherCode())
+        return false;
+    BitVector objects = m_reusedDecimals->objectsFoundByOtherCodeIn(context.block());
+    objects.exclude(decimals.objectsLetGoForRestOfBlock());
+    return !objects.isEmpty();
+}
+
+bool CodeGenerator::generateEndOfWaitOrForgetDecimals(const ValueContext& context)
+{
+    DecimalEmitter& decimals = emitter<DecimalEmitter>();
+    if (!m_reusedDecimals->endsWait(context.id()) || decimals.valueThatHasWaited()) {
+        forgetDecimals(m_reusedDecimals->objectsFoundBy(context.id()));
+        return false;
+    }
+
+    ValueID value = context->valueOperand();
+    SetForScope hasWaited(decimals.valueThatHasWaited(), value);
+    SetForScope word(m_values[value.index()], m_values[value.index()]);
+    if (mayComputeWithDecimals() && !m_hasFailed) {
+        SetForScope<const OperationContext*> operation(m_operation, &context);
+        Machine::Origin origin = m_out.origin();
+        m_out.setOrigin(machineOriginOf(context.id()));
+        m_values[value.index()] = decimals.endWait(context).value();
+        m_out.setOrigin(origin);
+    }
+    generateWatched(context);
+    return true;
+}
+
+void CodeGenerator::beginBlockWithReusedDecimals(BlockID id, const Block& block)
+{
+    DecimalEmitter& decimals = emitter<DecimalEmitter>();
+    if (block.isEntry)
+        decimals.beginWithoutReusedObjects();
+    for (size_t object : m_reusedDecimals->objectsFoundAtHeadOf(id))
+        decimals.letGo(object, DecimalEmitter::MayBranch::No);
+}
+
 void CodeGenerator::letGoOfDecimalsReadBy(ValueID reader)
 {
+    // It may be left to another operation.
+    if (!m_reusedDecimals->endsWait(reader)) {
+        forgetDecimals(m_reusedDecimals->objectsFoundBy(reader));
+        emitter<DecimalEmitter>().objectsLetGoForRestOfBlock().merge(m_reusedDecimals->objectsFoundBy(reader));
+    }
+    if (m_reusedDecimals->leavesObjectOfOperand(reader))
+        return;
     code().at(reader).forEachChild([&](ValueID operand) {
         letGoOfDecimalForRestOfBlock(code().blockOf(reader), operand);
     });
@@ -126,6 +198,8 @@ void CodeGenerator::finishWithDecimalsAheadOfTerminator(BlockID id, size_t numbe
     block.terminator.forEachChild([&](ValueID operand) {
         letGoOfDecimalForRestOfBlock(id, operand);
     });
+    for (size_t object : m_reusedDecimals->objectsFoundAtEndOf(id))
+        emitter<DecimalEmitter>().letGo(object, DecimalEmitter::MayBranch::No);
 }
 
 void CodeGenerator::forgetDecimalsLetGo()
