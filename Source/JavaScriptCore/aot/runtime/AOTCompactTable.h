@@ -202,6 +202,7 @@ public:
         return isStriped() ? stripes : nullptr;
     }
     void becomeStriped(VM&, JSObject* owner, StripedTable*);
+    uint32_t sizeWhenSettled();
     uint32_t* entriesDeletedFromStripes() const { return at<uint32_t>(offsetOfIndex() + 2 * sizeof(void*)); }
     void replaceStripes(VM&, JSObject* owner, CompactTable*, uint32_t numberDeleted);
 

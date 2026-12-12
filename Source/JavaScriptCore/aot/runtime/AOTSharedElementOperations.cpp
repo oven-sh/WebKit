@@ -101,12 +101,13 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryPutSharedElements, size_t, (Ins
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTSizeOfSharedCollection, size_t, (Instance*, JSCell* collection))
 {
-    // Code for one thread passes the table that it has found striped. If that is being settled, the code was wrong to count on one thread.
+    // Code for one thread passes the table that it has found striped.
     if (!collection->isObject()) [[unlikely]] {
-        StripedTable* stripes = uncheckedDowncast<CompactTable>(collection)->stripes();
-        std::optional<uint32_t> size = stripes ? stripes->tryCount() : std::nullopt;
-        RELEASE_ASSERT(size);
-        return *size;
+        auto* table = uncheckedDowncast<CompactTable>(collection);
+        StripedTable* stripes = table->stripes();
+        if (std::optional<uint32_t> size = stripes ? stripes->tryCount() : std::nullopt)
+            return *size;
+        return table->sizeWhenSettled();
     }
     if (std::optional<uint32_t> size = StripedTable::trySize(collection))
         return *size;
