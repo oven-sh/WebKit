@@ -4411,6 +4411,7 @@ private:
     void noteStoreOfMaker(const ThinSummary&, const SummaryAccess&, PropertyKeyID);
     void noteLateFieldsFilledByAccess(FunctionID, const ThinSummary&, const SummaryAccess&, PropertyKeyID, const LinkType& subject);
     void noteLateFieldStoredOnEveryPath(FunctionID, ValueID site, LayoutID);
+    void noteLateFieldStoredInNewObject(FunctionID, ValueID site, LayoutID);
     void noteLateFieldsOfFunctionsCalledOnEveryTurn();
     void findLateFieldsFilledTogether();
     Traits traitsOfStoreOfMaker(FunctionID, const ThinSummary&, const SummaryAccess&) const;
@@ -4871,6 +4872,7 @@ private:
     void noteLateFieldsOfMethods();
     Vector<LateFieldsFilled, 2> m_lateFieldsFilledInFunction;
     Vector<std::pair<FunctionID, LayoutID>> m_lateFieldsStoredByFunctionsOnEveryPath;
+    static constexpr uint32_t mostLateStoresOfFunction = 16;
     uint32_t m_numberOfLateStoresInFunction { 0 };
     Vector<LateFieldsFilled> m_lateFieldsFilled;
     Vector<RunOfMaker, 4> m_runsOfMakersInFunction;
@@ -6540,7 +6542,14 @@ void WriterOfLinkLayouts::noteLateFieldsFilledByAccess(FunctionID id, const Thin
 {
     const SummaryNode& stored = summary.nodes[access.subject];
     bool isAllocatedHere = stored.kind == SummaryNode::Kind::Allocation || (stored.kind == SummaryNode::Kind::ResultOfCall && summary.calls[stored.first].isConstruction);
-    if (!key || access.kind != SummaryAccess::Kind::Store || access.isPartOfConstruction || isAllocatedHere || subject.objects != LinkType::Objects::Layout || findField(m_program, subject.layout, key))
+    if (!key || access.kind != SummaryAccess::Kind::Store || subject.objects != LinkType::Objects::Layout || findField(m_program, subject.layout, key))
+        return;
+    if (isAllocatedHere) {
+        if (access.site)
+            noteLateFieldStoredInNewObject(id, access.site, subject.layout);
+        return;
+    }
+    if (access.isPartOfConstruction)
         return;
     if (stored.kind == SummaryNode::Kind::Parameter && stored.first == m_program.at(id).thisParameterIndex())
         m_lateFieldsOfMethods.append({ subject.layout, id, key });
@@ -6562,11 +6571,10 @@ void WriterOfLinkLayouts::noteLateFieldsFilledByAccess(FunctionID id, const Thin
 
 void WriterOfLinkLayouts::noteLateFieldStoredOnEveryPath(FunctionID id, ValueID site, LayoutID layout)
 {
-    static constexpr uint32_t mostStoresOfFunction = 16;
     if (m_program.at(layout).kind != LayoutKind::Record || m_tables.layoutsThatGetLateFields.get(layout.index()))
         return;
     const BodyIndex* index = bodiesLookedAt(m_flow.looks).find(id);
-    if (!index || index->isParameter(site) || m_numberOfLateStoresInFunction++ >= mostStoresOfFunction)
+    if (!index || index->isParameter(site) || m_numberOfLateStoresInFunction++ >= mostLateStoresOfFunction)
         return;
     BlockID block = index->blockOf(site);
     if (!runsOnEveryPath(id, *index, block))
@@ -6575,6 +6583,19 @@ void WriterOfLinkLayouts::noteLateFieldStoredOnEveryPath(FunctionID id, ValueID 
         m_tables.layoutsThatGetLateFields.set(layout.index());
     else if (m_lateFieldsStoredByFunctionsOnEveryPath.isEmpty() || m_lateFieldsStoredByFunctionsOnEveryPath.last() != std::pair { id, layout })
         m_lateFieldsStoredByFunctionsOnEveryPath.append({ id, layout });
+}
+
+void WriterOfLinkLayouts::noteLateFieldStoredInNewObject(FunctionID id, ValueID site, LayoutID layout)
+{
+    if (m_program.at(layout).kind != LayoutKind::Record || m_tables.layoutsThatGetLateFields.get(layout.index()))
+        return;
+    const BodyIndex* index = bodiesLookedAt(m_flow.looks).find(id);
+    if (!index || index->isParameter(site) || index->opcodeOf(site) != Opcode::PropSet || m_numberOfLateStoresInFunction++ >= mostLateStoresOfFunction)
+        return;
+    ValueID object = index->stripCasts(index->value(site).objectOperand());
+    bool isInBlockOfObject = !index->isParameter(object) && index->blockOf(object) == index->blockOf(site);
+    if (isInBlockOfObject || runsOnEveryPath(id, *index, index->blockOf(site)))
+        m_tables.layoutsThatGetLateFields.set(layout.index());
 }
 
 void WriterOfLinkLayouts::noteLateFieldsOfFunctionsCalledOnEveryTurn()
