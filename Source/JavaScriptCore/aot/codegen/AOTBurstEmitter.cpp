@@ -693,8 +693,12 @@ TypedPointer BurstEmitter::rememberedWord(ValueID id, unsigned index)
 {
     auto& slots = generator().m_rememberedResults;
     auto find = [&] { return slots.findIf([&](const auto& slot) { return slot.first == id; }); };
-    if (find() == notFound)
-        slots.append({ id, generator().m_proc.addStackSlot((1 + keysOf(id).size()) * sizeof(uint64_t)) });
+    if (find() == notFound) {
+        Machine::StackSlot* slot = generator().m_proc.addStackSlot((1 + keysOf(id).size()) * sizeof(uint64_t));
+        slot->setIsDeadAtSuspensions(true);
+        slot->setMayChangeAddress();
+        slots.append({ id, slot });
+    }
     return m_out.address(m_heaps.frameSlots, m_out.slotBase(slots[find()].second), index * sizeof(uint64_t));
 }
 

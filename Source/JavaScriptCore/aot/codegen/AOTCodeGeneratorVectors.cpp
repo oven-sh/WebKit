@@ -2097,6 +2097,7 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
     Vector<std::pair<TypedPointer, LValue>> steadyElements;
     if (!wide.steady.isEmpty()) [[unlikely]] {
         setIndexes(phisOfStretch);
+        Vector<LValue> numbers;
         for (ValueID value : wide.steady) {
             const Operation& operation = code().at(value);
             bool isRead = wide.readsOfOneElement.contains(value);
@@ -2114,9 +2115,13 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
                 m_values[value.index()] = m_out.loadDouble(element);
                 steadyElements.append({ element, m_out.bitCast(m_values[value.index()], Machine::Int64) });
             }
-            wide.vectors[wide.computed.find(value)] = vectors.splat(numberForLane(value));
+            numbers.append(numberForLane(value));
         }
         m_out.setOrigin(Machine::Origin());
+        // Only now, since no vector may live across a call (checkVectorsAcrossCalls()).
+        SetForScope<const OperationContext*> whileSplatting(m_operation, &context);
+        for (size_t index = 0; index < numbers.size(); ++index)
+            wide.vectors[wide.computed.find(wide.steady[index])] = vectors.splat(numbers[index]);
     }
     {
         SetForScope<const OperationContext*> whileBeginning(m_operation, &context);
@@ -2226,11 +2231,23 @@ void CodeGenerator::layOutWide(const CountedLoop& loop, WideLoop& wide)
         LBasicBlock someIsNaN = m_out.newBlock();
         LValue sumOfLanes = m_out.doubleAdd(vectors.lane(sum, 0), vectors.lane(sum, 1));
         m_out.branch(m_out.doubleEqual(sumOfLanes, sumOfLanes), normalEdge(noneIsNaN), unlikelyEdge(someIsNaN));
-        for (auto [element, bits] : steadyElements) {
-            Machine::DeclaredAccessesSuspension suspension(m_out);
-            m_out.appendTo(std::exchange(noneIsNaN, m_out.newBlock()));
-            m_out.forgetLoadsFrom(*element.heap());
-            m_out.branch(m_out.equal(m_out.load64(element), bits), normalEdge(noneIsNaN), unlikelyEdge(someIsNaN));
+        if (!steadyElements.isEmpty()) [[unlikely]] {
+            RELEASE_ASSERT(isBurst(loop));
+            LBasicBlock hasChanged = m_out.newBlock();
+            for (auto [element, bits] : steadyElements) {
+                Machine::DeclaredAccessesSuspension suspension(m_out);
+                m_out.appendTo(std::exchange(noneIsNaN, m_out.newBlock()));
+                m_out.forgetLoadsFrom(*element.heap());
+                m_out.branch(m_out.equal(m_out.load64(element), bits), normalEdge(noneIsNaN), unlikelyEdge(hasChanged));
+            }
+            // That ends the stretch. Another follows only if this one got somewhere, or a busy writer could hold the loop up.
+            LBasicBlock hasAdvanced = m_out.newBlock();
+            m_out.appendTo(hasChanged);
+            m_out.branch(m_out.notEqual(phisOfTurns[indexOfCounter], phisOfStretch[indexOfCounter]), normalEdge(hasAdvanced), normalEdge(someIsNaN));
+            m_out.appendTo(hasAdvanced);
+            BurstEmitter(*this).askBetweenStretches(loop.poll, someIsNaN);
+            m_out.setOrigin(Machine::Origin());
+            pass(phisOfStretch, stretch, [&](size_t index) { return phisOfTurns[index]; });
         }
         m_out.appendTo(someIsNaN);
         pass(phisOfWrittenHead, writtenHead, [&](size_t index) { return phisOfTurns[index]; });

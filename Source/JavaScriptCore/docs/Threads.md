@@ -953,7 +953,7 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   Only if all that makes no burst are two lists tested to differ when they are held, so that the generic copy runs if they are one.
 
   The back end reuses no load of a turn, except that of a test for the read behind it. Vectors of one list are loaded from the top down, which is the program's order for each element.
-  An element that all lanes take, and what is computed from it alone, is made once for a stretch. If a turn tests before it stores, it also leaves the vectors if that element has changed,
+  An element that all lanes take, and what is computed from it alone, is made once for a stretch. If a turn tests before it stores, it also ends the stretch if that element has changed,
   and one lane may then read it too, as in `c[j] += a[i] * a[j]`. Wherever else two reads of one element would not keep their order, the burst runs without vectors. The sums of several columns are used
   only where no place that they load once is loaded a second time, or where both loads are found to agree (`OwnRow`). Another thread may append to a list
   unless an older length of it could show behind a later one (`mayShowOlderLengthOf()`).

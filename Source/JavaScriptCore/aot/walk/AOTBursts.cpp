@@ -727,7 +727,7 @@ bool BurstChecker::followsTestOfItsPlace(ValueID read) const
 // Only the load of `a[i]` has to be made in each turn, and not `Math.exp(a[i])`. A wrong guess here only costs time.
 void BurstChecker::findWhatIsRemembered(const BitVector& turn, std::span<const ValueID> sharedAccesses)
 {
-    static constexpr std::array dearFunctions { InlineBuiltin::MathFunction, InlineBuiltin::MathHypot, InlineBuiltin::MathPow, InlineBuiltin::MathSqrt };
+    static constexpr std::array dearFunctions { InlineBuiltin::MathFunction, InlineBuiltin::MathATan2, InlineBuiltin::MathHypot, InlineBuiltin::MathPow, InlineBuiltin::MathSqrt };
     static constexpr OpcodeSet dearOperators { Opcode::Div, Opcode::Pow };
     static constexpr std::array numbers { Representation::Double, Representation::Int32, Representation::Int64 };
     auto isStored = [&](ValueID load) {
@@ -736,6 +736,14 @@ void BurstChecker::findWhatIsRemembered(const BitVector& turn, std::span<const V
                 return false;
             return Bursts::accessesOfHeldLists.contains(m_code.at(store).opcode) ? haveSameName(placeOf(store), placeOf(load)) : rootOf(m_code.at(store).operand(0)) == placeOf(load).holder;
         });
+    };
+    auto becomesProduct = [&](const Operation& operation) {
+        const Operation& right = m_code.at(operation.rightOperand());
+        if (operation.opcode != Opcode::Div || (right.opcode != Opcode::Integer && right.opcode != Opcode::Double))
+            return false;
+        double number = right.opcode == Opcode::Integer ? static_cast<double>(right.integer()) : right.number();
+        int exponent = 0;
+        return std::abs(std::frexp(number, &exponent)) == 0.5;
     };
     Vector<ValueID> values;
     for (size_t block : turn)
@@ -754,7 +762,7 @@ void BurstChecker::findWhatIsRemembered(const BitVector& turn, std::span<const V
             takesNumbers &= m_code.isConstant(operand) || std::ranges::contains(numbers, given.representation) || (given.opcode == Opcode::GetArrayElement && given.representation == Representation::OptionalDouble);
         });
         steady.set(id.index(), isSteady);
-        bool isDear = operation.opcode == Opcode::CallInline ? std::ranges::contains(dearFunctions, operation.inlineBuiltin()) : dearOperators.contains(operation.opcode) && operation.form() == OperatorForm::Numbers;
+        bool isDear = operation.opcode == Opcode::CallInline ? std::ranges::contains(dearFunctions, operation.inlineBuiltin()) : dearOperators.contains(operation.opcode) && operation.form() == OperatorForm::Numbers && !becomesProduct(operation);
         if (isSteady && isDear && takesLoad && takesNumbers && operation.representation == Representation::Double && !std::exchange(partOf(id).remembersResult, true))
             partOf(m_burst.begin).remembered.append(id);
     }
