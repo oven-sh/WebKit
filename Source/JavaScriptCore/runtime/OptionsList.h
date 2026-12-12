@@ -274,6 +274,8 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, testTheFTL, false, Normal, nullptr) \
     v(Bool, verboseSanitizeStack, false, Normal, nullptr) \
     v(Bool, useGenerationalGC, true, Normal, nullptr) \
+    v(Double, maximumGCPauseExtensionMS, 16, Normal, "A pause lasts up to this much longer for a cell that takes long to visit. One that takes even longer is visited too few times for that to pay off."_s) \
+    v(Bool, useFastMarkAppender, true, Normal, "Drains mark stacks with the inline visits of FastMarkAppender."_s) \
     v(Bool, useConcurrentGC, true, Normal, nullptr) \
     v(Bool, collectContinuously, false, Normal, nullptr) \
     v(Double, collectContinuouslyPeriodMS, 1, Normal, nullptr) \

@@ -656,7 +656,11 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
 
     m_constraintSet->didStartMarking();
 
+<<<<<<< dbb84eaf78f
     m_longestPauseOfCollection = 0_s;
+=======
+    m_longestVisit = 0_s;
+>>>>>>> 5256008bba8
     m_scheduler->beginCollection();
     if (Options::logGC()) [[unlikely]]
         m_scheduler->log();
@@ -860,6 +864,14 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 
         assertMarkStacksEmpty();
 
+        // No marker visits anything now. A visit may also have been long because the system took the processor away, so it
+        // counts for less each time.
+        m_longestVisit = m_longestVisit / 2;
+        forEachSlotVisitor(
+            [&] (SlotVisitor& marker) {
+                m_longestVisit = std::max(m_longestVisit, marker.takeLongestVisit());
+            });
+
         // FIXME: Take m_mutatorHadAccessSinceLastStop into account when scheduling constraints. Most likely,
         // we don't have to execute root constraints again unless the mutator did run. At a
         // minimum, we could use this for work estimates - but it's probably more than just an
@@ -879,10 +891,17 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 
         m_scheduler->didExecuteConstraints();
 
+<<<<<<< dbb84eaf78f
         // A cell that takes longer to visit than a pause lasts, and that the mutator keeps storing to, would otherwise be visited
         // over and over until the headroom is used up.
         if (Options::runsCompiledImage() && !m_group)
             m_earliestEndOfPause = m_stopTime + m_longestPauseOfCollection * 2;
+=======
+        // A cell that takes longer to visit than a pause lasts would otherwise be visited over and over, until the headroom is
+        // used up, if the mutator keeps storing to it.
+        const Seconds longest = Seconds::fromMilliseconds(Options::maximumGCPauseExtensionMS());
+        m_earliestEndOfPause = MonotonicTime::now() + (m_longestVisit < longest ? std::min(m_longestVisit * 2, longest) : 0_s);
+>>>>>>> 5256008bba8
 
         if (Options::runsCompiledImage()) {
             Locker locker { m_markingMutex };
@@ -899,10 +918,14 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
     const MonotonicTime deadline = std::max(m_scheduler->timeToResume(), m_earliestEndOfPause);
     {
         ParallelModeEnabler enabler(visitor);
+<<<<<<< dbb84eaf78f
         if (m_group)
             m_helpingThreads->drainInParallel(visitor, deadline);
         else
             visitor.drainInParallel(deadline);
+=======
+        visitor.drainInParallel(std::max(m_scheduler->timeToResume(), m_earliestEndOfPause));
+>>>>>>> 5256008bba8
     }
     // A pause that ends on time has met no such cell, and is no reason for the next to be longer.
     if (MonotonicTime now = MonotonicTime::now(); now > std::max(deadline, startOfDraining) + CollectorInternal::longVisit)

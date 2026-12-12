@@ -205,6 +205,8 @@ public:
     void visitAsConstraint(const JSCell*) final;
     
     bool didReachTermination();
+    // Of one cell and the few that were visited with it, since the last call. Only while this visitor drains nothing.
+    Seconds takeLongestVisit() { return std::exchange(m_longestVisit, 0_s); }
     
     void donateAll();
 
@@ -285,6 +287,8 @@ private:
 
     enum class DrainMode : uint8_t { Plain, Validating, Batches };
     DrainMode m_drainMode { DrainMode::Plain };
+
+    Seconds m_longestVisit;
 
 #if ASSERT_ENABLED
     bool m_isCheckingForDefaultMarkViolation { false };

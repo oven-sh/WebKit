@@ -844,8 +844,12 @@ static void applyCompiledCodeDefaults()
 #else
     Options::useAOT() = false;
 #endif
-    if (!Options::runsCompiledImage())
+    if (!Options::runsCompiledImage()) {
+        // The inline visits do not look for zapped cells.
+        if (Options::dumpZappedCellCrashData())
+            Options::useFastMarkAppender() = false;
         return;
+    }
     Options::useJIT() = false;
     // Compiled code defines a private name as the engine did before WebKit/WebKit@b0be2f45a9, and an image does not record which rule it was built for.
     Options::useNonExtensibleAppliesToPrivate() = false;

@@ -133,7 +133,12 @@ void SlotVisitor::reset()
     m_bytesMarkedHeap = nullptr;
     m_flushedBytesMarked = 0;
     m_extraMemoryHeap = nullptr;
+<<<<<<< dbb84eaf78f
     m_drainMode = DrainMode::Plain;
+=======
+    m_validatesCellVisits = false;
+    m_longestVisit = 0_s;
+>>>>>>> 5256008bba8
     RELEASE_ASSERT(!m_currentCell);
 }
 
@@ -522,7 +527,7 @@ void SlotVisitor::visitChildrenThroughMethodTable(const JSCell* cell)
 void SlotVisitor::visitAsConstraint(const JSCell* cell)
 {
     m_isFirstVisit = false;
-    if (Options::runsCompiledImage()) {
+    if (Options::useFastMarkAppender()) {
         FastMarkAppender appender(*this);
         visitChildren<false>(appender, cell);
         return;
@@ -777,7 +782,8 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    while (!hasElapsed(timeout)) {
+    MonotonicTime start = MonotonicTime::now();
+    while (start < timeout) {
         IterationStatus status = forEachMarkStack(
             [&] (MarkStackArray& stack) -> IterationStatus {
                 if (stack.isEmpty())
@@ -792,12 +798,16 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
                 // one next cell while accessing the current cell to make memory fetching in flight while handling
                 // the current cell.
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
+<<<<<<< dbb84eaf78f
                 if (Options::runsCompiledImage()) {
                     if (SoloMarker::canDrain(*this)) {
                         constexpr size_t bytesBetweenDonations = 32 * KB;
                         SoloMarker::drain(*this, stack, Options::numberOfGCMarkers() > 1 ? bytesBetweenDonations : SIZE_MAX, timeout);
                         return IterationStatus::Done;
                     }
+=======
+                if (Options::useFastMarkAppender()) {
+>>>>>>> 5256008bba8
                     UnlimitedDrainBudget budget;
                     drainStack(stack, countdown, budget);
                     return IterationStatus::Done;
@@ -820,6 +830,10 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
             break;
 
         donateKnownParallel();
+
+        MonotonicTime end = MonotonicTime::now();
+        m_longestVisit = std::max(m_longestVisit, end - start);
+        start = end;
     }
 }
 
@@ -898,11 +912,15 @@ size_t SlotVisitor::performIncrementOfDraining(size_t bytesRequested)
                 m_isFirstVisit = (&stack == &m_collectorStack);
 
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
+<<<<<<< dbb84eaf78f
                 if (Options::runsCompiledImage()) {
                     if (SoloMarker::canDrain(*this)) {
                         cellBytesVisited += SoloMarker::drain(*this, stack, bytesRequested - bytesVisited(), MonotonicTime::infinity());
                         return IterationStatus::Done;
                     }
+=======
+                if (Options::useFastMarkAppender()) {
+>>>>>>> 5256008bba8
                     ByteDrainBudget budget { bytesRequested, cellBytesVisited };
                     drainStack(stack, countdown, budget);
                     cellBytesVisited = budget.cellBytesVisited;
