@@ -3628,11 +3628,15 @@ void CallInLinkCalls::enterByBinding(FunctionID callee)
         return;
     }
 
+    LinkFlow::ValuesPassed valuesPassed = LinkFlow::ValuesPassed::JoinAtParameters;
     if (m_flow.mayStoreUnderParameter(callee))
-        m_flow.passNames(callee, m_shared ? FunctionID() : m_caller, m_index);
+        valuesPassed = m_flow.passNames(callee, m_shared ? FunctionID() : m_caller, m_index);
     uint32_t numberOfParameters = function.numberOfEntryParameters();
+    uint32_t firstPositional = function.firstParameterIndex();
     for (uint32_t parameter = 0; parameter < numberOfParameters; ++parameter) {
-        if (parameter < m_call.numberOfArguments)
+        if (valuesPassed == LinkFlow::ValuesPassed::StayApart && parameter >= firstPositional && m_flow.onlyStoresParameter(callee, parameter - firstPositional))
+            m_flow.arrive(m_flow.parameter(callee, parameter), LinkType::anything());
+        else if (parameter < m_call.numberOfArguments)
             passOn(valuesAtNode(m_summary.arguments[m_call.firstArgument + parameter]), callee, parameter);
         else
             m_flow.arrive(m_flow.parameter(callee, parameter), LinkType::anything());
@@ -3722,9 +3726,10 @@ CallInLinkCalls::Entry CallInLinkCalls::passTo(FunctionID callee, const Passed& 
         return Entry::Unseen;
     }
     m_flow.reach(callee);
+    LinkFlow::ValuesPassed valuesPassed = LinkFlow::ValuesPassed::JoinAtParameters;
     if (m_flow.mayStoreUnderParameter(callee)) {
         bool passesArgumentsOfCall = !m_shared && m_call.callee != SummaryCall::Callee::Builtin && !passed.isConstruction && !passed.list && !passed.newTarget && passed.arguments.size() && passed.arguments.data() == passedByCall().arguments.data();
-        m_flow.passNames(callee, passesArgumentsOfCall ? m_caller : FunctionID(), m_index);
+        valuesPassed = m_flow.passNames(callee, passesArgumentsOfCall ? m_caller : FunctionID(), m_index);
     }
     if (passed.isConstruction) {
         letHeldPrototypeEscape(callee);
@@ -3785,6 +3790,10 @@ CallInLinkCalls::Entry CallInLinkCalls::passTo(FunctionID callee, const Passed& 
             if (position >= numberOfPositional)
                 break;
             if (helper && helper->parameters.contains(parameter)) {
+                m_flow.arrive(to, LinkType::anything());
+                break;
+            }
+            if (valuesPassed == LinkFlow::ValuesPassed::StayApart && m_flow.onlyStoresParameter(callee, position)) {
                 m_flow.arrive(to, LinkType::anything());
                 break;
             }

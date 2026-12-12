@@ -753,6 +753,17 @@ static void observeDefinitionInLinkLayouts(LinkFlow& flow, const ObservedChangeI
     whatCanBeDefinedOn.primitives = 0;
     if (whatCanBeDefinedOn.isNever())
         return;
+    bool namesObjects = change.subject.objects == LinkType::Objects::Layout || change.subject.objects == LinkType::Objects::Set || change.subject.objects == LinkType::Objects::Family;
+    if (change.subject.builtin && namesObjects && change.key && change.descriptorIsInSight && change.descriptorLaysNoAccessor) {
+        ObservedChangeInLinkLayouts ofObjects = change;
+        ofObjects.subject.builtin = { };
+        ObservedChangeInLinkLayouts ofBuiltin = change;
+        ofBuiltin.subject = { };
+        ofBuiltin.subject.builtin = change.subject.builtin;
+        observeDefinitionInLinkLayouts(flow, ofObjects);
+        observeDefinitionInLinkLayouts(flow, ofBuiltin);
+        return;
+    }
     bool namesFunctionsAlone = change.subject.functions != LinkType::Functions::None && change.subject.objects == LinkType::Objects::None && change.subject.classes == LinkType::Classes::None && !change.subject.builtin && !change.subject.hasUnknownObjects && !change.subject.holdsLostBuiltins;
     if (change.descriptorSetsFlagsAlone && change.key == flow.program.keyOf(BuiltinNames::prototype) && namesFunctionsAlone)
         return;

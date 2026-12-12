@@ -1741,6 +1741,7 @@ public:
         uint32_t access { 0 };
         uint32_t keyPosition { 0 };
         std::optional<uint32_t> valuePosition;
+        bool valueIsOnlyStored { false };
         Vector<uint32_t, 1> callsThatPassOn;
     };
     using StoresUnderParameters = Vector<StoreUnderParameter, 1>;
@@ -1752,7 +1753,10 @@ public:
     const StoresUnderParameters& storesUnderParametersOf(FunctionID) const LIFETIME_BOUND;
     const StoreUnderParameter* findStoreUnderParameter(FunctionID, uint32_t access) const LIFETIME_BOUND;
     CallsPassingNames callsPassingNamesTo(FunctionID) const;
-    void passNames(FunctionID callee, FunctionID caller, uint32_t call);
+    enum class ValuesPassed : uint8_t { JoinAtParameters, StayApart };
+    ValuesPassed passNames(FunctionID callee, FunctionID caller, uint32_t call);
+    bool onlyStoresParameter(FunctionID callee, uint32_t position) const;
+    void joinValuesPassed(FunctionID callee);
     PropertyKeyID findNamePassedAt(FunctionID caller, uint32_t call, uint32_t position) const;
     FlowNodeID findNodePassedAt(FunctionID callee, FunctionID caller, uint32_t call, uint32_t position) const;
     bool passesOnItsParameters(FunctionID, const StoreUnderParameter&, uint32_t call) const;
@@ -3053,6 +3057,7 @@ private:
     struct NamesPassed {
         HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> known;
         CallsPassingNames calls;
+        bool valuesAreJoined { false };
     };
     HashMap<uint32_t, std::unique_ptr<NamesPassed>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_namesPassed WTF_GUARDED_BY_LOCK(m_lockOfCallsInSight);
     mutable HashMap<uint32_t, std::unique_ptr<ClosuresInBody>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_closuresInBodies WTF_GUARDED_BY_LOCK(m_lockOfCallsInSight);

@@ -2065,6 +2065,77 @@ FlowNodeID LinkFlow::findPassedNode(FunctionID callee, const CallsInSight& found
     return node == noSummaryNode ? FlowNodeID() : nodeOf(found.caller, node);
 }
 
+static bool isOnlyStoredForLinkAccesses(const LinkFlow& flow, FunctionID id, const BodyIndex& index, uint32_t position, const LinkFlow::StoresUnderParameters& stores)
+{
+    const ThinSummary& summary = flow.summaries.at(id);
+    auto storesPosition = [&](const LinkFlow::StoreUnderParameter& store) { return store.valuePosition == position; };
+    auto isStore = [&](ValueID site) {
+        return std::ranges::any_of(stores, [&](const LinkFlow::StoreUnderParameter& store) { return storesPosition(store) && summary.accesses[store.access].site == site; });
+    };
+    auto passesOn = [&](ValueID site) {
+        return std::ranges::any_of(stores, [&](const LinkFlow::StoreUnderParameter& store) {
+            return storesPosition(store) && std::ranges::any_of(store.callsThatPassOn, [&](uint32_t call) { return summary.calls[call].site == site; });
+        });
+    };
+
+    BitVector held;
+    bool holdsMore = true;
+    auto hold = [&](ValueID value) {
+        holdsMore |= !held.set(value.index());
+    };
+    BodyBlock entry = index.block(entryBlock);
+    for (uint32_t place = 0; place < entry.numberOfParameters(); ++place) {
+        if (flow.findPassedPosition(id, index, entry.parameter(place)) == position)
+            hold(entry.parameter(place));
+    }
+    while (std::exchange(holdsMore, false)) {
+        for (BlockID block : index.blocksInDominatorOrder()) {
+            for (uint32_t place = 0; place < index.block(block).numberOfParameters(); ++place) {
+                ValueID parameter = index.block(block).parameter(place);
+                if (ValueID narrowed = index.valueNarrowedInto(parameter); narrowed && held.get(narrowed.index()))
+                    hold(parameter);
+            }
+            for (BodyValue value : index.block(block).values()) {
+                if (passesOn(value.id()) || (inputPassThroughOpcodes.contains(value.opcode()) && held.get(value.operand(0).index())))
+                    hold(value.id());
+            }
+            for (BodyTarget target : index.terminator(block).targets()) {
+                std::span<const ValueID> arguments = target.arguments();
+                for (uint32_t place = 0; place < arguments.size(); ++place) {
+                    if (held.get(arguments[place].index()))
+                        hold(index.block(target.block()).parameter(place));
+                }
+            }
+        }
+    }
+
+    bool isOnlyStored = true;
+    for (BlockID block : index.blocksInDominatorOrder()) {
+        for (BodyValue value : index.block(block).values()) {
+            value.forEachOperand([&](ValueID operand, uint32_t operandIndex) {
+                if (!operand || !held.get(operand.index()) || (inputPassThroughOpcodes.contains(value.opcode()) && !operandIndex))
+                    return;
+                if (isStore(value.id())) {
+                    auto store = value.as<Opcode::ElemSet>();
+                    isOnlyStored &= operand == store.valueOperand() && operand != store.propertyOperand() && operand != store.objectOperand();
+                } else
+                    isOnlyStored &= passesOn(value.id()) && operandIndex >= numberOfNamedOperandsOf(Opcode::Call);
+            });
+        }
+        auto end = index.terminator(block);
+        if (end.kind() != TerminatorKind::Return) {
+            end.forEachOperand([&](ValueID operand, uint32_t) {
+                isOnlyStored &= !operand || !held.get(operand.index());
+            });
+        }
+        if (index.block(block).hasHandler()) {
+            for (ValueID argument : index.block(block).handler().arguments())
+                isOnlyStored &= !held.get(argument.index());
+        }
+    }
+    return isOnlyStored;
+}
+
 static LinkFlow::StoresUnderParameters listStoresUnderParametersForLinkAccesses(const LinkFlow& flow, FunctionID id)
 {
     LinkFlow::StoresUnderParameters found;
@@ -2163,6 +2234,8 @@ static LinkFlow::StoresUnderParameters listStoresUnderParametersForLinkAccesses(
         }
         found.append(WTF::move(made));
     }
+    for (LinkFlow::StoreUnderParameter& store : found)
+        store.valueIsOnlyStored = store.valuePosition && isOnlyStoredForLinkAccesses(flow, id, *index, *store.valuePosition, found);
     return found;
 }
 
@@ -2244,28 +2317,57 @@ bool LinkFlow::holdsTextsAlone(const LinkType& key) const
     return !holdsObjectsForLinkAccesses(key) && !(key.primitives & ~LinkType::closed(Primitive::AnyString));
 }
 
-void LinkFlow::passNames(FunctionID callee, FunctionID caller, uint32_t call)
+bool LinkFlow::onlyStoresParameter(FunctionID callee, uint32_t position) const
+{
+    return std::ranges::any_of(storesUnderParametersOf(callee), [&](const StoreUnderParameter& store) { return store.valueIsOnlyStored && store.valuePosition == position; });
+}
+
+void LinkFlow::joinValuesPassed(FunctionID callee)
+{
+    Vector<std::pair<FunctionID, uint32_t>> calls;
+    {
+        Locker locker { m_lockOfCallsInSight };
+        NamesPassed& passed = *m_namesPassed.ensure(callee.index(), [] { return makeUniqueWithoutFastMallocCheck<NamesPassed>(); }).iterator->value;
+        if (std::exchange(passed.valuesAreJoined, true))
+            return;
+        calls = passed.calls.calls;
+    }
+    for (const StoreUnderParameter& store : storesUnderParametersOf(callee)) {
+        if (!store.valueIsOnlyStored)
+            continue;
+        for (auto [caller, call] : calls)
+            addEdge(findNodePassedAt(callee, caller, call, *store.valuePosition), parameter(callee, program.at(callee).firstParameterIndex() + *store.valuePosition));
+    }
+}
+
+LinkFlow::ValuesPassed LinkFlow::passNames(FunctionID callee, FunctionID caller, uint32_t call)
 {
     const StoresUnderParameters& stores = storesUnderParametersOf(callee);
     if (stores.isEmpty())
-        return;
+        return ValuesPassed::JoinAtParameters;
     if (caller == callee && std::ranges::all_of(stores, [&](const StoreUnderParameter& store) { return passesOnItsParameters(callee, store, call); }))
-        return;
+        return ValuesPassed::JoinAtParameters;
     bool isKnown = caller && std::ranges::all_of(stores, [&](const StoreUnderParameter& store) {
         return findNamePassedAt(caller, call, store.keyPosition) && (!store.valuePosition || findNodePassedAt(callee, caller, call, *store.valuePosition));
     });
+    bool answerIsDropped = isKnown && bodiesLookedAt(looks).find(caller)->isUnused(summaries.at(caller).calls[call].site);
+    ValuesPassed valuesPassed = ValuesPassed::JoinAtParameters;
     {
         Locker locker { m_lockOfCallsInSight };
         NamesPassed& passed = *m_namesPassed.ensure(callee.index(), [] { return makeUniqueWithoutFastMallocCheck<NamesPassed>(); }).iterator->value;
         if (passed.calls.someNameIsUnknown)
-            return;
+            return ValuesPassed::JoinAtParameters;
+        if (answerIsDropped && !passed.valuesAreJoined)
+            valuesPassed = ValuesPassed::StayApart;
         if (!isKnown)
             passed.calls.someNameIsUnknown = true;
         else if (!passed.known.add(static_cast<uint64_t>(caller.index()) << 32 | call).isNewEntry)
-            return;
+            return valuesPassed;
         else
             passed.calls.calls.append({ caller, call });
     }
+    if (!isKnown)
+        joinValuesPassed(callee);
     CodeAtWork codeAtWork(*this, callee);
     PrivatePartsInLinkAccesses parts { typeObservedBefore(), m_firstFieldOfLayout, stateOfLinkAccesses() };
     for (const StoreUnderParameter& store : stores) {
@@ -2275,6 +2377,7 @@ void LinkFlow::passNames(FunctionID callee, FunctionID caller, uint32_t call)
         else
             access.resolve();
     }
+    return valuesPassed;
 }
 
 bool LinkFlow::appendTextsOfParameter(FunctionID id, const BodyIndex& index, ValueID key, Vector<StringID, 8>& texts) const
@@ -2320,6 +2423,8 @@ void AccessInLinkAccesses::storeNamePassedAt(const LinkFlow::StoreUnderParameter
     });
     if (store.valuePosition && passesOnToItselfAlone)
         ofCall.m_value = m_flow.findNodePassedAt(m_function, caller, call, *store.valuePosition);
+    else
+        m_flow.joinValuesPassed(m_function);
     PropertyKeyID name = m_flow.findNamePassedAt(caller, call, store.keyPosition);
     ofCall.resolveUnderNames(singleElementSpan(name));
 }
@@ -2358,6 +2463,8 @@ bool AccessInLinkAccesses::accessesPassedNames()
             return false;
         passed.append(each);
     }
+    if (stores && !valuePosition && m_flow.mayStoreUnderParameter(m_function))
+        m_flow.joinValuesPassed(m_function);
     for (const Passed& each : passed) {
         AccessInLinkAccesses ofCall = *this;
         ofCall.m_subject = each.subject;
@@ -3828,6 +3935,8 @@ void AccessInLinkAccesses::resolve()
         return;
     if (!isNamed() && !m_keyIsOnlyNumbers && (accessesPassedNames() || storesNamesPassedByCalls()))
         return;
+    if (m_access.kind == Kind::Store && !m_shared && !m_isUnderListedName && m_flow.mayStoreUnderParameter(m_function))
+        m_flow.joinValuesPassed(m_function);
     if (!isNamed() && (readsOrStoresUnderTextsThatBodyWrites() || storesUnderCallbackKeys(subject) || accessesNamesFromLoop() || accessesListedNames(subject) || storesUnderAffixesOnPrototype(subject)))
         return;
     if (subject.builtin && m_flow.lightFormOf(subject.builtin) && !isServedByLightFormOf(subject.builtin))
