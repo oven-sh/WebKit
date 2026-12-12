@@ -912,7 +912,7 @@ bool KnownThreading::closedWaysBoxNumbers(std::span<const uint32_t> passing, std
             Reference name = frame().duplicatedValues->nameOn(m_walker.m_openEdges[place].names, value);
             return name && name.isValue() ? m_walker.representationOf(name) : Representation::Void;
         };
-        return std::ranges::all_of(passing, [&](uint32_t place) { return formOnWay(place) == Representation::Double; })
+        return std::ranges::all_of(passing, [&](uint32_t place) { return formOnWay(place) == Representation::Double || formOnWay(place) == Representation::OptionalDouble; })
             && std::ranges::any_of(closed, [&](uint32_t place) { return formOnWay(place) == Representation::JSValue; });
     };
     bool boxesSome = false;

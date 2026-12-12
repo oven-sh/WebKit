@@ -2163,7 +2163,7 @@ void Walker::holdOperandsToWhatCalleeBelieves(const Draft& call)
         TypeID shown = form == Representation::Void ? typeOf(operand) : typeShown(operand);
         if (!m_types.at(held).isJavaScriptValue() || m_types.isSubset(shown, held))
             continue;
-        if (form != Representation::JSValue && form != Representation::Cell && form != Representation::Cell32 && !numberRepresentations.contains(form))
+        if (form != Representation::JSValue && form != Representation::Cell && form != Representation::Cell32 && form != Representation::OptionalDouble && !numberRepresentations.contains(form))
             operand = convert(operand, Representation::JSValue, call.origin());
         if (operand && !isUnreachable())
             buildCheckOfProof(operand, held, TypeWithoutProof::restingOnBelief(shown), ProofSource::EntryParameter, call.origin(), true);
@@ -3231,6 +3231,7 @@ void Walker::buildCheckOfProof(Reference value, TypeID proven, TypeWithoutProof 
     bool isAnswerOfTest = form == Representation::Boolean && !value.isConstant() && proven == TypeArena::fromPrimitives(Primitive::True);
     bool hasBox = !value.isConstant() && (form == Representation::JSValue || form == Representation::Cell || form == Representation::Cell32);
     bool isAskedInRawForm = false;
+    bool isOptionalArgument = form == Representation::OptionalDouble && source == ProofSource::EntryParameter;
     TypeID saidWhereNothingPasses;
     if (!isAnswerOfTest && !hasBox) {
         TypeID said = typeThatFormSays(value);
@@ -3244,7 +3245,7 @@ void Walker::buildCheckOfProof(Reference value, TypeID proven, TypeWithoutProof 
             ++m_impliedProofCount;
             return;
         }
-        isAskedInRawForm = mayBeNumberThatIsProven && (numberRepresentations.contains(form) || ((checksProofsOf(source) || isNotShownToFit) && optionalRepresentations.contains(form)));
+        isAskedInRawForm = mayBeNumberThatIsProven && (numberRepresentations.contains(form) || isOptionalArgument || ((checksProofsOf(source) || isNotShownToFit) && optionalRepresentations.contains(form)));
         if (!isNeverType(proven) && isNeverType(m_types.intersectionOf(said, proven))) {
             ++m_unsatisfiableProofCheckCount;
             bool goesToPlaceWithoutReceiver = source == ProofSource::Variable || source == ProofSource::Capture || source == ProofSource::SlotOfScope;
@@ -3275,7 +3276,7 @@ void Walker::buildCheckOfProof(Reference value, TypeID proven, TypeWithoutProof 
     Draft check(Opcode::CheckProof, origin);
     check.setValueOperand(value);
     check.setCheckedType(checked);
-    check.setTypeWithoutProof(isAskedInRawForm || (value.isValue() && hasTestedForHole(m_code.at(value.id()))) ? withoutProof : m_types.withPrimitives(withoutProof, Primitive::Absent));
+    check.setTypeWithoutProof((isAskedInRawForm && !isOptionalArgument) || (value.isValue() && hasTestedForHole(m_code.at(value.id()))) ? withoutProof : m_types.withPrimitives(withoutProof, Primitive::Absent));
     check.setSource(source);
     check.setGoesWithItsValue(standsInFrontOfStoreOfValue && value == asked && value.isValue() && !saidWhereNothingPasses && !checksProofsOf(source));
     build(WTF::move(check));
