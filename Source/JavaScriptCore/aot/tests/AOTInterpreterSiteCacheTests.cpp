@@ -238,6 +238,45 @@ static void testSiteGoesOverToWhatKeepsComingBy(LoadedProgram& program)
     AOT_TEST_CHECK(holds(object));
 }
 
+static void testReadOfTextFilesWhatItInherits(LoadedProgram& program)
+{
+    VM& vm = program.vm();
+    DeferGC deferGC(vm);
+    auto evaluate = [&](ASCIILiteral text) {
+        return program.realms().evaluate(program.realm(), text);
+    };
+    Identifier method = Identifier::fromString(vm, "inheritedMethod"_s);
+    JSObject* object = asObject(evaluate("globalThis.highest = { }; globalThis.above = Object.create(highest); above.inheritedMethod = 1; globalThis.below = Object.create(above)"_s));
+    auto* reads = uncheckedDowncast<JSFunction>(evaluate("(o => o.inheritedMethod)"_s));
+    auto isFiled = [&] {
+        return !!program.state().propertyCaches->findByKey(object->structure(), method.impl(), SlotAccess::Read);
+    };
+
+    for (unsigned turn = 0; turn < readsUntilNameIsFiled; ++turn)
+        AOT_TEST_CHECK(callWith(program, reads, object) == jsNumber(1));
+    const GetByIdModeMetadata& cache = cacheOfOnlyRead(reads);
+    AOT_TEST_CHECK(cache.mode == GetByIdMode::ProtoLoad && !isFiled());
+
+    evaluate("delete above.inheritedMethod; above.inheritedMethod = 1"_s);
+    AOT_TEST_CHECK(cache.mode == GetByIdMode::Default && !cache.defaultMode.structureID && !cache.hitCountForLLIntCaching);
+    for (unsigned turn = 0; turn < readsUntilNameIsFiled; ++turn)
+        AOT_TEST_CHECK(callWith(program, reads, object) == jsNumber(1));
+    AOT_TEST_CHECK(isFiled());
+
+    evaluate("above.inheritedMethod = 3"_s);
+    AOT_TEST_CHECK(callWith(program, reads, object) == jsNumber(3));
+    evaluate("Object.defineProperty(above, 'inheritedMethod', { get() { return 4; }, configurable: true })"_s);
+    AOT_TEST_CHECK(callWith(program, reads, object) == jsNumber(4));
+    evaluate("delete above.inheritedMethod; highest.inheritedMethod = 5"_s);
+    AOT_TEST_CHECK(callWith(program, reads, object) == jsNumber(5));
+    evaluate("Object.setPrototypeOf(below, { inheritedMethod: 6 })"_s);
+    AOT_TEST_CHECK(callWith(program, reads, object) == jsNumber(6));
+    evaluate("below.inheritedMethod = 7"_s);
+    AOT_TEST_CHECK(callWith(program, reads, object) == jsNumber(7));
+    evaluate("delete below.inheritedMethod; Object.setPrototypeOf(below, null)"_s);
+    AOT_TEST_CHECK(callWith(program, reads, object).isUndefined());
+}
+
 static constexpr ASCIILiteral programWithTypedSlots =
     "layout L0 name=\"Noted\" module=m0 fields=[{key=\"count\" declared={type=number} flags=[IsRequired]}, {key=\"flag\" declared={type=boolean} flags=[IsRequired]}, {key=\"note\" declared={type=undefined|string}}]\n"
     "module m0 path=\"/main.js\" displayPath=\"main.js\" body=f0\n"
@@ -496,6 +535,7 @@ std::span<const NativeTest> interpreterSiteCacheTests()
         { "interpreter-site-cache/place-of-extra-property"_s, withProgram<testPlaceOfExtraProperty> },
         { "interpreter-site-cache/read-of-text-fills-its-site"_s, withProgram<testReadOfTextFillsItsSite> },
         { "interpreter-site-cache/site-goes-over-to-what-keeps-coming-by"_s, withProgram<testSiteGoesOverToWhatKeepsComingBy> },
+        { "interpreter-site-cache/read-of-text-files-what-it-inherits"_s, withProgram<testReadOfTextFilesWhatItInherits> },
         { "interpreter-functions/the-wrapper-of-a-generator-of-text-keeps-no-body"_s, withProgram<testWrapperOfGeneratorOfTextKeepsNoBody> },
         { "interpreter-functions/a-generator-of-text-has-a-bucket-for-each-local-that-it-restores"_s, withProgram<testGeneratorOfTextHasBucketForEachLocalThatItRestores> },
         { "interpreter-stores/text-stores-into-unboxed-slots"_s, withUnboxedNumbers<testTextStoresIntoUnboxedSlots> },
