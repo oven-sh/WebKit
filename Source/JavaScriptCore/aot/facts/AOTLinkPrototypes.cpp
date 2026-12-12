@@ -2321,6 +2321,7 @@ LinkFlow::PrototypeHelper LinkFlow::PrototypeHelperReader::read()
         if (!readCall(call))
             return none;
     }
+    Vector<uint32_t, 2> laidBefore;
     for (const SummaryAccess& access : m_summary.accesses) {
         Operand subject = operandAt(access.subject);
         if (access.kind != SummaryAccess::Kind::Store || access.isToContents() || access.key != m_prototypeKey || subject.kind != Operand::Kind::Parameter)
@@ -2335,9 +2336,10 @@ LinkFlow::PrototypeHelper LinkFlow::PrototypeHelperReader::read()
         if (access.value == noSummaryNode || !findObjectsLaid(access.value, laid))
             return none;
         for (uint32_t call : laid) {
-            if (!takeObjectLaid(subject, call))
+            if (laidBefore.contains(call) || !takeObjectLaid(subject, call))
                 return none;
         }
+        laidBefore.appendVector(laid);
     }
     for (uint32_t index = 0; index < m_summary.nodes.size(); ++index) {
         FunctionID named = functionNamedBy(index);
