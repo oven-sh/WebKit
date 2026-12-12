@@ -320,12 +320,12 @@ changes only under its lock. A compiled match that does not use the value only t
 that the word in the object is a number, so in a race it may skip a `valueOf()`. While the table has entries `awaitMustSuspend` is set, so the next job starts in C++.
 
 A store of the value that the object has does not write to it, so `replace()` scales. Any other store does, and threads that step one RegExp would pass its cache line around.
-So in a compiled program on Linux x64, a thread that keeps finding another's store in place of its own *stripes* the property (`StripedLastIndices`). The options of striped tables apply. Elsewhere, or with a coarse or slow clock, it stays contended.
+So in a compiled program, a thread that keeps finding another's store in place of its own *stripes* the property (`StripedLastIndices`). The options of striped tables apply. With a clock that is slow, or as coarse as that of Windows, it stays contended.
 
-- Each VM then stores to a stripe of its own, with the monotonic clock as a stamp and a sequence lock. A thread without an entry reads all stripes and takes the newest, so it still sees the last store, even one
+- Each VM then stores to a stripe of its own, with the monotonic clock as a stamp and a sequence lock. A thread without an entry reads all stripes and takes the newest, so it still sees the last store, on x86 even one
   that only a plain flag has told it of. The word in the object is one more stripe, for values that are not numbers and for VMs that have none.
 - The stripes are entered in the group's table, and then the object gets its per-cell bit, under its lock. Each store tests that bit. One that found it clear began before any stamped store, and may count as
-  older than those. If it lands on a stamped word, it counts as the next after that one. This relies on the order of loads and of stores on x86.
+  older than those. If it lands on a stamped word, it counts as the next after that one.
 - The end of each collection puts the newest value back into the word and frees the stripes. No thread can stop while it has their address.
 
 Each thread matches with its own copy of a `RegExp` cell (`forCurrentThread()`). The stubs need that only for bytecode: they take an atom, or code of the image, from the original.
@@ -502,7 +502,7 @@ order, and iterators see a table that has grown. So does whoever gets the lock b
 - A *segment* has the keys of one range of hashes, and a lock that is also its version. A full one is split by the thread that needs room, so no thread ever copies the whole table.
   The segments are a list, and the directory is only a hint into it. A table whose directory cannot grow or would get too sparse is settled.
 - A lookup writes nothing but, rarely, that hint. An overwrite is a compare-and-swap of key and value together, and whoever moves or deletes an entry takes its key first.
-- An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, and everywhere but on Linux x64, stamps come from one counter.
+- An insertion stamps its entry with the monotonic clock, under the segment's lock. Settling sorts by that. Where the clock is coarse or slow, stamps come from one counter.
 - Settling can neither throw nor collect. So a striped table keeps addresses in the cage, without pages, for an ordinary table with all of its slots (`LargeCellReserve`). If those cannot grow it is settled,
   and the ordinary table throws. The sort does without its buffers if `malloc` has none. What is still fatal is a `malloc` that has no room for the heap's list of large cells or for the helpers' task.
 - A table of 2048 segments or more is settled with up to 15 helper threads, which have no VM. Segments are not merged when they empty.
@@ -557,7 +557,9 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
 - **A substring as a key** is read through words that never change, and its characters through pointers loaded from them. The table is locked meanwhile, or striped.
 - **Striped tables.** A segment is a sequence lock. The writer has a store fence behind taking it, fills an entry with a release and lets go with one. The reader acquires the version and has a load fence before
   it looks again. That first load is sequentially consistent, so it does not pass the thread's own insertion into another segment. An overwrite and the taking of its key are atomic operations on the same bytes.
-  Segments and directories are filled, fenced and then linked, and are reached by address dependencies. Stamps come from a counter, since reading the clock is not ordered with memory.
+  Segments and directories are filled, fenced and then linked, and are reached by address dependencies.
+- **A stamp** (`StampClock::take()`) is read behind `dsb` and `isb`, since no `dmb` orders a read of the counter. Its writer waits for the next tick before it stores, so whoever has seen that store gets a greater stamp.
+  The stripes of a `lastIndex` are entered, fenced and then announced by the per-cell bit, which has a load fence behind it.
 - **The scheduler.** Where one side publishes work and then looks for a sleeper, while the other says that it sleeps and then looks for work, all four accesses are sequentially consistent. A load that
   only acquires is not enough, since it can be compiled to `ldapr`. The frames of a fiber are used by one kernel thread, and by the collector while that is stopped.
 

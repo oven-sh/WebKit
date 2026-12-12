@@ -135,8 +135,9 @@ struct StripedLastIndices::Stripe {
 struct StripedLastIndices::Property {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Property);
 
-    explicit Property(RegExpObject& object)
+    Property(RegExpObject& object, StampClock::Quality clock)
         : object(object)
+        , clock(clock)
         , stripes(std::min(2 * WTF::numberOfProcessorCores() + 2, 256))
     {
     }
@@ -161,6 +162,7 @@ struct StripedLastIndices::Property {
     }
 
     RegExpObject& object;
+    const StampClock::Quality clock;
     // By VMGroupMember::index(). They hold numbers.
     Vector<Stripe> stripes;
     // The word in the object is the stripe of all other values and VMs.
@@ -180,6 +182,8 @@ static ALWAYS_INLINE size_t firstPlaceOfStripes(const RegExpObject& object)
 
 ALWAYS_INLINE auto StripedLastIndices::find(const RegExpObject& object) const -> Property*
 {
+    // Behind the per-cell bit.
+    WTF::loadLoadFence();
     for (size_t step = 0; step < m_properties.size(); ++step) {
         Property* property = m_properties[(firstPlaceOfStripes(object) + step) % m_properties.size()].load();
         if (!property || &property->object == &object) [[likely]]
@@ -193,22 +197,24 @@ NEVER_INLINE void StripedLastIndices::noteContention(VM& vm, RegExpObject& objec
     const unsigned threshold = Options::contendedWritesToStripeMap();
     if (!vm.hasCompiledCode() || !threshold || ++contention.count < threshold)
         return;
-    static const bool hasClock = Options::useClockToOrderMapEntries() && StampClock::isFineAndQuick();
+    static const StampClock::Quality clock = StampClock::measure();
     // Rarer misses of the cache cost less than reading the clock at every store.
     constexpr uint64_t longestMeanIntervalInNanoseconds = 10000;
     const uint64_t now = StampClock::read();
     const bool isFrequent = now - std::exchange(contention, { 0, now }).since < threshold * longestMeanIntervalInNanoseconds;
-    if (!hasClock || (!isFrequent && threshold > 1) || !ThreadLocks::tryLock(ThreadLocks::wordOf(&object), ThreadLocks::Kind::Cell))
+    const bool pays = isFrequent && clock != StampClock::Quality::Slow;
+    if (!Options::useClockToOrderMapEntries() || (!pays && threshold > 1) || !ThreadLocks::tryLock(ThreadLocks::wordOf(&object), ThreadLocks::Kind::Cell))
         return;
 
     for (size_t step = 0; step < m_properties.size() && !object.perCellBit(); ++step) {
         auto& place = m_properties[(firstPlaceOfStripes(object) + step) % m_properties.size()];
         if (place.load())
             continue;
-        auto* property = new Property(object);
-        if (Property* none = nullptr; place.compare_exchange_strong(none, property))
+        auto* property = new Property(object, clock);
+        if (Property* none = nullptr; place.compare_exchange_strong(none, property)) {
+            WTF::storeStoreFence();
             object.setPerCellBit(true);
-        else
+        } else
             delete property;
     }
     ThreadLocks::unlock(ThreadLocks::wordOf(&object));
@@ -221,7 +227,7 @@ NEVER_INLINE bool StripedLastIndices::tryStore(VM& vm, RegExpObject& object, JSV
         return false;
     if (unsigned index = vm.groupMember()->index(); index < property->stripes.size() && value.isNumber()) [[likely]] {
         Stripe& stripe = property->stripes[index];
-        const uint64_t now = StampClock::read();
+        const uint64_t now = StampClock::take(property->clock);
         stripe.stamp.store(Stripe::isBeingWritten, std::memory_order_relaxed);
         stripe.value.store(JSValue::encode(value), std::memory_order_release);
         stripe.stamp.store(now, std::memory_order_release);
@@ -230,7 +236,7 @@ NEVER_INLINE bool StripedLastIndices::tryStore(VM& vm, RegExpObject& object, JSV
     while (property->stampOfWord.exchange(Stripe::isBeingWritten) == Stripe::isBeingWritten)
         Thread::yield();
     property->word().store(JSValue::encode(value), std::memory_order_release);
-    property->stampOfWord.store(StampClock::read(), std::memory_order_release);
+    property->stampOfWord.store(StampClock::take(property->clock), std::memory_order_release);
     vm.writeBarrier(&object, value);
     return true;
 }

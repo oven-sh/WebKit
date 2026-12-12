@@ -346,12 +346,10 @@ JumpList tryLoadRecentLastIndex(CCallHelpers& jit, GPRReg value, GPRReg result)
 }
 
 // Jumps if another thread has stored since this one did, so that the runtime can count that.
-[[nodiscard]] static JumpList loadLastIndexToOverwrite(CCallHelpers& jit, GPRReg regExpObject, GPRReg place, GPRReg result)
+[[nodiscard]] static Jump loadLastIndexToOverwrite(CCallHelpers& jit, GPRReg regExpObject, GPRReg place, GPRReg result)
 {
     jit.load64(Address(regExpObject, RegExpObject::offsetOfLastIndex()), result);
-    if constexpr (isX86_64())
-        return jit.branch64(CCallHelpers::NotEqual, recentLastIndexAt(place), result);
-    return { };
+    return jit.branch64(CCallHelpers::NotEqual, recentLastIndexAt(place), result);
 }
 
 JumpList tryStoreRecentLastIndex(CCallHelpers& jit, GPRReg value, GPRReg number, GPRReg place, GPRReg scratch)

@@ -17,7 +17,7 @@ class RegExpObject;
 // its own, with the time, and the property has the value of the newest. Such an object has its per-cell bit set. See docs/Threads.md.
 class StripedLastIndices : public ThreadSafeRefCounted<StripedLastIndices> {
 public:
-#if ENABLE(AOT) && OS(LINUX) && CPU(X86_64)
+#if ENABLE(AOT)
     static constexpr bool isSupported = true;
 #else
     static constexpr bool isSupported = false;
