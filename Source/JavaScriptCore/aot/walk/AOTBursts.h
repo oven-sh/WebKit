@@ -95,6 +95,7 @@ public:
     bool delayUndoableStores(Code&, Burst&);
     // `aliased` gets the places that could show an older value after a newer one, if that is the only fault.
     String findFault(const Program&, const Plan&, TypeArena&, const Code&, const Burst&, LocationMasks& aliased);
+    void countUsesByAliases(Code&) const;
 
 private:
     friend class BurstChecker;

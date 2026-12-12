@@ -2295,8 +2295,10 @@ std::shared_ptr<SharingLedger> SharedAccesses::ledgerForNextWalkBehindSweep(Walk
         else if (!fault.isNull())
             atFault.append(copy);
     }
-    if (atFault.isEmpty() && aliases.isEmpty())
+    if (atFault.isEmpty() && aliases.isEmpty()) {
+        ledger.bursts->countUsesByAliases(walker.code());
         return nullptr;
+    }
     auto next = ledgerBehind(ledger, atFault.span());
     next->numberOfEarlierWalks = ledger.numberOfEarlierWalks;
     next->numberOfWalksForAliases += !aliases.isEmpty();

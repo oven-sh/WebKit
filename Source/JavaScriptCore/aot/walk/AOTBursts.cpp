@@ -905,6 +905,19 @@ String BurstChecker::findFault(LocationMasks& aliased)
     return m_fault;
 }
 
+void Bursts::countUsesByAliases(Code& code) const
+{
+    for (const auto& [index, part] : m_parts) {
+        if (!part.givesValueToAliases && part.aliases.isEmpty())
+            continue;
+        const Operation& read = code.at(ValueID(index));
+        for (ValueID used : { ValueID(index), read.operand(0), loadsOfElements.contains(read.opcode) ? read.positionOperand() : ValueID() }) {
+            if (used)
+                code.countUseBehindSweep(used);
+        }
+    }
+}
+
 String Bursts::findFault(const Program& program, const Plan& plan, TypeArena& types, const Code& code, const Burst& burst, LocationMasks& aliased)
 {
     return BurstChecker(*this, program, plan, types, code, burst).findFault(aliased);

@@ -662,7 +662,7 @@ void BurstEmitter::generateTestThatHolds(const ValueContext& value, const Bursts
 void BurstEmitter::takeValueOfAliases(const ValueContext& read, const Bursts::Part& part)
 {
     auto& reads = generator().m_readsWithAliases;
-    LValue value = read.isBranchCondition() || generator().m_hasFailed ? nullptr : generator().m_values[read.id().index()];
+    LValue value = generator().m_hasFailed || !generator().m_values[read.id().index()] ? nullptr : get(read.id()).value;
     auto find = [&](ValueID alias) { return reads.reverseFindIf([&](const auto& earlier) { return earlier.read == alias; }); };
     if (!value || part.aliases.containsIf([&](ValueID alias) { return find(alias) == notFound; })) {
         // As in checkCall().
