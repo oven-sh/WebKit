@@ -193,6 +193,7 @@ private:
     bool isNothingDefinedFrom(BuiltinID start, PropertyKeyID);
     bool isTextOfFunctions(const LinkType& key);
     bool readsOrStoresUnderTextsThatBodyWrites();
+    bool storesUnderAffixesOnPrototype(const LinkType& subject);
     bool accessesNamesFromLoop();
     using PrototypeNames = LinkFlow::PrototypeNames;
     size_t countNamesOfRecords(FlowNodeID);
@@ -1654,6 +1655,53 @@ LinkFlow::ComputedStoreNames LinkFlow::findComputedStoreNames(FunctionID id, Val
             found.names.append(*name);
     }
     return found;
+}
+
+KeyAffixes LinkFlow::affixesOfStore(FunctionID id, ValueID site) const
+{
+    const BodyIndex* index = site ? bodiesLookedAt(looks).find(id) : nullptr;
+    if (!index || index->isParameter(site) || index->opcodeOf(site) != Opcode::ElemSet)
+        return { };
+    return affixesOfKey(program, *index, index->value(site).as<Opcode::ElemSet>().propertyOperand());
+}
+
+bool AccessInLinkAccesses::storesUnderAffixesOnPrototype(const LinkType& subject)
+{
+    if (m_access.kind != Kind::Store || m_shared || !m_value || m_receiver != m_subject || m_program.admitsReplacedBuiltins || m_flow.testRuns().isTestRun())
+        return false;
+    if (subject.objects != LinkType::Objects::Prototype || !(subject == prototypeForLinkAccesses(subject.layout)) || !m_flow.followsNamesOnPrototypeOf(subject.layout) || m_flow.isOfConstructorFunction(subject.layout))
+        return false;
+    KeyAffixes affixes = m_flow.affixesOfStore(m_function, m_access.site);
+    if (!affixes)
+        return false;
+    for (LayoutID current = subject.layout; current; current = m_program.at(current).base) {
+        const Layout& layout = m_program.at(current);
+        if (layout.writtenBuiltinBase || (layout.has(LayoutFlags::HasHeritage) && !layout.base))
+            return false;
+    }
+
+    auto mayMatch = [&](PropertyKeyID key) {
+        const PropertyKey& name = m_program.at(key);
+        return name.kind == PropertyKeyKind::Text && affixes.mayMatch(m_program.string(name.text));
+    };
+    for (BuiltinID member : m_table.membersOf(m_table.canonicalID(Builtins::ObjectPrototype))) {
+        if (BuiltinName name = m_table.at(member).name; name && mayMatch(m_program.keyOf(name)))
+            return false;
+    }
+    Vector<PropertyKeyID, 16> names;
+    for (uint32_t index = 0; index < m_program.types.numberOfPropertyKeys(); ++index) {
+        PropertyKeyID key(index);
+        if (!mayMatch(key))
+            continue;
+        NameClass nameClass = m_flow.nameClassOf(key);
+        if (nameClass == NameClass::Proto || nameClass == NameClass::Constructor || mayBeElementKey(nameClass) || m_program.isIndexLike(key))
+            return false;
+        names.append(key);
+    }
+    mayThrow();
+    storeInto(m_flow.storedOnPrototypeUnderUnknownKey(subject.layout));
+    resolveUnderNames(names.span());
+    return true;
 }
 
 bool AccessInLinkAccesses::storesCopiedNamesOnPrototype(const LinkType& subject, const LinkType& source)
@@ -3337,7 +3385,7 @@ void AccessInLinkAccesses::resolve()
         return;
     if (!isNamed() && !m_keyIsOnlyNumbers && accessesPassedNames())
         return;
-    if (!isNamed() && (readsOrStoresUnderTextsThatBodyWrites() || storesUnderCallbackKeys(subject) || accessesNamesFromLoop() || accessesListedNames(subject)))
+    if (!isNamed() && (readsOrStoresUnderTextsThatBodyWrites() || storesUnderCallbackKeys(subject) || accessesNamesFromLoop() || accessesListedNames(subject) || storesUnderAffixesOnPrototype(subject)))
         return;
     if (subject.builtin && m_flow.lightFormOf(subject.builtin) && !isServedByLightFormOf(subject.builtin))
         m_flow.noteLossOf(subject.builtin);

@@ -861,6 +861,7 @@ public:
     bool isOfConstructorFunction(LayoutID layout) const { return m_layoutsOfConstructorFunctions.get(layout.index()); }
     bool followsNamesOnPrototypeOf(LayoutID layout) const { return m_layoutsWithFollowedPrototypes.get(layout.index()); }
     FlowNodeID storedOnPrototypeOf(LayoutID, PropertyKeyID, bool isLaidByBodyOfFile, bool isDefinition = false, bool isByDescriptor = false);
+    FlowNodeID storedOnPrototypeUnderUnknownKey(LayoutID);
     void noteInstancesLaidAsPrototype(const LinkType&);
     bool fillsNewObjects(FunctionID function) const { return m_functionsFillingNewObjects.get(function.index()); }
     bool mayHoldAccessorOnPrototype(LayoutID, PropertyKeyID) const;
@@ -1767,6 +1768,7 @@ public:
     std::optional<ListedObject> findListedObject(FunctionID, const BodyIndex&, ValueID key) const;
     bool onlyReadsKeys(FunctionID, const BodyIndex&, ValueID list) const;
     bool storesUnderListedNames(FunctionID, ValueID site) const;
+    KeyAffixes affixesOfStore(FunctionID, ValueID site) const;
     enum class PrototypeNames : bool { Excluded, Included };
     bool appendPrototypeNames(LayoutID, Vector<PropertyKeyID, 16>&) const;
     bool appendListedNames(const LinkType& objects, PrototypeNames, Vector<PropertyKeyID, 16>&) const;

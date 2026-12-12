@@ -12,6 +12,7 @@
 #include "AOTBuildContext.h"
 #include "AOTBuiltinIDs.h"
 #include "AOTIRProgram.h"
+#include "AOTLinkStrings.h"
 #include "AOTNameClass.h"
 #include <algorithm>
 #include <optional>
@@ -262,7 +263,7 @@ BitVector LinkFlow::findClassesWithFollowedPrototypes()
         for (const StoreUnderComputedKey& store : found.computedStores) {
             for (PropertyKeyID key : findComputedStoreNames(store.function, store.site).names)
                 namesOnPrototypes.append({ store.written, key });
-            if (storesUnderListedNames(store.function, store.site))
+            if (storesUnderListedNames(store.function, store.site) || affixesOfStore(store.function, store.site))
                 namesOnPrototypes.append({ store.written, PropertyKeyID() });
         }
     }
@@ -664,6 +665,8 @@ void LinkFlow::noteNameMayInterceptStores(uint32_t record)
         return;
     LayoutID layout = m_namesOnPrototypes[record].layout;
     PropertyKeyID key = m_namesOnPrototypes[record].key;
+    if (!key)
+        return;
     auto noteFieldBelow = [&](LayoutID below) {
         if (std::optional<uint32_t> field = program.at(below).findField(key))
             noteFieldMayBeEmpty({ below, *field });
@@ -701,6 +704,16 @@ FlowNodeID LinkFlow::storedOnPrototypeOf(LayoutID layout, PropertyKeyID key, boo
         ++m_numberOfPrototypeStores;
     if (isByDescriptor || prototypeMayInterceptStores(*this, layout))
         noteNameMayInterceptStores(record);
+    return m_namesOnPrototypes[record].storedInSight;
+}
+
+FlowNodeID LinkFlow::storedOnPrototypeUnderUnknownKey(LayoutID layout)
+{
+    LockerOfWhatIsShared lockerOfWhatIsShared(*this);
+    uint32_t record = recordOfNameOnPrototype(layout, { });
+    m_namesOnPrototypes[record].isStoredIntoFromOutside = true;
+    if (!std::exchange(m_namesOnPrototypes[record].isStoredInto, true))
+        ++m_numberOfPrototypeStores;
     return m_namesOnPrototypes[record].storedInSight;
 }
 
