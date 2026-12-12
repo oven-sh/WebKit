@@ -1046,6 +1046,8 @@ ALWAYS_INLINE ThreadFiber* ThreadCarrier::takeReady()
 
 ALWAYS_INLINE void ThreadCarrier::willLeaveFiberThatStays()
 {
+    if (bool isForLock = m_pool.m_keepsThreadsApart && m_current && m_current->waitsForLock; isForLock != m_lastWaitWasForLock)
+        m_lastWaitWasForLock = isForLock;
     if (m_isPrivate || isRoot())
         return;
     if (m_pool.m_keepsThreadsApart)
