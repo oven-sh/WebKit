@@ -183,6 +183,7 @@ that readers may be using their slots, and stays set while the cell is unlocked,
 a queue, and is handed the lock if it has been first for a few milliseconds. Only C++ hands it over, so a waiter that nobody has woken
 sets the shared bit, which sends machine code there. A thread that locks one cell in a loop wins nearly every race for it, so another would wait that long at each access.
 Once its waits add up to 2 ms, a waiter that is overtaken gets a *turn* with the lock: the thread that hands it over and the other sleepers stay away for 1 ms, unless they have other locks.
+Machine code overtakes a waiter unseen. So one that has waited that long, and finds the lock free without having been woken, leaves it free for one more sleep, with the shared bit set to send that code to C++.
 
 The program decides which objects are locked together, so there can be no order of locks. Instead the waiters look for a cycle
 and break it. One that wants to read a cell, or wants a lock of the engine, *borrows*: it goes ahead, and the holder stays where
@@ -646,7 +647,7 @@ What compiled code makes at first use, and all threads must agree on, is made un
 classes and their guards, the one closure of a function, string constants, template objects, built-in cells and global bindings.
 Compiled code reads single words of these tables without the lock. No stub fills them.
 
-- The variants of a layout's structure are found without the lock, except that one of a class with another prototype shares it for a moment. They are filed
+- The variants of a layout's structure are found without the lock, so a class is told of another prototype before such a variant is filed. They are filed
   behind a release fence and loaded with an acquire. An outgrown table is freed at a later growth, after a collection has stopped its readers. Threads other
   than the home's make a variant with extra properties and the usual prototype before they take the lock.
 - Classes stay lazy until the first thread starts. Then those that have been evaluated get all their members, and a later one gets
@@ -877,7 +878,7 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
 - **Reads.** A shared field, variable or element that the loop does not write may be read in front of it. A pause makes those loads again, and ends the burst
   if one differs or cannot be made. So a loop sees a lasting write within 2048 turns, or 16384 if it is vectorized. It can miss a value that comes and goes in between.
   If the loop stores to other lists than the one whose element it has read in front, holding them tests that they are other lists.
-- **Lookups.** A property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
+- **Lookups.** A function that awaits or yields has no burst with one. Elsewhere, a property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
   lists while it looks again: it marks the slots, a writer empties a marked slot instead of waiting, and the loop takes each back by a compare-and-swap or ends.
   So nobody waits for a thread that waits in a lookup, and that wait is no safepoint. A lent list has `sharedBit`, since the lookup may lock and unlock that very list.
   Only the pause of a written turn lends or stops, since only it can leave for the generic copy. One between unrolled stretches hands over to such a turn.

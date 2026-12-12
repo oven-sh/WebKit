@@ -394,6 +394,9 @@ void BurstChecker::followAccessOfList(ValueID id, Holds& holds, uint16_t& takenB
 
 void BurstChecker::followLookup(ValueID id, Holds holds)
 {
+    // BeginBurst and the pauses use its holder, which is not their operand, so nothing loads it from a saved frame for them.
+    if (m_code.hasSuspensions())
+        return fail(id, "is looked up in a function that suspends"_s);
     m_lookups.appendIfNotContains(id);
     if (!holds.perhapsAny)
         return;

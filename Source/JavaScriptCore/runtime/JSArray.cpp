@@ -643,6 +643,13 @@ void moveWholeElementsWithThreads(void* destination, const void* source, size_t 
     gcSafeMemmove(static_cast<EncodedJSValue*>(destination), static_cast<const EncodedJSValue*>(source), count * sizeof(EncodedJSValue));
 }
 
+// The compiler can turn a loop of plain stores into a call of memset() or its like, which may store less than an element at a time.
+static NEVER_INLINE void fillWholeElementsWithThreads(void* destination, size_t count, uint64_t pattern)
+{
+    for (size_t i = 0; i < count; ++i)
+        static_cast<volatile uint64_t*>(destination)[i] = pattern;
+}
+
 template<typename T>
 static ALWAYS_INLINE void fillWholeElements(T* data, size_t count, T pattern)
 {
@@ -1548,7 +1555,9 @@ bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool t
             return true;
         }
 
-        if (indexingType() == ArrayWithDouble) {
+        if (threadsEnabled()) [[unlikely]]
+            fillWholeElementsWithThreads(butterfly->contiguous().data() + newLength, lengthToClear, indexingType() == ArrayWithDouble ? PNaNAsBits : 0);
+        else if (indexingType() == ArrayWithDouble) {
             for (unsigned i = butterfly->publicLength(); i-- > newLength;)
                 butterfly->contiguousDouble().at(this, i) = PNaN;
         } else if (indexingType() == ArrayWithContiguous)

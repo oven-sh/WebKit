@@ -94,7 +94,7 @@ NEVER_INLINE bool LiteralParser<CharType, reviverMode>::tryJSONPParse(Vector<JSO
     ASSERT(m_mode == JSONP);
     VM& vm = m_globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    if (m_lexer.next() != TokIdentifier)
+    if (m_lexer.nextOutOfLine() != TokIdentifier)
         return false;
     do {
         Vector<JSONPPathEntry> path;
@@ -102,7 +102,7 @@ NEVER_INLINE bool LiteralParser<CharType, reviverMode>::tryJSONPParse(Vector<JSO
         Identifier name = Identifier::fromString(vm, m_lexer.currentToken()->identifier());
         JSONPPathEntry entry;
         if (name == vm.propertyNames->varKeyword) {
-            if (m_lexer.next() != TokIdentifier)
+            if (m_lexer.nextOutOfLine() != TokIdentifier)
                 return false;
             entry.m_type = JSONPPathEntryTypeDeclareVar;
             entry.m_pathEntryName = Identifier::fromString(vm, m_lexer.currentToken()->identifier());
@@ -114,14 +114,14 @@ NEVER_INLINE bool LiteralParser<CharType, reviverMode>::tryJSONPParse(Vector<JSO
         }
         if (isLexerKeyword(entry.m_pathEntryName))
             return false;
-        TokenType tokenType = m_lexer.next();
+        TokenType tokenType = m_lexer.nextOutOfLine();
         if (entry.m_type == JSONPPathEntryTypeDeclareVar && tokenType != TokAssign)
             return false;
         while (tokenType != TokAssign) {
             switch (tokenType) {
             case TokLBracket: {
                 entry.m_type = JSONPPathEntryTypeLookup;
-                TokenType numberType = m_lexer.next();
+                TokenType numberType = m_lexer.nextOutOfLine();
                 if (numberType != TokNumber && numberType != TokNumberInt32)
                     return false;
                 auto token = m_lexer.currentToken();
@@ -137,13 +137,13 @@ NEVER_INLINE bool LiteralParser<CharType, reviverMode>::tryJSONPParse(Vector<JSO
                 if (index < 0)
                     return false;
                 entry.m_pathIndex = index;
-                if (m_lexer.next() != TokRBracket)
+                if (m_lexer.nextOutOfLine() != TokRBracket)
                     return false;
                 break;
             }
             case TokDot: {
                 entry.m_type = JSONPPathEntryTypeDot;
-                if (m_lexer.next() != TokIdentifier)
+                if (m_lexer.nextOutOfLine() != TokIdentifier)
                     return false;
                 entry.m_pathEntryName = Identifier::fromString(vm, m_lexer.currentToken()->identifier());
                 break;
@@ -159,10 +159,10 @@ NEVER_INLINE bool LiteralParser<CharType, reviverMode>::tryJSONPParse(Vector<JSO
                 return false;
             }
             path.append(entry);
-            tokenType = m_lexer.next();
+            tokenType = m_lexer.nextOutOfLine();
         }
     startJSON:
-        m_lexer.next();
+        m_lexer.nextOutOfLine();
         results.append(JSONPData());
         JSValue startParseExpressionValue = parse(vm, StartParseExpression, nullptr);
         RETURN_IF_EXCEPTION(scope, false);
@@ -173,11 +173,11 @@ NEVER_INLINE bool LiteralParser<CharType, reviverMode>::tryJSONPParse(Vector<JSO
         if (entry.m_type == JSONPPathEntryTypeCall) {
             if (m_lexer.currentToken()->type != TokRParen)
                 return false;
-            m_lexer.next();
+            m_lexer.nextOutOfLine();
         }
         if (m_lexer.currentToken()->type != TokSemi)
             break;
-        m_lexer.next();
+        m_lexer.nextOutOfLine();
     } while (m_lexer.currentToken()->type == TokIdentifier);
     return m_lexer.currentToken()->type == TokEnd;
 }
@@ -806,8 +806,12 @@ ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::lex(Literal
 #if USE(BUN_JSC_ADDITIONS)
     m_positionAfterLastToken = m_ptr;
 #endif
-    while (m_ptr < m_end && isJSONWhiteSpace(*m_ptr))
-        ++m_ptr;
+    if (m_ptr < m_end && isJSONWhiteSpace(*m_ptr)) {
+        const CharType* cursor = m_ptr + 1;
+        while (cursor < m_end && isJSONWhiteSpace(*cursor))
+            ++cursor;
+        m_ptr = cursor;
+    }
 
     if constexpr (reviverMode == JSONReviverMode::Enabled) {
         m_currentTokenStart = m_ptr;
@@ -827,7 +831,7 @@ ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::lex(Literal
         switch (tokenType) {
         case TokString: {
             if (character == '\'' && mode() == StrictJSON) [[unlikely]] {
-                m_lexErrorMessage = "Single quotes (\') are not allowed in JSON"_s;
+                setErrorMessageForSingleQuote();
                 if constexpr (reviverMode == JSONReviverMode::Enabled)
                     m_currentTokenEnd = m_ptr;
                 return TokError;
@@ -905,7 +909,7 @@ ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::lex(Literal
         }
     }
     if constexpr (!isUTF8)
-        m_lexErrorMessage = makeString("Unrecognized token '"_s, span(*m_ptr), '\'');
+        setErrorMessageForUnrecognizedToken();
     if constexpr (reviverMode == JSONReviverMode::Enabled)
         m_currentTokenEnd = m_ptr;
     return TokError;
@@ -956,6 +960,12 @@ ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::next()
 }
 
 template<typename CharType, JSONReviverMode reviverMode>
+NEVER_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::nextOutOfLine()
+{
+    return next();
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
 ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::nextMaybeIdentifier()
 {
     TokenType result = lex<JSONIdentifierHint::MaybeIdentifier>(m_currentToken);
@@ -968,7 +978,8 @@ ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::nextAfterVa
 {
     if constexpr (reviverMode == JSONReviverMode::Enabled)
         return next();
-    if (m_ptr < m_end) [[likely]] {
+    // != rather than <, so that the compiler reduces the last next() to its case for the end of the input.
+    if (m_ptr != m_end) [[likely]] {
         TokenType type;
         switch (*m_ptr) {
         case ',':
@@ -981,7 +992,7 @@ ALWAYS_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::nextAfterVa
             type = TokRBracket;
             break;
         default:
-            return next();
+            return nextOutOfLine();
         }
         ++m_ptr;
 #if ASSERT_ENABLED
@@ -1044,7 +1055,7 @@ ALWAYS_INLINE bool LiteralParser<CharType, reviverMode>::Lexer::consumeColon()
         ++m_ptr;
         return true;
     }
-    return next() == TokColon;
+    return nextOutOfLine() == TokColon;
 }
 
 static ALWAYS_INLINE simde_uint8x16_t lessThanOrNotASCII(simde_uint8x16_t input, simde_uint8x16_t limit)
@@ -1636,6 +1647,18 @@ TokenType LiteralParser<CharType, reviverMode>::Lexer::lexStringWithEscapesImpl(
 }
 
 template<typename CharType, JSONReviverMode reviverMode>
+NEVER_INLINE void LiteralParser<CharType, reviverMode>::Lexer::setErrorMessageForSingleQuote()
+{
+    m_lexErrorMessage = "Single quotes (\') are not allowed in JSON"_s;
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
+NEVER_INLINE void LiteralParser<CharType, reviverMode>::Lexer::setErrorMessageForUnrecognizedToken()
+{
+    m_lexErrorMessage = makeString("Unrecognized token '"_s, span(*m_ptr), '\'');
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
 NEVER_INLINE TokenType LiteralParser<CharType, reviverMode>::Lexer::lexStringError(const CharType* ptr)
 {
     m_ptr = ptr;
@@ -1852,16 +1875,32 @@ ALWAYS_INLINE JSValue LiteralParser<CharType, reviverMode>::parsePrimitiveValue(
     case TokFalse:
         m_lexer.nextAfterValue();
         return jsBoolean(false);
+    default:
+        setErrorMessageForMissingValue();
+        return { };
+    }
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
+NEVER_INLINE JSValue LiteralParser<CharType, reviverMode>::parsePrimitiveValueOutOfLine(VM& vm)
+{
+    return parsePrimitiveValue(vm);
+}
+
+template<typename CharType, JSONReviverMode reviverMode>
+NEVER_INLINE void LiteralParser<CharType, reviverMode>::setErrorMessageForMissingValue()
+{
+    switch (m_lexer.currentToken()->type) {
     case TokRBracket:
         m_parseErrorMessage = "Unexpected token ']'"_s;
-        return { };
+        return;
     case TokRBrace:
         m_parseErrorMessage = "Unexpected token '}'"_s;
-        return { };
+        return;
     case TokIdentifier: {
         if constexpr (Lexer::isUTF8) {
             m_parseErrorMessage = "Unexpected identifier"_s;
-            return { };
+            return;
         }
         auto token = m_lexer.currentToken();
 
@@ -1882,37 +1921,37 @@ ALWAYS_INLINE JSValue LiteralParser<CharType, reviverMode>::parsePrimitiveValue(
         }
 
         m_parseErrorMessage = errorString;
-        return { };
+        return;
     }
     case TokColon:
         m_parseErrorMessage = "Unexpected token ':'"_s;
-        return { };
+        return;
     case TokLParen:
         m_parseErrorMessage = "Unexpected token '('"_s;
-        return { };
+        return;
     case TokRParen:
         m_parseErrorMessage = "Unexpected token ')'"_s;
-        return { };
+        return;
     case TokComma:
         m_parseErrorMessage = "Unexpected token ','"_s;
-        return { };
+        return;
     case TokDot:
         m_parseErrorMessage = "Unexpected token '.'"_s;
-        return { };
+        return;
     case TokAssign:
         m_parseErrorMessage = "Unexpected token '='"_s;
-        return { };
+        return;
     case TokSemi:
         m_parseErrorMessage = "Unexpected token ';'"_s;
-        return { };
+        return;
     case TokEnd:
         m_parseErrorMessage = "Unexpected EOF"_s;
-        return { };
+        return;
     case TokError:
     default:
         // Error
         m_parseErrorMessage = "Could not parse value expression"_s;
-        return { };
+        return;
     }
 }
 
@@ -1951,19 +1990,19 @@ JSValue LiteralParser<CharType, reviverMode>::evalRecursivelyEntry(VM& vm)
         return parse(vm, StartParseStatement, nullptr);
     TokenType type = m_lexer.currentToken()->type;
     if (type == TokLParen) {
-        type = m_lexer.next();
+        type = m_lexer.nextOutOfLine();
 
         JSValue result;
         if (type == TokLBrace || type == TokLBracket)
             result = parseRecursively<ParserMode::SloppyJSON>(vm, std::bit_cast<uint8_t*>(vm.softStackLimit()));
         else
-            result = parsePrimitiveValue(vm);
+            result = parsePrimitiveValueOutOfLine(vm);
 
         if (m_lexer.currentToken()->type != TokRParen) [[unlikely]] {
             m_parseErrorMessage = "Unexpected content at end of JSON literal"_s;
             return { };
         }
-        m_lexer.next();
+        m_lexer.nextOutOfLine();
         return result;
     }
 
@@ -1974,7 +2013,7 @@ JSValue LiteralParser<CharType, reviverMode>::evalRecursivelyEntry(VM& vm)
 
     if (type == TokLBracket)
         return parseRecursively<ParserMode::SloppyJSON>(vm, std::bit_cast<uint8_t*>(vm.softStackLimit()));
-    return parsePrimitiveValue(vm);
+    return parsePrimitiveValueOutOfLine(vm);
 }
 
 template<typename CharType, JSONReviverMode reviverMode>
@@ -2091,13 +2130,14 @@ JSValue LiteralParser<CharType, reviverMode>::parseRecursively(VM& vm, uint8_t* 
                 if (m_lexer.nextString() == TokString) [[likely]] {
                     JSString* result = tryMakeJSString(vm, jsonCache);
                     if (!result) [[unlikely]]
-                        return parsePrimitiveValue(vm); // Throws the out of memory error.
+                        return parsePrimitiveValueOutOfLine(vm); // Throws the out of memory error.
                     if constexpr (parserMode == StrictJSON && sizeof(CharType) == 1)
                         m_lexer.cacheString(jsonCache, result);
                     m_lexer.nextAfterValue();
                     return result;
                 }
-                return parsePrimitiveValue(vm);
+                setErrorMessageForMissingValue();
+                return { };
             }
             case '-':
             case '0': case '1': case '2': case '3': case '4':
@@ -2107,7 +2147,13 @@ JSValue LiteralParser<CharType, reviverMode>::parseRecursively(VM& vm, uint8_t* 
                     m_lexer.nextAfterValue();
                     return result;
                 }
-                return parsePrimitiveValue(vm);
+                if (m_lexer.currentToken()->type == TokNumber) [[likely]] {
+                    JSValue result = jsNumber(m_lexer.currentToken()->numberToken);
+                    m_lexer.nextAfterValue();
+                    return result;
+                }
+                setErrorMessageForMissingValue();
+                return { };
             default: {
                 TokenType type = m_lexer.next();
                 if (type == TokLBrace || type == TokLBracket)
@@ -2800,14 +2846,14 @@ JSValue LiteralParser<CharType, reviverMode>::parse(VM& vm, ParserState initialS
             case TokNumber:
             case TokNumberInt32:
             case TokString: {
-                lastValue = parsePrimitiveValue(vm);
+                lastValue = parsePrimitiveValueOutOfLine(vm);
                 if (!lastValue) [[unlikely]]
                     RELEASE_AND_RETURN(scope, { });
                 break;
             }
 
             case TokLParen: {
-                m_lexer.next();
+                m_lexer.nextOutOfLine();
                 m_stateStack.append(StartParseStatementEndStatement);
                 goto startParseExpression;
             }
@@ -2865,7 +2911,7 @@ JSValue LiteralParser<CharType, reviverMode>::parse(VM& vm, ParserState initialS
             ASSERT(m_stateStack.isEmpty());
             if (m_lexer.currentToken()->type != TokRParen)
                 return { };
-            if (m_lexer.next() == TokEnd)
+            if (m_lexer.nextOutOfLine() == TokEnd)
                 return lastValue;
             m_parseErrorMessage = "Unexpected content at end of JSON literal"_s;
             return { };
