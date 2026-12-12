@@ -16186,6 +16186,7 @@ static ReadInArm openReadArm(Walker& walker, const BodyValue& read, bool isStrai
     };
     Vector<Point, 8> points;
     bool armThrows = false;
+    bool takesBranch = false;
     uint32_t firstOfBlock = block.firstValue().index();
     ValueID firstOfArm(firstOfBlock + place);
     static constexpr uint32_t readAfterArm = UINT32_MAX;
@@ -16234,6 +16235,12 @@ static ReadInArm openReadArm(Walker& walker, const BodyValue& read, bool isStrai
             }
         }
         armThrows = walker.isUnreachable();
+        takesBranch = isStraight && !armThrows && !walker.hasFailed() && walker.armsMayTakeBranchOf(block.id(), ends.last(), Reference()) && std::ranges::any_of(stretch.mentionedBehind, [&](ValueID mentioned) {
+            Reference built = walker.referenceOf(mentioned);
+            return built && built.isValue() && walker.representationOf(built) == Representation::Double;
+        });
+        if (takesBranch)
+            walker.threadBranchOf(block.id());
         walker.listArm(stretch, arms);
     }
     if (walker.hasFailed())
@@ -16291,6 +16298,8 @@ static ReadInArm openReadArm(Walker& walker, const BodyValue& read, bool isStrai
         }
         if (chain && !walker.hasFailed())
             walker.continueIn(chain);
+        if (takesBranch)
+            walker.threadBranchOf(block.id());
     });
     if (!walker.hasFailed())
         walker.joinArms(stretch, arms, meeting);
