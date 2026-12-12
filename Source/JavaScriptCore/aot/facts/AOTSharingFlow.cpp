@@ -111,6 +111,10 @@ Flow::Flow(const Facts& facts, const Limits& limits)
         });
     });
     mayListenForUncaught |= warnsOfRejections || facts.unseenCodeCanRun();
+    for (const Module& module : program.modules) {
+        BuiltinID entry = module.runtimeModule ? builtins.namespaceOf(module.runtimeModule) : BuiltinID();
+        mayHookModulesForThreads |= entry && builtins.has(BuiltinMark::HooksModulesForThreads, entry) && (!module.body || facts.mayBeReached(module.body));
+    }
     prepareLocalCode();
     if (warnsOfRejections)
         raise(m_hasListeners);

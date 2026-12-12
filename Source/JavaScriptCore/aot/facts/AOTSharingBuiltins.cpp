@@ -522,13 +522,26 @@ Vector<FunctionID> Flow::functionsBehind(BuiltinID id) const
 // For the marks that promise something only of other threads than the main one, and only as long as nothing listens.
 bool Flow::holdsOnThread(BuiltinMark mark, Step step, BuiltinID id)
 {
-    return id && builtins.has(mark, id) && sideOf(step) == Side::Thread && !mayListenForUncaught && !tellsLibraryApart();
+    if (!id || !builtins.has(mark, id) || sideOf(step) != Side::Thread || mayListenForUncaught || tellsLibraryApart())
+        return false;
+    return mark == BuiltinMark::RunsNoLibraryOnThreads || !mayHookModulesForThreads;
+}
+
+void Flow::callBackInTick(const Call& given, Node doubts)
+{
+    Step job = jobOf(given.step);
+    // It is described in an error.
+    flow(select(given.step, given.argument(0), [](auto& data) { return !data.isPrimitive() && !data.isFunction(); }), doubts);
+    call(keepFor(job, given.argument(0)), newCall(job, { }, { }, keepFor(job, argumentsFrom(given, 1))));
+    reportUncaught(job, at(job).thrown);
 }
 
 void Flow::didRunLibrary(Step step, BuiltinID id)
 {
     if (holdsOnThread(BuiltinMark::RunsNoLibraryOnThreads, step, id))
         return;
+    if (holdsOnThread(BuiltinMark::LoadsOnlyModulesForThreads, step, id))
+        return usesOfModulesForThreads.append({ step, id });
     if (tellsLibraryApart())
         return didRunUnknownCode(step, !id || confinementOf(id) == Confinement::KeepsForAll ? worldOf(step) : worldOf(step, id));
     if (!std::exchange(at(step).runsLibrary, true))
@@ -612,7 +625,12 @@ void Flow::callBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& given)
         return;
     if (builtins.letsInUnseenCodeWhenCalled(id) && facts.unseenCodeCanRun())
         return callUnknown(call);
-    followRows(id, mode, call, world);
+    const bool callsBack = mode == BuiltinCallMode::Call && holdsOnThread(BuiltinMark::LoadsOnlyModulesForThreads, step, id);
+    if (!callsBack)
+        return followRows(id, mode, call, world);
+    Node doubts = newUnboundedNode();
+    whenFilled(doubts, [=, this] { callUnknown(call, world); });
+    callBackInTick(call, doubts);
 }
 
 void Flow::followRows(BuiltinID id, BuiltinCallMode mode, const Call& call, Object world)
