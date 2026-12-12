@@ -228,7 +228,7 @@ inline Butterfly* Butterfly::growArrayRight(
         newIndexingPayloadSizeInBytes);
 }
 
-inline Butterfly* Butterfly::reallocArrayRightIfPossible(
+ALWAYS_INLINE Butterfly* Butterfly::reallocArrayRightIfPossible(
     VM& vm, GCDeferralContext& deferralContext, JSObject* intendedOwner, Structure* oldStructure, size_t propertyCapacity,
     bool hadIndexingHeader, size_t oldIndexingPayloadSizeInBytes,
     size_t newIndexingPayloadSizeInBytes)
