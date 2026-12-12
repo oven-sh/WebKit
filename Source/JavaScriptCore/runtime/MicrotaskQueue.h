@@ -266,6 +266,7 @@ private:
 class MicrotaskQueue : public BasicRawSentinelNode<MicrotaskQueue>, public RefCounted<MicrotaskQueue> {
     WTF_MAKE_TZONE_ALLOCATED_EXPORT(MicrotaskQueue, JS_EXPORT_PRIVATE);
     WTF_MAKE_NONCOPYABLE(MicrotaskQueue);
+    friend class ThreadCarrier;
 public:
     JS_EXPORT_PRIVATE static Ref<MicrotaskQueue> create(VM&);
     JS_EXPORT_PRIVATE virtual ~MicrotaskQueue();

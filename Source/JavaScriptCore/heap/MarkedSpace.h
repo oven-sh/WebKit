@@ -117,6 +117,11 @@ public:
 
     MarkedBlockSet& blocks() LIFETIME_BOUND { return m_blocks; }
 
+    // In a VMGroup, the root VM's space has the blocks and precise allocations of all for the conservative scan.
+    MarkedSpace& spaceForConservativeScan();
+    const MarkedBlockSet& blocksForConservativeScan() const LIFETIME_BOUND { return m_group ? m_group->blocks : m_blocks; }
+    void adoptStateOf(const MarkedSpace&);
+
     void willStartIterating();
     bool isIterating() const { return m_isIterating; }
     void didFinishIterating();
@@ -155,6 +160,7 @@ public:
     void clearNewlyAllocated();
     void sweepBlocks();
     void sweepPreciseAllocations();
+    void postponeSweepOfPreciseAllocations();
     void assertNoUnswept();
     size_t objectCount();
     size_t size();
@@ -195,6 +201,9 @@ public:
     JS_EXPORT_PRIVATE static std::array<unsigned, numSizeClasses> s_sizeClassForSizeStep;
     
 private:
+    void didAddBlockImpl(MarkedBlock::Handle*);
+    void didAllocateInBlockImpl(MarkedBlock::Handle*);
+
     friend class CompleteSubspace;
     friend class LLIntOffsetsExtractor;
     friend class JIT;
@@ -221,6 +230,7 @@ private:
     unsigned m_preciseAllocationsNurseryOffset { 0 };
     unsigned m_preciseAllocationsOffsetForThisCollection { 0 };
     unsigned m_preciseAllocationsNurseryOffsetForSweep { 0 };
+    unsigned m_preciseAllocationsOffsetOfPostponedSweep { UINT_MAX };
     unsigned m_preciseAllocationsForThisCollectionSize { 0 };
     PreciseAllocation** m_preciseAllocationsForThisCollectionBegin { nullptr };
     PreciseAllocation** m_preciseAllocationsForThisCollectionEnd { nullptr };
@@ -234,6 +244,15 @@ private:
     bool m_conservativeScanIsPrepared { false };
     Lock m_directoryLock;
     MarkedBlockSet m_blocks;
+
+    struct Group {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Group);
+        Lock lock;
+        MarkedBlockSet blocks;
+        Vector<PreciseAllocation*> preciseAllocations;
+    };
+    std::unique_ptr<Group> m_group;
+    void prepareForConservativeScanOfGroup();
     
     SentinelLinkedList<WeakSet, BasicRawSentinelNode<WeakSet>> m_activeWeakSets;
     SentinelLinkedList<WeakSet, BasicRawSentinelNode<WeakSet>> m_newActiveWeakSets;

@@ -85,6 +85,7 @@
 #include "SnippetParams.h"
 #include "Strong.h"
 #include "StructureCreateInlines.h"
+#include "ThreadScheduler.h"
 #include "TopExceptionScope.h"
 #include "TerminationDeadline.h"
 #include "TypeProfiler.h"
@@ -2215,6 +2216,12 @@ static JSC_DECLARE_HOST_FUNCTION(functionGC);
 static JSC_DECLARE_HOST_FUNCTION(functionCallWithTimeLimit);
 static JSC_DECLARE_HOST_FUNCTION(functionCancelTermination);
 static JSC_DECLARE_HOST_FUNCTION(functionHasPendingTermination);
+static JSC_DECLARE_HOST_FUNCTION(functionTerminateThreads);
+static JSC_DECLARE_HOST_FUNCTION(functionNumberOfThreadVMs);
+static JSC_DECLARE_HOST_FUNCTION(functionWithOtherThreadsStopped);
+static JSC_DECLARE_HOST_FUNCTION(functionWaitWithoutStopping);
+static JSC_DECLARE_HOST_FUNCTION(functionLockAroundEngineLock);
+static JSC_DECLARE_HOST_FUNCTION(functionIsMarking);
 static JSC_DECLARE_HOST_FUNCTION(functionEdenGC);
 static JSC_DECLARE_HOST_FUNCTION(functionGCSweepAsynchronously);
 static JSC_DECLARE_HOST_FUNCTION(functionDumpSubspaceHashes);
@@ -2971,6 +2978,76 @@ JSC_DEFINE_HOST_FUNCTION(functionHasPendingTermination, (JSGlobalObject* globalO
     return JSValue::encode(jsBoolean(globalObject->vm().hasPendingTermination()));
 }
 
+// Usage: $vm.terminateThreads()
+JSC_DEFINE_HOST_FUNCTION(functionTerminateThreads, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    if (VMGroup* group = globalObject->vm().group())
+        group->scheduler().terminateThreads();
+    return encodedJSUndefined();
+}
+
+// Usage: $vm.numberOfThreadVMs()
+JSC_DEFINE_HOST_FUNCTION(functionNumberOfThreadVMs, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    VMGroup* group = globalObject->vm().group();
+    return JSValue::encode(jsNumber(group ? group->vms().size() - 1 : 0));
+}
+
+// Usage: $vm.isMarking()
+JSC_DEFINE_HOST_FUNCTION(functionIsMarking, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsBoolean(globalObject->vm().heap.objectSpace().isMarking()));
+}
+
+// Usage: $vm.withOtherThreadsStopped(function)
+JSC_DEFINE_HOST_FUNCTION(functionWithOtherThreadsStopped, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    StopOtherThreadsScope stopOtherThreads { globalObject->vm() };
+    return JSValue::encode(call(globalObject, callFrame->argument(0), ArgList(), "Expected a function"_s));
+}
+
+// Sets the first element to one and stays in native code until it is zero, without a BlockingScope.
+// Usage: $vm.waitWithoutStopping(new Int32Array(new SharedArrayBuffer(4)))
+JSC_DEFINE_HOST_FUNCTION(functionWaitWithoutStopping, (JSGlobalObject*, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    auto* view = dynamicDowncast<JSArrayBufferView>(callFrame->argument(0));
+    RELEASE_ASSERT(view && view->type() == Int32ArrayType && view->isShared() && view->length());
+    auto* state = static_cast<std::atomic<int32_t>*>(view->vector());
+    state->store(1);
+    while (state->load())
+        WTF::sleep(1_ms);
+    return encodedJSUndefined();
+}
+
+// Locks the array, a lock of the engine and the second object. Then it counts the first element down, and locks the third object
+// once that is zero. Returns whether the array has kept its length.
+// Usage: $vm.lockAroundEngineLock(array, second, third, new Int32Array(new SharedArrayBuffer(4)))
+JSC_DEFINE_HOST_FUNCTION(functionLockAroundEngineLock, (JSGlobalObject*, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    UnlockedCellAccessScope breaksTheRulesOnPurpose;
+    auto* array = dynamicDowncast<JSArray>(callFrame->argument(0));
+    auto* view = dynamicDowncast<JSArrayBufferView>(callFrame->argument(3));
+    RELEASE_ASSERT(array && view && view->type() == Int32ArrayType && view->isShared() && view->length());
+    auto& missingThreads = *static_cast<std::atomic<int32_t>*>(view->vector());
+
+    CellLocker arrayLocker { array };
+    unsigned length = array->length();
+    SharedStateLock engineLock;
+    SharedStateLocker engineLocker { engineLock };
+    CellLocker secondLocker { callFrame->argument(1).getObject() };
+    for (--missingThreads; missingThreads.load() > 0;)
+        Thread::yield();
+    CellLocker thirdLocker { callFrame->argument(2).getObject() };
+    WTF::sleep(1_ms);
+    return JSValue::encode(jsBoolean(array->length() == length));
+}
+
 // Runs a full GC synchronously.
 // Usage: $vm.triggerMemoryPressure()
 JSC_DEFINE_HOST_FUNCTION(functionTriggerMemoryPressure, (JSGlobalObject* globalObject, CallFrame*))
@@ -3484,6 +3561,7 @@ JSC_DEFINE_HOST_FUNCTION(functionTryMarkPristine, (JSGlobalObject* globalObject,
     DollarVMAssertScope assertScope;
     VM& vm = globalObject->vm();
     JSObject* object = callFrame->argument(0).getObject();
+    CellLocker threadLocker { object };
     if (!object || !object->structure()->tryMarkPristine(vm))
         return JSValue::encode(jsBoolean(false));
     object->setStructure(vm, object->structure());
@@ -4564,14 +4642,14 @@ JSC_DEFINE_HOST_FUNCTION(functionGlobalObjectForObject, (JSGlobalObject*, CallFr
 JSC_DEFINE_HOST_FUNCTION(functionAsyncContext, (JSGlobalObject* globalObject, CallFrame*))
 {
     DollarVMAssertScope assertScope;
-    return JSValue::encode(globalObject->m_asyncContextData.get()->getInternalField(0));
+    return JSValue::encode(globalObject->asyncContextData()->getInternalField(0));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionSetAsyncContext, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
     globalObject->vm().setAsyncContextTrackingEnabled();
-    globalObject->m_asyncContextData.get()->putInternalField(globalObject->vm(), 0, callFrame->argument(0));
+    globalObject->asyncContextData()->putInternalField(globalObject->vm(), 0, callFrame->argument(0));
     return JSValue::encode(jsUndefined());
 }
 #endif
@@ -4646,6 +4724,7 @@ JSC_DEFINE_HOST_FUNCTION(functionCreateCustomTestGetterSetterWithSharedStructure
 // state while it transitions sibling, which shares proto's Structure, to fire the watchpoint.
 JSC_DEFINE_HOST_FUNCTION(functionInstallPropertyInlineCacheClearingWatchpointWithDeadOwner, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
 #if ENABLE(JIT)
     DollarVMAssertScope assertScope;
     VM& vm = globalObject->vm();
@@ -5437,8 +5516,10 @@ JSC_DEFINE_HOST_FUNCTION(functionEnsureArrayStorage, (JSGlobalObject* globalObje
     VM& vm = globalObject->vm();
 
     JSValue arg = callFrame->argument(0);
-    if (auto* object = dynamicDowncast<JSObjectWithButterfly>(arg))
+    if (auto* object = dynamicDowncast<JSObjectWithButterfly>(arg)) {
+        CellLocker threadLocker { object };
         object->ensureArrayStorage(vm);
+    }
     return JSValue::encode(jsUndefined());
 }
 
@@ -6342,6 +6423,12 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "callWithTimeLimit"_s, functionCallWithTimeLimit, 2);
     addFunction(vm, allowIfNotFuzz, "cancelTermination"_s, functionCancelTermination, 0);
     addFunction(vm, allowIfNotFuzz, "hasPendingTermination"_s, functionHasPendingTermination, 0);
+    addFunction(vm, allowIfNotFuzz, "terminateThreads"_s, functionTerminateThreads, 0);
+    addFunction(vm, allowIfNotFuzz, "numberOfThreadVMs"_s, functionNumberOfThreadVMs, 0);
+    addFunction(vm, allowIfNotFuzz, "withOtherThreadsStopped"_s, functionWithOtherThreadsStopped, 1);
+    addFunction(vm, allowIfNotFuzz, "waitWithoutStopping"_s, functionWaitWithoutStopping, 1);
+    addFunction(vm, allowIfNotFuzz, "lockAroundEngineLock"_s, functionLockAroundEngineLock, 4);
+    addFunction(vm, allowIfNotFuzz, "isMarking"_s, functionIsMarking, 0);
     addFunction(vm, allowIfNotFuzz, "breakpoint"_s, functionBreakpoint, 0);
     addFunction(vm, allowIfNotFuzz, "exit"_s, functionExit, 0);
     addFunction(vm, allowIfNotFuzz, "failAssertionOnAnotherThread"_s, functionFailAssertionOnAnotherThread, 0);

@@ -27,6 +27,7 @@
 #include "JSPropertyNameEnumerator.h"
 
 #include "JSObjectInlines.h"
+#include "JSPropertyNameEnumeratorInlines.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -106,10 +107,24 @@ void JSPropertyNameEnumerator::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
 DEFINE_VISIT_CHILDREN(JSPropertyNameEnumerator);
 
+StructureChain* prototypeChainThatDeterminesPropertyNames(VM& vm, JSGlobalObject* globalObject, JSObject* base)
+{
+    Structure* structure = base->structure();
+    if (!structure->canCacheOwnPropertyNames())
+        return nullptr;
+    StructureChain* chain = structure->prototypeChain(vm, globalObject, base);
+    for (StructureID* current = chain->head(); *current; ++current) {
+        if (!current->decode()->canCacheOwnPropertyNames())
+            return nullptr;
+    }
+    return chain;
+}
+
 // FIXME: Assert that properties returned by getOwnPropertyNames() are reported enumerable by getOwnPropertySlot().
 // https://bugs.webkit.org/show_bug.cgi?id=219926
 void getEnumerablePropertyNames(JSGlobalObject* globalObject, JSObject* base, PropertyNameArrayBuilder& propertyNames, uint32_t& indexedLength, uint32_t& structurePropertyCount, uint32_t* ownPropertyCount)
 {
+    SharedCellLocker threadLocker { base };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -212,8 +227,14 @@ JSString* JSPropertyNameEnumerator::computeNext(JSGlobalObject* globalObject, JS
             name = propertyNameAtIndex(index);
             if (!name)
                 break;
-            if (index < endStructurePropertyIndex() && isCurrentFor(base))
-                break;
+            if (index < endStructurePropertyIndex()) {
+#if ENABLE(AOT)
+                // A deletion from a compiled object empties the slot before it changes the order word.
+                SharedCellLocker threadLocker { describesOrdinaryObject() ? nullptr : AOT::cellToLock(base) };
+#endif
+                if (isCurrentFor(base))
+                    break;
+            }
             auto id = name->toAtomString(globalObject);
             RETURN_IF_EXCEPTION(scope, nullptr);
             if (base->hasEnumerableProperty(globalObject, id.data))

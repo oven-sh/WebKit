@@ -342,6 +342,7 @@ private:
         Vector<int32_t> changeOfSetsSpanning(FillWith { }, numberOfLeaves + 1, 0);
         Vector<uint64_t> mentionsOfSetsBeginningAt(FillWith { }, numberOfLeaves, 0);
         Vector<int64_t> mentionsOfRangesBeginningAt(FillWith { }, numberOfLeaves, 0);
+        Vector<int64_t> mentionsOfRangesEndingAt(FillWith { }, numberOfLeaves, 0);
         Vector<int64_t> changeOfMentionsOfRangesSpanning(FillWith { }, numberOfLeaves + 1, 0);
         for (const MentionedSet& set : m_sets) {
             if (!set.mentions && !set.isFamily)
@@ -358,6 +359,7 @@ private:
             mentionsOfSetsBeginningAt[first] += set.mentions;
             if (last - first + 1 == set.numberOfLeaves) {
                 mentionsOfRangesBeginningAt[first] += set.mentions;
+                mentionsOfRangesEndingAt[last] += set.mentions;
                 changeOfMentionsOfRangesSpanning[first + 1] += set.mentions;
                 changeOfMentionsOfRangesSpanning[last + 1] -= set.mentions;
             }
@@ -369,6 +371,7 @@ private:
         constexpr int64_t rangesBegunForOneRangePulledApart = 6;
         std::optional<uint32_t> positionThatBeginsOrder;
         int64_t gainOfBeginningThere = 0;
+        int64_t gainOfReversedOrder = 0;
         int64_t mentionsOfRangesSpanning = 0;
         Vector<Group> groups;
         int32_t numberOfSetsSpanning = 0;
@@ -379,12 +382,20 @@ private:
                 gainOfBeginningThere = gain;
                 positionThatBeginsOrder = position;
             }
+            int64_t mentionsOfRangesGoingOn = mentionsOfRangesSpanning + changeOfMentionsOfRangesSpanning[position + 1];
+            gainOfReversedOrder = std::max(gainOfReversedOrder, mentionsOfRangesEndingAt[position] - rangesBegunForOneRangePulledApart * mentionsOfRangesGoingOn);
             numberOfSetsSpanning += changeOfSetsSpanning[position];
             if (!numberOfSetsSpanning)
                 groups.append(Group { .firstPosition = position });
             Group& group = groups.last();
             ++group.numberOfLayouts;
             group.mentions += mentionsOfSetsBeginningAt[position] + m_mentionsAlone[layoutsInOrder[position]];
+        }
+        // Only code for threads was measured with this.
+        if (gainOfReversedOrder > gainOfBeginningThere && m_program.usesThreads) {
+            Vector<uint32_t> reversed = orderOfLeaves;
+            reversed.reverse();
+            return orderMentionedLayouts(reversed);
         }
         for (uint32_t layout : m_layoutsInPreorder) {
             if (m_leafOfLayout[layout] != noLeaf || !m_mentionsAlone[layout] || !hasShape(LayoutID(layout)))

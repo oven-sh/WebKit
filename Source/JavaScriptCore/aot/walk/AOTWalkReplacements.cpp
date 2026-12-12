@@ -16,6 +16,7 @@
 #include "AOTWalkKnown.h"
 #include "AOTRepresentationRules.h"
 #include "AOTThinSummary.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkStringFolds.h"
 #include "JSArrayIterator.h"
 #include "JSMapIterator.h"
@@ -500,6 +501,28 @@ static void buildThreadedArrayStep(BuilderOfReplacements& builder, const BodyVal
     builder.putInternalField(iterator, JSArrayIterator::Field::Index, builder.applyOperator(Opcode::Add, narrowed, builder.integer(1)));
     Reference value = buildValueAtPositionOfArrayIteratorForReplacement(builder, iterator, list, narrowed, true, insideLength);
     endWith(builder.boolean(false), value);
+}
+
+static bool stepsSharedIteratorForReplacement(Walker& walker, const BodyValue& step)
+{
+    static constexpr OpcodeSet steps { Opcode::StepArrayIterator, Opcode::StepMapIterator, Opcode::StepSetIterator };
+    if (step.opcode() == Opcode::StepArrayIterator && isSharedOperation(walker, step.id()) && walker.facts().sharing().mayRestrictObjects())
+        return true;
+    return steps.contains(step.opcode()) && isSharedValue(walker, step.operand(0)) && accessesSharedContentsOf(walker, walker.referenceOf(step.operand(0)));
+}
+
+static void buildStepOfSharedIteratorAsReplacement(Walker& walker, const BodyValue& step)
+{
+    BuilderOfReplacements builder(walker, step);
+    Draft next = builder.draft(Opcode::StepSharedIterator);
+    next.setIteratorOperand(builder.proveOrTrap(walker.referenceOf(step.operand(0)), TypeTable::object));
+    Reference value = builder.build(WTF::move(next));
+    Draft isMark = builder.draft(Opcode::IsCollectionIteratorClosedMark);
+    isMark.setTableOperand(value);
+    ArmsOfReplacements byMark(builder, builder.build(WTF::move(isMark)), 2);
+    byMark.endFirstArm({ builder.boolean(true), builder.undefined() });
+    byMark.endSecondArm({ builder.boolean(false), value });
+    bindStepForReplacement(builder, step, byMark.result(0), byMark.result(1));
 }
 
 static void buildStepOfArrayIteratorAsReplacement(Walker& walker, const BodyValue& step)
@@ -1583,6 +1606,8 @@ static bool hasGlobalBinding(const Walker& walker, const BodyValue& access, Type
 
 bool mayUseGlobalBindingInIterations(const Walker& walker, const BodyValue& access, TypeID typeOfObject)
 {
+    if (walker.program().usesThreads)
+        return false;
     if (access.opcode() == Opcode::PropGet && access.isForTypeOf())
         return false;
     if (BuiltinName name = access.isFreeName() ? walker.program().builtinNameOf(access.key()) : BuiltinName(); name && walker.program().builtins().findGlobal(name))
@@ -1625,6 +1650,8 @@ GlobalAddress buildGlobalAddress(Walker& walker, const BodyValue& access, Origin
 
 bool readFiledGlobal(Walker& walker, const BodyValue& read)
 {
+    if (walker.program().usesThreads)
+        return false;
     Reference object = walker.referenceOf(read.objectOperand());
     if (read.isForTypeOf() || !object || !hasGlobalBinding(walker, read, walker.typeOf(object)))
         return false;
@@ -1849,6 +1876,8 @@ bool replaceOperationOfItsOpcodes(Walker& walker, const BodyValue& value)
         isReplaced = replaceCoroutineOperation(walker, value);
     else if (opcode == Opcode::CreateIteratorResult)
         buildIteratorResultAsReplacement(walker, value);
+    else if (stepsSharedIteratorForReplacement(walker, value))
+        buildStepOfSharedIteratorAsReplacement(walker, value);
     else if (opcode == Opcode::StepArrayIterator)
         buildStepOfArrayIteratorAsReplacement(walker, value);
     else if (opcode == Opcode::StepMapIterator)

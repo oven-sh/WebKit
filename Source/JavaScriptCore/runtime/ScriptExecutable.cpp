@@ -193,6 +193,7 @@ void ScriptExecutable::installCode(VM& vm, CodeBlock* genericCodeBlock, CodeType
     }
     }
 
+    publicationFence();
     switch (kind) {
     case CodeSpecializationKind::CodeForCall:
         m_jitCodeForCall = genericCodeBlock ? genericCodeBlock->jitCode() : nullptr;
@@ -428,8 +429,30 @@ void ScriptExecutable::prepareForExecutionImpl(VM& vm, JSFunction* function, JSS
     }
 #endif
 
+    // Most of the work does not need the lock. If it fails, newCodeBlockFor() tries again and throws.
+    if (threadsEnabled() && function && scope->realm()->defaultCodeGenerationMode().isEmpty()) [[unlikely]] {
+        auto* executable = uncheckedDowncast<FunctionExecutable>(this);
+        ParserError error;
+        executable->unlinkedExecutable()->unlinkedCodeBlockFor(vm, source(), kind, { }, error, executable->parseMode());
+    }
+
+    EngineLocker locker { EngineLock::Code };
+    auto useCodeOfAnotherThread = [&] {
+        if (!threadsEnabled() || !hasJITCodeFor(kind)) [[likely]]
+            return false;
+        auto* functionExecutable = dynamicDowncast<FunctionExecutable>(this);
+        resultCodeBlock = functionExecutable ? functionExecutable->codeBlockFor(kind) : uncheckedDowncast<GlobalExecutable>(this)->codeBlock();
+        return true;
+    };
+    if (useCodeOfAnotherThread())
+        return;
+
     CodeBlock* codeBlock = newCodeBlockFor(kind, function, scope);
     RETURN_IF_EXCEPTION(throwScope, void());
+
+    // Linking locks the global object, for which it may have lent the lock. Installed code is never replaced.
+    if (useCodeOfAnotherThread())
+        return;
 
     ASSERT(codeBlock);
     resultCodeBlock = codeBlock;
@@ -466,6 +489,7 @@ ScriptExecutable* ScriptExecutable::topLevelExecutable()
 
 JSArray* ScriptExecutable::createTemplateObject(JSGlobalObject* globalObject, JSTemplateObjectDescriptor* descriptor)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 

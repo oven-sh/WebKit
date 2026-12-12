@@ -53,6 +53,7 @@
 #include "WebAssemblyFunctionBase.h"
 #include "WebAssemblyModuleRecord.h"
 #include "WebAssemblyWrapperFunction.h"
+#include "WasmThreads.h"
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/MakeString.h>
@@ -103,6 +104,10 @@ JSWebAssemblyInstance::JSWebAssemblyInstance(VM& vm, Structure* structure, JSWeb
     , m_passiveDataSegments(m_moduleInformation->dataSegmentsCount())
     , m_tags(m_moduleInformation->exceptionIndexSpaceSize())
 {
+    if (threadsEnabled()) [[unlikely]] {
+        m_maxStackUsage = Options::maxPerThreadStackUsage();
+        Wasm::willBelongToCurrentThread(vm, m_ownerThread);
+    }
     for (unsigned i = 0; i < m_numImportFunctions; ++i)
         new (importFunctionInfo(i)) WasmOrJSImportableFunctionCallLinkInfo();
 
@@ -489,6 +494,7 @@ void JSWebAssemblyInstance::setGlobal(unsigned i, JSValue value)
         Global* global = getGlobalBinding(i);
         if (!global)
             return;
+        publicationFence();
         global->valuePointer()->m_externref.set(vm(), global->owner(), value);
         return;
     }
@@ -750,6 +756,7 @@ void JSWebAssemblyInstance::copyElementSegment(JSWebAssemblyArray* array, const 
     ASSERT((srcOffset + length) <= segment.length());
 
     auto set = [&](size_t index, uint64_t value) {
+        publicationFence();
         values[index] = value;
         if (array->elementsAreRefTypes())
             m_vm->writeBarrier(array);

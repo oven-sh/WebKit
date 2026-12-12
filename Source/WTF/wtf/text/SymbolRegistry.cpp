@@ -44,6 +44,10 @@ SymbolRegistry::~SymbolRegistry()
 
 Ref<RegisteredSymbolImpl> SymbolRegistry::symbolForKey(const String& rep)
 {
+    std::optional<Locker<Lock>> locker;
+    if (StringImpl::threadsShareReferences()) [[unlikely]]
+        locker.emplace(m_lock);
+
     auto addResult = m_table.add(rep.impl());
     if (!addResult.isNewEntry)
         return *downcast<SymbolImpl>(addResult.iterator->get())->asRegisteredSymbolImpl();

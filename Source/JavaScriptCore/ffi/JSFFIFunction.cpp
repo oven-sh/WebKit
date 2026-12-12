@@ -35,6 +35,7 @@
 #include "FFIStubs.h"
 #include "JITCode.h"
 #include "JSCInlines.h"
+#include "ThreadScheduler.h"
 #include "JSObjectInlines.h"
 #include "NativeExecutable.h"
 #include "SlotVisitorInlines.h"

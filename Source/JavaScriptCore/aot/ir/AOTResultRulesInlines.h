@@ -668,7 +668,7 @@ TypeID ResultRules::declaredContents(const Operation& operation, uint32_t operan
         contents = context.types.withPrimitives(contents, Primitive::Undefined);
     if (!contents)
         contents = context.positions.contentsBeingTyped(context.level);
-    static constexpr OpcodeSet readsOfMaps { Opcode::GetValueAtPlaceInMap, Opcode::GetMapValueByTag, Opcode::GetMapValueByStringTag };
+    static constexpr OpcodeSet readsOfMaps { Opcode::GetValueAtPlaceInMap, Opcode::GetMapValueByTag, Opcode::GetMapValueByStringTag, Opcode::GetSharedMapValueByStringRange };
     if (contents && readsOfMaps.contains(opcode))
         contents = context.types.withPrimitives(contents, Primitive::Undefined);
     return provenOrUnknown(contents, seed);

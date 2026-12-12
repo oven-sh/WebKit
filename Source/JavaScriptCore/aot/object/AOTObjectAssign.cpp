@@ -26,6 +26,7 @@
 #include "ObjectConstructorInlines.h"
 #include <algorithm>
 #include <wtf/BitVector.h>
+#include <wtf/SetForScope.h>
 
 namespace JSC { namespace AOT {
 
@@ -174,7 +175,7 @@ JSFinalObject* tryCopyWithElements(VM& vm, JSObject* source)
     Butterfly* butterfly = Butterfly::tryCreateUninitialized(vm, nullptr, 0, capacity, true, bytesOfElements);
     if (!butterfly)
         return nullptr;
-    memcpy(butterfly->propertyStorage() - capacity, elements->propertyStorage() - capacity, capacity * sizeof(EncodedJSValue) + sizeof(IndexingHeader) + bytesOfElements);
+    copyWholeElements(butterfly->propertyStorage() - capacity, elements->propertyStorage() - capacity, capacity + (sizeof(IndexingHeader) + bytesOfElements) / sizeof(EncodedJSValue));
     if (!hasVector) {
         butterfly->arrayStorage()->m_indexBias = 0;
         butterfly->arrayStorage()->m_sparseMap.clear();
@@ -432,6 +433,7 @@ public:
     {
     }
 
+    void setTargetIsShared() { m_targetIsShared = true; }
     bool tryRunAsBefore(const AssignmentSource&);
     bool tryRunListingOnce(const AssignmentSource&);
     size_t emptySlotsFilled() const { return m_emptySlotsFilled; }
@@ -448,6 +450,13 @@ private:
     AssignmentPlan& m_plan;
     JSObject* m_extra;
     bool m_didStoreCell { false };
+    bool m_targetIsShared { false };
+
+    void fenceIfTargetIsShared() const
+    {
+        if (hasWeakMemoryOrder && m_targetIsShared) [[unlikely]]
+            WTF::storeStoreFence();
+    }
     size_t m_emptySlotsFilled { 0 };
 };
 
@@ -582,13 +591,13 @@ static ALWAYS_INLINE uint64_t loadSlotBits(unsigned width, const void* slot)
 {
     switch (width) {
     case 1:
-        return *static_cast<const uint8_t*>(slot);
+        return *static_cast<const volatile uint8_t*>(slot);
     case 2:
-        return *static_cast<const uint16_t*>(slot);
+        return *static_cast<const volatile uint16_t*>(slot);
     case 4:
-        return *static_cast<const uint32_t*>(slot);
+        return *static_cast<const volatile uint32_t*>(slot);
     case 8:
-        return *static_cast<const uint64_t*>(slot);
+        return *static_cast<const volatile uint64_t*>(slot);
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
@@ -681,8 +690,10 @@ ALWAYS_INLINE bool FieldStoreRun::tryStoreEveryProperty(const AssignmentSource& 
         RELEASE_ASSERT(to);
         if constexpr (countEmptySlots == CountEmptySlots::Yes)
             m_emptySlotsFilled += !store.hasAbsent || loadSlotBits(store.width, to) == store.absentBits;
+        fenceIfTargetIsShared();
         storeBitsOfWidth(store.width, static_cast<uint8_t*>(to), *bits++);
     }
+    fenceIfTargetIsShared();
     return true;
 }
 
@@ -1036,6 +1047,18 @@ static bool tryDescribeNewExtension(VM& vm, MappedCopy& copy, const Object& targ
     return true;
 }
 
+// The stub lets go of a shared source when it gives up. Unless it puts back what it has overwritten, the copy mixes the keys of two moments.
+static bool stubMayOverwriteInVain(const MappedCopy& copy)
+{
+    using Kind = MappedCopy::MoveKind;
+    static constexpr std::array refuseSomeValues {
+        Kind::Int32AsOptionalInt32, Kind::NarrowWideReference, Kind::BoxedOptionalInt32, Kind::OptionalInt32AsDouble,
+        Kind::OptionalInt64UnlessMarker, Kind::OptionalDoubleUnlessMarker, Kind::OptionalBooleanUnlessMarker, Kind::JSValueUnlessMarker,
+    };
+    return copy.moves.containsIf([](const MappedCopy::Move& move) { return move.overwritesField; })
+        && copy.moves.containsIf([](const MappedCopy::Move& move) { return std::ranges::contains(refuseSomeValues, move.kind); });
+}
+
 static bool takesNoFrame(VM& vm, MappedCopy& copy, const Object& target, const Object& source)
 {
     for (const MappedCopy::Move& move : copy.moves) {
@@ -1051,6 +1074,12 @@ static bool takesNoFrame(VM& vm, MappedCopy& copy, const Object& target, const O
         return false;
     copy.structureOfTarget = target.structureID();
     copy.structureOfSource = source.structureID();
+    if (source.mayBeShared() && stubMayOverwriteInVain(copy)) {
+        size_t numberOfWords = sizeOfFieldWords(target.layout()) / sizeof(uint64_t);
+        if (numberOfWords > MappedCopy::mostWordsSavedByStub)
+            return true;
+        copy.numberOfWordsSavedByStub = numberOfWords;
+    }
     describeMovesForStub(copy);
     return true;
 }
@@ -1799,6 +1828,49 @@ bool tryDefineFieldsLeavingElementsOut(VM& vm, Object& target, Object& source)
 bool tryAssignFieldsLeavingElementsOut(VM& vm, Object& target, Object& source)
 {
     return tryCopyFieldsLeavingElementsOut<false>(vm, target, source);
+}
+
+// Threads that read without the lock see the stores in their order, and no slot is emptied.
+bool tryAssignPropertiesToOpenObject(VM& vm, Object& target, JSObject* source)
+{
+    if (source == &target)
+        return false;
+    CellLocker targetLocker { &target };
+    if (target.orderWord() & (orderWordIntegrityBits | orderWordHasFieldOutsideSlot) || target.isRestricted() || target.mayBePrototype())
+        return false;
+    JSObject* extra = extraPropertiesIfCreated(target);
+    if (!extra && target.hasExtraProperties())
+        return false;
+    CellLocker extraLocker { extra };
+    SharedCellLocker sourceLocker { cellToLock(source) };
+    std::optional<AssignmentSource> assignmentSource = assignmentSourceFor(source, { }, false);
+    if (!assignmentSource)
+        return false;
+    State& state = target.state();
+    DeferGC deferGC(vm);
+    AssignmentPlan& plan = *state.objects->caches->assignmentPlans.planFor(vm, &target, extra, *assignmentSource);
+    if (!plan.isUsable || plan.storesNameAfterSymbol)
+        return false;
+
+    // The run stores all or nothing: the extra properties, and then the fields in their order. A reader of the former waits for the lock,
+    // unless it finds their names in the structure of the target. So that tells of them last.
+    CompiledStructure* withNames = plan.targetAfter;
+    bool hidesNames = !plan.fieldStores.isEmpty() && withNames && withNames != target.structure();
+    SetForScope withoutNames(plan.targetAfter, hidesNames ? state.objects->structures.withExtraProperties(vm, target.compiledStructure(), nullptr) : withNames);
+    uint32_t orderWordBefore = target.orderWord();
+    FieldStoreRun run(vm, target, state, plan, extra);
+    run.setTargetIsShared();
+    if (!(plan.orderWordBeforeRun == orderWordBefore ? run.tryRunAsBefore(*assignmentSource) : run.tryRunListingOnce(*assignmentSource)))
+        return false;
+    WTF::storeStoreFence();
+    if (hidesNames && target.structure() == plan.targetAfter)
+        target.setVariantOfStructure(vm, withNames);
+    if (!target.hasOutOfLineKeyOrder()) {
+        plan.orderWordBeforeRun = orderWordBefore;
+        plan.orderWordAfterRun = target.orderWord();
+    }
+    didChangeOwnProperties(vm, target, VM::StructureChainIntegrityEvent::Add, nullptr);
+    return true;
 }
 
 bool tryAssignPropertiesOf(VM& vm, Object& target, JSObject* source)

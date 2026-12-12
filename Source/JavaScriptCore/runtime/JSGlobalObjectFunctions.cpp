@@ -41,6 +41,7 @@
 #include "LiteralParser.h"
 #include "ObjectConstructorInlines.h"
 #include "ParseInt.h"
+#include "ProxyObject.h"
 #include "SourceCharacters.h"
 #include "SourceProfiler.h"
 #include <stdio.h>
@@ -1007,6 +1008,8 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncCopyDataProperties, (JSGlobalObject* globalOb
         RETURN_IF_EXCEPTION(scope, { });
     }
 
+    CellLocker targetLocker { target };
+    SharedCellLocker sourceLocker { targetToLock(source) };
     auto sourceStructure = source->structure();
     if (canPerformFastPropertyEnumerationForCopyDataProperties(vm, source)) [[likely]] {
         auto* finalTarget = dynamicDowncast<JSFinalObject>(target);
@@ -1108,6 +1111,7 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncCloneObject, (JSGlobalObject* globalObject, C
         RETURN_IF_EXCEPTION(scope, { });
     }
 
+    SharedCellLocker threadLocker { targetToLock(source) };
     Structure* sourceStructure = source->structure();
     if (sourceStructure->canPerformFastPropertyEnumerationCommon()) [[likely]] {
         if (auto* cloned = tryCreateObjectViaCloning(vm, globalObject, source))

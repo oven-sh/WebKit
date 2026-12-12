@@ -29,6 +29,8 @@
 #include "AlignedMemoryAllocator.h"
 #include "AllocatingScope.h"
 #include "CagedAlignedMemoryAllocator.h"
+#include "CollectionPacer.h"
+#include "Collector.h"
 #include "CompleteSubspace.h"
 #include "FreeListInlines.h"
 #include "GCDeferralContext.h"
@@ -40,12 +42,21 @@
 #include "ResourceExhaustion.h"
 #include "StructureAlignedMemoryAllocator.h"
 #include "SuperSampler.h"
+#include "ThreadLocks.h"
 
 namespace JSC {
+
+struct LocalAllocator::Stamper {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Stamper);
+
+    LocalAllocator allocator;
+    uint64_t (*function)(VM&);
+};
 
 LocalAllocator::LocalAllocator(BlockDirectory* directory)
     : m_directory(directory)
     , m_freeList(directory->m_cellSize)
+    , m_stampsOrTestsCollections(Options::slowPathAllocsBetweenGCs())
 {
     Locker locker { directory->m_localAllocatorsLock };
     directory->m_localAllocators.append(this);
@@ -131,14 +142,36 @@ void LocalAllocator::stopAllocatingForGood()
     reset();
 }
 
+void LocalAllocator::stampCells(uint64_t (*function)(VM&))
+{
+    ASSERT(m_directory->m_blocks.isEmpty());
+    m_stamper = makeUnique<Stamper>(m_directory, function);
+    m_stampsOrTestsCollections = true;
+}
+
+NEVER_INLINE void* LocalAllocator::allocateStamped(JSC::Heap& heap, GCDeferralContext* deferralContext, AllocationFailureMode failureMode)
+{
+    uint64_t stamp = m_stamper->function(heap.vm());
+    void* cell = m_stamper->allocator.allocate(heap, cellSize(), deferralContext, failureMode);
+    if (cell)
+        IsoSubspace::stampOf(cell, cellSize()).store(stamp, std::memory_order_relaxed);
+    return cell;
+}
+
 void* LocalAllocator::allocateSlowCase(JSC::Heap& heap, size_t cellSize, GCDeferralContext* deferralContext, AllocationFailureMode failureMode)
 {
     SuperSamplerScope superSamplerScope(false);
     ASSERT(heap.vm().currentThreadIsHoldingAPILock());
-    doTestCollectionsIfNeeded(heap, deferralContext);
+    if (m_stampsOrTestsCollections) [[unlikely]] {
+        if (m_stamper)
+            return allocateStamped(heap, deferralContext, failureMode);
+        doTestCollectionsIfNeeded(heap, deferralContext);
+    }
 
     ASSERT(!m_directory->markedSpace().isIterating());
     heap.didAllocate(m_freeList.originalSize());
+    if (CollectionPacer* pacer = heap.collector().pacer(); pacer && m_currentBlock && !heap.objectSpace().isMarking())
+        pacer->didFillBlock(*m_currentBlock, m_freeList.originalSize());
 
     didConsumeFreeList();
 
@@ -332,12 +365,13 @@ void* LocalAllocator::tryAllocateIn(MarkedBlock::Handle* block, size_t cellSize)
 
 void LocalAllocator::doTestCollectionsIfNeeded(JSC::Heap& heap, GCDeferralContext* deferralContext)
 {
-    if (!Options::slowPathAllocsBetweenGCs()) [[likely]]
+    // A synchronous collection would let go of them.
+    if (threadsEnabled() && ThreadLocks::holdsAny())
         return;
 
     static unsigned allocationCount = 0;
     if (!allocationCount) {
-        if (!heap.isDeferred()) {
+        if (!heap.isDeferred() && !ThreadLocks::holdsAny()) {
             if (deferralContext)
                 deferralContext->m_shouldGC = true;
             else

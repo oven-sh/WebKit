@@ -240,8 +240,10 @@ public:
 
     ~WeakMapImpl()
     {
-        if (hasOutOfLineBuffer())
+        if (hasOutOfLineBuffer()) {
+            destroyOutgrownBuffers();
             WeakMapBufferType::destroy(m_buffer);
+        }
     }
 
     // WeakMap operations must not cause GC. We model operations in DFG based on this guarantee.
@@ -251,6 +253,10 @@ public:
         requires std::same_as<T, WeakMapBucket<WeakMapBucketDataKeyValue>>
     ALWAYS_INLINE JSValue get(JSCell* key)
     {
+        if (threadsEnabled()) [[unlikely]] {
+            JSValue value = findWithThreads(key);
+            return value ? value : jsUndefined();
+        }
         AssertNoGC assertNoGC;
         if (WeakMapBucketType* bucket = findBucket(key))
             return bucket->value();
@@ -274,6 +280,7 @@ public:
 
     ALWAYS_INLINE std::pair<size_t, bool> findBucketIndex(JSCell* key, uint32_t hash)
     {
+        ASSERT(!threadsEnabled() || ThreadLocks::holds(ThreadLocks::wordOf(this)));
         return findBucketIndexAlreadyHashed(key, hash);
     }
 
@@ -286,8 +293,32 @@ public:
 
     ALWAYS_INLINE bool has(JSCell* key)
     {
+        if (threadsEnabled()) [[unlikely]]
+            return !!findWithThreads(key);
         AssertNoGC assertNoGC;
         return !!findBucket(key);
+    }
+
+    // The value, or the key of a set. Empty if it is absent. "Collections" in docs/Threads.md says why this needs no lock.
+    NEVER_INLINE JSValue findWithThreads(JSCell* key)
+    {
+        uint64_t version = WTF::atomicLoad<MemoryOrder::Acquire>(&m_version) & ~versionBitOfRehash;
+        uint32_t mask = WTF::atomicLoad<MemoryOrder::Acquire>(&m_capacity) - 1;
+        WeakMapBucketType* buckets = WTF::atomicLoad<MemoryOrder::Acquire>(&m_buffer)->buffer();
+        for (uint32_t index = jsWeakMapHash(key);; ++index) {
+            auto* words = std::bit_cast<EncodedJSValue*>(buckets + (index & mask));
+            EncodedJSValue found = WTF::atomicLoad<MemoryOrder::Acquire>(words);
+            EncodedJSValue value = isWeakMap() ? WTF::atomicLoad<MemoryOrder::Acquire>(words + 1) : found;
+            if (WTF::atomicLoad<MemoryOrder::Relaxed>(&m_version) != version) [[unlikely]]
+                break;
+            if (found == JSValue::encode(key))
+                return JSValue::decode(value);
+            if (!found)
+                return { };
+        }
+        SharedCellLocker threadLocker { this };
+        WeakMapBucketType* bucket = findBucket(key);
+        return !bucket ? JSValue() : isWeakMap() ? bucket->value() : JSValue(key);
     }
 
     ALWAYS_INLINE void add(VM&, JSCell* key, JSValue = JSValue());
@@ -296,6 +327,7 @@ public:
 
     ALWAYS_INLINE bool remove(JSCell* key)
     {
+        CellLocker threadLocker { this };
         AssertNoGC assertNoGC;
         WeakMapBucketType* bucket = findBucket(key);
         if (!bucket)
@@ -307,7 +339,7 @@ public:
         RELEASE_ASSERT(m_keyCount > 0);
         --m_keyCount;
 
-        if (shouldShrink())
+        if (shouldShrink() && !threadsEnabled())
             rehash();
 
         return true;
@@ -340,6 +372,12 @@ public:
         return OBJECT_OFFSETOF(WeakMapImpl<WeakMapBucketType>, m_deleteCount);
     }
 
+    static constexpr uint64_t versionBitOfRehash = 1;
+    static constexpr ptrdiff_t offsetOfVersion()
+    {
+        return OBJECT_OFFSETOF(WeakMapImpl<WeakMapBucketType>, m_version);
+    }
+
     static constexpr ptrdiff_t offsetOfInlineStorage()
     {
         return OBJECT_OFFSETOF(WeakMapImpl<WeakMapBucketType>, m_inlineStorage);
@@ -366,7 +404,13 @@ public:
     template<typename Visitor> static void visitOutputConstraints(JSCell*, Visitor&);
     void reconcileWeakReferencesAtGCEnd(VM&, CollectionScope);
 
+    // For LargeWeakMaps.
+    std::span<WeakMapBucketType> bucketsInPause() const { return { buffer(), m_capacity }; }
+    void didDeleteDeadBuckets(uint32_t count);
+
 private:
+    ALWAYS_INLINE void shrinkAndReportBufferAtGCEnd();
+
     template<typename Visitor>
     ALWAYS_INLINE static void visitOutputConstraintsForDataKeyValue(JSCell*, Visitor&);
 
@@ -416,6 +460,9 @@ private:
         return !bucket->isDeleted() && key == bucket->key();
     }
 
+    void addWithThreads(VM&, JSCell* key, JSValue, uint32_t hash);
+    ALWAYS_INLINE void addWithoutLocking(VM&, JSCell* key, JSValue, uint32_t hash);
+
     ALWAYS_INLINE void addInternal(VM& vm, JSCell* key, JSValue value, uint32_t hash)
     {
         ASSERT(m_buffer != emptyBuffer());
@@ -434,8 +481,9 @@ private:
         }
 
         auto* newEntry = buffer + index;
-        newEntry->setKey(vm, this, key);
         newEntry->setValue(vm, this, value);
+        publicationFence();
+        newEntry->setKey(vm, this, key);
         ++m_keyCount;
     }
 
@@ -459,6 +507,22 @@ private:
 
     enum class RehashMode { Normal, RemoveBatching };
     void rehash(RehashMode = RehashMode::Normal);
+    void rehashWithThreads(uint32_t capacity, RehashMode);
+
+    // With threads, a buffer outside the cell ends with this. Readers may be in the one it has replaced until the next pause.
+    struct OutgrownBuffer {
+        WeakMapBufferType* buffer { nullptr };
+        uint32_t capacity { 0 };
+    };
+    static OutgrownBuffer& outgrownBy(WeakMapBufferType* buffer, uint32_t capacity) { return *std::bit_cast<OutgrownBuffer*>(buffer->buffer() + capacity); }
+
+    void destroyOutgrownBuffers()
+    {
+        if (!threadsEnabled() || !hasOutOfLineBuffer()) [[likely]]
+            return;
+        for (OutgrownBuffer next = std::exchange(outgrownBy(m_buffer, m_capacity), { }); next.buffer;)
+            WeakMapBufferType::destroy(std::exchange(next, outgrownBy(next.buffer, next.capacity)).buffer);
+    }
 
     ALWAYS_INLINE void checkConsistency() const
     {
@@ -513,6 +577,8 @@ private:
     uint32_t m_deleteCount { 0 };
     // The capacity of the buffer outside the cell that the heap's count of extra memory holds. JIT-inlined allocation leaves it uninitialized: the first buffer sets it.
     uint32_t m_capacityCountedByHeap { 0 };
+    // With threads only. It changes before and after entries move.
+    uint64_t m_version { 0 };
     // Left uninitialized: JIT-inlined allocation does not run the constructor, and the storage is
     // only read once makeAndSetNewBuffer() has cleared it and pointed m_buffer at it.
     alignas(WeakMapBucketType) std::byte m_inlineStorage[initialCapacity * sizeof(WeakMapBucketType)];

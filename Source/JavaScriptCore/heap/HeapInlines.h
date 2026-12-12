@@ -47,7 +47,8 @@ ALWAYS_INLINE JSC::Heap* Heap::heap(const HeapCell* cell)
 {
     if (!cell)
         return nullptr;
-    return cell->heap();
+    // The one to report to and to allocate from. With useJSThreads the cell can be in another.
+    return &cell->vm().heap;
 }
 
 inline JSC::Heap* Heap::heap(const JSValue v)
@@ -62,7 +63,7 @@ ALWAYS_INLINE bool Heap::isMarked(const void* rawCell)
     ASSERT(!m_collector->isMarkingForGCVerifier());
     HeapCell* cell = std::bit_cast<HeapCell*>(rawCell);
     // The marking version must come from the cell's own heap's object space.
-    ASSERT(cell->heap() == this);
+    ASSERT(isCollectedWith(cell->heap()));
     if (cell->isPreciseAllocation())
         return cell->preciseAllocation().isMarked();
     MarkedBlock& block = cell->markedBlock();
@@ -137,7 +138,7 @@ inline void Heap::mutatorFence()
         return;
     }
 
-    if (mutatorShouldBeFenced()) [[unlikely]]
+    if (mutatorShouldBeFenced() || threadsEnabled()) [[unlikely]]
         WTF::storeStoreFence();
 }
 
@@ -153,6 +154,8 @@ template<typename Functor> inline void Heap::forEachCodeBlockIgnoringJITPlans(co
 
 template<typename Functor> inline void Heap::forEachProtectedCell(NOESCAPE const Functor& functor)
 {
+    SharedStateLocker locker { m_threadLock };
+    SharedStateLocker strongSetLocker { m_strongSet.threadLock() };
     for (auto& pair : m_protectedValues)
         functor(pair.key);
     m_strongSet.forEachStrongHandle(functor, m_protectedValues);
@@ -224,6 +227,9 @@ inline void Heap::decrementDeferralDepthAndGCIfNeeded()
 
 inline void Heap::acquireAccess()
 {
+    if (threadsEnabled()) [[unlikely]]
+        return acquireAccessInGroup();
+
     if constexpr (validateDFGDoesGC)
         vm().verifyCanGC();
 
@@ -236,6 +242,9 @@ inline void Heap::acquireAccess()
 
 inline void Heap::releaseAccess()
 {
+    if (threadsEnabled()) [[unlikely]]
+        return releaseAccessInGroup();
+
     assertIsAccessHolder();
     noteAccessReleased();
     if (m_worldState.compareExchangeWeak(hasAccessBit, 0))
@@ -274,7 +283,7 @@ inline void Heap::stopIfNecessary()
         vm().verifyCanGC();
 
     ASSERT(m_mutatorHadAccessSinceLastStop);
-    if (mayNeedToStop())
+    if (mayNeedToStop() || threadsEnabled())
         stopIfNecessarySlow();
 }
 

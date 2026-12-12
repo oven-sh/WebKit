@@ -12,6 +12,7 @@
 #include "AOTSavedCodeAddresses.h"
 #include "AOTStubFrames.h"
 #include "AOTStubsExceptions.h"
+#include "AOTStubsSharedArrays.h"
 #include "Butterfly.h"
 #include "CallFrame.h"
 #include "Interpreter.h"
@@ -124,7 +125,7 @@ static void branchIfNotCompiledCallee(StubAssembler& jit, GPRReg scratch, JumpLi
 
 void generateConstructWithArray(StubAssembler& jit)
 {
-    const ConstructSyntax syntax = static_cast<ConstructSyntax>(jit.key().form());
+    const ConstructSyntax syntax = static_cast<ConstructSyntax>(jit.key().form() & ~formBitOfSharedList);
     const CallRegisters registers = CallRegisters::allocate(jit);
     const GPRReg newTarget = jit.operand(1);
     const GPRReg list = jit.clobberOperand(2);
@@ -138,6 +139,8 @@ void generateConstructWithArray(StubAssembler& jit)
     JumpList genericPath;
 
     jit.move(list, preservedList);
+    const LockOfOperand lock = LockOfOperand::toReadIf(jit.key().form() & formBitOfSharedList, preservedList);
+    JumpList isInUse = lock.take(jit, mode, storage);
     jit.load8(Address(list, JSCell::indexingTypeAndMiscOffset()), mode);
     genericPath.append(branchIfNotPristine(jit, list));
     jit.loadPtr(Address(list, JSObject::butterflyOffset()), storage);
@@ -174,11 +177,14 @@ void generateConstructWithArray(StubAssembler& jit)
         jit.move(TrustedImm64(JSValue::ValueUndefined), argumentGPR(i));
     }
     didLoadRegisters.link(&jit);
+    lock.release(jit, storage);
     jit.add32(TrustedImm32(1), countGPR);
     jit.move(TrustedImm64(JSValue::ValueUndefined), jit.clobberRegister(thisGPR));
     jit.jumpToStub(constructValue(syntax));
 
     genericPath.link(&jit);
+    lock.release(jit, storage);
+    isInUse.link(&jit);
     jit.move(calleeGPR, storage);
     const Entry operation = syntax == ConstructSyntax::SuperCall ? Entry::operationAOTSuperConstructList : Entry::operationAOTConstructWithArray;
     jit.callOperationAndReturn(operation, { .secondArgumentIn = storage, .thirdArgumentIn = newTarget, .fourthArgumentIn = preservedList });
@@ -290,7 +296,7 @@ void generateCallWithList(StubAssembler& jit)
 
 void generateCallWithArray(StubAssembler& jit)
 {
-    jit.setCallPosition(static_cast<CallPosition>(jit.key().form()));
+    jit.setCallPosition(static_cast<CallPosition>(jit.key().form() & ~formBitOfSharedList));
     const CallRegisters registers = CallRegisters::allocate(jit);
     const GPRReg list = jit.clobberOperand(0);
     const GPRReg mode = jit.allocateScratch(StubRegister::A1);
@@ -317,6 +323,9 @@ void generateCallWithArray(StubAssembler& jit)
     };
 
     jit.move(list, preservedList);
+    const bool isShared = jit.key().form() & formBitOfSharedList;
+    const LockOfOperand lock = LockOfOperand::toReadIf(isShared, preservedList);
+    JumpList isInUse = lock.take(jit, mode, storage);
     jit.load8(Address(list, JSCell::indexingTypeAndMiscOffset()), mode);
     isReadByOperation.append(branchIfNotPristine(jit, list));
     jit.loadPtr(Address(list, JSObject::butterflyOffset()), storage);
@@ -337,6 +346,7 @@ void generateCallWithArray(StubAssembler& jit)
         isPastLength[i].append(jit.branch32(CCallHelpers::BelowOrEqual, countGPR, TrustedImm32(i)));
         loadElement(Address(storage, i * sizeof(EncodedJSValue)), false, argumentGPR(i));
     }
+    lock.release(jit, storage);
     jit.jumpToStub(callValueWithCount(jit.callPosition()));
 
     hasDoubleShape.link(&jit);
@@ -344,21 +354,24 @@ void generateCallWithArray(StubAssembler& jit)
         isPastLength[i].append(jit.branch32(CCallHelpers::BelowOrEqual, countGPR, TrustedImm32(i)));
         loadElement(Address(storage, i * sizeof(double)), true, argumentGPR(i));
     }
+    lock.release(jit, storage);
     jit.jumpToStub(callValueWithCount(jit.callPosition()));
 
     for (unsigned i = 0; i < numberOfArgumentGPRs; ++i) {
         isPastLength[i].link(&jit);
         jit.move(TrustedImm64(JSValue::ValueUndefined), argumentGPR(i));
     }
+    lock.release(jit, storage);
     jit.jumpToStub(callValueWithCount(jit.callPosition()));
 
-    auto copyToListFrameAndCall = [&](bool holdsDoubles) {
+    JumpList doesNotFitWithoutLock;
+    auto copyToListFrameAndCall = [&](bool holdsDoubles, bool hasLock) {
         const GPRReg frameList = preservedList;
         const GPRReg index = mode;
         emitDropArgumentListFrames(jit, element);
         emitAlignedSizeOfWords(jit, countGPR, 0, index);
         jit.subPtr(sp, index, element);
-        doesNotFitOnStack.append(jit.branchPtr(CCallHelpers::Below, element, softStackLimit()));
+        (hasLock ? doesNotFitOnStack : doesNotFitWithoutLock).append(jit.branchPtr(CCallHelpers::Below, element, softStackLimit()));
         jit.emitFunctionPrologue();
         jit.subPtr(sp, index, frameList);
         jit.move(frameList, sp);
@@ -368,6 +381,7 @@ void generateCallWithArray(StubAssembler& jit)
         loadElement(BaseIndex(storage, index, CCallHelpers::TimesEight), holdsDoubles, element);
         jit.store64(element, BaseIndex(frameList, index, CCallHelpers::TimesEight));
         jit.branchTest32(CCallHelpers::NonZero, index).linkTo(copyPrevious, &jit);
+        LockOfOperand::toReadIf(hasLock, list).release(jit, storage);
         emitPopArgumentRegisters(jit, frameList);
         emitCallValueFromArgumentListFrame(jit);
     };
@@ -379,9 +393,9 @@ void generateCallWithArray(StubAssembler& jit)
     Jump longListIsContiguous = jit.branch32(CCallHelpers::Equal, mode, TrustedImm32(ContiguousShape));
     isReadByOperation.append(jit.branch32(CCallHelpers::NotEqual, mode, TrustedImm32(Int32Shape)));
     longListIsContiguous.link(&jit);
-    copyToListFrameAndCall(false);
+    copyToListFrameAndCall(false, isShared);
     longListHoldsDoubles.link(&jit);
-    copyToListFrameAndCall(true);
+    copyToListFrameAndCall(true, isShared);
 
     isLong.link(&jit);
     JumpList isEngineCallee;
@@ -393,12 +407,15 @@ void generateCallWithArray(StubAssembler& jit)
     for (StubFrameKind kind : { StubFrameKind::Adapter, StubFrameKind::ArgumentList })
         emitBranchOnCallerReturnAddress(jit, CCallHelpers::Equal, kind, element).linkTo(usesListFrame, &jit);
     ASSERT(noOverlap(operationArgumentGPR(1), operationArgumentGPR(2), operationArgumentGPR(3), calleeGPR, thisGPR, preservedList));
+    lock.release(jit, storage);
     jit.move(calleeGPR, operationArgumentGPR(1));
     jit.move(thisGPR, operationArgumentGPR(2));
     jit.move(preservedList, operationArgumentGPR(3));
     jit.callOperationAndReturn(Entry::operationAOTApply, { });
 
     isReadByOperation.link(&jit);
+    lock.release(jit, storage);
+    isInUse.link(&jit);
     emitDropArgumentListFrames(jit, element);
     jit.emitFunctionPrologue();
     jit.preserving({ thisGPR, calleeGPR }, [&] {
@@ -411,21 +428,33 @@ void generateCallWithArray(StubAssembler& jit)
     Jump hasThrown = jit.branchTestPtr(CCallHelpers::Zero, storage);
     jit.addPtr(TrustedImm32(static_cast<int32_t>(JSCellButterfly::offsetOfData())), storage);
     jit.load32(Address(storage, Butterfly::offsetOfPublicLength()), countGPR);
-    jit.branch32(CCallHelpers::BelowOrEqual, countGPR, TrustedImm32(numberOfArgumentGPRs)).linkTo(fitsInArgumentRegisters, &jit);
-    jit.move(TrustedImm32(ContiguousShape), mode);
-    jit.jump().linkTo(usesListFrame, &jit);
+    if (isShared) {
+        // The code above would let go of the lock again.
+        Jump needsListFrame = jit.branch32(CCallHelpers::Above, countGPR, TrustedImm32(numberOfArgumentGPRs));
+        emitLoadArgumentRegistersFromList(jit, { countGPR, storage });
+        jit.jumpToStub(callValueWithCount(jit.callPosition()));
+        needsListFrame.link(&jit);
+        copyToListFrameAndCall(false, false);
+    } else {
+        jit.branch32(CCallHelpers::BelowOrEqual, countGPR, TrustedImm32(numberOfArgumentGPRs)).linkTo(fitsInArgumentRegisters, &jit);
+        jit.move(TrustedImm32(ContiguousShape), mode);
+        jit.jump().linkTo(usesListFrame, &jit);
+    }
 
     hasThrown.link(&jit);
     jit.jumpToExceptionHandler();
 
     doesNotFitOnStack.link(&jit);
+    lock.release(jit, storage);
+    doesNotFitWithoutLock.link(&jit);
     emitThrowStackOverflow(jit);
 }
 
 void generateCallWithWordsAndArray(StubAssembler& jit)
 {
     const unsigned numberOfWords = jit.key().count();
-    jit.setCallPosition(static_cast<CallPosition>(jit.key().form()));
+    const bool isShared = jit.key().form() & formBitOfSharedList;
+    jit.setCallPosition(static_cast<CallPosition>(jit.key().form() & ~formBitOfSharedList));
     const CallRegisters registers = CallRegisters::allocate(jit);
     const GPRReg list = registers.word;
     const GPRReg storage = registers.scratch;
@@ -465,6 +494,8 @@ void generateCallWithWordsAndArray(StubAssembler& jit)
     };
 
     jit.move(countGPR, list);
+    const LockOfOperand lock = LockOfOperand::toReadIf(isShared, list);
+    JumpList isInUse = lock.take(jit, mode, storage);
     jit.load8(Address(list, JSCell::indexingTypeAndMiscOffset()), mode);
     jit.loadPtr(Address(list, JSObject::butterflyOffset()), storage);
     jit.load32(Address(storage, Butterfly::offsetOfPublicLength()), jit.clobberRegister(countGPR));
@@ -483,22 +514,27 @@ void generateCallWithWordsAndArray(StubAssembler& jit)
         jit.move(TrustedImm64(JSValue::ValueUndefined), argumentGPR(i));
     }
     hasArguments.link(&jit);
+    lock.release(jit, storage);
     jit.add32(TrustedImm32(numberOfWords), countGPR);
     jit.jumpToStub(callValueWithCount(jit.callPosition()));
 
     auto copyToListFrameAndCall = [&](bool holdsDoubles) {
-        const GPRReg frameList = list;
+        // The list keeps its register for as long as it is locked.
+        const GPRReg frameList = isShared ? sp : list;
+        const GPRReg temporary = isShared ? mode : list;
         const GPRReg index = mode;
         const GPRReg element = argumentGPR(0);
         slowPath.append(jit.branch32(CCallHelpers::Above, countGPR, TrustedImm32(maxListLengthCopiedTwice)));
-        emitDropArgumentListFrames(jit, frameList);
+        emitDropArgumentListFrames(jit, temporary);
         jit.add32(TrustedImm32(numberOfWords), countGPR);
         emitAlignedSizeOfWords(jit, countGPR, 0, index);
-        jit.subPtr(sp, index, frameList);
-        doesNotFitOnStack.append(jit.branchPtr(CCallHelpers::Below, frameList, softStackLimit()));
+        jit.subPtr(sp, index, temporary);
+        doesNotFitOnStack.append(jit.branchPtr(CCallHelpers::Below, temporary, softStackLimit()));
         jit.emitFunctionPrologue();
-        jit.subPtr(sp, index, frameList);
-        jit.move(frameList, sp);
+        if (isShared)
+            emitAlignedSizeOfWords(jit, countGPR, 0, index);
+        jit.subPtr(sp, index, temporary);
+        jit.move(temporary, sp);
         for (unsigned i = 0; i < numberOfWords; ++i)
             jit.store64(argumentGPR(i), Address(frameList, i * sizeof(Register)));
         jit.sub32(countGPR, TrustedImm32(numberOfWords), index);
@@ -507,6 +543,7 @@ void generateCallWithWordsAndArray(StubAssembler& jit)
         loadElement(BaseIndex(storage, index, CCallHelpers::TimesEight), holdsDoubles, element);
         jit.store64(element, BaseIndex(frameList, index, CCallHelpers::TimesEight, numberOfWords * sizeof(Register)));
         jit.branchTest32(CCallHelpers::NonZero, index).linkTo(copyPrevious, &jit);
+        lock.release(jit, storage);
         emitPopArgumentRegisters(jit, frameList);
         emitCallValueFromArgumentListFrame(jit);
     };
@@ -516,9 +553,12 @@ void generateCallWithWordsAndArray(StubAssembler& jit)
     copyToListFrameAndCall(true);
 
     doesNotFitOnStack.link(&jit);
+    lock.release(jit, storage);
     emitThrowStackOverflow(jit);
 
     slowPath.link(&jit);
+    lock.release(jit, storage);
+    isInUse.link(&jit);
     emitDropArgumentListFrames(jit, storage);
     jit.emitFunctionPrologue();
     jit.subPtr(TrustedImm32(sizeOfSpilledArgumentRegisters), sp);
@@ -536,7 +576,7 @@ void generateCallWithWordsAndArray(StubAssembler& jit)
     jit.emitFunctionEpilogue();
     Jump hasThrown = jit.branchTestPtr(CCallHelpers::Zero, storage);
     jit.move(storage, argumentGPR(0));
-    jit.jumpToStub(callWithArray(jit.callPosition()));
+    jit.jumpToStub(callWithArray(jit.callPosition(), isShared));
 
     hasThrown.link(&jit);
     jit.jumpToExceptionHandler();

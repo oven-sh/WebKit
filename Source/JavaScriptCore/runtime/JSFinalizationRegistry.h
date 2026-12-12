@@ -66,6 +66,7 @@ public:
     static Structure* createStructure(VM&, JSGlobalObject*, JSValue prototype);
 
     void runFinalizationCleanup(JSGlobalObject*);
+    void runCleanupAsTaskOfThread(VM&);
 
     DECLARE_EXPORT_INFO;
 
@@ -121,6 +122,8 @@ private:
     LiveRegistrations m_noUnregistrationLive;
     DeadRegistrations m_noUnregistrationDead;
     bool m_hasAlreadyScheduledWork { false };
+    // The callback runs on the Thread that made the registry, and on the main thread, whose ID is zero, once that has ended.
+    uint32_t m_threadID { 0 };
 };
 
 } // namespace JSC

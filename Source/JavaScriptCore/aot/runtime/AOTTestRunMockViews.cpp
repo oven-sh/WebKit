@@ -27,11 +27,11 @@ JSValue Modules::handedOnInPlaceOfNamespace(const ModuleExportData& moduleExport
     LoadedModule* reexportedModule = loadedIfExists(moduleExport.targetModule());
     if (!reexportedModule)
         return { };
-    if (!m_moduleReadBeforeItsPatch || !reexportedModule->mocksThatReplaceNamespace.contains(*m_moduleReadBeforeItsPatch)) [[likely]]
+    if (!ofThread().moduleReadBeforeItsPatch || !reexportedModule->mocksThatReplaceNamespace.contains(*ofThread().moduleReadBeforeItsPatch)) [[likely]]
         return reexportedModule->handedOnInPlaceOfNamespace.get();
     JSValue earlier;
     for (ModuleID mocked : reexportedModule->mocksThatReplaceNamespace) {
-        if (mocked == *m_moduleReadBeforeItsPatch)
+        if (mocked == *ofThread().moduleReadBeforeItsPatch)
             break;
         earlier = storedValue(m_instance.globalObject, reexportedModule->handedOnByMocks, Identifier::from(*m_instance.vm, mocked.index()));
     }
@@ -152,7 +152,7 @@ auto Modules::momentsAtWhichSomeModuleMayLook(uint32_t since) const -> Vector<Mo
         take(anew.moment);
     for (uint32_t moment : m_momentsLinkedInRefusedLoads.values())
         take(moment);
-    for (const LinksBeforeLoad* before = m_linksBeforeLoadInFlight; before; before = before->outer)
+    for (const LinksBeforeLoad* before = ofThread().linksBeforeLoadInFlight; before; before = before->outer)
         takeWhatMayComeBack(*before);
     for (const LinksOfLoadThatMayFail& links : m_linksOfLoadsThatMayFail)
         takeWhatMayComeBack(links.before);
@@ -476,14 +476,14 @@ bool Modules::hasRemovedMockInUseFor(ModuleID module) const
 
 std::optional<bool> Modules::endedMockHasNameAsSeenBy(ModuleID mocked, ModuleID holder, const Identifier& name)
 {
-    if (!m_collectionOfNamesBehindStars) [[likely]]
+    if (!ofThread().collectionOfNamesBehindStars) [[likely]]
         return std::nullopt;
     JSObject* ended = endedMockSeenBy(mocked, holder);
     if (!ended)
         return std::nullopt;
     VM& vm = *m_instance.vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
-    auto& taken = m_collectionOfNamesBehindStars->namesOfEndedMocks;
+    auto& taken = ofThread().collectionOfNamesBehindStars->namesOfEndedMocks;
     size_t index = taken.findIf([&](const auto& each) { return each.first == ended; });
     if (index == notFound) {
         PropertyNameArrayBuilder names(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
@@ -552,9 +552,9 @@ void Modules::noteLoadedAnew(ModuleID module, ModuleID root)
     if (isEvicted(module))
         return;
     VMState& state = m_instance.vm->aotState();
-    if (m_linksBeforeLoadInFlight) {
+    if (ofThread().linksBeforeLoadInFlight) {
         auto before = m_momentsLoadedAnew.find(module);
-        m_linksBeforeLoadInFlight->moments.append({ module, before == m_momentsLoadedAnew.end() ? std::nullopt : std::optional(before->value) });
+        ofThread().linksBeforeLoadInFlight->moments.append({ module, before == m_momentsLoadedAnew.end() ? std::nullopt : std::optional(before->value) });
     }
     auto refused = m_momentsLinkedInRefusedLoads.find(module);
     if (auto earlier = m_momentsLoadedAnew.find(module); earlier != m_momentsLoadedAnew.end()) {
@@ -716,7 +716,7 @@ void Modules::linkAnewWhoeverReadsEndedMockBelow(ModuleID root)
     while (!work.isEmpty()) {
         ModuleID module = work.takeLast();
         bool isLoaded = status(module) > ModuleStatus::Linked && !m_loadedInPreload.get(module.index());
-        bool loaderGoesBelow = !isLoaded || m_linksBeforeLoadInFlight->modulesReleasedByLoader.get(module.index());
+        bool loaderGoesBelow = !isLoaded || ofThread().linksBeforeLoadInFlight->modulesReleasedByLoader.get(module.index());
         for (const ModuleRequestData& request : m_table.imports(module)) {
             ModuleID target = moduleLoadedBy(request);
             ModuleID mocked = m_table.moduleBehindFacade(target).value_or(target);

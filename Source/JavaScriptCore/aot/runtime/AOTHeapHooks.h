@@ -31,7 +31,11 @@ struct Instance;
 
 namespace HeapHooks {
 
+// Does the part of the next finalize() that only zeroes memory of the VM, which several VMs can do at the same time.
+void zeroCachesBeforeFinalize(VM&, CollectionScope);
 void finalize(VM&, CollectionScope);
+// Whether finalize() can run beside that of other threads, once the root's has. If so, that is still true afterwards.
+bool canFinalizeInParallel(VM&);
 void willWorkOnThisThread(VM&);
 void didChangeBarrierThreshold(VM&, unsigned threshold, bool mutatorShouldBeFenced);
 void willAnalyzeHeap(VM&);

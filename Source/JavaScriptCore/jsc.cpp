@@ -84,6 +84,7 @@
 #include "StructuredCloneTags.h"
 #include "SuperSampler.h"
 #include "TestRunnerUtils.h"
+#include "ThreadScheduler.h"
 #include "TopExceptionScope.h"
 #include "TypedArrayInlines.h"
 #include "VMInlines.h"
@@ -293,8 +294,8 @@ namespace {
     exitProcess(status);
 }
 
-static unsigned asyncTestPasses { 0 };
-static unsigned asyncTestExpectedPasses { 0 };
+static std::atomic<unsigned> asyncTestPasses { 0 };
+static std::atomic<unsigned> asyncTestExpectedPasses { 0 };
 static bool didCheckUncaughtException { false };
 
 }
@@ -324,6 +325,8 @@ public:
     // dequeue claims it separately.
     void bindToCurrentThread();
     static Worker& current();
+    // What `new Thread` starts is no Worker.
+    static bool currentIsMain() { return *currentWorker() && current().isMain(); }
 
 private:
     static ThreadSpecific<Worker*>& currentWorker();
@@ -331,6 +334,19 @@ private:
     Workers& m_workers;
     Deque<RefPtr<Message>> m_messages;
     const bool m_isMain;
+};
+
+// The threads that an agent starts are part of that agent.
+class AgentThreadClient final : public ThreadScheduler::Client {
+public:
+    void runNativeThread(const ScopedLambda<void()>& body) final
+    {
+        m_worker.bindToCurrentThread();
+        body();
+    }
+
+private:
+    Worker& m_worker { Worker::current() };
 };
 
 class Workers {
@@ -1573,7 +1589,7 @@ private:
         // is possible the main thread terminates the process while a worker is writing its
         // bytecode cache, which results in intermittent test failures. As $.agent.start is only
         // a rarely used testing facility, we simply do not cache bytecode on these threads.
-        , m_cacheEnabled(Worker::current().isMain() && !!Options::diskCachePath())
+        , m_cacheEnabled(Worker::currentIsMain() && !!Options::diskCachePath())
     {
     }
 
@@ -1784,6 +1800,8 @@ static EncodedJSValue printInternal(JSGlobalObject* globalObject, CallFrame* cal
         }
     }
 
+    static constinit SharedStateLock lineLock;
+    SharedStateLocker threadLocker { lineLock };
     for (unsigned i = 0; i < callFrame->argumentCount(); ++i) {
         if (i)
             if (EOF == fputc(' ', out))
@@ -2250,6 +2268,7 @@ JSC_DEFINE_HOST_FUNCTION(functionSleepSeconds, (JSGlobalObject* globalObject, Ca
     if (callFrame->argumentCount() >= 1) {
         Seconds seconds = Seconds(callFrame->argument(0).toNumber(globalObject));
         RETURN_IF_EXCEPTION(scope, encodedJSValue());
+        BlockingScope blocking;
         sleep(seconds);
     }
     
@@ -2954,6 +2973,12 @@ JSC_DEFINE_HOST_FUNCTION(functionOpenFile, (JSGlobalObject* globalObject, CallFr
     RELEASE_AND_RETURN(scope, JSValue::encode(JSFileDescriptor::create(vm, globalObject, WTF::move(descriptor))));
 }
 
+static int waitForCharacter(FILE* file)
+{
+    BlockingScope blocking;
+    return getc(file);
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionReadline, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     Vector<Latin1Character, 256> line;
@@ -2963,7 +2988,7 @@ JSC_DEFINE_HOST_FUNCTION(functionReadline, (JSGlobalObject* globalObject, CallFr
     if (auto* file = dynamicDowncast<JSFileDescriptor>(callFrame->argument(0)))
         descriptor = file->descriptor();
 
-    while ((c = getc(descriptor)) != EOF) {
+    while ((c = waitForCharacter(descriptor)) != EOF) {
         // FIXME: Should we also break on \r? 
         if (c == '\n')
             break;
@@ -3456,6 +3481,7 @@ JSC_DEFINE_HOST_FUNCTION(functionDollarAgentSleep, (JSGlobalObject* globalObject
     if (callFrame->argumentCount() >= 1) {
         Seconds seconds = Seconds::fromMilliseconds(callFrame->argument(0).toNumber(globalObject));
         RETURN_IF_EXCEPTION(scope, encodedJSValue());
+        BlockingScope blocking;
         sleep(seconds);
     }
     return JSValue::encode(jsUndefined());
@@ -3966,8 +3992,10 @@ JSC_DEFINE_HOST_FUNCTION(functionEnsureArrayStorage, (JSGlobalObject* globalObje
 {
     VM& vm = globalObject->vm();
     for (unsigned i = 0; i < callFrame->argumentCount(); ++i) {
-        if (auto* object = dynamicDowncast<JSObjectWithButterfly>(callFrame->argument(i)))
+        if (auto* object = dynamicDowncast<JSObjectWithButterfly>(callFrame->argument(i))) {
+            CellLocker threadLocker { object };
             object->ensureArrayStorage(vm);
+        }
     }
     return JSValue::encode(jsUndefined());
 }
@@ -4270,7 +4298,7 @@ static void startTimeoutTimer(Seconds duration)
     Thread::create("jsc Timeout Thread"_s, [=] () {
         sleep(duration);
         VM* foundVM = VMManager::findMatchingVM([&] (VM& vm) {
-            return &vm != s_vm;
+            return &vm != s_vm && !vm.isThreadVM();
         });
         if (foundVM)
             foundVM->notifyNeedShellTimeoutCheck();
@@ -4689,7 +4717,10 @@ static void runInteractive(GlobalObject* globalObject)
         String source;
         do {
             error = ParserError();
-            auto line = adoptSystemMalloc(readline(source.isEmpty() ? interactivePrompt : "... "));
+            auto line = [&] {
+                BlockingScope blocking;
+                return adoptSystemMalloc(readline(source.isEmpty() ? interactivePrompt : "... "));
+            }();
             shouldQuit = !line;
             if (!line)
                 break;
@@ -4712,7 +4743,7 @@ static void runInteractive(GlobalObject* globalObject)
         printf("%s", interactivePrompt);
         Vector<char, 256> line;
         int c;
-        while ((c = getchar()) != EOF) {
+        while ((c = waitForCharacter(stdin)) != EOF) {
             // FIXME: Should we also break on \r? 
             if (c == '\n')
                 break;
@@ -5155,6 +5186,8 @@ int runJSC(const CommandLine& options, bool isWorker, UniqueRef<Worker>&& worker
     VM& vm = VM::create(HeapType::Large).leakRef();
     if (!isWorker && options.m_canBlockIsFalse)
         vm.m_typedArrayController = adoptRef(new JSC::SimpleTypedArrayController(false));
+    if (VMGroup* group = vm.group())
+        group->scheduler().setClient(makeUnique<AgentThreadClient>());
 
     int result;
     bool success;
@@ -5208,9 +5241,17 @@ int runJSC(const CommandLine& options, bool isWorker, UniqueRef<Worker>&& worker
             {
                 JSLockHolder locker(vm);
 
+                if (VMGroup* group = vm.group(); group && group->hasThreads() && !group->scheduler().waitUntilNoThreadRuns())
+                    success &= options.m_treatWatchdogExceptionAsSuccess;
+
                 if (!options.m_reprl && options.m_interactive && success)
                     runInteractive(globalObject);
             }
+        }
+
+        if (VMGroup* group = vm.group(); group && group->hasThreads()) {
+            JSLockHolder locker(vm);
+            group->scheduler().shutDownThreads();
         }
 
         result = success && (asyncTestExpectedPasses == asyncTestPasses) ? 0 : 3;
@@ -5218,7 +5259,7 @@ int runJSC(const CommandLine& options, bool isWorker, UniqueRef<Worker>&& worker
         if (options.m_exitCode) {
             printf("jsc exiting %d", result);
             if (asyncTestExpectedPasses != asyncTestPasses)
-                printf(" because expected: %d async test passes but got: %d async test passes", asyncTestExpectedPasses, asyncTestPasses);
+                printf(" because expected: %d async test passes but got: %d async test passes", asyncTestExpectedPasses.load(), asyncTestPasses.load());
             printf("\n");
         }
 

@@ -11,6 +11,7 @@
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/JSCell.h>
 #include <JavaScriptCore/PropertyName.h>
+#include <JavaScriptCore/ThreadLocks.h>
 #include <array>
 #include <span>
 #include <wtf/IterationStatus.h>
@@ -31,6 +32,7 @@ namespace AOT {
 
 class Object;
 struct CachedPropertyList;
+struct State;
 
 bool definePropertiesInOrder(VM&, Object& target, std::span<UniquedStringImpl*> names, std::span<const EncodedJSValue> values);
 bool storePropertiesInOrder(VM&, Object& target, std::span<UniquedStringImpl*> names, std::span<const EncodedJSValue> values);
@@ -78,8 +80,18 @@ JS_EXPORT_PRIVATE bool hasOwnEnumerableProperty(JSGlobalObject*, JSObject* compi
 JSCellButterfly* tryGetCachedOwnKeys(VM&, JSObject*, Filter);
 bool keepsSymbolsInExtraProperties(JSObject*, JSObject*& extraProperties);
 Presence hasOwnProperty(JSObject*, UniquedStringImpl*);
+
+// With threads. Finds data properties, and takes no lock but that of a dictionary. The value is empty if it cannot tell.
+struct SharedLookup {
+    JSValue value;
+    Presence presence { Presence::Unknown };
+};
+enum class Prototypes : bool { Skip, Search };
+SharedLookup lookUpInSharedObject(State& ofCurrentThread, JSObject*, UniquedStringImpl*, Prototypes);
+
 const CachedPropertyList* tryGetOwnPropertyList(VM&, JSObject* compiledObject, JSObject*& extraProperties);
-Presence hasPropertyOnChain(Structure*, UniquedStringImpl*);
+// What the caller notes on the structure while it keeps the locker is taken back when the chain changes.
+Presence hasPropertyOnChain(Structure*, UniquedStringImpl*, std::optional<SharedStateLocker>&);
 bool ensureExtraPropertiesStructure(VM&, JSObject*);
 JS_EXPORT_PRIVATE bool structureGuaranteesAbsence(Structure*, UniquedStringImpl*);
 JS_EXPORT_PRIVATE bool appendDifferingValues(JSObject*, JSObject*, IdenticalValues, MarkedArgumentBuffer&);
@@ -105,6 +117,7 @@ void setIntegrity(VM&, JSObject*, Integrity);
 bool tryFreezeFields(VM&, JSObject*);
 Presence testIntegrity(JSObject*, Integrity);
 bool tryAssign(VM&, JSObject* compiledTarget, JSObject* source);
+bool tryAssignToUnpublished(VM&, JSObject* compiledTarget, JSObject* source);
 bool tryAssignCallingGetters(JSGlobalObject*, JSObject* target, JSObject* source);
 bool tryAssignThroughCaches(JSGlobalObject*, JSObject* target, JSObject* source);
 bool wouldPerformFastPut(VM&, JSObject* target);

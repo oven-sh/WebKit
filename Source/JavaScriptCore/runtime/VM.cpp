@@ -68,7 +68,9 @@
 #include "Heap.h"
 #include "HeapIterationScope.h"
 #include "HeapProfiler.h"
+#include "HelpingThreads.h"
 #include "IncrementalSweeper.h"
+#include "InternalFieldTuple.h"
 #include "Interpreter.h"
 #include "IntlCache.h"
 #include "IntlObject.h"
@@ -98,9 +100,11 @@
 #include "JSSet.h"
 #include "JSSourceCodeInlines.h"
 #include "JSTemplateObjectDescriptorInlines.h"
+#include "JSThread.h"
 #include "JSToWasm.h"
 #include "LLIntData.h"
 #include "LLIntExceptions.h"
+#include "LLIntThreads.h"
 #include "LLIntThunks.h"
 #include "MarkedBlockInlines.h"
 #include "MegamorphicCache.h"
@@ -116,6 +120,7 @@
 #include "NarrowingNumberPredictionFuzzerAgent.h"
 #include "NativeExecutable.h"
 #include "NumberObject.h"
+#include "OwnLastIndices.h"
 #include "PinballCompletion.h"
 #include "PredictionFileCreatingFuzzerAgent.h"
 #include "ProfilerDatabase.h"
@@ -128,6 +133,7 @@
 #include "RegExpCache.h"
 #include "RegExpInlines.h"
 #include "ResourceExhaustion.h"
+#include "RetainedStrings.h"
 #include "SamplingProfiler.h"
 #include "ScopedArguments.h"
 #include "ShadowChicken.h"
@@ -144,6 +150,9 @@
 #include "SymbolTableInlines.h"
 #include "TerminationDeadline.h"
 #include "TestRunnerUtils.h"
+#include "ThreadCarrier.h"
+#include "ThreadMemory.h"
+#include "ThreadScheduler.h"
 #include "ThunkGenerators.h"
 #include "TypeProfiler.h"
 #include "TypeProfilerLog.h"
@@ -153,6 +162,7 @@
 #include "UnlinkedModuleProgramCodeBlockInlines.h"
 #include "UnlinkedProgramCodeBlockInlines.h"
 #include "VMEntryScopeInlines.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include "VMManager.h"
 #include "VMTrapsInlines.h"
@@ -217,7 +227,13 @@ DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(VM);
 
 MicrotaskQueue& VM::defaultMicrotaskQueue() { return m_defaultMicrotaskQueue.get(); }
 
-bool VM::currentThreadIsHoldingAPILock() const { return m_apiLock->currentThreadIsHoldingLock(); }
+bool VM::currentThreadIsHoldingAPILock() const
+{
+    if (m_apiLock->currentThreadIsHoldingLock() && !(threadsEnabled() && ActAsCollectorScope::isActive()))
+        return true;
+    return m_group && VMGroup::currentVM() && VMGroup::currentVM()->m_group == m_group;
+}
+
 JSLock& VM::apiLock() { return m_apiLock.get(); }
 
 // Note: Platform.h will enforce that ENABLE(ASSEMBLER) is true if either
@@ -318,7 +334,7 @@ private:
 
 static bool vmCreationShouldCrash = false;
 
-VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
+VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, VMGroup* groupToJoin)
     : topCallFrame(CallFrame::noCaller())
     , m_identifier(VMIdentifier::generate())
     , m_apiLock(adoptRef(*new JSLock(this)))
@@ -326,6 +342,9 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
     , m_random(Options::seedOfVMRandomForFuzzer() ? Options::seedOfVMRandomForFuzzer() : cryptographicallyRandomNumber<uint32_t>())
     , m_heapRandom(Options::seedOfVMRandomForFuzzer() ? Options::seedOfVMRandomForFuzzer() : cryptographicallyRandomNumber<uint32_t>())
     , m_integrityRandom(*this)
+    , m_rootVM(groupToJoin ? &groupToJoin->rootVM() : this)
+    , m_groupMember(threadsEnabled() ? makeUnique<VMGroupMember>(*this, groupToJoin ? Ref { *groupToJoin } : VMGroup::create(*this)) : nullptr)
+    , m_group(m_groupMember ? &m_groupMember->group() : nullptr)
     , heap(*this, heapType)
     , clientHeap(heap)
     , vmType(vmType)
@@ -346,6 +365,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
     , m_syncResumeCallCache(makeUniqueRef<MicrotaskCallCache>())
     , m_codeCache(makeUnique<CodeCache>())
     , m_intlCache(makeUnique<IntlCache>())
+    , m_retainedStrings(threadsEnabled() ? makeUnique<RetainedStrings>() : nullptr)
     , m_builtinExecutables(makeUnique<BuiltinExecutables>(*this))
     , m_defaultMicrotaskQueue(MicrotaskQueue::create(*this))
     , m_syncWaiter(adoptRef(*new Waiter(this)))
@@ -405,7 +425,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
     // BuiltinNames, SmallStrings, and whatever the embedder adds on top. On a fresh thread the table
     // starts empty and rehashes its way up to that size, so size it once up front instead. Only when
     // it is still empty, so a thread that already has atoms keeps whatever it has grown to.
-    if (m_atomStringTable->table().isEmpty()) {
+    if (!isThreadVM() && m_atomStringTable->table().isEmpty()) {
         m_atomStringTable->table().clear();
 #if USE(BUN_JSC_ADDITIONS)
         // Bun's VM holds about 1250 atoms when it has started. HashTable sizes a reservation for
@@ -419,6 +439,195 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
     }
 
     AtomStringTable* existingEntryAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_atomStringTable);
+    if (isThreadVM())
+        takeInitialCellsOfRootVM();
+    else
+        createInitialCells();
+
+    // Eagerly initialize constant cells since the concurrent compiler can access them.
+    if (usesJITForJavaScript()) {
+        emptyPropertyNameEnumerator();
+        ensureMegamorphicCache();
+    }
+    if (!isThreadVM()) {
+        auto* bigInt = JSBigInt::tryCreateFrom(*this, 1);
+        if (bigInt)
+            heapBigIntConstantOne.setWithoutWriteBarrier(bigInt);
+        else {
+            if (success)
+                *success = false;
+            else
+                RELEASE_ASSERT_RESOURCE_AVAILABLE(bigInt, MemoryExhaustion, "Crash intentionally because memory is exhausted.");
+        }
+    }
+    if (!isThreadVM()) {
+        auto* bigInt = JSBigInt::tryCreateWithLength(*this, 0);
+        if (bigInt)
+            heapBigIntConstantZero.setWithoutWriteBarrier(bigInt);
+        else {
+            if (success)
+                *success = false;
+            else
+                RELEASE_ASSERT_RESOURCE_AVAILABLE(bigInt, MemoryExhaustion, "Crash intentionally because memory is exhausted.");
+        }
+    }
+
+    Thread::currentSingleton().setCurrentAtomStringTable(existingEntryAtomStringTable);
+    
+    Gigacage::addPrimitiveDisableCallback(primitiveGigacageDisabledCallback, this);
+
+    heap.notifyIsSafeToCollect();
+
+    if (Options::startupJITDeferralScale() > 1) [[unlikely]]
+        m_startupJITDeferralScale = Options::startupJITDeferralScale();
+    
+    if (Options::useProfiler()) [[unlikely]] {
+        m_perBytecodeProfiler = makeUnique<Profiler::Database>(*this);
+
+        StringPrintStream pathOut;
+        const char* profilerPath = getenv("JSC_PROFILER_PATH");
+        if (profilerPath)
+            pathOut.print(profilerPath, "/");
+        else
+            pathOut.print("/tmp/");
+        pathOut.print("JSCProfile-", getCurrentProcessID(), "-", m_perBytecodeProfiler->databaseID(), ".json");
+        static NeverDestroyed<UTF8CString> pathOutString = pathOut.toUTF8CString();
+
+#if PLATFORM(COCOA)
+        static std::once_flag registerFlag;
+        std::call_once(registerFlag, [this]() {
+            int pid = getpid();
+            const char* key = "com.apple.WebKit.bytecode.profiler";
+            dataLogLn("<BYTECODE.STAT><", pid, "> Registering callback for dumping profiles, dumping to ", pathOutString.get(), ".");
+            dataLogLn("<BYTECODE.STAT><", pid, "> Use `notifyutil -v -p ", key, "` to dump statistics.");
+
+            int token;
+            notify_register_dispatch(key, &token, mainDispatchQueueSingleton(), ^(int) {
+                dataLogLn("<BYTECODE.STAT><", pid, "> Dumping");
+                if (!m_perBytecodeProfiler->save(pathOutString.get()))
+                    dataLogLn("<BYTECODE.STAT><", pid, "> Failed to dump to ", pathOutString.get(), ". Do you need to add a sandbox extension? ((allow file-write* (subpath \"/private/tmp/\")) in WebProcess.sb.in");
+                else
+                    dataLogLn("<BYTECODE.STAT><", pid, "> Dumped to ", pathOutString.get());
+                dataLogLn("<BYTECODE.STAT><", pid, "> Dumping finished");
+            });
+        });
+#endif
+
+        if (Options::dumpProfilerDataAtExit()) [[unlikely]]
+            m_perBytecodeProfiler->registerToSaveAtExit(pathOutString.get());
+    }
+
+    // Initialize this last, as a free way of asserting that VM initialization itself
+    // won't use this.
+    m_typedArrayController = adoptRef(new SimpleTypedArrayController());
+
+    if (!hasCompiledCode() && !isThreadVM())
+        createBytecodeIntrinsicRegistry();
+
+    if (Options::useTypeProfiler())
+        enableTypeProfiler();
+    if (Options::useControlFlowProfiler())
+        enableControlFlowProfiler();
+#if ENABLE(SAMPLING_PROFILER)
+    if (Options::useSamplingProfiler()) {
+        setShouldBuildPCToCodeOriginMapping();
+        Ref<Stopwatch> stopwatch = Stopwatch::create();
+        stopwatch->start();
+        ensureSamplingProfiler(WTF::move(stopwatch));
+        if (Options::samplingProfilerPath())
+            m_samplingProfiler->registerForReportAtExit();
+        m_samplingProfiler->start();
+    }
+#endif // ENABLE(SAMPLING_PROFILER)
+
+    if (Options::useRandomizingFuzzerAgent())
+        setFuzzerAgent(makeUnique<RandomizingFuzzerAgent>(*this));
+    if (Options::useDoublePredictionFuzzerAgent())
+        setFuzzerAgent(makeUnique<DoublePredictionFuzzerAgent>(*this));
+    if (Options::useFileBasedFuzzerAgent())
+        setFuzzerAgent(makeUnique<FileBasedFuzzerAgent>(*this));
+    if (Options::usePredictionFileCreatingFuzzerAgent())
+        setFuzzerAgent(makeUnique<PredictionFileCreatingFuzzerAgent>(*this));
+    if (Options::useNarrowingNumberPredictionFuzzerAgent())
+        setFuzzerAgent(makeUnique<NarrowingNumberPredictionFuzzerAgent>(*this));
+    if (Options::useWideningNumberPredictionFuzzerAgent())
+        setFuzzerAgent(makeUnique<WideningNumberPredictionFuzzerAgent>(*this));
+
+    if (Options::alwaysGeneratePCToCodeOriginMap())
+        setShouldBuildPCToCodeOriginMapping();
+
+    if (Options::watchdog()) {
+        Ref watchdog = ensureWatchdog();
+        watchdog->setTimeLimit(Seconds::fromMilliseconds(Options::watchdog()));
+    }
+
+    if (Options::useTracePoints())
+        requestEntryScopeService(EntryScopeService::TracePoints);
+
+#if ENABLE(WEBASSEMBLY_DEBUGGER)
+    if (Options::enableWasmDebugger()) [[unlikely]]
+        m_debugState = makeUnique<Wasm::DebugState>();
+#endif
+
+#if ENABLE(JIT)
+    // Make sure that any stubs that the JIT is going to use are initialized in non-compilation threads.
+    if (Options::useJIT()) {
+        jitStubs = makeUnique<JITThunks>();
+        // These are for calls from JIT code of JavaScript.
+        if (!isThreadVM())
+            jitStubs->initialize(*this);
+#if ENABLE(FTL_JIT)
+        ftlThunks = makeUnique<FTL::Thunks>();
+#endif // ENABLE(FTL_JIT)
+        m_sharedJITStubs = makeUnique<SharedJITStubSet>();
+        getBoundFunction(/* isJSFunction */ true, SourceTaintedOrigin::Untainted);
+    }
+#endif // ENABLE(JIT)
+
+    if (Options::forceDebuggerBytecodeGeneration() || Options::alwaysUseShadowChicken())
+        ensureShadowChicken();
+
+#if ENABLE(JIT)
+    if (Options::dumpBaselineJITSizeStatistics() || Options::dumpDFGJITSizeStatistics())
+        jitSizeStatistics = makeUnique<JITSizeStatistics>();
+#endif
+
+    Config::finalize();
+
+#if !USE(BUN_JSC_ADDITIONS)
+    // Upstream (311982@main) warms the IANA timezone table and the local-zone
+    // display name here so the cost lands at process start instead of on a later
+    // critical path. For Bun that tradeoff is backwards: a short-lived CLI process
+    // may never format a date, and on Linux the timeZoneDisplayName warm drags in
+    // ucal_getHostTimeZone, which walks /usr/share/zoneinfo when /etc/localtime is
+    // a regular file (Amazon Linux, many container images). Both underlying caches
+    // are std::call_once / per-VM, so skip the prewarm and let the first Date /
+    // Intl access pay for it.
+    if (!isInMiniMode()) {
+        initializeAvailableTimeZones();
+        if (heapType == HeapType::Large)
+            dateCache.timeZoneDisplayName(/* isDST */ false);
+    }
+#endif
+
+    // We must set this at the end only after the VM is fully initialized.
+    WTF::storeStoreFence();
+    m_isInService = true;
+
+    // Register after all VM state is initialized so that a stop-the-world triggered
+    // immediately on registration sees a fully constructed VM.
+    VMManager::singleton().notifyVMConstruction(*this);
+
+    if (m_group) {
+        m_group->didConstruct(*this);
+#if USE(BUN_JSC_ADDITIONS)
+        m_asyncContextTrackingEnabled = rootVM().m_asyncContextTrackingEnabled;
+#endif
+    }
+}
+
+void VM::createInitialCells()
+{
     structureStructure.setWithoutWriteBarrier(Structure::createStructure(*this));
 #if ENABLE(AOT)
     if (AOT::Image::current())
@@ -510,178 +719,68 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
         m_fastStringSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
         m_fastAsyncGeneratorSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
     }
+}
 
-    // Eagerly initialize constant cells since the concurrent compiler can access them.
-    if (Options::useJIT()) {
-        emptyPropertyNameEnumerator();
-        ensureMegamorphicCache();
-    }
-    {
-        auto* bigInt = JSBigInt::tryCreateFrom(*this, 1);
-        if (bigInt)
-            heapBigIntConstantOne.setWithoutWriteBarrier(bigInt);
-        else {
-            if (success)
-                *success = false;
-            else
-                RELEASE_ASSERT_RESOURCE_AVAILABLE(bigInt, MemoryExhaustion, "Crash intentionally because memory is exhausted.");
-        }
-    }
-    {
-        auto* bigInt = JSBigInt::tryCreateWithLength(*this, 0);
-        if (bigInt)
-            heapBigIntConstantZero.setWithoutWriteBarrier(bigInt);
-        else {
-            if (success)
-                *success = false;
-            else
-                RELEASE_ASSERT_RESOURCE_AVAILABLE(bigInt, MemoryExhaustion, "Crash intentionally because memory is exhausted.");
-        }
-    }
-
-    Thread::currentSingleton().setCurrentAtomStringTable(existingEntryAtomStringTable);
-    
-    Gigacage::addPrimitiveDisableCallback(primitiveGigacageDisabledCallback, this);
-
-    heap.notifyIsSafeToCollect();
-
-    if (Options::startupJITDeferralScale() > 1) [[unlikely]]
-        m_startupJITDeferralScale = Options::startupJITDeferralScale();
-    
-    if (Options::useProfiler()) [[unlikely]] {
-        m_perBytecodeProfiler = makeUnique<Profiler::Database>(*this);
-
-        StringPrintStream pathOut;
-        const char* profilerPath = getenv("JSC_PROFILER_PATH");
-        if (profilerPath)
-            pathOut.print(profilerPath, "/");
-        else
-            pathOut.print("/tmp/");
-        pathOut.print("JSCProfile-", getCurrentProcessID(), "-", m_perBytecodeProfiler->databaseID(), ".json");
-        static NeverDestroyed<UTF8CString> pathOutString = pathOut.toUTF8CString();
-
-#if PLATFORM(COCOA)
-        static std::once_flag registerFlag;
-        std::call_once(registerFlag, [this]() {
-            int pid = getpid();
-            const char* key = "com.apple.WebKit.bytecode.profiler";
-            dataLogLn("<BYTECODE.STAT><", pid, "> Registering callback for dumping profiles, dumping to ", pathOutString.get(), ".");
-            dataLogLn("<BYTECODE.STAT><", pid, "> Use `notifyutil -v -p ", key, "` to dump statistics.");
-
-            int token;
-            notify_register_dispatch(key, &token, mainDispatchQueueSingleton(), ^(int) {
-                dataLogLn("<BYTECODE.STAT><", pid, "> Dumping");
-                if (!m_perBytecodeProfiler->save(pathOutString.get()))
-                    dataLogLn("<BYTECODE.STAT><", pid, "> Failed to dump to ", pathOutString.get(), ". Do you need to add a sandbox extension? ((allow file-write* (subpath \"/private/tmp/\")) in WebProcess.sb.in");
-                else
-                    dataLogLn("<BYTECODE.STAT><", pid, "> Dumped to ", pathOutString.get());
-                dataLogLn("<BYTECODE.STAT><", pid, "> Dumping finished");
-            });
-        });
+// The ones that are otherwise made at their first use, and that code recognizes by their address.
+void VM::createCellsThatThreadsShare()
+{
+#if ENABLE(AOT)
+    if (hasCompiledCode())
+        AOT::RuntimeHooks::willStartFirstThread(*this);
 #endif
+    emptyPropertyNameEnumerator();
+    promiseResolvingFunctionResolveExecutable();
+    promiseResolvingFunctionRejectExecutable();
+    promiseFirstResolvingFunctionResolveExecutable();
+    promiseFirstResolvingFunctionRejectExecutable();
+    promiseResolvingFunctionResolveWithInternalMicrotaskExecutable();
+    promiseResolvingFunctionRejectWithInternalMicrotaskExecutable();
+    promiseCapabilityExecutorExecutable();
+    promiseAllFulfillFunctionExecutable();
+    promiseAllSlowFulfillFunctionExecutable();
+    promiseAllSettledFulfillFunctionExecutable();
+    promiseAllSettledRejectFunctionExecutable();
+    promiseAllSettledSlowFulfillFunctionExecutable();
+    promiseAllSettledSlowRejectFunctionExecutable();
+    promiseAnyRejectFunctionExecutable();
+    promiseAnySlowRejectFunctionExecutable();
+    proxyRevokeExecutable();
+    getBoundFunction(true, SourceTaintedOrigin::Untainted);
+    getBoundFunction(false, SourceTaintedOrigin::Untainted);
+}
 
-        if (Options::dumpProfilerDataAtExit()) [[unlikely]]
-            m_perBytecodeProfiler->registerToSaveAtExit(pathOutString.get());
-    }
+void VM::takeInitialCellsOfRootVM()
+{
+    heap.adoptStateOfRootHeap();
 
-    // Initialize this last, as a free way of asserting that VM initialization itself
-    // won't use this.
-    m_typedArrayController = adoptRef(new SimpleTypedArrayController());
-
-    if (!hasCompiledCode())
-        createBytecodeIntrinsicRegistry();
-
-    if (Options::useTypeProfiler())
-        enableTypeProfiler();
-    if (Options::useControlFlowProfiler())
-        enableControlFlowProfiler();
-#if ENABLE(SAMPLING_PROFILER)
-    if (Options::useSamplingProfiler()) {
-        setShouldBuildPCToCodeOriginMapping();
-        Ref<Stopwatch> stopwatch = Stopwatch::create();
-        stopwatch->start();
-        ensureSamplingProfiler(WTF::move(stopwatch));
-        if (Options::samplingProfilerPath())
-            m_samplingProfiler->registerForReportAtExit();
-        m_samplingProfiler->start();
-    }
-#endif // ENABLE(SAMPLING_PROFILER)
-
-    if (Options::useRandomizingFuzzerAgent())
-        setFuzzerAgent(makeUnique<RandomizingFuzzerAgent>(*this));
-    if (Options::useDoublePredictionFuzzerAgent())
-        setFuzzerAgent(makeUnique<DoublePredictionFuzzerAgent>(*this));
-    if (Options::useFileBasedFuzzerAgent())
-        setFuzzerAgent(makeUnique<FileBasedFuzzerAgent>(*this));
-    if (Options::usePredictionFileCreatingFuzzerAgent())
-        setFuzzerAgent(makeUnique<PredictionFileCreatingFuzzerAgent>(*this));
-    if (Options::useNarrowingNumberPredictionFuzzerAgent())
-        setFuzzerAgent(makeUnique<NarrowingNumberPredictionFuzzerAgent>(*this));
-    if (Options::useWideningNumberPredictionFuzzerAgent())
-        setFuzzerAgent(makeUnique<WideningNumberPredictionFuzzerAgent>(*this));
-
-    if (Options::alwaysGeneratePCToCodeOriginMap())
-        setShouldBuildPCToCodeOriginMapping();
-
-    if (Options::watchdog()) {
-        Ref watchdog = ensureWatchdog();
-        watchdog->setTimeLimit(Seconds::fromMilliseconds(Options::watchdog()));
-    }
-
-    if (Options::useTracePoints())
-        requestEntryScopeService(EntryScopeService::TracePoints);
-
-#if ENABLE(WEBASSEMBLY_DEBUGGER)
-    if (Options::enableWasmDebugger()) [[unlikely]]
-        m_debugState = makeUnique<Wasm::DebugState>();
+    // Every member in this range is a WriteBarrier that the root VM has set for good.
+    constexpr size_t begin = OBJECT_OFFSETOF(VM, structureStructure);
+    constexpr size_t size = OBJECT_OFFSETOF(VM, m_cachedSortScratch) - begin;
+    VM& root = rootVM();
+    memcpySpan(asMutableByteSpan(*this).subspan(begin, size), asByteSpan(root).subspan(begin, size));
+    heapBigIntConstantOne.copyFrom(root.heapBigIntConstantOne);
+    heapBigIntConstantZero.copyFrom(root.heapBigIntConstantZero);
+    m_sortScratchSentinel.copyFrom(root.m_sortScratchSentinel);
+    m_fastArraySentinel.copyFrom(root.m_fastArraySentinel);
+    m_fastStringSentinel.copyFrom(root.m_fastStringSentinel);
+    m_fastCanConstructBoundExecutable.copyFrom(root.m_fastCanConstructBoundExecutable);
+    m_slowCanConstructBoundExecutable.copyFrom(root.m_slowCanConstructBoundExecutable);
+    memcpySpan(asMutableByteSpan(smallStrings), asByteSpan(root.smallStrings));
+    numericStrings.initializeSmallIntCache(*this);
+    propertyNames = root.propertyNames;
+#if ENABLE(AOT)
+    if (root.hasCompiledCode())
+        m_aotState.attachImage(*this);
+    else if (AOT::Image::current())
+        AOT::Image::disableOnThisThread();
+    m_aotState.mayLockBuiltins = root.m_aotState.mayLockBuiltins;
 #endif
+}
 
-#if ENABLE(JIT)
-    // Make sure that any stubs that the JIT is going to use are initialized in non-compilation threads.
-    if (Options::useJIT()) {
-        jitStubs = makeUnique<JITThunks>();
-        jitStubs->initialize(*this);
-#if ENABLE(FTL_JIT)
-        ftlThunks = makeUnique<FTL::Thunks>();
-#endif // ENABLE(FTL_JIT)
-        m_sharedJITStubs = makeUnique<SharedJITStubSet>();
-        getBoundFunction(/* isJSFunction */ true, SourceTaintedOrigin::Untainted);
-    }
-#endif // ENABLE(JIT)
-
-    if (Options::forceDebuggerBytecodeGeneration() || Options::alwaysUseShadowChicken())
-        ensureShadowChicken();
-
-#if ENABLE(JIT)
-    if (Options::dumpBaselineJITSizeStatistics() || Options::dumpDFGJITSizeStatistics())
-        jitSizeStatistics = makeUnique<JITSizeStatistics>();
-#endif
-
-    Config::finalize();
-
-#if !USE(BUN_JSC_ADDITIONS)
-    // Upstream (311982@main) warms the IANA timezone table and the local-zone
-    // display name here so the cost lands at process start instead of on a later
-    // critical path. For Bun that tradeoff is backwards: a short-lived CLI process
-    // may never format a date, and on Linux the timeZoneDisplayName warm drags in
-    // ucal_getHostTimeZone, which walks /usr/share/zoneinfo when /etc/localtime is
-    // a regular file (Amazon Linux, many container images). Both underlying caches
-    // are std::call_once / per-VM, so skip the prewarm and let the first Date /
-    // Intl access pay for it.
-    if (!isInMiniMode()) {
-        initializeAvailableTimeZones();
-        if (heapType == HeapType::Large)
-            dateCache.timeZoneDisplayName(/* isDST */ false);
-    }
-#endif
-
-    // We must set this at the end only after the VM is fully initialized.
-    WTF::storeStoreFence();
-    m_isInService = true;
-
-    // Register after all VM state is initialized so that a stop-the-world triggered
-    // immediately on registration sees a fully constructed VM.
-    VMManager::singleton().notifyVMConstruction(*this);
+Ref<VM> VM::createForThread(VMGroup& group)
+{
+    ASSERT(Thread::currentSingleton().atomStringTable() == group.rootVM().atomStringTable());
+    return adoptRef(*new VM(VMType::Default, HeapType::Large, nullptr, nullptr, &group));
 }
 
 static ReadWriteLock s_destructionLock;
@@ -744,6 +843,12 @@ void VM::queueMicrotask(QueuedTask&& task)
 
 VM::~VM()
 {
+    if (m_group) {
+        if (!isThreadVM())
+            m_group->scheduler().destroyThreads();
+        m_group->beginDestruction();
+    }
+
     // Remove from VMManager before marking as no longer in service or cancelling traps,
     // so requestStopAllInternal() never iterates a VM with m_isShuttingDown set.
     VMManager::singleton().notifyVMDestruction(*this);
@@ -809,6 +914,8 @@ VM::~VM()
     delete m_neverExecutedCallSiteData;
     delete m_executedOnceCallSiteData;
     delete m_notExecutedTailCallSiteData;
+    if (m_groupMember)
+        m_groupMember->propertyCacheOfInterpreter = nullptr;
     delete emptyList;
 
     if (m_cachedBytecodeTwoCharacterAtoms) {
@@ -826,7 +933,14 @@ VM::~VM()
         m_cachedBytecodeThreeCharacterAtoms = nullptr;
     }
 
-    delete propertyNames;
+    if (m_group) {
+        m_group->waitForOtherVMsToGetHere();
+        if (!isThreadVM() && vmType != VMType::Default)
+            m_group->keepAtomStringTable(std::unique_ptr<AtomStringTable>(std::exchange(m_atomStringTable, nullptr)));
+    }
+
+    if (!isThreadVM())
+        delete propertyNames;
     if (vmType != VMType::Default)
         delete m_atomStringTable;
 
@@ -926,6 +1040,8 @@ NEVER_INLINE SamplingProfiler& VM::ensureSamplingProfiler(Ref<Stopwatch>&& stopw
 {
     JSC_REMOVABLE_DEFINITION(Profilers, &VM::ensureSamplingProfiler);
     if (!m_samplingProfiler) {
+        if (isThreadVM())
+            ThreadScheduler::keepCurrentThreadOnVM(*this);
         lazyInitialize(m_samplingProfiler, adoptRef(*new SamplingProfiler(*this, WTF::move(stopwatch))));
         requestEntryScopeService(EntryScopeService::SamplingProfiler);
     }
@@ -1080,6 +1196,43 @@ NativeExecutable* VM::getHostFunction(NativeFunction function, ImplementationVis
 // The entry point that a call from bytecode uses instead of llint_native_call_trampoline in a process without a JIT. See llint/LowLevelInterpreterAOT.asm.
 static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
 {
+#if !CPU(ARM64E)
+    if (threadsEnabled()) {
+        switch (intrinsic) {
+        case ArrayPushIntrinsic:
+            return LLInt::llint_threads_array_push_thunk;
+        case BoundFunctionCallIntrinsic:
+            return LLInt::llint_threads_bound_function_call_thunk;
+        case TypedArrayLengthIntrinsic:
+            return LLInt::llint_threads_typed_array_length_thunk;
+        // The thunks that use nothing which another thread can change.
+        case AbsIntrinsic:
+        case ArrayIsArrayIntrinsic:
+        case CeilIntrinsic:
+        case CharAtIntrinsic:
+        case CharCodeAtIntrinsic:
+        case Clz32Intrinsic:
+        case FloorIntrinsic:
+        case FromCharCodeIntrinsic:
+        case GlobalIsFiniteIntrinsic:
+        case GlobalIsNaNIntrinsic:
+        case IMulIntrinsic:
+        case MaxIntrinsic:
+        case MinIntrinsic:
+        case NumberIsFiniteIntrinsic:
+        case NumberIsIntegerIntrinsic:
+        case NumberIsNaNIntrinsic:
+        case NumberIsSafeIntegerIntrinsic:
+        case RoundIntrinsic:
+        case SqrtIntrinsic:
+        case StringPrototypeIndexOfIntrinsic:
+        case TruncIntrinsic:
+            break;
+        default:
+            return nullptr;
+        }
+    }
+#endif
     switch (intrinsic) {
     case CharCodeAtIntrinsic:
         return llint_aot_char_code_at_thunk;
@@ -1149,7 +1302,7 @@ static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
 static Ref<NativeJITCode> jitCodeForCallTrampoline(Intrinsic intrinsic)
 {
 #if ENABLE(AOT) && !ENABLE(C_LOOP)
-    if (auto* thunk = Options::runsCompiledImage() ? thunkBesideCompiledCode(intrinsic) : nullptr)
+    if (auto* thunk = bytecodeStaysInInterpreter() ? thunkBesideCompiledCode(intrinsic) : nullptr)
         return adoptRef(*new NativeJITCode(MacroAssemblerCodeRef<JSEntryPtrTag>::createSelfManagedCodeRef(CodePtr<JSEntryPtrTag>::fromUntaggedPtr(reinterpret_cast<void*>(thunk))), JITType::HostCallThunk, NoIntrinsic));
 #endif
     switch (intrinsic) {
@@ -1200,7 +1353,7 @@ NativeExecutable* VM::getHostFunction(NativeFunction function, ImplementationVis
     function = functionUnlessRemoved(function);
     constructor = functionUnlessRemoved(constructor);
 #if ENABLE(JIT)
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         return hostFunctionStubWithThunk(*this, function, implementationVisibility, intrinsic, constructor, signature, length, name);
 #endif // ENABLE(JIT)
     UNUSED_PARAM(signature);
@@ -1270,7 +1423,7 @@ NativeExecutable* VM::getRemoteFunction(bool isJSFunction)
 CodePtr<JSEntryPtrTag> VM::getCTIInternalFunctionTrampolineFor(CodeSpecializationKind kind)
 {
 #if ENABLE(JIT)
-    if (Options::useJIT()) {
+    if (usesJITForJavaScript()) {
         if (kind == CodeSpecializationKind::CodeForCall)
             return jitStubs->ctiInternalFunctionCall(*this).retagged<JSEntryPtrTag>();
         return jitStubs->ctiInternalFunctionConstruct(*this).retagged<JSEntryPtrTag>();
@@ -1284,7 +1437,7 @@ CodePtr<JSEntryPtrTag> VM::getCTIInternalFunctionTrampolineFor(CodeSpecializatio
 MacroAssemblerCodeRef<JSEntryPtrTag> VM::getCTIThrowExceptionFromCallSlowPath()
 {
 #if ENABLE(JIT)
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         return getCTIStub(CommonJITThunkID::ThrowExceptionFromCallSlowPath).template retagged<JSEntryPtrTag>();
 #endif
     return LLInt::callToThrow(*this).template retagged<JSEntryPtrTag>();
@@ -1293,7 +1446,7 @@ MacroAssemblerCodeRef<JSEntryPtrTag> VM::getCTIThrowExceptionFromCallSlowPath()
 MacroAssemblerCodeRef<JITStubRoutinePtrTag> VM::getCTIVirtualCall(CallMode callMode)
 {
 #if ENABLE(JIT)
-    if (Options::useJIT()) {
+    if (usesJITForJavaScript()) {
         switch (callMode) {
         case CallMode::Regular:
             return getCTIStub(CommonJITThunkID::VirtualThunkForRegularCall).template retagged<JITStubRoutinePtrTag>();
@@ -1335,6 +1488,8 @@ void VM::whenIdle(Function<void()>&& callback)
 
 void VM::deleteAllLinkedCode(DeleteAllCodeEffort effort)
 {
+    if (threadsEnabled())
+        return;
     whenIdle([=, this] () {
         heap.deleteAllCodeBlocks(effort);
     });
@@ -1352,6 +1507,8 @@ void VM::deleteAllRegExpCode()
 
 void VM::deleteAllCode(DeleteAllCodeEffort effort)
 {
+    if (threadsEnabled())
+        return;
     whenIdle([=, this] () {
         if (keepsUnlinkedCode())
             m_codeCache->write(); // what clear() does first
@@ -1392,7 +1549,14 @@ bool VM::shrinkFootprintNow(OptionSet<ShrinkFootprint> mode)
     // that is about to be dropped and would then exist twice). No JS is running, so nobody is looking at it.
     clearLastException();
     bool keepCodeInUse = mode.contains(ShrinkFootprint::KeepCodeInUse);
-    if (keepCodeInUse || mode.contains(ShrinkFootprint::KeepCodeThatNeedsParsing)) {
+    if (threadsEnabled()) {
+        // Unlike the code of functions, that of this VM's RegExps is run by no other thread.
+        if (!keepCodeInUse)
+            deleteAllRegExpCode();
+        else if (Options::releaseIdleRegExpCodeWhenShrinkingFootprint())
+            m_regExpCache->deleteCodeNotUsedInCurrentFullCollectionCycle(*this);
+        heap.reportAbandonedObjectGraph();
+    } else if (keepCodeInUse || mode.contains(ShrinkFootprint::KeepCodeThatNeedsParsing)) {
         // Linked code first: that finishes the compiler threads' plans, and optimized code may call RegExp code directly.
         if (!keepCodeInUse)
             heap.deleteAllCodeBlocks(PreventCollectionAndDeleteAllCode, true);
@@ -1490,6 +1654,8 @@ bool VM::cancelTermination()
         clearHasTerminationRequest();
         wasPending = true;
     }
+    if (m_groupMember && m_groupMember->isTerminated.load())
+        notifyNeedTermination();
     return wasPending;
 }
 
@@ -1512,7 +1678,7 @@ void VM::throwTerminationException()
     // doesGC assertion.
     setDoesGCExpectation(true, DoesGCCheck::Special::Termination);
     setException(terminationException());
-    if (m_executionForbiddenOnTermination)
+    if (m_executionForbiddenOnTermination || (m_groupMember && m_groupMember->isTerminated.load()))
         setExecutionForbidden();
 }
 
@@ -1901,6 +2067,9 @@ static bool disableProfilerWithRespectToCount(unsigned& counter, NOESCAPE const 
 NEVER_INLINE bool VM::enableTypeProfiler()
 {
     JSC_REMOVABLE_DEFINITION(Profilers, &VM::enableTypeProfiler);
+    // Its sets of types hang off the SymbolTables, which threads share.
+    if (threadsEnabled())
+        return false;
     auto enableTypeProfiler = [this] () {
         this->m_typeProfiler = makeUnique<TypeProfiler>();
         this->m_typeProfilerLog = makeUnique<TypeProfilerLog>(*this);
@@ -1911,6 +2080,8 @@ NEVER_INLINE bool VM::enableTypeProfiler()
 
 bool VM::disableTypeProfiler()
 {
+    if (threadsEnabled())
+        return false;
     auto disableTypeProfiler = [this] () {
         heap.completeAllJITPlans();
         this->m_typeProfiler.reset(nullptr);
@@ -1923,6 +2094,9 @@ bool VM::disableTypeProfiler()
 NEVER_INLINE bool VM::enableControlFlowProfiler()
 {
     JSC_REMOVABLE_DEFINITION(Profilers, &VM::enableControlFlowProfiler);
+    if (isThreadVM())
+        return rootVM().enableControlFlowProfiler();
+    EngineLocker locker { EngineLock::Code };
     auto enableControlFlowProfiler = [this] () {
         this->m_controlFlowProfiler = makeUnique<ControlFlowProfiler>();
     };
@@ -1932,6 +2106,9 @@ NEVER_INLINE bool VM::enableControlFlowProfiler()
 
 bool VM::disableControlFlowProfiler()
 {
+    // The code that points into it cannot be deleted.
+    if (threadsEnabled())
+        return false;
     auto disableControlFlowProfiler = [this] () {
         heap.completeAllJITPlans();
         this->m_controlFlowProfiler.reset(nullptr);
@@ -1968,7 +2145,7 @@ void VM::callPromiseRejectionCallback(Strong<JSPromise>& promise)
     scope.clearException();
 }
 
-void VM::didExhaustMicrotaskQueue()
+ALWAYS_INLINE void VM::didExhaustMicrotaskQueue()
 {
     while (!m_aboutToBeNotifiedRejectedPromises.isEmpty()) {
         auto unhandledRejections = WTF::move(m_aboutToBeNotifiedRejectedPromises);
@@ -1988,8 +2165,45 @@ void VM::promiseRejected(JSPromise* promise)
     m_aboutToBeNotifiedRejectedPromises.constructAndAppend(*this, promise);
 }
 
+static NEVER_INLINE void performMicrotaskCheckpointWithThreads(VM& vm, MicrotaskQueue& queue, VMEntryScope* entryScope)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    bool trackedAsyncContexts = vm.isAsyncContextTrackingEnabled();
+#endif
+    queue.performMicrotaskCheckpoint</* useCallOnEachMicrotask */ true>(vm,
+        [&](JSGlobalObject*, JSGlobalObject* nextGlobalObject) {
+            if (entryScope && nextGlobalObject)
+                entryScope->setGlobalObject(nextGlobalObject);
+        });
+#if USE(BUN_JSC_ADDITIONS)
+    // Another thread can turn tracking on in the middle of a job, which then does not put back the context that it found.
+    if (trackedAsyncContexts != vm.isAsyncContextTrackingEnabled() && vm.group()->hasThreads() && entryScope) [[unlikely]] {
+        if (JSGlobalObject* globalObject = entryScope->globalObject(); globalObject && globalObject->asyncContextData())
+            globalObject->asyncContextData()->putInternalField(vm, 0, jsUndefined());
+    }
+#endif
+}
+
+void VM::setHasOwnLastIndices(bool value)
+{
+    m_hasOwnLastIndices = value;
+    if (value)
+        requestEntryScopeService(EntryScopeService::ForgetOwnLastIndices);
+    else {
+        clearEntryScopeService(EntryScopeService::ForgetOwnLastIndices);
+        m_groupMember->ownLastIndices->clear();
+    }
+#if ENABLE(AOT)
+    m_aotState.hasOwnLastIndices = value;
+    if (hasCompiledCode())
+        AOT::RuntimeHooks::didChangeMicrotaskQueueing(*this);
+#endif
+}
+
 void VM::drainMicrotasks()
 {
+    didSynchronizeWithOtherThreads();
+    didReachSynchronizationPoint();
     if (m_drainMicrotaskDelayScopeCount) [[unlikely]]
         return;
 
@@ -2007,11 +2221,15 @@ void VM::drainMicrotasks()
         if (!m_defaultMicrotaskQueue->isEmpty())
             entryScope.emplace(*this, nullptr);
         while (true) {
-            m_defaultMicrotaskQueue->performMicrotaskCheckpoint</* useCallOnEachMicrotask */ true>(*this,
-                [&](JSGlobalObject*, JSGlobalObject* nextGlobalObject) {
-                    if (entryScope && nextGlobalObject)
-                        entryScope->setGlobalObject(nextGlobalObject);
-                });
+            if (threadsEnabled()) [[unlikely]]
+                performMicrotaskCheckpointWithThreads(*this, m_defaultMicrotaskQueue.get(), entryScope ? &*entryScope : nullptr);
+            else {
+                m_defaultMicrotaskQueue->performMicrotaskCheckpoint</* useCallOnEachMicrotask */ true>(*this,
+                    [&](JSGlobalObject*, JSGlobalObject* nextGlobalObject) {
+                        if (entryScope && nextGlobalObject)
+                            entryScope->setGlobalObject(nextGlobalObject);
+                    });
+            }
             if (hasPendingTerminationException()) [[unlikely]]
                 return;
             didExhaustMicrotaskQueue();
@@ -2308,14 +2526,43 @@ NativeExecutable* VM::proxyRevokeExecutableSlow()
     return executable;
 }
 
+// A thread may never leave JavaScript, and any of them can have filled the cache of a Date in any heap.
+[[maybe_unused]] static void clearThreadsForTimeZoneChange(VM& vm)
+{
+    vm.group()->runWithOtherThreadsStopped(vm, [&] {
+        vm.group()->actAsEachVM([](VM& each) {
+            each.intlCache().clearForTimeZoneChange();
+            each.dateCache.clearForTimeZoneChange();
+            HeapIterationScope iterationScope(each.heap);
+            each.heap.dateInstanceSpace.forEachLiveCell([](HeapCell* cell, HeapCell::Kind) {
+                SUPPRESS_MEMORY_UNSAFE_CAST static_cast<DateInstance*>(cell)->invalidateCachedLocalGregorianDateTime();
+            });
+        });
+    });
+}
+
 bool VM::hasLanguageChange()
 {
     return m_intlCache->hasLanguageChange();
 }
 
 #if USE(BUN_JSC_ADDITIONS)
+void VM::setAsyncContextTrackingEnabled()
+{
+    if (m_asyncContextTrackingEnabled || !m_group || !m_group->hasThreads()) [[likely]] {
+        m_asyncContextTrackingEnabled = true;
+        return;
+    }
+    m_group->runWithOtherThreadsStopped(*this, [&] {
+        for (VM* vm : m_group->vms())
+            vm->m_asyncContextTrackingEnabled = true;
+    });
+}
+
 void VM::clearForTimeZoneChange()
 {
+    if (m_group && m_group->hasThreads()) [[unlikely]]
+        return clearThreadsForTimeZoneChange(*this);
     intlCache().clearForTimeZoneChange();
     dateCache.clearForTimeZoneChange();
 }
@@ -2328,7 +2575,15 @@ void VM::executeEntryScopeServicesOnEntry()
         clearEntryScopeService(EntryScopeService::FirePrimitiveGigacageEnabled);
     }
 
-    if (dateCache.hasTimeZoneChange()) [[unlikely]] {
+    bool hasTimeZoneChange = dateCache.hasTimeZoneChange();
+#if USE(TIME_ZONE_CHANGE_NOTIFICATIONS)
+    // The VM of a new thread has one even if the time zone is the same.
+    if (hasTimeZoneChange && m_group && m_group->hasThreads() && rootVM().hasTimeZoneChange()) [[unlikely]] {
+        clearThreadsForTimeZoneChange(*this);
+        hasTimeZoneChange = false;
+    }
+#endif
+    if (hasTimeZoneChange) [[unlikely]] {
         intlCache().clearForTimeZoneChange();
         dateCache.clearForTimeZoneChange();
         if (dateCache.takeMayHaveCachedLocalGregorianDateTime()) {
@@ -2378,6 +2633,9 @@ void VM::executeEntryScopeServicesOnExit()
             listener();
         clearEntryScopeService(EntryScopeService::PopListeners);
     }
+
+    if (hasEntryScopeServiceRequest(EntryScopeService::ForgetOwnLastIndices))
+        setHasOwnLastIndices(false);
 
     // Normally, we want to clear the hasTerminationRequest flag here. However, if the
     // VMTraps::NeedTermination bit is still set at this point, then it means that
@@ -2460,7 +2718,18 @@ void VM::beginMarking()
 void VM::reconcileWeakReferencesAtGCEnd()
 {
     m_syncResumeCallCache->reconcileWeakReferencesAtGCEnd(*this);
-    m_jsonCache->reconcileTransitionsAtGCEnd();
+    // See Heap::willEndMarkingInGroup().
+    if (!m_group)
+        m_jsonCache->reconcileTransitionsAtGCEnd();
+    if (auto* cache = m_groupMember ? m_groupMember->propertyCacheOfInterpreter.get() : nullptr)
+        cache->reconcileWeakReferencesAtGCEnd(*this);
+    if (m_retainedStrings)
+        m_retainedStrings->removeDeadOwners(heap);
+    if (m_hasOwnLastIndices) {
+        m_groupMember->ownLastIndices->removeIf([&](const JSCell* regExp) {
+            return !heap.isMarked(regExp);
+        });
+    }
 }
 
 void VM::clearMicrotaskCallCaches()
@@ -2471,6 +2740,19 @@ void VM::clearMicrotaskCallCaches()
 template<typename Visitor>
 void VM::visitAggregateImpl(Visitor& visitor)
 {
+    if (m_group) {
+        visitor.appendUnbarriered(m_groupMember->thread);
+        for (JSCell* target : m_groupMember->keptWeakRefTargets.ofJob(m_currentWeakRefVersion))
+            visitor.appendUnbarriered(target);
+        m_groupMember->ownLastIndices->visitValues(visitor);
+        if (auto* state = m_groupMember->realmState.get())
+            state->visitAggregate(visitor);
+        if (!isThreadVM()) {
+            m_group->scheduler().visitAggregate(visitor);
+            for (auto* initialization : m_group->lazyInitializations)
+                visitor.appendUnbarriered(std::bit_cast<JSCell*>(initialization->value));
+        }
+    }
     m_microtaskQueues.forEach([&](MicrotaskQueue* microtaskQueue) {
         microtaskQueue->visitAggregate(visitor);
     });
@@ -2671,6 +2953,8 @@ void VM::invalidateStructureChainIntegrity(StructureChainIntegrityEvent event, J
     if (hasCompiledCode()) {
         if (event == StructureChainIntegrityEvent::Prototype)
             AOT::RuntimeHooks::didSetPrototypeOfPrototype(*this, changed);
+        else if (threadsEnabled() && event == StructureChainIntegrityEvent::Replace) [[unlikely]]
+            AOT::RuntimeHooks::didReplaceMemberOfPrototype(*this, changed, uid);
         else
             AOT::RuntimeHooks::didChangePrototypeChain(*this, changed, uid);
     }

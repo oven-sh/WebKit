@@ -13,6 +13,7 @@
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
 #include "AOTVMState.h"
+#include "CellLockAssembler.h"
 #include "FunctionRareData.h"
 #include "InternalFunction.h"
 #include "InternalFunctionAllocationProfile.h"
@@ -122,6 +123,8 @@ static void callConstructorAndReturn(StubAssembler& jit, ConstructSyntax syntax,
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), scratch);
     jit.storePtr(callFrameArgument, Address(scratch, VM::offsetOfTopCallFrame()));
     jit.call(function, HostFunctionPtrTag);
+    if (jit.options().usesThreads)
+        CellLockAssembler::acquireFence(jit);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), exception);
     if (syntax == ConstructSyntax::SuperCall)
         jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), Address(exception, offsetOfNewTargetOfSuperCall));
@@ -194,6 +197,8 @@ static void loadRememberedPrototypeProperty(StubAssembler& jit, GPRReg function,
     Jump isStructureNotRemembered = jit.branch32(CCallHelpers::NotEqual, Address(place, OBJECT_OFFSETOF(PlaceOfPrototypeProperty, structureID)), structureID);
     isFirstOfSet.link(&jit);
     jit.load32(Address(place, OBJECT_OFFSETOF(PlaceOfPrototypeProperty, offset)), offset);
+    if (jit.options().usesThreads)
+        Ordering::fenceLoads(jit);
     jit.loadProperty(function, offset, prototype);
     isNotRemembered.append(jit.branchIfNotCell(prototype));
     isNotRemembered.append(jit.branchIfNotObject(prototype));

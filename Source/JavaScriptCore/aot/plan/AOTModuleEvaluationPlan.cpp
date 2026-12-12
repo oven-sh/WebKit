@@ -671,7 +671,8 @@ void ModuleEvaluationPlanner::chooseModulesWalkedByCode()
     });
     for (uint32_t index = 0; index < numberOfModules; ++index) {
         const Module& module = modules[index];
-        if (!isEvaluatedWithImporter(index) || needsLoader.quickGet(index))
+        // Only the run time can make a thread wait for a module that another one is evaluating.
+        if (!isEvaluatedWithImporter(index) || needsLoader.quickGet(index) || program.usesThreads)
             continue;
         isWalkedByCode.quickSet(index);
         bool isRequiredBetweenLoads = module.kind != ModuleKind::SourceText || (!loadsTwoGraphsAtOnce && !module.flags.contains(ModuleFlags::IsRequiredDuringLoad) && !leadsToLoadInsideLoad.quickGet(index));
@@ -1381,6 +1382,12 @@ Vector<ModuleStartOperation, 8> ModuleEvaluationPlan::operationsOf(const ModuleS
 bool ModuleEvaluationPlan::beginAsksRunTime(const Program& program, ModuleID module)
 {
     return !program.sourceStamps.isEmpty() && !program.at(module).flags.containsAny({ ModuleFlags::IsLibrary, ModuleFlags::MayBeEvicted });
+}
+
+// See Modules::startCommonJSForCompiledCode(). Like a compiled start, it is not told who asks.
+bool ModuleEvaluationPlan::hasStartInRunTime(const Program& program, ModuleID module)
+{
+    return program.usesThreads && program.at(module).kind == ModuleKind::CommonJs;
 }
 
 bool ModuleEvaluationPlan::finishLeavesStatusInRecord(const Program& program, ModuleID module) const

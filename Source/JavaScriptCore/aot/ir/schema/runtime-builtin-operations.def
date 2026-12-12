@@ -53,7 +53,7 @@ runtime PropertyIsEnumerable : size_t (EncodedJSValue object, EncodedJSValue pro
 runtime IsPrototypeOf : size_t (EncodedJSValue prototype, EncodedJSValue value) ; unknownCode
 runtime GetOwnPropertyDescriptor : EncodedJSValue (EncodedJSValue object, EncodedJSValue property) ; unknownCode
 runtime ObjectDefineProperty : EncodedJSValue (EncodedJSValue object, EncodedJSValue property, EncodedJSValue descriptor) ; unknownCode
-runtime ObjectAssignWithoutCode, ObjectAssignWithoutGetters : size_t (JSCell* target, EncodedJSValue source) ; unknownCode
+runtime ObjectAssignWithoutCode, ObjectAssignWithoutGetters, ObjectAssignToUnpublished : size_t (JSCell* target, EncodedJSValue source) ; unknownCode
 runtime ObjectCreate : JSCell* (JSCell* prototype, uint32_t isSmall) ; reads(all) writes(PrototypeLinks, ShapeWords, AllocatorState, RuntimeState) collects
 
 runtime IsConstructor : size_t (EncodedJSValue value) ; reads(all)
@@ -61,7 +61,7 @@ runtime ReadsIteratorOfListUnseen : size_t (EncodedJSValue value) ; reads(all)
 runtime ArraySpeciesCreate : EncodedJSValue (EncodedJSValue length, JSCell* array) ; unknownCode
 runtime ResumeGenerator : EncodedJSValue (EncodedJSValue generator, int32_t mode, EncodedJSValue value) ; unknownCode
 runtime StepMatchIterator : EncodedJSValue (EncodedJSValue iterator) ; unknownCode
-runtime IsGeneratorSuspendedAtStart : size_t (JSCell* generator) ; reads(all)
+runtime IsGeneratorSuspendedAtStart : size_t (JSCell* generator) ; reads(all) writes(InternalFields)
 runtime ToLength : EncodedJSValue (EncodedJSValue value) ; unknownCode
 runtime RequireBuiltinModule : EncodedJSValue (uint32_t id) ; unknownCode
 runtime NativeBinding : EncodedJSValue (uint32_t index) ; unknownCode
@@ -157,6 +157,11 @@ runtime NewRegExpLiteral : JSCell* (uint32_t regExpRecord, uint32_t flags, uint3
 runtime SharedRegExpLiteral : JSCell* (uint32_t staticsOffset, uint32_t regExpRecord, uint32_t flags) ; RuntimeCreatesConstant
 runtime CopyOfSharedRegExpLiteral : JSCell* (JSCell* shared) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
 runtime NewRegExp : JSCell* (JSCell* pattern, uint32_t flags) ; RuntimeCreatesString
+runtime MarkRegExpAsShared, MarkRegExpAsConfined : JSCell* (JSCell* object) ; reads(all) writes(RuntimeState)
+runtime LastIndexOfSharedRegExp : EncodedJSValue (JSCell* regExp) ; reads(all)
+runtime TryMakeLastIndexRecent : size_t (JSCell* regExp, void* instance) ; reads(all) writes(RuntimeState) ; leaf
+runtime TryStoreSharedLastIndex : size_t (JSCell* regExp, EncodedJSValue number, void* instance) ; reads(all) writes(RegExpState, RuntimeState) ; leaf
+runtime ForgetOwnLastIndices : size_t () ; reads(all) writes(RuntimeState)
 runtime RegExpFlags, RegExpSource : JSCell* (JSCell* regExp) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
 runtime SymbolDescription, SymbolToString : EncodedJSValue (JSCell* symbol) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
 runtime StringReplaceString, StringReplaceAllString : JSCell* (JSCell* string, JSCell* search, JSCell* replacement) ; RuntimeCreatesString

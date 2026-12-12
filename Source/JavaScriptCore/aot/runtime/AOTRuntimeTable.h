@@ -33,7 +33,8 @@ enum class LeafPresence : size_t { TakeSlowPath, Absent, Inherited, Own };
     reserved(operationArrayIncludesValueInt32OrContiguous) \
     v(operationAOTLookupExceptionHandler) \
     v(operationAOTBytesAllocatedAtPrologueCheck) \
-    v(operationAOTCopyDataPropertiesByFieldMap)
+    v(operationAOTCopyDataPropertiesByFieldMap) \
+    v(operationAOTCopySharedDataPropertiesByFieldMap)
 
 #define FOR_EACH_AOT_THUNK(v) \
     v(HandleException)
@@ -52,7 +53,9 @@ enum class LeafPresence : size_t { TakeSlowPath, Absent, Inherited, Own };
     v(NonConstructorHostFunction) \
     v(AsyncGeneratorClassInfo) \
     v(GeneratorClassInfo) \
-    v(WebAssemblyFunctionClassInfo)
+    v(WebAssemblyFunctionClassInfo) \
+    v(VMOfCurrentThread) \
+    v(InstanceToEnter)
 
 enum class Entry : uint16_t {
 #define AOT_DEFINE_SCHEMA_ENTRY(name) operationAOT##name,
@@ -146,6 +149,7 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
 }
 
 #define FOR_EACH_AOT_OPERATION_IN_FAMILY(v) \
+    v(SelfCheckOperations, CheckSharing) \
     v(SelfCheckOperations, CountExecution) \
     v(ProxyOperations, FinishAccessThroughProxy) \
     v(ProxyOperations, FinishHasThroughProxy) \
@@ -257,6 +261,7 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(PromiseOperations, RejectPromise) \
     v(PromiseOperations, ResolvePromise) \
     v(PromiseOperations, ResolvePromiseOrReturnResult) \
+    v(MapAndSetOperations, FindInSharedWeakCollection) \
     v(MapAndSetOperations, MapClear) \
     v(MapAndSetOperations, MapNext) \
     v(MapAndSetOperations, NewMap) \
@@ -271,13 +276,27 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(MapAndSetOperations, ReserveTableCapacity) \
     v(MapAndSetOperations, SetClear) \
     v(MapAndSetOperations, SetNext) \
+    v(MapAndSetOperations, SharedMapDelete) \
+    v(MapAndSetOperations, SharedMapGet) \
+    v(MapAndSetOperations, SharedMapGetStringRange) \
+    v(MapAndSetOperations, SharedMapHas) \
+    v(MapAndSetOperations, SharedMapSet) \
+    v(MapAndSetOperations, SharedSetAdd) \
+    v(MapAndSetOperations, SizeOfSharedCollection) \
+    v(MapAndSetOperations, StepSharedCollection) \
+    v(MapAndSetOperations, StepSharedIterator) \
+    v(MapAndSetOperations, TableOfSharedCollection) \
+    v(MapAndSetOperations, TryGetCharactersInLockedMap) \
+    v(MapAndSetOperations, TryGetCharactersInStripedMap) \
     v(MapAndSetOperations, TryNewMapFromEntries) \
     v(MapAndSetOperations, TryNewSetFromIterable) \
     v(ObjectCopyOperations, AssignToNewObject) \
     v(ObjectCopyOperations, CopyDataProperties) \
     v(ObjectCopyOperations, CopyDataPropertiesByFieldMap) \
     v(ObjectCopyOperations, CopyObject) \
+    v(ObjectCopyOperations, CopySharedDataPropertiesByFieldMap) \
     v(ObjectCopyOperations, CopyObjectAndDefine) \
+    v(ObjectCopyOperations, ObjectAssignToUnpublished) \
     v(ObjectCopyOperations, ObjectAssignWithoutCode) \
     v(ObjectCopyOperations, ObjectAssignWithoutGetters) \
     v(ObjectCopyOperations, TryCopyTwoObjects) \
@@ -433,6 +452,8 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(MembershipTestOperations, DefaultHasInstance) \
     v(MembershipTestOperations, HasOwnByIdAndCache) \
     v(MembershipTestOperations, HasOwnByValAndCache) \
+    v(MembershipTestOperations, HasSharedById) \
+    v(MembershipTestOperations, HasSharedByVal) \
     v(MembershipTestOperations, InByIdAndCache) \
     v(MembershipTestOperations, InByValAndCache) \
     v(MembershipTestOperations, InByValGeneric) \
@@ -533,6 +554,7 @@ static_assert(isOperation(Entry::operationArrayIndexOfValueInt32OrContiguous) &&
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationAOTLookupExceptionHandler, UGPRPair, (VM*, Instance*));
 JSC_DECLARE_NOEXCEPT_JIT_OPERATION(operationAOTBytesAllocatedAtPrologueCheck, UGPRPair, (Instance*, const void* returnAddress));
 JSC_DECLARE_JIT_OPERATION(operationAOTCopyDataPropertiesByFieldMap, void, (Instance*, JSCell* target, EncodedJSValue source, uint32_t excludedRun, uint32_t count, const EncodedJSValue* excludedKeys));
+JSC_DECLARE_JIT_OPERATION(operationAOTCopySharedDataPropertiesByFieldMap, void, (Instance*, JSCell* target, EncodedJSValue source, uint32_t excludedRun, const void* copyLeftUnfinished));
 
 class RuntimeTable {
     WTF_MAKE_TZONE_ALLOCATED(RuntimeTable);
@@ -542,6 +564,7 @@ public:
     ~RuntimeTable();
 
     void** entries() { return m_entries; }
+    static constexpr ptrdiff_t offsetOfEntries() { return OBJECT_OFFSETOF(RuntimeTable, m_entries); }
 
     void finishInitialization(VM&);
 

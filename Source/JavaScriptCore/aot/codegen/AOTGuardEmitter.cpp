@@ -25,6 +25,7 @@
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTSavedFrameEmitter.h"
 #include "AOTShapeTestEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTSlotAccessEmitter.h"
 #include "AOTSlotEmitter.h"
 #include "AOTSort.h"
@@ -181,6 +182,27 @@ bool GuardEmitter::isImpliedByNumberTest(const ValueContext& isSlotFilled, const
     return failsNumberTest.to == fails.to && fails.arguments().empty() && failsNumberTest.arguments().empty();
 }
 
+void GuardEmitter::leaveIfSlotsAreEmptiedUnderLock(const ValueContext& test, CellPointer object, BranchTargets targets)
+{
+    SharedElementEmitter shared(m_generator);
+    if (!shared.failsOnceSlotsAreEmptiedUnderLock(test.id()))
+        return;
+    LBasicBlock goesOn = newBlock();
+    branch(shared.emptyingSlotStopsThreads(object), { normalEdge(goesOn), targets.notTaken });
+    m_out.appendTo(goesOn);
+}
+
+void GuardEmitter::defineTestThatLeadsToSlot(const ValueContext& test, Condition passes)
+{
+    SharedElementEmitter shared(m_generator);
+    if (shared.failsOnceSlotsAreEmptiedUnderLock(test.id())) {
+        const Type type = typeOf(test->objectOperand());
+        const bool layoutsAreKnown = type.hasOnlyLayouts() && !type.traitsOfNamed.contains(ObjectTrait::MayHaveLayoutBelow);
+        passes = logicalAnd(passes, shared.emptyingSlotStopsThreads(in<CellPointer>(test->objectOperand()), layoutsAreKnown ? type.layouts : LayoutSetID()));
+    }
+    defineTest(test, passes);
+}
+
 void GuardEmitter::generateIsSlotFilled(const ValueContext& value)
 {
     if (value->level() == KnowledgeLevel::Expected) {
@@ -197,6 +219,12 @@ void GuardEmitter::generateIsSlotFilled(const ValueContext& value)
         return;
     }
     emitter<SlotAccessEmitter>().loadFieldsTogether(value, object, access);
+    if (SharedElementEmitter shared(m_generator); shared.loadsSlotOnce(value) && access.coverage == FieldAccess::Coverage::EveryMember && !access.slot.isOutOfLine()) {
+        Type loaded = types().at(access.slot.type ? access.slot.type : widestTypeOf(Typed::representationOf(access.slot.representation)));
+        loaded.primitives &= ~(value->holdsDeclaredType() ? Primitive::UndefinedOrNull | Primitive::Absent : Primitive::Absent);
+        CellPointer base = emitter<SlotAccessEmitter>().baseOfSlot(object, access, value->receivers());
+        shared.keepSlotLoadedByTest(value, emitter<SlotEmitter>().loadSlot(base, access.slot, MemoryLocation::objectField(value->key()), nullptr, loaded));
+    }
 
     auto isFilled = [&] {
         SlotEmitter& slots = emitter<SlotEmitter>();
@@ -217,11 +245,12 @@ void GuardEmitter::generateIsSlotFilled(const ValueContext& value)
             LayoutSetID membersWithField = types().layoutSets().ofSorted(access.membersWithField.span());
             emitter<ShapeTestEmitter>().branchOnShapeAmongReceivers(value, object, membersWithField, { normalEdge(hasField), targets.notTaken });
             m_out.appendTo(hasField);
+            leaveIfSlotsAreEmptiedUnderLock(value, object, targets);
             branch(isFilled(), targets);
         });
         return;
     case FieldAccess::Coverage::EveryMember:
-        defineTest(value, isImpliedByNumberTest(value, access) ? boolean(true) : isFilled());
+        defineTestThatLeadsToSlot(value, isImpliedByNumberTest(value, access) ? boolean(true) : isFilled());
         return;
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -232,10 +261,10 @@ void GuardEmitter::defineTestOfCompiledObject(const ValueContext& value, NOESCAP
     ShapeTestEmitter& shapes = emitter<ShapeTestEmitter>();
     const Type& type = typeOf(value->objectOperand());
     if (!shapes.mayBeOtherThanCompiledObject(type)) {
-        defineTest(value, test());
+        defineTestThatLeadsToSlot(value, test());
         return;
     }
-    defineTest(value, selectByBranch<Condition>(shapes.isCompiledObject(in<CellPointer>(value->objectOperand())), test, [&] {
+    defineTestThatLeadsToSlot(value, selectByBranch<Condition>(shapes.isCompiledObject(in<CellPointer>(value->objectOperand())), test, [&] {
         return boolean(false);
     }));
 }
@@ -265,6 +294,11 @@ void GuardEmitter::generateHasNoFieldOutsideSlot(const ValueContext& value)
 
 void GuardEmitter::generateHasKeyOrder(const ValueContext& value)
 {
+    // The walk asks for the whole word where the answer stays true for long enough.
+    if (value->isShared() && !value->hasNoFlags()) {
+        defineTest(value, boolean(false));
+        return;
+    }
     std::optional<uint32_t> expected = m_plan.keyOrders().findOrderWord(value->layout(), value->fields());
     if (!expected) {
         failAndDefineFalse(value, InternalErrorKind::InvalidGuard);
@@ -912,8 +946,21 @@ void GuardEmitter::defineWhetherObjectIsPlainInstance(const ValueContext& value)
             continueIf(isZero(Word32(m_out.load32(m_out.baseIndex(*row->words.heap(), row->words.base(), zeroExtended(*placeInRow).value(), ScaleFour, row->words.offset())))));
         else if (!value->conditions().isEmpty() && !AOT::hasFlag(build().options().testing, Wire::TestingSwitch::AssumeGuardsAndFacts))
             continueIf(areMembersUnchanged(value->conditions()));
-        if (value->isAskedWhetherAsBorn())
+        leaveIfSlotsAreEmptiedUnderLock(value, cell, targets);
+        if (value->isAskedWhetherAsBorn()) {
             continueIf(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), orderWordIntegrityBits | orderWordHasFieldOutsideSlot | (value->mayHoldAddedNames() ? 0 : orderWordHasExtraProperties)));
+            // A deletion does not mark an object of a shared layout.
+            LayoutID layout = membersOf(types(), value->receivers())[0];
+            if (m_facts.sharing().ofLayout(layout) == Sharing::Shared) {
+                // What fills or empties a slot writes OrderWords, which this operation declares.
+                Machine::DeclaredAccessesSuspension suspension(m_out);
+                for (FieldIndex field = 0; field < m_program.at(layout).fields.size(); ++field) {
+                    const PlacedSlot& slot = m_plan.slot(layout, field);
+                    if (m_facts.held().field({ layout, field }).isOfBirth && slot.storage == SlotStorage::Inline && canLeaveSlot(slot.representation))
+                        continueIf(emitter<SlotEmitter>().isFilled(cell, cell, slot, MemoryLocation::objectField(m_program.at(layout).fields[field].key)));
+                }
+            }
+        }
         if (value->isBornWithoutPrototype()) {
             continueIf(hasNoBits(loadByte(cell, m_heaps.JSCell_typeInfoFlags), TypeInfoPerCellBit));
             branch(equal(boxedConstant(jsNull()), loadField<Boxed>(loadStructure(cell), m_heaps.Structure_prototype)), targets);
@@ -974,6 +1021,7 @@ void GuardEmitter::defineWhetherNoMemberIsFound(const ValueContext& value)
             m_out.appendTo(holdsNoSuchProperty);
         } else if (bits)
             continueIf(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), bits));
+        leaveIfSlotsAreEmptiedUnderLock(value, cell, targets);
         if (value->asksForLayoutPrototype())
             continueIf(hasNoBits(loadByte(cell, m_heaps.JSCell_typeInfoFlags), JSC::IsPristine));
         bool shouldAssumeGuardsHold = AOT::hasFlag(build().options().testing, Wire::TestingSwitch::AssumeGuardsAndFacts);
@@ -1028,6 +1076,7 @@ void GuardEmitter::branchOnOwnPropertyByCell(const ValueContext& value, BranchTa
         m_out.appendTo(hasField);
     }
     continueIf(hasNoBits(orderWord, orderWordHasFieldOutsideSlot));
+    ASSERT(!value->hasSharedMark());
     CellPointer base = emitter<SlotAccessEmitter>().baseOfSlot(cell, access);
     branch(emitter<SlotEmitter>().isFilled(cell, base, access.slot, MemoryLocation::objectField(value->key()), &access.extensionWord), targets);
 }

@@ -31,6 +31,7 @@
 #include <JavaScriptCore/RuntimeFlags.h>
 #include <JavaScriptCore/SourceTaintedness.h>
 #include <JavaScriptCore/StructureCache.h>
+#include <JavaScriptCore/ThreadAPI.h>
 #include <JavaScriptCore/Watchpoint.h>
 #include <JavaScriptCore/WeakGCMap.h>
 #include <JavaScriptCore/WeakGCSet.h>
@@ -244,14 +245,14 @@ private:
     Debugger* m_debugger { nullptr };
     QueuedTaskResult m_microtaskRunnability { QueuedTaskResult::Executed };
     bool m_associatedContextIsFullyActive { true };
-    bool m_canFastQueueMicrotask { true };
+    bool m_canFastQueueMicrotask { !threadsEnabled() }; // The slow path finds the queue of the calling thread.
     bool m_typedArraysInterceptIndexedStores { false };
     bool m_prototypesThatCanChangeInterceptIndexedAccesses { false };
     Ref<MicrotaskQueue> m_microtaskQueue;
 
     ALWAYS_INLINE void updateCanFastQueueMicrotask()
     {
-        m_canFastQueueMicrotask = m_associatedContextIsFullyActive && !m_debugger;
+        m_canFastQueueMicrotask = m_associatedContextIsFullyActive && !m_debugger && !threadsEnabled();
 #if ENABLE(AOT)
         if (m_vm->hasCompiledCode())
             didChangeMicrotaskQueueing();
@@ -560,6 +561,9 @@ public:
     struct RareData;
     std::unique_ptr<RareData> m_rareData;
 
+    RegExpGlobalDataOfThreads m_regExpGlobalDataOfThreads;
+    // The main thread writes the next two all the time, so they share no cache line with the sets that every thread reads.
+    [[maybe_unused]] std::array<uint8_t, 24> m_paddingBeforeStateOfMainThread;
     WeakRandom m_weakRandom;
     RegExpGlobalData m_regExpGlobalData;
 
@@ -804,7 +808,7 @@ public:
     static constexpr ptrdiff_t offsetOfAsyncContextData() { return OBJECT_OFFSETOF(JSGlobalObject, m_asyncContextData); }
 #endif
 
-    bool hasDebugger() const { return m_debugger; }
+    bool hasDebugger() const { return debugger(); }
     NODELETE bool hasInteractiveDebugger() const;
     const RuntimeFlags& runtimeFlags() const LIFETIME_BOUND { return m_runtimeFlags; }
 
@@ -1163,22 +1167,37 @@ public:
 
     NODELETE void setIsITML();
 
-    RegExpGlobalData& regExpGlobalData() LIFETIME_BOUND { return m_regExpGlobalData; }
+    RegExpGlobalData& regExpGlobalData() LIFETIME_BOUND
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return regExpGlobalDataOfCurrentThread();
+        return m_regExpGlobalData;
+    }
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL RegExpGlobalData& regExpGlobalDataOfCurrentThread() LIFETIME_BOUND;
     static constexpr ptrdiff_t regExpGlobalDataOffset() { return OBJECT_OFFSETOF(JSGlobalObject, m_regExpGlobalData); }
 
     static constexpr ptrdiff_t offsetOfGlobalThis() { return OBJECT_OFFSETOF(JSGlobalObject, m_globalThis); }
     static constexpr ptrdiff_t offsetOfVM() { return OBJECT_OFFSETOF(JSGlobalObject, m_vm); }
 #if ENABLE(AOT)
     // Compiled code runs some jobs without queueing them: true if the queue would run one right away.
-    bool canFastQueueMicrotask() const { return m_canFastQueueMicrotask && m_microtaskRunnability == QueuedTaskResult::Executed; }
-    AOT::Instance* aotInstance() const { return m_aotInstance; }
+    bool canFastQueueMicrotask() const { return m_associatedContextIsFullyActive && !m_debugger && m_microtaskRunnability == QueuedTaskResult::Executed; }
+    AOT::Instance* aotInstance() const { return aotInstanceOfCurrentThread(m_aotInstance); }
+    // With useJSThreads, the instance that the other threads have views of.
+    AOT::Instance* aotHomeInstance() const { return m_aotInstance; }
+    ALWAYS_INLINE static AOT::Instance* aotInstanceOfCurrentThread(AOT::Instance* instance)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return aotInstanceOfCurrentThreadSlow(instance);
+        return instance;
+    }
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL PURE_FUNCTION static AOT::Instance* aotInstanceOfCurrentThreadSlow(AOT::Instance*);
     void setAOTInstance(AOT::Instance* instance)
     {
         m_aotInstance = instance;
         m_aotTableInstance = instance;
     }
     // The instance whose tables the interpreter reads. The VM owns the tables, so a realm without its own instance has another realm's.
-    AOT::Instance* aotTableInstance() const { return m_aotTableInstance; }
+    AOT::Instance* aotTableInstance() const { return aotInstanceOfCurrentThread(m_aotTableInstance); }
     void setAOTTableInstance(AOT::Instance* instance) { m_aotTableInstance = instance; }
     JSObject* contextifiedObject() const { return m_contextifiedObject; }
     void setContextifiedObject(JSObject* object) { m_contextifiedObject = object; }
@@ -1322,7 +1341,8 @@ public:
     inline void setProfileGroup(unsigned);
     inline unsigned profileGroup() const;
 
-    Debugger* debugger() const { return m_debugger; }
+    // A debugger sees only the thread that made the realm.
+    Debugger* debugger() const { return m_debugger && &vm() == m_vm ? m_debugger : nullptr; }
     void setDebugger(Debugger*);
 
     const GlobalObjectMethodTable* globalObjectMethodTable() const { return m_globalObjectMethodTable; }
@@ -1380,7 +1400,26 @@ public:
 
     void resetPrototype(VM&, JSValue prototype);
 
-    VM& vm() const { return *m_vm; }
+    VM& vm() const { return vmOfCurrentThread(*m_vm); }
+
+    // Null but on a thread that `new Thread` started, which has the parts of a realm that belong to a thread to itself.
+    ALWAYS_INLINE ThreadRealmState* threadRealmState() const
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return threadRealmStateSlow();
+        return nullptr;
+    }
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL ThreadRealmState* threadRealmStateSlow() const;
+#if USE(BUN_JSC_ADDITIONS)
+    InternalFieldTuple* asyncContextData() const
+    {
+        if (auto* state = threadRealmState()) [[unlikely]]
+            return state->asyncContextData;
+        return m_asyncContextData.get();
+    }
+#endif
+    Structure* threadClassStructure(ThreadClass which) const { return m_threadClassStructures[static_cast<unsigned>(which)].get(); }
+    std::array<WriteBarrierStructureID, numberOfThreadClasses> m_threadClassStructures;
     JSObject* globalThis() const;
     WriteBarrier<JSObject>* addressOfGlobalThis() LIFETIME_BOUND { return &m_globalThis; }
     OptionSet<CodeGenerationMode> defaultCodeGenerationMode() const;
@@ -1394,9 +1433,14 @@ public:
     inline std::unique_ptr<OpaqueJSClassContextData>& contextData(OpaqueJSClass*);
 
     static constexpr ptrdiff_t weakRandomOffset() { return OBJECT_OFFSETOF(JSGlobalObject, m_weakRandom); }
-    double weakRandomNumber() { return m_weakRandom.get(); }
-    unsigned weakRandomInteger() { return m_weakRandom.getUint32(); }
-    WeakRandom& weakRandom() { return m_weakRandom; }
+    double weakRandomNumber() { return weakRandom().get(); }
+    unsigned weakRandomInteger() { return weakRandom().getUint32(); }
+    WeakRandom& weakRandom()
+    {
+        if (auto* state = threadRealmState()) [[unlikely]]
+            return state->weakRandom;
+        return m_weakRandom;
+    }
 
     bool needsSiteSpecificQuirks() const { return m_needsSiteSpecificQuirks; }
     JS_EXPORT_PRIVATE void exposeDollarVM(VM&);

@@ -24,6 +24,7 @@
 #include "AOTStubsCoroutines.h"
 #include "AOTUnwinding.h"
 #include "AsyncContextSwapScope.h"
+#include "AsyncFromSyncIteratorPrototype.h"
 #include "DeferTermination.h"
 #include "EnsureStillAliveHere.h"
 #include "ExceptionHelpers.h"
@@ -139,7 +140,7 @@ static void reportErrorOfFunctionOfJob(Instance& instance, JSValue exceptionOrVa
 {
     VM& vm = *instance.vm;
     if (vm.isAsyncContextTrackingEnabled())
-        instance.globalObject->m_asyncContextData->putInternalField(vm, 0, jsUndefined());
+        instance.globalObject->asyncContextData()->putInternalField(vm, 0, jsUndefined());
     reportErrorOfMicrotask(instance.globalObject, exceptionOrValue);
 }
 
@@ -173,9 +174,11 @@ static void resumeWhenCallSettles(Instance& instance, JSValue awaited, SavedFram
     }
     if (isSavedFrameOf(instance, awaited)) {
         auto* callee = uncheckedDowncast<SavedFrame>(awaited);
-        if (JSPromise* promise = callee->promise())
+        CellLocker locker { callee };
+        if (JSPromise* promise = callee->promise()) {
+            locker.unlockEarly();
             promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::CompiledAsyncFunctionResume, nullptr, waiter, asyncContext);
-        else
+        } else
             callee->setWaiter(vm, waiter, asyncContext);
         return;
     }
@@ -237,6 +240,7 @@ static void resumeWhenResolutionSettles(Instance& instance, VM& vm, ThrowScope& 
         uncheckedDowncast<JSPromise>(resolution)->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, promise, jsUndefined());
     else
         globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, resolution, promise, asyncContext);
+    CellLocker locker { promise };
     if (promise->status() == JSPromise::Status::Pending && !vm.isAsyncContextTrackingEnabled()) [[likely]]
         setResumeReaction(vm, promise, waiter);
     else
@@ -256,6 +260,7 @@ static bool tryScheduleImmediateResume(Instance& instance, const uint64_t* frame
         return false;
     if (resolution.isObject() && !isDefinitelyNonThenable(asObject(resolution), instance.globalObject))
         return false;
+    CellLocker locker { promise };
     if ((promise->flags() & reactionMask) != resumeReaction)
         return false;
     JSValue waiter = promise->inlineReactionContext();
@@ -485,6 +490,20 @@ static AsyncGeneratorStep awaitPromiseOfStep(Instance& instance, JSValue promise
     return { vm.fastAsyncGeneratorSentinel(), AsyncGeneratorStepStatus::Result };
 }
 
+// A step that ends at once needs neither a promise nor a driver that waits.
+static NEVER_INLINE AsyncGeneratorStep stepSyncIteratorWithThreads(Instance& instance, JSObject* driver, JSAsyncFromSyncIterator* iterator, JSValue sent)
+{
+    JSGlobalObject* globalObject = instance.globalObject;
+    AsyncGeneratorStepInProgress step(instance, driver);
+    auto take = [&](JSValue value, bool isDone) {
+        if (globalObject->promiseSpeciesWatchpointSet().state() == IsWatched && globalObject->promiseThenWatchpointSet().isStillValid())
+            step.value = tryAwaitInCurrentStep(globalObject, driver, value);
+        step.isDone = isDone;
+        return !!step.value;
+    };
+    return step.resultOr(asyncFromSyncIteratorNextUnlessTaken(globalObject, iterator, sent, take));
+}
+
 static AsyncGeneratorStep stepAsyncIterator(Instance& instance, const uint64_t* frame, SavedFrame* newSavedFrame, StepAnswer answer, JSObject* iterator, JSValue sent)
 {
     JSGlobalObject* globalObject = instance.globalObject;
@@ -493,9 +512,12 @@ static AsyncGeneratorStep stepAsyncIterator(Instance& instance, const uint64_t* 
     if (!coroutine || answer == StepAnswer::IsPromise) {
         auto scope = DECLARE_THROW_SCOPE(*instance.vm);
         auto* generator = dynamicDowncast<JSAsyncGenerator>(iterator);
+        if (!generator && coroutine && threadsEnabled() && instance.coroutines.resumableFrame == frame)
+            RELEASE_AND_RETURN(scope, stepSyncIteratorWithThreads(instance, driverOf(instance, coroutine, frame), uncheckedDowncast<JSAsyncFromSyncIterator>(iterator), sent));
         JSValue promise = generator ? asyncGeneratorNext(globalObject, generator, sent ? sent : jsUndefined(), callCache) : asyncFromSyncIteratorNext(globalObject, uncheckedDowncast<JSAsyncFromSyncIterator>(iterator), sent);
         RETURN_IF_EXCEPTION(scope, (AsyncGeneratorStep { JSValue(), AsyncGeneratorStepStatus::Result }));
-        return awaitPromiseOfStep(instance, promise, coroutine ? driverOf(instance, coroutine, frame) : nullptr);
+        // The frame is not saved yet, and another thread may settle the promise.
+        return awaitPromiseOfStep(instance, promise, coroutine && !threadsEnabled() ? driverOf(instance, coroutine, frame) : nullptr);
     }
 
     JSObject* driver = driverOf(instance, coroutine, frame);
@@ -596,8 +618,41 @@ static bool mayWaitAsDriver(const Instance& instance, const uint64_t* slotsOfStu
         && instance.globalObject->promiseSpeciesWatchpointSet().state() == IsWatched;
 }
 
+// The consumer has not saved its frame, and any thread may go on with a body that waits. So the consumer is handed a promise to await.
+static NEVER_INLINE AsyncGeneratorStep finishStepOfSharedGenerator(Instance& instance, const uint64_t* slotsOfStub, JSAsyncGenerator* generator, JSValue returned)
+{
+    VM& vm = *instance.vm;
+    AsyncGeneratorStep step { vm.fastAsyncGeneratorSentinel(), AsyncGeneratorStepStatus::Result };
+    const bool isSeenTo = returned == step.value;
+    JSPromise* promise = tryPutPromiseInPlaceOfDriver(instance, slotsOfStub, generator);
+    if (!promise) {
+        RELEASE_ASSERT(isSeenTo);
+        return step;
+    }
+    step.value = promise;
+    JSValue contextAtAwait = slotsOfStub[consumerSlotInStubFrame] & consumerOfStepHasAwaited ? jsUndefined() : JSValue();
+    if (!isSeenTo) {
+        const int32_t state = generator->state();
+        const bool endsHere = state == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Executing) || (state & JSAsyncGenerator::reasonMask) == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorSuspendReason::YieldNoAwait);
+        if (consumerHasAwaitedInFrontOfEnd(slotsOfStub, generator)) {
+            noteThatConsumerHasPassedAwait(slotsOfStub);
+            if (endsHere)
+                step = awaitPromiseInPlaceOfDriver(instance, slotsOfStub, promise);
+            else if (!contextAtAwait)
+                contextAtAwait = AsyncContextSwapScope::current(vm, instance.globalObject);
+        }
+        finishAsyncGeneratorBodyCall(instance.globalObject, generator, returned, JSValue(), &vm.syncResumeCallCache());
+    }
+    // The body has run past the moment of that await, and the job ends with the consumer's suspension.
+    if (contextAtAwait && vm.isAsyncContextTrackingEnabled())
+        instance.globalObject->asyncContextData()->putInternalField(vm, 0, contextAtAwait);
+    return step;
+}
+
 static AsyncGeneratorStep finishAsyncGeneratorStep(Instance& instance, const uint64_t* slotsOfStub, JSAsyncGenerator* generator, JSValue returned, bool consumerMayContinue)
 {
+    if (slotsOfStub[consumerSlotInStubFrame] & stepsSharedAsyncGeneratorBit) [[unlikely]]
+        return finishStepOfSharedGenerator(instance, slotsOfStub, generator, returned);
     VM& vm = *instance.vm;
     bool isSeenTo = returned == JSValue(vm.fastAsyncGeneratorSentinel());
     const bool awaitsCall = slotsOfStub[consumerSlotInStubFrame] & consumerOfStepAwaitsCall;
@@ -755,9 +810,10 @@ void resumeSavedAsyncFunction(JSGlobalObject* globalObject, VM& vm, Instance& in
 void resumeAsyncFunction(JSGlobalObject* globalObject, VM& vm, JSValue context, JSValue resolution, bool isRejected, bool isEnteredByJobLoop)
 {
     auto* saved = uncheckedDowncast<SavedFrame>(context);
-    Instance& instance = *saved->realm()->aotInstance();
+    JSGlobalObject* realm = saved->realm();
+    Instance& instance = *realm->aotInstance();
     countEvent(vm, RuntimeCounterID::AsyncFunctionsResumedByRuntime);
-    isEnteredByJobLoop &= globalObject == saved->realm();
+    isEnteredByJobLoop &= globalObject == realm;
     saved->setIsEnteredByJobLoop(isEnteredByJobLoop);
     instance.coroutines.nextEntryEndsJob = isEnteredByJobLoop;
     resumeSavedAsyncFunction(globalObject, vm, instance, saved, isRejected ? ResumeMode::Throw : ResumeMode::Next, resolution);
@@ -853,7 +909,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNewSettledResult, JSCell*, (Instan
     DeferTerminationForAWhile deferTermination(vm);
     JSValue settled = JSValue::decode(value);
     bool isRejected = static_cast<JSPromise::Status>(status) == JSPromise::Status::Rejected;
-    RELEASE_AND_RETURN(scope, newCellForCompiledCode(vm, isRejected ? createPromiseAllSettledRejectedResult(globalObject, settled) : createPromiseAllSettledFulfilledResult(globalObject, settled)));
+    RELEASE_AND_RETURN(scope, newCellForCompiledCode(vm, isRejected ? createPromiseAllSettledRejectedResult(vm, globalObject, settled) : createPromiseAllSettledFulfilledResult(vm, globalObject, settled)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTCreatePromise, JSCell*, (Instance* instance, EncodedJSValue constructor))

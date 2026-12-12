@@ -135,6 +135,7 @@ public:
     bool restartsUnrolledIteration(BlockID target) const { return leavesTurnLaidOut(target) && !(m_blockLeavingLoop && m_exitsOfUnrolledLoop.contains(target)); }
     bool isInLoop(BlockID block) const { return code().at(block).isInLoop; }
     bool mayStayRope(ValueID flatString) const { return m_ropeTolerantStrings.contains(flatString); }
+    bool isReadInPlace(ValueID flatString) const { return m_stringsReadInPlace.get(flatString.index()); }
     struct CarriedSubstring {
         ValueID string;
         BlockID head;
@@ -314,6 +315,15 @@ public:
     }
 
     Operand get(ValueID id) { return get(id, code().at(id)); }
+    Vector<const Machine::Operation*> valuesOfProgram() const
+    {
+        Vector<const Machine::Operation*> result;
+        for (uint32_t index = 0; index < m_values.size(); ++index) {
+            if (m_values[index] && representationOf(ValueID(index)) != Representation::RawWord)
+                result.append(m_values[index]);
+        }
+        return result;
+    }
     LValue wordOf(ValueID id) const { return m_values[id.index()]; }
     void nameAgain(ValueID id, LValue lowered) { m_values[id.index()] = lowered; }
     bool keepsValuesInHeapFrame() const { return m_keepsValuesInHeapFrame; }
@@ -550,6 +560,7 @@ public:
 
     bool isInitializingCell() const { return m_initializationDepth; }
     bool& owesFenceBehindStores() { return m_owesFenceBehindStores; }
+    const bool& mayPublishNewCells() const LIFETIME_BOUND { return m_mayPublishNewCells; }
 
 private:
     struct EmittersMade {
@@ -644,6 +655,7 @@ private:
         BlockID preheader;
         RowCount asked;
         unsigned count { 0 };
+        std::optional<uint8_t> slotHeld; // In a burst. Other threads may replace a row, so none is counted.
         bool precedesOther { false };
         size_t numberOfSharedNames { 0 };
         LBasicBlock checked { nullptr };
@@ -734,6 +746,7 @@ private:
     Vector<std::pair<ValueID, LValue>, 2> m_keysOfCheckedTables;
     void noteIndexOfKey(ValueID);
     void findRopeTolerantStrings();
+    void findStringsReadInPlace();
     void findLoopCarriedNumbers();
     void findCarriedSubstrings();
     bool canCarrySubstring(BlockID head, size_t place, Vector<CarriedSubstring, 4>&);
@@ -744,6 +757,7 @@ private:
     IndexMap m_firstLoopCarriedNumbers;
     HashMap<uint32_t, LValue, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_phisOfLoopCarriedNumbers;
     Vector<ValueID, 4> m_ropeTolerantStrings;
+    BitVector m_stringsReadInPlace;
     Vector<LoopCarriedString, 4> m_loopCarriedStrings;
 public:
 private:
@@ -824,11 +838,28 @@ private:
     }
     void declareAccessesSlow(const OperationContext&);
     static const OperationDispatchers& operationDispatchers();
-    void dispatch(const ValueContext& value) { m_operationDispatchers[static_cast<size_t>(value.opcode())](*this, value); }
+    static const OperationDispatchers& operationDispatchersWithThreads();
+    void dispatch(const ValueContext& value)
+    {
+        ASSERT(!value->hasSharedMark() || &m_operationDispatchers == &operationDispatchersWithThreads());
+        m_operationDispatchers[static_cast<size_t>(value.opcode())](*this, value);
+    }
+    void dispatchShared(const ValueContext&);
+    void dispatchShared(const TerminatorContext&);
+    bool fencesPublication() const { return !isX86_64() && m_usesThreads; }
+    void forgetLoadsAtSharedOperation();
+    void findSharedOperations();
+    // Such a loop is at most unrolled.
+    bool loopHoldsSharedOperation(BlockID head) const { return m_headsOfLoopsWithSharedOperations.get(head.index()); }
     void dispatchWatched(const ValueContext&);
     template<Opcode> void dispatchOperation(const ValueContext&);
     static const TerminatorDispatchers& terminatorDispatchers();
-    void dispatch(const TerminatorContext& terminator) { m_terminatorDispatchers[static_cast<size_t>(terminator.kind())](*this, terminator); }
+    static const TerminatorDispatchers& terminatorDispatchersWithThreads();
+    void dispatch(const TerminatorContext& terminator)
+    {
+        ASSERT(!terminator->isShared() || &m_terminatorDispatchers == &terminatorDispatchersWithThreads());
+        m_terminatorDispatchers[static_cast<size_t>(terminator.kind())](*this, terminator);
+    }
     template<TerminatorKind> void dispatchTerminator(const TerminatorContext&);
 
     ALWAYS_INLINE const Edge* handlerOf(BlockID block) const
@@ -1000,6 +1031,7 @@ private:
         Vector<BoundAskedInFront, 2> boundsAskedInFront;
         Vector<ValueID, 2> relationsAskedInFront;
         uint8_t rowCountsAsked { 0 };
+        bool holdsRows { false };
         Vector<ValueID, 2> lengthsHeldAgainstBound;
         Vector<SteppedIndex, 2> steppedIndexes;
         unsigned numberOfOperations { 0 };
@@ -1099,6 +1131,8 @@ private:
     };
     friend class WideLoopFinder;
     static unsigned lanesOfVector(WideLanes);
+    bool isBurst(const CountedLoop& loop) const { return loop.poll && opcodeOf(loop.poll) == Opcode::BurstGoesOn; }
+    bool mayUseVectors(const CountedLoop& loop) const { return !loop.rowCountsAsked && (isBurst(loop) ? !loop.holdsRows : !loopHoldsSharedOperation(m_order[loop.positionOfHead])); }
     std::optional<WideLoop> findWideLoop(const CountedLoop&) const;
     void layOutWide(const CountedLoop&, WideLoop&);
     void emitWideOperation(WideLoop&, size_t place, unsigned group);
@@ -1112,6 +1146,8 @@ private:
     void requireWholeNumber(LValue number, ValueID parameter, LBasicBlock otherwise, double largest = 0x1p52);
     LValue loadWords(TypedPointer, TypedArrayType, unsigned lanes);
     ElementIndex elementIndexOf(ValueID position) const;
+    friend class BurstEmitter;
+    friend class SharedElementEmitter;
     friend class LaneFinder;
     std::optional<LanePlan> findLanes(const CountedLoop&) const;
     void layOutLanes(const CountedLoop&, LanePlan&);
@@ -1397,6 +1433,18 @@ private:
     LValue askCounter(Opcode relation, LValue counter, LValue limit);
     void askLimitOfWrittenLoop(const TerminatorContext&);
     std::optional<LimitOfWrittenLoop> m_limitOfWrittenLoop;
+    struct EntryOfBurst {
+        ValueID guard;
+        LBasicBlock block { nullptr }; // Null if the loop is too short ever to pause.
+        Vector<std::pair<LValue, LValue>, 4> phisOfTurnAndEntry { };
+        LValue counter { nullptr };
+        // If the head's test goes by a nearer limit than its bound, the guard has no test.
+        BlockID headWithLimit { };
+        LValue bound { nullptr };
+        LValue limit { nullptr };
+        LBasicBlock pauses { nullptr };
+    };
+    std::optional<EntryOfBurst> m_entryOfBurst;
     std::optional<CountedLoop> findCountedLoopAt(size_t positionInOrder) const;
     bool leavesKindToTurnsLaidOut(BlockID, ValueID, const Operation&) const;
     size_t m_positionInOrder { 0 };
@@ -1458,6 +1506,8 @@ private:
     const bool m_checksEffects;
     const uint32_t m_understatedEffects;
     bool m_watchesOperations { false };
+    bool m_usesThreads { false };
+    bool m_mayPublishNewCells { false };
     bool m_notesForms { false };
     bool m_keepsValuesInHeapFrame { false };
     ValueID m_conversionLeftToConcatenation;
@@ -1468,6 +1518,16 @@ private:
     Vector<std::pair<ValueID, LValue>> m_bigIntsInFrame;
     BitVector m_switchesTakenIntoSwitchInFront;
     BitVector m_blocksWithOtherJumps;
+    BitVector m_blocksWithSharedOperations;
+    BitVector m_headsOfLoopsWithSharedOperations;
+    Vector<std::pair<ValueID, LValue>> m_loadsInFrontOfBursts; // Null for one that cannot be made again.
+    Vector<std::pair<ValueID, Operand>> m_slotsLoadedByTests;
+    struct VectorLoadedForLength {
+        ValueID read;
+        LValue header;
+        LValue butterfly;
+    };
+    Vector<VectorLoadedForLength> m_vectorsLoadedForLengths;
     std::unique_ptr<CheckedRows> m_rows;
     RowGuard* m_guardChecked { nullptr };
     Machine::StackSlot* m_slotOfTiles { nullptr };

@@ -284,6 +284,7 @@ set(LLINT_ASM
     llint/LowLevelInterpreter.asm
     llint/LowLevelInterpreter64.asm
     llint/LowLevelInterpreterAOT.asm
+    llint/LowLevelInterpreterThreads.asm
 )
 
 set(OFFLINE_ASM
@@ -1268,6 +1269,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/CachedTypes.h
     runtime/CagedBarrierPtr.h
     runtime/CallData.h
+    runtime/CellLockValidation.h
     runtime/CellSize.h
     runtime/DateTimeWriter.h
     runtime/ImmutablePropertyNames.h
@@ -1615,6 +1617,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/JSSymbolTableObjectInlines.h
     runtime/JSTemplateObjectDescriptor.h
     runtime/JSTemplateObjectDescriptorInlines.h
+    runtime/JSThread.h
     runtime/JSType.h
     runtime/JSTypeInfo.h
     runtime/JSTypedArrayConstructors.h
@@ -1671,6 +1674,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/ModuleProgramExecutable.h
     runtime/ModuleProgramExecutableInlines.h
     runtime/ModuleRegistryEntry.h
+    runtime/ModuleThreads.h
     runtime/NarrowingNumberPredictionFuzzerAgent.h
     runtime/NativeCallee.h
     runtime/NativeCalleeRegistry.h
@@ -1862,6 +1866,15 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/TemporalZonedDateTimeConstructor.h
     runtime/TemporalZonedDateTimePrototype.h
     runtime/TestRunnerUtils.h
+    runtime/ThreadAPI.h
+    runtime/ThreadLocks.h
+    runtime/ThreadMemory.h
+    runtime/ThreadRestriction.h
+    runtime/ThreadParker.h
+    runtime/ThreadScheduler.h
+    runtime/ThreadSynchronization.h
+    runtime/ThreadSynchronizationState.h
+    runtime/ThreadsEnabled.h
     runtime/ThrowScope.h
     runtime/ToNativeFromValue.h
     runtime/TypeError.h
@@ -1886,6 +1899,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/VM.h
     runtime/VMEntryScope.h
     runtime/VMEntryScopeInlines.h
+    runtime/VMGroup.h
     runtime/VMInlines.h
     runtime/VMManager.h
     runtime/VMThreadContext.h
@@ -2004,6 +2018,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     wasm/WasmStreamingPlan.h
     wasm/WasmTable.h
     wasm/WasmTag.h
+    wasm/WasmThreads.h
     wasm/WasmThunks.h
     wasm/WasmTierUpCount.h
     wasm/WasmTypeDefinition.h

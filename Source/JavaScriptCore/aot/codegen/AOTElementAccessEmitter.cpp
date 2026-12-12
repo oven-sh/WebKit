@@ -10,6 +10,7 @@
 
 #include "AOTAccessEmitter.h"
 #include "AOTBuiltinTypes.h"
+#include "AOTBurstEmitter.h"
 #include "AOTCompileUnit.h"
 #include "AOTConstantEmitter.h"
 #include "AOTConversionEmitter.h"
@@ -1015,6 +1016,15 @@ Integer ElementAccessEmitter::indexInsideLength(ValueID position, PositionUses u
                 return Integer(wide);
         }
     }
+    // A constant beside the counter of a turn that is laid out, which is held as a wide sum.
+    if (word->opcode() == Machine::Add && word->child(0)->opcode() == Machine::Trunc && word->child(1)->hasInt32()) {
+        LValue wide = word->child(0)->child(0);
+        auto isSmall = [](LValue constant) { return constant->hasInt() && isInBounds<int16_t>(constant->asInt()); };
+        if (isSmall(word->child(1)) && wide->opcode() == Machine::Add && isSmall(wide->child(1)) && wide->child(0)->has(Machine::OperationFlag::ExtendsWordThatIsNotNegative)) {
+            build().statistics().count(StatisticID::ConstantsFoldedIntoElementAddresses);
+            return Integer(m_out.add(wide->child(0), m_out.constInt64(wide->child(1)->asInt() + word->child(1)->asInt())));
+        }
+    }
     if (std::optional<Integer> index = uses == PositionUses::OneOrSharedIndex ? indexAboveSharedIndex(position) : std::nullopt)
         return *index;
     std::optional<IndexBesideConstant> index = indexBesideConstant(position, word, uses);
@@ -1774,6 +1784,9 @@ void ElementAccessEmitter::readFromDoubleOrInt32Storage(const ValueContext& valu
 
 ValueID ElementAccessEmitter::findReadAfterPresenceTest(const ValueContext& test)
 {
+    // A read in front of a burst is watched by the loads that it makes itself.
+    if (const Bursts::Part* part = BurstEmitter::partOf(m_code, test.id()); part && !part->isInTurn)
+        return { };
     const Terminator& terminator = m_code.at(test.block()).terminator;
     if (!test.isBranchCondition() || checksBounds() || terminator.kind != TerminatorKind::Branch || terminator.conditionOperand() != test.id())
         return { };

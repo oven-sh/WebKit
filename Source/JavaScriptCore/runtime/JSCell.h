@@ -23,6 +23,7 @@
 #pragma once
 
 #include "CallData.h"
+#include "CellLockValidation.h"
 #include "CellState.h"
 #include "ConstructData.h"
 #include "DestructionMode.h"
@@ -35,6 +36,7 @@
 #include "SlotVisitor.h"
 #include "SlotVisitorMacros.h"
 #include "SubspaceAccess.h"
+#include "ThreadLocks.h"
 #include "TypedArrayType.h"
 #include "WriteBarrier.h"
 
@@ -236,6 +238,7 @@ public:
 
     static inline bool canUseFastGetOwnProperty(const Structure&);
     inline JSValue fastGetOwnProperty(VM&, Structure&, PropertyName);
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL JSValue fastGetOwnPropertyWithThreads(VM&, PropertyName);
 
     // The recommended idiom for using cellState() is to switch on it or perform an == comparison on it
     // directly. We deliberately avoid helpers for this, because we want transparency about how the various

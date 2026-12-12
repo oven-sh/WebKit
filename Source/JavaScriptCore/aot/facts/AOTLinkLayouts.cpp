@@ -21,6 +21,7 @@
 #include "AOTLinkUnions.h"
 #include "AOTLinkStrings.h"
 #include "AOTNameClass.h"
+#include "AOTRaceAssumptions.h"
 #include "AOTRowsOfLayouts.h"
 #include "AOTSort.h"
 #include "AOTTypedArrayKinds.h"
@@ -7166,6 +7167,10 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtChanges(FunctionID id, const ThinS
             if (above.objects == LinkType::Objects::Layout && above.layout != subject.layout)
                 m_layoutsAboveLayouts.add(subject.layout.index(), above.layout);
         }
+        if (m_program.usesThreads && (change.kind == SummaryChange::Kind::Freezes || change.kind == SummaryChange::Kind::Deletes || (change.kind == SummaryChange::Kind::DefinesByDescriptor && change.isCallThatTakesAttributes))) {
+            m_tables.reshapings.append({ id, static_cast<uint32_t>(&change - &summary.changes[0]), m_flow.layoutOfConstructorFunction(id) ?: m_flow.classOfConstructor(id), !!subject.hasUnknownObjects, { } });
+            m_flow.forEachLayoutOf(subject, [&](LayoutID layout) { m_tables.reshapings.last().layouts.append(layout); });
+        }
         bool waitsForOther = change.kind == SummaryChange::Kind::CopiesInto && change.other != noSummaryNode && typeAt(id, change.other).isNever();
         if (subject.isNever() || waitsForOther || (change.isSpelledByLoop && !m_flow.followsCopySpelledByLoop(subject, typeAt(id, change.other))))
             continue;
@@ -7447,7 +7452,7 @@ void WriterOfLinkLayouts::lookAtInitializer(FunctionID id)
         else if (value.opcode() == Opcode::PropDefine && holders.contains(value.as<Opcode::PropDefine>().objectOperand())) {
             auto define = value.as<Opcode::PropDefine>();
             FieldOfInitializer field;
-            field.isDefinedFirst = !mayHaveRunOtherCode;
+            field.isDefinedFirst = !mayHaveRunOtherCode && (!othersMayNameClass || assumeNoRace(m_program, id, { value.id() }));
             auto number = std::ranges::lower_bound(numbers, define.valueOperand(), { }, &std::pair<ValueID, double>::first);
             if (number != numbers.end() && number->first == define.valueOperand())
                 field.number = number->second;
@@ -9296,7 +9301,7 @@ void WriterOfLinkLayouts::appendFields()
         for (uint32_t place = 0; place < names.size(); ++place)
             placesByWorth.append(place);
         AOT::stableSort(placesByWorth, std::ranges::greater { }, [&](uint32_t place) {
-            return names[place].isRequiredByTypeOfThis();
+            return 2 * names[place].isRequiredByTypeOfThis() + (m_program.usesThreads && names[place].isRequiredBySomeWrittenType);
         });
         placesKept.shrink(0);
         numberOutOfLine = 0;

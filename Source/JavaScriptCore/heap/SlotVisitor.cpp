@@ -26,6 +26,7 @@
 #include "config.h"
 #include "SlotVisitor.h"
 
+#include "BatchMarkAppender.h"
 #include "CellContainerInlines.h"
 #include "CellVisitValidator.h"
 #include "Collector.h"
@@ -41,8 +42,10 @@
 #include "JSString.h"
 #include "MarkingConstraintSolver.h"
 #include "SlotVisitorInlines.h"
+#include "SoloMarker.h"
 #include "StopIfNecessaryTimer.h"
 #include "VM.h"
+#include "VMGroup.h"
 #include <wtf/ListDump.h>
 #include <wtf/Lock.h>
 #include <wtf/Scope.h>
@@ -108,10 +111,17 @@ void SlotVisitor::didStartMarking(CollectionScope scope, HeapVersion markingVers
     ASSERT(!m_extraMemoryHeap);
     ASSERT(!m_extraMemoryInHeap.hasOverflowed() && !m_extraMemoryInHeap);
     ASSERT(!m_currentCell);
-    ASSERT(!m_validatesCellVisits);
+    ASSERT(m_drainMode == DrainMode::Plain);
     Base::didStartMarking(scope, isAnalyzingHeap);
     m_markingVersion = markingVersion;
-    m_validatesCellVisits = validatesCellVisits;
+    m_drainMode = validatesCellVisits ? DrainMode::Validating : DrainMode::Plain;
+}
+
+void SlotVisitor::startDrainingInBatches()
+{
+    // CellVisitValidator would mark the children first, and so hide from verifyGC what a batch misses.
+    if (!m_isAnalyzingHeap)
+        m_drainMode = DrainMode::Batches;
 }
 
 void SlotVisitor::reset()
@@ -123,7 +133,7 @@ void SlotVisitor::reset()
     m_bytesMarkedHeap = nullptr;
     m_flushedBytesMarked = 0;
     m_extraMemoryHeap = nullptr;
-    m_validatesCellVisits = false;
+    m_drainMode = DrainMode::Plain;
     RELEASE_ASSERT(!m_currentCell);
 }
 
@@ -334,8 +344,26 @@ void SlotVisitor::noteLiveAuxiliaryCell(HeapCell* cell)
     m_nonCellVisitCount += cellSize;
 }
 
+NEVER_INLINE void SlotVisitor::willMarkInAnotherHeap()
+{
+    if (!threadsEnabled())
+        return flushBytesMarked();
+    if (!m_bytesMarkedInHeap)
+        return;
+    unsigned index = m_bytesMarkedHeap->vm().groupMember()->index();
+    while (index >= m_bytesMarkedInHeapsOfGroup.size())
+        m_bytesMarkedInHeapsOfGroup.append({ nullptr, 0 });
+    m_bytesMarkedInHeapsOfGroup[index].first = m_bytesMarkedHeap;
+    m_bytesMarkedInHeapsOfGroup[index].second += m_bytesMarkedInHeap;
+    m_flushedBytesMarked += std::exchange(m_bytesMarkedInHeap, 0);
+}
+
 NEVER_INLINE void SlotVisitor::flushBytesMarked()
 {
+    for (auto& [heap, bytes] : m_bytesMarkedInHeapsOfGroup) {
+        if (bytes)
+            heap->reportBytesMarked(std::exchange(bytes, 0));
+    }
     if (!m_bytesMarkedInHeap)
         return;
     m_bytesMarkedHeap->reportBytesMarked(m_bytesMarkedInHeap);
@@ -535,6 +563,9 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
     if (to.size())
         return;
 
+    if (!m_donatesWhileDraining) [[unlikely]]
+        return;
+
     // If we're contending on the lock, be conservative and assume that another
     // thread is already donating.
     if (!collector().m_markingMutex.tryLock())
@@ -633,6 +664,71 @@ NEVER_INLINE void SlotVisitor::drainStackWithAppender(MarkStackArray& stack, uns
 #endif
 }
 
+// What the visit of a cell reads outside of it. The mutators may change the cell meanwhile: nothing is loaded from these addresses.
+static ALWAYS_INLINE void prefetchStorage(const JSCell* cell)
+{
+    constexpr ptrdiff_t line = BatchMarkAppender::cacheLineSize;
+    constexpr ptrdiff_t firstProperty = -static_cast<ptrdiff_t>(sizeof(IndexingHeader) + sizeof(EncodedJSValue));
+    auto prefetch = [](const void* storage, auto... offsets) ALWAYS_INLINE_LAMBDA {
+        if (storage)
+            (__builtin_prefetch(std::bit_cast<const void*>(std::bit_cast<uintptr_t>(storage) + offsets)), ...);
+    };
+    auto butterfly = [&] ALWAYS_INLINE_LAMBDA {
+        return static_cast<JSObject*>(const_cast<JSCell*>(cell))->butterflyWithoutLock();
+    };
+    switch (cell->structureID().decontaminate().decode()->cellVisitKind()) {
+    case CellVisitKind::String:
+        prefetch(static_cast<const JSString*>(cell)->tryGetValueImpl(), 0, sizeof(StringImpl) - 1);
+        return;
+    case CellVisitKind::FinalObject:
+        prefetch(butterfly(), firstProperty, firstProperty - line);
+        return;
+    case CellVisitKind::Array:
+        prefetch(butterfly(), -line / 2, line / 2);
+        return;
+    default:
+        return;
+    }
+}
+
+NEVER_INLINE void SlotVisitor::drainStackInBatches(MarkStackArray& stack, unsigned countdown)
+{
+    BatchMarkAppender appender(*this);
+    std::array<const JSCell*, 64> cells;
+    for (unsigned visited = 0; visited < countdown;) {
+        appender.cursor().store();
+        size_t size = 0;
+        while (size < cells.size() && (stack.canRemoveLast() || (!stack.isEmpty() && stack.refill())))
+            cells[size++] = stack.popAndPrefetch();
+        appender.cursor().load();
+        if (!size)
+            return;
+        visited += size;
+
+        auto batch = std::span { cells }.first(size);
+        for (const JSCell* cell : batch) {
+            cell->setCellState(CellState::PossiblyBlack);
+            prefetchStorage(cell);
+        }
+        WTF::storeLoadFence();
+
+        for (const JSCell* cell : batch) {
+            Structure* structure = cell->structureID().decontaminate().decode();
+            CellVisitKind kind = structure->cellVisitKind();
+            if (tryVisitInline<CellVisitPlacement::InLoop>(appender, const_cast<JSCell*>(cell), structure, kind))
+                continue;
+            if (kind == CellVisitKind::CellButterfly) {
+                InlineCellVisit<CellVisitKind::CellButterfly>::tryVisit(appender, const_cast<JSCell*>(cell), structure);
+                continue;
+            }
+            appender.cursor().store();
+            visitChildrenOutOfLoop(cell, kind);
+            appender.cursor().load();
+        }
+        appender.flush();
+    }
+}
+
 template<typename Budget>
 ALWAYS_INLINE void SlotVisitor::drainStack(MarkStackArray& stack, unsigned countdown, Budget& budget)
 {
@@ -652,8 +748,17 @@ ALWAYS_INLINE void SlotVisitor::drainStack(MarkStackArray& stack, unsigned count
         drainStackWithAppender<true, false>(stack, count, budget);
     };
 
-    if (!m_validatesCellVisits) [[likely]] {
+    if (m_drainMode == DrainMode::Plain) [[likely]] {
         drainSome(countdown);
+        return;
+    }
+    if (m_drainMode == DrainMode::Batches) {
+        // Along a linked list there are no misses to overlap.
+        constexpr size_t minCellsForBatches = 4;
+        if (std::is_same_v<Budget, UnlimitedDrainBudget> && stack.size() >= minCellsForBatches)
+            drainStackInBatches(stack, countdown);
+        else
+            drainSome(countdown);
         return;
     }
 
@@ -688,6 +793,11 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
                 // the current cell.
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
                 if (Options::runsCompiledImage()) {
+                    if (SoloMarker::canDrain(*this)) {
+                        constexpr size_t bytesBetweenDonations = 32 * KB;
+                        SoloMarker::drain(*this, stack, Options::numberOfGCMarkers() > 1 ? bytesBetweenDonations : SIZE_MAX, timeout);
+                        return IterationStatus::Done;
+                    }
                     UnlimitedDrainBudget budget;
                     drainStack(stack, countdown, budget);
                     return IterationStatus::Done;
@@ -713,8 +823,47 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
     }
 }
 
+void SlotVisitor::drainWithoutDonating(MonotonicTime timeout)
+{
+    SetForScope keepWork { m_donatesWhileDraining, false };
+    drain(timeout);
+}
+
+bool SlotVisitor::tryDrainSomeFromShared(MonotonicTime timeout)
+{
+    ASSERT(isEmpty());
+    if (!collector().m_sharedCollectorMarkStack->size() && !collector().m_sharedMutatorMarkStack->size())
+        return false;
+    if (!collector().m_markingMutex.tryLock())
+        return false;
+    {
+        Locker locker { AdoptLock, collector().m_markingMutex };
+        // The threads that spin are not counted as waiting.
+        size_t numberOfShares = collector().m_numberOfWaitingParallelMarkers + 2;
+        forEachMarkStack(
+            [&] (MarkStackArray& stack) -> IterationStatus {
+                stack.stealSomeCellsFrom(correspondingGlobalStack(stack), numberOfShares);
+                return IterationStatus::Continue;
+            });
+        if (isEmpty())
+            return false;
+        collector().m_numberOfActiveParallelMarkers++;
+    }
+
+    drain(timeout);
+
+    Locker locker { collector().m_markingMutex };
+    collector().m_numberOfActiveParallelMarkers--;
+    if (!isEmpty())
+        donateAll(locker);
+    else if (didReachTermination(locker))
+        collector().m_markingConditionVariable.notifyAll();
+    return true;
+}
+
 size_t SlotVisitor::performIncrementOfDraining(size_t bytesRequested)
 {
+    UnlockedCellAccessScope unlockedAccess;
     RELEASE_ASSERT(m_isInParallelMode);
 
     size_t cellsRequested = bytesRequested / MarkedBlock::atomSize;
@@ -750,6 +899,10 @@ size_t SlotVisitor::performIncrementOfDraining(size_t bytesRequested)
 
                 unsigned countdown = Options::minimumNumberOfScansBetweenRebalance();
                 if (Options::runsCompiledImage()) {
+                    if (SoloMarker::canDrain(*this)) {
+                        cellBytesVisited += SoloMarker::drain(*this, stack, bytesRequested - bytesVisited(), MonotonicTime::infinity());
+                        return IterationStatus::Done;
+                    }
                     ByteDrainBudget budget { bytesRequested, cellBytesVisited };
                     drainStack(stack, countdown, budget);
                     cellBytesVisited = budget.cellBytesVisited;
@@ -876,7 +1029,8 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
                     // - WebCore never releases access. But WebCore has a runloop. The runloop will check
                     //   if we reached termination.
                     // So, this tells the runloop that it's got things to do.
-                    m_collector.heap().m_stopIfNecessaryTimer->scheduleSoon();
+                    if (!threadsEnabled())
+                        m_collector.heap().m_stopIfNecessaryTimer->scheduleSoon();
                 }
 
                 auto isReady = [&] () -> bool {
@@ -1078,6 +1232,10 @@ NO_RETURN_DUE_TO_CRASH void SlotVisitor::addParallelConstraintTask(RefPtr<Shared
 
 void SlotVisitor::addParallelConstraintTask(RefPtr<SharedTask<void(SlotVisitor&)>> task)
 {
+    // A thread's constraint is itself run by a parallel task.
+    if (!m_currentSolver && threadsEnabled())
+        return task->run(*this);
+
     RELEASE_ASSERT(m_currentSolver);
     RELEASE_ASSERT(m_currentConstraint);
     RELEASE_ASSERT(task);

@@ -12,6 +12,7 @@
 #include "AOTFactRecords.h"
 #include "AOTLayoutsByNames.h"
 #include "AOTLinkTables.h"
+#include "AOTSharing.h"
 #include "JSExportMacros.h"
 #include <memory>
 #include <optional>
@@ -260,6 +261,9 @@ public:
     const Families& families() const LIFETIME_BOUND { return *m_families; }
     const ThinSummaries& summaries() const LIFETIME_BOUND { return *m_summaries; }
     Mechanisms mechanisms() const { return m_mechanisms; }
+    const SharingFacts& sharing() const LIFETIME_BOUND { return m_sharing; }
+    void setSharing(Program&, SharingFacts&&);
+    SharingFacts takeSharing() { return WTF::move(m_sharing); }
 
     const Summary* summaryOf(FunctionID id) const LIFETIME_BOUND { return id.index() < m_tables.summaries.size() ? &m_tables.summaries[id.index()] : nullptr; }
     bool hasLoops(FunctionID id) const
@@ -366,6 +370,7 @@ private:
     LayoutsByNames m_layoutsByNames;
     Mechanisms m_mechanisms;
     FactTables m_tables;
+    SharingFacts m_sharing;
 };
 
 

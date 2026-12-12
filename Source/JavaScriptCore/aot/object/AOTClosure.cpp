@@ -51,6 +51,7 @@
 #include "PropertyDescriptor.h"
 #include "PropertyNameArray.h"
 #include "StructureCreateInlines.h"
+#include "VMGroup.h"
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/StdLibExtras.h>
@@ -70,7 +71,7 @@ static void visitReferencesOfClosure(JSCell* closure, Visitor& visitor)
     if (isCompiledClosure(closure))
         Closure::visitFields(uncheckedDowncast<Closure>(closure), visitor);
     else if (closure->type() == SlimClosureType)
-        SlimClosure::tryVisitFields(uncheckedDowncast<SlimClosure>(closure), visitor);
+        SlimClosure::tryVisitFields(SlimClosure::from(closure), visitor);
     else
         ReifiedSlimClosure::visitFields(uncheckedDowncast<ReifiedSlimClosure>(closure), visitor);
 }
@@ -310,8 +311,16 @@ JSC_DEFINE_CUSTOM_GETTER(closurePrototypeProperty, (JSGlobalObject* globalObject
 {
     JSCell* cell = JSValue::decode(encodedClosure).asCell();
     if (cell->type() == SlimClosureType) {
-        auto* closure = uncheckedDowncast<SlimClosure>(cell);
+        auto* closure = SlimClosure::from(cell);
         return JSValue::encode(closure->canConstruct() ? closure->get(globalObject, name) : jsUndefined());
+    }
+    if (threadsEnabled()) [[unlikely]] {
+        if (cell->type() == SlimClosureWithPropertiesType)
+            return JSValue::encode(asObject(cell)->get(globalObject, name));
+        // Each look at its properties would take its lock.
+        auto* closure = uncheckedDowncast<Closure>(cell);
+        if (!closure->kind().isConstructor && !FunctionTables::hasPrototypePropertyAtCreation(closure->kind()) && closure->hasStructureOfNewClosure(globalObject->vm()))
+            return JSValue::encode(jsUndefined());
     }
     JSValue prototype = uncheckedDowncast<Closure>(cell)->prototypeProperty(globalObject->vm());
     return JSValue::encode(prototype ? prototype : jsUndefined());
@@ -376,12 +385,24 @@ static NEVER_INLINE void createClassObject(Closure* classObject, ClassTable::Sta
     state.objects->classes.createClassPart(state.instance.globalObject, classObject, ClassTable::ClassPart::ClassObject, staticFields);
 }
 
+static NEVER_INLINE void moveStaticFieldsToProperties(VM& vm, Closure& classObject)
+{
+    if (!threadsEnabled() || !Object::otherThreadsMayRun(vm))
+        return StaticFields::moveToProperties(vm, classObject);
+    // Compiled code stores to a variable that it has just found filled.
+    vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([&] {
+        CellLocker locker { &classObject };
+        if (classObject.hasStaticFieldsLeft())
+            StaticFields::moveToProperties(vm, classObject);
+    }));
+}
+
 void Closure::ensureClassObject(VM& vm)
 {
     if (isLazyClassObject())
         createClassObject(this, ClassTable::StaticFieldsOfPart::MoveToProperties);
     else if (hasStaticFieldsLeft()) [[unlikely]]
-        StaticFields::moveToProperties(vm, *this);
+        moveStaticFieldsToProperties(vm, *this);
 }
 
 void Closure::ensureStaticMethods(VM&)
@@ -452,6 +473,9 @@ bool Closure::ensurePrototypeProperty(VM& vm)
     if (getDirect(vm, vm.propertyNames->prototype))
         return true;
     ensureClassObject(vm);
+    if (threadsEnabled() && (kind().isConstructor || !FunctionTables::hasPrototypePropertyAtCreation(kind()))) [[unlikely]]
+        return !!getDirect(vm, vm.propertyNames->prototype);
+    CellLocker locker { this };
     if (getDirect(vm, vm.propertyNames->prototype))
         return true;
     if (kind().isConstructor || !FunctionTables::hasPrototypePropertyAtCreation(kind()))
@@ -473,6 +497,7 @@ bool Closure::ensurePrototypeProperty(VM& vm)
 
 bool Closure::tryCreatePrototypeProperty(VM& vm, JSValue value)
 {
+    CellLocker locker { this };
     if (classData() || kind().isConstructor || kind().isGenerator || !FunctionTables::hasPrototypePropertyAtCreation(kind()))
         return false;
     if (!structure()->isStructureExtensible() || getDirect(vm, vm.propertyNames->prototype) || !state().objects->classes.definesNoClassOf(state().objects->classes.functionOfOwnClosure(*this)))
@@ -486,6 +511,7 @@ bool Closure::tryCreatePrototypeProperty(VM& vm, JSValue value)
 
 void Closure::setPrototypeProperty(VM& vm, JSObject* prototype, unsigned attributes)
 {
+    CellLocker locker { this };
     RELEASE_ASSERT(!kind().isConstructor);
     if (FunctionRareData* rareData = this->rareData())
         rareData->clear("Store to prototype property of a function");
@@ -494,6 +520,7 @@ void Closure::setPrototypeProperty(VM& vm, JSObject* prototype, unsigned attribu
 
 void Closure::setNameProperty(VM& vm, JSString* name, unsigned attributes)
 {
+    CellLocker locker { this };
     ensureClassObject(vm);
     putDirect(vm, vm.propertyNames->name, name, attributes);
     FunctionRareData* rareData = ensureRareData(vm);
@@ -529,6 +556,9 @@ bool tryDefineClassMemberWithoutTransition(JSGlobalObject* globalObject, Closure
 {
     VM& vm = globalObject->vm();
     if (parseIndex(key))
+        return false;
+    // The first evaluation of a class is in the tables before it has all its members. Other threads find it there.
+    if (threadsEnabled() && vm.group()->hasThreads()) [[unlikely]]
         return false;
     bool isStatic = holder == &classObject;
     if (isStatic ? !canDefineStaticMemberWithoutTransition(vm, classObject, key) : holder->type() != FinalObjectType)
@@ -700,6 +730,7 @@ static bool tryDefineInitialName(VM& vm, Closure& closure, PropertyName name, co
 
 static bool reifyWrittenName(VM& vm, Closure& closure)
 {
+    CellLocker locker { &closure };
     FunctionRareData* rareData = closure.rareData();
     if ((rareData && rareData->hasReifiedName()) || uncheckedDowncast<NativeExecutable>(closure.executable())->isNamedAsBound())
         return false;
@@ -712,6 +743,7 @@ static bool reifyWrittenName(VM& vm, Closure& closure)
 
 bool Closure::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
 {
+    SharedCellLocker locker { object };
     VM& vm = globalObject->vm();
     Closure* closure = uncheckedDowncast<Closure>(object);
     if (JSObject::getOwnPropertySlot(object, globalObject, propertyName, slot))
@@ -735,7 +767,14 @@ bool Closure::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject,
         return closure->ensurePrototypeProperty(vm) && JSObject::getOwnPropertySlot(object, globalObject, propertyName, slot);
     bool isLength = propertyName == vm.propertyNames->length;
     bool isName = propertyName == vm.propertyNames->name;
-    if ((isLength || (isName && !closure->kind().hasInitialNamePrefix())) && closure->hasStructureOfNewClosure(vm)) {
+    // Threads can read these of a function that the sharing analysis takes to be only read.
+    auto staysLazy = [&] {
+        if (!threadsEnabled()) [[likely]]
+            return false;
+        FunctionRareData* rareData = closure->rareData();
+        return !(rareData && (isLength ? rareData->hasReifiedLength() : rareData->hasReifiedName())) && !uncheckedDowncast<NativeExecutable>(closure->executable())->isNamedAsBound();
+    };
+    if ((isLength || (isName && !closure->kind().hasInitialNamePrefix())) && (closure->hasStructureOfNewClosure(vm) || staysLazy())) {
         JSValue value = isLength ? jsNumber(functionLengthOf(closure->function())) : JSValue(initialNamePropertyString(vm, closure->state(), closure->function()));
         slot.setValue(closure, PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum, value);
         return true;
@@ -831,6 +870,7 @@ static bool tryReplaceStaticFieldOfClassObject(VM& vm, Closure& closure, Propert
 
 bool Closure::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot)
 {
+    CellLocker locker { cell };
     VM& vm = globalObject->vm();
     Closure* closure = uncheckedDowncast<Closure>(cell);
     if (slot.thisValue() == JSValue(closure) && closure->refusesOwnProperty(vm, name) && !closure->structure()->isImmutablePropertyForReader(name.uid())) [[unlikely]] {
@@ -909,6 +949,7 @@ static bool tryDefineStaticFieldInVariable(Closure& classObject, PropertyName na
 
 bool Closure::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
+    CellLocker locker { object };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Closure* closure = uncheckedDowncast<Closure>(object);
@@ -941,6 +982,7 @@ bool Closure::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, 
 
 bool Closure::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, DeletePropertySlot& slot)
 {
+    CellLocker locker { cell };
     VM& vm = globalObject->vm();
     Closure* closure = uncheckedDowncast<Closure>(cell);
     const LayoutData* classLayout = closure->classData();
@@ -960,6 +1002,7 @@ bool Closure::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Propert
 
 bool Closure::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned index, JSValue value, bool shouldThrow)
 {
+    CellLocker locker { cell };
     VM& vm = globalObject->vm();
     Closure* closure = uncheckedDowncast<Closure>(cell);
     closure->ensureClassObject(vm);
@@ -968,6 +1011,7 @@ bool Closure::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned in
 
 bool Closure::preventExtensions(JSObject* object, JSGlobalObject* globalObject)
 {
+    CellLocker locker { object };
     VM& vm = globalObject->vm();
     Closure* closure = uncheckedDowncast<Closure>(object);
     closure->ensureClassObject(vm);
@@ -978,6 +1022,7 @@ bool Closure::preventExtensions(JSObject* object, JSGlobalObject* globalObject)
 
 bool Closure::setPrototype(JSObject* object, JSGlobalObject* globalObject, JSValue prototype, bool shouldThrow)
 {
+    CellLocker locker { object };
     VM& vm = globalObject->vm();
     Closure* closure = uncheckedDowncast<Closure>(object);
     if (object->getPrototypeDirect() != prototype && closure->isBuiltinFunction()) [[unlikely]] {
@@ -1072,7 +1117,7 @@ State& SlimClosure::state() const
 template<typename Visitor>
 void SlimClosure::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
-    SlimClosure* closure = uncheckedDowncast<SlimClosure>(cell);
+    SlimClosure* closure = SlimClosure::from(cell);
     HiddenAppender<Visitor> appender(visitor);
     if (!visitScopeInHeapSnapshot(cell, visitor) && !tryVisitFields(closure, appender)) {
         visitor.didRace(cell, "SlimClosure::reify");
@@ -1097,7 +1142,7 @@ DEFINE_VISIT_CHILDREN(ReifiedSlimClosure);
 
 void SlimClosure::analyzeHeap(JSCell* cell, HeapAnalyzer& analyzer)
 {
-    SlimClosure* closure = uncheckedDowncast<SlimClosure>(cell);
+    SlimClosure* closure = SlimClosure::from(cell);
     JSCell::analyzeHeap(cell, analyzer);
     if (closure->m_word)
         analyzeCaptures(cell, closure->closureNumber(), closure->captures(), closure->numberOfReferences(), analyzer);
@@ -1127,7 +1172,7 @@ CallData ReifiedSlimClosure::getCallData(JSCell* cell)
 
 CallData SlimClosure::getConstructData(JSCell* cell)
 {
-    return constructDataOf(cell, uncheckedDowncast<SlimClosure>(cell)->closureNumber());
+    return constructDataOf(cell, SlimClosure::from(cell)->closureNumber());
 }
 
 CallData ReifiedSlimClosure::getConstructData(JSCell* cell)
@@ -1147,6 +1192,24 @@ Structure* SlimClosure::fillInitialProperties(VM& vm, std::span<JSValue, numberO
     return structure;
 }
 
+// Other threads call the closure without its lock. The header and the word change together, so code that finds no closure word
+// finds the new type. Code that goes from the type to the word has to test the word, and so does code that loads it twice.
+static void replaceHeaderAndWordOfSlimClosure(JSCell* closure, Structure* structure, Butterfly* butterfly)
+{
+    auto* words = std::bit_cast<uint64_t*>(closure);
+    uint64_t header = words[0];
+    uint64_t word = words[1];
+    for (bool isReplaced = false; !isReplaced;) {
+        auto bytes = std::bit_cast<std::array<uint8_t, sizeof(header)>>(header >> 32 << 32 | structure->id().bits());
+        bytes[JSCell::typeInfoTypeOffset()] = structure->typeInfo().type();
+        bytes[JSCell::typeInfoFlagsOffset()] = TypeInfo::mergeInlineTypeFlags(structure->typeInfo().inlineTypeFlags(), bytes[JSCell::typeInfoFlagsOffset()]);
+        auto both = [](uint64_t header, uint64_t word) { return static_cast<__uint128_t>(word) << 64 | header; };
+        isReplaced = __sync_bool_compare_and_swap(std::bit_cast<__uint128_t*>(words), both(header, word), both(std::bit_cast<uint64_t>(bytes), std::bit_cast<uint64_t>(butterfly)));
+        header = words[0];
+        word = words[1];
+    }
+}
+
 ReifiedSlimClosure* SlimClosure::becomeReified(VM& vm, Structure* structure, std::span<const JSValue> values)
 {
     static_assert(offsetOfWord() == butterflyOffset());
@@ -1154,6 +1217,13 @@ ReifiedSlimClosure* SlimClosure::becomeReified(VM& vm, Structure* structure, std
     Butterfly* butterfly = Butterfly::createUninitialized(vm, this, 0, values.size(), false, 0);
     for (unsigned i = 0; i < values.size(); ++i)
         butterfly->propertyStorage()[offsetInOutOfLineStorage(firstOutOfLineOffset + i)].setWithoutWriteBarrier(values[i]);
+    if (threadsEnabled()) [[unlikely]] {
+        RELEASE_ASSERT(MarkedBlock::isAtomAligned(this));
+        replaceHeaderAndWordOfSlimClosure(this, structure, butterfly);
+        JSCell::setStructure(vm, structure);
+        vm.writeBarrier(this);
+        return uncheckedDowncast<ReifiedSlimClosure>(static_cast<JSObject*>(this));
+    }
     setStructureIDDirectly(structureID().nuke());
     WTF::storeStoreFence();
     m_word = std::bit_cast<uint64_t>(butterfly);
@@ -1165,6 +1235,9 @@ ReifiedSlimClosure* SlimClosure::becomeReified(VM& vm, Structure* structure, std
 
 ReifiedSlimClosure* SlimClosure::reify(VM& vm, PrototypeObject prototypeObject)
 {
+    CellLocker locker { this };
+    if (threadsEnabled() && type() != SlimClosureType) [[unlikely]]
+        return uncheckedDowncast<ReifiedSlimClosure>(static_cast<JSObject*>(this));
     JSValue values[numberOfInitialProperties];
     static_assert(numberOfInitialProperties == initialOutOfLineCapacity);
     Structure* withProperties = fillInitialProperties(vm, values);
@@ -1190,9 +1263,12 @@ JSC_DEFINE_CUSTOM_GETTER(createPrototypeProperty, (JSGlobalObject*, EncodedJSVal
 {
     JSObject* closure = asObject(JSValue::decode(encodedClosure));
     VM& vm = closure->vm();
-    JSObject* prototype = createPrototypeObjectOfFunction(vm, closure->structure()->realm(), closure);
+    CellLocker locker { closure };
     unsigned attributes = 0;
-    closure->getDirect(vm, vm.propertyNames->prototype, attributes);
+    JSValue current = closure->getDirect(vm, vm.propertyNames->prototype, attributes);
+    if (threadsEnabled() && !(attributes & PropertyAttribute::CustomValue)) [[unlikely]]
+        return JSValue::encode(current);
+    JSObject* prototype = createPrototypeObjectOfFunction(vm, closure->structure()->realm(), closure);
     closure->putDirect(vm, vm.propertyNames->prototype, prototype, attributes & ~PropertyAttribute::CustomValue);
     return JSValue::encode(prototype);
 }
@@ -1200,7 +1276,7 @@ JSC_DEFINE_CUSTOM_GETTER(createPrototypeProperty, (JSGlobalObject*, EncodedJSVal
 bool SlimClosure::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
 {
     VM& vm = globalObject->vm();
-    SlimClosure* closure = uncheckedDowncast<SlimClosure>(object);
+    SlimClosure* closure = SlimClosure::from(object);
     if (name == vm.propertyNames->length) {
         slot.setValue(object, PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum, jsNumber(functionLengthOf(closure->function())));
         return true;
@@ -1222,7 +1298,7 @@ bool ReifiedSlimClosure::getOwnPropertySlot(JSObject* object, JSGlobalObject* gl
 
 void SlimClosure::getOwnPropertyNames(JSObject* object, JSGlobalObject* globalObject, PropertyNameArrayBuilder& names, DontEnumPropertiesMode mode)
 {
-    uncheckedDowncast<SlimClosure>(object)->reify(globalObject->vm());
+    SlimClosure::from(object)->reify(globalObject->vm());
     JSObject::getOwnPropertyNames(object, globalObject, names, mode);
 }
 
@@ -1232,7 +1308,7 @@ void ReifiedSlimClosure::getOwnSpecialPropertyNames(JSObject*, JSGlobalObject*, 
 
 bool SlimClosure::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot)
 {
-    ReifiedSlimClosure* closure = uncheckedDowncast<SlimClosure>(cell)->reify(globalObject->vm());
+    ReifiedSlimClosure* closure = SlimClosure::from(cell)->reify(globalObject->vm());
     bool result = ReifiedSlimClosure::put(closure, globalObject, name, value, slot);
     slot.disableCaching();
     return result;
@@ -1251,13 +1327,13 @@ bool ReifiedSlimClosure::put(JSCell* cell, JSGlobalObject* globalObject, Propert
 
 bool SlimClosure::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned index, JSValue value, bool shouldThrow)
 {
-    uncheckedDowncast<SlimClosure>(cell)->reify(globalObject->vm());
+    SlimClosure::from(cell)->reify(globalObject->vm());
     return JSObject::putByIndex(cell, globalObject, index, value, shouldThrow);
 }
 
 bool SlimClosure::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, DeletePropertySlot& slot)
 {
-    uncheckedDowncast<SlimClosure>(cell)->reify(globalObject->vm());
+    SlimClosure::from(cell)->reify(globalObject->vm());
     bool isDeleted = JSObject::deleteProperty(cell, globalObject, name, slot);
     slot.disableCaching();
     return isDeleted;
@@ -1265,7 +1341,7 @@ bool SlimClosure::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Pro
 
 bool SlimClosure::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
-    ReifiedSlimClosure* closure = uncheckedDowncast<SlimClosure>(object)->reify(globalObject->vm());
+    ReifiedSlimClosure* closure = SlimClosure::from(object)->reify(globalObject->vm());
     return ReifiedSlimClosure::defineOwnProperty(closure, globalObject, name, descriptor, shouldThrow);
 }
 
@@ -1293,7 +1369,7 @@ bool ReifiedSlimClosure::hasOrdinaryDefineOwnProperty(VM& vm, PropertyName name)
 
 bool SlimClosure::preventExtensions(JSObject* object, JSGlobalObject* globalObject)
 {
-    uncheckedDowncast<SlimClosure>(object)->reify(globalObject->vm());
+    SlimClosure::from(object)->reify(globalObject->vm());
     return JSObject::preventExtensions(object, globalObject);
 }
 
@@ -1301,7 +1377,7 @@ bool SlimClosure::setPrototype(JSObject* object, JSGlobalObject* globalObject, J
 {
     if (object->getPrototypeDirect() == prototype)
         return true;
-    uncheckedDowncast<SlimClosure>(object)->reify(globalObject->vm());
+    SlimClosure::from(object)->reify(globalObject->vm());
     return ReifiedSlimClosure::setPrototype(object, globalObject, prototype, shouldThrow);
 }
 

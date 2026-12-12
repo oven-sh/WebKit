@@ -112,6 +112,7 @@
 #include "JSWebAssemblyInstance.h"
 #include "WasmCodeInImage.h"
 #include "WasmContext.h"
+#include "WasmThreads.h"
 #include "WebAssemblyFunction.h"
 #endif
 
@@ -446,6 +447,7 @@ void loadVarargs(JSGlobalObject* globalObject, JSValue* firstElementDest, JSValu
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSCell* cell = arguments.asCell();
+    CellLocker threadLocker { threadsEnabled() && TypeInfo::isArgumentsType(cell->type()) ? cell : nullptr };
 
     switch (cell->type()) {
     case DirectArgumentsType:
@@ -475,8 +477,12 @@ void loadVarargs(JSGlobalObject* globalObject, JSValue* firstElementDest, JSValu
         if (loadTypedArrayVarargs(cell, firstElementDest, offset, length))
             return;
         unsigned i;
-        for (i = 0; i < length && object->canGetIndexQuickly(i + offset); ++i)
-            firstElementDest[i] = object->getIndexQuickly(i + offset);
+        for (i = 0; i < length; ++i) {
+            JSValue value = object->tryGetIndexQuickly(i + offset);
+            if (!value)
+                break;
+            firstElementDest[i] = value;
+        }
         for (; i < length; ++i) {
             JSValue value = object->get(globalObject, i + offset);
             RETURN_IF_EXCEPTION(scope, void());
@@ -605,8 +611,8 @@ Interpreter::Interpreter()
 #if ASSERT_ENABLED
     static std::once_flag assertOnceKey;
     std::call_once(assertOnceKey, [] {
-        // The handlers that LLInt::initialize() installs under useAOT have no embedded OpcodeID.
-        if (g_jscConfig.vmEntryDisallowed || Options::runsCompiledImage())
+        // The handlers that LLInt::initialize() installs under useAOT and useJSThreads have no embedded OpcodeID.
+        if (g_jscConfig.vmEntryDisallowed || Options::runsCompiledImage() || threadsEnabled())
             return;
         for (unsigned i = 0; i < NUMBER_OF_BYTECODE_IDS; ++i) {
             OpcodeID opcodeID = static_cast<OpcodeID>(i);
@@ -1764,6 +1770,7 @@ JSValue Interpreter::executeProgram(const SourceCode& source, JSGlobalObject*, J
             JSONPPath.swap(JSONPData[entry].m_path);
             JSValue JSONPValue = JSONPData[entry].m_value.get();
             if (JSONPPath.size() == 1 && JSONPPath[0].m_type == JSONPPathEntryTypeDeclareVar) {
+                CellLocker threadLocker { globalObject };
                 if (!globalObject->isStructureExtensible()) [[unlikely]]
                     goto failedJSONP;
                 globalObject->createGlobalVarBinding<BindingCreationContext::Global>(JSONPPath[0].m_pathEntryName);
@@ -1914,7 +1921,7 @@ failedJSONP:
     // Execute the code:
     throwScope.release();
     ASSERT(jitCode == program->generatedJITCode().ptr());
-    JSValue result = JSValue::decode(vmEntryToJavaScript(jitCode->addressForCall(), &vm, &protoCallFrame));
+    JSValue result = JSValue::decode(enterVM<vmEntryToJavaScript>(jitCode->addressForCall(), &vm, &protoCallFrame));
     // This executable was made for this one run; only the functions it created still refer to it.
     if (Options::useRunOnceCodeRelease() && program->canReleaseLinkedCodeNow(vm))
         program->clearCode(Heap::ScriptExecutableSpaceAndSets::clearableCodeSetFor(*program->subspace()));
@@ -2024,15 +2031,18 @@ ALWAYS_INLINE JSValue Interpreter::executeCallImpl(VM& vm, JSObject* function, c
     scope.release();
     if (isJSCall) {
         ASSERT(jitCode == functionExecutable->generatedJITCodeForCall().ptr());
-        return JSValue::decode(vmEntryToJavaScript(jitCode->addressForCall(), &vm, &protoCallFrame));
+        return JSValue::decode(enterVM<vmEntryToJavaScript>(jitCode->addressForCall(), &vm, &protoCallFrame));
     }
 
 #if ENABLE(WEBASSEMBLY)
-    if (callData.native.isWasm)
+    if (callData.native.isWasm) [[unlikely]] {
+        if (threadsEnabled()) [[unlikely]]
+            return Wasm::callFunctionWithThreads(vm, protoCallFrame);
         return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(function)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
+    }
 #endif
 
-    return JSValue::decode(vmEntryToNative(nativeFunction.taggedPtr(), &vm, &protoCallFrame));
+    return JSValue::decode(enterVM<vmEntryToNative>(nativeFunction.taggedPtr(), &vm, &protoCallFrame));
 }
 
 JSValue Interpreter::executeCall(JSObject* function, const CallData& callData, JSValue thisValue, JSCell* context, const ArgList& args)
@@ -2110,9 +2120,9 @@ JSValue Interpreter::executeConstructAllowingPrimitiveResult(JSObject* construct
     // Execute the code.
     if (isJSConstruct) {
         ASSERT(jitCode == constructData.js.functionExecutable->generatedJITCodeForConstruct().ptr());
-        result = vmEntryToJavaScript(jitCode->addressForCall(), &vm, &protoCallFrame);
+        result = enterVM<vmEntryToJavaScript>(jitCode->addressForCall(), &vm, &protoCallFrame);
     } else
-        result = vmEntryToNative(constructData.native.function.taggedPtr(), &vm, &protoCallFrame);
+        result = enterVM<vmEntryToNative>(constructData.native.function.taggedPtr(), &vm, &protoCallFrame);
 
     RETURN_IF_EXCEPTION(throwScope, { });
     return JSValue::decode(result);
@@ -2212,6 +2222,7 @@ NEVER_INLINE JSValue Interpreter::executeEval(EvalExecutable* eval, JSValue this
                     }
                 }
             }
+            CellLocker threadLocker { variableObject };
             if (variableObject->structure()->isUncacheableDictionary())
                 variableObject->flattenDictionaryObject(vm);
         }
@@ -2226,6 +2237,7 @@ NEVER_INLINE JSValue Interpreter::executeEval(EvalExecutable* eval, JSValue this
         }
 
         auto functionDecls = codeBlock->functionDecls();
+        CellLocker threadLocker { variableObject };
         BatchedTransitionOptimizer optimizer(vm, variableObject);
         if (variableObject->next() && !eval->isInStrictContext())
             variableObject->realm()->varInjectionWatchpointSet().fireAll(vm, "Executed eval, fired VarInjection watchpoint");
@@ -2323,7 +2335,8 @@ NEVER_INLINE JSValue Interpreter::executeEval(EvalExecutable* eval, JSValue this
     }
 
     EvalCodeBlock* codeBlock = nullptr;
-    JSCallee* callee = globalObject->evalCallee();
+    // Its scope is set for the time of the call.
+    JSCallee* callee = threadsEnabled() ? JSCallee::create(vm, globalObject, globalObject->globalScope()) : globalObject->evalCallee();
 #if CPU(ARM64) && CPU(ADDRESS64) && !ENABLE(C_LOOP)
     void* entry = nullptr;
     {
@@ -2340,7 +2353,7 @@ NEVER_INLINE JSValue Interpreter::executeEval(EvalExecutable* eval, JSValue this
         }
     }
     callee->setScope(vm, scope);
-    EncodedJSValue result = vmEntryToJavaScriptWith0Arguments(entry, &vm, codeBlock, callee, thisValue, nullptr);
+    EncodedJSValue result = enterVM<vmEntryToJavaScriptWith0Arguments>(entry, &vm, codeBlock, callee, thisValue, nullptr);
     callee->setScope(vm, nullptr);
 #else
     RefPtr<JSC::JITCode> jitCode;
@@ -2370,7 +2383,7 @@ NEVER_INLINE JSValue Interpreter::executeEval(EvalExecutable* eval, JSValue this
     // eval code only uses scope at the beginning (op_enter).
     // We can replace the current scope for the subsequent run.
     callee->setScope(vm, scope);
-    EncodedJSValue result = vmEntryToJavaScript(jitCode->addressForCall(), &vm, &protoCallFrame);
+    EncodedJSValue result = enterVM<vmEntryToJavaScript>(jitCode->addressForCall(), &vm, &protoCallFrame);
     callee->setScope(vm, nullptr);
 #endif
     ensureStillAliveHere(eval);
@@ -2444,7 +2457,7 @@ JSValue Interpreter::executeModuleProgram(JSModuleRecord* record, ModuleProgramE
     // Execute the code:
     throwScope.release();
     ASSERT(jitCode == executable->generatedJITCode().ptr());
-    return JSValue::decode(vmEntryToJavaScript(jitCode->addressForCall(), &vm, &protoCallFrame));
+    return JSValue::decode(enterVM<vmEntryToJavaScript>(jitCode->addressForCall(), &vm, &protoCallFrame));
 }
 
 NEVER_INLINE void Interpreter::debug(CallFrame* callFrame, DebugHookType debugHookType, JSValue data)

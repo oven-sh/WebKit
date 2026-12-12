@@ -157,7 +157,8 @@ inline JSObject* constructGenericTypedArrayViewWithArrayBuffer(JSGlobalObject* g
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    RefPtr<ArrayBuffer> buffer = jsBuffer->impl();
+    EnsureStillAliveScope keepAlive { jsBuffer };
+    SUPPRESS_UNCOUNTED_LOCAL ArrayBuffer* buffer = jsBuffer->impl();
     if (buffer->isDetached()) {
         throwTypeError(globalObject, scope, typedArrayErrorMessageBufferIsAlreadyDetached);
         return nullptr;
@@ -182,7 +183,7 @@ inline JSObject* constructGenericTypedArrayViewWithArrayBuffer(JSGlobalObject* g
         }
     }
 
-    RELEASE_AND_RETURN(scope, ViewClass::create(globalObject, structure, WTF::move(buffer), offset, length));
+    RELEASE_AND_RETURN(scope, ViewClass::createOnLiveBuffer(globalObject, structure, buffer, offset, length));
 }
 
 template<typename ViewClass>
@@ -406,7 +407,7 @@ static EncodedJSValue constructDataViewImpl(JSGlobalObject* globalObject, CallFr
     if (!arrayBuffer) [[unlikely]]
         return throwVMTypeError(globalObject, scope, "Expected ArrayBuffer for the first argument."_s);
 
-    RefPtr<ArrayBuffer> buffer = arrayBuffer->impl();
+    SUPPRESS_UNCOUNTED_LOCAL ArrayBuffer* buffer = arrayBuffer->impl();
 
     size_t offset = 0;
     if (argCount > 1) {

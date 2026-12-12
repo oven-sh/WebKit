@@ -51,6 +51,7 @@ public:
     const RuntimeType& typeOf(const FieldData& field) const { return typeAt(m_tables.offsetOfTypeOf(field)); }
 
     const FieldData* field(VM&, const LayoutData&, UniquedStringImpl*);
+    const FieldData* fieldOnOwnThread(VM&, const LayoutData&, UniquedStringImpl*);
     const FieldData* staticField(const LayoutData& classLayout, uint32_t identifierNumber) { return findByName(classLayout.staticFields(), classLayout.index * 3 + 2, identifierNumber); }
     const MethodData* staticMethod(const LayoutData& classLayout, uint32_t identifierNumber) { return findByName(classLayout.staticMethods(), classLayout.index * 3 + 3, identifierNumber); }
     UniquedStringImpl* nameOf(VM&, const FieldData&);
@@ -84,6 +85,7 @@ private:
     static constexpr unsigned initialCachedFields = 256;
     static_assert(hasOneBitSet(maxCachedFields) && hasOneBitSet(initialCachedFields) && initialCachedFields < maxCachedFields);
 
+    const FieldData* fieldSlow(VM&, const LayoutData&, UniquedStringImpl*);
     CachedField& placeOfCachedField(uint32_t shape, const UniquedStringImpl* name) { return m_cachedFields[(shape * 0x9e3779b1u ^ static_cast<uint32_t>(std::bit_cast<uintptr_t>(name) >> 4)) & m_maskOfCachedFields]; }
     std::span<CachedField> cachedFields() { return { m_cachedFields, static_cast<size_t>(m_maskOfCachedFields) + 1 }; }
     void growCachedFields();
@@ -113,6 +115,7 @@ private:
     HashMap<uint32_t, Vector<uint32_t>> m_recordsByName;
 };
 
+// Each thread has one, for its allocation sites and its caches. The structures are made and kept by that of the home.
 class StructureTable {
     WTF_MAKE_NONCOPYABLE(StructureTable);
 public:
@@ -125,6 +128,7 @@ public:
 
     CompiledStructure* withPrototype(VM&, const CompiledStructure&, JSValue prototype);
     CompiledStructure* asPrototype(VM&, const CompiledStructure&);
+    CompiledStructure* asRestricted(VM&, const CompiledStructure&);
     CompiledStructure* withReportedReplacements(VM&, const CompiledStructure&);
     CompiledStructure* withExtraProperties(VM&, const CompiledStructure&, Structure* extraPropertiesStructureOrNull);
     CompiledStructure* existingWithExtraProperties(const CompiledStructure&, Structure& extraPropertiesStructure);
@@ -187,6 +191,11 @@ private:
     CompiledStructure* create(VM&, const LayoutData&, Variant&);
     CompiledStructure* find(const Variant&) const;
     CompiledStructure* findOrCreate(VM&, Variant&);
+    CompiledStructure* findOrCreateWithThreads(VM&, Variant&);
+    template<bool usesThreads> CompiledStructure* findOrCreateInHome(VM&, Variant&);
+    CompiledStructure* findWithoutChanges(const Variant&) const;
+    CompiledStructure* findWithThreads(const Variant&, bool prefersPristine) const;
+    StructureTable& home() const;
     CompiledStructure* withSpareWord(VM&, const CompiledStructure&);
     static Variant variantOf(const CompiledStructure&);
     static Variant variantWithKeyOrderOf(const CompiledStructure&);
@@ -255,6 +264,7 @@ private:
     BitVector m_recordsThatLiveWhilePrototypesLive;
     Vector<AllocationSiteRecord*> m_listOfRecordsThatLiveWhilePrototypesLive;
     Vector<AllocationSiteRecord*> m_recordsGivenStructuresSinceCollection;
+    SharedStateLock& m_lock { tablesLockOf(m_state) };
 };
 
 struct ObjectModel {
@@ -264,12 +274,21 @@ struct ObjectModel {
     explicit ObjectModel(State&);
     ~ObjectModel();
 
-    RuntimeLayoutTable layouts;
-    StructureTable structures;
-    KeyOrderTable keyOrders;
-    ClosureTable closures;
-    ClassTable classes;
+    // A view has the home's, and none in its storage.
+    struct SharedTables;
+
+    const std::unique_ptr<RuntimeLayoutTable> storageOfLayouts;
+    const std::unique_ptr<StructureTable> storageOfStructures;
+    const std::unique_ptr<KeyOrderTable> storageOfKeyOrders;
+    const std::unique_ptr<SharedTables> storageOfSharedTables;
+
+    RuntimeLayoutTable& layouts;
+    StructureTable& structures;
+    KeyOrderTable& keyOrders;
+    ClosureTable& closures;
+    ClassTable& classes;
     std::unique_ptr<ObjectModelCaches> caches;
+    const std::unique_ptr<ClassTable::Caches> classCachesOfView;
 };
 
 inline const FieldData* Object::fieldNamed(State& state, PropertyName name) const

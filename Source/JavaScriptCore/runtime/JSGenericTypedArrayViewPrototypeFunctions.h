@@ -63,6 +63,7 @@
 #include "TypedArrayAdaptors.h"
 #include "TypedArrayController.h"
 #include "VMEntryScopeInlines.h"
+#include "VMGroup.h"
 #include <wtf/Atomics.h>
 #include <wtf/StdLibExtras.h>
 
@@ -698,7 +699,7 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncJoin(VM& vm, JSGlobalObject*
 
 #if !USE(BUN_JSC_ADDITIONS)
         if constexpr (std::is_integral_v<typename ViewClass::ElementType>) {
-            if (!thisObject->isShared())
+            if (!thisObject->isShared() && !threadsEnabled())
                 RELEASE_AND_RETURN(scope, JSValue::encode(joinIntegerTypedArray(globalObject, elements, length, separator)));
         }
 #endif
@@ -1701,13 +1702,24 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncToReversed(VM& vm, JSGlobalO
 }
 
 template<typename ViewClass>
-static inline EncodedJSValue genericTypedArrayViewProtoFuncSortImpl(VM& vm, JSGlobalObject* globalObject, ViewClass* thisObject, JSValue comparatorValue)
+NEVER_INLINE auto sortWithoutHoldingUpCollection(ViewClass* view)
+{
+    typename ViewClass::SortResult result;
+    BlockingScope::run(WhileBlocked::Collect, [&] {
+        result = view->sort();
+    });
+    return result;
+}
+
+// Not static: it is large, and the linker cannot fold copies that take the addresses of different lambdas.
+template<typename ViewClass>
+inline EncodedJSValue genericTypedArrayViewProtoFuncSortImpl(VM& vm, JSGlobalObject* globalObject, ViewClass* thisObject, JSValue comparatorValue)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // https://tc39.es/ecma262/#sec-%typedarray%.prototype.sort
     if (comparatorValue.isUndefined()) {
-        auto sortResult = thisObject->sort();
+        auto sortResult = threadsEnabled() ? sortWithoutHoldingUpCollection(thisObject) : thisObject->sort();
         if (sortResult != ViewClass::SortResult::Success) [[unlikely]] {
             if (sortResult == ViewClass::SortResult::Failed)
                 return throwVMTypeError(globalObject, scope, typedArrayBufferHasBeenDetachedErrorMessage);
@@ -1862,14 +1874,16 @@ inline EncodedJSValue genericTypedArrayViewPrivateFuncFromFast(VM& vm, JSGlobalO
         if (!array->isIteratorProtocolFastAndNonObservable())
             return JSValue::encode(jsUndefined());
 
+        bool isResizableOrGrowableShared = false;
+        Structure* structure = globalObject->typedArrayStructure(ViewClass::TypedArrayStorageType, isResizableOrGrowableShared);
+
+        SharedCellLocker threadLocker { array };
         IndexingType indexingType = array->indexingType() & IndexingShapeMask;
         if (indexingType != Int32Shape && indexingType != DoubleShape)
             return JSValue::encode(jsUndefined());
 
         size_t length = array->length();
 
-        bool isResizableOrGrowableShared = false;
-        Structure* structure = globalObject->typedArrayStructure(ViewClass::TypedArrayStorageType, isResizableOrGrowableShared);
         ViewClass* result = ViewClass::createUninitialized(globalObject, structure, length);
         RETURN_IF_EXCEPTION(scope, { });
 
@@ -2069,7 +2083,7 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncSubarray(VM& vm, JSGlobalObj
         count = end - begin;
     }
 
-    RefPtr<ArrayBuffer> arrayBuffer = thisObject->possiblySharedBuffer();
+    SUPPRESS_UNCOUNTED_LOCAL ArrayBuffer* arrayBuffer = thisObject->possiblySharedBuffer();
     if (!arrayBuffer) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);
         return { };
@@ -2080,7 +2094,7 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncSubarray(VM& vm, JSGlobalObj
     scope.release();
     return JSValue::encode(speciesConstruct(globalObject, thisObject, [&]() {
         Structure* structure = globalObject->typedArrayStructure(ViewClass::TypedArrayStorageType, arrayBuffer->isResizableOrGrowableShared());
-        return ViewClass::create(globalObject, structure, WTF::move(arrayBuffer), newByteOffset, count);
+        return ViewClass::createOnLiveBuffer(globalObject, structure, arrayBuffer, newByteOffset, count);
     }, [&](auto& args) {
         args[0] = JSValue::encode(vm.m_typedArrayController->toJS(globalObject, thisObject->realm(), *arrayBuffer));
         args[1] = JSValue::encode(jsNumber(newByteOffset));

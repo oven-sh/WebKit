@@ -31,21 +31,109 @@
 
 #include "CallFrame.h"
 #include "ExceptionHelpers.h"
+#include "FFICallsOfThread.h"
 #include "FFIContext.h"
 #include "FFIConversions.h"
 #include "FFISignature.h"
 #include "FFIStubs.h"
 #include "FFIType.h"
 #include "FrameTracers.h"
+#include "JSArrayBuffer.h"
 #include "JSCInlines.h"
 #include "JSFFIFunction.h"
 #include "JSGlobalObject.h"
 #include "TopExceptionScope.h"
+#include "VMGroup.h"
+#include <wtf/SetForScope.h>
 
 namespace JSC {
 
 namespace FFI {
 
+static constinit thread_local JSValue* s_resultOfLastCallback;
+
+void runCallbackOfBlockedCall(const ScopedLambda<JSValue()>& callback)
+{
+    // Other Threads of the VM can make calls meanwhile, which need not return in order.
+    JSValue* place = std::exchange(s_resultOfLastCallback, nullptr);
+    auto run = [&] {
+        if (JSValue result = callback(); place)
+            *place = result;
+    };
+    if (CallsOfThread::isOnHelper())
+        CallsOfThread::callBackOnThread(run);
+    else
+        BlockingScope::interrupt(run);
+    s_resultOfLastCallback = place;
+}
+
+namespace {
+
+struct CallWithoutThreads {
+    void willPass(Type, JSValue) { }
+    ALWAYS_INLINE void run(Type, NOESCAPE const auto& invoke) { invoke(); }
+};
+
+// A native function can take any time, so other threads do not wait for it.
+class CallWithThreads {
+public:
+    ~CallWithThreads()
+    {
+        for (ArrayBuffer* buffer : m_pinnedBuffers)
+            buffer->unpin();
+    }
+
+    void willPass(Type type, JSValue value)
+    {
+        m_usesHeap |= type == Type::JSValue;
+        ArrayBuffer* buffer = nullptr;
+        // The pointer in the slot keeps the vector of a FastTypedArray alive.
+        if (auto* view = dynamicDowncast<JSArrayBufferView>(value); view && view->mode() != FastTypedArray)
+            buffer = view->possiblySharedBuffer();
+        else if (auto* wrapper = dynamicDowncast<JSArrayBuffer>(value))
+            buffer = wrapper->impl();
+        if (!buffer || buffer->isShared() || type == Type::JSValue || type == Type::BufferLength)
+            return;
+        // It can move when it grows, pinned or not.
+        if (buffer->isWasmMemory()) {
+            m_whileBlocked = WhileBlocked::Collect;
+            return;
+        }
+        buffer->pin();
+        m_pinnedBuffers.append(buffer);
+    }
+
+    void run(Type returnType, NOESCAPE const auto& invoke)
+    {
+        if (m_usesHeap || returnType == Type::JSValue)
+            return invoke();
+        auto call = [&] {
+            SetForScope keepResults { s_resultOfLastCallback, &m_resultOfLastCallback };
+            invoke();
+        };
+        auto* calls = CallsOfThread::current();
+        if (!calls || !calls->tryCallOnHelper(m_whileBlocked, call))
+            BlockingScope::run(m_whileBlocked, call);
+    }
+
+private:
+    Vector<ArrayBuffer*, 4> m_pinnedBuffers;
+    JSValue m_resultOfLastCallback;
+    WhileBlocked m_whileBlocked { WhileBlocked::ChangeAnything };
+    bool m_usesHeap { false };
+};
+
+} // namespace
+
+void callWithThreads(CallFrame* callFrame, const ScopedLambda<void()>& invoke)
+{
+    CallWithThreads call;
+    for (unsigned i = 0; i < callFrame->argumentCount(); ++i)
+        call.willPass(Type::Pointer, callFrame->uncheckedArgument(i));
+    call.run(Type::Void, invoke);
+}
+
+template<typename Call>
 static ALWAYS_INLINE EncodedJSValue ffiCall(JSGlobalObject* globalObject, CallFrame* callFrame)
 {
     VM& vm = globalObject->vm();
@@ -58,10 +146,12 @@ static ALWAYS_INLINE EncodedJSValue ffiCall(JSGlobalObject* globalObject, CallFr
 
     unsigned argumentCount = signature.argumentCount();
     ASSERT(argumentCount <= Signature::maxArguments);
+    Call call;
     uint64_t slots[Signature::maxArguments + 1];
 
     for (unsigned i = 0; i < argumentCount; ++i) {
         Type type = signature.argumentType(i);
+        call.willPass(type, callFrame->argument(i));
         writeSlotFromJSValue(globalObject, context, type, callFrame->argument(i), slots[i], &context.stringArena());
         RETURN_IF_EXCEPTION(scope, { });
     }
@@ -108,15 +198,22 @@ static ALWAYS_INLINE EncodedJSValue ffiCall(JSGlobalObject* globalObject, CallFr
             return { };
         }
     } else
-        invoke();
+        call.run(signature.returnType(), invoke);
     RETURN_IF_EXCEPTION(scope, { });
 
     RELEASE_AND_RETURN(scope, JSValue::encode(jsValueFromSlot(globalObject, context, signature.returnType(), slots[argumentCount])));
 }
 
+static NEVER_INLINE EncodedJSValue ffiCallWithThreads(JSGlobalObject* globalObject, CallFrame* callFrame)
+{
+    return ffiCall<CallWithThreads>(globalObject, callFrame);
+}
+
 JSC_DEFINE_HOST_FUNCTION(ffiHostCall, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
-    return ffiCall(globalObject, callFrame);
+    if (threadsEnabled()) [[unlikely]]
+        return ffiCallWithThreads(globalObject, callFrame);
+    return ffiCall<CallWithoutThreads>(globalObject, callFrame);
 }
 
 } // namespace FFI
@@ -126,7 +223,7 @@ JSC_DEFINE_JIT_OPERATION(operationFFICallSlowPath, EncodedJSValue, (JSGlobalObje
     VM& vm = globalObject->vm();
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
-    OPERATION_RETURN(scope, FFI::ffiCall(globalObject, callFrame));
+    OPERATION_RETURN(scope, FFI::ffiCall<FFI::CallWithoutThreads>(globalObject, callFrame));
 }
 
 } // namespace JSC

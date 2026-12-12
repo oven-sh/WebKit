@@ -77,6 +77,8 @@ void Watchpoint::operator delete(Watchpoint* watchpoint, std::destroying_delete_
 
 Watchpoint::~Watchpoint()
 {
+    // Even if it is on no list: it is not while another thread fires it.
+    EngineLocker locker { EngineLock::Watchpoints };
     if (isOnList()) {
         // This will happen if we get destroyed before the set fires. That's totally a valid
         // possibility. For example:
@@ -111,12 +113,16 @@ WatchpointSet::~WatchpointSet()
     // don't fire watchpoints on deletion. We assume that any code that is interested in
     // watchpoints already also separately has a mechanism to make sure that the code is
     // either keeping the watchpoint set's owner alive, or does some weak reference thing.
+    if (!m_setIsNotEmpty)
+        return;
+    EngineLocker locker { EngineLock::Watchpoints };
     while (!m_set.isEmpty())
         m_set.begin()->remove();
 }
 
 void WatchpointSet::add(Watchpoint* watchpoint)
 {
+    ASSERT(EngineLocker::isHeld(EngineLock::Watchpoints));
     ASSERT(!isCompilationThread());
     ASSERT(state() != IsInvalidated);
     if (!watchpoint)
@@ -128,6 +134,9 @@ void WatchpointSet::add(Watchpoint* watchpoint)
 
 void WatchpointSet::fireAllSlow(VM& vm, const FireDetail& detail)
 {
+    EngineLocker locker { EngineLock::Watchpoints };
+    if (threadsEnabled() && state() != IsWatched) [[unlikely]]
+        return;
     ASSERT(state() == IsWatched);
     
     WTF::storeStoreFence();
@@ -138,6 +147,9 @@ void WatchpointSet::fireAllSlow(VM& vm, const FireDetail& detail)
 
 void WatchpointSet::fireAllSlow(VM&, DeferredWatchpointFire* deferredWatchpoints)
 {
+    EngineLocker locker { EngineLock::Watchpoints };
+    if (threadsEnabled() && state() != IsWatched) [[unlikely]]
+        return;
     ASSERT(state() == IsWatched);
 
     WTF::storeStoreFence();
@@ -208,12 +220,30 @@ void InlineWatchpointSet::fireAll(VM& vm, const char* reason)
 
 WatchpointSet* InlineWatchpointSet::inflateSlow()
 {
+    EngineLocker locker { EngineLock::Watchpoints };
+    if (threadsEnabled() && isFat()) [[unlikely]]
+        return fat();
     ASSERT(isThin());
     ASSERT(!isCompilationThread());
-    WatchpointSet* fat = &WatchpointSet::create(decodeState(m_data)).leakRef();
+    uintptr_t data = WTF::atomicLoad<MemoryOrder::Relaxed>(&m_data);
+    WatchpointSet* fat = &WatchpointSet::create(decodeState(data)).leakRef();
+    if (threadsEnabled()) [[unlikely]] {
+        if (WTF::atomicCompareExchangeStrong(&m_data, data, std::bit_cast<uintptr_t>(fat)) == data)
+            return fat;
+        // tryInvalidateWithoutLock() came first.
+        fat->m_state = IsInvalidated;
+    }
     WTF::storeStoreFence();
     m_data = std::bit_cast<uintptr_t>(fat);
     return fat;
+}
+
+bool InlineWatchpointSet::tryInvalidateWithoutLock()
+{
+    uintptr_t data = WTF::atomicLoad<MemoryOrder::Relaxed>(&m_data);
+    if (data == encodeState(IsInvalidated))
+        return true;
+    return isThin(data) && isThin(WTF::atomicCompareExchangeStrong(&m_data, data, encodeState(IsInvalidated)));
 }
 
 void InlineWatchpointSet::freeFat()

@@ -534,6 +534,7 @@ JSObject* tryBuildData(JSGlobalObject* realm, State& state, const DataRequest& r
         JSObject* shared = buildNode(builder, request.root);
         RETURN_IF_EXCEPTION(scope, nullptr);
         vm.mutatorFence();
+        publicationFence();
         state.statics->setCell(request.sharedStorageOffset, shared);
         return shared;
     }
@@ -543,6 +544,7 @@ JSObject* tryBuildData(JSGlobalObject* realm, State& state, const DataRequest& r
         shared = tryCreateSharedStorage(realm, state, arrayNodeAt(state.tables.data(), request.root));
         RETURN_IF_EXCEPTION(scope, nullptr);
         vm.mutatorFence();
+        publicationFence();
         state.statics->setCell(request.sharedStorageOffset, shared);
     }
     return CommonSlowPaths::allocateNewArrayBuffer(vm, realm->arrayStructureForIndexingTypeDuringAllocation(shared->indexingMode()), shared);

@@ -490,6 +490,7 @@ struct BuiltinDispatchNode {
 struct BuiltinDispatch {
     BuiltinID builtin { };
     BuiltinCallMode mode { BuiltinCallMode::Call };
+    bool needsThreads { false };
     BuiltinDispatchTarget root { };
 };
 
@@ -507,16 +508,18 @@ struct Builtin {
     BuiltinID inheritsFrom { };
     BuiltinClassID instanceClass { };
     BuiltinID sameObjectAs { };
+    BuiltinID effectsLike { };
     BuiltinID firstMember { };
     uint16_t memberCount { 0 };
     BuiltinOverloadID firstOverload { };
     uint16_t overloadCount { 0 };
-    bool isNamedByText { false };
-    bool isAddedAtFirstRead { false };
-    bool isAddedAsEnumerable { false };
-    bool canBeListed { false };
-    bool isReadWithoutType { false };
+    bool isNamedByText : 1 { false };
+    bool isAddedAtFirstRead : 1 { false };
+    bool isAddedAsEnumerable : 1 { false };
+    bool canBeListed : 1 { false };
+    bool isReadWithoutType : 1 { false };
 };
+static_assert(sizeof(Builtin) == 40, "Every executable keeps thousands of these.");
 
 enum class BuiltinWordOfCell : uint8_t { None, Followed, Unfollowed, MarkedWhereFilled };
 
@@ -765,9 +768,28 @@ enum class BuiltinMark : uint8_t {
     AsksOptionsForListedNamesAlone,
     MayLayListenerForUncaughtExceptions,
     IsReportedAsReadOnly,
+    NeedsThreads,
     AppliesMethodDecorators,
+    // Only the sharing analysis reads these. generator/vocabulary.ts says what they promise.
+    RunsNoLibraryOnThreads,
+    RunsNoLibraryForPlainData,
+    LoadsOnlyModulesForThreads,
+    HooksModulesForThreads,
+    StaysOnCallingThread,
+    ReachesOtherThreads,
+    KeepsOperandsForAllThreads,
+    OnlyForwardsToNativeCode,
+    LeadsToCommonObject,
+    NamesCommonObject,
+    WritesToOperands,
+    CopiesWhatIsWritten,
+    ConvertsWhatIsStored,
+    FillsOnlyViews,
+    HoldsOnlyPrimitives,
+    IsPrimitive,
+    IsListOfStrings,
 };
-static_assert(static_cast<unsigned>(BuiltinMark::AppliesMethodDecorators) < 64);
+static_assert(static_cast<unsigned>(BuiltinMark::IsListOfStrings) < 64);
 constexpr uint64_t bitOfMark(BuiltinMark mark) { return 1ull << static_cast<unsigned>(mark); }
 
 struct BuiltinMarkedEntry {
@@ -891,6 +913,9 @@ enum class AnswerAboutBuiltinClass : uint8_t {
     HasClassBelow = 1 << 2,
 };
 
+// Whether the entries and overloads that are marked NeedsThreads exist. Only the table of a build knows.
+enum class ThreadsOfBuiltinTable : uint8_t { Unknown, Absent, Present };
+
 struct BuiltinTableData {
     std::span<const Builtin> builtins { };
     std::span<const BuiltinPackedOverload> overloads { };
@@ -905,6 +930,7 @@ struct BuiltinTableData {
     BuiltinTableAttachments attachments { };
     BuiltinTableRuntime runtime { };
     std::span<const OptionSet<AnswerAboutBuiltinClass>> answersAboutClasses { };
+    ThreadsOfBuiltinTable threads { ThreadsOfBuiltinTable::Unknown };
 };
 
 extern const BuiltinTableData builtinTableData;
@@ -1022,6 +1048,7 @@ public:
     BuiltinID canonicalID(BuiltinID id) const { return at(id).sameObjectAs ? at(id).sameObjectAs : id; }
     BuiltinID namespaceOf(RuntimeModuleID id) const { return at(id).namespaceObject; }
     bool existsOn(BuiltinID id, BuiltinPlatform platform) const { return at(id).platforms.contains(platform); }
+    bool isAbsentWithoutThreads(BuiltinID id) const { return m_data.threads == ThreadsOfBuiltinTable::Absent && has(BuiltinMark::NeedsThreads, id); }
     bool isLocationOfLockedObject(BuiltinID) const;
     JS_EXPORT_PRIVATE bool canBeReplacedInTestRuns(BuiltinID) const;
     JS_EXPORT_PRIVATE bool canTakeNameInTestRuns(BuiltinID holder, BuiltinName) const;
@@ -1054,6 +1081,8 @@ public:
 
     std::span<const BuiltinID> lockedObjects() const { return m_data.runtime.lockedObjects; }
     std::span<const BuiltinMarkedEntry> marked(BuiltinMark) const;
+    // With threads, the host may lock an operand, or throw if it is another thread's, whatever the row says.
+    bool hostGuardsOperandsOf(const BuiltinOverload& row) const { return (row.receiver || !row.parameters.empty()) && at(row.builtin).origin == BuiltinOrigin::Host; }
     bool has(BuiltinMark mark, BuiltinID id) const { return contains(id) && m_data.builtins[id.index()].marks & bitOfMark(mark); }
     std::span<const BuiltinLoaderOfMachineCode> loadersOfMachineCode() const { return m_data.runtime.loadersOfMachineCode; }
     std::span<const BuiltinID> lockedMembers() const { return m_data.runtime.lockedMembers; }
@@ -1134,6 +1163,9 @@ public:
     void unlockForTestRun(std::span<const BuiltinID> members, std::span<const BuiltinID> membersThatStayLocked, std::span<const BuiltinID> holdersOfNewNames);
     std::span<const BuiltinID> membersWhoseLockIsLeftToProgram() const LIFETIME_BOUND { return m_membersWhoseLockIsLeftToProgram.span(); }
     bool isLockLeftToProgram(BuiltinID member) const { return m_isLockLeftToProgram.get(member.index()); }
+
+    // After unlock() or unlockForTestRun().
+    void setHasThreads(bool);
 
 private:
     void lockByNames(BuiltinID wholeObject);

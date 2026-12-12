@@ -8,6 +8,8 @@
 
 #if ENABLE(AOT)
 
+#include "AOTAccessEmitter.h"
+#include "AOTBarrierEmitter.h"
 #include "AOTBuiltinMembers.h"
 #include "AOTCallingConventions.h"
 #include "AOTClosureTestEmitter.h"
@@ -18,6 +20,7 @@
 #include "AOTHintEmitter.h"
 #include "AOTInliningAcrossFiles.h"
 #include "AOTMachineFrame.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStackCheckEmitter.h"
 #include "AOTStubsBoxedCalls.h"
 #include "AOTStubsCallFrames.h"
@@ -145,6 +148,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES const ArgumentLocations& CallEmitter::ownLocation
 
 void CallEmitter::emitTailCall(const OperationContext& context, const CallTarget& target, const PlacedArguments& placed, const ArgumentLocations* locationsOfCalledUnit)
 {
+    if (context.hasSharedMark() && target.kind == TargetKind::Stub) [[unlikely]]
+        SharedElementEmitter(generator()).checkCall(context, target.calledStub);
     RELEASE_ASSERT(placed.onStack.size() <= placed.stackWordsToReserve);
     const ArgumentLocations& own = ownLocations();
     if (!returnsNothing(own)) {
@@ -178,6 +183,7 @@ void CallEmitter::emitTailCall(const OperationContext& context, const CallTarget
     }
 
     didEmitTailCall();
+    m_records.frame.entersUnitsWithoutStub |= target.kind != TargetKind::Stub;
     if (fitsInIncomingArea) {
         if (m_records.frame.needsStackCheckForTailCalls && pollsWithoutFrame(conventions(), m_unit, target))
             emitter<HintEmitter>().pollWhereNoFrameIsSetUp(context);
@@ -275,7 +281,8 @@ void CallEmitter::callFromArgumentListFrame(const CallTarget& target, const Plac
 
 void CallEmitter::tailCallByConvention(const OperationContext& context, const ConventionCall& call)
 {
-    emitTailCall(context, CallTarget::stub(call.stub.withForm(static_cast<uint8_t>(CallPosition::Tail)), std::nullopt), placeConventionArguments(call));
+    StubKey stub = call.stub.family() == StubFamily::CallWithArray ? callWithArray(CallPosition::Tail, call.stub.form() & formBitOfSharedList) : call.stub.withForm(static_cast<uint8_t>(CallPosition::Tail));
+    emitTailCall(context, CallTarget::stub(stub, std::nullopt), placeConventionArguments(call));
 }
 
 static Origin originAtTailCall(const OperationContext& context)
@@ -369,7 +376,15 @@ void CallEmitter::tailCallValue(const ValueContext& value, const ValueCall& call
     Vector<LValue, 8> values;
     for (Boxed argument : call.arguments)
         values.append(argument.value());
-    if (call.methodMayBeUnread) {
+    if (call.stubOfSharedMethod) {
+        LBasicBlock wasRead = newBlock();
+        LBasicBlock isUnread = newBlock();
+        branch(isNotEmpty(call.callee), { normalEdge(wasRead), normalEdge(isUnread) });
+        m_out.appendTo(isUnread);
+        ConventionCall unread { .stub = *call.stubOfSharedMethod, .callee = call.callee.value(), .thisValue = call.thisValue.value(), .arguments = values.span() };
+        emitTailCall(value, CallTarget::stub(unread.stub, std::nullopt), placeConventionArguments(unread));
+        m_out.appendTo(wasRead);
+    } else if (call.methodMayBeUnread) {
         RELEASE_ASSERT(call.methodOfBuiltinClass && !mayForwardCallToReceiver(value.value()));
         LBasicBlock wasRead = newBlock();
         LBasicBlock leaves = newBlock();
@@ -385,7 +400,7 @@ void CallEmitter::tailCallValue(const ValueContext& value, const ValueCall& call
     requireCallableBeforeTailCall(value, call.callee, call.thisValue);
     bool calleeIsCell = call.calleeIsCell || !mayForwardCallToReceiver(value.value());
 
-    if (call.methodOfBuiltinClass && calleeIsCell && !emitter<AccessEmitter>().wasMethodTried(value->calleeOperand()) && servesCallsByName(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size())) && cellTypesOfReceiversOf(*call.methodOfBuiltinClass)) {
+    if (call.methodOfBuiltinClass && calleeIsCell && !value.isShared() && !emitter<AccessEmitter>().wasMethodTried(value->calleeOperand()) && servesCallsByName(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size())) && cellTypesOfReceiversOf(*call.methodOfBuiltinClass)) {
         ConventionCall method { .stub = callMethodThatMayBeUnreadInTailPosition(*call.methodOfBuiltinClass, static_cast<unsigned>(values.size())), .callee = call.callee.value(), .thisValue = call.thisValue.value(), .arguments = values.span() };
         emitTailCall(value, CallTarget::stub(method.stub, std::nullopt), placeConventionArguments(method));
         return;
@@ -548,6 +563,9 @@ void CallEmitter::returnValues(const TerminatorContext&, std::span<const Operand
 
 void CallEmitter::returnValues(std::span<const Operand> operands)
 {
+    // The result of a shared operation in tail position.
+    if (generator().mayPublishNewCells()) [[unlikely]]
+        emitter<BarrierEmitter>().fenceAfterSubscription();
     std::span<const ArgumentLocation> results = ownLocations().results.span();
     bool spillsArgumentRegisters = conventions().spillsArgumentRegisters(m_unit);
     RELEASE_ASSERT(operands.size() == results.size());

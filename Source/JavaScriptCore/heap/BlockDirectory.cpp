@@ -62,10 +62,19 @@ BlockDirectory::~BlockDirectory()
         m_localAllocators.begin()->remove();
 }
 
+#if BUSE(HARDENED_MALLOC)
+static bool cellsHoldChosenWords(Subspace&);
+#endif
+
 void BlockDirectory::setSubspace(Subspace* subspace)
 {
     m_attributes = subspace->attributes();
     m_subspace = subspace;
+#if BUSE(HARDENED_MALLOC)
+    JSC::Heap& heap = subspace->space().heap();
+    if (auto* shared = subspace->alignedMemoryAllocator() == heap.cagedAllocator.get() ? heap.cage().retiredMemoryOfGroup() : nullptr)
+        m_retiredBlocksOfKind = cellsHoldChosenWords(*subspace) ? &shared->blocksOf(subspace->name(), m_cellSize) : &shared->blocksOfIsoSubspaces();
+#endif
 }
 
 void BlockDirectory::releaseAndNoteIfStealable(unsigned index)
@@ -187,6 +196,8 @@ MarkedBlock::Handle* BlockDirectory::tryAllocateBlock(JSC::Heap& heap)
 #if BUSE(HARDENED_MALLOC)
         if (subspace()->alignedMemoryAllocator() == heap.cagedAllocator.get())
             blockSpace = retiredBlocks().tryTake();
+        if (blockSpace)
+            heap.cage().didTakeRetiredMemory(MarkedBlock::blockSize);
 #endif
         handle = MarkedBlock::tryCreate(heap, subspace()->alignedMemoryAllocator(), hasBlocks ? MarkedBlock::IsFirstInDirectory::No : MarkedBlock::IsFirstInDirectory::Yes, blockSpace);
 #if BUSE(HARDENED_MALLOC)

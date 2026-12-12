@@ -578,12 +578,14 @@ ftl/FTLValueRange.cpp
 
 heap/AlignedMemoryAllocator.cpp
 heap/Allocator.cpp
+heap/BlockChunks.cpp @no-unify
 heap/BlockDirectory.cpp
 heap/CagedAlignedMemoryAllocator.cpp @no-unify
 heap/CellAttributes.cpp
 heap/CellContainer.cpp
 heap/CellVisitValidator.cpp @no-unify
 heap/CodeBlockSet.cpp
+heap/CollectionPacer.cpp @no-unify
 heap/CollectionScope.cpp
 heap/Collector.cpp
 heap/CollectorPhase.cpp
@@ -610,6 +612,7 @@ heap/HeapHelperPool.cpp
 heap/HeapProfiler.cpp
 heap/HeapSnapshot.cpp
 heap/HeapSnapshotBuilder.cpp
+heap/HelpingThreads.cpp
 heap/IncrementalSweeper.cpp
 heap/IsoCellSet.cpp
 heap/IsoHeapCellType.cpp
@@ -617,6 +620,7 @@ heap/IsoSubspace.cpp
 heap/JITStubRoutineSet.cpp
 heap/MarkedBlockCage.cpp @no-unify
 heap/PreciseAllocation.cpp
+heap/LargeWeakMaps.cpp @no-unify
 heap/LocalAllocator.cpp
 heap/MachineStackMarker.cpp
 heap/MarkStack.cpp
@@ -635,6 +639,7 @@ heap/RootMarkReason.cpp
 heap/SimpleMarkingConstraint.cpp
 heap/RetiredCellMemory.cpp
 heap/SlotVisitor.cpp
+heap/SoloMarker.cpp @no-unify
 heap/SpaceTimeMutatorScheduler.cpp
 heap/StochasticSpaceTimeMutatorScheduler.cpp
 heap/StopIfNecessaryTimer.cpp
@@ -775,6 +780,7 @@ llint/LLIntData.cpp
 llint/LLIntEntrypoint.cpp
 llint/LLIntExceptions.cpp
 llint/LLIntSlowPaths.cpp
+llint/LLIntThreads.cpp
 llint/LLIntThunks.cpp
 
 parser/Lexer.cpp
@@ -846,9 +852,12 @@ runtime/CacheableIdentifier.cpp
 runtime/CachedBytecode.cpp
 runtime/CachedSpecialPropertyAdaptiveStructureWatchpoint.cpp
 runtime/CachedTypes.cpp
+runtime/CellLockValidation.cpp
 runtime/ImmutablePropertyNames.cpp @no-unify
 runtime/JSObjectElementsStartOffset.cpp @no-unify
+runtime/JSObjectElementsWithThreads.cpp @no-unify
 runtime/JSObjectFrozenElements.cpp @no-unify
+runtime/JSObjectPropertiesWithThreads.cpp @no-unify
 runtime/PropertyRun.cpp @no-unify
 runtime/TerminationDeadline.cpp
 runtime/TopExceptionScope.cpp
@@ -1052,6 +1061,7 @@ runtime/JSStringIterator.cpp
 runtime/JSStringJoiner.cpp
 runtime/JSSymbolTableObject.cpp
 runtime/JSTemplateObjectDescriptor.cpp
+runtime/JSThread.cpp
 runtime/JSType.cpp
 runtime/JSTypedArrayConstructors.cpp
 runtime/JSTypedArrayPrototypes.cpp
@@ -1088,6 +1098,7 @@ runtime/ModuleLoadingContext.cpp
 runtime/ModuleLoaderPayload.cpp
 runtime/ModuleProgramExecutable.cpp
 runtime/ModuleRegistryEntry.cpp
+runtime/ModuleThreads.cpp @no-unify
 runtime/NarrowingNumberPredictionFuzzerAgent.cpp
 runtime/NativeCallee.cpp
 runtime/NativeCalleeRegistry.cpp
@@ -1113,6 +1124,7 @@ runtime/PrelinkedModuleGraph.cpp
 runtime/PrivateFieldPutKind.cpp
 runtime/ProfilerSupport.cpp
 runtime/ProgramExecutable.cpp
+runtime/PromisesOfTurns.cpp @no-unify
 runtime/PropertyDescriptor.cpp
 runtime/PropertySlot.cpp
 runtime/PropertyTable.cpp
@@ -1134,6 +1146,7 @@ runtime/RegExpPrototype.cpp
 runtime/RegExpStringIteratorPrototype.cpp
 runtime/RegExpSubstringGlobalAtomCache.cpp
 runtime/ResourceExhaustion.cpp
+runtime/RetainedStrings.cpp
 runtime/RuntimeTZoneImpls.cpp
 runtime/RuntimeType.cpp
 runtime/SamplingCounter.cpp
@@ -1203,6 +1216,17 @@ runtime/TemporalZonedDateTime.cpp
 runtime/TemporalZonedDateTimeConstructor.cpp
 runtime/TemporalZonedDateTimePrototype.cpp
 runtime/TestRunnerUtils.cpp
+runtime/ThreadAPI.cpp
+runtime/ThreadCarrier.cpp @no-unify
+runtime/ThreadCarrierPool.cpp @no-unify
+runtime/ThreadHelpers.cpp @no-unify
+runtime/ThreadLocks.cpp
+runtime/ThreadMemory.cpp
+runtime/ThreadMigration.cpp
+runtime/ThreadPlatform.cpp @no-unify
+runtime/ThreadRestriction.cpp
+runtime/ThreadScheduler.cpp
+runtime/ThreadSynchronization.cpp
 runtime/ThrowScope.cpp
 runtime/TypeLocationCache.cpp
 runtime/TypeProfiler.cpp
@@ -1213,6 +1237,7 @@ runtime/TypedArrayType.cpp
 runtime/TypeofType.cpp
 runtime/VM.cpp
 runtime/VMEntryScope.cpp
+runtime/VMGroup.cpp
 runtime/VMManager.cpp
 runtime/VMTraps.cpp
 runtime/VarOffset.cpp
@@ -1413,6 +1438,7 @@ ffi/FFICallHost.cpp
 ffi/FFICallbackEntryPool.cpp @no-unify
 ffi/FFICallbackThunk.cpp
 ffi/FFICallingConvention.cpp
+ffi/FFICallsOfThread.cpp @no-unify
 ffi/FFIContext.cpp
 ffi/FFIConversions.cpp
 ffi/FFIDFG.cpp

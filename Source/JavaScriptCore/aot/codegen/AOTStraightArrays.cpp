@@ -11,6 +11,7 @@
 #include "AOTStubCatalog.h"
 #include "AOTStubRegisters.h"
 #include "AOTStubsArrays.h"
+#include "AOTStubsSharedArrays.h"
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -42,7 +43,7 @@ static void generateNewArrayWithHoles(StraightEmitter& emitter, const BodyValue&
         if (std::ranges::binary_search(holes, index))
             emitter.callOperation(value, RuntimeOperation::AppendHole, { value.id() });
         else
-            emitter.callStub(value, arrayPush(), { value.id(), elements[element++] });
+            emitter.callStub(value, emitter.isShared(value) ? pushToSharedArray() : arrayPush(), { value.id(), elements[element++] });
     }
 }
 
@@ -113,7 +114,7 @@ void StraightEmitter::generateArray(const BodyValue& value)
         generateNewArray(*this, value);
         return;
     case Opcode::AppendElement:
-        callStub(value, arrayPush(), { value.arrayOperand(), value.valueOperand() });
+        callStub(value, isShared(value) ? pushToSharedArray() : arrayPush(), { value.arrayOperand(), value.valueOperand() });
         return;
     case Opcode::AppendSpread:
         generateAppendSpread(*this, value);

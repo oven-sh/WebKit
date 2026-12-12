@@ -26,6 +26,7 @@
 #include "AOTStubsOperations.h"
 #include "BaselineJITRegisters.h"
 #include "CallFrame.h"
+#include "CellLockAssembler.h"
 #include "CellState.h"
 #include "CompleteSubspace.h"
 #include "FunctionExecutable.h"
@@ -212,8 +213,16 @@ void emitEnterClosure(StubAssembler& jit, const CallRegisters& registers, std::o
 }
 
 #if CPU(X86_64)
-static Jump branchIfTopByteRefusesCount(StubAssembler& jit, ptrdiff_t offsetOfWord, unsigned count)
+// Another thread may put a butterfly in the word. The test of its top byte vouches only for what was loaded before.
+static bool loadsCodeBeforeTopByte(StubAssembler& jit, ptrdiff_t offsetOfWord)
 {
+    return offsetOfWord == offsetOfSlimClosureWord && jit.options().usesThreads && jit.options().hasOneInstance;
+}
+
+static Jump branchIfTopByteRefusesCount(StubAssembler& jit, const CallRegisters& registers, ptrdiff_t offsetOfWord, unsigned count)
+{
+    if (loadsCodeBeforeTopByte(jit, offsetOfWord))
+        jit.load32(Address(calleeGPR, offsetOfWord), registers.word);
     return jit.branch8(CCallHelpers::LessThan, Address(calleeGPR, offsetOfWord + ClosureWord::topByteShift / 8), TrustedImm32(ClosureWord::minTopByteOfCalleeTaking(count)));
 }
 
@@ -223,7 +232,8 @@ static void emitEnterCodeOfWordAt(StubAssembler& jit, const CallRegisters& regis
     jit.checkStackBeforeEnteringCallee();
     if (count)
         jit.move(TrustedImm32(*count), countGPR);
-    jit.load32(Address(calleeGPR, offsetOfWord), registers.word);
+    if (!loadsCodeBeforeTopByte(jit, offsetOfWord))
+        jit.load32(Address(calleeGPR, offsetOfWord), registers.word);
     jit.add64(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.code)), registers.word);
     jit.farJump(registers.word, JSEntryPtrTag);
 }
@@ -258,15 +268,15 @@ static JumpList emitEnterClosureCell(StubAssembler& jit, const CallRegisters& re
 #if CPU(X86_64)
     Jump isNotSlim;
     if (jit.options().hasOneInstance) {
-        Jump notCommonCase = branchIfTopByteRefusesCount(jit, offsetOfSlimClosureWord, count);
+        Jump notCommonCase = branchIfTopByteRefusesCount(jit, registers, offsetOfSlimClosureWord, count);
         emitEnterCodeOfWordAt(jit, registers, offsetOfSlimClosureWord, count);
         notCommonCase.link(&jit);
         uncommonCase = jit.label();
-        isNotSlim = branchIfTopByteRefusesCount(jit, offsetOfSlimClosureWord, ClosureWord::maxNumberOfParameters);
+        isNotSlim = branchIfTopByteRefusesCount(jit, registers, offsetOfSlimClosureWord, ClosureWord::maxNumberOfParameters);
     } else {
         jit.load32(Address(calleeGPR, JSCell::structureIDOffset()), registers.word);
         isNotSlim = jit.branch32(CCallHelpers::NotEqual, registers.word, Address(instanceGPR, AOT_INSTANCE_OFFSET(slimClosureHeaders[0])));
-        Jump notCommonCase = branchIfTopByteRefusesCount(jit, offsetOfSlimClosureWord, count);
+        Jump notCommonCase = branchIfTopByteRefusesCount(jit, registers, offsetOfSlimClosureWord, count);
         emitEnterCodeOfWordAt(jit, registers, offsetOfSlimClosureWord, count);
         notCommonCase.link(&jit);
         isNotCallable.append(jit.branch8(CCallHelpers::LessThan, Address(calleeGPR, offsetOfSlimClosureWord + ClosureWord::topByteShift / 8), TrustedImm32(0)));
@@ -280,7 +290,7 @@ static JumpList emitEnterClosureCell(StubAssembler& jit, const CallRegisters& re
         isNeither = branchUnlessFullClosureOfThisRealm(jit, registers.word);
     else
         isNeither.append(jit.branch32(CCallHelpers::NotEqual, registers.word, Address(instanceGPR, AOT_INSTANCE_OFFSET(closures.closureHeaders[0]))));
-    Jump notCommonCase = branchIfTopByteRefusesCount(jit, offsetOfClosureEntry, count);
+    Jump notCommonCase = branchIfTopByteRefusesCount(jit, registers, offsetOfClosureEntry, count);
     emitEnterCodeOfWordAt(jit, registers, offsetOfClosureEntry, count);
     notCommonCase.link(&jit);
     jit.loadPtr(Address(calleeGPR, offsetOfClosureEntry), registers.word);
@@ -380,6 +390,8 @@ static void emitCallNotPlainClosure(StubAssembler& jit, const CallRegisters& reg
 
     if (jit.options().hasOneInstance) {
         Jump isOther = jit.branchIfNotType(calleeGPR, SlimClosureWithPropertiesType);
+        if (jit.options().usesThreads)
+            Ordering::makeDependent32(jit, calleeGPR, Address(calleeGPR, JSCell::indexingTypeAndMiscOffset()));
         jit.loadPtr(Address(calleeGPR, JSObject::butterflyOffset()), registers.word);
         jit.load32(Address(registers.word, ReifiedSlimClosure::offsetOfFunctionIndexInButterfly()), registers.word);
         jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(functionTables.closureWords)), registers.scratch);
@@ -429,7 +441,7 @@ static void emitEnterSlimClosure(StubAssembler& jit, const CallRegisters& regist
         jit.jump().linkTo(uncommonCase, &jit);
         return;
     }
-    branchIfTopByteRefusesCount(jit, offsetOfSlimClosureWord, count).linkTo(uncommonCase, &jit);
+    branchIfTopByteRefusesCount(jit, registers, offsetOfSlimClosureWord, count).linkTo(uncommonCase, &jit);
     emitEnterCodeOfWordAt(jit, registers, offsetOfSlimClosureWord, count);
 }
 
@@ -437,7 +449,7 @@ static void emitEnterGeneratorFunction(StubAssembler& jit, const CallRegisters& 
 {
     jit.load32(Address(calleeGPR, JSCell::structureIDOffset()), registers.word);
     Jump isOtherCell = jit.branch32(CCallHelpers::NotEqual, registers.word, Address(instanceGPR, static_cast<int32_t>(AOT_INSTANCE_OFFSET(closures.closureHeaders) + closureStructureOfGeneratorFunctions(false) * sizeof(uint64_t))));
-    Jump refusesCount = branchIfTopByteRefusesCount(jit, offsetOfClosureEntry, count);
+    Jump refusesCount = branchIfTopByteRefusesCount(jit, registers, offsetOfClosureEntry, count);
     emitEnterCodeOfWordAt(jit, registers, offsetOfClosureEntry, count);
     isOtherCell.link(&jit);
     refusesCount.link(&jit);
@@ -461,7 +473,7 @@ static void emitCallValueCopy(StubAssembler& jit)
     if (isDelegated && jit.options().hasOneInstance)
         emitEnterGeneratorFunction(jit, registers, count);
     else if (jit.options().hasOneInstance) {
-        Jump notCommonCase = branchIfTopByteRefusesCount(jit, offsetOfSlimClosureWord, count);
+        Jump notCommonCase = branchIfTopByteRefusesCount(jit, registers, offsetOfSlimClosureWord, count);
         emitEnterCodeOfWordAt(jit, registers, offsetOfSlimClosureWord, count);
         notCommonCase.link(&jit);
     }
@@ -675,10 +687,11 @@ void generateCallValueLending(StubAssembler& jit)
     JumpList doesNotBorrow;
 #if CPU(X86_64)
     if (jit.options().hasOneInstance) {
-        Jump notCommonCase = branchIfTopByteRefusesCount(jit, offsetOfSlimClosureWord, count);
-        jit.load32(Address(calleeGPR, offsetOfSlimClosureWord + sizeof(uint32_t)), registers.word);
-        jit.and32(borrowsAll, registers.word);
-        doesNotBorrow.append(jit.branch32(CCallHelpers::NotEqual, registers.word, borrowsAll));
+        Jump notCommonCase = branchIfTopByteRefusesCount(jit, registers, offsetOfSlimClosureWord, count);
+        const GPRReg upperHalf = jit.options().usesThreads ? registers.scratch : registers.word;
+        jit.load32(Address(calleeGPR, offsetOfSlimClosureWord + sizeof(uint32_t)), upperHalf);
+        jit.and32(borrowsAll, upperHalf);
+        doesNotBorrow.append(jit.branch32(CCallHelpers::NotEqual, upperHalf, borrowsAll));
         emitEnterCodeOfWordAt(jit, registers, offsetOfSlimClosureWord, count);
         notCommonCase.link(&jit);
     }
@@ -723,7 +736,7 @@ void generateCallValueWithCount(StubAssembler& jit)
     };
     Jump isNotSlim;
     if (jit.options().hasOneInstance)
-        isNotSlim = branchIfTopByteRefusesCount(jit, offsetOfSlimClosureWord, ClosureWord::maxNumberOfParameters);
+        isNotSlim = branchIfTopByteRefusesCount(jit, registers, offsetOfSlimClosureWord, ClosureWord::maxNumberOfParameters);
     else {
         jit.load32(Address(calleeGPR, JSCell::structureIDOffset()), registers.word);
         isNotSlim = jit.branch32(CCallHelpers::NotEqual, registers.word, Address(instanceGPR, AOT_INSTANCE_OFFSET(slimClosureHeaders[0])));
@@ -1228,6 +1241,7 @@ static void emitEngineCallFrame(StubAssembler& jit, GPRReg count, GPRReg frame, 
     doesNotFitOnStack.append(jit.branchPtr(CCallHelpers::Above, softStackLimit(), frame));
     doesNotFitOnStack.append(jit.branchPtr(CCallHelpers::Above, frame, fp));
     jit.move(frame, sp);
+    fenceBeforeLeavingCompiledCode(jit);
     jit.store64(calleeGPR, outgoingFrameSlot(CallFrameSlot::callee));
     jit.add32(TrustedImm32(1), count, frame);
 #if CPU(ARM64)
@@ -1354,6 +1368,9 @@ void generateCallEngineCallee(StubAssembler& jit)
     needsTrampoline.append(jit.branchIfNotType(word, FunctionExecutableType));
     jit.loadPtr(Address(word, ExecutableBase::offsetOfJITCodeWithArityCheckFor(CodeSpecializationKind::CodeForCall)), frame);
     needsTrampoline.append(jit.branchTestPtr(CCallHelpers::Zero, frame));
+    // Another thread stores the CodeBlock, and then the entry point.
+    if (jit.options().usesThreads)
+        CellLockAssembler::acquireFence(jit);
     jit.loadPtr(Address(word, FunctionExecutable::offsetOfCodeBlockForCall()), word);
     jit.storePtr(word, outgoingFrameSlot(CallFrameSlot::codeBlock));
     Label hasTarget = jit.label();
@@ -1368,6 +1385,9 @@ void generateCallEngineCallee(StubAssembler& jit)
     Label callsTarget = jit.label();
     jit.call(frame, JSEntryPtrTag);
     Label returnSite = jit.bindReturnLabel(StubFrameKind::EngineCallee);
+    // See BarrierEmitter::fenceAfterSubscription(). Other code counts on address dependencies.
+    if (jit.options().usesThreads)
+        CellLockAssembler::acquireFence(jit);
     jit.addOutOfLinePart([=](StubAssembler& jit) {
         needsTrampoline.link(&jit);
         emitStoreCodeOwner(jit, word);

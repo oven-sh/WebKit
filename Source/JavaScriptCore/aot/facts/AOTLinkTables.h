@@ -436,6 +436,15 @@ struct LinkedVariableStoredFirst {
     friend constexpr auto operator<=>(const LinkedVariableStoredFirst&, const LinkedVariableStoredFirst&) = default;
 };
 
+// A place that freezes or seals objects, or deletes or defines their properties.
+struct LinkedReshaping {
+    FunctionID function;
+    uint32_t change { 0 }; // In its summary.
+    LayoutID constructedClass;
+    bool takesUnknownObjects { false };
+    Vector<LayoutID> layouts;
+};
+
 struct LinkedMethodStoredFirst {
     FunctionID holder;
     PropertyKeyID key;
@@ -587,6 +596,7 @@ public:
     }
 
     static uint64_t wordOf(LayoutID declarer, PropertyKeyID key) { return (static_cast<uint64_t>(declarer.index()) + 1) << 32 | key.index(); }
+    static uint64_t wordOfAnyDeclarer(PropertyKeyID key) { return 1ull << 63 | key.index(); }
     void addWord(uint64_t word) { m_fields.add(word); }
     bool containsWord(uint64_t word) const { return m_fields.contains(word); }
     void forEachWord(NOESCAPE const Invocable<void(uint64_t)> auto& visit) const
@@ -804,6 +814,7 @@ struct LinkTables : LinkedFirstStores {
     BitVector appendedFieldsThatTypeOfThisRequires;
     BitVector appendedFieldsLaidLate;
     BitVector recordsThatSpreadsFill;
+    Vector<LinkedReshaping> reshapings; // Only in a program with threads.
     BitVector keysAppendedByHeldAloneLaidLate;
     BitVector appendedFieldsThatTakeWordLeftInCell;
     BitVector layoutsFillingLateFieldsTogether;

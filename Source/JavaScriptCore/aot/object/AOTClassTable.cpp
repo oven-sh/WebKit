@@ -31,6 +31,7 @@
 #include "AOTProgramStatics.h"
 #include "AOTRuntimeHooks.h"
 #include "AOTRuntimeReporter.h"
+#include "AOTSharedTables.h"
 #include "AOTState.h"
 #include "AOTStaticFields.h"
 #include "AOTVMState.h"
@@ -39,6 +40,7 @@
 #include "ArrayConstructor.h"
 #include "ArrayPrototype.h"
 #include "DeferTermination.h"
+#include "FrameTracers.h"
 #include "FunctionPrototype.h"
 #include "FunctionRareData.h"
 #include "GetterSetter.h"
@@ -53,6 +55,7 @@
 #include "SetConstructor.h"
 #include "SlotVisitorInlines.h"
 #include "TopExceptionScope.h"
+#include "VMGroup.h"
 #include <wtf/ForbidHeapAllocation.h>
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
@@ -81,29 +84,176 @@ static JSCell*& prototypeCellOf(State& state, const LayoutData& classLayout)
     return state.instance.classes.classPrototypes[state.tables.rankOfClass(classLayout.index)];
 }
 
+ClassTable::Caches::Caches(State& state)
+    : instance(state.instance)
+{
+    instance.classes.placesOfPrototypeProperties = placesOfPrototypeProperties.data();
+    instance.classes.prototypesOfClassObjects = prototypesOfClassObjects.data();
+    instance.classes.privateFieldPlaces = privateFieldPlaces.data();
+    instance.classes.heirTemplates = heirTemplates.data();
+    state.caches->addClearedEachCollection("places of prototype properties"_s, asWritableBytes(std::span { placesOfPrototypeProperties }));
+    state.caches->addClearedEachCollection("prototypes of class objects"_s, asWritableBytes(std::span { prototypesOfClassObjects }));
+    state.caches->addClearedEachCollection("this beside callees"_s, asWritableBytes(std::span { thisBesideCallees }));
+    state.caches->addClearedEachCollection("callees constructed once"_s, asWritableBytes(std::span { calleesConstructedOnce }));
+    state.caches->addClearedEachCollection("instances below Object"_s, asWritableBytes(std::span { instancesBelowObject }));
+    state.caches->addClearedEachCollection("the last evaluation of a class"_s, asWritableBytes(singleElementSpan(lastEvaluation)));
+    state.caches->addClearedEachCollection("structures with brands of heirs"_s, asWritableBytes(std::span { structuresWithBrandsOfHeirs }));
+    state.caches->addClearedEachCollection("templates of heirs"_s, asWritableBytes(std::span { heirTemplates }));
+    if (state.isView())
+        state.caches->add(CacheKind::WeakByKey, "caches of classes"_s, *this);
+}
+
+size_t ClassTable::Caches::removeDeadEntries(VM&, CollectionScope)
+{
+    forgetInstancesBelowPrototypes();
+    forgetStructuresOfHeirs();
+    structuresWithBrandsOfHeirs.fill({ });
+    heirTemplates.fill({ });
+    return 0;
+}
+
+ClassTable::Caches& ClassTable::cachesOf(State& state) const
+{
+    return state.isView() ? *state.objects->classCachesOfView : m_caches;
+}
+
+ClassTable::Caches& ClassTable::cachesOfCurrentThread() const
+{
+    return cachesOf(m_state.ofCurrentThread());
+}
+
 ClassTable::ClassTable(State& state)
     : m_state(state)
     , m_tables(state.tables)
+    , m_caches(state)
 {
     state.instance.classes.classPrototypes = state.tableArena.allocate<JSCell*>(m_tables.numberOfClasses());
-    state.instance.classes.placesOfPrototypeProperties = m_placesOfPrototypeProperties.data();
-    state.instance.classes.prototypesOfClassObjects = m_prototypesOfClassObjects.data();
-    state.instance.classes.privateFieldPlaces = m_privateFieldPlaces.data();
-    state.instance.classes.heirTemplates = m_heirTemplates.data();
     state.caches->add(CacheKind::WeakByKey, "class sides by holder"_s, *this);
     state.caches->add(CacheKind::StrongRoots, "prototype objects of class objects that are reached"_s, *this);
-    state.caches->addClearedEachCollection("places of prototype properties"_s, asWritableBytes(std::span { m_placesOfPrototypeProperties }));
-    state.caches->addClearedEachCollection("prototypes of class objects"_s, asWritableBytes(std::span { m_prototypesOfClassObjects }));
-    state.caches->addClearedEachCollection("this beside callees"_s, asWritableBytes(std::span { m_thisBesideCallees }));
-    state.caches->addClearedEachCollection("callees constructed once"_s, asWritableBytes(std::span { m_calleesConstructedOnce }));
-    state.caches->addClearedEachCollection("instances below Object"_s, asWritableBytes(std::span { m_instancesBelowObject }));
-    state.caches->addClearedEachCollection("the last evaluation of a class"_s, asWritableBytes(singleElementSpan(m_lastEvaluation)));
-    state.caches->addClearedEachCollection("structures with brands of heirs"_s, asWritableBytes(std::span { m_structuresWithBrandsOfHeirs }));
-    state.caches->addClearedEachCollection("templates of heirs"_s, asWritableBytes(std::span { m_heirTemplates }));
     m_brandsOfHeirs.fill(nullptr, m_tables.numberOfClasses());
+    // These are read without the lock.
+    if (threadsEnabled()) [[unlikely]] {
+        m_classesWhosePrototypeAwaitsFirstTouch.ensureSize(m_tables.numberOfClasses());
+        m_classesWithKeptStaticFields.ensureSize(m_tables.numberOfClasses());
+        m_createdStaticFieldsEnds.fill(0, m_tables.numberOfClasses());
+        m_hasOtherThreads = state.instance.vm->group()->hasThreads();
+    }
 }
 
 ClassTable::~ClassTable() = default;
+
+class ClassTable::DefinitionScope {
+    WTF_MAKE_NONCOPYABLE(DefinitionScope);
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
+    ALWAYS_INLINE DefinitionScope(ClassTable& classes, const LayoutData& classLayout)
+        : m_classes(classes)
+    {
+        if (classes.m_hasOtherThreads) [[unlikely]]
+            begin(classLayout);
+    }
+
+    ALWAYS_INLINE ~DefinitionScope()
+    {
+        if (m_unfinished) [[unlikely]]
+            publish();
+    }
+
+private:
+    NEVER_INLINE void begin(const LayoutData& classLayout)
+    {
+        // Nothing is entered in the tables for one more evaluation of such a class.
+        FunctionID constructor(classLayout.classData().classConstructor);
+        bool isLater = classLayout.evaluation() == EvaluationState::SeenTwice || (classLayout.isPredictedOnce() && m_classes.m_state.objects->closures.closureIfCreated(constructor));
+        if (isLater && m_classes.everyGuardHasEnded(classLayout))
+            return;
+        m_locker.emplace(m_classes.m_state);
+        if (classLayout.evaluation() != EvaluationState::ProvenOnce || m_classes.findUnfinishedClass(classLayout))
+            return;
+        m_classes.m_unfinishedClasses.append({ &classLayout, nullptr, nullptr });
+        m_unfinished = &classLayout;
+    }
+
+    NEVER_INLINE void publish()
+    {
+        m_classes.finishLazyClass(runningVM(m_classes.m_state), *m_unfinished);
+        UnfinishedClass finished = *m_classes.findUnfinishedClass(*m_unfinished);
+        m_classes.m_unfinishedClasses.removeFirstMatching([&](const UnfinishedClass& each) {
+            return each.classLayout == m_unfinished;
+        });
+        if (finished.prototype)
+            m_classes.registerClassPrototype(*m_unfinished, finished.prototype);
+        if (finished.classObject)
+            m_classes.m_state.objects->closures.registerClassObject(uncheckedDowncast<Closure>(finished.classObject));
+    }
+
+    ClassTable& m_classes;
+    const LayoutData* m_unfinished { nullptr };
+    std::optional<TablesLocker> m_locker;
+};
+
+void ClassTable::finishLazyClass(VM& vm, const LayoutData& classLayout)
+{
+    if (!classLayout.createsMembersLazily)
+        return;
+    ClosureTable& closures = m_state.objects->closures;
+    FunctionID constructor(classLayout.classData().classConstructor);
+    SuspendExceptionScope exceptionOnItsWay(vm);
+    bool makesClassObject = classPrototypeIfExists(classLayout);
+    for (const LayoutData* each = &classLayout; each && makesClassObject; each = baseOf(*each))
+        makesClassObject = hasOneClassObject(*each) || closures.closureIfCreated(FunctionID(each->classData().classConstructor));
+    JSCell* classObject = makesClassObject ? closures.closure(vm, constructor) : closures.closureIfCreated(constructor);
+    // The class has not been evaluated, so nothing inherits from its prototype yet.
+    if (!classObject)
+        return;
+    uncheckedDowncast<Closure>(classObject)->ensureStaticMethods(vm);
+    if (JSObject* prototype = classPrototypeIfExists(classLayout))
+        ClassPrototype::ensureMembers(prototype);
+}
+
+void ClassTable::willStartFirstThread(VM& vm)
+{
+    m_hasOtherThreads = true;
+    for (uint32_t offset : m_tables.classes().last(m_tables.numberOfClasses()))
+        finishLazyClass(vm, *m_tables.at<LayoutData>(offset));
+}
+
+void RuntimeHooks::willStartFirstThread(VM& vm)
+{
+    DeferGC deferGC(vm);
+    for (Instance* instance : vm.aotState().instances) {
+        if (State* state = instance->state; state && state->objects)
+            state->objects->classes.willStartFirstThread(vm);
+    }
+}
+
+ClassTable::UnfinishedClass* ClassTable::findUnfinishedClass(const LayoutData& classLayout) const
+{
+    for (UnfinishedClass& unfinished : m_unfinishedClasses) {
+        if (unfinished.classLayout->index == classLayout.index)
+            return &unfinished;
+    }
+    return nullptr;
+}
+
+JSCell* ClassTable::classObjectOutsideClosureTable(FunctionID constructor) const
+{
+    if (!constructor)
+        return nullptr;
+    TablesReadLocker tablesLocker { m_state };
+    for (const UnfinishedClass& unfinished : m_unfinishedClasses) {
+        if (FunctionID(unfinished.classLayout->classData().classConstructor) == constructor)
+            return unfinished.classObject;
+    }
+    return m_evaluationsHeldWhileReached.get(constructor.index()).classObject;
+}
+
+NEVER_INLINE JSObject* ClassTable::prototypeOfUnfinishedClass(const LayoutData& classLayout) const
+{
+    TablesReadLocker tablesLocker { m_state };
+    UnfinishedClass* unfinished = findUnfinishedClass(classLayout);
+    return unfinished ? unfinished->prototype : static_cast<JSObject*>(prototypeCellOf(m_state, classLayout));
+}
 
 Symbol* ClassTable::brandOfHeirsFor(VM& vm, JSCell* parent, JSCell* newTarget)
 {
@@ -116,6 +266,7 @@ Symbol* ClassTable::brandOfHeirsFor(VM& vm, JSCell* parent, JSCell* newTarget)
     if (!constructor || m_state.builtinCells->findObject(constructor) != parent)
         return nullptr;
     uint32_t rank = m_tables.rankOfClass(classLayout->index);
+    TablesLocker tablesLocker { m_state };
     if (Symbol* brand = m_brandsOfHeirs[rank])
         return brand;
     Symbol* brand = Symbol::create(vm, PrivateSymbolImpl::create(*StringImpl::empty()).get());
@@ -143,7 +294,7 @@ static bool constructsCellsOf(JSCell* constructor, Structure* structure)
 
 Structure* ClassTable::structureWithBrandOfHeirs(VM& vm, JSCell* parent, JSCell* newTarget, Structure* structure)
 {
-    StructureWithBrandOfHeirs& last = m_structuresWithBrandsOfHeirs[indexOfStructureWithBrandOfHeirs(newTarget)];
+    StructureWithBrandOfHeirs& last = caches().structuresWithBrandsOfHeirs[indexOfStructureWithBrandOfHeirs(newTarget)];
     if (last.withoutBrand == structure && last.newTarget == newTarget && last.parent == parent) [[likely]]
         return last.withBrand;
     Symbol* brand = brandOfHeirsFor(vm, parent, newTarget);
@@ -161,8 +312,8 @@ Structure* ClassTable::structureWithBrandOfHeirs(VM& vm, JSCell* parent, JSCell*
 void ClassTable::rememberTemplateOfViews(JSCell* parent, JSCell* newTarget, Structure* withoutBrand, Structure* structure)
 {
     TypedArrayType type = typedArrayType(structure->typeInfo().type());
-    prepareTypedArrayAllocation(&m_state.instance, type);
-    HeirTemplate& made = m_heirTemplates[subclassTemplateIndex(newTarget)];
+    prepareTypedArrayAllocation(&caches().instance, type);
+    HeirTemplate& made = caches().heirTemplates[subclassTemplateIndex(newTarget)];
     made = { newTarget, parent, nullptr, 0, 0, withoutBrand->id().bits(), HeirTemplate::isOfViews, { } };
     made.headerOfViews = cellHeaderFor(structure);
     made.typedArrayType = type;
@@ -175,7 +326,7 @@ void ClassTable::cacheEmptyCollectionTemplate(VM& vm, JSCell* parent, JSCell* ne
     Allocator allocator = isMap ? allocatorForConcurrently<JSMap>(vm, sizeof(JSMap), AllocatorForMode::EnsureAllocator) : allocatorForConcurrently<JSSet>(vm, sizeof(JSSet), AllocatorForMode::EnsureAllocator);
     if (!allocator)
         return;
-    HeirTemplate& made = m_heirTemplates[subclassTemplateIndex(newTarget)];
+    HeirTemplate& made = caches().heirTemplates[subclassTemplateIndex(newTarget)];
     made = { newTarget, parent, std::bit_cast<const uint8_t*>(allocator.localAllocator()), 0, 0, withoutBrand->id().bits(), static_cast<uint32_t>(sizeof(JSMap) / sizeof(uint64_t)) | HeirTemplate::takesNoArguments, { } };
     std::ranges::fill(made.words, 0);
     made.words[0] = cellHeaderFor(structure);
@@ -191,7 +342,7 @@ static Structure* structureOfShape(VM& vm, Structure* structure, IndexingType sh
 
 JSArray* ClassTable::tryCreateArrayOfHeir(VM& vm, JSCell* newTarget, Structure* structure, unsigned length)
 {
-    StructureWithBrandOfHeirs& last = m_structuresWithBrandsOfHeirs[indexOfStructureWithBrandOfHeirs(newTarget)];
+    StructureWithBrandOfHeirs& last = caches().structuresWithBrandsOfHeirs[indexOfStructureWithBrandOfHeirs(newTarget)];
     if (structure->indexingType() != ArrayWithUndecided || last.withBrand != structure || last.newTarget != newTarget)
         return JSArray::tryCreate(vm, structure, length);
     if (JSArray* newest = std::exchange(last.newestArray, nullptr)) {
@@ -219,14 +370,14 @@ JSArray* ClassTable::tryCreateArrayOfHeir(VM& vm, JSCell* newTarget, Structure* 
         static_assert(!(propertyRoomOfArray % MarkedSpace::sizeStep) && sizeof(JSArray) == MarkedSpace::sizeStep);
         uint64_t hole = last.learnedShape == DoubleShape ? std::bit_cast<uint64_t>(PNaN) : JSValue::encode(JSValue());
         const uint8_t* allocators = std::bit_cast<const uint8_t*>(&vm.heap.arrayWithStorageSpace()) + CompleteSubspace::offsetOfAllocatorForSizeStep() + (2 + propertyRoom / MarkedSpace::sizeStep) * sizeof(Allocator);
-        m_heirTemplates[subclassTemplateIndex(newTarget)] = { newTarget, last.parent, allocators, propertyRoom, allocationsBetweenReviews, last.withoutBrand->id().bits(), 0, { { cellHeaderFor(last.ofNewArrays), hole } } };
+        caches().heirTemplates[subclassTemplateIndex(newTarget)] = { newTarget, last.parent, allocators, propertyRoom, allocationsBetweenReviews, last.withoutBrand->id().bits(), 0, { { cellHeaderFor(last.ofNewArrays), hole } } };
     }
     return array;
 }
 
 JSArray* ClassTable::tryCreateRememberedHeir(VM& vm, JSCell* parent, JSCell* newTarget, unsigned length)
 {
-    const StructureWithBrandOfHeirs& last = m_structuresWithBrandsOfHeirs[indexOfStructureWithBrandOfHeirs(newTarget)];
+    const StructureWithBrandOfHeirs& last = caches().structuresWithBrandsOfHeirs[indexOfStructureWithBrandOfHeirs(newTarget)];
     if (last.newTarget != newTarget || last.parent != parent || !last.isOfClass || !last.learnedShape)
         return nullptr;
     FunctionRareData* rareData = uncheckedDowncast<JSFunction>(newTarget)->rareData();
@@ -267,7 +418,10 @@ void ClassTable::rememberClassConstructedBy(FunctionID function, const LayoutDat
 {
     uint32_t offset = m_tables.offsetOf(&classLayout);
     ASSERT(offset == findOffsetOfClassConstructedBy(m_tables, function));
-    m_classesOfFunctionsAsked[function.index() % numberOfClassesOfFunctionsAsked].store(static_cast<uint64_t>(function.index()) << 32 | isAnswered | offset, std::memory_order_relaxed);
+    std::atomic<uint64_t>& place = m_classesOfFunctionsAsked[function.index() % numberOfClassesOfFunctionsAsked];
+    uint64_t answer = static_cast<uint64_t>(function.index()) << 32 | isAnswered | offset;
+    if (place.load(std::memory_order_relaxed) != answer)
+        place.store(answer, std::memory_order_relaxed);
 }
 
 const LayoutData* ClassTable::classConstructedBy(FunctionID function) const
@@ -295,6 +449,7 @@ Structure* ClassTable::lazyClassObjectStructure(VM& vm, const LayoutData& classL
 
 Structure* ClassTable::lazyClassObjectStructureInheritingFrom(VM& vm, JSObject* parent)
 {
+    TablesLocker tablesLocker { m_state };
     Structure* structure = m_lazyClassObjectStructures.get(parent);
     if (!structure) {
         structure = Closure::createStructure(vm, m_state.instance.globalObject, parent);
@@ -306,6 +461,7 @@ Structure* ClassTable::lazyClassObjectStructureInheritingFrom(VM& vm, JSObject* 
 
 Structure* ClassTable::classObjectStructureInheritingFrom(VM& vm, JSObject* parent)
 {
+    TablesLocker tablesLocker { m_state };
     Structure* structure = m_classObjectStructures.get(parent);
     if (!structure) {
         bool hasNoParentClass = parent == m_state.instance.globalObject->functionPrototype();
@@ -320,11 +476,13 @@ Structure* ClassTable::classObjectStructureInheritingFrom(VM& vm, JSObject* pare
 
 bool ClassTable::sharesStructureOfRootClasses(Structure* structure) const
 {
+    TablesReadLocker tablesLocker { m_state };
     return structure && structure == m_classObjectStructures.get(m_state.instance.globalObject->functionPrototype());
 }
 
 Closure* ClassTable::createClassObject(VM& vm, const LayoutData& classLayout)
 {
+    DefinitionScope definitionScope(*this, classLayout);
     ClosureTable& closures = m_state.objects->closures;
     FunctionID constructor(classLayout.classData().classConstructor);
     bool isCreatedOnChange = classLayout.createsClassObjectOnMutation && classLayout.createsPrototypeBeforeClassObject;
@@ -363,6 +521,7 @@ uint32_t& ClassTable::createdStaticFieldsEnd(const LayoutData& classLayout)
 
 void ClassTable::didEmptyStaticFields(const LayoutData& classLayout)
 {
+    TablesLocker tablesLocker { m_state };
     m_classesWithKeptStaticFields.clear(m_tables.rankOfClass(classLayout.index));
     if (!m_createdStaticFieldsEnds.isEmpty())
         m_createdStaticFieldsEnds[m_tables.rankOfClass(classLayout.index)] = 0;
@@ -370,6 +529,7 @@ void ClassTable::didEmptyStaticFields(const LayoutData& classLayout)
 
 void ClassTable::keepStaticFieldsInVariables(const LayoutData& classLayout)
 {
+    TablesLocker tablesLocker { m_state };
     m_classesWithKeptStaticFields.set(m_tables.rankOfClass(classLayout.index));
     m_leavesSomeStaticFields = true;
 }
@@ -391,6 +551,7 @@ void ClassTable::storeStaticField(const FieldData& field, JSValue value)
 
 JSObject* ClassTable::createClassPrototype(VM& vm, const LayoutData& classLayout, JSObject* parent)
 {
+    TablesLocker tablesLocker { m_state };
     Structure* structure = m_classPrototypeStructures.get(parent);
     if (!structure) {
         structure = ClassPrototype::createStructure(vm, m_state.instance.globalObject, parent);
@@ -405,7 +566,10 @@ JSObject* ClassTable::createClassPrototype(VM& vm, const LayoutData& classLayout
 
 JSObject* ClassTable::classPrototypeIfExists(const LayoutData& classLayout) const
 {
-    return static_cast<JSObject*>(prototypeCellOf(m_state, classLayout));
+    JSCell* prototype = prototypeCellOf(m_state, classLayout);
+    if (!prototype && m_hasOtherThreads && classLayout.evaluation() == EvaluationState::ProvenOnce) [[unlikely]]
+        return prototypeOfUnfinishedClass(classLayout);
+    return static_cast<JSObject*>(prototype);
 }
 
 bool ClassTable::structureTellsInstancesOf(const LayoutData& classLayout, JSCell* cell, std::span<int32_t> displacementsOfFields) const
@@ -414,6 +578,9 @@ bool ClassTable::structureTellsInstancesOf(const LayoutData& classLayout, JSCell
     JSObject* prototype = offsetOfProperties ? classPrototypeIfExists(classLayout) : nullptr;
     if (!prototype || !cell->isObject())
         return false;
+    willRelyOnChainObject(runningVM(m_state), prototype);
+    SharedCellLocker threadLocker { prototype };
+    TablesLocker tablesLocker { m_state };
 
     const PropertiesOfHeirsData& properties = *m_tables.at<PropertiesOfHeirsData>(offsetOfProperties);
     RELEASE_ASSERT(displacementsOfFields.size() == properties.numberOfNames);
@@ -437,7 +604,7 @@ bool ClassTable::structureTellsInstancesOf(const LayoutData& classLayout, JSCell
         return false;
     BuiltinID prototypeOfBase = builtinClass.prototype ? table.canonicalID(builtinClass.prototype) : BuiltinID();
     const BuiltinCells& builtinCells = *m_state.builtinCells;
-    if (!prototypeOfBase || (!properties.isBelowMixin() && builtinCells.builtinsToLock().get(prototypeOfBase.index()) && prototype->getPrototypeDirect() != JSValue(builtinCells.lockedObjects().get(prototypeOfBase.index()))))
+    if (!prototypeOfBase || (!properties.isBelowMixin() && builtinCells.builtinsToLock().get(prototypeOfBase.index()) && prototype->getPrototypeDirect() != JSValue(builtinCells.lockedObject(prototypeOfBase))))
         return false;
     auto mayLieOutsideStructure = [&](UniquedStringImpl* uid) {
         if (isArray)
@@ -493,7 +660,7 @@ bool ClassTable::structureTellsInstancesOf(const LayoutData& classLayout, JSCell
             for (const Builtin& member : table.memberEntriesOf(holder)) {
                 if (table.isSymbolName(member.name) || member.flags.contains(BuiltinFlag::IsOwnPropertyOfInstances))
                     continue;
-                Identifier name = table.identifierOf(*m_state.instance.vm, member.name);
+                Identifier name = table.identifierOf(runningVM(m_state), member.name);
                 members->canBeToldByStructure &= !mayLieOutsideStructure(name.impl());
                 members->names.append(name.impl());
             }
@@ -534,15 +701,17 @@ bool ClassTable::rememberStructureOfInstances(VM& vm, JSCell* cell, const Layout
     RELEASE_ASSERT(offsetOfProperties);
     size_t numberOfFields = m_tables.at<PropertiesOfHeirsData>(offsetOfProperties)->numberOfNames;
     RELEASE_ASSERT(!(offsetOfStructures % alignof(StructuresOfHeir)) && offsetOfStructures + StructuresOfHeir::sizeWithDisplacementsOfFields(numberOfFields) <= m_tables.instanceSizes.sizeOfStatics);
-    auto& structures = *reinterpret_cast<StructuresOfHeir*>(m_state.instance.statics() + offsetOfStructures);
+    SharedCellLocker threadLocker { objectToLock(cell) };
+    Caches& caches = this->caches();
+    auto& structures = *reinterpret_cast<StructuresOfHeir*>(caches.instance.statics() + offsetOfStructures);
     uint32_t structureID = cell->structureID().bits();
-    VerdictOnStructureOfHeir& verdict = m_newestVerdictsOnStructuresOfHeirs[indexOfVerdictOnStructureOfHeir(structureID, offsetOfStructures)];
+    VerdictOnStructureOfHeir& verdict = caches.newestVerdictsOnStructuresOfHeirs[indexOfVerdictOnStructureOfHeir(structureID, offsetOfStructures)];
     if (verdict.speaksOf(structureID, offsetOfStructures)) {
         structures.layAtBack(structureID, verdict.passes());
         return verdict.passes();
     }
     uint64_t keyOfVerdict = static_cast<uint64_t>(structureID) << 32 | offsetOfStructures;
-    if (auto earlier = m_verdictsOnStructuresOfHeirs.find(keyOfVerdict); earlier != m_verdictsOnStructuresOfHeirs.end()) {
+    if (auto earlier = caches.verdictsOnStructuresOfHeirs.find(keyOfVerdict); earlier != caches.verdictsOnStructuresOfHeirs.end()) {
         verdict = { structureID, static_cast<uint32_t>(*earlier) };
         structures.layAtBack(structureID, verdict.passes());
         return verdict.passes();
@@ -550,9 +719,9 @@ bool ClassTable::rememberStructureOfInstances(VM& vm, JSCell* cell, const Layout
     countEvent(vm, RuntimeCounterID::BuiltinSubclassStructuresExamined);
     bool tells = structureTellsInstancesOf(classLayout, cell, structures.displacementsOfFields(numberOfFields));
     verdict = { structureID, offsetOfStructures | (tells ? VerdictOnStructureOfHeir::passesBit : 0) };
-    m_verdictsOnStructuresOfHeirs.add(keyOfVerdict | (tells ? VerdictOnStructureOfHeir::passesBit : 0));
+    caches.verdictsOnStructuresOfHeirs.add(keyOfVerdict | (tells ? VerdictOnStructureOfHeir::passesBit : 0));
     if (structures.holdsNoStructure())
-        m_offsetsOfStructuresOfHeirsInUse.append(offsetOfStructures);
+        caches.offsetsOfStructuresOfHeirsInUse.append(offsetOfStructures);
     structures.layInFront(structureID, tells);
     return tells;
 }
@@ -560,6 +729,9 @@ bool ClassTable::rememberStructureOfInstances(VM& vm, JSCell* cell, const Layout
 bool ClassTable::rememberPrototypeWithoutElements(VM&, JSCell* cell, uint32_t offsetOfStructures)
 {
     JSObject* prototype = cell->structure()->storedPrototypeObject();
+    if (!prototype) [[unlikely]]
+        return false;
+    SharedCellLocker threadLocker { prototype };
     Structure* structure = prototype->structure();
     if (structure->isDictionary() || structure->hasPolyProto() || hasIndexedProperties(prototype->indexingType()) || structure->mayInterceptIndexedAccesses() || structure->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero())
         return false;
@@ -572,19 +744,19 @@ bool ClassTable::rememberPrototypeWithoutElements(VM&, JSCell* cell, uint32_t of
     });
     if (namesElement)
         return false;
-    reinterpret_cast<StructuresOfHeir*>(m_state.instance.statics() + offsetOfStructures)->prototypeWithoutElements = structure->id().bits();
+    reinterpret_cast<StructuresOfHeir*>(caches().instance.statics() + offsetOfStructures)->prototypeWithoutElements = structure->id().bits();
     return true;
 }
 
-void ClassTable::forgetStructuresOfHeirs()
+void ClassTable::Caches::forgetStructuresOfHeirs()
 {
-    if (m_offsetsOfStructuresOfHeirsInUse.isEmpty())
+    if (offsetsOfStructuresOfHeirsInUse.isEmpty())
         return;
-    for (uint32_t offset : m_offsetsOfStructuresOfHeirsInUse)
-        *reinterpret_cast<StructuresOfHeir*>(m_state.instance.statics() + offset) = { };
-    m_offsetsOfStructuresOfHeirsInUse.shrink(0);
-    m_newestVerdictsOnStructuresOfHeirs.fill({ });
-    m_verdictsOnStructuresOfHeirs.clear();
+    for (uint32_t offset : offsetsOfStructuresOfHeirsInUse)
+        *reinterpret_cast<StructuresOfHeir*>(instance.statics() + offset) = { };
+    offsetsOfStructuresOfHeirsInUse.shrink(0);
+    newestVerdictsOnStructuresOfHeirs.fill({ });
+    verdictsOnStructuresOfHeirs.clear();
 }
 
 JSObject* ClassTable::classPrototypeOfInstances(VM& vm, const LayoutData& classLayout)
@@ -604,6 +776,7 @@ JSObject* ClassTable::classPrototype(VM& vm, const LayoutData& classLayout)
         if (!isDefinedByClass(classLayout))
             return defineClassOfConstructorFunction(vm, classLayout);
         FunctionID constructor(classLayout.classData().classConstructor);
+        TablesReadLocker tablesLocker { m_state };
         JSCell* registered = constructor && functionKindData(constructor).isConstructor ? m_state.objects->closures.closureIfCreated(constructor) : nullptr;
         JSValue prototype = registered ? asObject(registered)->getDirect(vm, vm.propertyNames->prototype) : JSValue();
         return prototype && prototype.isObject() ? asObject(prototype) : nullptr;
@@ -611,6 +784,9 @@ JSObject* ClassTable::classPrototype(VM& vm, const LayoutData& classLayout)
     if (classLayout.evaluation() != EvaluationState::ProvenOnce)
         return nullptr;
     if (classLayout.createsPrototypeBeforeClassObject) {
+        DefinitionScope definitionScope(*this, classLayout);
+        if (JSObject* madeByOtherThread = m_hasOtherThreads ? classPrototypeIfExists(classLayout) : nullptr) [[unlikely]]
+            return madeByOtherThread;
         const LayoutData* baseClass = baseOf(classLayout);
         if (baseClass && !isDefinedByClass(*baseClass))
             return nullptr;
@@ -620,6 +796,9 @@ JSObject* ClassTable::classPrototype(VM& vm, const LayoutData& classLayout)
         return createClassPrototype(vm, classLayout, parent);
     }
     if (prototypeAwaitsFirstTouch(classLayout)) {
+        TablesLocker tablesLocker { m_state };
+        if (JSObject* madeByOtherThread = m_hasOtherThreads ? classPrototypeIfExists(classLayout) : nullptr) [[unlikely]]
+            return madeByOtherThread;
         JSObject* parent = classPrototype(vm, *assumedBaseOf(classLayout));
         RELEASE_ASSERT(parent);
         parent->didBecomePrototype(vm);
@@ -643,6 +822,9 @@ void ClassTable::didCreatePrototypePropertyOf(Closure* function)
     ClosureTable& closures = m_state.objects->closures;
     if (constructor != FunctionID(classLayout->classData().classConstructor) || !closures.hasCellFor(constructor))
         return;
+    if (threadsEnabled() && definesNoClassOf(constructor) && closures.closureIfCreated(constructor)) [[unlikely]]
+        return;
+    TablesLocker tablesLocker { m_state };
     JSCell* registered = closures.closureIfCreated(constructor);
     if (!registered || registered == function) {
         closures.registerClassObject(function);
@@ -654,32 +836,52 @@ void ClassTable::didCreatePrototypePropertyOf(Closure* function)
 
 JSObject* ClassTable::defineClassOfConstructorFunction(VM& vm, const LayoutData& classLayout)
 {
-    if (m_constructorFunctionsWithoutClass.contains(classLayout.index))
+    if (TablesReadLocker tablesLocker { m_state }; m_constructorFunctionsWithoutClass.contains(classLayout.index))
         return nullptr;
     auto* classObject = dynamicDowncast<Closure>(m_state.objects->closures.closureIfCreated(FunctionID(classLayout.classData().classConstructor)));
     if (!classObject)
         return nullptr;
-    JSValue stored = classObject->prototypeProperty(vm);
-    JSObject* prototype = stored && stored.isObject() ? asObject(stored) : nullptr;
-    ClassSide sideOfOtherClass;
-    if (!prototype || (prototype->type() != FinalObjectType && !isCompiledObject(prototype)) || classHeldBy(prototype, sideOfOtherClass)) {
-        m_constructorFunctionsWithoutClass.add(classLayout.index);
-        disarmMemberGuards(classLayout);
-        return nullptr;
+
+    // Defining another class locks its function and prototype, so that is not done under the locks of this one (lock rule 7).
+    const LayoutData* base = assumedBaseOf(classLayout);
+    if (base && threadsEnabled()) [[unlikely]]
+        classPrototypeOfInstances(vm, *base);
+    JSObject* prototype;
+    {
+        CellLocker classObjectLocker { classObject };
+        JSValue stored = classObject->prototypeProperty(vm);
+        prototype = stored && stored.isObject() ? asObject(stored) : nullptr;
+        CellLocker prototypeLocker { prototype };
+        TablesLocker tablesLocker { m_state };
+        if (threadsEnabled()) [[unlikely]] {
+            if (JSObject* defined = classPrototypeIfExists(classLayout); defined || m_constructorFunctionsWithoutClass.contains(classLayout.index))
+                return defined;
+            if (classObject->prototypeProperty(vm) != stored)
+                prototype = nullptr;
+        }
+        ClassSide sideOfOtherClass;
+        if (!prototype || (prototype->type() != FinalObjectType && !isCompiledObject(prototype)) || classHeldBy(prototype, sideOfOtherClass)) {
+            m_constructorFunctionsWithoutClass.add(classLayout.index);
+            disarmMemberGuards(classLayout);
+            return nullptr;
+        }
+
+        SetForScope isDefiningClassOfConstructorFunction(m_isDefiningClassOfConstructorFunction, true);
+        registerClassPrototype(classLayout, prototype);
+        prototype->structure()->dropTransitionChain(vm);
+        if (base && !threadsEnabled())
+            classPrototypeOfInstances(vm, *base);
+        armMemberGuards(vm, classLayout, ClassSide::Prototype, prototype);
+        armMemberGuards(vm, classLayout, ClassSide::Static, classObject);
+        checkParentOfPrototypeObject(classLayout, prototype);
+        updateAssignedMembersOfHeirs(classLayout);
     }
 
-    const bool isOutermost = !m_isDefiningClassOfConstructorFunction;
-    SetForScope isDefiningClassOfConstructorFunction(m_isDefiningClassOfConstructorFunction, true);
-    registerClassPrototype(classLayout, prototype);
-    prototype->structure()->dropTransitionChain(vm);
-    if (const LayoutData* base = assumedBaseOf(classLayout))
-        classPrototypeOfInstances(vm, *base);
-    armMemberGuards(vm, classLayout, ClassSide::Prototype, prototype);
-    armMemberGuards(vm, classLayout, ClassSide::Static, classObject);
-    checkParentOfPrototypeObject(classLayout, prototype);
-    updateAssignedMembersOfHeirs(classLayout);
-    if (isOutermost)
+    TablesLocker tablesLocker { m_state };
+    if (!m_isDefiningClassOfConstructorFunction) {
+        SetForScope isDefiningClassOfConstructorFunction(m_isDefiningClassOfConstructorFunction, true);
         defineLinkedSubclasses(vm, classLayout);
+    }
     return prototype;
 }
 
@@ -693,6 +895,11 @@ void ClassTable::checkParentOfPrototypeObject(const LayoutData& classLayout, JSO
 
 void ClassTable::registerClassPrototype(const LayoutData& classLayout, JSObject* prototype)
 {
+    if (UnfinishedClass* unfinished = findUnfinishedClass(classLayout)) [[unlikely]] {
+        unfinished->prototype = prototype;
+        return;
+    }
+    publicationFence();
     ASSERT((classLayout.evaluation() == EvaluationState::ProvenOnce || !isDefinedByClass(classLayout)) && !classPrototypeIfExists(classLayout));
     FunctionID constructor(classLayout.classData().classConstructor);
     auto evaluation = constructor ? m_evaluationsHeldWhileReached.find(constructor.index()) : m_evaluationsHeldWhileReached.end();
@@ -714,10 +921,14 @@ bool ClassTable::tryHoldClassObjectWhileReached(FunctionID function, JSCell* cla
 
 bool ClassTable::tryHoldClassObjectWhileReached(const LayoutData& constructed, FunctionID function, JSCell* classObject)
 {
+    if (UnfinishedClass* unfinished = findUnfinishedClass(constructed); unfinished && FunctionID(constructed.classData().classConstructor) == function) [[unlikely]] {
+        unfinished->classObject = classObject;
+        return true;
+    }
     if (!livesWhileReached(constructed) || FunctionID(constructed.classData().classConstructor) != function)
         return false;
     if (!m_markOfEvaluationThatDied) {
-        JSObject* mark = constructEmptyObject(*m_state.instance.vm, m_state.instance.globalObject->nullPrototypeObjectStructure());
+        JSObject* mark = constructEmptyObject(runningVM(m_state), m_state.instance.globalObject->nullPrototypeObjectStructure());
         m_state.immortalCells->add(mark);
         m_markOfEvaluationThatDied = mark;
     }
@@ -808,10 +1019,7 @@ bool ClassTable::keepsStructuresForNextEvaluation(const Closure& classObject, co
 
 size_t ClassTable::removeDeadEntries(VM& vm, CollectionScope scope)
 {
-    forgetInstancesBelowPrototypes();
-    forgetStructuresOfHeirs();
-    m_structuresWithBrandsOfHeirs.fill({ });
-    m_heirTemplates.fill({ });
+    m_caches.removeDeadEntries(vm, scope);
     endEvaluationsThatDied(vm, scope);
     clearDeadAssignedMembers(vm, scope);
     size_t sizeBefore = m_classSidesByHolder.size();
@@ -915,7 +1123,7 @@ std::optional<ClassTable::LazyPrototypeLookupResult> ClassTable::findFromLazyPro
     if (name == vm.propertyNames->underscoreProto.impl() || parseIndex(PropertyName(name)))
         return std::nullopt;
     for (; prototype && prototype->classInfo() == ClassPrototype::info() && !prototype->butterfly(); prototype = prototype->getPrototypeDirect().getObject()) {
-        if (Instance* owner = Instance::owning(prototype); owner != &m_state.instance) [[unlikely]]
+        if (Instance* owner = Instance::owning(prototype); &owner->state->home != &m_state) [[unlikely]]
             return owner->state->objects->classes.findFromLazyPrototype(vm, prototype, name, creation);
         const LayoutData& classLayout = *classOf(*uncheckedDowncast<ClassPrototype>(prototype));
         auto member = findOwnDeclaredMember(*this, classLayout, keyOf(m_state, name));
@@ -935,6 +1143,7 @@ std::optional<ClassTable::LazyPrototypeLookupResult> ClassTable::findFromLazyPro
 
 std::optional<ClassTable::DeclaredMemberLocation> ClassTable::declaredMemberLocation(VM& vm, FunctionID key, const DeclaredMember* accessorOrNull, MemberCreation creation)
 {
+    TablesLocker tablesLocker { m_state };
     static_assert(declaredMembersPerHolder <= JSFinalObject::maxInlineCapacity);
     std::optional<uint32_t> known = m_declaredMemberLocations.getOptional(key.index());
     if (!known && creation == MemberCreation::Forbidden)
@@ -975,6 +1184,13 @@ ClassStructures ClassStructureCache::find(uint32_t classIndex, JSObject* classOb
 
 void ClassStructureCache::add(uint32_t classIndex, JSObject* classObjectParentOrNull, JSCell* prototypeParentOrNull, ClassStructures structures)
 {
+    // With threads, the watchpoints of a prototype's structure count on its lock, and these have several prototypes.
+    if (threadsEnabled()) [[unlikely]] {
+        for (Structure* structure : { structures.classObjectStructure, structures.prototypeStructure, structures.prototypeStructureOfHolderLeftOut }) {
+            if (structure)
+                structure->fireStructureTransitionWatchpoint(nullptr);
+        }
+    }
     ASSERT(structures.classObjectStructure && structures.prototypeStructure);
     m_structures.set(keyFor(classIndex, classObjectParentOrNull, prototypeParentOrNull), structures);
     m_writes.recordAll();
@@ -1540,7 +1756,7 @@ bool ClassTable::tryDefineAgainWithKeptStructures(JSGlobalObject* globalObject, 
     if (classLayout.createsMembersLazily && parentOfPrototype.isObject())
         return false;
 
-    ClassStructures kept = m_state.objects->caches->classStructures.find(classLayout.index, classObjectParent, parentOfPrototype.isCell() ? parentOfPrototype.asCell() : nullptr);
+    ClassStructures kept = m_state.ofCurrentThread().objects->caches->classStructures.find(classLayout.index, classObjectParent, parentOfPrototype.isCell() ? parentOfPrototype.asCell() : nullptr);
     if (!kept || kept.classObjectStructure->realm() != globalObject || kept.classObjectStructure->storedPrototype() != (classObjectParent ? JSValue(classObjectParent) : classObject->getPrototypeDirect()))
         return false;
     PropertyOffset offsetOfPrototype = kept.classObjectStructure->get(vm, vm.propertyNames->prototype);
@@ -1584,7 +1800,7 @@ bool ClassTable::tryDefineAgainWithKeptStructures(JSGlobalObject* globalObject, 
     if (tryLeaveHoldersOut(vm, classLayout, classObject, prototype)) {
         if (Structure* made = prototype->structure(); !made->isDictionary() && made->previousID() == kept.prototypeStructure) {
             kept.prototypeStructureOfHolderLeftOut = made;
-            m_state.objects->caches->classStructures.add(classLayout.index, classObjectParent, parentOfPrototype.isCell() ? parentOfPrototype.asCell() : nullptr, kept);
+            m_state.ofCurrentThread().objects->caches->classStructures.add(classLayout.index, classObjectParent, parentOfPrototype.isCell() ? parentOfPrototype.asCell() : nullptr, kept);
         }
         didLeaveOutHoldersOfEvaluation(classLayout, prototype);
         return true;
@@ -1596,12 +1812,14 @@ bool ClassTable::tryDefineAgainWithKeptStructures(JSGlobalObject* globalObject, 
 
 Closure* ClassTable::defineClassWhereItIsEvaluated(JSGlobalObject* globalObject, Closure* allocated, const LayoutData& classLayout, JSValue parent, JSValue prototypeParent)
 {
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    DefinitionScope definitionScope(*this, classLayout);
     FunctionID constructor = functionOfOwnClosure(*allocated);
     JSCell* registered = m_state.objects->closures.closureIfCreated(constructor);
     auto* only = hasOneClassObject(classLayout) ? dynamicDowncast<Closure>(registered) : nullptr;
     Closure* classObject = only ? only : allocated;
     defineClass(globalObject, classObject, classLayout, parent, prototypeParent, constructor, registered);
-    return classObject;
+    return scope.exception() ? nullptr : classObject;
 }
 
 void ClassTable::defineClass(JSGlobalObject* globalObject, Closure* classObject, const LayoutData& classLayout, JSValue parent, JSValue prototypeParent)
@@ -1643,12 +1861,13 @@ void ClassTable::defineClass(JSGlobalObject* globalObject, Closure* classObject,
 
 void ClassTable::forgetEvaluationOf(const LayoutData& classLayout)
 {
+    TablesLocker tablesLocker { m_state };
     FunctionID constructor(classLayout.classData().classConstructor);
     if (!classPrototypeIfExists(classLayout) && !(constructor && m_state.objects->closures.hasCellFor(constructor) && m_state.objects->closures.closureIfCreated(constructor)))
         return;
     if (!classLayout.staticFields().empty() && constructor && m_state.objects->closures.hasCellFor(constructor)) {
         if (auto* classObject = dynamicDowncast<Closure>(m_state.objects->closures.closureIfCreated(constructor)))
-            classObject->ensureClassObject(*m_state.instance.vm);
+            classObject->ensureClassObject(runningVM(m_state));
         m_reevaluatedClasses.set(m_tables.rankOfClass(classLayout.index));
     }
     disarmMemberGuards(classLayout);
@@ -1670,6 +1889,7 @@ void ClassTable::forgetEvaluationOf(const LayoutData& classLayout)
 
 void ClassTable::createClassPart(JSGlobalObject* globalObject, Closure* classObject, ClassPart part, StaticFieldsOfPart staticFields)
 {
+    TablesLocker tablesLocker { m_state };
     ASSERT(part != ClassPart::Everything);
     VM& vm = globalObject->vm();
     DeferTerminationForAWhile deferTermination(vm);
@@ -1739,6 +1959,9 @@ void ClassPrototype::createMembers(JSObject* object)
     State& state = stateOf(object);
     ClassTable& classes = state.objects->classes;
     Closure* classObject = uncheckedDowncast<Closure>(uncheckedDowncast<ClassPrototype>(object)->classObject());
+    // A class object that is made once there are threads comes with all members.
+    if (threadsEnabled() && object->type() == FinalObjectType) [[unlikely]]
+        return;
     bool answersAsBefore = !object->butterfly();
     classes.createClassPart(state.instance.globalObject, classObject, ClassTable::ClassPart::PrototypeMembers);
     RELEASE_ASSERT(object->type() == FinalObjectType);
@@ -1748,10 +1971,17 @@ void ClassPrototype::createMembers(JSObject* object)
         State* stateOfRealm = instance->state;
         if (!stateOfRealm || !stateOfRealm->chainDependents)
             continue;
-        if (answersAsBefore)
-            stateOfRealm->chainDependents->didCreateMembers(created);
-        else
-            stateOfRealm->chainDependents->didChange(object, nullptr);
+        auto tell = [&](ChainDependents& dependents) {
+            if (answersAsBefore)
+                dependents.didCreateMembers(created);
+            else
+                dependents.didChange(object, nullptr);
+        };
+        tell(*stateOfRealm->chainDependents);
+        if (threadsEnabled()) [[unlikely]] {
+            TablesLocker tablesLocker { state };
+            tell(ChainDependents::ofAllThreads(*stateOfRealm));
+        }
     }
 }
 

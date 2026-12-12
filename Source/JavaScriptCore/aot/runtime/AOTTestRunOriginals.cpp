@@ -448,7 +448,7 @@ JSObject* Modules::namespaceOfModuleThatRanBesideMock(ModuleID module)
     if (own == ofMock)
         ofMock = nullptr;
     if (!own) {
-        SetForScope makesIt(m_moduleWhoseOwnNamespaceIsMade, std::optional(module));
+        SetForScope makesIt(ofThread().moduleWhoseOwnNamespaceIsMade, std::optional(module));
         own = createNamespace(module, ModulePhase::Evaluation, true);
     }
     setNamespace(module, ModulePhase::Evaluation, ofMock);
@@ -500,7 +500,7 @@ bool Modules::isRequestedByOwnFactory(ModuleID module)
 {
     if (!isMocked(module) || data(module).isOfLibrary() || !data(module).hasExportTable() || data(module).isFacade()) [[likely]]
         return false;
-    if (m_modulesWithRunningFactory.get(module.index()) && !(m_isCurrentImportFromDependency && m_currentImportRequestedModule == module))
+    if (m_modulesWithRunningFactory.get(module.index()) && !(ofThread().isCurrentImportFromDependency && ofThread().currentImportRequestedModule == module))
         return true;
     return !activeMock(module) && !m_modulesWithPendingMock.get(module.index()) && host().isRequestedByPendingFactory && host().isRequestedByPendingFactory(m_instance.globalObject, module);
 }
@@ -767,13 +767,13 @@ void Modules::notePrivateCopy(ModuleID module, ModuleID mocked)
     auto isReachedFrom = [&](ModuleID root) {
         return modulesInLoadGraph(root).get(module.index());
     };
-    bool isAwaited = (m_factoryCallImportTarget && isReachedFrom(m_factoryCallImportTarget)) || std::ranges::any_of(m_factoryBlockedImportRoots, isReachedFrom);
+    bool isAwaited = (ofThread().factoryCallImportTarget && isReachedFrom(ofThread().factoryCallImportTarget)) || std::ranges::any_of(m_factoryBlockedImportRoots, isReachedFrom);
     if (isAwaited && m_mocksCalledAgain.get(mocked.index())) {
         auto isRequestedFrom = [&](ModuleID root) {
             FactoryCaller caller { root, mocked };
             return root == module || modulesRequestedBefore(caller).get(module.index());
         };
-        if (!(m_factoryCallImportTarget && isRequestedFrom(m_factoryCallImportTarget)) && !std::ranges::any_of(m_factoryBlockedImportRoots, isRequestedFrom)) {
+        if (!(ofThread().factoryCallImportTarget && isRequestedFrom(ofThread().factoryCallImportTarget)) && !std::ranges::any_of(m_factoryBlockedImportRoots, isRequestedFrom)) {
             m_modulesSharedWithFactories.set(module.index());
             return;
         }
@@ -897,7 +897,7 @@ void Modules::evaluateModuleItself(ModuleID module)
 String Modules::pathOfRefusedRequire(ModuleID module) const
 {
     String path = m_table.fullPath(module);
-    return m_originalRequiredByFactory == module ? makeString(path, "?actual"_s) : path;
+    return ofThread().originalRequiredByFactory == module ? makeString(path, "?actual"_s) : path;
 }
 
 void Modules::willReplaceRequiredDataFile(ModuleID file)
@@ -945,7 +945,7 @@ void Modules::willImportEvictedDataOriginal(ModuleID file)
 JSValue Modules::answerOwnFactoryRequire(ModuleID module)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    SetForScope originalRequiredByFactory(m_originalRequiredByFactory, module);
+    SetForScope originalRequiredByFactory(ofThread().originalRequiredByFactory, module);
     RequireResult result = data(module).requireResult;
     if (result == RequireResult::NamespaceIfImported && (!wasOriginalEvaluated(module) || m_evictedDataOriginals.clear(module.index()) || (isEvictedDataFile(module) && !m_importedDataOriginals.get(module.index()))))
         m_originalsEvaluatedByRequire.set(module.index());
@@ -1009,7 +1009,7 @@ JSValue Modules::requireOriginalUnderMock(ModuleID module)
         return m_detachedLoads.findIf([&](const DetachedLoad& left) { return left.isForOriginal && left.required == module && left.wait->status() == JSPromise::Status::Pending; });
     };
     size_t detached = findDetached();
-    bool isCalledByImport = m_innermostFactoryCaller && m_innermostFactoryCaller->mocked == module;
+    bool isCalledByImport = ofThread().innermostFactoryCaller && ofThread().innermostFactoryCaller->mocked == module;
     if (detached != notFound && isCalledByImport && m_detachedLoads[detached].hasWaitedForLoader) {
         evaluateDetachedOriginal(detached);
         RETURN_IF_EXCEPTION(scope, { });
@@ -1155,14 +1155,14 @@ JSValue Modules::answerRequireWhileFactoryHasNotSettled(ModuleID target, ModuleI
             return true;
         return data(module).hasTopLevelAwait() || status(module) == ModuleStatus::EvaluatingAsync;
     };
-    if (!isMocked(target) && !m_isResumingFactoryChainImport && m_rejectedRequires.containsIf([&](const RejectedRequire& pair) { return pair.required == target && pair.mocked != target; })) {
+    if (!isMocked(target) && !ofThread().isResumingFactoryChainImport && m_rejectedRequires.containsIf([&](const RejectedRequire& pair) { return pair.required == target && pair.mocked != target; })) {
         if (!m_instance.vm->m_synchronousModuleQueue) {
             willRejectRequireAgain(target, target);
             RETURN_IF_EXCEPTION(scope, { });
         }
         return throwAsyncModuleError();
     }
-    if (!isMocked(target) && !m_isResumingFactoryChainImport) {
+    if (!isMocked(target) && !ofThread().isResumingFactoryChainImport) {
         for (const RejectedRequire& pair : m_rejectedRequires) {
             if (pair.required == pair.mocked || !staticImportClosure(pair.required, MockTraversal::Stop).get(target.index()) || !staticImportClosure(target, MockTraversal::Stop).get(pair.mocked.index()))
                 continue;
@@ -1200,7 +1200,7 @@ JSValue Modules::answerRequireWhileFactoryHasNotSettled(ModuleID target, ModuleI
         }
     }
     auto isRequirerOutsideFactoryChain = [&](ModuleID mocked) {
-        return m_currentRequirer && host().isInPendingFactoryChain && !host().isInPendingFactoryChain(m_instance.globalObject, fileOf(m_currentRequirer), mocked);
+        return ofThread().currentRequirer && host().isInPendingFactoryChain && !host().isInPendingFactoryChain(m_instance.globalObject, fileOf(ofThread().currentRequirer), mocked);
     };
     auto hasUnevaluatedImporter = [&](ModuleID mocked) {
         BitVector seen(m_table.size());
@@ -1313,18 +1313,18 @@ JSValue Modules::resumeFactoryChainImport(ModuleID module, ModuleID referrer)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     if (!isFactoryChainImport(module, referrer)) {
-        SetForScope hasFactoryChainImportSource(m_hasFactoryChainImportSource, true);
+        SetForScope hasFactoryChainImportSource(ofThread().hasFactoryChainImportSource, true);
         RELEASE_AND_RETURN(scope, import(module, referrer, jsUndefined()));
     }
-    SetForScope isResumingFactoryChainImport(m_isResumingFactoryChainImport, true);
+    SetForScope isResumingFactoryChainImport(ofThread().isResumingFactoryChainImport, true);
     bool hasOtherPendingFactory = runMocksInGraph(module);
     RETURN_IF_EXCEPTION(scope, { });
     if (hasOtherPendingFactory) {
-        m_isResumingFactoryChainImport = false;
-        SetForScope hasFactoryChainImportSource(m_hasFactoryChainImportSource, true);
+        ofThread().isResumingFactoryChainImport = false;
+        SetForScope hasFactoryChainImportSource(ofThread().hasFactoryChainImportSource, true);
         RELEASE_AND_RETURN(scope, import(module, referrer, jsUndefined()));
     }
-    SetForScope currentImportRequestedModule(m_currentImportRequestedModule, module);
+    SetForScope currentImportRequestedModule(ofThread().currentImportRequestedModule, module);
     require(module, referrer, RequiredBy::Program);
     RETURN_IF_EXCEPTION(scope, { });
     JSObject* names = moduleNamespace(module, ModulePhase::Evaluation, false);
@@ -1473,13 +1473,13 @@ bool Modules::tryEvaluateCommonJSOriginal(const Identifier& key, const ArgList& 
     std::optional<ModuleID> file = commonJSOriginalNamedBy(key);
     if (!file)
         return false;
-    SetForScope commonJSOriginal(m_commonJSOriginal, file);
-    SetForScope argumentsOfOriginal(m_argumentsOfOriginal, &arguments);
-    SetForScope isInHostRequest(m_currentHostRequest, false);
-    SetForScope isStatementHostRequest(m_isStatementHostRequest, false);
+    SetForScope commonJSOriginal(ofThread().commonJSOriginal, file);
+    SetForScope argumentsOfOriginal(ofThread().argumentsOfOriginal, &arguments);
+    SetForScope isInHostRequest(ofThread().currentHostRequest, false);
+    SetForScope isStatementHostRequest(ofThread().isStatementHostRequest, false);
     if (!m_isMainCommonJSModuleDecided)
         decideMainCommonJSModule(std::nullopt);
-    didStartThread(m_instance.vm);
+    didStartThread(&*m_instance.vm);
     didChangeLinkState();
     uint8_t storedStatus = std::exchange(m_storedStatuses[file->index()], static_cast<uint8_t>(StoredModuleStatus::Linked));
     auto restoresStatus = makeScopeExit([&] {
@@ -1515,14 +1515,14 @@ bool Modules::tryEvaluateCommonJSOriginal(const Identifier& key, const ArgList& 
 
 JSValue Modules::takeArgumentOfOriginal(ModuleID module, unsigned index)
 {
-    if (!m_argumentsOfOriginal || m_commonJSOriginal != module) {
+    if (!ofThread().argumentsOfOriginal || ofThread().commonJSOriginal != module) {
         if (isMocked(module) || isOfPackage(module))
             noteCompiledOriginal(module, OriginalRun::SecondInstance);
         return jsUndefined();
     }
-    JSValue argument = m_argumentsOfOriginal->at(index);
-    if (index + 1 == m_argumentsOfOriginal->size())
-        m_argumentsOfOriginal = nullptr;
+    JSValue argument = ofThread().argumentsOfOriginal->at(index);
+    if (index + 1 == ofThread().argumentsOfOriginal->size())
+        ofThread().argumentsOfOriginal = nullptr;
     return argument;
 }
 
@@ -1670,6 +1670,8 @@ void Modules::bindOriginal(JSModuleRecord* record, ModuleID module)
     auto scope = DECLARE_THROW_SCOPE(vm);
     Environment* instance = nullptr;
     {
+        ModuleClaim claim(vm, &keyOfClaimOnInstantiation);
+        RETURN_IF_EXCEPTION(scope, void());
         CurrentInstanceScope current(*this, module, nullptr);
         ProgramStatics::writeVariable(m_instance, *m_table.severalInstancesVariable(module), jsBoolean(true));
         callInstanceAllocator(module);
@@ -1816,7 +1818,7 @@ void Modules::willReplaceMock(ModuleID mocked)
 
 void willReplaceMock(JSGlobalObject* realm, ModuleID mocked)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->willReplaceMock(mocked);
 }
 
@@ -1952,8 +1954,8 @@ JSValue Modules::evaluateOriginal(JSModuleRecord* record)
     std::optional<FunctionID> body = data(module).bodyFunction();
     if (!body)
         return jsUndefined();
-    SetForScope isInHostRequest(m_currentHostRequest, false);
-    SetForScope isStatementHostRequest(m_isStatementHostRequest, false);
+    SetForScope isInHostRequest(ofThread().currentHostRequest, false);
+    SetForScope isStatementHostRequest(ofThread().isStatementHostRequest, false);
     didStartThread(&vm);
     CurrentInstanceScope current(*this, module, object->boundModuleInstance());
     m_linkedInstances.set(module.index());
@@ -2033,13 +2035,13 @@ void Modules::noteOriginalsRequestedBySource(JSModuleRecord* importer)
 
 void noteOriginalsRequestedBySource(JSGlobalObject* realm, JSModuleRecord* importer)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->noteOriginalsRequestedBySource(importer);
 }
 
 void tryBindOriginal(JSGlobalObject* realm, JSModuleRecord* record)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->tryBindOriginal(record);
 }
 
@@ -2084,20 +2086,20 @@ void willImportOriginal(JSGlobalObject* realm, ModuleID file)
 
 void didRejectRequire(JSGlobalObject* realm, const String& path)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->didRejectRequire(path);
 }
 
 bool tryRestoreCompiledOriginal(JSGlobalObject* realm, AbstractModuleRecord* original)
 {
     auto* record = dynamicDowncast<JSModuleRecord>(original);
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return record && modules && modules->tryRestoreCompiledOriginal(record);
 }
 
 bool isCompiledOriginal(JSGlobalObject* realm, const String& key)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return false;
     Identifier name = Identifier::fromString(realm->vm(), key);
@@ -2109,13 +2111,13 @@ bool isCompiledOriginal(JSGlobalObject* realm, const String& key)
 
 bool hasLoadedCommonJSFile(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasLoadedCommonJSFile();
 }
 
 bool tryEvaluateCommonJSOriginal(JSGlobalObject* realm, const String& key, const ArgList& arguments)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->tryEvaluateCommonJSOriginal(Identifier::fromString(realm->vm(), key), arguments);
 }
 
@@ -2126,13 +2128,13 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTOriginalArgument, EncodedJSValue, 
 
 void noteOriginalRequiredFromSource(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->noteOriginalRequiredFromSource(file);
 }
 
 bool requestsModuleThat(JSGlobalObject* realm, ModuleID module, const WTF::Function<bool(ModuleID requested)>& isWanted)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return false;
     for (const ModuleRequestData& request : modules->table().requests(module)) {

@@ -139,9 +139,15 @@ static bool isReadByIndexWhereNoHoleIsMet(JSValue iterable)
 
 namespace {
 
+bool holesOfListReachPrototype(JSArray* list)
+{
+    SharedCellLocker locker { list };
+    return list->structure()->holesMustForwardToPrototype(list);
+}
+
 bool isReadByIndexUnseen(JSValue iterable)
 {
-    return isReadByIndexWhereNoHoleIsMet(iterable) && !asArray(iterable)->structure()->holesMustForwardToPrototype(asArray(iterable));
+    return isReadByIndexWhereNoHoleIsMet(iterable) && !holesOfListReachPrototype(asArray(iterable));
 }
 
 enum class WordingOfIteration : uint8_t { Pattern, Spread };
@@ -329,6 +335,8 @@ bool IterationInRunTime::tryDrainUnobserved(MarkedArgumentBuffer& values)
         return false;
     auto* iterator = uncheckedDowncast<JSArrayIterator>(m_iterator.asCell());
     auto* array = uncheckedDowncast<JSArray>(iterator->iteratedObject());
+    CellLocker iteratorLocker { iterator };
+    SharedCellLocker arrayLocker { array };
     IterationKind kind = iterator->kind();
     int64_t first = iterator->index();
     uint32_t end = array->length();
@@ -399,6 +407,7 @@ static ALWAYS_INLINE bool mayBeSteppedByRunTime(JSValue iterable)
 template<typename Collection>
 static bool tryTakeOutOfTable(JSGlobalObject* globalObject, Collection* collection, std::span<EncodedJSValue> elements)
 {
+    SharedCellLocker locker { collection };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (collection->realm() != globalObject || !collection->isIteratorProtocolFastAndNonObservable())
@@ -471,7 +480,8 @@ static void destructureIterable(Instance& instance, JSGlobalObject* globalObject
         size_t index = 0;
         for (; index < length; ++index) {
             JSValue element = list->tryGetIndexQuickly(static_cast<unsigned>(index));
-            if (!element && list->structure()->holesMustForwardToPrototype(list))
+            // Another thread may have moved the elements to a sparse map.
+            if (!element && (threadsEnabled() || holesOfListReachPrototype(list)))
                 break;
             elements[index] = JSValue::encode(element ? element : jsUndefined());
         }
@@ -585,7 +595,18 @@ static bool otherNamesRequireAnotherStructure(Structure* structure)
     return !structure->typeInfo().overridesAnyFormOfGetOwnPropertyNames() || type == ArrayType || type == DerivedArrayType;
 }
 
-static void rememberListsWithoutNames(Instance& instance, JSArray* list, JSPropertyNameEnumerator* enumerator)
+// Null if a prototype can get a name and keep its structure.
+static StructureChain* chainThatTellsNames(Instance& instance, JSArray* list)
+{
+    StructureChain* chain = list->structure()->prototypeChain(*instance.vm, instance.globalObject, list);
+    for (StructureID* above = chain->head(); *above; ++above) {
+        if (!otherNamesRequireAnotherStructure(above->decode()))
+            return nullptr;
+    }
+    return chain;
+}
+
+static void rememberListsWithoutNames(Instance& instance, JSArray* list, JSPropertyNameEnumerator* enumerator, StructureChain* chainBeforeListing)
 {
     Structure* structure = list->structure();
     bool listsNothing = enumerator == instance.vm->emptyPropertyNameEnumerator();
@@ -594,11 +615,10 @@ static void rememberListsWithoutNames(Instance& instance, JSArray* list, JSPrope
     bool sawPolyProto = false;
     if (normalizePrototypeChain(instance.globalObject, list, sawPolyProto) == InvalidPrototypeChain || sawPolyProto)
         return;
-    StructureChain* chain = structure->prototypeChain(*instance.vm, instance.globalObject, list);
-    for (StructureID* above = chain->head(); *above; ++above) {
-        if (!otherNamesRequireAnotherStructure(above->decode()))
-            return;
-    }
+    StructureChain* chain = chainThatTellsNames(instance, list);
+    // Another thread can have changed a prototype since it was listed.
+    if (!chain || (threadsEnabled() && chain != chainBeforeListing))
+        return;
     uint32_t place = placeAmongListsWithoutNames(structure);
     instance.arrays.structuresOfListsWithoutNames[place] = structure->id().bits();
     instance.arrays.chainsAboveListsWithoutNames[place] = chain;
@@ -607,16 +627,22 @@ static void rememberListsWithoutNames(Instance& instance, JSArray* list, JSPrope
 JSC_DEFINE_JIT_OPERATION(operationAOTGetPropertyEnumerator, JSCell*, (Instance* instance, EncodedJSValue object))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetPropertyEnumerator);
+    SharedCellLocker locker { cellToLock(JSValue::decode(object)) };
     JSValue value = JSValue::decode(object);
     JSArray* list = value.isCell() ? dynamicDowncast<JSArray>(value.asCell()) : nullptr;
     if (list) {
         if (JSPropertyNameEnumerator* enumerator = enumeratorOfListWithoutNames(*instance, list))
             OPERATION_RETURN(scope, enumerator);
     }
+    StructureChain* chainBeforeListing = nullptr;
+    if (threadsEnabled() && list) [[unlikely]] {
+        chainBeforeListing = chainThatTellsNames(*instance, list);
+        subscriptionFence();
+    }
     JSPropertyNameEnumerator* enumerator = enumeratorFor(globalObject, value);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     if (list)
-        rememberListsWithoutNames(*instance, list, enumerator);
+        rememberListsWithoutNames(*instance, list, enumerator, chainBeforeListing);
     OPERATION_RETURN(scope, enumerator);
 }
 
@@ -624,6 +650,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTEnumeratorNext, UGPRPair, (Instance* instan
 {
     constexpr Entry entry = Entry::operationAOTEnumeratorNext;
     AOT_OPERATION_BEGIN(instance, entry);
+    SharedCellLocker locker { cellToLock(JSValue::decode(object)) };
     EnumeratedKey found = findEnumeratedKey(globalObject, cellArgument<JSPropertyNameEnumerator>(enumerator, entry), JSValue::decode(object), position);
     OPERATION_RETURN(scope, makeUGPRPair(std::bit_cast<UCPURegister>(found.key), found.position));
 }
@@ -632,6 +659,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTEnumeratorGetByVal, EncodedJSValue, (Instan
 {
     constexpr Entry entry = Entry::operationAOTEnumeratorGetByVal;
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, entry);
+    SharedCellLocker locker { cellToLock(JSValue::decode(object)) };
     JSValue key = JSValue::decode(property);
     Identifier identifier = cellArgument<JSString>(key.isCell() ? key.asCell() : nullptr, entry)->toIdentifier(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
@@ -784,6 +812,8 @@ static std::optional<IndexingType> findIndexingTypeOfValues(JSArray* target, std
 
 static bool tryAppendElementsOfArguments(JSGlobalObject* globalObject, JSArray* target, ClonedArguments* arguments)
 {
+    CellLocker targetLocker { target };
+    CellLocker sourceLocker { arguments };
     if (!arguments->isIteratorProtocolFastAndNonObservable() || !hasContiguous(arguments->indexingType()))
         return false;
     uint32_t length = arguments->getDirect(clonedArgumentsLengthPropertyOffset).asInt32();
@@ -833,6 +863,7 @@ void copyNumbersOfView(JSArrayBufferView* view, EncodedJSValue* numbers, size_t 
 
 static bool tryAppendNumbersOfView(JSGlobalObject* globalObject, JSArray* target, JSArrayBufferView* view)
 {
+    CellLocker locker { target };
     VM& vm = globalObject->vm();
     if (view->type() < Int8ArrayType || view->type() > Float64ArrayType || view->isOutOfBounds() || !view->isIteratorProtocolFastAndNonObservable())
         return false;
@@ -890,7 +921,7 @@ static NEVER_INLINE bool copyFractionsOfSharedView(JSArrayBufferView* view, doub
 template<typename View>
 static bool copyFractionsOfView(JSArrayBufferView* view, double* numbers, size_t length)
 {
-    if (view->isShared()) [[unlikely]]
+    if (view->isShared() || threadsEnabled()) [[unlikely]]
         return copyFractionsOfSharedView<View>(view, numbers, length);
     return copyFractionsOfUnsharedView<View>(view, numbers, length);
 }
@@ -946,6 +977,8 @@ static bool isSteppedByOwnNext(Instance& instance, JSGlobalObject* globalObject,
     JSObject* prototypeAbove = prototype->structure()->storedPrototypeObject();
     if (!prototypeAbove)
         return false;
+    SharedCellLocker prototypeLocker { prototype };
+    SharedCellLocker aboveLocker { prototypeAbove };
     IterationWords& words = instance.iteration;
     if (words.structureOfMatchIteratorPrototype == prototype->structure() && words.structureOfPrototypeAbove == prototypeAbove->structure()) [[likely]]
         return prototype->getDirect(words.placeOfNext) == JSValue(words.nextOfMatchIterator) && prototypeAbove->getDirect(words.placeOfIterator) == JSValue(words.iteratorOfPrototypeAbove);
@@ -1017,6 +1050,7 @@ static void appendIterable(Instance& instance, JSGlobalObject* globalObject, JSA
             }
         } else if (!isJSArray(cell)) {
             auto* iterator = cell->type() == JSArrayIteratorType ? uncheckedDowncast<JSArrayIterator>(cell) : nullptr;
+            CellLocker locker { iterator };
             if (JSArray* array = iterator ? unmodifiedIteratedArray(globalObject, iterator) : nullptr) {
                 switch (iterator->kind()) {
                 case IterationKind::Values:

@@ -6,6 +6,7 @@
 #include "config.h"
 #include "CagedAlignedMemoryAllocator.h"
 
+#include "BlockChunks.h"
 #include "AOTRuntimeHooks.h"
 #include "FastMallocAlignedMemoryAllocator.h"
 #include "Options.h"
@@ -172,7 +173,11 @@ private:
     bool m_wasAskedSinceIdleCheck WTF_GUARDED_BY_LOCK(*m_lock) { false };
 };
 
-CagedAlignedMemoryAllocator::CagedAlignedMemoryAllocator() = default;
+CagedAlignedMemoryAllocator::CagedAlignedMemoryAllocator(MarkedBlockCage* cageOfRootVM)
+    : m_cage(cageOfRootVM)
+    , m_chunksOfThread(cageOfRootVM ? makeUnique<BlockChunks>(m_cage) : nullptr)
+{
+}
 
 CagedAlignedMemoryAllocator::~CagedAlignedMemoryAllocator() = default;
 
@@ -187,9 +192,15 @@ void CagedAlignedMemoryAllocator::releaseRetiredMemory()
 
 void* CagedAlignedMemoryAllocator::tryAllocateBlockToFill()
 {
+    // A helper for each of the threads would only take their cores.
+    if (m_chunksOfThread) [[unlikely]] {
+        constexpr unsigned blocksOfSmallHeap = 16;
+        void* block = ++m_numberOfBlocksToFillRequested > blocksOfSmallHeap ? m_chunksOfThread->tryAllocate() : nullptr;
+        return block ? block : tryAllocateAlignedMemory(MarkedBlock::blockSize, MarkedBlock::blockSize);
+    }
     bool mayStartThread = true;
 #if ENABLE(AOT)
-    mayStartThread = !AOT::RuntimeHooks::isInNoHelperThreadsScope();
+    mayStartThread &= !AOT::RuntimeHooks::isInNoHelperThreadsScope();
 #endif
     if (mayStartThread && Options::useWarmUpMarkedBlocks() && Options::warmUpMarkedBlockCount() && !VM::isInMiniMode() && ++m_numberOfBlocksToFillRequested >= Options::warmUpMarkedBlockStartAfterBlocks()) {
         if (!m_residentBlocks) {
@@ -212,8 +223,16 @@ void* CagedAlignedMemoryAllocator::tryAllocateAlignedMemory(size_t alignment, si
     return tryDomainAlignedMalloc(MallocDomain::CellBlocks, alignment, size);
 }
 
+void CagedAlignedMemoryAllocator::decommitFreeBlocks()
+{
+    if (m_chunksOfThread)
+        m_chunksOfThread->decommitFreeBlocks();
+}
+
 void CagedAlignedMemoryAllocator::freeAlignedMemory(void* basePtr)
 {
+    if (m_chunksOfThread && m_chunksOfThread->tryFree(basePtr)) [[unlikely]]
+        return;
     if (m_cage.contains(basePtr))
         m_cage.free(basePtr);
     else

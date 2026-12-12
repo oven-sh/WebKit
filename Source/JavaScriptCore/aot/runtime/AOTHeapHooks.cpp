@@ -15,6 +15,8 @@
 #include "AOTImage.h"
 #include "AOTInstance.h"
 #include "AOTObject.h"
+#include "AOTOwnership.h"
+#include "AOTSharingCheck.h"
 #include "AOTState.h"
 #include "AOTUnwinding.h"
 #include "AOTVMState.h"
@@ -30,6 +32,7 @@
 #include "SimpleMarkingConstraint.h"
 #include "SlotVisitorInlines.h"
 #include "VM.h"
+#include "VMGroup.h"
 #include <algorithm>
 #include <span>
 #include <type_traits>
@@ -89,6 +92,8 @@ void setBarrierThreshold(Instance& instance, unsigned threshold)
 {
     static_assert(JSCell::cellStateOffset() == sizeof(uint64_t) - 1 && std::endian::native == std::endian::little);
     instance.barrierThreshold = threshold;
+    if (threadsEnabled()) [[unlikely]]
+        Ownership::setIsMarking(instance, threshold != blackThreshold);
     instance.barrierHeaderThreshold = (static_cast<uint64_t>(threshold) + 1) << 8 * JSCell::cellStateOffset();
 }
 
@@ -106,8 +111,28 @@ void initializeCollectorWords(VM& vm, Instance& instance)
 
 namespace HeapHooks {
 
+void zeroCachesBeforeFinalize(VM& vm, CollectionScope scope)
+{
+    for (Instance* instance : vm.aotState().instances) {
+        if (vm.heap.isMarked(livenessToken(instance)))
+            instance->state->caches->zeroCachesBeforeFinalize(vm, scope);
+    }
+}
+
+// What threads share is in the registry of a home. A view has what its thread also changes while the others run.
+bool canFinalizeInParallel(VM& vm)
+{
+    if (!vm.isThreadVM() || !vm.hasCompiledCode() || SharingCheck::ifRunning() || !vm.aotState().realmsWithBorrowedTables.isEmpty())
+        return false;
+    return std::ranges::all_of(vm.aotState().instances, [&](Instance* instance) {
+        return instance->state->isView() && instance->state->home.instance.vm == &vm.rootVM();
+    });
+}
+
 void finalize(VM& vm, CollectionScope scope)
 {
+    if (auto* check = SharingCheck::ifRunning()) [[unlikely]]
+        check->didMark(vm);
     VMState& state = vm.aotState();
     {
         Locker locker { state.instancesLock };
@@ -129,7 +154,7 @@ void finalize(VM& vm, CollectionScope scope)
     state.caches->finalize(vm, scope);
     for (Instance* instance : state.instances)
         instance->state->caches->finalize(vm, scope);
-    if (!std::exchange(state.didFinishCollection, true))
+    if (!std::exchange(state.didFinishCollection, true) && !vm.isThreadVM())
         Bun__didFinishFirstCollectionOfCompiledProgram();
 }
 
@@ -146,10 +171,12 @@ void didChangeBarrierThreshold(VM& vm, unsigned threshold, bool mutatorShouldBeF
 void willAnalyzeHeap(VM& vm)
 {
     DeferGCForAWhile deferGC(vm);
-    VMState& state = vm.aotState();
-    state.caches->willAnalyzeHeap(vm);
-    for (Instance* instance : state.instances)
-        instance->state->caches->willAnalyzeHeap(vm);
+    vm.heap.forEachHeapOfGroup([&](JSC::Heap& heap) {
+        VMState& state = heap.vm().aotState();
+        state.caches->willAnalyzeHeap(vm);
+        for (Instance* instance : state.instances)
+            instance->state->caches->willAnalyzeHeap(vm);
+    });
 }
 
 void willCollectForExhaustedCage(VM& vm)
@@ -281,6 +308,18 @@ static void zeroDirtyPiecesAndReleaseIdlePages(std::span<uint8_t> bytes, BitVect
     });
 }
 
+static void zeroDirtyPieces(std::span<uint8_t> bytes, BitVector& writtenPages)
+{
+    forEachPiece(bytes, [&](size_t number, std::span<uint8_t> piece, bool isWholePage) {
+        // memcmp() has wider vectors than this file is compiled for.
+        if (!piece[0] && equalSpans(piece.first(piece.size() - 1), piece.subspan(1)))
+            return;
+        zeroSpan(piece);
+        if (isWholePage)
+            writtenPages.set(number);
+    });
+}
+
 void CacheRegistry::append(Entry&& entry)
 {
     Locker locker { m_lock };
@@ -371,8 +410,42 @@ void CacheRegistry::visitRoots(Visitor& visitor, RootVolatility volatility)
 template void CacheRegistry::visitRoots<SlotVisitor>(SlotVisitor&, RootVolatility);
 template void CacheRegistry::visitRoots<AbstractSlotVisitor>(AbstractSlotVisitor&, RootVolatility);
 
+// Only its own thread fills the caches of a view. A full collection looks at them all the same, to give their pages back.
+static bool cachesOfThreadAreStillClear(VM& vm, CollectionScope scope)
+{
+    if (!vm.isThreadVM() || scope != CollectionScope::Eden || vm.group()->hasRunSinceLastCollection(vm))
+        return false;
+    return std::ranges::all_of(vm.aotState().instances, [](Instance* instance) {
+        return instance->state->isView();
+    });
+}
+
+void CacheRegistry::zeroCachesBeforeFinalize(VM& vm, CollectionScope scope)
+{
+    if (cachesOfThreadAreStillClear(vm, scope))
+        return;
+    // Giving a page back interrupts every core of the process, and a short eden does not show that the page is idle.
+    bool keepsPages = pageGivenBackStaysAwayWhenRead && scope == CollectionScope::Eden && vm.group()->hasThreads();
+    // Other threads fill some caches of the root, but not the tables that its own code writes to.
+    Instance* instanceThatSlept = keepsPages && !vm.group()->hasRunSinceLastCollection(vm) ? vm.aotState().onlyInstance : nullptr;
+    for (Entry& entry : m_entries) {
+        if (!entry.isClearedByZeroing())
+            continue;
+        auto bytes = unsafeMakeSpan(static_cast<uint8_t*>(entry.owner), entry.size);
+        if (!keepsPages || entry.size < pageSize())
+            entry.clear(entry);
+        else if (instanceThatSlept && entry.mayBeFilled == &instanceThatSlept->propertyCaches.hasRunSinceClear)
+            ASSERT(holdsOnlyZeros(bytes));
+        else if (!entry.mayBeFilled || *entry.mayBeFilled)
+            zeroDirtyPieces(bytes, entry.writtenPages);
+    }
+    m_hasZeroedCaches = true;
+}
+
 void CacheRegistry::finalize(VM& vm, CollectionScope scope)
 {
+    bool isStillClear = cachesOfThreadAreStillClear(vm, scope);
+    bool clearsAll = !std::exchange(m_hasZeroedCaches, false) && !isStillClear;
     for (Entry& entry : m_entries) {
         switch (entry.kind) {
         case CacheKind::StrongRoots:
@@ -382,7 +455,10 @@ void CacheRegistry::finalize(VM& vm, CollectionScope scope)
             entry.removeDeadEntries(entry, vm, scope);
             break;
         case CacheKind::ClearedEachCollection:
-            entry.clear(entry);
+            if (clearsAll) [[likely]]
+                entry.clear(entry);
+            else if (!isStillClear && !entry.isClearedByZeroing())
+                entry.clear(entry);
             break;
         }
     }

@@ -16,11 +16,13 @@
 #include "AOTLimits.h"
 #include "AOTOperationData.h"
 #include "AOTOperationScope.h"
+#include "AOTOwnership.h"
 #include "AOTProgramStrings.h"
 #include "AOTRuntimeFunctions.h"
 #include "AOTRuntimeTable.h"
 #include "AOTSchemaRuntimeOperations.h"
 #include "AOTState.h"
+#include "AOTStripedTable.h"
 #include "AOTTableInImage.h"
 #include "AOTVector.h"
 #include "DeferGCInlines.h"
@@ -32,6 +34,7 @@
 #include "JSSetInlines.h"
 #include "JSWeakMapInlines.h"
 #include "JSWeakSet.h"
+#include "ResourceExhaustion.h"
 #include "TopExceptionScope.h"
 #include "WeakMapImplInlines.h"
 #include <algorithm>
@@ -183,6 +186,25 @@ size_t CompactTable::allocationSize(uint32_t capacity, Width key, Width value)
     return offsetOfKeys(capacity) + static_cast<size_t>(capacity) * (static_cast<size_t>(key) + static_cast<size_t>(value));
 }
 
+// The columns get their pages as they fill. The index is used all over at once, so it gets huge pages, which the rest of the heap does not want.
+static NEVER_INLINE void zeroIndexAndColumnsOfLargeTable(std::span<uint8_t> bytes, [[maybe_unused]] size_t sizeOfIndex)
+{
+#if OS(LINUX)
+    const size_t head = -std::bit_cast<uintptr_t>(bytes.data()) & (pageSize() - 1);
+    const size_t whole = (bytes.size() - head) & ~(pageSize() - 1);
+    if (sizeOfIndex >= 1 * MB && !madvise(&bytes[head], whole, MADV_DONTNEED)) {
+        const size_t huge = std::min(roundUpToMultipleOf(pageSize(), sizeOfIndex + 2 * MB), whole);
+        madvise(&bytes[head], huge, MADV_HUGEPAGE);
+        for (size_t offset = 0; offset < sizeOfIndex; offset += pageSize())
+            bytes[head + offset] = 0;
+        madvise(&bytes[head], huge, MADV_NOHUGEPAGE);
+        zeroSpan(bytes.first(head));
+        bytes = bytes.subspan(head + whole);
+    }
+#endif
+    zeroSpan(bytes);
+}
+
 CompactTable* CompactTable::tryCreate(JSGlobalObject* globalObject, Width key, Width value, uint32_t minCapacity)
 {
     VM& vm = globalObject->vm();
@@ -208,7 +230,11 @@ CompactTable* CompactTable::tryCreate(JSGlobalObject* globalObject, Width key, W
     size_t keys = table->offsetOfKeys();
     if (table->slotKind() == SlotKind::Tag)
         *table->at<uint64_t>(offsetOfIndex()) = 0;
-    else
+    else if (threadsEnabled()) [[unlikely]] {
+        zeroIndexAndColumnsOfLargeTable({ table->at<uint8_t>(offsetOfIndex()), size - offsetOfIndex() }, keys - offsetOfIndex());
+        table->finishCreation(vm);
+        return table;
+    } else
         zeroSpan(std::span { table->at<uint8_t>(offsetOfIndex()), keys - offsetOfIndex() });
     zeroSpan(std::span { table->at<uint8_t>(keys), size - keys });
     table->finishCreation(vm);
@@ -431,6 +457,19 @@ void CompactTable::fillIndex(uint32_t count)
         if constexpr (kind() == SlotKind::Long) {
             if (hasNarrowKeys() && count >= minLargeTableEntries)
                 return fillLargeTableIndex<kind()>(index, indexBits, count);
+            if (count >= 1 << 16 && threadsEnabled()) [[unlikely]] {
+                std::array<unsigned, 16> hashes;
+                for (uint32_t entry = 0; entry < count + hashes.size(); ++entry) {
+                    unsigned& hash = hashes[entry % hashes.size()];
+                    if (entry >= hashes.size())
+                        insertIntoIndex<kind()>(index, indexBits, entry - hashes.size(), hash);
+                    hash = entry < count ? hashOfStoredKey(uncheckedKeyAt(entry)) : 0;
+                    size_t slot = probeStartFor(indexBits, hash);
+                    __builtin_prefetch(index + slot, 1);
+                    __builtin_prefetch(index + (static_cast<size_t>(1) << indexBits) + slot * SlotFormat<kind()>::entryBytes, 1);
+                }
+                return;
+            }
         }
         for (uint32_t entry = 0; entry < count; ++entry)
             insertIntoIndex<kind()>(index, indexBits, entry, hashOfStoredKey(uncheckedKeyAt(entry)));
@@ -612,6 +651,43 @@ void CompactTable::becomeObsolete(VM& vm, Status status, JSCell* next)
         m_capacity = count;
         giveBackPagesBehind(offsetOfIndex() + count * sizeof(uint32_t));
     }
+    vm.writeBarrier(this);
+}
+
+// Does nothing if there is no memory. What takes the place of this table passes for one in the image, which machine code with threads
+// leaves to the runtime. It has room for the numbers of the entries that are going to be deleted.
+void CompactTable::becomeStriped(VM& vm, JSObject* owner, StripedTable* stripes)
+{
+    void* cell = tryAllocateCell<CompactTable>(vm, offsetOfIndex() + 2 * sizeof(void*) + size() * sizeof(uint32_t));
+    if (!cell)
+        return;
+    CompactTable* base = new (NotNull, cell) CompactTable(vm, structureOf(vm));
+    base->m_capacity = capacityIsInImage;
+    base->m_indexBits = indexIsHuge;
+    base->m_keysShiftAndFlags = keysAreInImage;
+    base->m_valueWidth = m_valueWidth;
+    base->m_status = Status::Striped;
+    *base->at<const TableInImage*>(offsetOfIndex()) = nullptr;
+    base->placeOfStripes().store(stripes);
+    stripes->setBase(base);
+    base->finishCreation(vm);
+    becomeObsolete(vm, Status::Replaced, base);
+    WTF::storeStoreFence();
+    setStorage(vm, owner, base);
+}
+
+void CompactTable::replaceStripes(VM& vm, JSObject* owner, CompactTable* table, uint32_t numberDeleted)
+{
+    RELEASE_ASSERT(m_status == Status::Striped);
+    // A thread that finds this table no longer striped goes to the owner for the new one, without a lock.
+    WTF::storeStoreFence();
+    storageOf(owner).set(vm, owner, table);
+    at<std::atomic<Status>>(offsetOfStatus())->store(Status::Replaced);
+    WTF::storeStoreFence();
+    successor() = table;
+    numberOfDeletedEntries() = numberDeleted;
+    memmove(deletedEntries(), entriesDeletedFromStripes(), numberDeleted * sizeof(uint32_t));
+    ++vm.aotState().movesOfEntriesInCollections;
     vm.writeBarrier(this);
 }
 
@@ -915,6 +991,33 @@ static ALWAYS_INLINE bool tryShareCharactersOfEqual(JSRopeString* piece, StringI
     return true;
 }
 
+static constexpr size_t maxLengthOfCopiedKey = 128;
+
+// A key that shared the characters of a long text would keep all of it alive, and every hit would miss the cache there.
+template<typename CharacterType>
+static Ref<StringImpl> makeCharactersOfKey(StringImpl& base, unsigned offset, std::span<const CharacterType> characters, unsigned hash)
+{
+    if (characters.size() == base.length())
+        return base;
+    if (characters.size() > maxLengthOfCopiedKey)
+        return StringImpl::createSubstringSharingImpl(base, offset, characters.size(), hash);
+    if constexpr (std::is_same_v<CharacterType, Latin1Character>)
+        return StringImpl::create(characters, hash);
+    else {
+        std::array<Latin1Character, maxLengthOfCopiedKey> narrowed;
+        char16_t bitsOfAll = 0;
+        for (size_t i = 0; i < characters.size(); ++i) {
+            narrowed[i] = static_cast<uint8_t>(characters[i]);
+            bitsOfAll |= characters[i];
+        }
+        if (WTF::isLatin1(bitsOfAll))
+            return StringImpl::create(std::span<const Latin1Character> { narrowed }.first(characters.size()), hash);
+        Ref copy = StringImpl::create(characters);
+        copy->hash();
+        return copy;
+    }
+}
+
 ALWAYS_INLINE_INTO_OTHER_FILES void CompactTable::resolveSubstringKey(JSRopeString* key) const
 {
     StringImpl& base = *key->substringBase()->tryGetValueImpl();
@@ -926,7 +1029,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void CompactTable::resolveSubstringKey(JSRopeStri
             if (tryShareCharactersOfEqual(key, *asString(uncheckedKeyAt(lookup.entry))->tryGetValueImpl()))
                 return;
         }
-        key->resolveBySharing(length == base.length() ? base : StringImpl::createSubstringSharingImpl(base, offset, length, hash).get());
+        key->resolveBySharing(makeCharactersOfKey(base, offset, characters, hash).get());
     };
     if (base.is8Bit())
         resolve(base.span8().subspan(offset, length));
@@ -1109,11 +1212,9 @@ void CompactTable::shrink(JSGlobalObject* globalObject, JSObject* owner)
     setStorage(vm, owner, replacement);
 }
 
-void CompactTable::removeAllEntries()
+ALWAYS_INLINE void CompactTable::clearCountsAndIndex()
 {
     ASSERT(isLive());
-    ++vm().aotState().movesOfEntriesInCollections;
-    Locker locker { cellLock() };
     m_used = 0;
     m_alive = 0;
     if (slotKind() == SlotKind::Tag) {
@@ -1123,10 +1224,35 @@ void CompactTable::removeAllEntries()
     zeroSpan(std::span { at<uint8_t>(offsetOfIndex()), offsetOfKeys() - offsetOfIndex() });
 }
 
+void CompactTable::removeAllEntries()
+{
+    ++vm().aotState().movesOfEntriesInCollections;
+    Locker locker { cellLock() };
+    clearCountsAndIndex();
+}
+
+// Only a walk reads entries with neither a lock nor a tag, and it has marked the table under the lock.
+bool CompactTable::tryClearWithoutLock(Instance& instance, JSObject* owner)
+{
+    if (!Ownership::tryBeginSectionAsOwner(instance.ownership, owner))
+        return false;
+    CompactTable* table = tableOf(owner);
+    bool isEmpty = !table || (table->isLive() && !table->m_used);
+    // The marker is kept out by the table's own lock, which a section cannot wait for.
+    if (!isEmpty && table->isLive() && table->canBeEmptiedInPlace() && !instance.mutatorShouldBeFenced) {
+        ++instance.vm->aotState().movesOfEntriesInCollections;
+        table->clearCountsAndIndex();
+        deletedPrefixOf(owner) = 0;
+        isEmpty = true;
+    }
+    Ownership::endSection(instance.ownership);
+    return isEmpty;
+}
+
 bool CompactTable::tryClearInPlace(JSObject* owner)
 {
     CompactTable* table = tableOf(owner);
-    if (!table || table->m_keysShiftAndFlags & wasWalked || table->m_capacity > maxCapacityEmptiedByClear)
+    if (!table || !table->canBeEmptiedInPlace())
         return false;
     table->removeAllEntries();
     deletedPrefixOf(owner) = 0;
@@ -1200,30 +1326,45 @@ NEVER_INLINE CompactStorage::Position CompactTable::nextBehindDeletedEntry(VM&, 
     entry = skipDeletedEntries(table->at<uint8_t>(table->offsetOfKeys()), table->m_keysShiftAndFlags & keysAreWide, entry + 1, table->m_used);
     if (entry >= table->m_used)
         return { };
-    table->m_keysShiftAndFlags |= wasWalked;
+    table->didWalk();
     return { table, entry, table->uncheckedKeyAt(entry), table->valueAt(entry) };
 }
 
 CompactStorage::Position CompactTable::next(VM& vm, JSCell* storage, uint32_t entry)
+{
+    if (!storage)
+        return { };
+    auto* table = uncheckedDowncast<CompactTable>(storage);
+    if (table->m_status != Status::Live) [[unlikely]] {
+        MUST_TAIL_CALL return nextInSuccessor(vm, storage, entry);
+    }
+    if (entry >= table->m_used)
+        return { };
+    JSValue key = table->keyAt(entry);
+    if (!key) [[unlikely]] {
+        MUST_TAIL_CALL return nextBehindDeletedEntry(vm, storage, entry);
+    }
+    table->didWalk();
+    return { table, entry, key, table->valueAt(entry) };
+}
+
+NEVER_INLINE CompactStorage::Position CompactTable::nextInSuccessor(VM& vm, JSCell* storage, uint32_t entry)
 {
     for (;;) {
         if (!storage)
             return { };
         auto* table = uncheckedDowncast<CompactTable>(storage);
         switch (table->m_status) {
-        case Status::Live: {
-            if (entry >= table->m_used)
-                return { };
-            JSValue key = table->keyAt(entry);
-            if (!key) [[unlikely]] {
-                MUST_TAIL_CALL return nextBehindDeletedEntry(vm, storage, entry);
-            }
-            table->m_keysShiftAndFlags |= wasWalked;
-            return { table, entry, key, table->valueAt(entry) };
-        }
+        case Status::Live:
+            MUST_TAIL_CALL return next(vm, storage, entry);
+        case Status::Striped:
+            if (StripedTable* stripes = table->stripes())
+                stripes->lockOwnerAndSettle();
+            [[fallthrough]];
         case Status::Cleared:
         case Status::Replaced: {
             Locker locker { table->cellLock() };
+            ASSERT(table->m_status != Status::Striped);
             if (table->m_status == Status::Cleared) {
                 storage = tableOf(asObject(table->successor()));
                 entry = 0;
@@ -1291,9 +1432,10 @@ std::optional<uint32_t> CompactTable::findInImage(JSGlobalObject* globalObject, 
     return entries.find(image, StringView { impl }, impl.hash());
 }
 
+static constexpr unsigned maxLengthHashedAgain = 48;
+
 static bool keepsHashInsteadOfCharacters(const JSRopeString* substring, unsigned hash)
 {
-    static constexpr unsigned maxLengthHashedAgain = 48;
     return substring->length() <= maxLengthHashedAgain && !(substring->hashOfSubstring() & CompactTable::secondSubstringHit) && !canPassShapeTest(hash);
 }
 
@@ -1369,11 +1511,23 @@ JSValue CompactTable::valueInImage(uint32_t entry) const
     return entries.hasValues ? constantOfDataWord(stateOfTableInImage(), entries.values()[entry]) : JSValue();
 }
 
+// Reading a table in the image makes strings with the State that made the table, and walking it replaces it. Readers on other threads can do neither.
+static void moveToHeapIfThreadsCanRead(JSGlobalObject* globalObject, JSObject* owner)
+{
+    if (!threadsEnabled()) [[likely]]
+        return;
+    DeferTerminationForAWhile deferTermination(globalObject->vm());
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(globalObject->vm());
+    CompactTable::tryMoveToHeap(globalObject, owner);
+    RELEASE_ASSERT_RESOURCE_AVAILABLE(!scope.exception(), MemoryExhaustion, "Crash intentionally because memory is exhausted.");
+}
+
 JSSet* CompactTable::createSetInImage(JSGlobalObject* globalObject, State& state, const TableInImage& entries)
 {
     VM& vm = globalObject->vm();
     JSSet* set = JSSet::create(vm, globalObject->setStructure());
     setStorage(vm, set, createInImage(vm, state, entries));
+    moveToHeapIfThreadsCanRead(globalObject, set);
     return set;
 }
 
@@ -1382,6 +1536,7 @@ JSMap* CompactTable::createMapInImage(JSGlobalObject* globalObject, State& state
     VM& vm = globalObject->vm();
     JSMap* map = JSMap::create(vm, globalObject->mapStructure());
     setStorage(vm, map, createInImage(vm, state, entries));
+    moveToHeapIfThreadsCanRead(globalObject, map);
     return map;
 }
 
@@ -1444,6 +1599,17 @@ std::optional<Vector<uint8_t>> TableInImage::tryEncode(std::span<const Key> keys
     return bytes;
 }
 
+// With threads the hits of a substring cannot be counted in it. One that is looked up again and again is soon among those picked.
+static ALWAYS_INLINE bool picksSubstringToResolve(JSGlobalObject* globalObject)
+{
+    constexpr int32_t hitsBetweenPicks = 126;
+    Instance* instance = Instance::of(globalObject);
+    if (!instance || --instance->ownership.substringHitsUntilOneIsResolved >= 0)
+        return false;
+    instance->ownership.substringHitsUntilOneIsResolved = hitsBetweenPicks;
+    return true;
+}
+
 std::optional<uint32_t> CompactTable::findString(JSGlobalObject* globalObject, JSString* key) const
 {
     if (isInImage())
@@ -1451,7 +1617,8 @@ std::optional<uint32_t> CompactTable::findString(JSGlobalObject* globalObject, J
     if (key->isSubstring()) {
         auto characters = key->view(globalObject);
         auto entry = characters->is8Bit() ? findCharacters(characters->span8()) : findCharacters(characters->span16());
-        if (entry)
+        // Threads that look up the same words would all be writing to the reference counts of those keys.
+        if (entry && (!threadsEnabled() || key->length() > maxLengthHashedAgain || picksSubstringToResolve(globalObject)))
             tryShareCharactersOfEqual(uncheckedDowncast<JSRopeString>(key), *const_cast<StringImpl*>(asString(uncheckedKeyAt(*entry))->tryGetValueImpl()));
         return entry;
     }
@@ -1617,7 +1784,7 @@ CompactTable::KeysCopied CompactTable::tryCopyKeys(JSCell* storage, std::span<En
         return KeysCopied::None;
     uint32_t used = table->m_used;
     if (used)
-        table->m_keysShiftAndFlags |= wasWalked;
+        table->didWalk();
     EncodedJSValue* copy = copies.data();
     EncodedJSValue* const end = copy + copies.size();
     bool areInt32s = true;
@@ -1963,8 +2130,12 @@ static ALWAYS_INLINE const WriteBarrier<Unknown>* elementsOfOrdinaryPair(JSGloba
     return elements[0] && elements[1] ? elements : nullptr;
 }
 
-template<CompactTable::SlotKind kind>
-uint32_t CompactTable::fillWithPairsOfHashedStrings(uintptr_t cageBase, std::span<const WriteBarrier<Unknown>> pairs)
+using CopiedPair = std::array<WriteBarrier<Unknown>, 2>;
+static ALWAYS_INLINE const WriteBarrier<Unknown>* elementsOfPair(const CopiedPair& pair) { return pair.data(); }
+static ALWAYS_INLINE const WriteBarrier<Unknown>* elementsOfPair(const WriteBarrier<Unknown>& pair) { return asArray(pair.get())->butterfly()->contiguous().data(); }
+
+template<CompactTable::SlotKind kind, typename Pair>
+uint32_t CompactTable::fillWithPairsOfHashedStrings(uintptr_t cageBase, std::span<const Pair> pairs)
 {
     uint8_t* index = at<uint8_t>(offsetOfIndex());
     uint32_t* keys = at<uint32_t>(offsetOfKeys());
@@ -1974,7 +2145,7 @@ uint32_t CompactTable::fillWithPairsOfHashedStrings(uintptr_t cageBase, std::spa
     unsigned indexBits = this->indexBits();
     uint32_t used = 0;
     for (auto& pair : pairs) {
-        const WriteBarrier<Unknown>* elements = asArray(pair.get())->butterfly()->contiguous().data();
+        const WriteBarrier<Unknown>* elements = elementsOfPair(pair);
         JSString* key = asString(elements[0].get());
         const StringImpl* impl = key->tryGetValueImpl();
         unsigned hash = impl->existingHash();
@@ -1995,18 +2166,22 @@ uint32_t CompactTable::fillWithPairsOfHashedStrings(uintptr_t cageBase, std::spa
     return used;
 }
 
-JSMap* CompactTable::tryCreateMapOfStringKeys(JSGlobalObject* globalObject, JSArray* list)
+template<typename Pair>
+ALWAYS_INLINE JSMap* CompactTable::tryCreateMapOfPairs(JSGlobalObject* globalObject, std::span<const Pair> pairs)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Instance& instance = *Instance::of(globalObject);
-    std::span<const WriteBarrier<Unknown>> pairs { list->butterfly()->contiguous().data(), list->butterfly()->publicLength() };
     if (pairs.empty() || pairs.size() > maxCapacity || instance.options().useWideReferences()) [[unlikely]]
         return nullptr;
 
     Width valueWidth = Width::Narrow;
     for (auto& pair : pairs) {
-        const WriteBarrier<Unknown>* elements = elementsOfOrdinaryPair(globalObject, pair.get());
+        const WriteBarrier<Unknown>* elements;
+        if constexpr (std::is_same_v<Pair, CopiedPair>)
+            elements = elementsOfPair(pair);
+        else
+            elements = elementsOfOrdinaryPair(globalObject, pair.get());
         if (!elements || !isResolvedString(elements[0].get()) || !narrowColumnHolds(elements[0].get()))
             return nullptr;
         asString(elements[0].get())->tryGetValueImpl()->hash();
@@ -2023,12 +2198,41 @@ JSMap* CompactTable::tryCreateMapOfStringKeys(JSGlobalObject* globalObject, JSAr
     WTF::storeStoreFence();
     table->m_used = used;
     table->m_alive = used;
-    ensureStillAliveHere(list);
 
     JSMap* map = JSMap::create(vm, globalObject->mapStructure());
     map->m_storage.setWithoutWriteBarrier(table);
     vm.mutatorFence();
     return map;
+}
+
+JSMap* CompactTable::tryCreateMapOfStringKeys(JSGlobalObject* globalObject, JSArray* list)
+{
+    EnsureStillAliveScope keepsList(list);
+    return tryCreateMapOfPairs<WriteBarrier<Unknown>>(globalObject, { list->butterfly()->contiguous().data(), list->butterfly()->publicLength() });
+}
+
+JSMap* CompactTable::tryCreateMapOfStringKeys(JSGlobalObject* globalObject, std::span<const EncodedJSValue> keysAndValues)
+{
+    return tryCreateMapOfPairs<CopiedPair>(globalObject, { std::bit_cast<const CopiedPair*>(keysAndValues.data()), keysAndValues.size() / 2 });
+}
+
+template<typename CharacterType>
+static ALWAYS_INLINE void tryResolveKeyByCopy(VM& vm, JSRopeString* rope, std::span<const CharacterType> text, unsigned hash)
+{
+    RefPtr<StringImpl> impl;
+    if constexpr (std::is_same_v<CharacterType, Latin1Character>)
+        impl = StringImpl::tryCreate(text, hash);
+    else {
+        std::span<char16_t> copy;
+        impl = StringImpl::tryCreateUninitialized(text.size(), copy);
+        if (impl)
+            StringImpl::copyCharacters(copy, text);
+    }
+    if (impl) {
+        size_t cost = impl->cost();
+        rope->resolveBySharing(*impl);
+        vm.heap.reportExtraMemoryAllocated(rope, cost);
+    }
 }
 
 template<typename CharacterType>
@@ -2045,20 +2249,7 @@ static NEVER_INLINE CompactTable::Lookup tryFindPartsQuickly(VM& vm, CompactTabl
         if (tryShareCharactersOfEqual(rope, *asString(table->uncheckedKeyAt(lookup.entry))->tryGetValueImpl()))
             return lookup;
     }
-    RefPtr<StringImpl> impl;
-    if constexpr (std::is_same_v<CharacterType, Latin1Character>)
-        impl = StringImpl::tryCreate(text, hash);
-    else {
-        std::span<char16_t> copy;
-        impl = StringImpl::tryCreateUninitialized(text.size(), copy);
-        if (impl)
-            StringImpl::copyCharacters(copy, text);
-    }
-    if (impl) {
-        size_t cost = impl->cost();
-        rope->resolveBySharing(*impl);
-        vm.heap.reportExtraMemoryAllocated(rope, cost);
-    }
+    tryResolveKeyByCopy(vm, rope, text, hash);
     return lookup;
 }
 
@@ -2091,6 +2282,8 @@ static ALWAYS_INLINE CompactTable::QuickLookup tryFindSubstringQuickly(JSObject*
         const bool keepsHash = keepsHashInsteadOfCharacters(rope, hash);
         if (keepsHash && !isHashed)
             rope->setHashOfSubstring(hash);
+        if (!table->isLive()) [[unlikely]]
+            return QuickLookup::Unknown;
         if (table->isInImage())
             return table->tryFindSubstringInImage(rope, text, hash, isMembershipTest, value);
         auto lookup = table->tryFindCharactersQuickly(text, hash);
@@ -2101,7 +2294,9 @@ static ALWAYS_INLINE CompactTable::QuickLookup tryFindSubstringQuickly(JSObject*
             else
                 recordSubstringHit(rope);
         } else if (lookup.result == QuickLookup::Absent && !keepsHash) {
-            rope->resolveBySharing(StringImpl::createSubstringSharingImpl(const_cast<StringImpl&>(*baseImpl), offset, length, hash).get());
+            // A long copy waits until the substring does become a key.
+            if (length <= maxLengthHashedAgain || length > maxLengthOfCopiedKey)
+                rope->resolveBySharing(makeCharactersOfKey(const_cast<StringImpl&>(*baseImpl), offset, text, hash).get());
         }
         return lookup.result;
     };
@@ -2115,6 +2310,10 @@ static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES
     CompactTable* table = CompactTable::tableOf(asObject(collection));
     std::optional<uint32_t> found;
     bool stubComparesCellOfKey = JSValue::decode(lookupKey).isString() && !asString(JSValue::decode(lookupKey))->isRope();
+    if (table && !table->isLive()) [[unlikely]] {
+        JSValue value = StripedTable::findIn(globalObject, collection, JSValue::decode(lookupKey));
+        OPERATION_RETURN(scope, JSValue::encode(entry != Entry::operationAOTMapGet ? jsBoolean(!!value) : value ? value : jsUndefined()));
+    }
     if (table) {
         CompactTable::Lookup quick = tryFindRopeOfPartsQuickly(vm, table, JSValue::decode(lookupKey));
         if (quick.result == CompactTable::QuickLookup::Unknown)
@@ -2131,6 +2330,59 @@ static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES
         OPERATION_RETURN(scope, JSValue::encode(found ? table->valueAt(*found) : jsUndefined()));
     else
         OPERATION_RETURN(scope, JSValue::encode(jsBoolean(!!found)));
+}
+
+template<typename CharacterType>
+static NEVER_INLINE std::optional<JSValue> tryFindCharactersInSection(Instance& instance, JSObject* owner, std::span<const CharacterType> text, unsigned hash, JSString*& equalKey)
+{
+    assumeThreadsEnabledIs<true>();
+    if (!Ownership::tryBeginSectionToRead(instance.ownership, owner))
+        return std::nullopt;
+    std::optional<JSValue> result;
+    if (CompactTable* table = CompactTable::tableOf(owner); table && table->isLive() && !table->isInImage()) [[likely]] {
+        auto lookup = table->tryFindCharactersQuickly(text, hash);
+        if (lookup.result == CompactTable::QuickLookup::Found) {
+            equalKey = asString(table->uncheckedKeyAt(lookup.entry));
+            result = table->hasValues() ? table->valueAt(lookup.entry) : jsUndefined();
+        } else if (lookup.result == CompactTable::QuickLookup::Absent)
+            result = JSValue();
+    }
+    Ownership::endSection(instance.ownership);
+    return result;
+}
+
+std::optional<JSValue> CompactTable::tryFindSubstringWithoutLock(Instance& instance, JSObject* owner, const JSRopeString& key)
+{
+    assumeThreadsEnabledIs<true>();
+    if (key.length() > maxLengthHashedAgain || instance.ownership.substringHitsUntilOneIsResolved <= 0)
+        return std::nullopt;
+    --instance.ownership.substringHitsUntilOneIsResolved;
+    auto find = [&]<typename CharacterType>(std::span<const CharacterType> base) ALWAYS_INLINE_LAMBDA {
+        auto text = base.subspan(key.substringOffset(), key.length());
+        JSString* equalKey;
+        return tryFindCharactersInSection(instance, owner, text, StringHasher::computeHashAndMaskTop8Bits(text), equalKey);
+    };
+    const StringImpl* base = key.substringBase()->tryGetValueImpl();
+    return base->is8Bit() ? find(base->span8()) : find(base->span16());
+}
+
+// As tryFindPartsQuickly(), with only the search in the section.
+std::optional<JSValue> CompactTable::tryFindRopeOfPartsWithoutLock(Instance& instance, JSObject* owner, JSRopeString& key)
+{
+    assumeThreadsEnabledIs<true>();
+    if (!key.is8Bit() || key.length() > JSString::maxLengthForOnStackResolve)
+        return std::nullopt;
+    [[clang::uninitialized]] std::array<Latin1Character, JSString::maxLengthForOnStackResolve> buffer;
+    std::span<Latin1Character> written = std::span { buffer }.first(key.length());
+    key.JSString::resolveToBuffer(written);
+    std::span<const Latin1Character> text = written;
+    unsigned hash = StringHasher::computeHashAndMaskTop8Bits(text);
+
+    JSString* equalKey = nullptr;
+    std::optional<JSValue> result = tryFindCharactersInSection(instance, owner, text, hash, equalKey);
+    if (!equalKey || !tryShareCharactersOfEqual(&key, *equalKey->tryGetValueImpl()))
+        tryResolveKeyByCopy(*instance.vm, &key, text, hash);
+    return result;
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTMapGet, EncodedJSValue, (Instance* instance, JSCell* map, EncodedJSValue lookupKey))
@@ -2184,6 +2436,20 @@ static ALWAYS_INLINE int64_t findCharactersInMap(JSCell* map, const CharacterTyp
 {
     CompactTable* table = CompactTable::tableOf(asObject(map));
     return table ? table->placeOfValueUnder(std::span<const CharacterType> { characters, length }) : placeOfAbsentKeyInMap;
+}
+
+ALWAYS_INLINE JSValue CompactTable::tryGetValueUnder(StringView key) const
+{
+    if (m_keysShiftAndFlags & keysAreInImage)
+        return { };
+    std::optional<uint32_t> entry = key.is8Bit() ? findCharacters(key.span8()) : findCharacters(key.span16());
+    return entry ? valueAt(*entry) : jsUndefined();
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryGetCharactersInLockedMap, EncodedJSValue, (JSCell* map, const Latin1Character* characters, uint32_t length, uint32_t is8Bit))
+{
+    CompactTable* table = CompactTable::tableOf(asObject(map));
+    return JSValue::encode(table ? table->tryGetValueUnder(StringView(characters, length, is8Bit)) : jsUndefined());
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTFindCharacters8InMap, int64_t, (JSCell* map, const Latin1Character* characters, uint32_t length))

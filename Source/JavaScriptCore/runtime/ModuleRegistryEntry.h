@@ -103,6 +103,13 @@ public:
     // loadPromise(), materializing it first for an entry that was markLoaded().
     JSPromise* loadedPromise(JSGlobalObject*);
     void replaceRecord(JSGlobalObject*, AbstractModuleRecord*);
+
+    // A thread that loads directly leaves the promises of an entry alone. They get its record when their turn comes.
+    AbstractModuleRecord* recordOfAnyThread() const { return m_record ? m_record.get() : m_recordOfOtherThread.get(); }
+    void setRecordOfOtherThread(VM&, AbstractModuleRecord*);
+    AbstractModuleRecord* recordOfOtherThreadOr(AbstractModuleRecord* record) const { return m_recordOfOtherThread ? m_recordOfOtherThread.get() : record; }
+    // Like provideModule(), for a module whose record could not be made.
+    void provideFailure(JSGlobalObject*, JSValue error);
     // loadPromise() is of a load that JSModuleLoader::loadModuleSync() ran.
     bool wasLoadStartedSynchronously() const { return m_wasLoadStartedSynchronously; }
 #endif
@@ -117,6 +124,7 @@ private:
     const RefPtr<ScriptFetcher> m_scriptFetcher;
     WriteBarrier<JSModuleLoader> m_loader;
     WriteBarrier<AbstractModuleRecord> m_record;
+    WriteBarrier<AbstractModuleRecord> m_recordOfOtherThread;
     WriteBarrier<JSPromise> m_fetchPromise;
     WriteBarrier<JSPromise> m_modulePromise;
     WriteBarrier<JSPromise> m_loadPromise;

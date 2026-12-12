@@ -35,6 +35,7 @@ namespace JSC {
 class BlockDirectory;
 class GCDeferralContext;
 class Heap;
+class VM;
 
 class LocalAllocator : public BasicRawSentinelNode<LocalAllocator> {
     WTF_MAKE_NONCOPYABLE(LocalAllocator);
@@ -57,6 +58,9 @@ public:
 
     BlockDirectory& directory() const { return *m_directory; }
 
+    // See GCClient::IsoSubspace::stampCells().
+    void stampCells(uint64_t (*)(VM&));
+
     // Intended for diagnostics only (rdar://157153895)
     bool isFreeListedCell(const void*) const;
 
@@ -70,6 +74,7 @@ private:
     void* tryAllocateIn(MarkedBlock::Handle*, size_t);
     void* allocateIn(MarkedBlock::Handle*, size_t cellSize);
     ALWAYS_INLINE void doTestCollectionsIfNeeded(Heap&, GCDeferralContext*);
+    void* allocateStamped(Heap&, GCDeferralContext*, AllocationFailureMode);
 
     BlockDirectory* m_directory;
     FreeList m_freeList;
@@ -80,6 +85,11 @@ private:
     // After you do something to a block based on one of these cursors, you clear the bit in the
     // corresponding bitvector and leave the cursor where it was.
     unsigned m_allocationCursor { 0 }; // Points to the next block that is a candidate for allocation.
+
+    bool m_stampsOrTestsCollections;
+    // It has the blocks, so that the free list of this one stays empty.
+    struct Stamper;
+    std::unique_ptr<Stamper> m_stamper;
 };
 
 inline constexpr ptrdiff_t LocalAllocator::offsetOfFreeList()

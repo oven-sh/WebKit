@@ -155,7 +155,8 @@ constexpr uint32_t methodTableEntryOf(uint32_t originOfSelector, uint32_t shape)
     FOR_EACH_AOT_OBJECT_PROGRAM_TABLE(v) \
     FOR_EACH_AOT_FUNCTION_PROGRAM_TABLE(v) \
     FOR_EACH_AOT_OPERATION_PROGRAM_TABLE(v) \
-    FOR_EACH_AOT_MODULE_PROGRAM_TABLE(v)
+    FOR_EACH_AOT_MODULE_PROGRAM_TABLE(v) \
+    v(onlyEntriesOfThreads, uint32_t)
 
 enum class ProgramTableIndex : uint8_t {
 #define AOT_PROGRAM_TABLE_INDEX(accessor, ElementType) accessor,
@@ -176,6 +177,7 @@ struct ProgramTables {
     static constexpr uint32_t mayRunInMultipleInstances = 1;
     static constexpr uint32_t neverReadsLegacyRegExpStatics = 2;
     static constexpr uint32_t neverRecompilesRegExps = 4;
+    static constexpr uint32_t endsThreadsBeforeFatalError = 8;
     static constexpr uint32_t shiftOfNearTypeNumbers = 2;
 
     uint32_t magic;

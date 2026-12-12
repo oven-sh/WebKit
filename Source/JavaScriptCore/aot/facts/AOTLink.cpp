@@ -23,6 +23,7 @@
 #include "AOTLinkTypesTurnedOnce.h"
 #include "AOTLinkUnions.h"
 #include "AOTPhaseTimes.h"
+#include "AOTRaceAssumptions.h"
 #include "AOTStronglyConnectedComponents.h"
 #include <algorithm>
 #include <limits>
@@ -4101,7 +4102,8 @@ void WriterOfLink::appendCallbacksCreatedOnce(FunctionID creator, std::span<cons
         }
     }
     for (size_t each = 0; each < numberOfClosures.size(); ++each) {
-        if (numberOfClosures[each] == 1)
+        // Two threads can both get past the test by which the wrapper runs its callback once.
+        if (numberOfClosures[each] == 1 && assumeMainThreadOnly(m_program, createdHere[each].callback))
             callbacks.append(createdHere[each].callback);
     }
 }

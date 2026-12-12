@@ -26,9 +26,12 @@
 #include "config.h"
 #include "MarkingConstraintSet.h"
 
+#include "JSCInlines.h"
 #include "MarkingConstraintSolver.h"
 #include "Options.h"
 #include "SuperSampler.h"
+#include "VMGroup.h"
+#include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC {
@@ -38,6 +41,61 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(MarkingConstraintSet);
 MarkingConstraintSet::MarkingConstraintSet() = default;
 
 MarkingConstraintSet::~MarkingConstraintSet() = default;
+
+// One constraint of the heaps of all threads that `new Thread` has started. The solver takes a lock for each constraint and
+// starts over whenever one has found something, which thousands of them would make slow.
+class MarkingConstraintSet::ConstraintOfThreads final : public MarkingConstraint {
+    WTF_MAKE_TZONE_ALLOCATED_INLINE(ConstraintOfThreads);
+public:
+    ConstraintOfThreads(MarkingConstraintSet& set, const MarkingConstraint& first)
+        : MarkingConstraint(first.abbreviatedName(), first.name(), first.volatility(), first.concurrency(), first.concurrency() == ConstraintConcurrency::Concurrent ? ConstraintParallelism::Parallel : ConstraintParallelism::Sequential)
+        , m_set(set)
+    {
+    }
+
+    bool canTake(const MarkingConstraint& other) const
+    {
+        return name() == other.name() && volatility() == other.volatility() && concurrency() == other.concurrency();
+    }
+
+    struct Entry {
+        unsigned thread;
+        std::unique_ptr<MarkingConstraint> constraint;
+    };
+    Vector<Entry> constraints;
+
+private:
+    void executeImpl(AbstractSlotVisitor& visitor) final
+    {
+        for (auto& entry : constraints)
+            entry.constraint->executeSynchronously(visitor);
+    }
+
+    void executeImpl(SlotVisitor& visitor) final
+    {
+        const BitVector* leftOut = concurrency() == ConstraintConcurrency::Concurrent ? m_set.m_threadsLeftOut : nullptr;
+        m_toExecute.shrink(0);
+        for (auto& entry : constraints) {
+            if (!leftOut || !leftOut->get(entry.thread))
+                m_toExecute.append(entry.constraint.get());
+        }
+        if (m_toExecute.isEmpty())
+            return;
+
+        m_next.store(0);
+        RefPtr<SharedTask<void(SlotVisitor&)>> task = createSharedTask<void(SlotVisitor&)>([this](SlotVisitor& visitor) {
+            for (size_t index; (index = m_next++) < m_toExecute.size();) {
+                m_toExecute[index]->prepareToExecute(NoLockingNecessary, visitor);
+                m_toExecute[index]->execute(visitor);
+            }
+        });
+        visitor.addParallelConstraintTask(WTF::move(task));
+    }
+
+    MarkingConstraintSet& m_set;
+    Vector<MarkingConstraint*> m_toExecute;
+    std::atomic<size_t> m_next { 0 };
+};
 
 void MarkingConstraintSet::didStartMarking()
 {
@@ -62,6 +120,21 @@ void MarkingConstraintSet::didStartMarking()
 void MarkingConstraintSet::add(Heap& heap, std::unique_ptr<MarkingConstraint> constraint)
 {
     constraint->m_heap = &heap;
+    if (heap.vm().isThreadVM()) {
+        unsigned thread = heap.vm().groupMember()->index();
+        if (thread >= m_concurrentConstraintsByThread.size())
+            m_concurrentConstraintsByThread.grow(thread + 1);
+        if (constraint->concurrency() == ConstraintConcurrency::Concurrent)
+            m_concurrentConstraintsByThread[thread].append(constraint.get());
+        for (ConstraintOfThreads* existing : m_constraintsOfThreads) {
+            if (existing->canTake(*constraint))
+                return existing->constraints.append({ thread, WTF::move(constraint) });
+        }
+        auto ofThreads = makeUnique<ConstraintOfThreads>(*this, *constraint);
+        ofThreads->constraints.append({ thread, WTF::move(constraint) });
+        m_constraintsOfThreads.append(ofThreads.get());
+        constraint = WTF::move(ofThreads);
+    }
     constraint->m_index = m_set.size();
     m_ordered.append(constraint.get());
     if (constraint->volatility() == ConstraintVolatility::GreyedByMarking)
@@ -75,6 +148,13 @@ void MarkingConstraintSet::remove(Heap& heap)
         return constraint->m_heap == &heap;
     };
     // Drop the raw pointers before m_set destroys what they point to.
+    for (auto& constraints : m_concurrentConstraintsByThread)
+        constraints.removeAllMatching(wasAddedByHeap);
+    for (ConstraintOfThreads* ofThreads : m_constraintsOfThreads) {
+        ofThreads->constraints.removeAllMatching([&](auto& entry) {
+            return wasAddedByHeap(entry.constraint.get());
+        });
+    }
     m_ordered.removeAllMatching(wasAddedByHeap);
     m_outgrowths.removeAllMatching(wasAddedByHeap);
     m_set.removeAllMatching([&](const std::unique_ptr<MarkingConstraint>& constraint) {
@@ -89,6 +169,25 @@ bool MarkingConstraintSet::executeConvergence(SlotVisitor& visitor)
     bool result = executeConvergenceImpl(visitor);
     dataLogIf(Options::logGC(), " ");
     return result;
+}
+
+bool MarkingConstraintSet::executeConvergenceExceptForThreads(SlotVisitor& visitor, const BitVector& threads)
+{
+    SetForScope leaveOut { m_threadsLeftOut, &threads };
+    return executeConvergence(visitor);
+}
+
+void MarkingConstraintSet::executeConstraintsOfThread(Heap& heap, unsigned iteration, SlotVisitor& visitor)
+{
+    if (!heap.vm().isThreadVM())
+        return;
+    for (MarkingConstraint* constraint : m_concurrentConstraintsByThread[heap.vm().groupMember()->index()]) {
+        // As in executeConvergenceImpl(): the roots, then the outgrowths, and from then on all.
+        if (iteration <= 2 && constraint->volatility() != (iteration == 1 ? ConstraintVolatility::GreyedByExecution : ConstraintVolatility::GreyedByMarking))
+            continue;
+        constraint->prepareToExecute(NoLockingNecessary, visitor);
+        constraint->execute(visitor);
+    }
 }
 
 bool MarkingConstraintSet::isWavefrontAdvancing(SlotVisitor& visitor)

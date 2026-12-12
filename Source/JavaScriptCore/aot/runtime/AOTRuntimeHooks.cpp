@@ -86,6 +86,7 @@ bool rejectsNativeConstructorProperty(JSGlobalObject* realm, PropertyName name)
 static JSValue findFixedValueAbove(VM& vm, JSObject* function, PropertyName name)
 {
     for (JSObject* above = function->getPrototypeDirect().getObject(); above; above = above->getPrototypeDirect().getObject()) {
+        SharedCellLocker threadLocker { above };
         Structure* structure = above->structure();
         TypeInfo typeInfo = structure->typeInfo();
         if (structure->isCompiledStructure() || typeInfo.overridesGetOwnPropertySlot() || typeInfo.overridesGetPrototype() || structure->hasNonReifiedStaticProperties())
@@ -109,7 +110,7 @@ bool definesInheritedValue(JSObject* function, PropertyName name, const Property
     JSValue value = descriptor.value();
     if (!value || !isFunctionType(function->type()) || function->inherits<FunctionPrototype>())
         return false;
-    if (function->mayBePrototype()) {
+    if (function->mayBePrototype() && !(threadsEnabled() && LazyConstructors::isMarkedWithoutHeir(function))) {
         unsigned attributes = descriptor.attributes();
         if (!descriptor.writablePresent() && !isValidOffset(function->structure()->get(function->vm(), name, attributes)))
             attributes = descriptor.attributes();
@@ -152,7 +153,7 @@ bool acceptsHasInstanceOfHost(InternalFunction* constructor, PropertyName name, 
 {
     JSGlobalObject* realm = constructor->globalObject();
     Instance* instance = realm->aotInstance();
-    if (name != realm->vm().propertyNames->hasInstanceSymbol || !method || !instance || !instance->state || !instance->state->acceptsForeignBinaryData)
+    if (name != realm->vm().propertyNames->hasInstanceSymbol || !method || !instance || !instance->state || !instance->state->home.acceptsForeignBinaryData)
         return false;
     auto* function = dynamicDowncast<JSFunction>(method);
     return function && function->isBuiltinFunction() && isBinaryDataClass(realm, constructor);
@@ -283,8 +284,12 @@ void willRecompileRegExp(VM& vm)
         failure.report();
         CRASH();
     }
-    for (Instance* instance : vm.aotState().instances)
-        instance->regExpsAreRecompiled = true;
+    EngineLocker engineLocker { EngineLock::Code };
+    for (Instance* instance : vm.aotState().instances) {
+        forEachThreadState(*instance->state, [](State& state) {
+            state.instance.regExpsAreRecompiled = true;
+        });
+    }
 }
 
 void didMoveStorageOf(VM& vm, JSCell* view)
@@ -297,7 +302,7 @@ void didChangeMicrotaskQueueing(VM& vm)
 {
     for (Instance* instance : vm.aotState().instances) {
         instance->realm.microtaskQueue = &instance->globalObject->microtaskQueue();
-        instance->awaitMustSuspend = !instance->globalObject->canFastQueueMicrotask() || vm.hostObservesMicrotaskBoundaries() || vm.m_synchronousModuleQueue;
+        instance->awaitMustSuspend = !instance->globalObject->canFastQueueMicrotask() || vm.hostObservesMicrotaskBoundaries() || vm.m_synchronousModuleQueue || vm.hasOwnLastIndices();
         if (instance->awaitMustSuspend)
             takeAwayRightToContinue(*instance);
     }

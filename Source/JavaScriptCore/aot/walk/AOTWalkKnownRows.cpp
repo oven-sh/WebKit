@@ -25,6 +25,7 @@
 #include "AOTTypeRelations.h"
 #include "AOTWalkKnown.h"
 #include "AOTWalkKnownCalls.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkSortKeys.h"
 #include "AOTWalkStrings.h"
 #include <algorithm>
@@ -472,6 +473,19 @@ static bool buildArrayFilledWithDoubles(Walker& walker, const BodyValue& call, F
     return true;
 }
 
+// No row is reached for a list that may have changed since it was tested. These helpers sort a copy, which they take and put back under the lock.
+static bool sortSharedListByDifference(Walker& walker, const BodyValue& call)
+{
+    Reference list = call.thisValueOperand() ? walker.referenceOf(call.thisValueOperand()) : Reference();
+    if (!wasJustFoundPristine(walker, list) || !hasKind(walker.types(), walker.typeOf(list), OperandKind::Array))
+        return false;
+    FunctionID helper = findSortThatCallsNoComparatorForKnownRows(walker, call, findBuiltinCalledForKnownRows(walker, call));
+    if (!canCallCompilerHelper(walker, helper))
+        return false;
+    Reference listAndComparator[] { list, walker.referenceOf(call.argumentsOperands()[0]) };
+    return callFunctionDirectly(walker, call, helper, Reference(), listAndComparator);
+}
+
 bool callLibraryFunctionBehindRows(Walker& walker, const BodyValue& call)
 {
     if (call.opcode() != Opcode::Call || call.isDoneInPlace() || !walker.has(Mechanism::BuiltinCalls))
@@ -497,7 +511,9 @@ bool callLibraryFunctionBehindRows(Walker& walker, const BodyValue& call)
             bool isListAsItWasMade = receiver && (isKnownPristine(walker, receiver) || receiverStaysAsMadeByLink(walker, call));
             bool isOfSubclass = !isListAsItWasMade && receiver && receiver.isValue() && (arraySubclassWithElements(walker, walker.typeOf(receiver)) || viewSubclassWithLength(walker, walker.typeOf(receiver)));
             bool holdsElements = isListAsItWasMade || isOfSubclass;
-            mayCopy = ((walker.isInLoop() || walker.isCurrentFrameRecursive()) ? holdsElements || walker.walksOwnBodyOfUnit() : isListAsItWasMade && chainBeginsAtKeptList(walker, call.thisValueOperand())) && firstArgument && (isLeafHandedToMethodOfLists(walker, walker.typeOf(firstArgument)) || (walker.isInLoop() && passesOwnClosure(walker, call))) ? MayCopyFunctionCalledDirectly::Yes : MayCopyFunctionCalledDirectly::No;
+            // What is known of a shared list is forgotten at the call.
+            bool isSharedList = walker.accessesSharedState() && receiver && walker.types().isSubset(walker.typeOf(receiver), walker.types().builtinClass(BuiltinClasses::Array));
+            mayCopy = ((walker.isInLoop() || walker.isCurrentFrameRecursive()) ? holdsElements || isSharedList || walker.walksOwnBodyOfUnit() : isListAsItWasMade && chainBeginsAtKeptList(walker, call.thisValueOperand())) && firstArgument && (isLeafHandedToMethodOfLists(walker, walker.typeOf(firstArgument)) || (walker.isInLoop() && passesOwnClosure(walker, call))) ? MayCopyFunctionCalledDirectly::Yes : MayCopyFunctionCalledDirectly::No;
             bool isOutsideLoops = !walker.isInLoop() && !walker.isCurrentFrameRecursive();
             bool passesLeaf = holdsElements && firstArgument && isLeafHandedToMethodOfLists(walker, walker.typeOf(firstArgument));
             bool fusesOutsideLoops = isOutsideLoops && (passesLeaf || (holdsElements && firstArgument && isPureCallbackForKnownRows(walker, walker.typeOf(firstArgument))));
@@ -509,7 +525,9 @@ bool callLibraryFunctionBehindRows(Walker& walker, const BodyValue& call)
             bool fusesReduceInLoop = walker.isInLoop() && holdsElements && mayCopy == MayCopyFunctionCalledDirectly::Yes && method == table.canonicalID(Builtins::ArrayPrototypeReduce);
             if ((mayCopy == MayCopyFunctionCalledDirectly::Yes || fusesOutsideLoops) && fuseChainOfCallbacks(walker, call, method, fusesOne || fusesReduceInLoop ? 1 : 2))
                 return true;
-            if (fusesOne && (isForEach || isOfSubclass))
+            bool standsForFusedLoop = isSharedList && isOutsideLoops && firstArgument && (walker.runsInIterations() || isReferredToInIterations(walker))
+                && (isLeafHandedToMethodOfLists(walker, walker.typeOf(firstArgument)) || isPureCallbackForKnownRows(walker, walker.typeOf(firstArgument)));
+            if ((fusesOne && (isForEach || isOfSubclass)) || standsForFusedLoop)
                 mayCopy = MayCopyFunctionCalledDirectly::Yes;
             if (mayCopy == MayCopyFunctionCalledDirectly::Yes && !isLeafHandedToMethodOfLists(walker, walker.typeOf(firstArgument)))
                 walker.count(StatisticID::ArrayCallbacksInlinedWithCalls);
@@ -518,7 +536,7 @@ bool callLibraryFunctionBehindRows(Walker& walker, const BodyValue& call)
         isFoundByRowsReached = function && function != behind.enteredByValue;
     }
     if (!function)
-        return false;
+        return callee && walker.accessesSharedState() && sortSharedListByDifference(walker, call);
     Draft written = walker.draftOf(call);
     if (walker.hasFailed())
         return false;

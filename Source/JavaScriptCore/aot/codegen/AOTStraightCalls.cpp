@@ -71,6 +71,18 @@ static void requireForwardedCallCanBeMadeInStraightForm(StraightEmitter& emitter
     emitter.callStub(call, throwUnlessForwardedCallCanBeMade(), { call.calleeOperand(), call.thisValueOperand(), list }, options);
 }
 
+static void markResultIfConfinedRegExp(StraightEmitter& emitter, const BodyValue& call)
+{
+    if (!emitter.program().usesThreads)
+        return;
+    const BodyIndex& index = emitter.index();
+    ValueID callee = index.stripCasts(call.calleeOperand());
+    if (index.isParameter(callee) || index.opcodeOf(callee) != Opcode::Builtin || emitter.program().builtins().canonicalID(index.value(callee).builtin()) != Builtins::RegExp)
+        return;
+    if (!emitter.facts().sharing().sharesRegExpMadeAt(emitter.function(), call.position()))
+        emitter.callOperation(call, RuntimeOperation::MarkRegExpAsConfined, { StraightArgument::inRegister(GPRInfo::returnValueGPR) });
+}
+
 static void generateCallByValue(StraightEmitter& emitter, const BodyValue& value)
 {
     if (mayForwardCallToReceiverInStraightForm(emitter, value))
@@ -89,6 +101,7 @@ static void generateCallByValue(StraightEmitter& emitter, const BodyValue& value
         emitter.callByConvention(value, AOT::callValue(count, position), { }, StraightArgument(value.calleeOperand()), StraightArgument(thisValue), arguments, options);
     else
         emitter.callByConvention(value, callValueWithoutThis(count, position), { }, StraightArgument(value.calleeOperand()), std::nullopt, arguments, options);
+    markResultIfConfinedRegExp(emitter, value);
     emitter.define(value);
 }
 
@@ -124,6 +137,7 @@ static void generateConstructByValue(StraightEmitter& emitter, const BodyValue& 
     arguments.append(value.argumentsOperands());
     StraightArgument count = StraightArgument::word(arguments.size());
     emitter.callByConvention(value, AOT::constructValue(ConstructSyntax::NewExpression), { &count, 1 }, StraightArgument(callee), StraightArgument::boxed(jsUndefined()), arguments.span(), { .throwSite = siteThatNamesConstructorInStraightForm(emitter, value), .constructs = true });
+    markResultIfConfinedRegExp(emitter, value);
     emitter.define(value);
 }
 
@@ -131,7 +145,7 @@ static void generateConstructWithList(StraightEmitter& emitter, const BodyValue&
 {
     ValueID callee = value.calleeOperand();
     ValueID newTarget = value.newTargetOperand();
-    emitter.callStub(value, constructWithArray(ConstructSyntax::NewExpression), { callee, newTarget ? newTarget : callee, value.listOperand() }, { .constructs = true });
+    emitter.callStub(value, constructWithArray(ConstructSyntax::NewExpression, emitter.isShared(value)), { callee, newTarget ? newTarget : callee, value.listOperand() }, { .constructs = true });
     emitter.define(value);
 }
 
@@ -141,7 +155,7 @@ static void generateCallWithList(StraightEmitter& emitter, const BodyValue& valu
         requireForwardedCallCanBeMadeInStraightForm(emitter, value, { .throwSite = siteThatNamesCalleeInStraightForm(emitter, value) });
     CallPosition position = value.origin().isTailCall ? CallPosition::Tail : CallPosition::Ordinary;
     StraightArgument list(value.listOperand());
-    emitter.callByConvention(value, callWithArray(position), { &list, 1 }, StraightArgument(value.calleeOperand()), thisOrUndefinedInStraightForm(value.thisValueOperand()), { }, { .throwSite = siteThatNamesCalleeInStraightForm(emitter, value) });
+    emitter.callByConvention(value, callWithArray(position, emitter.isShared(value)), { &list, 1 }, StraightArgument(value.calleeOperand()), thisOrUndefinedInStraightForm(value.thisValueOperand()), { }, { .throwSite = siteThatNamesCalleeInStraightForm(emitter, value) });
     emitter.define(value);
 }
 
@@ -581,7 +595,7 @@ static void leaveByCallOfValue(StraightEmitter& emitter, const BodyValue& call)
 
 static void leaveByCallWithList(StraightEmitter& emitter, const BodyValue& call)
 {
-    StubKey stub = callWithArray(CallPosition::Tail);
+    StubKey stub = callWithArray(CallPosition::Tail, emitter.isShared(call));
     const StubSignature& signature = emitter.catalog().summaryOf(stub).signature;
     RELEASE_ASSERT(signature.usesCallConvention && signature.numberOfOperands == 1);
     emitter.load(call.listOperand(), signature.operands[0].gpr());

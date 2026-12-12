@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "ThreadRestriction.h"
 #include <wtf/Compiler.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -258,11 +259,14 @@ ALWAYS_INLINE bool JSCell::isPristine() const
 
 ALWAYS_INLINE void JSCell::setStructure(VM& vm, Structure* structure)
 {
+    if (ASSERT_ENABLED && isObject())
+        CellLockValidation::willWrite(this);
+    publicationFence();
     ASSERT(m_type != CompiledEnvironmentType);
 #if ENABLE(AOT)
-    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells() || AOT::PropertyWalk::convertsToOrdinaryObject(this->structure()->classInfoForCells(), structure->classInfoForCells()));
+    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells() || isClassOfRestrictedObjects(structure->classInfoForCells()) || AOT::PropertyWalk::convertsToOrdinaryObject(this->structure()->classInfoForCells(), structure->classInfoForCells()));
 #else
-    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells());
+    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells() || isClassOfRestrictedObjects(structure->classInfoForCells()));
 #endif
     ASSERT(!this->structure()
         || this->structure()->transitionWatchpointSetHasBeenInvalidated()
@@ -295,6 +299,8 @@ inline const MethodTable* JSCell::methodTable() const
 
 ALWAYS_INLINE JSValue JSCell::fastGetOwnProperty(VM& vm, Structure& structure, PropertyName name)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return fastGetOwnPropertyWithThreads(vm, name);
     ASSERT(canUseFastGetOwnProperty(structure));
     PropertyOffset offset = structure.get(vm, name);
     if (offset != invalidOffset)
@@ -331,12 +337,14 @@ inline TriState JSCell::pureToBoolean() const
 inline void JSCellLock::lock()
 {
     Atomic<IndexingType>* lock = std::bit_cast<Atomic<IndexingType>*>(&m_indexingTypeAndMisc);
-    if (!IndexingTypeLockAlgorithm::lockFast(*lock)) [[unlikely]]
+    if (threadsEnabled() || !IndexingTypeLockAlgorithm::lockFast(*lock)) [[unlikely]]
         lockSlow();
 }
 
 inline bool JSCellLock::tryLock()
 {
+    if (threadsEnabled()) [[unlikely]]
+        return ThreadLocks::tryLock(ThreadLocks::wordOf(this), ThreadLocks::Kind::CellForCollector);
     Atomic<IndexingType>* lock = std::bit_cast<Atomic<IndexingType>*>(&m_indexingTypeAndMisc);
     return IndexingTypeLockAlgorithm::tryLock(*lock);
 }
@@ -344,7 +352,7 @@ inline bool JSCellLock::tryLock()
 inline void JSCellLock::unlock()
 {
     Atomic<IndexingType>* lock = std::bit_cast<Atomic<IndexingType>*>(&m_indexingTypeAndMisc);
-    if (!IndexingTypeLockAlgorithm::unlockFast(*lock)) [[unlikely]]
+    if (threadsEnabled() || !IndexingTypeLockAlgorithm::unlockFast(*lock)) [[unlikely]]
         unlockSlow();
 }
 

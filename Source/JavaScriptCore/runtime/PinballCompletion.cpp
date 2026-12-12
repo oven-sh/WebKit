@@ -33,11 +33,13 @@
 #include "Exception.h"
 #include "ExceptionHelpers.h"
 #include "JSCellInlines.h"
+#include "JSObjectInlines.h"
 #include "JSPIContextInlines.h"
 #include "JSPromise.h"
 #include "PinballHandlerContext.h"
 #include "StackAlignment.h"
 #include "TopExceptionScope.h"
+#include "WasmThreads.h"
 
 #include <wtf/StdLibExtras.h>
 
@@ -124,14 +126,49 @@ static JSFunctionWithFields* createHandler(VM& vm, JSGlobalObject* globalObject,
     return handler;
 }
 
+// A reaction runs on the thread that settles the promise, and the suspended frames can only run on their own.
+static EncodedJSValue resumeOnOwnThread(JSGlobalObject* globalObject, CallFrame* callFrame, NativeFunction resume)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto* pinball = uncheckedDowncast<PinballCompletion>(uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee())->getField(JSFunctionWithFields::Field::PromiseHandlerPinballCompletion));
+    if (Wasm::belongsToAnotherThread(vm, pinball)) {
+        Wasm::throwBelongsToAnotherThread(globalObject, scope);
+        pinball->resultPromise()->rejectWithCaughtException(vm, scope);
+        return JSValue::encode(jsUndefined());
+    }
+    JSFunction* handler = createHandler(vm, globalObject, pinball, resume, "<pinball handler>"_s);
+    RELEASE_AND_RETURN(scope, JSValue::encode(call(globalObject, handler, JSC::getCallData(handler), jsUndefined(), ArgList(callFrame))));
+}
+
+static JSC_DECLARE_HOST_FUNCTION(pinballHandlerFulfillWithThreads);
+JSC_DEFINE_HOST_FUNCTION(pinballHandlerFulfillWithThreads, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    return resumeOnOwnThread(globalObject, callFrame, pinballHandlerFulfillFunction);
+}
+
+static JSC_DECLARE_HOST_FUNCTION(pinballHandlerRejectWithThreads);
+JSC_DEFINE_HOST_FUNCTION(pinballHandlerRejectWithThreads, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    return resumeOnOwnThread(globalObject, callFrame, pinballHandlerRejectFunction);
+}
+
+static NEVER_INLINE JSFunctionWithFields* createFulfillHandlerWithThreads(VM& vm, JSGlobalObject* globalObject, PinballCompletion* pinballCompletion)
+{
+    pinballCompletion->setOwnerThread(ThreadScheduler::becomeOwner(vm));
+    return createHandler(vm, globalObject, pinballCompletion, pinballHandlerFulfillWithThreads, "<pinball fulfill handler>"_s);
+}
+
 JSFunctionWithFields* createPinballCompletionFulfillHandler(VM& vm, JSGlobalObject* globalObject, PinballCompletion* pinballCompletion)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return createFulfillHandlerWithThreads(vm, globalObject, pinballCompletion);
     return createHandler(vm, globalObject, pinballCompletion, pinballHandlerFulfillFunction, "<pinball fulfill handler>"_s);
 }
 
 JSFunctionWithFields* createPinballCompletionRejectHandler(VM& vm, JSGlobalObject* globalObject, PinballCompletion* pinballCompletion)
 {
-    return createHandler(vm, globalObject, pinballCompletion, pinballHandlerRejectFunction, "<pinball reject handler>"_s);
+    return createHandler(vm, globalObject, pinballCompletion, threadsEnabled() ? pinballHandlerRejectWithThreads : pinballHandlerRejectFunction, "<pinball reject handler>"_s);
 }
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN

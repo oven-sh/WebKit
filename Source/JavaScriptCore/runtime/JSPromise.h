@@ -43,6 +43,7 @@ class JSPromiseReaction;
 //       Lower 48 bits: payload cell pointer (may be null)
 //       Upper 16 bits: flags (see Flags layout below)
 //   m_slot: JSValue (as WriteBarrier<Unknown>)
+// With useJSThreads they change under the cell's lock. Only the status and the value of a settled promise are read without it.
 class JSPromise : public JSNonFinalObject {
 public:
     using Base = JSNonFinalObject;
@@ -74,7 +75,7 @@ public:
     //   bit 14:     payload cell is the reaction's captured async context, not
     //               the task's cell argument (only when kind == InternalMicrotask,
     //               USE(BUN_JSC_ADDITIONS))
-    //   bit 15:     reserved
+    //   bit 15:     isKeptForJoiner
 
     enum class Status : uint16_t {
         Pending = 0, // Making this as 0, so that, we can change the status from Pending to others without masking.
@@ -95,6 +96,7 @@ public:
     static constexpr uint16_t inlineReactionKindMask             = 0b0000000000110000;
     static constexpr uint16_t inlineReactionMicrotaskMask        = 0b0011111111000000;
     static constexpr uint16_t inlineReactionAsyncContextFlag     = 0b0100000000000000;
+    static constexpr uint16_t isKeptForJoinerFlag                = 0b1000000000000000;
     static constexpr unsigned inlineReactionKindShift = 4;
     static constexpr unsigned inlineReactionMicrotaskShift = 6;
 
@@ -104,19 +106,20 @@ public:
     inline uint16_t flags() const { return m_packed.type(); }
 
     inline Status status() const { return static_cast<Status>(flags() & stateMask); }
-    inline bool isHandled() const { return flags() & isHandledFlag; }
+    inline bool isHandled() const { return flags() & (isHandledFlag | isKeptForJoinerFlag); }
 
     // Value accessors — meaningful only after settlement.
     inline JSValue settlementValue() const
     {
         ASSERT(status() != Status::Pending);
+        subscriptionFence();
         return m_slot.get();
     }
     inline JSValue result() const
     {
         if (status() == Status::Pending)
             return jsUndefined();
-        return m_slot.get();
+        return settlementValue();
     }
 
     JSValue asyncStackTraceContext() const;
@@ -149,7 +152,22 @@ public:
     JS_EXPORT_PRIVATE JSPromise* rejectWithCaughtException(VM&, ThrowScope&);
 
     // https://webidl.spec.whatwg.org/#mark-a-promise-as-handled
-    void markAsHandled() { m_packed.setType(flags() | isHandledFlag); }
+    void markAsHandled()
+    {
+        if (threadsEnabled()) [[unlikely]]
+            trySetFlagUnderLock(isHandledFlag);
+        else
+            m_packed.setType(flags() | isHandledFlag);
+    }
+
+#if USE(BUN_JSC_ADDITIONS)
+    // After adding a reaction that only observes.
+    void markAsUnhandled()
+    {
+        CellLocker threadLocker { this };
+        m_packed.setType(flags() & ~isHandledFlag);
+    }
+#endif
 
     struct DeferredData {
         WTF_FORBID_HEAP_ALLOCATION;
@@ -223,7 +241,11 @@ protected:
     DECLARE_DEFAULT_FINISH_CREATION;
 
 private:
+    friend class PromiseWithThreads;
+
     inline bool isFirstResolvingFunctionCalled() const { return flags() & isFirstResolvingFunctionCalledFlag; }
+    bool trySetFirstResolvingFunctionCalled();
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL bool trySetFlagUnderLock(uint16_t);
 
 #if USE(BUN_JSC_ADDITIONS)
     // Embedder bindings (JSC__JSPromise__*) construct already-settled promises,
@@ -267,6 +289,7 @@ public:
     void setFlags(uint16_t newFlags) { m_packed.setType(newFlags); }
     void setPackedCell(VM& vm, uint16_t newFlags, JSCell* cell)
     {
+        publicationFence();
         m_packed = CompactPointerTuple<JSCell*, uint16_t> { cell, newFlags };
         if (cell)
             vm.writeBarrier(this, cell);
@@ -293,6 +316,11 @@ private:
     void settleInlineHandler(VM&, JSGlobalObject*, Status, JSValue argument, uint16_t flags);
     void fulfillPromiseImpl(VM&, JSValue);
     void fulfillPromiseWithCell(VM&, JSCell*);
+    void fulfillPromiseUnderLock(VM&, JSValue);
+    void performPromiseThenImpl(VM&, JSGlobalObject*, JSValue onFulfilled, JSValue onRejected, JSValue);
+#if USE(BUN_JSC_ADDITIONS)
+    void performPromiseThenWithInternalMicrotaskImpl(VM&, InternalMicrotask, JSCell*, JSValue context, JSValue asyncContext);
+#endif
     static void triggerPromiseReactions(VM&, JSGlobalObject*, JSPromise::Status, JSPromiseReaction* head, JSValue argument);
 
     InternalMicrotask inlineReactionMicrotask() const

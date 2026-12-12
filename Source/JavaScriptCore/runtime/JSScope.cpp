@@ -60,7 +60,7 @@ DEFINE_VISIT_CHILDREN(JSScope);
 #if USE(BUN_JSC_ADDITIONS)
 static bool requiresPutOfSubclass(JSGlobalObject* globalObject, GetOrPut getOrPut)
 {
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         return false;
     const MethodTable* methodTable = globalObject->methodTable();
     return getOrPut == Put && methodTable->put != JSGlobalObject::put;
@@ -78,7 +78,7 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
 
         SymbolTable* symbolTable = lexicalEnvironment->symbolTable();
         {
-            ConcurrentJSLocker locker(symbolTable->m_lock);
+            SymbolTableReadLocker locker(*symbolTable);
             auto iter = symbolTable->find(locker, ident.impl());
             if (iter != symbolTable->end(locker)) {
                 SymbolTableEntry& entry = iter->value;
@@ -120,7 +120,7 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
 #endif
                 JSModuleEnvironment* importedEnvironment = importedRecord->moduleEnvironment();
                 SymbolTable* symbolTable = importedEnvironment->symbolTable();
-                ConcurrentJSLocker locker(symbolTable->m_lock);
+                SymbolTableReadLocker locker(*symbolTable);
                 auto iter = symbolTable->find(locker, resolution.localName.impl());
                 ASSERT(iter != symbolTable->end(locker));
                 SymbolTableEntry& entry = iter->value;
@@ -140,7 +140,7 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
     if (scope->isGlobalLexicalEnvironment()) {
         JSGlobalLexicalEnvironment* globalLexicalEnvironment = uncheckedDowncast<JSGlobalLexicalEnvironment>(scope);
         SymbolTable* symbolTable = globalLexicalEnvironment->symbolTable();
-        ConcurrentJSLocker locker(symbolTable->m_lock);
+        SymbolTableReadLocker locker(*symbolTable);
         auto iter = symbolTable->find(locker, ident.impl());
         if (iter != symbolTable->end(locker)) {
             SymbolTableEntry& entry = iter->value;
@@ -171,9 +171,10 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
 
     if (scope->isGlobalObject()) {
         JSGlobalObject* globalObject = uncheckedDowncast<JSGlobalObject>(scope);
+        SharedCellLocker threadLocker { globalObject };
         {
             SymbolTable* symbolTable = globalObject->symbolTable();
-            ConcurrentJSLocker locker(symbolTable->m_lock);
+            SymbolTableReadLocker locker(*symbolTable);
             auto iter = symbolTable->find(locker, ident.impl());
             if (iter != symbolTable->end(locker)) {
                 SymbolTableEntry& entry = iter->value;
@@ -196,6 +197,12 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
                     reinterpret_cast<uintptr_t>(globalObject->variableAt(entry.scopeOffset()).slot()));
                 return true;
             }
+        }
+
+        // Making a lazy property changes the global object, and can wait for another thread. That is left to the first use.
+        if (threadsEnabled() && staticPropertyIsPending(vm, *globalObject, ident) && globalObject->structure()->findPropertyHashEntry(ident)) [[unlikely]] {
+            op = ResolveOp(makeType(GlobalProperty, needsVarInjectionChecks), 0, nullptr, nullptr, nullptr, 0);
+            return true;
         }
 
         PropertySlot slot(globalObject, PropertySlot::InternalMethodType::VMInquiry, &vm);

@@ -26,6 +26,7 @@
 #pragma once
 
 #include "JSExportMacros.h"
+#include "ThreadLocks.h"
 #include <wtf/Atomics.h>
 #include <wtf/DebugHeap.h>
 #include <wtf/FastMalloc.h>
@@ -215,8 +216,11 @@ public:
     // set watchpoints that we believe will actually be fired.
     void startWatching()
     {
-        ASSERT(m_state != IsInvalidated);
+        ASSERT(m_state != IsInvalidated || threadsEnabled());
         if (m_state == IsWatched)
+            return;
+        EngineLocker locker { EngineLock::Watchpoints };
+        if (threadsEnabled() && m_state == IsInvalidated) [[unlikely]]
             return;
         WTF::storeStoreFence();
         m_state = IsWatched;
@@ -246,6 +250,9 @@ public:
     
     void invalidate(VM& vm, const FireDetail& detail)
     {
+        if (state() == IsInvalidated)
+            return;
+        EngineLocker locker { EngineLock::Watchpoints };
         if (state() == IsWatched)
             fireAll(vm, detail);
         m_state = IsInvalidated;
@@ -344,6 +351,11 @@ public:
     
     void startWatching()
     {
+        if (threadsEnabled() && state() != ClearWatchpoint) [[unlikely]]
+            return;
+        EngineLocker locker { EngineLock::Watchpoints };
+        if (threadsEnabled() && state() == IsInvalidated) [[unlikely]]
+            return;
         if (isFat()) {
             protect(fat())->startWatching();
             return;
@@ -355,18 +367,16 @@ public:
     template <typename T>
     void fireAll(VM& vm, T fireDetails)
     {
-        if (isFat()) {
-            protect(fat())->fireAll(vm, fireDetails);
-            return;
-        }
-        if (decodeState(m_data) == ClearWatchpoint)
-            return;
-        m_data = encodeState(IsInvalidated);
-        WTF::storeStoreFence();
+        if (threadsEnabled()) [[unlikely]]
+            return fireAllWithThreads(vm, fireDetails);
+        fireAllImpl(vm, fireDetails);
     }
 
     void invalidate(VM& vm, const FireDetail& detail)
     {
+        if (threadsEnabled() && state() == IsInvalidated) [[unlikely]]
+            return;
+        EngineLocker locker { EngineLock::Watchpoints };
         if (isFat())
             protect(fat())->invalidate(vm, detail);
         else
@@ -377,6 +387,9 @@ public:
     
     void touch(VM& vm, const FireDetail& detail)
     {
+        if (threadsEnabled() && state() == IsInvalidated) [[unlikely]]
+            return;
+        EngineLocker locker { EngineLock::Watchpoints };
         if (isFat()) {
             if (fat()->state() == IsInvalidated)
                 return;
@@ -449,6 +462,9 @@ public:
         return inflateSlow();
     }
 
+    // For a set that is always inflated before the test that precedes add(). Fails if it has been.
+    bool tryInvalidateWithoutLock();
+
     // Safe to call from another thread. Once inflated, the WatchpointSet never changes.
     WatchpointSet* inflatedSetConcurrently() const
     {
@@ -468,6 +484,28 @@ public:
     }
 
 private:
+    template<typename T>
+    ALWAYS_INLINE void fireAllImpl(VM& vm, T& fireDetails)
+    {
+        if (isFat()) {
+            protect(fat())->fireAll(vm, fireDetails);
+            return;
+        }
+        if (decodeState(m_data) == ClearWatchpoint)
+            return;
+        m_data = encodeState(IsInvalidated);
+        WTF::storeStoreFence();
+    }
+
+    template<typename T>
+    NEVER_INLINE void fireAllWithThreads(VM& vm, T& fireDetails)
+    {
+        if (state() != IsWatched)
+            return;
+        EngineLocker locker { EngineLock::Watchpoints };
+        fireAllImpl(vm, fireDetails);
+    }
+
     static constexpr uintptr_t StateMask         = 6;
     static constexpr uintptr_t StateShift        = 1;
     

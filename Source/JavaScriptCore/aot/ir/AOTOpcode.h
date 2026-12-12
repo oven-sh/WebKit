@@ -113,7 +113,9 @@ public:
     constexpr bool intersects(const EnumeratorBitSet& other) const
     {
         Word common = 0;
-        for (size_t i = 0; i < m_words.size(); ++i)
+        // -Os (musl) would keep the loop, and with it the words that are zero in a constant set.
+#pragma clang loop unroll(full)
+        for (size_t i = 0; i < numberOfWords; ++i)
             common |= m_words[i] & other.m_words[i];
         return common;
     }

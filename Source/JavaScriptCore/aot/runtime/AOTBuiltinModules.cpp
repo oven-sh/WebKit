@@ -51,7 +51,7 @@ std::optional<ModuleID> BuiltinModuleTable::find(uint32_t registryID) const
 
 JSValue BuiltinModuleTable::evaluate(ModuleID module)
 {
-    return m_state.modules->require(module);
+    return modulesOf(m_state.instance).require(module);
 }
 
 bool hasBuiltinModule(JSGlobalObject* globalObject, uint32_t id)
@@ -120,6 +120,7 @@ JSValue evaluateEveryBuiltinModuleForTesting(JSGlobalObject* globalObject)
     }
     if (!instance || !instance->state)
         return asked;
+    ModuleLocker moduleLocker;
     Modules& modules = *instance->state->modules;
     for (unsigned index = 0; index < modules.table().size(); ++index) {
         ModuleID module(index);
@@ -163,7 +164,7 @@ void fillWordsOfCompiledMethodsOfArray(Instance& instance)
     }
 }
 
-bool hasBuiltinFunction(VM&, uint32_t id)
+NEVER_INLINE bool hasBuiltinFunction(VM&, uint32_t id)
 {
     const Image* image = Image::current();
     return image && ModuleTable(image->programTables()).findRuntimeFunction(id);

@@ -140,6 +140,10 @@ NEVER_INLINE UnlinkedCodeBlockType* generateUnlinkedCodeBlockImpl(VM& vm, const 
         unlinkedCodeBlock->setSourceMappingURLDirective(source.provider()->sourceMappingURLDirective());
     unlinkedCodeBlock->setLineStarts(source.provider()->lineStartsIfBuilt());
 
+    // The generator inflates the environment of a direct eval, and code that other threads compile can have the same one.
+    EngineLocker codeLocker { EngineLock::Code };
+    if (!variablesUnderTDZ)
+        codeLocker.unlockEarly();
     RefPtr<TDZEnvironmentLink> parentVariablesUnderTDZ;
     if (variablesUnderTDZ)
         parentVariablesUnderTDZ = TDZEnvironmentLink::create(vm.m_compactVariableMap->get(*variablesUnderTDZ), nullptr);
@@ -359,6 +363,7 @@ void CodeCache::write()
 
 void writeCodeBlock(const SourceCodeKey& key, const SourceCodeValue& value)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     UnlinkedCodeBlock* codeBlock = dynamicDowncast<UnlinkedCodeBlock>(value.cell.get());
     if (!codeBlock)
         return;

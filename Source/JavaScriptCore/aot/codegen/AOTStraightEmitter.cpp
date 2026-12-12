@@ -20,9 +20,11 @@
 #include "AOTStubsOperations.h"
 #include "AOTGenerator.h"
 #include "AOTSavedFrame.h"
+#include "AOTStubsSharedProperties.h"
 #include "AOTStubsValues.h"
 #include "AOTThrowEmitter.h"
 #include "AllowMacroScratchRegisterUsage.h"
+#include "CellLockAssembler.h"
 #include "JSCJSValueInlines.h"
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -975,8 +977,17 @@ void StraightEmitter::emitCallInstruction(StubKey key, const StubSignature& sign
         emitUnreachable(*m_jit);
 }
 
+bool StraightEmitter::isShared(const BodyValue& value) const
+{
+    return facts().sharing().ofOperation(function(), index(), value.id()) == Sharing::Shared;
+}
+
 void StraightEmitter::callStub(const BodyValue& value, StubKey key, std::initializer_list<StraightArgument> arguments, const StraightCallOptions& options)
 {
+    if (isShared(value)) [[unlikely]]
+        key = stubForSharedReceiver(key);
+    if (isShared(value) && catalog().summaryOf(key).needsUnsharedOperand) [[unlikely]]
+        fail(value);
     StraightCallOptions withOpcode = options;
     callStub(options.origin.value_or(value.origin()), key, std::span<const StraightArgument>(arguments.begin(), arguments.size()), withOpcode);
 }
@@ -1064,6 +1075,8 @@ void StraightEmitter::callOperation(Origin origin, RuntimeOperation operation, s
 
 void StraightEmitter::callByConvention(const BodyValue& value, StubKey stub, std::span<const StraightArgument> stubOperands, std::optional<StraightArgument> callee, std::optional<StraightArgument> thisValue, std::span<const ValueID> arguments, const StraightCallOptions& options)
 {
+    if (isShared(value) && catalog().summaryOf(stub).needsUnsharedOperand) [[unlikely]]
+        fail(value);
     AllowMacroScratchRegisterUsage allowScratch(*m_jit);
     const StubSignature& signature = m_inputs.stubCatalog.summaryOf(stub).signature;
     RELEASE_ASSERT(signature.usesCallConvention && stubOperands.size() == signature.numberOfOperands);
@@ -1518,8 +1531,12 @@ void StraightEmitter::generateBlock(BodyBlock block)
     }
     for (BodyValue value : block.values()) {
         isEnteredAtYield &= value.opcode() != Opcode::Yield;
-        if (value.id() != m_returnedCall && !isEnteredAtYield)
+        if (value.id() != m_returnedCall && !isEnteredAtYield) {
             generateOperation(value);
+            // See BarrierEmitter::fenceAfterSubscription().
+            if (!isX86_64() && resultRuleOf(value.opcode()) != ResultRule::None && isShared(value))
+                CellLockAssembler::acquireFence(*m_jit);
+        }
         if (m_hasFailed)
             return;
         giveBackSlotsReadLastAt(value.id().index());
@@ -1572,6 +1589,9 @@ void StraightEmitter::generateOperation(const BodyValue& value)
         checkEscapingScopeSlots(value.id().index(), false);
         checkStoredValueProofs(value);
     }
+    // See BarrierEmitter::fenceBeforePublication().
+    if (!isX86_64() && isShared(value))
+        m_jit->storeFence();
     switch (familyOf(value.opcode())) {
     case OperationFamily::Constant:
         generateConstant(value);

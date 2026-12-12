@@ -575,6 +575,7 @@ void Object::willCreateField(State&, const FieldData& field)
 
 void Object::didCreateField(State& state, const FieldData& field, bool withStorage)
 {
+    publicationFence();
     if (isListedOnlyByKeyOrder(field.slot.representation()) && isInKeyOrder(state, field)) [[unlikely]]
         return;
     if (withStorage)
@@ -770,8 +771,14 @@ std::optional<std::span<const FieldAsProperty>> Object::fieldsInKeyOrderSlow() c
     State& state = this->state();
     uint32_t orderAndCount = orderWord() & orderAndCountMask;
     auto fields = state.objects->keyOrders.propertiesInOrder(*state.instance.vm, layout(), orderAndCount);
-    if (fields)
-        compiledStructure().setListedFields({ orderAndCount, static_cast<uint32_t>(fields->size()), fields->data() });
+    // Other threads read the list without a lock, so there the first one stays.
+    const CompiledStructure& structure = compiledStructure();
+    auto takesList = [&] { return fields && (!threadsEnabled() || structure.listedFields().orderAndCount == CompiledStructure::ListedFields::noOrderWord); };
+    if (takesList()) {
+        EngineLocker locker { EngineLock::Code };
+        if (takesList())
+            structure.setListedFields({ orderAndCount, static_cast<uint32_t>(fields->size()), fields->data() });
+    }
     return fields;
 }
 
@@ -1025,6 +1032,7 @@ static NEVER_INLINE JSCellButterfly* keysOfSharedOrderWithoutNumber(VM& vm, cons
 
 JSCellButterfly* Object::keys(VM& vm, KeyListKind kind) const
 {
+    SharedCellLocker locker { cellToLock() };
     if (!hasNumberedKeyOrder(*this))
         return keysOfSharedOrderWithoutNumber(vm, *this, kind);
     if (hasExtraProperties())
@@ -1061,6 +1069,7 @@ static bool enumerableNamesFollowFromStructureAndOrderWord(VM& vm, const Object&
 
 JSCellButterfly* Object::enumerableKeys(VM& vm) const
 {
+    SharedCellLocker locker { cellToLock() };
     if (!hasNumberedKeyOrder(*this) || !hasExtraProperties())
         return keys(vm);
     return keysOfObjectWithExtraProperties(vm, *this, HiddenKeys::LeftOut);
@@ -1077,6 +1086,15 @@ static bool holdsValueUnderEveryOwnName(const Object& object)
         hasAccessor |= fields[index].isAccessor();
     });
     return !hasAccessor;
+}
+
+static bool hasDictionary(StructureChain* prototypeChain)
+{
+    for (StructureID* current = prototypeChain->head(); *current; ++current) {
+        if (current->decode()->isDictionary())
+            return true;
+    }
+    return false;
 }
 
 static bool canCacheEnumeratorFor(StructureChain* prototypeChain)
@@ -1129,6 +1147,7 @@ static bool describePrototypes(VM& vm, JSObject* base, EnumeratorBelowCompiledOb
     bool isBelowCompiledObject = false;
     for (JSObject* prototype = prototypeOrNull(base); prototype; prototype = prototypeOrNull(prototype)) {
         Object* compiled = compiledObjectOrNull(prototype);
+        SharedCellLocker locker { compiled ? compiled->cellToLock() : nullptr };
         Structure* structure = prototype->structure();
         bool namesAreFixed = compiled ? enumerableNamesFollowFromStructureAndOrderWord(vm, *compiled) : structure->canCacheOwnPropertyNames() && !structure->hasPolyProto();
         if (!namesAreFixed || described.numberOfPrototypes == EnumeratorBelowCompiledObjects::mostPrototypes)
@@ -1144,6 +1163,7 @@ static ALWAYS_INLINE bool hasDescribedPrototypes(VM& vm, JSObject* base, const E
     uint32_t place = 0;
     for (JSObject* prototype = prototypeOrNull(base); prototype; prototype = prototypeOrNull(prototype), ++place) {
         Object* compiled = compiledObjectOrNull(prototype);
+        SharedCellLocker locker { compiled ? compiled->cellToLock() : nullptr };
         if (place == described.numberOfPrototypes || described.prototypes[place] != EnumeratorBelowCompiledObjects::Prototype { prototype->structureID().bits(), compiled ? compiled->orderWord() : 0 })
             return false;
         if (compiled && !enumerableNamesFollowFromStructureAndOrderWord(vm, *compiled))
@@ -1191,6 +1211,44 @@ static ALWAYS_INLINE bool hasDescribedNames(JSObject* object, uint32_t structure
     return compiled->orderWord() == orderWord && (!extra || compiled->compiledStructure().extraPropertiesStructureID() == extra->structureID());
 }
 
+// Another thread can change a prototype between the listing and the description, and change it back. So each object is compared and listed under its lock.
+static NEVER_INLINE bool listsNamesAsDescribed(JSGlobalObject* globalObject, JSObject* object, const EnumeratorBelowCompiledObjects& described)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    PropertyNameArrayBuilder names(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
+    for (uint32_t place = 0; place <= described.numberOfPrototypes; ++place) {
+        auto [structureID, orderWord] = place ? described.prototypes[place - 1] : EnumeratorBelowCompiledObjects::Prototype { described.structureID, described.orderWord };
+        SharedCellLocker locker { object };
+        if (!object || !hasDescribedNames(object, structureID, orderWord))
+            return false;
+        object->methodTable()->getOwnPropertyNames(object, globalObject, names, DontEnumPropertiesMode::Exclude);
+        RETURN_IF_EXCEPTION(scope, false);
+        object = prototypeOrNull(object);
+    }
+    if (names.size() != described.enumerator->sizeOfPropertyNames())
+        return false;
+    for (uint32_t index = 0; index < names.size(); ++index) {
+        if (!WTF::equal(names[index].impl(), described.enumerator->propertyNameAtIndex(index)->tryGetValueImpl()))
+            return false;
+    }
+    return true;
+}
+
+static void cacheDescribedEnumerator(JSGlobalObject* globalObject, JSObject* base, EnumeratorBelowCompiledObjects& described, EnumeratorBelowCompiledObjects& place)
+{
+    // Without everyNameIsEnumerable, since areEnumeratedNamesFixed() locks no prototype.
+    if (threadsEnabled()) [[unlikely]] {
+        if (listsNamesAsDescribed(globalObject, base, described))
+            place = described;
+        return;
+    }
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    described.everyNameIsEnumerable = isEveryNameEnumerable(globalObject, base, described.enumerator);
+    RETURN_IF_EXCEPTION(scope, void());
+    place = described;
+}
+
 bool Object::areEnumeratedNamesFixed(JSGlobalObject* globalObject, JSObject* base, const JSPropertyNameEnumerator* enumerator)
 {
     Instance* instance = Instance::of(globalObject);
@@ -1209,6 +1267,7 @@ bool Object::areEnumeratedNamesFixed(JSGlobalObject* globalObject, JSObject* bas
 
 JSPropertyNameEnumerator* Object::propertyNameEnumerator(JSGlobalObject* globalObject)
 {
+    SharedCellLocker locker { cellToLock() };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     State& state = this->state();
@@ -1216,7 +1275,8 @@ JSPropertyNameEnumerator* Object::propertyNameEnumerator(JSGlobalObject* globalO
     const LayoutData& layout = this->layout();
     if (JSObject* extra = extraProperties(); extra && !compiledStructure().extraPropertiesStructureID() && state.propertyCaches->shouldFile(extra->structureID(), nullptr, SlotAccess::Read))
         ensureStructureForExtraProperties(vm);
-    if (hasKeyOrderOfItsOwn())
+    // That changes the object, and other readers can hold its lock too.
+    if (hasKeyOrderOfItsOwn() && !isOpenToRunningThreads(vm))
         tryLeaveKeyOrderOfItsOwn(vm, state);
     Structure* structureBefore = WTF::opaque(structure());
     uint32_t orderWordBefore = orderWord();
@@ -1237,6 +1297,10 @@ JSPropertyNameEnumerator* Object::propertyNameEnumerator(JSGlobalObject* globalO
         countEvent(vm, RuntimeCounterID::CompiledObjectEnumeratorsFound);
         return place.enumerator;
     }
+
+    // Another thread can add to a dictionary during the listing, and neither that nor the flattening below changes its StructureID.
+    bool chainShowsChanges = !isCacheable || !threadsEnabled() || !hasDictionary(prototypeChainBefore);
+    subscriptionFence();
 
     uint32_t indexedLength = 0;
     uint32_t numberOfStructureProperties = 0;
@@ -1263,7 +1327,7 @@ JSPropertyNameEnumerator* Object::propertyNameEnumerator(JSGlobalObject* globalO
     bool isCachedByChain = false;
     bool sawPolyProto;
     if (isCacheable && isUnchanged && normalizePrototypeChain(globalObject, this, sawPolyProto) != InvalidPrototypeChain) {
-        if (structureBefore->prototypeChain(vm, globalObject, this) == prototypeChainBefore && canCacheEnumeratorFor(prototypeChainBefore)) {
+        if (chainShowsChanges && structureBefore->prototypeChain(vm, globalObject, this) == prototypeChainBefore && canCacheEnumeratorFor(prototypeChainBefore)) {
             if (!hasExtraProperties)
                 keyOrders.setEnumerator(vm, layout, orderWordBefore, enumerator, prototypeChainBefore);
             else
@@ -1274,15 +1338,15 @@ JSPropertyNameEnumerator* Object::propertyNameEnumerator(JSGlobalObject* globalO
     }
     EnumeratorBelowCompiledObjects described { structureBefore->id().bits(), orderWordBefore, 0, false, enumerator, { } };
     if (!isCachedByChain && ownNamesAreFixed && isUnchanged && structure() == structureBefore && orderWord() == orderWordBefore && describePrototypes(vm, this, described)) {
-        described.everyNameIsEnumerable = isEveryNameEnumerable(globalObject, this, enumerator);
+        cacheDescribedEnumerator(globalObject, this, described, place);
         RETURN_IF_EXCEPTION(scope, nullptr);
-        place = described;
     }
     return enumerator;
 }
 
 JSPropertyNameEnumerator* Object::enumeratorOfFinalObject(JSGlobalObject* globalObject, JSObject* base)
 {
+    SharedCellLocker locker { base };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     ASSERT(base->type() == FinalObjectType);
@@ -1299,9 +1363,8 @@ JSPropertyNameEnumerator* Object::enumeratorOfFinalObject(JSGlobalObject* global
     RETURN_IF_EXCEPTION(scope, nullptr);
     EnumeratorBelowCompiledObjects described { structure->id().bits(), 0, 0, false, enumerator, { } };
     if (base->structure() == structure && describePrototypes(vm, base, described)) {
-        described.everyNameIsEnumerable = isEveryNameEnumerable(globalObject, base, enumerator);
+        cacheDescribedEnumerator(globalObject, base, described, place);
         RETURN_IF_EXCEPTION(scope, nullptr);
-        place = described;
     }
     return enumerator;
 }

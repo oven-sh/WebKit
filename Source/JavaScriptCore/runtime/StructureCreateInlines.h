@@ -33,6 +33,7 @@
 
 #include <JavaScriptCore/JSCellInlines.h>
 #include <JavaScriptCore/JSGlobalProxy.h>
+#include <JavaScriptCore/LazyClassStructure.h>
 #include <JavaScriptCore/Structure.h>
 #include <JavaScriptCore/WriteBarrierInlines.h>
 
@@ -52,7 +53,17 @@ inline void JSObject::setStructure(VM& vm, Structure* structure)
 
 inline void JSObject::didBecomePrototype(VM& vm)
 {
+    if (threadsEnabled() && isFunctionType(type())) [[unlikely]]
+        LazyConstructors::didGetHeir(this);
     Structure* oldStructure = structure();
+    // With threads a prototype has a structure of its own. Arrays that are frozen in place share one.
+    bool needsLock = threadsEnabled() && (!oldStructure->mayBePrototype() || oldStructure->hasFrozenElementsInPlace());
+    CellLocker threadLocker { needsLock ? this : nullptr };
+    if (needsLock) [[unlikely]] {
+        if (hasFrozenElementsInPlace())
+            moveFrozenElementsToSparseMap(vm);
+        oldStructure = structure();
+    }
 #if ENABLE(AOT)
     if (oldStructure->isCompiledStructure()) [[unlikely]] {
         AOT::PropertyWalk::didBecomePrototype(vm, this);
@@ -92,7 +103,7 @@ inline void Structure::finishCreation(VM& vm, CreatingEarlyCellTag)
     ASSERT(!vm.structureStructure);
 }
 
-inline Structure* Structure::create(VM& vm, JSGlobalObject* globalObject, JSValue prototype, const TypeInfo& typeInfo, const ClassInfo* classInfo, IndexingType indexingModeIncludingHistory, unsigned inlineCapacity)
+NEVER_INLINE inline Structure* Structure::create(VM& vm, JSGlobalObject* globalObject, JSValue prototype, const TypeInfo& typeInfo, const ClassInfo* classInfo, IndexingType indexingModeIncludingHistory, unsigned inlineCapacity)
 {
     ASSERT(vm.structureStructure);
     ASSERT(classInfo);

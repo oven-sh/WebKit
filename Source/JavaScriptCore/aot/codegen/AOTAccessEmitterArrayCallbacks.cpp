@@ -21,6 +21,7 @@
 #include "AOTNameClass.h"
 #include "AOTOpcodeSets.h"
 #include "AOTStubsArrayCallbacks.h"
+#include "AOTStubsPropertyKeys.h"
 #include "AOTTypeArena.h"
 #include <algorithm>
 #include <array>
@@ -603,6 +604,9 @@ LValue AccessEmitter::valueUsedByCallback(const ValueContext& call, const Operat
 
 std::optional<StubKey> AccessEmitter::chooseCallbackStub(const ValueContext& call, const Operation& closure, CompiledMethodOfArray method, uint32_t flags, Vector<LValue, 8>& arguments)
 {
+    // The stubs also stand in for a getter that only reads a field. tryStubOfDirectCall() answers for a direct call.
+    if ((call.opcode() != Opcode::CallDirect && call->isShared()) || m_facts.sharing().ofCall(closure.function()) == Sharing::Shared)
+        return std::nullopt;
     bool searches = method == CompiledMethodOfArray::Some || method == CompiledMethodOfArray::Every || method == CompiledMethodOfArray::Find || method == CompiledMethodOfArray::FindIndex;
     bool folds = method == CompiledMethodOfArray::Reduce;
     bool filters = method == CompiledMethodOfArray::Filter;
@@ -807,6 +811,10 @@ bool stubCanRunCallback(const Program& program, const Facts& facts, BuiltinID me
 
 std::optional<Boxed> AccessEmitter::tryStubOfDirectCall(const ValueContext& call, FunctionID callee)
 {
+    // A direct call is never marked as shared, because its callee answers for itself. If it races, both functions are.
+    FunctionID caller = call.origin().inlineFrame ? m_code.inlineFrames()[call.origin().inlineFrame].callee : m_unit.function;
+    if (m_facts.sharing().ofFunction(callee) == Sharing::Shared && m_facts.sharing().ofFunction(caller) == Sharing::Shared)
+        return std::nullopt;
     std::span<const ValueID> operands = call->argumentsOperands();
     auto isClosure = [&](ValueID operand) {
         return operand && operationAt(operand).opcode == Opcode::Box && findClosurePassed(operand);
@@ -878,7 +886,7 @@ void AccessEmitter::returnStubResultInTail(const ValueContext& read)
     auto unboxed = [&](ValueID id) {
         return operationAt(id).opcode == Opcode::Box ? operationAt(id).operand(0) : id;
     };
-    if (call.opcode != Opcode::Call || call.methodIsNamedByKeyAlone() || call.calleeOperand() != read.id() || !call.thisValueOperand() || unboxed(call.thisValueOperand()) != unboxed(read->objectOperand()))
+    if (call.opcode != Opcode::Call || call.isShared() || call.methodIsNamedByKeyAlone() || call.calleeOperand() != read.id() || !call.thisValueOperand() || unboxed(call.thisValueOperand()) != unboxed(read->objectOperand()))
         return;
     std::span<const ValueID> passed = call.argumentsOperands();
     std::optional<CompiledMethodOfArray> method = call.methodOfReceiverAsMade() ? compiledMethodOfArray(call.methodOfReceiverAsMade()) : methodOfArrayNamed(read->key());

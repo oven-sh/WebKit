@@ -364,6 +364,8 @@ void generateStringEqualsLiteralOfLength(StubAssembler& jit)
         loadSubstringBaseAndOffset(jit, subject, fiber, unit);
         packPiece();
         jit.loadPtr(Address(subject, JSString::offsetOfValue()), fiber);
+        if (jit.options().usesThreads)
+            hasOtherPiece.append(jit.branchIfNotRopeStringImpl(fiber));
         jit.and64(TrustedImm32(static_cast<int32_t>(JSRopeString::stringMask)), fiber);
         packPiece();
         jit.move(TrustedImm32(0), fiber);

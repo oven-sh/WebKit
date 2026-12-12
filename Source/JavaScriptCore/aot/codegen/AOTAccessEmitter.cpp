@@ -25,21 +25,26 @@
 #include "AOTInstanceLayout.h"
 #include "AOTNameClass.h"
 #include "AOTOperatorEmitter.h"
+#include "AOTOwnership.h"
 #include "AOTPropertyCachesFront.h"
 #include "AOTPropertyCachesWords.h"
 #include "AOTResolvedCallEmitter.h"
 #include "AOTResultRules.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTRuntimeWords.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTSlotAccessEmitter.h"
 #include "AOTSlotEmitter.h"
 #include "AOTState.h"
 #include "AOTStubCalls.h"
+#include "AOTStubsArithmetic.h"
 #include "AOTStubsBoxedCalls.h"
 #include "AOTStubsCompiledMethods.h"
 #include "AOTStubsElements.h"
 #include "AOTStubsGlobalBindings.h"
 #include "AOTStubsPropertyKeys.h"
+#include "AOTStubsSharedArrays.h"
+#include "AOTStubsSharedProperties.h"
 #include "AOTThrowEmitter.h"
 #include "AOTTruthinessEmitter.h"
 #include "AOTTypeArena.h"
@@ -68,6 +73,8 @@ bool AccessEmitter::comesAgain(const OperationContext& context) const
 
 std::optional<Pointer> AccessEmitter::siteOf(const OperationContext& context, PropertyKeyID key, SlotAccess access)
 {
+    if (context.isShared())
+        return std::nullopt;
     if (isSymbolOfRealm(key) || (!m_generator.paysForCodeInLine(context.block()) && !(m_generator.isInLoop(context.block()) && mayReachAccessors(context))))
         return std::nullopt;
     return siteCacheAddress(context, key, access);
@@ -75,6 +82,8 @@ std::optional<Pointer> AccessEmitter::siteOf(const OperationContext& context, Pr
 
 std::optional<Pointer> AccessEmitter::siteOfStore(const OperationContext& context, PropertyKeyID key, SlotAccess access)
 {
+    if (context.isShared() && m_code.at(context.valueID()).opcode != Opcode::PropSet)
+        return std::nullopt;
     if (isSymbolOfRealm(key) || !comesAgain(context))
         return std::nullopt;
     if ((m_code.at(context.block()).frequency == BlockFrequency::Rare && !m_code.at(context.block()).keepsSitesThoughRare && !mayReachAccessors(context) && !mayBeDefinedAbove(key)) || (context.valueID() && testsItsOwnGuess(m_code.at(context.valueID()))))
@@ -111,6 +120,8 @@ bool AccessEmitter::mayBeDefinedAbove(PropertyKeyID key) const
 
 bool AccessEmitter::keepsSite(const OperationContext& context)
 {
+    if (context.isShared())
+        return false;
     if (!comesAgain(context))
         return false;
     return (m_code.at(context.block()).frequency != BlockFrequency::Rare || m_code.at(context.block()).keepsSitesThoughRare || mayReachAccessors(context)) && !(context.valueID() && testsItsOwnGuess(m_code.at(context.valueID())));
@@ -118,6 +129,8 @@ bool AccessEmitter::keepsSite(const OperationContext& context)
 
 std::optional<NumberedImmediate> AccessEmitter::answersOfKeyThatIsNoSymbolOfRealm(const OperationContext& context, PropertyKeyID key, SiteUse use)
 {
+    if (context.isShared())
+        return std::nullopt;
     bool mayFindAccessor = comesAgain(context) && mayBeDefinedAbove(key) && !(context.valueID() && testsItsOwnGuess(m_code.at(context.valueID())));
     return keepsSite(context) || mayFindAccessor ? answersAtSite(context, key, use) : std::nullopt;
 }
@@ -278,8 +291,57 @@ Boxed AccessEmitter::readWithInlineSiteCheck(const ValueContext& read, Boxed rec
     return join.finish();
 }
 
+Boxed AccessEmitter::readSharedProperty(const OperationContext& context, Boxed receiver, PropertyKeyID key, StubKey stub)
+{
+    const bool regExpsAreTakenOut = !m_facts.sharing().mayRestrictObjects();
+    auto readByName = [&] {
+        // Also where that is rare, since the stub behind the site does not ask the front table.
+        bool hasSite = !isSymbolOfRealm(key) && comesAgain(context);
+        // The answer for a RegExp would be the word in its cell, and not what this thread has stored.
+        hasSite &= m_program.nameClassOf(key) != NameClass::LastIndex || regExpsAreTakenOut;
+        std::optional<NumberedImmediate> answers = hasSite ? answersAtSite(context, key, SiteUse::Read) : std::nullopt;
+        if (!answers)
+            return Boxed(callStub(context, stub, { receiver.value() }, { .numberedImmediate = NumberedImmediate { mentionOfName(key) } }).first);
+        const Operation* read = context.valueID() ? &m_code.at(context.valueID()) : nullptr;
+        bool asksShapeFirst = m_plan.slots().someLayoutWrittenInHasField(m_program.at(m_unit.function).module, key) && !(read && read->opcode == Opcode::PropGet && read->receiverIsNoObjectOfCompiledCode());
+        return Boxed(callStub(context, stub == findSharedById() ? findSharedAtSite(asksShapeFirst) : getSharedAtSite(asksShapeFirst), { receiver.value() }, { .numberedImmediate = *answers }).first);
+    };
+    if (m_program.nameClassOf(key) == NameClass::LastIndex) {
+        Join<Boxed> join(m_out);
+        LBasicBlock isNotRecent = newBlock();
+        join.add(SharedElementEmitter(m_generator).loadRecentLastIndexOrElse(receiver, isNotRecent));
+        m_out.appendTo(isNotRecent);
+        if (regExpsAreTakenOut) {
+            LBasicBlock isNoRegExp = newBlock();
+            branchUnless(isCellAndNotEmpty(receiver), isNoRegExp);
+            branchUnless(hasCellType(unboxCell(receiver), RegExpObjectType), isNoRegExp);
+            join.add(callWithoutSite<Boxed>(RuntimeOperation::LastIndexOfSharedRegExp, { unboxCell(receiver) }));
+            m_out.appendTo(isNoRegExp);
+        }
+        join.add(readByName());
+        return join.finish();
+    }
+    if (namesSizeOfTables(m_program, m_facts, key) && !m_facts.sharing().mayRestrictObjects()) {
+        Boxed size(callStub(context, findSharedSize(), { receiver.value() }).first);
+        return either<Boxed>(isNotEmpty(size), [&] { return size; }, readByName);
+    }
+    if (m_program.nameClassOf(key) != NameClass::Length)
+        return readByName();
+    Boxed length = SharedElementEmitter(generator()).findLength(context, receiver);
+    if (m_facts.sharing().mayRestrictObjects()) {
+        auto found = [length] { return length; };
+        length = either<Boxed>(isNotEmpty(length), [&] {
+            Word32 flags = loadByte(unboxCell(receiver), m_heaps.JSCell_typeInfoFlags);
+            return either<Boxed>(hasNoBits(flags, OverridesGetPrototype), found, [&] { return boxedConstant(JSValue()); });
+        }, found);
+    }
+    return either<Boxed>(isNotEmpty(length), [&] { return length; }, readByName);
+}
+
 Boxed AccessEmitter::getById(const OperationContext& context, Boxed receiver, PropertyKeyID key, ValueID receiverID)
 {
+    if (context.isShared())
+        return readSharedProperty(context, receiver, key, getSharedById());
     if (!verifiesFastPathAnswers(key)) [[likely]]
         return getByIdThroughStub(context, receiver, key, receiverID);
     Word32 countBeforeRead = recordPendingRead(receiver, key);
@@ -421,6 +483,10 @@ void AccessEmitter::putById(const OperationContext& context, Boxed receiver, Pro
         return;
     }
     CallOptions options { .numberedImmediate = NumberedImmediate { mentionOfName(key) } };
+    if (site && context.isShared()) {
+        callStub(context, putSharedAtSite(mode), { receiver.value(), value.value(), site->value() }, options);
+        return;
+    }
     bool isInRareLoop = !comesAgain(context) && m_code.at(context.block()).isInRareLoop;
     if (isInRareLoop)
         build().statistics().count(StatisticID::RareLoopStoresCached);
@@ -554,7 +620,7 @@ Condition AccessEmitter::hasById(const OperationContext& context, Boxed receiver
     if (isSymbolOfRealm(key))
         return hasByVal(context, receiver, cellOfKey(context, key));
     Condition isThere = findsName(context, receiver, key, PresenceQuestion::In);
-    if (verifiesFastPathAnswers(key)) [[unlikely]]
+    if (verifiesFastPathAnswers(key) && !context.isShared()) [[unlikely]]
         verifyFastPathAnswer(context, receiver, key, boxBoolean(isThere), StubThatAnswers::PresenceByName, slowPathReadCount());
     return isThere;
 }
@@ -639,6 +705,8 @@ Integer AccessEmitter::placeOfPropertyOrElse(Pointer record, bool seesScriptBind
     } else
         branchUnless(equal(structureID, Word32(m_out.load32(filedStructureID))), miss);
 
+    // As in loadValueAtLocationOfGlobalBinding().
+    emitter<BarrierEmitter>().fenceLoads();
     return Integer(m_out.load64(m_out.address(records, record.value(), OBJECT_OFFSETOF(GlobalBinding, location))));
 }
 
@@ -652,6 +720,7 @@ Pointer AccessEmitter::addressOfPlace(Integer place, Integer storage)
 Pointer AccessEmitter::propertyAddressOrElse(Pointer record, bool seesScriptBindings, LBasicBlock miss)
 {
     Integer place = placeOfPropertyOrElse(record, seesScriptBindings, miss);
+    emitter<BarrierEmitter>().fenceLoads();
     return addressOfPlace(place, Integer(loadField<Pointer>(globalObject(), m_heaps.JSObject_butterfly).value()));
 }
 
@@ -719,6 +788,11 @@ void AccessEmitter::generateGetGlobalBinding(const ValueContext& value)
 
 void AccessEmitter::generateGetGlobalPropertyAddress(const ValueContext& value)
 {
+    // Another thread can empty the place, or move it, before it is used.
+    if (m_program.usesThreads) {
+        define(value, pointerConstant(0));
+        return;
+    }
     PropertyKeyID key = value->key();
     OptionSet<GlobalBindingFlags> flags;
     if (value->precedesStore())
@@ -949,7 +1023,8 @@ void AccessEmitter::generateSetGlobalBinding(const ValueContext& value)
         callVoidOperation(value, operation, { numberOf(m_mentions.globalBinding(key, flags)), stored });
         return;
     }
-    if (!m_generator.takesOpenForm(value)) {
+    // Only the stub locks the global object.
+    if (!m_generator.takesOpenForm(value) || m_program.usesThreads) {
         GlobalBindingScope scope = seesScriptBindings ? GlobalBindingScope::ScriptsAndGlobalObject : GlobalBindingScope::GlobalObject;
         callStub(value, AOT::setGlobalBinding(scope, forMode(value->mode(), true, false)), { stored.value() }, { .numberedImmediate = NumberedImmediate { m_mentions.globalBinding(key, flags) } });
         return;
@@ -989,7 +1064,7 @@ void AccessEmitter::generateGetCachedGetter(const ValueContext& value)
         return;
     }
     PropertyKeyID key = value->key();
-    if (isSymbolOfRealm(key)) {
+    if (value->isShared() || isSymbolOfRealm(key)) {
         define(value, undefined());
         return;
     }
@@ -1018,7 +1093,7 @@ void AccessEmitter::generateGetCachedSetter(const ValueContext& value)
         return;
     }
     PropertyKeyID key = value->key();
-    if (isSymbolOfRealm(key)) {
+    if (value->isShared() || isSymbolOfRealm(key)) {
         define(value, undefined());
         return;
     }
@@ -1063,6 +1138,8 @@ void AccessEmitter::generateGetGetterOfAccessorOrUndefined(const ValueContext& v
 
 std::optional<NumberedImmediate> AccessEmitter::answersOfReadOutOfRow(BlockID block, const Operation& read)
 {
+    if (read.isShared())
+        return std::nullopt;
     PropertyKeyID key = read.key();
     if (m_program.nameClassOf(key) == NameClass::Length || isSymbolOfRealm(key) || m_code.at(block).frequency == BlockFrequency::Rare || !m_generator.isInLoop(block))
         return std::nullopt;
@@ -1379,6 +1456,10 @@ Boxed AccessEmitter::readOffNewestAnswer(const ValueContext& value, Boxed receiv
 
 void AccessEmitter::generateGetValueAtSiteOrAbsent(const ValueContext& value)
 {
+    if (value->isShared()) {
+        define(value, readSharedProperty(value, in<Boxed>(value->objectOperand()), value->key(), findSharedById()));
+        return;
+    }
     if (LValue readInFront = m_valuesReadInFront.take(value.id().index())) {
         build().statistics().count(StatisticID::SiteCachedReadsEmitted);
         define(value, Boxed(readInFront));
@@ -1502,7 +1583,9 @@ bool AccessEmitter::lookVouchesForPropertyOfHeir(const ValueContext& value) cons
 
 TypedPointer AccessEmitter::locationOfPropertyOfHeir(const ValueContext& value, CellPointer object)
 {
-    Word32 learned(m_out.load32(emitter<GuardEmitter>().subclassStructuresWord(m_heaps.AOTInstance_fieldsFilledOnce, value->layout(), StructuresOfHeir::offsetOfDisplacementOfField(value->field()))));
+    // Each thread learns its own.
+    const Machine::AbstractHeap& heap = m_out.procedure().traits().mayMoveAtCalls ? m_heaps.collectorState : m_heaps.AOTInstance_fieldsFilledOnce;
+    Word32 learned(m_out.load32(emitter<GuardEmitter>().subclassStructuresWord(heap, value->layout(), StructuresOfHeir::offsetOfDisplacementOfField(value->field()))));
     if (AOT::hasFlag(build().options().testing, Wire::TestingSwitch::CheckProofsAtRunTime))
         emitter<ThrowEmitter>().requireOrCrash(value, notEqual(learned, word32(0)), std::nullopt, ProofSource::RememberedFact);
     Pointer butterfly = loadField<Pointer>(object, m_heaps.JSObject_butterfly);
@@ -1610,7 +1693,7 @@ void AccessEmitter::returnWhatMethodOfBuiltinClassGives(const ValueContext& read
         const Operation& operation = operationAt(id);
         return operation.opcode == Opcode::Box ? operation.operand(0) : id;
     };
-    if (call.opcode != Opcode::Call || !call.methodOfReceiverAsMade() || call.calleeOperand() != read.id() || !call.thisValueOperand() || inFrontOfBox(call.thisValueOperand()) != inFrontOfBox(read->objectOperand()))
+    if (call.opcode != Opcode::Call || call.isShared() || !call.methodOfReceiverAsMade() || call.calleeOperand() != read.id() || !call.thisValueOperand() || inFrontOfBox(call.thisValueOperand()) != inFrontOfBox(read->objectOperand()))
         return;
     ValueID pattern = findPatternLeftToCall(read);
     if (call.methodIsNamedByKeyAlone() && !pattern)
@@ -1769,6 +1852,8 @@ bool AccessEmitter::tryCallMethodByName(const ValueContext& call)
 
 bool AccessEmitter::readsTruthAtSite(BlockID block, ValueID id) const
 {
+    if (m_code.at(id).isShared())
+        return false;
     const Operation& read = operationAt(id);
     PropertyKeyID key = read.key();
     if (read.isFreeName() || isSymbolOfRealm(key) || liesInThread(key) || !m_functionComesAgain)
@@ -1780,6 +1865,8 @@ bool AccessEmitter::readsTruthAtSite(BlockID block, ValueID id) const
 
 std::optional<unsigned> AccessEmitter::integerThatLengthIsAskedFor(BlockID block, ValueID id, ValueID test)
 {
+    if (m_code.at(id).hasSharedMark())
+        return std::nullopt;
     const Operation& read = operationAt(id);
     const Operation& asked = operationAt(test);
     if (read.opcode != Opcode::PropGet || read.isFreeName() || m_program.nameClassOf(read.key()) != NameClass::Length || verifiesFastPathAnswers(read.key()))
@@ -1879,11 +1966,64 @@ bool AccessEmitter::storesElementInto(ValueID made)
     return m_objectsWithElementsStored->get(made.index());
 }
 
+// The header of a string, or of a pristine array or collection, says in one load which method it has.
+Boxed AccessEmitter::readSharedMethodOrProperty(const ValueContext& read)
+{
+    Boxed receiver = in<Boxed>(read->objectOperand());
+    auto readByName = [&] { return getById(read, receiver, read->key()); };
+    ValueID onlyUser = m_code.onlyUserOf(read.id());
+    if (!onlyUser || m_code.at(read.block()).frequency == BlockFrequency::Rare || m_program.admitsReplacedBuiltins || !hasOneInstance() || m_facts.sharing().mayRestrictObjects())
+        return readByName();
+    const Operation& call = operationAt(onlyUser);
+    auto inFrontOfBox = [&](ValueID id) { return id && operationAt(id).opcode == Opcode::Box ? operationAt(id).operand(0) : id; };
+    bool callsToString = read->key() == m_program.keyOf(BuiltinNames::toString) && call.opcode == Opcode::Call && call.calleeOperand() == read.id() && call.argumentsOperands().empty()
+        && inFrontOfBox(call.thisValueOperand()) == inFrontOfBox(read->objectOperand()) && typeOf(read->objectOperand()).primitives & (Primitive::Number | Primitive::AnyString);
+    if (callsToString && !call.isTailCall && m_code.at(m_code.blockOf(onlyUser)).terminator.kind != TerminatorKind::ReturnCall && !emitter<CallEmitter>().mayForwardCallToReceiver(call)) {
+        noteSharedMethodRead({ read.id(), { }, unaryOperation(UnaryOperationForm::ToString) });
+        LBasicBlock isNoCell = newBlock();
+        LBasicBlock looksUp = newBlock();
+        Join<Boxed> join(m_out);
+        branchUnless(isCell(receiver), isNoCell);
+        branchUnless(hasCellType(unboxCell(receiver), StringType), looksUp);
+        join.add(boxedConstant(JSValue()));
+        m_out.appendTo(isNoCell);
+        branchUnless(logicalNot(isUndefinedOrNull(receiver, typeOf(read->objectOperand()).primitives)), looksUp);
+        join.add(boxedConstant(JSValue()));
+        m_out.appendTo(looksUp);
+        join.add(readByName());
+        return join.finish();
+    }
+    if (call.opcode != Opcode::Call || call.calleeOperand() != read.id() || call.calleeKey() != read->key() || !call.methodOfReceiverAsMade())
+        return readByName();
+    const BuiltinID method = call.methodOfReceiverAsMade();
+    std::optional<BuiltinBoxedStub> boxedCall = m_program.builtins().boxedCallStubOf(method);
+    std::optional<JSTypeRange> cellTypes = boxedCall ? cellTypesOfReceiversOf(*boxedCall) : std::nullopt;
+    if (!cellTypes || !std::ranges::contains(std::array { StringType, ArrayType, JSMapType, JSSetType }, cellTypes->first) || !BuiltinCellKey::object(method).hasCell(m_program.builtins()))
+        return readByName();
+
+    LBasicBlock looksUp = newBlock();
+    Join<Boxed> join(m_out);
+    branchUnless(isCell(receiver), looksUp);
+    branchUnless(hasCellType(unboxCell(receiver), cellTypes->first), looksUp);
+    if (cellTypes->first != StringType)
+        branchUnless(logicalNot(hasNoBits(loadByte(unboxCell(receiver), m_heaps.JSCell_typeInfoFlags), IsPristine)), looksUp);
+    join.add(boxCell(emitter<ConstantEmitter>().builtinCell(read, method)));
+    m_out.appendTo(looksUp);
+    join.add(readByName());
+    return join.finish();
+}
+
 void AccessEmitter::generatePropGet(const ValueContext& value)
 {
     if (value->isFreeName()) {
         m_out.noteForm(Form::Runtime, StateOfKnowledge::FreeName);
         define(value, getFreeName(value));
+        return;
+    }
+    if (value->isShared()) {
+        m_out.noteForm(Form::Closed, StateOfKnowledge::Always);
+        std::optional<Boxed> method = lookWhetherReceiverIsAsMadeInPlaceOfRead(value);
+        define(value, method ? *method : readSharedMethodOrProperty(value));
         return;
     }
     if (value.isBranchCondition()) {
@@ -1894,7 +2034,7 @@ void AccessEmitter::generatePropGet(const ValueContext& value)
         return;
     }
     ValueID onlyUser = m_code.onlyUserOf(value.id());
-    if (onlyUser && operationAt(onlyUser).opcode == Opcode::Call && isReadOfMethodCalledNext(value)) {
+    if (onlyUser && operationAt(onlyUser).opcode == Opcode::Call && !operationAt(onlyUser).isShared() && isReadOfMethodCalledNext(value)) {
         m_out.noteForm(Form::Closed, StateOfKnowledge::Always);
         m_readLeftToCall = ReadLeftToCall { value.id(), value->key(), value.origin(), findPatternLeftToCall(value) };
         define(value, undefined());
@@ -1924,6 +2064,22 @@ void AccessEmitter::generatePropGet(const ValueContext& value)
     define(value, getNamedProperty(value));
 }
 
+void AccessEmitter::noteSharedMethodRead(const SharedMethodRead& method)
+{
+    m_sharedMethodReads.append(method);
+    m_valuesOfSharedMethodReads.set(method.read.index());
+    if (method.pattern)
+        m_valuesOfSharedMethodReads.set(method.pattern.index());
+}
+
+const AccessEmitter::SharedMethodRead* AccessEmitter::findSharedMethodRead(ValueID readOrPattern) const
+{
+    if (!m_valuesOfSharedMethodReads.get(readOrPattern.index()))
+        return nullptr;
+    size_t index = m_sharedMethodReads.reverseFindIf([&](const SharedMethodRead& method) { return method.read == readOrPattern || method.pattern == readOrPattern; });
+    return index == notFound ? nullptr : &m_sharedMethodReads[index];
+}
+
 bool AccessEmitter::isNameOfWrittenMethod(PropertyKeyID key) const
 {
     return m_facts.linked().keysOfMembers[static_cast<size_t>(ClassSide::Prototype)].get(key.index()) || m_plan.slots().someLayoutHasField(key);
@@ -1942,15 +2098,19 @@ ALWAYS_INLINE_INTO_OTHER_FILES std::optional<Boxed> AccessEmitter::lookWhetherRe
     };
     if (call.opcode != Opcode::Call || !call.methodOfReceiverAsMade())
         return std::nullopt;
-    if (call.methodIsNamedByKeyAlone() && (liesInThread(key) || isNameOfWrittenMethod(key)))
+    // Other code has stubs that read and call at once.
+    const bool isShared = read->isShared() || call.isShared();
+    if (isShared && m_program.admitsReplacedBuiltins)
+        return std::nullopt;
+    if (call.methodIsNamedByKeyAlone() && (liesInThread(key) || (!isShared && isNameOfWrittenMethod(key))))
         return std::nullopt;
     const Terminator& terminator = m_code.at(m_code.blockOf(onlyUser)).terminator;
     const bool endsUnit = terminator.kind == TerminatorKind::ReturnCall && terminator.callOperand() == onlyUser;
     if (call.isTailCall != endsUnit && !call.inlineFrame)
         return std::nullopt;
-    if (call.methodIsNamedByKeyAlone() && !endsUnit)
+    if (call.methodIsNamedByKeyAlone() && !endsUnit && !isShared)
         return std::nullopt;
-    if (endsUnit && !call.methodIsNamedByKeyAlone()) {
+    if (endsUnit && !call.methodIsNamedByKeyAlone() && !isShared) {
         bool operandsMayBeSeen = m_code.blockOf(onlyUser) != read.block() || std::ranges::any_of(read.operationsBehind(), [&](ValueID id) {
             const Operation& operation = operationAt(id);
             return operation.opcode != Opcode::Box && !operation.traits().isPure();
@@ -1963,13 +2123,28 @@ ALWAYS_INLINE_INTO_OTHER_FILES std::optional<Boxed> AccessEmitter::lookWhetherRe
     CallEmitter& calls = emitter<CallEmitter>();
     const unsigned count = static_cast<unsigned>(call.argumentsOperands().size());
     std::optional<BuiltinBoxedStub> boxedCall = m_program.builtins().boxedCallStubOf(call.methodOfReceiverAsMade());
-    if (!boxedCall || !servesCallsByName(*boxedCall, count) || !cellTypesOfReceiversOf(*boxedCall))
+    if (!boxedCall || !servesCallsByName(*boxedCall, count) || (!isShared && !cellTypesOfReceiversOf(*boxedCall)))
         return std::nullopt;
     const bool receiverIsProven = calls.isProvenReceiverOf(*boxedCall, typeOf(read->objectOperand()));
-    if (receiverIsProven && !looksWhetherReceiverIsAsMade(*boxedCall))
+    if (!isShared && receiverIsProven && !looksWhetherReceiverIsAsMade(*boxedCall))
         return std::nullopt;
     if (calls.mayForwardCallToReceiver(call) || argumentsLentBy(m_code, call))
         return std::nullopt;
+    if (isShared) {
+        ValueID pattern = findPatternLeftToCall(read);
+        if (pattern && (call.thisValueOperand() == call.argumentsOperands()[0] || std::ranges::contains(call.argumentsOperands().subspan(1), call.argumentsOperands()[0])))
+            pattern = { };
+        const StubKey stubOfCall = pattern ? callUnreadMethodWithSharedPattern(*boxedCall, count) : callSharedMethodThatMayBeUnread(*boxedCall, count);
+        if (inputs().stubCatalog.summaryOf(stubOfCall).needsUnsharedOperand)
+            return std::nullopt;
+        std::optional<NumberedImmediate> answers = comesAgain(read) && m_code.at(read.block()).frequency != BlockFrequency::Rare ? answersAtSite(read, key, SiteUse::Read) : std::nullopt;
+        if (!answers)
+            return std::nullopt;
+        m_methodsThatMayBeUnread.set(read.id().index());
+        noteSharedMethodRead({ read.id(), pattern, stubOfCall });
+        StubKey looks = readSharedMethodUnlessReceiverFindsIt(*boxedCall, m_plan.slots().someLayoutWrittenInHasField(m_program.at(m_unit.function).module, key));
+        return Boxed(callStub(read, looks, { in<Boxed>(read->objectOperand()).value() }, { .numberedImmediate = *answers }).first);
+    }
     std::optional<NumberedImmediate> answers = answersOfKeyThatIsNoSymbolOfRealm(read, key, SiteUse::Read);
     if (!answers)
         return std::nullopt;
@@ -2147,12 +2322,12 @@ void AccessEmitter::putNamedProperty(const ValueContext& value, Boxed object, Pu
     PropertyKeyID key = value->key();
     Boxed stored = in<Boxed>(value->valueOperand());
     Type receiver = typeOf(value->objectOperand());
-    if (std::optional<StoreOfKnownField> store = mayReachAccessors(value) || mayBeDefinedAbove(key) ? std::nullopt : findStoreOfKnownField(receiver, key, mode)) {
+    if (std::optional<StoreOfKnownField> store = value->isShared() || mayReachAccessors(value) || mayBeDefinedAbove(key) ? std::nullopt : findStoreOfKnownField(receiver, key, mode)) {
         callStub(value, store->stub, { object.value(), stored.value() }, { .immediate = store->offsetOfRecord });
         return;
     }
     std::optional<Pointer> site = value.opcode() == Opcode::PropSet ? siteOfStore(value, key, accessFor(mode)) : std::nullopt;
-    if (site && storeAskingSiteInLine(value, object, stored, mode, *site))
+    if (site && !value->isShared() && storeAskingSiteInLine(value, object, stored, mode, *site))
         return;
     putById(value, object, key, stored, mode, site);
 }
@@ -2210,8 +2385,24 @@ void AccessEmitter::generatePropSet(const ValueContext& value)
     }
     Boxed object = in<Boxed>(value->objectOperand());
     PutMode mode = putModeOf(value->mode());
+    LBasicBlock done = nullptr;
+    if (value.isShared() && mode != PutMode::Define && m_program.nameClassOf(value->key()) == NameClass::LastIndex) {
+        done = newBlock();
+        LBasicBlock storesNumber = newBlock();
+        LBasicBlock isNotRecent = newBlock();
+        Boxed stored = in<Boxed>(value->valueOperand());
+        m_out.branch(isNumber(stored).value(), normalEdge(storesNumber), unlikelyEdge(isNotRecent));
+        m_out.appendTo(storesNumber);
+        SharedElementEmitter(m_generator).storeRecentLastIndexOrElse(object, stored, isNotRecent);
+        m_out.jump(done);
+        m_out.appendTo(isNotRecent);
+    }
     if (!storeLastIndexInLine(value, object, mode))
         putNamedProperty(value, object, mode);
+    if (done) {
+        m_out.jump(done);
+        m_out.appendTo(done);
+    }
 }
 
 void AccessEmitter::generatePropDefine(const ValueContext& value)
@@ -2539,8 +2730,23 @@ Boxed AccessEmitter::readAtKeyedPlaceOrElse(const ValueContext& value, StubKey s
     return join.finish();
 }
 
+Boxed AccessEmitter::boxedKeyOf(const ValueContext& value)
+{
+    ValueID property = value->propertyOperand();
+    return representationOf(property) == Representation::JSValue ? in<Boxed>(property) : emitter<ConversionEmitter>().box(value, get(property), typeOf(property));
+}
+
 void AccessEmitter::generateElemGet(const ValueContext& value)
 {
+    if (value->isShared()) {
+        StubKey stub = typeOf(value->propertyOperand()).isNumber() ? getSharedElement() : getSharedByVal();
+        auto askStub = [&] { return Boxed(callStub(value, stub, { in<Boxed>(value->objectOperand()).value(), boxedKeyOf(value).value() }).first); };
+        if (typeOf(value->propertyOperand()).isNumber() && value->expectedElements() == ExpectedElements::Anything)
+            SharedElementEmitter(m_generator).defineElement(value, value->objectOperand(), value->propertyOperand(), askStub);
+        else
+            define(value, askStub());
+        return;
+    }
     Boxed object = in<Boxed>(value->objectOperand());
     std::optional<ElementKey> key = elementKeyOf(value);
     if (!key) {
@@ -2760,6 +2966,13 @@ void AccessEmitter::storeAtKeyedPlaceOrElse(const ValueContext& value, StubKey s
 
 void AccessEmitter::generateElemSet(const ValueContext& value)
 {
+    if (value->isShared()) {
+        StubKey stub = typeOf(value->propertyOperand()).isNumber() ? putSharedElement(value->mode() == ECMAMode::Strict) : putSharedByVal(putModeOf(value->mode()));
+        SharedElementEmitter(generator()).storeElement(value, value->objectOperand(), value->propertyOperand(), value->valueOperand(), [&](Boxed stored) {
+            callStub(value, stub, { in<Boxed>(value->objectOperand()).value(), boxedKeyOf(value).value(), stored.value() });
+        });
+        return;
+    }
     Boxed object = in<Boxed>(value->objectOperand());
     Boxed stored = in<Boxed>(value->valueOperand());
     std::optional<ElementKey> key = elementKeyOf(value);
@@ -2818,7 +3031,7 @@ void AccessEmitter::generateElemHas(const ValueContext& value)
 {
     Boxed object = in<Boxed>(value->objectOperand());
     Boxed key = in<Boxed>(value->propertyOperand());
-    if (!typeOf(value->propertyOperand()).isNumber() || !readsElementsRepeatedly(value, value->objectOperand())) {
+    if (value->isShared() || !typeOf(value->propertyOperand()).isNumber() || !readsElementsRepeatedly(value, value->objectOperand())) {
         defineTest(value, hasByVal(value, object, key));
         return;
     }
@@ -2848,6 +3061,8 @@ void AccessEmitter::generateElemDefine(const ValueContext& value)
     Boxed object = boxCell(in<CellPointer>(value->objectOperand()));
     Boxed key = in<Boxed>(value->propertyOperand());
     Boxed stored = in<Boxed>(value->valueOperand());
+    if (value->isShared())
+        return SharedElementEmitter(generator()).storeElement(value, value->objectOperand(), value->propertyOperand(), value->valueOperand(), [&](Boxed) { putByVal(value, object, key, stored, PutMode::Define); });
     putByVal(value, object, key, stored, PutMode::Define);
     emitter<SlotAccessEmitter>().noteComputedKey(value->objectOperand());
 }

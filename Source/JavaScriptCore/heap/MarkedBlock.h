@@ -65,6 +65,7 @@ class MarkedBlock {
     WTF_MAKE_NONCOPYABLE(MarkedBlock);
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(MarkedBlock, MarkedBlock);
     friend class LLIntOffsetsExtractor;
+    friend class SoloMarker;
     friend struct VerifyMarked;
 
 public:
@@ -266,6 +267,7 @@ public:
             
         CellAttributes m_attributes;
         bool m_isFreeListed { false };
+        std::atomic<bool> m_hasNotedNeedsDestruction { false }; // Implies the directory's destructible bit, which takes a lock to reach.
         uint16_t m_decommittedPages { 0 }; // bit i set: OS page i of the block is decommitted
         uint16_t m_zeroPagesDuringSweep { 0 }; // The pages that were decommitted, and so all zero, when the sweep in progress began.
         HeapVersion m_markingVersionAtLastSweep; // A full collection is what moves MarkedSpace::markingVersion() on.
@@ -301,6 +303,7 @@ public:
     private:
         friend class LLIntOffsetsExtractor;
         friend class MarkedBlock;
+        friend class SoloMarker;
         
         Handle& m_handle;
         // m_vm must remain a pointer (instead of a reference) because JSCLLIntOffsetsExtractor
@@ -779,7 +782,8 @@ struct MarkedBlockHash : PtrHash<JSC::MarkedBlock*> {
         // Aligned VM regions tend to be monotonically increasing integers,
         // which is a great hash function, but we have to remove the low bits,
         // since they're always zero, which is a terrible hash function!
-        return reinterpret_cast<uintptr_t>(key) / JSC::MarkedBlock::blockSize;
+        // The odd factor keeps them distinct, and keeps two regions (the cage and malloc's) from piling up in one run of buckets.
+        return static_cast<unsigned>(reinterpret_cast<uintptr_t>(key) / JSC::MarkedBlock::blockSize) * 0x9e3779b1u;
     }
 };
 

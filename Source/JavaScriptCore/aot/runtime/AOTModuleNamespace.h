@@ -115,7 +115,9 @@ public:
 private:
     ModuleNamespace(VM&, Structure*, ModuleID, ModulePhase, const DynamicExports&);
 
-    Modules& modules() const;
+    // Locked until the end of the expression.
+    Modules& modules(const EngineLocker& = EngineLocker(EngineLock::Modules)) const;
+    const Modules& modulesWithoutLock() const; // For the image's tables, and for what takes the lock itself.
     std::span<const ModuleExportData> exports() const;
     bool isHiddenExport(unsigned index) const;
     void didChangeMock();
@@ -126,6 +128,9 @@ private:
     bool getOwnPropertySlotOfMock(JSGlobalObject*, JSObject* mock, PropertyName, PropertySlot&);
     bool evaluateIfNeeded(JSGlobalObject*);
     bool isDeferredMarkerReady() const;
+    class SharedReader;
+    std::optional<bool> tryGetOwnPropertySlotWithThreads(VM&, PropertyName, PropertySlot&);
+    bool tryGetOwnPropertyNamesWithThreads(VM&, PropertyNameArrayBuilder&, DontEnumPropertiesMode);
 
     WriteBarrier<JSCellButterfly> m_dynamicExportNames;
     WriteBarrier<JSObject> m_capturedValues;

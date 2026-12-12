@@ -39,6 +39,7 @@
 #include "SparseArrayValueMap.h"
 #include "StructureCreateInlines.h"
 #include "StructureInlines.h"
+#include "ThreadRestriction.h"
 #include "TypedArrayType.h"
 #include "VM.h"
 
@@ -121,6 +122,10 @@ inline void JSObject::setButterfly(VM& vm, Butterfly* butterfly)
 
 inline void JSObject::nukeStructureAndSetButterfly(VM& vm, StructureID oldStructureID, Butterfly* butterfly)
 {
+    // The collector takes a held lock for a nuked ID, so that other threads never see one.
+    if (threadsEnabled() && ThreadLocks::holds(ThreadLocks::wordOf(this))) [[unlikely]]
+        return setButterfly(vm, butterfly);
+
     if (isX86() || vm.heap.hasConcurrentReaders()) {
         setStructureIDDirectly(oldStructureID.nuke());
         WTF::storeStoreFence();
@@ -343,6 +348,7 @@ inline bool JSObject::ordinaryGetOwnPropertySlot(JSGlobalObject* globalObject, P
 
 inline bool JSObject::hasDirectProperty(JSGlobalObject* globalObject, PropertyName propertyName)
 {
+    SharedCellLocker threadLocker { this };
     VM& vm = getVM(globalObject);
     Structure* structure = this->structure();
     if (isValidOffset(structure->get(vm, propertyName)))
@@ -381,6 +387,7 @@ inline bool JSObject::noSideEffectMayHaveNonIndexProperty(VM& vm, PropertyName p
     ASSERT(!parseIndex(propertyName));
     ASSERT(propertyName != vm.propertyNames->length);
     for (auto* object = this; object; object = object->getPrototypeDirect().getObject()) {
+        SharedCellLocker threadLocker { object };
         auto inlineTypeFlags = object->inlineTypeFlags();
         if (TypeInfo::overridesGetOwnPropertySlot(inlineTypeFlags) && object->classInfo() != ArrayPrototype::info()) [[unlikely]]
             return true;
@@ -405,8 +412,9 @@ inline bool JSObject::mayInterceptIndexedAccesses()
     return structure()->mayInterceptIndexedAccesses();
 }
 
-inline void JSObject::putDirectWithoutTransition(VM& vm, PropertyName propertyName, JSValue value, unsigned attributes)
+ALWAYS_INLINE void JSObject::putDirectWithoutTransitionImpl(VM& vm, PropertyName propertyName, JSValue value, unsigned attributes)
 {
+    CellLocker threadLocker { this };
     ASSERT(!value.isGetterSetter() && !(attributes & PropertyAttribute::Accessor));
     ASSERT(!value.isCustomGetterSetter());
     StructureID structureID = this->structureID();
@@ -417,6 +425,11 @@ inline void JSObject::putDirectWithoutTransition(VM& vm, PropertyName propertyNa
     putDirectOffset(vm, offset, value);
     if (attributes & PropertyAttribute::ReadOnly)
         structure->setContainsReadOnlyProperties();
+}
+
+inline void JSObject::putDirectWithoutTransition(VM& vm, PropertyName propertyName, JSValue value, unsigned attributes)
+{
+    return JSC_CALL_MEMBER_WITH_COPY_FOR_THREADS(putDirectWithoutTransitionImpl, std::ref(vm), propertyName, value, attributes);
 }
 
 ALWAYS_INLINE PropertyOffset JSObject::prepareToPutDirectWithoutTransition(VM& vm, PropertyName propertyName, unsigned attributes, StructureID structureID, Structure* structure)
@@ -446,6 +459,14 @@ ALWAYS_INLINE PropertyOffset JSObject::prepareToPutDirectWithoutTransition(VM& v
     return result;
 }
 
+// [[Set]] only reads the object that it starts at, which may be a prototype that all threads use.
+ALWAYS_INLINE const JSCell* receiverToLock(const PutPropertySlot& slot, JSObject* base)
+{
+    if (!threadsEnabled()) [[likely]]
+        return nullptr;
+    return isThisValueAltered(slot, base) ? objectToLock(slot.thisValue()) : base;
+}
+
 // https://tc39.es/ecma262/#sec-ordinaryset
 ALWAYS_INLINE bool JSObject::putInlineForJSObject(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
@@ -463,6 +484,7 @@ ALWAYS_INLINE bool JSObject::putInlineForJSObject(JSCell* cell, JSGlobalObject* 
         return thisObject->methodTable()->putByIndex(thisObject, globalObject, index.value(), value, slot.isStrictMode());
     }
 
+    CellLocker threadLocker { receiverToLock(slot, thisObject) };
     if (!thisObject->canPerformFastPutInline(vm, propertyName))
         return thisObject->putInlineSlow(globalObject, propertyName, value, slot);
     if (isThisValueAltered(slot, thisObject)) [[unlikely]]
@@ -562,6 +584,7 @@ ALWAYS_INLINE void JSObject::didAddPropertyWithTransition(VM& vm, PropertyName p
 
 ALWAYS_INLINE bool JSObject::tryPutDirectByExistingTransition(VM& vm, PropertyName propertyName, JSValue value, unsigned attributes)
 {
+    CellLocker threadLocker { this };
     Structure* structure = this->structure();
     if (structure->isDictionary() || structure->mayHaveImmutableProperties() || structure->isCompiledStructure())
         return false;
@@ -587,7 +610,27 @@ ALWAYS_INLINE bool JSObject::tryPutDirectByExistingTransition(VM& vm, PropertyNa
 }
 
 template<JSObject::PutMode mode>
+NEVER_INLINE ASCIILiteral JSObject::putDirectInternalWithThreads(VM& vm, PropertyName propertyName, JSValue value, unsigned newAttributes, PutPropertySlot& slot)
+{
+    assumeThreadsEnabledIs<true>();
+    CellLocker threadLocker { this };
+#if ENABLE(AOT)
+    if (mayBePrototype() && vm.hasCompiledCode()) [[unlikely]]
+        willPutToPrototypeWithThreads(vm, propertyName, value, mode);
+#endif
+    return putDirectInternalImpl<mode>(vm, propertyName, value, newAttributes, slot);
+}
+
+template<JSObject::PutMode mode>
 ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName propertyName, JSValue value, unsigned newAttributes, PutPropertySlot& slot)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return putDirectInternalWithThreads<mode>(vm, propertyName, value, newAttributes, slot);
+    return putDirectInternalImpl<mode>(vm, propertyName, value, newAttributes, slot);
+}
+
+template<JSObject::PutMode mode>
+ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternalImpl(VM& vm, PropertyName propertyName, JSValue value, unsigned newAttributes, PutPropertySlot& slot)
 {
     RELEASE_ASSERT(value);
     ASSERT(value.isGetterSetter() == !!(newAttributes & PropertyAttribute::Accessor));
@@ -621,7 +664,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
 #if ENABLE(AOT)
                 if (error.isNull() && mayBePrototype() && vm.hasCompiledCode()) {
                     slot.disableCaching();
-                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
+                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Replace, this, propertyName.uid());
                 }
 #endif
                 return error;
@@ -651,6 +694,11 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
                     return ReadonlyPropertyChangeError;
             }
 
+            if (mode != PutModePut && newAttributes != attributes && threadsEnabled()) [[unlikely]] {
+                replaceValueAndAttributesAtomically(vm, propertyName, offset, value, newAttributes);
+                return { };
+            }
+
             putDirectOffset(vm, offset, value);
             structure->didReplaceProperty(offset);
 
@@ -665,7 +713,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
                 ASSERT(!(attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue));
 #if ENABLE(AOT)
                 if (vm.hasCompiledCode() && mayBePrototype()) [[unlikely]]
-                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
+                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Replace, this, propertyName.uid());
                 else
 #endif
                     slot.setExistingProperty(this, offset);
@@ -707,10 +755,15 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
     }
 
     unsigned currentAttributes;
-    PropertyOffset offset = structure->get(vm, propertyName, currentAttributes);
+    PropertyOffset offset = structure->getForLockedObject(vm, propertyName, currentAttributes);
     if (offset != invalidOffset) {
         if (mode == PutModePut && (currentAttributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor))
             return ReadonlyPropertyChangeError;
+
+        if (mode != PutModePut && newAttributes != currentAttributes && threadsEnabled()) [[unlikely]] {
+            replaceValueAndAttributesAtomically(vm, propertyName, offset, value, newAttributes);
+            return { };
+        }
 
         structure->didReplaceProperty(offset);
         putDirectOffset(vm, offset, value);
@@ -728,7 +781,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
             ASSERT(!(currentAttributes & PropertyAttribute::AccessorOrCustomAccessorOrValue));
 #if ENABLE(AOT)
             if (vm.hasCompiledCode() && mayBePrototype()) [[unlikely]]
-                vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
+                vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Replace, this, propertyName.uid());
             else
 #endif
                 slot.setExistingProperty(this, offset);
@@ -1006,6 +1059,7 @@ JSObject* createPrivateMethodAccessError(JSGlobalObject*);
 
 ALWAYS_INLINE bool JSObject::getPrivateFieldSlot(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
 {
+    SharedCellLocker threadLocker { object };
     ASSERT(propertyName.isPrivateName());
     VM& vm = getVM(globalObject);
     Structure* structure = object->structure();
@@ -1071,6 +1125,7 @@ inline bool JSObject::getPrivateField(JSGlobalObject* globalObject, PropertyName
 
 inline void JSObject::setPrivateField(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& putSlot)
 {
+    CellLocker threadLocker { this };
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
     PropertySlot slot(this, PropertySlot::InternalMethodType::HasProperty);
@@ -1099,13 +1154,14 @@ inline bool JSObject::isExtensible(JSGlobalObject* globalObject)
     if (AOT::PropertyWalk::isCompiledObject(this)) [[unlikely]]
         return methodTable()->isExtensible(this, globalObject);
 #endif
-    if (isStructureExtensible()) [[likely]]
+    if (isStructureExtensible() && !threadsEnabled()) [[likely]]
         return true;
     return methodTable()->isExtensible(this, globalObject);
 }
 
 inline void JSObject::definePrivateField(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& putSlot, unsigned attributes)
 {
+    CellLocker threadLocker { this };
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1207,6 +1263,7 @@ inline void JSObject::checkPrivateBrand(JSGlobalObject* globalObject, JSValue br
 
 inline void JSObject::setPrivateBrand(JSGlobalObject* globalObject, JSValue brand)
 {
+    CellLocker threadLocker { this };
     ASSERT(brand.isSymbol() && asSymbol(brand)->uid().isPrivate());
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1475,6 +1532,7 @@ inline bool JSObject::canHaveExistingOwnIndexedGetterSetterProperties()
     if (!hasIndexedProperties(indexingType()))
         return false;
 
+    SharedCellLocker threadLocker { this };
     switch (indexingType()) {
     case ALL_BLANK_INDEXING_TYPES:
     case ALL_UNDECIDED_INDEXING_TYPES:
@@ -1498,6 +1556,7 @@ inline unsigned JSObject::canHaveExistingOwnIndexedProperties() const
     if (!hasIndexedProperties(indexingType()))
         return false;
 
+    SharedCellLocker threadLocker { this };
     switch (indexingType()) {
     case ALL_BLANK_INDEXING_TYPES:
     case ALL_UNDECIDED_INDEXING_TYPES:
@@ -1557,6 +1616,7 @@ inline ContiguousJSValues JSObject::tryMakeWritableContiguous(VM& vm)
 
 inline bool JSObject::ensureLength(VM& vm, unsigned length)
 {
+    CellLockValidation::willWrite(this);
     RELEASE_ASSERT(length <= MAX_STORAGE_VECTOR_LENGTH);
     ASSERT(hasContiguous(indexingType()) || hasInt32(indexingType()) || hasDouble(indexingType()) || hasUndecided(indexingType()));
 
@@ -1572,6 +1632,9 @@ inline bool JSObject::ensureLength(VM& vm, unsigned length)
 
 inline bool JSObject::canGetIndexQuickly(unsigned i) const
 {
+    if (threadsEnabled()) [[unlikely]]
+        return !!tryGetIndexQuicklyWithThreads(i, nullptr);
+
     const Butterfly* butterfly = this->butterfly();
     switch (indexingType()) {
     case ALL_BLANK_INDEXING_TYPES:
@@ -1607,6 +1670,12 @@ inline bool JSObject::canGetIndexQuickly(uint64_t i) const
 
 inline JSValue JSObject::getIndexQuickly(unsigned i) const
 {
+    if (threadsEnabled()) [[unlikely]] {
+        // Another thread can have removed it since canGetIndexQuickly().
+        JSValue value = tryGetIndexQuicklyWithThreads(i, nullptr);
+        return value ? value : jsUndefined();
+    }
+
     const Butterfly* butterfly = this->butterfly();
     switch (indexingType()) {
     case ALL_INT32_INDEXING_TYPES:
@@ -1626,6 +1695,13 @@ inline JSValue JSObject::getIndexQuickly(unsigned i) const
 }
 
 inline JSValue JSObject::tryGetIndexQuickly(unsigned i, ArrayProfile* arrayProfile) const
+{
+    if (threadsEnabled()) [[unlikely]]
+        return tryGetIndexQuicklyWithThreads(i, arrayProfile);
+    return tryGetIndexQuicklyImpl(i, arrayProfile);
+}
+
+ALWAYS_INLINE JSValue JSObject::tryGetIndexQuicklyImpl(unsigned i, ArrayProfile* arrayProfile) const
 {
     const Butterfly* butterfly = this->butterfly();
     switch (indexingType()) {
@@ -1691,6 +1767,13 @@ inline JSValue JSObject::getIndex(JSGlobalObject* globalObject, uint64_t i) cons
 }
 
 inline bool JSObject::trySetIndexQuickly(VM& vm, unsigned i, JSValue v, ArrayProfile* arrayProfile)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return trySetIndexQuicklyWithThreads(vm, i, v, arrayProfile);
+    return trySetIndexQuicklyImpl(vm, i, v, arrayProfile);
+}
+
+ALWAYS_INLINE bool JSObject::trySetIndexQuicklyImpl(VM& vm, unsigned i, JSValue v, ArrayProfile* arrayProfile)
 {
     Butterfly* butterfly = this->butterfly();
     switch (indexingMode()) {
@@ -1769,6 +1852,7 @@ inline bool JSObject::trySetIndexQuickly(VM& vm, unsigned i, JSValue v, ArrayPro
 
 inline void JSObject::setIndexQuickly(VM& vm, unsigned i, JSValue v)
 {
+    CellLockValidation::willWrite(this);
     Butterfly* butterfly = this->butterfly();
     ASSERT(!isCopyOnWrite(indexingMode()));
     switch (indexingType()) {
@@ -1835,6 +1919,13 @@ ALWAYS_INLINE bool JSObject::putByIndexInline(JSGlobalObject* globalObject, uint
 }
 
 inline bool JSObject::putDirectIndex(JSGlobalObject* globalObject, unsigned propertyName, JSValue value, unsigned attributes, PutDirectIndexMode mode)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return putDirectIndexWithThreads(globalObject, propertyName, value, attributes, mode);
+    return putDirectIndexImpl(globalObject, propertyName, value, attributes, mode);
+}
+
+ALWAYS_INLINE bool JSObject::putDirectIndexImpl(JSGlobalObject* globalObject, unsigned propertyName, JSValue value, unsigned attributes, PutDirectIndexMode mode)
 {
     ASSERT(!value.isCustomGetterSetterSlow());
     auto canSetIndexQuicklyForPutDirect = [&] () -> bool {

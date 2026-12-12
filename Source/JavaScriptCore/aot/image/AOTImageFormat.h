@@ -38,7 +38,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC { namespace AOT {
 
 static constexpr uint64_t imageMagic = 0x3130544f414e5542ULL;
-static constexpr uint32_t imageFormatVersion = 6;
+static constexpr uint32_t imageFormatVersion = 8;
 static constexpr size_t imagePageSize = std::max<size_t>(CeilingOnPageSize, 16 * KB);
 static constexpr size_t imageFunctionAlignment = isX86() ? 2 : sizeof(uint32_t);
 static constexpr size_t imageStubsAlignment = 16;
@@ -328,6 +328,8 @@ struct ImageFrame {
     static constexpr uint16_t hasNoFrameRecordBit = 1u << 15;
     static constexpr uint16_t liesBelowSpilledArgumentsBit = 1u << 14;
     static constexpr uint16_t isEmptyBit = 1u << 13;
+    static constexpr uint16_t mayChangeVMBit = 1u << 12;
+    static constexpr uint16_t mayChangeAddressBit = 1u << 11;
     static constexpr ImageFrame empty() { return { 0, hasNoFrameRecordBit | isEmptyBit, 0 }; }
     static constexpr unsigned firstEncodedGPR = isARM64() ? 16 : 0;
     static constexpr unsigned firstEncodedFPR = isARM64() ? 32 : 16;
@@ -346,6 +348,8 @@ struct ImageFrame {
     unsigned bytesAboveFrameRecord() const { return (calleeSavesStart >> unitsAboveFrameRecordShift & maxUnitsAboveFrameRecord) * stackAlignmentBytes(); }
     bool liesBelowSpilledArguments() const { return calleeSavesStart & liesBelowSpilledArgumentsBit; }
     bool isEmpty() const { return calleeSavesStart & isEmptyBit; }
+    bool mayChangeVM() const { return calleeSavesStart & mayChangeVMBit; }
+    bool mayChangeAddress() const { return calleeSavesStart & mayChangeAddressBit; }
     uint64_t bits() const { return static_cast<uint64_t>(calleeSaveRegisters) << 32 | static_cast<uint64_t>(calleeSavesStart) << 16 | frameSizeInUnits; }
 
     uint32_t calleeSaveRegisters;

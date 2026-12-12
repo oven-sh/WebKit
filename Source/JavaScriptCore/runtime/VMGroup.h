@@ -1,0 +1,449 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include <JavaScriptCore/JSCJSValue.h>
+#include <JavaScriptCore/ThreadLocks.h>
+#include <wtf/Condition.h>
+#include <wtf/HashMap.h>
+#include <wtf/HashSet.h>
+#include <wtf/Lock.h>
+#include <wtf/ScopedLambda.h>
+#include <wtf/TZoneMalloc.h>
+#include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/Threading.h>
+#include <wtf/text/AtomStringTable.h>
+
+namespace JSC {
+
+class Heap;
+class JSThread;
+class MarkedBlock;
+class OwnLastIndices;
+class ThreadCarrier;
+class ThreadMemory;
+class ThreadParker;
+class ThreadScheduler;
+class VM;
+class VMGroup;
+struct CurrentThreadState;
+struct HelpingThread;
+struct ThreadRealmState;
+
+namespace LLInt {
+class PropertyCacheOfThread;
+}
+
+// What other threads may do while this one does not use the heap.
+enum class WhileBlocked : uint8_t {
+    // Like an allocation. Nothing is detached or moved, and the caller keeps its locks.
+    Collect,
+    // Like a call to JavaScript.
+    ChangeAnything,
+};
+
+// What a VM has for being in a VMGroup.
+class VMGroupMember {
+    WTF_MAKE_NONCOPYABLE(VMGroupMember);
+    WTF_MAKE_TZONE_ALLOCATED(VMGroupMember);
+public:
+    VMGroupMember(VM&, Ref<VMGroup>&&);
+    ~VMGroupMember();
+
+    VMGroup& group() const { return m_group.get(); }
+    // Dense. The root VM has zero.
+    unsigned index() const { return m_index; }
+
+    // Null in the root VM, and between two threads.
+    JSThread* thread { nullptr };
+    uint64_t threadID { 0 };
+    ThreadParker* parker { nullptr };
+    // Null while the VM of a carrier is being made.
+    ThreadCarrier* carrier { nullptr };
+    unsigned numberOfMovableCalls { 0 };
+    // Null in the root VM.
+    std::unique_ptr<ThreadRealmState> realmState;
+    // Null in the root VM.
+    std::unique_ptr<ThreadMemory> memory;
+    std::unique_ptr<LLInt::PropertyCacheOfThread> propertyCacheOfInterpreter;
+
+    // Set for good by ThreadScheduler::terminateThreads().
+    std::atomic<bool> isTerminated { false };
+
+    // Set when a collection has left dead cells in this VM's heap. Only its own thread can
+    // destroy them, so one that sleeps for long calls VMGroup::sweepWhileIdle().
+    bool hasGarbage() const { return m_hasGarbage.load(std::memory_order_relaxed); }
+    static constexpr Seconds sleepBeforeSweeping = 50_ms;
+
+    // What this thread has got out of the WeakRefs of other threads. It stays alive until this thread's job ends.
+    class KeptWeakRefTargets {
+    public:
+        HashSet<JSCell*>& ofJob(uintptr_t weakRefVersion) LIFETIME_BOUND
+        {
+            if (std::exchange(m_weakRefVersion, weakRefVersion) != weakRefVersion)
+                m_targets.clear();
+            return m_targets;
+        }
+
+    bool isEmpty() const { return m_targets.isEmpty(); }
+
+    private:
+        HashSet<JSCell*> m_targets;
+        uintptr_t m_weakRefVersion { 0 };
+    };
+    KeptWeakRefTargets keptWeakRefTargets;
+
+    const std::unique_ptr<OwnLastIndices> ownLastIndices;
+
+    // For Symbol.for, by the hash of the key. The registry keeps them alive.
+    std::array<WTF::SymbolImpl*, 64> recentRegisteredSymbols { };
+
+    // The LazyProperty that this thread waits for another to initialize. Under EngineLock::Code.
+    uintptr_t* awaitedLazyProperty { nullptr };
+
+    // For HelpingThreads. The offer is only a hint. Whoever takes the task out runs it.
+    std::atomic<const HelpingThread*> taskInPause { nullptr };
+    std::atomic<bool> offersHelpInPause { false };
+
+private:
+    friend class BlockingScope;
+    friend class ThreadCarrier;
+    friend class VMGroup;
+
+    VM& m_vm;
+    const Ref<VMGroup> m_group;
+    unsigned m_index { 0 };
+    // The thread parks on this. Whoever waits for it to stop parks on the member.
+    Atomic<uint8_t> m_state { 0 };
+    std::atomic<bool> m_isConstructed { false };
+    std::atomic<bool> m_hasGarbage { false };
+    std::atomic<bool> m_copyOfStackIsLive { false };
+    std::atomic<MonotonicTime> m_timeOfLastReport { };
+    bool m_isRunning { true };
+
+    // The rest belongs to the thread while it runs, and to the collector in a pause.
+    bool m_hasRunSinceLastCollection { true };
+    bool m_needsEpilogue { false };
+    bool m_shouldShrink { false };
+    bool m_wasAheadOfShare { false };
+    bool m_shouldCollect { false };
+    MonotonicTime m_lastSeenAllocating;
+    MonotonicTime m_timeToRestartSweeper;
+    MonotonicTime m_timeToFreeSpareBlocks { MonotonicTime::infinity() };
+    size_t m_bytesReported { 0 };
+    size_t m_averageBytesPerCycle { 0 };
+    size_t m_shareOfEden { 0 };
+    size_t m_emptyBytesToKeep { 0 };
+    size_t m_bytesNotPaced { 0 };
+    size_t m_sizeAfterLastCollection { 0 };
+
+    // The registers and the stack of the stopped thread: where they are, or else a copy.
+    CurrentThreadState* m_threadState { nullptr };
+    Vector<uintptr_t> m_copyOfStack;
+    // An embedder can pass the root VM from one native thread to another.
+    ThreadSafeWeakPtr<Thread> m_nativeThread;
+    uint32_t m_nativeThreadUID { 0 };
+    Vector<std::pair<ThreadSafeWeakPtr<Thread>, Vector<uintptr_t>>> m_stacksOfOtherNativeThreads;
+};
+
+// The VMs whose threads share objects: one made by the embedder, the root, and one for each thread that it has started.
+// With useJSThreads every VM is in one. See docs/Threads.md.
+class VMGroup final : public ThreadSafeRefCounted<VMGroup> {
+    WTF_MAKE_TZONE_ALLOCATED(VMGroup);
+public:
+    static Ref<VMGroup> create(VM& root) { return adoptRef(*new VMGroup(root)); }
+    JS_EXPORT_PRIVATE ~VMGroup();
+
+    // The VM whose API lock this thread took last. Null without useJSThreads.
+    JS_EXPORT_PRIVATE static VM* currentVM();
+    // Each has stopped all threads.
+    unsigned numberOfCollections() const { return m_numberOfCollections.load(); }
+    static VM* exchangeCurrentVM(VM*);
+    // No cell will be on this thread's stack beyond the address. With glibc, all its thread-local variables are there.
+    static void setOriginOfCurrentStack(void*);
+
+    VM& rootVM() const { return m_rootVM; }
+    ThreadScheduler& scheduler() const { return *m_scheduler; }
+    SharedStateLock& engineLock(EngineLock which) { return m_engineLocks[static_cast<unsigned>(which)]; }
+
+    // Once true, stays true. Only the root's thread can see it change.
+    bool hasThreads() const { return m_hasThreads; }
+    bool tryPrepareForFirstThread();
+    // A collection is due and there is no collector thread, and so no thread but the root's.
+    void setRootMustConduct(bool value) { m_rootMustConduct.store(value, std::memory_order_relaxed); }
+
+    // The VMs are running, unless the caller has stopped them.
+    JS_EXPORT_PRIVATE Vector<VM*, 8> vms();
+
+    // Calls the function while every other thread is at a poll or blocked, where it holds no lock and expects nothing of any
+    // object. To the caller this is like a call to JavaScript: other threads can do anything before and after the function.
+    JS_EXPORT_PRIVATE void runWithOtherThreadsStopped(VM&, const ScopedLambda<void()>&);
+    // Also true on the thread that conducts a pause.
+    JS_EXPORT_PRIVATE bool currentThreadHasStoppedOthers() const;
+    // Calls the function as the thread of each VM. The other threads must be stopped.
+    JS_EXPORT_PRIVATE void actAsEachVM(const ScopedLambda<void(VM&)>&);
+
+    // Whether the VM's thread, which must be the caller, has access to the heap.
+    JS_EXPORT_PRIVATE bool isRunning(const VM&) const;
+    // Whether the caller could stop for a pause of the collector where it is.
+    bool mayBeCollectedHere(VM& vm) { return whatMayBeDoneHere(vm, WhileBlocked::Collect); }
+
+    // Destroys the dead cells of the caller's heap and frees its empty blocks, until that is done or the function returns true.
+    JS_EXPORT_PRIVATE void sweepWhileIdle(VM&, const ScopedLambda<bool()>& hasOtherWork);
+
+    // For Heap.
+    void acquireAccess(VM&);
+    void releaseAccess(VM&);
+    bool canWaitForCollector(const VM&) const;
+    void waitForCollector(VM&, const ScopedLambda<bool()>& isDone);
+    bool reportAllocation(VM&);
+    void stopForCollectionIfNecessary(VM&);
+    void forEachStackOfStoppedThread(VM&, const ScopedLambda<void(void* begin, void* end)>&);
+    size_t sumOverHeaps(size_t (*)(Heap&));
+    bool hasRunSinceLastCollection(const VM&) const;
+    bool takeTurnToMeasureFootprint();
+    void updateBytesAllowedPerCycle();
+    // Until resumeOtherThreads(), nothing is collected unless the caller asks for it. The two nest.
+    void stopOtherThreadsWhereCollectionIsPossible(VM& vm) { stopOtherThreads(vm, wantedForBoth); }
+    JS_EXPORT_PRIVATE void resumeOtherThreads();
+
+    // For Collector, on the thread that conducts. Whether the first succeeds or not, somebody has to go on to the second, which
+    // returns when the threads were asked to stop.
+    bool tryStopForPauseQuickly();
+    MonotonicTime stopForPause();
+    void resumeAfterPause(bool endsCollection);
+    size_t numberOfThreadsThatWereRunning() const;
+    size_t bytesMarkedByLastEden() const { return m_bytesMarkedByLastEden; }
+    bool heapIsSmall() const;
+    void sampleEden();
+    size_t bytesAllowedPerCycle() const { return m_bytesAllowed.load(std::memory_order_relaxed); }
+    // A limit of eden starts a collection earlier. It does not bring forward the point where marking stops being concurrent.
+    size_t bytesAllowedWithoutLimitOfEden() const { return m_bytesAllowedWithoutLimitOfEden.load(std::memory_order_relaxed); }
+    Seconds timeToFinishMarkingInPause() const;
+    size_t bytesAllocatedThisCycle() const { return m_bytesAllocated.load(std::memory_order_relaxed); }
+    bool collectorWaitsForStragglers() const { return m_collectorWaitsForStragglers.load(); }
+
+    // A function keeps its code, so that has the debugger's hooks from the moment a debugger could attach.
+    std::atomic<bool> generatesCodeForDebugger { false };
+
+    // For LazyProperty. Under EngineLock::Code.
+    struct LazyInitialization {
+        uintptr_t* property;
+        VM* vm;
+        uint64_t threadID;
+        uintptr_t value;
+        LazyInitialization* outer;
+    };
+    Vector<LazyInitialization*> lazyInitializations;
+    static LazyInitialization*& innermostLazyInitialization();
+
+    // For VMTraps. False if the thread has to try again at its next poll.
+    bool stopAtPoll(VM&);
+
+    // For VM.
+    void didConstruct(VM&);
+    void forgetStack(VM&);
+
+    // The VMs point into each other's heaps, so they are destroyed together, one running at a time.
+    void willDestroyAllVMs();
+    void beginDestruction();
+    void waitForOtherVMsToGetHere();
+    void endDestruction(VMGroupMember&);
+    void keepAtomStringTable(std::unique_ptr<AtomStringTable>&&);
+
+private:
+    friend class BlockingScope;
+    friend class ThreadCarrier;
+    friend class StopOtherThreadsScope;
+    friend class VMGroupMember;
+
+    explicit VMGroup(VM&);
+
+    // VMGroupMember::m_state. The thread sets these, and may clear them only if it is wanted for nothing that they allow.
+    static constexpr uint8_t stoppedForCollection = 1 << 0;
+    static constexpr uint8_t stoppedForAnyChange = 1 << 1;
+    static constexpr uint8_t stoppedBits = stoppedForCollection | stoppedForAnyChange;
+    // The collector sets the first, and the holder of m_stopperLock one of the others.
+    static constexpr uint8_t wantedForCollection = 1 << 2;
+    static constexpr uint8_t wantedForAnyChange = 1 << 3;
+    static constexpr uint8_t wantedForBoth = 1 << 4;
+    static constexpr uint8_t wantedBits = wantedForCollection | wantedForAnyChange | wantedForBoth;
+    static constexpr uint8_t waitsToRun = 1 << 5;
+    static constexpr uint8_t isParked = 1 << 6;
+    static constexpr uint8_t stopperIsParked = 1 << 7;
+    static constexpr bool isHeld(uint8_t state);
+
+    using Members = Vector<VMGroupMember*, 16>;
+
+    void add(VMGroupMember&);
+    uint8_t whatMayBeDoneHere(VM&, WhileBlocked);
+    void didStop(VMGroupMember&, uint8_t stopped);
+    void willRun(VMGroupMember&);
+    void whileStopped(VM&, uint8_t stopped, const ScopedLambda<void()>&);
+    void didBlock(VM&);
+    void stopWhileWanted(VM&, uint8_t stopped);
+    void helpWithPause(VMGroupMember&);
+    bool coresAreBusy() const;
+    void noteLengthOfStop(Seconds);
+    void startCollection(VM&);
+    bool rootMustConduct() const { return m_rootMustConduct.load(std::memory_order_relaxed); }
+    void conductInStoppedRoot();
+    void requestCollection(VM&);
+    void requestCollectionIfDue(VM&);
+    void runEpilogueIfPossible(VM&);
+    void paceAllocation(VM&);
+    void waitForEndOfCollection(unsigned numberOfCollections, Seconds timeout);
+
+    bool stopThreads(uint8_t wanted, VMGroupMember* self, Members& stopped);
+    void ask(const Members&, uint8_t wanted);
+    Members waitFor(const Members&, uint8_t wanted, Seconds patience);
+    enum class GiveTurn : bool { No, Yes };
+    bool letGo(VMGroupMember&, uint8_t wanted, GiveTurn);
+    bool resumeThreads(Members&, uint8_t wanted, GiveTurn);
+    void didEndStopOfAll();
+    JS_EXPORT_PRIVATE void stopOtherThreads(VM&, uint8_t wanted);
+    void didFinishCollection(Members& withNewGarbage);
+    size_t numberOfAllocatingCores() const;
+    void updateBytesForThreads(double costOfPausesInBytes);
+    void updateLimitOfEden(double costOfPausesInBytes);
+    void updateSharesOfEden();
+    void noteSurvivors();
+    void decideOnSmallEden();
+    void evaluateSampleOfEden();
+    double avoidableCostOfPauses(Seconds paused, Seconds running);
+    bool fullCollectionOfSmallHeapIsDue() const;
+
+    VM& m_rootVM;
+    const std::unique_ptr<ThreadScheduler> m_scheduler;
+    AtomStringTable* m_sharedAtomStringTable { nullptr };
+    std::unique_ptr<AtomStringTable> m_ownedAtomStringTable;
+    bool m_hasThreads { false };
+    bool m_isBeingDestroyed { false };
+
+    std::atomic<bool> m_didRequestCollection { false };
+    std::atomic<bool> m_rootMustConduct { false };
+    std::atomic<bool> m_collectorWaitsForStragglers { false };
+    std::atomic<bool> m_eachThreadHasCore { true };
+    // Goes up with each slow stop and down with each other one. Only the conductor writes it.
+    std::atomic<int> m_recentSlowStops { 0 };
+    Atomic<unsigned> m_numberOfCollections { 0 };
+    std::atomic<size_t> m_bytesAllowed { 0 };
+    std::atomic<size_t> m_bytesAllowedWithoutThreads { 0 };
+    // By then the collector should have stopped the threads.
+    std::atomic<size_t> m_bytesWhenPauseIsOverdue { 0 };
+    size_t m_bytesForThreads { 0 };
+    MonotonicTime m_endOfLastCollection { MonotonicTime::now() };
+    MonotonicTime m_startOfPause;
+    std::optional<MonotonicTime> m_startOfFailedQuickStop;
+    std::optional<Seconds> m_lengthOfEarlierPauses;
+    Members m_stoppedByCollector;
+
+    Lock m_lock;
+    // Grows under m_lock, and only while nobody is stopping all of them.
+    Vector<VMGroupMember*> m_members;
+    Vector<VMGroupMember*> m_membersToAdmit WTF_GUARDED_BY_LOCK(m_lock);
+    unsigned m_numberOfStopsOfAll WTF_GUARDED_BY_LOCK(m_lock) { 0 };
+    Condition m_didAdmitMembers;
+
+    std::atomic<unsigned> m_numberOfWaitingStoppers { 0 };
+    // Held by the thread that stops the others. It guards what follows.
+    Lock m_stopperLock;
+    uint8_t m_wantedByStopper { 0 };
+    Members m_stoppedByThread;
+    MonotonicTime m_startOfStop;
+    MonotonicTime m_earliestNextStop;
+
+    Lock m_destructionLock;
+    Condition m_destructionCondition;
+    unsigned m_numberOfVMsToDestroy { 0 };
+    unsigned m_arrivalsDuringDestruction { 0 };
+
+    // Written all the time, so away from what polls read.
+    [[maybe_unused]] std::array<uint8_t, 64> m_padding;
+    std::atomic<size_t> m_bytesAllocated { 0 };
+    std::atomic<size_t> m_bytesAllocatedWhileOverdue { 0 };
+    std::array<SharedStateLock, numberOfEngineLocks> m_engineLocks;
+
+    size_t m_limitOfEden { SIZE_MAX };
+    std::atomic<size_t> m_bytesAllowedWithoutLimitOfEden { 0 };
+    size_t m_sizeAfterLastCollection { 0 };
+    size_t m_oldBytesFreedByLastFullCollection { 0 };
+    double m_costOfEdenPausesInBytes { 0 };
+    MonotonicTime m_endOfLastPause;
+    MonotonicTime m_timeToMeasureFootprint;
+
+    // For pacing a small heap.
+    bool m_edenIsSmall { false };
+    MonotonicTime m_earliestSmallEden;
+    // Of the last two eden collections, the latest first. Zero for what may have been allocated before the first thread.
+    std::array<double, 2> m_survivalRates { };
+    bool m_cycleBeganWithThreads { false };
+    // Also if it began before the first thread.
+    bool m_mostOfLastEdenSurvived { false };
+    MonotonicTime m_endOfLastFullCollection { m_endOfLastCollection };
+    Seconds m_lengthOfFullCollection;
+    size_t m_mostBytesForThreads { 0 };
+    size_t m_bytesMarkedByLastEden { 0 };
+    size_t m_bytesPromotedSinceFullCollection { 0 };
+    double m_partOfPromotedThatDies { 1 };
+    std::array<double, 5> m_recentCostsOfPauses { };
+    struct SampleOfEden {
+        VMGroupMember* member { nullptr };
+        Vector<MarkedBlock*> blocks;
+        size_t bytesMarked { 0 };
+        double scale { 0 };
+    };
+    SampleOfEden m_sampleOfEden;
+    double m_recentSurvivors { 1 };
+    double m_recentLongLivedSurvivors { 0 };
+};
+
+// VMGroup::runWithOtherThreadsStopped() as a scope, in which collections are not deferred. Does nothing without useJSThreads.
+class StopOtherThreadsScope {
+    WTF_MAKE_NONCOPYABLE(StopOtherThreadsScope);
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
+    JS_EXPORT_PRIVATE explicit StopOtherThreadsScope(VM&);
+    JS_EXPORT_PRIVATE ~StopOtherThreadsScope();
+
+private:
+    SuspendLocksScope m_suspendLocks;
+    VMGroup* m_group;
+};
+
+// Around a wait or a system call that can take long, so that other threads can collect in the meantime. Inside, nothing of
+// the JavaScript heap may be used. Like a call to JavaScript, it lets other threads change anything. Does nothing without
+// useJSThreads, on a thread without a VM, or inside another one.
+class BlockingScope {
+    WTF_MAKE_NONCOPYABLE(BlockingScope);
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
+    ALWAYS_INLINE BlockingScope()
+    {
+        if (threadsEnabled()) [[unlikely]]
+            m_vm = enter();
+    }
+
+    ALWAYS_INLINE ~BlockingScope()
+    {
+        if (m_vm) [[unlikely]]
+            leave(*m_vm);
+    }
+
+    // Cheaper than the scope, which has to copy the stack. Neither runs a destructor of a cell.
+    JS_EXPORT_PRIVATE static void run(WhileBlocked, const ScopedLambda<void()>&);
+    // For a callback from the code that blocks. The function may use the heap.
+    JS_EXPORT_PRIVATE static void interrupt(const ScopedLambda<void()>&);
+
+    JS_EXPORT_PRIVATE static VM* enter();
+    JS_EXPORT_PRIVATE static void leave(VM&);
+
+private:
+    SuspendLocksScope m_suspendLocks;
+    VM* m_vm { nullptr };
+};
+
+} // namespace JSC

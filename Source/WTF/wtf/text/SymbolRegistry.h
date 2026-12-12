@@ -28,6 +28,7 @@
 
 #include <wtf/CheckedRef.h>
 #include <wtf/HashSet.h>
+#include <wtf/Lock.h>
 #include <wtf/text/StringHash.h>
 
 namespace WTF {
@@ -50,6 +51,7 @@ public:
 private:
     HashSet<RefPtr<StringImpl>> m_table;
     Type m_symbolType;
+    Lock m_lock;
 };
 
 } // namespace WTF

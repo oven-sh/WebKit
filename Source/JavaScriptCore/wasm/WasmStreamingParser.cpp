@@ -28,6 +28,7 @@
 
 #if ENABLE(WEBASSEMBLY)
 
+#include "ThreadsEnabled.h"
 #include "WasmCodeInImage.h"
 #include "WasmModuleInformation.h"
 #include "WasmOps.h"
@@ -74,8 +75,7 @@ ALWAYS_INLINE std::optional<uint8_t> parseUInt7(const uint8_t* data, size_t& off
 template <typename ...Args>
 [[nodiscard]] NEVER_INLINE auto StreamingParser::fail(Args... args) -> State
 {
-    using namespace FailureHelper; // See ADL comment in namespace above.
-    m_errorMessage = makeString("WebAssembly.Module doesn't parse at byte "_s, m_offset, ": "_s, makeString(args)...);
+    m_errorMessage = makeFailureMessage("WebAssembly.Module doesn't parse at byte "_s, m_offset, ": "_s, args...);
     dataLogLnIf(WasmStreamingParserInternal::verbose, m_errorMessage);
     return State::FatalError;
 }
@@ -393,7 +393,8 @@ auto StreamingParser::addBytes(std::span<const uint8_t> bytes, IsEndOfStream isE
         }
 
         case State::SectionPayload: {
-            if (auto payload = consumeInPlace(bytes, offsetInBytes, m_sectionLength)) {
+            // Another thread can change the bytes of a chunk.
+            if (auto payload = threadsEnabled() ? std::nullopt : consumeInPlace(bytes, offsetInBytes, m_sectionLength)) {
                 m_state = parseSectionPayload(*payload);
                 break;
             }

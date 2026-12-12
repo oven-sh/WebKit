@@ -31,6 +31,10 @@
 #include "JSLock.h"
 #include "JSObjectInlines.h"
 #include "ObjectConstructor.h"
+#include "ThreadCarrier.h"
+#include "ThreadMemory.h"
+#include "TopExceptionScope.h"
+#include "VMGroup.h"
 #include "VMManager.h"
 #include "VMTrapsInlines.h"
 #include <wtf/DataLog.h>
@@ -55,10 +59,16 @@ Waiter::Waiter(VM* vm)
 {
 }
 
+// A thread that `new Thread` started does not end while it waits.
+static DeferredWorkTimer::WorkType workTypeOfAsyncWaiter(VM& vm)
+{
+    return vm.isThreadVM() ? DeferredWorkTimer::WorkType::ImminentlyScheduled : DeferredWorkTimer::WorkType::AtSomePoint;
+}
+
 Waiter::Waiter(JSPromise* promise)
     : m_vm(&promise->vm())
     , m_globalObject(promise->realm())
-    , m_ticket(m_vm->deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::AtSomePoint, *m_vm, promise, { }))
+    , m_ticket(m_vm->deferredWorkTimer->addPendingWork(workTypeOfAsyncWaiter(*m_vm), *m_vm, promise, { }))
     , m_isAsync(true)
 {
 }
@@ -113,9 +123,43 @@ WaiterListManager& WaiterListManager::singleton()
 }
 
 template <typename ValueType>
+static NEVER_INLINE WaiterListManager::WaitSyncResult parkInWaiterList(VM& vm, WaiterList& list, ValueType* ptr, ValueType expectedValue, Seconds timeout)
+{
+    using enum WaiterListManager::WaitSyncResult;
+    Ref waiter = adoptRef(*new Waiter(&vm));
+    waiter->parker = &ThreadParker::current(vm);
+    Locker locker { list.lock };
+    if (WTF::atomicLoad(ptr) != expectedValue)
+        return NotEqual;
+    list.addLast(locker, waiter);
+    ThreadParker::Result result;
+    {
+        DropLockForScope dropLock { locker };
+        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+        ++ThreadCarrier::of(vm).numberOfOpenWaits;
+        result = waiter->parker->park(vm, MonotonicTime::timePointFromNow(timeout));
+        --ThreadCarrier::of(vm).numberOfOpenWaits;
+        EXCEPTION_ASSERT_UNUSED(scope, !!scope.exception() == (result == ThreadParker::Result::Terminated));
+    }
+    bool wasNotified = !waiter->isOnList();
+    if (!wasNotified)
+        list.findAndRemove(locker, waiter);
+    else if (result != ThreadParker::Result::Woken)
+        waiter->parker->consumeUnpark(vm);
+    return result == ThreadParker::Result::Terminated ? Terminated : wasNotified ? OK : TimedOut;
+}
+
+template <typename ValueType>
 WaiterListManager::WaitSyncResult WaiterListManager::waitSyncImpl(VM& vm, ValueType* ptr, ValueType expectedValue, Seconds timeout)
 {
     dataLogLnIf(WaiterListsManagerInternal::verbose, "<WaiterListManager> <Thread:", Thread::currentSingleton(), "> waitSyncImpl starts totalWaiterCount=", totalWaiterCount());
+
+    if (threadsEnabled()) [[unlikely]] {
+        if (WTF::atomicLoad(ptr) != expectedValue)
+            return WaitSyncResult::NotEqual;
+        if (vm.group()->hasThreads() && !vm.traps().isDeferringTermination())
+            return parkInWaiterList(vm, findOrCreateList(ptr), ptr, expectedValue, timeout);
+    }
 
     Ref<Waiter> syncWaiter = vm.syncWaiter();
     Ref<WaiterList> list = findOrCreateList(ptr);
@@ -123,6 +167,7 @@ WaiterListManager::WaitSyncResult WaiterListManager::waitSyncImpl(VM& vm, ValueT
 
     {
         VMBlockingScope waitScope(vm, StopTheWorldEvent::AtomicsWaitBlocked);
+        BlockingScope blocking;
 
         Locker listLocker { list->lock };
         if (WTF::atomicLoad(ptr) != expectedValue)
@@ -149,6 +194,8 @@ WaiterListManager::WaitSyncResult WaiterListManager::waitSyncImpl(VM& vm, ValueT
                 // A notification in the meantime takes us off the list, and the loop tests for that (and for a
                 // termination request) under the lock again before it waits.
                 DropLockForScope dropLock { listLocker };
+                if (vm.isThreadVM())
+                    ThreadMemory::releaseInBlockingScope(vm);
                 WTF::releaseFastMallocFreeMemoryForIdleThread();
                 continue;
             }
@@ -194,16 +241,21 @@ JSValue WaiterListManager::waitAsyncImpl(JSGlobalObject* globalObject, VM& vm, V
     Ref<WaiterList> list = findOrCreateList(ptr);
     JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
 
+    // Making a ticket takes one of the ThreadLocks, whose holder may be in a destructor that takes the lock of the list.
+    RefPtr<Waiter> preparedWaiter = threadsEnabled() && timeout ? adoptRef(new Waiter(promise)) : nullptr;
+
     {
         Locker listLocker { list->lock };
-        if (WTF::atomicLoad(ptr) != expectedValue)
+        if (WTF::atomicLoad(ptr) != expectedValue) {
             value = vm.smallStrings.notEqualString();
-        else if (!timeout)
+            if (preparedWaiter)
+                preparedWaiter->scheduleWorkAndClear(listLocker, [](DeferredWorkTimer::Ticket&) { });
+        } else if (!timeout)
             value = vm.smallStrings.timedOutString();
         else {
             isAsync = true;
 
-            Ref<Waiter> waiter = adoptRef(*new Waiter(promise));
+            Ref<Waiter> waiter = preparedWaiter ? preparedWaiter.releaseNonNull() : adoptRef(*new Waiter(promise));
             list->addLast(listLocker, waiter);
 
             if (timeout != Seconds::infinity()) {
@@ -292,6 +344,8 @@ void WaiterListManager::notifyWaiterImpl(const AbstractLocker& listLocker, Ref<W
         return;
     }
 
+    if (waiter->parker)
+        return waiter->parker->unpark(VMGroup::currentVM());
     waiter->condition().notifyOne();
 }
 
@@ -388,6 +442,11 @@ void WaiterListManager::unregister(uint8_t* arrayPtr, size_t size)
         if (entry.key >= arrayPtr && entry.key < arrayPtr + size) {
             Ref<WaiterList> list = entry.value;
             Locker listLocker { list->lock };
+            // As below, but the waiter's own thread gives up the ticket, and finds out that it has nothing to wait for.
+            while (threadsEnabled() && list->size()) {
+                if (Ref waiter = list->takeFirst(listLocker); !waiter->hasTimer(listLocker))
+                    waiter->scheduleWorkAndClear(listLocker, [](DeferredWorkTimer::Ticket&) { });
+            }
             list->removeIf(listLocker, [&](Waiter* waiter) {
                 dataLogLnIf(WaiterListsManagerInternal::verbose,
                     "<WaiterListManager> <Thread:", Thread::currentSingleton(),

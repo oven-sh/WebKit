@@ -35,6 +35,7 @@
 #include "GetterSetter.h"
 #include "JSBoundFunction.h"
 #include "JSCInlines.h"
+#include "JSGenericTypedArrayViewInlines.h"
 #include "JSGlobalProxy.h"
 #include "JSTypedArrayViewPrototypeInternal.h"
 #include "PropertySlot.h"
@@ -157,12 +158,12 @@ std::optional<PropertyOffset> findOffset(VM& vm, Structure* structure, UniquedSt
     return offset;
 }
 
-bool flattenOnce(VM& vm, JSObject* object)
+static NEVER_INLINE bool flattenDictionaryOnce(VM& vm, JSObject* object, Structure* structure)
 {
-    Structure* structure = object->structure();
-    if (!structure->isDictionary())
-        return true;
     if (structure->hasBeenFlattenedBefore() || structure->typeInfo().prohibitsPropertyCaching() || structure->isCompiledStructure())
+        return false;
+    CellLocker threadLocker { object };
+    if (threadsEnabled() && object->structure() != structure) [[unlikely]]
         return false;
     bool hasGivenNamesUp = structure->isUncacheableDictionary();
     structure->flattenDictionaryStructure(vm, object);
@@ -174,6 +175,12 @@ bool flattenOnce(VM& vm, JSObject* object)
     return true;
 }
 
+bool flattenOnce(VM& vm, JSObject* object)
+{
+    Structure* structure = object->structure();
+    return !structure->isDictionary() || flattenDictionaryOnce(vm, object, structure);
+}
+
 bool flattenForListing(VM& vm, JSObject* object)
 {
     Structure* structure = object->structure();
@@ -181,8 +188,7 @@ bool flattenForListing(VM& vm, JSObject* object)
         return flattenOnce(vm, object);
     if (structure->typeInfo().prohibitsPropertyCaching() || structure->isCompiledStructure())
         return false;
-    structure->flattenDictionaryStructure(vm, object);
-    return true;
+    return structure->flattenDictionaryStructure(vm, object) == structure;
 }
 
 static bool hasCacheableArrayLength(VM& vm, JSCell* base, Structure* structure, UniquedStringImpl* uid)
@@ -373,6 +379,8 @@ static PropertyAnswer classifyFieldRead(const ReadQuery& query, Object& object, 
         return answer;
     if (amongExtraProperties != ExtraPropertyLookupResult::Absent)
         return classifyExtraPropertyRead(query, object);
+    if (object.movesUnderLock(field)) [[unlikely]]
+        return answer;
     ChainWalk walk = walkChain({ query.globalObject, query.structureBefore, &object, query.mode, ChainWalkUse::KeptForReadsThatAskObjects }, query.uid);
     if (mayExistWithoutStorage) {
         bool findsPlainValue = walk.result == ChainWalkResult::Found && !(walk.attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue) && isValidOffset(walk.offset);
@@ -405,6 +413,7 @@ PropertyAnswer classifyNamespaceRead(const ReadQuery& query)
     auto* moduleNamespace = uncheckedDowncast<ModuleNamespace>(query.base.asCell());
     if (moduleNamespace->structure() != query.structureBefore)
         return uncacheableOnce(SlotAccess::Read);
+    ModuleLocker moduleLocker;
     if (!moduleNamespace->hasOwnStructure()) {
         if (query.mode == ChainWalkMode::MayAllocate)
             moduleNamespace->ensureOwnStructure(vm);
@@ -839,7 +848,7 @@ static bool hasOrdinaryPutForName(VM& vm, JSCell* base, Structure* structure, Un
 {
     JSType type = structure->typeInfo().type();
     if (isTypedView(type))
-        return !parseIndex(*uid) && !isCanonicalNumericIndexString(uid);
+        return !parseIndex(*uid) && !isCanonicalNumericIndexString(uid) && !(threadsEnabled() && isNameTakenForElement(uid));
     if (type == DirectArgumentsType || type == ScopedArgumentsType || type == ClonedArgumentsType)
         return !parseIndex(*uid) && uid != vm.propertyNames->length.impl() && uid != vm.propertyNames->callee.impl() && uid != vm.propertyNames->iteratorSymbol.impl();
     if (isJSArray(base) || structure->classInfoForCells() == ErrorInstance::info())
@@ -1042,6 +1051,8 @@ static PropertyAnswer classifyFieldStore(const StoreQuery& query, Object& object
     StoreThroughChain outcome = storeThroughChain(walk);
     if (outcome == StoreThroughChain::CreatesOwnProperty)
         answer.kind = PropertyAnswerKind::FieldCreation;
+    else if (object.movesUnderLock(field))
+        return answer;
     else if (outcome == StoreThroughChain::CallsSetter && !(field.flags & fieldMayExistWithoutStorage))
         nameInheritedProperty(answer, walk);
     else if (outcome == StoreThroughChain::CallsSetter && query.slot.isCacheableSetter() && query.orderWordBefore && leavesFieldOut(object.state(), object.layout(), *query.orderWordBefore, field)) {
@@ -1332,7 +1343,7 @@ const FieldData* findFieldReadByGetter(const Object& object, JSObject* getter, U
         return nullptr;
     FunctionID function;
     if (getter->type() == SlimClosureType)
-        function = uncheckedDowncast<SlimClosure>(static_cast<JSCell*>(getter))->function();
+        function = SlimClosure::from(static_cast<JSCell*>(getter))->function();
     else if (isCompiledClosure(getter))
         function = uncheckedDowncast<Closure>(getter)->function();
     else

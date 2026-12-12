@@ -506,6 +506,8 @@ export interface SignatureColumns {
   isSpecialCase?: boolean;
   resultIsDeclaredOnly?: boolean;
   resultIsHeld?: boolean;
+  /** A program without threads is compiled as if this signature were not written. It stands behind all the others. */
+  needsThreads?: boolean;
   range?: { rule: RangeRule; operand?: OperandName };
   substringOf?: OperandName;
   rangeOf?: OperandName;
@@ -561,7 +563,40 @@ export const builtinMarks = [
   "AsksOptionsForListedNamesAlone",
   "MayLayListenerForUncaughtExceptions",
   "IsReportedAsReadOnly",
+  "NeedsThreads",
   "AppliesMethodDecorators",
+  // The rest is for the sharing analysis. The first three hold only off the main thread, in a program that has no listener on `process`.
+  // It runs no code of the library, whatever it is said to load or call.
+  "RunsNoLibraryOnThreads",
+  // Given only plain data, and instances of prototypes with this mark that unknown code has not seen, it reads them, keeps none, and answers as `effectsLike` does.
+  "RunsNoLibraryForPlainData",
+  // It calls its first argument with the others, later and on the same thread. It runs only the modules that it loads, which change no objects but their own.
+  "LoadsOnlyModulesForThreads",
+  // A module that can make the entries with the last two marks run other code.
+  "HooksModulesForThreads",
+  // The next three hold for the members of an entry too, unless those have one of their own.
+  // What it is given and what it answers stay with the calling thread, where it also calls back and settles its promises.
+  "StaysOnCallingThread",
+  // It makes no such promise, but its use on one thread changes nothing about the others. A module without any of the three may.
+  "ReachesOtherThreads",
+  // Any thread that runs the library may use what it is given. The same goes for calls on what it answers.
+  "KeepsOperandsForAllThreads",
+  // With `effectsLike`: it uses nothing on the way to the native code that a program can replace or add.
+  "OnlyForwardsToNativeCode",
+  // What it makes has an object that all threads use, under the name of an entry that is marked NamesCommonObject.
+  "LeadsToCommonObject",
+  "NamesCommonObject",
+  // It may change any object that it is given, even a function or one of the library's own.
+  "WritesToOperands",
+  // A stream whose write() stays on the calling thread.
+  "CopiesWhatIsWritten",
+  "ConvertsWhatIsStored",
+  // Where the rows of its members say that they write the contents of an operand, that is no plain object.
+  "FillsOnlyViews",
+  // On a prototype: the instances that are not made by its constructor.
+  "HoldsOnlyPrimitives",
+  "IsPrimitive",
+  "IsListOfStrings",
 ] as const;
 export type BuiltinMark = (typeof builtinMarks)[number];
 
@@ -593,6 +628,8 @@ export interface EntryColumns {
   hasUndeclaredMembers?: boolean;
   marks?: readonly BuiltinMark[];
   loadsMachineCodeAs?: BuiltinPath;
+  /** For the sharing analysis. An export that is written in JavaScript does what the rows of that entry say, or is that namespace. */
+  effectsLike?: BuiltinPath;
   loads?: readonly ModuleLoadSpec[];
   callsFunctions?: readonly CalledFunctionSpec[];
   literalPartsForm?: { argument: number; names: readonly string[]; path: BuiltinPath };
@@ -718,6 +755,7 @@ export type IntrinsicSpec =
         | "Argument"
         | "PrivateGlobal"
         | "ReplaceablePrivateGlobal"
+        | "UsesThreads"
         | "PrivateName"
         | "ModulePrivateName"
         | "Erased"

@@ -38,6 +38,7 @@
 #include "ObjectAllocationProfileInlines.h"
 #include "ObjectConstructor.h"
 #include "ObjectConstructorInlines.h"
+#include "ProxyObject.h"
 #include <algorithm>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -502,6 +503,7 @@ static void copyDataPropertiesByAnyWay(Instance* instance, JSGlobalObject* globa
             RELEASE_AND_RETURN(scope, defineCopiedProperties());
     }
     countEvent(vm, RuntimeCounterID::CopiesByOrdinaryLookups);
+    SharedCellLocker locker { cellToLock(targetToLock(from)) };
     PropertyNameArrayBuilder names(vm, PropertyNameMode::StringsAndSymbols, PrivateSymbolMode::Exclude);
     from->methodTable()->getOwnPropertyNames(from, globalObject, names, DontEnumPropertiesMode::Include);
     RETURN_IF_EXCEPTION(scope, void());
@@ -531,6 +533,7 @@ static ExcludedRun excludedRunAt(Instance* instance, uint32_t numberPlusOne)
 
 static ALWAYS_INLINE void copyDataPropertiesAsBeforeOrByAnyWay(Instance* instance, JSGlobalObject* globalObject, VM& vm, JSCell* target, EncodedJSValue source, uint32_t excludedRun, uint32_t count, const EncodedJSValue* excludedKeys)
 {
+    SharedCellLocker locker { cellToLock(JSValue::decode(source)) };
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (!hasOwnPropertiesToCopy(JSValue::decode(source)))
         return;
@@ -584,8 +587,23 @@ JSC_DEFINE_JIT_OPERATION(operationAOTCopyDataPropertiesByFieldMap, void, (Instan
     AOT_MUST_TAIL_CALL return copyDataPropertiesFollowingPlan(instance, target, source, excludedRun, count, excludedKeys);
 }
 
+JSC_DEFINE_JIT_OPERATION(operationAOTCopySharedDataPropertiesByFieldMap, void, (Instance* instance, JSCell* target, EncodedJSValue source, uint32_t excludedRun, const void* copyLeftUnfinished))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTCopyDataProperties);
+    // The stub has let go of the source, which may no longer have what it has moved.
+    if (auto* copy = static_cast<const MappedCopy*>(copyLeftUnfinished))
+        clearFieldsMovedInVain(*copy, copy->moves.end(), target);
+    SharedCellLocker locker { cellToLock(JSValue::decode(source)) };
+    if (tryCopyByFieldMapWithoutFrame(*instance, target, source, excludedRun) || tryCopyFollowingPlanWithoutFrame(*instance, target, source, excludedRun))
+        OPERATION_RETURN(scope);
+    scope.release();
+    copyDataPropertiesAsBeforeOrByAnyWay(instance, globalObject, vm, target, source, excludedRun, 0, nullptr);
+    OPERATION_RETURN(scope);
+}
+
 JSObject* RuntimeHooks::tryCopyObject(JSGlobalObject* globalObject, JSObject* compiledObject)
 {
+    SharedCellLocker locker { cellToLock(compiledObject) };
     return tryCopyAsOrdinaryObject(globalObject->vm(), globalObject, compiledObject, ExcludedRun { });
 }
 
@@ -665,6 +683,7 @@ static ALWAYS_INLINE JSObject* copyObject(Instance* instance, JSGlobalObject* gl
 JSC_DEFINE_JIT_OPERATION(operationAOTCopyObject, JSCell*, (Instance* instance, EncodedJSValue encodedSource, uint32_t excludedRun, uint32_t count, const EncodedJSValue* excludedKeys))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTCopyObject);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedSource)) };
     JSObject* copy = copyObject(instance, globalObject, vm, JSValue::decode(encodedSource), excludedRun, count, excludedKeys);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     OPERATION_RETURN(scope, copy);
@@ -734,6 +753,7 @@ static NEVER_INLINE JSObject* assignToNewObject(JSGlobalObject* globalObject, VM
 JSC_DEFINE_JIT_OPERATION(operationAOTAssignToNewObject, JSCell*, (Instance* instance, EncodedJSValue encodedSource, uint32_t excludedRun, uint32_t count, const EncodedJSValue* excludedKeys))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTAssignToNewObject);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedSource)) };
     JSValue source = JSValue::decode(encodedSource);
     JSObject* made = isAssignedAsCopied(vm, globalObject, source) ? copyObject(instance, globalObject, vm, source, excludedRun, count, excludedKeys) : assignToNewObject(globalObject, vm, source);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
@@ -807,6 +827,7 @@ static void rememberCopyWithNames(Instance* instance, VM& vm, Structure* structu
 JSC_DEFINE_JIT_OPERATION(operationAOTCopyObjectAndDefine, JSCell*, (Instance* instance, EncodedJSValue encodedSource, uint32_t, uint32_t count, const EncodedJSValue* list))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTCopyObjectAndDefine);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedSource)) };
     JSValue source = JSValue::decode(encodedSource);
     JSObject* copy = nullptr;
     Object* compiled = source.isObject() ? compiledObjectOrNull(source) : nullptr;
@@ -839,6 +860,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTCopyObjectAndDefine, JSCell*, (Instance* in
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryCopyTwoObjects, JSCell*, (Instance* instance, EncodedJSValue first, EncodedJSValue second))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTTryCopyTwoObjects);
+    SharedCellLocker firstLocker { cellToLock(JSValue::decode(first)) };
+    SharedCellLocker secondLocker { cellToLock(JSValue::decode(second)) };
     DeferTerminationForAWhile deferTermination(vm);
     OPERATION_RETURN(scope, tryCopyTwoObjects(vm, *instance->state, globalObject, JSValue::decode(first), JSValue::decode(second)));
 }

@@ -16,9 +16,14 @@ namespace JSC {
 
 void JSObject::moveFrozenElementsToSparseMap(VM& vm)
 {
+    CellLocker threadLocker { this };
+    if (threadsEnabled() && !hasFrozenElementsInPlace()) [[unlikely]]
+        return;
     RELEASE_ASSERT(hasFrozenElementsInPlace());
     DeferTerminationForAWhile deferScope(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    // On the way the array is not frozen, and other threads look at its structure without the lock. So a stand-in goes that way.
+    JSObject* array = threadsEnabled() ? JSArray::createWithButterfly(vm, nullptr, structure(), butterfly()) : this;
     {
         DeferGC deferGC(vm);
         IndexingType frozenType = indexingType();
@@ -54,17 +59,22 @@ void JSObject::moveFrozenElementsToSparseMap(VM& vm)
         DeferredStructureTransitionWatchpointFire deferredForOriginal(vm, originalStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, originalStructure, suggestedArrayStorageTransition(), &deferredForOriginal);
         WTF::storeStoreFence();
-        nukeStructureAndSetButterfly(vm, frozenStructure->id(), storage->butterfly());
-        setStructure(vm, newStructure);
+        array->nukeStructureAndSetButterfly(vm, frozenStructure->id(), storage->butterfly());
+        array->setStructure(vm, newStructure);
     }
-    objectConstructorFreeze(realm(), this);
+    objectConstructorFreeze(realm(), array);
     scope.releaseAssertNoException();
-    RELEASE_ASSERT(inSparseIndexingMode());
-    didBecomePrototype(vm);
+    RELEASE_ASSERT(array->inSparseIndexingMode());
+    array->didBecomePrototype(vm);
+    if (array != this) [[unlikely]] {
+        setButterfly(vm, array->butterfly());
+        setStructure(vm, array->structure());
+    }
 }
 
 bool JSObject::tryFreezeArrayInPlace(VM& vm)
 {
+    CellLocker threadLocker { this };
     if (hasFrozenElementsInPlace())
         return true;
     JSGlobalObject* globalObject = realm();

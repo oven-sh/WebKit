@@ -74,6 +74,7 @@ export const overloadFlags = [
   "OnlyPropagatesErrors",
   "ResultIsDeclaredOnly",
   "ResultIsHeld",
+  "NeedsThreads",
 ] as const;
 export type OverloadFlag = (typeof overloadFlags)[number];
 
@@ -398,7 +399,14 @@ export interface ModelDispatch {
   builtin: ModelBuiltin;
   mode: CallMode;
   root: ModelDispatchTarget;
+  /** Takes the place of the dispatch in front of it in a program with threads. */
+  needsThreads?: true;
 }
+
+export const needsThreads = (builtin: ModelBuiltin | null): boolean => builtin?.marks.includes("NeedsThreads") ?? false;
+
+export const overloadsWithoutThreads = (overloads: readonly ModelOverload[]): readonly ModelOverload[] =>
+  overloads.filter(({ flags }) => !flags.includes("NeedsThreads"));
 
 export interface ModelCondition {
   operand: ModelOperand | null;
@@ -532,6 +540,7 @@ export interface ModelBuiltin {
   flags: readonly BuiltinFlag[];
   marks: readonly BuiltinMark[];
   loadsMachineCodeAs: ModelBuiltin | null;
+  effectsLike: ModelBuiltin | null;
   holder: ModelBuiltin | null;
   name: ModelName;
   prototype: ModelPrototype;
@@ -675,6 +684,7 @@ export type ModelIntrinsicMeaning =
         | "Argument"
         | "PrivateGlobal"
         | "ReplaceablePrivateGlobal"
+        | "UsesThreads"
         | "PrivateName"
         | "ModulePrivateName"
         | "Erased"

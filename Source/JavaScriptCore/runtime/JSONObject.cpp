@@ -40,7 +40,9 @@
 #include "ObjectConstructorInlines.h"
 #include "PropertyNameArray.h"
 #include "VMEntryScopeInlines.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
+#include <wtf/BitVector.h>
 #include <wtf/MathExtras.h>
 #include <wtf/UnalignedAccess.h>
 #include <wtf/dtoa.h>
@@ -57,6 +59,8 @@
 #include "AOTJSONHooks.h"
 #include "AOTJSONTextWriter.h"
 #include "AOTJSONHooks.h"
+#include "AOTObjectModel.h"
+#include "AOTOwnership.h"
 #include "AOTPropertyListCache.h"
 #include "AOTPropertyWalkInlines.h"
 #include "AOTRuntimeReporter.h"
@@ -147,6 +151,10 @@ private:
         bool m_hasFastObjectProperties { false };
         unsigned m_index { 0 };
         unsigned m_size { 0 };
+#if ENABLE(AOT)
+        // With threads, the order word that lists m_initialFields.
+        uint32_t m_initialOrder { 0 };
+#endif
         RefPtr<PropertyNameArray> m_propertyNames;
         Vector<std::tuple<PropertyName, unsigned>, 8> m_propertiesAndOffsets;
 #if ENABLE(AOT)
@@ -342,6 +350,7 @@ ALWAYS_INLINE JSValue Stringifier::toJSON(JSValue baseValue, const PropertyNameF
         toJSONFunction = asObject(baseValue)->structure()->cachedSpecialProperty(CachedSpecialPropertyKey::ToJSON);
 
     if (!toJSONFunction) {
+        SharedCellLocker threadLocker { objectToLock(baseValue) };
         PropertySlot slot(baseValue, PropertySlot::InternalMethodType::Get);
         VMEntryObserver entryObserver(vm);
         bool hasProperty = baseValue.getPropertySlot(m_globalObject, vm.propertyNames->toJSON, slot);
@@ -545,6 +554,76 @@ static std::optional<std::span<const AOT::FieldAsProperty>> fieldsWithJSONKeys(J
     }
     return fields;
 }
+
+struct KeysOfCompiledObject {
+    static KeysOfCompiledObject of(const JSObject& object) { return { object.structureID(), AOT::PropertyWalk::orderWordWithoutIntegrity(&object) }; }
+
+    // It is treated as an object only after its Structure shows that it is one.
+    ALWAYS_INLINE bool areThoseOf(const JSCell& cell) const
+    {
+        return cell.structureID() == structure && AOT::PropertyWalk::orderWordWithoutIntegrity(static_cast<const JSObject*>(&cell)) == order;
+    }
+
+    // What is read from the slots between two of these was the value of the properties, as in AOT::lookUpInSharedObject().
+    ALWAYS_INLINE bool areThoseOfUnlocked(const JSCell& cell) const
+    {
+        WTF::loadLoadFence();
+        bool result = !(ThreadLocks::wordOf(&cell).load(std::memory_order_acquire) & ThreadLocks::heldBit) && areThoseOf(cell);
+        WTF::loadLoadFence();
+        return result;
+    }
+
+    StructureID structure;
+    uint32_t order { 0 };
+};
+
+// Another owner adds a field without the held bit, and fills the slot before the order word lists it. This is for objects with the same keys.
+class UnlistedFields {
+public:
+    ALWAYS_INLINE bool mayBeFilledIn(const JSObject& object, std::span<const AOT::FieldAsProperty> listed)
+    {
+        // A cell that is being taken can still be in a section of its owner.
+        int tag = AOT::Ownership::tagOf(&object);
+        if (tag < AOT::Ownership::BeingTaken || static_cast<uint32_t>(tag) == AOT::Ownership::s_wordsOfThread->tag)
+            return false;
+        const auto& compiled = static_cast<const AOT::Object&>(object);
+        if (!m_fields) [[unlikely]]
+            find(compiled, listed);
+        for (const AOT::FieldData* field : *m_fields) {
+            const void* slot = compiled.slotOf(*field);
+            AOT::SlotRepresentation representation = field->slot.representation();
+            if (slot && AOT::readSlotBits(representation, slot) != AOT::bitsBeforeCreation(representation))
+                return true;
+        }
+        return false;
+    }
+
+private:
+    NEVER_INLINE void find(const AOT::Object& object, std::span<const AOT::FieldAsProperty> listed)
+    {
+        const AOT::LayoutData& layout = object.layout();
+        BitVector isListed;
+        for (const AOT::FieldAsProperty& property : listed)
+            isListed.set(layout.indexOf(*property.field));
+        m_fields.emplace();
+        for (const AOT::FieldData& field : layout.fields()) {
+            if (!isListed.get(layout.indexOf(field)) && object.state().objects->layouts.hasStringKey(field))
+                m_fields->append(&field);
+        }
+    }
+
+    std::optional<Vector<const AOT::FieldData*, 16>> m_fields;
+};
+
+// Empty if the object has to be locked for it.
+static NEVER_INLINE JSValue tryReadFieldWithoutLock(const JSObject* object, KeysOfCompiledObject keys, const AOT::FieldData& field)
+{
+    if (field.slot.representation() != AOT::SlotRepresentation::JSValue || !keys.areThoseOfUnlocked(*object))
+        return { };
+    auto* slot = static_cast<EncodedJSValue*>(uncheckedDowncast<AOT::Object>(object)->slotOf(field));
+    JSValue value = slot ? JSValue::decode(WTF::atomicLoad<MemoryOrder::Relaxed>(slot)) : JSValue();
+    return keys.areThoseOfUnlocked(*object) ? value : JSValue();
+}
 #endif
 
 inline Stringifier::Holder::Holder(JSGlobalObject* globalObject, JSObject* object, Structure* structure)
@@ -581,6 +660,7 @@ bool Stringifier::Holder::appendNextProperty(Stringifier& stringifier, StringBui
             RETURN_IF_EXCEPTION(scope, false);
             builder.append('[');
         } else {
+            SharedCellLocker threadLocker { m_object };
             if (stringifier.m_usingArrayReplacer) {
                 m_propertyNames = stringifier.m_arrayReplacerPropertyNames.data();
                 m_size = m_propertyNames->propertyNameVector().size();
@@ -601,6 +681,8 @@ bool Stringifier::Holder::appendNextProperty(Stringifier& stringifier, StringBui
             } else if (auto fields = fieldsWithJSONKeys(m_object)) {
                 m_initialFields = *fields;
                 m_size = m_initialFields.size();
+                if (threadsEnabled()) [[unlikely]]
+                    m_initialOrder = AOT::PropertyWalk::orderWordWithoutIntegrity(m_object);
 #endif
             } else {
                 PropertyNameArrayBuilder objectPropertyNames(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
@@ -633,9 +715,9 @@ bool Stringifier::Holder::appendNextProperty(Stringifier& stringifier, StringBui
     if (m_isArray) {
         // Get the value.
         JSValue value;
-        if (m_isJSArray && m_object->canGetIndexQuickly(index))
-            value = m_object->getIndexQuickly(index);
-        else {
+        if (m_isJSArray)
+            value = m_object->tryGetIndexQuickly(index);
+        if (!value) {
             value = m_object->get(globalObject, index);
             RETURN_IF_EXCEPTION(scope, false);
         }
@@ -651,6 +733,15 @@ bool Stringifier::Holder::appendNextProperty(Stringifier& stringifier, StringBui
     } else {
         PropertyName propertyName;
         JSValue value;
+        // JSObject::get() needs no lock around it.
+        bool needsLock = threadsEnabled() && !m_propertyNames;
+#if ENABLE(AOT)
+        if (needsLock && !m_initialFields.empty()) [[unlikely]] {
+            value = tryReadFieldWithoutLock(m_object, { m_structure->id(), m_initialOrder }, *m_initialFields[index].field);
+            needsLock = !value;
+        }
+#endif
+        SharedCellLocker threadLocker { needsLock ? m_object : nullptr };
 #if ENABLE(AOT)
         std::span<const Latin1Character> keyAsWritten;
         if (!m_initialFields.empty()) {
@@ -658,7 +749,7 @@ bool Stringifier::Holder::appendNextProperty(Stringifier& stringifier, StringBui
             propertyName = field.name;
             keyAsWritten = field.jsonKey.subspan(1);
             // Code that ran for an earlier member may have changed the object.
-            auto currentFields = AOT::PropertyWalk::fieldsInKeyOrder(m_object);
+            auto currentFields = value ? std::nullopt : AOT::PropertyWalk::fieldsInKeyOrder(m_object);
             if (currentFields && currentFields->data() == m_initialFields.data()) [[likely]]
                 value = AOT::PropertyWalk::readListedField(m_object, field);
             if (!value) [[unlikely]] {
@@ -699,6 +790,8 @@ bool Stringifier::Holder::appendNextProperty(Stringifier& stringifier, StringBui
                 }
             }
         }
+
+        threadLocker.unlockEarly();
 
         rollBackPoint = builder.length();
 
@@ -860,6 +953,7 @@ private:
     explicit FastStringifier(JSGlobalObject&);
     template<HasGap hasGap> void append(JSValue);
     void appendInt32(int32_t);
+    template<HasGap hasGap> void appendObjectWithLock(JSObject&);
     template<HasGap hasGap> void appendArray(JSArray&);
     template<HasGap hasGap> void appendInt32Array(JSArray&);
 #if ENABLE(AOT)
@@ -884,10 +978,20 @@ private:
     template<HasGap hasGap> bool writeListedFields(Cursor&, JSObject&, std::span<const AOT::FieldAsProperty>, unsigned reservation);
     template<HasGap hasGap> void appendListedFields(JSObject&, std::span<const AOT::FieldAsProperty>);
     bool isMemberWrittenByItsFields(JSObject&);
+    bool writeMemberWithLock(Cursor&, JSObject&);
     bool writeListedFieldsOfMember(Cursor&, JSObject&, std::span<const AOT::FieldAsProperty>, unsigned reservation);
-    void appendElementsInCompiledProgram(std::span<const WriteBarrier<Unknown>> elements);
+    template<bool locksElements> void appendElementsInCompiledProgram(std::span<const WriteBarrier<Unknown>> elements);
     enum class ArrayResult : uint8_t { No, Yes, Failed };
     ArrayResult writePrimitiveArray(Cursor&, JSArray&);
+    // append() for an array or a compiled object whose lock the caller has.
+    ALWAYS_INLINE void appendLockedObject(JSObject& object)
+    {
+        if (isStackExhausted() && !hasStackSpaceAtWatchedLevel(&object, currentStackPointer())) [[unlikely]]
+            return;
+        if (object.type() == ArrayType)
+            return appendArray<HasGap::No>(*asArray(&object));
+        appendCompiledObject<HasGap::No>(object);
+    }
     bool isCompiledStructureKnown(const JSObject& object) const { return (m_compiledStructuresKnown & knowsCompiledStructure) && object.structureID().bits() == m_compiledStructureWithoutToJSON; }
 #endif
     template<HasGap hasGap> bool appendPreparedObjectKey(const PreparedProperty&, bool& wroteProperty, unsigned newLineAndIndent, unsigned valueCapacity, CharType*& out, unsigned& length, unsigned& capacity);
@@ -1393,11 +1497,33 @@ void FastStringifier<CharType, bufferMode>::recordFastPropertyEnumerationFailure
 
 #endif
 
+// Caching flattens the dictionaries of the prototype chain, which takes a CellLocker (see appendObjectWithLock()). So the chain is first locked and seen to have none.
+static NEVER_INLINE bool mayHaveToJSONWithThreads(VM& vm, JSGlobalObject& globalObject, JSObject& object)
+{
+    std::array<std::optional<SharedCellLocker>, 16> lockers;
+    JSObject* next = &object;
+    for (auto& locker : lockers) {
+        locker.emplace(next);
+        if (!next || next->structure()->isDictionary())
+            break;
+        next = next->getPrototypeDirect().getObject();
+    }
+    if (object.noSideEffectMayHaveNonIndexProperty(vm, vm.propertyNames->toJSON))
+        return true;
+    if (!next) {
+        PropertySlot slot { &object, PropertySlot::InternalMethodType::Get };
+        object.structure()->cacheSpecialProperty(&globalObject, vm, jsUndefined(), CachedSpecialPropertyKey::ToJSON, slot);
+    }
+    return false;
+}
+
 template<typename CharType, BufferMode bufferMode>
 inline bool FastStringifier<CharType, bufferMode>::mayHaveToJSON(JSObject& object) const
 {
     if (auto function = object.structure()->cachedSpecialProperty(CachedSpecialPropertyKey::ToJSON))
         return !function.isUndefined();
+    if (threadsEnabled()) [[unlikely]]
+        return mayHaveToJSONWithThreads(m_vm, m_globalObject, object);
     if (object.noSideEffectMayHaveNonIndexProperty(m_vm, m_vm.propertyNames->toJSON)) [[unlikely]] {
         // Getting the property value so we can cache it could cause side effects; instead return true without caching anything.
         return true;
@@ -1984,7 +2110,7 @@ ALWAYS_INLINE bool FastStringifier<CharType, bufferMode>::appendPreparedObjectIm
         if (value.isUndefined()) [[unlikely]]
             continue;
 
-        if (!value.isCell()) {
+        if (!value.isCell() || threadsEnabled()) {
             if (!appendPreparedObjectKey<hasGap>(property, wroteProperty, newLineAndIndent, 0, out, length, capacity)) [[unlikely]]
                 return false;
             m_length = length;
@@ -2167,6 +2293,7 @@ template<typename CharType, BufferMode bufferMode>
 template<HasGap hasGap>
 NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendContiguousArray(std::span<const WriteBarrier<Unknown>> elements)
 {
+    RELEASE_ASSERT(!threadsEnabled());
     if (isStackExhausted()) [[unlikely]] {
 #if ENABLE(AOT)
         // Whoever calls has already reported the list.
@@ -2199,7 +2326,7 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendContiguousArray(s
         JSValue first = !elements.empty() ? elements[0].get() : JSValue();
         if (first && first.isCell() && first.asCell()->type() == CompiledObjectType) [[unlikely]] {
             m_length = length;
-            appendElementsInCompiledProgram(elements);
+            appendElementsInCompiledProgram</* locksElements */ false>(elements);
             if (haveFailure()) [[unlikely]]
                 return;
             leaveHolder<hasGap>();
@@ -2688,6 +2815,8 @@ void FastStringifier<CharType, bufferMode>::append(JSValue value)
 
     case ObjectType:
     case FinalObjectType: {
+        if (threadsEnabled()) [[unlikely]]
+            return appendObjectWithLock<hasGap>(*asObject(&cell));
         auto& object = *asObject(&cell);
         StructureID structureID = object.structureID();
         unsigned slot = findPreparedStructureSlot(structureID);
@@ -2699,6 +2828,8 @@ void FastStringifier<CharType, bufferMode>::append(JSValue value)
     }
 
     case ArrayType:
+        if (threadsEnabled()) [[unlikely]]
+            return appendObjectWithLock<hasGap>(*asObject(&cell));
         appendArray<hasGap>(*asArray(&cell));
         return;
 
@@ -2710,6 +2841,8 @@ void FastStringifier<CharType, bufferMode>::append(JSValue value)
 #if ENABLE(AOT)
         // These are not separate cases, so the switch compiles as it does without them, and a process without compiled code checks only after the switch has failed.
         if (cell.type() == CompiledObjectType) [[unlikely]] {
+            if (threadsEnabled()) [[unlikely]]
+                return appendObjectWithLock<hasGap>(*asObject(&cell));
             appendCompiledObject<hasGap>(*asObject(&cell));
             return;
         }
@@ -2720,6 +2853,42 @@ void FastStringifier<CharType, bufferMode>::append(JSValue value)
 #endif
         recordFailure("object type"_s);
     }
+}
+
+// An object stays locked while its members are written, since the frames that write it point into its storage.
+// So nothing below this may take a CellLocker on what threads share, which can let go of the other locks.
+template<typename CharType, BufferMode bufferMode>
+template<HasGap hasGap>
+NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendObjectWithLock(JSObject& object)
+{
+    assumeThreadsEnabledIs<true>();
+#if ENABLE(AOT)
+    SharedCellLocker threadLocker { AOT::cellToLock(&object) };
+    if (object.type() == CompiledObjectType)
+        return appendCompiledObject<hasGap>(object);
+#else
+    SharedCellLocker threadLocker { &object };
+#endif
+    if (object.type() == ArrayType)
+        return appendArray<hasGap>(*asArray(&object));
+
+    // A dictionary may have got more properties since it was last written.
+    unsigned slot = findPreparedStructureSlot(object.structureID());
+    if (slot != notPreparedSlot && !object.structure()->isDictionary()) [[likely]]
+        return appendPreparedObject<hasGap>(object, slot);
+    appendUnpreparedObject<hasGap>(object, object.structureID());
+}
+
+// Unlike JSObject::tryGetIndexQuickly(), this does not lock a dense array again.
+static ALWAYS_INLINE JSValue elementForJSON(JSArray& array, IndexingType indexingType, unsigned index)
+{
+    if (hasDouble(indexingType)) {
+        double number = array.butterfly()->contiguousDouble().at(&array, index);
+        return number == number ? jsDoubleNumber(number) : JSValue();
+    }
+    if (hasContiguous(indexingType))
+        return array.butterfly()->contiguous().at(&array, index).get();
+    return array.tryGetIndexQuickly(index);
 }
 
 template<typename CharType, BufferMode bufferMode>
@@ -2740,7 +2909,7 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendArray(JSArray& ar
                 recordFailure("hasPolyProto"_s);
                 return;
             }
-            if (structure.storedPrototype() != m_globalObject.arrayPrototype()) [[unlikely]] {
+            if (structure.storedPrototype() != m_globalObject.arrayPrototype() || isRestrictedToThread(&array)) [[unlikely]] {
                 recordFailure("non-standard array prototype"_s);
                 return;
             }
@@ -2757,7 +2926,7 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendArray(JSArray& ar
     }
 
     IndexingType indexingType = array.indexingType();
-    if (hasContiguous(indexingType)) {
+    if (hasContiguous(indexingType) && !threadsEnabled()) {
         auto* butterfly = array.butterfly();
         unsigned length = butterfly->publicLength();
         if (length > butterfly->vectorLength()) [[unlikely]] {
@@ -2795,8 +2964,19 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendArray(JSArray& ar
         closeArray();
         return;
     }
+    const unsigned length = hasContiguous(indexingType) ? array.butterfly()->publicLength() : array.length();
+#if ENABLE(AOT)
+    if (hasGap == HasGap::No && length && hasContiguous(indexingType)) {
+        if (JSValue first = elementForJSON(array, indexingType, 0); first && first.isCell() && first.asCell()->type() == CompiledObjectType) {
+            appendElementsInCompiledProgram</* locksElements */ true>(std::span { array.butterfly()->contiguous().data(), length });
+            if (!haveFailure()) [[likely]]
+                closeArray();
+            return;
+        }
+    }
+#endif
     const unsigned newLineAndIndent = hasGap == HasGap::Yes ? newLineAndIndentSize() : 0;
-    for (unsigned i = 0, length = array.length(); i < length; ++i) {
+    for (unsigned i = 0; i < length; ++i) {
         if (i || hasGap == HasGap::Yes) {
             if (!hasRemainingCapacity(!!i + newLineAndIndent)) [[unlikely]] {
                 recordBufferFull();
@@ -2807,11 +2987,11 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendArray(JSArray& ar
             if constexpr (hasGap == HasGap::Yes)
                 appendNewLineAndIndentUnchecked();
         }
-        if (!array.canGetIndexQuickly(i)) [[unlikely]] {
+        JSValue element = elementForJSON(array, indexingType, i);
+        if (!element) [[unlikely]] {
             recordFailure("!canGetIndexQuickly"_s);
             return;
         }
-        JSValue element = array.getIndexQuickly(i);
         append<hasGap>(element.isUndefined() ? jsNull() : element);
         if (haveFailure()) [[unlikely]]
             return;
@@ -2874,6 +3054,9 @@ bool FastStringifier<CharType, bufferMode>::datesHaveBuiltinToJSON(JSObject& dat
 template<typename CharType, BufferMode bufferMode>
 bool FastStringifier<CharType, bufferMode>::readOwnMember(JSObject& object, PropertyName name)
 {
+    // Making the property takes a CellLocker (see appendObjectWithLock()), so that is left to the general stringifier.
+    if (threadsEnabled()) [[unlikely]]
+        return !!object.getDirect(m_vm, name);
     PropertySlot slot(&object, PropertySlot::InternalMethodType::GetOwnProperty);
     return JSObject::getOwnPropertySlot(&object, &m_globalObject, name, slot);
 }
@@ -3408,19 +3591,22 @@ struct ElementsWrittenBySlot {
 };
 
 // Writes the elements after the first one, each preceded by a comma, as long as they have the same fields and key order as the known object. Nothing is written for the element at which it stops.
-template<bool fieldsArePlain>
-static NEVER_INLINE ElementsWrittenBySlot writeElementsBySlot(Latin1Character* next, const Latin1Character* limit, const WriteBarrier<Unknown>* elements, unsigned index, unsigned length, const JSObject& known, std::span<const AOT::FieldAsProperty> fields, size_t reservation)
+template<bool fieldsArePlain, bool mayChangeMeanwhile>
+static NEVER_INLINE ElementsWrittenBySlot writeElementsBySlot(Latin1Character* next, const Latin1Character* limit, const WriteBarrier<Unknown>* elements, unsigned index, unsigned length, const KeysOfCompiledObject& known, std::span<const AOT::FieldAsProperty> fields, size_t reservation)
 {
     const AOT::FieldAsProperty* const first = fields.data();
     const AOT::FieldAsProperty* const end = first + fields.size();
-    const StructureID structureOfKnown = known.structureID();
-    const uint32_t orderOfKnown = AOT::PropertyWalk::orderWordWithoutIntegrity(&known);
+    const StructureID structureOfKnown = known.structure;
+    // The mask changes nothing, but lets the comparison below be one instruction shorter.
+    const uint32_t orderOfKnown = known.order & ~AOT::orderWordIntegrityBits;
+    UnlistedFields unlistedFields;
     for (; index < length; ++index) {
         JSValue element = elements[index].get();
         if (!element || !element.isCell()) [[unlikely]]
             break;
-        // It is treated as an object only after its Structure shows that it is one.
         const JSObject& object = *static_cast<const JSObject*>(element.asCell());
+        if (mayChangeMeanwhile && (!known.areThoseOfUnlocked(object) || unlistedFields.mayBeFilledIn(object, fields))) [[unlikely]]
+            break;
         if (object.structureID() != structureOfKnown || AOT::PropertyWalk::orderWordWithoutIntegrity(&object) != orderOfKnown || AOT::PropertyWalk::isInFrame(&object)) [[unlikely]]
             break;
         if (static_cast<size_t>(limit - next) < 1 + reservation) [[unlikely]]
@@ -3435,6 +3621,8 @@ static NEVER_INLINE ElementsWrittenBySlot writeElementsBySlot(Latin1Character* n
             written = writeFieldsBySlotInline(brace, limit, object, first, end, reservation);
         if (written.firstFieldNotWritten != end) [[unlikely]]
             return { next, index, true };
+        if (mayChangeMeanwhile && !known.areThoseOfUnlocked(object)) [[unlikely]]
+            break;
         next = written.next;
         next += next == brace;
         *brace = '{';
@@ -3668,6 +3856,12 @@ ALWAYS_INLINE bool FastStringifier<CharType, bufferMode>::writeListedFields(Curs
                 }
                 continue;
             } else if constexpr (writesLatin1 && hasGap == HasGap::No) {
+                if ((type == CompiledObjectType || type == ArrayType) && threadsEnabled()) [[unlikely]] {
+                    appendKey();
+                    if (!writeMemberWithLock(cursor, *asObject(&cell)) || !reserve(cursor, reservation)) [[unlikely]]
+                        return false;
+                    continue;
+                }
                 if (type == ArrayType) {
                     appendKey();
                     switch (writePrimitiveArray(cursor, *asArray(&cell))) {
@@ -3854,6 +4048,25 @@ NEVER_INLINE bool FastStringifier<CharType, bufferMode>::writeListedFieldsOfMemb
 }
 
 template<typename CharType, BufferMode bufferMode>
+NEVER_INLINE bool FastStringifier<CharType, bufferMode>::writeMemberWithLock(Cursor& cursor, JSObject& object)
+{
+    assumeThreadsEnabledIs<true>();
+    SharedCellLocker threadLocker { AOT::cellToLock(&object) };
+    if (object.type() == ArrayType) {
+        if (ArrayResult result = writePrimitiveArray(cursor, *asArray(&object)); result != ArrayResult::No)
+            return result == ArrayResult::Yes;
+    } else if (!AOT::PropertyWalk::hasExtraProperties(&object) && isMemberWrittenByItsFields(object)) {
+        auto fields = AOT::PropertyWalk::fieldsInKeyOrder(&object);
+        if (auto reservation = fields ? reservationFor(*fields) : std::nullopt)
+            return writeListedFieldsOfMember(cursor, object, *fields, *reservation);
+    }
+    publishLength(cursor);
+    appendLockedObject(object);
+    cursor = cursorAtEnd();
+    return !haveFailure();
+}
+
+template<typename CharType, BufferMode bufferMode>
 template<HasGap hasGap>
 NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendListedFields(JSObject& object, std::span<const AOT::FieldAsProperty> fields)
 {
@@ -3869,8 +4082,10 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendListedFields(JSOb
 
 // An array's elements are mostly objects with the same Structure and key order, so what is known about one element holds for the next.
 template<typename CharType, BufferMode bufferMode>
+template<bool locksElements>
 NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendElementsInCompiledProgram(std::span<const WriteBarrier<Unknown>> elements)
 {
+    RELEASE_ASSERT(locksElements == threadsEnabled());
     unsigned length = elements.size();
     if constexpr (growsBuffer) {
         if (std::bit_cast<uint8_t*>(currentStackPointer()) < m_stackLimit) [[unlikely]] {
@@ -3880,7 +4095,7 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendElementsInCompile
         }
     }
 
-    const JSObject* known = nullptr;
+    KeysOfCompiledObject known;
     std::span<const AOT::FieldAsProperty> fields;
     unsigned reservation = 0;
     bool fieldsArePlain = false;
@@ -3888,9 +4103,9 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendElementsInCompile
     bool writesElementsBySlot = std::same_as<CharType, Latin1Character>;
     for (unsigned i = 0; i < length; ++i) {
         if constexpr (std::same_as<CharType, Latin1Character>) {
-            if (known && writesElementsBySlot) {
-                ElementsWrittenBySlot written = fieldsArePlain ? writeElementsBySlot<true>(cursor.next, cursor.limit, elements.data(), i, length, *known, fields, reservation)
-                    : writeElementsBySlot<false>(cursor.next, cursor.limit, elements.data(), i, length, *known, fields, reservation);
+            if (known.structure && writesElementsBySlot) {
+                ElementsWrittenBySlot written = fieldsArePlain ? writeElementsBySlot<true, locksElements>(cursor.next, cursor.limit, elements.data(), i, length, known, fields, reservation)
+                    : writeElementsBySlot<false, locksElements>(cursor.next, cursor.limit, elements.data(), i, length, known, fields, reservation);
                 cursor.next = written.next;
                 i = written.firstElementNotWritten;
                 writesElementsBySlot = !written.stoppedAtField;
@@ -3903,8 +4118,10 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendElementsInCompile
             recordFailure("!canGetIndexQuickly"_s);
             return;
         }
-        if (known && element.isCell() && element.asCell()->type() == CompiledObjectType && AOT::PropertyWalk::haveSameFieldsInKeyOrder(known, asObject(element.asCell()))) [[likely]] {
-            if constexpr (growsBuffer) {
+        const bool isLocked = locksElements && element.isCell() && element.asCell()->type() == CompiledObjectType;
+        SharedCellLocker threadLocker { isLocked ? AOT::cellToLock(element) : nullptr };
+        if (known.structure && element.isCell() && known.areThoseOf(*element.asCell())) [[likely]] {
+            if constexpr (growsBuffer && !locksElements) {
                 if (std::bit_cast<uint8_t*>(currentStackPointer()) < m_stackLimit) [[unlikely]] {
                     if (!hasStackSpaceAtWatchedLevel(element, currentStackPointer()))
                         return;
@@ -3912,7 +4129,10 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendElementsInCompile
             }
             // The previous element's reservation has space for the comma.
             *cursor.next++ = ',';
-            if (!writeListedFields<HasGap::No>(cursor, *asObject(element.asCell()), fields, reservation)) [[unlikely]]
+            if constexpr (locksElements) {
+                if (!writeListedFieldsOfMember(cursor, *asObject(element.asCell()), fields, reservation)) [[unlikely]]
+                    return;
+            } else if (!writeListedFields<HasGap::No>(cursor, *asObject(element.asCell()), fields, reservation)) [[unlikely]]
                 return;
             continue;
         }
@@ -3922,18 +4142,21 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendElementsInCompile
         if (i)
             *cursor.next++ = ',';
         publishLength(cursor);
-        append<HasGap::No>(element.isUndefined() ? jsNull() : element);
+        if (isLocked)
+            appendLockedObject(*asObject(element));
+        else
+            append<HasGap::No>(element.isUndefined() ? jsNull() : element);
         if (haveFailure()) [[unlikely]]
             return;
         cursor = cursorAtEnd();
         if (!reserve(cursor, 1)) [[unlikely]]
             return;
 
-        known = nullptr;
+        known = { };
         if (element.isCell() && element.asCell()->type() == CompiledObjectType && isCompiledStructureKnown(*asObject(element.asCell()))) {
             if (auto listed = AOT::PropertyWalk::fieldsInKeyOrder(asObject(element.asCell()))) {
                 if (auto size = reservationFor(*listed)) {
-                    known = asObject(element.asCell());
+                    known = KeysOfCompiledObject::of(*asObject(element.asCell()));
                     fields = *listed;
                     reservation = *size;
                     if constexpr (std::same_as<CharType, Latin1Character>)
@@ -4062,6 +4285,9 @@ static String stringifyAfterFirstFastCaseFailed(JSGlobalObject& globalObject, JS
 static NEVER_INLINE void checkAgainstGeneralStringifier(JSGlobalObject& globalObject, JSValue value, JSValue replacer, JSValue space, const String& written)
 {
     VM& vm = globalObject.vm();
+    // Another thread may have changed the value since it was written.
+    if (vm.group() && vm.group()->hasThreads())
+        return;
     DeferTerminationForAWhile deferTermination(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     AOT::countEvent(vm, AOT::RuntimeCounterID::FastPathResultsVerified);
@@ -4194,7 +4420,7 @@ private:
     const JSONRanges* m_sourceRanges;
 };
 
-enum WalkerState { StateUnknown, ArrayStartState, ArrayStartVisitMember, ArrayEndVisitMember, 
+enum JSONWalkerState { StateUnknown, ArrayStartState, ArrayStartVisitMember, ArrayEndVisitMember, 
                                  ObjectStartState, ObjectStartVisitMember, ObjectEndVisitMember };
 NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
 {
@@ -4207,8 +4433,8 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
     Vector<const JSONRanges::Entry*, 16> entryStack;
     Vector<unsigned, 16, UnsafeVectorOverflow> arrayLengthStack;
     
-    Vector<WalkerState, 16, UnsafeVectorOverflow> stateStack;
-    WalkerState state = StateUnknown;
+    Vector<JSONWalkerState, 16, UnsafeVectorOverflow> stateStack;
+    JSONWalkerState state = StateUnknown;
     JSValue inValue = unfiltered;
     const JSONRanges::Entry* inValueRange = m_sourceRanges ? &m_sourceRanges->root() : nullptr;
     const JSONRanges::Entry* outValueRange = m_sourceRanges ? &m_sourceRanges->root() : nullptr;
@@ -4219,7 +4445,7 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
             arrayStartState:
             case ArrayStartState: {
                 ASSERT(inValue.isObject());
-                ASSERT(isArray(m_globalObject, inValue));
+                ASSERT(inValue.inherits<ProxyObject>() || isArray(m_globalObject, inValue)); // Another thread can revoke a proxy.
                 EXCEPTION_ASSERT(!scope.exception());
 
                 if (markedStack.size() >= maximumSideStackRecursion) [[unlikely]]
@@ -4260,9 +4486,8 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
                     break;
                 }
 
-                if (isJSArray(array) && array->canGetIndexQuickly(index))
-                    inValue = array->getIndexQuickly(index);
-                else {
+                inValue = isJSArray(array) ? array->tryGetIndexQuickly(index) : JSValue();
+                if (!inValue) {
                     inValue = array->get(m_globalObject, index);
                     RETURN_IF_EXCEPTION(scope, { });
                 }
@@ -4376,6 +4601,7 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
                 if (filteredValue.isUndefined())
                     JSCell::deleteProperty(object, m_globalObject, prop);
                 else {
+                    CellLocker threadLocker { object };
                     unsigned attributes;
                     PropertyOffset offset = object->getDirectOffset(vm, prop, attributes);
                     // The reviver was handed this holder and may have made its properties immutable, or laid it above other objects: only the checked path may write then.

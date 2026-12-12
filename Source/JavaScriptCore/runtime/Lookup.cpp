@@ -49,8 +49,14 @@ void reifyStaticAccessor(VM& vm, const HashTableValue& value, JSObject& thisObje
     thisObject.putDirectNonIndexAccessor(vm, propertyName, accessor, attributesForStructure(value.attributes()));
 }
 
+bool staticPropertyIsPending(VM& vm, JSObject& object, PropertyName propertyName)
+{
+    return !object.staticPropertiesReified() && !isValidOffset(object.getDirectOffset(vm, propertyName));
+}
+
 bool setUpStaticFunctionSlot(VM& vm, const ClassInfo* classInfo, const HashTableValue* entry, JSObject* thisObject, PropertyName propertyName, PropertySlot& slot)
 {
+    CellLocker threadLocker { thisObject };
     ASSERT(thisObject->realm());
     ASSERT(entry->attributes() & PropertyAttribute::BuiltinOrFunctionOrAccessorOrLazyProperty);
     unsigned attributes;
@@ -102,6 +108,8 @@ bool setUpStaticFunctionSlot(VM& vm, const ClassInfo* classInfo, const HashTable
 
         offset = thisObject->getDirectOffset(vm, propertyName, attributes);
         if (!isValidOffset(offset)) {
+            if (threadsEnabled() && thisObject->staticPropertiesReified())
+                return false;
             dataLog("Static hashtable initialiation for ", propertyName, " did not produce a property.\n");
             RELEASE_ASSERT_NOT_REACHED();
         }
@@ -111,6 +119,10 @@ bool setUpStaticFunctionSlot(VM& vm, const ClassInfo* classInfo, const HashTable
             AOT::RuntimeHooks::didCreateStaticProperty(thisObject, propertyName.uid(), thisObject->getDirect(offset));
 #endif
     }
+
+    // Another thread may have defined the property first, and as another kind than the table says.
+    if (threadsEnabled()) [[unlikely]]
+        return JSObject::getOwnPropertySlot(thisObject, thisObject->realm(), propertyName, slot);
 
     if (isAccessor)
         slot.setCacheableGetterSlot(thisObject, attributes, uncheckedDowncast<GetterSetter>(thisObject->getDirect(offset)), offset);

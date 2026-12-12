@@ -105,12 +105,13 @@ bool promiseSpeciesWatchpointIsValid(VM& vm, JSPromise* thisObject)
 
     ASSERT(globalObject->promiseSpeciesWatchpointSet().state() != ClearWatchpoint);
     auto* promisePrototype = globalObject->promisePrototype();
-    if (promisePrototype != structure->storedPrototype(thisObject))
+    if (promisePrototype != structure->storedPrototype(thisObject) || isRestrictedToThread(thisObject))
         return false;
 
     if (!thisObject->hasCustomProperties())
         return true;
 
+    SharedCellLocker threadLocker { thisObject };
     return thisObject->getDirectOffset(vm, vm.propertyNames->constructor) == invalidOffset;
 }
 

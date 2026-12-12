@@ -27,6 +27,7 @@
 #include "CompleteSubspace.h"
 
 #include "AllocatorInlines.h"
+#include "Collector.h"
 #include "JSCellInlines.h"
 #include "LocalAllocatorInlines.h"
 #include "MarkedBlockCage.h"
@@ -263,6 +264,8 @@ void* CompleteSubspace::reallocatePreciseAllocationNonVirtual(VM& vm, HeapCell* 
     m_space.m_preciseAllocations[oldIndexInSpace] = allocation;
     vm.heap.didAllocate(difference);
     m_space.m_capacity += difference;
+    if (vm.heap.collector().pacer() && !m_space.isMarking() && allocation->isMarked())
+        vm.heap.didGrowOldCell(difference);
 
     m_preciseAllocations.append(allocation);
 

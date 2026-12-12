@@ -26,6 +26,7 @@
 #include "GlobalObjectMethodTable.h"
 #include "ImmutablePropertyNames.h"
 #include "JSCInlines.h"
+#include "JSGenericTypedArrayViewInlines.h"
 #include "JSIteratorHelperPrototype.h"
 #include "JSIteratorPrototype.h"
 #include "Lookup.h"
@@ -424,6 +425,9 @@ static ALWAYS_INLINE void visitInstanceStructuresOfEngine(JSGlobalObject* realm,
     AOT_VISIT_INSTANCE_STRUCTURE(IteratorHelper, realm->iteratorHelperStructure())
     AOT_VISIT_INSTANCE_STRUCTURE(WrapForValidIterator, realm->wrapForValidIteratorStructure())
     AOT_VISIT_INSTANCE_STRUCTURE(AsyncFromSyncIterator, realm->asyncFromSyncIteratorStructure())
+    AOT_VISIT_INSTANCE_STRUCTURE(Lock, realm->threadClassStructure(ThreadClass::Lock))
+    AOT_VISIT_INSTANCE_STRUCTURE(Condition, realm->threadClassStructure(ThreadClass::Condition))
+    AOT_VISIT_INSTANCE_STRUCTURE(ThreadLocal, realm->threadClassStructure(ThreadClass::ThreadLocal))
 #undef AOT_VISIT_INSTANCE_STRUCTURE
 }
 
@@ -832,6 +836,7 @@ static JSObject* objectAt(JSObject* holder, PropertyOffset offset)
 
 JSObject* findExistingObject(JSObject* holder, UniquedStringImpl* key)
 {
+    SharedCellLocker threadLocker { holder };
     PropertyOffset offset = holder->structure()->getConcurrently(key);
     return isValidOffset(offset) ? objectAt(holder, offset) : nullptr;
 }
@@ -922,6 +927,7 @@ JSObject* ExistingBuiltins::findSymbolMember(const Builtin& builtin)
 
 void ExistingBuiltins::readTextMembers(BuiltinID holder, JSObject* object)
 {
+    SharedCellLocker threadLocker { object };
     object->structure()->forEachPropertyConcurrently([&](const PropertyTableEntry& entry) {
         BuiltinName name = m_table.textNameOf(entry.key());
         BuiltinID member = name ? m_table.findOwnMember(holder, name) : BuiltinID();
@@ -965,12 +971,12 @@ public:
 
     void willWrite(UniquedStringImpl* uid) const final
     {
-        if (m_vm.allowLazyMaterializationOfImmutablePropertiesCount || m_membersWrittenBefore.contains(uid))
+        if (vm().allowLazyMaterializationOfImmutablePropertiesCount || m_membersWrittenBefore.contains(uid))
             return;
         const BuiltinTable& table = BuiltinTable::singleton();
-        BuiltinName name = table.nameOf(m_vm, uid);
+        BuiltinName name = table.nameOf(vm(), uid);
         BuiltinID member = name ? table.findOwnMember(m_holder, name) : BuiltinID();
-        if (member && !refusalDependsOnWriter(uid))
+        if (member && !threadsEnabled() && !refusalDependsOnWriter(uid))
             m_membersWrittenBefore.add(uid);
         if (!m_writes)
             return;
@@ -985,7 +991,9 @@ public:
         if (m_membersWrittenBefore.contains(uid))
             return false;
         const BuiltinTable& table = BuiltinTable::singleton();
-        BuiltinName name = table.nameOf(m_vm, uid);
+        if (threadsEnabled() && table.closesIndexKeys(m_holder) && isNameTakenForElement(uid)) [[unlikely]]
+            return true;
+        BuiltinName name = table.nameOf(vm(), uid);
         if (table.at(m_holder).flags.contains(BuiltinFlag::IsLockedObject)) {
             if (!uid->isSymbol() || static_cast<SymbolImpl*>(uid)->isPrivate())
                 return false;
@@ -999,22 +1007,22 @@ public:
         return m_namesTakenForAbsent && !uid->isSymbol() && !m_openedTexts.contains(uid) && !(name && table.findOwnMember(m_holder, name)) && isTakenForAbsent(uid);
     }
 
-    bool refusesWrite(UniquedStringImpl* uid) const final { return !m_membersWrittenBefore.contains(uid) && (contains(uid) || (refusalDependsOnWriter(uid) && isWrittenByFileOfProduct(m_vm))); }
+    bool refusesWrite(UniquedStringImpl* uid) const final { return !m_membersWrittenBefore.contains(uid) && (contains(uid) || (refusalDependsOnWriter(uid) && isWrittenByFileOfProduct(vm()))); }
 
     bool refusalDependsOnWriter(UniquedStringImpl* uid) const final
     {
         if (!m_reflectThrows)
             return false;
         const BuiltinTable& table = BuiltinTable::singleton();
-        BuiltinName name = table.nameOf(m_vm, uid);
+        BuiltinName name = table.nameOf(vm(), uid);
         if (BuiltinID member = name ? table.findOwnMember(m_holder, name) : BuiltinID())
             return table.at(member).mutability == BuiltinMutability::AlwaysLocked && ProgramTables::isUnlocked(m_unlockedMembers, member.index());
         bool executableOpensWhatProgramSpells = table.canonicalID(m_holder) != Builtins::ObjectPrototype && table.at(m_holder).flags.containsAny({ BuiltinFlag::IsLockedObject, BuiltinFlag::IsClosedToOtherNames });
         return !executableOpensWhatProgramSpells && m_openedTexts.contains(uid);
     }
 
-    String storeErrorMessage(UniquedStringImpl* uid) const final { return assignmentToLockedBuiltinMessage(m_vm, m_holder, uid, lockedIn()); }
-    String deleteErrorMessage(UniquedStringImpl* uid) const final { return deletionFromLockedBuiltinMessage(m_vm, m_holder, uid, lockedIn()); }
+    String storeErrorMessage(UniquedStringImpl* uid) const final { return assignmentToLockedBuiltinMessage(vm(), m_holder, uid, lockedIn()); }
+    String deleteErrorMessage(UniquedStringImpl* uid) const final { return deletionFromLockedBuiltinMessage(vm(), m_holder, uid, lockedIn()); }
     bool throwsInSloppyMode() const final { return true; }
     bool throwsFromReflect() const final { return lockedIn() == LockedIn::TestRun; }
 
@@ -1024,7 +1032,8 @@ public:
     }
 
 private:
-    LockedIn lockedIn() const { return m_reflectThrows && !isWrittenByFileOfProduct(m_vm) ? LockedIn::TestRun : LockedIn::Executable; }
+    VM& vm() const { return vmOfCurrentThread(m_vm); }
+    LockedIn lockedIn() const { return m_reflectThrows && !isWrittenByFileOfProduct(vm()) ? LockedIn::TestRun : LockedIn::Executable; }
 
     static uint32_t numberOfName(UniquedStringImpl* uid)
     {

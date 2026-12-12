@@ -34,6 +34,7 @@
 #include "DirectEvalCodeCache.h"
 #include "ICStatusMap.h"
 #include "JSCell.h"
+#include "JSCellButterfly.h"
 #include "MetadataTable.h"
 #include "Operands.h"
 #include "Printer.h"
@@ -392,7 +393,18 @@ public:
     
     ScriptExecutable* ownerExecutable() const LIFETIME_BOUND { return m_ownerExecutable.get(); }
     
-    VM& vm() const { return *m_vm; }
+    VM& vm() const { return vmOfCurrentThread(*m_vm); }
+
+    // With useJSThreads an executable has the CodeBlock of the thread that got there first, and that has the copies of the others.
+    bool isRunBy(VM& vm) const { return m_vm == &vm; }
+    VM& vmThatRunsIt() const { return *m_vm; }
+    CodeBlock* copyForThread(unsigned index) const
+    {
+        JSCellButterfly* copies = m_rareData->m_copiesOfThreads.get();
+        return copies && index < copies->length() ? std::bit_cast<CodeBlock*>(JSValue::encode(copies->get(index))) : nullptr;
+    }
+    CodeBlock* createCopyForThread(VM&, JSScope*);
+    CodeBlock* originalOfCopy() const { return m_rareData ? m_rareData->m_originalOfCopy.get() : nullptr; }
 
     VirtualRegister thisRegister() const { return m_unlinkedCode->thisRegister(); }
 
@@ -891,6 +903,9 @@ public:
         Vector<HandlerInfo> m_exceptionHandlers;
 
         DirectEvalCodeCache m_directEvalCodeCache;
+
+        WriteBarrier<JSCellButterfly> m_copiesOfThreads;
+        WriteBarrier<CodeBlock> m_originalOfCopy;
     };
 
     void clearExceptionHandlers()
@@ -1120,6 +1135,7 @@ template <typename ExecutableType>
 void ScriptExecutable::prepareForExecution(VM& vm, JSFunction* function, JSScope* scope, CodeSpecializationKind kind, CodeBlock*& resultCodeBlock)
 {
     if (hasJITCodeFor(kind)) {
+        subscriptionFence();
         if constexpr (std::same_as<ExecutableType, EvalExecutable>)
             resultCodeBlock = uncheckedDowncast<ExecutableType>(this)->codeBlock();
         else if constexpr (std::same_as<ExecutableType, ProgramExecutable>)

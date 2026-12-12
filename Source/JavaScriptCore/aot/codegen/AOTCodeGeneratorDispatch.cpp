@@ -14,6 +14,7 @@
 #include "AOTArrayIntrinsicEmitter.h"
 #include "AOTBindingEmitter.h"
 #include "AOTBuiltinCallEmitter.h"
+#include "AOTBurstEmitter.h"
 #include "AOTCallEmitter.h"
 #include "AOTCastEmitter.h"
 #include "AOTClassEmitter.h"
@@ -40,6 +41,7 @@
 #include "AOTResolvedCallEmitter.h"
 #include "AOTRuntimeIntrinsicEmitter.h"
 #include "AOTSavedFrameEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTSlotAccessEmitter.h"
 #include "AOTStringBuilderEmitter.h"
 #include "AOTStringBuilderPartEmitter.h"
@@ -87,6 +89,61 @@ const CodeGenerator::TerminatorDispatchers& CodeGenerator::terminatorDispatchers
         };
     }(std::make_index_sequence<numberOfEnumerators<TerminatorKind>>());
     return dispatchers;
+}
+
+const CodeGenerator::OperationDispatchers& CodeGenerator::operationDispatchersWithThreads()
+{
+    static constexpr OperationDispatchers dispatchers = [] {
+        OperationDispatchers result { };
+        result.fill([](CodeGenerator& generator, const ValueContext& value) {
+            unsigned first = generator.m_proc.numberOfOperations();
+            if (value->hasSharedMark())
+                generator.dispatchShared(value);
+            else
+                operationDispatchers()[static_cast<size_t>(value.opcode())](generator, value);
+            SharedElementEmitter(generator).checkSlotIsLoadedOnce(value, first);
+            SharedElementEmitter(generator).checkSlotStaysFilled(value);
+            SharedElementEmitter(generator).checkHeaderIsNotTrustedAlone(value, first);
+        });
+        return result;
+    }();
+    return dispatchers;
+}
+
+const CodeGenerator::TerminatorDispatchers& CodeGenerator::terminatorDispatchersWithThreads()
+{
+    static constexpr TerminatorDispatchers dispatchers = [] {
+        TerminatorDispatchers result { };
+        result.fill([](CodeGenerator& generator, const TerminatorContext& terminator) {
+            if (terminator->isShared())
+                return generator.dispatchShared(terminator);
+            terminatorDispatchers()[static_cast<size_t>(terminator.kind())](generator, terminator);
+        });
+        return result;
+    }();
+    return dispatchers;
+}
+
+void CodeGenerator::dispatchShared(const ValueContext& value)
+{
+    if (const Bursts::Part* part = BurstEmitter::partOf(code(), value.id()))
+        return BurstEmitter(*this).generateAccess(value, *part);
+    if (!SharedElementEmitter(*this).testInFrontOfSlotRead(value.id()))
+        forgetLoadsAtSharedOperation();
+    unsigned first = m_proc.numberOfOperations();
+    if (SharedElementEmitter::opcodes.contains(value.opcode()))
+        SharedElementEmitter(*this).generate(value);
+    else
+        operationDispatchers()[static_cast<size_t>(value.opcode())](*this, value);
+    SharedElementEmitter(*this).checkLoads(value, first);
+}
+
+void CodeGenerator::dispatchShared(const TerminatorContext& terminator)
+{
+    forgetLoadsAtSharedOperation();
+    unsigned first = m_proc.numberOfOperations();
+    terminatorDispatchers()[static_cast<size_t>(terminator.kind())](*this, terminator);
+    SharedElementEmitter(*this).checkLoads(terminator, first);
 }
 
 } } } // namespace JSC::AOT::Typed

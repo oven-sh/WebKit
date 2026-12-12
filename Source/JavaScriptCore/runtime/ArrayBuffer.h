@@ -37,6 +37,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "WeakImpl.h"
 #include <wtf/CagedPtr.h>
 #include <wtf/CheckedArithmetic.h>
+#include <wtf/ScopedLambda.h>
 #include <wtf/SharedTask.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/SwiftBridging.h>
@@ -290,6 +291,8 @@ public:
     JS_EXPORT_PRIVATE static Ref<ArrayBuffer> createFromBytes(std::span<const uint8_t> data, ArrayBufferDestructorFunction&&);
     // For bytes that other code goes on reading or writing until the destructor runs. (createFromBytes may move them, and run the destructor at once.)
     JS_EXPORT_PRIVATE static Ref<ArrayBuffer> createFromBytesInPlace(std::span<const uint8_t> data, ArrayBufferDestructorFunction&&);
+    // For the vector of a FastTypedArray, which stays where it is because other threads may be storing to it.
+    static Ref<ArrayBuffer> createAroundVectorInHeap(VM&, std::span<const uint8_t>);
     JS_EXPORT_PRIVATE static Ref<ArrayBuffer> createShared(Ref<SharedArrayBufferContents>&&, bool forceFixedLengthIfWasm = true);
     // Given a VM (whose lock the caller holds), a buffer that can grow and finds no room collects and tries once more. Only with BUSE(HARDENED_MALLOC).
     JS_EXPORT_PRIVATE static RefPtr<ArrayBuffer> tryCreate(size_t numElements, unsigned elementByteSize, std::optional<size_t> maxByteLength = std::nullopt, ArrayBufferContents::InitializationPolicy = ArrayBufferContents::InitializationPolicy::ZeroInitialize, VM* = nullptr);
@@ -337,6 +340,12 @@ public:
     // When a resizable buffer is associated with a non-shared Wasm memory, this function is called by the memory's growthSuccessCallback.
     void refreshAfterWasmMemoryGrow();
 
+    bool dataIsInHeap() const { return m_dataIsInHeap; }
+
+    // Accesses to the data take no lock. So transferTo(), detach() and resize() stop the other threads, and whatever else
+    // changes where the data is or how long it is does so with this. One of them may have detached the buffer by then.
+    static void whileNoThreadAccessesData(VM&, const ScopedLambda<void()>&);
+
     JS_EXPORT_PRIVATE bool transferTo(VM&, ArrayBufferContents&);
     JS_EXPORT_PRIVATE bool shareWith(ArrayBufferContents&);
 
@@ -368,6 +377,10 @@ private:
     NODELETE static inline size_t clampValue(double x, size_t left, size_t right);
 
     void notifyDetaching(VM&);
+    template<typename Function> auto changeData(VM&, NOESCAPE const Function&);
+    bool transferToImpl(VM&, ArrayBufferContents&);
+    std::expected<int64_t, GrowFailReason> resizeImpl(VM&, size_t newByteLength);
+    bool isPinned() const { return m_pinCount.value() & ~s_lockedFlag; }
 
     ArrayBufferContents m_contents;
     InlineWatchpointSet m_detachingWatchpointSet { IsWatched };
@@ -377,6 +390,7 @@ private:
     static constexpr unsigned s_lockedFlag = INT32_MIN;
     Checked<unsigned> m_pinCount { 0 };
     bool m_isWasmMemory { false };
+    bool m_dataIsInHeap { false };
 } DERIVED_CLASS_SWIFT_SHARED_REFERENCE(.ref, .deref);
 
 void* ArrayBuffer::data() LIFETIME_BOUND
@@ -422,11 +436,13 @@ size_t ArrayBuffer::gcSizeEstimateInBytes() const
 
 void ArrayBuffer::pin()
 {
+    SharedStateLocker locker { threadLock() };
     m_pinCount++;
 }
 
 void ArrayBuffer::unpin()
 {
+    SharedStateLocker locker { threadLock() };
     unsigned old = m_pinCount;
     m_pinCount--;
     m_pinCount |= (old & s_lockedFlag);
@@ -439,6 +455,7 @@ bool ArrayBuffer::isDetachable() const
 
 void ArrayBuffer::pinAndLock()
 {
+    SharedStateLocker locker { threadLock() };
     m_pinCount |= s_lockedFlag;
 }
 

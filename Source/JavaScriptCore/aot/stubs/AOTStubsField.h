@@ -232,12 +232,20 @@ void branchUnlessTypeAccepts(StubAssembler&, const TypeTestRegisters&, JumpList&
 void storeField(StubAssembler&, const FieldStoreRegisters&, FieldStoreEnd, FieldTypeTest, JumpList* stored, FieldStoreExits&, const ScopedLambda<void(GPRReg classOfSlot)>* rememberStore = nullptr);
 void appendFieldToKeyOrder(StubAssembler&, const KeyOrderRegisters&, JumpList& hasNoTransition, std::optional<FieldOfLayout> known = std::nullopt);
 void listCreatedField(StubAssembler&, const KeyOrderRegisters&, JumpList& hasNoTransition, std::optional<FieldOfLayout> known = std::nullopt);
+// Into `words`, and leaves the object as it is: a shared one gets the value before its order word lists it, and that cannot be taken back.
+void loadOrderWordAfterCreation(StubAssembler&, const KeyOrderRegisters&, GPRReg spare, CCallHelpers::JumpList& isUnknown);
 enum class CreationChecksChain : bool { No, Yes };
 void listCreatedFieldAndReturn(StubAssembler&, const KeyOrderRegisters&, GPRReg value, std::optional<FieldOfLayout> known = std::nullopt, CreationChecksChain = CreationChecksChain::No);
 void loadOrderAfterRememberedCreation(StubAssembler&, const KeyOrderRegisters&, JumpList& isNotRemembered);
 enum class FirstExtension : bool { IsLeftToStub, IsAllocatedInLine };
 void createGranuleOfField(StubAssembler&, const FieldStoreRegisters&, const WaysToFieldInExtension&, FirstExtension = FirstExtension::IsLeftToStub);
 void allocateFirstExtensionWithOneGranule(StubAssembler&, GPRReg object, GPRReg granuleBit, GPRReg extensionAndGranule, GPRReg scratch, GPRReg secondScratch, Label hasGranule, JumpList& isLeftToStub);
+// Other threads read an extension without the lock, so it is replaced by a copy. Runs no barrier, and gives up where one is needed.
+void addGranuleToLockedObject(StubAssembler&, GPRReg object, GPRReg slotData, GPRReg scratch, JumpList& cannot);
+// The same for TryPutSharedSlotOrAdd, whose caller runs the barrier. The upper half of the key has the granules of the stores that follow. Clobbers T9 to T14.
+void addGranulesOfSharedStore(StubAssembler&, GPRReg object, GPRReg slotKey, GPRReg extension, JumpList& cannot);
+// In the slot key that TryPutSharedSlotOrAdd is given: the value is undefined, and the field may exist without storage.
+inline constexpr uint32_t sharedStoreNeedsNoStorage = 1u << bitsPerSlotKey;
 PreludeExit emitPrivateDefinePrelude(StubAssembler&);
 PreludeExit emitPrivateHasPrelude(StubAssembler&);
 PreludeExit emitPrivateSetPrelude(StubAssembler&);

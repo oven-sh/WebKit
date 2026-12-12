@@ -27,10 +27,13 @@ namespace JSC {
 
 class JSArray;
 class JSMap;
+class JSRopeString;
 class JSSet;
 
 namespace AOT {
 
+class StripedTable;
+struct Instance;
 struct State;
 struct TableInImage;
 
@@ -53,6 +56,7 @@ public:
         Live,
         Replaced,
         Cleared,
+        Striped, // It passes for a table in the image, and a StripedTable has the entries. It will be Replaced.
     };
 
     enum class SlotKind : uint8_t {
@@ -167,7 +171,12 @@ public:
     static JSSet* tryCreateSetOfNumbers(JSGlobalObject*, JSArray*);
     static JSSet* tryCreateSetOfIdentities(JSGlobalObject*, std::span<const WriteBarrier<Unknown>> values);
     static JSMap* tryCreateMapOfStringKeys(JSGlobalObject*, JSArray* pairs);
+    static JSMap* tryCreateMapOfStringKeys(JSGlobalObject*, std::span<const EncodedJSValue> keysAndValues);
     static CompactTable* tableOf(JSObject* owner);
+    // If the tag of the owner allows it. The value is empty for a key that is absent.
+    static std::optional<JSValue> tryFindSubstringWithoutLock(Instance&, JSObject* owner, const JSRopeString&);
+    static std::optional<JSValue> tryFindRopeOfPartsWithoutLock(Instance&, JSObject* owner, JSRopeString&);
+    static bool tryClearWithoutLock(Instance&, JSObject* owner);
     static bool tryClearInPlace(JSObject* owner);
     static CompactTable* createInImage(VM&, State&, const TableInImage&);
     static JSSet* createSetInImage(JSGlobalObject*, State&, const TableInImage&);
@@ -181,6 +190,21 @@ public:
         return *at<JSCell*>(offsetOfUsed());
     }
     bool isLive() const { return m_status == Status::Live; }
+
+    std::atomic<StripedTable*>& placeOfStripes() const { return *at<std::atomic<StripedTable*>>(offsetOfIndex() + maxCapacityWithTags); }
+    // Needs no lock.
+    ALWAYS_INLINE StripedTable* stripes() const
+    {
+        auto isStriped = [&] { return at<std::atomic<Status>>(offsetOfStatus())->load(std::memory_order_acquire) == Status::Striped; };
+        if (!isStriped())
+            return nullptr;
+        StripedTable* stripes = placeOfStripes().load(std::memory_order_acquire);
+        return isStriped() ? stripes : nullptr;
+    }
+    void becomeStriped(VM&, JSObject* owner, StripedTable*);
+    uint32_t* entriesDeletedFromStripes() const { return at<uint32_t>(offsetOfIndex() + 2 * sizeof(void*)); }
+    void replaceStripes(VM&, JSObject* owner, CompactTable*, uint32_t numberDeleted);
+
     bool isInImage() const
     {
         RELEASE_ASSERT(isLive());
@@ -361,6 +385,7 @@ public:
         return found ? Lookup { QuickLookup::Found, *found } : Lookup { QuickLookup::Absent, 0 };
     }
 
+    JSValue tryGetValueUnder(StringView) const;
     template<typename CharacterType> int64_t placeOfValueUnder(std::span<const CharacterType>) const;
 
     static constexpr uint32_t probeStartFor(unsigned indexBits, unsigned hash)
@@ -491,6 +516,7 @@ public:
     static void clear(JSGlobalObject*, JSObject* owner);
     static CompactStorage::Position next(VM&, JSCell* storage, uint32_t entry);
     static CompactStorage::Position nextBehindDeletedEntry(VM&, JSCell* storage, uint32_t entry);
+    static CompactStorage::Position nextInSuccessor(VM&, JSCell* storage, uint32_t entry);
     enum class KeysCopied : uint8_t { None, Values, Int32s };
     static KeysCopied tryCopyKeys(JSCell* storage, std::span<EncodedJSValue> copies);
     template<typename Functor>
@@ -504,7 +530,7 @@ public:
         }
         uint32_t used = table->m_used;
         if (entry < used)
-            table->m_keysShiftAndFlags |= wasWalked;
+            table->didWalk();
         if (table->isInImage()) {
             for (; entry < used; ++entry)
                 functor(wantsKeys ? table->keyAt(entry) : table->valueAt(entry));
@@ -588,6 +614,8 @@ public:
     bool tryAddCellToWideKeys(VM&, JSValue key, JSValue);
 
 private:
+    friend class StripedTable;
+
     CompactTable(VM& vm, Structure* structure)
         : Base(vm, structure)
     {
@@ -647,11 +675,18 @@ private:
     template<SlotKind kind> void fillLargeTableIndex(uint8_t* index, unsigned indexBits, uint32_t count);
     uint32_t copyAliveEntriesTo(CompactTable&) const;
     template<SlotKind> uint32_t fillWithHashedStrings(uintptr_t cageBase, std::span<const WriteBarrier<Unknown>>);
-    template<SlotKind> uint32_t fillWithPairsOfHashedStrings(uintptr_t cageBase, std::span<const WriteBarrier<Unknown>>);
+    template<SlotKind, typename Pair> uint32_t fillWithPairsOfHashedStrings(uintptr_t cageBase, std::span<const Pair>);
+    template<typename Pair> static JSMap* tryCreateMapOfPairs(JSGlobalObject*, std::span<const Pair>);
     template<SlotKind> uint32_t fillWithNumbers(std::span<const EncodedJSValue>);
     template<SlotKind> uint32_t fillWithIdentities(uintptr_t cageBase, std::span<const WriteBarrier<Unknown>>);
     void append(VM&, JSValue key, unsigned hash, JSValue value);
     void resolveSubstringKey(JSRopeString*) const;
+    // Readers that share the collection's lock all set the same bit, and nothing else changes the byte meanwhile.
+    void didWalk()
+    {
+        if (!(m_keysShiftAndFlags & wasWalked))
+            m_keysShiftAndFlags |= wasWalked;
+    }
     template<SlotKind> ALWAYS_INLINE bool addNumber(VM&, JSValue normalizedNumber, JSValue);
     CompactTable* tryCopyWithWidths(JSGlobalObject*, Width key, Width value, std::optional<uint32_t> capacity = std::nullopt) const;
     std::optional<unsigned> hashIfAbsent(JSValue normalizedKey) const;
@@ -661,6 +696,8 @@ private:
     void giveBackPagesBehind(size_t offset);
     static void shrink(JSGlobalObject*, JSObject* owner);
     void skipObsoleteSuccessors();
+    bool canBeEmptiedInPlace() const { return !(m_keysShiftAndFlags & wasWalked) && m_capacity <= maxCapacityEmptiedByClear; }
+    void clearCountsAndIndex();
     void removeAllEntries();
     bool tryCompactInPlace(VM&, JSObject* owner);
 
@@ -725,6 +762,8 @@ ALWAYS_INLINE void CompactTable::visitFields(CompactTable* table, Visitor& visit
         table->skipObsoleteSuccessors();
         if (JSCell* next = table->successor())
             visitor.appendUnbarriered(next);
+        else
+            visitor.appendUnbarriered(std::bit_cast<JSCell*>(table->stripes()));
         return;
     }
     if (table->isInImage())

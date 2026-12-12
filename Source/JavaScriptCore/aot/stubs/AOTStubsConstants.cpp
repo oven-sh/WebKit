@@ -16,6 +16,7 @@
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
 #include "AOTStubsGlobalBindings.h"
+#include "CellLockAssembler.h"
 #include "JSGlobalObject.h"
 #include "JSString.h"
 #include "RememberedSlot.h"
@@ -110,12 +111,21 @@ static void lockUnlessLocked(StubAssembler& jit, Address lock, GPRReg scratch, J
     const OwnedScratchRegister ownedScratch(jit);
     const GPRReg one = ownedScratch;
     RELEASE_ASSERT(noOverlap(lock.base, scratch, one));
-    Label again = jit.label();
-    jit.loadLinkAcq32(lock, scratch);
-    isLocked.append(jit.branchTest32(CCallHelpers::NonZero, scratch));
-    jit.move(TrustedImm32(1), one);
-    jit.storeCond32(one, lock, scratch);
-    jit.branchTest32(CCallHelpers::NonZero, scratch).linkTo(again, &jit);
+    auto emitLoop = [&] {
+        Label again = jit.label();
+        jit.loadLinkAcq32(lock, scratch);
+        isLocked.append(jit.branchTest32(CCallHelpers::NonZero, scratch));
+        jit.move(TrustedImm32(1), one);
+        jit.storeCond32(one, lock, scratch);
+        jit.branchTest32(CCallHelpers::NonZero, scratch).linkTo(again, &jit);
+    };
+    if (!jit.options().usesThreads)
+        return emitLoop();
+    Ordering::withLSEOrElse(jit, scratch, [&] {
+        jit.move(TrustedImm32(1), one);
+        jit.atomicXchg32(one, lock, scratch);
+        isLocked.append(jit.branchTest32(CCallHelpers::NonZero, scratch));
+    }, emitLoop);
 #endif
 }
 
@@ -377,7 +387,8 @@ static void returnStringConstant(StubAssembler& jit)
     jit.returnToCaller();
 
     isNotCreated.link(&jit);
-    if (!jit.options().useWideReferences) {
+    // Constants are told apart by their cells, so two threads must not each make one.
+    if (!jit.options().useWideReferences && !jit.options().usesThreads) {
         JumpList cannot;
         jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.stringConstants)), address);
         jit.load32(BaseIndex(address, index, CCallHelpers::TimesFour), result);
@@ -630,8 +641,12 @@ void loadValueAtLocationOfGlobalBinding(StubAssembler& jit, bool seesScriptBindi
         jit.load32(Address(global, JSGlobalObject::globalLexicalBindingEpochOffset()), result);
         cannot.append(jit.branch32(CCallHelpers::NotEqual, result, Address(record, OBJECT_OFFSETOF(GlobalBinding, lexicalBindingEpoch))));
     }
+    if (jit.options().usesThreads)
+        Ordering::fenceLoads(jit);
     jit.load64(Address(record, OBJECT_OFFSETOF(GlobalBinding, location)), record);
     Jump isAddress = jit.branch64(CCallHelpers::GreaterThanOrEqual, record, TrustedImm32(0));
+    if (jit.options().usesThreads)
+        Ordering::fenceLoads(jit);
     jit.loadPtr(Address(global, JSObject::butterflyOffset()), global);
     jit.add64(global, record);
     isAddress.link(&jit);
@@ -690,6 +705,14 @@ void generateSetGlobalBinding(StubAssembler& jit)
     RELEASE_ASSERT(noOverlap(value, number, record, word, global, instanceGPR));
     JumpList callsOperation;
 
+    // Another thread may be moving the properties to more storage.
+    const bool takesLock = jit.options().usesThreads;
+    JumpList isLocked;
+    if (takesLock) {
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), global);
+        isLocked = CellLockAssembler::tryLock(jit, global, word, record);
+    }
+
     static_assert(sizeof(GlobalBinding) == 3 * sizeof(uint64_t));
     jit.getEffectiveAddress(BaseIndex(number, number, CCallHelpers::TimesTwo), record);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.bindings.globalBindings)), word);
@@ -707,9 +730,15 @@ void generateSetGlobalBinding(StubAssembler& jit)
     jit.add64(word, record);
     isAddress.link(&jit);
     jit.store64(value, Address(record));
+    if (takesLock)
+        CellLockAssembler::unlockWithoutBits(jit, global, word);
     returnAfterStoring(jit, global, value);
 
     callsOperation.link(&jit);
+    if (takesLock) {
+        CellLockAssembler::unlockWithoutBits(jit, global, word);
+        isLocked.link(&jit);
+    }
     jit.callOperationAndReturn(operations[jit.key().form()], { .returns = OperationCall::Returns::Void, .saves = OperationCall::Saves::CallerSavedRegisters, .secondArgumentIn = number, .thirdArgumentIn = value });
 }
 

@@ -6725,6 +6725,12 @@ public:
         m_assembler.dmbISH();
     }
 
+    // Earlier loads come before later loads and stores. Unlike loadFence(), it does not wait for earlier stores.
+    void acquireFence()
+    {
+        m_assembler.dmbISHLD();
+    }
+
     void loadAcq8SignedExtendTo32(Address address, RegisterID dest)
     {
         loadAcq8(address, dest);
@@ -6883,6 +6889,16 @@ public:
     void storeCondRel64(RegisterID src, Address address, RegisterID result)
     {
         m_assembler.stlxr<64>(result, src, extractSimpleAddress(address));
+    }
+
+    void loadLinkAcqPair64(Address address, RegisterID first, RegisterID second)
+    {
+        m_assembler.ldaxp64(first, second, extractSimpleAddress(address));
+    }
+
+    void storeCondRelPair64(RegisterID first, RegisterID second, Address address, RegisterID result)
+    {
+        m_assembler.stlxp64(result, first, second, extractSimpleAddress(address));
     }
     
     template<typename AddressType>
@@ -7145,6 +7161,14 @@ public:
 
     static constexpr bool supportsLSE(CPUFeatureSet features) { return features.contains(CPUFeature::LSE); }
     ALWAYS_INLINE bool supportsLSE() const { return supportsLSE(policy().features); }
+
+    // For instructions that are reached only behind a test of the processor.
+    void assumingLSE(NOESCAPE const Invocable<void()> auto& emit)
+    {
+        const CPUFeatureSet features = std::exchange(m_policy.features, m_policy.features.with(CPUFeature::LSE));
+        emit();
+        m_policy.features = features;
+    }
 
     static constexpr bool supportsDoubleToInt32ConversionUsingJavaScriptSemantics(CPUFeatureSet features) { return features.contains(CPUFeature::JSCVT); }
     ALWAYS_INLINE bool supportsDoubleToInt32ConversionUsingJavaScriptSemantics() const { return supportsDoubleToInt32ConversionUsingJavaScriptSemantics(policy().features); }

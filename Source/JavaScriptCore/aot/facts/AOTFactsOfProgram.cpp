@@ -500,6 +500,7 @@ public:
     void noteStoredWhatIsNoInt32(LayoutID declarer, PropertyKeyID key) { m_fieldsStoredWhatIsNoInt32.add(declarer, key); }
     void noteCopiedByName(LayoutID declarer, PropertyKeyID key) { m_fieldsCopiedByName.add(declarer, key); }
     void noteStoredUntypedValue(LayoutID declarer, PropertyKeyID key) { m_fieldsStoredUntypedValues.add(declarer, key); }
+    void noteUncheckedStore(PropertyKeyID key) { m_fieldsStoredUntypedValues.addWord(FieldsOfNumbers::wordOfAnyDeclarer(key)); }
     void noteUsedInProduct(LayoutID declarer, PropertyKeyID key) { m_fieldsUsedInProducts.add(declarer, key); }
     void noteFilledByInitializer(LayoutID declarer, PropertyKeyID key)
     {
@@ -2282,6 +2283,11 @@ void BodyLookOfProgramFacts::noteWhatIsStoredUnder(ValueID receiver, LayoutID al
     ValueID behindCasts = key && stored ? m_index.stripCasts(stored) : ValueID();
     if (!behindCasts)
         return;
+    if (m_program.usesThreads && m_isOfProgram && receiver && declaredTypeOf(receiver) == TypeTable::anything) {
+        TypeID declared = declaredTypeOf(stored);
+        if (declared ? declared == TypeTable::anything : m_index.opcodeOf(behindCasts) == Opcode::ElemGet)
+            m_namesOfNumbers.noteUncheckedStore(key);
+    }
     if (m_index.isParameter(behindCasts)) {
         noteUntypedValueStoredUnder(receiver, key, behindCasts, declaredTypeOf(stored));
         return;
@@ -4301,7 +4307,9 @@ static bool exposesPrototypesInProgramFacts(const BuiltinTable& builtins, Builti
         if (canonical == builtins.canonicalID(handsOut))
             return true;
     }
-    return false;
+    if (builtins.isAbsentWithoutThreads(Builtins::Thread))
+        return false;
+    return canonical == Builtins::AtomicsLoad || canonical == Builtins::AtomicsExchange || canonical == Builtins::AtomicsCompareExchange;
 }
 
 void WritesOnBuiltinsInProgramFacts::take(const FindingOfProgramFacts& finding)
@@ -5319,6 +5327,8 @@ void BuilderOfProgramFacts::noteInstancesOfAnyClassMayReachFormatters()
 
 void BuilderOfProgramFacts::noteObjectsMayExist(BuiltinClassID builtinClass)
 {
+    if (BuiltinID prototype = m_builtins.at(builtinClass).prototype; prototype && m_builtins.isAbsentWithoutThreads(prototype))
+        return;
     if (!m_makesWhatLinkFollows)
         noteInstancesMayReachFormatters(builtinClass);
     BuiltinID constructor = m_builtins.at(builtinClass).constructor;
@@ -5838,7 +5848,7 @@ void BuilderOfProgramFacts::letGo(BuiltinID canonical, const Witness& witness)
 
 void BuilderOfProgramFacts::lookThrough(BuiltinID canonicalHolder)
 {
-    if (!m_isLookedThrough.quickSet(canonicalHolder.index()))
+    if (!m_builtins.isAbsentWithoutThreads(canonicalHolder) && !m_isLookedThrough.quickSet(canonicalHolder.index()))
         m_holdersToLookThrough.append(canonicalHolder);
 }
 
@@ -5854,6 +5864,8 @@ void BuilderOfProgramFacts::spreadBelow(BuiltinID canonicalHolder)
     }
     bool handsOutEvents = !m_eventsAreWithheld || standsInTextOfProgram(witness);
     for (BuiltinID member : m_builtins.membersOf(canonicalHolder)) {
+        if (m_builtins.isAbsentWithoutThreads(member))
+            continue;
         if (!handsOutEvents && m_rows.areEvents.quickGet(m_builtins.canonicalID(member).index()))
             continue;
         m_uses[member.index()].add(BuiltinUse::Escaped);
@@ -5942,7 +5954,7 @@ void BuilderOfProgramFacts::findMembersOffUnknownValues(BuiltinID canonicalHolde
     bool isOfClassThatRowsOfHostName = classOfHolder && m_classesThatRowsOfHostName.get(classOfHolder.index());
     for (BuiltinID member : m_builtins.membersOf(canonicalHolder)) {
         BuiltinName name = m_builtins.at(member).name;
-        if (!name)
+        if (!name || m_builtins.isAbsentWithoutThreads(member))
             continue;
         PropertyKeyID key = m_source.keyOf(name);
         bool isRead = key && m_namesRead.get(key.index());
@@ -5958,6 +5970,9 @@ void BuilderOfProgramFacts::findMembersOffUnknownValues(BuiltinID canonicalHolde
         if (!isNamed && !isValueRead)
             continue;
         BuiltinID canonical = m_builtins.canonicalID(member);
+        // Link counts a Thread as unseen once anything may ask it for its constructor or its prototype.
+        if (canonical == Builtins::Thread && classOfHolder == BuiltinClasses::Thread && !isInReach(canonicalHolder) && !isOutOfSight(canonicalHolder) && !m_inputs.linked.lookups.classesWithInstancesAtUnseen.get(classOfHolder.index()))
+            continue;
         if (m_rows.areEvents.quickGet(canonical.index()) && !(m_eventsAreWithheld ? key && m_namesSpelledByProgram.get(key.index()) : isNamedByCode))
             continue;
         m_uses[member.index()].add(BuiltinUse::Read);
@@ -8086,6 +8101,7 @@ void BuiltinsInReach::noteWrite(BuiltinID holder, PropertyKeyID key, bool onlyDe
 {
     const Program& program = m_inputs->program;
     holder = program.builtins().canonicalID(holder);
+    m_threadConstructorIsWritten |= holder == Builtins::Thread;
     if (onlyDeletes && (!key || findOwnMember(program, holder, key)) && !m_linked->lookups.holdersWhoseMembersAreDeleted.set(holder.index())) {
         m_wasToldSomethingNew = true;
         m_builder->noteDeletionOfMemberOf(holder);

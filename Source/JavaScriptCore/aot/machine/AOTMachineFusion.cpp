@@ -249,18 +249,32 @@ static ALWAYS_INLINE bool fusedLoadCanMoveBehind(const Operation* between)
     return patch->onlyKeepsChildrenAlive && patch->effects.writes.isEmpty();
 }
 
+// The earlier of two reads would find the later value.
+static NEVER_INLINE bool fusedLoadWouldPassLoadOfSameWord(const Operation* load, const Operation* reader)
+{
+    if (load->has(OperationFlag::ReadsImmutableHeap) || load->has(OperationFlag::ReadsElementOfView))
+        return false;
+    const Block* block = reader->owner();
+    for (unsigned index = load->indexInBlock() + 1; index < reader->indexInBlock(); ++index) {
+        if (fusionIsLoad(block->at(index)->opcode()) && block->procedure().heapTree().overlap(block->at(index)->heap(), load->heap()))
+            return true;
+    }
+    return false;
+}
+
 static ALWAYS_INLINE bool fusedLoadCanMoveTo(const Operation* load, const Operation* reader)
 {
     const Block* block = reader->owner();
     unsigned begin = load->indexInBlock() + 1;
     unsigned end = reader->indexInBlock();
-    if (end - begin > maxOperationsBetweenLoadAndUser)
+    // An extension is made where it is first needed, which is often well behind its load.
+    if (end - begin > (reader->opcode() == SExt32 ? 4 : 1) * maxOperationsBetweenLoadAndUser)
         return false;
     for (unsigned index = begin; index < end; ++index) {
         if (!fusedLoadCanMoveBehind(block->at(index)))
             return false;
     }
-    return true;
+    return !block->procedure().loadsMayRace() || !fusedLoadWouldPassLoadOfSameWord(load, reader);
 }
 
 static ALWAYS_INLINE bool fusionCanTestLoadInMemory(const Operation* tested, const Operation* load, const Operation* other)
@@ -1386,7 +1400,7 @@ static bool memoryUpdateFindsWordAsLoaded(const BackwardScan& scan, const Memory
 static NEVER_INLINE bool updateWordInMemory(BackwardScan& scan, ArenaVector<const Operation*>& storesBehindBranches, Operation* store)
 {
     MemoryUpdate update;
-    if (!parseMemoryUpdate(store, update))
+    if (!parseMemoryUpdate(store, update) || (scan.m_proc.loadsMayRace() && !update.load->has(OperationFlag::ReadsElementOfView)))
         return false;
 
     Operation* branch = nullptr;

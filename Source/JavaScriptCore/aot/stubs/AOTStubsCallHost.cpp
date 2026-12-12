@@ -16,7 +16,9 @@
 #include "AOTStubsCallLists.h"
 #include "AOTStubsCalls.h"
 #include "AOTStubsExceptions.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyKeys.h"
+#include "CellLockAssembler.h"
 #include "FunctionRareData.h"
 #include "InternalFunction.h"
 #include "JSCustomGetterFunction.h"
@@ -135,6 +137,7 @@ static void fetchFunctionLeftUnfetched(StubAssembler& jit, GPRReg scratch, unsig
 
 static void pushManyWithinCapacity(StubAssembler& jit, const CallRegisters& registers, std::variant<unsigned, GPRReg> count)
 {
+    const bool locks = jit.options().sharesArrays;
     static_assert(numberOfArgumentGPRs >= 2);
     constexpr int32_t offsetOfStackWordsAtEntry = static_cast<int32_t>(offsetOfStackWordsFromFrame) - static_cast<int32_t>(prologueStackPointerDelta());
     const GPRReg* countInRegister = std::get_if<GPRReg>(&count);
@@ -155,17 +158,21 @@ static void pushManyWithinCapacity(StubAssembler& jit, const CallRegisters& regi
     isLeftToHostFunction.append(jit.branchPtr(CCallHelpers::NotEqual, kind, Address(instanceGPR, AOT_INSTANCE_OFFSET(stubs.arrayPush))));
     isLeftToHostFunction.append(jit.branchIfNotCell(thisGPR));
     isLeftToHostFunction.append(jit.branchIfNotType(thisGPR, ArrayType));
-    jit.load8(Address(thisGPR, JSCell::indexingTypeAndMiscOffset()), kind);
+    JumpList doesNotFit;
+    if (locks)
+        isLeftToHostFunction.append(Ownership::tryEnterOrLock(jit, thisGPR, kind, length));
+    else
+        jit.load8(Address(thisGPR, JSCell::indexingTypeAndMiscOffset()), kind);
     jit.and32(TrustedImm32(IndexingShapeAndWritabilityMask), kind);
-    isLeftToHostFunction.append(jit.branch32(CCallHelpers::NotEqual, kind, TrustedImm32(ContiguousShape)));
-    isLeftToHostFunction.append(branchIfBarrierIsNeeded(jit, thisGPR, kind));
+    doesNotFit.append(jit.branch32(CCallHelpers::NotEqual, kind, TrustedImm32(ContiguousShape)));
+    doesNotFit.append(branchIfBarrierIsNeeded(jit, thisGPR, kind));
     jit.loadPtr(Address(thisGPR, JSObject::butterflyOffset()), butterfly);
     jit.load32(Address(butterfly, Butterfly::offsetOfPublicLength()), length);
     if (countInRegister)
         jit.add32(*countInRegister, length);
     else
         jit.add32(TrustedImm32(static_cast<int32_t>(numberOfRegisters)), length);
-    isLeftToHostFunction.append(jit.branch32(CCallHelpers::Above, length, Address(butterfly, Butterfly::offsetOfVectorLength())));
+    doesNotFit.append(jit.branch32(CCallHelpers::Above, length, Address(butterfly, Butterfly::offsetOfVectorLength())));
 
     const GPRReg destination = calleeGPR;
     if (countInRegister)
@@ -181,9 +188,16 @@ static void pushManyWithinCapacity(StubAssembler& jit, const CallRegisters& regi
         jit.addPtr(TrustedImm32(offsetOfStackWordsAtEntry), CCallHelpers::stackPointerRegister, source);
         emitCopyFromLastWord(jit, Address(source), Address(destination, static_cast<int32_t>(numberOfRegisters * sizeof(EncodedJSValue))), *countInRegister, argumentGPR(1));
     }
-    jit.store32(length, Address(butterfly, Butterfly::offsetOfPublicLength()));
+    if (locks) {
+        Ordering::storeRelease32(jit, length, Address(butterfly, Butterfly::offsetOfPublicLength()));
+        Ownership::leaveOrUnlock(jit, thisGPR, kind);
+    } else
+        jit.store32(length, Address(butterfly, Butterfly::offsetOfPublicLength()));
     boxInt32(jit, length, jit.result());
     jit.returnToCaller();
+    doesNotFit.link(&jit);
+    if (locks)
+        Ownership::leaveOrUnlock(jit, thisGPR, kind);
     isLeftToHostFunction.link(&jit);
 }
 

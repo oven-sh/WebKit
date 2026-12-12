@@ -1740,6 +1740,19 @@ macro performGetByIDHelper(opcodeStruct, modeMetadataName, valueProfileName, slo
 
 end
 
+# For the opcodes that LowLevelInterpreterThreads.asm does not replace.
+macro performGetByIDInAnyMode(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
+    if AOT and (X86_64 or ARM64)
+        loadBoolJSCOption(useJSThreads, t1)
+        btinz t1, .withThreads
+        performGetByIDHelper(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
+    .withThreads:
+        performGetByIDWithThreads(opcodeStruct, modeMetadataName, slowLabel, slowLabel, return)
+    else
+        performGetByIDHelper(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
+    end
+end
+
 llintOpWithMetadata(op_get_by_id, OpGetById, macro (size, get, dispatch, metadata, return)
     get(m_base, t0)
     loadConstantOrVariableCell(size, t0, t3, .opGetByIdSlow)
@@ -2870,6 +2883,21 @@ op(llint_throw_from_slow_path_trampoline, macro ()
     # the throw target is not necessarily interpreted code, we come to here.
     # This essentially emulates the JIT's throwing protocol.
     getVMFromCallFrame(t1, t2)
+    if WEBASSEMBLY and (X86_64 or ARM64)
+        # Compiled handlers find the VM through the frame, and this frame's callee can be in another thread's heap. As in
+        # AOT::jumpToGenericUnwindTarget(), they get the frame of a native callee whose instance has nothing but the VM.
+        loadBoolJSCOption(useJSThreads, t2)
+        btiz t2, .jumpToHandler
+        btpz VM::targetMachinePCAfterCatch[t1], .jumpToHandler
+        subp 4 * SlotSize, sp
+        move sp, cfr
+        storep t1, [cfr]
+        leap -JSWebAssemblyInstance::m_vm[cfr], t2
+        storep t2, CodeBlock[cfr]
+        move (constexpr JSValue::NativeCalleeTag), t2
+        storeq t2, Callee[cfr]
+    .jumpToHandler:
+    end
     if ARM64E
         loadp VM::targetMachinePCForThrow[t1], a0
         leap _g_config, a1
@@ -3408,7 +3436,7 @@ llintOpWithMetadata(op_instanceof, OpInstanceof, macro (size, get, dispatch, met
     macro getByID(fieldName, modeMetadata, valueProfile, slowPath, return)
         getAndLoadConstantOrVariable(fieldName, t0, t3)
         metadata(t2, t0)
-        performGetByIDHelper(OpInstanceof, modeMetadata, valueProfile, .getSlow, size, return)
+        performGetByIDInAnyMode(OpInstanceof, modeMetadata, valueProfile, .getSlow, size, return)
     
     .getSlow:
         callSlowPath(slowPath)
@@ -3503,7 +3531,7 @@ macro iteratorOpenGenericImpl(size, get, dispatch, metadata, opcodeStruct, opcod
     loadVariable(get, m_iterator, t3)
     btqnz t3, notCellMask, .iteratorOpenGenericGetNextSlow
     metadata(t2, t1)
-    performGetByIDHelper(opcodeStruct, m_modeMetadata, m_nextValueProfile, .iteratorOpenGenericGetNextSlow, size, storeNextAndDispatch)
+    performGetByIDInAnyMode(opcodeStruct, m_modeMetadata, m_nextValueProfile, .iteratorOpenGenericGetNextSlow, size, storeNextAndDispatch)
 
 .iteratorOpenGenericGetNextSlow:
     callSlowPath(getNextSlowPath)
@@ -3674,7 +3702,7 @@ llintOpWithMetadata(op_iterator_next, OpIteratorNext, macro (size, get, dispatch
     loadVariable(get, m_value, t3)
     btqnz t3, notCellMask, .getDoneSlow
     metadata(t2, t1)
-    performGetByIDHelper(OpIteratorNext, m_doneModeMetadata, m_doneValueProfile, .getDoneSlow, size, storeDoneAndJmpToGetValue)
+    performGetByIDInAnyMode(OpIteratorNext, m_doneModeMetadata, m_doneValueProfile, .getDoneSlow, size, storeDoneAndJmpToGetValue)
 
 .getDoneSlow:
     callSlowPath(_llint_slow_path_iterator_next_get_done)
@@ -3700,7 +3728,7 @@ llintOpWithMetadata(op_iterator_next, OpIteratorNext, macro (size, get, dispatch
     loadVariable(get, m_value, t3)
     # We don't need to check if the iterator result is a cell here since we will have thrown an error before.
     metadata(t2, t1)
-    performGetByIDHelper(OpIteratorNext, m_valueModeMetadata, m_valueValueProfile, .getValueSlow, size, storeValueAndDispatch)
+    performGetByIDInAnyMode(OpIteratorNext, m_valueModeMetadata, m_valueValueProfile, .getValueSlow, size, storeValueAndDispatch)
 
 .getValueSlow:
     callSlowPath(_llint_slow_path_iterator_next_get_value)

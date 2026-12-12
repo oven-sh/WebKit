@@ -726,6 +726,9 @@ Condition SlotEmitter::holdsDeclaredType(CellPointer cell, const PlacedSlot& slo
     if (slot.representation == SlotRepresentation::OptionalDouble) {
         static_assert(undefinedDouble < nullDouble && nullDouble < absentDouble && !(absentDouble >> 63));
         static_assert(std::bit_cast<uint64_t>(PNaN) < undefinedDouble && !(undefinedDouble & UINT32_MAX));
+        // The read has to share this load.
+        if (m_out.procedure().loadsMayRace())
+            return lessThan(Integer(m_out.bitCast(m_out.loadDouble(pointer), Machine::Int64)), integer(undefinedDouble));
         TypedPointer upperHalf = m_out.address(m_heaps.at(m_program, location), cell.value(), slot.offset + sizeof(uint32_t));
         return lessThan(Word32(m_out.load32(upperHalf)), static_cast<int32_t>(undefinedDouble >> 32));
     }
@@ -832,6 +835,19 @@ ScopeFork SlotEmitter::storeIntoFilledSlot(CellPointer cell, const PlacedSlot& s
     store(address, slot.representation, operand, storedType);
     keepOwnerOfExtensionAlive(cell);
     return fork;
+}
+
+void SlotEmitter::releaseToSlotInCell(CellPointer cell, const PlacedSlot& slot, const MemoryLocation& location, Operand operand, const Type& storedType)
+{
+    const SlotTraits& traits = traitsOf(slot.representation);
+    const bool isInGPR = traits.valueKind != SlotValueKind::Float && traits.valueKind != SlotValueKind::Double;
+    if (!isInGPR || traits.width < sizeof(uint32_t) || storeLooksAtType(slot.representation)) {
+        emitter<BarrierEmitter>().fenceStores();
+        return storeSlot(cell, slot, location, operand, nullptr, storedType);
+    }
+    RELEASE_ASSERT(operand.representation == Typed::representationOf(slot.representation));
+    const bool isCut = traits.width < sizeof(uint64_t) && operand.value->type() == Machine::Int64;
+    emitter<BarrierEmitter>().storeRelease(isCut ? m_out.castToInt32(operand.value) : operand.value, addressOf(cell, slot, location));
 }
 
 void SlotEmitter::storeIfExtensionHolds(CellPointer cell, const PlacedSlot& slot, const MemoryLocation& location, Operand operand, const PlacedSlot& extensionWord)

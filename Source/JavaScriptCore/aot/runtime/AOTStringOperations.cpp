@@ -938,7 +938,7 @@ const Latin1Character* tryWriteRope(const JSString* rope, Latin1Character* to, c
         }
         if (!current->isRope() || current->isSubstring() || numberOfPendingParts + 2 > maxPendingParts) [[unlikely]]
             return nullptr;
-        auto [first, second, third] = fibersOf(uncheckedDowncast<JSRopeString>(current));
+        auto [first, second, third] = uncheckedDowncast<JSRopeString>(current)->fibers();
         for (const JSString* part : { third, second }) {
             pendingParts[numberOfPendingParts] = part;
             numberOfPendingParts += !!part;
@@ -977,7 +977,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStringCodeUnitAt, size_t, (Instanc
             part = rope->substringBase();
             continue;
         }
-        for (const JSString* fiber : fibersOf(rope)) {
+        for (const JSString* fiber : rope->fibers()) {
             part = fiber;
             if (index < fiber->length())
                 break;
@@ -1462,8 +1462,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNarrowCharactersOfString, size_t, 
         std::span<Latin1Character> characters { byteCast<Latin1Character>(answer.characters.data()), length };
         if (string->isNonSubstringRope())
             resolveComparedRope(string);
-        if (!string->isRope())
-            memcpySpan(characters, string->tryGetValueImpl()->span8());
+        if (const StringImpl* flat = string->tryGetValueImpl(); flat && flat->is8Bit())
+            memcpySpan(characters, flat->span8());
         else
             string->resolveToBuffer(characters);
         return reinterpret_cast<size_t>(&answer);
@@ -1686,7 +1686,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTStringTrim, JSCell*, (Instance* instance, J
 static void keepTextInCellOfResolvedRope(VM& vm, JSString* string)
 {
     static_assert(sizeof(JSRopeString) == 32 && JSRopeString::offsetOfLength() == 16 && JSRopeString::offsetOfFiber2() == 24);
-    if (string->isRope() || vm.heap.mutatorShouldBeFenced())
+    // The collector, or another thread, may still be reading the fibers.
+    if (string->isRope() || vm.heap.mutatorShouldBeFenced() || threadsEnabled())
         return;
     const StringImpl* text = string->getValueImpl();
     if (!text->is8Bit() || !text->length() || text->length() > TextInCell::maxLength)
@@ -2483,7 +2484,7 @@ static_assert(StringKeyCache::maxCachedKeyLength >= StringKeyCache::minReadableB
 static ALWAYS_INLINE bool isRepeatedSubstringKey(JSString* rope)
 {
     uint8_t& word = *(std::bit_cast<uint8_t*>(rope) + JSString::offsetOfValue());
-    if (!(word & JSRopeString::isSubstringInPointer))
+    if (!(word & JSRopeString::isSubstringInPointer) || threadsEnabled())
         return false;
     if (word & UsesOfSubstringAsKey::two)
         return true;

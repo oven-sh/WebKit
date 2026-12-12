@@ -17,6 +17,7 @@
 #include "AOTLinkExceptions.h"
 #include "AOTLocalesPassedAtCalls.h"
 #include "AOTNameClass.h"
+#include "AOTRaceAssumptions.h"
 #include "AOTThreads.h"
 #include "AOTTypeRelations.h"
 #include "AOTUnionTaggedMakers.h"
@@ -1150,6 +1151,7 @@ private:
     bool rowsMayBeTakenAtTheirWord(BuiltinID);
     void describeWhatRowRefuses(const RowCall&, const BuiltinOverload&);
     bool someRowInFrontTakesAllThatRowTakes(const RowCall&, const BuiltinOverload&);
+    bool rowOfAtomicsNeverReturns(const RowCall&, const BuiltinOverload&);
     void applyOperandsBesideRefused(RowCall&, const BuiltinOverload&);
     Fit fitOf(const RowCall&, const BuiltinOverload&);
     BuiltinClassID classBelowPrototype(BuiltinID canonicalPrototype);
@@ -1189,6 +1191,7 @@ private:
     void addExportsThatHostKeepsIn(BuiltinName cell, Values&);
     Values whatLiesUnder(BuiltinName, const Values& holders);
     void applyAction(RowCall&, const BuiltinPropertyAction&);
+    bool tryExposeOnlyFieldOfAtomics(const RowCall&, const BuiltinPropertyAction&);
     bool noteWritesOf(RowCall&, const BuiltinPropertyAction&);
     bool appendSymbolsHeldAt(const Values&, Vector<PropertyKeyID>&);
     bool onlyWritesOnObject(RowCall&, const BuiltinPropertyAction&);
@@ -1200,6 +1203,8 @@ private:
     void tellWhatIterationCallsAbove(BuiltinClassID, bool followsWhatIsMade);
     void tellWhatIterationCalls(const LinkType& iterable);
     void addResult(RowCall&);
+    SiteID siteMadeByRowOfThread(const RowCall&);
+    bool applyRowThatJoinsThread(RowCall&);
 
     ValuesAtOperandInLinkCalls valuesAt(const RowCall&, BuiltinOperand);
     Values valuesHandedOn(RowCall&, BuiltinOperand);
@@ -3081,7 +3086,9 @@ void CallInLinkCalls::callMemberOfClass(const LinkType& instances)
         return ReceiverOfUnseenCode::UnseenObjectItself;
     };
     NameClass nameClass = m_flow.nameClassOf(m_call.key);
-    if (nameClass == NameClass::Proto || mayBeElementKey(nameClass) || m_builtins.at(builtinClass).isPrimitiveWrapper || !m_builtins.hasLockedPrototypeChain(builtinClass)) {
+    // Thread.prototype is not locked. findOnce() takes a member of it for constant until it is seen to be written.
+    bool chainIsFollowed = m_builtins.hasLockedPrototypeChain(builtinClass) || builtinClass == BuiltinClasses::Thread;
+    if (nameClass == NameClass::Proto || mayBeElementKey(nameClass) || m_builtins.at(builtinClass).isPrimitiveWrapper || !chainIsFollowed) {
         callUnseen(UnknownIs::InSight, letInstancesMeetUnseen());
         return;
     }
@@ -4252,12 +4259,17 @@ ValuesInLinkCalls CallInLinkCalls::callBuiltin(BuiltinID builtin, const Passed& 
         taken.resultIsUnknown = row.hasTypedResult();
         if (m_builtins.at(call.builtin).overloadCount > 1)
             m_flow.note(LinkFlow::Note::RowApplied, m_builtins.at(call.builtin).firstOverload.index() + static_cast<uint32_t>(&row - m_builtins.overloadsOf(call.builtin).data()), call.builtin.index());
+        std::optional<Values> resultOfOtherRows;
+        if (m_program.usesThreads && rowOfAtomicsNeverReturns(taken, row)) [[unlikely]]
+            resultOfOtherRows = taken.result;
         if (fit.mayBeInsideInSight) [[likely]]
             applyRow(taken);
         else {
             SetForScope rowFitsByEscapeAlone(m_rowFitsByEscapeAlone, true);
             applyRow(taken);
         }
+        if (resultOfOtherRows) [[unlikely]]
+            taken.result = WTF::move(*resultOfOtherRows);
         enterCodeBehindRow(taken);
         if (!fit.mayBeOutside)
             return WTF::move(taken.result);
@@ -4669,6 +4681,26 @@ bool CallInLinkCalls::someRowInFrontTakesAllThatRowTakes(const RowCall& call, co
     return false;
 }
 
+// The object of Atomics.add(next, "i", 1) escapes, so it may be a BigInt64Array. A result that may be a BigInt is no index, and
+// all that is in a list escapes when the list is read under it.
+bool CallInLinkCalls::rowOfAtomicsNeverReturns(const RowCall& call, const BuiltinOverload& row)
+{
+    if (call.passed.list || !m_builtins.isUnder(call.builtin, Builtins::Atomics))
+        return false;
+    return someRowInFrontTakesAllThatRowTakes(call, row) || std::ranges::any_of(row.parameters, [&](const BuiltinParameter& parameter) {
+        if (parameter.conversion != BuiltinConversion::ToBigInt)
+            return false;
+        bool isNumber = true;
+        forEachType(valuesAt(call, parameter.operand), [&](LinkType type, const Source*) {
+            isNumber &= !(type.primitives & ~LinkType::closed(Primitive::Number));
+            type.primitives = 0;
+            type.escapeOnlyPrimitives = 0;
+            isNumber &= type.isNever();
+        });
+        return isNumber;
+    });
+}
+
 void CallInLinkCalls::applyOperandsBesideRefused(RowCall& call, const BuiltinOverload& row)
 {
     auto mayRunCode = [&](const BuiltinParameter& parameter) {
@@ -5016,6 +5048,43 @@ ALWAYS_INLINE void CallInLinkCalls::addFit(const LinkType& type, const Source* s
     }
 }
 
+// The rows of Thread allow for Thread.current, a second way to the object. Until LinkFlow::letThreadsBeHandedOut() there is none: a Thread is
+// a site like any other, and its value is what its function returns.
+static bool startsThreadForLinkCalls(const BuiltinOverload& row)
+{
+    return row.builtin == Builtins::Thread && row.mode == BuiltinCallMode::Construct;
+}
+
+SiteID CallInLinkCalls::siteMadeByRowOfThread(const RowCall& call)
+{
+    const BuiltinTypePart& part = m_builtins.at(call.row->result.type).parts[0];
+    return siteOf(part, part.builtinClass, call.builtin, false);
+}
+
+bool CallInLinkCalls::applyRowThatJoinsThread(RowCall& call)
+{
+    if (call.builtin != Builtins::ThreadPrototypeJoin && call.builtin != Builtins::ThreadPrototypeAsyncJoin)
+        return false;
+    Values returned;
+    forEachType(valuesAt(call, BuiltinOperand::receiver()), [&](const LinkType& thread, const Source* source) {
+        if (thread.classes != LinkType::Classes::None)
+            add(returned, m_flow.contentsOf(thread, ContentsSlot::Value), beyond(source));
+        if (thread.objects != LinkType::Objects::None || thread.functions != LinkType::Functions::None || thread.hasUnknownObjects || thread.builtin)
+            add(returned, LinkType::anything());
+    });
+    if (call.builtin == Builtins::ThreadPrototypeJoin) {
+        add(call.result, returned);
+        return true;
+    }
+    SiteID promise = siteMadeByRowOfThread(call);
+    for (BuiltinSlotID id : m_builtins.at(BuiltinClassID(BuiltinClasses::Promise)).slots) {
+        SlotOfContents slot = m_flow.slotOf(id);
+        storeInContents(promise, slot, isValueOfPromise(BuiltinClasses::Promise, slot) ? returned : valuesOfType(call, m_builtins.at(id).holds));
+    }
+    add(call.result, m_flow.typeOf(promise));
+    return true;
+}
+
 void CallInLinkCalls::applyRow(RowCall& call)
 {
     const BuiltinOverload& row = *call.row;
@@ -5025,9 +5094,11 @@ void CallInLinkCalls::applyRow(RowCall& call)
         m_flow.note(LinkFlow::Note::BuiltinCalled, call.builtin.index(), LinkFlow::byRowThatMayRunCode);
     if (row.effects.capability == BuiltinCapability::JS && !row.flags.contains(BuiltinOverloadFlag::RunsOnlyOperandCode))
         throwAnything();
-    else if (row.throws())
+    else if (row.throws() || (m_program.usesThreads && m_builtins.hostGuardsOperandsOf(row)))
         throwError();
 
+    if (applyRowThatJoinsThread(call))
+        return;
     if (row.receiver)
         applyParameter(call, *row.receiver);
     for (const BuiltinParameter& parameter : row.parameters) {
@@ -5046,7 +5117,10 @@ void CallInLinkCalls::applyRow(RowCall& call)
     if (passed.list && !m_builtins.parameterFor(row, BuiltinOperand::argument(BuiltinOperand::maxArgumentIndex)))
         escape(*passed.list);
 
-    addResult(call);
+    if (startsThreadForLinkCalls(row))
+        add(call.result, m_flow.typeOf(siteMadeByRowOfThread(call)));
+    else
+        addResult(call);
     for (const BuiltinTransfer& transfer : row.flow.transfers) {
         if (isTakenApart(call, transfer.from.operand))
             continue;
@@ -5097,7 +5171,15 @@ void CallInLinkCalls::applyParameter(RowCall& call, const BuiltinParameter& para
         });
     }
     bool movesElements = uses.contains(OperandUse::MovesElements);
-    bool mayMakeHoles = uses.containsAny(usesThatMayMakeHolesForLinkCalls) || (uses.containsAny({ OperandUse::MovesElements, OperandUse::WritesContents }) && conversionsMayRunCode(call));
+    // A built-in that is written in JavaScript holds no lock, so the list can get shorter between two of its stores.
+    auto mayMeetOtherThreads = [&] {
+        if (!m_program.usesThreads || !call.row || call.row->code.implementation.kind != BuiltinImplementationKind::Compiled)
+            return false;
+        bool isCalledAtSite = !m_shared && !call.isCalledByBuiltin && !m_call.isMadeByProtocol && !m_call.isMadeByHost;
+        // The library is often Shared as a whole, and this is not worth another Link.
+        return !isCalledAtSite || isLibraryCode(m_program, m_program.at(m_caller)) || !assumeNoRace(m_program, m_caller, { m_call.site });
+    };
+    bool mayMakeHoles = uses.containsAny(usesThatMayMakeHolesForLinkCalls) || (uses.containsAny({ OperandUse::MovesElements, OperandUse::WritesContents }) && (conversionsMayRunCode(call) || mayMeetOtherThreads()));
     if (movesElements || mayMakeHoles) {
         forEachType(values, [&](const LinkType& type, const Source*) {
             if (type.classes != LinkType::Classes::Site || type.builtinClass != BuiltinClasses::Array || m_flow.hasEscaped(type.site))
@@ -5273,7 +5355,10 @@ void CallInLinkCalls::applyCallback(RowCall& call, const BuiltinCallback& callba
         add(call.result, answers);
         break;
     case BuiltinCallbackResultUse::Escapes:
-        escape(answers);
+        if (call.row && startsThreadForLinkCalls(*call.row))
+            storeInContents(siteMadeByRowOfThread(call), ContentsSlot::Value, answers);
+        else
+            escape(answers);
         break;
     case BuiltinCallbackResultUse::Converted: {
         Questions conversion;
@@ -6052,13 +6137,43 @@ void CallInLinkCalls::applyAction(RowCall& call, const BuiltinPropertyAction& ac
 
     if (!reads && onlyWritesOnObject(call, action))
         escapeAllButBuiltins(valuesAt(call, action.object), action.kind == BuiltinPropertyActionKind::StoresByKey || action.kind == BuiltinPropertyActionKind::AssignsFrom, knowsThatLinkIsLeftAlone);
-    else
+    else if (!reads || !tryExposeOnlyFieldOfAtomics(call, action))
         escape(valuesAt(call, action.object));
     if (reads) {
         tellWhatReadFinds(call, action);
         storeAt(call, action.value, valuesOf(LinkType::anything()));
     } else
         escape(valuesAtPlace(call, action.value));
+}
+
+// Atomics read one own data property, run no getter, and but for waitAsync() do not keep the object. The scan has recorded their store.
+bool CallInLinkCalls::tryExposeOnlyFieldOfAtomics(const RowCall& call, const BuiltinPropertyAction& action)
+{
+    if (!call.isSeenByScan || !call.row->flags.contains(BuiltinOverloadFlag::NeedsThreads) || !m_builtins.isUnder(call.builtin, Builtins::Atomics) || call.builtin == Builtins::AtomicsWaitAsync)
+        return false;
+    PropertyKeyID key = action.key.kind == BuiltinKeyKind::Operand ? keyWrittenAs(call, *action.key.operand).value_or(PropertyKeyID()) : PropertyKeyID();
+    if (!key)
+        return false;
+    auto tryExposeField = [&](LayoutID id) {
+        const Layout& layout = m_program.at(id);
+        bool isPlain = (layout.kind == LayoutKind::Record || layout.kind == LayoutKind::Instance) && !layout.namespaceOf;
+        std::optional<FieldReference> field = isPlain ? findField(m_program, id, key) : std::nullopt;
+        if (!field || fieldAt(m_program, *field).form)
+            return false;
+        Values held;
+        held.sources.append(Source { m_flow.field(*field), notObservedForLinkCalls, { } });
+        escape(held);
+        // Also for a load, since only a boxed slot is accessed in line.
+        m_flow.arrive(m_flow.field(*field), LinkType::anything());
+        return true;
+    };
+    forEachType(valuesAt(call, action.object), [&](const LinkType& type, const Source*) {
+        bool hasOnlyObjects = type.functions == LinkType::Functions::None && type.classes == LinkType::Classes::None && !type.builtin && !type.hasUnknownObjects && !type.holdsLostBuiltins;
+        bool staysIn = hasOnlyObjects && (type.objects == LinkType::Objects::Layout ? tryExposeField(type.layout) : type.objects == LinkType::Objects::Set && std::ranges::all_of(m_flow.layoutsOfSet(type), tryExposeField));
+        if (!staysIn)
+            escape(type, nullptr);
+    });
+    return true;
 }
 
 bool CallInLinkCalls::noteWritesOf(RowCall& call, const BuiltinPropertyAction& action)
@@ -6380,14 +6495,16 @@ void CallInLinkCalls::tellKeysBecomeTextsAmong(const Values& objects)
 
 void CallInLinkCalls::tellWhatReadFinds(const RowCall& call, const BuiltinPropertyAction& action)
 {
+    // Atomics reads own data properties. What it only compares or computes with does not come out.
+    bool isOfAtomics = call.row->flags.contains(BuiltinOverloadFlag::NeedsThreads);
     const BuiltinParameter* read = m_builtins.parameterFor(*call.row, action.object);
-    bool readsThroughPrototypes = !read || read->protocols.contains(Protocol::PrototypeChain);
+    bool readsThroughPrototypes = !isOfAtomics && (!read || read->protocols.contains(Protocol::PrototypeChain));
     Values objects = valuesAt(call, action.object);
     bool findsSomething = readsThroughPrototypes;
     forEachType(objects, [&](const LinkType& type, const Source*) {
         findsSomething |= type.hasUnknownObjects || type.holdsLostBuiltins;
     });
-    if (!findsSomething) {
+    if (!findsSomething || (isOfAtomics && action.value.kind == BuiltinPlaceKind::NativeMemory)) {
         if (action.key.kind == BuiltinKeyKind::Operand && !keyWrittenAs(call, *action.key.operand))
             tellKeysBecomeTextsAmong(objects);
         return;

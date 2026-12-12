@@ -1038,7 +1038,7 @@ private:
 static ALWAYS_INLINE void showRunOf(const ReturnAddressTrace& trace, ShownFrameFilter filter, unsigned numberToOmit, const auto& emit)
 {
     const Image& image = *Image::current();
-    CallSiteCache& cache = *trace.instance->vm->aotState().callSiteCache;
+    CallSiteCache& cache = *instanceOfCurrentThread(*trace.instance).vm->aotState().callSiteCache;
     uintptr_t codeStart = imageCodeStart();
     auto didShow = [](TraceFrame&, const LogicalFrame&) { };
     ShownFrameLister lister(image, cache.inlineFrames(), filter, numberToOmit, didShow, emit);
@@ -1418,6 +1418,7 @@ static ALWAYS_INLINE SuspendedAsyncFunction describeSuspendedAsyncFunction(Saved
 {
     if (saved->kind() != CoroutineKind::AsyncFunction)
         return { };
+    SharedCellLocker locker { saved };
     switch (saved->continuation()) {
     case SavedFrame::Continuation::None:
         return { saved, nullptr, nullptr };
@@ -1535,8 +1536,8 @@ Vector<JSPromise*, 4> promisesSettledBy(JSCell* coroutine)
             promises.append(promise);
         else if (JSPromise* own = asyncFunctionPromise(current))
             promises.append(own);
-        else if (auto* saved = tryGetSavedFrame(current); saved && saved->waiter())
-            work.append(saved->waiter());
+        else if (SavedFrame* waiter = findSuspendedAsyncFunction(current).waiter)
+            work.append(waiter);
     }
     return promises;
 }
@@ -1581,6 +1582,7 @@ JSCell* appendDirectAsyncCallers(VM& vm, JSCell*, WTF::Vector<StackFrame>& resul
             // The elements of a combinator share its promise. The caller keeps the list of the promises it has followed.
             if (current.coroutine->continuation() == SavedFrame::Continuation::CombinatorElement)
                 return current.coroutine;
+            SharedCellLocker locker { current.promise };
             uint16_t flags = current.promise->flags();
             bool isAwaitedByCompiledCode = (flags & mask) == isAwaitedWith(InternalMicrotask::CompiledAsyncFunctionResume) || (flags & mask) == isAwaitedWith(InternalMicrotask::CompiledModuleBodyResume);
             if (!isAwaitedByCompiledCode || results.size() >= maxStackSize) {
@@ -1588,6 +1590,7 @@ JSCell* appendDirectAsyncCallers(VM& vm, JSCell*, WTF::Vector<StackFrame>& resul
                 return hasNoAwaiters ? nullptr : current.coroutine;
             }
             JSValue context = current.promise->inlineReactionContext();
+            locker.unlockEarly();
             if (!context || !context.isCell())
                 return current.coroutine;
             caller = findSuspendedAsyncFunction(context.asCell());

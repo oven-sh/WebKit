@@ -24,6 +24,7 @@
 #include "config.h"
 #include <wtf/text/AtomStringImpl.h>
 
+#include <wtf/ScopedLambda.h>
 #include <wtf/Threading.h>
 #include <wtf/text/ASCIIFastPath.h>
 #include <wtf/text/AtomStringTable.h>
@@ -106,8 +107,137 @@ static NEVER_INLINE AtomStringImpl* findAtomBeforeAdding(AtomStringTable::ReadOn
 }
 #endif
 
+// The lookups in a table that threads share.
+class SharedAtoms {
+public:
+    static bool isShared(AtomStringTable& table) { return !!table.m_shared; }
+    static ALWAYS_INLINE bool isInUse() { return StringImpl::threadsShareReferences() && currentTableIsShared(); }
+
+    static NEVER_INLINE RefPtr<AtomStringImpl> find(StringView text, unsigned hash)
+    {
+        return findOrAdd(currentTable(), text, hash, []() -> StringImpl* {
+            return nullptr;
+        });
+    }
+
+    template<typename HashTranslator, typename T>
+    static NEVER_INLINE Ref<AtomStringImpl> add(const T& value)
+    {
+        unsigned hash = HashTranslator::hash(value);
+        return findOrAdd(currentTable(), HashTranslator::text(value), hash, [&] {
+            AtomStringTable::StringEntry entry;
+            HashTranslator::translate(&entry, value, hash);
+            return entry.get();
+        }).releaseNonNull();
+    }
+
+    static NEVER_INLINE Ref<AtomStringImpl> add(StringImpl& string) { return add(currentTable(), string); }
+    static NEVER_INLINE Ref<AtomStringImpl> add(AtomStringTable& table, StringImpl& string)
+    {
+        return findOrAdd(table, string, string.hash(), [&] {
+            // The atom outlives its users, which may have lent it its characters, and any thread frees it.
+            if (string.isStatic() ? string.isAtom() : string.ownsCharacters() && string.trySetIsAtom())
+                return &Ref { string }.leakRef();
+            auto create = [&](auto characters) {
+                return string.isStatic() ? StringImpl::createWithoutCopying(characters) : StringImpl::create(characters);
+            };
+            Ref atom = string.is8Bit() ? create(string.span8()) : create(string.span16());
+            atom->hash();
+            atom->setIsAtom(true);
+            if (string.isStatic())
+                table.holdAtomOfStaticString(atom);
+            return &atom.leakRef();
+        }).releaseNonNull();
+    }
+
+private:
+    using Shard = AtomStringTable::Shard;
+    using Shared = AtomStringTable::Shared;
+    // Returns a new atom with a reference for the caller, or null. It is called under the lock.
+    using CreateAtom = ScopedLambda<StringImpl*()>;
+
+    template<typename CharacterType>
+    struct Key {
+        static unsigned hash(const Key& key) { return key.hashOfCharacters; }
+        static bool equal(const AtomStringTable::StringEntry& string, const Key& key) { return WTF::equal(string.get(), key.characters); }
+
+        std::span<const CharacterType> characters;
+        unsigned hashOfCharacters;
+    };
+
+    static AtomStringTable& currentTable() { return *Thread::currentSingleton().atomStringTable(); }
+    static NEVER_INLINE bool currentTableIsShared() { return isShared(currentTable()); }
+
+    static RefPtr<AtomStringImpl> findOrAdd(AtomStringTable& table, StringView text, unsigned hash, const CreateAtom& create)
+    {
+        if (text.is8Bit())
+            return findOrAdd(*table.m_shared, text.span8(), hash, create);
+        return findOrAdd(*table.m_shared, text.span16(), hash, create);
+    }
+
+    template<typename CharacterType>
+    static NEVER_INLINE RefPtr<AtomStringImpl> findOrAdd(Shared& shared, std::span<const CharacterType> characters, unsigned hash, const CreateAtom& create)
+    {
+        for (unsigned way = 0; way < 2; ++way) {
+            SUPPRESS_UNCOUNTED_LOCAL StringImpl* atom = shared.immortalAtoms[(hash ^ way) % shared.immortalAtoms.size()].load(std::memory_order_acquire);
+            if (atom && atom->existingHash() == hash && equal(atom, characters))
+                return uncheckedDowncast<AtomStringImpl>(atom);
+        }
+
+        Vector<Ref<StringImpl>> unused;
+        Shard& shard = shared.shardFor(hash);
+        Locker locker { shard.lock };
+        auto iterator = shard.table.find<Key<CharacterType>>(Key<CharacterType> { characters, hash });
+        SUPPRESS_UNCOUNTED_LOCAL StringImpl* existing = iterator != shard.table.end() ? iterator->get() : nullptr;
+#if USE(BUN_JSC_ADDITIONS)
+        if (!existing)
+            existing = lookUpReadOnlyAtom(characters, hash);
+#endif
+        if (existing) {
+            didFind(shared, shard, *existing, hash);
+            return uncheckedDowncast<AtomStringImpl>(existing);
+        }
+
+        RefPtr atom = adoptRef(uncheckedDowncast<AtomStringImpl>(create()));
+        if (!atom)
+            return nullptr;
+        atom->ref();
+        shard.table.add(atom.get());
+
+        if (shared.isUsedInParallel.load(std::memory_order_relaxed))
+            atom->tryMakeImmortal(s_budgetForNewAtoms);
+
+        size_t size = AtomStringTable::approximateSizeOf(*atom);
+        if (size > AtomStringTable::minimumBytesBetweenRemovals)
+            shared.bytesOfNewLargeAtoms.fetch_add(size, std::memory_order_relaxed);
+        shard.bytesUntilRemoval -= size;
+        if (shard.bytesUntilRemoval < 0)
+            unused = shard.takeUnusedAtoms();
+        return atom;
+    }
+
+    static void didFind(Shared& shared, Shard& shard, StringImpl& atom, unsigned hash)
+    {
+        constexpr unsigned samplingPeriod = 13;
+        if (++shard.numberOfHits < samplingPeriod)
+            return;
+        shard.numberOfHits = 0;
+        if (!atom.isImmortal()) {
+            bool isFrequent = std::exchange(shard.lastSampledAtom, &atom) == &atom;
+            if (!isFrequent || !shared.isUsedInParallel.load(std::memory_order_relaxed) || !atom.tryMakeImmortal(s_budgetForFrequentAtoms))
+                return;
+        }
+        size_t index = hash % shared.immortalAtoms.size();
+        if (StringImpl* displaced = shared.immortalAtoms[index].exchange(&atom, std::memory_order_acq_rel); displaced && displaced != &atom)
+            shared.immortalAtoms[index ^ 1].store(displaced, std::memory_order_release);
+    }
+
+    static inline constinit std::atomic<int> s_budgetForNewAtoms { 32 * 1024 };
+    static inline constinit std::atomic<int> s_budgetForFrequentAtoms { 32 * 1024 };
+};
+
 template<typename T, typename HashTranslator>
-static inline Ref<AtomStringImpl> addToStringTable(AtomStringTableLocker&, StringTableImpl& atomStringTable, const T& value)
+static ALWAYS_INLINE Ref<AtomStringImpl> addToStringTable(AtomStringTableLocker&, StringTableImpl& atomStringTable, const T& value)
 {
 #if USE(BUN_JSC_ADDITIONS)
     if (auto lookUp = AtomStringTable::readOnlyAtomLookup()) [[unlikely]] {
@@ -126,8 +256,10 @@ static inline Ref<AtomStringImpl> addToStringTable(AtomStringTableLocker&, Strin
 }
 
 template<typename T, typename HashTranslator>
-static inline Ref<AtomStringImpl> addToStringTable(const T& value)
+static ALWAYS_INLINE Ref<AtomStringImpl> addToStringTable(const T& value)
 {
+    if (SharedAtoms::isInUse()) [[unlikely]]
+        return SharedAtoms::add<HashTranslator>(value);
     AtomStringTableLocker locker;
     return addToStringTable<T, HashTranslator>(locker, stringTable(), value);
 }
@@ -434,6 +566,8 @@ static Ref<AtomStringImpl> addStatic(AtomStringTableLocker& locker, AtomStringTa
 
 static inline Ref<AtomStringImpl> addStatic(const StringImpl& base)
 {
+    if (SharedAtoms::isInUse()) [[unlikely]]
+        return SharedAtoms::add(const_cast<StringImpl&>(base));
     AtomStringTableLocker locker;
     return addStatic(locker, *Thread::currentSingleton().atomStringTable(), base);
 }
@@ -450,6 +584,9 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(StringImpl& string)
     // Their length is zero, but they are not AtomStringImpl.
     if (!string.length())
         return *uncheckedDowncast<AtomStringImpl>(StringImpl::empty());
+
+    if (SharedAtoms::isInUse()) [[unlikely]]
+        return SharedAtoms::add(string);
 
     if (string.isStatic())
         return addStatic(string);
@@ -482,6 +619,9 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(Ref<StringImpl>&& string)
     // Their length is zero, but they are not AtomStringImpl.
     if (!string->length())
         return *uncheckedDowncast<AtomStringImpl>(StringImpl::empty());
+
+    if (SharedAtoms::isInUse()) [[unlikely]]
+        return SharedAtoms::add(string.get());
 
     if (string->isStatic())
         return addStatic(WTF::move(string));
@@ -516,6 +656,9 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(AtomStringTable& stringTable, St
     if (!string.length())
         return *uncheckedDowncast<AtomStringImpl>(StringImpl::empty());
 
+    if (SharedAtoms::isShared(stringTable)) [[unlikely]]
+        return SharedAtoms::add(stringTable, string);
+
     if (string.isStatic()) {
         AtomStringTableLocker locker;
         return addStatic(locker, stringTable, string);
@@ -547,6 +690,8 @@ Ref<AtomStringImpl> AtomStringImpl::addSlowCase(AtomStringTable& stringTable, St
 
 void AtomStringImpl::reserveCapacityForCurrentThread(unsigned additionalCount)
 {
+    if (SharedAtoms::isInUse()) [[unlikely]]
+        return;
     AtomStringTableLocker locker;
     auto& table = stringTable();
     table.reserveCapacity(table.size() + additionalCount);
@@ -570,6 +715,9 @@ void AtomStringImpl::remove(AtomStringImpl* string)
 
 RefPtr<AtomStringImpl> AtomStringImpl::lookUpSlowCase(StringImpl& string)
 {
+    if (SharedAtoms::isInUse() && string.length()) [[unlikely]]
+        return SharedAtoms::find(string, string.hash());
+
     ASSERT_WITH_MESSAGE(!string.isAtom(), "AtomStringImpl objects should return from the fast case.");
 
     if (!string.length())
@@ -599,6 +747,9 @@ RefPtr<AtomStringImpl> AtomStringImpl::add(std::span<const char8_t> characters)
 
 RefPtr<AtomStringImpl> AtomStringImpl::lookUp(std::span<const Latin1Character> characters)
 {
+    if (SharedAtoms::isInUse()) [[unlikely]]
+        return SharedAtoms::find(characters, Latin1Buffer { characters }.hash);
+
     AtomStringTableLocker locker;
     auto& table = stringTable();
 
@@ -615,6 +766,9 @@ RefPtr<AtomStringImpl> AtomStringImpl::lookUp(std::span<const Latin1Character> c
 
 RefPtr<AtomStringImpl> AtomStringImpl::lookUp(std::span<const char16_t> characters)
 {
+    if (SharedAtoms::isInUse()) [[unlikely]]
+        return SharedAtoms::find(characters, UTF16Buffer { characters }.hash);
+
     AtomStringTableLocker locker;
     auto& table = stringTable();
 
@@ -632,6 +786,9 @@ RefPtr<AtomStringImpl> AtomStringImpl::lookUp(std::span<const char16_t> characte
 #if ASSERT_ENABLED
 bool AtomStringImpl::isInAtomStringTable(StringImpl* string)
 {
+    if (SharedAtoms::isInUse())
+        return !!SharedAtoms::find(*string, string->hash());
+
     AtomStringTableLocker locker;
     if (stringTable().contains(string))
         return true;

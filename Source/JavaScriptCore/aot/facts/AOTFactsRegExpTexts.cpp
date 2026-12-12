@@ -2062,8 +2062,11 @@ JSValue RehearsalOfRegExpTexts::construct(JSValue callee, JSValue newTarget, std
         callee = original;
     if (JSObject* original = originalOf(newTarget))
         newTarget = original;
-    if (!isKnown(callee) || !callee.isCell() || m_functionsThatAskTheWorld.contains(callee.asCell()))
+    if (!isKnown(callee) || !callee.isCell() || m_functionsThatAskTheWorld.contains(callee.asCell())) {
+        if (m_program.usesThreads)
+            noteHandedToCodeThatNobodyKnows(arguments);
         return unknown();
+    }
     if (!isKnown(newTarget) || !newTarget.isObject())
         newTarget = callee;
     if (ClosureOfProgram closure = closureIn(callee); closure.function) {

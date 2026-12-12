@@ -20,6 +20,7 @@
 #include "AOTImage.h"
 #include "AOTInliningAcrossFiles.h"
 #include "AOTInstance.h"
+#include "AOTInstanceViews.h"
 #include "AOTObject.h"
 #include "AOTObjectModel.h"
 #include "AOTOperationArguments.h"
@@ -32,6 +33,7 @@
 #include "AOTRuntimeRecords.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTSchemaRuntimeOperations.h"
+#include "AOTSharedTables.h"
 #include "AOTSiteAnswersOfGetters.h"
 #include "AOTStaleAnswers.h"
 #include "AOTState.h"
@@ -48,6 +50,7 @@
 #include "RegExpObject.h"
 #include "SlotVisitorInlines.h"
 #include "StructureAlignedMemoryAllocator.h"
+#include "VMGroup.h"
 #include <array>
 #include <bit>
 #include <mutex>
@@ -135,14 +138,54 @@ static uint32_t numberOfBasesAtStart(uint32_t limitOfBases)
     return pagesOfTablesCanGrow ? std::min(RowDisplacementTable::initialNumberOfBases, limitOfBases) : limitOfBases;
 }
 
-StructureRows& StructureRows::singleton()
+static Lock s_structureRowsLock;
+static unsigned s_numberOfMappedStructureRows;
+
+static Vector<void*, 1>& spareWordsOfStructureRows()
 {
-    static StructureRows* rows;
-    static std::once_flag onceFlag;
-    std::call_once(onceFlag, [] {
-        rows = new StructureRows;
-    });
-    return *rows;
+    static NeverDestroyed<Vector<void*, 1>> words;
+    return words;
+}
+
+bool tryReserveStructureRows(unsigned numberOfVMs)
+{
+    Locker locker { s_structureRowsLock };
+    for (; s_numberOfMappedStructureRows < numberOfVMs; ++s_numberOfMappedStructureRows) {
+#if OS(WINDOWS)
+        void* words = StructureAlignedMemoryAllocator::reserveSideTable(StructureRowWords::granuleShift - StructureRowWords::wordShift);
+#else
+        size_t sizeOfWords = (g_jscConfig.sizeOfStructureHeap >> StructureRowWords::granuleShift) << StructureRowWords::wordShift;
+        void* words = tryReserveGuardedPages(sizeOfWords);
+#endif
+        if (!words)
+            return false;
+#if OS(LINUX)
+        while (madvise(words, sizeOfWords, MADV_NOHUGEPAGE) == -1 && errno == EAGAIN) { }
+#endif
+        spareWordsOfStructureRows().append(words);
+    }
+    return true;
+}
+
+#if BUSE(HARDENED_MALLOC)
+size_t sizeOfStructureRowsToReserve(unsigned numberOfVMs)
+{
+    Locker locker { s_structureRowsLock };
+    size_t sizeOfWords = (g_jscConfig.sizeOfStructureHeap >> StructureRowWords::granuleShift) << StructureRowWords::wordShift;
+    return numberOfVMs > s_numberOfMappedStructureRows ? (numberOfVMs - s_numberOfMappedStructureRows) * sizeOfWords : 0;
+}
+#endif
+
+// A structure has another row on each thread that uses it. VMs that share no structures can use the same words.
+StructureRows& StructureRows::of(VM& vm)
+{
+    static NeverDestroyed<Vector<std::unique_ptr<StructureRows>, 1>> rowsByIndexInGroup;
+    unsigned index = threadsEnabled() ? vm.groupMember()->index() : 0;
+    RELEASE_ASSERT(tryReserveStructureRows(index + 1));
+    Locker locker { s_structureRowsLock };
+    while (rowsByIndexInGroup->size() <= index)
+        rowsByIndexInGroup->append(std::unique_ptr<StructureRows>(new StructureRows));
+    return *rowsByIndexInGroup->at(index);
 }
 
 StructureRows::StructureRows()
@@ -151,15 +194,7 @@ StructureRows::StructureRows()
     size_t size = g_jscConfig.sizeOfStructureHeap;
     RELEASE_ASSERT(start && size);
     RELEASE_ASSERT((start & StructureID::structureIDMask) + (size - 1) <= StructureID::structureIDMask);
-#if OS(WINDOWS)
-    void* words = StructureAlignedMemoryAllocator::reserveSideTable(StructureRowWords::granuleShift - StructureRowWords::wordShift);
-#else
-    size_t sizeOfWords = (size >> StructureRowWords::granuleShift) << StructureRowWords::wordShift;
-    void* words = reserveGuardedPages(sizeOfWords);
-#endif
-#if OS(LINUX)
-    while (madvise(words, sizeOfWords, MADV_NOHUGEPAGE) == -1 && errno == EAGAIN) { }
-#endif
+    void* words = spareWordsOfStructureRows().takeLast();
     m_rowsForStructureIDZero = static_cast<uint32_t*>(words) - (static_cast<uint32_t>(start) >> StructureRowWords::granuleShift);
 }
 
@@ -173,7 +208,7 @@ size_t RowDisplacementTable::sizeOfPagesAtStart(uint64_t valueOfLimitOfBases)
 RowDisplacementTable::RowDisplacementTable(VM& vm, CacheRegistry& registry, const CustomAccessorTable& customAccessors)
     : m_vm(vm)
     , m_customAccessors(customAccessors)
-    , m_structureRows(StructureRows::singleton())
+    , m_structureRows(StructureRows::of(vm))
     , m_cageBase(vm.heap.cage().base())
 {
     static_assert(limitOfBasesInFrontTable > firstBase);
@@ -1121,6 +1156,24 @@ void VMPropertyCaches::rememberNameOfText(UniquedStringImpl* uid)
     rememberNameOfText({ first, last, length, uid });
 }
 
+void VMPropertyCaches::tryResolveToRememberedName(const JSRopeString& substring)
+{
+    uint32_t length = substring.length();
+    const StringImpl& base = *substring.substringBase()->tryGetValueImpl();
+    if (!base.is8Bit() || length < NameOfText::minLength || length > NameOfText::maxLength)
+        return;
+    const Latin1Character* characters = base.span8().data() + substring.substringOffset();
+    auto endsAs = [&]<typename Word>(Word) {
+        return std::pair<uint64_t, uint64_t> { WTF::unalignedLoad<Word>(characters), WTF::unalignedLoad<Word>(characters + length - sizeof(Word)) };
+    };
+    unsigned width = NameOfText::widthOfWordFor(length);
+    auto [first, last] = width == 8 ? endsAs(uint64_t()) : width == 4 ? endsAs(uint32_t()) : endsAs(uint16_t());
+    for (const NameOfText& name : std::span { m_namesOfTexts }.subspan(NameOfText::firstIndexFor(first, last, length), 2)) {
+        if (name.first == first && name.last == last && name.length == length)
+            return substring.resolveBySharing(*name.uid);
+    }
+}
+
 void VMPropertyCaches::rememberNameOfText(const NameOfText& name)
 {
     size_t indexOfPair = NameOfText::hashOf(name.first, name.last, name.length) >> NameOfText::pairShift;
@@ -1191,6 +1244,8 @@ void VMPropertyCaches::didCreateInstance(Instance& instance)
     m_hasInstance = true;
     instance.propertyCaches.hasRunSinceClear = true;
     if (instance.globalObject) {
+        willRelyOnChainObject(m_vm, instance.globalObject->objectPrototype());
+        SharedCellLocker threadLocker { instance.globalObject->objectPrototype() };
         m_filteredObjects.add(instance.globalObject->objectPrototype());
         didChangeObjectPrototype(instance.globalObject->objectPrototype(), nullptr);
     }
@@ -1328,7 +1383,7 @@ size_t VMPropertyCaches::maxSizeOfPagesAtStart(const Image&)
 void VMPropertyCaches::publishWords(Instance& instance) const
 {
     PropertyCacheWords& words = instance.propertyCaches;
-    const uint32_t* rowsForStructureIDZero = StructureRows::singleton().rowsForStructureIDZero();
+    const uint32_t* rowsForStructureIDZero = StructureRows::of(m_vm).rowsForStructureIDZero();
     for (SlotAccess access : allSlotAccesses)
         words.front[static_cast<unsigned>(access)] = { rowsForStructureIDZero, m_front.plane(access) };
     words.hashedSlots = m_hashedTable.entries();
@@ -1423,6 +1478,7 @@ void VMPropertyCaches::fileAbsenceFilterForStores(JSGlobalObject* globalObject, 
     if (!identifiers || structure->realm() != globalObject)
         return;
     for (JSObject* holder = object->getPrototypeDirect().getObject(); holder; holder = holder->getPrototypeDirect().getObject()) {
+        SharedCellLocker threadLocker { holder };
         if (!listsOwnNames(globalObject, holder))
             return;
     }
@@ -1431,6 +1487,10 @@ void VMPropertyCaches::fileAbsenceFilterForStores(JSGlobalObject* globalObject, 
     AbsenceFilter filled { structure->id().bits(), m_absenceFilterGenerationForStores, { }, m_changesUnderNamesOnChains, 0 };
     unsigned numberOfObjects = 0;
     for (JSObject* holder = object->getPrototypeDirect().getObject(); holder; holder = holder->getPrototypeDirect().getObject()) {
+        willRelyOnChainObject(m_vm, holder);
+        SharedCellLocker threadLocker { holder };
+        if (threadsEnabled() && (object->structure() != structure || !listsOwnNames(globalObject, holder))) [[unlikely]]
+            return;
         if (++numberOfObjects > maxObjectsAbove || !addOwnNamesThatStopStores(m_vm, *identifiers, holder, listsNamesAbove, filled))
             return;
         m_filteredObjects.add(holder);
@@ -1820,8 +1880,20 @@ JSCell* PropertyCaches::keyForTraps(UniquedStringImpl* uid)
     return key;
 }
 
+JSObject* PropertyCaches::preparationOfAllThreadsUnder(UniquedStringImpl* uid) const
+{
+    TablesReadLocker tablesLocker { m_state };
+    return m_state.home.preparationsBeforeLookups.get(uid);
+}
+
 void PropertyCaches::prepareHoldersBeforeLookupsUnder(Symbol* symbol, JSObject* function)
 {
+    if (threadsEnabled()) [[unlikely]] {
+        m_state.immortalCells->add(symbol);
+        m_state.immortalCells->add(function);
+        TablesLocker tablesLocker { m_state };
+        m_state.home.preparationsBeforeLookups.set(&symbol->uid(), function);
+    }
     Locker locker { m_state.caches->lock() };
     m_preparationsBeforeLookups.set(&symbol->uid(), PreparationBeforeLookups { symbol, function });
     symbol->setPerCellBit(true);
@@ -2065,6 +2137,9 @@ static bool isBeingFilled(JSObject* object)
 
 bool FirstAdditions::adoptSharedStructure(VM& vm, ObjectBeingFilled& filled)
 {
+    CellLocker locker { filled.object };
+    if (threadsEnabled() && !isBeingFilled(filled.object)) [[unlikely]]
+        return false;
     Structure* structure = filled.object->structure();
     if (!filled.sharedStructure || filled.object->type() != FinalObjectType || structure->mayBePrototype() || !structure->isStructureExtensible() || structure->isBrandedStructure())
         return false;
@@ -3291,7 +3366,7 @@ void PropertyCaches::keepIfBelowBuiltinClass(Structure* structure)
     JSGlobalObject* globalObject = m_state.instance.globalObject;
     const BuiltinTable& table = BuiltinTable::singleton();
     BuiltinID prototype = table.at(builtinClass).prototype;
-    JSObject* prototypeOfClass = m_state.builtinCells ? m_state.builtinCells->lockedObjects().get(prototype.index()) : nullptr;
+    JSObject* prototypeOfClass = m_state.builtinCells ? m_state.builtinCells->lockedObject(prototype) : nullptr;
     if (structure->realm() != globalObject || !prototypeOfClass)
         return;
     ChainObjects changeableObjects;

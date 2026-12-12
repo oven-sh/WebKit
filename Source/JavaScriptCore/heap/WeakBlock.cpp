@@ -43,7 +43,8 @@ DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(WeakBlock);
 WeakBlock* WeakBlock::create(JSC::Heap& heap, CellContainer container)
 {
 #if USE(BUN_JSC_ADDITIONS)
-    void* memory = MarkedBlockCage::keepsSpareWeakBlocks() ? heap.cage().allocateWeakBlock(heap.vm()) : WTF_ALIGNED_MALLOC_FOR_CLASS_WITH_ALLOCATOR(WeakBlock, WeakBlockMalloc, blockSize, blockSize);
+    VM& vm = vmOfCurrentThread(heap.vm());
+    void* memory = MarkedBlockCage::keepsSpareWeakBlocks() ? vm.heap.cage().allocateWeakBlock(vm) : WTF_ALIGNED_MALLOC_FOR_CLASS_WITH_ALLOCATOR(WeakBlock, WeakBlockMalloc, blockSize, blockSize);
 #else
     void* memory = WTF_ALIGNED_MALLOC_FOR_CLASS_WITH_ALLOCATOR(WeakBlock, WeakBlockMalloc, blockSize, blockSize);
 #endif
@@ -155,7 +156,7 @@ void WeakBlock::didBecomeEmpty(Locker<Lock>& locker, IsConcurrent isConcurrent)
 void WeakImpl::clearConcurrently()
 {
     WeakBlock* block = WeakBlock::blockFor(this);
-    ASSERT(!block->heap().worldIsStopped());
+    ASSERT(!block->heap().worldIsStopped() || threadsEnabled());
     // Held across the free so that the mutator cannot release the block once this empties it.
     Locker locker { block->weakBlockLock() };
     if (block->addFreeCell(this, setDeallocated()))

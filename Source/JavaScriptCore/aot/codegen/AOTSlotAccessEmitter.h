@@ -60,23 +60,34 @@ public:
     bool nextStoreWritesOrderWordAtOnce(const ValueContext&) const;
     bool mayBeFirstStore(const Operation&) const;
     bool tryPutSlotOrAddByStub(const ValueContext&, CellPointer, const FieldAccess&, Operand stored);
+    // The filled slots in the cell of a shared object are overwritten without its lock.
+    bool storeMayNeedLock(const ValueContext&, const FieldAccess&);
+    std::optional<KeyOrderStep> testKeyOrderStepOfSharedStores(const ValueContext& last, CellPointer, const FieldAccess&, std::span<const PropertyKeyID> createdKeys);
+    void storeAsOwner(const ValueContext&, CellPointer, const FieldAccess&, Operand stored, const Type& storedType, LBasicBlock isStored);
+    void storeInSharedObject(const ValueContext&, CellPointer, const FieldAccess&, Operand stored, const Type& storedType, bool asksOwner = true);
     bool storesIntoLateField(const ValueContext&, const FieldAccess&) const;
     void storeIntoLateField(const ValueContext&, CellPointer, const FieldAccess&, const MemoryLocation&, Operand, const Type& storedType, NOESCAPE const ScopedLambda<void()>& askBeforeCreation);
     uint64_t granuleBitsWithFieldsBehind(const FieldAccess&) const;
     uint64_t granuleBitsWithLaterStores(const ValueContext&, const FieldAccess&) const;
     void markCellIfMarkerReplacesRawValue(CellPointer, const FieldAccess&, ValueID stored);
     void askObjectWhatStandsInWayOfStore(const ValueContext&, CellPointer);
-    std::optional<KeyOrderStep> testLikeliestKeyOrderStep(CellPointer, LayoutSetID receivers, std::span<const PropertyKeyID> createdKeys);
+    std::optional<KeyOrderStep> testLikeliestKeyOrderStep(CellPointer, LayoutSetID receivers, std::span<const PropertyKeyID> createdKeys, std::span<const PropertyKeyID> keysCreatedNearby = { });
     Condition hasOrderAndShapeWords(CellPointer, Word32 shapeWord, uint64_t words);
     std::optional<KeyOrderStep> testNextKeyOrderStep(CellPointer, LayoutSetID receivers, std::span<const PropertyKeyID> createdKeys);
     void takeKeyOrderStepOr(CellPointer, const std::optional<KeyOrderStep>&, NOESCAPE const Invocable<void()> auto& otherwise);
     void listCreatedFields(CellPointer, LayoutSetID receivers, std::span<const PropertyKeyID> createdKeys, bool isExpectedToCreate, NOESCAPE const Invocable<void()> auto& listIfMissing);
+
+    // createSharedFields() orders the stores of a run itself.
+    bool isInRunOfSharedStores(const ValueContext&);
 
 private:
     std::optional<FieldAccess> fieldCreatedByDefinition(const Operation& definition) const;
     std::optional<uint64_t> wordsAfterComputedKeys(const ValueContext&, const FieldAccess&);
     void listFieldAfterComputedKeys(const ValueContext&, CellPointer, uint32_t slotKey, uint64_t wordsBefore);
 
+    bool isLeftToNextSharedStore(const ValueContext&) const;
+    void createSharedFields(const ValueContext& last, CellPointer);
+    Vector<ValueID> m_storesLeftToNext;
     ValueID m_objectWithComputedKeys;
     uint32_t m_numberOfComputedKeys { 0 };
     CellPointer newGetterSetter(const ValueContext&, ValueID getter, ValueID setter);

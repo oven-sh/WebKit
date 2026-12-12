@@ -32,12 +32,12 @@ v(CreateMappedArguments, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoic
 
 v(ArrayPush, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, ArrayPush)
 v(ArrayPushOfKnownKind, InternalEntry, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, ArrayPush)
-v(AppendElements, CalledByCode, (), SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, AppendElements)
-v(AppendMembers, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, AppendMembers)
-v(AppendValuesOfMap, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, AppendValuesOfMap)
+v(AppendElements, CalledByCode, (Ordinary, LockingSource, LockingTarget), FormAxis | SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, AppendElements)
+v(AppendMembers, CalledByCode, (Ordinary, LockingSource), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, AppendMembers)
+v(AppendValuesOfMap, CalledByCode, (Ordinary, LockingSource), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, AppendValuesOfMap)
 v(ListOfIterable, CalledByCode, (), SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, ListOfIterable)
-v(AppendIterable, CalledByCode, (), SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, AppendIterable)
-v(DestructureIterable, CalledByCode, (), SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, DestructureIterable)
+v(AppendIterable, CalledByCode, (Ordinary, LockingSource), FormAxis | SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, AppendIterable)
+v(DestructureIterable, CalledByCode, (Ordinary, LockingSource), FormAxis | SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, DestructureIterable)
 
 v(ArrayPutAtIndex, CalledByCode, (Value, Number, ValueInSloppyCode), FormAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, ArrayPutAtIndex)
 v(StoreWideningIntegers, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, StoreWideningIntegers)

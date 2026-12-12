@@ -48,9 +48,16 @@ static constexpr uint16_t fieldTakesAccessorsOfLibraryAlone = 1u << 2;
 static constexpr uint16_t fieldIsNeverStoredWithOtherType = 1u << 3;
 static constexpr uint16_t fieldMayExistWithoutStorage = 1u << 4;
 static constexpr uint16_t fieldDeferredClosureCapturesObject = 1u << 5;
+// In a layout that may be shared, which defers no closure. See isSharedAndDeletedInSight().
+static constexpr uint16_t fieldIsDeletedUnderLock = fieldDeferredClosureCapturesObject;
 static constexpr uint16_t fieldIsPrivate = 1u << 6;
 static constexpr uint16_t fieldIsBrand = 1u << 7;
 static constexpr uint16_t fieldDeferredClosureCapturesEnvironment = 1u << 8;
+// Likewise. Alone it says that the layout is Sharing::ReadOnly, so whoever changes an object of it has that object to itself.
+static constexpr uint16_t fieldLeavesSlotWithoutStop = fieldDeferredClosureCapturesEnvironment;
+// Otherwise no field has both. Its slot is emptied while others read it, so an empty slot does not say that it is absent. See isSharedAndRedefinedInSight().
+// A read that finds it among the extra properties stays in front of later loads of the slot, which could still find the old value.
+static constexpr uint16_t fieldIsMovedUnderLock = fieldIsDeletedUnderLock | fieldLeavesSlotWithoutStop;
 static constexpr uint16_t fieldIsNeverDeleted = 1u << 9;
 static constexpr uint16_t fieldIsNeverRedefined = 1u << 10;
 static constexpr unsigned fieldAttributesShift = 10;
@@ -85,6 +92,9 @@ struct FieldData {
     bool isBrand() const { return flags & fieldIsBrand; }
     bool isAccessor() const { return flags & fieldIsAccessor; }
     bool takesAccessorsOfLibraryAlone() const { return flags & fieldTakesAccessorsOfLibraryAlone; }
+    // See AOTSharedFields.h. The bit has its own meaning only for a private name.
+    bool mayLeaveSlotUnderLock() const { return isKeptFromComparisons && !isWrittenPrivateName; }
+    void setMayLeaveSlotUnderLock() { isKeptFromComparisons = true; }
     unsigned attributes() const { return (flags & fieldAttributeFlags) >> fieldAttributesShift; }
     bool canLeaveSlot() const { return AOT::canLeaveSlot(slot.representation()); }
     bool isRequired() const { return !(flags & fieldIsOptional); }
@@ -283,7 +293,9 @@ struct ClassData {
     uint32_t namesAreLaidUnderWrittenKeysAlone : 1;
     uint32_t classObjectLacksHasInstance : 1;
     uint32_t privateNamesAreKnownToTexts : 1;
-    uint32_t numberOfFieldsThroughLastAllocated : 16;
+    uint32_t numberOfFieldsThroughLastAllocated : 15;
+    // Code that has passed the guard of the function's `prototype` takes a site's structure unasked, and another thread may have stored since.
+    uint32_t allocationSitesTakeClassPrototype : 1;
     uint32_t hasComputedMemberNames : 1;
     uint32_t logOfAccesses : 9 - 2 * numberOfClassSides;
 
@@ -330,7 +342,10 @@ struct LayoutData {
     uint32_t shape;
     uint32_t size;
     uint16_t numberOfFields;
-    uint16_t numberOfFieldOperands;
+    uint16_t numberOfFieldOperands : 14;
+    uint16_t mayBeShared : 1;
+    // Its filled slots can be overwritten while another thread holds the lock.
+    uint16_t hasSharedStoresInCode : 1;
     uint32_t numberOfOrders;
     int32_t referencesOffset;
     uint32_t ordersOffset;

@@ -44,6 +44,9 @@ public:
     // The object that one RegExp literal site hands out at every evaluation (op_new_reg_exp_shared). Its only reader is the
     // builtin test or exec it is the receiver of. Whatever is about to show it to anything else gives that a copy instead.
     static constexpr uintptr_t sharedLiteralFlag = 0b100;
+    // With threads, the two together say that lastIndex is writable and goes through OwnLastIndices. Machine code takes it for
+    // read-only, unless it is among the thread's recent ones: those it stores to without a lock (storeRecentLastIndex()).
+    static constexpr uintptr_t sharedByThreadsFlags = lastIndexIsNotWritableFlag | sharedLiteralFlag;
     static constexpr uintptr_t flagsMask = lastIndexIsNotWritableFlag | legacyFeaturesDisabledFlag | sharedLiteralFlag;
     static constexpr uintptr_t regExpMask = ~flagsMask;
     static_assert(flagsMask < MarkedBlock::atomSize);
@@ -63,6 +66,27 @@ public:
         return object;
     }
 
+    // For a new object that the program is given.
+    RegExpObject* markAsSharedByThreads()
+    {
+        if (threadsEnabled()) [[unlikely]]
+            m_regExpAndFlags |= sharedByThreadsFlags;
+        return this;
+    }
+
+    void markAsConfinedToThread()
+    {
+        if (isSharedByThreads())
+            m_regExpAndFlags &= ~sharedByThreadsFlags;
+    }
+
+    bool isSharedByThreads() const
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return (m_regExpAndFlags & sharedByThreadsFlags) == sharedByThreadsFlags;
+        return false;
+    }
+
     void setRegExp(VM& vm, RegExp* regExp)
     {
         uintptr_t result = (m_regExpAndFlags & flagsMask) | std::bit_cast<uintptr_t>(regExp);
@@ -70,13 +94,19 @@ public:
         vm.writeBarrier(this, regExp);
     }
 
-    RegExp* regExp() const
+    RegExp* regExp() const { return storedRegExp()->forCurrentThread(); }
+
+    // It may be another thread's: for its pattern and its flags only.
+    RegExp* storedRegExp() const
     {
         return std::bit_cast<RegExp*>(m_regExpAndFlags & regExpMask);
     }
 
     bool setLastIndex(JSGlobalObject* globalObject, uint64_t lastIndex)
     {
+        if (threadsEnabled()) [[unlikely]]
+            return setLastIndexWithThreads(globalObject, jsNumber(lastIndex), true);
+
         VM& vm = getVM(globalObject);
         auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -89,6 +119,9 @@ public:
     }
     bool setLastIndex(JSGlobalObject* globalObject, JSValue lastIndex, bool shouldThrow)
     {
+        if (threadsEnabled()) [[unlikely]]
+            return setLastIndexWithThreads(globalObject, lastIndex, shouldThrow);
+
         VM& vm = getVM(globalObject);
         auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -100,24 +133,32 @@ public:
     }
     JSValue getLastIndex() const
     {
+        if (isSharedByThreads())
+            return lastIndexOfCurrentThread();
         return m_lastIndex.get();
     }
 
     // RegExp.prototype[@@search] writes lastIndex only to make it 0 and to put it back, and exec writes it only for a global or
     // sticky expression. (Asked for a RegExp with immutable properties only, so that any other RegExp takes the path it took.)
-    bool canSearchWithoutWritingLastIndex() const { return structure()->hasImmutableProperties() && !regExp()->globalOrSticky() && getLastIndex() == jsNumber(0); }
+    bool canSearchWithoutWritingLastIndex() const { return structure()->hasImmutableProperties() && !storedRegExp()->globalOrSticky() && getLastIndex() == jsNumber(0); }
 
     bool lastIndexIsWritable() const
     {
-        return !(m_regExpAndFlags & lastIndexIsNotWritableFlag);
+        return !(m_regExpAndFlags & lastIndexIsNotWritableFlag) || isSharedByThreads();
     }
 
     void setLastIndexIsNotWritable()
     {
+        if (threadsEnabled()) [[unlikely]]
+            return setLastIndexIsNotWritableWithThreads();
         m_regExpAndFlags = (m_regExpAndFlags | lastIndexIsNotWritableFlag);
     }
 
-    bool isSharedLiteral() const { return m_regExpAndFlags & sharedLiteralFlag; }
+    bool isSharedLiteral() const
+    {
+        uintptr_t flags = m_regExpAndFlags;
+        return (flags & sharedLiteralFlag) && !((flags & lastIndexIsNotWritableFlag) && threadsEnabled());
+    }
     // Still exactly what evaluating the literal makes. Nothing in the language can get at a shared object to change that, but the
     // inspector can (it hands out live cells by class): an object that is no longer in this state is not handed out again.
     bool isSharedLiteralInInitialState(Structure* regExpStructure, RegExp* regExp) const
@@ -193,6 +234,9 @@ private:
     JS_EXPORT_PRIVATE static bool defineOwnProperty(JSObject*, JSGlobalObject*, PropertyName, const PropertyDescriptor&, bool shouldThrow);
 
     MatchResult matchInline(JSGlobalObject*, JSString*);
+    JS_EXPORT_PRIVATE bool setLastIndexWithThreads(JSGlobalObject*, JSValue, bool shouldThrow);
+    JS_EXPORT_PRIVATE void setLastIndexIsNotWritableWithThreads();
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL JSValue lastIndexOfCurrentThread() const;
 
     uintptr_t m_regExpAndFlags { 0 };
     WriteBarrier<Unknown> m_lastIndex;

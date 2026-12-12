@@ -41,6 +41,10 @@ extern "C" void mi_on_thread_idle(void) noexcept
     mi_theap_collect(mi_theap_get_default(), /* force */ false);
 }
 
+extern "C" void mi_thread_share_slabs(void) noexcept
+{
+}
+
 #if BUSE(HARDENED_MALLOC)
 // The vendored mimalloc has no domains: here all of their heaps are the main one, and no address is said to belong to one. (Not a heap each: it loses
 // count of the heaps of a thread when there are more than 16.) The windows only have the size that MimallocDomains.cpp checks.

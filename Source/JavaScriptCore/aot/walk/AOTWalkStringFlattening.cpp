@@ -18,6 +18,7 @@
 #include <span>
 
 #include "AOTWalkKnown.h"
+#include "AOTWalkSharing.h"
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -124,6 +125,8 @@ static Reference flattenInFrontOfLoopForFlattening(Walker& walker, Reference str
     // Resolving a rope takes time and memory of its size and may throw, so it is only done ahead of a read that is sure to come.
     if (!isRead || walker.hasFailed())
         return { };
+    if (isInBurst(walker) && loop == walker.innermostOpenLoop())
+        return flattenForSpecializedVersion(walker, string, origin);
     Draft flatten = draftOfFlatStringForFlattening(string, origin);
     flatten.setIsReadOperands(conditions.span());
     if (Reference flat = walker.flatStringOfOtherVersion(string, conditions.span())) {
@@ -280,8 +283,12 @@ void flattenStringsReadByLoop(Walker& walker, BlockID inputHead, std::span<const
             return true;
         if (value.opcode() == Opcode::PropGet)
             return !value.isFreeName() && index.stripCasts(value.objectOperand()) == string;
+        if (value.opcode() == Opcode::ElemGet) {
+            Reference view = value.objectOperand().index() < firstValueOfLoop ? walker.referenceOf(value.objectOperand()) : Reference();
+            return view && isViewOfNumbersReadInLine(walker, walker.typeOf(view)) && isNumberAtFirst(value.propertyOperand());
+        }
         ValueID user = index.onlyUsingValue(value.id());
-        bool computes = numberProducingOperators.contains(value.opcode()) || isCallOfMathFunction(walker, index, value);
+        bool computes = allNumericOperators.contains(value.opcode()) || isCallOfMathFunction(walker, index, value);
         if (!computes || !user || index.isParameter(user) || index.blockOf(user) != body)
             return false;
         bool takesNumbers = true;

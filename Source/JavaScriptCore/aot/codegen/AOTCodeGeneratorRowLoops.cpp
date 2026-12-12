@@ -10,11 +10,13 @@
 
 #include "AOTArrayStorageForms.h"
 #include "AOTBarrierEmitter.h"
+#include "AOTBurstEmitter.h"
 #include "AOTCellAllocationEmitter.h"
 #include "AOTCompileUnit.h"
 #include "AOTElementAccessEmitter.h"
 #include "AOTElementEmitterAllocation.h"
 #include "AOTOperationContext.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStubsArrays.h"
 #include "AOTThrowEmitter.h"
 #include "AOTVectorOutput.h"
@@ -101,6 +103,8 @@ struct RowLoop {
     bool hasOneBound { false };
     bool isTiled { false };
     Vector<Step, 24> stepsOfStoredRow;
+    // Of a ColumnSum whose inner loop is a burst. It takes all steps again for each group of columns, and holds nothing while it stores.
+    unsigned numberOfSlotsHeld { 0 };
 };
 
 static constexpr int32_t longestInnerLoop = 1 << 20;
@@ -253,7 +257,7 @@ bool RowLoopFinder::isCongruent(ValueID first, ValueID second) const
         return true;
     const Operation& a = at(first);
     const Operation& b = at(second);
-    if (a.opcode != b.opcode || a.representation != b.representation || a.flags != b.flags || a.opcode == Opcode::Parameter || !std::ranges::equal(a.payload(), b.payload()) || a.operands().size() != b.operands().size())
+    if (a.hasSharedMark() || b.hasSharedMark() || a.opcode != b.opcode || a.representation != b.representation || a.flags != b.flags || a.opcode == Opcode::Parameter || !std::ranges::equal(a.payload(), b.payload()) || a.operands().size() != b.operands().size())
         return false;
     for (size_t index = 0; index < a.operands().size(); ++index) {
         if (representative(a.operands()[index]) != representative(b.operands()[index]))
@@ -409,7 +413,7 @@ void RowLoopFinder::dropUnusedSteps()
         Vector<Step, 24> kept;
         for (size_t place = steps.size(); place--;) {
             const Step& step = steps[place];
-            bool isNeeded = (step.kind != Step::Kind::Value && step.kind != Step::Kind::Name) || step.value == m_found.store || used.contains(step.value);
+            bool isNeeded = (step.kind != Step::Kind::Value && step.kind != Step::Kind::Name) || step.value == m_found.store || used.contains(step.value) || opcodeOf(step.value) == Opcode::EndBurst;
             if (!isNeeded)
                 continue;
             if (step.kind == Step::Kind::Name)
@@ -431,7 +435,7 @@ static bool onlyReads(const Operation& operation)
 {
     static constexpr OpcodeSet reads {
         Opcode::HasStructureOfClass, Opcode::ShapeTest, Opcode::HasLayoutPrototype, Opcode::AreMembersUnchanged, Opcode::IsSlotFilled, Opcode::IsPristine, Opcode::IsElementPresent, Opcode::HasArrayStorage, Opcode::TypeTest,
-        Opcode::GetSlot, Opcode::GetPropertyOfHeir, Opcode::GetCapture, Opcode::GetArrayStorage, Opcode::GetArrayLength, Opcode::GetArrayElement, Opcode::Narrowed, Opcode::Unbox, Opcode::Box,
+        Opcode::GetSlot, Opcode::GetPropertyOfHeir, Opcode::GetCapture, Opcode::GetArrayStorage, Opcode::GetArrayLength, Opcode::GetArrayElement, Opcode::Narrowed, Opcode::Unbox, Opcode::Box, Opcode::HoldListForBurst,
     };
     return operation.traits().isPure() || (reads.contains(operation.opcode) && operation.traits().isUnobservable() && !operation.traits().mayCollect());
 }
@@ -445,6 +449,14 @@ bool RowLoopFinder::addOperation(BlockID block, ValueID value)
         m_found.poll = value;
         return true;
     }
+    if (operation.opcode == Opcode::BeginBurst)
+        return !m_found.innerHead;
+    if (operation.opcode == Opcode::EndBurst) {
+        m_found.numberOfSlotsHeld = std::max<unsigned>(m_found.numberOfSlotsHeld, BurstEmitter::partOf(m_code, value)->numberOfSlots);
+        if (!m_found.innerHead)
+            steps().append({ Step::Kind::Value, block, value, { }, true, 0 });
+        return true;
+    }
     if (operation.opcode == Opcode::PutDoubleIndex) {
         if (!m_found.innerHead || hasStored() || !operation.isInBounds())
             return false;
@@ -453,7 +465,7 @@ bool RowLoopFinder::addOperation(BlockID block, ValueID value)
         return true;
     }
     if (operation.opcode == Opcode::PutArrayElement) {
-        if (!m_found.innerHead || !m_found.sum || hasStored() || isBehindNested() || !operation.keyIsIntegral() || !isPointer(operation.arrayOperand()) || !isPosition(operation.positionOperand()) || at(operation.valueOperand()).representation != Representation::Double)
+        if (!m_found.innerHead || !m_found.sum || hasStored() || isBehindNested() || (!operation.keyIsIntegral() && !operation.isShared()) || !isPointer(operation.arrayOperand()) || !isPosition(operation.positionOperand()) || at(operation.valueOperand()).representation != Representation::Double)
             return false;
         m_found.store = value;
         m_found.stepsAfter.append({ Step::Kind::Value, block, value, { }, true, 0 });
@@ -469,7 +481,8 @@ bool RowLoopFinder::addOperation(BlockID block, ValueID value)
     }
     if (operation.opcode == Opcode::GetArrayElement && !onlyReads(operation) && !m_found.store) {
         bool mayHoldRows = operation.arrayStorage() == ArrayStorage::Contiguous || operation.arrayStorage() == ArrayStorage::Other;
-        if (isBehindNested() || m_isNest || !mayHoldRows || !operation.keyIsIntegral() || operation.representation != Representation::JSValue || !isPointer(operation.arrayOperand()) || !isPosition(operation.positionOperand()))
+        bool takesKey = operation.isShared() || (operation.keyIsIntegral() && isPosition(operation.positionOperand()));
+        if (isBehindNested() || m_isNest || !mayHoldRows || !takesKey || operation.representation != Representation::JSValue || !isPointer(operation.arrayOperand()))
             return false;
         steps().append({ Step::Kind::Element, block, value, { }, true, 0 });
         return true;
@@ -742,6 +755,10 @@ bool RowLoopFinder::followInnerLoop(const Edge& entry)
             edge = &m_code.at(m_code.at(guard->checkBlocks.last()).terminator.taken());
             continue;
         }
+        if (condition && opcodeOf(condition) == Opcode::BurstGoesOn) {
+            edge = &m_code.at(next.terminator.taken());
+            continue;
+        }
         if (next.terminator.kind != TerminatorKind::Jump)
             return false;
         edge = &m_code.at(next.terminator.next());
@@ -937,6 +954,7 @@ bool RowLoopFinder::isUntouchedByStores(const Step& step) const
     static constexpr OpcodeSet readsNoElement {
         Opcode::HasStructureOfClass, Opcode::ShapeTest, Opcode::HasLayoutPrototype, Opcode::AreMembersUnchanged, Opcode::IsSlotFilled, Opcode::IsPristine, Opcode::HasArrayStorage, Opcode::TypeTest,
         Opcode::GetSlot, Opcode::GetPropertyOfHeir, Opcode::GetCapture, Opcode::GetArrayStorage, Opcode::GetArrayLength, Opcode::RequireObjectCoercible, Opcode::Narrowed, Opcode::Unbox, Opcode::Box,
+        Opcode::HoldListForBurst, Opcode::EndBurst,
     };
     if (step.kind == Step::Kind::Row || step.kind == Step::Kind::Name || isConstant(step.value) || !isInLoop(step.value))
         return true;
@@ -1278,6 +1296,7 @@ private:
     bool isNamedInRows(ValueID list) const;
     void emitHoistedBases();
     void emitHolders(std::span<const Step>);
+    void leaveIfStoredRowIsRead(const Exit&);
     void emitColumnHolder();
     void emitSums();
     void emitBodies();
@@ -1360,6 +1379,7 @@ private:
     Machine::StackSlot* m_sums { nullptr };
     Machine::StackSlot* m_keptNumbers { nullptr };
     bool m_isNested { false };
+    LBasicBlock m_startOfGroup { nullptr };
     LBasicBlock m_columnEnd { nullptr };
 };
 
@@ -1408,6 +1428,7 @@ void RowLoopEmitter::emitExits()
 {
     for (const auto& [block, exit] : std::exchange(m_exits, { })) {
         m_out.appendTo(block);
+        BurstEmitter(m_generator).release(m_loop.numberOfSlotsHeld);
         leave(exit);
     }
 }
@@ -1418,7 +1439,7 @@ LValue RowLoopEmitter::emitRowCell(const RowGuard& guard, LValue storage, LValue
     SetForScope<const OperationContext*> whileReading(m_generator.m_operation, &context);
     m_generator.declareAccessesOf(context);
     LValue row = m_out.load64(m_elements.elementOfStorage(ArrayStorage::Contiguous, storage, position));
-    if (m_elements.checksBounds()) [[unlikely]]
+    if (m_elements.checksBounds() && !guard.slotHeld) [[unlikely]]
         m_elements.stopUnlessInside(context, m_elements.isPristineArray(CellPointer(row), { PristineAspects::Storage, PristineAspects::Names }));
     m_out.clearDeclaredAccesses();
     return row;
@@ -1431,6 +1452,14 @@ void RowLoopEmitter::emitRowElement(const Step& step, const Exit& exit)
         LValue object = valueOf(operation.valueOperand(), step.block);
         leaveUnless(m_out.testIsZero64(object, m_generator.pinned().notCellMask), exit);
         name(step.value, object);
+        return;
+    }
+    if (operation.hasSharedMark()) [[unlikely]] {
+        ValueContext context = m_generator.contextOf(step.block, step.value);
+        SetForScope<const OperationContext*> whileReading(m_generator.m_operation, &context);
+        LValue element = SharedElementEmitter(m_generator).findElementInLine(context, operation.arrayOperand()).value();
+        leaveUnless(m_out.notZero64(element), exit);
+        name(step.value, element);
         return;
     }
     LValue cell = valueOf(operation.arrayOperand(), step.block);
@@ -1450,6 +1479,14 @@ void RowLoopEmitter::emitElementStore(const Step& step, const Exit& exit)
     LValue position = counterIn64Bits(valueOf(operation.positionOperand(), step.block));
     LValue number = valueOf(operation.valueOperand(), step.block);
     leaveUnless(m_elements.hasArrayStorage(CellPointer(cell), ArrayStorage::Double, true).value(), exit);
+    if (operation.hasSharedMark()) [[unlikely]] {
+        ValueContext context = m_generator.contextOf(step.block, step.value);
+        SetForScope<const OperationContext*> whileStoring(m_generator.m_operation, &context);
+        SharedElementEmitter shared(m_generator);
+        leaveUnless(m_out.below(position, shared.lengthOf(context, CellPointer(cell)).value()), exit);
+        leaveUnless(shared.tryStoreElement(context, CellPointer(cell)).value(), exit);
+        return;
+    }
     ArrayElements elements = m_elements.elementsOf(CellPointer(cell));
     leaveUnless(m_out.below(position, m_elements.publicLength(elements).value()), exit);
     leaveUnless(m_out.doubleEqual(number, number), exit);
@@ -1515,7 +1552,7 @@ void RowLoopEmitter::emitPoll()
 
 bool RowLoopEmitter::admitsInt32s() const
 {
-    if (m_loop.form == RowLoop::Form::Map)
+    if (m_loop.form == RowLoop::Form::Map || m_loop.numberOfSlotsHeld)
         return false;
     bool someIsRow = false;
     for (size_t place = 0; place < m_body->reads.size(); ++place) {
@@ -2096,7 +2133,8 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
     LType type = counter->type();
     m_out.appendTo(entry);
     m_out.setOrigin(Machine::Origin());
-    emitPoll();
+    if (!guard.slotHeld)
+        emitPoll();
     LBasicBlock stores = m_out.newBlock();
     LValue stored = m_out.phiIn(stores, type);
     LValue place = m_out.phiIn(stores, Machine::Int64);
@@ -2131,11 +2169,19 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
         }
         LValue endOfColumns = m_out.add(counter, m_out.constantOfType(type, width));
         LValue lengthNeeded = m_out.castToInt32(endOfColumns);
+        // Another thread may be appending to the lists whose lengths have been tested.
+        if (guard.slotHeld) [[unlikely]]
+            m_generator.emitter<BarrierEmitter>().fenceLoads();
         m_out.upsilon(m_out.constInt64(0), index);
         m_out.jump(normalEdge(terms));
 
         m_out.appendTo(terms);
         LValue cell = emitRowCell(guard, holder->second, index);
+        if (guard.slotHeld) [[unlikely]] {
+            leaveUnless(m_out.notZero64(cell), written);
+            m_exits.append({ m_out.newBlock(), written });
+            BurstEmitter(m_generator).holdRow(cell, *guard.slotHeld, guard.asked.mask, guard.asked.header, rareEdge(m_exits.last().first));
+        }
         Vector<Base, 6> bases = m_bases;
         size_t firstOfColumn = m_body->reads.findIf([](const ElementRead& read) { return read.isColumn; });
         Base row = requireKindAndLength(m_body->reads[firstOfColumn], cell, kind, lengthNeeded, exitTo(otherKind, counter), written);
@@ -2173,6 +2219,7 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
         m_out.appendTo(ended);
         for (unsigned sum = 0; sum < numberOfSums; ++sum)
             m_out.store(next[sum], m_out.address(m_generator.heaps().frameSlots, m_out.slotBase(m_sums), sum * (inVectors ? lanes : 1) * sizeof(double)));
+        BurstEmitter(m_generator).release(m_loop.numberOfSlotsHeld);
         m_out.upsilon(counter, stored);
         m_out.upsilon(m_out.constInt64(0), place);
         m_out.upsilon(endOfColumns, end);
@@ -2188,6 +2235,8 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
     emitSteps(m_loop.stepsWithSum.span(), writtenAtStore);
     if (m_generator.m_hasFailed)
         return;
+    if (guard.slotHeld) [[unlikely]]
+        leaveIfStoredRowIsRead(writtenAtStore);
     name(m_loop.sum, m_out.loadDouble(m_out.baseIndex(m_generator.heaps().frameSlots, m_out.slotBase(m_sums), place, ScaleEight)));
     emitSteps(m_loop.stepsAfter.span(), writtenAtStore);
     if (m_generator.m_hasFailed)
@@ -2203,7 +2252,7 @@ void RowLoopEmitter::emitColumns(ArrayStorage kind, LBasicBlock entry, LValue co
     m_out.upsilon(end, end);
     m_out.jump(normalEdge(stores));
     m_out.appendTo(hasStored);
-    emitNextIteration(entry, counter, next);
+    emitNextIteration(m_startOfGroup ? m_startOfGroup : entry, m_startOfGroup ? m_first : counter, next);
 }
 
 bool RowLoopEmitter::isNamedInRows(ValueID list) const
@@ -2264,10 +2313,27 @@ void RowLoopEmitter::emitCountedArray(const RowGuard& guard, LValue array)
     m_out.appendTo(isSameArray);
 }
 
+void RowLoopEmitter::leaveIfStoredRowIsRead(const Exit& exit)
+{
+    LValue stored = valueOf(m_code.at(m_loop.store).arrayOperand(), m_loop.innerHead);
+    for (const ElementRead& read : m_body->reads) {
+        if (!read.isColumn)
+            leaveUnless(m_out.notEqual(valueOf(read.list, m_loop.innerHead), stored), exit);
+    }
+}
+
 void RowLoopEmitter::emitColumnHolder()
 {
     const RowGuard& guard = m_generator.m_rows->guards[*m_loop.innerGuard];
     LValue array = valueOf(guard.array, m_loop.innerHead);
+    if (guard.slotHeld) [[unlikely]] {
+        ArrayElements rows = m_elements.elementsOf(CellPointer(array));
+        leaveUnless(m_out.belowOrEqual(m_lengthAsWord, m_out.constInt32(BurstEmitter::turnsOfVectorsBetweenPauses)), m_front);
+        leaveUnless(m_out.belowOrEqual(m_lengthAsWord, m_elements.publicLengthAsWord(rows).value()), m_front);
+        m_storagesOfHolders.append({ *m_loop.innerGuard, rows.butterfly.value() });
+        m_sums = m_generator.m_proc.addStackSlot(8 * sizeof(double));
+        return;
+    }
     emitCountedArray(guard, array);
     leaveUnless(m_out.lessThanOrEqual(m_lengthAsWord, emitCountedRows(guard, m_lengthAsWord, array)), m_front);
     m_storagesOfHolders.append({ *m_loop.innerGuard, m_elements.elementsOf(CellPointer(array)).butterfly.value() });
@@ -2279,13 +2345,9 @@ void RowLoopEmitter::emitColumnHolder()
     if (m_generator.m_hasFailed)
         return;
     m_out.setOrigin(Machine::Origin());
-    if (m_loop.storesAtCounter) {
-        LValue stored = valueOf(store.arrayOperand(), m_loop.innerHead);
-        for (const ElementRead& read : m_body->reads) {
-            if (!read.isColumn)
-                leaveUnless(m_out.notEqual(valueOf(read.list, m_loop.innerHead), stored), m_front);
-        }
-    } else {
+    if (m_loop.storesAtCounter)
+        leaveIfStoredRowIsRead(m_front);
+    else {
         LValue column = valueOf(store.positionOperand(), m_loop.head);
         m_column = column->type() == type ? column : type == Machine::Int32 ? m_out.castToInt32(column) : m_out.signExt32To64(column);
     }
@@ -3211,6 +3273,17 @@ void RowLoopEmitter::emit(LValue first, const Exit& front, const Exit& written)
         emitBodies();
         return;
     }
+    if (m_loop.numberOfSlotsHeld) [[unlikely]] {
+        m_startOfGroup = m_out.newBlock();
+        m_first = m_out.phiIn(m_startOfGroup, first->type());
+        m_out.upsilon(std::exchange(first, m_first), m_first);
+        m_out.jump(normalEdge(m_startOfGroup));
+        m_out.appendTo(m_startOfGroup);
+        m_front = exitTo(m_written, first);
+        emitPoll();
+    }
+    // The pauses of the written loop watch its own loads.
+    SetForScope watchedLoads(m_generator.m_loadsInFrontOfBursts, m_generator.m_loadsInFrontOfBursts);
     name(m_loop.counter, first);
     emitSteps(m_loop.stepsInFront.span(), m_front);
     if (m_generator.m_hasFailed)
@@ -3263,7 +3336,12 @@ void CodeGenerator::tryEmitRowLoop(BlockID head)
     Vector<RowLoop, 2> loops;
     Vector<BlockID, mostLoops> innerHeads;
     Vector<std::pair<BlockID, BlockID>, mostLoops> nestedHeads;
-    while (loops.size() < mostLoops) {
+    const bool meetsThreads = loopHoldsSharedOperation(head);
+    if (std::optional<RowLoop> loop = meetsThreads ? RowLoopFinder(*this, head, RowLoopFinder::UsesCounts::No, { }).find() : std::nullopt) [[unlikely]] {
+        if (loop->form == RowLoop::Form::ColumnSum && loop->storesAtCounter && loop->numberOfSlotsHeld && m_rows->guards[*loop->innerGuard].slotHeld && opcodeOf(loop->store) == Opcode::PutArrayElement)
+            loops.append(WTF::move(*loop));
+    }
+    while (!meetsThreads && loops.size() < mostLoops) {
         std::optional<RowLoop> loop = m_rows ? RowLoopFinder(*this, head, RowLoopFinder::UsesCounts::Yes, innerHeads.span()).find() : std::nullopt;
         if (!loop)
             loop = RowLoopFinder(*this, head, RowLoopFinder::UsesCounts::No, innerHeads.span()).find();

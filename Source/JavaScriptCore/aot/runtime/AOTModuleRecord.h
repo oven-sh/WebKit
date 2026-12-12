@@ -52,6 +52,8 @@ public:
     DECLARE_VISIT_CHILDREN;
 
     ModuleID module() const { return m_module; }
+    // Those that exist, of the modules that are evaluated before this one.
+    WTF::Vector<AbstractModuleRecord*, 8> recordsOfImports() const;
     bool isMocked() const;
     JSGlobalObject* instanceRealm() const;
     bool isOf(const Instance& instance) const { return &m_instance == &instance; }
@@ -68,6 +70,9 @@ public:
     using AbstractModuleRecord::forgetCachedResolutions;
     void forgetRequests()
     {
+        // Another thread may be going through them, and have let go of the lock to run or wait for an import.
+        if (threadsEnabled()) [[unlikely]]
+            return;
         AbstractModuleRecord::forgetRequests();
         m_compiledRequests.clear();
         m_nextCompiledRequest = 0;
@@ -205,7 +210,8 @@ public:
 
 private:
     ModuleRecord(Instance&, Structure*, JSModuleLoader*, const Identifier& moduleKey, ModuleID);
-    Modules& modules() const;
+    // Locked until the end of the expression.
+    Modules& modules(const EngineLocker& = EngineLocker(EngineLock::Modules)) const;
     void appendDynamicStarTargets(StarExportTargets&);
     void appendDynamicStarTargets(const Identifier& exportName, StarExportTargets&);
     bool appendStarsThatMayProvide(const Identifier& exportName, unsigned index, StarExportTargets&);

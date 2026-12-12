@@ -70,7 +70,7 @@ bool isArrayBufferViewOutOfBounds(JSArrayBufferView* view, Getter& getter)
         return false;
 
     ASSERT(hasArrayBuffer(view->mode()) && isResizableOrGrowableShared(view->mode()));
-    RefPtr<ArrayBuffer> buffer = view->possiblySharedBuffer();
+    SUPPRESS_UNCOUNTED_LOCAL ArrayBuffer* buffer = view->possiblySharedBuffer();
     if (!buffer)
         return true;
 
@@ -92,7 +92,7 @@ bool isIntegerIndexedObjectOutOfBounds(JSArrayBufferView* typedArray, Getter& ge
 }
 
 template<typename Getter>
-std::optional<size_t> integerIndexedObjectLength(JSArrayBufferView* typedArray, Getter& getter)
+NEVER_INLINE std::optional<size_t> integerIndexedObjectLengthSlow(JSArrayBufferView* typedArray, Getter& getter)
 {
     // https://tc39.es/proposal-resizablearraybuffer/#sec-integerindexedobjectlength
 
@@ -103,13 +103,21 @@ std::optional<size_t> integerIndexedObjectLength(JSArrayBufferView* typedArray, 
         return typedArray->lengthRaw();
 
     ASSERT(hasArrayBuffer(typedArray->mode()) && isResizableOrGrowableShared(typedArray->mode()));
-    RefPtr<ArrayBuffer> buffer = typedArray->possiblySharedBuffer();
+    SUPPRESS_UNCOUNTED_LOCAL ArrayBuffer* buffer = typedArray->possiblySharedBuffer();
     if (!buffer)
         return std::nullopt;
 
     size_t bufferByteLength = getter(*buffer);
     size_t byteOffset = typedArray->byteOffsetRaw();
     return (bufferByteLength - byteOffset) >> logElementSize(typedArray->type());
+}
+
+template<typename Getter>
+std::optional<size_t> integerIndexedObjectLength(JSArrayBufferView* typedArray, Getter& getter)
+{
+    if (!typedArray->isDetached() && !typedArray->isResizableOrGrowableShared()) [[likely]]
+        return typedArray->lengthRaw();
+    return integerIndexedObjectLengthSlow(typedArray, getter);
 }
 
 template<typename Getter>

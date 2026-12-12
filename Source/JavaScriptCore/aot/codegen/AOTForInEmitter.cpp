@@ -11,6 +11,7 @@
 #include "AOTResultsJoin.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTShapeTestEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStringEmitter.h"
 #include "IndexingType.h"
 #include "JSPropertyNameEnumerator.h"
@@ -74,6 +75,8 @@ std::array<Operand, 2> ForInEmitter::openEnumerator(const ValueContext& value, b
     LValue entry = offsetBy(loadImmutablePointer(AOT_INSTANCE_OFFSET(objects.enumerators)), index, 4).value();
     takeForInSlowPathUnless(m_out, equal(Word32(m_out.load32(m_out.address(published, entry, OBJECT_OFFSETOF(EnumeratorCacheEntry, structureID)))), structureID), slowPath);
     takeForInSlowPathUnless(m_out, equal(Word32(m_out.load32(m_out.address(published, entry, OBJECT_OFFSETOF(EnumeratorCacheEntry, orderWord)))), orderWord), slowPath);
+    if (value.isShared()) [[unlikely]]
+        SharedElementEmitter(generator()).leaveUnlessKeysAreSettled(cell, structureID, orderWord, slowPath);
     addCurrent(CellPointer(m_out.loadPtr(m_out.address(published, entry, OBJECT_OFFSETOF(EnumeratorCacheEntry, enumerator)))));
 
     m_out.appendTo(isOtherCell);
@@ -127,7 +130,12 @@ void ForInEmitter::generateForInStep(const ValueContext& value)
 
     m_out.appendTo(isOwnNameToCheck);
     takeForInSlowPathUnless(m_out, isCell(object), slowPath);
-    takeForInSlowPathUnless(m_out, hasCachedKeys(enumerator, fields, unboxCell(object)), slowPath);
+    CellPointer cell = unboxCell(object);
+    Word32 structureID = loadStructureID(cell);
+    Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOfAnyCell(cell);
+    takeForInSlowPathUnless(m_out, areCachedKeys(enumerator, fields, structureID, orderWord), slowPath);
+    if (value.isShared()) [[unlikely]]
+        SharedElementEmitter(generator()).leaveUnlessKeysAreSettled(cell, structureID, orderWord, slowPath, SharedElementEmitter::KeyChanges::Deletions);
     isStructureName.add(checksPresenceOnce ? zeroExtended(fields.endOwnPropertyIndex) : numberOfCurrentNames);
 
     Integer numberOfNamesCurrentAtName = isStructureName.finish();
@@ -176,8 +184,13 @@ ForInEmitter::EnumeratorFields ForInEmitter::loadFields(CellPointer enumerator)
 
 Condition ForInEmitter::hasCachedKeys(CellPointer enumerator, const EnumeratorFields& fields, CellPointer object)
 {
-    Condition hasCachedStructure = equal(loadStructureID(object), fields.cachedStructureIDForNames);
-    Word32 orderWord = emitter<ShapeTestEmitter>().orderWordOfAnyCell(object);
+    Word32 structureID = loadStructureID(object);
+    return areCachedKeys(enumerator, fields, structureID, emitter<ShapeTestEmitter>().orderWordOfAnyCell(object));
+}
+
+Condition ForInEmitter::areCachedKeys(CellPointer enumerator, const EnumeratorFields& fields, Word32 structureID, Word32 orderWord)
+{
+    Condition hasCachedStructure = equal(structureID, fields.cachedStructureIDForNames);
     Word32 mask = loadField<Word32>(enumerator, m_heaps.JSPropertyNameEnumerator_cachedOrderWordMask);
     Word32 cachedOrderWord = loadField<Word32>(enumerator, m_heaps.JSPropertyNameEnumerator_cachedOrderWord);
     return logicalAnd(hasCachedStructure, equal(bitAnd(orderWord, mask), cachedOrderWord));

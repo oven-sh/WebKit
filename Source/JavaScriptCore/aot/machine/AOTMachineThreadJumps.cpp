@@ -317,13 +317,13 @@ private:
     static bool mayRunForAnyValue(const Block*, const Operation* loadThatMayRun = nullptr);
     static bool readsNarrowReference(const Operation* word);
     static bool bothExitToSameBlock(const Block* first, unsigned leavingSuccessor, const Block* second);
-    static ALWAYS_INLINE bool mayAskTestBehindNext(const Block* first);
-    static NEVER_INLINE void askTestBehindNextThatImpliesIt(Block* first);
+    ALWAYS_INLINE bool mayAskTestBehindNext(const Block* first);
+    NEVER_INLINE void askTestBehindNextThatImpliesIt(Block* first);
     static ALWAYS_INLINE Operation* findBitsThatBranchAsks(const Block*, unsigned& wayWhereBitIsSet);
-    static bool isReadAgainWhereNothingWasWritten(const Operation* read, const Block* first, const Operation* readAgain, const Block* second);
+    bool isReadAgainWhereNothingWasWritten(const Operation* read, const Block* first, const Operation* readAgain, const Block* second);
     static bool isAskedByBranchOfItsBlockAlone(const Operation* bits, const Block*);
     static ALWAYS_INLINE bool mayEndInTestOfBitsOf32Bits(const Block*);
-    static NEVER_INLINE void askBitsOfNextTestAtOnce(Block* first);
+    NEVER_INLINE void askBitsOfNextTestAtOnce(Block* first);
     struct TestOfBytes {
         Operation* base { nullptr };
         int64_t offsetOfWord { 0 };
@@ -356,6 +356,16 @@ private:
     static bool isFollowedByThreeLittleTests(const Block*);
     static bool areOneValue(const Operation*, const Operation*);
     void askEqualitiesBySwitch(Block* first);
+    struct TestOfRange {
+        const Operation* subject;
+        uint32_t low;
+        uint32_t high;
+        Edge inside;
+        Edge outside;
+    };
+    static constexpr uint32_t maxValuesInTableOfRanges = 256;
+    std::optional<TestOfRange> describeTestOfSmallRange(const Block*);
+    void askRangesByTable(Block* link);
     NEVER_INLINE void askTestsBehindNextThatImplyThem();
 
     struct JoinPassedBy {
@@ -401,6 +411,7 @@ private:
     ArenaVector<TestOfBranch> m_testsOfBranches;
     bool m_testsOfBranchesAreInOrder { true };
     ArenaVector<Block*> m_blocksMaybePassingTests;
+    ArenaVector<Block*> m_blocksAskingRanges;
     ArenaVector<Block*> m_blocksComparingNumbers;
     ArenaVector<Block*> m_blocksChoosingDifferences;
     ArenaVector<TestOfBlock> m_testsOfBlocks;
@@ -976,6 +987,18 @@ void JumpThreader::makeRoomForTestOfBranch()
     m_testsOfBranches.reserve(m_arena, m_testsOfBranches.capacity() * 2 + 4);
 }
 
+// Such an operation can find what another thread has stored since, and then the older answer must not be given again.
+static NEVER_INLINE bool isFollowedByLookAtSameWord(const HeapTree& heapTree, const Operation* load)
+{
+    bool isBehind = false;
+    for (const Operation* operation : load->owner()->operations()) {
+        if (isBehind && (operation->opcode() == Patch || (isLoad(operation->opcode()) && heapTree.overlap(operation->heap(), load->heap()))))
+            return true;
+        isBehind |= operation == load;
+    }
+    return false;
+}
+
 ALWAYS_INLINE void JumpThreader::listTestOfBranch(uint32_t indexOfBlock, const Operation* branch)
 {
     static_assert(Equal < NotEqual && LessThan < GreaterEqual && GreaterThan < LessEqual && Above < BelowEqual && Below < AboveEqual);
@@ -1012,7 +1035,7 @@ ALWAYS_INLINE void JumpThreader::listTestOfBranch(uint32_t indexOfBlock, const O
             constexpr int32_t endOfOffsets = 1 << 12;
             bool mayBeWritten = !first->has(OperationFlag::ReadsImmutableHeap) || m_proc.traits().checksProofs;
             const Block* block = branch->owner();
-            if (!first->traps() && !first->child(0)->has(OperationFlag::IsInnerPointer) && first->offset() >= 0 && first->offset() < endOfOffsets && (!mayBeWritten || (first->owner() == block && !block->writesMemory()))) {
+            if (!first->traps() && !first->child(0)->has(OperationFlag::IsInnerPointer) && first->offset() >= 0 && first->offset() < endOfOffsets && (!mayBeWritten || (first->owner() == block && !block->writesMemory() && !(m_proc.loadsMayRace() && isFollowedByLookAtSameWord(m_proc.heapTree(), first))))) {
                 wordRead = static_cast<uint16_t>(first->offset() << 4 | (first->opcode() - Load8Z + 1) << 1 | static_cast<int32_t>(mayBeWritten));
                 first = first->child(0);
             }
@@ -1175,7 +1198,8 @@ void JumpThreader::noteWritesOnWay(const Block* block, uint32_t depth)
         return patch->isSuspension() || !patch->effects.writes.isEmpty() || (patch->opcode() == Patch && !patch->onlyKeepsChildrenAlive);
     };
     for (const Operation* operation : block->operations()) {
-        if (isStore(operation->opcode()))
+        // See isFollowedByLookAtSameWord().
+        if (isStore(operation->opcode()) || (m_proc.loadsMayRace() && isLoad(operation->opcode()) && !operation->has(OperationFlag::ReadsImmutableHeap)))
             m_storesOnWay.append(m_arena, StoreOnWay { depth, operation->heap() });
         else if (mayWriteAnyWord(operation))
             m_depthOfLastWrite = depth;
@@ -1242,7 +1266,7 @@ void JumpThreader::threadEdgesPastDecidedTests()
             m_answersOnWay[test.number()] = (above->successor(0).block() == block) != test.isInverted() ? Answer::IsTrue : Answer::IsFalse;
             m_depthsOfAnswers[test.number()] = depth;
         }
-        if (block->writesMemory())
+        if (block->writesMemory() || m_proc.loadsMayRace())
             noteWritesOnWay(block, depth);
         way.append(m_arena, entered);
     };
@@ -1487,7 +1511,7 @@ bool JumpThreader::isReadAgainWhereNothingWasWritten(const Operation* read, cons
 {
     if (!isLoad(read->opcode()) || readAgain->opcode() != read->opcode() || readAgain->type() != read->type() || read->owner() != first || readAgain->owner() != second)
         return false;
-    if (readAgain->child(0) != read->child(0) || readAgain->offset() != read->offset() || readAgain->heap() != read->heap() || read->has(OperationFlag::ReadsElementOfView))
+    if (readAgain->child(0) != read->child(0) || readAgain->offset() != read->offset() || readAgain->heap() != read->heap() || read->has(OperationFlag::ReadsElementOfView) || m_proc.loadsMayRace())
         return false;
     for (unsigned index = read->indexInBlock() + 1, size = first->size(); index < size; ++index) {
         const Operation* operation = first->at(index);
@@ -1833,6 +1857,7 @@ void JumpThreader::askBothBoundsAtOnce(Block* first)
         if (!holdsNothingButItsTest(second) || !canGainPredecessor(inside))
             continue;
         Order::askBothBoundsAtOnce(first, leavingSuccessorOfFirst, second, leavingSuccessorOfSecond, const_cast<Operation*>(firstTest->subject), static_cast<int32_t>(low), static_cast<int32_t>(high));
+        m_blocksAskingRanges.append(m_arena, first);
         return;
     }
 }
@@ -1915,6 +1940,78 @@ void JumpThreader::askEqualitiesBySwitch(Block* first)
         return;
     std::ranges::sort(cases, { }, &Order::CaseOfEquality::value);
     Order::askEqualitiesBySwitch(first, const_cast<Operation*>(subject), laterLinks.span(), cases.span(), otherwise);
+}
+
+std::optional<JumpThreader::TestOfRange> JumpThreader::describeTestOfSmallRange(const Block* block)
+{
+    std::optional<LeavingTest> test = describeTestLeavingBy(block, 0);
+    if (!test || test->subject->type() != Int32 || !block->upsilons().empty())
+        return std::nullopt;
+    const Operation* subject = test->subject;
+    int64_t low = static_cast<uint32_t>(test->constant);
+    int64_t high = low;
+    if (test->relation == BelowEqual) {
+        low = 0;
+        if (subject->opcode() == Add && subject->child(1)->hasInt32()) {
+            low = -static_cast<int64_t>(subject->child(1)->asInt32());
+            high += low;
+            subject = subject->child(0);
+        }
+    } else if (test->relation != Equal && test->relation != NotEqual)
+        return std::nullopt;
+    if (low < 0 || high >= maxValuesInTableOfRanges)
+        return std::nullopt;
+    unsigned inside = (test->relation != NotEqual) == test->leavesWhenItHolds ? 0 : 1;
+    return TestOfRange { subject, static_cast<uint32_t>(low), static_cast<uint32_t>(high), block->successor(inside), block->successor(1 - inside) };
+}
+
+// A class of characters. Which of its ranges the next one lies in cannot be predicted, whether it lies in any mostly can.
+void JumpThreader::askRangesByTable(Block* link)
+{
+    static constexpr size_t minLinks = 3;
+    static constexpr unsigned minRanges = 2;
+
+    // It takes more instructions, and only code for threads was measured to gain.
+    if (!m_proc.traits().sharesTablesWithOtherThreads)
+        return;
+    std::optional<TestOfRange> head = describeTestOfSmallRange(link);
+    if (!head)
+        return;
+    auto goesOnIn = [&](const TestOfRange& test, const Block* next, const TestOfRange& nextTest) {
+        return test.outside.block() == next && test.outside.edgeClass() == EdgeClass::Normal && next->numberOfIncomingEdges() == 1 && areOneValue(test.subject, nextTest.subject)
+            && leadToOnePlace(test.inside.block(), nextTest.inside.block()) && holdsNothingButItsTest(next);
+    };
+    Block* first = link;
+    for (Block* before; (before = first->singlePredecessor()) && before != link; first = before) {
+        std::optional<TestOfRange> test = describeTestOfSmallRange(before);
+        if (!test || !goesOnIn(*test, first, *head))
+            break;
+        head = test;
+    }
+
+    std::array<uint8_t, maxValuesInTableOfRanges> table { };
+    Vector<Block*, 8> links { first };
+    uint32_t greatest = 0;
+    unsigned numberOfRanges = 0;
+    EdgeClass classOfInside = head->inside.edgeClass();
+    TestOfRange last = *head;
+    for (;;) {
+        std::ranges::fill(std::span { table }.subspan(last.low, last.high - last.low + 1), 1);
+        greatest = std::max(greatest, last.high);
+        numberOfRanges += last.low != last.high;
+        classOfInside = std::min(classOfInside, last.inside.edgeClass());
+        Block* next = last.outside.block();
+        std::optional<TestOfRange> test = next != first ? describeTestOfSmallRange(next) : std::nullopt;
+        if (!test || !goesOnIn(last, next, *test))
+            break;
+        links.append(next);
+        last = *test;
+    }
+    Block* inside = head->inside.block();
+    Block* outside = last.outside.block();
+    if (links.size() < minLinks || numberOfRanges < minRanges || inside == outside || inside == first || outside == first || !canGainPredecessor(inside) || !canGainPredecessor(outside))
+        return;
+    Order::askByteOfTable(first, links[1], const_cast<Operation*>(head->subject), std::span { table }.first(isASCII(greatest) ? table.size() / 2 : table.size()), Edge(inside, classOfInside), last.outside);
 }
 
 void JumpThreader::askTestsBehindNextThatImplyThem()
@@ -2239,6 +2336,8 @@ void JumpThreader::run()
         threadEdgesPastDecidedTests();
         letGoOfBlocksThatWereInHand();
         askTestsBehindNextThatImplyThem();
+        for (Block* block : m_blocksAskingRanges)
+            askRangesByTable(block);
     }
     for (Block* block : m_blocksMaybePassingTests)
         passTestToJoin(block);

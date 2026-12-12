@@ -13,10 +13,12 @@
 #include "AOTStubsCalls.h"
 #include "AOTStubsConstants.h"
 #include "AOTStubsGlobalBindings.h"
+#include "AOTStubsSharedProperties.h"
 #include "AOTStubsValues.h"
 #include "JSGlobalProxy.h"
 #include "JSObject.h"
 #include "JSTypeInfo.h"
+#include "OrderingAssembler.h"
 #include "Structure.h"
 
 namespace JSC { namespace AOT {
@@ -211,6 +213,16 @@ void generateInstanceOf(StubAssembler& jit)
         jit.xor32(TrustedImm32(1), place);
     };
 
+    // Another thread may have just given the constructor its storage, or may be deleting the property.
+    auto loadOffConstructor = [&](GPRReg result, const Invocable<void()> auto& emitLoad) {
+        if (!jit.options().usesThreads)
+            return emitLoad();
+        Ordering::fenceLoads(jit);
+        emitLoad();
+        Jump isPresent = jit.branchTest64(CCallHelpers::NonZero, result);
+        jit.move(TrustedImm32(JSValue::ValueUndefined), result);
+        isPresent.link(&jit);
+    };
     struct SlotRead {
         GPRReg result;
         Jump isNotValue;
@@ -221,7 +233,7 @@ void generateInstanceOf(StubAssembler& jit)
         jit.load32(Address(constructor, JSCell::structureIDOffset()), probe.structureID);
         findHashedSlot(jit, SlotAccess::Read, probe, miss);
         read.isNotValue = branchIfSlotKindDiffers(jit, { SlotForm::Slot, probe.header, probe.payload }, Slot::Kind::Value, probe.uid);
-        loadValueBySlot(jit, valueSlot, constructor, probe.structureID, probe.entry, result);
+        loadOffConstructor(result, [&] { loadValueBySlot(jit, valueSlot, constructor, probe.structureID, probe.entry, result); });
         if (remembersOwnSlot) {
             Jump isInherited = valueSlot.branchUnlessFlag(jit, Slot::isOwn);
             jit.or64(TrustedImm32(PlaceOfOrdinaryConstructor::walksChainFirst), probe.header);
@@ -245,8 +257,10 @@ void generateInstanceOf(StubAssembler& jit)
         miss.append(branchIfSlotKindDiffers(jit, { SlotForm::Slot, probe.header, probe.payload }, Slot::Kind::FarValue, probe.uid));
         CachedSlot(SlotForm::Slot, Slot::Kind::FarValue, probe.header, probe.payload).loadFirstPayloadWord(jit, wordIndex);
         jit.signExtend32ToPtr(wordIndex, wordIndex);
-        jit.loadPtr(Address(constructor, JSObject::butterflyOffset()), storage);
-        jit.load64(BaseIndex(storage, wordIndex, CCallHelpers::TimesEight), read.result);
+        loadOffConstructor(read.result, [&] {
+            jit.loadPtr(Address(constructor, JSObject::butterflyOffset()), storage);
+            jit.load64(BaseIndex(storage, wordIndex, CCallHelpers::TimesEight), read.result);
+        });
         jit.jump().linkTo(read.isDone, &jit);
     };
 
@@ -277,9 +291,12 @@ void generateInstanceOf(StubAssembler& jit)
             jit.urshift32(TrustedImm32(32 - PrototypeChainFilter::numberOfBitsLog2), bit);
         };
         notInstance.append(jit.branchIfNotCell(value));
-        loadOwnValueBySlot(jit, valueSlot, constructor, constructor, probe.header, prototype);
+        loadOffConstructor(prototype, [&] { loadOwnValueBySlot(jit, valueSlot, constructor, constructor, probe.header, prototype); });
         Jump prototypeIsNoCell = jit.branchIfNotCell(prototype);
         Jump prototypeIsNoObject = jit.branchIfNotObject(prototype);
+        JumpList hasNone;
+        if (jit.options().usesThreads)
+            hasNone.append(branchIfChainChangesArePosted(jit, next));
         loadPlaceOfFilter();
         Jump hasNoFilter = jit.branch32(CCallHelpers::NotEqual, current, Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, structureID)));
         jit.load64(Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, objects)), objects);
@@ -288,8 +305,12 @@ void generateInstanceOf(StubAssembler& jit)
         returnBoolean(false);
 
         hasNoFilter.link(&jit);
-        JumpList hasNone;
         notInstance.append(jit.branchIfNotObject(value));
+        // C++ fills the place, so that this thread hears when another changes a link. That is too slow to let two structures take turns.
+        if (jit.options().usesThreads) {
+            hasNone.append(jit.branchTest32(CCallHelpers::NonZero, Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, structureID))));
+            jit.callOperationAndReturn(Entry::operationAOTDefaultHasInstance, { .secondArgumentIn = value, .thirdArgumentIn = prototype });
+        }
         hasNone.append(jit.branchIfType(value, JSTypeRange { ArrayBufferType, static_cast<JSType>(LastTypedArrayTypeExcludingDataView) }));
         jit.move(value, current);
         jit.move(TrustedImm32(0), objects);
@@ -337,10 +358,18 @@ void generateInstanceOf(StubAssembler& jit)
             jit.returnToCaller();
 
             isAnotherObject.link(&jit);
-            jit.move(value, current);
+            JumpList hasStructure;
+            // The answer is kept for the filter's structure, which another thread may have taken from the value by now.
+            if (jit.options().usesThreads) {
+                static_assert(OBJECT_OFFSETOF(PrototypeChainFilter, structureID) == JSCell::structureIDOffset());
+                loadStructure(jit, filterPlace, bit);
+                hasStructure.append(jit.jump());
+            } else
+                jit.move(value, current);
             Label nextLink = jit.label();
             jit.branchTest8(CCallHelpers::NonZero, Address(current, JSObject::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)).linkTo(goesOnInGeneral, &jit);
             loadStructure(jit, current, bit);
+            hasStructure.link(&jit);
             jit.load64(Address(bit, Structure::prototypeOffset()), current);
             jit.branchTest64(CCallHelpers::Zero, current).linkTo(goesOnInGeneral, &jit);
             Jump isFound = jit.branch64(CCallHelpers::Equal, current, prototype);
@@ -366,7 +395,7 @@ void generateInstanceOf(StubAssembler& jit)
     Jump isNotRemembered = jit.branch32(CCallHelpers::NotEqual, difference, TrustedImm32(-PlaceOfOrdinaryConstructor::walksChainFirst));
     Label walksChainFirst = jit.label();
     notInstance.append(jit.branchIfNotCell(value));
-    loadOwnValueBySlot(jit, valueSlot, constructor, probe.structureID, probe.header, prototype);
+    loadOffConstructor(prototype, [&] { loadOwnValueBySlot(jit, valueSlot, constructor, probe.structureID, probe.header, prototype); });
     Label hasReadPrototype = jit.label();
     slowCases.append(jit.branchIfNotCell(prototype));
     slowCases.append(jit.branchIfNotObject(prototype));

@@ -26,6 +26,7 @@
 #include "AOTOperationData.h"
 #include "AOTRegExpFlags.h"
 #include "AOTRuntimeCallEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStringEmitter.h"
 #include "AOTStubsAllocation.h"
 #include "AOTStubsArrays.h"
@@ -34,6 +35,7 @@
 #include "AOTStubsCompiledMethods.h"
 #include "AOTStubsPrimitiveFastPaths.h"
 #include "AOTSweep.h"
+#include "AOTSynchronizationEmitter.h"
 #include "AOTTypeArena.h"
 #include "AOTTypeRelations.h"
 #include "AOTVector.h"
@@ -215,6 +217,8 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
         failBuiltinOperationWithZero(generator(), value, InternalErrorKind::RequiredPassLeftOperation);
         return;
     }
+    if (m_program.usesThreads && SynchronizationEmitter(generator()).tryGenerateCall(value))
+        return;
     ValueID receiver = value->receiverOperand();
     std::span<const ValueID> arguments = value->argumentsOperands();
 
@@ -237,10 +241,12 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
             bool hasOriginalReceiver = receiverOperation && (receiverOperation->opcode != Opcode::ToObject || receiverOperation->calledBuiltin() != overload.builtin);
             callVoidOperation(value, RuntimeOperation::CheckFreshResult, { result, *collectionsBefore, word32(static_cast<int32_t>(overload.builtin.index())), hasOriginalReceiver ? boxedOperand(value, receiver) : none, arguments.empty() ? none : boxedOperand(value, arguments[0]) });
         }
+        if (m_program.usesThreads && m_builtins.canonicalID(overload.builtin) == Builtins::RegExp && !SharedElementEmitter(m_generator).sharesRegExpMadeBy(value))
+            result = boxCell(callWithoutSite<CellPointer>(RuntimeOperation::MarkRegExpAsConfined, { unboxCell(result) }));
         defineAs(value, result, typeOf(value.id()));
     };
     auto callFunction = [&] {
-        std::optional<uint32_t> number = value->builtinCallForm() == BuiltinCallForm::Whole ? BuiltinBindings::directFunctionNumberOf(id, arguments.size()) : std::nullopt;
+        std::optional<uint32_t> number = value->builtinCallForm() == BuiltinCallForm::Whole ? BuiltinBindings::directFunctionNumberOf(id, arguments.size(), m_program.usesThreads) : std::nullopt;
         if (number && BuiltinBindings::directFunctionAt(*number).returnsNumber) {
             DirectOperands operands = directOperandsOf(value, BuiltinBindings::directFunctionAt(*number));
             defineAs(value, Number(emitter<RuntimeCallEmitter>().callDirectFunctionReturningNumber(value, *number, operands.words.span(), operands.keptAlive.span())), typeOf(value.id()));
@@ -301,6 +307,17 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
                 return callBuiltinFunction(value, id, boxedReceiver, boxedArguments.span(), expected.result == HostResult::String ? &expected : nullptr);
             }));
         };
+        if (m_program.usesThreads && overload.mode == BuiltinCallMode::Call) {
+            auto callNative = [&] { return callBuiltinFunction(value, id, boxedReceiver, boxedArguments.span()); };
+            SharedElementEmitter shared(generator());
+        std::optional<Boxed> answer = shared.tryCallAtomics(value, builtin, boxedArguments.span(), callNative);
+        if (!answer)
+            answer = shared.tryAssignSourceBySource(value, builtin, boxedArguments.mutableSpan(), callNative);
+        if (answer) {
+                defineResult(*answer);
+                return;
+            }
+        }
         bool storesUnderObject = builtin == Builtins::WeakMapPrototypeSet && overload.mode == BuiltinCallMode::Call && receiver && arguments.size() == 2 && generator().usesLoopForms(value.block())
             && types().isSubset(typeIDOf(receiver), types().builtinClass(BuiltinClasses::WeakMap)) && types().isSubset(typeIDOf(arguments[0]), TypeTable::object);
         if (storesUnderObject) {
@@ -336,7 +353,7 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
             defineResult(callOperation<Boxed>(value, RuntimeOperation::ArrayJoinOfAnyReceiver, { *boxedReceiver, argumentOrUndefined(0), calleeOf(value, overload) }));
             return;
         }
-        if (builtin == Builtins::ArrayPrototypeSlice && isCall && receiver && arguments.empty() && generator().isStoredIntoByName(value.id())) {
+        if (builtin == Builtins::ArrayPrototypeSlice && isCall && receiver && arguments.empty() && !value->isShared() && generator().isStoredIntoByName(value.id())) {
             LBasicBlock closed = newBlock();
             OperandJoin answersMeet(m_out, Representation::JSValue);
             answersMeet.add(emitter<ArrayBuiltinEmitter>().copyWithPropertyRoomInFrontOfClosedCall(value, receiver, closed));
@@ -367,7 +384,7 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
         BuiltinClassID constructed = overload.mode == BuiltinCallMode::Construct && arguments.size() == 1 ? m_builtins.at(builtin).instanceClass : BuiltinClassID();
         if (constructed && m_builtins.typedArrayClassOf(constructed) == constructed && types().overlap(typeIDOf(arguments[0]), types().builtinClass(BuiltinClasses::Array))) {
             TypedArrayType type = m_builtins.typedArrayTypeOf(constructed);
-            if (type != TypeInt32 && type != TypeUint32)
+            if ((type != TypeInt32 && type != TypeUint32) || value->isShared())
                 return answerOrCallFunction(RuntimeOperation::TypedArrayOfPlainArray, { boxedArguments[0], word32(type) });
             Boxed answer(callStub(value, newTypedArrayOfArray(), { boxedArguments[0].value(), word32(type).value() }, { .calledBuiltin = builtin }).first);
             defineResult(either<Boxed>(isNotEmpty(answer), [&] {
@@ -549,7 +566,7 @@ Boxed BuiltinCallEmitter::callBuiltinFunction(const OperationContext& context, B
         if (call && call->opcode == Opcode::CallBuiltin && call->overload() == id && call->builtinCallForm() == BuiltinCallForm::Whole)
             stub = callHostGetter();
     }
-    if (std::optional<CompiledMethodOfArray> method = !constructs && receiver && count <= maxArgumentCountOfCompiledMethodOfArray ? compiledMethodOfArray(m_builtins.canonicalID(overload.builtin)) : std::nullopt) {
+    if (std::optional<CompiledMethodOfArray> method = !constructs && receiver && !context.isShared() && count <= maxArgumentCountOfCompiledMethodOfArray ? compiledMethodOfArray(m_builtins.canonicalID(overload.builtin)) : std::nullopt) {
         m_mentions.builtinCell(keyOfCalleeOf(overload));
         Vector<LValue, 4> values;
         for (Boxed argument : arguments)

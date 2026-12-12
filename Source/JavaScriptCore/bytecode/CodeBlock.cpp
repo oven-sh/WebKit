@@ -32,9 +32,13 @@
 
 #include "AOTInterpreterSlowPaths.h"
 #include "AOTRemovableFeature.h"
+#include "DeferTermination.h"
 #include "ModuleProgramExecutable.h"
 #include "Printer.h"
 #include "ProgramExecutable.h"
+#include "TopExceptionScope.h"
+#include "VMGroup.h"
+#include "VMTrapsInlines.h"
 
 #include "ArithProfile.h"
 #include "BaselineJITCode.h"
@@ -418,6 +422,11 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
     Base::finishCreation(vm);
 
     ASSERT(vm.heap.isDeferred());
+    if (threadsEnabled()) [[unlikely]] {
+        createRareDataIfNecessary();
+        if (unlinkedCodeBlock->wasCompiledWithDebuggingOpcodes())
+            vm.ensureShadowChicken();
+    }
 
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 
@@ -488,14 +497,14 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
     }
 
 #if ENABLE(AOT)
-    const bool runsCompiledImage = Options::runsCompiledImage();
+    const bool staysInInterpreter = bytecodeStaysInInterpreter();
     Vector<const JSInstruction*, 32> variableResolutions;
 #endif
 
     auto link_objectAllocationProfile = [&](const auto& /*instruction*/, auto bytecode, auto& metadata) {
         metadata.m_objectAllocationProfile.initializeProfile(vm, m_globalObject.get(), this, m_globalObject->objectPrototype(), bytecode.m_inlineCapacity);
 #if ENABLE(AOT)
-        if (runsCompiledImage)
+        if (staysInInterpreter && !threadsEnabled())
             AOT::Interpreter::didLinkNewObject(metadata.m_objectAllocationProfile);
 #endif
     };
@@ -560,6 +569,10 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
         }
         return *entry.op;
     };
+
+    // Read first: another thread can declare a lexical binding right after its name has been resolved to a property.
+    unsigned globalLexicalBindingEpoch = m_globalObject->globalLexicalBindingEpoch();
+    subscriptionFence();
 
     const auto& instructionStream = instructions();
     unsigned bytecodeCost = 0; // m_bytecodeCost, kept in a register while every instruction is walked
@@ -660,7 +673,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
                 metadata.m_localScopeDepth = bytecode.m_localScopeDepth + outerHops;
                 metadata.m_symbolTable.set(vm, this, symbolTableObject->symbolTable());
 #if ENABLE(AOT)
-                if (runsCompiledImage)
+                if (staysInInterpreter)
                     variableResolutions.append(instruction.ptr());
 #endif
                 if (Options::validateBytecodeOptimizerStaticScopes()) [[unlikely]] {
@@ -677,7 +690,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
             metadata.m_resolveType = op.type;
             metadata.m_localScopeDepth = op.depth;
 #if ENABLE(AOT)
-            if (runsCompiledImage && (op.type == ClosureVar || op.type == GlobalVar || op.type == GlobalLexicalVar))
+            if (staysInInterpreter && (op.type == ClosureVar || op.type == GlobalVar || op.type == GlobalLexicalVar))
                 variableResolutions.append(instruction.ptr());
 #endif
             if (op.type == ModuleVar)
@@ -687,7 +700,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
             else if (JSScope* constantScope = JSScope::constantScopeForCodeBlock(op.type, this)) {
                 metadata.m_constantScope.set(vm, this, constantScope);
                 if (op.type == GlobalProperty || op.type == GlobalPropertyWithVarInjectionChecks)
-                    metadata.m_globalLexicalBindingEpoch = m_globalObject->globalLexicalBindingEpoch();
+                    metadata.m_globalLexicalBindingEpoch = globalLexicalBindingEpoch;
             } else
                 metadata.m_globalObject.clear();
             break;
@@ -732,7 +745,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
 
             if (bytecode.m_getPutInfo.resolveType() == ResolvedClosureVar) {
                 // Only do watching if the property we're putting to is not anonymous.
-                if (bytecode.m_var != UINT_MAX) {
+                if (bytecode.m_var != UINT_MAX && !threadsEnabled()) {
                     SymbolTable* symbolTable = uncheckedDowncast<SymbolTable>(getConstant(bytecode.m_symbolTableOrScopeDepth.symbolTable()));
                     const Identifier& ident = identifier(bytecode.m_var);
                     {
@@ -949,14 +962,77 @@ FunctionExecutable* CodeBlock::linkFunctionExpr(unsigned index, UnlinkedFunction
     return unlinkedExecutable->link(vm(), ownerExecutable->topLevelExecutable(), ownerExecutable->source(), std::nullopt, NoIntrinsic, ownerExecutable->isInsideOrdinaryFunction());
 }
 
+// Called by the prologue, where nothing can be thrown. Whatever linking can fail at was done for the original.
+CodeBlock* CodeBlock::createCopyForThread(VM& vm, JSScope* scope)
+{
+    ASSERT(!originalOfCopy());
+    DeferGCForAWhile deferGC(vm);
+    DeferTraps deferTraps(vm);
+    auto exceptionScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+
+    // Threads that start together link the same functions, so they do not take turns at that.
+    std::optional<EngineLocker> linkingLocker;
+    if (codeType() != FunctionCode || !m_unlinkedCode->codeGenerationMode().isEmpty())
+        linkingLocker.emplace(EngineLock::Code);
+
+    CodeBlock* copy = nullptr;
+    switch (codeType()) {
+    case GlobalCode:
+        copy = ProgramCodeBlock::create(vm, uncheckedDowncast<ProgramExecutable>(ownerExecutable()), uncheckedDowncast<UnlinkedProgramCodeBlock>(unlinkedCodeBlock()), scope);
+        break;
+    case EvalCode:
+        copy = EvalCodeBlock::create(vm, uncheckedDowncast<EvalExecutable>(ownerExecutable()), uncheckedDowncast<UnlinkedEvalCodeBlock>(unlinkedCodeBlock()), scope);
+        break;
+    case FunctionCode:
+        copy = FunctionCodeBlock::create(vm, uncheckedDowncast<FunctionExecutable>(ownerExecutable()), uncheckedDowncast<UnlinkedFunctionCodeBlock>(unlinkedCodeBlock()), scope);
+        break;
+    case ModuleCode:
+        copy = ModuleProgramCodeBlock::create(vm, uncheckedDowncast<ModuleProgramExecutable>(ownerExecutable()), uncheckedDowncast<UnlinkedModuleProgramCodeBlock>(unlinkedCodeBlock()), scope);
+        break;
+    }
+    exceptionScope.releaseAssertNoException();
+    LLInt::setEntrypoint(copy);
+    copy->m_rareData->m_originalOfCopy.set(vm, copy, this);
+    if (Debugger* debugger = globalObject()->debugger()) [[unlikely]]
+        debugger->registerCodeBlock(copy);
+
+    SharedStateLocker locker { m_lock.forThreads() };
+    unsigned index = vm.groupMember()->index();
+    JSCellButterfly* copies = m_rareData->m_copiesOfThreads.get();
+    if (!copies || index >= copies->length()) {
+        auto* larger = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, roundUpToPowerOfTwo(index + 4));
+        for (unsigned i = 0; i < larger->length(); ++i)
+            larger->toButterfly()->contiguous().atUnsafe(i).setWithoutWriteBarrier(copies && i < copies->length() ? copies->get(i) : JSValue());
+        publicationFence();
+        m_rareData->m_copiesOfThreads.set(vm, this, larger);
+        copies = larger;
+    }
+    copies->setIndex(vm, index, copy);
+    return copy;
+}
+
 FunctionExecutable* CodeBlock::materializeFunctionDeclSlow(unsigned index)
 {
+    EngineLocker locker { EngineLock::Code };
+    if (threadsEnabled()) [[unlikely]] {
+        if (CodeBlock* original = originalOfCopy())
+            m_functionDecls[index].set(vm(), this, original->functionDecl(index));
+        if (m_functionDecls[index])
+            return m_functionDecls[index].get();
+    }
     ASSERT(index >= firstLazilyMaterializedFunctionDecl());
     return materializeFunctionExecutable(m_functionDecls[index], m_unlinkedCode->functionDecl(index));
 }
 
 FunctionExecutable* CodeBlock::materializeFunctionExprSlow(unsigned index)
 {
+    EngineLocker locker { EngineLock::Code };
+    if (threadsEnabled()) [[unlikely]] {
+        if (CodeBlock* original = originalOfCopy())
+            m_functionExprs[index].set(vm(), this, original->functionExpr(index));
+        if (m_functionExprs[index])
+            return m_functionExprs[index].get();
+    }
     if (codeType() == ModuleCode && Options::useSharedModuleFunctionExpressionExecutables()) {
         ASSERT(!m_functionExprs[index] && m_numberOfUnmaterializedFunctionExecutables);
         RELEASE_ASSERT(!isCompilationThread());
@@ -1339,6 +1415,7 @@ Vector<unsigned> CodeBlock::setConstantRegisters(const FixedVector<WriteBarrier<
                 if (constant.isCell()) {
                     JSCell* cell = constant.asCell();
                     if (SymbolTable* symbolTable = dynamicDowncast<SymbolTable>(cell)) {
+                        EngineLocker codeLocker { EngineLock::Code };
                         if (m_unlinkedCode->wasCompiledWithTypeProfilerOpcodes()) {
                             ConcurrentJSLocker locker(symbolTable->m_lock);
                             symbolTable->prepareForTypeProfiling(locker);
@@ -1519,6 +1596,11 @@ void CodeBlock::visitChildren(Visitor& visitor)
         if (m_jitCode && !m_jitCode->isShared())
             extraMemory += m_jitCode->size();
         visitor.reportExtraMemoryVisited(extraMemory);
+
+        if (m_rareData) {
+            visitor.append(m_rareData->m_copiesOfThreads);
+            visitor.append(m_rareData->m_originalOfCopy);
+        }
 
         stronglyVisitStrongReferences(locker, visitor);
         stronglyVisitWeakReferences(locker, visitor);
@@ -1906,6 +1988,9 @@ NEVER_INLINE void CodeBlock::reconcileLLIntInlineCachesAtGCEnd()
             if (modeMetadata.mode != GetByIdMode::Default)
                 return;
             StructureID oldStructureID = modeMetadata.defaultMode.structureID;
+            // See LLInt::PropertyCacheOfThread.
+            if (threadsEnabled() && oldStructureID && modeMetadata.defaultMode.padding1 && vm.heap.isMarked(oldStructureID.decode())) [[unlikely]]
+                oldStructureID = std::bit_cast<StructureID>(modeMetadata.defaultMode.padding1);
             if (!oldStructureID || vm.heap.isMarked(oldStructureID.decode()))
                 return;
             dataLogLnIf(Options::verboseOSR(), "Clearing ", opName, " LLInt property access.");
@@ -2645,6 +2730,9 @@ void CodeBlock::shrinkToFit(const ConcurrentJSLocker&, ShrinkMode shrinkMode)
 
 void CodeBlock::linkIncomingCall(JSCell* caller, CallLinkInfoBase* incoming)
 {
+    // With threads a function never gets other code.
+    if (threadsEnabled()) [[unlikely]]
+        return;
     if (caller)
         noticeIncomingCall(caller);
     m_incomingCalls.push(incoming);

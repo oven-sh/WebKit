@@ -27,6 +27,7 @@
 
 #include "LazyProperty.h"
 #include "Structure.h"
+#include "ThreadLocks.h"
 #include "WriteBarrier.h"
 
 namespace JSC {
@@ -85,6 +86,7 @@ public:
     {
         ASSERT(!isCompilationThread());
         m_structure.get(global);
+        subscriptionFence();
         return m_constructor.get();
     }
     
@@ -109,6 +111,7 @@ public:
     JSObject* constructorInitializedOnMainThread(const JSGlobalObject* global) const
     {
         m_structure.getInitializedOnMainThread(global);
+        subscriptionFence();
         return m_constructor.get();
     }
     
@@ -120,5 +123,14 @@ private:
     LazyProperty<JSGlobalObject, Structure> m_structure;
     WriteBarrier<JSObject> m_constructor;
 };
+
+// With threads, the constructor of a lazy class is marked as a prototype at its birth, so that the initializer of a class that
+// extends it does not have to lock it (lock rule 7). Compiled code still has to know whether anything inherits from it.
+namespace LazyConstructors {
+JS_EXPORT_PRIVATE void markAsPrototype(VM&, JSObject*);
+// These take any object, and no lock of a cell.
+JS_EXPORT_PRIVATE void didGetHeir(JSObject*);
+bool isMarkedWithoutHeir(JSObject*);
+}
 
 } // namespace JSC

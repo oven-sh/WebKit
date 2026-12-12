@@ -16,6 +16,7 @@
 #include "CPUFeatureSet.h"
 #include "MarkedBlockCage.h"
 #include "Options.h"
+#include "ThreadsEnabled.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -49,6 +50,8 @@ static constexpr bool hasOnlyKnownFeatures(uint64_t features)
 bool RecordedOptions::isCompatibleWithProcess() const
 {
     if (architecture != static_cast<uint8_t>(hostArchitecture()) || form() != imageFormOfThisRuntime())
+        return false;
+    if (usesThreads() != threadsEnabled())
         return false;
     if (!hasOnlyKnownFeatures(targetFeatures))
         return false;
@@ -180,7 +183,10 @@ private:
     void readTesting(CompileOptions& options)
     {
         options.testing = m_wire.testing;
+        options.sharingSwitches = m_wire.sharingSwitches;
         options.injectedFaults = m_wire.injectedFaults;
+        if (m_wire.reserved)
+            reportInvalid(m_wire.reserved);
         options.recorded.verifiesFastPathAnswers = hasFlag(m_wire.testing, TestingSwitch::CheckWalkAtRunTime);
         if (m_wire.understatedEffects && !hasFlag(m_wire.testing, TestingSwitch::UnderstateEffects))
             reportInvalid(m_wire.understatedEffects);

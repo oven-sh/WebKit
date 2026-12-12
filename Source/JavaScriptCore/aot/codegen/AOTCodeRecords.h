@@ -32,6 +32,8 @@ struct FrameRequirements {
     bool readsCallerFrame { false };
     bool savesFrameOnSuspend { false };
     bool needsStackCheckForTailCalls { false };
+    bool entersUnitsWithoutStub { false };
+    bool callsOwnFunction { false };
     bool dropsArgumentListFrames { false };
     bool spillsArgumentRegisters { false };
     unsigned stackUsedAtCalls { 0 };

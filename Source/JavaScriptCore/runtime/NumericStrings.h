@@ -126,15 +126,20 @@ public:
 
     void clearOnGarbageCollection()
     {
+        // Leaves the pages alone that ThreadMemory has released.
+        auto clear = [](auto& entry) {
+            if (entry.jsString)
+                entry.jsString = nullptr;
+        };
         for (auto& entry : m_intCache)
-            entry.jsString = nullptr;
+            clear(entry);
         if (m_doubleCache) {
             for (auto& entry : m_doubleCache->m_doubleCache)
                 entry.jsString = nullptr;
         }
         // 0-9 are managed by SmallStrings. They never die.
         for (unsigned i = 10; i < m_smallIntCache.size(); ++i)
-            m_smallIntCache[i].jsString = nullptr;
+            clear(m_smallIntCache[i]);
     }
 
     template<typename Visitor>
@@ -155,6 +160,7 @@ public:
     const CacheEntryWithJSString<int>* intCache() LIFETIME_BOUND { return m_intCache.data(); }
 
     void initializeSmallIntCache(VM&);
+    void clear();
 
 private:
     CacheEntryWithJSString<double>& lookup(double d)

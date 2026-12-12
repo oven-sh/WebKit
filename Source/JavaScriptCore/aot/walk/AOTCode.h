@@ -613,10 +613,21 @@ struct Operation : Instruction {
     Opcode opcode { Opcode::Undefined };
     TypeID type;
     ValueID previous;
-    uint32_t blockIndex : 32 - EffectTraits::numberOfBits = noBlock;
+    uint32_t blockIndex : 31 - EffectTraits::numberOfBits = noBlock;
+    uint32_t sharedBit : 1 = false;
     uint32_t traitBits : EffectTraits::numberOfBits = 0;
 
-    static constexpr uint32_t noBlock = (1u << (32 - EffectTraits::numberOfBits)) - 1;
+    // Another thread may change what it reads, or use what it writes, at any moment.
+    bool isShared() const
+    {
+        ASSERT(sharedBit || canBeShared());
+        return sharedBit;
+    }
+    // For what looks at operations of every kind. The lack of the mark does not allow code for one thread in an operation's place.
+    bool hasSharedMark() const { return sharedBit; }
+    JS_EXPORT_PRIVATE bool canBeShared() const;
+
+    static constexpr uint32_t noBlock = (1u << (31 - EffectTraits::numberOfBits)) - 1;
 
     BlockID block() const { return blockIndex == noBlock ? BlockID() : BlockID(blockIndex); }
     EffectTraits traits() const { return EffectTraits::fromBits(traitBits); }
@@ -661,8 +672,11 @@ private:
 struct Terminator : Instruction {
     TerminatorKind kind { TerminatorKind::Unreachable };
     bool isSet { false };
+    bool sharedBit { false };
     EdgeID firstEdge;
     uint32_t numberOfEdges { 0 };
+
+    bool isShared() const { return sharedBit; }
 
     ALWAYS_INLINE OperandKind operandKind(uint32_t operandIndex) const { return operandKindOf(kind, operandIndex); }
     OperandUses operandUses(uint32_t operandIndex) const { return operandUsesOf(kind, operandIndex); }
@@ -843,6 +857,7 @@ public:
     uint8_t flags { 0 };
     bool isTailCall { false };
     bool isPartOfConstruction { false };
+    bool isShared { false };
 
 protected:
     DraftWords() = default;
@@ -971,7 +986,7 @@ struct Draft : DraftWords {
     std::optional<PassedTest> testsPassed;
 
     explicit Draft(Opcode newOpcode) { become(newOpcode); }
-    Draft(Opcode newOpcode, Origin origin)
+    NEVER_INLINE Draft(Opcode newOpcode, Origin origin)
     {
         setOrigin(origin);
         become(newOpcode);
@@ -1032,6 +1047,8 @@ struct LiveAtSuspension {
     uint32_t count { 0 };
 };
 
+class Bursts;
+
 class Code {
     WTF_MAKE_NONCOPYABLE(Code);
 public:
@@ -1069,6 +1086,7 @@ public:
 
     std::span<const FactUse> factUses() const LIFETIME_BOUND { return m_factUses.span(); }
     std::span<const PollWithFate> pollsWithFates() const LIFETIME_BOUND { return m_pollsWithFates.span(); }
+    const Bursts* bursts() const { return m_bursts.get(); }
 
     bool hasHandlers() const { return m_hasHandlers; }
     bool hasBoxesForHandlers() const { return m_hasBoxesForHandlers; }
@@ -1187,6 +1205,12 @@ public:
     void letListRememberStorageAtSite(ValueID, bool takesAnyValueAtFirst = false);
     void letListForgetStorageAtSite(ValueID);
     ValueID append(BlockID, const Draft&, TypeID proven, EffectTraits);
+    // These five are for when the walk has ended. A new operation goes behind the names that the block begins with.
+    ValueID prepend(BlockID, Opcode, Origin, EffectTraits);
+    ValueID prepend(BlockID, Operation);
+    void removeStore(ValueID);
+    void markShared(ValueID);
+    void setBursts(std::shared_ptr<const Bursts> bursts) { m_bursts = WTF::move(bursts); }
     void noteEffectsBelieved(ValueID, const Effects&);
     void noteTestsPassedFor(ValueID, const PassedTest&);
     const PassedTest* testsPassedFor(ValueID) const;
@@ -1354,6 +1378,7 @@ private:
     BitVector m_mergedObjects;
     Vector<ValueID> m_valuesThatFoldedArithmeticGives;
     Vector<PollWithFate> m_pollsWithFates;
+    std::shared_ptr<const Bursts> m_bursts;
     struct ChangeToOlderPart {
         EdgeID closed;
         BlockID entered;

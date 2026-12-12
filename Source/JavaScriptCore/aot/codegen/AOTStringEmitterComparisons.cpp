@@ -8,8 +8,10 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBarrierEmitter.h"
 #include "AOTConstantEmitter.h"
 #include "AOTControlEmitter.h"
+#include "AOTHintEmitter.h"
 #include "AOTImageText.h"
 #include "AOTRuntimeCallEmitter.h"
 #include "AOTStringTable.h"
@@ -264,6 +266,7 @@ Word32 StringEmitter::orderToCharacter(const CharacterView& view, char16_t chara
 
 void StringEmitter::generateStringOrder(const ValueContext& value)
 {
+    emitter<HintEmitter>().prefetchMergedStrings(value);
     CellPointer left = in<CellPointer>(value->leftOperand());
     define(value, order(value, left, in<CellPointer>(value->rightOperand())));
 }
@@ -351,7 +354,15 @@ void StringEmitter::branchOnHeaderOf(CellPointer string, StringID literal, Block
 
 Condition StringEmitter::holdsName(CellPointer string)
 {
+    // Another thread can give the string its atom, and then the flag. So the atom has to be loaded after the flag, through behindFlagOfName().
+    if (m_program.usesThreads)
+        m_out.forgetLoadsFrom(m_heaps.JSString_word);
     return hasBits(loadByte(string, m_heaps.JSCell_typeInfoFlags), ConstantCellWords::flagsOfNamedText);
+}
+
+CellPointer StringEmitter::behindFlagOfName(CellPointer string)
+{
+    return emitter<BarrierEmitter>().dependentOn([&] { return loadByte(string, m_heaps.JSCell_typeInfoFlags); }, string);
 }
 
 void StringEmitter::continueUnlessHoldsName(CellPointer string, StringID literal, BranchTargets targets, bool isString)
@@ -361,6 +372,7 @@ void StringEmitter::continueUnlessHoldsName(CellPointer string, StringID literal
     ScopeFork fork = m_out.forkScope();
     branch(holdsName(string), { normalEdge(named), normalEdge(unnamed) });
     m_out.appendToArm(named, fork);
+    string = behindFlagOfName(string);
     if (isString)
         branch(holdsHeaderOf(string, literal), targets);
     else {

@@ -851,6 +851,17 @@ struct OtherClassBelowMixin {
     Vector<ValueID, 2> names;
 };
 
+class SharedAccessScope;
+struct SharingLedger;
+
+struct SharingOfWalk {
+    // Where the input operation being walked meets other threads.
+    AbstractHeapSet heaps;
+    SharedAccessScope* scope { nullptr };
+    // Null in a program without threads.
+    std::shared_ptr<SharingLedger> ledger;
+};
+
 class Walker {
     WTF_MAKE_NONCOPYABLE(Walker);
     friend struct KeptBetweenUnits;
@@ -1081,7 +1092,7 @@ public:
             return false;
         return isInLoopOfBodyAtWork();
     }
-    ALWAYS_INLINE bool isInLoopOfBodyAtWork() const
+    NEVER_INLINE bool isInLoopOfBodyAtWork() const
     {
         const Frame& frame = m_frames.last();
         return frame.index && frame.block && loopDepthInCodeOf(frame.block) > (frame.isInPreheader ? 1u : 0u);
@@ -1221,11 +1232,16 @@ public:
     {
         Frame& frame = m_frames.last();
         Reference& bound = frame.references.placeOf<NamesOfValues::Writer::LogsWhatStoodThere>(input.index());
-        if (m_numberOfClosedArms || m_trialVisitDepth) [[unlikely]]
-            m_bindings.append(Binding { static_cast<uint32_t>(m_frames.size() - 1), input, bound });
-        if (frame.duplicatedValues) [[unlikely]]
-            frame.duplicatedValues->noteBoundOnWay(input, reference);
+        if (m_numberOfClosedArms || m_trialVisitDepth || frame.duplicatedValues) [[unlikely]]
+            willRebind(input, bound, reference);
         bound = reference;
+    }
+    NEVER_INLINE void willRebind(ValueID input, Reference before, Reference after)
+    {
+        if (m_numberOfClosedArms || m_trialVisitDepth)
+            m_bindings.append(Binding { static_cast<uint32_t>(m_frames.size() - 1), input, before });
+        if (Frame& frame = m_frames.last(); frame.duplicatedValues)
+            frame.duplicatedValues->noteBoundOnWay(input, after);
     }
     void bindForWay(ValueID input, Reference reference)
     {
@@ -2026,6 +2042,12 @@ public:
     void noteAnswerThatStateGave(Reference answer) { m_answerThatStateGave = answer; }
     bool hasUnprovenSecondCounter();
     void refuseSecondCounters() { m_refusesSecondCounters = true; }
+
+    // AOTWalkSharing.h
+    bool accessesSharedState() const { return !!m_sharing.heaps; }
+    bool accessesShared(AbstractHeap heap) const { return m_sharing.heaps.contains(heap); }
+    bool hasThreads() const { return !!m_sharing.ledger; }
+    void setSharingLedger(std::shared_ptr<SharingLedger> ledger) { m_sharing.ledger = WTF::move(ledger); }
     bool verifiesCode() const { return m_inputs.options.verifiesCode; }
     void noteReadAnsweredByHoleReadAsNaN(ValueID read, Reference answer);
     void noteHoleForCaller(const CallOfCopy&, Reference answer);
@@ -2205,6 +2227,7 @@ public:
     BlockID lastReturnDominator(const BodyIndex&) const;
     bool isDoneInIterations() const { return isInLoop() || facts().linked().functionsDoneInIterations.get(currentFunction().index()) || facts().linked().functionsDoneInIterations.get(unit().function.index()); }
     std::unique_ptr<KeptForBuild>& keptByTypedAccesses() { return m_keptByTypedAccesses; }
+    std::unique_ptr<KeptForBuild>& keptBySharing() { return m_keptBySharing; }
     std::unique_ptr<KeptForBuild>& keptByUnionTableCalls() { return m_keptByUnionTableCalls; }
     std::unique_ptr<KeptForBuild>& keptByCopiesOwnKeys() { return m_keptByCopiesOwnKeys; }
     std::unique_ptr<KeptForBuild>& keptByPlainInstances() const { return m_keptByPlainInstances; }
@@ -2629,6 +2652,9 @@ private:
     friend class ProofsHoldEverywhere;
     friend class ArgumentsMadeWhereTheyLeave;
     friend class KnownThreading;
+    friend class SharedAccessScope;
+    friend class SharedAccesses;
+    friend class SharingChecks;
 
     static constexpr uint32_t noOpenEdge = UINT32_MAX;
 
@@ -3357,6 +3383,7 @@ private:
     bool checkWalkedOperation(const BodyValue&, const RecordCounts& before, bool isAnsweredByBuilder);
     void holdReadToRecordMadeForIt(size_t frameIndex, ValueID read);
     bool walkThroughChain(const BodyValue&);
+    bool walkThroughChainForOneThread(const BodyValue&);
     bool walkThroughChainAfterPreparing(const BodyValue&);
     using ChainOfOpcode = bool (Walker::*)(const BodyValue&);
     template<Opcode> static constexpr ChainOfOpcode chainOf();
@@ -3369,6 +3396,7 @@ private:
     void takeNarrowerNamesPast(std::span<const BlockID> blocksPassedBy);
     void enterJoin(BlockID inputBlock, InputBlock&, const BodyBlock&);
     void enterLoopHead(BlockID inputBlock);
+    void enterLoopHeadForOneThread(BlockID inputHead);
     void enterHandlerBlock(BlockID inputBlock);
 
     void takeEntryParameters();
@@ -4186,9 +4214,12 @@ private:
     bool m_isConvertingBeforeUnrolledLoop { false };
     bool m_isConvertingTerm { false };
     bool m_iterationRunsAgainBehindGrowth { false };
+    void noteWritesOfTurnsForBursts(const Effects&);
     NEVER_INLINE void recordTrialEffectsSlow(const Effects& effects)
     {
         if (!effects.mayRunOtherCode()) {
+            if (hasThreads()) [[unlikely]]
+                noteWritesOfTurnsForBursts(effects);
             TrialVisit& innermost = m_trialVisits.last();
             innermost.done.merge(effects);
             (m_iterationRunsAgainBehindGrowth ? innermost.writtenBeforeIterationRunsAgain : innermost.writtenWithoutOtherCode).merge(effects.writes);
@@ -5019,6 +5050,8 @@ private:
     ValueID m_receiverOfCopyThatMakesNewList;
     size_t m_depthOfCopyThatMakesNewList { 0 };
     bool m_opensGuesses { true };
+    SharingOfWalk m_sharing;
+    uint32_t m_numberOfSharingEntries { 0 };
     bool m_closedArmKeepsSites { false };
     bool m_closedArmIsBoundsExit { false };
     AssignedMemberChoice m_assignedMemberChoice { AssignedMemberChoice::WhenUnconditional };
@@ -5348,6 +5381,7 @@ private:
     FormAskedAhead m_formAskedAhead;
     HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_loopsWhosePushFillsLiteral;
     std::unique_ptr<KeptForBuild>& m_keptByTypedAccesses;
+    std::unique_ptr<KeptForBuild>& m_keptBySharing;
     std::unique_ptr<KeptForBuild>& m_keptByUnionTableCalls;
     std::unique_ptr<KeptForBuild>& m_keptByCopiesOwnKeys;
     std::unique_ptr<KeptForBuild>& m_keptByPlainInstances;
@@ -5413,6 +5447,7 @@ struct KeptBetweenUnits {
     std::unique_ptr<PositionTypes> heldPositions;
     std::remove_reference_t<decltype(Walker::m_keptByGeneratorsInLoops)> keptByGeneratorsInLoops;
     std::remove_reference_t<decltype(Walker::m_keptByTypedAccesses)> keptByTypedAccesses;
+    std::remove_reference_t<decltype(Walker::m_keptBySharing)> keptBySharing;
     std::remove_reference_t<decltype(Walker::m_keptByUnionTableCalls)> keptByUnionTableCalls;
     std::remove_reference_t<decltype(Walker::m_keptByCopiesOwnKeys)> keptByCopiesOwnKeys;
     std::remove_reference_t<decltype(Walker::m_keptByPlainInstances)> keptByPlainInstances;

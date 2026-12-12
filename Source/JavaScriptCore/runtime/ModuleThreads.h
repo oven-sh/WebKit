@@ -1,0 +1,202 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include <JavaScriptCore/DeferredWorkTimer.h>
+#include <JavaScriptCore/JSCJSValue.h>
+#include <JavaScriptCore/ScriptFetchParameters.h>
+#include <JavaScriptCore/ThreadLocks.h>
+#include <wtf/ScopedLambda.h>
+#include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/text/UniquedStringImpl.h>
+
+// One module graph for all threads. See "Modules" in docs/Threads.md.
+
+namespace JSC {
+
+class AbstractModuleRecord;
+class CyclicModuleRecord;
+class Identifier;
+class JSModuleLoader;
+class JSPromise;
+class JSThread;
+class ScriptFetcher;
+class ThreadWaiter;
+class VMGroup;
+
+class ModuleLocker : public EngineLocker {
+public:
+    ALWAYS_INLINE ModuleLocker()
+        : EngineLocker(EngineLock::Modules)
+    {
+    }
+};
+
+// Says that this thread is evaluating a module. Unlike a lock, it is kept while JavaScript runs.
+class ModuleClaim {
+    WTF_MAKE_NONCOPYABLE(ModuleClaim);
+public:
+    struct Record : ThreadSafeRefCounted<Record> {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Record);
+
+        VMGroup* group;
+        const void* key;
+        RefPtr<UniquedStringImpl> name;
+        // These two are null once the claim has ended.
+        const void* owner;
+        CyclicModuleRecord* module { nullptr };
+        // An asynchronous evaluation outlasts its claims. These are the [[AsyncEvaluationOrder]] of the module and, once a
+        // thread has been started in the claim, those of the importers that led to it.
+        Vector<int64_t, 1> asyncOrders;
+        // The claim that this one was made in, or else the one that its thread was started in.
+        RefPtr<Record> outer;
+        // The claims of the modules that this one saw half evaluated. To other threads it is not finished before they are.
+        Vector<Record*> unfinished;
+        // The IDs of the threads whose wait for it was a deadlock.
+        Vector<uint64_t> threadsThatGaveUp;
+        std::atomic<bool> wasSeenByOtherThread { false };
+        // It lives as long as its group, so the threads that were started in it count no references.
+        bool isKept { false };
+    };
+
+    ModuleClaim() = default;
+    // These do waitFor() first.
+    ALWAYS_INLINE ModuleClaim(VM& vm, const void* key)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            acquire(vm, key, nullptr);
+    }
+    ALWAYS_INLINE ModuleClaim(VM& vm, const Identifier& path)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            acquire(vm, path);
+    }
+    JS_EXPORT_PRIVATE void acquire(VM&, const Identifier& path);
+
+    // For a record whose status already says that its evaluation is this thread's. Does not wait.
+    ALWAYS_INLINE void take(VM& vm, CyclicModuleRecord* module)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            takeSlow(vm, module);
+    }
+
+    ALWAYS_INLINE ~ModuleClaim() { release(); }
+    ALWAYS_INLINE void release()
+    {
+        if (m_record) [[unlikely]]
+            releaseSlow();
+    }
+
+    // Releases, and waits for the rest of a cycle that other threads are evaluating. May throw termination.
+    ALWAYS_INLINE void finish(VM& vm)
+    {
+        if (m_record) [[unlikely]]
+            finishSlow(vm);
+    }
+
+    // The module is being evaluated, and this thread goes on with it as a cyclic import does.
+    bool isCyclic() const { return m_isCyclic; }
+    // Another thread has done that with this evaluation.
+    bool wasSeenByOtherThread() const { return m_record->wasSeenByOtherThread.load(); }
+
+    // Waits for the claims of other threads, but not for one that this thread was started in, nor for one whose thread is
+    // waiting for this thread, by claims and joins, nor once all threads are blocked. Returns whether it waited, in which case
+    // the locks have been let go and termination may have been thrown.
+    JS_EXPORT_PRIVATE static bool waitFor(VM&, const void* key);
+
+    // For JSThread.
+    static Record* claimForNewThread(VM&);
+    static void releaseKeptClaims(VMGroup&);
+    class JoinScope;
+
+private:
+    void takeForResumedCompiledModule(VM&);
+    // That of the async function that is running.
+    static JSPromise* promiseForNewThread(VM&);
+    static JSCell* resumedModuleBody(VM&, bool& isInAsyncFunction);
+    static RefPtr<Record> innermostClaim(VM&);
+    static Record* addAwaitingModules(VM&, Record*);
+    JS_EXPORT_PRIVATE void acquire(VM&, const void* key, UniquedStringImpl* name);
+    JS_EXPORT_PRIVATE void takeSlow(VM&, CyclicModuleRecord*);
+    JS_EXPORT_PRIVATE void releaseSlow();
+    JS_EXPORT_PRIVATE void finishSlow(VM&);
+
+    Record* m_record { nullptr };
+    bool m_isCyclic { false };
+};
+
+class ModuleClaim::JoinScope {
+    WTF_MAKE_NONCOPYABLE(JoinScope);
+public:
+    JoinScope(VM&, JSThread&);
+    ~JoinScope();
+
+private:
+    VM& m_vm;
+    ModuleClaim m_claimOfCompiledBody;
+};
+
+// The loads and top-level awaits that a JSThread stays alive for. They may need the event loop of a thread that is joining it.
+class AwaitedImports final : public ThreadSafeRefCounted<AwaitedImports> {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(AwaitedImports);
+public:
+    ~AwaitedImports();
+
+    // For the event loop of the calling thread. Each import has one ticket, and if the loop has nothing else, it sleeps here for
+    // a short time. If that finds a deadlock and the loop still has nothing else, it gives up one. Sleeping may throw termination.
+    JS_EXPORT_PRIVATE static unsigned count(VM&);
+    JS_EXPORT_PRIVATE static bool sleepAndFindDeadlock(VM&, unsigned count);
+    JS_EXPORT_PRIVATE static void giveUpLatest(VM&);
+
+    // The ticket keeps the cells alive.
+    struct Import {
+        JSPromise* result;
+        CyclicModuleRecord* evaluated;
+        DeferredWorkTimer::WeakTicket ticket;
+    };
+    static Ref<AwaitedImports> add(VM&, Import&&);
+    // From any thread. False if it has been given up.
+    bool remove(JSPromise* result);
+
+private:
+    AwaitedImports();
+
+    Lock m_lock;
+    Vector<Import> m_imports WTF_GUARDED_BY_LOCK(m_lock);
+    RefPtr<ThreadWaiter> m_waiter WTF_GUARDED_BY_LOCK(m_lock);
+};
+
+// Follows the reactions of a promise to the top-level awaits that wait for it, until the function returns true for one.
+bool anyModuleAwaits(JSPromise*, const ScopedLambda<bool(AbstractModuleRecord*)>&);
+
+// The rest is for threadsEnabled() only, under a ModuleLocker.
+
+// Between two modules of a long load, which would otherwise hold up collections and the other threads' loads.
+void letOtherThreadsUseModules(VM&);
+
+// Returns when no other thread that can be waited for is evaluating the module or anything that it imports. May throw termination.
+JS_EXPORT_PRIVATE void waitForEvaluationByOtherThreads(JSGlobalObject*, AbstractModuleRecord*);
+// After that: whether the module's evaluation has begun on another thread, and may not end before this thread goes on.
+bool isCyclicAcrossThreads(VM&, CyclicModuleRecord*);
+
+// A top-level await can end on one thread while another is still in Evaluate() for the module or an importer.
+bool tryPostponeEndOfAsyncEvaluation(VM&, CyclicModuleRecord*, uint8_t status, JSValue result);
+void resumePostponedEndsOfAsyncEvaluation(JSGlobalObject*);
+// Steps 8 to 12 of AsyncModuleExecutionFulfilled.
+void executeImportersWithThreads(JSGlobalObject*, CyclicModuleRecord*);
+
+// A promise that follows the given one, but is settled by this thread, which stays alive for it.
+JS_EXPORT_PRIVATE JSPromise* settleOnCurrentThread(JSGlobalObject*, JSPromise*, CyclicModuleRecord* evaluated = nullptr);
+
+// The loader's chains of promises advance with the event loop of the root VM, which may be blocked in join(). Other threads
+// load without them, and share only the records.
+JS_EXPORT_PRIVATE bool loadsModulesDirectly(VM&);
+void importModuleDirectly(JSGlobalObject*, JSModuleLoader*, JSPromise* result, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&&, RefPtr<ScriptFetcher>&&, bool deferred, int64_t referrerAsyncOrder);
+void provideFetchDirectly(JSGlobalObject*, JSModuleLoader*, const Identifier& key, ScriptFetchParameters::Type, JSValue moduleData);
+// Loads, links and evaluates. Null without an exception if that cannot be done synchronously.
+JS_EXPORT_PRIVATE AbstractModuleRecord* requireModuleDirectly(JSGlobalObject*, JSModuleLoader*, const Identifier& key);
+
+} // namespace JSC

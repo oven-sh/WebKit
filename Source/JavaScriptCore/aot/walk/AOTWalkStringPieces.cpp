@@ -554,6 +554,8 @@ static bool keyIsStoredUnderOnEveryWayBehindForStringPieces(Walker& walker, cons
 
 static bool buildLookupUnderKeyStoredBehindIt(Walker& walker, const CallByOneRow& call)
 {
+    if (walker.accessesShared(AbstractHeap::CollectionStorage))
+        return false;
     if (!walker.isInLoop() || !walker.opensGuesses() || !walker.has(Mechanism::Folding) || call.isForwarded || !call.receiver || call.arguments.size() != 1 || !call.arguments[0] || call.writtenArguments().size() != 1)
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
@@ -672,6 +674,8 @@ static bool isFoundInLineByTag(Walker& walker, Reference map, Reference key)
 
 bool buildTestForKeyLookedUpBehindIt(Walker& walker, const CallByOneRow& call)
 {
+    if (walker.accessesShared(AbstractHeap::CollectionStorage))
+        return false;
     if (!walker.isInLoop() || !walker.opensGuesses() || !walker.has(Mechanism::Folding) || call.isForwarded || !call.receiver || call.arguments.size() != 1 || !call.arguments[0] || call.writtenArguments().size() != 1 || call.call.opcode() != Opcode::Call)
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
@@ -704,6 +708,8 @@ static void holdPlaceKeptAgainstFreshSearchForStringPieces(Walker&, Reference ke
 
 static bool buildLookupAtPlaceThatTestFound(Walker& walker, const CallByOneRow& call)
 {
+    if (walker.accessesShared(AbstractHeap::CollectionStorage))
+        return false;
     if (!walker.opensGuesses() || call.isForwarded || !call.receiver || call.arguments.size() != 1 || !call.arguments[0] || call.writtenArguments().size() != 1)
         return false;
     std::optional<uint64_t> found = findKnown(walker, KnownNote::PlaceOfKeyInMap, call.receiver, call.arguments[0], placeStandsWhileStorageIsNotWritten);
@@ -737,8 +743,48 @@ static bool buildLookupAtPlaceThatTestFound(Walker& walker, const CallByOneRow& 
     return true;
 }
 
+// The usual arm searches by the range. This one must not be what keeps the piece from being dropped, or moved to where it is stored.
+void cutKeyAgainInRareLookup(Walker& walker, Draft& call)
+{
+    const Code& code = walker.code();
+    if (walker.isUnreachable() || !walker.has(Mechanism::Folding) || code.at(walker.currentBlock()).frequency != BlockFrequency::Rare || call.argumentsOperands().size() != 1)
+        return;
+    Reference key = rootForStrings(walker, call.argumentsOperands()[0]);
+    if (!key.isValue() || code.at(key.id()).opcode != Opcode::Substring)
+        return;
+    if (const Block& cut = code.at(code.blockOf(key.id())); !cut.isInLoop || cut.frequency == BlockFrequency::Rare)
+        return;
+    std::optional<PieceOfString> piece = pieceInSight(walker, key);
+    if (Reference again = piece ? buildPieceOfString(walker, piece->string, piece->start, piece->end, code.at(key.id()).origin()) : Reference())
+        call.setArgumentsOperands(singleElementSpan(again));
+}
+
+static bool buildLookupOfPieceInSharedMap(Walker& walker, const CallByOneRow& call)
+{
+    std::optional<PieceOfString> piece = pieceThatIsKeyForStringPieces(walker, call, 1);
+    // A key that comes again is better resolved, so that it keeps its hash.
+    if (!piece || (walker.isInLoop() && walker.isInvariantInInnermostLoop(call.arguments[0])))
+        return false;
+    Draft read(Opcode::GetSharedMapValueByStringRange, call.origin);
+    read.setMapOperand(call.receiver);
+    Reference flat = flatStringForReaderOfCharacters(walker, piece->string, call.origin, false, true);
+    read.setStringOperand(flat ? flat : piece->string);
+    read.setStartOperand(piece->start);
+    read.setEndOperand(piece->end);
+    read.expected = call.expected;
+    const LinkedContentsAtOperation* contents = walker.facts().linked().contentsAtOperation(walker.currentFunction(), call.call.id());
+    TypeID before = walker.exchangeContentsBeingTyped(contents ? contents->value : TypeID());
+    Reference value = walker.build(WTF::move(read));
+    walker.exchangeContentsBeingTyped(before);
+    if (value)
+        walker.bind(call.call.id(), value);
+    return !!value;
+}
+
 bool buildLookupOfPieceInMap(Walker& walker, const CallByOneRow& call)
 {
+    if (walker.accessesShared(AbstractHeap::CollectionStorage))
+        return buildLookupOfPieceInSharedMap(walker, call);
     if (buildLookupAtPlaceThatTestFound(walker, call))
         return true;
     std::optional<PieceOfString> piece = pieceThatIsKeyForStringPieces(walker, call, 1);

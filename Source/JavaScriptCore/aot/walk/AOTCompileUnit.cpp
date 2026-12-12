@@ -29,6 +29,7 @@
 #include "AOTEffectsOfOperations.h"
 #include "AOTFacts.h"
 #include "AOTOpcodeSets.h"
+#include "AOTWalkSharing.h"
 #include <algorithm>
 #include <optional>
 #include <span>
@@ -81,6 +82,8 @@ WalkOptions walkOptionsOf(const BuildContext& build)
         .forcesStraightCompilation = AOT::hasFlag(options.testing, Wire::TestingSwitch::ForceStraightCompilation),
         .checksEffects = AOT::hasFlag(options.testing, Wire::TestingSwitch::CheckEffectsAtRunTime),
         .checksWalk = AOT::hasFlag(options.testing, Wire::TestingSwitch::CheckWalkAtRunTime),
+        .checksSharing = AOT::hasFlag(options.sharingSwitches, Wire::SharingSwitch::CheckSharingAtRunTime),
+        .shouldReportNoAccessAsShared = AOT::hasFlag(options.injectedFaults, Wire::FaultInjection::ReportNoAccessAsShared),
         .replaysFinalLoopVisits = options.replaysFinalLoopVisits,
         .repeatsFittingLoopVisits = options.repeatsFittingLoopVisits,
         .shouldDisableLaterUnitSpeculation = AOT::hasFlag(options.testing, Wire::TestingSwitch::DisableLaterUnitSpeculation),
@@ -1026,10 +1029,12 @@ WalkerInRoom CompileWorker::makeWalker(RoomOfFormerWalker room)
 static WalkMode walkModeFor(const WalkInputs& inputs, CodeUnit unit)
 {
     const WalkOptions& options = inputs.options;
-    if (!options.forcedWalkModePeriod || !walksInputBody(unit.role) || unit.role == CodeRole::SlowBody)
+    if ((!options.forcedWalkModePeriod && !options.checksSharing) || !walksInputBody(unit.role) || unit.role == CodeRole::SlowBody)
         return WalkMode::AsBuilt;
     if (unit.role == CodeRole::Body && inputs.program.at(unit.function).isCoroutine())
         return WalkMode::AsBuilt;
+    if (options.checksSharing)
+        return WalkMode::Closed;
     bool isDrawn = !(drawBySeed(options.shuffleSeed, DrawnFor::WalkMode, unit.function.index(), static_cast<uint32_t>(unit.role)) % options.forcedWalkModePeriod);
     return isDrawn ? options.forcedWalkMode : WalkMode::AsBuilt;
 }
@@ -1039,26 +1044,34 @@ bool CompileWorker::walkAndSweep(CodeUnit unit)
     return walkAndSweep(unit, walkModeFor(m_inputs.walk, unit));
 }
 
-bool CompileWorker::walkAndSweep(CodeUnit unit, WalkMode way)
+bool CompileWorker::walkAndSweep(CodeUnit unit, WalkMode way, std::shared_ptr<SharingLedger> ledger)
 {
     const WalkInputs& inputs = m_inputs.walk;
     CurrentWorkScope work(inputs.program, unit.function, "walk"_s);
 
-    m_types.reset();
-    if (m_walker->hasBegunUnit())
-        m_walker = makeWalker(RoomOfFormerWalker::IsTaken);
-    bool isWalked = m_walker->walk(unit, way);
-    if (isWalked && m_walker->hasLastWalksOfLoopsToWalkAlone()) {
-        WalkerInRoom first = std::exchange(m_walker, makeWalker(RoomOfFormerWalker::IsLeft));
-        isWalked = m_walker->walkLastWalksOfLoopsAlone(*first);
-    }
-    bool withdrawsSecondCounters = isWalked && m_walker->hasUnprovenSecondCounter();
-    if (withdrawsSecondCounters) {
+    bool isWalked;
+    bool withdrawsSecondCounters;
+    do {
         m_types.reset();
-        m_walker = makeWalker(RoomOfFormerWalker::IsTaken);
-        m_walker->refuseSecondCounters();
+        if (m_walker->hasBegunUnit())
+            m_walker = makeWalker(RoomOfFormerWalker::IsTaken);
+        m_walker->setSharingLedger(ledger);
         isWalked = m_walker->walk(unit, way);
-    }
+        if (isWalked && m_walker->hasLastWalksOfLoopsToWalkAlone()) {
+            WalkerInRoom first = std::exchange(m_walker, makeWalker(RoomOfFormerWalker::IsLeft));
+            isWalked = m_walker->walkLastWalksOfLoopsAlone(*first);
+        }
+        withdrawsSecondCounters = isWalked && m_walker->hasUnprovenSecondCounter();
+        if (withdrawsSecondCounters) {
+            m_types.reset();
+            m_walker = makeWalker(RoomOfFormerWalker::IsTaken);
+            m_walker->setSharingLedger(ledger);
+            m_walker->refuseSecondCounters();
+            isWalked = m_walker->walk(unit, way);
+        }
+        ledger = isWalked && m_walker->hasThreads() ? SharedAccesses::ledgerForNextWalk(*m_walker, way) : nullptr;
+    } while (ledger);
+    isWalked &= !m_walker->hasFailed();
     Code& code = m_walker->code();
     if (!isWalked) {
         m_build.diagnostics().append(m_walker->takeReports());
@@ -1077,6 +1090,8 @@ bool CompileWorker::walkAndSweep(CodeUnit unit, WalkMode way)
 
     work.setStep("sweep"_s);
     SweepTotals swept = Sweep(*m_roomsOfSweep).run(SweepInputs { inputs.program, inputs.facts, inputs.plan, m_types, inputs.options.shouldMisfoldBranchInSweep, inputs.options.shouldDropEdgeInSweep, inputs.options.checksEffects }, code);
+    if (code.bursts() && (ledger = SharedAccesses::ledgerForNextWalkBehindSweep(*m_walker))) [[unlikely]]
+        return walkAndSweep(unit, way, WTF::move(ledger));
 
     if (inputs.options.verifiesCode) {
         work.setStep("verify"_s);
@@ -1384,6 +1399,8 @@ static bool isWrittenStraight(const WalkInputs& inputs, CodeUnit unit, const Bod
     bool isResumeBody = unit.role == CodeRole::SlowBody && inputs.plan.conventions().hasResumeBody(unit.function);
     if (!isResumeBody && readsScopesWhoseLivesMayHaveEnded(inputs, index))
         return false;
+    if (inputs.options.checksSharing)
+        return false;
     if (inputs.options.forcesStraightCompilation && !isResumeBody)
         return true;
     if (isResumeBody)
@@ -1516,6 +1533,15 @@ std::optional<CompiledCode> CompileWorker::compile(CodeUnit unit)
         m_roomsOfSweep = makeUniqueWithoutFastMallocCheck<RoomsOfSweep>();
     }
     CompiledCode code = generateCode(CodeGenerationWorker { m_build, m_types, *m_arena }, m_inputs.generation, swept, m_totals);
+    // The emitter has no thread-safe code for the form that the walk has chosen for a shared operation.
+    if (!code.unit && !m_build.diagnostics().hasErrors()) [[unlikely]] {
+        if (!walkAndSweep(unit, WalkMode::Closed))
+            return std::nullopt;
+        ASSERT(&m_walker->code() == &swept);
+        slices = m_walker->foldedSliceCount();
+        counts = Vector<Walker::CountOfUnit, 4>(m_walker->countsOfUnit());
+        code = generateCode(CodeGenerationWorker { m_build, m_types, *m_arena }, m_inputs.generation, swept, m_totals);
+    }
     std::optional<uint64_t> instructionsAfterEncoding = instructionsOfCompileThreadSoFar(m_build);
     if (instructionsAtStart && instructionsAfterSweep && instructionsAfterEncoding) {
         m_instructionsOfSteps.walkAndSweep += *instructionsAfterSweep - *instructionsAtStart;

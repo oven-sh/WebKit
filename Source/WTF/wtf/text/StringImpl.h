@@ -391,6 +391,8 @@ public:
     template<IsStringStorageCharacter CharacterType> std::span<const CharacterType> span() const LIFETIME_BOUND;
 
     size_t cost() const;
+    // For a caller that has a reference of its own, through which no other thread uses the string.
+    size_t costForHolder() const;
     size_t costDuringGC();
 
     NODELETE WTF_EXPORT_PRIVATE size_t sizeInBytes() const;
@@ -412,6 +414,9 @@ public:
     // TODO: remove once atomic strings are process-wide.
     bool canBecomeAtom() const { return !(mutableFlags() & s_hashFlagNeverAtomize); }
     void setNeverAtomize() { ASSERT(!isAtom()); setMutableFlags(s_hashFlagNeverAtomize); }
+    // For a string that another thread may be doing the other of the two to. One of them fails.
+    bool trySetNeverAtomize() { return trySetMutableFlagUnless(s_hashFlagNeverAtomize, s_hashFlagStringKindIsAtom); }
+    bool trySetIsAtom() { return trySetMutableFlagUnless(s_hashFlagStringKindIsAtom, s_hashFlagNeverAtomize); }
 
     // What the constructors of StaticStringImpl put into m_refCount and m_hashAndFlags, for a compiler that writes static strings into a file.
     static constexpr uint32_t refCountOfStaticString() { return s_refCountFlagIsStaticString; }
@@ -436,6 +441,7 @@ private:
     unsigned mutableFlags() const { return atomicLoad<MemoryOrder::Relaxed>(&m_hashAndFlags); }
     // Sets mutable bits and returns the previous flags.
     unsigned setMutableFlags(unsigned) const;
+    WTF_EXPORT_PRIVATE bool trySetMutableFlagUnless(unsigned flag, unsigned otherFlag);
 
 public:
     bool hasHash() const { return !!rawHash(); }
@@ -453,7 +459,13 @@ public:
     unsigned symbolAwareHash() const;
     unsigned existingSymbolAwareHash() const;
 
-    SUPPRESS_TSAN bool isStatic() const { return m_refCount.load(std::memory_order_relaxed) & s_refCountFlagIsStaticString; }
+    SUPPRESS_TSAN bool isStatic() const { return (m_refCount.load(std::memory_order_relaxed) & s_refCountFlagsOfImmortalString) == s_refCountFlagIsStaticString; }
+    // Its references are not counted, so threads that use it write nothing. Every static string is.
+    SUPPRESS_TSAN bool isImmortal() const { return m_refCount.load(std::memory_order_relaxed) & s_refCountFlagIsStaticString; }
+    // Takes one from the budget. Fails if that is used up, and for a string that holds on to much memory.
+    WTF_EXPORT_PRIVATE bool tryMakeImmortal(std::atomic<int>& budget);
+
+    bool ownsCharacters() const { return bufferOwnership() == BufferOwned || (bufferOwnership() == BufferInternal && requiresCopy()); }
 
     // Relaxed, so only suitable for heuristics. Use hasOneRef() to decide whether the caller owns the string exclusively.
     uint32_t refCount() const { return m_refCount.load(std::memory_order_relaxed) / s_refCountIncrement; }
@@ -463,6 +475,12 @@ public:
     // exclusively, such as writing its flags, mutating it in place (StringBuilder) or reallocating it.
     bool hasOneRef() const { return m_refCount.load(std::memory_order_acquire) == s_refCountIncrement; }
     bool hasAtLeastOneRef() const { return m_refCount.load(std::memory_order_relaxed); } // For assertions.
+
+    // Whether several threads can use a string through one reference, as they do through a JSString that they share.
+    static bool threadsShareReferences() { return s_refCountOfExclusiveString.load(std::memory_order_relaxed) != s_refCountIncrement; }
+    static void willShareReferencesBetweenThreads() { s_refCountOfExclusiveString.store(0); }
+    // One reference, or zero, which no live string has, once threads share references.
+    WTF_EXPORT_PRIVATE static std::atomic<uint32_t> s_refCountOfExclusiveString;
 
     void ref();
     void deref();
@@ -673,6 +691,7 @@ private:
 
     // The bottom bit in the ref count indicates a static (immortal) string.
     static constexpr uint32_t s_refCountFlagIsStaticString = 0x1;
+    static constexpr uint32_t s_refCountFlagsOfImmortalString = 0x80000000 | s_refCountFlagIsStaticString;
     static constexpr uint32_t s_refCountIncrement = 0x2; // This allows us to ref / deref without disturbing the static string flag.
 
 #if STRING_STATS
@@ -1222,6 +1241,19 @@ inline size_t StringImpl::cost() const
     return result;
 }
 
+ALWAYS_INLINE size_t StringImpl::costForHolder() const
+{
+    if (bufferOwnership() == BufferSubstring)
+        return substringBuffer()->cost();
+    if (mutableFlags() & s_hashFlagDidReportCost)
+        return 0;
+    if (m_refCount.load(std::memory_order_acquire) == s_refCountIncrement) [[likely]]
+        atomicStore<MemoryOrder::Relaxed>(&m_hashAndFlags, mutableFlags() | s_hashFlagDidReportCost);
+    else if (atomicExchangeOr<MemoryOrder::Relaxed>(&m_hashAndFlags, s_hashFlagDidReportCost) & s_hashFlagDidReportCost)
+        return 0;
+    return static_cast<size_t>(m_length) << !is8Bit();
+}
+
 inline size_t StringImpl::costDuringGC()
 {
     if (isStatic())
@@ -1243,9 +1275,9 @@ ALWAYS_INLINE unsigned StringImpl::setMutableFlags(unsigned bits) const
     // can be mutating m_hashAndFlags, so a plain load and store cannot lose an update. Threads that read
     // the string without holding a ref (GC marking, concurrent JIT) never write these bits.
     //
-    // hasOneRef() is an acquire load, so a thread that wrote the flags and then dropped its reference has its
+    // The count is an acquire load, so a thread that wrote the flags and then dropped its reference has its
     // write visible to us before we read the flags. Otherwise our store could erase it.
-    if (hasOneRef()) {
+    if (m_refCount.load(std::memory_order_acquire) == s_refCountOfExclusiveString.load(std::memory_order_relaxed)) {
         unsigned oldFlags = mutableFlags();
         atomicStore<MemoryOrder::Relaxed>(&m_hashAndFlags, oldFlags | bits);
         return oldFlags;
@@ -1288,7 +1320,7 @@ inline void StringImpl::ref()
     STRING_STATS_REF_STRING(*this);
 
     // A static string may be in memory that nobody can write.
-    if (isStatic())
+    if (isImmortal())
         return;
 
     m_refCount.fetch_add(s_refCountIncrement, std::memory_order_relaxed);

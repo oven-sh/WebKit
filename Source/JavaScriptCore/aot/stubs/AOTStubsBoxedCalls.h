@@ -34,6 +34,10 @@ constexpr StubKey callMethodOfProvenBuiltinClassByValue(BoxedCallForm form, unsi
 constexpr StubKey callMethodThatMayBeUnread(BoxedCallForm form, unsigned count) { return StubKey(StubFamily::CallMethodThatMayBeUnread).withForm(static_cast<uint8_t>(form)).withCount(count); }
 constexpr StubKey callMethodThatMayBeUnreadInTailPosition(BoxedCallForm form, unsigned count) { return StubKey(StubFamily::CallMethodThatMayBeUnreadInTailPosition).withForm(static_cast<uint8_t>(form)).withCount(count); }
 constexpr StubKey callMethodOfAnyReceiverThatMayBeUnread(BoxedCallForm form, unsigned count) { return StubKey(StubFamily::CallMethodOfAnyReceiverThatMayBeUnread).withForm(static_cast<uint8_t>(form)).withCount(count); }
+constexpr StubKey readSharedMethodUnlessReceiverFindsIt(BoxedCallForm form, bool asksShapeFirst) { return StubKey(StubFamily::ReadSharedMethodUnlessReceiverFindsIt).withForm(static_cast<uint8_t>(form)).withCount(asksShapeFirst); }
+constexpr StubKey callSharedMethodThatMayBeUnread(BoxedCallForm form, unsigned count) { return StubKey(StubFamily::CallSharedMethodThatMayBeUnread).withForm(static_cast<uint8_t>(form)).withCount(count); }
+// The same, where the first argument of an unread method is the one RegExp that all evaluations of its literal share.
+constexpr StubKey callUnreadMethodWithSharedPattern(BoxedCallForm form, unsigned count) { return StubKey(StubFamily::CallUnreadMethodWithSharedPattern).withForm(static_cast<uint8_t>(form)).withCount(count); }
 constexpr StubKey readMethodAtSiteUnlessReceiverFindsIt(BoxedCallForm form, bool someLayoutHasField) { return StubKey(StubFamily::ReadMethodAtSiteUnlessReceiverFindsIt).withForm(static_cast<uint8_t>(form)).withCount(someLayoutHasField); }
 constexpr std::optional<TableMethod> tableMethodOf(BoxedCallForm form)
 {

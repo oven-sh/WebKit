@@ -92,6 +92,8 @@ public:
 
     Boxed getById(const OperationContext&, Boxed receiver, PropertyKeyID, ValueID receiverID = { });
     std::optional<StubKey> findStubForOwnSlot(ValueID receiver, PropertyKeyID);
+    Boxed readSharedProperty(const OperationContext&, Boxed receiver, PropertyKeyID, StubKey);
+    Boxed readSharedMethodOrProperty(const ValueContext&);
     Boxed getByIdThroughStub(const OperationContext&, Boxed receiver, PropertyKeyID, ValueID receiverID);
     bool isErrorMessageRead(const OperationContext&) const;
     Boxed loadErrorMessage(Boxed receiver, ValueID receiverID, LBasicBlock whenNotKept);
@@ -135,6 +137,7 @@ public:
     Condition hasById(const OperationContext&, Boxed receiver, PropertyKeyID);
     Condition findsName(const OperationContext&, Boxed receiver, PropertyKeyID, PresenceQuestion);
     Boxed getByVal(const OperationContext&, Boxed receiver, Boxed key);
+    Boxed boxedKeyOf(const ValueContext&);
     LValue tryUnboxConstantIndex(Boxed key);
     bool isSymbolOfRealm(PropertyKeyID key) const { return !m_plan.hasOneInstance() && !liesInThread(key) && m_program.at(key).kind == PropertyKeyKind::CreatedSymbol; }
     Boxed cellOfKey(const OperationContext&, PropertyKeyID);
@@ -148,6 +151,13 @@ public:
     std::optional<unsigned> integerThatLengthIsAskedFor(BlockID, ValueID read, ValueID test);
     bool isPatternLeftToCall(ValueID pattern) const { return m_readLeftToCall && m_readLeftToCall->pattern == pattern; }
     bool methodMayBeUnread(ValueID read) const { return m_methodsThatMayBeUnread.get(read.index()); }
+    struct SharedMethodRead {
+        ValueID read;
+        ValueID pattern;
+        StubKey stubOfCall;
+    };
+    void noteSharedMethodRead(const SharedMethodRead&);
+    const SharedMethodRead* findSharedMethodRead(ValueID readOrPattern) const;
     bool wasMethodTried(ValueID read) const { return m_methodsTried.get(read.index()); }
     static PutMode putModeOf(ECMAMode mode) { return forMode(mode, PutMode::Strict, PutMode::Sloppy); }
 
@@ -255,6 +265,8 @@ private:
     std::optional<ReadLeftToCall> m_readLeftToCall;
     ValueID m_baseOfSuperLeftToRead;
     BitVector m_methodsThatMayBeUnread;
+    Vector<SharedMethodRead> m_sharedMethodReads;
+    BitVector m_valuesOfSharedMethodReads;
     BitVector m_methodsTried;
     const bool m_functionComesAgain;
 };

@@ -43,7 +43,7 @@ static bool isFormOfStringSubstr(uint8_t form)
 static void checkRealmOfCalleeOfString(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
     StubFamily family = jit.key().family();
-    if (family == StubFamily::CallMethodOfBuiltinClass || family == StubFamily::TryCallMethodOfBuiltinClass || family == StubFamily::CallMethodOfBuiltinClassWithSharedPattern || family == StubFamily::CallMethodThatMayBeUnread)
+    if (family == StubFamily::CallMethodOfBuiltinClass || family == StubFamily::TryCallMethodOfBuiltinClass || family == StubFamily::CallMethodOfBuiltinClassWithSharedPattern || family == StubFamily::CallMethodThatMayBeUnread || family == StubFamily::CallSharedMethodThatMayBeUnread)
         return;
     JumpList isOfThisInstance;
     if (jit.key().family() == StubFamily::CallBoxedBuiltin)

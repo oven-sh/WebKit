@@ -26,6 +26,7 @@
 #include "config.h"
 #include "JSArrayBufferView.h"
 
+#include "AOTImage.h"
 #include "AOTRuntimeHooks.h"
 #include "GenericTypedArrayViewInlines.h"
 #include "JSCInlines.h"
@@ -34,6 +35,7 @@
 #include "TypedArrayController.h"
 #include "TypedArrays.h"
 #include <wtf/FastMalloc.h>
+#include <wtf/text/MakeString.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -107,7 +109,7 @@ JSArrayBufferView::ConstructionContext::ConstructionContext(VM& vm, Structure* s
     m_mode = OversizeTypedArray;
 }
 
-JSArrayBufferView::ConstructionContext::ConstructionContext(VM& vm, Structure* structure, RefPtr<ArrayBuffer>&& arrayBuffer, size_t byteOffset, std::optional<size_t> length)
+JSArrayBufferView::ConstructionContext::ConstructionContext(VM& vm, Structure* structure, ArrayBuffer* arrayBuffer, size_t byteOffset, std::optional<size_t> length)
     : m_structure(structure)
     , m_length(length.value_or(0))
     , m_byteOffset(byteOffset)
@@ -132,11 +134,11 @@ JSArrayBufferView::ConstructionContext::ConstructionContext(VM& vm, Structure* s
 
     m_vector = VectorType(static_cast<uint8_t*>(arrayBuffer->data()) + byteOffset);
     IndexingHeader indexingHeader;
-    indexingHeader.setArrayBuffer(arrayBuffer.get());
+    indexingHeader.setArrayBuffer(arrayBuffer);
     m_butterfly = Butterfly::create(vm, nullptr, 0, 0, true, indexingHeader, 0);
 }
 
-JSArrayBufferView::ConstructionContext::ConstructionContext(Structure* structure, RefPtr<ArrayBuffer>&& arrayBuffer, size_t byteOffset, std::optional<size_t> length, DataViewTag)
+JSArrayBufferView::ConstructionContext::ConstructionContext(Structure* structure, ArrayBuffer* arrayBuffer, size_t byteOffset, std::optional<size_t> length, DataViewTag)
     : m_structure(structure)
     , m_length(length.value_or(0))
     , m_byteOffset(byteOffset)
@@ -258,10 +260,27 @@ JSArrayBuffer* JSArrayBufferView::possiblySharedJSBuffer(JSGlobalObject* globalO
     return nullptr;
 }
 
+bool isNameTakenForElement([[maybe_unused]] PropertyName propertyName)
+{
+#if ENABLE(AOT)
+    StringView name(propertyName.publicName());
+    return threadsEnabled() && AOT::Image::current() && (name == "undefined"_s || name == "null"_s || name == "true"_s || name == "false"_s || isTextOfLargeInteger(name));
+#else
+    return false;
+#endif
+}
+
+bool refuseNameTakenForElement(JSGlobalObject* globalObject, PropertyName propertyName)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    throwTypeError(globalObject, scope, makeString("A typed array can only hold a number under the name '"_s, StringView(propertyName.publicName()), "' in an executable that uses threads"_s));
+    return false;
+}
+
 void JSArrayBufferView::didMoveStorage()
 {
 #if ENABLE(AOT)
-    if (VM& vm = this->vm(); vm.hasCompiledCode())
+    if (VM& vm = owningVM().rootVM(); vm.hasCompiledCode())
         AOT::RuntimeHooks::didMoveStorageOf(vm, this);
 #endif
 }
@@ -282,6 +301,9 @@ void JSArrayBufferView::detachFromArrayBuffer()
 
 ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
 {
+    CellLocker threadLocker { this };
+    if (threadsEnabled() && hasArrayBuffer()) [[unlikely]]
+        return existingBufferInButterfly();
     ASSERT(!hasArrayBuffer());
 
     // We play this game because we want this to be callable even from places that
@@ -308,6 +330,11 @@ ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
 
     switch (m_mode) {
     case FastTypedArray: {
+        if (threadsEnabled()) [[unlikely]] {
+            buffer = ArrayBuffer::createAroundVectorInHeap(vm, span());
+            bytesAlreadyReported = buffer->byteLength();
+            break;
+        }
         buffer = ArrayBuffer::tryCreate(span());
         if (!buffer)
             return nullptr;
@@ -333,6 +360,10 @@ ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
         butterfly(), vm, this, structure,
         structure->outOfLineCapacity(), false, 0, 0));
 
+    // Before other threads can find the buffer: one that has no view yet is detached without stopping anybody.
+    if (threadsEnabled()) [[unlikely]]
+        heap->addReference(this, buffer.get(), bytesAlreadyReported);
+
     {
         Locker locker { cellLock() };
         butterfly()->indexingHeader()->setArrayBuffer(buffer.get());
@@ -341,8 +372,10 @@ ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
         m_mode = WastefulTypedArray; // There is no possibility that FastTypedArray or OversizeTypedArray becomes resizable ones since resizable ones do not start with FastTypedArray or OversizeTypedArray.
     }
     vm.writeBarrier(this);
-    didMoveStorage();
-    heap->addReference(this, buffer.get(), bytesAlreadyReported);
+    if (!threadsEnabled()) [[likely]] {
+        didMoveStorage();
+        heap->addReference(this, buffer.get(), bytesAlreadyReported);
+    }
 
     return existingBufferInButterfly();
 }
@@ -390,6 +423,7 @@ bool JSArrayBufferView::isIteratorProtocolFastAndNonObservable()
     if (getPrototypeDirect() != globalObject->typedArrayPrototype(typedArrayType))
         return false;
 
+    SharedCellLocker locker { this };
     if (getDirectOffset(vm, vm.propertyNames->iteratorSymbol) != invalidOffset)
         return false;
 

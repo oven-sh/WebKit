@@ -86,10 +86,7 @@ JSString* JSString::tryReplaceOneCharImpl(JSGlobalObject* globalObject, char16_t
         return nullptr; // Stack overflow
 
     if (this->isNonSubstringRope()) {
-        JSRopeString* rope = static_cast<JSRopeString*>(this);
-        JSString* oldFiber0 = rope->fiber0();
-        JSString* oldFiber1 = rope->fiber1();
-        JSString* oldFiber2 = rope->fiber2();
+        auto [oldFiber0, oldFiber1, oldFiber2] = static_cast<JSRopeString*>(this)->fibers();
 
         ASSERT(oldFiber0);
         JSString* newFiber0 = oldFiber0->tryReplaceOneCharImpl(globalObject, search, replacement, stackLimit, found);
@@ -165,7 +162,7 @@ JSString* JSString::tryReplaceOneChar(JSGlobalObject* globalObject, char16_t sea
 
 std::optional<size_t> JSString::tryFindOneChar(JSGlobalObject*, char16_t character, unsigned& startPosition) const
 {
-    ASSERT(isRope());
+    ASSERT(wasRope());
 
     // Search for a single character in a rope without resolving it.
     // If the root is a substring rope, scan it directly via its base's buffer.
@@ -193,8 +190,7 @@ std::optional<size_t> JSString::tryFindOneChar(JSGlobalObject*, char16_t charact
 
     const JSRopeString* rope = static_cast<const JSRopeString*>(this);
     unsigned offset = 0;
-    for (unsigned i = 0; i < JSRopeString::s_maxInternalRopeLength; ++i) {
-        JSString* fiber = rope->fiber(i);
+    for (JSString* fiber : rope->fibers()) {
         if (!fiber)
             break;
 
@@ -225,7 +221,7 @@ std::optional<size_t> JSString::tryFindOneChar(JSGlobalObject*, char16_t charact
 
 std::optional<size_t> JSString::tryFindLastOneChar(JSGlobalObject*, char16_t character, unsigned& startPosition) const
 {
-    ASSERT(isRope());
+    ASSERT(wasRope());
 
     // Reverse counterpart of tryFindOneChar: walk the rope structure without resolving it
     // and return the last occurrence of `character` at or before `startPosition` (inclusive).
@@ -256,8 +252,7 @@ std::optional<size_t> JSString::tryFindLastOneChar(JSGlobalObject*, char16_t cha
     std::array<unsigned, JSRopeString::s_maxInternalRopeLength> fiberLengths;
     std::array<JSString*, JSRopeString::s_maxInternalRopeLength> fibers;
     unsigned fiberCount = 0;
-    for (unsigned i = 0; i < JSRopeString::s_maxInternalRopeLength; ++i) {
-        JSString* fiber = rope->fiber(i);
+    for (JSString* fiber : rope->fibers()) {
         if (!fiber)
             break;
         fibers[fiberCount] = fiber;
@@ -300,7 +295,7 @@ std::optional<size_t> JSString::tryFindLastOneChar(JSGlobalObject*, char16_t cha
 
 ALWAYS_INLINE std::optional<char16_t> JSString::tryGetCharAt(JSGlobalObject*, unsigned index) const
 {
-    ASSERT(isRope());
+    ASSERT(wasRope());
     ASSERT(index < length());
 
     if (isSubstring()) {
@@ -310,8 +305,7 @@ ALWAYS_INLINE std::optional<char16_t> JSString::tryGetCharAt(JSGlobalObject*, un
 
     const JSRopeString* rope = static_cast<const JSRopeString*>(this);
     unsigned offset = 0;
-    for (unsigned i = 0; i < JSRopeString::s_maxInternalRopeLength; ++i) {
-        JSString* fiber = rope->fiber(i);
+    for (JSString* fiber : rope->fibers()) {
         ASSERT(fiber);
         unsigned fiberLength = fiber->length();
         if (index >= offset + fiberLength) {
@@ -381,6 +375,9 @@ inline JSString* repeatCharacter(JSGlobalObject* globalObject, CharacterType cha
 
 inline void JSRopeString::convertToNonRope(String&& string) const
 {
+    if (threadsEnabled()) [[unlikely]]
+        return convertToNonRopeWithThreads(string.releaseImpl().leakRef());
+
     // Concurrent compiler threads can access String held by JSString. So we always emit
     // store-store barrier here to ensure concurrent compiler threads see initialized String.
     ASSERT(JSString::isRope());
@@ -400,18 +397,18 @@ inline void JSRopeString::convertToNonRope(String&& string) const
 #if ENABLE(AOT)
 inline void JSRopeString::resolveBySharing(StringImpl& impl) const
 {
-    ASSERT(isRope());
+    ASSERT(wasRope());
     ASSERT(impl.length() == length());
     convertToNonRope(String { impl });
 }
 
 ALWAYS_INLINE void JSRopeString::resolveTo(VM& vm, Ref<StringImpl>&& impl) const
 {
-    ASSERT(isRope());
+    ASSERT(wasRope());
     ASSERT(impl->length() == length());
     ASSERT(!impl->isSubString());
     ASSERT(impl->is8Bit());
-    size_t cost = Heap::shouldReportExtraMemory(impl->length()) ? impl->cost() : 0;
+    size_t cost = Heap::shouldReportExtraMemory(impl->length()) ? impl->costForHolder() : 0;
     convertToNonRope(String { WTF::move(impl) });
     vm.heap.reportExtraMemoryAllocated(this, cost);
 }
@@ -459,8 +456,9 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 // A fiber may be 16-bit by now: a string that is atomized adopts the atom's characters.
 ALWAYS_INLINE bool JSRopeString::tryResolveFlatLatin1Parts(VM& vm) const
 {
-    ASSERT(isRope());
-    if (isSubstring() || !is8Bit())
+    ASSERT(wasRope());
+    // The parts are looked at twice.
+    if (threadsEnabled() || isSubstring() || !is8Bit())
         return false;
     bool hasSlice = false;
     for (JSString* part : { fiber0(), fiber1(), fiber2() }) {
@@ -532,8 +530,11 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
                 view.substring(offset, length).getCharacters(unsafeMakeSpan(position, end - position));
                 continue;
             }
-            for (size_t i = 0; i < JSRopeString::s_maxInternalRopeLength && currentFiberAsRope->fiber(i); ++i)
-                workQueue.append(currentFiberAsRope->fiber(i));
+            for (JSString* fiber : currentFiberAsRope->fibers()) {
+                if (!fiber)
+                    break;
+                workQueue.append(fiber);
+            }
             continue;
         }
 
@@ -569,7 +570,8 @@ inline void JSRopeString::resolveToBuffer(JSString* fiber0, JSString* fiber1, JS
             } else {
                 if (std::bit_cast<uint8_t*>(currentStackPointer()) < stackLimit) [[unlikely]]
                     MUST_TAIL_CALL return JSRopeString::resolveToBufferSlow(fiber0, fiber1, fiber2, buffer, stackLimit);
-                resolveToBuffer(rope0->fiber0(), rope0->fiber1(), rope0->fiber2(), buffer.first(rope0Length), stackLimit);
+                auto rope0Fibers = rope0->fibers();
+                resolveToBuffer(rope0Fibers[0], rope0Fibers[1], rope0Fibers[2], buffer.first(rope0Length), stackLimit);
             }
             skip(buffer, rope0Length);
         } else {
@@ -621,11 +623,14 @@ inline void JSRopeString::resolveToBuffer(JSString* fiber0, JSString* fiber1, JS
                     }
                     if (rope0Resolved)
                         return;
-                    MUST_TAIL_CALL return resolveToBuffer(rope0->fiber0(), rope0->fiber1(), rope0->fiber2(), rope0Buffer, stackLimit);
+                    auto rope0Fibers = rope0->fibers();
+                    MUST_TAIL_CALL return resolveToBuffer(rope0Fibers[0], rope0Fibers[1], rope0Fibers[2], rope0Buffer, stackLimit);
                 }
 
-                if (rope0Resolved)
-                    MUST_TAIL_CALL return resolveToBuffer(rope1->fiber0(), rope1->fiber1(), rope1->fiber2(), rope1Buffer, stackLimit);
+                if (rope0Resolved) {
+                    auto rope1Fibers = rope1->fibers();
+                    MUST_TAIL_CALL return resolveToBuffer(rope1Fibers[0], rope1Fibers[1], rope1Fibers[2], rope1Buffer, stackLimit);
+                }
 
                 // We resolve short rope first. Our heuristic is that longer rope can potentially have deeper nestings.
                 // Thus we would like to resolve that nestings in a tail-call form to avoid deeply nested call stacks.
@@ -646,12 +651,14 @@ inline void JSRopeString::resolveToBuffer(JSString* fiber0, JSString* fiber1, JS
                     longBuffer = rope0Buffer;
                 }
 
-                resolveToBuffer(shortRope->fiber0(), shortRope->fiber1(), shortRope->fiber2(), shortBuffer, stackLimit);
+                auto shortRopeFibers = shortRope->fibers();
+                resolveToBuffer(shortRopeFibers[0], shortRopeFibers[1], shortRopeFibers[2], shortBuffer, stackLimit);
                 if (rope0 == rope1) {
                     memcpySpan(longBuffer, shortBuffer);
                     return;
                 }
-                MUST_TAIL_CALL return resolveToBuffer(longRope->fiber0(), longRope->fiber1(), longRope->fiber2(), longBuffer, stackLimit);
+                auto longRopeFibers = longRope->fibers();
+                MUST_TAIL_CALL return resolveToBuffer(longRopeFibers[0], longRopeFibers[1], longRopeFibers[2], longBuffer, stackLimit);
             }
 
             auto* rope0 = static_cast<const JSRopeString*>(fiber0);
@@ -667,7 +674,8 @@ inline void JSRopeString::resolveToBuffer(JSString* fiber0, JSString* fiber1, JS
                 view0.substring(offset, rope0Length).getCharacters(buffer);
                 return;
             }
-            MUST_TAIL_CALL return resolveToBuffer(rope0->fiber0(), rope0->fiber1(), rope0->fiber2(), buffer.first(rope0Length), stackLimit);
+            auto rope0Fibers = rope0->fibers();
+            MUST_TAIL_CALL return resolveToBuffer(rope0Fibers[0], rope0Fibers[1], rope0Fibers[2], buffer.first(rope0Length), stackLimit);
         }
 
         if (fiber1->isRope()) {
@@ -684,7 +692,8 @@ inline void JSRopeString::resolveToBuffer(JSString* fiber0, JSString* fiber1, JS
                 view1.substring(offset, rope1Length).getCharacters(buffer);
                 return;
             }
-            MUST_TAIL_CALL return resolveToBuffer(rope1->fiber0(), rope1->fiber1(), rope1->fiber2(), buffer.first(rope1Length), stackLimit);
+            auto rope1Fibers = rope1->fibers();
+            MUST_TAIL_CALL return resolveToBuffer(rope1Fibers[0], rope1Fibers[1], rope1Fibers[2], buffer.first(rope1Length), stackLimit);
         }
 
         StringView view0 = fiber0->valueInternal().impl();
@@ -709,7 +718,8 @@ inline void JSRopeString::resolveToBuffer(JSString* fiber0, JSString* fiber1, JS
         view0.substring(offset, rope0Length).getCharacters(buffer);
         return;
     }
-    MUST_TAIL_CALL return resolveToBuffer(rope0->fiber0(), rope0->fiber1(), rope0->fiber2(), buffer.first(rope0Length), stackLimit);
+    auto rope0Fibers = rope0->fibers();
+    MUST_TAIL_CALL return resolveToBuffer(rope0Fibers[0], rope0Fibers[1], rope0Fibers[2], buffer.first(rope0Length), stackLimit);
 #else
     return JSRopeString::resolveToBufferSlow(fiber0, fiber1, fiber2, buffer, stackLimit);
 #endif
@@ -977,7 +987,8 @@ void JSString::resolveToBuffer(std::span<CharacterType> destination)
         }
 
         uint8_t* stackLimit = std::bit_cast<uint8_t*>(vm().softStackLimit());
-        return JSRopeString::resolveToBuffer(rope->fiber0(), rope->fiber1(), rope->fiber2(), destination, stackLimit);
+        auto ropeFibers = rope->fibers();
+        return JSRopeString::resolveToBuffer(ropeFibers[0], ropeFibers[1], ropeFibers[2], destination, stackLimit);
     }
     StringView(valueInternal().impl()).getCharacters(destination);
 }

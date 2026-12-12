@@ -6,6 +6,7 @@
 #include "config.h"
 #include "AOTStubsPropertyProbes.h"
 #include "AOTProgramTables.h"
+#include "AOTStubsClosures.h"
 #include "AOTStubsPropertyAccessors.h"
 
 #if ENABLE(AOT)
@@ -23,7 +24,9 @@
 #include "AOTStubsBoxedCalls.h"
 #include "AOTStubsCalls.h"
 #include "AOTStubsField.h"
+#include "AOTStubsSharedProperties.h"
 #include "AOTStubsValues.h"
+#include "CellLockAssembler.h"
 #include "ClonedArguments.h"
 #include "DirectArguments.h"
 #include "GetterSetter.h"
@@ -529,7 +532,7 @@ static void emitLengthAtSite(StubAssembler& jit, std::optional<int32_t> asked, L
 
     isNoStringObject.link(&jit);
     goesOn.append(jit.branch32(CCallHelpers::NotEqual, key, TrustedImm32(SlimClosureType - FirstTypedArrayType)));
-    jit.load64(Address(receiver, offsetOfSlimClosureWord), key);
+    loadWordOfClosureFoundSlim(jit, receiver, key);
     extractBits(jit, key, ClosureWord::functionShift, ClosureWord::numberOfFunctionBits, key);
     loadAddressOfClosureFacts(jit, key, scratch);
     jit.load8(Address(scratch, OBJECT_OFFSETOF(ClosureFacts, length)), key);
@@ -1014,6 +1017,7 @@ struct ReadAtSiteInWork {
     GPRReg receiver;
     GPRReg distance;
     GPRReg result;
+    JumpList* missesOfSharedRead { nullptr };
 
     void goOnIn(StubKey next) const
     {
@@ -1044,6 +1048,8 @@ struct ReadAtSiteInWork {
 
     void goOnBehindSite(WayBehindSite way) const
     {
+        if (missesOfSharedRead)
+            return missesOfSharedRead->append(jit.jump());
         checkStubOperands(readBehindSite(way, name, use), { gprOf(firstStubOperandRegister) });
         jit.move(receiver, gprOf(firstStubOperandRegister));
         if (distance != gprOf(shortStubImmediateRegister))
@@ -1661,6 +1667,243 @@ void generateReadBehindSite(StubAssembler& jit)
     loadNameBehindMarkOfSite(jit, distance, nameOfSite, scratch);
     jit.jumpToStub(getByIdHashed().withCallerFrame(jit.key().callerFrame()));
 }
+
+// A field is loaded once. Any other value counts only if the receiver is unlocked and has its structure afterwards.
+static void emitSharedReadAtSite(StubAssembler& jit, StubKey readsByName)
+{
+    if (!jit.options().usesThreads)
+        return jit.breakpoint();
+
+    using Form = SiteAnswers::Form;
+    constexpr SiteUse use = SiteUse::Read;
+    const bool asksShapeFirst = jit.key().form();
+    const GPRReg receiver = jit.operand(0);
+    const GPRReg result = jit.result();
+    const GPRReg distance = jit.immediate();
+    const GPRReg place = jit.allocateScratch(StubRegister::T11);
+    const GPRReg key = jit.allocateScratch(StubRegister::T13);
+#if CPU(X86_64)
+    std::optional<OwnedScratchRegister> ownedScratch;
+    if (receiver == gprOf(StubRegister::T14))
+        ownedScratch.emplace(jit);
+    const GPRReg operand = ownedScratch ? ownedScratch->gpr() : jit.allocateScratch(StubRegister::T14);
+    const GPRReg keyOfAnswer = InvalidGPRReg;
+    const GPRReg extension = place;
+#else
+    const GPRReg operand = jit.allocateScratch(StubRegister::T14);
+    const GPRReg keyOfAnswer = jit.allocateScratch(StubRegister::T12);
+    const GPRReg extension = keyOfAnswer;
+#endif
+    const GPRReg difference = jit.allocateScratch(distance == gprOf(StubRegister::T15) ? StubRegister::T10 : StubRegister::T15);
+    const GPRReg structureID = difference;
+    RELEASE_ASSERT(noOverlap(result, receiver, distance, place, key, operand, difference));
+
+    JumpList isNotAsked;
+    JumpList isNotAnswered;
+    JumpList slotIsEmpty;
+    JumpList findsNothing;
+    JumpList callsGetter;
+    const bool runsCode = readsByName == getSharedById();
+    Jump isTypedField;
+
+    isNotAsked.append(jit.branchIfNotCell(receiver));
+    const AnswersOfStub answers(jit, distance, place);
+    auto operandOf = [&](ptrdiff_t answer) { return answers.word(answer + OBJECT_OFFSETOF(SiteAnswers::Answer, operand)); };
+    auto askAnswerByShape = [&] {
+        jit.load32(Address(receiver, offsetOfShapeWord), difference);
+        Jump isNotInCell = answers.loadOperandUnlessKeyDiffersKeepingDifference(jit, offsetOfFirstAnswer, difference, operand, keyOfAnswer);
+        returnFieldUnlessSlotIsEmpty(jit, receiver, operand, result, result, slotIsEmpty);
+        isNotInCell.link(&jit);
+        isTypedField = jit.branchTest32(CCallHelpers::Zero, difference, TrustedImm32(static_cast<int32_t>(~SiteAnswers::bitsTurnedForAnswersByShape)));
+    };
+    auto loadOwnWord = [&](GPRReg base, GPRReg index, CCallHelpers::Scale scale) {
+        jit.load64(BaseIndex(base, index, scale), result);
+        isNotAsked.append(CellLockAssembler::branchIfLockedOrStructureChanged(jit, receiver, structureID, result));
+        isNotAsked.append(jit.branchTest64(CCallHelpers::Zero, result));
+    };
+    auto returnWord = [&](GPRReg base, GPRReg index, CCallHelpers::Scale scale = CCallHelpers::TimesEight) {
+        loadOwnWord(base, index, scale);
+        jit.returnToCaller();
+    };
+    auto returnExtraWord = [&](GPRReg base, GPRReg index) {
+        loadOwnWord(base, index, CCallHelpers::TimesEight);
+        Ordering::fenceLoads(jit); // See fieldIsMovedUnderLock.
+        jit.returnToCaller();
+    };
+    auto returnWordInStorageOf = [&](GPRReg cellInCage, GPRReg index) {
+        jit.loadPtr(BaseIndex(cellCageBaseGPR, cellInCage, CCallHelpers::TimesEight, JSObject::butterflyOffset()), cellInCage);
+        returnExtraWord(cellInCage, index);
+    };
+    // A property of a prototype is deleted or redefined with the threads that have looked at it stopped.
+    auto returnInheritedWord = [&](GPRReg base, GPRReg index) {
+        isNotAsked.append(branchIfChainChangesArePosted(jit, result));
+        jit.load64(BaseIndex(base, index, CCallHelpers::TimesEight), result);
+        jit.returnToCaller();
+    };
+    auto loadStorageOfHolder = [&] { jit.loadPtr(BaseIndex(cellCageBaseGPR, operand, CCallHelpers::TimesEight, JSObject::butterflyOffset()), operand); };
+    auto callInheritedGetter = [&](GPRReg base, GPRReg index) {
+        isNotAsked.append(branchIfChainChangesArePosted(jit, result));
+        jit.load64(BaseIndex(base, index, CCallHelpers::TimesEight), result);
+        callsGetter.append(jit.jump());
+    };
+    auto branchIfForm = [&](Form form) { return jit.branch32(CCallHelpers::Equal, key, TrustedImm32(SiteAnswers::bitsOf(use, form))); };
+    auto loadExtraPropertiesIntoKey = [&] {
+        jit.zeroExtend8To32(operand, key);
+        jit.load32(BaseIndex(receiver, key, CCallHelpers::TimesFour), key);
+        isNotAsked.append(jit.branchTest32(CCallHelpers::Zero, key));
+        jit.rshift32(TrustedImm32(SiteAnswers::indexShiftInOperandOfExtraValue), operand);
+    };
+
+    if (asksShapeFirst)
+        askAnswerByShape();
+
+    static_assert(!SiteAnswers::bitsOf(use, Form::OwnValueInStorage));
+    jit.load32(Address(receiver, JSCell::structureIDOffset()), structureID);
+    Ordering::makeDependent32(jit, receiver, structureID);
+    jit.load32(answers.word(offsetOfSecondAnswer), key);
+    Jump isNoOwnValue = jit.branchSub32(CCallHelpers::NonZero, structureID, key);
+    jit.load32SignedExtendTo64(operandOf(offsetOfSecondAnswer), operand);
+    Jump isInStorage = jit.branchTest64(CCallHelpers::Signed, operand);
+    returnWord(receiver, operand);
+    isInStorage.link(&jit);
+    jit.loadPtr(Address(receiver, JSObject::butterflyOffset()), key);
+    returnWord(key, operand);
+
+    isNoOwnValue.link(&jit);
+    Jump hasOtherStructure = jit.branch32(CCallHelpers::Above, key, TrustedImm32(SiteAnswers::formMask));
+    jit.load32(operandOf(offsetOfSecondAnswer), operand);
+
+    // The four commonest forms are told apart by two comparisons.
+    static_assert(SiteAnswers::bitsOf(use, Form::ValueInStorageOfHolder) == 1 && SiteAnswers::bitsOf(use, Form::ValueInWordOfCage) == 2);
+    static_assert(SiteAnswers::bitsOf(use, Form::OwnFieldInCell) == 3 && SiteAnswers::bitsOf(use, Form::ExtraValueInCell) == 4);
+    Label hasFormAndOperand = jit.label();
+    Jump isNoInheritedValue = jit.branch32(CCallHelpers::Above, key, TrustedImm32(2));
+    Jump isInWordOfCage = jit.branchOnFlags(CCallHelpers::Equal);
+    jit.load32SignedExtendTo64(operandOf(offsetOfFirstAnswer), key);
+    Label isInStorageOfHolder = jit.label();
+    loadStorageOfHolder();
+    returnInheritedWord(operand, key);
+    isInWordOfCage.link(&jit);
+    returnInheritedWord(cellCageBaseGPR, operand);
+
+    isNoInheritedValue.link(&jit);
+    Jump hasRarerForm = jit.branch32(CCallHelpers::Above, key, TrustedImm32(4));
+    Jump isExtraValueInCell = jit.branchOnFlags(CCallHelpers::Equal);
+    returnFieldUnlessSlotIsEmpty(jit, receiver, operand, result, result, slotIsEmpty);
+    isExtraValueInCell.link(&jit);
+    loadExtraPropertiesIntoKey();
+    jit.add32(operand, key);
+    returnExtraWord(cellCageBaseGPR, key);
+
+    auto armFor = [&](Form form, const auto& emit) {
+        Jump isOther = branchUnlessForm(jit, use, key, form);
+        emit();
+        isOther.link(&jit);
+    };
+    hasRarerForm.link(&jit);
+    armFor(Form::ExtraValueInStorage, [&] {
+        loadExtraPropertiesIntoKey();
+        jit.signExtend32ToPtr(operand, operand);
+        returnWordInStorageOf(key, operand);
+    });
+    Jump hasIndexBesideForm = jit.branch32(CCallHelpers::Above, key, TrustedImm32(SiteAnswers::formMask));
+    Jump isInExtension = branchIfForm(Form::OwnFieldInExtension);
+    armFor(Form::OwnValueInCell, [&] { returnWord(receiver, operand, CCallHelpers::TimesOne); });
+    Jump isNarrowReference = branchIfForm(Form::OwnNarrowReferenceInCell);
+    Jump isInt32 = branchIfForm(Form::OwnInt32InCell);
+    Label isGetterInStorageOfHolder;
+    if (runsCode) {
+        armFor(Form::GetterInWordOfCage, [&] { callInheritedGetter(cellCageBaseGPR, operand); });
+        armFor(Form::GetterInStorageOfHolder, [&] {
+            jit.load32SignedExtendTo64(operandOf(offsetOfFirstAnswer), key);
+            isGetterInStorageOfHolder = jit.label();
+            loadStorageOfHolder();
+            callInheritedGetter(operand, key);
+        });
+        armFor(Form::OwnGetterInStorage, [&] {
+            jit.loadPtr(Address(receiver, JSObject::butterflyOffset()), key);
+            jit.signExtend32ToPtr(operand, operand);
+            loadOwnWord(key, operand, CCallHelpers::TimesEight);
+            callsGetter.append(jit.jump());
+        });
+        armFor(Form::OwnGetterInCell, [&] {
+            loadOwnWord(receiver, operand, CCallHelpers::TimesOne);
+            callsGetter.append(jit.jump());
+        });
+    }
+    isNotAsked.append(jit.jump());
+
+    // A further answer has the index in the next byte. That of a word in storage is never zero.
+    hasIndexBesideForm.link(&jit);
+    jit.zeroExtend8To32(key, result);
+    jit.lshift64(TrustedImm32(48), key);
+    jit.rshift64(TrustedImm32(56), key);
+    jit.branch32(CCallHelpers::Equal, result, TrustedImm32(SiteAnswers::bitsOf(use, Form::ValueInStorageOfHolder))).linkTo(isInStorageOfHolder, &jit);
+    if (runsCode)
+        jit.branch32(CCallHelpers::Equal, result, TrustedImm32(SiteAnswers::bitsOf(use, Form::GetterInStorageOfHolder))).linkTo(isGetterInStorageOfHolder, &jit);
+    isNotAsked.append(jit.jump());
+
+    hasOtherStructure.link(&jit);
+    Jump hasNoMoreAnswers = isX86_64() ? branchUnlessIndexIsOfWideAnswers(jit, place, InvalidGPRReg) : branchUnlessAnswersAreWide(jit, distance, key, operand);
+    for (unsigned index = 0; index < WideSiteAnswers::numberOfFurtherAnswers; ++index) {
+        Jump isOther = jit.branch32(CCallHelpers::NotEqual, answers.word(OBJECT_OFFSETOF(WideSiteAnswers, structuresOfFurtherAnswers) + index * sizeof(uint32_t)), structureID);
+        jit.load16(answers.word(OBJECT_OFFSETOF(WideSiteAnswers, formsOfFurtherAnswersHeld) + index * sizeof(WideSiteAnswers::FormOfFurtherAnswer)), key);
+        jit.load32(answers.word(OBJECT_OFFSETOF(WideSiteAnswers, operandsOfFurtherAnswers) + index * sizeof(uint32_t)), operand);
+        jit.branch32(CCallHelpers::Above, key, TrustedImm32(1)).linkTo(hasFormAndOperand, &jit);
+        isNotAsked.append(jit.jump());
+        isOther.link(&jit);
+    }
+    isNotAsked.append(branchIfChainChangesArePosted(jit, result));
+    for (unsigned index = 0; index < WideSiteAnswers::numberOfStructuresThatLackName; ++index)
+        findsNothing.append(jit.branch32(CCallHelpers::Equal, answers.word(OBJECT_OFFSETOF(WideSiteAnswers, structuresThatLackName) + index * sizeof(uint32_t)), structureID));
+    hasNoMoreAnswers.link(&jit);
+    if (!asksShapeFirst)
+        askAnswerByShape();
+    isNotAnswered.append(jit.jump());
+
+    isTypedField.link(&jit);
+    jit.load32(operandOf(offsetOfFirstAnswer), operand);
+    readFieldThatDifferenceNames(jit, { receiver, difference, operand, key, place, extension, result, result }, { slotIsEmpty, isNotAnswered, isNotAsked }, isNarrowReference, isInt32, isInExtension);
+
+    slotIsEmpty.link(&jit);
+    CellLockAssembler::acquireFence(jit);
+    isNotAsked.append(branchIfChainChangesArePosted(jit, result));
+    JumpList fallsThrough;
+    answerWhereSlotIsEmpty({ jit, false, NameAtSite::IsAnyName, use, receiver, distance, result, &isNotAnswered }, place, key, operand, keyOfAnswer, fallsThrough, findsNothing, isNotAsked);
+#if CPU(X86_64)
+    ownedScratch.reset();
+#endif
+
+    checkStubOperands(readsByName, { result });
+    isNotAnswered.link(&jit);
+    jit.move(receiver, result);
+    countMissAtSite(jit, result, distance, key, place, use, stubOfSiteFollowsFurtherAnswers | stubJumpsToArmOfAnswer);
+    Label goesOnByName = jit.label();
+    loadNameOfSite(jit, distance, distance == gprOf(stubImmediateRegister) ? distance : jit.clobberRegister(stubImmediateRegister), place);
+    jit.jumpToStub(readsByName);
+
+    if (runsCode) {
+        callsGetter.link(&jit);
+        const GPRReg getterSetter = jit.clobberRegister(StubRegister::T10);
+        RELEASE_ASSERT(noOverlap(getterSetter, receiver, distance, result));
+        jit.move(result, getterSetter);
+        branchUnlessAccessorPair(jit, getterSetter, isNotAsked);
+        // See BarrierEmitter::fenceAfterSubscription(). The caller's comes only behind the getter.
+        CellLockAssembler::acquireFence(jit);
+        jit.move(receiver, result);
+        checkStubOperands(callGetterOfAnswer(CallerFrame::HasFrame), { result, getterSetter });
+        jit.jumpToStub(callGetterOfAnswer(CallerFrame::HasFrame));
+    }
+
+    isNotAsked.link(&jit);
+    jit.move(receiver, result);
+    jit.jump().linkTo(goesOnByName, &jit);
+}
+
+StubSignature signatureOfGetSharedAtSite(StubKey key) { return signatureOfReadAtSite(key); }
+StubSignature signatureOfFindSharedAtSite(StubKey key) { return signatureOfReadAtSite(key); }
+void generateGetSharedAtSite(StubAssembler& jit) { emitSharedReadAtSite(jit, getSharedById()); }
+void generateFindSharedAtSite(StubAssembler& jit) { emitSharedReadAtSite(jit, findSharedById()); }
 
 StubSignature signatureOfCallMethodAtSite(StubKey key)
 {
@@ -2287,6 +2530,12 @@ static void emitCallMethodAtSite(StubAssembler& jit, unsigned lentArguments, Nam
     JumpList hasForm;
     hasForm.append(jit.branch32(CCallHelpers::Above, Address(calleeGPR, GetterSetter::offsetOfReturnedCapture() + sizeof(uint32_t)), TrustedImm32((1 << 24) - 1)));
     jit.loadPtr(Address(calleeGPR, GetterSetter::offsetOfReturnedCapture()), key);
+    // Another thread may have just filled the word.
+    if (jit.options().usesThreads) {
+        jit.rotateRight64(TrustedImm32(ReturnedCaptureData::formShift), key);
+        hasForm.append(jit.branchTest32(CCallHelpers::NonZero, key, TrustedImm32(0xff)));
+        jit.rotateRight64(TrustedImm32(64 - ReturnedCaptureData::formShift), key);
+    }
     Jump isUnknown = jit.branchTestPtr(CCallHelpers::Zero, key);
     jit.load64(Address(key), key);
     Jump isEmpty = jit.branchTest64(CCallHelpers::Zero, key);
@@ -2299,6 +2548,8 @@ static void emitCallMethodAtSite(StubAssembler& jit, unsigned lentArguments, Nam
     if (!jit.options().useWideReferences) {
         isNoClosureCell.append(jit.branch8(CCallHelpers::NotEqual, Address(calleeGPR, GetterSetter::offsetOfReturnedCapture() + ReturnedCaptureData::formShift / 8), TrustedImm32(ReturnedCaptureData::isClosureCell)));
         jit.load64(Address(calleeGPR, GetterSetter::offsetOfReturnedCapture()), key);
+        if (jit.options().usesThreads)
+            isNoClosureCell.append(jit.branchTest64(CCallHelpers::Signed, key));
         jit.lshift64(TrustedImm32(64 - ReturnedCaptureData::formShift), key);
         jit.urshift64(TrustedImm32(64 - ReturnedCaptureData::formShift), key);
         jit.load32(Address(key), key);

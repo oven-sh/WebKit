@@ -74,6 +74,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetByValWithThis, EncodedJSValue, (Instance
 
 static JSValue resumeBytecodeGenerator(JSGlobalObject* globalObject, VM& vm, JSGenerator* generator, JSGenerator::ResumeMode mode, JSValue value)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return resumeGeneratorWithThreads(globalObject, generator, mode, value);
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto field = [&](JSGenerator::Field which) -> WriteBarrier<Unknown>& {
         return generator->internalField(which);
@@ -185,12 +187,7 @@ static EncodedJSValue resumeIteratorHelperOfEitherKind(JSGlobalObject* globalObj
     auto* compiled = dynamicDowncast<Generator>(generator);
     auto* bytecodeGenerator = compiled ? nullptr : uncheckedDowncast<JSGenerator>(generator);
     if constexpr (mode == ResumeMode::Return) {
-        WriteBarrier<Unknown>* state = compiled ? nullptr : &bytecodeGenerator->internalField(JSGenerator::Field::State);
-        if (compiled ? compiled->isSuspendedAtStart() : state->get().asInt32() == static_cast<int32_t>(JSGenerator::State::Init)) {
-            if (compiled)
-                compiled->didThrow();
-            else
-                state->setWithoutWriteBarrier(jsNumber(static_cast<int32_t>(JSGenerator::State::Completed)));
+        if (compiled ? compiled->tryEndAtStart() : tryCompleteUnstartedGenerator(vm, bytecodeGenerator)) {
             if (JSValue underlyingIterator = helper->internalField(JSIteratorHelper::Field::UnderlyingIterator).get(); !underlyingIterator.isNull()) {
                 iteratorClose(globalObject, underlyingIterator);
                 RETURN_IF_EXCEPTION(scope, { });
@@ -230,11 +227,15 @@ void installGeneratorMethodsForCompiledGenerators(JSGlobalObject* realm)
     install(realm->iteratorHelperPrototype(), vm.propertyNames->returnKeyword, 0, iteratorHelperReturnOfEitherKind);
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTIsGeneratorSuspendedAtStart, size_t, (Instance*, JSCell* cell))
+// Asked by the return() of an iterator helper, which goes on to end the generator and close its source. With threads the
+// generator ends here, so that one caller gets true and nobody starts it in between.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTIsGeneratorSuspendedAtStart, size_t, (Instance* instance, JSCell* cell))
 {
     if (auto* compiled = dynamicDowncast<Generator>(cell))
-        return compiled->isSuspendedAtStart();
+        return threadsEnabled() ? compiled->tryEndAtStart() : compiled->isSuspendedAtStart();
     auto* bytecodeGenerator = dynamicDowncast<JSGenerator>(cell);
+    if (threadsEnabled()) [[unlikely]]
+        return bytecodeGenerator && tryCompleteUnstartedGenerator(*instance->vm, bytecodeGenerator);
     return bytecodeGenerator && bytecodeGenerator->internalField(JSGenerator::Field::State).get().asInt32() == static_cast<int32_t>(JSGenerator::State::Init);
 }
 

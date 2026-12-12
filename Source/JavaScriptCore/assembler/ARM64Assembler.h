@@ -2722,6 +2722,11 @@ public:
         insn(0xd5033bbf);
     }
 
+    ALWAYS_INLINE void dmbISHLD()
+    {
+        insn(0xd50339bf);
+    }
+
     ALWAYS_INLINE void dmbISHST()
     {
         insn(0xd5033abf);
@@ -2769,6 +2774,18 @@ public:
         CHECK_MEMOPSIZE();
         ASSERT(result != src && result != dst);
         insn(exoticStore(MEMOPSIZE, ExoticStoreFence_Release, result, src, dst));
+    }
+
+    void ldaxp64(RegisterID first, RegisterID second, RegisterID src)
+    {
+        ASSERT(first != second);
+        insn(0xc87f8000 | xOrZr(second) << 10 | xOrSp(src) << 5 | xOrZr(first));
+    }
+
+    void stlxp64(RegisterID result, RegisterID first, RegisterID second, RegisterID dst)
+    {
+        ASSERT(result != first && result != second && result != dst);
+        insn(0xc8208000 | xOrZr(result) << 16 | xOrZr(second) << 10 | xOrSp(dst) << 5 | xOrZr(first));
     }
 
 #if ENABLE(FAST_TLS_JIT)
@@ -3782,6 +3799,13 @@ public:
     }
 
     template<int datasize>
+    ALWAYS_INLINE void ldadd(RegisterID rs, RegisterID rt, RegisterID rn)
+    {
+        CHECK_MEMOPSIZE();
+        insn(exoticAtomicLoadStore(MEMOPSIZE, ExoticAtomicLoadStoreOp_Add, ExoticLoadFence_None, ExoticStoreFence_None, rs, rt, rn));
+    }
+
+    template<int datasize>
     ALWAYS_INLINE void ldaddal(RegisterID rs, RegisterID rt, RegisterID rn)
     {
         CHECK_MEMOPSIZE();
@@ -3814,6 +3838,13 @@ public:
     {
         CHECK_MEMOPSIZE();
         insn(exoticAtomicLoadStore(MEMOPSIZE, ExoticAtomicLoadStoreOp_Swap, ExoticLoadFence_Acquire, ExoticStoreFence_Release, rs, rt, rn));
+    }
+
+    template<int datasize>
+    ALWAYS_INLINE void cas(RegisterID rs, RegisterID rt, RegisterID rn)
+    {
+        CHECK_MEMOPSIZE();
+        insn(exoticAtomicCAS(MEMOPSIZE, ExoticLoadFence_None, ExoticStoreFence_None, rs, rt, rn));
     }
 
     template<int datasize>

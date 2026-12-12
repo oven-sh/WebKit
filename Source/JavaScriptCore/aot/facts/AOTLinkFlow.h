@@ -296,6 +296,7 @@ struct LinkType {
     static ALWAYS_INLINE bool areSameReferences(const References& first, const References& second) { return !((first[0] ^ second[0]) | (first[1] ^ second[1]) | (first[2] ^ second[2])); }
     static ALWAYS_INLINE LinkType of(uint64_t head, const References& references) { return std::bit_cast<LinkType>(Words { head, references[0], references[1], references[2] }); }
     static ALWAYS_INLINE LinkType ofHead(uint64_t head) { return of(head, noReferences()); }
+    // -Os does not unroll loops over Words by itself, and this would then be computed at every comparison.
     static ALWAYS_INLINE Words wordsOfShadows()
     {
         LinkType marked;
@@ -305,7 +306,7 @@ struct LinkType {
         marked.counts = Counts::BelowTwoTo31;
         Words shadows = marked.words();
         Words nothing = LinkType { }.words();
-        for (size_t index = 0; index < shadows.size(); ++index)
+        _Pragma("unroll") for (size_t index = 0; index < shadows.size(); ++index)
             shadows[index] ^= nothing[index];
         return shadows;
     }
@@ -356,7 +357,7 @@ struct LinkType {
     {
         Words held = words();
         Words shadows = wordsOfShadows();
-        for (size_t index = 0; index < held.size(); ++index)
+        _Pragma("unroll") for (size_t index = 0; index < held.size(); ++index)
             held[index] &= ~shadows[index];
         return held;
     }
@@ -368,7 +369,7 @@ struct LinkType {
         Words own = wordsWithoutShadows();
         Words ofOther = other.wordsWithoutShadows();
         uint64_t difference = 0;
-        for (size_t index = 0; index < own.size(); ++index)
+        _Pragma("unroll") for (size_t index = 0; index < own.size(); ++index)
             difference |= own[index] ^ ofOther[index];
         return !difference;
     }
@@ -1520,6 +1521,7 @@ public:
     void noteListenerMayReceivePromises() { raise(m_listenerMayReceivePromises); }
     bool listenerMayReceivePromises() const { return m_listenerMayReceivePromises; }
     bool letPromisesBeHandedOut();
+    bool letThreadsBeHandedOut(bool all);
     void noteLossOf(BuiltinID builtin) const
     {
         if (builtin)

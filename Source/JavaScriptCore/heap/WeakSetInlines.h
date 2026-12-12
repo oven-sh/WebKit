@@ -66,6 +66,9 @@ inline void WeakSet::assertIsExclusiveAccessHolder() const
 
 inline WeakImpl* WeakSet::allocate(JSValue jsValue, WeakHandleOwner* weakHandleOwner, void* context)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return allocateOnAnyThread(jsValue, weakHandleOwner, context);
+
     CellContainer container = jsValue.asCell()->cellContainer();
     ASSERT(container.vm().currentThreadIsHoldingAPILock());
     WeakSet& weakSet = container.weakSet();

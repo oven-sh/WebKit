@@ -29,6 +29,7 @@
 #include "BuiltinNames.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
+#include "JSGlobalProxy.h"
 #include "JSInternalFieldObjectImplInlines.h"
 #include "ObjectConstructor.h"
 #include "VMInlines.h"
@@ -38,6 +39,7 @@
 #include "AOTObject.h"
 #include "AOTObjectModel.h"
 #include "AOTPropertyCaches.h"
+#include "AOTPropertyWalk.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTState.h"
 
@@ -121,6 +123,9 @@ static JSObject* callableTrap(JSGlobalObject* globalObject, JSValue value, CallD
 
 JSObject* ProxyObject::getHandlerTrap(JSGlobalObject* globalObject, JSObject* handler, CallData& callData, const Identifier& ident, HandlerTrap trap)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return getHandlerTrapWithThreads(globalObject, handler, callData, ident, trap);
+
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -169,6 +174,59 @@ JSObject* ProxyObject::getHandlerTrap(JSGlobalObject* globalObject, JSObject* ha
     }
 
     return nullptr;
+}
+
+NEVER_INLINE JSObject* ProxyObject::getHandlerTrapWithThreads(JSGlobalObject* globalObject, JSObject* handler, CallData& callData, const Identifier& ident, HandlerTrap trap)
+{
+    if (m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)].state() == ProxyHandlerOffset::State::HasNoTrap && isHandlerTrapsCacheValid(handler))
+        return nullptr;
+
+#if ENABLE(AOT)
+    if (AOT::Object* compiled = AOT::compiledObjectOrNull(handler)) {
+        if (JSValue value = AOT::PropertyWalk::lookUpInSharedObject(compiled->state(), handler, ident.impl(), AOT::PropertyWalk::Prototypes::Search).value)
+            return callableTrap(globalObject, value, callData, ident);
+    }
+#endif
+
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    JSValue trapValue = handler->get(globalObject, ident);
+    RETURN_IF_EXCEPTION(scope, { });
+    if (trapValue.isUndefined()) {
+        tryCacheAbsenceOfTrap(vm, handler->structure(), ident, trap);
+        return nullptr;
+    }
+    RELEASE_AND_RETURN(scope, callableTrap(globalObject, trapValue, callData, ident));
+}
+
+// Threads read the cache without a lock. So its two structures are set once, and it has no offsets.
+void ProxyObject::tryCacheAbsenceOfTrap(VM& vm, Structure* handlerStructure, const Identifier& ident, HandlerTrap trap)
+{
+    if (handlerStructure->typeInfo().type() != FinalObjectType || !handlerStructure->hasMonoProto() || !handlerStructure->storedPrototype().inherits<ObjectPrototype>())
+        return;
+
+    auto isCachedAndLacksTrap = [&](WriteBarrierStructureID& cached, Structure* structure) {
+        if (structure->isDictionary() || structure->typeInfo().overridesGetOwnPropertySlot())
+            return false;
+        subscriptionFence(); // It may have been a dictionary just now.
+        if (!cached) {
+            WTF::atomicCompareExchangeStrong(std::bit_cast<uint32_t*>(&cached), 0u, structure->id().bits());
+            vm.writeBarrier(this);
+        }
+        return cached.value() == structure->id() && !isValidOffset(structure->get(vm, ident));
+    };
+    if (isCachedAndLacksTrap(m_handlerStructureID, handlerStructure) && isCachedAndLacksTrap(m_handlerPrototypeStructureID, handlerStructure->storedPrototypeStructure()))
+        m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)] = ProxyHandlerOffset(invalidOffset);
+}
+
+JSObject* objectBehindProxies(JSObject* object)
+{
+    while (object->type() == ProxyObjectType)
+        object = uncheckedDowncast<ProxyObject>(object)->target();
+    if (object->type() == GlobalProxyType)
+        return uncheckedDowncast<JSGlobalProxy>(object)->target();
+    return object;
 }
 
 #if ENABLE(AOT)
@@ -1628,6 +1686,13 @@ JSValue ProxyObject::performGetPrototype(JSGlobalObject* globalObject)
     if (!vm.isSafeToRecurseSoft()) [[unlikely]] {
         throwStackOverflowError(globalObject, scope);
         return { };
+    }
+
+    // A chain with a proxy can be a cycle. Whoever walks it is ready for a trap, and so for other threads to change anything.
+    if (threadsEnabled() && vm.traps().needHandling(VMTraps::NeedSafepoint)) [[unlikely]] {
+        SuspendLocksScope suspendLocks;
+        vm.traps().handleTraps(VMTraps::NeedSafepoint);
+        RETURN_IF_EXCEPTION(scope, { });
     }
 
     JSValue handlerValue = this->handler();

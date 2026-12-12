@@ -18,7 +18,9 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsAllocation.h"
 #include "AOTStubsBarriers.h"
+#include "AOTStubsOwnership.h"
 #include "AOTStubsPropertyExtraProperties.h"
+#include "CellLockAssembler.h"
 
 namespace JSC { namespace AOT {
 
@@ -229,22 +231,38 @@ static void branchUnlessLatestRun(StubAssembler& jit, const KeyOrderRegisters& r
     isNotLatest.append(jit.branch64(CCallHelpers::NotEqual, memberOfLatestRun(run, KeyOrderRun::offsetOfOrderAndShapeWordsBefore()), r.words));
 }
 
-static void storeOrderAfterLatestRun(StubAssembler& jit, const KeyOrderRegisters& r, JumpList& isNotLatest, const ScopedLambda<void()>& didStore)
+static void loadOrderAfterLatestRun(StubAssembler& jit, const KeyOrderRegisters& r, GPRReg result, JumpList& isNotLatest, const ScopedLambda<void()>& didLoad)
 {
     const GPRReg run = r.entry;
     JumpList isOtherRun;
     branchUnlessLatestRun(jit, r, KeyOrderRunKind::OfOrder, isOtherRun);
     isOtherRun.append(jit.branch64(CCallHelpers::NotEqual, memberOfLatestRun(run, KeyOrderRun::offsetOfSlotKeys()), r.slotKey));
-    jit.load32(memberOfLatestRun(run, KeyOrderRun::offsetOfOrderAndCountAfter()), r.scratch);
-    jit.store32(r.scratch, Address(r.object, offsetOfOrderWord));
-    didStore();
+    jit.load32(memberOfLatestRun(run, KeyOrderRun::offsetOfOrderAndCountAfter()), result);
+    didLoad();
 
     isOtherRun.link(&jit);
     isNotLatest.append(jit.branch64(CCallHelpers::NotEqual, memberOfRunBeforeLatest(run, KeyOrderRun::offsetOfOrderAndShapeWordsBefore()), r.words));
     isNotLatest.append(jit.branch64(CCallHelpers::NotEqual, memberOfRunBeforeLatest(run, KeyOrderRun::offsetOfSlotKeys()), r.slotKey));
-    jit.load32(memberOfRunBeforeLatest(run, KeyOrderRun::offsetOfOrderAndCountAfter()), r.scratch);
-    jit.store32(r.scratch, Address(r.object, offsetOfOrderWord));
-    didStore();
+    jit.load32(memberOfRunBeforeLatest(run, KeyOrderRun::offsetOfOrderAndCountAfter()), result);
+    didLoad();
+}
+
+static void storeOrderAfterLatestRun(StubAssembler& jit, const KeyOrderRegisters& r, JumpList& isNotLatest, const ScopedLambda<void()>& didStore)
+{
+    loadOrderAfterLatestRun(jit, r, r.scratch, isNotLatest, scopedLambda<void()>([&] {
+        jit.store32(r.scratch, Address(r.object, offsetOfOrderWord));
+        didStore();
+    }));
+}
+
+// Into the scratch register.
+static void loadOrderAfterRememberedRun(StubAssembler& jit, const KeyOrderRegisters& r, JumpList& isNotRemembered)
+{
+    const GPRReg run = r.entry;
+    locateKeyOrderRun(jit, r, r.words, r.slotKey, run);
+    isNotRemembered.append(jit.branch64(CCallHelpers::NotEqual, Address(run, KeyOrderRun::offsetOfOrderAndShapeWordsBefore()), r.words));
+    isNotRemembered.append(jit.branch64(CCallHelpers::NotEqual, Address(run, KeyOrderRun::offsetOfSlotKeys()), r.slotKey));
+    jit.load32(Address(run, KeyOrderRun::offsetOfOrderAndCountAfter()), r.scratch);
 }
 
 static void rememberLatestRun(StubAssembler& jit, const KeyOrderRegisters& r, KeyOrderRunKind kind)
@@ -268,7 +286,6 @@ static void listFieldNotRemembered(StubAssembler&, const KeyOrderRegisters&, Jum
 
 void listCreatedField(StubAssembler& jit, const KeyOrderRegisters& r, JumpList& hasNoTransition, std::optional<FieldOfLayout> known)
 {
-    const GPRReg run = r.entry;
     const Address orderWord(r.object, offsetOfOrderWord);
     JumpList isListed;
     JumpList isNotLatest;
@@ -276,10 +293,7 @@ void listCreatedField(StubAssembler& jit, const KeyOrderRegisters& r, JumpList& 
 
     isNotLatest.link(&jit);
     JumpList isNotRemembered;
-    locateKeyOrderRun(jit, r, r.words, r.slotKey, run);
-    isNotRemembered.append(jit.branch64(CCallHelpers::NotEqual, Address(run, KeyOrderRun::offsetOfOrderAndShapeWordsBefore()), r.words));
-    isNotRemembered.append(jit.branch64(CCallHelpers::NotEqual, Address(run, KeyOrderRun::offsetOfSlotKeys()), r.slotKey));
-    jit.load32(Address(run, KeyOrderRun::offsetOfOrderAndCountAfter()), r.scratch);
+    loadOrderAfterRememberedRun(jit, r, isNotRemembered);
     jit.store32(r.scratch, orderWord);
     rememberLatestRun(jit, r, KeyOrderRunKind::OfOrder);
     isListed.append(jit.jump());
@@ -712,6 +726,127 @@ void generatePutSlotOrAdd(StubAssembler& jit)
     hasNoStorage.link(&jit);
     createGranuleOfField(jit, registers, ways, FirstExtension::IsAllocatedInLine);
 }
+
+void loadOrderWordAfterCreation(StubAssembler& jit, const KeyOrderRegisters& r, GPRReg copy, JumpList& isUnknown)
+{
+    constexpr GPRReg stackPointer = CCallHelpers::stackPointerRegister;
+    const Address orderWord(r.object, offsetOfOrderWord);
+    JumpList isRemembered;
+    JumpList isNotLatest;
+    loadOrderAfterLatestRun(jit, r, r.words, isNotLatest, scopedLambda<void()>([&] {
+        isRemembered.append(jit.jump());
+    }));
+
+    isNotLatest.link(&jit);
+    JumpList isNotRemembered;
+    loadOrderAfterRememberedRun(jit, r, isNotRemembered);
+    rememberLatestRun(jit, r, KeyOrderRunKind::OfOrder);
+    jit.move(r.scratch, r.words);
+    isRemembered.append(jit.jump());
+
+    isNotRemembered.link(&jit);
+    isUnknown.append(jit.branchTest32(CCallHelpers::NonZero, orderWord, TrustedImm32(~(orderAndCountMask | orderWordHasExtraProperties))));
+    Jump hasNoExtraProperties = jit.branchTest32(CCallHelpers::Zero, orderWord, TrustedImm32(orderWordHasExtraProperties));
+    loadStructure(jit, r.object, r.scratch);
+    jit.load16(Address(r.scratch, CompiledStructure::offsetOfNumberOfExtraKeys()), r.scratch);
+    isUnknown.append(jit.branch32(CCallHelpers::Equal, r.scratch, TrustedImm32(CompiledStructure::unknownNumberOfExtraKeys)));
+    hasNoExtraProperties.link(&jit);
+
+    // The step reads no more of such an object than its first words, so it can be made on a copy of those.
+    static_assert(!(offsetOfFirstField % stackAlignmentBytes()));
+    jit.subPtr(TrustedImm32(offsetOfFirstField), stackPointer);
+    jit.move(stackPointer, copy);
+    // A wider load would wait for the narrow stores to the lock and to the order word.
+    jit.load32(Address(r.object, JSCell::structureIDOffset()), r.scratch);
+    jit.store32(r.scratch, Address(copy, JSCell::structureIDOffset()));
+    jit.store64(r.words, Address(copy, offsetOfOrderWord));
+    JumpList hasNoTransition;
+    listFieldNotRemembered(jit, { copy, r.slotKey, r.entry, r.words, r.scratch }, hasNoTransition, std::nullopt);
+    jit.load32(Address(copy, offsetOfOrderWord), r.words);
+    jit.addPtr(TrustedImm32(offsetOfFirstField), stackPointer);
+    Jump isFound = jit.jump();
+
+    hasNoTransition.link(&jit);
+    jit.addPtr(TrustedImm32(offsetOfFirstField), stackPointer);
+    isUnknown.append(jit.jump());
+    isRemembered.link(&jit);
+    isFound.link(&jit);
+}
+
+StubSignature signatureOfTryPutSharedSlotOrAdd(StubKey key)
+{
+    StubSignature signature = signatureOfPutSlotOrAddAtKeyInRegister(putSlotOrAddAtKeyInRegister(representationStoredBy(key)));
+    signature.result = StubResult::GPR;
+    signature.firstResult = GPRInfo::returnValueGPR;
+    return signature;
+}
+
+StubSignature signatureOfTryCreateSharedSlot(StubKey key) { return signatureOfTryPutSharedSlotOrAdd(key); }
+
+void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
+{
+    const SlotRepresentation representation = representationStoredBy(jit.key());
+    const unsigned width = widthOf(representation);
+    const GPRReg object = jit.operand(0);
+    const GPRReg slotKey = jit.clobberOperand(2);
+    const GPRReg words = jit.allocateScratch(StubRegister::T9);
+    const GPRReg address = jit.allocateScratch(StubRegister::T10);
+    const GPRReg entry = jit.allocateScratch(StubRegister::T11);
+    const GPRReg scratch = jit.allocateScratch(StubRegister::T12);
+    const GPRReg bits = jit.allocateScratch(StubRegister::T13);
+    const GPRReg copy = jit.allocateScratch(StubRegister::T14);
+    const Address orderWord(object, offsetOfOrderWord);
+
+    JumpList failed = Ownership::tryEnterOrLock(jit, object, bits, scratch);
+    JumpList failedWithLock;
+    JumpList hasNoStorage;
+    WaysToFieldInExtension ways;
+    if (placeOfSlotCreatedBy(jit.key()) == PlaceOfCreatedSlot::InCell)
+        jit.addPtr(object, slotKey, address);
+    else {
+        loadExtensionWordOffset(jit, object, address);
+        computeFieldAddress(jit, { .object = object, .slotData = slotKey, .extensionWordOffset = address, .address = address, .representation = copy }, true, hasNoStorage, &ways, representation);
+        jit.and32(TrustedImm32(slotKeyMask), slotKey);
+    }
+    loadSlotBits(jit, width, Address(address), words);
+    Jump isAbsent = branchIfBitsEqual(jit, width, words, bitsBeforeCreation(representation));
+    if (jit.key().family() == StubFamily::TryCreateSharedSlot)
+        failedWithLock.append(jit.jump());
+    else
+        storeInSlotOfCreatedField(jit, representation, Address(address), entry);
+    Label isStored = jit.label();
+    Ownership::leaveOrUnlock(jit, object, scratch);
+    jit.move(TrustedImm32(1), jit.result());
+    jit.returnToCaller();
+
+    // The value has to be there before the order word lists it, and cannot be taken back. So the step is made on a copy of the object's first words.
+    isAbsent.link(&jit);
+    loadOrderWordAfterCreation(jit, { object, slotKey, entry, words, scratch }, copy, failedWithLock);
+    storeInSlotOfCreatedField(jit, representation, Address(address), entry);
+    Ordering::storeRelease32(jit, words, orderWord);
+    jit.jump().linkTo(isStored, &jit);
+
+    if (!hasNoStorage.empty()) {
+        hasNoStorage.link(&jit);
+        Jump needsNone = jit.branchTest32(CCallHelpers::NonZero, slotKey, TrustedImm32(sharedStoreNeedsNoStorage));
+        addGranulesOfSharedStore(jit, object, slotKey, address, failedWithLock);
+        jit.jump().linkTo(ways.fromExtension, &jit);
+
+        needsNone.link(&jit);
+        jit.and32(TrustedImm32(slotKeyMask), slotKey);
+        loadOrderWordAfterCreation(jit, { object, slotKey, entry, words, scratch }, copy, failedWithLock);
+        jit.store32(words, orderWord);
+        jit.jump().linkTo(isStored, &jit);
+    }
+
+    failedWithLock.link(&jit);
+    Ownership::leaveOrUnlock(jit, object, scratch);
+    failed.link(&jit);
+    jit.move(TrustedImm32(0), jit.result());
+    jit.returnToCaller();
+}
+
+void generateTryCreateSharedSlot(StubAssembler& jit) { generateTryPutSharedSlotOrAdd(jit); }
 
 } } // namespace JSC::AOT
 

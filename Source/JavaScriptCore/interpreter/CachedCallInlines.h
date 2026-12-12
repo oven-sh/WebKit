@@ -67,6 +67,14 @@ ALWAYS_INLINE JSValue CachedCall::callWithArguments(JSGlobalObject* globalObject
     }
 #endif
 
+    RELEASE_AND_RETURN(scope, callWithArgumentsSlow(globalObject, thisValue, JSValue(args)...));
+}
+
+template<typename... Args>
+NEVER_INLINE JSValue CachedCall::callWithArgumentsSlow(JSGlobalObject* globalObject, JSValue thisValue, Args... args)
+{
+    auto scope = DECLARE_THROW_SCOPE(m_vm);
+
     clearArguments();
     setThis(thisValue);
     (appendArgument(args), ...);

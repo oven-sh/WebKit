@@ -24,10 +24,13 @@
 #include "RegExp.h"
 
 #include "AOTRemovableFeature.h"
+#include "JSCInlines.h"
+#include "JSCellButterfly.h"
 #include "Lexer.h"
 #include "RegExpCache.h"
 #include "RegExpInlines.h"
 #include "SourceCharacters.h"
+#include "VMGroup.h"
 #include "WeakInlines.h"
 #include "YarrCharacterSetBits.h"
 #include "YarrJIT.h"
@@ -36,6 +39,7 @@
 #include <wtf/Assertions.h>
 #include <wtf/Atomics.h>
 #include <wtf/DataLog.h>
+#include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
 
 #include "AOTRegExpInProcessLoader.h"
@@ -269,12 +273,19 @@ void RegExp::finishCreationFromImage(VM& vm, const AOT::ImageRegExp& record)
         m_rareData = WTF::move(rareData);
     }
     m_ovector = FixedVector<int>(offsetVectorBaseForNamedCaptures() + (m_rareData ? m_rareData->m_numDuplicateNamedCaptureGroups : 0));
+    // The stubs of all threads run this code without asking for a copy, so it is there before they can see the cell.
+    if (threadsEnabled()) [[unlikely]]
+        takeCodeFromImage(vm);
 }
 #endif
 
 void RegExp::updateMetadataFromPattern(Yarr::YarrPattern& pattern)
 {
-    m_atom = WTF::move(pattern.m_atom);
+    // The stubs of other threads may be searching for the one that is there.
+    if (!threadsEnabled() || m_atom.isNull()) [[likely]] {
+        publicationFence();
+        m_atom = WTF::move(pattern.m_atom);
+    }
     m_specificPattern = pattern.m_specificPattern;
 
     m_numSubpatterns = pattern.m_numSubpatterns;
@@ -318,7 +329,7 @@ size_t RegExp::estimatedSize(JSCell* cell, VM& vm)
         regexDataSize += jitCode->size();
 #endif
     regexDataSize += thisObject->m_ovector.byteSize();
-    if (thisObject->m_firstCharacterBitmap.get())
+    if (auto* data = thisObject->m_concurrentData.get(); data && data->firstCharacterBitmap)
         regexDataSize += sizeof(WTF::BitSet<256>);
     return Base::estimatedSize(cell, vm) + regexDataSize;
 }
@@ -329,6 +340,8 @@ void RegExp::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     auto* thisObject = uncheckedDowncast<RegExp>(cell);
     ASSERT_GC_OBJECT_INHERITS(thisObject, info());
     Base::visitChildren(thisObject, visitor);
+    if (auto* data = thisObject->m_concurrentData.get())
+        visitor.append(data->copiesOfThreads);
 #if !USE(BUN_JSC_ADDITIONS)
     if (thisObject->m_rareData)
         visitor.append(thisObject->m_rareData->m_cachedGroupsStructureID);
@@ -409,6 +422,64 @@ void RegExp::finishCreationFromCache(VM& vm, unsigned numSubpatterns, String&& a
     m_specificPattern = needsCharacterSet ? Yarr::SpecificPattern::None : specificPattern;
     m_numSubpatterns = numSubpatterns;
     m_ovector = FixedVector<int>(offsetVectorBaseForNamedCaptures());
+}
+
+auto RegExp::ensureConcurrentData() -> ConcurrentData&
+{
+    return m_concurrentData.ensure([] {
+        return makeUnique<ConcurrentData>();
+    });
+}
+
+bool RegExp::isOfCurrentThread() const
+{
+    return &vm() == &owningVM();
+}
+
+RegExp* RegExp::forCurrentThreadSlow()
+{
+    assumeThreadsEnabledIs<true>();
+    VM& vm = this->vm();
+    if (&vm == &owningVM())
+        return this;
+    unsigned index = vm.groupMember()->index();
+    auto* data = m_concurrentData.get();
+    JSCellButterfly* copies = data ? data->copiesOfThreads.get() : nullptr;
+    if (copies && index < copies->length()) [[likely]] {
+        if (JSValue copy = copies->toButterfly()->contiguous().atUnsafe(index).get()) [[likely]]
+            return uncheckedDowncast<RegExp>(copy.asCell());
+    }
+    // An ordinary call here would have every path save the registers.
+    return [](RegExp* original, VM& vm) JSC_THREADS_CALL { return original->addCopyForThread(vm); }(this, vm);
+}
+
+// Without parsing, which could fail for lack of stack.
+void RegExp::finishCreationAsCopyOf(VM& vm, RegExp& original)
+{
+    ASSERT(original.cellLock().isLocked());
+    Base::finishCreation(vm);
+    // The results of a global match take references to it.
+    m_atom = original.m_atom.isolatedCopy();
+    m_specificPattern = original.m_specificPattern;
+    m_isComingFromLiteral = original.m_isComingFromLiteral;
+#if ENABLE(AOT)
+    m_imageRecordNumber = original.m_imageRecordNumber;
+#endif
+    m_numSubpatterns = original.m_numSubpatterns;
+    m_ovector = FixedVector<int>(original.m_ovector.size());
+    if (RareData* from = original.m_rareData.get()) {
+        auto rareData = makeUnique<RareData>();
+        rareData->m_numDuplicateNamedCaptureGroups = from->m_numDuplicateNamedCaptureGroups;
+        rareData->m_captureGroupNames = from->m_captureGroupNames;
+        rareData->m_namedGroupToParenIndices = from->m_namedGroupToParenIndices;
+        if (from->m_specificCharacterClass)
+            rareData->m_specificCharacterClass = makeUnique<Yarr::CharacterSetWithRanges>(*from->m_specificCharacterClass);
+        m_rareData = WTF::move(rareData);
+    }
+#if ENABLE(AOT)
+    // See finishCreationFromImage().
+    takeCodeFromImage(vm);
+#endif
 }
 
 std::optional<Yarr::CharacterSetView> RegExp::specificCharacterClass() const
@@ -698,7 +769,7 @@ void RegExp::compile(VM* vm, Yarr::CharSize charSize, std::optional<StringView> 
 const WTF::BitSet<256>* RegExp::firstCharacterBitmap(FirstCharacterFilterPosition position)
 {
     ASSERT_UNUSED(position, position == FirstCharacterFilterPosition::AtStart ? !globalOrSticky() : sticky());
-    const auto& result = m_firstCharacterBitmap.ensure([&] {
+    const auto& result = ensureConcurrentData().firstCharacterBitmap.ensure([&] {
         auto bitmap = Yarr::computeFirstCharacterBitmap(m_patternString, m_flags);
         if (!bitmap || bitmap->isFull()) {
             WTF::BitSet<256> full;
@@ -713,9 +784,44 @@ const WTF::BitSet<256>* RegExp::firstCharacterBitmap(FirstCharacterFilterPositio
     return &result;
 }
 
+// Letting the others collect costs as much as a short search, so where matches are dense only some searches do.
+static bool searchMayTakeLong(VM& vm, StringView s, unsigned startOffset)
+{
+    if (s.length() - startOffset < RegExp::minLengthOfLongSearch || !vm.group()->hasThreads())
+        return false;
+    constexpr unsigned maxSearchesPerRegion = 32;
+    static thread_local unsigned lastRegion;
+    static thread_local unsigned searchesInRegion;
+    unsigned region = startOffset / RegExp::minLengthOfLongSearch;
+    if (std::exchange(lastRegion, region) != region || !startOffset)
+        searchesInRegion = 0;
+    return searchesInRegion++ < maxSearchesPerRegion;
+}
+
+NEVER_INLINE int RegExp::matchWhileOthersCollect(JSGlobalObject* globalObject, VM& vm, StringView s, unsigned startOffset, std::span<int> ovector)
+{
+    noteUse<Yarr::MatchFrom::VMThread>(vm);
+    compileIfNecessary(vm, s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16, s);
+    while ((m_state == JITCode || m_state == ByteCode) && !hasValidAtom()) {
+        int position;
+        BlockingScope::run(WhileBlocked::Collect, [&] {
+            SetForScope forSamplingProfiler(vm.m_executingRegExp, this);
+            position = matchInline<Yarr::MatchFrom::CompilerThread>(nullptr, vm, s, startOffset, ovector);
+        });
+        if (position != static_cast<int>(Yarr::JSRegExpResult::JITCodeFailure) || m_regExpBytecode)
+            return position;
+        byteCodeCompileIfNecessary(&vm);
+    }
+    return matchInline(globalObject, vm, s, startOffset, ovector);
+}
+
 int RegExp::match(JSGlobalObject* globalObject, StringView s, unsigned startOffset, std::span<int> ovector)
 {
-    return matchInline(globalObject, globalObject->vm(), s, startOffset, ovector);
+    VM& vm = globalObject->vm();
+    RegExp* regExp = forCurrentThread();
+    if (threadsEnabled() && searchMayTakeLong(vm, s, startOffset)) [[unlikely]]
+        return regExp->matchWhileOthersCollect(globalObject, vm, s, startOffset, ovector);
+    return regExp->matchInline(globalObject, vm, s, startOffset, ovector);
 }
 
 bool RegExp::matchConcurrently(
@@ -818,9 +924,30 @@ void RegExp::compileMatchOnly(VM* vm, Yarr::CharSize charSize, std::optional<Str
     m_minimumSize = bytecodePattern.m_body->m_minimumSize;
 }
 
+NEVER_INLINE MatchResult RegExp::matchWhileOthersCollect(JSGlobalObject* globalObject, VM& vm, StringView s, unsigned startOffset)
+{
+    noteUse<Yarr::MatchFrom::VMThread>(vm);
+    compileIfNecessaryMatchOnly(vm, s.is8Bit() ? Yarr::CharSize::Char8 : Yarr::CharSize::Char16, s);
+    while ((m_state == JITCode || m_state == ByteCode) && !hasValidAtom()) {
+        MatchResult result;
+        BlockingScope::run(WhileBlocked::Collect, [&] {
+            SetForScope forSamplingProfiler(vm.m_executingRegExp, this);
+            result = matchInline<Yarr::MatchFrom::CompilerThread>(nullptr, vm, s, startOffset);
+        });
+        if (result.start != static_cast<size_t>(Yarr::JSRegExpResult::JITCodeFailure) || m_regExpBytecode)
+            return result;
+        byteCodeCompileIfNecessary(&vm);
+    }
+    return matchInline(globalObject, vm, s, startOffset);
+}
+
 MatchResult RegExp::match(JSGlobalObject* globalObject, StringView s, unsigned startOffset)
 {
-    return matchInline(globalObject, globalObject->vm(), s, startOffset);
+    VM& vm = globalObject->vm();
+    RegExp* regExp = forCurrentThread();
+    if (threadsEnabled() && searchMayTakeLong(vm, s, startOffset)) [[unlikely]]
+        return regExp->matchWhileOthersCollect(globalObject, vm, s, startOffset);
+    return regExp->matchInline(globalObject, vm, s, startOffset);
 }
 
 bool RegExp::matchConcurrently(VM& vm, StringView s, unsigned startOffset, MatchResult& result)
@@ -852,6 +979,13 @@ NEVER_INLINE void RegExp::deleteCode()
     
     if (!hasCode())
         return;
+#if ENABLE(AOT)
+    // Other threads may be running it, and none of them could bring it back.
+    if (threadsEnabled() && m_state == ImageCode) [[unlikely]] {
+        m_regExpBytecode = nullptr;
+        return;
+    }
+#endif
     m_state = NotCompiled;
     m_minimumSize = 0;
     // m_atom and m_specificPattern stay: they describe the pattern (every compile sets them to the same values), the fast paths that
@@ -1191,7 +1325,8 @@ String RegExp::escapedPattern() const
         return m_patternString;
 #endif
     String source = escapedPattern(m_patternString);
-    if (source.impl() == m_patternString.impl())
+    // Its byte has other bits, which the owning thread changes.
+    if (source.impl() == m_patternString.impl() && isOfCurrentThread())
         m_sourceIsKnownToBePattern = true;
     return source;
 }

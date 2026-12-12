@@ -82,6 +82,8 @@ struct RecordedOptions {
     bool useWideReferences() const { return referenceWidth == static_cast<uint8_t>(ReferenceWidth::Wide); }
     ImageForm form() const { return static_cast<ImageForm>(imageForm); }
     AdmittedCode admitted() const { return static_cast<AdmittedCode>(admittedCode); }
+    // The program can start a Thread. Such an image runs with useJSThreads, and no other does.
+    bool usesThreads() const { return hasFlag(admitted(), AdmittedCode::Threads); }
 
     JS_EXPORT_PRIVATE bool isCompatibleWithProcess() const;
 
@@ -114,6 +116,7 @@ struct CompileOptions {
     bool checksFlowMonotonicity { false };
     ReportSet reports { };
     TestingSwitch testing { };
+    Wire::SharingSwitch sharingSwitches { };
     FaultInjection injectedFaults { };
     uint32_t understatedEffects { 0 };
     uint32_t shuffleSeed { 0 };
@@ -129,6 +132,7 @@ struct CompileOptions {
 
     bool admitsUnseenCode() const { return hasFlag(recorded.admitted(), AdmittedCode::Inspector); }
     bool admitsReplacedBuiltins() const { return hasFlag(recorded.admitted(), AdmittedCode::ReplacedBuiltins); }
+    bool usesThreads() const { return recorded.usesThreads(); }
     bool excludesEvaluatedText() const { return hasFlag(excludedCode, ExcludedCode::EvaluatedText); }
     bool excludesHostEvaluatedText() const { return hasFlag(excludedCode, ExcludedCode::HostEvaluatedText); }
     bool excludesForeignCalls() const { return hasFlag(excludedCode, ExcludedCode::ForeignCalls); }

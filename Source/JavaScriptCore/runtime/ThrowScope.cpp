@@ -66,6 +66,9 @@ ThrowScope::~ThrowScope()
     // checking for the exception their own way instead of calling ThrowScope::exception().
     if (topEntryFrame && previousScopeStackPosition > topEntryFrame)
         willBeHandleByLLIntOrJIT = true;
+    // A Thread that has moved has left the scopes below its entry behind.
+    if (topEntryFrame && !m_previousScope && m_vm.isThreadVM())
+        willBeHandleByLLIntOrJIT = true;
 
     if (!willBeHandleByLLIntOrJIT)
         simulateThrow();

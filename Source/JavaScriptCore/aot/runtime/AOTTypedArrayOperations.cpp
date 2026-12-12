@@ -152,6 +152,9 @@ JSC_DEFINE_JIT_OPERATION(operationAOTTypedArrayOfPlainArray, EncodedJSValue, (In
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTTypedArrayOfPlainArray);
     JSValue given = JSValue::decode(source);
     JSArray* array = given.isCell() && given.asCell()->type() == ArrayType ? asArray(given) : nullptr;
+    if (threadsEnabled() && array) [[unlikely]]
+        array = copyIfOtherThreadsRead(globalObject, array);
+    CellLocker locker { array };
     if (!array || !array->isPristine() || array->structure()->realm() != globalObject || globalObject->isHavingABadTime() || !globalObject->isArrayPrototypeIteratorProtocolFastAndNonObservable())
         OPERATION_RETURN(scope, encodedJSValue());
     IndexingType shape = array->indexingType() & IndexingShapeMask;
@@ -229,11 +232,12 @@ static JSArrayBufferView* plainSubarray(JSGlobalObject* globalObject, View* view
     };
     int64_t first = placeOf(begin, 0);
     int64_t last = std::max(first, placeOf(end, length));
-    RefPtr<ArrayBuffer> buffer = view->possiblySharedBuffer();
+    EnsureStillAliveScope keepAlive { view };
+    ArrayBuffer* buffer = view->possiblySharedBuffer();
     if (!buffer) [[unlikely]]
         return nullptr;
     Structure* structure = globalObject->typedArrayStructure(View::TypedArrayStorageType, false);
-    RELEASE_AND_RETURN(scope, View::create(globalObject, structure, WTF::move(buffer), view->byteOffsetRaw() + (static_cast<size_t>(first) << logElementSize(View::TypedArrayStorageType)), static_cast<size_t>(last - first)));
+    RELEASE_AND_RETURN(scope, View::createOnLiveBuffer(globalObject, structure, buffer, view->byteOffsetRaw() + (static_cast<size_t>(first) << logElementSize(View::TypedArrayStorageType)), static_cast<size_t>(last - first)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTTypedArraySubarrayOfAnyValue, EncodedJSValue, (Instance* instance, EncodedJSValue encodedReceiver, EncodedJSValue encodedBegin, EncodedJSValue encodedEnd))

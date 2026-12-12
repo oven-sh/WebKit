@@ -58,6 +58,7 @@ public:
 private:
     bool appendWithoutSideEffects(JSGlobalObject*, JSValue);
     void append(JSString*, StringViewWithUnderlyingString&&);
+    static void copyViewIfOutsideUnderlyingString(StringViewWithUnderlyingString&);
     void append8Bit(const String&);
     unsigned joinedLength(JSGlobalObject*) const;
     JSString* joinImpl(JSGlobalObject*);
@@ -109,6 +110,8 @@ ALWAYS_INLINE void JSStringJoiner::append(JSString* jsString, StringViewWithUnde
             return;
         }
     }
+    if (threadsEnabled()) [[unlikely]]
+        copyViewIfOutsideUnderlyingString(string);
     m_accumulatedStringsLength += string.view.length();
     m_isAll8Bit = m_isAll8Bit && string.view.is8Bit();
     m_hasOverflowed |= !m_strings.tryAppend({ WTF::move(string), 0 });
@@ -127,6 +130,13 @@ ALWAYS_INLINE void JSStringJoiner::append8Bit(const String& string)
 ALWAYS_INLINE void JSStringJoiner::appendEmptyString()
 {
     ++m_stringsCount;
+    // With threads, a long array that is mostly holes can still be a vector.
+    if (threadsEnabled() && !m_strings.isEmpty()) [[unlikely]] {
+        if (auto& last = m_strings.last(); last.m_view.view.isEmpty() && last.m_additional < UINT16_MAX) {
+            ++last.m_additional;
+            return;
+        }
+    }
     m_hasOverflowed |= !m_strings.tryAppend({ { { }, { } }, 0 });
     m_lastString = nullptr;
 }
@@ -229,7 +239,16 @@ public:
     }
 
     template<IndexingType indexingShape>
-    JSString* tryJoin(JSGlobalObject* globalObject, const WriteBarrier<Unknown>* data, unsigned length)
+    ALWAYS_INLINE JSString* tryJoin(JSGlobalObject* globalObject, const WriteBarrier<Unknown>* data, unsigned length)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return tryJoinCopy<indexingShape>(globalObject, data, length);
+        return tryJoinUnchanging<indexingShape>(globalObject, data, length);
+    }
+
+    // Reads each element twice.
+    template<IndexingType indexingShape>
+    JSString* tryJoinUnchanging(JSGlobalObject* globalObject, const WriteBarrier<Unknown>* data, unsigned length)
     {
         static_assert(indexingShape == Int32Shape || indexingShape == ContiguousShape);
 
@@ -308,6 +327,8 @@ public:
 #endif
 
 private:
+    template<IndexingType indexingShape>
+    JSString* tryJoinCopy(JSGlobalObject*, const WriteBarrier<Unknown>*, unsigned);
     template<IndexingType indexingShape>
     JSString* joinImpl(JSGlobalObject*, const WriteBarrier<Unknown>*, unsigned);
 #if ENABLE(AOT)

@@ -35,7 +35,7 @@ unsigned StoredCellLog::vectorLengthOf(const JSCell* owner)
         return 0;
     if (isCopyOnWrite(owner->indexingMode()))
         return 0;
-    const Butterfly* butterfly = asObject(const_cast<JSCell*>(owner))->butterfly();
+    const Butterfly* butterfly = asObject(const_cast<JSCell*>(owner))->butterflyWithoutLock();
     if (!butterfly)
         return 0;
     return butterfly->vectorLength();

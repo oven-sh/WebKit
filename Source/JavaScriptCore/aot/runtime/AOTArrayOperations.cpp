@@ -18,6 +18,7 @@
 #include "AOTObjectWords.h"
 #include "AOTOperationArguments.h"
 #include "AOTOperationScope.h"
+#include "AOTOwnership.h"
 #include "AOTRuntimeFunctions.h"
 #include "AOTRuntimeTable.h"
 #include "AOTState.h"
@@ -191,6 +192,7 @@ static bool tryFillWithCodePoints(Instance& instance, JSArray* target, std::span
 
 bool tryAppendCharacters(Instance& instance, JSArray* target, JSString* string)
 {
+    CellLocker locker { target };
     JSGlobalObject* globalObject = instance.globalObject;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -215,6 +217,11 @@ bool tryAppendCharacters(Instance& instance, JSArray* target, JSString* string)
 
 static void appendElements(JSGlobalObject* globalObject, VM& vm, JSArray* target, JSArray* source)
 {
+    CellLocker targetLocker { target };
+    SharedCellLocker sourceLocker { source };
+    // Elements are overwritten under a shared lock, and these are read twice: for their kind, and to be copied.
+    const bool examinesElements = threadsEnabled() && source->indexingMode() == ArrayWithContiguous && (hasInt32(target->indexingType()) || hasDouble(target->indexingType()));
+    CellLocker lockerOfExaminedSource { examinesElements ? source : nullptr };
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (static_cast<uint64_t>(target->length()) + source->length() > MAX_STORAGE_VECTOR_LENGTH) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);
@@ -248,6 +255,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTConvertToDoubleStorage, void, (Ins
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTConvertToDoubleStorage);
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTConvertToDoubleStorage);
+    CellLocker locker { array };
     switch (array->indexingMode()) {
     case ArrayWithInt32:
     case CopyOnWriteArrayWithDouble:
@@ -1094,6 +1102,7 @@ unsigned pushToFullVector(VM& vm, JSArray* array, JSValue value)
         butterfly->contiguousDouble().at(array, length) = value.asNumber();
     else
         butterfly->contiguous().at(array, length).setWithoutWriteBarrier(value);
+    publicationFence();
     butterfly->setPublicLength(length + 1);
     vm.writeBarrier(array, value);
     return length + 1;
@@ -1101,6 +1110,7 @@ unsigned pushToFullVector(VM& vm, JSArray* array, JSValue value)
 
 static EncodedJSValue pushToArray(Instance* instance, JSArray* array, JSValue value)
 {
+    CellLocker locker { array };
     JSGlobalObject* globalObject = instance->globalObject;
     VM& vm = globalObject->vm();
     if (unsigned newLength = pushToFullVector(vm, array, value))
@@ -1117,11 +1127,16 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayPush, EncodedJSValue, (Instance* insta
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayPush);
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayPush);
+    if (threadsEnabled()) [[unlikely]] {
+        if (uint32_t length = Ownership::tryAppendWithoutLock(*instance, array, JSValue::decode(value)))
+            OPERATION_RETURN(scope, JSValue::encode(jsNumber(length)));
+    }
     OPERATION_RETURN(scope, pushToArray(instance, array, JSValue::decode(value)));
 }
 
 static JSArray* tryFastSlice(VM& vm, JSGlobalObject* globalObject, JSArray* array, int64_t from, int64_t to)
 {
+    SharedCellLocker locker { array };
     if (!array->isPristine() || globalObject->isHavingABadTime())
         return nullptr;
     IndexingType shape = array->indexingType() & IndexingShapeMask;
@@ -1142,7 +1157,10 @@ static JSArray* tryFastSlice(VM& vm, JSGlobalObject* globalObject, JSArray* arra
     JSArray* result = tryCreateArrayWithStorage(vm, globalObject->originalArrayStructureForIndexingType(static_cast<IndexingType>(IsArray | shape)), static_cast<unsigned>(count), vectorLength, propertyRoom, NewElements::WrittenByCaller);
     if (!result)
         return nullptr;
-    std::copy_n(array->butterfly()->indexingPayload<uint64_t>() + from, count, result->butterfly()->indexingPayload<uint64_t>());
+    if (threadsEnabled()) [[unlikely]]
+        moveWholeElementsWithThreads(result->butterfly()->indexingPayload<uint64_t>(), array->butterfly()->indexingPayload<uint64_t>() + from, count);
+    else
+        std::copy_n(array->butterfly()->indexingPayload<uint64_t>() + from, count, result->butterfly()->indexingPayload<uint64_t>());
     vm.mutatorFence();
     ensureStillAliveHere(array);
     return result;
@@ -1192,7 +1210,7 @@ void reviewArrayAllocationProfile(ArrayAllocationProfile& profile, JSArray* last
     }
 
     IndexingType learnedShape = std::max(profile.shape(), shape);
-    unsigned length = std::min<unsigned>(lastArrayOrNull->butterfly()->publicLength(), BASE_CONTIGUOUS_VECTOR_LEN_MAX);
+    unsigned length = std::min<unsigned>(lastArrayOrNull->length(), BASE_CONTIGUOUS_VECTOR_LEN_MAX);
     unsigned inUse = capacityInUse(profile);
     uint8_t entering = static_cast<uint8_t>(length);
     for (uint8_t& kept : profile.largestLengths) {

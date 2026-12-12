@@ -17,16 +17,19 @@
 #include "AOTEnforcedFields.h"
 #include "AOTFactFaults.h"
 #include "AOTIRProgram.h"
+#include "AOTLayoutData.h"
 #include "AOTLinkCoroutines.h"
 #include "AOTLinkFlow.h"
 #include "AOTLinkStrings.h"
 #include "AOTPhaseTimes.h"
+#include "AOTRaceAssumptions.h"
 #include "AOTResultRules.h"
 #include "AOTSort.h"
 #include "AOTThreads.h"
 #include <algorithm>
 #include <numeric>
 #include <tuple>
+#include <wtf/SetForScope.h>
 #include <wtf/threads/BinarySemaphore.h>
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -1290,7 +1293,7 @@ static void fillTablesOfFieldsForFacts(Program& program, const OwnedLooksAtBodie
     steps.didFinish("tables of fields beside calls in loops"_s);
     runLanes(build.parallelLoops(), {
         [&] {
-            EnforcedFieldCounts enforcedFields = fillEnforcedFieldsForFacts(program, linked, held, *parts.families, parts.mechanisms, parts.tables);
+            EnforcedFieldCounts enforcedFields = fillEnforcedFieldsForFacts(program, linked, held, *parts.families, parts.mechanisms, SharingFacts(), parts.tables);
             build.statistics().count(StatisticID::FieldTypesEnforced, enforcedFields.seen);
             build.statistics().count(StatisticID::FieldTypesOfFamily, enforcedFields.ofFamily);
             if (parts.mechanisms.contains(Mechanism::Guesses))
@@ -1444,7 +1447,7 @@ static void narrowToNumberStoredOnce(Program& program, const BodyIndexTable& bod
 
 static std::unique_ptr<LinkFlow> fillBeforeEvaluation(Program& program, const BodyIndexTable& bodies, const ThinSummaries& summaries, const LinkFlow& flow, BeforeEvaluation& before)
 {
-    if (!flow.mechanisms.containsAll({ Mechanism::ParameterGuards, Mechanism::TypedOperations, Mechanism::Guesses }) || program.admitsInspector)
+    if (!flow.mechanisms.containsAll({ Mechanism::ParameterGuards, Mechanism::TypedOperations, Mechanism::Guesses }) || program.admitsInspector || program.usesThreads)
         return nullptr;
     for (uint32_t index = 0; index < program.variables.size(); ++index) {
         if (program.variables[index].flags.contains(VariableFlags::MarksEvaluation))
@@ -1527,6 +1530,14 @@ static std::unique_ptr<LinkFlow> fillBeforeEvaluation(Program& program, const Bo
     return nullptr;
 }
 
+// The Link of a test run opens names in the program for good. The other conditions only save a round whose analysis would give up.
+static bool mayMakeRaceAssumptions(const Program& program, const BuildContext& build)
+{
+    return !program.admitsReplacedBuiltins && !program.testsReplaceBuiltins() && !program.admitsInspector && program.moduleInstances.isEmpty() && !hasFlag(build.options().sharingSwitches, Wire::SharingSwitch::ShareEverything);
+}
+
+static std::unique_ptr<Facts> scanAndLinkForFacts(Program&, BuildContext&, const FactsRequest&, Facts::Parts, StepTimes&);
+
 std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const FactsRequest& request, std::unique_ptr<BodyIndexTable>&& indexesOfVerifier)
 {
     const ParallelLoops& loops = build.parallelLoops();
@@ -1558,6 +1569,49 @@ std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const
     steps.didFinish("keys of texts beside mocks and indexes of bodies"_s);
     if (hasFailed())
         return nullptr;
+
+    if (!program.usesThreads)
+        return scanAndLinkForFacts(program, build, request, WTF::move(parts), steps);
+
+    constexpr unsigned mostRoundsWithAssumptions = 3;
+    RaceAssumptions assumptions(*parts.bodies);
+    SetForScope assumptionsOfProgram(program.raceAssumptions, mayMakeRaceAssumptions(program, build) ? &assumptions : nullptr);
+    std::optional<SharingFacts> everythingShared;
+    for (unsigned round = 1;; ++round) {
+        Facts::Parts partsOfRound;
+        partsOfRound.mechanisms = parts.mechanisms;
+        partsOfRound.tables.mocks = parts.tables.mocks;
+        partsOfRound.bodies = WTF::move(parts.bodies);
+        std::unique_ptr<Facts> facts = scanAndLinkForFacts(program, build, request, WTF::move(partsOfRound), steps);
+        if (!facts)
+            return nullptr;
+        facts->setSharing(program, everythingShared ? WTF::move(*everythingShared) : analyzeSharing(*facts, build));
+        steps.didFinish("sharing"_s);
+        if (!program.raceAssumptions || assumptions.holdIn(*facts))
+            return facts;
+
+        if (facts->sharing().sharesEverything())
+            everythingShared = facts->takeSharing();
+        else
+            assumptions.startOver(facts->takeSharing());
+        if (everythingShared || round == mostRoundsWithAssumptions)
+            program.raceAssumptions = nullptr;
+        // The keys taken for absent stay: Link is not alone in noting them, and the program would have them without threads too.
+        program.forgetLockedAbsentNames();
+        Facts::WhatMiddleAloneReads outdated = facts->takeWhatMiddleAloneReads();
+        parts.bodies = WTF::move(outdated.bodies);
+        destroyInBackground(build.backgroundJobs(), WTF::move(outdated));
+        destroyInBackground(build.backgroundJobs(), WTF::move(facts));
+        steps.didFinish("an assumption about races is refuted"_s);
+    }
+}
+
+static std::unique_ptr<Facts> scanAndLinkForFacts(Program& program, BuildContext& build, const FactsRequest& request, Facts::Parts parts, StepTimes& steps)
+{
+    const ParallelLoops& loops = build.parallelLoops();
+    auto hasFailed = [&] {
+        return build.diagnostics().hasErrors();
+    };
 
     PhaseTimes times(build, "scan and Link"_s);
     runLanes(loops, {
@@ -1697,6 +1751,12 @@ std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const
     if (hasFailed())
         return nullptr;
     return makeUnique<Facts>(program, WTF::move(parts));
+}
+
+void Facts::setSharing(Program& program, SharingFacts&& sharing)
+{
+    m_sharing = WTF::move(sharing);
+    fillEnforcedFieldsForFacts(program, m_linked, m_held, *m_families, m_mechanisms, m_sharing, m_tables);
 }
 
 AssignedMember findAssignedMember(const Program& program, const Facts& facts, LayoutID classLayout, PropertyKeyID key)

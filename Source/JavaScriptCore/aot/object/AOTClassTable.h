@@ -17,6 +17,7 @@
 #include "JSObject.h"
 #include "PropertyOffset.h"
 #include "RememberedSlot.h"
+#include "ThreadLocks.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -55,6 +56,8 @@ class CompiledStructure;
 class Object;
 struct State;
 
+SharedStateLock& tablesLockOf(State&);
+
 class ClassTable {
     WTF_MAKE_NONCOPYABLE(ClassTable);
 public:
@@ -89,7 +92,12 @@ public:
         FunctionID constructor(classLayout.classData().classConstructor);
         return constructor && (classLayout.isPredictedOnceAndNeverNamedByNumber() || m_tables.isConstructorOrHasCaptures(constructor.index()));
     }
-    JSCell* classObjectHeldWhileReached(FunctionID constructor) const { return constructor && !m_evaluationsHeldWhileReached.isEmpty() ? m_evaluationsHeldWhileReached.get(constructor.index()).classObject : nullptr; }
+    JSCell* classObjectHeldWhileReached(FunctionID constructor) const
+    {
+        if (m_hasOtherThreads) [[unlikely]]
+            return classObjectOutsideClosureTable(constructor);
+        return constructor && !m_evaluationsHeldWhileReached.isEmpty() ? m_evaluationsHeldWhileReached.get(constructor.index()).classObject : nullptr;
+    }
     bool tryHoldClassObjectWhileReached(FunctionID, JSCell* classObject);
     bool tryHoldClassObjectWhileReached(const LayoutData& constructed, FunctionID, JSCell* classObject);
     bool isMarkOfEvaluationThatDied(const JSCell* cell) const { return cell && cell == m_markOfEvaluationThatDied; }
@@ -116,7 +124,11 @@ public:
     void keepStaticFieldsInVariables(const LayoutData&);
     bool hasStaticFieldsLeft(const LayoutData&) const;
     bool leavesSomeStaticFields() const { return m_leavesSomeStaticFields; }
-    bool isEvaluatedAnew(const LayoutData& classLayout) const { return m_reevaluatedClasses.get(m_tables.rankOfClass(classLayout.index)); }
+    bool isEvaluatedAnew(const LayoutData& classLayout) const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return m_reevaluatedClasses.get(m_tables.rankOfClass(classLayout.index));
+    }
 
     Structure* structureWithBrandOfHeirs(VM&, JSCell* parent, JSCell* newTarget, Structure*);
     JSArray* tryCreateArrayOfHeir(VM&, JSCell* newTarget, Structure*, unsigned length);
@@ -127,6 +139,7 @@ public:
     void didCreatePrototypePropertyOf(Closure*);
     bool definesNoClassOf(FunctionID constructor) const
     {
+        SharedStateReadLocker locker { m_tablesLock };
         const LayoutData* classLayout = classConstructedBy(constructor);
         return !classLayout || m_constructorFunctionsWithoutClass.contains(classLayout->index);
     }
@@ -134,7 +147,7 @@ public:
     bool structureTellsInstancesOf(const LayoutData&, JSCell*, std::span<int32_t> displacementsOfFields) const;
     bool rememberStructureOfInstances(VM&, JSCell*, const LayoutData&, uint32_t offsetOfStructures);
     bool rememberPrototypeWithoutElements(VM&, JSCell*, uint32_t offsetOfStructures);
-    void forgetStructuresOfHeirs();
+    void forgetStructuresOfHeirs() { caches().forgetStructuresOfHeirs(); }
     bool prototypeAwaitsFirstTouch(const LayoutData& classLayout) const { return m_classesWhosePrototypeAwaitsFirstTouch.get(m_tables.rankOfClass(classLayout.index)); }
     JSObject* createClassPrototype(VM&, const LayoutData&, JSObject* parent);
     void registerClassPrototype(const LayoutData&, JSObject*);
@@ -162,6 +175,7 @@ public:
     enum class StaticFieldsOfPart : bool { MoveToProperties, StayInVariables };
     void createClassPart(JSGlobalObject*, Closure* classObject, ClassPart, StaticFieldsOfPart = StaticFieldsOfPart::MoveToProperties);
     void forgetEvaluationOf(const LayoutData&);
+    void willStartFirstThread(VM&);
     JSObject* createMethodClosure(VM&, Closure* classObject, const LayoutData&, const MethodData&);
 
     enum class HolderState : uint8_t { Unknown, AsDefinitionMadeIt, NotTouched };
@@ -170,15 +184,19 @@ public:
     bool tryLeaveHoldersOut(VM&, const LayoutData&, Closure* classObject, JSObject* prototype);
     void nameClassObjectOnPrototypeMadeLeftOut(VM&, const LayoutData&, Closure* classObject, JSObject* prototype);
     bool namesClassObject(UniquedStringImpl* name) const { return name == m_classObjectOfHolderLeftOut.get(); }
-    void didLeaveOutHoldersOfEvaluation(const LayoutData& classLayout, JSObject* prototype) { m_lastEvaluation = { prototype, &classLayout, true }; }
+    void didLeaveOutHoldersOfEvaluation(const LayoutData& classLayout, JSObject* prototype) { caches().lastEvaluation = { prototype, &classLayout, true }; }
     bool takeWordThatNothingHasAskedBelow(JSValue prototype)
     {
-        if (!m_lastEvaluation.nothingHasAskedBelowPrototype || prototype != JSValue(m_lastEvaluation.prototype))
+        if (!caches().lastEvaluation.nothingHasAskedBelowPrototype || prototype != JSValue(caches().lastEvaluation.prototype))
             return false;
-        m_lastEvaluation.nothingHasAskedBelowPrototype = false;
+        caches().lastEvaluation.nothingHasAskedBelowPrototype = false;
         return true;
     }
-    bool guardHasEnded(const LayoutData& classLayout, ClassSide side) const { return m_endedGuards.get(indexOfGuard(classLayout, side)); }
+    bool guardHasEnded(const LayoutData& classLayout, ClassSide side) const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return m_endedGuards.get(indexOfGuard(classLayout, side));
+    }
     bool hasOtherParent(const LayoutData& classLayout, ClassSide side) const { return m_sidesWithOtherParent.get(indexOfGuard(classLayout, side)); }
     bool standsBelowOtherParent(const LayoutData&, ClassSide) const;
     struct CheckedHolder {
@@ -194,12 +212,17 @@ public:
     void removeCheckedHolder(const LayoutData&, ClassSide);
     bool hasNoGuardLeft(const LayoutData& classLayout, ClassSide side) const { return !classLayout.classData().hasGuardsHereOrBelow(side) || guardHasEnded(classLayout, side); }
     bool hasInstanceBelowOtherPrototype(const LayoutData& classLayout) const { return !m_classesWithInstanceBelowOtherPrototype.isEmpty() && m_classesWithInstanceBelowOtherPrototype.contains(classLayout.index); }
-    bool guardsHaveBegun(const LayoutData& classLayout) const { return m_classesWhoseGuardsHaveBegun.get(m_tables.rankOfClass(classLayout.index)); }
+    bool guardsHaveBegun(const LayoutData& classLayout) const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return m_classesWhoseGuardsHaveBegun.get(m_tables.rankOfClass(classLayout.index));
+    }
     bool countsGuardsOfNamesBehindArming(const LayoutData& classLayout) const { return m_classesThatCountGuardsOfNamesBehindArming.get(m_tables.rankOfClass(classLayout.index)); }
     static bool leavesDefinitionToRecord(const LayoutData& classLayout) { return classLayout.createsMembersLazily && classLayout.createsClassObjectOnMutation && classLayout.classData().guardsHoldWhileClear; }
     void disarmMemberGuards(const LayoutData&);
     bool addsStaticUnobserved(VM&, const Closure& classObject, const LayoutData&, Structure* before, UniquedStringImpl*) const;
     bool sharesStructureOfRootClasses(Structure*) const;
+    void willReplaceMember(const LayoutData&, ClassSide, UniquedStringImpl*);
     void didChangeMember(const LayoutData&, ClassSide, UniquedStringImpl*);
     void noteReplacedMember(VM&, const LayoutData&, ClassSide, JSObject* holder, UniquedStringImpl*);
     void updateAssignedMembers(const LayoutData&, ClassSide);
@@ -216,10 +239,10 @@ public:
         MemberDefinition(ClassTable& classes, const LayoutData& classLayout, ClassSide side, UniquedStringImpl* uid)
             : m_classes(classes)
         {
-            classes.m_memberBeingDefined = { &classLayout, side, uid };
+            classes.caches().memberBeingDefined = { &classLayout, side, uid };
         }
 
-        ~MemberDefinition() { m_classes.m_memberBeingDefined = { }; }
+        ~MemberDefinition() { m_classes.caches().memberBeingDefined = { }; }
 
     private:
         ClassTable& m_classes;
@@ -229,11 +252,11 @@ public:
     public:
         DefinitionFromRecord(ClassTable& classes, const LayoutData& classLayout)
             : m_classes(classes)
-            , m_outer(std::exchange(classes.m_classDefinedFromRecord, &classLayout))
+            , m_outer(std::exchange(classes.caches().classDefinedFromRecord, &classLayout))
         {
         }
 
-        ~DefinitionFromRecord() { m_classes.m_classDefinedFromRecord = m_outer; }
+        ~DefinitionFromRecord() { m_classes.caches().classDefinedFromRecord = m_outer; }
 
     private:
         ClassTable& m_classes;
@@ -285,7 +308,11 @@ public:
         if (!creationEndsNoGuard(field)) [[unlikely]]
             didShadowMemberSlowCase(instanceLayout, field);
     }
-    bool creationEndsNoGuard(const FieldData& field) const { return m_fieldsWhoseCreationEndsNoGuard.contains(numberOfFieldRecord(field)); }
+    bool creationEndsNoGuard(const FieldData& field) const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return m_fieldsWhoseCreationEndsNoGuard.contains(numberOfFieldRecord(field));
+    }
     bool mayNameMemberByIndex(const LayoutData& instanceLayout);
     uint64_t numberOfWalksOverPrototypeHolders() const { return m_numberOfWalksOverPrototypeHolders; }
     void didChangeInstancePrototype(VM&, const LayoutData& instanceLayout, JSValue prototype);
@@ -317,7 +344,11 @@ public:
     enum class MemberCreation : uint8_t { Allowed, Forbidden };
     std::optional<LazyPrototypeLookupResult> findThroughLazyPrototypes(VM&, JSObject* base, UniquedStringImpl*);
     std::optional<LazyPrototypeLookupResult> findFromLazyPrototype(VM&, JSObject* prototypeOrNull, UniquedStringImpl*, MemberCreation);
-    Structure* structureOfDeclaredMemberHolders() const { return m_declaredMemberHolders.isEmpty() ? nullptr : m_declaredMemberHolders[0]->structure(); }
+    Structure* structureOfDeclaredMemberHolders() const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return m_declaredMemberHolders.isEmpty() ? nullptr : m_declaredMemberHolders[0]->structure();
+    }
 
     JSObject* createThis(JSGlobalObject*, JSObject* constructor, JSObject* newTarget);
     JSObject* tryCreateInstanceBelowObject(VM&, JSObject* objectConstructor, JSObject* newTarget);
@@ -332,22 +363,23 @@ public:
         uint32_t structureID = function->structureID().bits();
         size_t firstPlace = indexOfPlace(structureID);
         for (size_t index = firstPlace; index < firstPlace + 2; ++index) {
-            const PlaceOfPrototypeProperty& place = m_placesOfPrototypeProperties[index];
+            const PlaceOfPrototypeProperty& place = caches().placesOfPrototypeProperties[index];
             if (place.structureID != structureID)
                 continue;
+            subscriptionFence();
             JSValue prototype = asObject(function)->getDirect(place.offset);
             return prototype.isObject() ? asObject(prototype) : nullptr;
         }
         size_t firstClassObject = indexOfClassObject(function);
         for (size_t index = firstClassObject; index < firstClassObject + 2; ++index) {
-            if (m_prototypesOfClassObjects[index].classObject == function)
-                return asObject(m_prototypesOfClassObjects[index].prototype);
+            if (caches().prototypesOfClassObjects[index].classObject == function)
+                return asObject(caches().prototypesOfClassObjects[index].prototype);
         }
         return nullptr;
     }
     ALWAYS_INLINE Structure* structureOfThisRememberedBesideCallee(JSCell* callee) const
     {
-        const ThisBesideCallee& remembered = m_thisBesideCallees[indexOfCalleeWithThisBeside(callee)];
+        const ThisBesideCallee& remembered = caches().thisBesideCallees[indexOfCalleeWithThisBeside(callee)];
         if (remembered.callee != callee)
             return nullptr;
         JSObject* prototype = tryReadPrototypePropertyAtRememberedPlace(callee);
@@ -358,7 +390,6 @@ public:
     JSObject* prototypeOfClassObject(VM&, Closure* classObject);
     JSObject* instanceWithPrototype(VM&, Object* allocated, JSObject* prototype, bool holdsNoField = false);
     void rememberInstanceBelow(VM&, uint32_t allocationOfSite, JSObject* prototype, const Object& instanceWithoutFields, size_t size);
-    void forgetInstancesBelowPrototypes();
 
 private:
     friend bool classGuardHolds(const State&, const LayoutData&, ClassSide);
@@ -398,7 +429,12 @@ private:
     bool inheritsFromAbove(const LayoutData&, const LayoutData& relinkedClass, ClassSide, uint32_t name) const;
     bool endGuardsOfShadowedMember(const LayoutData& instanceLayout, UniquedStringImpl*);
     void didShadowMemberSlowCase(const LayoutData& instanceLayout, const FieldData&);
-    void forgetWhatCreatedFieldsHide() { m_fieldsWhoseCreationEndsNoGuard.clear(); }
+    void forgetWhatCreatedFieldsHide()
+    {
+        m_fieldsWhoseCreationEndsNoGuard.clear();
+        if (threadsEnabled()) [[unlikely]]
+            m_membersThatObjectsHide.clear();
+    }
     static uint64_t lateMemberKey(const LayoutData& layout, uint32_t key) { return static_cast<uint64_t>(layout.index) << 32 | key; }
     bool isLateMember(VM&, const LayoutData&, ClassSide, JSObject* holder, uint32_t key) const;
     void addLateMembers(const LayoutData&, std::span<const uint32_t> names);
@@ -438,8 +474,6 @@ private:
 
     size_t indexOfGuard(const LayoutData& classLayout, ClassSide side) const { return static_cast<size_t>(m_tables.rankOfClass(classLayout.index)) * numberOfClassSides + static_cast<size_t>(side); }
 
-    std::array<PlaceOfPrototypeProperty, numberOfPlacesOfPrototypeProperties> m_placesOfPrototypeProperties { };
-    std::array<PrototypeOfClassObject, numberOfPrototypesOfClassObjects> m_prototypesOfClassObjects { };
     struct ThisBesideCallee {
         JSCell* callee;
         Structure* structure;
@@ -453,15 +487,8 @@ private:
     };
     static constexpr size_t numberOfInstancesBelowObject = 16;
     static size_t indexOfInstanceBelowObject(const JSCell* newTarget) { return std::bit_cast<uintptr_t>(newTarget) >> 4 & (numberOfInstancesBelowObject - 1); }
-    std::array<InstanceBelowObject, numberOfInstancesBelowObject> m_instancesBelowObject { };
-    std::array<ThisBesideCallee, numberOfCalleesWithThisBeside> m_thisBesideCallees { };
-    std::array<JSCell*, numberOfCalleesWithThisBeside> m_calleesConstructedOnce { };
     bool mayGainLayoutAbove(VM&, JSObject* prototype) const;
     HashMap<uint32_t, Vector<uint64_t, 0, CrashOnOverflow, 16, StorageMalloc>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_wordsOfObjectsWithoutFields;
-    std::array<PrivateFieldPlace, numberOfPrivateFieldPlaces> m_privateFieldPlaces { };
-    Vector<InstanceBelowPrototype> m_instancesBelowPrototypes;
-    size_t m_numberOfInstancesBelowPrototypes { 0 };
-    Vector<Vector<uint64_t>> m_wordsOfInstancesWithoutFields;
     static constexpr size_t numberOfClassesOfFunctionsAsked = 64;
     mutable std::array<std::atomic<uint64_t>, numberOfClassesOfFunctionsAsked> m_classesOfFunctionsAsked { };
     State& m_state;
@@ -476,7 +503,6 @@ private:
         const LayoutData* classLayout;
         bool nothingHasAskedBelowPrototype;
     };
-    LastEvaluation m_lastEvaluation { };
 
     Symbol* brandOfHeirsFor(VM&, JSCell* parent, JSCell* newTarget);
     void rememberTemplateOfViews(JSCell* parent, JSCell* newTarget, Structure* withoutBrand, Structure*);
@@ -494,8 +520,6 @@ private:
     };
     static constexpr size_t numberOfStructuresWithBrandsOfHeirs = numberOfSubclassTemplates;
     static size_t indexOfStructureWithBrandOfHeirs(const JSCell* newTarget) { return subclassTemplateIndex(newTarget); }
-    std::array<StructureWithBrandOfHeirs, numberOfStructuresWithBrandsOfHeirs> m_structuresWithBrandsOfHeirs { };
-    std::array<HeirTemplate, numberOfSubclassTemplates> m_heirTemplates { };
     Vector<Symbol*> m_brandsOfHeirs;
     RefPtr<PrivateSymbolImpl> m_classObjectOfHolderLeftOut;
     BitVector m_endedGuards;
@@ -532,12 +556,13 @@ private:
     std::unique_ptr<ChainDependentOwner> m_ownerOfGuardsThatHangOnChains;
     ChainDependentOwnerID m_numberOfOwnerOfGuardsThatHangOnChains { };
     PagedNumberSet m_fieldsWhoseCreationEndsNoGuard;
+    HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_membersThatObjectsHide;
+    SharedStateLock& m_tablesLock { tablesLockOf(m_state) };
     PagedNumberSet m_classesWithoutIndexedMembers;
     Vector<uint32_t> m_createdStaticFieldsEnds;
     BitVector m_classesWithKeptStaticFields;
     bool m_leavesSomeStaticFields { false };
     BitVector m_reevaluatedClasses;
-    Vector<uint32_t> m_offsetsOfStructuresOfHeirsInUse;
     struct VerdictOnStructureOfHeir {
         static constexpr uint32_t passesBit = 1;
         static_assert(alignof(StructuresOfHeir) > passesBit);
@@ -550,13 +575,59 @@ private:
     };
     static constexpr unsigned logNumberOfVerdictsOnStructuresOfHeirs = 6;
     static size_t indexOfVerdictOnStructureOfHeir(uint32_t structureID, uint32_t offsetOfStructures) { return ((structureID ^ offsetOfStructures) * multiplierOfPlaceOfPrototypeProperty) >> (32 - logNumberOfVerdictsOnStructuresOfHeirs); }
-    std::array<VerdictOnStructureOfHeir, 1u << logNumberOfVerdictsOnStructuresOfHeirs> m_newestVerdictsOnStructuresOfHeirs { };
     struct HashOfVerdictOnStructureOfHeir {
         static unsigned hash(uint64_t verdict) { return DefaultHash<uint64_t>::hash(verdict & ~static_cast<uint64_t>(VerdictOnStructureOfHeir::passesBit)); }
         static bool equal(uint64_t first, uint64_t second) { return !((first ^ second) & ~static_cast<uint64_t>(VerdictOnStructureOfHeir::passesBit)); }
         static constexpr bool safeToCompareToEmptyOrDeleted = true;
     };
-    HashSet<uint64_t, HashOfVerdictOnStructureOfHeir> m_verdictsOnStructuresOfHeirs;
+
+public:
+    // Each thread has its own.
+    struct Caches {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Caches);
+        WTF_MAKE_NONCOPYABLE(Caches);
+
+        explicit Caches(State&);
+
+        void forgetInstancesBelowPrototypes();
+        void forgetStructuresOfHeirs();
+        size_t removeDeadEntries(VM&, CollectionScope);
+
+        std::array<PlaceOfPrototypeProperty, numberOfPlacesOfPrototypeProperties> placesOfPrototypeProperties { };
+        std::array<PrototypeOfClassObject, numberOfPrototypesOfClassObjects> prototypesOfClassObjects { };
+        std::array<InstanceBelowObject, numberOfInstancesBelowObject> instancesBelowObject { };
+        std::array<ThisBesideCallee, numberOfCalleesWithThisBeside> thisBesideCallees { };
+        std::array<JSCell*, numberOfCalleesWithThisBeside> calleesConstructedOnce { };
+        std::array<PrivateFieldPlace, numberOfPrivateFieldPlaces> privateFieldPlaces { };
+        Vector<InstanceBelowPrototype> instancesBelowPrototypes;
+        size_t numberOfInstancesBelowPrototypes { 0 };
+        Vector<Vector<uint64_t>> wordsOfInstancesWithoutFields;
+        LastEvaluation lastEvaluation { };
+        std::array<StructureWithBrandOfHeirs, numberOfStructuresWithBrandsOfHeirs> structuresWithBrandsOfHeirs { };
+        std::array<HeirTemplate, numberOfSubclassTemplates> heirTemplates { };
+        Vector<uint32_t> offsetsOfStructuresOfHeirsInUse;
+        std::array<VerdictOnStructureOfHeir, 1u << logNumberOfVerdictsOnStructuresOfHeirs> newestVerdictsOnStructuresOfHeirs { };
+        HashSet<uint64_t, HashOfVerdictOnStructureOfHeir> verdictsOnStructuresOfHeirs;
+        struct MemberBeingDefined {
+            const LayoutData* classLayout { nullptr };
+            ClassSide side { ClassSide::Prototype };
+            UniquedStringImpl* uid { nullptr };
+        } memberBeingDefined;
+        const LayoutData* classDefinedFromRecord { nullptr };
+        Instance& instance;
+    };
+    Caches& cachesOf(State&) const;
+
+private:
+    ALWAYS_INLINE Caches& caches() const
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return cachesOfCurrentThread();
+        return m_caches;
+    }
+    JSC_THREADS_CALL PURE_FUNCTION Caches& cachesOfCurrentThread() const;
+
+    mutable Caches m_caches;
     struct MembersAboveHeirs {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(MembersAboveHeirs);
         bool canBeToldByStructure { true };
@@ -570,15 +641,9 @@ private:
     Vector<JSObject*> m_declaredMemberHolders;
     ByIndex m_declaredMemberLocations;
     uint32_t m_numberOfDeclaredMemberLocations { 0 };
-    struct {
-        const LayoutData* classLayout { nullptr };
-        ClassSide side { ClassSide::Prototype };
-        UniquedStringImpl* uid { nullptr };
-    } m_memberBeingDefined;
     const LayoutData* m_classWhoseModuleEnds { nullptr };
     std::optional<BitVector> m_classesAtOrAboveGuardOfWordOnWhatSeesAccesses;
     std::optional<uint32_t> m_numberOfWordOnWhatSeesAccesses;
-    const LayoutData* m_classDefinedFromRecord { nullptr };
     HashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_constructorFunctionsWithoutClass;
     bool m_isDefiningClassOfConstructorFunction { false };
     uint32_t m_numberOfSubclassWalks { 0 };
@@ -591,6 +656,23 @@ private:
     HashMap<uint32_t, EvaluationHeldWhileReached, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_evaluationsHeldWhileReached;
     Vector<uint32_t> m_constructorsOfEvaluationsChangedSinceCollection;
     JSObject* m_markOfEvaluationThatDied { nullptr };
+
+    bool isBeingDefined(const LayoutData&, ClassSide, UniquedStringImpl*) const;
+
+    // A lazy holder is rebuilt in place by the first read that needs its members, which no other thread could run beside.
+    // So once there are threads, a class goes into the tables that compiled code reads only when it has all its members.
+    class DefinitionScope;
+    void finishLazyClass(VM&, const LayoutData&);
+    bool m_hasOtherThreads { false };
+    struct UnfinishedClass {
+        const LayoutData* classLayout;
+        JSCell* classObject;
+        JSObject* prototype;
+    };
+    UnfinishedClass* findUnfinishedClass(const LayoutData&) const;
+    JSCell* classObjectOutsideClosureTable(FunctionID constructor) const;
+    JSObject* prototypeOfUnfinishedClass(const LayoutData&) const;
+    mutable Vector<UnfinishedClass> m_unfinishedClasses;
 };
 
 } } // namespace JSC::AOT

@@ -36,7 +36,10 @@
 #include "LLIntPCRanges.h"
 #include "MachineContext.h"
 #include "MacroAssemblerCodeRef.h"
+#include "ThreadCarrier.h"
+#include "ThreadScheduler.h"
 #include "VMEntryScopeInlines.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include "VMManager.h"
 #include "VMTrapsInlines.h"
@@ -417,6 +420,8 @@ CONCURRENT_SAFE void VMTraps::requestThreadStopIfNeeded(Locker<Lock>& locker)
 
 CONCURRENT_SAFE void VMTraps::notifySyncWaiterOfTermination()
 {
+    if (VMGroupMember* member = vm().groupMember(); member && member->carrier)
+        member->carrier->request(ThreadCarrier::Interrupt);
     vm().syncWaiter()->notifyOfTerminationRequest();
 }
 
@@ -453,7 +458,7 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
     if (isDeferringTermination())
         mask &= ~NeedTermination;
 
-    {
+    if (!threadsEnabled()) {
         Locker codeBlockSetLocker { vm.heap.codeBlockSet().getLock() };
         vm.heap.forEachCodeBlockIgnoringJITPlans(codeBlockSetLocker, [&] (CodeBlock* codeBlock) {
             // We want to jettison all code blocks that have vm traps breakpoints, otherwise we could hit them later.
@@ -500,6 +505,8 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
             ASSERT(vm.watchdog());
             if (!vm.watchdog()->isActive() || !vm.watchdog()->shouldTerminate(vm.entryScope->globalObject())) [[likely]]
                 continue;
+            if (vm.group() && !vm.isThreadVM())
+                vm.group()->scheduler().terminateThreads();
             [[fallthrough]];
 
         case NeedTermination:
@@ -508,6 +515,13 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
             if (!isDeferringTermination())
                 vm.throwTerminationException();
             return true;
+
+        case NeedSafepoint:
+            mask &= ~NeedSafepoint;
+            if (!vm.group()->stopAtPoll(vm))
+                m_trapBits.exchangeOr(NeedSafepoint);
+            didHandleTrap = true;
+            break;
 
         case NeedStopTheWorld:
             VMManager::singleton().notifyVMStop(vm, StopTheWorldEvent::VMStopped);

@@ -105,6 +105,7 @@ ALWAYS_INLINE ICSlowPathCallFrameTracer::ICSlowPathCallFrameTracer(VM& vm, CallF
     : m_vm(vm)
 #endif
 {
+    assumeThreadsEnabledIs<false>(); // Only the JIT tiers have a PropertyInlineCache.
     UNUSED_PARAM(vm);
     UNUSED_PARAM(callFrame);
     ASSERT(callFrame);
@@ -4413,6 +4414,7 @@ JSC_DEFINE_JIT_OPERATION(operationDeleteByIdStrictGeneric, size_t, (JSGlobalObje
 
 static bool deleteByVal(JSGlobalObject* globalObject, VM& vm, DeletePropertySlot& slot, JSValue base, JSValue key, ECMAMode ecmaMode)
 {
+    assumeThreadsEnabledIs<false>();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     JSObject* baseObj = base.toObject(globalObject);

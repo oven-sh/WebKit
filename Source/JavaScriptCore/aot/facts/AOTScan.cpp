@@ -23,6 +23,7 @@
 #include "AOTLinkUnions.h"
 #include "AOTLinkStrings.h"
 #include "AOTOpcodeSets.h"
+#include "AOTRaceAssumptions.h"
 #include "AOTResultRules.h"
 #include "AOTScanKnownEffects.h"
 #include "AOTSchemaOperandIndexes.h"
@@ -3825,7 +3826,10 @@ bool ScanOfBody::staysUnseenInVariable(const BodyValue& store, ValueID stored)
     if (!(m_uses[root] & isFollowedWhileMade) || m_blocks[root] != m_blockBeingRead || m_firstLeft[root] < m_position)
         return false;
     const ObjectBeingMadeInScan& object = objectBeingMade(root);
-    return object.kind == ObjectBeingMadeKindInScan::OfOneLayout && !object.hasLeft && !object.isGivenUp;
+    // Another thread reads the variable without any call from here. The library is often Shared as a whole, and this is not worth another Link.
+    if (m_program.usesThreads && isLibraryCode(m_program, *m_function))
+        return false;
+    return object.kind == ObjectBeingMadeKindInScan::OfOneLayout && !object.hasLeft && !object.isGivenUp && assumeNoRace(m_program, m_id, { store.id() });
 }
 
 bool ScanOfBody::staysUnseenInHalf(const BodyValue& closure, ValueID captured)
@@ -6831,6 +6835,7 @@ void ScanOfBody::readChangesMadeByBuiltin(const BodyValue& value, const SummaryC
                 if (hasNotLeft)
                     m_definitionsByDescriptors.append(DefinitionByDescriptorInScan { static_cast<uint32_t>(m_summary.changes.size()), m_roots[written.index()], site.index(), waitsForItsJudgment, *descriptor });
                 defineByDescriptor(site, subject, keyWritten.key, descriptor, keyWritten.isWritten && !keyWritten.key, change.laysNewValue);
+                m_summary.changes.last().isCallThatTakesAttributes = change.kind != BuiltinPropertyActionKind::DefinesName && change.kind != BuiltinPropertyActionKind::DefinesFrom;
                 m_summary.changes.last().fillsObjectBeingMade = !m_accessorsDefined.isEmpty() && m_accessorsDefined.last().site == site;
                 if (uint32_t root = written && arguments[0] ? m_roots[arguments[0].index()] : 0; (m_uses[root] & isFollowedWhileMade) && objectBeingMade(root).leftAmidDefinitions && !m_summary.changes.last().fillsObjectBeingMade)
                     objectBeingMade(root).filled.shrink(0);
@@ -7495,6 +7500,14 @@ void ScanOfBody::listStoresBehindMember(const StoreOfPrototypeInScan& candidate,
     }
     if (!function || !m_program.at(function).takesThisFromConstruction())
         return;
+    // Another thread can construct the member before it has its prototype, or change what the path to it leads to.
+    Vector<ValueID, 32> operations;
+    operations.appendVector(path.reads);
+    operations.appendVector(holder.reads);
+    for (const SummaryStoreOnPrototype& store : laid)
+        operations.append(store.site);
+    if (!assumeNoRace(m_program, m_id, operations.span()))
+        return;
     for (SummaryStoreOnPrototype& store : laid) {
         store.function = function;
         m_summary.storesOnPrototypes.append(store);
@@ -7893,6 +7906,21 @@ void ScanOfBody::readNamesThatLoaderTakesOff(ValueID returned)
     const Module& module = m_program.at(m_function->module);
     if (module.body != m_id || module.exportRule != SyntheticExportRule::RuntimeModule || module.requireResult != RequireResult::DefaultExport)
         return;
+    BodyValue made = definitionOf(returned.index());
+    if (made && made.opcode() == Opcode::FinishObject)
+        made = definitionOf(made.operand(0).index());
+    auto valueInLiteral = [&](PropertyKeyID key) -> ValueID {
+        if (!made || made.opcode() != Opcode::NewObject || !made.layout())
+            return { };
+        std::span<const uint32_t> fields = made.as<Opcode::NewObject>().fields();
+        std::span<const ValueID> values = made.variadicOperands();
+        for (size_t place = 0; place < std::min(fields.size(), values.size()); ++place) {
+            const auto& field = m_program.at(made.layout()).fields[fields[place]];
+            if (field.key == key && field.form.isEmpty())
+                return values[place];
+        }
+        return { };
+    };
     for (const SyntheticExport& entry : module.syntheticExports) {
         if (!entry.variable)
             continue;
@@ -7900,6 +7928,10 @@ void ScanOfBody::readNamesThatLoaderTakesOff(ValueID returned)
         m_summary.namesThatLoaderTakes.append({ key ? addRead(returned, listOf(returned), *key) : 0, entry.variable });
         if (entry.name == m_program.stringOf(BuiltinNames::defaultKeyword))
             m_summary.namesThatLoaderTakes.append({ resultNode(0), entry.variable });
+        else if (ValueID value = key ? valueInLiteral(*key) : ValueID()) {
+            m_summary.namesThatLoaderTakes.last().keyInLiteral = *key;
+            flowInto(listOf(value), variableNode(entry.variable));
+        }
     }
 }
 
