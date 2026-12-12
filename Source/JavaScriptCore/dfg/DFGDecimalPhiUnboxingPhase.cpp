@@ -12,15 +12,19 @@
 #include "DFGCFAPhase.h"
 #include "DFGClobberize.h"
 #include "DFGCombinedLiveness.h"
+#include "DFGDominators.h"
 #include "DFGGraph.h"
 #include "DFGInsertionSet.h"
 #include "DFGLivenessAnalysisPhase.h"
+#include "DFGNaturalLoops.h"
 #include "DFGOSRAvailabilityAnalysisPhase.h"
 #include "DFGPhase.h"
 #include "DecimalObject.h"
 #include "JSCJSValueInlines.h"
+#include "JSGenerator.h"
 #include <wtf/HashCountedSet.h>
 #include <wtf/IndexMap.h>
+#include <wtf/SegmentedVector.h>
 
 namespace JSC { namespace DFG {
 
@@ -36,20 +40,18 @@ public:
     bool run()
     {
         ASSERT(m_graph.m_form == SSA);
-        m_structure = structureOfNewDecimalThatGoesIntoPhi();
+        m_structure = structureOfNewDecimalThatLeavesItsBlock();
         if (!m_structure)
             return false;
         // What else has an object can then not change its structure.
         m_mayWatchStructure = m_structure->dfgMayWatch();
         bool changed = removePhisBehindTheirOnlyUpsilon();
 
-        performGraphPackingAndLivenessAnalysis(m_graph);
-        performCFA(m_graph);
-        performOSRAvailabilityAnalysis(m_graph);
-        m_liveness = CombinedLiveness(m_graph);
-
-        findPhis();
-        findUpsilons();
+        findCandidates();
+        if (insertPhisBehindEscapes()) {
+            changed = true;
+            findCandidates();
+        }
         do {
             findUses();
             choosePhis();
@@ -70,6 +72,8 @@ private:
     struct Input {
         Node* upsilon;
         BasicBlock* block;
+        bool structureIsProved { false };
+        bool mayBeDecimal { false };
         bool isHandedOver { false };
 
         Node* value() const { return upsilon->child1().node(); }
@@ -77,26 +81,60 @@ private:
 
     struct Candidate {
         BasicBlock* block { nullptr };
-        bool structureIsProved { false };
         bool isCell { false };
         Vector<Input, 2> inputs { };
         bool getsNewObject { false };
         bool hasWordsRead { false };
+        bool hasWordsAtHand { false };
         bool hasKindChecked { false };
+        bool isCheckedInEachTurn { false };
+        bool isTested { false };
         bool mayHaveObject { false };
 
-        bool isChosen() const { return getsNewObject && hasWordsRead; }
+        bool isChosen() const { return getsNewObject && (hasWordsRead || hasWordsAtHand); }
     };
 
-    RegisteredStructure structureOfNewDecimalThatGoesIntoPhi()
+    void findCandidates()
     {
+        performGraphPackingAndLivenessAnalysis(m_graph);
+        performCFA(m_graph);
+        performOSRAvailabilityAnalysis(m_graph);
+        m_liveness = CombinedLiveness(m_graph);
+
+        m_phis.shrink(0);
+        m_candidates.clear();
+        m_owners.clear();
+        findPhis();
+        findUpsilons();
+
+        m_phisWithoutOtherValues.clear();
+        for (Node* phi : m_phis)
+            m_phisWithoutOtherValues.add(phi);
+        forInputsUntilSettled([&](Candidate& candidate, Input& input) {
+            SpeculatedType prediction = input.value()->prediction();
+            if (input.structureIsProved || prediction == SpecObjectOther)
+                return false;
+            if ((prediction & SpecObjectOther) && sharesItsProfile(input) && !hasExitedAt(candidate, input))
+                return false;
+            return m_phisWithoutOtherValues.remove(input.upsilon->phi());
+        });
+    }
+
+    RegisteredStructure structureOfNewDecimalThatLeavesItsBlock()
+    {
+        RegisteredStructure result;
+        m_graph.initializeNodeOwners();
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             for (Node* node : *block) {
                 if (node->op() == Upsilon && node->child1()->op() == NewDecimal)
                     return node->child1()->structure();
+                m_graph.doToChildren(node, [&](Edge edge) {
+                    if (edge->op() == NewDecimal && edge->owner != block)
+                        result = edge->structure();
+                });
             }
         }
-        return { };
+        return result;
     }
 
     // A branch that was found to end in an exit leaves these, once the blocks around it are merged.
@@ -136,15 +174,17 @@ private:
         return size;
     }
 
+    static bool isUsualJoin(BasicBlock* block)
+    {
+        return block->cfaStructureClobberStateAtHead == StructuresAreWatched && std::ranges::all_of(block->predecessors, [](BasicBlock* predecessor) {
+            return predecessor->numSuccessors() == 1 && predecessor->cfaHasVisited && predecessor->cfaDidFinish;
+        });
+    }
+
     void findPhis()
     {
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
-            if (block->cfaStructureClobberStateAtHead != StructuresAreWatched)
-                continue;
-            bool hasUsualPredecessors = std::ranges::all_of(block->predecessors, [](BasicBlock* predecessor) {
-                return predecessor->numSuccessors() == 1 && predecessor->cfaHasVisited && predecessor->cfaDidFinish;
-            });
-            if (!hasUsualPredecessors)
+            if (!isUsualJoin(block))
                 continue;
 
             auto head = block->begin();
@@ -153,11 +193,10 @@ private:
                 Node* phi = entry.node.node();
                 if (entry.node.kind() != NodeFlowProjection::Shadow || std::find(head, endOfHead, phi) == endOfHead)
                     continue;
-                bool structureIsProved = entry.value.isType(SpecObjectOther) && entry.value.m_structure.onlyStructure() == m_structure;
-                if (!structureIsProved && phi->prediction() != SpecObjectOther)
+                if (!entry.value.isType(SpecObjectOther) && !(phi->prediction() & SpecObjectOther))
                     continue;
                 m_phis.append(phi);
-                m_candidates.add(phi, Candidate { block, structureIsProved, entry.value.isType(SpecCellCheck) });
+                m_candidates.add(phi, Candidate { block, entry.value.isType(SpecCellCheck) });
             }
         }
     }
@@ -177,6 +216,13 @@ private:
                 if (Candidate* candidate = node->op() == Upsilon ? candidateFor(node->phi()) : nullptr)
                     candidate->inputs.append({ node, block });
             }
+            for (auto& entry : block->ssa->valuesAtTail) {
+                Candidate* candidate = entry.node.kind() == NodeFlowProjection::Shadow ? candidateFor(entry.node.node()) : nullptr;
+                if (!candidate || candidate->inputs.isEmpty() || candidate->inputs.last().block != block)
+                    continue;
+                candidate->inputs.last().structureIsProved = entry.value.isType(SpecObjectOther) && entry.value.m_structure.onlyStructure() == m_structure;
+                candidate->inputs.last().mayBeDecimal = entry.value.couldBeType(SpecObjectOther) && entry.value.m_structure.contains(m_structure);
+            }
         }
 
         m_phis.removeAllMatching([&](Node* phi) {
@@ -184,7 +230,7 @@ private:
             bool hasOneForEachPredecessor = candidate.inputs.size() == candidate.block->predecessors.size() && std::ranges::all_of(candidate.block->predecessors, [&](BasicBlock* predecessor) {
                 return candidate.inputs.containsIf([&](const Input& input) { return input.block == predecessor; });
             });
-            if (hasOneForEachPredecessor) {
+            if (hasOneForEachPredecessor && std::ranges::all_of(candidate.inputs, &Input::mayBeDecimal)) {
                 m_owners.add(phi, candidate.block);
                 return false;
             }
@@ -230,6 +276,28 @@ private:
         }
     }
 
+    Node* asWritten(Node* value)
+    {
+        Node* original = m_valuesOfInsertedPhis.get(value);
+        return original ? original : value;
+    }
+
+    bool isInEachTurn(BasicBlock* block, BasicBlock* head)
+    {
+        if (block == head)
+            return true;
+        auto& dominators = m_graph.ensureSSADominators();
+        bool isLoop = false;
+        for (BasicBlock* predecessor : head->predecessors) {
+            if (!dominators.dominates(head, predecessor))
+                continue;
+            if (!dominators.dominates(block, predecessor))
+                return false;
+            isLoop = true;
+        }
+        return isLoop;
+    }
+
     void findUses()
     {
         HashMap<Node*, BlockSet> escapedAtTail;
@@ -242,7 +310,7 @@ private:
         m_checks.shrink(0);
         for (Node* phi : m_phis) {
             Candidate& candidate = *candidateFor(phi);
-            candidate = { candidate.block, candidate.structureIsProved, candidate.isCell, WTF::move(candidate.inputs) };
+            candidate = { candidate.block, candidate.isCell, WTF::move(candidate.inputs) };
         }
 
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
@@ -250,7 +318,11 @@ private:
             StructureClobberState state = block->cfaStructureClobberStateAtHead;
             for (Node* node : *block) {
                 if (Candidate* candidate = holdsOfDecimal(node, state) ? candidateFor(node->child1().node()) : nullptr) {
-                    candidate->hasKindChecked |= node->op() == CheckStructure || node->op() == CheckJSCast;
+                    if (node->op() == CheckStructure || node->op() == CheckJSCast) {
+                        candidate->hasKindChecked = true;
+                        if (Candidate* original = candidateFor(asWritten(node->child1().node())))
+                            original->isCheckedInEachTurn |= isInEachTurn(block, original->block);
+                    }
                     m_checks.append(node);
                     continue;
                 }
@@ -272,10 +344,13 @@ private:
                         escape(value, block);
                     else if (Candidate* candidate = node->op() == GetDecimalWord ? candidateFor(value) : nullptr)
                         candidate->hasWordsRead = true;
+                    if (Candidate* original = candidateFor(asWritten(value)))
+                        original->isTested |= node->hasBooleanResult() || node->isBranch() || node->isSwitch() || node->op() == TypeOf;
                 });
             }
         }
 
+        m_escapes = worklist;
         while (!worklist.isEmpty()) {
             auto [value, block] = worklist.takeLast();
             for (BasicBlock* successor : block->successors()) {
@@ -304,9 +379,150 @@ private:
         }
     }
 
+    static bool set(bool& flag, bool value) { return value && !std::exchange(flag, true); }
+
+    // Where a way that has let a value escape meets one that has not, the value is as good as a Phi. With one, the second way hands the object over.
+    bool insertPhisBehindEscapes()
+    {
+        if (!m_mayWatchStructure)
+            return false;
+        findUses();
+        forInputsUntilSettled([&](Candidate& candidate, Input& input) {
+            Candidate* source = candidateFor(input.value());
+            return set(candidate.getsNewObject, source ? source->getsNewObject : m_owners.contains(input.value()));
+        });
+
+        auto& dominators = m_graph.ensureSSADominators();
+        auto& loops = m_graph.ensureSSANaturalLoops();
+        Vector<Node*> values;
+        HashMap<Node*, BlockList> escapes;
+        for (auto [value, block] : m_escapes) {
+            Candidate* candidate = candidateFor(value);
+            if ((candidate && !candidate->getsNewObject) || !m_liveness.liveAtTail[block].contains(value))
+                continue;
+            // Allocations are not sunk into loops.
+            for (auto* loop = loops.innerMostLoopOf(block); loop && !loops.belongsTo(m_owners.get(value), *loop); loop = loops.innerMostOuterLoop(*loop))
+                block = dominators.idom(loop->header());
+            auto result = escapes.add(value, BlockList());
+            if (result.isNewEntry)
+                values.append(value);
+            result.iterator->value.append(block);
+        }
+
+        IndexMap<BasicBlock*, Vector<Node*>> phisOfBlocks(m_graph.numBlocks());
+        IndexMap<BasicBlock*, Vector<Node*>> escapesOfBlocks(m_graph.numBlocks());
+        for (Node* value : values) {
+            // The phases that follow take longer with them.
+            constexpr unsigned mostInsertedPhis = 100;
+            unsigned room = mostInsertedPhis - m_valuesOfInsertedPhis.size();
+            if (!room)
+                break;
+            BasicBlock* owner = m_owners.get(value);
+            BlockList from;
+            for (BasicBlock* block : escapes.find(value)->value) {
+                if (std::ranges::any_of(from, [&](BasicBlock* other) { return dominators.dominates(other, block); }))
+                    continue;
+                from.removeAllMatching([&](BasicBlock* other) { return dominators.dominates(block, other); });
+                from.append(block);
+                if (from.size() > mostInsertedPhis)
+                    break;
+            }
+            if (from.size() > mostInsertedPhis || from.first() == owner)
+                continue;
+            BlockList joins;
+            dominators.forAllBlocksInPrunedIteratedDominanceFrontierOf(from, [&](BasicBlock* block) {
+                if (block == owner || !m_liveness.liveAtHead[block].contains(value) || joins.size() > room)
+                    return false;
+                joins.append(block);
+                return true;
+            });
+            auto hasNotEscapedBehind = [&](BasicBlock* block) {
+                return std::ranges::none_of(from, [&](BasicBlock* escape) { return dominators.dominates(escape, block); });
+            };
+            auto mayHavePhi = [&](BasicBlock* join) {
+                return isUsualJoin(join) && !loops.headerOf(join) && std::ranges::none_of(join->ssa->availabilityAtHead.m_heap.values(), [&](const Availability& field) {
+                    return field.hasNode() && field.node() == value;
+                });
+            };
+            if (joins.size() > room || !std::ranges::all_of(joins, mayHavePhi)
+                || std::ranges::none_of(joins, [&](BasicBlock* join) { return std::ranges::any_of(join->predecessors, hasNotEscapedBehind); }))
+                continue;
+            for (BasicBlock* join : joins) {
+                Node* phi = m_graph.addNode(value->prediction(), Phi, join->at(0)->origin.withInvalidExit());
+                phi->setResult(NodeResultJS);
+                phisOfBlocks[join].append(phi);
+                m_valuesOfInsertedPhis.add(phi, value);
+            }
+            for (BasicBlock* block : from)
+                escapesOfBlocks[block].append(value);
+        }
+        if (m_valuesOfInsertedPhis.isEmpty())
+            return false;
+
+        struct Name {
+            Node* value;
+            Node* node;
+            bool hasEscaped;
+            const Name* next;
+        };
+        SegmentedVector<Name> names;
+        IndexMap<BasicBlock*, const Name*> namesAtTail(m_graph.numBlocks());
+        InsertionSet insertionSet(m_graph);
+        auto insertMovHints = [&](unsigned index, NodeOrigin origin, BasicBlock* join, Node* value, Node* name) {
+            auto& locals = join->ssa->availabilityAtHead.m_locals;
+            for (size_t local = 0; local < locals.size(); ++local) {
+                if (locals[local].hasNode() && locals[local].node() == value)
+                    insertionSet.insertNode(index, SpecNone, MovHint, origin.withInvalidExit(), OpInfo(locals.operandForIndex(local)), name->defaultEdge());
+            }
+            if (origin.exitOK)
+                insertionSet.insertNode(index, SpecNone, ExitOK, origin);
+        };
+        for (BasicBlock* block : m_graph.blocksInPreOrder()) {
+            BasicBlock* dominator = dominators.idom(block);
+            const Name* first = dominator ? namesAtTail[dominator] : nullptr;
+            auto nameOf = [&](Node* value) {
+                for (const Name* name = first; name; name = name->next) {
+                    if (name->value == value)
+                        return *name;
+                }
+                return Name { value, value, false, nullptr };
+            };
+
+            for (Node* phi : phisOfBlocks[block]) {
+                Node* value = m_valuesOfInsertedPhis.get(phi);
+                first = &names.alloc(Name { value, phi, false, first });
+                insertionSet.insert(0, phi);
+                insertMovHints(0, phi == phisOfBlocks[block].last() ? block->at(0)->origin : phi->origin, block, value, phi);
+            }
+            for (Node* node : *block) {
+                if (!first)
+                    break;
+                m_graph.doToChildren(node, [&](Edge& edge) {
+                    if (escapes.contains(edge.node()))
+                        edge.setNode(nameOf(edge.node()).node);
+                });
+            }
+            for (Node* value : escapesOfBlocks[block])
+                first = &names.alloc(Name { value, nameOf(value).node, true, first });
+            namesAtTail[block] = first;
+
+            NodeAndIndex terminal = block->findTerminal();
+            for (BasicBlock* join : block->successors()) {
+                for (Node* phi : phisOfBlocks[join]) {
+                    Name name = nameOf(m_valuesOfInsertedPhis.get(phi));
+                    // If all ways had the variable in one node, that would be alive at the join.
+                    if (name.hasEscaped)
+                        insertMovHints(terminal.index, terminal.node->origin, join, name.value, insertionSet.insertNode(terminal.index, phi->prediction(), Identity, terminal.node->origin, Edge(name.node)));
+                    insertionSet.insertNode(terminal.index, SpecNone, Upsilon, terminal.node->origin, OpInfo(phi), Edge(name.node));
+                }
+            }
+            insertionSet.execute(block);
+        }
+        return true;
+    }
+
     void choosePhis()
     {
-        auto set = [](bool& flag, bool value) { return value && !std::exchange(flag, true); };
         forInputsUntilSettled([&](Candidate& candidate, Input& input) {
             if (!input.isHandedOver)
                 return false;
@@ -318,9 +534,15 @@ private:
             changed |= set(source->hasKindChecked, candidate.hasKindChecked);
             return changed;
         });
+        for (auto [phi, value] : m_valuesOfInsertedPhis) {
+            if (Candidate* candidate = candidateFor(phi))
+                candidate->hasWordsAtHand = hasWords(value);
+        }
         forInputsUntilSettled([&](Candidate& candidate, Input& input) {
             Candidate* source = candidateFor(input.value());
-            return set(candidate.mayHaveObject, !input.isHandedOver || (source && source->mayHaveObject));
+            bool changed = source && set(source->isCheckedInEachTurn, candidate.isCheckedInEachTurn && !candidate.isTested && isInEachTurn(input.block, source->block));
+            changed |= set(candidate.mayHaveObject, !input.isHandedOver || (source && source->mayHaveObject));
+            return changed;
         });
     }
 
@@ -330,7 +552,38 @@ private:
         return candidate ? candidate->isChosen() : m_owners.contains(value);
     }
 
-    bool needsCheck(const Candidate& candidate, Node* value) { return !candidate.structureIsProved && !hasWords(value); }
+    bool needsCheck(const Input& input) { return !input.structureIsProved && !hasWords(asWritten(input.value())); }
+
+    bool resumesInlinedFunction(const Input& input)
+    {
+        InlineCallFrame* frame = input.upsilon->origin.forExit.inlineCallFrame();
+        if (!frame || !isGeneratorOrAsyncFunctionBodyParseMode(frame->baselineCodeBlock->unlinkedCodeBlock()->parseMode()))
+            return false;
+        constexpr unsigned index = static_cast<unsigned>(JSGenerator::Argument::Value);
+        if (index >= frame->m_argumentsWithFixup.size())
+            return false;
+        auto& argument = input.block->ssa->availabilityAtTail.m_locals.operand(virtualRegisterForArgumentIncludingThis(index) + frame->stackOffset);
+        return argument.hasNode() && argument.node() == input.value();
+    }
+
+    // Its profile is of all that a variable ever holds, or that a function is resumed with.
+    bool sharesItsProfile(const Input& input)
+    {
+        Node* value = input.value();
+        if (value->op() == ExtractOSREntryLocal || m_phisWithoutOtherValues.contains(value) || resumesInlinedFunction(input))
+            return true;
+        UnlinkedCodeBlock* code = m_graph.m_codeBlock->unlinkedCodeBlock();
+        return value->op() == GetStack
+            && (m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry || isGeneratorOrAsyncFunctionBodyParseMode(code->parseMode()) || code->codeType() == ModuleCode);
+    }
+
+    bool isExpectedToBeDecimal(const Candidate& candidate, const Input& input)
+    {
+        SpeculatedType prediction = input.value()->prediction();
+        if (input.upsilon->phi()->prediction() == SpecObjectOther || prediction == SpecObjectOther)
+            return true;
+        return (prediction & SpecObjectOther) && sharesItsProfile(input) && candidate.isCheckedInEachTurn && !candidate.isTested;
+    }
 
     bool hasExitedAt(const Candidate& candidate, const Input& input)
     {
@@ -344,18 +597,18 @@ private:
         for (Node* phi : m_phis) {
             Candidate& candidate = *candidateFor(phi);
             for (Input& input : candidate.inputs) {
-                if (candidate.isChosen() && needsCheck(candidate, input.value()) && hasExitedAt(candidate, input))
+                if (candidate.isChosen() && needsCheck(input) && isExpectedToBeDecimal(candidate, input) && hasExitedAt(candidate, input))
                     m_wrongGuesses.add(input.upsilon->origin.semantic);
             }
         }
         auto mayCheck = [&](const Candidate& candidate, const Input& input) {
-            return m_wrongGuesses.size() < 2 && input.upsilon->origin.exitOK && input.value()->op() != NewDecimal && !hasExitedAt(candidate, input);
+            return m_wrongGuesses.size() < 2 && input.upsilon->origin.exitOK && input.value()->op() != NewDecimal && isExpectedToBeDecimal(candidate, input) && !hasExitedAt(candidate, input);
         };
         auto isFit = [&](Candidate& candidate) {
             if (candidate.mayHaveObject && !m_mayWatchStructure)
                 return false;
             return std::ranges::all_of(candidate.inputs, [&](const Input& input) {
-                return !needsCheck(candidate, input.value()) || (candidate.hasKindChecked && mayCheck(candidate, input));
+                return !needsCheck(input) || (candidate.hasKindChecked && mayCheck(candidate, input));
             });
         };
         return m_phis.removeAllMatching([&](Node* phi) {
@@ -404,10 +657,10 @@ private:
 
     void convertUpsilons()
     {
-        HashMap<Node*, bool> upsilons;
+        HashMap<Node*, const Input*> upsilons;
         for (Node* phi : m_phis) {
             for (Input& input : candidateFor(phi)->inputs)
-                upsilons.add(input.upsilon, input.isHandedOver);
+                upsilons.add(input.upsilon, &input);
         }
 
         InsertionSet insertionSet(m_graph);
@@ -421,7 +674,7 @@ private:
                 Node* target = node->phi();
                 Node* value = node->child1().node();
                 bool isNew = hasWords(value);
-                if (needsCheck(*candidateFor(target), value)) {
+                if (needsCheck(*iterator->value)) {
                     insertionSet.insertNode(index + 1, SpecNone, CheckNotEmpty, node->origin, Edge(value));
                     insertionSet.insertNode(index + 1, SpecNone, CheckStructure, node->origin, OpInfo(m_graph.addStructureSet(m_structure)), Edge(value, CellUse))->setIsCheckOfDecimalPhi();
                 }
@@ -431,7 +684,7 @@ private:
                 for (unsigned word = 0; word < 2; ++word)
                     insertUpsilon(target->children.child(word), isNew ? value->children.child(word).node() : insertionSet.insertNode(index + 1, SpecOther, GetDecimalWord, node->origin, OpInfo(word), Edge(value, KnownCellUse)));
                 if (target->child3()) {
-                    if (isNew && iterator->value)
+                    if (isNew && iterator->value->isHandedOver)
                         value = value->child3() ? value->child3().node() : insertionSet.insertConstant(index + 1, node->origin, JSValue());
                     insertUpsilon(target->child3(), value);
                 }
@@ -459,6 +712,9 @@ private:
     Vector<Node*> m_phis;
     HashMap<Node*, Candidate> m_candidates;
     HashMap<Node*, BasicBlock*> m_owners;
+    Vector<std::pair<Node*, BasicBlock*>> m_escapes;
+    HashMap<Node*, Node*> m_valuesOfInsertedPhis;
+    NodeSet m_phisWithoutOtherValues;
     HashSet<CodeOrigin> m_wrongGuesses;
 };
 
