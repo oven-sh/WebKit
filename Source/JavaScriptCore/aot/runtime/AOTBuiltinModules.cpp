@@ -164,7 +164,7 @@ void fillWordsOfCompiledMethodsOfArray(Instance& instance)
     }
 }
 
-bool hasBuiltinFunction(VM&, uint32_t id)
+NEVER_INLINE bool hasBuiltinFunction(VM&, uint32_t id)
 {
     const Image* image = Image::current();
     return image && ModuleTable(image->programTables()).findRuntimeFunction(id);

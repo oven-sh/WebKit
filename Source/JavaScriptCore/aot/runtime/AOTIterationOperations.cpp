@@ -480,7 +480,8 @@ static void destructureIterable(Instance& instance, JSGlobalObject* globalObject
         size_t index = 0;
         for (; index < length; ++index) {
             JSValue element = list->tryGetIndexQuickly(static_cast<unsigned>(index));
-            if (!element && holesOfListReachPrototype(list))
+            // Another thread may have moved the elements to a sparse map.
+            if (!element && (threadsEnabled() || holesOfListReachPrototype(list)))
                 break;
             elements[index] = JSValue::encode(element ? element : jsUndefined());
         }

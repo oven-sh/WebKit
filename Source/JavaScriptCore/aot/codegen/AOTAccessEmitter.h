@@ -233,6 +233,8 @@ private:
     bool readsElementsRepeatedly(const ValueContext&, ValueID object);
     bool mayBeTypedArray(ValueID object) const;
     Boxed presentElementOrElse(const ValueContext&, ValueID objectOperand, const ElementKey&, LBasicBlock outOfLine);
+    Boxed elementOfExpectedViewOrElse(const ValueContext&, StubKey, Boxed object, const ElementKey&, TypedArrayType);
+    void overwriteElementOfExpectedViewOrElse(const ValueContext&, StubKey, Boxed object, const ElementKey&, Boxed stored, TypedArrayType);
     void overwriteElementOrElse(const ValueContext&, StubKey, Boxed object, const ElementKey&, Boxed stored);
     void storeAtKeyedPlaceOrElse(const ValueContext&, StubKey, Boxed object, Boxed key, Boxed stored);
     Boxed readAtKeyedPlaceOrElse(const ValueContext&, StubKey, Boxed object, Boxed key);

@@ -283,6 +283,7 @@ public:
     std::optional<TypedArrayType> kindOfViewFoundInFrontOfTurnsLaidOut(ValueID view) const;
     LValue holdsDoublesAsReadInFrontOfTurnsLaidOut(ValueID list) const;
     bool isGenerated(ValueID id) const { return m_values[id.index()]; }
+    bool mayReadNonOperand(ValueID);
     struct PushesInLoop {
         ValueID counter;
         ValueID bound;
@@ -360,6 +361,11 @@ public:
     BlockID onlyPredecessorOf(BlockID block) const { return m_singlePredecessors[block.index()]; }
     bool blockDominates(BlockID above, BlockID below);
     uint32_t suspensionFreeRegionAt(const OperationContext&);
+    uint32_t suspensionFreeRegionOf(ValueID id) const
+    {
+        uint32_t region = m_regionsBehindSuspensions[id.index()];
+        return region ? region : m_regionsAtHeads[code().blockOf(id).index()];
+    }
     BlockID nearestDominatorOf(BlockID);
     Operand getIn(ValueID id, Representation wanted)
     {

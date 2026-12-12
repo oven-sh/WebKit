@@ -135,7 +135,7 @@ static bool isAddressRandomizationDisabled()
         // Some seccomp filters kill a process that calls personality().
         int file = open("/proc/self/personality", O_RDONLY | O_CLOEXEC);
         if (file == -1)
-            return false;
+            return WTF::stackEndsWhereUserSpaceEnds();
         std::array<char, 16> digits { };
         ssize_t length = read(file, digits.data(), digits.size() - 1);
         close(file);

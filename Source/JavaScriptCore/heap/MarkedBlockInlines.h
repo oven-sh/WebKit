@@ -623,9 +623,15 @@ inline bool MarkedBlock::Handle::isEmpty()
     return m_directory->isEmpty(index());
 }
 
+inline bool MarkedBlock::Handle::isKnownToNeedDestruction()
+{
+    // Not the directory's bit: the thread that owns the directory may be growing its vectors.
+    return m_hasNotedNeedsDestruction.load(std::memory_order_relaxed);
+}
+
 inline void MarkedBlock::Handle::noteNeedsDestruction()
 {
-    if (m_hasNotedNeedsDestruction.load(std::memory_order_relaxed)) [[likely]]
+    if (isKnownToNeedDestruction()) [[likely]]
         return;
     Locker locker { m_directory->bitvectorLock().mutate() };
     m_directory->assertMayNotifyNeedsDestruction();
