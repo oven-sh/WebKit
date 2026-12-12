@@ -5498,6 +5498,8 @@ static void releaseListInTypedAccess(Walker& walker, const BodyValue& store, Ref
     walker.count(StatisticID::ListsOfFieldsReleased);
 }
 
+static std::optional<uint32_t> findLikelyOrderWordBehindSharedStore(Walker&, const BodyValue& store, Reference object, LayoutID, PropertyKeyID);
+
 static TypedForm buildStoreForTypedAccess(Walker& walker, const BodyValue& value, ValueID objectAsWritten, const OperandsOfTypedAccess& operands, PropertyKeyID key, ECMAMode mode, bool isDefinition)
 {
     TypeID typeOfStored = operands.typeOfStored;
@@ -5575,6 +5577,10 @@ static TypedForm buildStoreForTypedAccess(Walker& walker, const BodyValue& value
         store.setIsExpectedToCreate(walker.state().isFresh(object) || !!current.constructedClass || current.kind == FunctionKind::Initializer || (isCalledInLoops(walker) && isAllocatedOnOneJoinPredecessor(walker.code(), object)));
         if (orderWordAfter)
             store.setOrderWordAfter(OrderWord(*orderWordAfter));
+        else if (std::optional<uint32_t> likely = walker.hasThreads() && receivers->members.size() == 1 ? findLikelyOrderWordBehindSharedStore(walker, value, object, receivers->members[0], key) : std::nullopt) {
+            store.setLikelyOrderWordAfter(OrderWord(*likely));
+            store.setIsExpectedToCreate(true);
+        }
     }
     Reference overwritten = isDefinition ? Reference() : arrayFreedByStoreInTypedAccess(walker, value, object, *receivers, field, key);
     uint32_t firstBuilt = walker.code().numberOfValues();
@@ -7324,6 +7330,31 @@ std::optional<uint32_t> findLikelyOrderWordInFrontOfStores(Walker& walker, Value
             return continuation->orderWordBefore;
     }
     return std::nullopt;
+}
+
+// No test in front of a shared store lasts until the store, so the owner makes it in its section.
+static std::optional<uint32_t> findLikelyOrderWordBehindSharedStore(Walker& walker, const BodyValue& store, Reference object, LayoutID layout, PropertyKeyID key)
+{
+    constexpr uint32_t reach = 64;
+    constexpr size_t longestRow = 8;
+    const BodyIndex& index = walker.currentBodyIndex();
+    auto objectStoredToBy = [&](ValueID id) {
+        return storesByNameIntoSlots.contains(index.opcodeOf(id)) ? valueBehindOtherNamesAndJoinsForOrderWord(walker, index, index.value(id).objectOperand()) : ValueID();
+    };
+    ValueID written = store.id() == currentSharedOperation(walker) && store.id().index() < index.numberOfValues() ? objectStoredToBy(store.id()) : ValueID();
+    if (!written)
+        return std::nullopt;
+
+    Vector<ValueID, longestRow> row { store.id() };
+    BodyBlock block = index.block(index.blockOf(store.id()));
+    const uint32_t end = std::min<uint32_t>(store.id().index() + reach, block.firstValue().index() + block.numberOfValues());
+    for (uint32_t later = store.id().index() + 1; later < end && row.size() < longestRow; ++later) {
+        if (namesSamePlaceForOrderWord(index, objectStoredToBy(ValueID(later)), written))
+            row.append(ValueID(later));
+    }
+    std::optional<uint32_t> before = findLikelyOrderWordInFrontOfStores(walker, store.id(), row.span(), object);
+    std::optional<FieldInKnownOrder> field = before ? findFieldInKnownOrderForTypedAccess(walker, layout, key, *before) : std::nullopt;
+    return field ? field->wordWithFieldListedNext : std::nullopt;
 }
 
 void testOrderWordInFrontOfStores(Walker& walker, ValueID firstStore, Reference object, uint32_t orderWord, NOESCAPE const ScopedLambda<void(Reference test)>& continueIfCheckPasses)

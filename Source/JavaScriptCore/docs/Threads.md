@@ -442,7 +442,9 @@ Why the short ways of those stubs are safe:
 - **Without a slot**, a stub goes up the chain, one object at a time. It searches a table that is no dictionary's without a lock, since that never changes, and afterwards needs
   the object to be unlocked and the holder to have the same structure. It searches a dictionary under the lock, and only that of the receiver. A key whose text is no atom names no property.
 - **Elements** of anything but a vector are found under the lock. An object that has had elements never looks as if it had not, so a prototype without any needs no lock.
-- **The owner's stores** test the structure inside the section. Adjacent stores that create fields share a section, and each still has its order word behind it.
+- **The owner's stores** test the structure inside the section. Adjacent stores that create fields share a section, and each still has its order word behind it. The order word that they test for
+  is the one that the walk would test in front of them for one thread (`likelyOrderWordAfter`).
+- **A new extension** from `TryPutSharedSlotOrAdd` is unknown to the collector until the barrier behind the store, which is why that runs for any value. No poll comes between them, and the operation runs it before it waits for the lock.
 - **The first property of a closure** is the one step above, which fails if the closure is locked or has another structure.
 
 ## Arrays and collections in compiled code
