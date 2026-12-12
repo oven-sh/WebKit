@@ -93,9 +93,23 @@ Compiled code on some [platforms](#platforms) only (`ThreadMigration.cpp`, with 
 
 `jsThreadsMoveAtEveryWait` is for tests, and `logJSThreadScheduler` counts the moves.
 
+### Keeping Threads apart
+
+Nothing can take a VM away from native code, and any call can be long: a search, `JSON.parse()`, a key derivation. So while there are at most `jsThreadsKeptApart`
+Threads, started or not, none is left where only one carrier can run it, unless that runs no other.
+
+- A carrier whose Thread waits and cannot move is *private* until that ends or can move again. It only runs what the Thread joins, and passes its offers on.
+- A Thread that can move is released before another runs, so any carrier can claim it.
+- Nobody is preempted for an offer or a new Thread. Those get a further carrier when they are overdue. A carrier that has run one Thread for 100 ms counts as stuck.
+
+A carrier costs about 0.4 MB and 0.6 ms, and never ends. Once the last of the list has had no Thread for 50 ms, the empty extra ones at its end are left out of surveys (`carriersInUse()`).
+Threads that came to share one while there were more go on doing so. An heir shares the VM of the Thread that it stands for.
+The default is lower where memory, descriptors or native threads are scarce (`numberOfAffordableCarriers()`). It is off under a limit on memory, and for good
+once a carrier could not be made or as many have been terminated. A long native call is still a straggler for whoever stops the threads.
+
 ### What Threads of one carrier still share
 
-Threads share a carrier when more than `jsThreadCarriers` are blocked, when twice as many compute, or when `join()` runs one.
+Otherwise Threads share a carrier when more than `jsThreadCarriers` are blocked, when twice as many compute, or when `join()` runs one.
 To test code against that: `--jsThreadCarriers=1 --jsThreadSpareCarriers=0 --jsThreadTimeSlice=50 --jsThreadsPreemptAtPolls=1000`.
 
 - In the shell, a Thread that uses the event loop can use the WebAssembly objects of all Threads of its carrier, whose callbacks it may have to run.
