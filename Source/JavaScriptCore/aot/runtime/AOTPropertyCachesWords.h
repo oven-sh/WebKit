@@ -33,11 +33,12 @@ struct alignas(32) HashedSlot {
 
     static uintptr_t keyFor(const UniquedStringImpl* uid, SlotAccess access) { return std::bit_cast<uintptr_t>(uid) | static_cast<uintptr_t>(access); }
     static constexpr uint64_t offsetMaskFor(uint32_t numberOfEntries) { return static_cast<uint64_t>(numberOfEntries - 1) << sizeShift; }
-    static uint32_t offsetOfFirstWay(StructureID structureID, const UniquedStringImpl* uid, uint64_t offsetMask)
+    static constexpr uint32_t offsetForAccess(SlotAccess access) { return static_cast<uint32_t>(access) << 12; }
+    static uint32_t offsetOfFirstWay(StructureID structureID, const UniquedStringImpl* uid, SlotAccess access, uint64_t offsetMask)
     {
         uint32_t structureHash = (structureID.bits() * structureMultiplier) >> structureHashShift;
         uint32_t uidHash = static_cast<uint32_t>(std::bit_cast<uintptr_t>(uid)) << uidHashShift;
-        return static_cast<uint32_t>((structureHash + uidHash) & offsetMask);
+        return static_cast<uint32_t>((structureHash + uidHash + offsetForAccess(access)) & offsetMask);
     }
     static constexpr uint32_t offsetOfWay(uint32_t offsetOfFirstWay, unsigned way) { return offsetOfFirstWay ^ (way << sizeShift); }
 
