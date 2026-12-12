@@ -919,12 +919,13 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   If the loop stores to other lists than the one whose element it has read in front, holding them tests that they are other lists.
 - **Aliases.** No read gives an older value than an earlier read of its place, under whatever name (`keepReadsInOrder()`). That is at stake for a load in front and any other load
   that may be of its place, and for a read in a turn that takes an older load than a read before it did. Names, layouts, kinds of storage and positions a constant apart tell places apart. Otherwise:
-  - Of two like loads in front, the second takes the value of the first if holder and position are the same.
-  - Lists under two names are tested to be two lists when they are held. So the square of a matrix, passed as two arguments, runs in the generic copy.
+  - Of two like loads in front, the second takes the value of the first if holder and position are the same. So does a turn's load of a row, if the loop replaces none.
+  - Lists under two names are tested to be two lists when they are held. So `c[j] += a[i] * b[j]` runs in the generic copy if `a` is `b`.
   - In the other cases the loop is walked again, and loads that place wherever the program reads it. If that does not help, it is no burst.
 
   The back end reuses no load of a turn, except that of a test for the read behind it. Vectors are used only where two reads of one element keep their order, and the sums of several
-  columns only where no place that they load once is loaded a second time. Another thread may append only to a burst's one list, or to the one row of its turns.
+  columns only where no place that they load once is loaded a second time, or where both loads are found to agree (`OwnRow`). Another thread may append to a burst's one list,
+  to the one row of its turns, and to a list whose older length cannot show (`mayShowOlderLengthOf()`).
   All this rests on two loads of one address staying in order, which needs no fence on any processor. The elements of views are left out, as in a `SharedArrayBuffer`.
 - **Lookups.** A property of an object with no known layout is read by a stub that may lock. So that is done before the first list is held, and a pause *lends* the
   lists while it looks again: it marks the slots, a writer empties a marked slot instead of waiting, and the loop takes each back by a compare-and-swap or ends.

@@ -671,14 +671,21 @@ void BurstEmitter::takeValueOfAliases(const ValueContext& read, const Bursts::Pa
     }
     LValue holder = get(read->operand(0)).value;
     LValue position = Bursts::loadsOfElements.contains(read.opcode()) ? get(read->positionOperand()).value : m_out.constInt64(0);
-    if (position->type() == Machine::Int32)
-        position = m_out.signExt32To64(position);
+    auto wide = [&](LValue integer) { return integer->type() == Machine::Int32 ? m_out.signExt32To64(integer) : integer; };
     for (ValueID alias : part.aliases) {
         const auto& earlier = reads[find(alias)];
-        value = m_out.select(m_out.bitAnd(m_out.equal(holder, earlier.holder), m_out.equal(position, earlier.position)), earlier.value, value);
+        auto atSamePosition = [&] { return m_out.equal(wide(position), wide(earlier.position)); };
+        if (!part.isInTurn || holder == earlier.holder) {
+            value = m_out.select(m_out.bitAnd(m_out.equal(holder, earlier.holder), atSamePosition()), earlier.value, value);
+            continue;
+        }
+        // A turn over another list pays one comparison.
+        auto ofSameList = [&] { return Boxed(m_out.select(atSamePosition(), earlier.value, value)); };
+        value = selectByBranch<Boxed>(Condition(m_out.equal(holder, earlier.holder)), ofSameList, [&] { return Boxed(value); }, Machine::EdgeClass::Unlikely).value();
     }
     generator().m_values[read.id().index()] = value;
-    reads.append({ read.id(), holder, position, value });
+    if (part.givesValueToAliases)
+        reads.append({ read.id(), holder, position, value });
 }
 
 void BurstEmitter::generateAccess(const ValueContext& value, const Bursts::Part& part)
