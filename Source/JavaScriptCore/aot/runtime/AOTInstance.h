@@ -251,6 +251,7 @@ struct RealmWords {
     uint32_t boundFunctionStructureID;
     uint32_t hostFunctionStructureID;
     uint32_t atomListStructureID;
+    uint32_t ffiFunctionStructureID;
     EncodedJSValue linkTimeConstants[JSC::numberOfLinkTimeConstants];
     const void* smallIntStrings;
     const void* intStrings;

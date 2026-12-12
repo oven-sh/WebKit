@@ -251,6 +251,12 @@ void installDeferredWatchpoints(JSGlobalObject* realm)
     }
 }
 
+void didCreateFFIFunctionStructure(JSGlobalObject* realm, Structure* structure)
+{
+    if (Instance* instance = Instance::of(realm))
+        instance->realm.ffiFunctionStructureID = structure->id().bits();
+}
+
 void didCreateRealm(JSGlobalObject* realm)
 {
     rejectEvaluationUnlessAllowed(realm);
