@@ -931,6 +931,8 @@ Every 2048 turns it *pauses* (16384 if it is vectorized), and goes on in the loo
   of the `Instance`, and the rest count down there. A pause enters the loop anew. A counter that cannot get to a pause needs none.
 - **Fields that may be deleted** are read, but not stored to. The read takes the word that its test has loaded, so it is one load, as outside a burst.
 - **Stops.** A pause stops for a collection, and whoever wants one of its locks meanwhile takes it. That ends the burst, and so does any other stop.
+- **Preemption** happens in a pause too. The other Threads of the VM need the slots, so the lists keep only `sharedBit` and a version in a hashed table, which a locker moves on.
+  The burst goes on if all are the same and nobody has stopped the threads for a change. As after a collection, it may go on in written turns, not unrolled or vectorized.
 
 The walk builds a burst on trust, and `Bursts::findFault()` checks the swept code against a list of opcodes. At a fault the unit is walked again without that
 burst. A burst is unrolled and vectorized. Of the rewrites of loop nests it gets only the sums of several columns at once, which hold no list while they store.

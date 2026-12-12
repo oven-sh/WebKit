@@ -53,6 +53,8 @@ public:
 
     // Other threads can take the locks away meanwhile. False if one has, or if one has stopped the others to make any change.
     bool stopAtSafepoint(VM&);
+    // The same for a preemption, during which other Threads of the VM use the slots.
+    bool letOtherThreadsRun(VM&);
     static void didStopOtherThreads();
 
     // For whoever takes the tag of this thread off a cell, once the thread is sure to see that and before anybody can lock the cell.
