@@ -3556,7 +3556,8 @@ static NEVER_INLINE ElementsWrittenBySlot writeElementsBySlot(Latin1Character* n
     const AOT::FieldAsProperty* const first = fields.data();
     const AOT::FieldAsProperty* const end = first + fields.size();
     const StructureID structureOfKnown = known.structure;
-    const uint32_t orderOfKnown = known.order;
+    // The mask changes nothing, but lets the comparison below be one instruction shorter.
+    const uint32_t orderOfKnown = known.order & ~AOT::orderWordIntegrityBits;
     for (; index < length; ++index) {
         JSValue element = elements[index].get();
         if (!element || !element.isCell()) [[unlikely]]
