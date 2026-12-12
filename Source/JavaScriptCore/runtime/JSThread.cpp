@@ -110,6 +110,9 @@ void ThreadMailbox::didGetTask(Locker<Lock>& locker, VM* waker) WTF_IGNORES_THRE
 
 bool ThreadMailbox::runTask(VM& vm)
 {
+    // The trap may be used up, and then nothing would end the task.
+    if (vm.hasPendingTerminationException() || vm.executionForbidden() || vm.groupMember()->isTerminated.load()) [[unlikely]]
+        return false;
     Locker locker { m_lock };
     if (m_wokenWaiters.isEmpty()) {
         if (m_tasks.isEmpty())
