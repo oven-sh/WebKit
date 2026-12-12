@@ -1167,9 +1167,6 @@ NEVER_INLINE CompiledStructure* StructureTable::findWithThreads(const Variant& v
     CompiledStructure* found = home().m_variants->findWithoutLock(variant, VariantMaps::hashOf(variant), prefersPristine);
     if (!found)
         return nullptr;
-    // Its maker tells the class after it has filed it.
-    if (found->hasOtherPrototype() && variant.layout->isClass())
-        SharedStateReadLocker waitsForMaker { home().m_lock };
     if (variant.outOfLineKeyOrder && !found->keyOrderWasFoundAgain())
         found->didFindKeyOrderAgain();
     return found;
@@ -1266,6 +1263,12 @@ CompiledStructure* StructureTable::findOrCreateInHome(VM& vm, Variant& variant)
         }
         return createUsual(vm, layout, usual);
     }
+    if (usesThreads && variant.hasOtherPrototype && layout.isClass()) {
+        // Other threads take the structure without the lock, so the class has to know first. That can lend the lock.
+        m_state.objects->classes.didChangeInstancePrototype(vm, layout, variant.prototype);
+        if (CompiledStructure* found = find(variant))
+            return found;
+    }
     CompiledStructure* created = create(vm, layout, variant);
     if (isListedVariant) {
         Locker locker { m_state.caches->lock() };
@@ -1274,7 +1277,7 @@ CompiledStructure* StructureTable::findOrCreateInHome(VM& vm, Variant& variant)
         else
             m_variants->file(variant, hash, created->id());
     }
-    if (variant.hasOtherPrototype && layout.isClass())
+    if (!usesThreads && variant.hasOtherPrototype && layout.isClass())
         m_state.objects->classes.didChangeInstancePrototype(vm, layout, variant.prototype);
     return created;
 }

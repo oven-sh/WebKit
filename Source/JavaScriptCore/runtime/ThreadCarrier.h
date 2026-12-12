@@ -181,6 +181,12 @@ public:
     inline void add(JSThread*, unsigned indexOfCarrier);
     bool tryTake(JSThread*, bool isOwner);
     JSThread* takeNewest();
+    // Null once the oldest has been passed over so often.
+    JSThread* takeSecondOldest(uint32_t limit);
+    // Notes from which end the owner joins, given that it has to wait for this Thread.
+    void didMiss(JSThread*);
+    // Until the owner ends or waits for anything else.
+    Published<bool> areJoinedOldestFirst;
     size_t takeOldest(std::span<JSThread*>);
     void scan(bool all, const ScopedLambda<void(void*, void*)>&);
 
@@ -393,6 +399,7 @@ private:
     inline void takeNews(uintptr_t);
     ThreadFiber* takeReady();
     ThreadFiber* findNext();
+    ThreadFiber* findNextOutOfLine();
     ThreadFiber* findNewThread();
     bool mayRun(JSThread*);
     ThreadFiber* fiberForNewThread(JSThread*);
@@ -535,6 +542,7 @@ private:
     bool m_hasInvited { false };
     // Within beginWait(), until anything has been done that the client could notice.
     bool m_hasJustLookedAtHost { false };
+    bool m_keepsOrderOfJoins { false };
     bool m_wasLastBatchShort { false };
     MonotonicTime m_startOfBatch;
     uint8_t m_spinsToSkip { 0 };
@@ -716,6 +724,8 @@ private:
         unsigned numberOfOpen { 0 };
         unsigned numberOfEmpty { 0 };
         unsigned numberOfRunning { 0 };
+        // These count as stuck and not as running, but they do use a core.
+        unsigned numberOfLongRunning { 0 };
         // Running, with more than one fiber.
         unsigned numberOfCrowded { 0 };
         uint64_t activity { 0 };
@@ -723,7 +733,7 @@ private:
     Survey survey(ThreadCarrier& first, MonotonicTime);
     bool isFull(const Survey& survey) const { return survey.numberOfOpen >= m_targetSize || m_cannotGrow; }
     bool canHost(const Survey&) const;
-    bool hasFreeCore(const Survey&, unsigned otherSpinners = 0) const;
+    bool hasFreeCore(const Survey&, unsigned otherSpinners = 0, unsigned alsoRunning = 0) const;
     size_t numberOfWorkersNeeded(const Survey&) const;
 
     void waitForWork(ThreadCarrier&);
