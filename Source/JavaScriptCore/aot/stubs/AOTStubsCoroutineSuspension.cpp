@@ -823,8 +823,11 @@ static void emitResumeWhenCallSettles(StubAssembler& jit, const AwaitRegisters& 
     jit.store64(TrustedImm64(JSValue::ValueUndefined), Address(waiter, SavedFrame::offsetOfAsyncContext()));
     hasCaptured.link(&jit);
     jit.storePtr(waiter, Address(awaited, SavedFrame::offsetOfPromiseOrWaiter()));
-    if (isShared)
+    // As in SavedFrame::setWaiter().
+    if (isShared) {
+        Ordering::fenceLoads(jit);
         jit.storeFence();
+    }
     jit.store8(TrustedImm32(static_cast<int32_t>(Continuation::Waiter)), continuation);
     locked.end();
     isRegistered.link(&jit);

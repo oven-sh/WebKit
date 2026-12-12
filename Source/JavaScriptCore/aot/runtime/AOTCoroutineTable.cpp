@@ -288,6 +288,9 @@ void SavedFrame::setWaiter(VM& vm, SavedFrame* waiter, JSValue asyncContext)
     waiter->m_asyncContext = JSValue::encode(asyncContext ? asyncContext : jsUndefined());
     vm.writeBarrier(waiter);
     m_promiseOrWaiter = waiter;
+    // The thread that ends this function resumes the waiter without the lock.
+    if (threadsEnabled()) [[unlikely]]
+        WTF::loadStoreFence();
     publicationFence();
     m_continuation = Continuation::Waiter;
     vm.writeBarrier(this);

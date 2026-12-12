@@ -390,8 +390,8 @@ that another thread could settle. A step over a sync iterator also makes a promi
 
 
 Promises, frames and generators have owners (below), so their own thread does all of that in a section. C++ does so to fulfill a promise, to set a flag and to add
-an inline reaction. Only the status and the result are read without the lock, and a section stores them in the order of the locked code: the result, a
-store fence, the status. It queues the jobs after it has ended, since only its own thread has the reactions by then. A VM whose watchpoint fires while a promise or a
+an inline reaction. Only the status and the result are read without the lock, and a section stores them in the order of the locked code: the result, and
+then the status with a release. It queues the jobs after it has ended, since only its own thread has the reactions by then. A VM whose watchpoint fires while a promise or a
 frame is taken from it tags no more of those, so that a pool which settles its promises elsewhere keeps the tags of its other cells.
 
 ## Modules
@@ -603,6 +603,8 @@ Why the protocols above hold on ARM64. An emulator on x86 cannot show a missing 
 - **An owner acquires nothing.** Only it sets its tag: at birth, under the lock, or by a compare-and-swap that acquires. Any other thread takes the tag off before it stores. A shared tag can be
   from any thread, so the loads behind it depend on the header, or follow a load fence.
 - **Inside a section** the length, the order word or the structure is a release store. So is each value in a run of new fields. An owner that sets the held bit to move or convert has a store fence behind it.
+- **An owner releases nothing by locking** or by entering a section. So a store that another thread synchronizes with, without the lock, keeps earlier loads in front of it too, and not only stores:
+  the status of a fulfilled promise, and the continuation that names a frame's waiter.
 - **A slim closure** gets its header and its word from one `stlxp`. A call loads the word once and tests that. Other code makes the load of the type depend on the word, and the load of the butterfly on the type.
 - **`Lock`** is taken with a load that acquires, and released with `stlr`. The test for waiters is `ldar`, which cannot pass that store, and a waiter sets its flag and looks at the lock with sequential
   consistency. So one sees the other, and no waiter has to look again. `ldapr` would not do. QEMU 8.2 on x86 lets `ldar` pass `stlr`, so a wakeup can be lost there.
