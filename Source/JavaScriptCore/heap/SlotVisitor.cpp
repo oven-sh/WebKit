@@ -546,6 +546,21 @@ void SlotVisitor::flushExtraMemoryVisited()
     m_extraMemoryInHeap = 0;
 }
 
+// The upper half of a short stack only has the smallest branches of a tree, so this takes every other cell.
+static NEVER_INLINE bool tryDonateFromAllDepths(MarkStackArray& from, MarkStackArray& to)
+{
+    // Less than a segment, so that the stack needs no refill().
+    std::array<const JSCell*, GCArraySegment<const JSCell*>::blockSize / sizeof(JSCell*) / 2> cells;
+    size_t size = from.size();
+    if (size > cells.size())
+        return false;
+    for (size_t i = size; i--;)
+        cells[i] = from.removeLast();
+    for (size_t i = 0; i < size; ++i)
+        (i % 2 ? from : to).append(cells[i]);
+    return true;
+}
+
 void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
 {
     // NOTE: Because we re-try often, we can afford to be conservative, and
@@ -574,7 +589,8 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
     Locker locker { AdoptLock, collector().m_markingMutex };
 
     // Otherwise, assume that a thread will go idle soon, and donate.
-    from.donateSomeCellsTo(to);
+    if (!threadsEnabled() || !tryDonateFromAllDepths(from, to))
+        from.donateSomeCellsTo(to);
 
     collector().recallHelpers(locker);
     if (Collector::startsHelpersLazily()) {
