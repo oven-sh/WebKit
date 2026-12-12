@@ -74,6 +74,7 @@ struct alignas(16) ThreadFiber final : ThreadParker {
     // Grows whenever it is moved away for want of a core.
     uint8_t reluctance { 0 };
     bool wakesNeighbors { false };
+    bool waitsForLock { false };
     bool isOfferedToWaker { false };
     bool hasRunBriefly { false };
     // During its first run on the carrier of its waker.
@@ -614,6 +615,7 @@ private:
     Published<bool> m_isStuck;
     // It has a Thread that cannot move, and runs no other.
     Published<bool> m_isPrivate;
+    Published<bool> m_lastWaitWasForLock;
     // It has left a fiber while Threads were not kept apart.
     bool m_hasSharedFibers { false };
     std::atomic<bool> m_didRingEventLoop { false };
@@ -713,6 +715,9 @@ private:
         unsigned numberOfOffers { 0 };
         bool hasOverdueOffer { false };
         unsigned numberOfOpen { 0 };
+        // Private since a wait for a Lock, which a further Thread would probably want too. Zero if they are to be replaced all the same.
+        unsigned numberBehindLocks { 0 };
+        bool isAnyBehindLock { false };
         unsigned numberOfEmpty { 0 };
         unsigned numberOfRunning { 0 };
         // These count as stuck and not as running, but they do use a core.
@@ -722,7 +727,7 @@ private:
         uint64_t activity { 0 };
     };
     Survey survey(ThreadCarrier& first, MonotonicTime);
-    bool isFull(const Survey& survey) const { return survey.numberOfOpen >= m_targetSize || m_cannotGrow; }
+    bool isFull(const Survey& survey) const { return survey.numberOfOpen + survey.numberBehindLocks >= m_targetSize || m_cannotGrow; }
     bool canHost(const Survey&) const;
     bool hasFreeCore(const Survey&, unsigned otherSpinners = 0, unsigned alsoRunning = 0) const;
     size_t numberOfWorkersNeeded(const Survey&) const;
@@ -763,6 +768,7 @@ private:
     bool m_hasLimitOnMemory { false };
     bool m_movesThreads { false };
     Published<bool> m_keepsThreadsApart;
+    Published<bool> m_growsDespiteLocks;
     Published<unsigned> m_mostThreadsKeptApart;
     // Threads only move between carriers that began in the same one.
     const void* m_firstRealm { nullptr };

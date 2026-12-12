@@ -78,6 +78,7 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
         if (!carrier.takesThreads() || (carrier.m_isStuck && !isIdle)) {
             result.numberOfRunning += !isIdle && !carrier.m_isStuck && carrier.runsJoinedThreads();
             result.numberOfLongRunning += !isIdle && carrier.m_isStuck && !carrier.isInBlockingCall();
+            result.numberBehindLocks += carrier.m_isPrivate && carrier.m_lastWaitWasForLock && (isIdle || !carrier.m_isStuck) && carrier.runsJoinedThreads();
             continue;
         }
         unsigned fibers = carrier.m_numberOfFibers;
@@ -91,6 +92,13 @@ auto ThreadCarrierPool::survey(ThreadCarrier& first, MonotonicTime now) -> Surve
             fibersOfHost = fibers;
             result.host = &carrier;
         }
+    }
+    if (result.numberBehindLocks) {
+        result.isAnyBehindLock = true;
+        // Otherwise the holder may be on offer, or waiting for a Thread that has not started.
+        bool holderMayRun = !result.numberOfOffers && (result.numberOfRunning || result.numberOfLongRunning || result.numberWithNews);
+        if (!holderMayRun || !m_keepsThreadsApart || m_growsDespiteLocks || all.size() < m_numberOfCarriers)
+            result.numberBehindLocks = 0;
     }
     result.taker = result.host;
     if (fibersOfHost > result.fewestFibers)
@@ -928,6 +936,8 @@ void ThreadCarrierPool::runMonitor()
     Locker locker { m_lock };
     uint64_t activity = 0;
     MonotonicTime lastTimeWithHope = MonotonicTime::now();
+    MonotonicTime timeOfLastLook = lastTimeWithHope;
+    Seconds timeLostBehindLocks;
     for (bool wasBusy = true; m_hasMonitor.load();) {
         m_monitorIsWoken.store(0);
         m_deadlineOfMonitor.store(MonotonicTime::infinity());
@@ -944,6 +954,14 @@ void ThreadCarrierPool::runMonitor()
         updateWhetherToKeepThreadsApart();
         updateCarriersInUse(now);
         Survey found = survey(m_root, now);
+        // The new Threads may have nothing to do with those Locks.
+        Seconds sinceLastLook = std::min(now - std::exchange(timeOfLastLook, now), 2_ms);
+        if (!found.isAnyBehindLock)
+            timeLostBehindLocks = 0_s;
+        else if (found.numberOfUnstarted && hasFreeCore(found, 0, found.numberOfLongRunning))
+            timeLostBehindLocks += sinceLastLook;
+        if (bool grows = timeLostBehindLocks >= 100 * Seconds::fromMicroseconds(Options::jsThreadTimeSlice()); grows != m_growsDespiteLocks)
+            m_growsDespiteLocks = grows;
         isBusy |= !!found.numberOfOffers;
         isBusy |= std::exchange(activity, found.activity) != found.activity || found.numberWithNews || found.numberOfUnstarted;
         if ((numberOfWorkersNeeded(found) && (m_lookouts.load() < oneSpinningWorker || isSurveySlow())) || (m_lookouts.load() == monitorLooksBit && hasFreeCore(found)))
@@ -974,7 +992,7 @@ void ThreadCarrierPool::runMonitor()
                 if (Survey again = survey(m_root, now); !again.victim || again.numberOfEmpty > found.numberOfEmpty)
                     found.numberOfUnstarted = 0;
             }
-            for (unsigned starting = m_numberOfStartingCarriers; !m_cannotGrow && starting < maxStartingCarriers && found.numberOfOpen + starting < m_targetSize && found.numberOfEmpty + starting < found.numberOfUnstarted; ++starting) {
+            for (unsigned starting = m_numberOfStartingCarriers; !m_cannotGrow && starting < maxStartingCarriers && found.numberOfOpen + found.numberBehindLocks + starting < m_targetSize && found.numberOfEmpty + starting < found.numberOfUnstarted; ++starting) {
                 m_cannotGrow = !tryAddCarrier();
                 m_timeToTryGrowing = now + 100_ms;
                 DropLockForScope letOthersStart { locker };
