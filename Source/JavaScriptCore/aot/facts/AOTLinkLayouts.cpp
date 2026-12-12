@@ -6156,8 +6156,9 @@ static bool holdsFollowedInstances(const LinkFlow& flow, const LinkType& type)
 NEVER_INLINE bool WriterOfLinkLayouts::appendStoresUnderNames(FunctionID id, const ThinSummary& summary, const SummaryAccess& access, Vector<SummaryAccess>& stores)
 {
     Vector<PropertyKeyID, 16> names(m_flow.findNamesOfStore(id, access));
-    const LinkType& holders = typeAt(id, access.subject);
+    LinkType holders = typeAt(id, access.subject);
     if (!names.isEmpty()) {
+        holders.builtin = { };
         bool holdsPrototypes = holders.objects == LinkType::Objects::Prototype || holders.objects == LinkType::Objects::Prototypes;
         if (!holdsPrototypes && !m_flow.holdsOnlyPlainRecords(holders) && !holdsInstancesOfOneClass(m_flow, holders) && !holdsFollowedInstances(m_flow, holders))
             return false;
