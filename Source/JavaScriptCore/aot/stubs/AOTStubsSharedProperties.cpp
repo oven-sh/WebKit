@@ -1123,6 +1123,7 @@ void Access::store(PutMode mode)
             keepsOrderWord.link(&jit);
             slowPath.append(branchUnlessOrderLeavesFieldOut());
             isAbsent.link(&jit);
+            validateEmptySlot();
             loadInheritedValueBySlot(jit, slot, T10, T11, T10);
             CellLockAssembler::acquireFence(jit);
             callsSetter = jit.jump();
