@@ -857,6 +857,7 @@ struct SharingLedger;
 struct SharingOfWalk {
     // Where the input operation being walked meets other threads.
     AbstractHeapSet heaps;
+    bool buildsForOneThread { false }; // Whatever operation is being walked.
     SharedAccessScope* scope { nullptr };
     // Null in a program without threads.
     std::shared_ptr<SharingLedger> ledger;

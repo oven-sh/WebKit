@@ -728,6 +728,12 @@ void BurstChecker::keepReadsInOrder()
             behindHeads.merge(blocksReachedFrom(BlockID(block), m_burst.blocks));
         }
     }
+    // A variable has one name, since no lookup answers for a namespace. Storage stays while it is held or until a stop, and findFault() sees to lengths.
+    // The rest are stores, and tests whose other answer a burst has no code for.
+    static constexpr OpcodeSet showNoPlaceUnderTwoNames = Bursts::accessesOfHeldLists | Bursts::hints | OpcodeSet {
+        Opcode::GetModuleVariable, Opcode::GetTypedArrayLength, Opcode::GetTypedArrayVector, Opcode::GetTypedArrayElement, Opcode::PutTypedArrayElement, Opcode::PutSlot,
+        Opcode::TypeTest, Opcode::ShapeTest, Opcode::IsPristine, Opcode::IsNotFrozen, Opcode::HasNoExtraProperties, Opcode::HasLayoutPrototype, Opcode::AreMembersUnchanged,
+    };
     Vector<Place> inFront;
     Vector<Place> inTurn;
     Vector<Place> stored;
@@ -741,8 +747,11 @@ void BurstChecker::keepReadsInOrder()
             if (Bursts::accessesOfHeldLists.contains(access.opcode) && accessOf(id).writes.contains(AbstractHeap::Elements))
                 stored.append(placeOf(id));
             bool isLoad = Bursts::loadsOfPlaces.contains(access.opcode);
-            if (!isLoad && !Bursts::testsOfPlaces.contains(access.opcode))
+            if (!isLoad && !Bursts::testsOfPlaces.contains(access.opcode)) {
+                if (accessOf(id).reads.containsAny(Bursts::heapsThatThreadsChange) && !showNoPlaceUnderTwoNames.contains(access.opcode))
+                    return fail(id, "reads what may have another name"_s);
                 continue;
+            }
             // A turn of one copy of the loop can be in front of another.
             const Bursts::Part* part = m_bursts.find(id);
             if (part && part->isWatched)

@@ -861,6 +861,8 @@ operations are optimized as in a program without threads, and so are shared ones
   In `a.name === b.name && a.rare` the slot may be tested before the strings are compared, by tests that stand alone as the read would (`testAheadOfRead()`).
   A read of a field takes the value of the same read in front of it if no other access of memory, no poll and no loop head lies on any way between them (`findSharedReadJustMade()`).
   That is one of the orders in which the two loads could have run anyway, on any processor.
+  A record of a shared operation that reads anything that threads can change is shared unless `readsWhatWasNotForeseen()` has a reason against it, so a new opcode or heap needs no entry
+  to be safe. That rests on its declared reads: a stub may answer only from what its opcode declares.
 - **The ledger.** Many optimizations look ahead in the input, and a new one need not know of threads to be safe. The walk notes what is built for another
   operation than the one being walked, and which shared accesses took an address, a position or an older answer. If a shared access has not stood alone,
   the unit is walked again: that operation without guesses, then as written; that loop built once, then taken to do anything; at last the whole unit closed.

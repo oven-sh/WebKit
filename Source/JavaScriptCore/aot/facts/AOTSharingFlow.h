@@ -244,6 +244,7 @@ struct AccessData {
     bool asksPrototypes { false };
     Node loaded;
     Node stored;
+    bool isAssignment { false }; // It stores only if nothing that the object inherits stands in the way.
 };
 
 struct Reaction {
@@ -496,7 +497,7 @@ private:
     void lookUp(Step, Node receiver, Key, Depth, Node loaded, Handler&&);
     Handler groupReceivers(Step, Node receiver, WTF::Function<void(Object found, Node receivers)>&&);
     Node load(Step, Node base, Key, AccessKind = AccessKind::Read);
-    void store(Step, Node base, Key, Node value, AccessKind = AccessKind::Write);
+    void store(Step, Node base, Key, Node value, AccessKind = AccessKind::Write, bool isAssignment = false);
     void initialize(Step step, Node base, Key key, Node value) { store(step, base, key, value, AccessKind::Hold); }
     Node get(Step, Node base, Key, Depth = Depth::Chain, Node receiver = { });
     Node get(Step step, Node base, BuiltinName name) { return get(step, base, keyOf(name)); }
