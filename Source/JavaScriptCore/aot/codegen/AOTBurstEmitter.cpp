@@ -180,7 +180,9 @@ void BurstEmitter::pause(const ValueContext& guard, bool mayStop, BlockEdge ende
         const Operation& test = m_code.at(id);
         if (!generator().dominates(test.block(), guard.block()))
             return require(m_out.opaque(m_out.booleanFalse));
-        require(emitter<TypeTestEmitter>().isPristine(CellPointer(get(test.valueOperand()).value), test.builtinClass(), test.aspects()).value());
+        size_t kept = partOf(m_code, id)->isWatched ? notFound : loads.reverseFindIf([&](const auto& load) { return load.first == id; });
+        CellPointer view(kept == notFound ? get(test.valueOperand()).value : loads[kept].second);
+        require(emitter<TypeTestEmitter>().isPristine(view, test.builtinClass(), test.aspects()).value());
     }
     auto bitsOf = [&](LValue value) { return value->type() == Machine::Double ? m_out.bitCast(value, Machine::Int64) : value; };
     if (watched.containsIf(isLookup)) {
@@ -704,6 +706,9 @@ void BurstEmitter::generateAccess(const ValueContext& value, const Bursts::Part&
             makeLookup(value.id(), value->objectOperand());
         return define(value, Boxed(lastMade(value.id()).answer));
     }
+    // A pause that asks again could not load the view from a saved frame.
+    if (value.opcode() == Opcode::IsPristine && !part.isWatched && generator().m_keepsValuesInHeapFrame)
+        generator().m_loadsInFrontOfBursts.append({ value.id(), get(value->valueOperand()).value });
     if (SharedElementEmitter shared(generator()); shared.slotLoadedByTestOf(value)) {
         ValueID test = shared.testInFrontOfSlotRead(value.id());
         auto& loads = generator().m_loadsInFrontOfBursts;
