@@ -271,6 +271,8 @@ Last of all, the read compares the index with the length again. An append [witho
 So a reader whose first length is from before a `pop()` can find an element that is not in the array yet, and that its next read would miss.
 That look cannot tell whose append has raised the length, so none takes back what it has stored: `push(...list)` first checks that every element fits the shape.
 
+`at()` with a negative index is two reads, of the length and then of the element, like `a[a.length - 1]`. Beside a `pop()` it can give `undefined` for an array that was never empty.
+
 ## Listing and copying properties
 
 `Object.keys()`, `values()`, `entries()`, `assign()`, `getOwnPropertyDescriptors()` and spread hold the lock of what they read, so they
