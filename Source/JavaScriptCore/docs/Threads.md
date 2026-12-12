@@ -265,6 +265,7 @@ before it uses the element. It has to be the same each time, unlocked, and of an
 
 Last of all, the read compares the index with the length again. An append [without the lock](#owners) stores the element before the length and leaves the header as it is.
 So a reader whose first length is from before a `pop()` can find an element that is not in the array yet, and that its next read would miss.
+That look cannot tell whose append has raised the length, so none takes back what it has stored: `push(...list)` first checks that every element fits the shape.
 
 ## Listing and copying properties
 
@@ -836,6 +837,8 @@ operations are optimized as in a program without threads, and so are shared ones
 - **Back end.** Loads are forgotten at a shared operation. In its unit no load is made a second time or folded into an update of memory, as the second
   might find a value of another type. A loop with a shared operation is at most unrolled. A test that a slot holds its declared type loads the
   slot for the read behind it (`loadsSlotOnce()`), and the unit is compiled closed if anything comes between the two.
+  A jump is not threaded past a repeated test of a word if a load that may be of the same word, or a patch, lies on the way: it may have found a later value.
+  For the same reason a load is not fused into a user behind such a load, unless it is of an element of a view.
 - **Views.** Their elements are as those of a `SharedArrayBuffer`, and loops over them are still vectorized. A loop whose exit tests one element reads it in
   each turn; any other wait needs `Atomics`. Vector and length are read at each access only if the program can detach or resize a shared buffer.
   Variables that hold views of one buffer share a mirror only if they are `Confined`.
