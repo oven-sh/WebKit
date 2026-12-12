@@ -518,7 +518,8 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
             // Where the layout goes out of sight, a second reading that sees no value stored says nothing of what is.
             bool reachesUnseenCode = reachesUnseenCodeInEnforcedFields(linked, reference.layout) || reachesUnseenCodeInEnforcedFields(linked, declaration.layout);
             bool storesAreSeen = isOnlyExpected || !reachesUnseenCode || seesStoresOfValuesInEnforcedFields(held, types, declaration);
-            if (inWords && storesAreSeen && (!isOnlyExpected || (expected && types.isSubset(expected, inWords))) && holdsSeenStores(held, types, declaration, inWords, isOnlyExpected)) {
+            // In a checked class the field may be written `never`, which arrives here as `unknown` does. The other members of its union would lose their slot type with it.
+            if (inWords && (storesAreSeen || isDeclaredInCheckedCodeOfProgramInEnforcedFields(program, declaration.layout)) && (!isOnlyExpected || (expected && types.isSubset(expected, inWords))) && holdsSeenStores(held, types, declaration, inWords, isOnlyExpected)) {
                 written = isOnlyExpected ? record.declared.written() : ofOthers;
                 source = SourceOfSlotType::WrittenInFamily;
             }
